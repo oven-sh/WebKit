@@ -330,10 +330,9 @@ bool FlexIntegrationUtils::flexItemHasPercentHeightDescendants(const RenderBox& 
     if (!renderBlock)
         return false;
 
-    // FlexibleBoxImpl's like RenderButton might wrap their children in anonymous blocks. Those anonymous blocks are
-    // skipped for percentage height calculations in RenderBox::computePercentageLogicalHeight() and thus
-    // addPercentHeightDescendant() is never called for them. This means that this method would always wrongly
-    // return false for a child of a <button> with a percentage height.
+    // Anonymous flex items are skipped for percentage height calculations in RenderBox::computePercentageLogicalHeight()
+    // and thus addPercentHeightDescendant() is never called for them. This means that this method would always wrongly
+    // return false for a descendant of an anonymous flex item with a percentage height.
     if (flexBox().hasPercentHeightDescendants()) {
         for (CheckedRef descendant : *flexBox().percentHeightDescendants()) {
             if (renderBlock->isContainingBlockAncestorFor(descendant))
@@ -369,7 +368,7 @@ bool FlexIntegrationUtils::hasFlexItemCompletedLayout(const FlexLayoutItem& flex
 
 bool FlexIntegrationUtils::flexItemHasPercentHeightDescendants(const FlexLayoutItem& flexLayoutItem) const
 {
-    return flexItemHasPercentHeightDescendants(flexLayoutItem.renderer.get());
+    return flexItemHasPercentHeightDescendants(protect(flexLayoutItem.renderer).get());
 }
 
 LayoutUnit FlexIntegrationUtils::flexItemContentLogicalHeight(const FlexLayoutItem& flexLayoutItem) const
@@ -417,7 +416,7 @@ LayoutUnit FlexIntegrationUtils::computeBlockAxisContentSizeForFlexItem(const Fl
 
 template<typename SizeType> bool FlexIntegrationUtils::flexItemMainSizeIsDefinite(const FlexLayoutItem& flexLayoutItem, const SizeType& size)
 {
-    return flexItemMainSizeIsDefinite(flexLayoutItem.renderer.get(), size, &m_flexLayoutState);
+    return flexItemMainSizeIsDefinite(protect(flexLayoutItem.renderer).get(), size, &m_flexLayoutState);
 }
 
 // Explicit instantiations for the SizeTypes FlexFormattingContext resolves through the integration from a separate translation unit.
@@ -541,8 +540,18 @@ bool FlexIntegrationUtils::flexItemHasComputableAspectRatioAndCrossSizeIsConside
         && (flexItemCrossSizeIsDefinite(flexItem, FlexFormattingUtils::preferredCrossSizeLengthForFlexItem(flexItem), flexLayoutState) || FlexFormattingUtils::hasDefiniteCrossSizeForFlexItem(flexItem));
 }
 
+LayoutUnit FlexIntegrationUtils::mainAxisSizeForLengthResolution()
+{
+    if (auto mainAxisSize = flexLayoutState().mainAxisSizeForLengthResolution())
+        return *mainAxisSize;
+
+    auto mainAxisSize = FlexFormattingUtils::isColumnFlow(flexBox()) ? flexBox().availableLogicalHeight(AvailableLogicalHeightType::ExcludeMarginBorderPadding) : flexBox().contentBoxLogicalWidth();
+    flexLayoutState().setMainAxisSizeForLengthResolution(mainAxisSize);
+    return mainAxisSize;
+}
+
 template<typename SizeType>
-std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem(const FlexLayoutItem& flexLayoutItem, const SizeType& size, LayoutUnit mainAxisSizeForLengthResolution)
+std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem(const FlexLayoutItem& flexLayoutItem, const SizeType& size)
 {
     CheckedRef flexItem = flexLayoutItem.renderer;
     // If we have a horizontal flow, that means the main size is the width.
@@ -590,7 +599,7 @@ std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem
                 return flexItem->intrinsicLogicalWidthContributionsIgnoringMinMax().second - flexItem->borderAndPaddingLogicalWidth();
             }
         }
-        return flexItem->computeLogicalWidthUsing(size, mainAxisSizeForLengthResolution, flexBox()) - flexItem->borderAndPaddingLogicalWidth();
+        return flexItem->computeLogicalWidthUsing(size, mainAxisSizeForLengthResolution(), flexBox()) - flexItem->borderAndPaddingLogicalWidth();
     };
 
     // A definite main size resolves to a length without measuring the item's content, so it needs no scope.
@@ -613,19 +622,19 @@ std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem
 }
 
 // Explicit instantiations for the SizeTypes FlexFormattingContext resolves through the integration from a separate translation unit.
-template std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem<Style::FlexBasis>(const FlexLayoutItem&, const Style::FlexBasis&, LayoutUnit);
-template std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem<Style::MinimumSize>(const FlexLayoutItem&, const Style::MinimumSize&, LayoutUnit);
-template std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem<Style::MaximumSize>(const FlexLayoutItem&, const Style::MaximumSize&, LayoutUnit);
-template std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem<Style::PreferredSize>(const FlexLayoutItem&, const Style::PreferredSize&, LayoutUnit);
+template std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem<Style::FlexBasis>(const FlexLayoutItem&, const Style::FlexBasis&);
+template std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem<Style::MinimumSize>(const FlexLayoutItem&, const Style::MinimumSize&);
+template std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem<Style::MaximumSize>(const FlexLayoutItem&, const Style::MaximumSize&);
+template std::optional<LayoutUnit> FlexIntegrationUtils::computeMainAxisExtentForFlexItem<Style::PreferredSize>(const FlexLayoutItem&, const Style::PreferredSize&);
 
 // The automatic minimum a calc-size() over an auto basis stands for, run through its calculation. The
 // extents here are content sizes, and box-sizing decides which box `size` is measured in.
-LayoutUnit FlexIntegrationUtils::resolveCalcSizeMainAxisExtentForFlexItem(const FlexLayoutItem& flexLayoutItem, const Style::UnevaluatedCalcSize& calcSize, LayoutUnit keywordMainAxisExtent, LayoutUnit mainAxisSizeForLengthResolution)
+LayoutUnit FlexIntegrationUtils::resolveCalcSizeMainAxisExtentForFlexItem(const FlexLayoutItem& flexLayoutItem, const Style::UnevaluatedCalcSize& calcSize, LayoutUnit keywordMainAxisExtent)
 {
     CheckedRef flexItem = flexLayoutItem.renderer;
     return flexLayoutItem.mainAxisIsInlineAxis
-        ? flexItem->resolveCalcSizeLogicalWidth(calcSize, keywordMainAxisExtent, mainAxisSizeForLengthResolution)
-        : flexItem->resolveCalcSizeLogicalHeight(calcSize, keywordMainAxisExtent, mainAxisSizeForLengthResolution);
+        ? flexItem->resolveCalcSizeLogicalWidth(calcSize, keywordMainAxisExtent, mainAxisSizeForLengthResolution())
+        : flexItem->resolveCalcSizeLogicalHeight(calcSize, keywordMainAxisExtent, mainAxisSizeForLengthResolution());
 }
 
 // The item's max-content main-axis extent with its own main-axis border/padding removed — the flex base size for the
@@ -649,7 +658,7 @@ LayoutUnit FlexIntegrationUtils::maxContentMainAxisExtentForFlexItem(const FlexL
 // under the cross-size override. Used to floor a table flex item's min main size.
 LayoutUnit FlexIntegrationUtils::minContentMainAxisExtentForFlexItem(const FlexLayoutItem& flexLayoutItem)
 {
-    auto definiteCrossSizeScope = FlexItemDefiniteCrossSizeScope { flexLayoutItem.renderer.get(), FlexItemDefiniteCrossSizeScope::InvalidateContentWidths::Yes };
+    auto definiteCrossSizeScope = FlexItemDefiniteCrossSizeScope { protect(flexLayoutItem.renderer).get(), FlexItemDefiniteCrossSizeScope::InvalidateContentWidths::Yes };
     auto intrinsicWidthComputationScope = FlexItemIntrinsicWidthComputationScope { flexLayoutItem.renderer.get() };
     CheckedRef flexItem = flexLayoutItem.renderer;
     auto minContentContribution = flexItem->minContentLogicalWidthContribution();

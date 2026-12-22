@@ -30,7 +30,6 @@
 #include "CacheStorageProvider.h"
 #include "DocumentLoader.h"
 #include "DocumentSettingsValues.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FetchLoader.h"
 #include "FetchLoaderClient.h"
@@ -50,8 +49,10 @@
 #include "Settings.h"
 #include "SocketProvider.h"
 #include "StorageConnection.h"
+#include "TaskSource.h"
 #include "WebRTCProvider.h"
 #include "WorkerGlobalScope.h"
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/MainThread.h>
 #include <wtf/RunLoop.h>
@@ -99,7 +100,7 @@ ServiceWorkerThreadProxy::~ServiceWorkerThreadProxy()
     allServiceWorkerThreadProxies().remove(*this);
 
     auto functionalEventTasks = WTF::move(m_ongoingFunctionalEventTasks);
-    for (auto& callback : functionalEventTasks.values())
+    for (auto& callback : borrow(functionalEventTasks).values())
         callback(false);
 
     m_serviceWorkerThread->clearProxies();
@@ -107,8 +108,8 @@ ServiceWorkerThreadProxy::~ServiceWorkerThreadProxy()
 
 void ServiceWorkerThreadProxy::setLastNavigationWasAppInitiated(bool wasAppInitiated)
 {
-    if (m_document->loader())
-        m_document->loader()->setLastNavigationWasAppInitiated(wasAppInitiated);
+    if (RefPtr documentLoader = m_document->loader())
+        documentLoader->setLastNavigationWasAppInitiated(wasAppInitiated);
 }
 
 bool ServiceWorkerThreadProxy::lastNavigationWasAppInitiated()
@@ -198,7 +199,7 @@ void ServiceWorkerThreadProxy::notifyNetworkStateChange(bool isOnline)
     postTaskForModeToWorkerOrWorkletGlobalScope([isOnline] (ScriptExecutionContext& context) {
         auto& globalScope = downcast<WorkerGlobalScope>(context);
         globalScope.setIsOnline(isOnline);
-        protect(globalScope.eventLoop())->queueTask(TaskSource::DOMManipulation, [globalScope = Ref { globalScope }, isOnline] {
+        globalScope.queueTask(TaskSource::DOMManipulation, [globalScope = Ref { globalScope }, isOnline] {
             globalScope->dispatchEvent(Event::create(isOnline ? eventNames().onlineEvent : eventNames().offlineEvent, Event::CanBubble::No, Event::IsCancelable::No));
         });
     }, WorkerRunLoop::defaultMode());
@@ -222,7 +223,7 @@ static inline bool isValidFetch(const ResourceRequest& request, const FetchOptio
     }
 
     String origin = request.httpOrigin();
-    URL url { origin.isEmpty() ? referrer : origin };
+    URL url { (origin.isEmpty() ? referrer : origin).impl() };
     if (url.protocolIsInHTTPFamily() && !protocolHostAndPortAreEqual(url, serviceWorkerURL)) {
         RELEASE_LOG_ERROR(ServiceWorker, "Should not intercept a non navigation load that is not originating from a same-origin context as the service worker URL");
         ASSERT(url.host() == serviceWorkerURL.host());
@@ -241,7 +242,7 @@ void ServiceWorkerThreadProxy::startFetch(SWServerConnectionIdentifier connectio
         protectedThis->thread().startFetchEventMonitoring();
     });
 
-    postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, connectionIdentifier, client = WTF::move(client), request = request.isolatedCopy(), referrer = WTF::move(referrer).isolatedCopy(), options = WTF::move(options).isolatedCopy(), fetchIdentifier, isServiceWorkerNavigationPreloadEnabled, clientIdentifier = WTF::move(clientIdentifier).isolatedCopy(), resultingClientIdentifier = WTF::move(resultingClientIdentifier).isolatedCopy()] (auto& context) mutable {
+    postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, connectionIdentifier, client = WTF::move(client), request = request.isolatedCopy(), referrer = WTF::move(referrer).isolatedCopy(), options = WTF::move(options), fetchIdentifier, isServiceWorkerNavigationPreloadEnabled, clientIdentifier = WTF::move(clientIdentifier).isolatedCopy(), resultingClientIdentifier = WTF::move(resultingClientIdentifier).isolatedCopy()](auto& context) mutable {
         if (!isValidFetch(request, options, downcast<ServiceWorkerGlobalScope>(context).contextData().scriptURL, referrer)) {
             client->didNotHandle();
             return;
@@ -402,7 +403,7 @@ void ServiceWorkerThreadProxy::fireNotificationEvent(NotificationData&& data, No
     auto identifier = ++m_functionalEventTasksCounter;
     ASSERT(!m_ongoingFunctionalEventTasks.contains(identifier));
     m_ongoingFunctionalEventTasks.add(identifier, WTF::move(callback));
-    bool isPosted = postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, identifier, data = WTF::move(data).isolatedCopy(), eventType](auto&) mutable {
+    bool isPosted = postTaskForModeToWorkerOrWorkletGlobalScope([this, protectedThis = Ref { *this }, identifier, data = WTF::move(data), eventType](auto&) mutable {
         thread().queueTaskToFireNotificationEvent(WTF::move(data), eventType, [this, protectedThis = Ref { *this }, identifier](bool result) mutable {
             callOnMainThread([this, protectedThis = Ref { *this }, identifier, result]() mutable {
                 if (auto callback = m_ongoingFunctionalEventTasks.take(identifier))

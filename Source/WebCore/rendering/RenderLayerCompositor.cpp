@@ -43,6 +43,9 @@
 #include "HTMLIFrameElement.h"
 #include "HTMLModelElement.h"
 #include "HTMLNames.h"
+#if ENABLE(VIDEO)
+#include "HTMLVideoElement.h"
+#endif
 #include "HitTestResult.h"
 #include "InspectorInstrumentation.h"
 #include "KeyframeEffectStack.h"
@@ -261,6 +264,7 @@ struct RenderLayerCompositor::UpdateBackingTraversalState {
     NODELETE UpdateBackingTraversalState stateForDescendants() const
     {
         UpdateBackingTraversalState state(compositingAncestor, layersClippedByScrollers, overflowScrollLayers);
+        state.clipEscapingLayers = clipEscapingLayers;
 #if !LOG_DISABLED
         state.depth = depth + 1;
 #endif
@@ -273,6 +277,8 @@ struct RenderLayerCompositor::UpdateBackingTraversalState {
     Vector<RenderLayer*>* layersClippedByScrollers;
     // List of layers with composited overflow:scroll.
     Vector<RenderLayer*>* overflowScrollLayers;
+    // List of layers whose containing block is outside the scroll container of compositingAncestor.
+    Vector<RenderLayer*>* clipEscapingLayers { nullptr };
 
 #if !LOG_DISABLED
     unsigned depth { 0 };
@@ -330,7 +336,7 @@ public:
         LayoutRect absoluteBounds;
     };
 
-    NODELETE auto& backingProviderCandidates() { return m_backingProviderCandidates; }
+    NODELETE auto& backingProviderCandidates() LIFETIME_BOUND { return m_backingProviderCandidates; }
 
     NODELETE const RenderLayer* firstProviderCandidateLayer() const
     {
@@ -429,19 +435,19 @@ auto RenderLayerCompositor::BackingSharingState::backingProviderCandidateForLaye
 
     // First, find the frontmost provider that is an ancestor in the containing block chain.
     auto candidateIndex = m_backingProviderCandidates.reverseFindIf([&](auto& provider) {
-        auto& providerLayer = *provider.providerLayer;
+        CheckedRef providerLayer = *provider.providerLayer;
 
-        if (&layer == &providerLayer) {
-            LOG_WITH_STREAM(Compositing, stream << "Rejected subject layer " << &providerLayer);
+        if (&layer == providerLayer.ptr()) {
+            LOG_WITH_STREAM(Compositing, stream << "Rejected subject layer " << providerLayer.ptr());
             return false;
         }
 
         if (!layer.ancestorLayerIsInContainingBlockChain(providerLayer)) {
-            LOG_WITH_STREAM(Compositing, stream << "Rejected non-containing block ancestor " << &providerLayer);
+            LOG_WITH_STREAM(Compositing, stream << "Rejected non-containing block ancestor " << providerLayer.ptr());
             return false;
         }
 
-        LOG_WITH_STREAM(Compositing, stream << "Found candidate " << &providerLayer);
+        LOG_WITH_STREAM(Compositing, stream << "Found candidate " << providerLayer.ptr());
         return true;
     });
 
@@ -532,7 +538,7 @@ void RenderLayerCompositor::BackingSharingState::issuePendingRepaints()
     for (CheckedRef layer : m_layersPendingRepaint | dereferenceView) {
         LOG_WITH_STREAM(Compositing, stream << "Issuing postponed repaint of layer " << &layer);
         layer->compositingStatusChanged(LayoutUpToDate::Yes);
-        layer->compositor().repaintOnCompositingChange(layer, layer->repaintContainer());
+        protect(layer->compositor())->repaintOnCompositingChange(layer, protect(layer->repaintContainer()).get());
     }
 
     m_layersPendingRepaint.clear();
@@ -608,6 +614,7 @@ void RenderLayerCompositor::enableCompositingMode(bool enable /* = true */)
         if (m_compositing) {
             ensureRootLayer();
             notifyIFramesOfCompositingChange();
+            updateRootBackgroundColorOrTransparency();
         } else
             destroyRootLayer();
         
@@ -806,6 +813,7 @@ void RenderLayerCompositor::scheduleRenderingUpdate()
     protect(page())->scheduleRenderingUpdate(RenderingUpdateStep::LayerFlush);
 }
 
+#if !PLATFORM(IOS_FAMILY)
 NODELETE static inline ScrollableArea::VisibleContentRectIncludesScrollbars scrollbarInclusionForVisibleRect()
 {
 #if USE(COORDINATED_GRAPHICS)
@@ -814,6 +822,7 @@ NODELETE static inline ScrollableArea::VisibleContentRectIncludesScrollbars scro
     return ScrollableArea::VisibleContentRectIncludesScrollbars::No;
 #endif
 }
+#endif
 
 FloatRect RenderLayerCompositor::visibleRectForLayerFlushing() const
 {
@@ -840,7 +849,7 @@ FloatRect RenderLayerCompositor::visibleRectForLayerFlushing() const
         visibleRect = frameView->visibleContentRect();
 
     if (auto exposedRectInViewCoordinates = frameView->viewExposedRect())
-        visibleRect.intersect(exposedRectInViewCoordinates->scaled(1 / frameView->visibleContentScaleFactor()));
+        visibleRect.intersect(exposedRectInViewCoordinates->raw().scaled(1 / frameView->visibleContentScaleFactor()));
 
     return visibleRect;
 #endif
@@ -1099,6 +1108,8 @@ bool RenderLayerCompositor::updateCompositingLayers(CompositingUpdateType update
 
     if (!m_compositing && (m_forceCompositingMode || (isRootFrameCompositor() && page().pageOverlayController().overlayCount())))
         enableCompositingMode(true);
+
+    updateRootBackgroundColorOrTransparency();
 
     bool isPageScroll = !updateRootArg || updateRootArg == &rootRenderLayer();
     CheckedPtr updateRoot = &rootRenderLayer();
@@ -1461,7 +1472,7 @@ void RenderLayerCompositor::computeCompositingRequirements(RenderLayer* ancestor
         LOG_WITH_STREAM(CompositingOverlap, stream << TextStream::Repeat(treeDepth * 2, ' ') << "layer " << &layer << " will share, pushed container " << overlapMap);
     }
 
-    auto backingSharingSnapshot = updateBackingSharingBeforeDescendantTraversal(backingSharingState, treeDepth, overlapMap, layer, layerExtent, willBeComposited, compositingState.stackingContextAncestor);
+    auto backingSharingSnapshot = updateBackingSharingBeforeDescendantTraversal(backingSharingState, treeDepth, overlapMap, layer, layerExtent, willBeComposited, protect(compositingState.stackingContextAncestor).get());
 
 #if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
     LayerListMutationDetector mutationChecker(layer);
@@ -1575,7 +1586,7 @@ void RenderLayerCompositor::computeCompositingRequirements(RenderLayer* ancestor
     }
 
     // Update layer state bits.
-    if (layer.reflectionLayer() && updateReflectionCompositingState(*layer.reflectionLayer(), &layer, queryData))
+    if (CheckedPtr reflectionLayer = layer.reflectionLayer(); reflectionLayer && updateReflectionCompositingState(*reflectionLayer, &layer, queryData))
         layer.setNeedsCompositingLayerConnection();
 
     // FIXME: clarify needsCompositingPaintOrderChildrenUpdate. If a composited layer gets a new ancestor, it needs geometry computations.
@@ -1588,7 +1599,7 @@ void RenderLayerCompositor::computeCompositingRequirements(RenderLayer* ancestor
 
     // Compute state passed to the caller.
     compositingState.updateWithDescendantStateAndLayer(currentState, layer, ancestorLayer, layerExtent);
-    updateBackingSharingAfterDescendantTraversal(backingSharingState, treeDepth, overlapMap, layer, layerExtent, compositingState.stackingContextAncestor, backingSharingSnapshot);
+    updateBackingSharingAfterDescendantTraversal(backingSharingState, treeDepth, overlapMap, layer, layerExtent, protect(compositingState.stackingContextAncestor).get(), backingSharingSnapshot);
 
     needsCompositingStatusUpdate |= layer.backingProviderLayerAtEndOfCompositingUpdate() != providedBackingLayer;
 
@@ -1597,7 +1608,7 @@ void RenderLayerCompositor::computeCompositingRequirements(RenderLayer* ancestor
     if (needsCompositingStatusUpdate)
         updateRepaintRectsAfterCompositingChange(layer, wasComposited, backingSharingState);
 
-    layer.setBackingProviderLayerAtEndOfCompositingUpdate(providedBackingLayer.get());
+    layer.setBackingProviderLayerAtEndOfCompositingUpdate(protect(providedBackingLayer.get()).get());
 
     bool layerContributesToOverlap = (currentState.compositingAncestor && !currentState.compositingAncestor->isRenderViewLayer()) || currentState.backingSharingAncestor;
     updateOverlapMap(overlapMap, layer, layerExtent, didPushOverlapContainer, layerContributesToOverlap, becameCompositedAfterDescendantTraversal && !descendantsAddedToOverlap);
@@ -1676,7 +1687,7 @@ void RenderLayerCompositor::traverseUnchangedSubtree(RenderLayer* ancestorLayer,
         LOG_WITH_STREAM(CompositingOverlap, stream << "unchangedSubtree: layer " << &layer << " will share, pushed container " << overlapMap);
     }
 
-    auto backingSharingSnapshot = updateBackingSharingBeforeDescendantTraversal(backingSharingState, treeDepth, overlapMap, layer, layerExtent, layerIsComposited, compositingState.stackingContextAncestor);
+    auto backingSharingSnapshot = updateBackingSharingBeforeDescendantTraversal(backingSharingState, treeDepth, overlapMap, layer, layerExtent, layerIsComposited, protect(compositingState.stackingContextAncestor).get());
 
 #if ASSERT_ENABLED || ENABLE(SECURITY_ASSERTIONS)
     LayerListMutationDetector mutationChecker(layer);
@@ -1702,7 +1713,7 @@ void RenderLayerCompositor::traverseUnchangedSubtree(RenderLayer* ancestorLayer,
 
     ASSERT(!currentState.fullPaintOrderTraversalRequired);
     compositingState.updateWithDescendantStateAndLayer(currentState, layer, ancestorLayer, layerExtent, true);
-    updateBackingSharingAfterDescendantTraversal(backingSharingState, treeDepth, overlapMap, layer, layerExtent, compositingState.stackingContextAncestor, backingSharingSnapshot);
+    updateBackingSharingAfterDescendantTraversal(backingSharingState, treeDepth, overlapMap, layer, layerExtent, protect(compositingState.stackingContextAncestor).get(), backingSharingSnapshot);
 
     bool layerContributesToOverlap = (currentState.compositingAncestor && !currentState.compositingAncestor->isRenderViewLayer()) || currentState.backingSharingAncestor;
     updateOverlapMap(overlapMap, layer, layerExtent, didPushOverlapContainer, layerContributesToOverlap);
@@ -1724,7 +1735,7 @@ void RenderLayerCompositor::collectViewTransitionNewContentLayers(RenderLayer& l
     if (!activeViewTransition)
         return;
 
-    auto* capturedElement = activeViewTransition->namedElements().find(layer.renderer().style().pseudoElementNameArgument());
+    auto* capturedElement = activeViewTransition->namedElements().get(layer.renderer().style().pseudoElementNameArgument());
     if (!capturedElement)
         return;
 
@@ -1747,6 +1758,63 @@ void RenderLayerCompositor::collectViewTransitionNewContentLayers(RenderLayer& l
         childList.append(Ref { *backing->childForSuperlayersExcludingViewTransitions() });
 }
 
+// A composited scroller clips every layer parented in its scrolled contents layer, but a layer whose containing block
+// is outside of the scroller should not be clipped by it, like position:fixed in a scrollable position:fixed element.
+static bool layerEscapesCompositedScrollerClip(const RenderLayer& layer, const RenderLayer& compositingAncestor)
+{
+    if (!layer.renderer().isOutOfFlowPositioned())
+        return false;
+
+    if (!GraphicsLayer::supportsLayerType(GraphicsLayer::Type::LayerPortal))
+        return false;
+
+    auto* compositingAncestorBacking = compositingAncestor.backing();
+    if (!compositingAncestorBacking || !compositingAncestorBacking->hasScrollingLayer())
+        return false;
+
+    bool escapes = false;
+    traverseAncestorLayers(layer, [&](const RenderLayer& ancestorLayer, bool isContainingBlockChain, bool) {
+        if (&ancestorLayer != &compositingAncestor)
+            return AncestorTraversal::Continue;
+
+        escapes = !ancestorLayerMayClip(layer, ancestorLayer, isContainingBlockChain);
+        return AncestorTraversal::Stop;
+    });
+    return escapes;
+}
+
+// A portal draws its layer above everything else in the scroller. So an escaping layer only gets a portal if it is already
+// topmost in the scroller's paint order, meaning the scroller's last children are escaping layers. An escaping layer with
+// something painted above it keeps being clipped by the scroller, so that the paint order stays right.
+// Returns the portals, in paint order.
+static Vector<Ref<GraphicsLayer>> updateClipEscapingPortals(const Vector<Ref<GraphicsLayer>>& scrollerChildren, const Vector<RenderLayer*>& clipEscapingLayers)
+{
+    HashSet<RefPtr<GraphicsLayer>> escapingChildren;
+    for (CheckedPtr layer : clipEscapingLayers) {
+        if (auto* backing = layer->backing())
+            escapingChildren.add(backing->childForSuperlayers());
+    }
+
+    // The scroller's children are in paint order, so its topmost children are at the end.
+    HashSet<RefPtr<GraphicsLayer>> topmostEscapingChildren;
+    for (auto& child : scrollerChildren | std::views::reverse) {
+        if (!escapingChildren.contains(child.ptr()))
+            break;
+        topmostEscapingChildren.add(child.ptr());
+    }
+
+    Vector<Ref<GraphicsLayer>> portalLayers;
+    for (CheckedPtr layer : clipEscapingLayers) {
+        auto* backing = layer->backing();
+        if (!backing)
+            continue;
+        backing->updateClipEscapeLayer(topmostEscapingChildren.contains(backing->childForSuperlayers()));
+        if (RefPtr portalLayer = backing->clipEscapeLayer())
+            portalLayers.append(portalLayer.releaseNonNull());
+    }
+    return portalLayers;
+}
+
 void RenderLayerCompositor::updateBackingAndHierarchy(RenderLayer& layer, Vector<Ref<GraphicsLayer>>& childLayersOfEnclosingLayer, UpdateBackingTraversalState& traversalState, ScrollingTreeState& scrollingTreeState, OptionSet<UpdateLevel> updateLevel)
 {
     layer.updateDescendantDependentFlags();
@@ -1760,7 +1828,8 @@ void RenderLayerCompositor::updateBackingAndHierarchy(RenderLayer& layer, Vector
     UpdateBackingTraversalState traversalStateForDescendants = traversalState.stateForDescendants();
     Vector<RenderLayer*> layersClippedByScrollers;
     Vector<RenderLayer*> compositedOverflowScrollLayers;
-    
+    Vector<RenderLayer*> clipEscapingLayers;
+
     if (layer.needsScrollingTreeUpdate())
         scrollingTreeState.needSynchronousScrollingReasonsUpdate = true;
 
@@ -1778,7 +1847,7 @@ void RenderLayerCompositor::updateBackingAndHierarchy(RenderLayer& layer, Vector
         
         if (layerNeedsUpdate || layer.needsCompositingConfigurationUpdate()) {
             bool hadClippingLayer = layerBacking->hasClippingLayer();
-            if (layerBacking->updateConfiguration(traversalState.compositingAncestor)) {
+            if (layerBacking->updateConfiguration(protect(traversalState.compositingAncestor).get())) {
                 layerNeedsUpdate = true; // We also need to update geometry.
                 layer.setNeedsCompositingLayerConnection();
                 // Composited children are positioned relative to parentForSublayers(), which changes with the clipping layer.
@@ -1791,7 +1860,7 @@ void RenderLayerCompositor::updateBackingAndHierarchy(RenderLayer& layer, Vector
         
         OptionSet<ScrollingNodeChangeFlags> scrollingNodeChanges = { ScrollingNodeChangeFlags::Layer };
         if (layerNeedsUpdate || layer.needsCompositingGeometryUpdate()) {
-            layerBacking->updateGeometry(traversalState.compositingAncestor);
+            layerBacking->updateGeometry(protect(traversalState.compositingAncestor).get());
             scrollingNodeChanges.add(ScrollingNodeChangeFlags::LayerGeometry);
         } else if (layer.needsScrollingTreeUpdate())
             scrollingNodeChanges.add(ScrollingNodeChangeFlags::LayerGeometry);
@@ -1809,13 +1878,14 @@ void RenderLayerCompositor::updateBackingAndHierarchy(RenderLayer& layer, Vector
 
         // FIXME: do based on dirty flags. Need to do this for changes of geometry, configuration and hierarchy.
         // Need to be careful to do the right thing when a scroll-coordinated layer loses a scroll-coordinated ancestor.
-        scrollingStateForDescendants.parentNodeID = updateScrollCoordinationForLayer(layer, traversalState.compositingAncestor, scrollingTreeState, scrollingNodeChanges);
+        scrollingStateForDescendants.parentNodeID = updateScrollCoordinationForLayer(layer, protect(traversalState.compositingAncestor).get(), scrollingTreeState, scrollingNodeChanges);
         scrollingStateForDescendants.hasParent = true;
         scrollingStateForDescendants.nextChildIndex = 0;
         
         traversalStateForDescendants.compositingAncestor = &layer;
         traversalStateForDescendants.layersClippedByScrollers = &layersClippedByScrollers;
         traversalStateForDescendants.overflowScrollLayers = &compositedOverflowScrollLayers;
+        traversalStateForDescendants.clipEscapingLayers = &clipEscapingLayers;
 
 #if !LOG_DISABLED
         logLayerInfo(layer, "updateBackingAndHierarchy"_s, traversalState.depth);
@@ -1845,6 +1915,12 @@ void RenderLayerCompositor::updateBackingAndHierarchy(RenderLayer& layer, Vector
 #if ENABLE(SPATIAL_PORTAL)
         // Same thing for `spatial: portal` elements.
         needsForegroundLayer = needsForegroundLayer || isSpatialPortal(layer.renderer());
+#if ENABLE(VIDEO)
+        if (!needsForegroundLayer && layerBacking && layerBacking->foregroundLayer() && is<RenderVideo>(layer.renderer()) && promotedSpatialPortalChildForLayer(layer))
+            needsForegroundLayer = true;
+#endif
+        if (layerBacking && layerBacking->portalSelectionLayer())
+            childList.append(Ref { *layerBacking->portalSelectionLayer() });
 #endif
         if (needsForegroundLayer && layerBacking && layerBacking->foregroundLayer())
             childList.append(Ref { *layerBacking->foregroundLayer() });
@@ -1858,8 +1934,8 @@ void RenderLayerCompositor::updateBackingAndHierarchy(RenderLayer& layer, Vector
     auto appendSVGSegmentLayerIfNecessary = [&](const RenderLayer& childLayer) {
         if (!layerBacking || !layerBacking->hasSVGPaintOrderSegments())
             return;
-        if (GraphicsLayer* segmentLayer = layerBacking->svgSegmentLayerAfterCompositedChild(childLayer))
-            childList.append(Ref { *segmentLayer });
+        if (RefPtr segmentLayer = layerBacking->svgSegmentLayerAfterCompositedChild(childLayer))
+            childList.append(segmentLayer.releaseNonNull());
     };
 
     if (requireDescendantTraversal) {
@@ -1896,6 +1972,8 @@ void RenderLayerCompositor::updateBackingAndHierarchy(RenderLayer& layer, Vector
 
             collectViewTransitionNewContentLayers(layer, childList);
 
+            auto clipEscapingPortalLayers = updateClipEscapingPortals(layerChildren, clipEscapingLayers);
+
             if (!widgetLayerAttachment.widgetLayersAttachedAsChildren) {
                 // If the layer has a clipping layer the overflow controls layers will be siblings of the clipping layer.
                 // Otherwise, the overflow control layers are normal children.
@@ -1907,6 +1985,8 @@ void RenderLayerCompositor::updateBackingAndHierarchy(RenderLayer& layer, Vector
                 adjustOverflowScrollbarContainerLayers(layer, compositedOverflowScrollLayers, layersClippedByScrollers, layerChildren);
                 RefPtr { layerBacking->parentForSublayers() }->setChildren(WTF::move(layerChildren));
             }
+
+            layerBacking->setClipEscapeLayers(WTF::move(clipEscapingPortalLayers));
         }
 
         // Layers that are captured in a view transition get manually parented to their pseudo in collectViewTransitionNewContentLayers.
@@ -1917,6 +1997,12 @@ void RenderLayerCompositor::updateBackingAndHierarchy(RenderLayer& layer, Vector
 
         if (!skipAddToEnclosing)
             childLayersOfEnclosingLayer.append(Ref { *layerBacking->childForSuperlayers() });
+
+        bool escapesScrollContainer = !skipAddToEnclosing && traversalState.compositingAncestor && layerEscapesCompositedScrollerClip(layer, *protect(traversalState.compositingAncestor));
+        if (escapesScrollContainer && traversalState.clipEscapingLayers)
+            traversalState.clipEscapingLayers->append(&layer);
+        else
+            layerBacking->updateClipEscapeLayer(false);
 
         if (layerBacking->hasAncestorClippingLayers() && layerBacking->ancestorClippingStack()->hasAnyScrollingLayers())
             traversalState.layersClippedByScrollers->append(&layer);
@@ -2199,7 +2285,8 @@ static bool styleAffectsLayerGeometry(const Style::ComputedStyle& style)
 {
     return !style.clip().isAuto()
         || !style.clipPath().isNone()
-        || style.border().hasBorderRadius();
+        || style.border().hasBorderRadius()
+        || style.hasBorderShape();
 }
 
 static bool filterOutsetsChanged(const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle)
@@ -2344,6 +2431,10 @@ void RenderLayerCompositor::layerStyleChanged(Style::Difference diff, RenderLaye
 
 #if HAVE(CORE_ANIMATION_SEPARATED_LAYERS)
     auto styleChangeAffectsSeparatedProperties = [](const Style::ComputedStyle* oldStyle, const Style::ComputedStyle& newStyle) {
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+        if ((oldStyle && oldStyle->prefersSpatialSceneLayer()) != newStyle.prefersSpatialSceneLayer())
+            return true;
+#endif
         if (!oldStyle)
             return newStyle.usedTransformStyle3D() == TransformStyle3D::Separated;
 
@@ -2385,7 +2476,7 @@ void RenderLayerCompositor::layerStyleChanged(Style::Difference diff, RenderLaye
         if (layer.isComposited()) {
             bool hitTestingStateChanged = oldStyle && (oldStyle->usedPointerEvents() != newStyle->usedPointerEvents());
             if (is<RenderWidget>(layer.renderer()) || hitTestingStateChanged) {
-                // For RenderWidgets this is necessary to get iframe layers hooked up in response to scheduleInvalidateStyleAndLayerComposition().
+                // For RenderWidgets this is necessary to get iframe layers hooked up in response to contentFrameCompositingChanged().
                 layer.setNeedsCompositingConfigurationUpdate();
             }
             // If we're changing to/from 0 opacity, then we need to reconfigure the layer since we try to
@@ -2447,7 +2538,7 @@ NODELETE static RenderLayerModelObject& rendererForCompositingTests(const Render
 
 void RenderLayerCompositor::updateRootContentLayerClipping()
 {
-    RefPtr { m_rootContentsLayer }->setMasksToBounds(!m_renderView->settings().backgroundShouldExtendBeyondPage());
+    RefPtr { m_rootContentsLayer }->setMasksToBounds(!m_renderView->pageSettings().backgroundShouldExtendBeyondPage);
 }
 
 void RenderLayerCompositor::updateRootContentsLayerAppliesPageScale()
@@ -2504,7 +2595,7 @@ bool RenderLayerCompositor::updateBacking(RenderLayer& layer, RequiresCompositin
         backingRequired = needsToBeComposited(layer, queryData) ? BackingRequired::Yes : BackingRequired::No;
     else {
         // Need to fetch viewportConstrainedNotCompositedReason, but without doing all the work that needsToBeComposited does.
-        requiresCompositingForPosition(rendererForCompositingTests(layer), layer, queryData);
+        requiresCompositingForPosition(protect(rendererForCompositingTests(layer)), layer, queryData);
     }
 
     OptionSet<UpdateBackingSharingFlags> updateBackingSharingFlags;
@@ -2680,17 +2771,6 @@ void RenderLayerCompositor::layerWillBeRemoved(RenderLayer& parent, RenderLayer&
     child.setNeedsCompositingLayerConnection();
 }
 
-RenderLayer* RenderLayerCompositor::enclosingNonStackingClippingLayer(const RenderLayer& layer) const
-{
-    for (auto* parent = layer.parent(); parent; parent = parent->parent()) {
-        if (parent->isStackingContext())
-            return nullptr;
-        if (parent->renderer().hasClipOrNonVisibleOverflow())
-            return parent;
-    }
-    return nullptr;
-}
-
 void RenderLayerCompositor::computeExtent(const LayerOverlapMap& overlapMap, const RenderLayer& layer, OverlapExtent& extent) const
 {
     if (extent.extentComputed)
@@ -2720,9 +2800,8 @@ void RenderLayerCompositor::computeExtent(const LayerOverlapMap& overlapMap, con
         // because it could be moved around without re-computing overlap.
         auto scrollInflated = m_renderView->frameView().fixedScrollableAreaBoundsInflatedForScrolling(extent.bounds);
         CheckedRef box = downcast<RenderBoxModelObject>(renderer);
-        StickyPositionViewportConstraints constraints;
-        auto constrainingRect = box->constrainingRectForStickyPosition();
-        box->computeStickyPositionConstraints(constraints, constrainingRect);
+        auto constraints = box->computeStickyPositionConstraints();
+        auto constrainingRect = constraints.constrainingRectAtLastLayout();
         auto stickyBounds = LayoutRect(constraints.computeStickyExtent());
         // extent.bounds includes the current sticky offset, but the sticky extent is relative to the box without that offset,
         // so remove the offset when positioning the sticky extent.
@@ -2787,7 +2866,7 @@ LayoutRect RenderLayerCompositor::computeClippedOverlapBounds(LayerOverlapMap& o
         auto& scopeLayer = scrollingScope.layer;
         clipRect = layer.backgroundClipRect(RenderLayer::ClipRectsContext(scopeLayer.ptr(), PaintingClipRects, { RenderLayer::ClipRectsOption::Temporary })).rect();
         if (!clipRect.isInfinite())
-            clipRect.setLocation(scopeLayer->convertToLayerCoords(&rootRenderLayer(), clipRect.location()));
+            clipRect.setLocation(protect(scopeLayer)->convertToLayerCoords(protect(rootRenderLayer()).ptr(), clipRect.location()));
     } else
         clipRect = layer.backgroundClipRect(RenderLayer::ClipRectsContext(&rootRenderLayer(), AbsoluteClipRects)).rect();
 
@@ -3358,9 +3437,10 @@ bool RenderLayerCompositor::needsToBeComposited(const RenderLayer& layer, Requir
 // FIXME: is clipsCompositingDescendants() an intrinsic reason?
 bool RenderLayerCompositor::requiresCompositingLayer(const RenderLayer& layer, RequiresCompositingData& queryData) const
 {
-    auto& renderer = rendererForCompositingTests(layer);
+    CheckedRef renderer = rendererForCompositingTests(layer);
 
-    if (!renderer.layer()) {
+    CheckedPtr rendererLayer = renderer->layer();
+    if (!rendererLayer) {
         ASSERT_NOT_REACHED();
         return false;
     }
@@ -3368,7 +3448,7 @@ bool RenderLayerCompositor::requiresCompositingLayer(const RenderLayer& layer, R
     // The root layer always has a compositing layer, but it may not have backing.
     if (requiresCompositingForTransform(renderer)
         || requiresCompositingForAnimation(renderer)
-        || requiresCompositingForPosition(renderer, *renderer.layer(), queryData)
+        || requiresCompositingForPosition(renderer, *rendererLayer, queryData)
         || requiresCompositingForCanvas(renderer)
         || requiresCompositingForFilters(renderer)
         || requiresCompositingForWillChange(renderer)
@@ -3377,23 +3457,52 @@ bool RenderLayerCompositor::requiresCompositingLayer(const RenderLayer& layer, R
         || requiresCompositingForVideo(renderer)
         || requiresCompositingForModel(renderer)
         || requiresCompositingForSpatialPortal(renderer)
-        || requiresCompositingForSpatialPortalHosting(*renderer.layer())
+        || requiresCompositingForSpatialPortalHosting(*rendererLayer)
         || requiresCompositingForScreenCaptureProtection(renderer)
+        || requiresCompositingForPreferredSpatialScene(renderer)
         || requiresCompositingForFrame(renderer, queryData)
         || requiresCompositingForPlugin(renderer, queryData)
-        || requiresCompositingForOverflowScrolling(*renderer.layer(), queryData)
-        || requiresCompositingForAnchorPositioning(*renderer.layer())) {
+        || requiresCompositingForOverflowScrolling(*rendererLayer, queryData)
+        || requiresCompositingForAnchorPositioning(*rendererLayer)) {
         queryData.intrinsic = true;
         return true;
     }
     return false;
 }
 
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(VIDEO)
+static bool isInsideMediaControlsInPromotedSpatialPortalChild(const RenderLayer& layer)
+{
+    if (!layer.renderer().settings().spatialPortalEnabled())
+        return false;
+
+    RefPtr element = layer.renderer().element();
+    if (!element || !element->isInUserAgentShadowTree())
+        return false;
+
+    RefPtr shadowHost = element->shadowHost();
+    if (!is<HTMLVideoElement>(shadowHost))
+        return false;
+
+    CheckedPtr videoRenderer = dynamicDowncast<RenderLayerModelObject>(shadowHost->renderer());
+    CheckedPtr videoLayer = videoRenderer ? videoRenderer->layer() : nullptr;
+    if (!videoLayer)
+        return false;
+
+    return !!RenderLayerCompositor::promotedSpatialPortalChildForLayer(*videoLayer);
+}
+#endif
+
 bool RenderLayerCompositor::canBeComposited(const RenderLayer& layer) const
 {
     if (m_hasAcceleratedCompositing && layer.isSelfPaintingLayer()) {
         if (layer.renderer().isSkippedContent())
             return false;
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(VIDEO)
+        if (isInsideMediaControlsInPromotedSpatialPortalChild(layer))
+            return false;
+#endif
 
         // Drawable canvas descendants can only be recorded.
         if (layer.isInsideDrawableCanvas())
@@ -3468,6 +3577,7 @@ bool RenderLayerCompositor::requiresOwnBackingStore(const RenderLayer& layer, co
         || requiresCompositingForSpatialPortal(renderer)
         || requiresCompositingForSpatialPortalHosting(layer)
         || requiresCompositingForScreenCaptureProtection(renderer)
+        || requiresCompositingForPreferredSpatialScene(renderer)
         || requiresCompositingForFrame(renderer, queryData)
         || requiresCompositingForPlugin(renderer, queryData)
         || requiresCompositingForOverflowScrolling(layer, queryData)
@@ -3553,7 +3663,7 @@ OptionSet<CompositingReason> RenderLayerCompositor::reasonsForCompositing(const 
     if (requiresCompositingForAnchorPositioning(*renderer->layer()))
         reasons.add(CompositingReason::AnchorPositioning);
 
-    if (requiresCompositingForSpatialPortalHosting(*renderer->layer()))
+    if (requiresCompositingForSpatialPortalHosting(*protect(renderer->layer())))
         reasons.add(CompositingReason::SpatialPortalHosting);
 
     switch (renderer->layer()->indirectCompositingReason()) {
@@ -3678,7 +3788,7 @@ static bool canUseDescendantClippingLayer(const RenderLayer& layer)
 
     // We can only use the "descendant clipping layer" strategy when the clip rect is entirely within
     // the border box, because of interactions with border-radius clipping and compositing.
-    if (auto* renderer = layer.renderBox(); renderer && renderer->hasClip()) {
+    if (CheckedPtr renderer = layer.renderBox(); renderer && renderer->hasClip()) {
         auto borderBoxRect = renderer->borderBoxRect();
         auto clipRect = renderer->clipRect({ });
         
@@ -3804,10 +3914,10 @@ Vector<CompositedClipData> RenderLayerCompositor::computeAncestorClippingStack(c
                 if (box->usedStyle().hasBorderRadius())
                     cornerCurvatures = Paint::BorderShapePainter::shapeForBorderRect(box->usedStyle(), box->borderBoxRect()).cornerCurvatures();
 
-                CompositedClipData clipData { const_cast<RenderLayer*>(&ancestorLayer), clipRoundedRect, true, cornerCurvatures };
+                CompositedClipData clipData { const_cast<RenderLayer*>(&ancestorLayer), clipRoundedRect, true, cornerCurvatures, box->style().hasBorderShape() };
                 newStack.insert(0, WTF::move(clipData));
                 currentClippedLayer = &ancestorLayer;
-            } else if (box->hasNonVisibleOverflow() && box->usedStyle().hasBorderRadius()) {
+            } else if (box->hasNonVisibleOverflow() && box->usedStyle().hasBorderRadiusOrBorderShape()) {
                 if (haveNonScrollableClippingIntermediateLayer) {
                     pushNonScrollableClip(*currentClippedLayer, ancestorLayer);
                     haveNonScrollableClippingIntermediateLayer = false;
@@ -3821,7 +3931,7 @@ Vector<CompositedClipData> RenderLayerCompositor::computeAncestorClippingStack(c
                 rect.moveBy(-offset);
                 clipRoundedRect.setRect(rect);
 
-                CompositedClipData clipData { const_cast<RenderLayer*>(&ancestorLayer), clipRoundedRect, false, borderShape.cornerCurvatures() };
+                CompositedClipData clipData { const_cast<RenderLayer*>(&ancestorLayer), clipRoundedRect, false, borderShape.cornerCurvatures(), box->style().hasBorderShape() };
                 newStack.insert(0, WTF::move(clipData));
                 currentClippedLayer = &ancestorLayer;
             } else
@@ -3886,6 +3996,10 @@ bool RenderLayerCompositor::isCompositedPlugin(const RenderObject& renderer)
 #if HAVE(CORE_ANIMATION_SEPARATED_LAYERS)
 bool RenderLayerCompositor::isSeparated(const RenderObject& renderer)
 {
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+    if (renderer.style().prefersSpatialSceneLayer())
+        return true;
+#endif
     return renderer.style().usedTransformStyle3D() == TransformStyle3D::Separated;
 }
 #endif
@@ -3896,13 +4010,13 @@ bool RenderLayerCompositor::isSpatialPortal(const RenderObject& renderer)
     CheckedPtr renderElement = dynamicDowncast<RenderElement>(renderer);
     if (!renderElement)
         return false;
-    RefPtr element = renderElement->element();
+    auto* element = renderElement->element();
     return element && element->establishesSpatialPortal();
 }
 
-const RenderLayer* RenderLayerCompositor::spatialPortalReachableFrom(const RenderLayer& layer)
+CheckedPtr<const RenderLayer> RenderLayerCompositor::spatialPortalReachableFrom(const RenderLayer& layer)
 {
-    for (auto* current = &layer; current; current = current->parent()) {
+    for (CheckedPtr current = &layer; current; current = current->parent()) {
         if (isSpatialPortal(current->renderer()))
             return current;
         if (current->transform() || current->participatesInPreserve3D())
@@ -3911,7 +4025,7 @@ const RenderLayer* RenderLayerCompositor::spatialPortalReachableFrom(const Rende
     return nullptr;
 }
 
-const RenderLayer* RenderLayerCompositor::spatialPortalForPromotedChild(const RenderLayer& layer)
+CheckedPtr<const RenderLayer> RenderLayerCompositor::spatialPortalForPromotedChild(const RenderLayer& layer)
 {
     if (!layer.renderer().settings().spatialPortalEnabled())
         return nullptr;
@@ -3928,13 +4042,13 @@ bool RenderLayerCompositor::isPromotedSpatialPortalChild(const RenderLayer& laye
     return !!spatialPortalForPromotedChild(layer);
 }
 
-RenderLayer* RenderLayerCompositor::promotedSpatialPortalChildForLayer(RenderLayer& layer)
+CheckedPtr<RenderLayer> RenderLayerCompositor::promotedSpatialPortalChildForLayer(RenderLayer& layer)
 {
     if (!layer.renderer().settings().spatialPortalEnabled())
         return nullptr;
 
-    RenderLayer* pendingPromotedChild = nullptr;
-    for (auto* current = &layer; current; current = current->parent()) {
+    CheckedPtr<RenderLayer> pendingPromotedChild;
+    for (CheckedPtr current = &layer; current; current = current->parent()) {
         if (isSpatialPortal(current->renderer()))
             return pendingPromotedChild;
 
@@ -4021,14 +4135,15 @@ bool RenderLayerCompositor::requiresCompositingForTransform(RenderLayerModelObje
     }
 #endif
     
+    CheckedRef style = renderer.style();
     switch (compositingPolicy) {
     case CompositingPolicy::Normal:
-        return renderer.style().has3DTransformOperation();
+        return style->has3DTransformOperation();
     case CompositingPolicy::Conservative:
         // Continue to allow pages to avoid the very slow software filter path.
-        if (renderer.style().has3DTransformOperation() && renderer.hasFilter())
+        if (style->has3DTransformOperation() && renderer.hasFilter())
             return true;
-        return !styleTransformOperationsAreRepresentableIn2D(renderer.style());
+        return !styleTransformOperationsAreRepresentableIn2D(style);
     }
     return false;
 }
@@ -4232,6 +4347,16 @@ bool RenderLayerCompositor::requiresCompositingForModel(RenderLayerModelObject& 
     return false;
 }
 
+bool RenderLayerCompositor::requiresCompositingForPreferredSpatialScene(RenderLayerModelObject& renderer) const
+{
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+    return renderer.style().prefersSpatialSceneLayer();
+#else
+    UNUSED_PARAM(renderer);
+    return false;
+#endif
+}
+
 bool RenderLayerCompositor::requiresCompositingForScreenCaptureProtection(RenderLayerModelObject& renderer) const
 {
     CheckedPtr innerBlock = dynamicDowncast<RenderTextControlInnerBlock>(renderer);
@@ -4341,7 +4466,7 @@ bool RenderLayerCompositor::requiresCompositingForPosition(RenderLayerModelObjec
     if (isFixed && !layer.isStackingContext())
         return false;
     
-    bool isSticky = renderer.isInFlowPositioned() && position == PositionType::Sticky;
+    bool isSticky = renderer.isInFlowPositioned() && position == Style::PositionType::Sticky;
     if (!isFixed && !isSticky)
         return false;
 
@@ -4813,6 +4938,13 @@ bool RenderLayerCompositor::needsContentsCompositingLayer(const RenderLayer& lay
     // DOM content goes in the foreground layer by default, the content layer will be a StereoLayer for models.
     if (isSpatialPortal(layer.renderer()))
         return true;
+
+#if ENABLE(VIDEO)
+    if (CheckedPtr renderVideo = dynamicDowncast<RenderVideo>(layer.renderer()); renderVideo && renderVideo->shouldDisplayVideo() && promotedSpatialPortalChildForLayer(const_cast<RenderLayer&>(layer))) {
+        if (layer.hasVisibleDescendant() || renderVideo->firstChild())
+            return true;
+    }
+#endif
 #endif
 
     return false;
@@ -4885,7 +5017,7 @@ bool RenderLayerCompositor::needsFixedRootBackgroundLayer(const RenderLayer& lay
     if (!layer.isRenderViewLayer())
         return false;
 
-    if (m_renderView->settings().fixedBackgroundsPaintRelativeToDocument())
+    if (m_renderView->pageSettings().fixedBackgroundsPaintRelativeToDocument)
         return false;
 
     return supportsFixedRootBackgroundCompositing() && m_renderView->rootBackgroundIsEntirelyFixed();
@@ -5045,7 +5177,7 @@ bool RenderLayerCompositor::requiresContentShadowLayer() const
         return false;
 
     // If the background is going to extend, then it doesn't make sense to have a shadow layer.
-    if (m_renderView->settings().backgroundShouldExtendBeyondPage())
+    if (m_renderView->pageSettings().backgroundShouldExtendBeyondPage)
         return false;
 
     // On Mac, we want a content shadow layer if we're using tiled drawing and can scroll.
@@ -5069,7 +5201,7 @@ GraphicsLayer* RenderLayerCompositor::updateLayerForTopOverhangImage(bool wantsL
     if (!m_layerForTopOverhangImage) {
         m_layerForTopOverhangImage = GraphicsLayer::create(graphicsLayerFactory(), *this);
         protect(m_layerForTopOverhangImage)->setName(MAKE_STATIC_STRING_IMPL("top overhang (image)"));
-        RefPtr { m_scrolledContentsLayer }->addChildBelow(*m_layerForTopOverhangImage, m_rootContentsLayer.get());
+        RefPtr { m_scrolledContentsLayer }->addChildBelow(*m_layerForTopOverhangImage, protect(m_rootContentsLayer).get());
     }
 
     return m_layerForTopOverhangImage.get();
@@ -5112,7 +5244,7 @@ GraphicsLayer* RenderLayerCompositor::updateLayerForBottomOverhangArea(bool want
         layerForBottomOverhangArea = GraphicsLayer::create(graphicsLayerFactory(), *this);
         m_layerForBottomOverhangArea = layerForBottomOverhangArea;
         layerForBottomOverhangArea->setName(MAKE_STATIC_STRING_IMPL("bottom overhang"));
-        RefPtr { m_scrolledContentsLayer }->addChildBelow(*layerForBottomOverhangArea, m_rootContentsLayer.get());
+        RefPtr { m_scrolledContentsLayer }->addChildBelow(*layerForBottomOverhangArea, protect(m_rootContentsLayer).get());
     }
 
     Ref frameView = m_renderView->frameView();
@@ -5143,7 +5275,7 @@ GraphicsLayer* RenderLayerCompositor::updateLayerForHeader(bool wantsLayer)
         layerForHeader = GraphicsLayer::create(graphicsLayerFactory(), *this);
         m_layerForHeader = layerForHeader;
         layerForHeader->setName(MAKE_STATIC_STRING_IMPL("header"));
-        RefPtr { m_scrolledContentsLayer }->addChildAbove(*layerForHeader, m_rootContentsLayer.get());
+        RefPtr { m_scrolledContentsLayer }->addChildAbove(*layerForHeader, protect(m_rootContentsLayer).get());
     }
 
     Ref frameView = m_renderView->frameView();
@@ -5184,7 +5316,7 @@ GraphicsLayer* RenderLayerCompositor::updateLayerForFooter(bool wantsLayer)
         layerForFooter = GraphicsLayer::create(graphicsLayerFactory(), *this);
         m_layerForFooter = layerForFooter;
         layerForFooter->setName(MAKE_STATIC_STRING_IMPL("footer"));
-        RefPtr { m_scrolledContentsLayer }->addChildAbove(*layerForFooter, m_rootContentsLayer.get());
+        RefPtr { m_scrolledContentsLayer }->addChildAbove(*layerForFooter, protect(m_rootContentsLayer).get());
     }
 
     float totalContentHeight = m_rootContentsLayer->size().height() + frameView->headerHeight() + frameView->footerHeight();
@@ -5208,7 +5340,7 @@ void RenderLayerCompositor::updateLayerForOverhangAreasBackgroundColor()
 
     Color backgroundColor;
 
-    if (m_renderView->settings().backgroundShouldExtendBeyondPage()) {
+    if (m_renderView->pageSettings().backgroundShouldExtendBeyondPage) {
         backgroundColor = ([&] {
             if (auto underPageBackgroundColorOverride = page().underPageBackgroundColorOverride(); underPageBackgroundColorOverride.isValid())
                 return underPageBackgroundColorOverride;
@@ -5294,6 +5426,16 @@ void RenderLayerCompositor::updateRootContentsLayerBackgroundColor()
         rootContentsLayer->setBackgroundColor(Color());
 }
 
+void RenderLayerCompositor::updateRootBackgroundColorOrTransparency()
+{
+    // Root and body style changes report themselves, but the root background also depends on the frame view
+    // and on which renderer provides it. A view that doesn't paint a base background, like most iframes,
+    // keeps its initial state.
+    if (!m_renderView->shouldPaintBaseBackground())
+        return;
+    rootBackgroundColorOrTransparencyChanged();
+}
+
 void RenderLayerCompositor::rootBackgroundColorOrTransparencyChanged()
 {
     if (!usesCompositing())
@@ -5302,7 +5444,7 @@ void RenderLayerCompositor::rootBackgroundColorOrTransparencyChanged()
     Color backgroundColor;
     bool isTransparent = viewHasTransparentBackground(&backgroundColor);
     
-    Color extendedBackgroundColor = m_renderView->settings().backgroundShouldExtendBeyondPage() ? backgroundColor : Color();
+    Color extendedBackgroundColor = m_renderView->pageSettings().backgroundShouldExtendBeyondPage ? backgroundColor : Color();
     
     bool transparencyChanged = m_viewBackgroundIsTransparent != isTransparent;
     bool backgroundColorChanged = m_viewBackgroundColor != backgroundColor;
@@ -5392,7 +5534,7 @@ void RenderLayerCompositor::updateOverflowControlsLayers()
             contentShadowLayer->setAnchorPoint(FloatPoint3D());
             contentShadowLayer->setCustomAppearance(GraphicsLayer::CustomAppearance::ScrollingShadow);
 
-            RefPtr { m_scrolledContentsLayer }->addChildBelow(contentShadowLayer.copyRef(), m_rootContentsLayer.get());
+            RefPtr { m_scrolledContentsLayer }->addChildBelow(contentShadowLayer.copyRef(), protect(m_rootContentsLayer).get());
         }
     } else
         GraphicsLayer::unparentAndClear(m_contentShadowLayer);
@@ -5613,7 +5755,7 @@ void RenderLayerCompositor::attachRootLayer(RootLayerAttachment attachment)
             // The layer will get hooked up via RenderLayerBacking::updateConfiguration()
             // for the frame's renderer in the parent document.
             if (RefPtr ownerElement = m_renderView->document().ownerElement()) {
-                ownerElement->scheduleInvalidateStyleAndLayerComposition();
+                ownerElement->contentFrameCompositingChanged();
                 if (CheckedPtr renderer = ownerElement->renderer())
                     renderer->repaint();
             }
@@ -5648,7 +5790,7 @@ void RenderLayerCompositor::detachRootLayer()
             RefPtr { m_rootContentsLayer }->removeFromParent();
 
         if (RefPtr ownerElement = m_renderView->document().ownerElement())
-            ownerElement->scheduleInvalidateStyleAndLayerComposition();
+            ownerElement->contentFrameCompositingChanged();
 
         if (auto frameRootScrollingNodeID = m_renderView->frameView().scrollingNodeID()) {
             if (RefPtr scrollingCoordinator = this->scrollingCoordinator()) {
@@ -5707,7 +5849,7 @@ void RenderLayerCompositor::notifyIFramesOfCompositingChange()
     // Compositing affects the answer to RenderIFrame::requiresAcceleratedCompositing(), so
     // we need to schedule a style recalc in our parent document.
     if (RefPtr ownerElement = m_renderView->document().ownerElement())
-        ownerElement->scheduleInvalidateStyleAndLayerComposition();
+        ownerElement->contentFrameCompositingChanged();
 }
 
 bool RenderLayerCompositor::layerHas3DContent(const RenderLayer& layer) const
@@ -5816,8 +5958,7 @@ StickyPositionViewportConstraints RenderLayerCompositor::computeStickyViewportCo
         return { };
     }
 
-    StickyPositionViewportConstraints constraints;
-    renderer.computeStickyPositionConstraints(constraints, renderer.constrainingRectForStickyPosition());
+    auto constraints = renderer.computeStickyPositionConstraints();
 
     constraints.setViewportRectAtLastLayout(m_renderView->frameView().rectForFixedPositionLayout());
     constraints.setLayerPositionAtLastLayout(scrollingNodeLayer->position());
@@ -6108,7 +6249,7 @@ std::optional<ScrollingNodeID> RenderLayerCompositor::updateScrollingNodeForView
     RefPtr scrollingCoordinator = this->scrollingCoordinator();
 
     auto nodeType = ScrollingNodeType::Fixed;
-    if (layer.renderer().style().position() == PositionType::Sticky)
+    if (layer.renderer().style().position() == Style::PositionType::Sticky)
         nodeType = ScrollingNodeType::Sticky;
     else
         ASSERT(layer.renderer().isFixedPositioned());
@@ -6404,7 +6545,7 @@ void RenderLayerCompositor::updateSynchronousScrollingNodes()
     if (!hasCoordinatedScrolling())
         return;
 
-    if (m_renderView->settings().fixedBackgroundsPaintRelativeToDocument())
+    if (m_renderView->pageSettings().fixedBackgroundsPaintRelativeToDocument)
         return;
 
     RefPtr scrollingCoordinator = this->scrollingCoordinator();

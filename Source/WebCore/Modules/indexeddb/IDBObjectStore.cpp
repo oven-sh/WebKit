@@ -324,8 +324,9 @@ ExceptionOr<Ref<IDBRequest>> IDBObjectStore::putForCursorUpdate(JSGlobalObject& 
     return putOrAdd(state, value, WTF::move(key), IndexedDB::ObjectStoreOverwriteMode::OverwriteForCursor, InlineKeyCheck::DoNotPerform, WTF::move(serializedValue));
 }
 
-ExceptionOr<Ref<IDBRequest>> IDBObjectStore::putOrAdd(JSGlobalObject& state, JSValue value, RefPtr<IDBKey> key, IndexedDB::ObjectStoreOverwriteMode overwriteMode, InlineKeyCheck inlineKeyCheck, RefPtr<SerializedScriptValue>&& serializedValue)
+ExceptionOr<Ref<IDBRequest>> IDBObjectStore::putOrAdd(JSGlobalObject& state, JSValue value, RefPtr<IDBKey> key, IndexedDB::ObjectStoreOverwriteMode overwriteMode, InlineKeyCheck inlineKeyCheck, RefPtr<SerializedScriptValue>&& serializedValueMoveIn)
 {
+    RefPtr serializedValue = WTF::move(serializedValueMoveIn);
     VM& vm = state.vm();
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
@@ -514,9 +515,8 @@ ExceptionOr<Ref<IDBIndex>> IDBObjectStore::index(const String& indexName)
         return Exception { ExceptionCode::InvalidStateError, "Failed to execute 'index' on 'IDBObjectStore': The transaction is finished."_s };
 
     Locker locker { m_referencedIndexLock };
-    auto iterator = m_referencedIndexes.find(indexName);
-    if (iterator != m_referencedIndexes.end())
-        return Ref<IDBIndex> { *iterator->value };
+    if (RefPtr index = m_referencedIndexes.get(indexName))
+        return index.releaseNonNull();
 
     auto* info = m_info.infoForExistingIndex(indexName);
     if (!info)
@@ -709,14 +709,12 @@ void IDBObjectStore::rollbackForVersionChangeAbort()
         if (!m_info.hasIndex(iterator.key))
             return false;
         auto name = iterator.value->info().name();
-        auto result = m_referencedIndexes.add(name, nullptr);
-        if (!result.isNewEntry)
-            indexesToDelete.append(std::exchange(result.iterator->value, nullptr));
-        result.iterator->value = std::exchange(iterator.value, nullptr);
+        if (auto previousIndex = std::exchange(m_referencedIndexes.add(name, nullptr).iterator->value, std::exchange(iterator.value, nullptr)))
+            indexesToDelete.append(WTF::move(previousIndex));
         return true;
     });
 
-    for (auto& index : m_referencedIndexes.values())
+    for (auto& index : borrow(m_referencedIndexes).values())
         index->rollbackInfoForVersionChangeAbort();
 
     for (auto& index : borrow(indexesToDelete)) {

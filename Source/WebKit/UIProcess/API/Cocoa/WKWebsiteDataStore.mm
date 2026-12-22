@@ -32,6 +32,7 @@
 #import "BackgroundFetchState.h"
 #import "BaseBoardSPI.h"
 #import "CompletionHandlerCallChecker.h"
+#import "LoginDetectionMethod.h"
 #import "NetworkProcessProxy.h"
 #import "SecurityFlagsController.h"
 #import "ShouldGrandfatherStatistics.h"
@@ -48,6 +49,7 @@
 #import "WebNotification.h"
 #import "WebNotificationManagerProxy.h"
 #import "WebPageProxy.h"
+#import "WebPrivacyHelpers.h"
 #import "WebPushDaemonConstants.h"
 #import "WebPushMessage.h"
 #import "WebResourceLoadStatisticsStore.h"
@@ -61,8 +63,10 @@
 #import <WebCore/Credential.h>
 #import <WebCore/RegistrableDomain.h>
 #import <WebCore/ResourceResponse.h>
+#import <WebCore/SecurityOrigin.h>
 #import <WebCore/SerializedCryptoKeyWrap.h>
 #import <WebCore/ServiceWorkerClientData.h>
+#import <WebCore/Site.h>
 #import <WebCore/WebCoreObjCExtras.h>
 #import <WebCore/WebCorePersistentCoders.h>
 #import <wtf/BlockPtr.h>
@@ -113,7 +117,12 @@ public:
         , m_hasDidExceedMemoryFootprintThresholdSelector([m_delegate.get() respondsToSelector:@selector(websiteDataStore:domain:didExceedMemoryFootprintThreshold:withPageCount:processLifetime:inForeground:wasPrivateRelayed:canSuspend:)])
         , m_hasWebCryptoMasterKeySelector([m_delegate.get() respondsToSelector:@selector(webCryptoMasterKey:)])
         , m_hasDidPerformEvictionForDomainsSelector([m_delegate.get() respondsToSelector:@selector(didEvictDataForDomains:)])
+        , m_hasDidDetectPossibleLoginSelector([m_delegate.get() respondsToSelector:@selector(websiteDataStore:didDetectPossibleLoginOnDomain:method:isKnownHighValueDomain:)])
     {
+#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+        if (m_hasDidDetectPossibleLoginSelector)
+            WebKit::HighValueFraudTargetDomainsController::singleton();
+#endif
     }
 
 private:
@@ -145,6 +154,40 @@ private:
         [m_delegate.get() didEvictDataForDomains:array.get()];
     }
 
+    void didDetectPossibleLogin(const WebCore::Site& site, WebKit::LoginDetectionMethod loginMethod) final
+    {
+        ASSERT(!site.isEmpty());
+
+        RetainPtr dataStore = m_dataStore.get();
+        if (!m_hasDidDetectPossibleLoginSelector || !m_delegate || !dataStore || ![dataStore isPersistent])
+            return;
+
+        _WKLoginDetectionMethod method;
+        switch (loginMethod) {
+        case WebKit::LoginDetectionMethod::Autofill:
+            method = _WKLoginDetectionMethodAutofill;
+            break;
+        case WebKit::LoginDetectionMethod::Password:
+            method = _WKLoginDetectionMethodPassword;
+            break;
+        case WebKit::LoginDetectionMethod::OAuth:
+            method = _WKLoginDetectionMethodOAuth;
+            break;
+        case WebKit::LoginDetectionMethod::Passkey:
+            method = _WKLoginDetectionMethodPasskey;
+            break;
+        case WebKit::LoginDetectionMethod::LoginStatus:
+            method = _WKLoginDetectionMethodLoginStatus;
+            break;
+        }
+        bool isKnownHighValueDomain = false;
+#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+        isKnownHighValueDomain = WebKit::HighValueFraudTargetDomainsController::singleton().contains(site.domain());
+#endif
+        RELEASE_LOG(SiteIsolation, "WebsiteDataStoreClient::didDetectPossibleLogin: site %" SENSITIVE_LOG_STRING ", method %d, isKnownHighValueDomain %d", site.loggingString(), static_cast<int>(loginMethod), isKnownHighValueDomain);
+        [m_delegate.get() websiteDataStore:dataStore.get() didDetectPossibleLoginOnDomain:site.domain().string().createNSString().get() method:method isKnownHighValueDomain:isKnownHighValueDomain];
+    }
+
     void requestStorageSpace(const WebCore::SecurityOriginData& topOrigin, const WebCore::SecurityOriginData& frameOrigin, uint64_t quota, uint64_t currentSize, uint64_t spaceRequired, CompletionHandler<void(std::optional<uint64_t>)>&& completionHandler) final
     {
         if (!m_hasRequestStorageSpaceSelector || !m_delegate) {
@@ -160,14 +203,15 @@ private:
             completionHandler(quota);
         });
 
-        URL mainFrameURL { topOrigin.toString() };
-        URL frameURL { frameOrigin.toString() };
+        URL mainFrameURL { topOrigin.toString().impl() };
+        URL frameURL { frameOrigin.toString().impl() };
 
         [m_delegate.get() requestStorageSpace:mainFrameURL.createNSURL().get() frameOrigin:frameURL.createNSURL().get() quota:quota currentSize:currentSize spaceRequired:spaceRequired decisionHandler:decisionHandler.get()];
     }
 
-    void didReceiveAuthenticationChallenge(Ref<WebKit::AuthenticationChallengeProxy>&& challenge) final
+    void didReceiveAuthenticationChallenge(Ref<WebKit::AuthenticationChallengeProxy>&& challengeMoveIn) final
     {
+        Ref challenge = WTF::move(challengeMoveIn);
         if (!m_hasAuthenticationChallengeSelector || !m_delegate) {
             challenge->listener().completeChallenge(WebKit::AuthenticationChallengeDisposition::PerformDefaultHandling);
             return;
@@ -198,10 +242,10 @@ private:
                 return;
             checker->didCallCompletionHandler();
 
-            callback(RefPtr { newWebView._page.get() }.get());
+            callback(RefPtr { newWebView._page }.get());
         });
 
-        RetainPtr nsURL = URL { url }.createNSURL();
+        RetainPtr nsURL = URL { url.impl() }.createNSURL();
         auto apiOrigin = API::SecurityOrigin::create(serviceWorkerOrigin);
         [m_delegate.get() websiteDataStore:m_dataStore.get().get() openWindow:nsURL.get() fromServiceWorkerOrigin:protect(wrapper(apiOrigin.get())).get() completionHandler:completionHandler.get()];
     }
@@ -232,7 +276,7 @@ private:
         RetainPtr permissions = [m_delegate.get() notificationPermissionsForWebsiteDataStore:m_dataStore.get().get()];
         for (NSString *key in permissions.get()) {
             RetainPtr<NSNumber> value = permissions.get()[key];
-            auto originString = WebCore::SecurityOriginData::fromURL(URL(key)).toString();
+            auto originString = WebCore::SecurityOriginData::fromURL(URL(StringImpl::create(key))).toString();
             if (originString.isEmpty()) {
                 RELEASE_LOG(Push, "[WKWebsiteDataStoreDelegate notificationPermissionsForWebsiteDataStore:] returned a URL string that could not be parsed into a security origin. Skipping.");
                 continue;
@@ -306,8 +350,8 @@ private:
             completionHandler(result);
         });
 
-        URL mainFrameURL { topOrigin.toString() };
-        URL frameURL { frameOrigin.toString() };
+        URL mainFrameURL { topOrigin.toString().impl() };
+        URL frameURL { frameOrigin.toString().impl() };
 
         [m_delegate.get() requestBackgroundFetchPermission:mainFrameURL.createNSURL().get() frameOrigin:frameURL.createNSURL().get() decisionHandler:decisionHandler.get()];
     }
@@ -364,6 +408,7 @@ private:
     bool m_hasDidExceedMemoryFootprintThresholdSelector { false };
     bool m_hasWebCryptoMasterKeySelector { false };
     bool m_hasDidPerformEvictionForDomainsSelector { false };
+    bool m_hasDidDetectPossibleLoginSelector { false };
 };
 
 #if PLATFORM(IOS)
@@ -970,7 +1015,7 @@ struct WKWebsiteData {
         return;
     }
 
-    RefPtr page = [webView _page].get();
+    RefPtr page = [webView _page];
     if (!page) {
         completionHandler(nil);
         return;
@@ -989,7 +1034,7 @@ struct WKWebsiteData {
     if (!webView)
         return;
 
-    if (RefPtr page = [webView _page].get())
+    if (RefPtr page = [webView _page])
         page->clearLoadedSubresourceDomains();
 }
 
@@ -1125,6 +1170,26 @@ struct WKWebsiteData {
 - (void)_setLinkDecorationFilteringDataForTesting:(NSArray<NSString *> *)queryParameters completionHandler:(void (^)(void))completionHandler
 {
     protect(*_websiteDataStore)->setLinkDecorationFilteringDataForTesting(makeVector<String>(queryParameters), makeBlockPtr(completionHandler));
+}
+
+- (void)_setDocumentURLMutationDataForTesting:(NSString *)json completionHandler:(void (^)(void))completionHandler
+{
+    protect(*_websiteDataStore)->setDocumentURLMutationDataForTesting(json, makeBlockPtr(completionHandler));
+}
+
+- (void)_setResolvedCNAMEChainForTesting:(NSArray<NSString *> *)cnameChain forHost:(NSString *)host completionHandler:(void (^)(void))completionHandler
+{
+    protect(*_websiteDataStore)->setResolvedCNAMEChainForTesting(host, makeVector<String>(cnameChain), makeBlockPtr(completionHandler));
+}
+
+- (void)_setScriptSourceProfilingAlwaysProfileForTesting:(BOOL)alwaysProfile completionHandler:(void (^)(void))completionHandler
+{
+#if ENABLE(SCRIPT_SOURCE_PROFILING) && ENABLE(IPC_TESTING_API)
+    protect(*_websiteDataStore)->setScriptSourceProfilingAlwaysProfileForTesting(alwaysProfile, makeBlockPtr(completionHandler));
+#else
+    UNUSED_PARAM(alwaysProfile);
+    completionHandler();
+#endif
 }
 
 - (void)_setPrivateTokenIPCForTesting:(bool)enabled
@@ -1328,7 +1393,39 @@ struct WKWebsiteData {
     });
 }
 
--(void)_processWebCorePersistentNotificationClick:(const WebCore::NotificationData&)constNotificationData completionHandler:(void(^)(bool))completionHandler
+- (void)_processPendingWebPushWorkWithCompletionHandler:(void(^)(void))completionHandler
+{
+    RELEASE_LOG(Push, "Getting pending notification clicks");
+
+    protect(protect(*_websiteDataStore)->networkProcess())->getPendingNotificationClicks(_websiteDataStore->sessionID(), [protectedSelf = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](Vector<WebCore::NotificationData>&& notifications) mutable {
+        RELEASE_LOG(Push, "Processing %zu pending notification clicks", notifications.size());
+
+        Ref aggregator = CallbackAggregator::create([protectedSelf, completionHandler = WTF::move(completionHandler)] {
+            [protectedSelf _processPendingPushMessagesWithCompletionHandler:completionHandler.get()];
+        });
+
+        for (auto& notificationData : borrow(notifications))
+            [protectedSelf _processWebCorePersistentNotificationClick:notificationData completionHandler:makeBlockPtr([aggregator](bool) { }).get()];
+    });
+}
+
+- (void)_processPendingPushMessagesWithCompletionHandler:(void(^)(void))completionHandler
+{
+#if ENABLE(WEB_PUSH_NOTIFICATIONS)
+    if (protect(*_websiteDataStore)->builtInNotificationsEnabled()) {
+        [self _handleNextPushMessageWithCompletionHandler:completionHandler];
+        return;
+    }
+#endif
+
+    [self _getPendingPushMessages:makeBlockPtr([protectedSelf = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](NSArray<NSDictionary *> *messages) mutable {
+        Ref aggregator = CallbackAggregator::create(WTF::move(completionHandler));
+        for (NSDictionary *message in messages)
+            [protectedSelf _processPushMessage:message completionHandler:makeBlockPtr([aggregator](bool) { }).get()];
+    }).get()];
+}
+
+- (void)_processWebCorePersistentNotificationClick:(const WebCore::NotificationData&)constNotificationData completionHandler:(void(^)(bool))completionHandler
 {
     WebCore::NotificationData notificationData = constNotificationData;
 
@@ -1342,7 +1439,7 @@ struct WKWebsiteData {
     }
 #endif
 
-    RELEASE_LOG(Push, "Sending persistent notification click from origin %" SENSITIVE_LOG_STRING " to network process to handle", makeUTF8CString(notificationData.originString));
+    RELEASE_LOG(Push, "Sending persistent notification click from origin %" SENSITIVE_LOG_STRING " to network process to handle", notificationData.originString);
 
     notificationData.sourceSession = _websiteDataStore->sessionID();
     protect(protect(*_websiteDataStore)->networkProcess())->processNotificationEvent(notificationData, WebCore::NotificationEventType::Click, [completionHandler = makeBlockPtr(completionHandler)] (bool wasProcessed) {
@@ -1365,7 +1462,7 @@ struct WKWebsiteData {
 
 -(void)_processWebCorePersistentNotificationClose:(const WebCore::NotificationData&)notificationData completionHandler:(void(^)(bool))completionHandler
 {
-    RELEASE_LOG(Push, "Sending persistent notification close from origin %" SENSITIVE_LOG_STRING " to network process to handle", makeUTF8CString(notificationData.originString));
+    RELEASE_LOG(Push, "Sending persistent notification close from origin %" SENSITIVE_LOG_STRING " to network process to handle", notificationData.originString);
 
     protect(protect(*_websiteDataStore)->networkProcess())->processNotificationEvent(notificationData, WebCore::NotificationEventType::Close, [completionHandler = makeBlockPtr(completionHandler)] (bool wasProcessed) {
         RELEASE_LOG(Push, "Notification close event processing complete. Callback result: %d", wasProcessed);
@@ -1560,6 +1657,24 @@ struct WKWebsiteData {
     return nil;
 }
 
+- (void)_setSecurityOverridesInNetworkProcessForTesting:(NSDictionary<NSString *, NSString *> *)overrides completionHandler:(void(^)(void))completionHandler
+{
+#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD && HAVE(SECURITY_OVERRIDES)
+    std::optional<HashMap<String, String>> delivered;
+    if (overrides) {
+        delivered.emplace();
+        for (NSString *key in overrides)
+            delivered->set(key, overrides[key]);
+    }
+    protect(protect(*_websiteDataStore)->networkProcess())->setSecurityOverridesForTesting(WTF::move(delivered), [completionHandlerCopy = makeBlockPtr(completionHandler)] {
+        completionHandlerCopy();
+    });
+#else
+    UNUSED_PARAM(overrides);
+    completionHandler();
+#endif
+}
+
 + (void)_setWebPushActionHandler:(WKWebsiteDataStore *(^)(_WKWebPushAction *))handler
 {
 #if PLATFORM(IOS)
@@ -1643,6 +1758,14 @@ struct WKWebsiteData {
 {
     auto completionHandlerCopy = makeBlockPtr(completionHandler);
     protect(*_websiteDataStore)->loadersAwaitingWebProcessTransferCountForTesting([completionHandlerCopy = WTF::move(completionHandlerCopy)](auto result) {
+        completionHandlerCopy(result);
+    });
+}
+
+- (void)_webProcessConnectionCountForTesting:(void(^)(NSUInteger))completionHandler
+{
+    auto completionHandlerCopy = makeBlockPtr(completionHandler);
+    protect(*_websiteDataStore)->webProcessConnectionCountForTesting([completionHandlerCopy = WTF::move(completionHandlerCopy)](auto result) {
         completionHandlerCopy(result);
     });
 }

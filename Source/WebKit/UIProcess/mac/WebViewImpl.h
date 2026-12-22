@@ -91,6 +91,7 @@ OBJC_CLASS WKEditorUndoTarget;
 OBJC_CLASS WKFullScreenWindowController;
 OBJC_CLASS WKImageAnalysisOverlayViewDelegate;
 OBJC_CLASS WKImmediateActionController;
+OBJC_CLASS WKInspectorFrameHighlightView;
 OBJC_CLASS WKMouseTrackingObserver;
 OBJC_CLASS WKAppKitGestureController;
 OBJC_CLASS WKRevealItemPresenter;
@@ -233,7 +234,7 @@ public:
     void processDidExit();
     void pageClosed();
     void didRelaunchProcess();
-    NODELETE void scrollingCoordinatorWasCreated();
+    void scrollingCoordinatorWasCreated();
 
     void setDrawsBackground(bool);
     NODELETE bool drawsBackground() const;
@@ -261,6 +262,9 @@ public:
     bool isPointOnPDFHUD(WebCore::FloatPoint locationInView);
     RetainPtr<NSView> hitTestPDFHUD(WebCore::FloatPoint locationInView);
     bool isPointInScrollbar(CGPoint locationInView);
+
+    void frameInspectorHighlightsDidChange();
+    void frameInspectorHighlightPageGeometryMayHaveChanged();
 
     bool isViewVisible(NSView *);
 
@@ -445,6 +449,7 @@ public:
 
     enum class ContentRelativeChildViewsSuppressionType : uint8_t { Remove, Restore, TemporarilyRemove };
     void suppressContentRelativeChildViews(ContentRelativeChildViewsSuppressionType);
+    void mainFrameDidCommitLoad();
 
 #if HAVE(REDESIGNED_TEXT_CURSOR)
     void updateCursorAccessoryPlacement();
@@ -617,11 +622,11 @@ public:
 
     _WKWarningView *warningView() LIFETIME_BOUND { return m_warningView.get(); }
 
-    ViewGestureController* gestureController() const LIFETIME_BOUND { return m_gestureController.get(); }
-    ViewGestureController& ensureGestureController() LIFETIME_BOUND;
+    ViewGestureController* gestureController() const LIFETIME_BOUND_EXCEPT_FOR_SWIFT { return m_gestureController.get(); }
+    ViewGestureController& ensureGestureController() LIFETIME_BOUND_EXCEPT_FOR_SWIFT;
 #if HAVE(APPKIT_GESTURES_SUPPORT)
     WKAppKitGestureController *appKitGestureController() const LIFETIME_BOUND { return m_appKitGestureController.get(); }
-    void setTextSelectionDragGesture(NSGestureRecognizer *, void (^completionHandler)(NSDraggingSession *));
+    WKTextSelectionController *textSelectionController() const LIFETIME_BOUND { return m_textSelectionController.get(); }
     void invalidateCachedPositionInformation();
     void positionInformationDidChange(const InteractionInformationAtPosition&);
     void installClickHighlightView(NSView *);
@@ -1060,6 +1065,8 @@ private:
 
     HashMap<WebKit::PDFPluginIdentifier, RetainPtr<NSView<WKPDFHUDView>>> _pdfHUDViews;
 
+    RetainPtr<WKInspectorFrameHighlightView> m_inspectorFrameHighlightView;
+
     RetainPtr<WKShareSheet> _shareSheet;
 
 #if ENABLE(WEB_AUTHN)
@@ -1257,8 +1264,16 @@ private:
 
     // FIXME: Perhaps merge these types at some point?
 #if HAVE(APPKIT_GESTURES_SUPPORT)
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+    void selectionHandlesViewportWillChange(ContentRelativeChildViewsSuppressionType);
+    void selectionHandlesViewportChangeHysteresisFired(PAL::HysteresisState);
+#endif
+
     const RetainPtr<WKAppKitGestureController> m_appKitGestureController;
     const RetainPtr<WKTextSelectionController> m_textSelectionController;
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+    const std::unique_ptr<PAL::HysteresisActivity> m_selectionHandlesViewportChangeHysteresis;
+#endif
 #endif
 
 #if ENABLE(ADAPTIVE_DARK_MODE)
@@ -1270,12 +1285,12 @@ private:
 
 // FIXME: (rdar://173210238) Use `SWIFT_SHARED_REFERENCE(.incrementCheckedPtrCount, .decrementCheckedPtrCount)` when possible.
 
-inline void incrementCheckedPtrCountOnWebViewImpl(WebKit::WebViewImpl* obj)
+SWIFT_UNSAFE inline void incrementCheckedPtrCountOnWebViewImpl(WebKit::WebViewImpl* obj)
 {
     obj->incrementCheckedPtrCount();
 }
 
-inline void decrementCheckedPtrCountOnWebViewImpl(WebKit::WebViewImpl* obj)
+SWIFT_UNSAFE inline void decrementCheckedPtrCountOnWebViewImpl(WebKit::WebViewImpl* obj)
 {
     obj->decrementCheckedPtrCount();
 }

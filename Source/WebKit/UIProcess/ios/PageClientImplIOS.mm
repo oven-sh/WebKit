@@ -95,6 +95,7 @@
 #import <WebCore/TextIndicator.h>
 #import <WebCore/UTIRegistry.h>
 #import <WebCore/ValidationBubble.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cocoa/Entitlements.h>
@@ -228,7 +229,7 @@ bool PageClientImpl::canTakeForegroundAssertions()
 
     // If there is no run time limitation, then it means that the process is allowed to run for an extended
     // period of time in the background (e.g. a daemon) and we let such processes take foreground assertions.
-    return [RBSProcessHandle currentProcess].activeLimitations.runTime == RBSProcessTimeLimitationNone;
+    return [RBSProcessHandle currentProcess].activeLimitations.runTime == PAL::RBSProcessTimeLimitationNone;
 }
 
 bool PageClientImpl::isViewInWindow()
@@ -370,14 +371,14 @@ void PageClientImpl::toolTipChanged(const String&, const String& newToolTip)
 #endif
 }
 
-void PageClientImpl::decidePolicyForGeolocationPermissionRequest(WebFrameProxy& frame, const FrameInfoData& frameInfo, Function<void(bool)>& completionHandler)
+void PageClientImpl::decidePolicyForGeolocationPermissionRequest(WebFrameProxy& frame, const FrameInfoData& frameInfo, WebCore::AccuracyMode requestedAccuracyMode, Function<void(std::optional<WebCore::AccuracyMode>)>& completionHandler)
 {
     RefPtr mainFrame = frame.mainFrame();
     if (!mainFrame)
-        return std::exchange(completionHandler, nullptr)(false);
+        return std::exchange(completionHandler, nullptr)(std::nullopt);
     if (auto webView = this->webView()) {
         RetainPtr geolocationProvider = [protect(wrapper(webView->_page->configuration().processPool())) _geolocationProvider];
-        [geolocationProvider decidePolicyForGeolocationRequestFromOrigin:FrameInfoData { frameInfo } frameOrigin:frame.documentSecurityOriginData() topOrigin:mainFrame->documentSecurityOriginData() completionHandler:std::exchange(completionHandler, nullptr) view:webView.get()];
+        [geolocationProvider decidePolicyForGeolocationRequestFromOrigin:FrameInfoData { frameInfo } requestedAccuracy:requestedAccuracyMode frameOrigin:frame.documentSecurityOriginData() topOrigin:mainFrame->documentSecurityOriginData() completionHandler:std::exchange(completionHandler, nullptr) view:webView.get()];
     }
 }
 
@@ -410,7 +411,7 @@ void PageClientImpl::didCommitLoadForMainFrame(const String& mimeType, bool useC
 #endif
 
 #if ENABLE(SYSTEM_TEXT_EXTRACTION)
-    if (RefPtr page = [webView _page].get(); page && page->preferences().systemTextExtractionEnabled())
+    if (RefPtr page = [webView _page]; page && page->preferences().systemTextExtractionEnabled())
         [webView _addTextExtractionAnnotation];
 #endif
 }

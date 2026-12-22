@@ -46,6 +46,9 @@ public:
 
     NODELETE HTMLModelElement& modelElement() const;
 
+    // Synchronous, so the layer switches to a new player before the old one is destroyed.
+    void modelChanged();
+
 private:
     void element() const = delete;
     ASCIILiteral renderName() const final { return "RenderModel"_s; }
@@ -53,11 +56,7 @@ private:
     NaturalDimensions zoomedNaturalDimensions() const final;
 
     NODELETE bool requiresLayer() const final;
-    void updateFromElement() final;
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) final;
-    void paintReplaced(PaintInfo&, const LayoutPoint&) final;
-
-    void update();
+    void paintReplaced(PaintInfo&, const LayoutPoint&) const final;
 };
 
 } // namespace WebCore

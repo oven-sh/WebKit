@@ -1,9 +1,7 @@
 API/APICallbackFunction.h
 API/JSCallbackConstructor.cpp
 API/JSCallbackObject.h
-API/JSCallbackObjectFunctions.h
 API/JSClassRef.cpp
-API/JSObjectRef.cpp
 API/JSScript.mm
 API/JSTypedArray.cpp
 API/JSWrapperMap.mm
@@ -44,7 +42,6 @@ dfg/DFGJITCode.cpp
 dfg/DFGJITCompiler.cpp
 dfg/DFGJITCompiler.h
 dfg/DFGJITFinalizer.cpp
-dfg/DFGLazyJSValue.cpp
 dfg/DFGPlan.cpp
 dfg/DFGSpeculativeJIT.cpp
 dfg/DFGSpeculativeJIT.h

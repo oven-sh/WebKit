@@ -22,8 +22,8 @@
 // THE POSSIBILITY OF SUCH DAMAGE.
 
 GPUProcess/GPUProcess.cpp @cost:7
+GPUProcess/GPUConnectionToModelProcess.cpp
 GPUProcess/GPUConnectionToWebProcess.cpp @cost:8
-GPUProcess/GPUProcessPreferences.cpp
 GPUProcess/RemoteSharedResourceCache.cpp
 GPUProcess/ShapeDetection/RemoteBarcodeDetector.cpp
 GPUProcess/ShapeDetection/RemoteFaceDetector.cpp
@@ -45,7 +45,6 @@ GPUProcess/graphics/RemoteSnapshotRecorder.cpp
 GPUProcess/graphics/ScopedRenderingResourcesRequest.cpp
 GPUProcess/graphics/ScopedWebGLRenderingResourcesRequest.cpp
 GPUProcess/graphics/ShareablePixelBuffer.cpp
-GPUProcess/graphics/SharedFont.cpp
 GPUProcess/graphics/Model/ModelObjectHeap.cpp
 GPUProcess/graphics/Model/RemoteMesh.cpp
 GPUProcess/graphics/WebGPU/RemoteAdapter.cpp
@@ -124,6 +123,7 @@ NetworkProcess/NetworkResourceLoadParameters.cpp @cost:3
 NetworkProcess/NetworkResourceLoadMap.cpp @cost:4
 NetworkProcess/NetworkResourceLoader.cpp @cost:9
 NetworkProcess/NetworkSchemeRegistry.cpp
+NetworkProcess/NetworkScriptSourceProfiler.cpp
 NetworkProcess/NetworkSession.cpp @cost:9
 NetworkProcess/NetworkSocketChannel.cpp
 NetworkProcess/PreconnectTask.cpp @cost:3
@@ -221,7 +221,6 @@ NetworkProcess/webtransport/NetworkTransportStream.cpp
 Platform/IPC/DaemonCoders.cpp
 Platform/IPC/FormDataReference.cpp
 
-Shared/ActivityAssertion.cpp
 Shared/AuxiliaryProcess.cpp
 Shared/BlobDataFileReferenceWithSandboxExtension.cpp
 Shared/CacheModel.cpp
@@ -254,8 +253,6 @@ Shared/SharedStringHashTable.cpp
 Shared/TextExtractionToStringConversion.cpp
 Shared/TextExtractionURLCache.cpp
 Shared/UserData.cpp
-Shared/WebBackForwardListFrameItem.cpp
-Shared/WebBackForwardListItem.cpp
 Shared/WebCompiledContentRuleList.cpp
 Shared/WebCompiledContentRuleListData.cpp
 Shared/WebContextMenuItem.cpp
@@ -266,7 +263,6 @@ Shared/WebEventConversion.cpp
 Shared/WebEventModifier.cpp
 Shared/WebFindOptions.cpp
 Shared/WebFoundTextRange.cpp
-Shared/WebGeolocationPosition.cpp
 Shared/WebHitTestResultData.cpp
 Shared/WebImage.cpp
 Shared/WebKeyboardEvent.cpp
@@ -294,10 +290,8 @@ Shared/API/APIObject.cpp
 Shared/API/APIURLRequest.cpp
 
 Shared/API/c/WKArray.cpp
-Shared/API/c/WKCertificateInfo.cpp
 Shared/API/c/WKContextMenuItem.cpp
 Shared/API/c/WKData.cpp
-Shared/API/c/WKDeprecatedFunctions.cpp
 Shared/API/c/WKDictionary.cpp
 Shared/API/c/WKErrorRef.cpp
 Shared/API/c/WKGeometry.cpp
@@ -306,8 +300,6 @@ Shared/API/c/WKMutableArray.cpp
 Shared/API/c/WKMutableDictionary.cpp
 Shared/API/c/WKNumber.cpp
 Shared/API/c/WKPluginInformation.cpp
-Shared/API/c/WKRenderLayer.cpp
-Shared/API/c/WKRenderObject.cpp
 Shared/API/c/WKSecurityOriginRef.cpp
 Shared/API/c/WKSerializedScriptValue.cpp
 Shared/API/c/WKString.cpp
@@ -316,8 +308,6 @@ Shared/API/c/WKURL.cpp
 Shared/API/c/WKURLRequest.cpp
 Shared/API/c/WKURLResponse.cpp
 Shared/API/c/WKUserContentURLPattern.cpp
-
-Shared/Databases/IndexedDB/IDBUtilities.cpp
 
 Shared/Extensions/WebExtensionFrameIdentifier.cpp
 Shared/Extensions/WebExtensionSQLiteDatabase.cpp
@@ -332,10 +322,11 @@ Shared/Extensions/WebExtensionRegisteredScriptsSQLiteStore.cpp
 Shared/Gamepad/GamepadData.cpp
 
 Shared/graphics/DisplayListData.cpp
+Shared/graphics/ImageBufferShareableBitmapBackend.cpp
+Shared/graphics/PrepareBackingStoreBuffersData.cpp
+Shared/graphics/SharedFont.cpp
 
 Shared/WebsiteData/WebsiteData.cpp
-
-Shared/XR/XRDeviceProxy.cpp
 
 UIProcess/AboutSchemeHandler.cpp
 UIProcess/AgentClusterKeyingReservation.cpp
@@ -354,9 +345,12 @@ UIProcess/FrameLoadState.cpp
 UIProcess/FrameProcess.cpp
 UIProcess/GeolocationPermissionRequestManagerProxy.cpp @cost:3
 UIProcess/GeolocationPermissionRequestProxy.cpp
+UIProcess/GlobalPreferenceOverridesController.cpp
+UIProcess/JavaScriptEvaluationResultUIProcess.cpp
 UIProcess/LegacyGlobalSettings.cpp
 UIProcess/MediaKeySystemPermissionRequestManagerProxy.cpp @cost:4
 UIProcess/MediaKeySystemPermissionRequestProxy.cpp
+UIProcess/OAuthFlowDetector.cpp
 UIProcess/OverrideLanguages.cpp
 UIProcess/PageClient.cpp
 UIProcess/PageLoadState.cpp
@@ -386,8 +380,8 @@ UIProcess/TextChecker.cpp
 UIProcess/TextCheckerCompletion.cpp
 UIProcess/TextExtractionAssertionScope.cpp
 UIProcess/TextExtractionCache.cpp
+UIProcess/UIProcessInitialization.cpp
 UIProcess/UIProcessLogInitialization.cpp
-UIProcess/UserMediaPermissionCheckProxy.cpp
 UIProcess/UserMediaPermissionRequestManagerProxy.cpp @cost:5
 UIProcess/UserMediaPermissionRequestProxy.cpp
 UIProcess/UserMediaProcessManager.cpp
@@ -395,6 +389,8 @@ UIProcess/VisitedLinkStore.cpp
 UIProcess/WebBackForwardCache.cpp
 UIProcess/WebBackForwardCacheEntry.cpp
 UIProcess/WebBackForwardList.cpp
+UIProcess/WebBackForwardListFrameItem.cpp
+UIProcess/WebBackForwardListItem.cpp
 UIProcess/WebColorPicker.cpp
 UIProcess/WebContextClient.cpp
 UIProcess/WebContextInjectedBundleClient.cpp
@@ -409,6 +405,7 @@ UIProcess/WebFramePolicyListenerProxy.cpp
 UIProcess/WebFrameProxy.cpp @cost:6
 UIProcess/WebFullScreenManagerProxy.cpp
 UIProcess/WebGeolocationManagerProxy.cpp
+UIProcess/WebGeolocationPosition.cpp
 UIProcess/WebGeolocationProvider.cpp
 UIProcess/WebLockRegistryProxy.cpp
 UIProcess/WebNavigationState.cpp
@@ -422,7 +419,6 @@ UIProcess/WebPageProxyTesting.cpp @cost:4
 UIProcess/WebPasteboardProxy.cpp
 UIProcess/WebPermissionControllerProxy.cpp
 UIProcess/WebPreferences.cpp
-UIProcess/WebProcessActivityState.cpp
 UIProcess/WebProcessCache.cpp
 UIProcess/WebProcessPool.cpp @cost:8
 UIProcess/WebProcessProxy.cpp @cost:8
@@ -493,13 +489,11 @@ UIProcess/API/C/WKHitTestResultRef.cpp
 UIProcess/API/C/WKIconDatabase.cpp
 UIProcess/API/C/WKInspector.cpp
 UIProcess/API/C/WKJSHandleRef.cpp
-UIProcess/API/C/WKKeyValueStorageManager.cpp
 UIProcess/API/C/WKMediaKeySystemPermissionCallback.cpp
 UIProcess/API/C/WKMessageListener.cpp
 UIProcess/API/C/WKMockMediaDevice.cpp
 UIProcess/API/C/WKNavigationActionRef.cpp
 UIProcess/API/C/WKNavigationDataRef.cpp
-UIProcess/API/C/WKNavigationRef.cpp
 UIProcess/API/C/WKNavigationResponseRef.cpp
 UIProcess/API/C/WKNotification.cpp
 UIProcess/API/C/WKNotificationManager.cpp
@@ -509,13 +503,13 @@ UIProcess/API/C/WKOpenPanelResultListener.cpp
 UIProcess/API/C/WKQueryPermissionResultCallback.cpp
 UIProcess/API/C/WKPage.cpp
 UIProcess/API/C/WKPageConfigurationRef.cpp
-UIProcess/API/C/WKPageGroup.cpp
 UIProcess/API/C/WKPreferences.cpp
 UIProcess/API/C/WKProtectionSpace.cpp
 UIProcess/API/C/WKResourceCacheManager.cpp
 UIProcess/API/C/WKScriptMessageRef.cpp
 UIProcess/API/C/WKSessionStateRef.cpp
 UIProcess/API/C/WKTextChecker.cpp
+UIProcess/API/C/WKURLRequestUIProcess.cpp
 UIProcess/API/C/WKUserContentControllerRef.cpp
 UIProcess/API/C/WKUserContentExtensionStoreRef.cpp
 UIProcess/API/C/WKUserMediaPermissionRequest.cpp
@@ -523,7 +517,6 @@ UIProcess/API/C/WKUserScriptRef.cpp
 UIProcess/API/C/WKWebsiteDataStoreConfigurationRef.cpp
 UIProcess/API/C/WKWebsiteDataStoreRef.cpp
 UIProcess/API/C/WKWebsitePolicies.cpp
-UIProcess/API/C/WKWindowFeaturesRef.cpp
 
 UIProcess/Authentication/AuthenticationChallengeProxy.cpp
 UIProcess/Authentication/AuthenticationDecisionListener.cpp
@@ -541,6 +534,7 @@ UIProcess/Automation/BidiScriptAgent.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/BidiSessionAgent.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/BidiStorageAgent.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/BidiUserContext.cpp @no-unify-when(bundle<=8)
+UIProcess/Automation/BidiWebExtensionAgent.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/InspectorPassthroughChannel.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/SimulatedInputDispatcher.cpp @no-unify-when(bundle<=8)
 UIProcess/Automation/WebAutomationSession.cpp @no-unify-when(bundle<=8) @cost:8
@@ -557,6 +551,7 @@ UIProcess/Extensions/WebExtensionControllerConfiguration.cpp
 UIProcess/Extensions/WebExtensionDataRecord.cpp
 UIProcess/Extensions/WebExtensionDeclarativeNetRequestSQLiteStore.cpp
 UIProcess/Extensions/WebExtensionDynamicScripts.cpp
+UIProcess/Extensions/WebExtensionLocalizationUIProcess.cpp
 UIProcess/Extensions/WebExtensionMatchPattern.cpp
 UIProcess/Extensions/WebExtensionStorageSQLiteStore.cpp
 
@@ -572,6 +567,7 @@ UIProcess/Launcher/ProcessLauncher.cpp @no-unify-when(bundle<=8)
 
 UIProcess/Network/NetworkProcessProxy.cpp @cost:7
 
+UIProcess/GPU/GPUProcessPreferencesUIProcess.cpp
 UIProcess/GPU/GPUProcessProxy.cpp @cost:4
 
 UIProcess/Model/ModelProcessProxy.cpp
@@ -660,6 +656,8 @@ WebProcess/EncryptedMedia/MediaKeySystemPermissionRequestManager.cpp
 
 WebProcess/Extensions/WebExtensionContextProxy.cpp
 WebProcess/Extensions/WebExtensionControllerProxy.cpp
+WebProcess/Extensions/WebExtensionFrameIdentifierWebProcess.cpp
+WebProcess/Extensions/WebExtensionUtilitiesWebProcess.cpp
 
 WebProcess/Extensions/API/WebExtensionAPIAlarms.cpp
 WebProcess/Extensions/API/WebExtensionAPIEvent.cpp
@@ -696,8 +694,6 @@ WebProcess/InjectedBundle/InjectedBundlePageUIClient.cpp
 WebProcess/InjectedBundle/InjectedBundleScriptWorld.cpp
 
 WebProcess/InjectedBundle/API/c/WKBundle.cpp
-WebProcess/InjectedBundle/API/c/WKBundleBackForwardList.cpp
-WebProcess/InjectedBundle/API/c/WKBundleBackForwardListItem.cpp
 WebProcess/InjectedBundle/API/c/WKBundleDOMWindowExtension.cpp
 WebProcess/InjectedBundle/API/c/WKBundleFrame.cpp @cost:3
 WebProcess/InjectedBundle/API/c/WKBundleHitTestResult.cpp
@@ -778,8 +774,6 @@ WebProcess/GPU/graphics/WebGPU/RemoteXRProjectionLayerProxy.cpp
 WebProcess/GPU/graphics/WebGPU/RemoteXRSubImageProxy.cpp
 WebProcess/GPU/graphics/WebGPU/RemoteXRViewProxy.cpp
 WebProcess/GPU/graphics/WebGPU/WebGPUDescriptorSerializers.cpp
-WebProcess/GPU/graphics/ImageBufferShareableBitmapBackend.cpp
-WebProcess/GPU/graphics/PrepareBackingStoreBuffersData.cpp
 WebProcess/GPU/graphics/RemoteDisplayListRecorderProxy.cpp
 WebProcess/GPU/graphics/RemoteGraphicsContextGLProxy.cpp @cost:3
 WebProcess/GPU/graphics/RemoteGraphicsContextGLProxyFunctionsGenerated.cpp @cost:6
@@ -824,6 +818,7 @@ WebProcess/Network/WebLoaderStrategy.cpp @cost:4
 WebProcess/Network/NetworkInterceptionSink.cpp
 WebProcess/Network/WebResourceInterceptController.cpp
 WebProcess/Network/WebResourceLoader.cpp
+WebProcess/Network/WebScriptSourceProfiler.cpp
 WebProcess/Network/WebSocketChannel.cpp @no-unify-when(bundle<=8)
 WebProcess/Network/WebSocketChannelManager.cpp
 WebProcess/Network/WebSocketProvider.cpp
@@ -867,7 +862,6 @@ WebProcess/UserContent/WebUserContentController.cpp
 
 WebProcess/WebAuthentication/WebAuthenticatorCoordinator.cpp
 
-WebProcess/WebCoreSupport/RemotePlaceholderRenderingContextSource.cpp
 WebProcess/WebCoreSupport/RemoteWebLockRegistry.cpp
 WebProcess/WebCoreSupport/SessionStateConversion.cpp
 WebProcess/WebCoreSupport/WebAttachmentElementClient.cpp
@@ -906,12 +900,14 @@ WebProcess/WebCoreSupport/WebSpeechSynthesisClient.cpp
 WebProcess/WebCoreSupport/WebStorageConnection.cpp
 WebProcess/WebCoreSupport/WebWorkerClient.cpp
 
+WebProcess/WebPage/ContextMenuContextDataWebProcess.cpp
 WebProcess/WebPage/DrawingArea.cpp @cost:3
 WebProcess/WebPage/EmulationManager.cpp
 WebProcess/WebPage/EventDispatcher.cpp @cost:3
 WebProcess/WebPage/FindIndicator.cpp
 WebProcess/WebPage/FindController.cpp @cost:3
 WebProcess/WebPage/IPCTestingAPI.cpp
+WebProcess/WebPage/JavaScriptEvaluationResultWebProcess.cpp
 WebProcess/WebPage/MomentumEventDispatcher.cpp
 WebProcess/WebPage/PageBanner.cpp
 WebProcess/WebPage/VisitedLinkTableController.cpp
@@ -919,10 +915,10 @@ WebProcess/WebPage/WebBackForwardListProxy.cpp
 WebProcess/WebPage/WebContextMenu.cpp
 WebProcess/WebPage/WebCookieCache.cpp
 WebProcess/WebPage/WebCookieJar.cpp
-WebProcess/WebPage/WebDisplayRefreshMonitor.cpp
 WebProcess/WebPage/WebFoundTextRangeController.cpp @cost:3
 WebProcess/WebPage/WebFrame.cpp @cost:6
 WebProcess/WebPage/WebHistoryItemClient.cpp
+WebProcess/WebPage/WebHitTestResultDataWebProcess.cpp
 WebProcess/WebPage/WebOpenPanelResultListener.cpp
 WebProcess/WebPage/WebPage.cpp @cost:18
 WebProcess/WebPage/WebPageGroupProxy.cpp
@@ -931,6 +927,7 @@ WebProcess/WebPage/WebPageTesting.cpp
 WebProcess/WebPage/WebURLSchemeHandlerProxy.cpp
 WebProcess/WebPage/WebURLSchemeTaskProxy.cpp
 WebProcess/WebPage/WebUndoStep.cpp
+WebProcess/WebPage/WebsitePoliciesDataWebProcess.cpp
 
 WebProcess/WebStorage/StorageAreaImpl.cpp
 WebProcess/WebStorage/StorageAreaMap.cpp
@@ -938,6 +935,7 @@ WebProcess/WebStorage/StorageNamespaceImpl.cpp
 WebProcess/WebStorage/WebStorageNamespaceProvider.cpp
 
 WebProcess/XR/PlatformXRSystemProxy.cpp
+WebProcess/XR/XRDeviceProxy.cpp
 
 AudioVideoRendererRemoteMessageReceiverMessageReceiver.cpp
 IPCConnectionTesterMessageReceiver.cpp

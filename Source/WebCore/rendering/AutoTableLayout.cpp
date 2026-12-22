@@ -122,17 +122,19 @@ void AutoTableLayout::recalcColumn(unsigned effCol)
                                 // Honor the cell's CSS max-width constraint.
                                 if (auto fixedMaxWidth = cell->style().logicalMaxWidth().tryFixed())
                                     logicalWidth = std::min(logicalWidth, cell->adjustBorderBoxLogicalWidthForBoxSizing(cell->style().logicalMaxWidth(), LayoutUnit { fixedMaxWidth->resolveZoom(cell->style().usedZoomForLength()) }, 0_lu).toFloat());
+                                // logicalWidth is already zoomed, so reset the column's zoom to avoid zooming it again.
+                                auto setColumnLogicalWidth = [&] {
+                                    columnLayout.logicalWidth = Style::PreferredSize::Fixed { logicalWidth };
+                                    columnLayout.usedZoom = 1.0f;
+                                    fixedContributor = cell;
+                                };
                                 if (auto fixedColumnLayoutLogicalWidth = columnLayout.logicalWidth.tryFixed()) {
                                     // Nav/IE weirdness
-                                    if ((logicalWidth > fixedColumnLayoutLogicalWidth->resolveZoom(cellUsedZoom))
-                                        || ((fixedColumnLayoutLogicalWidth->resolveZoom(cellUsedZoom) == logicalWidth) && (maxContributor == cell))) {
-                                        columnLayout.logicalWidth = Style::PreferredSize::Fixed { logicalWidth };
-                                        fixedContributor = cell;
-                                    }
-                                } else {
-                                    columnLayout.logicalWidth = Style::PreferredSize::Fixed { logicalWidth };
-                                    fixedContributor = cell;
-                                }
+                                    auto columnLogicalWidth = fixedColumnLayoutLogicalWidth->resolveZoom(Style::ZoomFactor { columnLayout.usedZoom });
+                                    if (logicalWidth > columnLogicalWidth || (columnLogicalWidth == logicalWidth && maxContributor == cell))
+                                        setColumnLogicalWidth();
+                                } else
+                                    setColumnLogicalWidth();
                             }
                         },
                         [&](const Style::PreferredSize::Percentage& percentageCellLogicalWidth) {
@@ -149,8 +151,8 @@ void AutoTableLayout::recalcColumn(unsigned effCol)
                     // If a cell originates in this spanning column ensure we have a min/max width of at least 1px for it.
                     columnLayout.minLogicalWidth = std::max(columnLayout.minLogicalWidth, cell->maxLogicalWidthForColumnSizing() ? 1.f : 0.f);
 
-                    // This spanning cell originates in this column. Insert the cell into spanning cells list.
-                    insertSpanCell(cell);
+                    // This spanning cell originates in this column. Add the cell to the spanning cells list.
+                    m_spanCells.append(cell.get());
                 }
             }
         }
@@ -158,7 +160,7 @@ void AutoTableLayout::recalcColumn(unsigned effCol)
 
     // Nav/IE weirdness
     if (auto fixedColumnLayoutLogicalWidth = columnLayout.logicalWidth.tryFixed()) {
-        if (m_table->document().inQuirksMode() && columnLayout.maxLogicalWidth > fixedColumnLayoutLogicalWidth->resolveZoom(Style::ZoomFactor { columnLayout.usedZoom })
+        if (m_table->documentState().inQuirksMode() && columnLayout.maxLogicalWidth > fixedColumnLayoutLogicalWidth->resolveZoom(Style::ZoomFactor { columnLayout.usedZoom })
         && fixedContributor != maxContributor) {
             columnLayout.logicalWidth = CSS::Keyword::Auto { };
             fixedContributor = nullptr;
@@ -176,7 +178,7 @@ void AutoTableLayout::fullRecalc()
     unsigned nEffCols = m_table->numEffCols();
     m_layoutStruct.resizeToFit(nEffCols);
     m_layoutStruct.fill(Layout());
-    m_spanCells.fill(0);
+    m_spanCells.clear();
 
     Style::PreferredSize groupLogicalWidth = CSS::Keyword::Auto { };
     unsigned currentColumn = 0;
@@ -214,6 +216,13 @@ void AutoTableLayout::fullRecalc()
 
     for (unsigned i = 0; i < nEffCols; i++)
         recalcColumn(i);
+
+    // Process spanning cells in order of increasing colSpan, so narrower spans constrain
+    // their columns before wider spans are distributed across them (see calcEffectiveLogicalWidth).
+    // stable_sort keeps cells of equal colSpan in the order recalcColumn() collected them: by starting column.
+    std::ranges::stable_sort(m_spanCells, [](auto& a, auto& b) {
+        return protect(a)->colSpan() < protect(b)->colSpan();
+    });
 
     for (auto& section : childrenOfType<RenderTableSection>(*m_table)) {
         section.clearContentLogicalWidthsInvalidation();
@@ -302,12 +311,14 @@ void AutoTableLayout::applyContentLogicalWidthQuirks(LayoutUnit& minWidth, Layou
         // A stretch() takes its margins off, resolved against zero as the contributions resolve them.
         if (m_table->style().logicalWidth().isStretchFunction() && !m_table->overridingBorderBoxLogicalWidth())
             tableFixedWidth = m_table->adjustBorderBoxLogicalWidthForBoxSizing(m_table->style().logicalWidth(), tableFixedWidth, 0_lu);
+        else if (!m_table->overridingBorderBoxLogicalWidth())
+            tableFixedWidth += m_table->borderAndPaddingLogicalWidthForContentBoxSizing();
         LayoutUnit clampedWidth = std::max(minContentWidth, std::max(minWidth, tableFixedWidth));
         minWidth = clampedWidth;
         maxWidth = clampedWidth;
 
         if (auto fixedMaxWidth = m_table->style().logicalMaxWidth().tryFixed()) {
-            LayoutUnit maxAllowedWidth { fixedMaxWidth->resolveZoom(m_table->style().usedZoomForLength()) };
+            auto maxAllowedWidth = LayoutUnit { fixedMaxWidth->resolveZoom(m_table->style().usedZoomForLength()) } + m_table->borderAndPaddingLogicalWidthForContentBoxSizing();
             minWidth = std::min(minWidth, maxAllowedWidth);
             minWidth = std::max(minWidth, minContentWidth);
             maxWidth = minWidth;
@@ -332,11 +343,7 @@ float AutoTableLayout::calcEffectiveLogicalWidth()
         m_layoutStruct[i].effectiveMaxLogicalWidth = m_layoutStruct[i].maxLogicalWidth;
     }
 
-    for (size_t i = 0; i < m_spanCells.size(); ++i) {
-        CheckedPtr cell = m_spanCells[i];
-        if (!cell)
-            break;
-
+    for (CheckedPtr cell : m_spanCells) {
         unsigned span = cell->colSpan();
 
         auto [ cellLogicalWidth, cellUsedZoom ] = cell->styleOrColLogicalWidth();
@@ -352,6 +359,8 @@ float AutoTableLayout::calcEffectiveLogicalWidth()
         float totalPercent = 0;
         float spanMinLogicalWidth = 0;
         float spanMaxLogicalWidth = 0;
+        // Width of the min-content-specified sizing-guess: fixed columns at their width, others at their minimum.
+        float specifiedMinLogicalWidth = 0;
         bool allColsArePercent = true;
         bool allColsAreFixed = true;
         bool haveAuto = false;
@@ -406,6 +415,10 @@ float AutoTableLayout::calcEffectiveLogicalWidth()
             span -= m_table->spanOfEffCol(lastCol);
             spanMinLogicalWidth += columnLayout.effectiveMinLogicalWidth;
             spanMaxLogicalWidth += columnLayout.effectiveMaxLogicalWidth;
+            if (auto fixedLogicalWidth = columnLayout.logicalWidth.tryFixed(); fixedLogicalWidth && fixedLogicalWidth->isPositive())
+                specifiedMinLogicalWidth += std::max(columnLayout.effectiveMinLogicalWidth, fixedLogicalWidth->resolveZoom(Style::ZoomFactor { columnLayout.usedZoom }));
+            else
+                specifiedMinLogicalWidth += columnLayout.effectiveMinLogicalWidth;
             lastCol++;
             cellMinLogicalWidth -= spacingInRowDirection;
             cellMaxLogicalWidth -= spacingInRowDirection;
@@ -470,13 +483,16 @@ float AutoTableLayout::calcEffectiveLogicalWidth()
             cellMaxLogicalWidth -= allocatedMaxLogicalWidth;
         };
 
+        // FIXME: Replace the special cases below with the sizing-guess algorithm, percentages included.
+        // https://drafts.csswg.org/css-tables-3/#width-distribution-algorithm
+        // https://bugs.webkit.org/show_bug.cgi?id=336498
         // make sure minWidth and maxWidth of the spanning cell are honored
         if (cellMinLogicalWidth > spanMinLogicalWidth) {
             if (allColsAreFixed) {
                 for (unsigned pos = effCol; fixedWidth > 0 && pos < lastCol; ++pos) {
                     // NOTE: The unchecked use of tryFixed() here is allowed because `allColsAreFixed` is true.
                     // FIXME: Find a more type safe way to enforce this invariant.
-                    auto fixedLogicalWidth = m_layoutStruct[pos].logicalWidth.tryFixed()->resolveZoom(Style::ZoomFactor { m_layoutStruct[effCol].usedZoom });
+                    auto fixedLogicalWidth = m_layoutStruct[pos].logicalWidth.tryFixed()->resolveZoom(Style::ZoomFactor { m_layoutStruct[pos].usedZoom });
 
                     float cellLogicalWidth = std::max(m_layoutStruct[pos].effectiveMinLogicalWidth, cellMinLogicalWidth * fixedLogicalWidth / fixedWidth);
                     fixedWidth -= fixedLogicalWidth;
@@ -530,6 +546,20 @@ float AutoTableLayout::calcEffectiveLogicalWidth()
                         });
                     }
                 }
+            } else if (haveAuto && !totalPercent && cellMinLogicalWidth < specifiedMinLogicalWidth) {
+                // The cell needs less than the min-content-specified sizing-guess (fixed columns at their width,
+                // other columns at their minimum). Use the linear combination of the min-content and
+                // min-content-specified guesses: each fixed column grows by the same share of its room.
+                // https://drafts.csswg.org/css-tables-3/#width-distribution-algorithm
+                float growthRatio = (cellMinLogicalWidth - spanMinLogicalWidth) / (specifiedMinLogicalWidth - spanMinLogicalWidth);
+                for (unsigned pos = effCol; pos < lastCol; ++pos) {
+                    auto& columnLayout = m_layoutStruct[pos];
+                    auto fixedLogicalWidth = columnLayout.logicalWidth.tryFixed();
+                    if (!fixedLogicalWidth || !fixedLogicalWidth->isPositive())
+                        continue;
+                    float room = std::max(0.f, fixedLogicalWidth->resolveZoom(Style::ZoomFactor { columnLayout.usedZoom }) - columnLayout.effectiveMinLogicalWidth);
+                    columnLayout.effectiveMinLogicalWidth += room * growthRatio;
+                }
             } else {
                 float remainingMaxLogicalWidth = spanMaxLogicalWidth;
                 float remainingMinLogicalWidth = spanMinLogicalWidth;
@@ -580,32 +610,6 @@ float AutoTableLayout::calcEffectiveLogicalWidth()
     m_effectiveLogicalWidthDirty = false;
 
     return std::min<float>(maxLogicalWidth, tableMaxWidth);
-}
-
-/* gets all cells that originate in a column and have a cellspan > 1
-   Sorts them by increasing cellspan
-*/
-void AutoTableLayout::insertSpanCell(RenderTableCell* cell)
-{
-    ASSERT_ARG(cell, cell && cell->colSpan() != 1);
-    if (!cell || cell->colSpan() == 1)
-        return;
-
-    unsigned size = m_spanCells.size();
-    if (!size || m_spanCells[size-1] != 0) {
-        m_spanCells.grow(size + 10);
-        for (unsigned i = 0; i < 10; i++)
-            m_spanCells[size + i] = 0;
-        size += 10;
-    }
-
-    // add them in sort. This is a slow algorithm, and a binary search or a fast sorting after collection would be better
-    unsigned pos = 0;
-    unsigned span = cell->colSpan();
-    while (pos < m_spanCells.size() && m_spanCells[pos] && span > protect(m_spanCells[pos])->colSpan())
-        ++pos;
-    memmoveSpan(m_spanCells.mutableSpan().subspan(pos + 1), m_spanCells.subspan(pos, size - (pos + 1)));
-    m_spanCells[pos] = cell;
 }
 
 void AutoTableLayout::layout()

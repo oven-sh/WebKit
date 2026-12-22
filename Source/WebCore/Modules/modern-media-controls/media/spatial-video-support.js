@@ -100,6 +100,10 @@ class SpatialVideoSupport extends MediaControllerSupport
             return;
 
         const resolved = this._resolveProjection(media, host);
+
+        if (resolved === undefined)
+            return;
+
         if (!resolved) {
             if (this._active)
                 this._teardown();
@@ -136,15 +140,17 @@ class SpatialVideoSupport extends MediaControllerSupport
             return { projection: declared, fovDegrees: null };
 
         const fov = typeof host.spatialVideoHorizontalFieldOfView === "number" ? host.spatialVideoHorizontalFieldOfView / SpatialVideoSupport.FieldOfViewScale : null;
-        switch (host.spatialVideoProjectionKind) {
-        case "Equirectangular":
-            return { projection: "equirect360", fovDegrees: null };
-        case "HalfEquirectangular":
-            return { projection: "equirect180", fovDegrees: null };
-        case "Parametric":
-        case "AppleImmersiveVideo":
-            return { projection: "wideFOV", fovDegrees: fov };
+        const kind = host.spatialVideoProjectionKind;
+        const resolved = projectionForKind(kind, fov);
+        if (resolved) {
+            this._resolvedResource = media.currentSrc;
+            return resolved;
         }
+
+        if (!kind && this._resolvedResource === media.currentSrc)
+            return undefined;
+
+        this._resolvedResource = null;
         return null;
     }
 
@@ -153,6 +159,30 @@ class SpatialVideoSupport extends MediaControllerSupport
         this._cameraFieldOfView = clampFieldOfView(media.defaultFieldOfView);
         this._yaw = media.defaultYaw * Math.PI / 180;
         this._pitch = clampPitch(media.defaultPitch * Math.PI / 180);
+        this._yawInDegrees = degreesAsGiven(media.defaultYaw, this._yaw);
+        this._pitchInDegrees = degreesAsGiven(media.defaultPitch, this._pitch);
+        this._reportedCamera = { yaw: media.defaultYaw, pitch: media.defaultPitch, fieldOfView: media.defaultFieldOfView };
+    }
+
+    // The element holds whatever was last reported to it, so a live value that differs from that is
+    // one a page assigned, and the renderer adopts it.
+    _adoptScriptedCameraView()
+    {
+        const media = this.mediaController.media;
+        const reported = this._reportedCamera;
+        if (!media || !reported || typeof media.yaw !== "number")
+            return;
+
+        if (media.yaw !== reported.yaw) {
+            this._yaw = media.yaw * Math.PI / 180;
+            this._yawInDegrees = degreesAsGiven(media.yaw, this._yaw);
+        }
+        if (media.pitch !== reported.pitch) {
+            this._pitch = clampPitch(media.pitch * Math.PI / 180);
+            this._pitchInDegrees = degreesAsGiven(media.pitch, this._pitch);
+        }
+        if (media.fieldOfView !== reported.fieldOfView)
+            this._cameraFieldOfView = clampFieldOfView(media.fieldOfView);
     }
 
     _enable()
@@ -427,7 +457,14 @@ class SpatialVideoSupport extends MediaControllerSupport
         this._savedContainerTouchAction = container.style.touchAction;
         container.style.touchAction = "none";
 
+        const isCameraSurface = (target) => target === canvas || target === container || target === this.mediaController.controls?.element;
+
         this._onPointerDown = (event) => {
+            if (!isCameraSurface(event.target))
+                return;
+            try {
+                event.target.setPointerCapture(event.pointerId);
+            } catch { }
             this._activePointers.add(event.pointerId);
             if (this._pinching)
                 return;
@@ -443,6 +480,8 @@ class SpatialVideoSupport extends MediaControllerSupport
             if (this._pinching)
                 return;
             if (this._needsPanAnchor) {
+                if (!this._activePointers.has(event.pointerId))
+                    return;
                 this._needsPanAnchor = false;
                 // A finger left over from the pinch can pan from here, but only once it is the
                 // only one down: the pinch cleared _dragging and its pointer never went up.
@@ -466,7 +505,8 @@ class SpatialVideoSupport extends MediaControllerSupport
             this._lastY = event.clientY;
         };
         this._onPointerUp = (event) => {
-            this._activePointers.delete(event.pointerId);
+            if (!this._activePointers.delete(event.pointerId))
+                return;
             if (this._moved) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -474,6 +514,8 @@ class SpatialVideoSupport extends MediaControllerSupport
             this._dragging = false;
         };
         this._onClick = (event) => {
+            if (!isCameraSurface(event.target))
+                return;
             if (this._moved) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -481,6 +523,8 @@ class SpatialVideoSupport extends MediaControllerSupport
             }
         };
         this._onWheel = (event) => {
+            if (!isCameraSurface(event.target))
+                return;
             event.preventDefault();
             event.stopPropagation();
             this._cameraFieldOfView = clampFieldOfView(this._cameraFieldOfView + event.deltaY * SpatialVideoSupport.ZoomSpeed);
@@ -544,18 +588,41 @@ class SpatialVideoSupport extends MediaControllerSupport
             container.style.touchAction = this._savedContainerTouchAction;
     }
 
-    _resize()
+    _desiredCanvasSize()
     {
         const canvas = this._canvas;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        canvas.width = Math.max(1, Math.floor(canvas.clientWidth * dpr));
-        canvas.height = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+        const host = this.mediaController.host;
+
+        let width = canvas.clientWidth;
+        let height = canvas.clientHeight;
+        if (host && host.projectionViewportWidth > 0 && host.projectionViewportHeight > 0) {
+            width = host.projectionViewportWidth;
+            height = host.projectionViewportHeight;
+        }
+
+        return [Math.max(1, Math.floor(width * dpr)), Math.max(1, Math.floor(height * dpr))];
+    }
+
+    _canvasSizeChanged()
+    {
+        const [width, height] = this._desiredCanvasSize();
+        return this._canvas.width !== width || this._canvas.height !== height;
+    }
+
+    _resize()
+    {
+        const [width, height] = this._desiredCanvasSize();
+        this._canvas.width = width;
+        this._canvas.height = height;
     }
 
     _startRenderLoops()
     {
         const media = this.mediaController.media;
         this._useVideoFrameCallback = typeof media.requestVideoFrameCallback === "function";
+        if (!this._uploadFrame())
+            return;
         if (this._useVideoFrameCallback)
             this._videoFrameCallback = media.requestVideoFrameCallback(() => this._onVideoFrame());
         this._animationFrame = requestAnimationFrame(() => this._drawLoop());
@@ -589,12 +656,15 @@ class SpatialVideoSupport extends MediaControllerSupport
     {
         if (!this._active)
             return;
+
+        this._adoptScriptedCameraView();
+
         const gl = this._gl;
 
         if (!this._useVideoFrameCallback && !this._uploadFrame())
             return;
 
-        if (canvasSizeChanged(this._canvas))
+        if (this._canvasSizeChanged())
             this._resize();
 
         gl.viewport(0, 0, this._canvas.width, this._canvas.height);
@@ -623,8 +693,17 @@ class SpatialVideoSupport extends MediaControllerSupport
         gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
 
         this._reportCamera();
+        this._reportRenderedFrame();
 
         this._animationFrame = requestAnimationFrame(() => this._drawLoop());
+    }
+
+    _reportRenderedFrame()
+    {
+        const host = this.mediaController.host;
+        if (!host || typeof host.projectionFrameDidRender !== "function" || !this._canvas)
+            return;
+        host.projectionFrameDidRender(this._canvas);
     }
 
     _reportCamera()
@@ -632,7 +711,13 @@ class SpatialVideoSupport extends MediaControllerSupport
         const host = this.mediaController.host;
         if (!host || typeof host.spatialCameraDidMove !== "function")
             return;
-        host.spatialCameraDidMove(this._yaw * 180 / Math.PI, this._pitch * 180 / Math.PI, this._cameraFieldOfView);
+        const camera = {
+            yaw: degreesFor(this._yawInDegrees, this._yaw),
+            pitch: degreesFor(this._pitchInDegrees, this._pitch),
+            fieldOfView: this._cameraFieldOfView,
+        };
+        this._reportedCamera = camera;
+        host.spatialCameraDidMove(camera.yaw, camera.pitch, camera.fieldOfView);
     }
 
     _reportRendererActive(active)
@@ -647,6 +732,9 @@ class SpatialVideoSupport extends MediaControllerSupport
     {
         this._active = false;
         this._reportRendererActive(false);
+        const host = this.mediaController.host;
+        if (host && typeof host.projectionRendererDidStop === "function")
+            host.projectionRendererDidStop();
         if (this._animationFrame)
             cancelAnimationFrame(this._animationFrame);
         const media = this.mediaController.media;
@@ -691,6 +779,20 @@ const ProjectionAttributeValues = {
     "equiangular-cubemap": "equiAngularCubemap",
 };
 
+function projectionForKind(kind, fovDegrees)
+{
+    switch (kind) {
+    case "Equirectangular":
+        return { projection: "equirect360", fovDegrees: null };
+    case "HalfEquirectangular":
+        return { projection: "equirect180", fovDegrees: null };
+    case "Parametric":
+    case "AppleImmersiveVideo":
+        return { projection: "wideFOV", fovDegrees };
+    }
+    return null;
+}
+
 const EquiAngularCubemapFaces = [
     { axis: "left", column: 0, row: 0, rotation: 0 },
     { axis: "front", column: 1, row: 0, rotation: 0 },
@@ -732,12 +834,6 @@ function rotateUnitSquare(u, v, rotation)
     return [u, v];
 }
 
-function canvasSizeChanged(canvas)
-{
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    return canvas.width !== Math.floor(canvas.clientWidth * dpr) || canvas.height !== Math.floor(canvas.clientHeight * dpr);
-}
-
 function clampFieldOfView(degrees)
 {
     return Math.max(SpatialVideoSupport.MinimumCameraFieldOfView, Math.min(SpatialVideoSupport.MaximumCameraFieldOfView, degrees));
@@ -747,6 +843,16 @@ function clampPitch(radians)
 {
     const limit = Math.PI / 2 - 0.01;
     return Math.max(-limit, Math.min(limit, radians));
+}
+
+function degreesAsGiven(degrees, radians)
+{
+    return degrees * Math.PI / 180 === radians ? { degrees, radians } : null;
+}
+
+function degreesFor(given, radians)
+{
+    return given && given.radians === radians ? given.degrees : radians * 180 / Math.PI;
 }
 
 function perspective(fovDegrees, aspect, near, far)

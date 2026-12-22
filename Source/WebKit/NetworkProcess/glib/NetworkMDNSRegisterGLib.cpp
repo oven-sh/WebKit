@@ -133,8 +133,8 @@ void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdenti
             uint32_t flags = 16; // AVAHI_PUBLISH_NO_REVERSE
 
             auto* cancellable = request->cancellable.get();
-            auto requestName = makeLossyASCIICString(request->name);
-            auto requestAddress = makeLossyASCIICString(request->address);
+            auto requestName = makeUTF8CString(request->name);
+            auto requestAddress = makeUTF8CString(request->address);
             g_dbus_proxy_call(dbusProxy.get(), "AddAddress", gVariantNew("(iiuss)", interface, protocol, flags, requestName, requestAddress), G_DBUS_CALL_FLAGS_NONE, -1, cancellable, [](GObject* object, GAsyncResult* result, gpointer userData) {
                 std::unique_ptr<PendingRegistrationRequest> request;
                 request.reset(reinterpret_cast<PendingRegistrationRequest*>(userData));
@@ -144,7 +144,7 @@ void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdenti
                 auto finalResult = adoptGRef(g_dbus_proxy_call_finish(proxy, result, &error.outPtr()));
                 if (!finalResult) {
                     if (!g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CANCELLED))
-                        LOG_ERROR("Unable to register MDNS address %s to Avahi: %s", makeUTF8CString(request->name), error->message);
+                        LOG_ERROR("Unable to register MDNS address %s to Avahi: %s", request->name, error->message);
                     request->completionHandler(request->name, WebCore::MDNSRegisterError::Internal);
                     return;
                 }
@@ -158,7 +158,7 @@ void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdenti
                     auto finalResult = adoptGRef(g_dbus_proxy_call_finish(G_DBUS_PROXY(object), result, &error.outPtr()));
                     if (!finalResult) {
                         if (!g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CANCELLED))
-                            LOG_ERROR("Unable to commit MDNS address %s to Avahi: %s", makeUTF8CString(request->name), error->message);
+                            LOG_ERROR("Unable to commit MDNS address %s to Avahi: %s", request->name, error->message);
                         request->completionHandler(request->name, WebCore::MDNSRegisterError::Internal);
                         return;
                     }

@@ -31,9 +31,12 @@
 
 #include <JavaScriptCore/PerGlobalObjectWrapperWorld.h>
 #include <WebCore/InstrumentingAgents.h>
+#include <memory>
+#include <wtf/Ref.h>
 #include <wtf/RefCounted.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
+#include <wtf/WeakPtr.h>
 #include <wtf/text/WTFString.h>
 
 namespace JSC {
@@ -54,9 +57,11 @@ class RTCLogsCallback;
 
 struct EventListenerInfo;
 
-class CommandLineAPIHost : public RefCounted<CommandLineAPIHost> {
+class CommandLineAPIHost : public RefCounted<CommandLineAPIHost>, public CanMakeWeakPtr<CommandLineAPIHost> {
 public:
-    NODELETE static Ref<CommandLineAPIHost> create();
+    class InspectedObjectSlot;
+
+    NODELETE static Ref<CommandLineAPIHost> create(Ref<InspectedObjectSlot>&&, InstrumentingAgents*);
     ~CommandLineAPIHost() = default;
 
     void copyText(const String& text);
@@ -67,10 +72,41 @@ public:
         virtual JSC::JSValue get(JSC::JSGlobalObject&);
         virtual ~InspectableObject() = default;
     };
+
+    // Holds $0. Under Site Isolation, a page and the frame targets of its frames in this process share one slot,
+    // as there is one $0 per page without Site Isolation.
+    class InspectedObjectSlot : public RefCounted<InspectedObjectSlot> {
+        WTF_MAKE_TZONE_ALLOCATED(InspectedObjectSlot);
+    public:
+        static Ref<InspectedObjectSlot> create();
+
+        InspectableObject& object() const { return *m_object; }
+        void setObject(std::unique_ptr<InspectableObject>&&, CommandLineAPIHost& setter);
+        // Does nothing if another connected host set the object, so that a clear can't undo a selection made
+        // through another target that shares this slot, whichever command arrives first.
+        void clearObject(CommandLineAPIHost& clearer);
+        void reset();
+
+        // Counts the injected script managers that have a frontend, and resets when the last one goes away, so
+        // that the slot doesn't keep the inspected node alive. A host that loses its frontend stops protecting the
+        // object from clearObject().
+        void addClient();
+        void removeClient(CommandLineAPIHost*);
+
+    private:
+        InspectedObjectSlot();
+
+        std::unique_ptr<InspectableObject> m_object;
+        WeakPtr<CommandLineAPIHost> m_setter;
+        unsigned m_clientCount { 0 };
+    };
+
     void addInspectedObject(std::unique_ptr<InspectableObject>);
+    // Makes $0 evaluate to null, as for a node that the evaluating context cannot access.
+    void clearInspectedObject();
     JSC::JSValue inspectedObject(JSC::JSGlobalObject&);
-    void inspect(JSC::JSGlobalObject&, JSC::JSValue objectToInspect, JSC::JSValue hints);
-    bool inspectNode(Node&);
+    bool inspect(JSC::JSGlobalObject&, JSC::JSValue objectToInspect, JSC::JSValue hints);
+    bool inspectNode(JSC::JSGlobalObject&, Node&);
 
     struct ListenerEntry {
         JSC::Strong<JSC::JSObject> listener;
@@ -93,9 +129,10 @@ public:
     void clearAllWrappers();
 
 private:
-    CommandLineAPIHost();
+    CommandLineAPIHost(Ref<InspectedObjectSlot>&&, InstrumentingAgents*);
 
-    std::unique_ptr<InspectableObject> m_inspectedObject; // $0
+    const Ref<InspectedObjectSlot> m_inspectedObjectSlot;
+    WeakPtr<InstrumentingAgents> m_instrumentingAgents;
     Inspector::PerGlobalObjectWrapperWorld m_wrappers;
 };
 

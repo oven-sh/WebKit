@@ -85,7 +85,7 @@ public:
     HashSet<Ref<RemoteProgressBasedTimeline>> timelinesForScrollingNodeIDForTesting(WebCore::ScrollingNodeID) const override;
     HashSet<Ref<RemoteMonotonicTimeline>> monotonicTimelinesForProcessForTesting(WebCore::ProcessIdentifier) const override;
     void progressBasedTimelinesWereUpdatedForNode(const WebCore::ScrollingTreeScrollingNode&) override;
-    bool hasHighImpactMonotonicAnimations() const override;
+    bool monotonicAnimationsWantHighFrameRate() const override;
     bool hasVisibleMonotonicAnimations() const override;
     void setAnimatedContentVisibilityNeedsUpdate() override { m_animationVisibility.setNeedsUpdate(); }
     void updateAnimatedContentVisibilityIfNeeded() override;
@@ -100,6 +100,7 @@ private:
 
     void scrollingTreeNodeWillStartPanGesture(WebCore::ScrollingNodeID) override;
     void scrollingTreeNodeWillStartScroll(WebCore::ScrollingNodeID) override;
+    void scrollingTreeNodeDidScroll(WebCore::ScrollingNodeID) override;
     void scrollingTreeNodeDidEndScroll(WebCore::ScrollingNodeID) override;
 
     void connectStateNodeLayers(WebCore::ScrollingStateTree&, const RemoteLayerTreeHost&) override;
@@ -125,6 +126,7 @@ private:
 
 #if ENABLE(THREADED_ANIMATIONS)
     void updateTimeDependentAnimationStacks();
+    bool updateHighImpactMonotonicAnimations();
     void updateAnimationStacksDependentOnScrollingNode(const WebCore::ScrollingTreeScrollingNode&);
     void updateAnimationStacks(NOESCAPE const Function<bool(WebCore::PlatformLayerIdentifier, const RemoteAnimationStack&)>&);
     void animatedContentGeometryMayHaveChanged();

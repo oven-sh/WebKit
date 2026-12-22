@@ -1,0 +1,39 @@
+
+
+
+
+
+
+
+
+
+
+PASS Moving an input into a form associates it with the form
+PASS Moving an input out of a form disassociates it
+PASS Moving an input from one form to another associates it with the new form
+PASS Moving an ancestor of an input into a form associates the input with the form
+PASS Moving a table containing both a parser-associated input and its form keeps the association
+PASS Moving a table containing both a parser-associated input and its form into another form keeps the association
+PASS Moving a table containing both a parser-associated input and its form into a shadow root keeps the association
+PASS Moving the cell containing a parser-associated input, but not its form, resets the form owner
+PASS Moving the cell containing a parser-associated input into another form associates the input with that form
+PASS Moving a parser-associated input without its form resets the form owner
+PASS Moving a form away from an input it was associated with by the parser resets the input's form owner
+PASS Moving a form into a shadow root resets the form owner of an input it was associated with by the parser
+PASS Moving an img into a form associates it with the form
+PASS Moving an img out of a form disassociates it
+PASS Moving an img from one form to another associates it with the new form
+PASS Moving an ancestor of an img into a form associates the img with the form
+PASS Moving a table containing both a parser-associated img and its form keeps the association
+PASS Moving the cell containing a parser-associated img into another form associates the img with that form
+PASS Moving a parser-associated img without its form resets the form owner
+PASS Moving a form away from an img it was associated with by the parser resets the img's form owner
+PASS Moving a table containing both a parser-associated img and its form into another form keeps the association
+PASS Moving a table containing both a parser-associated img and its form into a shadow root keeps the association
+PASS Moving the cell containing a parser-associated img, but not its form, resets the form owner
+PASS Moving a form into a shadow root resets the form owner of an img it was associated with by the parser
+PASS Moving a table containing both a parser-associated input type=image and its form keeps the association
+PASS Moving the cell containing a parser-associated input type=image into another form associates the input with that form
+PASS Moving a parser-associated input type=image without its form resets the form owner
+PASS Moving a form away from an input type=image it was associated with by the parser resets the input's form owner
+

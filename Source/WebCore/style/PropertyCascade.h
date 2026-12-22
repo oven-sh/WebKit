@@ -111,9 +111,8 @@ public:
 
     NODELETE ValueOrReference<HashSet<AnimatableCSSProperty>> overriddenAnimatedProperties() const;
 
-    const MatchResult& matchResult() const LIFETIME_BOUND { return m_matchResult; }
+    const MatchResult& matchResult() const LIFETIME_BOUND { return m_matchResult.get(); }
 
-    PropertyBitSet& propertyIsPresent() LIFETIME_BOUND { return m_propertyIsPresent; }
     const PropertyBitSet& propertyIsPresent() const LIFETIME_BOUND { return m_propertyIsPresent; }
 
     bool applyLowPriorityOnly() const { return !m_includedProperties.ids.isEmpty(); }
@@ -132,14 +131,13 @@ private:
     NODELETE static void setPropertyInternal(Property&, CSSPropertyID, CSSValue&, const MatchedProperties&, Origin);
     void setDelayingForRuleRollback(CSSPropertyID, CSSValue&, const MatchedProperties&, Origin);
 
-    NODELETE bool hasProperty(CSSPropertyID, const CSSValue&);
     NODELETE bool mayOverrideExistingProperty(CSSPropertyID, const CSSValue&);
 
     unsigned logicalGroupPropertyIndex(CSSPropertyID) const;
     void setLogicalGroupPropertyIndex(CSSPropertyID, unsigned);
     void sortLogicalGroupPropertyIDs();
 
-    const MatchResult& m_matchResult;
+    const Ref<const MatchResult> m_matchResult;
     const IncludedProperties m_includedProperties;
     const Origin m_maximumOrigin;
     const std::optional<ScopeOrdinal> m_rollbackScope;
@@ -159,7 +157,7 @@ private:
     std::optional<MatchedProperties> m_positionTryFallbackProperties;
 
     struct DelayedRollbackProperty {
-        CSSValue& value;
+        Ref<CSSValue> value;
         const MatchedProperties& properties;
         Origin origin;
     };

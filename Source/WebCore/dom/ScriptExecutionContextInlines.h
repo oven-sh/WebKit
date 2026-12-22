@@ -27,8 +27,8 @@
 
 #include <JavaScriptCore/WeakGCSet.h>
 #include <WebCore/DOMTimer.h>
-#include <WebCore/EventLoop.h>
 #include <WebCore/ScriptExecutionContext.h>
+#include <WebCore/TaskSource.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/CrossThreadTask.h>
 #include <wtf/NativePromise.h>
@@ -59,8 +59,9 @@ inline void ScriptExecutionContext::postCrossThreadTask(Arguments&&... arguments
 }
 
 template<typename Promise, typename TaskType>
-void ScriptExecutionContext::enqueueTaskWhenSettled(Ref<Promise>&& promise, TaskSource taskSource, TaskType&& task)
+void ScriptExecutionContext::enqueueTaskWhenSettled(Ref<Promise>&& promiseMoveIn, TaskSource taskSource, TaskType&& task)
 {
+    const Ref promise = WTF::move(promiseMoveIn);
     auto request = NativePromiseRequest::create();
     WeakPtr weakRequest { request.get() };
     auto command = promise->whenSettled(protect(nativePromiseDispatcher()), [weakThis = WeakPtr { *this }, taskSource, task = WTF::move(task), request = WTF::move(request)] (auto&& result) mutable {
@@ -68,7 +69,7 @@ void ScriptExecutionContext::enqueueTaskWhenSettled(Ref<Promise>&& promise, Task
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
-        protect(protectedThis->eventLoop())->queueTask(taskSource, [task = WTF::move(task), result = WTF::move(result)] mutable {
+        protectedThis->queueTask(taskSource, [task = WTF::move(task), result = WTF::move(result)] mutable {
             task(WTF::move(result));
         });
     });

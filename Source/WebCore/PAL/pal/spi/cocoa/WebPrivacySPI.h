@@ -158,6 +158,19 @@ typedef void (^WPHighValueFraudTargetDomainsCompletionHandler)(NSArray<WPHighVal
 @end
 #endif
 
+#if !defined(HAS_WEB_PRIVACY_HIGH_VALUE_FRAUD_TARGET_DOMAINS_LIST_CLASS)
+@interface WPHighValueFraudTargetDomainsList : NSObject
+- (BOOL)isHighValueFraudTargetDomain:(NSString *)domain;
+@property (nonatomic, readonly) NSUInteger count;
+@end
+
+typedef void (^WPHighValueFraudTargetDomainsListCompletionHandler)(WPHighValueFraudTargetDomainsList *, NSError *);
+
+@interface WPResources (Staging_194806664)
+- (void)requestHighValueFraudTargetDomainsList:(WPResourceRequestOptions *)options completionHandler:(WPHighValueFraudTargetDomainsListCompletionHandler)completion;
+@end
+#endif
+
 #if !defined(HAS_WEB_PRIVACY_STORAGE_ACCESS_PROMPT_TRIGGER) && HAVE(WEB_PRIVACY_FRAMEWORK)
 @interface WPStorageAccessPromptQuirk (Staging_124689085)
 @property (nonatomic, readonly) NSDictionary<NSString *, NSArray<NSString *> *> *quirkDomains;
@@ -240,6 +253,18 @@ typedef NS_OPTIONS(NSUInteger, WPScriptAccessCategories) {
 
 #endif // !defined(WP_SUPPORTS_SCRIPT_ACCESS_CATEGORY)
 
+#if !defined(HAS_WEB_PRIVACY_DOCUMENT_URL_MUTATION_API)
+
+#define WPResourceTypeDocumentURLMutationRules ((WPResourceType)15)
+
+typedef void (^WKWPResourcesDocumentURLMutationRulesCompletionHandler)(NSData *, NSError *);
+
+@interface WPResources (Staging_DocumentURLMutation)
+- (void)requestDocumentURLMutationRules:(WPResourceRequestOptions *)options completionHandler:(WKWPResourcesDocumentURLMutationRulesCompletionHandler)completion;
+@end
+
+#endif
+
 #if !defined(HAS_WEB_PRIVACY_DISABLED_SECURITY_FLAGS_API)
 
 typedef void (^WPDisabledSecurityFlagsCompletionHandler)(NSArray<NSString *> *, NSError *);
@@ -252,8 +277,6 @@ typedef void (^WPDisabledSecurityFlagsCompletionHandler)(NSArray<NSString *> *, 
 
 WTF_EXTERN_C_BEGIN
 
-extern NSString *const WPNotificationUserInfoResourceTypeKey;
-extern NSNotificationName const WPResourceDataChangedNotificationName;
 extern NSNotificationName const WPDisabledSecurityFlagsChangedNotificationName;
 
 WTF_EXTERN_C_END

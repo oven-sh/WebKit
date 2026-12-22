@@ -25,6 +25,7 @@
 #include "config.h"
 #include "HTMLOptGroupElement.h"
 
+#include "AXObjectCache.h"
 #include "Document.h"
 #include "ElementAncestorIteratorInlines.h"
 #include "ElementIterator.h"
@@ -98,8 +99,11 @@ void HTMLOptGroupElement::updateUserAgentShadowTree()
 
     ScriptDisallowedScope::EventAllowedScope labelContainerScope { labelContainer };
 
-    if (auto label = groupLabelText(); labelContainer->textContent() != label)
+    if (auto label = groupLabelText(); labelContainer->textContent() != label) {
         labelContainer->setTextContent(WTF::move(label));
+        if (CheckedPtr cache = protect(document())->existingAXObjectCache())
+            cache->onOptGroupLabelChanged(labelContainer.get());
+    }
 
     if (showLabel)
         labelContainer->removeInlineStyleProperty(CSSPropertyID::Display);
@@ -160,9 +164,9 @@ void HTMLOptGroupElement::removingSteps(RemovalType removalType, ContainerNode& 
     }
 }
 
-void HTMLOptGroupElement::movingSteps(MovingType movingType, ContainerNode& oldParent)
+void HTMLOptGroupElement::movingSteps(MovingType movingType, ContainerNode& oldParent, Node& subtreeRoot)
 {
-    HTMLElement::movingSteps(movingType, oldParent);
+    HTMLElement::movingSteps(movingType, oldParent, subtreeRoot);
 
     RefPtr oldSelect = m_ownerSelect;
     RefPtr newSelect = HTMLSelectElement::findOwnerSelect(parentNode(), HTMLSelectElement::ExcludeOptGroup::Yes);
@@ -239,6 +243,11 @@ void HTMLOptGroupElement::legendElementChanged()
 {
     recalcSelectOptions();
     invalidateShadowTree();
+
+    if (RefPtr legend = legendElement()) {
+        if (CheckedPtr cache = protect(document())->existingAXObjectCache())
+            cache->onOptGroupLabelChanged(*legend);
+    }
 }
 
 void HTMLOptGroupElement::parseDisabledAttribute(const AtomString& value)
@@ -259,9 +268,10 @@ void HTMLOptGroupElement::parseDisabledAttribute(const AtomString& value)
         m_isDisabled = newDisabled;
     }
 
-    recalcSelectOptions();
-    if (select)
+    if (select) {
         select->resetSelectedness(oldSelectedOption.get());
+        select->invalidateListBoxRendererState();
+    }
 }
 
 void HTMLOptGroupElement::recalcSelectOptions()

@@ -146,7 +146,7 @@ public:
     bool hasCompiledSelectors() const { return !m_compiledSelectors.isEmpty(); }
     void ensureCompiledSelectors() const;
     NODELETE CompiledSelector& compiledSelectorForListIndex(unsigned index) const;
-    void releaseCompiledSelectors() const { m_compiledSelectors = { }; }
+    void releaseCompiledSelectors() const;
 #endif
 
     NODELETE static unsigned averageSizeInBytes();
@@ -294,7 +294,7 @@ public:
 
     ~StyleRulePage();
 
-    const CSSSelector& selector() const LIFETIME_BOUND { return m_selectorList.first(); }
+    const CSSSelectorList& selectorList() const LIFETIME_BOUND { return m_selectorList; }
     const StyleProperties& properties() const LIFETIME_BOUND { return m_properties; }
     MutableStyleProperties& mutableProperties();
 
@@ -312,7 +312,7 @@ private:
 
 class StyleRuleGroup : public StyleRuleBase {
 public:
-    NODELETE const Vector<Ref<StyleRuleBase>>& childRules() const;
+    NODELETE const Vector<Ref<StyleRuleBase>>& childRules() const LIFETIME_BOUND;
 
     void wrapperInsertRule(unsigned, Ref<StyleRuleBase>&&);
     void wrapperRemoveRule(unsigned);
@@ -504,6 +504,13 @@ inline void StyleRule::adoptSelectorList(CSSSelectorList&& selectors)
 }
 
 #if ENABLE(CSS_SELECTOR_JIT)
+
+inline void StyleRule::releaseCompiledSelectors() const
+{
+    m_compiledSelectors = { };
+    for (auto& selector : m_selectorList)
+        selector.releaseCompiledHasArgumentSelectors();
+}
 
 inline void StyleRule::ensureCompiledSelectors() const
 {

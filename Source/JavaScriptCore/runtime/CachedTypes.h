@@ -109,7 +109,7 @@ private:
     Vector<Ref<StringImpl>> m_strings;
 };
 
-// Decode side of EncoderStringTable: the mmapped serialize() blob and a demand-zero AtomStringImpl* slot per ordinal so each string goes through the atom table once. One per VM (per thread's atom table); the embedder owns it and returns it from VM::ClientData::decoderStringTable().
+// Decode side of EncoderStringTable: the mmapped serialize() blob and a demand-zero AtomStringImpl* slot per ordinal so each string goes through the atom table once. One per VM; the embedder owns it and returns it from VM::ClientData::decoderStringTable().
 class DecoderStringTable {
     WTF_MAKE_NONCOPYABLE(DecoderStringTable);
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(DecoderStringTable, JS_EXPORT_PRIVATE);
@@ -117,8 +117,8 @@ public:
     JS_EXPORT_PRIVATE explicit DecoderStringTable(std::span<const uint8_t>);
     JS_EXPORT_PRIVATE ~DecoderStringTable();
     Ref<AtomStringImpl> atomFor(VM&, uint32_t ordinal);
-    // How many of `lookups` coming atomFor calls to expect to insert into the thread's atom table, going by the calls so
-    // far (all of them until there is a history). For AtomStringImpl::reserveCapacityForCurrentThread: reserving for
+    // How many of `lookups` coming atomFor calls to expect to insert into the atom table, going by the calls so
+    // far (all of them until there is a history). For AtomStringImpl::reserveTableCapacity: reserving for
     // every lookup once most are slot hits grows the table past what its key count keeps (HashTable shrinks on the next
     // removal below 1/6 load, then regrows).
     unsigned expectedAtomTableInserts(unsigned lookups) const
@@ -152,8 +152,9 @@ public:
     // its misses overlap instead of queueing behind each other inside the decode:
     //   prefetchSlot   - the slot and its offsets[] entry; address arithmetic only, issue as early as the run is known;
     //   prefetchTarget - reads the slot: the StringImpl (For::Atom: or JSString) it holds, else (reads offsets[]) the record;
-    //   prefetchLookup - For::Atom only; reads that: a cell's StringImpl header, or an empty slot's atom-table bucket
-    //                    by stored hash.
+    //   prefetchLookup - For::Atom only; reads that: a cell's StringImpl header, or an empty slot's stored hash, which
+    //                    it returns for the caller to prefetch the atom-table bucket with
+    //                    (AtomStringImpl::prefetchTableForHashes, once for a run: the table is behind a lock).
     // noOrdinal (CachedRefPtr::externalStringOrdinal() for a non-table string), or any ordinal out of range, is ignored
     // by all three. Defined in CachedTypes.cpp, their only user.
     enum class PrefetchFor : uint8_t { Atom, JSString }; // atomFor / jsStringFor: the latter touches neither a held cell nor the atom table
@@ -161,7 +162,7 @@ public:
     static constexpr uint32_t noOrdinal = std::numeric_limits<uint32_t>::max();
     void prefetchSlot(uint32_t ordinal) const;
     template<PrefetchFor> void prefetchTarget(uint32_t ordinal) const;
-    void prefetchLookup(AtomStringTable&, uint32_t ordinal) const;
+    std::optional<uint32_t> prefetchLookup(uint32_t ordinal) const;
 #if USE(BUN_JSC_ADDITIONS)
     // Payload order file recording: from now on tell the recorder each ordinal whose record is read. The table's bytes
     // must outlive the recorder, that is the process.

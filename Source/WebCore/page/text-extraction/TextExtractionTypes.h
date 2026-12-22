@@ -30,9 +30,11 @@
 #include <WebCore/FloatRect.h>
 #include <WebCore/FloatSize.h>
 #include <WebCore/IntPoint.h>
+#include <WebCore/IntSize.h>
 #include <WebCore/NodeIdentifier.h>
 #include <WebCore/WebKitJSHandle.h>
 #include <wtf/Forward.h>
+#include <wtf/Seconds.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/URL.h>
 #include <wtf/UniqueRef.h>
@@ -66,6 +68,7 @@ struct Interaction {
     std::optional<NodeIdentifier> nodeIdentifier;
     std::optional<JSHandleIdentifier> targetNodeHandleIdentifier;
     FloatSize scrollDelta;
+    Seconds duration;
     bool replaceAll { false };
     bool scrollToVisible { false };
 };
@@ -141,7 +144,11 @@ struct TextItemData {
 
 struct ScrollableItemData {
     FloatSize contentSize;
+    IntSize visibleSize;
     IntPoint scrollPosition;
+    IntPoint scrollOffset;
+    bool canScrollHorizontally { false };
+    bool canScrollVertically { false };
     bool isRoot { false };
     bool hasOverflowItems { false };
 };
@@ -197,6 +204,8 @@ struct TextFormControlData {
     bool isReadonly { false };
     bool isDisabled { false };
     bool isChecked { false };
+    bool isIndeterminate { false };
+    bool isSwitch { false };
     bool isAutofilled { false };
 };
 

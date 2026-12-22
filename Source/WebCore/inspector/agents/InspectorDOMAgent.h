@@ -127,6 +127,7 @@ public:
 #if ENABLE(VIDEO)
     static Ref<Inspector::Protocol::DOM::MediaStats> buildMediaStats(HTMLMediaElement&);
 #endif
+    static std::optional<Vector<Ref<Node>>> nodesMatchingSelectorForHighlight(Document&, const String& selectorString);
 
     // InspectorAgentBase
     void didCreateFrontendAndBackend();
@@ -184,6 +185,7 @@ public:
     Inspector::Protocol::ErrorStringOr<void> markUndoableState();
     Inspector::Protocol::ErrorStringOr<void> focus(Inspector::Protocol::DOM::NodeId);
     Inspector::Protocol::ErrorStringOr<void> setInspectedNode(Inspector::Protocol::DOM::NodeId);
+    Inspector::Protocol::ErrorStringOr<void> clearInspectedNode();
     Inspector::Protocol::ErrorStringOr<void> setAllowEditingUserAgentShadowTrees(bool);
     Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::DOM::MediaStats>> getMediaStats(Inspector::Protocol::DOM::NodeId);
 

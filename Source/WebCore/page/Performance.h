@@ -128,9 +128,9 @@ public:
     void registerPerformanceObserver(PerformanceObserver&);
     void unregisterPerformanceObserver(PerformanceObserver&);
 
-    NODELETE static void allowHighPrecisionTime();
-    NODELETE static Seconds timeResolution();
-    static ReducedResolutionSeconds reduceTimeResolution(Seconds);
+    static Seconds timeResolution(const ScriptExecutionContext*);
+    Seconds timeResolution() const;
+    ReducedResolutionSeconds reduceTimeResolution(Seconds) const;
 
     ReducedResolutionSeconds relativeTimeFromTimeOriginInReducedResolutionSeconds(MonotonicTime) const;
     DOMHighResTimeStamp relativeTimeFromTimeOriginInReducedResolution(MonotonicTime) const;
@@ -166,8 +166,8 @@ private:
     };
 
     static unsigned entryTypeIndex(PerformanceEntry::Type type) { return static_cast<unsigned>(type); }
-    NODELETE PerformanceEntryBuffer& entryBufferTuple(PerformanceEntry::Type);
-    NODELETE const PerformanceEntryBuffer& entryBufferTuple(PerformanceEntry::Type) const;
+    NODELETE PerformanceEntryBuffer& entryBufferTuple(PerformanceEntry::Type) LIFETIME_BOUND;
+    NODELETE const PerformanceEntryBuffer& entryBufferTuple(PerformanceEntry::Type) const LIFETIME_BOUND;
 
     NODELETE void initializeEntryBufferMap();
     bool addToEntryBuffer(PerformanceEntry&);
@@ -191,6 +191,7 @@ private:
 
     MonotonicTime m_timeOrigin;
     ContinuousTime m_continuousTimeOrigin;
+    mutable std::optional<Seconds> m_timeResolution;
 
     RefPtr<PerformanceNavigationTiming> m_navigationTiming;
     const std::unique_ptr<PerformanceUserTiming> m_userTiming;

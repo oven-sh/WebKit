@@ -43,7 +43,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(SubresourcesEntry);
 bool SubresourceInfo::isFirstParty() const
 {
     WebCore::RegistrableDomain firstPartyDomain { m_firstPartyForCookies };
-    return firstPartyDomain.matches(URL(URL(), key().identifier()));
+    return firstPartyDomain.matches(URL(URL(), key().identifier().impl()));
 }
 
 Storage::Record SubresourcesEntry::encodeAsStorageRecord() const
@@ -82,7 +82,7 @@ SubresourcesEntry::SubresourcesEntry(const Storage::Record& storageEntry)
     ASSERT(m_key.type() == "SubResources"_s);
 }
 
-SubresourceInfo::SubresourceInfo(const Key& key, const WebCore::ResourceRequest& request, const SubresourceInfo* previousInfo)
+SubresourceInfo::SubresourceInfo(const Key& key, const WebCore::ResourceRequest& request, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, const SubresourceInfo* previousInfo)
     : m_key(key)
     , m_lastSeen(WallTime::now())
     , m_firstSeen(previousInfo ? previousInfo->firstSeen() : m_lastSeen)
@@ -92,6 +92,8 @@ SubresourceInfo::SubresourceInfo(const Key& key, const WebCore::ResourceRequest&
     , m_firstPartyForCookies(request.firstPartyForCookies())
     , m_requestHeaders(request.httpHeaderFields())
     , m_priority(request.internalPriority())
+    , m_allowCookies(request.allowCookies() ? AllowCookies::Yes : AllowCookies::No)
+    , m_storedCredentialsPolicy(storedCredentialsPolicy)
 {
 }
 
@@ -112,12 +114,11 @@ static Vector<SubresourceInfo> makeSubresourceInfoVector(const Vector<std::uniqu
         
         SubresourceInfo* previousInfo = nullptr;
         if (previousSubresources) {
-            auto it = previousMap.find(load->key);
-            if (it != previousMap.end())
-                previousInfo = &(*previousSubresources)[it->value];
+            if (auto index = previousMap.getOptional(load->key))
+                previousInfo = &(*previousSubresources)[*index];
         }
         
-        result.append({ load->key, load->request, previousInfo });
+        result.append({ load->key, load->request, load->storedCredentialsPolicy, previousInfo });
         
         // FIXME: We should really consider all resources seen for the first time transient.
         if (!previousSubresources)

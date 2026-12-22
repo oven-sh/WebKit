@@ -25,6 +25,7 @@
 #include "config.h"
 #include "FrameSetPainter.h"
 
+#include "DisplayIteratorBox.h"
 #include "GraphicsContext.h"
 #include "HTMLFrameSetElement.h"
 #include "PaintDispatcher.h"
@@ -41,44 +42,45 @@ static constexpr auto borderStartEdgeColor = SRGBA<uint8_t> { 170, 170, 170 };
 static constexpr auto borderEndEdgeColor = Color::black;
 static constexpr auto borderFillColor = SRGBA<uint8_t> { 208, 208, 208 };
 
-void FrameSetPainter::paint(RenderFrameSet& frameSet, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void FrameSetPainter::paint(const DisplayIterator::UnfragmentedBox& box, PaintInfo& paintInfo, const LayoutPoint& origin)
 {
+    CheckedRef frameSet = downcast<RenderFrameSet>(box.renderer());
     if (paintInfo.phase != PaintPhase::Foreground)
         return;
 
-    CheckedPtr child = frameSet.firstChild();
+    CheckedPtr child = frameSet->firstChild();
     if (!child)
         return;
 
-    LayoutPoint adjustedPaintOffset = paintOffset + frameSet.location();
-
-    size_t rows = frameSet.m_rows.m_sizes.size();
-    size_t cols = frameSet.m_cols.m_sizes.size();
-    LayoutUnit borderThickness = frameSet.frameSetElement().border();
+    size_t rows = frameSet->m_rows.m_sizes.size();
+    size_t cols = frameSet->m_cols.m_sizes.size();
+    LayoutUnit borderThickness = frameSet->frameSetElement().border();
+    auto size = box.borderBoxSize();
 
     LayoutUnit yPos;
     for (size_t r = 0; r < rows; r++) {
         LayoutUnit xPos;
         for (size_t c = 0; c < cols; c++) {
-            Paint::paint(downcast<RenderElement>(*child), paintInfo, adjustedPaintOffset);
-            xPos += frameSet.m_cols.m_sizes[c];
-            if (borderThickness && frameSet.m_cols.m_allowBorder[c + 1]) {
-                paintColumnBorder(frameSet, paintInfo, snappedIntRect(LayoutRect(adjustedPaintOffset.x() + xPos, adjustedPaintOffset.y() + yPos, borderThickness, frameSet.borderBoxHeight())));
+            auto childBox = DisplayIterator::boxFor(downcast<RenderBox>(*child));
+            Paint::paint(*childBox, paintInfo, origin + childBox->offsetInParent());
+            xPos += frameSet->m_cols.m_sizes[c];
+            if (borderThickness && frameSet->m_cols.m_allowBorder[c + 1]) {
+                paintColumnBorder(frameSet, size, paintInfo, snappedIntRect(LayoutRect(origin.x() + xPos, origin.y() + yPos, borderThickness, size.height())));
                 xPos += borderThickness;
             }
             child = child->nextSibling();
             if (!child)
                 return;
         }
-        yPos += frameSet.m_rows.m_sizes[r];
-        if (borderThickness && frameSet.m_rows.m_allowBorder[r + 1]) {
-            paintRowBorder(frameSet, paintInfo, snappedIntRect(LayoutRect(adjustedPaintOffset.x(), adjustedPaintOffset.y() + yPos, frameSet.borderBoxWidth(), borderThickness)));
+        yPos += frameSet->m_rows.m_sizes[r];
+        if (borderThickness && frameSet->m_rows.m_allowBorder[r + 1]) {
+            paintRowBorder(frameSet, size, paintInfo, snappedIntRect(LayoutRect(origin.x(), origin.y() + yPos, size.width(), borderThickness)));
             yPos += borderThickness;
         }
     }
 }
 
-void FrameSetPainter::paintColumnBorder(const RenderFrameSet& frameSet, const PaintInfo& paintInfo, const IntRect& borderRect)
+void FrameSetPainter::paintColumnBorder(const RenderFrameSet& frameSet, const LayoutSize& size, const PaintInfo& paintInfo, const IntRect& borderRect)
 {
     if (!paintInfo.rect.intersects(borderRect))
         return;
@@ -92,12 +94,12 @@ void FrameSetPainter::paintColumnBorder(const RenderFrameSet& frameSet, const Pa
     // Now stroke the edges but only if we have enough room to paint both edges with a little
     // bit of the fill color showing through.
     if (borderRect.width() >= 3) {
-        context.fillRect(IntRect(borderRect.location(), IntSize(1, frameSet.borderBoxHeight())), borderStartEdgeColor);
-        context.fillRect(IntRect(IntPoint(borderRect.maxX() - 1, borderRect.y()), IntSize(1, frameSet.borderBoxHeight())), borderEndEdgeColor);
+        context.fillRect(IntRect(borderRect.location(), IntSize(1, size.height())), borderStartEdgeColor);
+        context.fillRect(IntRect(IntPoint(borderRect.maxX() - 1, borderRect.y()), IntSize(1, size.height())), borderEndEdgeColor);
     }
 }
 
-void FrameSetPainter::paintRowBorder(const RenderFrameSet& frameSet, const PaintInfo& paintInfo, const IntRect& borderRect)
+void FrameSetPainter::paintRowBorder(const RenderFrameSet& frameSet, const LayoutSize& size, const PaintInfo& paintInfo, const IntRect& borderRect)
 {
     if (!paintInfo.rect.intersects(borderRect))
         return;
@@ -111,8 +113,8 @@ void FrameSetPainter::paintRowBorder(const RenderFrameSet& frameSet, const Paint
     // Now stroke the edges but only if we have enough room to paint both edges with a little
     // bit of the fill color showing through.
     if (borderRect.height() >= 3) {
-        context.fillRect(IntRect(borderRect.location(), IntSize(frameSet.borderBoxWidth(), 1)), borderStartEdgeColor);
-        context.fillRect(IntRect(IntPoint(borderRect.x(), borderRect.maxY() - 1), IntSize(frameSet.borderBoxWidth(), 1)), borderEndEdgeColor);
+        context.fillRect(IntRect(borderRect.location(), IntSize(size.width(), 1)), borderStartEdgeColor);
+        context.fillRect(IntRect(IntPoint(borderRect.x(), borderRect.maxY() - 1), IntSize(size.width(), 1)), borderEndEdgeColor);
     }
 }
 

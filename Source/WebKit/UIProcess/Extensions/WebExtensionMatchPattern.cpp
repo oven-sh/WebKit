@@ -68,7 +68,7 @@ WebExtensionMatchPattern::URLSchemeSet& WebExtensionMatchPattern::supportedSchem
 
 bool WebExtensionMatchPattern::patternsMatchURL(const MatchPatternSet& matchPatterns, const URL& url)
 {
-    for (auto& matchPattern : matchPatterns) {
+    for (Ref matchPattern : matchPatterns) {
         if (matchPattern->matchesURL(url))
             return true;
     }
@@ -78,7 +78,7 @@ bool WebExtensionMatchPattern::patternsMatchURL(const MatchPatternSet& matchPatt
 
 bool WebExtensionMatchPattern::patternsMatchPattern(const MatchPatternSet& matchPatterns, const WebExtensionMatchPattern& otherPattern)
 {
-    for (auto& matchPattern : matchPatterns) {
+    for (Ref matchPattern : matchPatterns) {
         if (matchPattern->matchesPattern(otherPattern))
             return true;
     }
@@ -94,7 +94,7 @@ NODELETE static HashMap<String, RefPtr<WebExtensionMatchPattern>>& patternCache(
 
 void WebExtensionMatchPattern::registerCustomURLScheme(const String& urlScheme)
 {
-    auto canonicalScheme = URLParser::maybeCanonicalizeScheme(urlScheme);
+    std::optional<String> canonicalScheme = URLParser::maybeCanonicalizeScheme(urlScheme);
     ASSERT(canonicalScheme);
 
     extensionSchemes().addVoid(canonicalScheme.value());
@@ -468,7 +468,7 @@ HashSet<String> toStrings(const WebExtensionMatchPattern::MatchPatternSet& match
     HashSet<String> stringsToReturn;
     stringsToReturn.reserveInitialCapacity(matchPatterns.size());
 
-    for (auto& pattern : matchPatterns)
+    for (Ref pattern : matchPatterns)
         stringsToReturn.add(pattern.get().string());
 
     return stringsToReturn;

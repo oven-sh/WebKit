@@ -71,10 +71,12 @@ public:
     int watchPosition(Ref<PositionCallback>&&, RefPtr<PositionErrorCallback>&&, PositionOptions&&);
     void clearWatch(int watchID);
 
-    WEBCORE_EXPORT void setIsAllowed(bool, const String& authorizationToken);
+    WEBCORE_EXPORT void setIsAllowed(bool, const String& authorizationToken, AccuracyMode = AccuracyMode::Precise);
     const String& authorizationToken() const LIFETIME_BOUND { return m_authorizationToken; }
     WEBCORE_EXPORT void resetIsAllowed();
-    bool isAllowed() const { return m_allowGeolocation == AllowGeolocation::Yes; }
+    bool isAllowed() const { return m_permissionState == PermissionState::Granted; }
+    AccuracyMode pendingRequestedAccuracyMode() const { return m_pendingRequestedAccuracyMode; }
+    AccuracyMode grantedAccuracyMode() const { return m_grantedAccuracyMode; }
 
     bool hasBeenRequested() const { return m_hasBeenRequested; }
 
@@ -95,7 +97,7 @@ private:
     void suspend(ReasonForSuspension) override;
     void resume() override;
 
-    bool isDenied() const { return m_allowGeolocation == AllowGeolocation::No; }
+    bool isDenied() const { return m_permissionState == PermissionState::Denied; }
 
     NODELETE Page* page() const;
     SecurityOrigin* securityOrigin() const;
@@ -137,13 +139,14 @@ private:
     void makeSuccessCallbacks(GeolocationPosition&);
     void handleError(GeolocationPositionError&);
 
-    void requestPermission();
+    void requestPermission(AccuracyMode);
     void revokeAuthorizationTokenIfNecessary();
 
     bool startUpdating(GeoNotifier&);
     void stopUpdating();
 
     void handlePendingPermissionNotifiers();
+    void startUpdatingOrSetFatalError(GeoNotifier&);
 
     void startRequest(GeoNotifier&);
 
@@ -155,7 +158,8 @@ private:
 
     void resumeTimerFired();
 
-    enum class AllowGeolocation : uint8_t { Unknown, InProgress, Yes, No };
+    enum class PermissionState : uint8_t { Unknown, Granted, Denied };
+    enum class PromptState : bool { None, InProgress };
 
     WeakPtr<Navigator> m_navigator;
     GeoNotifierSet m_oneShots;
@@ -167,7 +171,10 @@ private:
     Timer m_resumeTimer;
     GeoNotifierSet m_requestsAwaitingCachedPosition;
 
-    AllowGeolocation m_allowGeolocation { AllowGeolocation::Unknown };
+    PermissionState m_permissionState { PermissionState::Unknown };
+    PromptState m_promptState { PromptState::None };
+    AccuracyMode m_pendingRequestedAccuracyMode { AccuracyMode::Precise };
+    AccuracyMode m_grantedAccuracyMode { AccuracyMode::Precise };
     bool m_hasBeenRequested { false };
     bool m_isSuspended { false };
     bool m_resetOnResume { false };

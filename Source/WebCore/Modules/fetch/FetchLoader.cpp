@@ -87,13 +87,13 @@ void FetchLoader::startLoadingBlobURL(ScriptExecutionContext& context, const URL
     m_isStarted = m_loader;
 }
 
-void FetchLoader::start(ScriptExecutionContext& context, const FetchRequest& request, const String& initiator)
+void FetchLoader::start(ScriptExecutionContext& context, const FetchRequest& request, const AtomString& initiator)
 {
     ResourceLoaderOptions resourceLoaderOptions = request.fetchOptions();
     resourceLoaderOptions.preflightPolicy = PreflightPolicy::Consider;
     ThreadableLoaderOptions options(resourceLoaderOptions,
         context.shouldBypassMainWorldContentSecurityPolicy() ? ContentSecurityPolicyEnforcement::DoNotEnforce : ContentSecurityPolicyEnforcement::EnforceConnectSrcDirective,
-        String(initiator),
+        AtomString { initiator },
         ResponseFilteringPolicy::Disable);
     options.sendLoadCallbacks = SendCallbackPolicy::SendCallbacks;
     options.dataBufferingPolicy = DataBufferingPolicy::DoNotBufferData;
@@ -126,7 +126,7 @@ void FetchLoader::start(ScriptExecutionContext& context, const FetchRequest& req
         options.referrerPolicy = ReferrerPolicy::NoReferrer;
         referrer = String();
     } else
-        referrer = (referrer == "client"_s) ? context.url().strippedForUseAsReferrer().string : URL(context.url(), referrer).strippedForUseAsReferrer().string;
+        referrer = (referrer == "client"_s) ? context.url().strippedForUseAsReferrer().string : URL(context.url(), referrer.impl()).strippedForUseAsReferrer().string;
     options.referrerPolicy = resolveEmptyReferrerPolicy(options.referrerPolicy, context.referrerPolicy());
 
     m_loader = ThreadableLoader::create(context, *this, WTF::move(fetchRequest), options, WTF::move(referrer));

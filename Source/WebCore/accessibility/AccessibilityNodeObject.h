@@ -189,6 +189,7 @@ public:
     bool isHiddenUntilFoundContainer() const final;
     String text() const final;
     virtual void alternativeText(Vector<AccessibilityText>&) const;
+    void visibleText(Vector<AccessibilityText>&) const;
     void helpText(Vector<AccessibilityText>&) const;
     String stringValue() const override;
 
@@ -267,6 +268,7 @@ protected:
     AccessibilityRole determineListRoleWithCleanChildren();
     enum class TreatStyleFormatGroupAsInline : bool { No, Yes };
     AccessibilityRole determineAccessibilityRoleFromNode(TreatStyleFormatGroupAsInline = TreatStyleFormatGroupAsInline::No) const;
+    static bool isListItemInNonListContainer(const Element&);
     AccessibilityRole roleFromInputElement(const HTMLInputElement&) const;
     AccessibilityRole ariaRoleAttribute() const final { return m_ariaRole; }
     virtual AccessibilityRole determineAriaRoleAttribute() const;
@@ -331,7 +333,6 @@ protected:
 private:
     bool isAccessibilityNodeObject() const final { return true; }
     void accessibilityText(Vector<AccessibilityText>&) const override;
-    void visibleText(Vector<AccessibilityText>&) const;
     String alternativeTextForWebArea() const;
     void ariaLabeledByText(Vector<AccessibilityText>&) const;
     bool roleIgnoresTitle() const;

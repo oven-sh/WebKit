@@ -289,7 +289,7 @@ private:
     AccessibilityChildrenVector disclosedRows() final { return tree().objectsForIDs(vectorAttributeValue<AXID>(AXProperty::DisclosedRows)); }
     RefPtr<AXCoreObject> disclosedByRow() const final { return objectAttributeValue(AXProperty::DisclosedByRow); }
 
-    bool isFieldset() const final { return elementName() == ElementName::HTML_fieldset; }
+    bool isFieldset() const final { return boolAttributeValue(AXProperty::IsFieldset); }
     bool isChecked() const final { return boolAttributeValue(AXProperty::IsChecked); }
     bool isEnabled() const final { return boolAttributeValue(AXProperty::IsEnabled); }
     bool isSelected() const final { return boolAttributeValue(AXProperty::IsSelected); }
@@ -411,6 +411,7 @@ private:
     RefPtr<AXCoreObject> mathSuperscriptObject() final { return objectAttributeValue(AXProperty::MathSuperscriptObject); }
     String mathFencedOpenString() const final { return stringAttributeValue(AXProperty::MathFencedOpenString); }
     String mathFencedCloseString() const final { return stringAttributeValue(AXProperty::MathFencedCloseString); }
+    String mathEncloseNotation() const final { return stringAttributeValue(AXProperty::MathEncloseNotation); }
     int mathLineThickness() const final { return intAttributeValue(AXProperty::MathLineThickness); }
     void mathPrescripts(AccessibilityMathMultiscriptPairs&) final;
     void mathPostscripts(AccessibilityMathMultiscriptPairs&) final;

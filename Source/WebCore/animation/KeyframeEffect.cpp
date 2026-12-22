@@ -47,7 +47,6 @@
 #include "DocumentView.h"
 #include "Element.h"
 #include "ElementRareData.h"
-#include "EventLoop.h"
 #include "FontCascade.h"
 #include "GeometryUtilities.h"
 #include "GraphicsLayerAnimation.h"
@@ -201,6 +200,9 @@ static std::optional<Variant<double, TimelineRangeOffset>> doubleOrTimelineRange
         return { doubleValue };
 
     CSSParserContext parserContext(document);
+    if (auto numberOffset = CSSPropertyParserHelpers::parseAbsoluteKeyframeOffsetNumberRaw(offsetString, parserContext, document))
+        return { numberOffset->value };
+
     auto offsets = CSSPropertyParserHelpers::parseKeyframeKeyList(offsetString, parserContext);
     if (offsets.size() != 1)
         return { };
@@ -681,12 +683,12 @@ static inline ExceptionOr<void> processPropertyIndexedKeyframes(JSGlobalObject& 
         // In case an invalid or null value was originally provided, then the property
         // was not set and the property count is 0, in which case there is nothing to merge.
         if (keyframe.styleStrings.size()) {
-            protect(previousKeyframe.style)->mergeAndOverrideOnConflict(keyframe.style);
+            protect(previousKeyframe.style)->mergeAndOverrideOnConflict(protect(keyframe.style));
             for (auto& [property, value] : keyframe.styleStrings)
                 previousKeyframe.styleStrings.set(property, value);
         }
         if (keyframe.customStyleStrings.size()) {
-            protect(previousKeyframe.style)->mergeAndOverrideOnConflict(keyframe.style);
+            protect(previousKeyframe.style)->mergeAndOverrideOnConflict(protect(keyframe.style));
             for (auto& [customProperty, value] : keyframe.customStyleStrings)
                 previousKeyframe.customStyleStrings.set(customProperty, value);
         }
@@ -855,8 +857,9 @@ KeyframeEffect::KeyframeEffect(Element* target, const std::optional<Style::Pseud
         m_document = m_target->document();
 }
 
-void KeyframeEffect::copyPropertiesFromSource(Ref<KeyframeEffect>&& source)
+void KeyframeEffect::copyPropertiesFromSource(Ref<KeyframeEffect>&& sourceMoveIn)
 {
+    const Ref source = WTF::move(sourceMoveIn);
     m_target = source->m_target;
     m_pseudoElementIdentifier = source->m_pseudoElementIdentifier;
     m_document = source->m_document;
@@ -950,7 +953,7 @@ auto KeyframeEffect::getKeyframes() -> Vector<ComputedKeyframe>
         if (!styleScope)
             return { };
 
-        return protect(styleScope->resolver())->keyframeRulesForName(computedBlendingKeyframes.keyframesName(), backingStyleAnimation.timingFunction().value.ptr());
+        return protect(styleScope->resolver())->keyframeRulesForName(computedBlendingKeyframes.keyframesName(), protect(backingStyleAnimation.timingFunction().value).ptr());
     }();
 
     auto matchingStyleRuleKeyframe = [&](const BlendingKeyframe& keyframe) -> StyleRuleKeyframe* {
@@ -1008,7 +1011,7 @@ auto KeyframeEffect::getKeyframes() -> Vector<ComputedKeyframe>
     if (m_animationType == WebAnimationType::CSSAnimation && m_target->isConnected()) {
         auto matchingRules = protect(target->styleResolver())->pseudoStyleRulesForElement(target.get(), m_pseudoElementIdentifier, Style::Resolver::AllCSSRules);
         for (auto& matchedRule : matchingRules)
-            styleProperties->mergeAndOverrideOnConflict(protect(matchedRule->properties()));
+            styleProperties->mergeAndOverrideOnConflict(protect(matchedRule.rule->properties()));
         if (RefPtr target = dynamicDowncast<StyledElement>(*m_target); target && !m_pseudoElementIdentifier) {
             if (RefPtr inlineProperties = target->inlineStyle())
                 styleProperties->mergeAndOverrideOnConflict(*inlineProperties);
@@ -1159,7 +1162,7 @@ ExceptionOr<void> KeyframeEffect::processKeyframes(JSGlobalObject& lexicalGlobal
     Vector<ParsedKeyframe> parsedKeyframes;
 
     // 3. Let method be the result of GetMethod(object, @@iterator).
-    auto method = keyframesInput.get()->get(&lexicalGlobalObject, vm.propertyNames->iteratorSymbol);
+    auto method = keyframesInput.get()->get(&lexicalGlobalObject, JSC::Identifiers::iteratorSymbol());
 
     // 4. Check the completion record of method.
     RETURN_IF_EXCEPTION(scope, Exception { ExceptionCode::TypeError });
@@ -1439,13 +1442,13 @@ void KeyframeEffect::computeCSSAnimationBlendingKeyframes(const Style::ComputedS
     if (m_target) {
         Style::resolveTreeScopedReference(protect(*m_target), *backingStyleAnimationName, [&](const Style::Scope& scope, const Style::ScopedName&) {
             ASSERT(scope.resolverIfExists());
-            return protect(scope.resolverIfExists())->keyframeStylesForAnimation(protect(*m_target), unanimatedStyle, resolutionContext, blendingKeyframes, backingStyleAnimation.timingFunction().value.ptr());
+            return protect(scope.resolverIfExists())->keyframeStylesForAnimation(protect(*m_target), unanimatedStyle, resolutionContext, blendingKeyframes, protect(backingStyleAnimation.timingFunction().value).ptr());
         });
 
         // Ensure resource loads for all the frames.
         for (auto& keyframe : blendingKeyframes) {
             if (CheckedPtr style = keyframe.style())
-                Style::loadPendingResources(*style, protect(*document()), m_target.get());
+                Style::loadPendingResources(*style, protect(*document()), protect(m_target).get());
         }
     }
 
@@ -1466,7 +1469,7 @@ void KeyframeEffect::computeCSSTransitionBlendingKeyframes(const Style::Computed
 
     auto toStyle = Style::ComputedStyle::clonePtr(newStyle);
     if (m_target)
-        Style::loadPendingResources(*toStyle, protect(*document()), m_target.get());
+        Style::loadPendingResources(*toStyle, protect(*document()), protect(m_target).get());
 
     BlendingKeyframes blendingKeyframes(m_blendingKeyframes.identifier());
 
@@ -1580,10 +1583,8 @@ void KeyframeEffect::setTarget(RefPtr<Element>&& newTarget)
     if (m_target == newTarget)
         return;
 
-    auto& previousTargetStyleable = targetStyleable();
-    RefPtr<Element> protector;
-    if (previousTargetStyleable)
-        protector = previousTargetStyleable->element.ptr();
+    RefPtr protector = m_target;
+    auto previousTargetStyleable = targetStyleable();
     m_target = WTF::move(newTarget);
     didChangeTargetStyleable(previousTargetStyleable);
 }
@@ -1867,8 +1868,13 @@ void KeyframeEffect::getAnimatedStyle(std::unique_ptr<Style::ComputedStyle>& ani
     setAnimatedPropertiesInStyle(*protect(animatedStyle), computedTiming);
 }
 
-void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetStyle, const ComputedEffectTiming& computedTiming) const
+void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetStyle, const ComputedEffectTiming& computedTiming)
 {
+    ScriptDisallowedScope::InMainThread scriptDisallowedScope;
+
+    m_interpolationKeyframes = BlendingKeyframes(m_blendingKeyframes.identifier());
+    m_interpolationKeyframes.copyKeyframes(m_blendingKeyframes);
+
     using namespace CSS::Literals;
 
     ASSERT(computedTiming.progress);
@@ -1878,14 +1884,14 @@ void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetSt
     auto currentIteration = *computedTiming.currentIteration;
     auto before = computedTiming.before;
 
-    auto& properties = m_blendingKeyframes.properties();
+    auto& properties = m_interpolationKeyframes.properties();
 
     // In the case of CSS Transitions we already know that there are only two keyframes, one where offset=0 and one where offset=1,
     // and only a single CSS property so we can simply blend based on the style available on those keyframes with the provided iteration
     // progress which already accounts for the transition's timing function.
     if (m_animationType == WebAnimationType::CSSTransition) {
         ASSERT(properties.size() == 1);
-        Style::Interpolation::interpolate(*properties.begin(), targetStyle, *protect(m_blendingKeyframes[0].style()), *protect(m_blendingKeyframes[1].style()), iterationProgress, m_compositeOperation, *this);
+        Style::Interpolation::interpolate(*properties.begin(), targetStyle, *protect(m_interpolationKeyframes[0].style()), *protect(m_interpolationKeyframes[1].style()), iterationProgress, m_compositeOperation, *this);
         return;
     }
 
@@ -1895,7 +1901,7 @@ void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetSt
     // The effect value of a single property referenced by a keyframe effect as one of its target properties,
     // for a given iteration progress, current iteration and underlying value is calculated as follows.
 
-    if (m_blendingKeyframes.isEmpty())
+    if (m_interpolationKeyframes.isEmpty())
         return;
 
     BlendingKeyframe propertySpecificKeyframeWithZeroOffset(0_css_percentage, Style::ComputedStyle::clonePtr(targetStyle));
@@ -1959,11 +1965,11 @@ void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetSt
         });
     }
 
-    // In case one of the animated properties has its value set to "inherit" in one of the keyframes,
-    // let's mark the resulting animated style as having an explicitly inherited property such that
-    // a future style update accounts for this in a future call to TreeResolver::determineResolutionType().
-    if (m_blendingKeyframes.hasExplicitlyInheritedKeyframeProperty())
-        targetStyle.setHasExplicitlyInheritedProperties();
+    // A keyframe value of "inherit" makes the element depend on its parent's non-inherited properties (TreeResolver::determineResolutionType()).
+    if (m_interpolationKeyframes.hasExplicitlyInheritedKeyframeProperty() && m_target && !m_pseudoElementIdentifier)
+        m_target->setStyleHasExplicitlyInheritedProperties();
+
+    m_interpolationKeyframes.clear();
 }
 
 const TimingFunction* KeyframeEffect::timingFunctionForBlendingKeyframe(const BlendingKeyframe& keyframe) const
@@ -2432,7 +2438,7 @@ void KeyframeEffect::wasRemovedFromEffectStack()
             // to allow the finished promise callback to observe the final animation state (e.g., layer tree).
             // Only immediately stop animations removed mid-flight.
             if (RefPtr context = animation->scriptExecutionContext()) {
-                protect(context->eventLoop())->queueMicrotask(context->vm(), [protectedThis = Ref { *this }] {
+                context->queueMicrotask([protectedThis = Ref { *this }] {
                     protectedThis->applyPendingAcceleratedActions();
                 });
             }
@@ -2680,7 +2686,7 @@ const Style::ComputedStyle& KeyframeEffect::currentStyle() const
 }
 
 template<typename KeyframeMatches, typename Functor>
-bool KeyframeEffect::forEachKeyframeStyle(const KeyframeMatches& keyframeMatches, const Functor& function) const
+bool KeyframeEffect::forEachKeyframeStyle(const KeyframeMatches& keyframeMatches, const Functor& function)
 {
     CheckedPtr unanimatedStyle = [&] -> const Style::ComputedStyle* {
         if (auto target = targetStyleable()) {
@@ -2726,7 +2732,7 @@ bool KeyframeEffect::forEachKeyframeStyle(const KeyframeMatches& keyframeMatches
     return true;
 }
 
-bool KeyframeEffect::computeExtentOfTransformAnimation(LayoutRect& bounds) const
+bool KeyframeEffect::computeExtentOfTransformAnimation(LayoutRect& bounds)
 {
     ASSERT(animatablePropertiesContainTransformRelatedProperty(m_blendingKeyframes.properties()));
 
@@ -2782,7 +2788,7 @@ bool KeyframeEffect::computeExtentOfTransformAnimation(LayoutRect& bounds) const
     return true;
 }
 
-IntOutsets KeyframeEffect::computeExtentOfFilterAnimation() const
+IntOutsets KeyframeEffect::computeExtentOfFilterAnimation()
 {
     IntOutsets outsets;
     if (!m_blendingKeyframes.containsProperty(CSSPropertyID::Filter))
@@ -3244,6 +3250,12 @@ void KeyframeEffect::acceleratedPropertiesOverriddenByCascadeDidChange()
     computeHasAcceleratedPropertyOverriddenByCascadeProperty();
 }
 
+void KeyframeEffect::anchorsDidChange()
+{
+    CanBeAcceleratedMutationScope mutationScope(this);
+    computeAnimationIsAcceleratedAndAffectsAnchorGeometry();
+}
+
 KeyframeEffect::CanBeAcceleratedMutationScope::CanBeAcceleratedMutationScope(KeyframeEffect* effect)
     : m_effect(effect)
 {
@@ -3438,8 +3450,8 @@ Ref<AcceleratedEffect> KeyframeEffect::acceleratedRepresentation(const IntRect& 
 
 const KeyframeInterpolation::Keyframe& KeyframeEffect::keyframeAtIndex(size_t index) const
 {
-    ASSERT(index < m_blendingKeyframes.size());
-    return m_blendingKeyframes[index];
+    ASSERT(index < m_interpolationKeyframes.size());
+    return m_interpolationKeyframes[index];
 }
 
 const TimingFunction* KeyframeEffect::timingFunctionForKeyframe(const KeyframeInterpolation::Keyframe& keyframe) const

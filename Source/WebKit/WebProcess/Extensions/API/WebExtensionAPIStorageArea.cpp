@@ -61,8 +61,9 @@ bool WebExtensionAPIStorageArea::isPropertyAllowed(const ASCIILiteral& propertyN
     return false;
 }
 
-void WebExtensionAPIStorageArea::get(WebPageProxyIdentifier webPageProxyIdentifier, RefPtr<JSON::Value> items, Ref<WebExtensionCallbackHandler>&& callback, String& outExceptionString)
+void WebExtensionAPIStorageArea::get(WebPageProxyIdentifier webPageProxyIdentifier, RefPtr<JSON::Value> items, Ref<WebExtensionCallbackHandler>&& callbackMoveIn, String& outExceptionString)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/storage/StorageArea/get
 
     if (!items)
@@ -86,7 +87,7 @@ void WebExtensionAPIStorageArea::get(WebPageProxyIdentifier webPageProxyIdentifi
         }
 
         for (const auto& key : keysWithDefaultValues->keys())
-            keysVector.append(key);
+            keysVector.append(key.get());
     }
 
     auto keys = items->asArray();
@@ -99,9 +100,9 @@ void WebExtensionAPIStorageArea::get(WebPageProxyIdentifier webPageProxyIdentifi
         keysVector = makeStringVector(*keys);
     }
 
-    String key;
+    RefPtr<StringImpl> key;
     if (items->asString(key))
-        keysVector = { key };
+        keysVector = { key.get() };
 
     WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::StorageGet(webPageProxyIdentifier, m_type, keysVector), [keysWithDefaultValues, protectedThis = Ref { *this }, callback = WTF::move(callback)](std::expected<Vector<String>, WebExtensionError>&& result) {
         if (!result) {
@@ -159,10 +160,16 @@ void WebExtensionAPIStorageArea::getBytesInUse(WebPageProxyIdentifier webPagePro
         return;
 
     Vector<String> keysVector;
-    if (auto keysArray = keys->asArray(); keysArray)
+    if (auto keysArray = keys->asArray(); keysArray) {
+        // An empty key list means all keys to the UI process, but here it means no keys.
+        if (!keysArray->length()) {
+            callback->call(JSValueMakeNumber(callback->globalContext(), 0));
+            return;
+        }
+
         keysVector = makeStringVector(*keysArray);
-    else if (String key; keys->asString(key))
-        keysVector = { key };
+    } else if (RefPtr<StringImpl> key; keys->asString(key))
+        keysVector = { key.get() };
 
     WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::StorageGetBytesInUse(webPageProxyIdentifier, m_type, keysVector), [protectedThis = Ref { *this }, callback = WTF::move(callback)](std::expected<uint64_t, WebExtensionError>&& result) {
         if (!result)
@@ -172,8 +179,9 @@ void WebExtensionAPIStorageArea::getBytesInUse(WebPageProxyIdentifier webPagePro
     }, extensionContext().identifier());
 }
 
-void WebExtensionAPIStorageArea::set(WebPageProxyIdentifier webPageProxyIdentifier, JSContextRef context, JSValueRef items, Ref<WebExtensionCallbackHandler>&& callback, String& outExceptionString)
+void WebExtensionAPIStorageArea::set(WebPageProxyIdentifier webPageProxyIdentifier, JSContextRef context, JSValueRef items, Ref<WebExtensionCallbackHandler>&& callbackMoveIn, String& outExceptionString)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/storage/StorageArea/set
 
     if (!context || !items) {
@@ -217,7 +225,7 @@ void WebExtensionAPIStorageArea::set(WebPageProxyIdentifier webPageProxyIdentifi
             continue;
         }
 
-        serializedData->setString(key, result);
+        serializedData->setString(key.impl(), result.impl());
     }
 
     JSPropertyNameArrayRelease(propertyNames);
@@ -258,8 +266,8 @@ void WebExtensionAPIStorageArea::remove(WebPageProxyIdentifier webPageProxyIdent
     Vector<String> keysVector;
     if (RefPtr array = keys->asArray(); array)
         keysVector = makeStringVector(*array);
-    else if (String key; keys->asString(key))
-        keysVector = { key };
+    else if (RefPtr<StringImpl> key; keys->asString(key))
+        keysVector = { key.get() };
 
     WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::StorageRemove(webPageProxyIdentifier, m_type, keysVector), [protectedThis = Ref { *this }, callback = WTF::move(callback)](std::expected<void, WebExtensionError>&& result) {
         if (!result)

@@ -359,7 +359,7 @@ void ViewGestureController::willEndSwipeGesture(WebBackForwardListItem& targetIt
 
     RefPtr currentItem = m_webPageProxyForBackForwardListForCurrentSwipe->backForwardList().currentItem();
     // The main frame will not be navigated so hide the snapshot right away.
-    if (currentItem && currentItem->itemIsClone(targetItem)) {
+    if (!m_pendingNavigation || (currentItem && currentItem->itemIsClone(targetItem))) {
         removeSwipeSnapshot();
         return;
     }
@@ -527,7 +527,6 @@ bool ViewGestureController::beginSimulatedSwipeInDirectionForTesting(SwipeDirect
 
     _UINavigationInteractiveTransitionBase *transition = [m_swipeInteractiveTransitionDelegate transitionForDirection:direction];
     beginSwipeGesture(transition, direction);
-    [transition _stopInteractiveTransition];
 
     return true;
 }
@@ -535,7 +534,7 @@ bool ViewGestureController::beginSimulatedSwipeInDirectionForTesting(SwipeDirect
 bool ViewGestureController::completeSimulatedSwipeInDirectionForTesting(SwipeDirection direction)
 {
     _UINavigationInteractiveTransitionBase *transition = [m_swipeInteractiveTransitionDelegate transitionForDirection:direction];
-    [transition _completeStoppedInteractiveTransition];
+    [transition finishInteractiveTransition];
 
     return true;
 }

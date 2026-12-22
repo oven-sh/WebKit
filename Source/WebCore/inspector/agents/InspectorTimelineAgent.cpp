@@ -138,13 +138,14 @@ Inspector::Protocol::ErrorStringOr<void> InspectorTimelineAgent::stop()
     return { };
 }
 
-Inspector::Protocol::ErrorStringOr<void> InspectorTimelineAgent::setInstruments(Ref<JSON::Array>&& instruments)
+Inspector::Protocol::ErrorStringOr<void> InspectorTimelineAgent::setInstruments(Ref<JSON::Array>&& instrumentsMoveIn)
 {
+    const Ref instruments = WTF::move(instrumentsMoveIn);
     Vector<Inspector::Protocol::Timeline::Instrument> newInstruments;
     newInstruments.reserveCapacity(instruments->length());
 
     for (const auto& instrumentValue : instruments.get()) {
-        auto instrumentString = instrumentValue->asString();
+        String instrumentString = instrumentValue->asString();
         if (!instrumentString)
             return makeUnexpected("Unexpected non-string value in given instruments"_s);
 
@@ -206,6 +207,8 @@ void InspectorTimelineAgent::internalStop()
 {
     Ref { m_instrumentingAgents.get() }->setTrackingTimelineAgent(nullptr);
 
+    m_autoCapturePhase = AutoCapturePhase::None;
+
     protect(environment())->debugger()->removeObserver(*this, true);
 
     // Complete all pending records to prevent discarding events that are currently in progress.
@@ -221,6 +224,21 @@ void InspectorTimelineAgent::internalStop()
 void InspectorTimelineAgent::autoCaptureStarted() const
 {
     m_frontendDispatcher->autoCaptureStarted();
+}
+
+void InspectorTimelineAgent::startAutoCapture()
+{
+    m_autoCapturePhase = AutoCapturePhase::BeforeLoad;
+    toggleInstruments(InstrumentState::Start);
+}
+
+void InspectorTimelineAgent::mainFrameNavigated()
+{
+    if (m_autoCapturePhase == AutoCapturePhase::BeforeLoad) {
+        m_autoCapturePhase = AutoCapturePhase::FirstNavigation;
+        toggleInstruments(InstrumentState::Start);
+        m_autoCapturePhase = AutoCapturePhase::AfterFirstNavigation;
+    }
 }
 
 double InspectorTimelineAgent::timestamp()
@@ -241,7 +259,7 @@ void InspectorTimelineAgent::startFromConsole(const String& title)
     // Allow duplicate unnamed profiles. Disallow duplicate named profiles.
     if (!title.isEmpty()) {
         for (const TimelineRecordEntry& record : m_pendingConsoleProfileRecords) {
-            auto recordTitle = protect(record.data)->getString("title"_s);
+            String recordTitle = protect(record.data)->getString("title"_s);
             if (recordTitle == title) {
                 if (CheckedPtr consoleAgent = Ref { m_instrumentingAgents.get() } -> webConsoleAgent()) {
                     // FIXME: Send an enum to the frontend for localization?
@@ -266,7 +284,7 @@ void InspectorTimelineAgent::stopFromConsole(const String& title)
     for (int i = m_pendingConsoleProfileRecords.size() - 1; i >= 0; --i) {
         const TimelineRecordEntry& record = m_pendingConsoleProfileRecords[i];
 
-        auto recordTitle = protect(record.data)->getString("title"_s);
+        String recordTitle = protect(record.data)->getString("title"_s);
         if (title.isEmpty() || recordTitle == title) {
             didCompleteRecordEntry(record);
             m_pendingConsoleProfileRecords.removeAt(i);
@@ -444,6 +462,11 @@ void InspectorTimelineAgent::restoreBreakpointsAfterProgrammaticCapture()
 WebDebuggerAgent* InspectorTimelineAgent::debuggerAgentForProgrammaticCapture() const
 {
     return protect(m_instrumentingAgents)->enabledWebDebuggerAgent();
+}
+
+bool InspectorTimelineAgent::shouldStartHeapInstrument() const
+{
+    return m_autoCapturePhase != AutoCapturePhase::BeforeLoad && m_autoCapturePhase != AutoCapturePhase::AfterFirstNavigation;
 }
 
 void InspectorTimelineAgent::toggleInstruments(InstrumentState state)
@@ -745,9 +768,10 @@ bool InspectorTimelineAgent::shouldNestUnder(TimelineRecordType type, TimelineRe
     return false;
 }
 
-void InspectorTimelineAgent::addRecordToTimeline(Ref<JSON::Object>&& record, TimelineRecordType type)
+void InspectorTimelineAgent::addRecordToTimeline(Ref<JSON::Object>&& recordMoveIn, TimelineRecordType type)
 {
-    record->setString("type"_s, Inspector::Protocol::Helpers::getEnumConstantValue(toProtocol(type)));
+    Ref record = WTF::move(recordMoveIn);
+    record->setString("type"_s, Inspector::Protocol::Helpers::getEnumConstantValue(toProtocol(type)).impl());
 
     const TimelineRecordEntry* previousEntry = m_recordStack.isEmpty() ? nullptr : &m_recordStack.last();
     if (previousEntry && !shouldNestUnder(type, previousEntry->type)) {
@@ -790,7 +814,7 @@ void InspectorTimelineAgent::didCompleteCurrentRecord(TimelineRecordType type)
         ASSERT_UNUSED(type, entry.type == type);
 
         // Don't send RenderingFrame records that have no children to reduce noise.
-        if (entry.type == TimelineRecordType::RenderingFrame && !entry.children->length())
+        if (entry.type == TimelineRecordType::RenderingFrame && !entry.children->length() && !shouldSendRenderingFramesWithoutChildren())
             return;
 
         didCompleteRecordEntry(entry);

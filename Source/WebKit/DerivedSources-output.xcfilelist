@@ -34,6 +34,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/EditableImageControllerMessageRe
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/EditableImageControllerMessages.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/EventDispatcherMessageReceiver.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/EventDispatcherMessages.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/GPUConnectionToModelProcessMessageReceiver.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/GPUConnectionToModelProcessMessages.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/GPUConnectionToWebProcessMessageReceiver.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/GPUConnectionToWebProcessMessages.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/GPUProcessConnectionMessageReceiver.cpp
@@ -90,6 +92,10 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/MediaPlayerPrivateRemoteMessages
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/MessageArgumentDescriptions.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/MessageNames.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/MessageNames.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/MessageNamesGPU.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/MessageNamesLookup.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/MessageNamesModel.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/MessageNamesNetworking.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/ModelConnectionToWebProcessMessageReceiver.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/ModelConnectionToWebProcessMessages.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/ModelProcessConnectionMessageReceiver.cpp
@@ -284,8 +290,6 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/RemoteQuerySetMessageReceiver.cp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/RemoteQuerySetMessages.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/RemoteQueueMessageReceiver.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/RemoteQueueMessages.h
-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/RemoteRemoteCommandListenerMessageReceiver.cpp
-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/RemoteRemoteCommandListenerMessages.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/RemoteRemoteCommandListenerProxyMessageReceiver.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/RemoteRemoteCommandListenerProxyMessages.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/IPC/RemoteRenderBundleEncoderMessageReceiver.cpp
@@ -633,6 +637,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/WKIdentityDocumentPresentmentRequest
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/WKIdentityDocumentPresentmentResponse.swift
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/WKIdentityDocumentRawRequestValidator.swift
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/WKPDFPageNumberIndicatorAdditions.swift
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/WKPanoramaEnvironment.swift
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/WKPanoramaEnvironmentView.swift
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/WKWebView+SystemTextExtraction.swift
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/WKWebView+TextExtraction.swift
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebKit/WKWebView+WKBannerViewOverlay.swift

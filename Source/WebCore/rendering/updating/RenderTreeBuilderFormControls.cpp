@@ -33,9 +33,8 @@
 #include "InputType.h"
 #include "RenderBlockFlow.h"
 #include "RenderBlockInlines.h"
-#include "RenderButton.h"
+#include "RenderImage.h"
 #include "RenderMenuList.h"
-#include "RenderTreeBuilderBlock.h"
 #include "RenderTreeUpdaterGeneratedContent.h"
 #include "SelectPopoverElement.h"
 #include "Settings.h"
@@ -48,39 +47,6 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderTreeBuilder::FormControls);
 RenderTreeBuilder::FormControls::FormControls(RenderTreeBuilder& builder)
     : m_builder(builder)
 {
-}
-
-void RenderTreeBuilder::FormControls::attach(RenderButton& parent, RenderPtr<RenderObject> child, RenderObject* beforeChild)
-{
-    m_builder.blockBuilder().attach(findOrCreateParentForChild(parent), WTF::move(child), beforeChild);
-}
-
-RenderPtr<RenderObject> RenderTreeBuilder::FormControls::detach(RenderButton& parent, RenderObject& child, RenderTreeBuilder::WillBeDestroyed willBeDestroyed)
-{
-    CheckedPtr innerRenderer = parent.innerRenderer();
-    if (!innerRenderer || &child == innerRenderer || child.parent() == &parent) {
-        ASSERT(&child == innerRenderer || !innerRenderer);
-        return m_builder.blockBuilder().detach(parent, child, willBeDestroyed);
-    }
-    return m_builder.detach(*innerRenderer, child, willBeDestroyed);
-}
-
-CheckedRef<RenderBlock> RenderTreeBuilder::FormControls::findOrCreateParentForChild(RenderButton& parent)
-{
-    CheckedPtr innerRenderer = parent.innerRenderer();
-    if (innerRenderer)
-        return innerRenderer.releaseNonNull();
-
-    auto newStyle = Style::ComputedStyle::createAnonymousStyleWithDisplay(protect(parent.style()), Style::DisplayType::BlockFlow);
-    parent.updateAnonymousChildStyle(newStyle);
-
-    auto wrapper = createRenderer<RenderBlockFlow>(RenderObject::Type::BlockFlow, protect(parent.document()), WTF::move(newStyle));
-    wrapper->initializeStyle();
-
-    innerRenderer = wrapper.get();
-    m_builder.blockBuilder().attach(parent, WTF::move(wrapper), nullptr);
-    parent.setInnerRenderer(*innerRenderer);
-    return innerRenderer.releaseNonNull();
 }
 
 void RenderTreeBuilder::FormControls::updateAfterDescendants(RenderElement& renderer)
@@ -132,7 +98,9 @@ void RenderTreeBuilder::FormControls::updatePseudoElement(PseudoElementType type
         return;
     }
 
-    if (existingPseudoElement && existingPseudoElement->style().content() == pseudoStyle->content()) {
+    RefPtr replacementImage = pseudoStyle->contentReplacementImage(protect(renderer.document()));
+
+    if (existingPseudoElement && existingPseudoElement->style().content() == pseudoStyle->content() && is<RenderImage>(*existingPseudoElement) == !!replacementImage) {
         CheckedRef pseudoElementRenderer = *existingPseudoElement;
         auto pseudoElementStyle = Style::ComputedStyle::clone(*pseudoStyle);
         pseudoElementRenderer->setStyle(WTF::move(pseudoElementStyle));
@@ -151,13 +119,17 @@ void RenderTreeBuilder::FormControls::updatePseudoElement(PseudoElementType type
     Ref document = renderer.document();
     auto pseudoElementStyle = Style::ComputedStyle::clone(*pseudoStyle);
 
-    RenderPtr<RenderBlockFlow> pseudoElement = createRenderer<RenderBlockFlow>(RenderObject::Type::BlockFlow, document, WTF::move(pseudoElementStyle));
+    RenderPtr<RenderBox> pseudoElement;
+    if (replacementImage)
+        pseudoElement = createRenderer<RenderImage>(RenderObject::Type::Image, document, WTF::move(pseudoElementStyle), replacementImage.get());
+    else
+        pseudoElement = createRenderer<RenderBlockFlow>(RenderObject::Type::BlockFlow, document, WTF::move(pseudoElementStyle));
     pseudoElement->initializeStyle();
 
     if (!renderer.isChildAllowed(*pseudoElement, protect(pseudoElement->style())))
         return;
 
-    if (pseudoElement->style().content().isData())
+    if (!replacementImage && pseudoElement->style().content().isData())
         RenderTreeUpdater::GeneratedContent::createContentRenderers(m_builder, *pseudoElement, protect(pseudoElement->style()), type);
 
     renderer.setPseudoElementRenderer(type, *pseudoElement.get());

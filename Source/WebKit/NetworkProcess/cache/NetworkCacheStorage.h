@@ -70,8 +70,6 @@ public:
             , bodyHash(bodyHash)
         {
         }
-        Record isolatedCopy() const & { return { crossThreadCopy(key), timeStamp, header, body, bodyHash }; }
-        Record isolatedCopy() && { return { crossThreadCopy(WTF::move(key)), timeStamp, WTF::move(header), WTF::move(body), WTF::move(bodyHash) }; }
         bool isNull() const { return key.isNull(); }
 
         Key key;
@@ -133,11 +131,11 @@ public:
     NODELETE size_t approximateSize() const;
 
     // Incrementing this number will delete all existing cache content for everyone. Do you really need to do it?
-    static const unsigned version = 18;
+    static const unsigned version = 19;
 
-    String basePathIsolatedCopy() const;
+    const String& basePath() const LIFETIME_BOUND { return m_basePath; }
     String versionPath() const;
-    String recordsPathIsolatedCopy() const;
+    const String& recordsPath() const LIFETIME_BOUND { return m_recordsPath; }
 
     const Salt& salt() const LIFETIME_BOUND { return m_salt; }
 
@@ -243,3 +241,5 @@ private:
 
 }
 }
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebKit::NetworkCache::Storage::Record> = true;

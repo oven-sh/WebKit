@@ -33,10 +33,10 @@
 #include "RemoteMediaPlayerMIMETypeCache.h"
 #include "RemoteMediaPlayerManagerProxyMessages.h"
 #include "RemoteMediaPlayerProxyConfiguration.h"
-#include "SampleBufferDisplayLayerManager.h"
+#include "SampleBufferDisplayLayer.h"
 #include "WebProcess.h"
 #include "WebProcessCreationParameters.h"
-#include <WebCore/ContentTypeUtilities.h>
+#include <WebCore/MIMETypeUtilities.h>
 #include <WebCore/MediaPlayer.h>
 #include <wtf/HashFunctions.h>
 #include <wtf/HashMap.h>
@@ -198,7 +198,7 @@ Ref<MediaPlayerPrivateInterface> RemoteMediaPlayerManager::createRemoteMediaPlay
 
     auto identifier = MediaPlayerIdentifier::generate();
     auto clientIdentifier = player.clientIdentifier();
-    protect(gpuProcessConnection().connection())->send(Messages::RemoteMediaPlayerManagerProxy::CreateMediaPlayer(identifier, clientIdentifier, remoteEngineIdentifier, proxyConfiguration), 0);
+    ensureConnection()->send(Messages::RemoteMediaPlayerManagerProxy::CreateMediaPlayer(identifier, clientIdentifier, remoteEngineIdentifier, proxyConfiguration), 0);
 
     auto remotePlayer = MediaPlayerPrivateRemote::create(player, remoteEngineIdentifier, identifier, *this);
     m_players.add(identifier, remotePlayer.get());
@@ -209,7 +209,7 @@ Ref<MediaPlayerPrivateInterface> RemoteMediaPlayerManager::createRemoteMediaPlay
 void RemoteMediaPlayerManager::deleteRemoteMediaPlayer(MediaPlayerIdentifier identifier)
 {
     m_players.remove(identifier);
-    protect(gpuProcessConnection().connection())->send(Messages::RemoteMediaPlayerManagerProxy::DeleteMediaPlayer(identifier), 0);
+    ensureConnection()->send(Messages::RemoteMediaPlayerManagerProxy::DeleteMediaPlayer(identifier), 0);
 }
 
 std::optional<MediaPlayerIdentifier> RemoteMediaPlayerManager::findRemotePlayerId(const MediaPlayerPrivateInterface* player)
@@ -229,7 +229,10 @@ void RemoteMediaPlayerManager::getSupportedTypes(MediaPlayerEnums::MediaEngineId
 
 MediaPlayer::SupportsType RemoteMediaPlayerManager::supportsTypeAndCodecs(MediaPlayerEnums::MediaEngineIdentifier remoteEngineIdentifier, const MediaEngineSupportParameters& parameters)
 {
-    if (!contentTypeMeetsContainerAndCodecTypeRequirements(parameters.type, parameters.allowedMediaContainerTypes, parameters.allowedMediaCodecTypes))
+    if (!parameters.type) {
+        if (parameters.allowedMediaContainerTypes)
+            return MediaPlayer::SupportsType::IsNotSupported;
+    } else if (!mimeTypeMeetsContainerAndCodecTypeRequirements(*parameters.type, parameters.allowedMediaContainerTypes, parameters.allowedMediaCodecTypes))
         return MediaPlayer::SupportsType::IsNotSupported;
 
     return protect(typeCache(remoteEngineIdentifier))->supportsTypeAndCodecs(parameters);
@@ -259,7 +262,7 @@ void RemoteMediaPlayerManager::setUseGPUProcess(bool useGPUProcess)
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     if (useGPUProcess) {
         WebCore::SampleBufferDisplayLayer::setCreator([](auto& client) -> RefPtr<WebCore::SampleBufferDisplayLayer> {
-            return protect(protect(WebProcess::singleton().ensureGPUProcessConnection())->sampleBufferDisplayLayerManager())->createLayer(client);
+            return WebKit::SampleBufferDisplayLayer::create(protect(WebProcess::singleton().ensureGPUProcessConnection()), client);
         });
         WebCore::MediaPlayerPrivateMediaStreamAVFObjC::setNativeImageCreator([](auto& videoFrame) {
             return protect(protect(WebProcess::singleton().ensureGPUProcessConnection())->videoFrameObjectHeapProxy())->getNativeImage(videoFrame);
@@ -268,15 +271,20 @@ void RemoteMediaPlayerManager::setUseGPUProcess(bool useGPUProcess)
 #endif
 }
 
-GPUProcessConnection& RemoteMediaPlayerManager::gpuProcessConnection()
+Ref<GPUProcessConnection> RemoteMediaPlayerManager::gpuProcessConnection()
 {
-    if (!m_gpuProcessConnection.get()) {
-        Ref gpuProcessConnection = WebProcess::singleton().ensureGPUProcessConnection();
-        m_gpuProcessConnection = gpuProcessConnection.get();
-        gpuProcessConnection->addClient(*this);
-    }
-    ASSERT(m_gpuProcessConnection.get() == &WebProcess::singleton().ensureGPUProcessConnection());
-    return WebProcess::singleton().ensureGPUProcessConnection();
+    assertIsMainRunLoop();
+    if (RefPtr gpuProcessConnection = m_gpuProcessConnection)
+        return gpuProcessConnection.releaseNonNull();
+    Ref gpuProcessConnection = WebProcess::singleton().ensureGPUProcessConnection();
+    m_gpuProcessConnection = gpuProcessConnection.get();
+    gpuProcessConnection->addClient(*this);
+    return gpuProcessConnection;
+}
+
+Ref<IPC::Connection> RemoteMediaPlayerManager::ensureConnection()
+{
+    return gpuProcessConnection()->connection();
 }
 
 void RemoteMediaPlayerManager::gpuProcessConnectionDidClose(GPUProcessConnection& connection)

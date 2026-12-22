@@ -242,7 +242,7 @@ void WebSocket::failAsynchronously()
 ExceptionOr<void> WebSocket::connect(const String& url, const Vector<String>& protocols)
 {
     LOG_WITH_STREAM(Network, stream << "WebSocket "_s << this << " connect() url='"_s << url << "'"_s);
-    m_url = URL { url };
+    m_url = URL { url.impl() };
 
     Ref context = *scriptExecutionContext();
 
@@ -330,7 +330,7 @@ ExceptionOr<void> WebSocket::connect(const String& url, const Vector<String>& pr
     // Every ScriptExecutionContext should have a SocketProvider.
     RELEASE_ASSERT(m_channel);
 
-    RunLoop::mainSingleton().dispatch([targetURL = m_url.isolatedCopy(), mainFrameURL = context->url().isolatedCopy()]() {
+    RunLoop::mainSingleton().dispatch([targetURL = m_url, mainFrameURL = context->url()] {
         ResourceLoadObserver::singleton().logWebSocketLoading(targetURL, mainFrameURL);
     });
 
@@ -353,7 +353,7 @@ ExceptionOr<void> WebSocket::connect(const String& url, const Vector<String>& pr
         return { };
     }
 
-    auto reportRegistrableDomain = [domain = RegistrableDomain(m_url).isolatedCopy()](auto& context) mutable {
+    auto reportRegistrableDomain = [domain = RegistrableDomain(m_url)](auto& context) mutable {
         if (RefPtr frame = downcast<Document>(context).frame())
             frame->loader().client().didLoadFromRegistrableDomain(WTF::move(domain));
     };

@@ -26,7 +26,7 @@
 #include "config.h"
 #include "RemoteTextureProxy.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteTextureMessages.h"
 #include "RemoteTextureViewProxy.h"
@@ -82,7 +82,8 @@ RefPtr<::WebGPU::TextureView> RemoteTextureProxy::createView(const std::optional
         return nullptr;
 
     auto result = RemoteTextureViewProxy::create(*this, identifier);
-    result->setLabel(descriptor ? String { descriptor->label } : String { });
+    if (descriptor && !descriptor->label.isEmpty())
+        result->setLabel(String { descriptor->label });
     if (!m_isCanvasBacking)
         return result;
 
@@ -127,4 +128,4 @@ bool RemoteTextureProxy::isValid() const
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

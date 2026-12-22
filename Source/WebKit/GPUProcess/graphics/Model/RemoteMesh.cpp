@@ -36,17 +36,44 @@
 #include "RemoteMeshMessages.h"
 #include "RemoteSharedResourceCache.h"
 #include "StreamServerConnection.h"
+#if HAVE(IOSURFACE)
+#include <WebCore/IOSurface.h>
+#endif
 #include <WebCore/NativeImage.h>
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(VIDEO) && PLATFORM(COCOA)
+#include "RemoteMediaPlayerManagerProxy.h"
+#include <IOSurface/IOSurfaceRef.h>
+#include <WebCore/MediaPlayer.h>
+#include <WebCore/PixelBufferConverterCV.h>
+#include <WebCore/VideoFrame.h>
+#include <pal/spi/cf/CoreVideoSPI.h>
+#include <wtf/RunLoop.h>
+#include <wtf/spi/cocoa/IOSurfaceSPI.h>
+#endif
 #include <limits>
 #include <tuple>
+#include <wtf/Borrow.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/ZippedRange.h>
 
 #define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, m_streamConnection)
 
 namespace WebKit {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteMesh);
+
+static bool isValidRenderBufferSize(unsigned width, unsigned height)
+{
+    if (!width || !height)
+        return false;
+#if HAVE(IOSURFACE)
+    auto maximumSize = WebCore::IOSurface::maximumSize();
+    return !maximumSize.isEmpty() && width <= static_cast<unsigned>(maximumSize.width()) && height <= static_cast<unsigned>(maximumSize.height());
+#else
+    return true;
+#endif
+}
 
 RemoteMesh::RemoteMesh(GPUConnectionToWebProcess& gpuConnectionToWebProcess, RemoteGPU& gpu, WebKit::Mesh& mesh, ModelObjectHeap& objectHeap, Ref<IPC::StreamServerConnection>&& streamConnection, WebModelIdentifier identifier, bool standardDynamicRange)
     : m_backing(mesh)
@@ -72,6 +99,12 @@ RefPtr<IPC::Connection> RemoteMesh::connection() const
 
 void RemoteMesh::stopListeningForIPC()
 {
+    m_isStopped = true;
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(VIDEO) && PLATFORM(COCOA)
+    auto pendingCompletions = std::exchange(m_pendingRenderCompletions, { });
+    for (auto& completionHandler : pendingCompletions.values())
+        completionHandler(false);
+#endif
     protect(m_streamConnection)->stopReceivingMessages(Messages::RemoteMesh::messageReceiverName(), m_identifier.toUInt64());
 }
 
@@ -276,7 +309,7 @@ void RemoteMesh::updateModel(WebCore::NodeIdentifier nodeIdentifier, Vector<WebM
     constexpr uint8_t initialUpdateType = 0;
 
     HashMap<int64_t, const WebModel::MeshDescriptor*> newDescriptors;
-    for (auto& update : descriptor) {
+    for (auto& update : borrow(descriptor)) {
         auto identifier = update.identifier.hashValue;
         MESSAGE_CHECK(identifier != std::numeric_limits<int64_t>::min() && identifier != std::numeric_limits<int64_t>::max());
 
@@ -313,18 +346,88 @@ void RemoteMesh::removeModel(WebCore::NodeIdentifier nodeIdentifier)
 
 void RemoteMesh::render(uint32_t textureIndex, CompletionHandler<void(bool)>&& completionHandler)
 {
-    bool portalContentIsReady = true;
+    if (m_isStopped) {
+        completionHandler(false);
+        return;
+    }
+
+#if ENABLE(SPATIAL_PORTAL) && HAVE(IOSURFACE) && ENABLE(VIDEO) && PLATFORM(COCOA)
+    Vector<WebCore::MediaPlayerIdentifier> videoPlayerIdentifiers;
+    for (auto& source : borrow(m_portalContentSources)) {
+        if (source.mediaPlayerIdentifier && !videoPlayerIdentifiers.contains(*source.mediaPlayerIdentifier))
+            videoPlayerIdentifiers.append(*source.mediaPlayerIdentifier);
+    }
+
+    if (!videoPlayerIdentifiers.isEmpty()) {
+        RefPtr gpuConnection = m_gpuConnectionToWebProcess;
+        if (gpuConnection) {
+            auto renderID = PendingRenderIdentifier::generate();
+            m_pendingRenderCompletions.add(renderID, WTF::move(completionHandler));
+            Ref workQueue = m_gpu->workQueue();
+            callOnMainRunLoop([protectedThis = Ref { *this }, workQueue = WTF::move(workQueue), gpuConnection = gpuConnection.releaseNonNull(), videoPlayerIdentifiers = WTF::move(videoPlayerIdentifiers), textureIndex, renderID] mutable {
+                Vector<FetchedVideoFrame> fetchedFrames;
+                fetchedFrames.reserveInitialCapacity(videoPlayerIdentifiers.size());
+                Ref mediaPlayerManager = gpuConnection->remoteMediaPlayerManagerProxy();
+                for (auto identifier : videoPlayerIdentifiers) {
+                    RetainPtr<CVPixelBufferRef> pixelBuffer;
+                    MediaTime presentationTime = MediaTime::invalidTime();
+                    if (auto player = mediaPlayerManager->mediaPlayer(identifier)) {
+                        if (RefPtr videoFrame = player->videoFrameForCurrentTime()) {
+                            pixelBuffer = videoFrame->pixelBuffer();
+                            presentationTime = videoFrame->presentationTime();
+                        }
+                    }
+                    fetchedFrames.append({ identifier, WTF::move(pixelBuffer), presentationTime });
+                }
+                workQueue->dispatch([protectedThis = WTF::move(protectedThis), fetchedFrames = WTF::move(fetchedFrames), textureIndex, renderID] mutable {
+                    auto completionHandler = protectedThis->m_pendingRenderCompletions.take(renderID);
+                    if (!completionHandler)
+                        return;
+                    if (protectedThis->m_isStopped) {
+                        completionHandler(false);
+                        return;
+                    }
+                    protectedThis->finishRender(textureIndex, WTF::move(completionHandler), WTF::move(fetchedFrames));
+                });
+            });
+            return;
+        }
+    }
+
+    finishRender(textureIndex, WTF::move(completionHandler));
+#else
 #if ENABLE(SPATIAL_PORTAL) && HAVE(IOSURFACE)
-    portalContentIsReady = updatePortalContentTextures();
+    if (!updatePortalContentTextures()) {
+        completionHandler(false);
+        return;
+    }
 #endif
 
     Ref workQueue = m_gpu->workQueue();
-    m_backing->render(textureIndex, [workQueue = WTF::move(workQueue), portalContentIsReady, completionHandler = WTF::move(completionHandler)](bool result) mutable {
-        protect(workQueue)->dispatch([result = result && portalContentIsReady, completionHandler = WTF::move(completionHandler)] mutable {
+    m_backing->render(textureIndex, [workQueue = WTF::move(workQueue), completionHandler = WTF::move(completionHandler)](bool result) mutable {
+        protect(workQueue)->dispatch([result, completionHandler = WTF::move(completionHandler)] mutable {
+            completionHandler(result);
+        });
+    });
+#endif
+}
+
+#if ENABLE(SPATIAL_PORTAL) && HAVE(IOSURFACE) && ENABLE(VIDEO) && PLATFORM(COCOA)
+void RemoteMesh::finishRender(uint32_t textureIndex, CompletionHandler<void(bool)>&& completionHandler, Vector<FetchedVideoFrame>&& fetchedVideoFrames)
+{
+    if (!updatePortalContentTextures(fetchedVideoFrames)) {
+        completionHandler(false);
+        return;
+    }
+
+    Ref workQueue = m_gpu->workQueue();
+    m_backing->render(textureIndex, [workQueue = WTF::move(workQueue), completionHandler = WTF::move(completionHandler)](bool result) mutable {
+        protect(workQueue)->dispatch([result, completionHandler = WTF::move(completionHandler)] mutable {
             completionHandler(result);
         });
     });
 }
+#endif
 
 void RemoteMesh::updateTexture(Vector<WebModel::UpdateTextureDescriptor>&& descriptor, CompletionHandler<void(bool)>&& completionHandler)
 {
@@ -353,22 +456,78 @@ void RemoteMesh::setPortalContentSources(Vector<WebModel::PortalContentSource>&&
 {
     MESSAGE_CHECK_COMPLETION_BASE(sources.size() <= WebModel::maximumPortalContentSources, m_streamConnection, completionHandler(false));
 
+    for (auto& source : borrow(sources)) {
+#if ENABLE(VIDEO) && PLATFORM(COCOA)
+        MESSAGE_CHECK_COMPLETION_BASE(static_cast<bool>(source.bufferSet) != static_cast<bool>(source.mediaPlayerIdentifier), m_streamConnection, completionHandler(false));
+#else
+        MESSAGE_CHECK_COMPLETION_BASE(static_cast<bool>(source.bufferSet), m_streamConnection, completionHandler(false));
+#endif
+    }
+
     if (sources == m_portalContentSources) {
         completionHandler(true);
         return;
     }
 
-    m_portalContentSources = WTF::move(sources);
-    m_portalContentTextureStates = Vector<PortalContentTextureState>(m_portalContentSources.size());
-    m_backing->clearPortalContentTextures();
+    auto previousSources = std::exchange(m_portalContentSources, WTF::move(sources));
+    auto previousStates = std::exchange(m_portalContentTextureStates, Vector<PortalContentTextureState>(m_portalContentSources.size()));
+
+    Vector<bool> reusedPreviousState(previousStates.size());
+    for (size_t i = 0; i < m_portalContentSources.size(); ++i) {
+        for (size_t prevIndex = 0; prevIndex < previousSources.size(); ++prevIndex) {
+            if (!reusedPreviousState[prevIndex] && previousSources[prevIndex] == m_portalContentSources[i]) {
+                borrow(m_portalContentTextureStates)[i] = WTF::move(borrow(previousStates)[prevIndex]);
+                reusedPreviousState[prevIndex] = true;
+                break;
+            }
+        }
+    }
+
+    if (m_portalContentSources.isEmpty())
+        m_backing->clearPortalContentTextures();
+    else {
+        for (size_t prevIndex = 0; prevIndex < previousStates.size(); ++prevIndex) {
+            if (reusedPreviousState[prevIndex])
+                continue;
+            for (auto bufferIdentifier : previousStates[prevIndex].mappedBuffers)
+                m_backing->removePortalContentTexture(bufferIdentifier);
+        }
+    }
+
     m_backing->setPortalContentOrder(m_portalContentSources.map([](const auto& source) {
         return source.textureIdentifier;
     }));
     completionHandler(true);
 }
 
+void RemoteMesh::setSelectedPortalContentTextures(Vector<WebModel::TypedResourceId>&& textureIdentifiers, CompletionHandler<void(bool)>&& completionHandler)
+{
+    MESSAGE_CHECK_COMPLETION_BASE(textureIdentifiers.size() <= WebModel::maximumPortalContentSources, m_streamConnection, completionHandler(false));
+    m_backing->setSelectedPortalContentTextures(WTF::move(textureIdentifiers));
+    completionHandler(true);
+}
+
+void RemoteMesh::updateSelectionOcclusionMaskBuffers(unsigned width, unsigned height, CompletionHandler<void(Vector<MachSendRight>&&)>&& completionHandler)
+{
+    MESSAGE_CHECK_COMPLETION_BASE(isValidRenderBufferSize(width, height), m_streamConnection, completionHandler({ }));
+
+    auto gpuProcessConnection = m_gpuConnectionToWebProcess.get();
+    if (!gpuProcessConnection) {
+        completionHandler({ });
+        return;
+    }
+
+    auto maskBuffers = RemoteGPU::createRenderBuffers(width, height, gpuProcessConnection->webProcessIdentity(), true);
+    WebModel::ResizeMeshDescriptor descriptor { width, height, WTF::move(maskBuffers) };
+    completionHandler(m_backing->updateSelectionOcclusionMaskBuffers(WTF::move(descriptor)));
+}
+
 #if HAVE(IOSURFACE)
+#if ENABLE(VIDEO) && PLATFORM(COCOA)
+bool RemoteMesh::updatePortalContentTextures(const Vector<FetchedVideoFrame>& fetchedVideoFrames)
+#else
 bool RemoteMesh::updatePortalContentTextures()
+#endif
 {
     if (m_portalContentSources.isEmpty())
         return true;
@@ -376,17 +535,29 @@ bool RemoteMesh::updatePortalContentTextures()
     constexpr size_t maximumMappedBuffersPerSource = 3;
 
     Vector<RemoteGPU::PortalContentRequest> requests;
+    Vector<size_t> bufferSetSourceIndices;
     requests.reserveInitialCapacity(m_portalContentSources.size());
-    for (size_t i = 0; i < m_portalContentSources.size(); ++i)
-        requests.append({ m_portalContentSources[i].bufferSet, m_portalContentTextureStates[i].mappedBuffers });
+    bufferSetSourceIndices.reserveInitialCapacity(m_portalContentSources.size());
+    for (size_t i = 0; auto [source, state] : WTF::zippedRange(m_portalContentSources, m_portalContentTextureStates)) {
+        if (source.bufferSet) {
+            requests.append({ *source.bufferSet, state.mappedBuffers });
+            bufferSetSourceIndices.append(i);
+        }
+        ++i;
+    }
 
-    auto surfaces = m_gpu->fetchPortalContentSurfaces(requests);
+    Vector<RemoteImageBufferSet::ExternalReadResult> surfaces;
+    if (!requests.isEmpty())
+        surfaces = protect(m_gpu)->fetchPortalContentSurfaces(requests);
+
+    // Nothing below changes the size of these vectors, only the elements' contents.
+    Borrow portalContentSources { m_portalContentSources };
+    Borrow portalContentTextureStates { m_portalContentTextureStates };
 
     bool isReady = true;
-    for (size_t i = 0; i < m_portalContentSources.size() && i < surfaces.size(); ++i) {
-        auto& source = m_portalContentSources[i];
-        auto& state = m_portalContentTextureStates[i];
-        auto& surface = surfaces[i];
+    for (auto [sourceIndex, surface] : WTF::zippedRange(bufferSetSourceIndices, surfaces)) {
+        auto& source = portalContentSources[sourceIndex];
+        auto& state = portalContentTextureStates[sourceIndex];
 
         if (surface.isBusy) {
             isReady = false;
@@ -418,6 +589,99 @@ bool RemoteMesh::updatePortalContentTextures()
             state.mappedBuffers.append(surface.bufferIdentifier);
         state.boundBuffer = surface.bufferIdentifier;
     }
+
+#if ENABLE(VIDEO) && PLATFORM(COCOA)
+    constexpr uint64_t videoSurfaceBufferIdentifierBit = 1ULL << 63;
+    constexpr size_t maximumMappedVideoBuffersPerSource = 4;
+    constexpr size_t maximumRetainedVideoPixelBuffers = 3;
+    for (auto [source, state] : WTF::zippedRange(m_portalContentSources, m_portalContentTextureStates)) {
+        if (!source.mediaPlayerIdentifier)
+            continue;
+
+        RetainPtr<CVPixelBufferRef> pixelBuffer;
+        MediaTime presentationTime = MediaTime::invalidTime();
+        for (auto& fetched : borrow(fetchedVideoFrames)) {
+            if (fetched.mediaPlayerIdentifier == *source.mediaPlayerIdentifier) {
+                pixelBuffer = fetched.pixelBuffer;
+                presentationTime = fetched.presentationTime;
+                break;
+            }
+        }
+        if (!pixelBuffer) {
+            if (!state.boundBuffer)
+                isReady = false;
+            continue;
+        }
+
+        RetainPtr sourceSurface = CVPixelBufferGetIOSurface(pixelBuffer.get());
+        uintptr_t sourceAddress = reinterpret_cast<uintptr_t>(pixelBuffer.get());
+        uint32_t sourceSurfaceID = sourceSurface ? IOSurfaceGetID(sourceSurface.get()) : 0;
+        uint32_t sourceSeed = sourceSurface ? IOSurfaceGetSeed(sourceSurface.get()) : 0;
+        bool hasMatchingPresentationTime = presentationTime.isValid() && state.lastSourceVideoPresentationTime == presentationTime;
+        if (state.boundBuffer
+            && hasMatchingPresentationTime
+            && state.lastSourceVideoPixelBufferAddress == sourceAddress
+            && state.lastSourceVideoSurfaceID == sourceSurfaceID
+            && state.lastSourceVideoSurfaceSeed == sourceSeed)
+            continue;
+
+        RetainPtr<CVPixelBufferRef> bgraPixelBuffer;
+        if (CVPixelBufferGetPixelFormatType(pixelBuffer.get()) == kCVPixelFormatType_32BGRA && sourceSurface)
+            bgraPixelBuffer = pixelBuffer;
+        else {
+            if (!m_videoPixelBufferConverter)
+                m_videoPixelBufferConverter = makeUnique<WebCore::PixelBufferConverter>(WebCore::PixelBufferConverter::UseIOSurface::Yes, WebCore::PixelBufferConverter::UsePixelBufferPool::Yes);
+            static constexpr WebCore::PlatformVideoColorSpace srgbColorSpace {
+                WebCore::PlatformVideoColorPrimaries::Bt709,
+                WebCore::PlatformVideoTransferCharacteristics::Iec6196621,
+                WebCore::PlatformVideoMatrixCoefficients::Rgb,
+                true
+            };
+            bgraPixelBuffer = m_videoPixelBufferConverter->convert(pixelBuffer.get(), kCVPixelFormatType_32BGRA, srgbColorSpace);
+        }
+
+        RetainPtr surface = bgraPixelBuffer ? CVPixelBufferGetIOSurface(bgraPixelBuffer.get()) : nullptr;
+        if (!surface) {
+            if (!state.boundBuffer)
+                isReady = false;
+            continue;
+        }
+
+        uint64_t bufferIdentifier = videoSurfaceBufferIdentifierBit | static_cast<uint64_t>(IOSurfaceGetID(surface.get()));
+        auto& mappedBuffers = state.mappedBuffers;
+        size_t existingIndex = mappedBuffers.find(bufferIdentifier);
+        bool isAlreadyMapped = existingIndex != notFound;
+        if (!isAlreadyMapped && mappedBuffers.size() >= maximumMappedVideoBuffersPerSource) {
+            size_t evictIndex = mappedBuffers.findIf([&](uint64_t candidate) {
+                return candidate != state.boundBuffer;
+            });
+            if (evictIndex == notFound)
+                evictIndex = 0;
+            m_backing->removePortalContentTexture(mappedBuffers[evictIndex]);
+            mappedBuffers.removeAt(evictIndex);
+        }
+
+        bool didUpdateTexture = m_backing->updatePortalContentTexture(source.textureIdentifier, surface.get(), source.isOpaque, bufferIdentifier);
+        if (!didUpdateTexture) {
+            if (!state.boundBuffer)
+                isReady = false;
+            continue;
+        }
+
+        if (isAlreadyMapped)
+            mappedBuffers.removeAt(existingIndex);
+        mappedBuffers.append(bufferIdentifier);
+        state.boundBuffer = bufferIdentifier;
+        auto& retainedBuffers = state.retainedVideoPixelBuffers;
+        retainedBuffers.append(WTF::move(bgraPixelBuffer));
+        while (retainedBuffers.size() > maximumRetainedVideoPixelBuffers)
+            retainedBuffers.removeAt(0);
+        state.lastSourceVideoPixelBufferAddress = sourceAddress;
+        state.lastSourceVideoSurfaceID = sourceSurfaceID;
+        state.lastSourceVideoSurfaceSeed = sourceSeed;
+        state.lastSourceVideoPresentationTime = presentationTime;
+    }
+#endif
 
     return isReady;
 }
@@ -462,6 +726,8 @@ void RemoteMesh::updateContentsHeadroom(float headroom)
 
 void RemoteMesh::updateRenderBuffers(unsigned width, unsigned height, CompletionHandler<void(Vector<MachSendRight>&&)>&& completionHandler)
 {
+    MESSAGE_CHECK_COMPLETION_BASE(isValidRenderBufferSize(width, height), m_streamConnection, completionHandler({ }));
+
     auto gpuProcessConnection = m_gpuConnectionToWebProcess.get();
     if (!gpuProcessConnection) {
         completionHandler({ });

@@ -31,11 +31,11 @@
 #import "AudioMediaStreamTrackRenderer.h"
 #import "AudioTrackPrivateWebM.h"
 #import "AudioVideoRendererAVFObjC.h"
-#import "ContentTypeUtilities.h"
 #import "FloatSize.h"
 #import "GraphicsContext.h"
 #import "GraphicsContextStateSaver.h"
 #import "Logging.h"
+#import "MIMETypeUtilities.h"
 #import "MediaPlaybackTarget.h"
 #import "MediaPlayer.h"
 #import "MediaSampleAVFObjC.h"
@@ -185,10 +185,13 @@ MediaPlayer::SupportsType MediaPlayerPrivateWebM::supportsType(const MediaEngine
         return MediaPlayer::SupportsType::IsNotSupported;
 #endif
 
-    if (!contentTypeMeetsContainerAndCodecTypeRequirements(parameters.type, parameters.allowedMediaContainerTypes, parameters.allowedMediaCodecTypes))
+    if (!parameters.type)
         return MediaPlayer::SupportsType::IsNotSupported;
 
-    return SourceBufferParserWebM::isContentTypeSupported(parameters.type, parameters.supportsLimitedMatroska);
+    if (!mimeTypeMeetsContainerAndCodecTypeRequirements(*parameters.type, parameters.allowedMediaContainerTypes, parameters.allowedMediaCodecTypes))
+        return MediaPlayer::SupportsType::IsNotSupported;
+
+    return SourceBufferParserWebM::isMIMETypeSupported(*parameters.type, parameters.supportsLimitedMatroska);
 }
 
 void MediaPlayerPrivateWebM::setPreload(MediaPlayer::Preload preload)
@@ -336,7 +339,7 @@ void MediaPlayerPrivateWebM::load(const URL& url, const LoadOptions& options)
 #if HAVE(AUDIO_OUTPUT_DEVICE_UNIQUE_ID)
         m_renderer->setOutputDeviceId(player->audioOutputDeviceIdOverride());
 #endif
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
         m_renderer->setVideoTarget(player->videoTarget());
 #endif
         m_renderer->setPresentationSize(player->presentationSize());
@@ -494,12 +497,13 @@ void MediaPlayerPrivateWebM::pause()
 {
     assertIsMainThread();
     ALWAYS_LOG(LOGIDENTIFIER);
-    m_renderer->pause();
+    pauseInternal();
 }
 
 bool MediaPlayerPrivateWebM::paused() const
 {
-    return m_renderer->paused();
+    assertIsMainThread();
+    return !m_isPlaying;
 }
 
 bool MediaPlayerPrivateWebM::playAtHostTime(const MonotonicTime& hostTime)
@@ -514,7 +518,7 @@ bool MediaPlayerPrivateWebM::pauseAtHostTime(const MonotonicTime& hostTime)
 {
     assertIsMainThread();
     ALWAYS_LOG(LOGIDENTIFIER);
-    m_renderer->pause(hostTime);
+    pauseInternal(hostTime);
     return true;
 }
 
@@ -522,6 +526,7 @@ void MediaPlayerPrivateWebM::playInternal(std::optional<MonotonicTime> hostTime)
 {
     assertIsMainThread();
     ALWAYS_LOG(LOGIDENTIFIER);
+    m_isPlaying = true;
     ensureOnRunningQueue([weakThis = ThreadSafeWeakPtr { *this }, hostTime] {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
@@ -536,6 +541,16 @@ void MediaPlayerPrivateWebM::playInternal(std::optional<MonotonicTime> hostTime)
                     protectedThis->seekToTarget(SeekTarget::zero());
             });
         }
+    });
+}
+
+void MediaPlayerPrivateWebM::pauseInternal(std::optional<MonotonicTime> hostTime)
+{
+    assertIsMainThread();
+    m_isPlaying = false;
+    ensureOnRunningQueue([weakThis = ThreadSafeWeakPtr { *this }, hostTime] {
+        if (RefPtr protectedThis = weakThis)
+            protectedThis->m_renderer->pause(hostTime);
     });
 }
 
@@ -688,7 +703,7 @@ void MediaPlayerPrivateWebM::seekInternal()
                 if (!result)
                     return;
                 protectedThis->completeSeek(seekTime);
-            })->track(protectedThis->m_rendererSeekRequest);
+            })->track(protect(protectedThis->m_rendererSeekRequest));
         });
     });
 }
@@ -760,7 +775,7 @@ bool MediaPlayerPrivateWebM::seeking() const
 
 bool MediaPlayerPrivateWebM::shouldBePlaying() const
 {
-    return !m_renderer->paused() && !seeking();
+    return m_isPlaying && !seeking();
 }
 
 void MediaPlayerPrivateWebM::setRateDouble(double rate)
@@ -1039,7 +1054,7 @@ void MediaPlayerPrivateWebM::durationReachedActionIfNeeded()
             if (!protectedThis)
                 return;
             if (protectedThis->currentTime() >= protectedThis->duration())
-                protectedThis->m_renderer->pause();
+                protectedThis->pauseInternal();
             if (RefPtr player = protectedThis->m_player.get())
                 player->timeChanged();
         });
@@ -1191,7 +1206,7 @@ std::optional<bool> MediaPlayerPrivateWebM::isCrossOrigin(const SecurityOrigin& 
     if (m_didPassCORSAccessCheck)
         return false;
 
-    for (auto& responseOrigin : m_origins) {
+    for (Ref responseOrigin : m_origins) {
         if (!origin.isSameOriginAs(responseOrigin))
             return true;
     }
@@ -1233,8 +1248,9 @@ bool MediaPlayerPrivateWebM::isCurrentPlaybackTargetWireless() const
 }
 #endif
 
-void MediaPlayerPrivateWebM::enqueueSample(Ref<MediaSample>&& sample, TrackID trackId)
+void MediaPlayerPrivateWebM::enqueueSample(Ref<MediaSample>&& sampleMoveIn, TrackID trackId)
 {
+    Ref sample = WTF::move(sampleMoveIn);
     assertIsCurrent(runningQueue());
     auto logSiteIdentifier = LOGIDENTIFIER;
     DEBUG_LOG(logSiteIdentifier, "track ID = ", trackId, ", sample = ", sample.get());
@@ -1601,8 +1617,9 @@ void MediaPlayerPrivateWebM::didParseInitializationData(InitializationSegment&& 
     });
 }
 
-void MediaPlayerPrivateWebM::didProvideMediaDataForTrackId(Ref<MediaSampleAVFObjC>&& sample, TrackID trackId, const String& mediaType)
+void MediaPlayerPrivateWebM::didProvideMediaDataForTrackId(Ref<MediaSampleAVFObjC>&& sampleMoveIn, TrackID trackId, const String& mediaType)
 {
+    const Ref sample = WTF::move(sampleMoveIn);
     assertIsCurrent(runningQueue());
     UNUSED_PARAM(mediaType);
 
@@ -1672,8 +1689,9 @@ void MediaPlayerPrivateWebM::flushVideoIfNeeded()
         reenqueSamples(*m_enabledVideoTrackID, NeedsFlush::Yes);
 }
 
-void MediaPlayerPrivateWebM::addTrackBuffer(TrackID trackId, RefPtr<MediaDescription>&& description)
+void MediaPlayerPrivateWebM::addTrackBuffer(TrackID trackId, RefPtr<MediaDescription>&& descriptionMoveIn)
 {
+    RefPtr description = WTF::move(descriptionMoveIn);
     assertIsCurrent(runningQueue());
     ASSERT(!m_trackBufferMap.contains(trackId));
 
@@ -1691,7 +1709,7 @@ void MediaPlayerPrivateWebM::addTrackBuffer(TrackID trackId, RefPtr<MediaDescrip
 
 void MediaPlayerPrivateWebM::clearTracks() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
-    for (auto& track : m_videoTracks) {
+    for (RefPtr track : m_videoTracks) {
         track->setSelectedChangedCallback(nullptr);
         ensureOnMainThread([weakThis = ThreadSafeWeakPtr { *this }, trackRef = Ref { *track }] {
             if (RefPtr protectedThis = weakThis.get()) {
@@ -1703,7 +1721,7 @@ void MediaPlayerPrivateWebM::clearTracks() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     m_videoTracks.clear();
     m_videoFrameHasAlpha.store(false, std::memory_order_relaxed);
 
-    for (auto& track : m_audioTracks) {
+    for (RefPtr track : m_audioTracks) {
         track->setEnabledChangedCallback(nullptr);
         ensureOnMainThread([weakThis = ThreadSafeWeakPtr { *this }, trackRef = Ref { *track }] {
             if (RefPtr protectedThis = weakThis.get()) {
@@ -1904,7 +1922,7 @@ void MediaPlayerPrivateWebM::updateSpatialTrackingLabel()
 }
 #endif
 
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
 void MediaPlayerPrivateWebM::setVideoTarget(const PlatformVideoTarget& videoTarget)
 {
     assertIsMainThread();

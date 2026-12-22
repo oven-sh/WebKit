@@ -215,8 +215,8 @@ static Ref<FormData> createReportFormData(const String& type, const URL& url, co
     // https://www.w3.org/TR/reporting-1/#queue-report, step 2.3.1.
     auto reportObject = JSON::Object::create();
     reportObject->setObject("body"_s, WTF::move(body));
-    reportObject->setString("type"_s, type);
-    reportObject->setString("user_agent"_s, userAgent);
+    reportObject->setString("type"_s, type.impl());
+    reportObject->setString("user_agent"_s, userAgent.impl());
     // The spec allows user agents to delay report sending, in order to reduce impact on the user and potential overhead. See https://www.w3.org/TR/reporting-1/#delivery
     // Currently we're not taking advantage of that, so setting the `age` to 0 to indicate immediate delivery.
     reportObject->setInteger("age"_s, 0);
@@ -285,12 +285,12 @@ void reportHashesIfNeeded(const CachedResource& resource)
         String hash = ""_s;
         if (canExposeHashes) {
             auto digest = resource.cryptographicDigest(hashAlgorithm.value());
-            hash = addHashPrefix(hashAlgorithm.value(), base64EncodeToString(borrow(digest.value)->span()));
+            hash = addHashPrefix(hashAlgorithm.value(), base64EncodeToString(borrow(digest.value)->span()).get());
         }
         Ref report = createReportFormData("csp-hash"_s, documentURL, document->httpUserAgent(), [&](auto& body) {
             body.setString("documentURL"_s, documentURL.strippedForUseAsReferrer().string);
             body.setString("subresourceURL"_s, resource.url().strippedForUseAsReferrer().string);
-            body.setString("hash"_s, hash);
+            body.setString("hash"_s, hash.impl());
             body.setString("type"_s, "subresource"_s);
             body.setString("destination"_s, "script"_s);
         });
@@ -328,7 +328,7 @@ bool doBytesMatchMetadataList(ResourceResponse::Tainting tainting, NOESCAPE cons
         //   1. Let result be the result of applying algorithm to bytes.
         //   2. Return the result of base64 encoding result.
         auto digest = digestForAlgorithm(algorithm);
-        auto actualValue = base64EncodeToString(borrow(digest.value)->span());
+        String actualValue = base64EncodeToString(borrow(digest.value)->span());
 
         // 4. If actualValue is a case-sensitive match for expectedValue, return true.
         if (actualValue == expectedValue)

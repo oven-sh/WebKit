@@ -23,15 +23,14 @@
 #include "config.h"
 #include "FontCustomPlatformData.h"
 
-#include "CSSFontFaceSrcValue.h"
 #include "CairoUtilities.h"
 #include "Font.h"
 #include "FontCacheFreeType.h"
 #include "FontCreationContext.h"
 #include "FontDescription.h"
 #include "FontPlatformData.h"
+#include "FontTechnology.h"
 #include "SharedBuffer.h"
-#include "StyleFontSizeFunctions.h"
 #include <cairo-ft.h>
 #include <cairo.h>
 #include <ft2build.h>
@@ -219,7 +218,7 @@ bool FontCustomPlatformData::supportsTechnology(const FontTechnology& technology
     return false;
 }
 
-std::optional<Ref<FontCustomPlatformData>> FontCustomPlatformData::tryMakeFromSerializationData(FontCustomPlatformSerializedData&&, bool)
+std::optional<Ref<FontCustomPlatformData>> FontCustomPlatformData::tryMakeFromSerializationData(FontCustomPlatformSerializedData, bool)
 {
     ASSERT_NOT_REACHED();
     return std::nullopt;

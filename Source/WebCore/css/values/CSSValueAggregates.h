@@ -44,7 +44,7 @@
 
 namespace WebCore {
 
-enum class SerializationSeparatorType : uint8_t { None, Space, Comma, Slash, Semicolon };
+enum class SerializationSeparatorType : uint8_t { None, Space, Comma, Slash, Semicolon, Colon };
 enum class SerializationCoalescingType : uint8_t { None, Minimal };
 
 // Types that specialize TreatAsTupleLike or TreatAsRangeLike can specialize this to
@@ -56,6 +56,7 @@ template<> inline constexpr ASCIILiteral SerializationSeparatorStringForType<Ser
 template<> inline constexpr ASCIILiteral SerializationSeparatorStringForType<SerializationSeparatorType::Comma> = ", "_s;
 template<> inline constexpr ASCIILiteral SerializationSeparatorStringForType<SerializationSeparatorType::Slash> = " / "_s;
 template<> inline constexpr ASCIILiteral SerializationSeparatorStringForType<SerializationSeparatorType::Semicolon> = "; "_s;
+template<> inline constexpr ASCIILiteral SerializationSeparatorStringForType<SerializationSeparatorType::Colon> = ": "_s;
 
 template<typename T> inline constexpr ASCIILiteral SerializationSeparatorString = SerializationSeparatorStringForType<SerializationSeparator<T>>;
 
@@ -146,6 +147,11 @@ template<typename> inline constexpr SerializationCoalescingType SerializationCoa
     DEFINE_SLASH_SEPARATED_TUPLE_LIKE_CONFORMANCE(t, numberOfArguments) \
     template<> inline constexpr WebCore::SerializationCoalescingType WebCore::SerializationCoalescing<t> = WebCore::SerializationCoalescingType::Minimal;
 
+// Helper to define a tuple-like conformance and that the type should be serialized as colon separated.
+#define DEFINE_COLON_SEPARATED_TUPLE_LIKE_CONFORMANCE(t, numberOfArguments) \
+    DEFINE_TUPLE_LIKE_CONFORMANCE(t, numberOfArguments) \
+    template<> inline constexpr WebCore::SerializationSeparatorType WebCore::SerializationSeparator<t> = WebCore::SerializationSeparatorType::Colon;
+
 // Helper to define a tuple-like conformance based on the type being extended.
 #define DEFINE_TUPLE_LIKE_CONFORMANCE_FOR_TYPE_EXTENDER(t) \
     DEFINE_TUPLE_LIKE_CONFORMANCE(t, std::tuple_size_v<t::Wrapped>) \
@@ -211,10 +217,10 @@ template<CSSValueID C, typename T> struct FunctionNotation {
     T parameters;
 
     // Forward * and -> to the parameters for convenience.
-    const T& operator*() const { return parameters; }
+    const T& operator*() const LIFETIME_BOUND { return parameters; }
     T& operator*() { return parameters; }
-    const T* operator->() const { return &parameters; }
-    T* operator->() { return &parameters; }
+    const T* operator->() const LIFETIME_BOUND { return &parameters; }
+    T* operator->() LIFETIME_BOUND { return &parameters; }
     operator const T&() const { return parameters; }
     operator T&() { return parameters; }
 
@@ -230,7 +236,7 @@ template<CSSValueID C, typename T> bool operator==(const UniqueRef<FunctionNotat
     return arePointingToEqualData(a, b);
 }
 
-template<size_t, CSSValueID C, typename T> const auto& get(const FunctionNotation<C, T>& function)
+template<size_t, CSSValueID C, typename T> const auto& get(const FunctionNotation<C, T>& function LIFETIME_BOUND)
 {
     return function.parameters;
 }
@@ -1820,7 +1826,7 @@ template<typename T> struct SpaceSeparatedRectEdges : RectEdges<T> {
     constexpr bool operator==(const SpaceSeparatedRectEdges<T>&) const = default;
 };
 
-template<size_t I, typename T> const auto& get(const SpaceSeparatedRectEdges<T>& rectEdges)
+template<size_t I, typename T> const auto& get(const SpaceSeparatedRectEdges<T>& rectEdges LIFETIME_BOUND)
 {
     if constexpr (!I)
         return rectEdges.top();
@@ -1857,7 +1863,7 @@ template<typename T> struct CommaSeparatedRectEdges : RectEdges<T> {
     constexpr bool operator==(const CommaSeparatedRectEdges<T>&) const = default;
 };
 
-template<size_t I, typename T> const auto& get(const CommaSeparatedRectEdges<T>& rectEdges)
+template<size_t I, typename T> const auto& get(const CommaSeparatedRectEdges<T>& rectEdges LIFETIME_BOUND)
 {
     if constexpr (!I)
         return rectEdges.top();

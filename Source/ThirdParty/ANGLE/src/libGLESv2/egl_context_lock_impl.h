@@ -255,7 +255,7 @@ ANGLE_INLINE ScopedContextMutexLock GetContextLock_CreateSync(Thread *thread)
 
 ANGLE_INLINE ScopedContextMutexLock GetContextLock_DestroyImage(Thread *thread)
 {
-    // Explicit lock in egl::Display::destroyImageImpl()
+    // Explicit lock in egl::ThreadSafeDisplay::releaseImage()
     return {};
 }
 
@@ -388,8 +388,6 @@ ANGLE_INLINE ScopedContextMutexLock GetContextLock_QueryDisplayAttribANGLE(Threa
 // EGL_ANGLE_lose_device
 ANGLE_INLINE ScopedContextMutexLock GetContextLock_LoseDeviceANGLE(Thread *thread)
 {
-    // A device loss does not wait for the contexts that use the device; the contexts see it as
-    // they see a real one.
     return {};
 }
 
@@ -477,6 +475,7 @@ ANGLE_INLINE ScopedContextMutexLock GetContextLock_GetMscRateANGLE(Thread *threa
 // EGL_ANGLE_vulkan_image
 ANGLE_INLINE ScopedContextMutexLock GetContextLock_ExportVkImageANGLE(Thread *thread)
 {
+    // Explicit lock in egl::Image::exportVkImage()
     return {};
 }
 
@@ -600,7 +599,7 @@ GetContextLock_CreateImageKHR(Thread *thread, const gl::Context *ctxPackedObject
 
 ANGLE_INLINE ScopedContextMutexLock GetContextLock_DestroyImageKHR(Thread *thread)
 {
-    // Explicit lock in egl::Display::destroyImageImpl()
+    // Explicit lock in egl::ThreadSafeDisplay::releaseImage()
     return {};
 }
 

@@ -63,6 +63,12 @@ class GLibPort(Port):
             else:
                 self.set_option_default('wrapper', ' '.join(self._jhbuild_wrapper))
 
+    def should_retry_crashes(self):
+        return True
+
+    def should_report_crashes_passing_on_retry_as_flaky(self):
+        return True
+
     def default_timeout_ms(self):
         default_timeout = super().default_timeout_ms()
         # Starting an application under Valgrind takes a lot longer than normal
@@ -112,6 +118,7 @@ class GLibPort(Port):
         if 'G_DEBUG' not in environment.keys():
             environment['G_DEBUG'] = 'fatal-criticals'
         environment['GSETTINGS_BACKEND'] = 'memory'
+        environment['WEBKIT_DISABLE_CONFIG_FILE'] = '1'
 
         environment['TEST_RUNNER_INJECTED_BUNDLE_FILENAME'] = self._build_path('lib', 'libTestRunnerInjectedBundle.so')
         environment['WEBKIT_EXEC_PATH'] = self._build_path('bin')

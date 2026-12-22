@@ -94,6 +94,7 @@ class Array;
 class AutomationClient;
 class Data;
 class DownloadClient;
+class FrameInfo;
 class InjectedBundleClient;
 class LegacyContextHistoryClient;
 class Navigation;
@@ -103,13 +104,12 @@ class PageConfiguration;
 namespace WebCore {
 class RegistrableDomain;
 class Site;
-enum class ActivityStateForCPUSampling : uint8_t;
 enum class EventMakesGamepadsVisible : bool;
 enum class GamepadHapticEffectType : uint8_t;
 struct GamepadEffectParameters;
 struct MockMediaDevice;
 struct ScreenProperties;
-#if PLATFORM(COCOA)
+#if PLATFORM(MAC)
 class PowerSourceNotifier;
 #endif
 }
@@ -119,7 +119,6 @@ namespace WebKit {
 class BrowsingContextGroup;
 class ExtensionCapabilityGranter;
 class LockdownModeObserver;
-class PerActivityStateCPUUsageSampler;
 class SuspendedPageProxy;
 class UIGamepad;
 class WebAutomationSession;
@@ -234,6 +233,7 @@ public:
     void disconnectProcess(WebProcessProxy&);
 
     Ref<WebPageProxy> createWebPage(PageClient&, Ref<API::PageConfiguration>&&);
+    bool enhancedSecurityUsesBaselineJIT() const { return m_enhancedSecurityUsesBaselineJIT; }
 
     void pageBeginUsingWebsiteDataStore(WebPageProxy&, WebsiteDataStore&);
     void pageEndUsingWebsiteDataStore(WebPageProxy&, WebsiteDataStore&);
@@ -266,6 +266,7 @@ public:
 #if PLATFORM(MAC)
     const WebCore::ScreenProperties& cachedScreenProperties() LIFETIME_BOUND;
     void displayPropertiesChanged(WebCore::PlatformDisplayID, CGDisplayChangeSummaryFlags);
+    void setDisplayNominalFramesPerSecondForTesting(WebCore::PlatformDisplayID, std::optional<WebCore::FramesPerSecond>);
 #endif
 
 #if HAVE(DISPLAY_LINK)
@@ -280,6 +281,14 @@ public:
     void activePagesOriginsInWebProcessForTesting(ProcessID, CompletionHandler<void(Vector<String>&&)>&&);
     void unhandledMessagesInWebProcessForTesting(ProcessID, CompletionHandler<void(std::optional<uint64_t>, Vector<String>&&)>&&);
     void countWebPagesInAllProcessesForTesting(CompletionHandler<void(unsigned)>&&);
+#if PLATFORM(COCOA)
+    void sendMemoryPressureEventToWebProcessesForTesting(bool isCritical);
+#if ENABLE(GPU_PROCESS)
+    void setGPUProcessSimulatedMemoryPressureForTesting(bool isUnderMemoryPressure);
+#endif
+#endif
+    void setWebProcessTerminationHandlerForTesting(Function<void(ProcessID, ProcessTerminationReason)>&& handler) { m_webProcessTerminationHandlerForTesting = WTF::move(handler); }
+    const Function<void(ProcessID, ProcessTerminationReason)>& webProcessTerminationHandlerForTesting() const LIFETIME_BOUND { return m_webProcessTerminationHandlerForTesting; }
 
     WebPageGroup& defaultPageGroup() LIFETIME_BOUND { return m_defaultPageGroup.get(); }
 
@@ -316,7 +325,7 @@ public:
     void setEnhancedAccessibility(bool);
     
     // Downloads.
-    Ref<DownloadProxy> createDownloadProxy(WebsiteDataStore&, const WebCore::ResourceRequest&, WebPageProxy* originatingPage, const std::optional<FrameInfoData>&);
+    Ref<DownloadProxy> createDownloadProxy(WebsiteDataStore&, const WebCore::ResourceRequest&, WebPageProxy* originatingPage, RefPtr<API::FrameInfo>&&);
 
     API::LegacyContextHistoryClient& historyClient() LIFETIME_BOUND { return *m_historyClient; }
     WebContextClient& client() LIFETIME_BOUND { return m_client; }
@@ -335,8 +344,6 @@ public:
     void setShouldMakeNextWebProcessLaunchFailForTesting(bool value) { m_shouldMakeNextWebProcessLaunchFailForTesting = value; }
     bool shouldMakeNextWebProcessLaunchFailForTesting() const { return m_shouldMakeNextWebProcessLaunchFailForTesting; }
 
-    void reportWebContentCPUTime(Seconds cpuTime, WebCore::ActivityStateForCPUSampling);
-
     // A process for a browsing context group switch due to Cross-Origin-Opener-Policy is keyed by the origin of the
     // navigation. processForSite() reuses one from the COOP process cache for that origin, and never one found by site,
     // in the process cache or with a suspended page: such a process can host other origins of the site, and even be the
@@ -346,7 +353,7 @@ public:
     };
     Ref<WebProcessProxy> processForSite(WebsiteDataStore&, WebProcessProxy::IsolatedProcessType, const std::optional<WebCore::Site>&, const std::optional<WebCore::Site>& mainFrameSite, WebProcessProxy::LockdownMode, EnhancedSecurity, const API::PageConfiguration&, ProcessCrossOriginIsolation, const std::optional<ProcessForCOOPSwitch>& = std::nullopt, WebProcessProxy* reusableProvisionalProcess = nullptr, const std::optional<WebCore::SecurityOriginData>& cachedCOOPProcessOrigin = std::nullopt); // Will return an existing one if limit is met or due to caching.
 
-    void prewarmProcess(WebsiteDataStore* = nullptr);
+    void prewarmProcess(WebsiteDataStore* = nullptr, std::optional<WebProcessProxy::LockdownMode> = std::nullopt);
 
     NODELETE bool shouldTerminate(WebProcessProxy&);
 
@@ -426,7 +433,7 @@ public:
     void isJITDisabledInAllRemoteWorkerProcesses(CompletionHandler<void(bool)>&&) const;
     bool hasServiceWorkerForegroundActivityForTesting() const;
     bool hasServiceWorkerBackgroundActivityForTesting() const;
-    void serviceWorkerProcessCrashed(WebProcessProxy&, ProcessTerminationReason);
+    void serviceWorkerProcessCrashed(ProcessID, ProcessTerminationReason);
 
     void updateRemoteWorkerUserAgent(const String& userAgent);
     Ref<WebUserContentControllerProxy> userContentControllerForRemoteWorkers();
@@ -506,7 +513,7 @@ public:
 
     void processForNavigation(WebPageProxy&, WebFrameProxy&, const API::Navigation&, WebProcessProxy& processInitiatingNavigation, const URL& sourceURL, BrowsingContextGroup&, WebProcessProxy::IsolatedProcessType, const WebCore::Site& mainFrameSite, ProcessSwapRequestedByClient, WebProcessProxy::LockdownMode, EnhancedSecurity, LoadedWebArchive, const FrameInfoData&, Ref<WebsiteDataStore>&&, const std::optional<InheritedSite>& backForwardInheritedSite, CompletionHandler<void(Ref<WebProcessProxy>&&, SuspendedPageProxy*, ASCIILiteral)>&&);
 
-    void didReachGoodTimeToPrewarm(WebsiteDataStore*);
+    void didReachGoodTimeToPrewarm(WebsiteDataStore*, WebProcessProxy::LockdownMode);
 
     void didCollectPrewarmInformation(const WebCore::RegistrableDomain&, const WebCore::PrewarmInformation&);
 
@@ -553,9 +560,13 @@ public:
     WebProcessDataStoreParameters webProcessDataStoreParameters(WebProcessProxy&, WebsiteDataStore&);
     
     static void setUseSeparateServiceWorkerProcess(bool);
+#if ENABLE(SCRIPT_SOURCE_PROFILING) && ENABLE(IPC_TESTING_API)
+    static void setScriptSourceProfilingAnswerForTesting(bool);
+#endif
     static bool useSeparateServiceWorkerProcess() { return s_useSeparateServiceWorkerProcess; }
 
     void setHasEnhancedSecurityDefaultOptOutEntitlementForTesting(std::optional<bool>);
+    void setIsSystemApplicationForTesting(bool);
     bool shouldEnableEnhancedSecurityByDefault(const WebPreferences&) const;
 
     void addRemoteWorkerProcess(WebProcessProxy&);
@@ -589,7 +600,7 @@ public:
     void hardwareConsoleStateChanged();
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     ExtensionCapabilityGranter& extensionCapabilityGranter() LIFETIME_BOUND;
 #endif
 
@@ -616,7 +627,7 @@ public:
     static Seconds defaultWebProcessSuspensionDelay();
     Seconds webProcessSuspensionDelay() const;
     void updateWebProcessSuspensionDelay();
-    void updateWebProcessSuspensionDelayWithPacing(WeakHashSet<WebProcessProxy>&&);
+    void updateWebProcessSuspensionDelayWithPacing(WeakHashSet<WebPageProxy>&&);
 #endif
 
 #if ENABLE(CONTENT_EXTENSIONS)
@@ -663,6 +674,10 @@ private:
     NODELETE RefPtr<WebProcessProxy> webProcessProxyFromConnection(const IPC::Connection&) const;
 
     void platformInitializeWebProcess(const WebProcessProxy&, WebProcessCreationParameters&);
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    bool shouldEnableScriptSourceProfiling(const WebProcessProxy&);
+    void requestScriptSourceProfilingAnswerIfNeeded(WebsiteDataStore*);
+#endif
     void platformInvalidateContext();
 
 #if PLATFORM(GTK) || PLATFORM(WPE)
@@ -675,6 +690,7 @@ private:
     Ref<WebProcessProxy> createNewWebProcess(WebsiteDataStore*, WebProcessProxy::LockdownMode, EnhancedSecurity, WebProcessProxy::EnableWebAssemblyDebugger = WebProcessProxy::EnableWebAssemblyDebugger::No, WebProcessProxy::IsPrewarmed = WebProcessProxy::IsPrewarmed::No, ProcessCrossOriginIsolation = ProcessCrossOriginIsolation::None, JSCOptionsForWebProcess = { });
 
     RefPtr<WebProcessProxy> tryTakePrewarmedProcess(WebsiteDataStore&, WebProcessProxy::LockdownMode, EnhancedSecurity, const API::PageConfiguration&, ProcessCrossOriginIsolation);
+    bool shouldPrewarmEnhancedSecurityProcessForSharedProcess(WebProcessProxy::LockdownMode, EnhancedSecurity);
     void shutDownPrewarmedProcessesForWebsiteDataStore(WebsiteDataStore&);
 
     void initializeNewWebProcess(WebProcessProxy&, WebsiteDataStore*, WebProcessProxy::IsPrewarmed = WebProcessProxy::IsPrewarmed::No, WebProcessProxy::EnableWebAssemblyDebugger = WebProcessProxy::EnableWebAssemblyDebugger::No, JSCOptionsForWebProcess = { });
@@ -755,6 +771,10 @@ private:
     static void preferredContentSizeCategoryDidChangeCallback(CFNotificationCenterRef, void* observer, CFStringRef name, const void* postingObject, CFDictionaryRef userInfo);
 #endif
 
+#if HAVE(TEXT_SCALE_FACTOR)
+    void updateTextScaleFactor();
+#endif
+
 #if HAVE(POWERLOG_TASK_MODE_QUERY) && ENABLE(GPU_PROCESS)
     static void powerLogTaskModeStartedCallback(CFNotificationCenterRef, void* observer, CFStringRef, const void*, CFDictionaryRef);
 #endif
@@ -767,6 +787,8 @@ private:
     static void registerHighDynamicRangeChangeCallback();
 
 #if PLATFORM(MAC)
+    void displayNominalFramesPerSecondDidChange(WebCore::PlatformDisplayID);
+
     // PAL::SystemSleepListener
     void systemWillSleep() final;
     void systemDidWake() final;
@@ -818,6 +840,8 @@ private:
     WeakHashSet<WebProcessProxy> m_prewarmedProcesses;
 
     bool m_hasUsedSiteIsolation { false };
+    bool m_hasUsedSharedProcessEnhancedSecurity { false };
+    bool m_enhancedSecurityUsesBaselineJIT { false };
 
     HashMap<PAL::SessionID, WeakPtr<WebProcessProxy>> m_dummyProcessProxies; // Lightweight WebProcessProxy objects without backing process.
 
@@ -837,6 +861,7 @@ private:
         RefPtr<WebProcessProxy> process;
         RefPtr<WebsiteDataStore> dataStore;
         RefPtr<ProcessThrottlerActivity> activity;
+        RefPtr<ProcessThrottlerActivity> inUseActivity;
         WebProcessProxy::ShutdownPreventingScopeCounter::Token shutdownPreventingScope;
         bool isReady { false };
         Vector<CompletionHandler<void(WebProcessProxy*)>> readyCallbacks;
@@ -879,6 +904,7 @@ private:
 
     bool m_alwaysUsesComplexTextCodePath { false };
     bool m_disableFontSubpixelAntialiasingForTesting { false };
+    Function<void(ProcessID, ProcessTerminationReason)> m_webProcessTerminationHandlerForTesting;
 
     Vector<String> m_fontAllowList;
 
@@ -912,8 +938,6 @@ private:
     const RetainPtr<NSObject> m_didBeginSuppressingHighDynamicRange;
     const RetainPtr<NSObject> m_didEndSuppressingHighDynamicRange;
 #endif
-
-    const UniqueRef<PerActivityStateCPUUsageSampler> m_perActivityStateCPUUsageSampler;
 #endif
 
 #if PLATFORM(IOS_FAMILY) && HAVE(SUPPORT_HDR_DISPLAY)
@@ -921,7 +945,9 @@ private:
 #endif
 
 #if PLATFORM(COCOA)
+#if PLATFORM(MAC)
     std::unique_ptr<WebCore::PowerSourceNotifier> m_powerSourceNotifier;
+#endif
     const RetainPtr<NSObject> m_activationObserver;
     const RetainPtr<NSObject> m_accessibilityEnabledObserver;
 #if PLATFORM(IOS) || PLATFORM(VISION)
@@ -1042,6 +1068,7 @@ private:
 
     static bool s_useSeparateServiceWorkerProcess;
     std::optional<bool> m_hasEnhancedSecurityDefaultOptOutEntitlementForTesting;
+    std::optional<bool> m_isSystemApplicationForTesting;
 
     HashSet<WebCore::RegistrableDomain> m_domainsWithUserInteraction;
     HashMap<TopFrameDomain, Vector<SubResourceDomain>> m_domainsWithCrossPageStorageAccessQuirk;
@@ -1057,7 +1084,7 @@ private:
     Vector<RetainPtr<NSObject>> m_notificationObservers;
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     const RefPtr<ExtensionCapabilityGranter> m_extensionCapabilityGranter;
 #endif
 
@@ -1122,12 +1149,17 @@ private:
     std::optional<WebCore::CaptionUserPreferences::CaptionDisplayMode> m_captionDisplayMode;
     std::optional<Vector<String>> m_preferredLanguages;
 #endif
+
+#if HAVE(TEXT_SCALE_FACTOR)
+    // Computed on a background queue. std::nullopt until the first result arrives, or if the system has no factor.
+    std::optional<float> m_textScaleFactor;
+#endif
 };
 
 template<typename T>
 void WebProcessPool::sendToAllProcesses(const T& message)
 {
-    for (auto& process : borrow(m_processes)) {
+    for (Ref process : borrow(m_processes)) {
         if (process->canSendMessage())
             process->send(T(message), 0);
     }

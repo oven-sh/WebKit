@@ -212,6 +212,43 @@ GLuint TextureState::getMipmapMaxLevel() const
     return std::min<GLuint>(getEffectiveBaseLevel() + expectedMipLevels, getEffectiveMaxLevel());
 }
 
+GLuint TextureState::getLastConsistentMipLevel(GLuint maxLevelLimit) const
+{
+    const GLuint baseLevel = std::min(getEffectiveBaseLevel(), maxLevelLimit);
+    if (getBaseLevelDesc().size.empty())
+    {
+        return baseLevel;
+    }
+
+    const GLuint mipmapMaxLevel = std::min(getMipmapMaxLevel(), maxLevelLimit);
+    GLuint lastConsistentLevel  = baseLevel;
+    for (GLuint level = baseLevel + 1; level <= mipmapMaxLevel; ++level)
+    {
+        bool levelComplete = true;
+        if (mType == TextureType::CubeMap)
+        {
+            for (TextureTarget face : AllCubeFaceTextureTargets())
+            {
+                if (!computeLevelCompleteness(face, level))
+                {
+                    levelComplete = false;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            levelComplete = computeLevelCompleteness(NonCubeTextureTypeToTarget(mType), level);
+        }
+        if (!levelComplete)
+        {
+            break;
+        }
+        lastConsistentLevel = level;
+    }
+    return lastConsistentLevel;
+}
+
 GLuint TextureState::getMaxPossibleMipmapLevelsFromLevelZero() const
 {
     TextureTarget target   = TextureTypeToTarget(mType, 0);
@@ -2196,9 +2233,13 @@ angle::Result Texture::bindTexImageFromSurface(Context *context, egl::Surface *s
 
     mBoundSurface = surface;
 
-    // Set the image info to the size and format of the surface
+    // Set the image info to the size and format of the surface. The backend may leave part of the
+    // color buffer to be initialized at the first use of the texture.
     ASSERT(mState.mType == TextureType::_2D || mState.mType == TextureType::Rectangle);
-    ImageDesc desc(surface->getSize(), surface->getBindTexImageFormat(), InitState::Initialized);
+    const InitState initState = context->isRobustResourceInitEnabled()
+                                    ? surface->getImplementation()->getBindTexImageInitState()
+                                    : InitState::Initialized;
+    ImageDesc desc(surface->getSize(), surface->getBindTexImageFormat(), initState);
 
     // Release all existing mips: "Note that any existing images associated with the different
     // mipmap levels of the texture object are freed "
@@ -2206,7 +2247,7 @@ angle::Result Texture::bindTexImageFromSurface(Context *context, egl::Surface *s
     mState.setImageDesc(NonCubeTextureTypeToTarget(mState.mType), 0, desc);
     mState.mHasProtectedContent = surface->hasProtectedContent();
 
-    signalDirtyStorage(InitState::Initialized);
+    signalDirtyStorage(initState);
     return angle::Result::Continue;
 }
 
@@ -2284,12 +2325,56 @@ void Texture::releaseTexImageInternalNoRedefinition(Context *context)
 
 angle::Result Texture::releaseTexImageInternal(Context *context)
 {
-    releaseTexImageInternalNoRedefinition(context);
+    if (mBoundSurface == nullptr)
+    {
+        return angle::Result::Continue;
+    }
 
-    // Then, call the same method as from the surface
+    // Release the pbuffer as eglReleaseTexImage does, so that the backend completes the texture's
+    // work on it, such as a multisample resolve. Do not lock mBoundSurface->mMutex, as ContextMutex
+    // is already held, which would invert the Surface::mMutex -> ContextMutex lock order.
+    egl::Error eglErr = mBoundSurface->releaseTexImage(context, EGL_BACK_BUFFER);
+    if (eglErr.isError())
+    {
+        context->handleError(GL_INVALID_OPERATION, "Error releasing tex image from texture",
+                             __FILE__, ANGLE_FUNCTION, __LINE__);
+    }
+
+    // If the backend failed to release the pbuffer, release it from the texture only.
     if (mBoundSurface)
     {
+        releaseTexImageInternalNoRedefinition(context);
         ANGLE_TRY(releaseTexImageFromSurface(context));
+    }
+    return angle::Result::Continue;
+}
+
+angle::Result Texture::resolveDeferredInitForRelease(const Context *context)
+{
+    // A target of a GL object's image copies the source's init state when it is bound
+    // (setEGLImageTargetImpl()), and the copy is not updated when the source is written. The
+    // source tracks the init state of the memory, so leave it to the source.
+    if (context == nullptr || !context->isRobustResourceInitEnabled() || context->isContextLost() ||
+        isEGLImageTargetOfGLObject() || mState.mInitState == InitState::Initialized)
+    {
+        return angle::Result::Continue;
+    }
+
+    // The defined levels are those of the pbuffer or of the image: defining another level
+    // releases the pbuffer or the image first.
+    ImageIndexIterator it =
+        ImageIndexIterator::MakeGeneric(mState.mType, 0, IMPLEMENTATION_MAX_TEXTURE_LEVELS + 1,
+                                        ImageIndex::kEntireLevel, ImageIndex::kEntireLevel);
+    while (it.hasNext())
+    {
+        const ImageIndex index = it.next();
+        ImageDesc &desc =
+            mState.mImageDescs[GetImageDescIndex(index.getTarget(), index.getLevelIndex())];
+        if (desc.initState == InitState::MayNeedInit && !desc.size.empty())
+        {
+            ANGLE_TRY(initializeContents(context, GL_NONE, index));
+            desc.initState = InitState::Initialized;
+        }
     }
     return angle::Result::Continue;
 }
@@ -2824,7 +2909,12 @@ bool Texture::doesSubImageNeedInit(const Context *context,
     }
 
     ASSERT(mState.mInitState == InitState::MayNeedInit);
-    return !area.coversSameExtent(desc.size);
+    // A write of all of the image of a pbuffer or of an external buffer may not write all of the
+    // buffer, such as the alpha of an RGB format on an RGBA buffer (see
+    // SurfaceImpl::getBindTexImageInitState() and ExternalImageSiblingImpl::getInitState()).
+    const bool isTargetOfExternalBuffer = isEGLImageTarget() && !isEGLImageTargetOfGLObject();
+    return mBoundSurface != nullptr || isTargetOfExternalBuffer ||
+           !area.coversSameExtent(desc.size);
 }
 
 angle::Result Texture::ensureSubImageInitialized(const Context *context,

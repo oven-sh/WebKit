@@ -32,23 +32,18 @@
 #include "RenderListBox.h"
 
 #include "BlockHitTester.h"
-#include <wtf/Borrow.h>
 #include "CSSFontSelector.h"
 #include "DocumentInlines.h"
-#include "DocumentView.h"
 #include "EventHandler.h"
 #include "FocusController.h"
 #include "FontCascadeInlines.h"
 #include "FrameSelection.h"
-#include "GraphicsContext.h"
-#include "HTMLNames.h"
 #include "HTMLOptionElement.h"
 #include "HTMLOptGroupElement.h"
 #include "HTMLSelectElement.h"
 #include "HitTestResult.h"
 #include "LocalFrame.h"
 #include "LocalFrameView.h"
-#include "NodeRenderStyle.h"
 #include "Page.h"
 #include "PaintInfo.h"
 #include "RenderBoxInlines.h"
@@ -63,6 +58,7 @@
 #include "RenderScrollbar.h"
 #include "RenderText.h"
 #include "RenderTheme.h"
+#include "RenderTreeUpdaterElementState.h"
 #include "RenderView.h"
 #include "ScrollAnimator.h"
 #include "Scrollbar.h"
@@ -72,17 +68,15 @@
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StyleResolver.h"
 #include "StyleTreeResolver.h"
-#include "UnicodeBidi.h"
 #include "WheelEventTestMonitor.h"
 #include <JavaScriptCore/ConsoleTypes.h>
 #include <math.h>
+#include <wtf/Borrow.h>
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
 namespace WebCore {
-
-using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderListBox);
  
@@ -108,6 +102,13 @@ void RenderListBox::willBeDestroyed()
     RenderBlockFlow::willBeDestroyed();
 }
 
+#if ASSERT_ENABLED
+bool RenderListBox::selectStateIsCurrent() const
+{
+    return RenderTreeUpdater::ElementState::listBoxSelectStateIsCurrent(*this);
+}
+#endif
+
 NODELETE HTMLSelectElement& RenderListBox::selectElement() const
 {
     return downcast<HTMLSelectElement>(nodeForNonAnonymous());
@@ -122,53 +123,76 @@ static FontCascade bolder(Document& document, const FontCascade& font)
     return result;
 }
 
-void RenderListBox::updateFromElement()
+void RenderListBox::updateOptionsWidth()
 {
-    if (m_optionsChanged) {
-        float logicalWidth = 0;
-        CheckedRef style = this->style();
-        std::optional<FontCascade> boldFont;
-        for (auto& element : protect(selectElement())->listItems()) {
-            String text;
-            bool isGroupLabel = false;
-            if (RefPtr optionElement = dynamicDowncast<HTMLOptionElement>(element.get()))
-                text = optionElement->textIndentedToRespectGroupLabel();
-            else if (RefPtr optGroupElement = dynamicDowncast<HTMLOptGroupElement>(element.get())) {
-                text = optGroupElement->groupLabelText();
-                isGroupLabel = true;
-            }
-            if (text.isEmpty())
-                continue;
-            if (isGroupLabel && !boldFont) {
-                FontCascade bolderFont = bolder(protect(document()), style->fontCascade());
-                boldFont = WTF::move(bolderFont);
-            }
-            auto& font = isGroupLabel ? *boldFont : style->fontCascade();
-            text = applyTextTransform(style, text);
-            auto textRun = constructTextRun(text, style, ExpansionBehavior::allowRightOnly());
-            logicalWidth = std::max(logicalWidth, font.width(textRun));
+    m_needsOptionsWidthUpdate = false;
+
+    float logicalWidth = 0;
+    CheckedRef style = this->style();
+    std::optional<FontCascade> boldFont;
+    for (auto& item : borrow(m_selectState.items)) {
+        auto text = item.label;
+        bool isGroupLabel = item.kind == Item::Kind::GroupLabel;
+        if (text.isEmpty())
+            continue;
+        if (isGroupLabel && !boldFont) {
+            FontCascade bolderFont = bolder(protect(document()), style->fontCascade());
+            boldFont = WTF::move(bolderFont);
         }
-        // FIXME: Is ceiling right here, or should we be doing some kind of rounding instead?
-        m_optionsLogicalWidth = static_cast<int>(std::ceil(logicalWidth));
-        m_optionsChanged = false;
-
-        setHasScrollbar(scrollbarOrientationForWritingMode());
-
-        computeFirstIndexesVisibleInPaddingBeforeAfterAreas();
-
-        setNeedsLayoutAndInvalidateContentLogicalWidths();
+        auto& font = isGroupLabel ? *boldFont : style->fontCascade();
+        text = applyTextTransform(style, text);
+        auto textRun = constructTextRun(text, style, ExpansionBehavior::allowRightOnly());
+        logicalWidth = std::max(logicalWidth, font.width(textRun));
     }
+    // FIXME: Is ceiling right here, or should we be doing some kind of rounding instead?
+    m_optionsLogicalWidth = static_cast<int>(std::ceil(logicalWidth));
+
+    setHasScrollbar(scrollbarOrientationForWritingMode());
+
+    if (!parent())
+        return;
+    computeFirstIndexesVisibleInPaddingBeforeAfterAreas();
+    setNeedsLayoutAndInvalidateContentLogicalWidths();
+}
+
+void RenderListBox::insertedIntoTree()
+{
+    RenderBlockFlow::insertedIntoTree();
+    // Percentage padding needs the containing block.
+    computeFirstIndexesVisibleInPaddingBeforeAfterAreas();
 }
 
 void RenderListBox::selectionChanged()
 {
     repaint();
-    if (!m_inAutoscroll) {
-        if (m_optionsChanged || needsLayout())
-            m_scrollToRevealSelectionAfterLayout = true;
-        else
-            scrollToRevealSelection();
-    }
+    // The selection reaches the list box with the next render tree update, so reveal it after layout.
+    m_scrollToRevealSelectionAfterLayout = true;
+    setNeedsLayout();
+}
+
+void RenderListBox::setSelectState(SelectState&& state)
+{
+    if (m_selectState == state && !m_needsOptionsWidthUpdate)
+        return;
+
+    bool itemsChanged = !std::ranges::equal(m_selectState.items, state.items, [](auto& a, auto& b) {
+        return a.label == b.label && a.kind == b.kind;
+    });
+    bool sizeChanged = m_selectState.size != state.size;
+
+    m_selectState = WTF::move(state);
+
+    if (itemsChanged)
+        m_needsOptionsWidthUpdate = true;
+    if (m_needsOptionsWidthUpdate)
+        updateOptionsWidth();
+
+    if (!parent())
+        return;
+
+    if (!itemsChanged && sizeChanged)
+        setNeedsLayoutAndInvalidateContentLogicalWidths();
+    repaint();
 }
 
 void RenderListBox::layout()
@@ -202,22 +226,12 @@ void RenderListBox::layout()
     }
 }
 
-void RenderListBox::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderBlockFlow::styleDidChange(diff, oldStyle);
-
-    if (oldStyle && oldStyle->writingMode() != style().writingMode()) {
-        if (m_scrollbar)
-            setHasScrollbar(scrollbarOrientationForWritingMode());
-    }
-}
-
 void RenderListBox::scrollToRevealSelection()
 {    
     m_scrollToRevealSelectionAfterLayout = false;
 
-    int firstIndex = protect(selectElement())->activeSelectionStartListIndex();
-    if (firstIndex >= 0 && !listIndexIsVisible(protect(selectElement())->activeSelectionEndListIndex()))
+    int firstIndex = m_selectState.activeSelectionStartIndex;
+    if (firstIndex >= 0 && !listIndexIsVisible(m_selectState.activeSelectionEndIndex))
         scrollToRevealElementAtListIndex(firstIndex);
 }
 
@@ -249,7 +263,6 @@ std::pair<LayoutUnit, LayoutUnit> RenderListBox::computeIntrinsicLogicalWidths()
 std::pair<LayoutUnit, LayoutUnit> RenderListBox::computeIntrinsicLogicalWidthContributions()
 {
     // Nested style recal do not fire post recal callbacks. see webkit.org/b/153767
-    ASSERT(!m_optionsChanged || Style::postResolutionCallbacksAreSuspended());
 
     if (auto fixedLogicalWidth = style().logicalWidth().tryFixed(); fixedLogicalWidth && fixedLogicalWidth->isPositive()) {
         auto logicalWidth = adjustContentBoxLogicalWidthForBoxSizing(style().logicalWidth(), LayoutUnit { fixedLogicalWidth->resolveZoom(style().usedZoomForLength()) }, 0_lu);
@@ -273,7 +286,7 @@ unsigned RenderListBox::size() const
     if (style().fieldSizing() == FieldSizing::Content)
         return static_cast<unsigned>(numItems());
 
-    unsigned specifiedSize = selectElement().size();
+    unsigned specifiedSize = m_selectState.size;
     if (specifiedSize >= 1)
         return specifiedSize;
 
@@ -292,7 +305,7 @@ int RenderListBox::numVisibleItems(ConsiderPadding considerPadding) const
 
 int RenderListBox::numItems() const
 {
-    return protect(selectElement())->listItems().size();
+    return m_selectState.items.size();
 }
 
 LayoutUnit RenderListBox::listLogicalHeight() const
@@ -336,15 +349,12 @@ LayoutRect RenderListBox::itemBoundingBoxRect(const LayoutPoint& additionalOffse
 std::optional<int> RenderListBox::optionRowIndex(const HTMLOptionElement& optionElement) const
 {
     // We can't use optionElement.index(), because it doesn't account for optgroup items.
-    int rowIndex = 0;
-    for (auto& item : protect(selectElement())->listItems()) {
-        if (item == &optionElement)
-            return rowIndex;
-
-        ++rowIndex;
-    }
-
-    return { };
+    auto index = m_selectState.items.findIf([&](auto& item) {
+        return item.element == &optionElement;
+    });
+    if (index == notFound)
+        return { };
+    return index;
 }
 
 std::optional<LayoutRect> RenderListBox::localBoundsOfOption(const HTMLOptionElement& optionElement) const
@@ -358,23 +368,23 @@ std::optional<LayoutRect> RenderListBox::localBoundsOfOption(const HTMLOptionEle
 
 std::optional<LayoutRect> RenderListBox::localBoundsOfOptGroup(const HTMLOptGroupElement& optGroupElement) const
 {
-    if (optGroupElement.ownerSelectElement() != &selectElement())
+    auto groupLabelIndex = m_selectState.items.findIf([&](auto& item) {
+        return item.kind == Item::Kind::GroupLabel && item.element == &optGroupElement;
+    });
+    if (groupLabelIndex == notFound)
         return { };
 
-    std::optional<LayoutRect> boundingBox;
-    int rowIndex = 0;
-
-    for (auto& item : protect(selectElement())->listItems()) {
-        if (boundingBox) {
-            if (!item->isDescendantOf(optGroupElement))
-                break;
-
-            boundingBox->setHeight(boundingBox->height() + itemBoundingBoxRect({ }, rowIndex).height());
-        } else if (item == &optGroupElement)
-            boundingBox = itemBoundingBoxRect({ }, rowIndex);
-        ++rowIndex;
-    }
-
+    // Groups can be nested when built with the DOM, so the items of the group include those of its groups.
+    auto isInGroup = [&](size_t index) {
+        for (auto label = m_selectState.items[index].groupLabelIndex; label; label = m_selectState.items[*label].groupLabelIndex) {
+            if (*label == groupLabelIndex)
+                return true;
+        }
+        return false;
+    };
+    auto boundingBox = itemBoundingBoxRect({ }, groupLabelIndex);
+    for (size_t index = groupLabelIndex + 1; index < m_selectState.items.size() && isInGroup(index); ++index)
+        boundingBox.setHeight(boundingBox.height() + itemBoundingBoxRect({ }, index).height());
     return boundingBox;
 }
 
@@ -420,7 +430,7 @@ int RenderListBox::listIndexAtOffset(const LayoutSize& offset) const
     return newOffset < numItems() ? newOffset : -1;
 }
 
-void RenderListBox::panScroll(const IntPoint& panStartMousePosition)
+int RenderListBox::panScrollToward(const IntPoint& panStartMousePosition)
 {
     // FIXME: This does not support vertical writing mode or flipped block directions.
 
@@ -445,7 +455,7 @@ void RenderListBox::panScroll(const IntPoint& panStartMousePosition)
     yDelta = std::max<int>(std::min<int>(yDelta, maxSpeed), -maxSpeed);
     
     if (std::abs(yDelta) < iconRadius) // at the center we let the space for the icon
-        return;
+        return -1;
 
     if (yDelta > 0)
         absOffset.move(0, listLogicalHeight());
@@ -457,13 +467,7 @@ void RenderListBox::panScroll(const IntPoint& panStartMousePosition)
 
     IntPoint scrollPoint(0, 0);
     scrollPoint.setY(absOffset.y() + yDelta);
-    int newOffset = scrollToward(scrollPoint);
-    if (newOffset < 0) 
-        return;
-
-    m_inAutoscroll = true;
-    protect(selectElement())->updateListBoxSelection(!selectElement().multiple());
-    m_inAutoscroll = false;
+    return scrollToward(scrollPoint);
 }
 
 int RenderListBox::scrollToward(const IntPoint& destination)
@@ -491,29 +495,6 @@ int RenderListBox::scrollToward(const IntPoint& destination)
     }
 
     return listIndexAtOffset(positionOffset);
-}
-
-void RenderListBox::autoscroll(const IntPoint&)
-{
-    IntPoint pos = flooredIntPoint(protect(frame().view())->windowToContents(frame().eventHandler().lastKnownMousePosition()));
-
-    int endIndex = scrollToward(pos);
-    if (selectElement().isDisabledFormControl())
-        return;
-
-    if (endIndex >= 0) {
-        m_inAutoscroll = true;
-        protect(selectElement())->updateListBoxSelectionForDrag(endIndex);
-        m_inAutoscroll = false;
-    }
-}
-
-void RenderListBox::stopAutoscroll()
-{
-    if (selectElement().isDisabledFormControl())
-        return;
-
-    protect(selectElement())->handleListBoxMouseRelease();
 }
 
 bool RenderListBox::scrollToRevealElementAtListIndex(int index)

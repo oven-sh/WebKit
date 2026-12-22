@@ -227,6 +227,12 @@ end:
         WKInspectorClose(WKPageGetInspector(TestController::singleton().mainWebView()->page()));
 #endif // !PLATFORM(IOS_FAMILY)
 
+    // Replace a WebContent process the test expected to be killed, so a late kill cannot end the next test.
+    if (m_options.shouldExpectInvalidMessageWebContentTermination() && !m_didTerminateWebProcess) {
+        TestController::singleton().terminateWebContentProcess();
+        TestController::singleton().reattachPageToWebProcess();
+    }
+
     if (TestController::singleton().resetStateToConsistentValues(m_options, TestController::ResetStage::AfterTest)) {
 #if PLATFORM(MAC)
         TestController::singleton().terminateWebContentProcessesIfAXAuthenticationWasDenied();
@@ -359,7 +365,7 @@ static Vector<WKPageRangeForTesting> printReftestPageRanges()
         auto first = dash == notFound ? parseInteger<unsigned>(range) : pageNumber(range.left(dash), 1);
         auto last = dash == notFound ? first : pageNumber(range.substring(dash + 1), std::numeric_limits<unsigned>::max());
         if (!first || !last) {
-            SAFE_FPRINTF(stderr, "WARNING: Ignoring malformed reftest-pages value \"%s\"\n", makeUTF8CString(result.pages));
+            SAFE_FPRINTF(stderr, "WARNING: Ignoring malformed reftest-pages value \"%s\"\n", result.pages);
             return { };
         }
         ranges.append({ *first, *last });
@@ -532,7 +538,10 @@ void TestInvocation::didReceiveMessageFromInjectedBundle(WKStringRef messageName
     }
 
     if (WKStringIsEqualToUTF8CString(messageName, "SetGeolocationPermission")) {
-        TestController::singleton().setGeolocationPermission(booleanValue(messageBody));
+        auto messageBodyDictionary = dictionaryValue(messageBody);
+        auto allowed = booleanValue(messageBodyDictionary, "allowed");
+        auto approximate = booleanValue(messageBodyDictionary, "approximate");
+        TestController::singleton().setGeolocationPermission(allowed, approximate);
         return;
     }
 
@@ -1608,7 +1617,7 @@ bool TestInvocation::resolveNotifyDone(bool canCompleteSynchronously)
     if (!m_waitUntilDone)
         return false;
     m_waitUntilDone = false;
-    if (m_options.siteIsolationEnabled()) {
+    if (TestController::singleton().siteIsolationEnabled()) {
         // If notifyDone() arrived mid-work-queue, defer it until the queue drains.
         bool deferForWorkQueue = TestController::singleton().useWorkQueue() && !TestController::singleton().workQueueManager().isWorkQueueEmpty();
         // Complete locally only from the main-frame process with no pending work queue; the bundle handles deferral.
@@ -1629,7 +1638,7 @@ bool TestInvocation::resolveForceImmediateCompletion(bool canCompleteSynchronous
     if (!m_waitUntilDone)
         return false;
     m_waitUntilDone = false;
-    if (m_options.siteIsolationEnabled()) {
+    if (TestController::singleton().siteIsolationEnabled()) {
         // Dump synchronously if the caller hosts the local main frame; otherwise route to the process that does.
         if (canCompleteSynchronously)
             return true;
@@ -1638,6 +1647,18 @@ bool TestInvocation::resolveForceImmediateCompletion(bool canCompleteSynchronous
         return false;
     }
     return true;
+}
+
+void TestInvocation::webProcessTerminatedAsExpected()
+{
+    m_didTerminateWebProcess = true;
+    if (m_gotFinalMessage)
+        return;
+
+    // Dump what a text-only test with no text dumps, since the terminated process cannot.
+    m_textOutput.clear();
+    m_textOutput.append('\n');
+    done();
 }
 
 void TestInvocation::done()

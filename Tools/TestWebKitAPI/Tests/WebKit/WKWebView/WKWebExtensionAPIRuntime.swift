@@ -194,6 +194,41 @@ struct WKWebExtensionAPIRuntimeTests {
         }
     }
 
+    /// Serves a first page at `/` and a second page at `/second`, loads an extension with the resources `resources` returns for
+    /// the second page's `localhost` URL, grants the extension access to both pages, loads the first page in the default tab
+    /// once the extension sends `Load Tab`, and runs the extension until it finishes.
+    private func loadAndRunWithTwoPages(
+        manifest: [String: Any],
+        sourceLocation: SourceLocation = #_sourceLocation,
+        resources: (_ secondPageURL: URL) -> [String: Any]
+    ) async throws {
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                ""
+            }
+            Route("/second", headerFields: ["Content-Type": "text/html"]) {
+                ""
+            }
+        }
+
+        try await server.run { configuration in
+            let url = configuration.localhostAddress
+            let secondPageURL = url.appending(path: "second")
+
+            let manager = try loadWebExtension(manifest: manifest, resources: resources(secondPageURL))
+            let context = try #require(manager.context, sourceLocation: sourceLocation)
+
+            context.setPermissionStatus(.grantedExplicitly, for: url)
+
+            try await manager.waitForTestMessage("Load Tab")
+
+            let webView = try #require(manager.defaultTab?.webView, sourceLocation: sourceLocation)
+            webView.load(URLRequest(url: url))
+
+            try await manager.run()
+        }
+    }
+
     // MARK: - Enums and Basic Properties
 
     @Test
@@ -609,6 +644,388 @@ struct WKWebExtensionAPIRuntimeTests {
         }
     }
 
+    /// Serves `html` at the root, a plain subframe document at `/subframe` and an SVG document at `/subframe.svg`, loads an extension whose content script
+    /// is `contentScript` into the page, and runs the extension until it finishes.
+    private func loadAndRunWithPage(
+        html: String,
+        contentScript: String,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                html
+            }
+            Route("/subframe", headerFields: ["Content-Type": "text/html"]) {
+                "Subframe Content"
+            }
+            Route("/subframe.svg", headerFields: ["Content-Type": "image/svg+xml"]) {
+                "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'></svg>"
+            }
+        }
+
+        try await server.run { configuration in
+            let url = configuration.localhostAddress
+
+            let manager = try loadWebExtension(
+                manifest: runtimeContentScriptManifest,
+                resources: ["background.js": "browser.test.sendMessage('Load Tab')", "content.js": contentScript]
+            )
+            let context = try #require(manager.context, sourceLocation: sourceLocation)
+
+            context.setPermissionStatus(.grantedExplicitly, for: url)
+
+            try await manager.waitForTestMessage("Load Tab")
+
+            try #require(manager.defaultTab?.webView, sourceLocation: sourceLocation).load(URLRequest(url: url))
+
+            try await manager.run()
+        }
+    }
+
+    @Test
+    func getFrameIdThrowsForInvalidArguments() async throws {
+        let contentScript = """
+            browser.test.assertThrows(() => browser.runtime.getFrameId(), /required argument is missing/, 'Missing target should throw')
+            browser.test.assertThrows(() => browser.runtime.getFrameId(null), /value is invalid, because an object is expected/, 'A null target should throw')
+            browser.test.assertThrows(() => browser.runtime.getFrameId(42), /value is invalid, because an object is expected/, 'A number target should throw')
+            browser.test.assertThrows(() => browser.runtime.getFrameId('main'), /value is invalid, because an object is expected/, 'A string target should throw')
+
+            browser.test.notifyPass()
+            """
+
+        try await loadAndRunWithPage(html: "<iframe src='/subframe'></iframe>", contentScript: contentScript)
+    }
+
+    @Test
+    func getFrameIdThrowsForNonFrameObjects() async throws {
+        let contentScript = """
+            const invalidTargets = {
+              'an empty object': {},
+              'document.body': document.body,
+              'document': document,
+              'a div element': document.querySelector('div'),
+            }
+
+            for (const [description, target] of Object.entries(invalidTargets))
+              browser.test.assertThrows(() => browser.runtime.getFrameId(target), /not a valid window or frame element/, `${description} should throw`)
+
+            browser.test.notifyPass()
+            """
+
+        try await loadAndRunWithPage(html: "<div id='content'>Hello</div><iframe src='/subframe'></iframe>", contentScript: contentScript)
+    }
+
+    @Test
+    func getFrameIdThrowsForWindowProxy() async throws {
+        let contentScript = """
+            const windowProxy = new Proxy(window, {})
+            browser.test.assertThrows(() => browser.runtime.getFrameId(windowProxy), /not a valid window or frame element/, 'A Proxy of window should throw')
+
+            browser.test.assertEq(browser.runtime.getFrameId(window), 0, 'The real window should still return the main frame ID')
+
+            browser.test.notifyPass()
+            """
+
+        try await loadAndRunWithPage(html: "<iframe src='/subframe'></iframe>", contentScript: contentScript)
+    }
+
+    @Test
+    func getFrameIdThrowsForFencedFrameElement() async throws {
+        let contentScript = """
+            const fencedFrame = document.createElement('fencedframe')
+            document.body.append(fencedFrame)
+
+            browser.test.assertThrows(() => browser.runtime.getFrameId(fencedFrame), /not a valid window or frame element/, 'A fencedframe element should throw')
+
+            browser.test.notifyPass()
+            """
+
+        try await loadAndRunWithPage(html: "<iframe src='/subframe'></iframe>", contentScript: contentScript)
+    }
+
+    @Test
+    func getFrameIdForDetachedIFrame() async throws {
+        let contentScript = """
+            const detachedFrame = document.createElement('iframe')
+            browser.test.assertEq(browser.runtime.getFrameId(detachedFrame), -1, 'An iframe element that was never inserted has no frame')
+
+            browser.test.notifyPass()
+            """
+
+        try await loadAndRunWithPage(html: "<iframe src='/subframe'></iframe>", contentScript: contentScript)
+    }
+
+    @Test
+    func getFrameIdForRemovedIFrame() async throws {
+        let contentScript = """
+            const frameElement = document.querySelector('iframe')
+            const frameWindow = frameElement.contentWindow
+
+            browser.test.assertTrue(browser.runtime.getFrameId(frameElement) > 0, 'The attached iframe has a frame ID')
+
+            frameElement.remove()
+
+            browser.test.assertEq(browser.runtime.getFrameId(frameElement), -1, 'A removed iframe element has no frame')
+            browser.test.assertEq(browser.runtime.getFrameId(frameWindow), -1, 'The contentWindow of a removed iframe has no frame')
+
+            browser.test.notifyPass()
+            """
+
+        try await loadAndRunWithPage(html: "<iframe src='/subframe'></iframe>", contentScript: contentScript)
+    }
+
+    // The SVG <embed> times out on the iOS simulator.
+    #if os(macOS)
+    @Test
+    func getFrameIdForEmbedElement() async throws {
+        let contentScript = """
+            (async () => {
+              const embedElement = document.querySelector('embed')
+
+              for (let attempt = 0; attempt < 100 && !(browser.runtime.getFrameId(embedElement) > 0); ++attempt)
+                await new Promise(resolve => setTimeout(resolve, 50))
+
+              const frameId = browser.runtime.getFrameId(embedElement)
+              browser.test.assertTrue(frameId > 0, 'The embed element should have a positive frame ID')
+              browser.test.assertEq(frameId, browser.runtime.getFrameId(embedElement.getSVGDocument().defaultView), 'The embed element and its document window should have the same frame ID')
+
+              browser.test.notifyPass()
+            })()
+            """
+
+        try await loadAndRunWithPage(html: "<embed src='/subframe.svg' type='image/svg+xml'>", contentScript: contentScript)
+    }
+    #endif
+
+    @Test
+    func getFrameIdForObjectElement() async throws {
+        let contentScript = """
+            (async () => {
+              const objectElement = document.querySelector('object')
+
+              for (let attempt = 0; attempt < 100 && !(browser.runtime.getFrameId(objectElement) > 0); ++attempt)
+                await new Promise(resolve => setTimeout(resolve, 50))
+
+              const frameId = browser.runtime.getFrameId(objectElement)
+              browser.test.assertTrue(frameId > 0, 'The object element should have a positive frame ID')
+              browser.test.assertEq(frameId, browser.runtime.getFrameId(objectElement.contentWindow), 'The object element and its contentWindow should have the same frame ID')
+
+              browser.test.notifyPass()
+            })()
+            """
+
+        try await loadAndRunWithPage(html: "<object data='/subframe' type='text/html'></object>", contentScript: contentScript)
+    }
+
+    @Test
+    func getFrameIdAndGetDocumentIdRejectTheSameTargets() async throws {
+        let contentScript = """
+            const targets = [{}, document, document.body, new Proxy(window, {}), document.createElement('fencedframe')]
+
+            for (const target of targets) {
+              let frameIdError
+              let documentIdError
+
+              try {
+                browser.runtime.getFrameId(target)
+              } catch (error) {
+                frameIdError = error.message
+              }
+
+              try {
+                browser.runtime.getDocumentId(target)
+              } catch (error) {
+                documentIdError = error.message
+              }
+
+              browser.test.assertTrue(!!frameIdError, 'getFrameId() should throw instead of returning a value')
+              browser.test.assertEq(frameIdError.replace('getFrameId', 'getDocumentId'), documentIdError, 'getFrameId() and getDocumentId() should report the same error')
+            }
+
+            browser.test.notifyPass()
+            """
+
+        try await loadAndRunWithPage(html: "<iframe src='/subframe'></iframe>", contentScript: contentScript)
+    }
+
+    @Test
+    func getFrameIdForCrossSiteChildFromParent() async throws {
+        let mainFrameScript = """
+            const frame = await createCrossSiteFrame()
+
+            const elementFrameId = browser.runtime.getFrameId(frame)
+            browser.test.assertTrue(elementFrameId > 0, 'A cross-site child frame element should have a positive non-zero frameId')
+
+            const windowFrameId = browser.runtime.getFrameId(frame.contentWindow)
+            browser.test.assertTrue(windowFrameId > 0, 'A cross-site child window should have a positive non-zero frameId')
+
+            browser.test.assertEq(elementFrameId, windowFrameId, 'A cross-site child should have the same frameId from its window and element')
+            browser.test.notifyPass()
+            """
+
+        try await runWithCrossSiteChildFrame(mainFrameScript: mainFrameScript, childFrameScript: "")
+    }
+
+    @Test
+    func getFrameIdForCrossSiteChildMatchesGetAllFrames() async throws {
+        let mainFrameScript = """
+            const frame = await createCrossSiteFrame()
+            const { frames } = await queryBackground()
+
+            const elementFrameId = browser.runtime.getFrameId(frame)
+            const windowFrameId = browser.runtime.getFrameId(frame.contentWindow)
+
+            for (const frameId of [elementFrameId, windowFrameId]) {
+              const frameDetails = frames.find(details => details.frameId === frameId)
+              browser.test.assertTrue(!!frameDetails, `webNavigation.getAllFrames() should list frameId ${frameId}`)
+              browser.test.assertEq(frameDetails?.parentFrameId, 0, 'The cross-site child should be a child of the main frame')
+              browser.test.assertTrue(frameDetails?.url.startsWith('http://127.0.0.1:'), 'The listed frame should be the cross-site child')
+            }
+
+            browser.test.notifyPass()
+            """
+
+        try await runWithCrossSiteChildFrame(mainFrameScript: mainFrameScript, childFrameScript: "reportOwnFrameId()")
+    }
+
+    @Test
+    func getFrameIdForCrossSiteChildMatchesItsOwnFrameId() async throws {
+        let mainFrameScript = """
+            const frame = await createCrossSiteFrame()
+            const { childFrameId } = await queryBackground()
+
+            browser.test.assertTrue(childFrameId > 0, 'The cross-site child should report a positive non-zero frameId for itself')
+            browser.test.assertEq(browser.runtime.getFrameId(frame), childFrameId, 'The parent should get the same frameId for the child element as the child gets for its own window')
+            browser.test.assertEq(browser.runtime.getFrameId(frame.contentWindow), childFrameId, 'The parent should get the same frameId for the child window as the child gets for its own window')
+            browser.test.notifyPass()
+            """
+
+        try await runWithCrossSiteChildFrame(mainFrameScript: mainFrameScript, childFrameScript: "reportOwnFrameId()")
+    }
+
+    @Test
+    func getFrameIdForParentAndTopFromCrossSiteChild() async throws {
+        let childFrameScript = """
+            const ownFrameId = browser.runtime.getFrameId(window)
+            browser.test.assertTrue(ownFrameId > 0, 'A cross-site child should have a positive non-zero frameId')
+
+            browser.test.assertEq(browser.runtime.getFrameId(window.parent), 0, 'The parent window of a cross-site child should have frameId 0')
+            browser.test.assertEq(browser.runtime.getFrameId(window.top), 0, 'The top window of a cross-site child should have frameId 0')
+            browser.test.notifyPass()
+            """
+
+        try await runWithCrossSiteChildFrame(mainFrameScript: "await createCrossSiteFrame()", childFrameScript: childFrameScript)
+    }
+
+    // The main frame is on localhost and the child on 127.0.0.1, so with site isolation the child gets its own web content process.
+    private func runWithCrossSiteChildFrame(mainFrameScript: String, childFrameScript: String) async throws {
+        let previousShouldEnableSiteIsolation = TestWebExtensionManager.shouldEnableSiteIsolation
+        TestWebExtensionManager.shouldEnableSiteIsolation = true
+        defer { TestWebExtensionManager.shouldEnableSiteIsolation = previousShouldEnableSiteIsolation }
+
+        let manifest: [String: Any] = [
+            "manifest_version": 3,
+
+            "name": "Runtime Test",
+            "description": "Runtime Test",
+            "version": "1",
+
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+
+            "content_scripts": [
+                [
+                    "js": ["content.js"],
+                    "matches": ["*://localhost/*", "*://127.0.0.1/*"],
+                    "all_frames": true,
+                ]
+            ],
+
+            "permissions": ["webNavigation"],
+        ]
+
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                "<body>Main Frame</body>"
+            }
+            Route("/subframe", headerFields: ["Content-Type": "text/html"]) {
+                "<body>Subframe Content</body>"
+            }
+        }
+
+        let backgroundScript = """
+            let reportChildFrameId
+            const childFrameIdPromise = new Promise(resolve => reportChildFrameId = resolve)
+
+            browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+              if (message.kind === 'childFrameId') {
+                reportChildFrameId(message.frameId)
+                return
+              }
+
+              Promise.all([childFrameIdPromise, browser.webNavigation.getAllFrames({ tabId: sender.tab.id })])
+                .then(([childFrameId, frames]) => sendResponse({ childFrameId, frames }))
+
+              return true
+            })
+
+            browser.test.sendMessage('Load Tab')
+            """
+
+        let contentScript = """
+            async function createCrossSiteFrame() {
+              const frame = document.createElement('iframe')
+              frame.src = `http://127.0.0.1:${location.port}/subframe`
+              document.body.append(frame)
+
+              await new Promise(resolve => frame.addEventListener('load', resolve))
+
+              return frame
+            }
+
+            function queryBackground() {
+              return browser.runtime.sendMessage({ kind: 'query' })
+            }
+
+            function reportOwnFrameId() {
+              browser.runtime.sendMessage({ kind: 'childFrameId', frameId: browser.runtime.getFrameId(window) })
+            }
+
+            async function runMainFrame() {
+              \(mainFrameScript)
+            }
+
+            if (window.top === window) {
+              runMainFrame().catch(error => browser.test.notifyFail(`The main frame script threw: ${error}`))
+            } else {
+              \(childFrameScript)
+            }
+            """
+
+        try await server.run { configuration in
+            let url = configuration.localhostAddress
+            let crossSiteURL = configuration.address
+
+            let manager = try loadWebExtension(
+                manifest: manifest,
+                resources: ["background.js": backgroundScript, "content.js": contentScript]
+            )
+            let context = try #require(manager.context)
+
+            context.setPermissionStatus(.grantedExplicitly, for: url)
+            context.setPermissionStatus(.grantedExplicitly, for: crossSiteURL)
+
+            try await manager.waitForTestMessage("Load Tab")
+
+            try #require(manager.defaultTab?.webView).load(URLRequest(url: url))
+
+            try await manager.run()
+        }
+    }
+
     @Test
     func getDocumentId() async throws {
         var server = try HTTPServer(protocol: .http) {
@@ -674,6 +1091,91 @@ struct WKWebExtensionAPIRuntimeTests {
 
             try await manager.run()
         }
+    }
+
+    @Test
+    func frameAndDocumentIdUndefinedInServiceWorker() async throws {
+        let backgroundScript = """
+            browser.test.assertEq(typeof browser.runtime.getFrameId, 'undefined', 'runtime.getFrameId() should not be defined in a service worker')
+            browser.test.assertEq(typeof browser.runtime.getDocumentId, 'undefined', 'runtime.getDocumentId() should not be defined in a service worker')
+            browser.test.assertEq(typeof browser.runtime.getURL, 'function', 'Other runtime functions should still be defined in a service worker')
+
+            browser.test.notifyPass()
+            """
+
+        try await loadAndRun(manifest: runtimeServiceWorkerManifest, backgroundScript: backgroundScript)
+    }
+
+    @Test
+    func webSocketConstructorReturnsInServiceWorker() async throws {
+        let backgroundScript = """
+            browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+              const socket = new WebSocket(message.url)
+              sendResponse({ readyState: socket.readyState })
+            })
+
+            browser.tabs.create({ url: 'test.html' })
+            """
+
+        let testHTML = "<script type='module' src='test.js'></script>"
+
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                ""
+            }
+        }
+
+        try await server.run { configuration in
+            let port = try #require(configuration.localhostAddress.port)
+
+            let testScript = """
+                const response = await browser.runtime.sendMessage({ url: 'ws://127.0.0.1:\(port)/' })
+                browser.test.assertEq(response?.readyState, WebSocket.CONNECTING, 'new WebSocket() should return while still connecting')
+                browser.test.notifyPass()
+                """
+
+            let manager = try loadWebExtension(
+                manifest: runtimeServiceWorkerManifest,
+                resources: [
+                    "background.js": backgroundScript,
+                    "test.html": testHTML,
+                    "test.js": testScript,
+                ]
+            )
+            try await manager.run()
+        }
+    }
+
+    @Test
+    func frameAndDocumentIdDefinedInBackgroundPageAndExtensionPage() async throws {
+        let backgroundScript = """
+            browser.test.assertEq(typeof browser.runtime.getFrameId, 'function', 'runtime.getFrameId() should be defined in a background page')
+            browser.test.assertEq(typeof browser.runtime.getDocumentId, 'function', 'runtime.getDocumentId() should be defined in a background page')
+
+            browser.tabs.create({ url: 'test.html' })
+            """
+
+        let testScript = """
+            browser.test.assertEq(typeof browser.runtime.getFrameId, 'function', 'runtime.getFrameId() should be defined in an extension page')
+            browser.test.assertEq(typeof browser.runtime.getDocumentId, 'function', 'runtime.getDocumentId() should be defined in an extension page')
+
+            browser.test.assertEq(browser.runtime.getFrameId(window), 0, 'The extension page should be the main frame')
+            browser.test.assertEq(typeof browser.runtime.getDocumentId(window), 'string', 'The extension page should have a document identifier')
+
+            browser.test.notifyPass()
+            """
+
+        let testHTML = "<script type='module' src='test.js'></script>"
+
+        let manager = try loadWebExtension(
+            manifest: runtimeManifest,
+            resources: [
+                "background.js": backgroundScript,
+                "test.html": testHTML,
+                "test.js": testScript,
+            ]
+        )
+        try await manager.run()
     }
 
     // MARK: - Last Error
@@ -2582,6 +3084,198 @@ struct WKWebExtensionAPIRuntimeTests {
             manifest: runtimeContentScriptManifest,
             resources: ["background.js": backgroundScript, "content.js": contentScript]
         )
+    }
+
+    @Test
+    func portDisconnectsInBackgroundWhenContentScriptPageEntersBackForwardCache() async throws {
+        try await loadAndRunWithTwoPages(manifest: runtimeContentScriptManifest) { secondPageURL in
+            let backgroundScript = """
+                browser.runtime.onConnect.addListener((port) => {
+                  if (port.name !== 'firstPagePort')
+                    return
+
+                  port.onDisconnect.addListener(() => {
+                    browser.test.assertTrue(true, 'Should trigger the onDisconnect event when the page enters the back/forward cache')
+
+                    browser.test.notifyPass()
+                  })
+
+                  browser.tabs.update(port.sender.tab.id, { url: '\(secondPageURL.absoluteString)' })
+                })
+
+                browser.test.sendMessage('Load Tab')
+                """
+
+            let contentScript = """
+                // Keep the port reachable so garbage collection can't disconnect it.
+                if (location.pathname === '/')
+                  globalThis.firstPagePort = browser.runtime.connect({ name: 'firstPagePort' })
+                """
+
+            return ["background.js": backgroundScript, "content.js": contentScript]
+        }
+    }
+
+    @Test
+    func portIsDisconnectedWhenContentScriptPageIsRestoredFromBackForwardCache() async throws {
+        try await loadAndRunWithTwoPages(manifest: runtimeContentScriptManifest) { secondPageURL in
+            let backgroundScript = """
+                let firstPageTabID
+
+                browser.runtime.onConnect.addListener((port) => {
+                  if (port.name !== 'firstPagePort')
+                    return
+
+                  firstPageTabID = port.sender.tab.id
+
+                  browser.tabs.update(firstPageTabID, { url: '\(secondPageURL.absoluteString)' })
+                })
+
+                browser.runtime.onMessage.addListener((message) => {
+                  if (message?.name === 'secondPageLoaded')
+                    browser.tabs.goBack(firstPageTabID)
+                })
+
+                browser.test.sendMessage('Load Tab')
+                """
+
+            let contentScript = """
+                if (location.pathname === '/') {
+                  const port = browser.runtime.connect({ name: 'firstPagePort' })
+
+                  window.addEventListener('pageshow', (event) => {
+                    if (!event.persisted)
+                      return
+
+                    let postMessageError
+                    try {
+                      port.postMessage('Message after restore')
+                    } catch (error) {
+                      postMessageError = error
+                    }
+
+                    browser.test.assertTrue(!!postMessageError, 'Should not be able to post to a port closed by the back/forward cache')
+
+                    browser.test.notifyPass()
+                  })
+                } else
+                  browser.runtime.sendMessage({ name: 'secondPageLoaded' })
+                """
+
+            return ["background.js": backgroundScript, "content.js": contentScript]
+        }
+    }
+
+    @Test
+    func portOnNextPageWorksAfterPreviousPageEntersBackForwardCache() async throws {
+        try await loadAndRunWithTwoPages(manifest: runtimeContentScriptManifest) { secondPageURL in
+            let backgroundScript = """
+                browser.runtime.onConnect.addListener((port) => {
+                  if (port.name === 'firstPagePort') {
+                    browser.tabs.update(port.sender.tab.id, { url: '\(secondPageURL.absoluteString)' })
+                    return
+                  }
+
+                  browser.test.assertEq(port.name, 'secondPagePort', 'Port name should be secondPagePort')
+
+                  port.onMessage.addListener((message) => {
+                    browser.test.assertEq(message, 'Hello from second page', 'Should receive the correct message content')
+
+                    port.postMessage('Received by background')
+                  })
+                })
+
+                browser.test.sendMessage('Load Tab')
+                """
+
+            let contentScript = """
+                if (location.pathname === '/') {
+                  globalThis.firstPagePort = browser.runtime.connect({ name: 'firstPagePort' })
+                } else {
+                  const port = browser.runtime.connect({ name: 'secondPagePort' })
+
+                  port.onMessage.addListener((response) => {
+                    browser.test.assertEq(response, 'Received by background', 'Should get the response from the background script')
+
+                    browser.test.notifyPass()
+                  })
+
+                  port.postMessage('Hello from second page')
+                }
+                """
+
+            return ["background.js": backgroundScript, "content.js": contentScript]
+        }
+    }
+
+    @Test
+    func portInCrossSiteFrameDisconnectsWhenPageEntersBackForwardCacheWithSiteIsolation() async throws {
+        let previousShouldEnableSiteIsolation = TestWebExtensionManager.shouldEnableSiteIsolation
+        TestWebExtensionManager.shouldEnableSiteIsolation = true
+        defer { TestWebExtensionManager.shouldEnableSiteIsolation = previousShouldEnableSiteIsolation }
+
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                "<body><script>const frame = document.createElement('iframe'); frame.src = location.href.replace('localhost', '127.0.0.1') + 'frame'; document.body.append(frame)</script></body>"
+            }
+            Route("/frame", headerFields: ["Content-Type": "text/html"]) {
+                ""
+            }
+            Route("/second", headerFields: ["Content-Type": "text/html"]) {
+                ""
+            }
+        }
+
+        try await server.run { configuration in
+            let secondPageURL = configuration.localhostAddress.appending(path: "second")
+
+            let backgroundScript = """
+                browser.runtime.onConnect.addListener((port) => {
+                  if (port.name !== 'framePort')
+                    return
+
+                  port.onDisconnect.addListener(() => {
+                    browser.test.assertTrue(true, 'Should trigger the onDisconnect event when the page enters the back/forward cache')
+
+                    browser.test.notifyPass()
+                  })
+
+                  browser.tabs.update(port.sender.tab.id, { url: '\(secondPageURL.absoluteString)' })
+                })
+
+                browser.test.sendMessage('Load Tab')
+                """
+
+            let contentScript = """
+                // Keep the port reachable so garbage collection can't disconnect it.
+                if (window.top !== window)
+                  globalThis.framePort = browser.runtime.connect({ name: 'framePort' })
+                """
+
+            var manifest = runtimeContentScriptManifest
+            manifest["content_scripts"] = [
+                [
+                    "js": ["content.js"],
+                    "matches": ["*://localhost/*", "*://127.0.0.1/*"],
+                    "all_frames": true,
+                ]
+            ]
+
+            let resources: [String: Any] = ["background.js": backgroundScript, "content.js": contentScript]
+
+            let manager = try loadWebExtension(manifest: manifest, resources: resources)
+            let context = try #require(manager.context)
+
+            context.setPermissionStatus(.grantedExplicitly, for: configuration.localhostAddress)
+            context.setPermissionStatus(.grantedExplicitly, for: configuration.address)
+
+            try await manager.waitForTestMessage("Load Tab")
+
+            let webView = try #require(manager.defaultTab?.webView)
+            webView.load(URLRequest(url: configuration.localhostAddress))
+
+            try await manager.run()
+        }
     }
 
     @Test

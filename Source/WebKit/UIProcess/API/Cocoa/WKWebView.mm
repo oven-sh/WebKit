@@ -46,7 +46,7 @@
 #import "GlobalFindInPageState.h"
 #import "IconLoadingDelegate.h"
 #import "ImageAnalysisUtilities.h"
-#import "JavaScriptEvaluationResult.h"
+#import "JavaScriptEvaluationResultUIProcess.h"
 #import "LegacySessionStateCoding.h"
 #import "Logging.h"
 #import "MediaPlaybackState.h"
@@ -72,6 +72,8 @@
 #import "TextExtractionURLCache.h"
 #import "UIDelegate.h"
 #import "UIKitUtilities.h"
+#import "UIRemoteObjectRegistry.h"
+#import "UserMediaPermissionRequestProxy.h"
 #import "VideoPresentationManagerProxy.h"
 #import "ViewGestureController.h"
 #import "WKAPICast.h"
@@ -185,6 +187,7 @@
 #import <WebCore/LegacySchemeRegistry.h>
 #import <WebCore/MIMETypeRegistry.h>
 #import <WebCore/MarkupExclusionRule.h>
+#import <WebCore/NodeHTMLConverter.h>
 #import <WebCore/PageColorSampler.h>
 #import <WebCore/Pagination.h>
 #import <WebCore/Permissions.h>
@@ -245,6 +248,10 @@
 #import <WebCore/DigitalCredentialsRequestData.h>
 #import <WebCore/DigitalCredentialsResponseData.h>
 #import <WebCore/ExceptionData.h>
+#endif
+
+#if ENABLE(IMAGE_ELEMENT_IMMERSIVE) && HAVE(PANORAMA_ENVIRONMENT)
+#import "WKPanoramaEnvironmentView.h"
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -352,7 +359,7 @@ RetainPtr<NSError> nsErrorFromExceptionDetails(const std::optional<WebCore::Exce
     [userInfo setObject:RetainPtr { @(details->columnNumber) }.get() forKey:_WKJavaScriptExceptionColumnNumberErrorKey];
 
     if (!details->sourceURL.isEmpty()) {
-        if (RetainPtr url = URL(details->sourceURL).createNSURL())
+        if (RetainPtr url = URL(details->sourceURL.impl()).createNSURL())
             [userInfo setObject:url.get() forKey:_WKJavaScriptExceptionSourceURLErrorKey];
     }
 
@@ -859,7 +866,7 @@ static void addBrowsingContextControllerMethodStubsIfNeeded()
     preferences->setAttachmentElementEnabled(!![_configuration _attachmentElementEnabled]);
     preferences->setAttachmentWideLayoutEnabled(!![_configuration _attachmentWideLayoutEnabled]);
 
-#if ENABLE(DATA_DETECTION) && PLATFORM(IOS_FAMILY)
+#if ENABLE(DATA_DETECTION)
     preferences->setDataDetectorTypes(fromWKDataDetectorTypes([_configuration dataDetectorTypes]).toRaw());
 #endif
 #if ENABLE(WIRELESS_PLAYBACK_TARGET)
@@ -1328,11 +1335,10 @@ static void addBrowsingContextControllerMethodStubsIfNeeded()
     _page->hitTestAtPoint(frame ? frame->_frameInfo->frameInfoData().frameID : mainFrame->frameID(), point, protect(contentWorld ? *contentWorld->_contentWorld : API::ContentWorld::pageContentWorldSingleton()), [completionHandler = makeBlockPtr(completionHandler), page = WeakPtr { _page.get() }](auto&& jsHandleInfo, auto&& hitTestResultData) mutable {
         if (!jsHandleInfo)
             return completionHandler(nil, nsErrorFromHitTestAtPointError(jsHandleInfo.error()).get());
-        RefPtr<API::JSHandle> jsHandle;
-        if (*jsHandleInfo)
-            jsHandle = API::JSHandle::create(WTF::move(**jsHandleInfo));
+        if (!*jsHandleInfo)
+            return completionHandler(nil, nil);
         RefPtr protectedPage = page.get();
-        completionHandler(wrapper(API::HitTestResult::create(hitTestResultData, protectedPage.get(), WTF::move(jsHandle))).get(), nil);
+        completionHandler(wrapper(API::HitTestResult::create(hitTestResultData, protectedPage.get(), API::JSHandle::create(WTF::move(**jsHandleInfo)))).get(), nil);
     });
 #else
     UNUSED_PARAM(point);
@@ -1499,6 +1505,20 @@ NODELETE static WKMediaPlaybackState toWKMediaPlaybackState(WebKit::MediaPlaybac
     return WKMediaCaptureStateNone;
 }
 
+- (WKGeolocationUsageState)geolocationUsageState
+{
+    switch (_page->geolocationUsageState()) {
+    case WebKit::GeolocationUsageState::None:
+        return WKGeolocationUsageStateNone;
+    case WebKit::GeolocationUsageState::Active:
+        return WKGeolocationUsageStateActive;
+    case WebKit::GeolocationUsageState::Recent:
+        return WKGeolocationUsageStateRecent;
+    }
+    ASSERT_NOT_REACHED();
+    return WKGeolocationUsageStateNone;
+}
+
 - (void)setMicrophoneCaptureState:(WKMediaCaptureState)state completionHandler:(void (^)(void))completionHandler
 {
     THROW_IF_SUSPENDED;
@@ -1577,7 +1597,7 @@ NODELETE static WKMediaPlaybackState toWKMediaPlaybackState(WebKit::MediaPlaybac
         }
 
         RetainPtr<id> value = [arguments objectForKey:keyString.get()];
-        auto serializedValue = WebKit::JavaScriptEvaluationResult::extract(value.get());
+        auto serializedValue = WebKit::extractJavaScriptEvaluationResult(value.get());
         if (!serializedValue) {
             errorMessage = @"Function argument values must be one of the following types, or contain only the following types: NSNumber, NSNull, NSDate, NSString, NSArray, and NSDictionary";
             break;
@@ -1634,7 +1654,7 @@ NODELETE static WKMediaPlaybackState toWKMediaPlaybackState(WebKit::MediaPlaybac
         auto rawHandler = (void (^)(id, NSError *))handler.get();
         if (!result)
             return rawHandler(nil, nsErrorFromExceptionDetails(result.error()).get());
-        rawHandler(result->toID().get(), nil);
+        rawHandler(WebKit::toID(WTF::move(*result)).get(), nil);
     });
 }
 
@@ -2272,6 +2292,15 @@ inline OptionSet<WebKit::FindOptions> toFindOptions(WKFindConfiguration *configu
 }
 #endif
 
+- (void)_setCurrentImmersiveEnvironment:(WKImmersiveEnvironment *)environment
+{
+    RetainPtr previous = std::exchange(_currentImmersiveEnvironment, environment);
+#if ENABLE(IMAGE_ELEMENT_IMMERSIVE) && HAVE(PANORAMA_ENVIRONMENT)
+    if (previous != environment)
+        [previous _cancelPanoramaPreparation];
+#endif
+}
+
 - (void)_presentImmersiveEnvironment:(WKImmersiveEnvironment *)environment completion:(CompletionHandler<void(bool)>&&)completion
 {
     id<WKImmersiveEnvironmentDelegate> immersiveEnvironmentDelegate = self.immersiveEnvironmentDelegate;
@@ -2280,16 +2309,59 @@ inline OptionSet<WebKit::FindOptions> toFindOptions(WKFindConfiguration *configu
         return;
     }
 
-    _currentImmersiveEnvironment = environment;
+    [self _setCurrentImmersiveEnvironment:environment];
+
+#if ENABLE(IMAGE_ELEMENT_IMMERSIVE) && HAVE(PANORAMA_ENVIRONMENT)
+    if (environment._immersiveImage)
+        [environment _startPanoramaPreparation];
+#endif
 
     [immersiveEnvironmentDelegate webView:self presentImmersiveEnvironment:environment completionHandler:makeBlockPtr([weakSelf = WeakObjCPtr<WKWebView>(self), weakEnvironment = WeakObjCPtr<WKImmersiveEnvironment>(environment), completion = WTF::move(completion)](NSError *error) mutable {
-        if (error) {
-            if (RetainPtr retainedSelf = weakSelf.get(); retainedSelf && retainedSelf->_currentImmersiveEnvironment.get() == weakEnvironment.get().get())
-                retainedSelf->_currentImmersiveEnvironment = nil;
+        RetainPtr strongSelf = weakSelf.get();
+        RetainPtr strongEnvironment = weakEnvironment.get();
+        if (!strongSelf || !strongEnvironment || strongSelf->_currentImmersiveEnvironment != strongEnvironment) {
+            completion(!error && strongSelf && strongSelf->_currentImmersiveEnvironment);
+            return;
         }
-        completion(!error);
+
+        if (error) {
+            [strongSelf _setCurrentImmersiveEnvironment:nil];
+            completion(false);
+            return;
+        }
+
+#if ENABLE(IMAGE_ELEMENT_IMMERSIVE) && HAVE(PANORAMA_ENVIRONMENT)
+        if (strongEnvironment.get()._immersiveImage) {
+            [strongSelf _completeImmersivePanoramaPresentation:strongEnvironment.get() completion:WTF::move(completion)];
+            return;
+        }
+#endif
+        completion(true);
     }).get()];
 }
+
+#if ENABLE(IMAGE_ELEMENT_IMMERSIVE) && HAVE(PANORAMA_ENVIRONMENT)
+- (void)_completeImmersivePanoramaPresentation:(WKImmersiveEnvironment *)environment completion:(CompletionHandler<void(bool)>&&)completion
+{
+    [environment _preparePanoramaWithCompletionHandler:makeBlockPtr([weakSelf = WeakObjCPtr<WKWebView>(self), weakEnvironment = WeakObjCPtr<WKImmersiveEnvironment>(environment), completion = WTF::move(completion)](BOOL isReady) mutable {
+        RetainPtr strongSelf = weakSelf.get();
+        RetainPtr strongEnvironment = weakEnvironment.get();
+        if (!strongSelf || !strongEnvironment || strongSelf->_currentImmersiveEnvironment != strongEnvironment) {
+            completion(strongSelf && strongSelf->_currentImmersiveEnvironment);
+            return;
+        }
+
+        if (isReady) {
+            completion(true);
+            return;
+        }
+
+        [strongSelf _dismissImmersiveElement:[completion = WTF::move(completion)] mutable {
+            completion(false);
+        }];
+    }).get()];
+}
+#endif
 
 - (void)_dismissImmersiveElement:(CompletionHandler<void()>&&)completion
 {
@@ -2299,13 +2371,15 @@ inline OptionSet<WebKit::FindOptions> toFindOptions(WKFindConfiguration *configu
         return;
     }
 
-    RetainPtr environment = std::exchange(_currentImmersiveEnvironment, nil);
+    RetainPtr environment = _currentImmersiveEnvironment;
     if (!environment) {
         completion();
         return;
     }
 
-    [immersiveEnvironmentDelegate webView:self dismissImmersiveEnvironment:environment.get() completionHandler:makeBlockPtr([completion = WTF::move(completion)]() mutable {
+    [self _setCurrentImmersiveEnvironment:nil];
+
+    [immersiveEnvironmentDelegate webView:self dismissImmersiveEnvironment:environment.get() completionHandler:makeBlockPtr([completion = WTF::move(completion)] mutable {
         completion();
     }).get()];
 }
@@ -2340,7 +2414,7 @@ inline OptionSet<WebKit::FindOptions> toFindOptions(WKFindConfiguration *configu
 {
     THROW_IF_SUSPENDED;
 #if ENABLE(ATTACHMENT_ELEMENT)
-    auto identifier = createVersion4UUIDString();
+    String identifier = createVersion4UUIDString();
     auto attachment = API::Attachment::create(identifier, *_page);
     attachment->setFileWrapperAndUpdateContentType(fileWrapper, contentType);
     _page->insertAttachment(attachment.copyRef(), [attachment, capturedHandler = makeBlockPtr(completionHandler)] {
@@ -2395,7 +2469,7 @@ inline OptionSet<WebKit::FindOptions> toFindOptions(WKFindConfiguration *configu
     return toAPI(_page.get());
 }
 
-- (NakedPtr<WebKit::WebPageProxy>)_page
+- (WebKit::WebPageProxy*)_page
 {
     return _page.get();
 }
@@ -2431,7 +2505,8 @@ inline OptionSet<WebKit::FindOptions> toFindOptions(WKFindConfiguration *configu
 
     bool allowTransparentBackground = pdfConfiguration && pdfConfiguration.allowTransparentBackground;
 
-    _page->drawToPDF(floatRect, allowTransparentBackground, [handler = makeBlockPtr(completionHandler)](RefPtr<WebCore::SharedBuffer>&& pdfData) {
+    _page->drawToPDF(floatRect, allowTransparentBackground, [handler = makeBlockPtr(completionHandler)](RefPtr<WebCore::SharedBuffer>&& pdfDataMoveIn) {
+        const RefPtr pdfData = WTF::move(pdfDataMoveIn);
         if (!pdfData || pdfData->isEmpty()) {
             handler(nil, createNSError(WKErrorUnknown).get());
             return;
@@ -2784,10 +2859,11 @@ std::optional<WebCore::JSHandleIdentifier> WebKit::jsHandleIdentifierInFrame(con
         webSession->isForProofreadingReview = WebCore::WritingTools::IsForProofreadingReview::Yes;
 
     Vector<WebCore::JSHandleIdentifier> preservedNodeIdentifiers;
-    if (RefPtr mainFrame = _page->mainFrame()) {
+    RefPtr sessionFrame = _page->focusedOrMainFrame();
+    if (sessionFrame) {
         // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
         for (SUPPRESS_UNRETAINED_LOCAL _WKJSHandle *handle in _writingToolsPreservedNodes.get()) {
-            if (auto identifier = WebKit::jsHandleIdentifierInFrame(*mainFrame, handle))
+            if (auto identifier = WebKit::jsHandleIdentifierInFrame(*sessionFrame, handle))
                 preservedNodeIdentifiers.append(WTF::move(*identifier));
         }
     }
@@ -2800,6 +2876,8 @@ std::optional<WebCore::JSHandleIdentifier> WebKit::jsHandleIdentifierInFrame(con
         }
         completion(contexts);
     });
+
+    ASSERT(!webSession || _page->writingToolsSessionFrame() == sessionFrame.get());
 }
 
 - (void)willBeginWritingToolsSession:(WTSession *)session requestContexts:(void (^)(NSArray<WTContext *> *))completion
@@ -2947,8 +3025,9 @@ std::optional<WebCore::JSHandleIdentifier> WebKit::jsHandleIdentifierInFrame(con
         return;
     }
     if (!_intelligenceTextEffectCoordinator) {
+        bool hasPendingTextAnimations = _writingToolsTextReplacementsFinished && _partialIntelligenceTextAnimationCount;
         _page->setWritingToolsActive(false);
-        _page->didEndWritingToolsSession(*webSession, accepted);
+        _page->didEndWritingToolsSession(*webSession, accepted, hasPendingTextAnimations);
         return;
     }
 
@@ -3123,7 +3202,8 @@ std::optional<WebCore::JSHandleIdentifier> WebKit::jsHandleIdentifierInFrame(con
 - (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator textPreviewsForRange:(NSRange)range completion:(void (^)(NSArray<_WKTextPreview *> *))completion
 {
     // FIXME: This logic is currently duplicated in a bunch of places; it should be unified.
-    _page->textPreviewDataForActiveWritingToolsSession(range, [completion = makeBlockPtr(completion)](RefPtr<WebCore::TextIndicator>&& textIndicator) {
+    _page->textPreviewDataForActiveWritingToolsSession(range, [completion = makeBlockPtr(completion)](RefPtr<WebCore::TextIndicator>&& textIndicatorMoveIn) {
+        const RefPtr textIndicator = WTF::move(textIndicatorMoveIn);
         if (!textIndicator) {
             completion(@[ ]);
             return;
@@ -3163,7 +3243,8 @@ std::optional<WebCore::JSHandleIdentifier> WebKit::jsHandleIdentifierInFrame(con
 - (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator contentPreviewForRange:(NSRange)range completion:(void (^)(_WKTextPreview *))completion
 {
     // FIXME: This logic is currently duplicated in a bunch of places; it should be unified.
-    _page->textPreviewDataForActiveWritingToolsSession(range, [completion = makeBlockPtr(completion)](RefPtr<WebCore::TextIndicator>&& textIndicator) {
+    _page->textPreviewDataForActiveWritingToolsSession(range, [completion = makeBlockPtr(completion)](RefPtr<WebCore::TextIndicator>&& textIndicatorMoveIn) {
+        const RefPtr textIndicator = WTF::move(textIndicatorMoveIn);
         if (!textIndicator) {
             completion(nil);
             return;
@@ -3982,7 +4063,7 @@ static ASCIILiteral descriptionForReason(WebKit::HideScrollPocketReason reason)
     if (_reasonsToHideTopScrollPocket.contains(reason))
         return;
 
-    WKWEBVIEW_RELEASE_LOG("%p Hide top scroll pocket (%s)", self, descriptionForReason(reason).characters());
+    WKWEBVIEW_RELEASE_LOG("%p Hide top scroll pocket (%s)", self, descriptionForReason(reason));
     _reasonsToHideTopScrollPocket.add(reason);
 
     [self _updateHiddenScrollPocketEdges];
@@ -3993,7 +4074,7 @@ static ASCIILiteral descriptionForReason(WebKit::HideScrollPocketReason reason)
     if (!_reasonsToHideTopScrollPocket.contains(reason))
         return;
 
-    WKWEBVIEW_RELEASE_LOG("%p Unhide top scroll pocket (%s)", self, descriptionForReason(reason).characters());
+    WKWEBVIEW_RELEASE_LOG("%p Unhide top scroll pocket (%s)", self, descriptionForReason(reason));
     _reasonsToHideTopScrollPocket.remove(reason);
 
     [self _updateHiddenScrollPocketEdges];
@@ -4599,6 +4680,11 @@ FOR_EACH_PRIVATE_WKCONTENTVIEW_ACTION(FORWARD_ACTION_TO_WKCONTENTVIEW)
         _page->applyBlockPresentationIntent(*blockIntent);
 }
 
++ (BOOL)_presentationIntentHTMLInterchangeEnabled
+{
+    return WebCore::presentationIntentHTMLInterchangeEnabled();
+}
+
 - (id <_WKTextManipulationDelegate>)_textManipulationDelegate
 {
     return _textManipulationDelegate.getAutoreleased();
@@ -4947,8 +5033,11 @@ static RetainPtr<NSArray> wkTextManipulationErrors(NSArray<_WKTextManipulationIt
 #if PLATFORM(MAC)
     return _impl->remoteObjectRegistry();
 #else
-    if (!_remoteObjectRegistry)
-        _remoteObjectRegistry = adoptNS([[_WKRemoteObjectRegistry alloc] _initWithWebPageProxy:*_page]);
+    if (!_remoteObjectRegistry) {
+        RetainPtr remoteObjectRegistry = adoptNS([[_WKRemoteObjectRegistry alloc] init]);
+        [remoteObjectRegistry _setRemoteObjectRegistry:WebKit::UIRemoteObjectRegistry::create(remoteObjectRegistry.get(), Ref { *_page })];
+        _remoteObjectRegistry = WTF::move(remoteObjectRegistry);
+    }
 
     return _remoteObjectRegistry.get();
 #endif
@@ -5049,15 +5138,7 @@ static RetainPtr<NSArray> wkTextManipulationErrors(NSArray<_WKTextManipulationIt
 
 - (void)_convertRect:(CGRect)rect fromFrame:(WKFrameInfo *)frame toMainFrameCoordinates:(void (^)(CGRect, NSError *error))completionHandler
 {
-    if (!frame)
-        [NSException raise:NSInternalInconsistencyException format:@"frame must be non-null"];
-
-    _page->convertRectToMainFrameCoordinates(rect, frame->_frameInfo->frameInfoData().frameID, [completionHandler = makeBlockPtr(completionHandler)](std::optional<WebCore::FloatRect> result) {
-        if (result)
-            completionHandler(*result, nil);
-        else
-            completionHandler({ }, unknownError().get());
-    });
+    completionHandler(CGRectZero, adoptNS([[NSError alloc] initWithDomain:NSCocoaErrorDomain code:NSFeatureUnsupportedError userInfo:nil]).get());
 }
 
 - (void)_hitTestAtPoint:(CGPoint)point inFrameCoordinateSpace:(WKFrameInfo *)frame completionHandler:(void (^)(_WKJSHandle *, NSError *))completionHandler
@@ -5074,6 +5155,19 @@ static RetainPtr<NSArray> wkTextManipulationErrors(NSArray<_WKTextManipulationIt
         if (!jsHandleInfo || !*jsHandleInfo)
             return completionHandler(nil, unknownError().get());
         completionHandler(wrapper(API::JSHandle::create(WTF::move(**jsHandleInfo))).get(), nil);
+    });
+}
+
+- (void)_requestHandlesForOutOfFlowElementsInFrame:(WKFrameInfo *)frameInfo inContentWorld:(WKContentWorld *)contentWorld completionHandler:(void (^)(NSArray<WKJSHandle *> *))completionHandler
+{
+    RefPtr frame = frameInfo ? WebKit::WebFrameProxy::webFrame(frameInfo->_frameInfo->frameInfoData().frameID) : _page->mainFrame();
+    if (!frame)
+        return completionHandler(@[ ]);
+
+    frame->requestJSHandlesForOutOfFlowElements(protect(*contentWorld->_contentWorld), [completionHandler = makeBlockPtr(completionHandler)](Vector<WebKit::JSHandleInfo>&& handleInfos) {
+        completionHandler(createNSArray(WTF::move(handleInfos), [](WebKit::JSHandleInfo&& info) {
+            return wrapper(API::JSHandle::create(WTF::move(info)));
+        }).get());
     });
 }
 
@@ -5200,7 +5294,7 @@ static RetainPtr<NSArray> wkTextManipulationErrors(NSArray<_WKTextManipulationIt
 - (void)_setStatisticsCrossSiteLoadWithLinkDecorationForTesting:(NSString *)fromHost withToHost:(NSString *)toHost withWasFiltered:(BOOL)wasFiltered withCompletionHandler:(void(^)(void))completionHandler
 {
     if (RefPtr pageForTesting = _page->pageForTesting())
-        pageForTesting->setCrossSiteLoadWithLinkDecorationForTesting(URL { fromHost }, URL { toHost }, wasFiltered, makeBlockPtr(completionHandler));
+        pageForTesting->setCrossSiteLoadWithLinkDecorationForTesting(URL { StringImpl::create(fromHost) }, URL { StringImpl::create(toHost) }, wasFiltered, makeBlockPtr(completionHandler));
 }
 
 - (_WKMediaMutedState)_mediaMutedState
@@ -5476,7 +5570,8 @@ static void convertAndAddHighlight(Vector<Ref<WebCore::SharedMemory>>& buffers, 
     }
 
     auto buffer = WebCore::SharedBuffer::create(imageData);
-    _page->decodeImageData(WTF::move(buffer), size, [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebCore::ShareableBitmap>&& bitmap) mutable {
+    _page->decodeImageData(WTF::move(buffer), size, [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebCore::ShareableBitmap>&& bitmapMoveIn) mutable {
+        const RefPtr bitmap = WTF::move(bitmapMoveIn);
         if (!bitmap) {
             RetainPtr error = adoptNS([[NSError alloc] initWithDomain:WKErrorDomain code:WKErrorUnknown userInfo:@{ NSLocalizedDescriptionKey: @"Failed to decode data" }]);
             return completionHandler(nil, error.get());
@@ -5802,7 +5897,7 @@ static void convertAndAddHighlight(Vector<Ref<WebCore::SharedMemory>>& buffers, 
 {
     THROW_IF_SUSPENDED;
 #if ENABLE(ATTACHMENT_ELEMENT)
-    auto identifier = createVersion4UUIDString();
+    String identifier = createVersion4UUIDString();
     auto attachment = API::Attachment::create(identifier, *_page);
     attachment->setFileWrapperAndUpdateContentType(fileWrapper, contentType);
     _page->insertAttachment(attachment.copyRef(), [capturedHandler = makeBlockPtr(completionHandler)] {
@@ -5935,6 +6030,36 @@ static void convertAndAddHighlight(Vector<Ref<WebCore::SharedMemory>>& buffers, 
 #else
     UNUSED_PARAM(configuration);
     completionHandler(adoptNS([[_WKMediaCapturePermissionPromptResult alloc] _initWithOutcome:_WKMediaCapturePermissionPromptOutcomeDismissed chosenAction:nil cameraDeviceID:nil microphoneDeviceID:nil]).get());
+#endif
+}
+
+- (void)_showScreenCapturePermissionPrompt:(void (^)(WKDisplayCapturePermissionDecision))completionHandler
+{
+    THROW_IF_SUSPENDED;
+#if ENABLE(MEDIA_STREAM)
+    protect(*_page)->showScreenCapturePermissionPrompt([completionHandler = makeBlockPtr(completionHandler)](std::optional<WebKit::UserMediaDisplayCapturePromptType> promptType) {
+        completionHandler([&promptType] {
+            if (!promptType)
+                return WKDisplayCapturePermissionDecisionDeny;
+
+            switch (*promptType) {
+            case WebKit::UserMediaDisplayCapturePromptType::Window:
+                return WKDisplayCapturePermissionDecisionWindowPrompt;
+            case WebKit::UserMediaDisplayCapturePromptType::Screen:
+                return WKDisplayCapturePermissionDecisionScreenPrompt;
+            case WebKit::UserMediaDisplayCapturePromptType::WindowOrScreen:
+                return WKDisplayCapturePermissionDecisionWindowOrScreenPrompt;
+            case WebKit::UserMediaDisplayCapturePromptType::UserChoose:
+                return WKDisplayCapturePermissionDecisionUserChoosePrompt;
+            case WebKit::UserMediaDisplayCapturePromptType::Tab:
+                return WKDisplayCapturePermissionDecisionTabPrompt;
+            }
+            ASSERT_NOT_REACHED();
+            return WKDisplayCapturePermissionDecisionDeny;
+        }());
+    });
+#else
+    completionHandler(WKDisplayCapturePermissionDecisionDeny);
 #endif
 }
 
@@ -7176,7 +7301,8 @@ static Vector<Ref<API::TargetedElementInfo>> elementsFromWKElements(NSArray<_WKT
 #elif PLATFORM(MAC)
 - (void)_textPreviewsForElementWithID:(NSString *)elementID completionHandler:(void (^)(NSArray<_WKTextPreview *> *))completionHandler
 {
-    _page->createTextIndicatorForElementWithID(elementID, [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebCore::TextIndicator>&& textIndicator) {
+    _page->createTextIndicatorForElementWithID(elementID, [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebCore::TextIndicator>&& textIndicatorMoveIn) {
+        const RefPtr textIndicator = WTF::move(textIndicatorMoveIn);
         if (!textIndicator) {
             completionHandler(@[ ]);
             return;

@@ -27,12 +27,9 @@
 #include "RenderTableCol.h"
 
 #include "BorderData.h"
-#include "HTMLNames.h"
-#include "HTMLTableColElement.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderChildIterator.h"
-#include "RenderIterator.h"
 #include "RenderObjectInlines.h"
 #include "RenderTable.h"
 #include "RenderTableCaption.h"
@@ -44,8 +41,6 @@
 
 namespace WebCore {
 
-using namespace HTMLNames;
-
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderTableCol);
 
 RenderTableCol::RenderTableCol(Element& element, UniqueRef<Style::ComputedStyle>&& style)
@@ -53,7 +48,6 @@ RenderTableCol::RenderTableCol(Element& element, UniqueRef<Style::ComputedStyle>
 {
     // init RenderObject attributes
     setInline(true); // our object is not Inline
-    updateFromElement();
     ASSERT(isRenderTableCol());
 }
 
@@ -66,48 +60,18 @@ RenderTableCol::RenderTableCol(Document& document, UniqueRef<Style::ComputedStyl
 
 RenderTableCol::~RenderTableCol() = default;
 
-void RenderTableCol::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
+void RenderTableCol::setSpan(unsigned span)
 {
-    RenderBox::styleDidChange(diff, oldStyle);
-    CheckedPtr table = this->table();
-    if (!table)
+    if (m_span == span)
         return;
-    // If border was changed, notify table.
-    if (!oldStyle)
-        return;
-    table->invalidateCollapsedBordersAfterStyleChangeIfNeeded(*oldStyle, protect(style()));
-    if (oldStyle->width() != style().width()) {
-        table->recalcSectionsIfNeeded();
-        for (CheckedRef section : childrenOfType<RenderTableSection>(*table)) {
-            unsigned nEffCols = table->numEffCols();
-            for (unsigned j = 0; j < nEffCols; j++) {
-                unsigned rowCount = section->numRows();
-                for (unsigned i = 0; i < rowCount; i++) {
-                    CheckedPtr cell = section->primaryCellAt(i, j);
-                    if (!cell)
-                        continue;
-                    cell->invalidateContentLogicalWidths();
-                }
-            }
-        }
-    }
-}
+    m_span = span;
 
-void RenderTableCol::updateFromElement()
-{
-    ASSERT(element());
-    unsigned oldSpan = m_span;
-    if (element()->hasTagName(colTag) || element()->hasTagName(colgroupTag)) {
-        HTMLTableColElement& tc = downcast<HTMLTableColElement>(*element());
-        m_span = tc.span();
-    } else
-        m_span = 1;
-    if (m_span != oldSpan && parent()) {
-        if (hasInitializedStyle())
-            setNeedsLayoutAndInvalidateContentLogicalWidths();
-        if (CheckedPtr table = this->table())
-            table->invalidateColumns();
-    }
+    if (!parent())
+        return;
+    if (hasInitializedStyle())
+        setNeedsLayoutAndInvalidateContentLogicalWidths();
+    if (CheckedPtr table = this->table())
+        table->invalidateColumns();
 }
 
 void RenderTableCol::insertedIntoTree()

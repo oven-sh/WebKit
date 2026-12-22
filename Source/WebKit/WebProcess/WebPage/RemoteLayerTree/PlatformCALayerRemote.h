@@ -49,6 +49,8 @@ enum class GraphicsLayerCustomAppearance : bool;
 
 namespace WebKit {
 
+class RemoteLayerBackingStore;
+
 using LayerHostingContextID = uint32_t;
 
 struct PlatformCALayerRemoteDelegatedContents {
@@ -205,6 +207,7 @@ public:
     void setShadowPath(const WebCore::Path&) override;
 
     void setHidesFromScreenCapture(bool) override;
+    void setPortalSourceLayer(WebCore::PlatformCALayer*) override;
 
     void setAntialiasesEdges(bool) override;
 
@@ -250,6 +253,10 @@ public:
 #endif
 #endif
 
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    void setPortalInteractionLayers(const Vector<WebCore::PortalInteractionLayer>&, WebCore::PlatformLayerIdentifier portalContentsLayerID) override;
+#endif
+
 #if HAVE(CORE_MATERIAL)
     WebCore::AppleVisualEffectData appleVisualEffectData() const override;
     void setAppleVisualEffectData(WebCore::AppleVisualEffectData) override;
@@ -271,6 +278,7 @@ public:
 
     LayerProperties& properties() LIFETIME_BOUND { return m_properties; }
     const LayerProperties& properties() const LIFETIME_BOUND { return m_properties; }
+    RemoteLayerBackingStore* backingStore() const;
 
     void didCommit();
 

@@ -166,25 +166,6 @@ std::optional<LayoutUnit> RenderFlexibleBox::lastLineBaseline() const
     return m_flexLayout.lastLineBaseline();
 }
 
-void RenderFlexibleBox::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderBlock::styleDidChange(diff, oldStyle);
-    if (!oldStyle || diff != Style::DifferenceResult::Layout)
-        return;
-
-    auto oldAlignItems = oldStyle->alignItems().resolve().position();
-    auto newAlignItems = style().alignItems().resolve().position();
-    auto alignItemsStretchChanged = (oldAlignItems == ItemPosition::Normal || oldAlignItems == ItemPosition::Stretch) != (newAlignItems == ItemPosition::Normal || newAlignItems == ItemPosition::Stretch);
-    for (CheckedRef flexItem : childrenOfType<RenderBox>(*this)) {
-        // Flex items that were previously stretching need to be relayed out so we
-        // can compute new available cross axis space. This is only necessary for
-        // stretching since other alignment values don't change the size of the
-        // box.
-        if (alignItemsStretchChanged && flexItem->style().alignSelf().isAuto())
-            flexItem->setChildNeedsLayout(MarkingBehavior::OnlyThis);
-    }
-}
-
 bool RenderFlexibleBox::willStretchItem(const RenderBox& item, LogicalBoxAxis containingAxis, StretchingMode mode) const
 {
     return FlexFormattingUtils::willStretchFlexItem(*this, item, containingAxis, mode);
@@ -213,15 +194,15 @@ RenderFlexibleBox::FlexItemBorderBoxRects RenderFlexibleBox::flexItemBorderBoxRe
 void RenderFlexibleBox::repaintFlexItemsDuringLayoutIfMoved(const FlexItemBorderBoxRects& oldFlexItemRects)
 {
     size_t index = 0;
-    for (auto& flexItem : childrenOfType<RenderBox>(*this)) {
-        if (flexItem.isOutOfFlowPositioned() || flexItem.isExcludedFromNormalLayout())
+    for (CheckedRef flexItem : childrenOfType<RenderBox>(*this)) {
+        if (flexItem->isOutOfFlowPositioned() || flexItem->isExcludedFromNormalLayout())
             continue;
 
         // If the child moved, we have to repaint it as well as any floating/positioned
         // descendants. An exception is if we need a layout. In this case, we know we're going to
         // repaint ourselves (and the child) anyway.
-        if (!selfNeedsLayout() && flexItem.checkForRepaintDuringLayout())
-            flexItem.repaintDuringLayoutIfMoved(oldFlexItemRects[index]);
+        if (!selfNeedsLayout() && flexItem->checkForRepaintDuringLayout())
+            flexItem->repaintDuringLayoutIfMoved(oldFlexItemRects[index]);
         ++index;
     }
     ASSERT(index == oldFlexItemRects.size());

@@ -162,7 +162,7 @@ ExceptionOr<Document*> XMLHttpRequest::responseXML()
         Ref document = downcast<Document>(*scriptExecutionContext());
 
         auto mimeType = responseMIMEType();
-        bool isHTML = equalLettersIgnoringASCIICase(mimeType, "text/html"_s);
+        bool isHTML = mimeType == "text/html"_s;
         bool isXML = MIMETypeRegistry::isXMLMIMEType(mimeType);
 
         // The W3C spec requires the final MIME type to be some valid XML type, or text/html.
@@ -411,7 +411,7 @@ std::optional<ExceptionOr<void>> XMLHttpRequest::prepareToSend()
     Ref context = *scriptExecutionContext();
     RefPtr contextDocument = dynamicDowncast<Document>(context);
     if (contextDocument && contextDocument->shouldIgnoreSyncXHRs()) {
-        logConsoleError(contextDocument.get(), makeString("Ignoring XMLHttpRequest.send() call for '"_s, m_url.url().string(), "' because the maximum number of synchronous failures was reached."_s));
+        logConsoleError(contextDocument.get(), makeString("Ignoring XMLHttpRequest.send() call for '"_s, protect(m_url.url().string()), "' because the maximum number of synchronous failures was reached."_s));
         return ExceptionOr<void> { };
     }
 
@@ -449,8 +449,9 @@ ExceptionOr<void> XMLHttpRequest::send(std::optional<SendTypes>&& sendType)
     );
 }
 
-ExceptionOr<void> XMLHttpRequest::send(Ref<Document>&& document)
+ExceptionOr<void> XMLHttpRequest::send(Ref<Document>&& documentMoveIn)
 {
+    const Ref document = WTF::move(documentMoveIn);
     if (auto result = prepareToSend())
         return WTF::move(result.value());
 
@@ -489,8 +490,9 @@ ExceptionOr<void> XMLHttpRequest::send(String&& body)
     return sendStringData(WTF::move(body), HTTPHeaderValues::textPlainContentType());
 }
 
-ExceptionOr<void> XMLHttpRequest::send(Ref<Blob>&& body)
+ExceptionOr<void> XMLHttpRequest::send(Ref<Blob>&& bodyMoveIn)
 {
+    const Ref body = WTF::move(bodyMoveIn);
     if (auto result = prepareToSend())
         return WTF::move(result.value());
 
@@ -523,7 +525,7 @@ ExceptionOr<void> XMLHttpRequest::send(Ref<URLSearchParams>&& params)
     if (auto result = prepareToSend())
         return WTF::move(result.value());
 
-    return sendStringData(params->toString(), HTTPHeaderValues::formURLEncodedContentType());
+    return sendStringData(Ref { WTF::move(params) }->toString(), HTTPHeaderValues::formURLEncodedContentType());
 }
 
 // https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send steps 3 and 4, for bodies that are serialized to a UTF-8 string.
@@ -547,8 +549,9 @@ ExceptionOr<void> XMLHttpRequest::sendStringData(String&& body, const String& de
     return createRequest();
 }
 
-ExceptionOr<void> XMLHttpRequest::send(Ref<DOMFormData>&& body)
+ExceptionOr<void> XMLHttpRequest::send(Ref<DOMFormData>&& bodyMoveIn)
 {
+    const Ref body = WTF::move(bodyMoveIn);
     if (auto result = prepareToSend())
         return WTF::move(result.value());
 
@@ -561,8 +564,9 @@ ExceptionOr<void> XMLHttpRequest::send(Ref<DOMFormData>&& body)
     return createRequest();
 }
 
-ExceptionOr<void> XMLHttpRequest::send(Ref<ArrayBuffer>&& body)
+ExceptionOr<void> XMLHttpRequest::send(Ref<ArrayBuffer>&& bodyMoveIn)
 {
+    const Ref body = WTF::move(bodyMoveIn);
     ASCIILiteral consoleMessage { "ArrayBuffer is deprecated in XMLHttpRequest.send(). Use ArrayBufferView instead."_s };
     protect(scriptExecutionContext())->addConsoleMessage(MessageSource::JS, MessageLevel::Warning, consoleMessage);
     return sendBytesData(body->span());
@@ -1063,7 +1067,7 @@ Ref<TextResourceDecoder> XMLHttpRequest::createDecoder() const
     case ResponseType::Text:
         return TextResourceDecoder::create(TextResourceDecoder::ContentType::PlainText, PAL::UTF8Encoding());
     case ResponseType::Document: {
-        if (equalLettersIgnoringASCIICase(responseMIMEType(), "text/html"_s))
+        if (responseMIMEType() == "text/html"_s)
             return TextResourceDecoder::create(TextResourceDecoder::ContentType::HTML, PAL::UTF8Encoding());
         Ref decoder = TextResourceDecoder::create(TextResourceDecoder::ContentType::XML);
         // Don't stop on encoding errors, unlike it is done for other kinds of XML resources. This matches the behavior of previous WebKit versions, Firefox and Opera.

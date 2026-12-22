@@ -231,7 +231,9 @@ struct WebProcessCreationParameters {
 
 #if PLATFORM(COCOA)
     bool systemHasBattery { false };
+#if PLATFORM(MAC)
     bool systemHasAC { false };
+#endif
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -317,6 +319,10 @@ struct WebProcessCreationParameters {
 
 #if ENABLE(WEBASSEMBLY_DEBUGGER) && ENABLE(REMOTE_INSPECTOR)
     bool shouldEnableWebAssemblyDebugger { false };
+#endif
+
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    bool isScriptSourceProfilingEnabled { false };
 #endif
 };
 

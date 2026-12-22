@@ -34,6 +34,7 @@ namespace WebCore {
 
 class Document;
 class Element;
+class HTMLSlotElement;
 class ShadowRoot;
 class StyleSheetContents;
 
@@ -55,7 +56,6 @@ public:
 
     ~Invalidator();
 
-    bool dirtiesAllStyle() const { return m_dirtiesAllStyle; }
     void invalidateStyle(Document&);
     void invalidateStyle(Scope&);
     void invalidateStyle(ShadowRoot&);
@@ -65,10 +65,13 @@ public:
 
     using MatchElementRuleSets = HashMap<MatchElement, InvalidationRuleSetVector>;
     static void addToMatchElementRuleSets(Invalidator::MatchElementRuleSets&, const InvalidationRuleSet&);
+    enum class MatchChange : uint8_t { Starts, Stops, StartsOrStops };
+    static void addToMatchElementRuleSets(Invalidator::MatchElementRuleSets& beforeChange, Invalidator::MatchElementRuleSets& afterChange, const InvalidationRuleSet&, MatchChange);
     static void addToMatchElementRuleSetsRespectingNegation(Invalidator::MatchElementRuleSets&, const InvalidationRuleSet&);
     static void invalidateWithMatchElementRuleSets(Element&, const MatchElementRuleSets&);
     static void invalidateAllStyle(Scope&);
     static void invalidateHostAndSlottedStyleIfNeeded(ShadowRoot&);
+    static void invalidateAssignedElements(HTMLSlotElement&);
 
 private:
     enum class CheckDescendants : bool { No, Yes };

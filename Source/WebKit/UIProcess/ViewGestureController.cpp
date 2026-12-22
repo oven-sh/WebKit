@@ -381,7 +381,7 @@ String ViewGestureController::SnapshotRemovalTracker::eventsDescription(Events e
 
 void ViewGestureController::SnapshotRemovalTracker::log(StringView log) const
 {
-    RELEASE_LOG(ViewGestures, "Swipe Snapshot Removal (%0.2f ms) - %s", (MonotonicTime::now() - m_startTime).milliseconds(), makeUTF8CString(log));
+    RELEASE_LOG(ViewGestures, "Swipe Snapshot Removal (%0.2f ms) - %s", (MonotonicTime::now() - m_startTime).milliseconds(), log);
 }
 
 void ViewGestureController::SnapshotRemovalTracker::resume()
@@ -717,7 +717,7 @@ void ViewGestureController::willEndSwipeGesture(WebBackForwardListItem& targetIt
     RefPtr currentItem = page->backForwardList().currentItem();
 #endif
     // The main frame will not be navigated so hide the snapshot right away.
-    if (currentItem && currentItem->itemIsClone(targetItem)) {
+    if (!m_pendingNavigation || (currentItem && currentItem->itemIsClone(targetItem))) {
         removeSwipeSnapshot();
         return;
     }

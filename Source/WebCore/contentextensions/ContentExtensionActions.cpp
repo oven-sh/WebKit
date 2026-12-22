@@ -93,7 +93,7 @@ std::expected<ModifyHeadersAction, std::error_code> ModifyHeadersAction::parse(c
         if (!array)
             return makeUnexpected(ContentExtensionError::JSONModifyHeadersNotArray);
         Vector<ModifyHeaderInfo> vector(ReserveCapacityTag { }, array->length());
-        for (auto& value : *array) {
+        for (Ref value : *array) {
             auto info = ModifyHeaderInfo::parse(value.get());
             if (!info)
                 return makeUnexpected(info.error());
@@ -323,7 +323,7 @@ std::expected<RedirectAction, std::error_code> RedirectAction::parse(const JSON:
 
     auto priority = static_cast<uint32_t>(std::max(redirectObject.getInteger("priority"_s).value_or(0), 0));
 
-    if (auto extensionPath = redirect->getString("extension-path"_s); !!extensionPath) {
+    if (String extensionPath = redirect->getString("extension-path"_s); !!extensionPath) {
         if (!extensionPath.startsWith('/'))
             return makeUnexpected(ContentExtensionError::JSONRedirectExtensionPathDoesNotStartWithSlash);
         return RedirectAction { ExtensionPathAction { WTF::move(extensionPath) }, priority };
@@ -339,8 +339,8 @@ std::expected<RedirectAction, std::error_code> RedirectAction::parse(const JSON:
         return RedirectAction { WTF::move(*parsedTransform), priority };
     }
 
-    if (auto urlString = redirect->getString("url"_s); !!urlString) {
-        URL url { urlString };
+    if (String urlString = redirect->getString("url"_s); !!urlString) {
+        URL url { urlString.impl() };
         if (!url.isValid())
             return makeUnexpected(ContentExtensionError::JSONRedirectURLInvalid);
         if (url.protocolIsJavaScript())
@@ -423,7 +423,7 @@ void RedirectAction::modifyURL(URL& originalURL, const URL& extensionBaseURL)
     }, [&] (const URLTransformAction& action) {
         action.applyToURL(originalURL);
     }, [&] (const URLAction& action) {
-        originalURL = URL { action.url };
+        originalURL = URL { action.url.impl() };
     }), action);
 }
 
@@ -491,7 +491,7 @@ void RedirectAction::RegexSubstitutionAction::applyToURL(URL& url) const
     for (size_t i = 0; i < std::min<size_t>(10, resultLength); i++)
         substitution = makeStringByReplacingAll(substitution, makeString('\\', i), valueToWTFString(getArrayValue(result, i)));
 
-    URL replacementURL(substitution);
+    URL replacementURL(substitution.impl());
     if (replacementURL.isValid())
         url = WTF::move(replacementURL);
 }
@@ -499,7 +499,7 @@ void RedirectAction::RegexSubstitutionAction::applyToURL(URL& url) const
 auto RedirectAction::URLTransformAction::parse(const JSON::Object& transform) -> std::expected<URLTransformAction, std::error_code>
 {
     URLTransformAction action;
-    if (auto fragment = transform.getString("fragment"_s); !!fragment) {
+    if (String fragment = transform.getString("fragment"_s); !!fragment) {
         if (!fragment.isEmpty() && !fragment.startsWith('#'))
             return makeUnexpected(ContentExtensionError::JSONRedirectInvalidFragment);
         action.fragment = WTF::move(fragment);
@@ -507,7 +507,7 @@ auto RedirectAction::URLTransformAction::parse(const JSON::Object& transform) ->
     action.host = transform.getString("host"_s);
     action.password = transform.getString("password"_s);
     action.path = transform.getString("path"_s);
-    auto port = transform.getString("port"_s);
+    String port = transform.getString("port"_s);
     if (!!port) {
         if (port.isEmpty())
             action.port = { std::optional<uint16_t> { } };
@@ -520,7 +520,7 @@ auto RedirectAction::URLTransformAction::parse(const JSON::Object& transform) ->
     }
 
     if (auto uncanonicalizedScheme = transform.getString("scheme"_s); !!uncanonicalizedScheme) {
-        auto scheme = WTF::URLParser::maybeCanonicalizeScheme(uncanonicalizedScheme);
+        std::optional<String> scheme = WTF::URLParser::maybeCanonicalizeScheme(uncanonicalizedScheme);
         if (!scheme)
             return makeUnexpected(ContentExtensionError::JSONRedirectURLSchemeInvalid);
         if (scheme == "javascript"_s)
@@ -534,7 +534,7 @@ auto RedirectAction::URLTransformAction::parse(const JSON::Object& transform) ->
             return makeUnexpected(parsedQueryTransform.error());
         action.queryTransform = *parsedQueryTransform;
     } else {
-        auto query = transform.getString("query"_s);
+        String query = transform.getString("query"_s);
         if (!query.isEmpty() && !query.startsWith('?'))
             return makeUnexpected(ContentExtensionError::JSONRedirectInvalidQuery);
         action.queryTransform = WTF::move(query);
@@ -718,7 +718,7 @@ auto RedirectAction::URLTransformAction::QueryTransform::parse(const JSON::Objec
         if (!addOrReplaceParametersArray)
             return makeUnexpected(ContentExtensionError::JSONAddOrReplaceParametersNotArray);
         Vector<QueryKeyValue> keyValues(ReserveCapacityTag { }, addOrReplaceParametersArray->length());
-        for (auto& queryKeyValue : *addOrReplaceParametersArray) {
+        for (Ref queryKeyValue : *addOrReplaceParametersArray) {
             auto keyValue = QueryKeyValue::parse(queryKeyValue.get());
             if (!keyValue)
                 return makeUnexpected(keyValue.error());
@@ -786,13 +786,13 @@ void RedirectAction::URLTransformAction::QueryTransform::applyToURL(URL& url) co
         }
 
         auto& key = nameAndValue->key;
-        if (key.isEmpty()) {
+        if (isEmpty(key)) {
             ASSERT_NOT_REACHED();
             continue;
         }
 
         // Removal takes precedence over replacement.
-        if (keysToRemove.contains(key)) {
+        if (keysToRemove.contains(key.get())) {
             modifiedQuery = true;
             continue;
         }
@@ -800,7 +800,7 @@ void RedirectAction::URLTransformAction::QueryTransform::applyToURL(URL& url) co
         if (!transformedQuery.isEmpty())
             transformedQuery.append('&');
 
-        if (auto iterator = keysToReplace.find(key); iterator != keysToReplace.end()) {
+        if (auto iterator = keysToReplace.find(key.get()); iterator != keysToReplace.end()) {
             modifiedQuery = true;
             transformedQuery.append(key, '=', iterator->value);
             continue;

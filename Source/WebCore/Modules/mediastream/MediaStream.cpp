@@ -99,7 +99,7 @@ MediaStream::MediaStream(Document& document, Vector<Ref<MediaStreamTrack>>&& tra
     // This constructor preserves MediaStreamTrack instances and must be used by calls originating
     // from the JavaScript MediaStream constructor.
 
-    for (auto& track : borrow(m_tracks))
+    for (Ref track : borrow(m_tracks))
         track->setMediaStreamId(id());
 
     setIsActive(m_private->active());
@@ -253,8 +253,9 @@ void MediaStream::didRemoveTrack(MediaStreamTrackPrivate& trackPrivate)
     }
 }
 
-void MediaStream::addTrackFromPlatform(Ref<MediaStreamTrack>&& track)
+void MediaStream::addTrackFromPlatform(Ref<MediaStreamTrack>&& trackMoveIn)
 {
+    Ref track = WTF::move(trackMoveIn);
     ALWAYS_LOG(LOGIDENTIFIER, track->logIdentifier());
     ASSERT(m_allowEventTracks == AllowEventTracks::Yes);
 

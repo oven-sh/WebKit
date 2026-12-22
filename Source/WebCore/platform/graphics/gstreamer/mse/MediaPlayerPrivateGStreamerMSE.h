@@ -58,7 +58,7 @@ public:
     void pause() override;
     void willSeekToTarget(const MediaTime&) override;
     Ref<MediaTimePromise> seekToTarget(const SeekTarget&) override;
-    bool doSeek(const SeekTarget&, float rate, bool isAsync = false, bool isSegment = false) override;
+    bool doSeek(const SeekTarget&, float rate, bool isSegment = false) override;
 
     void updatePipelineState(GstState);
 
@@ -69,6 +69,10 @@ public:
     MediaTime maxTimeSeekable() const override;
     bool timeIsProgressing() const override;
     void notifyActiveSourceBuffersChanged() final;
+
+    bool canSuspendDataFlow() const final;
+    void suspendDataFlow() final;
+    void resumeDataFlow(RestorePosition) final;
 
     void sourceSetup(GstElement*) override;
 
@@ -134,6 +138,8 @@ private:
     void emitStreams(const Vector<RefPtr<MediaSourceTrackGStreamer>>&);
     void willSetPipelineToNull() final;
 
+    void resumeStreamingIfNeeded();
+
     RefPtr<MediaSourcePrivateGStreamer> m_mediaSourcePrivate;
     MediaTime m_mediaTimeDuration { MediaTime::invalidTime() };
     Vector<RefPtr<MediaSourceTrackGStreamer>> m_tracks;
@@ -143,6 +149,11 @@ private:
     MediaPlayer::NetworkState m_mediaSourceNetworkState = MediaPlayer::NetworkState::Empty;
 
     bool m_playbackStateChangedNotificationPending { false };
+
+    // After a data flow suspension, the WebKitMediaSrc streaming tasks are only restarted once the
+    // seek that resumes it has completed in WebKitMediaSrc and the SourceBuffers have re-enqueued
+    // the samples for the new position.
+    bool m_shouldResumeStreamingAfterSeek { false };
 };
 
 } // namespace WebCore

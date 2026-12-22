@@ -59,7 +59,6 @@ A2 = AllowedSPI(reason=AllowedReason.NOT_WEB_ESSENTIAL,
                              AllowedSPI.RequiredVersion('iOS', '>=', '18.2')],
                 requires_sdk=[AllowedSPI.RequiredVersion('iOS', '<', '27.00')])
 
-
 class TestAllowList(TestCase):
     def setUp(self):
         self.tempfile = tempfile.NamedTemporaryFile(prefix='TestAllowList-')
@@ -80,8 +79,6 @@ class TestAllowList(TestCase):
 
     def test_allowed_reasons(self):
         # It supports the permanent exception categories:
-        AllowList.from_dict({'legacy': [{'request': 'rdar://1',
-                                         'classes': ['Foo']}]})
         AllowList.from_dict({'not-web-essential': [{'request': 'rdar://2',
                                                     'classes': ['Foo']}]})
         AllowList.from_dict({'equivalent-api': [{'request': 'rdar://3',
@@ -103,6 +100,11 @@ class TestAllowList(TestCase):
         with self.assertRaisesRegex(ValueError, 'category-that-doesnt-exist'):
             AllowList.from_dict({'category-that-doesnt-exist': [{'classes':
                                                                  ['Foo']}]})
+
+        # It rejects the retired legacy category:
+        with self.assertRaisesRegex(ValueError, 'legacy'):
+            AllowList.from_dict({'legacy': [{'request': 'rdar://1',
+                                             'classes': ['Foo']}]})
 
     def test_no_repetition(self):
         with self.assertRaisesRegex(ValueError, 'already mentioned in '
@@ -172,6 +174,20 @@ class TestAllowList(TestCase):
         #         {'classes': ['Foo']}
         #     ]})
 
+        with self.assertRaisesRegex(ValueError, 'must have a "request" bug'):
+            AllowList.from_dict({'not-web-essential': [
+                {'classes': ['Foo']}
+            ]})
+
+    def test_file_errors_name_the_file(self):
+        with tempfile.NamedTemporaryFile(prefix='TestAllowList-') as f:
+            f.write(b'[[not-web-essential]]\nsymbols = ["Foo"]\n')
+            f.flush()
+            with self.assertRaises(ValueError) as cm:
+                AllowList.from_file(Path(f.name))
+        self.assertIn(f'{f.name}: error:', str(cm.exception))
+        self.assertIn('must have a "request" bug', str(cm.exception))
+
     def test_wildcard_version(self):
         self.assertEqual(_transform_wildcard_version('<=', '26.*'), ('<', '27.00'))
         self.assertEqual(_transform_wildcard_version('<=', '26.3*'), ('<', '26.40'))
@@ -184,3 +200,4 @@ class TestAllowList(TestCase):
             _transform_wildcard_version('<', '26.*')
             _transform_wildcard_version('==', '26.*')
             _transform_wildcard_version('!=', '26.*')
+

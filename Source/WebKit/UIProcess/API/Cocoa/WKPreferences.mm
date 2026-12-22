@@ -27,6 +27,7 @@
 #import "WKPreferencesInternal.h"
 
 #import "APIArray.h"
+#import "GlobalPreferenceOverridesController.h"
 #import "Logging.h"
 #import "WKNSArray.h"
 #import "WKTextExtractionUtilities.h"
@@ -659,6 +660,18 @@ NODELETE static _WKStorageBlockingPolicy toAPI(WebCore::StorageBlockingPolicy po
 {
 #if ENABLE(APPLE_PAY)
     protect(*_preferences)->setApplePayCapabilityDisclosureAllowed(applePayCapabilityDisclosureAllowed);
+#endif
+}
+
++ (void)_setGlobalPreferenceOverridesForTesting:(NSDictionary<NSString *, NSString *> *)overrides
+{
+#if defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
+    HashMap<String, String> delivered;
+    for (NSString *key in overrides)
+        delivered.set(key, overrides[key]);
+    WebKit::GlobalPreferenceOverridesController::singleton().setOverrides(delivered);
+#else
+    UNUSED_PARAM(overrides);
 #endif
 }
 
@@ -1827,16 +1840,6 @@ NODELETE static WebCore::EditableLinkBehavior toEditableLinkBehavior(_WKEditable
 #endif
 }
 
-- (BOOL)_siteIsolationEnabled
-{
-    return protect(*_preferences)->siteIsolationEnabled();
-}
-
-- (void)_setSiteIsolationEnabled:(BOOL)enabled
-{
-    protect(*_preferences)->setSiteIsolationEnabled(enabled);
-}
-
 @end
 
 @implementation WKPreferences (WKDeprecated)
@@ -2020,9 +2023,24 @@ NODELETE static WebCore::EditableLinkBehavior toEditableLinkBehavior(_WKEditable
     return NO;
 }
 
+- (BOOL)_siteIsolationEnabled
+{
+    return protect(*_preferences)->siteIsolationEnabled();
+}
+
+- (void)_setSiteIsolationEnabled:(BOOL)enabled
+{
+    protect(*_preferences)->setSiteIsolationEnabled(enabled);
+}
+
 + (void)_forceSiteIsolationAlwaysOnForTesting
 {
-    WebKit::WebPreferences::forceSiteIsolationAlwaysOnForTesting();
+    WebKit::WebPreferences::setDefaultSiteIsolationEnabledOverrideForTesting(true);
+}
+
++ (void)_forceSiteIsolationAlwaysOffForTesting
+{
+    WebKit::WebPreferences::setDefaultSiteIsolationEnabledOverrideForTesting(false);
 }
 
 @end

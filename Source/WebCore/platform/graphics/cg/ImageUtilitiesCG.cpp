@@ -76,7 +76,7 @@ static String transcodeImage(const String& path, const String& destinationUTI, c
     // It is important to add the appropriate file extension to the temporary file path.
     // The File object depends solely on the extension to know the MIME type of the file.
     // Extract the original filename (without extension) to preserve it in the transcoded file.
-    auto originalFilename = FileSystem::pathFileName(path);
+    String originalFilename = FileSystem::pathFileName(path.impl());
     auto dotPosition = originalFilename.reverseFind('.');
     auto baseName = (dotPosition != notFound) ? originalFilename.left(dotPosition) : originalFilename;
     if (baseName.isEmpty())
@@ -84,7 +84,7 @@ static String transcodeImage(const String& path, const String& destinationUTI, c
     auto suffix = makeString('.', destinationExtension);
     auto [destinationPath, destinationFileHandle] = FileSystem::openTemporaryFile(baseName, suffix);
     if (!destinationFileHandle) {
-        RELEASE_LOG_ERROR(Images, "transcodeImage: Destination image could not be created: %s %s\n", makeUTF8CString(path), makeUTF8CString(destinationUTI));
+        RELEASE_LOG_ERROR(Images, "transcodeImage: Destination image could not be created: %s %s\n", path, destinationUTI);
         return nullString();
     }
 
@@ -102,13 +102,13 @@ static String transcodeImage(const String& path, const String& destinationUTI, c
     CGImageDestinationAddImageFromSource(destination.get(), source.get(), 0, nullptr);
 
     if (!CGImageDestinationFinalize(destination.get())) {
-        RELEASE_LOG_ERROR(Images, "transcodeImage: Image transcoding fails: %s %s\n", makeUTF8CString(path), makeUTF8CString(destinationUTI));
+        RELEASE_LOG_ERROR(Images, "transcodeImage: Image transcoding fails: %s %s\n", path, destinationUTI);
         destinationFileHandle = { };
         FileSystem::deleteFile(destinationPath);
         return nullString();
     }
 
-    return destinationPath;
+    return destinationPath.get();
 }
 
 Vector<String> findImagesForTranscoding(const Vector<String>& paths, const Vector<String>& allowedMIMETypes)

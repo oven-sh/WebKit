@@ -33,6 +33,7 @@
 #include "CanvasImageSource+Usability.h"
 #include "ContextDestructionObserverInlines.h"
 #include "DOMRectReadOnly.h"
+#include "DrawableImage.h"
 #include "ExceptionOr.h"
 #include "HTMLCanvasElement.h"
 #include "HTMLImageElement.h"
@@ -128,14 +129,13 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::createFromImageElemen
     if (!init.timestamp)
         return Exception { ExceptionCode::TypeError, "timestamp is not provided"_s };
 
-    RefPtr sourceImage = image.sourceImage();
-    if (!sourceImage)
-        return Exception { ExceptionCode::InvalidStateError, "Image has no data"_s };
-
     // The resource is read in the orientation the element gives it, so baseRotation and
     // baseFlip below are always 0 and false.
-    auto orientation = image.orientationForSourceImage();
-    auto naturalDimensions = sourceImage->naturalDimensions(orientation);
+    auto drawableImage = image.drawableImageForSourceImage(VideoFrameImageSizing { });
+    if (!drawableImage)
+        return Exception { ExceptionCode::InvalidStateError, "Image has no data"_s };
+    Ref sourceImage = drawableImage->image;
+    auto naturalDimensions = sourceImage->naturalDimensions(drawableImage->descriptor.orientation);
 
     // 2. If image's media data has no natural dimensions (e.g., it's a vector graphic with no
     //    specified content size), then throw an InvalidStateError DOMException.
@@ -148,8 +148,7 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::createFromImageElemen
     //    supported or is disabled), or, if there is no such image, the first frame of the
     //    animation.
     // 4. Let codedWidth and codedHeight be the width and height of resource.
-    auto codedSize = VideoFrameImageSizing { }.resolve(naturalDimensions);
-    RefPtr resource = sourceImage->currentPreTransformedNativeImage(ImageDrawDescriptor { codedSize, orientation });
+    RefPtr resource = sourceImage->currentPreTransformedNativeImage(drawableImage->descriptor);
     if (!resource)
         return Exception { ExceptionCode::InvalidStateError, "Image has no video frame"_s };
 
@@ -167,12 +166,12 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::createFromImageElemen
 
 ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<HTMLImageElement>&& image, Init&& init)
 {
-    return createFromImageElement(context, image.get(), WTF::move(init));
+    return createFromImageElement(context, Ref { WTF::move(image) }.get(), WTF::move(init));
 }
 
 ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<SVGImageElement>&& image, Init&& init)
 {
-    return createFromImageElement(context, image.get(), WTF::move(init));
+    return createFromImageElement(context, Ref { WTF::move(image) }.get(), WTF::move(init));
 }
 
 #if ENABLE(VIDEO)
@@ -197,8 +196,9 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutio
 }
 #endif
 
-ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<HTMLCanvasElement>&& image, Init&& init)
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<HTMLCanvasElement>&& imageMoveIn, Init&& init)
 {
+    const Ref image = WTF::move(imageMoveIn);
     // 1. If timestamp does not exist in init, throw a TypeError.
     if (!init.timestamp)
         return Exception { ExceptionCode::TypeError, "timestamp is not provided"_s };
@@ -215,8 +215,9 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutio
 }
 
 #if ENABLE(OFFSCREEN_CANVAS)
-ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<OffscreenCanvas>&& image, Init&& init)
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<OffscreenCanvas>&& imageMoveIn, Init&& init)
 {
+    const Ref image = WTF::move(imageMoveIn);
     // 1. If timestamp does not exist in init, throw a TypeError.
     if (!init.timestamp)
         return Exception { ExceptionCode::TypeError, "timestamp is not provided"_s };
@@ -233,8 +234,9 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutio
 }
 #endif
 
-ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<ImageBitmap>&& image, Init&& init)
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::create(ScriptExecutionContext& context, Ref<ImageBitmap>&& imageMoveIn, Init&& init)
 {
+    const Ref image = WTF::move(imageMoveIn);
     // 1. If timestamp does not exist in init, throw a TypeError.
     if (!init.timestamp)
         return Exception { ExceptionCode::TypeError, "timestamp is not provided"_s };
@@ -440,8 +442,9 @@ NODELETE static VideoPixelFormat computeVideoPixelFormat(VideoPixelFormat baseFo
 }
 
 // https://w3c.github.io/webcodecs/#videoframe-initialize-frame-from-other-frame
-ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOtherFrame(ScriptExecutionContext& context, Ref<WebCodecsVideoFrame>&& videoFrame, Init&& init, VideoFrame::ShouldClone shouldCloneIfUpdating)
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOtherFrame(ScriptExecutionContext& context, Ref<WebCodecsVideoFrame>&& videoFrameMoveIn, Init&& init, VideoFrame::ShouldClone shouldCloneIfUpdating)
 {
+    const Ref videoFrame = WTF::move(videoFrameMoveIn);
     auto codedWidth = videoFrame->m_data.codedWidth;
     auto codedHeight = videoFrame->m_data.codedHeight;
     auto initialFormat = videoFrame->m_data.format.value_or(VideoPixelFormat::I420);
@@ -474,8 +477,9 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOt
     return result;
 }
 
-ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOtherFrame(ScriptExecutionContext& context, Ref<VideoFrame>&& internalVideoFrame, Init&& init, VideoFrame::ShouldClone shouldCloneIfUpdating)
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOtherFrame(ScriptExecutionContext& context, Ref<VideoFrame>&& internalVideoFrameMoveIn, Init&& init, VideoFrame::ShouldClone shouldCloneIfUpdating)
 {
+    Ref internalVideoFrame = WTF::move(internalVideoFrameMoveIn);
     auto codedWidth = internalVideoFrame->presentationSize().width();
     auto codedHeight = internalVideoFrame->presentationSize().height();
     auto initialFormat = videoPixelFormatForContext(context, internalVideoFrame);
@@ -508,8 +512,9 @@ ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameFromOt
 }
 
 // https://w3c.github.io/webcodecs/#videoframe-initialize-frame-with-resource-and-size
-ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameWithResourceAndSize(ScriptExecutionContext& context, Ref<NativeImage>&& image, Init&& init, std::optional<IntSize> defaultDisplaySize)
+ExceptionOr<Ref<WebCodecsVideoFrame>> WebCodecsVideoFrame::initializeFrameWithResourceAndSize(ScriptExecutionContext& context, Ref<NativeImage>&& imageMoveIn, Init&& init, std::optional<IntSize> defaultDisplaySize)
 {
+    const Ref image = WTF::move(imageMoveIn);
     auto internalVideoFrame = VideoFrame::fromNativeImage(image.get());
     if (!internalVideoFrame)
         return Exception { ExceptionCode::TypeError,  "image has no resource"_s };

@@ -34,7 +34,6 @@
 #include "DocumentPage.h"
 #include "Element.h"
 #include "FrameDestructionObserverInlines.h"
-#include "GPUDevice.h"
 #include "HTMLCanvasElement.h"
 #include "HTMLImageElement.h"
 #include "HTMLVideoElement.h"
@@ -47,10 +46,15 @@
 #include "NodeDocument.h"
 #include "Page.h"
 #include "Settings.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 #if ENABLE(OFFSCREEN_CANVAS)
 #include "OffscreenCanvas.h"
+#endif
+
+#if ENABLE(WEBGPU)
+#include "GPUDevice.h"
 #endif
 
 namespace WebCore {
@@ -169,10 +173,10 @@ void PageCanvasAgent::frameNavigated(LocalFrame& frame)
     }
 
     Vector<InspectorCanvas*> inspectorCanvases;
-    for (auto& inspectorCanvas : m_identifierToInspectorCanvas.values()) {
+    for (auto& inspectorCanvas : borrow(m_identifierToInspectorCanvas).values()) {
         if (!inspectorCanvas->canvasContext())
             continue;
-        for (RefPtr canvasElement : inspectorCanvas->canvasElements()) {
+        for (RefPtr canvasElement : protect(inspectorCanvas)->canvasElements()) {
             if (canvasElement->document().frame() == &frame) {
                 inspectorCanvases.append(inspectorCanvas.ptr());
                 break;
@@ -183,6 +187,7 @@ void PageCanvasAgent::frameNavigated(LocalFrame& frame)
         unbindCanvas(*inspectorCanvas);
 }
 
+#if ENABLE(WEBGPU)
 void PageCanvasAgent::didChangeGPUDeviceClientNodes(GPUDevice& device)
 {
     InspectorCanvasAgent::didChangeGPUDeviceClientNodes(device);
@@ -195,6 +200,7 @@ void PageCanvasAgent::didChangeGPUDeviceClientNodes(GPUDevice& device)
     dispatchCSSCanvasClientNodesChanged(*inspectorCanvas);
     dispatchNodesChanged(*inspectorCanvas);
 }
+#endif // ENABLE(WEBGPU)
 
 bool PageCanvasAgent::matchesCurrentContext(ScriptExecutionContext* scriptExecutionContext) const
 {

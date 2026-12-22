@@ -66,6 +66,7 @@ namespace WebCore {
 
 class CanvasLayerContextSwitcher;
 class CanvasGradient;
+class CanvasPrintRecorder;
 class ConcreteObjectSize;
 class DOMMatrix;
 class FloatRect;
@@ -79,6 +80,7 @@ class TextMetrics;
 class WebCodecsVideoFrame;
 
 struct DOMMatrix2DInit;
+struct DrawableImage;
 struct GlyphOverflow;
 
 enum class CanvasFontKerning : uint8_t;
@@ -97,6 +99,12 @@ public:
     virtual ~CanvasRenderingContext2DBase();
 
     bool isAccelerated() const;
+    bool hasDrawableContent() const;
+    bool ensureBackingStore();
+#if ENABLE(PIXEL_FORMAT_RGBA16F)
+    bool isHDR() const final;
+    void setDynamicRangeLimit(PlatformDynamicRangeLimit) final;
+#endif
 
     const CanvasRenderingContext2DSettings& getContextAttributes() const LIFETIME_BOUND { return m_settings; }
     using RenderingMode = WebCore::RenderingMode;
@@ -355,6 +363,7 @@ public:
         TextBaseline textBaseline;
         Direction direction;
         bool imageSmoothingEnabled;
+        bool hasClip { false };
 
         String filterString;
         Style::Filter filter;
@@ -503,11 +512,9 @@ private:
     bool canStoreEDRContent() const { return m_canStoreEDRContent; }
     bool shouldShowEDRContent() const { return m_shouldShowEDRContent; }
     PlatformDynamicRangeLimit effectiveDynamicRangeLimit() const;
-    bool isHDR() const final;
 #endif
 
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
-    void setDynamicRangeLimit(PlatformDynamicRangeLimit) final;
     std::optional<double> getEffectiveDynamicRangeLimitValue() const final;
     RasterDrawingOptions drawingOptionsForDisplay() const final;
 #endif
@@ -516,7 +523,7 @@ private:
     void setStrokeColorImpl(Color&& color, String&& unparsedColor = { });
     void setFillColorImpl(Color&& color, String&& unparsedColor = { });
 
-    ExceptionOr<RefPtr<CanvasPattern>> createPattern(Image&, ConcreteObjectSize, bool originClean, bool repeatX, bool repeatY);
+    ExceptionOr<RefPtr<CanvasPattern>> createPattern(const DrawableImage&, bool originClean, bool repeatX, bool repeatY);
     ExceptionOr<RefPtr<CanvasPattern>> createPattern(HTMLImageElement&, bool repeatX, bool repeatY);
     ExceptionOr<RefPtr<CanvasPattern>> createPattern(SVGImageElement&, bool repeatX, bool repeatY);
     ExceptionOr<RefPtr<CanvasPattern>> createPattern(CanvasBase&, bool repeatX, bool repeatY);
@@ -534,7 +541,7 @@ private:
     ExceptionOr<void> drawImage(SVGImageElement&, const FloatRect& srcRect, const FloatRect& dstRect);
     ExceptionOr<void> drawImage(SVGImageElement&, const FloatRect& srcRect, const FloatRect& dstRect, const CompositeOperator&, const BlendMode&);
     ExceptionOr<void> drawImage(CanvasBase&, const FloatRect& srcRect, const FloatRect& dstRect);
-    ExceptionOr<void> drawImage(Document&, Image&, ConcreteObjectSize, const FloatRect& srcRect, const FloatRect& dstRect, const CompositeOperator&, const BlendMode&, ImageOrientation = ImageOrientation::Orientation::FromImage);
+    ExceptionOr<void> drawImage(Document&, const DrawableImage&, const FloatRect& srcRect, const FloatRect& dstRect, const CompositeOperator&, const BlendMode&);
 #if ENABLE(VIDEO)
     ExceptionOr<void> drawImage(HTMLVideoElement&, const FloatRect& srcRect, const FloatRect& dstRect);
 #endif
@@ -545,6 +552,7 @@ private:
 #endif
 
     ExceptionOr<void> drawElementImage(CanvasElementImageSource&&, const FloatRect& srcRect, const FloatRect& dstRect, std::optional<CanvasDrawElementImageOptions>);
+    ExceptionOr<void> drawElementSnapshot(Ref<HTMLCanvasElement>&&, Ref<Element>&&, const CanvasElementSnapshot&, const FloatRect& srcRect, const FloatRect& dstRect, std::optional<CanvasDrawElementImageOptions>);
     ExceptionOr<AffineTransform> drawElementSnapshot(const CanvasElementSnapshot&, const FloatRect& srcRect, const FloatRect& dstRect);
 
     void beginCompositeLayer();
@@ -576,6 +584,12 @@ private:
     bool hasDeferredOperations() const final;
     void flushDeferredOperations() final;
 
+    bool drawRecordingForPrinting(GraphicsContext&, const FloatRect&) final;
+    void stopRecordingForPrinting() final;
+    bool shouldRecordForPrinting() const;
+    // Call only right after the whole canvas is cleared.
+    void startRecordingForPrinting();
+
     // The relationship between FontCascade and CanvasRenderingContext2D::FontProxy must hold certain invariants.
     // Therefore, all font operations must pass through the proxy.
     virtual const FontProxy* fontProxy() { return nullptr; }
@@ -590,6 +604,7 @@ private:
     static constexpr unsigned MaxSaveCount = 1024 * 16;
     mutable RefPtr<ImageBuffer> m_buffer;
     RefPtr<NativeImage> m_bufferNativeImage;
+    std::unique_ptr<CanvasPrintRecorder> m_printRecorder;
 
     // When layers are opened, m_stateStack contains target switchers where the top
     // targetSwitcher on the stack draws to the targetSwitcher under it, ... until

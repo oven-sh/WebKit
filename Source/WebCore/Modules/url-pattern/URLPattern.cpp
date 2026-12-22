@@ -75,7 +75,7 @@ static ExceptionOr<URLPatternInit> processInit(URLPatternInit&& init, BaseURLStr
     URL baseURL;
 
     if  (!init.baseURL.isNull()) {
-        baseURL = URL(init.baseURL);
+        baseURL = URL(init.baseURL.impl());
 
         if (!baseURL.isValid())
             return Exception { ExceptionCode::TypeError, "Invalid baseURL."_s };
@@ -88,7 +88,7 @@ static ExceptionOr<URLPatternInit> processInit(URLPatternInit&& init, BaseURLStr
             && init.hostname.isNull()
             && init.port.isNull()
             && init.username.isNull())
-            result.username = processBaseURLString(baseURL.encodedUser(), type);
+            result.username = processBaseURLString(baseURL.username(), type);
 
         if (type != BaseURLStringType::Pattern
             && init.protocol.isNull()
@@ -96,7 +96,7 @@ static ExceptionOr<URLPatternInit> processInit(URLPatternInit&& init, BaseURLStr
             && init.port.isNull()
             && init.username.isNull()
             && init.password.isNull())
-            result.password = processBaseURLString(baseURL.encodedPassword(), type);
+            result.password = processBaseURLString(baseURL.password(), type);
 
         if (init.protocol.isNull()
             && init.hostname.isNull()) {
@@ -394,8 +394,8 @@ ExceptionOr<void> URLPattern::compileAllComponents(URLPatternInit&& processedIni
 static inline void matchHelperAssignInputsFromURL(const URL& input, String& protocol, String& username, String& password, String& hostname, String& port, String& pathname, String& search, String& hash)
 {
     protocol = input.protocol().toString();
-    username = input.user();
-    password = input.password();
+    username = input.username().toString();
+    password = input.password().toString();
     hostname = input.host().toString();
     port = input.port() ? String::number(*input.port()) : emptyString();
     pathname = input.path().toString();
@@ -458,12 +458,12 @@ ExceptionOr<std::optional<URLPatternResult>> URLPattern::match(Variant<URL, URLP
         }, [&](const String& value) -> ExceptionOr<bool> {
             URL baseURL;
             if (!baseURLString.isNull()) {
-                baseURL = URL { baseURLString };
+                baseURL = URL { baseURLString.impl() };
                 if (!baseURL.isValid())
                     return true;
                 result.inputs.append(baseURLString);
             }
-            URL url { baseURL, value };
+            URL url { baseURL, value.impl() };
             if (!url.isValid())
                 return true;
 

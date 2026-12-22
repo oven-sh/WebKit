@@ -157,7 +157,7 @@ const TestFeatures& TestOptions::defaults()
 #if ENABLE(GPU_PROCESS) && !PLATFORM(COCOA)
             { "UseGPUProcessForDOMRenderingEnabled", false },
 #endif
-#if ENABLE(GPU_PROCESS) && ENABLE(WEBGL) && !PLATFORM(WIN) && !PLATFORM(COCOA)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGL) && !PLATFORM(WIN) && !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE)
             { "UseGPUProcessForWebGLEnabled", false },
 #endif
         };
@@ -173,7 +173,7 @@ const TestFeatures& TestOptions::defaults()
         };
         features.boolTestRunnerFeatures = {
             { "allowsLinkPreview", true },
-            { "allowTestOnlyIPC", false },
+            { "allowTestOnlyIPC", true },
             { "allowTestOnlyMockContentFilterIPC", true },
             { "allowTestOnlyOriginAccessAllowListIPC", true },
             { "appHighlightsEnabled", false },
@@ -184,6 +184,7 @@ const TestFeatures& TestOptions::defaults()
             { "editable", false },
             { "enableInAppBrowserPrivacy", false },
             { "enableProcessSwapOnNavigation", true },
+            { "expectInvalidMessageWebContentTermination", false },
             { "findInteractionEnabled", false },
             { "ignoreSynchronousMessagingTimeouts", false },
             { "ignoresViewportScaleLimits", false },
@@ -275,6 +276,7 @@ const std::unordered_map<std::string, TestHeaderKeyType>& TestOptions::keyTypeMa
         { "editable", TestHeaderKeyType::BoolTestRunner },
         { "enableInAppBrowserPrivacy", TestHeaderKeyType::BoolTestRunner },
         { "enableProcessSwapOnNavigation", TestHeaderKeyType::BoolTestRunner },
+        { "expectInvalidMessageWebContentTermination", TestHeaderKeyType::BoolTestRunner },
         { "findInteractionEnabled", TestHeaderKeyType::BoolTestRunner },
         { "ignoreSynchronousMessagingTimeouts", TestHeaderKeyType::BoolTestRunner },
         { "ignoresViewportScaleLimits", TestHeaderKeyType::BoolTestRunner },

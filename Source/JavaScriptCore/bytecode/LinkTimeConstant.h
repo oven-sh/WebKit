@@ -128,6 +128,7 @@ class JSGlobalObject;
     v(applyFunction, nullptr) \
     v(callFunction, nullptr) \
     v(hasOwnPropertyFunction, nullptr) \
+    v(functionProtoToString, nullptr) \
     v(reflectConstructFunction, nullptr) \
     v(createPrivateSymbol, nullptr) \
     v(emptyPropertyNameEnumerator, nullptr) \

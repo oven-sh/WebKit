@@ -163,8 +163,9 @@ bool Navigator::canShare(Document& document, const ShareData& data)
     return data.url.isNull() || shareableURLForShareData(document, data);
 }
 
-void Navigator::share(Document& document, const ShareData& data, Ref<DeferredPromise>&& promise)
+void Navigator::share(Document& document, const ShareData& data, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (!document.isFullyActive()) {
         promise->reject(ExceptionCode::InvalidStateError);
         return;
@@ -213,8 +214,9 @@ void Navigator::share(Document& document, const ShareData& data, Ref<DeferredPro
     this->showShareData(shareData, WTF::move(promise));
 }
 
-void Navigator::showShareData(ExceptionOr<ShareDataWithParsedURL&> readData, Ref<DeferredPromise>&& promise)
+void Navigator::showShareData(ExceptionOr<ShareDataWithParsedURL&> readData, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (readData.hasException()) {
         promise->reject(readData.releaseException());
         return;
@@ -372,6 +374,8 @@ bool Navigator::standalone() const
 
 #endif
 
+#if ENABLE(WEBGPU)
+
 #if HAVE(WEBGPU_IMPLEMENTATION)
 // Used both for the first backing of navigator.gpu and for each one that replaces a lost backing.
 static RefPtr<WebGPUIntegration> createGPUForWebGPU(LocalFrame& frame)
@@ -408,6 +412,8 @@ GPU* Navigator::gpu()
     return m_gpuForWebGPU.get();
 }
 
+#endif // ENABLE(WEBGPU)
+
 Page* Navigator::page()
 {
     auto* frame = this->frame();
@@ -426,8 +432,9 @@ Document* Navigator::document()
     return frame ? frame->document() : nullptr;
 }
 
-void Navigator::setAppBadge(ScriptExecutionContext& callingContext, std::optional<unsigned long long> badge, Ref<DeferredPromise>&& promise)
+void Navigator::setAppBadge(ScriptExecutionContext& callingContext, std::optional<unsigned long long> badge, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    const Ref promise = WTF::move(promiseMoveIn);
     RefPtr frame = this->frame();
     if (!frame) {
         promise->reject(ExceptionCode::InvalidStateError);

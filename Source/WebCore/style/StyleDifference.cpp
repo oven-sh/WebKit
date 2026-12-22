@@ -33,11 +33,6 @@
 
 namespace WebCore::Style {
 
-NODELETE static Visibility visibilityIncludingForceHidden(const ComputedStyle& style)
-{
-    return style.isForceHidden() ? Visibility::Hidden : style.visibility();
-}
-
 class DifferenceFunctions final {
 public:
     // MARK: DifferenceResult::Layout
@@ -88,7 +83,6 @@ public:
             }
 
             // A border-shape can paint outside the border box, so changing it requires recomputing visual overflow (which also repaints).
-            // FIXME: Make border-shape contribute to visual overflow (webkit.org/b/332330).
             if (a.nonInheritedData().rareData.ptr() != b.nonInheritedData().rareData.ptr()
                 && a.nonInheritedData().rareData->borderShape != b.nonInheritedData().rareData->borderShape)
                 return true;
@@ -158,8 +152,8 @@ public:
         // All text related properties influence layout.
         if (a.inheritedFlags.textAnchor != b.inheritedFlags.textAnchor
             || a.inheritedFlags.glyphOrientationVertical != b.inheritedFlags.glyphOrientationVertical
-            || a.nonInheritedFlags.alignmentBaseline != b.nonInheritedFlags.alignmentBaseline
-            || a.nonInheritedFlags.dominantBaseline != b.nonInheritedFlags.dominantBaseline)
+            || a.inheritedFlags.dominantBaseline != b.inheritedFlags.dominantBaseline
+            || a.nonInheritedFlags.alignmentBaseline != b.nonInheritedFlags.alignmentBaseline)
             return true;
 
         // Text related properties influence layout.
@@ -459,7 +453,7 @@ public:
                         // FIXME: We would like to use SimplifiedLayout for relative positioning, but we can't quite do that yet.
                         // We need to make sure SimplifiedLayout can operate correctly on inline boxes (we will need
                         // to add a selfNeedsSimplifiedLayout bit in order to not get confused and taint every line).
-                        if (a.position() != PositionType::Absolute)
+                        if (!isAbsoluteOrSpatialAbsolute(a.position()))
                             return true;
 
                         // Optimize for the case where a positioned layer is moving but not changing size.
@@ -483,6 +477,11 @@ public:
         SUPPRESS_UNCOUNTED_ARG if (&a.inheritedRareData() != &b.inheritedRareData()
             && rareInheritedDataChangeRequiresLayout(a.inheritedRareData(), b.inheritedRareData()))
             return true;
+
+#if ENABLE(SPATIAL_PORTAL)
+        if (b.position() == PositionType::SpatialAbsolute && a.hasSpatialPortalAncestor() != b.hasSpatialPortalAncestor())
+            return true;
+#endif
 
         if (&a.inheritedData() != &b.inheritedData()) {
             if (a.inheritedData().textAutosizingAdjustedLineHeight != b.inheritedData().textAutosizingAdjustedLineHeight
@@ -546,7 +545,7 @@ public:
             || a.nonInheritedFlags().overflowY != b.nonInheritedFlags().overflowY)
             return true;
 
-        if ((visibilityIncludingForceHidden(a) == Visibility::Collapse) != (visibilityIncludingForceHidden(b) == Visibility::Collapse))
+        if ((effectiveVisibility(a) == Visibility::Collapse) != (effectiveVisibility(b) == Visibility::Collapse))
             return true;
 
         bool aHasFirstLineStyle = a.hasPseudoStyle(PseudoElementType::FirstLine);
@@ -572,7 +571,7 @@ public:
 
     static bool changeRequiresOutOfFlowMovementLayoutOnly(const Style::ComputedStyle& a, const Style::ComputedStyle& b, OptionSet<DifferenceContextSensitiveProperty>&)
     {
-        if (a.position() != PositionType::Absolute)
+        if (!isAbsoluteOrSpatialAbsolute(a.position()))
             return false;
 
         // Optimize for the case where a out-of-flow box is moving but not changing size.
@@ -673,7 +672,7 @@ public:
 
     NODELETE static bool requiresPainting(const Style::ComputedStyle& style)
     {
-        if (visibilityIncludingForceHidden(style) == Visibility::Hidden)
+        if (effectiveVisibility(style) == Visibility::Hidden)
             return false;
         if (style.opacity().isTransparent())
             return false;
@@ -876,7 +875,7 @@ public:
         if (!requiresPainting(a) && !requiresPainting(b))
             return false;
 
-        if (visibilityIncludingForceHidden(a) != visibilityIncludingForceHidden(b)
+        if (effectiveVisibility(a) != effectiveVisibility(b)
             || a.inheritedFlags().printColorAdjust != b.inheritedFlags().printColorAdjust
             || a.inheritedFlags().insideLink != b.inheritedFlags().insideLink
             || a.nonInheritedFlags().borderRadiusPercentageBasis != b.nonInheritedFlags().borderRadiusPercentageBasis)
@@ -1001,6 +1000,10 @@ public:
                 || a.nonInheritedData().rareData->overscrollBehaviorX != b.nonInheritedData().rareData->overscrollBehaviorX
                 || a.nonInheritedData().rareData->overscrollBehaviorY != b.nonInheritedData().rareData->overscrollBehaviorY)
                 return true;
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+            if (a.nonInheritedData().rareData->prefersSpatialSceneLayer != b.nonInheritedData().rareData->prefersSpatialSceneLayer)
+                return true;
+#endif
         }
 
         if (&a.inheritedRareData() != &b.inheritedRareData() && a.inheritedRareData().effectiveInert != b.inheritedRareData().effectiveInert)

@@ -13,6 +13,7 @@
 #include "common/Optional.h"
 #include "common/bitset_utils.h"
 #include "common/utilities.h"
+#include "libANGLE/BlitRanges.h"
 #include "libANGLE/Config.h"
 #include "libANGLE/Context.h"
 #include "libANGLE/Display.h"
@@ -1999,16 +2000,19 @@ angle::Result Framebuffer::clearBufferfi(const Context *context,
     const bool clearStencil = getStencilAttachment() != nullptr &&
                               context->getState().getDepthStencilState().stencilWritemask != 0;
 
+    // Clear should have been no-oped if nothing is to be cleared.
+    ASSERT(clearDepth || clearStencil);
+
     if (clearDepth && clearStencil)
     {
         ASSERT(buffer == GL_DEPTH_STENCIL);
         ANGLE_TRY(mImpl->clearBufferfi(context, GL_DEPTH_STENCIL, drawbuffer, depth, stencil));
     }
-    else if (clearDepth && !clearStencil)
+    else if (clearDepth)
     {
         ANGLE_TRY(mImpl->clearBufferfv(context, GL_DEPTH, drawbuffer, &depth));
     }
-    else if (!clearDepth && clearStencil)
+    else
     {
         ANGLE_TRY(mImpl->clearBufferiv(context, GL_STENCIL, drawbuffer, &stencil));
     }
@@ -2054,7 +2058,11 @@ angle::Result Framebuffer::blit(const Context *context,
 {
     ASSERT(mask != 0);
 
-    ANGLE_TRY(mImpl->blit(context, sourceArea, destArea, mask, filter));
+    const State &glState    = context->getState();
+    const BlitRanges ranges = ComputeBlitRanges(
+        sourceArea, destArea, glState.getReadFramebuffer()->getState().getExtents(),
+        mState.getExtents(), glState.isScissorTestEnabled(), glState.getScissor(), mask, filter);
+    ANGLE_TRY(mImpl->blitRanges(context, ranges));
 
     // Mark the contents of the attachments dirty
     if ((mask & GL_COLOR_BUFFER_BIT) != 0)
@@ -2525,10 +2533,11 @@ angle::Result Framebuffer::syncState(const Context *context,
 {
     if (mDirtyBits.any())
     {
-        mDirtyBitsGuard = mDirtyBits;
-        ANGLE_TRY(mImpl->syncState(context, framebufferBinding, mDirtyBits, command));
-        mDirtyBits.reset();
+        mDirtyBitsGuard      = mDirtyBits;
+        angle::Result result = mImpl->syncState(context, framebufferBinding, mDirtyBits, command);
         mDirtyBitsGuard.reset();
+        ANGLE_TRY(result);
+        mDirtyBits.reset();
     }
     return angle::Result::Continue;
 }

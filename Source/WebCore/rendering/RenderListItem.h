@@ -54,6 +54,8 @@ public:
 
     int value() const;
     void updateValue();
+    void invalidateOutsideMarkerContainer();
+    void usedCounterDirectivesChanged();
 
     WEBCORE_EXPORT String markerText(ListMarkerIncludeSuffix = ListMarkerIncludeSuffix::Yes) const;
     static String markerText(const RenderObject& marker, ListMarkerIncludeSuffix = ListMarkerIncludeSuffix::Yes);
@@ -65,6 +67,8 @@ public:
     static int startForReversedOrderedList(const HTMLOListElement&);
 
     UniqueRef<Style::ComputedStyle> computeMarkerStyle() const;
+
+    static RefPtr<Style::Image> outsideMarkerImage(const Style::ComputedStyle&);
 
     RenderBoxModelObject* markerRenderer() const { return m_marker.get(); }
     void setMarkerRenderer(RenderBoxModelObject& marker)
@@ -109,11 +113,9 @@ private:
     void layoutExcludedChildren(RelayoutChildren) final;
 
     void placeOutsideMarker(RenderBlockFlow&);
-    void invalidateOutsideMarkerContainer();
     LayoutSize markerImageSize(const Style::Image&) const;
 
     void willBeDestroyed() final;
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) final;
     void imageChanged(const Style::Image&, const IntRect* = nullptr) override final;
     void forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>&) final;
 
@@ -121,7 +123,6 @@ private:
 
     void updateValueAndMarkerContent();
     void updateValueNow() const;
-    void usedCounterDirectivesChanged();
 
     SingleThreadWeakPtr<RenderBoxModelObject> m_marker;
     std::optional<OutsideMarkerPosition> m_outsideMarkerPosition;
@@ -134,8 +135,8 @@ NODELETE bool isHTMLListElement(const Node&);
 // The room an image marker keeps between itself and the content it labels.
 constexpr int listMarkerImagePadding = 7;
 ListMarkerTextContent listMarkerTextContent(const Style::ComputedStyle& markerStyle, RenderListItem&);
-NODELETE bool listMarkerUsesContentProperty(const Style::ComputedStyle& markerStyle, Document&);
-bool listMarkerSynthesizesGlyph(const Style::ComputedStyle& markerStyle, Document&);
+NODELETE bool listMarkerUsesContentProperty(const Style::ComputedStyle& markerStyle, const RenderTreePageSettings&);
+bool listMarkerSynthesizesGlyph(const Style::ComputedStyle& markerStyle, const RenderTreePageSettings&);
 RefPtr<Style::Image> listMarkerImage(const Style::ComputedStyle& markerStyle);
 bool listMarkerIsDisclosure(const Style::ComputedStyle& markerStyle, Document&);
 bool listMarkerIsDisclosure(const RenderElement*);

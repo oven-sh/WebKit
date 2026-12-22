@@ -36,14 +36,17 @@
 #include "Logging.h"
 #include "Path.h"
 #include "PathUtilities.h"
+#include "PluginViewBase.h"
 #include "Quirks.h"
 #include "RenderAncestorIterator.h"
 #include "RenderBox.h"
 #include "RenderElementInlines.h"
 #include "RenderObjectInlines.h"
+#include "RenderWidget.h"
 #include "SimpleRange.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "WindRule.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
@@ -649,6 +652,22 @@ EventRegion::EventRegion(Region&& region
 {
 }
 
+#if ENABLE(WHEEL_EVENT_REGIONS)
+static bool needsSynchronousWheelEvents(const RenderObject& renderer)
+{
+    // A listbox scrolls on the main thread, so wheel events over it need to be handled synchronously, like those over a non-passive wheel event listener.
+    if (renderer.isRenderListBox())
+        return true;
+
+    // So does a plugin that handles wheel events itself, like a PDF in a mode that changes pages, even though it has no listener.
+    if (CheckedPtr widget = dynamicDowncast<RenderWidget>(renderer)) {
+        if (RefPtr plugin = dynamicDowncast<PluginViewBase>(widget->widget()))
+            return plugin->wantsWheelEvents();
+    }
+    return false;
+}
+#endif
+
 // Keep uniteWouldNotChangeRegions() in sync with this function.
 void EventRegion::unite(const Region& region, const RenderObject& renderer, const Style::ComputedStyle& style, bool overrideUserModifyIsEditable)
 {
@@ -666,8 +685,7 @@ void EventRegion::unite(const Region& region, const RenderObject& renderer, cons
 
     auto eventListenerRegionTypes = style.eventListenerRegionTypes();
 #if ENABLE(WHEEL_EVENT_REGIONS)
-    // A listbox scrolls on the main thread, so wheel events over it need to be handled synchronously, like those over a non-passive wheel event listener.
-    if (renderer.isRenderListBox())
+    if (needsSynchronousWheelEvents(renderer))
         eventListenerRegionTypes.add(EventListenerRegionType::NonPassiveWheel);
 #endif
     uniteEventListeners(region, eventListenerRegionTypes);
@@ -780,7 +798,7 @@ void EventRegion::uniteTouchActions(const Region& touchRegion, OptionSet<TouchAc
 
 void EventRegion::subtractAutoFromTouchActions(const Region& region)
 {
-    for (auto& regionEntry : m_touchActionRegions)
+    for (auto& regionEntry : borrow(m_touchActionRegions))
         regionEntry.subtract(region);
 }
 
@@ -959,7 +977,7 @@ bool EventRegion::uniteWouldNotChangeRegions(const Region& region, const RenderO
         return false;
 
 #if ENABLE(TOUCH_ACTION_REGIONS)
-    for (auto& touchActionRegion : m_touchActionRegions) {
+    for (auto& touchActionRegion : borrow(m_touchActionRegions)) {
         if (touchActionRegion.intersects(region))
             return false;
     }
@@ -969,7 +987,7 @@ bool EventRegion::uniteWouldNotChangeRegions(const Region& region, const RenderO
     auto eventListenerRegionTypes = style.eventListenerRegionTypes();
 #endif
 #if ENABLE(WHEEL_EVENT_REGIONS)
-    if (renderer.isRenderListBox())
+    if (needsSynchronousWheelEvents(renderer))
         eventListenerRegionTypes.add(EventListenerRegionType::NonPassiveWheel);
     if (eventListenerRegionTypes.contains(EventListenerRegionType::Wheel) && !m_wheelEventListenerRegion.contains(region))
         return false;

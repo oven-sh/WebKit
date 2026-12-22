@@ -195,7 +195,7 @@ void MediaPlayerPrivateAVFoundation::load(const String& url)
     setNetworkState(m_preload == MediaPlayer::Preload::None ? MediaPlayer::NetworkState::Idle : MediaPlayer::NetworkState::Loading);
     setReadyState(MediaPlayer::ReadyState::HaveNothing);
 
-    m_assetURL = URL({ }, url);
+    m_assetURL = URL({ }, url.impl());
     m_requestedOrigin = SecurityOrigin::create(m_assetURL);
 
     // Don't do any more work if the url is empty.
@@ -491,7 +491,8 @@ bool MediaPlayerPrivateAVFoundation::isReadyForVideoSetup() const
     // AVFoundation will not return true for firstVideoFrameAvailable until
     // an AVPlayerLayer has been added to the AVPlayerItem, so allow video setup
     // here if a video track to trigger allocation of a AVPlayerLayer.
-    return (m_isAllowedToRender || m_cachedHasVideo) && m_readyState >= MediaPlayer::ReadyState::HaveMetadata && m_pageIsVisible;
+    bool isVisible = m_pageIsVisible || m_isInFullscreenOrPictureInPicture;
+    return (m_isAllowedToRender || m_cachedHasVideo) && m_readyState >= MediaPlayer::ReadyState::HaveMetadata && isVisible;
 }
 
 void MediaPlayerPrivateAVFoundation::prepareForRendering()
@@ -810,7 +811,7 @@ void MediaPlayerPrivateAVFoundation::trackModeChanged()
 void MediaPlayerPrivateAVFoundation::clearTextTracks()
 {
     auto player = this->player();
-    for (auto& track : m_textTracks) {
+    for (RefPtr track : m_textTracks) {
         if (player)
             player->removeTextTrack(*track);
         track->disconnect();

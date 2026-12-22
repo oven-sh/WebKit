@@ -67,7 +67,7 @@
       "EXTERNAL5": "Undefined",
       "EXTERNAL6": "Undefined",
       "EXTERNAL7": "Undefined",
-      "R10G10B10A2_SINT": "RGB10A2Uint",
+      "R10G10B10A2_UINT": "RGB10A2Uint",
       "R10G10B10A2_UNORM": "RGB10A2Unorm",
       "R11G11B10_FLOAT": "RG11B10Ufloat",
       "R16_FLOAT": "R16Float",
@@ -147,11 +147,24 @@
         "R8G8B8A8_SINT": "Sint8x4",
         "R8G8B8A8_SNORM": "Snorm8x4",
         "R8G8B8A8_UINT": "Uint8x4",
-        "R8G8B8A8_UNORM": "Unorm8x4"
+        "R8G8B8A8_UNORM": "Unorm8x4",
+        "R8_UNORM": "Unorm8",
+        "R8_SNORM": "Snorm8",
+        "R8_UINT": "Uint8",
+        "R8_SINT": "Sint8",
+        "R8G8_UNORM": "Unorm8x2",
+        "R8G8_SNORM": "Snorm8x2",
+        "R8G8_UINT": "Uint8x2",
+        "R8G8_SINT": "Sint8x2",
+        "R16_UNORM": "Unorm16",
+        "R16_SNORM": "Snorm16",
+        "R16_UINT": "Uint16",
+        "R16_SINT": "Sint16",
+        "R16_FLOAT": "Float16"
       },
     "fallbacks": {
         "A16_FLOAT": {
-        "image": "R16_FLOAT"
+        "image": "R16G16B16A16_FLOAT"
         },
       "A2R10G10B10_SINT_VERTEX": {
         "image": "NONE",
@@ -178,10 +191,10 @@
         "buffer": "R16G16B16A16_FLOAT"
         },
       "A32_FLOAT": {
-        "image": "R32_FLOAT"
+        "image": "R32G32B32A32_FLOAT"
         },
       "A8_UNORM": {
-        "image": "R8_UNORM"
+        "image": "R8G8B8A8_UNORM"
         },
       "ASTC_10x10_SRGB_BLOCK": {
         "image": "R8G8B8A8_UNORM_SRGB"
@@ -297,22 +310,25 @@
         "image": "ETC2_R8G8B8_UNORM_BLOCK"
         },
       "L16_FLOAT": {
-        "image": "R16_FLOAT"
+        "image": "R16G16B16A16_FLOAT"
         },
       "L16A16_FLOAT": {
-        "image": "R16G16_FLOAT"
+        "image": "R16G16B16A16_FLOAT"
         },
       "L32_FLOAT": {
-        "image": "R32_FLOAT"
+        "image": "R32G32B32A32_FLOAT"
         },
       "L32A32_FLOAT": {
-        "image": "R32G32_FLOAT"
+        "image": "R32G32B32A32_FLOAT"
+        },
+      "L4A4_UNORM": {
+        "image": "R8G8B8A8_UNORM"
         },
       "L8_UNORM": {
-        "image": "R8_UNORM"
+        "image": "R8G8B8A8_UNORM"
         },
       "L8A8_UNORM": {
-        "image": "R8G8_UNORM"
+        "image": "R8G8B8A8_UNORM"
         },
       "PALETTE4_R4G4B4A4_UNORM": {
         "image": "R8G8B8A8_UNORM"
@@ -360,38 +376,11 @@
         "image": "R10G10B10A2_UNORM",
         "buffer": "NONE"
         },
-      "R8_SNORM": {
-        "buffer": "R8G8B8A8_SNORM"
-      },
-      "R8_SINT": {
-        "buffer": "R8G8B8A8_SINT"
-      },
-      "R8_UINT": {
-        "buffer": "R8G8B8A8_UINT"
-      },
-      "R8_UNORM": {
-        "buffer": "R8G8B8A8_UNORM"
-      },
-      "R8G8_SINT": {
-        "buffer": "R8G8B8A8_SINT"
-      },
-      "R8G8_SNORM": {
-        "buffer": "R8G8B8A8_SNORM"
-      },
-      "R8G8_UINT": {
-        "buffer": "R8G8B8A8_UINT"
-      },
-      "R8G8_UNORM": {
-        "buffer": "R8G8B8A8_UNORM"
-      },
       "R16_SSCALED": {
         "buffer": "R32_FLOAT"
       },
       "R16_USCALED": {
         "buffer": "R32_FLOAT"
-      },
-      "R16_UNORM": {
-        "buffer": "R16G16_UNORM"
       },
       "R16G16_SSCALED": {
         "buffer": "R32G32_FLOAT"
@@ -421,6 +410,10 @@
       "R16G16B16_SINT": {
         "image": "R16G16B16A16_SINT",
         "buffer": "R16G16B16A16_SINT"
+        },
+      "R16G16B16_UINT": {
+        "image": "R16G16B16A16_UINT",
+        "buffer": "R16G16B16A16_UINT"
         },
       "R16G16B16_SNORM": {
         "image": "R16G16B16A16_SNORM",
@@ -459,6 +452,9 @@
       "R32G32B32_FIXED": {
         "buffer": "R32G32B32_FLOAT"
         },
+      "R32G32B32_FLOAT": {
+        "image": "R32G32B32A32_FLOAT"
+      },
       "R32G32B32_SINT": {
         "image": "R32G32B32A32_SINT"
       },
@@ -469,6 +465,7 @@
         "buffer": "R32G32B32_FLOAT"
         },
       "R32G32B32_UINT": {
+        "image": "R32G32B32A32_UINT",
         "buffer": "R32G32B32A32_UINT"
         },
       "R32G32B32_UNORM": {

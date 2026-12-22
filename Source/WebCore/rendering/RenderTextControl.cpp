@@ -37,6 +37,7 @@
 #include "RenderText.h"
 #include "RenderTextControlSingleLine.h"
 #include "RenderTheme.h"
+#include "RenderTreeUpdaterElementState.h"
 #include "ScrollbarTheme.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "TextControlInnerElements.h"
@@ -62,33 +63,24 @@ NODELETE HTMLTextFormControlElement& RenderTextControl::textFormControlElement()
     return downcast<HTMLTextFormControlElement>(nodeForNonAnonymous());
 }
 
-RefPtr<TextControlInnerTextElement> RenderTextControl::innerTextElement() const
+RenderTextControlInnerBlock* RenderTextControl::innerTextRenderer() const
 {
-    return protect(textFormControlElement())->innerTextElement();
+    return m_innerTextRenderer.get();
 }
 
-void RenderTextControl::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
+RenderBox* RenderTextControl::placeholderRenderer() const
 {
-    RenderBlockFlow::styleDidChange(diff, oldStyle);
-    auto innerText = innerTextElement();
-    if (!innerText)
-        return;
-    Ref formControlElement = textFormControlElement();
-    CheckedPtr innerTextRenderer = innerText->renderer();
-    if (innerTextRenderer && oldStyle) {
-        // FIXME: The height property of the inner text block style may be mutated by RenderTextControlSingleLine::layout.
-        // See if the original has changed before setting it and triggering a layout.
-        auto newInnerTextStyle = formControlElement->createInnerTextStyle(protect(style()));
-        auto oldInnerTextStyle = formControlElement->createInnerTextStyle(*oldStyle);
-        if (newInnerTextStyle.get() != oldInnerTextStyle.get())
-            innerTextRenderer->setStyle(WTF::move(newInnerTextStyle));
-        else if (diff == Style::DifferenceResult::RepaintIfText || diff == Style::DifferenceResult::Repaint) {
-            // Repaint is expected to be propagated down to the shadow tree when non-inherited style property changes
-            // (e.g. text-decoration-color) since that's where the value actually takes effect.
-            innerTextRenderer->repaint();
-        }
-    }
-    formControlElement->updatePlaceholderVisibility();
+    return m_placeholderRenderer.get();
+}
+
+void RenderTextControl::setInnerTextRenderer(RenderTextControlInnerBlock& renderer)
+{
+    m_innerTextRenderer = renderer;
+}
+
+void RenderTextControl::setPlaceholderRenderer(RenderBox& renderer)
+{
+    m_placeholderRenderer = renderer;
 }
 
 int RenderTextControl::scrollbarThickness() const
@@ -99,8 +91,8 @@ int RenderTextControl::scrollbarThickness() const
 
 RenderBox::LogicalExtentComputedValues RenderTextControl::computeLogicalHeight(LayoutUnit logicalHeight, LayoutUnit logicalTop) const
 {
-    auto innerText = innerTextElement();
-    if (!innerText)
+    CheckedPtr innerTextBox = innerTextRenderer();
+    if (!innerTextBox)
         return RenderBox::computeLogicalHeight(LayoutUnit(), LayoutUnit());
 
     if (style().fieldSizing() == FieldSizing::Content) {
@@ -109,10 +101,7 @@ RenderBox::LogicalExtentComputedValues RenderTextControl::computeLogicalHeight(L
             return logicalHeightExtent;
 
         auto placeholderLogicalHeight = [&] -> LayoutUnit {
-            CheckedPtr placeholder = protect(textFormControlElement())->placeholderElement();
-            if (!placeholder)
-                return { };
-            CheckedPtr placeholderBox = placeholder->renderBox();
+            CheckedPtr placeholderBox = placeholderRenderer();
             if (!placeholderBox)
                 return { };
             return placeholderBox->computeLogicalHeight(placeholderBox->logicalHeight(), placeholderBox->logicalTop()).extent;
@@ -121,7 +110,7 @@ RenderBox::LogicalExtentComputedValues RenderTextControl::computeLogicalHeight(L
         return logicalHeightExtent;
     }
 
-    if (CheckedPtr innerTextBox = innerText->renderBox()) {
+    {
         LayoutUnit nonContentHeight = innerTextBox->borderAndPaddingLogicalHeight() + innerTextBox->marginLogicalHeight();
         logicalHeight = computeControlLogicalHeight(innerTextBox->lineHeight(), nonContentHeight);
 
@@ -145,14 +134,14 @@ RenderBox::LogicalExtentComputedValues RenderTextControl::computeLogicalHeight(L
     return RenderBox::computeLogicalHeight(logicalHeight, logicalTop);
 }
 
-void RenderTextControl::hitInnerTextElement(HitTestResult& result, const LayoutPoint& pointInContainer, const LayoutPoint& accumulatedOffset)
+void RenderTextControl::hitInnerTextElement(HitTestResult& result, const LayoutPoint& pointInContainer, const LayoutPoint& origin) const
 {
-    auto innerText = innerTextElement();
-    if (!innerText->renderer())
+    CheckedPtr innerTextBox = innerTextRenderer();
+    if (!innerTextBox)
         return;
 
-    LayoutPoint adjustedLocation = accumulatedOffset + location();
-    LayoutPoint localPoint = pointInContainer - toLayoutSize(adjustedLocation + innerText->renderBox()->location()) + toLayoutSize(scrollPosition());
+    LayoutPoint localPoint = pointInContainer - toLayoutSize(origin + innerTextBox->location()) + toLayoutSize(scrollPosition());
+    RefPtr innerText = innerTextBox->element();
     result.setInnerNode(innerText.get());
     result.setInnerNonSharedNode(innerText.get());
     result.setLocalPoint(localPoint);
@@ -183,11 +172,9 @@ std::pair<LayoutUnit, LayoutUnit> RenderTextControl::computeIntrinsicLogicalWidt
 {
     if (style().fieldSizing() == FieldSizing::Content) {
         auto [minLogicalWidth, maxLogicalWidth] = RenderBlockFlow::computeIntrinsicLogicalWidths();
-        Ref formControlElement = textFormControlElement();
-        RefPtr placeholder = formControlElement->placeholderElement();
-        CheckedPtr placeholderBox = placeholder ? placeholder->renderBox() : nullptr;
-        if (RefPtr input = placeholderBox ? dynamicDowncast<HTMLInputElement>(formControlElement) : nullptr) {
-            auto decoration = LayoutUnit::fromFloatCeil(input->decorationWidth(maxLogicalWidth));
+        CheckedPtr placeholderBox = placeholderRenderer();
+        if (CheckedPtr textField = placeholderBox ? dynamicDowncast<RenderTextControlSingleLine>(*this) : nullptr) {
+            auto decoration = textField->decorationWidth(maxLogicalWidth);
             minLogicalWidth = std::max(minLogicalWidth, placeholderBox->minContentLogicalWidthContribution() + decoration);
             maxLogicalWidth = std::max(maxLogicalWidth, placeholderBox->maxContentLogicalWidthContribution() + decoration);
         }
@@ -202,7 +189,7 @@ std::pair<LayoutUnit, LayoutUnit> RenderTextControl::computeIntrinsicLogicalWidt
     // Use average character width. Matches IE.
     auto minLogicalWidth = LayoutUnit { };
     auto maxLogicalWidth = preferredContentLogicalWidth(const_cast<RenderTextControl*>(this)->getAverageCharWidth());
-    maxLogicalWidth = RenderTheme::singleton().adjustedMaximumLogicalWidthForControl(protect(style()), protect(textFormControlElement()), maxLogicalWidth);
+    maxLogicalWidth = RenderTheme::singleton().adjustedMaximumLogicalWidthForControl(*this, maxLogicalWidth);
 
     auto& logicalWidth = style().logicalWidth();
     if (logicalWidth.isCalculated())
@@ -228,13 +215,11 @@ std::pair<LayoutUnit, LayoutUnit> RenderTextControl::computeIntrinsicLogicalWidt
 
 void RenderTextControl::layoutExcludedChildren(RelayoutChildren relayoutChildren)
 {
+    ASSERT(RenderTreeUpdater::ElementState::hasCurrentShadowPartRenderers(*this));
+
     RenderBlockFlow::layoutExcludedChildren(relayoutChildren);
 
-    RefPtr placeholder = protect(textFormControlElement())->placeholderElement();
-    if (!placeholder)
-        return;
-
-    CheckedPtr placeholderRenderer = placeholder->renderer();
+    CheckedPtr placeholderRenderer = this->placeholderRenderer();
     if (!placeholderRenderer)
         return;
 
@@ -258,14 +243,14 @@ void RenderTextControl::layoutExcludedChildren(RelayoutChildren relayoutChildren
 #if PLATFORM(IOS_FAMILY)
 bool RenderTextControl::canScroll() const
 {
-    auto innerText = innerTextElement();
-    return innerText && innerText->renderer() && innerText->renderer()->hasNonVisibleOverflow();
+    CheckedPtr innerTextBox = innerTextRenderer();
+    return innerTextBox && innerTextBox->hasNonVisibleOverflow();
 }
 
 int RenderTextControl::innerLineHeight() const
 {
-    if (auto innerTextElement = this->innerTextElement(); innerTextElement && innerTextElement->renderer())
-        return protect(innerTextElement->renderer()->style())->usedLineHeight();
+    if (CheckedPtr innerTextBox = innerTextRenderer())
+        return protect(innerTextBox->style())->usedLineHeight();
     return protect(style())->usedLineHeight();
 }
 #endif

@@ -190,7 +190,7 @@ class Tracker(GenericTracker):
 
     def request(
         self, path: str | None = None, params: dict[str, Any] | None = None, method: str = 'GET', headers: dict[str, str] | None = None,
-        authenticated: bool | None = None, paginate: bool = True, json: Any = None, error_message: str | None = None,
+        authenticated: bool | None = None, paginate: bool = True, json: Any = None, error_message: str | webkitcorepy.CallByNeed[str] | None = None,
     ) -> Any:
         headers = {key: value for key, value in headers.items()} if headers else dict()
         headers['Accept'] = headers.get('Accept', self.ACCEPT_HEADER)
@@ -386,12 +386,17 @@ class Tracker(GenericTracker):
         self, issue: Issue, assignee: User | None = None, opened: bool | None = None, why: str | None = None,
         project: str | None = None, component: str | None = None, version: str | None = None, labels: list[str] | None = None,
         original: Issue | None = None, source_changes: list[str] | None = None, state: str | None = None, substate: str | None = None,
-        see_also: list[str] | None = None, **properties: Any,
+        see_also: list[str] | None = None, title: str | None = None, **properties: Any,
     ) -> Issue | Issue.Comment | None:
         update_dict: dict[str, Any] = dict()
 
         if properties:
             raise TypeError("'{}' is an invalid property".format(list(properties.keys())[0]))
+
+        if title is not None:
+            if not title:
+                raise ValueError('Title cannot be empty')
+            update_dict['title'] = title
 
         if assignee:
             if not isinstance(assignee, User):
@@ -451,7 +456,7 @@ class Tracker(GenericTracker):
                 method='PUT',
                 authenticated=True,
                 json=dict(labels=labels),
-                error_message="Failed to modify '{}'".format(issue)
+                error_message=webkitcorepy.CallByNeed(lambda: f"Failed to modify '{issue}'")
             )
             if not response:
                 if not update_dict:
@@ -468,12 +473,14 @@ class Tracker(GenericTracker):
                 method='PATCH',
                 authenticated=True,
                 json=update_dict,
-                error_message="Failed to modify '{}'".format(issue)
+                error_message=webkitcorepy.CallByNeed(lambda: f"Failed to modify '{issue}'")
             )
             if not response:
                 if opened is not None:
                     issue._opened = None
                 return None
+            if title is not None:
+                issue._title = title
 
         if source_changes:
             sys.stderr.write('GitHub does not support source changes at this time\n')
@@ -500,7 +507,7 @@ class Tracker(GenericTracker):
             method='POST',
             authenticated=True,
             json={'assignees': assignees},
-            error_message="Failed to modify '{}'".format(issue)
+            error_message=webkitcorepy.CallByNeed(lambda: f"Failed to modify '{issue}'")
         )
         if not response:
             issue._assignee = None
@@ -518,7 +525,7 @@ class Tracker(GenericTracker):
             method='POST',
             authenticated=True,
             json=dict(body=text),
-            error_message="Failed to add comment to '{}'".format(issue)
+            error_message=webkitcorepy.CallByNeed(lambda: f"Failed to add comment to '{issue}'")
         )
         if not data:
             return None

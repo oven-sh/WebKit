@@ -45,12 +45,13 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RemoteImageDecoderAVFManager);
 
 std::optional<ImageDecoderIdentifier> RemoteImageDecoderAVFManager::createRemoteImageDecoder(FragmentedSharedBuffer& data, const String& mimeType)
 {
+    assertIsMainRunLoop();
     ASSERT(RemoteImageDecoderAVF::canDecodeType(mimeType));
 
     if (!WebProcess::singleton().mediaPlaybackEnabled())
         return std::nullopt;
 
-    auto sendResult = protect(ensureGPUProcessConnection().connection())->sendSync(Messages::RemoteImageDecoderAVFProxy::CreateDecoder(IPC::SharedBufferReference(data), mimeType), 0);
+    auto sendResult = protect(ensureGPUProcessConnection()->connection())->sendSync(Messages::RemoteImageDecoderAVFProxy::CreateDecoder(IPC::SharedBufferReference(data), mimeType), 0);
 
     auto [imageDecoderIdentifier] = sendResult.takeReplyOr(std::nullopt);
     return imageDecoderIdentifier;
@@ -58,6 +59,7 @@ std::optional<ImageDecoderIdentifier> RemoteImageDecoderAVFManager::createRemote
 
 RefPtr<RemoteImageDecoderAVF> RemoteImageDecoderAVFManager::createImageDecoder(FragmentedSharedBuffer& data, const String& mimeType, AlphaOption alphaOption, GammaAndColorProfileOption gammaAndColorProfileOption)
 {
+    assertIsMainRunLoop();
     auto imageDecoderIdentifier = createRemoteImageDecoder(data, mimeType);
     if (!imageDecoderIdentifier)
         return nullptr;
@@ -72,8 +74,9 @@ RefPtr<RemoteImageDecoderAVF> RemoteImageDecoderAVFManager::createImageDecoder(F
 
 void RemoteImageDecoderAVFManager::deleteRemoteImageDecoder(const ImageDecoderIdentifier& identifier)
 {
+    assertIsMainRunLoop();
     m_remoteImageDecoders.take(identifier);
-    if (auto gpuProcessConnection = m_gpuProcessConnection.get())
+    if (RefPtr gpuProcessConnection = m_gpuProcessConnection)
         gpuProcessConnection->connection().send(Messages::RemoteImageDecoderAVFProxy::DeleteDecoder(identifier), 0);
 }
 
@@ -86,29 +89,29 @@ RemoteImageDecoderAVFManager::RemoteImageDecoderAVFManager() = default;
 
 RemoteImageDecoderAVFManager::~RemoteImageDecoderAVFManager()
 {
-    if (auto gpuProcessConnection = m_gpuProcessConnection.get())
+    if (RefPtr gpuProcessConnection = m_gpuProcessConnection)
         gpuProcessConnection->messageReceiverMap().removeMessageReceiver(Messages::RemoteImageDecoderAVFManager::messageReceiverName());
 }
 
 void RemoteImageDecoderAVFManager::gpuProcessConnectionDidClose(GPUProcessConnection& connection)
 {
     ASSERT(m_gpuProcessConnection.get() == &connection);
-    if (auto gpuProcessConnection = m_gpuProcessConnection.get())
+    if (RefPtr gpuProcessConnection = m_gpuProcessConnection)
         gpuProcessConnection->messageReceiverMap().removeMessageReceiver(Messages::RemoteImageDecoderAVFManager::messageReceiverName());
     m_gpuProcessConnection = nullptr;
     // FIXME: Do we need to do more when m_remoteImageDecoders is not empty to re-create them?
 }
 
-GPUProcessConnection& RemoteImageDecoderAVFManager::ensureGPUProcessConnection()
+Ref<GPUProcessConnection> RemoteImageDecoderAVFManager::ensureGPUProcessConnection()
 {
-    if (!m_gpuProcessConnection.get()) {
-        Ref gpuProcessConnection = WebProcess::singleton().ensureGPUProcessConnection();
-        m_gpuProcessConnection = gpuProcessConnection.get();
-        gpuProcessConnection->addClient(*this);
-        gpuProcessConnection->messageReceiverMap().addMessageReceiver(Messages::RemoteImageDecoderAVFManager::messageReceiverName(), *this);
-    }
-    ASSERT(m_gpuProcessConnection.get() == &WebProcess::singleton().ensureGPUProcessConnection());
-    return WebProcess::singleton().ensureGPUProcessConnection();
+    assertIsMainRunLoop();
+    if (RefPtr gpuProcessConnection = m_gpuProcessConnection)
+        return gpuProcessConnection.releaseNonNull();
+    Ref gpuProcessConnection = WebProcess::singleton().ensureGPUProcessConnection();
+    m_gpuProcessConnection = gpuProcessConnection.get();
+    gpuProcessConnection->addClient(*this);
+    gpuProcessConnection->messageReceiverMap().addMessageReceiver(Messages::RemoteImageDecoderAVFManager::messageReceiverName(), *this);
+    return gpuProcessConnection;
 }
 
 void RemoteImageDecoderAVFManager::setUseGPUProcess(bool useGPUProcess)
@@ -130,6 +133,7 @@ void RemoteImageDecoderAVFManager::setUseGPUProcess(bool useGPUProcess)
 
 void RemoteImageDecoderAVFManager::encodedDataStatusChanged(const ImageDecoderIdentifier& identifier, uint64_t frameCount, const WebCore::IntSize& size, bool hasTrack)
 {
+    assertIsMainRunLoop();
     if (!m_remoteImageDecoders.contains(identifier))
         return;
 

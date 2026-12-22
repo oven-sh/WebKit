@@ -68,7 +68,7 @@ static WebCore::IntRect screenRectOfContents(WebCore::Element* element)
 @interface WebFullScreenController(Private)<NSAnimationDelegate>
 - (void)_updateMenuAndDockForFullScreen;
 - (void)_swapView:(NSView*)view with:(NSView*)otherView;
-- (NakedPtr<WebCore::Document>)_document;
+- (WebCore::Document*)_document;
 - (WebCore::DocumentFullscreen*)_manager;
 - (void)_startEnterFullScreenAnimationWithDuration:(NSTimeInterval)duration;
 - (void)_startExitFullScreenAnimationWithDuration:(NSTimeInterval)duration;
@@ -219,7 +219,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     NSResponder *webWindowFirstResponder = [[webView window] firstResponder];
     [[self window] setFrame:screenFrame display:NO];
 
-    _initialFrame = screenRectOfContents(_element.get());
+    _initialFrame = screenRectOfContents(protect(_element).get());
 
     // Swap the webView placeholder into place.
     if (!_webViewPlaceholder) {
@@ -245,9 +245,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     RefPtr manager = [self _manager];
     willEnterFullscreen(manager->willEnterFullscreen(*protect(_element), WebCore::HTMLMediaElementEnums::VideoFullscreenModeStandard));
     manager->setAnimatingFullscreen(true);
-    protect([self _document].get())->updateLayout();
+    protect([self _document])->updateLayout();
 
-    _finalFrame = screenRectOfContents(_element.get());
+    _finalFrame = screenRectOfContents(protect(_element).get());
     
     [self _updateMenuAndDockForFullScreen];   
     
@@ -317,7 +317,7 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     [[self window] setAutodisplay:NO];
 ALLOW_DEPRECATED_DECLARATIONS_END
 
-    _finalFrame = screenRectOfContents(_element.get());
+    _finalFrame = screenRectOfContents(protect(_element).get());
 
     RefPtr manager = [self _manager];
     manager->willExitFullscreen();
@@ -441,7 +441,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #pragma mark -
 #pragma mark Utility Functions
 
-- (NakedPtr<WebCore::Document>)_document
+- (WebCore::Document*)_document
 {
     return &_element->document();
 }

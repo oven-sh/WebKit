@@ -198,6 +198,16 @@ extension WKTextExtractionTextFormControlItem {
         get { backingIsChecked }
     }
 
+    @nonobjc
+    private let backingIsIndeterminate: Bool
+    @objc(indeterminate)
+    var isIndeterminate: Bool {
+        @objc(isIndeterminate)
+        get { backingIsIndeterminate }
+    }
+
+    let isSwitch: Bool
+
     init(
         editable: WKTextExtractionEditable,
         controlType: String,
@@ -205,6 +215,8 @@ extension WKTextExtractionTextFormControlItem {
         isReadonly: Bool,
         isDisabled: Bool,
         isChecked: Bool,
+        isIndeterminate: Bool,
+        isSwitch: Bool,
         rectInWebView: CGRect,
         children: [WKTextExtractionItem],
         eventListeners: WKTextExtractionEventListenerTypes,
@@ -218,6 +230,8 @@ extension WKTextExtractionTextFormControlItem {
         self.backingIsReadonly = isReadonly
         self.backingIsDisabled = isDisabled
         self.backingIsChecked = isChecked
+        self.backingIsIndeterminate = isIndeterminate
+        self.isSwitch = isSwitch
         super
             .init(
                 with: rectInWebView,
@@ -381,9 +395,17 @@ extension WKTextExtractionTextItem {
 @implementation
 extension WKTextExtractionScrollableItem {
     let contentSize: CGSize
+    let visibleSize: CGSize
+    let contentOffset: CGPoint
+    let canScrollHorizontally: Bool
+    let canScrollVertically: Bool
 
     init(
         contentSize: CGSize,
+        visibleSize: CGSize,
+        contentOffset: CGPoint,
+        canScrollHorizontally: Bool,
+        canScrollVertically: Bool,
         rectInWebView: CGRect,
         children: [WKTextExtractionItem],
         eventListeners: WKTextExtractionEventListenerTypes,
@@ -392,6 +414,10 @@ extension WKTextExtractionScrollableItem {
         nodeIdentifier: String?
     ) {
         self.contentSize = contentSize
+        self.visibleSize = visibleSize
+        self.contentOffset = contentOffset
+        self.canScrollHorizontally = canScrollHorizontally
+        self.canScrollVertically = canScrollVertically
         super
             .init(
                 with: rectInWebView,

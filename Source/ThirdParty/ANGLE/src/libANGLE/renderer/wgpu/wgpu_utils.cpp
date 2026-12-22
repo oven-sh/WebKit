@@ -5,7 +5,11 @@
 //
 
 #include "libANGLE/renderer/wgpu/wgpu_utils.h"
+#include "common/unsafe_buffers.h"
 
+#include <cstring>
+
+#include "common/hash_utils.h"
 #include "common/log_utils.h"
 #include "libANGLE/renderer/renderer_utils.h"
 #include "libANGLE/renderer/wgpu/ContextWgpu.h"
@@ -138,27 +142,20 @@ bool IsWgpuError(WGPUMapAsyncStatus mapAsyncStatus)
     return mapAsyncStatus != WGPUMapAsyncStatus_Success;
 }
 
-ClearValuesArray::ClearValuesArray() : mValues{}, mEnabled{} {}
-ClearValuesArray::~ClearValuesArray() = default;
-
-ClearValuesArray::ClearValuesArray(const ClearValuesArray &other)          = default;
-ClearValuesArray &ClearValuesArray::operator=(const ClearValuesArray &rhs) = default;
-
-void ClearValuesArray::store(uint32_t index, const ClearValues &clearValues)
+bool IsWgpuError(WGPURequestAdapterStatus requestAdapterStatus)
 {
-    mValues[index] = clearValues;
-    mEnabled.set(index);
+    return requestAdapterStatus != WGPURequestAdapterStatus_Success;
 }
 
-gl::DrawBufferMask ClearValuesArray::getColorMask() const
+bool IsWgpuError(WGPURequestDeviceStatus requestDeviceStatus)
 {
-    return gl::DrawBufferMask(mEnabled.bits() & kUnpackedColorBuffersMask);
+    return requestDeviceStatus != WGPURequestDeviceStatus_Success;
 }
 
 bool operator==(const PackedRenderPassColorAttachment &a, const PackedRenderPassColorAttachment &b)
 {
-    return std::tie(a.view, a.depthSlice, a.loadOp, a.storeOp, a.clearValue) ==
-           std::tie(b.view, b.depthSlice, b.loadOp, b.storeOp, b.clearValue);
+    return std::tie(a.view, a.resolveTarget, a.depthSlice, a.loadOp, a.storeOp, a.clearValue) ==
+           std::tie(b.view, b.resolveTarget, b.depthSlice, b.loadOp, b.storeOp, b.clearValue);
 }
 
 bool operator==(const PackedRenderPassDepthStencilAttachment &a,
@@ -181,6 +178,57 @@ bool operator!=(const PackedRenderPassDescriptor &a, const PackedRenderPassDescr
     return !(a == b);
 }
 
+bool HaveSameAttachments(const PackedRenderPassDescriptor &a, const PackedRenderPassDescriptor &b)
+{
+    if (a.colorAttachments.size() != b.colorAttachments.size() ||
+        a.depthStencilAttachment.has_value() != b.depthStencilAttachment.has_value())
+    {
+        return false;
+    }
+    for (size_t i = 0; i < a.colorAttachments.size(); ++i)
+    {
+        const PackedRenderPassColorAttachment &colorA = a.colorAttachments[i];
+        const PackedRenderPassColorAttachment &colorB = b.colorAttachments[i];
+        if (std::tie(colorA.view, colorA.depthSlice, colorA.storeOp) !=
+            std::tie(colorB.view, colorB.depthSlice, colorB.storeOp))
+        {
+            return false;
+        }
+    }
+    if (!a.depthStencilAttachment.has_value())
+    {
+        return true;
+    }
+    const PackedRenderPassDepthStencilAttachment &dsA = a.depthStencilAttachment.value();
+    const PackedRenderPassDepthStencilAttachment &dsB = b.depthStencilAttachment.value();
+    return std::tie(dsA.view, dsA.depthStoreOp, dsA.depthReadOnly, dsA.stencilStoreOp,
+                    dsA.stencilReadOnly) == std::tie(dsB.view, dsB.depthStoreOp, dsB.depthReadOnly,
+                                                     dsB.stencilStoreOp, dsB.stencilReadOnly);
+}
+
+bool IsLoadStoreOnlyRenderPass(const PackedRenderPassDescriptor &desc)
+{
+    for (const PackedRenderPassColorAttachment &colorAttachment : desc.colorAttachments)
+    {
+        // A resolve target is written as the pass ends.
+        if (colorAttachment.loadOp != WGPULoadOp_Load ||
+            colorAttachment.storeOp != WGPUStoreOp_Store || colorAttachment.resolveTarget)
+        {
+            return false;
+        }
+    }
+    if (!desc.depthStencilAttachment.has_value())
+    {
+        return true;
+    }
+    const PackedRenderPassDepthStencilAttachment &ds = desc.depthStencilAttachment.value();
+    const bool depthLoadStore   = ds.depthReadOnly || (ds.depthLoadOp == WGPULoadOp_Load &&
+                                                       ds.depthStoreOp == WGPUStoreOp_Store);
+    const bool stencilLoadStore = ds.stencilReadOnly || (ds.stencilLoadOp == WGPULoadOp_Load &&
+                                                         ds.stencilStoreOp == WGPUStoreOp_Store);
+    return depthLoadStore && stencilLoadStore;
+}
+
 RenderPassEncoderHandle CreateRenderPass(const DawnProcTable *wgpu,
                                          webgpu::CommandEncoderHandle commandEncoder,
                                          const webgpu::PackedRenderPassDescriptor &packedDesc,
@@ -198,7 +246,7 @@ RenderPassEncoderHandle CreateRenderPass(const DawnProcTable *wgpu,
 
         colorAttachment.view          = packedColorAttachment.view.get();
         colorAttachment.depthSlice    = packedColorAttachment.depthSlice;
-        colorAttachment.resolveTarget = nullptr;
+        colorAttachment.resolveTarget = packedColorAttachment.resolveTarget.get();
         colorAttachment.loadOp        = packedColorAttachment.loadOp;
         colorAttachment.storeOp       = packedColorAttachment.storeOp;
         colorAttachment.clearValue    = {
@@ -230,11 +278,198 @@ RenderPassEncoderHandle CreateRenderPass(const DawnProcTable *wgpu,
         renderPassDesc.depthStencilAttachment = &depthStencilAttachment;
     }
 
+    GetPerfCounters().renderPasses++;
     return RenderPassEncoderHandle::Acquire(
         wgpu, wgpu->commandEncoderBeginRenderPass(commandEncoder.get(), &renderPassDesc));
 }
 
+PerfCounters &GetPerfCounters()
+{
+    static PerfCounters sPerfCounters;
+    return sPerfCounters;
+}
+
+namespace
+{
+// Returns a serial of the buffers and the submissions of the buffer pools, which is unique among
+// those of all the pools.
+uint64_t AllocateBufferPoolSerial()
+{
+    static std::atomic<uint64_t> sNextSerial{1};
+    return sNextSerial++;
+}
+}  // namespace
+
+BufferPool::BufferPool(WGPUBufferUsage usage, size_t blockSize, WriteMode writeMode)
+    : mUsage(usage | WGPUBufferUsage_CopyDst),
+      mBlockSize(rx::roundUpPow2(blockSize, size_t{4})),
+      mWriteMode(writeMode),
+      mSubmissionSerial(AllocateBufferPoolSerial())
+{}
+
+BufferPool::~BufferPool() = default;
+
+bool BufferPool::allocate(const DawnProcTable *wgpu,
+                          const DeviceHandle &device,
+                          size_t size,
+                          size_t alignment,
+                          Allocation *allocationOut)
+{
+    ASSERT(gl::isPow2(alignment));
+    for (; mCurrentBlock < mBlocks.size(); ++mCurrentBlock)
+    {
+        Block &block        = mBlocks[mCurrentBlock];
+        const size_t offset = rx::roundUpPow2(block.usedSize, alignment);
+        if (offset <= block.size && size <= block.size - offset)
+        {
+            block.usedSize              = offset + size;
+            allocationOut->buffer       = block.buffer;
+            allocationOut->bufferSerial = block.serial;
+            allocationOut->offset       = offset;
+            allocationOut->data = mWriteMode == WriteMode::OnFlush
+                                      ? angle::Span<uint8_t>(block.data).subspan(offset, size)
+                                      : angle::Span<uint8_t>();
+            return true;
+        }
+    }
+
+    // A queue write writes a multiple of 4 bytes.
+    size_t blockSize = 0;
+    if (!rx::CheckedRoundUpPow2(std::max(size, mBlockSize), size_t{4}).AssignIfValid(&blockSize))
+    {
+        return false;
+    }
+    WGPUBufferDescriptor descriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
+    descriptor.size                 = blockSize;
+    descriptor.usage                = mUsage;
+    GetPerfCounters().buffers++;
+    Block block;
+    block.buffer = BufferHandle::Acquire(wgpu, wgpu->deviceCreateBuffer(device.get(), &descriptor));
+    if (!block.buffer)
+    {
+        return false;
+    }
+    block.serial   = AllocateBufferPoolSerial();
+    block.size     = blockSize;
+    block.usedSize = size;
+    if (mWriteMode == WriteMode::OnFlush)
+    {
+        block.data.resize(blockSize);
+    }
+
+    allocationOut->buffer       = block.buffer;
+    allocationOut->bufferSerial = block.serial;
+    allocationOut->offset       = 0;
+    allocationOut->data         = mWriteMode == WriteMode::OnFlush
+                                      ? angle::Span<uint8_t>(block.data).subspan(0, size)
+                                      : angle::Span<uint8_t>();
+
+    mCurrentBlock = mBlocks.size();
+    mBlocks.push_back(std::move(block));
+    return true;
+}
+
+void BufferPool::flush(const DawnProcTable *wgpu, const QueueHandle &queue)
+{
+    size_t usedBlockCount = 0;
+    for (size_t blockIndex = 0; blockIndex < mBlocks.size(); ++blockIndex)
+    {
+        Block &block = mBlocks[blockIndex];
+        if (block.usedSize == 0)
+        {
+            continue;
+        }
+        usedBlockCount = blockIndex + 1;
+        if (mWriteMode == WriteMode::OnFlush)
+        {
+            GetPerfCounters().bufferWrites++;
+            wgpu->queueWriteBuffer(queue.get(), block.buffer.get(), 0, block.data.data(),
+                                   rx::roundUpPow2(block.usedSize, size_t{4}));
+        }
+        block.usedSize = 0;
+    }
+
+    // Keep the blocks that the next submissions likely need, but not the blocks of large
+    // allocations, nor the blocks that a submission of more data than usual needed.
+    constexpr size_t kMaxKeptBlockCount = 4;
+    mBlocks.resize(std::min(mBlocks.size(), std::max(usedBlockCount, kMaxKeptBlockCount)));
+    std::erase_if(mBlocks, [this](const Block &block) { return block.size > mBlockSize; });
+    mCurrentBlock     = 0;
+    mSubmissionSerial = AllocateBufferPoolSerial();
+}
+
+void BufferPool::destroy()
+{
+    mBlocks.clear();
+    mCurrentBlock = 0;
+}
+
+SamplerCache::SamplerCache() = default;
+
+SamplerCache::~SamplerCache() = default;
+
+SamplerHandle SamplerCache::getSampler(const DawnProcTable *wgpu,
+                                       const DeviceHandle &device,
+                                       const WGPUSamplerDescriptor &desc)
+{
+    Key key;
+    key.addressModeU  = desc.addressModeU;
+    key.addressModeV  = desc.addressModeV;
+    key.addressModeW  = desc.addressModeW;
+    key.magFilter     = desc.magFilter;
+    key.minFilter     = desc.minFilter;
+    key.mipmapFilter  = desc.mipmapFilter;
+    key.lodMinClamp   = desc.lodMinClamp;
+    key.lodMaxClamp   = desc.lodMaxClamp;
+    key.compare       = desc.compare;
+    key.maxAnisotropy = desc.maxAnisotropy;
+
+    auto iter = mSamplers.find(key);
+    if (iter != mSamplers.end())
+    {
+        return iter->second;
+    }
+
+    // The levels of detail are floats, so an application can make many samplers. A bind group keeps
+    // its samplers, so the samplers that the cache drops stay valid for the bind groups that use
+    // them.
+    constexpr size_t kMaxSamplers = 1024;
+    if (mSamplers.size() >= kMaxSamplers)
+    {
+        mSamplers.clear();
+    }
+
+    WGPUSamplerDescriptor samplerDesc = WGPU_SAMPLER_DESCRIPTOR_INIT;
+    samplerDesc.addressModeU          = desc.addressModeU;
+    samplerDesc.addressModeV          = desc.addressModeV;
+    samplerDesc.addressModeW          = desc.addressModeW;
+    samplerDesc.magFilter             = desc.magFilter;
+    samplerDesc.minFilter             = desc.minFilter;
+    samplerDesc.mipmapFilter          = desc.mipmapFilter;
+    samplerDesc.lodMinClamp           = desc.lodMinClamp;
+    samplerDesc.lodMaxClamp           = desc.lodMaxClamp;
+    samplerDesc.compare               = desc.compare;
+    samplerDesc.maxAnisotropy         = desc.maxAnisotropy;
+    GetPerfCounters().samplers++;
+    SamplerHandle sampler =
+        SamplerHandle::Acquire(wgpu, wgpu->deviceCreateSampler(device.get(), &samplerDesc));
+    mSamplers.emplace(key, sampler);
+    return sampler;
+}
+
+bool SamplerCache::Key::operator==(const Key &other) const
+{
+    static_assert(sizeof(Key) == 10 * sizeof(uint32_t), "The key must have no padding");
+    return ANGLE_UNSAFE_TODO(memcmp(this, &other, sizeof(Key))) == 0;
+}
+
+size_t SamplerCache::KeyHash::operator()(const Key &key) const
+{
+    return angle::ComputeGenericHash(angle::byte_span_from_ref(key));
+}
+
 void GenerateCaps(const WGPULimits &limitsWgpu,
+                  bool float32Filterable,
                   gl::Caps *glCaps,
                   gl::TextureCapsMap *glTextureCapsMap,
                   gl::Extensions *glExtensions,
@@ -255,6 +490,13 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
 
     glExtensions->textureStorageEXT = true;
     glExtensions->rgb8Rgba8OES      = true;
+    // BGRA_EXT and BGRA8_EXT are BGRA8Unorm textures, which WebGPU samples, renders to and copies
+    // without an optional feature.
+    glExtensions->textureFormatBGRA8888EXT = true;
+
+    // Red and red-green textures. WebGPU samples, filters, renders to and blends r8unorm and
+    // rg8unorm, and r16float and rg16float, which GL_OES_texture_half_float adds.
+    glExtensions->textureRgEXT = true;
 
     glExtensions->EGLImageOES                  = true;
     glExtensions->EGLImageExternalOES          = true;
@@ -263,16 +505,57 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
     glExtensions->requiredInternalformatOES    = true;
     glExtensions->copyTextureCHROMIUM          = true;
     glExtensions->packReverseRowOrderANGLE     = true;
+    // The pixel pack and unpack buffers of OpenGL ES 3.0 (BufferWgpu,
+    // TextureWgpu::setSubImageImpl() and FramebufferWgpu::readPixels()).
+    glExtensions->pixelBufferObjectNV = true;
 
     // Depth/stencil extensions
     glExtensions->packedDepthStencilOES = true;
+
+    // Half-float textures and color buffers. WebGPU samples, filters, renders to, blends and
+    // multisamples r16float, rg16float and rgba16float, with which the format table also emulates
+    // RGB16F and the luminance and alpha formats.
+    glExtensions->textureHalfFloatOES     = true;
+    glExtensions->colorBufferHalfFloatEXT = true;
+
+    // The bind groups declare float textures with the filterable float sample type, which WebGPU
+    // allows for r32float, rg32float and rgba32float only with the float32-filterable feature. It
+    // also lets them be filtered, so the 32-bit float formats are filterable exactly when the
+    // device has the feature. InitMinimumTextureCapsMap() makes them filterable with the extension.
+    glExtensions->textureFloatLinearOES = float32Filterable;
 
     // Blit extensions
     glExtensions->framebufferBlitANGLE = true;
     glExtensions->framebufferBlitNV    = true;
 
+    // Multisampled renderbuffers, which blits resolve.
+    glExtensions->framebufferMultisampleANGLE = true;
+
+    // gl_SampleID, gl_SamplePosition, gl_SampleMaskIn, gl_SampleMask and gl_NumSamples. The WGSL
+    // translator implements them with the sample_index and sample_mask built-ins and the driver
+    // uniforms.
+    glExtensions->sampleVariablesOES = true;
+
+    // Framebuffers are flipped with the viewport, the scissor and the driver uniforms, as window
+    // surfaces are (FramebufferWgpu::getFlipY()).
+    glExtensions->framebufferFlipYMESA = true;
+
     // Occlusion queries use WebGPU occlusion query sets.
     glExtensions->occlusionQueryBooleanEXT = true;
+
+    // dFdx(), dFdy() and fwidth() are the derivatives of WGSL, which the WGSL translator flips like
+    // gl_FragCoord.
+    glExtensions->standardDerivativesOES = true;
+
+    // gl_FragDepthEXT is the frag_depth output of WGSL.
+    glExtensions->fragDepthEXT = true;
+
+    // The texture functions with an explicit level of detail or explicit derivatives are
+    // textureSampleLevel() and textureSampleGrad() of WGSL.
+    glExtensions->shaderTextureLodEXT = true;
+
+    // GL_MIN and GL_MAX blending, which WebGPU supports, is core in ES 3.0.
+    glExtensions->blendMinmaxEXT = true;
 
     // Explicit context entry points are supported.
     glExtensions->explicitContextANGLE = true;
@@ -297,7 +580,11 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
     glCaps->minAliasedLineWidth   = 1.0f;
     glCaps->maxAliasedLineWidth   = 1.0f;
 
-    // "descriptor.sampleCount must be either 1 or 4."
+    // "descriptor.sampleCount must be either 1 or 4." The backend supports only 4x multisampling,
+    // and gives it to every required renderbuffer format. In ES 2.0 and 3.0 contexts, the front end
+    // doesn't multisample the integer formats, and the 32-bit float formats aren't renderable, so
+    // no context advertises 4x for the formats that WebGPU can't multisample. ES 3.1 and later
+    // contexts would, which is fine since the backend targets only ES 2.0 and 3.0.
     constexpr uint32_t kMaxSampleCount = 4;
 
     glCaps->maxDrawBuffers         = rx::LimitToInt(limitsWgpu.maxColorAttachments);
@@ -398,7 +685,8 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
     constexpr uint32_t kShaderStageCount = 2;
 
     glCaps->maxUniformBufferBindings = maxPerStageUniformBuffers * kShaderStageCount;
-    glCaps->maxUniformBlockSize      = rx::LimitToInt(limitsWgpu.maxBufferSize);
+    // A uniform block is a binding of at most maxUniformBufferBindingSize bytes.
+    glCaps->maxUniformBlockSize = maxUniformBlockSize;
     glCaps->uniformBufferOffsetAlignment =
         rx::LimitToInt(limitsWgpu.minUniformBufferOffsetAlignment);
     glCaps->maxCombinedUniformBlocks = glCaps->maxUniformBufferBindings;
@@ -406,7 +694,9 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
     glCaps->maxVaryingVectors        = rx::LimitToInt(limitsWgpu.maxInterStageShaderVariables);
     glCaps->maxCombinedTextureImageUnits =
         rx::LimitToInt(limitsWgpu.maxSamplersPerShaderStage * kShaderStageCount);
-    glCaps->maxCombinedShaderOutputResources = 0;
+    // The fragment shader outputs are the only shader output resources, as there are no images or
+    // shader storage blocks.
+    glCaps->maxCombinedShaderOutputResources = glCaps->maxDrawBuffers;
 
     glCaps->maxUniformLocations                = maxUniformVectors;
     glCaps->maxAtomicCounterBufferBindings     = 0;
@@ -475,6 +765,37 @@ bool IsStripPrimitiveTopology(WGPUPrimitiveTopology topology)
         case WGPUPrimitiveTopology_TriangleStrip:
             return true;
 
+        default:
+            return false;
+    }
+}
+
+void CopyBufferToBuffer(const DawnProcTable *wgpu,
+                        const CommandEncoderHandle &encoder,
+                        const BufferSlice &src,
+                        const BufferSlice &dst)
+{
+    RELEASE_ASSERT(src.size() == dst.size());
+    wgpu->commandEncoderCopyBufferToBuffer(encoder.get(), src.buffer().get(), src.offset(),
+                                           dst.buffer().get(), dst.offset(), src.size());
+}
+
+bool IsResolveSupported(WGPUTextureFormat format)
+{
+    // https://gpuweb.github.io/gpuweb/#texture-format-caps
+    switch (format)
+    {
+        case WGPUTextureFormat_R8Unorm:
+        case WGPUTextureFormat_R16Float:
+        case WGPUTextureFormat_RG8Unorm:
+        case WGPUTextureFormat_RG16Float:
+        case WGPUTextureFormat_RGBA8Unorm:
+        case WGPUTextureFormat_RGBA8UnormSrgb:
+        case WGPUTextureFormat_BGRA8Unorm:
+        case WGPUTextureFormat_BGRA8UnormSrgb:
+        case WGPUTextureFormat_RGB10A2Unorm:
+        case WGPUTextureFormat_RGBA16Float:
+            return true;
         default:
             return false;
     }
@@ -673,8 +994,8 @@ WGPUCullMode GetCullMode(gl::CullFaceMode mode, bool cullFaceEnabled)
         case gl::CullFaceMode::Back:
             return WGPUCullMode_Back;
         case gl::CullFaceMode::FrontAndBack:
-            UNIMPLEMENTED();
-            return WGPUCullMode_None;  // Emulated
+            // ContextWgpu skips the draws of polygons (ContextWgpu::cullsAllPrimitives()).
+            return WGPUCullMode_None;
         default:
             UNREACHABLE();
             return WGPUCullMode_None;

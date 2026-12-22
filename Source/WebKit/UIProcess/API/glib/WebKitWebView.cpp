@@ -2904,7 +2904,7 @@ void webkitWebViewGetLoadDecisionForIcons(WebKitWebView* webView, const Vector<s
         return;
 
     const auto isEphemeral = webkitWebViewIsEphemeral(webView);
-    const auto& activeURL = getPage(webView).pageLoadState().activeURL().string();
+    String activeURL = getPage(webView).pageLoadState().activeURL().string();
     for (const auto& [identifier, icon] : icons) {
         // FIXME: Maybe we should consider other icon types as loadable.
         if (!icon.url.protocolIsInHTTPFamily() || icon.type != LinkIconType::Favicon)
@@ -3667,7 +3667,7 @@ void webkit_web_view_load_uri(WebKitWebView* webView, const gchar* uri)
     g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
     g_return_if_fail(uri);
 
-    getPage(webView).loadRequest(URL({ }, String::fromUTF8(uri)));
+    getPage(webView).loadRequest(URL({ }, String::fromUTF8(uri).impl()));
 }
 
 /**
@@ -3692,8 +3692,7 @@ void webkit_web_view_load_html(WebKitWebView* webView, const gchar* content, con
     g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
     g_return_if_fail(content);
 
-    auto contentData = spanReinterpretCast<const uint8_t>(UTF8CStringView::unsafeFromUTF8(content).span());
-    getPage(webView).loadData(WebCore::SharedBuffer::create(WTF::move(contentData)), "text/html"_s, "UTF-8"_s, String::fromUTF8(baseURI));
+    getPage(webView).loadData(WebCore::SharedBuffer::create(spanReinterpretCast<const uint8_t>(unsafeSpan(content))), "text/html"_s, "UTF-8"_s, String::fromUTF8(baseURI).releaseImpl());
 }
 
 /**
@@ -3716,8 +3715,7 @@ void webkit_web_view_load_alternate_html(WebKitWebView* webView, const gchar* co
     g_return_if_fail(content);
     g_return_if_fail(contentURI);
 
-    Vector contentData(spanReinterpretCast<const uint8_t>(UTF8CStringView::unsafeFromUTF8(content).span()));
-    getPage(webView).loadAlternateHTML(WebCore::DataSegment::create(WTF::move(contentData)), "UTF-8"_s, URL { String::fromUTF8(baseURI) }, URL { String::fromUTF8(contentURI) }, nullptr);
+    getPage(webView).loadAlternateHTML(WebCore::DataSegment::create(spanReinterpretCast<const uint8_t>(unsafeSpan(content))), "UTF-8"_s, URL { String::fromUTF8(baseURI).releaseImpl() }, URL { String::fromUTF8(contentURI).releaseImpl() }, nullptr);
 }
 
 /**
@@ -4597,7 +4595,7 @@ static void webkitWebViewEvaluateJavascriptInternal(WebKitWebView* webView, cons
     WebKit::RunJavaScriptParameters params {
         WTF::move(*string),
         JSC::SourceTaintedOrigin::Untainted,
-        URL({ }, String::fromUTF8(sourceURI)),
+        URL({ }, String::fromUTF8(sourceURI).impl()),
         RunAsAsyncFunction::No,
         std::nullopt,
         ForceUserGesture::Yes,
@@ -4745,7 +4743,7 @@ static void webkitWebViewCallAsyncJavascriptFunctionInternal(WebKitWebView* webV
     WebKit::RunJavaScriptParameters params {
         WTF::move(*string),
         JSC::SourceTaintedOrigin::Untainted,
-        URL({ }, String::fromUTF8(sourceURI)),
+        URL({ }, String::fromUTF8(sourceURI).impl()),
         RunAsAsyncFunction::Yes,
         WTF::move(argumentsVector),
         ForceUserGesture::Yes,

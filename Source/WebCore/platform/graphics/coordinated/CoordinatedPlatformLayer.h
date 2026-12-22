@@ -87,10 +87,14 @@ public:
         virtual void requestComposition(CompositionReason) = 0;
         virtual void didChangeLayerPendingScrollingPosition(CoordinatedPlatformLayer&) = 0;
         virtual void didApplyLayerScrollingPositions() = 0;
+#if !USE(TEXTURE_MAPPER)
+        virtual void notifyBackingStoreUpdateRequired(CoordinatedPlatformLayer&) = 0;
+        virtual void didFlushLayers() = 0;
+#endif
         virtual RunLoop* compositingRunLoop() const = 0;
         virtual int maxTextureSize() const = 0;
-        virtual void willPaintTile() = 0;
-        virtual void didPaintTile() = 0;
+        virtual void willPaintTile(uint64_t) = 0;
+        virtual void didPaintTile(uint64_t) = 0;
 #if USE(SKIA)
         virtual void didPaintPreRenderedTile(CoordinatedPlatformLayer&) = 0;
 #endif
@@ -241,10 +245,12 @@ public:
     void flushScrollingPositionChanges(const OptionSet<CompositionReason>&);
 
 #if !USE(TEXTURE_MAPPER)
-    bool commitPendingRenderingUpdateProperties();
+    bool commitPendingRenderingUpdateProperties(uint64_t renderingUpdateID);
+    void flushCompositingStateProperties(const OptionSet<CompositionReason>&, std::optional<uint64_t> renderingUpdateID);
+    void didFlushLayers();
 #endif
 
-    void flushCompositingState(const OptionSet<CompositionReason>&);
+    void flushCompositingState(const OptionSet<CompositionReason>&, std::optional<uint64_t> renderingUpdateID = std::nullopt);
 
 #if USE(CAIRO)
     bool hasPendingTilesCreation() const { assertIsMainThread(); return m_pendingTilesCreation; }
@@ -260,8 +266,8 @@ public:
     RunLoop* compositingRunLoop() const;
     int maxTextureSize() const;
 
-    void willPaintTile();
-    void didPaintTile();
+    void willPaintTile(uint64_t);
+    void didPaintTile(uint64_t);
     void didPaintPreRenderedTile();
     void waitUntilPaintingFinished();
 
@@ -274,17 +280,19 @@ private:
     void notifyScrollingPositionChanged();
 
     bool needsBackingStore() const;
-    void purgeBackingStores();
+    void purgeBackingStores(std::optional<uint64_t> renderingUpdateID = std::nullopt);
 
 #if USE(TEXTURE_MAPPER)
     void flushCompositingStateOnTarget(const OptionSet<CompositionReason>&, TextureMapperLayer&);
 #else
+    void notifyBackingStoreUpdateRequiredIfNeeded() WTF_REQUIRES_CAPABILITY(mainThread);
+    void setNeedsTilesUpdate(bool);
+
     const FloatSize& sizeOnMainThread() const WTF_IGNORES_THREAD_SAFETY_ANALYSIS { assertIsMainThread(); return m_size; }
 
     bool isScrollingPositionNewer(uint64_t layerSequence) const WTF_REQUIRES_LOCK(m_scrollingPosition.lock);
     bool isScrollingBoundsOriginNewer(uint64_t layerSequence) const WTF_REQUIRES_LOCK(m_scrollingPosition.lock);
 
-    void flushCompositingStateProperties(const OptionSet<CompositionReason>&);
     void flushCompositingStateScrollbarContents(const OptionSet<CompositionReason>&);
     void flushCompositingStateVideoContents(const OptionSet<CompositionReason>&);
     void flushCompositingStateOffscreenCanvasContents(const OptionSet<CompositionReason>&);
@@ -348,6 +356,7 @@ private:
         RenderingUpdateProperties& operator=(const RenderingUpdateProperties&) = delete;
         ~RenderingUpdateProperties();
 
+        uint64_t renderingUpdateID { 0 };
         EnumSet<Change> changes;
         FloatPoint position;
         uint64_t positionScrollingSequence { 0 };
@@ -441,6 +450,7 @@ private:
     RefPtr<CoordinatedBackingStoreProxy> m_backingStoreProxy WTF_GUARDED_BY_CAPABILITY(mainThread);
     std::optional<CoordinatedBackingStoreProxy::Update> m_tilesUpdate WTF_GUARDED_BY_CAPABILITY(mainThread);
     RefPtr<CoordinatedImageBackingStore> m_imageBackingStore WTF_GUARDED_BY_CAPABILITY(mainThread);
+    bool m_didNotifyBackingStoreUpdateRequired WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
     std::unique_ptr<CoordinatedPlatformLayerBuffer> m_contentsBuffer WTF_GUARDED_BY_CAPABILITY(mainThread);
     struct {
         Path path;

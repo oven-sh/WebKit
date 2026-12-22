@@ -37,7 +37,7 @@
 
 namespace WebCore {
 
-class ContentType;
+class MIMEType;
 struct PlatformMediaCapabilitiesVideoConfiguration;
 struct PlatformMediaCapabilitiesDecodingInfo;
 struct PlatformMediaCapabilitiesEncodingInfo;
@@ -86,12 +86,12 @@ public:
 
 protected:
 #if ENABLE(WEB_RTC)
-    std::optional<RTCRtpCapabilities>& audioDecodingCapabilities();
-    std::optional<RTCRtpCapabilities>& videoDecodingCapabilities();
-    std::optional<RTCRtpCapabilities>& audioEncodingCapabilities();
-    std::optional<RTCRtpCapabilities>& videoEncodingCapabilities();
+    std::optional<RTCRtpCapabilities>& audioDecodingCapabilities() LIFETIME_BOUND;
+    std::optional<RTCRtpCapabilities>& videoDecodingCapabilities() LIFETIME_BOUND;
+    std::optional<RTCRtpCapabilities>& audioEncodingCapabilities() LIFETIME_BOUND;
+    std::optional<RTCRtpCapabilities>& videoEncodingCapabilities() LIFETIME_BOUND;
 
-    std::optional<RTCRtpCodec> codecCapability(const ContentType&, const std::optional<RTCRtpCapabilities>&);
+    std::optional<RTCRtpCodec> codecCapability(const std::optional<MIMEType>&, const std::optional<RTCRtpCapabilities>&);
 
     std::optional<RTCRtpCapabilities> m_audioDecodingCapabilities;
     std::optional<RTCRtpCapabilities> m_videoDecodingCapabilities;

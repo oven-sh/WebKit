@@ -131,6 +131,7 @@ list(APPEND TestWTF_SOURCES
     Tests/WTF/cocoa/RetainRef.mm
     Tests/WTF/cocoa/RetainRefARC.mm
     Tests/WTF/cocoa/RunLoopCocoa.mm
+    Tests/WTF/cocoa/StringImplFunctionsCocoa.mm
     Tests/WTF/cocoa/TextStreamCocoa.cpp
     Tests/WTF/cocoa/TextStreamCocoa.mm
     Tests/WTF/cocoa/TypeCastsCocoa.mm
@@ -205,6 +206,7 @@ list(APPEND TestWebCore_SOURCES
     Tests/WebCore/cocoa/AudioVideoRendererAVFObjCTests.mm
     Tests/WebCore/cocoa/BifurcatedGraphicsContextTestsCG.cpp
     Tests/WebCore/cocoa/CaptionPreferencesTests.mm
+    Tests/WebCore/cocoa/CertificateInfoCocoa.mm
     Tests/WebCore/cocoa/CoreMediaUtilities.mm
     Tests/WebCore/cocoa/DatabaseTrackerTest.mm
     Tests/WebCore/cocoa/DecodedMediaSamplesBlockTests.mm
@@ -221,14 +223,18 @@ list(APPEND TestWebCore_SOURCES
     Tests/WebCore/cocoa/PlanarImageConverterCVTests.mm
     Tests/WebCore/cocoa/PrivateClickMeasurementCocoa.mm
     Tests/WebCore/cocoa/ResourceMonitor.mm
+    Tests/WebCore/cocoa/SPIConstants.mm
     Tests/WebCore/cocoa/ScrollbarWidthCrash.mm
     Tests/WebCore/cocoa/SerializedCryptoKeyWrap.mm
     Tests/WebCore/cocoa/ShareableSpatialImageTests.mm
     Tests/WebCore/cocoa/SharedBuffer.mm
     Tests/WebCore/cocoa/SharedVideoFrame.mm
+    Tests/WebCore/cocoa/VideoTargetTests.mm
     Tests/WebCore/cocoa/TestGraphicsContextGLCocoa.mm
     Tests/WebCore/cocoa/TestUTIRegistry.cpp
     Tests/WebCore/cocoa/TestUTIUtilities.cpp
+    Tests/WebCore/cocoa/TileControllerOffMainThreadPainting.mm
+    Tests/WebCore/cocoa/TileGridDefaultTileColor.mm
     Tests/WebCore/cocoa/VideoFrameLibWebRTCTests.mm
     Tests/WebCore/cocoa/VideoFullscreenCaptionsTests.mm
     Tests/WebCore/cocoa/VideoMediaSampleRendererTests.mm
@@ -391,6 +397,7 @@ list(APPEND TestWebKit_SOURCES
     Tests/WebKit/WKPage/cocoa/XPCEndpoint.mm
 
     Tests/WebKit/WKWebView/AnimationControl.mm
+    Tests/WebKit/WKWebView/DataDetectorsTest.mm
     Tests/WebKit/WKWebView/FullscreenLifecycle.mm
     Tests/WebKit/WKWebView/GetUserMediaNavigation.mm
     Tests/WebKit/WKWebView/InjectedBundleHitTest.mm
@@ -474,7 +481,6 @@ else ()
         Tests/WebKit/WKWebView/ios/BacklightLevelNotification.mm
         Tests/WebKit/WKWebView/ios/CALayerTreeAsText.mm
         Tests/WebKit/WKWebView/ios/CustomContentViewGestures.mm
-        Tests/WebKit/WKWebView/ios/DataDetectorsTestIOS.mm
         Tests/WebKit/WKWebView/ios/DataListTextSuggestionTests.mm
         Tests/WebKit/WKWebView/ios/DragAndDropTestsIOS.mm
         Tests/WebKit/WKWebView/ios/ElementActionTests.mm
@@ -483,6 +489,7 @@ else ()
         Tests/WebKit/WKWebView/ios/FullscreenLayoutParameters.mm
         Tests/WebKit/WKWebView/ios/GestureRecognizerTests.mm
         Tests/WebKit/WKWebView/ios/GrantAccessToMobileAssets.mm
+        Tests/WebKit/WKWebView/ios/InspectorFrameHighlightIOS.mm
         Tests/WebKit/WKWebView/ios/InteractiveWidget.mm
         Tests/WebKit/WKWebView/ios/KeyboardInputTestsIOS.mm
         Tests/WebKit/WKWebView/ios/ModalDialogDuringOverlappingFocus.mm
@@ -812,24 +819,32 @@ list(APPEND TestWebKit_SOURCES
 
     "Tests/WebKit/WebPage/Mac Touch Support Tests/BasicMacTouchSupportTests.swift"
     "Tests/WebKit/WebPage/Mac Touch Support Tests/DoubleTapMacTouchSupportTests.swift"
+    "Tests/WebKit/WebPage/Mac Touch Support Tests/DragLiftMacTouchSupportTests.swift"
     "Tests/WebKit/WebPage/Mac Touch Support Tests/EmbeddedMacTouchSupportTests.swift"
     "Tests/WebKit/WebPage/Mac Touch Support Tests/InactiveWindowMacTouchSupportTests.swift"
     "Tests/WebKit/WebPage/Mac Touch Support Tests/MacTouchSupportTestUtilities.swift"
     "Tests/WebKit/WebPage/Mac Touch Support Tests/QuirksMacTouchSupportTests.swift"
     "Tests/WebKit/WebPage/Mac Touch Support Tests/RefreshControlMacTouchSupportTests.swift"
+    "Tests/WebKit/WebPage/Mac Touch Support Tests/SelectionHandlesMacTouchSupportTests.swift"
     "Tests/WebKit/WebPage/Mac Touch Support Tests/SiteIsolationMacTouchSupportTests.swift"
 
     Tests/WebKit/WKWebView/Challenge.swift
     Tests/WebKit/WKWebView/CodingTests.swift
+    Tests/WebKit/WKWebView/CompressionDictionaryTests.swift
     Tests/WebKit/WKWebView/ContentAutoSizing.swift
     Tests/WebKit/WKWebView/CopyHTML.swift
     Tests/WebKit/WKWebView/CopyRTF.swift
     Tests/WebKit/WKWebView/CopyURL.swift
+    Tests/WebKit/WKWebView/CredentiallessLocalNetworkTests.swift
     Tests/WebKit/WKWebView/CrossOriginOpenerPolicyAboutBlankTests.swift
     Tests/WebKit/WKWebView/DigitalCredentialsNetworkProcess.swift
+    Tests/WebKit/WKWebView/HSTSTests.swift
     Tests/WebKit/WKWebView/HTTP2Server.swift
     Tests/WebKit/WKWebView/HTTP3Server.swift
+    Tests/WebKit/WKWebView/IDBDeleteRecovery.swift
     Tests/WebKit/WKWebView/ImageServicesMenuTests.swift
+    Tests/WebKit/WKWebView/IndexedDBFileName.swift
+    Tests/WebKit/WKWebView/IndexedDBPersistenceTests.swift
     Tests/WebKit/WKWebView/IndexedDBTempFileSize.swift
     Tests/WebKit/WKWebView/LayoutModeTests.swift
     Tests/WebKit/WKWebView/NavigationResponseProcessSwapTests.swift
@@ -839,15 +854,19 @@ list(APPEND TestWebKit_SOURCES
     Tests/WebKit/WKWebView/ProcessSwapNavigationAPITests.swift
     Tests/WebKit/WKWebView/ProcessSwapStaleNavigationTests.swift
     Tests/WebKit/WKWebView/ProcessSwapWebInspectorTests.swift
+    Tests/WebKit/WKWebView/ProvisionalNavigationPageStateTests.swift
     Tests/WebKit/WKWebView/SessionStorageTests.swift
     Tests/WebKit/WKWebView/SiteIsolationAnimationControlTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationAppPrivacyReportTests.swift
     Tests/WebKit/WKWebView/SiteIsolationAutocorrectionTests.swift
     Tests/WebKit/WKWebView/SiteIsolationBackForwardTests.swift
     Tests/WebKit/WKWebView/SiteIsolationBrowsingContextGroupTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationCaptionDisplaySettingsTests.swift
     Tests/WebKit/WKWebView/SiteIsolationContentsOfAllFramesTests.swift
     Tests/WebKit/WKWebView/SiteIsolationContextMenuInteractionTests.swift
     Tests/WebKit/WKWebView/SiteIsolationContextMenuTests.swift
     Tests/WebKit/WKWebView/SiteIsolationCookieTests.swift
+    Tests/WebKit/WKWebView/SiteIsolationCorrectionPanelTests.swift
     Tests/WebKit/WKWebView/SiteIsolationDataDetectionTests.swift
     Tests/WebKit/WKWebView/SiteIsolationDialogTests.swift
     Tests/WebKit/WKWebView/SiteIsolationDragAndDropTests.swift
@@ -875,6 +894,7 @@ list(APPEND TestWebKit_SOURCES
     Tests/WebKit/WKWebView/SiteIsolationUserAgentTests.swift
     Tests/WebKit/WKWebView/SiteIsolationWebExtensionTests.swift
     Tests/WebKit/WKWebView/StorageQuotaDelegateTests.swift
+    Tests/WebKit/WKWebView/StorageQuotaTests.swift
     Tests/WebKit/WKWebView/StoreBlobThenDelete.swift
     Tests/WebKit/WKWebView/TextExtractionTests.swift
     Tests/WebKit/WKWebView/TextFragments.swift

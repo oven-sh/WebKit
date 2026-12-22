@@ -34,24 +34,27 @@ class HitTestRequest;
 class HitTestResult;
 class LayoutPoint;
 class RenderEmbeddedObject;
-class RenderHTMLCanvas;
 class RenderImage;
 class RenderReplaced;
 class RenderWidget;
+
+namespace DisplayIterator {
+class UnfragmentedBox;
+class ReplacedBox;
+}
 
 namespace Paint {
 
 // Hit tests replaced elements. Widgets hit test the content of their frames, images their image maps.
 class ReplacedHitTester {
 public:
-    static bool hitTest(RenderReplaced&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
+    static bool hitTest(const DisplayIterator::ReplacedBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
 
 private:
-    static bool hitTestBox(RenderReplaced&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
-    static bool hitTestImage(RenderImage&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
-    static bool hitTestCanvas(RenderHTMLCanvas&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
-    static bool hitTestWidget(RenderWidget&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
-    static bool hitTestEmbeddedObject(RenderEmbeddedObject&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
+    static bool hitTestBox(const DisplayIterator::ReplacedBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
+    static bool hitTestImage(const DisplayIterator::ReplacedBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
+    static bool hitTestWidget(const DisplayIterator::ReplacedBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
+    static bool hitTestEmbeddedObject(const DisplayIterator::ReplacedBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
 };
 
 } // namespace Paint

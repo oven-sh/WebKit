@@ -221,7 +221,7 @@ void PeerConnectionBackend::handleLogMessage(const WTFLogChannel& channel, WTFLo
         return;
 
     // Parse "foo::bar(hexidentifier) "
-    auto& callSite = values[0].value;
+    StringView callSite { values[0].value };
     auto leftParenthesisIndex = callSite.reverseFind('(');
     if (leftParenthesisIndex == notFound)
         return;
@@ -240,8 +240,8 @@ void PeerConnectionBackend::handleLogMessage(const WTFLogChannel& channel, WTFLo
     String event;
 
     // Check if the third message is a multi-lines string, concatenating such message would look ugly in log events.
-    if (values.size() >= 3 && values[2].value.find("\r\n"_s) != notFound)
-        event = generateJSONLogEvent(MessageLogEvent { values[1].value, { byteCast<uint8_t>(values[2].value.span8()) } }, false);
+    if (values.size() >= 3 && find(values[2].value, "\r\n"_s) != notFound)
+        event = generateJSONLogEvent(MessageLogEvent { values[1].value.get(), { byteCast<uint8_t>(span8(values[2].value)) } }, false);
     else {
         StringBuilder builder;
         for (auto& value : values.subvector(1))
@@ -408,7 +408,7 @@ void PeerConnectionBackend::setLocalDescriptionSucceeded(std::optional<Descripti
             Vector<MediaStreamAndTrackItem> addListNoOp;
             for (auto& transceiverState : borrow(*transceiverStates)) {
                 RefPtr<RTCRtpTransceiver> transceiver;
-                for (auto& item : peerConnection.currentTransceivers()) {
+                for (Ref item : peerConnection.currentTransceivers()) {
                     if (item->mid() == transceiverState.mid) {
                         transceiver = item.ptr();
                         break;
@@ -478,7 +478,7 @@ void PeerConnectionBackend::setRemoteDescriptionSucceeded(std::optional<Descript
 
         Vector<MediaStreamAndTrackItem> removeList;
         if (transceiverStates) {
-            for (auto& transceiver : peerConnection.currentTransceivers()) {
+            for (Ref transceiver : peerConnection.currentTransceivers()) {
                 if (std::ranges::none_of(*transceiverStates, [&transceiver](auto& state) { return state.mid == transceiver->mid(); })) {
                     for (auto& stream : transceiver->receiver().associatedStreams()) {
                         if (stream)
@@ -512,7 +512,7 @@ void PeerConnectionBackend::setRemoteDescriptionSucceeded(std::optional<Descript
             Vector<Ref<RTCTrackEvent>> trackEventList;
             for (auto& transceiverState : borrow(*transceiverStates)) {
                 RefPtr<RTCRtpTransceiver> transceiver;
-                for (auto& item : peerConnection.currentTransceivers()) {
+                for (Ref item : peerConnection.currentTransceivers()) {
                     if (item->mid() == transceiverState.mid) {
                         transceiver = item.ptr();
                         break;
@@ -779,15 +779,15 @@ WTFLogChannel& PeerConnectionBackend::logChannel() const
 static Ref<JSON::Object> toJSONObject(const PeerConnectionBackend::TransceiverState& transceiverState)
 {
     auto object = JSON::Object::create();
-    object->setString("mid"_s, transceiverState.mid);
+    object->setString("mid"_s, transceiverState.mid.impl());
 
     auto receiverStreams = JSON::Array::create();
     for (auto receiverStream : transceiverState.receiverStreams)
-        receiverStreams->pushString(receiverStream->id());
+        receiverStreams->pushString(receiverStream->id().impl());
     object->setArray("receiverStreams"_s, WTF::move(receiverStreams));
 
     if (auto firedDirection = transceiverState.firedDirection)
-        object->setString("firedDirection"_s, convertEnumerationToString(*firedDirection));
+        object->setString("firedDirection"_s, convertEnumerationToString(*firedDirection).releaseImpl());
 
     return object;
 }
@@ -867,14 +867,14 @@ void PeerConnectionBackend::emitJSONLogEvent(String&& event)
 
 namespace WTF {
 
-String LogArgument<WebCore::PeerConnectionBackend::TransceiverState>::toString(const WebCore::PeerConnectionBackend::TransceiverState& transceiverState)
+RefPtr<StringImpl> LogArgument<WebCore::PeerConnectionBackend::TransceiverState>::toString(const WebCore::PeerConnectionBackend::TransceiverState& transceiverState)
 {
-    return toJSONString(transceiverState);
+    return toJSONString(transceiverState).releaseImpl();
 }
 
-String LogArgument<WebCore::PeerConnectionBackend::TransceiverStates>::toString(const WebCore::PeerConnectionBackend::TransceiverStates& transceiverStates)
+RefPtr<StringImpl> LogArgument<WebCore::PeerConnectionBackend::TransceiverStates>::toString(const WebCore::PeerConnectionBackend::TransceiverStates& transceiverStates)
 {
-    return toJSONString(transceiverStates);
+    return toJSONString(transceiverStates).releaseImpl();
 }
 
 }

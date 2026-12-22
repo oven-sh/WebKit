@@ -55,6 +55,7 @@ OBJC_CLASS NSDictionary;
 
 namespace IPC {
 class SharedBufferReference;
+struct MessageTable;
 #if ENABLE(LOGD_BLOCKING_IN_WEBCONTENT)
 class Semaphore;
 struct StreamServerConnectionHandle;
@@ -72,6 +73,9 @@ class AuxiliaryProcess : public IPC::Connection::Client, public IPC::MessageSend
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(AuxiliaryProcess);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(AuxiliaryProcess);
 public:
+    // The process's WebProcess, NetworkProcess, GPUProcess or ModelProcess; the UI process has none.
+    static AuxiliaryProcess& singleton();
+
     void initialize(AuxiliaryProcessInitializationParameters&&);
 
     // disable and enable termination of the process. when disableTermination is called, the
@@ -137,6 +141,9 @@ protected:
     // not demoted below the thread it delivers messages to.
     virtual Thread::QOS connectionReceiveQueueQOS() const { return Thread::QOS::UserInitiated; }
 
+    // The IPC messages that this process sends or receives.
+    virtual const IPC::MessageTable& messageTable() const = 0;
+
 #if ENABLE(LOGD_BLOCKING_IN_WEBCONTENT)
     void initializeLogForwarding(bool isDebugLoggingEnabled);
 #if ENABLE(STREAMING_IPC_IN_LOG_FORWARDING)
@@ -169,6 +176,7 @@ protected:
 #if OS(LINUX) && !OS(ANDROID)
     void didReceiveMemoryPressureEvent(bool isCritical);
 #endif
+    void setSimulatedMemoryPressureForTesting(bool isUnderMemoryPressure);
 
 #if ENABLE(CFPREFS_DIRECT_MODE)
     static RetainPtr<id> decodePreferenceValue(const std::optional<String>& encodedValue);

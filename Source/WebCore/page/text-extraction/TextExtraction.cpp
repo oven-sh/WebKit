@@ -85,6 +85,7 @@
 #include "PseudoElement.h"
 #include "RenderAncestorIterator.h"
 #include "RenderBox.h"
+#include "RenderBoxInlines.h"
 #include "RenderDescendantIterator.h"
 #include "RenderElementInlines.h"
 #include "RenderElementStyleInlines.h"
@@ -125,6 +126,7 @@
 #include <unicode/uchar.h>
 #include <wtf/Borrow.h>
 #include <wtf/Box.h>
+#include <wtf/RunLoop.h>
 #include <wtf/Scope.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
@@ -269,7 +271,7 @@ String shortenedURLString(const URL& url)
         return shortenedURL.path().toString();
     }
 
-    auto shortenedString = shortenedURL.string();
+    String shortenedString = shortenedURL.string();
     if (!shortenedURL.protocolIsInHTTPFamily())
         return shortenedString;
 
@@ -328,6 +330,7 @@ struct TraversalContext {
     HashSet<Ref<Node>> visualProxiesToSkip;
     Vector<Ref<HTMLInputElement>> transparentControlsToExtract;
     unsigned inAdditionalContainerToCollectCount { 0 };
+    unsigned inCollectedClickableControlCount { 0 };
     unsigned depth { 0 };
     Vector<bool, 1> hasOverflowItemsStack;
     Vector<unsigned, 2> visualBlockContainerStack { 0 };
@@ -345,6 +348,11 @@ struct TraversalContext {
     NODELETE inline bool shouldIncludeNodeWithRect(const FloatRect& rect) const
     {
         return !rectInRootView || rectInRootView->intersects(rect);
+    }
+
+    NODELETE inline bool isCollectingSubtreeOutsideRect() const
+    {
+        return inAdditionalContainerToCollectCount || inCollectedClickableControlCount;
     }
 
     NODELETE unsigned currentVisualBlockContainerNumber() const
@@ -381,8 +389,9 @@ struct TraversalContext {
             }
         }
 
-        auto iterator = labelsByControl.find(control);
-        if (iterator == labelsByControl.end())
+        Borrow labels { labelsByControl };
+        auto iterator = labels->find(control);
+        if (iterator == labels->end())
             return { };
 
         return iterator->value.span();
@@ -446,7 +455,8 @@ static inline TextAndSelectedRangeMap collectText(Node& node, IncludeTextInAutoF
     bool isFirstSelectedNode = true;
     for (auto& [node, text] : borrow(textInRangedSelection)) {
         if (std::exchange(isFirstSelectedNode, false)) {
-            if (auto entry = result.find(node.ptr()); entry != result.end() && entry->key.ptr() == node.ptr()) {
+            Borrow borrowedResult { result };
+            if (auto entry = borrowedResult->find(node.ptr()); entry != borrowedResult->end() && entry->key.ptr() == node.ptr()) {
                 entry->value = std::make_pair(
                     makeString(entry->value.first, text),
                     CharacterRange { entry->value.first.length(), text.length() }
@@ -460,7 +470,8 @@ static inline TextAndSelectedRangeMap collectText(Node& node, IncludeTextInAutoF
     bool isFirstNodeAfterSelection = true;
     for (auto& [node, text] : borrow(textAfterRangedSelection)) {
         if (std::exchange(isFirstNodeAfterSelection, false)) {
-            if (auto entry = result.find(node.ptr()); entry != result.end() && entry->key.ptr() == node.ptr()) {
+            Borrow borrowedResult { result };
+            if (auto entry = borrowedResult->find(node.ptr()); entry != borrowedResult->end() && entry->key.ptr() == node.ptr()) {
                 entry->value.first = makeString(entry->value.first, text);
                 continue;
             }
@@ -575,7 +586,7 @@ static Vector<Ref<HTMLLabelElement>> associatedLabels(HTMLElement& element)
 static inline String labelText(std::span<const Ref<HTMLLabelElement>> labels)
 {
     StringBuilder builder;
-    for (auto& label : labels) {
+    for (Ref label : labels) {
         if (!label->renderer())
             continue;
 
@@ -592,7 +603,7 @@ static inline String labelText(std::span<const Ref<HTMLLabelElement>> labels)
 
 static inline std::optional<FloatRect> visibleAssociatedLabelBounds(HTMLElement& element, TraversalContext& context, const Element* transparentAncestor = nullptr)
 {
-    for (auto& label : context.labelsForControl(element)) {
+    for (Ref label : context.labelsForControl(element)) {
         if (transparentAncestor && label->isDescendantOf(*transparentAncestor))
             continue;
 
@@ -870,6 +881,14 @@ static bool isDisabledControlItem(Node& node, const ItemData& data)
     return isControl && isInDisabledFormControl(node);
 }
 
+static bool isClickableControlItem(const Item& item)
+{
+    if (item.hasData<LinkItemData>() || item.dataAs<ContainerType>() == ContainerType::Button)
+        return true;
+
+    return equalLettersIgnoringASCIICase(item.accessibilityRole, "button"_s) || equalLettersIgnoringASCIICase(item.accessibilityRole, "link"_s);
+}
+
 enum class IncludeAssociatedLabels : bool { No, Yes };
 
 static String normalizedLabelText(Element& element, IncludeAssociatedLabels includeAssociatedLabels = IncludeAssociatedLabels::No)
@@ -903,15 +922,22 @@ static constexpr auto minimumDataAttributeHintLength = 6;
 static constexpr auto maximumDataAttributeHintLength = 39;
 static constexpr auto maximumDataAttributeHintCandidates = 5;
 
-static Vector<std::pair<String, String>> dataAttributeHintCandidates(const Element& element)
+static bool isHintAttributeName(const AtomString& name)
 {
-    Vector<std::pair<String, String>> candidates;
+    return name.startsWith("data-"_s) || name == "icon"_s || name == "icon-name"_s;
+}
+
+static void appendAttributeHintCandidates(const Element& element, Vector<std::pair<String, String>>& candidates)
+{
     if (!element.hasAttributes())
-        return candidates;
+        return;
 
     for (auto& attribute : element.attributes()) {
+        if (candidates.size() >= maximumDataAttributeHintCandidates)
+            return;
+
         auto& name = attribute.localName();
-        if (!name.startsWith("data-"_s))
+        if (!isHintAttributeName(name))
             continue;
 
         auto value = normalizeText(attribute.value());
@@ -922,8 +948,17 @@ static Vector<std::pair<String, String>> dataAttributeHintCandidates(const Eleme
             continue;
 
         candidates.append({ name, WTF::move(value) });
-        if (candidates.size() >= maximumDataAttributeHintCandidates)
-            break;
+    }
+}
+
+static Vector<std::pair<String, String>> dataAttributeHintCandidates(const Element& element)
+{
+    Vector<std::pair<String, String>> candidates;
+    appendAttributeHintCandidates(element, candidates);
+
+    if (RefPtr shadowRoot = dynamicDowncast<ShadowRoot>(element.parentNode()); shadowRoot && shadowRoot->mode() != ShadowRootMode::UserAgent) {
+        if (RefPtr host = shadowRoot->host())
+            appendAttributeHintCandidates(*host, candidates);
     }
 
     return candidates;
@@ -1099,7 +1134,7 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
                 auto originString = frameOrigin->toString();
                 String shortenedOrigin;
                 if (!isSameOriginAsParent && !originString.isEmpty())
-                    shortenedOrigin = shortenedURLString(URL { originString });
+                    shortenedOrigin = shortenedURLString(URL { originString.impl() });
                 return { IFrameData {
                     .origin = WTF::move(originString),
                     .shortenedOrigin = WTF::move(shortenedOrigin),
@@ -1128,6 +1163,17 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
 
         if (context.mergeParagraphs && control->isTextField())
             return { WTF::move(editable) };
+
+        if (context.mergeParagraphs && input && input->isCheckbox()) {
+            TextFormControlData checkbox;
+            checkbox.editable.label = normalizedLabelText(*input, IncludeAssociatedLabels::Yes);
+            checkbox.controlType = input->type();
+            checkbox.isDisabled = input->isDisabled();
+            checkbox.isChecked = input->checked();
+            checkbox.isIndeterminate = input->indeterminate();
+            checkbox.isSwitch = input->isSwitch();
+            return { WTF::move(checkbox) };
+        }
 
         if (!context.mergeParagraphs) {
             auto wholeNumberOrNull = [](int value) -> std::optional<int> {
@@ -1176,6 +1222,9 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
     if (RefPtr button = dynamicDowncast<HTMLButtonElement>(element))
         return { ItemData { ContainerType::Button } };
 
+    if (RefPtr anchor = dynamicDowncast<HTMLAnchorElement>(element); anchor && !anchor->isLink() && looksVisuallyClickable(*renderer))
+        return { ItemData { LinkItemData { } } };
+
     if (RefPtr input = dynamicDowncast<HTMLInputElement>(element)) {
         if (input->isTextButton())
             return { ItemData { ContainerType::Button } };
@@ -1198,7 +1247,11 @@ static inline Variant<SkipExtraction, ItemData, URL, Editable> extractItemData(N
             if (CheckedPtr scrollableArea = layer->scrollableArea()) {
                 return { ScrollableItemData {
                     .contentSize = scrollableArea->totalContentsSize(),
+                    .visibleSize = scrollableArea->visibleSize(),
                     .scrollPosition = scrollableArea->scrollPosition(),
+                    .scrollOffset = scrollableArea->scrollOffset(),
+                    .canScrollHorizontally = box->hasScrollableOverflowX(),
+                    .canScrollVertically = box->hasScrollableOverflowY(),
                     .isRoot = false,
                     .hasOverflowItems = false,
                 } };
@@ -1428,6 +1481,9 @@ static bool looksVisuallyClickable(const RenderObject& renderer)
     if (style->cursorType() != CursorType::Pointer)
         return looksLikeButton(renderer);
 
+    if (is<HTMLAnchorElement>(renderer.node()))
+        return true;
+
     if (!hasVisuallyDistinctStyling(protect(style)) && !renderer.isRenderReplaced())
         return false;
 
@@ -1474,7 +1530,7 @@ static void extractPseudoElementBackgroundImage(PseudoElement* pseudoElement, It
     if (!context.originalRequest.includeClippedContent && isClippedOutByAncestors(*pseudoElement, bounds))
         return;
 
-    if (!context.inAdditionalContainerToCollectCount && !context.shouldIncludeNodeWithRect(bounds)) {
+    if (!context.isCollectingSubtreeOutsideRect() && !context.shouldIncludeNodeWithRect(bounds)) {
         if (!context.hasOverflowItemsStack.isEmpty())
             context.hasOverflowItemsStack.last() = true;
         return;
@@ -1759,7 +1815,7 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
             if (!context.originalRequest.includeClippedContent && isClippedOutByAncestors(node, bounds))
                 return;
 
-            if (!context.inAdditionalContainerToCollectCount && !context.shouldIncludeNodeWithRect(bounds)) {
+            if (!context.isCollectingSubtreeOutsideRect() && !context.shouldIncludeNodeWithRect(bounds)) {
                 if (context.hasOverflowItemsStack.isEmpty()) {
                     ASSERT_NOT_REACHED();
                     return;
@@ -1839,6 +1895,10 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
     if (isScrollable)
         context.hasOverflowItemsStack.append(false);
 
+    bool isCollectedClickableControl = item && context.rectInRootView && (linkURL || isClickableControlItem(*item));
+    if (isCollectedClickableControl)
+        context.inCollectedClickableControlCount++;
+
     if (RefPtr container = dynamicDowncast<ContainerNode>(node)) {
         auto& itemForChildren = item ? *item : parentItem;
         RefPtr element = dynamicDowncast<Element>(*container);
@@ -1865,6 +1925,9 @@ static inline void extractRecursive(Node& node, Item& parentItem, TraversalConte
             }
         }
     }
+
+    if (isCollectedClickableControl)
+        context.inCollectedClickableControlCount--;
 
     if (isScrollable)
         std::get<ScrollableItemData>(item->data).hasOverflowItems = context.hasOverflowItemsStack.takeLast();
@@ -2170,9 +2233,15 @@ Result extractItem(Request&& request, LocalFrame& frame)
     if (!view)
         return { root, 0 };
 
+    auto rootContentsSize = view->contentsSize();
+    auto rootVisibleSize = view->visibleSize();
     root.data = { ScrollableItemData {
-        .contentSize = view->contentsSize(),
+        .contentSize = rootContentsSize,
+        .visibleSize = rootVisibleSize,
         .scrollPosition = view->scrollPosition(),
+        .scrollOffset = view->scrollOffset(),
+        .canScrollHorizontally = rootContentsSize.width() - rootVisibleSize.width() > 1,
+        .canScrollVertically = rootContentsSize.height() - rootVisibleSize.height() > 1,
         .isRoot = true,
         .hasOverflowItems = false,
     } };
@@ -2184,8 +2253,8 @@ Result extractItem(Request&& request, LocalFrame& frame)
     unsigned visibleTextLength = 0;
     {
         ClientNodeAttributesMap clientNodeAttributes;
-        for (auto& [attribute, values] : request.clientNodeAttributes) {
-            for (auto& [identifier, value] : values) {
+        for (auto& [attribute, values] : borrow(request.clientNodeAttributes)) {
+            for (auto& [identifier, value] : borrow(values)) {
                 RefPtr node = nodeFromJSHandle(identifier);
                 if (!node)
                     continue;
@@ -2291,7 +2360,9 @@ NODELETE static IntSize reducePrecision(FloatSize size)
     };
 }
 
-static void extractRenderedTokens(Vector<TokenAndBlockOffset>& tokensAndOffsets, ContainerNode& node, FlowDirection direction)
+enum class TraverseFrameScope : bool { CurrentFrameOnly, IncludeSubframes };
+
+static void extractRenderedTokens(Vector<TokenAndBlockOffset>& tokensAndOffsets, ContainerNode& node, FlowDirection direction, TraverseFrameScope traversalScope)
 {
     CheckedPtr renderer = node.renderer();
     if (!renderer)
@@ -2330,8 +2401,8 @@ static void extractRenderedTokens(Vector<TokenAndBlockOffset>& tokensAndOffsets,
     };
 
     if (CheckedPtr frameRenderer = dynamicDowncast<RenderIFrame>(*renderer)) {
-        if (RefPtr contentDocument = frameRenderer->iframeElement().contentDocument())
-            extractRenderedTokens(tokensAndOffsets, *contentDocument, direction);
+        if (RefPtr contentDocument = frameRenderer->iframeElement().contentDocument(); contentDocument && traversalScope == TraverseFrameScope::IncludeSubframes)
+            extractRenderedTokens(tokensAndOffsets, *contentDocument, direction, traversalScope);
         return;
     }
 
@@ -2375,8 +2446,8 @@ static void extractRenderedTokens(Vector<TokenAndBlockOffset>& tokensAndOffsets,
         }
 
         if (CheckedPtr frameRenderer = dynamicDowncast<RenderIFrame>(descendant)) {
-            if (RefPtr contentDocument = frameRenderer->iframeElement().contentDocument())
-                extractRenderedTokens(tokensAndOffsets, *contentDocument, direction);
+            if (RefPtr contentDocument = frameRenderer->iframeElement().contentDocument(); contentDocument && traversalScope == TraverseFrameScope::IncludeSubframes)
+                extractRenderedTokens(tokensAndOffsets, *contentDocument, direction, traversalScope);
             continue;
         }
 
@@ -2384,18 +2455,10 @@ static void extractRenderedTokens(Vector<TokenAndBlockOffset>& tokensAndOffsets,
     }
 }
 
-RenderedText extractRenderedText(Element& element)
+static RenderedText extractRenderedText(ContainerNode& container, FlowDirection direction, FloatSize elementSizeInDocument, TraverseFrameScope traversalScope)
 {
-    CheckedPtr renderer = element.renderer();
-    if (!renderer)
-        return { };
-
-    RefPtr frameView = renderer->view().frameView();
-    auto direction = renderer->writingMode().blockDirection();
-    auto elementSizeInDocument = frameView->absoluteToDocumentRect(renderer->absoluteBoundingBoxRect()).size();
-
     Vector<TokenAndBlockOffset> allTokensAndOffsets;
-    extractRenderedTokens(allTokensAndOffsets, element, direction);
+    extractRenderedTokens(allTokensAndOffsets, container, direction, traversalScope);
 
     bool ascendingOrder = [&] {
         switch (direction) {
@@ -2440,10 +2503,29 @@ RenderedText extractRenderedText(Element& element)
     return { textWithReplacedContent.toString(), textWithoutReplacedContent.toString(), hasLargeReplacedDescendant, elementSizeInDocument };
 }
 
+RenderedText extractRenderedText(Element& element)
+{
+    CheckedPtr renderer = element.renderer();
+    if (!renderer)
+        return { };
+
+    RefPtr frameView = renderer->view().frameView();
+    auto elementSizeInDocument = frameView->absoluteToDocumentRect(renderer->absoluteBoundingBoxRect()).size();
+    auto traversalScope = TraverseFrameScope::IncludeSubframes;
+    return extractRenderedText(element, renderer->writingMode().blockDirection(), elementSizeInDocument, traversalScope);
+}
+
+RenderedText extractRenderedTextPerFrame(Document& frameDocument)
+{
+    auto traversalScope = TraverseFrameScope::CurrentFrameOnly;
+    return extractRenderedText(frameDocument, FlowDirection::TopToBottom, { }, traversalScope);
+}
+
 Vector<IntSize> extractLargestReplacedContentSizes(ContainerNode& container)
 {
     Vector<TokenAndBlockOffset> tokensAndOffsets;
-    extractRenderedTokens(tokensAndOffsets, container, FlowDirection::TopToBottom);
+    auto traversalScope = TraverseFrameScope::IncludeSubframes;
+    extractRenderedTokens(tokensAndOffsets, container, FlowDirection::TopToBottom, traversalScope);
 
     Vector<IntSize> sizes;
     for (auto& [tokens, offset] : borrow(tokensAndOffsets)) {
@@ -2764,6 +2846,34 @@ static void dispatchSimulatedHover(LocalFrame& frame, IntPoint location, Complet
     completion(true, { });
 }
 
+static constexpr auto maximumClickDuration = 60_s;
+
+// Presses at `location` and releases after `duration`, which has already been checked to be a valid, nonzero hold.
+static void dispatchSimulatedClickAndHold(LocalFrame& frame, IntPoint location, Seconds duration, CompletionHandler<void(bool, String&&)>&& completion)
+{
+    ASSERT(duration > 0_s && duration <= maximumClickDuration);
+
+    frame.eventHandler().handleMouseMoveEvent({
+        location, location, MouseButton::Left, PlatformEvent::Type::MouseMoved, 0, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Default
+    }, nullptr, false, HitTestRequest::Type::IgnoreClipping);
+
+    frame.eventHandler().handleMousePressEvent({
+        location, location, MouseButton::Left, PlatformEvent::Type::MousePressed, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Default
+    }, HitTestRequest::Type::IgnoreClipping);
+
+    // Release on a timer rather than blocking, so that the page keeps running (and can react to the press) while the button is held.
+    RunLoop::mainSingleton().dispatchAfter(duration, [frame = Ref { frame }, location, completion = WTF::move(completion)] mutable {
+        if (!frame->page() || !frame->view() || !frame->document())
+            return completion(false, String { nullFrameDescription });
+
+        frame->eventHandler().handleMouseReleaseEvent({
+            location, location, MouseButton::Left, PlatformEvent::Type::MouseReleased, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Default
+        }, HitTestRequest::Type::IgnoreClipping);
+
+        completion(true, { });
+    });
+}
+
 static RefPtr<Node> findNodeAtRootViewLocation(const LocalFrameView& view, Document& document, FloatPoint locationInRootView)
 {
     static constexpr OptionSet defaultHitTestOptions {
@@ -2822,6 +2932,10 @@ struct ResolvedMouseTarget {
     Ref<LocalFrame> frame;
     Ref<LocalFrameView> view;
     IntPoint centerInRootView;
+
+    // The deepest element containing the matched search text, or `element` when there was no text to match.
+    // When the target is the whole page, `element` is the body, so this is what a hit test has to land inside.
+    Ref<Element> matchedElement;
 };
 
 enum class ScrollTargetIntoView : bool { No, Yes };
@@ -2869,15 +2983,16 @@ static std::expected<ResolvedMouseTarget, String> resolveMouseTarget(Node& targe
         }
     }
 
-    if (scrollTargetIntoView == ScrollTargetIntoView::Yes) {
-        RefPtr scrollTarget = element;
-        if (foundRange) {
-            if (RefPtr ancestor = commonInclusiveAncestor<ComposedTree>(*foundRange)) {
-                if (RefPtr deeperElement = lineageOfType<Element>(*ancestor).first())
-                    scrollTarget = WTF::move(deeperElement);
-            }
+    RefPtr matchedElement = element;
+    if (foundRange) {
+        if (RefPtr ancestor = commonInclusiveAncestor<ComposedTree>(*foundRange)) {
+            if (RefPtr deeperElement = lineageOfType<Element>(*ancestor).first())
+                matchedElement = WTF::move(deeperElement);
         }
-        scrollTarget->scrollIntoViewIfNeeded(false);
+    }
+
+    if (scrollTargetIntoView == ScrollTargetIntoView::Yes) {
+        matchedElement->scrollIntoViewIfNeeded(false);
         document->updateLayoutIgnorePendingStylesheets();
     }
 
@@ -2890,7 +3005,7 @@ static std::expected<ResolvedMouseTarget, String> resolveMouseTarget(Node& targe
     if (!targetRectInRootView)
         targetRectInRootView = rootViewBounds(*element);
 
-    return ResolvedMouseTarget { element.releaseNonNull(), frame.releaseNonNull(), view.releaseNonNull(), roundedIntPoint(targetRectInRootView->center()) };
+    return ResolvedMouseTarget { element.releaseNonNull(), frame.releaseNonNull(), view.releaseNonNull(), roundedIntPoint(targetRectInRootView->center()), matchedElement.releaseNonNull() };
 }
 
 static void dispatchSimulatedClick(Node& targetNode, const String& searchText, CompletionHandler<void(bool, String&&)>&& completion)
@@ -2899,7 +3014,7 @@ static void dispatchSimulatedClick(Node& targetNode, const String& searchText, C
     if (!resolved)
         return completion(false, WTF::move(resolved.error()));
 
-    auto [element, frame, view, centerInRootView] = WTF::move(*resolved);
+    auto [element, frame, view, centerInRootView, matchedElement] = WTF::move(*resolved);
 
     if (isInDisabledFormControl(element))
         return completion(false, "Click target is disabled"_s);
@@ -2947,6 +3062,36 @@ static void dispatchSimulatedHover(NodeIdentifier identifier, const String& sear
         return completion(false, invalidNodeIdentifierDescription(identifier));
 
     dispatchSimulatedHover(*foundNode, searchText, WTF::move(completion));
+}
+
+static void dispatchSimulatedClickAndHold(Node& targetNode, const String& searchText, Seconds duration, CompletionHandler<void(bool, String&&)>&& completion)
+{
+    auto resolved = resolveMouseTarget(targetNode, searchText, "#34c759"_s, ScrollTargetIntoView::Yes);
+    if (!resolved)
+        return completion(false, WTF::move(resolved.error()));
+
+    auto [element, frame, view, centerInRootView, matchedElement] = WTF::move(*resolved);
+
+    if (isInDisabledFormControl(matchedElement))
+        return completion(false, "Click target is disabled"_s);
+
+    // Unlike an ordinary click, there is no programmatic fallback that holds a button down, so the target must be the frontmost element at its center.
+    // That is checked against the element the text was found in, since `element` is the whole page when the target is only text.
+    Ref document = element->document();
+    RefPtr target = findNodeAtRootViewLocation(view, document, centerInRootView);
+    if (!target || (target != matchedElement.ptr() && !target->isShadowIncludingDescendantOf(matchedElement)))
+        return completion(false, "Click target is covered by another element, so it cannot be pressed and held"_s);
+
+    dispatchSimulatedClickAndHold(frame, centerInRootView, duration, WTF::move(completion));
+}
+
+static void dispatchSimulatedClickAndHold(NodeIdentifier identifier, const String& searchText, Seconds duration, CompletionHandler<void(bool, String&&)>&& completion)
+{
+    RefPtr foundNode = Node::fromIdentifier(identifier);
+    if (!foundNode)
+        return completion(false, invalidNodeIdentifierDescription(identifier));
+
+    dispatchSimulatedClickAndHold(*foundNode, searchText, duration, WTF::move(completion));
 }
 
 struct SelectOptionResult {
@@ -3057,8 +3202,9 @@ NODELETE static RefPtr<Node> resolveNodeWithBodyOrDocumentElementAsFallback(cons
     return bodyOrDocumentElement(frame);
 }
 
-static std::optional<SimpleRange> rangeForTextInContainer(const String& searchText, Ref<Node>&& node)
+static std::optional<SimpleRange> rangeForTextInContainer(const String& searchText, Ref<Node>&& nodeMoveIn)
 {
+    const Ref node = WTF::move(nodeMoveIn);
     if (searchText.isEmpty() && !is<HTMLBodyElement>(node))
         return makeRangeSelectingNodeContents(node);
 
@@ -3301,18 +3447,19 @@ static bool hasNoRenderedTextOrLabeledChild(Element& element)
     return true;
 }
 
-static bool hasSingleUnlabeledIconChild(Element& element)
+static RefPtr<Element> onlyElementChild(Element& element)
 {
-    RefPtr<Element> icon;
+    RefPtr<Element> onlyChild;
     for (Ref child : childrenOfType<Element>(element)) {
-        if (icon)
-            return false;
-        icon = child.ptr();
+        if (onlyChild)
+            return nullptr;
+        onlyChild = child.ptr();
     }
+    return onlyChild;
+}
 
-    if (!icon || !icon->attributeWithoutSynchronization(HTMLNames::titleAttr).isEmpty())
-        return false;
-
+static bool isUnlabeledIcon(Element& icon)
+{
     if (RefPtr image = dynamicDowncast<HTMLImageElement>(icon))
         return normalizeText(image->altText()).isEmpty();
 
@@ -3320,6 +3467,19 @@ static bool hasSingleUnlabeledIconChild(Element& element)
         return svgAltText(*svg).isEmpty();
 
     return false;
+}
+
+static bool hasSingleUnlabeledIconChild(Element& element)
+{
+    RefPtr icon = onlyElementChild(element);
+    if (!icon || !icon->attributeWithoutSynchronization(HTMLNames::titleAttr).isEmpty())
+        return false;
+
+    if (isUnlabeledIcon(*icon))
+        return true;
+
+    RefPtr wrappedIcon = onlyElementChild(*icon);
+    return wrappedIcon && wrappedIcon->attributeWithoutSynchronization(HTMLNames::titleAttr).isEmpty() && isUnlabeledIcon(*wrappedIcon);
 }
 
 static String textDescription(Element& element, Vector<String>& stringsToValidate, bool isTargetElement = true)
@@ -3420,7 +3580,7 @@ static String textDescription(Element& element, Vector<String>& stringsToValidat
         }
     }
 
-    if (needsParentContext && !hasAccessibleName && is<HTMLButtonElement>(element) && hasSingleUnlabeledIconChild(element) && hasNoRenderedTextOrLabeledChild(element)) {
+    if (!hasAccessibleName && is<HTMLButtonElement>(element) && hasSingleUnlabeledIconChild(element) && hasNoRenderedTextOrLabeledChild(element)) {
         if (auto candidates = dataAttributeHintCandidates(element); !candidates.isEmpty()) {
             Borrow borrowedCandidates = candidates;
             auto& [name, value] = borrowedCandidates->first();
@@ -3913,6 +4073,23 @@ static void dispatchInteraction(Interaction&& interaction, LocalFrame& frame, Ve
 {
     switch (interaction.action) {
     case Action::Click: {
+        if (interaction.duration < 0_s || interaction.duration > maximumClickDuration)
+            return completion(false, makeString("Click duration must be between 0 and "_s, maximumClickDuration.seconds(), " seconds"_s));
+
+        // A nonzero duration presses and holds, rather than clicking.
+        if (interaction.duration > 0_s) {
+            if (auto location = interaction.locationInRootView)
+                return dispatchSimulatedClickAndHold(frame, roundedIntPoint(*location), interaction.duration, WTF::move(completion));
+
+            if (auto identifier = interaction.nodeIdentifier)
+                return dispatchSimulatedClickAndHold(*identifier, WTF::move(interaction.text), interaction.duration, WTF::move(completion));
+
+            if (RefPtr body = bodyOrDocumentElement(frame); body && !interaction.text.isEmpty())
+                return dispatchSimulatedClickAndHold(*body, WTF::move(interaction.text), interaction.duration, WTF::move(completion));
+
+            return completion(false, "Missing nodeIdentifier and/or text"_s);
+        }
+
         if (auto location = interaction.locationInRootView)
             return dispatchSimulatedClick(frame, roundedIntPoint(*location), WTF::move(completion));
 
@@ -4120,6 +4297,9 @@ InteractionDescription interactionDescription(const Interaction& interaction, Lo
     else
         appendElementString(interaction.nodeIdentifier, stringsToValidate);
 
+    if (action == Action::Click && interaction.duration > 0_s)
+        description.append(makeString(pastTense ? " and held for "_s : " and hold for "_s, interaction.duration.seconds(), " seconds"_s));
+
     bool appendedReplaceTextDescription = false;
     if ((action == Action::KeyPress || action == Action::TextInput) && interaction.replaceAll) {
         appendedReplaceTextDescription = true;
@@ -4194,8 +4374,9 @@ RefPtr<Element> containerElementForExtractedText(const LocalFrame& frame, Extrac
     return element;
 }
 
-RefPtr<Element> containerElementForSearchTexts(const LocalFrame& frame, Vector<String>&& searchTexts, std::optional<NodeIdentifier>&& targetNodeIdentifier)
+RefPtr<Element> containerElementForSearchTexts(const LocalFrame& frame, Vector<String>&& searchTextsMoveIn, std::optional<NodeIdentifier>&& targetNodeIdentifier)
 {
+    const auto searchTexts = WTF::move(searchTextsMoveIn);
     RefPtr body = bodyOrDocumentElement(frame);
     if (!body)
         return { };
@@ -4208,7 +4389,7 @@ RefPtr<Element> containerElementForSearchTexts(const LocalFrame& frame, Vector<S
     auto targetSearchRange = makeSimpleRange(makeBoundaryPointBeforeNodeContents(*target), makeBoundaryPointAfterNodeContents(*body));
     auto bodySearchRange = makeRangeSelectingNodeContents(*body);
     bool canFallBackToFullSearch = target != body;
-    for (auto& text : borrow(searchTexts)) {
+    for (auto& text : searchTexts) {
         auto matchRange = searchForText(targetSearchRange, text);
         if (!matchRange && canFallBackToFullSearch)
             matchRange = searchForText(bodySearchRange, text);

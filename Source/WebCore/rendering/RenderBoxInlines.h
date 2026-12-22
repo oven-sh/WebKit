@@ -24,6 +24,7 @@
 #include <WebCore/RenderBox.h>
 #include <WebCore/RenderBoxModelObjectInlines.h>
 #include <WebCore/RenderElementInlines.h>
+#include <WebCore/RenderHTMLCanvas.h>
 #include <WebCore/StyleContainmentCheckerInlines.h>
 
 namespace WebCore {
@@ -72,7 +73,6 @@ inline int RenderBox::scrollbarLogicalHeight() const { return writingMode().isHo
 inline int RenderBox::scrollbarLogicalWidth() const { return writingMode().isHorizontal() ? verticalScrollbarWidth() : horizontalScrollbarHeight(); }
 inline void RenderBox::setLogicalLocation(LayoutPoint location) { setLocation(writingMode().isHorizontal() ? location : location.transposedPoint()); }
 inline void RenderBox::setLogicalSize(LayoutSize size) { setBorderBoxSize(writingMode().isHorizontal() ? size : size.transposedSize()); }
-inline bool RenderBox::stretchesToViewport() const { return document().inQuirksMode() && style().logicalHeight().isAuto() && !style().logicalHeight().isCalcSize() && !isFloatingOrOutOfFlowPositioned() && (isDocumentElementRenderer() || isBody()) && !shouldComputeLogicalHeightFromAspectRatio() && !isInline(); }
 inline bool RenderBox::isColumnSpanner() const { return style().columnSpan() == ColumnSpan::All; }
 
 inline bool RenderBox::scrollsOverflow() const
@@ -194,10 +194,10 @@ inline LayoutRect RenderBox::blockStartRelativeContentBoxRect() const
 
 inline LayoutRect RenderBox::marginBoxRect() const
 {
-    auto left = usedStyle().marginLeft(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
-    auto right = usedStyle().marginRight(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
-    auto top = usedStyle().marginTop(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
-    auto bottom = usedStyle().marginBottom(ReferenceSize::ContainingBlockLogicalWidth).value_or(0_lu);
+    auto left = usedStyle().marginLeft(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
+    auto right = usedStyle().marginRight(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
+    auto top = usedStyle().marginTop(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
+    auto bottom = usedStyle().marginBottom(ReferenceSize::ContainingBlockLogicalWidth).valueOrZero();
     return { -left, -top, borderBoxSize().width() + left + right, borderBoxSize().height() + top + bottom };
 }
 
@@ -320,7 +320,7 @@ inline bool isSkippedContentRoot(const RenderBox& renderBox)
     return Style::ContainmentChecker { renderBox.style(), *element }.isSkippedContentRoot();
 }
 
-inline bool RenderBox::backgroundIsKnownToBeObscured(const LayoutPoint& paintOffset)
+inline bool RenderBox::backgroundIsKnownToBeObscured(const LayoutPoint& paintOffset) const
 {
     if (boxDecorationState() == BoxDecorationState::InvalidObscurationStatus) {
         auto computedBoxDecorationState = [&] {
@@ -328,7 +328,7 @@ inline bool RenderBox::backgroundIsKnownToBeObscured(const LayoutPoint& paintOff
                 return BoxDecorationState::MayBeVisible;
             return computeBackgroundIsKnownToBeObscured(paintOffset) ? BoxDecorationState::IsKnownToBeObscured : BoxDecorationState::MayBeVisible;
         };
-        setBoxDecorationState(computedBoxDecorationState());
+        cacheBoxDecorationState(computedBoxDecorationState());
     }
     return boxDecorationState() == BoxDecorationState::IsKnownToBeObscured;
 }

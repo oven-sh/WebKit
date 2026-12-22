@@ -152,13 +152,10 @@ public:
     };
 
     static constexpr OptionSet<Type> nonShadowRootTypes = {
-        Type::Button,
         Type::Checkbox,
         Type::Hidden,
         Type::Image,
         Type::Radio,
-        Type::Reset,
-        Type::Submit,
     };
 
     static RefPtr<InputType> createIfDifferent(HTMLInputElement&, const AtomString&, InputType* currentInputType = nullptr);
@@ -256,7 +253,6 @@ public:
     double minimum() const;
     double maximum() const;
     virtual bool sizeShouldIncludeDecoration(int defaultSize, int& preferredSize) const;
-    virtual float decorationWidth(float inputWidth) const;
     bool stepMismatch(StringView) const;
     virtual bool getAllowedValueStep(Decimal*) const;
     virtual StepRange createStepRange(AnyStepHandling) const;

@@ -29,7 +29,6 @@
 #if ENABLE(WK_WEB_EXTENSIONS)
 
 #include "Logging.h"
-#include "WebExtension.h"
 #include "WebExtensionUtilities.h"
 #include <JavaScriptCore/RegularExpression.h>
 #include <wtf/Borrow.h>
@@ -55,48 +54,6 @@ static constexpr auto predefinedMessageValueLeftToRight = "ltr"_s;
 static constexpr auto predefinedMessageValueRightToLeft = "rtl"_s;
 static constexpr auto predefinedMessageValueTextEdgeLeft = "left"_s;
 static constexpr auto predefinedMessageValueTextEdgeRight = "right"_s;
-
-WebExtensionLocalization::WebExtensionLocalization(WebExtension& webExtension)
-{
-    auto defaultLocaleString = webExtension.defaultLocale();
-    if (defaultLocaleString.isEmpty()) {
-        RELEASE_LOG_DEBUG(Extensions, "No default locale provided");
-        loadRegionalLocalization(nullptr, nullptr, nullptr, emptyString(), emptyString());
-        return;
-    }
-
-    RefPtr defaultLocaleJSON = localizationJSONForWebExtension(webExtension, defaultLocaleString);
-    if (!defaultLocaleJSON) {
-        RELEASE_LOG_DEBUG(Extensions, "No localization found for default locale %s", makeUTF8CString(defaultLocaleString));
-        loadRegionalLocalization(nullptr, nullptr, nullptr, emptyString(), emptyString());
-        return;
-    }
-
-    RELEASE_LOG_DEBUG(Extensions, "Loaded default locale %s", makeUTF8CString(defaultLocaleString));
-
-    auto bestLocaleString = webExtension.bestMatchLocale();
-    auto defaultLocaleComponents = parseLocale(defaultLocaleString);
-    auto bestLocaleComponents = parseLocale(bestLocaleString);
-    auto bestLocaleLanguageOnlyString = bestLocaleComponents.languageCode;
-
-    RELEASE_LOG_DEBUG(Extensions, "Best locale is %s", makeUTF8CString(bestLocaleString));
-
-    RefPtr<JSON::Object> languageJSON;
-    if (!bestLocaleLanguageOnlyString.isEmpty() && bestLocaleLanguageOnlyString != defaultLocaleString) {
-        languageJSON = localizationJSONForWebExtension(webExtension, bestLocaleLanguageOnlyString);
-        if (languageJSON)
-            RELEASE_LOG_DEBUG(Extensions, "Loaded language-only locale %s", makeUTF8CString(bestLocaleLanguageOnlyString));
-    }
-
-    RefPtr<JSON::Object> regionalJSON;
-    if (bestLocaleString != bestLocaleLanguageOnlyString && bestLocaleString != defaultLocaleString) {
-        regionalJSON = localizationJSONForWebExtension(webExtension, bestLocaleString);
-        if (regionalJSON)
-            RELEASE_LOG_DEBUG(Extensions, "Loaded regional locale %s", makeUTF8CString(bestLocaleString));
-    }
-
-    loadRegionalLocalization(regionalJSON, languageJSON, defaultLocaleJSON, bestLocaleString);
-}
 
 WebExtensionLocalization::WebExtensionLocalization(RefPtr<JSON::Object> localizedJSON, const String& uniqueIdentifier)
 {
@@ -144,7 +101,7 @@ RefPtr<JSON::Object> WebExtensionLocalization::localizedJSONforJSON(RefPtr<JSON:
         auto valueType = json->getValue(key)->type();
 
         if (valueType == JSON::Value::Type::String)
-            newObject->setString(key, localizedStringForString(json->getString(key)));
+            newObject->setString(key, localizedStringForString(json->getString(key)).impl());
         else if (valueType == JSON::Value::Type::Array)
             newObject->setArray(key, *localizedArrayForArray(json->getArray(key)));
         else if (valueType == JSON::Value::Type::Object)
@@ -178,7 +135,7 @@ String WebExtensionLocalization::localizedStringForKey(const String& keyString, 
     if (!stringJSON)
         return emptyString();
 
-    auto localizedString = stringJSON->getString(messageKey);
+    String localizedString = stringJSON->getString(messageKey);
     if (!localizedString.length())
         return emptyString();
 
@@ -203,7 +160,7 @@ RefPtr<JSON::Array> WebExtensionLocalization::localizedArrayForArray(RefPtr<JSON
         auto valueType = value->type();
 
         if (valueType == JSON::Value::Type::String)
-            newArray->pushString(localizedStringForString(value->asString()));
+            newArray->pushString(localizedStringForString(value->asString()).impl());
         else if (valueType == JSON::Value::Type::Array)
             newArray->pushArray(*localizedArrayForArray(value->asArray()));
         else if (valueType == JSON::Value::Type::Object)
@@ -239,32 +196,13 @@ String WebExtensionLocalization::localizedStringForString(const String& sourceSt
     return localizedString;
 }
 
-RefPtr<JSON::Object> WebExtensionLocalization::localizationJSONForWebExtension(WebExtension& webExtension, const String& locale)
-{
-    StringBuilder pathBuilder;
-    pathBuilder.append("_locales/"_s);
-    pathBuilder.append(locale);
-    pathBuilder.append("/messages.json"_s);
-
-    auto path = pathBuilder.toString();
-
-    auto jsonStringResult = webExtension.resourceStringForPath(path, WebExtension::CacheResult::No, WebExtension::SuppressNotFoundErrors::Yes);
-    if (!jsonStringResult) {
-        webExtension.recordErrorIfNeeded(jsonStringResult.error());
-        return nullptr;
-    }
-
-    RefPtr json = JSON::Value::parseJSON(jsonStringResult.value());
-    return json ? json->asObject() : nullptr;
-}
-
 Ref<JSON::Object> WebExtensionLocalization::predefinedMessages()
 {
     Ref predefinedMessages = JSON::Object::create();
 
     auto createMessageKey = [](const String& messageValue) {
         Ref object = JSON::Object::create();
-        object->setString(messageKey, messageValue);
+        object->setString(messageKey, messageValue.impl());
         return object;
     };
 

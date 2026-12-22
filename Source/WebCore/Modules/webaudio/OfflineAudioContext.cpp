@@ -136,8 +136,9 @@ void OfflineAudioContext::uninitialize()
         promise->reject(Exception { ExceptionCode::InvalidStateError, "Context is going away"_s });
 }
 
-void OfflineAudioContext::startRendering(Ref<DeferredPromise>&& promise)
+void OfflineAudioContext::startRendering(Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (isStopped()) {
         promise->reject(Exception { ExceptionCode::InvalidStateError, "Context is stopped"_s });
         return;
@@ -167,8 +168,9 @@ void OfflineAudioContext::startRendering(Ref<DeferredPromise>&& promise)
     });
 }
 
-void OfflineAudioContext::suspendRendering(double suspendTime, Ref<DeferredPromise>&& promise)
+void OfflineAudioContext::suspendRendering(double suspendTime, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    const Ref promise = WTF::move(promiseMoveIn);
     if (isStopped()) {
         promise->reject(Exception { ExceptionCode::InvalidStateError, "Context is stopped"_s });
         return;
@@ -193,15 +195,15 @@ void OfflineAudioContext::suspendRendering(double suspendTime, Ref<DeferredPromi
     }
 
     Locker locker { graphLock() };
-    auto addResult = m_suspendRequests.add(frame, promise);
-    if (!addResult.isNewEntry) {
+    if (!m_suspendRequests.add(frame, promise).isNewEntry) {
         promise->reject(Exception { ExceptionCode::InvalidStateError, "There is already a pending suspend request at this frame"_s });
         return;
     }
 }
 
-void OfflineAudioContext::resumeRendering(Ref<DeferredPromise>&& promise)
+void OfflineAudioContext::resumeRendering(Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (!m_didStartRendering) {
         promise->reject(Exception { ExceptionCode::InvalidStateError, "Cannot resume an offline audio context that has not started"_s });
         return;

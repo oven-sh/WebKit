@@ -617,14 +617,17 @@ std::unique_ptr<MutableCSSSelector> CSSSelectorParser::consumeCompoundSelector(C
             m_precedingPseudoElement = compoundSelector.get();
     }
 
+    auto* leftmost = compoundSelector ? compoundSelector->leftmostSimpleSelector() : nullptr;
     while (auto simpleSelector = consumeSimpleSelector(range)) {
         if (simpleSelector->match() == CSSSelector::Match::PseudoElement)
             m_precedingPseudoElement = simpleSelector.get();
 
+        auto* newLeftmost = simpleSelector->leftmostSimpleSelector();
         if (compoundSelector)
-            compoundSelector->prependInComplexSelector(CSSSelector::Relation::Subselector, WTF::move(simpleSelector));
+            leftmost->prependInComplexSelector(CSSSelector::Relation::Subselector, WTF::move(simpleSelector));
         else
             compoundSelector = WTF::move(simpleSelector);
+        leftmost = newLeftmost;
     }
 
     if (!m_disallowPseudoElements)
@@ -755,16 +758,13 @@ std::unique_ptr<MutableCSSSelector> CSSSelectorParser::consumeClass(CSSParserTok
 
     // The class prefix selector (.foo-*) is a dash-terminated identifier immediately followed by
     // an asterisk, with no intervening whitespace. https://drafts.csswg.org/selectors/#class-prefix
-    bool matchLowerCase = false;
     if (m_context.cssClassPrefixSelectorEnabled && identifier.endsWith('-')
         && range.peek().type() == DelimiterToken && range.peek().delimiter() == '*') {
         range.consume();
         selector->setMatch(CSSSelector::Match::ClassPrefix);
-    } else {
+    } else
         selector->setMatch(CSSSelector::Match::Class);
-        matchLowerCase = m_context.mode == HTMLQuirksMode;
-    }
-    selector->setValue(identifier.toAtomString(), matchLowerCase);
+    selector->setValue(identifier.toAtomString(), m_context.mode == HTMLQuirksMode);
 
     return selector;
 }
@@ -999,7 +999,7 @@ std::unique_ptr<MutableCSSSelector> CSSSelectorParser::consumePseudo(CSSParserTo
             return selector;
         }
         case CSSSelector::PseudoClass::Has: {
-            if (m_disallowHasPseudoClass)
+            if (m_disallowHasPseudoClass || m_precedingPseudoElement)
                 return nullptr;
             SetForScope resistDefaultNamespace(m_resistDefaultNamespace, true);
             SetForScope disallowNestedHas(m_disallowHasPseudoClass, true);

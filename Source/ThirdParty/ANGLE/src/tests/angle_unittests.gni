@@ -38,6 +38,7 @@ angle_unittests_sources = [
   "../image_util/AstcDecompressor_unittest.cpp",
   "../image_util/LoadToNative_unittest.cpp",
   "../libANGLE/BlendStateExt_unittest.cpp",
+  "../libANGLE/BlitRanges_unittest.cpp",
   "../libANGLE/BlobCache_unittest.cpp",
   "../libANGLE/Config_unittest.cpp",
   "../libANGLE/ContextMutex_unittest.cpp",
@@ -52,11 +53,14 @@ angle_unittests_sources = [
   "../libANGLE/ResourceManager_unittest.cpp",
   "../libANGLE/ResourceMap_unittest.cpp",
   "../libANGLE/SizedMRUCache_unittest.cpp",
+  "../libANGLE/Stream_unittest.cpp",
   "../libANGLE/Surface_unittest.cpp",
   "../libANGLE/TransformFeedback_unittest.cpp",
   "../libANGLE/UnlockedTailCall_unittest.cpp",
   "../libANGLE/VaryingPacking_unittest.cpp",
   "../libANGLE/VertexArray_unittest.cpp",
+  "../libANGLE/capture/validation_expression_unittest.cpp",
+  "../libANGLE/renderer/BlitGeometry_unittest.cpp",
   "../libANGLE/renderer/BufferImpl_mock.h",
   "../libANGLE/renderer/FramebufferImpl_mock.h",
   "../libANGLE/renderer/ImageImpl_mock.h",
@@ -95,13 +99,10 @@ angle_unittests_compiler_tests_sources = [
   "compiler_tests/API_test.cpp",
   "compiler_tests/CollectVariables_test.cpp",
   "compiler_tests/ConstructCompiler_test.cpp",
-  "compiler_tests/FloatLex_test.cpp",
   "compiler_tests/GeometryShader_test.cpp",
-  "compiler_tests/GlFragDataNotModified_test.cpp",
   "compiler_tests/HashNames_test.cpp",
   "compiler_tests/ImmutableString_test.cpp",
   "compiler_tests/IntermNode_test.cpp",
-  "compiler_tests/NV_draw_buffers_test.cpp",
   "compiler_tests/Parse_test.cpp",
   "compiler_tests/PruneEmptyCases_test.cpp",
   "compiler_tests/PruneEmptyDeclarations_test.cpp",
@@ -135,6 +136,9 @@ angle_unittests_gl_sources = [
   "../libANGLE/renderer/gl/StateManagerGL_unittest.cpp",
   "../libANGLE/renderer/gl/renderergl_utils_unittest.cpp",
 ]
+
+angle_unittests_vulkan_sources =
+    [ "../libANGLE/renderer/vulkan/vk_pipeline_binary_cache_unittest.cpp" ]
 
 angle_unittests_msl_sources = [
   "../common/apple/ObjCPtr_test.mm",

@@ -411,9 +411,9 @@ public:
     ExceptionOr<Ref<TextTrack>> addTextTrack(const AtomString& kind, const AtomString& label, const AtomString& language);
     ExceptionOr<void> removeTextTrack(TextTrack&);
 
-    AudioTrackList& ensureAudioTracks();
-    TextTrackList& ensureTextTracks();
-    VideoTrackList& ensureVideoTracks();
+    AudioTrackList& ensureAudioTracks() LIFETIME_BOUND;
+    TextTrackList& ensureTextTracks() LIFETIME_BOUND;
+    VideoTrackList& ensureVideoTracks() LIFETIME_BOUND;
     AudioTrackList* audioTracks() const LIFETIME_BOUND { return m_audioTracks.get(); }
     TextTrackList* textTracks() const LIFETIME_BOUND { return m_textTracks.get(); }
     VideoTrackList* videoTracks() const LIFETIME_BOUND { return m_videoTracks.get(); }
@@ -976,7 +976,7 @@ private:
     bool mediaPlayerIsVideoFullscreenStandby() const final { return m_videoFullscreenStandby; }
     bool mediaPlayerShouldDisableSleep() const final { return shouldDisableSleep() == SleepType::Display; }
     bool mediaPlayerShouldCheckHardwareSupport() const final;
-    const Vector<ContentType>& mediaContentTypesRequiringHardwareSupport() const final;
+    const Vector<MIMEType>& mediaContentTypesRequiringHardwareSupport() const final;
     const std::optional<Vector<String>>& allowedMediaContainerTypes() const final;
     const std::optional<Vector<String>>& allowedMediaCodecTypes() const final;
     const std::optional<Vector<FourCC>>& allowedMediaVideoCodecIDs() const final;
@@ -1026,7 +1026,7 @@ private:
     void clearLazyLoadState();
     void resumeDeferredMediaResourceLoad();
     void queueLoadMediaResourceTask();
-    void loadResource(const URL&, const ContentType&);
+    void loadResource(const URL&, const std::optional<MIMEType>&, MIMETypeWasInferredFromExtension = MIMETypeWasInferredFromExtension::No);
     void scheduleNextSourceChild();
     void loadNextSourceChild();
     enum class ShouldDestroyMediaPlayer : bool { No, Yes };
@@ -1038,7 +1038,7 @@ private:
     void waitForSourceChange();
     void prepareToPlay();
 
-    URL selectNextSourceChild(ContentType*, InvalidURLAction);
+    URL selectNextSourceChild(std::optional<MIMEType>*, InvalidURLAction);
 
     NODELETE bool ignoreTrackDisplayUpdateRequests() const;
     NODELETE void beginIgnoringTrackDisplayUpdateRequests();
@@ -1067,7 +1067,7 @@ private:
 
     // These "internal" functions do not check user gesture restrictions.
     void playInternal();
-    void pauseInternal(bool dispatchPauseEvent = true);
+    void pauseInternal();
     void completePlayInternal();
 
     void playIfPermitted(MediaElementSession::ForAutoplay);
@@ -1155,6 +1155,7 @@ private:
     bool isNowPlayingEligible() const final;
     std::optional<NowPlayingInfo> nowPlayingInfo() const final;
     WeakPtr<PlatformMediaSessionInterface> selectBestMediaSession(const Vector<WeakPtr<PlatformMediaSessionInterface>>&, PlatformMediaSession::PlaybackControlsPurpose) final;
+    NowPlayingSelectionState nowPlayingSelectionState(const Vector<WeakPtr<PlatformMediaSessionInterface>>&) final;
 
     void visibilityAdjustmentStateDidChange() final;
     void pageMutedStateDidChange() override;
@@ -1630,11 +1631,11 @@ inline HTMLMediaElement* MediaElementSession::element() const
 namespace WTF {
 
 template<> struct LogArgument<WebCore::HTMLMediaElement::AutoplayEventPlaybackState> {
-    static String toString(WebCore::HTMLMediaElement::AutoplayEventPlaybackState reason) { return convertEnumerationToString(reason); }
+    static RefPtr<StringImpl> toString(WebCore::HTMLMediaElement::AutoplayEventPlaybackState reason) { return convertEnumerationToString(reason).releaseImpl(); }
 };
 
 template<> struct LogArgument<WebCore::HTMLMediaElement::SpeechSynthesisState> {
-    static String toString(WebCore::HTMLMediaElement::SpeechSynthesisState state) { return convertEnumerationToString(state); }
+    static RefPtr<StringImpl> toString(WebCore::HTMLMediaElement::SpeechSynthesisState state) { return convertEnumerationToString(state).releaseImpl(); }
 };
 
 } // namespace WTF

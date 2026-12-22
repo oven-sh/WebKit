@@ -29,12 +29,12 @@
 #include "ContainerNodeAlgorithms.h"
 #include "ContainerNodeInlines.h"
 #include "ElementInlines.h"
-#include "HTMLImageElement.h"
 #include "HTMLLabelElement.h"
 #include "HTMLMapElement.h"
 #include "HTMLNameCollection.h"
 #include "TreeScopeInlines.h"
 #include "TypedElementDescendantIteratorInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -152,8 +152,9 @@ inline Vector<WeakRef<Element, WeakPtrImplWithEventTargetData>>* TreeScopeOrdere
     ASSERT_WITH_SECURITY_IMPLICATION(!key.isNull());
     m_map.checkConsistency();
 
-    auto mapIterator = m_map.find(key);
-    if (mapIterator == m_map.end())
+    Borrow map { m_map };
+    auto mapIterator = map->find(key);
+    if (mapIterator == map->end())
         return nullptr;
 
     auto& entry = mapIterator->value;
@@ -192,15 +193,6 @@ RefPtr<HTMLMapElement> TreeScopeOrderedMap::getElementByMapName(const AtomString
     return downcast<HTMLMapElement>(get(key, scope, [] (const AtomString& key, const Element& element) {
         auto* mapElement = dynamicDowncast<HTMLMapElement>(element);
         return mapElement && (mapElement->getName() == key || mapElement->getIdAttribute() == key);
-    }));
-}
-
-RefPtr<HTMLImageElement> TreeScopeOrderedMap::getElementByUsemap(const AtomString& key, const TreeScope& scope) const
-{
-    return downcast<HTMLImageElement>(get(key, scope, [] (const AtomString& key, const Element& element) {
-        // FIXME: HTML5 specification says we should match both image and object elements.
-        auto* imageElement = dynamicDowncast<HTMLImageElement>(element);
-        return imageElement && imageElement->matchesUsemap(key);
     }));
 }
 

@@ -28,11 +28,14 @@
 #include "BorderShapePainter.h"
 #include "BoxDecorationPainter.h"
 #include "BoxHitTester.h"
+#include "DisplayIteratorBox.h"
 #include "GraphicsContext.h"
 #include "HitTestResult.h"
 #include "LayoutRepainter.h"
 #include "LocalFrame.h"
 #include "NaturalDimensions.h"
+#include "ObjectSizeNegotiation.h"
+#include "OutlinePainter.h"
 #include "Page.h"
 #include "PaintContentsClip.h"
 #include "PaintDispatcher.h"
@@ -66,9 +69,6 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderSVGRoot);
 
-const int defaultWidth = 300;
-const int defaultHeight = 150;
-
 RenderSVGRoot::RenderSVGRoot(SVGSVGElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderReplaced(Type::SVGRoot, element, WTF::move(style))
 {
@@ -76,9 +76,9 @@ RenderSVGRoot::RenderSVGRoot(SVGSVGElement& element, UniqueRef<Style::ComputedSt
     LayoutSize intrinsicSize(computeIntrinsicSize());
     Ref svgElement = svgSVGElement();
     if (!svgElement->hasIntrinsicWidth())
-        intrinsicSize.setWidth(defaultWidth);
+        intrinsicSize.setWidth(ObjectSizeNegotiation::defaultObjectSize.width());
     if (!svgElement->hasIntrinsicHeight())
-        intrinsicSize.setHeight(defaultHeight);
+        intrinsicSize.setHeight(ObjectSizeNegotiation::defaultObjectSize.height());
     setIntrinsicSize(intrinsicSize);
 }
 
@@ -162,7 +162,7 @@ bool RenderSVGRoot::isEmbeddedThroughFrameContainingSVGDocument() const
     // but we only negotiate if we're in an SVG document inside object/embed, not iframe.
     if (!frame().ownerRenderer() || !frame().ownerRenderer()->isRenderEmbeddedObject() || !isDocumentElementRenderer())
         return false;
-    return frame().document()->isSVGDocument();
+    return documentState().isSVGDocument();
 }
 
 LayoutUnit RenderSVGRoot::computeReplacedLogicalWidth(IsComputingIntrinsicSize isComputingIntrinsicSize) const
@@ -182,7 +182,7 @@ LayoutUnit RenderSVGRoot::computeReplacedLogicalWidth(IsComputingIntrinsicSize i
         if (!element->hasIntrinsicWidth()) {
             FloatSize viewBoxSize = element->currentViewBoxRect().size();
             if (!viewBoxSize.isEmpty()) {
-                float height = element->hasIntrinsicHeight() ? element->intrinsicHeight() : defaultHeight;
+                float height = element->hasIntrinsicHeight() ? element->intrinsicHeight() : ObjectSizeNegotiation::defaultObjectSize.height();
                 double ratio = viewBoxSize.width() / viewBoxSize.height();
                 return computeReplacedLogicalWidthRespectingMinMaxWidth(LayoutUnit(height * ratio), isComputingIntrinsicSize);
             }
@@ -359,7 +359,7 @@ void RenderSVGRoot::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
             return;
     }
 
-    Paint::paintWithContentsClip(*this, paintInfo, adjustedPaintOffset, [&](PaintInfo& paintInfo) {
+    Paint::paintWithContentsClip(*DisplayIterator::rootBoxFor(*this), paintInfo, adjustedPaintOffset, [&](PaintInfo& paintInfo) {
         paintContentsAndDecorations(paintInfo, adjustedPaintOffset);
     });
 
@@ -375,7 +375,7 @@ void RenderSVGRoot::paintContentsAndDecorations(PaintInfo& paintInfo, const Layo
 {
     if ((paintInfo.phase == PaintPhase::BlockBackground || paintInfo.phase == PaintPhase::ChildBlockBackground) && usedStyle().visibility() == UsedVisibility::Visible) {
         if (hasVisibleBoxDecorations())
-            Paint::BoxDecorationPainter { *this, paintInfo, paintOffset }.paintBoxDecorations();
+            Paint::BoxDecorationPainter { *DisplayIterator::rootBoxFor(*this), paintInfo, paintOffset }.paintBoxDecorations();
     }
 
     if (paintInfo.phase == PaintPhase::Mask && usedStyle().visibility() == UsedVisibility::Visible) {
@@ -397,7 +397,7 @@ void RenderSVGRoot::paintContentsAndDecorations(PaintInfo& paintInfo, const Layo
         auto borderRect = LayoutRect(paintOffset, borderBoxSize());
         auto usedStyle = this->usedStyle();
         auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(usedStyle, borderRect);
-        protect(paintInfo.eventRegionContext())->unite(borderShape.deprecatedPixelSnappedRoundedRect(document().deviceScaleFactor()), *this, usedStyle.computedStyle(), false, EventRegionContext::ContributeToInteractionRegions::No);
+        protect(paintInfo.eventRegionContext())->unite(borderShape.deprecatedPixelSnappedRoundedRect(documentState().deviceScaleFactor), *this, usedStyle.computedStyle(), false, EventRegionContext::ContributeToInteractionRegions::No);
     }
 
     if (paintInfo.paintRootBackgroundOnly())
@@ -432,7 +432,7 @@ void RenderSVGRoot::paintContentsAndDecorations(PaintInfo& paintInfo, const Layo
         paintContents(paintInfo, scrolledOffset);
 
     if ((paintInfo.phase == PaintPhase::Outline || paintInfo.phase == PaintPhase::SelfOutline) && hasOutline() && usedStyle().visibility() == UsedVisibility::Visible)
-        paintOutline(paintInfo, LayoutRect(paintOffset, borderBoxSize()));
+        Paint::OutlinePainter { paintInfo }.paintOutline(*this, LayoutRect(paintOffset, borderBoxSize()));
 }
 
 void RenderSVGRoot::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
@@ -453,7 +453,7 @@ void RenderSVGRoot::paintContents(PaintInfo& paintInfo, const LayoutPoint& paint
     paintInfoForChild.updateSubtreePaintRootForChildren(this);
     for (CheckedRef child : childrenOfType<RenderElement>(*this)) {
         if (!child->hasSelfPaintingLayer())
-            Paint::paint(child.get(), paintInfoForChild, paintOffset);
+            Paint::paintSVG(child.get(), paintInfoForChild, paintOffset);
     }
 }
 
@@ -507,8 +507,10 @@ void RenderSVGRoot::updateFromStyle()
 
     // Additionally update style of the anonymous RenderSVGViewportContainer,
     // which handles zoom / pan / viewBox transformations.
-    if (CheckedPtr viewportContainer = this->viewportContainer())
+    if (CheckedPtr viewportContainer = this->viewportContainer()) {
         viewportContainer->updateFromStyle();
+        viewportContainer->updateCachedNominalTransform();
+    }
 
     if (shouldApplyViewportClip())
         setHasNonVisibleOverflow();
@@ -538,7 +540,7 @@ bool RenderSVGRoot::nodeAtPoint(const HitTestRequest& request, HitTestResult& re
     // If we didn't early exit above, we've just hit the container <svg> element. Unlike SVG 1.1, 2nd Edition allows container elements to be hit.
     if ((hitTestAction == HitTestAction::BlockBackground || hitTestAction == HitTestAction::ChildBlockBackground) && visibleToHitTesting(request)) {
         LayoutRect boundsRect(adjustedLocation, borderBoxSize());
-        if (locationInContainer.intersects(boundsRect) && Paint::BoxHitTester::hitTestBorderRadius(*this, locationInContainer, accumulatedOffset)) {
+        if (locationInContainer.intersects(boundsRect) && Paint::BoxHitTester::hitTestBorderContour(*DisplayIterator::rootBoxFor(*this), locationInContainer, adjustedLocation)) {
             updateHitTestResult(result, physicalToBlockStartRelative(locationInContainer.point() - toLayoutSize(adjustedLocation)));
             if (result.addNodeToListBasedTestResult(protect(nodeForHitTest()).get(), request, locationInContainer, boundsRect) == HitTestProgress::Stop)
                 return true;

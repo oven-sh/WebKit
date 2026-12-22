@@ -45,6 +45,7 @@
 #include "RenderLayerCompositor.h"
 #include "RenderObjectInlines.h"
 #include "RenderView.h"
+#include "Settings.h"
 #include "StyleBuilderState.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleComputedStyle+SettersInlines.h"
@@ -521,23 +522,45 @@ void AnchorPositionEvaluator::addAnchorFunctionScrollCompensatedAxis(Style::Comp
     style.setAnchorFunctionScrollCompensatedAxes(axes);
 }
 
-static LayoutRect boundingRectForFragmentedAnchor(const RenderBoxModelObject& anchorBox, const RenderLayerModelObject& containingBlock, const RenderFragmentedFlow& fragmentedFlow)
+static LayoutRect fragmentsBoundingBoxInFragmentedFlowCoordinates(const RenderBoxModelObject& anchorBox, const RenderFragmentedFlow& fragmentedFlow)
 {
-    // Compute the bounding box of the fragments.
-    // Location is relative to the fragmented flow.
-    CheckedPtr anchorRenderBox = dynamicDowncast<RenderBox>(&anchorBox);
-    if (!anchorRenderBox) {
-        // An inline box anchor is in the coordinate space of its block container.
-        anchorRenderBox = LayoutIntegration::LineLayout::blockContainer(anchorBox);
+    if (CheckedPtr anchorRenderBox = dynamicDowncast<RenderBox>(&anchorBox)) {
+        LayoutPoint offsetRelativeToFragmentedFlow = fragmentedFlow.mapFromLocalToFragmentedFlow(anchorRenderBox.get(), { }).location();
+        auto unfragmentedBorderBox = anchorBox.borderBoundingBox();
+        unfragmentedBorderBox.moveBy(offsetRelativeToFragmentedFlow);
+        fragmentedFlow.blockStartRelativeToPhysical(unfragmentedBorderBox); // Convert to RenderLayer coords.
+
+        auto fragmentsBoundingBox = fragmentedFlow.fragmentsBoundingBox(unfragmentedBorderBox);
+        fragmentedFlow.physicalToBlockStartRelative(fragmentsBoundingBox);
+
+        return fragmentsBoundingBox;
     }
 
-    LayoutPoint offsetRelativeToFragmentedFlow = fragmentedFlow.mapFromLocalToFragmentedFlow(anchorRenderBox.get(), { }).location();
-    auto unfragmentedBorderBox = anchorBox.borderBoundingBox();
-    unfragmentedBorderBox.moveBy(offsetRelativeToFragmentedFlow);
-    fragmentedFlow.blockStartRelativeToPhysical(unfragmentedBorderBox); // Convert to RenderLayer coords.
+    ASSERT(anchorBox.isInlineBox());
 
-    auto fragmentsBoundingBox = fragmentedFlow.fragmentsBoundingBox(unfragmentedBorderBox);
-    fragmentedFlow.physicalToBlockStartRelative(fragmentsBoundingBox); // Convert to RenderBox coords.
+    CheckedPtr blockContainer = LayoutIntegration::LineLayout::blockContainer(anchorBox);
+    LayoutPoint offsetRelativeToFragmentedFlow = fragmentedFlow.mapFromLocalToFragmentedFlow(blockContainer.get(), { }).location();
+
+    // anchorBox could consist of multiple inline boxes, so anchorBox's fragments bounding box
+    // contains the fragments bounding boxes of each inline box.
+    LayoutRect allFragmentsBoundingBox;
+    for (auto box : InlineIterator::inlineBoxesFor(anchorBox)) {
+        // Compute box location before fragmentation.
+        auto unfragmentedBoxRect = box.blockStartRelativePhysicalRect();
+        unfragmentedBoxRect.moveBy(offsetRelativeToFragmentedFlow);
+        fragmentedFlow.blockStartRelativeToPhysical(unfragmentedBoxRect);
+
+        auto fragmentsBoundingBox = fragmentedFlow.fragmentsBoundingBox(LayoutRect { unfragmentedBoxRect });
+        allFragmentsBoundingBox.unite(fragmentsBoundingBox);
+    }
+
+    fragmentedFlow.physicalToBlockStartRelative(allFragmentsBoundingBox);
+    return allFragmentsBoundingBox;
+}
+
+static LayoutRect boundingRectForFragmentedAnchor(const RenderBoxModelObject& anchorBox, const RenderLayerModelObject& containingBlock, const RenderFragmentedFlow& fragmentedFlow)
+{
+    auto fragmentsBoundingBox = fragmentsBoundingBoxInFragmentedFlowCoordinates(anchorBox, fragmentedFlow);
 
     // Now convert to physical coordinates (top/left origin) and walk up.
     // RenderFragmentedFlow doesn't have a usable frame rect, so use its container's content rect.
@@ -570,12 +593,9 @@ LayoutRect AnchorPositionEvaluator::computeAnchorRectRelativeToContainingBlock(C
 {
     // Fragmented flows are a little tricky to deal with. One example of a fragmented
     // flow is a block anchor element that is "fragmented" or split across multiple columns
-    // as a result of multi-column layout. In this case, we need to compute "the axis-aligned
-    // bounding rectangle of the fragments' border boxes" and make that our anchorHeight/Width.
-    // We also need to adjust the anchor's top left location to match that of the bounding box
-    // instead of the first fragment.
-    if (CheckedPtr fragmentedFlow = anchor->enclosingFragmentedFlow();
-        fragmentedFlow && fragmentedFlow->isDescendantOf(&containingBlock))
+    // as a result of multi-column layout. In this case, the anchor rect is the "axis-aligned
+    // bounding rectangle of the fragments' border boxes".
+    if (CheckedPtr fragmentedFlow = anchor->enclosingFragmentedFlow(); fragmentedFlow && fragmentedFlow->isDescendantOf(&containingBlock))
         return boundingRectForFragmentedAnchor(anchor, containingBlock, *fragmentedFlow);
 
     auto anchorBox = boxBoundingBoxInContainer(anchor, containingBlock);
@@ -826,7 +846,7 @@ CheckedPtr<RenderBoxModelObject> AnchorPositionEvaluator::findAnchorForAnchorFun
     auto resolvedAnchorName = ResolvedScopedName::createFromScopedName(styleable.element, *scopedAnchorName);
 
     // Collect anchor names that this element refers to in anchor() or anchor-size()
-    bool isNewAnchorName = anchorPositionedState.anchorNames.add(resolvedAnchorName).isNewEntry;
+    bool isNewAnchorName = anchorPositionedState.anchorNames.add(resolvedAnchorName, scopedAnchorName->scopeOrdinal).isNewEntry;
 
     // If anchor resolution has progressed past FindAnchors, and we pick up a new anchor name, set the
     // stage back to FindAnchors. This restarts the resolution process to resolve newly added names.
@@ -1215,19 +1235,30 @@ static RefPtr<Element> findImplicitAnchor(const Styleable& anchorPositioned)
     return nullptr;
 }
 
-static RefPtr<Element> findLastAcceptableAnchorWithName(ResolvedScopedName anchorName, const Styleable& anchorPositioned, const AnchorsForAnchorName& anchorsForAnchorName)
+static RefPtr<Element> findLastAcceptableAnchorWithName(ResolvedScopedName anchorName, ScopeOrdinal scopeOrdinal, const Styleable& anchorPositioned, const AnchorsForAnchorName& anchorsForAnchorName)
 {
     if (anchorName.name() == implicitAnchorElementName().name)
         return findImplicitAnchor(anchorPositioned);
 
-    const auto& anchors = anchorsForAnchorName.get(anchorName);
+    auto findInScope = [&](ResolvedScopedName scopedName) -> RefPtr<Element> {
+        const auto& anchors = anchorsForAnchorName.get(scopedName);
 
-    for (auto& anchor : anchors | std::views::reverse) {
-        if (isAcceptableAnchorElement(protect(anchor.get()), anchorPositioned, anchorName))
-            return anchor->element();
-    }
+        for (auto& anchor : anchors | std::views::reverse) {
+            if (isAcceptableAnchorElement(protect(anchor.get()), anchorPositioned, scopedName))
+                return anchor->element();
+        }
 
-    return { };
+        return { };
+    };
+
+    if (!anchorPositioned.element->document().settings().cssAnchorNameHigherTreeEnabled())
+        return findInScope(anchorName);
+
+    // An anchor name is a loosely matched tree-scoped name, so a reference may match a name
+    // declared in the same tree or an ancestor tree. https://drafts.csswg.org/css-shadow-1/#tree-scoped-name
+    return resolveTreeScopedReference(anchorPositioned.element, { anchorName.name(), scopeOrdinal }, [&](const Scope& scope, const ScopedName&) {
+        return findInScope({ anchorName.name(), scope.identifier() });
+    });
 }
 
 static AnchorsForAnchorName collectAnchorsForAnchorName(const Document& document)
@@ -1267,12 +1298,12 @@ static AnchorsForAnchorName collectAnchorsForAnchorName(const Document& document
     return anchorsForAnchorName;
 }
 
-static AnchorElements findAnchorsForAnchorPositionedElement(const Styleable& anchorPositioned, const HashSet<ResolvedScopedName>& anchorNames, const AnchorsForAnchorName& anchorsForAnchorName)
+static AnchorElements findAnchorsForAnchorPositionedElement(const Styleable& anchorPositioned, const HashMap<ResolvedScopedName, ScopeOrdinal>& anchorNames, const AnchorsForAnchorName& anchorsForAnchorName)
 {
     AnchorElements anchorElements;
 
-    for (auto& anchorName : anchorNames) {
-        auto anchor = findLastAcceptableAnchorWithName(anchorName, anchorPositioned, anchorsForAnchorName);
+    for (auto& [anchorName, scopeOrdinal] : anchorNames) {
+        auto anchor = findLastAcceptableAnchorWithName(anchorName, scopeOrdinal, anchorPositioned, anchorsForAnchorName);
         anchorElements.add(anchorName, anchor);
     }
 
@@ -1415,7 +1446,7 @@ void AnchorPositionEvaluator::updateAnchorPositionedStateForDefaultAnchorAndPosi
         if (auto anchorName = defaultAnchorName(style)) {
             // Always resolve the default anchor. Even if nothing is anchored to it we need it to compute the scroll compensation.
             auto resolvedDefaultAnchor = ResolvedScopedName::createFromScopedName(element, *anchorName);
-            if (state.anchorNames.add(resolvedDefaultAnchor).isNewEntry) {
+            if (state.anchorNames.add(resolvedDefaultAnchor, anchorName->scopeOrdinal).isNewEntry) {
                 // If anchor resolution has progressed past FindAnchors, and we pick up a new anchor name, set the
                 // stage back to FindAnchors. This restarts the resolution process to resolve newly added names.
                 state.stage = AnchorPositionResolutionStage::FindAnchors;
@@ -1663,6 +1694,11 @@ bool AnchorPositionEvaluator::overflowsInsetModifiedContainingBlock(const Render
     auto blockConstraints = PositionedLayoutConstraints { anchoredBox, LogicalBoxAxis::Block };
     inlineConstraints.computeInsets();
     blockConstraints.computeInsets();
+
+    // https://drafts.csswg.org/css-anchor-position-1/#determine-position-fallback-styles
+    // "If cb rect was negative-size in either axis and corrected into zero-size, continue."
+    if (inlineConstraints.insetModifiedContainingRangeWasNegative() || blockConstraints.insetModifiedContainingRangeWasNegative())
+        return true;
 
     auto anchorInlineSize = anchoredBox.logicalWidth() + anchoredBox.marginStart(anchoredBox.writingMode()) + anchoredBox.marginEnd(anchoredBox.writingMode());
     auto anchorBlockSize = anchoredBox.logicalHeight() + anchoredBox.marginBefore(anchoredBox.writingMode()) + anchoredBox.marginAfter(anchoredBox.writingMode());

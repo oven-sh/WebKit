@@ -152,7 +152,7 @@ ResourceError ServiceWorkerJob::validateServiceWorkerResponse(const ServiceWorke
         // Last part of the path is the script's filename.
         maxScopeString = path.left(path.reverseFind('/') + 1).toString();
     } else {
-        auto maxScope = URL(jobData.scriptURL, serviceWorkerAllowed);
+        auto maxScope = URL(jobData.scriptURL, serviceWorkerAllowed.impl());
         if (SecurityOrigin::create(maxScope)->isSameOriginAs(SecurityOrigin::create(jobData.scriptURL)))
             maxScopeString = maxScope.path().toString();
     }
@@ -199,7 +199,7 @@ void ServiceWorkerJob::notifyFinished(std::optional<ScriptExecutionContextIdenti
     if (RefPtr client = m_client.get()) {
         auto& error = scriptLoader->error();
         ASSERT(!error.isNull());
-        client->jobFailedLoadingScript(*this, error, Exception { error.isAccessControl() ? ExceptionCode::SecurityError : ExceptionCode::TypeError, makeString("Script "_s, scriptLoader->url().string(), " load failed"_s) });
+        client->jobFailedLoadingScript(*this, error, Exception { error.isAccessControl() ? ExceptionCode::SecurityError : ExceptionCode::TypeError, makeString("Script "_s, protect(scriptLoader->url().string()), " load failed"_s) });
     }
 }
 

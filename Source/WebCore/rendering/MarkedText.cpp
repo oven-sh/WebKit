@@ -117,14 +117,14 @@ Vector<MarkedText> MarkedText::collectForHighlights(const RenderText& renderer, 
     Vector<MarkedText> markedTexts;
     RenderHighlight renderHighlight;
     if (auto highlightRegistry = renderer.document().highlightRegistryIfExists()) {
-        for (auto& highlightName : highlightRegistry->highlightNames()) {
+        for (auto& [highlightName, highlight] : highlightRegistry->map()) {
             CheckedPtr renderStyle = renderer.lazyPseudoElementStyle({ PseudoElementType::Highlight, highlightName });
             if (!renderStyle)
                 continue;
             if (renderStyle->textDecorationLineInEffect().isNone() && phase == PaintPhase::Decoration)
                 continue;
-            RefPtr highlight = highlightRegistry->map().get(highlightName);
-            for (auto& highlightRange : highlight->highlightRangesFor(renderer)) {
+            Ref protectedHighlight = highlight;
+            for (Ref highlightRange : protectedHighlight->highlightRangesFor(renderer)) {
                 if (!renderHighlight.setRenderRange(highlightRange))
                     continue;
                 if (auto* staticRange = dynamicDowncast<StaticRange>(highlightRange->range()); staticRange
@@ -132,7 +132,7 @@ Vector<MarkedText> MarkedText::collectForHighlights(const RenderText& renderer, 
                     continue;
                 // FIXME: Potentially move this check elsewhere, to where we collect this range information.
                 auto hasRenderer = [&] {
-                    IntersectingNodeRange nodes(makeSimpleRange(highlightRange->range()));
+                    IntersectingNodeRange nodes(makeSimpleRange(protect(highlightRange->range())));
                     for (Ref iterator : nodes) {
                         if (iterator->renderer())
                             return true;
@@ -190,7 +190,7 @@ Vector<MarkedText> MarkedText::collectForHighlights(const RenderText& renderer, 
     return markedTexts;
 }
 
-Vector<MarkedText> MarkedText::collectForDocumentMarkers(const RenderText& renderer, const TextBoxSelectableRange& selectableRange, PaintPhase phase)
+Vector<MarkedText> MarkedText::collectForDocumentMarkers(const RenderText& renderer, const TextBoxSelectableRange& selectableRange, PaintPhase phase, OptionSet<PaintBehavior> paintBehavior)
 {
     if (!renderer.textNode())
         return { };
@@ -237,6 +237,8 @@ Vector<MarkedText> MarkedText::collectForDocumentMarkers(const RenderText& rende
         switch (marker->type()) {
         case DocumentMarkerType::Grammar:
         case DocumentMarkerType::Spelling:
+            if (paintBehavior.contains(PaintBehavior::RecordCanvasDrawable))
+                continue;
             break;
         case DocumentMarkerType::CorrectionIndicator:
 #if ENABLE(WRITING_TOOLS)
@@ -248,7 +250,7 @@ Vector<MarkedText> MarkedText::collectForDocumentMarkers(const RenderText& rende
         // FIXME: Remove the PLATFORM(IOS_FAMILY)-guard.
         case DocumentMarkerType::DictationPhraseWithAlternatives:
 #endif
-            if (phase != MarkedText::PaintPhase::Decoration)
+            if (phase != MarkedText::PaintPhase::Decoration || paintBehavior.contains(PaintBehavior::RecordCanvasDrawable))
                 continue;
             break;
         case DocumentMarkerType::TextMatch:

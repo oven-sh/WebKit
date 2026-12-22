@@ -348,6 +348,7 @@ jobs:
           sparse-checkout: |
             Source/JavaScriptCore
             Source/WTF/Scripts
+            Source/WTF/wtf/text
             Tools/Scripts
       - name: Install the Bun of Dockerfile
         run: |

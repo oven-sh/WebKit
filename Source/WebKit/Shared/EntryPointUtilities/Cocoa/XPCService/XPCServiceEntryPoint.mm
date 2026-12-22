@@ -127,37 +127,41 @@ bool XPCServiceInitializerDelegate::getExtraInitializationData(HashMap<String, S
 {
     OSObjectPtr<xpc_object_t> extraDataInitializationDataObject = xpc_dictionary_get_value(m_initializerMessage.get(), "extra-initialization-data");
 
-    auto inspectorProcess = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "inspector-process"_s);
+    String inspectorProcess = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "inspector-process"_s);
     if (!inspectorProcess.isEmpty())
         extraInitializationData.add("inspector-process"_s, inspectorProcess);
 
-    auto serviceWorkerProcess = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "service-worker-process"_s);
+    String serviceWorkerProcess = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "service-worker-process"_s);
     if (!serviceWorkerProcess.isEmpty())
         extraInitializationData.add("service-worker-process"_s, WTF::move(serviceWorkerProcess));
-    auto registrableDomain = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "registrable-domain"_s);
+    String registrableDomain = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "registrable-domain"_s);
     if (!registrableDomain.isEmpty())
         extraInitializationData.add("registrable-domain"_s, WTF::move(registrableDomain));
 
-    auto isPrewarmedProcess = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "is-prewarmed"_s);
+    String isPrewarmedProcess = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "is-prewarmed"_s);
     if (!isPrewarmedProcess.isEmpty())
         extraInitializationData.add("is-prewarmed"_s, isPrewarmedProcess);
 
-    auto isLockdownModeEnabled = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "enable-lockdown-mode"_s);
+    String isLockdownModeEnabled = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "enable-lockdown-mode"_s);
     if (!isLockdownModeEnabled.isEmpty())
         extraInitializationData.add("enable-lockdown-mode"_s, isLockdownModeEnabled);
     else {
-        auto enableEnhancedSecurity = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "enable-enhanced-security"_s);
-        if (!enableEnhancedSecurity.isEmpty())
+        String enableEnhancedSecurity = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "enable-enhanced-security"_s);
+        if (!enableEnhancedSecurity.isEmpty()) {
             extraInitializationData.add("enable-enhanced-security"_s, enableEnhancedSecurity);
+            String enableEnhancedSecurityBaselineJIT = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "enable-enhanced-security-baseline-jit"_s);
+            if (!enableEnhancedSecurityBaselineJIT.isEmpty())
+                extraInitializationData.add("enable-enhanced-security-baseline-jit"_s, enableEnhancedSecurityBaselineJIT);
+        }
     }
 
     if (!isClientSandboxed()) {
-        auto userDirectorySuffix = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "user-directory-suffix"_s);
+        String userDirectorySuffix = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "user-directory-suffix"_s);
         if (!userDirectorySuffix.isEmpty())
             extraInitializationData.add("user-directory-suffix"_s, userDirectorySuffix);
     }
 
-    auto alwaysRunsAtBackgroundPriority = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "always-runs-at-background-priority"_s);
+    String alwaysRunsAtBackgroundPriority = xpcDictionaryGetString(extraDataInitializationDataObject.get(), "always-runs-at-background-priority"_s);
     if (!alwaysRunsAtBackgroundPriority.isEmpty())
         extraInitializationData.add("always-runs-at-background-priority"_s, alwaysRunsAtBackgroundPriority);
 
@@ -199,7 +203,7 @@ void setOSTransaction(OSObjectPtr<os_transaction_t>&& transaction)
 }
 #endif
 
-void setJSCOptions(xpc_object_t initializerMessage, EnableLockdownMode enableLockdownMode, EnableEnhancedSecurity enableEnhancedSecurity, bool isWebContentProcess)
+void setJSCOptions(xpc_object_t initializerMessage, EnableLockdownMode enableLockdownMode, EnableEnhancedSecurity enableEnhancedSecurity, EnableEnhancedSecurityBaselineJIT enableEnhancedSecurityBaselineJIT, bool isWebContentProcess)
 {
     RELEASE_ASSERT(!g_jscConfig.initializeHasBeenCalled);
 
@@ -209,29 +213,36 @@ void setJSCOptions(xpc_object_t initializerMessage, EnableLockdownMode enableLoc
     // JSC::Options::initialize runs its customization callback only on the first
     // call, so every option has to be predetermined and set in a single call.
     bool lockdownMode = enableLockdownMode == EnableLockdownMode::Yes;
-    bool disableJIT = xpc_dictionary_get_bool(initializerMessage, "disable-jit") || enableEnhancedSecurity == EnableEnhancedSecurity::Yes;
+    // Recognize the Enhanced Security binary itself, so it never gets the full JIT if launched without enable-enhanced-security.
+    bool enhancedSecurity = enableEnhancedSecurity == EnableEnhancedSecurity::Yes
+        || WTF::processHasEntitlement("com.apple.private.webkit.enhanced-security"_s)
+        || StringView::fromLatin1(getprogname()).startsWith("com.apple.WebKit.WebContent.EnhancedSecurity"_s);
+    bool disableJIT = xpc_dictionary_get_bool(initializerMessage, "disable-jit");
+    bool enhancedSecurityBaselineJIT = enhancedSecurity && !disableJIT && enableEnhancedSecurityBaselineJIT == EnableEnhancedSecurityBaselineJIT::Yes
+        && JSC::ExecutableAllocator::isJITAllowedForProcess();
+    if (enhancedSecurity && !enhancedSecurityBaselineJIT)
+        disableJIT = true;
 
+    auto preset = JSC::Options::Preset::Default;
     if (lockdownMode) {
-        RELEASE_ASSERT(enableEnhancedSecurity == EnableEnhancedSecurity::No);
+        RELEASE_ASSERT(!enhancedSecurity);
+        preset = JSC::Options::Preset::LockdownMode;
         JSC::Options::machExceptionHandlerSandboxPolicy = JSC::Options::SandboxPolicy::Block;
-    }
+    } else if (enhancedSecurity)
+        preset = JSC::Options::Preset::EnhancedSecurity;
 
-    if (!lockdownMode && !disableJIT)
+    disableJIT = disableJIT || JSC::Options::presetDisablesJIT(preset);
+    if (preset == JSC::Options::Preset::Default && !disableJIT)
         return;
 
+    bool didCustomizeOptions = false;
     JSC::Options::initialize([&] {
-        if (lockdownMode) {
+        didCustomizeOptions = true;
+        if (disableJIT)
             JSC::ExecutableAllocator::disableJIT();
-            JSC::Options::useGenerationalGC() = false;
-            JSC::Options::useConcurrentGC() = false;
-            JSC::Options::useLLIntICs() = false;
-            JSC::Options::useWasm() = false;
-            JSC::Options::useZombieMode() = true;
-            JSC::Options::allowDoubleShape() = false;
-            JSC::Options::alwaysHaveABadTime() = true;
-        } else if (disableJIT)
-            JSC::ExecutableAllocator::disableJIT();
+        JSC::Options::applyPreset(preset);
     });
+    RELEASE_ASSERT(didCustomizeOptions);
 }
 
 void disableJSC(NOESCAPE WTF::CompletionHandler<void(void)>&& beforeFinalizeHandler)

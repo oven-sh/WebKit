@@ -30,11 +30,11 @@
 
 #include "Blob.h"
 #include "BlobEvent.h"
-#include "ContentType.h"
 #include "ContextDestructionObserverInlines.h"
 #include "Document.h"
 #include "DocumentPage.h"
 #include "EventNames.h"
+#include "MIMEType.h"
 #include "MediaRecorderErrorEvent.h"
 #include "MediaRecorderPrivate.h"
 #include "Page.h"
@@ -63,12 +63,14 @@ bool MediaRecorder::isTypeSupported(Document& document, const String& value)
     if (value.isEmpty())
         return true;
 
-    ContentType mimeType(value);
+    auto mimeType = MIMEType::parse(value);
+    if (!mimeType)
+        return false;
 #if PLATFORM(COCOA)
-    return MediaRecorderPrivateAVFImpl::isTypeSupported(document, mimeType);
+    return MediaRecorderPrivateAVFImpl::isTypeSupported(document, *mimeType);
 #elif USE(GSTREAMER)
     UNUSED_PARAM(document);
-    return MediaRecorderPrivateGStreamer::isTypeSupported(mimeType);
+    return MediaRecorderPrivateGStreamer::isTypeSupported(*mimeType);
 #endif
 #else
     UNUSED_PARAM(document);
@@ -211,7 +213,7 @@ ExceptionOr<void> MediaRecorder::startRecording(std::optional<unsigned> timeSlic
         });
     });
 
-    for (auto& track : borrow(m_tracks))
+    for (Ref track : borrow(m_tracks))
         track->addObserver(*this);
 
     m_state = RecordingState::Recording;
@@ -221,8 +223,9 @@ ExceptionOr<void> MediaRecorder::startRecording(std::optional<unsigned> timeSlic
     return { };
 }
 
-static inline Ref<BlobEvent> createDataAvailableEvent(ScriptExecutionContext* context, RefPtr<FragmentedSharedBuffer>&& buffer, const String& mimeType, double timeCode)
+static inline Ref<BlobEvent> createDataAvailableEvent(ScriptExecutionContext* context, RefPtr<FragmentedSharedBuffer>&& bufferMoveIn, const String& mimeType, double timeCode)
 {
+    const RefPtr buffer = WTF::move(bufferMoveIn);
     auto blob = buffer ? Blob::create(context, buffer->extractData(), mimeType) : Blob::create(context);
     return BlobEvent::create(eventNames().dataavailableEvent, BlobEvent::Init { { false, false, false }, WTF::move(blob), timeCode }, BlobEvent::IsTrusted::Yes);
 }
@@ -368,7 +371,7 @@ void MediaRecorder::stopRecordingInternal(CompletionHandler<void()>&& completion
         return;
     }
 
-    for (auto& track : borrow(m_tracks))
+    for (Ref track : borrow(m_tracks))
         track->removeObserver(*this);
 
     m_state = RecordingState::Inactive;

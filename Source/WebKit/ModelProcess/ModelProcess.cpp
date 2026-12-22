@@ -39,7 +39,6 @@
 #include "ModelProcessProxyMessages.h"
 #include "WebPageProxyMessages.h"
 #include "WebProcessPoolMessages.h"
-#include <WebCore/CommonAtomStrings.h>
 #include <WebCore/LogInitialization.h>
 #include <WebCore/MemoryRelease.h>
 #include <wtf/CallbackAggregator.h>
@@ -82,6 +81,11 @@ ModelProcess::ModelProcess(AuxiliaryProcessInitializationParameters&& parameters
 }
 
 ModelProcess::~ModelProcess() = default;
+
+const IPC::MessageTable& ModelProcess::messageTable() const
+{
+    return IPC::modelProcessMessageTable();
+}
 
 void ModelProcess::createModelConnectionToWebProcess(
     WebCore::ProcessIdentifier identifier,
@@ -226,7 +230,6 @@ void ModelProcess::initializeModelProcess(ModelProcessCreationParameters&& param
 #endif
 
     WTF::Thread::setCurrentThreadIsUserInitiated();
-    WebCore::initializeCommonAtomStrings();
 
     auto& memoryPressureHandler = MemoryPressureHandler::singleton();
     memoryPressureHandler.setLowMemoryHandler([this] (Critical critical, Synchronous synchronous) {

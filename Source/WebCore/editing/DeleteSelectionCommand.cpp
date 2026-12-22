@@ -104,7 +104,7 @@ NODELETE static bool isSpecialHTMLElement(const Node& node)
     if (renderer->style().floating() != Float::None)
         return true;
 
-    if (renderer->style().position() != PositionType::Static)
+    if (renderer->style().position() != Style::PositionType::Static)
         return true;
 
     return false;
@@ -782,7 +782,7 @@ void DeleteSelectionCommand::mergeParagraphs()
     if (!m_mergeBlocksAfterDelete) {
         if (m_pruneStartBlockIfNecessary) {
             // We aren't going to merge into the start block, so remove it if it's empty.
-            prune(m_startBlock.get());
+            prune(protect(m_startBlock).get());
             // Removing the start block during a deletion is usually an indication that we need
             // a placeholder, but not in this case.
             m_needPlaceholder = false;

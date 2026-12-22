@@ -80,7 +80,6 @@
 #import <WebCore/Chrome.h>
 #import <WebCore/ColorMac.h>
 #import <WebCore/CompositionHighlight.h>
-#import <WebCore/ConcreteObjectSize.h>
 #import <WebCore/ContainerNodeInlines.h>
 #import <WebCore/ContextMenu.h>
 #import <WebCore/ContextMenuController.h>
@@ -114,6 +113,7 @@
 #import <WebCore/HitTestResult.h>
 #import <WebCore/Image.h>
 #import <WebCore/ImageAdapter.h>
+#import <WebCore/ImageDrawDescriptor.h>
 #import <WebCore/KeyboardEvent.h>
 #import <WebCore/LegacyNSPasteboardTypes.h>
 #import <WebCore/LegacyWebArchive.h>
@@ -146,6 +146,7 @@
 #import <WebKitLegacy/DOMPrivate.h>
 #import <dlfcn.h>
 #import <limits>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFUtilitiesSPI.h>
 #import <pal/spi/cocoa/NSAttributedStringSPI.h>
 #import <pal/spi/cocoa/NSURLFileTypeMappingsSPI.h>
@@ -157,13 +158,13 @@
 #import <wtf/BlockObjCExceptions.h>
 #import <wtf/MainThread.h>
 #import <wtf/MathExtras.h>
-#import <wtf/NakedPtr.h>
 #import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/RunLoop.h>
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/SystemTracing.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/WeakObjCPtr.h>
+#import <wtf/WeakPtr.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
@@ -239,11 +240,11 @@ using WebEvent = NSEvent;
 const auto WebEventMouseDown = NSEventTypeLeftMouseDown;
 
 @interface WebMenuTarget : NSObject {
-    NakedPtr<WebCore::ContextMenuController> _menuController;
+    WeakPtr<WebCore::ContextMenuController> _menuController;
 }
 + (WebMenuTarget*)sharedMenuTarget;
-- (NakedPtr<WebCore::ContextMenuController>)menuController;
-- (void)setMenuController:(NakedPtr<WebCore::ContextMenuController>)menuController;
+- (WebCore::ContextMenuController*)menuController;
+- (void)setMenuController:(WebCore::ContextMenuController*)menuController;
 - (void)forwardContextMenuAction:(id)sender;
 @end
 
@@ -646,12 +647,12 @@ NODELETE static std::optional<NSInteger> toTag(WebCore::ContextMenuAction action
     return target.get();
 }
 
-- (NakedPtr<WebCore::ContextMenuController>)menuController
+- (WebCore::ContextMenuController*)menuController
 {
-    return _menuController;
+    return _menuController.get();
 }
 
-- (void)setMenuController:(NakedPtr<WebCore::ContextMenuController>)menuController
+- (void)setMenuController:(WebCore::ContextMenuController*)menuController
 {
     _menuController = menuController;
 }
@@ -673,7 +674,8 @@ NODELETE static std::optional<NSInteger> toTag(WebCore::ContextMenuAction action
         [[NSApplication sharedApplication] orderFrontColorPanel:nil];
         break;
     default:
-        _menuController->contextMenuItemSelected(*action, [sender title]);
+        if (CheckedPtr menuController = _menuController)
+            menuController->contextMenuItemSelected(*action, [sender title]);
         break;
     }
 }
@@ -1028,8 +1030,8 @@ struct WebHTMLViewInterpretKeyEventsParameters {
     RetainPtr<WebDataSource> dataSource;
 
 #if PLATFORM(MAC)
-    NakedPtr<WebCore::CachedImage> promisedDragTIFFDataSource;
-    std::optional<WebCore::ConcreteObjectSize> promisedDragTIFFDataConcreteObjectSize;
+    WeakPtr<WebCore::CachedImage> promisedDragTIFFDataSource;
+    std::optional<WebCore::ImageDrawDescriptor> promisedDragTIFFDataDescriptor;
 #endif
 
     SEL selectorForDoCommandBySelector;
@@ -1131,7 +1133,7 @@ NODELETE static NSControlStateValue kit(TriState state)
     dataSource = nil;
 #if PLATFORM(MAC)
     promisedDragTIFFDataSource = nullptr;
-    promisedDragTIFFDataConcreteObjectSize = std::nullopt;
+    promisedDragTIFFDataDescriptor = std::nullopt;
 #endif
 
     layerHostingView = nil;
@@ -2017,9 +2019,9 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     if ([type isEqualToString:WebCore::legacyRTFDPasteboardTypeSingleton()] && [[pasteboard types] containsObject:WebArchivePboardType]) {
         auto archive = adoptNS([[WebArchive alloc] initWithData:[pasteboard dataForType:WebArchivePboardType]]);
         [pasteboard _web_writePromisedRTFDFromArchive:archive.get() containsImage:[[pasteboard types] containsObject:WebCore::legacyTIFFPasteboardTypeSingleton()]];
-    } else if ([type isEqualToString:WebCore::legacyTIFFPasteboardTypeSingleton()] && _private->promisedDragTIFFDataSource && _private->promisedDragTIFFDataConcreteObjectSize) {
+    } else if ([type isEqualToString:WebCore::legacyTIFFPasteboardTypeSingleton()] && _private->promisedDragTIFFDataSource && _private->promisedDragTIFFDataDescriptor) {
         if (RefPtr image = protect(_private->promisedDragTIFFDataSource.get())->image())
-            [pasteboard setData:protect((__bridge NSData *)image->adapter().tiffRepresentation(WebCore::ImageDrawDescriptor { *_private->promisedDragTIFFDataConcreteObjectSize })) forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
+            [pasteboard setData:protect((__bridge NSData *)image->adapter().tiffRepresentation(*_private->promisedDragTIFFDataDescriptor)) forType:WebCore::legacyTIFFPasteboardTypeSingleton()];
         [self clearPromisedDragTIFFDataSource];
     }
 }
@@ -2587,7 +2589,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     [[NSNotificationCenter defaultCenter] 
             addObserver:self selector:@selector(markedTextUpdate:) 
                    name:WebMarkedTextUpdatedNotification object:nil];
-    auto notificationName = adoptNS([[NSString alloc] initWithCString:kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
+    RetainPtr notificationName = adoptNS([[NSString alloc] initWithCString:PAL::kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
     auto notificationBehavior = static_cast<CFNotificationSuspensionBehavior>(CFNotificationSuspensionBehaviorCoalesce | _CFNotificationObserverIsObjC);
     CFNotificationCenterAddObserver(protect(CFNotificationCenterGetDarwinNotifyCenter()), (__bridge const void *)(self), hardwareKeyboardAvailabilityChangedCallback, (__bridge CFStringRef)notificationName.get(), nullptr, notificationBehavior);
 #endif
@@ -2606,7 +2608,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 #if PLATFORM(IOS_FAMILY)
     [[NSNotificationCenter defaultCenter] removeObserver:self name:WebMarkedTextUpdatedNotification object:nil];
-    auto notificationName = adoptNS([[NSString alloc] initWithCString:kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
+    RetainPtr notificationName = adoptNS([[NSString alloc] initWithCString:PAL::kGSEventHardwareKeyboardAvailabilityChangedNotification encoding:NSUTF8StringEncoding]);
     CFNotificationCenterRemoveObserver(protect(CFNotificationCenterGetDarwinNotifyCenter()), (__bridge const void *)(self), (__bridge CFStringRef)notificationName.get(), nullptr);
 #endif
 
@@ -2653,9 +2655,8 @@ static String commandNameForSelector(SEL selector)
 {
     // Check the exception map first.
     static const SelectorNameMap* exceptionMap = createSelectorExceptionMap();
-    SelectorNameMap::const_iterator it = exceptionMap->find(selector);
-    if (it != exceptionMap->end())
-        return it->value;
+    if (auto commandName = exceptionMap->getOptional(selector))
+        return *commandName;
 
     // Remove the trailing colon.
     // No need to capitalize the command name since Editor command names are
@@ -3713,7 +3714,7 @@ static RetainPtr<NSArray> customMenuFromDefaultItems(WebView *webView, const Web
 
     // Match behavior of other browsers by sending a mousedown event for right clicks.
     _private->handlingMouseDownEvent = YES;
-    page->contextMenuController().clearContextMenu();
+    protect(page->contextMenuController())->clearContextMenu();
     coreFrame->eventHandler().mouseDown(event, [[self _webView] _pressureEvent]);
     BOOL handledEvent = coreFrame->eventHandler().sendContextMenuEvent(WebCore::PlatformEventFactory::createPlatformMouseEvent(event, [[self _webView] _pressureEvent], protect(page->chrome().platformPageClient())));
     _private->handlingMouseDownEvent = NO;
@@ -3747,7 +3748,7 @@ static RetainPtr<NSArray> customMenuFromDefaultItems(WebView *webView, const Web
         }
     }
 
-    [[WebMenuTarget sharedMenuTarget] setMenuController:&page->contextMenuController()];
+    [[WebMenuTarget sharedMenuTarget] setMenuController:protect(page->contextMenuController()).ptr()];
     
     return menu.autorelease();
 }
@@ -3946,7 +3947,7 @@ static BOOL currentScrollIsBlit(NSView *clipView)
 
 #ifdef LOG_TIMES
     double thisTime = CFAbsoluteTimeGetCurrent() - start;
-    LOG(Timing, "%s draw seconds = %f", makeUTF8CString(widget->part()->baseURL().URL()), thisTime);
+    LOG(Timing, "%s draw seconds = %f", widget->part()->baseURL().URL(), thisTime);
 #endif
 
 #if PLATFORM(MAC)
@@ -5962,7 +5963,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 #if PLATFORM(MAC)
 
-- (BOOL)_interpretKeyEvent:(NakedPtr<WebCore::KeyboardEvent>)event savingCommands:(BOOL)savingCommands
+- (BOOL)_interpretKeyEvent:(WebCore::KeyboardEvent*)event savingCommands:(BOOL)savingCommands
 {
     ASSERT(core([self _frame]) == downcast<WebCore::Node>(event->target())->document().frame());
     ASSERT(!savingCommands || event->keypressCommands().isEmpty()); // Save commands once for each event.
@@ -6091,15 +6092,15 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 #if PLATFORM(MAC)
 
-- (void)setPromisedDragTIFFDataSource:(NakedPtr<WebCore::CachedImage>)source concreteObjectSize:(WebCore::ConcreteObjectSize)concreteObjectSize
+- (void)setPromisedDragTIFFDataSource:(WebCore::CachedImage*)source descriptor:(const WebCore::ImageDrawDescriptor&)descriptor
 {
-    if (RefPtr cachedImage = source.get())
+    if (RefPtr cachedImage = source)
         cachedImage->addClient(promisedDataClientSingleton());
     
     if (RefPtr cachedImage = _private->promisedDragTIFFDataSource.get())
         cachedImage->removeClient(promisedDataClientSingleton());
     _private->promisedDragTIFFDataSource = source;
-    _private->promisedDragTIFFDataConcreteObjectSize = concreteObjectSize;
+    _private->promisedDragTIFFDataDescriptor = descriptor;
 }
 
 - (void)clearPromisedDragTIFFDataSource
@@ -6107,7 +6108,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     if (RefPtr cachedImage = _private->promisedDragTIFFDataSource.get())
         cachedImage->removeClient(promisedDataClientSingleton());
     _private->promisedDragTIFFDataSource = nullptr;
-    _private->promisedDragTIFFDataConcreteObjectSize = std::nullopt;
+    _private->promisedDragTIFFDataDescriptor = std::nullopt;
 }
 
 #endif

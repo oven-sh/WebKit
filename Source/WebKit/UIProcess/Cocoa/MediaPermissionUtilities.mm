@@ -45,6 +45,7 @@
 #import <WebCore/ProcessIdentifier.h>
 #import <WebCore/SecurityOriginData.h>
 #import <mutex>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
 #import <wtf/Function.h>
@@ -223,13 +224,13 @@ bool checkUsageDescriptionStringForType(MediaPermissionType type)
 {
     switch (type) {
     case MediaPermissionType::Audio:
-        static TCCAccessPreflightResult audioAccess = TCCAccessPreflight(get_TCC_kTCCServiceMicrophoneSingleton(), NULL);
+        static TCCAccessPreflightResult audioAccess = TCCAccessPreflight(PAL::kTCCServiceMicrophone, NULL);
         if (audioAccess == kTCCAccessPreflightGranted)
             return true;
         static bool hasMicrophoneDescriptionString= dynamic_objc_cast<NSString>(NSBundle.mainBundle.infoDictionary[@"NSMicrophoneUsageDescription"]).length > 0;
         return hasMicrophoneDescriptionString;
     case MediaPermissionType::Video:
-        static TCCAccessPreflightResult videoAccess = TCCAccessPreflight(get_TCC_kTCCServiceCameraSingleton(), NULL);
+        static TCCAccessPreflightResult videoAccess = TCCAccessPreflight(PAL::kTCCServiceCamera, NULL);
         if (videoAccess == kTCCAccessPreflightGranted)
             return true;
         static bool hasCameraDescriptionString = dynamic_objc_cast<NSString>(NSBundle.mainBundle.infoDictionary[@"NSCameraUsageDescription"]).length > 0;
@@ -245,7 +246,7 @@ bool checkUsageDescriptionStringForSpeechRecognition()
 static RetainPtr<NSString> visibleDomain(const String& host)
 {
     auto domain = WTF::URLHelpers::userVisibleURL(makeUTF8CString(host).span());
-    return startsWithLettersIgnoringASCIICase(domain, "www."_s) ? StringView(domain).substring(4).createNSString() : domain.createNSString();
+    return startsWithLettersIgnoringASCIICase(domain, "www."_s) ? StringView(domain).substring(4).createNSString() : createNSString(domain);
 }
 
 RetainPtr<NSString> applicationVisibleNameFromOrigin(const WebCore::SecurityOriginData& origin)
@@ -905,6 +906,9 @@ MediaPermissionResult checkAVCaptureAccessForType(MediaPermissionType type)
 
 #if HAVE(SPEECHRECOGNIZER)
 
+// FIXME: rdar://194882546 ('SFSpeechRecognitionResult' is deprecated, use SpeechAnalyzer)
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+
 void requestSpeechRecognitionAccess(CompletionHandler<void(bool authorized)>&& completionHandler)
 {
     ASSERT(isMainRunLoop());
@@ -935,6 +939,8 @@ bool checkSpeechRecognitionServiceAvailability(const String& localeIdentifier)
     auto recognizer = localeIdentifier.isEmpty() ? adoptNS([PAL::allocSFSpeechRecognizerInstance() init]) : adoptNS([PAL::allocSFSpeechRecognizerInstance() initWithLocale:[NSLocale localeWithLocaleIdentifier:localeIdentifier.createNSString().get()]]);
     return recognizer && [recognizer isAvailable];
 }
+
+ALLOW_DEPRECATED_DECLARATIONS_END
 
 #endif // HAVE(SPEECHRECOGNIZER)
 

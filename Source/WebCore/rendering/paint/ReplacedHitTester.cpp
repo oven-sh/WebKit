@@ -28,61 +28,84 @@
 #include "ReplacedHitTester.h"
 
 #include "BoxHitTester.h"
+#include "DisplayIteratorBox.h"
 #include "Document.h"
+#include "HTMLAreaElement.h"
 #include "HTMLFrameOwnerElement.h"
+#include "HTMLImageElement.h"
 #include "HTMLMapElement.h"
 #include "HitTestLocation.h"
 #include "HitTestRequest.h"
 #include "HitTestResult.h"
+#include "ImageMap.h"
 #include "LocalFrameInlines.h"
 #include "LocalFrameView.h"
 #include "PaintDispatcher.h"
 #include "PluginViewBase.h"
 #include "RenderBoxInlines.h"
-#include "RenderChildIterator.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderEmbeddedObject.h"
-#include "RenderHTMLCanvas.h"
 #include "RenderImage.h"
 #include "RenderReplaced.h"
+#include "RenderTreeUpdaterElementState.h"
 #include "RenderWidgetInlines.h"
 #include "Scrollbar.h"
 
 namespace WebCore {
 namespace Paint {
 
-bool ReplacedHitTester::hitTest(RenderReplaced& replaced, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
+bool ReplacedHitTester::hitTest(const DisplayIterator::ReplacedBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction action)
 {
+    CheckedRef replaced = box.renderer();
     if (CheckedPtr embeddedObject = dynamicDowncast<RenderEmbeddedObject>(replaced))
-        return hitTestEmbeddedObject(*embeddedObject, request, result, locationInContainer, accumulatedOffset, action);
+        return hitTestEmbeddedObject(box, request, result, locationInContainer, origin, action);
     if (CheckedPtr widget = dynamicDowncast<RenderWidget>(replaced))
-        return hitTestWidget(*widget, request, result, locationInContainer, accumulatedOffset, action);
+        return hitTestWidget(box, request, result, locationInContainer, origin, action);
     if (CheckedPtr image = dynamicDowncast<RenderImage>(replaced))
-        return hitTestImage(*image, request, result, locationInContainer, accumulatedOffset, action);
-    if (CheckedPtr canvas = dynamicDowncast<RenderHTMLCanvas>(replaced))
-        return hitTestCanvas(*canvas, request, result, locationInContainer, accumulatedOffset, action);
-    return hitTestBox(replaced, request, result, locationInContainer, accumulatedOffset, action);
+        return hitTestImage(box, request, result, locationInContainer, origin, action);
+    return hitTestBox(box, request, result, locationInContainer, origin, action);
 }
 
-bool ReplacedHitTester::hitTestBox(RenderReplaced& replaced, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
+bool ReplacedHitTester::hitTestBox(const DisplayIterator::ReplacedBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction action)
 {
-    return BoxHitTester::hitTest(replaced, request, result, locationInContainer, accumulatedOffset, action);
+    return BoxHitTester::hitTest(box, request, result, locationInContainer, origin, action);
 }
 
-bool ReplacedHitTester::hitTestImage(RenderImage& image, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
+#if ASSERT_ENABLED
+static bool imageMapIsCurrent(const RenderImage& image)
 {
+    RefPtr imageElement = dynamicDowncast<HTMLImageElement>(image.element());
+    if (!imageElement || image.document().needsStyleRecalc())
+        return true;
+    RefPtr mapElement = imageElement->associatedMapElement();
+    RefPtr imageMap = image.imageMap();
+    if (!mapElement != !imageMap)
+        return false;
+    if (mapElement && *imageMap != mapElement->createImageMap().get())
+        return false;
+    return RenderTreeUpdater::ElementState::imageMapFocusRing(*imageElement, imageMap.get()) == image.imageMapFocusRing();
+}
+#endif
+
+bool ReplacedHitTester::hitTestImage(const DisplayIterator::ReplacedBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction hitTestAction)
+{
+    CheckedRef image = downcast<RenderImage>(box.renderer());
     HitTestResult tempResult(result.hitTestLocation());
-    bool inside = hitTestBox(image, request, tempResult, locationInContainer, accumulatedOffset, hitTestAction);
+    bool inside = hitTestBox(box, request, tempResult, locationInContainer, origin, hitTestAction);
 
-    if (tempResult.innerNode() && image.element()) {
-        if (RefPtr map = image.imageMap()) {
-            LayoutRect contentBox = image.contentBoxRect();
-            float scaleFactor = 1 / image.style().usedZoom();
-            LayoutPoint mapLocation = locationInContainer.point() - toLayoutSize(accumulatedOffset) - image.locationOffset() - toLayoutSize(contentBox.location());
+    if (tempResult.innerNode() && image->element()) {
+        ASSERT(imageMapIsCurrent(image));
+        if (RefPtr imageMap = image->imageMap()) {
+            LayoutRect contentBox = box.contentBoxRect();
+            float scaleFactor = 1 / image->style().usedZoom();
+            LayoutPoint mapLocation = locationInContainer.point() - toLayoutSize(origin) - toLayoutSize(contentBox.location());
             mapLocation.scale(scaleFactor);
 
-            if (map->mapMouseEvent(mapLocation, contentBox.size(), tempResult))
-                tempResult.setInnerNonSharedNode(protect(image.element()));
+            if (RefPtr area = imageMap->areaAt(mapLocation)) {
+                tempResult.setInnerNode(area.get());
+                tempResult.setURLElement(area.get());
+                tempResult.setInnerNonSharedNode(protect(image->element()));
+            }
         }
     }
 
@@ -93,29 +116,16 @@ bool ReplacedHitTester::hitTestImage(RenderImage& image, const HitTestRequest& r
     return inside;
 }
 
-bool ReplacedHitTester::hitTestCanvas(RenderHTMLCanvas& canvas, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
+bool ReplacedHitTester::hitTestEmbeddedObject(const DisplayIterator::ReplacedBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction hitTestAction)
 {
-    if (CheckedPtr innerRenderer = canvas.innerRenderer()) {
-        ASSERT(canvas.canHaveChildren());
-
-        for (CheckedRef child : childrenOfType<RenderElement>(*innerRenderer)) {
-            if (Paint::hitTest(child.get(), request, result, locationInContainer, accumulatedOffset, hitTestAction))
-                return true;
-        }
-    }
-
-    return hitTestBox(canvas, request, result, locationInContainer, accumulatedOffset, hitTestAction);
-}
-
-bool ReplacedHitTester::hitTestEmbeddedObject(RenderEmbeddedObject& embeddedObject, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
-{
-    if (!hitTestWidget(embeddedObject, request, result, locationInContainer, accumulatedOffset, hitTestAction))
+    CheckedRef embeddedObject = downcast<RenderEmbeddedObject>(box.renderer());
+    if (!hitTestWidget(box, request, result, locationInContainer, origin, hitTestAction))
         return false;
 
-    if (!is<PluginViewBase>(embeddedObject.widget()))
+    if (!is<PluginViewBase>(embeddedObject->widget()))
         return true;
 
-    Ref view = downcast<PluginViewBase>(*embeddedObject.widget());
+    Ref view = downcast<PluginViewBase>(*embeddedObject->widget());
     IntPoint roundedPoint = locationInContainer.roundedPoint();
 
     if (RefPtr horizontalScrollbar = view->horizontalScrollbar()) {
@@ -135,22 +145,22 @@ bool ReplacedHitTester::hitTestEmbeddedObject(RenderEmbeddedObject& embeddedObje
     return true;
 }
 
-bool ReplacedHitTester::hitTestWidget(RenderWidget& renderWidget, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
+bool ReplacedHitTester::hitTestWidget(const DisplayIterator::ReplacedBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction action)
 {
-    auto shouldHitTestChildFrameContent = request.allowsChildFrameContent() || (request.allowsVisibleChildFrameContent() && renderWidget.visibleToHitTesting(request));
-    RefPtr childFrameView = dynamicDowncast<LocalFrameView>(renderWidget.widget());
-    auto visibleWidgetRect = intersection(renderWidget.replacedContentPaintRect(), renderWidget.contentBoxRect());
+    CheckedRef renderWidget = downcast<RenderWidget>(box.renderer());
+    auto shouldHitTestChildFrameContent = request.allowsChildFrameContent() || (request.allowsVisibleChildFrameContent() && renderWidget->visibleToHitTesting(request));
+    RefPtr childFrameView = dynamicDowncast<LocalFrameView>(renderWidget->widget());
+    auto visibleWidgetRect = intersection(renderWidget->replacedContentPaintRect(), box.contentBoxRect());
     auto childFrameContentIsVisibleAtLocation = [&] {
         if (request.ignoreClipping())
             return true;
         auto rect = visibleWidgetRect;
-        rect.moveBy(accumulatedOffset + renderWidget.location());
+        rect.moveBy(origin);
         return locationInContainer.intersects(rect);
     };
     if (shouldHitTestChildFrameContent && childFrameView && childFrameView->renderView() && childFrameContentIsVisibleAtLocation()) {
-        LayoutPoint adjustedLocation = accumulatedOffset + renderWidget.location();
-        LayoutPoint contentOffset = renderWidget.widgetContentLocation() - toIntSize(childFrameView->scrollPosition());
-        HitTestLocation newHitTestLocation(locationInContainer, -adjustedLocation - contentOffset);
+        LayoutPoint contentOffset = renderWidget->widgetContentLocation() - toIntSize(childFrameView->scrollPosition());
+        HitTestLocation newHitTestLocation(locationInContainer, -origin - contentOffset);
         HitTestRequest newHitTestRequest(request.type() | HitTestRequest::Type::ChildFrameHitTest);
         HitTestResult childFrameResult(newHitTestLocation);
 
@@ -169,11 +179,11 @@ bool ReplacedHitTester::hitTestWidget(RenderWidget& renderWidget, const HitTestR
     }
 
     bool hadResult = result.innerNode();
-    bool inside = hitTestBox(renderWidget, request, result, locationInContainer, accumulatedOffset, action);
+    bool inside = hitTestBox(box, request, result, locationInContainer, origin, action);
 
     // Check to see if we are really over the widget itself (and not just in the border/padding area or the part of
     // the content box that 'object-fit' and 'object-position' leave uncovered).
-    if ((inside || result.isRectBasedTest()) && !hadResult && result.innerNode() == &renderWidget.frameOwnerElement())
+    if ((inside || result.isRectBasedTest()) && !hadResult && result.innerNode() == &renderWidget->frameOwnerElement())
         result.setIsOverWidget(visibleWidgetRect.contains(result.localPoint()));
     return inside;
 }

@@ -46,6 +46,7 @@
 #import <WebCore/HTTPParsers.h>
 #import <WebCore/ResourceResponse.h>
 #import <WebCore/SecurityOrigin.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Vector.h>
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
@@ -53,8 +54,8 @@
 
 #import <pal/cocoa/AppSSOSoftLink.h>
 
-#define AUTHORIZATIONSESSION_RELEASE_LOG(fmt, ...) RELEASE_LOG(AppSSO, "%p - [InitiatingAction=%s][State=%s] SOAuthorizationSession::" fmt, this, toString(m_action).characters(), stateString().characters(), ##__VA_ARGS__)
-#define AUTHORIZATIONSESSION_RELEASE_LOG_WITH_THIS(thisPtr, fmt, ...) RELEASE_LOG(AppSSO, "%p - [InitiatingAction=%s][State=%s] SOAuthorizationSession::" fmt, thisPtr.get(), toString(thisPtr->m_action).characters(), thisPtr->stateString().characters(), ##__VA_ARGS__)
+#define AUTHORIZATIONSESSION_RELEASE_LOG(fmt, ...) RELEASE_LOG(AppSSO, "%p - [InitiatingAction=%s][State=%s] SOAuthorizationSession::" fmt, this, toString(m_action), stateString(), ##__VA_ARGS__)
+#define AUTHORIZATIONSESSION_RELEASE_LOG_WITH_THIS(thisPtr, fmt, ...) RELEASE_LOG(AppSSO, "%p - [InitiatingAction=%s][State=%s] SOAuthorizationSession::" fmt, thisPtr.get(), toString(thisPtr->m_action), thisPtr->stateString(), ##__VA_ARGS__)
 
 namespace WebKit {
 using namespace WebCore;
@@ -204,7 +205,7 @@ void SOAuthorizationSession::start()
 
 void SOAuthorizationSession::continueStartAfterGetAuthorizationHints(const String& hints)
 {
-    AUTHORIZATIONSESSION_RELEASE_LOG("continueStartAfterGetAuthorizationHints: (hints=%s)", makeUTF8CString(hints));
+    AUTHORIZATIONSESSION_RELEASE_LOG("continueStartAfterGetAuthorizationHints: (hints=%s)", hints);
 
     ASSERT(m_state == State::Active);
     RefPtr page = m_page.get();
@@ -250,9 +251,9 @@ void SOAuthorizationSession::beginAuthorizationIfReady()
     }
 
     RetainPtr<NSDictionary> authorizationOptions = @{
-        SOAuthorizationOptionUserActionInitiated: @(m_navigationAction->isProcessingUserGesture()),
-        SOAuthorizationOptionInitiatorOrigin: initiatorOrigin.createNSString().get(),
-        SOAuthorizationOptionInitiatingAction: @(static_cast<NSInteger>(m_action)),
+        PAL::SOAuthorizationOptionUserActionInitiated: @(m_navigationAction->isProcessingUserGesture()),
+        PAL::SOAuthorizationOptionInitiatorOrigin: initiatorOrigin.createNSString().get(),
+        PAL::SOAuthorizationOptionInitiatingAction: @(static_cast<NSInteger>(m_action)),
         kSOAuthorizationOptionInitiatingPath: initiatingPath.createNSString().get()
     };
 #if PLATFORM(IOS_FAMILY)
@@ -398,7 +399,7 @@ void SOAuthorizationSession::presentViewController(SOAuthorizationViewController
     RefPtr page = m_page.get();
     if (!page || page->isClosed() || m_viewController) {
         AUTHORIZATIONSESSION_RELEASE_LOG("presentViewController: m_page=%p, m_page->isClosed=%d, m_viewController=%p", page.get(), page ? page->isClosed() : 0, m_viewController.get());
-        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
+        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:PAL::SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
         return;
     }
 
@@ -423,7 +424,7 @@ void SOAuthorizationSession::presentViewController(SOAuthorizationViewController
     RetainPtr presentingWindow = page->platformWindow();
     if (!presentingWindow) {
         AUTHORIZATIONSESSION_RELEASE_LOG("presentViewController: No presenting window. Returning early.");
-        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
+        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:PAL::SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
         return;
     }
 
@@ -441,7 +442,7 @@ void SOAuthorizationSession::presentViewController(SOAuthorizationViewController
         presentingViewController = [page->cocoaView() _wk_viewControllerForFullScreenPresentation];
 #endif
     if (!presentingViewController) {
-        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
+        uiCallback(NO, adoptNS([[NSError alloc] initWithDomain:PAL::SOErrorDomain code:kSOErrorAuthorizationPresentationFailed userInfo:nil]).get());
         return;
     }
 

@@ -29,6 +29,7 @@
 #include "PublicSuffixStore.h"
 #include "RegistrableDomain.h"
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringToIntegerConversion.h>
 
 #if PLATFORM(IOS_FAMILY)
 #include <pal/system/ios/Device.h>
@@ -60,6 +61,95 @@ const String& URLMatchContext::domainWithoutPublicSuffix() const
         m_domainWithoutPublicSuffix = PublicSuffixStore::singleton().domainWithoutPublicSuffix(registrableDomain());
     return *m_domainWithoutPublicSuffix;
 }
+
+const String& URLMatchContext::hostWithoutPublicSuffix() const
+{
+    if (!m_hostWithoutPublicSuffix) {
+        auto& domain = registrableDomain();
+        auto& domainWithoutSuffix = domainWithoutPublicSuffix();
+        auto host = this->host();
+        if (domainWithoutSuffix.isEmpty() || domain.length() <= domainWithoutSuffix.length() || host.length() <= domain.length() - domainWithoutSuffix.length())
+            m_hostWithoutPublicSuffix = emptyString();
+        else
+            m_hostWithoutPublicSuffix = host.left(host.length() - (domain.length() - domainWithoutSuffix.length())).toString();
+    }
+    return *m_hostWithoutPublicSuffix;
+}
+
+static std::optional<unsigned> parseVersionComponent(StringView component)
+{
+    if (component.isEmpty() || !component.containsOnly<isASCIIDigit>())
+        return std::nullopt;
+    return parseInteger<unsigned>(component);
+}
+
+std::optional<Version> Version::parse(StringView string)
+{
+    Version version;
+    for (auto part : string.splitAllowingEmptyEntries('.')) {
+        if (version.m_components.size() == maximumComponentCount)
+            return std::nullopt;
+        auto component = parseVersionComponent(part);
+        if (!component)
+            return std::nullopt;
+        version.m_components.append(*component);
+    }
+    if (version.m_components.isEmpty())
+        return std::nullopt;
+    return version;
+}
+
+std::strong_ordering Version::comparePrefix(const Version& other) const
+{
+    auto prefix = std::min(m_components.size(), other.m_components.size());
+    auto a = m_components.span().first(prefix);
+    auto b = other.m_components.span().first(prefix);
+    return std::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end());
+}
+
+std::optional<VersionRange> VersionRange::create(std::optional<Version> minimum, std::optional<Version> maximum)
+{
+    if (!minimum && !maximum)
+        return std::nullopt;
+    if (minimum && maximum && minimum->comparePrefix(*maximum) > 0)
+        return std::nullopt;
+    return VersionRange { minimum, maximum };
+}
+
+bool VersionRange::contains(const Version& version) const
+{
+    return (!m_minimum || m_minimum->comparePrefix(version) <= 0) && (!m_maximum || m_maximum->comparePrefix(version) >= 0);
+}
+
+void OSVersionCondition::add(OS os, VersionRange range)
+{
+    m_ranges.append({ os, range });
+}
+
+bool OSVersionCondition::matches(const std::optional<OSVersion>& osVersion) const
+{
+    if (!osVersion)
+        return true;
+    return std::ranges::all_of(m_ranges, [&](auto& entry) {
+        return entry.first != osVersion->os || entry.second.contains(osVersion->version);
+    });
+}
+
+std::optional<Version> currentWebKitVersion()
+{
+#if defined(WEBCORE_VERSION_MAJOR) && defined(WEBCORE_VERSION_MINOR) && defined(WEBCORE_VERSION_TINY)
+    return Version { WEBCORE_VERSION_MAJOR, WEBCORE_VERSION_MINOR, WEBCORE_VERSION_TINY };
+#else
+    return std::nullopt;
+#endif
+}
+
+#if !PLATFORM(COCOA)
+std::optional<OSVersionCondition::OSVersion> OSVersionCondition::current()
+{
+    return std::nullopt;
+}
+#endif
 
 bool evaluateURLEnvironment(URLEnvironment environment)
 {
@@ -99,6 +189,14 @@ bool evaluateURLEnvironment(URLEnvironment environment)
     case URLEnvironment::HomeView:
 #if PLATFORM(IOS_FAMILY)
         return PAL::deviceClassIsHomeView();
+#else
+        return false;
+#endif
+    case URLEnvironment::Browser:
+#if PLATFORM(MAC)
+        return WTF::MacApplication::isSafari();
+#elif PLATFORM(IOS_FAMILY)
+        return WTF::IOSApplication::isMobileSafari();
 #else
         return false;
 #endif
@@ -149,7 +247,7 @@ std::optional<QuirkMatchPattern> QuirkMatchPattern::parse(StringView string)
     if (pattern.host().isEmpty() && !pattern.matchAllHosts())
         return std::nullopt;
 
-    if (matchesAnyPublicSuffix && (pattern.host().isEmpty() || pattern.host().contains('.') || pattern.host().startsWith('[')))
+    if (matchesAnyPublicSuffix && (pattern.host().isEmpty() || pattern.host().startsWith('[')))
         return std::nullopt;
 
     return QuirkMatchPattern { string.toString(), WTF::move(pattern), matchesAnyPublicSuffix };
@@ -157,7 +255,7 @@ std::optional<QuirkMatchPattern> QuirkMatchPattern::parse(StringView string)
 
 static bool matchesPathAndQuery(const UserContentURLPattern& pattern, const URL& url)
 {
-    return matchesWildcardPattern(pattern.path(), url.viewWithoutFragmentIdentifier().substring(url.pathStart()).toStringWithoutCopying());
+    return matchesWildcardPattern(pattern.path(), url.viewWithoutFragmentIdentifier().substring(url.pathStart()));
 }
 
 bool QuirkMatchPattern::matches(const URLMatchContext& context) const
@@ -172,13 +270,23 @@ bool QuirkMatchPattern::matches(const URLMatchContext& context) const
     if (!m_matchesAnyPublicSuffix)
         return m_pattern.matchesHost(url) && matchesPathAndQuery(m_pattern, url);
 
-    if (!matchesPathAndQuery(m_pattern, url))
-        return false;
+    if (m_pattern.host().contains('.')) {
+        StringView hostWithoutSuffix = context.hostWithoutPublicSuffix();
+        auto patternHost = m_pattern.host();
+        bool hostMatches = equalIgnoringASCIICase(hostWithoutSuffix, patternHost)
+            || (m_pattern.matchSubdomains() && hostWithoutSuffix.length() > patternHost.length()
+                && hostWithoutSuffix[hostWithoutSuffix.length() - patternHost.length() - 1] == '.'
+                && hostWithoutSuffix.endsWithIgnoringASCIICase(patternHost));
+        return hostMatches && matchesPathAndQuery(m_pattern, url);
+    }
 
     if (!equalIgnoringASCIICase(context.domainWithoutPublicSuffix(), m_pattern.host()))
         return false;
 
-    return m_pattern.matchSubdomains() || context.host() == context.registrableDomain();
+    if (!m_pattern.matchSubdomains() && context.host() != context.registrableDomain())
+        return false;
+
+    return matchesPathAndQuery(m_pattern, url);
 }
 
 } // namespace WebCore

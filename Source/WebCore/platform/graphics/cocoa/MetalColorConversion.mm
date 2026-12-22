@@ -215,17 +215,19 @@ struct MetalColorSource {
     MetalTransferFunction transferFunction;
 };
 
+template<typename ColorType> concept HasParametricTransferFunction = !RGBGammaEncodedColorType<ColorType> || requires { ColorType::TransferFunction::parametric; };
+
 template<typename ColorType> static MetalColorSource metalColorSource()
 {
     if constexpr (RGBColorType<ColorType>) {
-        auto matrix = simd_mul(toXYZD65(ColorType::whitePoint), toMetal(ColorType::Descriptor::linearToXYZ));
+        auto matrix = simd_mul(toXYZD65(ColorType::whitePoint), toMetal(ColorType::Primaries::linearToXYZ));
         if constexpr (RGBGammaEncodedColorType<ColorType>)
             return { colorModelRGB, matrix, toMetal(ColorType::TransferFunction::parametric) };
         else
             return { colorModelRGB, matrix, linearTransferFunction };
     } else if constexpr (std::same_as<ColorType, HSLA<float>> || std::same_as<ColorType, HWBA<float>>) {
         auto model = std::same_as<ColorType, HSLA<float>> ? colorModelHSL : colorModelHWB;
-        return { model, toMetal(SRGBADescriptor::linearToXYZ), toMetal(SRGBA<float>::TransferFunction::parametric) };
+        return { model, toMetal(SRGBPrimaries::linearToXYZ), toMetal(SRGBA<float>::TransferFunction::parametric) };
     } else if constexpr (std::same_as<ColorType, Lab<float>> || std::same_as<ColorType, LCHA<float>>) {
         auto model = std::same_as<ColorType, Lab<float>> ? colorModelLab : colorModelLCH;
         return { model, toXYZD65(WhitePoint::D50), linearTransferFunction };
@@ -245,7 +247,7 @@ struct MetalColorDestination {
 
 template<RGBColorType T> static MetalColorDestination metalColorDestination()
 {
-    auto matrix = toMetal(T::Descriptor::xyzToLinear);
+    auto matrix = toMetal(T::Primaries::xyzToLinear);
     if constexpr (RGBGammaEncodedColorType<T>)
         return { matrix, toMetal(T::TransferFunction::parametric) };
     else
@@ -271,30 +273,34 @@ std::optional<MetalColorConversionUniforms> makeMetalColorConversionUniforms(Col
     if (!destination)
         return std::nullopt;
 
-    return callWithColorType<float>(sourceColorSpace, [&]<typename ColorType> -> MetalColorConversionUniforms {
-        auto source = metalColorSource<ColorType>();
-        constexpr auto componentInfo = ColorType::Model::componentInfo;
+    return callWithColorType<float>(sourceColorSpace, [&]<typename ColorType> -> std::optional<MetalColorConversionUniforms> {
+        if constexpr (!HasParametricTransferFunction<ColorType>)
+            return std::nullopt;
+        else {
+            auto source = metalColorSource<ColorType>();
+            constexpr auto componentInfo = ColorType::Model::componentInfo;
 
-        int32_t hueIndex = -1;
-        for (int32_t i = 0; i < 3; ++i) {
-            if (componentInfo[i].type == ColorComponentType::Angle)
-                hueIndex = i;
+            int32_t hueIndex = -1;
+            for (int32_t i = 0; i < 3; ++i) {
+                if (componentInfo[i].type == ColorComponentType::Angle)
+                    hueIndex = i;
+            }
+
+            return MetalColorConversionUniforms {
+                source.toXYZD65,
+                destination->fromXYZD65,
+                toMetal(OKLabConstants::okLabToNonLinearLMS),
+                { componentInfo[0].min, componentInfo[1].min, componentInfo[2].min },
+                { componentInfo[0].max, componentInfo[1].max, componentInfo[2].max },
+                { D50WhitePoint[0], D50WhitePoint[1], D50WhitePoint[2] },
+                source.transferFunction,
+                destination->transferFunction,
+                LabConstants::epsilon,
+                LabConstants::kappa,
+                hueIndex,
+                source.model,
+            };
         }
-
-        return {
-            source.toXYZD65,
-            destination->fromXYZD65,
-            toMetal(OKLabConstants::okLabToNonLinearLMS),
-            { componentInfo[0].min, componentInfo[1].min, componentInfo[2].min },
-            { componentInfo[0].max, componentInfo[1].max, componentInfo[2].max },
-            { D50WhitePoint[0], D50WhitePoint[1], D50WhitePoint[2] },
-            source.transferFunction,
-            destination->transferFunction,
-            LabConstants::epsilon,
-            LabConstants::kappa,
-            hueIndex,
-            source.model,
-        };
     });
 }
 

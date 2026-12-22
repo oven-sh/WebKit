@@ -57,7 +57,7 @@ void DeviceIdHashSaltStorage::completePendingHandler(CompletionHandler<void(Hash
 
     HashSet<SecurityOriginData> origins;
 
-    for (auto& hashSaltForOrigin : m_deviceIdHashSaltForOrigins) {
+    for (auto& hashSaltForOrigin : borrow(m_deviceIdHashSaltForOrigins)) {
         origins.add(hashSaltForOrigin.value->documentOrigin);
         origins.add(hashSaltForOrigin.value->parentOrigin);
     }
@@ -115,11 +115,11 @@ void DeviceIdHashSaltStorage::loadStorageFromDisk(CompletionHandler<void(HashMap
     m_queue->dispatch([this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)]() mutable {
         assertIsCurrent(m_queue);
 
-        FileSystem::makeAllDirectories(m_deviceIdHashSaltStorageDirectory);
+        FileSystem::makeAllDirectories(m_deviceIdHashSaltStorageDirectory.impl());
 
         HashMap<String, std::unique_ptr<HashSaltForOrigin>> deviceIdHashSaltForOrigins;
-        for (auto& origin : FileSystem::listDirectory(m_deviceIdHashSaltStorageDirectory)) {
-            auto originPath = FileSystem::pathByAppendingComponent(m_deviceIdHashSaltStorageDirectory, origin);
+        for (auto& origin : FileSystem::listDirectory(m_deviceIdHashSaltStorageDirectory.impl())) {
+            String originPath = FileSystem::pathByAppendingComponent(m_deviceIdHashSaltStorageDirectory, origin);
             auto deviceIdHashSalt = URL::fileURLWithFileSystemPath(originPath).lastPathComponent().toString();
 
             if (hashSaltSize != deviceIdHashSalt.length()) {
@@ -127,15 +127,15 @@ void DeviceIdHashSaltStorage::loadStorageFromDisk(CompletionHandler<void(HashMap
                 continue;
             }
 
-            if (!FileSystem::fileSize(originPath)) {
-                RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: Impossible to get the file size of: '%s'", makeUTF8CString(originPath));
+            if (!FileSystem::fileSize(originPath.impl())) {
+                RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: Impossible to get the file size of: '%s'", originPath);
                 continue;
             }
 
             auto decoder = createForFile(originPath);
 
             if (!decoder) {
-                RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: Impossible to access the file to restore the hash salt: '%s'", makeUTF8CString(originPath));
+                RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: Impossible to access the file to restore the hash salt: '%s'", originPath);
                 continue;
             }
 
@@ -144,10 +144,8 @@ void DeviceIdHashSaltStorage::loadStorageFromDisk(CompletionHandler<void(HashMap
                 continue;
 
             auto origins = makeString(hashSaltForOrigin->documentOrigin.toString(), hashSaltForOrigin->parentOrigin.toString());
-            auto deviceIdHashSaltForOrigin = deviceIdHashSaltForOrigins.add(origins, WTF::move(hashSaltForOrigin));
-
-            if (!deviceIdHashSaltForOrigin.isNewEntry)
-                RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: There are two files with different hash salts for the same origin: '%s'", makeUTF8CString(originPath));
+            if (!deviceIdHashSaltForOrigins.add(origins, WTF::move(hashSaltForOrigin)).isNewEntry)
+                RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: There are two files with different hash salts for the same origin: '%s'", originPath);
         }
 
         RunLoop::mainSingleton().dispatch([deviceIdHashSaltForOrigins = WTF::move(deviceIdHashSaltForOrigins), completionHandler = WTF::move(completionHandler)]() mutable {
@@ -160,19 +158,19 @@ std::unique_ptr<DeviceIdHashSaltStorage::HashSaltForOrigin> DeviceIdHashSaltStor
 {
     auto securityOriginData = getSecurityOriginData("origin"_s, decoder);
     if (!securityOriginData) {
-        RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: The security origin data in the file is not correct: '%s'", makeUTF8CString(deviceIdHashSalt));
+        RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: The security origin data in the file is not correct: '%s'", deviceIdHashSalt);
         return nullptr;
     }
 
     auto parentSecurityOriginData = getSecurityOriginData("parentOrigin"_s, decoder);
     if (!parentSecurityOriginData) {
-        RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: The parent security origin data in the file is not correct: '%s'", makeUTF8CString(deviceIdHashSalt));
+        RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: The parent security origin data in the file is not correct: '%s'", deviceIdHashSalt);
         return nullptr;
     }
 
     double lastTimeUsed;
     if (!decoder->decodeDouble("lastTimeUsed"_s, lastTimeUsed)) {
-        RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: The last time used was not correctly restored for: '%s'", makeUTF8CString(deviceIdHashSalt));
+        RELEASE_LOG_ERROR(DiskPersistency, "DeviceIdHashSaltStorage: The last time used was not correctly restored for: '%s'", deviceIdHashSalt);
         return nullptr;
     }
 
@@ -197,7 +195,7 @@ void DeviceIdHashSaltStorage::storeHashSaltToDisk(const HashSaltForOrigin& hashS
     if (m_deviceIdHashSaltStorageDirectory.isEmpty())
         return;
 
-    m_queue->dispatch([this, protectedThis = Ref { *this }, hashSaltForOrigin = hashSaltForOrigin.isolatedCopy()]() mutable {
+    m_queue->dispatch([this, protectedThis = Ref { *this }, hashSaltForOrigin] mutable {
         auto encoder = createEncoderFromData(hashSaltForOrigin);
         writeToDisk(WTF::move(encoder), FileSystem::pathByAppendingComponent(m_deviceIdHashSaltStorageDirectory, hashSaltForOrigin.deviceIdHashSalt));
     });
@@ -229,7 +227,7 @@ void DeviceIdHashSaltStorage::deviceIdHashSaltForOrigin(const SecurityOrigin& do
     RELEASE_ASSERT(RunLoop::isMain());
 
     if (!m_isLoaded) {
-        m_pendingCompletionHandlers.append([weakThis = ThreadSafeWeakPtr { *this }, documentOrigin = documentOrigin.data().isolatedCopy(), parentOrigin = parentOrigin.data().isolatedCopy(), completionHandler = WTF::move(completionHandler)]() mutable {
+        m_pendingCompletionHandlers.append([weakThis = ThreadSafeWeakPtr { *this }, documentOrigin = documentOrigin.data(), parentOrigin = parentOrigin.data(), completionHandler = WTF::move(completionHandler)] mutable {
             if (RefPtr protectedThis = weakThis.get())
                 protectedThis->completeDeviceIdHashSaltForOriginCall(WTF::move(documentOrigin), WTF::move(parentOrigin), WTF::move(completionHandler));
         });
@@ -256,11 +254,11 @@ void DeviceIdHashSaltStorage::getDeviceIdHashSaltOrigins(CompletionHandler<void(
 
 void DeviceIdHashSaltStorage::deleteHashSaltFromDisk(const HashSaltForOrigin& hashSaltForOrigin)
 {
-    m_queue->dispatch([this, protectedThis = Ref { *this }, deviceIdHashSalt = hashSaltForOrigin.deviceIdHashSalt.isolatedCopy()]() mutable {
+    m_queue->dispatch([this, protectedThis = Ref { *this }, deviceIdHashSalt = hashSaltForOrigin.deviceIdHashSalt] mutable {
         assertIsCurrent(m_queue);
 
         String fileFullPath = FileSystem::pathByAppendingComponent(m_deviceIdHashSaltStorageDirectory, deviceIdHashSalt);
-        FileSystem::deleteFile(fileFullPath);
+        FileSystem::deleteFile(fileFullPath.impl());
     });
 }
 

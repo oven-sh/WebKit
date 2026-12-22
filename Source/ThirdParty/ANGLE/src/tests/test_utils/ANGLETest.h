@@ -332,6 +332,26 @@ EGLenum GetPbufferOnlyDefaultPlatformType();
     EXPECT_PIXEL_RECT_T_EQ(GLColor32UI, x, y, width, height, GL_RGBA_INTEGER, GL_UNSIGNED_INT, \
                            color)
 
+// Expects every channel of every pixel in the rect to be within abs_error of color.  Only the first
+// mismatching pixel is reported.
+#define EXPECT_PIXEL_RECT_NEAR(x, y, width, height, color, abs_error)                              \
+    do                                                                                             \
+    {                                                                                              \
+        std::vector<GLColor> actualColors((width) * (height));                                     \
+        glReadPixels((x), (y), (width), (height), GL_RGBA, GL_UNSIGNED_BYTE, actualColors.data()); \
+        const GLubyte absError = static_cast<GLubyte>(abs_error);                                  \
+        for (const GLColor &actualColor : actualColors)                                            \
+        {                                                                                          \
+            const testing::AssertionResult nearResult =                                            \
+                actualColor.ExpectNear(color, GLColor(absError, absError, absError, absError));    \
+            EXPECT_TRUE(nearResult);                                                               \
+            if (!nearResult)                                                                       \
+            {                                                                                      \
+                break;                                                                             \
+            }                                                                                      \
+        }                                                                                          \
+    } while (0)
+
 #define EXPECT_PIXEL_NEAR_HELPER(x, y, r, g, b, a, abs_error, ctype, format, type) \
     do                                                                             \
     {                                                                              \
@@ -576,6 +596,11 @@ class ANGLETestBase : public ::testing::Test
     void setContextResetStrategy(EGLenum resetStrategy);
     void forceNewDisplay();
 
+    // Backs the Display with a TestBlobCache (util/test_blob_cache.h) in a directory of the test's
+    // own.  Each SetUp reopens the directory, so a test that restarts itself with
+    // forceNewDisplay() and recreateTestFixture() finds what it stored, as a new process would.
+    void setNeedsBlobCache(bool needed);
+
     // Some EGL extension tests would like to defer the Context init until the test body.
     void setDeferContextInit(bool enabled);
 
@@ -681,6 +706,9 @@ class ANGLETestBase : public ::testing::Test
         OSWindow *osWindow   = nullptr;
         ConfigParameters configParams;
         uint32_t reuseCounter = 0;
+        // Whether the Display was given the TestBlobCache callbacks when it was initialized.  EGL
+        // accepts them only once per Display, which keeps them until it is terminated.
+        bool hasTestBlobCache = false;
     };
 
     int mWidth;
@@ -700,6 +728,9 @@ class ANGLETestBase : public ::testing::Test
     bool mDeferContextInit;
     bool mAlwaysForceNewDisplay;
     bool mForceNewDisplay;
+
+    bool mNeedsBlobCache;
+    std::string mBlobCacheDir;
 
     bool mSetUpCalled;
     bool mTearDownCalled;

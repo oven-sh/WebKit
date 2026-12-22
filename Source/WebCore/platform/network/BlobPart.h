@@ -74,7 +74,7 @@ public:
     {
         auto blobPartVariant = std::exchange(m_dataOrURL, Vector<uint8_t> { });
         return switchOn(WTF::move(blobPartVariant), [](Ref<SharedBuffer>&& buffer) {
-            return buffer->extractData();
+            return Ref { WTF::move(buffer) }->extractData();
         }, [](Vector<uint8_t>&& vector) {
             return WTF::move(vector);
         }, [](URL&&) {
@@ -87,12 +87,6 @@ public:
     {
         ASSERT(std::holds_alternative<URL>(m_dataOrURL));
         return std::get<URL>(m_dataOrURL);
-    }
-
-    void detachFromCurrentThread()
-    {
-        if (std::holds_alternative<URL>(m_dataOrURL))
-            m_dataOrURL = std::get<URL>(m_dataOrURL).isolatedCopy();
     }
 
 private:

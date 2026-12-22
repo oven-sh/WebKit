@@ -63,6 +63,7 @@
 #import <WebCore/SharedBuffer.h>
 #import <WebCore/ThreadableWebSocketChannel.h>
 #import <WebCore/WebCoreURLResponse.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/Borrow.h>
@@ -96,11 +97,6 @@ SOFT_LINK_PRIVATE_FRAMEWORK_IN_UMBRELLA_OPTIONAL(Symptoms, SymptomPresentationFe
 SOFT_LINK_PRIVATE_FRAMEWORK_IN_UMBRELLA_OPTIONAL(Symptoms, SymptomPresentationLite);
 SOFT_LINK_CLASS_OPTIONAL(SymptomAnalytics, AnalyticsWorkspace);
 SOFT_LINK_CLASS_OPTIONAL(SymptomPresentationFeed, UsageFeed);
-SOFT_LINK_CONSTANT_MAY_FAIL(SymptomPresentationFeed, kSymptomAnalyticsServiceDomainTrackingClearHistoryBundleIDs, const NSString *);
-SOFT_LINK_CONSTANT_MAY_FAIL(SymptomPresentationFeed, kSymptomAnalyticsServiceDomainTrackingClearHistoryStartDate, const NSString *);
-SOFT_LINK_CONSTANT_MAY_FAIL(SymptomPresentationFeed, kSymptomAnalyticsServiceDomainTrackingClearHistoryEndDate, const NSString *);
-SOFT_LINK_CONSTANT_MAY_FAIL(SymptomPresentationFeed, kSymptomAnalyticsServiceDomainTrackingClearHistoryKey, const NSString *);
-SOFT_LINK_CONSTANT_MAY_FAIL(SymptomPresentationLite, kSymptomAnalyticsServiceEndpoint, NSString *)
 #endif
 
 #else
@@ -535,7 +531,8 @@ static void updateIgnoreStrictTransportSecuritySetting(RetainPtr<NSURLRequest>& 
         return;
     }
 
-    networkDataTask->needsCompressionDictionary(span(sha256), [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebCore::SharedBuffer>&& buffer) {
+    networkDataTask->needsCompressionDictionary(span(sha256), [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebCore::SharedBuffer>&& bufferMoveIn) {
+        const RefPtr buffer = WTF::move(bufferMoveIn);
         completionHandler(buffer ? buffer->createNSData().get() : nil);
     });
 }
@@ -642,7 +639,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
             auto networkDataTask = [self existingTask:task];
             if (networkDataTask) {
                 RetainPtr<NSURLProtectionSpace> protectionSpace = challenge.protectionSpace;
-                networkDataTask->didNegotiateModernTLS(URL { makeString(String(protectionSpace.get().protocol), "://"_s, String(protectionSpace.get().host), ':', protectionSpace.get().port) });
+                networkDataTask->didNegotiateModernTLS(URL { makeString(String(protectionSpace.get().protocol), "://"_s, String(protectionSpace.get().host), ':', protectionSpace.get().port).releaseImpl() });
             }
             auto decisionHandler = makeBlockPtr([weakSelf = WeakObjCPtr<WKNetworkSessionDelegate>(self), sessionCocoa = WeakPtr { sessionCocoa.get() }, completionHandler = makeBlockPtr(completionHandler), taskIdentifier, networkDataTask = RefPtr { networkDataTask }, negotiatedLegacyTLS](NSURLAuthenticationChallenge *challenge, OSStatus trustResult) mutable {
                 auto strongSelf = weakSelf.get();
@@ -945,7 +942,7 @@ static NSDictionary<NSString *, id> *extractResolutionReport(NSError *error)
         resourceResponse.setProxyName(WTF::move(proxyName));
         networkDataTask->didReceiveResponse(WTF::move(resourceResponse), negotiatedLegacyTLS, privateRelayed, [completionHandler = makeBlockPtr(completionHandler), taskIdentifier](WebCore::PolicyAction policyAction) {
 #if !LOG_DISABLED
-            LOG(NetworkSession, "%zu didReceiveResponse completionHandler (%s)", taskIdentifier, toString(policyAction).characters());
+            LOG(NetworkSession, "%zu didReceiveResponse completionHandler (%s)", taskIdentifier, toString(policyAction));
 #else
             UNUSED_PARAM(taskIdentifier);
 #endif
@@ -1004,7 +1001,7 @@ static NSDictionary<NSString *, id> *extractResolutionReport(NSError *error)
     CheckedRef downloadManager = protect(WebKit::NetworkProcess::singleton())->downloadManager();
     Ref download = WebKit::Download::create(downloadManager, downloadID, downloadTask, *sessionCocoa, networkDataTask->suggestedFilename(), networkDataTask->advancedPrivacyProtections());
     networkDataTask->transferSandboxExtensionToDownload(download);
-    ASSERT(FileSystem::fileExists(networkDataTask->pendingDownloadLocation()));
+    ASSERT(FileSystem::fileExists(networkDataTask->pendingDownloadLocation().impl()));
     download->didCreateDestination(networkDataTask->pendingDownloadLocation());
     downloadManager->dataTaskBecameDownloadTask(downloadID, WTF::move(download));
 
@@ -1181,7 +1178,7 @@ NetworkSessionCocoa::NetworkSessionCocoa(const NetworkSessionCreationParameters&
 
 #if HAVE(CFNETWORK_SEPARATE_CREDENTIAL_STORAGE)
     if (parameters.dataStoreIdentifier && !m_sessionID.isEphemeral())
-        configuration.get().URLCredentialStorage = adoptNS([[NSURLCredentialStorage alloc] _initWithIdentifier:parameters.dataStoreIdentifier->toString().createNSString().get() private:NO]).get();
+        configuration.get().URLCredentialStorage = adoptNS([[NSURLCredentialStorage alloc] _initWithIdentifier:createNSString(parameters.dataStoreIdentifier->toString()).get() private:NO]).get();
 #endif
 
 // FIXME: rdar://152673570 Stop using `_usesNWLoader` as it is deprecated
@@ -1502,7 +1499,7 @@ CheckedRef<SessionWrapper> SessionSet::isolatedSession(WebCore::StoredCredential
     if (isolatedSessions.size() > maxNumberOfIsolatedSessions) {
         WebCore::RegistrableDomain keyToRemove;
         auto oldestTimestamp = WallTime::now();
-        for (auto& key : isolatedSessions.keys()) {
+        for (auto& key : borrow(isolatedSessions).keys()) {
             auto timestamp = isolatedSessions.get(key)->lastUsed;
             if (timestamp < oldestTimestamp) {
                 oldestTimestamp = timestamp;
@@ -1522,7 +1519,7 @@ bool NetworkSessionCocoa::hasIsolatedSession(const WebCore::RegistrableDomain& d
 {
     if (m_defaultSessionSet->isolatedSessions.contains(domain))
         return true;
-    for (auto& sessionSet : m_perPageSessionSets.values()) {
+    for (auto& sessionSet : borrow(m_perPageSessionSets).values()) {
         if (sessionSet->isolatedSessions.contains(domain))
             return true;
     }
@@ -1533,7 +1530,7 @@ bool NetworkSessionCocoa::hasIsolatedSession(const WebCore::RegistrableDomain& d
 void NetworkSessionCocoa::clearIsolatedSessions()
 {
     m_defaultSessionSet->isolatedSessions.clear();
-    for (auto& sessionSet : m_perPageSessionSets.values())
+    for (auto& sessionSet : borrow(m_perPageSessionSets).values())
         sessionSet->isolatedSessions.clear();
 }
 
@@ -1546,7 +1543,7 @@ void NetworkSessionCocoa::invalidateAndCancelSessionSet(SessionSet& sessionSet)
     [sessionSet.sessionWithoutCredentialStorage->delegate sessionInvalidated];
     [sessionSet.ephemeralStatelessSession->delegate sessionInvalidated];
 
-    for (auto& session : sessionSet.isolatedSessions.values()) {
+    for (auto& session : borrow(sessionSet.isolatedSessions).values()) {
         [session->sessionWithCredentialStorage->session invalidateAndCancel];
         [session->sessionWithCredentialStorage->delegate sessionInvalidated];
         [session->sessionWithoutCredentialStorage->session invalidateAndCancel];
@@ -1567,7 +1564,7 @@ void NetworkSessionCocoa::invalidateAndCancel()
     NetworkSession::invalidateAndCancel();
 
     invalidateAndCancelSessionSet(m_defaultSessionSet.get());
-    for (auto& sessionSet : m_perPageSessionSets.values())
+    for (Ref sessionSet : borrow(m_perPageSessionSets).values())
         invalidateAndCancelSessionSet(sessionSet.get());
 
     for (auto& sessionWrapper : borrow(m_replacedSessionWrappers)) {
@@ -1740,7 +1737,7 @@ RefPtr<WebSocketTask> NetworkSessionCocoa::createWebSocketTask(WebPageProxyIdent
         [ensureMutableRequest() addValue:StringView(protocol).createNSString().get() forHTTPHeaderField:@"Sec-WebSocket-Protocol"];
 
     // rdar://problem/68057031: explicitly disable sniffing for WebSocket handshakes.
-    [nsRequest _setProperty:@NO forKey:bridge_cast(_kCFURLConnectionPropertyShouldSniff)];
+    [nsRequest _setProperty:@NO forKey:bridge_cast(PAL::_kCFURLConnectionPropertyShouldSniff)];
 
 #if ENABLE(APP_PRIVACY_REPORT)
     if (!request.isAppInitiated())
@@ -1782,8 +1779,8 @@ void NetworkSessionCocoa::addWebSocketTask(WebSocketTask& task)
     CheckedPtr sessionWrapper = task.sessionWrapper();
     RELEASE_ASSERT(sessionWrapper);
     auto& webSocketDataTaskMap = sessionWrapper->webSocketDataTaskMap;
-    auto addResult = webSocketDataTaskMap.add(task.identifier(), &task);
-    RELEASE_ASSERT(addResult.isNewEntry);
+    bool isNewEntry = webSocketDataTaskMap.add(task.identifier(), &task).isNewEntry;
+    RELEASE_ASSERT(isNewEntry);
     RELEASE_LOG(NetworkSession, "NetworkSessionCocoa::addWebSocketTask, web socket count is %u", webSocketDataTaskMap.size());
 }
 
@@ -1809,14 +1806,15 @@ void NetworkSessionCocoa::addWebPageNetworkParameters(WebPageProxyIdentifier pag
         return;
     }
 
-    auto addResult2 = m_perPageSessionSets.add(pageID, SessionSet::create());
-    ASSERT(addResult2.isNewEntry);
+    Ref sessionSet = SessionSet::create();
+    bool isNewEntry = m_perPageSessionSets.add(pageID, sessionSet.copyRef()).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry);
     RetainPtr<NSURLSessionConfiguration> configuration = adoptNS([m_defaultSessionSet->sessionWithCredentialStorage->session.get().configuration copy]);
 #if USE(APPLE_INTERNAL_SDK)
     configuration.get()._attributedBundleIdentifier = parameters.attributedBundleIdentifier().createNSString().get();
 #endif
-    initializeNSURLSessionsInSet(protect(addResult2.iterator->value), configuration.get());
-    addResult1.iterator->value = addResult2.iterator->value.get();
+    initializeNSURLSessionsInSet(sessionSet, configuration.get());
+    addResult1.iterator->value = sessionSet.get();
 
     m_attributedBundleIdentifierFromPageIdentifiers.add(pageID, parameters.attributedBundleIdentifier());
 }
@@ -1914,8 +1912,8 @@ void NetworkSessionCocoa::dataTaskWithRequest(WebPageProxyIdentifier pageID, Web
 #if HAVE(NSURLSESSION_TASK_DELEGATE)
     task.get().delegate = delegate.get();
 #endif
-    auto addResult = m_dataTasksForAPI.add(identifier, task.get());
-    RELEASE_ASSERT(addResult.isNewEntry);
+    bool isNewEntry = m_dataTasksForAPI.add(identifier, task.get()).isNewEntry;
+    RELEASE_ASSERT(isNewEntry);
     [task resume];
     completionHandler(identifier);
 }
@@ -1949,7 +1947,7 @@ void NetworkSessionCocoa::removeWebPageNetworkParameters(WebPageProxyIdentifier 
 size_t NetworkSessionCocoa::countNonDefaultSessionSets() const
 {
     HashSet<Ref<SessionSet>> uniqueSets;
-    for (auto& set : m_perPageSessionSets.values())
+    for (auto& set : borrow(m_perPageSessionSets).values())
         uniqueSets.add(set);
     return uniqueSets.size();
 }
@@ -2039,10 +2037,10 @@ void NetworkSessionCocoa::forEachSessionWrapper(NOESCAPE const Function<void(Uni
     HashSet<Ref<SessionSet>> sessionSets;
     sessionSets.add(m_defaultSessionSet);
 
-    for (auto& set : m_perPageSessionSets.values())
+    for (auto& set : borrow(m_perPageSessionSets).values())
         sessionSets.add(set);
 
-    for (auto& weakSet : m_perParametersSessionSets.values()) {
+    for (auto& weakSet : borrow(m_perParametersSessionSets).values()) {
         if (RefPtr set = weakSet)
             sessionSets.add(set.releaseNonNull());
     }
@@ -2056,7 +2054,7 @@ void NetworkSessionCocoa::forEachSessionWrapper(NOESCAPE const Function<void(Uni
             function(sessionSet->appBoundSession->sessionWithoutCredentialStorage);
         }
 
-        for (auto& isolatedSession : sessionSet->isolatedSessions.values()) {
+        for (auto& isolatedSession : borrow(sessionSet->isolatedSessions).values()) {
             if (isolatedSession) {
                 function(isolatedSession->sessionWithCredentialStorage);
                 function(isolatedSession->sessionWithoutCredentialStorage);
@@ -2202,7 +2200,7 @@ void NetworkSessionCocoa::removeNetworkWebsiteData(std::optional<WallTime> modif
         return;
     }
 
-    auto bundleID = applicationBundleIdentifier();
+    String bundleID = applicationBundleIdentifier();
     // FIXME: The following `isParentProcessAFullWebBrowser` check is inaccurate in Safari on macOS.
     if (!isParentProcessAFullWebBrowser(protect(NetworkProcess::singleton()).get()) && !isActingOnBehalfOfAFullWebBrowser(bundleID))
         return completionHandler();
@@ -2211,20 +2209,15 @@ void NetworkSessionCocoa::removeNetworkWebsiteData(std::optional<WallTime> modif
         || !SymptomPresentationFeedLibrary()
         || !SymptomPresentationLiteLibrary()
         || !getAnalyticsWorkspaceClassSingleton()
-        || !getUsageFeedClassSingleton()
-        || !canLoadkSymptomAnalyticsServiceEndpoint()) {
+        || !getUsageFeedClassSingleton()) {
         completionHandler();
         return;
     }
 
-    RetainPtr<AnalyticsWorkspace> workspace = adoptNS([allocAnalyticsWorkspaceInstance() initWorkspaceWithService:getkSymptomAnalyticsServiceEndpointSingleton()]);
+    RetainPtr<AnalyticsWorkspace> workspace = adoptNS([allocAnalyticsWorkspaceInstance() initWorkspaceWithService:PAL::kSymptomAnalyticsServiceEndpoint]);
     RetainPtr<UsageFeed> usageFeed = adoptNS([allocUsageFeedInstance() initWithWorkspace:workspace.get()]);
 
-    if (![usageFeed.get() respondsToSelector:@selector(performNetworkDomainsActionWithOptions:reply:)]
-        || !canLoadkSymptomAnalyticsServiceDomainTrackingClearHistoryKey()
-        || !canLoadkSymptomAnalyticsServiceDomainTrackingClearHistoryBundleIDs()
-        || !canLoadkSymptomAnalyticsServiceDomainTrackingClearHistoryStartDate()
-        || !canLoadkSymptomAnalyticsServiceDomainTrackingClearHistoryEndDate()) {
+    if (![usageFeed.get() respondsToSelector:@selector(performNetworkDomainsActionWithOptions:reply:)]) {
         completionHandler();
         return;
     }
@@ -2246,12 +2239,12 @@ void NetworkSessionCocoa::removeNetworkWebsiteData(std::optional<WallTime> modif
         bundleID = "com.apple.mobilesafari"_s;
 
     NSDictionary *options = @{
-        (id)getkSymptomAnalyticsServiceDomainTrackingClearHistoryKeySingleton(): @{
-            (id)getkSymptomAnalyticsServiceDomainTrackingClearHistoryBundleIDsSingleton(): @{
+        (id)PAL::kSymptomAnalyticsServiceDomainTrackingClearHistoryKey: @{
+            (id)PAL::kSymptomAnalyticsServiceDomainTrackingClearHistoryBundleIDs: @{
                 bundleID.createNSString().get() : contextArray.get(),
             },
-            (id)getkSymptomAnalyticsServiceDomainTrackingClearHistoryStartDateSingleton(): startDate,
-            (id)getkSymptomAnalyticsServiceDomainTrackingClearHistoryEndDateSingleton(): [NSDate distantFuture]
+            (id)PAL::kSymptomAnalyticsServiceDomainTrackingClearHistoryStartDate: startDate,
+            (id)PAL::kSymptomAnalyticsServiceDomainTrackingClearHistoryEndDate: [NSDate distantFuture]
         }
     };
 

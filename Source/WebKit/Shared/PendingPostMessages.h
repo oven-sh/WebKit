@@ -27,8 +27,10 @@
 
 #include <WebCore/FrameIdentifier.h>
 #include <WebCore/MessageWithMessagePorts.h>
+#include <WebCore/RemoteFrameClient.h>
 #include <WebCore/SecurityOriginData.h>
 #include <WebCore/UserGestureIndicator.h>
+#include <wtf/CompletionHandler.h>
 #include <wtf/Deque.h>
 #include <wtf/RefCounted.h>
 
@@ -45,6 +47,8 @@ public:
         std::optional<WebCore::SecurityOriginData> targetOrigin;
         WebCore::MessageWithMessagePorts message;
         std::optional<WebCore::UserGestureTokenData> userGestureToken;
+        Vector<Vector<WebCore::RemoteMessageCallFrame>> senderStackTrace;
+        CompletionHandlerCallingScope didDispatch;
     };
 
     bool isEmpty() const { return m_pendingPostMessages.isEmpty(); }

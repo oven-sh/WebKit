@@ -57,14 +57,17 @@ CachedCSSStyleSheet::~CachedCSSStyleSheet()
 
 void CachedCSSStyleSheet::didAddClient(CachedResourceClient& client)
 {
-    ASSERT(client.resourceClientType() == CachedStyleSheetClient::expectedType());
-    // CachedResource::didAddClient() must be before setCSSStyleSheet(),
-    // because setCSSStyleSheet() may cause scripts to be executed, which could destroy 'c' if it is an instance of HTMLLinkElement.
-    // see the comment of HTMLLinkElement::setCSSStyleSheet.
-    CachedResource::didAddClient(client);
+    Ref protectedClient = client;
 
-    if (!isLoading())
-        downcast<CachedStyleSheetClient>(client).setCSSStyleSheet(m_resourceRequest.url().string(), response().url(), m_decoder->encoding().name(), *this);
+    ASSERT(protectedClient->resourceClientType() == CachedStyleSheetClient::expectedType());
+    // CachedResource::didAddClient() must be before setCSSStyleSheet(),
+    // because setCSSStyleSheet() may cause scripts to be executed, which could destroy the client if it is an instance of HTMLLinkElement.
+    // see the comment of HTMLLinkElement::setCSSStyleSheet.
+    CachedResource::didAddClient(protectedClient);
+
+    // didAddClient calls client.notifyFinished, and the client might have removed itself, so check if it's still a client.
+    if (!isLoading() && hasClient(protectedClient))
+        downcast<CachedStyleSheetClient>(protectedClient).setCSSStyleSheet(m_resourceRequest.url().string(), response().url(), m_decoder->encoding().name(), *this);
 }
 
 void CachedCSSStyleSheet::setEncoding(const String& chs)
@@ -150,7 +153,7 @@ String CachedCSSStyleSheet::responseMIMEType() const
 
 bool CachedCSSStyleSheet::mimeTypeAllowedByNosniff() const
 {
-    return parseContentTypeOptionsHeader(response().httpHeaderField(HTTPHeaderName::XContentTypeOptions)) != ContentTypeOptionsDisposition::Nosniff || equalLettersIgnoringASCIICase(responseMIMEType(), "text/css"_s);
+    return parseContentTypeOptionsHeader(response().httpHeaderField(HTTPHeaderName::XContentTypeOptions)) != ContentTypeOptionsDisposition::Nosniff || responseMIMEType() == "text/css"_s;
 }
 
 ReferrerPolicy CachedCSSStyleSheet::referrerPolicy() const
@@ -190,7 +193,7 @@ std::optional<CachedCSSStyleSheet::Error> CachedCSSStyleSheet::canUseSheet(MIMET
     // folks can use standards mode for local HTML documents.
     String mimeType = responseMIMEType();
     // FIXME: Compare the essence of the parsed MIME type instead.
-    bool typeOK = mimeType.isEmpty() || equalLettersIgnoringASCIICase(mimeType, "text/css"_s) || equalLettersIgnoringASCIICase(mimeType, "application/x-unknown-content-type"_s) || !MIMEType::parse(mimeType);
+    bool typeOK = mimeType.isEmpty() || mimeType == "text/css"_s || mimeType == "application/x-unknown-content-type"_s || !MIMEType::parse(mimeType);
     if (!typeOK)
         return Error::InvalidMIMEType;
 

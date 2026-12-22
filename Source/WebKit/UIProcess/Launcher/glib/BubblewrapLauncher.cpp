@@ -189,7 +189,7 @@ enum class BindFlags {
 
 static void bindSymlinksRealPath(Vector<UTF8CString>& args, const String& path, const ASCIILiteral bindOption = "--ro-bind"_s)
 {
-    auto realPath = FileSystem::realPath(path);
+    String realPath = FileSystem::realPath(path.impl());
     if (path != realPath) {
         auto rpath = makeUTF8CString(realPath);
         args.appendList<UTF8CString>({ bindOption, rpath, rpath });
@@ -358,6 +358,18 @@ static void bindFonts(Vector<UTF8CString>& args)
     bindIfExists(args, "/var/cache/fontconfig"); // Used by Debian.
 }
 
+#if USE(LIBHYPHEN)
+static void bindHyphenationDictionaries(Vector<UTF8CString>& args)
+{
+    GUniquePtr<char> userHyphenDir(g_build_filename(g_get_user_data_dir(), "hyphen", nullptr));
+    bindIfExists(args, userHyphenDir.get());
+    for (const auto* dataDir : span(g_get_system_data_dirs())) {
+        GUniquePtr<char> hyphenDir(g_build_filename(dataDir, "hyphen", nullptr));
+        bindIfExists(args, hyphenDir.get());
+    }
+}
+#endif
+
 #if PLATFORM(GTK)
 static void bindGtkData(Vector<UTF8CString>& args)
 {
@@ -491,7 +503,7 @@ static void bindV4l(Vector<UTF8CString>& args)
         "--dev-bind-try"_s, "/dev/v4l"_s, "/dev/v4l"_s,
     });
 
-    for (StringView fileName : FileSystem::listDirectory("/dev"_s)) {
+    for (StringView fileName : FileSystem::listDirectory("/dev"_si)) {
         bool isV4LNode = [&] () {
             static constexpr std::array<ASCIILiteral, 3> nodeNames = { "video"_s, "media"_s, "v4l-subdev"_s };
             for (const auto& nodeName : nodeNames) {
@@ -846,6 +858,7 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
     } else {
         // In some configurations cross pid namespace debugging has issues.
         sandboxArgs.append("--unshare-pid"_s);
+        sandboxArgs.append("--new-session"_s);
     }
 
     addExtraPaths(launchOptions.extraSandboxPaths, sandboxArgs);
@@ -937,6 +950,9 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
         bindPulse(sandboxArgs);
         bindSndio(sandboxArgs);
         bindFonts(sandboxArgs);
+#if USE(LIBHYPHEN)
+        bindHyphenationDictionaries(sandboxArgs);
+#endif
         bindGStreamerData(sandboxArgs);
         bindOpenGL(sandboxArgs);
 

@@ -20,6 +20,8 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+import ast
+import os
 import re
 import unittest
 
@@ -249,6 +251,40 @@ class TestBuildRelevance(RelevanceTestCase):
 
     def test_sdk_changes_need_a_build(self):
         self.assertRelevant('+++ .wkdev-sdk-version')
+
+    def test_safer_cpp_expectations_are_skipped(self):
+        for file_name in [
+            'Source/WebCore/SaferCPPExpectations/NoDeleteCheckerExpectations',
+            'Source/WebCore/PAL/SaferCPPExpectations/UncountedCallArgsCheckerExpectations',
+            'Source/WebKit/SaferCPPExpectations/NoDeleteCheckerExpectations',
+            'Source/WebKitLegacy/SaferCPPExpectations/NoUncountedMemberCheckerExpectations',
+            'Source/WebGPU/SaferCPPExpectations/ForwardDeclCheckerExpectations',
+            'Source/JavaScriptCore/SaferCPPExpectations/MemoryUnsafeCastCheckerExpectations',
+            'Source/WTF/SaferCPPExpectations/NoDeleteCheckerExpectations',
+        ]:
+            self.assertIrrelevant(f'+++ {file_name}')
+        self.assertIrrelevant(
+            '+++ Source/WebCore/SaferCPPExpectations/NoDeleteCheckerExpectations',
+            '+++ Source/WebKit/SaferCPPExpectations/UncountedCallArgsCheckerExpectations',
+            '+++ docs/porting-webkit.md')
+
+    def test_safer_cpp_expectations_next_to_code_need_a_build(self):
+        # A header change updates its expectations too.
+        self.assertRelevant(
+            '+++ Source/WebCore/Modules/webauthn/cbor/CBORValue.h',
+            '+++ Source/WebCore/SaferCPPExpectations/NoDeleteCheckerExpectations')
+
+    def test_lookalikes_of_safer_cpp_expectations_need_a_build(self):
+        for file_name in [
+            'Source/WebCore/SaferCPPExpectationsHelper.cpp',
+            'Source/SaferCPPExpectations/NoDeleteCheckerExpectations',
+            'Tools/Scripts/SaferCPPExpectations/foo',
+            'LayoutTests/SaferCPPExpectations/foo.html',
+            'SaferCPPExpectations/NoDeleteCheckerExpectations',
+            # New directories build until they are added.
+            'Source/WebCore/Modules/SaferCPPExpectations/NoDeleteCheckerExpectations',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
 
     def test_api_test_expectations_are_not_build_inputs(self):
         for files in [
@@ -504,6 +540,35 @@ class TestBuildOnlyRelevance(RelevanceTestCase):
             self.assertIn(pattern, relevance.NO_BUILD_ONLY_INPUTS)
 
 
+class TestXcodeBuildRelevance(RelevanceTestCase):
+    rule = relevance.XCODE_BUILD
+
+    def test_cmake_only_changes_are_skipped(self):
+        for files in [
+            ('+++ CMakeLists.txt',),
+            ('+++ CMakePresets.json',),
+            ('+++ Source/cmake/WebKitMacros.cmake',),
+            ('+++ Source/cmake/OptionsGTK.cmake', '+++ Source/cmake/OptionsWin.cmake'),
+            ('+++ Source/cmake/process-info-plist', '+++ Source/cmake/write-header-maps.py'),
+            ('+++ Source/WebCore/PlatformCocoa.cmake',),
+            ('+++ Source/WebCore/platform/Skia.cmake', '+++ Tools/TestWebKitAPI/CMakeLists.txt'),
+            ('+++ Source/ThirdParty/gtest/cmake/Config.cmake.in',),
+            ('+++ Source/WebKit/CMakeLists.txt', '+++ docs/Build.md'),
+        ]:
+            self.assertIrrelevant(*files)
+
+    def test_changes_with_xcode_build_inputs_need_a_build(self):
+        for files in [
+            ('+++ Source/WebCore/PlatformCocoa.cmake', '+++ Source/WebCore/dom/Node.cpp'),
+            ('+++ Source/WebKit/CMakeLists.txt', '+++ Source/WebKit/Sources.txt'),
+            ('+++ Source/WebCore/WebCore.xcodeproj/project.pbxproj',),
+            ('+++ Configurations/CommonBase.xcconfig',),
+            ('+++ Source/WebCore/cmake/foo.cpp',),
+            ('+++ LayoutTests/fast/foo.html',),
+        ]:
+            self.assertRelevant(*files)
+
+
 class TestAPITestsRelevance(RelevanceTestCase):
     rule = relevance.API_TESTS
 
@@ -693,6 +758,15 @@ class TestServicesRelevance(RelevanceTestCase):
             self.assertRelevant(f'+++ {file_name}')
             self.assertRelevant(f'--- {file_name}')
 
+    def test_perl_tests_the_relevance_tests_read_are_relevant(self):
+        for file_name in [
+            'Tools/Scripts/webkitperl/preprocessor_unittest/generatePlatformArgs.pl',
+            'Tools/Scripts/webkitperl/LoadAsModule.pm',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+            self.assertRelevant(f'--- {file_name}')
+        self.assertIrrelevant('+++ Tools/Scripts/webkitperl/prepare-ChangeLog_unittest/resources/cpp_unittests.cpp')
+
     def test_libraries_the_resultsdbpy_tests_import_are_relevant(self):
         for file_name in [
             'Tools/Scripts/libraries/webkitflaskpy/webkitflaskpy/util.py',
@@ -715,6 +789,71 @@ class TestServicesRelevance(RelevanceTestCase):
             'docs/Tools/CISupport/ews-build/steps.py',
         ]:
             self.assertIrrelevant(f'+++ {file_name}')
+
+
+class TestWebKitPerlTestsRelevance(RelevanceTestCase):
+    rule = relevance.WEBKITPERL_TESTS
+
+    REPOSITORY_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+    LOAD_AS_MODULE_RE = re.compile(r'^\s*use LoadAsModule qw\(\s*\w+\s+([\w-]+)\s*\)', re.MULTILINE)
+    REQUIRE_SCRIPT_RE = re.compile(r'^\s*require\s+"([\w-]+)"\s*;', re.MULTILINE)
+    CATFILE_RE = re.compile(r'catfile\([^;]*?"(Tools|Source)"((?:\s*,\s*"[^"]+")+)\s*\)')
+
+    def scripts_used_by_perl_tests(self):
+        # test-webkitperl itself, plus the repository scripts the tests under Tools/Scripts/webkitperl load or run.
+        scripts = {'Tools/Scripts/test-webkitperl'}
+        tests_directory = os.path.join(self.REPOSITORY_ROOT, 'Tools', 'Scripts', 'webkitperl')
+        self.assertTrue(os.path.isdir(tests_directory), tests_directory)
+        for directory, _, file_names in os.walk(tests_directory):
+            for file_name in file_names:
+                if not file_name.endswith(('.pl', '.pm')):
+                    continue
+                with open(os.path.join(directory, file_name), encoding='utf-8', errors='replace') as file:
+                    contents = file.read()
+                scripts.update(f'Tools/Scripts/{name}' for name in self.LOAD_AS_MODULE_RE.findall(contents))
+                scripts.update(f'Tools/Scripts/{name}' for name in self.REQUIRE_SCRIPT_RE.findall(contents))
+                for match in self.CATFILE_RE.finditer(contents):
+                    scripts.add('/'.join([match.group(1)] + re.findall(r'"([^"]+)"', match.group(2))))
+        return sorted(scripts)
+
+    def test_relevant(self):
+        for file_name in [
+            'Tools/Scripts/test-webkitperl', 'Tools/Scripts/webkitdirs.pm', 'Tools/Scripts/VCSUtils.pm',
+            'Tools/Scripts/webkitperl/FeatureList.pm', 'Tools/Scripts/webkitperl/LoadAsModule.pm',
+            'Tools/Scripts/webkitperl/webkitdirs_unittest/splitVersion.pl',
+            'Tools/Scripts/webkitperl/prepare-ChangeLog_unittest/resources/cpp_unittests.cpp',
+            'Tools/Scripts/webkitperl/prepare-ChangeLog_unittest/resources/cpp_unittests-expected.txt',
+            'Tools/Scripts/webkitperl/preprocessor_unittest/resources/platform/wtf/Platform.h',
+            'Tools/Scripts/prepare-ChangeLog', 'Tools/Scripts/run-leaks', 'Tools/Scripts/filter-build-webkit',
+            'Tools/Scripts/cross-toolchain-helper', 'Source/WTF/Scripts/generate-platform-args', 'Source/cmake/WebKitMacros.cmake',
+            'Source/WebCore/bindings/scripts/preprocessor.pm', 'Source/WebCore/bindings/scripts/CodeGeneratorJS.pm',
+            'Tools/Scripts/NewModule.PM', 'Source/WebKit/Scripts/new-generator.pl',
+        ]:
+            self.assertRelevant('+++ Source/WebCore/dom/Node.cpp', f'+++ {file_name}')
+
+    def test_removed_files_are_relevant(self):
+        self.assertRelevant('--- Tools/Scripts/webkitperl/VCSUtils_unittest/parseDiff.pl')
+        self.assertRelevant('--- Tools/Scripts/VCSUtils.pm')
+        self.assertRelevant('--- Tools/Scripts/filter-build-webkit')
+
+    def test_irrelevant(self):
+        for file_name in [
+            'Source/WebCore/dom/Node.cpp', 'LayoutTests/fast/dom/foo.html', 'Tools/Scripts/run-webkit-tests',
+            'Tools/Scripts/build-webkit', 'Tools/Scripts/webkitpy/common/foo.py', 'Tools/Scripts/commit-log-editor',
+            'Tools/CISupport/ews-build/steps.py', 'Source/WTF/Scripts/generate-unified-source-bundles.py',
+            'Source/WTF/wtf/Vector.h', 'docs/porting-webkit.md',
+        ]:
+            self.assertIrrelevant(f'+++ {file_name}')
+        self.assertIrrelevant('+++ Source/WebCore/dom/Node.cpp', '+++ LayoutTests/fast/dom/foo.html', '--- docs/old.md')
+
+    def test_scripts_used_by_perl_tests_are_relevant(self):
+        # Fails when a test under Tools/Scripts/webkitperl starts loading or running a script this rule does not cover.
+        scripts = self.scripts_used_by_perl_tests()
+        self.assertGreater(len(scripts), 1, scripts)
+        for script in scripts:
+            self.assertTrue(os.path.isfile(os.path.join(self.REPOSITORY_ROOT, script)), script)
+            self.assertRelevant(f'+++ {script}')
+            self.assertRelevant(f'--- {script}')
 
 
 class TestSaferCPPRelevance(RelevanceTestCase):
@@ -849,14 +988,111 @@ class TestSaferCPPRelevance(RelevanceTestCase):
 
 class TestBindingsTestsRelevance(RelevanceTestCase):
     rule = relevance.BINDINGS_TESTS
+    checkout = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir, os.pardir, os.pardir))
+    scripts = os.path.join(checkout, 'Tools', 'Scripts')
+
+    def parse(self, script):
+        with open(os.path.join(self.scripts, script)) as script_file:
+            return ast.parse(script_file.read())
 
     def test_relevant(self):
-        self.assertRelevant('+++ Source/WebCore/bindings/scripts/CodeGeneratorJS.pm')
-        self.assertRelevant('+++ Tools/Scripts/run-bindings-tests')
-        self.assertRelevant('+++ Source/WebKit/WebProcess/Extensions/Bindings/Scripts/CodeGeneratorExtensions.pm')
+        for file_name in [
+            'Source/WebCore/dom/Node.idl',
+            'Source/WebCore/Modules/webaudio/AudioContext.idl',
+            'Source/WebCore/bindings/scripts/CodeGeneratorJS.pm',
+            'Source/WebCore/bindings/scripts/IDLAttributes.json',
+            'Source/WebCore/bindings/scripts/test/TestObj.idl',
+            'Source/WebCore/bindings/scripts/test/JS/JSTestObj.cpp',
+            'Source/WebKit/WebProcess/Extensions/Bindings/Scripts/CodeGeneratorExtensions.pm',
+            'Source/WebKit/WebProcess/Extensions/Bindings/Scripts/IDLAttributes.json',
+            'Source/WebKit/WebProcess/Extensions/Bindings/Scripts/Tests/TestCPP.idl',
+            'Source/WebKit/WebProcess/Extensions/Bindings/Scripts/Tests/Expected/JSWebExtensionAPITestCPP.h',
+            'Tools/Scripts/run-bindings-tests',
+            'Tools/Scripts/webkitpy/bindings/main.py',
+            'Tools/Scripts/webkitpy/common/checkout/scm/detection.py',
+            'Tools/Scripts/webkitpy/common/system/executive.py',
+            'Tools/Scripts/webkitpy/port/linux_container_sdk_utils.py',
+            'Tools/Scripts/libraries/webkitcorepy/webkitcorepy/string_utils.py',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
+    def test_relevant_when_idl_is_removed_or_renamed(self):
+        self.assertRelevant('--- Source/WebCore/dom/Node.idl')
+
+    def test_relevant_with_other_changes(self):
+        self.assertRelevant('+++ Source/WebCore/dom/Node.cpp', '+++ Source/WebCore/dom/Node.idl')
 
     def test_irrelevant(self):
-        self.assertIrrelevant('+++ Source/WebKit/UIProcess/WebPageProxy.cpp', '+++ LayoutTests/fast/dom/foo.html')
+        for file_name in [
+            'Source/WebCore/dom/Node.cpp',
+            'Source/WebCore/dom/Node.h',
+            'Source/WebCore/bindings/js/JSDOMWindowCustom.cpp',
+            'Source/WebCore/bindings/IDLTypes.h',
+            'Source/WebCore/Sources.txt',
+            'Source/WebCoreSupport/Foo.idl',
+            'Source/WebKit/UIProcess/WebPageProxy.cpp',
+            'Source/WebKit/WebProcess/Extensions/Bindings/JSWebExtensionWrapper.cpp',
+            'Source/WebKit/WebProcess/Extensions/Bindings/Cocoa/JSWebExtensionWrapperCocoa.mm',
+            'Source/WebKit/WebProcess/Extensions/WebExtensionAPIEvent.idl',
+            'Source/JavaScriptCore/inspector/protocol/Page.json',
+            'Tools/TestWebKitAPI/Tests/WebCore/DOMTest.cpp',
+            'Tools/WebKitTestRunner/InjectedBundle/Bindings/UIScriptController.idl',
+            'Tools/CISupport/ews-build/steps.py',
+            'Tools/Scripts/run-webkit-tests',
+            'Tools/Scripts/webkitpy/layout_tests/controllers/manager.py',
+            'Tools/Scripts/webkitpy/common/system/filesystem.py',
+            'Tools/Scripts/libraries/webkitscmpy/webkitscmpy/commit.py',
+            'LayoutTests/fast/dom/foo.html',
+            'LayoutTests/imported/w3c/web-platform-tests/tools/serve/serve.py',
+        ]:
+            self.assertIrrelevant(f'+++ {file_name}')
+
+    def test_covers_paths_that_webkitpy_bindings_runs(self):
+        # The generators and the extension tests are named relative to Source, either as string literals or as os.path.join() of literals.
+        paths = set()
+        for node in ast.walk(self.parse('webkitpy/bindings/main.py')):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                paths.add(node.value)
+            elif isinstance(node, ast.Call) and getattr(node.func, 'attr', None) == 'join' and all(isinstance(argument, ast.Constant) for argument in node.args):
+                paths.add('/'.join(argument.value for argument in node.args))
+        paths = {f'Source/{path}' for path in paths if re.match(r'(WebCore|WebKit)/\w+/\w+', path)}
+        self.assertIn('Source/WebCore/bindings/scripts/generate-bindings.pl', paths)
+        self.assertIn('Source/WebKit/WebProcess/Extensions/Bindings/Scripts/Tests/run-tests', paths)
+        for path in sorted(paths):
+            self.assertRelevant(f'+++ {path}')
+
+    def test_covers_modules_that_run_bindings_tests_imports(self):
+        files = set()
+
+        def add_module(name):
+            top_level, _, relative_name = name.partition('.')
+            if top_level == 'webkitpy':
+                base = os.path.join(self.scripts, 'webkitpy')
+            elif top_level == 'webkitcorepy':
+                base = os.path.join(self.scripts, 'libraries', 'webkitcorepy', 'webkitcorepy')
+            else:
+                return False
+            module_path = os.path.join(base, *relative_name.split('.')) if relative_name else base
+            for candidate in (module_path + '.py', os.path.join(module_path, '__init__.py')):
+                if os.path.isfile(candidate):
+                    files.add(os.path.relpath(candidate, self.checkout))
+                    return True
+            return False
+
+        for script in ('run-bindings-tests', 'webkitpy/bindings/main.py'):
+            for node in ast.walk(self.parse(script)):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        add_module(alias.name)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    # 'from package import module' imports the module, 'from module import name' imports the module that defines the name.
+                    for alias in node.names:
+                        if not add_module(f'{node.module}.{alias.name}'):
+                            add_module(node.module)
+        self.assertIn('Tools/Scripts/webkitpy/common/system/executive.py', files)
+        self.assertIn('Tools/Scripts/libraries/webkitcorepy/webkitcorepy/string_utils.py', files)
+        for file_name in sorted(files):
+            self.assertRelevant(f'+++ {file_name}')
 
 
 class TestWebDriverTestsRelevance(RelevanceTestCase):
@@ -912,6 +1148,10 @@ class TestPortRelevance(unittest.TestCase):
         with self.assertRaises(ValueError):
             relevance.PortRelevance('android')
 
+    def test_every_directory_stack_is_built_by_some_port(self):
+        for name, stack in relevance.DIRECTORY_STACKS.items():
+            self.assertTrue(relevance.ports_with_stack(stack), name)
+
     def test_apple_directories(self):
         self.assertPorts(
             relevance.APPLE_PORTS,
@@ -933,24 +1173,34 @@ class TestPortRelevance(unittest.TestCase):
             'Source/WebCore/PAL/pal/crypto/commoncrypto/CryptoDigestCommonCrypto.cpp',
         )
 
-    def test_non_apple_directories(self):
+    def test_shared_non_apple_directories(self):
         self.assertPorts(
             relevance.NON_APPLE_PORTS,
+            'Source/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp',
+            'Source/WebCore/platform/graphics/texmap/TextureMapper.cpp',
+            'Source/WebCore/platform/network/curl/CurlContext.cpp',
+            'Source/WebCore/platform/adwaita/ThemeAdwaita.cpp',
+            'Source/WebCore/platform/graphics/cairo/GraphicsContextCairo.cpp',
+            'Source/WebKit/UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp',
+            'Source/WebCore/crypto/openssl/CryptoAlgorithmAESCBCOpenSSL.cpp',
+            'Source/WebCore/PAL/pal/crypto/openssl/CryptoDigestOpenSSL.cpp',
+        )
+
+    def test_unix_directories(self):
+        self.assertPorts(
+            relevance.NON_APPLE_PORTS - {relevance.WIN},
             'Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp',
             'Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp',
             'Source/WebKit/WPEPlatform/wpe/WPEDisplay.cpp',
             'Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp',
             'Source/WebCore/platform/network/soup/ResourceHandleSoup.cpp',
-            'Source/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp',
-            'Source/WebCore/platform/graphics/texmap/TextureMapper.cpp',
-            'Source/WebCore/platform/network/curl/CurlContext.cpp',
             'Source/WebCore/platform/libwpe/PlatformKeyboardEventLibWPE.cpp',
-            'Source/WebCore/platform/adwaita/ThemeAdwaita.cpp',
+            'Source/WebCore/platform/graphics/coordinated/CoordinatedPlatformLayer.cpp',
+            'Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStore.cpp',
+            'Source/WTF/wtf/linux/HighPriorityThreads.cpp',
             'Source/JavaScriptCore/API/glib/JSCContext.cpp',
             'Tools/wpe/backends/HeadlessViewBackend.cpp',
             'Tools/MiniBrowser/gtk/main.c',
-            'Source/WebCore/crypto/openssl/CryptoAlgorithmAESCBCOpenSSL.cpp',
-            'Source/WebCore/PAL/pal/crypto/openssl/CryptoDigestOpenSSL.cpp',
             'Source/WebCore/crypto/gcrypt/CryptoAlgorithmAESCBCGCrypt.cpp',
             'Source/WebCore/PAL/pal/crypto/tasn1/Utilities.cpp',
             'Source/WebCore/platform/graphics/vulkan/VulkanHandle.h',
@@ -989,7 +1239,7 @@ class TestPortRelevance(unittest.TestCase):
 
     def test_paths_copied_as_a_whole_by_apple(self):
         self.assertPorts(relevance.ALL_PORTS, 'Tools/TestWebKitAPI/Resources/glib/new-resource.html')
-        self.assertPorts(relevance.NON_APPLE_PORTS, 'Tools/TestWebKitAPI/Tests/WTF/glib/GRefPtr.cpp')
+        self.assertPorts(relevance.NON_APPLE_PORTS - {relevance.WIN}, 'Tools/TestWebKitAPI/Tests/WTF/glib/GRefPtr.cpp')
 
     def test_third_party_only_uses_library_directory(self):
         self.assertPorts(relevance.ALL_PORTS, 'Source/WebCore/PAL/ThirdParty/dav1d/config/win/config.h')
@@ -1016,7 +1266,7 @@ class TestPortRelevance(unittest.TestCase):
             'LayoutTests/platform/visionos-26/TestExpectations',
         )
         self.assertPorts(
-            relevance.NON_APPLE_PORTS,
+            relevance.NON_APPLE_PORTS - {relevance.WIN},
             'LayoutTests/platform/glib/TestExpectations',
             'LayoutTests/platform/gtk/fast/foo-expected.txt',
             'LayoutTests/platform/gtk3/TestExpectations',
@@ -1033,9 +1283,12 @@ class TestPortRelevance(unittest.TestCase):
     def test_is_relevant(self):
         gtk = relevance.PortRelevance(relevance.GTK)
         mac = relevance.PortRelevance(relevance.MAC)
+        win = relevance.PortRelevance(relevance.WIN)
         glib_change = changes('+++ Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp')
         self.assertTrue(gtk.is_relevant(glib_change))
         self.assertFalse(mac.is_relevant(glib_change))
+        self.assertFalse(win.is_relevant(glib_change))
+        self.assertTrue(win.is_relevant(glib_change + b'\n+++ Source/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp'))
         self.assertTrue(mac.is_relevant(glib_change + b'\n+++ Source/WebKit/UIProcess/ios/WKContentView.mm'))
         self.assertTrue(mac.is_relevant('+++ Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp\n+++ Source/WebCore/dom/Node.cpp'))
         self.assertTrue(mac.is_relevant(b''))

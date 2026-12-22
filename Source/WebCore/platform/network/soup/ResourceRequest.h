@@ -45,7 +45,7 @@ using ResourceRequestData = Variant<ResourceRequestBase::RequestData, ResourceRe
 class ResourceRequest : public ResourceRequestBase {
 public:
     explicit ResourceRequest(String&& url)
-        : ResourceRequestBase(URL({ }, WTF::move(url)), ResourceRequestCachePolicy::UseProtocolCachePolicy)
+        : ResourceRequestBase(URL({ }, url.impl()), ResourceRequestCachePolicy::UseProtocolCachePolicy)
     {
     }
 
@@ -95,7 +95,7 @@ public:
     // We only need to encode platform data if acceptEncoding or redirectCount are not the default.
     bool encodingRequiresPlatformData() const { return !m_acceptEncoding || m_redirectCount; }
 
-    WEBCORE_EXPORT static ResourceRequest fromResourceRequestData(ResourceRequestData&&);
+    WEBCORE_EXPORT static ResourceRequest fromResourceRequestData(ResourceRequestData&&, bool shouldBlockThirdPartyStorage, bool hiddenFromInspector);
     WEBCORE_EXPORT ResourceRequestData getRequestDataToSerialize() const;
 
 private:

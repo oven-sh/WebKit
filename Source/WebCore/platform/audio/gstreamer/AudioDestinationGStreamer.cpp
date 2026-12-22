@@ -156,7 +156,7 @@ void AudioDestinationGStreamer::initializePipeline()
         return;
 
     static Atomic<uint32_t> pipelineId;
-    m_pipeline = gst_pipeline_new(makeLossyASCIICString(makeString("audio-destination-"_s, pipelineId.exchangeAdd(1))).data());
+    m_pipeline = gst_pipeline_new(makeUTF8CString(makeString("audio-destination-"_s, pipelineId.exchangeAdd(1))).legacyCStringPointer());
     registerActivePipeline(m_pipeline);
     connectSimpleBusMessageCallback(m_pipeline.get(), [weakThis = ThreadSafeWeakPtr { *this }](GstMessage* message) {
         RefPtr destination = weakThis.get();
@@ -178,7 +178,7 @@ void AudioDestinationGStreamer::initializePipeline()
                 m_audioSink = quirksManager.createWebAudioSink(resolvedId, device);
 
             if (!m_audioSink)
-                GST_WARNING_OBJECT(m_pipeline.get(), "Failed to create a GStreamer audio sink for device '%s'. Falling back to the default device.", makeUTF8CString(outputDeviceId()).legacyCStringPointer());
+                GST_WARNING_OBJECT(m_pipeline.get(), "Failed to create a GStreamer audio sink for device '%s'. Falling back to the default device.", outputDeviceId());
         }
 #endif
 
@@ -193,7 +193,7 @@ void AudioDestinationGStreamer::initializePipeline()
             m_audioSink = createPlatformAudioSink("webaudio"_s, resolvedId, device);
 
         if (!m_audioSink)
-            GST_WARNING_OBJECT(m_pipeline.get(), "Failed to create a GStreamer audio sink for device '%s'. Falling back to the default device.", makeUTF8CString(outputDeviceId()).legacyCStringPointer());
+            GST_WARNING_OBJECT(m_pipeline.get(), "Failed to create a GStreamer audio sink for device '%s'. Falling back to the default device.", outputDeviceId());
     }
 #endif
 
@@ -279,7 +279,7 @@ void AudioDestinationGStreamer::setSinkId(const String& persistentDeviceId, bool
             GST_DEBUG_OBJECT(m_pipeline.get(), "Switching to %s<%p>, output '%s'.", GST_OBJECT_NAME(device.get()), device.get(), deviceName.utf8());
             changed = gstApplyAudioSinkDevice(m_audioSink.get(), device, resolvedId);
         } else
-            GST_WARNING_OBJECT(m_pipeline.get(), "Could not obtain GstDevice for '%s'.", makeUTF8CString(resolvedId).legacyCStringPointer());
+            GST_WARNING_OBJECT(m_pipeline.get(), "Could not obtain GstDevice for '%s'.", resolvedId);
     }
 
     if (!changed) {

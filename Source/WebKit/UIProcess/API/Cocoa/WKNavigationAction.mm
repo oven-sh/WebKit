@@ -121,7 +121,7 @@ WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKNavigationAction);
 {
     if (RetainPtr request = _navigationAction->request().nsURLRequest(WebCore::HTTPBodyUpdatePolicy::UpdateHTTPBody))
         return request.autorelease();
-    return [NSURLRequest requestWithURL:bridge_cast(URL::createCFURL(_navigationAction->data().invalidURLString).get())];
+    return [NSURLRequest requestWithURL:bridge_cast(URL::createCFURL(_navigationAction->data().invalidURLString.impl()).get())];
 }
 
 - (BOOL)shouldPerformDownload
@@ -263,6 +263,8 @@ WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKNavigationAction);
 - (WKHitTestResult *)hitTestResult
 {
 #if PLATFORM(MAC) || HAVE(UIKIT_WITH_MOUSE_SUPPORT)
+    if (!_navigationAction->hitTestJSHandle())
+        return nil;
     return self._hitTestResult;
 #else
     return nil;

@@ -40,8 +40,9 @@ namespace WebKit {
 
 using namespace WebCore;
 
-static RefPtr<ArrayBuffer> convertToArrayBuffer(RefPtr<const SharedBuffer>&& buffer)
+static RefPtr<ArrayBuffer> convertToArrayBuffer(RefPtr<const SharedBuffer>&& bufferMoveIn)
 {
+    const RefPtr buffer = WTF::move(bufferMoveIn);
     if (buffer)
         return buffer->tryCreateArrayBuffer();
     return nullptr;
@@ -158,9 +159,8 @@ RefPtr<ArrayBuffer> RemoteLegacyCDMSession::cachedKeyForKeyID(const String& keyI
     if (!factory)
         return nullptr;
 
-    auto foundInCache = m_cachedKeyCache.find(keyId);
-    if (foundInCache != m_cachedKeyCache.end())
-        return foundInCache->value;
+    if (auto foundInCache = m_cachedKeyCache.getOptional(keyId))
+        return *foundInCache;
 
     auto sendResult = protect(factory->gpuProcessConnection().connection())->sendSync(Messages::RemoteLegacyCDMSessionProxy::CachedKeyForKeyID(keyId), m_identifier);
     auto [ipcKey] = sendResult.takeReplyOr(nullptr);

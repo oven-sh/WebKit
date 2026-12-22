@@ -85,6 +85,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAbstractWorker.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAbstractWorker.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAccessibilityRole.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAccessibilityRole.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAccuracyMode.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAccuracyMode.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAddEventListenerOptions.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAddEventListenerOptions.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAddressErrors.cpp
@@ -121,10 +123,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTimeline.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTimeline.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTrigger.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTrigger.h
-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerBehavior.cpp
-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerBehavior.h
-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerOptions.cpp
-$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerOptions.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerAction.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSAnimationTriggerAction.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayAMSUIRequest.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayAMSUIRequest.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayAutomaticReloadPaymentRequest.cpp
@@ -145,6 +145,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDateComponentsRange.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDateComponentsRange.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDeferredPaymentRequest.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDeferredPaymentRequest.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDelegateSessionUpdate.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDelegateSessionUpdate.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDetailsUpdateBase.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDetailsUpdateBase.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSApplePayDisbursementRequest.cpp
@@ -569,6 +571,8 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCacheQueryOptions.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCacheQueryOptions.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCallToActionLabel.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCallToActionLabel.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCameraMovedEvent.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCameraMovedEvent.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasCaptureMediaStreamTrack.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasCaptureMediaStreamTrack.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSCanvasCompositing.cpp
@@ -3208,6 +3212,12 @@ $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimeRanges.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimeRanges.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineRangeOffset.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineRangeOffset.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTrigger.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTrigger.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTriggerRange.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTriggerRange.h
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTriggerRangeInit.cpp
+$(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTimelineTriggerRangeInit.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSToggleEvent.cpp
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSToggleEvent.h
 $(BUILT_PRODUCTS_DIR)/DerivedSources/WebCore/JSTouch.cpp

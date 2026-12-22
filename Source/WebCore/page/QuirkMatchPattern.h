@@ -27,9 +27,14 @@
 
 #include <WebCore/UserContentURLPattern.h>
 #include <algorithm>
+#include <array>
+#include <compare>
 #include <optional>
 #include <span>
+#include <utility>
+#include <wtf/StdLibExtras.h>
 #include <wtf/URL.h>
+#include <wtf/Vector.h>
 #include <wtf/text/StringView.h>
 #include <wtf/text/WTFString.h>
 
@@ -54,9 +59,82 @@ enum class URLEnvironment : uint8_t {
     LensApp,
     SafariWebApp,
     HomeView,
+    Browser,
 };
 
 WEBCORE_EXPORT bool evaluateURLEnvironment(URLEnvironment);
+
+class Version {
+public:
+    static constexpr size_t maximumComponentCount = 3;
+
+    Version(unsigned major, unsigned minor, unsigned patch)
+        : m_components { major, minor, patch }
+    {
+    }
+
+    WEBCORE_EXPORT static std::optional<Version> parse(StringView);
+
+    unsigned majorVersion() const { return m_components[0]; }
+
+    WEBCORE_EXPORT std::strong_ordering comparePrefix(const Version&) const;
+
+private:
+    Version() = default;
+
+    Vector<unsigned, maximumComponentCount> m_components;
+};
+
+class VersionRange {
+public:
+    WEBCORE_EXPORT static std::optional<VersionRange> create(std::optional<Version> minimum, std::optional<Version> maximum);
+    WEBCORE_EXPORT bool contains(const Version&) const;
+
+private:
+    VersionRange(std::optional<Version> minimum, std::optional<Version> maximum)
+        : m_minimum(minimum)
+        , m_maximum(maximum)
+    {
+    }
+
+    std::optional<Version> m_minimum;
+    std::optional<Version> m_maximum;
+};
+
+class OSVersionCondition {
+public:
+    enum class OS : uint8_t {
+        MacOS,
+        IOS,
+        VisionOS,
+        TVOS,
+        WatchOS,
+    };
+
+    // Scripts/validate-quirk-table.py parses these entries, so keep each as `{ OS::X, "name"_s },` on its own line.
+    static constexpr auto osNames = WTF::toArray<std::pair<OS, ASCIILiteral>>({
+        { OS::MacOS, "mac"_s },
+        { OS::IOS, "iOS"_s },
+        { OS::VisionOS, "vision"_s },
+        { OS::TVOS, "appleTV"_s },
+        { OS::WatchOS, "watch"_s },
+    });
+
+    struct OSVersion {
+        OS os;
+        Version version;
+    };
+
+    WEBCORE_EXPORT static std::optional<OSVersion> current();
+
+    WEBCORE_EXPORT void add(OS, VersionRange);
+    WEBCORE_EXPORT bool matches(const std::optional<OSVersion>&) const;
+
+private:
+    Vector<std::pair<OS, VersionRange>, 1> m_ranges;
+};
+
+WEBCORE_EXPORT std::optional<Version> currentWebKitVersion();
 
 class URLMatchContext {
 public:
@@ -70,6 +148,7 @@ public:
     StringView host() const LIFETIME_BOUND { return m_url.host(); }
 
     WEBCORE_EXPORT const String& domainWithoutPublicSuffix() const LIFETIME_BOUND;
+    WEBCORE_EXPORT const String& hostWithoutPublicSuffix() const LIFETIME_BOUND;
 
     WEBCORE_EXPORT const String& registrableDomain() const LIFETIME_BOUND;
 
@@ -77,6 +156,7 @@ private:
     const URL m_url;
     mutable std::optional<String> m_registrableDomain;
     mutable std::optional<String> m_domainWithoutPublicSuffix;
+    mutable std::optional<String> m_hostWithoutPublicSuffix;
 };
 
 class QuirkMatchPattern {

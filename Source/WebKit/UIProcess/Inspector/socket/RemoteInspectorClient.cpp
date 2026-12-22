@@ -108,13 +108,13 @@ RemoteInspectorClient::RemoteInspectorClient(const URL& url, RemoteInspectorObse
     : m_observer(observer)
 {
     if (!url.host() || !url.port()) {
-        LOG_ERROR("Invalid inspector url: %s", makeUTF8CString(url.string()));
+        LOG_ERROR("Invalid inspector url: %s", url);
         return;
     }
 
     m_connectionID = connectInet(makeUTF8CString(url.host()), url.port().value());
     if (!m_connectionID) {
-        LOG_ERROR("Inspector client could not connect to %s", makeUTF8CString(url.string()));
+        LOG_ERROR("Inspector client could not connect to %s", url);
         return;
     }
 
@@ -189,7 +189,7 @@ void RemoteInspectorClient::sendMessageToBackend(ConnectionID connectionID, Targ
     backendEvent->setString("event"_s, "SendMessageToBackend"_s);
     backendEvent->setInteger("connectionID"_s, connectionID);
     backendEvent->setInteger("targetID"_s, targetID);
-    backendEvent->setString("message"_s, message);
+    backendEvent->setString("message"_s, message.impl());
     sendWebInspectorEvent(backendEvent->toJSONString());
 }
 

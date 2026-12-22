@@ -196,6 +196,8 @@ CURL* CurlRequest::setupTransfer()
     m_curlHandle->appendRequestHeaders(httpHeaderFields);
 
     const auto& method = m_request.httpMethod();
+    if (!isValidHTTPToken(method))
+        return nullptr;
     if (method == "GET"_s)
         m_curlHandle->enableHttpGetRequest();
     else if (method == "POST"_s)
@@ -322,7 +324,7 @@ size_t CurlRequest::didReceiveHeader(String&& header)
         m_response.expectedContentLength = *length;
 
     if (auto proxyURL = m_curlHandle->getProxyUrl())
-        m_response.proxyUrl = URL { *proxyURL };
+        m_response.proxyUrl = URL { proxyURL->impl() };
 
     if (auto auth = m_curlHandle->getHttpAuthAvail())
         m_response.availableHttpAuth = *auth;
@@ -548,7 +550,7 @@ void CurlRequest::appendAcceptLanguageHeaderIfNeeded(HTTPHeaderMap& header)
         return;
 
     for (const auto& language : userPreferredLanguages())
-        header.add(HTTPHeaderName::AcceptLanguage, language);
+        header.add(HTTPHeaderName::AcceptLanguage, language.get());
 }
 
 void CurlRequest::setupPUT()

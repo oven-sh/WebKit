@@ -30,9 +30,7 @@
 #include "BackgroundFetchManager.h"
 #include "BackgroundFetchUpdateUIEvent.h"
 #include "CacheStorageProvider.h"
-#include "CommonAtomStrings.h"
 #include "ContentSecurityPolicyResponseHeaders.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "ExtendableMessageEvent.h"
 #include "IDBConnectionProxy.h"
@@ -57,6 +55,7 @@
 #include "ServiceWorkerRegistrationBackgroundFetchAPI.h"
 #include "ServiceWorkerWindowClient.h"
 #include "SocketProvider.h"
+#include "TaskSource.h"
 #include "WorkerDebuggerProxy.h"
 #include "WorkerLoaderProxy.h"
 #include "WorkerObjectProxy.h"
@@ -111,6 +110,7 @@ static WorkerParameters generateWorkerParameters(const ServiceWorkerContextData&
         contextData.contentSecurityPolicy,
         false,
         contextData.crossOriginEmbedderPolicy,
+        contextData.ipAddressSpace,
         MonotonicTime::now(),
         { },
         contextData.workerType,
@@ -158,7 +158,6 @@ ServiceWorkerThread::ServiceWorkerThread(ServiceWorkerContextData&& contextData,
     , m_notificationClient(WTF::move(notificationClient))
 {
     ASSERT(isMainThread());
-    initializeCommonAtomStrings();
 }
 
 ServiceWorkerThread::~ServiceWorkerThread() = default;
@@ -178,7 +177,7 @@ void ServiceWorkerThread::runEventLoop()
 void ServiceWorkerThread::queueTaskToFireEvent(Function<void(ServiceWorkerGlobalScope&)>&& callback)
 {
     Ref serviceWorkerGlobalScope = downcast<ServiceWorkerGlobalScope>(*globalScope());
-    protect(serviceWorkerGlobalScope->eventLoop())->queueTask(TaskSource::DOMManipulation, [serviceWorkerGlobalScope, callback = WTF::move(callback)] {
+    serviceWorkerGlobalScope->queueTask(TaskSource::DOMManipulation, [serviceWorkerGlobalScope, callback = WTF::move(callback)] {
         if (serviceWorkerGlobalScope->activeDOMObjectsAreStopped())
             return;
         callback(serviceWorkerGlobalScope);
@@ -230,7 +229,7 @@ void ServiceWorkerThread::queueTaskToPostMessage(MessageWithMessagePorts&& messa
                         addMismatch("host"_s);
                     if (serviceWorkerGlobalScope.url().port() != sourceClient->url().port())
                         addMismatch("port"_s);
-                    RELEASE_LOG_FAULT(ServiceWorker, "ServiceWorkerThread::queueTaskToPostMessage service worker and client mismatch: %s", makeUTF8CString(mismatchParts.toString()));
+                    RELEASE_LOG_FAULT(ServiceWorker, "ServiceWorkerThread::queueTaskToPostMessage service worker and client mismatch: %s", mismatchParts.toString());
                     ASSERT_NOT_REACHED();
                     return ExtendableMessageEventSource { WTF::move(sourceClient) };
                 }
@@ -265,7 +264,7 @@ void ServiceWorkerThread::queueTaskToFireInstallEvent()
 
         installEvent->whenAllExtendLifetimePromisesAreSettled([weakThis = WTF::move(weakThis)](HashSet<Ref<DOMPromise>>&& extendLifetimePromises) mutable {
             bool hasRejectedAnyPromise = false;
-            for (auto& promise : extendLifetimePromises) {
+            for (Ref promise : extendLifetimePromises) {
                 if (promise->status() == DOMPromise::Status::Rejected) {
                     hasRejectedAnyPromise = true;
                     break;
@@ -322,7 +321,7 @@ void ServiceWorkerThread::queueTaskToFirePushEvent(std::optional<Vector<uint8_t>
 
         pushEvent->whenAllExtendLifetimePromisesAreSettled([serviceWorkerGlobalScope = protect(serviceWorkerGlobalScope), eventCreationTime = pushEvent->timeStamp(), callback = WTF::move(callback)](auto&& extendLifetimePromises) mutable {
             bool hasRejectedAnyPromise = false;
-            for (auto& promise : extendLifetimePromises) {
+            for (Ref promise : extendLifetimePromises) {
                 if (promise->status() == DOMPromise::Status::Rejected) {
                     hasRejectedAnyPromise = true;
                     break;
@@ -358,7 +357,7 @@ void ServiceWorkerThread::queueTaskToFireDeclarativePushEvent(NotificationPayloa
             serviceWorkerGlobalScope->clearDeclarativePushEvent();
 
             bool hasRejectedAnyPromise = false;
-            for (auto& promise : extendLifetimePromises) {
+            for (Ref promise : extendLifetimePromises) {
                 if (promise->status() == DOMPromise::Status::Rejected) {
                     hasRejectedAnyPromise = true;
                     break;
@@ -440,7 +439,7 @@ void ServiceWorkerThread::queueTaskToFireNotificationEvent(NotificationData&& da
 
         notificationEvent->whenAllExtendLifetimePromisesAreSettled([serviceWorkerGlobalScope = Ref { serviceWorkerGlobalScope }, callback = WTF::move(callback)](auto&& extendLifetimePromises) mutable {
             bool success = true;
-            for (auto& promise : extendLifetimePromises) {
+            for (Ref promise : extendLifetimePromises) {
                 if (promise->status() == DOMPromise::Status::Rejected) {
                     success = false;
                     break;
@@ -479,7 +478,7 @@ void ServiceWorkerThread::queueTaskToFireBackgroundFetchEvent(BackgroundFetchInf
 
         event->whenAllExtendLifetimePromisesAreSettled([serviceWorkerGlobalScope = Ref { serviceWorkerGlobalScope }, callback = WTF::move(callback)](auto&& extendLifetimePromises) mutable {
             bool success = true;
-            for (auto& promise : extendLifetimePromises) {
+            for (Ref promise : extendLifetimePromises) {
                 if (promise->status() == DOMPromise::Status::Rejected) {
                     success = false;
                     break;
@@ -505,7 +504,7 @@ void ServiceWorkerThread::queueTaskToFireBackgroundFetchClickEvent(BackgroundFet
 
         event->whenAllExtendLifetimePromisesAreSettled([serviceWorkerGlobalScope = Ref { serviceWorkerGlobalScope }, callback = WTF::move(callback)](auto&& extendLifetimePromises) mutable {
             bool success = true;
-            for (auto& promise : extendLifetimePromises) {
+            for (Ref promise : extendLifetimePromises) {
                 if (promise->status() == DOMPromise::Status::Rejected) {
                     success = false;
                     break;

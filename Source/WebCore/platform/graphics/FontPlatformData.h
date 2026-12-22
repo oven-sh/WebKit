@@ -375,9 +375,15 @@ public:
 
 #if PLATFORM(COCOA)
     bool isSystemFont() const { return m_isSystemFont; }
+    // Internal fonts on macOS and iOS have an invalid entry in the table for avgCharWidth.
+    bool hasValidAverageCharWidth() const { return !isSystemFont(); }
+#else
+    bool hasValidAverageCharWidth() const { return true; }
 #endif
 
     bool isFixedPitch() const;
+    bool hasBoldTrait() const;
+    bool hasItalicTrait() const;
     float size() const { return m_metadata.pointSize; }
     bool syntheticBold() const { return m_metadata.isSyntheticBold; }
     bool syntheticOblique() const { return m_metadata.isSyntheticOblique; }
@@ -447,6 +453,8 @@ public:
         return m_customPlatformData.get();
     }
 
+    void releaseNoncriticalMemory() const;
+
     WEBCORE_EXPORT Attributes attributes() const;
 
 private:
@@ -508,6 +516,12 @@ private:
 
     // Adding any non-derived information to FontPlatformData needs a parallel change in WebCoreArgumentCodersCocoa.cpp.
 };
+
+#if !USE(SKIA)
+inline void FontPlatformData::releaseNoncriticalMemory() const
+{
+}
+#endif
 
 #if USE(CORE_TEXT)
 bool isSystemFont(CTFontRef);

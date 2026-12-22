@@ -47,6 +47,7 @@ list(APPEND WebCore_SOURCES
 
     platform/Cursor.cpp
     platform/LocalizedStrings.cpp
+    platform/LocalizedStringsBase.cpp
     platform/StaticPasteboard.cpp
 
     platform/audio/PlatformMediaSessionManager.cpp
@@ -115,7 +116,6 @@ list(APPEND WebCore_SOURCES
     platform/win/WCDataObject.cpp
     platform/win/WebCoreBundleWin.cpp
     platform/win/WebCoreInstanceHandle.cpp
-    platform/win/WebCoreTextRenderer.cpp
     platform/win/WheelEventWin.cpp
     platform/win/WindowMessageBroadcaster.cpp
     platform/win/WindowsKeyNames.cpp
@@ -144,7 +144,6 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/win/SystemInfo.h
     platform/win/WCDataObject.h
     platform/win/WebCoreBundleWin.h
-    platform/win/WebCoreTextRenderer.h
     platform/win/WindowMessageBroadcaster.h
     platform/win/WindowMessageListener.h
     platform/win/WindowsKeyNames.h
@@ -210,14 +209,12 @@ endif ()
 
 if (USE_CAIRO)
     list(APPEND WebCore_SOURCES
-        platform/graphics/win/ComplexTextControllerUniscribe.cpp
         platform/graphics/win/FontCacheWin.cpp
         platform/graphics/win/FontCustomPlatformDataWin.cpp
-        platform/graphics/win/FontDescriptionWin.cpp
         platform/graphics/win/FontPlatformDataWin.cpp
-        platform/graphics/win/FontWin.cpp
         platform/graphics/win/GlyphPageTreeNodeWin.cpp
         platform/graphics/win/SimpleFontDataWin.cpp
+        platform/graphics/win/TextShaperUniscribe.cpp
 
         platform/graphics/win/cairo/FontCacheWinCairo.cpp
         platform/graphics/win/cairo/FontCustomPlatformDataWinCairo.cpp

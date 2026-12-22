@@ -232,6 +232,7 @@
     [Legacy] MessageParamReply WebProcessProxy.SerializeAndWrapCryptoKey wrappedKey
     [Legacy] MessageParamReply WebProcessProxy.UnwrapCryptoKey key
     [Legacy] MessageParamReply RemoteBuffer.GetMappedRange data
+    [NotSentFromWebContent] MessageParamReply RemoteBuffer.MapAsync data
     [Legacy] StructureParam WebCore::CryptoKeyData.key
     [Legacy] StructureParam WebKit::FrameState.stateObjectData
     [Legacy] StructureParam WebKit::WebPushMessage.pushData
@@ -318,7 +319,7 @@
 [SafeWrapper] StructureParam IPC::ConnectionHandle.m_handle MachSendRight
 
 [UnsafeWrapper] std::optional<MachSendRight> {
-    [NotSentFromWebContent] MessageParamReply RemoteImageBufferSet.FrontBufferForExternalRead surface
+    [NotSentFromWebContent] MessageParamReply GPUConnectionToModelProcess.FrontBufferForExternalRead sendRight
 }
 
 [UnsafeWrapper] MachSendRight {
@@ -344,7 +345,6 @@
     [NotSentFromWebContent] MessageParamReply RemoteImageBuffer.PrepareForDisplay displayBuffer
 
     [NeedsReview] MessageParam WebProcessProxy.SetTaskNamePort taskNamePort
-    [NeedsReview] MessageParam ModelProcessModelPlayerProxy.SetPortalHostedLayerContents surface
 }
 
 [UnsafeWrapper] Vector<MachSendRight> {
@@ -352,6 +352,7 @@
 
     [NotSentFromWebContent] MessageParamReply RemoteGPU.CreateModelBacking renderBuffers
     [NotSentFromWebContent] MessageParamReply RemoteMesh.UpdateRenderBuffers renderBuffers
+    [NotSentFromWebContent] MessageParamReply RemoteMesh.UpdateSelectionOcclusionMaskBuffers maskBuffers
 }
 
 [UnsafeWrapper] std::optional<MachSendRightAnnotated> {
@@ -517,7 +518,6 @@
 }
 
 [UnsafeWrapper] std::optional<WebKit::ImageBufferBackendHandle> {
-    [NeedsReview] MessageParam WebProcessProxy.CommitOffscreenCanvasPlaceholderFrame layerContentsHandle
     [NeedsReview] MessageParamReply GPUProcess.SinkCompletedSnapshotToIOSurface handle
     [Legacy] MessageParamReply RemoteImageBuffer.GetBackendHandle handle
     [Legacy] MessageParamReply WebPage.TakeSnapshot image

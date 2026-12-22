@@ -37,6 +37,7 @@
 #include "HTTPParsers.h"
 #include "InspectorInstrumentation.h"
 #include "JSBlob.h"
+#include "MIMEType.h"
 #include "MIMETypeRegistry.h"
 #include "Quirks.h"
 #include "ReadableStreamToSharedBufferSink.h"
@@ -116,14 +117,14 @@ ExceptionOr<Ref<FetchResponse>> FetchResponse::create(ScriptExecutionContext& co
             headers->fastSet(HTTPHeaderName::ContentType, bodyWithType->type);
     }
 
-    auto contentType = headers->fastGet(HTTPHeaderName::ContentType);
-
     auto r = adoptRef(*new FetchResponse(&context, WTF::move(body), WTF::move(headers), { }));
     r->suspendIfNeeded();
 
-    auto mimeType = extractMIMETypeFromMediaType(contentType);
-    r->m_internalResponse.setMimeType(mimeType.isEmpty() ? String { defaultMIMEType() } : WTF::move(mimeType));
-    r->m_internalResponse.setTextEncodingName(extractCharsetFromMediaType(contentType).toString());
+    if (auto mimeType = r->mimeType()) {
+        r->m_internalResponse.setMimeType(String { mimeType->essence() });
+        r->m_internalResponse.setTextEncodingName(String { mimeType->charset() });
+    } else
+        r->m_internalResponse.setMimeType(String { defaultMIMEType() });
 
     if (auto expectedContentLength = parseContentLength(r->m_headers->fastGet(HTTPHeaderName::ContentLength)))
         r->m_internalResponse.setExpectedContentLength(*expectedContentLength);
@@ -162,7 +163,7 @@ ExceptionOr<Ref<FetchResponse>> FetchResponse::redirect(ScriptExecutionContext& 
 {
     URL requestURL = context.parseURL(url);
     if (!requestURL.isValid())
-        return Exception { ExceptionCode::TypeError, makeString("Redirection URL '"_s, requestURL.string(), "' is invalid"_s) };
+        return Exception { ExceptionCode::TypeError, makeString("Redirection URL '"_s, protect(requestURL.string()), "' is invalid"_s) };
     if (requestURL.hasCredentials())
         return Exception { ExceptionCode::TypeError, "Redirection URL contains credentials"_s };
     if (!isHttpRedirectStatus(status))
@@ -228,8 +229,9 @@ ExceptionOr<Ref<FetchResponse>> FetchResponse::clone(JSDOMGlobalObject& globalOb
     return clone;
 }
 
-void FetchResponse::addAbortSteps(Ref<AbortSignal>&& signal)
+void FetchResponse::addAbortSteps(Ref<AbortSignal>&& signalMoveIn)
 {
+    const Ref signal = WTF::move(signalMoveIn);
     m_abortSignal = signal.copyRef();
     signal->addAlgorithm([weakThis = WeakPtr { *this }](JSC::JSValue value) {
         RefPtr protectedThis = weakThis.get();
@@ -282,7 +284,7 @@ Ref<FetchResponse> FetchResponse::createFetchResponse(ScriptExecutionContext& co
     return response;
 }
 
-void FetchResponse::fetch(ScriptExecutionContext& context, FetchRequest& request, NotificationCallback&& responseCallback, const String& initiator)
+void FetchResponse::fetch(ScriptExecutionContext& context, FetchRequest& request, NotificationCallback&& responseCallback, const AtomString& initiator)
 {
     RefPtr<ReadableStreamToSharedBufferSink> uploadSink;
     if (request.isReadableStreamBody()) {
@@ -309,7 +311,7 @@ void FetchResponse::fetch(ScriptExecutionContext& context, FetchRequest& request
     response->startLoader(context, request, initiator);
 }
 
-void FetchResponse::startLoader(ScriptExecutionContext& context, FetchRequest& request, const String& initiator)
+void FetchResponse::startLoader(ScriptExecutionContext& context, FetchRequest& request, const AtomString& initiator)
 {
     InspectorInstrumentation::willFetch(context, request.url().string());
 
@@ -453,7 +455,7 @@ void FetchResponse::Loader::didReceiveData(const SharedBuffer& buffer)
     source->resolvePullPromise();
 }
 
-bool FetchResponse::Loader::start(ScriptExecutionContext& context, const FetchRequest& request, const String& initiator)
+bool FetchResponse::Loader::start(ScriptExecutionContext& context, const FetchRequest& request, const AtomString& initiator)
 {
     m_credentials = request.fetchOptions().credentials;
     Ref loader = FetchLoader::create(*this, protect(m_response->m_body->consumer()).ptr());
@@ -721,12 +723,12 @@ void FetchResponse::didSucceed(const NetworkLoadMetrics& metrics)
     }
 
     if (m_body)
-        m_body->loadingSucceeded(contentType());
+        m_body->loadingSucceeded(mimeType());
 }
 
 void FetchResponse::receivedData(Ref<SharedBuffer>&& buffer)
 {
-    protect(body().consumer())->append(buffer.get());
+    protect(body().consumer())->append(Ref { WTF::move(buffer) }.get());
 }
 
 ResourceResponse FetchResponse::resourceResponse() const

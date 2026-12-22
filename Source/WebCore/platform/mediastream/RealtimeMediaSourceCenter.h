@@ -48,6 +48,12 @@
 #include <wtf/OSObjectPtr.h>
 #endif
 
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+#include <wtf/RetainPtr.h>
+
+OBJC_CLASS BEMediaEnvironment;
+#endif
+
 namespace WebCore {
 
 class CaptureDevice;
@@ -115,9 +121,9 @@ public:
     bool hasIdentity() const { return !!m_identity; }
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-    const String& currentMediaEnvironment() const;
-    void setCurrentMediaEnvironment(String&&);
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+    BEMediaEnvironment *currentMediaEnvironment() const;
+    void setCurrentMediaEnvironment(RetainPtr<BEMediaEnvironment>&&);
 #endif
 
     std::expected<ValidDevices, MediaConstraintType> validateRequestConstraintsAfterEnumeration(const MediaStreamRequest&, const MediaDeviceHashSalts&);
@@ -153,8 +159,8 @@ private:
     OSObjectPtr<tcc_identity_t> m_identity;
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-    String m_currentMediaEnvironment;
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+    RetainPtr<BEMediaEnvironment> m_currentMediaEnvironment;
 #endif
 
     bool m_useMockCaptureDevices { false };

@@ -129,9 +129,9 @@ void TextPainter::paintTextOrEmphasisMarks(const FontCascade& font, const TextRu
 
     RefPtr glyphDisplayList = WTF::move(m_glyphDisplayList);
     if (!emphasisMark.isEmpty())
-        m_context.drawEmphasisMarks(font, textRun, emphasisMark, textOrigin + FloatSize(0, emphasisMarkOffset), startOffset, endOffset);
+        font.drawEmphasisMarks(m_context, textRun, emphasisMark, textOrigin + FloatSize(0, emphasisMarkOffset), startOffset, endOffset);
     else if (startOffset || endOffset < textRun.length() || !glyphDisplayList)
-        m_context.drawText(font, textRun, textOrigin, startOffset, endOffset);
+        font.drawText(m_context, textRun, textOrigin, startOffset, endOffset);
     else {
         bool needsStateSave = false;
         for (auto& item : glyphDisplayList->items()) {
@@ -254,9 +254,17 @@ void TextPainter::setGlyphDisplayListIfNeeded(const InlineDisplay::Box& box, con
     m_glyphDisplayList = GlyphDisplayListCache::singleton().get(box, m_font, m_context, textRun, paintInfo);
 }
 
+static bool glyphDisplayListCanDrawText(const Style::ComputedStyle& style)
+{
+    return DisplayList::Recorder::canRecordGlyphDisplayList({
+        .isVisible = style.color().isVisible(),
+        .hasShadow = !style.textShadow().isNone(),
+    });
+}
+
 bool TextPainter::shouldUseGlyphDisplayList(const PaintInfo& paintInfo, const Style::ComputedStyle& style)
 {
-    return !paintInfo.context().paintingDisabled() && paintInfo.enclosingSelfPaintingLayer() && FontCascade::canUseGlyphDisplayList(style);
+    return !paintInfo.context().paintingDisabled() && paintInfo.enclosingSelfPaintingLayer() && glyphDisplayListCanDrawText(style);
 }
 
 void TextPainter::setForceUseGlyphDisplayListForTesting(bool enabled)

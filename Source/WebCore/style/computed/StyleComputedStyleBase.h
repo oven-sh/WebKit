@@ -107,6 +107,8 @@ enum class DominantBaseline : uint8_t;
 enum class EmptyCell : bool;
 enum class EventListenerRegionType : uint64_t;
 enum class FieldSizing : bool;
+enum class DisplayVisibility : bool;
+enum class ViewTransitionScope : bool;
 enum class FillAttachment : uint8_t;
 enum class FillBox : uint8_t;
 enum class FillSizeType : uint8_t;
@@ -153,7 +155,6 @@ enum class OverscrollBehavior : uint8_t;
 enum class PaginationMode : uint8_t;
 enum class PaintBehavior : uint32_t;
 enum class PointerEvents : uint8_t;
-enum class PositionType : uint8_t;
 enum class PrintColorAdjust : bool;
 enum class PseudoId : uint8_t;
 enum class RubyPosition : uint8_t;
@@ -327,6 +328,9 @@ struct PaddingEdge;
 struct PageName;
 struct PageSize;
 struct Perspective;
+#if ENABLE(SPATIAL_PORTAL)
+struct PortalStage;
+#endif
 struct PortalTransform;
 struct Position;
 struct PositionAnchor;
@@ -414,6 +418,7 @@ enum class DisplayType : uint8_t;
 enum class GridTrackSizingDirection : bool;
 enum class ImageOrientation : bool;
 enum class PositionTryOrder : uint8_t;
+enum class PositionType : uint8_t;
 enum class Resize : uint8_t;
 enum class SVGGlyphOrientationVertical : uint8_t;
 enum class ScrollBehavior : bool;
@@ -480,15 +485,6 @@ public:
     bool deletionHasBegun() const { return m_deletionHasBegun; }
 #endif
 
-    inline bool usesViewportUnits() const;
-    inline void setUsesViewportUnits();
-
-    inline bool isContainerDependent() const;
-    inline void setIsContainerDependent();
-
-    inline bool useTreeCountingFunctions() const;
-    inline void setUsesTreeCountingFunctions();
-
     inline InsideLink insideLink() const;
     inline void setInsideLink(InsideLink);
 
@@ -501,23 +497,12 @@ public:
     inline bool isLink() const;
     inline void setIsLink(bool);
 
-    inline bool firstChildState() const;
-    inline void setFirstChildState();
-
-    inline bool lastChildState() const;
-    inline void setLastChildState();
-
-    inline bool hasExplicitlyInheritedProperties() const;
-    inline void setHasExplicitlyInheritedProperties();
-
-    inline bool disallowsFastPathInheritance() const;
-    inline void setDisallowsFastPathInheritance();
-
-    inline bool hasDisplayAffectedByAnimations() const;
-    inline void setHasDisplayAffectedByAnimations();
-
     inline bool transformStyleForcedToFlat() const;
     inline void setTransformStyleForcedToFlat(bool);
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+    inline bool prefersSpatialSceneLayer() const;
+    inline void setPrefersSpatialSceneLayer(bool);
+#endif
 
     inline void setUsesAnchorFunctions();
     inline bool usesAnchorFunctions() const;
@@ -557,9 +542,6 @@ public:
     inline bool autoRevealsWhenFound() const;
     inline void setAutoRevealsWhenFound();
 
-    inline bool hasAttrContent() const;
-    inline void setHasAttrContent();
-
     inline std::optional<size_t> usedPositionOptionIndex() const;
     inline void setUsedPositionOptionIndex(std::optional<size_t>);
 
@@ -569,12 +551,10 @@ public:
     NODELETE bool effectiveInertOutOfLine() const;
     inline void setEffectiveInert(bool);
 
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     inline bool isAffectedBySmartImageResizer() const;
     inline void setIsAffectedBySmartImageResizer(bool);
-#endif
 
-#if ENABLE(ADAPTIVE_DARK_MODE)
     inline AppleColorFilterOverride appleColorFilterOverride() const;
     inline void setAppleColorFilterOverride(AppleColorFilterOverride);
 #endif
@@ -584,6 +564,13 @@ public:
 
     inline bool effectiveWrapInsideAvoid() const; // This box or any ancestor has wrap-inside: avoid.
     inline void setEffectiveWrapInsideAvoid(bool);
+
+#if ENABLE(SPATIAL_PORTAL)
+    inline bool isInSpatialPortalScope() const;
+    inline void setIsInSpatialPortalScope(bool);
+    inline bool hasSpatialPortalAncestor() const;
+    inline void setHasSpatialPortalAncestor(bool);
+#endif
 
     // No setter. Set via `ComputedStyleProperties::setDisplay()`.
     inline constexpr Display originalDisplay() const;
@@ -822,19 +809,12 @@ public:
         PREFERRED_TYPE(UnicodeBidi) unsigned unicodeBidi : 3;
         unsigned textDecorationLine : TextDecorationLineBits; // Text decorations defined *only* by this element. PREFERRED_TYPE elided to avoid header inclusion.
 
-        PREFERRED_TYPE(bool) unsigned usesViewportUnits : 1;
-        PREFERRED_TYPE(bool) unsigned isContainerDependent : 1;
-        PREFERRED_TYPE(bool) unsigned useTreeCountingFunctions : 1;
-        PREFERRED_TYPE(bool) unsigned hasExplicitlyInheritedProperties : 1; // Explicitly inherits a non-inherited property.
         PREFERRED_TYPE(bool) unsigned hasAuthorHighlightColors : 1; // Highlight pseudo-element color or background-color comes from the author origin.
-        PREFERRED_TYPE(bool) unsigned disallowsFastPathInheritance : 1;
         PREFERRED_TYPE(bool) unsigned hasZeroEffectiveBorderWidths : 1; // Maintained by the border setters.
         PREFERRED_TYPE(bool) unsigned hasZeroPadding : 1; // Maintained by the padding setters.
         PREFERRED_TYPE(BorderRadiusPercentageBasis) unsigned borderRadiusPercentageBasis : 1;
 
         // Non-property related state bits. These do not get copied by copyNonInheritedFrom().
-        PREFERRED_TYPE(bool) unsigned firstChildState : 1;
-        PREFERRED_TYPE(bool) unsigned lastChildState : 1;
         PREFERRED_TYPE(bool) unsigned isLink : 1;
         PREFERRED_TYPE(PseudoElementType) unsigned pseudoElementType : PseudoElementTypeBits;
         unsigned pseudoBits : PublicPseudoIDBits;

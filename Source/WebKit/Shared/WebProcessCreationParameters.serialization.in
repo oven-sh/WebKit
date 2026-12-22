@@ -166,7 +166,9 @@ using WebCore::SystemSettings::State = WebCore::SystemSettingsState;
 
 #if PLATFORM(COCOA)
     bool systemHasBattery;
+#if PLATFORM(MAC)
     bool systemHasAC;
+#endif
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -254,5 +256,9 @@ using WebCore::SystemSettings::State = WebCore::SystemSettingsState;
 
 #if ENABLE(WEBASSEMBLY_DEBUGGER) && ENABLE(REMOTE_INSPECTOR)
     bool shouldEnableWebAssemblyDebugger;
+#endif
+
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    bool isScriptSourceProfilingEnabled;
 #endif
 };

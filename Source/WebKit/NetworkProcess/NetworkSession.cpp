@@ -244,6 +244,7 @@ NetworkSession::NetworkSession(const NetworkSessionCreationParameters& parameter
     , m_thirdPartyCookieBlockingMode(parameters.resourceLoadStatisticsParameters.thirdPartyCookieBlockingMode)
     , m_sameSiteStrictEnforcementEnabled(parameters.resourceLoadStatisticsParameters.sameSiteStrictEnforcementEnabled)
     , m_firstPartyWebsiteDataRemovalMode(parameters.resourceLoadStatisticsParameters.firstPartyWebsiteDataRemovalMode)
+    , m_scriptWrittenStorageRemovalEnabled(parameters.resourceLoadStatisticsParameters.scriptWrittenStorageRemovalEnabled)
     , m_standaloneApplicationDomain(parameters.resourceLoadStatisticsParameters.standaloneApplicationDomain)
     , m_persistedDomains(parameters.resourceLoadStatisticsParameters.persistedDomains)
     , m_privateClickMeasurement(managerOrProxy(*this, parameters))
@@ -414,7 +415,7 @@ void NetworkSession::invalidateAndCancel()
     if (m_cache) {
         auto networkCacheDirectory = m_cache->storageDirectory();
         m_cache = nullptr;
-        FileSystem::markPurgeable(networkCacheDirectory);
+        FileSystem::markPurgeable(networkCacheDirectory.impl());
     }
 
     if (auto server = std::exchange(m_swServer, { }))
@@ -461,6 +462,7 @@ void NetworkSession::forwardResourceLoadStatisticsSettings()
     resourceLoadStatistics->setThirdPartyCookieBlockingMode(m_thirdPartyCookieBlockingMode);
     resourceLoadStatistics->setSameSiteStrictEnforcementEnabled(m_sameSiteStrictEnforcementEnabled);
     resourceLoadStatistics->setFirstPartyWebsiteDataRemovalMode(m_firstPartyWebsiteDataRemovalMode, [] { });
+    resourceLoadStatistics->setScriptWrittenStorageRemovalEnabled(m_scriptWrittenStorageRemovalEnabled, [] { });
     resourceLoadStatistics->setStandaloneApplicationDomain(m_standaloneApplicationDomain, [] { });
     resourceLoadStatistics->setPersistedDomains(m_persistedDomains);
 }
@@ -484,12 +486,6 @@ IsKnownCrossSiteTracker NetworkSession::isResourceFromKnownCrossSiteTracker(cons
     ResourceRequest request { URL { resource } };
     request.setFirstPartyForCookies(firstParty);
     return isRequestToKnownCrossSiteTracker(request);
-}
-
-bool NetworkSession::isPrevalentDomain(const URL& url) const
-{
-    CheckedPtr storageSession = networkStorageSession();
-    return storageSession && storageSession->shouldBlockThirdPartyCookies(RegistrableDomain { url });
 }
 
 void NetworkSession::deleteAndRestrictWebsiteDataForRegistrableDomains(OptionSet<WebsiteDataType> dataTypes, RegistrableDomainsToDeleteOrRestrictWebsiteDataFor&& domains, CompletionHandler<void(HashSet<RegistrableDomain>&&)>&& completionHandler)
@@ -534,6 +530,15 @@ void NetworkSession::setShouldEnbleSameSiteStrictEnforcement(WebCore::SameSiteSt
         resourceLoadStatistics->setSameSiteStrictEnforcementEnabled(enabled);
 }
 
+void NetworkSession::setScriptWrittenStorageRemovalEnabled(bool enabled, CompletionHandler<void()>&& completionHandler)
+{
+    m_scriptWrittenStorageRemovalEnabled = enabled;
+    if (RefPtr resourceLoadStatistics = m_resourceLoadStatistics)
+        resourceLoadStatistics->setScriptWrittenStorageRemovalEnabled(enabled, WTF::move(completionHandler));
+    else
+        completionHandler();
+}
+
 void NetworkSession::setExemptAllowlistedCookiesFromITP(bool exempt)
 {
     if (CheckedPtr storageSession = networkStorageSession())
@@ -553,10 +558,27 @@ std::optional<WebCore::RegistrableDomain> NetworkSession::firstPartyHostCNAMEDom
     if (firstPartyHost.isNull())
         return std::nullopt;
 
-    auto iterator = m_firstPartyHostCNAMEDomains.find(firstPartyHost);
-    if (iterator == m_firstPartyHostCNAMEDomains.end())
+    return m_firstPartyHostCNAMEDomains.getOptional(firstPartyHost);
+}
+
+void NetworkSession::setResolvedCNAMEChainForTesting(String&& host, Vector<String>&& chain)
+{
+    if (host.isEmpty())
+        return;
+
+    if (chain.isEmpty()) {
+        m_resolvedCNAMEChainsForTesting.remove(host);
+        return;
+    }
+    m_resolvedCNAMEChainsForTesting.set(WTF::move(host), WTF::move(chain));
+}
+
+std::optional<Vector<String>> NetworkSession::resolvedCNAMEChainForTesting(const String& host) const
+{
+    if (host.isEmpty())
         return std::nullopt;
-    return iterator->value;
+
+    return m_resolvedCNAMEChainsForTesting.getOptional(host);
 }
 
 void NetworkSession::resetFirstPartyDNSData()
@@ -564,6 +586,7 @@ void NetworkSession::resetFirstPartyDNSData()
     m_firstPartyHostCNAMEDomains.clear();
     m_firstPartyHostIPAddresses.clear();
     m_thirdPartyCNAMEDomainForTesting = std::nullopt;
+    m_resolvedCNAMEChainsForTesting.clear();
 }
 
 void NetworkSession::setFirstPartyHostIPAddress(const String& firstPartyHost, const String& addressString)
@@ -580,11 +603,7 @@ std::optional<WebCore::IPAddress> NetworkSession::firstPartyHostIPAddress(const 
     if (firstPartyHost.isEmpty())
         return std::nullopt;
 
-    auto iterator = m_firstPartyHostIPAddresses.find(firstPartyHost);
-    if (iterator == m_firstPartyHostIPAddresses.end())
-        return std::nullopt;
-
-    return { iterator->value };
+    return m_firstPartyHostIPAddresses.getOptional(firstPartyHost);
 }
 
 void NetworkSession::storePrivateClickMeasurement(WebCore::PrivateClickMeasurement&& unattributedPrivateClickMeasurement)
@@ -765,9 +784,9 @@ void NetworkSession::allowTLSCertificateChainForLocalPCMTesting(const WebCore::C
 void NetworkSession::setPrivateClickMeasurementAppBundleIDForTesting(String&& appBundleIDForTesting)
 {
 #if PLATFORM(COCOA)
-    auto appBundleID = applicationBundleIdentifier();
+    String appBundleID = applicationBundleIdentifier();
     if (!isRunningTest(appBundleID))
-        SAFE_WTFLOGALWAYS("isRunningTest() returned false. appBundleID is %s.", appBundleID.isEmpty() ? "empty"_s : makeUTF8CString(appBundleID));
+        SAFE_WTFLOGALWAYS("isRunningTest() returned false. appBundleID is %s.", appBundleID.isEmpty() ? "empty"_si : appBundleID);
     RELEASE_ASSERT(isRunningTest(applicationBundleIdentifier()));
 #endif
     m_privateClickMeasurement->setPrivateClickMeasurementAppBundleIDForTesting(WTF::move(appBundleIDForTesting));
@@ -867,10 +886,9 @@ Vector<std::unique_ptr<NetworkSession::CachedNetworkResourceLoader::PendingClaim
 
 void NetworkSession::setParkedLoaderDestinationAndResolvePendingClaims(NetworkResourceLoadIdentifier identifier, WebCore::ProcessIdentifier destinationWebProcess)
 {
-    auto entry = m_loadersAwaitingWebProcessTransfer.find(identifier);
-    if (entry == m_loadersAwaitingWebProcessTransfer.end())
+    RefPtr parkedLoader = m_loadersAwaitingWebProcessTransfer.get(identifier);
+    if (!parkedLoader)
         return;
-    Ref parkedLoader = entry->value;
     parkedLoader->setDestinationWebProcess(destinationWebProcess);
 
     const auto pendingClaims = parkedLoader->takePendingClaims();
@@ -899,10 +917,10 @@ void NetworkSession::setParkedLoaderDestinationAndResolvePendingClaims(NetworkRe
 
 NetworkSession::LoaderAwaitingWebProcessTransferClaim NetworkSession::takeLoaderAwaitingWebProcessTransfer(NetworkResourceLoadIdentifier identifier, WebCore::ProcessIdentifier callerWebProcess)
 {
-    auto it = m_loadersAwaitingWebProcessTransfer.find(identifier);
-    if (it == m_loadersAwaitingWebProcessTransfer.end())
+    RefPtr loaderAwaitingTransfer = m_loadersAwaitingWebProcessTransfer.get(identifier);
+    if (!loaderAwaitingTransfer)
         return { nullptr, LoaderAwaitingWebProcessTransferOutcome::NotFound };
-    auto destination = it->value->destinationWebProcess();
+    auto destination = loaderAwaitingTransfer->destinationWebProcess();
     if (!destination)
         return { nullptr, LoaderAwaitingWebProcessTransferOutcome::Pending };
     if (*destination != callerWebProcess)
@@ -919,10 +937,10 @@ RefPtr<NetworkResourceLoader> NetworkSession::takeParkedLoaderForOriginalProcess
 
 bool NetworkSession::queuePendingLoaderClaim(NetworkResourceLoadIdentifier identifier, WeakPtr<NetworkConnectionToWebProcess> connection, NetworkResourceLoadParameters&& loadParameters)
 {
-    auto it = m_loadersAwaitingWebProcessTransfer.find(identifier);
-    if (it == m_loadersAwaitingWebProcessTransfer.end())
+    RefPtr loaderAwaitingTransfer = m_loadersAwaitingWebProcessTransfer.get(identifier);
+    if (!loaderAwaitingTransfer)
         return true;
-    return protect(it->value)->addPendingClaim(WTF::move(connection), WTF::move(loadParameters));
+    return loaderAwaitingTransfer->addPendingClaim(WTF::move(connection), WTF::move(loadParameters));
 }
 
 void NetworkSession::removeLoaderWaitingWebProcessTransfer(NetworkResourceLoadIdentifier identifier)

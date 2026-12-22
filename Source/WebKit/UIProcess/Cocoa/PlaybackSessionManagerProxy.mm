@@ -25,6 +25,7 @@
 
 #import "config.h"
 #import "PlaybackSessionManagerProxy.h"
+#import <wtf/Borrow.h>
 
 #if PLATFORM(IOS_FAMILY) || (PLATFORM(MAC) && ENABLE(VIDEO_PRESENTATION_MODE))
 
@@ -105,7 +106,7 @@ void PlaybackSessionModelContext::sendRemoteCommand(WebCore::PlatformMediaSessio
 
 void PlaybackSessionModelContext::setVideoReceiverEndpoint(const WebCore::VideoReceiverEndpoint& endpoint)
 {
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     if (m_videoReceiverEndpoint.get() == endpoint.get())
         return;
 
@@ -546,6 +547,14 @@ void PlaybackSessionModelContext::immersiveVideoMetadataChanged(const std::optio
         client->immersiveVideoMetadataChanged(m_immersiveVideoMetadata);
 }
 
+#if ENABLE(VIDEO_TARGET)
+void PlaybackSessionModelContext::didSetVideoReceiverEndpoint()
+{
+    for (CheckedRef client : m_clients)
+        client->didSetVideoReceiverEndpoint();
+}
+#endif
+
 void PlaybackSessionModelContext::invalidate()
 {
     setVideoReceiverEndpoint(nullptr);
@@ -608,7 +617,7 @@ void PlaybackSessionManagerProxy::invalidate()
     auto contextMap = WTF::move(m_contextMap);
     m_clientCounts.clear();
 
-    for (auto& [model, interface] : contextMap.values()) {
+    for (auto& [model, interface] : borrow(contextMap).values()) {
         model->invalidate();
         interface->invalidate();
     }
@@ -660,10 +669,9 @@ PlaybackSessionManagerProxy::ModelInterfaceTuple PlaybackSessionManagerProxy::cr
 
 const PlaybackSessionManagerProxy::ModelInterfaceTuple& PlaybackSessionManagerProxy::ensureModelAndInterface(PlaybackSessionContextIdentifier contextId) LIFETIME_BOUND
 {
-    auto addResult = m_contextMap.ensure(contextId, [&] {
+    return m_contextMap.ensure(contextId, [&] {
         return createModelAndInterface(contextId);
-    });
-    return addResult.iterator->value;
+    }).iterator->value;
 }
 
 Ref<PlaybackSessionModelContext> PlaybackSessionManagerProxy::ensureModel(PlaybackSessionContextIdentifier contextId)
@@ -1061,7 +1069,7 @@ void PlaybackSessionManagerProxy::sendRemoteCommand(PlaybackSessionContextIdenti
 
 void PlaybackSessionManagerProxy::setVideoReceiverEndpoint(PlaybackSessionContextIdentifier contextId, const WebCore::VideoReceiverEndpoint& endpoint, WebCore::VideoReceiverEndpointIdentifier endpointIdentifier)
 {
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     auto it = m_contextMap.find(contextId);
     if (it == m_contextMap.end()) {
         ALWAYS_LOG(LOGIDENTIFIER, "no context, ", contextId.loggingString());
@@ -1097,7 +1105,11 @@ void PlaybackSessionManagerProxy::setVideoReceiverEndpoint(PlaybackSessionContex
         return;
 
     VideoReceiverEndpointMessage endpointMessage(WTF::move(processIdentifier), contextId.object(), WTF::move(playerIdentifier), endpoint, endpointIdentifier);
+#if !ENABLE(LINEAR_MEDIA_PLAYER)
+    Ref protectedThis { *this };
+#endif
     xpc_connection_send_message_with_reply(xpcConnection.get(), endpointMessage.encode().get(), mainDispatchQueueSingleton(), ^(xpc_object_t reply) {
+#if ENABLE(LINEAR_MEDIA_PLAYER)
         RefPtr videoPresentationManager = page->videoPresentationManager();
         if (!videoPresentationManager)
             return;
@@ -1107,6 +1119,15 @@ void PlaybackSessionManagerProxy::setVideoReceiverEndpoint(PlaybackSessionContex
             return;
 
         controlsManagerInterface->didSetVideoReceiverEndpoint();
+#else
+        UNUSED_PARAM(reply);
+        auto it = protectedThis->m_contextMap.find(contextId);
+        if (it == protectedThis->m_contextMap.end())
+            return;
+
+        Ref model = std::get<0>(it->value);
+        model->didSetVideoReceiverEndpoint();
+#endif
     });
 #else
     UNUSED_PARAM(contextId);
@@ -1176,8 +1197,9 @@ bool PlaybackSessionManagerProxy::wirelessVideoPlaybackDisabled()
     if (!m_controlsManagerContextId)
         return true;
 
-    auto it = m_contextMap.find(*m_controlsManagerContextId);
-    if (it == m_contextMap.end())
+    Borrow contextMap { m_contextMap };
+    auto it = contextMap->find(*m_controlsManagerContextId);
+    if (it == contextMap->end())
         return true;
 
     return protect(std::get<0>(it->value))->wirelessVideoPlaybackDisabled();
@@ -1188,11 +1210,25 @@ WebCore::PlatformTimeRanges PlaybackSessionManagerProxy::seekableRanges()
     if (!m_controlsManagerContextId)
         return { };
 
-    auto it = m_contextMap.find(*m_controlsManagerContextId);
-    if (it == m_contextMap.end())
+    Borrow contextMap { m_contextMap };
+    auto it = contextMap->find(*m_controlsManagerContextId);
+    if (it == contextMap->end())
         return { };
 
     return protect(std::get<0>(it->value))->seekableRanges();
+}
+
+RefPtr<PlaybackSessionModelContext> PlaybackSessionManagerProxy::controlsManagerModel()
+{
+    if (!m_controlsManagerContextId)
+        return nullptr;
+
+    Borrow contextMap { m_contextMap };
+    auto it = contextMap->find(*m_controlsManagerContextId);
+    if (it == contextMap->end())
+        return nullptr;
+
+    return std::get<0>(it->value).ptr();
 }
 
 void PlaybackSessionManagerProxy::requestControlledElementID()
@@ -1211,8 +1247,9 @@ PlatformPlaybackSessionInterface* PlaybackSessionManagerProxy::controlsManagerIn
 
 bool PlaybackSessionManagerProxy::isPaused(PlaybackSessionContextIdentifier identifier) const
 {
-    auto iterator = m_contextMap.find(identifier);
-    if (iterator == m_contextMap.end())
+    Borrow contextMap { m_contextMap };
+    auto iterator = contextMap->find(identifier);
+    if (iterator == contextMap->end())
         return false;
 
     Ref model = std::get<0>(iterator->value);

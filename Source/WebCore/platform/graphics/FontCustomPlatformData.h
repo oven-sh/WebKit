@@ -94,7 +94,7 @@ public:
     FontPlatformData fontPlatformData(const FontDescription&, const FontCreationContext&);
 
     NODELETE WEBCORE_EXPORT FontCustomPlatformSerializedData serializedData() const;
-    WEBCORE_EXPORT static std::optional<Ref<FontCustomPlatformData>> tryMakeFromSerializationData(FontCustomPlatformSerializedData&&, bool);
+    WEBCORE_EXPORT static std::optional<Ref<FontCustomPlatformData>> tryMakeFromSerializationData(FontCustomPlatformSerializedData, bool);
 
     const String& sourceURL() const LIFETIME_BOUND { return m_sourceURL; }
     void setSourceURL(String&& sourceURL)
@@ -115,7 +115,7 @@ public:
 #if PLATFORM(WIN) && USE(CAIRO)
     String name;
 #elif USE(CORE_TEXT)
-    RetainPtr<CTFontDescriptorRef> fontDescriptor;
+    const RetainPtr<CTFontDescriptorRef> fontDescriptor;
 #elif USE(CAIRO)
     const RefPtr<cairo_font_face_t> m_fontFace;
 #elif USE(SKIA)

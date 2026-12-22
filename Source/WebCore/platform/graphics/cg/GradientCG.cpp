@@ -47,6 +47,9 @@ static std::optional<ColorSpace> nonLinearColorSpace(const ColorSpace& colorSpac
 #if ENABLE(PREDEFINED_COLOR_SPACE_DISPLAY_P3)
     case PredefinedColorSpace::DisplayP3Linear:
 #endif
+#if ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+    case PredefinedColorSpace::Rec2100Linear:
+#endif
         return std::nullopt;
     default:
         return colorSpace;
@@ -66,8 +69,9 @@ void Gradient::paint(GraphicsContext& context) const
 
 void Gradient::paint(CGContextRef platformContext, std::optional<ColorSpace> colorSpace) const
 {
-    if (!m_platformRenderer || m_platformRenderer->colorSpace() != colorSpace)
-        m_platformRenderer = GradientRendererCG { m_colorInterpolationMethod, m_stops, colorSpace };
+    bool interpolates = GradientRendererCG::contextInterpolatesGradients(platformContext);
+    if (!m_platformRenderer || m_platformRenderer->colorSpace() != colorSpace || m_platformRenderer->forContextInterpolatingGradients() != interpolates)
+        m_platformRenderer = GradientRendererCG { m_colorInterpolationMethod, m_stops, colorSpace, interpolates };
 
     WTF::switchOn(m_data,
         [&] (const LinearData& data) {

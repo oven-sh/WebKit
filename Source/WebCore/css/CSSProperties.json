@@ -526,7 +526,7 @@
                 "-webkit-legacy"
             ],
             "codegen-properties": {
-                "settings-flag": "cssLineClampEnabled",
+                "settings-flag": "cssLineClampLonghandsEnabled",
                 "computed": {
                     "name-for-methods": "OverflowContinue",
                     "value": {
@@ -707,6 +707,31 @@
             "specification": {
                 "category": "css-display",
                 "url": "https://drafts.csswg.org/css-display-4/#propdef-display"
+            }
+        },
+        "display-visibility": {
+            "animation-type": "discrete",
+            "initial": "normal",
+            "values": [
+                "normal",
+                "none"
+            ],
+            "codegen-properties": {
+                "settings-flag": "cssDisplayVisibilityEnabled",
+                "computed": {
+                    "value": {
+                        "path": ["m_nonInheritedData", "rareData"],
+                        "kind": "enum",
+                        "type": "DisplayVisibility"
+                    }
+                },
+                "parser": {
+                    "grammar": "<<values>>"
+                }
+            },
+            "specification": {
+                "category": "css-display",
+                "url": "https://drafts.csswg.org/css-display-4/#display-visibility"
             }
         },
         "field-sizing": {
@@ -3182,7 +3207,7 @@
                 "ellipsis"
             ],
             "codegen-properties": {
-                "settings-flag": "cssLineClampEnabled",
+                "settings-flag": "cssLineClampLonghandsEnabled",
                 "computed": {
                     "value": {
                         "path": ["m_inheritedRareData"],
@@ -5098,7 +5123,8 @@
                 },
                 "used": {
                     "pattern": "evaluate-zoomed-or-auto",
-                    "caller-provided-reference": true
+                    "caller-provided-reference": true,
+                    "type": "UsedInsetEdge"
                 },
                 "parser": {
                     "accepts-quirky-length": true,
@@ -6525,6 +6551,7 @@
         },
         "dominant-baseline": {
             "animation-type": "discrete",
+            "inherited": true,
             "initial": "auto",
             "values": [
                 "auto",
@@ -6550,7 +6577,7 @@
             "codegen-properties": {
                 "computed": {
                     "value": {
-                        "path": ["m_svgData", "nonInheritedFlags"],
+                        "path": ["m_svgData", "inheritedFlags"],
                         "container": "struct",
                         "kind": "enum",
                         "type": "DominantBaseline"
@@ -6559,8 +6586,8 @@
                 "parser": "<<values>>"
             },
             "specification": {
-                "category": "svg",
-                "url": "https://w3c.github.io/svgwg/svg2-draft/text.html#DominantBaselineProperty"
+                "category": "css-inline",
+                "url": "https://drafts.csswg.org/css-inline-3/#propdef-dominant-baseline"
             }
         },
         "dynamic-range-limit": {
@@ -7101,6 +7128,30 @@
                 "url": "https://www.w3.org/TR/css-logical/#inset-properties"
             }
         },
+        "inset-back": {
+            "animation-type": "by computed value",
+            "initial": "auto",
+            "values": [
+                "auto"
+            ],
+            "codegen-properties": {
+                "comment": "Z-axis inset from the back of a spatial container's containing volume.",
+                "enable-if": "ENABLE_SPATIAL_PORTAL",
+                "settings-flag": "spatialPortalEnabled",
+                "computed": {
+                    "value": {
+                        "path": ["m_nonInheritedData", "rareData"],
+                        "kind": "reference",
+                        "type": "Style::InsetEdge"
+                    }
+                },
+                "parser": "auto | <length-percentage>"
+            },
+            "specification": {
+                "url": "https://webkit.github.io/explainers/css-spatial/Overview.html#propdef-inset-back"
+            },
+            "status": "in development"
+        },
         "inset-block": {
             "longhands": [
                 "inset-block-start",
@@ -7151,6 +7202,30 @@
                 "category": "css-logical-props",
                 "url": "https://www.w3.org/TR/css-logical/#inset-properties"
             }
+        },
+        "inset-front": {
+            "animation-type": "by computed value",
+            "initial": "auto",
+            "values": [
+                "auto"
+            ],
+            "codegen-properties": {
+                "comment": "Z-axis inset from the front of a spatial container's containing volume.",
+                "enable-if": "ENABLE_SPATIAL_PORTAL",
+                "settings-flag": "spatialPortalEnabled",
+                "computed": {
+                    "value": {
+                        "path": ["m_nonInheritedData", "rareData"],
+                        "kind": "reference",
+                        "type": "Style::InsetEdge"
+                    }
+                },
+                "parser": "auto | <length-percentage>"
+            },
+            "specification": {
+                "url": "https://webkit.github.io/explainers/css-spatial/Overview.html#propdef-inset-front"
+            },
+            "status": "in development"
         },
         "inset-inline": {
             "longhands": [
@@ -7253,7 +7328,8 @@
                 },
                 "used": {
                     "pattern": "evaluate-zoomed-or-auto",
-                    "caller-provided-reference": true
+                    "caller-provided-reference": true,
+                    "type": "UsedInsetEdge"
                 },
                 "parser": {
                     "accepts-quirky-length": true,
@@ -7710,7 +7786,10 @@
                         "type": "Style::MarginEdge"
                     }
                 },
-                "used": "evaluate-zoomed-or-auto",
+                "used": {
+                    "pattern": "evaluate-zoomed-or-auto",
+                    "type": "UsedMarginEdge"
+                },
                 "parser": {
                     "accepts-quirky-length": true,
                     "grammar": "<length-percentage anchor-size=allowed> | auto"
@@ -7808,7 +7887,10 @@
                         "type": "Style::MarginEdge"
                     }
                 },
-                "used": "evaluate-zoomed-or-auto",
+                "used": {
+                    "pattern": "evaluate-zoomed-or-auto",
+                    "type": "UsedMarginEdge"
+                },
                 "parser": {
                     "accepts-quirky-length": true,
                     "grammar": "<length-percentage anchor-size=allowed> | auto"
@@ -7841,7 +7923,10 @@
                         "type": "Style::MarginEdge"
                     }
                 },
-                "used": "evaluate-zoomed-or-auto",
+                "used": {
+                    "pattern": "evaluate-zoomed-or-auto",
+                    "type": "UsedMarginEdge"
+                },
                 "parser": {
                     "accepts-quirky-length": true,
                     "grammar": "<length-percentage anchor-size=allowed> | auto"
@@ -7874,7 +7959,10 @@
                         "type": "Style::MarginEdge"
                     }
                 },
-                "used": "evaluate-zoomed-or-auto",
+                "used": {
+                    "pattern": "evaluate-zoomed-or-auto",
+                    "type": "UsedMarginEdge"
+                },
                 "parser": {
                     "accepts-quirky-length": true,
                     "grammar": "<length-percentage anchor-size=allowed> | auto"
@@ -8807,7 +8895,7 @@
                 "auto"
             ],
             "codegen-properties": {
-                "settings-flag": "cssLineClampEnabled",
+                "settings-flag": "cssLineClampLonghandsEnabled",
                 "computed": {
                     "initial": {
                         "constexpr": true
@@ -10336,6 +10424,34 @@
             },
             "status": "in development"
         },
+        "portal-stage": {
+            "animation-type": "by computed value",
+            "initial": "auto",
+            "values": [
+                "auto"
+            ],
+            "codegen-properties": {
+                "comment": "The containing volume of a spatial portal's back spatial context: how far it reaches from the stage origin toward each side.",
+                "enable-if": "ENABLE_SPATIAL_PORTAL",
+                "settings-flag": "spatialPortalEnabled",
+                "computed": {
+                    "value": {
+                        "path": ["m_nonInheritedData", "rareData"],
+                        "kind": "reference",
+                        "type": "Style::PortalStage"
+                    }
+                },
+                "parser": {
+                    "function": "consumePortalStage",
+                    "grammar-unused": "[ auto | <length> ]{1,4} [ / [ auto | <length> ]{1,2} ]?",
+                    "grammar-unused-reason": "Needs support for slash-separated groups with repeated values."
+                }
+            },
+            "specification": {
+                "url": "https://drafts.csswg.org/css-spatial-1/#propdef-portal-stage"
+            },
+            "status": "in development"
+        },
         "portal-transform": {
             "animation-type": "by computed value",
             "initial": "auto",
@@ -10372,6 +10488,12 @@
                 {
                     "value": "-webkit-sticky",
                     "status": "deprecated"
+                },
+                {
+                    "value": "spatial-absolute",
+                    "status": "in development",
+                    "settings-flag": "propertySettings.spatialPortalEnabled",
+                    "enable-if": "ENABLE_SPATIAL_PORTAL"
                 }
             ],
             "codegen-properties": {
@@ -10380,7 +10502,7 @@
                         "path": ["m_nonInheritedFlags"],
                         "container": "struct",
                         "kind": "enum",
-                        "type": "PositionType"
+                        "type": "Style::PositionType"
                     }
                 },
                 "parser": "<<values>>"
@@ -10491,7 +10613,8 @@
                 },
                 "used": {
                     "pattern": "evaluate-zoomed-or-auto",
-                    "caller-provided-reference": true
+                    "caller-provided-reference": true,
+                    "type": "UsedInsetEdge"
                 },
                 "parser": {
                     "accepts-quirky-length": true,
@@ -11433,7 +11556,8 @@
                 },
                 "used": {
                     "pattern": "evaluate-zoomed-or-auto",
-                    "caller-provided-reference": true
+                    "caller-provided-reference": true,
+                    "type": "UsedInsetEdge"
                 },
                 "parser": {
                     "accepts-quirky-length": true,
@@ -13411,9 +13535,6 @@
                 "space-around",
                 "space-evenly",
                 "stretch",
-                "first",
-                "last",
-                "baseline",
                 "unsafe",
                 "safe",
                 "start",
@@ -13433,12 +13554,15 @@
                         "type": "Style::AlignContent"
                     }
                 },
+                "used": {
+                    "custom": true
+                },
                 "parser": {
                     "function": "consumeAlignContent",
-                    "grammar-unused": "normal | <baseline-position> | <content-distribution> | [ <overflow-position>? <content-position> ]",
+                    "grammar-unused": "normal | <content-distribution> | [ <overflow-position>? <content-position> ]",
                     "grammar-unused-reason": "Needs support for default values on optionals."
                 },
-                "comment": "Alternate definition in css-flexbox - flex-start | flex-end | center | space-between | space-around | stretch"
+                "comment": "Baseline alignment is not yet supported, so it must not parse."
             },
             "specification": {
                 "category": "css-align",
@@ -13795,6 +13919,9 @@
                         "kind": "value",
                         "type": "Style::JustifyContent"
                     }
+                },
+                "used": {
+                    "custom": true
                 },
                 "parser": {
                     "function": "consumeJustifyContent",
@@ -15315,7 +15442,7 @@
                     }
                 },
                 "parser": {
-                    "grammar": "none | [ underline || overline || line-through || blink ]@(no-single-item-opt) | spelling-error@(settings-flag=cssTextDecorationLineErrorValues) | grammar-error@(settings-flag=cssTextDecorationLineErrorValues)",
+                    "grammar": "none | [ underline || overline || line-through || blink ]@(no-single-item-opt) | spelling-error | grammar-error",
                     "exported": true
                 },
                 "applies-to-highlight-pseudo-elements": "yes"
@@ -15547,7 +15674,7 @@
                         "type": "Style::TextDecorationLine"
                     }
                 },
-                "parser": "none | [ underline || overline || line-through || blink ]@(no-single-item-opt) | spelling-error@(settings-flag=cssTextDecorationLineErrorValues) | grammar-error@(settings-flag=cssTextDecorationLineErrorValues)",
+                "parser": "none | [ underline || overline || line-through || blink ]@(no-single-item-opt) | spelling-error | grammar-error",
                 "comment": "FIXME: Should this be an alias of text-decoration-line?"
             },
             "status": "non-standard"
@@ -17150,6 +17277,28 @@
                 "url": "https://drafts.csswg.org/animation-triggers-1/#trigger-scope"
             }
         },
+        "timeline-trigger": {
+            "longhands": [
+                "timeline-trigger-name",
+                "timeline-trigger-source",
+                "timeline-trigger-activation-range-start",
+                "timeline-trigger-activation-range-end",
+                "timeline-trigger-active-range-start",
+                "timeline-trigger-active-range-end"
+            ],
+            "codegen-properties": {
+                "parser": {
+                    "function": "consumeTimelineTriggerShorthand",
+                    "grammar-unused": "none | [ <'timeline-trigger-name'> <'timeline-trigger-source'> [ <'timeline-trigger-activation-range'> [ / <'timeline-trigger-active-range'> ]? ]? ]#",
+                    "grammar-unused-reason": "Needs support for shorthand grammars."
+                },
+                "settings-flag": "animationTriggersEnabled"
+            },
+            "specification": {
+                "category": "animation-triggers",
+                "url": "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger"
+            }
+        },
         "timeline-trigger-name": {
             "animation-type": "not animatable",
             "initial": "none",
@@ -17273,14 +17422,15 @@
         },
         "timeline-trigger-active-range-start": {
             "animation-type": "not animatable",
-            "initial": "normal",
+            "initial": "auto",
             "values": [
+                "auto",
                 "normal"
             ],
             "codegen-properties": {
                 "coordinated-value-list": {
                     "name-for-methods": "ActiveRangeStart",
-                    "item-type": "Style::SingleAnimationRangeStart"
+                    "item-type": "Style::TimelineTriggerActiveRangeStart"
                 },
                 "computed": {
                     "value": {
@@ -17288,7 +17438,7 @@
                         "path": ["m_nonInheritedData", "rareData", "timelineTriggers"]
                     }
                 },
-                "parser": "<single-animation-range-start>#",
+                "parser": "<single-timeline-trigger-active-range-start>#",
                 "settings-flag": "animationTriggersEnabled"
             },
             "specification": {
@@ -17318,14 +17468,15 @@
         },
         "timeline-trigger-active-range-end": {
             "animation-type": "not animatable",
-            "initial": "normal",
+            "initial": "auto",
             "values": [
+                "auto",
                 "normal"
             ],
             "codegen-properties": {
                 "coordinated-value-list": {
                     "name-for-methods": "ActiveRangeEnd",
-                    "item-type": "Style::SingleAnimationRangeEnd"
+                    "item-type": "Style::TimelineTriggerActiveRangeEnd"
                 },
                 "computed": {
                     "value": {
@@ -17333,7 +17484,7 @@
                         "path": ["m_nonInheritedData", "rareData", "timelineTriggers"]
                     }
                 },
-                "parser": "<single-animation-range-end>#",
+                "parser": "<single-timeline-trigger-active-range-end>#",
                 "settings-flag": "animationTriggersEnabled"
             },
             "specification": {
@@ -17384,6 +17535,29 @@
             "specification": {
                 "category": "css-view-transitions",
                 "url": "https://drafts.csswg.org/css-view-transitions/#view-transition-name-prop"
+            }
+        },
+        "view-transition-scope": {
+            "animation-type": "discrete",
+            "initial": "none",
+            "values": [
+                "none",
+                "all"
+            ],
+            "codegen-properties": {
+                "settings-flag": "scopedViewTransitionsEnabled",
+                "computed": {
+                    "value": {
+                        "path": ["m_nonInheritedData", "rareData"],
+                        "kind": "enum",
+                        "type": "ViewTransitionScope"
+                    }
+                },
+                "parser": "<<values>>"
+            },
+            "specification": {
+                "category": "css-view-transitions",
+                "url": "https://drafts.csswg.org/css-view-transitions-2/#view-transition-scope-prop"
             }
         },
         "anchor-name": {
@@ -19812,6 +19986,7 @@
         },
         "<single-animation-timeline>": {
             "grammar": "auto | none | <dashed-ident> | <scroll()> | <view()>",
+            "exported": true,
             "specification": {
                 "category": "css-animations",
                 "url": "https://drafts.csswg.org/css-animations-2/#typedef-single-animation-timeline"
@@ -19825,10 +20000,26 @@
             }
         },
         "<single-animation-trigger>": {
-            "grammar": "none | [ <dashed-ident> <animation-action>+ ]+@(no-single-item-opt)",
+            "grammar": "none | [ <dashed-ident> <animation-action>+ ]{1,1}@(no-single-item-opt)",
             "specification": {
                 "category": "animation-triggers",
                 "url": "https://drafts.csswg.org/animation-triggers-1/#propdef-animation-trigger"
+            }
+        },
+        "<single-timeline-trigger-active-range-start>": {
+            "grammar": "auto | <single-animation-range-start>",
+            "exported": true,
+            "specification": {
+                "category": "animation-triggers",
+                "url": "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-active-range-start"
+            }
+        },
+        "<single-timeline-trigger-active-range-end>": {
+            "grammar": "auto | <single-animation-range-end>",
+            "exported": true,
+            "specification": {
+                "category": "animation-triggers",
+                "url": "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-active-range-end"
             }
         },
         "<single-timeline-trigger-name>": {

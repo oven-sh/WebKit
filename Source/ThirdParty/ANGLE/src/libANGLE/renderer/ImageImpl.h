@@ -22,6 +22,7 @@ class Context;
 namespace egl
 {
 class Display;
+class ThreadSafeDisplay;
 class ImageSibling;
 struct ImageState;
 }  // namespace egl
@@ -34,7 +35,7 @@ class ExternalImageSiblingImpl : public FramebufferAttachmentObjectImpl
     ~ExternalImageSiblingImpl() override {}
 
     virtual egl::Error initialize(const egl::Display *display) = 0;
-    virtual void onDestroy(const egl::Display *display) {}
+    virtual void onDestroy(const egl::ThreadSafeDisplay *display) {}
 
     virtual gl::Format getFormat() const                        = 0;
     virtual bool isRenderable(const gl::Context *context) const = 0;
@@ -46,6 +47,15 @@ class ExternalImageSiblingImpl : public FramebufferAttachmentObjectImpl
     virtual gl::Extents getSize() const      = 0;
     virtual size_t getSamples() const        = 0;
     virtual uint32_t getLevelCount() const;
+
+    // The init state that an EGLImage target gets when it is bound to an image of the buffer, with
+    // robust resource initialization (Texture::setEGLImageTarget(),
+    // Renderbuffer::setStorageEGLImageTarget()). MayNeedInit if the backend leaves part of the
+    // buffer that the image's format doesn't have, such as the alpha of an RGB format on an RGBA
+    // buffer, to be initialized at the target's first use, see
+    // FramebufferAttachmentObjectImpl::initializeContents(). The target's other contents are those
+    // of the buffer.
+    virtual gl::InitState getInitState() const;
 };
 
 class ImageImpl : angle::NonCopyable
@@ -53,7 +63,7 @@ class ImageImpl : angle::NonCopyable
   public:
     ImageImpl(const egl::ImageState &state) : mState(state) {}
     virtual ~ImageImpl() {}
-    virtual void onDestroy(const egl::Display *display) {}
+    virtual void onDestroy(const egl::ThreadSafeDisplay *display) {}
 
     virtual egl::Error initialize(const egl::Display *display) = 0;
 

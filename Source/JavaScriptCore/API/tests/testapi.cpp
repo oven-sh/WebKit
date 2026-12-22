@@ -26,6 +26,7 @@
 #include "config.h"
 
 #include "APICast.h"
+#include "BuiltinNames.h"
 #include "Completion.h"
 #include "JSGlobalObjectInlines.h"
 #include "JSMarkingConstraintPrivate.h"
@@ -34,6 +35,7 @@
 #include "SourceProfiler.h"
 #include <JavaScriptCore/JSContextRefPrivate.h>
 #include <JavaScriptCore/JSObjectRefPrivate.h>
+#include <JavaScriptCore/JSStringRefPrivate.h>
 #include <JavaScriptCore/JavaScript.h>
 #include <thread>
 #include <wtf/DataLog.h>
@@ -55,6 +57,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 extern "C" void initializeWTFForTesting();
 extern "C" void configureJSCForTesting();
 extern "C" int testLaunchJSCFromNonMainThread(const char* filter);
+extern "C" int testSourceProfilerInstallationPrecedence(const char* filter);
 extern "C" int testCAPIViaCpp(const char* filter);
 extern "C" void JSSynchronousGarbageCollectForDebugging(JSContextRef);
 
@@ -123,6 +126,7 @@ public:
     int run(const char* filter);
 
     void basicSymbol();
+    void staticIdentifiers();
     void symbolsTypeof();
     void symbolsDescription();
     void symbolsGetPropertyForKey();
@@ -137,6 +141,7 @@ public:
     void promiseDrainDoesNotEatExceptions();
     void topCallFrameAccess();
     void markedJSValueArrayAndGC();
+    void noCopyStringPropertyNameLifetime();
     void classDefinitionWithJSSubclass();
     void classDefinitionRetainsParentClass();
     void proxyReturnedWithJSSubclassing();
@@ -144,6 +149,7 @@ public:
     void heapMembershipChanges();
     void testBigInt();
     void sourceProfiler();
+    void sourceProfilerInstallationPrecedence();
 
     NODELETE int failed() const { return m_failed; }
 
@@ -309,6 +315,30 @@ void TestAPI::basicSymbol()
     auto result = evaluateScript("Symbol('dope');");
     check(JSValueGetType(context, result.value()) == kJSTypeSymbol, "dope get type is a symbol");
     check(JSValueIsSymbol(context, result.value()), "dope is a symbol");
+}
+
+void TestAPI::staticIdentifiers()
+{
+    auto& builtinNames = JSC::BuiltinNames::singleton();
+
+#define CHECK_WELL_KNOWN_SYMBOL(name) \
+    check(builtinNames.lookUpWellKnownSymbol(String(#name ""_s)) == JSC::Identifiers::name##Symbol().impl(), "@@" #name " finds Identifiers::" #name "Symbol()"); \
+    check(JSC::Identifiers::name##Atom().impl()->isStatic(), #name " is a static atom");
+    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(CHECK_WELL_KNOWN_SYMBOL)
+#undef CHECK_WELL_KNOWN_SYMBOL
+
+#define CHECK_PRIVATE_NAME(name) \
+    check(JSC::BuiltinNames::lookUpPrivateName(builtinNames.privateNameSet(), String(#name ""_s)) == JSC::Identifiers::name##PrivateName().impl(), "@" #name " finds Identifiers::" #name "PrivateName()"); \
+    check(JSC::Identifiers::name##Atom() == builtinNames.name##PublicName() && JSC::Identifiers::name##Atom().impl()->isStatic(), #name " public name is a static atom");
+    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(CHECK_PRIVATE_NAME)
+    JSC_FOREACH_BUILTIN_FUNCTION_NAME(CHECK_PRIVATE_NAME)
+#undef CHECK_PRIVATE_NAME
+
+    check(JSC::BuiltinNames::lookUpPrivateName(builtinNames.privateNameSet(), String("$vm"_s)) == JSC::Identifiers::dollarVMPrivateName().impl(), "@$vm finds Identifiers::dollarVMPrivateName()");
+    check(&JSC::Identifiers::lengthAtom().string() == &WTF::AtomStrings::lengthAtom(), "Identifiers::lengthAtom() views WTF::AtomStrings::lengthAtom()");
+    check(AtomString("length"_s).impl() == JSC::Identifiers::lengthAtom().impl(), "\"length\" atomizes to the static atom");
+    check(JSC::Identifiers::emptyIdentifier().isEmpty() && !JSC::Identifiers::emptyIdentifier().isNull(), "emptyIdentifier() is empty");
+    check(JSC::Identifiers::nullIdentifier().isNull(), "nullIdentifier() is null");
 }
 
 void TestAPI::symbolsTypeof()
@@ -811,6 +841,55 @@ void TestAPI::heapMembershipChanges()
     check(!constraintsThatNeverRan.load(), "a marking constraint added while a collection is queued runs in the next full collection");
 }
 
+void TestAPI::noCopyStringPropertyNameLifetime()
+{
+    static constexpr JSChar asciiChars[] = {
+        'n', 'o', 'C', 'o', 'p', 'y', 'P', 'r', 'o', 'p', '_', 'a', 's', 'c', 'i', 'i', '_', '8', '4', '4', '9', '4'
+    };
+    static constexpr JSChar nonAsciiChars[] = {
+        'n', 'o', 'C', 'o', 'p', 'y', 'P', 'r', 'o', 'p', '_', 0x3042, 0x3044, 0x3046, '_', '8', '4', '4', '9', '4'
+    };
+
+    auto runCase = [&](const JSChar* expectedChars, size_t length, double expectedValue, const char* label) {
+        JSObjectRef object = JSObjectMake(context, nullptr, nullptr);
+        JSValueRef exception = nullptr;
+
+        auto heapBuffer = makeUniqueArray<JSChar>(length);
+        for (size_t i = 0; i < length; ++i)
+            heapBuffer[i] = expectedChars[i];
+
+        JSStringRef noCopyName = JSStringCreateWithCharactersNoCopy(heapBuffer.get(), length);
+        JSObjectSetProperty(context, object, noCopyName, JSValueMakeNumber(context, expectedValue), kJSPropertyAttributeNone, &exception);
+        check(!exception, label, ": JSObjectSetProperty should not throw");
+        JSStringRelease(noCopyName);
+
+        for (size_t i = 0; i < length; ++i)
+            heapBuffer[i] = 'X';
+        heapBuffer.reset();
+
+        JSStringRef lookupName = JSStringCreateWithCharacters(expectedChars, length);
+        check(JSObjectHasProperty(context, object, lookupName), label, ": JSObjectHasProperty should find property after NoCopy buffer is freed");
+
+        JSValueRef value = JSObjectGetProperty(context, object, lookupName, &exception);
+        check(!exception, label, ": JSObjectGetProperty should not throw");
+        check(JSValueIsStrictEqual(context, value, JSValueMakeNumber(context, expectedValue)), label, ": JSObjectGetProperty should return expected value");
+
+        JSPropertyNameArrayRef names = JSObjectCopyPropertyNames(context, object);
+        check(JSPropertyNameArrayGetCount(names) == 1, label, ": JSObjectCopyPropertyNames should return 1 property");
+        JSStringRef copiedName = JSPropertyNameArrayGetNameAtIndex(names, 0);
+        check(JSStringIsEqual(copiedName, lookupName), label, ": copied property name should match original characters");
+        JSPropertyNameArrayRelease(names);
+
+        check(JSObjectDeleteProperty(context, object, lookupName, &exception), label, ": JSObjectDeleteProperty should succeed");
+        check(!exception, label, ": JSObjectDeleteProperty should not throw");
+        check(!JSObjectHasProperty(context, object, lookupName), label, ": property should be gone after delete");
+        JSStringRelease(lookupName);
+    };
+
+    runCase(asciiChars, std::size(asciiChars), 42, "noCopyStringPropertyNameLifetime(ascii)");
+    runCase(nonAsciiChars, std::size(nonAsciiChars), 99, "noCopyStringPropertyNameLifetime(non-ascii)");
+}
+
 void TestAPI::checkThrownException(JSValueRef* exception, const ASCIILiteral& expectedMessage, const char* description)
 {
     check(exception, description, " throws an exception");
@@ -1265,26 +1344,66 @@ static String sourceFromPayload(const JSC::SourceProfiler::Payload& payload)
     return unsafeMakeSpan(static_cast<const char16_t*>(payload.sourceStr), payload.sourceLength);
 }
 
+static void legacyProfilerHookForTesting(JSC::SourceProfiler::Type, const JSC::SourceProfiler::Payload*)
+{
+}
+
 void TestAPI::sourceProfiler()
 {
     using JSC::SourceProfiler::Type;
+    using JSC::SourceProfiler::Version;
+
+    check(!JSC::SourceProfiler::g_profilerHook, "SourceProfiler test should start without g_profilerHook");
+    check(!g_jscConfig.sourceProfiler.handler, "SourceProfiler test should start without a handler");
 
     struct ProfiledSource {
         Type type;
         String source;
         unsigned order;
+        // v1.1
+        JSC::JSGlobalObject* globalObject;
+        String sourceCodeText;
+        bool hasSourceCode;
     };
     static NeverDestroyed<Vector<ProfiledSource>> profiledSources;
     static unsigned profileCounter;
+
+    static constexpr JSC::SourceProfiler::ProfilerHandler recordProfile = [](Type type, const JSC::SourceProfiler::Payload* payload) {
+        profiledSources->append({
+            type,
+            sourceFromPayload(*payload),
+            ++profileCounter,
+            payload->globalObject,
+            payload->sourceCode ? payload->sourceCode->view().toString() : String(),
+            !!payload->sourceCode,
+        });
+    };
+
+    const auto& supported = JSC::SourceProfiler::supportedVersions();
+    std::optional<Version> olderVersion;
+    for (Version version : supported.versions) {
+    bool isLegacyVersion = version == Version { 1, 0 };
     profiledSources->clear();
     profileCounter = 0;
     {
         auto resetHook = makeScopeExit([] {
+            JSC::SourceProfiler::clearHandler();
             JSC::SourceProfiler::g_profilerHook = nullptr;
         });
-        JSC::SourceProfiler::g_profilerHook = [](Type type, const JSC::SourceProfiler::Payload* payload) {
-            profiledSources->append({ type, sourceFromPayload(*payload), ++profileCounter });
-        };
+
+        JSC::SourceProfiler::g_profilerHook = isLegacyVersion ? recordProfile : nullptr;
+        bool installed = JSC::SourceProfiler::setHandler(recordProfile, version);
+        if (isLegacyVersion)
+            check(!installed, "setHandler should defer to g_profilerHook");
+        else
+            check(installed, "setHandler should accept version ", version.major, ".", version.minor);
+
+        check(g_jscConfig.sourceProfiler.handler == recordProfile && g_jscConfig.sourceProfiler.version == version, "the handler should be installed with version ", version.major, ".", version.minor);
+
+        check(!JSC::SourceProfiler::setHandler([](Type, const JSC::SourceProfiler::Payload*) { }, version), "the same version should not replace the installed handler (version ", version.major, ".", version.minor, ")");
+        if (olderVersion)
+            check(!JSC::SourceProfiler::setHandler([](Type, const JSC::SourceProfiler::Payload*) { }, *olderVersion), "an older version should not replace the installed handler (", olderVersion->major, ".", olderVersion->minor, " vs ", version.major, ".", version.minor, ")");
+        check(g_jscConfig.sourceProfiler.handler == recordProfile && g_jscConfig.sourceProfiler.version == version, "the installed handler should remain version ", version.major, ".", version.minor);
 
         check(!!evaluateScript("var programTestBlurb = 'PROGRAM_TEST_BLURB';"), "program should evaluate");
         check(!!evaluateScript("(function () { return 'FUNCTION_TEST_BLURB'; })();"), "function should evaluate");
@@ -1310,9 +1429,15 @@ void TestAPI::sourceProfiler()
                 ++matchCount;
             }
         }
-        if (!check(matchCount == 1, "SourceProfiler should see ", description, " source once"))
+        if (!check(matchCount == 1, "SourceProfiler should see ", description, " source once (version ", version.major, ".", version.minor, ")"))
             return;
-        check(match->order == expectedOrder, "SourceProfiler should see ", description, " source in order ", expectedOrder, ", got ", match->order);
+        check(match->order == expectedOrder, "SourceProfiler should see ", description, " source in order ", expectedOrder, ", got ", match->order, " (version ", version.major, ".", version.minor, ")");
+
+        // Since version 1.1.
+        JSC::JSGlobalObject* expectedGlobalObject = context;
+        check(match->globalObject == expectedGlobalObject, "SourceProfiler should report the global object for ", description, " source (version ", version.major, ".", version.minor, ")");
+        if (check(match->hasSourceCode, "SourceProfiler should report the SourceCode for ", description, " source (version ", version.major, ".", version.minor, ")"))
+            check(match->sourceCodeText == match->source, "the SourceCode for ", description, " source should match the reported source (version ", version.major, ".", version.minor, ")");
     };
 
     // The hook fires for all source JSC compiles, not just the sources under test. In order, the profiles are:
@@ -1332,6 +1457,83 @@ void TestAPI::sourceProfiler()
     checkProfile(Type::Module, "MODULE_TEST_BLURB"_s, 9, "module");
 
     profiledSources->clear();
+    olderVersion = version;
+    }
+}
+
+void TestAPI::sourceProfilerInstallationPrecedence()
+{
+    using JSC::SourceProfiler::Type;
+    using JSC::SourceProfiler::Version;
+
+    // configureJSCForTesting() sets g_profilerHook directly, without calling
+    // setHandler(), allowing us to test here that this is installed correctly.
+    check(g_jscConfig.initializeHasBeenCalled, "JSC should be initialized (and the first VM created) before checking g_profilerHook");
+    check(g_jscConfig.sourceProfiler.handler == legacyProfilerHookForTesting, "the first VM should install g_profilerHook as a handler");
+    check(g_jscConfig.sourceProfiler.version == (Version { 1, 0 }), "the installed g_profilerHook should be v1.0");
+    JSC::SourceProfiler::g_profilerHook = nullptr;
+    check(JSC::SourceProfiler::clearHandler(), "clearHandler should remove the installed handler");
+
+    const auto& supported = JSC::SourceProfiler::supportedVersions();
+    if (check(!supported.versions.empty(), "there should be supported versions")) {
+        check(supported.versions.front() == (Version { 1, 0 }), "min supported version should be 1.0");
+        check(supported.versions.back() == JSC::SourceProfiler::currentVersion, "max supported version should be the current version");
+        for (size_t i = 1; i < supported.versions.size(); ++i)
+            check(supported.versions[i - 1] < supported.versions[i], "the supported versions should be sorted from min to max");
+    }
+
+    static JSC::JSGlobalObject* testGlobalObject;
+    static unsigned defaultVersionReports;
+    static unsigned maxSupportedVersionReports;
+    testGlobalObject = context;
+    defaultVersionReports = 0;
+    maxSupportedVersionReports = 0;
+
+    static auto matchesProgram = [](Type type, const JSC::SourceProfiler::Payload* payload) {
+        return type == Type::Program && payload->globalObject == testGlobalObject && payload->sourceCode->view().contains("CONFIG_HOOK_TEST_BLURB"_s);
+    };
+
+    auto reset = makeScopeExit([] {
+        JSC::SourceProfiler::clearHandler();
+    });
+
+    check(!JSC::SourceProfiler::isActive(), "SourceProfiler should start without a handler");
+
+    check(JSC::SourceProfiler::setHandler([](Type type, const JSC::SourceProfiler::Payload* payload) {
+        if (matchesProgram(type, payload))
+            ++defaultVersionReports;
+    }), "setHandler should accept the default (current) version");
+    check(JSC::SourceProfiler::isActive(), "setHandler should activate SourceProfiler");
+    check(g_jscConfig.sourceProfiler.version == JSC::SourceProfiler::currentVersion, "setHandler should default to the current version");
+
+    check(!!evaluateScript("var configHookTestBlurb = 'CONFIG_HOOK_TEST_BLURB';"), "program should evaluate");
+    check(defaultVersionReports == 1, "the first handler should report the program, got ", defaultVersionReports);
+
+    check(JSC::SourceProfiler::clearHandler(), "clearHandler should return true when a handler was installed");
+    check(JSC::SourceProfiler::setHandler([](Type type, const JSC::SourceProfiler::Payload* payload) {
+        if (matchesProgram(type, payload))
+            ++defaultVersionReports;
+    }, Version { 1, 0 }), "version 1.0 should be supported");
+
+    Version newer = JSC::SourceProfiler::currentVersion;
+    check(JSC::SourceProfiler::setHandler([](Type type, const JSC::SourceProfiler::Payload* payload) {
+        if (matchesProgram(type, payload))
+            ++maxSupportedVersionReports;
+    }, newer), "the current version should be supported");
+    check(g_jscConfig.sourceProfiler.version == newer, "a handler with a supported newer version should take precedence and replace installed handlers with older versions");
+
+    // Test attempt to request unsupported versions.
+    check(!JSC::SourceProfiler::setHandler([](Type, const JSC::SourceProfiler::Payload*) { }, Version { JSC::SourceProfiler::majorVersion, JSC::SourceProfiler::minorVersion + 1 }), "an unsupported larger minor version should be rejected");
+    check(!JSC::SourceProfiler::setHandler([](Type, const JSC::SourceProfiler::Payload*) { }, Version { JSC::SourceProfiler::majorVersion + 1, 0 }), "an unsupported larger major version should be rejected");
+    check(g_jscConfig.sourceProfiler.version == newer, "rejected versions should not change the installed handler");
+    check(!!evaluateScript("var configHookTestBlurb2 = 'CONFIG_HOOK_TEST_BLURB';"), "program should evaluate");
+    check(defaultVersionReports == 1 && maxSupportedVersionReports == 1, "only the expected (newest version) handler should report, got ", defaultVersionReports, " and ", maxSupportedVersionReports);
+
+    check(JSC::SourceProfiler::clearHandler(), "clearHandler should return true when a handler was installed");
+    check(!JSC::SourceProfiler::isActive(), "clearHandler should deactivate SourceProfiler");
+    check(!JSC::SourceProfiler::clearHandler(), "clearHandler should return false when there is no handler");
+    check(!!evaluateScript("var configHookTestBlurb3 = 'CONFIG_HOOK_TEST_BLURB';"), "program should evaluate");
+    check(defaultVersionReports == 1 && maxSupportedVersionReports == 1, "no handler should report after clearHandler");
 }
 
 void initializeWTFForTesting(void)
@@ -1343,6 +1545,11 @@ void configureJSCForTesting()
 {
     JSC::Config::configureForTesting();
     JSC::Options::machExceptionHandlerSandboxPolicy = JSC::Options::SandboxPolicy::Allow;
+
+    // Set before testLaunchJSCFromNonMainThread() creates the first VM, so that
+    // VM installs it. testSourceProfilerInstallationPrecedence(), which runs
+    // immediately after, checks and clears it.
+    JSC::SourceProfiler::g_profilerHook = legacyProfilerHookForTesting;
 }
 
 #define RUN(test) do {                                 \
@@ -1368,6 +1575,7 @@ int testCAPIViaCpp(const char* filter)
 
     RUN(topCallFrameAccess());
     RUN(basicSymbol());
+    RUN(staticIdentifiers());
     RUN(symbolsTypeof());
     RUN(symbolsDescription());
     RUN(symbolsGetPropertyForKey());
@@ -1386,6 +1594,7 @@ int testCAPIViaCpp(const char* filter)
     RUN(proxyReturnedWithJSSubclassing());
     RUN(testJSObjectSetOnGlobalObjectSubclassDefinition());
     RUN(heapMembershipChanges());
+    RUN(noCopyStringPropertyNameLifetime());
 
     static Atomic<int> failed { 0 };
 
@@ -1443,6 +1652,25 @@ int testLaunchJSCFromNonMainThread(const char* filter)
 
     other.join();
     return 0;
+}
+
+int testSourceProfilerInstallationPrecedence(const char* filter)
+{
+    int failed = 0;
+    if (!filter || WTF::findIgnoringASCIICaseWithoutLength("sourceProfilerInstallationPrecedence()", filter) != WTF::notFound) {
+        TestAPI tester;
+        tester.sourceProfilerInstallationPrecedence();
+        dataLog("sourceProfilerInstallationPrecedence(): OK!\n");
+        failed = tester.failed();
+    }
+
+    // Must be cleared here to avoid any additional overhead to other tests.
+    JSC::SourceProfiler::g_profilerHook = nullptr;
+
+    if (g_jscConfig.initializeHasBeenCalled)
+        JSC::SourceProfiler::clearHandler();
+
+    return failed;
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

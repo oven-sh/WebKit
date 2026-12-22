@@ -27,14 +27,17 @@
 #include "LayoutState.h"
 
 #include "Document.h"
+#include "DocumentQuirks.h"
 #include "InlineContentCache.h"
 #include "LayoutBox.h"
 #include "LayoutBoxGeometry.h"
 #include "LayoutContainingBlockChainIterator.h"
 #include "LayoutElementBox.h"
 #include "LayoutInitialContainingBlock.h"
+#include "Quirks.h"
 #include "RenderBlockFlow.h"
 #include "RenderBox.h"
+#include "RenderTreePageSettings.h"
 #include "Settings.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -44,8 +47,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(LayoutState);
 
 LayoutState::LayoutState(const Document& document, const ElementBox& rootContainer, Type type, FormattingContextLayoutFunction&& formattingContextLayoutFunction, FormattingContextLogicalWidthFunction&& formattingContextLogicalWidthFunction , FormattingContextLogicalHeightFunction&& formattingContextLogicalHeightFunction, FormattingContextLayoutForBlockInInlineFunction&& formattingContextLayoutForBlockInInlineFunction)
     : m_type(type)
-    , m_isTextShapingAcrossInlineBoxesEnabled(document.settings().textShapingAcrossInlineBoxes())
-    , m_isAlignmentBaselineOnInlineBoxesEnabled(document.settings().cssAlignmentBaselineOnInlineBoxesEnabled())
+    , m_shouldNotForceLineBreakAtLineSeparator(document.quirks().shouldNotForceLineBreakAtLineSeparatorQuirk())
     , m_rootContainer(rootContainer)
     , m_securityOrigin(document.securityOrigin())
     , m_formattingContextLayoutFunction(WTF::move(formattingContextLayoutFunction))
@@ -55,19 +57,28 @@ LayoutState::LayoutState(const Document& document, const ElementBox& rootContain
 {
     // It makes absolutely no sense to construct a dedicated layout state for a non-formatting context root (layout would be a no-op).
     ASSERT(root().establishesFormattingContext());
-
-    updateQuirksMode(document);
 }
 
 LayoutState::~LayoutState() = default;
 
-void LayoutState::updateQuirksMode(const Document& document)
+void LayoutState::setPageSettings(const RenderTreePageSettings& settings)
+{
+    m_isTextShapingAcrossInlineBoxesEnabled = settings.textShapingAcrossInlineBoxes;
+    m_isAlignmentBaselineOnInlineBoxesEnabled = settings.cssAlignmentBaselineOnInlineBoxesEnabled;
+}
+
+void LayoutState::setCompatibilityMode(DocumentCompatibilityMode compatibilityMode)
 {
     auto quirksMode = [&] {
-        if (document.inLimitedQuirksMode())
+        switch (compatibilityMode) {
+        case DocumentCompatibilityMode::LimitedQuirksMode:
             return LayoutState::QuirksMode::Limited;
-        if (document.inQuirksMode())
+        case DocumentCompatibilityMode::QuirksMode:
             return LayoutState::QuirksMode::Yes;
+        case DocumentCompatibilityMode::NoQuirksMode:
+            return LayoutState::QuirksMode::No;
+        }
+        ASSERT_NOT_REACHED();
         return LayoutState::QuirksMode::No;
     };
     setQuirksMode(quirksMode());

@@ -8,9 +8,10 @@
 //
 
 #include "libANGLE/renderer/vulkan/SurfaceVk.h"
-#include "common/unsafe_buffers.h"
 
 #include "common/debug.h"
+#include "common/span.h"
+#include "common/unsafe_buffers.h"
 #include "libANGLE/Context.h"
 #include "libANGLE/Display.h"
 #include "libANGLE/Surface.h"
@@ -21,6 +22,24 @@
 #include "libANGLE/renderer/vulkan/vk_format_utils.h"
 #include "libANGLE/renderer/vulkan/vk_renderer.h"
 #include "libANGLE/trace.h"
+
+// Surface loss is not a context error, and the pending commands of the context are still valid.
+// Don't report it through |handleError()|, which would discard those commands.
+#define ANGLE_VKSURFACE_TRY(context, command)                                            \
+    do                                                                                   \
+    {                                                                                    \
+        const VkResult ANGLE_LOCAL_VAR = command;                                        \
+        if (ANGLE_UNLIKELY(ANGLE_LOCAL_VAR == VK_ERROR_SURFACE_LOST_KHR))                \
+        {                                                                                \
+            WARN() << "The surface is lost.";                                            \
+            return angle::Result::Stop;                                                  \
+        }                                                                                \
+        if (ANGLE_UNLIKELY(ANGLE_LOCAL_VAR != VK_SUCCESS))                               \
+        {                                                                                \
+            (context)->handleError(ANGLE_LOCAL_VAR, __FILE__, ANGLE_FUNCTION, __LINE__); \
+            return angle::Result::Stop;                                                  \
+        }                                                                                \
+    } while (0)
 
 namespace rx
 {
@@ -515,13 +534,11 @@ void DestroyPresentHistory(vk::Renderer *renderer,
 }
 
 bool IsCompatiblePresentMode(vk::PresentMode mode,
-                             VkPresentModeKHR *compatibleModes,
-                             size_t compatibleModesCount)
+                             angle::Span<const VkPresentModeKHR> compatibleModes)
 {
-    VkPresentModeKHR vkMode              = vk::ConvertPresentModeToVkPresentMode(mode);
-    VkPresentModeKHR *compatibleModesEnd =
-        ANGLE_UNSAFE_TODO(compatibleModes + compatibleModesCount);
-    return std::find(compatibleModes, compatibleModesEnd, vkMode) != compatibleModesEnd;
+    VkPresentModeKHR vkMode = vk::ConvertPresentModeToVkPresentMode(mode);
+    return std::find(compatibleModes.begin(), compatibleModes.end(), vkMode) !=
+           compatibleModes.end();
 }
 
 impl::SurfaceSizeState GetSizeState(const std::atomic<impl::SurfaceSizeState> &sizeState)
@@ -583,12 +600,25 @@ bool AreAllFencesSignaled(VkDevice device, const std::vector<vk::Fence> &fences)
     return true;
 }
 impl::FramebufferIndex GetSwapchainImageFramebufferIndex(vk::FramebufferFetchMode fetchMode,
-                                                         gl::SrgbWriteControlMode writeControlMode)
+                                                         gl::SrgbWriteControlMode writeControlMode,
+                                                         bool isLegacyDitherEnabled)
 {
-    impl::SwapchainImageFramebufferDesc desc;
+    impl::SwapchainImageFramebufferDesc desc = {};
     SetBitField(desc.framebufferFetchMode, fetchMode);
     SetBitField(desc.writeControlMode, writeControlMode);
+    SetBitField(desc.isLegacyDitherEnabled, isLegacyDitherEnabled);
     return desc.index;
+}
+
+void CollectFramebuffersGarbage(vk::Renderer *renderer,
+                                const vk::ResourceUse &use,
+                                impl::SwapchainImageFramebuffers *framebuffers)
+{
+    for (auto &entry : *framebuffers)
+    {
+        renderer->collectGarbage(use, &entry.second);
+    }
+    framebuffers->clear();
 }
 }  // namespace
 
@@ -1788,8 +1818,8 @@ angle::Result WindowSurfaceVk::createSwapchain(vk::ErrorContext *context)
     mLastSwapchain = VK_NULL_HANDLE;
 
     VkSwapchainKHR newSwapchain = VK_NULL_HANDLE;
-    ANGLE_VK_TRY(context,
-                 VK_CALL(vkCreateSwapchainKHR, device, &swapchainInfo, nullptr, &newSwapchain));
+    ANGLE_VKSURFACE_TRY(
+        context, VK_CALL(vkCreateSwapchainKHR, device, &swapchainInfo, nullptr, &newSwapchain));
     mLastSwapchain = newSwapchain;
 
     // If frame timestamp was enabled for the surface, [re]enable it when [re]creating the swapchain
@@ -1986,7 +2016,8 @@ bool WindowSurfaceVk::hasAncillaryColor() const
 void WindowSurfaceVk::releaseAncillaryColorImage(vk::Renderer *renderer)
 {
     ASSERT(mAncillaryColorImage.getRenderPassUsage().empty());
-    renderer->collectGarbage(mAncillaryColorImage.getResourceUse(), &mAncillaryFramebuffer);
+    CollectFramebuffersGarbage(renderer, mAncillaryColorImage.getResourceUse(),
+                               &mAncillaryFramebuffers);
     mAncillaryColorImageViews.release(renderer, mAncillaryColorImage.getResourceUse());
     mAncillaryColorImage.releaseImage(renderer);
     mAncillaryColorImage.releaseStagedUpdates(renderer);
@@ -2043,9 +2074,8 @@ angle::Result WindowSurfaceVk::queryAndAdjustSurfaceCaps(
             }
         }
 
-        ANGLE_VK_TRY(context, VK_CALL(vkGetPhysicalDeviceSurfaceCapabilities2KHR, physicalDevice,
-                                      &surfaceInfo2, &surfaceCaps2));
-
+        ANGLE_VKSURFACE_TRY(context, VK_CALL(vkGetPhysicalDeviceSurfaceCapabilities2KHR,
+                                             physicalDevice, &surfaceInfo2, &surfaceCaps2));
         if (compatibleModes.pPresentModes != nullptr)
         {
             // http://anglebug.com/368647924: in case of multiple drivers vulkan loader causes
@@ -2080,17 +2110,16 @@ angle::Result WindowSurfaceVk::queryAndAdjustSurfaceCaps(
 
                 // The implementation must always return the given present mode as compatible with
                 // itself.
-                ASSERT(IsCompatiblePresentMode(presentMode, compatiblePresentModesOut->data(),
-                                               compatiblePresentModesOut->size()));
+                ASSERT(IsCompatiblePresentMode(presentMode, *compatiblePresentModesOut));
 
                 // On Android we expect VK_PRESENT_MODE_SHARED_DEMAND_REFRESH_KHR and
                 // VK_PRESENT_MODE_SHARED_CONTINUOUS_REFRESH_KHR to be compatible.
-                ASSERT(!IsAndroid() || !IsSharedPresentMode(presentMode) ||
-                       IsCompatiblePresentMode(
-                           presentMode == vk::PresentMode::SharedDemandRefreshKHR
-                               ? vk::PresentMode::SharedContinuousRefreshKHR
-                               : vk::PresentMode::SharedDemandRefreshKHR,
-                           compatiblePresentModesOut->data(), compatiblePresentModesOut->size()));
+                ASSERT(
+                    !IsAndroid() || !IsSharedPresentMode(presentMode) ||
+                    IsCompatiblePresentMode(presentMode == vk::PresentMode::SharedDemandRefreshKHR
+                                                ? vk::PresentMode::SharedContinuousRefreshKHR
+                                                : vk::PresentMode::SharedDemandRefreshKHR,
+                                            *compatiblePresentModesOut));
             }
         }
 
@@ -2098,8 +2127,8 @@ angle::Result WindowSurfaceVk::queryAndAdjustSurfaceCaps(
     }
     else
     {
-        ANGLE_VK_TRY(context, VK_CALL(vkGetPhysicalDeviceSurfaceCapabilitiesKHR, physicalDevice,
-                                      mSurface, surfaceCapsOut));
+        ANGLE_VKSURFACE_TRY(context, VK_CALL(vkGetPhysicalDeviceSurfaceCapabilitiesKHR,
+                                             physicalDevice, mSurface, surfaceCapsOut));
         if (compatiblePresentModesOut != nullptr)
         {
             // Without VK_EXT_surface_maintenance1, each present mode can be considered only
@@ -2248,7 +2277,8 @@ void WindowSurfaceVk::releaseSwapchainImages(vk::Renderer *renderer)
             // Keep the image and its views holding the preserved contents; it will be reused by
             // createSwapchain() if compatible.
             ASSERT(mAncillaryColorImage.getRenderPassUsage().empty());
-            renderer->collectGarbage(mAncillaryColorImage.getResourceUse(), &mAncillaryFramebuffer);
+            CollectFramebuffersGarbage(renderer, mAncillaryColorImage.getResourceUse(),
+                                       &mAncillaryFramebuffers);
         }
         else
         {
@@ -2264,10 +2294,7 @@ void WindowSurfaceVk::releaseSwapchainImages(vk::Renderer *renderer)
         ASSERT(swapchainImage.image->getRenderPassUsage().empty());
 
         const vk::ResourceUse &use = swapchainImage.image->getResourceUse();
-        for (auto &entry : swapchainImage.framebuffers)
-        {
-            renderer->collectGarbage(use, &entry.second);
-        }
+        CollectFramebuffersGarbage(renderer, use, &swapchainImage.framebuffers);
 
         swapchainImage.imageViews.release(renderer, use);
         // swapchain image must not have ANI semaphore assigned here, since acquired image must be
@@ -2310,7 +2337,11 @@ void WindowSurfaceVk::destroySwapchainImages(ThreadSafeDisplayVk *displayVk)
     mDepthStencilImageViews.destroy(device);
     mAncillaryColorImage.destroy(renderer);
     mAncillaryColorImageViews.destroy(device);
-    mAncillaryFramebuffer.destroy(device);
+    for (auto &entry : mAncillaryFramebuffers)
+    {
+        entry.second.destroy(device);
+    }
+    mAncillaryFramebuffers.clear();
 
     for (SwapchainImage &swapchainImage : mSwapchainImages)
     {
@@ -2475,14 +2506,13 @@ angle::Result WindowSurfaceVk::checkSwapchainOutOfDate(vk::ErrorContext *context
     // from the error.  If the present mode is (incompatibly) changed, the swapchain needs to be
     // recreated as well.
     if (presentOutOfDate || isFailure ||
-        !IsCompatiblePresentMode(desiredSwapchainPresentMode, mCompatiblePresentModes.data(),
-                                 mCompatiblePresentModes.size()))
+        !IsCompatiblePresentMode(desiredSwapchainPresentMode, mCompatiblePresentModes))
     {
         invalidateSwapchain(context->getRenderer());
         mSwapchainPresentMode = desiredSwapchainPresentMode;
         if (isFailure)
         {
-            ANGLE_VK_TRY(context, presentResult);
+            ANGLE_VKSURFACE_TRY(context, presentResult);
             UNREACHABLE();
         }
     }
@@ -2491,25 +2521,18 @@ angle::Result WindowSurfaceVk::checkSwapchainOutOfDate(vk::ErrorContext *context
     return angle::Result::Continue;
 }
 
-vk::Framebuffer &WindowSurfaceVk::chooseFramebuffer()
+vk::Framebuffer &WindowSurfaceVk::chooseFramebuffer(vk::FramebufferFetchMode fetchMode,
+                                                    gl::SrgbWriteControlMode writeControlMode,
+                                                    bool isLegacyDitherEnabled)
 {
-    if (hasAncillaryColor())
-    {
-        return mAncillaryFramebuffer;
-    }
-
-    // Choose which framebuffer to use based on fetch and write control,
-    // so it will have a matching renderpass
+    // Choose which framebuffer to use based on fetch, write control, and legacy dithering, so it
+    // will have a matching renderpass.  This applies to both the ancillary color image (which is
+    // used if multisampling or preserved swap behavior is enabled) and the swapchain images.
     FramebufferIndex index =
-        GetSwapchainImageFramebufferIndex(mFramebufferFetchMode, mWriteControlMode);
+        GetSwapchainImageFramebufferIndex(fetchMode, writeControlMode, isLegacyDitherEnabled);
     SwapchainImageFramebuffers &framebuffers =
-        mSwapchainImages[mCurrentSwapchainImageIndex].framebuffers;
-
-    if (!framebuffers.contains(index))
-    {
-        framebuffers[index] = vk::Framebuffer();
-    }
-    ASSERT(framebuffers.contains(index));
+        hasAncillaryColor() ? mAncillaryFramebuffers
+                            : mSwapchainImages[mCurrentSwapchainImageIndex].framebuffers;
 
     return framebuffers[index];
 }
@@ -2725,7 +2748,8 @@ angle::Result WindowSurfaceVk::prePresentSubmit(ContextVk *contextVk,
     if (!mPreserveOnSwap && hasAncillaryColor() && !isMultisampledSurface())
     {
         ASSERT(mAncillaryColorImage.getRenderPassUsage().empty());
-        renderer->collectGarbage(mAncillaryColorImage.getResourceUse(), &mAncillaryFramebuffer);
+        CollectFramebuffersGarbage(renderer, mAncillaryColorImage.getResourceUse(),
+                                   &mAncillaryFramebuffers);
         mAncillaryColorImageViews.release(renderer, mAncillaryColorImage.getResourceUse());
         mAncillaryColorImage.releaseImage(renderer);
         mAncillaryColorImage.releaseStagedUpdates(renderer);
@@ -2857,8 +2881,7 @@ angle::Result WindowSurfaceVk::present(ContextVk *contextVk,
         // Update the present mode if necessary and possible
         vk::PresentMode desiredSwapchainPresentMode = getDesiredSwapchainPresentMode();
         if (mSwapchainPresentMode != desiredSwapchainPresentMode &&
-            IsCompatiblePresentMode(desiredSwapchainPresentMode, mCompatiblePresentModes.data(),
-                                    mCompatiblePresentModes.size()))
+            IsCompatiblePresentMode(desiredSwapchainPresentMode, mCompatiblePresentModes))
         {
             presentMode = vk::ConvertPresentModeToVkPresentMode(desiredSwapchainPresentMode);
 
@@ -3174,7 +3197,7 @@ angle::Result WindowSurfaceVk::doDeferredAcquireNextImage(vk::ErrorContext *cont
         }
     }
 
-    ANGLE_VK_TRY(context, result);
+    ANGLE_VKSURFACE_TRY(context, result);
 
     return angle::Result::Continue;
 }
@@ -3539,6 +3562,7 @@ EGLint WindowSurfaceVk::getSwapBehavior() const
 angle::Result WindowSurfaceVk::getCurrentFramebuffer(ContextVk *contextVk,
                                                      vk::FramebufferFetchMode fetchMode,
                                                      gl::SrgbWriteControlMode writeControlMode,
+                                                     bool isLegacyDitherEnabled,
                                                      const vk::RenderPass &compatibleRenderPass,
                                                      vk::Framebuffer *framebufferOut)
 {
@@ -3549,14 +3573,10 @@ angle::Result WindowSurfaceVk::getCurrentFramebuffer(ContextVk *contextVk,
     ASSERT(mSizeState == SurfaceSizeState::Resolved);
     ASSERT(mSwapchain != VK_NULL_HANDLE);
 
-    // Track the new fetch mode
-    mFramebufferFetchMode = fetchMode;
-    // Track the new write control mode
-    mWriteControlMode = writeControlMode;
-
     SwapchainImage &swapchainImage = mSwapchainImages[mCurrentSwapchainImageIndex];
 
-    vk::Framebuffer *currentFramebuffer = &chooseFramebuffer();
+    vk::Framebuffer *currentFramebuffer =
+        &chooseFramebuffer(fetchMode, writeControlMode, isLegacyDitherEnabled);
     if (currentFramebuffer->valid())
     {
         // Validation layers should detect if the render pass is really compatible.
@@ -3890,15 +3910,12 @@ void WindowSurfaceVk::onSubjectStateChange(angle::SubjectIndex index, angle::Sub
         // Free all cached VkFramebuffers
         if (hasAncillaryColor())
         {
-            mRenderer->collectGarbage(use, &mAncillaryFramebuffer);
+            CollectFramebuffersGarbage(mRenderer, use, &mAncillaryFramebuffers);
         }
 
         for (auto &image : mSwapchainImages)
         {
-            for (auto &entry : image.framebuffers)
-            {
-                mRenderer->collectGarbage(use, &entry.second);
-            }
+            CollectFramebuffersGarbage(mRenderer, use, &image.framebuffers);
         }
 
         // Release ImageViews

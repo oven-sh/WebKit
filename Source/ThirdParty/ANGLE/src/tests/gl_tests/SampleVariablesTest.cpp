@@ -285,6 +285,138 @@ void main()
     }
 }
 
+// Test that gl_SamplePosition is in the pixel space of GL, in which the samples are covered. A quad
+// that covers one half of the pixel covers only the samples in that half, so the fragment shader,
+// which runs per sample, must see only positions in that half. The framebuffer is drawn both as is
+// and flipped with GL_MESA_framebuffer_flip_y.
+TEST_P(SampleVariablesTest, SamplePositionMatchesCoverage)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_sample_variables"));
+
+    // The quad covers the rectangle `rect` of the normalized device coordinates.
+    constexpr char kVS[] = R"(#version 300 es
+in vec2 position;
+uniform vec4 rect;
+void main()
+{
+    gl_Position = vec4(mix(rect.xy, rect.zw, position * 0.5 + 0.5), 0.0, 1.0);
+})";
+
+    // Green if the sample is in the rectangle `bounds` of the pixel, red otherwise.
+    constexpr char kFS[] = R"(#version 300 es
+#extension GL_OES_sample_variables : require
+precision highp float;
+uniform vec4 bounds;
+out vec4 color;
+void main()
+{
+    bool inside = all(greaterThanEqual(gl_SamplePosition, bounds.xy)) &&
+                  all(lessThanEqual(gl_SamplePosition, bounds.zw));
+    color = inside ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+    const GLint rectLocation   = glGetUniformLocation(program, "rect");
+    const GLint boundsLocation = glGetUniformLocation(program, "bounds");
+
+    // The halves of the pixel, in the pixel space: xy is the lower left corner and zw the upper
+    // right corner.
+    struct Half
+    {
+        const char *name;
+        std::array<GLfloat, 4> bounds;
+    };
+    constexpr std::array<Half, 4> kHalves = {{
+        {"bottom", {0.0f, 0.0f, 1.0f, 0.5f}},
+        {"top", {0.0f, 0.5f, 1.0f, 1.0f}},
+        {"left", {0.0f, 0.0f, 0.5f, 1.0f}},
+        {"right", {0.5f, 0.0f, 1.0f, 1.0f}},
+    }};
+
+    GLint numSampleCounts = 0;
+    glGetInternalformativ(GL_RENDERBUFFER, GL_RGBA8, GL_NUM_SAMPLE_COUNTS, 1, &numSampleCounts);
+    ASSERT_GT(numSampleCounts, 0);
+
+    std::vector<GLint> sampleCounts;
+    sampleCounts.resize(numSampleCounts);
+    glGetInternalformativ(GL_RENDERBUFFER, GL_RGBA8, GL_SAMPLES, numSampleCounts,
+                          sampleCounts.data());
+
+    GLFramebuffer fboResolve;
+    glBindFramebuffer(GL_FRAMEBUFFER, fboResolve);
+
+    GLRenderbuffer rboResolve;
+    glBindRenderbuffer(GL_RENDERBUFFER, rboResolve);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 1, 1);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rboResolve);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    std::vector<bool> flipYs = {false};
+    if (IsGLExtensionEnabled("GL_MESA_framebuffer_flip_y"))
+    {
+        flipYs.push_back(true);
+    }
+
+    glViewport(0, 0, 1, 1);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+
+    for (GLint sampleCount : sampleCounts)
+    {
+        if (sampleCount < 2 || sampleCount > 16)
+        {
+            // The sample of single-sampled framebuffers is at the center of the pixel, on the edge
+            // of the halves, and sample positions for MSAAx32 are not defined.
+            continue;
+        }
+
+        for (bool flipY : flipYs)
+        {
+            GLFramebuffer fbo;
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            if (flipY)
+            {
+                glFramebufferParameteriMESA(GL_FRAMEBUFFER, GL_FRAMEBUFFER_FLIP_Y_MESA, 1);
+            }
+
+            GLRenderbuffer rbo;
+            glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, sampleCount, GL_RGBA8, 1, 1);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rbo);
+            ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+            for (const Half &half : kHalves)
+            {
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+                glClear(GL_COLOR_BUFFER_BIT);
+
+                // The pixel space of the 1x1 framebuffer is the normalized device coordinates
+                // scaled by 0.5 and moved by 0.5.
+                glUniform4f(rectLocation, half.bounds[0] * 2.0f - 1.0f,
+                            half.bounds[1] * 2.0f - 1.0f, half.bounds[2] * 2.0f - 1.0f,
+                            half.bounds[3] * 2.0f - 1.0f);
+                glUniform4fv(boundsLocation, 1, half.bounds.data());
+                drawQuad(program, "position", 0.0);
+                ASSERT_GL_NO_ERROR();
+
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboResolve);
+                glBlitFramebuffer(0, 0, 1, 1, 0, 0, 1, 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+                GLubyte pixel[4];
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, fboResolve);
+                glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+                EXPECT_GL_NO_ERROR();
+
+                // No covered sample is outside of the half, and the half covers some samples.
+                EXPECT_EQ(0, pixel[0]) << "Samples: " << sampleCount << ", flip Y: " << flipY
+                                       << ", half: " << half.name;
+                EXPECT_GT(pixel[1], 0) << "Samples: " << sampleCount << ", flip Y: " << flipY
+                                       << ", half: " << half.name;
+            }
+        }
+    }
+}
+
 // Test gl_SampleMaskIn values
 TEST_P(SampleVariablesTest, SampleMaskIn)
 {
@@ -570,6 +702,112 @@ void main()
                 {
                     test(sampleCount, sampleMask, sampleCoverageEnabled, coverage);
                 }
+            }
+        }
+    }
+}
+
+// Test writing gl_SampleMask with GL_SAMPLE_ALPHA_TO_COVERAGE enabled. The OpenGL ES 3.0
+// specification, section 4.1.3, ANDs the coverage with the coverage of the alpha of color number
+// zero, and OES_sample_variables ANDs it with gl_SampleMask. An alpha of 1 covers all of the
+// samples, so the samples of gl_SampleMask are covered, and an alpha of 0 covers none of them.
+// Neither changes the coverage of single-sampled framebuffers.
+TEST_P(SampleVariablesTest, SampleMaskWithAlphaToCoverage)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_sample_variables"));
+
+    const char kFS[] = R"(#version 300 es
+#extension GL_OES_sample_variables : require
+precision highp float;
+uniform highp int sampleMask;
+uniform float alpha;
+
+out vec4 color;
+
+void main()
+{
+    gl_SampleMask[0] = sampleMask;
+    color = vec4(1, 0, 0, alpha);
+})";
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    const GLint sampleMaskLocation = glGetUniformLocation(program, "sampleMask");
+    const GLint alphaLocation      = glGetUniformLocation(program, "alpha");
+    ASSERT_NE(-1, sampleMaskLocation);
+    ASSERT_NE(-1, alphaLocation);
+
+    GLint numSampleCounts = 0;
+    glGetInternalformativ(GL_RENDERBUFFER, GL_RGBA8, GL_NUM_SAMPLE_COUNTS, 1, &numSampleCounts);
+    ASSERT_GT(numSampleCounts, 0);
+
+    std::vector<GLint> sampleCounts;
+    sampleCounts.resize(numSampleCounts);
+    glGetInternalformativ(GL_RENDERBUFFER, GL_RGBA8, GL_SAMPLES, numSampleCounts,
+                          sampleCounts.data());
+
+    sampleCounts.push_back(0);
+
+    GLFramebuffer fboResolve;
+    glBindFramebuffer(GL_FRAMEBUFFER, fboResolve);
+
+    GLRenderbuffer rboResolve;
+    glBindRenderbuffer(GL_RENDERBUFFER, rboResolve);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 1, 1);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rboResolve);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    glClearColor(0, 0, 0, 0);
+
+    for (GLint sampleCount : sampleCounts)
+    {
+        if (sampleCount > 32)
+        {
+            // The test shader will not work with MSAAx64.
+            continue;
+        }
+
+        GLFramebuffer fbo;
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+        GLRenderbuffer rbo;
+        glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, sampleCount, GL_RGBA8, 1, 1);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rbo);
+        ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+        glViewport(0, 0, 1, 1);
+
+        for (GLfloat alpha : {0.0f, 1.0f})
+        {
+            for (GLuint sampleMask : {0xFFFFFFFFu, 0x55555555u, 0xAAAAAAAAu, 0x00000001u, 0u})
+            {
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glUniform1i(sampleMaskLocation, static_cast<GLint>(sampleMask));
+                glUniform1f(alphaLocation, alpha);
+                drawQuad(program, essl3_shaders::PositionAttrib(), 0.0);
+                ASSERT_GL_NO_ERROR();
+
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboResolve);
+                glBlitFramebuffer(0, 0, 1, 1, 0, 0, 1, 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+                GLubyte pixel[4];
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, fboResolve);
+                glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+                ASSERT_GL_NO_ERROR();
+
+                float expected = 1.0f;
+                if (sampleCount > 0)
+                {
+                    const uint32_t samplesMask = 0xFFFFFFFFu >> (32 - sampleCount);
+                    const uint32_t coveredSamples =
+                        alpha == 0.0f ? 0u : gl::BitCount(sampleMask & samplesMask);
+                    expected = static_cast<float>(coveredSamples) / sampleCount;
+                }
+                EXPECT_NEAR(expected * 255.0f, pixel[0], 1.0)
+                    << "Samples: " << sampleCount << ", gl_SampleMask[0]: " << sampleMask
+                    << ", alpha: " << alpha;
             }
         }
     }

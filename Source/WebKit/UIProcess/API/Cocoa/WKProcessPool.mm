@@ -43,6 +43,7 @@
 #import "WKWebViewInternal.h"
 #import "WKWebsiteDataStoreInternal.h"
 #import "WebBackForwardCache.h"
+#import "WebGeolocationManagerProxy.h"
 #import "WebNotificationManagerProxy.h"
 #import "WebPageProxy.h"
 #import "WebProcessCache.h"
@@ -186,15 +187,22 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 @end
 
-static BOOL requestWebProcessTermination(WebKit::WebProcessPool& processPool, pid_t pid, WebKit::ProcessTerminationReason reason)
+static RefPtr<WebKit::WebProcessProxy> webProcessWithPID(WebKit::WebProcessPool& processPool, pid_t pid)
 {
     for (Ref process : borrow(processPool.processes()).get()) {
-        if (process->processID() == pid) {
-            process->requestTermination(reason);
-            return YES;
-        }
+        if (process->processID() == pid)
+            return process;
     }
-    return NO;
+    return nullptr;
+}
+
+static BOOL requestWebProcessTermination(WebKit::WebProcessPool& processPool, pid_t pid, WebKit::ProcessTerminationReason reason)
+{
+    RefPtr process = webProcessWithPID(processPool, pid);
+    if (!process)
+        return NO;
+    process->requestTermination(reason);
+    return YES;
 }
 
 ALLOW_DEPRECATED_IMPLEMENTATIONS_BEGIN
@@ -479,11 +487,8 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (BOOL)_detectAndHandleTerminationForTesting:(pid_t)pid
 {
-    for (Ref process : borrow(_processPool->processes()).get()) {
-        if (process->processID() == pid)
-            return process->detectAndHandleTermination();
-    }
-    return NO;
+    RefPtr process = webProcessWithPID(protect(*_processPool), pid);
+    return process && process->detectAndHandleTermination();
 }
 
 - (BOOL)_isWebProcessSuspended:(pid_t)pid
@@ -493,6 +498,33 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
             return process->throttler().isSuspended();
     }
     return NO;
+}
+
+- (void)_setWebProcessTerminationHandlerForTesting:(void (^)(pid_t processIdentifier, NSString *reason))handler
+{
+    if (!handler) {
+        protect(*_processPool)->setWebProcessTerminationHandlerForTesting(nullptr);
+        return;
+    }
+    protect(*_processPool)->setWebProcessTerminationHandlerForTesting([handler = makeBlockPtr(handler)](ProcessID processIdentifier, WebKit::ProcessTerminationReason reason) {
+        // The block may replace this handler, which destroys this lambda.
+        auto protectedHandler = handler;
+        protectedHandler(processIdentifier, WebKit::processTerminationReasonToString(reason).createNSString().get());
+    });
+}
+
+- (void)_sendMemoryPressureEventToWebProcessesForTesting:(BOOL)critical
+{
+    protect(*_processPool)->sendMemoryPressureEventToWebProcessesForTesting(critical);
+}
+
+- (void)_setGPUProcessSimulatedMemoryPressureForTesting:(BOOL)isUnderMemoryPressure
+{
+#if ENABLE(GPU_PROCESS)
+    protect(*_processPool)->setGPUProcessSimulatedMemoryPressureForTesting(isUnderMemoryPressure);
+#else
+    UNUSED_PARAM(isUnderMemoryPressure);
+#endif
 }
 
 - (void)_makeNextWebProcessLaunchFailForTesting
@@ -668,6 +700,15 @@ static WebKit::WebProcessPool::AXAuthenticationTestingMode toAXAuthenticationTes
     return WebKit::GPUProcessProxy::isMetalShaderValidationEnabledInNewGPUProcessesForTesting();
 }
 
++ (void)_setGPUProcessShutdownPreventingScopeTimeoutForTesting:(NSTimeInterval)timeout
+{
+#if ENABLE(GPU_PROCESS)
+    WebKit::WebProcessProxy::setGPUProcessShutdownPreventingScopeTimeoutForTesting(Seconds { timeout });
+#else
+    UNUSED_PARAM(timeout);
+#endif
+}
+
 - (BOOL)_isCookieStoragePartitioningEnabled
 {
     return _processPool->cookieStoragePartitioningEnabled();
@@ -690,6 +731,11 @@ static WebKit::WebProcessPool::AXAuthenticationTestingMode toAXAuthenticationTes
         [NSException raise:NSGenericException format:@"Changing the location provider is not supported after a web view in the process pool has begun servicing geolocation requests."];
 
     _coreLocationProvider = coreLocationProvider;
+}
+
+- (void)_resetGeolocationPermissionForWebsite:(NSString *)websiteIdentifier
+{
+    protect(protect(*_processPool)->supplement<WebKit::WebGeolocationManagerProxy>())->resetGeolocation(websiteIdentifier);
 }
 #endif // PLATFORM(IOS_FAMILY)
 
@@ -761,6 +807,11 @@ static WebKit::WebProcessPool::AXAuthenticationTestingMode toAXAuthenticationTes
 - (void)_clearHasEnhancedSecurityDefaultOptOutEntitlementForTesting
 {
     protect(*_processPool)->setHasEnhancedSecurityDefaultOptOutEntitlementForTesting(std::nullopt);
+}
+
+- (void)_setIsSystemApplicationForTesting:(BOOL)isSystemApp
+{
+    protect(*_processPool)->setIsSystemApplicationForTesting(isSystemApp);
 }
 
 - (void)_terminateAllWebContentProcesses
@@ -885,6 +936,7 @@ NODELETE static _WKProcessState processStateFromThrottleState(WebKit::ProcessThr
     NSTimeInterval _totalForegroundTime;
     NSTimeInterval _totalBackgroundTime;
     NSTimeInterval _totalSuspendedTime;
+    BOOL _enhancedSecurity;
 }
 
 @synthesize webContentState = _webContentState;
@@ -893,6 +945,7 @@ NODELETE static _WKProcessState processStateFromThrottleState(WebKit::ProcessThr
 @synthesize totalForegroundTime = _totalForegroundTime;
 @synthesize totalBackgroundTime = _totalBackgroundTime;
 @synthesize totalSuspendedTime = _totalSuspendedTime;
+@synthesize enhancedSecurity = _enhancedSecurity;
 
 - (instancetype)initWithTaskInfo:(const WebKit::AuxiliaryProcessProxy::TaskInfo&)info process:(const WebKit::WebProcessProxy&)process
 {
@@ -921,6 +974,8 @@ NODELETE static _WKProcessState processStateFromThrottleState(WebKit::ProcessThr
     _totalForegroundTime = process.totalForegroundTime().seconds();
     _totalBackgroundTime = process.totalBackgroundTime().seconds();
     _totalSuspendedTime = process.totalSuspendedTime().seconds();
+
+    _enhancedSecurity = WebKit::isEnhancedSecurityEnabledForState(process.enhancedSecurity());
 
     return self;
 }

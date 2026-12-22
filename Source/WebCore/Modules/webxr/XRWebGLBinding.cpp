@@ -326,7 +326,7 @@ ExceptionOr<void> XRWebGLBinding::validateCompositionLayerDimensions(const XRLay
 
     uint64_t maxTextureSize = WTF::switchOn(m_context,
         [](const Ref<WebGLRenderingContextBase>& baseContext) -> uint64_t {
-            auto* context = baseContext->graphicsContextGL();
+            RefPtr context = baseContext->graphicsContextGL();
             return context ? std::max(context->maxTextureSize(), 0) : 0;
         });
     uint64_t textureWidth = init.viewPixelWidth;
@@ -412,7 +412,7 @@ ExceptionOr<Ref<XRQuadLayer>> XRWebGLBinding::createQuadLayer(ScriptExecutionCon
                 return createBackingResult.releaseException();
             Ref backing = createBackingResult.releaseReturnValue();
 
-            auto checkSpaceResult = checkCanSetSpace(init.space, m_session);
+            auto checkSpaceResult = checkCanSetSpace(protect(init.space), m_session);
             if (checkSpaceResult.hasException())
                 return checkSpaceResult.releaseException();
 
@@ -595,7 +595,7 @@ ExceptionOr<Ref<XREquirectLayer>> XRWebGLBinding::createEquirectLayer(ScriptExec
                 return createBackingResult.releaseException();
             Ref backing = createBackingResult.releaseReturnValue();
 
-            auto checkSpaceResult = checkCanSetSpace(init.space.get(), m_session);
+            auto checkSpaceResult = checkCanSetSpace(protect(init.space).get(), m_session);
             if (checkSpaceResult.hasException())
                 return checkSpaceResult.releaseException();
 
@@ -664,7 +664,7 @@ ExceptionOr<Ref<XRCylinderLayer>> XRWebGLBinding::createCylinderLayer(ScriptExec
                 return createBackingResult.releaseException();
             Ref backing = createBackingResult.releaseReturnValue();
 
-            auto checkSpaceResult = checkCanSetSpace(init.space.get(), m_session);
+            auto checkSpaceResult = checkCanSetSpace(protect(init.space).get(), m_session);
             if (checkSpaceResult.hasException())
                 return checkSpaceResult.releaseException();
 
@@ -725,7 +725,7 @@ ExceptionOr<Ref<XRCubeLayer>> XRWebGLBinding::createCubeLayer(ScriptExecutionCon
                 return createBackingResult.releaseException();
             Ref backing = createBackingResult.releaseReturnValue();
 
-            auto checkSpaceResult = checkCanSetSpace(init.space.get(), m_session);
+            auto checkSpaceResult = checkCanSetSpace(protect(init.space).get(), m_session);
             if (checkSpaceResult.hasException())
                 return checkSpaceResult.releaseException();
 

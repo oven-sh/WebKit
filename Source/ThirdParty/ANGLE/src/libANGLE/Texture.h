@@ -121,6 +121,10 @@ class TextureState final : private angle::NonCopyable
     // Returns the value called "q" in the GLES 3.0.4 spec section 3.8.10.
     GLuint getMipmapMaxLevel() const;
 
+    // Returns the highest mip level in [effectiveBaseLevel, min(getMipmapMaxLevel(),
+    // maxLevelLimit)] that forms a contiguous consistent chain starting at effectiveBaseLevel.
+    GLuint getLastConsistentMipLevel(GLuint maxLevelLimit) const;
+
     // Used by validation, returns the number of possible mip levels for this texture type based on
     // level 0's definition.
     GLuint getMaxPossibleMipmapLevelsFromLevelZero() const;
@@ -829,6 +833,9 @@ class Texture final : public RefCountObject<TextureID>,
     friend class egl::Surface;
     angle::Result bindTexImageFromSurface(Context *context, egl::Surface *surface);
     angle::Result releaseTexImageFromSurface(const Context *context);
+    // Initializes the levels of the bound pbuffer or of the EGLImage of an external buffer that the
+    // texture is a target of that may need initialization, before the texture stops using them.
+    angle::Result resolveDeferredInitForRelease(const Context *context) override;
 
     // ANGLE-only methods, used internally
     friend class egl::Stream;

@@ -72,7 +72,7 @@ void GeolocationPermissionRequestManager::startRequestForGeolocation(Geolocation
     RefPtr webFrame = WebFrame::fromCoreFrame(*frame);
     ASSERT(webFrame);
 
-    protect(m_page)->send(Messages::WebPageProxy::RequestGeolocationPermissionForFrame(geolocationID, webFrame->info()));
+    protect(m_page)->send(Messages::WebPageProxy::RequestGeolocationPermissionForFrame(geolocationID, webFrame->info(), geolocation.pendingRequestedAccuracyMode()));
 }
 
 void GeolocationPermissionRequestManager::revokeAuthorizationToken(const String& authorizationToken)
@@ -86,14 +86,14 @@ void GeolocationPermissionRequestManager::cancelRequestForGeolocation(Geolocatio
         m_idToGeolocationMap.remove(*geolocationID);
 }
 
-void GeolocationPermissionRequestManager::didReceiveGeolocationPermissionDecision(GeolocationIdentifier geolocationID, const String& authorizationToken)
+void GeolocationPermissionRequestManager::didReceiveGeolocationPermissionDecision(GeolocationIdentifier geolocationID, const String& authorizationToken, WebCore::AccuracyMode grantedAccuracyMode)
 {
     RefPtr geolocation = m_idToGeolocationMap.take(geolocationID).get();
     if (!geolocation)
         return;
     m_geolocationToIDMap.remove(geolocation.get());
 
-    geolocation->setIsAllowed(!authorizationToken.isNull(), authorizationToken);
+    geolocation->setIsAllowed(!authorizationToken.isNull(), authorizationToken, grantedAccuracyMode);
 }
 
 void GeolocationPermissionRequestManager::ref() const

@@ -10,6 +10,7 @@
 #include <sstream>
 
 #include "common/span.h"
+#include "gl_tests/ShaderMultisampleInterpolation.h"
 
 using namespace angle;
 
@@ -17,9 +18,10 @@ namespace
 {
 // Limits set in sh::InitBuiltInResources().  These are implementation limits that the tests need to
 // be aware of.
-constexpr uint32_t kMaxExpressionComplexity = 256;
-constexpr uint32_t kMaxCallStackDepth       = 256;
-constexpr uint32_t kMaxFunctionParameters   = 255;
+constexpr uint32_t kMaxExpressionComplexity     = 256;
+constexpr uint32_t kMaxControlFlowMergeBranches = 4096;
+constexpr uint32_t kMaxCallStackDepth           = 256;
+constexpr uint32_t kMaxFunctionParameters       = 255;
 
 class GLSLValidationTest : public CompilerTest
 {
@@ -421,6 +423,181 @@ void main() {
 })";
 
     validateSuccess(GL_FRAGMENT_SHADER, shader.c_str());
+}
+
+class GLSLValidationTest_LimitIdentifierLength : public GLSLValidationTest
+{};
+
+// Reject lengths over the experimental limit
+TEST_P(GLSLValidationTest_LimitIdentifierLength, LongIdentifierAtLimit_1001)
+{
+    std::string longName(1001, 'a');
+    std::string shader = R"(
+void main() {
+  precision mediump float;
+  float )" + longName + R"( = 1.0;
+})";
+
+    validateError(GL_FRAGMENT_SHADER, shader.c_str(),
+                  "WebGL experiment https://github.com/KhronosGroup/WebGL/issues/3811");
+}
+// Accept lengths within the experimental limit
+TEST_P(GLSLValidationTest_LimitIdentifierLength, LongIdentifierAtLimit_1000)
+{
+    std::string longName(1000, 'a');
+    std::string shader = R"(
+void main() {
+  precision mediump float;
+  float )" + longName + R"( = 1.0;
+})";
+
+    validateSuccess(GL_FRAGMENT_SHADER, shader.c_str());
+}
+
+// Test that colliding long identifiers are rejected
+TEST_P(WebGL2GLSLValidationTest, CollidingLongIdentifiersGlobalLocalShadow)
+{
+    std::string longName(1023, 'a');
+    std::stringstream fs;
+
+    fs << R"(#version 300 es
+precision mediump float;
+vec4 )" << longName
+       << R"(;
+void main() {
+    vec4 )"
+       << longName << R"(;
+})";
+
+    validateError(GL_FRAGMENT_SHADER, fs.str().c_str(),
+                  "identifiers longer than 1022 characters must be unique");
+}
+
+// Test that colliding long identifiers are rejected
+TEST_P(WebGL2GLSLValidationTest, CollidingLongIdentifiersLocalLocalShadow)
+{
+    std::string longName(1024, 'a');
+    std::stringstream fs;
+
+    fs << R"(#version 300 es
+precision mediump float;
+void main() {
+    vec4 )"
+       << longName << R"(;
+    {
+        vec4 )"
+       << longName << R"(;
+    }
+})";
+
+    validateError(GL_FRAGMENT_SHADER, fs.str().c_str(),
+                  "identifiers longer than 1022 characters must be unique");
+}
+
+// Test that colliding long identifiers are rejected
+TEST_P(WebGL2GLSLValidationTest, CollidingLongIdentifiersStructVsVariable)
+{
+    std::string longName(1023, 'a');
+    std::stringstream fs;
+
+    fs << R"(#version 300 es
+precision mediump float;
+struct )"
+       << longName << R"( {
+    vec4 a;
+};
+void main() {
+    vec4 )"
+       << longName << R"(;
+})";
+
+    validateError(GL_FRAGMENT_SHADER, fs.str().c_str(),
+                  "identifiers longer than 1022 characters must be unique");
+}
+
+// Test that colliding long identifiers are rejected
+TEST_P(WebGL2GLSLValidationTest, CollidingLongIdentifiersStructFieldVsVariable)
+{
+    std::string longName(1023, 'a');
+    std::stringstream fs;
+
+    fs << R"(#version 300 es
+precision mediump float;
+struct S {
+    vec4 )"
+       << longName << R"(;
+};
+void main() {
+    vec4 )"
+       << longName << R"(;
+})";
+
+    validateError(GL_FRAGMENT_SHADER, fs.str().c_str(),
+                  "identifiers longer than 1022 characters must be unique");
+}
+
+// Test that colliding long identifiers are rejected
+TEST_P(WebGL2GLSLValidationTest, CollidingLongIdentifiersBlockVsVariable)
+{
+    std::string longName(1023, 'a');
+    std::stringstream fs;
+
+    fs << R"(#version 300 es
+precision mediump float;
+layout(std140) uniform )"
+       << longName << R"( {
+    vec4 a;
+};
+void main() {
+    vec4 )"
+       << longName << R"(;
+})";
+
+    validateError(GL_FRAGMENT_SHADER, fs.str().c_str(),
+                  "identifiers longer than 1022 characters must be unique");
+}
+
+// Test that colliding long identifiers are rejected
+TEST_P(WebGL2GLSLValidationTest, CollidingLongIdentifiersBlockFieldVariable)
+{
+    std::string longName(1024, 'a');
+    std::stringstream fs;
+
+    fs << R"(#version 300 es
+precision mediump float;
+uniform B {
+    vec4 )"
+       << longName << R"(;
+};
+void main() {
+    vec4 )"
+       << longName << R"(;
+})";
+
+    validateError(GL_FRAGMENT_SHADER, fs.str().c_str(),
+                  "identifiers longer than 1022 characters must be unique");
+}
+
+// Test that colliding long identifiers are rejected
+TEST_P(WebGL2GLSLValidationTest, CollidingLongIdentifiersParamVariable)
+{
+    std::string longName(1023, 'a');
+    std::stringstream fs;
+
+    fs << R"(#version 300 es
+precision mediump float;
+vec4 )" << longName
+       << R"(;
+void f(vec4 )"
+       << longName << R"()
+{
+}
+void main() {
+    f(vec4(0));
+})";
+
+    validateError(GL_FRAGMENT_SHADER, fs.str().c_str(),
+                  "identifiers longer than 1022 characters must be unique");
 }
 
 // Samplers are not allowed as l-values (ESSL 3.00 section 4.1.7), our interpretation is that this
@@ -1315,6 +1492,84 @@ TEST_P(GLSLValidationTest_ES31, DynamicallyIndexedStorageBuffer)
     validateError(GL_FRAGMENT_SHADER, kFS,
                   "'[' : array indexes for shader storage block arrays must be constant integral "
                   "expressions");
+}
+
+// A texture built-in call in a global initializer has no enclosing function.  The shader is
+// invalid because samplers at global scope must be uniform, but the translator must report the
+// errors rather than crash while attributing the sampler argument to a function parameter.  The
+// non-uniform sampler is required: with `uniform sampler2D s;` the translator takes the EvqUniform
+// branch in checkTexelFetch and never reaches the function-parameter lookup, so the crash path
+// stays untested.  The expected errors are the sampler-must-be-uniform declaration diagnostic and
+// the non-constant global-initializer diagnostic from the built-in call.
+TEST_P(GLSLValidationTest_ES31, TextureBuiltinsAtGlobalScope)
+{
+    constexpr const char *kExpressions[] = {
+        "texture(s, vec2(0))",
+        "textureProj(s, vec3(0))",
+        "textureProj(s, vec4(0))",
+        "textureLod(s, vec2(0), 0.0)",
+        "textureOffset(s, vec2(0), ivec2(0))",
+        "texelFetch(s, ivec2(0), 0)",
+        "texelFetchOffset(s, ivec2(0), 0, ivec2(0))",
+        "textureProjOffset(s, vec3(0), ivec2(0))",
+        "textureLodOffset(s, vec2(0), 0.0, ivec2(0))",
+        "textureProjLod(s, vec3(0), 0.0)",
+        "textureProjLodOffset(s, vec3(0), 0.0, ivec2(0))",
+        "textureGrad(s, vec2(0), vec2(0), vec2(0))",
+        "textureGradOffset(s, vec2(0), vec2(0), vec2(0), ivec2(0))",
+        "textureProjGrad(s, vec3(0), vec2(0), vec2(0))",
+        "textureProjGradOffset(s, vec3(0), vec2(0), vec2(0), ivec2(0))",
+        "textureGather(s, vec2(0))",
+        "textureGatherOffset(s, vec2(0), ivec2(0))",
+        "vec4(float(textureSize(s, 0).x))",
+    };
+
+    constexpr std::array<const char *, 2> kExpectedErrors = {
+        "must be uniform",
+        "global variable initializers must be constant expressions",
+    };
+
+    for (const char *expr : kExpressions)
+    {
+        const std::string shader = std::string(R"(#version 310 es
+precision mediump float;
+sampler2D s;
+vec4 a = )") + expr + R"(;
+out vec4 my_FragColor;
+void main() { my_FragColor = a; })";
+        validateErrors(GL_FRAGMENT_SHADER, shader.c_str(), kExpectedErrors);
+    }
+}
+
+// Same regression as above for texelFetch specifically, exercising the GetSamplerAccess paths
+// through sampler-array indexing and sampler-in-struct field access.
+TEST_P(GLSLValidationTest_ES31, TexelFetchOnIndirectSamplerAtGlobalScope)
+{
+    constexpr const char *kShaders[] = {
+        R"(#version 310 es
+precision mediump float;
+sampler2D s[2];
+vec4 a = texelFetch(s[0], ivec2(0), 0);
+out vec4 my_FragColor;
+void main() { my_FragColor = a; })",
+        R"(#version 310 es
+precision mediump float;
+struct S { sampler2D s; };
+S gs;
+vec4 a = texelFetch(gs.s, ivec2(0), 0);
+out vec4 my_FragColor;
+void main() { my_FragColor = a; })",
+    };
+
+    constexpr std::array<const char *, 2> kExpectedErrors = {
+        "must be uniform",
+        "global variable initializers must be constant expressions",
+    };
+
+    for (const char *shader : kShaders)
+    {
+        validateErrors(GL_FRAGMENT_SHADER, shader, kExpectedErrors);
+    }
 }
 
 // Test that indexing a sampler array with a non-constant expression is forbidden, even if ANGLE is
@@ -2504,6 +2759,30 @@ void main(){gl_PatchVerticesIn=0;})";
                   "l-value required (can't modify gl_PatchVerticesIn \"gl_PatchVerticesIn\")");
 }
 
+// Test that a uniform/buffer interface block cannot be qualified with patch
+TEST_P(GLSLValidationTest_ES31, PatchInterfaceBlock)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_tessellation_shader"));
+
+    {
+        constexpr char kTCS[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+    patch uniform Block { float f; };
+    void main(){})";
+        validateError(GL_TESS_CONTROL_SHADER, kTCS,
+                      "'patch' : invalid qualifier: interface blocks must be uniform or buffer");
+    }
+
+    {
+        constexpr char kTES[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+    patch buffer Block { float f; };
+    void main(){})";
+        validateError(GL_TESS_EVALUATION_SHADER, kTES,
+                      "'patch' : invalid qualifier: interface blocks must be uniform or buffer");
+    }
+}
+
 // Test that gl_TessCoord cannot be written to.
 TEST_P(GLSLValidationTest_ES31, TessCoordNoWrite)
 {
@@ -2872,6 +3151,128 @@ void main()
     validateSuccess(GL_FRAGMENT_SHADER, kFS);
 }
 
+// Test that a single large array of samplers is rejected.
+TEST_P(WebGLGLSLValidationTest, TooManySamplersInArray)
+{
+    // Only validated in the GL backend to work around GL driver bugs.
+    ANGLE_SKIP_TEST_IF(!IsOpenGL());
+
+    // The test assumes 100 is an excessive number of texture units.  ANGLE caps these limits to
+    // IMPLEMENTATION_MAX_SHADER_TEXTURES which is quite small.
+    int maxVertexTextureImageUnits = 0;
+    glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &maxVertexTextureImageUnits);
+    ASSERT_LT(maxVertexTextureImageUnits, 100);
+
+    int maxTextureImageUnits = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxTextureImageUnits);
+    ASSERT_LT(maxTextureImageUnits, 100);
+
+    {
+        constexpr char kFS[] = R"(precision highp float;
+uniform mediump sampler2D c[100];
+void main()
+{
+    gl_FragColor = texture2D(c[0], vec2(0));
+})";
+        validateError(GL_FRAGMENT_SHADER, kFS, "'c' : sampler count is above the per-stage limit");
+    }
+
+    {
+        constexpr char kFS[] = R"(precision highp float;
+void f(mediump sampler2D c[100]) {}
+void main()
+{
+    gl_FragColor = vec4(0);
+})";
+        validateError(GL_FRAGMENT_SHADER, kFS, "'c' : sampler count is above the per-stage limit");
+    }
+
+    {
+        constexpr char kVS[] = R"(precision highp float;
+struct S
+{
+    mediump sampler2D c[100];
+};
+void main()
+{
+    gl_Position = vec4(0);
+})";
+        validateError(GL_VERTEX_SHADER, kVS, "'c' : sampler count is above the per-stage limit");
+    }
+
+    {
+        constexpr char kVS[] = R"(precision highp float;
+uniform struct S
+{
+    mediump sampler2D c[100];
+} u;
+void main()
+{
+    gl_Position = texture2D(u.c[0], vec2(0));
+})";
+        validateError(GL_VERTEX_SHADER, kVS, "'c' : sampler count is above the per-stage limit");
+    }
+}
+
+// Test that exceeding the total number of samplers is rejected.
+TEST_P(WebGLGLSLValidationTest, TooManyTotalSamplers)
+{
+    // Only validated in the GL backend to work around GL driver bugs.
+    ANGLE_SKIP_TEST_IF(!IsOpenGL());
+
+    // At least 14 samplers are needed for the test.
+    int maxVertexTextureImageUnits = 0;
+    glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &maxVertexTextureImageUnits);
+    ANGLE_SKIP_TEST_IF(maxVertexTextureImageUnits < 14);
+
+    int maxTextureImageUnits = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxTextureImageUnits);
+    ANGLE_SKIP_TEST_IF(maxTextureImageUnits < 14);
+
+    auto buildShader = [](const char *mainBody, int limit, bool exceedLimit) {
+        std::stringstream shader;
+        // 1 sampler is used for s, 12 for u.  The rest is given to s2, which is either limit-13 (if
+        // requested to stay within limits or limit-12 if requested to exceed the limit).
+        shader << R"(precision highp float;
+// Non-array standalone sampler
+uniform mediump sampler2D s;
+// Array standalone sampler
+uniform mediump sampler2D s2[)"
+               << (limit - (exceedLimit ? 12 : 13)) << R"(];
+// Nested structs
+struct A
+{
+    sampler2D s;
+    sampler2D s2[2];
+    vec4 v;
+};
+struct B
+{
+    vec4 v;
+    A a[2];
+};
+uniform B u[2];
+void main()
+{
+)" << mainBody << R"(
+})";
+
+        return shader.str();
+    };
+
+    validateSuccess(GL_FRAGMENT_SHADER,
+                    buildShader("gl_FragColor = vec4(0);", maxTextureImageUnits, false).c_str());
+    validateError(GL_FRAGMENT_SHADER,
+                  buildShader("gl_FragColor = vec4(0);", maxTextureImageUnits, true).c_str(),
+                  "'u' : total sampler count is above the per-stage limit");
+
+    validateSuccess(
+        GL_VERTEX_SHADER,
+        buildShader("gl_Position = vec4(0);", maxVertexTextureImageUnits, false).c_str());
+    validateError(GL_VERTEX_SHADER,
+                  buildShader("gl_Position = vec4(0);", maxVertexTextureImageUnits, true).c_str(),
+                  "'u' : total sampler count is above the per-stage limit");
+}
 // Test that passing large arrays to functions are compiled correctly.  Regression test for the
 // SPIR-V generator that made a copy of the array to pass to the function, by decomposing and
 // reconstructing it (in the absence of OpCopyLogical), but the reconstruction instruction has a
@@ -3383,6 +3784,506 @@ void main() {
 
     validateError(GL_VERTEX_SHADER, kExcessiveVS,
                   "'B2' : Number of declared variable fields exceeds implementation-defined limit");
+
+    // Uniform blocks containing large arrays of structs (including structs with array members and
+    // nested struct arrays) should not multiply the struct's field count by the array sizes.
+    // Under the old multiplying model, each block is 1 + 60 * (1 + 16 * 5 + 4) = 5,101 fields,
+    // so 7 blocks would total 35,707 > 32,768 (while staying under 16 KB per block in std140).
+    constexpr char kLargeStructArrayInUniformBlockVS[] = R"(#version 300 es
+precision highp float;
+
+struct S0 {
+    float f0; float f1; float f2; float f3;
+};
+
+struct S1 {
+    S0 s0[16];
+    float f0; float f1; float f2; float f3;
+};
+
+layout(std140) uniform B0 { S1 a[60]; } b0;
+layout(std140) uniform B1 { S1 a[60]; } b1;
+layout(std140) uniform B2 { S1 a[60]; } b2;
+layout(std140) uniform B3 { S1 a[60]; } b3;
+layout(std140) uniform B4 { S1 a[60]; } b4;
+layout(std140) uniform B5 { S1 a[60]; } b5;
+layout(std140) uniform B6 { S1 a[60]; } b6;
+out float linkedValue;
+
+void main() {
+    linkedValue = b0.a[0].s0[0].f0 + b1.a[0].s0[0].f0 + b2.a[0].s0[0].f0 + b3.a[0].s0[0].f0 +
+                  b4.a[0].s0[0].f0 + b5.a[0].s0[0].f0 + b6.a[0].s0[0].f0;
+    gl_Position = vec4(linkedValue, 0.0, 0.0, 1.0);
+})";
+
+    validateSuccess(GL_VERTEX_SHADER, kLargeStructArrayInUniformBlockVS);
+
+    // An array of interface blocks should also count the block's fields once (+1 for the array)
+    // rather than multiplying by the array length (3 * 13,108 = 39,324 > 32,768 under the old
+    // model).
+    constexpr char kUniformBlockArrayVS[] = R"(#version 300 es
+precision highp float;
+
+struct S0 {
+    float f0; float f1; float f2; float f3;
+    float f4; float f5; float f6; float f7;
+    float f8; float f9; float f10; float f11;
+    float f12; float f13; float f14; float f15;
+};
+
+struct S1 {
+    S0 f0; S0 f1; S0 f2; S0 f3;
+    S0 f4; S0 f5; S0 f6; S0 f7;
+    S0 f8; S0 f9; S0 f10; S0 f11;
+    S0 f12; S0 f13; S0 f14; S0 f15;
+};
+
+struct S2 {
+    S1 f0; S1 f1; S1 f2; S1 f3;
+    S1 f4; S1 f5; S1 f6; S1 f7;
+    S1 f8; S1 f9; S1 f10; S1 f11;
+    S1 f12; S1 f13; S1 f14; S1 f15;
+};
+
+layout(std140) uniform B0 { S2 g0; S2 g1; S2 g2; } b0[3];
+out float linkedValue;
+
+void main() {
+    linkedValue = b0[0].g0.f0.f0.f0 + b0[1].g1.f0.f0.f0 + b0[2].g2.f0.f0.f0;
+    gl_Position = vec4(linkedValue, 0.0, 0.0, 1.0);
+})";
+
+    validateSuccess(GL_VERTEX_SHADER, kUniformBlockArrayVS);
+}
+
+// Validate that temporary struct constructors in expressions count toward the variable field limit
+// when LimitShaderVariableFieldsAtCompileTime is enabled.
+TEST_P(WebGL2GLSLValidationTest_LimitShaderVariableFields, NestedStructConstructorsExceedFieldLimit)
+{
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::LimitShaderVariableFieldsAtCompileTime));
+
+    auto buildShader = [](size_t s2ConstructorCount) {
+        std::ostringstream shader;
+        shader << R"(#version 300 es
+precision highp float;
+
+struct S0 {
+    float f0; float f1; float f2; float f3;
+    float f4; float f5; float f6; float f7;
+    float f8; float f9; float f10; float f11;
+    float f12; float f13; float f14; float f15;
+};
+
+struct S1 {
+    S0 f0; S0 f1; S0 f2; S0 f3;
+    S0 f4; S0 f5; S0 f6; S0 f7;
+    S0 f8; S0 f9; S0 f10; S0 f11;
+    S0 f12; S0 f13; S0 f14; S0 f15;
+};
+
+struct S2 {
+    S1 f0; S1 f1; S1 f2; S1 f3;
+    S1 f4; S1 f5; S1 f6; S1 f7;
+    S1 f8; S1 f9; S1 f10; S1 f11;
+    S1 f12; S1 f13; S1 f14; S1 f15;
+};
+
+uniform float u;
+
+void main() {
+    S0 s0 = S0(u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+               0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    S1 s1 = S1(s0, s0, s0, s0, s0, s0, s0, s0,
+               s0, s0, s0, s0, s0, s0, s0, s0);
+    float sum = 0.0;
+)";
+        for (size_t i = 0; i < s2ConstructorCount; ++i)
+        {
+            shader << "    sum += S2(s1, s1, s1, s1, s1, s1, s1, s1, "
+                      "s1, s1, s1, s1, s1, s1, s1, s1).f0.f0.f0;\n";
+        }
+        shader << "    gl_Position = vec4(sum, 0.0, 0.0, 1.0);\n}\n";
+        return shader.str();
+    };
+
+    const std::string validVS     = buildShader(6);
+    const std::string excessiveVS = buildShader(8);
+
+    validateSuccess(GL_VERTEX_SHADER, validVS.c_str());
+    validateError(GL_VERTEX_SHADER, excessiveVS.c_str(),
+                  "Number of declared variable fields exceeds implementation-defined limit");
+}
+
+class GLSLValidationTest_ES31_LimitShaderVariableFields : public GLSLValidationTest_ES31
+{};
+
+// Validate that large 1D/2D arrays of basic types and 1D/2D arrays of structs in ES 3.1 storage
+// blocks do not multiply field counts by array dimensions when
+// LimitShaderVariableFieldsAtCompileTime is enabled.
+TEST_P(GLSLValidationTest_ES31_LimitShaderVariableFields, ArraysInStorageBlocksDoNotMultiplyFields)
+{
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::LimitShaderVariableFieldsAtCompileTime));
+
+    // Large 1D arrays and two 20,000x2 arrays of floats (which would have counted as 40,000 entries
+    // under the old outer-dimension multiplication model) each count as a single entry.
+    constexpr char kLargeBasicArraysCS[] = R"(#version 310 es
+layout(local_size_x = 1) in;
+
+layout(std430, binding = 0) buffer B0 {
+    float a1d_0[20000];
+    float a1d_1[20000];
+    float a0[20000][2];
+    float a1[20000][2];
+    float outVal;
+} b0;
+
+void main() {
+    b0.outVal = b0.a1d_0[0] + b0.a1d_1[0] + b0.a0[0][0] + b0.a1[0][0];
+})";
+
+    validateSuccess(GL_COMPUTE_SHADER, kLargeBasicArraysCS);
+
+    // Large 1D and 2D arrays of structs (with array members and nested struct arrays) in a storage
+    // block, mirroring WebGPU Compatibility Mode shaders (crbug.com/585469470).
+    constexpr char kLargeStructArraysInStorageBlockCS[] = R"(#version 310 es
+layout(local_size_x = 1) in;
+
+struct S0 {
+    vec2 f0[4];
+};
+
+struct S1 {
+    S0 s0[4];
+    vec2 f0;
+    vec2 f1;
+};
+
+layout(std430, binding = 0) buffer B0 {
+    S0 s0[7442];
+    S1 s1[7442][2];
+    vec2 outVal;
+} b0;
+
+void main() {
+    b0.outVal = b0.s0[0].f0[0] + b0.s1[0][0].s0[0].f0[0] + b0.s1[0][0].f0 + b0.s1[0][0].f1;
+})";
+
+    validateSuccess(GL_COMPUTE_SHADER, kLargeStructArraysInStorageBlockCS);
+}
+
+void AppendConditionalBreakTree(std::ostringstream &stream, int lo, int hi)
+{
+    if (hi - lo == 1)
+    {
+        stream << "if (v != " << lo << ") { x = gl_FragCoord.x + " << (lo + 1) << ".0; break; }\n";
+        return;
+    }
+    const int mid = (lo + hi) / 2;
+    stream << "if (u < " << mid << ") {\n";
+    AppendConditionalBreakTree(stream, lo, mid);
+    stream << "} else {\n";
+    AppendConditionalBreakTree(stream, mid, hi);
+    stream << "}\n";
+}
+
+std::string BuildConditionalBreakTreeFS(int leafCount)
+{
+    std::ostringstream stream;
+    stream << R"(#version 300 es
+precision highp float;
+uniform int u;
+uniform int v;
+out vec4 c;
+void main()
+{
+    float d = gl_FragCoord.y;
+    float x = -1.0;
+    for (;;)
+    {
+)";
+    AppendConditionalBreakTree(stream, 0, leafCount);
+    stream << R"(    }
+    c = vec4(x, d, 0.0, 1.0);
+})";
+    return stream.str();
+}
+
+// Regression test for crbug.com/580898635: verify that shaders with moderate loop-exit fan-in
+// compile cleanly, while shaders exceeding MaxControlFlowMergeBranches (such as the
+// 8,191-predecessor Mesa ACO PoC) are rejected at compile time.
+TEST_P(WebGL2GLSLValidationTest, ExcessiveLoopBreakTreeRejected)
+{
+    const std::string validFS = BuildConditionalBreakTreeFS(64);
+    validateSuccess(GL_FRAGMENT_SHADER, validFS.c_str());
+
+    const std::string overLimitFS = BuildConditionalBreakTreeFS(kMaxControlFlowMergeBranches + 1);
+    validateError(
+        GL_FRAGMENT_SHADER, overLimitFS.c_str(),
+        "'break' : Number of control-flow merge branches exceeds implementation-defined limit");
+
+    const std::string pocFS = BuildConditionalBreakTreeFS(8191);
+    validateError(
+        GL_FRAGMENT_SHADER, pocFS.c_str(),
+        "'break' : Number of control-flow merge branches exceeds implementation-defined limit");
+}
+
+std::string BuildLoopBreakAndContinueFS(uint32_t breakCount, uint32_t continueCount)
+{
+    std::ostringstream s;
+    s << R"(#version 300 es
+precision highp float;
+uniform int u;
+out vec4 c;
+void main()
+{
+    float x = 0.0;
+    for (int iter = 0; iter < u; ++iter)
+    {
+)";
+    for (uint32_t i = 0; i < breakCount; ++i)
+    {
+        s << "        if (u == " << i << ") { x = " << i << ".0; break; }\n";
+    }
+    for (uint32_t i = 0; i < continueCount; ++i)
+    {
+        s << "        if (u == " << (breakCount + i) << ") { x = " << i << ".0; continue; }\n";
+    }
+    s << R"(    }
+    c = vec4(x, 0.0, 0.0, 1.0);
+}
+)";
+    return s.str();
+}
+
+std::string BuildSequentialLoopsFS(uint32_t loopCount, uint32_t breaksPerLoop)
+{
+    std::ostringstream s;
+    s << R"(#version 300 es
+precision highp float;
+uniform int u;
+out vec4 c;
+void main()
+{
+    float x = 0.0;
+)";
+    for (uint32_t loopIdx = 0; loopIdx < loopCount; ++loopIdx)
+    {
+        s << "    for (int i = 0; i < u; ++i) {\n";
+        for (uint32_t i = 0; i < breaksPerLoop; ++i)
+        {
+            s << "        if (u == " << i << ") { x += 1.0; break; }\n";
+        }
+        s << "    }\n";
+    }
+    s << R"(    c = vec4(x, 0.0, 0.0, 1.0);
+}
+)";
+    return s.str();
+}
+
+std::string BuildReturnFS(uint32_t count)
+{
+    std::ostringstream s;
+    s << R"(#version 300 es
+precision highp float;
+uniform int u;
+out vec4 c;
+float helper()
+{
+)";
+    for (uint32_t i = 0; i < count - 1; ++i)
+    {
+        s << "    if (u == " << i << ") { return " << i << ".0; }\n";
+    }
+    s << R"(    return -1.0;
+}
+void main()
+{
+    c = vec4(helper(), 0.0, 0.0, 1.0);
+}
+)";
+    return s.str();
+}
+
+std::string BuildMultipleFunctionsReturnFS(uint32_t functionCount, uint32_t returnsPerFunction)
+{
+    std::ostringstream s;
+    s << R"(#version 300 es
+precision highp float;
+uniform int u;
+out vec4 c;
+)";
+    for (uint32_t fnIdx = 0; fnIdx < functionCount; ++fnIdx)
+    {
+        s << "float helper" << fnIdx << "() {\n";
+        for (uint32_t i = 0; i < returnsPerFunction - 1; ++i)
+        {
+            s << "    if (u == " << i << ") { return " << i << ".0; }\n";
+        }
+        s << R"(    return -1.0;
+}
+)";
+    }
+    s << R"(void main()
+{
+    float x = 0.0;
+)";
+    for (uint32_t fnIdx = 0; fnIdx < functionCount; ++fnIdx)
+    {
+        s << "    x += helper" << fnIdx << "();\n";
+    }
+    s << R"(    c = vec4(x, 0.0, 0.0, 1.0);
+}
+)";
+    return s.str();
+}
+
+std::string BuildLoopBreakAndReturnFS(uint32_t breakCount, uint32_t returnCount)
+{
+    std::ostringstream s;
+    s << R"(#version 300 es
+precision highp float;
+uniform int u;
+out vec4 c;
+float helper()
+{
+    float x = 0.0;
+    for (int iter = 0; iter < u; ++iter)
+    {
+)";
+    for (uint32_t i = 0; i < breakCount; ++i)
+    {
+        s << "        if (u == " << i << ") { x = " << i << ".0; break; }\n";
+    }
+    for (uint32_t i = 0; i < returnCount; ++i)
+    {
+        s << "        if (u == " << (breakCount + i) << ") { return " << i << ".0; }\n";
+    }
+    s << R"(    }
+    return x;
+}
+void main()
+{
+    c = vec4(helper(), 0.0, 0.0, 1.0);
+}
+)";
+    return s.str();
+}
+
+std::string BuildSwitchBreakAndContinueFS(uint32_t breakCount, uint32_t continueCount)
+{
+    std::ostringstream s;
+    s << R"(#version 300 es
+precision highp float;
+uniform int u;
+out vec4 c;
+void main()
+{
+    float x = 0.0;
+    for (int iter = 0; iter < u; ++iter)
+    {
+        switch (u)
+        {
+            default:
+)";
+    for (uint32_t i = 0; i < breakCount; ++i)
+    {
+        s << "                if (u == " << i << ") { x = " << i << ".0; break; }\n";
+    }
+    for (uint32_t i = 0; i < continueCount; ++i)
+    {
+        s << "                if (u == " << (breakCount + i) << ") { x = " << i
+          << ".0; continue; }\n";
+    }
+    s << R"(                break;
+        }
+    }
+    c = vec4(x, 0.0, 0.0, 1.0);
+}
+)";
+    return s.str();
+}
+
+std::string BuildSwitchCaseFS(uint32_t caseCount, bool includeDefault = false)
+{
+    std::ostringstream s;
+    s << R"(#version 300 es
+precision highp float;
+uniform int u;
+out vec4 c;
+void main()
+{
+    float x = 0.0;
+    switch (u)
+    {
+)";
+    for (uint32_t i = 0; i < caseCount; ++i)
+    {
+        s << "        case " << i << ": x = " << i << ".0;\n";
+    }
+    if (includeDefault)
+    {
+        s << "        default: x = -1.0;\n";
+    }
+    s << R"(    }
+    c = vec4(x, 0.0, 0.0, 1.0);
+}
+)";
+    return s.str();
+}
+
+// Verify that MaxControlFlowMergeBranches bounds break, continue, return, switch case labels,
+// and mixed exit paths per merge point while allowing separate loops and functions.
+TEST_P(GLSLValidationTest_ES3, TooManyControlFlowMergeBranches)
+{
+    constexpr char kLimitError[] =
+        "Number of control-flow merge branches exceeds implementation-defined limit";
+
+    validateSuccess(GL_FRAGMENT_SHADER, BuildLoopBreakAndContinueFS(64, 0).c_str());
+    validateError(GL_FRAGMENT_SHADER,
+                  BuildLoopBreakAndContinueFS(kMaxControlFlowMergeBranches + 1, 0).c_str(),
+                  kLimitError);
+
+    validateSuccess(GL_FRAGMENT_SHADER,
+                    BuildLoopBreakAndContinueFS(kMaxControlFlowMergeBranches, 0).c_str());
+
+    // Separate sequential loops and separate functions have independent merge points and should
+    // not share branch counts.
+    // 80 * 64 = 5,120 > kMaxControlFlowMergeBranches
+    validateSuccess(GL_FRAGMENT_SHADER, BuildSequentialLoopsFS(80, 64).c_str());
+    validateSuccess(GL_FRAGMENT_SHADER, BuildMultipleFunctionsReturnFS(80, 64).c_str());
+
+    validateSuccess(GL_FRAGMENT_SHADER, BuildLoopBreakAndContinueFS(0, 64).c_str());
+    validateError(GL_FRAGMENT_SHADER,
+                  BuildLoopBreakAndContinueFS(0, kMaxControlFlowMergeBranches + 1).c_str(),
+                  kLimitError);
+
+    validateSuccess(GL_FRAGMENT_SHADER, BuildReturnFS(64).c_str());
+    validateError(GL_FRAGMENT_SHADER, BuildReturnFS(kMaxControlFlowMergeBranches + 1).c_str(),
+                  kLimitError);
+
+    // Mixed break + continue inside one loop share the loop's merge branch count.
+    validateSuccess(GL_FRAGMENT_SHADER, BuildLoopBreakAndContinueFS(32, 32).c_str());
+    validateError(GL_FRAGMENT_SHADER, BuildLoopBreakAndContinueFS(2048, 2049).c_str(), kLimitError);
+
+    // Mixed break + return inside one loop exits the same loop merge point.
+    validateSuccess(GL_FRAGMENT_SHADER, BuildLoopBreakAndReturnFS(32, 32).c_str());
+    validateError(GL_FRAGMENT_SHADER, BuildLoopBreakAndReturnFS(2048, 2049).c_str(), kLimitError);
+
+    // Mixed break + continue inside a switch nested in a loop both exit the switch merge point
+    // when lowered in IR.
+    validateSuccess(GL_FRAGMENT_SHADER, BuildSwitchBreakAndContinueFS(31, 32).c_str());
+    validateError(GL_FRAGMENT_SHADER, BuildSwitchBreakAndContinueFS(2048, 2048).c_str(),
+                  kLimitError);
+
+    validateSuccess(GL_FRAGMENT_SHADER, BuildSwitchCaseFS(64, true).c_str());
+    validateError(GL_FRAGMENT_SHADER, BuildSwitchCaseFS(kMaxControlFlowMergeBranches + 1).c_str(),
+                  kLimitError);
+    validateError(
+        GL_FRAGMENT_SHADER, BuildSwitchCaseFS(kMaxControlFlowMergeBranches, true).c_str(),
+        "'default' : Number of control-flow merge branches exceeds implementation-defined limit");
 }
 
 // Test that too large color outputs are rejected
@@ -3488,6 +4389,33 @@ void main() {})";
     }
 
     {
+        // Cannot use gl_PerVertex as struct
+        constexpr char kVS[] = R"(#version 310 es
+#extension GL_EXT_shader_io_blocks : require
+struct gl_PerVertex{vec4 foo;};
+void main() {})";
+        validateError(GL_VERTEX_SHADER, kVS, "'gl_PerVertex' : reserved built-in name");
+    }
+
+    {
+        // Cannot use gl_PerVertex as uniform block
+        constexpr char kVS[] = R"(#version 310 es
+#extension GL_EXT_shader_io_blocks : require
+uniform gl_PerVertex{vec4 gl_Position;};
+void main() {})";
+        validateError(GL_VERTEX_SHADER, kVS, "'gl_PerVertex' : reserved built-in name");
+    }
+
+    {
+        // Cannot use gl_PerVertex as uniform block with an instance name
+        constexpr char kVS[] = R"(#version 310 es
+#extension GL_EXT_shader_io_blocks : require
+uniform gl_PerVertex{vec4 gl_Position;} instance;
+void main() {})";
+        validateError(GL_VERTEX_SHADER, kVS, "'gl_PerVertex' : reserved built-in name");
+    }
+
+    {
         // out gl_PerVertex without a name is ok.
         constexpr char kVS[] = R"(#version 310 es
 #extension GL_EXT_shader_io_blocks : require
@@ -3579,6 +4507,49 @@ layout (vertices=4) out;
 in gl_PerVertex{vec4 gl_Position;} gl_in;
 void main() {})";
         validateError(GL_TESS_CONTROL_SHADER, kTCS, "'gl_PerVertex' : type must be an array");
+    }
+
+    {
+        // Cannot use out gl_PerVertex with a patch qualifier
+        constexpr char kTCS[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout (vertices=4) out;
+patch out gl_PerVertex{vec4 gl_Position;} gl_out[];
+void main() {})";
+        validateError(GL_TESS_CONTROL_SHADER, kTCS, "'gl_PerVertex' : reserved built-in name");
+    }
+
+    {
+        // Cannot use in gl_PerVertex with a patch qualifier
+        constexpr char kTCS[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout (vertices=4) out;
+patch in gl_PerVertex{vec4 gl_Position;} gl_in[];
+void main() {})";
+        validateError(GL_TESS_CONTROL_SHADER, kTCS, "'in' : invalid qualifier combination");
+    }
+
+    {
+        // Cannot use out gl_PerVertex with a flat qualifier
+        constexpr char kTCS[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout (vertices=4) out;
+flat out gl_PerVertex{vec4 gl_Position;} gl_out[];
+void main() {})";
+        validateError(GL_TESS_CONTROL_SHADER, kTCS,
+                      "'flat out' : invalid qualifier: interface blocks must be uniform or buffer");
+    }
+
+    {
+        // Cannot use in gl_PerVertex with a smooth qualifier
+        constexpr char kTCS[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout (vertices=4) out;
+smooth in gl_PerVertex{vec4 gl_Position;} gl_in[];
+void main() {})";
+        validateError(
+            GL_TESS_CONTROL_SHADER, kTCS,
+            "'smooth in' : invalid qualifier: interface blocks must be uniform or buffer");
     }
 
     {
@@ -3676,6 +4647,50 @@ layout (isolines, point_mode) in;
 in gl_PerVertex{vec4 gl_Position;} gl_in;
 void main() {})";
         validateError(GL_TESS_EVALUATION_SHADER, kTES, "'gl_PerVertex' : type must be an array");
+    }
+
+    {
+        // Cannot use out gl_PerVertex with a patch qualifier
+        constexpr char kTES[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout (isolines, point_mode) in;
+patch out gl_PerVertex{vec4 gl_Position;};
+void main() {})";
+        validateError(GL_TESS_EVALUATION_SHADER, kTES,
+                      "'patch' : invalid qualifier: interface blocks must be uniform or buffer");
+    }
+
+    {
+        // Cannot use in gl_PerVertex with a patch qualifier
+        constexpr char kTES[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout (isolines, point_mode) in;
+patch in gl_PerVertex{vec4 gl_Position;} gl_in[];
+void main() {})";
+        validateError(GL_TESS_EVALUATION_SHADER, kTES, "'gl_PerVertex' : reserved built-in name");
+    }
+
+    {
+        // Cannot use out gl_PerVertex with a smooth qualifier
+        constexpr char kTES[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout (isolines, point_mode) in;
+smooth out gl_PerVertex{vec4 gl_Position;};
+void main() {})";
+        validateError(
+            GL_TESS_EVALUATION_SHADER, kTES,
+            "'smooth out' : invalid qualifier: interface blocks must be uniform or buffer");
+    }
+
+    {
+        // Cannot use in gl_PerVertex with a flat qualifier
+        constexpr char kTES[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout (isolines, point_mode) in;
+flat in gl_PerVertex{vec4 gl_Position;} gl_in[];
+void main() {})";
+        validateError(GL_TESS_EVALUATION_SHADER, kTES,
+                      "'flat in' : invalid qualifier: interface blocks must be uniform or buffer");
     }
 
     {
@@ -4478,6 +5493,8 @@ TEST_P(GLSLValidationTest_ES3, SamplerInStructRHSOfCommaWithSideEffectWithSelect
     // The GLSLTest_ES3.SamplerInStructRHSOfCommaWithSideEffectWithSelectField test functionally
     // tests this same shader and ensures it translates correctly with the IR.
     // The AST path cannot handle this, and so fails compilation.
+    // Skip when EGL_ANGLE_feature_control is not exposed to query UseIr.
+    ANGLE_SKIP_TEST_IF(!IsEGLClientExtensionEnabled("EGL_ANGLE_feature_control"));
     ANGLE_SKIP_TEST_IF(getEGLWindow()->isFeatureEnabled(Feature::UseIr));
 
     constexpr char kFS[] = R"(#version 300 es
@@ -5254,7 +6271,7 @@ void main()
                   "'i' : Loop index cannot be statically assigned to within the body of the loop");
 }
 
-// Shader that writes to FragData at index >= gl_MaxDrawBuffers.
+// Test that an out-of-bounds gl_FragData index is rejected on repeated compilation.
 TEST_P(GLSLValidationTest, FragDataIndexTooLarge)
 {
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_draw_buffers"));
@@ -5264,6 +6281,9 @@ precision mediump float;
 void main() {
     gl_FragData[gl_MaxDrawBuffers] = vec4(0.1);
 })";
+    validateError(GL_FRAGMENT_SHADER, kFS, "array index out of range");
+
+    // Reuse the compiler after a failed compilation to check that built-in state was not corrupted.
     validateError(GL_FRAGMENT_SHADER, kFS, "array index out of range");
 }
 
@@ -6916,6 +7936,27 @@ void main()
     validateError(GL_FRAGMENT_SHADER, kFS, "arrays of external samplers are currently unsupported");
 }
 
+// External sampler arrays are not implemented correctly and so are forbidden for now.
+TEST_P(WebGL2GLSLValidationTest, SamplerExternalArrayInStruct)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_EGL_image_external"));
+
+    constexpr char kFS[] = R"(#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision highp float;
+struct S {
+    samplerExternalOES textures[2];
+};
+uniform S s;
+out vec4 fragColor;
+void main()
+{
+    fragColor = texture(s.textures[0], vec2(0))
+              + texture(s.textures[1], vec2(0));
+})";
+    validateError(GL_FRAGMENT_SHADER, kFS, "arrays of external samplers are currently unsupported");
+}
+
 // External Y2Y sampler arrays are not implemented correctly and so are forbidden for now.
 TEST_P(WebGL2GLSLValidationTest, SamplerExternalY2YArray)
 {
@@ -6932,6 +7973,61 @@ void main()
               + texture(textures[1], vec2(0));
 })";
     validateError(GL_FRAGMENT_SHADER, kFS, "arrays of external samplers are currently unsupported");
+}
+
+// External Y2Y sampler arrays are not implemented correctly and so are forbidden for now.
+TEST_P(WebGL2GLSLValidationTest, SamplerExternalY2YArrayInStruct)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_YUV_target"));
+
+    constexpr char kFS[] = R"(#version 300 es
+#extension GL_EXT_YUV_target : require
+precision highp float;
+struct S {
+    __samplerExternal2DY2YEXT textures[2];
+};
+uniform S s;
+out vec4 fragColor;
+void main()
+{
+    fragColor = texture(s.textures[0], vec2(0))
+              + texture(s.textures[1], vec2(0));
+})";
+    validateError(GL_FRAGMENT_SHADER, kFS, "arrays of external samplers are currently unsupported");
+}
+
+// Test a corner case bug with the lexer.  The lexer is context sensitive when deciding if an
+// identifier is actually a struct name; it becomes context sensitive by looking up the identifier
+// in the symbol table.  However, this is not always correct because lexing is done before the
+// parser chooses a shift/reduce rule as a result of which it might have closed a scope.
+TEST_P(GLSLValidationTest_ES3, LexerContextSensitiveBug)
+{
+    {
+        // Look up considers |S| as struct name, but it's actually variable
+        constexpr char kFS[] =
+            R"(#version 300 es
+    precision mediump float;
+    void main() {
+        int S;
+        for (struct S { float f; } s;;) if (s.f != 0.);
+        S = 0;  // Note: No tokens between ; in the previous line and S
+    })";
+        validateError(GL_FRAGMENT_SHADER, kFS,
+                      "parser limitation: token was lexed as struct name but it is not");
+    }
+
+    {
+        // Look up considers |S| as struct name, but it's actually undefined
+        constexpr char kFS[] =
+            R"(#version 300 es
+    precision mediump float;
+    void main() {
+        for (struct S { float f; } s;;) if (s.f != 0.);
+        S = 0;  // Note: No tokens between ; in the previous line and S
+    })";
+        validateError(GL_FRAGMENT_SHADER, kFS,
+                      "parser limitation: token was lexed as struct name but it is not");
+    }
 }
 
 class WebGLGLSLValidationExtensionDisableTest : public WebGLGLSLValidationTest
@@ -8269,6 +9365,210 @@ void main()
     if (hasExt)
     {
         validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+    }
+}
+
+// Shader uses gl_ClipDistance in ternary without explicitly sizing it
+TEST_P(GLSLValidationClipDistanceTest_ES3, UnsizedClipDistanceTernary)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kExpect[] =
+        "'gl_ClipDistance' : Cannot use as ternary expression unless it is explicitly "
+        "sized";
+    {
+        constexpr char kVS[] = R"(in vec4 aPosition;
+uniform int zero;
+void main()
+{
+    gl_Position = aPosition;
+    gl_ClipDistance[0] = 1.0;
+    float d[gl_MaxClipDistances];
+    gl_Position.x = (false ? gl_ClipDistance : d)[0];
+})";
+
+        if (hasAngle)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+        if (hasExt)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+        }
+    }
+    {
+        constexpr char kVS[] = R"(in vec4 aPosition;
+uniform int zero;
+void main()
+{
+    gl_Position = aPosition;
+    gl_ClipDistance[0] = 1.0;
+    float d[gl_MaxClipDistances];
+    gl_Position.y = (true ? (gl_Position.x = 1.0, gl_ClipDistance) : d)[0];
+})";
+
+        if (hasAngle)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+        if (hasExt)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+        }
+    }
+    {
+        constexpr char kVS[] = R"(in vec4 aPosition;
+uniform int zero;
+void main()
+{
+    gl_Position = aPosition;
+    gl_ClipDistance[0] = 1.0;
+    float d[gl_MaxClipDistances];
+    gl_Position.z = (zero == 0 ? gl_ClipDistance : d)[0];
+})";
+
+        if (hasAngle)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+        if (hasExt)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+        }
+    }
+    {
+        constexpr char kVS[] = R"(in vec4 aPosition;
+uniform int zero;
+void main()
+{
+    gl_Position = aPosition;
+    gl_ClipDistance[0] = 1.0;
+    float d[gl_MaxClipDistances];
+    gl_Position.w = float((zero == 0 ? d : gl_ClipDistance).length());
+})";
+
+        if (hasAngle)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+        }
+        if (hasExt)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+        }
+    }
+}
+
+// Shader uses gl_CullDistance in ternary without explicitly sizing it
+TEST_P(GLSLValidationClipDistanceTest_ES3, UnsizedCullDistanceTernary)
+{
+    const bool hasExt   = IsGLExtensionEnabled("GL_EXT_clip_cull_distance");
+    const bool hasAngle = IsGLExtensionEnabled("GL_ANGLE_clip_cull_distance");
+    ANGLE_SKIP_TEST_IF(!hasExt && !hasAngle);
+
+    constexpr char kExpect[] =
+        "'gl_CullDistance' : Cannot use as ternary expression unless it is explicitly "
+        "sized";
+    {
+        constexpr char kVS[] = R"(in vec4 aPosition;
+uniform int zero;
+void main()
+{
+    gl_Position = aPosition;
+    gl_CullDistance[0] = 1.0;
+    float d[gl_MaxCullDistances];
+    gl_Position.x = (false ? gl_CullDistance : d)[0];
+})";
+
+        if (hasAngle)
+        {
+            GLint maxCullDistances = 0;
+            glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+            if (maxCullDistances > 0)
+            {
+                validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+            }
+        }
+        if (hasExt)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+        }
+    }
+    {
+        constexpr char kVS[] = R"(in vec4 aPosition;
+uniform int zero;
+void main()
+{
+    gl_Position = aPosition;
+    gl_CullDistance[0] = 1.0;
+    float d[gl_MaxCullDistances];
+    gl_Position.y = (true ? (gl_Position.x = 1.0, gl_CullDistance) : d)[0];
+})";
+
+        if (hasAngle)
+        {
+            GLint maxCullDistances = 0;
+            glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+            if (maxCullDistances > 0)
+            {
+                validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+            }
+        }
+        if (hasExt)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+        }
+    }
+    {
+        constexpr char kVS[] = R"(in vec4 aPosition;
+uniform int zero;
+void main()
+{
+    gl_Position = aPosition;
+    gl_CullDistance[0] = 1.0;
+    float d[gl_MaxCullDistances];
+    gl_Position.z = (zero == 0 ? gl_CullDistance : d)[0];
+})";
+
+        if (hasAngle)
+        {
+            GLint maxCullDistances = 0;
+            glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+            if (maxCullDistances > 0)
+            {
+                validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+            }
+        }
+        if (hasExt)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+        }
+    }
+    {
+        constexpr char kVS[] = R"(in vec4 aPosition;
+uniform int zero;
+void main()
+{
+    gl_Position = aPosition;
+    gl_CullDistance[0] = 1.0;
+    float d[gl_MaxCullDistances];
+    gl_Position.w = float((zero == 0 ? d : gl_CullDistance).length());
+})";
+
+        if (hasAngle)
+        {
+            GLint maxCullDistances = 0;
+            glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+            if (maxCullDistances > 0)
+            {
+                validateErrorWithExt(GL_VERTEX_SHADER, "GL_ANGLE_clip_cull_distance", kVS, kExpect);
+            }
+        }
+        if (hasExt)
+        {
+            validateErrorWithExt(GL_VERTEX_SHADER, "GL_EXT_clip_cull_distance", kVS, kExpect);
+        }
     }
 }
 
@@ -9740,7 +11040,53 @@ void main() {
     }
 }
 
+// Check that a user-defined "AngleInternal_BaseVertex" or "AngleInternal_BaseInstance" is not
+// permitted
+TEST_P(WebGL2GLSLValidationBaseVertexTest, DisallowsUserDefinedAngleInternalDrawID)
+{
+    {
+        constexpr char kVS[] = R"(#version 300 es
+uniform int AngleInternal_BaseVertex;
+void main() {
+   gl_Position = vec4(float(gl_BaseVertex), 0.0, 0.0, 1.0);
+})";
+        validateError(GL_VERTEX_SHADER, kVS, "'AngleInternal_BaseVertex' : reserved built-in name");
+    }
+
+    {
+        constexpr char kVS[] = R"(#version 300 es
+void main() {
+   int AngleInternal_BaseVertex;
+   gl_Position = vec4(float(gl_BaseVertex), 0.0, 0.0, 1.0);
+})";
+        validateError(GL_VERTEX_SHADER, kVS, "'AngleInternal_BaseVertex' : reserved built-in name");
+    }
+
+    {
+        constexpr char kVS[] = R"(#version 300 es
+uniform int AngleInternal_BaseInstance;
+void main() {
+   gl_Position = vec4(float(AngleInternal_BaseInstance), 0.0, 0.0, 1.0);
+})";
+        validateError(GL_VERTEX_SHADER, kVS,
+                      "'AngleInternal_BaseInstance' : reserved built-in name");
+    }
+
+    {
+        constexpr char kVS[] = R"(#version 300 es
+void main() {
+   int AngleInternal_BaseInstance;
+   gl_Position = vec4(float(AngleInternal_BaseInstance), 0.0, 0.0, 1.0);
+})";
+        validateError(GL_VERTEX_SHADER, kVS,
+                      "'AngleInternal_BaseInstance' : reserved built-in name");
+    }
+}
+
 class GLSLValidationDrawIDTest : public GLSLValidationTest
+{};
+
+class WebGLGLSLValidationDrawIDTest : public WebGLGLSLValidationTest
 {};
 
 // Check that a user-defined "gl_DrawID" is not permitted
@@ -9782,6 +11128,26 @@ void main() {
    gl_Position = vec4(float(gl_DrawID), 0.0, 0.0, 1.0);
 })";
         validateError(GL_VERTEX_SHADER, kVS, "'gl_DrawID' : reserved built-in name");
+    }
+}
+
+// Check that a user-defined "AngleInternal_DrawID" is not permitted
+TEST_P(WebGLGLSLValidationDrawIDTest, DisallowsUserDefinedAngleInternalDrawID)
+{
+    {
+        constexpr char kVS[] = R"(uniform int AngleInternal_DrawID;
+void main() {
+   gl_Position = vec4(float(AngleInternal_DrawID), 0.0, 0.0, 1.0);
+})";
+        validateError(GL_VERTEX_SHADER, kVS, "'AngleInternal_DrawID' : reserved built-in name");
+    }
+
+    {
+        constexpr char kVS[] = R"(void main() {
+   int AngleInternal_DrawID;
+   gl_Position = vec4(float(AngleInternal_DrawID), 0.0, 0.0, 1.0);
+})";
+        validateError(GL_VERTEX_SHADER, kVS, "'AngleInternal_DrawID' : reserved built-in name");
     }
 }
 
@@ -11246,6 +12612,163 @@ void main() { big[0][0] = 1.0; col = vec4(big[0][0]); })";
     validateError(GL_FRAGMENT_SHADER, kFS, "version");
 }
 
+// Verify that WebGL2 array types requiring constant indices (fragment outputs, uniform block
+// arrays, sampler arrays) reject non-constant indexing.
+TEST_P(WebGL2GLSLValidationTest, ConstantIndexArrayTypes)
+{
+    constexpr char kFragOutError[] =
+        "array indexes for fragment outputs must be constant integral expressions";
+    validateError(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+uniform int u;
+out vec4 o[2];
+void main() { o[u] = vec4(1.0); })",
+                  kFragOutError);
+
+    validateError(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+out vec4 o[2];
+void main() { for (int i = 0; i < 2; ++i) o[i] = vec4(1.0); })",
+                  kFragOutError);
+
+    validateError(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+uniform int u;
+out vec4 o;
+void main() { o = vec4(0.0); o[u] = 1.0; })",
+                  kFragOutError);
+
+    constexpr char kUboError[] =
+        "array indexes for uniform block arrays must be constant integral expressions";
+    validateError(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+uniform int u;
+uniform B { vec4 v; } b[2];
+out vec4 o;
+void main() { o = b[u].v; })",
+                  kUboError);
+
+    validateError(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+uniform B { vec4 v; } b[2];
+out vec4 o;
+void main() { o = vec4(0.0); for (int i = 0; i < 2; ++i) o += b[i].v; })",
+                  kUboError);
+
+    constexpr char kSamplerError[] =
+        "array index for samplers must be constant integral expressions";
+    validateError(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+uniform int u;
+uniform sampler2D s[2];
+out vec4 o;
+void main() { o = texture(s[u], vec2(0.5)); })",
+                  kSamplerError);
+
+    validateError(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+uniform sampler2D s[2];
+out vec4 o;
+void main() { o = vec4(0.0); for (int i = 0; i < 2; ++i) o += texture(s[i], vec2(0.5)); })",
+                  kSamplerError);
+}
+
+// Verify that WebGL1 resource and fragment-output arrays reject uniform indexing.
+TEST_P(WebGLGLSLValidationTest, ConstantIndexArrayTypes)
+{
+    constexpr char kIndexError[] = "Index expression can only contain const or loop symbols";
+    validateError(GL_FRAGMENT_SHADER, R"(precision mediump float;
+uniform int u;
+uniform sampler2D s[2];
+void main() { gl_FragColor = texture2D(s[u], vec2(0.5)); })",
+                  kIndexError);
+
+    validateError(GL_FRAGMENT_SHADER, R"(precision mediump float;
+struct S { sampler2D t; };
+uniform int u;
+uniform S s[2];
+void main() { gl_FragColor = texture2D(s[u].t, vec2(0.5)); })",
+                  kIndexError);
+
+    if (EnsureGLExtensionEnabled("GL_EXT_draw_buffers"))
+    {
+        validateError(GL_FRAGMENT_SHADER, R"(#extension GL_EXT_draw_buffers : require
+precision mediump float;
+uniform int u;
+void main() { gl_FragData[u] = vec4(1.0); })",
+                      kIndexError);
+    }
+
+    if (EnsureGLExtensionEnabled("GL_EXT_blend_func_extended"))
+    {
+        validateError(GL_FRAGMENT_SHADER, R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+uniform int u;
+void main() { gl_SecondaryFragDataEXT[u] = vec4(1.0); })",
+                      kIndexError);
+    }
+}
+
+// Test that non-constant indexing of arrays of structs containing samplers is rejected in
+// ESSL 3.00, while constant indexing is allowed.
+TEST_P(GLSLValidationTest_ES3, StructContainingSamplerNonConstIndex)
+{
+    constexpr char kSamplerError[] =
+        "array index for samplers must be constant integral expressions";
+
+    // Uniform index.
+    validateError(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+struct SamplerBox { sampler2D tex; };
+uniform SamplerBox target[2];
+uniform int u;
+out vec4 o;
+void main() { o = texture(target[u].tex, vec2(0.5)); })",
+                  kSamplerError);
+
+    // Loop index.
+    validateError(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+struct SamplerBox { sampler2D tex; };
+uniform SamplerBox target[2];
+out vec4 o;
+void main() {
+    o = vec4(0.0);
+    for (int i = 0; i < 2; ++i) { o += texture(target[i].tex, vec2(0.5)); }
+})",
+                  kSamplerError);
+
+    // Passed to a helper function.
+    validateError(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+struct SamplerBox { sampler2D tex; };
+uniform SamplerBox target[2];
+uniform int u;
+out vec4 o;
+vec4 sampleBox(SamplerBox b) { return texture(b.tex, vec2(0.5)); }
+void main() { o = sampleBox(target[u]); })",
+                  kSamplerError);
+
+    // Nested struct containing a sampler.
+    validateError(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+struct Inner { sampler2D tex; };
+struct Outer { Inner inner; };
+uniform Outer target[2];
+uniform int u;
+out vec4 o;
+void main() { o = texture(target[u].inner.tex, vec2(0.5)); })",
+                  kSamplerError);
+
+    // Constant index is still allowed.
+    validateSuccess(GL_FRAGMENT_SHADER, R"(#version 300 es
+precision mediump float;
+struct SamplerBox { sampler2D tex; };
+uniform SamplerBox target[2];
+out vec4 o;
+void main() { o = texture(target[1].tex, vec2(0.5)); })");
+}
+
 class GLSLValidationTest_ES3_LimitVaryings : public GLSLValidationTest_ES3
 {};
 
@@ -11329,6 +12852,270 @@ void main() {
 })";
     validateError(GL_FRAGMENT_SHADER, kLargeArraysFS,
                   "Too many declared shader input varying components for this device");
+}
+
+class GLSLValidationTest_LimitVertexAttributes : public GLSLValidationTest
+{};
+
+// Verify that ESSL 1.00 vertex shaders with up to 32 declared attribute locations compile, and
+// exceeding 32 locations (via scalar or matrix attributes) is rejected at compile time when
+// LimitVertexAttributesAtCompileTime is enabled.
+TEST_P(GLSLValidationTest_LimitVertexAttributes, TooManyDeclaredESSL100Attributes)
+{
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::LimitVertexAttributesAtCompileTime));
+
+    constexpr int kMaxLocations = 32;
+
+    std::ostringstream vsValid;
+    vsValid << "#version 100\nattribute highp vec4 ";
+    for (int i = 0; i < kMaxLocations; ++i)
+    {
+        vsValid << (i > 0 ? ", " : "") << "a" << i;
+    }
+    vsValid << ";\nvoid main() { gl_Position = a0; }\n";
+    validateSuccess(GL_VERTEX_SHADER, vsValid.str().c_str());
+
+    std::ostringstream vsInvalidScalar;
+    for (int i = 0; i < kMaxLocations + 1; ++i)
+    {
+        vsInvalidScalar << "attribute highp float a" << i << ";\n";
+    }
+    vsInvalidScalar << "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+    validateError(GL_VERTEX_SHADER, vsInvalidScalar.str().c_str(),
+                  "Too many declared vertex shader inputs for this device");
+
+    std::ostringstream vsInvalidMat4;
+    for (int i = 0; i < 9; ++i)
+    {
+        vsInvalidMat4 << "attribute highp mat4 m" << i << ";\n";
+    }
+    vsInvalidMat4 << "void main() { gl_Position = m0[0]; }\n";
+    validateError(GL_VERTEX_SHADER, vsInvalidMat4.str().c_str(),
+                  "Too many declared vertex shader inputs for this device");
+}
+
+class GLSLValidationTest_ES3_LimitVertexAttributes : public GLSLValidationTest_ES3
+{};
+
+// Regression test for crbug.com/589469016.
+// Verify that ESSL 3.00 vertex shaders declaring up to 32 vertex input locations succeed at compile
+// time, while exceeding 32 locations (via single declarations, active inputs, multi-declarator
+// lists, or aliased explicit locations) is rejected at compile time, fragment shader inputs remain
+// unaffected, and invalid nested struct inputs reject in O(1) without recursive field expansion.
+TEST_P(GLSLValidationTest_ES3_LimitVertexAttributes, TooManyDeclaredVertexInputs)
+{
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::LimitVertexAttributesAtCompileTime));
+
+    constexpr int kMaxLocations = 32;
+
+    std::ostringstream vsValid;
+    vsValid << "#version 300 es\n";
+    for (int i = 0; i < kMaxLocations; ++i)
+    {
+        vsValid << "in highp float a" << i << ";\n";
+    }
+    vsValid << "void main() { gl_Position = vec4(a0, 0.0, 0.0, 1.0); }\n";
+    validateSuccess(GL_VERTEX_SHADER, vsValid.str().c_str());
+
+    // 32 active vec4 vertex inputs (the compile-time cap) should compile cleanly.
+    std::ostringstream vsValidActiveVec4;
+    vsValidActiveVec4 << "#version 300 es\n";
+    for (int i = 0; i < kMaxLocations; ++i)
+    {
+        vsValidActiveVec4 << "in highp vec4 a" << i << ";\n";
+    }
+    vsValidActiveVec4 << "void main() {\n    highp vec4 sum = vec4(0.0);\n";
+    for (int i = 0; i < kMaxLocations; ++i)
+    {
+        vsValidActiveVec4 << "    sum += a" << i << ";\n";
+    }
+    vsValidActiveVec4 << "    gl_Position = sum;\n}\n";
+    validateSuccess(GL_VERTEX_SHADER, vsValidActiveVec4.str().c_str());
+
+    std::ostringstream vsBoundaryInvalid;
+    vsBoundaryInvalid << "#version 300 es\n";
+    for (int i = 0; i < kMaxLocations + 1; ++i)
+    {
+        vsBoundaryInvalid << "in highp float a" << i << ";\n";
+    }
+    vsBoundaryInvalid << "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+    validateError(GL_VERTEX_SHADER, vsBoundaryInvalid.str().c_str(),
+                  "Too many declared vertex shader inputs for this device");
+
+    std::ostringstream vsLargeActiveInvalid;
+    vsLargeActiveInvalid << "#version 300 es\n";
+    for (int i = 0; i < 256; ++i)
+    {
+        vsLargeActiveInvalid << "in highp float a" << i << ";\n";
+    }
+    vsLargeActiveInvalid << "void main() {\n    highp float sum = 0.0;\n";
+    for (int i = 0; i < 256; ++i)
+    {
+        vsLargeActiveInvalid << "    sum += a" << i << ";\n";
+    }
+    vsLargeActiveInvalid << "    gl_Position = vec4(sum, 0.0, 0.0, 1.0);\n}\n";
+    validateError(GL_VERTEX_SHADER, vsLargeActiveInvalid.str().c_str(),
+                  "Too many declared vertex shader inputs for this device");
+
+    std::ostringstream vsMultiDeclaratorInvalid;
+    vsMultiDeclaratorInvalid << "#version 300 es\nin highp float ";
+    for (int i = 0; i < kMaxLocations + 1; ++i)
+    {
+        vsMultiDeclaratorInvalid << (i > 0 ? ", " : "") << "a" << i;
+    }
+    vsMultiDeclaratorInvalid << ";\nvoid main() { gl_Position = vec4(a0, 0.0, 0.0, 1.0); }\n";
+    validateError(GL_VERTEX_SHADER, vsMultiDeclaratorInvalid.str().c_str(),
+                  "Too many declared vertex shader inputs for this device");
+
+    std::ostringstream vsAliasedLocationsInvalid;
+    vsAliasedLocationsInvalid << "#version 300 es\n";
+    for (int i = 0; i < kMaxLocations + 1; ++i)
+    {
+        vsAliasedLocationsInvalid << "layout(location = 0) in highp float a" << i << ";\n";
+    }
+    vsAliasedLocationsInvalid << "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+    validateError(GL_VERTEX_SHADER, vsAliasedLocationsInvalid.str().c_str(),
+                  "Too many declared vertex shader inputs for this device");
+
+    // Fragment shader input varyings should not be counted as vertex attributes.
+    std::ostringstream fsValid;
+    fsValid << "#version 300 es\nprecision highp float;\n";
+    for (int i = 0; i < kMaxLocations + 1; ++i)
+    {
+        fsValid << "in highp float v" << i << ";\n";
+    }
+    fsValid << "out highp vec4 fragColor;\nvoid main() { fragColor = vec4(v0, 0.0, 0.0, 1.0); }\n";
+    validateSuccess(GL_FRAGMENT_SHADER, fsValid.str().c_str());
+
+    // Deeply nested struct vertex inputs are disallowed and must reject in O(1) during error
+    // recovery without recursive struct field expansion.
+    std::ostringstream vsNestedStructInvalid;
+    vsNestedStructInvalid << "#version 300 es\nstruct S0 { highp vec4 a, b, c, d; };\n";
+    for (int i = 1; i <= 30; ++i)
+    {
+        vsNestedStructInvalid << "struct S" << i << " { S" << (i - 1) << " a, b, c, d; };\n";
+    }
+    vsNestedStructInvalid << "in S30 s;\nvoid main() { gl_Position = vec4(0.0); }\n";
+    validateError(GL_VERTEX_SHADER, vsNestedStructInvalid.str().c_str(),
+                  "cannot be used with a structure");
+}
+
+// Verify that matrix vertex inputs consume one location per column (e.g. 4 for mat4/mat4x2 and 3
+// for mat3x2) and built-in vertex inputs (gl_VertexID, gl_InstanceID) do not count against the cap.
+TEST_P(GLSLValidationTest_ES3_LimitVertexAttributes, MatrixAndBuiltInVertexInputs)
+{
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::LimitVertexAttributesAtCompileTime));
+
+    // 8 * mat4 = 32 locations (at limit), plus built-in inputs gl_VertexID and gl_InstanceID.
+    std::ostringstream vsMat4Valid;
+    vsMat4Valid << "#version 300 es\n";
+    for (int i = 0; i < 8; ++i)
+    {
+        vsMat4Valid << "in highp mat4 m" << i << ";\n";
+    }
+    vsMat4Valid
+        << "void main() { gl_Position = m0[0] + vec4(float(gl_VertexID + gl_InstanceID)); }\n";
+    validateSuccess(GL_VERTEX_SHADER, vsMat4Valid.str().c_str());
+
+    // 8 * mat4 + 1 * float = 33 locations (exceeds limit).
+    std::ostringstream vsMat4PlusScalarInvalid;
+    vsMat4PlusScalarInvalid << "#version 300 es\n";
+    for (int i = 0; i < 8; ++i)
+    {
+        vsMat4PlusScalarInvalid << "in highp mat4 m" << i << ";\n";
+    }
+    vsMat4PlusScalarInvalid << "in highp float extra;\n";
+    vsMat4PlusScalarInvalid << "void main() { gl_Position = m0[0] + vec4(extra); }\n";
+    validateError(GL_VERTEX_SHADER, vsMat4PlusScalarInvalid.str().c_str(),
+                  "Too many declared vertex shader inputs for this device");
+
+    // 16 * mat4 = 64 locations (exceeds limit despite only 16 declared variables).
+    std::ostringstream vsManyMat4Invalid;
+    vsManyMat4Invalid << "#version 300 es\n";
+    for (int i = 0; i < 16; ++i)
+    {
+        vsManyMat4Invalid << "in highp mat4 m" << i << ";\n";
+    }
+    vsManyMat4Invalid << "void main() { gl_Position = m0[0]; }\n";
+    validateError(GL_VERTEX_SHADER, vsManyMat4Invalid.str().c_str(),
+                  "Too many declared vertex shader inputs for this device");
+
+    // Non-square mat4x2 has 4 columns -> 8 * 4 = 32 locations (at limit); adding 1 float exceeds;
+    // mat3x2 has 3 columns -> 11 * 3 = 33 locations (exceeds despite 22 rows).
+    std::ostringstream vsMat4x2Valid;
+    vsMat4x2Valid << "#version 300 es\n";
+    for (int i = 0; i < 8; ++i)
+    {
+        vsMat4x2Valid << "in highp mat4x2 m" << i << ";\n";
+    }
+    vsMat4x2Valid << "void main() { gl_Position = vec4(m0[0], 0.0, 1.0); }\n";
+    validateSuccess(GL_VERTEX_SHADER, vsMat4x2Valid.str().c_str());
+
+    std::ostringstream vsMat4x2Invalid;
+    vsMat4x2Invalid << "#version 300 es\n";
+    for (int i = 0; i < 8; ++i)
+    {
+        vsMat4x2Invalid << "in highp mat4x2 m" << i << ";\n";
+    }
+    vsMat4x2Invalid << "in highp float extra;\n";
+    vsMat4x2Invalid << "void main() { gl_Position = vec4(m0[0], extra, 1.0); }\n";
+    validateError(GL_VERTEX_SHADER, vsMat4x2Invalid.str().c_str(),
+                  "Too many declared vertex shader inputs for this device");
+
+    std::ostringstream vsMat3x2Invalid;
+    vsMat3x2Invalid << "#version 300 es\n";
+    for (int i = 0; i < 11; ++i)
+    {
+        vsMat3x2Invalid << "in highp mat3x2 m" << i << ";\n";
+    }
+    vsMat3x2Invalid << "void main() { gl_Position = vec4(m0[0], 0.0, 1.0); }\n";
+    validateError(GL_VERTEX_SHADER, vsMat3x2Invalid.str().c_str(),
+                  "Too many declared vertex shader inputs for this device");
+
+    // Non-square mat2x4 has 2 columns (4 rows) -> 16 * 2 = 32 locations (at limit); adding 1 float
+    // exceeds (distinguishes getCols() from getRows() or a hardcoded 4).
+    std::ostringstream vsMat2x4Valid;
+    vsMat2x4Valid << "#version 300 es\n";
+    for (int i = 0; i < 16; ++i)
+    {
+        vsMat2x4Valid << "in highp mat2x4 m" << i << ";\n";
+    }
+    vsMat2x4Valid << "void main() { gl_Position = m0[0]; }\n";
+    validateSuccess(GL_VERTEX_SHADER, vsMat2x4Valid.str().c_str());
+
+    std::ostringstream vsMat2x4Invalid;
+    vsMat2x4Invalid << "#version 300 es\n";
+    for (int i = 0; i < 16; ++i)
+    {
+        vsMat2x4Invalid << "in highp mat2x4 m" << i << ";\n";
+    }
+    vsMat2x4Invalid << "in highp float extra;\n";
+    vsMat2x4Invalid << "void main() { gl_Position = m0[0] + vec4(extra); }\n";
+    validateError(GL_VERTEX_SHADER, vsMat2x4Invalid.str().c_str(),
+                  "Too many declared vertex shader inputs for this device");
+}
+
+class GLSLValidationTest_ES3_LimitVertexAttributesDisabled : public GLSLValidationTest_ES3
+{};
+
+// Verify that when LimitVertexAttributesAtCompileTime is disabled, declaring more than 32 vertex
+// inputs is not rejected at compile time.
+TEST_P(GLSLValidationTest_ES3_LimitVertexAttributesDisabled, AllowsOver32VertexInputs)
+{
+    ANGLE_SKIP_TEST_IF(
+        getEGLWindow()->isFeatureEnabled(Feature::LimitVertexAttributesAtCompileTime));
+
+    std::ostringstream vsOver32;
+    vsOver32 << "#version 300 es\n";
+    for (int i = 0; i < 33; ++i)
+    {
+        vsOver32 << "in highp float a" << i << ";\n";
+    }
+    vsOver32 << "void main() { gl_Position = vec4(a0, 0.0, 0.0, 1.0); }\n";
+    validateSuccess(GL_VERTEX_SHADER, vsOver32.str().c_str());
 }
 
 class GLSLValidationTest_ES2_PixelLocalStorage : public GLSLValidationTest_ES3
@@ -12254,6 +14041,131 @@ TEST_P(GLSLValidationTest_ES31_PixelLocalStorage, FunctionArguments)
         validateErrors(GL_FRAGMENT_SHADER, kPLSFnArgWithLayoutQualifiers, kExpect);
     }
 }
+
+class SampleMultisampleInterpolationDisabledTest : public GLSLValidationTest
+{
+  protected:
+    SampleMultisampleInterpolationDisabledTest() { setExtensionsEnabled(true); }
+};
+
+// Verify that when DisableShaderMultisampleInterpolation is active, the extension is neither
+// exposed nor requestable (even with default-enabled extensions), AEP is suppressed on ES 3.1,
+// state queries fail with GL_INVALID_ENUM, shaders using sample-qualified varyings or
+// interpolateAtOffset fail compilation cleanly under both :require and :enable, and fallback
+// ESSL 3.00 rendering remains functional.
+TEST_P(SampleMultisampleInterpolationDisabledTest, ExtensionDisabledRejectsSampleInterpolants)
+{
+    EXPECT_FALSE(IsGLExtensionEnabled("GL_OES_shader_multisample_interpolation"));
+    if (IsGLExtensionEnabled("GL_ANGLE_request_extension"))
+    {
+        EXPECT_FALSE(IsGLExtensionRequestable("GL_OES_shader_multisample_interpolation"));
+    }
+    EXPECT_FALSE(EnsureGLExtensionEnabled("GL_OES_shader_multisample_interpolation"));
+    if (getClientMajorVersion() > 3 ||
+        (getClientMajorVersion() == 3 && getClientMinorVersion() >= 1))
+    {
+        EXPECT_FALSE(IsGLExtensionEnabled("GL_ANDROID_extension_pack_es31a"));
+        EXPECT_FALSE(EnsureGLExtensionEnabled("GL_ANDROID_extension_pack_es31a"));
+    }
+
+    GLint bits = 0;
+    glGetIntegerv(GL_FRAGMENT_INTERPOLATION_OFFSET_BITS_OES, &bits);
+    EXPECT_GL_ERROR(GL_INVALID_ENUM);
+    EXPECT_EQ(bits, 0);
+
+    GLfloat minOffset = 0.0f;
+    glGetFloatv(GL_MIN_FRAGMENT_INTERPOLATION_OFFSET_OES, &minOffset);
+    EXPECT_GL_ERROR(GL_INVALID_ENUM);
+    EXPECT_EQ(minOffset, 0.0f);
+
+    GLfloat maxOffset = 0.0f;
+    glGetFloatv(GL_MAX_FRAGMENT_INTERPOLATION_OFFSET_OES, &maxOffset);
+    EXPECT_GL_ERROR(GL_INVALID_ENUM);
+    EXPECT_EQ(maxOffset, 0.0f);
+
+    // :require fails at the preprocessor because the extension is unsupported.
+    {
+        std::string vs;
+        std::string fs;
+        BuildManySampleVaryingsShaders(24, "require", &vs, &fs);
+        validateError(GL_VERTEX_SHADER, vs.c_str(),
+                      "'GL_OES_shader_multisample_interpolation' : extension is not supported");
+        validateError(GL_FRAGMENT_SHADER, fs.c_str(),
+                      "'GL_OES_shader_multisample_interpolation' : extension is not supported");
+    }
+
+    // :enable fails at lexing because `sample` remains a reserved word.
+    {
+        std::string vs;
+        std::string fs;
+        BuildManySampleVaryingsShaders(24, "enable", &vs, &fs);
+        validateError(GL_VERTEX_SHADER, vs.c_str(), "'sample' : Illegal use of reserved word");
+        validateError(GL_FRAGMENT_SHADER, fs.c_str(), "'sample' : Illegal use of reserved word");
+    }
+
+    // Independently verify symbol-table rejection of `interpolateAtOffset` on a regular varying
+    // when using :enable (so `sample` does not fail lexing first).
+    constexpr char kInterpolateAtOnlyFS[] = R"(#version 300 es
+#extension GL_OES_shader_multisample_interpolation : enable
+precision highp float;
+uniform vec2 u_offset;
+in vec4 v_color;
+out vec4 color;
+void main()
+{
+    color = interpolateAtOffset(v_color, u_offset);
+})";
+    validateError(GL_FRAGMENT_SHADER, kInterpolateAtOnlyFS,
+                  "'interpolateAtOffset' : no matching overloaded function found");
+
+    // Verify `noperspective sample` is also rejected when NV_shader_noperspective_interpolation is
+    // enabled alongside :enable.
+    constexpr char kNoPerspectiveSampleFS[] = R"(#version 300 es
+#extension GL_NV_shader_noperspective_interpolation : enable
+#extension GL_OES_shader_multisample_interpolation : enable
+precision highp float;
+noperspective sample in vec4 v_color;
+out vec4 color;
+void main()
+{
+    color = v_color;
+})";
+    validateError(GL_FRAGMENT_SHADER, kNoPerspectiveSampleFS,
+                  IsGLExtensionEnabled("GL_NV_shader_noperspective_interpolation")
+                      ? "'sample' : Illegal use of reserved word"
+                      : "'noperspective' : Illegal use of reserved word");
+
+    // Verify shaders checking the extension macro with :enable take the fallback path and render
+    // cleanly with standard varyings.
+    constexpr char kFallbackVS[] = R"(#version 300 es
+in vec4 a_position;
+out vec4 v_color;
+void main()
+{
+    gl_Position = a_position;
+    v_color = vec4(0.0, 1.0, 0.0, 1.0);
+})";
+    constexpr char kFallbackFS[] = R"(#version 300 es
+#extension GL_OES_shader_multisample_interpolation : enable
+precision highp float;
+in vec4 v_color;
+out vec4 color;
+void main()
+{
+#ifdef GL_OES_shader_multisample_interpolation
+    color = vec4(1.0, 0.0, 0.0, 1.0);
+#else
+    color = v_color;
+#endif
+})";
+    ASSERT_TRUE(compile(GL_VERTEX_SHADER, kFallbackVS).success());
+    ASSERT_TRUE(compile(GL_FRAGMENT_SHADER, kFallbackFS).success());
+    GLuint program = link();
+    ASSERT_NE(0u, program);
+    drawQuad(program, "a_position", 0.0f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
 }  // namespace
 
 ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(GLSLValidationTest);
@@ -12261,6 +14173,12 @@ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(GLSLValidationTestNoValidation);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES3);
 ANGLE_INSTANTIATE_TEST_ES3(GLSLValidationTest_ES3);
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_LimitIdentifierLength);
+ANGLE_INSTANTIATE_TEST(GLSLValidationTest_LimitIdentifierLength,
+                       ES2_OPENGL().enable(Feature::LimitShaderIdentifierLength),
+                       ES2_OPENGLES().enable(Feature::LimitShaderIdentifierLength),
+                       ES2_VULKAN().enable(Feature::LimitShaderIdentifierLength));
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES3_ValidateUniformBlocks);
 ANGLE_INSTANTIATE_TEST(
@@ -12285,6 +14203,26 @@ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WebGL2GLSLValidationTest_LimitShad
 ANGLE_INSTANTIATE_TEST(WebGL2GLSLValidationTest_LimitShaderVariableFields,
                        ES3_OPENGL().enable(Feature::LimitShaderVariableFieldsAtCompileTime),
                        ES3_OPENGLES().enable(Feature::LimitShaderVariableFieldsAtCompileTime));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES31_LimitShaderVariableFields);
+ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES31_LimitShaderVariableFields,
+                       ES31_OPENGL().enable(Feature::LimitShaderVariableFieldsAtCompileTime),
+                       ES31_OPENGLES().enable(Feature::LimitShaderVariableFieldsAtCompileTime));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_LimitVertexAttributes);
+ANGLE_INSTANTIATE_TEST(GLSLValidationTest_LimitVertexAttributes,
+                       ES2_OPENGL().enable(Feature::LimitVertexAttributesAtCompileTime),
+                       ES2_OPENGLES().enable(Feature::LimitVertexAttributesAtCompileTime));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES3_LimitVertexAttributes);
+ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES3_LimitVertexAttributes,
+                       ES3_OPENGL().enable(Feature::LimitVertexAttributesAtCompileTime),
+                       ES3_OPENGLES().enable(Feature::LimitVertexAttributesAtCompileTime));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES3_LimitVertexAttributesDisabled);
+ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES3_LimitVertexAttributesDisabled,
+                       ES3_OPENGL().disable(Feature::LimitVertexAttributesAtCompileTime),
+                       ES3_OPENGLES().disable(Feature::LimitVertexAttributesAtCompileTime));
 
 ANGLE_INSTANTIATE_TEST_ES2_AND(WebGLGLSLValidationExtensionDisableTest,
                                ES2_OPENGL().enable(Feature::AllowExtensionDisableAfterNonPpTokens));
@@ -12316,6 +14254,8 @@ ANGLE_INSTANTIATE_TEST(
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WebGL2GLSLValidationBaseVertexTest);
 ANGLE_INSTANTIATE_TEST_ES3(WebGL2GLSLValidationBaseVertexTest);
+
+ANGLE_INSTANTIATE_TEST_ES2(WebGLGLSLValidationDrawIDTest);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationDrawIDTest);
 ANGLE_INSTANTIATE_TEST(
@@ -12350,3 +14290,10 @@ ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES3_PixelLocalStorage,
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLValidationTest_ES31_PixelLocalStorage);
 ANGLE_INSTANTIATE_TEST(GLSLValidationTest_ES31_PixelLocalStorage,
                        ES31_NULL().enable(Feature::EmulatePixelLocalStorage));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SampleMultisampleInterpolationDisabledTest);
+ANGLE_INSTANTIATE_TEST(SampleMultisampleInterpolationDisabledTest,
+                       ES3_OPENGL().enable(Feature::DisableShaderMultisampleInterpolation),
+                       ES3_OPENGLES().enable(Feature::DisableShaderMultisampleInterpolation),
+                       ES31_OPENGL().enable(Feature::DisableShaderMultisampleInterpolation),
+                       ES31_OPENGLES().enable(Feature::DisableShaderMultisampleInterpolation));

@@ -32,6 +32,9 @@
 #include "Attachment.h"
 #include "AuxiliaryProcessMessages.h"
 #include "DisplayListDataTester.h"
+#if ENABLE(MODEL_PROCESS)
+#include "GPUConnectionToModelProcess.h"
+#endif
 #include "GPUConnectionToWebProcess.h"
 #include "GPUProcessConnectionParameters.h"
 #include "GPUProcessCreationParameters.h"
@@ -46,7 +49,6 @@
 #include "SandboxExtension.h"
 #include "WebPageProxyMessages.h"
 #include "WebProcessPoolMessages.h"
-#include <WebCore/CommonAtomStrings.h>
 #include <WebCore/DeprecatedGlobalSettings.h>
 #include <WebCore/FloatSize.h>
 #include <WebCore/FrameIdentifier.h>
@@ -117,6 +119,11 @@ GPUProcess::GPUProcess()
 
 GPUProcess::~GPUProcess() = default;
 
+const IPC::MessageTable& GPUProcess::messageTable() const
+{
+    return IPC::gpuProcessMessageTable();
+}
+
 GPUProcess& GPUProcess::singleton()
 {
     static NeverDestroyed<Ref<GPUProcess>> gpuProcess = adoptRef(*new GPUProcess);
@@ -150,6 +157,33 @@ void GPUProcess::createGPUConnectionToWebProcess(WebCore::ProcessIdentifier iden
     m_webProcessConnections.add(identifier, WTF::move(newConnection));
 }
 
+#if ENABLE(MODEL_PROCESS)
+void GPUProcess::createGPUConnectionToModelProcess(WebCore::ProcessIdentifier webProcessIdentifier, IPC::Connection::Handle&& connectionHandle, CompletionHandler<void()>&& completionHandler)
+{
+    RELEASE_LOG(Process, "%p - GPUProcess::createGPUConnectionToModelProcess: processIdentifier=%" PRIu64, this, webProcessIdentifier.toUInt64());
+
+    auto reply = makeScopeExit(WTF::move(completionHandler));
+    if (!connectionHandle)
+        return;
+
+    Ref newConnection = GPUConnectionToModelProcess::create(*this, webProcessIdentifier, WTF::move(connectionHandle));
+#if ENABLE(IPC_TESTING_API)
+    if (parentProcessConnection()->ignoreInvalidMessageForTesting())
+        newConnection->connection().setIgnoreInvalidMessageForTesting();
+#endif
+    m_modelProcessConnections.set(webProcessIdentifier, WTF::move(newConnection));
+}
+
+void GPUProcess::removeGPUConnectionToModelProcess(GPUConnectionToModelProcess& connection)
+{
+    RELEASE_LOG(Process, "%p - GPUProcess::removeGPUConnectionToModelProcess: processIdentifier=%" PRIu64, this, connection.webProcessIdentifier().toUInt64());
+    auto it = m_modelProcessConnections.find(connection.webProcessIdentifier());
+    if (it != m_modelProcessConnections.end() && it->value.ptr() == &connection)
+        m_modelProcessConnections.remove(it);
+    tryExitIfUnusedAndUnderMemoryPressure();
+}
+#endif
+
 void GPUProcess::sharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier identifier, SharedPreferencesForWebProcess&& sharedPreferencesForWebProcess, CompletionHandler<void()>&& completionHandler)
 {
     if (RefPtr connection = m_webProcessConnections.get(identifier))
@@ -167,6 +201,9 @@ void GPUProcess::removeGPUConnectionToWebProcess(GPUConnectionToWebProcess& conn
     RELEASE_LOG(Process, "%p - GPUProcess::removeGPUConnectionToWebProcess: processIdentifier=%" PRIu64, this, connection.webProcessIdentifier().toUInt64());
     ASSERT(m_webProcessConnections.contains(connection.webProcessIdentifier()));
     m_webProcessConnections.remove(connection.webProcessIdentifier());
+#if ENABLE(MODEL_PROCESS)
+    m_modelProcessConnections.remove(connection.webProcessIdentifier());
+#endif
 
     removeTransferredImageBuffersForProcess(connection.webProcessIdentifier());
     abandonSnapshotFramesOwnedBy(connection.webProcessIdentifier());
@@ -193,7 +230,7 @@ bool GPUProcess::canExitUnderMemoryPressure() const
     if (m_capturePreviewManager)
         return false;
 #endif
-    for (auto& webProcessConnection : m_webProcessConnections.values()) {
+    for (Ref webProcessConnection : borrow(m_webProcessConnections).values()) {
         if (!webProcessConnection->allowsExitUnderMemoryPressure())
             return false;
     }
@@ -240,7 +277,7 @@ void GPUProcess::lowMemoryHandler(Critical critical, Synchronous synchronous)
     RELEASE_LOG(Process, "GPUProcess::lowMemoryHandler: critical=%d, synchronous=%d", critical == Critical::Yes, synchronous == Synchronous::Yes);
     tryExitIfUnused();
 
-    for (auto& connection : m_webProcessConnections.values())
+    for (Ref connection : borrow(m_webProcessConnections).values())
         connection->lowMemoryHandler(critical, synchronous);
 
     WebCore::releaseGraphicsMemory(critical, synchronous);
@@ -259,7 +296,6 @@ void GPUProcess::initializeGPUProcess(GPUProcessCreationParameters&& parameters,
     SecurityFlags::Storage::update(WTF::move(parameters.securityFlags));
     RELEASE_LOG(Process, "%p - GPUProcess::initializeGPUProcess:", this);
     WTF::Thread::setCurrentThreadIsUserInitiated();
-    WebCore::initializeCommonAtomStrings();
 
     auto& memoryPressureHandler = MemoryPressureHandler::singleton();
     memoryPressureHandler.setLowMemoryHandler([weakThis = WeakPtr { *this }] (Critical critical, Synchronous synchronous) {
@@ -311,7 +347,9 @@ CoreAudioCaptureUnit::defaultSingleton().setStatusBarWasTappedCallback([weakProc
     WTF::Thread::setCurrentThreadIsUserInteractive(0);
 
     if (!parameters.overrideLanguages.isEmpty())
-        overrideUserPreferredLanguages(parameters.overrideLanguages);
+        overrideUserPreferredLanguages(WTF::map(parameters.overrideLanguages, [](auto& language) -> RefPtr<StringImpl> {
+            return language.impl();
+        }));
 
 #if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
     m_nowPlayingFallbackSession = parameters.nowPlayingFallbackSession;
@@ -370,7 +408,9 @@ bool GPUProcess::updatePreference(std::optional<bool>& oldPreference, std::optio
 
 void GPUProcess::userPreferredLanguagesChanged(Vector<String>&& languages)
 {
-    overrideUserPreferredLanguages(languages);
+    overrideUserPreferredLanguages(WTF::map(languages, [](auto& language) -> RefPtr<StringImpl> {
+        return language.impl();
+    }));
 }
 
 void GPUProcess::prepareToSuspend(bool isSuspensionImminent, MonotonicTime, CompletionHandler<void()>&& completionHandler)
@@ -604,8 +644,7 @@ WebCore::ImageBufferTransferIdentifier GPUProcess::depositTransferredImageBuffer
 {
     Locker locker(m_globalResourceLocker);
     auto identifier = WebCore::ImageBufferTransferIdentifier::createVersion4();
-    auto result = m_transferredImageBuffers.add(identifier, TransferredImageBuffer { owner, WTF::move(imageBuffer) });
-    RELEASE_ASSERT(result.isNewEntry);
+    RELEASE_ASSERT(m_transferredImageBuffers.add(identifier, TransferredImageBuffer { owner, WTF::move(imageBuffer) }).isNewEntry);
     return identifier;
 }
 
@@ -613,19 +652,6 @@ RefPtr<WebCore::ImageBuffer> GPUProcess::takeTransferredImageBuffer(WebCore::Ima
 {
     Locker locker(m_globalResourceLocker);
     return m_transferredImageBuffers.take(identifier).imageBuffer;
-}
-
-void GPUProcess::releaseTransferredImageBuffer(WebCore::ImageBufferTransferIdentifier identifier)
-{
-    Locker locker(m_globalResourceLocker);
-    m_transferredImageBuffers.remove(identifier);
-}
-
-void GPUProcess::releaseTransferredImageBuffers(Vector<WebCore::ImageBufferTransferIdentifier>&& identifiers)
-{
-    Locker locker(m_globalResourceLocker);
-    for (auto identifier : borrow(identifiers))
-        m_transferredImageBuffers.remove(identifier);
 }
 
 void GPUProcess::removeTransferredImageBuffersForProcess(WebCore::ProcessIdentifier processIdentifier)
@@ -648,11 +674,10 @@ Ref<RemoteSnapshot> GPUProcess::ensureSnapshot(RemoteSnapshotIdentifier snapshot
     bool isNewEntry = false;
     {
         Locker locker(m_globalResourceLocker);
-        auto result = m_snapshots.ensure(snapshotIdentifier, [&] {
+        snapshot = m_snapshots.ensure(snapshotIdentifier, [&] {
+            isNewEntry = true;
             return RemoteSnapshot::create(rootFrameIdentifier);
-        });
-        snapshot = result.iterator->value.ptr();
-        isNewEntry = result.isNewEntry;
+        }).iterator->value.ptr();
     }
     // Only one frame can be the root.
     if (snapshot->rootFrameIdentifier() != rootFrameIdentifier)
@@ -770,7 +795,8 @@ void GPUProcess::sinkCompletedSnapshotToPDF(RemoteSnapshotIdentifier identifier,
 
 void GPUProcess::sinkCompletedSnapshotToBitmap(RemoteSnapshotIdentifier identifier, FrameIdentifier rootFrameIdentifier, CompletionHandler<void(std::optional<WebCore::ShareableBitmap::Handle>&&)>&& completionHandler)
 {
-    takeSnapshotWhenComplete(identifier, rootFrameIdentifier, [rootFrameIdentifier, completionHandler = WTF::move(completionHandler)](RefPtr<RemoteSnapshot>&& snapshot) mutable {
+    takeSnapshotWhenComplete(identifier, rootFrameIdentifier, [rootFrameIdentifier, completionHandler = WTF::move(completionHandler)](RefPtr<RemoteSnapshot>&& snapshotMoveIn) mutable {
+        const RefPtr snapshot = WTF::move(snapshotMoveIn);
         if (!snapshot) {
             completionHandler({ });
             return;
@@ -783,7 +809,8 @@ void GPUProcess::sinkCompletedSnapshotToBitmap(RemoteSnapshotIdentifier identifi
 
 void GPUProcess::sinkCompletedSnapshotToIOSurface(RemoteSnapshotIdentifier identifier, float scale, const ColorSpace& colorSpace, FrameIdentifier rootFrameIdentifier, CompletionHandler<void(std::optional<ImageBufferBackendHandle>&&)>&& completionHandler)
 {
-    takeSnapshotWhenComplete(identifier, rootFrameIdentifier, [identifier, scale, colorSpace, rootFrameIdentifier, completionHandler = WTF::move(completionHandler)](RefPtr<RemoteSnapshot>&& snapshot) mutable {
+    takeSnapshotWhenComplete(identifier, rootFrameIdentifier, [identifier, scale, colorSpace, rootFrameIdentifier, completionHandler = WTF::move(completionHandler)](RefPtr<RemoteSnapshot>&& snapshotMoveIn) mutable {
+        const RefPtr snapshot = WTF::move(snapshotMoveIn);
         if (!snapshot) {
             completionHandler({ });
             return;
@@ -863,7 +890,7 @@ void GPUProcess::setOrientationForMediaCapture(WebCore::IntDegrees orientation)
         manager->setOrientation(orientation);
 #endif
 
-    for (auto& connection : m_webProcessConnections.values())
+    for (Ref connection : borrow(m_webProcessConnections).values())
         connection->setOrientationForMediaCapture(orientation);
 }
 
@@ -883,7 +910,7 @@ void GPUProcess::rotationAngleForCaptureDeviceChanged(const String& persistentId
     if (RefPtr manager = m_capturePreviewManager)
         manager->rotationAngleForCaptureDeviceChanged(persistentId, rotation);
 #endif
-    for (auto& connection : m_webProcessConnections.values())
+    for (Ref connection : borrow(m_webProcessConnections).values())
         connection->rotationAngleForCaptureDeviceChanged(persistentId, rotation);
 }
 
@@ -949,14 +976,14 @@ bool GPUProcess::setUpCapturePreviewEnvironment(WebCore::PageIdentifier pageIden
         return false;
     }
 
-#if PLATFORM(IOS_FAMILY) || ENABLE(EXTENSION_CAPABILITIES)
+#if PLATFORM(IOS_FAMILY) || ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     auto isConnectionForPage = [&](GPUConnectionToWebProcess& connection) {
 #if HAVE(AUDIT_TOKEN)
         if (connection.presentingApplicationAuditTokens().contains(pageIdentifier))
             return true;
 #endif
-#if ENABLE(EXTENSION_CAPABILITIES)
-        if (!connection.mediaPlaybackEnvironment(pageIdentifier).isEmpty())
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+        if (connection.mediaPlaybackEnvironment(pageIdentifier))
             return true;
 #endif
         UNUSED_PARAM(connection);
@@ -971,9 +998,9 @@ bool GPUProcess::setUpCapturePreviewEnvironment(WebCore::PageIdentifier pageIden
     }
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES) && !PLATFORM(IOS_FAMILY_SIMULATOR)
-    String mediaEnvironment = pageConnection ? pageConnection->mediaPlaybackEnvironment(pageIdentifier) : String { };
-    bool hasMediaEnvironment = !mediaEnvironment.isEmpty();
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+    RetainPtr mediaEnvironment = pageConnection ? pageConnection->mediaPlaybackEnvironment(pageIdentifier) : nullptr;
+    bool hasMediaEnvironment = !!mediaEnvironment;
     WebCore::RealtimeMediaSourceCenter::singleton().setCurrentMediaEnvironment(WTF::move(mediaEnvironment));
     if (!hasMediaEnvironment && !WebCore::RealtimeMediaSourceCenter::singleton().hasIdentity() && hasCamera
         && WTF::processHasEntitlement("com.apple.developer.web-browser-engine.rendering"_s)) {
@@ -993,7 +1020,7 @@ bool GPUProcess::setUpCapturePreviewEnvironment(WebCore::PageIdentifier pageIden
     if (hasPresentingApplication)
         pageConnection->providePresentingApplicationPID(pageIdentifier);
     else {
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
         bool usesMediaCapabilityGrants = pageConnection && pageConnection->sharedPreferencesForWebProcessValue().mediaCapabilityGrantsEnabled;
 #else
         bool usesMediaCapabilityGrants = false;
@@ -1166,12 +1193,8 @@ void GPUProcess::addSession(PAL::SessionID sessionID, GPUProcessSessionParameter
 
 void GPUProcess::removeSession(PAL::SessionID sessionID)
 {
-    auto findResult = m_sessions.find(sessionID);
-    if (findResult == m_sessions.end()) {
+    if (!m_sessions.remove(sessionID))
         ASSERT_NOT_REACHED("Invalid SessionID");
-        return;
-    }
-    m_sessions.remove(findResult);
 }
 
 const String& GPUProcess::mediaCacheDirectory(PAL::SessionID sessionID) const
@@ -1252,10 +1275,17 @@ void GPUProcess::terminateWebProcess(WebCore::ProcessIdentifier identifier, IPC:
     protect(parentProcessConnection())->send(Messages::GPUProcessProxy::TerminateWebProcess(identifier, invalidMessageName), 0);
 }
 
+#if ENABLE(MODEL_PROCESS)
+void GPUProcess::terminateModelProcess(IPC::MessageName invalidMessageName)
+{
+    protect(parentProcessConnection())->send(Messages::GPUProcessProxy::TerminateModelProcess(invalidMessageName), 0);
+}
+#endif
+
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
 void GPUProcess::processIsStartingToCaptureAudio(GPUConnectionToWebProcess& process)
 {
-    for (auto& connection : m_webProcessConnections.values())
+    for (Ref connection : borrow(m_webProcessConnections).values())
         connection->processIsStartingToCaptureAudio(process);
 }
 #endif

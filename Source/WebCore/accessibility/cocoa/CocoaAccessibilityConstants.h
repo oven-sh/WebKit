@@ -440,6 +440,10 @@
 #define NSAccessibilitySelectTextAmbiguityResolutionClosestBeforeSelection @"AXSelectTextAmbiguityResolutionClosestBeforeSelection"
 #define NSAccessibilitySelectTextAmbiguityResolutionClosestToSelection @"AXSelectTextAmbiguityResolutionClosestToSelection"
 #define NSAccessibilitySelectTextReplacementString @"AXSelectTextReplacementString"
+#define NSAccessibilityReplaceRangeWithTextParameterizedAttribute @"AXReplaceRangeWithText"
+#define NSAccessibilityReplacementRangeKey @"AXReplacementRange"
+#define NSAccessibilityReplacementStringKey @"AXReplacementString"
+#define NSAccessibilityReplacementTextKey @"AXReplacementText"
 #define NSAccessibilitySelectTextSearchStrings @"AXSelectTextSearchStrings"
 #define NSAccessibilitySelectTextWithCriteriaParameterizedAttribute @"AXSelectTextWithCriteria"
 
@@ -508,6 +512,7 @@
 //
 
 #define NSAccessibilityMathBaseAttribute @"AXMathBase"
+#define NSAccessibilityMathEncloseNotationAttribute @"AXMathEncloseNotation"
 #define NSAccessibilityMathFencedCloseAttribute @"AXMathFencedClose"
 #define NSAccessibilityMathFencedOpenAttribute @"AXMathFencedOpen"
 #define NSAccessibilityMathFractionDenominatorAttribute @"AXMathFractionDenominator"

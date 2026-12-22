@@ -27,12 +27,15 @@
 #include "CSSAnimation.h"
 
 #include "AnimationEffect.h"
+#include "AnimationTrigger.h"
+#include "AnimationTriggersController.h"
 #include "CSSAnimationEvent.h"
 #include "DocumentTimeline.h"
 #include "InspectorInstrumentation.h"
 #include "KeyframeEffect.h"
 #include "StyleComputedStyle.h"
 #include "StyleOriginatedTimelinesController.h"
+#include "StyleSingleAnimationTrigger.h"
 #include "ViewTimeline.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -90,6 +93,13 @@ void CSSAnimation::syncPropertiesWithBackingAnimation()
     // is updated first, so e.g. a change to animation-play-state applies to the
     // simultaneously-applied timeline specified in animation-timeline.
     syncStyleOriginatedTimeline();
+
+    auto wasAwaitingTrigger = isAwaitingTrigger();
+    syncTrigger();
+    // An animation that is no longer a triggered animation before its trigger activated applies
+    // its animation-play-state anew since it was only held paused by its trigger.
+    if (wasAwaitingTrigger && !isAwaitingTrigger())
+        m_lastStyleOriginatedPlayState = std::nullopt;
 
     auto animation = m_backingStyleAnimation;
     RefPtr animationEffect = effect();
@@ -174,8 +184,9 @@ void CSSAnimation::syncPropertiesWithBackingAnimation()
                 // If at any time, including when the animation is first generated, the resolved value of
                 // animation-play-state corresponding to an animation is newly running, the implementation
                 // must run the procedure to play an animation for the given animation with the auto-rewind
-                // flag set to false.
-                play(WebAnimation::AutoRewind::No);
+                // flag set to false. An animation awaiting its trigger only plays once triggered.
+                if (!isAwaitingTrigger())
+                    play(WebAnimation::AutoRewind::No);
             } else if (playState() != WebAnimation::PlayState::Idle) {
                 // If at any time, including when the animation is first generated, the resolved value of
                 // animation-play-state corresponding to an animation is newly paused, the implementation
@@ -190,6 +201,43 @@ void CSSAnimation::syncPropertiesWithBackingAnimation()
     }
 
     unsuspendEffectInvalidation();
+}
+
+bool CSSAnimation::hasStyleOriginatedTrigger() const
+{
+    return !m_overriddenProperties.contains(Property::Trigger) && !m_backingStyleAnimation.trigger().isNone();
+}
+
+bool CSSAnimation::isAwaitingTrigger() const
+{
+    if (!hasStyleOriginatedTrigger())
+        return StyleOriginatedAnimation::isAwaitingTrigger();
+    return !isTriggerDisarmed() && !hasBeenTriggered();
+}
+
+std::pair<AnimationTriggerAction, AnimationTriggerAction> CSSAnimation::triggerActions() const
+{
+    if (!hasStyleOriginatedTrigger())
+        return StyleOriginatedAnimation::triggerActions();
+
+    // FIXME: support multiple named triggers.
+    auto& actions = m_backingStyleAnimation.trigger()[0].actions;
+    if (actions.isEmpty() || actions.size() > 2)
+        return { AnimationTriggerAction::None, AnimationTriggerAction::None };
+
+    auto toAction = [](const Style::AnimationAction& action) {
+        return WTF::switchOn(action,
+            [](CSS::Keyword::None) { return AnimationTriggerAction::None; },
+            [](CSS::Keyword::Play) { return AnimationTriggerAction::Play; },
+            [](CSS::Keyword::PlayOnce) { return AnimationTriggerAction::PlayOnce; },
+            [](CSS::Keyword::PlayForwards) { return AnimationTriggerAction::PlayForwards; },
+            [](CSS::Keyword::PlayBackwards) { return AnimationTriggerAction::PlayBackwards; },
+            [](CSS::Keyword::Pause) { return AnimationTriggerAction::Pause; },
+            [](CSS::Keyword::Reset) { return AnimationTriggerAction::Reset; },
+            [](CSS::Keyword::Replay) { return AnimationTriggerAction::Replay; }
+        );
+    };
+    return { toAction(actions[0]), actions.size() > 1 ? toAction(actions[1]) : AnimationTriggerAction::None };
 }
 
 AnimationPlayState CSSAnimation::backingAnimationPlayState() const
@@ -253,9 +301,32 @@ void CSSAnimation::syncStyleOriginatedTimeline()
     unsuspendEffectInvalidation();
 }
 
+void CSSAnimation::syncTrigger()
+{
+    if (m_overriddenProperties.contains(Property::Trigger))
+        return;
+
+    if (m_backingStyleAnimation.trigger().isNone() || isTriggerDisarmed()) {
+        setTrigger(nullptr);
+        return;
+    }
+
+    ASSERT(owningElement());
+    Ref document = owningElement()->element->document();
+
+    CheckedRef animationTriggersController = document->ensureAnimationTriggersController();
+    animationTriggersController->resolveScopedTimelineForAnimation(*this);
+}
+
 void CSSAnimation::scopedTimelineWasResolved(RefPtr<ScrollTimeline>&& timeline)
 {
     setTimeline(WTF::move(timeline));
+}
+
+void CSSAnimation::scopedTriggerWasResolved(RefPtr<AnimationTrigger>&& trigger)
+{
+    if (hasStyleOriginatedTrigger() && !isTriggerDisarmed())
+        setTrigger(WTF::move(trigger));
 }
 
 AnimationTimeline* CSSAnimation::bindingsTimeline() const
@@ -413,6 +484,11 @@ void CSSAnimation::effectKeyframesWereSetUsingBindings()
 void CSSAnimation::effectCompositeOperationWasSetUsingBindings()
 {
     m_overriddenProperties.add(Property::CompositeOperation);
+}
+
+void CSSAnimation::triggerWasSetUsingBindings()
+{
+    m_overriddenProperties.add(Property::Trigger);
 }
 
 void CSSAnimation::keyframesRuleDidChange()

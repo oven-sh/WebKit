@@ -12,6 +12,7 @@ PASS Updating CSSTranslate.z to a percent throws a TypeError
 PASS CSSTranslate can be constructed from two length or percent coordinates
 PASS CSSTranslate can be constructed from three length or percent coordinates
 PASS CSSTranslate can be constructed from CSSMathValues
+FAIL CSSTranslate can be constructed from mixed length-percentage CSSMathValues Type error
 PASS CSSTranslate.x can be updated to a length
 PASS CSSTranslate.x can be updated to a percent
 PASS CSSTranslate.x can be updated to a CSSMathValue

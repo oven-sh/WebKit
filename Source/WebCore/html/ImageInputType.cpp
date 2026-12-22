@@ -118,10 +118,8 @@ RenderPtr<RenderElement> ImageInputType::createInputRenderer(UniqueRef<Style::Co
 void ImageInputType::attributeChanged(const QualifiedName& name)
 {
     if (name == altAttr) {
-        if (RefPtr element = this->element()) {
-            if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(element->renderer()))
-                renderImage->updateAltText();
-        }
+        if (RefPtr element = this->element())
+            element->invalidateRendererState();
     } else if (name == srcAttr) {
         if (RefPtr element = this->element()) {
             if (element->renderer())
@@ -146,12 +144,11 @@ void ImageInputType::attach()
     if (imageLoader->hasPendingBeforeLoadEvent())
         return;
 
-    CheckedRef imageResource = renderer->imageResource();
-    imageResource->setCachedImage(protect(imageLoader->image()));
+    renderer->setImage(imageLoader->styleImage());
 
     // If we have no image at all because we have no src attribute, set
     // image height and width for the alt text instead.
-    if (!imageLoader->image() && !imageResource->cachedImage())
+    if (!imageLoader->image() && !renderer->cachedImage())
         renderer->setImageSizeForAltText();
 }
 

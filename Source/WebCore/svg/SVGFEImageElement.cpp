@@ -35,7 +35,6 @@
 #include "LegacyRenderSVGResourceFEImage.h"
 #include "NativeImage.h"
 #include "RenderElementStyleInlines.h"
-#include "RenderImageResource.h"
 #include "RenderLayer.h"
 #include "RenderLayerInlines.h"
 #include "RenderLayerModelObject.h"
@@ -50,6 +49,7 @@
 #include "SVGTransformComputation.h"
 #include "SVGVisitedRendererTracking.h"
 #include "Settings.h"
+#include "StyleCachedImage.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -87,11 +87,17 @@ bool SVGFEImageElement::renderingTaintsOrigin() const
     return image && image->renderingTaintsOrigin();
 }
 
+bool SVGFEImageElement::isOriginClean(SecurityOrigin& origin) const
+{
+    RefPtr cachedImage = m_cachedImage;
+    return !cachedImage || cachedImage->isOriginClean(&origin);
+}
+
 void SVGFEImageElement::clearResourceReferences()
 {
     if (RefPtr cachedImage = std::exchange(m_cachedImage, nullptr))
         cachedImage->removeClient(*this);
-    updateImageResource();
+    updateRendererImage();
 
     removeElementReference();
 }
@@ -100,6 +106,7 @@ void SVGFEImageElement::requestImageResource()
 {
     ResourceLoaderOptions options = CachedResourceLoader::defaultCachedResourceOptions();
     options.contentSecurityPolicyImposition = isInUserAgentShadowTree() ? ContentSecurityPolicyImposition::SkipPolicyCheck : ContentSecurityPolicyImposition::DoPolicyCheck;
+    options.sameOriginDataURLFlag = SameOriginDataURLFlag::Set;
 
     CachedResourceRequest request(ResourceRequest(protect(document())->encodingParseURL(href())), options);
     request.setInitiator(*this);
@@ -107,7 +114,7 @@ void SVGFEImageElement::requestImageResource()
 
     if (RefPtr cachedImage = m_cachedImage)
         cachedImage->addClient(*this);
-    updateImageResource();
+    updateRendererImage();
 }
 
 String SVGFEImageElement::imageSourceURL() const
@@ -123,25 +130,33 @@ RenderPtr<RenderElement> SVGFEImageElement::createElementRenderer(UniqueRef<Styl
     return createRenderer<LegacyRenderSVGResourceFEImage>(*this, WTF::move(style));
 }
 
-RenderImageResource* SVGFEImageElement::imageResource() const
+RefPtr<Style::Image> SVGFEImageElement::rendererStyleImage() const
 {
-    if (is<RenderSVGResourceFEImage>(renderer()))
-        return &downcast<RenderSVGResourceFEImage>(*renderer()).imageResource();
-    if (is<LegacyRenderSVGResourceFEImage>(renderer()))
-        return &downcast<LegacyRenderSVGResourceFEImage>(*renderer()).imageResource();
+    if (CheckedPtr renderer = dynamicDowncast<RenderSVGResourceFEImage>(this->renderer()))
+        return renderer->styleImage();
+    if (CheckedPtr renderer = dynamicDowncast<LegacyRenderSVGResourceFEImage>(this->renderer()))
+        return renderer->styleImage();
     return nullptr;
 }
 
-void SVGFEImageElement::updateImageResource()
+void SVGFEImageElement::updateRendererImage()
 {
-    if (CheckedPtr imageResource = this->imageResource())
-        imageResource->setCachedImage(protect(m_cachedImage));
+    if (RefPtr cachedImage = m_cachedImage) {
+        if (!m_styleImage || m_styleImage->cachedImage() != cachedImage)
+            m_styleImage = Style::CachedImage::create(*cachedImage, protect(document())->encodingParseURL(imageSourceURL()), { Style::SVGReferencingMode::AnimatedImageDocument });
+    } else
+        m_styleImage = nullptr;
+
+    if (CheckedPtr renderer = dynamicDowncast<RenderSVGResourceFEImage>(this->renderer()))
+        renderer->setImage(RefPtr { m_styleImage });
+    else if (CheckedPtr renderer = dynamicDowncast<LegacyRenderSVGResourceFEImage>(this->renderer()))
+        renderer->setImage(RefPtr { m_styleImage });
 }
 
 void SVGFEImageElement::didAttachRenderers()
 {
     SVGFilterPrimitiveStandardAttributes::didAttachRenderers();
-    updateImageResource();
+    updateRendererImage();
 }
 
 void SVGFEImageElement::buildPendingResource()
@@ -320,8 +335,7 @@ RefPtr<FilterEffect> SVGFEImageElement::imageEffect(const GraphicsContext& desti
 
     // An <feImage> without a renderer, such as one in a display: none subtree, has no image to show.
     CheckedPtr renderer = this->renderer();
-    CheckedPtr imageResource = this->imageResource();
-    RefPtr styleImage = imageResource ? imageResource->styleImage() : nullptr;
+    RefPtr styleImage = rendererStyleImage();
     if (!styleImage || !styleImage->canDraw(*renderer))
         return emptyEffect();
 

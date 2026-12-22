@@ -53,6 +53,7 @@ public:
     NODELETE void effectTimingWasUpdatedUsingBindings(const OptionalEffectTiming&);
     NODELETE void effectKeyframesWereSetUsingBindings();
     NODELETE void effectCompositeOperationWasSetUsingBindings();
+    NODELETE void triggerWasSetUsingBindings();
     void keyframesRuleDidChange();
     void updateKeyframesIfNeeded(const Style::ComputedStyle* oldStyle, const Style::ComputedStyle& newStyle, const Style::ResolutionContext&);
 
@@ -64,6 +65,11 @@ public:
     void setBackingStyleAnimation(const Style::Animation&, Style::ZoomFactor);
 
     void scopedTimelineWasResolved(RefPtr<ScrollTimeline>&&);
+    void scopedTriggerWasResolved(RefPtr<AnimationTrigger>&&);
+
+    void syncTrigger();
+    bool hasStyleOriginatedTrigger() const;
+    bool isAwaitingTrigger() const final;
 
 private:
     CSSAnimation(const Styleable&, Style::ScopedName&&, Style::Animation&&, Style::ZoomFactor);
@@ -72,6 +78,7 @@ private:
 
     void syncPropertiesWithBackingAnimation() final;
     AnimationPlayState backingAnimationPlayState() const final;
+    std::pair<AnimationTriggerAction, AnimationTriggerAction> triggerActions() const final;
     TimingFunction* backingAnimationTimingFunction() const final;
     Ref<StyleOriginatedAnimationEvent> createEvent(const AtomString& eventType, std::optional<Seconds> scheduledTime, double elapsedTime, const std::optional<Style::PseudoElementIdentifier>&) final;
 
@@ -99,6 +106,7 @@ private:
         Timeline = 1 << 10,
         RangeStart = 1 << 11,
         RangeEnd = 1 << 12,
+        Trigger = 1 << 13,
     };
 
     Style::ScopedName m_animationName;

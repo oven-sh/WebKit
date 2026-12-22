@@ -30,6 +30,7 @@
 #include "SVGPathStringBuilder.h"
 #include <numbers>
 #include <wtf/MathExtras.h>
+#include <wtf/UniqueRef.h>
 
 static const float gOneOverThree = 1 / 3.f;
 
@@ -43,18 +44,18 @@ bool SVGPathParser::parse(SVGPathSource& source, SVGPathConsumer& consumer, Path
 
 bool SVGPathParser::parseToByteStream(SVGPathSource& source, SVGPathByteStream& byteStream, PathParsingMode mode, bool checkForInitialMoveTo)
 {
-    SVGPathByteStreamBuilder builder(byteStream);
+    auto builder = makeUniqueRef<SVGPathByteStreamBuilder>();
     auto result = parse(source, builder, mode, checkForInitialMoveTo);
-    byteStream.shrinkToFit();
+    byteStream = builder->takeByteStream();
     return result;
 }
 
 bool SVGPathParser::parseToString(SVGPathSource& source, String& result, PathParsingMode mode, bool checkForInitialMoveTo)
 {
-    SVGPathStringBuilder builder;
+    auto builder = makeUniqueRef<SVGPathStringBuilder>();
     SVGPathParser parser(builder, source, mode);
     bool ok = parser.parsePathData(checkForInitialMoveTo);
-    result = builder.result();
+    result = builder->result();
     return ok;
 }
 

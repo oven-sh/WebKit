@@ -1025,7 +1025,7 @@ void JSPromise::resolvePromise(JSGlobalObject* globalObject, VM& vm, JSValue res
     JSValue error;
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        then = resolutionObject->get(globalObject, vm.propertyNames->then);
+        then = resolutionObject->get(globalObject, Identifiers::thenAtom());
         if (catchScope.exception()) [[unlikely]] {
             error = catchScope.exception()->value();
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]]
@@ -1348,7 +1348,7 @@ void JSPromise::resolveWithInternalMicrotaskForAsyncAwait(JSGlobalObject* global
         JSValue error;
         {
             auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-            constructor = promise->get(globalObject, vm.propertyNames->constructor);
+            constructor = promise->get(globalObject, Identifiers::constructorAtom());
             if (catchScope.exception()) [[unlikely]] {
                 error = catchScope.exception()->value();
                 if (!catchScope.clearExceptionExceptTermination()) [[unlikely]]
@@ -1397,7 +1397,7 @@ void JSPromise::resolveWithInternalMicrotask(JSGlobalObject* globalObject, VM& v
     JSValue error;
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        then = resolutionObject->get(globalObject, vm.propertyNames->then);
+        then = resolutionObject->get(globalObject, Identifiers::thenAtom());
         if (catchScope.exception()) [[unlikely]] {
             error = catchScope.exception()->value();
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]]
@@ -1454,7 +1454,7 @@ bool JSPromise::isThenFastAndNonObservable()
         return false;
 
     VM& vm = globalObject->vm();
-    if (getDirectOffset(vm, vm.propertyNames->then) != invalidOffset)
+    if (getDirectOffset(vm, Identifiers::thenAtom()) != invalidOffset)
         return false;
 
     return true;
@@ -1470,7 +1470,7 @@ JSObject* promiseSpeciesConstructor(JSGlobalObject* globalObject, JSObject* this
             return globalObject->promiseConstructor();
     }
 
-    JSValue constructor = thisObject->get(globalObject, vm.propertyNames->constructor);
+    JSValue constructor = thisObject->get(globalObject, Identifiers::constructorAtom());
     RETURN_IF_EXCEPTION(scope, { });
 
     if (constructor.isUndefined())
@@ -1481,7 +1481,7 @@ JSObject* promiseSpeciesConstructor(JSGlobalObject* globalObject, JSObject* this
         return { };
     }
 
-    constructor = asObject(constructor)->get(globalObject, vm.propertyNames->speciesSymbol);
+    constructor = asObject(constructor)->get(globalObject, Identifiers::speciesSymbol());
     RETURN_IF_EXCEPTION(scope, { });
 
     if (constructor.isUndefinedOrNull())
@@ -1498,11 +1498,11 @@ Structure* createPromiseCapabilityObjectStructure(VM& vm, JSGlobalObject& global
 {
     Structure* structure = globalObject.structureCache().emptyObjectStructureForPrototype(&globalObject, globalObject.objectPrototype(), JSFinalObject::defaultInlineCapacity);
     PropertyOffset offset;
-    structure = Structure::addPropertyTransition(vm, structure, vm.propertyNames->resolve, 0, offset);
+    structure = Structure::addPropertyTransition(vm, structure, Identifiers::resolveAtom(), 0, offset);
     RELEASE_ASSERT(offset == promiseCapabilityResolvePropertyOffset);
-    structure = Structure::addPropertyTransition(vm, structure, vm.propertyNames->reject, 0, offset);
+    structure = Structure::addPropertyTransition(vm, structure, Identifiers::rejectAtom(), 0, offset);
     RELEASE_ASSERT(offset == promiseCapabilityRejectPropertyOffset);
-    structure = Structure::addPropertyTransition(vm, structure, vm.propertyNames->promise, 0, offset);
+    structure = Structure::addPropertyTransition(vm, structure, Identifiers::promiseAtom(), 0, offset);
     RELEASE_ASSERT(offset == promiseCapabilityPromisePropertyOffset);
     return structure;
 }
@@ -1544,7 +1544,7 @@ JSObject* JSPromise::promiseResolve(JSGlobalObject* globalObject, JSObject* cons
             if (constructor == promise->realm()->promiseConstructor())
                 return promise;
         } else {
-            auto property = promise->get(globalObject, vm.propertyNames->constructor);
+            auto property = promise->get(globalObject, Identifiers::constructorAtom());
             RETURN_IF_EXCEPTION(scope, { });
 
             if (property == constructor)

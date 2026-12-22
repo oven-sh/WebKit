@@ -59,6 +59,16 @@ templates:
       platform: '*'
       os: macOS Golden Gate 27.2-26B123
       device: 'Mac14,12'
+  golden-gate-m1ultra:
+    worker:
+      platform: '*'
+      os: macOS Golden Gate 27.2-26B123
+      device: 'Mac13,2'
+  golden-gate-m4:
+    worker:
+      platform: '*'
+      os: macOS Golden Gate 27.2-26B123
+      device: 'Mac16,10'
   golden-gate-m4pro:
     worker:
       platform: '*'
@@ -91,34 +101,11 @@ templates:
   playstation:
     worker:
       platform: playstation
-  igalia-gtk-big:
+  linux-x86_64-hetzner:
     worker:
-      platform: gtk
-      cpus: 32
-  igalia-gtk-medium:
-    worker:
-      platform: gtk
-      cpus: 16
-  igalia-gtk-tiny:
-    worker:
-      platform: gtk
-      cpus: 4
-  igalia-wpe-big:
-    worker:
-      platform: wpe
-      cpus: 32
-  igalia-wpe-medium:
-    worker:
-      platform: wpe
-      cpus: 16
-  igalia-wpe-small:
-    worker:
-      platform: wpe
-      cpus: 8
-  igalia-wpe-tiny:
-    worker:
-      platform: wpe
-      cpus: 4
+      os: Linux
+      architecture: x86_64
+      fleet: hetzner
   win-build:
     worker:
       platform: win
@@ -133,50 +120,15 @@ templates:
 workers:
   $flatten:
     $map:
-      - {name: igalia1-gtk-wk2-ews, template: igalia-gtk-medium, tag: gtk-clang}
-      - {name: igalia2-gtk-wk2-ews, template: igalia-gtk-medium, tag: gtk-clang}
-      - {name: igalia3-gtk-wk2-ews, template: igalia-gtk-tiny}
-      - {name: igalia4-gtk-wk2-ews, template: igalia-gtk-tiny}
-      - {name: igalia5-gtk-wk2-ews, template: igalia-gtk-big}
-      - {name: igalia6-gtk-wk2-ews, template: igalia-gtk-big}
-      - {name: igalia7-gtk-wk2-ews, template: igalia-gtk-big}
-      - {name: igalia8-gtk-wk2-ews, template: igalia-gtk-big}
-      - {name: igalia9-gtk-wk2-ews, template: igalia-gtk-big}
-      - {name: igalia10-gtk-wk2-ews, template: igalia-gtk-big}
-      - {name: igalia11-gtk-wk2-ews, template: igalia-gtk-big}
-      - {name: igalia12-gtk-wk2-ews, template: igalia-gtk-big}
-      - {name: igalia13-gtk-wk2-ews, template: igalia-gtk-medium, tag: gtk-clang}
-      - {name: igalia14-gtk-wk2-ews, template: igalia-gtk-tiny}
-      - {name: igalia15-gtk-wk2-ews, template: igalia-gtk-tiny}
-      - {name: aperez-gtk-ews, template: igalia-gtk-medium, tag: gtk-clang}
-      - {name: csaavedra-gtk-ews, template: igalia-gtk-medium, tag: gtk-clang}
-      - {name: igalia-wpe-ews, template: igalia-wpe-medium}
-      - {name: igalia2-wpe-ews, template: igalia-wpe-medium}
-      - {name: igalia3-wpe-ews, template: igalia-wpe-medium}
-      - {name: igalia4-wpe-ews, template: igalia-wpe-big}
-      - {name: igalia5-wpe-ews, template: igalia-wpe-big}
-      - {name: igalia6-wpe-ews, template: igalia-wpe-big}
-      - {name: igalia7-wpe-ews, template: igalia-wpe-big}
-      - {name: igalia8-wpe-ews, template: igalia-wpe-big}
-      - {name: igalia9-wpe-ews, template: igalia-wpe-big}
-      - {name: igalia10-wpe-ews, template: igalia-wpe-big}
-      - {name: igalia11-wpe-ews, template: igalia-wpe-big}
-      - {name: igalia12-wpe-ews, template: igalia-wpe-tiny}
-      - {name: igalia13-wpe-ews, template: igalia-wpe-tiny}
-      - {name: igalia14-wpe-ews, template: igalia-wpe-tiny}
-      - {name: igalia15-wpe-ews, template: igalia-wpe-tiny}
-      - {name: igalia16-wpe-ews, template: igalia-gtk-medium, tag: gtk-gcc}
-      - {name: igalia17-wpe-ews, template: igalia-gtk-medium, tag: gtk-gcc}
-      - {name: igalia18-wpe-ews, template: igalia-gtk-medium, tag: gtk-gcc}
-      - {name: igalia19-wpe-ews, template: igalia-gtk-medium, tag: gtk-gcc}
-      - {name: igalia20-wpe-ews, template: igalia-wpe-medium}
-      - {name: igalia21-wpe-ews, template: igalia-wpe-medium}
-      - {name: igalia22-wpe-ews, template: igalia-wpe-medium}
-      - {name: igalia23-wpe-ews, template: igalia-wpe-small}
-      - {name: igalia24-wpe-ews, template: igalia-wpe-small}
-      - {name: igalia25-wpe-ews, template: igalia-wpe-small}
-      - {name: igalia26-wpe-ews, template: igalia-wpe-small}
-      - {name: aperez-wpe-ews, template: igalia-wpe-medium}
+      - {template: linux-x86_64-hetzner, prefix: igalia-ews, first: 101, count: 20, tag: gtk-build-ews, platform: gtk}
+      - {template: linux-x86_64-hetzner, prefix: igalia-ews, first: 121, count: 10, tag: gtk-gtk3-gcc-build-ews, platform: gtk}
+      - {template: linux-x86_64-hetzner, prefix: igalia-ews, first: 141, count: 20, tag: gtk-wk2-tests-ews, platform: gtk}
+      - {template: linux-x86_64-hetzner, prefix: igalia-ews, first: 161, count: 10, tag: api-tests-gtk-ews, platform: gtk}
+      - {template: linux-x86_64-hetzner, prefix: igalia-ews, first: 201, count: 20, tag: wpe-build-ews, platform: wpe}
+      - {template: linux-x86_64-hetzner, prefix: igalia-ews, first: 221, count: 20, tag: wpe-wk2-tests-ews, platform: wpe}
+      - {template: linux-x86_64-hetzner, prefix: igalia-ews, first: 241, count: 10, tag: api-tests-wpe-ews, platform: wpe}
+      - {template: linux-x86_64-hetzner, prefix: igalia-ews, first: 261, count: 10, tag: jsc-tests-wpe-ews, platform: wpe}
+
       - {template: playstation, prefix: playstation-ews-00, first: 1, count: 9}
       - {name: win-bot-001, template: win-build}
       - {name: win-bot-002, template: win-build}
@@ -186,6 +138,14 @@ workers:
       - {name: win-bot-006, template: win-tests}
       - {name: win-bot-007, template: win-build}
       - {name: win-bot-008, template: win-build}
+      - {name: win-bot-009, template: win-build}
+      - {name: win-bot-010, template: win-build}
+      - {name: win-bot-011, template: win-build}
+      - {name: win-bot-012, template: win-build}
+      - {name: win-bot-013, template: win-tests}
+      - {name: win-bot-014, template: win-tests}
+      - {name: win-bot-015, template: win-tests}
+      - {name: win-bot-016, template: win-tests}
       - {name: webkit-cq-01, template: golden-gate-m4pro, tag: webkit-cq}
       - {name: webkit-cq-02, template: golden-gate-m4pro, tag: webkit-cq}
       - {name: webkit-cq-03, template: golden-gate-m4pro, tag: webkit-cq}
@@ -305,9 +265,9 @@ workers:
       - {name: ews209, template: golden-gate-m4pro}
       - {name: ews210, template: golden-gate-m4pro}
       - {name: ews211, template: golden-gate-m4pro}
-      - {name: ews212, template: tahoe-m4pro}
+      - {name: ews212, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
       - {name: ews213, template: golden-gate-m4pro}
-      - {name: ews214, template: tahoe-m4pro}
+      - {name: ews214, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
       - {name: ews216, template: disconnected}
       - {name: ews217, template: golden-gate-m1}
       - {name: ews218, template: golden-gate-m1}
@@ -323,18 +283,18 @@ workers:
       - {name: ews228, template: golden-gate-m2pro}
       - {name: ews229, template: golden-gate-m2pro}
       - {name: ews230, template: golden-gate-m2pro}
-      - {name: ews237, template: tahoe-m4pro}
+      - {name: ews237, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
       - {name: ews238, template: golden-gate-m2pro}
       - {name: ews239, template: golden-gate-m2pro}
       - {name: ews240, template: golden-gate-m2pro}
       - {name: ews243, template: golden-gate-m2pro}
       - {name: ews244, template: golden-gate-m2pro}
       - {name: ews245, template: golden-gate-m2pro}
-      - {name: ews246, template: tahoe-m4pro}
-      - {name: ews247, template: tahoe-m4pro}
-      - {name: ews248, template: tahoe-m4pro}
-      - {name: ews249, template: tahoe-m4pro}
-      - {name: ews250, template: tahoe-m4pro}
+      - {name: ews246, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews247, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews248, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews249, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews250, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
       - {name: ews251, template: sequoia-macmini-intel}
       - {name: ews252, template: sequoia-macmini-intel}
       - {name: ews254, template: golden-gate-m2pro}
@@ -344,22 +304,22 @@ workers:
       - {name: ews258, template: golden-gate-m2}
       - {name: ews259, template: golden-gate-m2}
       - {name: ews260, template: golden-gate-m4pro}
-      - {name: ews261, template: tahoe-m1ultra}
-      - {name: ews262, template: tahoe-m4pro}
-      - {name: ews263, template: tahoe-m4pro}
-      - {name: ews264, template: tahoe-m4pro}
+      - {name: ews261, template: golden-gate-m1ultra, tag: safer-cpp-m1ultra}
+      - {name: ews262, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews263, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews264, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
       - {name: ews265, template: golden-gate-m2pro}
       - {name: ews266, template: golden-gate-m2pro}
-      - {name: ews2000, template: tahoe-m4pro}
-      - {name: ews2001, template: tahoe-m4pro}
-      - {name: ews2002, template: tahoe-m4pro}
-      - {name: ews2003, template: tahoe-m4pro}
-      - {name: ews2004, template: tahoe-m4pro}
-      - {name: ews2006, template: tahoe-m4pro}
-      - {name: ews2007, template: tahoe-m4}
-      - {name: ews2008, template: tahoe-m4pro}
-      - {name: ews2009, template: tahoe-m4pro}
-      - {name: ews2010, template: tahoe-m4pro}
+      - {name: ews2000, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews2001, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews2002, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews2003, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews2004, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews2006, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews2007, template: golden-gate-m4, tag: safer-cpp-m4}
+      - {name: ews2008, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews2009, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
+      - {name: ews2010, template: golden-gate-m4pro, tag: safer-cpp-m4pro}
       - {template: mac-sequoia-aircloud, prefix: ews, first: 2011, count: 5}
       - {template: mac-tahoe-aws, prefix: ews, first: 3000, count: 5}
       - {template: mac-golden-gate-aws, prefix: ews, first: 3005, count: 37}
@@ -368,15 +328,16 @@ workers:
       then:
         $let:
           tag: {$if: "'tag' in w", then: {$eval: w.tag}, else: {$eval: w.template}}
+          override: {$if: "'platform' in w", then: {platform: {$eval: w.platform}}, else: {}}
         in:
           $if: "'name' in w"
-          then: [{$merge: [{name: {$eval: w.name}, tag: {$eval: tag}}, {$eval: "templates[w.template].worker"}, {$if: "'max_builds' in w", then: {max_builds: {$eval: w.max_builds}}, else: {}}]}]
+          then: [{$merge: [{name: {$eval: w.name}, tag: {$eval: tag}}, {$eval: "templates[w.template].worker"}, {$eval: override}, {$if: "'max_builds' in w", then: {max_builds: {$eval: w.max_builds}}, else: {}}]}]
           else:
             $map: {$eval: "range(0, w.count)"}
             each(i):
               $let:
                 suffix: {$if: "'suffix' in w", then: {$eval: w.suffix}, else: ''}
-              in: {$merge: [{name: "${w.prefix}${w.first + i}${suffix}", tag: {$eval: tag}}, {$if: "'platform' in w", then: {platform: {$eval: w.platform}}, else: {}}, {$eval: "templates[w.template].worker"}]}
+              in: {$merge: [{name: "${w.prefix}${w.first + i}${suffix}", tag: {$eval: tag}}, {$eval: "templates[w.template].worker"}, {$eval: override}]}
       else: [{$merge: [{name: {$eval: w.name}, tag: null}, {$eval: w}]}]
 
 builders:
@@ -421,7 +382,7 @@ builders:
     configuration: release
     architectures: [x86_64]
     triggers: [api-tests-gtk-ews, gtk-wk2-tests-ews]
-    workernames: {$map: {$eval: "range(0, 5)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-clang'\").name"}}
+    workernames: {$map: {$eval: "range(0, 20)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-build-ews'\").name"}}
   - name: GTK-WK2-Tests-EWS
     shortname: gtk-wk2
     icon: testOnly
@@ -429,7 +390,7 @@ builders:
     platform: gtk
     configuration: release
     triggered_by: [gtk-build-ews]
-    workernames: {$map: {$eval: "range(0, 8)"}, each(i): {$eval: "pop(workers, \"tag == 'igalia-gtk-big'\").name"}}
+    workernames: {$map: {$eval: "range(0, 20)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-wk2-tests-ews'\").name"}}
   - name: iOS-26-Build-EWS
     shortname: ios
     icon: buildOnly
@@ -586,24 +547,24 @@ builders:
     shortname: mac-safer-cpp
     icon: buildOnly
     factory: SaferCPPStaticAnalyzerFactory
-    platform: mac-tahoe
+    platform: mac-golden-gate
     configuration: release
     architectures: [arm64]
     workernames:
       $flatten:
-        - {$map: {$eval: "range(0, 10)"}, each(i): {$eval: "pop(workers, \"tag == 'tahoe-m4pro'\").name"}}
-        - {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'tahoe-m1ultra'\").name"}}
-  - name: Apple-iOS-26-Safer-CPP-Checks-EWS
+        - {$map: {$eval: "range(0, 10)"}, each(i): {$eval: "pop(workers, \"tag == 'safer-cpp-m4pro'\").name"}}
+        - {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'safer-cpp-m1ultra'\").name"}}
+  - name: Apple-iOS-27-Safer-CPP-Checks-EWS
     shortname: ios-safer-cpp
     icon: buildOnly
     factory: SaferCPPStaticAnalyzerFactory
-    platform: ios-26
+    platform: ios-27
     configuration: release
     architectures: [arm64]
     workernames:
       $flatten:
-        - {$map: {$eval: "range(0, 10)"}, each(i): {$eval: "pop(workers, \"tag == 'tahoe-m4pro'\").name"}}
-        - {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'tahoe-m4'\").name"}}
+        - {$map: {$eval: "range(0, 10)"}, each(i): {$eval: "pop(workers, \"tag == 'safer-cpp-m4pro'\").name"}}
+        - {$map: {$eval: "range(0, 1)"}, each(i): {$eval: "pop(workers, \"tag == 'safer-cpp-m4'\").name"}}
   - name: watchOS-27-Build-EWS
     shortname: watch
     icon: buildOnly
@@ -670,7 +631,7 @@ builders:
     architectures: [x86_64]
     platform: win
     triggers: [win-tests-ews]
-    workernames: {$map: {$eval: "range(0, 4)"}, each(i): {$eval: "pop(workers, \"tag == 'win-build'\").name"}}
+    workernames: {$map: {$eval: "range(0, 8)"}, each(i): {$eval: "pop(workers, \"tag == 'win-build'\").name"}}
   - name: Win-Tests-EWS
     shortname: win-tests
     icon: testOnly
@@ -679,7 +640,7 @@ builders:
     architectures: [x86_64]
     platform: win
     triggered_by: [win-build-ews]
-    workernames: {$map: {$eval: "range(0, 4)"}, each(i): {$eval: "pop(workers, \"tag == 'win-tests'\").name"}}
+    workernames: {$map: {$eval: "range(0, 8)"}, each(i): {$eval: "pop(workers, \"tag == 'win-tests'\").name"}}
   - name: WPE-Build-EWS
     shortname: wpe
     icon: buildOnly
@@ -688,7 +649,7 @@ builders:
     configuration: release
     architectures: [x86_64]
     triggers: [wpe-wk2-tests-ews, api-tests-wpe-ews, jsc-tests-wpe-ews]
-    workernames: {$map: {$eval: "range(0, 7)"}, each(i): {$eval: "pop(workers, \"tag == 'igalia-wpe-medium'\").name"}}
+    workernames: {$map: {$eval: "range(0, 20)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-build-ews'\").name"}}
   - name: WPE-WK2-Tests-EWS
     shortname: wpe-wk2
     icon: testOnly
@@ -697,7 +658,7 @@ builders:
     configuration: release
     architectures: [x86_64]
     triggered_by: [wpe-build-ews]
-    workernames: {$map: {$eval: "range(0, 8)"}, each(i): {$eval: "pop(workers, \"tag == 'igalia-wpe-big'\").name"}}
+    workernames: {$map: {$eval: "range(0, 20)"}, each(i): {$eval: "pop(workers, \"tag == 'wpe-wk2-tests-ews'\").name"}}
   - name: JSC-Tests-WPE-EWS
     shortname: jsc-wpe
     icon: testOnly
@@ -706,7 +667,7 @@ builders:
     configuration: release
     architectures: [x86_64]
     triggered_by: [wpe-build-ews]
-    workernames: {$map: {$eval: "range(0, 4)"}, each(i): {$eval: "pop(workers, \"tag == 'igalia-wpe-small'\").name"}}
+    workernames: {$map: {$eval: "range(0, 10)"}, each(i): {$eval: "pop(workers, \"tag == 'jsc-tests-wpe-ews'\").name"}}
   - name: GTK-GTK3-GCC-Build-EWS
     shortname: gtk3-gcc
     icon: buildOnly
@@ -714,7 +675,7 @@ builders:
     platform: gtk
     configuration: release
     architectures: [x86_64]
-    workernames: {$map: {$eval: "range(0, 4)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-gcc'\").name"}}
+    workernames: {$map: {$eval: "range(0, 10)"}, each(i): {$eval: "pop(workers, \"tag == 'gtk-gtk3-gcc-build-ews'\").name"}}
   - name: JSC-Tests-x86-64-EWS
     shortname: jsc-x86-64
     icon: testOnly
@@ -757,7 +718,7 @@ builders:
     platform: gtk
     configuration: release
     triggered_by: [gtk-build-ews]
-    workernames: {$map: {$eval: "range(0, 4)"}, each(i): {$eval: "pop(workers, \"tag == 'igalia-gtk-tiny'\").name"}}
+    workernames: {$map: {$eval: "range(0, 10)"}, each(i): {$eval: "pop(workers, \"tag == 'api-tests-gtk-ews'\").name"}}
   - name: API-Tests-WPE-EWS
     shortname: api-wpe
     icon: testOnly
@@ -766,7 +727,7 @@ builders:
     configuration: release
     architectures: [x86_64]
     triggered_by: [wpe-build-ews]
-    workernames: {$map: {$eval: "range(0, 4)"}, each(i): {$eval: "pop(workers, \"tag == 'igalia-wpe-tiny'\").name"}}
+    workernames: {$map: {$eval: "range(0, 10)"}, each(i): {$eval: "pop(workers, \"tag == 'api-tests-wpe-ews'\").name"}}
   - name: Unsafe-Merge-Queue
     shortname: unsafe-merge
     icon: buildAndTest
@@ -800,7 +761,7 @@ unusedWorkers:
 schedulers:
   - type: AnyBranchScheduler
     name: pull_request
-    builderNames: [Bindings-Tests-EWS, GTK-Build-EWS, iOS-26-Build-EWS, iOS-27-Simulator-Build-EWS, JSC-Tests-O3-Debug-arm64-EWS, macOS-Golden-Gate-Debug-Build-EWS, macOS-Golden-Gate-Debug-SwiftExperiments-Build-EWS, macOS-Sequoia-Release-Build-EWS, macOS-Safer-CPP-Checks-EWS, Apple-iOS-26-Safer-CPP-Checks-EWS, Services-EWS, Style-EWS, Style-EWS, tvOS-27-Build-EWS, visionOS-27-Build-EWS, visionOS-27-Simulator-Build-EWS, watchOS-27-Build-EWS, watchOS-27-Simulator-Build-EWS, WPE-Build-EWS, WebKitPerl-Tests-EWS, WebKitPy-Tests-EWS, PlayStation-Build-EWS, Win-Build-EWS, GTK-GTK3-GCC-Build-EWS]
+    builderNames: [Bindings-Tests-EWS, GTK-Build-EWS, iOS-26-Build-EWS, iOS-27-Simulator-Build-EWS, JSC-Tests-O3-Debug-arm64-EWS, macOS-Golden-Gate-Debug-Build-EWS, macOS-Golden-Gate-Debug-SwiftExperiments-Build-EWS, macOS-Sequoia-Release-Build-EWS, macOS-Safer-CPP-Checks-EWS, Apple-iOS-27-Safer-CPP-Checks-EWS, Services-EWS, Style-EWS, Style-EWS, tvOS-27-Build-EWS, visionOS-27-Build-EWS, visionOS-27-Simulator-Build-EWS, watchOS-27-Build-EWS, watchOS-27-Simulator-Build-EWS, WPE-Build-EWS, WebKitPerl-Tests-EWS, WebKitPy-Tests-EWS, PlayStation-Build-EWS, Win-Build-EWS, GTK-GTK3-GCC-Build-EWS]
   - type: AnyBranchScheduler
     name: merge_queue
     builderNames: [Merge-Queue]

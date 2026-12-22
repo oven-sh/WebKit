@@ -128,6 +128,10 @@ InheritedRareData::InheritedRareData()
     , effectiveInert(false)
     , effectivelyTransparent(false)
     , effectiveWrapInsideAvoid(false)
+#if ENABLE(SPATIAL_PORTAL)
+    , isInSpatialPortalScope(false)
+    , hasSpatialPortalAncestor(false)
+#endif
     , isInSubtreeWithBlendMode(false)
     , isForceHiddenByPositionVisibility(false)
     , isHiddenByVisibilityAdjustment(false)
@@ -136,10 +140,8 @@ InheritedRareData::InheritedRareData()
     , insideDefaultButton(false)
     , insideSubmitButton(false)
     , inBaseAppearanceSubtree(false)
-#if ENABLE(SMART_IMAGE_RESIZER)
-    , isAffectedBySmartImageResizer(false)
-#endif
 #if ENABLE(ADAPTIVE_DARK_MODE)
+    , isAffectedBySmartImageResizer(false)
     , appleColorFilterOverride(static_cast<unsigned>(AppleColorFilterOverride::None))
 #endif
 #if HAVE(CORE_MATERIAL)
@@ -245,6 +247,10 @@ inline InheritedRareData::InheritedRareData(const InheritedRareData& o)
     , effectiveInert(o.effectiveInert)
     , effectivelyTransparent(o.effectivelyTransparent)
     , effectiveWrapInsideAvoid(o.effectiveWrapInsideAvoid)
+#if ENABLE(SPATIAL_PORTAL)
+    , isInSpatialPortalScope(o.isInSpatialPortalScope)
+    , hasSpatialPortalAncestor(o.hasSpatialPortalAncestor)
+#endif
     , isInSubtreeWithBlendMode(o.isInSubtreeWithBlendMode)
     , isForceHiddenByPositionVisibility(o.isForceHiddenByPositionVisibility)
     , isHiddenByVisibilityAdjustment(o.isHiddenByVisibilityAdjustment)
@@ -253,10 +259,8 @@ inline InheritedRareData::InheritedRareData(const InheritedRareData& o)
     , insideDefaultButton(o.insideDefaultButton)
     , insideSubmitButton(o.insideSubmitButton)
     , inBaseAppearanceSubtree(o.inBaseAppearanceSubtree)
-#if ENABLE(SMART_IMAGE_RESIZER)
-    , isAffectedBySmartImageResizer(o.isAffectedBySmartImageResizer)
-#endif
 #if ENABLE(ADAPTIVE_DARK_MODE)
+    , isAffectedBySmartImageResizer(o.isAffectedBySmartImageResizer)
     , appleColorFilterOverride(o.appleColorFilterOverride)
 #endif
 #if HAVE(CORE_MATERIAL)
@@ -366,14 +370,16 @@ bool InheritedRareData::operator==(const InheritedRareData& o) const
         && effectiveInert == o.effectiveInert
         && effectivelyTransparent == o.effectivelyTransparent
         && effectiveWrapInsideAvoid == o.effectiveWrapInsideAvoid
+#if ENABLE(SPATIAL_PORTAL)
+        && isInSpatialPortalScope == o.isInSpatialPortalScope
+        && hasSpatialPortalAncestor == o.hasSpatialPortalAncestor
+#endif
         && usedContentVisibility == o.usedContentVisibility
         && insideDefaultButton == o.insideDefaultButton
         && insideSubmitButton == o.insideSubmitButton
         && inBaseAppearanceSubtree == o.inBaseAppearanceSubtree
-#if ENABLE(SMART_IMAGE_RESIZER)
-        && isAffectedBySmartImageResizer == o.isAffectedBySmartImageResizer
-#endif
 #if ENABLE(ADAPTIVE_DARK_MODE)
+        && isAffectedBySmartImageResizer == o.isAffectedBySmartImageResizer
         && appleColorFilterOverride == o.appleColorFilterOverride
 #endif
 #if HAVE(CORE_MATERIAL)
@@ -495,6 +501,10 @@ void InheritedRareData::dumpDifferences(TextStream& ts, const InheritedRareData&
     LOG_IF_DIFFERENT_WITH_CAST(bool, effectiveInert);
     LOG_IF_DIFFERENT_WITH_CAST(bool, effectivelyTransparent);
     LOG_IF_DIFFERENT_WITH_CAST(bool, effectiveWrapInsideAvoid);
+#if ENABLE(SPATIAL_PORTAL)
+    LOG_IF_DIFFERENT_WITH_CAST(bool, isInSpatialPortalScope);
+    LOG_IF_DIFFERENT_WITH_CAST(bool, hasSpatialPortalAncestor);
+#endif
 
     LOG_IF_DIFFERENT_WITH_CAST(bool, isInSubtreeWithBlendMode);
     LOG_IF_DIFFERENT_WITH_CAST(bool, isForceHiddenByPositionVisibility);
@@ -506,10 +516,8 @@ void InheritedRareData::dumpDifferences(TextStream& ts, const InheritedRareData&
     LOG_IF_DIFFERENT_WITH_CAST(bool, insideDefaultButton);
     LOG_IF_DIFFERENT_WITH_CAST(bool, insideSubmitButton);
     LOG_IF_DIFFERENT_WITH_CAST(bool, inBaseAppearanceSubtree);
-#if ENABLE(SMART_IMAGE_RESIZER)
-    LOG_IF_DIFFERENT_WITH_CAST(bool, isAffectedBySmartImageResizer);
-#endif
 #if ENABLE(ADAPTIVE_DARK_MODE)
+    LOG_IF_DIFFERENT_WITH_CAST(bool, isAffectedBySmartImageResizer);
     LOG_IF_DIFFERENT_WITH_CAST(AppleColorFilterOverride, appleColorFilterOverride);
 #endif
 

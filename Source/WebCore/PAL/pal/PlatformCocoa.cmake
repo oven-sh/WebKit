@@ -37,6 +37,7 @@ list(APPEND PAL_PUBLIC_HEADERS
     cocoa/PassKitSoftLink.h
     cocoa/QuartzCoreSoftLink.h
     cocoa/RevealSoftLink.h
+    cocoa/SPIConstants.h
     cocoa/ScreenTimeSoftLink.h
     cocoa/SpeechSoftLink.h
     cocoa/TranslationUIServicesSoftLink.h
@@ -209,7 +210,6 @@ list(APPEND PAL_PUBLIC_HEADERS
     system/mac/DefaultSearchProvider.h
     system/mac/PopupMenu.h
     system/mac/SystemSleepListenerMac.h
-    system/mac/WebPanel.h
 )
 
 list(APPEND PAL_UNIFIED_SOURCE_LIST_FILES

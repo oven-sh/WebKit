@@ -26,6 +26,7 @@
 #include "config.h"
 #include "WebBackForwardCacheEntry.h"
 
+#include "APIWebsitePolicies.h"
 #include "FrameProcess.h"
 #include "Logging.h"
 #include "SuspendedPageProxy.h"
@@ -109,10 +110,6 @@ HashSet<Ref<WebProcessProxy>> WebBackForwardCacheEntry::iframeProcesses() const
         for (RefPtr frame = root->traverseNext().frame; frame; frame = frame->traverseNext().frame)
             result.add(Ref { frame->process() });
     }
-
-    if (RefPtr suspendedPage = m_suspendedPage; suspendedPage && suspendedPage->suspendedFrameItemID() == m_backForwardFrameItemID)
-        result.addAll(suspendedPage->iframeProcesses());
-
     return result;
 }
 
@@ -129,6 +126,11 @@ void WebBackForwardCacheEntry::setMainFrameProcess(FrameProcess& frameProcess)
     ASSERT(!m_suspendedPage);
     ASSERT(frameProcess.process().coreProcessIdentifier() == m_processIdentifier);
     m_mainFrameProcess = frameProcess;
+}
+
+void WebBackForwardCacheEntry::setWebsitePolicies(RefPtr<API::WebsitePolicies>&& websitePolicies)
+{
+    m_websitePolicies = WTF::move(websitePolicies);
 }
 
 void WebBackForwardCacheEntry::setCachedChildren(Vector<Ref<WebFrameProxy>>&& children)
@@ -180,7 +182,7 @@ void WebBackForwardCacheEntry::expirationTimerFired()
 {
     ASSERT(m_backForwardItemID);
     ASSERT(m_backForwardFrameItemID);
-    RELEASE_LOG(BackForwardCache, "%p - WebBackForwardCacheEntry::expirationTimerFired backForwardItemID=%s backForwardFrameItemID=%s, hasSuspendedPage=%d", this, makeUTF8CString(m_backForwardItemID->toString()), makeUTF8CString(m_backForwardFrameItemID->toString()), !!m_suspendedPage);
+    RELEASE_LOG(BackForwardCache, "%p - WebBackForwardCacheEntry::expirationTimerFired backForwardItemID=%s backForwardFrameItemID=%s, hasSuspendedPage=%d", this, m_backForwardItemID->toString(), m_backForwardFrameItemID->toString(), !!m_suspendedPage);
     RefPtr item = WebBackForwardListFrameItem::itemForID(*m_backForwardItemID, *m_backForwardFrameItemID);
     ASSERT(item);
     if (RefPtr backForwardCache = m_backForwardCache.get()) {

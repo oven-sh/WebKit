@@ -86,7 +86,7 @@ static std::optional<CDMKeyIDs> extractKeyIDsKeyids(const SharedBuffer& buffer)
 
     CDMKeyIDs keyIDs;
     for (auto& value : *kidsArray) {
-        auto keyID = value->asString();
+        String keyID = value->asString();
         if (!keyID)
             continue;
 
@@ -334,16 +334,18 @@ InitDataRegistry::~InitDataRegistry() = default;
 
 RefPtr<SharedBuffer> InitDataRegistry::sanitizeInitData(const String& initDataType, const SharedBuffer& buffer)
 {
-    auto iter = m_types.find(initDataType);
-    if (iter == m_types.end() || !iter->value.sanitizeInitData)
+    Borrow types { m_types };
+    auto iter = types->find(initDataType);
+    if (iter == types->end() || !iter->value.sanitizeInitData)
         return nullptr;
     return iter->value.sanitizeInitData(buffer);
 }
 
 std::optional<CDMKeyIDs> InitDataRegistry::extractKeyIDs(const String& initDataType, const SharedBuffer& buffer)
 {
-    auto iter = m_types.find(initDataType);
-    if (iter == m_types.end() || !iter->value.sanitizeInitData)
+    Borrow types { m_types };
+    auto iter = types->find(initDataType);
+    if (iter == types->end() || !iter->value.sanitizeInitData)
         return std::nullopt;
     return iter->value.extractKeyIDs(buffer);
 }

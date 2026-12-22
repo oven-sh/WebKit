@@ -26,6 +26,8 @@
 #include "config.h"
 #include "GPUBufferBindingLayout.h"
 
+#if ENABLE(WEBGPU)
+
 #include "JSGPUBufferBindingType.h"
 #include <wtf/JSONValues.h>
 
@@ -34,10 +36,12 @@ namespace WebCore {
 Ref<JSON::Object> GPUBufferBindingLayout::toJSON() const
 {
     Ref json = JSON::Object::create();
-    json->setString("type"_s, convertEnumerationToString(type));
+    json->setString("type"_s, convertEnumerationToString(type).releaseImpl());
     json->setBoolean("hasDynamicOffset"_s, hasDynamicOffset);
     json->setDouble("minBindingSize"_s, minBindingSize);
     return json;
 }
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

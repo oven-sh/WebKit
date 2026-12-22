@@ -29,7 +29,6 @@
 
 #include "CommonVM.h"
 #include "DedicatedWorkerGlobalScope.h"
-#include "EventLoop.h"
 #include "InspectorInstrumentation.h"
 #include "JSAudioWorkletGlobalScope.h"
 #include "JSDOMBinding.h"
@@ -51,7 +50,6 @@
 #include "WorkerScriptFetcher.h"
 #include <JavaScriptCore/AbstractModuleRecord.h>
 #include <JavaScriptCore/BuiltinNames.h>
-#include <JavaScriptCore/CommonIdentifiers.h>
 #include <JavaScriptCore/Completion.h>
 #include <JavaScriptCore/ConsoleMessage.h>
 #include <JavaScriptCore/DeferTermination.h>
@@ -209,7 +207,7 @@ void WorkerOrWorkletScriptController::addTimerSetNotification(JSC::JSRunLoopTime
 
     processTimer(protect(m_vm->heap.fullActivityCallback()).get());
     processTimer(protect(m_vm->heap.edenActivityCallback()).get());
-    processTimer(m_vm->deferredWorkTimer.ptr());
+    processTimer(protect(m_vm->deferredWorkTimer).ptr());
 }
 
 void WorkerOrWorkletScriptController::removeTimerSetNotification(JSC::JSRunLoopTimer::TimerNotificationCallback callback)
@@ -222,7 +220,7 @@ void WorkerOrWorkletScriptController::removeTimerSetNotification(JSC::JSRunLoopT
 
     processTimer(protect(m_vm->heap.fullActivityCallback()).get());
     processTimer(protect(m_vm->heap.edenActivityCallback()).get());
-    processTimer(m_vm->deferredWorkTimer.ptr());
+    processTimer(protect(m_vm->deferredWorkTimer).ptr());
 }
 
 void WorkerOrWorkletScriptController::setException(JSC::Exception* exception)
@@ -280,7 +278,7 @@ void WorkerOrWorkletScriptController::evaluateInspectorBootstrapScript(const Str
     JSC::VM& vm = this->vm();
     JSC::JSLockHolder lock { vm };
     NakedPtr<JSC::Exception> exception;
-    evaluate(ScriptSourceCode(source, JSC::SourceTaintedOrigin::Untainted, URL { "web-inspector://bootstrap.js"_str }), exception, nullptr, ExceptionVisibility::InspectorOnly);
+    evaluate(ScriptSourceCode(source, JSC::SourceTaintedOrigin::Untainted, URL { "web-inspector://bootstrap.js"_s }), exception, nullptr, ExceptionVisibility::InspectorOnly);
     if (!exception || isExecutionForbidden())
         return;
 
@@ -322,7 +320,7 @@ auto WorkerOrWorkletScriptController::evaluate(const ScriptSourceCode& sourceCod
         bool isParseErrorForThisSource = false;
         if (auto* errorInstance = dynamicDowncast<JSC::ErrorInstance>(returnedException->value())) {
             if (errorInstance->isParseError()) {
-                JSValue errorSourceURL = errorInstance->getDirect(vm, vm.propertyNames->sourceURL);
+                JSValue errorSourceURL = errorInstance->getDirect(vm, JSC::Identifiers::sourceURLAtom());
                 if (errorSourceURL && errorSourceURL.isString() && asString(errorSourceURL)->tryGetValue() == jsSourceCode.provider()->sourceURL())
                     isParseErrorForThisSource = true;
             }
@@ -341,7 +339,7 @@ auto WorkerOrWorkletScriptController::evaluate(const ScriptSourceCode& sourceCod
             String genericErrorMessage { "Script error."_s };
             if (returnedExceptionMessage)
                 *returnedExceptionMessage = genericErrorMessage;
-            returnedException = JSC::Exception::create(vm, createError(&globalObject, genericErrorMessage));
+            returnedException = JSC::Exception::create(vm, createError(&globalObject, genericErrorMessage.impl()));
         }
 
         return isParseErrorForThisSource ? ParseResult::Failed : ParseResult::Succeeded;
@@ -403,7 +401,7 @@ bool WorkerOrWorkletScriptController::loadModuleSynchronously(WorkerScriptFetche
     {
         JSC::JSPromise* promise;
         if (sourceCode.url().isValid()) {
-            Identifier key = Identifier::fromString(vm, sourceCode.url().string());
+            Identifier key = Identifier::fromString(vm, String { sourceCode.url().string() });
             promise = JSExecState::loadModule(globalObject, key, sourceCode.jsSourceCode(), protector.ptr());
         } else
             promise = JSExecState::loadModule(globalObject, sourceCode.jsSourceCode(), protector.ptr());
@@ -427,7 +425,7 @@ bool WorkerOrWorkletScriptController::loadModuleSynchronously(WorkerScriptFetche
             auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
             if (errorValue.isObject()) {
                 auto* object = JSC::asObject(errorValue);
-                if (JSValue failureKindValue = object->getDirect(vm, vm.propertyNames->builtinNames().moduleFetchFailureKindPrivateName())) {
+                if (JSValue failureKindValue = object->getDirect(vm, JSC::Identifiers::moduleFetchFailureKindPrivateName())) {
                     // This is host propagated error in the module loader pipeline.
                     switch (static_cast<ModuleFetchFailureKind>(failureKindValue.asInt32())) {
                     case ModuleFetchFailureKind::WasPropagatedError:
@@ -490,7 +488,7 @@ bool WorkerOrWorkletScriptController::loadModuleSynchronously(WorkerScriptFetche
     }
 
     RefPtr globalScope = m_globalScope.get();
-    globalScope->eventLoop().performMicrotaskCheckpoint(*m_vm);
+    globalScope->performMicrotaskCheckpoint();
 
     // Drive RunLoop until we get either of "Worker is terminated", "Loading is done", or "Loading is failed".
     RefPtr workerOrWorkletThread = globalScope->workerOrWorkletThread();
@@ -510,7 +508,7 @@ bool WorkerOrWorkletScriptController::loadModuleSynchronously(WorkerScriptFetche
     while ((!protector->isLoaded() && !protector->wasCanceled()) && success) {
         success = runLoop.runInMode(globalScope.get(), taskMode, allowEventLoopTasks);
         if (success)
-            globalScope->eventLoop().performMicrotaskCheckpoint(*m_vm);
+            globalScope->performMicrotaskCheckpoint();
     }
 
     return success;
@@ -659,7 +657,7 @@ void WorkerOrWorkletScriptController::loadAndEvaluateModule(const URL& moduleURL
         JSValue errorValue = callFrame->argument(0);
         if (errorValue.isObject()) {
             auto* object = JSC::asObject(errorValue);
-            if (JSValue failureKindValue = object->getDirect(vm, vm.propertyNames->builtinNames().moduleFetchFailureKindPrivateName())) {
+            if (JSValue failureKindValue = object->getDirect(vm, JSC::Identifiers::moduleFetchFailureKindPrivateName())) {
                 auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
                 String message = retrieveErrorMessageWithoutName(*globalObject, vm, object, catchScope);
                 switch (static_cast<ModuleFetchFailureKind>(failureKindValue.asInt32())) {
@@ -702,7 +700,7 @@ void WorkerOrWorkletScriptController::loadAndEvaluateModule(const URL& moduleURL
     });
 
     promise->then(&globalObject, &fulfillHandler, &rejectHandler);
-    globalScope->eventLoop().performMicrotaskCheckpoint(*m_vm);
+    globalScope->performMicrotaskCheckpoint();
 }
 
 template<typename JSGlobalScopePrototype, typename JSGlobalScope, typename GlobalScope>

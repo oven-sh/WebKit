@@ -129,12 +129,14 @@
 #include <WebCore/RemoteFrame.h>
 #include <WebCore/RemoteFrameView.h>
 #include <WebCore/RemoteUserInputEventData.h>
+#include <WebCore/RenderElementInlines.h>
 #include <WebCore/RenderLayer.h>
 #include <WebCore/RenderLayerCompositor.h>
 #include <WebCore/RenderTreeAsText.h>
 #include <WebCore/RenderView.h>
 #include <WebCore/ScriptController.h>
 #include <WebCore/SecurityOrigin.h>
+#include <WebCore/Settings.h>
 #include <WebCore/ShareableBitmap.h>
 #include <WebCore/ShareableBitmapHandle.h>
 #include <WebCore/SharedMemory.h>
@@ -316,8 +318,6 @@ FrameInfoData WebFrame::info() const
     }
 
     return {
-        // FIXME: This should use the full request.
-        ResourceRequest(url()),
         coreFrame ? coreFrame->tree().specifiedName().string() : String(),
         frameID(),
         document ? std::optional { document->identifier() } : std::nullopt,
@@ -365,7 +365,7 @@ void WebFrame::invalidate()
 
     // A download check survives navigation, including the navigation that tears this frame down.
     auto pendingPolicyChecks = std::exchange(m_pendingPolicyChecks, { });
-    for (auto& policyCheck : pendingPolicyChecks.values())
+    for (auto& policyCheck : borrow(pendingPolicyChecks).values())
         policyCheck.policyFunction(PolicyAction::Ignore);
 
     RefPtr page = m_page.get();
@@ -484,15 +484,16 @@ DidCacheOutgoingDocument WebFrame::loadDidCommitInAnotherProcess(WebCore::Proces
         return WebCore::RemoteFrame::createMainFrame(*corePage, WTF::move(clientCreator), m_frameID, nullptr, WTF::move(frameTreeSyncData));
     }();
     newFrame->setHostingProcessIdentifier(hostingProcessID);
-    m_coreFrame = newFrame.get();
 
     if (corePage->focusController().focusedFrame() == localFrame.get())
         corePage->focusController().setFocusedFrame(newFrame.ptr(), WebCore::BroadcastFocusedFrame::No);
 
-    if (parent)
+    if (parent) {
         parent->tree().replaceChild(*localFrame, newFrame);
-    else {
+        m_coreFrame = newFrame.get();
+    } else {
         localFrame->willBeReplacedByRemoteFrame();
+        m_coreFrame = newFrame.get();
         corePage->setMainFrame(newFrame.copyRef());
         if (RefPtr page = m_page.get())
             page->updateRemoteMainFrameViewDelegatedScrolling();
@@ -510,7 +511,7 @@ DidCacheOutgoingDocument WebFrame::loadDidCommitInAnotherProcess(WebCore::Proces
         ownerRenderer->setWidget(newFrame->view());
 
     if (ownerElement)
-        ownerElement->scheduleInvalidateStyleAndLayerComposition();
+        ownerElement->contentFrameCompositingChanged();
 
     return didCache ? DidCacheOutgoingDocument::Yes : DidCacheOutgoingDocument::No;
 }
@@ -578,10 +579,31 @@ void WebFrame::destroyProvisionalFrame()
 // there, so the frame keeps its document and only drops the provisional load, without reporting it as failed.
 void WebFrame::stopLoadingDueToProcessSwap(WebCore::NavigationIdentifier navigationID)
 {
+    cancelProvisionalLoadDueToProcessSwap(navigationID);
+}
+
+bool WebFrame::cancelProvisionalLoadDueToProcessSwap(WebCore::NavigationIdentifier navigationID)
+{
     RefPtr localFrame = coreLocalFrame() ? coreLocalFrame() : m_provisionalFrame.get();
     RefPtr documentLoader = localFrame ? localFrame->loader().provisionalDocumentLoader() : nullptr;
-    if (documentLoader && documentLoader->navigationID() == navigationID)
-        documentLoader->cancelMainResourceLoad({ }, LoadWillContinueInAnotherProcess::Yes);
+    if (!documentLoader || documentLoader->navigationID() != navigationID)
+        return false;
+    documentLoader->cancelMainResourceLoad({ }, LoadWillContinueInAnotherProcess::Yes);
+    return true;
+}
+
+void WebFrame::stopAllLoadersFromParentFrame(WebCore::ClearProvisionalItem clearProvisionalItem)
+{
+    if (clearProvisionalItem == WebCore::ClearProvisionalItem::Yes)
+        destroyProvisionalFrame();
+    if (RefPtr localFrame = coreLocalFrame())
+        localFrame->loader().stopAllLoaders(clearProvisionalItem);
+}
+
+void WebFrame::disposeOfForwardNavigationEntriesInParents(WebCore::FrameIdentifier navigatedFrameID, WebCore::BackForwardItemIdentifier itemID)
+{
+    if (RefPtr localFrame = coreLocalFrame())
+        localFrame->disposeOfForwardNavigationEntriesInParents(navigatedFrameID, itemID);
 }
 
 void WebFrame::updateSandboxFlags(SandboxFlags sandboxFlags)
@@ -623,6 +645,20 @@ void WebFrame::didAddHistoryItemToBackForwardItem(BackForwardFrameItemIdentifier
     setBackForwardItemIdentifier(*currentItem, itemID);
 }
 
+// Frames in this process refer to the main frame without keeping it alive, so they must not outlive it.
+static void detachDescendantsOfReplacedMainFrame(RemoteFrame& mainFrame)
+{
+    Vector<Ref<WebFrame>> descendants;
+    for (RefPtr descendant = mainFrame.tree().firstChild(); descendant; descendant = descendant->tree().traverseNext(&mainFrame)) {
+        if (RefPtr webFrame = WebFrame::fromCoreFrame(*descendant))
+            descendants.append(webFrame.releaseNonNull());
+    }
+    for (Ref descendant : descendants)
+        descendant->destroyProvisionalFrame();
+
+    mainFrame.detachLocalDescendants();
+}
+
 void WebFrame::commitProvisionalFrame()
 {
     RefPtr localFrame = std::exchange(m_provisionalFrame, nullptr);
@@ -642,6 +678,9 @@ void WebFrame::commitProvisionalFrame()
         ASSERT_NOT_REACHED();
         return;
     }
+
+    if (remoteFrame->isMainFrame())
+        detachDescendantsOfReplacedMainFrame(*remoteFrame);
 
     if (RefPtr frame = WebProcess::singleton().webFrame(std::exchange(m_frameIDBeforeProvisionalNavigation, { }))) {
         if (RefPtr coreFrame = frame->coreFrame())
@@ -678,7 +717,7 @@ void WebFrame::commitProvisionalFrame()
         corePage->focusController().setFocusedFrame(localFrame.get(), WebCore::BroadcastFocusedFrame::No);
 
     if (ownerElement)
-        ownerElement->scheduleInvalidateStyleAndLayerComposition();
+        ownerElement->contentFrameCompositingChanged();
 }
 
 void WebFrame::removeFromTree()
@@ -705,7 +744,9 @@ void WebFrame::removeFromTree()
         client->removeStorageAccess();
 
     if (RefPtr localFrame = dynamicDowncast<LocalFrame>(*coreFrame)) {
-        localFrame->loader().closeURL();
+        Ref loader = localFrame->loader();
+        loader->closeURL();
+        loader->stopAllLoaders(ClearProvisionalItem::Yes, StopLoadingPolicy::AlwaysStopLoading);
 
         // Instrumentation is added in createSubframe()/createProvisionalFrame() and normally removed in
         // detachedFromParent2(). This removal path (a remote ancestor removing the frame ->
@@ -750,7 +791,7 @@ void WebFrame::invalidatePolicyListeners()
     }
 
     // Survivors go back before this point because cancelling can start a load, adding new checks.
-    for (auto& policyCheck : policyChecksToCancel.values())
+    for (auto& policyCheck : borrow(policyChecksToCancel).values())
         policyCheck.policyFunction(PolicyAction::Ignore);
 }
 
@@ -831,7 +872,7 @@ void WebFrame::didReceivePolicyDecision(PolicyListenerIdentifier listenerID, Pol
     }
 
     if (policyDecision.backForwardFrameState) {
-        RELEASE_LOG(Loading, "didReceivePolicyDecision: Received FrameState for child frame, URL=%" SENSITIVE_LOG_STRING, makeUTF8CString(policyDecision.backForwardFrameState->urlString));
+        RELEASE_LOG(Loading, "didReceivePolicyDecision: Received FrameState for child frame, URL=%" SENSITIVE_LOG_STRING, policyDecision.backForwardFrameState->urlString);
         setHistoryItemForBackForwardNavigation(protect(*policyDecision.backForwardFrameState));
     }
 
@@ -889,6 +930,8 @@ void WebFrame::convertMainResourceLoadToDownload(DocumentLoader* documentLoader,
         return;
     }
     RefPtr localFrame = dynamicDowncast<LocalFrame>(m_coreFrame.get());
+    if (!localFrame)
+        localFrame = m_provisionalFrame.get();
     auto topOrigin = localFrame && localFrame->document() ? std::optional { protect(localFrame->document())->topOrigin().data() } : std::nullopt;
     auto policyDownloadID = *std::exchange(m_policyDownloadID, std::nullopt);
 
@@ -1344,6 +1387,11 @@ RefPtr<WebFrame> WebFrame::contentFrameForWindowOrFrameElement(JSContextRef cont
     return coreFrame ? WebFrame::fromCoreFrame(*coreFrame) : nullptr;
 }
 
+bool WebFrame::isWindowOrFrameElement(JSContextRef context, JSValueRef value)
+{
+    return LocalFrame::isWindowOrFrameElement(context, value);
+}
+
 JSValueRef WebFrame::jsWrapperForWorld(InjectedBundleCSSStyleDeclarationHandle* cssStyleDeclarationHandle, InjectedBundleScriptWorld* world)
 {
     RefPtr localFrame = dynamicDowncast<LocalFrame>(m_coreFrame.get());
@@ -1351,6 +1399,8 @@ JSValueRef WebFrame::jsWrapperForWorld(InjectedBundleCSSStyleDeclarationHandle* 
         return nullptr;
 
     auto* globalObject = protect(localFrame->script())->globalObject(protect(world->coreWorld()));
+    if (!globalObject)
+        return nullptr;
 
     JSC::JSLockHolder lock(globalObject);
     return toRef(globalObject, toJS(globalObject, globalObject, cssStyleDeclarationHandle->coreCSSStyleDeclaration()));
@@ -1363,6 +1413,8 @@ JSValueRef WebFrame::jsWrapperForWorld(InjectedBundleNodeHandle* nodeHandle, Inj
         return nullptr;
 
     auto* globalObject = protect(localFrame->script())->globalObject(protect(world->coreWorld()));
+    if (!globalObject)
+        return nullptr;
 
     JSC::JSLockHolder lock(globalObject);
     RefPtr coreNode = nodeHandle->coreNode();
@@ -1376,6 +1428,8 @@ JSValueRef WebFrame::jsWrapperForWorld(InjectedBundleRangeHandle* rangeHandle, I
         return nullptr;
 
     auto* globalObject = protect(localFrame->script())->globalObject(protect(world->coreWorld()));
+    if (!globalObject)
+        return nullptr;
 
     JSC::JSLockHolder lock(globalObject);
     return toRef(globalObject, toJS(globalObject, globalObject, Ref { rangeHandle->coreRange() }.get()));
@@ -1449,6 +1503,31 @@ String WebFrame::mimeTypeForResourceWithURL(const URL& url, ResourceType resourc
     return String();
 }
 
+#if PLATFORM(IOS_FAMILY)
+// The process of a cross-site iframe learns about viewport size changes only through the rect of its root frame,
+// so match WebPage::scheduleTextAutosizingResetAfterLayout() for the local frames rooted at that frame.
+static void scheduleTextAutosizingResetAfterLayout(LocalFrame& rootFrame)
+{
+    if (rootFrame.isMainFrame() || !rootFrame.isRootFrame())
+        return;
+
+    Ref settings = rootFrame.settings();
+    if (!settings->textAutosizingEnabled() || settings->textAutosizingUsesIdempotentMode())
+        return;
+
+    for (RefPtr<Frame> frame = &rootFrame; frame; frame = frame->tree().traverseNext(&rootFrame)) {
+        RefPtr localFrame = dynamicDowncast<LocalFrame>(*frame);
+        if (!localFrame || &localFrame->rootFrame() != &rootFrame)
+            continue;
+        RefPtr document = localFrame->document();
+        if (!document)
+            continue;
+        if (CheckedPtr renderView = document->renderView())
+            renderView->setTextAutosizingState(RenderView::TextAutosizingState::ResetScheduled);
+    }
+}
+#endif
+
 void WebFrame::updateFrameRectFromRemote(WebCore::IntRect newRect)
 {
     ASSERT(m_page->corePage()->settings().siteIsolationEnabled());
@@ -1473,8 +1552,16 @@ void WebFrame::updateLocalFrameRect(WebCore::LocalFrame& localFrame, WebCore::In
     auto rectChanged = oldRect != newRect;
 
     if (rectChanged) {
-        if (isInitialFrameRect == IsInitialFrameRect::Yes)
-            frameView->primeResizeEventBaseline(newRect.size());
+        if (isInitialFrameRect == IsInitialFrameRect::Yes) {
+            RefPtr document = localFrame.document();
+            bool loadedWhileHidden = document && document->loadEventFinished() && !frameView->ownerHasRendererInParentFrameProcess();
+            if (!loadedWhileHidden)
+                frameView->primeResizeEventBaseline(loadedWhileHidden ? IntSize { } : newRect.size());
+        }
+#if PLATFORM(IOS_FAMILY)
+        if (isInitialFrameRect == IsInitialFrameRect::No && oldRect.width() && oldRect.width() != newRect.width())
+            scheduleTextAutosizingResetAfterLayout(localFrame);
+#endif
 
         frameView->setFrameRect(newRect);
     }
@@ -1587,10 +1674,8 @@ inline DocumentLoader* WebFrame::policySourceDocumentLoader() const
         return nullptr;
 
     RefPtr mainFrameDocument = document->mainFrameDocument();
-    if (!mainFrameDocument) {
-        LOG_ONCE(SiteIsolation, "Unable to properly calculate WebFrame::policySourceDocumentLoader() without access to the main frame document ");
-        return nullptr;
-    }
+    if (!mainFrameDocument)
+        return document->loader();
 
     WeakPtr mainFrameDocumentLoader = mainFrameDocument->loader();
     if (!mainFrameDocumentLoader)
@@ -1653,6 +1738,30 @@ bool WebFrame::handleContextMenuEvent(const PlatformMouseEvent& platformMouseEve
 }
 #endif
 
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+static void dispatchMouseMoveBeforeTouchPressIfNeeded(LocalFrame& frame, const PlatformMouseEvent& pressEvent)
+{
+    if (pressEvent.inputSource() != MouseEventInputSource::Touch)
+        return;
+
+    auto position = pressEvent.position();
+    auto lastKnownPosition = frame.eventHandler().lastKnownMousePosition();
+    if (position == lastKnownPosition)
+        return;
+
+    PlatformMouseEvent moveEvent {
+        position, pressEvent.globalPosition(),
+        std::unexpected { MouseButtonState::None }, PlatformEvent::Type::MouseMoved, 0,
+        pressEvent.modifiers(), pressEvent.timestamp(),
+        0, SyntheticClickType::NoTap,
+        MouseEventInputSource::Touch,
+        pressEvent.pointerId(),
+        DoublePoint { position.x() - lastKnownPosition.x(), position.y() - lastKnownPosition.y() }
+    };
+    frame.eventHandler().mouseMoved(moveEvent);
+}
+#endif
+
 WebCore::HandleUserInputEventResult WebFrame::handleMouseEvent(const WebMouseEvent& mouseEvent)
 {
     RefPtr coreLocalFrame = dynamicDowncast<LocalFrame>(coreFrame());
@@ -1668,7 +1777,11 @@ WebCore::HandleUserInputEventResult WebFrame::handleMouseEvent(const WebMouseEve
     case PlatformEvent::Type::MousePressed: {
 #if ENABLE(CONTEXT_MENUS)
         if (isContextClick(platformMouseEvent))
-            page()->corePage()->contextMenuController().clearContextMenu();
+            protect(page()->corePage()->contextMenuController())->clearContextMenu();
+#endif
+
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+        dispatchMouseMoveBeforeTouchPressIfNeeded(*coreLocalFrame, platformMouseEvent);
 #endif
 
         auto mousePressEventResult = coreLocalFrame->eventHandler().handleMousePressEvent(platformMouseEvent);
@@ -1855,7 +1968,7 @@ void WebFrame::findFocusableElementDescendingIntoRemoteFrame(WebCore::FocusDirec
         if (RefPtr localFrame = dynamicDowncast<LocalFrame>(m_coreFrame.get())) {
             if (RefPtr page = localFrame->page()) {
                 auto result = page->focusController().findFocusableElementStartingWithLocalFrame(direction, focusEventData, *localFrame, shouldFocusElement);
-                if (result.element)
+                if (result.element || result.continuedSearchInRemoteFrame == WebCore::ContinuedSearchInRemoteFrame::Yes)
                     foundElementInRemoteFrame = WebCore::FoundElementInRemoteFrame::Yes;
             }
         }
@@ -1864,18 +1977,26 @@ void WebFrame::findFocusableElementDescendingIntoRemoteFrame(WebCore::FocusDirec
     completionHandler(foundElementInRemoteFrame);
 }
 
-void WebFrame::findFocusableElementContinuingFromFrame(WebCore::FocusDirection direction, WebCore::FrameIdentifier frameID, const WebCore::FocusEventData& focusEventData, WebCore::ShouldFocusElement shouldFocusElement)
+void WebFrame::findFocusableElementContinuingFromFrame(WebCore::FocusDirection direction, WebCore::FrameIdentifier frameID, const WebCore::FocusEventData& focusEventData, WebCore::ShouldFocusElement shouldFocusElement, CompletionHandler<void()>&& completionHandler)
 {
-    if (!m_coreFrame)
-        return;
-
     if (RefPtr localFrame = dynamicDowncast<LocalFrame>(m_coreFrame.get())) {
         if (RefPtr page = localFrame->page())
             page->focusController().findFocusableElementContinuingFromFrame(direction, frameID, focusEventData, *localFrame, shouldFocusElement);
     }
+    completionHandler();
 }
 
 void WebFrame::scrollRectToVisibleContinuingFromFrame(WebCore::FrameIdentifier childFrameID, const WebCore::IntRect& rectInChildFrameView, const WebCore::ScrollRectToVisibleOptions& options)
+{
+    scrollRectToVisibleContinuingFromFrameInternal(childFrameID, rectInChildFrameView, options, { });
+}
+
+void WebFrame::scrollRectToVisibleContinuingFromFrameAndNotifyWhenScrolled(WebCore::FrameIdentifier childFrameID, const WebCore::IntRect& rectInChildFrameView, const WebCore::ScrollRectToVisibleOptions& options, CompletionHandler<void()>&& completionHandler)
+{
+    scrollRectToVisibleContinuingFromFrameInternal(childFrameID, rectInChildFrameView, options, WTF::move(completionHandler));
+}
+
+void WebFrame::scrollRectToVisibleContinuingFromFrameInternal(WebCore::FrameIdentifier childFrameID, const WebCore::IntRect& rectInChildFrameView, const WebCore::ScrollRectToVisibleOptions& options, CompletionHandlerCallingScope&& didScroll)
 {
     RefPtr localFrame = coreLocalFrame();
     if (!localFrame)
@@ -1886,8 +2007,29 @@ void WebFrame::scrollRectToVisibleContinuingFromFrame(WebCore::FrameIdentifier c
     if (!childFrame)
         return;
 
-    if (RefPtr view = localFrame->view())
+    RefPtr view { localFrame->view() };
+    if (!view)
+        return;
+
+    if (!didScroll) {
         view->scrollRectToVisibleContinuingFromChildFrame(*childFrame, rectInChildFrameView, options);
+        return;
+    }
+
+    RefPtr webPage { page() };
+    if (!webPage)
+        return;
+
+    webPage->scrollAndCallAfterRemoteParentScrolls([&view, &childFrame, &rectInChildFrameView, &options] {
+        view->scrollRectToVisibleContinuingFromChildFrame(*childFrame, rectInChildFrameView, options);
+    }, [weakWebPage = WeakPtr { *webPage }, didScroll = WTF::move(didScroll)] mutable {
+        // The child frame's process uses this frame geometry as soon as the reply arrives, before this process's next rendering update.
+        if (RefPtr webPage = weakWebPage; webPage && webPage->corePage()) {
+            webPage->layoutIfNeeded();
+            webPage->broadcastFrameGeometryUpdatesIfNeeded();
+        }
+        didScroll.release()();
+    });
 }
 
 static RefPtr<Node> nodeFromJSHandleIdentifier(JSHandleIdentifier identifier)
@@ -2185,14 +2327,78 @@ void WebFrame::requestContainerJSHandleForSearchTexts(Vector<String>&& searchTex
     completion({ WTF::move(handleAndInfo->second) });
 }
 
+static CheckedPtr<RenderLayer> nextLayerInPreOrder(RenderLayer& layer, const RenderLayer& rootLayer)
+{
+    if (CheckedPtr firstChild = layer.firstChild())
+        return firstChild;
+
+    for (CheckedPtr current = &layer; current && current != &rootLayer; current = current->parent()) {
+        if (CheckedPtr nextSibling = current->nextSibling())
+            return nextSibling;
+    }
+    return { };
+}
+
+static Vector<Ref<Element>> outOfFlowElements(const RenderView& renderView)
+{
+    Vector<Ref<Element>> elements;
+    CheckedPtr rootLayer = renderView.layer();
+    if (!rootLayer)
+        return elements;
+
+    for (CheckedPtr layer = rootLayer; layer; layer = nextLayerInPreOrder(*layer, *rootLayer)) {
+        CheckedRef renderer = layer->renderer();
+        if (!renderer->isOutOfFlowPositioned() && !renderer->isStickilyPositioned())
+            continue;
+
+        if (RefPtr element = renderer->element(); element && !element->isPseudoElement())
+            elements.append(element.releaseNonNull());
+    }
+    return elements;
+}
+
+void WebFrame::requestJSHandlesForOutOfFlowElements(const ContentWorldData& worldData, CompletionHandler<void(Vector<JSHandleInfo>&&)>&& completion)
+{
+    RefPtr frame = coreLocalFrame();
+    if (!frame)
+        return completion({ });
+
+    RefPtr page = this->page();
+    if (!page)
+        return completion({ });
+
+    RefPtr world = page->scriptWorldForContentWorld(worldData);
+    if (!world)
+        return completion({ });
+
+    RefPtr document = frame->document();
+    if (!document)
+        return completion({ });
+
+    document->updateStyleIfNeeded();
+
+    CheckedPtr renderView = document->renderView();
+    if (!renderView)
+        return completion({ });
+
+    auto elements = outOfFlowElements(*renderView);
+    completion(WTF::compactMap(elements, [&](const Ref<Element>& element) -> std::optional<JSHandleInfo> {
+        auto handleAndInfo = createAndPrepareToSendJSHandle(element.get(), *world);
+        if (!handleAndInfo)
+            return std::nullopt;
+        return WTF::move(handleAndInfo->second);
+    }));
+}
+
 void WebFrame::requestContentFrameIdentifierForNode(NodeIdentifier nodeIdentifier, CompletionHandler<void(std::optional<WebCore::FrameIdentifier>&&)>&& completion)
 {
     completion(TextExtraction::contentFrameIdentifierForNode(nodeIdentifier));
 }
 
-void WebFrame::findFirstConnectedNode(Vector<NodeIdentifier>&& candidates, CompletionHandler<void(std::optional<NodeIdentifier>)>&& completion)
+void WebFrame::findFirstConnectedNode(Vector<NodeIdentifier>&& candidatesMoveIn, CompletionHandler<void(std::optional<NodeIdentifier>)>&& completion)
 {
-    for (auto& candidate : borrow(candidates)) {
+    const auto candidates = WTF::move(candidatesMoveIn);
+    for (auto& candidate : candidates) {
         RefPtr node = Node::fromIdentifier(candidate);
         if (node && node->isConnected())
             return completion(candidate);

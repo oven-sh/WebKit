@@ -29,6 +29,7 @@ private import TestWebKitAPILibrary.Helpers.cocoa.TestNavigationDelegate
 private import TestWebKitAPILibrary.Helpers.cocoa.WebExtensionUtilities
 import Testing
 import WebKit
+private import WebKit_Private._WKFrameTreeNode
 private import WebKit_Private._WKWebExtensionContext
 private import WebKit_Private.WKProcessPoolPrivate
 private import WebKit_Private.WKUserContentControllerPrivate
@@ -1119,6 +1120,93 @@ struct WKWebExtensionAPIScriptingTests {
         }
     }
 
+    // The main frame is on a granted origin and embeds a subframe on an origin the extension is explicitly denied.
+    @Test
+    func insertCSSDoesNotReachDeniedCrossSiteFrame() async throws {
+        let manifest: [String: Any] = [
+            "manifest_version": 3,
+
+            "name": "Scripting Test",
+            "description": "Scripting Test",
+            "version": "1",
+
+            "permissions": ["scripting"],
+            "host_permissions": ["*://localhost/*"],
+
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                "<body><script>document.write(\"<iframe src='http://127.0.0.1:\" + location.port + \"/frame.html'></iframe>\")</script></body>"
+            }
+            Route("/frame.html", headerFields: ["Content-Type": "text/html"]) {
+                "<body style='background-color: blue'></body>"
+            }
+        }
+
+        let backgroundScript = """
+            const pinkValue = 'rgb(255, 192, 203)'
+
+            function getBackgroundColor() { return window.getComputedStyle(document.body).getPropertyValue('background-color') }
+
+            browser.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+              if (tab.status !== 'complete')
+                return
+
+              let results = await browser.scripting.executeScript({ target: { tabId, allFrames: true }, func: getBackgroundColor })
+              browser.test.assertEq(results.length, 2, 'Both frames should be present')
+
+              // The extension has no host permission for the subframe, so executeScript is blocked there.
+              const deniedFrame = results.find((result) => result.error)
+              browser.test.assertTrue(!!deniedFrame, 'executeScript should be blocked in the denied cross-site frame')
+              browser.test.assertTrue((deniedFrame?.error || '').includes('does not have access to this frame'), 'executeScript reports a per-frame access error for the denied frame')
+
+              await browser.scripting.insertCSS({ target: { tabId, allFrames: true }, css: 'body { background-color: pink !important }' })
+
+              results = await browser.scripting.executeScript({ target: { tabId }, func: getBackgroundColor })
+              browser.test.assertEq(results[0].result, pinkValue, 'insertCSS should style the granted main frame')
+
+              browser.test.sendMessage('Did Insert CSS')
+            })
+
+            browser.test.sendMessage('Load Tab')
+            """
+
+        try await server.run { configuration in
+            let manager = try loadWebExtension(manifest: manifest, resources: ["background.js": backgroundScript])
+            let context = try requireNonNil(manager.context)
+
+            let grantedURL = configuration.localhostAddress
+            let grantedPattern = try requireNonNil(WKWebExtension.MatchPattern.cachedPattern(matchingAllPathsOf: grantedURL))
+            context.setPermissionStatus(.grantedExplicitly, for: grantedPattern)
+
+            let deniedPattern = try requireNonNil(WKWebExtension.MatchPattern.cachedPattern(matchingAllPathsOf: configuration.address))
+            context.setPermissionStatus(.deniedExplicitly, for: deniedPattern)
+
+            try await manager.waitForTestMessage("Load Tab")
+
+            let webView = try requireNonNil(manager.defaultTab?.webView)
+            webView.load(URLRequest(url: configuration.localhostAddress))
+
+            try await manager.waitForTestMessage("Did Insert CSS")
+
+            // Read the denied subframe's style from the host, which is not subject to the extension's host
+            // permissions. It must remain its original blue rather than the injected pink.
+            let mainFrame = try requireNonNil(await webView._frames())
+            let deniedFrame = try requireNonNil(mainFrame.childFrames.first { $0.info.request.url?.host == "127.0.0.1" })
+
+            let script = "window.getComputedStyle(document.body).getPropertyValue('background-color')"
+            let backgroundColor = try await webView.evaluateJavaScript(script, in: deniedFrame.info, contentWorld: .page) as? String
+
+            expectEqual(backgroundColor, "rgb(0, 0, 255)")
+        }
+    }
+
     @Test
     func insertAndRemoveCSSWithFrameIds() async throws {
         var server = try HTTPServer(protocol: .http) {
@@ -1899,6 +1987,55 @@ struct WKWebExtensionAPIScriptingTests {
             webView.load(URLRequest(url: url))
 
             try await manager.run()
+        }
+    }
+
+    @Test
+    func closingPageRemovesManyRegisteredContentScripts() async throws {
+        let scriptCount = 500
+
+        let backgroundScript = """
+            const scripts = Array.from({ length: \(scriptCount) }, (_, index) => ({ id: `script-${index}`, matches: ['*://localhost/*'], js: ['changeBackgroundColorScript.js'] }))
+            await browser.scripting.registerContentScripts(scripts)
+
+            const registeredScripts = await browser.scripting.getRegisteredContentScripts()
+            browser.test.assertEq(registeredScripts.length, scripts.length)
+
+            browser.test.sendMessage('Registered')
+            """
+
+        let resources: [String: Any] = [
+            "background.js": backgroundScript,
+            "changeBackgroundColorScript.js": changeBackgroundColorScript,
+        ]
+
+        let manager = try loadWebExtension(manifest: scriptingManifest, resources: resources)
+        let context = try requireNonNil(manager.context)
+
+        let localhostPattern = try requireNonNil(WKWebExtension.MatchPattern(string: "*://localhost/*"))
+        context.setPermissionStatus(.grantedExplicitly, for: localhostPattern)
+
+        try await manager.waitForTestMessage("Registered")
+
+        let userContentController = WKUserContentController()
+
+        let configuration = WKWebViewConfiguration()
+        configuration.webExtensionController = manager.controller
+        configuration.websiteDataStore = try requireNonNil(manager.controller.configuration.defaultWebsiteDataStore)
+        configuration.userContentController = userContentController
+
+        var webView: WKWebView? = WKWebView(frame: .zero, configuration: configuration)
+        expectTrue(webView != nil)
+
+        try await waitForCondition("the registered content scripts to be added to the page's user content controller") {
+            userContentController.userScripts.count >= scriptCount
+        }
+
+        // Closing the only page that uses a user content controller removes the extension's scripts from it.
+        webView = nil
+
+        try await waitForCondition("the closed page's registered content scripts to be removed", timeout: .seconds(10)) {
+            userContentController.userScripts.isEmpty
         }
     }
 
@@ -2983,6 +3120,84 @@ struct WKWebExtensionAPIScriptingTests {
             try await webView._test_waitForDidFinishNavigation()
 
             let state = try await contentScriptState(webView)
+            expectFalse(state.scriptInjected)
+            expectNotEqual(state.backgroundColor, "rgb(255, 0, 0)")
+        }
+    }
+
+    @Test
+    func activeTabContentRemovedFromPrivateTabWhenPrivateAccessRevoked() async throws {
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                "<body></body>"
+            }
+        }
+
+        try await server.run { configuration in
+            let manager = try loadWebExtension(manifest: activeTabContentScriptsManifest, resources: activeTabContentScriptsResources)
+            let context = try requireNonNil(manager.context)
+
+            context.hasAccessToPrivateData = true
+
+            let privateWindow = manager.openNewWindow(usingPrivateBrowsing: true)
+            let privateTab = try requireNonNil(privateWindow.activeTab)
+            let privateWebView = try requireNonNil(privateTab.webView)
+
+            try await privateWebView.loadAndWait(URLRequest(url: configuration.localhostAddress))
+
+            context.userGesturePerformed(in: privateTab)
+
+            try await waitForCondition("the private tab to get the content script and style sheet", timeout: .seconds(10)) {
+                let state = try await contentScriptState(privateWebView)
+                return state.scriptInjected && state.backgroundColor == "rgb(255, 0, 0)"
+            }
+
+            // Turning private access off ends the tab's grant, even though the tab is now hidden from the extension.
+            context.hasAccessToPrivateData = false
+
+            expectFalse(context.hasActiveUserGesture(in: privateTab))
+
+            // The page stays on the same host, so nothing else would clear the grant, and no content may come back.
+            privateWebView.reload()
+            try await privateWebView._test_waitForDidFinishNavigation()
+
+            let reloadedState = try await contentScriptState(privateWebView)
+            expectFalse(reloadedState.scriptInjected)
+            expectNotEqual(reloadedState.backgroundColor, "rgb(255, 0, 0)")
+        }
+    }
+
+    @Test
+    func activeTabGrantIgnoredForPrivateTabWithoutPrivateAccess() async throws {
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                "<body></body>"
+            }
+        }
+
+        try await server.run { configuration in
+            let manager = try loadWebExtension(manifest: activeTabContentScriptsManifest, resources: activeTabContentScriptsResources)
+            let context = try requireNonNil(manager.context)
+
+            context.hasAccessToPrivateData = true
+
+            let privateWindow = manager.openNewWindow(usingPrivateBrowsing: true)
+            let privateTab = try requireNonNil(privateWindow.activeTab)
+            let privateWebView = try requireNonNil(privateTab.webView)
+
+            try await privateWebView.loadAndWait(URLRequest(url: configuration.localhostAddress))
+
+            context.hasAccessToPrivateData = false
+
+            // The app can still report a gesture for a private tab the extension cannot see, and it must not grant anything.
+            context.userGesturePerformed(in: privateTab)
+
+            expectFalse(context.hasActiveUserGesture(in: privateTab))
+
+            privateWebView.reload()
+            try await privateWebView._test_waitForDidFinishNavigation()
+
+            let state = try await contentScriptState(privateWebView)
             expectFalse(state.scriptInjected)
             expectNotEqual(state.backgroundColor, "rgb(255, 0, 0)")
         }

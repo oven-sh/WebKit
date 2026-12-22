@@ -26,6 +26,7 @@
 #include "config.h"
 #include "ViewTransition.h"
 
+#include "AnimationTimelinesController.h"
 #include "CSSCustomIdentValue.h"
 #include "CSSFunctionValue.h"
 #include "CSSKeyframeRule.h"
@@ -37,7 +38,6 @@
 #include "ContainerNodeInlines.h"
 #include "ContextDestructionObserverInlines.h"
 #include "DocumentEventLoop.h"
-#include "DocumentTimeline.h"
 #include "DocumentView.h"
 #include "ElementInlines.h"
 #include "FrameSnapshotting.h"
@@ -66,11 +66,12 @@
 #include "StyleTransformFunction.h"
 #include "StyleZoomPrimitivesInlines.h"
 #include "Styleable.h"
+#include "TaskSource.h"
 #include "TransformState.h"
 #include "ViewTransitionTypeSet.h"
 #include "WebAnimation.h"
+#include <wtf/HashSet.h>
 #include <wtf/NativePromise.h>
-#include <wtf/OrderedHashSet.h>
 #include <wtf/RunLoop.h>
 #include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -102,8 +103,8 @@ ViewTransition::ViewTransition(Document& document, Vector<AtomString>&& initialA
     , m_finished(createPromiseAndWrapper(document))
     , m_types(ViewTransitionTypeSet::create(document, WTF::move(initialActiveTypes)))
 {
+    document.registerForVisibilityStateChangedCallbacks(*this);
 }
-
 
 ViewTransition::~ViewTransition() = default;
 
@@ -321,11 +322,11 @@ void ViewTransition::callUpdateCallback()
         protectedThis->skipViewTransition(WTF::move(result));
     });
 
-    m_updateCallbackTimeout = protect(document->eventLoop())->scheduleTask(defaultTimeout, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+    m_updateCallbackTimeout = document->scheduleTask(defaultTimeout, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
         RefPtr protectedThis = weakThis;
         if (!protectedThis || !protectedThis->document())
             return;
-        protect(protect(protectedThis->document())->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakThis] {
+        protect(protectedThis->document())->queueTask(TaskSource::DOMManipulation, [weakThis] {
             RefPtr protectedThis = weakThis;
             LOG_WITH_STREAM(ViewTransitions, stream << "ViewTransition " << protectedThis.get() << " update callback timed out");
             if (!protectedThis)
@@ -345,7 +346,7 @@ void ViewTransition::scheduleUpdateCallback()
 {
     Ref document = *this->document();
     document->viewTransitionUpdateCallbackQueue().append(*this);
-    protect(document->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakDocument = WeakPtr<Document, WeakPtrImplWithEventTargetData> { document.get() }] {
+    document->queueTask(TaskSource::DOMManipulation, [weakDocument = WeakPtr<Document, WeakPtrImplWithEventTargetData> { document.get() }] {
         if (RefPtr document = weakDocument.get())
             flushUpdateCallbackQueue(*document);
     });
@@ -399,7 +400,7 @@ void ViewTransition::setupViewTransition()
         RefPtr protectedThis = weakThis;
         if (!protectedThis || !protectedThis->document())
             return;
-        protect(protect(protectedThis->document())->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakThis] {
+        protect(protectedThis->document())->queueTask(TaskSource::DOMManipulation, [weakThis] {
             RefPtr protectedThis = weakThis;
             if (!protectedThis)
                 return;
@@ -466,11 +467,10 @@ static AtomString effectiveViewTransitionName(RenderLayerModelObject& renderer, 
     );
 }
 
-static ExceptionOr<void> checkDuplicateViewTransitionName(const AtomString& name, OrderedHashSet<AtomString>& usedTransitionNames)
+static ExceptionOr<void> checkDuplicateViewTransitionName(const AtomString& name, HashSet<AtomString>& usedTransitionNames)
 {
-    if (usedTransitionNames.contains(name))
+    if (!usedTransitionNames.add(name).isNewEntry)
         return Exception { ExceptionCode::InvalidStateError, makeString("Multiple elements found with view-transition-name: "_s, name) };
-    usedTransitionNames.add(name);
     return { };
 }
 
@@ -686,7 +686,7 @@ ExceptionOr<void> ViewTransition::captureOldState()
     RefPtr document = this->document();
     if (!document)
         return { };
-    OrderedHashSet<AtomString> usedTransitionNames;
+    HashSet<AtomString> usedTransitionNames;
     Vector<CheckedRef<RenderLayerModelObject>> captureRenderers;
 
     // Ensure style & layout are up-to-date.
@@ -742,10 +742,10 @@ ExceptionOr<void> ViewTransition::captureOldState()
         capture.classList = effectiveViewTransitionClassList(renderer, element, styleScope);
 
         auto transitionName = effectiveViewTransitionName(renderer, element, styleScope, isCrossDocument());
-        m_namedElements.add(transitionName, capture);
+        m_namedElements.add(transitionName, makeUniqueRef<CapturedElement>(WTF::move(capture)));
     }
 
-    for (auto& [name, capturedElement] : m_namedElements.map()) {
+    for (auto& [name, capturedElement] : m_namedElements) {
         if (capturedElement->oldState.intersectsViewport && capturedElement->oldImage) {
             if (RefPtr oldImage = *capturedElement->oldImage)
                 oldImage->flushDrawingContextAsync();
@@ -780,7 +780,7 @@ ExceptionOr<void> ViewTransition::captureNewState()
     if (!document)
         return { };
     CheckedRef styleScope = document->styleScope();
-    OrderedHashSet<AtomString> usedTransitionNames;
+    HashSet<AtomString> usedTransitionNames;
     if (CheckedPtr view = document->renderView()) {
         auto result = forEachRendererInPaintOrder([&](RenderLayerModelObject& renderer) -> ExceptionOr<void> {
             auto styleable = Styleable::fromRenderer(renderer);
@@ -795,11 +795,9 @@ ExceptionOr<void> ViewTransition::captureNewState()
                 if (auto check = checkDuplicateViewTransitionName(name, usedTransitionNames); check.hasException())
                     return check.releaseException();
 
-                if (!m_namedElements.contains(name)) {
-                    CapturedElement capturedElement;
-                    m_namedElements.add(name, capturedElement);
-                }
-                auto namedElement = m_namedElements.find(name);
+                auto& namedElement = m_namedElements.ensure(name, [] {
+                    return makeUniqueRef<CapturedElement>();
+                }).iterator->value;
                 namedElement->classList = effectiveViewTransitionClassList(renderer, element, styleScope);
                 namedElement->newElement = *styleable;
 
@@ -894,7 +892,7 @@ void ViewTransition::setupTransitionPseudoElements()
 {
     document()->setHasViewTransitionPseudoElementTree(true);
 
-    for (auto& [name, capturedElement] : m_namedElements.map())
+    for (auto& [name, capturedElement] : m_namedElements)
         setupDynamicStyleSheet(name, capturedElement);
 }
 
@@ -919,7 +917,7 @@ void ViewTransition::whenPendingCapturesComplete(Function<void()>&& then)
         return;
     }
 
-    for (auto& [name, capturedElement] : m_namedElements.map()) {
+    for (auto& [name, capturedElement] : m_namedElements) {
         if (RefPtr pendingCapture = capturedElement->pendingCapture) {
             pendingCapture->whenSettled(RunLoop::mainSingleton(), [weakThis = WeakPtr { *this }, name](auto&& result) {
                 if (RefPtr protectedThis = weakThis)
@@ -931,11 +929,11 @@ void ViewTransition::whenPendingCapturesComplete(Function<void()>&& then)
     m_whenPendingCapturesComplete = WTF::move(then);
     // Queues a task, as the spec's timeouts do, since a timer runs no microtask checkpoint: the
     // rejection would otherwise reach script only after the navigation it lets proceed.
-    m_pendingCapturesTimeout = protect(protect(document())->eventLoop())->scheduleTask(defaultTimeout, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+    m_pendingCapturesTimeout = protect(document())->scheduleTask(defaultTimeout, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
         RefPtr protectedThis = weakThis;
         if (!protectedThis || !protectedThis->document())
             return;
-        protect(protect(protectedThis->document())->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakThis] {
+        protect(protectedThis->document())->queueTask(TaskSource::DOMManipulation, [weakThis] {
             RefPtr protectedThis = weakThis;
             if (!protectedThis || !protectedThis->hasPendingCaptures())
                 return;
@@ -947,7 +945,7 @@ void ViewTransition::whenPendingCapturesComplete(Function<void()>&& then)
 
 void ViewTransition::didCompletePendingCapture(const AtomString& name, RefPtr<NativeImage>&& image)
 {
-    auto* capturedElement = m_namedElements.find(name);
+    auto* capturedElement = m_namedElements.get(name);
     if (!capturedElement || !capturedElement->pendingCapture)
         return;
 
@@ -965,15 +963,17 @@ void ViewTransition::stopWaitingForPendingCaptures()
 {
     m_whenPendingCapturesComplete = nullptr;
     m_pendingCapturesTimeout = nullptr;
-    for (auto& capturedElement : m_namedElements.map().values())
+    for (auto& capturedElement : m_namedElements.values())
         capturedElement->pendingCapture = nullptr;
 }
 
 bool ViewTransition::hasPendingCaptures() const
 {
-    return std::ranges::any_of(m_namedElements.map().values(), [](auto& capturedElement) {
-        return !!capturedElement->pendingCapture;
-    });
+    for (auto& capturedElement : m_namedElements.values()) {
+        if (capturedElement->pendingCapture)
+            return true;
+    }
+    return false;
 }
 
 // https://drafts.csswg.org/css-view-transitions/#activate-view-transition
@@ -1001,7 +1001,7 @@ void ViewTransition::activateViewTransition()
 
     setupTransitionPseudoElements();
 
-    for (auto& [name, capturedElement] : m_namedElements.map()) {
+    for (auto& [name, capturedElement] : m_namedElements) {
         if (auto newStyleable = capturedElement->newElement.styleable())
             newStyleable->setCapturedInViewTransition(name);
     }
@@ -1036,12 +1036,12 @@ void ViewTransition::handleTransitionFrame()
         if (!documentElement->animations(pseudoElementIdentifier))
             return false;
 
-        Ref timeline = protect(document())->timeline();
-        for (auto& animation : *documentElement->animations(pseudoElementIdentifier)) {
+        CheckedPtr timelinesController = document()->timelinesController();
+        for (Ref animation : *documentElement->animations(pseudoElementIdentifier)) {
             auto playState = animation->playState();
             if (playState == WebAnimation::PlayState::Paused || playState == WebAnimation::PlayState::Running)
                 return true;
-            if (timeline->hasPendingAnimationEventForAnimation(animation))
+            if (timelinesController && timelinesController->hasPendingAnimationEventForAnimation(animation))
                 return true;
         }
         return false;
@@ -1058,10 +1058,16 @@ void ViewTransition::handleTransitionFrame()
             || checkForActiveAnimations({ PseudoElementType::ViewTransitionOld, name });
     }
 
-    if (!hasActiveAnimations) {
-        m_phase = ViewTransitionPhase::Done;
-        clearViewTransition();
-        protect(m_finished.second)->resolve();
+    if (!hasActiveAnimations && m_phase == ViewTransitionPhase::Animating) {
+        m_phase = ViewTransitionPhase::PendingDone;
+        protect(document())->queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+            RefPtr protectedThis = weakThis;
+            if (!protectedThis || protectedThis->m_phase != ViewTransitionPhase::PendingDone)
+                return;
+            protectedThis->m_phase = ViewTransitionPhase::Done;
+            protectedThis->clearViewTransition();
+            protect(protectedThis->m_finished.second)->resolve();
+        });
         return;
     }
 
@@ -1091,7 +1097,7 @@ void ViewTransition::clearViewTransition()
     Ref document = *this->document();
     ASSERT(document->activeViewTransition() == this);
 
-    for (auto& [name, capturedElement] : m_namedElements.map()) {
+    for (auto& [name, capturedElement] : m_namedElements) {
         if (auto newStyleable = capturedElement->newElement.styleable())
             newStyleable->setCapturedInViewTransition(nullAtom());
     }
@@ -1102,6 +1108,10 @@ void ViewTransition::clearViewTransition()
 
     if (RefPtr documentElement = document->documentElement())
         documentElement->invalidateStyle();
+
+    // Not in the spec: nothing reads the named elements once the transition is no longer active, so release
+    // their snapshots now rather than when this object is garbage collected, which may be much later.
+    m_namedElements = { };
 }
 
 // https://drafts.csswg.org/css-view-transitions-1/#snapshot-containing-block
@@ -1220,7 +1230,7 @@ ExceptionOr<void> ViewTransition::updatePseudoElementStylesRead()
 
     document->updateLayoutIgnorePendingStylesheets();
 
-    for (auto& [name, capturedElement] : m_namedElements.map()) {
+    for (auto& [name, capturedElement] : m_namedElements) {
         if (auto newStyleable = capturedElement->newElement.styleable()) {
             CheckedPtr renderer = dynamicDowncast<RenderBoxModelObject>(newStyleable->renderer());
             if (!renderer || rendererIsFragmented(*renderer))
@@ -1241,7 +1251,7 @@ void ViewTransition::updatePseudoElementStylesWrite()
         return;
 
     bool changed = false;
-    for (auto& [name, capturedElement] : m_namedElements.map())
+    for (auto& [name, capturedElement] : m_namedElements)
         changed |= updatePropertiesForGroupPseudo(capturedElement, name);
 
     if (changed) {
@@ -1262,7 +1272,7 @@ ExceptionOr<void> ViewTransition::updatePseudoElementRenderers()
 
     document->updateStyleIfNeededIgnoringPendingStylesheets();
 
-    for (auto& [name, capturedElement] : m_namedElements.map()) {
+    for (auto& [name, capturedElement] : m_namedElements) {
         if (auto newStyleable = capturedElement->newElement.styleable()) {
             // FIXME: Also check fragmented content here.
             CheckedPtr renderer = dynamicDowncast<RenderBoxModelObject>(newStyleable->renderer());
@@ -1387,6 +1397,7 @@ TextStream& operator<<(TextStream& ts, ViewTransitionPhase phase)
     case ViewTransitionPhase::CapturingOldState: ts << "CapturingOldState"_s; break;
     case ViewTransitionPhase::UpdateCallbackCalled: ts << "UpdateCallbackCalled"_s; break;
     case ViewTransitionPhase::Animating: ts << "Animating"_s; break;
+    case ViewTransitionPhase::PendingDone: ts << "PendingDone"_s; break;
     case ViewTransitionPhase::Done: ts << "Done"_s; break;
     }
     return ts;

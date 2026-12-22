@@ -51,7 +51,7 @@ IDBIndexInfo IDBObjectStoreInfo::createNewIndex(IDBIndexIdentifier indexID, cons
 void IDBObjectStoreInfo::addExistingIndex(const IDBIndexInfo& info)
 {
     if (m_indexMap.contains(info.identifier()))
-        LOG_ERROR("Adding an index '%s' with existing Index ID", makeUTF8CString(info.name()));
+        LOG_ERROR("Adding an index '%s' with existing Index ID", info.name());
 
     m_indexMap.set(info.identifier(), info);
 }
@@ -88,20 +88,6 @@ IDBIndexInfo* IDBObjectStoreInfo::infoForExistingIndex(IDBIndexIdentifier identi
         return nullptr;
 
     return &iterator->value;
-}
-
-IDBObjectStoreInfo IDBObjectStoreInfo::isolatedCopy() const &
-{
-    IDBObjectStoreInfo result = { m_identifier, m_name.isolatedCopy(), crossThreadCopy(m_keyPath), m_autoIncrement };
-    result.m_indexMap = crossThreadCopy(m_indexMap);
-    return result;
-}
-
-IDBObjectStoreInfo IDBObjectStoreInfo::isolatedCopy() &&
-{
-    IDBObjectStoreInfo result = { m_identifier, WTF::move(m_name).isolatedCopy(), crossThreadCopy(WTF::move(m_keyPath)), m_autoIncrement };
-    result.m_indexMap = crossThreadCopy(WTF::move(m_indexMap));
-    return result;
 }
 
 Vector<String> IDBObjectStoreInfo::indexNames() const

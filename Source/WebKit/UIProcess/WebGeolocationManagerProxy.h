@@ -72,6 +72,7 @@ public:
     void providerDidChangePosition(WebGeolocationPosition*);
     void providerDidFailToDeterminePosition(const String& errorMessage = String());
 #if PLATFORM(IOS_FAMILY)
+    void resetGeolocation(const String& websiteIdentifier) final;
     void resetPermissions();
 #endif
 
@@ -79,6 +80,7 @@ public:
     std::optional<SharedPreferencesForWebProcess> sharedPreferencesForWebProcess(IPC::Connection&) const;
 
     bool webProcessHasStartedUpdatingLocation(const WebCore::RegistrableDomain&, const WebProcessProxy&) const;
+    void markEnforcingGrants(WebProcessProxy&, const WebCore::RegistrableDomain&);
 
 private:
     explicit WebGeolocationManagerProxy(WebProcessPool*);
@@ -102,13 +104,13 @@ private:
     // CoreLocationGeolocationProvider::Client
     void positionChanged(const String& websiteIdentifier, WebCore::GeolocationPositionData&&) final;
     void errorOccurred(const String& websiteIdentifier, const String& errorMessage) final;
-    void resetGeolocation(const String& websiteIdentifier) final;
 #endif
 
     struct PerDomainData {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(PerDomainData);
         WeakHashSet<WebProcessProxy> watchers;
         WeakHashSet<WebProcessProxy> watchersNeedingHighAccuracy;
+        WeakHashSet<WebProcessProxy> watchersEnforcingGrants;
         std::optional<WebCore::GeolocationPositionData> lastPosition;
 
         // FIXME: Use for all Cocoa ports.
@@ -122,6 +124,7 @@ private:
     void providerStartUpdating(PerDomainData&, const WebCore::RegistrableDomain&);
     void providerStopUpdating(PerDomainData&);
     void providerSetEnabledHighAccuracy(PerDomainData&, bool enabled);
+    void sendPosition(WebProcessProxy&, const WebCore::RegistrableDomain&, const PerDomainData&);
 
     HashMap<WebCore::RegistrableDomain, std::unique_ptr<PerDomainData>> m_perDomainData;
     std::unique_ptr<API::GeolocationProvider> m_clientProvider;

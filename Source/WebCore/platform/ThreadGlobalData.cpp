@@ -27,10 +27,8 @@
 #include "config.h"
 #include "ThreadGlobalData.h"
 
-#include "CachedResourceRequestInitiatorTypes.h"
-#include "EventNames.h"
 #include "FontCache.h"
-#include "MIMETypeRegistry.h"
+#include "FontCascadeCache.h"
 #include "QualifiedNameCache.h"
 #include "SharedTimer.h"
 #include "ThreadTimers.h"
@@ -56,6 +54,7 @@ ThreadGlobalData::~ThreadGlobalData() = default;
 
 void ThreadGlobalData::destroy()
 {
+    m_fontCascadeCache = nullptr;
     if (CheckedPtr fontCache = m_fontCache.get())
         fontCache->invalidate();
     m_fontCache = nullptr;
@@ -115,34 +114,22 @@ ThreadGlobalData& threadGlobalDataSlow()
 
 #endif
 
-void ThreadGlobalData::initializeCachedResourceRequestInitiatorTypes()
-{
-    ASSERT(!m_cachedResourceRequestInitiatorTypes);
-    lazyInitialize(m_cachedResourceRequestInitiatorTypes, makeUnique<CachedResourceRequestInitiatorTypes>());
-}
-
-void ThreadGlobalData::initializeEventNames()
-{
-    ASSERT(!m_eventNames);
-    lazyInitialize(m_eventNames, EventNames::create());
-}
-
 void ThreadGlobalData::initializeQualifiedNameCache()
 {
     ASSERT(!m_qualifiedNameCache);
     lazyInitialize(m_qualifiedNameCache, makeUnique<QualifiedNameCache>());
 }
 
-void ThreadGlobalData::initializeMimeTypeRegistryThreadGlobalData()
-{
-    ASSERT(!m_mimeTypeRegistryThreadGlobalData);
-    lazyInitialize(m_mimeTypeRegistryThreadGlobalData, MIMETypeRegistry::createMIMETypeRegistryThreadGlobalData());
-}
-
 void ThreadGlobalData::initializeFontCache()
 {
     ASSERT(!m_fontCache);
     m_fontCache = makeUnique<FontCache>();
+}
+
+void ThreadGlobalData::initializeFontCascadeCache()
+{
+    ASSERT(!m_fontCascadeCache);
+    m_fontCascadeCache = makeUnique<FontCascadeCache>();
 }
 
 } // namespace WebCore

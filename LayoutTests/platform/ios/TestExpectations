@@ -117,6 +117,7 @@ media/wireless-route-monitoring.html [ Pass ]
 
 # Cocoa only tests
 http/tests/iframe-monitor [ Pass ]
+http/tests/site-isolation/iframe-monitor [ Pass ]
 
 # mac-only IPC test
 ipc/webpageproxy-correctionpanel-no-crash.html [ Skip ]
@@ -146,6 +147,7 @@ http/tests/text-extraction [ Pass ]
 fast/history/ios [ Pass ]
 fast/scrolling/ios [ Pass ]
 fast/speechrecognition/ios [ Pass ]
+fast/mediastream/ios [ Pass ]
 fast/viewport/ios [ Pass ]
 fast/visual-viewport/ios/ [ Pass ]
 http/tests/visual-viewport/ios/ [ Pass ]
@@ -257,6 +259,9 @@ webkit.org/b/212975 http/tests/ssl/applepay/PaymentRequest.https.html [ Pass Tim
 
 http/tests/paymentrequest/ApplePayModifier-disbursementRequest.https.html [ Skip ]
 http/tests/paymentrequest/paymentrequest-isDelegatedRequest.https.html [ Skip ]
+http/tests/ssl/applepay/ApplePaySessionDelegatedRequestValidation.https.html [ Skip ]
+http/tests/ssl/applepay/ApplePaySessionDelegatedWebCheckout-disabled.https.html [ Skip ]
+http/tests/ssl/applepay/ApplePaySessionDelegatedWebCheckout.https.html [ Skip ]
 http/tests/paymentrequest/ApplePayModifier-estimatedLineItem.https.html [ Skip ]
 http/tests/paymentrequest [ Pass ]
 imported/w3c/web-platform-tests/payment-request [ Pass ]
@@ -354,6 +359,7 @@ fast/images/apng-acTL-zero-frame-count.html [ Skip ]
 fullscreen [ Skip ]
 http/tests/fullscreen [ Skip ]
 imported/w3c/web-platform-tests/fullscreen [ Skip ]
+
 compositing/no-compositing-when-full-screen-is-present.html [ Skip ]
 http/tests/site-isolation/viewer-mode-fullscreens-owner-iframe.html [ Skip ]
 webkit.org/b/200308 fast/events/touch/ios/content-observation/non-visible-content-change-in-fullscreen-mode.html [ Skip ]
@@ -403,6 +409,9 @@ http/tests/site-isolation/scrolling/basic-mouse-wheel-scrolling.html [ Skip ]
 http/tests/site-isolation/scrolling/scroll-snap-in-progress-in-cross-origin-iframe.html [ Skip ]
 http/tests/site-isolation/scrolling/scrolling-after-cross-origin-navigation.html [ Skip ]
 http/tests/site-isolation/scrolling/wheel-scroll-full-size-iframe-after-content-grows.html [ Skip ]
+http/tests/site-isolation/scrolling/wheel-over-discrete-pdf-in-cross-origin-iframe.html [ Skip ]
+http/tests/site-isolation/scrolling/wheel-over-discrete-pdf-in-nested-same-origin-iframe.html [ Skip ]
+http/tests/site-isolation/scrolling/wheel-scroll-cross-site-iframe-after-becoming-positioned.html [ Skip ]
 http/tests/site-isolation/scrolling/mouse-wheel-scroll-cross-origin-iframe.html [ Skip ]
 http/tests/site-isolation/scrolling/passive-wheel-listener-does-not-block-scroll-in-cross-origin-iframe.html [ Skip ]
 http/tests/site-isolation/scrolling/latching-stays-on-cross-origin-iframe-when-mouse-moves-to-mainframe.html [ Skip ]
@@ -520,6 +529,7 @@ http/tests/site-isolation/touch-events/drag-nested-cross-origin-frame-in-offset-
 http/tests/site-isolation/touch-events/drag-nested-cross-origin-frame-in-scrolled-subframe.html [ Skip ]
 pointerevents/pointer-event-twist-on-tap-or-click.html [ Skip ]
 media/modern-media-controls/css/pointer-events-none.html [ Skip ]
+media/modern-media-controls/spatial-video-support/spatial-video-support-pointer-release-outside-frame.html [ Skip ]
 
 # Calls into the Opportunistic Task Scheduler which is currently disabled on IOS
 fast/dom/gc-dom-tree-lifetime.html [ Skip ]
@@ -841,6 +851,9 @@ fast/events/mosuedrag-on-canvas-should-not-start-selection.html [ Skip ]
 fast/events/mousemove-events-within-no-element.html [ Skip ]
 fast/events/mouse-click-events.html [ Skip ]
 fast/events/mouse-cursor-change.html [ Skip ]
+fast/events/mouse-cursor-image-density-corrected-size.html [ Skip ]
+fast/events/mouse-cursor-image-exif-orientation.html [ Skip ]
+fast/events/mouse-cursor-image-exif-resolution.html [ Skip ]
 fast/events/mouse-cursor-image-set.html [ Skip ]
 fast/events/mouse-cursor-image-set-svg.html [ Skip ]
 fast/events/mouse-cursor-light-dark.html [ Skip ]
@@ -1008,6 +1021,7 @@ fast/forms/select/listbox-click-on-scrollbar.html [ Skip ]
 fast/forms/select/listbox-drag-in-non-multiple.html [ Skip ]
 fast/forms/select/listbox-in-multi-column.html [ Skip ]
 fast/forms/select/optgroup-clicking.html [ Skip ]
+fast/forms/select/select-arrow-keys-writing-modes.html [ Skip ]
 fast/forms/submit-to-blank-multiple-times.html [ Skip ]
 fast/forms/submit-while-you-submit.html [ Skip ]
 fast/forms/textarea-scrolled-endline-caret.html [ Skip ]
@@ -1065,6 +1079,7 @@ fast/scrolling/scroll-animator-overlay-scrollbars-hovered.html [ Skip ]
 fast/scrolling/scroll-animator-select-list-events.html [ Skip ]
 fast/scrolling/scrollbar-mousedown-mouseup.html [ Skip ]
 fast/scrolling/scrollbar-mousedown-move-mouseup.html [ Skip ]
+fast/selectors/active-after-layout-retarget.html [ Skip ]
 fast/selectors/active-hover-quirks.html [ Skip ]
 fast/selectors/active-hover-strict.html [ Skip ]
 fast/selectors/active-quirks.html [ Skip ]
@@ -1548,9 +1563,6 @@ imported/w3c/web-platform-tests/css/css-overflow/scrollbar-gutter-root-both-edge
 imported/w3c/web-platform-tests/css/css-overflow/scrollbar-gutter-root.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/scrollbar-gutter-with-background-gradient.html [ ImageOnlyFailure ]
 
-# Subpixel line positioning
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/webkit-line-clamp-027.html [ ImageOnlyFailure ]
-
 imported/w3c/web-platform-tests/css/css-scrollbars/scrollbar-width-paint-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-scrollbars/scrollbar-width-paint-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-scrollbars/scrollbar-width-paint-004.html [ ImageOnlyFailure ]
@@ -1998,6 +2010,7 @@ fast/events/show-modal-dialog-onblur-onfocus.html [ Failure ]
 fast/events/tabindex-focus-blur-all.html [ Failure ]
 
 webkit.org/b/271781 fast/harness/show-modal-dialog.html [ Pass ]
+fast/harness/uiscriptcontroller [ Pass ]
 
 # Ref-test imported from W3C that is failing because type=image input elements have rounded corners on iOS.
 imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/image01.html [ ImageOnlyFailure ]
@@ -2568,6 +2581,7 @@ accessibility/aria-hidden-focus-override.html [ Pass ]
 accessibility/aria-hidden-hides-all-elements.html [ Pass ]
 accessibility/aria-hidden-subtree.html [ Pass ]
 accessibility/aria-hidden-text-stitching.html [ Pass ]
+accessibility/aria-hidden-text-stitching-representative.html [ Pass ]
 accessibility/aria-hidden-update.html [ Pass ]
 accessibility/aria-hidden-updates-alldescendants.html [ Pass ]
 accessibility/aria-hidden.html [ Pass ]
@@ -2590,8 +2604,7 @@ accessibility/aria-multiline.html [ Pass ]
 accessibility/aria-namefrom-author.html [ Pass ]
 accessibility/aria-owns-crash-after-subtree-update.html [ Pass ]
 accessibility/aria-owns-cycles.html [ Pass ]
-webkit.org/b/325014 [ Debug ] accessibility/aria-owns-deep-chain-no-timeout.html [ Timeout ]
-[ Release ] accessibility/aria-owns-deep-chain-no-timeout.html [ Pass ]
+accessibility/aria-owns-deep-chain-no-timeout.html [ Pass ]
 accessibility/aria-owns-grid-parts.html [ Pass ]
 accessibility/aria-owns-hierarchy-remap.html [ Pass ]
 accessibility/aria-readonly-updates-after-dynamic-change.html [ Pass Timeout ] # rdar://178168616
@@ -2622,6 +2635,7 @@ accessibility/checkbox-mixed-value.html [ Pass Timeout ] # rdar://178168616
 accessibility/clip-path-bounding-box.html [ Pass Failure Timeout ] # rdar://177742349, rdar://179387348
 accessibility/clipped-text-under-element.html [ Pass ]
 accessibility/color-picker-press.html [ Pass ]
+accessibility/combobox-text-field-active-descendant-focus.html [ Pass ]
 accessibility/combobox/combobox-value.html [ Pass ]
 accessibility/container-node-delete-causes-crash.html [ Pass ]
 accessibility/content-changed-notification-causes-crash.html [ Pass ]
@@ -2707,8 +2721,7 @@ accessibility/hidden-elements-with-aria-attributes.html [ Pass ]
 accessibility/hidden-label.html [ Pass ]
 accessibility/hidden-object-text-value-crash.html [ Pass ]
 accessibility/hidden-slot.html [ Pass ]
-webkit.org/b/325016 [ Debug ] accessibility/hidden-until-found-programmatically-revealed.html [ Crash ]
-[ Release ] accessibility/hidden-until-found-programmatically-revealed.html [ Pass ]
+accessibility/hidden-until-found-programmatically-revealed.html [ Pass ]
 accessibility/html-element-aria-hidden.html [ Pass ]
 accessibility/html5-required-attribute.html [ Pass ]
 accessibility/iframe-bastardization.html [ Pass ]
@@ -2754,6 +2767,7 @@ accessibility/listitem-title.html [ Pass ]
 accessibility/listmarker-suffix.html [ Pass ]
 accessibility/live-region-attributes-update-after-dynamic-change.html [ Pass ]
 accessibility/math-has-non-presentational-children.html [ Pass ]
+accessibility/mathml-menclose-notation.html [ Pass ]
 accessibility/mathml-multiscript-none-holds-slot.html [ Pass ]
 accessibility/mathml-multiscript-odd-postscripts.html [ Pass ]
 accessibility/menu-item-crash.html [ Pass ]
@@ -2764,6 +2778,7 @@ accessibility/mixed-contenteditable-visible-character-range-hang.html [ Pass ]
 accessibility/mixed-contenteditable-double-br-visible-character-range-hang.html [ Pass ]
 accessibility/multiple-attribute-change-crash.html [ Pass ]
 accessibility/native-label-geometry-with-aria-labelledby.html [ Pass ]
+accessibility/native-checkbox-aria-checked-mixed.html [ Pass ]
 accessibility/native-vs-nonnative-checkboxes.html [ Pass ]
 accessibility/nested-custom-element-accname.html [ Pass ]
 accessibility/nested-layout-crash.html [ Pass ]
@@ -2830,6 +2845,7 @@ accessibility/svg-anchor-with-click-handler-is-link.html [ Pass ]
 accessibility/svg-duplicated.html [ Pass ]
 accessibility/svg-element-press.html [ Pass ]
 accessibility/svg-labelledby.html [ Pass ]
+accessibility/svg-name-from-content.html [ Pass ]
 accessibility/svg-use-cycle-no-crash.html [ Pass ]
 accessibility/tabindex-removed.html [ Pass ]
 accessibility/table-ancestry.html [ Pass ]
@@ -2869,7 +2885,9 @@ accessibility/updating-attribute-in-table-row-crash.html [ Pass ]
 accessibility/url-test.html [ Pass ]
 accessibility/video-element-url-attribute.html [ Pass ]
 [ Release ] accessibility/visible-character-range-basic.html [ Pass ]
+accessibility/visible-character-range-bidi-line-start-hang.html [ Pass ]
 accessibility/visible-character-range-height-changes.html [ Pass ]
+accessibility/visible-character-range-ruby-line-start-hang.html [ Pass ]
 webkit.org/b/306555 accessibility/visible-character-range-vertical-rl.html [ Failure ]
 accessibility/visibility-visible-inside-hidden.html [ Pass ]
 
@@ -2884,15 +2902,21 @@ webkit.org/b/150366 accessibility/aria-table-attributes.html [ Pass ]
 
 accessibility/aria-modal-with-text-crash.html [ Pass ]
 accessibility/aria-labelledby-targeting-slot.html [ Pass ]
+accessibility/blockquote-with-block-children.html [ Pass ]
 accessibility/display-contents/search-traversal.html [ Pass ]
 accessibility/search-traversal-after-role-change.html [ Pass ]
 accessibility/table-search-traversal.html [ Pass ]
+accessibility/radio-position-across-shadow-roots.html [ Pass ]
 # Regression from ENABLE(ACCESSIBILITY_LOCAL_FRAME).
 # accessibility/dynamically-changing-iframe-remains-accessible.html [ Pass ]
 accessibility/ignore-modals-without-any-content.html [ Pass ]
 
 accessibility/selected-state-changed-notifications.html [ Pass ]
 accessibility/element-line-rects-and-text.html [ Pass ]
+accessibility/modal-dialog-hides-control-parts.html [ Pass ]
+accessibility/focusable-image-in-link-name.html [ Pass ]
+accessibility/section-region-after-label-change.html [ Pass ]
+accessibility/nested-radiogroup-position.html [ Pass ]
 accessibility/svg-font-face.html [ Pass ]
 accessibility/announcement-notification.html [ Pass Timeout ]
 
@@ -3256,8 +3280,6 @@ fast/css-generated-content/initial-letter-pagination-sunken.html [ Skip ]
 fast/css-generated-content/initial-letter-pagination-raised-rl.html [ Skip ]
 fast/css-generated-content/initial-letter-pagination-sunken-rl.html [ Skip ]
 
-webkit.org/b/158420 http/tests/navigation/redirect-to-fragment2.html [ Failure ]
-
 # These tests are not supported on ios-simulator
 workers/wasm-hashset-many-2.html [ Skip ]
 workers/wasm-references.html [ Skip ]
@@ -3296,8 +3318,9 @@ fast/text/selection-gap-subpixel-vertical-lr.html [ Skip ]
 fast/text/selection-gap-subpixel-vertical-rl.html [ Skip ]
 fast/text/selection-partial-sideways-lr.html [ Skip ]
 
-# Selection isn't painted in the web process on iOS, so this reftest has nothing to compare.
+# Selection isn't painted in the web process on iOS, so these reftests have nothing to compare.
 editing/selection/selection-inline-box-padding-bottom.html [ Skip ]
+editing/selection/selection-overlapping-text-paints-once.html [ Skip ]
 
 webkit.org/b/172610 media/ios/autoplay-only-in-main-document.html [ Skip ]
 webkit.org/b/172672 fast/events/before-unload-returnValue.html [ Skip ]
@@ -3767,13 +3790,14 @@ webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-borders/borders-on-s
 webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-borders/subpixel-border-width.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-borders/subpixel-borders-with-child-border-box-sizing.html [ ImageOnlyFailure ]
 webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-borders/subpixel-borders-with-child.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-circle-hit-test-overflow-clip.html [ Failure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-circle-hit-test-siblings.html [ Failure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-circle-hit-test.html [ Failure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-hit-test-overflow.html [ Failure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-replaced-hit-test.html [ Failure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-stacking-context-hit-test.html [ Failure ]
 
+# pointer-events don't work in OpenSource iOS builds.
+imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-circle-hit-test-overflow-clip.html [ Failure ]
+imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-circle-hit-test-siblings.html [ Failure ]
+imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-circle-hit-test.html [ Failure ]
+imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-hit-test-overflow.html [ Failure ]
+imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-hover-overflow-clip-children.html [ Failure ]
+imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-stacking-context-hit-test.html [ Failure ]
 
 webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-text-scaled.html [ ImageOnlyFailure ]
 webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-backgrounds/background-repeat-space-1a.html [ ImageOnlyFailure ]
@@ -3874,6 +3898,7 @@ fast/forms/select/base/select-multiple-picker-keyboard.html [ Skip ]
 imported/w3c/web-platform-tests/css/selectors/hover-002.html [ Skip ]
 imported/w3c/web-platform-tests/css/selectors/hover-boundary-events.html [ Skip ]
 imported/w3c/web-platform-tests/css/selectors/hover-toplayer-001.html [ Skip ]
+imported/w3c/web-platform-tests/css/selectors/invalidation/hover-active-pseudo-classes-when-ancestor-changes.html [ Skip ]
 imported/w3c/web-platform-tests/css/selectors/old-tests/css3-modsel-18.xml [ Skip ]
 imported/w3c/web-platform-tests/css/selectors/old-tests/css3-modsel-18a.xml [ Skip ]
 imported/w3c/web-platform-tests/css/selectors/old-tests/css3-modsel-18b.xml [ Skip ]
@@ -3890,6 +3915,7 @@ imported/w3c/web-platform-tests/css/selectors/active-after-relayouts.html [ Skip
 imported/w3c/web-platform-tests/css/selectors/active-display-none-001.html [ Skip ]
 imported/w3c/web-platform-tests/css/selectors/active-inside-link.html [ Skip ]
 imported/w3c/web-platform-tests/css/selectors/active-observable.html [ Skip ]
+imported/w3c/web-platform-tests/css/selectors/active-shadow-host.html [ Skip ]
 imported/w3c/web-platform-tests/css/selectors/old-tests/css3-modsel-19.xml [ Skip ]
 imported/w3c/web-platform-tests/css/selectors/old-tests/css3-modsel-19b.xml [ Skip ]
 imported/w3c/web-platform-tests/css/selectors/old-tests/css3-modsel-64.xml [ Skip ]
@@ -3920,6 +3946,13 @@ imported/w3c/web-platform-tests/css/css-grid/layout-algorithm/grid-template-flex
 fast/text/text-styles/-apple-system [ Pass ]
 
 webkit.org/b/214291 imported/w3c/web-platform-tests/css/css-writing-modes/normal-flow-overconstrained-vlr-005.xht [ ImageOnlyFailure ]
+webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/normal-flow-overconstrained-vrl-002.xht [ ImageOnlyFailure ]
+webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/normal-flow-overconstrained-vrl-004.xht [ ImageOnlyFailure ]
+webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/overconstrained-rel-pos-ltr-left-right-vrl-004.xht [ ImageOnlyFailure ]
+webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/overconstrained-rel-pos-ltr-top-bottom-vrl-002.xht [ ImageOnlyFailure ]
+webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/overconstrained-rel-pos-rtl-left-right-vlr-009.xht [ ImageOnlyFailure ]
+webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/overconstrained-rel-pos-rtl-left-right-vrl-008.xht [ ImageOnlyFailure ]
+webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-value-all-001.html [ ImageOnlyFailure ]
 
 webkit.org/b/214290 imported/w3c/web-platform-tests/css/css-text/white-space/textarea-pre-wrap-012.html [ ImageOnlyFailure ]
 
@@ -4330,6 +4363,13 @@ imported/w3c/web-platform-tests/css/css-pseudo/input-element-pseudo-open-click.o
 
 imported/w3c/web-platform-tests/css/css-transforms/ttwf-css-3d-polygon-cycle.html [ ImageOnlyFailure ]
 
+# Time out.
+imported/w3c/web-platform-tests/css/css-transforms/hittest-preserve-3d.html [ Skip ]
+imported/w3c/web-platform-tests/css/css-transforms/hittest-preserve-3d-2.html [ Skip ]
+
+# Flaky under stress.
+imported/w3c/web-platform-tests/css/css-transforms/gradientTransform/svg-gradientTransform-combination-001.html [ Skip ]
+
 # These tests have similar image failures, rounded edges issues. See webkit.org/b/244046
 imported/w3c/web-platform-tests/css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-select-menulist-button-border-top-right-radius-001.html [ Pass ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-ui/compute-kind-widget-generated/grouped-kind-of-widget-fallback-background-attachment-001.html [ ImageOnlyFailure ]
@@ -4467,6 +4507,7 @@ webkit.org/b/254714 imported/w3c/web-platform-tests/css/css-images/image-set/ima
 
 fast/webgpu [ Skip ]
 http/wpt/webcodecs/webgpu-importExternalTexture-videoFrame-I420.html [ Skip ]
+fast/webcodecs/videoframe-copyto-webgpu.html [ Skip ]
 http/tests/webgpu/cts.https.html [ Skip ]
 http/tests/webgpu/webgpu/idl/constants/flags.html [ Skip ]
 http/tests/webgpu/webgpu/idl/exposed.https.html [ Skip ]
@@ -5028,6 +5069,7 @@ storage/indexeddb/modern/deleteindex-4-private.html [ Pass Crash ]
 # No VP9 HW decoder on simulator and VP9 only allowed on battery powered device if HW is present.
 media/vp9.html [ Skip ]
 media/media-vp9-yuv422p10.html [ Skip ]
+http/wpt/media/media-vp9-profile1-profile3.html [ Skip ]
 
 # Requires specific encoder behavior.
 http/wpt/webcodecs/encoder-task-failing.html [ Failure ]
@@ -6825,6 +6867,7 @@ imported/w3c/web-platform-tests/css/css-counter-styles/gujarati/css3-counter-sty
 imported/w3c/web-platform-tests/css/css-counter-styles/gurmukhi/css3-counter-styles-126.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-counter-styles/kannada/css3-counter-styles-129.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-counter-styles/lower-greek/css3-counter-styles-028.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-urdu.html [ ImageOnlyFailure ]
 
 webkit.org/b/214955 fast/parser/xml-colon-entity.html [ Failure ]
 
@@ -6964,6 +7007,9 @@ imported/w3c/web-platform-tests/pointerevents [ Skip ]
 webkit.org/b/237348 pointerevents/mouse [ Skip ]
 
 webkit.org/b/275768 imported/w3c/web-platform-tests/inert/inert-iframe-hittest.html [ Skip ]
+# These tests time out on iOS.
+webkit.org/b/335750 imported/w3c/web-platform-tests/inert/inert-resize-handle.html [ Skip ]
+webkit.org/b/335750 imported/w3c/web-platform-tests/inert/inert-scrollbar-hittest.html [ Skip ]
 
 # webkit.org/b/234410 Multiple semantics web-platform-tests have become flaky after r286944
 http/wpt/html/semantics/text-level-semantics/the-a-element/a-download-click-404.html [ Pass Failure ]
@@ -7270,6 +7316,12 @@ imported/w3c/web-platform-tests/html/user-activation/traverse-to-crossorigin.htm
 imported/w3c/web-platform-tests/html/user-activation/traverse-to-entry-initiated-by-crossorigin.https.html?no-store [ Skip ]
 imported/w3c/web-platform-tests/html/user-activation/traverse-to-entry-initiated-by-crossorigin.https.html?store [ Skip ]
 imported/w3c/web-platform-tests/html/user-activation/traverse-to-pushed-entry.https.html?store [ Skip ]
+imported/w3c/web-platform-tests/html/user-activation/navigation-api-entry-points.html?go-zero [ Skip ]
+imported/w3c/web-platform-tests/html/user-activation/navigation-api-entry-points.html?reload [ Skip ]
+imported/w3c/web-platform-tests/html/user-activation/reload-of-crossorigin-initiated-entry.html?history-go-zero [ Skip ]
+imported/w3c/web-platform-tests/html/user-activation/reload-of-crossorigin-initiated-entry.html?location-reload [ Skip ]
+imported/w3c/web-platform-tests/html/user-activation/reload-of-crossorigin-redirected-entry.html [ Skip ]
+imported/w3c/web-platform-tests/html/user-activation/reload-sameorigin.html [ Skip ]
 
 # WebGL in OffscreenCanvas requires the GPUP.
 imported/w3c/web-platform-tests/html/canvas/offscreen/manual/the-offscreen-canvas/offscreencanvas.getcontext.worker.html [ Skip ]
@@ -7545,6 +7597,10 @@ imported/w3c/web-platform-tests/html/canvas/element/wide-gamut-canvas/2d.color.s
 storage/indexeddb/structured-clone-image-data-display-p3.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/offscreen/manual/wide-gamut-canvas/2d.color.space.p3.convertToBlobp3.canvas.html [ Pass ]
 imported/w3c/web-platform-tests/webcodecs/videoFrame-drawImage.any.worker.html [ Pass ]
+
+# rec2100-* canvas color spaces are Cocoa only for now.
+fast/canvas/canvas-color-space-rec2100.html [ Pass ]
+storage/indexeddb/structured-clone-image-data-rec2100.html [ Pass ]
 
 # Missing required low latency H264 support.
 webkit.org/b/263112 imported/w3c/web-platform-tests/webcodecs/temporal-svc-encoding.https.any.worker.html?h264 [ Failure ]
@@ -8968,8 +9024,9 @@ webkit.org/b/319784 editing/selection/ios/bidi-visually-contiguous-selection-mul
 webkit.org/b/256299 imported/w3c/web-platform-tests/digital-credentials/allow-attribute-with-get.https.html [ Pass Failure ]
 webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/protocol-filtering-openid4vp.https.html [ Failure ]
 webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/webdriver/get-openid4vp.https.html [ Failure ]
-
-webkit.org/b/318375 imported/w3c/web-platform-tests/css/css-anchor-position/scroll-to-anchored-fixed-001.html [ Pass ImageOnlyFailure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/get-openid4vp-request-validation.https.html [ Failure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/initial-about-blank-navigation.https.html [ Failure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/user-agent-allows-protocol.https.html [ Failure ]
 
 # rdar://179251021
 imported/w3c/web-platform-tests/xhr/send-entity-body-document.htm [ Pass Failure ]
@@ -9134,7 +9191,6 @@ http/tests/in-app-browser-privacy/non-app-bound-iframe-under-app-bound-domain-is
 http/tests/in-app-browser-privacy/top-frame-redirect-to-non-app-bound-domain-blocked.html [ Pass Crash ] # rdar://176609458
 
 http/tests/site-isolation/window-opener-persists-after-iframe-navigation-cross-site.html [ Pass Timeout ] # rdar://176609953
-http/tests/site-isolation/focus-wrap-across-remote-frames.html [ Pass Timeout ] # rdar://176609953
 
 editing/selection/ios/selection-extends-into-overflow-area.html [ Pass Timeout ] # rdar://176610220
 editing/selection/ios/selection-after-resizing-composited-layer.html [ Pass Timeout ] # rdar://176610220
@@ -9329,8 +9385,6 @@ imported/w3c/web-platform-tests/css/css-pseudo/backdrop-pseudo-element-click.ten
 imported/w3c/web-platform-tests/html/canvas/element/path-objects/2d.path.isPointInStroke.scaleddashes.html [ Failure ] # rdar://178007508
 
 imported/w3c/web-platform-tests/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-aspect-ratio.html [ Failure ] # rdar://178007924
-
-imported/w3c/web-platform-tests/html/semantics/embedded-content/the-video-element/video_size_preserved_after_ended.html [ Failure ] # rdar://178007984
 
 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-audio-element/audio-loading-lazy-autoplay-when-visible.html [ Failure ] # rdar://178007985
 
@@ -9621,10 +9675,6 @@ webgl/2.0.y/conformance/uniforms/out-of-bounds-uniform-array-access.html [ Pass 
 
 webgl/2.0.y/conformance2/sync/sync-webgl-specific.html [ Pass Timeout ] # rdar://178168806
 
-fast/css/content/content-none.html [ Pass Timeout ] # rdar://178168875
-
-dom/xhtml/level2/html/object01.xhtml [ Pass Timeout ] # rdar://178168900
-
 http/tests/security/contentSecurityPolicy/multipart-three-part.py [ Pass Timeout ] # rdar://178168974
 
 http/wpt/background-fetch/background-fetch-pause-resume.window.html [ Pass Failure ] # rdar://178169024
@@ -9753,8 +9803,6 @@ webgl/1.0.x/deqp/data/gles2/shaders/swizzles_vec3.html [ Pass Timeout ] # rdar:/
 webgl/1.0.x/deqp/data/gles2/shaders/swizzles_vec4.html [ Pass Timeout ] # rdar://178168863
 webgl/1.0.x/deqp/data/gles2/shaders/swizzles_ivec3.html [ Pass Timeout ] # rdar://178168863
 webgl/1.0.x/deqp/data/gles2/shaders/conversions_vector_to_scalar.html [ Pass Timeout ] # rdar://178168863
-
-dom/xhtml/level2/html/HTMLObjectElement01.xhtml [ Pass Timeout ] # rdar://178168900
 
 imported/w3c/web-platform-tests/FileAPI/blob/Blob-newobject.any.serviceworker.html [ Pass Failure ] # rdar://178172757
 
@@ -10247,7 +10295,6 @@ imported/w3c/web-platform-tests/uievents/mouse/mouseover-at-removing-mousedown-t
 webkit.org/b/325197 css3/filters/backdrop/backdrop-filter-fractional-translation-edge.html [ ImageOnlyFailure ]
 
 [ Release ] imported/w3c/web-platform-tests/css/css-writing-modes/text-orientation-mixed-srl-016.xht [ Pass ImageOnlyFailure ]
-[ Debug ] imported/w3c/web-platform-tests/shadow-dom/cross-shadow-boundary-selection-splittext-crash.html [ Pass Timeout ]
 [ Debug ] imported/w3c/web-platform-tests/web-locks/acquire.https.any.sharedworker.html [ Pass Failure ]
 
 webkit.org/b/326104 [ Release ] imported/w3c/web-platform-tests/css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/baseline/row-grid-lanes-item-baseline-subgrid-001.html [ ImageOnlyFailure ]
@@ -10259,8 +10306,7 @@ webkit.org/b/321524 [ Debug ] imported/w3c/web-platform-tests/payment-request/re
 ipc/webgpu-command-encoder-cross-thread-destruction-race.html [ Skip ]
 ipc/webgpu-instance-cross-thread-destruction-race.html [ Skip ]
 
-webkit.org/b/325019 [ Debug ] imported/w3c/web-platform-tests/css/selectors/user-valid.html [ Failure ]
-webkit.org/b/325019 [ Release ] imported/w3c/web-platform-tests/css/selectors/user-valid.html [ Pass Failure ]
+webkit.org/b/325019 imported/w3c/web-platform-tests/css/selectors/user-valid.html [ Skip ]
 
 webkit.org/b/325021 imported/w3c/web-platform-tests/html/semantics/popovers/popover-focus-invoker-inside-popover.html [ Failure ]
 
@@ -10268,17 +10314,12 @@ webkit.org/b/325023 [ Debug ] ipc/cocoa/legacy-cdm-session-avcontentkeysession-d
 
 webkit.org/b/293973 [ Debug ] http/tests/ipc/cocoa/gpu-load-error-empty-user-info-crssh.html [ Skip ]
 
-[ Debug ] ipc/cocoa/media-containment-bypass-create-player.html [ Crash ]
 
 webkit.org/b/325024 [ Debug ] platform/ios/media/media-element-does-not-eagerly-create-media-session-helper.html [ Failure ]
 
 webkit.org/b/325029 [ Release ] http/wpt/user-activation/bless.html [ Pass Failure ]
 webkit.org/b/325029 [ Release ] http/wpt/user-activation/bless-edge-cases.sub.html [ Pass Failure ]
 webkit.org/b/325029 [ Release ] http/wpt/user-activation/bless-nested.sub.html [ Pass Failure ]
-
-webkit.org/b/325809 fast/scrolling/ios/overflow-scrolling-touch-enabled-stacking.html [ Pass ImageOnlyFailure ]
-
-webkit.org/b/325810 editing/async-clipboard/clipboard-change-data-while-getting-type.html [ Pass Timeout ]
 
 # webkit.org/b/325812 NEW TEST(318573@main): [iOS] 2x tests in fast/visual-viewport/ios/interactive-widget are flaky
 fast/visual-viewport/ios/interactive-widget/resizes-content-hardware-keyboard.html [ Pass Failure ]
@@ -10288,7 +10329,6 @@ fast/visual-viewport/ios/interactive-widget/resizes-content-keyboard-scroll.html
 imported/w3c/web-platform-tests/css/css-content/quotes-009.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/line-clamp/block-ellipsis-bidi-003.html [ ImageOnlyFailure ]
 fast/events/scroll-to-anchor-vertical-writing-mode-contained-2.html [ ImageOnlyFailure ]
-webkit.org/b/328401 system-preview/svg-image.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/content-security-policy/svg/svg-policy-resource-doc-includes.html [ Failure ]
 imported/w3c/web-platform-tests/html/semantics/popovers/popover-attribute-basic.html [ Failure ]
 fast/events/event-attribute.html [ Failure ]
@@ -10312,18 +10352,10 @@ webkit.org/b/326550 imported/w3c/web-platform-tests/workers/semantics/structured
 
 webkit.org/b/326710 [ Debug ] media/adopt-node-crash.html [ Pass Crash ]
 
-webkit.org/b/326712 [ Debug ] imported/w3c/web-platform-tests/shadow-dom/capturing-and-bubbling-event-listeners-across-shadow-trees.html [ Pass Timeout ]
-
-webkit.org/b/326713 [ Debug ] imported/w3c/web-platform-tests/shadow-dom/cross-shadow-boundary-selection-remove-splittext-crash.html [ Pass Timeout ]
-
-webkit.org/b/326714 [ Debug ] imported/w3c/web-platform-tests/shadow-dom/directionality-001.tentative.html [ Pass Timeout ]
-
 webkit.org/b/326715 [ Debug ] compositing/contents-format/deep-color-backing-store.html [ Pass Crash ]
 
 # Accelerated radial gradients produce premultiplied pixels with color greater than alpha.
 webkit.org/b/327400 fast/canvas/canvas-gradient-premultiplied-color-not-exceeding-alpha.html [ Failure ]
-
-webkit.org/b/327795 [ Debug ] fast/text-extraction/debug-text-extraction-word-limit-with-links.html [ Pass Crash ]
 
 webkit.org/b/327797 imported/w3c/web-platform-tests/css/css-scroll-anchoring/after-scrollable-range-shrinkage-001.html [ Pass Failure ]
 webkit.org/b/327797 imported/w3c/web-platform-tests/css/css-scroll-anchoring/after-scrollable-range-shrinkage-003.html [ Pass Failure ]
@@ -10332,7 +10364,6 @@ webkit.org/b/327797 imported/w3c/web-platform-tests/css/css-scroll-anchoring/aft
 webkit.org/b/328343 [ Debug ] http/tests/IndexedDB/transaction-abort-pending-requests-stop.html [ Failure ]
 
 webkit.org/b/289121 imported/w3c/web-platform-tests/webrtc/RTCPeerConnection-mandatory-getStats.https.html [ Pass Failure ]
-webkit.org/b/329163 imported/w3c/web-platform-tests/FileAPI [ Skip ]
 
 
 webkit.org/b/328390 fast/filter-image/filter-image-blur.html [ ImageOnlyFailure ]
@@ -10354,13 +10385,11 @@ imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-
 imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll-child-frame.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-root.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-single-axis-keyboard.html [ Skip ]
+imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-single-axis.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-without-overflow.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-borders/corner-shape/render-corner-shape.html?corner-shape=2.3&border-radius=40% [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-borders/corner-shape/render-corner-shape.html?corner-shape=squircle&border-radius=50% [ ImageOnlyFailure ]
 
-# The input is too wide to fit the block ellipsis after it, and with no soft wrap opportunity before it, the whole line is displaced.
-# The test expects the input to stay with the ellipsis after it (https://github.com/w3c/csswg-drafts/issues/14448).
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-form-input-003.tentative.html [ ImageOnlyFailure ]
 # line-clamp on form controls.
 imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-form-select-001.tentative.html [ Pass ]
 
@@ -10375,3 +10404,10 @@ webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/margin
 webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/margin-collapse-023.xht [ ImageOnlyFailure ]
 webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/margin-collapse-024.xht [ ImageOnlyFailure ]
 webkit.org/b/332874 imported/w3c/web-platform-tests/css/CSS2/floats-clear/margin-collapse-027.xht [ ImageOnlyFailure ]
+http/tests/navigation/page-setting-change-during-cross-site-provisional-load.html [ Skip ]
+http/tests/navigation/page-setting-change-during-cross-site-provisional-load-site-isolation.html [ Skip ]
+webkit.org/b/336144 imported/w3c/web-platform-tests/content-security-policy/svg/svg-policy-with-resource.html [ Pass Failure ]
+
+# webkit.org/b/336165 REGRESSION(327111@main): [ iOS ] 2 imported/w3c/web-platform-tests/webcodecs/videoFrame-drawImage-hbd tests are a constant TEXT failure
+imported/w3c/web-platform-tests/webcodecs/videoFrame-drawImage-hbd.any.worker.html [ Failure ]
+imported/w3c/web-platform-tests/webcodecs/videoFrame-drawImage-hbd.any.html [ Failure ]

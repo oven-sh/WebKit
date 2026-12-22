@@ -99,7 +99,7 @@ public:
     using Row = Vector<CellStruct>;
     struct RowStruct {
         Row row;
-        RenderTableRow* rowRenderer { nullptr };
+        SingleThreadWeakPtr<RenderTableRow> rowRenderer;
         LayoutUnit baseline;
         Style::PreferredSize logicalHeight { CSS::Keyword::Auto { } };
     };
@@ -112,6 +112,7 @@ public:
     CellStruct& cellAt(unsigned row,  unsigned col) LIFETIME_BOUND;
     const CellStruct& cellAt(unsigned row, unsigned col) const LIFETIME_BOUND;
     RenderTableCell* primaryCellAt(unsigned row, unsigned col);
+    const RenderTableCell* primaryCellAt(unsigned row, unsigned col) const;
     RenderTableRow* rowRendererAt(unsigned row) const;
 
     void appendColumn(unsigned pos);
@@ -165,10 +166,6 @@ public:
     bool backgroundIsKnownToBeOpaqueInRect(const LayoutRect&) const override { return false; }
 
 private:
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
-
-    static RenderPtr<RenderTableSection> createTableSectionWithStyle(Document&, const Style::ComputedStyle&);
-
     enum ShouldIncludeAllIntersectingCells {
         IncludeAllIntersectingCells,
         DoNotIncludeAllIntersectingCells
@@ -183,11 +180,11 @@ private:
     void layout() override;
 
     Color rowGroupBorderColor(CSSPropertyID borderColor) const;
-    NODELETE LayoutUnit offsetLeftForRowGroupBorder(RenderTableCell*, const LayoutRect& rowGroupRect, unsigned row);
+    NODELETE LayoutUnit offsetLeftForRowGroupBorder(const RenderTableCell*, const LayoutRect& rowGroupRect, unsigned row) const;
 
-    NODELETE LayoutUnit offsetTopForRowGroupBorder(RenderTableCell*, BoxSide borderSide, unsigned row);
-    NODELETE LayoutUnit verticalRowGroupBorderHeight(RenderTableCell*, const LayoutRect& rowGroupRect, unsigned row);
-    NODELETE LayoutUnit horizontalRowGroupBorderWidth(RenderTableCell*, const LayoutRect& rowGroupRect, unsigned row, unsigned column);
+    NODELETE LayoutUnit offsetTopForRowGroupBorder(const RenderTableCell*, BoxSide borderSide, unsigned row) const;
+    NODELETE LayoutUnit verticalRowGroupBorderHeight(const RenderTableCell*, const LayoutRect& rowGroupRect, unsigned row) const;
+    NODELETE LayoutUnit horizontalRowGroupBorderWidth(const RenderTableCell*, const LayoutRect& rowGroupRect, unsigned row, unsigned column) const;
 
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidths() const override { return { }; }
 
@@ -195,7 +192,7 @@ private:
 
     void ensureRows(unsigned);
 
-    void relayoutCellIfFlexed(RenderTableCell&, int rowIndex, int rowHeight);
+    void relayoutCellIfFlexed(RenderTableCell&, int rowIndex, LayoutUnit rowHeight);
     
     NODELETE LayoutUnit rowLogicalHeight(unsigned row) const;
 
@@ -276,10 +273,9 @@ inline RenderTableCell* RenderTableSection::primaryCellAt(unsigned row, unsigned
     return c.primaryCell();
 }
 
-inline RenderTableRow* RenderTableSection::rowRendererAt(unsigned row) const
+inline const RenderTableCell* RenderTableSection::primaryCellAt(unsigned row, unsigned col) const
 {
-    ASSERT(!m_needsCellRecalc);
-    return m_grid[row].rowRenderer;
+    return cellAt(row, col).primaryCell();
 }
 
 inline unsigned RenderTableSection::numRows() const

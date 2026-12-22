@@ -26,6 +26,7 @@
 #pragma once
 
 #include <WebCore/AXObjectTypes.h>
+#include <WebCore/BackForwardItemIdentifier.h>
 #include <WebCore/FrameLoaderClient.h>
 #include <WebCore/LayerTreeAsTextOptions.h>
 #include <WebCore/ScrollTypes.h>
@@ -41,6 +42,7 @@ class PrivateClickMeasurement;
 class ResourceTiming;
 class SecurityOriginData;
 
+enum class ClearProvisionalItem : bool;
 enum class FocusDirection : uint8_t;
 enum class FoundElementInRemoteFrame : bool;
 enum class RenderAsTextFlag : uint16_t;
@@ -48,18 +50,27 @@ enum class ShouldFocusElement : bool;
 
 struct AccessibilityRemoteToken;
 struct FocusEventData;
+struct FrameRectAndZoom;
 struct MessageWithMessagePorts;
 struct ScrollRectToVisibleOptions;
 struct UserGestureTokenData;
+
+// Script IDs are per process, so a frame carries only what a receiver in another process can resolve by URL.
+struct RemoteMessageCallFrame {
+    String functionName;
+    String sourceURL;
+    unsigned lineNumber { 0 };
+    unsigned columnNumber { 0 };
+};
 
 class RemoteFrameClient : public FrameLoaderClient {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(RemoteFrameClient);
 public:
     virtual void frameDetached() = 0;
     virtual void destroyProvisionalFrame() = 0;
-    virtual void frameRectDidChange(IntRect) = 0;
+    virtual void frameRectAndZoomDidChange(const FrameRectAndZoom&) = 0;
     virtual void paintContents(GraphicsContext&, const IntRect&) = 0;
-    virtual void postMessageToRemote(FrameIdentifier source, const SecurityOriginData& sourceOrigin, FrameIdentifier target, std::optional<SecurityOriginData> targetOrigin, const MessageWithMessagePorts&, const std::optional<UserGestureTokenData>&) = 0;
+    virtual void postMessageToRemote(FrameIdentifier source, const SecurityOriginData& sourceOrigin, FrameIdentifier target, std::optional<SecurityOriginData> targetOrigin, const MessageWithMessagePorts&, const std::optional<UserGestureTokenData>&, Vector<Vector<RemoteMessageCallFrame>>&& senderStackTrace) = 0;
     virtual void changeLocation(FrameLoadRequest&&, std::optional<PrivateClickMeasurement>&&) = 0;
     virtual String renderTreeAsText(size_t baseIndent, OptionSet<RenderAsTextFlag>) = 0;
     virtual String layerTreeAsText(size_t baseIndent, OptionSet<LayerTreeAsTextOptions>) = 0;
@@ -74,11 +85,14 @@ public:
     virtual void unfocus() = 0;
     virtual void updateScrollingMode(ScrollbarMode scrollingMode) = 0;
     virtual void reportMixedContentViolation(bool blocked, const URL& target) = 0;
-    virtual void addResourceTimingFromChild(ResourceTiming&&) = 0;
+    virtual void addResourceTimingFromChild(FrameIdentifier childFrameID, ResourceTiming&&) = 0;
     virtual void findFocusableElementDescendingIntoRemoteFrame(FocusDirection, const FocusEventData&, ShouldFocusElement, CompletionHandler<void(FoundElementInRemoteFrame)>&&) = 0;
     virtual void findFocusableElementContinuingFromFrame(FocusDirection, WebCore::FrameIdentifier, const FocusEventData&, ShouldFocusElement) = 0;
     virtual void scrollRectToVisibleContinuingFromFrame(FrameIdentifier childFrameID, const IntRect& rectInChildFrameView, const ScrollRectToVisibleOptions&) = 0;
     virtual void dispatchCrossOriginBeforeUnloadCheck(const SecurityOriginData& navigatingFrameOrigin) = 0;
+    virtual void stopAllLoaders(ClearProvisionalItem) = 0;
+    virtual void dispatchEnqueueHistoryTraversalDelta(int delta) = 0;
+    virtual void disposeOfForwardNavigationEntriesInParents(FrameIdentifier navigatedFrameID, BackForwardItemIdentifier) = 0;
 
     virtual bool isWebRemoteFrameClient() const { return false; }
     virtual ~RemoteFrameClient() { }

@@ -30,6 +30,7 @@
 #import "Helpers/Test.h"
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/cocoa/HTTPServer/TestCertificates.h"
+#import "Helpers/cocoa/ProcessTerminationTestUtilities.h"
 #import "Helpers/cocoa/TestDownloadDelegate.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestUIDelegate.h"
@@ -2092,7 +2093,7 @@ TEST(ServiceWorkers, ServiceWorkerAndCacheStorageSpecificDirectories)
     [webView loadRequest:server.request("/second.html"_s)];
     TestWebKitAPI::Util::run(&done);
     done = false;
-    RetainPtr tempDirectoryInUse = FileSystem::realPath(tempDirectory).createNSString();
+    RetainPtr tempDirectoryInUse = createNSString(FileSystem::realPath(StringImpl::create(tempDirectory).get()));
     String expectedString = [NSString stringWithFormat:@"\"path\": \"%@\"", tempDirectoryInUse.get()];
     EXPECT_TRUE(retrievedString.contains(expectedString));
 
@@ -2255,6 +2256,134 @@ TEST(ServiceWorkers, ProcessPerSite)
     [webView3 loadRequest:aboutBlankRequest];
     EXPECT_TRUE(waitUntilEvaluatesToTrue([&] { return ![processPool _serviceWorkerProcessCount]; }));
     EXPECT_EQ(0U, processPool._serviceWorkerProcessCount);
+}
+
+TEST(ServiceWorkers, WorkerOnlyProcessExitsAsIdleOnMemoryPressure)
+{
+    [WKWebsiteDataStore _allowWebsiteDataRecordsForAllOrigins];
+
+    // Start with a clean slate data store
+    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    // Disable ITP so it doesn't inadvertently delete our service worker registrations.
+    [[WKWebsiteDataStore defaultDataStore] _setResourceLoadStatisticsEnabled:NO];
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+
+    RetainPtr messageHandler = adoptNS([[SWMessageHandler alloc] init]);
+    [[configuration userContentController] addScriptMessageHandler:messageHandler.get() name:@"sw"];
+
+    TestWebKitAPI::HTTPServer server({
+        { "/"_s, { serviceWorkerMainBytes } },
+        { "/sw.js"_s, { { { "Content-Type"_s, "application/javascript"_s } }, serviceWorkerScriptBytes } }
+    });
+
+    RetainPtr processPool = retainPtr(configuration.get().processPool);
+    [processPool _setUseSeparateServiceWorkerProcess:YES];
+
+    bool serviceWorkerProcessCrashReported = false;
+    WKContextClientV4 client;
+    zeroBytes(client);
+    client.base.version = 4;
+    client.base.clientInfo = &serviceWorkerProcessCrashReported;
+    client.serviceWorkerProcessDidCrashWithDetails = [](WKContextRef, WKProcessID, WKProcessTerminationReason, const void* clientInfo) {
+        *static_cast<bool*>(const_cast<void*>(clientInfo)) = true;
+    };
+    WKContextSetClient(static_cast<WKContextRef>(processPool.get()), &client.base);
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
+    [webView loadRequest:server.request()];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_EQ(1U, [processPool _serviceWorkerProcessCount]);
+
+    pid_t serviceWorkerPID = 0;
+    for (_WKWebContentProcessInfo *info in [WKProcessPool _webContentProcessInfoForTesting]) {
+        if (info.runningServiceWorkers && !info.webViews.count)
+            serviceWorkerPID = info.pid;
+    }
+    EXPECT_NE(0, serviceWorkerPID);
+    EXPECT_NE([webView _webProcessIdentifier], serviceWorkerPID);
+
+    EXPECT_WK_STREQ(@"IdleExit", TestWebKitAPI::webProcessTerminationReasonAfterMemoryPressureEvent(processPool.get(), serviceWorkerPID).get());
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        for (_WKWebContentProcessInfo *info in [WKProcessPool _webContentProcessInfoForTesting]) {
+            if (info.pid == serviceWorkerPID)
+                return false;
+        }
+        return true;
+    }));
+    EXPECT_FALSE(serviceWorkerProcessCrashReported);
+
+    WKContextSetClient(static_cast<WKContextRef>(processPool.get()), nullptr);
+}
+
+TEST(ServiceWorkers, RequestedTerminationOfWorkerOnlyProcessReportsItsProcessIdentifier)
+{
+    [WKWebsiteDataStore _allowWebsiteDataRecordsForAllOrigins];
+
+    // Start with a clean slate data store
+    [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes] modifiedSince:[NSDate distantPast] completionHandler:^() {
+        done = true;
+    }];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    // Disable ITP so it doesn't inadvertently delete our service worker registrations.
+    [[WKWebsiteDataStore defaultDataStore] _setResourceLoadStatisticsEnabled:NO];
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+
+    RetainPtr messageHandler = adoptNS([[SWMessageHandler alloc] init]);
+    [[configuration userContentController] addScriptMessageHandler:messageHandler.get() name:@"sw"];
+
+    TestWebKitAPI::HTTPServer server({
+        { "/"_s, { serviceWorkerMainBytes } },
+        { "/sw.js"_s, { { { "Content-Type"_s, "application/javascript"_s } }, serviceWorkerScriptBytes } }
+    });
+
+    RetainPtr processPool = retainPtr(configuration.get().processPool);
+    [processPool _setUseSeparateServiceWorkerProcess:YES];
+
+    struct CrashReport {
+        bool reported { false };
+        WKProcessID processIdentifier { 0 };
+    } crashReport;
+    WKContextClientV4 client;
+    zeroBytes(client);
+    client.base.version = 4;
+    client.base.clientInfo = &crashReport;
+    client.serviceWorkerProcessDidCrashWithDetails = [](WKContextRef, WKProcessID processIdentifier, WKProcessTerminationReason, const void* clientInfo) {
+        auto& report = *static_cast<CrashReport*>(const_cast<void*>(clientInfo));
+        report.processIdentifier = processIdentifier;
+        report.reported = true;
+    };
+    WKContextSetClient(static_cast<WKContextRef>(processPool.get()), &client.base);
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
+    [webView loadRequest:server.request()];
+    TestWebKitAPI::Util::run(&done);
+    done = false;
+
+    EXPECT_EQ(1U, [processPool _serviceWorkerProcessCount]);
+
+    pid_t serviceWorkerPID = 0;
+    for (_WKWebContentProcessInfo *info in [WKProcessPool _webContentProcessInfoForTesting]) {
+        if (info.runningServiceWorkers && !info.webViews.count)
+            serviceWorkerPID = info.pid;
+    }
+    EXPECT_NE(0, serviceWorkerPID);
+
+    EXPECT_TRUE([processPool _requestWebProcessTerminationForTesting:serviceWorkerPID reason:_WKProcessTerminationReasonRequestedByClient]);
+    EXPECT_TRUE(TestWebKitAPI::Util::runFor(&crashReport.reported, 10_s));
+    EXPECT_EQ(serviceWorkerPID, crashReport.processIdentifier);
+
+    WKContextSetClient(static_cast<WKContextRef>(processPool.get()), nullptr);
 }
 
 TEST(ServiceWorkers, ParallelProcessLaunch)
@@ -3668,14 +3797,14 @@ static bool didStartURLSchemeTaskForImportedScript = false;
 
     NSURL *finalURL = task.request.URL;
 
-    if (URL(finalURL).string().endsWith("importedScript.js"_s))
+    if (endsWith(URL(finalURL).string(), "importedScript.js"_s))
         didStartURLSchemeTaskForImportedScript = true;
 
-    if (URL(finalURL).string().endsWith(".xml"_s))
+    if (endsWith(URL(finalURL).string(), ".xml"_s))
         didStartURLSchemeTaskForXMLFile = true;
 
     NSMutableDictionary* headerDictionary = [NSMutableDictionary dictionary];
-    if (URL(finalURL).string().endsWith(".js"_s))
+    if (endsWith(URL(finalURL).string(), ".js"_s))
         [headerDictionary setObject:@"text/javascript" forKey:@"Content-Type"];
     else
         [headerDictionary setObject:@"text/html" forKey:@"Content-Type"];
@@ -5818,4 +5947,337 @@ TEST(ServiceWorker, ServiceWorkerReadableStreamDownloadCancel)
     }
 }
 
+TEST(ServiceWorker, NoReplacementProcessWhenHostingClientProcessCloses)
+{
+    RetainPtr processPoolConfiguration = adoptNS([[_WKProcessPoolConfiguration alloc] init]);
+    [processPoolConfiguration setPageCacheEnabled:NO];
+    [processPoolConfiguration setPrewarmsProcessesAutomatically:NO];
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+
+    RetainPtr dataStoreConfiguration = adoptNS([[_WKWebsiteDataStoreConfiguration alloc] initNonPersistentConfiguration]);
+    RetainPtr dataStore = adoptNS([[WKWebsiteDataStore alloc] _initWithConfiguration:dataStoreConfiguration.get()]);
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [configuration setProcessPool:processPool.get()];
+    [configuration setWebsiteDataStore:dataStore.get()];
+
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    __block bool webContentProcessTerminated = false;
+    [navigationDelegate setWebContentProcessDidTerminate:^(WKWebView *, _WKProcessTerminationReason) {
+        webContentProcessTerminated = true;
+    }];
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get() addToWindow:YES]);
+    [webView setNavigationDelegate:navigationDelegate.get()];
+
+    constexpr auto mainHTML = R"HTML(<!DOCTYPE html>
+<script>
+navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+    window.swReady = true;
+});
+</script>)HTML"_s;
+    constexpr auto swJS = "self.addEventListener('activate', () => {});"_s;
+
+    TestWebKitAPI::HTTPServer server({
+        { "/"_s, { mainHTML } },
+        { "/sw.js"_s, { { { "Content-Type"_s, "application/javascript"_s } }, swJS } }
+    }, TestWebKitAPI::HTTPServer::Protocol::Http);
+
+    [webView loadRequest:server.request()];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        return [[webView stringByEvaluatingJavaScript:@"window.swReady ? 'ready' : ''"] isEqualToString:@"ready"];
+    }));
+
+    auto webProcessPID = [webView _webProcessIdentifier];
+    ASSERT_NE(0, webProcessPID);
+    EXPECT_EQ(1u, [processPool _webProcessCountIgnoringPrewarmedAndCached]);
+    EXPECT_EQ(1u, [processPool _serviceWorkerProcessCount]);
+
+    // Terminate the hosting process before closing the view so it cannot unregister clients
+    // beforehand, and wait for the UIProcess to observe the exit.
+    kill(webProcessPID, SIGKILL);
+    TestWebKitAPI::Util::run(&webContentProcessTerminated);
+    [webView _close];
+    webView = nil;
+
+    EXPECT_TRUE(TestWebKitAPI::waitForNetworkProcessToCloseAllWebProcessConnections(dataStore.get()));
+    EXPECT_EQ(0u, [processPool _webProcessCountIgnoringPrewarmedAndCached]);
+    EXPECT_EQ(0u, [processPool _serviceWorkerProcessCount]);
+}
+
+static constexpr auto pendingRunRequestRegisteringBytes = R"SWRESOURCE(
+<script>
+async function main()
+{
+    await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+    window.webkit.messageHandlers.sw.postMessage("registered");
+}
+main().catch((error) => window.webkit.messageHandlers.sw.postMessage("error: " + error));
+</script>
+)SWRESOURCE"_s;
+
+// This worker deliberately has no fetch event handler, so navigating to a page within its scope does
+// not need to start it: posting a message to it is then the only thing asking for a context connection.
+static constexpr auto pendingRunRequestWorkerBytes = R"SWRESOURCE(
+self.addEventListener("message", () => { });
+)SWRESOURCE"_s;
+
+static constexpr auto pendingRunRequestClientBytes = R"SWRESOURCE(
+<script>
+async function main()
+{
+    const registration = await navigator.serviceWorker.getRegistration("/");
+    window.activeWorker = registration ? registration.active : null;
+    window.webkit.messageHandlers.sw.postMessage(window.activeWorker ? "hasActiveWorker" : "noActiveWorker");
+}
+main().catch((error) => window.webkit.messageHandlers.sw.postMessage("error: " + error));
+</script>
+)SWRESOURCE"_s;
+
+// Destroying a session while a message for a service worker is still waiting for a context connection
+// used to re-enter the partially destroyed SWServer from ~WebSWServerConnection.
+TEST(ServiceWorkers, DestroySessionWithPendingServiceWorkerRunRequest)
+{
+    // Keep the network process running across the destruction of the session under test.
+    RetainPtr defaultWebView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)]);
+    [defaultWebView loadHTMLString:@"<body>keeping the network process running</body>" baseURL:[NSURL URLWithString:@"http://webkit.org/"]];
+    [defaultWebView _test_waitForDidFinishNavigation];
+
+    // The re-entrant read happens in the network process, which is shared with the session under test.
+    // A crash there relaunches it under a new identifier, so an unchanged identifier is the liveness check.
+    pid_t initialNetworkProcessIdentifier = [[WKWebsiteDataStore defaultDataStore] _networkProcessIdentifier];
+    EXPECT_GT(initialNetworkProcessIdentifier, 0);
+
+    TestWebKitAPI::HTTPServer server({
+        { "/"_s, { pendingRunRequestRegisteringBytes } },
+        { "/client.html"_s, { pendingRunRequestClientBytes } },
+        { "/sw.js"_s, { { { "Content-Type"_s, "application/javascript"_s } }, pendingRunRequestWorkerBytes } },
+    });
+
+    // Make satisfying a new run request require launching a whole new process, so that the request is
+    // still queued by the time the session goes away, and make sure no cached or prewarmed process
+    // keeps the data store alive once the web view is gone.
+    RetainPtr processPoolConfiguration = adoptNS([[_WKProcessPoolConfiguration alloc] init]);
+    [processPoolConfiguration setUsesWebProcessCache:NO];
+    [processPoolConfiguration setPrewarmsProcessesAutomatically:NO];
+    [processPoolConfiguration setProcessSwapsOnNavigation:NO];
+    RetainPtr processPool = adoptNS([[WKProcessPool alloc] _initWithConfiguration:processPoolConfiguration.get()]);
+    [processPool _setUseSeparateServiceWorkerProcess:YES];
+
+    __block bool sessionWasDestroyed = false;
+    @autoreleasepool {
+        RetainPtr dataStoreConfiguration = adoptNS([[_WKWebsiteDataStoreConfiguration alloc] initNonPersistentConfiguration]);
+        [dataStoreConfiguration setServiceWorkerProcessTerminationDelayEnabled:NO];
+        RetainPtr dataStore = adoptNS([[WKWebsiteDataStore alloc] _initWithConfiguration:dataStoreConfiguration.get()]);
+
+        RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+        [configuration setWebsiteDataStore:dataStore.get()];
+        [configuration setProcessPool:processPool.get()];
+        RetainPtr messageHandler = adoptNS([[SWMessageHandlerWithExpectedMessage alloc] init]);
+        [[configuration userContentController] addScriptMessageHandler:messageHandler.get() name:@"sw"];
+
+        RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
+
+        serviceWorkerExpectedMessage = "registered"_s;
+        [webView loadRequest:server.request()];
+        TestWebKitAPI::Util::run(&done);
+        done = false;
+
+        // Drop every client of the origin so that the service worker process is shut down and its
+        // context connection is removed from the server rather than immediately re-created.
+        [webView loadHTMLString:@"<body>no service worker client</body>" baseURL:[NSURL URLWithString:@"about:blank"]];
+        [webView _test_waitForDidFinishNavigation];
+        TestWebKitAPI::Util::runFor(0.5_s);
+
+        // This page registers nothing, and the worker has no fetch handler, so the worker stays
+        // stopped and the server has no context connection for the origin.
+        serviceWorkerExpectedMessage = "hasActiveWorker"_s;
+        [webView loadRequest:server.request("/client.html"_s)];
+        TestWebKitAPI::Util::run(&done);
+        done = false;
+
+        [dataStore _setCompletionHandlerForRemovalFromNetworkProcess:^(NSError *) {
+            sessionWasDestroyed = true;
+        }];
+
+        // Queue a message for the stopped worker: the server appends a run request owning a reference to
+        // this web process' service worker connection, and asks for a new context connection. Give the
+        // message time to reach the network process, but do not spin the run loop: the request for a new
+        // context connection has to stay unanswered until the session is gone.
+        [webView evaluateJavaScript:@"window.activeWorker.postMessage('ping')" completionHandler:nil];
+        usleep(500000);
+
+        // Let the UI process start launching a service worker process for that run request, then take it
+        // away before it can register a context connection, so that the run request stays queued.
+        TestWebKitAPI::Util::spinRunLoop(3);
+        [processPool _terminateAllWebContentProcesses];
+    }
+    // Nothing but this pool's web processes can be keeping the data store alive now.
+    [processPool _clearWebProcessCache];
+
+    // As long as the pending run request keeps its client registered, the network process keeps asking
+    // for a context connection for the origin. Kill every service worker process the UI process launches
+    // for those requests before it can register a context connection, so that the run request is still
+    // queued when the last reference to the data store goes away and the network session is destroyed.
+    // Destroying the session destroys the SWServer holding the pending run request, which must not touch
+    // any already destroyed member of the server.
+    for (unsigned i = 0; !sessionWasDestroyed && i < 100000; ++i) {
+        [processPool _terminateAllWebContentProcesses];
+        TestWebKitAPI::Util::spinRunLoop(1);
+    }
+    EXPECT_TRUE(sessionWasDestroyed);
+    EXPECT_EQ([[WKWebsiteDataStore defaultDataStore] _networkProcessIdentifier], initialNetworkProcessIdentifier);
+}
+
 #endif // WK_HAVE_C_SPI
+
+#if ENABLE(IPC_TESTING_API)
+
+static constexpr auto mainRegisteringForJobQueueTestBytes = R"SWRESOURCE(
+<script>
+window.testResult = "";
+
+const scope = location.pathname.replace(/[^/]*$/, "");
+navigator.serviceWorker.register(scope + "sw.js", { scope }).then(registration => {
+    const waitForActivation = () => {
+        if (registration.active && registration.active.state == "activated")
+            window.testResult = "activated";
+        else
+            setTimeout(waitForActivation, 20);
+    };
+    waitForActivation();
+});
+</script>
+)SWRESOURCE"_s;
+
+static constexpr auto mainForgingRegisterJobBytes = R"SWRESOURCE(
+<script>
+const jobIdentifier = 0x4141;
+const scope = location.pathname.replace(/[^/]*$/, "");
+const scheduledJobs = [];
+const replies = [];
+window.testResult = "";
+
+IPC.addOutgoingMessageListener("Networking", message => {
+    if (message.description == "WebSWServerConnection_ScheduleJobInServer")
+        scheduledJobs.push(message);
+});
+
+IPC.addIncomingMessageListener("Networking", message => {
+    const descriptions = ["RegistrationJobResolvedInServer", "JobRejectedInServer", "StartScriptFetchForServer"];
+    const description = message.description.replace("WebSWClientConnection_", "");
+    if (descriptions.includes(description))
+        replies.push(description + ":0x" + new DataView(message.buffer).getBigUint64(16, true).toString(16));
+});
+
+function sleep(milliseconds)
+{
+    return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+// Rewrites a captured ScheduleJobInServer message. The tail of a ServiceWorkerJobData is
+// ... sourceContext { variant index, UUID, processIdentifier u64 } workerType type
+// shouldBlockThirdPartyStorage isFromServiceWorkerPage optional<{ String scope, type, updateViaCache }>,
+// so the fields are located from the end using the length of the scope string passed to register().
+function forgeJob(templateMessage, forgedJobIdentifier)
+{
+    const body = new Uint8Array(templateMessage.buffer.slice(16));
+    const view = new DataView(body.buffer);
+    const scopeOffset = body.length - 2 - scope.length - 5;
+    if (view.getUint32(scopeOffset, true) != scope.length)
+        throw new Error("unexpected ServiceWorkerJobData encoding (scope string)");
+
+    let optionalOffset = scopeOffset - 1;
+    while (!body[optionalOffset])
+        --optionalOffset;
+    if (body[optionalOffset] != 1)
+        throw new Error("unexpected ServiceWorkerJobData encoding (registration options)");
+
+    view.setBigUint64(8, BigInt(forgedJobIdentifier), true);
+    body[optionalOffset - 1] = 1;
+    return body;
+}
+
+async function runTest()
+{
+    const registration = await navigator.serviceWorker.register(scope + "sw.js", { scope });
+    while (!registration.active || registration.active.state != "activated")
+        await sleep(20);
+
+    // This page's own process differs from the one hosting the service worker, so a job that
+    // claims to come from a service worker page in this process makes the server replace the
+    // worker's context connection while the job runs.
+    const template = scheduledJobs[0];
+    replies.length = 0;
+    IPC.sendMessage("Networking", 0, template.name, [forgeJob(template, jobIdentifier)]);
+
+    for (let attempt = 0; attempt < 500 && !replies.length; ++attempt)
+        await sleep(20);
+
+    // Give a second, unexpected reply for the same job time to arrive.
+    await sleep(300);
+
+    window.testResult = replies.join(" ");
+}
+
+runTest().catch(error => { window.testResult = "FAIL: " + error; });
+</script>
+)SWRESOURCE"_s;
+
+static RetainPtr<NSString> waitForJobQueueTestResult(TestWKWebView *webView)
+{
+    RetainPtr<NSString> testResult;
+    EXPECT_TRUE(TestWebKitAPI::Util::waitFor([&] {
+        testResult = [webView stringByEvaluatingJavaScript:@"window.testResult || 'pending'"];
+        return ![testResult isEqualToString:@"pending"] && ![testResult isEqualToString:@"(null)"];
+    }));
+
+    return testResult;
+}
+
+TEST(ServiceWorkers, RegisterJobFromOtherProcessResolvesJob)
+{
+    [WKWebsiteDataStore _allowWebsiteDataRecordsForAllOrigins];
+
+    // A fresh scope per run, so a registration left on disk by an earlier run cannot change how the job queue runs.
+    String uniquePath = makeString("/job-queue-reentrancy-"_s, String { [NSUUID UUID].UUIDString }, "/"_s);
+
+    TestWebKitAPI::HTTPServer server({
+        { makeString(uniquePath, "register.html"_s), { mainRegisteringForJobQueueTestBytes } },
+        { makeString(uniquePath, "forge.html"_s), { mainForgingRegisterJobBytes } },
+        { makeString(uniquePath, "sw.js"_s), { { { "Content-Type"_s, "application/javascript"_s } }, "self.addEventListener('activate', event => event.waitUntil(clients.claim()));"_s } },
+    }, TestWebKitAPI::HTTPServer::Protocol::Http);
+
+    RetainPtr dataStoreConfiguration = adoptNS([[_WKWebsiteDataStoreConfiguration alloc] init]);
+    RetainPtr dataStore = adoptNS([[WKWebsiteDataStore alloc] _initWithConfiguration:dataStoreConfiguration.get()]);
+    [dataStore _setResourceLoadStatisticsEnabled:NO];
+
+    // The first page registers the worker, which then runs in that page's process.
+    RetainPtr registeringConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [registeringConfiguration setWebsiteDataStore:dataStore.get()];
+    [registeringConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+
+    RetainPtr registeringWebView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:registeringConfiguration.get()]);
+    [registeringWebView loadRequest:server.request(makeString(uniquePath, "register.html"_s))];
+    EXPECT_WK_STREQ(waitForJobQueueTestResult(registeringWebView.get()).get(), "activated");
+
+    RetainPtr forgingConfiguration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    [forgingConfiguration setWebsiteDataStore:dataStore.get()];
+    [forgingConfiguration setProcessPool:adoptNS([[WKProcessPool alloc] init]).get()];
+    for (_WKFeature *feature in [WKPreferences _features]) {
+        if ([feature.key isEqualToString:@"IPCTestingAPIEnabled"]) {
+            [[forgingConfiguration preferences] _setEnabled:YES forFeature:feature];
+            break;
+        }
+    }
+
+    RetainPtr forgingWebView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:forgingConfiguration.get()]);
+    [forgingWebView loadRequest:server.request(makeString(uniquePath, "forge.html"_s))];
+
+    // The job is resolved as the job that was queued, not answered from a record the queue has since moved.
+    EXPECT_WK_STREQ(waitForJobQueueTestResult(forgingWebView.get()).get(), "RegistrationJobResolvedInServer:0x4141");
+}
+
+#endif // ENABLE(IPC_TESTING_API)

@@ -137,6 +137,7 @@ class WebCore::IDBDatabaseInfo {
     String m_name
     uint64_t m_version
     uint64_t m_maxIndexID
+    uint64_t m_maxObjectStoreID
     HashMap<WebCore::IDBObjectStoreIdentifier, WebCore::IDBObjectStoreInfo> m_objectStoreMap
 }
 
@@ -288,6 +289,7 @@ using WebCore::DOMCacheEngine::CrossThreadRecordsOrError = std::expected<Vector<
     URL responseURL;
     String crossOriginResourcePolicy;
     WebCore::IncludesCredentials requestIncludesCredentials;
+    WebCore::IPAddressSpace responseAddressSpace;
 };
 
 [CustomHeader] struct WebCore::DOMCacheEngine::RetrieveRecordsResult {

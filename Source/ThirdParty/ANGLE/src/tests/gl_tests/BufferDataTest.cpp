@@ -4,17 +4,17 @@
 // found in the LICENSE file.
 //
 
-#ifdef UNSAFE_BUFFERS_BUILD
-#    pragma allow_unsafe_buffers
-#endif
-
+#include "common/span.h"
 #include "test_utils/ANGLETest.h"
 #include "test_utils/gl_raii.h"
 
 #include "util/random_utils.h"
 
 #include <stdint.h>
+#include <algorithm>
 #include <array>
+#include <bit>
+#include <functional>
 #include <thread>
 
 using namespace angle;
@@ -206,6 +206,72 @@ TEST_P(BufferDataTest, RepeatedDrawDynamicBug)
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
     EXPECT_GL_NO_ERROR();
+}
+
+// Test the draws with vertex buffers that have no data store, or a data store of size 0, both of
+// which have the size 0 (the OpenGL ES 3.0 specification, section 2.10.1). The attributes read past
+// the end of the buffers, whose values are undefined, and the draws don't crash. The draws of
+// indices from an index buffer that has no data store, or a data store of size 0, fail, except
+// those of no indices.
+TEST_P(BufferDataTest, DrawWithBuffersWithoutDataStore)
+{
+    ANGLE_GL_PROGRAM(drawRed, essl1_shaders::vs::Simple(), essl1_shaders::fs::Red());
+    glUseProgram(drawRed);
+    const GLint position = glGetAttribLocation(drawRed, essl1_shaders::PositionAttrib());
+    ASSERT_NE(-1, position);
+
+    constexpr std::array<GLushort, 4> kIndices = {0, 1, 2, 3};
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kIndices), kIndices.data(), GL_STATIC_DRAW);
+
+    for (bool zeroSizeDataStore : {false, true})
+    {
+        SCOPED_TRACE(zeroSizeDataStore);
+        GLBuffer buffer;
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        if (zeroSizeDataStore)
+        {
+            glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_STATIC_DRAW);
+        }
+        glEnableVertexAttribArray(position);
+        // An attribute of floats, and one of bytes that are converted to floats.
+        for (GLenum type : {GL_FLOAT, GL_UNSIGNED_BYTE})
+        {
+            SCOPED_TRACE(type);
+            glVertexAttribPointer(position, 4, type, GL_FALSE, 0, nullptr);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glDrawArrays(GL_LINE_LOOP, 0, 4);
+            glDrawArrays(GL_TRIANGLES, 0, 0);
+            glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, nullptr);
+            glDrawElements(GL_LINE_LOOP, 4, GL_UNSIGNED_SHORT, nullptr);
+            ASSERT_GL_NO_ERROR();
+        }
+        glDisableVertexAttribArray(position);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+        GLBuffer emptyIndexBuffer;
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, emptyIndexBuffer);
+        if (zeroSizeDataStore)
+        {
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, 0, nullptr, GL_STATIC_DRAW);
+        }
+        glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        glDrawElements(GL_LINE_LOOP, 4, GL_UNSIGNED_SHORT, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        glDrawElements(GL_TRIANGLES, 0, GL_UNSIGNED_SHORT, nullptr);
+        ASSERT_GL_NO_ERROR();
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    }
+
+    // A draw after them draws.
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    drawQuad(drawRed, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 using BufferSubDataTestParams = std::tuple<angle::PlatformParameters, bool>;
@@ -542,12 +608,13 @@ TEST_P(BufferDataTestES3, BufferResizing)
         srcBytes[i] = static_cast<uint8_t>(i);
     }
 
-    void *dest = glMapBufferRange(GL_ARRAY_BUFFER, 0, numBytes,
-                                  GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+    const Span<uint8_t> dest = MapBufferRange<uint8_t>(
+        GL_ARRAY_BUFFER, 0, numBytes, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
 
     ASSERT_GL_NO_ERROR();
+    ASSERT_FALSE(dest.empty());
 
-    memcpy(dest, srcBytes.data(), numBytes);
+    dest.copy_from(Span(srcBytes));
     glUnmapBuffer(GL_ARRAY_BUFFER);
 
     EXPECT_GL_NO_ERROR();
@@ -567,15 +634,12 @@ TEST_P(BufferDataTestES3, BufferResizing)
     ASSERT_GL_NO_ERROR();
 
     // Read back the data and compare it to the original
-    uint8_t *data = reinterpret_cast<uint8_t *>(
-        glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, numBytes, GL_MAP_READ_BIT));
+    const Span<const uint8_t> data =
+        MapBufferRange<const uint8_t>(GL_COPY_WRITE_BUFFER, 0, numBytes, GL_MAP_READ_BIT);
 
     ASSERT_GL_NO_ERROR();
 
-    for (size_t i = 0; i < numBytes; ++i)
-    {
-        EXPECT_EQ(srcBytes[i], data[i]);
-    }
+    EXPECT_EQ(Span(srcBytes), data);
     glUnmapBuffer(GL_COPY_WRITE_BUFFER);
 
     glDeleteBuffers(1, &readBuffer);
@@ -613,15 +677,16 @@ TEST_P(BufferDataTestES3, MapWriteAndReadManySmallDynamicBuffers)
         }
 
         glBindBuffer(GL_COPY_READ_BUFFER, bufs[i]);
-        void *mapPtr = glMapBufferRange(GL_COPY_READ_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
-        ASSERT_NE(mapPtr, nullptr);
+        const Span<uint8_t> mapped =
+            MapBufferRange<uint8_t>(GL_COPY_READ_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
+        ASSERT_FALSE(mapped.empty());
 
         for (size_t j = 0; j < kBufferSize; j++)
         {
             src[j] = getValueFunc(i, j);
         }
 
-        memcpy(mapPtr, src.data(), kBufferSize);
+        mapped.copy_from(src);
         glUnmapBuffer(GL_COPY_READ_BUFFER);
         EXPECT_GL_NO_ERROR();
     }
@@ -636,10 +701,11 @@ TEST_P(BufferDataTestES3, MapWriteAndReadManySmallDynamicBuffers)
         }
 
         glBindBuffer(GL_COPY_READ_BUFFER, bufs[i]);
-        void *mapPtr = glMapBufferRange(GL_COPY_READ_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
-        ASSERT_NE(mapPtr, nullptr);
+        const Span<const uint8_t> mapped =
+            MapBufferRange<const uint8_t>(GL_COPY_READ_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
+        ASSERT_FALSE(mapped.empty());
 
-        memcpy(dst.data(), mapPtr, kBufferSize);
+        Span(dst).copy_from(mapped);
         glUnmapBuffer(GL_COPY_READ_BUFFER);
         EXPECT_GL_NO_ERROR();
 
@@ -654,6 +720,33 @@ TEST_P(BufferDataTestES3, MapWriteAndReadManySmallDynamicBuffers)
         }
     }
 }
+
+namespace
+{
+// Returns the size bytes at offset of the buffer bound to target, read with glMapBufferRange.
+std::vector<uint8_t> ReadBufferRange(GLenum target, GLintptr offset, GLsizeiptr size)
+{
+    std::vector<uint8_t> data(size);
+    const void *mapped = glMapBufferRange(target, offset, size, GL_MAP_READ_BIT);
+    EXPECT_NE(nullptr, mapped);
+    if (mapped)
+    {
+        memcpy(data.data(), mapped, size);
+    }
+    EXPECT_GL_TRUE(glUnmapBuffer(target));
+    return data;
+}
+
+std::vector<uint8_t> MakePattern(size_t size, uint8_t first)
+{
+    std::vector<uint8_t> data(size);
+    for (size_t i = 0; i < size; ++i)
+    {
+        data[i] = static_cast<uint8_t>(first + i);
+    }
+    return data;
+}
+}  // namespace
 
 // Test to verify mapping a buffer after copying to it contains flushed/updated data
 TEST_P(BufferDataTestES3, CopyBufferSubDataMapReadTest)
@@ -709,13 +802,10 @@ void main()
     glCopyBufferSubData(GL_ARRAY_BUFFER, GL_PIXEL_UNPACK_BUFFER, 0, 0, numElements);
 
     // With GL_MAP_READ_BIT, we expect the data to be flushed and updated to match srcData
-    uint8_t *data = reinterpret_cast<uint8_t *>(
-        glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, numElements, GL_MAP_READ_BIT));
+    const Span<const uint8_t> data =
+        MapBufferRange<const uint8_t>(GL_PIXEL_UNPACK_BUFFER, 0, numElements, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
-    for (size_t i = 0; i < numElements; ++i)
-    {
-        EXPECT_EQ(srcData[i], data[i]);
-    }
+    EXPECT_EQ(Span(srcData), data);
     glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
     EXPECT_GL_NO_ERROR();
 }
@@ -778,21 +868,18 @@ void main()
     glFinish();
 
     // Map with GL_MAP_UNSYNCHRONIZED_BIT and overwrite buffers data with srcData
-    uint8_t *data = reinterpret_cast<uint8_t *>(glMapBufferRange(
-        GL_PIXEL_UNPACK_BUFFER, 0, numElements, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
+    Span<uint8_t> data = MapBufferRange<uint8_t>(GL_PIXEL_UNPACK_BUFFER, 0, numElements,
+                                                 GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
     EXPECT_GL_NO_ERROR();
-    memcpy(data, srcData.data(), srcData.size());
+    ASSERT_FALSE(data.empty());
+    data.copy_from(srcData);
     glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
     EXPECT_GL_NO_ERROR();
 
     // Map without GL_MAP_UNSYNCHRONIZED_BIT and read data. We expect it to be srcData
-    data = reinterpret_cast<uint8_t *>(
-        glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, numElements, GL_MAP_READ_BIT));
+    data = MapBufferRange<uint8_t>(GL_PIXEL_UNPACK_BUFFER, 0, numElements, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
-    for (size_t i = 0; i < numElements; ++i)
-    {
-        EXPECT_EQ(srcData[i], data[i]);
-    }
+    EXPECT_EQ(Span(srcData), data);
     glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
     EXPECT_GL_NO_ERROR();
 }
@@ -837,9 +924,10 @@ TEST_P(BufferDataTestES3, MapBufferRangeUnsynchronizedBit)
     // NOTE: We are specifying GL_MAP_WRITE_BIT so we can use GL_MAP_UNSYNCHRONIZED_BIT. This is
     // venturing into undefined behavior, since we are actually planning on reading from this
     // pointer.
-    auto *data = reinterpret_cast<uint8_t *>(glMapBufferRange(
-        GL_COPY_WRITE_BUFFER, 0, numElements, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
+    Span<uint8_t> data = MapBufferRange<uint8_t>(GL_COPY_WRITE_BUFFER, 0, numElements,
+                                                 GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
     EXPECT_GL_NO_ERROR();
+    ASSERT_FALSE(data.empty());
     for (size_t i = 0; i < numElements; ++i)
     {
         // Allow for the possibility that data matches either "dstData" or "srcData"
@@ -852,13 +940,9 @@ TEST_P(BufferDataTestES3, MapBufferRangeUnsynchronizedBit)
     EXPECT_GL_NO_ERROR();
 
     // Without GL_MAP_UNSYNCHRONIZED_BIT, we expect the data to be copied and match srcData
-    data = reinterpret_cast<uint8_t *>(
-        glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, numElements, GL_MAP_READ_BIT));
+    data = MapBufferRange<uint8_t>(GL_COPY_WRITE_BUFFER, 0, numElements, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
-    for (size_t i = 0; i < numElements; ++i)
-    {
-        EXPECT_EQ(srcData[i], data[i]);
-    }
+    EXPECT_EQ(Span(srcData), data);
     glUnmapBuffer(GL_COPY_WRITE_BUFFER);
     EXPECT_GL_NO_ERROR();
 }
@@ -894,21 +978,19 @@ TEST_P(BufferDataTest, MapBufferOES)
     EXPECT_GL_ERROR(GL_INVALID_ENUM);
 
     // Map and write.
-    void *mapPtr = glMapBufferOES(GL_ARRAY_BUFFER, GL_WRITE_ONLY_OES);
-    ASSERT_NE(nullptr, mapPtr);
+    const Span<uint8_t> mapped = MapBufferOES<uint8_t>(GL_ARRAY_BUFFER, GL_WRITE_ONLY_OES);
+    ASSERT_FALSE(mapped.empty());
     ASSERT_GL_NO_ERROR();
-    memcpy(mapPtr, data.data(), data.size());
+    mapped.copy_from(data);
     glUnmapBufferOES(GL_ARRAY_BUFFER);
 
     // Validate data with EXT_map_buffer_range
-    void *readMapPtr = glMapBufferRangeEXT(GL_ARRAY_BUFFER, 0, data.size(), GL_MAP_READ_BIT_EXT);
-    ASSERT_NE(nullptr, readMapPtr);
+    const Span<const uint8_t> readMapped =
+        MapBufferRangeEXT<const uint8_t>(GL_ARRAY_BUFFER, 0, data.size(), GL_MAP_READ_BIT_EXT);
+    ASSERT_FALSE(readMapped.empty());
     ASSERT_GL_NO_ERROR();
-    std::vector<uint8_t> actualData(data.size());
-    memcpy(actualData.data(), readMapPtr, data.size());
+    EXPECT_EQ(Span(data), readMapped);
     glUnmapBufferOES(GL_ARRAY_BUFFER);
-
-    EXPECT_EQ(data, actualData);
 }
 
 // Test to verify mapping a dynamic buffer with GL_MAP_UNSYNCHRONIZED_BIT to modify a portion
@@ -960,17 +1042,12 @@ void main()
     ASSERT_GL_NO_ERROR();
 
     // Map with GL_MAP_UNSYNCHRONIZED_BIT and overwrite buffers data at offset 24
-    uint8_t *data = reinterpret_cast<uint8_t *>(
-        glMapBufferRangeEXT(GL_ARRAY_BUFFER, 4 * kNumVertices, 4 * kNumVertices,
-                            GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
+    const Span<GLColor> colors =
+        MapBufferRangeEXT<GLColor>(GL_ARRAY_BUFFER, 4 * kNumVertices, 4 * kNumVertices,
+                                   GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
     EXPECT_GL_NO_ERROR();
-    for (int i = 0; i < kNumVertices; ++i)
-    {
-        data[4 * i]     = 0;
-        data[4 * i + 1] = 255;
-        data[4 * i + 2] = 0;
-        data[4 * i + 3] = 255;
-    }
+    ASSERT_FALSE(colors.empty());
+    std::ranges::fill(colors, GLColor::green);
     glUnmapBufferOES(GL_ARRAY_BUFFER);
     EXPECT_GL_NO_ERROR();
 
@@ -1018,11 +1095,10 @@ TEST_P(BufferDataTest, MapWriteArrayBufferDataDrawQuad)
     EXPECT_GL_NO_ERROR();
 
     // Map and write.
-    std::vector<GLfloat> data2(6, 1.0f);
-    void *mapPtr = glMapBufferOES(GL_ARRAY_BUFFER, GL_WRITE_ONLY_OES);
-    ASSERT_NE(nullptr, mapPtr);
+    const Span<GLfloat> mapped = MapBufferOES<GLfloat>(GL_ARRAY_BUFFER, GL_WRITE_ONLY_OES);
+    ASSERT_FALSE(mapped.empty());
     ASSERT_GL_NO_ERROR();
-    memcpy(mapPtr, data2.data(), sizeof(GLfloat) * data2.size());
+    std::ranges::fill(mapped, 1.0f);
     glUnmapBufferOES(GL_ARRAY_BUFFER);
 
     drawQuad(mProgram, "position", 0.5f);
@@ -1065,11 +1141,10 @@ TEST_P(BufferDataTest, MapWriteArrayBufferDataDrawArrays)
     EXPECT_GL_NO_ERROR();
 
     // Map and write.
-    std::vector<GLfloat> data2(6, 1.0f);
-    void *mapPtr = glMapBufferOES(GL_ARRAY_BUFFER, GL_WRITE_ONLY_OES);
-    ASSERT_NE(nullptr, mapPtr);
+    const Span<GLfloat> mapped = MapBufferOES<GLfloat>(GL_ARRAY_BUFFER, GL_WRITE_ONLY_OES);
+    ASSERT_FALSE(mapped.empty());
     ASSERT_GL_NO_ERROR();
-    memcpy(mapPtr, data2.data(), sizeof(GLfloat) * data2.size());
+    std::ranges::fill(mapped, 1.0f);
     glUnmapBufferOES(GL_ARRAY_BUFFER);
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
@@ -1088,6 +1163,33 @@ TEST_P(BufferDataTest, BufferSizeValidation32Bit)
     GLubyte data = 0;
     glBufferSubData(GL_ARRAY_BUFFER, std::numeric_limits<uint32_t>::max(), 1, &data);
     EXPECT_GL_ERROR(GL_INVALID_VALUE);
+}
+
+// Test that glBufferData generates GL_OUT_OF_MEMORY when it can't create a data store of the
+// requested size, and that the buffer can get a data store of a smaller size and be drawn with
+// afterwards.
+TEST_P(BufferDataTest, DataStoreTooLargeIsOutOfMemory)
+{
+    ANGLE_SKIP_TEST_IF(sizeof(GLsizeiptr) < 8);
+    constexpr GLsizeiptr kTooLargeSize = GLsizeiptr{1} << 40;
+
+    glBindBuffer(GL_ARRAY_BUFFER, mBuffer);
+    glBufferData(GL_ARRAY_BUFFER, kTooLargeSize, nullptr, GL_STATIC_DRAW);
+    EXPECT_GL_ERROR(GL_OUT_OF_MEMORY);
+
+    const std::array<GLfloat, 6> data = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    glBufferData(GL_ARRAY_BUFFER, sizeof(data), data.data(), GL_STATIC_DRAW);
+    ASSERT_GL_NO_ERROR();
+    GLint bufferSize = 0;
+    glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &bufferSize);
+    EXPECT_EQ(static_cast<GLint>(sizeof(data)), bufferSize);
+
+    glVertexAttribPointer(mAttribLocation, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glEnableVertexAttribArray(mAttribLocation);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    drawQuad(mProgram, "position", 0.5f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2, getWindowHeight() / 2, GLColor::red);
 }
 
 // Some drivers generate errors when array buffer bindings are left mapped during draw calls.
@@ -1143,6 +1245,246 @@ TEST_P(BufferDataTestES3, DrawWithNotCallingBufferData)
     glBindBuffer(GL_COPY_WRITE_BUFFER, buffer);
     glBufferData(GL_COPY_WRITE_BUFFER, 1, &mem, GL_STREAM_DRAW);
     ASSERT_GL_NO_ERROR();
+}
+
+// Test the instanced draws, the draws of index ranges and the integer attributes with vertex
+// buffers that have no data store, or a data store of size 0, both of which have the size 0 (the
+// OpenGL ES 3.0 specification, section 2.10.1). The attributes read past the end of the buffers,
+// whose values are undefined, and the draws don't crash.
+TEST_P(BufferDataTestES3, DrawWithVertexBuffersWithoutDataStore)
+{
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 position;
+in uvec4 integer;
+void main()
+{
+    gl_Position = position + vec4(integer);
+})";
+    ANGLE_GL_PROGRAM(program, kVS, essl3_shaders::fs::Red());
+    glUseProgram(program);
+    const GLint position = glGetAttribLocation(program, "position");
+    const GLint integer  = glGetAttribLocation(program, "integer");
+    ASSERT_NE(-1, position);
+    ASSERT_NE(-1, integer);
+
+    constexpr std::array<GLushort, 3> kIndices = {0, 1, 2};
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kIndices), kIndices.data(), GL_STATIC_DRAW);
+
+    for (bool zeroSizeDataStore : {false, true})
+    {
+        SCOPED_TRACE(zeroSizeDataStore);
+        GLBuffer buffer;
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        if (zeroSizeDataStore)
+        {
+            glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_STATIC_DRAW);
+        }
+        glVertexAttribPointer(position, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glVertexAttribIPointer(integer, 4, GL_UNSIGNED_INT, 0, nullptr);
+        glEnableVertexAttribArray(position);
+        glEnableVertexAttribArray(integer);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 2);
+        glDrawElementsInstanced(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, nullptr, 2);
+        glDrawRangeElements(GL_TRIANGLES, 0, 2, 3, GL_UNSIGNED_SHORT, nullptr);
+        ASSERT_GL_NO_ERROR();
+        glDisableVertexAttribArray(position);
+        glDisableVertexAttribArray(integer);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    // A draw after them draws.
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    ANGLE_GL_PROGRAM(drawRed, essl3_shaders::vs::Simple(), essl3_shaders::fs::Red());
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    drawQuad(drawRed, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test the instanced draws with a per-instance attribute (section 2.9) of a vertex buffer that has
+// no data store, or a data store of size 0, both of which have the size 0 (the OpenGL ES 3.0
+// specification, section 2.10.1). The attribute reads past the end of the buffer, whose values are
+// undefined, and the draws don't crash.
+TEST_P(BufferDataTestES3, DrawWithPerInstanceVertexBufferWithoutDataStore)
+{
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 position;
+in vec4 perInstance;
+void main()
+{
+    gl_Position = position + perInstance;
+})";
+    ANGLE_GL_PROGRAM(program, kVS, essl3_shaders::fs::Red());
+    glUseProgram(program);
+    const GLint position    = glGetAttribLocation(program, "position");
+    const GLint perInstance = glGetAttribLocation(program, "perInstance");
+    ASSERT_NE(-1, position);
+    ASSERT_NE(-1, perInstance);
+
+    constexpr std::array<GLushort, 3> kIndices = {0, 1, 2};
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kIndices), kIndices.data(), GL_STATIC_DRAW);
+
+    for (bool zeroSizeDataStore : {false, true})
+    {
+        SCOPED_TRACE(zeroSizeDataStore);
+        GLBuffer buffer;
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        if (zeroSizeDataStore)
+        {
+            glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_STATIC_DRAW);
+        }
+        glVertexAttribPointer(position, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glVertexAttribPointer(perInstance, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glVertexAttribDivisor(perInstance, 1);
+        glEnableVertexAttribArray(position);
+        glEnableVertexAttribArray(perInstance);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 2);
+        glDrawElementsInstanced(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, nullptr, 2);
+        ASSERT_GL_NO_ERROR();
+        glDisableVertexAttribArray(position);
+        glDisableVertexAttribArray(perInstance);
+        glVertexAttribDivisor(perInstance, 0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    // A draw after them draws.
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    ANGLE_GL_PROGRAM(drawRed, essl3_shaders::vs::Simple(), essl3_shaders::fs::Red());
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    drawQuad(drawRed, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test the draws with uniform buffers that have no data store, or a data store of size 0, both of
+// which have the size 0 (the OpenGL ES 3.0 specification, section 2.10.1), and are smaller than the
+// block. The results of the shaders are undefined (section 2.12.6.5), and the draws don't crash.
+TEST_P(BufferDataTestES3, DrawWithUniformBufferWithoutDataStore)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+uniform Block { vec4 color; } block;
+out vec4 color;
+void main()
+{
+    color = block.color;
+})";
+    ANGLE_GL_PROGRAM(blockProgram, essl3_shaders::vs::Simple(), kFS);
+    const GLuint blockIndex = glGetUniformBlockIndex(blockProgram, "Block");
+    ASSERT_NE(GL_INVALID_INDEX, blockIndex);
+    glUniformBlockBinding(blockProgram, blockIndex, 0);
+
+    for (bool zeroSizeDataStore : {false, true})
+    {
+        SCOPED_TRACE(zeroSizeDataStore);
+        // The whole buffer, and a range of it that is past its end.
+        for (bool bindRange : {false, true})
+        {
+            SCOPED_TRACE(bindRange);
+            GLBuffer uniformBuffer;
+            glBindBuffer(GL_UNIFORM_BUFFER, uniformBuffer);
+            if (zeroSizeDataStore)
+            {
+                glBufferData(GL_UNIFORM_BUFFER, 0, nullptr, GL_STATIC_DRAW);
+            }
+            if (bindRange)
+            {
+                glBindBufferRange(GL_UNIFORM_BUFFER, 0, uniformBuffer, 0, 16);
+            }
+            else
+            {
+                glBindBufferBase(GL_UNIFORM_BUFFER, 0, uniformBuffer);
+            }
+            drawQuad(blockProgram, essl3_shaders::PositionAttrib(), 0.5f);
+            ASSERT_GL_NO_ERROR();
+        }
+    }
+
+    // A draw after them draws.
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, 0);
+    ANGLE_GL_PROGRAM(drawRed, essl3_shaders::vs::Simple(), essl3_shaders::fs::Red());
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    drawQuad(drawRed, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test the copies, uploads and readbacks of no data with buffers that have no data store, or a
+// data store of size 0, both of which have the size 0 (the OpenGL ES 3.0 specification, section
+// 2.10.1), that those of data fail, and the data stores that the buffers get later.
+TEST_P(BufferDataTestES3, CopiesWithBuffersWithoutDataStore)
+{
+    for (bool zeroSizeDataStore : {false, true})
+    {
+        SCOPED_TRACE(zeroSizeDataStore);
+        GLBuffer source;
+        GLBuffer destination;
+        glBindBuffer(GL_COPY_READ_BUFFER, source);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, destination);
+        if (zeroSizeDataStore)
+        {
+            glBufferData(GL_COPY_READ_BUFFER, 0, nullptr, GL_STATIC_DRAW);
+            glBufferData(GL_COPY_WRITE_BUFFER, 0, nullptr, GL_STATIC_DRAW);
+        }
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, 0);
+        glBufferSubData(GL_COPY_WRITE_BUFFER, 0, 0, nullptr);
+        ASSERT_GL_NO_ERROR();
+        // Section 2.10.5: the copies of ranges past the end of a buffer fail.
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, 4);
+        EXPECT_GL_ERROR(GL_INVALID_VALUE);
+
+        // The copies of no data to and from a buffer that has data.
+        constexpr std::array<GLubyte, 8> kBytes = {1, 2, 3, 4, 5, 6, 7, 8};
+        GLBuffer data;
+        glBindBuffer(GL_ARRAY_BUFFER, data);
+        glBufferData(GL_ARRAY_BUFFER, kBytes.size(), kBytes.data(), GL_STATIC_DRAW);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_ARRAY_BUFFER, 0, 0, 0);
+        glCopyBufferSubData(GL_ARRAY_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, 0);
+        ASSERT_GL_NO_ERROR();
+
+        // Sections 3.8.3 and 4.3.2: the uploads and readbacks of pixels with the buffers as the
+        // pixel unpack and pack buffers fail, except those of no pixels.
+        GLTexture texture;
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, source);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        ASSERT_GL_NO_ERROR();
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, source);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        ASSERT_GL_NO_ERROR();
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, destination);
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        glReadPixels(0, 0, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        ASSERT_GL_NO_ERROR();
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+
+        // The data stores that the buffers get later, the first without data.
+        glBufferData(GL_COPY_WRITE_BUFFER, kBytes.size(), nullptr, GL_STATIC_READ);
+        glBufferSubData(GL_COPY_WRITE_BUFFER, 4, 4, kBytes.data());
+        glCopyBufferSubData(GL_ARRAY_BUFFER, GL_COPY_WRITE_BUFFER, 4, 0, 4);
+        const GLubyte *mapped = static_cast<const GLubyte *>(
+            glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, kBytes.size(), GL_MAP_READ_BIT));
+        ASSERT_NE(nullptr, mapped);
+        constexpr std::array<GLubyte, 8> kExpected = {5, 6, 7, 8, 1, 2, 3, 4};
+        EXPECT_EQ(0, memcmp(mapped, kExpected.data(), kExpected.size()));
+        glUnmapBuffer(GL_COPY_WRITE_BUFFER);
+        ASSERT_GL_NO_ERROR();
+    }
 }
 
 // Tests a bug where copying buffer data immediately after creation hit a nullptr in D3D11.
@@ -1403,10 +1745,12 @@ void main()
     // in use by the GPU.
 
     // Map the buffer and update it.
-    void *mappedBuffer = glMapBufferRange(GL_UNIFORM_BUFFER, 0, sizeof(kInitialData),
-                                          GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+    const Span<GLColor> mappedBuffer =
+        MapBufferRange<GLColor>(GL_UNIFORM_BUFFER, 0, sizeof(kInitialData),
+                                GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+    ASSERT_FALSE(mappedBuffer.empty());
 
-    memcpy(mappedBuffer, kUpdateData1.data(), sizeof(kInitialData));
+    mappedBuffer.copy_from(Span(kUpdateData1));
 
     glUnmapBuffer(GL_UNIFORM_BUFFER);
     EXPECT_GL_NO_ERROR();
@@ -1482,8 +1826,8 @@ TEST_P(BufferDataTest, UnalignedVertexAttribPointer)
     std::vector<uint8_t> updateData(stride * 6);
     for (int vertexIndex = 0; vertexIndex < 6; vertexIndex++)
     {
-        memcpy(updateData.data() + stride * vertexIndex, quadVertices[vertexIndex].data(),
-               quadVertices[vertexIndex].size() * sizeof(float));
+        Span<const uint8_t> vertex = as_byte_span(quadVertices[vertexIndex]);
+        Span(updateData).subspan(stride * vertexIndex).copy_prefix_from(vertex);
     }
     GLintptr lastQuadVertexStartPtr = offset + (vertexCount - 6) * stride;
     glBufferSubData(GL_ARRAY_BUFFER, lastQuadVertexStartPtr, updateData.size(), updateData.data());
@@ -1528,13 +1872,13 @@ TEST_P(BufferDataTestES3, BufferDataWithNullFollowedByMap)
 
     // Respecify buffer bound to "in_attrib" attribute then map it and fill it with zeroes.
     const std::vector<GLfloat> kZeros(6, 0.0f);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(GLfloat) * kZeros.size(), nullptr, GL_STATIC_DRAW);
-    uint8_t *mapPtr = reinterpret_cast<uint8_t *>(
-        glMapBufferRange(GL_ARRAY_BUFFER, 0, sizeof(GLfloat) * kZeros.size(),
-                         GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
-    ASSERT_NE(nullptr, mapPtr);
+    glBufferData(GL_ARRAY_BUFFER, Span(kZeros).size_bytes(), nullptr, GL_STATIC_DRAW);
+    const Span<GLfloat> mapped =
+        MapBufferRange<GLfloat>(GL_ARRAY_BUFFER, 0, Span(kZeros).size_bytes(),
+                                GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+    ASSERT_FALSE(mapped.empty());
     ASSERT_GL_NO_ERROR();
-    memcpy(mapPtr, kZeros.data(), sizeof(GLfloat) * kZeros.size());
+    mapped.copy_from(kZeros);
     glUnmapBuffer(GL_ARRAY_BUFFER);
     ASSERT_GL_NO_ERROR();
 
@@ -1708,9 +2052,9 @@ TEST_P(BufferStorageTestES3, BufferStorageClobber)
         glBindBuffer(GL_COPY_READ_BUFFER, 0);
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
 
-        GLubyte *mapped = reinterpret_cast<GLubyte *>(
-            glMapBufferRange(GL_ARRAY_BUFFER, 0, sizeof(GLubyte) * readBackSize, GL_MAP_READ_BIT));
-        ASSERT_NE(mapped, nullptr);
+        const Span<const GLubyte> mapped = MapBufferRange<const GLubyte>(
+            GL_ARRAY_BUFFER, 0, sizeof(GLubyte) * readBackSize, GL_MAP_READ_BIT);
+        ASSERT_FALSE(mapped.empty());
         ASSERT_GL_NO_ERROR();
         for (size_t i = 0; i < readBackSize; i++)
         {
@@ -1770,21 +2114,19 @@ TEST_P(BufferStorageTestES3, StorageBufferMapBufferOES)
     EXPECT_GL_ERROR(GL_INVALID_ENUM);
 
     // Map and write.
-    void *mapPtr = glMapBufferOES(GL_ARRAY_BUFFER, GL_WRITE_ONLY_OES);
-    ASSERT_NE(nullptr, mapPtr);
+    const Span<uint8_t> mapped = MapBufferOES<uint8_t>(GL_ARRAY_BUFFER, GL_WRITE_ONLY_OES);
+    ASSERT_FALSE(mapped.empty());
     ASSERT_GL_NO_ERROR();
-    memcpy(mapPtr, data.data(), data.size());
+    mapped.copy_from(data);
     glUnmapBufferOES(GL_ARRAY_BUFFER);
 
     // Validate data with EXT_map_buffer_range
-    void *readMapPtr = glMapBufferRangeEXT(GL_ARRAY_BUFFER, 0, data.size(), GL_MAP_READ_BIT_EXT);
-    ASSERT_NE(nullptr, readMapPtr);
+    const Span<const uint8_t> readMapped =
+        MapBufferRangeEXT<const uint8_t>(GL_ARRAY_BUFFER, 0, data.size(), GL_MAP_READ_BIT_EXT);
+    ASSERT_FALSE(readMapped.empty());
     ASSERT_GL_NO_ERROR();
-    std::vector<uint8_t> actualData(data.size());
-    memcpy(actualData.data(), readMapPtr, data.size());
+    EXPECT_EQ(Span(data), readMapped);
     glUnmapBufferOES(GL_ARRAY_BUFFER);
-
-    EXPECT_EQ(data, actualData);
 }
 
 // Verify persistently mapped buffers can use glCopyBufferSubData
@@ -1805,27 +2147,25 @@ TEST_P(BufferStorageTestES3, StorageCopyBufferSubDataMapped)
     // Set up the write buffer to be persistently mapped
     GLBuffer writeBuffer;
     glBindBuffer(GL_COPY_WRITE_BUFFER, writeBuffer);
-    glBufferStorageEXT(GL_COPY_WRITE_BUFFER, 16, nullptr,
+    glBufferStorageEXT(GL_COPY_WRITE_BUFFER, sizeof(kInitialData), nullptr,
                        GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
-    void *readMapPtr =
-        glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, 16,
-                         GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
-    ASSERT_NE(nullptr, readMapPtr);
+    const Span<const GLColor> readMapped = MapBufferRange<const GLColor>(
+        GL_COPY_WRITE_BUFFER, 0, sizeof(kInitialData),
+        GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
+    ASSERT_FALSE(readMapped.empty());
     ASSERT_GL_NO_ERROR();
 
     // Verify we can copy into the write buffer
     glBindBuffer(GL_COPY_READ_BUFFER, readBuffer);
-    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, 16);
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(kInitialData));
     ASSERT_GL_NO_ERROR();
 
     // Flush the buffer.
     glFinish();
 
     // Check the contents
-    std::array<GLColor, 4> resultingData;
-    memcpy(resultingData.data(), readMapPtr, resultingData.size() * sizeof(GLColor));
+    EXPECT_EQ(Span(kInitialData), readMapped);
     glUnmapBuffer(GL_COPY_WRITE_BUFFER);
-    EXPECT_EQ(kInitialData, resultingData);
     ASSERT_GL_NO_ERROR();
 }
 
@@ -1866,18 +2206,18 @@ TEST_P(BufferStorageTestES3, DrawElementsElementArrayBufferMapped)
     ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::transparentBlack);
 
-    GLshort *mappedPtr = (GLshort *)glMapBufferRange(
+    const Span<GLshort> mapped = MapBufferRange<GLshort>(
         GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(kElementArrayBuffer),
         GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
-    ASSERT_NE(nullptr, mappedPtr);
+    ASSERT_FALSE(mapped.empty());
     ASSERT_GL_NO_ERROR();
 
-    mappedPtr[0] = 0;
-    mappedPtr[1] = 1;
-    mappedPtr[2] = 2;
-    mappedPtr[3] = 2;
-    mappedPtr[4] = 1;
-    mappedPtr[5] = 3;
+    mapped[0] = 0;
+    mapped[1] = 1;
+    mapped[2] = 2;
+    mapped[3] = 2;
+    mapped[4] = 1;
+    mapped[5] = 3;
     glDrawElements(GL_TRIANGLE_STRIP, 4, GL_UNSIGNED_SHORT, 0);
 
     glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
@@ -1956,13 +2296,13 @@ TEST_P(BufferStorageTestES3, StorageBufferSubDataMapped)
     // Set up the buffer to be persistently mapped and dynamic
     GLBuffer buffer;
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
-    glBufferStorageEXT(GL_ARRAY_BUFFER, 16, nullptr,
+    glBufferStorageEXT(GL_ARRAY_BUFFER, sizeof(kUpdateData1), nullptr,
                        GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT |
                            GL_MAP_COHERENT_BIT_EXT | GL_DYNAMIC_STORAGE_BIT_EXT);
-    void *readMapPtr = glMapBufferRange(
-        GL_ARRAY_BUFFER, 0, 16,
+    const Span<const GLColor> readMapped = MapBufferRange<const GLColor>(
+        GL_ARRAY_BUFFER, 0, sizeof(kUpdateData1),
         GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
-    ASSERT_NE(nullptr, readMapPtr);
+    ASSERT_FALSE(readMapped.empty());
     ASSERT_GL_NO_ERROR();
 
     // Verify we can push new data into the buffer
@@ -1973,9 +2313,7 @@ TEST_P(BufferStorageTestES3, StorageBufferSubDataMapped)
     glFinish();
 
     // Check the contents
-    std::array<GLColor, 4> persistentData1;
-    memcpy(persistentData1.data(), readMapPtr, persistentData1.size() * sizeof(GLColor));
-    EXPECT_EQ(kUpdateData1, persistentData1);
+    EXPECT_EQ(Span(kUpdateData1), readMapped);
     glUnmapBuffer(GL_ARRAY_BUFFER);
     ASSERT_GL_NO_ERROR();
 }
@@ -2014,21 +2352,21 @@ void main()
     glBufferStorageEXT(GL_UNIFORM_BUFFER, sizeof(float) * 4, nullptr,
                        GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
 
-    float *mapPtr = static_cast<float *>(
-        glMapBufferRange(GL_UNIFORM_BUFFER, 0, sizeof(float) * 4,
-                         GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_PERSISTENT_BIT_EXT |
-                             GL_MAP_COHERENT_BIT_EXT));
+    const Span<float> mapped =
+        MapBufferRange<float>(GL_UNIFORM_BUFFER, 0, sizeof(float) * 4,
+                              GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT |
+                                  GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
 
-    ASSERT_NE(mapPtr, nullptr);
+    ASSERT_FALSE(mapped.empty());
 
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, uniformBuffer);
 
     glUniformBlockBinding(program, uniformBufferIndex, 0);
 
-    mapPtr[0] = 0.5f;
-    mapPtr[1] = 0.75f;
-    mapPtr[2] = 0.25f;
-    mapPtr[3] = 1.0f;
+    mapped[0] = 0.5f;
+    mapped[1] = 0.75f;
+    mapped[2] = 0.25f;
+    mapped[3] = 1.0f;
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
 
@@ -2069,12 +2407,12 @@ TEST_P(BufferStorageTestES3, VertexBufferMapped)
     glVertexAttribPointer(positionLocation, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
     glEnableVertexAttribArray(positionLocation);
 
-    void *mappedPtr =
-        glMapBufferRange(GL_ARRAY_BUFFER, 0, bufferSize,
-                         GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
-    ASSERT_NE(nullptr, mappedPtr);
+    const Span<Vector3> mapped = MapBufferRange<Vector3>(
+        GL_ARRAY_BUFFER, 0, bufferSize,
+        GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
+    ASSERT_FALSE(mapped.empty());
 
-    memcpy(mappedPtr, reinterpret_cast<void *>(quadVertices.data()), bufferSize);
+    mapped.copy_from(Span(quadVertices));
 
     glDrawArrays(GL_TRIANGLES, 0, quadVertices.size());
     EXPECT_PIXEL_COLOR_EQ(8, 8, GLColor::red);
@@ -2096,10 +2434,10 @@ TEST_P(BufferStorageTestES3, ReadPixelsPersistentBuffer)
                        GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
     ASSERT_GL_NO_ERROR();
 
-    void *mapPtr =
-        glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 4,
-                         GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
-    ASSERT_NE(nullptr, mapPtr);
+    const Span<const GLColor> mapped = MapBufferRange<const GLColor>(
+        GL_PIXEL_PACK_BUFFER, 0, 4,
+        GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
+    ASSERT_FALSE(mapped.empty());
     ASSERT_GL_NO_ERROR();
 
     glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
@@ -2110,8 +2448,7 @@ TEST_P(BufferStorageTestES3, ReadPixelsPersistentBuffer)
 
     glFinish();
 
-    GLColor actual;
-    memcpy(&actual, mapPtr, sizeof(actual));
+    GLColor actual = mapped[0];
 
     glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     ASSERT_GL_NO_ERROR();
@@ -2134,7 +2471,7 @@ void TestPageSharingBuffers(std::function<void(void)> swapCallback,
     constexpr size_t bufferCount = 10;
 
     std::vector<GLBuffer> buffers(bufferCount);
-    std::vector<void *> mapPointers(bufferCount);
+    std::vector<Span<GLfloat>> mappings(bufferCount);
 
     // Init and map
     for (uint32_t i = 0; i < bufferCount; i++)
@@ -2147,22 +2484,21 @@ void TestPageSharingBuffers(std::function<void(void)> swapCallback,
 
         glEnableVertexAttribArray(positionLocation);
 
-        mapPointers[i] = glMapBufferRange(
+        mappings[i] = MapBufferRange<GLfloat>(
             GL_ARRAY_BUFFER, 0, bufferSize,
             GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
-        ASSERT_NE(nullptr, mapPointers[i]);
+        ASSERT_FALSE(mappings[i].empty());
     }
 
     // Write, draw and unmap
     for (uint32_t i = 0; i < bufferCount; i++)
     {
-        memcpy(mapPointers[i], reinterpret_cast<const void *>(quadVertices.data()), dataSize);
+        as_writable_bytes(mappings[i]).copy_prefix_from(as_byte_span(quadVertices));
 
         // Write something to last float
         if (bufferSize > dataSize + sizeof(GLfloat))
         {
-            size_t lastPosition = bufferSize / sizeof(GLfloat) - 1;
-            reinterpret_cast<float *>(mapPointers[i])[lastPosition] = 1.0f;
+            mappings[i].back() = 1.0f;
         }
 
         glBindBuffer(GL_ARRAY_BUFFER, buffers[i]);
@@ -2263,11 +2599,8 @@ void main()
 
     void updateColors(int i, int offset, const GLColor &color)
     {
-        Vector4 colorVec               = color.toNormalizedVector();
-        mMappedPtr[offset + i * 4 + 0] = colorVec.x();
-        mMappedPtr[offset + i * 4 + 1] = colorVec.y();
-        mMappedPtr[offset + i * 4 + 2] = colorVec.z();
-        mMappedPtr[offset + i * 4 + 3] = colorVec.w();
+        Vector4 colorVec = color.toNormalizedVector();
+        mMapped.subspan(offset + i * colorVec.size(), colorVec.size()).copy_from(colorVec);
     }
 
     void updateThreadedAndDraw(int offset, const GLColor &color)
@@ -2291,7 +2624,7 @@ void main()
     }
 
     GLuint mProgram;
-    GLfloat *mMappedPtr = nullptr;
+    Span<GLfloat> mMapped;
 };
 
 // Test using a large buffer storage for a color vertex array buffer, which is
@@ -2343,10 +2676,10 @@ TEST_P(BufferStorageTestES3Threaded, VertexBuffer)
 
     ASSERT_GL_NO_ERROR();
 
-    mMappedPtr = (GLfloat *)glMapBufferRange(
+    mMapped = MapBufferRange<GLfloat>(
         GL_ARRAY_BUFFER, 0, bufferSize,
         GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT);
-    ASSERT_NE(nullptr, mMappedPtr);
+    ASSERT_FALSE(mMapped.empty());
     ASSERT_GL_NO_ERROR();
 
     // Initial color
@@ -2628,6 +2961,24 @@ class BufferUpdateOrderTest : public ANGLETest<>
 
     void testVertexBufferSubDataBetweenDraws(bool inOtherRenderPass);
     void testIndexBufferSubDataBetweenDraws(bool inOtherRenderPass);
+    enum class DataSize
+    {
+        Same,
+        Other,
+    };
+    void testVertexBufferDataBetweenDraws(bool inOtherRenderPass,
+                                          DataSize dataSize,
+                                          bool respecifyAttribute);
+    void testIndexBufferDataBetweenDraws(bool inOtherRenderPass, DataSize dataSize);
+    enum class UnalignedUpdate
+    {
+        BetweenDraws,
+        BetweenDrawsInOtherRenderPass,
+        AfterFinish,
+        TwoUpdatesBetweenDraws,
+    };
+    void testIndexBufferUnalignedSubData(UnalignedUpdate update);
+    void testIndexBufferUnalignedSubDataThreeDraws(size_t bufferSize);
     void testVertexBufferUsedInSharedContextBetweenDrawAndSubData(bool onOtherThread);
 
     GLuint mProgram         = 0;
@@ -2686,6 +3037,191 @@ void BufferUpdateOrderTest::testIndexBufferSubDataBetweenDraws(bool inOtherRende
     }
 
     glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(kRightIndices), kRightIndices.data());
+    setColor(GLColor::red);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+// Vertices for index buffer tests whose left and right halves have the same first and fourth
+// index: the left half is {1, 0, 3, 1, 3, 2} and the right half is {1, 4, 5, 1, 5, 2}, so that
+// changing the left half to the right half updates the indices 1 to 5, at byte offset 2 with size
+// 10, neither of which is a multiple of 4.
+constexpr std::array<GLfloat, 12> kUnalignedUpdateVertices         = {-1, -1, 0, -1, 0, 1,
+                                                                      -1, 1,  1, -1, 1, 1};
+constexpr std::array<GLushort, 6> kUnalignedUpdateLeftIndices      = {1, 0, 3, 1, 3, 2};
+constexpr std::array<GLushort, 5> kUnalignedUpdateRightIndices1To5 = {4, 5, 1, 5, 2};
+
+// Draws the left half with an index buffer, then updates the indices to the right half with
+// glBufferSubData at an offset and with a size that are not multiples of 4, and draws the right
+// half.
+void BufferUpdateOrderTest::testIndexBufferUnalignedSubData(UnalignedUpdate update)
+{
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kUnalignedUpdateVertices), kUnalignedUpdateVertices.data(),
+                 GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kUnalignedUpdateLeftIndices),
+                 kUnalignedUpdateLeftIndices.data(), GL_DYNAMIC_DRAW);
+    setColor(GLColor::blue);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    OtherFramebuffer other;
+    if (update == UnalignedUpdate::BetweenDrawsInOtherRenderPass)
+    {
+        drawToOtherFramebuffer(&other);
+        bindVertexBuffer(vertexBuffer);
+    }
+    else if (update == UnalignedUpdate::AfterFinish)
+    {
+        glFinish();
+    }
+
+    if (update == UnalignedUpdate::TwoUpdatesBetweenDraws)
+    {
+        // Indices 1 and 2 at offset 2 with size 4, then indices 3 to 5 at offset 6 with size 6.
+        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, 2 * sizeof(GLushort),
+                        kUnalignedUpdateRightIndices1To5.data());
+        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 6, 3 * sizeof(GLushort),
+                        &kUnalignedUpdateRightIndices1To5[2]);
+    }
+    else
+    {
+        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kUnalignedUpdateRightIndices1To5),
+                        kUnalignedUpdateRightIndices1To5.data());
+    }
+    setColor(GLColor::red);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+// Draws the left half, the right half and the left half again with an index buffer of bufferSize
+// bytes, with glBufferSubData of the indices at an offset and with a size that are not multiples
+// of 4 between the draws.
+void BufferUpdateOrderTest::testIndexBufferUnalignedSubDataThreeDraws(size_t bufferSize)
+{
+    constexpr std::array<GLushort, 5> kLeftIndices1To5 = {0, 3, 1, 3, 2};
+
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kUnalignedUpdateVertices), kUnalignedUpdateVertices.data(),
+                 GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, bufferSize, nullptr, GL_DYNAMIC_DRAW);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(kUnalignedUpdateLeftIndices),
+                    kUnalignedUpdateLeftIndices.data());
+    setColor(GLColor::blue);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kUnalignedUpdateRightIndices1To5),
+                    kUnalignedUpdateRightIndices1To5.data());
+    setColor(GLColor::green);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kLeftIndices1To5), kLeftIndices1To5.data());
+    setColor(GLColor::red);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::red, GLColor::green);
+}
+
+// Draws the left half with a vertex buffer, then specifies the data of the buffer again with
+// glBufferData and draws the right half with it. With DataSize::Other, the new data is larger: the
+// right half followed by the left half. With respecifyAttribute, the vertex attribute is specified
+// again after glBufferData.
+void BufferUpdateOrderTest::testVertexBufferDataBetweenDraws(bool inOtherRenderPass,
+                                                             DataSize dataSize,
+                                                             bool respecifyAttribute)
+{
+    constexpr std::array<GLfloat, 24> kRightLeftQuads = {0,  -1, 1, -1, 1, 1, 0,  -1, 1, 1, 0,  1,
+                                                         -1, -1, 0, -1, 0, 1, -1, -1, 0, 1, -1, 1};
+
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kLeftQuad), kLeftQuad.data(), GL_DYNAMIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+    setColor(GLColor::blue);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+
+    OtherFramebuffer other;
+    if (inOtherRenderPass)
+    {
+        drawToOtherFramebuffer(&other);
+        glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    }
+
+    if (dataSize == DataSize::Same)
+    {
+        glBufferData(GL_ARRAY_BUFFER, sizeof(kRightQuad), kRightQuad.data(), GL_DYNAMIC_DRAW);
+    }
+    else
+    {
+        glBufferData(GL_ARRAY_BUFFER, sizeof(kRightLeftQuads), kRightLeftQuads.data(),
+                     GL_DYNAMIC_DRAW);
+    }
+    if (respecifyAttribute || inOtherRenderPass)
+    {
+        bindVertexBuffer(vertexBuffer);
+    }
+    setColor(GLColor::red);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::blue, GLColor::red);
+}
+
+// Draws the left half with an index buffer, then specifies the data of the index buffer again with
+// glBufferData and draws the right half with it. With DataSize::Other, the new data is larger: the
+// right half followed by the left half.
+void BufferUpdateOrderTest::testIndexBufferDataBetweenDraws(bool inOtherRenderPass,
+                                                            DataSize dataSize)
+{
+    // The left half is vertices 0, 1, 2, 3, the right half is vertices 1, 4, 5, 2.
+    constexpr std::array<GLfloat, 12> kVertices     = {-1, -1, 0, -1, 0, 1, -1, 1, 1, -1, 1, 1};
+    constexpr std::array<GLushort, 6> kLeftIndices  = {0, 1, 2, 0, 2, 3};
+    constexpr std::array<GLushort, 6> kRightIndices = {1, 4, 5, 1, 5, 2};
+    constexpr std::array<GLushort, 12> kRightLeftIndices = {1, 4, 5, 1, 5, 2, 0, 1, 2, 0, 2, 3};
+
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kVertices), kVertices.data(), GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kLeftIndices), kLeftIndices.data(),
+                 GL_DYNAMIC_DRAW);
+    setColor(GLColor::blue);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    OtherFramebuffer other;
+    if (inOtherRenderPass)
+    {
+        drawToOtherFramebuffer(&other);
+        bindVertexBuffer(vertexBuffer);
+    }
+
+    if (dataSize == DataSize::Same)
+    {
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kRightIndices), kRightIndices.data(),
+                     GL_DYNAMIC_DRAW);
+    }
+    else
+    {
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kRightLeftIndices), kRightLeftIndices.data(),
+                     GL_DYNAMIC_DRAW);
+    }
     setColor(GLColor::red);
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
     ASSERT_GL_NO_ERROR();
@@ -2839,6 +3375,185 @@ TEST_P(BufferUpdateOrderTest, IndexBufferSubDataBetweenDrawsInOtherRenderPass)
     testIndexBufferSubDataBetweenDraws(true);
 }
 
+// Tests glBufferSubData of an index buffer at an offset and with a size that are not multiples of
+// 4 between two draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataBetweenDraws)
+{
+    testIndexBufferUnalignedSubData(UnalignedUpdate::BetweenDraws);
+}
+
+// Tests glBufferSubData of an index buffer at an offset and with a size that are not multiples of
+// 4 between two draws to the same framebuffer, with a draw to another framebuffer before the
+// update.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataBetweenDrawsInOtherRenderPass)
+{
+    testIndexBufferUnalignedSubData(UnalignedUpdate::BetweenDrawsInOtherRenderPass);
+}
+
+// Tests glBufferSubData of an index buffer at an offset and with a size that are not multiples of
+// 4 after glFinish, when no command that is not submitted uses the buffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataAfterFinish)
+{
+    testIndexBufferUnalignedSubData(UnalignedUpdate::AfterFinish);
+}
+
+// Tests two glBufferSubData calls of an index buffer at offsets and with sizes that are not
+// multiples of 4 between two draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferTwoUnalignedSubDataBetweenDraws)
+{
+    testIndexBufferUnalignedSubData(UnalignedUpdate::TwoUpdatesBetweenDraws);
+}
+
+// Tests glBufferSubData at offsets and with sizes that are not multiples of 4 of an index buffer
+// specified with glBufferData without data.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataAfterDataWithoutData)
+{
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kUnalignedUpdateVertices), kUnalignedUpdateVertices.data(),
+                 GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+
+    // Index 0 at offset 0 with size 2, then indices 1 to 5 at offset 2 with size 10.
+    constexpr GLushort kIndex0 = 1;
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kUnalignedUpdateLeftIndices), nullptr,
+                 GL_DYNAMIC_DRAW);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(kIndex0), &kIndex0);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kUnalignedUpdateRightIndices1To5),
+                    kUnalignedUpdateRightIndices1To5.data());
+    setColor(GLColor::red);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    expectHalves(GLColor::black, GLColor::red);
+}
+
+// Tests glBufferSubData of an index buffer at an offset and with a size that are not multiples of
+// 4 between three draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataThreeDraws)
+{
+    testIndexBufferUnalignedSubDataThreeDraws(sizeof(kUnalignedUpdateLeftIndices));
+}
+
+// Tests glBufferSubData of a large index buffer at an offset and with a size that are not
+// multiples of 4 between three draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataThreeDrawsInLargeBuffer)
+{
+    testIndexBufferUnalignedSubDataThreeDraws(128 * 1024);
+}
+
+// Tests glBufferSubData of an index buffer at an offset and with a size that are not multiples of
+// 4 after glBufferData specified the buffer again, with draws before and after it.
+TEST_P(BufferUpdateOrderTest, IndexBufferUnalignedSubDataAfterBufferData)
+{
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kUnalignedUpdateVertices), kUnalignedUpdateVertices.data(),
+                 GL_STATIC_DRAW);
+    bindVertexBuffer(vertexBuffer);
+
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kUnalignedUpdateLeftIndices),
+                 kUnalignedUpdateLeftIndices.data(), GL_DYNAMIC_DRAW);
+    setColor(GLColor::blue);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kUnalignedUpdateRightIndices1To5),
+                    kUnalignedUpdateRightIndices1To5.data());
+    setColor(GLColor::green);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    // All indices 0: nothing is drawn.
+    constexpr std::array<GLushort, 6> kZeroIndices = {};
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(kZeroIndices), kZeroIndices.data(),
+                 GL_DYNAMIC_DRAW);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    // Indices 1 and 2 at offset 2 with size 4. The indices are then {0, 4, 5, 0, 0, 0}: the
+    // triangle (-1, -1), (1, -1), (1, 1), which also covers the bottom of the left half. Indices 0
+    // and 3 from the contents before glBufferData would draw (0, -1), (1, -1), (1, 1) instead.
+    constexpr std::array<GLushort, 2> kIndices1To2 = {4, 5};
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 2, sizeof(kIndices1To2), kIndices1To2.data());
+    setColor(GLColor::red);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+
+    EXPECT_PIXEL_COLOR_EQ(kSize / 4, 1, GLColor::red);
+    EXPECT_PIXEL_COLOR_EQ(kSize / 4, kSize - 2, GLColor::blue);
+}
+
+// Tests glBufferData of a vertex buffer, with data of the same size, between two draws to the same
+// framebuffer.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataBetweenDraws)
+{
+    testVertexBufferDataBetweenDraws(false, DataSize::Same, false);
+}
+
+// Tests glBufferData of a vertex buffer, with data of the same size, between two draws to the same
+// framebuffer, with the vertex attribute specified again after glBufferData.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataBetweenDrawsRespecifyAttribute)
+{
+    testVertexBufferDataBetweenDraws(false, DataSize::Same, true);
+}
+
+// Tests glBufferData of a vertex buffer, with data of another size, between two draws to the same
+// framebuffer.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataOtherSizeBetweenDraws)
+{
+    testVertexBufferDataBetweenDraws(false, DataSize::Other, false);
+}
+
+// Tests glBufferData of a vertex buffer, with data of another size, between two draws to the same
+// framebuffer, with the vertex attribute specified again after glBufferData.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataOtherSizeBetweenDrawsRespecifyAttribute)
+{
+    testVertexBufferDataBetweenDraws(false, DataSize::Other, true);
+}
+
+// Tests glBufferData of a vertex buffer, with data of the same size, between two draws to the same
+// framebuffer, with a draw to another framebuffer before the update.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataBetweenDrawsInOtherRenderPass)
+{
+    testVertexBufferDataBetweenDraws(true, DataSize::Same, true);
+}
+
+// Tests glBufferData of a vertex buffer, with data of another size, between two draws to the same
+// framebuffer, with a draw to another framebuffer before the update.
+TEST_P(BufferUpdateOrderTest, VertexBufferDataOtherSizeBetweenDrawsInOtherRenderPass)
+{
+    testVertexBufferDataBetweenDraws(true, DataSize::Other, true);
+}
+
+// Tests glBufferData of an index buffer, with data of the same size, between two draws to the same
+// framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferDataBetweenDraws)
+{
+    testIndexBufferDataBetweenDraws(false, DataSize::Same);
+}
+
+// Tests glBufferData of an index buffer, with data of another size, between two draws to the same
+// framebuffer.
+TEST_P(BufferUpdateOrderTest, IndexBufferDataOtherSizeBetweenDraws)
+{
+    testIndexBufferDataBetweenDraws(false, DataSize::Other);
+}
+
+// Tests glBufferData of an index buffer, with data of the same size, between two draws to the same
+// framebuffer, with a draw to another framebuffer before the update.
+TEST_P(BufferUpdateOrderTest, IndexBufferDataBetweenDrawsInOtherRenderPass)
+{
+    testIndexBufferDataBetweenDraws(true, DataSize::Same);
+}
+
+// Tests glBufferData of an index buffer, with data of another size, between two draws to the same
+// framebuffer, with a draw to another framebuffer before the update.
+TEST_P(BufferUpdateOrderTest, IndexBufferDataOtherSizeBetweenDrawsInOtherRenderPass)
+{
+    testIndexBufferDataBetweenDraws(true, DataSize::Other);
+}
+
 // Tests glBufferSubData of a vertex buffer between two draws, with a draw that uses the buffer in a
 // shared context, made current on the same thread, between the first draw and the update.
 TEST_P(BufferUpdateOrderTest, VertexBufferUsedInSharedContextBetweenDrawAndSubData)
@@ -2854,12 +3569,9 @@ TEST_P(BufferUpdateOrderTest, VertexBufferUsedInSharedContextOnOtherThreadBetwee
 }
 
 class BufferUpdateOrderTestES3 : public BufferUpdateOrderTest
-{};
-
-// Tests glBufferSubData of a uniform buffer between two draws to the same framebuffer.
-TEST_P(BufferUpdateOrderTestES3, UniformBufferSubDataBetweenDraws)
 {
-    constexpr char kFS[] = R"(#version 300 es
+  protected:
+    static constexpr char kUniformBlockFS[] = R"(#version 300 es
 precision mediump float;
 uniform Block
 {
@@ -2870,32 +3582,163 @@ void main()
 {
     fragColor = color;
 })";
-    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
-    glUseProgram(program);
-    GLint positionLocation = glGetAttribLocation(program, essl3_shaders::PositionAttrib());
-    ASSERT_NE(positionLocation, -1);
-    GLuint blockIndex = glGetUniformBlockIndex(program, "Block");
-    ASSERT_NE(blockIndex, GL_INVALID_INDEX);
-    glUniformBlockBinding(program, blockIndex, 0);
 
+    // Uses |program|, a program of kUniformBlockFS whose block is at the uniform buffer binding 0,
+    // with a vertex buffer of the left and the right quads.
+    void setUpUniformBlockProgram(GLuint program, GLuint vertexBuffer)
+    {
+        glUseProgram(program);
+        GLint positionLocation = glGetAttribLocation(program, essl3_shaders::PositionAttrib());
+        ASSERT_NE(positionLocation, -1);
+        GLuint blockIndex = glGetUniformBlockIndex(program, "Block");
+        ASSERT_NE(blockIndex, GL_INVALID_INDEX);
+        glUniformBlockBinding(program, blockIndex, 0);
+
+        glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(kLeftRightQuads), kLeftRightQuads.data(),
+                     GL_STATIC_DRAW);
+        bindVertexBuffer(vertexBuffer, positionLocation);
+    }
+
+    // Draws the left half with the color of a uniform buffer of blue at the binding 0, runs
+    // |update| with the uniform buffer, and draws the right half, which expects |rightColor|.
+    void testUniformBufferUpdateBetweenDraws(
+        const std::function<void(GLuint program, GLuint buffer)> &update,
+        const GLColor &rightColor)
+    {
+        ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kUniformBlockFS);
+        GLBuffer vertexBuffer;
+        setUpUniformBlockProgram(program, vertexBuffer);
+
+        const angle::Vector4 kBlue = GLColor::blue.toNormalizedVector();
+        GLBuffer uniformBuffer;
+        glBindBuffer(GL_UNIFORM_BUFFER, uniformBuffer);
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(kBlue), kBlue.data(), GL_DYNAMIC_DRAW);
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, uniformBuffer);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+
+        update(program, uniformBuffer);
+        glDrawArrays(GL_TRIANGLES, 6, 6);
+        ASSERT_GL_NO_ERROR();
+
+        expectHalves(GLColor::blue, rightColor);
+    }
+};
+
+// Tests glBufferSubData of a uniform buffer between two draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTestES3, UniformBufferSubDataBetweenDraws)
+{
+    testUniformBufferUpdateBetweenDraws(
+        [](GLuint, GLuint) {
+            const angle::Vector4 kRed = GLColor::red.toNormalizedVector();
+            glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(kRed), kRed.data());
+        },
+        GLColor::red);
+}
+
+// Tests a glBufferSubData of a uniform buffer whose offset and size are not multiples of 4 between
+// two draws. It writes the green component of the color.
+TEST_P(BufferUpdateOrderTestES3, UniformBufferUnalignedSubDataBetweenDraws)
+{
+    testUniformBufferUpdateBetweenDraws(
+        [](GLuint, GLuint) {
+            const GLfloat kOne = 1.0f;
+            const std::array<GLubyte, sizeof(kOne)> bytes =
+                std::bit_cast<std::array<GLubyte, sizeof(kOne)>>(kOne);
+            glBufferSubData(GL_UNIFORM_BUFFER, sizeof(GLfloat), 1, bytes.data());
+            glBufferSubData(GL_UNIFORM_BUFFER, sizeof(GLfloat) + 1, 3, bytes.data() + 1);
+        },
+        GLColor::cyan);
+}
+
+// Tests glBufferData of the same size of a uniform buffer between two draws to the same
+// framebuffer.
+TEST_P(BufferUpdateOrderTestES3, UniformBufferDataBetweenDraws)
+{
+    testUniformBufferUpdateBetweenDraws(
+        [](GLuint, GLuint) {
+            const angle::Vector4 kRed = GLColor::red.toNormalizedVector();
+            glBufferData(GL_UNIFORM_BUFFER, sizeof(kRed), kRed.data(), GL_DYNAMIC_DRAW);
+        },
+        GLColor::red);
+}
+
+// Tests glBufferData of another size of a uniform buffer between two draws to the same framebuffer.
+TEST_P(BufferUpdateOrderTestES3, UniformBufferDataOtherSizeBetweenDraws)
+{
+    testUniformBufferUpdateBetweenDraws(
+        [](GLuint, GLuint) {
+            std::array<angle::Vector4, 64> colors;
+            colors.fill(GLColor::green.toNormalizedVector());
+            colors[0] = GLColor::red.toNormalizedVector();
+            glBufferData(GL_UNIFORM_BUFFER, sizeof(colors), colors.data(), GL_DYNAMIC_DRAW);
+        },
+        GLColor::red);
+}
+
+// Tests glBufferData of a uniform buffer between two draws, with a draw to another framebuffer in
+// between, which is in another render pass on the backends that use render passes.
+TEST_P(BufferUpdateOrderTestES3, UniformBufferDataBetweenDrawsInOtherRenderPass)
+{
+    OtherFramebuffer other;
     GLBuffer vertexBuffer;
-    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(kLeftRightQuads), kLeftRightQuads.data(), GL_STATIC_DRAW);
-    bindVertexBuffer(vertexBuffer, positionLocation);
+    testUniformBufferUpdateBetweenDraws(
+        [&](GLuint program, GLuint) {
+            drawToOtherFramebuffer(&other);
+            setUpUniformBlockProgram(program, vertexBuffer);
+            const angle::Vector4 kRed = GLColor::red.toNormalizedVector();
+            glBufferData(GL_UNIFORM_BUFFER, sizeof(kRed), kRed.data(), GL_DYNAMIC_DRAW);
+        },
+        GLColor::red);
+}
 
-    const angle::Vector4 kBlue = GLColor::blue.toNormalizedVector();
-    const angle::Vector4 kRed  = GLColor::red.toNormalizedVector();
-    GLBuffer uniformBuffer;
-    glBindBuffer(GL_UNIFORM_BUFFER, uniformBuffer);
-    glBufferData(GL_UNIFORM_BUFFER, sizeof(kBlue), kBlue.data(), GL_DYNAMIC_DRAW);
-    glBindBufferBase(GL_UNIFORM_BUFFER, 0, uniformBuffer);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+// Tests binding another uniform buffer to the binding of the block between two draws.
+TEST_P(BufferUpdateOrderTestES3, UniformBufferBindingChangeBetweenDraws)
+{
+    GLBuffer redBuffer;
+    testUniformBufferUpdateBetweenDraws(
+        [&](GLuint, GLuint) {
+            const angle::Vector4 kRed = GLColor::red.toNormalizedVector();
+            glBindBuffer(GL_UNIFORM_BUFFER, redBuffer);
+            glBufferData(GL_UNIFORM_BUFFER, sizeof(kRed), kRed.data(), GL_DYNAMIC_DRAW);
+            glBindBufferBase(GL_UNIFORM_BUFFER, 0, redBuffer);
+        },
+        GLColor::red);
+}
 
-    glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(kRed), kRed.data());
-    glDrawArrays(GL_TRIANGLES, 6, 6);
-    ASSERT_GL_NO_ERROR();
+// Tests binding another range of the uniform buffer to the binding of the block between two draws.
+TEST_P(BufferUpdateOrderTestES3, UniformBufferRangeChangeBetweenDraws)
+{
+    testUniformBufferUpdateBetweenDraws(
+        [](GLuint, GLuint buffer) {
+            GLint alignment = 0;
+            glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+            ASSERT_GT(alignment, 0);
+            std::vector<angle::Vector4> colors(
+                2 * std::max<size_t>(1, alignment / sizeof(angle::Vector4)),
+                GLColor::green.toNormalizedVector());
+            const size_t redIndex = alignment / sizeof(angle::Vector4);
+            colors[redIndex]      = GLColor::red.toNormalizedVector();
+            glBufferData(GL_UNIFORM_BUFFER, colors.size() * sizeof(angle::Vector4), colors.data(),
+                         GL_DYNAMIC_DRAW);
+            glBindBufferRange(GL_UNIFORM_BUFFER, 0, buffer, alignment, sizeof(angle::Vector4));
+        },
+        GLColor::red);
+}
 
-    expectHalves(GLColor::blue, GLColor::red);
+// Tests changing the uniform buffer binding of the block between two draws.
+TEST_P(BufferUpdateOrderTestES3, UniformBlockBindingChangeBetweenDraws)
+{
+    GLBuffer redBuffer;
+    testUniformBufferUpdateBetweenDraws(
+        [&](GLuint program, GLuint) {
+            const angle::Vector4 kRed = GLColor::red.toNormalizedVector();
+            glBindBuffer(GL_UNIFORM_BUFFER, redBuffer);
+            glBufferData(GL_UNIFORM_BUFFER, sizeof(kRed), kRed.data(), GL_DYNAMIC_DRAW);
+            glBindBufferBase(GL_UNIFORM_BUFFER, 1, redBuffer);
+            glUniformBlockBinding(program, glGetUniformBlockIndex(program, "Block"), 1);
+        },
+        GLColor::red);
 }
 
 // Tests glCopyBufferSubData to a vertex buffer between two draws to the same framebuffer.
@@ -2984,6 +3827,783 @@ ANGLE_INSTANTIATE_TEST_COMBINE_1(BufferSubDataTest,
                                  ANGLE_ALL_TEST_PLATFORMS_ES3,
                                  ES3_VULKAN().enable(Feature::PreferCPUForBufferSubData));
 
+// Test reading back ranges of a buffer with glMapBufferRange(GL_MAP_READ_BIT), at offsets and sizes
+// that are not multiples of 4, after the buffer is used by a draw and written by glBufferSubData.
+TEST_P(BufferDataTestES3, MapBufferRangeRead)
+{
+    const std::vector<uint8_t> data = MakePattern(64, 1);
+    GLBuffer buffer;
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, data.size(), data.data(), GL_STATIC_DRAW);
+    EXPECT_EQ(data, ReadBufferRange(GL_ARRAY_BUFFER, 0, 64));
+
+    // A draw that reads the buffer.
+    glUseProgram(mProgram);
+    glVertexAttribPointer(mAttribLocation, 1, GL_UNSIGNED_BYTE, GL_FALSE, 4, nullptr);
+    glEnableVertexAttribArray(mAttribLocation);
+    drawQuad(mProgram, "position", 0.5f);
+    glDisableVertexAttribArray(mAttribLocation);
+    // drawQuad() can change the binding of GL_ARRAY_BUFFER.
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+
+    const std::vector<uint8_t> range = ReadBufferRange(GL_ARRAY_BUFFER, 3, 9);
+    EXPECT_EQ(std::vector<uint8_t>(data.begin() + 3, data.begin() + 12), range);
+
+    const std::vector<uint8_t> update = {200, 201, 202};
+    glBufferSubData(GL_ARRAY_BUFFER, 5, update.size(), update.data());
+    std::vector<uint8_t> expected = data;
+    std::copy(update.begin(), update.end(), expected.begin() + 5);
+    EXPECT_EQ(expected, ReadBufferRange(GL_ARRAY_BUFFER, 0, 64));
+    EXPECT_EQ(std::vector<uint8_t>(expected.begin() + 1, expected.begin() + 8),
+              ReadBufferRange(GL_ARRAY_BUFFER, 1, 7));
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that the bytes of a range mapped for writing that the application doesn't write, and those
+// outside of the range, keep their contents (the OpenGL ES 3.0 specification, section 2.10.3).
+TEST_P(BufferDataTestES3, MapBufferRangeWritePreservesContents)
+{
+    const std::vector<uint8_t> data = MakePattern(32, 10);
+    GLBuffer buffer;
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, data.size(), data.data(), GL_DYNAMIC_DRAW);
+
+    for (GLbitfield access : {GL_MAP_WRITE_BIT, GL_MAP_WRITE_BIT | GL_MAP_READ_BIT})
+    {
+        uint8_t *mapped = static_cast<uint8_t *>(glMapBufferRange(GL_ARRAY_BUFFER, 5, 11, access));
+        ASSERT_NE(nullptr, mapped);
+        if (access & GL_MAP_READ_BIT)
+        {
+            EXPECT_EQ(data[5], mapped[0]);
+            EXPECT_EQ(data[15], mapped[10]);
+        }
+        mapped[0]  = 100;
+        mapped[3]  = 103;
+        mapped[10] = 110;
+        EXPECT_GL_TRUE(glUnmapBuffer(GL_ARRAY_BUFFER));
+
+        std::vector<uint8_t> expected = data;
+        expected[5]                   = 100;
+        expected[8]                   = 103;
+        expected[15]                  = 110;
+        EXPECT_EQ(expected, ReadBufferRange(GL_ARRAY_BUFFER, 0, 32)) << "access " << access;
+        glBufferSubData(GL_ARRAY_BUFFER, 0, data.size(), data.data());
+    }
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test mapping with GL_MAP_INVALIDATE_RANGE_BIT and GL_MAP_INVALIDATE_BUFFER_BIT, which write the
+// whole range, and keep the contents outside of the range for GL_MAP_INVALIDATE_RANGE_BIT.
+TEST_P(BufferDataTestES3, MapBufferRangeInvalidate)
+{
+    const std::vector<uint8_t> data = MakePattern(40, 50);
+    GLBuffer buffer;
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, data.size(), data.data(), GL_DYNAMIC_DRAW);
+
+    uint8_t *mapped = static_cast<uint8_t *>(
+        glMapBufferRange(GL_ARRAY_BUFFER, 6, 10, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT));
+    ASSERT_NE(nullptr, mapped);
+    memset(mapped, 7, 10);
+    EXPECT_GL_TRUE(glUnmapBuffer(GL_ARRAY_BUFFER));
+    std::vector<uint8_t> expected = data;
+    std::fill(expected.begin() + 6, expected.begin() + 16, 7);
+    EXPECT_EQ(expected, ReadBufferRange(GL_ARRAY_BUFFER, 0, 40));
+
+    // The contents outside of the range are undefined after GL_MAP_INVALIDATE_BUFFER_BIT.
+    mapped = static_cast<uint8_t *>(
+        glMapBufferRange(GL_ARRAY_BUFFER, 20, 13, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT));
+    ASSERT_NE(nullptr, mapped);
+    memset(mapped, 9, 13);
+    EXPECT_GL_TRUE(glUnmapBuffer(GL_ARRAY_BUFFER));
+    EXPECT_EQ(std::vector<uint8_t>(13, 9), ReadBufferRange(GL_ARRAY_BUFFER, 20, 13));
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that the flushed ranges of a mapping with GL_MAP_FLUSH_EXPLICIT_BIT are written, and that
+// the bytes that are not modified keep their contents.
+TEST_P(BufferDataTestES3, MapBufferRangeFlushExplicit)
+{
+    const std::vector<uint8_t> data = MakePattern(24, 30);
+    GLBuffer buffer;
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, data.size(), data.data(), GL_DYNAMIC_DRAW);
+
+    uint8_t *mapped = static_cast<uint8_t *>(
+        glMapBufferRange(GL_ARRAY_BUFFER, 2, 20, GL_MAP_WRITE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT));
+    ASSERT_NE(nullptr, mapped);
+    mapped[1] = 201;
+    mapped[2] = 202;
+    mapped[9] = 209;
+    glFlushMappedBufferRange(GL_ARRAY_BUFFER, 1, 2);
+    glFlushMappedBufferRange(GL_ARRAY_BUFFER, 9, 1);
+    EXPECT_GL_TRUE(glUnmapBuffer(GL_ARRAY_BUFFER));
+    ASSERT_GL_NO_ERROR();
+
+    std::vector<uint8_t> expected = data;
+    expected[3]                   = 201;
+    expected[4]                   = 202;
+    expected[11]                  = 209;
+    EXPECT_EQ(expected, ReadBufferRange(GL_ARRAY_BUFFER, 0, 24));
+}
+
+// Test that a draw before a mapping with GL_MAP_UNSYNCHRONIZED_BIT reads the earlier contents, and
+// a draw after reads the contents that the mapping writes.
+TEST_P(BufferDataTestES3, MapBufferRangeWriteBetweenDraws)
+{
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 position;
+in vec4 color;
+out vec4 vColor;
+void main()
+{
+    gl_Position = position;
+    vColor = color;
+})";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+in vec4 vColor;
+out vec4 color;
+void main()
+{
+    color = vColor;
+})";
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+    const GLint colorLoc = glGetAttribLocation(program, "color");
+    ASSERT_NE(-1, colorLoc);
+
+    const std::array<GLColor, 6> red = {GLColor::red, GLColor::red, GLColor::red,
+                                        GLColor::red, GLColor::red, GLColor::red};
+    GLBuffer colorBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, colorBuffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(red), red.data(), GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(colorLoc, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, nullptr);
+    glEnableVertexAttribArray(colorLoc);
+
+    const int w = getWindowWidth();
+    const int h = getWindowHeight();
+    for (GLbitfield extraAccess :
+         {0u, static_cast<GLbitfield>(GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT)})
+    {
+        glClearColor(0, 0, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, w / 2, h);
+        drawQuad(program, "position", 0.5f);
+
+        // drawQuad() can change the binding of GL_ARRAY_BUFFER.
+        glBindBuffer(GL_ARRAY_BUFFER, colorBuffer);
+        void *mapped =
+            glMapBufferRange(GL_ARRAY_BUFFER, 0, sizeof(red), GL_MAP_WRITE_BIT | extraAccess);
+        ASSERT_NE(nullptr, mapped);
+        const std::array<GLColor, 6> green = {GLColor::green, GLColor::green, GLColor::green,
+                                              GLColor::green, GLColor::green, GLColor::green};
+        memcpy(mapped, green.data(), sizeof(green));
+        EXPECT_GL_TRUE(glUnmapBuffer(GL_ARRAY_BUFFER));
+
+        glScissor(w / 2, 0, w - w / 2, h);
+        drawQuad(program, "position", 0.5f);
+        glDisable(GL_SCISSOR_TEST);
+        ASSERT_GL_NO_ERROR();
+        // With GL_MAP_UNSYNCHRONIZED_BIT, the earlier draw that uses the buffer may read the new
+        // contents.
+        if (extraAccess == 0)
+        {
+            EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+        }
+        EXPECT_PIXEL_COLOR_EQ(w - 1, h - 1, GLColor::green);
+
+        glBindBuffer(GL_ARRAY_BUFFER, colorBuffer);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(red), red.data());
+    }
+}
+
+// Test writing the indices of a draw with a mapping of the element array buffer, and mapping a
+// buffer that is larger than 64 KB while a draw uses it.
+TEST_P(BufferDataTestES3, MapBufferRangeIndicesAndLargeBuffer)
+{
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), essl3_shaders::fs::Green());
+    glUseProgram(program);
+    const GLint positionLoc = glGetAttribLocation(program, essl3_shaders::PositionAttrib());
+
+    // The positions of a quad at the end of a large buffer.
+    constexpr size_t kLargeSize       = 256 * 1024;
+    const std::array<GLfloat, 8> quad = {-1, -1, 1, -1, -1, 1, 1, 1};
+    GLBuffer vertexBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
+    glBufferData(GL_ARRAY_BUFFER, kLargeSize, nullptr, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(positionLoc, 2, GL_FLOAT, GL_FALSE, 0,
+                          reinterpret_cast<const void *>(kLargeSize - sizeof(quad)));
+    glEnableVertexAttribArray(positionLoc);
+    void *mapped = glMapBufferRange(GL_ARRAY_BUFFER, kLargeSize - sizeof(quad), sizeof(quad),
+                                    GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+    ASSERT_NE(nullptr, mapped);
+    memcpy(mapped, quad.data(), sizeof(quad));
+    EXPECT_GL_TRUE(glUnmapBuffer(GL_ARRAY_BUFFER));
+
+    GLBuffer indexBuffer;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, 6 * sizeof(GLushort), nullptr, GL_DYNAMIC_DRAW);
+    GLushort *indices = static_cast<GLushort *>(
+        glMapBufferRange(GL_ELEMENT_ARRAY_BUFFER, 0, 6 * sizeof(GLushort), GL_MAP_WRITE_BIT));
+    ASSERT_NE(nullptr, indices);
+    const std::array<GLushort, 6> kIndices = {0, 1, 2, 2, 1, 3};
+    memcpy(indices, kIndices.data(), sizeof(kIndices));
+    EXPECT_GL_TRUE(glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER));
+
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+
+    // Map the large buffer again while the draw uses it, and draw with the new positions.
+    const std::array<GLfloat, 8> leftQuad = {-1, -1, 0, -1, -1, 1, 0, 1};
+    mapped = glMapBufferRange(GL_ARRAY_BUFFER, kLargeSize - sizeof(quad), sizeof(quad),
+                              GL_MAP_WRITE_BIT);
+    ASSERT_NE(nullptr, mapped);
+    memcpy(mapped, leftQuad.data(), sizeof(leftQuad));
+    EXPECT_GL_TRUE(glUnmapBuffer(GL_ARRAY_BUFFER));
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() - 1, 0, GLColor::blue);
+}
+
+// Test that a draw before a mapping that writes a range at an offset and of a size that are not
+// multiples of 4 reads the earlier contents, that a draw after reads the written contents, and that
+// the bytes around the range keep their contents, with and without an unaligned glBufferSubData
+// before the mapping, with the invalidation of the range and with explicit flushes, for a small
+// buffer and for one larger than 64 KB. An unaligned glBufferSubData after the mapping keeps the
+// written contents.
+TEST_P(BufferDataTestES3, MapBufferRangeUnalignedWriteBetweenDraws)
+{
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 position;
+in vec4 color;
+out vec4 vColor;
+void main()
+{
+    gl_Position = position;
+    vColor = color;
+})";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+in vec4 vColor;
+out vec4 color;
+void main()
+{
+    color = vColor;
+})";
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+    const GLint colorLoc = glGetAttribLocation(program, "color");
+    ASSERT_NE(-1, colorLoc);
+
+    std::array<GLColor, 6> black;
+    black.fill(GLColor::black);
+    std::array<GLColor, 6> green;
+    green.fill(GLColor::green);
+    const uint8_t *greenBytes = reinterpret_cast<const uint8_t *>(green.data());
+    const std::vector<uint8_t> greenData(greenBytes, greenBytes + sizeof(green));
+    // The first and the last two bytes of the colors are the same in black and in green, so the
+    // mapping writes the bytes 1 to 21 only.
+    constexpr GLintptr kMapOffset   = 1;
+    constexpr GLsizeiptr kMapLength = 21;
+
+    const int w = getWindowWidth();
+    const int h = getWindowHeight();
+    for (size_t bufferSize : {sizeof(black), static_cast<size_t>(128 * 1024)})
+    {
+        for (bool unalignedWriteFirst : {false, true})
+        {
+            for (GLbitfield access :
+                 {static_cast<GLbitfield>(GL_MAP_WRITE_BIT),
+                  static_cast<GLbitfield>(GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT),
+                  static_cast<GLbitfield>(GL_MAP_WRITE_BIT | GL_MAP_FLUSH_EXPLICIT_BIT)})
+            {
+                SCOPED_TRACE(testing::Message()
+                             << "bufferSize " << bufferSize << " unalignedWriteFirst "
+                             << unalignedWriteFirst << " access " << access);
+                GLBuffer colorBuffer;
+                glBindBuffer(GL_ARRAY_BUFFER, colorBuffer);
+                glBufferData(GL_ARRAY_BUFFER, bufferSize, nullptr, GL_DYNAMIC_DRAW);
+                glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(black), black.data());
+                if (unalignedWriteFirst)
+                {
+                    // The green and blue channels of the first color are zero already.
+                    const std::array<uint8_t, 2> zeros = {0, 0};
+                    glBufferSubData(GL_ARRAY_BUFFER, 1, zeros.size(), zeros.data());
+                }
+                glVertexAttribPointer(colorLoc, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, nullptr);
+                glEnableVertexAttribArray(colorLoc);
+
+                glClearColor(0, 0, 1, 1);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glEnable(GL_SCISSOR_TEST);
+                glScissor(0, 0, w / 2, h);
+                drawQuad(program, "position", 0.5f);
+
+                // drawQuad() can change the binding of GL_ARRAY_BUFFER.
+                glBindBuffer(GL_ARRAY_BUFFER, colorBuffer);
+                uint8_t *mapped = static_cast<uint8_t *>(
+                    glMapBufferRange(GL_ARRAY_BUFFER, kMapOffset, kMapLength, access));
+                ASSERT_NE(nullptr, mapped);
+                memcpy(mapped, greenBytes + kMapOffset, kMapLength);
+                if (access & GL_MAP_FLUSH_EXPLICIT_BIT)
+                {
+                    glFlushMappedBufferRange(GL_ARRAY_BUFFER, 0, kMapLength);
+                }
+                EXPECT_GL_TRUE(glUnmapBuffer(GL_ARRAY_BUFFER));
+
+                glScissor(w / 2, 0, w - w / 2, h);
+                drawQuad(program, "position", 0.5f);
+                glDisable(GL_SCISSOR_TEST);
+                ASSERT_GL_NO_ERROR();
+                EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+                EXPECT_PIXEL_COLOR_EQ(w - 1, h - 1, GLColor::green);
+
+                glBindBuffer(GL_ARRAY_BUFFER, colorBuffer);
+                EXPECT_EQ(greenData, ReadBufferRange(GL_ARRAY_BUFFER, 0, sizeof(green)));
+                if (bufferSize > sizeof(green))
+                {
+                    EXPECT_EQ(std::vector<uint8_t>(8, 0),
+                              ReadBufferRange(GL_ARRAY_BUFFER, sizeof(green), 8));
+                }
+
+                // An unaligned write of the green channel of the last color, which is 255 already.
+                const uint8_t greenChannel = 255;
+                glBufferSubData(GL_ARRAY_BUFFER, sizeof(green) - 3, 1, &greenChannel);
+                EXPECT_EQ(greenData, ReadBufferRange(GL_ARRAY_BUFFER, 0, sizeof(green)));
+                glClear(GL_COLOR_BUFFER_BIT);
+                drawQuad(program, "position", 0.5f);
+                ASSERT_GL_NO_ERROR();
+                EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+                EXPECT_PIXEL_COLOR_EQ(w - 1, h - 1, GLColor::green);
+                glDisableVertexAttribArray(colorLoc);
+            }
+        }
+    }
+}
+
+// Test unaligned writes with glBufferSubData after a mapping of a range for reading, for writing at
+// an offset and of a size that are multiples of 4, and that are not, and after mappings of the
+// whole buffer, for reading, for writing with GL_MAP_INVALIDATE_BUFFER_BIT, and for both. The
+// writes keep the contents that the mapping leaves in the bytes around them, as the contents of
+// the buffer read with a mapping and copied to another buffer with glCopyBufferSubData show.
+TEST_P(BufferDataTestES3, MapBufferRangeThenUnalignedBufferSubData)
+{
+    const std::vector<uint8_t> data = MakePattern(32, 1);
+    struct Mapping
+    {
+        GLintptr offset;
+        GLsizeiptr length;
+        GLbitfield access;
+    };
+    for (const Mapping &mapping : {Mapping{3, 10, GL_MAP_READ_BIT}, Mapping{4, 8, GL_MAP_WRITE_BIT},
+                                   Mapping{5, 9, GL_MAP_WRITE_BIT}, Mapping{0, 32, GL_MAP_READ_BIT},
+                                   Mapping{0, 32, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT},
+                                   Mapping{0, 32, GL_MAP_READ_BIT | GL_MAP_WRITE_BIT}})
+    {
+        SCOPED_TRACE(testing::Message() << "offset " << mapping.offset << " length "
+                                        << mapping.length << " access " << mapping.access);
+        GLBuffer buffer;
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        glBufferData(GL_ARRAY_BUFFER, data.size(), data.data(), GL_DYNAMIC_DRAW);
+        std::vector<uint8_t> expected = data;
+
+        uint8_t *mapped = static_cast<uint8_t *>(
+            glMapBufferRange(GL_ARRAY_BUFFER, mapping.offset, mapping.length, mapping.access));
+        ASSERT_NE(nullptr, mapped);
+        if (mapping.access & GL_MAP_READ_BIT)
+        {
+            EXPECT_EQ(std::vector<uint8_t>(data.begin() + mapping.offset,
+                                           data.begin() + mapping.offset + mapping.length),
+                      std::vector<uint8_t>(mapped, mapped + mapping.length));
+        }
+        if (mapping.access & GL_MAP_WRITE_BIT)
+        {
+            memset(mapped, 200, mapping.length);
+            std::fill(expected.begin() + mapping.offset,
+                      expected.begin() + mapping.offset + mapping.length, 200);
+        }
+        EXPECT_GL_TRUE(glUnmapBuffer(GL_ARRAY_BUFFER));
+
+        const std::vector<uint8_t> update = {100, 101, 102, 103, 104, 105};
+        glBufferSubData(GL_ARRAY_BUFFER, 2, 3, update.data());
+        std::copy(update.begin(), update.begin() + 3, expected.begin() + 2);
+        glBufferSubData(GL_ARRAY_BUFFER, 13, 6, update.data());
+        std::copy(update.begin(), update.end(), expected.begin() + 13);
+        ASSERT_GL_NO_ERROR();
+        EXPECT_EQ(expected, ReadBufferRange(GL_ARRAY_BUFFER, 0, 32));
+
+        GLBuffer copy;
+        glBindBuffer(GL_COPY_WRITE_BUFFER, copy);
+        glBufferData(GL_COPY_WRITE_BUFFER, data.size(), nullptr, GL_DYNAMIC_DRAW);
+        glCopyBufferSubData(GL_ARRAY_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, 32);
+        ASSERT_GL_NO_ERROR();
+        EXPECT_EQ(expected, ReadBufferRange(GL_COPY_WRITE_BUFFER, 0, 32));
+    }
+}
+
+// Test the errors of glMapBufferRange and of the use of a mapped buffer.
+TEST_P(BufferDataTestES3, MapBufferRangeErrors)
+{
+    const std::vector<uint8_t> data = MakePattern(16, 0);
+    GLBuffer buffer;
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, data.size(), data.data(), GL_DYNAMIC_DRAW);
+
+    // GL_MAP_READ_BIT with an invalidation or GL_MAP_UNSYNCHRONIZED_BIT.
+    EXPECT_EQ(nullptr, glMapBufferRange(GL_ARRAY_BUFFER, 0, 4,
+                                        GL_MAP_READ_BIT | GL_MAP_INVALIDATE_RANGE_BIT));
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    EXPECT_EQ(nullptr,
+              glMapBufferRange(GL_ARRAY_BUFFER, 0, 4, GL_MAP_READ_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    // GL_MAP_FLUSH_EXPLICIT_BIT without GL_MAP_WRITE_BIT.
+    EXPECT_EQ(nullptr,
+              glMapBufferRange(GL_ARRAY_BUFFER, 0, 4, GL_MAP_READ_BIT | GL_MAP_FLUSH_EXPLICIT_BIT));
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    // A range outside of the buffer, and a range of zero bytes.
+    EXPECT_EQ(nullptr, glMapBufferRange(GL_ARRAY_BUFFER, 8, 9, GL_MAP_READ_BIT));
+    EXPECT_GL_ERROR(GL_INVALID_VALUE);
+    EXPECT_EQ(nullptr, glMapBufferRange(GL_ARRAY_BUFFER, 0, 0, GL_MAP_READ_BIT));
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // Mapping a mapped buffer, and drawing with it.
+    ASSERT_NE(nullptr, glMapBufferRange(GL_ARRAY_BUFFER, 0, 16, GL_MAP_WRITE_BIT));
+    EXPECT_EQ(nullptr, glMapBufferRange(GL_ARRAY_BUFFER, 0, 4, GL_MAP_READ_BIT));
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glUseProgram(mProgram);
+    glVertexAttribPointer(mAttribLocation, 1, GL_UNSIGNED_BYTE, GL_FALSE, 4, nullptr);
+    glEnableVertexAttribArray(mAttribLocation);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glDisableVertexAttribArray(mAttribLocation);
+    EXPECT_GL_TRUE(glUnmapBuffer(GL_ARRAY_BUFFER));
+    EXPECT_GL_FALSE(glUnmapBuffer(GL_ARRAY_BUFFER));
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    // The failed mappings didn't change the contents.
+    EXPECT_EQ(data, ReadBufferRange(GL_ARRAY_BUFFER, 0, 16));
+}
+
+// Test glCopyBufferSubData between buffers at offsets and sizes that are not multiples of 4, and
+// that are.
+TEST_P(BufferDataTestES3, CopyBufferSubDataOffsets)
+{
+    const std::vector<uint8_t> srcData = MakePattern(32, 100);
+    const std::vector<uint8_t> dstData = MakePattern(32, 1);
+    struct Copy
+    {
+        GLintptr srcOffset;
+        GLintptr dstOffset;
+        GLsizeiptr size;
+    };
+    for (const Copy &copy : {Copy{0, 0, 32}, Copy{4, 8, 16}, Copy{1, 3, 7}, Copy{2, 2, 5},
+                             Copy{4, 1, 4}, Copy{31, 0, 1}, Copy{0, 0, 0}})
+    {
+        GLBuffer src;
+        GLBuffer dst;
+        glBindBuffer(GL_COPY_READ_BUFFER, src);
+        glBufferData(GL_COPY_READ_BUFFER, srcData.size(), srcData.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_COPY_WRITE_BUFFER, dst);
+        glBufferData(GL_COPY_WRITE_BUFFER, dstData.size(), dstData.data(), GL_STATIC_DRAW);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, copy.srcOffset,
+                            copy.dstOffset, copy.size);
+        ASSERT_GL_NO_ERROR();
+
+        std::vector<uint8_t> expected = dstData;
+        std::copy(srcData.begin() + copy.srcOffset, srcData.begin() + copy.srcOffset + copy.size,
+                  expected.begin() + copy.dstOffset);
+        EXPECT_EQ(expected, ReadBufferRange(GL_COPY_WRITE_BUFFER, 0, 32))
+            << copy.srcOffset << " " << copy.dstOffset << " " << copy.size;
+        EXPECT_EQ(srcData, ReadBufferRange(GL_COPY_READ_BUFFER, 0, 32));
+    }
+}
+
+// Test glCopyBufferSubData within a buffer, between ranges that don't overlap, and the error of
+// the ranges that overlap (the OpenGL ES 3.0 specification, section 2.10.5).
+TEST_P(BufferDataTestES3, CopyBufferSubDataSameBuffer)
+{
+    const std::vector<uint8_t> data = MakePattern(48, 1);
+    GLBuffer buffer;
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBindBuffer(GL_COPY_READ_BUFFER, buffer);
+    for (bool aligned : {true, false})
+    {
+        glBufferData(GL_ARRAY_BUFFER, data.size(), data.data(), GL_STATIC_DRAW);
+        const GLintptr srcOffset = aligned ? 0 : 1;
+        const GLintptr dstOffset = aligned ? 24 : 21;
+        const GLsizeiptr size    = aligned ? 16 : 19;
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_ARRAY_BUFFER, srcOffset, dstOffset, size);
+        ASSERT_GL_NO_ERROR();
+        std::vector<uint8_t> expected = data;
+        std::copy(data.begin() + srcOffset, data.begin() + srcOffset + size,
+                  expected.begin() + dstOffset);
+        EXPECT_EQ(expected, ReadBufferRange(GL_ARRAY_BUFFER, 0, 48)) << "aligned " << aligned;
+
+        // Overlapping ranges.
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_ARRAY_BUFFER, 0, 8, 12);
+        EXPECT_GL_ERROR(GL_INVALID_VALUE);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_ARRAY_BUFFER, 5, 5, 1);
+        EXPECT_GL_ERROR(GL_INVALID_VALUE);
+        EXPECT_EQ(expected, ReadBufferRange(GL_ARRAY_BUFFER, 0, 48)) << "aligned " << aligned;
+    }
+}
+
+// Test that a draw before glCopyBufferSubData reads the earlier contents of the destination, and
+// a draw after reads the copied contents, for a destination that glBufferData specifies without
+// data, and for one that an unaligned glBufferSubData writes after the copy.
+TEST_P(BufferDataTestES3, CopyBufferSubDataBetweenDraws)
+{
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 position;
+in vec4 color;
+out vec4 vColor;
+void main()
+{
+    gl_Position = position;
+    vColor = color;
+})";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+in vec4 vColor;
+out vec4 color;
+void main()
+{
+    color = vColor;
+})";
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+    const GLint colorLoc = glGetAttribLocation(program, "color");
+    ASSERT_NE(-1, colorLoc);
+
+    const std::vector<GLColor> red(6, GLColor::red);
+    const std::vector<GLColor> green(6, GLColor::green);
+    GLBuffer greenBuffer;
+    glBindBuffer(GL_COPY_READ_BUFFER, greenBuffer);
+    glBufferData(GL_COPY_READ_BUFFER, green.size() * sizeof(GLColor), green.data(), GL_STATIC_DRAW);
+
+    const int w = getWindowWidth();
+    const int h = getWindowHeight();
+    for (bool withoutData : {false, true})
+    {
+        GLBuffer colorBuffer;
+        glBindBuffer(GL_ARRAY_BUFFER, colorBuffer);
+        glBufferData(GL_ARRAY_BUFFER, red.size() * sizeof(GLColor),
+                     withoutData ? nullptr : red.data(), GL_DYNAMIC_DRAW);
+        if (withoutData)
+        {
+            glBufferSubData(GL_ARRAY_BUFFER, 0, red.size() * sizeof(GLColor), red.data());
+        }
+        glVertexAttribPointer(colorLoc, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, nullptr);
+        glEnableVertexAttribArray(colorLoc);
+
+        glClearColor(0, 0, 1, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, w / 2, h);
+        drawQuad(program, "position", 0.5f);
+        // drawQuad() can change the binding of GL_ARRAY_BUFFER.
+        glBindBuffer(GL_ARRAY_BUFFER, colorBuffer);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_ARRAY_BUFFER, 0, 0,
+                            green.size() * sizeof(GLColor));
+        glScissor(w / 2, 0, w - w / 2, h);
+        drawQuad(program, "position", 0.5f);
+        glDisable(GL_SCISSOR_TEST);
+        ASSERT_GL_NO_ERROR();
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+        EXPECT_PIXEL_COLOR_EQ(w - 1, h - 1, GLColor::green);
+
+        // An unaligned write after the copy keeps the copied bytes around it.
+        glBindBuffer(GL_ARRAY_BUFFER, colorBuffer);
+        const uint8_t blue = 255;
+        glBufferSubData(GL_ARRAY_BUFFER, 2, 1, &blue);
+        std::vector<uint8_t> expected(green.size() * sizeof(GLColor));
+        memcpy(expected.data(), green.data(), expected.size());
+        expected[2] = blue;
+        EXPECT_EQ(expected, ReadBufferRange(GL_ARRAY_BUFFER, 0, expected.size()));
+    }
+}
+
+// Test the errors of glCopyBufferSubData with a mapped buffer and with ranges outside of the
+// buffers.
+TEST_P(BufferDataTestES3, CopyBufferSubDataErrors)
+{
+    const std::vector<uint8_t> data = MakePattern(16, 0);
+    GLBuffer src;
+    GLBuffer dst;
+    glBindBuffer(GL_COPY_READ_BUFFER, src);
+    glBufferData(GL_COPY_READ_BUFFER, data.size(), data.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, dst);
+    glBufferData(GL_COPY_WRITE_BUFFER, data.size(), nullptr, GL_STATIC_DRAW);
+
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 8, 0, 9);
+    EXPECT_GL_ERROR(GL_INVALID_VALUE);
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, -1, 4);
+    EXPECT_GL_ERROR(GL_INVALID_VALUE);
+
+    ASSERT_NE(nullptr, glMapBufferRange(GL_COPY_READ_BUFFER, 0, 4, GL_MAP_READ_BIT));
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, 4);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    EXPECT_GL_TRUE(glUnmapBuffer(GL_COPY_READ_BUFFER));
+
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, 16);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_EQ(data, ReadBufferRange(GL_COPY_WRITE_BUFFER, 0, 16));
+}
+
+// Test that glCopyBufferSubData from a pixel unpack buffer copies the contents that the buffer has
+// before the writes that follow the copy, and that these writes reach the buffer:
+// glBufferSubData of two ranges, glBufferData, and glMapBufferRange with and without
+// GL_MAP_INVALIDATE_RANGE_BIT.
+TEST_P(BufferDataTestES3, CopyBufferSubDataThenWriteOfPixelUnpackSource)
+{
+    enum class Write
+    {
+        BufferSubData,
+        BufferData,
+        MapBufferRange,
+        MapBufferRangeInvalidate,
+    };
+    const std::vector<uint8_t> data   = MakePattern(16, 1);
+    const std::vector<uint8_t> update = MakePattern(16, 101);
+    for (Write write : {Write::BufferSubData, Write::BufferData, Write::MapBufferRange,
+                        Write::MapBufferRangeInvalidate})
+    {
+        SCOPED_TRACE(static_cast<int>(write));
+        GLBuffer unpackBuffer;
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpackBuffer);
+        glBufferData(GL_PIXEL_UNPACK_BUFFER, data.size(), data.data(), GL_STATIC_DRAW);
+        GLBuffer arrayBuffer;
+        glBindBuffer(GL_ARRAY_BUFFER, arrayBuffer);
+        glBufferData(GL_ARRAY_BUFFER, data.size(), nullptr, GL_STATIC_DRAW);
+        glCopyBufferSubData(GL_PIXEL_UNPACK_BUFFER, GL_ARRAY_BUFFER, 0, 0, data.size());
+
+        std::vector<uint8_t> expected = data;
+        switch (write)
+        {
+            case Write::BufferSubData:
+                glBufferSubData(GL_PIXEL_UNPACK_BUFFER, 0, 4, update.data());
+                glBufferSubData(GL_PIXEL_UNPACK_BUFFER, 8, 4, update.data() + 8);
+                std::copy(update.begin(), update.begin() + 4, expected.begin());
+                std::copy(update.begin() + 8, update.begin() + 12, expected.begin() + 8);
+                break;
+            case Write::BufferData:
+                glBufferData(GL_PIXEL_UNPACK_BUFFER, update.size(), update.data(), GL_STATIC_DRAW);
+                expected = update;
+                break;
+            case Write::MapBufferRange:
+            case Write::MapBufferRangeInvalidate:
+            {
+                const GLbitfield access =
+                    GL_MAP_WRITE_BIT |
+                    (write == Write::MapBufferRangeInvalidate ? GL_MAP_INVALIDATE_RANGE_BIT : 0);
+                void *mapped = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 4, 8, access);
+                ASSERT_NE(nullptr, mapped);
+                memcpy(mapped, update.data() + 4, 8);
+                EXPECT_GL_TRUE(glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER));
+                std::copy(update.begin() + 4, update.begin() + 12, expected.begin() + 4);
+                break;
+            }
+        }
+        ASSERT_GL_NO_ERROR();
+
+        EXPECT_EQ(data, ReadBufferRange(GL_ARRAY_BUFFER, 0, data.size()));
+        EXPECT_EQ(expected, ReadBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, data.size()));
+        ASSERT_GL_NO_ERROR();
+    }
+}
+
+// Test that glCopyBufferSubData from a pixel unpack buffer copies the contents that the buffer has
+// before a later glCopyBufferSubData to it, and that the later copy reaches the buffer.
+TEST_P(BufferDataTestES3, CopyBufferSubDataThenCopyToPixelUnpackSource)
+{
+    const std::vector<uint8_t> data   = MakePattern(16, 1);
+    const std::vector<uint8_t> update = MakePattern(16, 101);
+    GLBuffer unpackBuffer;
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpackBuffer);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, data.size(), data.data(), GL_STATIC_DRAW);
+    GLBuffer arrayBuffer;
+    glBindBuffer(GL_ARRAY_BUFFER, arrayBuffer);
+    glBufferData(GL_ARRAY_BUFFER, data.size(), nullptr, GL_STATIC_DRAW);
+    GLBuffer updateBuffer;
+    glBindBuffer(GL_COPY_READ_BUFFER, updateBuffer);
+    glBufferData(GL_COPY_READ_BUFFER, update.size(), update.data(), GL_STATIC_DRAW);
+
+    glCopyBufferSubData(GL_PIXEL_UNPACK_BUFFER, GL_ARRAY_BUFFER, 0, 0, data.size());
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_PIXEL_UNPACK_BUFFER, 4, 4, 8);
+    ASSERT_GL_NO_ERROR();
+
+    std::vector<uint8_t> expected = data;
+    std::copy(update.begin() + 4, update.begin() + 12, expected.begin() + 4);
+    EXPECT_EQ(data, ReadBufferRange(GL_ARRAY_BUFFER, 0, data.size()));
+    EXPECT_EQ(expected, ReadBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, data.size()));
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that glBufferSubData of a pixel pack buffer after glCopyBufferSubData to it replaces the
+// copied contents of the range that it writes.
+TEST_P(BufferDataTestES3, CopyBufferSubDataThenBufferSubDataOfPixelPackDestination)
+{
+    const std::vector<uint8_t> data   = MakePattern(16, 1);
+    const std::vector<uint8_t> copied = MakePattern(16, 51);
+    const std::vector<uint8_t> update = MakePattern(8, 101);
+    GLBuffer packBuffer;
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, packBuffer);
+    glBufferData(GL_PIXEL_PACK_BUFFER, data.size(), data.data(), GL_STATIC_READ);
+    GLBuffer sourceBuffer;
+    glBindBuffer(GL_COPY_READ_BUFFER, sourceBuffer);
+    glBufferData(GL_COPY_READ_BUFFER, copied.size(), copied.data(), GL_STATIC_DRAW);
+
+    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_PIXEL_PACK_BUFFER, 0, 0, copied.size());
+    glBufferSubData(GL_PIXEL_PACK_BUFFER, 4, update.size(), update.data());
+    ASSERT_GL_NO_ERROR();
+
+    std::vector<uint8_t> expected = copied;
+    std::copy(update.begin(), update.end(), expected.begin() + 4);
+    EXPECT_EQ(expected, ReadBufferRange(GL_PIXEL_PACK_BUFFER, 0, data.size()));
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that a buffer whose data store glBufferData specifies on GL_COPY_READ_BUFFER or
+// GL_COPY_WRITE_BUFFER can be used as a uniform buffer.
+TEST_P(BufferDataTestES3, BufferDataOnCopyTargetThenUniformBuffer)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+uniform Block { vec4 color; } block;
+out vec4 color;
+void main()
+{
+    color = block.color;
+})";
+    ANGLE_GL_PROGRAM(blockProgram, essl3_shaders::vs::Simple(), kFS);
+    const GLuint blockIndex = glGetUniformBlockIndex(blockProgram, "Block");
+    ASSERT_NE(GL_INVALID_INDEX, blockIndex);
+    glUniformBlockBinding(blockProgram, blockIndex, 0);
+
+    const std::array<GLfloat, 4> green = {0, 1, 0, 1};
+    for (GLenum target : {GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER})
+    {
+        SCOPED_TRACE(target);
+        GLBuffer buffer;
+        glBindBuffer(target, buffer);
+        glBufferData(target, sizeof(green), green.data(), GL_STATIC_DRAW);
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, buffer);
+
+        glClearColor(1, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        drawQuad(blockProgram, essl3_shaders::PositionAttrib(), 0.5f);
+        ASSERT_GL_NO_ERROR();
+        EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    }
+}
+
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(BufferDataTestES3);
 ANGLE_INSTANTIATE_TEST_ES3_AND(BufferDataTestES3,
                                ES3_VULKAN().enable(Feature::PreferCPUForBufferSubData),
@@ -2999,10 +4619,10 @@ ANGLE_INSTANTIATE_TEST_ES3(IndexedBufferCopyTest);
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(BufferStorageTestES3Threaded);
 ANGLE_INSTANTIATE_TEST_ES3(BufferStorageTestES3Threaded);
 
-ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(BufferUpdateOrderTest, ES3_WEBGPU());
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(BufferUpdateOrderTest);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(BufferUpdateOrderTestES3);
-ANGLE_INSTANTIATE_TEST_ES3_AND(BufferUpdateOrderTestES3, ES3_WEBGPU());
+ANGLE_INSTANTIATE_TEST_ES3(BufferUpdateOrderTestES3);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(BufferDataTest1gbLimit);
 ANGLE_INSTANTIATE_TEST(BufferDataTest1gbLimit,

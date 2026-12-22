@@ -24,6 +24,7 @@
 #include <WebCore/CSSSelectorEnums.h>
 #include <WebCore/QualifiedName.h>
 #include <WebCore/RenderStyleConstants.h>
+#include <WebCore/SpaceSplitString.h>
 #include <wtf/FixedVector.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Variant.h>
@@ -32,6 +33,7 @@ namespace WebCore {
 
 class CSSSelectorList;
 struct CSSSelectorParserContext;
+struct CompiledSelector;
 
 // The universal pseudo-element argument (::highlight(*), ::view-transition-group(*), etc.)
 // is represented by this otherwise-invalid <custom-ident> value (a real name can never be
@@ -132,6 +134,10 @@ public:
 
     // Maps from the selector pseudo-element type to the style type. Only pseudo-elements that are not element-backed have a type in style.
     NODELETE static std::optional<PseudoElementType> stylePseudoElementTypeFor(PseudoElement);
+
+    static bool classNameMatchesPrefix(StringView className, StringView prefix);
+    static bool hasClassNameMatchingPrefix(const SpaceSplitString& classNames, StringView prefix);
+
     static bool isPseudoClassEnabled(PseudoClass, const CSSSelectorParserContext&);
     static bool isPseudoElementEnabled(PseudoElement, StringView, const CSSSelectorParserContext&);
     static std::optional<PseudoElement> parsePseudoElementName(StringView, const CSSSelectorParserContext&);
@@ -166,6 +172,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     const FixedVector<AtomString>* stringList() const LIFETIME_BOUND { return m_hasRareData ? std::get_if<FixedVector<AtomString>>(&m_data.rareData->argumentList) : nullptr; }
     const FixedVector<PossiblyQuotedIdentifier>* langList() const LIFETIME_BOUND { return m_hasRareData ? std::get_if<FixedVector<PossiblyQuotedIdentifier>>(&m_data.rareData->argumentList) : nullptr; }
     const CSSSelectorList* selectorList() const LIFETIME_BOUND { return m_hasRareData ? m_data.rareData->selectorList.get() : nullptr; }
+#if ENABLE(CSS_SELECTOR_JIT)
+    CompiledSelector& compiledHasArgumentSelector(unsigned index) const LIFETIME_BOUND;
+    void releaseCompiledHasArgumentSelectors() const;
+#endif
     CSSSelectorList* selectorList() LIFETIME_BOUND { return m_hasRareData ? m_data.rareData->selectorList.get() : nullptr; }
 
     NODELETE bool matchNth(int count) const;
@@ -274,6 +284,9 @@ private:
         AtomString argument; // Used for :contains and :nth-*
         Variant<std::monostate, FixedVector<int>, FixedVector<AtomString>, FixedVector<PossiblyQuotedIdentifier>> argumentList; // Used for :heading (int), :active-view-transition-type/::highlight/::view-transition-*/::part (AtomString), :lang (PossiblyQuotedIdentifier)
         std::unique_ptr<CSSSelectorList> selectorList; // Used for :is(), :matches(), and :not().
+#if ENABLE(CSS_SELECTOR_JIT)
+        FixedVector<CompiledSelector> compiledHasArgumentSelectors; // Used for :has().
+#endif
 
         Ref<RareData> deepCopy() const;
 
@@ -502,6 +515,25 @@ inline void CSSSelector::setRelation(Relation relation)
 inline void CSSSelector::setMatch(Match match)
 {
     m_match = std::to_underlying(match);
+}
+
+// A class name matches a prefix (e.g. ".foo-*") if it starts with the prefix, has at least
+// one character beyond it, and that character isn't also a hyphen.
+// https://drafts.csswg.org/selectors-5/#class-prefix
+inline bool CSSSelector::classNameMatchesPrefix(StringView className, StringView prefix)
+{
+    if (className.length() <= prefix.length())
+        return false;
+    if (!className.startsWith(prefix))
+        return false;
+    return className[prefix.length()] != '-';
+}
+
+inline bool CSSSelector::hasClassNameMatchingPrefix(const SpaceSplitString& classNames, StringView prefix)
+{
+    return std::ranges::any_of(classNames, [&](auto& className) {
+        return classNameMatchesPrefix(className, prefix);
+    });
 }
 
 } // namespace WebCore

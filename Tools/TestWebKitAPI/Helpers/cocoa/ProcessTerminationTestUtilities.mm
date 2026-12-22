@@ -26,7 +26,10 @@
 #import "config.h"
 #import "Helpers/cocoa/ProcessTerminationTestUtilities.h"
 
+#import "Helpers/Utilities.h"
+#import <WebKit/WKWebsiteDataStorePrivate.h>
 #import <signal.h>
+#import <wtf/RunLoop.h>
 #import <wtf/Seconds.h>
 #import <wtf/Threading.h>
 
@@ -45,6 +48,29 @@ bool waitForProcessExitWithoutSpinningRunLoop(pid_t pid)
         WTF::sleep(100_ms);
     }
     return false;
+}
+
+void runFunctionsDispatchedToMainRunLoop()
+{
+    bool done = false;
+    RunLoop::mainSingleton().dispatch([&] {
+        done = true;
+    });
+    Util::run(&done);
+}
+
+bool waitForNetworkProcessToCloseAllWebProcessConnections(WKWebsiteDataStore *dataStore)
+{
+    return Util::waitFor([&] {
+        __block bool done = false;
+        __block NSUInteger count = 0;
+        [dataStore _webProcessConnectionCountForTesting:^(NSUInteger result) {
+            count = result;
+            done = true;
+        }];
+        Util::run(&done);
+        return !count;
+    });
 }
 
 } // namespace TestWebKitAPI

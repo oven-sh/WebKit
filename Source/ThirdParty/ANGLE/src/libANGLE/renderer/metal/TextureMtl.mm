@@ -22,6 +22,7 @@
 #include "libANGLE/ErrorStrings.h"
 #include "libANGLE/Surface.h"
 #include "libANGLE/renderer/Format.h"
+#include "libANGLE/renderer/load_functions_table.h"
 #include "libANGLE/renderer/metal/BufferMtl.h"
 #include "libANGLE/renderer/metal/ContextMtl.h"
 #include "libANGLE/renderer/metal/DisplayMtl.h"
@@ -161,6 +162,9 @@ void WriteDepthStencilToDepth24(const uint8_t *srcPtr, uint8_t *dstPtr)
     *dst     = gl::floatToNormalized<24, uint32_t>(static_cast<float>(src->depth));
 }
 
+// Copies the rows of the data to destination rows of destRowPitch bytes, the size of a row of the
+// region. The rows of the data can be further apart, or closer and overlap, as with an
+// UNPACK_ROW_LENGTH less than the width (OpenGL ES 3.0 section 3.7.2.1). So can the images.
 void CopyTextureData(const MTLSize &regionSize,
                      size_t srcRowPitch,
                      size_t src2DImageSize,
@@ -170,7 +174,7 @@ void CopyTextureData(const MTLSize &regionSize,
                      uint8_t *pdst)
 {
     {
-        size_t rowCopySize = std::min(srcRowPitch, destRowPitch);
+        const size_t rowCopySize = destRowPitch;
         for (NSUInteger d = 0; d < regionSize.depth; ++d)
         {
             for (NSUInteger r = 0; r < regionSize.height; ++r)
@@ -198,7 +202,8 @@ void ConvertDepthStencilData(const MTLSize &regionSize,
 {
     if (srcAngleFormat.id == dstAngleFormat.id)
     {
-        size_t rowCopySize = std::min(srcRowPitch, destRowPitch);
+        // The rows of the data can be closer than the rows of the region, see CopyTextureData().
+        const size_t rowCopySize = regionSize.width * dstAngleFormat.pixelBytes;
         for (NSUInteger d = 0; d < regionSize.depth; ++d)
         {
             for (NSUInteger r = 0; r < regionSize.height; ++r)
@@ -213,12 +218,13 @@ void ConvertDepthStencilData(const MTLSize &regionSize,
     }
     else
     {
+        rx::PixelReadFunction pixelReadFunction   = srcAngleFormat.pixelReadFunction();
         rx::PixelWriteFunction pixelWriteFunction = pixelWriteFunctionOverride
                                                         ? pixelWriteFunctionOverride
-                                                        : dstAngleFormat.pixelWriteFunction;
+                                                        : dstAngleFormat.pixelWriteFunction();
         // This is only for depth & stencil case.
         ASSERT(srcAngleFormat.depthBits || srcAngleFormat.stencilBits);
-        ASSERT(srcAngleFormat.pixelReadFunction && pixelWriteFunction);
+        ASSERT(pixelReadFunction && pixelWriteFunction);
 
         // cache to store read result of source pixel
         angle::DepthStencil depthStencilData;
@@ -239,7 +245,7 @@ void ConvertDepthStencilData(const MTLSize &regionSize,
                         ANGLE_UNSAFE_TODO(pdst + d * dest2DImageSize + r * destRowPitch +
                                           c * dstAngleFormat.pixelBytes);
 
-                    srcAngleFormat.pixelReadFunction(sourcePixelData, sourcePixelReadData);
+                    pixelReadFunction(sourcePixelData, sourcePixelReadData);
                     pixelWriteFunction(sourcePixelReadData, destPixelData);
                 }
             }
@@ -425,7 +431,7 @@ angle::Result UploadDepthStencilTextureContentsWithStagingBuffer(
     size_t stagingBuffer2DImageSize;
     mtl::BufferRef stagingBuffer;
     ANGLE_TRY(CopyDepthStencilTextureContentsToStagingBuffer(
-        contextMtl, textureAngleFormat, textureAngleFormat, textureAngleFormat.pixelWriteFunction,
+        contextMtl, textureAngleFormat, textureAngleFormat, textureAngleFormat.pixelWriteFunction(),
         region.size, data, bytesPerRow, bytesPer2DImage, &stagingBufferRowPitch,
         &stagingBuffer2DImageSize, &stagingBuffer));
 
@@ -597,6 +603,28 @@ angle::Result UploadTextureContents(const gl::Context *context,
         {
             // Replace Region Validation: rowBytes must be 0
             bytesPerRow = 0;
+        }
+        else if (!textureAngleFormat.isBlock)
+        {
+            // The rows of the data are closer than the size of a row of the region with an
+            // UNPACK_ROW_LENGTH less than the width (OpenGL ES 3.0 section 3.7.2.1), and the
+            // images are closer than the size of an image with an UNPACK_IMAGE_HEIGHT less than
+            // the height. replaceRegion() takes rows and images that don't overlap, so such data
+            // is packed first.
+            const size_t packedRowPitch = textureAngleFormat.pixelBytes * region.size.width;
+            if (bytesPerRow < packedRowPitch ||
+                (region.size.depth > 1 && bytesPer2DImage < bytesPerRow * region.size.height))
+            {
+                const size_t packed2DImageSize = packedRowPitch * region.size.height;
+                angle::MemoryBuffer packedData;
+                ANGLE_CHECK_GL_ALLOC(contextMtl,
+                                     packedData.resize(packed2DImageSize * region.size.depth));
+                CopyTextureData(region.size, bytesPerRow, bytesPer2DImage, data, packedRowPitch,
+                                packed2DImageSize, packedData.data());
+                texture->replaceRegion(contextMtl, region, mipmapLevel, slice, packedData.data(),
+                                       packedRowPitch, packed2DImageSize);
+                return angle::Result::Continue;
+            }
         }
 
         // If texture is CPU accessible, just call replaceRegion() directly.
@@ -890,6 +918,8 @@ void TextureMtl::deallocateNativeStorage(bool keepImages)
     {
         mTexImageDefs.clear();
         mShaderImageViews.clear();
+        mEmulatedAlphaImageSource = nullptr;
+        mEmulatedAlphaInitFaces.reset();
     }
     else if (mNativeTextureStorage)
     {
@@ -1668,6 +1698,7 @@ angle::Result TextureMtl::setEGLImageTarget(const gl::Context *context,
     {
         return angle::Result::Stop;
     }
+    ANGLE_TRY(imageMtl->onBindAsTarget(context, &mEmulatedAlphaImageSource));
 
     const angle::FormatID angleFormatId =
         angle::Format::InternalFormatToID(image->getFormat().info->sizedInternalFormat);
@@ -1677,6 +1708,13 @@ angle::Result TextureMtl::setEGLImageTarget(const gl::Context *context,
         imageMtl->getTexture(), /*baseGLLevel=*/0, imageFormat);
 
     mSlices = mNativeTextureStorage->cubeFacesOrArrayLength();
+    if (mEmulatedAlphaImageSource)
+    {
+        for (size_t face = 0; face < mNativeTextureStorage->cubeFaces(); ++face)
+        {
+            mEmulatedAlphaInitFaces.set(face);
+        }
+    }
 
     ANGLE_TRY(ensureSamplerStateCreated(context));
     ANGLE_TRY(createViewFromBaseToMaxLevel());
@@ -1758,8 +1796,9 @@ angle::Result TextureMtl::generateMipmapCPU(const gl::Context *context)
 
     ContextMtl *contextMtl           = mtl::GetImpl(context);
     const angle::Format &angleFormat = mViewFromBaseToMaxLevel->getFormat().actualAngleFormat();
+    rx::MipGenerationFunction mipGenerationFunction = angleFormat.mipGenerationFunction();
     // This format must have mip generation function.
-    ANGLE_CHECK_ASSERT(contextMtl, angleFormat.mipGenerationFunction);
+    ANGLE_CHECK_ASSERT(contextMtl, mipGenerationFunction);
 
     for (uint32_t slice = 0; slice < mSlices; ++slice)
     {
@@ -1794,10 +1833,9 @@ angle::Result TextureMtl::generateMipmapCPU(const gl::Context *context)
             ANGLE_CHECK_GL_ALLOC(contextMtl, dstLevelData.resize(dstDataSize));
 
             // Generate mip level
-            angleFormat.mipGenerationFunction(prevLevelWidth, prevLevelHeight, prevLevelDepth,
-                                              prevLevelData.data(), prevLevelRowPitch,
-                                              prevLevelDepthPitch, dstLevelData.data(), dstRowPitch,
-                                              dstDepthPitch);
+            mipGenerationFunction(prevLevelWidth, prevLevelHeight, prevLevelDepth,
+                                  prevLevelData.data(), prevLevelRowPitch, prevLevelDepthPitch,
+                                  dstLevelData.data(), dstRowPitch, dstDepthPitch);
 
             mtl::MipmapNativeLevel nativeLevel = mViewFromBaseToMaxLevel->getNativeLevel(glLevel);
 
@@ -1901,6 +1939,16 @@ angle::Result TextureMtl::bindTexImage(const gl::Context *context, egl::Surface 
 
 angle::Result TextureMtl::releaseTexImage(const gl::Context *context)
 {
+    // What makes the texture image initialized writes an emulated alpha channel of the pbuffer:
+    // its initialization, and a clear of all of it with the load action, whose clear color has an
+    // alpha of 1 (EmulatedAlphaClearColor()).
+    if (mBoundSurface &&
+        mState.getImageDesc(gl::NonCubeTextureTypeToTarget(mState.getType()), 0).initState ==
+            gl::InitState::Initialized)
+    {
+        GetImplAs<OffscreenSurfaceMtl>(mBoundSurface)->onEmulatedAlphaInitialized();
+    }
+
     deallocateNativeStorage(/*keepImages=*/false);
     mBoundSurface      = nullptr;
     mBoundToYUVSurface = false;
@@ -1908,6 +1956,22 @@ angle::Result TextureMtl::releaseTexImage(const gl::Context *context)
     mYUVColorMatrix    = {};
     mYUVOrientation    = 0;
     return angle::Result::Continue;
+}
+
+void TextureMtl::onColorAttachmentInvalidated(const gl::ImageIndex &index)
+{
+    // The contents of a pbuffer or of an EGLImage of a Metal texture whose emulated alpha channel
+    // is not initialized yet are no longer the client's, so the next initialization initializes
+    // all channels.
+    if (mBoundSurface)
+    {
+        GetImplAs<OffscreenSurfaceMtl>(mBoundSurface)->onColorContentsInvalidated();
+    }
+    if (mEmulatedAlphaImageSource)
+    {
+        mEmulatedAlphaInitFaces.reset(
+            index.getType() == gl::TextureType::CubeMap ? index.cubeMapFaceIndex() : 0);
+    }
 }
 
 angle::Result TextureMtl::getAttachmentRenderTarget(const gl::Context *context,
@@ -2345,7 +2409,12 @@ angle::Result TextureMtl::setPerSliceSubImage(const gl::Context *context,
     ContextMtl *contextMtl  = mtl::GetImpl(context);
     mtl::Format imageFormat = contextMtl->getPixelFormat(imageDef.formatID);
 
-    if (imageFormat.needConversion(pixelsAngleFormat.id))
+    // Data with alpha in the layout of the stored format needs conversion too if the stored
+    // format has an alpha channel that the intended format doesn't have, such as RGBA data for
+    // RGBX8 stored as RGBA8: the conversion keeps the stored alpha 1 instead of writing the data's
+    // alpha.
+    if (imageFormat.needConversion(pixelsAngleFormat.id) ||
+        (mtl::HasEmulatedAlpha(imageFormat) && pixelsAngleFormat.alphaBits > 0))
     {
         return convertAndSetPerSliceSubImage(context, slice, mtlArea, internalFormat, type,
                                              pixelsAngleFormat, pixelsRowPitch, pixelsDepthPitch,
@@ -2481,9 +2550,20 @@ angle::Result TextureMtl::convertAndSetPerSliceSubImage(const gl::Context *conte
         uint32_t offset = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pixels));
 
         BufferMtl *unpackBufferMtl = mtl::GetImpl(unpackBuffer);
+        // The texels of an sRGB texture hold sRGB encoded values (OpenGL ES 3.0 section 3.8.16).
+        // The draw renders into the linear view of such a texture, so that the values of the data
+        // are stored as they are, and reads the data with the linear format of its layout, so that
+        // data described with an sRGB format isn't decoded either.
+        const bool drawsIntoLinearView = imageFormat.actualAngleFormat().isSRGB;
+        const angle::Format &drawnPixelsFormat =
+            drawsIntoLinearView && pixelsAngleFormat.isSRGB
+                ? angle::Format::Get(ConvertToLinear(pixelsAngleFormat.id))
+                : pixelsAngleFormat;
         if (!imageFormat.getCaps().isRenderable() || imageFormat.hasDepthOrStencilBits() ||
             imageFormat.intendedAngleFormat().isBlock ||
-            !contextMtl->getDisplay()->getUtils().isPixelsUnpackSupported(pixelsAngleFormat))
+            (drawsIntoLinearView && mtl::Texture::LinearColorViewFormat(imageFormat.metalFormat) ==
+                                        MTLPixelFormatInvalid) ||
+            !contextMtl->getDisplay()->getUtils().isPixelsUnpackSupported(drawnPixelsFormat))
         {
             // Unsupported format, use CPU path.
             const uint8_t *clientData =
@@ -2495,12 +2575,14 @@ angle::Result TextureMtl::convertAndSetPerSliceSubImage(const gl::Context *conte
         else
         {
             // Use shaders
+            const mtl::TextureRef drawnTexture =
+                drawsIntoLinearView ? imageDef.image->getLinearColorView() : imageDef.image;
             mtl::CopyPixelsFromBufferParams params;
             params.buffer            = unpackBufferMtl->getCurrentBuffer();
             params.bufferStartOffset = offset;
             params.bufferRowPitch    = static_cast<uint32_t>(pixelsRowPitch);
             params.bufferDepthPitch  = static_cast<uint32_t>(pixelsDepthPitch);
-            params.texture           = imageDef.image;
+            params.texture           = drawnTexture;
             params.textureArea       = mtl::MTLRegionToGLRect(mtlArea);
 
             // If texture is not array, slice must be zero, if texture is array, mtlArea.origin.z
@@ -2516,7 +2598,7 @@ angle::Result TextureMtl::convertAndSetPerSliceSubImage(const gl::Context *conte
             for (uint32_t z = 0; z < static_cast<uint32_t>(mtlArea.size.depth); ++z)
             {
                 ANGLE_TRY(contextMtl->getDisplay()->getUtils().unpackPixelsWithDraw(
-                    context, pixelsAngleFormat, params));
+                    context, drawnPixelsFormat, params));
 
                 params.textureSliceOrDepth++;
                 params.bufferStartOffset += params.bufferDepthPitch;
@@ -2525,10 +2607,32 @@ angle::Result TextureMtl::convertAndSetPerSliceSubImage(const gl::Context *conte
     }  // if (unpackBuffer)
     else
     {
-        LoadImageFunctionInfo loadFunctionInfo = imageFormat.textureLoadFunctions
-                                                     ? imageFormat.textureLoadFunctions(type)
-                                                     : LoadImageFunctionInfo();
-        const angle::Format &dstFormat         = angle::Format::Get(imageFormat.actualFormatId);
+        // internalFormat describes the data: its format and type are those of the upload. If
+        // the intended format is emulated with another stored format, the load functions of the
+        // data's sized internal format convert the data to the stored format, and store the
+        // channels the intended format doesn't have, such as the alpha of RGB, as 1. Images
+        // stored in their intended format use the pixel conversion below. For them, some data
+        // formats have no load functions, or only ones for other stored formats.
+        //
+        // OpenGL ES 3.0 section 3.8.3, table 3.11: a texture keeps the components of its base
+        // internal format. Data with alpha for an intended format without alpha, such as GL_RGBA
+        // data for GL_RGBX8_ANGLE stored as RGBA8, has the sized internal format and the stored
+        // format of an RGBA8 texture, whose load function copies the alpha. The pixel conversion
+        // keeps R, G and B of such data, and writes the emulated alpha as 1.
+        const bool dropsDataAlpha =
+            mtl::HasEmulatedAlpha(imageFormat) && internalFormat.alphaBits > 0;
+        LoadImageFunctionInfo loadFunctionInfo;
+        if (imageFormat.intendedFormatId != imageFormat.actualFormatId && !dropsDataAlpha)
+        {
+            LoadFunctionMap loadFunctions = angle::GetLoadFunctionsMap(
+                internalFormat.sizedInternalFormat, imageFormat.actualFormatId);
+            if (loadFunctions)
+            {
+                loadFunctionInfo = loadFunctions(type);
+            }
+        }
+        const angle::Format &dstFormat = angle::Format::Get(imageFormat.actualFormatId);
+        const GLenum dstUnsizedFormat  = dropsDataAlpha ? GL_RGB : internalFormat.format;
         size_t dstRowPitch;
         size_t dstDepthPitch;
         if (dstFormat.isBlock)
@@ -2624,12 +2728,19 @@ angle::Result TextureMtl::convertAndSetPerSliceSubImage(const gl::Context *conte
                                                 psrc, dstFormat, nullptr, dstRowPitch, 0,
                                                 conversionRow.data());
                     }
+                    else if (pixelsAngleFormat.id == dstFormat.id && !dropsDataAlpha)
+                    {
+                        // Data in the stored format comes here from a pixel unpack buffer whose
+                        // rows the GPU doesn't copy, such as rows closer than the size of a row.
+                        // CopyImageCHROMIUM() converts colors as floats, not integers.
+                        ANGLE_UNSAFE_TODO(memcpy(conversionRow.data(), psrc, dstRowPitch));
+                    }
                     else
                     {
                         CopyImageCHROMIUM(psrc, pixelsRowPitch, pixelsAngleFormat.pixelBytes, 0,
-                                          pixelsAngleFormat.pixelReadFunction, conversionRow.data(),
-                                          dstRowPitch, dstFormat.pixelBytes, 0,
-                                          dstFormat.pixelWriteFunction, internalFormat.format,
+                                          pixelsAngleFormat.pixelReadFunction(),
+                                          conversionRow.data(), dstRowPitch, dstFormat.pixelBytes,
+                                          0, dstFormat.pixelWriteFunction(), dstUnsizedFormat,
                                           dstFormat.componentType, mtlRow.size.width, 1, 1, false,
                                           false, false);
                     }
@@ -2681,6 +2792,16 @@ angle::Result TextureMtl::initializeContents(const gl::Context *context,
                                              GLenum binding,
                                              const gl::ImageIndex &index)
 {
+    if (mBoundSurface)
+    {
+        OffscreenSurfaceMtl *pbuffer = GetImplAs<OffscreenSurfaceMtl>(mBoundSurface);
+        if (pbuffer->emulatedAlphaNeedsInit())
+        {
+            // The other channels hold the contents of the pbuffer.
+            return pbuffer->initializeEmulatedAlpha(context);
+        }
+    }
+
     if (index.isLayered())
     {
         // InitializeTextureContents is only able to initialize one layer at a time.
@@ -2716,6 +2837,29 @@ angle::Result TextureMtl::initializeContents(const gl::Context *context,
     }
 
     ASSERT(index.getLayerCount() == 1 && !index.isLayered());
+    if (mEmulatedAlphaImageSource)
+    {
+        // The face of an EGLImage of a Metal texture has the init state of the bind: only the
+        // emulated alpha of the image needs initialization, which another target, or another face,
+        // may have done. The other channels hold the contents of the Metal texture.
+        const size_t face =
+            index.getType() == gl::TextureType::CubeMap ? index.cubeMapFaceIndex() : 0;
+        if (mEmulatedAlphaInitFaces.test(face))
+        {
+            mEmulatedAlphaInitFaces.reset(face);
+            if (mEmulatedAlphaImageSource->emulatedAlphaNeedsInit())
+            {
+                return mEmulatedAlphaImageSource->initializeEmulatedAlpha(context);
+            }
+            return angle::Result::Continue;
+        }
+        if (mNativeTextureStorage->cubeFaces() == 1)
+        {
+            // The initialization below writes the emulated alpha of all of the image.
+            mEmulatedAlphaImageSource->onEmulatedAlphaInitialized();
+        }
+    }
+
     ContextMtl *contextMtl       = mtl::GetImpl(context);
     ImageDefinitionMtl &imageDef = getImageDefinition(index);
     ANGLE_CHECK_ASSERT(contextMtl, imageDef.image && imageDef.image->valid());
@@ -3130,8 +3274,8 @@ angle::Result TextureMtl::copySubTextureCPU(const gl::Context *context,
 
     // Convert to destination format
     CopyImageCHROMIUM(conversionSrc.data(), srcRowPitch, sourceAngleFormat.pixelBytes, 0,
-                      sourceAngleFormat.pixelReadFunction, conversionDst.data(), convRowPitch,
-                      dstAngleFormat.pixelBytes, 0, dstAngleFormat.pixelWriteFunction,
+                      sourceAngleFormat.pixelReadFunction(), conversionDst.data(), convRowPitch,
+                      dstAngleFormat.pixelBytes, 0, dstAngleFormat.pixelWriteFunction(),
                       internalFormat.format, internalFormat.componentType, sourceBox.width,
                       sourceBox.height, 1, unpackFlipY, unpackPremultiplyAlpha,
                       unpackUnmultiplyAlpha);

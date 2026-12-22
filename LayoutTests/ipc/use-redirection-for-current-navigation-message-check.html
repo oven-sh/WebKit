@@ -25,7 +25,7 @@ function makeResponse(statusCode) {
     return {
         getResponseData: {
             optionalValue: {
-                url: { string: 'http://target.webkit.test/app.js' },
+                url: { stringCopy: 'http://target.webkit.test/app.js' },
                 mimeType: '', expectedContentLength: -1, textEncodingName: '',
                 httpStatusCode: statusCode, httpStatusText: 'X', httpVersion: 'HTTP/1.1',
                 httpHeaderFields: {
@@ -35,8 +35,8 @@ function makeResponse(statusCode) {
                 networkLoadMetrics: {}, source: 1, type: 2, tainting: 0, isRedirected: false,
                 usedLegacyTLS: 0, wasPrivateRelayed: 0, proxyName: '', isRangeRequested: false,
                 certificateInfo: {}, ipAddressSpace: 0,
-                isFromPrevalentDomain: false,
                 requestIncludesCredentials: 1,
+                resolvedCNAMEChain: [],
             }
         }
     };

@@ -47,7 +47,7 @@ String CacheStorageCache::computeKeyURL(const URL& url)
 {
     RELEASE_ASSERT(url.isValid());
     RELEASE_ASSERT(!url.isEmpty());
-    auto keyURLString = url.string().left(url.pathEnd());
+    String keyURLString = left(url.string(), url.pathEnd());
     RELEASE_ASSERT(!keyURLString.isNull());
     return keyURLString;
 }
@@ -182,7 +182,7 @@ Vector<CacheStorageRecordInformation> CacheStorageCache::findRecords(const WebCo
     Vector<CacheStorageRecordInformation> targetRecordInfos;
     auto url = options.request.url();
     if (url.isNull()) {
-        for (auto& urlRecords : m_records.values()) {
+        for (auto& urlRecords : borrow(m_records).values()) {
             auto newTargetRecordInfos = WTF::map(urlRecords, [&](const auto& record) {
                 return record;
             });
@@ -192,8 +192,9 @@ Vector<CacheStorageRecordInformation> CacheStorageCache::findRecords(const WebCo
         if (!options.ignoreMethod && options.request.httpMethod() != "GET"_s)
             return { };
 
-        auto iterator = m_records.find(computeKeyURL(url));
-        if (iterator == m_records.end())
+        Borrow records { m_records };
+        auto iterator = records->find(computeKeyURL(url));
+        if (iterator == records->end())
             return { };
 
         WebCore::CacheQueryOptions queryOptions { options.ignoreSearch, options.ignoreMethod, options.ignoreVary };
@@ -238,15 +239,15 @@ void CacheStorageCache::retrieveRecords(const Vector<CacheStorageRecordInformati
 
             auto crossOriginResourcePolicy = record.response.httpHeaderFields.get(WebCore::HTTPHeaderName::CrossOriginResourcePolicy);
             auto isBlocked = [&](WebCore::CrossOriginEmbedderPolicyValue embedderPolicyValue, WebCore::DocumentIsolationPolicyValue documentIsolationPolicyValue) {
-                return !!WebCore::validateCrossOriginResourcePolicy(embedderPolicyValue, documentIsolationPolicyValue, options.sourceOrigin, record.request.url(), false, record.response.url, crossOriginResourcePolicy, record.response.requestIncludesCredentials, WebCore::ForNavigation::No, WebCore::EmptyOriginAccessPatterns::singleton());
+                return !!WebCore::validateCrossOriginResourcePolicy(embedderPolicyValue, documentIsolationPolicyValue, options.sourceOrigin, record.request.url(), false, record.response.url, crossOriginResourcePolicy, record.response.requestIncludesCredentials, record.response.ipAddressSpace, options.clientAddressSpace, WebCore::ForNavigation::No, WebCore::EmptyOriginAccessPatterns::singleton());
             };
             if (isBlocked(WebCore::CrossOriginEmbedderPolicyValue::UnsafeNone, WebCore::DocumentIsolationPolicyValue::None))
                 return callback({ makeUnexpected(Error::CORP), WTF::move(corpViolations) });
 
-            bool isBlockedByPolicy = !!WebCore::performCrossOriginResourcePolicyCheck(options.crossOriginEmbedderPolicy, options.documentIsolationPolicy, options.sourceOrigin, record.request.url(), false, record.response.url, crossOriginResourcePolicy, record.response.requestIncludesCredentials, WebCore::ForNavigation::No, WebCore::EmptyOriginAccessPatterns::singleton(), nullptr);
+            bool isBlockedByPolicy = !!WebCore::performCrossOriginResourcePolicyCheck(options.crossOriginEmbedderPolicy, options.documentIsolationPolicy, options.sourceOrigin, record.request.url(), false, record.response.url, crossOriginResourcePolicy, record.response.requestIncludesCredentials, record.response.ipAddressSpace, options.clientAddressSpace, WebCore::ForNavigation::No, WebCore::EmptyOriginAccessPatterns::singleton(), nullptr);
             if (isBlockedByPolicy || isBlocked(options.crossOriginEmbedderPolicy.reportOnlyValue, options.documentIsolationPolicy.reportOnlyValue)) {
                 // FIXME: For a redirected response put() under another request, this should be the response's first URL, which the cache doesn't store.
-                corpViolations.append({ record.response.isRedirected ? record.request.url() : record.response.url, record.response.url, crossOriginResourcePolicy, record.response.requestIncludesCredentials });
+                corpViolations.append({ record.response.isRedirected ? record.request.url() : record.response.url, record.response.url, crossOriginResourcePolicy, record.response.requestIncludesCredentials, record.response.ipAddressSpace });
             }
             if (isBlockedByPolicy)
                 return callback({ makeUnexpected(Error::CORP), WTF::move(corpViolations) });
@@ -298,8 +299,9 @@ CacheStorageRecordInformation* CacheStorageCache::findExistingRecord(const WebCo
 {
     assertIsOnCorrectQueue();
 
-    auto iterator = m_records.find(computeKeyURL(request.url()));
-    if (iterator == m_records.end())
+    Borrow records { m_records };
+    auto iterator = records->find(computeKeyURL(request.url()));
+    if (iterator == records->end())
         return nullptr;
 
     WebCore::CacheQueryOptions options;
@@ -452,7 +454,7 @@ void CacheStorageCache::removeAllRecords()
 
     uint64_t sizeDecreased = 0;
     Vector<CacheStorageRecordInformation> targetRecordInfos;
-    for (auto& urlRecords : m_records.values()) {
+    for (auto& urlRecords : borrow(m_records).values()) {
         for (auto& record : borrow(urlRecords)) {
             targetRecordInfos.append(record);
             sizeDecreased += record.size();

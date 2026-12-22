@@ -164,8 +164,9 @@ static bool executeInsertFragment(LocalFrame& frame, Ref<DocumentFragment>&& fra
     return true;
 }
 
-static bool executeInsertNode(LocalFrame& frame, Ref<Node>&& content)
+static bool executeInsertNode(LocalFrame& frame, Ref<Node>&& contentMoveIn)
 {
+    const Ref content = WTF::move(contentMoveIn);
     auto fragment = DocumentFragment::create(protect(*frame.document()));
     if (fragment->appendChild(content).hasException())
         return false;
@@ -1140,7 +1141,7 @@ static bool executeSwapWithMark(LocalFrame& frame, Event*, EditorCommandSource, 
     Ref protectedFrame { frame };
     const VisibleSelection& mark = frame.editor().mark();
     CheckedRef frameSelection = frame.selection();
-    const VisibleSelection& selection = frameSelection->selection();
+    VisibleSelection selection = frameSelection->selection();
     if (mark.isNone() || selection.isNone()) {
         SystemSoundManager::singleton().systemBeep();
         return false;

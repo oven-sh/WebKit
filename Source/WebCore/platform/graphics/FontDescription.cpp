@@ -31,7 +31,6 @@
 #include "config.h"
 #include "FontDescription.h"
 
-#include "FontCascadeDescription.h"
 #include "LocaleToScriptMapping.h"
 #include <wtf/Language.h>
 
@@ -74,13 +73,18 @@ void FontDescription::setComputedLocale(const AtomString& computedLocale)
 {
     m_computedLocale = computedLocale;
     m_script = localeToScriptCode(m_computedLocale);
-    m_usedLocale = m_script == USCRIPT_HAN ? AtomString { userPreferredChineseLocale() } : m_computedLocale;
+    m_usedLocale = m_script == USCRIPT_HAN ? AtomString { userPreferredChineseLocale().get() } : m_computedLocale;
 }
 
 #if !PLATFORM(COCOA)
 AtomString FontDescription::platformResolveGenericFamily(UScriptCode, const AtomString&, const AtomString&)
 {
     return nullAtom();
+}
+
+std::optional<Vector<FontFamilyPlatformSpecification>> FontDescription::platformSystemFontFamilies(const AtomString&) const
+{
+    return std::nullopt;
 }
 #endif
 

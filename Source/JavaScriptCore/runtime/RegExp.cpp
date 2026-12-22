@@ -36,6 +36,7 @@
 #include <wtf/Assertions.h>
 #include <wtf/Atomics.h>
 #include <wtf/DataLog.h>
+#include <wtf/Scope.h>
 #include <wtf/text/MakeString.h>
 
 #include "AOTRegExpInProcessLoader.h"
@@ -274,9 +275,20 @@ void RegExp::finishCreationFromImage(VM& vm, const AOT::ImageRegExp& record)
 
 void RegExp::updateMetadataFromPattern(Yarr::YarrPattern& pattern)
 {
+    // We don't need to rebuild the metadata because m_patternString and m_flags never
+    // change and all the YarrPatterns that end up here are constructed from them.
+    if (m_hasMetadata) {
+        ASSERT(m_atom == pattern.m_atom);
+        ASSERT(m_specificPattern == pattern.m_specificPattern);
+        ASSERT(m_numSubpatterns == pattern.m_numSubpatterns);
+        ASSERT(!!m_rareData == (!pattern.m_captureGroupNames.isEmpty() || !pattern.m_namedGroupToParenIndices.isEmpty() || pattern.m_specificCharacterClass));
+        ASSERT(!m_rareData || m_rareData->m_captureGroupNames.size() == pattern.m_captureGroupNames.size());
+        ASSERT(!m_rareData || m_rareData->m_numDuplicateNamedCaptureGroups == pattern.m_numDuplicateNamedCaptureGroups);
+        return;
+    }
+
     m_atom = WTF::move(pattern.m_atom);
     m_specificPattern = pattern.m_specificPattern;
-
     m_numSubpatterns = pattern.m_numSubpatterns;
 #if USE(BUN_JSC_ADDITIONS)
     // The compile paths call this again for a RegExp whose RareData finishCreation already built (the callers
@@ -285,6 +297,7 @@ void RegExp::updateMetadataFromPattern(Yarr::YarrPattern& pattern)
     if (m_rareData)
         return;
 #endif
+
     if (!pattern.m_captureGroupNames.isEmpty() || !pattern.m_namedGroupToParenIndices.isEmpty() || pattern.m_specificCharacterClass) {
         auto rareData = makeUnique<RareData>();
         rareData->m_numDuplicateNamedCaptureGroups = pattern.m_numDuplicateNamedCaptureGroups;
@@ -297,6 +310,8 @@ void RegExp::updateMetadataFromPattern(Yarr::YarrPattern& pattern)
         WTF::storeStoreFence();
         m_rareData = WTF::move(rareData);
     }
+
+    m_hasMetadata = true;
 }
 
 NEVER_INLINE void RegExp::destroy(JSCell* cell)
@@ -497,6 +512,17 @@ void RegExp::countBytecodeCompilation(VM& vm, BytecodeIsFor purpose) const
 }
 #endif
 
+void RegExp::updateDirectMatchOnly8BitJITCode()
+{
+#if ENABLE(YARR_JIT)
+    if (m_state == JITCode && !hasValidAtom() && m_regExpJITCode && m_regExpJITCode->has8BitCodeMatchOnly()) {
+        m_directMatchOnly8BitJITCode = m_regExpJITCode->matchOnly8BitCode();
+        return;
+    }
+#endif
+    m_directMatchOnly8BitJITCode = nullptr;
+}
+
 void RegExp::byteCodeCompileIfNecessary(VM* vm, BytecodeIsFor purpose)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::byteCodeCompileIfNecessary);
@@ -508,6 +534,10 @@ void RegExp::byteCodeCompileIfNecessary(VM* vm, BytecodeIsFor purpose)
 
     if (m_regExpBytecode)
         return;
+
+    auto updateDirectCode = makeScopeExit([&] {
+        updateDirectMatchOnly8BitJITCode();
+    });
 
     countParsedPattern(*vm);
     Yarr::YarrPattern pattern(m_patternString, m_flags, m_constructionErrorCode, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::Performed);
@@ -630,8 +660,10 @@ NEVER_INLINE int RegExp::matchBehindMatchLimit(VM& vm, StringView s, unsigned st
     // split() makes a match at every position, and each would spend the JIT's hundred million turns first. The JIT's code stays, for the optimized code that calls it.
     if (Yarr::remembersFailedSearches(*m_regExpBytecode)) {
         Locker locker { cellLock() };
-        if (m_state == JITCode)
+        if (m_state == JITCode) {
             m_state = ByteCode;
+            updateDirectMatchOnly8BitJITCode();
+        }
     }
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
     return Yarr::interpretBehindMatchLimit(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
@@ -677,6 +709,9 @@ void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> 
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::compile);
     Locker locker { cellLock() };
+    auto updateDirectCode = makeScopeExit([&] {
+        updateDirectMatchOnly8BitJITCode();
+    });
 
 #if ENABLE(AOT)
     if (takeCodeFromImage(*vm))
@@ -782,6 +817,9 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::compileMatchOnly);
     Locker locker { cellLock() };
+    auto updateDirectCode = makeScopeExit([&] {
+        updateDirectMatchOnly8BitJITCode();
+    });
 
 #if ENABLE(AOT)
     if (takeCodeFromImage(*vm))
@@ -903,6 +941,7 @@ NEVER_INLINE void RegExp::deleteCode()
         m_regExpJITCode->clear(locker);
 #endif
     m_regExpBytecode = nullptr;
+    updateDirectMatchOnly8BitJITCode();
 }
 
 #if ENABLE(YARR_JIT)
@@ -946,7 +985,7 @@ void RegExp::matchCompareWithInterpreter(StringView s, int startOffset, int* off
         dataLog("RegExp Discrepency for ", toSourceString(), "\n    string input ");
         unsigned segmentLen = s.length() - static_cast<unsigned>(startOffset);
 
-        SAFE_DATALOGF((segmentLen < 150) ? "\"%s\"\n" : "\"%148s...\"\n", makeUTF8CString(s) + startOffset);
+        SAFE_DATALOGF((segmentLen < 150) ? "\"%s\"\n" : "\"%148s...\"\n", s.substring(startOffset));
 
         if (jitResult != interpreterResult) {
             dataLogF("    JIT result = %d, interpreted result = %d\n", jitResult, interpreterResult);
@@ -1027,7 +1066,7 @@ void RegExp::printTraceData()
     if (rawPattern.length() + Yarr::flagsString(flags()).span().size() + 2 <= SameLineFormatedRegExpnWidth)
         formattedRegExp = makeUTF8CString(makeString('/', rawPattern, '/', Yarr::flagsString(flags()).span()));
     else
-        SAFE_DATALOGF("/%s/%s\n", makeUTF8CString(rawPattern), Yarr::flagsString(flags()));
+        SAFE_DATALOGF("/%s/%s\n", rawPattern, Yarr::flagsString(flags()));
 
     constexpr int addrWidth = 12;
 #if ENABLE(YARR_JIT)
@@ -1092,16 +1131,15 @@ void RegExp::printTraceData()
     unsigned averageMatchOnlyStringLen = (unsigned)(m_rtMatchOnlyTotalSubjectStringLen / m_rtMatchOnlyCallCount);
     unsigned averageMatchStringLen = (unsigned)(m_rtMatchTotalSubjectStringLen / m_rtMatchCallCount);
 
-    SAFE_DATALOGF("%-*.*s %*.*s %*.*s %10d %10d %10u\n", SameLineFormatedRegExpnWidth, SameLineFormatedRegExpnWidth, formattedRegExp, addrWidth, addrWidth, makeUTF8CString(jit8BitMatchOnlyAddr), addrWidth, addrWidth, makeUTF8CString(jit16BitMatchOnlyAddr), m_rtMatchOnlyCallCount, m_rtMatchOnlyFoundCount, averageMatchOnlyStringLen);
+    SAFE_DATALOGF("%-*.*s %*.*s %*.*s %10d %10d %10u\n", SameLineFormatedRegExpnWidth, SameLineFormatedRegExpnWidth, formattedRegExp, addrWidth, addrWidth, jit8BitMatchOnlyAddr, addrWidth, addrWidth, jit16BitMatchOnlyAddr, m_rtMatchOnlyCallCount, m_rtMatchOnlyFoundCount, averageMatchOnlyStringLen);
     for (unsigned i = 0; i < SameLineFormatedRegExpnWidth; ++i)
         dataLog(" ");
-    SAFE_DATALOGF(" %*.*s %*.*s %10d %10d %10u\n", addrWidth, addrWidth, makeUTF8CString(jit8BitMatchAddr), addrWidth, addrWidth, makeUTF8CString(jit16BitMatchAddr), m_rtMatchCallCount, m_rtMatchFoundCount, averageMatchStringLen);
+    SAFE_DATALOGF(" %*.*s %*.*s %10d %10d %10u\n", addrWidth, addrWidth, jit8BitMatchAddr, addrWidth, addrWidth, jit16BitMatchAddr, m_rtMatchCallCount, m_rtMatchFoundCount, averageMatchStringLen);
 }
 #endif
 
 void RegExp::dumpToStream(const JSCell* cell, PrintStream& out)
 {
-    // This function can be called concurrently. So we must not ref m_pattern.
     auto* regExp = uncheckedDowncast<RegExp>(cell);
     out.print(toUTF8CString("/", regExp->pattern().impl(), "/", StringView { Yarr::flagsString(regExp->flags()).span() }));
 }

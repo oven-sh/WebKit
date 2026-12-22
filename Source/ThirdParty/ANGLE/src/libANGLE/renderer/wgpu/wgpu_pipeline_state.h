@@ -169,11 +169,28 @@ class RenderPipelineDesc final
     bool setStencilReadMask(uint8_t readeMask);
     bool setStencilWriteMask(uint8_t writeMask);
 
+    // Sets the depth bias (polygon offset). Only applied to triangle topologies when the pipeline
+    // is created, pass zeros to disable.
+    bool setDepthBias(int32_t depthBias, float slopeScale, float clamp);
+
+    // The sample count of the attachments, 1 or 4.
+    bool setSampleCount(uint32_t sampleCount);
+    uint32_t getSampleCount() const { return mSampleCount; }
+
+    // Alpha to coverage, and the mask of the samples that sample coverage leaves covered. Single
+    // sampled pipelines have neither: alpha to coverage disabled and all the samples covered.
+    bool setMultisampleCoverage(bool alphaToCoverageEnabled, uint8_t coverageMask);
+    bool getAlphaToCoverageEnabled() const { return mAlphaToCoverageEnabled; }
+    uint8_t getCoverageMask() const { return mCoverageMask; }
+
     size_t hash() const;
 
+    // fragmentWritesSampleMask is whether the fragment shader writes gl_SampleMask, which makes it
+    // emulate alpha to coverage instead of the pipeline.
     angle::Result createPipeline(ContextWgpu *context,
                                  const PipelineLayoutHandle &pipelineLayout,
                                  const gl::ShaderMap<ShaderModuleHandle> &shaders,
+                                 bool fragmentWritesSampleMask,
                                  RenderPipelineHandle *pipelineOut) const;
 
   private:
@@ -181,7 +198,9 @@ class RenderPipelineDesc final
     std::array<PackedColorTargetState, gl::IMPLEMENTATION_MAX_DRAW_BUFFERS> mColorTargetStates;
     PackedDepthStencilState mDepthStencilState;
     PackedPrimitiveState mPrimitiveState;
-    uint8_t mPad0[3];
+    uint8_t mSampleCount;
+    uint8_t mAlphaToCoverageEnabled;
+    uint8_t mCoverageMask;
 };
 
 constexpr size_t kRenderPipelineDescSize = sizeof(RenderPipelineDesc);
@@ -220,6 +239,7 @@ class PipelineCache final
                                     const RenderPipelineDesc &desc,
                                     const PipelineLayoutHandle &pipelineLayout,
                                     const gl::ShaderMap<ShaderModuleHandle> &shaders,
+                                    bool fragmentWritesSampleMask,
                                     RenderPipelineHandle *pipelineOut);
 
   private:

@@ -224,11 +224,6 @@ inline bool ComputedStyle::hasBorderShape() const
     return !borderShape().isNone();
 }
 
-inline bool ComputedStyle::hasBorderRadiusOrBorderShape() const
-{
-    return border().hasBorderRadius() || hasBorderShape();
-}
-
 inline bool ComputedStyle::hasBorderImageOutsets() const
 {
     return !borderImageSource().isNone() && !borderImageOutset().isZero();
@@ -262,7 +257,7 @@ inline bool ComputedStyle::hasOutlineInVisualOverflow() const
 
 inline bool ComputedStyle::hasOutOfFlowPosition() const
 {
-    return position() == PositionType::Absolute || position() == PositionType::Fixed;
+    return isOutOfFlowPosition(position());
 }
 
 inline bool ComputedStyle::hasPositionedMask() const
@@ -270,8 +265,29 @@ inline bool ComputedStyle::hasPositionedMask() const
     return Style::hasImageInAnyLayer(maskLayers());
 }
 
+inline bool ComputedStyle::insetsAffectPageLayout() const
+{
+#if ENABLE(SPATIAL_PORTAL)
+    return position() != PositionType::SpatialAbsolute || !hasSpatialPortalAncestor();
+#else
+    return true;
+#endif
+}
+
+inline bool ComputedStyle::insetsConstrainLogicalWidth() const
+{
+    return insetsAffectPageLayout() && !logicalLeft().isAuto() && !logicalRight().isAuto();
+}
+
+inline bool ComputedStyle::insetsConstrainLogicalHeight() const
+{
+    return insetsAffectPageLayout() && !logicalTop().isAuto() && !logicalBottom().isAuto();
+}
+
 inline bool ComputedStyle::hasStaticBlockPosition(bool horizontal) const
 {
+    if (!insetsAffectPageLayout())
+        return true;
     return horizontal
         ? (top().isAuto() && bottom().isAuto())
         : (left().isAuto() && right().isAuto());
@@ -279,6 +295,8 @@ inline bool ComputedStyle::hasStaticBlockPosition(bool horizontal) const
 
 inline bool ComputedStyle::hasStaticInlinePosition(bool horizontal) const
 {
+    if (!insetsAffectPageLayout())
+        return true;
     return horizontal
         ? (left().isAuto() && right().isAuto())
         : (top().isAuto() && bottom().isAuto());

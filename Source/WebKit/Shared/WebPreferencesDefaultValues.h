@@ -86,10 +86,40 @@
 #define Backdropfilter_feature_status Testable
 #endif
 
+#if defined(ENABLE_LINK_TRACKING_PROTECTION) && ENABLE_LINK_TRACKING_PROTECTION
+#define Linktrackingprotection_feature_status Stable
+#else
+#define Linktrackingprotection_feature_status Preview
+#endif
+
 #if defined(ENABLE_MODEL_ELEMENT) && ENABLE_MODEL_ELEMENT && (PLATFORM(VISION) || ENABLE(GPU_PROCESS_MODEL))
 #define Modelelement_feature_status Stable
 #else
 #define Modelelement_feature_status Testable
+#endif
+
+#if HAVE(USD_STL)
+#define Modelelementstl_feature_status Stable
+#else
+#define Modelelementstl_feature_status Preview
+#endif
+
+#if HAVE(PANORAMA_ENVIRONMENT)
+#define Imageelementimmersive_feature_status Stable
+#else
+#define Imageelementimmersive_feature_status Unstable
+#endif
+
+#if defined(ENABLE_UNIFIED_MODEL_RENDERING) && ENABLE_UNIFIED_MODEL_RENDERING
+#define Unifiedmodelrendering_feature_status Internal
+#else
+#define Unifiedmodelrendering_feature_status Unstable
+#endif
+
+#if HAVE(ISIMAGEDESCRIPTOR_DOWNLOAD_VARIANT)
+#define Attachmentinlineprogress_feature_status Stable
+#else
+#define Attachmentinlineprogress_feature_status Unstable
 #endif
 
 namespace WebKit {
@@ -155,6 +185,10 @@ NODELETE bool defaultGamepadVibrationActuatorEnabled();
 NODELETE bool defaultDigitalCredentialsEnabled();
 #endif
 
+#if ENABLE(WEB_AUTHN) && PLATFORM(COCOA)
+bool uiProcessMayPresentDigitalCredentials();
+#endif
+
 #if ENABLE(APPLE_PAY) && PLATFORM(APPLETV)
 bool defaultApplePayEnabled();
 #endif
@@ -173,6 +207,10 @@ bool defaultBidiContentAwarePasteEnabled();
 
 #if PLATFORM(COCOA)
 bool defaultExtendedProofreadingEnabled();
+#endif
+
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+bool defaultApplePayDelegatedWebCheckoutEnabled();
 #endif
 
 bool defaultRunningBoardThrottlingEnabled();
@@ -260,6 +298,10 @@ NODELETE bool defaultAllowMultipleCommitLayerTreePending();
 bool defaultCaptionDisplaySettingsEnabled();
 #endif
 
+#if ENABLE(PHONE_NUMBER_POSSESSION)
+bool defaultPhoneNumberPossessionEnabled();
+#endif
+
 #if ENABLE(MEDIA_STREAM)
 NODELETE bool defaultShouldEnableScreenCapture();
 #endif
@@ -273,5 +315,7 @@ NODELETE bool defaultWebContentRestrictionsAskToEnabled();
 #endif
 
 bool defaultWebTransportEnabled();
+
+bool defaultExemptAllowlistedCookiesFromItp();
 
 } // namespace WebKit

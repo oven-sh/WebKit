@@ -29,7 +29,7 @@
 #include "Font.h"
 #include "FontCustomPlatformData.h"
 #include "FontDescription.h"
-#include "StyleFontSizeFunctions.h"
+#include "FontFeatureResolution.h"
 #include <wtf/Assertions.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/CharacterProperties.h>
@@ -227,17 +227,17 @@ static AtomString getFamilyNameStringFromFamily(const AtomString& family)
     if (family.length() && !family.startsWith("-webkit-"_s))
         return family;
 
-    if (family == *familyNamesData->at(FamilyNamesIndex::StandardFamily) || family == *familyNamesData->at(FamilyNamesIndex::SerifFamily))
+    if (family == standardFamily.get() || family == serifFamily.get())
         return "serif"_s;
-    if (family == *familyNamesData->at(FamilyNamesIndex::SansSerifFamily))
+    if (family == sansSerifFamily.get())
         return "sans-serif"_s;
-    if (family == *familyNamesData->at(FamilyNamesIndex::MonospaceFamily))
+    if (family == monospaceFamily.get())
         return "monospace"_s;
-    if (family == *familyNamesData->at(FamilyNamesIndex::CursiveFamily))
+    if (family == cursiveFamily.get())
         return "cursive"_s;
-    if (family == *familyNamesData->at(FamilyNamesIndex::FantasyFamily))
+    if (family == fantasyFamily.get())
         return "fantasy"_s;
-    if (family == *familyNamesData->at(FamilyNamesIndex::MathFamily))
+    if (family == mathFamily.get())
         return "math"_s;
 
     return emptyAtom();
@@ -247,53 +247,12 @@ Vector<hb_feature_t> FontCache::computeFeatures(const FontDescription& fontDescr
 {
     FeaturesMap featuresToBeApplied;
 
-    // 7.2. Feature precedence
-    // https://www.w3.org/TR/css-fonts-3/#feature-precedence
-
-    // 1. Font features enabled by default, including features required for a given script.
-
     // FIXME: optical sizing.
 
-    // 2. If the font is defined via an @font-face rule, the font features implied by the
-    //    font-feature-settings descriptor in the @font-face rule.
     if (fontCreationContext.fontFaceFeatures()) {
         for (auto& fontFaceFeature : *fontCreationContext.fontFaceFeatures())
             featuresToBeApplied.set(fontFaceFeature.tag(), fontFaceFeature.value());
     }
-
-    // 3. Font features implied by the value of the ‘font-variant’ property, the related ‘font-variant’
-    //    subproperties and any other CSS property that uses OpenType features.
-    for (auto& newFeature : computeFeatureSettingsFromVariants(fontDescription.variantSettings(), fontCreationContext.fontFeatureValues()))
-        featuresToBeApplied.set(newFeature.key, newFeature.value);
-
-    // 4. Feature settings determined by properties other than ‘font-variant’ or ‘font-feature-settings’.
-    bool optimizeSpeed = fontDescription.textRenderingMode() == TextRenderingMode::OptimizeSpeed;
-    bool shouldDisableLigaturesForSpacing = fontDescription.shouldDisableLigaturesForSpacing();
-
-    // clig and liga are on by default in HarfBuzz.
-    auto commonLigatures = fontDescription.variantCommonLigatures();
-    if (shouldDisableLigaturesForSpacing || (commonLigatures == FontVariantLigatures::No || (commonLigatures == FontVariantLigatures::Normal && optimizeSpeed))) {
-        featuresToBeApplied.set(fontFeatureTag("liga"), 0);
-        featuresToBeApplied.set(fontFeatureTag("clig"), 0);
-    }
-
-    if (shouldDisableLigaturesForSpacing) {
-        featuresToBeApplied.set(fontFeatureTag("dlig"), 0);
-        featuresToBeApplied.set(fontFeatureTag("hlig"), 0);
-    } else {
-        auto discretionaryLigatures = fontDescription.variantDiscretionaryLigatures();
-        if (discretionaryLigatures == FontVariantLigatures::Yes)
-            featuresToBeApplied.set(fontFeatureTag("dlig"), 1);
-
-        auto historicalLigatures = fontDescription.variantHistoricalLigatures();
-        if (historicalLigatures == FontVariantLigatures::Yes)
-            featuresToBeApplied.set(fontFeatureTag("hlig"), 1);
-    }
-
-    // calt is on by default in HarfBuzz.
-    auto contextualAlternates = fontDescription.variantContextualAlternates();
-    if (shouldDisableLigaturesForSpacing || (contextualAlternates == FontVariantLigatures::No || (contextualAlternates == FontVariantLigatures::Normal && optimizeSpeed)))
-        featuresToBeApplied.set(fontFeatureTag("calt"), 0);
 
     switch (fontDescription.widthVariant()) {
     case FontWidthVariant::RegularWidth:
@@ -309,90 +268,7 @@ Vector<hb_feature_t> FontCache::computeFeatures(const FontDescription& fontDescr
         break;
     }
 
-    switch (fontDescription.variantEastAsianVariant()) {
-    case FontVariantEastAsianVariant::Normal:
-        break;
-    case FontVariantEastAsianVariant::Jis78:
-        featuresToBeApplied.set(fontFeatureTag("jp78"), 1);
-        break;
-    case FontVariantEastAsianVariant::Jis83:
-        featuresToBeApplied.set(fontFeatureTag("jp83"), 1);
-        break;
-    case FontVariantEastAsianVariant::Jis90:
-        featuresToBeApplied.set(fontFeatureTag("jp90"), 1);
-        break;
-    case FontVariantEastAsianVariant::Jis04:
-        featuresToBeApplied.set(fontFeatureTag("jp04"), 1);
-        break;
-    case FontVariantEastAsianVariant::Simplified:
-        featuresToBeApplied.set(fontFeatureTag("smpl"), 1);
-        break;
-    case FontVariantEastAsianVariant::Traditional:
-        featuresToBeApplied.set(fontFeatureTag("trad"), 1);
-        break;
-    }
-
-    switch (fontDescription.variantEastAsianWidth()) {
-    case FontVariantEastAsianWidth::Normal:
-        break;
-    case FontVariantEastAsianWidth::Full:
-        featuresToBeApplied.set(fontFeatureTag("fwid"), 1);
-        break;
-    case FontVariantEastAsianWidth::Proportional:
-        featuresToBeApplied.set(fontFeatureTag("pwid"), 1);
-        break;
-    }
-
-    switch (fontDescription.variantEastAsianRuby()) {
-    case FontVariantEastAsianRuby::Normal:
-        break;
-    case FontVariantEastAsianRuby::Yes:
-        featuresToBeApplied.set(fontFeatureTag("ruby"), 1);
-        break;
-    }
-
-    switch (fontDescription.variantNumericFigure()) {
-    case FontVariantNumericFigure::Normal:
-        break;
-    case FontVariantNumericFigure::LiningNumbers:
-        featuresToBeApplied.set(fontFeatureTag("lnum"), 1);
-        break;
-    case FontVariantNumericFigure::OldStyleNumbers:
-        featuresToBeApplied.set(fontFeatureTag("onum"), 1);
-        break;
-    }
-
-    switch (fontDescription.variantNumericSpacing()) {
-    case FontVariantNumericSpacing::Normal:
-        break;
-    case FontVariantNumericSpacing::ProportionalNumbers:
-        featuresToBeApplied.set(fontFeatureTag("pnum"), 1);
-        break;
-    case FontVariantNumericSpacing::TabularNumbers:
-        featuresToBeApplied.set(fontFeatureTag("tnum"), 1);
-        break;
-    }
-
-    switch (fontDescription.variantNumericFraction()) {
-    case FontVariantNumericFraction::Normal:
-        break;
-    case FontVariantNumericFraction::DiagonalFractions:
-        featuresToBeApplied.set(fontFeatureTag("frac"), 1);
-        break;
-    case FontVariantNumericFraction::StackedFractions:
-        featuresToBeApplied.set(fontFeatureTag("afrc"), 1);
-        break;
-    }
-
-    if (fontDescription.variantNumericOrdinal() == FontVariantNumericOrdinal::Yes)
-        featuresToBeApplied.set(fontFeatureTag("ordn"), 1);
-
-    if (fontDescription.variantNumericSlashedZero() == FontVariantNumericSlashedZero::Yes)
-        featuresToBeApplied.set(fontFeatureTag("zero"), 1);
-
-    // 5. Font features implied by the value of ‘font-feature-settings’ property.
-    for (auto& newFeature : fontDescription.featureSettings())
-        featuresToBeApplied.set(newFeature.tag(), newFeature.value());
+    applyFontFeatures(featuresToBeApplied, fontDescription, fontCreationContext.fontFeatureValues().get());
 
     if (featuresToBeApplied.isEmpty())
         return { };
@@ -406,7 +282,14 @@ Vector<hb_feature_t> FontCache::computeFeatures(const FontDescription& fontDescr
 sk_sp<SkTypeface> FontCache::matchFamilyStyle(const AtomString& familyName, const SkFontStyle& style)
 {
     return m_typefaceCache.ensure({ familyName, style }, [&] {
-        return fontManager().matchFamilyStyle(makeUTF8CString(familyName.string()).legacyCStringPointer(), style);
+        auto typeface = fontManager().matchFamilyStyle(makeUTF8CString(familyName.string()).legacyCStringPointer(), style);
+#if PLATFORM(WIN)
+        if (!typeface) {
+            if (auto substitute = fontSubstituteForFamily(familyName); !substitute.isNull())
+                typeface = fontManager().matchFamilyStyle(makeUTF8CString(substitute.string()).legacyCStringPointer(), style);
+        }
+#endif
+        return typeface;
     }).iterator->value;
 }
 
@@ -444,12 +327,6 @@ ASCIILiteral FontCache::platformAlternateFamilyName(const String&)
 
 void FontCache::platformReleaseNoncriticalMemory()
 {
-    for (auto& entry : m_fontCascadeCache.m_entries.values()) {
-        entry->fonts->forEachRealizedFont([](const Font& font) {
-            if (const auto* customPlatformData = font.platformData().customPlatformData())
-                customPlatformData->clearVariationTypefacesCache();
-        });
-    }
 }
 
 void FontCache::platformInvalidate()

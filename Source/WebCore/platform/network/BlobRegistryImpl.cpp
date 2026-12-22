@@ -136,10 +136,10 @@ void BlobRegistryImpl::registerInternalFileBlobURL(const URL& url, Ref<BlobDataF
 
 static FileSystem::MappedFileData storeInMappedFileData(const String& path, std::span<const uint8_t> data)
 {
-    auto mappedFileData = FileSystem::createMappedFileData(path, data.size());
+    auto mappedFileData = FileSystem::createMappedFileData(path.impl(), data.size());
     if (!mappedFileData)
         return { };
-    FileSystem::deleteFile(path);
+    FileSystem::deleteFile(path.impl());
 
     memcpySpan(mappedFileData.mutableSpan(), data);
 
@@ -163,7 +163,7 @@ Ref<DataSegment> BlobRegistryImpl::createDataSegment(Vector<uint8_t>&& movedData
 
     static uint64_t blobMappingFileCounter;
 
-    auto filePath = FileSystem::pathByAppendingComponent(m_fileDirectory, makeString("mapping-file-"_s, ++blobMappingFileCounter, ".blob"_s));
+    String filePath = FileSystem::pathByAppendingComponent(m_fileDirectory, makeString("mapping-file-"_s, ++blobMappingFileCounter, ".blob"_s));
     registryQueueSingleton().dispatch([blobData = Ref { blobData }, data, filePath = WTF::move(filePath).isolatedCopy()]() mutable {
         auto mappedFileData = storeInMappedFileData(filePath, data->span());
         if (!mappedFileData)
@@ -196,7 +196,7 @@ void BlobRegistryImpl::registerInternalBlobURL(const URL& url, Vector<BlobPart>&
             break;
         }
         case BlobPart::Type::Blob: {
-            auto& partURLKey = part.url().string();
+            String partURLKey = part.url().string();
             if (partURLKey.isNull())
                 break;
             if (RefPtr blob = m_blobs.get(partURLKey))
@@ -219,8 +219,9 @@ void BlobRegistryImpl::registerInternalBlobURLOptionallyFileBacked(const URL& ur
     registerBlobURLOptionallyFileBacked(url, srcURL, WTF::move(file), contentType, policyContainer);
 }
 
-void BlobRegistryImpl::registerBlobURLOptionallyFileBacked(const URL& url, const URL& srcURL, RefPtr<BlobDataFileReference>&& file, const String& contentType, const PolicyContainer& policyContainer, const std::optional<SecurityOriginData>& topOrigin)
+void BlobRegistryImpl::registerBlobURLOptionallyFileBacked(const URL& url, const URL& srcURL, RefPtr<BlobDataFileReference>&& fileMoveIn, const String& contentType, const PolicyContainer& policyContainer, const std::optional<SecurityOriginData>& topOrigin)
 {
+    RefPtr file = WTF::move(fileMoveIn);
     RELEASE_ASSERT(isMainThread());
     ASSERT(BlobURL::isInternalURL(url) || topOrigin);
     registerBlobResourceHandleConstructor();
@@ -287,7 +288,7 @@ void BlobRegistryImpl::registerInternalBlobURLForSlice(const URL& url, const URL
 void BlobRegistryImpl::unregisterBlobURL(const URL& url, const std::optional<WebCore::SecurityOriginData>& topOrigin)
 {
     RELEASE_ASSERT(isMainThread());
-    auto& urlKey = url.string();
+    String urlKey = url.string();
     if (urlKey.isNull())
         return;
     ASSERT(BlobURL::isInternalURL(url) || topOrigin);
@@ -304,7 +305,7 @@ void BlobRegistryImpl::unregisterBlobURL(const URL& url, const std::optional<Web
 BlobData* BlobRegistryImpl::blobDataFromURL(const URL& url, const std::optional<SecurityOriginData>& topOrigin) const
 {
     RELEASE_ASSERT(isMainThread());
-    auto urlKey = url.stringWithoutFragmentIdentifier();
+    String urlKey = url.stringWithoutFragmentIdentifier();
     if (urlKey.isNull())
         return nullptr;
     if (topOrigin && topOrigin != m_allowedBlobURLTopOrigins.get(urlKey)) {
@@ -347,7 +348,7 @@ bool BlobRegistryImpl::populateBlobsForFileWriting(const Vector<String>& blobURL
     for (auto& url : blobURLs) {
         blobsForWriting.append({ .blobURL = url.isolatedCopy(), .filePathsOrDataBuffers = { } });
 
-        RefPtr blobData = blobDataFromURL({ { }, url });
+        RefPtr blobData = blobDataFromURL({ { }, url.impl() });
         if (!blobData)
             return false;
 
@@ -375,8 +376,8 @@ static bool writeFilePathsOrDataBuffersToFile(const Vector<Variant<String, Ref<D
     for (auto& part : filePathsOrDataBuffers) {
         bool success = WTF::switchOn(part,
             [&](const String& filePath) {
-                if (!file.appendFileContents(filePath)) {
-                    LOG_ERROR("Failed copying File contents to a Blob temporary file (%s to %s)", makeUTF8CString(filePath), makeUTF8CString(path));
+                if (!file.appendFileContents(filePath.impl())) {
+                    LOG_ERROR("Failed copying File contents to a Blob temporary file (%s to %s)", filePath, path);
                     return false;
                 }
                 return true;
@@ -408,11 +409,11 @@ void BlobRegistryImpl::writeBlobsToTemporaryFilesForIndexedDB(const Vector<Strin
         Vector<String> filePaths;
         for (auto& blob : blobsForWriting) {
             auto [tempFilePath, file] = FileSystem::openTemporaryFile("Blob"_s);
-            if (!writeFilePathsOrDataBuffersToFile(blob.filePathsOrDataBuffers, file, tempFilePath)) {
+            if (!writeFilePathsOrDataBuffersToFile(blob.filePathsOrDataBuffers, file, tempFilePath.get())) {
                 filePaths.clear();
                 break;
             }
-            filePaths.append(WTF::move(tempFilePath).isolatedCopy());
+            filePaths.append(isolatedCopy(WTF::move(tempFilePath)));
         }
 
         callOnMainThread([completionHandler = WTF::move(completionHandler), filePaths = WTF::move(filePaths)] () mutable {
@@ -444,7 +445,7 @@ void BlobRegistryImpl::addBlobData(const String& url, Ref<BlobData>&& blobData, 
 {
     if (url.isNull())
         return;
-    ASSERT(BlobURL::isInternalURL(URL { { }, url }) || topOrigin);
+    ASSERT(BlobURL::isInternalURL(URL { { }, url.impl() }) || topOrigin);
     auto addResult = m_blobs.set(url, WTF::move(blobData));
     if (!addResult.isNewEntry)
         return;
@@ -455,7 +456,7 @@ void BlobRegistryImpl::addBlobData(const String& url, Ref<BlobData>&& blobData, 
 
 void BlobRegistryImpl::registerBlobURLHandle(const URL& url, const std::optional<WebCore::SecurityOriginData>& topOrigin)
 {
-    auto urlKey = url.stringWithoutFragmentIdentifier();
+    String urlKey = url.stringWithoutFragmentIdentifier();
     if (urlKey.isNull())
         return;
     ASSERT(BlobURL::isInternalURL(url) || topOrigin);
@@ -470,7 +471,7 @@ void BlobRegistryImpl::registerBlobURLHandle(const URL& url, const std::optional
 
 void BlobRegistryImpl::unregisterBlobURLHandle(const URL& url, const std::optional<WebCore::SecurityOriginData>& topOrigin)
 {
-    auto urlKey = url.stringWithoutFragmentIdentifier();
+    String urlKey = url.stringWithoutFragmentIdentifier();
     if (urlKey.isNull())
         return;
     ASSERT(BlobURL::isInternalURL(url) || topOrigin);

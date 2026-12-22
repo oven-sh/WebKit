@@ -92,12 +92,12 @@ void WebMemorySampler::start(SandboxExtension::Handle&& sampleLogFileHandle, con
 void WebMemorySampler::initializeTimers(double interval)
 {
     m_sampleTimer.startRepeating(1_s);
-    SAFE_PRINTF("Started memory sampler for process %s %d", makeUTF8CString(processName()), getCurrentProcessID());
+    SAFE_PRINTF("Started memory sampler for process %s %d", processName(), getCurrentProcessID());
     if (interval > 0) {
         m_stopTimer.startOneShot(1_s * interval);
         printf(" for a interval of %g seconds", interval);
     }
-    SAFE_PRINTF("; Sampler log file stored at: %s\n", makeUTF8CString(m_sampleLogFilePath));
+    SAFE_PRINTF("; Sampler log file stored at: %s\n", m_sampleLogFilePath);
     m_runningTime = interval;
     m_isRunning = true;
 }
@@ -109,7 +109,7 @@ void WebMemorySampler::stop()
     m_sampleTimer.stop();
     m_sampleLogFile = { };
 
-    SAFE_PRINTF("Stopped memory sampler for process %s %d\n", makeUTF8CString(processName()), getCurrentProcessID());
+    SAFE_PRINTF("Stopped memory sampler for process %s %d\n", processName(), getCurrentProcessID());
     // Flush stdout buffer so python script can be guaranteed to read up to this point.
     fflush(stdout);
     m_isRunning = false;
@@ -124,7 +124,7 @@ void WebMemorySampler::stop()
 void WebMemorySampler::initializeTempLogFile()
 {
     auto result = FileSystem::openTemporaryFile(processName());
-    m_sampleLogFilePath = result.first;
+    m_sampleLogFilePath = WTF::move(result.first);
     m_sampleLogFile = WTF::move(result.second);
     writeHeaders();
 }
@@ -135,7 +135,7 @@ void WebMemorySampler::initializeSandboxedLogFile(SandboxExtension::Handle&& sam
     if (RefPtr extension = m_sampleLogSandboxExtension)
         extension->consume();
     m_sampleLogFilePath = sampleLogFilePath;
-    m_sampleLogFile = FileSystem::openFile(m_sampleLogFilePath, FileSystem::FileOpenMode::Truncate);
+    m_sampleLogFile = FileSystem::openFile(m_sampleLogFilePath.impl(), FileSystem::FileOpenMode::Truncate);
     writeHeaders();
 }
 
