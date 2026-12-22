@@ -1719,7 +1719,7 @@ def defaultRunThreads
 
     run("no-jit-destroy-vm", "--useJIT=false", "--destroy-vm")
     run("small-heap", "--gcMaxHeapSize=2000000", "--scribbleFreeCells=true")
-    run("collect-continuously", *COLLECT_CONTINUOUSLY_OPTIONS)
+    run("collect-continuously", *COLLECT_CONTINUOUSLY_OPTIONS) if shouldCollectContinuously?
 end
 
 def defaultSpotCheckNoMaximalFlush
