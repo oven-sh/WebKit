@@ -353,6 +353,13 @@ if (DEVELOPER_MODE OR ENABLE_BUN_TEST_PROGRAMS)
     )
     set(testwasmdebugger_FRAMEWORKS ${jsc_FRAMEWORKS})
 
+    if (USE_EXTERNAL_MIMALLOC)
+        foreach (_program testapi testRegExp testdfg testwasmdebugger)
+            list(APPEND ${_program}_SOURCES ExternalMimallocShims.cpp)
+            list(APPEND ${_program}_LIBRARIES $<TARGET_OBJECTS:mimalloc-obj>)
+        endforeach ()
+    endif ()
+
     WEBKIT_EXECUTABLE_DECLARE(testapi)
     WEBKIT_EXECUTABLE_DECLARE(testRegExp)
     WEBKIT_EXECUTABLE_DECLARE(testmasm)

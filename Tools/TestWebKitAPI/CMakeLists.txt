@@ -281,6 +281,19 @@ if (ENABLE_JAVASCRIPTCORE)
         ${TESTWEBKITAPI_DIR}
     )
 
+    # Same as TestWTF.
+    if (USE_EXTERNAL_MIMALLOC)
+        list(APPEND TestJavaScriptCore_SOURCES ${JAVASCRIPTCORE_DIR}/shell/ExternalMimallocShims.cpp)
+        list(APPEND TestJavaScriptCore_LIBRARIES $<TARGET_OBJECTS:mimalloc-obj>)
+    endif ()
+
+    # Like the programs of Source/JavaScriptCore/shell: the stand-ins for Bun's
+    # hooks and, from a static JavaScriptCore, the table of built-ins.
+    list(APPEND TestJavaScriptCore_SOURCES ${JAVASCRIPTCORE_DIR}/aot/runtime/AOTNoFeatureRemoved.cpp)
+    if (ENABLE_STATIC_JSC)
+        list(APPEND TestJavaScriptCore_SOURCES $<TARGET_OBJECTS:aot-builtin-table-obj>)
+    endif ()
+
     if (NOT TESTWEBKITAPI_MERGED_BINARY)
         WEBKIT_EXECUTABLE_DECLARE(TestJavaScriptCore)
     endif ()
