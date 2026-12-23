@@ -8071,7 +8071,7 @@ void BuilderOfProgramFacts::run()
     reportLoadsUnderNamesThatNobodyHasRead();
     BitVector builtinsWhoseOperandsNobodyKnows(m_builtins.builtinCount());
     for (uint32_t index = 0; index < m_builtins.builtinCount(); ++index) {
-        if (anyRowMayApply(BuiltinID(index)) || m_isCalledByHost.quickGet(index))
+        if (anyRowMayApply(BuiltinID(index)) || m_isCalledByHost.quickGet(index) || m_isCalledWhereLinkHasNoCall.quickGet(index) || m_inputs.linked.lookups.builtinsCalledWithOperandsNobodyRead.get(index))
             builtinsWhoseOperandsNobodyKnows.quickSet(index);
     }
     listWorkers();
