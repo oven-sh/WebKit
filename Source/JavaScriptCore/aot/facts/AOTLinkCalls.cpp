@@ -1135,6 +1135,7 @@ private:
     void noteOptionThatRunsCodeAmong(const RowCall&);
     void noteConditionsThatOperandsMayMeet(const RowCall&);
     bool askOperandsOfCallOutOfSightForConditions(const RowCall&);
+    BuiltinID askTextOfCallLeftToUnseenForConditions();
     void noteKeysOfPrinterThatRegistryMayGive(const RowCall&);
     void noteTrapsOfHandler(const RowCall&);
     bool mayMeet(const BuiltinCondition&, const RowCall&);
@@ -1386,6 +1387,7 @@ private:
     uint32_t m_index { 0 };
     uint32_t m_number { 0 };
     bool m_makesWhatRowsMakeAtOneSiteOfProgram { false };
+    bool m_asksTextOfCallAlone { false };
     SharedCall* m_shared { nullptr };
     uint32_t m_memberThatWatches { 0 };
     bool m_memberHasCalledUnseen { false };
@@ -1658,6 +1660,20 @@ void CallInLinkCalls::escape(const Passed& passed)
         escape(*passed.newTarget);
 }
 
+// The text of a call may say which built-in its callee is expected to be. Where the callee is another function, the call enters nothing of that built-in.
+// So where the link leaves such a call to unseen code, the text of the call still shows what its operands may meet.
+static BuiltinID builtinWhoseOperandsTextOfCallShowsInLinkCalls(const BuiltinTable& builtins, const StateOfLinkCalls& state, const SummaryCall& call)
+{
+    if (!call.expectsCalleeItself || !call.expectedBuiltin || call.isMadeByProtocol)
+        return { };
+    BuiltinID canonical = builtins.canonicalID(call.expectedBuiltin);
+    BuiltinCallMode mode = call.isConstruction ? BuiltinCallMode::Construct : BuiltinCallMode::Call;
+    bool hasRow = std::ranges::any_of(builtins.overloadsOf(canonical), [&](const BuiltinOverload& row) {
+        return row.mode == mode;
+    });
+    return hasRow && state.builtinsWithCodeWaitingForOperand.quickGet(canonical.index()) ? canonical : BuiltinID();
+}
+
 void LinkFlow::takeOverCallsWhoseRowsLinkTells()
 {
     Vector<uint64_t> listed = builtinsInReach().takeCallsWhoseRowsLinkTells();
@@ -1676,7 +1692,7 @@ void LinkFlow::takeOverCallsWhoseRowsLinkTells()
                 continue;
             uint32_t number = firstCallOfFunction[caller.index()] + place;
             if (state.callsOfUnseen[number] || state.callsOnUnseenReceivers[number])
-                builtinsInReach().noteCallLeftToUnseen(caller, calls[place].site);
+                builtinsInReach().noteCallLeftToUnseen(caller, calls[place].site, builtinWhoseOperandsTextOfCallShowsInLinkCalls(program.builtins(), state, calls[place]));
             else
                 state.callsThatBuilderOfFactsWaitsFor.quickSet(number);
         }
@@ -1939,8 +1955,9 @@ void CallInLinkCalls::callUnseenSlowCase(UnknownIs unknownIs, ReceiverOfUnseenCo
             m_flow.arrive(result.node, LinkType::anything());
         return;
     }
+    BuiltinID builtinWhoseOperandsTextShows = m_shared ? BuiltinID() : askTextOfCallLeftToUnseenForConditions();
     if (!m_shared && m_state.callsThatBuilderOfFactsWaitsFor.quickGet(m_number))
-        m_flow.note(LinkFlow::Note::CallLeftToUnseen, m_number);
+        m_flow.note(LinkFlow::Note::CallLeftToUnseen, m_number, builtinWhoseOperandsTextShows ? builtinWhoseOperandsTextShows.index() + 1 : 0);
 
     LinkFlow::UnknownByEscapeAlone unknownByEscapeAlone(level == 1, LinkFlow::UnknownByEscapeAlone::Marks::OfRule);
     callees().mayEnterUnseen = true;
@@ -4528,6 +4545,11 @@ bool CallInLinkCalls::mayMeet(const BuiltinCondition& condition, const RowCall& 
 {
     const Passed& passed = call.passed;
     auto anyTypeAt = [&](BuiltinOperand operand, const Invocable<bool(const LinkType&, const Source*)> auto& holds) {
+        if (m_asksTextOfCallAlone) {
+            return operand.isReceiver() || passed.list || std::ranges::any_of(std::views::iota(0u, static_cast<unsigned>(passed.arguments.size())), [&](unsigned index) {
+                return operand.coversArgument(index);
+            });
+        }
         bool found = false;
         auto look = [&](const Values& values) {
             forEachType(values, [&](const LinkType& type, const Source* source) {
@@ -4645,6 +4667,21 @@ void CallInLinkCalls::noteConditionsThatOperandsMayMeet(const RowCall& call)
         look(load.condition);
     for (const BuiltinFeatureUse& line : m_builtins.featureUsesOf(call.builtin))
         look(line.condition);
+}
+
+// The link does not come back to a call that it has left to unseen code for all that the flow brings to its operands later. What the text of the call
+// does not show may meet every condition.
+BuiltinID CallInLinkCalls::askTextOfCallLeftToUnseenForConditions()
+{
+    BuiltinID expected = builtinWhoseOperandsTextOfCallShowsInLinkCalls(m_builtins, m_state, m_call);
+    if (!expected)
+        return { };
+    SetForScope asksTextOfCallAlone(m_asksTextOfCallAlone, true);
+    Passed passed = passedByCall();
+    RowCall call { .builtin = expected, .mode = m_call.isConstruction ? BuiltinCallMode::Construct : BuiltinCallMode::Call, .passed = passed };
+    bool hasRow = askOperandsOfCallOutOfSightForConditions(call);
+    RELEASE_ASSERT(hasRow);
+    return expected;
 }
 
 bool CallInLinkCalls::askOperandsOfCallOutOfSightForConditions(const RowCall& call)

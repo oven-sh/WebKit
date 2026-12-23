@@ -3958,7 +3958,7 @@ void LinkFlow::applyNote(Note note, uint32_t number, uint32_t more)
         return;
     case Note::CallLeftToUnseen: {
         FunctionID caller(static_cast<uint32_t>(std::ranges::upper_bound(firstCallOfFunction, number) - firstCallOfFunction.begin()) - 1);
-        builtinsInReach().noteCallLeftToUnseen(caller, summaries.at(caller).calls[number - firstCallOfFunction[caller.index()]].site);
+        builtinsInReach().noteCallLeftToUnseen(caller, summaries.at(caller).calls[number - firstCallOfFunction[caller.index()]].site, more ? BuiltinID(more - 1) : BuiltinID());
         return;
     }
 

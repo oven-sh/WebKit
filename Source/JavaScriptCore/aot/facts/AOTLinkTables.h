@@ -531,6 +531,7 @@ struct LookupsPastProgramObjects {
     BitVector prototypesAboveOtherObjects;
     BitVector rowsApplied;
     BitVector builtinsWithCallsLeftToUnseen;
+    BitVector builtinsWithCallsWhoseOperandsNobodyRead;
     BitVector builtinsWithCallsThatMayRunCode;
     HashSet<uint64_t> conditionsThatOperandsMayMeet;
     Vector<LinkedCallOfBuiltin> callsOfBuiltinsAtSites;

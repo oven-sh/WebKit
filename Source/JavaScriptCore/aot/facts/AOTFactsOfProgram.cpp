@@ -4760,8 +4760,9 @@ public:
     }
     static uint64_t wordOfCall(uint32_t caller, uint32_t site) { return static_cast<uint64_t>(caller) << 32 | site; }
     Vector<uint64_t> takeCallsWhoseRowsLinkTells() { return std::exchange(m_callsListedSinceLinkTookThemOver, { }); }
-    bool noteCallLeftToUnseen(uint64_t call);
+    bool noteCallLeftToUnseen(uint64_t call, BuiltinID builtinWhoseOperandsTextShows);
     const BitVector& builtinsWithCallsLeftToUnseen() const { return m_hasCallThatLinkLeftToUnseen; }
+    const BitVector& builtinsWithCallsWhoseOperandsNobodyRead() const { return m_hasCallWhoseOperandsNobodyRead; }
     void noteCallWhoseRowsLinkTells(uint64_t call, BuiltinID canonical);
     bool hasLineUnderConditionOnOperand(BuiltinID canonical) const;
     bool noteEveryRowMayApplyTo(BuiltinID canonical);
@@ -5027,6 +5028,7 @@ private:
     Vector<uint16_t> m_stateWhenRowsWereRead;
     BitVector m_rowsThatLinkApplies;
     BitVector m_hasCallThatLinkLeftToUnseen;
+    BitVector m_hasCallWhoseOperandsNobodyRead;
     bool m_linkIsAtWork { true };
 
     HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_builtinsWhoseRowsLinkTellsCalledAt;
@@ -5753,13 +5755,19 @@ bool BuilderOfProgramFacts::noteEveryRowMayApplyTo(BuiltinID canonical)
     return true;
 }
 
-bool BuilderOfProgramFacts::noteCallLeftToUnseen(uint64_t call)
+// The link notes what the operands of a call may meet where it applies a row, and where the text of a call that it leaves to unseen code shows them.
+// Every other call that it leaves to unseen code may meet every condition.
+bool BuilderOfProgramFacts::noteCallLeftToUnseen(uint64_t call, BuiltinID builtinWhoseOperandsTextShows)
 {
     auto called = m_builtinsWhoseRowsLinkTellsCalledAt.find(call);
-    return called != m_builtinsWhoseRowsLinkTellsCalledAt.end() && noteEveryRowMayApplyTo(BuiltinID(called->value));
+    if (called == m_builtinsWhoseRowsLinkTellsCalledAt.end())
+        return false;
+    bool isToldSomethingNew = noteEveryRowMayApplyTo(BuiltinID(called->value));
+    if (!builtinWhoseOperandsTextShows || builtinWhoseOperandsTextShows.index() != called->value)
+        isToldSomethingNew |= !m_hasCallWhoseOperandsNobodyRead.set(called->value);
+    return isToldSomethingNew;
 }
 
-// The link notes what the operands of a call may meet where it applies a row. A call that it leaves to unseen code may meet every condition.
 bool BuilderOfProgramFacts::hasLineUnderConditionOnOperand(BuiltinID canonical) const
 {
     auto asksOperand = [](const auto& line) {
@@ -5777,8 +5785,10 @@ void BuilderOfProgramFacts::noteCallWhoseRowsLinkTells(uint64_t call, BuiltinID 
     if (added.isNewEntry)
         m_callsListedSinceLinkTookThemOver.append(call);
     else if (added.iterator->value != canonical.index()) {
-        noteEveryRowMayApplyTo(canonical);
-        noteEveryRowMayApplyTo(BuiltinID(added.iterator->value));
+        for (BuiltinID called : { canonical, BuiltinID(added.iterator->value) }) {
+            noteEveryRowMayApplyTo(called);
+            m_hasCallWhoseOperandsNobodyRead.set(called.index());
+        }
     }
 }
 
@@ -5971,6 +5981,7 @@ void BuilderOfProgramFacts::take(const LookupsPastProgramObjects& lookups)
         noteCallWithoutRow(BuiltinID(static_cast<uint32_t>(index)));
     m_rowsThatLinkApplies.merge(lookups.rowsApplied);
     m_hasCallThatLinkLeftToUnseen.merge(lookups.builtinsWithCallsLeftToUnseen);
+    m_hasCallWhoseOperandsNobodyRead.merge(lookups.builtinsWithCallsWhoseOperandsNobodyRead);
     if (lookups.formattersMayCallMethodsOfInstances)
         noteObjectHandedToFormatter(lookups.formattersAreHandedObjects);
     if (lookups.instancesLoseTheirConstructor)
@@ -8081,7 +8092,7 @@ void BuilderOfProgramFacts::run()
     reportLoadsUnderNamesThatNobodyHasRead();
     BitVector builtinsWhoseOperandsNobodyKnows(m_builtins.builtinCount());
     for (uint32_t index = 0; index < m_builtins.builtinCount(); ++index) {
-        if (anyRowMayApply(BuiltinID(index)) || m_isCalledByHost.quickGet(index) || m_hasCallThatLinkLeftToUnseen.get(index))
+        if (anyRowMayApply(BuiltinID(index)) || m_isCalledByHost.quickGet(index) || m_hasCallWhoseOperandsNobodyRead.get(index))
             builtinsWhoseOperandsNobodyKnows.quickSet(index);
     }
     listWorkers();
@@ -8787,9 +8798,9 @@ Vector<uint64_t> BuiltinsInReach::takeCallsWhoseRowsLinkTells()
     return m_builder->takeCallsWhoseRowsLinkTells();
 }
 
-void BuiltinsInReach::noteCallLeftToUnseen(FunctionID caller, ValueID site)
+void BuiltinsInReach::noteCallLeftToUnseen(FunctionID caller, ValueID site, BuiltinID builtinWhoseOperandsTextShows)
 {
-    m_wasToldSomethingNew |= m_builder->noteCallLeftToUnseen(BuilderOfProgramFacts::wordOfCall(caller.index(), site.index()));
+    m_wasToldSomethingNew |= m_builder->noteCallLeftToUnseen(BuilderOfProgramFacts::wordOfCall(caller.index(), site.index()), builtinWhoseOperandsTextShows);
 }
 
 void BuiltinsInReach::noteCalledWithoutRow(BuiltinID builtin)
@@ -8877,7 +8888,7 @@ void BuiltinsInReach::noteOperandMayMeetCondition(BuiltinID builtin, BuiltinName
 
 bool BuiltinsInReach::hasCallWhoseOperandMayMeet(const BuiltinCondition& condition, BuiltinID canonical) const
 {
-    if (m_linked->lookups.conditionsThatOperandsMayMeet.contains(wordOfConditionInProgramFacts(canonical, condition.nameToldUnder())) || m_builder->builtinsWithCallsLeftToUnseen().get(canonical.index()))
+    if (m_linked->lookups.conditionsThatOperandsMayMeet.contains(wordOfConditionInProgramFacts(canonical, condition.nameToldUnder())) || m_builder->builtinsWithCallsWhoseOperandsNobodyRead().get(canonical.index()))
         return true;
     return m_builder->anyRowMayApply(canonical) && (!condition.calledOn || m_builder->anyRowMayApply(m_inputs->program.builtins().canonicalID(condition.calledOn)));
 }
@@ -9170,6 +9181,7 @@ bool BuiltinsInReach::takeForConstant(BuiltinID member)
 LookupsPastProgramObjects BuiltinsInReach::takeLookups()
 {
     m_linked->lookups.builtinsWithCallsLeftToUnseen = m_builder->builtinsWithCallsLeftToUnseen();
+    m_linked->lookups.builtinsWithCallsWhoseOperandsNobodyRead = m_builder->builtinsWithCallsWhoseOperandsNobodyRead();
     return std::exchange(m_linked->lookups, { });
 }
 

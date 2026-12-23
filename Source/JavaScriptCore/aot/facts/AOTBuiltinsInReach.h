@@ -108,7 +108,7 @@ public:
     void noteCalledWithOperandsNobodyRead(BuiltinID);
     void noteRowApplied(BuiltinID canonical, BuiltinOverloadID);
     Vector<uint64_t> takeCallsWhoseRowsLinkTells();
-    void noteCallLeftToUnseen(FunctionID caller, ValueID site);
+    void noteCallLeftToUnseen(FunctionID caller, ValueID site, BuiltinID builtinWhoseOperandsTextShows);
     void noteCallMayRunCode(BuiltinID);
     void noteOperandMayMeetCondition(BuiltinID, BuiltinName toldUnder);
     void noteCalledAtSite(FunctionID caller, ValueID site, bool isConstruction, BuiltinID row);
