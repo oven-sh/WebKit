@@ -157,8 +157,14 @@ private:
             FOR_EACH_AOT_MACHINE_OPCODE(NAMED)
 #undef NAMED
         };
+        if (mnemonic == "Site") {
+            line.note = number();
+            RELEASE_ASSERT(line.note && !(line.note % 16));
+            mnemonic = word();
+        }
         line.opcode = static_cast<Machine::Opcode>(std::ranges::find(names, mnemonic) - names);
         RELEASE_ASSERT(line.opcode < Machine::numberOfOpcodes);
+        RELEASE_ASSERT(!line.note || line.opcode == Machine::Load || line.opcode == Machine::Store);
         if (bool stores = Machine::isStore(line.opcode); stores || Machine::isLoad(line.opcode)) {
             line.type = line.opcode == Machine::Load ? type() : Machine::Int32;
             line.access = stores ? Access::Writes : Access::Reads;

@@ -42,6 +42,7 @@ struct StaticFunctionCode {
     Vector<uint32_t> liveWords { };
     uint32_t unpaddedSize { 0 };
     bool hasData { false };
+    bool hasSites { false };
 };
 
 class StaticFunctionCompiler {
@@ -113,6 +114,7 @@ private:
         Value value { nullptr };
         uint32_t block { 0 };
         uint32_t epoch { 0 };
+        uint32_t noteOfSite { 0 };
     };
     struct CallSite {
         CCallHelpers::Label behind;
@@ -175,7 +177,7 @@ private:
     Value load(Machine::Opcode opcode, Machine::Type type, Value base, int64_t offset, Machine::HeapIndex heap)
     {
         const LastStore& last = m_lastStores[heap];
-        if (opcode == Machine::Load && last.base == base && last.offset == offset && last.epoch == m_epoch && last.value->type() == type && isDominatedBy(last.block))
+        if (opcode == Machine::Load && last.base == base && last.offset == offset && last.epoch == m_epoch && last.value->type() == type && !last.noteOfSite && isDominatedBy(last.block))
             return last.value;
         return makeRoomFor(m_out.load(opcode, type, base, offset, Machine::AbstractHeap(heap)));
     }
@@ -508,6 +510,111 @@ private:
         return patch;
     }
 
+    struct SiteForm {
+        uint32_t note;
+        int32_t offset;
+        bool stores;
+        bool hasBase;
+        bool hasIndex;
+        uint8_t scale;
+
+        friend bool operator==(const SiteForm&, const SiteForm&) = default;
+    };
+
+    void generateSite(CCallHelpers& jit, const Machine::PatchParameters& params, SiteForm form)
+    {
+        auto& buffer = jit.m_assembler.buffer();
+        size_t start = buffer.codeSize();
+        uint32_t value = params[0].gpr();
+#if CPU(ARM64)
+        uint32_t operand = form.hasIndex ? 0x206800 | params[2].gpr() << 16 | !!form.scale << 12 : 0x1000000 | form.offset << 8;
+        buffer.putInt(0xb8000000 | !form.stores << 22 | operand | params[1].gpr() << 5 | value);
+#else
+        uint32_t base = form.hasBase ? params[1].gpr() : X86Registers::ebp;
+        uint32_t index = form.hasIndex ? params[1 + form.hasBase].gpr() : X86Registers::esp;
+        uint32_t mode = !form.hasBase ? 0 : isRepresentableAs<int8_t>(form.offset) ? 1 : 2;
+        buffer.putByte(0x40 | value >> 3 << 2 | index >> 3 << 1 | base >> 3);
+        buffer.putByte(form.stores ? 0x89 : 0x8b);
+        buffer.putByte(mode << 6 | (value & 7) << 3 | 4);
+        buffer.putByte(form.scale << 6 | (index & 7) << 3 | (base & 7));
+        mode == 1 ? buffer.putByte(form.offset) : buffer.putInt(form.offset);
+#endif
+        m_sites.append({ jit.labelIgnoringWatchpoints(), static_cast<uint32_t>(form.note + buffer.codeSize() - start) });
+    }
+
+    Value appendSite(const Line& line, Value base, Value stored = nullptr)
+    {
+        RELEASE_ASSERT(base->type() == Machine::Int64 && (!stored || stored->type() == Machine::Int64));
+        int64_t offset = line.number;
+        while (base->opcode() == Machine::Add && base->child(1)->hasInt() && isRepresentableAs<int32_t>(offset + base->child(1)->asInt())) {
+            offset += base->child(1)->asInt();
+            base = base->child(0);
+        }
+        // See makeRoomFor().
+        if (base->opcode() == Machine::SlotBase && offset >= 0)
+            base->slot()->ensureSize(roundUpToMultipleOf<8>(offset + 4));
+
+        auto isScaled = [](Value value) {
+            return value->opcode() == Machine::Shl && value->child(1)->hasInt() && (isARM64() ? value->child(1)->asInt() == 2 : value->child(1)->asInt() >> 2 == 0);
+        };
+        Value index = nullptr;
+        if (base->opcode() == Machine::Add && (isX86_64() || !offset)) {
+            bool isSwapped = isScaled(base->child(0));
+            index = base->child(!isSwapped);
+            base = base->child(isSwapped);
+        } else if (isX86_64() && isScaled(base))
+            std::swap(base, index);
+        if (isX86_64() && base && base->hasInt() && isRepresentableAs<int32_t>(offset + base->asInt()))
+            offset += std::exchange(base, nullptr)->asInt();
+        if (isARM64() && offset & ~0x3ffc)
+            base = m_out.binary(Machine::Add, base, constant(Machine::Int64, std::exchange(offset, 0)));
+        SiteForm form { line.note, safeCast<int32_t>(offset), !!stored, !!base, !!index, 0 };
+        if (index && isScaled(index)) {
+            form.scale = index->child(1)->asInt();
+            index = index->child(0);
+        }
+
+        Machine::PatchOperation* patch = m_out.patch(stored ? Machine::Void : Machine::Int64);
+        patch->effects = Machine::Effects::none();
+        patch->effects.controlDependent = true;
+        const Machine::AbstractHeap heap(line.heap);
+        const std::array heaps { &heap };
+        stored ? patch->setWrites(heaps) : patch->setReads(heaps);
+        patch->setRunsWithoutFrame(true);
+        for (Value operand : { stored, base, index }) {
+            if (operand)
+                patch->appendSomeRegister(operand);
+        }
+        auto& [known, generator] = m_generatorsOfSites.add(uint64_t { form.note + form.scale + 4 * form.hasIndex + 8 * form.stores } << 32 | static_cast<uint32_t>(form.offset), std::pair<SiteForm, Machine::PatchGenerator*> { }).iterator->value;
+        if (std::exchange(known, form) != form)
+            generator = m_procedure.createGenerator([=, this](CCallHelpers& jit, const Machine::PatchParameters& params) { generateSite(jit, params, form); });
+        patch->setGenerator(generator);
+        return patch;
+    }
+
+    Value loadAtSite(const Line& line, Value base)
+    {
+        const LastStore& last = m_lastStores[line.heap];
+        if (last.noteOfSite == line.note && last.base == base && last.offset == line.number && last.epoch == m_epoch && isDominatedBy(last.block))
+            return last.value;
+        // Nothing uses this one. It only tells whether the word has been loaded before.
+        Value word = m_out.load(Machine::Load, Machine::Int32, base, line.number, Machine::AbstractHeap(line.heap));
+        auto& [value, block] = m_loadsAtSites.add({ word, line.note }, std::pair<Value, uint32_t> { }).iterator->value;
+        if (!value || word->opcode() != Machine::Load || !isDominatedBy(block)) {
+            value = appendSite(line, base);
+            block = m_current;
+        }
+        return value;
+    }
+
+    Value storeAtSite(const Line& line, Value value, Value base)
+    {
+        forgetStoresTo(line.heap);
+        if (line.heap != Machine::rootHeapIndex)
+            m_lastStores[line.heap] = { base, line.number, value, m_current, m_epoch, line.note };
+        return appendSite(line, base, value);
+    }
+
     void appendTerminal(Machine::Opcode opcode, Value operand)
     {
         const auto& successors = m_function.blocks[m_current].successors;
@@ -567,6 +674,8 @@ private:
             appendTerminal(line.opcode, operand(0));
             return nullptr;
         }
+        if (line.note)
+            return line.opcode == Machine::Load ? loadAtSite(line, operand(0)) : storeAtSite(line, operand(0), operand(1));
         if (Machine::isLoad(line.opcode))
             return load(line.opcode, line.type, operand(0), line.number, line.heap);
         if (Machine::isStore(line.opcode))
@@ -605,7 +714,7 @@ private:
 
     StaticFunctionCode layOut(ImageLinkBuffer& buffer, std::span<const Relocation> relocations)
     {
-        StaticFunctionCode code { .bytes = Vector<uint8_t>(buffer.bytes()), .fixups = { }, .saves = m_procedure.frame().calleeSaveRegisterAtOffsetList(), .hasData = !relocations.empty() };
+        StaticFunctionCode code { .bytes = Vector<uint8_t>(buffer.bytes()), .fixups = { }, .saves = m_procedure.frame().calleeSaveRegisterAtOffsetList(), .hasData = !relocations.empty(), .hasSites = !m_sites.isEmpty() };
         auto offsetOf = [&](CCallHelpers::Label label) -> uint32_t { return buffer.linkBuffer().offsetOf(label); };
         auto align = [&](unsigned alignment) -> uint32_t {
             while (code.bytes.size() % alignment)
@@ -631,6 +740,9 @@ private:
             if (call.line->kind != Kind::CCall)
                 code.fixups.append({ offsetOf(call.behind), static_cast<uint32_t>(call.line->number), call.line->note, call.handler ? offsetOf(*call.handler) : 0 });
         }
+        for (auto [behind, note] : m_sites)
+            code.fixups.append({ offsetOf(behind), 0, note });
+        std::ranges::inplace_merge(code.fixups, code.fixups.end() - m_sites.size(), { }, &StaticCodeFixup::end);
         code.liveWords = findLiveWords(offsetOf);
 
         // Not applyRelocations(), whose adrp would need the function to start a page.
@@ -659,6 +771,9 @@ private:
     Vector<std::pair<uint32_t, Value>> m_assignments;
     Vector<std::pair<Machine::Block*, uint32_t>> m_splitEdges;
     Vector<CallSite> m_calls;
+    Vector<std::pair<CCallHelpers::Label, uint32_t>> m_sites;
+    HashMap<std::pair<Value, uint32_t>, std::pair<Value, uint32_t>> m_loadsAtSites;
+    HashMap<uint64_t, std::pair<SiteForm, Machine::PatchGenerator*>> m_generatorsOfSites;
     BitVector m_slotsOfLists;
     HashMap<const Machine::Operation*, Machine::RegisterMask> m_staleRegisters;
     HashMap<uint64_t, Machine::PatchGenerator*> m_generators;
@@ -717,6 +832,7 @@ WTF::Vector<uint8_t> compileStaticCode(std::span<const std::string_view> texts, 
     while (result.size() % 16)
         result.append(0);
     for (StaticFunctionCode& function : functions) {
+        RELEASE_ASSERT(!function.hasSites);
         uint32_t start = address + result.size();
         for (const StaticCodeFixup& fixup : function.fixups) {
             uint8_t* last = &function.bytes[fixup.end - sizeof(uint32_t)];

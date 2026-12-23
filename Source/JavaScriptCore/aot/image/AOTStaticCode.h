@@ -32,6 +32,12 @@ JS_EXPORT_PRIVATE WTF::Vector<uint8_t> compileStaticCode(std::span<const std::st
 // At the place of a saved register, the bits are about what the function itself has in that register.
 JS_EXPORT_PRIVATE WTF::Vector<uint8_t> compileUnlinkedStaticCode(std::span<const std::string_view> functions);
 
+// "Site <note>" in front of a load or a store of 64 bits makes it one of only 32, which the caller may replace with a jump to code that
+// does it in another way. So nothing is assumed about the high half of its value, nor about the flags behind it. It is listed like a
+// call without a callee, whose note has the size of the instruction added. On x86-64, that has a REX, a SIB and a displacement.
+// The note is a multiple of 16, and not 0. Only unlinked code may have sites.
+#define JSC_STATIC_CODE_HAS_SITES 1
+
 // Static code cannot poll a VM. While `vm` is asked to terminate, `limit` is the highest address, and otherwise what it is now.
 // There is one of these for the process.
 JS_EXPORT_PRIVATE void setStaticStackLimit(VM&, uintptr_t& limit);
