@@ -542,8 +542,6 @@ static KeyName nameOfKeyForLeaf(Instance* instance, JSCell* key, KeyAtomization 
     bool wasAtom = atomOfKey(key);
     StringImpl* textBefore = key->isString() ? asString(key)->tryGetValueImpl() : nullptr;
     bool isWide = !wasAtom && key->isString() && !asString(key)->is8Bit();
-    if (atomization == KeyAtomization::Atomize && key->isString())
-        ensureAtomOfNameOfImage(instance, asString(key));
     KeyName name = nameOfKeyWithoutAllocating(instance->globalObject, key, atomization);
     if (!wasAtom && key->isString() && name.kind == KeyNameKind::Name && name.uid != textBefore) {
         VMPropertyCaches& tables = instance->state->propertyCaches->tables();
@@ -1034,14 +1032,6 @@ std::optional<Identifier> nameOfShortArray(Instance* instance, JSValue key)
     return Identifier::fromUid(*instance->vm, place.name.get());
 }
 
-// The atom table makes a flat string that has no atom the atom of its text as it is, and the slot of a name keeps its atom for as long as
-// the image lives. So the image makes the atom of its name before a key's string can become it, with whatever longer string the key shares.
-void ensureAtomOfNameOfImage(Instance* instance, JSString* key)
-{
-    if (StringImpl* text = key->tryGetValueImpl(); text && !text->isAtom())
-        instance->program->text().atomOfText(StringView(*text), text->hash());
-}
-
 Identifier toPropertyKey(Instance* instance, JSValue key)
 {
     if (std::optional<Identifier> name = nameOfShortArray(instance, key))
@@ -1051,8 +1041,6 @@ Identifier toPropertyKey(Instance* instance, JSValue key)
         key = primitiveKeyIfKnown(instance, key);
         RETURN_IF_EXCEPTION(scope, { });
     }
-    if (key.isString())
-        ensureAtomOfNameOfImage(instance, asString(key));
     RELEASE_AND_RETURN(scope, key.toPropertyKey(instance->globalObject));
 }
 

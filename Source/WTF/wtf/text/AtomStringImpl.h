@@ -63,6 +63,21 @@ public:
     ALWAYS_INLINE static RefPtr<AtomStringImpl> add(RefPtr<StringImpl>&&);
     WTF_EXPORT_PRIVATE static RefPtr<AtomStringImpl> add(const StaticStringImpl&);
 #if USE(BUN_JSC_ADDITIONS)
+    // Whether add() may make this string the atom of its text as it is. The table is the process's: an atom lives until
+    // the last thread that holds it drops it, and that thread destroys it. An atom that is a substring would keep the
+    // whole string that it shares alive for as long, and one that is an external string would run the free function of
+    // its embedder on that thread. So add() gives the text of such a string a new atom with a copy of the characters.
+    // A registered symbol keeps its key by the same rule (RegisteredSymbolImpl::create()).
+    // A string of StringImpl::createWithoutCopying() counts as owning its characters: nothing frees them, and whoever
+    // made the string keeps them for as long as it can be reached, as an atom too.
+    // The ownership bits decide alone, so an external string whose characters nothing frees
+    // (ExternalStringImpl::createStatic()) gets a copy too. A string that add() does not take never becomes an atom:
+    // every add() of it looks its text up in the table, and makes the atom again if nothing has kept it.
+    static bool ownsCharacters(const StringImpl& string)
+    {
+        auto ownership = string.bufferOwnership();
+        return ownership == BufferInternal || ownership == BufferOwned;
+    }
     // Whether the table has an atom of this length or longer. Walks the whole table, a shard at a time: an atom that the
     // caller holds is seen, one that another thread adds or drops meanwhile may or may not be.
     WTF_EXPORT_PRIVATE static bool hasAtomOfLengthAtLeast(unsigned length);

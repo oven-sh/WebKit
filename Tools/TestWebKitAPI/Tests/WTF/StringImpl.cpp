@@ -854,12 +854,15 @@ TEST(WTF, ExternalStringAtom)
         ASSERT_FALSE(result);
 
         auto atomic = AtomStringImpl::add(external.ptr());
-        ASSERT_TRUE(atomic->isExternal());
+        // Bun: upstream makes the external string the atom. Here an atom owns its characters (AtomStringImpl::ownsCharacters()).
+        ASSERT_FALSE(atomic->isExternal());
+        ASSERT_FALSE(external->isAtom());
         ASSERT_TRUE(atomic->isAtom());
         ASSERT_FALSE(atomic->isSymbol());
         ASSERT_TRUE(atomic->is8Bit());
         ASSERT_EQ(atomic->length(), external->length());
-        ASSERT_EQ(atomic->span8().data(), external->span8().data());
+        // Bun: upstream expects the characters of the external string.
+        ASSERT_NE(atomic->span8().data(), external->span8().data());
 
         auto result2 = AtomStringImpl::lookUp(external.ptr());
         ASSERT_TRUE(result2);

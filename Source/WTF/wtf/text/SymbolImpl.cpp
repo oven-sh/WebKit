@@ -28,6 +28,10 @@
 
 #include <atomic>
 
+#if USE(BUN_JSC_ADDITIONS)
+#include <wtf/text/AtomStringImpl.h>
+#endif
+
 namespace WTF {
 
 SymbolImpl::SymbolImpl(std::span<const Latin1Character> characters, Ref<StringImpl>&& base, Flags flags)
@@ -125,6 +129,16 @@ Ref<PrivateSymbolImpl> PrivateSymbolImpl::create(StringImpl& rep)
 Ref<RegisteredSymbolImpl> RegisteredSymbolImpl::create(StringImpl& rep, unsigned hash, Flags flags)
 {
     ASSERT(flags & s_flagIsRegistered);
+#if USE(BUN_JSC_ADDITIONS)
+    // The registries are the process's, like the atom table: a registered symbol lives until the last thread that holds
+    // it drops it, and that thread destroys it. So the symbol keeps its key only if the key owns its characters
+    // (AtomStringImpl::ownsCharacters()). Of a substring, of another symbol and of an external string it keeps a copy of
+    // the characters: not the longer string that they are shared with, and not the memory of an embedder.
+    if (!AtomStringImpl::ownsCharacters(rep)) {
+        Ref copy = rep.is8Bit() ? StringImpl::create(rep.span8()) : StringImpl::create(rep.span16());
+        return create(copy.get(), hash, flags);
+    }
+#endif
     RefPtr ownerRep = (rep.bufferOwnership() == BufferSubstring) ? rep.substringBuffer() : &rep;
     ASSERT(ownerRep->bufferOwnership() != BufferSubstring);
     Ref symbol = rep.is8Bit()

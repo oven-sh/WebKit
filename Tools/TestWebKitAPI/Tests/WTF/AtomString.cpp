@@ -635,6 +635,229 @@ TEST(WTF, StripedUniquedStringTableShardsDoNotWaitForEachOther)
     EXPECT_TRUE(secondFoundItsAtom);
 }
 
+// Bun: an atom owns its characters (AtomStringImpl::ownsCharacters()), and a registered symbol keeps its key by the same
+// rule. Upstream makes a string that has no atom the atom of its text as it is. A substring then keeps the string that it
+// shares for as long as any thread holds the atom, and an external string is destroyed by the thread that drops the atom
+// last.
+
+static constexpr unsigned lengthOfLongString = 4096;
+static constexpr unsigned offsetOfPart = 1000;
+
+// The characters of a long string that has `part` in it at offsetOfPart. A substring that is longer than a pointer shares
+// the characters of its string, and every `part` below is.
+template<typename CharacterType>
+static Vector<CharacterType> charactersAround(ASCIILiteral part, CharacterType filler)
+{
+    Vector<CharacterType> characters(FillWith { }, lengthOfLongString, filler);
+    for (unsigned index = 0; index < part.length(); ++index)
+        characters[offsetOfPart + index] = part.span8()[index];
+    return characters;
+}
+
+// A string over the characters, not over a copy of them, that adds one to `destroyed` when it is destroyed: an external
+// string, whose free function runs then.
+template<typename CharacterType>
+static Ref<StringImpl> createStringThatTellsWhenDestroyed(std::span<const CharacterType> characters, unsigned& destroyed)
+{
+    return ExternalStringImpl::create(characters, &destroyed, [](void* context, void*, unsigned) {
+        ++*static_cast<unsigned*>(context);
+    });
+}
+
+template<typename CharacterType>
+static bool hasCharactersIn(const StringImpl& string, std::span<const CharacterType> buffer)
+{
+    auto characters = string.is8Bit() ? std::bit_cast<uintptr_t>(string.span8().data()) : std::bit_cast<uintptr_t>(string.span16().data());
+    auto start = std::bit_cast<uintptr_t>(buffer.data());
+    return characters >= start && characters < start + buffer.size_bytes();
+}
+
+// `add` gets a long string that has `text` in it at offsetOfPart, and returns the atom of `text` that it has made from that
+// string. The atom has characters of its own, and the long string is destroyed with the last reference of the test while
+// the atom is in use.
+template<typename CharacterType, typename AddFunction>
+static void expectAtomOfPartOwnsItsCharacters(ASCIILiteral text, CharacterType filler, const AddFunction& add)
+{
+    auto characters = charactersAround(text, filler);
+    unsigned destroyed = 0;
+    RefPtr<StringImpl> longer = createStringThatTellsWhenDestroyed(characters.span(), destroyed);
+
+    RefPtr<AtomStringImpl> atom = add(*longer, static_cast<unsigned>(text.length()));
+    EXPECT_TRUE(atom->isAtom());
+    EXPECT_FALSE(atom->isSubString());
+    EXPECT_FALSE(hasCharactersIn(*atom, characters.span()));
+    EXPECT_TRUE(equal(atom.get(), text.span8()));
+    EXPECT_EQ(AtomStringImpl::lookUp(text.span8()).get(), atom.get());
+
+    longer = nullptr;
+    EXPECT_EQ(destroyed, 1u);
+    EXPECT_TRUE(equal(atom.get(), text.span8()));
+
+    atom = nullptr;
+    EXPECT_FALSE(AtomStringImpl::lookUp(text.span8()));
+}
+
+TEST(WTF, AtomStringOfSubstringOwnsItsCharacters)
+{
+    // The caller keeps the substring: it is no atom afterwards, and it is not the atom.
+    expectAtomOfPartOwnsItsCharacters("AtomStringOfSubstringThatTheCallerKeeps"_s, Latin1Character('-'), [](StringImpl& longer, unsigned length) {
+        Ref substring = StringImpl::createSubstringSharingImpl(longer, offsetOfPart, length);
+        EXPECT_TRUE(substring->isSubString());
+        RefPtr atom = AtomStringImpl::add(substring.ptr());
+        EXPECT_NE(atom.get(), substring.ptr());
+        EXPECT_FALSE(substring->isAtom());
+        return atom;
+    });
+
+    // The caller hands its reference to the substring over.
+    expectAtomOfPartOwnsItsCharacters("AtomStringOfSubstringThatIsHandedOver"_s, Latin1Character('-'), [](StringImpl& longer, unsigned length) {
+        RefPtr<StringImpl> substring = StringImpl::createSubstringSharingImpl(longer, offsetOfPart, length);
+        return AtomStringImpl::add(WTF::move(substring));
+    });
+
+    // The caller names a part of the long string.
+    expectAtomOfPartOwnsItsCharacters("AtomStringOfPartOfLongString"_s, Latin1Character('-'), [](StringImpl& longer, unsigned length) {
+        return AtomStringImpl::add(&longer, offsetOfPart, length);
+    });
+
+    // The caller gives a symbol whose description is the substring. The symbol holds the long string as the substring does.
+    expectAtomOfPartOwnsItsCharacters("AtomStringOfDescriptionOfSymbol"_s, Latin1Character('-'), [](StringImpl& longer, unsigned length) {
+        Ref substring = StringImpl::createSubstringSharingImpl(longer, offsetOfPart, length);
+        Ref symbol = SymbolImpl::create(substring.get());
+        return AtomStringImpl::add(symbol.ptr());
+    });
+
+    // A 16-bit string. The atom has 8-bit characters where the text allows it, like an atom that is made from characters.
+    constexpr char16_t notLatin1 = 0x4E00;
+    expectAtomOfPartOwnsItsCharacters("AtomStringOf16BitSubstring"_s, notLatin1, [](StringImpl& longer, unsigned length) {
+        Ref substring = StringImpl::createSubstringSharingImpl(longer, offsetOfPart, length);
+        EXPECT_TRUE(substring->isSubString());
+        EXPECT_FALSE(substring->is8Bit());
+        RefPtr atom = AtomStringImpl::add(substring.ptr());
+        EXPECT_TRUE(atom->is8Bit());
+        return atom;
+    });
+    expectAtomOfPartOwnsItsCharacters("AtomStringOfPartOf16BitString"_s, notLatin1, [](StringImpl& longer, unsigned length) {
+        RefPtr atom = AtomStringImpl::add(&longer, offsetOfPart, length);
+        EXPECT_TRUE(atom->is8Bit());
+        return atom;
+    });
+}
+
+TEST(WTF, AtomStringOfExternalStringOwnsItsCharacters)
+{
+    static constexpr auto text = "AtomStringOfExternalStringOwnsItsCharacters"_s;
+    unsigned destroyed = 0;
+    Thread* destroyedOnThread = nullptr;
+    RefPtr<StringImpl> external = ExternalStringImpl::create(text.span8(), nullptr, [&](void*, void*, unsigned) {
+        ++destroyed;
+        destroyedOnThread = &Thread::currentSingleton();
+    });
+
+    RefPtr<AtomStringImpl> atom = AtomStringImpl::add(external.get());
+    EXPECT_NE(atom.get(), external.get());
+    EXPECT_FALSE(external->isAtom());
+    EXPECT_TRUE(atom->isAtom());
+    EXPECT_FALSE(atom->isExternal());
+    EXPECT_FALSE(hasCharactersIn(*atom, text.span8()));
+    EXPECT_TRUE(equal(atom.get(), text.span8()));
+    EXPECT_EQ(AtomStringImpl::lookUp(external.get()).get(), atom.get());
+
+    // Another thread asks for the atom of the same text, and holds it for longer than this thread holds the external
+    // string.
+    BinarySemaphore otherThreadHasAtom;
+    BinarySemaphore otherThreadMayDropAtom;
+    AtomStringImpl* atomOfOtherThread = nullptr;
+    Ref otherThread = Thread::create("AtomStringOfExternalStringOwnsItsCharacters"_s, [&] {
+        RefPtr held = AtomStringImpl::add(text.span8());
+        atomOfOtherThread = held.get();
+        otherThreadHasAtom.signal();
+        otherThreadMayDropAtom.wait();
+    });
+    otherThreadHasAtom.wait();
+    EXPECT_EQ(atomOfOtherThread, atom.get());
+
+    // This thread drops the external string. Nothing else holds it, so its free function runs here and now.
+    atom = nullptr;
+    external = nullptr;
+    EXPECT_EQ(destroyed, 1u);
+    EXPECT_EQ(destroyedOnThread, &Thread::currentSingleton());
+
+    otherThreadMayDropAtom.signal();
+    otherThread->waitForCompletion();
+    EXPECT_EQ(destroyed, 1u);
+    EXPECT_FALSE(AtomStringImpl::lookUp(text.span8()));
+
+    // A caller that hands its reference over: the table does not keep the external string.
+    static constexpr auto textHandedOver = "AtomStringOfExternalStringThatIsHandedOver"_s;
+    unsigned destroyedHandedOver = 0;
+    RefPtr<StringImpl> handedOver = createStringThatTellsWhenDestroyed(textHandedOver.span8(), destroyedHandedOver);
+    RefPtr<AtomStringImpl> atomOfHandedOver = AtomStringImpl::add(WTF::move(handedOver));
+    EXPECT_EQ(destroyedHandedOver, 1u);
+    EXPECT_FALSE(atomOfHandedOver->isExternal());
+    EXPECT_TRUE(equal(atomOfHandedOver.get(), textHandedOver.span8()));
+}
+
+// `makeKey` gets a long string that has `text` in it at offsetOfPart, and returns a key with that text. The symbol that
+// each registry makes for the key has characters of its own, and the key and the long string are destroyed with the
+// references of the test while the symbol is registered.
+template<typename KeyFunction>
+static void expectRegisteredSymbolOfPartOwnsItsCharacters(ASCIILiteral text, const KeyFunction& makeKey)
+{
+    for (bool isPrivate : { false, true }) {
+        auto characters = charactersAround(text, Latin1Character('-'));
+        unsigned destroyed = 0;
+        RefPtr<StringImpl> longer = createStringThatTellsWhenDestroyed(characters.span(), destroyed);
+        String sameText { text.span8() };
+        auto lookUp = [&] {
+            return isPrivate ? SymbolRegistry::lookUpPrivate(*sameText.impl()) : SymbolRegistry::lookUp(*sameText.impl());
+        };
+
+        RefPtr<StringImpl> key = makeKey(*longer, static_cast<unsigned>(text.length()));
+        RefPtr<RegisteredSymbolImpl> symbol = isPrivate ? SymbolRegistry::privateSymbolForKey(*key) : SymbolRegistry::symbolForKey(*key);
+        EXPECT_TRUE(symbol->isRegistered());
+        EXPECT_EQ(symbol->isPrivate(), isPrivate);
+        EXPECT_FALSE(hasCharactersIn(*symbol, characters.span()));
+        EXPECT_TRUE(equal(symbol.get(), text.span8()));
+
+        key = nullptr;
+        longer = nullptr;
+        EXPECT_EQ(destroyed, 1u);
+        EXPECT_TRUE(equal(symbol.get(), text.span8()));
+        EXPECT_EQ(lookUp().get(), symbol.get());
+
+        symbol = nullptr;
+        EXPECT_FALSE(lookUp());
+    }
+}
+
+TEST(WTF, RegisteredSymbolOwnsItsCharacters)
+{
+    // The key is a substring of a long string.
+    expectRegisteredSymbolOfPartOwnsItsCharacters("RegisteredSymbolOfSubstring"_s, [](StringImpl& longer, unsigned length) -> RefPtr<StringImpl> {
+        Ref substring = StringImpl::createSubstringSharingImpl(longer, offsetOfPart, length);
+        EXPECT_TRUE(substring->isSubString());
+        return substring;
+    });
+
+    // The key is the description of another symbol, which holds the long string as the substring does.
+    expectRegisteredSymbolOfPartOwnsItsCharacters("RegisteredSymbolOfDescriptionOfSymbol"_s, [](StringImpl& longer, unsigned length) -> RefPtr<StringImpl> {
+        Ref substring = StringImpl::createSubstringSharingImpl(longer, offsetOfPart, length);
+        return SymbolImpl::create(substring.get());
+    });
+
+    // The key is an external string.
+    static constexpr auto text = "RegisteredSymbolOfExternalString"_s;
+    unsigned destroyed = 0;
+    RefPtr<StringImpl> external = createStringThatTellsWhenDestroyed(text.span8(), destroyed);
+    Ref symbol = SymbolRegistry::symbolForKey(*external);
+    EXPECT_FALSE(hasCharactersIn(symbol.get(), text.span8()));
+    EXPECT_EQ(SymbolRegistry::lookUp(*external).get(), symbol.ptr());
+    external = nullptr;
+    EXPECT_EQ(destroyed, 1u);
+    EXPECT_TRUE(equal(symbol.ptr(), text.span8()));
+}
+
 #endif // USE(BUN_JSC_ADDITIONS)
 
 } // namespace TestWebKitAPI

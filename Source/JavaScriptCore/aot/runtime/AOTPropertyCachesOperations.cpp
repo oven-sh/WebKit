@@ -1360,7 +1360,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetByValAndCache, EncodedJSValue, (Instance
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (!name && base.isObject() && property.isString()) {
         if (base.asCell()->structure()->isCompiledStructure()) {
-            ensureAtomOfNameOfImage(instance, asString(property));
             Identifier identifier = asString(property)->toIdentifier(globalObject);
             OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
             if (!parseIndex(*identifier.impl()))
@@ -1394,7 +1393,6 @@ static void putByValAndCache(Instance* instance, JSValue base, JSValue property,
     }
     std::optional<Identifier> name;
     if (base.isObject() && property.isString()) {
-        ensureAtomOfNameOfImage(instance, asString(property));
         Identifier identifier = asString(property)->toIdentifier(globalObject);
         RETURN_IF_EXCEPTION(scope, void());
         if (!parseIndex(*identifier.impl()))
@@ -1587,8 +1585,6 @@ static bool hasByValAndCache(Instance* instance, JSObject* object, JSValue prope
         if (presence != LeafPresence::TakeSlowPath)
             return presence == LeafPresence::Own || (isIn && presence == LeafPresence::Inherited);
     }
-    if (property.isString())
-        ensureAtomOfNameOfImage(instance, asString(property));
     Identifier identifier = property.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, false);
     if ((!property.isString() && !property.isSymbol()) || parseIndex(identifier)) {

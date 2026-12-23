@@ -582,7 +582,7 @@ static void checkKeyThatSharesLongerStringIsNotKept(LoadedProgram& program, ASCI
 
     UniquedStringImpl* uid = vm.aotState().identifiers->uid(number);
     AOT_TEST_CHECK(uid != part.ptr() && key->tryGetValueImpl() == uid);
-    AOT_TEST_CHECK(Image::current()->containsCharactersOf(*uid));
+    AOT_TEST_CHECK(AtomStringImpl::ownsCharacters(*uid));
 }
 
 // Fails if the key's own string becomes the atom of the name: the slot then keeps that string for good, and the longer one that it shares.
@@ -597,21 +597,22 @@ static void testKeyThatSharesLongerStringIsNotKept(LoadedProgram& program)
     checkKeyThatSharesLongerStringIsNotKept(program, fieldWithALongName, jsNumber(2), [&](JSString* key) {
         return callFunctionOfProgram(realm, functions, "readByKey"_s, { record, key });
     });
-    // Asked without the leaf, the operation is about to make an atom of the key's string: only ensureAtomOfNameOfImage() stands in front.
+    // Asked without the leaf, the operation makes an atom of the key's string. The atom table gives a string that shares another one a new atom,
+    // with a copy of the characters (AtomStringImpl::ownsCharacters()).
     checkKeyThatSharesLongerStringIsNotKept(program, firstFieldNothingUses, jsNumber(3), [&](JSString* key) {
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         auto read = callOperationFromTest(vm, operationAOTGetByValAndCache, &program.instance(), JSValue::encode(record), JSValue::encode(key));
         AOT_TEST_CHECK(!scope.exception() && !read.exception);
         return JSValue::decode(read.value);
     });
-    // A store asked without the leaf has a line of its own that makes an atom of the key's string, in putByValAndCache(), and a call of its own in front.
+    // A store asked without the leaf has a line of its own that makes an atom of the key's string, in putByValAndCache().
     checkKeyThatSharesLongerStringIsNotKept(program, secondFieldNothingUses, jsNumber(7), [&](JSString* key) {
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         auto stored = callOperationFromTest(vm, operationAOTPutByValAndCache, &program.instance(), JSValue::encode(record), JSValue::encode(key), JSValue::encode(jsNumber(7)));
         AOT_TEST_CHECK(!scope.exception() && !stored.exception);
         return callFunctionOfProgram(realm, functions, "readByKey"_s, { record, key });
     });
-    // The leaf of a store makes the atom at its first ask, where the leaf of a read only looks for one: in nameOfKeyForLeaf() the same call stands in front.
+    // The leaf of a store makes the atom at its first ask, where the leaf of a read only looks for one: in nameOfKeyForLeaf().
     checkKeyThatSharesLongerStringIsNotKept(program, literalThatNamesAField, jsNumber(7), [&](JSString* key) {
         operationAOTPutByValGeneric(&program.instance(), record, key, JSValue::encode(jsNumber(7)));
         return callFunctionOfProgram(realm, functions, "readByKey"_s, { record, key });

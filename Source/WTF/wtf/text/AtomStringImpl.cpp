@@ -108,7 +108,15 @@ struct SubstringLocation {
 struct SubstringTranslator {
     static void translate(AtomStringTable::StringEntry* location, const SubstringLocation& buffer, unsigned hash)
     {
+#if USE(BUN_JSC_ADDITIONS)
+        // An atom owns its characters (AtomStringImpl::ownsCharacters()): it gets a copy of the part and does not keep
+        // the base string.
+        Ref stringImpl = buffer.baseString->is8Bit()
+            ? StringImpl::create(buffer.baseString->span8().subspan(buffer.start, buffer.length))
+            : StringImpl::create8BitIfPossible(buffer.baseString->span16().subspan(buffer.start, buffer.length));
+#else
         SUPPRESS_UNCOUNTED_ARG Ref stringImpl = StringImpl::createSubstringSharingImpl(*buffer.baseString, buffer.start, buffer.length);
+#endif
         stringImpl->initializeHashAndIsAtom(hash);
         std::construct_at(location, &stringImpl.leakRef());
     }
@@ -346,6 +354,38 @@ RefPtr<AtomStringImpl> AtomStringImpl::add(const StaticStringImpl& string)
     SUPPRESS_UNCOUNTED_ARG return addStatic(static_cast<const StringImpl&>(string));
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+// Finds the atom of the text of a string as the table finds it for a string that it can take: by the hash of the string
+// and by its characters. Where the table has none, the new atom is not the string. It has a copy of the characters, like
+// the atom that Latin1BufferTranslator and UTF16BufferTranslator make of characters.
+struct CopyOfStringTranslator {
+    static unsigned hash(const StringImpl* string)
+    {
+        return string->hash();
+    }
+
+    NODELETE static bool equal(AtomStringTable::StringEntry const& entry, const StringImpl* string)
+    {
+        return WTF::equal(entry.get(), string);
+    }
+
+    static void translate(AtomStringTable::StringEntry* location, const StringImpl* string, unsigned hash)
+    {
+        if (string->is8Bit())
+            Latin1BufferTranslator::translate(location, Latin1Buffer { string->span8(), hash }, hash);
+        else
+            UTF16BufferTranslator::translate(location, UTF16Buffer { string->span16(), hash }, hash);
+    }
+};
+
+// The atom of the text of a string that may not become the atom itself (AtomStringImpl::ownsCharacters()). The string
+// stays as it is.
+static Ref<AtomStringImpl> addCopyOfCharacters(StringImpl& string)
+{
+    return addToStringTable<const StringImpl*, CopyOfStringTranslator>(&string);
+}
+#endif
+
 Ref<AtomStringImpl> AtomStringImpl::addSlowCase(StringImpl& string)
 {
     // This check is necessary for null symbols.
@@ -358,6 +398,11 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(StringImpl& string)
 
     if (string.isSymbol())
         return addSymbol(string);
+
+#if USE(BUN_JSC_ADDITIONS)
+    if (!ownsCharacters(string)) [[unlikely]]
+        return addCopyOfCharacters(string);
+#endif
 
     return atomStringTable().addExisting(string, [](StringImpl& entry) {
         entry.setIsAtom(true);
@@ -376,6 +421,11 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(Ref<StringImpl>&& string)
 
     if (string->isSymbol())
         return addSymbol(WTF::move(string));
+
+#if USE(BUN_JSC_ADDITIONS)
+    if (!ownsCharacters(string.get())) [[unlikely]]
+        return addCopyOfCharacters(string.get());
+#endif
 
     return atomStringTable().addExisting(WTF::move(string), [](StringImpl& entry) {
         entry.setIsAtom(true);

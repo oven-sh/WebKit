@@ -171,6 +171,7 @@ NEVER_INLINE AtomStringImpl& ImageText::atomSlow(uint32_t number) const
         return AtomStringImpl::add(buffer).releaseNonNull();
     };
     Ref<AtomStringImpl> atom = record.is16Bit() ? atomOfTable(characters.span16()) : atomOfTable(characters.span8());
+    ASSERT(AtomStringImpl::ownsCharacters(atom.get()));
     // The slot's reference is taken before the slot is filled: whoever reads the pointer reads one that the slot owns.
     UniquedStringImpl* expected = nullptr;
     if (m_identifierSlots[number].compare_exchange_strong(expected, atom.ptr(), std::memory_order_release, std::memory_order_acquire))
@@ -182,6 +183,8 @@ NEVER_INLINE AtomStringImpl& ImageText::atomSlow(uint32_t number) const
 UniquedStringImpl& ImageText::publishUid(uint32_t number, UniquedStringImpl& uid) const
 {
     RELEASE_ASSERT(number < m_endOfIdentifiers);
+    // The slot keeps the uid for as long as the image lives. An atom shares the characters of no other string, which the slot would keep as long.
+    ASSERT(uid.isSymbol() || AtomStringImpl::ownsCharacters(uid));
     uid.ref();
     UniquedStringImpl* expected = nullptr;
     if (m_identifierSlots[number].compare_exchange_strong(expected, &uid, std::memory_order_release, std::memory_order_acquire))
