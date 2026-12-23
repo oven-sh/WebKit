@@ -1,5 +1,10 @@
 //@ runDefault()
 
+// Bun: this test and its fix are from safari-7626-branch (321067.630, WebKit/WebKit@e31485e25298). Upstream main has
+// Bun: neither yet. That branch's first line, `//@ skip if $secAccel4Removed`, is not here: this fork has no such switch.
+// Bun: The shell does not put the new storage where the old one was, so this test passes without the fix. The case that
+// Bun: fails without it is in Bun's test/js/bun/jsc/webkit-cherry-picks-a00dca5a8b.test.ts.
+
 // The Contiguous arm of fastArrayJoin re-validates the receiver's layout before it resumes reading
 // through its cached butterfly pointer after a side-effecting toString. A StructureID is only the
 // low 32 bits of a Structure cell's address and the arm keeps no reference to that Structure, so a
