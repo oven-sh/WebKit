@@ -81,26 +81,31 @@ constexpr ASCIILiteral callsModuleWithGCTypes =
     "const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 10, 2, 94, 120, 1, 96, 1, 127, 1, 100, 0, 3, 2, 1, 1, 7, 13, 1, 9, 109, 97, 107, 101, 66, 121, 116, 101, 115, 0, 0, 10, 9, 1, 7, 0, 32, 0, 251, 7, 0, 11]);\n"
     "print(typeof new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.makeBytes(3));\n"_s;
 
-// Calls big at each of 257 heights above the deepest point of a recursion. The test puts the bytes in front.
+// Calls big, and then wide, at each of 257 heights above the deepest point of a recursion. The test puts the bytes in front.
 constexpr ASCIILiteral callsModuleWithLargeFrameNearStackLimit =
-    "const big = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.big;\n"
+    "const { big, wide } = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;\n"
     "big();\n"
-    "const errors = new Array(257);\n"
-    "let height = -1;\n"
-    "function recurse() {\n"
-    "    try { recurse(); } catch (error) { if (!(error instanceof RangeError)) throw error; }\n"
-    "    if (++height >= errors.length) return;\n"
-    "    try { big(); } catch (error) { errors[height] = error; }\n"
+    "wide();\n"
+    "function sweep(name, call) {\n"
+    "    const errors = new Array(257);\n"
+    "    let height = -1;\n"
+    "    function recurse() {\n"
+    "        try { recurse(); } catch (error) { if (!(error instanceof RangeError)) throw error; }\n"
+    "        if (++height >= errors.length) return;\n"
+    "        try { call(); } catch (error) { errors[height] = error; }\n"
+    "    }\n"
+    "    recurse();\n"
+    "    let overflows = 0, elsewhere = '';\n"
+    "    for (let k = 0; k < errors.length; ++k) {\n"
+    "        const error = errors[k];\n"
+    "        if (!error) continue;\n"
+    "        ++overflows;\n"
+    "        if (!(error instanceof RangeError) || !error.stack.startsWith('recurse@')) elsewhere += ' ' + k + ': ' + error.stack.split('\\n')[0] + ';';\n"
+    "    }\n"
+    "    print(name + ':', overflows ? 'some calls overflowed' : 'no call overflowed', elsewhere ? 'and these traces start elsewhere:' + elsewhere : 'and every trace starts at the caller');\n"
     "}\n"
-    "recurse();\n"
-    "let overflows = 0, elsewhere = '';\n"
-    "for (let k = 0; k < errors.length; ++k) {\n"
-    "    const error = errors[k];\n"
-    "    if (!error) continue;\n"
-    "    ++overflows;\n"
-    "    if (!(error instanceof RangeError) || !error.stack.startsWith('recurse@')) elsewhere += ' ' + k + ': ' + error.stack.split('\\n')[0] + ';';\n"
-    "}\n"
-    "print(overflows ? 'some calls overflowed' : 'no call overflowed', elsewhere ? 'and these traces start elsewhere:' + elsewhere : 'and every trace starts at the caller');\n"_s;
+    "sweep('big', big);\n"
+    "sweep('wide', wide);\n"_s;
 
 constexpr ASCIILiteral importsSource =
     "export const memory = new WebAssembly.Memory({ initial: 1 });\n"
@@ -212,27 +217,35 @@ static void testTailCallsBetweenInstances()
     checkShellPrinted(runInShellWithTripwire(moduleWithTailCalls, makesTailCallsBetweenInstances), "10103 10101 103\n"_s);
 }
 
-// (func $sink (param i64 x 1000)) (func (export "big") (call $sink (i64.const 0) x 1000))
+// (func $sink (param i64 x 1000)) (func (export "big") (call $sink (i64.const 0) x 1000)) (func (export "wide") (param i32 x 1000))
 // The arguments make the frame of big larger than the stack that is left at the first heights, so its own check is what fails there.
+// A call of wide from JavaScript lays its 1000 arguments out in the frame of the wrapper that enters WebAssembly, so there it is the
+// check of the wrapper that fails: that frame has the function in its callee slot and the instance where a frame of JavaScript has
+// its code block.
 static Vector<uint8_t> moduleWithLargeFrame()
 {
-    static constexpr uint8_t upToParameters[] = {
+    static constexpr uint8_t upToParametersOfSink[] = {
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-        0x01, 0xf0, 0x07, 0x02, 0x60, 0xe8, 0x07,
+        0x01, 0xdc, 0x0f, 0x03, 0x60, 0xe8, 0x07,
+    };
+    static constexpr uint8_t upToParametersOfWide[] = {
+        0x00, 0x60, 0x00, 0x00, 0x60, 0xe8, 0x07,
     };
     static constexpr uint8_t upToArguments[] = {
-        0x00, 0x60, 0x00, 0x00,
-        0x03, 0x03, 0x02, 0x00, 0x01,
-        0x07, 0x07, 0x01, 0x03, 0x62, 0x69, 0x67, 0x00, 0x01,
-        0x0a, 0xda, 0x0f, 0x02, 0x02, 0x00, 0x0b, 0xd4, 0x0f, 0x00,
+        0x00,
+        0x03, 0x04, 0x03, 0x00, 0x01, 0x02,
+        0x07, 0x0e, 0x02, 0x03, 0x62, 0x69, 0x67, 0x00, 0x01, 0x04, 0x77, 0x69, 0x64, 0x65, 0x00, 0x02,
+        0x0a, 0xdd, 0x0f, 0x03, 0x02, 0x00, 0x0b, 0xd4, 0x0f, 0x00,
     };
     static constexpr uint8_t argument[] = { 0x42, 0x00 };
-    static constexpr uint8_t behindArguments[] = { 0x10, 0x00, 0x0b };
+    static constexpr uint8_t behindArguments[] = { 0x10, 0x00, 0x0b, 0x02, 0x00, 0x0b };
     constexpr size_t numberOfArguments = 1000;
 
     Vector<uint8_t> module;
-    module.append(std::span<const uint8_t>(upToParameters));
+    module.append(std::span<const uint8_t>(upToParametersOfSink));
     module.insertFill(module.size(), 0x7e, numberOfArguments);
+    module.append(std::span<const uint8_t>(upToParametersOfWide));
+    module.insertFill(module.size(), 0x7f, numberOfArguments);
     module.append(std::span<const uint8_t>(upToArguments));
     for (size_t index = 0; index < numberOfArguments; ++index)
         module.append(std::span<const uint8_t>(argument));
@@ -249,7 +262,7 @@ static void testStackOverflowInPrologueStartsTraceAtCaller()
     for (uint8_t byte : module)
         source.append(static_cast<unsigned>(byte), ',');
     source.append("]);\n"_s, callsModuleWithLargeFrameNearStackLimit);
-    checkShellPrinted(runInShellWithTripwire(module.span(), source.toString()), "some calls overflowed and every trace starts at the caller\n"_s);
+    checkShellPrinted(runInShellWithTripwire(module.span(), source.toString()), "big: some calls overflowed and every trace starts at the caller\nwide: some calls overflowed and every trace starts at the caller\n"_s);
 }
 
 static void testImportedMemoryInShell()

@@ -1,4 +1,5 @@
-//@ defaultNoEagerRun
+//@ if $jitTests then defaultNoEagerRun(*NO_CJIT_OPTIONS) else skip end
+// Bun: upstream runs this with the concurrent JIT too (defaultNoEagerRun). The test expects reoptimizationRetryCount() of 0, and beside a compiler thread about one process in a hundred counts 1 for sumRowsOrSkip.
 
 function shouldBe(actual, expected) {
     if (actual !== expected)
