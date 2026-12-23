@@ -46,6 +46,7 @@ public:
     uint32_t numberOfRecordsMade() const { return m_numberOfRecordsMade; }
     uint32_t numberOfOrdinaryObjectsMade() const { return m_numberOfOrdinaryObjectsMade; }
     uint32_t numberOfTransitionsCached() const { return m_numberOfTransitionsCached; }
+    uint32_t numberOfNamesLookedUp() const { return m_numberOfNamesLookedUp; }
 
 private:
     using Cursor = const uint8_t*;
@@ -53,6 +54,7 @@ private:
     uint32_t m_numberOfRecordsMade { 0 };
     uint32_t m_numberOfOrdinaryObjectsMade { 0 };
     uint32_t m_numberOfTransitionsCached { 0 };
+    uint32_t m_numberOfNamesLookedUp { 0 };
 
     static constexpr size_t inlineElementCapacity = 32;
 
@@ -119,6 +121,7 @@ private:
     void* const m_stackLimit;
     uint32_t m_sourceNumber;
     bool m_copiesRepeatedValues;
+    bool m_addsTransitions { true };
     MarkedArgumentBufferWithSize<inlineElementCapacity> m_elements;
 };
 
@@ -193,6 +196,7 @@ public:
         if (m_hasEntries)
             memset(static_cast<void*>(m_strings.data()), 0, sizeof(m_strings));
         m_hasEntries = false;
+        m_placesBeyondASCII = { };
         if (m_hasShortStrings)
             memset(static_cast<void*>(m_shortStrings.data()), 0, sizeof(m_shortStrings));
         m_hasShortStrings = false;

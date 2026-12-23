@@ -854,6 +854,8 @@ ALWAYS_INLINE ParsedJSONValue JSONValueParser::parseWholeSource(const uint8_t* s
 ALWAYS_INLINE std::optional<size_t> JSONValueParser::parseLines(const uint8_t* start, MarkedArgumentBuffer& values)
 {
     DeferTerminationForAWhile deferTermination(m_vm);
+    // putDirect() makes fewer Structures for names that never come again.
+    m_addsTransitions = false;
     for (Cursor cursor = start;;) {
         ParsedJSONValue parsed = parseValue(cursor);
         if (!parsed.end || parsed.end > m_sourceEnd || m_vm.traps().needsOutOfMemoryError()) [[unlikely]]
@@ -1339,7 +1341,7 @@ JSObject* JSONValueParser::copyOfArray(JSArray* source)
             return nullptr;
         if (value.isCell() && !value.asCell()->isString()) {
             value = copyOf(asObject(value.asCell()));
-            if (!value) [[unlikely]]
+            if (!value || m_vm.traps().needsOutOfMemoryError()) [[unlikely]]
                 return nullptr;
         }
         m_elements.append(value);
@@ -1351,7 +1353,7 @@ JSObject* JSONValueParser::copyOfArray(JSArray* source)
 
 NEVER_INLINE JSObject* JSONValueParser::copyOfObjectWithObjects(JSObject* source)
 {
-    if (currentStackPointer() < m_stackLimit) [[unlikely]]
+    if (currentStackPointer() < m_stackLimit || m_vm.traps().needsOutOfMemoryError()) [[unlikely]]
         return nullptr;
     if (auto* record = m_repeatedValues.findPlan(RepeatedValues::keyOf(source))) [[likely]] {
         JSObject* copy = ObjectBuilder::tryCopy(m_vm, *record->plan, source, record->fieldsWithObjects, [&](JSObject* object) {
@@ -1580,7 +1582,7 @@ auto JSONValueParser::findOrAddMember(Structure* from, unsigned index, Cursor qu
         to = Structure::addPropertyTransitionToExistingStructure(from, name, 0, offset);
     bool isMadeNow = !to;
     if (!to) {
-        if (isValidOffset(from->get(m_vm, name)))
+        if (!m_addsTransitions || isValidOffset(from->get(m_vm, name)))
             return { };
         to = Structure::addNewPropertyTransition(m_vm, from, name, 0, offset);
     }
@@ -1675,6 +1677,7 @@ auto JSONValueParser::parseNameAndColon(const uint8_t* quote) -> ParsedName
 {
     if (*quote != '"') [[unlikely]]
         return { };
+    ++m_numberOfNamesLookedUp;
     ParsedName parsed;
     Cursor start = quote + 1;
     Cursor end = findEndOfPlainJSONCharacters(start, m_sourceEnd);
@@ -1708,7 +1711,7 @@ ParsedJSONValue JSONValueParser::parseRemainingMembers(JSObject* object, Cursor 
         if (!member.afterColon) [[unlikely]]
             return { };
         ParsedJSONValue parsed = parseValue(member.afterColon);
-        if (!parsed.end || parsed.end >= m_sourceEnd) [[unlikely]]
+        if (!parsed.end || parsed.end >= m_sourceEnd || m_vm.traps().needsOutOfMemoryError()) [[unlikely]]
             return { };
         if (std::optional<uint32_t> index = parseIndex(member.name)) {
             object->putDirectIndex(m_globalObject, *index, parsed.value);
@@ -1757,7 +1760,7 @@ NEVER_INLINE ParsedJSONValue JSONValueParser::parseArray(Cursor bracket, uint16_
                 parsed.end = end;
             else
                 parsed = parseValue(cursor);
-            if (!parsed.end || parsed.end >= m_sourceEnd) [[unlikely]]
+            if (!parsed.end || parsed.end >= m_sourceEnd || m_vm.traps().needsOutOfMemoryError()) [[unlikely]]
                 return { };
             m_elements.append(parsed.value);
             if (m_elements.hasOverflowed()) [[unlikely]]
@@ -1882,16 +1885,19 @@ static bool hasManyBytesBeyondASCII(std::span<const char8_t> utf8)
 
 std::optional<size_t> tryParseJSONLines(JSGlobalObject* globalObject, std::span<const char8_t> utf8, MarkedArgumentBuffer& values)
 {
+    // The copy of the text outlives the call.
+    constexpr size_t maxLength = 1 * MB - jsonSourcePadding;
     Instance* instance = Instance::of(globalObject);
-    if (!instance || !instance->json.runtime || utf8.empty() || utf8.size() > String::MaxLength)
+    if (!instance || !instance->json.runtime || utf8.empty() || utf8.size() > maxLength)
         return std::nullopt;
     // Most chunks of a stream end in the middle of a line, and would be parsed twice.
     if (char8_t last = utf8.back(); last != '\n' && last != '}' && last != ']')
         return std::nullopt;
-    if (hasManyBytesBeyondASCII(utf8))
+    JSONRuntime& runtime = *instance->json.runtime;
+    if (!runtime.shouldParseLines(utf8.size()) || hasManyBytesBeyondASCII(utf8))
         return std::nullopt;
     VM& vm = globalObject->vm();
-    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    auto scope = DECLARE_THROW_SCOPE(vm);
     JSONSourceScope sourceScope(*instance, utf8);
     if (!sourceScope)
         return std::nullopt;
@@ -1900,7 +1906,8 @@ std::optional<size_t> tryParseJSONLines(JSGlobalObject* globalObject, std::span<
     });
     JSONValueParser parser(*instance, vm, globalObject);
     std::optional<size_t> end = parser.parseLines(sourceScope.start(), values);
-    CLEAR_AND_RETURN_IF_EXCEPTION(scope, std::nullopt);
+    RETURN_IF_EXCEPTION(scope, std::nullopt);
+    runtime.didLookUpNamesOfLines(parser.numberOfNamesLookedUp());
     if (!end)
         return std::nullopt;
     dropValues.release();
