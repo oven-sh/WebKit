@@ -464,6 +464,27 @@
 - recordEnd
 - screenshot
 
+# JavaScriptCore: property names of Bun. finishCreation() of six built-ins adds a method under each of these, where
+# upstream has a row of a static table (JSTests/BUN-TEST-DIFFERENCES.md, section A17).
+- isInteger
+- escape
+- charAt
+- codePointAt
+- replaceAll
+- repeat
+- padStart
+- padEnd
+- toLowerCase
+- toUpperCase
+- localeCompare
+- toLocaleLowerCase
+- toLocaleUpperCase
+- trim
+- startsWith
+- normalize
+- isWellFormed
+- toWellFormed
+
 # JavaScriptCore: keywords
 - await
 - break

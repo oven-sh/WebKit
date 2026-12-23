@@ -88,10 +88,10 @@ void NumberConstructor::finishCreation(VM& vm, NumberPrototype* numberPrototype)
     putDirectWithoutTransition(vm, Identifiers::parseIntAtom(), numberPrototype->realm()->parseIntFunction(), static_cast<unsigned>(PropertyAttribute::DontEnum));
     putDirectWithoutTransition(vm, Identifiers::parseFloatAtom(), numberPrototype->realm()->parseFloatFunction(), static_cast<unsigned>(PropertyAttribute::DontEnum));
 
-    // Bun: the member below is made with the object and is no row of the table above. Upstream adds it at its first read
-    // (WebKit/WebKit@fe29e6680e), and a read then changes the order of the own keys.
+    // Bun: the member below is made with the object and is no row of the table above, where upstream has it since
+    // WebKit/WebKit@fe29e6680e. Why: JSTests/BUN-TEST-DIFFERENCES.md, section A17.
     JSGlobalObject* globalObject = numberPrototype->realm();
-    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION("isInteger"_s, numberConstructorFuncIsInteger, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public, NumberIsIntegerIntrinsic);
+    JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION(Identifiers::isIntegerAtom(), numberConstructorFuncIsInteger, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public, NumberIsIntegerIntrinsic);
 }
 
 // ECMA 15.7.1

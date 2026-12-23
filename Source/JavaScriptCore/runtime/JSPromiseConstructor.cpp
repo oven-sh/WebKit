@@ -126,8 +126,8 @@ void JSPromiseConstructor::finishCreation(VM& vm, JSPromisePrototype* promisePro
     JSGlobalObject* globalObject = this->realm();
 
     putDirectNonIndexAccessorWithoutTransition(vm, Identifiers::speciesSymbol(), globalObject->promiseSpeciesGetterSetter(), PropertyAttribute::Accessor | PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum);
-    // Bun: the member below is made with the object and is no row of the table above. Upstream adds it at its first read
-    // (WebKit/WebKit@fe29e6680e), and a read then changes the order of the own keys.
+    // Bun: the member below is made with the object and is no row of the table above, where upstream has it since
+    // WebKit/WebKit@fe29e6680e. Why: JSTests/BUN-TEST-DIFFERENCES.md, section A17.
     JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(Identifiers::tryAtom(), promiseConstructorTryCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
 
     if (Options::usePromiseIsPromise())

@@ -1,46 +1,145 @@
-// Bun: the methods that upstream moved into the lazy static tables of six built-ins (WebKit/WebKit@fe29e6680e) are made with
-// their holder here, as before. So a read of one of them does not change the order of the holder's own keys.
+// Bun: six built-ins make 40 of their methods when they are made themselves. Upstream has these methods as rows of the
+// built-ins' static tables (WebKit/WebKit@fe29e6680e). Section A17 of JSTests/BUN-TEST-DIFFERENCES.md has the reason.
+//
+// A row is no property of its holder until something reads it, and a program sees that in the own keys. The keys of the
+// rows are listed in front of the keys that the holder was made with. A copy of the holder's properties adds every row
+// that is left: Object.entries() below, and Object.assign() or a spread alike. From then on the rows are listed behind
+// those keys: first the ones that were read, in the order of their first reads, then the rest. So with one of the 40 as
+// a row, the first lists below have it in another place, and the keys behind a copy depend on what was read.
 
-function shouldBe(actual, expected) {
+// The 40, in the order in which finishCreation() of their holder makes them.
+const methods = {
+    Array: ["of", "isArray", "fromAsync"],
+    Number: ["isInteger"],
+    Object: ["hasOwn", "groupBy"],
+    Promise: ["try"],
+    RegExp: ["escape"],
+    "String.prototype": [
+        "toString", "valueOf", "charAt", "charCodeAt", "codePointAt", "concat", "indexOf", "lastIndexOf", "replace", "replaceAll", "repeat",
+        "padStart", "padEnd", "slice", "substr", "at", "toLowerCase", "toUpperCase", "localeCompare", "toLocaleLowerCase", "toLocaleUpperCase",
+        "trim", "startsWith", "endsWith", "includes", "match", "search", "matchAll", "split", "normalize", "isWellFormed", "toWellFormed",
+    ],
+};
+
+// What Reflect.ownKeys() lists in a realm where nothing was read. The members that are rows on the fork's main too stand
+// in front, behind at most length and name: from, isFinite, getPrototypeOf, resolve, input, anchor and their neighbours.
+const keysWhenMade = {
+    Array: ["from", "length", "name", "prototype", "of", "isArray", "fromAsync", "Symbol(Symbol.species)"],
+    Number: [
+        "length", "name", "isFinite", "isNaN", "isSafeInteger", "prototype", "EPSILON", "MAX_VALUE", "MIN_VALUE", "MAX_SAFE_INTEGER",
+        "MIN_SAFE_INTEGER", "NEGATIVE_INFINITY", "POSITIVE_INFINITY", "NaN", "parseInt", "parseFloat", "isInteger",
+    ],
+    Object: [
+        "getPrototypeOf", "setPrototypeOf", "getOwnPropertyDescriptor", "getOwnPropertyDescriptors", "getOwnPropertyNames",
+        "getOwnPropertySymbols", "keys", "defineProperty", "defineProperties", "create", "seal", "freeze", "preventExtensions", "isSealed",
+        "isFrozen", "isExtensible", "is", "assign", "values", "entries", "fromEntries", "length", "name", "prototype", "hasOwn", "groupBy",
+    ],
+    Promise: [
+        "length", "name", "resolve", "reject", "race", "all", "allSettled", "any", "withResolvers", "prototype", "try",
+        "Symbol(Symbol.species)",
+    ],
+    RegExp: [
+        "input", "$_", "multiline", "$*", "lastMatch", "$&", "lastParen", "$+", "leftContext", "$`", "rightContext", "$'", "$1", "$2", "$3",
+        "$4", "$5", "$6", "$7", "$8", "$9", "length", "name", "prototype", "escape", "Symbol(Symbol.species)",
+    ],
+    "String.prototype": [
+        "length", "anchor", "big", "bold", "blink", "fixed", "fontcolor", "fontsize", "italics", "link", "small", "strike", "sub", "sup",
+        "toString", "valueOf", "charAt", "charCodeAt", "codePointAt", "concat", "indexOf", "lastIndexOf", "replace", "replaceAll", "repeat",
+        "padStart", "padEnd", "slice", "substr", "at", "substring", "toLowerCase", "toUpperCase", "localeCompare", "toLocaleLowerCase",
+        "toLocaleUpperCase", "trim", "startsWith", "endsWith", "includes", "match", "search", "matchAll", "split", "normalize", "trimStart",
+        "trimLeft", "trimEnd", "trimRight", "isWellFormed", "toWellFormed", "constructor", "Symbol(Symbol.iterator)",
+    ],
+};
+
+// The same behind Object.entries() of the holder, in a realm where nothing else was read: the copy has added the rows, in
+// the order of their table, and the 40 are where they were. Without these lists a copy that added no row would go
+// unseen, and the comparison with the realm that reads would say nothing.
+const keysBehindCopy = {
+    Array: ["length", "name", "prototype", "of", "isArray", "fromAsync", "from", "Symbol(Symbol.species)"],
+    Number: [
+        "length", "name", "prototype", "EPSILON", "MAX_VALUE", "MIN_VALUE", "MAX_SAFE_INTEGER", "MIN_SAFE_INTEGER", "NEGATIVE_INFINITY",
+        "POSITIVE_INFINITY", "NaN", "parseInt", "parseFloat", "isInteger", "isFinite", "isNaN", "isSafeInteger",
+    ],
+    Object: [
+        "length", "name", "prototype", "hasOwn", "groupBy", "getPrototypeOf", "setPrototypeOf", "getOwnPropertyDescriptor",
+        "getOwnPropertyDescriptors", "getOwnPropertyNames", "getOwnPropertySymbols", "keys", "defineProperty", "defineProperties", "create",
+        "seal", "freeze", "preventExtensions", "isSealed", "isFrozen", "isExtensible", "is", "assign", "values", "entries", "fromEntries",
+    ],
+    Promise: [
+        "length", "name", "prototype", "try", "resolve", "reject", "race", "all", "allSettled", "any", "withResolvers",
+        "Symbol(Symbol.species)",
+    ],
+    RegExp: [
+        "length", "name", "prototype", "escape", "input", "$_", "multiline", "$*", "lastMatch", "$&", "lastParen", "$+", "leftContext",
+        "$`", "rightContext", "$'", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "Symbol(Symbol.species)",
+    ],
+    "String.prototype": [
+        "length", "toString", "valueOf", "charAt", "charCodeAt", "codePointAt", "concat", "indexOf", "lastIndexOf", "replace", "replaceAll",
+        "repeat", "padStart", "padEnd", "slice", "substr", "at", "substring", "toLowerCase", "toUpperCase", "localeCompare",
+        "toLocaleLowerCase", "toLocaleUpperCase", "trim", "startsWith", "endsWith", "includes", "match", "search", "matchAll", "split",
+        "normalize", "trimStart", "trimLeft", "trimEnd", "trimRight", "isWellFormed", "toWellFormed", "constructor", "anchor", "big", "bold",
+        "blink", "fixed", "fontcolor", "fontsize", "italics", "link", "small", "strike", "sub", "sup", "Symbol(Symbol.iterator)",
+    ],
+};
+
+// Every difference is reported, not the first alone: the lists that the engine gives are what an edit of this file needs.
+const failures = [];
+function shouldBe(what, actual, expected) {
+    actual = JSON.stringify(actual);
+    expected = JSON.stringify(expected);
     if (actual !== expected)
-        throw new Error("bad value: " + actual + " expected: " + expected);
+        failures.push(what + "\n    got      " + actual + "\n    expected " + expected);
 }
 
-const holders = { Array, Number, Object, Promise, RegExp, "String.prototype": String.prototype };
-const keysOf = holder => Reflect.ownKeys(holder).map(String).join();
-const before = { };
-for (const name in holders)
-    before[name] = keysOf(holders[name]);
+// The realm of this file lists the keys and makes the copies. In the three realms that it looks at, nothing but this
+// file reads, and it reads a member of a holder only where it says so.
+function holdersOf(realm) {
+    return {
+        Array: realm.Array,
+        Number: realm.Number,
+        Object: realm.Object,
+        Promise: realm.Promise,
+        RegExp: realm.RegExp,
+        "String.prototype": realm.String.prototype,
+    };
+}
+function keysOf(holder) {
+    return Reflect.ownKeys(holder).map(String);
+}
 
-// The places of the methods, behind the properties that the engine defines first. A member that is still a row of a table
-// comes in front of all of them until something reads it: from, isFinite, resolve and their neighbours.
-const placed = (holder, names) => Object.getOwnPropertyNames(holder).filter(name => names.includes(name)).join();
-shouldBe(placed(Array, ["length", "name", "prototype", "of", "isArray", "fromAsync"]), "length,name,prototype,of,isArray,fromAsync");
-shouldBe(placed(Number, ["prototype", "parseInt", "parseFloat", "isInteger"]), "prototype,parseInt,parseFloat,isInteger");
-shouldBe(placed(Object, ["length", "name", "prototype", "hasOwn", "groupBy"]), "length,name,prototype,hasOwn,groupBy");
-shouldBe(placed(Promise, ["prototype", "try"]), "prototype,try");
-shouldBe(placed(RegExp, ["length", "name", "prototype", "escape"]), "length,name,prototype,escape");
-shouldBe(placed(String.prototype, ["toString", "valueOf", "charAt", "at", "substring", "toLowerCase", "normalize", "trimStart", "isWellFormed", "toWellFormed", "constructor"]),
-    "toString,valueOf,charAt,at,substring,toLowerCase,normalize,trimStart,isWellFormed,toWellFormed,constructor");
+const untouched = holdersOf(createGlobalObject());
+let count = 0;
+for (const name in methods) {
+    shouldBe("the own keys of " + name + " in a realm where nothing was read", keysOf(untouched[name]), keysWhenMade[name]);
+    for (const method of methods[name]) {
+        ++count;
+        shouldBe("whether the list for " + name + " has " + method, keysWhenMade[name].includes(method), true);
+    }
+}
+shouldBe("the number of methods that this file reads", count, 40);
 
-// Each read below would add its method at the end of the keys if the method were made at its first read.
-const read = [
-    Array.fromAsync, Array.isArray, Array.of, Number.isInteger, Object.groupBy, Object.hasOwn, Promise.try, RegExp.escape,
-    "".toWellFormed, "".isWellFormed, "".normalize, "".split, "".matchAll, "".search, "".match, "".includes, "".endsWith, "".startsWith,
-    "".trim, "".toLocaleUpperCase, "".toLocaleLowerCase, "".localeCompare, "".toUpperCase, "".toLowerCase, "".at, "".substr, "".slice,
-    "".padEnd, "".padStart, "".repeat, "".replaceAll, "".replace, "".lastIndexOf, "".indexOf, "".concat, "".codePointAt, "".charCodeAt,
-    "".charAt, "".valueOf, "".toString,
-];
-for (const method of read)
-    shouldBe(typeof method, "function");
-shouldBe(Array.isArray([]), true);
-shouldBe(" a ".trim(), "a");
-for (const name in holders)
-    shouldBe(keysOf(holders[name]), before[name]);
+function keysBehindCopyIn(realm, readsMethodsFirst) {
+    const holders = holdersOf(realm);
+    const keys = { };
+    for (const name in methods) {
+        const holder = holders[name];
+        if (readsMethodsFirst) {
+            // The last one first, so that keys in the order of the reads are in no order that this file expects.
+            for (const method of methods[name].toReversed())
+                shouldBe("the type of " + method + " of " + name, typeof holder[method], "function");
+        }
+        Object.entries(holder);
+        keys[name] = keysOf(holder);
+    }
+    return keys;
+}
 
-// The same in a second realm.
-const other = createGlobalObject();
-const otherBefore = Reflect.ownKeys(other.String.prototype).map(String).join();
-shouldBe(otherBefore, before["String.prototype"]);
-shouldBe(other.String.prototype.trim.call(" b "), "b");
-shouldBe(Reflect.ownKeys(other.String.prototype).map(String).join(), otherBefore);
+const copied = keysBehindCopyIn(createGlobalObject(), false);
+const readAndCopied = keysBehindCopyIn(createGlobalObject(), true);
+for (const name in methods) {
+    shouldBe("the own keys of " + name + " behind a copy", copied[name], keysBehindCopy[name]);
+    shouldBe("the own keys of " + name + " behind a read of each of its methods and a copy, against those behind a copy alone", readAndCopied[name], copied[name]);
+}
+
+if (failures.length)
+    throw new Error(failures.join("\n"));
