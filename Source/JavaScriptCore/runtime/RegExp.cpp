@@ -544,7 +544,7 @@ bool RegExp::setBytecode(VM& vm, std::unique_ptr<Yarr::BytecodePattern>&& byteco
     return true;
 }
 
-void RegExp::byteCodeCompileIfNecessary(VM* vm, BytecodeIsFor purpose)
+NEVER_INLINE void RegExp::byteCodeCompileIfNecessary(VM* vm, BytecodeIsFor purpose)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::byteCodeCompileIfNecessary);
 #if ENABLE(AOT)
@@ -725,7 +725,7 @@ bool RegExp::compileWithJIT(VM* vm, Yarr::YarrPattern& pattern, Yarr::CharSize c
 }
 #endif
 
-void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> sampleString)
+NEVER_INLINE void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> sampleString)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::compile);
     Locker locker { cellLock() };
@@ -832,7 +832,7 @@ bool RegExp::matchConcurrently(
     return true;
 }
 
-void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<StringView> sampleString)
+NEVER_INLINE void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<StringView> sampleString)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::compileMatchOnly);
     Locker locker { cellLock() };

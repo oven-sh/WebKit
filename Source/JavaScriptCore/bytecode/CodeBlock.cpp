@@ -2321,7 +2321,7 @@ NEVER_INLINE void CodeBlock::reconcileOwnDataAtGCEnd()
 #endif
 }
 
-void CodeBlock::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope)
+NEVER_INLINE void CodeBlock::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope)
 {
     JSC_REMOVABLE_DEFINITION(Interpreter, &CodeBlock::reconcileWeakReferencesAtGCEnd);
 #if ASSERT_ENABLED
@@ -2969,7 +2969,7 @@ DFG::CapabilityLevel CodeBlock::computeCapabilityLevel()
 
 #endif // ENABLE(JIT)
 
-void CodeBlock::jettison(Profiler::JettisonReason reason, ReoptimizationMode mode, const FireDetail* detail)
+NEVER_INLINE void CodeBlock::jettison(Profiler::JettisonReason reason, ReoptimizationMode mode, const FireDetail* detail)
 {
     JSC_REMOVABLE_DEFINITION(Interpreter, &CodeBlock::jettison);
 #if !ENABLE(DFG_JIT)

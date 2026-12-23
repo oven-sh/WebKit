@@ -308,7 +308,7 @@ Ref<JSC::Breakpoint> InspectorDebuggerAgent::ProtocolBreakpoint::createDebuggerB
     return debuggerBreakpoint;
 }
 
-bool InspectorDebuggerAgent::ProtocolBreakpoint::matchesScriptURL(const String& scriptURL) const
+NEVER_INLINE bool InspectorDebuggerAgent::ProtocolBreakpoint::matchesScriptURL(const String& scriptURL) const
 {
     JSC_REMOVABLE_DEFINITION(Inspector, &InspectorDebuggerAgent::ProtocolBreakpoint::matchesScriptURL);
     ASSERT(m_sourceID == JSC::noSourceID);
