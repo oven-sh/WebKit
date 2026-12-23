@@ -537,6 +537,23 @@ static bool hasStringCellAtHand(LoadedProgram& program)
     return std::bit_cast<FreeList*>(static_cast<char*>(allocator) + LocalAllocator::offsetOfFreeList())->allocationWillSucceed();
 }
 
+// Fails if the image counts the atom that it makes for a name: every thread that uses the name would then write the one count.
+static void testAtomMadeForNameIsNeverCounted(LoadedProgram& program)
+{
+    VM& vm = program.vm();
+    uint32_t number = numberOfNameWithoutAtom(literalThatNamesAField);
+    UniquedStringImpl* uid = vm.aotState().identifiers->uid(number);
+    AOT_TEST_CHECK(uid && uid->isAtom() && uid->isStatic() && StringView { *uid } == literalThatNamesAField);
+    AOT_TEST_CHECK(AtomStringImpl::lookUp(literalThatNamesAField.span8()).get() == uid);
+    uint32_t countBefore = uid->refCount();
+    {
+        Identifier name = Identifier::fromUid(vm, uid);
+        String copy { name.impl() };
+        AOT_TEST_CHECK(uid->refCount() == countBefore);
+    }
+    AOT_TEST_CHECK(uid->refCount() == countBefore);
+}
+
 // Fails if the stub that makes the cell of a string constant stores the atom of a name into the cell without counting a reference for it.
 static void testCellOfNameCountsItsReference(LoadedProgram& program)
 {
@@ -546,9 +563,11 @@ static void testCellOfNameCountsItsReference(LoadedProgram& program)
     uint32_t number = numberOfNameWithoutAtom(literalThatNamesAField);
     JSObject* functions = functionsOfProgram(realm);
     AOT_TEST_CHECK(!imageText.tryGetUid(number));
+    // An atom that the image makes is never counted. One that the process had before the first use is, and the slot takes that one.
+    Ref<AtomStringImpl> atomOfProcess = AtomStringImpl::add(literalThatNamesAField.span8()).releaseNonNull();
     // The stub makes the cell only of a slot that is filled, and only while the allocator has a cell at hand. Else C++ makes it, and C++ counts.
     UniquedStringImpl* uid = vm.aotState().identifiers->uid(number);
-    AOT_TEST_CHECK(uid && imageText.tryGetUid(number) == uid);
+    AOT_TEST_CHECK(uid == atomOfProcess.ptr() && !uid->isStatic() && imageText.tryGetUid(number) == uid);
     DeferGC deferGC(vm);
     while (!hasStringCellAtHand(program))
         jsNontrivialString(vm, "a string that takes a cell"_s);
@@ -657,6 +676,7 @@ std::span<const NativeTest> programInputTests()
         { "image/instances/realm-after-collected-realm"_s, runNativeTestWithLoadedProgram<programInputTests, programForOneInstance, testRealmAfterCollectedRealm> },
         { "image/instances/realm-after-retired-realm"_s, runNativeTestWithLoadedProgram<programInputTests, programForOneInstance, testRealmAfterRetiredRealm> },
         { "image/instances/a-slot-outlives-a-vm"_s, runNativeTestWithLoadedProgram<programInputTests, programWithNamesOfItsOwn, testSlotOutlivesVM> },
+        { "image/instances/an-atom-made-for-a-name-is-never-counted"_s, runNativeTestWithLoadedProgram<programInputTests, programWithNamesOfItsOwn, testAtomMadeForNameIsNeverCounted> },
         { "stubs/constants/a-cell-of-a-name-counts-its-reference"_s, runNativeTestWithLoadedProgram<programInputTests, programWithNamesOfItsOwn, testCellOfNameCountsItsReference> },
         { "image/instances/a-key-that-shares-a-longer-string-is-not-kept"_s, runNativeTestWithLoadedProgram<programInputTests, programWithNamesOfItsOwn, testKeyThatSharesLongerStringIsNotKept> },
         { "image/instances/a-key-without-an-atom-at-the-slow-operations"_s, runNativeTestWithLoadedProgram<programInputTests, programWithNamesOfItsOwn, testKeyWithoutAtomAtSlowOperations> },

@@ -162,7 +162,8 @@ static void testAtomOfNumberIsAtomOfTable(LoadedProgram& program)
     AOT_TEST_CHECK(!AtomStringImpl::lookUp("alpha"_span8));
 
     UniquedStringImpl* atom = table.uid(alpha);
-    AOT_TEST_CHECK(atom->isAtom() && !atom->isStatic());
+    // The atom that a published image makes is never counted.
+    AOT_TEST_CHECK(atom->isAtom() && atom->isStatic());
     AOT_TEST_CHECK(Image::current()->containsCharactersOf(*atom));
     AOT_TEST_CHECK(imageText().tryGetUid(alpha) == atom);
     AOT_TEST_CHECK(table.numberOf(atom) == alpha);

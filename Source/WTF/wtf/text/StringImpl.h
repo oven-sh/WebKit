@@ -543,6 +543,9 @@ public:
     {
         return (is8Bit ? s_hashFlag8BitBuffer : s_hashZeroValue) | s_hashFlagDidReportCost | s_hashFlagIsInImage | StringNormal | BufferInternal | (hash << s_flagCount);
     }
+    // For a string over characters that live as long as the process, while only its maker has it. From here on it is a
+    // static string: it is never counted and never destroyed.
+    void setIsImmortal() { m_state.exchangeOr(State { s_refCountFlagIsStaticString, 0 }.bits()); }
 #endif
 
 private:

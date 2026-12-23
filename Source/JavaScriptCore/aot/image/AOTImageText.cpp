@@ -163,12 +163,14 @@ NEVER_INLINE AtomStringImpl& ImageText::atomSlow(uint32_t number) const
     const ImageStringRecord& record = m_stringRecords[number];
     RELEASE_ASSERT(record.hasText());
     StringView characters = view(record);
-    // An image that is not published can be destroyed, and the atom is the table's: it gets a copy of the characters.
     auto atomOfTable = [&]<typename CharacterType>(std::span<const CharacterType> span) -> Ref<AtomStringImpl> {
         WTF::HashTranslatorCharBuffer<CharacterType> buffer { span, record.hash() };
-        if (m_aliasesCharacters)
-            return AtomStringImpl::addWithoutCopying(buffer);
-        return AtomStringImpl::add(buffer).releaseNonNull();
+        // An image that is not published can be destroyed, and the atom is the table's: it gets a copy of the characters.
+        if (!m_aliasesCharacters)
+            return AtomStringImpl::add(buffer).releaseNonNull();
+        // A published image lives as long as the process. An atom that is made here is never counted: the threads that
+        // use the name write no count that they share. An atom that the table has already is taken as it is.
+        return AtomStringImpl::addImmortalWithoutCopying(buffer);
     };
     Ref<AtomStringImpl> atom = record.is16Bit() ? atomOfTable(characters.span16()) : atomOfTable(characters.span8());
     ASSERT(AtomStringImpl::ownsCharacters(atom.get()));

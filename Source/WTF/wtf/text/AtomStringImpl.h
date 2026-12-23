@@ -44,6 +44,10 @@ public:
     // Like add(HashTranslatorCharBuffer&), but a new atom aliases the (immortal) characters instead of copying them.
     WTF_EXPORT_PRIVATE static Ref<AtomStringImpl> addWithoutCopying(HashTranslatorCharBuffer<Latin1Character>&);
     WTF_EXPORT_PRIVATE static Ref<AtomStringImpl> addWithoutCopying(HashTranslatorCharBuffer<char16_t>&);
+    // Like addWithoutCopying(), for characters that live as long as the process: a new atom is never counted and stays in
+    // the table for good, so that threads which use the name write no count that they share.
+    WTF_EXPORT_PRIVATE static Ref<AtomStringImpl> addImmortalWithoutCopying(HashTranslatorCharBuffer<Latin1Character>&);
+    WTF_EXPORT_PRIVATE static Ref<AtomStringImpl> addImmortalWithoutCopying(HashTranslatorCharBuffer<char16_t>&);
     // A hash read back from a serialized table is only usable (here or in a HashTranslatorCharBuffer) if it is what
     // StringHasher::computeHashAndMaskTop8Bits can return; anything else must be recomputed from the characters.
     static bool isValidPrecomputedHash(unsigned hash) { return hash && !(hash & ~StringHasher::maskHash); }

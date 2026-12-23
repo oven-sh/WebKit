@@ -290,6 +290,31 @@ Ref<AtomStringImpl> AtomStringImpl::addWithoutCopying(HashTranslatorCharBuffer<c
         return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
     return addToStringTable<UTF16Buffer, BufferFromStaticDataTranslator<char16_t>>(buffer);
 }
+
+template<typename CharType>
+struct ImmortalAtomFromStaticDataTranslator : BufferFromStaticDataTranslator<CharType> {
+    static void translate(AtomStringTable::StringEntry* location, const HashTranslatorCharBuffer<CharType>& buffer, unsigned hash)
+    {
+        BufferFromStaticDataTranslator<CharType>::translate(location, buffer, hash);
+        location->get()->setIsImmortal();
+    }
+};
+
+Ref<AtomStringImpl> AtomStringImpl::addImmortalWithoutCopying(HashTranslatorCharBuffer<Latin1Character>& buffer)
+{
+    ASSERT(isValidPrecomputedHash(buffer.hash));
+    if (buffer.characters.empty())
+        return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
+    return addToStringTable<Latin1Buffer, ImmortalAtomFromStaticDataTranslator<Latin1Character>>(buffer);
+}
+
+Ref<AtomStringImpl> AtomStringImpl::addImmortalWithoutCopying(HashTranslatorCharBuffer<char16_t>& buffer)
+{
+    ASSERT(isValidPrecomputedHash(buffer.hash));
+    if (buffer.characters.empty())
+        return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
+    return addToStringTable<UTF16Buffer, ImmortalAtomFromStaticDataTranslator<char16_t>>(buffer);
+}
 #endif
 
 static Ref<AtomStringImpl> addSymbol(StringImpl& base)
@@ -303,13 +328,17 @@ static Ref<AtomStringImpl> addSymbol(StringImpl& base)
     return addToStringTable<SubstringLocation, SubstringTranslator16>(buffer);
 }
 
-// An atom made from a static string that is not an atom lives as long as the table.
+// An atom made from a static string that is not an atom lives as long as the table, and is never counted: the threads
+// that use the name write no count that they share. The list is what LeakSanitizer finds the atoms by.
 static void holdAtomOfStaticString(StringImpl& atom)
 {
     static Lock lock;
     static NeverDestroyed<Vector<Ref<StringImpl>>> atomsOfStaticStrings;
     Locker locker { lock };
     atomsOfStaticStrings->append(atom);
+#if USE(BUN_JSC_ADDITIONS)
+    atom.setIsImmortal();
+#endif
 }
 
 template<typename CharType>
@@ -443,6 +472,7 @@ bool AtomStringImpl::hasAtomOfLengthAtLeast(unsigned length)
         return false;
     });
 }
+#endif
 
 void AtomStringImpl::remove(AtomStringImpl* string)
 {
@@ -520,7 +550,6 @@ RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const Latin1Character> c
     Latin1Buffer buffer { characters };
     return atomStringTable().lookUp<Latin1Buffer, Latin1BufferTranslator>(buffer);
 }
-#endif
 
 RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const char16_t> characters)
 {
