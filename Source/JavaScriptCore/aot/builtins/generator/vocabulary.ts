@@ -440,7 +440,7 @@ export interface NativeCodeRef {
 
 export type ConditionSpec =
   | { operand: OperandName; isOneOf: readonly string[]; startsWith: readonly string[]; calledOn?: BuiltinPath }
-  | { operand: OperandName; hasProperty: string; startsWith?: readonly string[] }
+  | { operand: OperandName; hasProperty: string; startsWith?: readonly string[]; propertyMayBeTruthy?: true }
   | { buildAdmitsRuntimeCode: true }
   | { callRunsOtherCode: true }
   | { objectNobodyKnowsIsWritten: true }

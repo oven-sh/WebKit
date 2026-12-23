@@ -1147,9 +1147,17 @@ function inheritsFrom(builtin: ModelBuiltin, ancestor: ModelBuiltin | null): boo
 
 function checkConditions(model: TableModel, problems: Problems): void {
   for (const builtin of model.builtins) {
-    for (const { operand, isOneOf, startsWith, calledOn, hasProperty, objectNobodyKnowsIsWritten } of conditionsOf(
-      builtin,
-    )) {
+    // The link tells that a call may meet a condition under the name of the property alone.
+    const askedOfProperty = new Map<string, string>();
+    for (const {
+      operand,
+      isOneOf,
+      startsWith,
+      calledOn,
+      hasProperty,
+      propertyMayBeTruthy,
+      objectNobodyKnowsIsWritten,
+    } of conditionsOf(builtin)) {
       if (calledOn !== null && !inheritsFrom(calledOn, builtin.holder)) {
         problems.add(
           null,
@@ -1175,6 +1183,15 @@ function checkConditions(model: TableModel, problems: Problems): void {
           `${builtin.text}: a condition is about the property ${hasProperty.text} of an operand or about its text`,
         );
         continue;
+      }
+      const asked = JSON.stringify([startsWith.map(name => name.text), propertyMayBeTruthy]);
+      const askedBefore = askedOfProperty.get(hasProperty.text) ?? asked;
+      askedOfProperty.set(hasProperty.text, askedBefore);
+      if (asked !== askedBefore) {
+        problems.add(
+          null,
+          `${builtin.text}: two conditions ask different things of the property ${hasProperty.text} of an operand`,
+        );
       }
       const isEverObject = builtin.overloads.some(overload => {
         const parameter = parameterAt(overload, operand);

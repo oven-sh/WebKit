@@ -673,6 +673,12 @@ export const whenPropertyOfOperandStartsWith = (
   property: string,
   ...prefixes: readonly string[]
 ): ConditionSpec => ({ operand: name, hasProperty: property, startsWith: prefixes });
+// For an option that the callee reads with ToBoolean alone: a literal that writes undefined, null, false, 0, NaN or "" under the name does not meet it.
+export const whenPropertyOfOperandMayBeTruthy = (name: OperandName, property: string): ConditionSpec => ({
+  operand: name,
+  hasProperty: property,
+  propertyMayBeTruthy: true,
+});
 export const whenBuildAdmitsRuntimeCode: ConditionSpec = { buildAdmitsRuntimeCode: true };
 export const whenCallRunsOtherCode: ConditionSpec = { callRunsOtherCode: true };
 export const whenObjectNobodyKnowsIsWritten: ConditionSpec = { objectNobodyKnowsIsWritten: true };

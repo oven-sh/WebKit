@@ -408,6 +408,7 @@ export interface ModelCondition {
   startsWith: readonly ModelName[];
   calledOn: ModelBuiltin | null;
   hasProperty: ModelName | null;
+  propertyMayBeTruthy: boolean;
   buildAdmitsRuntimeCode: boolean;
   callRunsOtherCode: boolean;
   objectNobodyKnowsIsWritten: boolean;
