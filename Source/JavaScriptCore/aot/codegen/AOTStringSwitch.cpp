@@ -273,7 +273,6 @@ private:
     {
         LBasicBlock holdsName = newBlock();
         LBasicBlock holdsOtherText = newBlock();
-        LBasicBlock comparesText = newBlock();
         ScopeFork fork = m_out.forkScope();
         branch(m_strings.holdsName(string), { normalEdge(holdsName), normalEdge(holdsOtherText) });
         m_out.appendToArm(holdsName, fork);
@@ -281,16 +280,18 @@ private:
         for (const SwitchCase* switchCase : cases)
             atoms.append(m_strings.branchOnAtomOfName(string, switchCase->string, switchCase->target));
         // The string holds the atom of no case. Its text is the text of no case only if each case has an atom that it could have held:
-        // while a slot is empty, the characters decide.
-        for (Pointer atom : atoms) {
+        // a slot that was read as empty is filled here, and the string is held against that atom. Its characters are never read.
+        for (size_t index = 0; index < cases.size(); ++index) {
+            LBasicBlock isEmpty = newBlock();
             LBasicBlock isFilled = newBlock();
-            m_out.branch(m_out.isNull(atom.value()), rareEdge(comparesText), normalEdge(isFilled));
-            m_out.appendToContinuation(isFilled);
+            ScopeFork forkAtSlot = m_out.forkScope();
+            m_out.branch(m_out.isNull(atoms[index].value()), rareEdge(isEmpty), normalEdge(isFilled));
+            m_out.appendToArm(isEmpty, forkAtSlot);
+            m_strings.branchOnAtomMadeForName(m_context, string, cases[index]->string, { cases[index]->target, normalEdge(isFilled) });
+            m_out.appendToJoin(isFilled, forkAtSlot);
         }
         m_out.jump(m_otherwise);
         m_out.appendToArm(holdsOtherText, fork);
-        m_out.jump(comparesText);
-        m_out.appendToJoin(comparesText, fork);
     }
 
     bool isOutsideLoops(BlockID block) { return block && !generator().isInLoop(block) && !generator().usesLoopForms(block) && !generator().isInRecursion(block); }

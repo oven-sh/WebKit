@@ -348,31 +348,41 @@ Pointer StringEmitter::branchOnAtomOfName(CellPointer string, StringID literal, 
     return atom;
 }
 
+void StringEmitter::branchOnAtomMadeForName(const OperationContext& context, CellPointer string, StringID literal, BranchTargets targets)
+{
+    // The slot keeps the atom for as long as the image lives: the next comparison with this name finds it there, whatever the answer is here.
+    Integer place(m_out.wideNumber(m_mentions.add(NumberSpace::NameHeader, literal)));
+    Pointer atom = callOperation<Pointer>(context, RuntimeOperation::AtomOfName, { place }, { .isOnRarePath = true });
+    branch(equal(Pointer(m_out.load64(string.value(), m_heaps.JSString_word)), atom), targets);
+}
+
 Condition StringEmitter::holdsName(CellPointer string)
 {
     return hasBits(loadByte(string, m_heaps.JSCell_typeInfoFlags), ConstantCellWords::flagsOfNamedText);
 }
 
-void StringEmitter::continueUnlessHoldsName(CellPointer string, StringID literal, BranchTargets targets, bool isString)
+void StringEmitter::continueUnlessHoldsName(const OperationContext& context, CellPointer string, StringID literal, BranchTargets targets, bool isString)
 {
     LBasicBlock named = newBlock();
     LBasicBlock unnamed = newBlock();
-    LBasicBlock comparesText = newBlock();
+    LBasicBlock isEmpty = newBlock();
     ScopeFork fork = m_out.forkScope();
     branch(holdsName(string), { normalEdge(named), normalEdge(unnamed) });
     m_out.appendToArm(named, fork);
     LBasicBlock isSamePointer = isString ? nullptr : newBlock();
-    Pointer atom = branchOnAtomOfName(string, literal, isString ? targets.taken : normalEdge(isSamePointer));
+    BlockEdge isEqual = isString ? targets.taken : normalEdge(isSamePointer);
+    Pointer atom = branchOnAtomOfName(string, literal, isEqual);
     // A string of this arm that has the literal's text holds the atom of the slot once the slot is filled: a text has one atom,
-    // and a constant cell of the image is made with the atom of its identifier. Against an empty slot a pointer proves nothing, so the text decides.
-    m_out.branch(m_out.isNull(atom.value()), normalEdge(comparesText), targets.notTaken);
+    // and a constant cell of the image is made with the atom of its identifier. Against an empty slot a pointer proves nothing,
+    // so the slot is filled first. The characters of a string of this arm are never read.
+    m_out.branch(m_out.isNull(atom.value()), rareEdge(isEmpty), targets.notTaken);
+    m_out.appendToContinuation(isEmpty);
+    branchOnAtomMadeForName(context, string, literal, { isEqual, targets.notTaken });
     if (!isString) {
         m_out.appendTo(isSamePointer);
         branch(hasCellType(string, StringType), targets);
     }
     m_out.appendToArm(unnamed, fork);
-    m_out.jump(comparesText);
-    m_out.appendToJoin(comparesText, fork);
 }
 
 bool StringEmitter::readsCharactersInLine(const OperationContext& context)
@@ -416,7 +426,7 @@ void StringEmitter::branchOnEqualsLiteral(const OperationContext& context, Compa
         if (known == StateOfKnowledge::Always && expectsName(context, text)) {
             if (operand == ComparedOperand::Value)
                 continueIf(isCell(Boxed(subject)), targets.notTaken);
-            continueUnlessHoldsName(operand == ComparedOperand::Value ? unboxCell(Boxed(subject)) : CellPointer(subject), literal, targets, operand == ComparedOperand::String || everyCellIsString);
+            continueUnlessHoldsName(context, operand == ComparedOperand::Value ? unboxCell(Boxed(subject)) : CellPointer(subject), literal, targets, operand == ComparedOperand::String || everyCellIsString);
         }
         branchOnEqualsLiteralByStub(context, operand, subject, literal, text, targets);
         return;
@@ -436,7 +446,7 @@ void StringEmitter::branchOnEqualsLiteral(const OperationContext& context, Compa
             string = unboxCell(boxed);
         }
         if (expectsName(context, text)) {
-            continueUnlessHoldsName(string, literal, targets, isString);
+            continueUnlessHoldsName(context, string, literal, targets, isString);
             leavesCharactersToStub = text.length() > maxCharactersNextToName;
         }
         else if (operand == ComparedOperand::String && mayBeNameInLoop(context, text)) {

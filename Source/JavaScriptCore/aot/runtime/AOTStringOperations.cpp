@@ -1692,6 +1692,13 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStringEqualsCharacters, size_t, (I
     return stringEqualsText(cellArgument<JSString>(cell, Entry::operationAOTStringEqualsCharacters), StringView(characters));
 }
 
+// Compiled code that holds a string against a name comes here when it has read the slot of the name as empty. From then on the slot holds the atom,
+// for as long as the image lives: the pointer in it tells whether a string that holds an atom has the name's text, and no comparison asks for that name again.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTAtomOfName, size_t, (Instance*, uint64_t placeOfSlot))
+{
+    return std::bit_cast<size_t>(&Image::current()->text().atom(static_cast<uint32_t>(placeOfSlot / sizeof(IdentifierSlot))));
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIntToString, JSCell*, (Instance* instance, uint64_t bits))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTIntToString);
