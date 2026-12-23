@@ -12,7 +12,7 @@
 # }
 # const c = new C();
 # Object.getOwnPropertyDescriptor(c, "y");
-# console.log(c.m(3, {}));
+# (globalThis as any).sink = c.m(3, {});
 # -- end of source
 # RUN: walk f2 mechanisms=all
 # STATISTIC: CallbackChainsFused >= 1
@@ -31,7 +31,7 @@ module m0 path="reproduction.ts" displayPath="reproduction.ts" body=f0 namespace
 module m1 path="/$bun/js/engine/ArrayPrototype.ts" displayPath="/$bun/js/engine/ArrayPrototype.ts" flags=[IsLibrary] namespaceLayout=L(m1)
 entry module=m0
 layout L0 kind=Instance name="C" module=m0 position=6 constructor=f1 fields=[{key="y" declared={type=number} flags=[IsRequired]}] place=6 ownFieldCount=1
-layout L1 module=m0 position=246 place=246
+layout L1 module=m0 position=261 place=261
 data d0 root=Object{layout=L1} module=m0
 data d1 root=Array{contents=number elements=[Number{value=1.5}]} module=m0
 variable g0 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=27
@@ -52,18 +52,16 @@ function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} res
     v12 = String string="y" @221
     v13 = Call v11, v10, v9, v12 calleeName="Object.getOwnPropertyDescriptor" @193
     v14 = Convert v13 declared={type=anything flags=[IsExpected]} @186
-    v15 = Builtin builtin=GlobalThis @227
-    v16 = PropGet v15 key="console" [isFreeName] @227
-    v17 = Convert v16 declared={type=builtin(Console) flags=[IsExpected]} @227
-    v18 = PropGet v17 key="log" @227
-    v19 = Convert v18 declared={type=builtin(ConsoleLog) flags=[IsExpected]} @227
-    v20 = PropGet v9 key="m" @239
-    v21 = Integer integer=3 @243
-    v22 = Data data=d0 @246
-    v23 = Call v20, v9, v21, v22 calleeKey="m" calleeName="c.m" @241
-    v24 = Call v19, v17, v23 calleeKey="log" calleeName="console.log" @235
-    v25 = Undefined @227
-    Return v25 @227
+    v15 = Builtin builtin=GlobalThis @228
+    v16 = PropGet v15 key="globalThis" [isFreeName] @228
+    v17 = Convert v16 declared={type=builtin(GlobalThis) flags=[IsExpected]} @228
+    v18 = PropGet v9 key="m" @254
+    v19 = Integer integer=3 @258
+    v20 = Data data=d0 @261
+    v21 = Call v18, v9, v19, v20 calleeKey="m" calleeName="c.m" @256
+    PropSet v17, v21 key="sink" @228
+    v23 = Undefined @228
+    Return v23 @228
 }
 function f1 name="C" module=m0 position=6 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
   b0(v0: anything):
