@@ -2305,6 +2305,15 @@ const BoyerMooreHorspoolTable<uint8_t>* Graph::tryAddStringSearchTable8(const St
         return nullptr;
     if (string.length() < minPatternLength)
         return nullptr;
+#if USE(BUN_JSC_ADDITIONS)
+    // The table is this compilation's, and its thread can let go of it after the VM has ended. So the key is no string over
+    // the characters of somebody else, such as an addon's: the pattern is short, and such a string gets a copy.
+    if (!AtomStringImpl::ownsCharacters(*string.impl())) [[unlikely]] {
+        return m_stringSearchTable8.ensure(StringView(string).toString(), [&]() {
+            return makeUnique<BoyerMooreHorspoolTable<uint8_t>>(string);
+        }).iterator->value.get();
+    }
+#endif
     return m_stringSearchTable8.ensure(string, [&]() {
         return makeUnique<BoyerMooreHorspoolTable<uint8_t>>(string);
     }).iterator->value.get();
