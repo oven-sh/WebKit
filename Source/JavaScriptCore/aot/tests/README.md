@@ -22,7 +22,7 @@ Every stage of the compiler reads and prints text, so a bug gets a test at the s
 | `machine/` | the back end: operations, register allocation, frames, bytes | `emit`, `allocate`, `frame`, `bytes` |
 | `compile/`, `image/` | a whole build, and what the image says | `compile`, `image` |
 | `answers/` | programs that run in the `jsc` shell | `run-in-shell` |
-| `host/` | the stand-in host's table of built-ins | |
+| `host/` | the stand-in host's table of built-ins, and the native tests that name its entries | |
 
 ## Build
 
