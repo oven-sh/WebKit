@@ -56,5 +56,3 @@ Vector<.*(appendSlowCase|expandCapacity)
 ^AOT::(imageWithClosureNumber|belongsToOtherImageSlow)$
 ^AOT::VMState::run$
 ^AOT::ClosureTable::closureIfCreated$
-^WTF::StringImpl::destroy$
-^AOT::ImageText::(atomSlow|publishUid|numberOfAtom|numberOfText|atomOfText)$
