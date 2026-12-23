@@ -1,6 +1,6 @@
 # Where this fork's tests differ from upstream's, and why
 
-`JSTests/`, `LayoutTests/js`, `LayoutTests/fast/regex` and the PerformanceTests collections are upstream's tests. This fork changes 141 of them and
+`JSTests/`, `LayoutTests/js`, `LayoutTests/fast/regex` and the PerformanceTests collections are upstream's tests. This fork changes 142 of them and
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
@@ -226,17 +226,48 @@ Rules for an edit to an upstream test:
 
 - Upstream since fe29e6680e: 40 methods are rows of the lazy static tables of `Array` (`isArray`, `of`, `fromAsync`), `Number`
   (`isInteger`), `Object` (`hasOwn`, `groupBy`), `Promise` (`try`), `RegExp` (`escape`) and `String.prototype` (32, from
-  `toString` to `toWellFormed`). A row is added to its holder at its first read, so the order of the holder's own keys
-  depends on what a program has read.
+  `toString` to `toWellFormed`). A row is added to its holder at its first read. The keys of the rows stand in front of
+  the keys of what `finishCreation()` makes, in the order of the table, and a read moves none of them. Once every row of
+  a holder is added (a copy of the holder with `Object.entries()` does that, and so does a `delete` of one row), the rows
+  stand behind the other keys: those that were read in the order of their first reads, then the rest.
 - Fork code: `finishCreation()` of `ArrayConstructor`, `NumberConstructor`, `ObjectConstructor`, `JSPromiseConstructor`,
   `RegExpConstructor` and `StringPrototype` makes these methods, in the order from before fe29e6680e. Their rows are not in
   the tables. The members that were rows before (`Array.from`, `Number.isNaN`, the HTML methods of `String.prototype`)
-  still are.
-- Why: the keys come as they did, whatever was read. And the ahead-of-time compiler repeats the first read of a row where
-  a program can list the keys of its holder (`InitializeBuiltin`, `aot/walk/AOTWalkBuiltins.cpp`): with these methods as
-  rows that is every first call of `trim()` or `charCodeAt()` in a function.
-- How to recognize it: a test lists the own keys of one of the six, and expects a method in the place of its row or behind
-  the keys that were there when it was first read.
+  still are. The 40 names are static atoms, so that no realm looks one of them up by text: 18 are entries of the fork, a
+  group of their own in `Source/WTF/wtf/text/AtomStrings.yaml`, and `Tools/Scripts/check-built-in-names-are-static-atoms.ts`
+  fails on a name that is given as text.
+- Why, first: what a program sees. The own keys of the six stand where they stood before fe29e6680e, whatever the program
+  has read, also behind a copy of the holder. And a first read of one of the 40 does no work: as a row it makes the
+  function, adds a key and gives the holder another `Structure` (measured for the rows: 8.7 to 9.1 thousand instructions,
+  one `Structure`, one `StructureRareData` and about 270 bytes for each first read). A realm pays for the 40 when it is
+  made instead: about 38 thousand instructions and 2.1 KB. So the rows are the cheaper form only for a realm that reads
+  fewer than five of the 40.
+- Why, second: the ahead-of-time compiler. A member that a static table adds at its first read is `isAddedAtFirstRead` in
+  the compiler's table of built-ins: every `Function` row is (`attributeWords` in
+  `aot/builtins/generator/collect-static-tables.ts`). The compiler counts each read and each call of such a member as its
+  first read, which gives the holder a key: `ScanOfBody::noteEffectsOf()` in `aot/facts/AOTScan.cpp` and
+  `CalleeSummarizerForLinkEffects::effectsOfCallItself()` in `aot/facts/AOTLinkEffects.cpp` add the bound of
+  `InitializeBuiltin` to it, a read and a write of `ExternalState`, and neither asks whether the program lists the keys of
+  the holder. So the compiler gives up what it knows about the holder's keys at every such call, and the code around the
+  call is not pure. With these 40 as rows, a chain of callbacks that call `trim()` was not fused and a loop over
+  `charCodeAt()` was not unrolled (in Bun, `test/aot/parallel/lists/callbacks-of-string-methods.mjs` and
+  `test/aot/parallel/turns-laid-out-that-are-come-back-to/a-wide-text-has-turns-of-its-own.ts` count them). Where a
+  program can list the keys, `aot/walk/AOTWalkBuiltins.cpp` also puts an `InitializeBuiltin` in front of the first read
+  in a function, and it takes the keys of every prototype object for listed.
+- These 40 are not all that the compiler's rule meets. 343 other functions of the engine and 134 of Bun are
+  `isAddedAtFirstRead` in the table that Bun's build generates (`aot_builtin_table.json`): `Date.prototype.getTime`,
+  `Number.prototype.toFixed`, `JSON.parse`, `Object.keys`, `Bun.file`. The engine's were rows before fe29e6680e as well. A
+  compiled program pays the same for a call of each of them, so more lines in `finishCreation()` are not the cure for
+  those.
+- When the rows can come back: when no read of a row can be observed, neither in the order of the own keys nor in what the
+  compiler takes a call to do, and when the rows cost a realm no more from its sixth first read on. Then the lines in the
+  six `finishCreation()`, the 18 names in `AtomStrings.yaml`, the fork's test and this section go.
+- The guard: `bun Tools/Scripts/aot/check-function-rows-of-static-tables.ts` fails when a static table has a function row
+  that `Tools/Scripts/aot/function-rows-of-static-tables-expected.txt` does not list. After a sync that is a member that
+  upstream added as a row or moved out of `finishCreation()`. A moved one belongs in this section.
+- How to recognize it: a test lists the own keys of one of the six, and expects a method in the place of its row: in
+  front of the keys that the holder is made with or, after a copy of the holder or a `delete` of a row, behind them in the
+  order of the reads.
 - Files (0). The fork's own test of it is `stress/bun-built-in-methods-are-made-with-their-holder.js`.
 
 ---
@@ -245,6 +276,7 @@ Rules for an edit to an upstream test:
 
 | file(s) | directive | reason |
 |---|---|---|
+| `stress/type-check-hoisting-array-check-contravened-by-other-callee.js` | `if $jitTests then defaultNoEagerRun(*NO_CJIT_OPTIONS) else skip end` (upstream: `defaultNoEagerRun`) | it expects `reoptimizationRetryCount()` of 0 for four functions. Beside a compiler thread, about one process in a hundred compiles `sumRowsOrSkip` with an array check that its rows then fail (`BadIndexingType` at bc#16, until the code is jettisoned), and the test reads 1: `bad value: 1 expected: 0`. 11 of 3,000 runs with the options of the `default` mode and the lto shell of Linux x64, 0 of 3,000 with `NO_CJIT_OPTIONS`. The directive is the one of upstream's other tests that count reoptimizations (`stress/reoptimize-from-loop-after-own-exits.js`) |
 | 35 × `stress/ffi-*.js` | `--useExecutableAllocationFuzz=false` added to `requireOptions` | the `ftl-eager-no-cjit` mode fails executable allocations at random; `bun:ffi`'s thunks have no fallback tier and throw `RangeError: Out of memory`. Same opt-out as `wasm-loop-consistency.js` |
 | `stress/taintedness-tracking-wasm-proxying.js`, `stress/wasm-funcref-table-grow-gc-marking-gap.js`, `stress/wasm-gc-structureid-cast-optimization.js`, `stress/wasm-table-constructor-wrapper-function-default.js` | `requireOptions("--useExecutableAllocationFuzz=false")` | since 328276@main a module allocates executable memory for its entry gates when it is instantiated (`CalleeGroup::tryCreateEntryGates()`), and a refusal is `LinkError: Out of executable memory`. Both are upstream's code. The `ftl-eager-no-cjit` mode refuses one such allocation in ten. 60 runs a file with the two fuzz options and the release shell of Linux x64: 13, 60, 5 and 10 fail with that message, and no run of the other stress tests that use WebAssembly. Same opt-out as upstream's `wasm-loop-consistency.js` and `wasm-error-message-cross-threads.js`. It goes when upstream's files have it, or when a group whose gates cannot be made runs without them |
 | `stress/sampling-profiler-bound-function-name.js` | `requireOptions("--useExecutableAllocationFuzz=false")` | with the DFG enabled it waits for the stack `foo < baz`, which exists only once the DFG has inlined the bound function. In the same mode, a process in which the compilations of `baz` and its caller fail sees `foo < bound foo < baz` for the 50 s the test allows itself |
@@ -278,9 +310,7 @@ Rules for an edit to an upstream test:
 
 Upstream's tests as upstream has them. A failure with the message given here is not a regression.
 
-| file | message | why |
-|---|---|---|
-| `stress/type-check-hoisting-array-check-contravened-by-other-callee.js` | `bad value: 1 expected: 0` at a line that asks `reoptimizationRetryCount()` | the test counts how often a function was optimized again. With a concurrent compile, one more exit can be taken before the code that the test expects is there. Seen once, on linux-arm64-hardened in the mode `bytecode-cache` |
+None at present.
 
 ---
 
@@ -290,6 +320,7 @@ Upstream's too, and run by the `test` job.
 
 | file | change | reason |
 |---|---|---|
+| `AtomString.cpp` | `WTF.AtomStringConcurrentAddAndRemoveInShards`, `.AtomStringAddedWhileItDiesOnAnotherThread`, `.StaticAtomStringsAreFoundOnEveryThread`, `.AtomStringHasAtomOfLengthAtLeastSeesEveryShard` and `.StripedUniquedStringTableShardsDoNotWaitForEachOther` are the fork's own, compiled only with `USE(BUN_JSC_ADDITIONS)` | they hold the atom table of the process to its shards (`StripedUniquedStringTable`, `wtf/text/UniquedStringTable.h`): one atom for a text whichever way and on whichever thread it is asked for, each static atom found in the shard of its hash, an atom gone from its shard with its last reference, `AtomStringImpl::hasAtomOfLengthAtLeast()` seeing every shard, and a thread inside the lock of one shard not holding up a thread in another. Upstream has one table and one lock |
 | `Threading.cpp` | `WTF_Thread.SchedulingAttributesFollowQOS` and `.HighPriorityThreadsRestoresClampWhenReenabled` are compiled only without `USE(BUN_JSC_ADDITIONS)` | on purpose, as in A: `Thread::updateSchedulingAttributes()` (`wtf/posix/ThreadingPOSIX.cpp`) does nothing on Linux, so a thread keeps the scheduling policy, nice level and utilization clamp of the process that embeds it. The tests expect upstream's mapping from QOS |
 | `StackTraceTest.cpp` | `StackTraceTest.StackTraceWorks` and `.CaptureStackTraceLimitAndSkip` are `DISABLED_` on Linux | the build, as in B: `DEFAULT_CFLAGS` in `Dockerfile` has `-fno-unwind-tables -fno-asynchronous-unwind-tables`, and glibc's `backtrace()` then returns its own frame alone |
 | `HashMap.cpp` | the two `WTF_HashMapBorrow.*` tests and the five `WTF_HashMapBorrowDeathTest.*` tests are compiled only without `USE(BUN_JSC_ADDITIONS)` | on purpose, as in A: `HashTable::setIsBorrowed()` (`wtf/HashTable.h`) is deleted and `crashIfBorrowed()` is a debug assertion there, because no code of WTF, JavaScriptCore or bmalloc borrows a hash table; a `Borrow` of a `HashMap` does not compile. The tests make one and expect a change of the map under it to crash. The two borrow tests of `RobinHoodHashMap.cpp` run as upstream's: `RobinHoodHashTable` has upstream's flag and its `RELEASE_ASSERT`. The guard goes when that block of `HashTable.h` goes |
@@ -316,6 +347,9 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 
 | file | what it holds the engine to |
 |---|---|
+| `stress/bun-name-of-a-key-cut-out-of-a-long-string-owns-its-characters.js` | the name that a property or a `Symbol.for()` symbol gets from a key that is a flat substring of a long string has characters of its own (`AtomStringImpl::ownsCharacters()`, `RegisteredSymbolImpl::create()`): in a snapshot of the heap the name's cell counts no more than a string of its text alone, where the key counts a part of the long string |
+| `stress/bun-code-under-a-scope-extension-is-compiled-for-it.js` | a program, an indirect eval and a Function that run under a scope extension of the global object (`$vm.evaluateWithScopeExtension`) are compiled for it: a bare call of a function found on the extension has the extension as `this`, also where the code cache has the text compiled without an extension (`SourceCodeFlags::taintedByWithScope`), where the program is handed over compiled, in a nested function that the parser skips through the `SourceProviderCache` (`Parser::parseFunctionInfo`), and where the disk cache of the program holds code without an extension (`CodeCacheMap::fetchFromDiskImpl`; the bytecode-cache run without `--forceDiskCache=true`) |
+| `wasm/gc/bun-ipint-array-get-set-with-aot.js` | with `--useAOT=1`, in a build without assertions, the 4-byte elements of a WebAssembly array begin behind the shape word of the cell, 4 bytes past `alignedOffsetOfData()`. IPInt's inline `array.get` and `array.set` know that offset alone and leave such an array to the slow path (`arrayGetSetMetadata()` in `wasm/WasmIPIntGenerator.cpp`). The test holds what they read and write against what `array.new_fixed`, `array.new_data`, `array.new` and `array.fill` wrote, at the first and the last index, for i32 and f32; an i64 array is the control |
 | `stress/bun-async-context-propagation.js` | the embedder's async-context slot is captured when a job is scheduled and current while it runs |
 | `stress/assignment-result-is-written-after-its-store.js` | the variable that takes the result of a compound or chained assignment gets it after the store: `o = (o.c += 1)` stores into the object |
 | `stress/assignment-to-own-name-of-sloppy-function-expression.js` | an assignment to the name of a sloppy function expression, which changes nothing, has its value |
@@ -401,8 +435,8 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/bun-return-address-of-function-is-signed.js` | with `ENABLE(RETURN_ADDRESS_SIGNING)` a function signs the return address that it saves in LLInt, Baseline, the DFG and the FTL alike: `$vm.returnAddressOfCallerIsSigned()` signs the address again and compares. Elsewhere, and on a processor without pointer authentication (`$vm.functionsSignReturnAddress()`), the test ends at once |
 | `stress/bun-return-address-with-wrong-signature-is-not-returned-to.js` | with `ENABLE(RETURN_ADDRESS_SIGNING)` a function does not return once a bit of the signature of its saved return address was flipped, in each of the four tiers: the run must crash. Where nothing is signed the test crashes by itself |
 | `stress/bun-frozen-array-push.js` | `push()` throws for an array that was frozen in place, with copy-on-write storage (`JSObject::tryFreezeArrayInPlace`), in every tier and with no arguments too: the DFG makes no `GetArrayLength` of that push (`ArrayPushIntrinsic` in `dfg/DFGByteCodeParser.cpp`) |
-| `stress/bun-frozen-array-does-not-convert-other-arrays.js` | a site that has seen a frozen array, which keeps its elements in copy-on-write storage (`JSObject::tryFreezeWithCopyOnWrite`; with `--keepDenseArraysDense=1`, `JSObject::tryFreezeArrayInPlace`), converts no array because of it: the other arrays keep their storage and their shape, the frozen one stays as it is and refuses a sloppy store, a strict store and `push()` in LLInt, Baseline, the DFG and the FTL, and the site is generic once a copy-on-write array has failed it, not compiled again and again (`ArrayMode::fromObserved` in `dfg/DFGArrayMode.cpp`, `ArrayProfileFlag::SpeculationFailedOnCopyOnWrite`). Upstream converts every array of such a site to SlowPutArrayStorage. Four older tests of the same rule are named as upstream names its tests: `stress/array-should-not-be-converted-to-array-storage-by-frozen-array.js`, `stress/array-should-not-be-converted-to-array-storage-by-frequent-frozen-arrays.js`, `stress/array-without-elements-should-not-be-converted-to-array-storage-by-frozen-array.js` and `stress/array-allocation-profile-should-not-select-array-storage.js` |
-| `stress/bun-built-in-methods-are-made-with-their-holder.js` | the 40 methods of section A17 are own properties of their holders from the start, in the places they had before fe29e6680e, and reading every one of them changes the own keys of no holder, in a second realm too |
+| `stress/bun-frozen-array-does-not-convert-other-arrays.js` | a site that has seen a frozen array, which keeps its elements in copy-on-write storage (`JSObject::tryFreezeWithCopyOnWrite`; with `--keepDenseArraysDense=1`, `JSObject::tryFreezeArrayInPlace`), converts no array because of it: the other arrays keep their storage and their shape, the frozen one stays as it is and refuses a sloppy store, a strict store and `push()` in LLInt, Baseline, the DFG and the FTL, and the site is generic once a frozen array has failed it, not compiled again and again (`ArrayMode::fromObserved` in `dfg/DFGArrayMode.cpp`, `ArrayProfileFlag::SpeculationFailedOnFrozenCopyOnWrite`). The site is compiled for its other arrays as if no frozen array had come. A literal has copy-on-write storage too and counts as at any other site (`ArrayProfileFlag::MayBeExtensibleCopyOnWriteInt32` and its two neighbours say which copy-on-write shapes arrays that are not frozen had): a site that got frozen arrays in its first tiers only is compiled once, for its literals and its writable arrays, whether it reads an element, reads the length or stores an element, and a literal that fails a site later does not make it generic. A frozen array that took a captured stack or a private field has left copy-on-write storage for plain array storage with a frozen sparse map (`JSObject::convertFrozenCopyOnWriteToArrayStorage`), and a site that it shares converts none of its other arrays (not an array that was frozen in place: `JSObject::moveFrozenElementsToSparseMap` gives it slow-put storage, as on main). Upstream converts every array of such a site to SlowPutArrayStorage. Four older tests of the same rule are named as upstream names its tests: `stress/array-should-not-be-converted-to-array-storage-by-frozen-array.js`, `stress/array-should-not-be-converted-to-array-storage-by-frequent-frozen-arrays.js`, `stress/array-without-elements-should-not-be-converted-to-array-storage-by-frozen-array.js` and `stress/array-allocation-profile-should-not-select-array-storage.js`, which has the allocation site of a frozen array that took a captured stack or a private field too |
+| `stress/bun-built-in-methods-are-made-with-their-holder.js` | `finishCreation()` of the six holders of section A17 makes the 40 methods. The test writes out the complete own keys of each holder twice: as `Reflect.ownKeys()` lists them in a realm where nothing was read (`createGlobalObject()`), with the 40 in the places that they have on the fork's main, and as it lists them once `Object.entries()` has copied the holder, which adds the rows that are left, behind the other keys. A realm where each of the 40 was read before the copy, the last one first, has the same keys behind the copy as a realm where none was. With one of the 40 as a row of a static table, the first list has it in front of the keys that the holder is made with, and the keys behind the copy are in the order of the reads |
 | `stress/bytecode-optimizer-generator-body-generated-again.js` | with `--useBytecodeOptimizer=1` the body of a generator or an async function keeps the same locals across a suspension each time its code is generated: a generator has the frame slots that its wrapper counted in the body's first code, so the body keeps the names of the scopes around it (`UnlinkedFunctionExecutable::parentDeclaredNames()`) and resolves them statically again after `$vm.deleteAllCodeWhenIdle()`, suspended or not yet started |
 | `stress/regexp-flat-program-builder-at-end-of-stack.js` | the builder of flat programs checks the stack: a deep nest of groups near the end of the stack is declined, and the process goes on |
 | `stress/regexp-image-start-search-large-minimum-size.js` | with `--useRegExpImageMode=1`: the search for a start reads inside the subject also where the minimum size of a match is 2^30 units |

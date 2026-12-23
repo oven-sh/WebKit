@@ -365,7 +365,10 @@ jobs:
         run: bun build --target=bun --outdir="$RUNNER_TEMP/bundles" offlineasm/asm.ts Scripts/postprocess-asm.ts
       - run: bun Tools/Scripts/aot/test-offlineasm-signing.ts
       - run: bun Tools/Scripts/aot/test-offlineasm-bti.ts
+      - run: bun Tools/Scripts/aot/check-function-rows-of-static-tables.ts
+      - run: python3 Tools/Scripts/aot/check-removable-definitions.py
       - run: bun Tools/Scripts/compare-jsc-generators.ts
+      - run: bun Tools/Scripts/check-built-in-names-are-static-atoms.ts
 
   # JavaScriptCore's own test suites (JSTests/, LayoutTests/js, the PerformanceTests collections), run by
   # Tools/Scripts/run-javascriptcore-tests with the jsc shell that a tested lane ships in its tarball's bin/, on a
