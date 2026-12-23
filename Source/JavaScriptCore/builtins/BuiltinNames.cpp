@@ -70,8 +70,27 @@ constinit const std::array<StaticSymbolIdentifier, static_cast<unsigned>(Private
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BuiltinNames);
 
+#if USE(BUN_JSC_ADDITIONS)
 BuiltinNames::BuiltinNames()
 {
+    // Allocated here and not when they are filled, because allocating may fail by then. Each has room for twice its
+    // entries: an add into a table of this kind moves a run of entries when the table is nearly full.
+    m_privateNameSet.reserveInitialCapacity(2 * static_cast<unsigned>(Symbols::PrivateNameIndex::Count));
+    m_wellKnownSymbolsMap.reserveInitialCapacity(2 * static_cast<unsigned>(Symbols::WellKnownSymbolIndex::Count));
+}
+
+// The body is that of upstream's constructor.
+void BuiltinNames::fillSets() const
+{
+    Locker locker { m_fillLock };
+    if (m_hasFilledSets.load(std::memory_order_relaxed))
+        return;
+    unsigned capacityOfSet = m_privateNameSet.capacity();
+    unsigned capacityOfMap = m_wellKnownSymbolsMap.capacity();
+#else
+BuiltinNames::BuiltinNames()
+{
+#endif
     static SymbolImpl::StaticSymbolImpl* const privateNames[] = {
         JSC_FOREACH_BUILTIN_FUNCTION_NAME(ADDRESS_OF_PRIVATE_NAME)
         JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(ADDRESS_OF_PRIVATE_NAME)
@@ -83,7 +102,39 @@ BuiltinNames::BuiltinNames()
     }
     JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY)
     m_privateNameSet.add(&static_cast<SymbolImpl&>(Symbols::dollarVMPrivateName));
+#if USE(BUN_JSC_ADDITIONS)
+    // A table that grew here has lost its reserve in the constructor, and then every fill pays for the growth.
+    RELEASE_ASSERT(m_privateNameSet.capacity() == capacityOfSet && m_wellKnownSymbolsMap.capacity() == capacityOfMap);
+    RELEASE_ASSERT(m_privateNameSet.capacity() >= 2 * m_privateNameSet.size());
+    if (m_externalSet)
+        fillExternalSet();
+    m_hasFilledSets.store(true, std::memory_order_release);
+#endif
 }
+
+#if USE(BUN_JSC_ADDITIONS)
+void BuiltinNames::registerExternalNames(PrivateNameSet& set, std::span<SymbolImpl::StaticSymbolImpl* const> names) const
+{
+    Locker locker { m_fillLock };
+    RELEASE_ASSERT(!m_externalSet);
+    m_externalSet = &set;
+    m_externalNames = names;
+    if (m_hasFilledSets.load(std::memory_order_relaxed))
+        fillExternalSet();
+}
+
+void BuiltinNames::fillExternalSet() const
+{
+    unsigned capacity = m_externalSet->capacity();
+    for (SymbolImpl::StaticSymbolImpl* name : m_externalNames) {
+        SymbolImpl* symbol = &static_cast<SymbolImpl&>(*name);
+        checkPublicToPrivateMapConsistency(m_privateNameSet, symbol);
+        checkPublicToPrivateMapConsistency(*m_externalSet, symbol);
+        m_externalSet->add(symbol);
+    }
+    RELEASE_ASSERT(m_externalSet->capacity() == capacity);
+}
+#endif
 
 const BuiltinNames& BuiltinNames::singleton()
 {
@@ -159,23 +210,23 @@ PrivateSymbolImpl* BuiltinNames::lookUpPrivateName(const PrivateNameSet& set, co
 SymbolImpl* BuiltinNames::lookUpWellKnownSymbol(std::span<const Latin1Character> characters) const
 {
     Latin1Buffer buffer { characters };
-    return lookUpWellKnownSymbolImpl(m_wellKnownSymbolsMap, buffer);
+    return lookUpWellKnownSymbolImpl(wellKnownSymbolsMap(), buffer);
 }
 
 SymbolImpl* BuiltinNames::lookUpWellKnownSymbol(std::span<const char16_t> characters) const
 {
     UTF16Buffer buffer { characters };
-    return lookUpWellKnownSymbolImpl(m_wellKnownSymbolsMap, buffer);
+    return lookUpWellKnownSymbolImpl(wellKnownSymbolsMap(), buffer);
 }
 
 SymbolImpl* BuiltinNames::lookUpWellKnownSymbol(const String& string) const
 {
     if (string.is8Bit()) {
         Latin1Buffer buffer { string.span8(), string.hash() };
-        return lookUpWellKnownSymbolImpl(m_wellKnownSymbolsMap, buffer);
+        return lookUpWellKnownSymbolImpl(wellKnownSymbolsMap(), buffer);
     }
     UTF16Buffer buffer { string.span16(), string.hash() };
-    return lookUpWellKnownSymbolImpl(m_wellKnownSymbolsMap, buffer);
+    return lookUpWellKnownSymbolImpl(wellKnownSymbolsMap(), buffer);
 }
 
 } // namespace JSC

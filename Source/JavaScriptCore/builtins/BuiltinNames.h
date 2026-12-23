@@ -29,6 +29,8 @@
 #include <JavaScriptCore/BytecodeIntrinsicRegistry.h>
 #include <JavaScriptCore/Identifiers.h>
 #include <JavaScriptCore/JSCBuiltins.h>
+#include <span>
+#include <wtf/Lock.h>
 #include <wtf/RobinHoodHashMap.h>
 #include <wtf/RobinHoodHashSet.h>
 #include <wtf/TZoneMalloc.h>
@@ -323,7 +325,32 @@ public:
     JS_EXPORT_PRIVATE static const BuiltinNames& singleton();
 
     // FIXME: Move WebCore's builtin private names into JSC so they live in m_privateNameSet.
+#if USE(BUN_JSC_ADDITIONS)
+    // The set and the map are filled at the first call of one of these two, which is the first lookup of a name by its
+    // text. The parse of a builtin looks names up, and so does the load of an image that lists a private name. A script
+    // that runs no builtin written in JavaScript, and an image that lists no private name, never fill them.
+    const PrivateNameSet& privateNameSet() const LIFETIME_BOUND
+    {
+        if (!hasFilledSets()) [[unlikely]]
+            fillSets();
+        return m_privateNameSet;
+    }
+    const WellKnownSymbolMap& wellKnownSymbolsMap() const LIFETIME_BOUND
+    {
+        if (!hasFilledSets()) [[unlikely]]
+            fillSets();
+        return m_wellKnownSymbolsMap;
+    }
+    bool hasFilledSets() const { return m_hasFilledSets.load(std::memory_order_acquire); }
+
+    // The set of the host's private names (VM::setExternalPrivateNameSet()) gets its names in the same fill, or here
+    // when the fill is over. The set has room for them already: the fill allocates nothing. One host registers, once,
+    // before it gives the set to a VM.
+    JS_EXPORT_PRIVATE void registerExternalNames(PrivateNameSet&, std::span<SymbolImpl::StaticSymbolImpl* const>) const;
+#else
     const PrivateNameSet& privateNameSet() const LIFETIME_BOUND { return m_privateNameSet; }
+    const WellKnownSymbolMap& wellKnownSymbolsMap() const LIFETIME_BOUND { return m_wellKnownSymbolsMap; }
+#endif
     JS_EXPORT_PRIVATE static PrivateSymbolImpl* lookUpPrivateName(const PrivateNameSet&, const String&);
     static PrivateSymbolImpl* lookUpPrivateName(const PrivateNameSet&, std::span<const Latin1Character>);
     static PrivateSymbolImpl* lookUpPrivateName(const PrivateNameSet&, std::span<const char16_t>);
@@ -346,8 +373,20 @@ public:
     const JSC::Identifier& stackPrivateName() const { return Identifiers::stackPrivateName(); }
 
 private:
+#if USE(BUN_JSC_ADDITIONS)
+    JS_EXPORT_PRIVATE void fillSets() const;
+    void fillExternalSet() const WTF_REQUIRES_LOCK(m_fillLock);
+
+    mutable PrivateNameSet m_privateNameSet;
+    mutable WellKnownSymbolMap m_wellKnownSymbolsMap;
+    mutable std::atomic<bool> m_hasFilledSets { false };
+    mutable Lock m_fillLock;
+    mutable PrivateNameSet* m_externalSet WTF_GUARDED_BY_LOCK(m_fillLock) { nullptr };
+    mutable std::span<SymbolImpl::StaticSymbolImpl* const> m_externalNames WTF_GUARDED_BY_LOCK(m_fillLock);
+#else
     PrivateNameSet m_privateNameSet;
     WellKnownSymbolMap m_wellKnownSymbolsMap;
+#endif
 };
 
 inline SymbolImpl* BuiltinNames::lookUpWellKnownSymbol(const Identifier& ident) const
