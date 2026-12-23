@@ -739,6 +739,17 @@ static int signalThatEndsListener(std::span<const uint8_t> code)
     return WEXITSTATUS(status);
 }
 
+// The signal of hlt, a privileged instruction outside the kernel: a general
+// protection fault, which FreeBSD raises as SIGBUS, and Darwin and Linux as
+// SIGSEGV.  Where unknown, as on Darwin.
+#if defined(SIGHLT)
+static constexpr int signalOfHalt = SIGHLT;
+#elif OS(FREEBSD)
+static constexpr int signalOfHalt = SIGBUS;
+#else
+static constexpr int signalOfHalt = SIGSEGV;
+#endif
+
 static void testTrapsEndListenerForBreakpoints()
 {
     WTF::fastDisableScavenger();
@@ -752,7 +763,7 @@ static void testTrapsEndListenerForBreakpoints()
     AOT_TEST_CHECK(!signalBehind([](CCallHelpers&) { }));
     AOT_TEST_CHECK(signalBehind([](CCallHelpers& jit) { jit.breakpoint(); }) == SIGILL);
     AOT_TEST_CHECK(signalBehind([](CCallHelpers& jit) { jit.oops(); }) == SIGILL);
-    AOT_TEST_CHECK(signalBehind(emitPadding) == (isX86_64() ? SIGSEGV : SIGILL));
+    AOT_TEST_CHECK(signalBehind(emitPadding) == (isX86_64() ? signalOfHalt : SIGILL));
 
     AOT_TEST_CHECK(!AssemblerPolicy::forJIT().trapsWithIllegalInstruction);
     AssemblerPolicy policy = AssemblerPolicy::forImage(StubOptions { }.targetFeatures);
