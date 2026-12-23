@@ -29,6 +29,7 @@ public:
 
     ParsedJSONValue parse(const uint8_t* start);
     ParsedJSONValue parseWholeSource(const uint8_t* start);
+    std::optional<size_t> parseLines(const uint8_t* start, MarkedArgumentBuffer& values);
 
     struct ParsedName {
         Identifier name;
@@ -45,6 +46,7 @@ public:
     uint32_t numberOfRecordsMade() const { return m_numberOfRecordsMade; }
     uint32_t numberOfOrdinaryObjectsMade() const { return m_numberOfOrdinaryObjectsMade; }
     uint32_t numberOfTransitionsCached() const { return m_numberOfTransitionsCached; }
+    uint32_t numberOfNamesLookedUp() const { return m_numberOfNamesLookedUp; }
 
 private:
     using Cursor = const uint8_t*;
@@ -52,6 +54,7 @@ private:
     uint32_t m_numberOfRecordsMade { 0 };
     uint32_t m_numberOfOrdinaryObjectsMade { 0 };
     uint32_t m_numberOfTransitionsCached { 0 };
+    uint32_t m_numberOfNamesLookedUp { 0 };
 
     static constexpr size_t inlineElementCapacity = 32;
 
@@ -71,11 +74,13 @@ private:
 
     ParsedJSONValue parseValue(Cursor);
     LearnedString* parseString(Cursor quote);
-    LearnedString* parseNonLatin1String(Cursor quote);
-    LearnedString* parseStringWithEscapes(Cursor quote, Cursor firstSpecial);
+    template<JSONSourceEncoding> ALWAYS_INLINE LearnedString* parseStringOfBytes(Cursor quote);
+    LearnedString* parseUTF8String(Cursor quote);
+    LearnedString* parseUTF16String(Cursor quote);
+    LearnedString* parseEncodedString(Cursor quote);
     LearnedString* parseLongString(Cursor quote, size_t length);
     LearnedString* parseUnknownString(Cursor quote, size_t length, uint64_t hash);
-    JSString* tryMakeLatin1String(std::span<const uint8_t> text);
+    JSString* tryMakePlainString(std::span<const uint8_t> text);
     LearnedString* unlearnedString(Cursor quote, const ParsedJSONString&);
     bool isLearnedString(const LearnedString&, Cursor value) const;
     ParsedJSONValue parseNumber(Cursor);
@@ -116,6 +121,7 @@ private:
     void* const m_stackLimit;
     uint32_t m_sourceNumber;
     bool m_copiesRepeatedValues;
+    bool m_addsTransitions { true };
     MarkedArgumentBufferWithSize<inlineElementCapacity> m_elements;
 };
 
@@ -174,14 +180,23 @@ public:
     static uint64_t hashOfShortString(uint64_t hash) { return (hash ^ hash >> 32) * 0x9E3779B97F4A7C15ULL; }
     JSString* findShortString(uint64_t hash, std::span<const uint8_t> text) const;
     void addShortString(uint64_t hash, JSString*);
-    uint16_t* predictions(JSONSourceEncoding encoding) { return encoding == JSONSourceEncoding::Latin1 ? m_predictions.data() : m_noPredictions.data(); }
+    uint16_t* predictions(JSONSourceEncoding encoding) { return encoding != JSONSourceEncoding::UTF16 ? m_predictions.data() : m_noPredictions.data(); }
     static unsigned indexOfPrediction(const LearnedName&);
     void set(LearnedString&, Cursor quote, size_t textLength, JSString*);
+    // The text of such a string is another string in UTF-8.
+    void forgetStringsBeyondASCII()
+    {
+        for (size_t word = 0; word < m_placesBeyondASCII.size(); ++word) {
+            for (uint64_t& places = m_placesBeyondASCII[word]; places; places &= places - 1)
+                m_strings[1 + word * 64 + std::countr_zero(places)] = { };
+        }
+    }
     void clear()
     {
         if (m_hasEntries)
             memset(static_cast<void*>(m_strings.data()), 0, sizeof(m_strings));
         m_hasEntries = false;
+        m_placesBeyondASCII = { };
         if (m_hasShortStrings)
             memset(static_cast<void*>(m_shortStrings.data()), 0, sizeof(m_shortStrings));
         m_hasShortStrings = false;
@@ -209,6 +224,7 @@ private:
 
     bool m_hasEntries;
     bool m_hasShortStrings;
+    std::array<uint64_t, capacity / 64> m_placesBeyondASCII;
     std::array<uint16_t, numberOfPredictions> m_predictions;
     std::array<uint16_t, numberOfPredictions> m_noPredictions;
     std::array<uint16_t, capacity> m_tags;

@@ -22,6 +22,7 @@ inline constexpr unsigned numberOfJSONShapeBits = 256;
 enum class JSONSourceEncoding : uint8_t {
     Latin1,
     UTF16,
+    UTF8, // Not all ASCII. Its strings get the width that they have when the text is decoded to UTF-16 first.
 };
 
 struct JSONWords {

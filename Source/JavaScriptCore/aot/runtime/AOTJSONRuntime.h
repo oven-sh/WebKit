@@ -24,6 +24,7 @@
 #include <utility>
 #include <wtf/FastMalloc.h>
 #include <wtf/HashMap.h>
+#include <wtf/MallocSpan.h>
 #include <wtf/MathExtras.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/RefPtr.h>
@@ -45,11 +46,23 @@ public:
     ~JSONRuntime();
 
     bool open(StringView text, JSONTextMemory, void* stackPointer);
+    bool open(std::span<const char8_t> utf8, void* stackPointer);
     void abandon();
 
     void clear();
 
     const StringImpl* wideText() const { return m_wideText.get(); }
+
+    // Room to decode a string of the open source in. It keeps what it held when it grows, and is empty if it cannot.
+    template<typename CharacterType> std::span<CharacterType> tryReserveDecodedCharacters(size_t count);
+
+    // LiteralParser is faster at names that no cache here holds, so it gets the lines that follow too many of those.
+    bool shouldParseLines(size_t length)
+    {
+        m_bytesOwedForNames -= std::min(m_bytesOwedForNames, length);
+        return m_bytesOwedForNames <= bytesThatMayBeOwedForNames;
+    }
+    void didLookUpNamesOfLines(size_t count) { m_bytesOwedForNames = std::min(m_bytesOwedForNames + count * bytesOwedPerName, maxBytesOwedForNames); }
 
     JSONValueParser::LearnedNames& learnedNames();
     JSONValueParser::LearnedStrings& learnedStrings();
@@ -96,6 +109,9 @@ private:
         uint32_t numberOfCollectionsWhenLastFound { 0 };
         uint64_t numberOfTimesAskedWhenLastFound { 0 };
     };
+    static constexpr size_t bytesOwedPerName = 1 * KB;
+    static constexpr size_t bytesThatMayBeOwedForNames = 1024 * bytesOwedPerName;
+    static constexpr size_t maxBytesOwedForNames = 8 * bytesThatMayBeOwedForNames;
     static constexpr size_t recordPlanCacheSize = 128;
     static constexpr uint32_t fewestRecordPlansLookedThrough = 256;
     using RecordPlanCache = std::array<CachedRecordPlan, recordPlanCacheSize>;
@@ -137,6 +153,8 @@ private:
     RefPtr<StringImpl> m_wideText;
     uint8_t* m_sourceCopy { nullptr };
     size_t m_sourceCapacity { 0 };
+    size_t m_bytesOwedForNames { 0 };
+    MallocSpan<uint8_t, BufferMalloc> m_decodedCharacters;
 };
 
 } } // namespace JSC::AOT

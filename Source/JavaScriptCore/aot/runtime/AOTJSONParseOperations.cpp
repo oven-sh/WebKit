@@ -46,6 +46,7 @@
 #include <utility>
 #include <wtf/FastFloat.h>
 #include <wtf/MathExtras.h>
+#include <wtf/SIMDUTF.h>
 #include <wtf/Scope.h>
 #include <wtf/text/ASCIIFastPath.h>
 #include <wtf/unicode/UTF8Conversion.h>
@@ -300,6 +301,8 @@ void JSONRuntime::end()
     words.sourceEnd = nullptr;
     words.sourceOwnerStackPointer = nullptr;
     words.canEndSourceInline = false;
+    if (m_decodedCharacters.sizeInBytes() > maxRetainedJSONSourceCapacity) [[unlikely]]
+        m_decodedCharacters = { };
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES void JSONRuntime::beginIn(const uint8_t* start, void* stackPointer, size_t length)
@@ -381,6 +384,31 @@ bool JSONRuntime::open(StringView text, JSONTextMemory memory, void* stackPointe
     return true;
 }
 
+bool JSONRuntime::open(std::span<const char8_t> utf8, void* stackPointer)
+{
+    if (!openLatin1(byteCast<Latin1Character>(utf8), stackPointer)) [[unlikely]]
+        return false;
+    JSONWords& words = m_instance.json;
+    if (simdutf::validate_ascii_with_errors(byteCast<char>(words.sourceStart), utf8.size()).error) {
+        words.sourceEncoding = JSONSourceEncoding::UTF8;
+        learnedStrings().forgetStringsBeyondASCII();
+    }
+    return true;
+}
+
+template<typename CharacterType>
+ALWAYS_INLINE std::span<CharacterType> JSONRuntime::tryReserveDecodedCharacters(size_t count)
+{
+    if (size_t size = count * sizeof(CharacterType); size > m_decodedCharacters.sizeInBytes()) [[unlikely]] {
+        auto larger = decltype(m_decodedCharacters)::tryMalloc(std::max(WTF::roundUpToPowerOfTwo(size), minJSONSourceCapacity));
+        if (!larger)
+            return { };
+        std::ranges::copy(m_decodedCharacters.span(), larger.mutableSpan().data());
+        m_decodedCharacters = WTF::move(larger);
+    }
+    return spanReinterpretCast<CharacterType>(m_decodedCharacters.mutableSpan());
+}
+
 void JSONRuntime::abandon()
 {
     if (m_instance.json.sourceOwnerStackPointer)
@@ -413,6 +441,11 @@ bool JSONSourceScope::open(StringView text, JSONTextMemory memory, void* stackPo
     return m_instance.json.runtime->open(text, memory, stackPointer);
 }
 
+bool JSONSourceScope::open(std::span<const char8_t> utf8, void* stackPointer)
+{
+    return m_instance.json.runtime->open(utf8, stackPointer);
+}
+
 JSONSourceScope::~JSONSourceScope()
 {
     if (m_isOpen)
@@ -427,6 +460,8 @@ const uint8_t* JSONSourceScope::start() const
 
 bool isLatin1AfterDecoding(const JSONWords& words, std::span<const uint8_t> characters)
 {
+    if (words.sourceEncoding == JSONSourceEncoding::UTF8)
+        return charactersAreAllASCII(characters);
     return !memchr(characters.data(), saturatedJSONCharacter, characters.size());
 }
 
@@ -436,26 +471,20 @@ std::span<const char16_t> original16BitCharacters(const JSONWords& words, std::s
     return { words.runtime->wideText()->span16().data() + (characters.data() - words.sourceStart), characters.size() };
 }
 
-static bool appendPlainCharacters(const JSONWords& words, StringBuilder& builder, std::span<const uint8_t> characters)
-{
-    switch (words.sourceEncoding) {
-    case JSONSourceEncoding::Latin1:
-        builder.append(byteCast<Latin1Character>(characters));
-        return true;
-    case JSONSourceEncoding::UTF16:
-        builder.append(original16BitCharacters(words, characters));
-        return true;
-    }
-    RELEASE_ASSERT_NOT_REACHED();
-}
-
 static JSString* tryMakeWideJSONString(VM& vm, std::span<const Latin1Character> latin1)
 {
-    Vector<char16_t, JSONCache::maxLongStringLength> wide;
-    if (!StringImpl::isValidLength<char16_t>(latin1.size()) || !wide.tryGrow(latin1.size()))
+    if (latin1.size() <= JSONCache::maxLongStringLength) {
+        std::array<char16_t, JSONCache::maxLongStringLength> buffer;
+        auto wide = std::span { buffer }.first(latin1.size());
+        WTF::copyElements(wide, latin1);
+        return vm.jsonCache().tryMakeJSString(vm, std::span<const char16_t> { wide });
+    }
+    std::span<char16_t> wide;
+    auto impl = StringImpl::tryCreateUninitialized(latin1.size(), wide);
+    if (!impl) [[unlikely]]
         return nullptr;
-    WTF::copyElements(wide.mutableSpan(), latin1);
-    return vm.jsonCache().tryMakeJSString(vm, wide.span());
+    WTF::copyElements(wide, latin1);
+    return jsNontrivialString(vm, String { impl.releaseNonNull() });
 }
 
 static JSString* tryMakeJSONStringOfWideSource(const JSONWords& words, VM& vm, std::span<const uint8_t> latin1)
@@ -465,63 +494,149 @@ static JSString* tryMakeJSONStringOfWideSource(const JSONWords& words, VM& vm, s
     return tryMakeWideJSONString(vm, byteCast<Latin1Character>(latin1));
 }
 
-const uint8_t* decodeJSONString(const JSONWords& words, const uint8_t* start, const uint8_t* cursor, StringBuilder& builder)
+// By the character after the backslash. 0 for `u`, and for what is no escape.
+static constexpr auto charactersOfJSONEscapes = [] {
+    std::array<uint8_t, 256> table { };
+    table['"'] = '"';
+    table['\\'] = '\\';
+    table['/'] = '/';
+    table['b'] = '\b';
+    table['f'] = '\f';
+    table['n'] = '\n';
+    table['r'] = '\r';
+    table['t'] = '\t';
+    return table;
+}();
+
+// Reads four bytes. False if they do not begin with a well-formed sequence of two or more.
+static ALWAYS_INLINE bool tryDecodeUTF8SequenceOfJSON(const uint8_t*& cursor, char16_t*& out)
 {
-    for (;;) {
-        if (cursor >= words.sourceEnd || !appendPlainCharacters(words, builder, { start, cursor }))
-            return nullptr;
-        if (*cursor == '"')
-            return cursor + 1;
-        unsigned length = *cursor == '\\' ? jsonEscapeLength(cursor) : 0;
-        if (!length)
-            return nullptr;
-        switch (cursor[1]) {
-        case 'b':
-            builder.append('\b');
-            break;
-        case 'f':
-            builder.append('\f');
-            break;
-        case 'n':
-            builder.append('\n');
-            break;
-        case 'r':
-            builder.append('\r');
-            break;
-        case 't':
-            builder.append('\t');
-            break;
-        case 'u':
-            builder.append(static_cast<char16_t>(toASCIIHexValue(cursor[2]) << 12 | toASCIIHexValue(cursor[3]) << 8 | toASCIIHexValue(cursor[4]) << 4 | toASCIIHexValue(cursor[5])));
-            break;
-        default:
-            builder.append(static_cast<Latin1Character>(cursor[1]));
-            break;
-        }
-        start = cursor + length;
-        if (start >= words.sourceEnd) [[unlikely]]
-            return nullptr;
-        cursor = findEndOfPlainJSONCharacters(start, words.sourceEnd);
+    static_assert(std::endian::native == std::endian::little);
+    uint32_t bytes = WTF::unalignedLoad<uint32_t>(cursor);
+    if ((bytes & 0xC0C0F0) == 0x8080E0) {
+        uint32_t character = (bytes & 0x0F) << 12 | (bytes & 0x3F00) >> 2 | (bytes & 0x3F0000) >> 16;
+        *out++ = character;
+        cursor += 3;
+        return character >= 0x800 && !U_IS_SURROGATE(character);
     }
+    if ((bytes & 0xC0E0) == 0x80C0) {
+        uint32_t character = (bytes & 0x1F) << 6 | (bytes & 0x3F00) >> 8;
+        *out++ = character;
+        cursor += 2;
+        return character >= 0x80;
+    }
+    uint32_t character = (bytes & 0x07) << 18 | (bytes & 0x3F00) << 4 | (bytes & 0x3F0000) >> 10 | (bytes & 0x3F000000) >> 24;
+    *out++ = U16_LEAD(character);
+    *out++ = U16_TRAIL(character);
+    cursor += 4;
+    return (bytes & 0xC0C0C0F8) == 0x808080F0 && character >= 0x10000 && character <= 0x10FFFF;
 }
 
-NEVER_INLINE ParsedJSONString makeJSONStringWithEscapes(Instance& instance, VM& vm, const uint8_t* afterQuote, const uint8_t* firstSpecial)
+template<JSONSourceEncoding encoding, typename CharacterType>
+static ParsedJSONString decodeJSONString(const JSONWords& words, VM& vm, const uint8_t* const afterQuote)
 {
-    StringBuilder builder(OverflowPolicy::RecordOverflow);
-    const uint8_t* end = decodeJSONString(instance.json, afterQuote, firstSpecial, builder);
-    if (!end || builder.hasOverflowed())
-        return { jsEmptyString(vm) };
+    constexpr size_t stride = SIMD::stride<uint8_t>;
+    // No byte gives more than one character, and a step reads and writes less than jsonSourcePadding of either.
+    constexpr size_t step = 2 * stride;
+    constexpr size_t lengthOfUnicodeEscape = 6;
+    static_assert(step + lengthOfUnicodeEscape <= jsonSourcePadding);
+    const ParsedJSONString failure { jsEmptyString(vm) };
+    const uint8_t* const sourceStart = words.sourceStart;
+    const char16_t* const wideSource = encoding == JSONSourceEncoding::UTF16 ? words.runtime->wideText()->span16().data() : nullptr;
+
+    const uint8_t* cursor = afterQuote;
+    for (size_t length = 0; cursor < words.sourceEnd;) {
+        auto room = words.runtime->tryReserveDecodedCharacters<CharacterType>(length + 2 * jsonSourcePadding);
+        if (room.empty()) [[unlikely]]
+            return failure;
+        CharacterType* out = room.data() + length;
+        const uint8_t* const limit = cursor + std::min<size_t>(words.sourceEnd - cursor, room.size() - length - jsonSourcePadding);
+        while (cursor < limit) {
+            auto copyStride = [&](size_t offset) ALWAYS_INLINE_LAMBDA {
+                auto input = SIMD::load(cursor + offset);
+                auto* bytes = reinterpret_cast<uint8_t*>(out + offset);
+                if constexpr (sizeof(CharacterType) == 1)
+                    SIMD::store(input, bytes);
+                else if constexpr (encoding != JSONSourceEncoding::UTF16) {
+                    SIMD::store(simde_vzip1q_u8(input, SIMD::splat<uint8_t>(0)), bytes);
+                    SIMD::store(simde_vzip2q_u8(input, SIMD::splat<uint8_t>(0)), bytes + stride);
+                }
+                return lanesOfSpecialJSONCharacters<encoding>(input);
+            };
+            constexpr unsigned bitsPerLane = SIMD::bitsPerLaneInMask<uint8_t>;
+            uint64_t first = copyStride(0);
+            uint64_t second = copyStride(stride);
+            if constexpr (encoding == JSONSourceEncoding::UTF16) {
+                // The original text has no padding.
+                if (size_t left = words.sourceEnd - cursor; left < step) [[unlikely]]
+                    memcpy(out, wideSource + (cursor - sourceStart), left * sizeof(char16_t));
+                else
+                    memcpy(out, wideSource + (cursor - sourceStart), step * sizeof(char16_t));
+            }
+            if (!(first | second)) {
+                cursor += step;
+                out += step;
+                continue;
+            }
+            size_t plain;
+            if constexpr (step * bitsPerLane <= 64)
+                plain = std::countr_zero(first | second << (stride * bitsPerLane % 64)) / bitsPerLane;
+            else
+                plain = (std::countr_zero(first) + (first ? 0 : std::countr_zero(second))) / bitsPerLane;
+            cursor += plain;
+            out += plain;
+
+            if (*cursor == '\\') {
+                do {
+                    if (uint8_t character = charactersOfJSONEscapes[cursor[1]]) [[likely]] {
+                        *out++ = character;
+                        cursor += 2;
+                        continue;
+                    }
+                    if (cursor[1] != 'u' || !isASCIIHexDigit(cursor[2]) || !isASCIIHexDigit(cursor[3]) || !isASCIIHexDigit(cursor[4]) || !isASCIIHexDigit(cursor[5])) [[unlikely]]
+                        return failure;
+                    char16_t character = toASCIIHexValue(cursor[2], cursor[3]) << 8 | toASCIIHexValue(cursor[4], cursor[5]);
+                    if constexpr (sizeof(CharacterType) == 1) {
+                        if (!WTF::isLatin1(character))
+                            return decodeJSONString<encoding, char16_t>(words, vm, afterQuote);
+                        *out++ = static_cast<uint8_t>(character);
+                    } else
+                        *out++ = character;
+                    cursor += lengthOfUnicodeEscape;
+                } while (*cursor == '\\' && cursor < limit);
+                continue;
+            }
+            if constexpr (encoding == JSONSourceEncoding::UTF8) {
+                if (!isASCII(*cursor)) {
+                    do {
+                        if (!tryDecodeUTF8SequenceOfJSON(cursor, out)) [[unlikely]]
+                            return failure;
+                    } while (!isASCII(*cursor) && cursor < limit);
+                    continue;
+                }
+            }
+            if (*cursor != '"' || cursor >= words.sourceEnd) [[unlikely]]
+                return failure;
+            JSString* string = vm.jsonCache().tryMakeJSString(vm, std::span<const CharacterType> { room.data(), out });
+            return string ? ParsedJSONString { string, cursor + 1 } : failure;
+        }
+        length = out - room.data();
+    }
+    return failure;
+}
+
+NEVER_INLINE ParsedJSONString makeDecodedJSONString(Instance& instance, VM& vm, const uint8_t* afterQuote)
+{
     // LiteralParser unescapes a string of 16-bit text into 16-bit characters, so a long one is 16-bit whatever its characters are.
-    JSString* string;
-    if (!builder.is8Bit())
-        string = vm.jsonCache().tryMakeJSString(vm, builder.span16());
-    else if (instance.json.sourceEncoding == JSONSourceEncoding::UTF16 && builder.length() > maxLengthOfJSONStringOfEitherWidth)
-        string = tryMakeWideJSONString(vm, builder.span8());
-    else
-        string = vm.jsonCache().tryMakeJSString(vm, builder.span8());
-    if (!string)
-        return { jsEmptyString(vm) };
-    return { string, end };
+    switch (instance.json.sourceEncoding) {
+    case JSONSourceEncoding::Latin1:
+        return decodeJSONString<JSONSourceEncoding::Latin1, Latin1Character>(instance.json, vm, afterQuote);
+    case JSONSourceEncoding::UTF16:
+        return decodeJSONString<JSONSourceEncoding::UTF16, char16_t>(instance.json, vm, afterQuote);
+    case JSONSourceEncoding::UTF8:
+        return decodeJSONString<JSONSourceEncoding::UTF8, char16_t>(instance.json, vm, afterQuote);
+    }
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 NEVER_INLINE ParsedJSONString makeUncachedJSONString(Instance& instance, VM& vm, const uint8_t* start)
@@ -532,10 +647,10 @@ NEVER_INLINE ParsedJSONString makeUncachedJSONString(Instance& instance, VM& vm,
     if (cursor >= words.sourceEnd) [[unlikely]]
         return { jsEmptyString(vm) };
     if (*cursor != '"') [[unlikely]]
-        return makeJSONStringWithEscapes(instance, vm, start, cursor);
+        return makeDecodedJSONString(instance, vm, start);
     if (!isLatin1(words, { start, cursor })) [[unlikely]] {
         if (words.sourceEncoding != JSONSourceEncoding::UTF16)
-            return makeJSONStringWithEscapes(instance, vm, start, cursor);
+            return makeDecodedJSONString(instance, vm, start);
         auto characters = original16BitCharacters(words, { start, cursor });
         std::span<char16_t> copy;
         auto impl = StringImpl::tryCreateUninitialized(characters.size(), copy);
@@ -717,7 +832,7 @@ ALWAYS_INLINE JSONValueParser::JSONValueParser(Instance& instance, VM& vm, JSGlo
     , m_sourceEnd(m_words.sourceEnd)
     , m_stackLimit(vm.stackLimit())
     , m_sourceNumber(m_learnedNames.beginSource(m_words.sourceEncoding))
-    , m_copiesRepeatedValues(m_words.sourceEncoding == JSONSourceEncoding::Latin1)
+    , m_copiesRepeatedValues(m_words.sourceEncoding != JSONSourceEncoding::UTF16)
 {
 }
 
@@ -733,6 +848,25 @@ ALWAYS_INLINE ParsedJSONValue JSONValueParser::parseWholeSource(const uint8_t* s
     if (!parsed.end || parsed.end > m_sourceEnd || (parsed.end != m_sourceEnd && skipWhitespace(parsed.end) != m_sourceEnd))
         return { };
     return parsed;
+}
+
+// The source is a copy, so zeros follow it.
+ALWAYS_INLINE std::optional<size_t> JSONValueParser::parseLines(const uint8_t* start, MarkedArgumentBuffer& values)
+{
+    DeferTerminationForAWhile deferTermination(m_vm);
+    // putDirect() makes fewer Structures for names that never come again.
+    m_addsTransitions = false;
+    for (Cursor cursor = start;;) {
+        ParsedJSONValue parsed = parseValue(cursor);
+        if (!parsed.end || parsed.end > m_sourceEnd || m_vm.traps().needsOutOfMemoryError()) [[unlikely]]
+            return std::nullopt;
+        values.appendWithCrashOnOverflow(parsed.value);
+        cursor = skipJSONWhitespaceCharacters(parsed.end);
+        if (cursor == m_sourceEnd)
+            return parsed.end - start;
+        if (cursor[-1] != '\n' && std::find(parsed.end, cursor, '\n') == cursor) [[unlikely]]
+            return std::nullopt;
+    }
 }
 
 ParsedJSONValue JSONValueParser::parseValue(Cursor cursor)
@@ -834,6 +968,10 @@ ALWAYS_INLINE void JSONValueParser::LearnedStrings::set(LearnedString& learned, 
     learned.afterText[1] = high;
     learned.head[0] = WTF::unalignedLoad<uint64_t>(quote) | low;
     learned.head[1] = WTF::unalignedLoad<uint64_t>(quote + sizeof(uint64_t)) | high;
+    if (((learned.head[0] & ~low) | (learned.head[1] & ~high)) & 0x8080808080808080) [[unlikely]] {
+        unsigned place = indexOf(learned) - 1;
+        m_placesBeyondASCII[place / 64] |= 1ULL << (place % 64);
+    }
     learned.string = string;
     learned.textLength = textLength;
     learned.next = nullptr;
@@ -857,20 +995,22 @@ ALWAYS_INLINE void JSONValueParser::LearnedStrings::addShortString(uint64_t hash
     m_shortStrings.data()[placeOfShortString(hash)].set(string, ShortString::tagOf(hash));
 }
 
-NEVER_INLINE auto JSONValueParser::parseNonLatin1String(Cursor quote) -> LearnedString*
+NEVER_INLINE auto JSONValueParser::parseUTF16String(Cursor quote) -> LearnedString*
 {
     if (auto cached = findCachedJSONString(m_words, m_vm, quote))
         return unlearnedString(quote, *cached);
     return unlearnedString(quote, makeUncachedJSONString(m_instance, m_vm, quote + 1));
 }
 
-NEVER_INLINE auto JSONValueParser::parseStringWithEscapes(Cursor quote, Cursor firstSpecial) -> LearnedString*
+NEVER_INLINE auto JSONValueParser::parseEncodedString(Cursor quote) -> LearnedString*
 {
-    return unlearnedString(quote, makeJSONStringWithEscapes(m_instance, m_vm, quote + 1, firstSpecial));
+    return unlearnedString(quote, makeDecodedJSONString(m_instance, m_vm, quote + 1));
 }
 
-ALWAYS_INLINE JSString* JSONValueParser::tryMakeLatin1String(std::span<const uint8_t> text)
+ALWAYS_INLINE JSString* JSONValueParser::tryMakePlainString(std::span<const uint8_t> text)
 {
+    if (m_words.sourceEncoding == JSONSourceEncoding::UTF8 && text.size() > maxLengthOfJSONStringOfEitherWidth)
+        return tryMakeWideJSONString(m_vm, byteCast<Latin1Character>(text));
     constexpr bool isSourceText = true;
     return m_cache.tryMakeJSString(m_vm, byteCast<Latin1Character>(text), isSourceText);
 }
@@ -878,7 +1018,7 @@ ALWAYS_INLINE JSString* JSONValueParser::tryMakeLatin1String(std::span<const uin
 NEVER_INLINE auto JSONValueParser::parseLongString(Cursor quote, size_t length) -> LearnedString*
 {
     Cursor start = quote + 1;
-    JSString* string = tryMakeLatin1String({ start, length });
+    JSString* string = tryMakePlainString({ start, length });
     return unlearnedString(quote, { string, string ? start + length + 1 : nullptr });
 }
 
@@ -896,7 +1036,7 @@ NEVER_INLINE auto JSONValueParser::parseUnknownString(Cursor quote, size_t lengt
         } else
             string->toAtomString(m_globalObject);
     } else
-        string = tryMakeLatin1String(text);
+        string = tryMakePlainString(text);
     if (!m_learnedStrings.wasSeen(hash))
         return unlearnedString(quote, { string, string ? start + length + 1 : nullptr });
     if (!string) [[unlikely]]
@@ -911,25 +1051,38 @@ NEVER_INLINE auto JSONValueParser::parseUnknownString(Cursor quote, size_t lengt
 NEVER_INLINE auto JSONValueParser::parseString(Cursor quote) -> LearnedString*
 {
     if (m_words.sourceEncoding != JSONSourceEncoding::Latin1) [[unlikely]]
-        return parseNonLatin1String(quote);
+        return m_words.sourceEncoding == JSONSourceEncoding::UTF8 ? parseUTF8String(quote) : parseUTF16String(quote);
+    return parseStringOfBytes<JSONSourceEncoding::Latin1>(quote);
+}
+
+NEVER_INLINE auto JSONValueParser::parseUTF8String(Cursor quote) -> LearnedString*
+{
+    return parseStringOfBytes<JSONSourceEncoding::UTF8>(quote);
+}
+
+template<JSONSourceEncoding encoding>
+ALWAYS_INLINE auto JSONValueParser::parseStringOfBytes(Cursor quote) -> LearnedString*
+{
     Cursor start = quote + 1;
-    Cursor end = findEndOfPlainJSONCharacters(start, m_sourceEnd);
+    Cursor end = findEndOfPlainJSONCharacters<encoding>(start, m_sourceEnd);
     if (end >= m_sourceEnd) [[unlikely]]
         return nullptr;
     if (*end != '"') [[unlikely]]
-        return parseStringWithEscapes(quote, end);
+        return parseEncodedString(quote);
     size_t length = end - start;
     if (length > LearnedStrings::maxLength) [[unlikely]]
         return parseLongString(quote, length);
     std::span text { start, length };
     uint64_t hash = LearnedStrings::hashOf(LearnedString::Key::of(text));
     LearnedString& learned = m_learnedStrings.at(hash);
-    bool isKnown = [&] {
+    bool isKnown = [&] ALWAYS_INLINE_LAMBDA {
         if (learned.textLength != length + 2 || !learned.matchesHead(quote))
             return false;
         if (learned.textLength <= LearnedString::headLength)
             return true;
         StringImpl* impl = learned.string->tryGetValueImpl();
+        if (encoding == JSONSourceEncoding::UTF8 && length > maxLengthOfJSONStringOfEitherWidth)
+            return impl && !impl->is8Bit() && equal(impl->span16().data(), byteCast<Latin1Character>(text));
         return impl && impl->is8Bit() && equal(impl->span8().data(), byteCast<Latin1Character>(text));
     }();
     if (!isKnown)
@@ -1188,7 +1341,7 @@ JSObject* JSONValueParser::copyOfArray(JSArray* source)
             return nullptr;
         if (value.isCell() && !value.asCell()->isString()) {
             value = copyOf(asObject(value.asCell()));
-            if (!value) [[unlikely]]
+            if (!value || m_vm.traps().needsOutOfMemoryError()) [[unlikely]]
                 return nullptr;
         }
         m_elements.append(value);
@@ -1200,7 +1353,7 @@ JSObject* JSONValueParser::copyOfArray(JSArray* source)
 
 NEVER_INLINE JSObject* JSONValueParser::copyOfObjectWithObjects(JSObject* source)
 {
-    if (currentStackPointer() < m_stackLimit) [[unlikely]]
+    if (currentStackPointer() < m_stackLimit || m_vm.traps().needsOutOfMemoryError()) [[unlikely]]
         return nullptr;
     if (auto* record = m_repeatedValues.findPlan(RepeatedValues::keyOf(source))) [[likely]] {
         JSObject* copy = ObjectBuilder::tryCopy(m_vm, *record->plan, source, record->fieldsWithObjects, [&](JSObject* object) {
@@ -1406,7 +1559,7 @@ auto JSONValueParser::findKnownMember(Structure* from, unsigned index, Cursor qu
     auto* entry = m_cache.findName(fromID, JSONCache::nameIndex(fromID), std::span<const Latin1Character> { byteCast<Latin1Character>(quote), jsonSourcePadding });
     if (!entry || entry->offset != memberPropertyOffset(index))
         return { };
-    if (m_words.sourceEncoding != JSONSourceEncoding::Latin1 && !entry->textIsASCII && !isShortTextLatin1AfterDecoding(quote, entry->textLength))
+    if (m_words.sourceEncoding != JSONSourceEncoding::Latin1 && !entry->textIsASCII && (m_words.sourceEncoding == JSONSourceEncoding::UTF8 || !isShortTextLatin1AfterDecoding(quote, entry->textLength)))
         return { };
     return { entry->to.get(), quote + entry->textLength };
 }
@@ -1429,7 +1582,7 @@ auto JSONValueParser::findOrAddMember(Structure* from, unsigned index, Cursor qu
         to = Structure::addPropertyTransitionToExistingStructure(from, name, 0, offset);
     bool isMadeNow = !to;
     if (!to) {
-        if (isValidOffset(from->get(m_vm, name)))
+        if (!m_addsTransitions || isValidOffset(from->get(m_vm, name)))
             return { };
         to = Structure::addNewPropertyTransition(m_vm, from, name, 0, offset);
     }
@@ -1524,6 +1677,7 @@ auto JSONValueParser::parseNameAndColon(const uint8_t* quote) -> ParsedName
 {
     if (*quote != '"') [[unlikely]]
         return { };
+    ++m_numberOfNamesLookedUp;
     ParsedName parsed;
     Cursor start = quote + 1;
     Cursor end = findEndOfPlainJSONCharacters(start, m_sourceEnd);
@@ -1533,7 +1687,7 @@ auto JSONValueParser::parseNameAndColon(const uint8_t* quote) -> ParsedName
         parsed.name = Identifier::fromString(m_vm, std::span<const Latin1Character> { byteCast<Latin1Character>(start), byteCast<Latin1Character>(end) });
         ++end;
     } else {
-        ParsedJSONString decoded = makeJSONStringWithEscapes(m_instance, m_vm, start, end);
+        ParsedJSONString decoded = makeDecodedJSONString(m_instance, m_vm, start);
         if (!decoded.end)
             return { };
         StringImpl* impl = decoded.string->tryGetValueImpl();
@@ -1557,7 +1711,7 @@ ParsedJSONValue JSONValueParser::parseRemainingMembers(JSObject* object, Cursor 
         if (!member.afterColon) [[unlikely]]
             return { };
         ParsedJSONValue parsed = parseValue(member.afterColon);
-        if (!parsed.end || parsed.end >= m_sourceEnd) [[unlikely]]
+        if (!parsed.end || parsed.end >= m_sourceEnd || m_vm.traps().needsOutOfMemoryError()) [[unlikely]]
             return { };
         if (std::optional<uint32_t> index = parseIndex(member.name)) {
             object->putDirectIndex(m_globalObject, *index, parsed.value);
@@ -1606,7 +1760,7 @@ NEVER_INLINE ParsedJSONValue JSONValueParser::parseArray(Cursor bracket, uint16_
                 parsed.end = end;
             else
                 parsed = parseValue(cursor);
-            if (!parsed.end || parsed.end >= m_sourceEnd) [[unlikely]]
+            if (!parsed.end || parsed.end >= m_sourceEnd || m_vm.traps().needsOutOfMemoryError()) [[unlikely]]
                 return { };
             m_elements.append(parsed.value);
             if (m_elements.hasOverflowed()) [[unlikely]]
@@ -1686,6 +1840,14 @@ NEVER_INLINE JSArray* JSONValueParser::createArraySlow(const JSValue* values, un
     return array;
 }
 
+static ALWAYS_INLINE void countEventsOfJSONParse(VM& vm, const JSONValueParser& parser)
+{
+    countEvent(vm, RuntimeCounterID::JSONParseFastPaths);
+    countEvent(vm, RuntimeCounterID::ObjectsParsedIntoRecords, parser.numberOfRecordsMade());
+    countEvent(vm, RuntimeCounterID::ObjectsParsedIntoOrdinaryObjects, parser.numberOfOrdinaryObjectsMade());
+    countEvent(vm, RuntimeCounterID::TransitionsCachedForParsedNames, parser.numberOfTransitionsCached());
+}
+
 template<typename Source>
 static ALWAYS_INLINE JSValue tryParse(JSGlobalObject* globalObject, size_t length, Source source, JSONTextMemory memory)
 {
@@ -1700,16 +1862,57 @@ static ALWAYS_INLINE JSValue tryParse(JSGlobalObject* globalObject, size_t lengt
     JSONValueParser parser(*instance, vm, globalObject);
     ParsedJSONValue parsed = parser.parseWholeSource(sourceScope.start());
     CLEAR_AND_RETURN_IF_EXCEPTION(scope, { });
-    countEvent(vm, RuntimeCounterID::JSONParseFastPaths);
-    countEvent(vm, RuntimeCounterID::ObjectsParsedIntoRecords, parser.numberOfRecordsMade());
-    countEvent(vm, RuntimeCounterID::ObjectsParsedIntoOrdinaryObjects, parser.numberOfOrdinaryObjectsMade());
-    countEvent(vm, RuntimeCounterID::TransitionsCachedForParsedNames, parser.numberOfTransitionsCached());
+    countEventsOfJSONParse(vm, parser);
     return parsed.end ? parsed.value : JSValue();
 }
 
 JSValue tryParseJSON(JSGlobalObject* globalObject, StringView text, JSONTextMemory memory)
 {
     return tryParse(globalObject, text.length(), text, memory);
+}
+
+// By a sample. From about an eighth on, simdutf decodes the whole text faster than decodeJSONString() does its strings.
+static bool hasManyBytesBeyondASCII(std::span<const char8_t> utf8)
+{
+    constexpr size_t numberOfSamples = 64;
+    size_t distance = std::max(utf8.size() / numberOfSamples, 4 * sizeof(uint64_t));
+    size_t words = 0;
+    size_t bytesBeyondASCII = 0;
+    for (size_t offset = 0; offset + sizeof(uint64_t) <= utf8.size(); offset += distance, ++words)
+        bytesBeyondASCII += std::popcount(WTF::unalignedLoad<uint64_t>(utf8.data() + offset) & 0x8080808080808080);
+    return bytesBeyondASCII > words;
+}
+
+std::optional<size_t> tryParseJSONLines(JSGlobalObject* globalObject, std::span<const char8_t> utf8, MarkedArgumentBuffer& values)
+{
+    // The copy of the text outlives the call.
+    constexpr size_t maxLength = 1 * MB - jsonSourcePadding;
+    Instance* instance = Instance::of(globalObject);
+    if (!instance || !instance->json.runtime || utf8.empty() || utf8.size() > maxLength)
+        return std::nullopt;
+    // Most chunks of a stream end in the middle of a line, and would be parsed twice.
+    if (char8_t last = utf8.back(); last != '\n' && last != '}' && last != ']')
+        return std::nullopt;
+    JSONRuntime& runtime = *instance->json.runtime;
+    if (!runtime.shouldParseLines(utf8.size()) || hasManyBytesBeyondASCII(utf8))
+        return std::nullopt;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSONSourceScope sourceScope(*instance, utf8);
+    if (!sourceScope)
+        return std::nullopt;
+    auto dropValues = makeScopeExit([&, sizeBefore = values.size()] {
+        values.shrink(sizeBefore);
+    });
+    JSONValueParser parser(*instance, vm, globalObject);
+    std::optional<size_t> end = parser.parseLines(sourceScope.start(), values);
+    RETURN_IF_EXCEPTION(scope, std::nullopt);
+    runtime.didLookUpNamesOfLines(parser.numberOfNamesLookedUp());
+    if (!end)
+        return std::nullopt;
+    dropValues.release();
+    countEventsOfJSONParse(vm, parser);
+    return end;
 }
 
 } } // namespace JSC::AOT
