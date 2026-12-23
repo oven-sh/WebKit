@@ -5268,6 +5268,11 @@ public:
         m_flags = key.m_flags.m_flags;
         m_hash = key.hash();
         m_functionConstructorParametersEndPosition = key.m_functionConstructorParametersEndPosition;
+#if USE(BUN_JSC_ADDITIONS)
+        // Not stored: see withScopeTaint().
+        m_flags ^= withScopeTaint(key);
+        m_hash ^= withScopeTaint(key);
+#endif
     }
 
     void decode(Decoder& decoder, SourceCodeKey& key) const
@@ -5279,15 +5284,32 @@ public:
         key.m_functionConstructorParametersEndPosition = m_functionConstructorParametersEndPosition;
     }
 
+    // The key that a lookup with `lookup` finds the payload under: the stored key, with the with-scope taint if `lookup` has it.
+    void decode(Decoder& decoder, SourceCodeKey& key, const SourceCodeKey& lookup) const
+    {
+        decode(decoder, key);
+        key.m_flags.m_flags |= withScopeTaint(lookup);
+        key.m_hash ^= withScopeTaint(lookup);
+    }
+
     bool scalarsMatch(const SourceCodeKey& key) const
     {
-        return m_hash == key.hash()
+        unsigned taint = withScopeTaint(key);
+        return m_hash == (key.hash() ^ taint)
             && m_sourceCode.length() == static_cast<int64_t>(key.length())
-            && m_flags == key.m_flags.m_flags
+            && m_flags == (key.m_flags.m_flags ^ taint)
             && m_functionConstructorParametersEndPosition == key.m_functionConstructorParametersEndPosition;
     }
 
 private:
+    // The bit of a key's flags, and so of its hash, that says the code has the with-scope taint
+    // (SourceCodeFlags::taintedByWithScope). A payload stores its key without the bit, and a key is compared with the
+    // stored one without it. So a payload is decoded for a key of either kind, and the code block that comes out says
+    // which kind of code it is (UnlinkedGlobalCodeBlock::lexicallyScopedFeatures). That way an embedder that was given
+    // a payload for a source (node:vm's cachedData) accepts it whether or not the realm that made it had a scope
+    // extension. Who needs code of one kind looks at the block: the CodeCache does (CodeCacheMap::fetchFromDiskImpl).
+    static unsigned withScopeTaint(const SourceCodeKey& key) { return key.m_flags.m_flags & SourceCodeFlags::taintedByWithScope; }
+
     CachedUnlinkedSourceCode m_sourceCode;
     CachedString m_name;
     unsigned m_flags;
@@ -5382,7 +5404,7 @@ private:
     bool isStillValid(Decoder& decoder, const SourceCodeKey& key) const
     {
         SourceCodeKey decodedKey;
-        m_key.decode(decoder, decodedKey);
+        m_key.decode(decoder, decodedKey, key);
         return decodedKey == key;
     }
 
@@ -5390,7 +5412,7 @@ private:
     {
         ASSERT(tag() == CachedCodeBlockTypeImpl<UnlinkedCodeBlockType>::tag);
         SourceCodeKey decodedKey;
-        m_key.decode(decoder, decodedKey);
+        m_key.decode(decoder, decodedKey, key);
         if (decodedKey != key)
             return nullptr;
         return m_codeBlock.decode(decoder);

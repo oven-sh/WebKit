@@ -107,8 +107,11 @@ JSObject* ProgramExecutable::initializeGlobalProperties(VM& vm, JSGlobalObject* 
     OptionSet<CodeGenerationMode> codeGenerationMode = globalObject->defaultCodeGenerationMode();
 #if USE(BUN_JSC_ADDITIONS)
     UnlinkedProgramCodeBlock* unlinkedCodeBlock = nullptr;
-    // The with-scope taint has to match too, as in the CodeCache's key: code generated without it gives a bare call an undefined
-    // `this`, and a scope extension needs the object the callee was found on. Strict mode, the other bit, comes from the parse.
+    // The precompiled block is used if the lookup could have returned it: the CodeCache's key (SourceCodeFlags) has the
+    // CodeGenerationMode and the with-scope taint of the executable. Code generated without the taint gives a bare call an
+    // undefined `this`, and under a scope extension the call needs the object its callee was found on. A block of the other
+    // kind is left alone, and the lookup finds or generates the one for this executable. Strict mode, the other bit of the
+    // features, comes from the parse.
     if (precompiled && precompiled->codeGenerationMode() == codeGenerationMode
         && (precompiled->lexicallyScopedFeatures() & TaintedByWithScopeLexicallyScopedFeature) == (lexicallyScopedFeatures() & TaintedByWithScopeLexicallyScopedFeature)) {
         unlinkedCodeBlock = precompiled;

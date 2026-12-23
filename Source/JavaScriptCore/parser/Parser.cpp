@@ -2658,10 +2658,22 @@ template <class TreeBuilder> bool Parser<LexerType>::parseFunctionInfo(TreeBuild
 
             SuperBinding functionSuperBinding = adjustSuperBindingForBaseConstructor(constructorKind, expectedSuperBinding, mode, cachedInfo->needsSuperBinding, cachedInfo->usesEval, cachedInfo->innerArrowFunctionFeatures);
 
+#if USE(BUN_JSC_ADDITIONS)
+            // Whether a function is in a `with` scope is a fact of the code around it, and one provider can be parsed for a
+            // scope extension of the global object one time and without one another time. So the taint is the one that
+            // this function's scope inherited in this parse, not the one of the parse that filled the cache. Strict mode
+            // stays the cache's: its directive can be in the body that is skipped here.
+            LexicallyScopedFeatures featuresOfSkippedFunction = static_cast<LexicallyScopedFeatures>((cachedInfo->lexicallyScopedFeatures() & ~TaintedByWithScopeLexicallyScopedFeature) | (functionScope->lexicallyScopedFeatures() & TaintedByWithScopeLexicallyScopedFeature));
+#endif
+
             functionInfo.body = context.createFunctionMetadata(
                 startLocation, endLocation, functionStart,
                 functionNameStart, parametersStart, static_cast<ImplementationVisibility>(cachedInfo->implementationVisibility),
+#if USE(BUN_JSC_ADDITIONS)
+                featuresOfSkippedFunction, constructorKind, functionSuperBinding,
+#else
                 cachedInfo->lexicallyScopedFeatures(), constructorKind, functionSuperBinding,
+#endif
                 cachedInfo->parameterCount,
                 mode, functionBodyType == ArrowFunctionBodyExpression);
             functionInfo.endOffset = cachedInfo->endFunctionOffset;
