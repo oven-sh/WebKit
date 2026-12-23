@@ -1,0 +1,311 @@
+# `[1.5].filter(f).reduce(g, 33)`, and g reads `this.y` behind a loop that has read it already: the two calls are walked as one loop (frame 1 is the helper of the chain, frame 2 is g in it).
+# There the read of y is a lone read: one operation that asks for the shape, loads, and may fail. So it may throw, and the walk leaves the one loop at it: the block ends, and the read gives no value.
+# The lone read is built all the same. No guess with arms is opened behind it on the block that has ended: no test can be built there, and the walk failed with "a guess is opened without a test".
+# The method goes on with the two calls as they are written.
+# -- source: reproduction.ts
+# class C {
+#   y = 32;
+#   m(n: number, out: any): number {
+#     for (; n > 0; n--) out.x = this.y;
+#     return [1.5].filter((p) => true).reduce((p, q) => this.y, 33);
+#   }
+# }
+# const c = new C();
+# Object.getOwnPropertyDescriptor(c, "y");
+# console.log(c.m(3, {}));
+# -- end of source
+# RUN: walk f2 mechanisms=all
+# STATISTIC: CallbackChainsFused >= 1
+# CHECK-LABEL: code f2:Body
+# CHECK: frame 1 callee=f9
+# CHECK: frame 2 callee=f5 {{*}}parent=1
+# CHECK: = CallDirect {{*}}function=f14
+# CHECK: = Call {{*}}calleeKey="reduce"
+# g walked by itself shows the lone read that the one loop is left at: the read that asks for the shape and loads from the slot
+# RUN(ALONE): walk f5 mechanisms=all
+# ALONE-LABEL: code f5:Body
+# ALONE: = GetSlot {{*}}key="y"{{*}}level=Expected
+# ALONE-NOT: = PropGet
+
+module m0 path="reproduction.ts" displayPath="reproduction.ts" body=f0 namespaceLayout=L(m0)
+module m1 path="/$bun/js/engine/ArrayPrototype.ts" displayPath="/$bun/js/engine/ArrayPrototype.ts" flags=[IsLibrary] namespaceLayout=L(m1)
+entry module=m0
+layout L0 kind=Instance name="C" module=m0 position=6 constructor=f1 fields=[{key="y" declared={type=number} flags=[IsRequired]}] place=6 ownFieldCount=1
+layout L1 module=m0 position=246 place=246
+data d0 root=Object{layout=L1} module=m0
+data d1 root=Array{contents=number elements=[Number{value=1.5}]} module=m0
+variable g0 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=27
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1 @0
+    v1 = NewClass v0 layout=L0 @0
+    PutModuleVariable v1 variable=g0 @0
+    v3 = NewClosure function=f2 @22
+    DefineMethod v1, v3 layout=L0 key="m" @22
+    v5 = FinishClass v1 layout=L0 @0
+    v6 = Convert v5 declared={type=f1 flags=[IsFromCompiler]} @0
+    v7 = Convert v5 declared={type=f1 flags=[IsFromCompiler]} @0
+    v8 = Construct v7 calleeName="C" @177
+    v9 = Convert v8 declared={type=undefined|null|L0 flags=[OmitsNull, OmitsUndefined]} illTypedCause=UnprovenCallee @177
+    v10 = Builtin builtin=Object @186
+    v11 = Builtin builtin=ObjectGetOwnPropertyDescriptor @186
+    v12 = String string="y" @221
+    v13 = Call v11, v10, v9, v12 calleeName="Object.getOwnPropertyDescriptor" @193
+    v14 = Convert v13 declared={type=anything flags=[IsExpected]} @186
+    v15 = Builtin builtin=GlobalThis @227
+    v16 = PropGet v15 key="console" [isFreeName] @227
+    v17 = Convert v16 declared={type=builtin(Console) flags=[IsExpected]} @227
+    v18 = PropGet v17 key="log" @227
+    v19 = Convert v18 declared={type=builtin(ConsoleLog) flags=[IsExpected]} @227
+    v20 = PropGet v9 key="m" @239
+    v21 = Integer integer=3 @243
+    v22 = Data data=d0 @246
+    v23 = Call v20, v9, v21, v22 calleeKey="m" calleeName="c.m" @241
+    v24 = Call v19, v17, v23 calleeKey="log" calleeName="console.log" @235
+    v25 = Undefined @227
+    Return v25 @227
+}
+function f1 name="C" module=m0 position=6 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L0 @6
+    v2 = NewObject v1 layout=L0 @6
+    v3 = Convert v2 declared={type=L0} @6
+    v4 = CallDirect v3 function=f3 @6
+    Return v3 @6
+}
+function f2 name="m" module=m0 position=22 kind=Method flags=[HasThis, IsChecked, HasExplicitName] length=2 thisType={type=L0} parameters=[{type=number}, {type=anything}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0, v1: number, v2: anything):
+    Jump -> next b1(v1) @59
+  b1(v3: number):
+    LoopHint @59
+    v5 = Integer @70
+    v6 = Greater v3, v5 @66
+    Branch v6 -> taken b2(), notTaken b3() @66
+  b2():
+    v7 = PropGet v0 key="y" @86
+    PropSet v2, v7 key="x" @78
+    v9 = Decrement v3 @73
+    v10 = Convert v9 declared={type=number} @73
+    Jump -> next b1(v10) @73
+  b3():
+    v11 = Data data=d1 @105
+    v12 = PropGet v11 key="filter" @105
+    v13 = NewClosure function=f4 @118
+    v14 = Call v12, v11, v13 calleeKey="filter" calleeName="filter" @111
+    v15 = Convert v14 declared={type=undefined|null|Array<number> flags=[OmitsNull, OmitsUndefined]} illTypedCause=FromLooseType @105
+    v16 = PropGet v15 key="reduce" @129
+    v17 = NewClosure v0 function=f5 @138
+    v18 = Integer integer=33 @156
+    v19 = Call v16, v15, v17, v18 calleeKey="reduce" calleeName="reduce" @131
+    ReturnCall v19 casts=[{declared={type=number}}, {declared={type=number}}] @131
+}
+function f3 module=m0 position=6 kind=Initializer flags=[HasThis, IsChecked, IsHiddenInStackTraces] thisType={type=L0} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0):
+    v1 = Convert v0 declared={type=object flags=[IsFromCompiler, IsClaim]} @6
+    v2 = Integer integer=32 @16
+    v3 = Convert v2 declared={type=number} @16
+    PropDefine v1, v3 key="y" @12
+    v5 = Undefined @6
+    Return v5 @6
+}
+function f4 module=m0 position=118 kind=Arrow flags=[IsChecked] length=1 thisType={type=anything} parameters=[{type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: number):
+    v1 = Boolean boolean=true @125
+    Return v1 @125
+}
+function f5 module=m0 position=138 kind=Arrow flags=[IsChecked] length=2 captures=[{type=L0 variableName="this"}] thisType={type=anything} parameters=[{type=number}, {type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0, v1: number, v2: number):
+    v3 = PropGet v0 key="y" @148
+    Return v3 @148
+}
+function f6 module=m0 role=Signature thisType={type=anything} results=[{type=anything}]
+function f7 module=m0 role=Signature thisType={type=anything} results=[{type=anything}]
+function f8 name="reduce" module=m1 position=2722 kind=Method role=Library flags=[HasThis, HasArgumentCount, IsChecked, HasExplicitName] length=1 enclosingRuntimeFunction=ArrayPrototypeReduceOfList thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: int[0, 4294967295], v2: anything, v3: anything):
+    Unreachable
+}
+function f9 name="chainToValue" module=m1 position=8927 kind=Method role=Library flags=[IsChecked, IsHiddenInStackTraces, HasExplicitName] length=6 enclosingRuntimeFunction=ArrayPrototypeChainToValue thisType={type=anything} parameters=[{type=anything}, {type=anything}, {type=anything}, {type=anything}, {type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: anything, v2: anything, v3: anything, v4: anything, v5: anything):
+    v6 = Undefined @8991
+    v7 = PropGet v0 key="length" @9052
+    v8 = ToLength v7 @9042
+    v9 = Integer @9079
+    v10 = Convert v9 declared={type=undefined|number} @9079
+    v11 = Integer @9101
+    v12 = Convert v11 declared={type=undefined|number} @9101
+    v13 = Integer @9124
+    v14 = Convert v13 declared={type=undefined|number} @9124
+    Jump -> next b1(v5, v10, v12, v14) @9131
+  b1(v15, v16: undefined|number, v17: undefined|number, v18: undefined|number):
+    LoopHint @9131
+    v20 = Less v16, v8 @9138
+    Branch v20 -> taken b2(), notTaken b13() @9138
+  b2():
+    v21 = Convert v0 declared={type=Array flags=[IsFromCompiler, IsClaim]} @9152
+    v22 = Convert v16 declared={type=int flags=[IsFromCompiler, IsClaim]} @9152
+    v23 = HasContiguousIndex v21, v22 @9152
+    v24 = ToBoolean v23 @9152
+    Branch v24 -> taken b3(| 0), notTaken b13() @9152
+  b3(v25):
+    v26 = Convert v0 declared={type=Array flags=[IsFromCompiler, IsClaim]} @9212
+    v27 = Convert v16 declared={type=int flags=[IsFromCompiler, IsClaim]} @9212
+    v28 = GetOwnContiguousIndex v26, v27 @9212
+    v29 = Integer integer=1 @9266
+    v30 = BitAnd v1, v29 @9258
+    v31 = ToBoolean v30 @9258
+    Branch v31 -> taken b4(| 0), notTaken b5(| 0) @9258
+  b4(v32):
+    v33 = Undefined @9300
+    v34 = Call v2, v33, v28, v16 @9288
+    v35 = ToBoolean v34 @9288
+    Branch v35 -> taken b6(v28), notTaken b12(v15, v17, v18) @9288
+  b5(v36):
+    v37 = Undefined @9400
+    v38 = Call v2, v37, v28, v16 @9388
+    Jump -> next b6(v38) @9378
+  b6(v39):
+    v40 = Integer integer=2 @9445
+    v41 = BitAnd v1, v40 @9437
+    v42 = ToBoolean v41 @9437
+    Branch v42 -> taken b7(| 0), notTaken b11(v39, v17) @9437
+  b7(v43):
+    v44 = ToNumeric v17 @9474
+    v45 = Increment v44 @9474
+    v46 = Convert v45 declared={type=undefined|number} @9474
+    v47 = Convert v44 declared={type=undefined|number} @9474
+    v48 = Integer integer=4 @9510
+    v49 = BitAnd v1, v48 @9502
+    v50 = ToBoolean v49 @9502
+    Branch v50 -> taken b8(| 0), notTaken b9(| 0) @9502
+  b8(v51):
+    v52 = Undefined @9549
+    v53 = Call v3, v52, v39, v47 @9536
+    v54 = ToBoolean v53 @9536
+    Branch v54 -> taken b10(v39), notTaken b12(v15, v46, v18) @9536
+  b9(v55):
+    v56 = Undefined @9666
+    v57 = Call v3, v56, v39, v47 @9653
+    Jump -> next b10(v57) @9643
+  b10(v58):
+    Jump -> next b11(v58, v46) @9643
+  b11(v59, v60: undefined|number):
+    v61 = Undefined @9738
+    v62 = Call v4, v61, v15, v59, v18 @9727
+    v63 = Increment v18 @9794
+    v64 = Convert v63 declared={type=undefined|number} @9794
+    Jump -> next b12(v62, v60, v64) @9794
+  b12(v65, v66: undefined|number, v67: undefined|number):
+    v68 = Increment v16 @9183
+    v69 = Convert v68 declared={type=undefined|number} @9183
+    Jump -> next b1(v65, v69, v66, v67) @9183
+  b13():
+    v70 = Less v16, v8 @9819
+    Branch v70 -> taken b14(), notTaken b15() @9819
+  b14():
+    v71 = ThrowNewError errorKind=TypeError message="Array.prototype.reduce callback must be a function" @9839
+    Unreachable @9839
+  b15():
+    Return v15 @9921
+}
+function f10 name="reduce" module=m1 position=12653 kind=Method role=Library flags=[HasThis, HasArgumentCount, IsChecked, HasExplicitName] length=1 enclosingRuntimeFunction=ArrayPrototypeReduce thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: int[0, 4294967295], v2: anything, v3: anything):
+    Unreachable
+}
+function f11 name="filter" module=m1 position=20486 kind=Method role=Library flags=[HasThis, IsChecked, HasExplicitName, IsAlwaysInlined] length=1 enclosingRuntimeFunction=ArrayPrototypeFilterOfList thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: anything, v2: anything):
+    Unreachable
+}
+function f12 name="filterFrom" module=m1 position=21352 kind=Method role=Library flags=[IsChecked, IsHiddenInStackTraces, HasExplicitName] length=7 enclosingRuntimeFunction=ArrayPrototypeFilterFrom thisType={type=anything} parameters=[{type=anything}, {type=anything}, {type=anything}, {type=anything}, {type=anything}, {type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: anything, v2: anything, v3: anything, v4: anything, v5: anything, v6: anything):
+    Unreachable
+}
+function f13 name="filterTruthy" module=m1 position=23141 kind=Method role=Library flags=[IsChecked, IsHiddenInStackTraces, HasExplicitName, IsAlwaysInlined] length=3 enclosingRuntimeFunction=ArrayPrototypeFilterTruthy thisType={type=anything} parameters=[{type=anything}, {type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: anything, v2: anything):
+    Unreachable
+}
+function f14 name="filter" module=m1 position=23763 kind=Method role=Library flags=[HasThis, IsChecked, HasExplicitName] length=1 enclosingRuntimeFunction=ArrayPrototypeFilter thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything, v1: anything, v2: anything):
+    v3 = Undefined @23786
+    v4 = ToObject v0 message="Array.prototype.filter requires that |this| not be null or undefined" @23848
+    v5 = PropGet v4 key="length" @23964
+    v6 = ToLength v5 @23954
+    v7 = TypeTest v1 testedType=function @23989
+    Branch v7 -> taken b1(| 0), notTaken b16(| 0) @23989
+  b1(v8):
+    v9 = NarrowByTest v1, v8 @23989
+    v10 = Integer @24166
+    v11 = Convert v10 declared={type=number flags=[IsFromCompiler, IsClaim]} @24145
+    v12 = Convert v6 declared={type=number flags=[IsFromCompiler, IsClaim]} @24145
+    v13 = ArraySpeciesCreate v11, v4, v12 @24145
+    v14 = Integer @24206
+    v15 = Convert v14 declared={type=undefined|number} @24206
+    v16 = HasJSType v4 @24240
+    v17 = ToBoolean v16 @24240
+    Branch v17 -> taken b2(| 0), notTaken b13(v15, v15) @24240
+  b2(v18):
+    v19 = HasJSType v13 @24261
+    v20 = ToBoolean v19 @24261
+    Branch v20 -> taken b3(| 0), notTaken b13(v15, v15) @24261
+  b3(v21):
+    v22 = Builtin builtin=Boolean [isNotReadFromHolder] @24308
+    v23 = StrictEq v9, v22 @24295
+    Branch v23 -> taken b4(), notTaken b5() @24295
+  b4():
+    v24 = CallDirect v4, v6, v13 function=f13 @24332
+    Return v13 @24389
+  b5():
+    Jump -> next b6(v15, v15) @24415
+  b6(v25: undefined|number, v26: undefined|number):
+    LoopHint @24415
+    v28 = Less v26, v6 @24422
+    Branch v28 -> taken b7(), notTaken b13(v26, v25) @24422
+  b7():
+    v29 = Convert v4 declared={type=Array flags=[IsFromCompiler, IsClaim]} @24436
+    v30 = Convert v26 declared={type=int flags=[IsFromCompiler, IsClaim]} @24436
+    v31 = HasContiguousIndex v29, v30 @24436
+    v32 = ToBoolean v31 @24436
+    Branch v32 -> taken b8(| 0), notTaken b13(v26, v25) @24436
+  b8(v33):
+    v34 = Convert v4 declared={type=Array flags=[IsFromCompiler, IsClaim]} @24497
+    v35 = Convert v26 declared={type=int flags=[IsFromCompiler, IsClaim]} @24497
+    v36 = GetOwnContiguousIndex v34, v35 @24497
+    v37 = Call v9, v2, v36, v26, v4 @24547
+    v38 = ToBoolean v37 @24547
+    Branch v38 -> taken b9(| 0), notTaken b12(v25) @24547
+  b9(v39):
+    v40 = Convert v13 declared={type=Array flags=[IsFromCompiler, IsClaim]} @24611
+    v41 = Convert v25 declared={type=int flags=[IsFromCompiler, IsClaim]} @24611
+    v42 = TryPutIndex v40, v41, v36 @24611
+    v43 = ToBoolean v42 @24611
+    Branch v43 -> taken b11(), notTaken b10(| 0) @24611
+  b10(v44):
+    v45 = Convert v13 declared={type=object flags=[IsFromCompiler, IsClaim]} @24670
+    ElemDefine v45, v25, v36 @24670
+    Jump -> next b11() @24670
+  b11():
+    v47 = Increment v25 @24730
+    v48 = Convert v47 declared={type=undefined|number} @24730
+    Jump -> next b12(v48) @24730
+  b12(v49: undefined|number):
+    v50 = Increment v26 @24467
+    v51 = Convert v50 declared={type=undefined|number} @24467
+    Jump -> next b6(v49, v51) @24467
+  b13(v52: undefined|number, v53: undefined|number):
+    v54 = GreaterEq v52, v6 @24779
+    Branch v54 -> taken b14(), notTaken b15() @24779
+  b14():
+    Return v13 @24807
+  b15():
+    v55 = CallDirect v4, v6, v9, v2, v13, v52, v53 function=f12 @24926
+    Return v13 @25006
+  b16(v56):
+    v57 = ThrowNewError errorKind=TypeError message="Array.prototype.filter callback must be a function" @24020
+    Unreachable @24020
+}
+runtimefunction id=ArrayPrototypeFilter function=f14
+runtimefunction id=ArrayPrototypeReduce function=f10
+runtimefunction id=ArrayPrototypeChainToValue function=f9 visibility=Private
+runtimefunction id=ArrayPrototypeFilterFrom function=f12 visibility=Private
+runtimefunction id=ArrayPrototypeFilterOfList function=f11
+runtimefunction id=ArrayPrototypeFilterTruthy function=f13 visibility=Private
+runtimefunction id=ArrayPrototypeReduceOfList function=f8
