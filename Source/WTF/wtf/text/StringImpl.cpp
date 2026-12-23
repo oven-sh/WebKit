@@ -177,6 +177,37 @@ NEVER_INLINE void StringImpl::destroy(StringImpl* stringImpl)
     StringImplHeaderMalloc::free(stringImpl);
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+// deref() comes here for the reference that may be the last one, in one of two states. Either it has counted the
+// reference down and the count is zero: nothing can raise it again, and the string is destroyed. Or it loaded a
+// count of one, which is the caller's reference, and left the count alone. Then the one load below decides, because
+// the count and the kind of the string are in the same word.
+//
+// A thread gets a reference from a thread that holds one, or from a table. The atom table and the symbol registry
+// hold their strings without a reference, and tryRef() takes one for whoever looks up the text, unless the count is
+// zero. So the count of an atom or a symbol goes down atomically: only that tells a thread in tryRef() whether it
+// got the string or the string is dying.
+//
+// A string that is neither an atom nor a symbol is in no table, and only a thread that holds a reference can put it
+// into one: the kind is set under the lock of the table. With one reference, nobody but the caller can reach such a
+// string any more, so it is destroyed with its count still at one, and its last deref() has no atomic subtract.
+NEVER_INLINE void StringImpl::derefSlowCase(StringImpl* stringImpl)
+{
+    auto currentState = stringImpl->state<MemoryOrder::Relaxed>();
+    ASSERT(!currentState.isStatic());
+    if (currentState.hasAtLeastOneRef()) {
+        // The caller's reference is still counted.
+        if (!currentState.hasOneRef() || (currentState.hashAndFlags & s_hashMaskStringKind)) {
+            auto oldState = State::fromBits(stringImpl->m_state.exchangeSub<MemoryOrder::Release>(s_refCountIncrementBits));
+            if (!oldState.hasOneRef())
+                return;
+        }
+    }
+
+    destroy(stringImpl);
+}
+#endif
+
 Ref<StringImpl> StringImpl::createWithoutCopyingNonEmpty(std::span<const char16_t> characters)
 {
     ASSERT(!characters.empty());

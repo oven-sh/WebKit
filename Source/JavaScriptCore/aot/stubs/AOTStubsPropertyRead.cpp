@@ -559,9 +559,13 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
     jit.jump().linkTo(askPropertyTable, &jit);
 }
 
+// StringImpl::ref(), for the name that a new entry of a property table holds. As there, the count of a static string is not written: the names of the
+// engine are static atoms that every thread uses.
 static void refName(StubAssembler& jit, GPRReg uid, GPRReg scratch, GPRReg otherScratch)
 {
     constexpr int32_t increment = 2;
+    constexpr int32_t staticFlag = StringImpl::refCountOfStaticString();
+    static_assert(hasOneBitSet(staticFlag) && StringImpl::State(staticFlag, 0).isStatic() && !StringImpl::State(increment, 0).isStatic());
     {
         Ref<StringImpl> sample = StringImpl::create("sample"_s);
         uint32_t count;
@@ -569,6 +573,7 @@ static void refName(StubAssembler& jit, GPRReg uid, GPRReg scratch, GPRReg other
         RELEASE_ASSERT(sample->hasOneRef() && count == increment);
     }
     const Address count(uid, StringImpl::refCountOffset());
+    Jump isStatic = jit.branchTest32(CCallHelpers::NonZero, count, TrustedImm32(staticFlag));
 #if CPU(X86_64)
     UNUSED_PARAM(scratch);
     UNUSED_PARAM(otherScratch);
@@ -580,6 +585,7 @@ static void refName(StubAssembler& jit, GPRReg uid, GPRReg scratch, GPRReg other
     jit.storeCond32(scratch, count, otherScratch);
     jit.branchTest32(CCallHelpers::NonZero, otherScratch).linkTo(again, &jit);
 #endif
+    isStatic.link(&jit);
 }
 
 static void addToDictionary(StubAssembler& jit, const ObjectLookupRegisters& r, EmptyWordsOfPropertyTable& emptyWords, GPRReg spare, JumpList& cannot)

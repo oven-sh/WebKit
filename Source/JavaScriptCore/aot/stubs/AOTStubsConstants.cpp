@@ -203,10 +203,14 @@ static void createLazyHeader(StubAssembler& jit, const LazyHeaderRegisters& r, u
 }
 
 // StringImpl::ref(), for the string that a new cell is about to hold: the cell drops one reference when it dies.
+// As there, the count of a static string is not written. The headers that an image makes are static, and so is the atom of a name of the engine.
 static void refHeader(StubAssembler& jit, GPRReg header, GPRReg address, GPRReg count, GPRReg status)
 {
     constexpr int32_t oneReference = 2;
+    constexpr int32_t staticFlag = StringImpl::refCountOfStaticString();
     static_assert(StringImpl::State(oneReference, 0).hasOneRef());
+    static_assert(hasOneBitSet(staticFlag) && StringImpl::State(staticFlag, 0).isStatic());
+    Jump isStatic = jit.branchTest32(CCallHelpers::NonZero, Address(header, StringImpl::refCountOffset()), TrustedImm32(staticFlag));
 #if CPU(X86_64)
     UNUSED_PARAM(address);
     UNUSED_PARAM(count);
@@ -221,6 +225,7 @@ static void refHeader(StubAssembler& jit, GPRReg header, GPRReg address, GPRReg 
     jit.storeCond32(count, Address(address), status);
     jit.branchTest32(CCallHelpers::NonZero, status).linkTo(again, &jit);
 #endif
+    isStatic.link(&jit);
 }
 
 template<typename Functor>

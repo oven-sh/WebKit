@@ -336,6 +336,11 @@ public:
 private:
     static constexpr uint64_t s_refCountIncrementBits = State(s_refCountIncrement, 0).bits();
 
+#if USE(BUN_JSC_ADDITIONS)
+    // The part of deref() that is not inlined: for the reference that may be the last one.
+    WTF_EXPORT_PRIVATE static void derefSlowCase(StringImpl*);
+#endif
+
     // Create a normal 8-bit string with internal storage (BufferInternal).
     enum Force8Bit { Force8BitConstructor };
     StringImpl(unsigned length, Force8Bit);
@@ -1426,6 +1431,13 @@ inline void StringImpl::ref()
 {
     STRING_STATS_REF_STRING(*this);
 
+#if USE(BUN_JSC_ADDITIONS)
+    // The count of a static string is never written. Every thread uses the same static atoms, and each write to
+    // one would take its cache line away from all the other threads.
+    if (isStatic())
+        return;
+#endif
+
 #if TSAN_ENABLED
     if (isStatic())
         return;
@@ -1436,6 +1448,14 @@ inline void StringImpl::ref()
 
 NODELETE inline bool StringImpl::tryRef()
 {
+#if USE(BUN_JSC_ADDITIONS)
+    // As in ref(). A static atom is an entry of the atom table for good, so every lookup of its text comes here.
+    if (isStatic())
+        return true;
+    // Only the count of an atom or a symbol is sure to reach zero before the string is destroyed (derefSlowCase()).
+    ASSERT(isAtom() || isSymbol());
+#endif
+
 #if TSAN_ENABLED
     if (isStatic())
         return true;
@@ -1460,6 +1480,18 @@ inline void StringImpl::deref()
 {
     STRING_STATS_DEREF_STRING(*this);
 
+#if USE(BUN_JSC_ADDITIONS)
+    // A static string is not counted. A string with one reference skips the atomic subtract below: derefSlowCase()
+    // destroys it as it is, unless it is of a kind that a table can still find.
+    auto currentState = state<MemoryOrder::Relaxed>();
+    if (currentState.isStatic())
+        return;
+    if (currentState.hasOneRef()) {
+        derefSlowCase(this);
+        return;
+    }
+#endif
+
 #if TSAN_ENABLED
     if (isStatic())
         return;
@@ -1470,7 +1502,12 @@ inline void StringImpl::deref()
     if (!oldState.hasOneRef())
         return;
 
+#if USE(BUN_JSC_ADDITIONS)
+    // The same call as above, so that the inlined code has one call: derefSlowCase() finds the count at zero.
+    derefSlowCase(this);
+#else
     StringImpl::destroy(this);
+#endif
 }
 
 template<typename SourceCharacterType>

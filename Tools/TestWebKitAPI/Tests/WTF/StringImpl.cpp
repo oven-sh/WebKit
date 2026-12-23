@@ -30,6 +30,7 @@
 #include <wtf/Hasher.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Threading.h>
+#include <wtf/text/AtomStrings.h>
 #include <wtf/text/ExternalStringImpl.h>
 #include <wtf/text/StringImplMallocWithBackgroundPrefault.h>
 #include <wtf/text/SymbolImpl.h>
@@ -1277,6 +1278,214 @@ TEST(WTF, SymbolRegistryConcurrentAddAndRemove)
         EXPECT_FALSE(SymbolRegistry::lookUp(*key.impl()));
         EXPECT_FALSE(SymbolRegistry::lookUpPrivate(*key.impl()));
     }
+}
+
+static StringImpl::StaticStringImpl staticStringThatThreadsShare { "StringImplStaticStringIsNotCounted" };
+
+// Bun: ref(), tryRef() and deref() return at once for a static string. Every thread uses the same static strings, and
+// a count that moved would be a write to memory that all of them read.
+TEST(WTF, StringImplStaticStringIsNotCounted)
+{
+    Ref madeStaticAtRunTime = StringImpl::createStaticStringImpl("StringImplStaticStringIsNotCounted, made at run time"_span);
+    const std::array<StringImpl*, 4> strings {
+        &static_cast<StringImpl&>(staticStringThatThreadsShare),
+        madeStaticAtRunTime.ptr(),
+        StringImpl::empty(),
+        WTF::AtomStrings::lengthAtom().impl(),
+    };
+    // The count and the static flag, as they are in the state word.
+    auto countOf = [](const StringImpl* string) {
+        return string->state<MemoryOrder::Relaxed>().refCount;
+    };
+    std::array<uint32_t, 4> countsBefore;
+    for (size_t i = 0; i < strings.size(); ++i) {
+        ASSERT_TRUE(strings[i]->isStatic());
+        countsBefore[i] = countOf(strings[i]);
+    }
+
+    constexpr unsigned threadCount = 4;
+    constexpr unsigned referencesPerThread = 1000;
+    std::latch allThreadsHoldTheirReferences { threadCount };
+    std::latch threadsMayDropTheirReferences { 1 };
+    std::atomic<unsigned> refusedCount { 0 };
+    Vector<Ref<Thread>> threads(ReserveCapacityTag { }, threadCount);
+    for (unsigned i = 0; i < threadCount; ++i) {
+        threads.append(Thread::create("StringImplStaticStringIsNotCounted"_s, [&] {
+            for (auto* string : strings) {
+                for (unsigned reference = 0; reference < referencesPerThread; ++reference) {
+                    if (reference % 2)
+                        string->ref();
+                    else if (!string->tryRef())
+                        ++refusedCount;
+                }
+            }
+            allThreadsHoldTheirReferences.count_down();
+            threadsMayDropTheirReferences.wait();
+            for (auto* string : strings) {
+                for (unsigned reference = 0; reference < referencesPerThread; ++reference)
+                    string->deref();
+            }
+        }));
+    }
+
+    allThreadsHoldTheirReferences.wait();
+    for (size_t i = 0; i < strings.size(); ++i)
+        EXPECT_EQ(countOf(strings[i]), countsBefore[i]);
+    threadsMayDropTheirReferences.count_down();
+    for (auto& thread : threads)
+        thread->waitForCompletion();
+
+    EXPECT_EQ(refusedCount.load(), 0u);
+    for (size_t i = 0; i < strings.size(); ++i)
+        EXPECT_EQ(countOf(strings[i]), countsBefore[i]);
+}
+
+// Bun: the last deref() of a string that is in no table destroys the string without counting the reference down, so
+// the count still reads one while the string gives back its characters. A symbol is counted down, as an atom is: those
+// are the two kinds of string that a table can hold (StringImpl::derefSlowCase()).
+TEST(WTF, StringImplOnlyReferenceIsNotCountedDown)
+{
+    static constexpr ASCIILiteral characters = "StringImplOnlyReferenceIsNotCountedDown"_s;
+    struct Seen {
+        StringImpl* string { nullptr };
+        StringImpl* symbol { nullptr };
+        unsigned callCount { 0 };
+        uint32_t countOfString { 0 };
+        uint32_t countOfSymbol { 0 };
+    };
+    // An external string calls its function while it is destroyed, to give back its characters.
+    auto createString = [](Seen& seen) {
+        Ref<StringImpl> string = ExternalStringImpl::create(characters.span8(), &seen, [](void* context, void*, unsigned) {
+            auto& seen = *static_cast<Seen*>(context);
+            ++seen.callCount;
+            seen.countOfString = seen.string->refCount();
+            if (seen.symbol)
+                seen.countOfSymbol = seen.symbol->refCount();
+        });
+        seen.string = string.ptr();
+        return string;
+    };
+
+    Seen seen;
+    {
+        Ref string = createString(seen);
+        {
+            Ref secondReference = string;
+        }
+        EXPECT_EQ(seen.callCount, 0u);
+        EXPECT_TRUE(string->hasOneRef());
+    }
+    EXPECT_EQ(seen.callCount, 1u);
+    EXPECT_EQ(seen.countOfString, 1u);
+
+    Seen seenBelowSymbol;
+    {
+        RefPtr<StringImpl> string = createString(seenBelowSymbol);
+        Ref symbol = SymbolImpl::create(*string);
+        seenBelowSymbol.symbol = symbol.ptr();
+        // From here on the symbol alone holds the string.
+        string = nullptr;
+        EXPECT_EQ(seenBelowSymbol.callCount, 0u);
+        EXPECT_TRUE(symbol->hasOneRef());
+    }
+    EXPECT_EQ(seenBelowSymbol.callCount, 1u);
+    EXPECT_EQ(seenBelowSymbol.countOfSymbol, 0u);
+    EXPECT_EQ(seenBelowSymbol.countOfString, 1u);
+}
+
+// Bun: a string that two threads hold can become an atom in place, by the hand of either. From then on the atom table
+// gives a reference to it to whoever asks for its text, so the last reference to it is counted down atomically, which
+// the last reference to a string that is in no table is not. Here one thread makes the string an atom while the other
+// drops a reference. Then the other thread drops the last reference while the first asks the table for the text: what
+// the table gives out has to be alive.
+TEST(WTF, StringImplSharedStringBecomesAtomWhileOtherHolderDrops)
+{
+    constexpr unsigned roundCount = 500;
+    // The text is long: a thread that asks the table for it compares the characters under the lock of the table, and
+    // in nearly every round the other thread drops the last reference during that time.
+    Vector<Latin1Character> characters(64 * KB, [](size_t) -> Latin1Character {
+        return 'a';
+    });
+    // What this thread asks the table with. It has its hash, so the table takes its lock at once.
+    Ref key = StringImpl::create(characters.span());
+    key->hash();
+
+    // For each step that this thread starts, the other thread drops one reference to sharedString. A thread polls for
+    // its turn, so that it acts within nanoseconds of the other one.
+    std::atomic<unsigned> stepsStarted { 0 };
+    std::atomic<unsigned> stepsFinished { 0 };
+    StringImpl* sharedString = nullptr;
+    bool isLastStep = false;
+    auto waitUntil = [](const auto& condition) {
+        for (unsigned polls = 0; !condition(); ++polls) {
+            if (polls > 100000)
+                Thread::yield();
+        }
+    };
+    Ref otherThread = Thread::create("StringImplSharedStringBecomesAtomWhileOtherHolderDrops"_s, [&] {
+        for (unsigned step = 1; ; ++step) {
+            waitUntil([&] {
+                return stepsStarted.load() == step;
+            });
+            if (isLastStep)
+                return;
+            sharedString->deref();
+            stepsFinished.store(step);
+        }
+    });
+    auto startStep = [&] {
+        ++stepsStarted;
+    };
+    auto waitForStep = [&] {
+        waitUntil([&] {
+            return stepsFinished.load() == stepsStarted.load();
+        });
+    };
+
+    unsigned failureCount = 0;
+    for (unsigned round = 0; round < roundCount && !failureCount; ++round) {
+        RefPtr<StringImpl> string = StringImpl::create(characters.span());
+        string->hash();
+        // The two references of the other thread.
+        string->ref();
+        string->ref();
+        sharedString = string.get();
+
+        // The other thread drops a reference while this one makes the string an atom.
+        startStep();
+        RefPtr<AtomStringImpl> atom = AtomStringImpl::add(string.get());
+        waitForStep();
+        if (atom.get() != string.get() || !string->isAtom() || string->refCount() != 3)
+            ++failureCount;
+        if (AtomStringImpl::lookUp(key.ptr()).get() != string.get())
+            ++failureCount;
+
+        // The other thread drops the last reference while this one asks the table for the text.
+        atom = nullptr;
+        string = nullptr;
+        startStep();
+        RefPtr<AtomStringImpl> found = AtomStringImpl::lookUp(key.ptr());
+        waitForStep();
+        if (found) {
+            // The table gave the atom out before its count reached zero, so the atom lives on with this reference.
+            if (AtomStringImpl::lookUp(key.ptr()).get() != found.get()) {
+                // The table has lost the string, so the string was destroyed, and this is a reference to freed memory.
+                ++failureCount;
+                static_cast<void>(found.leakRef());
+                break;
+            }
+            if (found.get() != sharedString || !found->hasOneRef())
+                ++failureCount;
+            found = nullptr;
+        }
+        if (AtomStringImpl::lookUp(key.ptr()))
+            ++failureCount;
+    }
+
+    isLastStep = true;
+    startStep();
+    otherThread->waitForCompletion();
+    EXPECT_EQ(failureCount, 0u);
 }
 
 } // namespace TestWebKitAPI
