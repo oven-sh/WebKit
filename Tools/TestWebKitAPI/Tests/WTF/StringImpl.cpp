@@ -661,7 +661,13 @@ TEST(WTF, StringImplStaticToAtomString)
     auto atomic = AtomStringImpl::add(&original);
     ASSERT_TRUE(atomic->isAtom());
     ASSERT_FALSE(atomic->isSymbol());
+#if USE(BUN_JSC_ADDITIONS)
+    // Bun: the atom of a static string lives as long as the atom table, and no thread counts it. Upstream's can die.
+    ASSERT_TRUE(atomic->isStatic());
+    ASSERT_NE(atomic.get(), &original);
+#else
     ASSERT_FALSE(atomic->isStatic());
+#endif
     ASSERT_FALSE(original.isSymbol());
     ASSERT_FALSE(original.isAtom());
     ASSERT_TRUE(original.isStatic());
