@@ -3257,16 +3257,30 @@ bool JSObject::tryFreezeWithCopyOnWrite(VM& vm)
 
 void JSObject::convertFrozenCopyOnWriteToArrayStorage(VM& vm)
 {
+    // suggestedArrayStorageTransition() chooses slow-put storage for an array whose structure may intercept indexed accesses. This array's
+    // structure says so since tryFreezeWithCopyOnWrite(), for the array's own read-only elements, and those are in the sparse map from here
+    // on. Unless something else asks for slow-put storage (the prototype chain, a realm that is having a bad time), the array gets plain
+    // array storage, as an array that is frozen by the generic steps has. An allocation site and an access site learn nothing from an array
+    // in plain array storage (ArrayAllocationProfile::updateProfile(), ArrayMode::fromObservedArrayModes()); from one in slow-put storage
+    // they learn to give that storage to their other arrays.
+    TransitionKind transition = suggestedArrayStorageTransition();
+    if (transition == TransitionKind::AllocateSlowPutArrayStorage && !mayBePrototype()) {
+        JSObject* prototype = getPrototypeDirect().getObject();
+        JSGlobalObject* globalObject = realmMayBeNull();
+        if (!(prototype && prototype->needsSlowPutIndexing()) && !(globalObject && globalObject->isHavingABadTime()))
+            transition = TransitionKind::AllocateArrayStorage;
+    }
+
     ArrayStorage* storage = nullptr;
     switch (indexingType()) {
     case ArrayWithInt32:
-        storage = convertInt32ToArrayStorage(vm);
+        storage = convertInt32ToArrayStorage(vm, transition);
         break;
     case ArrayWithDouble:
-        storage = convertDoubleToArrayStorage(vm);
+        storage = convertDoubleToArrayStorage(vm, transition);
         break;
     case ArrayWithContiguous:
-        storage = convertContiguousToArrayStorage(vm);
+        storage = convertContiguousToArrayStorage(vm, transition);
         break;
     default:
         RELEASE_ASSERT_NOT_REACHED();

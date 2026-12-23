@@ -44,20 +44,20 @@ ArrayMode ArrayMode::fromObserved(ArrayProfile profile, Array::Action action, bo
         return arrayMode;
 
     // A frozen array cannot be made writable. We avoid converting the other arrays of its site to the SlowPutArrayStorage that its read-only
-    // elements need (see fromObservedArrayModes()): the site is generic once a copy-on-write array has failed it.
-    if (profile.speculationFailedOnCopyOnWrite())
+    // elements need (see fromObservedArrayModes()): the site is generic once a frozen array has failed it.
+    if (profile.speculationFailedOnFrozenCopyOnWrite())
         return ArrayMode(Array::Generic, Array::NonArray, Array::AsIs, action).withProfile(profile, makeSafe);
 
-    // Until then it converts as if no frozen array had come, but not to a shape that only its copy-on-write arrays have: an array that was
-    // frozen without elements is Contiguous, whatever it was before.
-    profile.removeObservedArrayModes(ALL_COPY_ON_WRITE_ARRAY_MODES);
+    // Until then it is compiled for the other arrays, as if no frozen array had come. A copy-on-write shape counts if an array that can
+    // be made writable had it, as at any other site. One that only frozen arrays had does not: an array that was frozen without elements
+    // is Contiguous, whatever it was before, and a conversion that the other arrays do not need keeps their checks from being hoisted.
+    profile.removeObservedArrayModes(ALL_COPY_ON_WRITE_ARRAY_MODES & ~profile.observedExtensibleCopyOnWriteArrayModes());
     if (!profile.observedArrayModes()) {
         if (action == Array::Write)
             return ArrayMode(Array::SelectUsingArguments, Array::Array, Array::OutOfBounds, Array::Convert, action);
         return ArrayMode(Array::Generic, Array::NonArray, Array::AsIs, action).withProfile(profile, makeSafe);
     }
-    ArrayMode arrayModeOfOtherArrays = fromObservedArrayModes(profile, action, makeSafe);
-    return arrayModeOfOtherArrays.type() == arrayMode.type() ? arrayMode : arrayModeOfOtherArrays;
+    return fromObservedArrayModes(profile, action, makeSafe);
 }
 
 ArrayMode ArrayMode::fromObservedArrayModes(ArrayProfile profile, Array::Action action, bool makeSafe)

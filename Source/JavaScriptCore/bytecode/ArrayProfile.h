@@ -212,7 +212,12 @@ enum class ArrayProfileFlag : uint32_t {
     MayBeRegExpMatchesArray = 1 << 7,
     MayBeFrozenCopyOnWrite = 1 << 8,
     SpeculationFailedOnArrayStorage = 1 << 9,
-    SpeculationFailedOnCopyOnWrite = 1 << 10,
+    SpeculationFailedOnFrozenCopyOnWrite = 1 << 10,
+    // The copy-on-write shapes of the arrays that can still be made writable: a literal before the first store into it.
+    // A frozen array has a copy-on-write mode too, so m_observedArrayModes alone does not say whose it was.
+    MayBeExtensibleCopyOnWriteInt32 = 1 << 11,
+    MayBeExtensibleCopyOnWriteDouble = 1 << 12,
+    MayBeExtensibleCopyOnWriteContiguous = 1 << 13,
 };
 
 class ArrayProfile {
@@ -267,7 +272,18 @@ public:
     bool mayBeRegExpMatchesArray() const { return m_arrayProfileFlags.contains(ArrayProfileFlag::MayBeRegExpMatchesArray); }
     bool mayBeFrozenCopyOnWrite() const { return m_arrayProfileFlags.contains(ArrayProfileFlag::MayBeFrozenCopyOnWrite); }
     bool speculationFailedOnArrayStorage() const { return m_arrayProfileFlags.contains(ArrayProfileFlag::SpeculationFailedOnArrayStorage); }
-    bool speculationFailedOnCopyOnWrite() const { return m_arrayProfileFlags.contains(ArrayProfileFlag::SpeculationFailedOnCopyOnWrite); }
+    bool speculationFailedOnFrozenCopyOnWrite() const { return m_arrayProfileFlags.contains(ArrayProfileFlag::SpeculationFailedOnFrozenCopyOnWrite); }
+    ArrayModes observedExtensibleCopyOnWriteArrayModes() const
+    {
+        ArrayModes modes = 0;
+        if (m_arrayProfileFlags.contains(ArrayProfileFlag::MayBeExtensibleCopyOnWriteInt32))
+            modes |= CopyOnWriteArrayWithInt32ArrayMode;
+        if (m_arrayProfileFlags.contains(ArrayProfileFlag::MayBeExtensibleCopyOnWriteDouble))
+            modes |= CopyOnWriteArrayWithDoubleArrayMode;
+        if (m_arrayProfileFlags.contains(ArrayProfileFlag::MayBeExtensibleCopyOnWriteContiguous))
+            modes |= CopyOnWriteArrayWithContiguousArrayMode;
+        return modes;
+    }
 
     UTF8CString briefDescription(CodeBlock*);
     UTF8CString briefDescriptionWithoutUpdating();
