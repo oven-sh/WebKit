@@ -49,6 +49,7 @@ struct PackedPair {
 TEST(WTF_Packed, StructSize)
 {
 #if ASAN_ENABLED && OS(LINUX)
+    // Bun: packed pointers are whole and aligned here, for LeakSanitizer. Upstream expects 1 and 12.
     EXPECT_EQ(alignof(PackedPair), alignof(void*));
     EXPECT_EQ(sizeof(PackedPair), 2 * sizeof(void*));
 #else
@@ -101,6 +102,7 @@ TEST(WTF_Packed, AssignAndGet)
 TEST(WTF_Packed, PackedAlignedPtr)
 {
 #if ASAN_ENABLED && OS(LINUX)
+    // Bun: packed pointers are whole here, for LeakSanitizer. Upstream expects at most 5 or 6 bytes.
     EXPECT_EQ(sizeof(PackedAlignedPtr<PackableUint8, 256>), sizeof(void*));
 #else
     {
