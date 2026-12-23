@@ -480,7 +480,6 @@ DecoderStringTable::Record DecoderStringTable::record(uint32_t ordinal) const
     Record result;
     result.length = header[0] & 0x7fffffffu;
     result.is8Bit = header[0] >> 31;
-    static_assert(recordHashOffset == sizeof(header[0]));
     result.hash = header[1];
     result.characters = std::bit_cast<const uint8_t*>(header + 2);
     size_t byteLength = static_cast<size_t>(result.length) * (result.is8Bit ? sizeof(Latin1Character) : sizeof(char16_t));
@@ -543,23 +542,12 @@ ALWAYS_INLINE void DecoderStringTable::prefetchTarget(uint32_t ordinal) const
         __builtin_prefetch(m_bytes.data() + offset); // the record
 }
 
-ALWAYS_INLINE std::optional<uint32_t> DecoderStringTable::prefetchLookup(uint32_t ordinal) const
+ALWAYS_INLINE void DecoderStringTable::prefetchLookup(uint32_t ordinal) const
 {
     if (ordinal >= m_count)
-        return std::nullopt;
-    if (uintptr_t slot = m_slots[ordinal]) {
-        if (isCell(slot))
-            __builtin_prefetch(impl(slot), 1); // atomFor's isAtom() and ref()
-        return std::nullopt;
-    }
-    size_t offset = offsets()[ordinal];
-    if (offset > m_bytes.size() || m_bytes.size() - offset < recordHashOffset + sizeof(uint32_t))
-        return std::nullopt;
-    uint32_t hash;
-    std::memcpy(&hash, m_bytes.data() + offset + recordHashOffset, sizeof(hash)); // without record()'s checks: a bad record only wastes a prefetch here
-    if (!AtomStringImpl::isValidPrecomputedHash(hash))
-        return std::nullopt;
-    return hash;
+        return;
+    if (uintptr_t slot = m_slots[ordinal]; isCell(slot))
+        __builtin_prefetch(impl(slot), 1); // atomFor's isAtom() and ref()
 }
 
 #if USE(BUN_JSC_ADDITIONS)
@@ -579,17 +567,8 @@ static ALWAYS_INLINE void prefetchStringTargets(const DecoderStringTable& table,
 template<typename OrdinalAt>
 static ALWAYS_INLINE void prefetchStringLookups(const DecoderStringTable& table, unsigned begin, unsigned end, const OrdinalAt& ordinalAt)
 {
-    // The atom table is the process's and behind a lock: its buckets are prefetched a burst at a time, not a string at a time.
-    std::array<unsigned, DecoderStringTable::prefetchWindow> hashes;
-    unsigned count = 0;
-    for (unsigned i = begin; i < end; ++i) {
-        if (std::optional<uint32_t> hash = table.prefetchLookup(ordinalAt(i)))
-            hashes[count++] = *hash;
-        if (count == hashes.size() || (count && i + 1 == end)) {
-            AtomStringImpl::prefetchTableForHashes(std::span { hashes }.first(count));
-            count = 0;
-        }
-    }
+    for (unsigned i = begin; i < end; ++i)
+        table.prefetchLookup(ordinalAt(i));
 }
 #endif
 
@@ -627,12 +606,10 @@ Ref<AtomStringImpl> DecoderStringTable::atomFor(VM& vm, uint32_t ordinal)
 {
     RELEASE_ASSERT(ordinal < m_count);
     uintptr_t& slot = m_slots[ordinal];
-    m_atomForCalls++;
     if (slot) [[likely]] {
         StringImpl* existing = impl(slot);
         if (existing->isAtom()) [[likely]]
             return *static_cast<AtomStringImpl*>(existing);
-        m_atomsPromoted++;
         Ref<AtomStringImpl> atom = AtomStringImpl::add(existing).releaseNonNull(); // makes `existing` the atom unless one already exists
         if (atom.ptr() != existing) {
             if (isCell(slot))
@@ -645,7 +622,6 @@ Ref<AtomStringImpl> DecoderStringTable::atomFor(VM& vm, uint32_t ordinal)
         }
         return atom;
     }
-    m_atomsCreated++;
     Record r = record(ordinal);
     Ref<AtomStringImpl> atom = r.is8Bit
         ? atomize(std::span { std::bit_cast<const Latin1Character*>(r.characters), r.length }, r.hash)
@@ -4485,8 +4461,8 @@ ALWAYS_INLINE void CachedCodeBlock<CodeBlockType>::decode(Decoder& decoder, Unli
 {
     const Layout& layout = tail.layout;
     // See prefetchStringTableSlots(): the constant pool's and the identifier table's first windows had their slots
-    // prefetched before the cell was constructed. Their targets go now, ahead of the atom-table reserve and the pool's
-    // allocation; the identifiers' lookups after the pool, ahead of the rest.
+    // prefetched before the cell was constructed. Their targets go now, ahead of the pool's allocation; the identifiers'
+    // lookups after the pool, ahead of the rest.
     const DecoderStringTable* strings = decoder.stringsToPrefetch();
 #if USE(BUN_JSC_ADDITIONS)
     auto identifierOrdinals = stringOrdinals(at<CachedIdentifier>(layout, layout.identifiers));
@@ -4497,10 +4473,6 @@ ALWAYS_INLINE void CachedCodeBlock<CodeBlockType>::decode(Decoder& decoder, Unli
         prefetchStringTargets<DecoderStringTable::PrefetchFor::Atom>(*strings, 0, identifiersHead, identifierOrdinals);
     }
 #endif
-    // Let the atom table grow once for this block rather than as its identifiers trickle in. With a shared string table
-    // string constants never enter it (jsStringFor) and most identifiers are already atoms after the first modules.
-    if (unsigned expected = strings ? strings->expectedAtomTableInserts(layout.identifiers.count) : layout.identifiers.count + layout.constants.count; expected >= 64)
-        AtomStringImpl::reserveTableCapacity(expected);
     if (layout.constants.count) {
         codeBlock.m_constantRegisters = FixedVector<WriteBarrier<Unknown>>(layout.constants.count);
         CachedJSValuePool::decode(decoder, at<uint8_t>(layout, layout.constants), layout.constants.count, codeBlock.m_constantRegisters.mutableSpan().data(), &codeBlock, strings ? HeadPrefetch::All : HeadPrefetch::None);

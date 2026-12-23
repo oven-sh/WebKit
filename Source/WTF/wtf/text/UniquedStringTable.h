@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include <array>
 #include <wtf/CompactPtr.h>
 #include <wtf/HashSet.h>
 #include <wtf/Lock.h>
@@ -110,15 +111,11 @@ public:
         m_table.remove(iterator);
     }
 
-    // Bun: for what AtomStringImpl does with the whole table (reserveTableCapacity(), prefetchTableForHashes(),
-    // hasAtomOfLengthAtLeast()). The lock is held while the functor runs. No iterator and no entry of the table may
-    // leave the functor.
-    template<typename Functor>
-    auto withLockedTable(NOESCAPE const Functor& functor)
-    {
-        Locker locker { m_lock };
-        return functor(m_table);
-    }
+#if USE(BUN_JSC_ADDITIONS)
+    // The shards of a StripedUniquedStringTable (below) are tables of this class. It fills them when it is constructed,
+    // and it walks them under their locks.
+    template<typename, unsigned> friend class StripedUniquedStringTable;
+#endif
 
 #if ASSERT_ENABLED
     bool contains(StringImpl* string)
@@ -173,5 +170,129 @@ private:
     Lock m_lock;
     StringTableImpl m_table WTF_GUARDED_BY_LOCK(m_lock);
 };
+
+#if USE(BUN_JSC_ADDITIONS)
+
+// 2^shardCountLog2 tables, each with a lock of its own. A string is in the table that the top bits of its hash name, so
+// threads that add, look up and remove different strings seldom wait for each other. The functions are those of
+// UniquedStringTable and answer as they do there. Each takes the hash of its string before any lock, and then the lock of
+// one shard: an entry is removed from the shard that it was added to, and no thread ever holds two of the locks.
+template<typename ImplType, unsigned shardCountLog2>
+class StripedUniquedStringTable {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(StripedUniquedStringTable);
+    WTF_MAKE_NONCOPYABLE(StripedUniquedStringTable);
+public:
+    using Table = UniquedStringTable<ImplType>;
+    using StringEntry = typename Table::StringEntry;
+    using StringTableImpl = typename Table::StringTableImpl;
+
+    static constexpr unsigned shardCount = 1u << shardCountLog2;
+
+    // A table takes the index of a string from the low bits of its hash, and the status byte from the 7 bits above the
+    // index. The top bits are the last that the table of a shard comes to use as it grows.
+    static constexpr unsigned shardIndexForHash(unsigned hash)
+    {
+        // Masked: a hash that a caller read from a file can have bits above those of a hash.
+        return (hash >> (hashBits - shardCountLog2)) & (shardCount - 1);
+    }
+
+    StripedUniquedStringTable() { }
+
+    template<typename T, typename HashTranslator>
+    Ref<ImplType> add(const T& value)
+    {
+        Hashed<T> key { value, HashTranslator::hash(value) };
+        return shardForHash(key.hash).template add<Hashed<T>, HashedTranslator<T, HashTranslator>>(key);
+    }
+
+    template<typename OnNewEntry>
+    Ref<ImplType> addExisting(StringImpl& string, NOESCAPE const OnNewEntry& onNewEntry)
+    {
+        return shardForHash(string.hash()).addExisting(string, onNewEntry);
+    }
+
+    template<typename OnNewEntry>
+    Ref<ImplType> addExisting(Ref<StringImpl>&& string, NOESCAPE const OnNewEntry& onNewEntry)
+    {
+        Table& shard = shardForHash(string->hash());
+        return shard.addExisting(WTF::move(string), onNewEntry);
+    }
+
+    template<typename T, typename HashTranslator>
+    RefPtr<ImplType> lookUp(const T& value)
+    {
+        Hashed<T> key { value, HashTranslator::hash(value) };
+        return shardForHash(key.hash).template lookUp<Hashed<T>, HashedTranslator<T, HashTranslator>>(key);
+    }
+
+    RefPtr<ImplType> lookUp(StringImpl& string)
+    {
+        return shardForHash(string.hash()).lookUp(string);
+    }
+
+    void remove(ImplType* string)
+    {
+        shardForHash(string->existingHash()).remove(string);
+    }
+
+    // Whether the functor returns true for the table of a shard. It gets the tables to read, in the order of their
+    // indices, each under its lock, and one lock is held at a time: what it sees is not one moment of the whole table.
+    // A string that is in the table from before the call until after it is in the table that the functor gets for its
+    // shard. No iterator and no entry of a table may leave the functor.
+    template<typename Functor>
+    bool anyLockedTable(NOESCAPE const Functor& functor)
+    {
+        for (auto& shard : m_shards) {
+            Table& table = shard.table;
+            Locker locker { table.m_lock };
+            const StringTableImpl& entries = table.m_table;
+            if (functor(entries))
+                return true;
+        }
+        return false;
+    }
+
+#if ASSERT_ENABLED
+    bool contains(StringImpl* string)
+    {
+        return shardForHash(string->hash()).contains(string);
+    }
+#endif
+
+private:
+    static constexpr unsigned hashBits = sizeof(unsigned) * 8 - StringHasher::flagCount;
+    static_assert(shardCountLog2 <= hashBits);
+
+    // What a caller adds or looks up, with the hash that chose the shard. The table of the shard does not compute it again.
+    template<typename T>
+    struct Hashed {
+        const T& value;
+        unsigned hash;
+    };
+
+    template<typename T, typename HashTranslator>
+    struct HashedTranslator {
+        NODELETE static unsigned hash(const Hashed<T>& key) { return key.hash; }
+        static bool equal(const StringEntry& entry, const Hashed<T>& key) { return HashTranslator::equal(entry, key.value); }
+        static void translate(StringEntry* location, const Hashed<T>& key, unsigned hash) { HashTranslator::translate(location, key.value, hash); }
+    };
+
+    Table& shardForHash(unsigned hash) { return m_shards[shardIndexForHash(hash)].table; }
+
+    // A shard has cache lines to itself: a thread that takes the lock of one does not take the line of another shard
+    // away from the thread that is in it.
+#if CPU(ARM64) && OS(DARWIN)
+    static constexpr size_t cacheLineSize = 128;
+#else
+    static constexpr size_t cacheLineSize = 64;
+#endif
+    struct alignas(cacheLineSize) Shard {
+        Table table;
+    };
+
+    std::array<Shard, shardCount> m_shards;
+};
+
+#endif // USE(BUN_JSC_ADDITIONS)
 
 } // namespace WTF

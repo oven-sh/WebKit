@@ -25,13 +25,19 @@
 
 #include "config.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <numbers>
 #include <wtf/Threading.h>
 #include <wtf/Vector.h>
 #include <wtf/text/AtomString.h>
+#include <wtf/text/AtomStringTable.h>
 #include <wtf/text/AtomStrings.h>
+#include <wtf/text/ExternalStringImpl.h>
+#include <wtf/text/MakeString.h>
+#include <wtf/text/SymbolRegistry.h>
+#include <wtf/threads/BinarySemaphore.h>
 
 namespace TestWebKitAPI {
 
@@ -331,5 +337,304 @@ TEST(WTF, StaticAtomStringAccessors)
         EXPECT_EQ(atom.existingHash(), StringHasher::computeHashAndMaskTop8Bits(std::span<const Latin1Character> { buffer }));
     }
 }
+
+#if USE(BUN_JSC_ADDITIONS)
+
+// Bun: the atoms of the process are in the shards of a StripedUniquedStringTable, each with a lock of its own. Upstream
+// has one table and one lock. The tests below choose their texts by the shard that the hash of a text names.
+
+// The characters of a text whose hash names this shard of a table of this type, at least this many of them. `number`
+// tells the texts of one test apart: the search starts there and leaves the number behind the one that it took.
+template<typename TableType>
+static Vector<Latin1Character> charactersInShard(unsigned shard, unsigned& number, size_t minimumLength = 0)
+{
+    while (true) {
+        String name = makeString("AtomStringInShard"_s, number++);
+        Vector<Latin1Character> characters(FillWith { }, std::max<size_t>(minimumLength, name.length()), Latin1Character('.'));
+        memcpySpan(characters.mutableSpan(), name.span8());
+        if (TableType::shardIndexForHash(StringHasher::computeHashAndMaskTop8Bits(characters.span())) == shard)
+            return characters;
+    }
+}
+
+// A text as 8-bit and as 16-bit characters, and between two other characters in an 8-bit and in a 16-bit string: each is
+// a way to ask the table for the atom of the text.
+struct TextOfAtom {
+    explicit TextOfAtom(std::span<const Latin1Character> text)
+        : characters(text)
+    {
+        Vector<Latin1Character> inBrackets;
+        Vector<char16_t> inBrackets16;
+        inBrackets.append('<');
+        inBrackets16.append('<');
+        for (auto character : text) {
+            characters16.append(character);
+            inBrackets.append(character);
+            inBrackets16.append(character);
+        }
+        inBrackets.append('>');
+        inBrackets16.append('>');
+        string = String { inBrackets.span() };
+        string16 = String { inBrackets16.span() };
+    }
+
+    AtomString atomOfSubstring() const { return AtomString { string.impl(), 1, static_cast<unsigned>(characters.size()) }; }
+    AtomString atomOf16BitSubstring() const { return AtomString { string16.impl(), 1, static_cast<unsigned>(characters.size()) }; }
+
+    Vector<Latin1Character> characters;
+    Vector<char16_t> characters16;
+    String string;
+    String string16;
+};
+
+TEST(WTF, AtomStringConcurrentAddAndRemoveInShards)
+{
+    // Four texts whose atoms are in one shard of the table, and four whose atoms are in four other shards. Every thread
+    // keeps creating and dropping all of them, so threads meet in one shard while others are in shards of their own.
+    unsigned number = 0;
+    Vector<TextOfAtom> texts;
+    for (unsigned shard : { 0u, 0u, 0u, 0u, 1u, 2u, AtomStringTable::shardCount / 2, AtomStringTable::shardCount - 1 })
+        texts.append(TextOfAtom { charactersInShard<AtomStringTable>(shard, number).span() });
+    constexpr unsigned threadCount = 8;
+    constexpr unsigned iterationCount = 5000;
+
+    std::atomic<unsigned> failureCount { 0 };
+    Vector<Ref<Thread>> threads(ReserveCapacityTag { }, threadCount);
+    for (unsigned i = 0; i < threadCount; ++i) {
+        threads.append(Thread::create("AtomStringConcurrentAddAndRemoveInShards"_s, [&failureCount, &texts, i] {
+            for (unsigned j = 0; j < iterationCount; ++j) {
+                auto& text = texts[(i + j) % texts.size()];
+                auto characters = text.characters.span();
+                auto characters16 = text.characters16.span();
+
+                // Vary which way into the table comes first, so that each of them sometimes adds the atom.
+                AtomString atom;
+                switch (j % 6) {
+                case 0:
+                    atom = AtomString { characters };
+                    break;
+                case 1:
+                    atom = AtomString { characters16 };
+                    break;
+                case 2:
+                    atom = AtomString { String { characters } };
+                    break;
+                case 3: {
+                    String string { characters };
+                    atom = AtomString { string };
+                    break;
+                }
+                case 4:
+                    atom = text.atomOfSubstring();
+                    break;
+                default:
+                    atom = text.atomOf16BitSubstring();
+                    break;
+                }
+
+                // While a reference is held, every way into the table finds the same atom.
+                String string { characters };
+                AtomString fromString { string };
+                AtomString fromMovedString { String { characters } };
+                AtomString from8BitCharacters { characters };
+                AtomString from16BitCharacters { characters16 };
+                AtomString fromSubstring = text.atomOfSubstring();
+                AtomString from16BitSubstring = text.atomOf16BitSubstring();
+                if (fromString.impl() != atom.impl() || fromMovedString.impl() != atom.impl() || from8BitCharacters.impl() != atom.impl() || from16BitCharacters.impl() != atom.impl() || fromSubstring.impl() != atom.impl() || from16BitSubstring.impl() != atom.impl())
+                    ++failureCount;
+
+                RefPtr lookedUp8Bit = AtomStringImpl::lookUp(characters);
+                RefPtr lookedUp16Bit = AtomStringImpl::lookUp(characters16);
+                RefPtr lookedUpString = AtomStringImpl::lookUp(String { characters }.impl());
+                if (lookedUp8Bit != atom.impl() || lookedUp16Bit != atom.impl() || lookedUpString != atom.impl())
+                    ++failureCount;
+            }
+        }));
+    }
+    for (auto& thread : threads)
+        thread->waitForCompletion();
+
+    EXPECT_EQ(failureCount.load(), 0u);
+
+    // Every reference was dropped, so none of these atoms may be left in the table.
+    for (auto& text : texts)
+        EXPECT_FALSE(AtomStringImpl::lookUp(text.characters.span()));
+}
+
+TEST(WTF, AtomStringAddedWhileItDiesOnAnotherThread)
+{
+    // Two threads for each text. A thread drops its atom as soon as it has looked at it, so the other thread often
+    // finds the atom in the table after its last reference is gone and before it has left the table, and has to put a
+    // new atom in its place. Two of the texts are in one shard, so their threads meet there as well.
+    unsigned number = 0;
+    Vector<TextOfAtom> texts;
+    for (unsigned shard : { 0u, 0u, 1u, AtomStringTable::shardCount - 1 })
+        texts.append(TextOfAtom { charactersInShard<AtomStringTable>(shard, number).span() });
+    constexpr unsigned threadsPerText = 2;
+    constexpr unsigned iterationCount = 20000;
+
+    std::atomic<unsigned> failureCount { 0 };
+    Vector<Ref<Thread>> threads(ReserveCapacityTag { }, texts.size() * threadsPerText);
+    for (unsigned i = 0; i < texts.size() * threadsPerText; ++i) {
+        threads.append(Thread::create("AtomStringAddedWhileItDiesOnAnotherThread"_s, [&failureCount, &texts, i] {
+            auto& text = texts[i / threadsPerText];
+            auto characters = text.characters.span();
+            for (unsigned j = 0; j < iterationCount; ++j) {
+                AtomString atom;
+                switch ((i + j) % 3) {
+                case 0:
+                    atom = AtomString { characters };
+                    break;
+                case 1:
+                    atom = AtomString { String { characters } };
+                    break;
+                default:
+                    atom = text.atomOfSubstring();
+                    break;
+                }
+
+                // What the table gave is alive: it has the text, and it is the atom of the text for as long as this
+                // thread holds it.
+                if (!atom.impl()->isAtom() || !WTF::equal(atom.impl(), characters) || AtomStringImpl::lookUp(characters) != atom.impl())
+                    ++failureCount;
+            }
+        }));
+    }
+    for (auto& thread : threads)
+        thread->waitForCompletion();
+
+    EXPECT_EQ(failureCount.load(), 0u);
+
+    for (auto& text : texts)
+        EXPECT_FALSE(AtomStringImpl::lookUp(text.characters.span()));
+}
+
+TEST(WTF, StaticAtomStringsAreFoundOnEveryThread)
+{
+    // The static atoms are in the table from its construction, each in the shard of its hash. Every way to look a text
+    // up or to add it finds the static atom there, on every thread.
+    constexpr unsigned threadCount = 8;
+
+    // The hashes of the atoms name more than one shard, so the table had to put them into different ones.
+    std::array<bool, AtomStringTable::shardCount> hasStaticAtom { };
+    for (auto& entry : WTF::AtomStrings::data.atoms)
+        hasStaticAtom[AtomStringTable::shardIndexForHash(static_cast<StringImpl&>(*entry.m_pointer).existingHash())] = true;
+    EXPECT_GT(std::ranges::count(hasStaticAtom, true), 1);
+
+    std::atomic<unsigned> failureCount { 0 };
+    Vector<Ref<Thread>> threads(ReserveCapacityTag { }, threadCount);
+    for (unsigned i = 0; i < threadCount; ++i) {
+        threads.append(Thread::create("StaticAtomStringsAreFoundOnEveryThread"_s, [&failureCount, i] {
+            auto& atoms = WTF::AtomStrings::data.atoms;
+            for (size_t j = 0; j < atoms.size(); ++j) {
+                // Every thread starts at another atom, so that the threads are in different shards at a time.
+                auto& staticImpl = static_cast<StringImpl&>(*atoms[(j + i * atoms.size() / threadCount) % atoms.size()].m_pointer);
+                TextOfAtom text { staticImpl.span8() };
+                auto characters = text.characters.span();
+                auto characters16 = text.characters16.span();
+
+                if (AtomStringImpl::lookUp(characters).get() != &staticImpl
+                    || AtomStringImpl::lookUp(characters16).get() != &staticImpl
+                    || AtomStringImpl::lookUp(String { characters }.impl()).get() != &staticImpl)
+                    ++failureCount;
+
+                if (AtomString { characters }.impl() != &staticImpl
+                    || AtomString { characters16 }.impl() != &staticImpl
+                    || AtomString { String { characters } }.impl() != &staticImpl
+                    || text.atomOfSubstring().impl() != &staticImpl
+                    || text.atomOf16BitSubstring().impl() != &staticImpl)
+                    ++failureCount;
+            }
+        }));
+    }
+    for (auto& thread : threads)
+        thread->waitForCompletion();
+
+    EXPECT_EQ(failureCount.load(), 0u);
+}
+
+TEST(WTF, AtomStringHasAtomOfLengthAtLeastSeesEveryShard)
+{
+    // A length that no atom of the process has.
+    unsigned length = 1024;
+    while (AtomStringImpl::hasAtomOfLengthAtLeast(length)) {
+        length *= 2;
+        ASSERT_LT(length, 1u << 20);
+    }
+
+    // An atom of that length is seen in whichever shard it is, and it is seen no longer once its last reference is gone.
+    unsigned number = 0;
+    for (unsigned shard = 0; shard < AtomStringTable::shardCount; ++shard) {
+        auto characters = charactersInShard<AtomStringTable>(shard, number, length);
+        {
+            AtomString atom { characters.span() };
+            EXPECT_TRUE(AtomStringImpl::hasAtomOfLengthAtLeast(length));
+            EXPECT_FALSE(AtomStringImpl::hasAtomOfLengthAtLeast(length + 1));
+        }
+        EXPECT_FALSE(AtomStringImpl::hasAtomOfLengthAtLeast(length));
+    }
+}
+
+TEST(WTF, StripedUniquedStringTableShardsDoNotWaitForEachOther)
+{
+    // The atoms of the process are in a table of this kind. This one has four shards and is the test's own, so that the
+    // test can be inside the lock of a shard: the translator of an add() runs there. Its entries are atoms of the process.
+    static_assert(AtomStringTable::shardCount > 1);
+    using Table = WTF::StripedUniquedStringTable<AtomStringImpl, 2>;
+    struct Key {
+        AtomStringImpl& atom;
+        const Function<void()>& insideTheLock;
+    };
+    struct Translator {
+        static unsigned hash(const Key& key) { return key.atom.existingHash(); }
+        static bool equal(const Table::StringEntry& entry, const Key& key) { return entry.get() == &key.atom; }
+        static void translate(Table::StringEntry* location, const Key& key, unsigned)
+        {
+            key.insideTheLock();
+            key.atom.ref();
+            std::construct_at(location, &key.atom);
+        }
+    };
+
+    unsigned number = 0;
+    AtomString first { charactersInShard<Table>(0, number).span() };
+    AtomString second { charactersInShard<Table>(1, number).span() };
+    Table table;
+
+    BinarySemaphore firstIsInsideItsShard;
+    BinarySemaphore secondIsDone;
+    bool secondWasDoneWhileFirstWasInside = false;
+    bool secondFoundItsAtom = false;
+
+    Ref secondThread = Thread::create("StripedUniquedStringTableShardsDoNotWaitForEachOther"_s, [&] {
+        firstIsInsideItsShard.wait();
+        // A string of another shard is added, found and removed while the first thread is inside the lock of its shard.
+        Function<void()> nothing = [] { };
+        Key key { *second.impl(), nothing };
+        {
+            Ref added = table.add<Key, Translator>(key);
+            RefPtr found = table.lookUp<Key, Translator>(key);
+            secondFoundItsAtom = added.ptr() == second.impl() && found.get() == second.impl();
+        }
+        table.remove(second.impl());
+        secondIsDone.signal();
+    });
+
+    Function<void()> waitForSecondThread = [&] {
+        firstIsInsideItsShard.signal();
+        secondWasDoneWhileFirstWasInside = secondIsDone.waitFor(10_s);
+    };
+    {
+        Ref added = table.add<Key, Translator>(Key { *first.impl(), waitForSecondThread });
+        EXPECT_EQ(added.ptr(), first.impl());
+    }
+    secondThread->waitForCompletion();
+    table.remove(first.impl());
+
+    EXPECT_TRUE(secondWasDoneWhileFirstWasInside);
+    EXPECT_TRUE(secondFoundItsAtom);
+}
+
+#endif // USE(BUN_JSC_ADDITIONS)
 
 } // namespace TestWebKitAPI

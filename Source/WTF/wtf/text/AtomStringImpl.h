@@ -62,12 +62,11 @@ public:
     ALWAYS_INLINE static RefPtr<AtomStringImpl> add(StringImpl*);
     ALWAYS_INLINE static RefPtr<AtomStringImpl> add(RefPtr<StringImpl>&&);
     WTF_EXPORT_PRIVATE static RefPtr<AtomStringImpl> add(const StaticStringImpl&);
-    // A caller about to add `count` strings (e.g. decoding a cache) lets the table grow once instead of log(count) times.
-    WTF_EXPORT_PRIVATE static void reserveTableCapacity(unsigned additionalCount);
-    // Starts the cache misses that the table takes when it looks up or adds strings with these hashes.
-    WTF_EXPORT_PRIVATE static void prefetchTableForHashes(std::span<const unsigned> hashes);
-    // Whether the table has an atom of this length or longer. Walks the whole table.
+#if USE(BUN_JSC_ADDITIONS)
+    // Whether the table has an atom of this length or longer. Walks the whole table, a shard at a time: an atom that the
+    // caller holds is seen, one that another thread adds or drops meanwhile may or may not be.
     WTF_EXPORT_PRIVATE static bool hasAtomOfLengthAtLeast(unsigned length);
+#endif
     ALWAYS_INLINE static Ref<AtomStringImpl> add(ASCIILiteral);
 
     // Returns null if the input data contains an invalid UTF-8 sequence.

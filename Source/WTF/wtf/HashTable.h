@@ -718,16 +718,6 @@ static_assert(std::is_trivial_v<StatusBytes>);
         template<typename HashTranslator, typename T> ValueType* inlineLookup(const T&) LIFETIME_BOUND;
 
         ALWAYS_INLINE bool isNullStorage() const { return !isAllocated(); }
-        // Starts the cache miss a lookup/add of a key with this hash will take on its first probe.
-        ALWAYS_INLINE void prefetchForHash(unsigned hash) const
-        {
-            if (ValueType* table = tableIfAllocated()) {
-                unsigned tableSize = tableSizeForTable(table);
-                unsigned index = hash & (tableSize - 1);
-                __builtin_prefetch(statusBytesForTable(table, tableSize).data() + index);
-                __builtin_prefetch(table + index);
-            }
-        }
 
 #if ASSERT_ENABLED
         void checkTableConsistency() const;

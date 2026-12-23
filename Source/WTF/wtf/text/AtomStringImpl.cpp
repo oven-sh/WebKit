@@ -382,24 +382,10 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(Ref<StringImpl>&& string)
     });
 }
 
-void AtomStringImpl::reserveTableCapacity(unsigned additionalCount)
-{
-    atomStringTable().withLockedTable([&](AtomStringTable::StringTableImpl& table) {
-        table.reserveCapacity(table.size() + additionalCount);
-    });
-}
-
-void AtomStringImpl::prefetchTableForHashes(std::span<const unsigned> hashes)
-{
-    atomStringTable().withLockedTable([&](const AtomStringTable::StringTableImpl& table) {
-        for (unsigned hash : hashes)
-            table.prefetchForHash(hash);
-    });
-}
-
+#if USE(BUN_JSC_ADDITIONS)
 bool AtomStringImpl::hasAtomOfLengthAtLeast(unsigned length)
 {
-    return atomStringTable().withLockedTable([&](const AtomStringTable::StringTableImpl& table) {
+    return atomStringTable().anyLockedTable([&](const AtomStringTable::StringTableImpl& table) {
         for (auto& atom : table) {
             if (atom->length() >= length)
                 return true;
@@ -484,6 +470,7 @@ RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const Latin1Character> c
     Latin1Buffer buffer { characters };
     return atomStringTable().lookUp<Latin1Buffer, Latin1BufferTranslator>(buffer);
 }
+#endif
 
 RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const char16_t> characters)
 {

@@ -33,11 +33,28 @@ namespace WTF {
 
 // Every way into the table goes through its construction, so no atom can be created at runtime with the same
 // characters as a static atom before the static one is in the table.
+#if USE(BUN_JSC_ADDITIONS)
+// Each atom goes into the shard of its hash, and the table of a shard is allocated once, for the atoms that it gets. The
+// tables are not locked: no other thread can reach a table that is being constructed.
+template<> AtomStringTable::StripedUniquedStringTable()
+{
+    std::array<unsigned, shardCount> countOfShard { };
+    for (auto& atom : AtomStrings::data.atoms)
+        ++countOfShard[shardIndexForHash(static_cast<StringImpl&>(*atom.m_pointer).existingHash())];
+    for (unsigned index = 0; index < shardCount; ++index)
+        m_shards[index].table.m_table.reserveInitialCapacity(countOfShard[index]);
+    for (auto& atom : AtomStrings::data.atoms) {
+        StringImpl& string = static_cast<StringImpl&>(*atom.m_pointer);
+        shardForHash(string.existingHash()).m_table.addAssumingAbsent(StringEntry { &string });
+    }
+}
+#else
 template<> AtomStringTable::UniquedStringTable()
 {
     m_table.reserveInitialCapacity(AtomStrings::count);
     for (auto& atom : AtomStrings::data.atoms)
         m_table.addAssumingAbsent(StringEntry { &static_cast<StringImpl&>(*atom.m_pointer) });
 }
+#endif
 
 } // namespace WTF

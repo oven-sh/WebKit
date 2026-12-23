@@ -26,9 +26,19 @@
 
 namespace WTF {
 
+#if USE(BUN_JSC_ADDITIONS)
+// The atoms of the process are in 64 shards. Every VM adds, looks up and removes its atoms here on its own thread, and
+// with one lock around one table the threads of several VMs spend their time waiting for it. With 16 shards, eight
+// threads that add new names take about twice as long as with 64. With 256 they gain little, and a thread that is
+// alone pays for the cache lines of more tables.
+using AtomStringTable = StripedUniquedStringTable<AtomStringImpl, 6>;
+
+template<> AtomStringTable::StripedUniquedStringTable();
+#else
 using AtomStringTable = UniquedStringTable<AtomStringImpl>;
 
 template<> AtomStringTable::UniquedStringTable();
+#endif
 
 }
 using WTF::AtomStringTable;
