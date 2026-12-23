@@ -14,6 +14,25 @@ const madeOfAnything = (name: string) =>
   }) satisfies b.FunctionField;
 
 const readsState = [b.readsContents()];
+// A class whose constructor uses IntlCollation for one text of its first operand alone, as the stream that decodes one of several formats uses one decoder. The tests are in AOTNativeTestsOfStandInHost.cpp.
+const streamOfFormat = (name: string, options: b.ClassOptions = {}) => [
+  b.class(name, {
+    call: { returns: b.never, capability: "none", throws: true, implementation: b.hostCall },
+    construct: {
+      args: { format: b.string },
+      returns: b.instance(name).fresh,
+      capability: "heap",
+      throws: true,
+      implementation: b.hostCall,
+    },
+    ...options,
+  }),
+  ...b.extend(name, {
+    usesFeature: ["IntlOther", { feature: "IntlCollation", when: b.whenOperand("format", "brotli") }],
+  }),
+];
+// What hands out an instance of such a class without a call of its constructor.
+const madeByHost = { capability: "heap", throws: true, implementation: b.hostCall } satisfies Partial<b.FunctionField>;
 const component = {
   getter: b.string,
   capability: "heap",
@@ -81,7 +100,35 @@ export default b.declarations(
       },
     },
   }),
+  ...streamOfFormat("DecompressionStream"),
+  ...streamOfFormat("StreamOfResult"),
+  ...streamOfFormat("StreamInField"),
+  b.layout("HolderOfStream", { stream: b.instance("StreamInField") }),
+  ...streamOfFormat("StreamInProperty"),
+  ...streamOfFormat("StreamOfEntry", {
+    proto: { read: { returns: b.u32, capability: "heap", uses: { this: readsState }, implementation: b.hostCall } },
+  }),
+  ...streamOfFormat("StreamOfNamingMaker"),
+  ...streamOfFormat("StreamWithCopy", {
+    static: {
+      supports: { args: { format: b.string }, returns: b.bool, capability: "none", implementation: b.hostCall },
+    },
+    proto: {
+      copy: {
+        returns: b.instance("StreamWithCopy").fresh,
+        capability: "heap",
+        throws: true,
+        uses: { this: readsState },
+        implementation: b.hostCall,
+      },
+    },
+  }),
+  b.extend("StreamWithCopy", { usesFeature: [{ feature: "Interpreter", when: b.whenBuildAdmitsRuntimeCode }] }),
   b.namespace("Bun", {
+    streamOfResult: { ...madeByHost, returns: b.instance("StreamOfResult").fresh },
+    holderOfStream: { ...madeByHost, returns: b.ordinaryObjectOf("HolderOfStream").fresh },
+    streamInProperty: { ...madeByHost, returns: b.object.fresh, resultProperties: { stream: b.instance("StreamInProperty") } },
+    streamOfNamingMaker: { ...madeByHost, returns: b.instance("StreamOfNamingMaker").fresh, usesFeature: ["IntlOther", "IntlCollation"] },
     main: {
       getter: b.any,
       capability: "heap",
@@ -107,6 +154,8 @@ export default b.declarations(
   }),
   b.extend("Bun.main", { marks: ["HoldsPathOfMainModule"] }),
   b.namespace("Bun.FFI", {}),
+  b.namespace("Bun.streamOfEntry", {}),
+  b.inherits("Bun.streamOfEntry", "StreamOfEntry.prototype"),
   b.namespace("%bun:bundle%", {
     feature: {
       args: { flag: b.string },

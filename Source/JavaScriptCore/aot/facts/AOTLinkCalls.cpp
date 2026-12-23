@@ -6350,9 +6350,17 @@ ValueID CallInLinkCalls::valueWrittenAs(const RowCall& call, BuiltinOperand oper
         ValueID stored = index->value(m_call.site).as<Opcode::PutModuleVariable>().valueOperand();
         return index->isParameter(stored) ? ValueID() : stored;
     }
-    if (!index || index->isParameter(m_call.site) || index->opcodeOf(m_call.site) != Opcode::Call)
+    if (!index || index->isParameter(m_call.site))
         return { };
-    std::span<const ValueID> arguments = index->value(m_call.site).as<Opcode::Call>().argumentsOperands();
+    // A site spells out the arguments of the call that it makes itself: a construction that a call makes on its way is handed other ones.
+    BodyValue site = index->value(m_call.site);
+    std::span<const ValueID> arguments;
+    if (site.opcode() == Opcode::Call && call.mode != BuiltinCallMode::Construct)
+        arguments = site.as<Opcode::Call>().argumentsOperands();
+    else if (site.opcode() == Opcode::Construct && call.mode == BuiltinCallMode::Construct)
+        arguments = site.as<Opcode::Construct>().argumentsOperands();
+    else
+        return { };
     ValueID written = operand.argumentIndex() < arguments.size() ? arguments[operand.argumentIndex()] : ValueID();
     return written && !index->isParameter(written) ? written : ValueID();
 }

@@ -3827,6 +3827,8 @@ private:
     Vector<BuiltinClassID> m_classOfMember;
     BitVector m_makersNameFeatures;
     BitVector m_makersNameFeaturesOfConstructor;
+    BitVector m_hasMakerBesideConstructor;
+    BitVector m_instancesAreMadeWithoutCallOf;
     BitVector m_isLetGo;
     BitVector m_isBoundAtSite;
     Vector<FeatureUseRecord> m_records;
@@ -4034,6 +4036,25 @@ void FeaturesOfProgramFacts::findClassesRootedByMakers()
         if (BuiltinClassID above = m_classOfPrototype[canonical(entry.inheritsFrom)])
             hasInstanceAmongEntries.quickSet(above.index());
     }
+    // A feature that hangs on an operand of the constructor is none of the prototype object (inheritFeatureUses of the generator): a call of the constructor is asked for the operand. An instance that comes without that call is asked nothing, so whoever makes it lists the feature, or the condition holds for the class.
+    auto noteInstanceComesWithoutCallOfConstructor = [&](BuiltinClassID made, BuiltinID maker) {
+        const BuiltinClass& record = m_builtins.at(made);
+        if (!record.constructor || !record.prototype)
+            return;
+        BuiltinID constructor = m_builtins.canonicalID(record.constructor);
+        BuiltinID prototype = m_builtins.canonicalID(record.prototype);
+        bool isMadeByClassItself = maker && (maker == constructor || (m_builtins.at(maker).holder && m_builtins.canonicalID(m_builtins.at(maker).holder) == prototype));
+        if (isMadeByClassItself)
+            return;
+        m_hasMakerBesideConstructor.set(made.index());
+        bool leavesOutWhatHangsOnOperand = std::ranges::any_of(m_builtins.featureUsesOf(constructor), [&](const BuiltinFeatureUse& line) {
+            return line.condition && line.condition->nameToldUnder() && !needsWithoutCondition(prototype, line.feature) && !(maker && needsWithoutCondition(maker, line.feature));
+        });
+        if (!leavesOutWhatHangsOnOperand)
+            return;
+        m_instancesAreMadeWithoutCallOf.set(constructor.index());
+        m_makersNameFeatures.quickSet(made.index(), false);
+    };
     BitVector hasMakerInTable(m_builtins.classCount());
     Vector<Vector<BuiltinClassID, 2>> classesBelow(m_builtins.classCount());
     for (uint32_t index = 0; index < m_builtins.classCount(); ++index) {
@@ -4053,6 +4074,10 @@ void FeaturesOfProgramFacts::findClassesRootedByMakers()
         if (isComeToThroughInstancesAlone)
             m_makersNameFeaturesOfConstructor.quickSet(index);
     }
+    for (size_t index : hasInstanceAmongEntries) {
+        for (BuiltinClassID current = BuiltinClassID(static_cast<uint32_t>(index)); current; current = m_builtins.at(current).parent)
+            noteInstanceComesWithoutCallOfConstructor(current, { });
+    }
     for (uint32_t index = 0; index < m_builtins.builtinCount(); ++index) {
         BuiltinID holder = m_builtins.at(BuiltinID(index)).holder;
         if (m_builtins.at(BuiltinID(index)).kind == BuiltinKind::Constructor && hangsOutsidePrototypeObjects.quickGet(canonical(BuiltinID(index))))
@@ -4067,6 +4092,7 @@ void FeaturesOfProgramFacts::findClassesRootedByMakers()
         BuiltinClassID owner = m_classOfMember[maker.index()];
         if (m_builtins.at(maker).kind == BuiltinKind::Constructor && hangsOutsidePrototypeObjects.quickGet(maker.index()))
             owner = BuiltinClassID();
+        noteInstanceComesWithoutCallOfConstructor(made, maker);
         if (!m_makersNameFeatures.quickGet(made.index()) || owner == made)
             return;
         hasMakerInTable.quickSet(made.index());
@@ -4179,10 +4205,14 @@ void FeaturesOfProgramFacts::appendRecordsOf(BuiltinID builtin)
     if (refusesTextAsUnseenCode(m_builtins, builtin, m_refused))
         return;
     BuiltinClassID owner = classWhoseMakersRoot(builtin);
+    // Nobody names such a constructor, and it is come to through an instance alone. Where no row but its own makes one, nothing calls it, whatever its operands may be.
+    bool isConstructorThatNothingComesTo = owner && m_makersNameFeaturesOfConstructor.quickGet(owner.index()) && !m_hasMakerBesideConstructor.get(owner.index()) && builtin == m_builtins.canonicalID(m_builtins.at(owner).constructor);
     for (const BuiltinFeatureUse& line : m_builtins.featureUsesOf(builtin)) {
         if (!mayHold(line.condition, builtin))
             continue;
         if (owner && makersListFeature(owner, line.feature))
+            continue;
+        if (isConstructorThatNothingComesTo && line.condition && line.condition->nameToldUnder())
             continue;
         m_records.append(FeatureUseRecord { static_cast<uint32_t>(line.feature), builtin.index(), m_witnesses[builtin.index()], isSeenToHold(line.condition, builtin) ? FeatureUseKind::Named : FeatureUseKind::Unnamed });
     }
@@ -4198,7 +4228,7 @@ bool FeaturesOfProgramFacts::mayHold(const BuiltinCondition* condition, BuiltinI
         return true;
     if (condition->buildAdmitsRuntimeCode)
         return false;
-    if (!condition->nameToldUnder() || m_operandsNobodyKnows.quickGet(builtin.index()))
+    if (!condition->nameToldUnder() || m_operandsNobodyKnows.quickGet(builtin.index()) || m_instancesAreMadeWithoutCallOf.get(builtin.index()))
         return true;
     return m_linked.lookups.conditionsThatOperandsMayMeet.contains(wordOfConditionInProgramFacts(builtin, condition->nameToldUnder()));
 }
