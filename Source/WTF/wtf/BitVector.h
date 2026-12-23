@@ -499,10 +499,17 @@ private:
         uintptr_t m_words[0];
     };
     
+#if ASAN_ENABLED && OS(LINUX) && CPU(ADDRESS64)
+    // LeakSanitizer cannot follow a shifted pointer. The top bit of an address is clear without the shift.
+    static constexpr unsigned pointerShift = 0;
+#else
+    static constexpr unsigned pointerShift = 1;
+#endif
+
     bool isInline() const { return m_bitsOrPointer >> maxInlineBits(); }
     
-    const OutOfLineBits* outOfLineBits() const { return std::bit_cast<const OutOfLineBits*>(m_bitsOrPointer << 1); }
-    OutOfLineBits* outOfLineBits() { return std::bit_cast<OutOfLineBits*>(m_bitsOrPointer << 1); }
+    const OutOfLineBits* outOfLineBits() const { return std::bit_cast<const OutOfLineBits*>(m_bitsOrPointer << pointerShift); }
+    OutOfLineBits* outOfLineBits() { return std::bit_cast<OutOfLineBits*>(m_bitsOrPointer << pointerShift); }
     
     WTF_EXPORT_PRIVATE void resizeOutOfLine(size_t numBits, size_t shiftInWords = 0);
     WTF_EXPORT_PRIVATE void setSlow(const BitVector& other);

@@ -64,6 +64,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 #include <wtf/OSAllocator.h>
 
+#if ASAN_ENABLED && OS(LINUX)
+#include <sanitizer/lsan_interface.h>
+#endif
+
 namespace JSC {
 
 StructureAlignedMemoryAllocator::StructureAlignedMemoryAllocator() = default;
@@ -362,6 +366,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
         auto* block = reinterpret_cast<uint8_t*>(g_jscConfig.startOfStructureHeap) + freeIndex * MarkedBlock::blockSize;
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
         commitBlock(block);
+#if ASAN_ENABLED && OS(LINUX)
+        // Structures own memory from malloc, and LeakSanitizer does not look for pointers in memory from mmap.
+        __lsan_register_root_region(block, MarkedBlock::blockSize);
+#endif
         return block;
     }
 
@@ -378,6 +386,9 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #endif
         }
 
+#if ASAN_ENABLED && OS(LINUX)
+        __lsan_unregister_root_region(blockPtr, MarkedBlock::blockSize);
+#endif
         decommitBlock(blockPtr);
         uintptr_t block = reinterpret_cast<uintptr_t>(blockPtr);
         RELEASE_ASSERT(g_jscConfig.startOfStructureHeap <= block && block < g_jscConfig.startOfStructureHeap + g_jscConfig.sizeOfStructureHeap);
