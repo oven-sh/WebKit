@@ -162,9 +162,10 @@ public:
         m_usedBlocks.set(0);
 #elif USE(MIMALLOC)
         if (!m_useSystemHeap) [[likely]] {
-            // Skip the first block, as far as an arena of mimalloc can start: it
-            // aligns the start itself, but a debug mimalloc asserts first.
-            size_t unusedPrefixSize = roundUpToMultipleOf(mi_arena_min_alignment(), MarkedBlock::blockSize);
+            // Skip the first block, as far as an arena of mimalloc can start: it aligns the start itself, but a debug
+            // mimalloc asserts first. mi_arena_min_alignment() returns this value, but Bun's allocator lacks that.
+            static constexpr size_t arenaAlignment = 64 * KB;
+            static constexpr size_t unusedPrefixSize = std::max<size_t>(arenaAlignment, MarkedBlock::blockSize);
             RELEASE_ASSERT(g_jscConfig.sizeOfStructureHeap > unusedPrefixSize, g_jscConfig.sizeOfStructureHeap);
             void* memory = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(g_jscConfig.startOfStructureHeap) + unusedPrefixSize);
             size_t size = g_jscConfig.sizeOfStructureHeap - unusedPrefixSize;
