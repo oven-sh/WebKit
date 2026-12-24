@@ -804,7 +804,7 @@ elseif (CMAKE_SYSTEM_NAME MATCHES "Linux")
         linux/HighPriorityThreads.h
         linux/ProcessMemoryFootprint.h
     )
-elseif (CMAKE_SYSTEM_NAME MATCHES "FreeBSD")
+elseif (CMAKE_SYSTEM_NAME MATCHES "FreeBSD|DragonFly")
     list(APPEND WTF_PUBLIC_HEADERS
         freebsd/ProcessMemoryFootprint.h
     )
