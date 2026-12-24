@@ -150,12 +150,21 @@ String StackTrace::toString() const
 
 auto StackTraceSymbolResolver::demangle(void* pc) -> std::optional<DemangleEntry>
 {
-#if HAVE(DLADDR)
+#if HAVE(DLADDR) || USE(LIBBACKTRACE)
     const char* mangledName = nullptr;
     const char* cxaDemangled = nullptr;
+#if USE(LIBBACKTRACE)
+    // The symbol table names every function. dladdr() sees only the exported symbols, and names an address after
+    // the nearest of them below it, which may be no function at all: in an executable that exports a vtable or
+    // two, all of its own functions take the name of one.
+    if (auto* state = backtraceState())
+        backtrace_syminfo(state, reinterpret_cast<uintptr_t>(pc), backtraceSyminfoCallback, backtraceErrorCallback, &mangledName);
+#endif
+#if HAVE(DLADDR)
     Dl_info info;
-    if (dladdr(pc, &info) && info.dli_sname)
+    if (!mangledName && dladdr(pc, &info) && info.dli_sname)
         mangledName = info.dli_sname;
+#endif
     if (mangledName) {
         int status = 0;
         cxaDemangled = abi::__cxa_demangle(mangledName, nullptr, nullptr, &status);
