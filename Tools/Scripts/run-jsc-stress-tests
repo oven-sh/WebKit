@@ -601,7 +601,7 @@ def determineArchitecture
     case $hostOS
     when "darwin"
         determineArchitectureFromMachOBinary
-    when "linux"
+    when "linux", "freebsd"
         determineArchitectureFromELFBinary
     when "windows"
         determineArchitectureFromPEBinary
@@ -619,6 +619,8 @@ def determineOS
         "darwin"
     when /linux/i
         "linux"
+    when /freebsd/i
+        "freebsd"
     when /mswin|mingw|cygwin/
         "windows"
     else
@@ -1149,7 +1151,7 @@ end
 def bytecodeCacheTemplate
     if ($hostOS == "darwin")
         return "bytecode-cache"
-    elsif ($hostOS == "linux")
+    elsif ($hostOS == "linux" or $hostOS == "freebsd")
         return "bytecode-cacheXXXXXX"
     end
     nil
