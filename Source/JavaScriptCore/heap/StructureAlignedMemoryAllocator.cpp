@@ -165,6 +165,7 @@ public:
             // Skip the first block, as far as an arena of mimalloc can start: it
             // aligns the start itself, but a debug mimalloc asserts first.
             size_t unusedPrefixSize = roundUpToMultipleOf(mi_arena_min_alignment(), MarkedBlock::blockSize);
+            RELEASE_ASSERT(g_jscConfig.sizeOfStructureHeap > unusedPrefixSize, g_jscConfig.sizeOfStructureHeap);
             void* memory = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(g_jscConfig.startOfStructureHeap) + unusedPrefixSize);
             size_t size = g_jscConfig.sizeOfStructureHeap - unusedPrefixSize;
             // The region is a fresh reservation, so it reads as zero once committed (is_zero). Without
