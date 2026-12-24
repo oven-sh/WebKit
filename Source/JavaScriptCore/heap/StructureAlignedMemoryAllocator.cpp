@@ -162,8 +162,13 @@ public:
         m_usedBlocks.set(0);
 #elif USE(MIMALLOC)
         if (!m_useSystemHeap) [[likely]] {
-            void* memory = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(g_jscConfig.startOfStructureHeap) + MarkedBlock::blockSize);
-            size_t size = g_jscConfig.sizeOfStructureHeap - MarkedBlock::blockSize;
+            // Skip the first block, as far as an arena of mimalloc can start: it aligns the start itself, but a debug
+            // mimalloc asserts first. mi_arena_min_alignment() returns this value, but Bun's allocator lacks that.
+            static constexpr size_t arenaAlignment = 64 * KB;
+            static constexpr size_t unusedPrefixSize = std::max<size_t>(arenaAlignment, MarkedBlock::blockSize);
+            RELEASE_ASSERT(g_jscConfig.sizeOfStructureHeap > unusedPrefixSize, g_jscConfig.sizeOfStructureHeap);
+            void* memory = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(g_jscConfig.startOfStructureHeap) + unusedPrefixSize);
+            size_t size = g_jscConfig.sizeOfStructureHeap - unusedPrefixSize;
             // The region is a fresh reservation, so it reads as zero once committed (is_zero). Without
             // that, mimalloc zeroes the arena's bookkeeping for all of the region's slices up front, which
             // for the 4 GB default is about 40 KB of pages touched before the first Structure exists.
