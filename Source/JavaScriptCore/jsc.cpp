@@ -179,11 +179,13 @@
 #include <wtf/spi/darwin/ProcessMemoryFootprint.h>
 #elif OS(LINUX)
 #include <wtf/linux/ProcessMemoryFootprint.h>
+#elif OS(FREEBSD)
+#include <wtf/freebsd/ProcessMemoryFootprint.h>
 #endif
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-#if OS(DARWIN) || OS(LINUX)
+#if OS(DARWIN) || OS(LINUX) || OS(FREEBSD)
 struct MemoryFootprint : ProcessMemoryFootprint {
     MemoryFootprint(const ProcessMemoryFootprint& src)
         : ProcessMemoryFootprint(src)
@@ -4250,7 +4252,7 @@ static BinarySemaphore waitToExit;
 
 int jscmain(int argc, char** argv);
 
-#if OS(DARWIN) || OS(LINUX)
+#if OS(DARWIN) || OS(LINUX) || OS(FREEBSD)
 static size_t memoryLimit;
 
 static void crashIfExceedingMemoryLimit()
@@ -4285,7 +4287,7 @@ static void startMemoryMonitoringThreadIfNeeded()
         }
     });
 }
-#endif // OS(DARWIN) || OS(LINUX)
+#endif // OS(DARWIN) || OS(LINUX) || OS(FREEBSD)
 
 static double s_desiredTimeout;
 static double s_timeoutMultiplier = 1.0;
@@ -5403,7 +5405,7 @@ int jscmain(int argc, char** argv)
 
     initializeTimeoutIfNeeded();
 
-#if OS(DARWIN) || OS(LINUX)
+#if OS(DARWIN) || OS(LINUX) || OS(FREEBSD)
     startMemoryMonitoringThreadIfNeeded();
 #endif
 
