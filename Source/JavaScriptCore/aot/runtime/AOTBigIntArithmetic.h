@@ -70,6 +70,10 @@ public:
 
         ALWAYS_INLINE JSBigInt* finish(JSBigInt* result) const
         {
+#if ENABLE(GC_VALIDATION)
+            // The cell did not come from allocateCell(), which records this.
+            m_vm.setInitializingObjectClass(JSBigInt::info());
+#endif
             result->finishCreation(m_vm);
             return result;
         }
@@ -78,6 +82,10 @@ public:
         {
             length = trimmedLength(result, length);
             result->setLength(length);
+#if ENABLE(GC_VALIDATION)
+            // The cell did not come from allocateCell(), which records this.
+            m_vm.setInitializingObjectClass(JSBigInt::info());
+#endif
             result->finishCreation(m_vm);
             return length ? result : zero();
         }

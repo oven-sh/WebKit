@@ -197,6 +197,14 @@ static bool arm64TargetAddressAcceptsBase(const Operation& access, const Operati
 
 RegisterFile registerFileFor(const ProcedureTraits& traits)
 {
+    if (t_followsCConvention) {
+        constexpr RegisterMask unpinned = arm64TargetPinnedRegisters & ~arm64TargetMaskOf(ARM64Registers::x18);
+        return {
+            .allocatable = { arm64TargetAllocatableGPRs | unpinned, arm64TargetAllocatableFPRs },
+            .calleeSaved = arm64TargetCalleeSavedGPRs | unpinned | arm64TargetCalleeSavedFPRs,
+            .calleeSavedClobberedAtSuspensions = 0,
+        };
+    }
     if (traits.savesFrameOnSuspend) {
         return {
             .allocatable = { arm64TargetAllocatableGPRs, arm64TargetAllocatableFPRs & ~arm64TargetCalleeSavedFPRs },
@@ -228,7 +236,7 @@ RegisterMask pinnedRegisters()
 std::optional<PinnedConstant> findPinnedConstant(uint64_t bits)
 {
     for (const ARM64TargetPinnedConstant& constant : arm64TargetPinnedConstants) {
-        if (constant.bits == bits)
+        if (constant.bits == bits && !t_followsCConvention)
             return PinnedConstant { .reg = constant.reg, .offset = std::nullopt, .replacesImmediates = false };
     }
     return std::nullopt;
