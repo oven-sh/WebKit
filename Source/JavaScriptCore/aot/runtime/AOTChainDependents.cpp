@@ -521,7 +521,8 @@ static ALWAYS_INLINE void tellOfChangeOfChainObject(VM& vm, JSObject* changed, U
 
 void didChangeChainObjectOnOtherThread(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull)
 {
-    SharedCellLocker threadLocker { cellToLock(changed) };
+    // During a stop nobody else changes the object, and vm may be a stopped thread's. Locking a striped Map or Set would allocate in its heap.
+    SharedCellLocker threadLocker { vm.group()->currentThreadHasStoppedOthers() ? nullptr : cellToLock(changed) };
     tellOwnThreadOfChangeOfChainObject(vm, changed, uidOrNull, ChangeOfChainObject::IsOfAnyKind);
     if (uidOrNull)
         return;

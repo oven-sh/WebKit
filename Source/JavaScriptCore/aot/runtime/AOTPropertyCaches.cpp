@@ -1360,15 +1360,22 @@ void VMPropertyCaches::didChangeObjectPrototype(JSObject* prototype, UniquedStri
     auto stopsStores = [&](unsigned attributes) {
         return structure->typeInfo().overridesPut() || attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue;
     };
+    // During a stop m_vm may be a stopped thread's, in whose heap no PropertyTable may be allocated.
+    const bool mayAllocate = !threadsEnabled() || !m_vm.group()->currentThreadHasStoppedOthers();
     if (uidOrNull) {
         unsigned attributes = 0;
-        add(uidOrNull, isValidOffset(structure->get(m_vm, uidOrNull, attributes)) && stopsStores(attributes));
+        PropertyOffset offset = mayAllocate ? structure->get(m_vm, uidOrNull, attributes) : structure->getConcurrently(uidOrNull, attributes);
+        add(uidOrNull, isValidOffset(offset) && stopsStores(attributes));
         return;
     }
-    structure->forEachProperty(m_vm, [&](const auto& entry) {
+    auto addEntry = [&](const auto& entry) {
         add(entry.key(), stopsStores(entry.attributes()));
         return true;
-    });
+    };
+    if (mayAllocate)
+        structure->forEachProperty(m_vm, addEntry);
+    else
+        structure->forEachPropertyConcurrently(addEntry);
 }
 
 static Structure* structureOfListedNames(Structure* structure)
