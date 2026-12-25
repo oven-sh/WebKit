@@ -894,7 +894,8 @@ Destructors and weak finalizers run on the thread of the cell's heap, while the 
 because they unlink things that threads share: structures, code blocks, executables, symbol tables, and the rare data of structures and functions. A thread
 that sleeps is woken to free its dead cells. An eden collection skips the roots and caches in the `VM` of a thread that has not run
 since the last collection, so no other thread may store a cell there, except in `actAsEachVM()`. Cells are never
-allocated in the heap of another thread, not even there: an allocation can run finalizers.
+allocated in the heap of another thread, not even there: an allocation can run finalizers. So no view of an `Instance` is
+created there either: for a stopped `VM` that has none, `aotInstance()` is the home instance.
 
 The debugger and the sampling profiler see one thread. An attached debugger is not told of a script that another thread loads. Heap snapshots and the control flow profiler see all. There is no type profiler.
 

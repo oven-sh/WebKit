@@ -392,6 +392,9 @@ static JSC_THREADS_CALL Instance* findOrCreateInstanceOfVM(VM& vm, Instance* ins
     // What the collector does in the name of a VM needs no view.
     if (!instance->state || !vm.currentThreadIsHoldingAPILock() || vm.heap.currentThreadIsDoingGCWork() || vm.heap.isShuttingDown())
         return instance;
+    // Nor does what another thread does for a stopped VM, in whose heap it may not allocate. A later view starts with empty caches.
+    if (vm.group()->currentThreadHasStoppedOthers() && !vm.apiLock().currentThreadIsHoldingLock())
+        return instance;
     return Instance::createView(vm, instance->state->home.instance);
 }
 
