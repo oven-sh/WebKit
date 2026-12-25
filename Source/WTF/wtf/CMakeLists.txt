@@ -837,6 +837,11 @@ if (ATOMICS_REQUIRE_LIBATOMIC)
     list(APPEND WTF_LIBRARIES atomic)
 endif ()
 
+# backtrace() and backtrace_symbols()
+if (CMAKE_SYSTEM_NAME MATCHES "BSD|DragonFly")
+    list(APPEND WTF_LIBRARIES execinfo)
+endif ()
+
 if (COMPILER_IS_GCC_OR_CLANG)
     if (HAVE_STD_EXPERIMENTAL_FILESYSTEM)
         list(APPEND WTF_LIBRARIES stdc++fs)
