@@ -57,11 +57,14 @@ public:
             if (m_escapedSlots.get(slot->index()))
                 fill(ofSlots, slot->offsetFromFP(), slot->byteSize(), true);
         }
+        HashMap<const Machine::Operation*, FastBitVector> untouched = findUntouchedSlots();
         FastBitVector live(m_live.size());
         for (const Machine::Block* block : m_procedure.order().blocksInOrder()) {
             walkBack(block, [&](const Machine::Step& step) {
                 const Machine::PatchAssignment& assignment = m_allocation.patchAssignment(step.patchAssignment);
                 live = m_live | ofSlots;
+                if (auto entry = untouched.find(step.operation); entry != untouched.end())
+                    live &= ~entry->value;
                 for (Machine::Location location : assignment.locations) {
                     if (location.kind() == Machine::Location::Outgoing)
                         fill(live, static_cast<intptr_t>(location.offsetFromSP()) - m_frame.frameSize(), sizeof(CPURegister), true);
@@ -93,6 +96,53 @@ private:
             if (!usesAsList || !slotsOfLists.get(child->slot()->index()))
                 m_escapedSlots.set(child->slot()->index());
         }
+    }
+
+    static void fillSlotsOf(const Machine::Operation* user, FastBitVector& words, bool value)
+    {
+        for (const Machine::Operation* child : user->children()) {
+            if (child->opcode() == Machine::SlotBase)
+                fill(words, child->slot()->offsetFromFP(), child->slot()->byteSize(), value);
+            else if (child->hasNoPosition())
+                fillSlotsOf(child, words, value);
+        }
+    }
+
+    // For a patch, the words of the slots whose address no path has used by then. They only have what earlier calls have left there.
+    HashMap<const Machine::Operation*, FastBitVector> findUntouchedSlots() const
+    {
+        HashMap<const Machine::Operation*, FastBitVector> result;
+        FastBitVector words(m_live.size());
+        auto walk = [&](const Machine::Block* block, bool value, bool records) {
+            for (auto operations : { block->operations(), block->upsilons() }) {
+                for (const Machine::Operation* operation : operations) {
+                    fillSlotsOf(operation, words, value);
+                    if (records && operation->opcode() == Machine::Patch && !words.isEmpty())
+                        result.add(operation, words);
+                }
+            }
+        };
+        for (const Machine::Block* block : m_procedure.order().blocksInOrder())
+            walk(block, true, false);
+        if (words.isEmpty())
+            return result;
+
+        Vector<FastBitVector> atHeads(FillWith { }, m_procedure.numberOfBlocks(), words);
+        for (bool changed = true; std::exchange(changed, false);) {
+            for (const Machine::Block* block : m_procedure.order().blocksInOrder()) {
+                words = atHeads[block->index()];
+                walk(block, false, false);
+                for (const Machine::Edge& edge : block->successors()) {
+                    FastBitVector& next = atHeads[edge.block()->index()];
+                    changed |= next.setAndCheck(next & words);
+                }
+            }
+        }
+        for (const Machine::Block* block : m_procedure.order().blocksInOrder()) {
+            words = atHeads[block->index()];
+            walk(block, false, true);
+        }
+        return result;
     }
 
     void accessList(const Machine::Operation* address, bool reads)
