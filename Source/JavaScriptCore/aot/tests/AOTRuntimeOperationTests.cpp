@@ -815,7 +815,7 @@ static void checkPollThrowsDeferredTerminationAfterTheDeferral(LoadedProgram& pr
     vm.clearHasTerminationRequest();
 }
 
-#if AOT_LOOP_POLLS_FAULT && OS(LINUX)
+#if AOT_LOOP_POLLS_FAULT && (OS(LINUX) || OS(FREEBSD))
 
 static constexpr ASCIILiteral programThatSpins =
     "module m0 path=\"/main.js\" displayPath=\"main.js\" body=f0\n"
@@ -1303,7 +1303,7 @@ std::span<const NativeTest> runtimeOperationTests()
         { partsOfOtherWidthTest, growingTextTakesPartsWhoseCharactersHaveChangedWidth },
         { deferredTerminationTest, pollThrowsDeferredTerminationAfterTheDeferral },
         { pollInCallStubTest, pollInCallStubLeavesPendingOutOfMemoryError },
-#if AOT_LOOP_POLLS_FAULT && OS(LINUX)
+#if AOT_LOOP_POLLS_FAULT && (OS(LINUX) || OS(FREEBSD))
         { pollShowsRegistersTest, pollThatFaultsShowsEveryRegisterToCollector },
 #endif
         { callsAreCountedTest, callsAreCountedUnderCountsPath },
