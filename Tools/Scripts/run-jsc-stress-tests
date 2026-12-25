@@ -532,6 +532,12 @@ def determineArchitectureFromMachOBinary
 end
 
 def determineArchitectureFromELFBinary
+    # With --remote and --no-copy, it may be only on the other machine.
+    unless $jscPath.file?
+        $stderr.puts "Warning: unable to determine architecture: no file #{Shellwords.shellescape($jscPath.to_s)}"
+        return nil
+    end
+
     f = File.open($jscPath.to_s, "rb")
     data = f.read(20)
 
