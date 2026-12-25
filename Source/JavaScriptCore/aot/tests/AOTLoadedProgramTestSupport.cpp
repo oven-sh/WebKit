@@ -39,7 +39,7 @@
 #if OS(DARWIN) || OS(LINUX) || OS(FREEBSD)
 #include <sys/mman.h>
 #endif
-#if OS(DARWIN) || OS(LINUX)
+#if OS(DARWIN) || OS(LINUX) || OS(FREEBSD)
 #include <fcntl.h>
 #endif
 #if OS(WINDOWS)
@@ -97,7 +97,7 @@ static std::span<const uint8_t> leakAlignedCopy(std::span<const uint8_t> bytes)
 
 static std::optional<ImageFile> fileToMapCodeFrom(const String& path)
 {
-#if OS(DARWIN) || OS(LINUX)
+#if OS(DARWIN) || OS(LINUX) || OS(FREEBSD)
     int descriptor = open(byteCast<char>(FileSystem::fileSystemRepresentation(path).data()), O_RDONLY | O_CLOEXEC);
     AOT_TEST_CHECK(descriptor >= 0);
     return ImageFile { descriptor, 0 };
