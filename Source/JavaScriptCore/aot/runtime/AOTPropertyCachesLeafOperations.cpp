@@ -38,6 +38,7 @@
 #include "JSCInlines.h"
 #include "JSGlobalProxy.h"
 #include "SparseArrayValueMap.h"
+#include "ThreadRestriction.h"
 #include <algorithm>
 #include <cmath>
 #include <wtf/Atomics.h>
@@ -59,6 +60,7 @@ static ALWAYS_INLINE StructuralRead lookUpGeneric(JSObject* object, UniquedStrin
     if (object->type() == GlobalProxyType && uid->isSymbol() && object->classInfo() == JSGlobalProxy::info())
         object = uncheckedDowncast<JSGlobalProxy>(object)->target();
     for (JSObject* receiver = object;;) {
+        SharedCellLocker locker { object->type() == CompiledObjectType ? nullptr : object };
         Structure* structure = object->structure();
         TypeInfo info = structure->typeInfo();
         bool hasSymbolsOnlyInStructure = uid->isSymbol() && object->type() == GlobalObjectType && object->methodTable()->getOwnPropertySlot == JSGlobalObject::getOwnPropertySlot;
@@ -118,6 +120,7 @@ static JSValue readFieldGeneric(Instance* instance, Object* object, UniquedStrin
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetGeneric, EncodedJSValue, (Instance* instance, JSCell* base, UniquedStringImpl* uid))
 {
+    SharedCellLocker locker { cellToLock(base) };
     LeafOperationScope leaf(*instance->vm);
     if (Object* object = compiledObjectOrNull(base))
         return JSValue::encode(readFieldGeneric(instance, object, uid));
@@ -128,6 +131,7 @@ static StructuralRead readAboveCompiledObject(Instance*, Object&, UniquedStringI
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReadBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     if (Structure* structure = base->structure(); structure->isDictionary() && !instance->state->propertyCaches->mayReadDictionary(structure))
         return JSValue::encode(JSValue());
     return operationAOTReadRunningNoCode(instance, base, key);
@@ -182,11 +186,13 @@ template<bool isSetter> static ALWAYS_INLINE EncodedJSValue accessorHalfBeforeLo
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetterBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     return accessorHalfBeforeLoop<false>(instance, base, key);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSetterBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     return accessorHalfBeforeLoop<true>(instance, base, key);
 }
 
@@ -217,6 +223,7 @@ static JSValue readModuleNamespaceExport(Instance* instance, ModuleNamespace* na
 {
     if (Instance::owning(namespaceObject) != instance || namespaceObject->isAnsweredByMock() || namespaceObject->needsModuleInstance())
         return { };
+    ModuleLocker moduleLocker;
     const Modules& modules = *instance->state->modules;
     ModuleID module = namespaceObject->module();
     if (modules.status(module) != ModuleStatus::Evaluated)
@@ -309,6 +316,7 @@ static bool isFunctionThatListsNames(Instance* instance, JSObject* object, Uniqu
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReadRunningNoCode, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     if (!base->isObject())
         return JSValue::encode(JSValue());
     VM& vm = *instance->vm;
@@ -537,7 +545,7 @@ static ALWAYS_INLINE UniquedStringImpl* findNameOfLongKey(Instance* instance, co
     return tables.shouldLookForNameOfLongText<Latin1Character>() ? findNameEqualToLongRope<Latin1Character>(instance, rope) : nullptr;
 }
 
-static KeyName nameOfKeyForLeaf(Instance* instance, JSCell* key, KeyAtomization atomization)
+KeyName nameOfKeyForLeaf(Instance* instance, JSCell* key, KeyAtomization atomization)
 {
     bool wasAtom = atomOfKey(key);
     StringImpl* textBefore = key->isString() ? asString(key)->tryGetValueImpl() : nullptr;
@@ -593,6 +601,7 @@ static LeafPresence findPresenceWithoutValue(Instance* instance, JSObject* base,
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTHasBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     if (!base->isObject())
         return JSValue::encode(JSValue());
     LeafOperationScope leaf(*instance->vm);
@@ -618,6 +627,8 @@ static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, L
     if (!base->isObject() || (question == LeafQuestion::NamedValue && key->isObject()))
         return { };
     JSObject* object = asObject(base);
+    if (isRestrictedToThread(object)) [[unlikely]]
+        return { };
     if (key->isString() && !object->structure()->isDictionary() && isExpensiveToAtomize(*asString(key)) && !instance->state->propertyCaches->tables().mayHaveNameEqualTo(instance->globalObject, object, *asString(key)))
         return { jsUndefined(), LeafPresence::Absent };
     UniquedStringImpl* longName = findNameOfLongKey(instance, key);
@@ -661,18 +672,21 @@ static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, L
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetByValGeneric, EncodedJSValue, (Instance* instance, JSCell* base, JSCell* key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     LeafOperationScope leaf(*instance->vm);
     return JSValue::encode(readByKey(instance, base, key, LeafQuestion::Value).value);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetNamedByValGeneric, EncodedJSValue, (Instance* instance, JSCell* base, JSCell* key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     LeafOperationScope leaf(*instance->vm);
     return JSValue::encode(readByKey(instance, base, key, LeafQuestion::NamedValue).value);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTInByValGeneric, size_t, (Instance* instance, JSCell* base, JSCell* key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     LeafOperationScope leaf(*instance->vm);
     return static_cast<size_t>(readByKey(instance, base, key, LeafQuestion::Presence).presence);
 }
@@ -861,6 +875,7 @@ static bool tryReplaceElement(VM& vm, JSObject* object, uint32_t index, JSValue 
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPutByValGeneric, size_t, (Instance* instance, JSCell* base, JSCell* key, EncodedJSValue encodedValue))
 {
+    CellLocker locker { cellToLock(base) };
     LeafOperationScope leaf(*instance->vm);
     JSValue value = JSValue::decode(encodedValue);
     LeafAnswer answer = LeafAnswer::TakeSlowPath;
@@ -899,7 +914,7 @@ static constexpr unsigned maxIndexLength = 10;
 
 static NEVER_INLINE std::optional<uint32_t> indexOfShortRope(const JSString& rope)
 {
-    ASSERT(rope.isRope() && rope.length() <= maxIndexLength && rope.is8Bit());
+    ASSERT(rope.wasRope() && rope.length() <= maxIndexLength && rope.is8Bit());
     std::array<Latin1Character, 2 * sizeof(uint64_t) + maxIndexLength> buffer;
     unsigned length;
     const Latin1Character* characters = latin1CharactersInPlace(&rope, length);
@@ -1008,6 +1023,7 @@ std::optional<Identifier> nameOfShortArray(Instance* instance, JSValue key)
     if (!key.isCell() || key.asCell()->type() != ArrayType)
         return std::nullopt;
     JSArray* array = uncheckedDowncast<JSArray>(key.asCell());
+    CellLocker locker { array };
     unsigned length = array->length();
     if (!hasInt32(array->indexingType()) || length < 2 || length > ShortArrayName::mostElements || !array->isToPrimitiveFastAndNonObservable())
         return std::nullopt;
@@ -1034,6 +1050,8 @@ std::optional<Identifier> nameOfShortArray(Instance* instance, JSValue key)
 
 Identifier toPropertyKey(Instance* instance, JSValue key)
 {
+    if (key.isInt32())
+        return instance->vm->numericStrings.addJSString(*instance->vm, key.asInt32())->toIdentifier(instance->globalObject);
     if (std::optional<Identifier> name = nameOfShortArray(instance, key))
         return WTF::move(*name);
     auto scope = DECLARE_THROW_SCOPE(*instance->vm);
@@ -1059,10 +1077,13 @@ void checkNameGivenByBuiltinFunction(JSGlobalObject* globalObject, JSCell* funct
     }
     JSObject* prototype = globalObject->objectPrototype();
     bool isMember = false;
-    prototype->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
-        isMember = prototype->getDirect(entry.offset()) == JSValue(function);
-        return !isMember;
-    });
+    {
+        SharedCellLocker locker { prototype };
+        prototype->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
+            isMember = prototype->getDirect(entry.offset()) == JSValue(function);
+            return !isMember;
+        });
+    }
     if (isMember)
         throwTypeError(globalObject, scope, nameOfChangedBuiltinFunctionMessage());
 }
@@ -1137,6 +1158,7 @@ std::optional<UniquedStringImpl*> findNameEqualToLongString(JSValue base, JSValu
     UniquedStringImpl* nameWithSameLength = nullptr;
     std::optional<RefPtr<AtomStringImpl>> atom;
     for (JSObject* object = asObject(base); object; object = checksPrototypes ? object->getPrototypeDirect().getObject() : nullptr) {
+        SharedCellLocker locker { cellToLock(object) };
         JSObject* holder = object;
         if (Object* compiled = compiledObjectOrNull(object)) {
             if (mayHaveFieldWithNameOfLength(*compiled, length) || hasPendingStars(*compiled))

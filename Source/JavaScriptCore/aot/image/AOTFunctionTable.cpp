@@ -101,6 +101,10 @@ static FrameShape frameShapeOf(const FrameDescription& frame)
     shape.calleeSavesStart |= static_cast<uint16_t>(frame.bytesAboveFrameRecord / stackAlignmentBytes() << ImageFrame::unitsAboveFrameRecordShift);
     if (!frame.hasFrameRecord)
         shape.calleeSavesStart |= ImageFrame::hasNoFrameRecordBit;
+    if (frame.mayChangeVM)
+        shape.calleeSavesStart |= ImageFrame::mayChangeVMBit;
+    if (frame.mayChangeAddress)
+        shape.calleeSavesStart |= ImageFrame::mayChangeAddressBit;
     return shape;
 }
 

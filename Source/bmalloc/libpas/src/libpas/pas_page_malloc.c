@@ -299,7 +299,10 @@ pas_page_malloc_try_map_pages(size_t size, pas_memory_flavor flavor)
         PAS_RECORD_STAT(page_alloc_counts, size, false);
 
 #if PAS_OS(LINUX)
+    /* Fails on a kernel without CONFIG_ANON_VMA_NAME. It can fail with EAGAIN each time, so it is not repeated. */
+    int saved_errno = errno;
     prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, mmap_result, size, PAS_VM_TAG_NAME);
+    errno = saved_errno;
     /* libpas-owned memory opts out of THP per VMA (not PR_SET_THP_DISABLE, which exec'd
        children inherit): under `enabled=always` retouching decommitted pages would
        otherwise fault 2MB at a time. */

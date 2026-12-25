@@ -31,6 +31,7 @@ struct ValueCall {
     std::optional<BuiltinBoxedStub> methodOfBuiltinClass;
     bool receiverIsProvenOfBuiltinClass { false };
     bool methodMayBeUnread { false };
+    std::optional<StubKey> stubOfSharedMethod { };
 };
 
 struct ConventionCall {

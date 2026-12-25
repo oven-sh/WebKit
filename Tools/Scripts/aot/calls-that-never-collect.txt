@@ -56,3 +56,10 @@ Vector<.*(appendSlowCase|expandCapacity)
 ^AOT::(imageWithClosureNumber|belongsToOtherImageSlow)$
 ^AOT::VMState::run$
 ^AOT::ClosureTable::closureIfCreated$
+^vmOfCurrentThreadSlow$
+^ThreadLocks(Internal)?::(lock|lockShared|unlock)(Slow)?$
+^EngineLocker::lock$
+^valueSetByInitializerOnCurrentThread$
+# Instance::createView() defers collections.
+^JSGlobalObject::aotInstanceOfCurrentThreadSlow$
+^AOT::ClassTable::cachesOfCurrentThread$

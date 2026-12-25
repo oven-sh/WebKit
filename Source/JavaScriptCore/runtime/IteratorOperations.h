@@ -121,7 +121,7 @@ static ALWAYS_INLINE Storage* orderedHashTableStorage(JSCell* storageCell)
 }
 
 template<typename Storage>
-static ALWAYS_INLINE void forEachInMapStorageOfType(VM& vm, JSGlobalObject* globalObject, JSCell* storageCell, JSMap::Helper::Entry startEntry, IterationKind iterationKind, NOESCAPE const auto& callback, NOESCAPE const auto& callbackExceptionHandler)
+static ALWAYS_INLINE void forEachInMapStorageOfType(VM& vm, JSGlobalObject* globalObject, JSMap* map, JSCell* storageCell, JSMap::Helper::Entry startEntry, IterationKind iterationKind, NOESCAPE const auto& callback, NOESCAPE const auto& callbackExceptionHandler)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -129,24 +129,24 @@ static ALWAYS_INLINE void forEachInMapStorageOfType(VM& vm, JSGlobalObject* glob
     JSMap::Helper::Entry entry = startEntry;
 
     while (true) {
-        storageCell = JSMap::Helper::nextAndUpdateIterationEntry(vm, *storage, entry);
-        if (storageCell == vm.orderedHashTableSentinel())
+        auto next = map->transitAndNext(vm, *storage, entry);
+        if (!next.storage)
             break;
 
-        storage = orderedHashTableStorage<Storage>(storageCell);
-        entry = JSMap::Helper::iterationEntry(*storage) + 1;
+        storageCell = storage = next.storage;
+        entry = next.entry + 1;
 
         JSValue value;
         switch (iterationKind) {
         case IterationKind::Keys:
-            value = JSMap::Helper::getIterationEntryKey(*storage);
+            value = next.key;
             break;
         case IterationKind::Values:
-            value = JSMap::Helper::getIterationEntryValue(*storage);
+            value = next.value;
             break;
         case IterationKind::Entries: {
-            JSValue entryKey = JSMap::Helper::getIterationEntryKey(*storage);
-            JSValue entryValue = JSMap::Helper::getIterationEntryValue(*storage);
+            JSValue entryKey = next.key;
+            JSValue entryValue = next.value;
             // FIXME: https://bugs.webkit.org/show_bug.cgi?id=298574
             value = constructArrayPair(globalObject, entryKey, entryValue);
             RETURN_IF_EXCEPTION(scope, void());
@@ -174,24 +174,24 @@ static ALWAYS_INLINE void forEachInMapStorageOfType(VM& vm, JSGlobalObject* glob
     }
 }
 
-static ALWAYS_INLINE void forEachInMapStorage(VM& vm, JSGlobalObject* globalObject, JSCell* storageCell, JSMap::Helper::Entry startEntry, IterationKind iterationKind, NOESCAPE const auto& callback, NOESCAPE const auto& callbackExceptionHandler)
+static ALWAYS_INLINE void forEachInMapStorage(VM& vm, JSGlobalObject* globalObject, JSMap* map, JSCell* storageCell, JSMap::Helper::Entry startEntry, IterationKind iterationKind, NOESCAPE const auto& callback, NOESCAPE const auto& callbackExceptionHandler)
 {
 #if ENABLE(AOT)
     if (JSMap::Helper::isCompact(*storageCell)) [[unlikely]] {
-        forEachInMapStorageOfType<JSCell>(vm, globalObject, storageCell, startEntry, iterationKind, callback, callbackExceptionHandler);
+        forEachInMapStorageOfType<JSCell>(vm, globalObject, map, storageCell, startEntry, iterationKind, callback, callbackExceptionHandler);
         return;
     }
 #endif
-    forEachInMapStorageOfType<JSMap::Storage>(vm, globalObject, storageCell, startEntry, iterationKind, callback, callbackExceptionHandler);
+    forEachInMapStorageOfType<JSMap::Storage>(vm, globalObject, map, storageCell, startEntry, iterationKind, callback, callbackExceptionHandler);
 }
 
-static ALWAYS_INLINE void forEachInMapStorage(VM& vm, JSGlobalObject* globalObject, JSCell* storageCell, JSMap::Helper::Entry startEntry, IterationKind iterationKind, NOESCAPE const auto& callback)
+static ALWAYS_INLINE void forEachInMapStorage(VM& vm, JSGlobalObject* globalObject, JSMap* map, JSCell* storageCell, JSMap::Helper::Entry startEntry, IterationKind iterationKind, NOESCAPE const auto& callback)
 {
-    forEachInMapStorage(vm, globalObject, storageCell, startEntry, iterationKind, callback, [](JSCell*, JSMap::Helper::Entry) { });
+    forEachInMapStorage(vm, globalObject, map, storageCell, startEntry, iterationKind, callback, [](JSCell*, JSMap::Helper::Entry) { });
 }
 
 template<typename Storage>
-static ALWAYS_INLINE void forEachInSetStorageOfType(VM& vm, JSGlobalObject* globalObject, JSCell* storageCell, JSSet::Helper::Entry startEntry, NOESCAPE const auto& callback, NOESCAPE const auto& callbackExceptionHandler)
+static ALWAYS_INLINE void forEachInSetStorageOfType(VM& vm, JSGlobalObject* globalObject, JSSet* set, JSCell* storageCell, JSSet::Helper::Entry startEntry, NOESCAPE const auto& callback, NOESCAPE const auto& callbackExceptionHandler)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -199,13 +199,13 @@ static ALWAYS_INLINE void forEachInSetStorageOfType(VM& vm, JSGlobalObject* glob
     JSSet::Helper::Entry entry = startEntry;
 
     while (true) {
-        storageCell = JSSet::Helper::nextAndUpdateIterationEntry(vm, *storage, entry);
-        if (storageCell == vm.orderedHashTableSentinel())
+        auto next = set->transitAndNext(vm, *storage, entry);
+        if (!next.storage)
             break;
 
-        storage = orderedHashTableStorage<Storage>(storageCell);
-        entry = JSSet::Helper::iterationEntry(*storage) + 1;
-        JSValue entryKey = JSSet::Helper::getIterationEntryKey(*storage);
+        storageCell = storage = next.storage;
+        entry = next.entry + 1;
+        JSValue entryKey = next.key;
 
         if constexpr (std::same_as<IterationStatus, std::invoke_result_t<decltype(callback), VM&, JSGlobalObject*, JSValue>>) {
             auto result = callback(vm, globalObject, entryKey);
@@ -227,20 +227,20 @@ static ALWAYS_INLINE void forEachInSetStorageOfType(VM& vm, JSGlobalObject* glob
     }
 }
 
-static ALWAYS_INLINE void forEachInSetStorage(VM& vm, JSGlobalObject* globalObject, JSCell* storageCell, JSSet::Helper::Entry startEntry, NOESCAPE const auto& callback, NOESCAPE const auto& callbackExceptionHandler)
+static ALWAYS_INLINE void forEachInSetStorage(VM& vm, JSGlobalObject* globalObject, JSSet* set, JSCell* storageCell, JSSet::Helper::Entry startEntry, NOESCAPE const auto& callback, NOESCAPE const auto& callbackExceptionHandler)
 {
 #if ENABLE(AOT)
     if (JSSet::Helper::isCompact(*storageCell)) [[unlikely]] {
-        forEachInSetStorageOfType<JSCell>(vm, globalObject, storageCell, startEntry, callback, callbackExceptionHandler);
+        forEachInSetStorageOfType<JSCell>(vm, globalObject, set, storageCell, startEntry, callback, callbackExceptionHandler);
         return;
     }
 #endif
-    forEachInSetStorageOfType<JSSet::Storage>(vm, globalObject, storageCell, startEntry, callback, callbackExceptionHandler);
+    forEachInSetStorageOfType<JSSet::Storage>(vm, globalObject, set, storageCell, startEntry, callback, callbackExceptionHandler);
 }
 
-static ALWAYS_INLINE void forEachInSetStorage(VM& vm, JSGlobalObject* globalObject, JSCell* storageCell, JSSet::Helper::Entry startEntry, NOESCAPE const auto& callback)
+static ALWAYS_INLINE void forEachInSetStorage(VM& vm, JSGlobalObject* globalObject, JSSet* set, JSCell* storageCell, JSSet::Helper::Entry startEntry, NOESCAPE const auto& callback)
 {
-    forEachInSetStorage(vm, globalObject, storageCell, startEntry, callback, [](JSCell*, JSSet::Helper::Entry) { });
+    forEachInSetStorage(vm, globalObject, set, storageCell, startEntry, callback, [](JSCell*, JSSet::Helper::Entry) { });
 }
 
 static ALWAYS_INLINE void forEachInFastArray(JSGlobalObject* globalObject, JSValue iterable, JSArray* array, NOESCAPE const Invocable<void(VM&, JSGlobalObject*, JSValue)> auto& callback)
@@ -248,12 +248,17 @@ static ALWAYS_INLINE void forEachInFastArray(JSGlobalObject* globalObject, JSVal
     UNUSED_PARAM(iterable);
 
     auto& vm = getVM(globalObject);
-    ASSERT(getIterationMode(iterable) == IterationMode::FastArray);
+    // Another thread can have changed the protocol since the caller looked.
+    ASSERT(threadsEnabled() || getIterationMode(iterable) == IterationMode::FastArray);
 
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     for (unsigned index = 0; index < array->length(); ++index) {
-        JSValue nextValue = array->getIndex(globalObject, index);
+        JSValue nextValue;
+        if (!threadsEnabled() && (hasContiguous(array->indexingType()) || hasInt32(array->indexingType()))) [[likely]]
+            nextValue = array->butterfly()->contiguous().at(array, index).get();
+        if (!nextValue)
+            nextValue = array->getIndex(globalObject, index);
         RETURN_IF_EXCEPTION(scope, void());
         callback(vm, globalObject, nextValue);
         if (scope.exception()) [[unlikely]] {
@@ -328,7 +333,7 @@ void forEachInIterable(JSGlobalObject* globalObject, JSValue iterable, NOESCAPE 
         if (jsMap->isIteratorProtocolFastAndNonObservable()) {
             JSCell* storageCell = jsMap->storageOrSentinel(vm);
             if (storageCell != vm.orderedHashTableSentinel()) {
-                forEachInMapStorage(vm, globalObject, storageCell, 0, IterationKind::Entries, callback, [&](JSCell* currentStorageCell, JSMap::Helper::Entry entry) {
+                forEachInMapStorage(vm, globalObject, jsMap, storageCell, 0, IterationKind::Entries, callback, [&](JSCell* currentStorageCell, JSMap::Helper::Entry entry) {
                     JSMapIterator* iterator = JSMapIterator::create(vm, jsMap->realm()->mapIteratorStructure(), jsMap, IterationKind::Entries);
                     iterator->setStorage(vm, currentStorageCell);
                     iterator->setEntry(vm, entry);
@@ -342,7 +347,7 @@ void forEachInIterable(JSGlobalObject* globalObject, JSValue iterable, NOESCAPE 
         if (jsSet->isIteratorProtocolFastAndNonObservable()) {
             JSCell* storageCell = jsSet->storageOrSentinel(vm);
             if (storageCell != vm.orderedHashTableSentinel()) {
-                forEachInSetStorage(vm, globalObject, storageCell, 0, callback, [&](JSCell* currentStorageCell, JSSet::Helper::Entry entry) {
+                forEachInSetStorage(vm, globalObject, jsSet, storageCell, 0, callback, [&](JSCell* currentStorageCell, JSSet::Helper::Entry entry) {
                     JSSetIterator* iterator = JSSetIterator::create(vm, jsSet->realm()->setIteratorStructure(), jsSet, IterationKind::Values);
                     iterator->setStorage(vm, currentStorageCell);
                     iterator->setEntry(vm, entry);

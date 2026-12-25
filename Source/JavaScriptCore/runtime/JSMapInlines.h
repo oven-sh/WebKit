@@ -26,6 +26,7 @@
 #pragma once
 
 #include "JSMap.h"
+#include "ThreadRestriction.h"
 
 namespace JSC {
 
@@ -51,9 +52,10 @@ ALWAYS_INLINE bool JSMap::isIteratorProtocolFastAndNonObservable()
     if (structure == globalObject->mapStructure())
         return true;
 
-    if (getPrototypeDirect() != globalObject->mapPrototype())
+    if (getPrototypeDirect() != globalObject->mapPrototype() || isRestrictedToThread(this))
         return false;
 
+    SharedCellLocker threadLocker { this };
     if (getDirectOffset(vm, vm.propertyNames->iteratorSymbol) != invalidOffset)
         return false;
 

@@ -70,11 +70,14 @@ public:
 
     Wasm::Table* table() { return m_table.ptr(); }
 
+    uint64_t ownerThread() const { return m_ownerThread; }
+
 private:
     JSWebAssemblyTable(VM&, Structure*, Ref<Wasm::Table>&&);
     DECLARE_DEFAULT_FINISH_CREATION;
 
     const Ref<Wasm::Table> m_table;
+    uint64_t m_ownerThread;
 };
 
 } // namespace JSC

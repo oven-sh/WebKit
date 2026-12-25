@@ -36,7 +36,7 @@ static bool isReadWithoutLookup(const BuiltinTable& table, BuiltinName name, Nam
 bool BuiltinTable::canBeReplacedInTestRuns(BuiltinID id) const
 {
     const Builtin& member = at(id);
-    if (member.mutability != BuiltinMutability::AlwaysLocked || member.scope != BuiltinScope::Realm || !member.holder || !member.name)
+    if (member.mutability != BuiltinMutability::AlwaysLocked || member.scope != BuiltinScope::Realm || !member.holder || !member.name || isAbsentWithoutThreads(id))
         return false;
     if (member.flags.containsAny({ BuiltinFlag::IsOwnPropertyOfInstances, BuiltinFlag::IsCompilerHelper, BuiltinFlag::IsDefaultExport }))
         return false;
@@ -139,6 +139,24 @@ void BuiltinTableOfBuild::lockByNames(BuiltinID wholeObject)
     m_closedKeys.insert(position, BuiltinClosedKeys { wholeObject, m_closedSymbols.last().span(), { } });
 }
 
+void BuiltinTableOfBuild::addThreads()
+{
+    m_data.threads = ThreadsOfBuiltinTable::Present;
+    if (m_builtins.isEmpty()) {
+        m_builtins = Vector<Builtin>(m_data.builtins);
+        m_data.builtins = m_builtins.span();
+    }
+    for (Builtin& entry : m_builtins) {
+        if (entry.marks & bitOfMark(BuiltinMark::NeedsThreads))
+            entry.marks &= ~bitOfMark(BuiltinMark::MayBeAbsent);
+    }
+    for (uint32_t index = 0; index < m_table.overloadCount(); ++index) {
+        const BuiltinOverload& overload = m_table.at(BuiltinOverloadID(index));
+        if (overload.flags.contains(BuiltinOverloadFlag::NeedsThreads))
+            ++m_builtins[overload.builtin.index()].overloadCount;
+    }
+}
+
 void BuiltinTableOfBuild::unlock(std::span<const BuiltinID> members, std::span<const BuiltinID> holdersOfNewNames)
 {
     RELEASE_ASSERT(m_builtins.isEmpty());
@@ -191,6 +209,12 @@ Vector<std::pair<BuiltinID, PropertyKeyID>> Program::lockedAbsentNames() const
     return m_lockedAbsentNames;
 }
 
+void Program::forgetLockedAbsentNames()
+{
+    Locker locker { m_keysTakenForAbsentLock };
+    m_lockedAbsentNames.clear();
+}
+
 Vector<PropertyKeyID> Program::keysTakenForAbsent() const
 {
     Locker locker { m_keysTakenForAbsentLock };
@@ -202,6 +226,8 @@ Vector<PropertyKeyID> Program::keysTakenForAbsent() const
 
 void Program::unlockReplaceableBuiltins()
 {
+    if (!usesThreads)
+        m_tableOfBuild.leaveOutThreads();
     Vector<BuiltinID> members;
     Vector<BuiltinID> membersThatStayLocked;
     BitVector losesLockOfTable(m_builtins.builtinCount());
@@ -229,7 +255,10 @@ void Program::unlockReplaceableBuiltins()
         m_tableOfBuild.unlockForTestRun(members.span(), membersThatStayLocked.span(), holdersOfNewNames.span());
     else
         m_tableOfBuild.unlock(members.span(), holdersOfNewNames.span());
-    m_testsReplaceBuiltins = admitsReplacedBuiltins || !openedNames.isEmpty() || !losesLockOfTable.isEmpty();
+    if (usesThreads)
+        m_tableOfBuild.addThreads();
+    m_replacesLockedMembers = admitsReplacedBuiltins || !losesLockOfTable.isEmpty();
+    m_testsReplaceBuiltins = m_replacesLockedMembers || !openedNames.isEmpty();
 }
 
 } // namespace Typed

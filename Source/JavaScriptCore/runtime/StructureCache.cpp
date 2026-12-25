@@ -75,6 +75,9 @@ inline Structure* StructureCache::createEmptyStructure(JSGlobalObject* globalObj
             vm, globalObject, prototype, typeInfo, classInfo, indexingType, inlineCapacity);
     }
     if (shouldCacheStructure == ShouldCacheStructure::Yes) {
+        // The map has a lock of its own then, and there are no compiler threads.
+        if (threadsEnabled()) [[unlikely]]
+            return m_structures.ensureValue(key, [&] { return structure; });
         Locker locker { m_lock };
         m_structures.set(key, structure);
     }

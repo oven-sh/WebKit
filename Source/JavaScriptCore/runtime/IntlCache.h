@@ -27,6 +27,7 @@
 #pragma once
 
 #include "IntlDateTimeFormat.h"
+#include "Weak.h"
 #include <atomic>
 #include <optional>
 #include <unicode/udatpg.h>
@@ -92,6 +93,14 @@ public:
         m_cachedDateTimeFormatImpls.insert(key, RefPtr<const IntlDateTimeFormatImpl>(WTF::move(impl)));
     }
 
+    // What a thread started by `new Thread` has in the place of JSGlobalObject's cached collator and number format.
+    struct ObjectForLocale {
+        Weak<JSObject> object;
+        String locale;
+    };
+    ObjectForLocale localeCompareCollator;
+    ObjectForLocale toLocaleStringNumberFormat;
+
     void clearForTimeZoneChange() { clearDateTimeFormatImplCache(); }
     uint64_t languagesEpoch() const { return m_lastSeenLanguagesEpoch; }
     bool hasLanguageChange() const { return m_lastSeenLanguagesEpoch != s_languagesEpoch.load(std::memory_order_acquire); }
@@ -99,6 +108,8 @@ public:
     {
         m_lastSeenLanguagesEpoch = s_languagesEpoch.load(std::memory_order_acquire);
         clearDateTimeFormatImplCache();
+        localeCompareCollator.locale = { };
+        toLocaleStringNumberFormat.locale = { };
     }
 
 private:

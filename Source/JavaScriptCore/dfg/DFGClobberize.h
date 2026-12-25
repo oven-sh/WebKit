@@ -2912,6 +2912,8 @@ bool writesOverlap(Graph&, Node*, AbstractHeap);
 
 bool clobbersHeap(Graph&, Node*);
 
+bool clobbersTopForValidation(Graph&, Node*);
+
 // We would have used bind() for these, but because of the overlaoding that we are doing,
 // it's quite a bit of clearer to just write this out the traditional way.
 

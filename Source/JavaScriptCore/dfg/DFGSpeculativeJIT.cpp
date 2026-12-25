@@ -2147,16 +2147,13 @@ void SpeculativeJIT::compileCurrentBlock()
 
     if (Options::validateDFGClobberize()) {
         bool clobberedWorld = m_block->predecessors.isEmpty() || m_block->isOSRTarget || m_block->isCatchEntrypoint;
-        auto validateClobberize = [&] () {
-            clobberedWorld = true;
-        };
 
         for (auto* predecessor : m_block->predecessors) {
             Node* terminal = predecessor->terminal();
             // We sometimes fuse compare followed by branch.
             if (terminal->isBranch())
                 terminal = terminal->child1().node();
-            clobberize(m_graph, terminal, [] (auto...) { }, [] (auto...) { }, [] (auto...) { }, validateClobberize);
+            clobberedWorld |= clobbersTopForValidation(m_graph, terminal);
         }
 
         if (!clobberedWorld) {
@@ -2193,12 +2190,7 @@ void SpeculativeJIT::compileCurrentBlock()
         pcToCodeOriginMapBuilder().appendItem(labelIgnoringWatchpoints(), m_origin.semantic);
 
         if (m_indexInBlock && Options::validateDFGClobberize()) {
-            bool clobberedWorld = false;
-            auto validateClobberize = [&] () {
-                clobberedWorld = true;
-            };
-
-            clobberize(m_graph, m_block->at(m_indexInBlock - 1), [] (auto...) { }, [] (auto...) { }, [] (auto...) { }, validateClobberize);
+            bool clobberedWorld = clobbersTopForValidation(m_graph, m_block->at(m_indexInBlock - 1));
             if (!clobberedWorld) {
                 auto ok = branchTest8(Zero, AbsoluteAddress(&vm().didEnterVM));
                 breakpoint();

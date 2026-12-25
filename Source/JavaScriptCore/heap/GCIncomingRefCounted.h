@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/ThreadLocks.h>
 #include <wtf/DeferrableRefCounted.h>
 #include <wtf/Forward.h>
 
@@ -53,6 +54,28 @@ public:
             delete vectorOfCells();
     }
     
+    void ref() const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return this->refConcurrently();
+        DeferrableRefCounted<T>::ref();
+    }
+
+    void deref() const
+    {
+        if (threadsEnabled() ? this->derefBaseConcurrently() : this->derefBase())
+            SUPPRESS_MEMORY_UNSAFE_CAST delete static_cast<const T*>(this);
+    }
+
+    void setIsDeferred(bool value)
+    {
+        if (threadsEnabled() ? this->setIsDeferredBaseConcurrently(value) : this->setIsDeferredBase(value))
+            SUPPRESS_MEMORY_UNSAFE_CAST delete static_cast<T*>(this);
+    }
+
+    // Held to add an incoming reference. They are read and removed only while the other threads are stopped.
+    const SharedStateLock& threadLock() const { return m_threadLock; }
+
     size_t numberOfIncomingReferences() const
     {
         if (!hasAnyIncoming())
@@ -111,6 +134,7 @@ private:
     }
     
     bool m_needsFilteringIncomingReferences { false };
+    SharedStateLock m_threadLock;
 
     // Singleton flag is set: this is a JSCell*.
     // Singleton flag not set: this is a pointer to a vector of cells.

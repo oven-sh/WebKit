@@ -106,12 +106,22 @@ public:
     // loadPromise(), materializing it first for an entry that was markLoaded().
     JSPromise* loadedPromise(JSGlobalObject*);
     void replaceRecord(JSGlobalObject*, AbstractModuleRecord*);
+
+    // A thread that loads directly leaves the promises of an entry alone. They get its record when their turn comes.
+    AbstractModuleRecord* recordOfAnyThread() const { return m_record ? m_record.get() : m_recordOfOtherThread.get(); }
+    void setRecordOfOtherThread(VM&, AbstractModuleRecord*);
+    AbstractModuleRecord* recordOfOtherThreadOr(AbstractModuleRecord* record) const { return m_recordOfOtherThread ? m_recordOfOtherThread.get() : record; }
+    // Like provideModule(), for a module whose record could not be made.
+    void provideFailure(JSGlobalObject*, JSValue error);
     // loadPromise() is of a load that JSModuleLoader::loadModuleSync() ran.
     bool wasLoadStartedSynchronously() const { return m_wasLoadStartedSynchronously; }
     // Every request of this module that came to the registry so far is a source phase import. While that holds, the loader
     // makes no record of a module that can have no module source (JSModuleLoader::failLoadWithoutModuleSource()).
     bool isRequestedAtSourcePhaseOnly() const { return m_isRequestedAtSourcePhaseOnly; }
     void setIsRequestedAtSourcePhaseOnly(bool value) { m_isRequestedAtSourcePhaseOnly = value; }
+    // For threadsEnabled(). Who made loadPromise(), if that is pending.
+    enum class PendingLoad : uint8_t { None, OfThisThread, OfOtherThread };
+    PendingLoad pendingLoad(VM&) const;
 #endif
 
 private:
@@ -124,6 +134,7 @@ private:
     const RefPtr<ScriptFetcher> m_scriptFetcher;
     WriteBarrier<JSModuleLoader> m_loader;
     WriteBarrier<AbstractModuleRecord> m_record;
+    WriteBarrier<AbstractModuleRecord> m_recordOfOtherThread;
     WriteBarrier<JSPromise> m_fetchPromise;
     WriteBarrier<JSPromise> m_modulePromise;
     WriteBarrier<JSPromise> m_loadPromise;
@@ -135,6 +146,7 @@ private:
     bool m_isLoaded { false };
     bool m_wasLoadStartedSynchronously { false };
     bool m_isRequestedAtSourcePhaseOnly { false };
+    uint32_t m_threadOfLoad { 0 };
 #endif
 };
 

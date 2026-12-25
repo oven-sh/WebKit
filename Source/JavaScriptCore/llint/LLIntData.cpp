@@ -37,6 +37,7 @@
 #include "LLIntSlowPaths.h"
 #include "LLIntThunks.h"
 #include "Opcode.h"
+#include "ThreadsEnabled.h"
 
 #if PLATFORM(COCOA)
 #include <wtf/ResourceUsage.h>
@@ -48,7 +49,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC::LLInt {
 
 #if !HAVE(OS_SCRIPT_CONFIG_SPI)
-#if COMPILER(CLANG)
+#if COMPILER(CLANG) && OS(LINUX) && !defined(__GLIBC__) && !defined(__BIONIC__)
+// See WTF_CONFIG_SECTION.
+#define LLINT_OPCODE_CONFIG_SECTION __attribute__((used, section(".sbss.jsc_opcodes")))
+#elif COMPILER(CLANG)
 // The purpose of applying this attribute is to move the os_script_config_storage away from other
 // global variables, and allow the linker to pack them in more efficiently. Without this, the
 // linker currently leaves multiple KBs of unused padding before this page though there are many
@@ -66,6 +70,10 @@ static_assert(sizeof(OpcodeConfig) <= OpcodeConfigSizeToProtect);
 #if !ENABLE(C_LOOP)
 extern "C" void SYSV_ABI llint_entry(void*, void*, void*);
 extern "C" void SYSV_ABI llint_bytecode_entry(void*, void*, void*);
+#if ENABLE(AOT) && !CPU(ARM64E)
+extern "C" void SYSV_ABI llint_threads_entry(void*, void*, void*);
+extern "C" void SYSV_ABI llint_threads_trampolines_entry(void*, void*, void*);
+#endif
 #if ENABLE(AOT)
 extern "C" void SYSV_ABI llint_aot_entry(void*, void*, void*);
 extern "C" {
@@ -79,8 +87,12 @@ static NEVER_INLINE void installBytecodeInterpreter(JSC::Opcode* opcodeMap, JSC:
 {
     llint_bytecode_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
 #if ENABLE(AOT)
-    if (Options::runsCompiledImage())
+    if (Options::runsCompiledImage() && !threadsEnabled())
         llint_aot_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
+#endif
+#if ENABLE(AOT) && !CPU(ARM64E)
+    if (threadsEnabled())
+        llint_threads_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
 #endif
     g_opcodeConfig.bytecodePCRangeStart = untagCodePtr<uintptr_t, CFunctionPtrTag>(llintBytecodePCRangeStart);
     g_opcodeConfig.bytecodePCRangeEnd = untagCodePtr<uintptr_t, CFunctionPtrTag>(llintBytecodePCRangeEnd);
@@ -205,6 +217,10 @@ void initialize()
 
     // Step 1: fill in opcodeMaps.
     llint_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
+#if ENABLE(AOT) && !CPU(ARM64E)
+    if (threadsEnabled())
+        llint_threads_trampolines_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
+#endif
     if (Bun__removableFeatureState.isTrimmed) [[unlikely]]
         installInterpretersOfTrimmedExecutable(opcodeMap, opcodeMapWide16, opcodeMapWide32);
     else {

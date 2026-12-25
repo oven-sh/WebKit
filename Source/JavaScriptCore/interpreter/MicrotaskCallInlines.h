@@ -67,19 +67,19 @@ ALWAYS_INLINE JSValue MicrotaskCall::tryCallWithArguments(VM& vm, JSFunction* fu
             return { };
         auto* codeBlock = m_codeBlock;
         if constexpr (!sizeof...(args))
-            RELEASE_AND_RETURN(scope, JSValue::decode(vmEntryToJavaScriptWith0Arguments(entry, &vm, codeBlock, function, thisValue, context)));
+            RELEASE_AND_RETURN(scope, JSValue::decode(enterVM<vmEntryToJavaScriptWith0Arguments>(entry, &vm, codeBlock, function, thisValue, context)));
         else if constexpr (sizeof...(args) == 1)
-            RELEASE_AND_RETURN(scope, JSValue::decode(vmEntryToJavaScriptWith1Arguments(entry, &vm, codeBlock, function, thisValue, context, args...)));
+            RELEASE_AND_RETURN(scope, JSValue::decode(enterVM<vmEntryToJavaScriptWith1Arguments>(entry, &vm, codeBlock, function, thisValue, context, args...)));
         else if constexpr (sizeof...(args) == 2)
-            RELEASE_AND_RETURN(scope, JSValue::decode(vmEntryToJavaScriptWith2Arguments(entry, &vm, codeBlock, function, thisValue, context, args...)));
+            RELEASE_AND_RETURN(scope, JSValue::decode(enterVM<vmEntryToJavaScriptWith2Arguments>(entry, &vm, codeBlock, function, thisValue, context, args...)));
         else if constexpr (sizeof...(args) == 3)
-            RELEASE_AND_RETURN(scope, JSValue::decode(vmEntryToJavaScriptWith3Arguments(entry, &vm, codeBlock, function, thisValue, context, args...)));
+            RELEASE_AND_RETURN(scope, JSValue::decode(enterVM<vmEntryToJavaScriptWith3Arguments>(entry, &vm, codeBlock, function, thisValue, context, args...)));
         else if constexpr (sizeof...(args) == 4)
-            RELEASE_AND_RETURN(scope, JSValue::decode(vmEntryToJavaScriptWith4Arguments(entry, &vm, codeBlock, function, thisValue, context, args...)));
+            RELEASE_AND_RETURN(scope, JSValue::decode(enterVM<vmEntryToJavaScriptWith4Arguments>(entry, &vm, codeBlock, function, thisValue, context, args...)));
         else if constexpr (sizeof...(args) == 5)
-            RELEASE_AND_RETURN(scope, JSValue::decode(vmEntryToJavaScriptWith5Arguments(entry, &vm, codeBlock, function, thisValue, context, args...)));
+            RELEASE_AND_RETURN(scope, JSValue::decode(enterVM<vmEntryToJavaScriptWith5Arguments>(entry, &vm, codeBlock, function, thisValue, context, args...)));
         else if constexpr (sizeof...(args) == 6)
-            RELEASE_AND_RETURN(scope, JSValue::decode(vmEntryToJavaScriptWith6Arguments(entry, &vm, codeBlock, function, thisValue, context, args...)));
+            RELEASE_AND_RETURN(scope, JSValue::decode(enterVM<vmEntryToJavaScriptWith6Arguments>(entry, &vm, codeBlock, function, thisValue, context, args...)));
         else
             return { };
     }

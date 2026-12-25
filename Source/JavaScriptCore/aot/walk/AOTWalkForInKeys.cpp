@@ -109,7 +109,7 @@ static std::optional<UseOfKeyInWalkForInKeys> findQuestionOfCallInWalkForInKeys(
 bool useKeyOfForInBehindTestOfItsOpcodes(Walker& walker, const BodyValue& operation)
 {
     Opcode opcode = operation.opcode();
-    if (!usesOfKeyBehindTestInWalkForInKeys.contains(opcode) || !walker.has(Mechanism::Guesses) || !walker.has(Mechanism::TypedOperations))
+    if (!usesOfKeyBehindTestInWalkForInKeys.contains(opcode) || !walker.has(Mechanism::Guesses) || !walker.has(Mechanism::TypedOperations) || walker.accessesSharedState())
         return false;
     if (!walker.currentBodyIndex().holdsAnyOf(OpcodeSet { Opcode::ForInStep }))
         return false;

@@ -22,7 +22,9 @@
 #include "ErrorConstructor.h"
 
 #include "ErrorPrototype.h"
+#include "ErrorSettings.h"
 #include "JSCInlines.h"
+#include "ThreadRestriction.h"
 
 namespace JSC {
 
@@ -47,7 +49,10 @@ void ErrorConstructor::finishCreation(VM& vm, ErrorPrototype* errorPrototype)
     Base::finishCreation(vm, 1, vm.propertyNames->Error.string(), PropertyAdditionMode::WithoutStructureTransition);
     // ECMA 15.11.3.1 Error.prototype
     putDirectWithoutTransition(vm, vm.propertyNames->prototype, errorPrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
-    putDirectWithoutTransition(vm, vm.propertyNames->stackTraceLimit, jsNumber(Options::defaultErrorStackTraceLimit()), static_cast<unsigned>(PropertyAttribute::None));
+    if (threadsEnabled()) [[unlikely]]
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::install>(vm, globalObject, this);
+    else
+        putDirectWithoutTransition(vm, vm.propertyNames->stackTraceLimit, jsNumber(Options::defaultErrorStackTraceLimit()), static_cast<unsigned>(PropertyAttribute::None));
 
     JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->captureStackTrace, errorConstructorCaptureStackTrace, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public);
     JSC_NATIVE_INTRINSIC_FUNCTION_WITHOUT_TRANSITION("isError"_s, errorConstructorIsError, static_cast<unsigned>(PropertyAttribute::DontEnum), 1, ImplementationVisibility::Public, ErrorIsErrorIntrinsic);
@@ -84,6 +89,14 @@ JSC_DEFINE_HOST_FUNCTION(errorConstructorCaptureStackTrace, (JSGlobalObject* glo
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (threadsEnabled()) [[unlikely]] {
+        // Throws on another thread. The stack is not stored through the method table.
+        if (JSObject* object = callFrame->argument(0).getObject(); object && isRestrictedToThread(object)) {
+            object->isExtensible(globalObject);
+            RETURN_IF_EXCEPTION(scope, { });
+        }
+    }
+
     if (!callFrame->argument(0).isObject() || callFrame->argument(0).asCell()->type() == WebAssemblyGCObjectType) {
         throwTypeError(globalObject, scope, "captureStackTrace expects the first argument to be an object"_s);
         return { };
@@ -103,6 +116,7 @@ JSC_DEFINE_HOST_FUNCTION(errorConstructorCaptureStackTrace, (JSGlobalObject* glo
 
     vm.interpreter.getStackTrace(object, stackTrace, framesToSkip, globalObject->stackTraceLimit().value_or(0), caller);
 
+    CellLocker threadLocker { object };
     if (auto* errorInstance = dynamicDowncast<ErrorInstance>(object)) {
         errorInstance->setStackPropertyProvidedByCapturedStackTrace();
         if (errorInstance->trySaveCapturedStackTraceForLazyMaterialization(vm, stackTrace))

@@ -114,7 +114,11 @@ ALWAYS_INLINE JSArray* createRegExpMatchesArray(VM& vm, JSGlobalObject* globalOb
         vm.verifyCanGC();
 
     auto subpatternResults = regExp->ovectorSpan();
-    int position = regExp->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, inputValue, startOffset, subpatternResults);
+    int position;
+    if (threadsEnabled() && inputValue.length() >= RegExp::minLengthOfLongSearch) [[unlikely]]
+        position = regExp->match(globalObject, inputValue, startOffset, subpatternResults);
+    else
+        position = regExp->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, inputValue, startOffset, subpatternResults);
     if (position == -1) {
         result = MatchResult::failed();
         return nullptr;

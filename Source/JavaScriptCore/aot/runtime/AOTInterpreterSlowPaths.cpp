@@ -237,6 +237,7 @@ static bool tryAddExtraProperty(Instance& instance, const Slot& slot, Object& ob
 
 static void putById(Instance& instance, JSCell* base, const Identifier& ident, JSValue value, bool isStrict)
 {
+    CellLocker locker { cellToLock(base) };
     const Slot* slot = instance.state->propertyCaches->findByKey(base->structure(), ident.impl(), SlotAccess::Store);
     if (!slot) {
         putAndCache({ &instance, ident, std::nullopt }, base, value, isStrict ? PutMode::Strict : PutMode::Sloppy);
@@ -268,6 +269,7 @@ JSValue callCustomGetter(const CustomAccessorRecord& record, JSCell* base, const
 
 static std::optional<JSValue> tryGetByName(JSGlobalObject* globalObject, JSCell* base, const Identifier& ident, CacheOfOperation cache)
 {
+    SharedCellLocker locker { cellToLock(base) };
     bool isCompiledObject = base->type() == CompiledObjectType;
     Instance* instance = interpreterInstance(globalObject);
     if (!instance)
@@ -284,6 +286,7 @@ std::optional<JSValue> tryGetById(JSGlobalObject* globalObject, JSCell* base, co
 
 void didPutById(JSGlobalObject* globalObject, JSObject* base, Structure* structureBefore, const Identifier& ident, PutPropertySlot& slot)
 {
+    SharedCellLocker locker { cellToLock(base) };
     Instance* instance = instanceOfTables(globalObject);
     UniquedStringImpl* uid = ident.impl();
     if (!instance || uid->isSymbol() || base->type() != FinalObjectType)
@@ -365,6 +368,7 @@ std::optional<PropertyOffset> fieldOffsetForSiteCache(JSGlobalObject* globalObje
 
 void didGetById(JSGlobalObject* globalObject, JSCell* base, Structure* structureBefore, const Identifier& ident, const PropertySlot& slot, bool isStoredInTable)
 {
+    SharedCellLocker locker { cellToLock(base) };
     Instance* instance = base->isObject() ? instanceOfTables(globalObject) : interpreterInstance(globalObject);
     if (!instance || (!isStoredInTable && ((structureBefore->isDictionary() && !slot.isCacheableGetter() && !slot.isUnset()) || slot.isCacheableValue())) || (isJSArray(base) && ident == instance->vm->propertyNames->length))
         return;
@@ -385,6 +389,7 @@ std::optional<JSValue> tryGetByVal(JSGlobalObject* globalObject, JSCell* base, J
 
 std::optional<bool> tryInById(JSGlobalObject* globalObject, JSObject* base, const Identifier& ident)
 {
+    SharedCellLocker locker { cellToLock(base) };
     Instance* instance = interpreterInstance(globalObject);
     if (!instance)
         return std::nullopt;

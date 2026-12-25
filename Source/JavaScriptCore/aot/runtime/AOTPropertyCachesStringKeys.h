@@ -224,6 +224,11 @@ public:
 
     explicit StringKeyCache(State&);
 
+    std::array<std::span<uint8_t>, 4> tables()
+    {
+        return { asWritableBytes(m_cachedKeys.mutableSpan()), asWritableBytes(m_integerKeys.mutableSpan()), asWritableBytes(m_keysByParts.mutableSpan()), asWritableBytes(m_keysOfPairs.mutableSpan()) };
+    }
+
     uintptr_t cageBase() const { return m_cageBase; }
     ALWAYS_INLINE JSString* tryFindKeyByParts(const KeyByParts& taken) const
     {

@@ -59,6 +59,11 @@ static JSCustomSetterFunction* createCustomSetterFunction(JSGlobalObject* global
 {
     using Translator = WeakCustomGetterOrSetterHashTranslator<JSCustomSetterFunction>;
 
+    // A lazy structure may have to be waited for, which cannot be done in the middle of an addition to the set.
+    if (threadsEnabled()) [[unlikely]]
+        globalObject->customSetterFunctionStructure();
+    EngineLocker threadLocker { EngineLock::Code };
+
     // WeakGCSet::ensureValue's functor must not invoke GC since GC can modify WeakGCSet in the middle of HashSet::ensure.
     // We use DeferGC here (1) not to invoke GC when executing WeakGCSet::ensureValue and (2) to avoid looking up HashSet twice.
     DeferGC deferGC(vm);
@@ -70,6 +75,11 @@ static JSCustomSetterFunction* createCustomSetterFunction(JSGlobalObject* global
 static JSCustomGetterFunction* createCustomGetterFunction(JSGlobalObject* globalObject, VM& vm, PropertyName propertyName, GetValueFunc getValueFunc, std::optional<DOMAttributeAnnotation> domAttribute)
 {
     using Translator = WeakCustomGetterOrSetterHashTranslator<JSCustomGetterFunction>;
+
+    // A lazy structure may have to be waited for, which cannot be done in the middle of an addition to the set.
+    if (threadsEnabled()) [[unlikely]]
+        globalObject->customGetterFunctionStructure();
+    EngineLocker threadLocker { EngineLock::Code };
 
     // WeakGCSet::ensureValue's functor must not invoke GC since GC can modify WeakGCSet in the middle of HashSet::ensure.
     // We use DeferGC here (1) not to invoke GC when executing WeakGCSet::ensureValue and (2) to avoid looking up HashSet twice.

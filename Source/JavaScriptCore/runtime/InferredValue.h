@@ -26,6 +26,7 @@
 #pragma once
 
 #include "JSScope.h"
+#include "ThreadsEnabled.h"
 #include "VM.h"
 
 namespace JSC {
@@ -237,22 +238,22 @@ void InferredValue<JSCellType>::notifyWriteSlow(VM& vm, JSCell* owner, JSCellTyp
         return;
     }
 
-    switch (state()) {
+    // Threads can race here and miss an invalidation. They run no code that relies on the value.
+    switch (decodeState(data)) {
     case ClearWatchpoint:
-        ASSERT(decodeState(m_data) != IsInvalidated);
         m_data = (std::bit_cast<uintptr_t>(value) & ValueMask) | encodeState(IsWatched);
         vm.writeBarrier(owner, value);
         return;
 
     case IsWatched:
-        ASSERT(!!inferredValue());
-        if (inferredValue() == value)
+        ASSERT(data & ValueMask);
+        if (std::bit_cast<JSCellType*>(data & ValueMask) == value)
             return;
         invalidate(vm, detail);
         return;
 
     case IsInvalidated:
-        ASSERT_NOT_REACHED();
+        ASSERT(threadsEnabled());
         return;
     }
 

@@ -26,13 +26,52 @@
 #pragma once
 
 #include "DeferGC.h"
+#include "ThreadLocks.h"
 #include <wtf/Lock.h>
 #include <wtf/Locker.h>
 
 namespace JSC {
 
-using ConcurrentJSLock = Lock;
-using ConcurrentJSLockerImpl = Locker<Lock>;
+// With useJSThreads it is one of the ThreadLocks, because it is taken both inside and around them.
+class WTF_CAPABILITY_LOCK ConcurrentJSLock {
+    WTF_MAKE_NONCOPYABLE(ConcurrentJSLock);
+public:
+    constexpr ConcurrentJSLock() = default;
+
+    ALWAYS_INLINE void lock() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return ThreadLocks::lock(word(), ThreadLocks::Kind::Engine);
+        m_lock.lock();
+    }
+
+    bool tryLock() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return ThreadLocks::tryLock(word(), ThreadLocks::Kind::Engine);
+        return m_lock.tryLock();
+    }
+
+    ALWAYS_INLINE void unlock() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return ThreadLocks::unlock(word());
+        m_lock.unlock();
+    }
+
+    bool isHeld() const { return threadsEnabled() ? word().load() & ThreadLocks::heldBit : m_lock.isHeld(); }
+    bool isLocked() const { return isHeld(); }
+
+    // For SharedStateLocker, which takes it with useJSThreads only.
+    const SharedStateLock& forThreads() const { return *std::bit_cast<const SharedStateLock*>(&m_lock); }
+
+private:
+    ThreadLocks::Word& word() const { return forThreads().word(); }
+
+    Lock m_lock;
+};
+
+inline void assertIsHeld(const ConcurrentJSLock& lock) WTF_ASSERTS_ACQUIRED_LOCK(lock) { ASSERT_UNUSED(lock, lock.isHeld()); }
 
 static_assert(sizeof(ConcurrentJSLock) == 1, "Regardless of status of concurrent JS flag, size of ConurrentJSLock is always one byte.");
 
@@ -41,12 +80,12 @@ class ConcurrentJSLockerBase : public AbstractLocker {
 public:
     explicit ConcurrentJSLockerBase(ConcurrentJSLock& lockable)
     {
-        m_locker.emplace(lockable);
+        lock(lockable);
     }
     explicit ConcurrentJSLockerBase(ConcurrentJSLock* lockable)
     {
         if (lockable)
-            m_locker.emplace(*lockable);
+            lock(*lockable);
     }
 
     explicit ConcurrentJSLockerBase(NoLockingNecessaryTag)
@@ -55,16 +94,26 @@ public:
 
     ~ConcurrentJSLockerBase()
     {
+        unlockEarly();
     }
     
     void unlockEarly() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     {
-        if (m_locker)
-            m_locker->unlockEarly();
+        if (auto* heldLock = std::exchange(m_heldLock, nullptr)) {
+            TSAN_ANNOTATE_HAPPENS_BEFORE(heldLock);
+            heldLock->unlock();
+        }
     }
 
 private:
-    std::optional<ConcurrentJSLockerImpl> m_locker;
+    void lock(ConcurrentJSLock& lockable) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    {
+        m_heldLock = &lockable;
+        lockable.lock();
+        TSAN_ANNOTATE_HAPPENS_AFTER(&lockable);
+    }
+
+    ConcurrentJSLock* m_heldLock { nullptr };
 };
 
 class GCSafeConcurrentJSLocker : public ConcurrentJSLockerBase {
@@ -81,7 +130,7 @@ public:
     {
     }
 
-    ~GCSafeConcurrentJSLocker()
+    ALWAYS_INLINE ~GCSafeConcurrentJSLocker()
     {
         // We have to unlock early due to the destruction order of base
         // vs. derived classes. If we didn't, then we would destroy the 

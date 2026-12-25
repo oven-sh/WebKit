@@ -12,6 +12,7 @@
 #include "AOTBuiltinIDs.h"
 #include "AOTBuiltinMembers.h"
 #include "AOTBuiltinTable.h"
+#include "AOTBuiltinTableBindings.h"
 #include "AOTCompileOptions.h"
 #include "AOTDiagnostics.h"
 #include "AOTEffectsDeclared.h"
@@ -531,6 +532,7 @@ public:
     void noteStoredWhatIsNoInt32(LayoutID declarer, PropertyKeyID key) { m_fieldsStoredWhatIsNoInt32.add(declarer, key); }
     void noteCopiedByName(LayoutID declarer, PropertyKeyID key) { m_fieldsCopiedByName.add(declarer, key); }
     void noteStoredUntypedValue(LayoutID declarer, PropertyKeyID key) { m_fieldsStoredUntypedValues.add(declarer, key); }
+    void noteUncheckedStore(PropertyKeyID key) { m_fieldsStoredUntypedValues.addWord(FieldsOfNumbers::wordOfAnyDeclarer(key)); }
     void noteUsedInProduct(LayoutID declarer, PropertyKeyID key) { m_fieldsUsedInProducts.add(declarer, key); }
     void noteFilledByInitializer(LayoutID declarer, PropertyKeyID key)
     {
@@ -2337,6 +2339,11 @@ void BodyLookOfProgramFacts::noteWhatIsStoredUnder(ValueID receiver, LayoutID al
     ValueID behindCasts = key && stored ? m_index.stripCasts(stored) : ValueID();
     if (!behindCasts)
         return;
+    if (m_program.usesThreads && m_isOfProgram && receiver && declaredTypeOf(receiver) == TypeTable::anything) {
+        TypeID declared = declaredTypeOf(stored);
+        if (declared ? declared == TypeTable::anything : m_index.opcodeOf(behindCasts) == Opcode::ElemGet)
+            m_namesOfNumbers.noteUncheckedStore(key);
+    }
     if (m_index.isParameter(behindCasts)) {
         noteUntypedValueStoredUnder(receiver, key, behindCasts, declaredTypeOf(stored));
         return;
@@ -4303,6 +4310,7 @@ public:
     void settle();
 
     bool canLockAtStartUp(BuiltinID member) const;
+    bool canLockForSharing(BuiltinID member) const;
     bool programReadsPrototypes() const { return m_programReadsPrototypes; }
     bool isLost(BuiltinID canonical) const { return m_isLost.quickGet(canonical.index()); }
     bool isStoredUnderThroughUnseen(PropertyKeyID) const;
@@ -4492,7 +4500,9 @@ static bool exposesPrototypesInProgramFacts(const BuiltinTable& builtins, Builti
         if (canonical == builtins.canonicalID(handsOut))
             return true;
     }
-    return false;
+    if (builtins.isAbsentWithoutThreads(Builtins::Thread))
+        return false;
+    return canonical == Builtins::AtomicsLoad || canonical == Builtins::AtomicsExchange || canonical == Builtins::AtomicsCompareExchange;
 }
 
 void WritesOnBuiltinsInProgramFacts::take(const FindingOfProgramFacts& finding)
@@ -4581,6 +4591,25 @@ bool WritesOnBuiltinsInProgramFacts::canLockAtStartUp(BuiltinID member) const
     if (entry.scope != BuiltinScope::Realm || (!m_builtins.isUnder(member, Builtins::GlobalThis) && !m_source.isLockLeftToProgram(member)))
         return false;
     return m_builtins.findOwnMember(entry.holder, entry.name) == member;
+}
+
+bool WritesOnBuiltinsInProgramFacts::canLockForSharing(BuiltinID member) const
+{
+    const Builtin& entry = m_builtins.at(member);
+    if (!entry.holder || !entry.name || entry.holder == Builtins::GlobalThis || m_source.admitsReplacedBuiltins)
+        return false;
+    // Such as a timer's. The realm reports when it makes that prototype.
+    auto isMethodOfHiddenClass = [&] {
+        return entry.kind == BuiltinKind::Method && entry.mutability == BuiltinMutability::ConstantUnlessWritten && entry.scope == BuiltinScope::Realm && m_builtins.findOwnMember(entry.holder, entry.name) == member
+            && std::ranges::any_of(BuiltinBindings::classesOfHost(), [&](auto& binding) { return binding.namesInstanceStructure && m_builtins.at(binding.builtinClass).prototype == entry.holder; });
+    };
+    if (member != Builtins::ThreadCurrent && !canLockAtStartUp(member) && !isMethodOfHiddenClass())
+        return false;
+    // The sharing analysis follows what the program lets go of and stores, but not what the library stores on the host's objects.
+    ReasonBuiltinStaysOpen reason = reasonToLeaveOpen(member);
+    if (reason == ReasonBuiltinStaysOpen::IsSpelledThroughUnseen || reason == ReasonBuiltinStaysOpen::IsWrittenThroughLostBuiltins)
+        return entry.origin == BuiltinOrigin::Engine;
+    return reason == ReasonBuiltinStaysOpen::None || reason == ReasonBuiltinStaysOpen::HolderIsLetGoByProgram;
 }
 
 bool WritesOnBuiltinsInProgramFacts::isReadOffUnseen(BuiltinName name) const
@@ -4962,9 +4991,9 @@ private:
     Vector<ModuleID> evaluationOrder() const;
     bool throwInFrontMayBeSurvived(const Witness&);
     bool everyRunComesTo(const Witness&);
-    std::optional<UserDiagnosticKind> refusalOf(const BodyIndex&, const Witness&, BuiltinID holder, PropertyKeyID, BuiltinPropertyActionKind, ValueID brought, bool throwsWhereRefused);
-    std::optional<UserDiagnosticKind> refusalOfWriteAt(const Witness&, BuiltinID followed = { });
-    std::optional<UserDiagnosticKind> refusalOfCopy(const BodyIndex&, const Witness&, BuiltinID holder, BuiltinPropertyActionKind, ValueID source, bool throwsWhereRefused);
+    std::optional<UserDiagnosticKind> refusalOf(const BodyIndex&, const Witness&, BuiltinID holder, PropertyKeyID, BuiltinPropertyActionKind, ValueID brought, bool throwsWhereRefused, StringID& globalOfThreads);
+    std::optional<UserDiagnosticKind> refusalOfWriteAt(const Witness&, BuiltinID followed, StringID& globalOfThreads);
+    std::optional<UserDiagnosticKind> refusalOfCopy(const BodyIndex&, const Witness&, BuiltinID holder, BuiltinPropertyActionKind, ValueID source, bool throwsWhereRefused, StringID& globalOfThreads);
     template<typename Functor> bool forEachPropertyOfWrittenLiteral(const BodyIndex&, ValueID, ValueID handedOverAt, const Functor&) const;
     const DataNode::Object* objectOfConstantsBehind(const BodyIndex&, ValueID) const;
     bool isHandedOverOnce(const BodyIndex&, ValueID made, Vector<PropertyKeyID, 2>& namesTakenAway) const;
@@ -5575,6 +5604,8 @@ void BuilderOfProgramFacts::noteInstancesOfAnyClassMayReachFormatters()
 
 void BuilderOfProgramFacts::noteObjectsMayExist(BuiltinClassID builtinClass)
 {
+    if (BuiltinID prototype = m_builtins.at(builtinClass).prototype; prototype && m_builtins.isAbsentWithoutThreads(prototype))
+        return;
     if (!m_makesWhatLinkFollows)
         noteInstancesMayReachFormatters(builtinClass);
     BuiltinID constructor = m_builtins.at(builtinClass).constructor;
@@ -6133,7 +6164,7 @@ void BuilderOfProgramFacts::noteReadsOffNativeModules()
 
 void BuilderOfProgramFacts::lookThrough(BuiltinID canonicalHolder)
 {
-    if (!m_isLookedThrough.quickSet(canonicalHolder.index()))
+    if (!m_builtins.isAbsentWithoutThreads(canonicalHolder) && !m_isLookedThrough.quickSet(canonicalHolder.index()))
         m_holdersToLookThrough.append(canonicalHolder);
 }
 
@@ -6149,6 +6180,8 @@ void BuilderOfProgramFacts::spreadBelow(BuiltinID canonicalHolder)
     }
     bool handsOutEvents = !m_eventsAreWithheld || standsInTextOfProgram(witness);
     for (BuiltinID member : m_builtins.membersOf(canonicalHolder)) {
+        if (m_builtins.isAbsentWithoutThreads(member))
+            continue;
         if (!handsOutEvents && m_rows.areEvents.quickGet(m_builtins.canonicalID(member).index()))
             continue;
         m_uses[member.index()].add(BuiltinUse::Escaped);
@@ -6238,7 +6271,7 @@ void BuilderOfProgramFacts::findMembersOffUnknownValues(BuiltinID canonicalHolde
     bool isOfClassThatRowsOfHostName = classOfHolder && m_classesThatRowsOfHostName.get(classOfHolder.index());
     for (BuiltinID member : m_builtins.membersOf(canonicalHolder)) {
         BuiltinName name = m_builtins.at(member).name;
-        if (!name)
+        if (!name || m_builtins.isAbsentWithoutThreads(member))
             continue;
         PropertyKeyID key = m_source.keyOf(name);
         bool isRead = key && m_namesRead.get(key.index());
@@ -6254,6 +6287,9 @@ void BuilderOfProgramFacts::findMembersOffUnknownValues(BuiltinID canonicalHolde
         if (!isNamed && !isValueRead)
             continue;
         BuiltinID canonical = m_builtins.canonicalID(member);
+        // Link counts a Thread as unseen once anything may ask it for its constructor or its prototype.
+        if (canonical == Builtins::Thread && classOfHolder == BuiltinClasses::Thread && !isInReach(canonicalHolder) && !isOutOfSight(canonicalHolder) && !m_inputs.linked.lookups.classesWithInstancesAtUnseen.get(classOfHolder.index()))
+            continue;
         if (m_rows.areEvents.quickGet(canonical.index()) && !(m_eventsAreWithheld ? key && m_namesSpelledByProgram.get(key.index()) : isNamedByCode))
             continue;
         m_uses[member.index()].add(BuiltinUse::Read);
@@ -6543,7 +6579,7 @@ void BuilderOfProgramFacts::listMethodsThatUnknownObjectsMayBeAskedFor()
     for (uint32_t index = 0; index < m_builtins.builtinCount(); ++index) {
         BuiltinID method(index);
         const Builtin& entry = m_builtins.at(method);
-        if (entry.kind != BuiltinKind::Method || !entry.name)
+        if (entry.kind != BuiltinKind::Method || !entry.name || m_builtins.isAbsentWithoutThreads(method))
             continue;
         PropertyKeyID key = m_source.keyOf(entry.name);
         bool isNamedByProgram = key && (m_namesRead.get(key.index()) || m_namesCalled.get(key.index()));
@@ -6671,6 +6707,8 @@ void BuilderOfProgramFacts::lockMembersThatNobodyWrites()
         bool isTakenByLink = takenByLink.get(index);
         bool isUsed = isTakenByLink || m_isNamedByOperation.quickGet(index) || m_isFoundByName.quickGet(index) || m_builtins.at(member).kind == BuiltinKind::Constant;
         isUsed |= unseenCodeUsesObjectsOfLanguage && m_builtins.at(member).origin == BuiltinOrigin::Engine;
+        if (m_source.usesThreads && m_writes.canLockForSharing(member))
+            m_tables.builtinMembersThatSharingMayLock.set(index);
         if (!isUsed || !m_writes.canLockAtStartUp(member)) {
             if (ReasonBuiltinStaysOpen reason = m_source.isLockLeftToProgram(member) ? m_writes.reasonToLeaveOpen(member) : ReasonBuiltinStaysOpen::None; reason != ReasonBuiltinStaysOpen::None)
                 m_tables.builtinMembersLeftOpen.append(BuiltinLeftOpen { member, reason });
@@ -7330,12 +7368,12 @@ bool BuilderOfProgramFacts::bringsValueOrAccessor(const DataNode::Object& descri
     });
 }
 
-std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfCopy(const BodyIndex& index, const Witness& site, BuiltinID holder, BuiltinPropertyActionKind action, ValueID source, bool throwsWhereRefused)
+std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfCopy(const BodyIndex& index, const Witness& site, BuiltinID holder, BuiltinPropertyActionKind action, ValueID source, bool throwsWhereRefused, StringID& globalOfThreads)
 {
     BuiltinPropertyActionKind actionUnderName = action == BuiltinPropertyActionKind::AssignsFrom ? BuiltinPropertyActionKind::StoresByKey : BuiltinPropertyActionKind::TakesDescriptor;
     std::optional<UserDiagnosticKind> worst;
     auto note = [&](PropertyKeyID key, ValueID brought) {
-        std::optional<UserDiagnosticKind> kind = refusalOf(index, site, holder, key, actionUnderName, brought, throwsWhereRefused);
+        std::optional<UserDiagnosticKind> kind = refusalOf(index, site, holder, key, actionUnderName, brought, throwsWhereRefused, globalOfThreads);
         if (kind == UserDiagnosticKind::LockedBuiltinWriteAlwaysRuns)
             kind = UserDiagnosticKind::LockedBuiltinWriteMayRun;
         if (kind && (!worst || *kind < *worst))
@@ -7442,11 +7480,11 @@ std::optional<bool> BuilderOfProgramFacts::replacesInheritedFunction(const BodyI
     return isSurelyNot(index, value, inherited);
 }
 
-std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOf(const BodyIndex& index, const Witness& site, BuiltinID holder, PropertyKeyID key, BuiltinPropertyActionKind action, ValueID brought, bool throwsWhereRefused)
+std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOf(const BodyIndex& index, const Witness& site, BuiltinID holder, PropertyKeyID key, BuiltinPropertyActionKind action, ValueID brought, bool throwsWhereRefused, StringID& globalOfThreads)
 {
     const Builtin& object = m_builtins.at(holder);
     if (action == BuiltinPropertyActionKind::AssignsFrom || action == BuiltinPropertyActionKind::TakesDescriptorMap || action == BuiltinPropertyActionKind::DefinesFrom)
-        return refusalOfCopy(index, site, holder, action, brought, throwsWhereRefused);
+        return refusalOfCopy(index, site, holder, action, brought, throwsWhereRefused, globalOfThreads);
     if (!key) {
         if (m_source.admitsReplacedBuiltins && !isFileOfProductInTestRun(m_source, FunctionID(site.function)))
             return std::nullopt;
@@ -7489,6 +7527,8 @@ std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOf(const BodyInd
     default:
         break;
     }
+    if (m_builtins.isGlobalOfThreads(member))
+        globalOfThreads = m_source.at(key).text;
     if (!throwsWhereRefused) {
         bool isSilent = action != BuiltinPropertyActionKind::StoresByKey && action != BuiltinPropertyActionKind::DeletesByKey;
         isSilent |= member && (m_builtins.at(member).kind == BuiltinKind::Prototype || !isObjectKind(m_builtins.at(member).kind));
@@ -7497,7 +7537,7 @@ std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOf(const BodyInd
     return isCertain && !isLockedAsInExecutable && everyRunComesTo(site) ? UserDiagnosticKind::LockedBuiltinWriteAlwaysRuns : UserDiagnosticKind::LockedBuiltinWriteMayRun;
 }
 
-std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfWriteAt(const Witness& site, BuiltinID followed)
+std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfWriteAt(const Witness& site, BuiltinID followed, StringID& globalOfThreads)
 {
     const BodyIndex& index = *m_inputs.bodies.find(FunctionID(site.function));
     BodyValue write = index.value(ValueID(site.value));
@@ -7513,13 +7553,13 @@ std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfWriteAt(const 
             return std::nullopt;
         if (opcode == Opcode::PropSet) {
             auto store = write.as<Opcode::PropSet>();
-            return refusalOf(index, site, holder, store.key(), BuiltinPropertyActionKind::StoresByKey, store.valueOperand(), store.mode() == ECMAMode::Strict);
+            return refusalOf(index, site, holder, store.key(), BuiltinPropertyActionKind::StoresByKey, store.valueOperand(), store.mode() == ECMAMode::Strict, globalOfThreads);
         }
         if (opcode == Opcode::PropDelete)
-            return refusalOf(index, site, holder, write.as<Opcode::PropDelete>().key(), BuiltinPropertyActionKind::DeletesByKey, { }, write.as<Opcode::PropDelete>().mode() == ECMAMode::Strict);
+            return refusalOf(index, site, holder, write.as<Opcode::PropDelete>().key(), BuiltinPropertyActionKind::DeletesByKey, { }, write.as<Opcode::PropDelete>().mode() == ECMAMode::Strict, globalOfThreads);
         if (opcode == Opcode::PropDefine)
-            return refusalOf(index, site, holder, write.as<Opcode::PropDefine>().key(), BuiltinPropertyActionKind::DefinesName, { }, true);
-        return refusalOf(index, site, holder, { }, BuiltinPropertyActionKind::StoresByKey, { }, true);
+            return refusalOf(index, site, holder, write.as<Opcode::PropDefine>().key(), BuiltinPropertyActionKind::DefinesName, { }, true, globalOfThreads);
+        return refusalOf(index, site, holder, { }, BuiltinPropertyActionKind::StoresByKey, { }, true, globalOfThreads);
     }
 
     BuiltinID callee = m_source.admitsReplacedBuiltins ? builtinSpelledByPath(index, write.operand(0)) : builtinReadByPath(index, write.operand(0));
@@ -7564,7 +7604,7 @@ std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfWriteAt(const 
                     continue;
                 key = *spelled;
             }
-            std::optional<UserDiagnosticKind> kind = refusalOf(index, site, holder, key, action.kind, passedAs(action.value.operand), throwsWhereRefused);
+            std::optional<UserDiagnosticKind> kind = refusalOf(index, site, holder, key, action.kind, passedAs(action.value.operand), throwsWhereRefused, globalOfThreads);
             if (!throwsWhereRefused && kind == UserDiagnosticKind::LockedBuiltinWriteMayRun)
                 kind = UserDiagnosticKind::LockedBuiltinWriteIsIgnored;
             if (kind && (!worst || *kind < *worst))
@@ -7579,12 +7619,14 @@ void BuilderOfProgramFacts::reportWritesThatLocksRefuse()
     static_assert(UserDiagnosticKind::LockedBuiltinWriteAlwaysRuns < UserDiagnosticKind::LockedBuiltinWriteMayRun && UserDiagnosticKind::LockedBuiltinWriteMayRun < UserDiagnosticKind::LockedBuiltinWriteIsIgnored);
     Vector<UserDiagnostic> diagnostics;
     auto report = [&](const Witness& site, BuiltinID followed) {
-        if (std::optional<UserDiagnosticKind> kind = refusalOfWriteAt(site, followed)) {
+        StringID globalOfThreads;
+        if (std::optional<UserDiagnosticKind> kind = refusalOfWriteAt(site, followed, globalOfThreads)) {
             diagnostics.append(UserDiagnostic {
                 .kind = *kind,
                 .function = FunctionID(site.function),
                 .block = m_inputs.bodies.find(FunctionID(site.function))->blockOf(ValueID(site.value)),
                 .value = ValueID(site.value),
+                .text = globalOfThreads,
                 .location = site.location,
             });
         }
@@ -8897,6 +8939,7 @@ void BuiltinsInReach::noteWrite(BuiltinID holder, PropertyKeyID key, bool onlyDe
 {
     const Program& program = m_inputs->program;
     holder = program.builtins().canonicalID(holder);
+    m_threadConstructorIsWritten |= holder == Builtins::Thread;
     if (onlyDeletes && (!key || findOwnMember(program, holder, key)) && !m_linked->lookups.holdersWhoseMembersAreDeleted.set(holder.index())) {
         m_wasToldSomethingNew = true;
         m_builder->noteDeletionOfMemberOf(holder);

@@ -236,7 +236,7 @@ Procedure::Procedure(Arena& arena, const HeapTree& heapTree, const ProcedureTrai
     m_operations.reserve(arena, 64);
 }
 
-void Procedure::fail(FailureKind kind, const Operation* operation, PlaceOfCheck check)
+NEVER_INLINE void Procedure::fail(FailureKind kind, const Operation* operation, PlaceOfCheck check)
 {
     if (m_failure)
         return;

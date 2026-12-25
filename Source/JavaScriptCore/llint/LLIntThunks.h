@@ -30,6 +30,7 @@
 #include "OpcodeSize.h"
 #include "VM.h"
 #include <JavaScriptCore/GPRInfo.h>
+#include <JavaScriptCore/ThreadLocks.h>
 #include <wtf/Scope.h>
 
 namespace JSC {
@@ -105,13 +106,28 @@ extern "C" {
 }
 #endif
 
+template<auto entry, typename... Arguments>
+NEVER_INLINE EncodedJSValue enterVMWithoutLocks(Arguments... arguments)
+{
+    SuspendLocksScope suspendLocks;
+    return entry(arguments...);
+}
+
+template<auto entry, typename... Arguments>
+ALWAYS_INLINE EncodedJSValue enterVM(Arguments... arguments)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return enterVMWithoutLocks<entry>(arguments...);
+    return entry(arguments...);
+}
+
 inline EncodedJSValue vmEntryToWasm(void* code, VM* vm, ProtoCallFrame* frame)
 {
     auto clobberizeValidator = makeScopeExit([&] {
         vm->didEnterVM = true;
     });
     code = retagCodePtr<WasmEntryPtrTag, JSEntryPtrTag>(code);
-    return vmEntryToJavaScript(code, vm, frame);
+    return enterVM<vmEntryToJavaScript>(code, vm, frame);
 }
 
 namespace LLInt {

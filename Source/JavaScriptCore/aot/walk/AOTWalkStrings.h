@@ -106,6 +106,7 @@ bool buildCharacterReadByMethod(Walker&, const CallByOneRow&);
 bool buildPieceByMethod(Walker&, const CallByOneRow&);
 bool buildNumberOfPieceByCall(Walker&, const CallByOneRow&);
 bool buildLookupOfPieceInMap(Walker&, const CallByOneRow&);
+void cutKeyAgainInRareLookup(Walker&, Draft& call);
 bool buildTestForKeyLookedUpBehindIt(Walker&, const CallByOneRow&);
 bool buildStoreUnderPieceInMap(Walker&, const CallByOneRow&);
 bool buildTestOfEndOfString(Walker&, const CallByOneRow&);

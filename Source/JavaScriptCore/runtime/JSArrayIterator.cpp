@@ -26,6 +26,7 @@
 #include "config.h"
 #include "JSArrayIterator.h"
 
+#include "JSArrayBufferViewInlines.h"
 #include "JSCInlines.h"
 #include "JSInternalFieldObjectImplInlines.h"
 
@@ -66,6 +67,56 @@ void JSArrayIterator::finishCreation(VM& vm)
     auto values = initialValues();
     for (unsigned index = 0; index < values.size(); ++index)
         Base::internalField(index).set(vm, this, values[index]);
+}
+
+bool JSArrayIterator::nextOfArrayLike(JSGlobalObject* globalObject, JSValue& value)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    CellLocker threadLocker { this };
+    int64_t index = this->index();
+    if (index == doneIndex)
+        return false;
+
+    JSObject* iterated = iteratedObject();
+    uint64_t length = 0;
+    if (isJSArray(iterated) && !isRestrictedToThread(iterated))
+        length = asArray(iterated)->length();
+    else if (isTypedView(iterated->type())) {
+        JSArrayBufferView* view = validateTypedArray(globalObject, uncheckedDowncast<JSArrayBufferView>(iterated));
+        RETURN_IF_EXCEPTION(scope, false);
+        length = view->length();
+    } else {
+        JSValue written = iterated->get(globalObject, vm.propertyNames->length);
+        RETURN_IF_EXCEPTION(scope, false);
+        length = written.toLength(globalObject);
+        RETURN_IF_EXCEPTION(scope, false);
+    }
+    if (static_cast<uint64_t>(index) >= length) {
+        setIndex(doneIndex);
+        return false;
+    }
+
+    // Reading the length may have run a next() of this iterator that finished it. It stays finished.
+    if (this->index() != doneIndex)
+        setIndex(index + 1);
+    threadLocker.unlockEarly();
+
+    IterationKind kind = this->kind();
+    if (kind == IterationKind::Keys) {
+        value = jsNumber(index);
+        return true;
+    }
+    JSValue element = iterated->getIndex(globalObject, index);
+    RETURN_IF_EXCEPTION(scope, false);
+    if (kind == IterationKind::Values) {
+        value = element;
+        return true;
+    }
+    value = constructArrayPair(globalObject, jsNumber(index), element);
+    RETURN_IF_EXCEPTION(scope, false);
+    return true;
 }
 
 template<typename Visitor>

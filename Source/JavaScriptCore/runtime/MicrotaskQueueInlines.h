@@ -100,6 +100,8 @@ inline void MicrotaskQueue::clearForGlobalObject(JSGlobalObject* targetGlobalObj
 
 inline MicrotaskQueue& JSGlobalObject::microtaskQueue() const
 {
+    if (VM& vm = this->vm(); &vm != m_vm) [[unlikely]]
+        return vm.defaultMicrotaskQueue();
     return m_microtaskQueue.get();
 }
 
@@ -114,21 +116,23 @@ inline void JSGlobalObject::queueMicrotask(VM& vm, QueuedTask&& task)
 
 inline void JSGlobalObject::queueMicrotask(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2)
 {
-    if (!m_canFastQueueMicrotask || vm.crossTaskToken() || !m_microtaskQueue->canEnqueueWithoutSlowPath()) [[unlikely]] {
+    SUPPRESS_UNCOUNTED_LOCAL MicrotaskQueue& queue = m_microtaskQueue.get();
+    if (!m_canFastQueueMicrotask || vm.crossTaskToken() || !queue.canEnqueueWithoutSlowPath()) [[unlikely]] {
         queueMicrotaskSlow(vm, job, payload, argument0, argument1, argument2);
         return;
     }
-    SUPPRESS_UNCOUNTED_ARG m_microtaskQueue->enqueueFast(QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2 });
+    SUPPRESS_UNCOUNTED_ARG queue.enqueueFast(QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2 });
 }
 
 #if USE(BUN_JSC_ADDITIONS)
 inline void JSGlobalObject::queueMicrotask(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3)
 {
-    if (!m_canFastQueueMicrotask || vm.crossTaskToken() || !m_microtaskQueue->canEnqueueWithoutSlowPath()) [[unlikely]] {
+    SUPPRESS_UNCOUNTED_LOCAL MicrotaskQueue& queue = m_microtaskQueue.get();
+    if (!m_canFastQueueMicrotask || vm.crossTaskToken() || !queue.canEnqueueWithoutSlowPath()) [[unlikely]] {
         queueMicrotaskSlow(vm, job, payload, argument0, argument1, argument2, argument3);
         return;
     }
-    SUPPRESS_UNCOUNTED_ARG m_microtaskQueue->enqueueFast(QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2, argument3 });
+    SUPPRESS_UNCOUNTED_ARG queue.enqueueFast(QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2, argument3 });
 }
 #endif
 
@@ -148,12 +152,7 @@ inline void MicrotaskQueue::performMicrotaskCheckpoint(VM& vm, NOESCAPE const In
         std::optional<VMEntryScope> entryScope;
         JSGlobalObject* currentGlobalObject = nullptr;
 
-        // drain() handles an empty queue too, but it constructs a MicrotaskCallCache first. Check here so that an empty checkpoint skips that.
-        while (!m_queue.isEmpty()) {
-            auto [nextGlobalObject, done] = drain<useCallOnEachMicrotask>(currentGlobalObject, vm, catchScope);
-            if (done)
-                break;
-
+        auto switchTo = [&](JSGlobalObject* nextGlobalObject) ALWAYS_INLINE_LAMBDA {
             globalObjectSwitchCallback(currentGlobalObject, nextGlobalObject);
 
             if (nextGlobalObject) {
@@ -165,11 +164,28 @@ inline void MicrotaskQueue::performMicrotaskCheckpoint(VM& vm, NOESCAPE const In
                 entryScope = std::nullopt;
 
             currentGlobalObject = nextGlobalObject;
+        };
+
+        // Without a realm drain() would construct a MicrotaskCallCache only to return this one.
+        if (!m_queue.isEmpty() && !m_queue.front().isJSMicrotaskDispatcher()) {
+            auto* globalObject = uncheckedDowncast<JSGlobalObject>(m_queue.front().dispatcher());
+            if (globalObject->microtaskRunnability() == QueuedTask::Result::Executed) [[likely]]
+                switchTo(globalObject);
+        }
+
+        // drain() handles an empty queue too, but it constructs a MicrotaskCallCache first. Check here so that an empty checkpoint skips that.
+        while (!m_queue.isEmpty()) {
+            auto [nextGlobalObject, done] = drain<useCallOnEachMicrotask>(currentGlobalObject, vm, catchScope);
+            if (done)
+                break;
+
+            switchTo(nextGlobalObject);
         }
 
         vm.didEnterVM = true;
     }
-    m_queue.swap(m_toKeep);
+    if (!m_toKeep.isEmpty()) [[unlikely]]
+        m_queue.swap(m_toKeep);
 }
 
 

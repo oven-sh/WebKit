@@ -34,6 +34,7 @@
 #include "JSModuleLoader.h"
 #include "JSModuleNamespaceObject.h"
 #include "JSONObject.h"
+#include "ModuleThreads.h"
 #include <algorithm>
 
 namespace JSC {
@@ -239,9 +240,32 @@ void SyntheticModuleRecord::initializeExports(JSGlobalObject* globalObject, cons
 }
 
 #if USE(BUN_JSC_ADDITIONS)
+size_t SyntheticModuleRecord::numberOfReadsOfThread(PropertyName localName) const
+{
+    Read read { localName.uid(), keyOfCurrentThread(vm()) };
+    Locker locker { m_lazyExportsBeingReadLock };
+    return std::ranges::count(m_lazyExportsBeingRead, read);
+}
+
+void SyntheticModuleRecord::beginReadOfThread(PropertyName localName)
+{
+    Read read { localName.uid(), keyOfCurrentThread(vm()) };
+    Locker locker { m_lazyExportsBeingReadLock };
+    m_lazyExportsBeingRead.append(read);
+}
+
+void SyntheticModuleRecord::endReadOfThread(PropertyName localName)
+{
+    Read read { localName.uid(), keyOfCurrentThread(vm()) };
+    Locker locker { m_lazyExportsBeingReadLock };
+    m_lazyExportsBeingRead.removeFirst(read);
+}
+
 size_t SyntheticModuleRecord::numberOfReadsUnderWay(PropertyName localName) const
 {
-    return std::ranges::count(m_lazyExportsBeingRead, localName.uid());
+    if (threadsEnabled()) [[unlikely]]
+        return numberOfReadsOfThread(localName);
+    return std::ranges::count(readsWithoutThreads(), localName.uid(), &Read::first);
 }
 
 auto SyntheticModuleRecord::stateOfLazyExport(PropertyName localName) -> LazyExportState
@@ -290,10 +314,17 @@ void SyntheticModuleRecord::materializeLazyExport(JSGlobalObject* globalObject, 
     // One that doesn't is stopped by this.
     if (numberOfReadsUnderWay(localName) > 1) [[unlikely]]
         return;
-    m_lazyExportsBeingRead.append(localName.uid());
+    if (threadsEnabled()) [[unlikely]]
+        beginReadOfThread(localName);
+    else
+        readsWithoutThreads().append({ localName.uid(), nullptr });
     JSValue value = source->get(globalObject, localName);
-    m_lazyExportsBeingRead.removeLast();
+    if (threadsEnabled()) [[unlikely]]
+        endReadOfThread(localName);
+    else
+        readsWithoutThreads().removeLast();
     RETURN_IF_EXCEPTION(scope, void());
+    CellLocker threadLocker { this };
 
     // The getter may have re-entered and filled this binding itself. Whatever got there first is what any binding
     // created in the meantime has observed, so keep it.

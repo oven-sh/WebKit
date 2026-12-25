@@ -26,6 +26,7 @@
 #include "config.h"
 #include "ProgramExecutable.h"
 
+#include "AOTErrorMessages.h"
 #include "BatchedTransitionOptimizer.h"
 #include "CodeCache.h"
 #include "Debugger.h"
@@ -136,6 +137,10 @@ JSObject* ProgramExecutable::initializeGlobalProperties(VM& vm, JSGlobalObject* 
 #endif
     
     JSGlobalLexicalEnvironment* globalLexicalEnvironment = globalObject->globalLexicalEnvironment();
+    // To other threads the checks and the declarations are one step, also to one that is linking code against them.
+    CellLocker globalObjectLocker { globalObject };
+    CellLocker environmentLocker { globalLexicalEnvironment };
+    EngineLocker codeLocker { EngineLock::Code };
     bool hasGlobalLexicalDeclarations = !globalLexicalEnvironment->isEmpty();
     const VariableEnvironment& variableDeclarations = unlinkedCodeBlock->variableDeclarations();
     const VariableEnvironment& lexicalDeclarations = unlinkedCodeBlock->lexicalDeclarations();
@@ -171,7 +176,7 @@ JSObject* ProgramExecutable::initializeGlobalProperties(VM& vm, JSGlobalObject* 
                 return createSyntaxError(globalObject, makeString("Can't create duplicate variable that shadows a global property: '"_s, StringView(entry.key.get()), '\''));
 #if ENABLE(AOT)
             case GlobalPropertyLookUpStatus::Immutable:
-                return createSyntaxError(globalObject, withAOTErrorNote(makeString("Cannot declare '"_s, StringView(entry.key.get()), "': compiled code treats the global '"_s, StringView(entry.key.get()), "' as a constant, so a script can't shadow it with a top-level let, const or class"_s)));
+                return createSyntaxError(globalObject, withAOTErrorNote(makeString("Cannot declare '"_s, StringView(entry.key.get()), "': compiled code treats the global '"_s, StringView(entry.key.get()), "' as a constant, so a script can't shadow it with a top-level let, const or class"_s, AOT::hintOnLockedGlobal(vm, entry.key.get()))));
 #endif
             case GlobalPropertyLookUpStatus::Configurable:
                 // Lexical bindings can shadow global properties if the given property's attribute is configurable.

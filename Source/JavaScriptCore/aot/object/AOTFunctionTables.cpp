@@ -23,6 +23,7 @@
 #include "AOTObjectModel.h"
 #include "AOTObjectWords.h"
 #include "AOTProgramStrings.h"
+#include "AOTSharedTables.h"
 #include "AOTSlimClosure.h"
 #include "AOTState.h"
 #include "AOTVMState.h"
@@ -146,6 +147,8 @@ NativeExecutable* FunctionTables::executableOf(FunctionID function) const
 
 NEVER_INLINE FunctionTables& FunctionTables::createFor(VM& vm)
 {
+    if (vm.isThreadVM())
+        return of(vm.rootVM());
     auto& owner = vm.aotState().functionTables;
     owner = makeUnique<FunctionTables>(vm);
     return *owner;
@@ -230,8 +233,21 @@ String functionName(const FunctionDescription& description, NameForm form)
 
 static JSString* shareComputedName(VM& vm, FunctionID function, const String& name)
 {
+    auto& names = vm.rootVM().aotState().computedFunctionNames;
+    if (threadsEnabled()) [[unlikely]] {
+        TablesReadLocker tablesLocker { vm };
+        if (auto found = names.find(sourceFunctionOf(function).index()); found != names.end()) {
+            if (JSString* string = found->value.name.get(); string && string->tryGetValue().data == name)
+                return string;
+            if (found->value.isOneOfSeveral) {
+                tablesLocker.unlockEarly();
+                return jsString(vm, name);
+            }
+        }
+    }
+    TablesLocker tablesLocker { vm };
     VMState::ComputedFunctionName ownName { .hash = name.hash(), .length = name.length() };
-    VMState::ComputedFunctionName& shared = vm.aotState().computedFunctionNames.add(sourceFunctionOf(function).index(), WTF::move(ownName)).iterator->value;
+    VMState::ComputedFunctionName& shared = names.add(sourceFunctionOf(function).index(), WTF::move(ownName)).iterator->value;
     if (shared.hash != name.hash() || shared.length != name.length())
         shared.isOneOfSeveral = true;
     if (JSString* string = shared.name.get(); string && !shared.isOneOfSeveral) {
@@ -251,7 +267,8 @@ String computedNameInFrames(VM& vm, const FunctionDescription& description)
     FunctionID source = sourceFunctionOf(description.function());
     if (functionKindData(source).isGenerator)
         return emptyString();
-    const auto& names = vm.aotState().computedFunctionNames;
+    TablesReadLocker tablesLocker { vm };
+    const auto& names = vm.rootVM().aotState().computedFunctionNames;
     auto found = names.find(source.index());
     JSString* name = found == names.end() ? nullptr : found->value.name.get();
     return name ? String(name->tryGetValueWithoutGC().data) : emptyString();
@@ -322,26 +339,43 @@ static std::span<const Latin1Character> functionSourceBytes(FunctionID function)
     return { tables.at<Latin1Character>(sources.sourceOffset) + entry->start, entry->end - entry->start };
 }
 
-JSString* functionSourceText(VM& vm, FunctionID function)
+static JSString* findCachedSourceText(VM& vm, FunctionID function)
+{
+    const FunctionTables::SourceTextMap& answered = FunctionTables::of(vm).sourceTexts;
+    TablesReadLocker tablesLocker { vm };
+    auto found = answered.find(function);
+    return found == answered.end() ? nullptr : found->value.get();
+}
+
+// Answers the text of the first thread that has made one.
+static JSString* cacheSourceText(VM& vm, FunctionID function, JSString* text)
 {
     FunctionTables::SourceTextMap& answered = FunctionTables::of(vm).sourceTexts;
-    if (auto found = answered.find(function); found != answered.end()) {
-        if (JSString* text = found->value.get())
-            return text;
-    }
+    Weak<JSString> handle(text);
+    TablesLocker tablesLocker { vm };
+    Weak<JSString>& entry = answered.add(function, Weak<JSString>()).iterator->value;
+    if (JSString* first = entry.get())
+        return first;
+    entry = WTF::move(handle);
+    return text;
+}
+
+JSString* functionSourceText(VM& vm, FunctionID function)
+{
+    if (JSString* text = findCachedSourceText(vm, function))
+        return text;
     std::span bytes = functionSourceBytes(function);
     if (!bytes.data())
         return nullptr;
     JSString* text = charactersAreAllASCII(bytes) ? jsOwnedStringKeepingImpl(vm, String { StringImpl::createWithoutCopying(bytes) }) : jsString(vm, String::fromUTF8ReplacingInvalidSequences(bytes));
-    answered.set(function, Weak<JSString>(text));
-    return text;
+    return cacheSourceText(vm, function, text);
 }
 
 std::optional<uint32_t> closureNumberOf(const JSCell* cell)
 {
     switch (cell->type()) {
     case SlimClosureType:
-        return uncheckedDowncast<SlimClosure>(cell)->closureNumber();
+        return SlimClosure::from(cell)->closureNumber();
     case SlimClosureWithPropertiesType:
         return uncheckedDowncast<ReifiedSlimClosure>(cell)->closureNumber();
     case CompiledClosureType:
@@ -427,7 +461,7 @@ JSValue sourceText(JSGlobalObject* globalObject, JSObject* callee)
         made = jsMakeNontrivialString(globalObject, async, kindData.isGenerator ? "function* "_s : "function "_s, name, "() { [native code] }"_s);
     RETURN_IF_EXCEPTION(scope, { });
     if (isProgramFunction)
-        FunctionTables::of(globalObject->vm()).sourceTexts.set(function, Weak<JSString>(asString(made)));
+        return cacheSourceText(globalObject->vm(), function, asString(made));
     return made;
 }
 
@@ -436,9 +470,7 @@ JSString* functionStringIfCreated(VM& vm, JSObject* callee)
     FunctionID function = checkedFunctionOf(callee);
     if (functionKindData(function).isInRuntimeModule)
         return nullptr;
-    const FunctionTables::SourceTextMap& answered = FunctionTables::of(vm).sourceTexts;
-    auto found = answered.find(function);
-    return found == answered.end() ? nullptr : found->value.get();
+    return findCachedSourceText(vm, function);
 }
 
 JSString* sourceStringIfCreated(VM& vm, JSObject* callee)
@@ -490,7 +522,7 @@ bool reifyProperties(VM& vm, JSObject* object)
 {
     if (object->type() != SlimClosureType)
         return false;
-    uncheckedDowncast<SlimClosure>(object)->reify(vm);
+    SlimClosure::from(object)->reify(vm);
     return true;
 }
 

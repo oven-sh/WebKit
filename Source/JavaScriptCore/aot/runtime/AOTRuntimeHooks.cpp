@@ -16,6 +16,7 @@
 #include "AOTGenerator.h"
 #include "AOTImage.h"
 #include "AOTInstance.h"
+#include "AOTModules.h"
 #include "AOTProgramStatics.h"
 #include "AOTRuntimeCheckFailure.h"
 #include "AOTState.h"
@@ -26,6 +27,7 @@
 #include "MicrotaskQueueInlines.h"
 #include "ObjectPropertyCondition.h"
 #include "PropertyDescriptor.h"
+#include "VMGroup.h"
 
 #include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
@@ -86,6 +88,7 @@ bool rejectsNativeConstructorProperty(JSGlobalObject* realm, PropertyName name)
 static JSValue findFixedValueAbove(VM& vm, JSObject* function, PropertyName name)
 {
     for (JSObject* above = function->getPrototypeDirect().getObject(); above; above = above->getPrototypeDirect().getObject()) {
+        SharedCellLocker threadLocker { above };
         Structure* structure = above->structure();
         TypeInfo typeInfo = structure->typeInfo();
         if (structure->isCompiledStructure() || typeInfo.overridesGetOwnPropertySlot() || typeInfo.overridesGetPrototype() || structure->hasNonReifiedStaticProperties())
@@ -109,7 +112,7 @@ bool definesInheritedValue(JSObject* function, PropertyName name, const Property
     JSValue value = descriptor.value();
     if (!value || !isFunctionType(function->type()) || function->inherits<FunctionPrototype>())
         return false;
-    if (function->mayBePrototype()) {
+    if (function->mayBePrototype() && !(threadsEnabled() && LazyConstructors::isMarkedWithoutHeir(function))) {
         unsigned attributes = descriptor.attributes();
         if (!descriptor.writablePresent() && !isValidOffset(function->structure()->get(function->vm(), name, attributes)))
             attributes = descriptor.attributes();
@@ -152,7 +155,7 @@ bool acceptsHasInstanceOfHost(InternalFunction* constructor, PropertyName name, 
 {
     JSGlobalObject* realm = constructor->globalObject();
     Instance* instance = realm->aotInstance();
-    if (name != realm->vm().propertyNames->hasInstanceSymbol || !method || !instance || !instance->state || !instance->state->acceptsForeignBinaryData)
+    if (name != realm->vm().propertyNames->hasInstanceSymbol || !method || !instance || !instance->state || !instance->state->home.acceptsForeignBinaryData)
         return false;
     auto* function = dynamicDowncast<JSFunction>(method);
     return function && function->isBuiltinFunction() && isBinaryDataClass(realm, constructor);
@@ -165,8 +168,6 @@ void crashOnHavingABadTime()
     failure.report();
     CRASH();
 }
-
-namespace {
 
 struct DeferredWatchpoints {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(DeferredWatchpoints);
@@ -183,9 +184,12 @@ struct DeferredWatchpoints {
     Vector<Watchpoint, 128> watchpoints;
 };
 
-} // anonymous namespace
-
 static thread_local DeferredWatchpoints* deferredWatchpointsOfThread { nullptr };
+
+DeferredWatchpoints*& watchpointsOfRealmBeingCreated()
+{
+    return deferredWatchpointsOfThread;
+}
 
 void willWatchBuiltins(JSGlobalObject* realm)
 {
@@ -283,8 +287,12 @@ void willRecompileRegExp(VM& vm)
         failure.report();
         CRASH();
     }
-    for (Instance* instance : vm.aotState().instances)
-        instance->regExpsAreRecompiled = true;
+    EngineLocker engineLocker { EngineLock::Code };
+    for (Instance* instance : vm.aotState().instances) {
+        forEachThreadState(*instance->state, [](State& state) {
+            state.instance.regExpsAreRecompiled = true;
+        });
+    }
 }
 
 void didMoveStorageOf(VM& vm, JSCell* view)
@@ -293,16 +301,29 @@ void didMoveStorageOf(VM& vm, JSCell* view)
         instance->state->statics->didMoveStorageOf(view);
 }
 
-void didChangeMicrotaskQueueing(VM& vm)
+static ALWAYS_INLINE void updateMicrotaskQueueingOfInstances(VM& vm)
 {
     for (Instance* instance : vm.aotState().instances) {
         instance->realm.microtaskQueue = &instance->globalObject->microtaskQueue();
-        instance->awaitMustSuspend = !instance->globalObject->canFastQueueMicrotask() || vm.hostObservesMicrotaskBoundaries() || vm.m_synchronousModuleQueue;
+        instance->awaitMustSuspend = !instance->globalObject->canFastQueueMicrotask() || vm.hostObservesMicrotaskBoundaries() || vm.m_synchronousModuleQueue || vm.hasOwnLastIndices();
         if (instance->awaitMustSuspend)
             takeAwayRightToContinue(*instance);
     }
-    if (vm.hostObservesMicrotaskBoundaries() && vm.aotState().modulesWithEagerLoads) [[unlikely]]
-        transferEagerLoadsToLoader(vm);
+}
+
+// Leaf operations get here, so this must not allocate or go on with a load.
+void didChangeHasOwnLastIndices(VM& vm)
+{
+    updateMicrotaskQueueingOfInstances(vm);
+}
+
+void didChangeMicrotaskQueueing(VM& vm)
+{
+    updateMicrotaskQueueingOfInstances(vm);
+    if (vm.hostObservesMicrotaskBoundaries() && vm.aotState().modulesWithEagerLoads) [[unlikely]] {
+        if (!vm.aotState().modulesWithEagerLoads->tryPostponeTransferToEndOfFile())
+            transferEagerLoadsToLoader(vm);
+    }
 }
 
 CONCURRENT_SAFE void setLoopPollsEnabled(VM& vm, bool enabled)
@@ -332,12 +353,22 @@ bool isThreadInNoHelperThreadsScope()
     return t_noHelperThreadsScopes;
 }
 
-void willInterceptIndexedAccesses(VM& vm)
+static void forgetPrototypeTransitions(VM& vm)
 {
     for (Instance* instance : vm.aotState().instances) {
         if (State* state = instance->state; state && state->objects)
             zeroSpan(std::span { instance->objects.prototypeTransitions, 2 * numberOfPrototypeTransitions });
     }
+}
+
+void willInterceptIndexedAccesses(VM& vm)
+{
+    VMGroup* group = vm.group();
+    if (!group)
+        return forgetPrototypeTransitions(vm);
+    ASSERT(group->currentThreadHasStoppedOthers());
+    for (VM* each : group->vms())
+        forgetPrototypeTransitions(*each);
 }
 
 } // namespace JSC::AOT::RuntimeHooks

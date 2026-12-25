@@ -131,11 +131,12 @@ static ALWAYS_INLINE void writeString(CharacterType* destination, JSString* stri
                 destination += length;
                 break;
             }
-            if (JSString* third = thirdPartOf(current))
+            auto [first, second, third] = partsOf(current);
+            if (third)
                 pending[numberOfPendingParts++] = third;
-            if (JSString* second = secondPartOf(current))
+            if (second)
                 pending[numberOfPendingParts++] = second;
-            current = firstPartOf(current);
+            current = first;
         }
         if (!numberOfPendingParts)
             return;
@@ -145,8 +146,15 @@ static ALWAYS_INLINE void writeString(CharacterType* destination, JSString* stri
 template<typename CharacterType>
 static ALWAYS_INLINE void writeWhatWasAddedTo(JSString* bottom, JSString* text, CharacterType* end)
 {
-    for (JSString* current = text; current != bottom; current = firstPartOf(current)) {
-        for (JSString* part : { thirdPartOf(current), secondPartOf(current) }) {
+    for (JSString* current = text; current != bottom;) {
+        auto [first, second, third] = partsOf(current);
+        if (first == current) [[unlikely]] {
+            StringView added = StringView(*current->tryGetValueImpl()).substring(bottom->length());
+            added.getCharacters(std::span { end - added.length(), added.length() });
+            return;
+        }
+        current = first;
+        for (JSString* part : { third, second }) {
             if (!part)
                 continue;
             end -= part->length();
@@ -186,11 +194,12 @@ static ALWAYS_INLINE JSString* bufferThatEndsWith(Instance& instance, JSString* 
 {
     if (!text->isSubstring())
         return nullptr;
-    JSString* buffer = secondPartOf(text);
+    auto* substring = static_cast<JSRopeString*>(text);
+    JSString* buffer = substring->substringBase();
+    // Each thread has its own structure for buffers, so that only the one that made a buffer writes to it.
     if (buffer->structureID().bits() != instance.allocation.textBufferStructureID)
         return nullptr;
-    uint32_t offset = static_cast<uint32_t>(std::bit_cast<uintptr_t>(thirdPartOf(text)));
-    return offset + text->length() == endOfTextIn(*buffer->tryGetValueImpl()) ? buffer : nullptr;
+    return substring->substringOffset() + text->length() == endOfTextIn(*buffer->tryGetValueImpl()) ? buffer : nullptr;
 }
 
 template<typename CharacterType>
@@ -213,7 +222,7 @@ static ALWAYS_INLINE void resolveLastingPieces(std::span<JSString* const> pieces
 
 JSString* tryAppendToGrowingText(Instance& instance, JSString* text, std::span<JSString* const> pieces)
 {
-    ASSERT(text->isRope() && text->length() >= minLengthOfGrowingText);
+    ASSERT(text->wasRope() && text->length() >= minLengthOfGrowingText);
     resolveLastingPieces(pieces);
     VM& vm = *instance.vm;
     uint32_t length = text->length();
@@ -348,22 +357,27 @@ bool tryResolveInGrowingBuffer(Instance& instance, JSRopeString* rope)
     std::array<JSString*, 2 * maxRopesAddedAtOnce> added;
     size_t firstAdded = added.size();
     StringImpl* text = nullptr;
-    for (const JSString* current = rope; !text; current = firstPartOf(current)) {
+    const JSString* current = rope;
+    while (!text) {
         if (current->isSubstring() || firstAdded < 2)
             return false;
-        for (JSString* part : { thirdPartOf(current), secondPartOf(current) }) {
+        auto [first, second, third] = partsOf(current);
+        for (JSString* part : { third, second }) {
             if (!part)
                 continue;
             if (is8Bit && !part->is8Bit())
                 return false;
             added[--firstAdded] = part;
         }
-        text = firstPartOf(current)->tryGetValueImpl();
+        text = first->tryGetValueImpl();
+        current = first;
     }
     uint32_t length = rope->length();
     uint32_t lengthOfText = text->length();
     if (text->is8Bit() != is8Bit || lengthOfText < minLengthOfGrowingText || (length - lengthOfText) > lengthOfText / minLengthPerAddition)
         return false;
+    // The rope does not hold it once another thread has resolved the rope.
+    EnsureStillAliveScope keepsText(current);
     std::span<JSString* const> pieces = std::span { added }.subspan(firstAdded);
     return is8Bit ? tryResolveInGrowingBuffer<Latin1Character>(instance, rope, *text, pieces) : tryResolveInGrowingBuffer<char16_t>(instance, rope, *text, pieces);
 }

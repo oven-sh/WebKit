@@ -44,6 +44,7 @@
 #include "NativeExecutable.h"
 #include "TopExceptionScope.h"
 #include "VM.h"
+#include "VMGroup.h"
 #include "VMTrapsInlines.h"
 #include "WasmCallee.h"
 #include "WasmCapabilities.h"
@@ -622,6 +623,12 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
         ThreadSuspendLocker threadSuspendLocker;
         auto didSuspend = m_jscExecutionThread->suspend(threadSuspendLocker);
         if (didSuspend) {
+            // A carrier has no entry scope while it switches stacks, when its bounds can be half of one stack and half of another.
+            if (threadsEnabled() && !m_vm.entryScope) {
+                m_jscExecutionThread->resume(threadSuspendLocker);
+                return;
+            }
+
             // While the JSC thread is suspended, we can't do things like malloc because the JSC thread
             // may be holding the malloc lock.
             void* machineFrame;
@@ -788,9 +795,54 @@ static void appendCompiledFrames(const AOT::Image& image, const UnprocessedStack
 }
 #endif
 
+// With useJSThreads a callee can be in the heap of any thread.
+static HashSet<JSCell*> liveCalleesInHeapsOfGroup(VM& vm, const Vector<SamplingProfiler::UnprocessedStackTrace>& traces)
+{
+    HashSet<JSCell*> candidates;
+    for (auto& trace : traces) {
+        for (auto& frame : trace.frames) {
+            if (frame.unverifiedCallee.isCell() && HashSet<JSCell*>::isValidValue(frame.unverifiedCallee.asCell()))
+                candidates.add(frame.unverifiedCallee.asCell());
+        }
+    }
+    HashSet<JSCell*> result;
+    if (candidates.isEmpty())
+        return result;
+    vm.heap.forEachHeapOfGroup([&](JSC::Heap& heap) {
+        std::optional<HeapIterationScope> iterationScope;
+        if (!heap.worldIsStopped())
+            iterationScope.emplace(heap);
+        for (JSCell* cell : candidates) {
+            if (!cell->isPreciseAllocation() && HeapUtil::isPointerGCObjectJSCell(heap, heap.objectSpace().blocks().filter(), cell))
+                result.add(cell);
+        }
+        for (PreciseAllocation* allocation : heap.objectSpace().preciseAllocations()) {
+            auto* cell = static_cast<JSCell*>(allocation->cell());
+            if (candidates.contains(cell) && allocation->hasValidCell() && isJSCellKind(allocation->attributes().cellKind))
+                result.add(cell);
+        }
+    });
+    return result;
+}
+
+static void processUnverifiedStackTracesOnMutator(SamplingProfiler& profiler, VM& vm) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+{
+    // The caller stops the other threads before it takes the profiler's lock, for which a pause would wait, and before it defers collections.
+    ASSERT(!vm.group() || vm.group()->currentThreadHasStoppedOthers());
+    DeferGCForAWhile deferGC(vm);
+    std::optional<HeapIterationScope> heapIterationScope;
+    if (!threadsEnabled())
+        heapIterationScope.emplace(vm.heap);
+    profiler.processUnverifiedStackTraces();
+}
+
 void SamplingProfiler::processUnverifiedStackTraces()
 {
     RELEASE_ASSERT(m_lock.isLocked());
+
+    HashSet<JSCell*> liveCalleesOfGroup;
+    if (threadsEnabled())
+        liveCalleesOfGroup = liveCalleesInHeapsOfGroup(m_vm, m_unprocessedStackTraces);
 
     TinyBloomFilter<uintptr_t> filter = m_vm.heap.objectSpace().blocks().filter();
 #if ENABLE(AOT)
@@ -866,7 +918,8 @@ void SamplingProfiler::processUnverifiedStackTraces()
             }
 
             JSValue callee = calleeBits.asCell();
-            if (!HeapUtil::isValueGCObject(m_vm.heap, filter, callee)) {
+            bool isLive = threadsEnabled() ? callee && callee.isCell() && liveCalleesOfGroup.contains(callee.asCell()) : HeapUtil::isValueGCObject(m_vm.heap, filter, callee);
+            if (!isLive) {
                 if (!alreadyHasExecutable)
                     stackFrame.frameType = FrameType::Unknown;
                 return;
@@ -918,7 +971,7 @@ void SamplingProfiler::processUnverifiedStackTraces()
                 return;
             }
 
-            RELEASE_ASSERT(HeapUtil::isPointerGCObjectJSCell(m_vm.heap, filter, executable));
+            RELEASE_ASSERT(threadsEnabled() || HeapUtil::isPointerGCObjectJSCell(m_vm.heap, filter, executable));
             stackFrame.frameType = FrameType::Executable;
             stackFrame.executable = executable;
             m_liveCellPointers.add(executable);
@@ -1334,10 +1387,7 @@ String SamplingProfiler::StackFrame::url()
 Vector<SamplingProfiler::StackTrace> SamplingProfiler::releaseStackTraces()
 {
     ASSERT(m_lock.isLocked());
-    {
-        HeapIterationScope heapIterationScope(m_vm.heap);
-        processUnverifiedStackTraces();
-    }
+    processUnverifiedStackTracesOnMutator(*this, m_vm);
 
     Vector<StackTrace> result(WTF::move(m_stackTraces));
     clearData();
@@ -1455,13 +1505,12 @@ static String tierName(SamplingProfiler::StackFrame& frame)
 
 Ref<JSON::Value> SamplingProfiler::stackTracesAsJSON()
 {
+    std::optional<StopOtherThreadsScope> stopOtherThreads { std::in_place, m_vm };
     DeferGC deferGC(m_vm);
     Locker locker { m_lock };
 
-    {
-        HeapIterationScope heapIterationScope(m_vm.heap);
-        processUnverifiedStackTraces();
-    }
+    processUnverifiedStackTracesOnMutator(*this, m_vm);
+    stopOtherThreads.reset();
 
     HashMap<SourceID, Ref<SourceProvider>> sources;
 
@@ -1602,13 +1651,12 @@ void SamplingProfiler::reportTopFunctions()
 
 void SamplingProfiler::reportTopFunctions(PrintStream& out)
 {
+    std::optional<StopOtherThreadsScope> stopOtherThreads { std::in_place, m_vm };
     Locker locker { m_lock };
     DeferGCForAWhile deferGC(m_vm);
 
-    {
-        HeapIterationScope heapIterationScope(m_vm.heap);
-        processUnverifiedStackTraces();
-    }
+    processUnverifiedStackTracesOnMutator(*this, m_vm);
+    stopOtherThreads.reset();
 
     size_t totalSamples = 0;
     HashMap<String, size_t> functionCounts;
@@ -1668,13 +1716,12 @@ void SamplingProfiler::reportTopBytecodes()
 
 void SamplingProfiler::reportTopBytecodes(PrintStream& out)
 {
+    std::optional<StopOtherThreadsScope> stopOtherThreads { std::in_place, m_vm };
     Locker locker { m_lock };
     DeferGCForAWhile deferGC(m_vm);
 
-    {
-        HeapIterationScope heapIterationScope(m_vm.heap);
-        processUnverifiedStackTraces();
-    }
+    processUnverifiedStackTracesOnMutator(*this, m_vm);
+    stopOtherThreads.reset();
 
     size_t totalSamples = 0;
     HashMap<String, size_t> bytecodeCounts;

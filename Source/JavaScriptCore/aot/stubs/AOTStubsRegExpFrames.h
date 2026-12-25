@@ -144,7 +144,12 @@ inline Address matchOutputEntry(GPRReg output, unsigned index)
 
 inline void resetLastIndex(StubAssembler& jit, GPRReg regExpObject)
 {
+    // Threads that only replace with one RegExp do not write to it.
+    JumpList isReset;
+    if (jit.options().usesThreads)
+        isReset.append(jit.branch64(CCallHelpers::Equal, Address(regExpObject, RegExpObject::offsetOfLastIndex()), TrustedImm64(JSValue::encode(jsNumber(0)))));
     jit.store64(TrustedImm64(JSValue::encode(jsNumber(0))), Address(regExpObject, RegExpObject::offsetOfLastIndex()));
+    isReset.link(&jit);
 }
 
 inline void storeEndOfMatchInLastIndex(StubAssembler& jit, GPRReg regExpObject, GPRReg offsets, GPRReg scratch)
@@ -154,7 +159,7 @@ inline void storeEndOfMatchInLastIndex(StubAssembler& jit, GPRReg regExpObject, 
     jit.store64(scratch, Address(regExpObject, RegExpObject::offsetOfLastIndex()));
 }
 
-inline void loadRegExp(StubAssembler& jit, GPRReg regExpObject, GPRReg regExp)
+inline void loadRegExp(CCallHelpers& jit, GPRReg regExpObject, GPRReg regExp)
 {
     jit.load64(Address(regExpObject, RegExpObject::offsetOfRegExpAndFlags()), regExp);
     jit.and64(TrustedImm32(static_cast<int32_t>(RegExpObject::regExpMask)), regExp);

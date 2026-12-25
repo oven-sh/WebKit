@@ -916,7 +916,8 @@ static void planFunctionNameMirrors(const Program& program, const Facts& facts, 
     for (const LinkedFunctionNameStore& store : linked.storesOfFunctionNames) {
         const BodyIndex* index = facts.bodies().find(store.function);
         bool isCounted = index && !index->isParameter(store.site) && (index->loopOf(index->blockOf(store.site)) || (!program.at(store.holder).constructedClass && linked.isCalledInLoops(store.function)));
-        if (!index || isCounted || index->isParameter(store.site) || index->opcodeOf(store.site) != Opcode::PropSet)
+        // The mirror takes a second store, and two threads could leave it with another value than the property.
+        if (!index || isCounted || index->isParameter(store.site) || index->opcodeOf(store.site) != Opcode::PropSet || facts.sharing().ofOperation(store.function, *index, store.site) == Sharing::Shared)
             namesStoredOtherwise.add(static_cast<uint64_t>(store.holder.index()) << 32 | store.key.bits());
     }
     for (const LinkedNameOnFunction& name : linked.namesOnFunctions) {

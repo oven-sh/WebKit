@@ -52,6 +52,8 @@ public:
     EntryFrame* outerEntryFrame() const { return m_outerEntryFrame; }
 
 private:
+    friend class ThreadCarrier;
+
     static inline thread_local MicrotaskRealmScope* s_current { nullptr };
 
     VM& m_vm;

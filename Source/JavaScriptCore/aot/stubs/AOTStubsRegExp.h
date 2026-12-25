@@ -8,6 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTStubDescriptor.h"
+#include "CCallHelpers.h"
 
 namespace JSC { namespace AOT {
 
@@ -66,6 +67,16 @@ static_assert(!takesRegExpObject(regExpMatchLiteralWithoutObject(Typed::RegExpMa
 static_assert(exists(regExpMatchLiteral(Typed::RegExpMatchForm::Match, true, true)) && takesRegExpObject(regExpMatchLiteral(Typed::RegExpMatchForm::Test, false, false)) && matchFormOf(regExpMatchLiteral(Typed::RegExpMatchForm::Match, true, true)) == Typed::RegExpMatchForm::Match);
 static_assert(matchesGlobalLiteral(regExpMatchLiteral(Typed::RegExpMatchForm::Test, true, false)) && !recordsMatchOfLiteral(regExpMatchLiteral(Typed::RegExpMatchForm::Test, true, false)));
 static_assert(!matchesGlobalLiteral(regExpMatchLiteral(Typed::RegExpMatchForm::Match, false, true)) && recordsMatchOfLiteral(regExpMatchLiteral(Typed::RegExpMatchForm::Match, false, true)));
+
+// OwnLastIndices::Recent. These two take any value, and jump unless it is a RegExp that is there and whose lastIndex is still writable.
+[[nodiscard]] CCallHelpers::JumpList tryLoadRecentLastIndex(CCallHelpers&, GPRReg value, GPRReg result);
+// Also jumps if the store needs the lock of the object, or concerns StripedLastIndices.
+[[nodiscard]] CCallHelpers::JumpList tryStoreRecentLastIndex(CCallHelpers&, GPRReg value, GPRReg number, GPRReg place, GPRReg scratch);
+
+// For a global or sticky RegExp in a program with threads, shared or not. The store has to follow the load, with no poll between them.
+[[nodiscard]] CCallHelpers::JumpList tryLoadLastIndexForMatch(CCallHelpers&, GPRReg regExpObject, GPRReg result);
+// Jumps if it is left to operationAOTTryStoreSharedLastIndex.
+[[nodiscard]] CCallHelpers::JumpList tryStoreLastIndexBehindMatch(CCallHelpers&, GPRReg regExpObject, GPRReg number, GPRReg place, GPRReg scratch);
 
 } } // namespace JSC::AOT
 

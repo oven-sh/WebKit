@@ -30,6 +30,7 @@
 
 #include "JSCJSValue.h"
 #include "OperationResult.h"
+#include <wtf/ScopedLambda.h>
 
 namespace JSC {
 
@@ -39,6 +40,12 @@ class JSGlobalObject;
 namespace FFI {
 
 JSC_DECLARE_HOST_FUNCTION(ffiHostCall);
+
+// For an embedder that has converted the arguments itself. The native function gets no JSValue.
+JS_EXPORT_PRIVATE void callWithThreads(CallFrame*, const ScopedLambda<void()>& invoke);
+
+// Other threads can collect during a native call. This keeps what a callback has returned to it alive, until the next one returns.
+void runCallbackOfBlockedCall(const ScopedLambda<JSValue()>& callback);
 
 } // namespace FFI
 

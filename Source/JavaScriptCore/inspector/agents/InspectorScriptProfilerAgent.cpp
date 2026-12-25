@@ -34,6 +34,7 @@
 #include "JSLock.h"
 #include "JSObject.h"
 #include "SamplingProfiler.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include <ranges>
 #include <wtf/CheckedPtr.h>
@@ -325,6 +326,7 @@ void InspectorScriptProfilerAgent::distributeStackTraces(VM& vm, const SamplingA
     ASSERT(!samplingAgents.isEmpty());
 
     JSLockHolder lock(vm);
+    std::optional<StopOtherThreadsScope> stopOtherThreads { std::in_place, vm };
     DeferGC deferGC(vm); // This is required because we will have raw pointers into the heap after we releaseStackTraces().
     SamplingProfiler* samplingProfiler = vm.samplingProfiler();
     RELEASE_ASSERT(samplingProfiler);
@@ -334,6 +336,7 @@ void InspectorScriptProfilerAgent::distributeStackTraces(VM& vm, const SamplingA
         samplingProfiler->pause();
     Vector<SamplingProfiler::StackTrace> stackTraces = samplingProfiler->releaseStackTraces();
     locker.unlockEarly();
+    stopOtherThreads.reset();
 
     CheckedPtr<InspectorScriptProfilerAgent> agentForUncoveredSamples;
     for (auto& agent : samplingAgents) {

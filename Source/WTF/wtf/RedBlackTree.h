@@ -286,6 +286,8 @@ public:
         } else if (y->color() == Black)
             removeFixup(x, xParent);
 
+        // It may outlive the nodes that it has checked pointers to.
+        z->reset();
         return z;
     }
     

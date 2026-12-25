@@ -8,6 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTArrayAllocationProfile.h"
+#include "AOTOwnership.h"
 #include "AOTStubRunner.h"
 #include "AOTStubTestSupport.h"
 #include "AOTSavedFrame.h"
@@ -323,6 +324,62 @@ static void testAppendedElementsGrowVectorsThatAreNotFull()
         checkGrowthOfVectorThatIsNotFull<4, 4, 1>(arrays, kind);
         checkGrowthOfVectorThatIsNotFull<9, 8, 7>(arrays, kind);
         checkGrowthOfVectorThatIsNotFull<0, 0, 1>(arrays, kind);
+    }
+}
+
+// A reader without the lock can see what is stored behind the length. The slots there have a mark in place of holes, so a store that is taken back shows.
+static void testAppendToSharedArrayTakesNothingBack()
+{
+    constexpr uint64_t mark = 0xa5a5a5a5a5a5a5a5;
+    StubRunner runner(StubOptions { .targetFeatures = CPUFeatureSet::buildTarget(), .usesThreads = true, .sharesArrays = true });
+    OwnershipWords& words = runner.instance().ownership;
+    words.tag = Ownership::FirstOwner;
+    words.owned = words.tag << Ownership::tagShift;
+    const auto [integers, doubles, values] = arrayKinds();
+    for (LockedOperand locked : { LockedOperand::None, LockedOperand::Target }) {
+        auto appends = [&](const ArrayKind& kind, const ArrayKind& kindOfSource, uint64_t last, uint8_t tagOfSource = Ownership::FirstOwner) {
+            FakeVector<5> vector;
+            vector.elements.fill(mark);
+            vector.publicLength = 1;
+            FakeArray array(kind, vector.butterfly());
+            array.cellState = Ownership::FirstOwner;
+            FakeVector<3> others;
+            others.fill(kindOfSource);
+            others.elements.back() = last;
+            FakeArray source(kindOfSource, others.butterfly());
+            source.cellState = tagOfSource;
+            words.section = locked == LockedOperand::None ? std::bit_cast<JSCell*>(&source) : nullptr;
+            const bool isDone = !runner.run(appendElements(locked), { array.address(), source.address() }).calledOperation;
+            AOT_TEST_CHECK(vector.publicLength == (isDone ? 4 : 1) && std::ranges::count(vector.elements, mark) == (isDone ? 2 : 5));
+            return isDone;
+        };
+        for (const ArrayKind& kind : { integers, doubles }) {
+            const bool takesDoubles = kind.shape == DoubleShape;
+            for (const ArrayKind& kindOfSource : arrayKinds()) {
+                AOT_TEST_CHECK(appends(kind, kindOfSource, kindOfSource.element(2)) == (takesDoubles || kindOfSource.shape != DoubleShape));
+                AOT_TEST_CHECK(!appends(kind, kindOfSource, kindOfSource.hole));
+            }
+            AOT_TEST_CHECK(appends(kind, values, boxed(jsNumber(2.25))) == takesDoubles);
+            AOT_TEST_CHECK(!appends(kind, values, boxed(jsNaN())) && !appends(kind, values, boxed(jsUndefined())));
+            if (locked == LockedOperand::None)
+                AOT_TEST_CHECK(appends(kind, integers, boxedInteger(2), Ownership::SharedRead) && !appends(kind, values, boxedInteger(2), Ownership::SharedRead));
+        }
+    }
+}
+
+// The copy is made over the array's own lengths, which changes them in the middle of it as another thread could.
+static void testCopyWithoutLockLooksAtLengthAgain()
+{
+    constexpr uint32_t capacity = 3;
+    for (uint32_t newLength = 0; newLength <= capacity; ++newLength) {
+        const ArrayKind values = arrayKinds().back();
+        FakeVector<capacity> vector;
+        vector.fill(values);
+        vector.elements[1] = uint64_t { capacity } << 32 | newLength;
+        FakeArray array(values, vector.butterfly());
+        const std::span copy { std::bit_cast<EncodedJSValue*>(vector.butterfly()) - 1, 2 };
+        const size_t count = std::bit_cast<JSObject*>(&array)->tryCopyContiguousElementsWithoutLock(1, copy);
+        AOT_TEST_CHECK(array.publicLength() == newLength && count == (newLength == capacity ? copy.size() : 0));
     }
 }
 
@@ -994,6 +1051,8 @@ std::span<const NativeTest> stubVectorGrowthTests()
         { "stubs/vector-growth/store-beyond-length-leaves-holes"_s, ImageTests::whenExecutable<testStoreBeyondLengthLeavesHoles> },
         { "stubs/vector-growth/value-of-other-kind-still-reaches-operation"_s, ImageTests::whenExecutable<testValueOfOtherKindStillReachesOperation> },
         { "stubs/vector-growth/what-is-no-number-widens-integers-where-it-stands"_s, ImageTests::whenExecutable<testWhatIsNoNumberWidensIntegers> },
+        { "stubs/shared-arrays/append-takes-nothing-back"_s, ImageTests::whenExecutable<testAppendToSharedArrayTakesNothingBack> },
+        { "stubs/shared-arrays/copy-without-lock-looks-at-the-length-again"_s, testCopyWithoutLockLooksAtLengthAgain },
         { "stubs/list-mapped-to-fields/keeps-the-state-that-the-collector-gave-it"_s, ImageTests::whenExecutable<testListMappedToFieldsKeepsStateThatCollectorGaveIt> },
         { "stubs/definition-under-an-index/is-stored-in-place-or-left-whole-to-the-operation"_s, ImageTests::whenExecutable<testDefinitionUnderIndexIsStoredInPlaceOrLeftWhole> },
         { "stubs/heap-frame/is-born-with-every-word-zero-and-nothing-written-beside-it"_s, ImageTests::whenExecutable<testHeapFrameIsBornWithEveryWordZeroAndNothingWrittenBesideIt> },

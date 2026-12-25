@@ -55,6 +55,8 @@ ConservativeRoots::ConservativeRoots(JSC::Heap& heap)
     , m_size(0)
     , m_capacity(inlineCapacity)
     , m_heap(heap)
+    , m_space(heap.objectSpace().spaceForConservativeScan())
+    , m_blocks(m_space.blocksForConservativeScan())
 {
     if (MarkedBlockCage::isRequired())
         m_narrowReferencesInFrameCells = heap.cage().usedIndices();
@@ -106,9 +108,9 @@ inline void ConservativeRoots::genericAddPointer(char* pointer, HeapVersion mark
         m_roots[m_size++] = std::bit_cast<HeapCell*>(p);
     };
 
-    const HashSet<MarkedBlock*>& set = m_heap.objectSpace().blocks().set();
+    const HashSet<MarkedBlock*>& set = m_blocks.set();
 
-    ASSERT(m_heap.objectSpace().isMarking());
+    ASSERT(m_space.isMarking());
     static constexpr bool isMarking = true;
 
 #if ENABLE(WEBASSEMBLY)
@@ -129,12 +131,12 @@ inline void ConservativeRoots::genericAddPointer(char* pointer, HeapVersion mark
 #endif
 
     // It could point to a precise allocation.
-    if (m_heap.objectSpace().preciseAllocationsForThisCollectionSize()) {
-        if (m_heap.objectSpace().preciseAllocationsForThisCollectionBegin()[0]->aboveLowerBound(pointer)
-            && m_heap.objectSpace().preciseAllocationsForThisCollectionEnd()[-1]->belowUpperBound(pointer)) {
+    if (m_space.preciseAllocationsForThisCollectionSize()) {
+        if (m_space.preciseAllocationsForThisCollectionBegin()[0]->aboveLowerBound(pointer)
+            && m_space.preciseAllocationsForThisCollectionEnd()[-1]->belowUpperBound(pointer)) {
             PreciseAllocation** result = approximateBinarySearch<PreciseAllocation*>(
-                m_heap.objectSpace().preciseAllocationsForThisCollectionBegin(),
-                m_heap.objectSpace().preciseAllocationsForThisCollectionSize(),
+                m_space.preciseAllocationsForThisCollectionBegin(),
+                m_space.preciseAllocationsForThisCollectionSize(),
                 PreciseAllocation::fromCell(pointer),
                 [] (PreciseAllocation** ptr) -> PreciseAllocation* { return *ptr; });
             if (result) {
@@ -149,10 +151,10 @@ inline void ConservativeRoots::genericAddPointer(char* pointer, HeapVersion mark
                         markFoundGCPointer(allocation->cell(), kind);
                 };
 
-                if (result > m_heap.objectSpace().preciseAllocationsForThisCollectionBegin())
+                if (result > m_space.preciseAllocationsForThisCollectionBegin())
                     attemptLarge(result[-1]);
                 attemptLarge(result[0]);
-                if (result + 1 < m_heap.objectSpace().preciseAllocationsForThisCollectionEnd())
+                if (result + 1 < m_space.preciseAllocationsForThisCollectionEnd())
                     attemptLarge(result[1]);
             }
         }
@@ -230,16 +232,16 @@ void ConservativeRoots::genericAddSpanOfCompiledProcess(void* begin, void* end, 
     RELEASE_ASSERT(isPointerAligned(begin));
     RELEASE_ASSERT(isPointerAligned(end));
     // Make a local copy of filters to show the compiler it won't alias, and can be register-allocated.
-    TinyBloomFilter<uintptr_t> jsGCFilter = m_heap.objectSpace().blocks().filter();
+    TinyBloomFilter<uintptr_t> jsGCFilter = m_blocks.filter();
 #if ENABLE(WEBASSEMBLY)
     TinyBloomFilter<uintptr_t> boxedWasmCalleeFilter = m_heap.boxedWasmCalleeFilter();
 #else
     TinyBloomFilter<uintptr_t> boxedWasmCalleeFilter;
 #endif
 
-    HeapVersion markingVersion = m_heap.objectSpace().markingVersion();
-    HeapVersion newlyAllocatedVersion = m_heap.objectSpace().newlyAllocatedVersion();
-    MarkedSpace& space = m_heap.objectSpace();
+    HeapVersion markingVersion = m_space.markingVersion();
+    HeapVersion newlyAllocatedVersion = m_space.newlyAllocatedVersion();
+    MarkedSpace& space = m_space;
     char* startOfPreciseAllocations = std::bit_cast<char*>(std::numeric_limits<uintptr_t>::max());
     char* endOfPreciseAllocations = nullptr;
     if (space.preciseAllocationsForThisCollectionSize()) {
@@ -266,7 +268,7 @@ void ConservativeRoots::genericAddSpanOfCompiledProcess(void* begin, void* end, 
             return;
         }
         MarkedBlock* candidate = MarkedBlock::blockFor(pointer);
-        if (jsGCFilter.ruleOut(std::bit_cast<uintptr_t>(candidate)) || !m_heap.objectSpace().blocks().set().contains(candidate))
+        if (jsGCFilter.ruleOut(std::bit_cast<uintptr_t>(candidate)) || !m_blocks.set().contains(candidate))
             return;
         if (candidate->handle().isLiveCell(markingVersion, newlyAllocatedVersion, true, pointer))
             genericAddPointer<false>(pointer, markingVersion, newlyAllocatedVersion, jsGCFilter, boxedWasmCalleeFilter, markHook);
@@ -289,7 +291,7 @@ void ConservativeRoots::genericAddSpanOfCompiledProcess(void* begin, void* end, 
         genericAddPointer<false>(std::bit_cast<char*>(structure), markingVersion, newlyAllocatedVersion, jsGCFilter, boxedWasmCalleeFilter, markHook);
         // Any number may look like a header.
         MarkedBlock* block = MarkedBlock::blockFor(structure);
-        if (jsGCFilter.ruleOut(std::bit_cast<uintptr_t>(block)) || !space.blocks().set().contains(block) || !block->handle().isLiveCell(markingVersion, newlyAllocatedVersion, true, structure))
+        if (jsGCFilter.ruleOut(std::bit_cast<uintptr_t>(block)) || !m_blocks.set().contains(block) || !block->handle().isLiveCell(markingVersion, newlyAllocatedVersion, true, structure))
             return;
         size_t bytesUntilEnd = static_cast<char*>(end) - reinterpret_cast<char*>(header);
         for (uint32_t offset : AOT::HeapHooks::narrowReferenceOffsets(structure)) {
@@ -349,15 +351,15 @@ void ConservativeRoots::genericAddSpan(void* begin, void* end, MarkHook& markHoo
     RELEASE_ASSERT(isPointerAligned(begin));
     RELEASE_ASSERT(isPointerAligned(end));
     // Make a local copy of filters to show the compiler it won't alias, and can be register-allocated.
-    TinyBloomFilter<uintptr_t> jsGCFilter = m_heap.objectSpace().blocks().filter();
+    TinyBloomFilter<uintptr_t> jsGCFilter = m_blocks.filter();
 #if ENABLE(WEBASSEMBLY)
     TinyBloomFilter<uintptr_t> boxedWasmCalleeFilter = m_heap.boxedWasmCalleeFilter();
 #else
     TinyBloomFilter<uintptr_t> boxedWasmCalleeFilter;
 #endif
 
-    HeapVersion markingVersion = m_heap.objectSpace().markingVersion();
-    HeapVersion newlyAllocatedVersion = m_heap.objectSpace().newlyAllocatedVersion();
+    HeapVersion markingVersion = m_space.markingVersion();
+    HeapVersion newlyAllocatedVersion = m_space.newlyAllocatedVersion();
 #if ENABLE(WEBASSEMBLY)
     if (boxedWasmCalleeFilter.bits()) {
         constexpr bool lookForWasmCallees = true;

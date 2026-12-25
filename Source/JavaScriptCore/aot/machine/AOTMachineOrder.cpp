@@ -658,6 +658,59 @@ void Order::askEqualitiesBySwitch(Block* first, Operation* subject, std::span<Bl
         letGoOfBlockThatNothingLeadsTo(link);
 }
 
+void Order::askByteOfTable(Block* first, Block* second, Operation* subject, std::span<const uint8_t> table, Edge isSet, Edge otherwise)
+{
+    Procedure& procedure = first->procedure();
+    RELEASE_ASSERT(first->last()->opcode() == Branch && second->last()->opcode() == Branch && second->numberOfIncomingEdges() == 1);
+    RELEASE_ASSERT(first->upsilons().empty() && second->upsilons().empty() && subject->type() == Int32);
+    const Origin origin = first->last()->origin();
+    const std::array formerTargets { second->successor(0).block(), second->successor(1).block() };
+
+    auto withoutPosition = [&](Opcode opcode, Type type, uint64_t bits) {
+        Operation* made = procedure.arena().create<Operation>(opcode, type, origin);
+        made->m_payload.bits = bits;
+        procedure.didCreate(made);
+        return made;
+    };
+    auto append = [&](Block* block, Opcode opcode, Type type, Operation* left, Operation* right = nullptr) {
+        Operation* made = appendTo(block, block->m_operations, opcode, type, origin);
+        made->m_auxiliary = right ? 2 : 1;
+        made->m_children[0] = left;
+        if (right)
+            made->m_children[1] = right;
+        return made;
+    };
+    auto branchAnew = [&](Block* block, Edge taken, Edge notTaken, const auto& makeTest) {
+        Operation* branch = block->m_operations.takeLast();
+        Operation* test = makeTest();
+        test->gainUse();
+        std::exchange(branch->m_children[0], test)->loseUse();
+        branch->m_indexInBlock = block->m_operations.size();
+        block->m_operations.append(procedure.arena(), branch);
+        block->setSuccessors(taken, notTaken);
+    };
+
+    otherwise.block()->m_hasOnlyOnePredecessor = false;
+    branchAnew(first, Edge(second, EdgeClass::Normal), otherwise, [&] {
+        return append(first, BelowEqual, Int32, subject, withoutPosition(Const32, Int32, table.size() - 1));
+    });
+    branchAnew(second, isSet, otherwise, [&] {
+        CodeSymbol symbol { SymbolSpace::Constant, procedure.addConstantData(table, sizeof(uint64_t), ConstantKind::Unlabeled) };
+        Operation* start = withoutPosition(AddressOf, pointerType(), Operation::payloadOf(symbol));
+        start->m_auxiliary = static_cast<uint8_t>(symbol.space);
+        Operation* address = append(second, Add, pointerType(), start, append(second, ZExt32, pointerType(), subject));
+        Operation* byte = append(second, Load8Z, Int32, address);
+        address->gainUse();
+        byte->m_payload.memory.offset = 0;
+        byte->m_payload.memory.heap = rootHeapIndex;
+        return byte;
+    });
+    for (Block* target : formerTargets) {
+        if (!target->numberOfIncomingEdges() && !target->isEmpty())
+            letGoOfBlockThatNothingLeadsTo(target);
+    }
+}
+
 void Order::joinEdgesToOneBlock(Block* from)
 {
     ASSERT(from->isTerminated());

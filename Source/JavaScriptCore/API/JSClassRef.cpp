@@ -133,6 +133,7 @@ OpaqueJSClassContextData::OpaqueJSClassContextData(JSC::VM&, OpaqueJSClass* jsCl
 
 OpaqueJSClassContextData& OpaqueJSClass::contextData(JSGlobalObject* globalObject)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     auto& contextData = globalObject->contextData(this);
     if (!contextData)
         contextData = makeUnique<OpaqueJSClassContextData>(globalObject->vm(), this);
@@ -157,6 +158,7 @@ OpaqueJSClassStaticFunctionsTable* OpaqueJSClass::staticFunctions(JSC::JSGlobalO
 
 JSObject* OpaqueJSClass::prototype(JSGlobalObject* globalObject)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     /* Class (C++) and prototype (JS) inheritance are parallel, so:
      *     (C++)      |        (JS)
      *   ParentClass  |   ParentClassPrototype

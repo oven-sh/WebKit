@@ -22,6 +22,8 @@ import type {
 import { slotTokenOf } from "./emit-cpp-names.ts";
 import {
   builtinFlags,
+  needsThreads,
+  overloadsWithoutThreads,
   type ModelBuiltin,
   type ModelCallback,
   type ModelClass,
@@ -349,7 +351,7 @@ function dumpEntry(builtin: ModelBuiltin): DumpedEntry {
     inheritsFrom: prototype.link === "Builtin" ? prototype.builtin.token : null,
     instanceClass: tokenOrNull(builtin.instanceClass),
     sameObjectAs: tokenOrNull(builtin.sameObjectAs),
-    overloads: builtin.overloads.map(dumpOverload),
+    overloads: overloadsWithoutThreads(builtin.overloads).map(dumpOverload),
   };
 }
 
@@ -416,8 +418,8 @@ function dumpHostObject(object: ModelHostObject): DumpedHostObject {
 
 export function dumpOf(model: TableModel): TableDump {
   return {
-    entries: model.builtins.map(dumpEntry),
-    classes: model.classes.map(dumpClass),
+    entries: model.builtins.filter(builtin => !needsThreads(builtin)).map(dumpEntry),
+    classes: model.classes.filter(({ prototype }) => !needsThreads(prototype)).map(dumpClass),
     layouts: model.layouts.map(dumpLayout),
     hostObjects: model.hostObjects.map(dumpHostObject),
   };

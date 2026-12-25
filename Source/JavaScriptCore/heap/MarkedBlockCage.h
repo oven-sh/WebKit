@@ -15,6 +15,7 @@
 #include <wtf/MonotonicTime.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/OptionSet.h>
+#include <wtf/RefPtr.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/Vector.h>
@@ -29,6 +30,7 @@ class BlockDirectory;
 class HeapCell;
 class JSCell;
 class ReservedRangeHeap;
+class RetiredMemoryOfGroup;
 class VM;
 
 class MarkedBlockCage {
@@ -42,7 +44,9 @@ public:
     JS_EXPORT_PRIVATE void willRunProgram();
     [[nodiscard]] JS_EXPORT_PRIVATE static std::expected<void, Error> require();
 
-    MarkedBlockCage();
+    // The cages of a VMGroup have one range, so that a narrow reference means the same on every thread, and one reserve. What a
+    // thread is owed stays its own.
+    explicit MarkedBlockCage(MarkedBlockCage* cageOfRootVM = nullptr);
     ~MarkedBlockCage();
 
     static bool isEnabled() { return g_jscConfig.markedBlockCageSize; }
@@ -68,6 +72,7 @@ public:
     // Large enough that no address in the image of the executable that fits in 32 bits is the index of a cell or its distance from the base.
     JS_EXPORT_PRIVATE static size_t distanceOfStartFromBase();
 
+    bool alignsBeyondBlockSize() const;
     void* tryAllocateAligned(size_t alignment, size_t);
     // On the thread of the VM, where tryAllocateAligned() found no room and releaseLastReserve() has said that there is a reserve beside the range.
     void* tryAllocateAlignedFromSharedReserve(size_t alignment, size_t);
@@ -77,6 +82,9 @@ public:
 #if BUSE(HARDENED_MALLOC)
     // Memory for large cells that the VMs of a range share.
     static bool isInSharedReserve(const void*);
+    // Null without threads.
+    RetiredMemoryOfGroup* retiredMemoryOfGroup();
+    void didTakeRetiredMemory(size_t);
 #endif
 
     struct Indices {
@@ -84,6 +92,7 @@ public:
         uint32_t first { 0 };
         uint32_t count { 0 };
     };
+    // In a VMGroup, those of all of its heaps.
     Indices usedIndices() const;
 
     void keepReserveOnceHalfFull();
@@ -185,7 +194,23 @@ public:
     using LastReserveHandler = void (*)(VM&);
     JS_EXPORT_PRIVATE static void setLastReserveHandler(LastReserveHandler);
 
+    // While a thread of the VMGroup collects for lack of room, the other heaps give up what they can at once.
+    class CollectingForRoomScope {
+        WTF_MAKE_NONCOPYABLE(CollectingForRoomScope);
+    public:
+        explicit CollectingForRoomScope(MarkedBlockCage&);
+        ~CollectingForRoomScope();
+
+    private:
+        MarkedBlockCage& m_cage;
+    };
+    bool someThreadCollectsForRoom() const;
+
 private:
+    class Group;
+
+    bool tryTakeShareOfReserveOfGroup(bool isLast);
+    void* tryAllocateFromShareOfReserve(size_t);
     void didAllocate(const void*, size_t);
     bool hasHeapThatReleasedReserve() const;
     bool endWaitsForCollection() const { return m_owesCollection && m_exhaustedHeaps.contains(ExhaustedHeap::Structures); }
@@ -198,6 +223,8 @@ private:
     static constexpr size_t numberOfSpareWeakBlocks = 16;
 
     ReservedRangeHeap* m_range { nullptr };
+    // Null without useJSThreads. With it, m_reserve is what this thread has been given of the reserve of the group.
+    RefPtr<Group> m_group;
     uintptr_t m_base { 0 };
     uintptr_t m_start { 0 };
     size_t m_size { 0 };
@@ -220,6 +247,7 @@ private:
     unsigned m_numberOfBarrenCollectionsSinceRoom { 0 };
     size_t m_smallestLiveSizeAtError { std::numeric_limits<size_t>::max() };
     uint64_t m_bytesAllocatedWhenLastFull { 0 };
+    uint64_t m_bytesTakenByGroupWhenLastFull { 0 };
     Vector<void*> m_reserve;
     Vector<void*, numberOfSpareWeakBlocks> m_spareWeakBlocks;
     void* m_largeCellReserve { nullptr };

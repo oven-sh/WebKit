@@ -109,7 +109,7 @@ RefPtr<JSC::JITCode> NativeExecutable::swapGeneratedJITCodeForConstructForDebugg
 
 Intrinsic NativeExecutable::intrinsic() const
 {
-    return generatedJITCodeFor(CodeSpecializationKind::CodeForCall)->intrinsic();
+    return m_jitCodeForCall->intrinsic();
 }
 
 CodeBlockHash NativeExecutable::hashFor(CodeSpecializationKind kind) const

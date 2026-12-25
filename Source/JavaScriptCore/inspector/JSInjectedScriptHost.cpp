@@ -70,6 +70,7 @@
 #include "SourceCode.h"
 #include "StructureCreateInlines.h"
 #include "SymbolTable.h"
+#include "ThreadScheduler.h"
 #include <wtf/Function.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
@@ -1052,8 +1053,7 @@ JSValue JSInjectedScriptHost::queryInstances(JSGlobalObject* globalObject, CallF
     RETURN_IF_EXCEPTION(scope, { });
 
     {
-        HeapIterationScope iterationScope(vm.heap);
-        vm.heap.objectSpace().forEachLiveCell(iterationScope, [&] (HeapCell* cell, HeapCell::Kind kind) {
+        vm.heap.forEachLiveCellOfGroup([&] (HeapCell* cell, HeapCell::Kind kind) {
             if (!isJSCellKind(kind))
                 return IterationStatus::Continue;
 
@@ -1128,7 +1128,7 @@ public:
     void analyzeEdge(JSCell* from, JSCell* to, RootMarkReason reason) final
     {
         ASSERT(to);
-        ASSERT(to->vm().heapProfiler()->activeHeapAnalyzer() == this);
+        ASSERT(to->vm().activeHeapAnalyzer() == this);
 
         Locker locker { m_mutex };
 
@@ -1225,6 +1225,9 @@ JSValue JSInjectedScriptHost::queryHolders(JSGlobalObject* globalObject, CallFra
         return throwTypeError(globalObject, scope, "queryHolders first argument must be an object."_s);
 
     JSArray* result = constructEmptyArray(globalObject, nullptr);
+    RETURN_IF_EXCEPTION(scope, { });
+
+    ThreadScheduler::prepareForHeapSnapshot(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     {

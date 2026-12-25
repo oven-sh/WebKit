@@ -33,8 +33,10 @@
 #include "CallData.h"
 #include "Error.h"
 #include "ExceptionHelpers.h"
+#include "FFICallHost.h"
 #include "FFICallbackEntryPool.h"
 #include "FFICallingConvention.h"
+#include "FFICallsOfThread.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
 #include "FFISignature.h"
@@ -48,6 +50,7 @@
 #include "LinkBuffer.h"
 #include "MarkedVector.h"
 #include "Options.h"
+#include "VMGroup.h"
 #include <wtf/MathExtras.h>
 
 namespace JSC {
@@ -434,9 +437,40 @@ JSC_DEFINE_JIT_OPERATION(ffiCallbackDispatchThreadsafe, EncodedJSValue, (JSFFICa
     return { encodedJSUndefined(), nullptr };
 }
 
+// The native frames of a recursion through callbacks are on the stack of a helper, which the VM's limit does not cover.
+static NEVER_INLINE bool isStackOfFFIHelperFull()
+{
+    const StackBounds& stack = Thread::currentSingleton().stack();
+    return currentStackPointer() < stack.recursionLimit(stack.size() / 6);
+}
+
+static NEVER_INLINE void throwStackOverflowOfFFIHelper(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    if (vm.exceptionForInspection())
+        return;
+    FFI::CallbackEntryScope entryScope(vm);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    throwStackOverflowError(globalObject, scope);
+}
+
 JSC_DEFINE_JIT_OPERATION(ffiCallbackDispatch, EncodedJSValue, (JSFFICallback* callback, uint64_t* slots))
 {
     ASSERT(!callback->isThreadsafe());
+    if (threadsEnabled()) [[unlikely]] {
+        if (VM* vm = VMGroup::currentVM(); vm ? !vm->group()->isRunning(*vm) : FFI::CallsOfThread::isOnHelper()) {
+            OperationReturnType<EncodedJSValue> result;
+            bool overflows = !vm && isStackOfFFIHelperFull();
+            FFI::runCallbackOfBlockedCall([&] {
+                if (overflows)
+                    throwStackOverflowOfFFIHelper(callback->globalObject());
+                result = ffiCallbackDispatch(callback, slots);
+                return JSValue::decode(result.value);
+            });
+            return result;
+        }
+    }
+
     JSGlobalObject* globalObject = callback->globalObject();
     VM& vm = globalObject->vm();
     JSLockHolder locker(vm);

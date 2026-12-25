@@ -13,18 +13,21 @@
 #include "AOTCallPlan.h"
 #include "AOTClosureWord.h"
 #include "AOTClosuresLent.h"
+#include "AOTConstantEmitter.h"
 #include "AOTConvention.h"
 #include "AOTExceptionEmitter.h"
 #include "AOTFrameMapEmitter.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTRepresentationRules.h"
 #include "AOTRuntimeCallEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStubBodyConvention.h"
 #include "AOTStubCatalog.h"
 #include "AOTStubRegisters.h"
 #include "AOTStubsBoxedCalls.h"
 #include "AOTStubsCalls.h"
 #include "AOTStubsCoroutines.h"
+#include "AOTStubsSharedArrays.h"
 #include "AOTThrowEmitter.h"
 #include "AOTVector.h"
 #include "AllowMacroScratchRegisterUsage.h"
@@ -161,6 +164,8 @@ static void emitDelegatedCallMark(CCallHelpers& jit)
 
 Machine::PatchOperation* CallEmitter::emitCall(const OperationContext& context, const CallTarget& target, const PlacedArguments& placed, std::span<const ArgumentLocation> results, const CallOptions& options, const AnswersOfCalledStub* answersOfCalledStub)
 {
+    if (context.hasSharedMark() && target.kind == TargetKind::Stub) [[unlikely]]
+        SharedElementEmitter(generator()).checkCall(context, target.calledStub);
     RuntimeCallEmitter& calls = emitter<RuntimeCallEmitter>();
     static const RegisterSet registersClobberedByCalls = calls.registersClobberedByCalls();
     CallPatchpointRequest request {
@@ -191,6 +196,8 @@ Machine::PatchOperation* CallEmitter::emitCall(const OperationContext& context, 
 
     Machine::PatchOperation* patchpoint = calls.createCallPatchpoint(context, request);
     patchpoint->setEntersCompiledCode(true);
+    m_records.frame.entersUnitsWithoutStub |= target.kind != TargetKind::Stub;
+    m_records.frame.callsOwnFunction |= target.kind == TargetKind::Function && target.calledUnit.function == m_unit.function;
     if (options.callerSuspendsAtReturn)
         patchpoint->setNeedsFrameRecord(true);
     else if (summaryOfCalledStub && summaryOfCalledStub->signature.filledOutOfResultInFront && !target.immediate && !options.numberedImmediate) {
@@ -337,6 +344,12 @@ void CallEmitter::chooseStubThatCallsValue(ConventionCall& call, LValue& countOp
         call.stub = calleeIsCell ? callValueCell(count) : AOT::callValue(count);
 }
 
+static bool isMethodOfStringsAlone(BuiltinBoxedStub method)
+{
+    std::optional<JSTypeRange> cellTypes = cellTypesOfReceiversOf(method);
+    return cellTypes && cellTypes->first == StringType && !formAskedBehind(method);
+}
+
 Boxed CallEmitter::callValue(const OperationContext& context, const ValueCall& call, const CallOptions& options)
 {
     Vector<LValue, 8> values;
@@ -348,11 +361,14 @@ Boxed CallEmitter::callValue(const OperationContext& context, const ValueCall& c
     const bool comesBack = positionOf(context) == CallPosition::Ordinary || context.origin().inlineFrame;
     if (call.methodMayBeUnread) {
         RELEASE_ASSERT(call.methodOfBuiltinClass && !call.lentArguments && comesBack);
-        conventionCall.stub = call.receiverIsProvenOfBuiltinClass ? callMethodThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())) : callMethodOfAnyReceiverThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()));
+        if (call.stubOfSharedMethod)
+            conventionCall.stub = *call.stubOfSharedMethod;
+        else
+            conventionCall.stub = call.receiverIsProvenOfBuiltinClass ? callMethodThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())) : callMethodOfAnyReceiverThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()));
     } else if (call.lentArguments) {
         RELEASE_ASSERT(values.size() <= numberOfArgumentGPRs && !(call.lentArguments >> values.size()));
         conventionCall.stub = callValueLending(static_cast<unsigned>(values.size()), call.lentArguments, positionOf(context));
-    } else if (call.methodOfBuiltinClass && comesBack && servesCallsByName(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()))) {
+    } else if (call.methodOfBuiltinClass && comesBack && (!context.isShared() || isMethodOfStringsAlone(*call.methodOfBuiltinClass)) && servesCallsByName(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()))) {
         conventionCall.stub = call.receiverIsProvenOfBuiltinClass ? callMethodOfProvenBuiltinClassByValue(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())) : callMethodOfBuiltinClassByValue(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()));
     } else {
         chooseStubThatCallsValue(conventionCall, countOperand, call.calleeIsCell);
@@ -409,13 +425,37 @@ void CallEmitter::generateCall(const ValueContext& value)
         call.methodOfBuiltinClass = m_program.builtins().boxedCallStubOf(value->methodOfReceiverAsMade());
     call.receiverIsProvenOfBuiltinClass = call.methodOfBuiltinClass && isProvenReceiverOf(*call.methodOfBuiltinClass, typeOf(value->thisValueOperand()));
     call.methodMayBeUnread = emitter<AccessEmitter>().methodMayBeUnread(callee);
+    if (const auto* method = emitter<AccessEmitter>().findSharedMethodRead(callee))
+        call.stubOfSharedMethod = method->stubOfCall;
     if (value.returnCall()) {
         tailCallValue(value, call);
         return;
     }
     if (mayForwardCallToReceiver(value.value()))
         requireForwardedCallCanBeMade(value, call.callee, call.thisValue, value->isTailCall);
-    defineResultOfCallByValue(value, callValue(value, call, { .throwSite = siteThatNamesCallee(value), .callerSuspendsAtReturn = value.isAwaitedAtOnce() }), type);
+    auto callFunction = [&] { return callValue(value, call, { .throwSite = siteThatNamesCallee(value), .callerSuspendsAtReturn = value.isAwaitedAtOnce() }); };
+    if (call.stubOfSharedMethod && !call.methodMayBeUnread) {
+        // The toString() of a primitive.
+        defineResultOfCallByValue(value, either<Boxed>(isNotEmpty(call.callee), callFunction, [&] { return Boxed(callStub(value, *call.stubOfSharedMethod, { call.thisValue.value() }).first); }), type);
+        return;
+    }
+    std::optional<TableMethod> tableMethod = value.isShared() && call.methodOfBuiltinClass && !call.methodMayBeUnread ? tableMethodOf(*call.methodOfBuiltinClass) : std::nullopt;
+    if (tableMethod == TableMethod::MapGet && arguments.size() == 1 && !call.lentArguments && m_code.at(value.block()).frequency != BlockFrequency::Rare && m_facts.sharing().ofKind(SharedKind::Collection) == Sharing::Shared) {
+        LBasicBlock isMethod = newBlock();
+        LBasicBlock callsValue = newBlock();
+        Join<Boxed> join(m_out);
+        emitter<ConstantEmitter>().branchOnIsBuiltinCell(call.callee.value(), value->methodOfReceiverAsMade(), { normalEdge(isMethod), rareEdge(callsValue) });
+        m_out.appendTo(isMethod);
+        branchUnless(isCell(call.thisValue), callsValue);
+        branchUnless(hasCellType(unboxCell(call.thisValue), JSMapType), callsValue);
+        join.add(Boxed(callStub(value, methodOfSharedTable(TableMethod::MapGet), { call.thisValue.value(), arguments[0].value() }).first));
+        m_out.appendTo(callsValue);
+        join.add(callFunction());
+        defineResultOfCallByValue(value, join.finish(), type);
+        return;
+    }
+    std::optional<Boxed> assigned = m_program.usesThreads && type.isObject() && !call.lentArguments ? SharedElementEmitter(generator()).tryAssignSourceBySource(value, singleBuiltinOf(types(), type), arguments.mutableSpan(), callFunction) : std::nullopt;
+    defineResultOfCallByValue(value, assigned ? *assigned : callFunction(), type);
 }
 
 } } } // namespace JSC::AOT::Typed

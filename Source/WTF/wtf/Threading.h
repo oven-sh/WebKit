@@ -260,6 +260,16 @@ public:
 
     static void initializePlatformThreading();
 
+    // For a thread that goes on to run on another stack, all of which is committed.
+    void setStack(void* origin, void* end)
+    {
+        m_stack = StackBounds(origin, end);
+#if OS(WINDOWS)
+        // The sampling profiler suspends this thread before it reads it.
+        m_lowestPreCommittedStackAddress.storeRelaxed(end);
+#endif
+    }
+
     const StackBounds& stack() const LIFETIME_BOUND
     {
         return m_stack;

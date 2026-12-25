@@ -14,6 +14,7 @@
 namespace JSC { namespace AOT {
 
 class StubAssembler;
+enum class Entry : uint16_t;
 
 constexpr StubKey enterClosure() { return StubKey(StubFamily::EnterClosure); }
 constexpr StubKey enterSlimClosure() { return StubKey(StubFamily::EnterSlimClosure); }
@@ -23,6 +24,8 @@ constexpr StubKey enterClosureForConstruct() { return StubKey(StubFamily::EnterC
 constexpr StubKey startModule() { return StubKey(StubFamily::StartModule); }
 constexpr StubKey startModuleThatRunTimeNames() { return StubKey(StubFamily::StartModuleThatRunTimeNames); }
 
+// Through the runtime table of any VM. No register that the caller saves is kept.
+void emitCallWithoutInstance(StubAssembler&, Entry, GPRReg vm, GPRReg argument, GPRReg result);
 void emitEnterAdapter(StubAssembler&, unsigned extraBytes = 0);
 static constexpr unsigned adapterArgumentCountWithOutOfLineArguments = numberOfArgumentGPRs + 2;
 static constexpr unsigned outOfLineArgumentCountTagShift = 48;

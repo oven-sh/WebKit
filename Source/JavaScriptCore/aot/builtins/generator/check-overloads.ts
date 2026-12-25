@@ -322,7 +322,7 @@ export function checkOverloads(model: TableModel, problems: Problems): void {
     for (const mode of callModes) {
       const overloads = builtin.overloads.filter(overload => overload.mode === mode);
       if (overloads.length === 0) continue;
-      const root = dispatchesByBuiltin.get(builtin)?.find(dispatch => dispatch.mode === mode)?.root;
+      const root = dispatchesByBuiltin.get(builtin)?.findLast(dispatch => dispatch.mode === mode)?.root;
       if (root === undefined) {
         problems.add(overloads[0].source, `${builtin.text} has ${mode} overloads and no dispatch tree`);
         continue;

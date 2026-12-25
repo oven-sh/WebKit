@@ -1696,6 +1696,12 @@ end)
 # The base object is expected in t3
 # metadata needs to be loaded in t2
 macro performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
+    if AOT and (X86_64 or ARM64)
+        assert(macro (ok)
+            loadBoolJSCOption(useJSThreads, t1)
+            btiz t1, ok
+        end)
+    end
     loadb %opcodeStruct%::Metadata::%modeMetadataName%.mode[t2], t1
 
 .opGetByIdDefault:
@@ -1738,6 +1744,19 @@ macro performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slo
     valueProfile(size, opcodeStruct, valueProfileName, ValueUndefined, t2)
     return(ValueUndefined)
 
+end
+
+# For the opcodes that LowLevelInterpreterThreads.asm does not replace.
+macro performGetByIDInAnyMode(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
+    if AOT and (X86_64 or ARM64)
+        loadBoolJSCOption(useJSThreads, t1)
+        btinz t1, .withThreads
+        performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
+    .withThreads:
+        performGetByIDWithThreads(opcodeStruct, modeMetadataName, slowLabel, slowLabel, return)
+    else
+        performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
+    end
 end
 
 llintOpWithMetadata(op_get_by_id, OpGetById, macro (size, get, dispatch, metadata, return)
@@ -2870,6 +2889,21 @@ op(llint_throw_from_slow_path_trampoline, macro ()
     # the throw target is not necessarily interpreted code, we come to here.
     # This essentially emulates the JIT's throwing protocol.
     getVMFromCallFrame(t1, t2)
+    if WEBASSEMBLY and (X86_64 or ARM64)
+        # Compiled handlers find the VM through the frame, and this frame's callee can be in another thread's heap. As in
+        # AOT::jumpToGenericUnwindTarget(), they get the frame of a native callee whose instance has nothing but the VM.
+        loadBoolJSCOption(useJSThreads, t2)
+        btiz t2, .jumpToHandler
+        btpz VM::targetMachinePCAfterCatch[t1], .jumpToHandler
+        subp 4 * SlotSize, sp
+        move sp, cfr
+        storep t1, [cfr]
+        leap -JSWebAssemblyInstance::m_vm[cfr], t2
+        storep t2, CodeBlock[cfr]
+        move (constexpr JSValue::NativeCalleeTag), t2
+        storeq t2, Callee[cfr]
+    .jumpToHandler:
+    end
     if ARM64E
         loadp VM::targetMachinePCForThrow[t1], a0
         leap _g_config, a1
@@ -3379,7 +3413,7 @@ llintOpWithMetadata(op_profile_control_flow, OpProfileControlFlow, macro (size, 
     dispatch()
 end)
 
-llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, metadata, return)
+macro instanceofImpl(size, get, dispatch, metadata, performGetByID, osrExitReturnPoint)
 
     macro getAndLoadConstantOrVariable(fieldName, index, value)
         get(fieldName, index)
@@ -3411,7 +3445,7 @@ llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, met
     macro getByID(fieldName, modeMetadata, valueProfile, slowPath, return)
         getAndLoadConstantOrVariable(fieldName, t0, t3)
         metadata(t2, t0)
-        performGetByIDHelper(OpInstanceof, modeMetadata, valueProfile, .getSlow, size, return)
+        performGetByID(OpInstanceof, modeMetadata, valueProfile, .getSlow, size, return)
     
     .getSlow:
         callSlowPath(slowPath)
@@ -3430,9 +3464,7 @@ llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, met
     # This can only be reached if we're exiting to the LLInt and we're exiting 
     # from an inlined getter for Symbol.hasInstance. Other exits e.g. for a "prototype" 
     # getter will exit directly to op_checkpoint_osr_exit_from_inlined_call_trampoline.
-    getterSetterOSRExitReturnPoint(op_instanceof, size)
-    valueProfile(size, OpInstanceof, m_hasInstanceValueProfile, r0, t2)
-    store(r0, m_hasInstanceOrPrototype)
+    osrExitReturnPoint(store)
 
 .getPrototype:
     overridesHasInstance(m_hasInstanceOrPrototype, m_constructor, .instanceofCustom)
@@ -3457,6 +3489,14 @@ llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, met
 .false:
     store(ValueFalse, m_dst)
     dispatch()
+end
+
+llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, metadata, return)
+    instanceofImpl(size, get, dispatch, metadata, performGetByIDHelper, macro (store)
+        getterSetterOSRExitReturnPoint(op_instanceof, size)
+        valueProfile(size, OpInstanceof, m_hasInstanceValueProfile, r0, t2)
+        store(r0, m_hasInstanceOrPrototype)
+    end)
 end)
 
 macro iteratorOpenGenericImpl(size, get, dispatch, metadata, opcodeStruct, opcodeName, tryFastNarrow, tryFastWide16, tryFastWide32, getNextSlowPath, updateArrayProfile)
@@ -3506,7 +3546,7 @@ macro iteratorOpenGenericImpl(size, get, dispatch, metadata, opcodeStruct, opcod
     loadVariable(get, m_iterator, t3)
     btqnz t3, notCellMask, .iteratorOpenGenericGetNextSlow
     metadata(t2, t1)
-    performGetByIDHelper(opcodeStruct, m_modeMetadata, m_nextValueProfile, .iteratorOpenGenericGetNextSlow, size, storeNextAndDispatch)
+    performGetByIDInAnyMode(opcodeStruct, m_modeMetadata, m_nextValueProfile, .iteratorOpenGenericGetNextSlow, size, storeNextAndDispatch)
 
 .iteratorOpenGenericGetNextSlow:
     callSlowPath(getNextSlowPath)
@@ -3677,7 +3717,7 @@ llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch
     loadVariable(get, m_value, t3)
     btqnz t3, notCellMask, .getDoneSlow
     metadata(t2, t1)
-    performGetByIDHelper(OpIteratorNext, m_doneModeMetadata, m_doneValueProfile, .getDoneSlow, size, storeDoneAndJmpToGetValue)
+    performGetByIDInAnyMode(OpIteratorNext, m_doneModeMetadata, m_doneValueProfile, .getDoneSlow, size, storeDoneAndJmpToGetValue)
 
 .getDoneSlow:
     callSlowPath(_llint_slow_path_iterator_next_get_done)
@@ -3703,7 +3743,7 @@ llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch
     loadVariable(get, m_value, t3)
     # We don't need to check if the iterator result is a cell here since we will have thrown an error before.
     metadata(t2, t1)
-    performGetByIDHelper(OpIteratorNext, m_valueModeMetadata, m_valueValueProfile, .getValueSlow, size, storeValueAndDispatch)
+    performGetByIDInAnyMode(OpIteratorNext, m_valueModeMetadata, m_valueValueProfile, .getValueSlow, size, storeValueAndDispatch)
 
 .getValueSlow:
     callSlowPath(_llint_slow_path_iterator_next_get_value)

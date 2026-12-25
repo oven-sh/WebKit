@@ -200,8 +200,11 @@ BuiltinClassID BuiltinBindings::findHostClass(JSGlobalObject* realm, Structure* 
     const ClassInfo* info = structure->classInfoForCells();
     BuiltinClassID found;
     for (size_t index = 0; index < structures.size(); ++index) {
-        if (structures[index] != structure) [[likely]]
-            continue;
+        auto* rest = std::bit_cast<const uint64_t*>(&structures[index]);
+        auto* match = WTF::find64(rest, std::bit_cast<uint64_t>(structure), structures.size() - index);
+        if (!match)
+            break;
+        index += match - rest;
         const BuiltinClassBinding& binding = host->classes[index];
         if (!binding.instanceClassInfo || info->isSubClassOf(binding.instanceClassInfo))
             found = binding.builtinClass;
@@ -251,10 +254,13 @@ std::optional<uint32_t> BuiltinBindings::directFunctionNumberOf(BuiltinOverloadI
     return static_cast<uint32_t>(binding - functions.data());
 }
 
-std::optional<uint32_t> BuiltinBindings::directFunctionNumberOf(BuiltinOverloadID id, size_t argumentCount)
+std::optional<uint32_t> BuiltinBindings::directFunctionNumberOf(BuiltinOverloadID id, size_t argumentCount, bool usesThreads)
 {
     std::optional<uint32_t> number = directFunctionNumberOf(id);
     if (!number || argumentCount < directFunctionAt(*number).minArgumentCount())
+        return std::nullopt;
+    // It is the host function that locks the receiver or tests its thread.
+    if (usesThreads && directFunctionAt(*number).takesReceiver() && !directFunctionAt(*number).takesFrame())
         return std::nullopt;
     return number;
 }

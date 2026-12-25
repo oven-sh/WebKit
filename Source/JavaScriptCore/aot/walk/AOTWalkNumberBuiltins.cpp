@@ -169,6 +169,88 @@ static Reference buildRoundedQuotientInNumberBuiltins(Walker& walker, const Call
     return buildDivisionOfIntegers(walker, call.origin, quotient->division.dividend, quotient->division.divisor, quotient->rounding);
 }
 
+// The parameter of the loop's head that holds the result of this call in the next turn.
+static ValueID findParameterCarryingExtremum(Walker& walker, const BodyValue& call)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (call.id().index() >= index.numberOfValues() || index.value(call.id()).words() != call.words())
+        return { };
+    LoopID loop = index.loopOf(index.blockOf(call.id()));
+    if (!loop)
+        return { };
+    BlockID head = index.loop(loop).head;
+    for (const BodyIncomingEdge& edge : walker.incomingEdgesOf(index, head)) {
+        std::span<const ValueID> arguments = edge.target.arguments();
+        for (uint32_t position = 0; position < arguments.size(); ++position) {
+            if (index.stripCasts(arguments[position]) != call.id())
+                continue;
+            Reference carried = walker.referenceOf(index.block(head).parameter(position));
+            return carried && carried.isValue() ? carried.id() : ValueID();
+        }
+    }
+    return { };
+}
+
+// `x = min(a, min(b, x) + 1)` as `x = min(a, b + 1, x + 1)`: a turn then waits for one comparison of the turn before, not for all.
+static bool putCarriedContenderLast(Walker& walker, const CallByOneRow& call, Vector<Reference, 8>& contenders)
+{
+    const Code& code = walker.code();
+    auto isInteger = [&](Reference number) { return number.isRecord() && typeOfBuiltInNumberBuiltins(walker, number).isInteger(); };
+    ValueID carried = walker.has(Mechanism::Folding) && std::ranges::all_of(contenders, isInteger) ? findParameterCarryingExtremum(walker, call.call) : ValueID();
+    if (!carried)
+        return false;
+    auto behindNames = [&](ValueID value) {
+        while (code.at(value).opcode == Opcode::WidenInteger || code.at(value).opcode == Opcode::Narrowed)
+            value = code.at(value).operand(0);
+        return value;
+    };
+    auto referenceTo = [&](ValueID value) { return code.isConstant(value) ? Reference::constant(value) : Reference::value(value); };
+    auto isCarried = [&](ValueID value) { return behindNames(value) == behindNames(carried); };
+
+    for (size_t place = 0; place < contenders.size(); ++place) {
+        ValueID term = behindNames(contenders[place].id());
+        Opcode opcodeOfStep = code.at(term).opcode;
+        Reference step;
+        if ((opcodeOfStep == Opcode::Add || opcodeOfStep == Opcode::Sub) && code.isConstant(code.at(term).operand(1))) {
+            step = referenceTo(code.at(term).operand(1));
+            term = behindNames(code.at(term).operand(0));
+        }
+        if (isCarried(term)) {
+            std::swap(contenders[place], contenders.last());
+            return contenders.size() > 2 && place + 1 != contenders.size();
+        }
+        const Operation& inner = code.at(term);
+        if (inner.opcode != Opcode::CallInline || inner.inlineBuiltin() != *call.codeInLine || inner.argumentsOperands().size() != 2)
+            continue;
+        std::array operands { referenceTo(inner.argumentsOperands()[0]), referenceTo(inner.argumentsOperands()[1]) };
+        if (isCarried(operands[0].id()))
+            std::swap(operands[0], operands[1]);
+        if (!isCarried(operands[1].id()) || !std::ranges::all_of(operands, isInteger) || (step && !isInteger(step)))
+            continue;
+        // The extremum may be all that keeps the sum exact. Any other sum goes through a double.
+        auto staysExact = [&](Reference operand) {
+            Range range = typeOfBuiltInNumberBuiltins(walker, operand).integers;
+            Range steps = typeOfBuiltInNumberBuiltins(walker, step).integers;
+            int64_t added = opcodeOfStep == Opcode::Add ? steps.minimum : -steps.minimum;
+            return range.isSubsetOf(Range::exact()) && steps.isSubsetOf(Range::exact()) && Range { range.minimum + added, range.maximum + added }.isSubsetOf(Range::exact());
+        };
+        if (step && !std::ranges::all_of(operands, staysExact))
+            continue;
+        Origin origin = call.origin;
+        origin.isTailCall = false;
+        for (Reference& operand : operands) {
+            if (step)
+                operand = buildIntegerOperator(walker, opcodeOfStep, operand, step, origin);
+            if (!operand || !isInteger(operand))
+                return false;
+        }
+        contenders[place] = operands[0];
+        contenders.append(operands[1]);
+        return true;
+    }
+    return false;
+}
+
 static Reference buildExtremumInNumberBuiltins(Walker& walker, const CallByOneRow& call)
 {
     bool asksForGreatest = *call.codeInLine == InlineBuiltin::MathMax;
@@ -202,7 +284,8 @@ static Reference buildExtremumInNumberBuiltins(Walker& walker, const CallByOneRo
         });
     }
 
-    if (contenders.size() == call.arguments.size())
+    bool isReordered = contenders.size() > 1 && putCarriedContenderLast(walker, call, contenders);
+    if (contenders.size() == call.arguments.size() && !isReordered)
         return { };
     if (contenders.size() == 1)
         return walker.has(Mechanism::Folding) ? contenders[0] : Reference();

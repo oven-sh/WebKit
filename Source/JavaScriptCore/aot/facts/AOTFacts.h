@@ -12,6 +12,7 @@
 #include "AOTFactRecords.h"
 #include "AOTLayoutsByNames.h"
 #include "AOTLinkTables.h"
+#include "AOTSharing.h"
 #include "JSExportMacros.h"
 #include <memory>
 #include <optional>
@@ -250,6 +251,7 @@ public:
 
     BitVector constantBuiltinMembers;
     BitVector builtinMembersLockedAtStartUp;
+    BitVector builtinMembersThatSharingMayLock;
     Vector<BuiltinLeftOpen> builtinMembersLeftOpen;
     Vector<BuiltinID> builtinMembersThatTestsReplace;
     BitVector builtinHoldersWithOpenMembers;
@@ -322,6 +324,9 @@ public:
     const Families& families() const LIFETIME_BOUND { return *m_families; }
     const ThinSummaries& summaries() const LIFETIME_BOUND { return *m_summaries; }
     Mechanisms mechanisms() const { return m_mechanisms; }
+    const SharingFacts& sharing() const LIFETIME_BOUND { return m_sharing; }
+    void setSharing(Program&, SharingFacts&&);
+    SharingFacts takeSharing() { return WTF::move(m_sharing); }
 
     const Summary* summaryOf(FunctionID id) const LIFETIME_BOUND { return id.index() < m_tables.summaries.size() ? &m_tables.summaries[id.index()] : nullptr; }
     bool hasLoops(FunctionID id) const
@@ -367,6 +372,7 @@ public:
 
     BuiltinLocationState builtinLocation(BuiltinID member) const { return member && m_tables.constantBuiltinMembers.get(member.index()) ? BuiltinLocationState::Constant : BuiltinLocationState::Unknown; }
     const BitVector& builtinMembersLockedAtStartUp() const LIFETIME_BOUND { return m_tables.builtinMembersLockedAtStartUp; }
+    bool sharingMayLock(BuiltinID member) const { return m_tables.builtinMembersThatSharingMayLock.get(member.index()); }
     std::span<const BuiltinLeftOpen> builtinMembersLeftOpen() const LIFETIME_BOUND { return m_tables.builtinMembersLeftOpen.span(); }
     std::span<const BuiltinID> builtinMembersThatTestsReplace() const LIFETIME_BOUND { return m_tables.builtinMembersThatTestsReplace.span(); }
     bool hasOpenMember(BuiltinID canonicalHolder) const { return m_tables.builtinHoldersWithOpenMembers.get(canonicalHolder.index()); }
@@ -429,6 +435,7 @@ private:
     LayoutsByNames m_layoutsByNames;
     Mechanisms m_mechanisms;
     FactTables m_tables;
+    SharingFacts m_sharing;
 };
 
 

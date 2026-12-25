@@ -326,7 +326,7 @@ RegExpObject* regExpCreate(JSGlobalObject* globalObject, JSValue newTarget, cons
 
     Structure* structure = getRegExpStructure(globalObject, newTarget);
     RETURN_IF_EXCEPTION(scope, nullptr);
-    return RegExpObject::create(vm, structure, regExp, areLegacyFeaturesEnabled(globalObject, newTarget));
+    return RegExpObject::create(vm, structure, regExp, areLegacyFeaturesEnabled(globalObject, newTarget))->markAsSharedByThreads();
 }
 
 RegExpObject* regExpCreate(JSGlobalObject* globalObject, JSValue newTarget, JSValue patternArg, JSValue flagsArg)
@@ -361,7 +361,7 @@ static RegExpObject* regExpCreateFromRegExp(JSGlobalObject* globalObject, JSValu
         }
     }
 
-    return RegExpObject::create(vm, structure, regExp, areLegacyFeaturesEnabled(globalObject, newTarget));
+    return RegExpObject::create(vm, structure, regExp, areLegacyFeaturesEnabled(globalObject, newTarget))->markAsSharedByThreads();
 }
 
 RegExpObject* constructRegExpWithFlags(JSGlobalObject* globalObject, RegExpObject* pattern, JSValue flagsArg)

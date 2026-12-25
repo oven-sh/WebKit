@@ -27,6 +27,8 @@
 
 #include "MetadataTable.h"
 #include "Options.h"
+#include "ThreadLocks.h"
+#include "ThreadsEnabled.h"
 #include "UnlinkedMetadataTable.h"
 #include <algorithm>
 #include <array>
@@ -41,7 +43,7 @@ namespace JSC {
 // The handlers of LowLevelInterpreterAOT.asm read the 32-bit offset without a look at the 16-bit one, and do not round what they compute from it.
 ALWAYS_INLINE bool metadataTablesAlwaysHave32BitOffsets()
 {
-    return Options::runsCompiledImage();
+    return bytecodeStaysInInterpreter();
 }
 
 // Every Metadata is aligned here, so all that follow are: they lie in the order of their alignments.
@@ -207,6 +209,11 @@ ALWAYS_INLINE RefPtr<MetadataTable> UnlinkedMetadataTable::link()
 
     if (!m_hasMetadata)
         return nullptr;
+
+    // The first link replaces the buffer. Others only read it, and it is unlinked only while all threads are stopped.
+    EngineLocker codeLocker { EngineLock::Code };
+    if (m_isLinked)
+        codeLocker.unlockEarly();
 
     unsigned valueProfileSize = m_numValueProfiles * sizeof(EncodedJSValue);
     unsigned totalSize;

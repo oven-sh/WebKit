@@ -26,8 +26,9 @@ template<typename Store, typename Functor>
 ALWAYS_INLINE bool tryMove(uintptr_t cellCageBase, const MappedCopy::Move& move, const uint8_t* slot, const Store& store, const Functor& moveInOtherWay)
 {
     using Kind = MappedCopy::MoveKind;
+    // Once, since another thread may be storing there.
     auto load = [&]<typename T>(T) ALWAYS_INLINE_LAMBDA {
-        return *reinterpret_cast<const T*>(slot);
+        return *reinterpret_cast<const volatile T*>(slot);
     };
     auto storeUnless = [&]<typename T>(T bits, uint64_t absentBits) ALWAYS_INLINE_LAMBDA {
         if (bits == static_cast<T>(absentBits))
@@ -168,7 +169,7 @@ ALWAYS_INLINE bool tryMove(uintptr_t cellCageBase, const MappedCopy::Move& move,
             isTaken = value.isBoolean() && move.acceptedKinds & static_cast<uint8_t>(value.isTrue() ? ValueKind::True : ValueKind::False);
         if (!isTaken) [[unlikely]]
             return moveInOtherWay();
-        return storeAlways(load(uint64_t()));
+        return storeAlways(static_cast<uint64_t>(JSValue::encode(value)));
     }
     case Kind::OtherForm:
     case Kind::Tested:

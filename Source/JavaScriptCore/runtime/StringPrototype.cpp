@@ -604,6 +604,13 @@ NEVER_INLINE JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalOb
     JSC_REMOVABLE_DEFINITION(RegExp, static_cast<JSString* (*)(VM&, JSGlobalObject*, JSString*, JSValue, JSValue)>(replaceUsingRegExpSearch));
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (threadsEnabled() && replaceValue.isString()) [[unlikely]] {
+        // Without writing to its reference count.
+        auto replacement = asString(replaceValue)->value(globalObject);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        RELEASE_AND_RETURN(scope, replaceUsingRegExpSearch(vm, globalObject, string, searchValue, CallData { }, replacement, replaceValue));
+    }
+
     String replacementString;
     auto callData = JSC::getCallDataInline(replaceValue);
     if (callData.type == CallData::Type::None) {
@@ -699,7 +706,7 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncReplaceAll, (JSGlobalObject* globalObjec
     if (searchValue.isObject()) {
         RegExpObject* regExpObject = dynamicDowncast<RegExpObject>(searchValue);
         if (regExpObject && regExpObject->isSymbolReplaceFastAndNonObservable(globalObject)) [[likely]] {
-            if (!regExpObject->regExp()->global()) [[unlikely]]
+            if (!regExpObject->storedRegExp()->global()) [[unlikely]]
                 return throwVMTypeError(globalObject, scope, "String.prototype.replaceAll argument must not be a non-global regular expression"_s);
             JSString* string = thisValue.toString(globalObject);
             RETURN_IF_EXCEPTION(scope, { });
@@ -834,9 +841,11 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncCodePointAt, (JSGlobalObject* globalObje
     if (!checkObjectCoercible(thisValue)) [[unlikely]]
         return throwVMTypeError(globalObject, scope);
 
-    String string = thisValue.toWTFString(globalObject); // Intentionally resolving as codePointAt requires resolved strings in the higher tiers.
+    JSString* thisString = thisValue.toString(globalObject);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    unsigned length = string.length();
+    auto string = thisString->value(globalObject); // Intentionally resolving as codePointAt requires resolved strings in the higher tiers.
+    RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    unsigned length = string->length();
 
     JSValue argument0 = callFrame->argument(0);
     if (argument0.isUInt32()) {
@@ -1570,7 +1579,7 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncMatchAll, (JSGlobalObject* globalObject,
 
     if (regexpValue.isObject()) {
         if (auto* regExpObject = dynamicDowncast<RegExpObject>(regexpValue); regExpObject && regExpObject->isSymbolMatchAllFastAndNonObservable(globalObject)) [[likely]] {
-            if (!regExpObject->regExp()->global()) [[unlikely]]
+            if (!regExpObject->storedRegExp()->global()) [[unlikely]]
                 return throwVMTypeError(globalObject, scope, "String.prototype.matchAll argument must not be a non-global regular expression"_s);
 
             JSString* thisString = thisValue.toString(globalObject);
@@ -1718,6 +1727,12 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncSubstring, (JSGlobalObject* globalObject
     RELEASE_AND_RETURN(scope, JSValue::encode(jsSubstring(globalObject, jsString, substringStart, substringLength)));
 }
 
+// A conversion that changes nothing resolves a substring, and writes to a reference count that threads may share.
+static ALWAYS_INLINE bool shouldScanBeforeChangingCase(JSString* string)
+{
+    return string->isSubstring() || (threadsEnabled() && !string->isRope());
+}
+
 JSC_DEFINE_HOST_FUNCTION(stringProtoFuncToLowerCase, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
@@ -1730,7 +1745,7 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncToLowerCase, (JSGlobalObject* globalObje
     JSString* sVal = thisValue.toString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    if (sVal->isSubstring()) {
+    if (shouldScanBeforeChangingCase(sVal)) {
         auto view = sVal->view(globalObject);
         auto scanQuickly = [&](auto span) ALWAYS_INLINE_LAMBDA {
             for (auto character : span) {
@@ -1768,7 +1783,7 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncToUpperCase, (JSGlobalObject* globalObje
     JSString* sVal = thisValue.toString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    if (sVal->isSubstring()) {
+    if (shouldScanBeforeChangingCase(sVal)) {
         auto view = sVal->view(globalObject);
         auto scanQuickly = [&](auto span) ALWAYS_INLINE_LAMBDA {
             for (auto character : span) {
@@ -1960,8 +1975,11 @@ static inline JSValue trimString(JSGlobalObject* globalObject, JSValue thisValue
     if (!checkObjectCoercible(thisValue)) [[unlikely]]
         return throwTypeError(globalObject, scope);
 
-    String str = thisValue.toWTFString(globalObject);
+    JSString* thisString = thisValue.toString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
+    auto value = thisString->value(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    const String& str = value;
 
     unsigned length = str.length();
     if (!length) [[unlikely]] {

@@ -383,6 +383,7 @@ export class ModelBuilder {
       flags: [],
       marks: [],
       loadsMachineCodeAs: null,
+      effectsLike: null,
       holder,
       name: holder === null ? this.internName(key, "Text") : this.internComponent(components[components.length - 1]),
       prototype: { link: "Unknown" },

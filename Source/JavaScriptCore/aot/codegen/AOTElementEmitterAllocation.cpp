@@ -14,6 +14,7 @@
 #include "AOTConversionEmitter.h"
 #include "AOTDiagnostics.h"
 #include "AOTElementAccessEmitter.h"
+#include "AOTOwnership.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTSweep.h"
 #include "AOTTypeArena.h"
@@ -296,7 +297,7 @@ CellPointer ArrayAllocationEmitter::newLiteral(const ValueContext& value)
         generator().fail(value, InternalErrorKind::OpcodeWithoutCode, "the frame has no form for an array literal"_s);
         return CellPointer(m_out.int64Zero);
     }
-    if (ValueID append = findAppendOfRestList(value)) {
+    if (ValueID append = findAppendOfRestList(value); append && !operationAt(append).isShared()) {
         generator().m_appendOfRestList = append;
         return useRestListAsLiteral(value, restListUsedOnce(operationAt(append).sourceOperand()));
     }
@@ -368,7 +369,7 @@ bool ArrayAllocationEmitter::isLeftToSpreadRightBehind(BlockID block, ValueID li
     const Operation& spread = operationAt(behind.front());
     if (spread.opcode != Opcode::AppendElements && (spread.opcode != Opcode::AppendIterable || !spread.readsListsByIndex()))
         return false;
-    if (spread.arrayOperand() != literal)
+    if (spread.arrayOperand() != literal || spread.isShared())
         return false;
     ArrayStorage kind = storageThatLiteralNames(literal, operation);
     if (hasArrayStorageForm(kind) && kind != ArrayStorage::Contiguous)
@@ -391,7 +392,7 @@ bool ArrayAllocationEmitter::isLeftToListCall(BlockID block, ValueID literal, co
     if (m_code.useCountOf(literal) != 2 || operation.storage() != AllocationStorage::Heap || generator().keepsValuesInHeapFrame())
         return false;
     const size_t numberOfWords = operation.elementsOperands().size();
-    if (!numberOfWords || numberOfWords >= numberOfArgumentGPRs || !operation.holes().empty())
+    if ((!numberOfWords && !m_program.usesThreads) || numberOfWords >= numberOfArgumentGPRs || !operation.holes().empty())
         return false;
     ValueID append;
     ValueID call;
@@ -404,7 +405,10 @@ bool ArrayAllocationEmitter::isLeftToListCall(BlockID block, ValueID literal, co
     if (!append || !call || operationAt(append).arrayOperand() != literal || operationAt(append).operand(1) == literal)
         return false;
     const Operation& listCall = operationAt(call);
-    if (listCall.listOperand() != literal || listCall.calleeOperand() == literal || listCall.thisValueOperand() == literal || isCallThatReturns(block, call))
+    // The walk leaves out the copy of a list that stands alone, unless that is shared. Here the stub of the call takes the lock in place of the spread.
+    if (!operationAt(append).isShared() && (!numberOfWords || listCall.isShared()))
+        return false;
+    if (listCall.listOperand() != literal || listCall.calleeOperand() == literal || listCall.thisValueOperand() == literal || (numberOfWords && isCallThatReturns(block, call)))
         return false;
     ValueID before = listCall.previous;
     while (before && changesOfForm.contains(operationAt(before).opcode))

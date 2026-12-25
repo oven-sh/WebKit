@@ -11,6 +11,7 @@
 #include "AOTArrayStorageForms.h"
 #include "AOTBarrierEmitter.h"
 #include "AOTBuiltinTable.h"
+#include "AOTBurstEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementEmitterAllocation.h"
 #include "AOTInliningAcrossFiles.h"
@@ -258,6 +259,12 @@ static void addHeapWrittenByMakerOfCell(Machine::Procedure& proc, Machine::Patch
     std::ranges::copy(written, heaps.begin());
     heaps.back() = heap.index();
     patch->effects.writes = Machine::HeapSet::of(heaps);
+}
+
+void ConstantEmitter::checkMayMakeCell(const Machine::PureFunction& function)
+{
+    if (m_code.bursts()) [[unlikely]]
+        BurstEmitter(generator()).checkPureCall(function);
 }
 
 CellPointer ConstantEmitter::makeConstantAtSite(const OperationContext* context, const ConstantMadeAtSite& request, const Machine::AbstractHeap& heapOfWord)

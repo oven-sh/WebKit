@@ -36,7 +36,7 @@ namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(IsoSubspace);
 
-IsoSubspace::IsoSubspace(ASCIICString name, JSC::Heap& heap, const HeapCellType& heapCellType, size_t size, uint8_t numberOfLowerTierPreciseCells, AlignedMemoryAllocator* allocator)
+NEVER_INLINE IsoSubspace::IsoSubspace(ASCIICString name, JSC::Heap& heap, const HeapCellType& heapCellType, size_t size, uint8_t numberOfLowerTierPreciseCells, AlignedMemoryAllocator* allocator)
     : Subspace(SubspaceKind::IsoSubspace, WTF::move(name), heap)
     , m_directory(WTF::roundUpToMultipleOf<MarkedBlock::atomSize>(size))
 {
@@ -119,9 +119,15 @@ void IsoSubspace::destroyLowerTierPreciseFreeList()
 
 namespace GCClient {
 
-IsoSubspace::IsoSubspace(JSC::IsoSubspace& server)
+NEVER_INLINE IsoSubspace::IsoSubspace(JSC::IsoSubspace& server)
     : m_localAllocator(&server.m_directory)
 {
+}
+
+void IsoSubspace::stampCells(uint64_t (*function)(VM&))
+{
+    static_cast<JSC::IsoSubspace*>(m_localAllocator.directory().subspace())->m_hasStamps = true;
+    m_localAllocator.stampCells(function);
 }
 
 } // namespace GCClient

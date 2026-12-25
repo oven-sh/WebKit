@@ -35,6 +35,7 @@
 #include "GetterSetter.h"
 #include "JSBoundFunction.h"
 #include "JSCInlines.h"
+#include "JSGenericTypedArrayViewInlines.h"
 #include "JSGlobalProxy.h"
 #include "JSTypedArrayViewPrototypeInternal.h"
 #include "PropertySlot.h"
@@ -157,12 +158,12 @@ std::optional<PropertyOffset> findOffset(VM& vm, Structure* structure, UniquedSt
     return offset;
 }
 
-bool flattenOnce(VM& vm, JSObject* object)
+static NEVER_INLINE bool flattenDictionaryOnce(VM& vm, JSObject* object, Structure* structure)
 {
-    Structure* structure = object->structure();
-    if (!structure->isDictionary())
-        return true;
     if (structure->hasBeenFlattenedBefore() || structure->typeInfo().prohibitsPropertyCaching() || structure->isCompiledStructure())
+        return false;
+    CellLocker threadLocker { object };
+    if (threadsEnabled() && object->structure() != structure) [[unlikely]]
         return false;
     bool hasGivenNamesUp = structure->isUncacheableDictionary();
     structure->flattenDictionaryStructure(vm, object);
@@ -174,6 +175,12 @@ bool flattenOnce(VM& vm, JSObject* object)
     return true;
 }
 
+bool flattenOnce(VM& vm, JSObject* object)
+{
+    Structure* structure = object->structure();
+    return !structure->isDictionary() || flattenDictionaryOnce(vm, object, structure);
+}
+
 bool flattenForListing(VM& vm, JSObject* object)
 {
     Structure* structure = object->structure();
@@ -181,8 +188,7 @@ bool flattenForListing(VM& vm, JSObject* object)
         return flattenOnce(vm, object);
     if (structure->typeInfo().prohibitsPropertyCaching() || structure->isCompiledStructure())
         return false;
-    structure->flattenDictionaryStructure(vm, object);
-    return true;
+    return structure->flattenDictionaryStructure(vm, object) == structure;
 }
 
 static bool hasCacheableArrayLength(VM& vm, JSCell* base, Structure* structure, UniquedStringImpl* uid)
@@ -262,6 +268,12 @@ static PropertyAnswer classifyAbsentClosurePrototype(const ReadQuery& query)
     return answerForCustomAccessor(query.globalObject->vm(), SlotAccess::Read, query.mode, record, true, WTF::move(walk.changeableObjects));
 }
 
+// See ErrorSettings. Without a cache all threads would take turns at the lock of the constructor, whose put() only rejects new properties.
+static bool storesErrorSetting(const StoreQuery& query)
+{
+    return threadsEnabled() && query.slot.base() == query.base && query.base->classInfo() == ErrorConstructor::info();
+}
+
 static PropertyAnswer classifyCustomSetter(const StoreQuery& query)
 {
     VM& vm = query.globalObject->vm();
@@ -271,7 +283,7 @@ static PropertyAnswer classifyCustomSetter(const StoreQuery& query)
     Structure* structureBefore = query.structureBefore;
     if (base->structure() != structureBefore)
         return uncacheableOnce(access);
-    if (!structureBefore->propertyAccessesAreCacheable() || structureBefore->isDictionary() || structureBefore->typeInfo().overridesPut() || structureBefore->isImmutableProperty(query.uid))
+    if (!structureBefore->propertyAccessesAreCacheable() || structureBefore->isDictionary() || (structureBefore->typeInfo().overridesPut() && !storesErrorSetting(query)) || structureBefore->isImmutableProperty(query.uid))
         return PropertyAnswer::uncacheable(access);
     ChainWalk walk;
     if (holder != base) {
@@ -313,6 +325,7 @@ static ExtraPropertyLookup lookUpExtraProperty(VM& vm, const CompiledStructure& 
 
 void holdExtraPropertiesToStructureThatIsNamed(JSGlobalObject* realm, Object& object, ASCIILiteral whatIsDoneHere)
 {
+    ASSERT(!object.isOpenToRunningThreads(realm->vm()) || ThreadLocks::holds(ThreadLocks::wordOf(&object)));
     StructureID named = object.compiledStructure().extraPropertiesStructureID();
     if (!named) {
         Structure* listed = object.compiledStructure().heldStructure();
@@ -373,6 +386,8 @@ static PropertyAnswer classifyFieldRead(const ReadQuery& query, Object& object, 
         return answer;
     if (amongExtraProperties != ExtraPropertyLookupResult::Absent)
         return classifyExtraPropertyRead(query, object);
+    if (object.movesUnderLock(field)) [[unlikely]]
+        return answer;
     ChainWalk walk = walkChain({ query.globalObject, query.structureBefore, &object, query.mode, ChainWalkUse::KeptForReadsThatAskObjects }, query.uid);
     if (mayExistWithoutStorage) {
         bool findsPlainValue = walk.result == ChainWalkResult::Found && !(walk.attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue) && isValidOffset(walk.offset);
@@ -403,6 +418,8 @@ PropertyAnswer classifyNamespaceRead(const ReadQuery& query)
 {
     VM& vm = query.globalObject->vm();
     auto* moduleNamespace = uncheckedDowncast<ModuleNamespace>(query.base.asCell());
+    // Until then another thread can move the namespace off the structure that it shares with those of other modules.
+    ModuleLocker moduleLocker;
     if (moduleNamespace->structure() != query.structureBefore)
         return uncacheableOnce(SlotAccess::Read);
     if (!moduleNamespace->hasOwnStructure()) {
@@ -467,9 +484,15 @@ PropertyAnswer classifyNamespaceRead(const ReadQuery& query)
             return uncacheableOnce(SlotAccess::Read);
         return { .kind = PropertyAnswerKind::Constant, .isOwn = true, .constant = held };
     }
-    ModuleID module = moduleNamespace->module();
-    bool hasBodyRun = state.modules->status(module) == ModuleStatus::Evaluated && state.modules->data(module).isSimple();
-    if (moduleExport.isSetByOwnBodyAlone() && hasBodyRun && !resolved.isFollowed && !state.modules->isTestRun() && !state.modules->hasInstances(module))
+    auto keepsItsValue = [&] {
+        // FindSharedById answers with a constant, but reads no variable. A `var` holds undefined until its store.
+        if (threadsEnabled()) [[unlikely]]
+            return moduleExport.isStoredOnce() && !held.isUndefined();
+        ModuleID module = moduleNamespace->module();
+        bool hasBodyRun = state.modules->status(module) == ModuleStatus::Evaluated && state.modules->data(module).isSimple();
+        return moduleExport.isSetByOwnBodyAlone() && hasBodyRun && !resolved.isFollowed && !state.modules->isTestRun() && !state.modules->hasInstances(module);
+    };
+    if (keepsItsValue())
         return { .kind = PropertyAnswerKind::Constant, .isOwn = true, .constant = held };
     return { .kind = PropertyAnswerKind::Variable, .isOwn = true, .variable = moduleExport.variable };
 }
@@ -848,7 +871,7 @@ static bool hasOrdinaryPutForName(VM& vm, JSCell* base, Structure* structure, Un
 {
     JSType type = structure->typeInfo().type();
     if (isTypedView(type))
-        return !parseIndex(*uid) && !isCanonicalNumericIndexString(uid);
+        return !parseIndex(*uid) && !isCanonicalNumericIndexString(uid) && !(threadsEnabled() && isNameTakenForElement(uid));
     if (type == DirectArgumentsType || type == ScopedArgumentsType || type == ClonedArgumentsType)
         return !parseIndex(*uid) && uid != vm.propertyNames->length.impl() && uid != vm.propertyNames->callee.impl() && uid != vm.propertyNames->iteratorSymbol.impl();
     if (isJSArray(base) || structure->classInfoForCells() == ErrorInstance::info())
@@ -1051,6 +1074,8 @@ static PropertyAnswer classifyFieldStore(const StoreQuery& query, Object& object
     StoreThroughChain outcome = storeThroughChain(walk);
     if (outcome == StoreThroughChain::CreatesOwnProperty)
         answer.kind = PropertyAnswerKind::FieldCreation;
+    else if (object.movesUnderLock(field))
+        return answer;
     else if (outcome == StoreThroughChain::CallsSetter && !(field.flags & fieldMayExistWithoutStorage))
         nameInheritedProperty(answer, walk);
     else if (outcome == StoreThroughChain::CallsSetter && query.slot.isCacheableSetter() && query.orderWordBefore && leavesFieldOut(object.state(), object.layout(), *query.orderWordBefore, field)) {
@@ -1226,7 +1251,7 @@ PropertyAnswer classifyStore(const StoreQuery& query)
         if (auto answer = rule(query))
             return WTF::move(*answer);
     }
-    if (access == SlotAccess::Store && query.slot.isCustomAccessor() && query.slot.isCacheableCustom())
+    if (access == SlotAccess::Store && query.slot.isCacheableCustom() && (query.slot.isCustomAccessor() || storesErrorSetting(query)))
         return classifyCustomSetter(query);
     return classifyStoreDecidedByChain(query).value_or(PropertyAnswer::uncacheable(access));
 }
@@ -1341,7 +1366,7 @@ const FieldData* findFieldReadByGetter(const Object& object, JSObject* getter, U
         return nullptr;
     FunctionID function;
     if (getter->type() == SlimClosureType)
-        function = uncheckedDowncast<SlimClosure>(static_cast<JSCell*>(getter))->function();
+        function = SlimClosure::from(static_cast<JSCell*>(getter))->function();
     else if (isCompiledClosure(getter))
         function = uncheckedDowncast<Closure>(getter)->function();
     else

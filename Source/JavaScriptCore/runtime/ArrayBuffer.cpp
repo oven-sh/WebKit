@@ -31,6 +31,7 @@
 #include "JSCellInlines.h"
 #include "JSWebAssemblyInstance.h"
 #include "ResourceExhaustion.h"
+#include "VMGroup.h"
 #include "WaiterListManager.h"
 #include "WeakInlines.h"
 #include <wtf/FastMalloc.h>
@@ -70,8 +71,28 @@ static void zeroFill(void* base, size_t size)
         memset(base, 0, size);
 }
 
+// Every buffer has a reference to its destructor, so threads would contend for the reference count of a single one.
+static NEVER_INLINE SharedTask<void(void*)>& primitiveGigacageDestructorOfCurrentThread()
+{
+    struct Destructor final : SharedTask<void(void*)> {
+        void run(void* data) final { Gigacage::free(Gigacage::Primitive, data); }
+        [[maybe_unused]] std::array<uint8_t, 128> padding;
+    };
+    static LazyNeverDestroyed<std::array<RefPtr<Destructor>, 64>> destructors;
+    static std::once_flag onceKey;
+    std::call_once(onceKey, [] {
+        destructors.construct();
+        for (auto& destructor : destructors.get())
+            destructor = adoptRef(new Destructor);
+    });
+    return *destructors.get()[Thread::currentSingleton().uid() % destructors->size()];
+}
+
 Ref<SharedTask<void(void*)>> ArrayBuffer::primitiveGigacageDestructor()
 {
+    if (threadsEnabled()) [[unlikely]]
+        return primitiveGigacageDestructorOfCurrentThread();
+
     static LazyNeverDestroyed<Ref<SharedTask<void(void*)>>> destructor;
     static std::once_flag onceKey;
     std::call_once(onceKey, [&] {
@@ -98,7 +119,7 @@ static bool tryAllocate(VM* vm, NOESCAPE const Func& allocate)
         case BufferMemoryResult::Kind::SyncTryToReclaimMemory:
             if (i + 1 == numTries)
                 break;
-            if (vm)
+            if (vm && !(threadsEnabled() && vm->group()->currentThreadHasStoppedOthers()))
                 vm->heap.collectSync(CollectionScope::Full);
             break;
         }
@@ -374,6 +395,14 @@ Ref<ArrayBuffer> ArrayBuffer::createFromBytesInPlace(std::span<const uint8_t> da
     return create(WTF::move(contents));
 }
 
+Ref<ArrayBuffer> ArrayBuffer::createAroundVectorInHeap(VM& vm, std::span<const uint8_t> vector)
+{
+    Ref buffer = createFromBytesInPlace(vector, nullptr);
+    buffer->m_dataIsInHeap = true;
+    vm.heap.addArrayBufferWithDataInHeap(buffer.copyRef());
+    return buffer;
+}
+
 Ref<ArrayBuffer> ArrayBuffer::createShared(Ref<SharedArrayBufferContents>&& shared, bool forceFixedLengthIfWasm)
 {
     ArrayBufferContents contents(WTF::move(shared), forceFixedLengthIfWasm);
@@ -562,10 +591,48 @@ bool ArrayBuffer::shareWith(ArrayBufferContents& result)
     return true;
 }
 
+void ArrayBuffer::whileNoThreadAccessesData(VM& vm, const ScopedLambda<void()>& function)
+{
+    if (!threadsEnabled() || vm.heap.isShuttingDown()) [[likely]]
+        return function();
+    VMGroup& group = *vm.group();
+    if (!group.hasThreads()) {
+        vm.heap.flushReferencesToArrayBuffers();
+        return function();
+    }
+    group.runWithOtherThreadsStopped(vm, [&] {
+        for (VM* each : group.vms())
+            each->heap.flushReferencesToArrayBuffers();
+        function();
+    });
+}
+
+template<typename Function>
+ALWAYS_INLINE auto ArrayBuffer::changeData(VM& vm, NOESCAPE const Function& function)
+{
+    // Without a wrapper or a view it is out of the reach of JavaScript.
+    if (!threadsEnabled() || !isDeferred()) [[likely]]
+        return function();
+    Ref protectedThis { *this };
+    std::optional<decltype(function())> result;
+    whileNoThreadAccessesData(vm, [&] {
+        result.emplace(function());
+    });
+    return WTF::move(*result);
+}
+
 bool ArrayBuffer::transferTo(VM& vm, ArrayBufferContents& result)
 {
     Ref<ArrayBuffer> protect(*this);
+    if (isShared())
+        return transferToImpl(vm, result);
+    return changeData(vm, [&] {
+        return transferToImpl(vm, result);
+    });
+}
 
+bool ArrayBuffer::transferToImpl(VM& vm, ArrayBufferContents& result)
+{
     if (!m_contents.m_data) {
         result.m_data = nullptr;
         return false;
@@ -583,7 +650,13 @@ bool ArrayBuffer::transferTo(VM& vm, ArrayBufferContents& result)
         return true;
     }
 
-    result = m_contents.detach();
+    if (m_dataIsInHeap) [[unlikely]] {
+        m_contents.copyTo(result);
+        if (!result.m_data)
+            return false;
+        m_contents.reset();
+    } else
+        result = m_contents.detach();
     notifyDetaching(vm);
     return true;
 }
@@ -591,8 +664,14 @@ bool ArrayBuffer::transferTo(VM& vm, ArrayBufferContents& result)
 // We allow detaching wasm memory ArrayBuffers even though they are locked.
 void ArrayBuffer::detach(VM& vm)
 {
-    auto unused = m_contents.detach();
-    notifyDetaching(vm);
+    auto unused = changeData(vm, [&] {
+        // Another thread can have pinned it since the caller looked. As in transferTo(), it then stays attached.
+        if (threadsEnabled() && isPinned() && !isWasmMemory()) [[unlikely]]
+            return ArrayBufferContents();
+        auto contents = m_contents.detach();
+        notifyDetaching(vm);
+        return contents;
+    });
 }
 
 void ArrayBuffer::notifyDetaching(VM& vm)
@@ -620,6 +699,20 @@ std::expected<int64_t, GrowFailReason> ArrayBuffer::grow(VM& vm, size_t newByteL
 }
 
 std::expected<int64_t, GrowFailReason> ArrayBuffer::resize(VM& vm, size_t newByteLength)
+{
+    auto attempt = [&] {
+        return resizeImpl(vm, newByteLength);
+    };
+    auto result = changeData(vm, attempt);
+    // tryAllocate() does not collect while the other threads are stopped.
+    if (!result && result.error() == GrowFailReason::OutOfMemory && threadsEnabled()) [[unlikely]] {
+        vm.heap.collectSync(CollectionScope::Full);
+        return changeData(vm, attempt);
+    }
+    return result;
+}
+
+std::expected<int64_t, GrowFailReason> ArrayBuffer::resizeImpl(VM& vm, size_t newByteLength)
 {
     RELEASE_ASSERT(!isWasmMemory());
 
@@ -691,7 +784,9 @@ std::expected<int64_t, GrowFailReason> ArrayBuffer::resize(VM& vm, size_t newByt
             dataLogLnIf(ArrayBufferInternal::verbose, "Marking memory's ", RawPointer(memory), " as none in range [", RawPointer(startAddress), ", ", RawPointer(startAddress + bytesToSubtract), ")");
             constexpr bool readable = false;
             constexpr bool writable = false;
-            OSAllocator::protect(startAddress, bytesToSubtract, readable, writable);
+            // A thread that has pinned the buffer counts as stopped while it uses the data.
+            if (!threadsEnabled() || !isPinned())
+                OSAllocator::protect(startAddress, bytesToSubtract, readable, writable);
         }
         memoryHandle->updateSize(desiredSize);
     }

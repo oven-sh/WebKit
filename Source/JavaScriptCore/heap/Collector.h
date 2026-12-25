@@ -47,13 +47,16 @@
 
 namespace JSC {
 
+class CollectionPacer;
 class Heap;
 class HeapCell;
+class HelpingThreads;
 class MarkStackArray;
 class MarkingConstraint;
 class MarkingConstraintSet;
 class MutatorScheduler;
 class SlotVisitor;
+class VMGroup;
 class VerifierSlotVisitor;
 
 // Being a Collector's own thread. Exists only for thread-safety analysis.
@@ -73,6 +76,8 @@ public:
     // FIXME: remove all uses of this. This exists only so multi-heap support can be added incrementally.
     Heap& heap()
     {
+        if (m_rootHeapOfGroup)
+            return *m_rootHeapOfGroup;
         ASSERT(m_heaps.size() == 1);
         return *m_heaps.first();
     }
@@ -84,9 +89,12 @@ public:
             func(*heap);
     }
 
-    bool hasHeap(Heap& heap) const { return m_heaps.contains(&heap); }
+    // A heap of a group is collected from its construction on, and is added to the list while helpers are marking.
+    bool hasHeap(Heap& heap) const { return m_group || m_heaps.contains(&heap); }
 
     SlotVisitor& collectorSlotVisitor() LIFETIME_BOUND { return *m_collectorSlotVisitor; }
+
+    CollectionPacer* pacer() LIFETIME_BOUND { return m_pacer.get(); }
 
     // The GC verifier (Options::verifyGC()).
     bool isMarkingForGCVerifier() const { return m_isMarkingForGCVerifier; }
@@ -122,6 +130,10 @@ public:
     NODELETE size_t totalBytesAllocatedThisCycle();
     NODELETE size_t totalMaxEdenSize();
 
+    // Whether no other thread marks or mutates. That lasts until the visitor donates, or its thread is done draining.
+    bool marksAlone(const SlotVisitor&);
+    bool marksAloneBesideMutators(const SlotVisitor&);
+
     bool hasStartedHelpers() const { return m_hasStartedHelpers.load(std::memory_order_relaxed); }
     // Between the two calls, a collection that starts its helpers lazily starts none: the thread that conducts it marks alone.
     void willCollectWithoutHelpers() { m_collectionsWithoutHelpers.fetch_add(1, std::memory_order_relaxed); }
@@ -145,6 +157,8 @@ private:
     class CollectorThread;
     class ParallelMarkingClient;
     friend class Heap;
+    friend class HelpingThreads;
+    friend class VMGroup;
     friend class MarkStackMergingConstraint;
     friend class SlotVisitor;
     friend class VerifierSlotVisitor;
@@ -209,6 +223,13 @@ private:
     CollectionScope decideCollectionScope() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void collectInCollectorThread() WTF_REQUIRES_CAPABILITY(m_collectorThreadRole);
     void collectInMutatorThread(Heap& conductor);
+    // For a running thread of the group. Requests a collection, unless one is pending. If this returns true, the caller has to stop
+    // and call collectInStoppedThread(), where it stands in for the collector thread until the end of the first pause.
+    bool requestCollectionToConduct();
+    void collectInStoppedThread(Heap& conductor);
+    // False if the thread of a group's collector cannot be started. Then the root stops and calls collectWithoutThread().
+    bool handWorkToThread(const AbstractLocker&) WTF_REQUIRES_LOCK(*m_threadLock);
+    void collectWithoutThread(Heap& conductor);
     // A mutator gives the conn only to a thread that is there. False where there is work and the system refuses the thread.
     bool tryEnsureThreadForWork();
 
@@ -248,11 +269,13 @@ private:
     // are here for both. Behind it the demand changes with m_markingMutex held: a helper that leaves takes it away
     // (helperWillLeave), recallHelpers() gives it back, and the End phase takes it away for the last time.
     void startHelpers();
+    bool helpersMayMark();
 
     // Whether the collection goes on when a mutator polls (Heap::stopIfNecessary), and not before: the concurrent phase
     // with the conn on a mutator. Nothing says when that is. A mutator can sleep in Atomics.wait or in a system call with
     // its heap access. For the helpers, which read it with no lock that a conductor takes: the answer can be out of date.
     bool waitsForMutatorToPoll() const;
+    void willWaitForStragglers();
     // A helper of the shared pool with nothing to do leaves the collection when waitsForMutatorToPoll() for longer than
     // gcHelpersLeaveDelayMS: its thread is one that every heap and every compiler of the process waits for
     // (SlotVisitor::drainFromShared). Every site that gives the helpers something to do asks for them again with
@@ -293,6 +316,14 @@ private:
 
     // The heaps this Collector's collections cover.
     Vector<Heap*, 1> m_heaps;
+    // With useJSThreads, the group whose heaps they are.
+    VMGroup* m_group { nullptr };
+    Heap* m_rootHeapOfGroup { nullptr };
+    std::unique_ptr<HelpingThreads> m_helpingThreads;
+    MonotonicTime m_earliestEndOfPause;
+    // A pause tries to finish the collection if the concurrent phase before it ran out of work.
+    bool m_pauseTriesToFinish { false };
+    Seconds m_timeSpentTryingToFinish;
 
     // Mutated by the marking threads, grouped so that marking dirties as few cache lines as possible and
     // so that fields the mutator reads are not on those lines.
@@ -327,6 +358,7 @@ private:
     // They are created by the first collection: two mark stacks each are more memory than a short program's heap.
     Vector<std::unique_ptr<SlotVisitor>> m_parallelSlotVisitors;
     unsigned m_numberOfParallelSlotVisitors { 0 };
+    Vector<std::unique_ptr<SlotVisitor>> m_slotVisitorsOfHelpingThreads;
     // GC marking threads claim these at the start of marking, and return them at the end.
     Vector<SlotVisitor*> m_availableParallelSlotVisitors WTF_GUARDED_BY_LOCK(m_parallelSlotVisitorLock);
     // Upstream has the second alone (WebKit/WebKit@6a719e0b40). The first is for a collector that starts its helpers lazily: createHelperClient().
@@ -342,6 +374,7 @@ private:
     std::atomic<CollectorPhase> m_currentPhase { CollectorPhase::NotRunning };
     CollectorPhase m_nextPhase { CollectorPhase::NotRunning };
     bool m_threadIsWorking WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
+    bool m_stoppedThreadConducts WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
     bool m_threadShouldStop WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
     bool m_isCompilerThreadsSuspended { false };
     std::atomic<bool> m_hasQueuedRequest { false };
@@ -400,6 +433,11 @@ private:
     // Describes the cycle. Built at Begin, cleared at End.
     UTF8CString m_signpostMessage;
     uint64_t m_signpostVersion { 0 };
+
+    Seconds m_longestPauseOfCollection;
+
+    // Only where a compiled program without threads has the Collector to itself.
+    std::unique_ptr<CollectionPacer> m_pacer;
 };
 
 } // namespace JSC

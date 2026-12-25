@@ -71,8 +71,8 @@ JS_EXPORT_PRIVATE JSPromise* promiseAllOfElements(JSGlobalObject*, std::span<con
 
 Structure* createPromiseAllSettledFulfilledResultStructure(VM&, JSGlobalObject&);
 Structure* createPromiseAllSettledRejectedResultStructure(VM&, JSGlobalObject&);
-JSObject* createPromiseAllSettledFulfilledResult(JSGlobalObject*, JSValue);
-JSObject* createPromiseAllSettledRejectedResult(JSGlobalObject*, JSValue);
+JSObject* createPromiseAllSettledFulfilledResult(VM&, JSGlobalObject*, JSValue);
+JSObject* createPromiseAllSettledRejectedResult(VM&, JSGlobalObject*, JSValue);
 void resolvePromiseCombinator(JSGlobalObject*, JSPromiseCombinatorsGlobalContext*);
 
 } // namespace JSC

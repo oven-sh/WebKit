@@ -72,6 +72,7 @@ public:
     {
         if (returnAddresses()) [[unlikely]]
             const_cast<Exception*>(this)->materializeStack();
+        subscriptionFence();
         return m_stack;
     }
     // The stack may be skipped when a user catch clause handles the throw, but vm.lastException()

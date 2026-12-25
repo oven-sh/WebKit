@@ -678,6 +678,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncSetTime, (JSGlobalObject* globalObject, Ca
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
         return throwVMTypeError(globalObject, scope);
+    CellLocker threadLocker { thisDateObj };
 
     double milli = timeClip(callFrame->argument(0).toNumber(globalObject));
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
@@ -695,6 +696,7 @@ static EncodedJSValue setNewValueFromTimeArgs(JSGlobalObject* globalObject, Call
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
         return throwVMTypeError(globalObject, scope);
+    CellLocker threadLocker { thisDateObj };
 
     if (!callFrame->argumentCount()) {
         thisDateObj->setInternalNumber(PNaN);
@@ -746,6 +748,7 @@ static EncodedJSValue setNewValueFromDateArgs(JSGlobalObject* globalObject, Call
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
         return throwVMTypeError(globalObject, scope);
+    CellLocker threadLocker { thisDateObj };
 
     if (!callFrame->argumentCount()) {
         thisDateObj->setInternalNumber(PNaN);
@@ -864,6 +867,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncSetYear, (JSGlobalObject* globalObject, Ca
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
         return throwVMTypeError(globalObject, scope);
+    CellLocker threadLocker { thisDateObj };
 
     if (!callFrame->argumentCount()) { 
         thisDateObj->setInternalNumber(PNaN);

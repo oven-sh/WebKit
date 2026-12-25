@@ -166,7 +166,7 @@ static void copyPieceIntoRoom(StubAssembler& jit, GPRReg source, GPRReg destinat
     });
 }
 
-static void loadFiberOfRope(StubAssembler& jit, GPRReg string, unsigned fiber, GPRReg result, GPRReg scratch)
+static void loadFiberOfRope(StubAssembler& jit, GPRReg string, unsigned fiber, GPRReg result, GPRReg scratch, JumpList& wasResolvedByOtherThread)
 {
     ASSERT(noOverlap(string, result, scratch));
     static_assert(JSRopeString::s_maxInternalRopeLength == 3 && JSRopeString::offsetOfFiber1Lower() + static_cast<ptrdiff_t>(sizeof(uint32_t)) == JSRopeString::offsetOfFiber2());
@@ -174,6 +174,8 @@ static void loadFiberOfRope(StubAssembler& jit, GPRReg string, unsigned fiber, G
     switch (fiber) {
     case 0:
         jit.loadPtr(Address(string, JSRopeString::offsetOfFiber0()), result);
+        if (jit.options().usesThreads)
+            wasResolvedByOtherThread.append(jit.branchIfNotRopeStringImpl(result));
         jit.and64(TrustedImm32(maskOfPointer), result);
         return;
     case 1:
@@ -290,7 +292,7 @@ static void loadFiberOfRope(StubAssembler& jit, GPRReg string, unsigned fiber, G
     for (unsigned fiber = 0; fiber < JSRopeString::s_maxInternalRopeLength; ++fiber) {
         const GPRReg impl = rope;
         Jump isAbsent;
-        loadFiberOfRope(jit, lastPiece, fiber, impl, allocator);
+        loadFiberOfRope(jit, lastPiece, fiber, impl, allocator, slow);
         if (fiber == 2)
             isAbsent = jit.branchTestPtr(CCallHelpers::Zero, impl);
         jit.loadPtr(Address(impl, JSString::offsetOfValue()), impl);
@@ -303,7 +305,8 @@ static void loadFiberOfRope(StubAssembler& jit, GPRReg string, unsigned fiber, G
     makeLongerSubstring();
     for (unsigned fiber = JSRopeString::s_maxInternalRopeLength; fiber--;) {
         Jump isAbsent;
-        loadFiberOfRope(jit, lastPiece, fiber, source, scratch);
+        // If this gives up, the buffer no longer ends with the text, and nothing is added to it again.
+        loadFiberOfRope(jit, lastPiece, fiber, source, scratch, slow);
         if (fiber == 2)
             isAbsent = jit.branchTestPtr(CCallHelpers::Zero, source);
         copyString(source, fiber == 2);
@@ -342,7 +345,12 @@ static void jumpToRopeOfSubstring(StubAssembler& jit, const DeferredRopeLength& 
     jit.load32(Address(late.string, JSRopeString::offsetOfLength()), late.length);
     jit.loadPtr(Address(late.string, JSString::offsetOfValue()), late.flags);
     jit.branchIfRopeStringImpl(late.flags).linkTo(late.isLoaded, &jit);
-    jit.breakpoint();
+    if (!jit.options().usesThreads) {
+        jit.breakpoint();
+        return;
+    }
+    jit.load32(Address(late.flags, StringImpl::flagsOffset()), late.flags);
+    jit.jump().linkTo(late.isLoaded, &jit);
 }
 
 void makeRopeOfTwoValuesAndReturn(StubAssembler& jit, GPRReg first, GPRReg second, JumpList& slow)

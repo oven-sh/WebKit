@@ -24,6 +24,7 @@
 #include "AOTProgramVerifier.h"
 #include "AOTRowsOfLayouts.h"
 #include "AOTScalarizedResults.h"
+#include "AOTSharedFields.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTSort.h"
 #include "AOTTailCallPlan.h"
@@ -307,6 +308,9 @@ static DeferredDefinitions deferredDefinitionsOfPlan(const Program& program, con
             const Variable& variable = program.at(definition.variable);
             if (definition.variable.index() >= linked.variables.size() || variablesDescribedToRunTime.quickGet(definition.variable.index()))
                 continue;
+            // Two threads that both read it first would each make the object.
+            if (facts.sharing().ofVariable(definition.variable) != Sharing::Confined)
+                continue;
             const LinkedCell& cell = linked.variable(definition.variable);
             if (!cell.everyWriterIsKnown || cell.isWrittenAfterConstruction || !cell.proven || variable.owner || variable.initialization == VariableInitialization::Function
                 || variable.flags.containsAny({ VariableFlags::HoldsMock, VariableFlags::IsReplaceable, VariableFlags::HoldsInstance }))
@@ -413,7 +417,8 @@ static void findViewsOfOneBuffer(const Program& program, const Facts& facts, Vec
     Vector<uint32_t> views;
     for (uint32_t index = 0; index < variables.size(); ++index) {
         ModuleID module = program.variables[index].module;
-        if (!variables[index].hasViewMirror || !module)
+        // A store to one of these variables changes the words by which the others are read.
+        if (!variables[index].hasViewMirror || !module || facts.sharing().ofVariable(VariableID(index)) != Sharing::Confined)
             continue;
         views.append(index);
         if (modulesWithViews.quickSet(module.index()))
@@ -514,7 +519,7 @@ static Vector<PlannedVariable> variablesOfPlan(const Program& program, const Fac
             continue;
         planned.hasViewMirror = holdsNumbersRaw && declaration.initialization != VariableInitialization::Function
             && !declaration.flags.containsAny({ VariableFlags::IsReplaceable, VariableFlags::HoldsMock, VariableFlags::OriginalMayRun, VariableFlags::HoldsInstance })
-            && isViewVariable(program, facts, VariableID(index));
+            && isViewVariable(program, facts, VariableID(index)) && facts.sharing().ofVariable(VariableID(index)) != Sharing::Shared;
         if (holdsNumbersRaw && !planned.isDescribedToRunTime && declaration.initialization != VariableInitialization::Function && !filledByRunTime.get(index)
             && !declaration.flags.containsAny({ VariableFlags::IsReplaceable, VariableFlags::HoldsMock, VariableFlags::OriginalMayRun, VariableFlags::HoldsInstance }))
             planned.representation = formOfNumbersProvenOfVariableInPlan(program, facts.linked(), VariableID(index));
@@ -1201,7 +1206,9 @@ static void markSlotsFilledAtBirthInPlan(Program& program, const Facts& facts, c
                 bool isOfBirth = held.field({ id, field }).isOfBirth || (isFilledByParents && declared.flags.contains(FieldFlags::IsInherited) && held.fields[declaration].isOfBirth)
                     || (waitsForInitializer && declared.key && declared.form.isEmpty() && linked.fieldsFilledByEveryInitializer.names(program, id, declared.key));
                 bool gainsNamesBySpread = (held.recordsThatSpreadsFill.get(index) || (program.layouts[index].kind == LayoutKind::Record && held.layout(id).isFilledUnderComputedKeys)) && held.layout(id).possibleChanges.contains(LayoutChange::GainsProperty);
-                if (!isOfBirth || gainsNamesBySpread || !slotMayBeOfBirthInPlan(slots.layouts[index], field) || standsInRowOfClasses.quickGet(declaredLayoutOf(program, id).index()))
+                // Code takes the mark off without the lock, and goes from the mark to a slot without a fence.
+                bool isShared = facts.sharing().ofLayout(id) == Sharing::Shared;
+                if (!isOfBirth || gainsNamesBySpread || isShared || !slotMayBeOfBirthInPlan(slots.layouts[index], field) || standsInRowOfClasses.quickGet(declaredLayoutOf(program, id).index()))
                     say(declaration, isLeftOutBySomeLayout);
                 else if (!isReadWithoutLook || !linked.field({ id, field }).isFilled)
                     say(declaration, isLookedAtInSomeLayout);
@@ -1220,7 +1227,8 @@ static void markSlotsFilledAtBirthInPlan(Program& program, const Facts& facts, c
                     && declared.key && !linked.fieldsStoredNullish.names(program, declaringField.layout, declared.key);
                 if (!traitsOf(slot.representation).hasUndefined || !slot.type || (!holdsPositions && !isWrittenWithoutNullish && !isExpectedWithoutNullish)
                     || cell.isOnlyGivenUndefinedByMakers || cell.isLeftUndefinedByMakers || cell.isGivenByNoMaker || cell.isGivenUndefinedOrNullInSight || held.recordsThatSpreadsFill.get(index)
-                    || (slot.provenType && program.types.at(slot.provenType).mayBeUndefinedOrNull()))
+                    || (slot.provenType && program.types.at(slot.provenType).mayBeUndefinedOrNull())
+                    || facts.sharing().ofField({ LayoutID(index), field }) == Sharing::Shared)
                     say(declaration, mayHoldMarkInSomeLayout);
             }
         }
@@ -1314,6 +1322,10 @@ std::unique_ptr<Plan> planProgram(Program& program, const Facts& facts, BuildCon
         appendPromotedVariables(parts.promotedEnvironments, slots);
         markSlotsFilledAtBirthInPlan(program, facts, build.parallelLoops(), build.statistics(), slots);
         markFieldsHeldFilledInSlotPlan(program, facts.linked(), build.parallelLoops(), slots);
+        for (uint32_t index = 0; program.usesThreads && index < slots.layouts.size(); ++index) {
+            auto& layout = slots.layouts[index];
+            layout.fieldsMayLeaveSlotsUnderLock = mayGuessTypesOfSharedLayout(program, facts.sharing(), declaredLayoutOf(program, LayoutID(index))) && std::ranges::any_of(layout.slots, [&](const PlacedSlot& slot) { return storeMayEmptySlot(program, slot); });
+        }
         parts.slots = SlotPlan(WTF::move(slots));
     };
     auto planConventionsAndStackTests = [&] {

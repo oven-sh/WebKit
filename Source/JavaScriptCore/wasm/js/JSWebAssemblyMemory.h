@@ -76,6 +76,8 @@ public:
 
     static constexpr ptrdiff_t offsetOfMemory() { return OBJECT_OFFSETOF(JSWebAssemblyMemory, m_memory); }
 
+    uint64_t ownerThread() const { return m_ownerThread; }
+
 private:
     JSWebAssemblyMemory(VM&, Structure*);
     void finishCreation(VM&);
@@ -91,6 +93,7 @@ private:
     size_t m_reportedBytes { 0 };
     // For the collector. Set once, by adopt(); owned by m_memory.
     Wasm::Memory* m_adoptedMemory { nullptr };
+    uint64_t m_ownerThread;
 };
 
 } // namespace JSC

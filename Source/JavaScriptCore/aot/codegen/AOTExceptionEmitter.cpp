@@ -11,6 +11,7 @@
 #include "AOTCallSiteTable.h"
 #include "AOTCaughtValues.h"
 #include "AOTCodeRecords.h"
+#include "AOTEntryEmitter.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTSavedFrameEmitter.h"
@@ -443,6 +444,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES const ExceptionEmitter::LandingPad& ExceptionEmit
     m_out.appendTo(landingPad.block);
     if (AOT::hasFlag(build().options().testing, Wire::TestingSwitch::CheckEffectsAtRunTime)) [[unlikely]]
         emitter<RuntimeCallEmitter>().restoreDeedsInHandler();
+    // A rejection resumes a coroutine here.
+    emitter<EntryEmitter>().checkThreadBehindSuspension();
     if (landingPad.type == HandlerType::SynthesizedCatch)
         callWithoutSite<Boxed>(RuntimeOperation::Catch, { }, { .isOnRarePath = true, .followsThrow = true });
     if (generator().keepsValuesInHeapFrame()) [[unlikely]]

@@ -219,7 +219,11 @@ EncodedJSValue atomicReadModifyWrite(JSGlobalObject* globalObject, CallFrame* ca
     JSValue args[2 + Func::numExtraArgs];
     for (unsigned i = 2 + Func::numExtraArgs; i--;)
         args[i] = callFrame->argument(i);
-    return atomicReadModifyWrite(globalObject, globalObject->vm(), args, func);
+    VM& vm = globalObject->vm();
+    EncodedJSValue result = atomicReadModifyWrite(globalObject, vm, args, func);
+    vm.didSynchronizeWithOtherThreads();
+    vm.didReachSynchronizationPoint();
+    return result;
 }
 
 struct AddFunc {
@@ -388,23 +392,36 @@ EncodedJSValue atomicStore(JSGlobalObject* globalObject, VM& vm, JSValue base, J
 
 } // anonymous namespace
 
+static ALWAYS_INLINE bool isOnProperty(CallFrame* callFrame)
+{
+    return threadsEnabled() && callFrame->argument(0).isObject() && !isTypedArrayType(callFrame->argument(0).asCell()->type());
+}
+
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncAdd, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Add);
     return atomicReadModifyWrite(globalObject, callFrame, AddFunc());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncAnd, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::And);
     return atomicReadModifyWrite(globalObject, callFrame, AndFunc());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncCompareExchange, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::CompareExchange);
     return atomicReadModifyWrite(globalObject, callFrame, CompareExchangeFunc());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncExchange, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Exchange);
     return atomicReadModifyWrite(globalObject, callFrame, ExchangeFunc());
 }
 
@@ -415,21 +432,31 @@ JSC_DEFINE_HOST_FUNCTION(atomicsFuncIsLockFree, (JSGlobalObject* globalObject, C
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncLoad, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Load);
     return atomicReadModifyWrite(globalObject, callFrame, LoadFunc());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncOr, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Or);
     return atomicReadModifyWrite(globalObject, callFrame, OrFunc());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncStore, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    return atomicStore(globalObject, globalObject->vm(), callFrame->argument(0), callFrame->argument(1), callFrame->argument(2));
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Store);
+    VM& vm = globalObject->vm();
+    vm.didReachSynchronizationPoint();
+    return atomicStore(globalObject, vm, callFrame->argument(0), callFrame->argument(1), callFrame->argument(2));
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncSub, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Sub);
     return atomicReadModifyWrite(globalObject, callFrame, SubFunc());
 }
 
@@ -448,6 +475,7 @@ JSValue atomicsWaitImpl(JSGlobalObject* globalObject, JSArrayType* typedArray, u
     if (!std::isnan(timeoutInMilliseconds))
         timeout = std::max(Seconds::fromMilliseconds(timeoutInMilliseconds), 0_s);
 
+    vm.didReachSynchronizationPoint();
     if (type == AtomicsWaitType::Async)
         return WaiterListManager::singleton().waitAsync(globalObject, vm, ptr, expectedValue, timeout);
 
@@ -474,6 +502,9 @@ JSValue atomicsWaitImpl(JSGlobalObject* globalObject, JSArrayType* typedArray, u
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncWait, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    // This frame would keep the Thread from moving, and MUST_TAIL_CALL is empty on Windows.
+    if (isOnProperty(callFrame)) [[unlikely]]
+        [[clang::musttail]] return atomicsWaitOnProperty(globalObject, callFrame);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -506,6 +537,8 @@ JSC_DEFINE_HOST_FUNCTION(atomicsFuncWait, (JSGlobalObject* globalObject, CallFra
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncWaitAsync, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::WaitAsync);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -588,7 +621,10 @@ EncodedJSValue getWaiterListSize(JSGlobalObject* globalObject, CallFrame* callFr
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncNotify, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Notify);
     VM& vm = globalObject->vm();
+    vm.didReachSynchronizationPoint();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto* typedArrayView = validateIntegerTypedArray<TypedArrayOperationMode::Wait>(globalObject, callFrame->argument(0));
@@ -628,6 +664,8 @@ JSC_DEFINE_HOST_FUNCTION(atomicsFuncNotify, (JSGlobalObject* globalObject, CallF
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncXor, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Xor);
     return atomicReadModifyWrite(globalObject, callFrame, XorFunc());
 }
 

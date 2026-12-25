@@ -34,10 +34,15 @@ struct StackCheckState {
     bool isProvenToFitOnStack { false };
     bool isEnteredWithoutStackCheck { true };
     bool functionMayCollect { true };
+    bool lateSetupsAreLikeEntry { false };
+    CCallHelpers::Jump testAtEntryFails;
+    CCallHelpers::Label behindTestAtEntry;
 };
 
 void setStackCheckGenerator(Machine::Procedure&, StackCheck, const FrameRequirements&, StackCheckState&);
 void emitStackTestAheadOfFramedPart(CCallHelpers&, const Machine::PatchParameters&);
+void emitSafepointAtEntry(CCallHelpers&, Machine::Procedure&, CodeRecords&, StackCheckState&);
+void emitSlowPathOfSafepointAtEntry(CCallHelpers&, const Machine::Procedure&, StackCheckState&);
 void emitStackOverflowPaths(CCallHelpers&, CodeRecords&, StackCheckState&);
 Vector<PrologueCheck, 1> linkStackChecks(LinkBuffer&, const CodeRecords&);
 

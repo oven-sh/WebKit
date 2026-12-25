@@ -52,7 +52,7 @@ class UnlinkedFunctionCodeBlock;
 class UnlinkedFunctionExecutable;
 class VM;
 
-class CachedBytecode : public RefCounted<CachedBytecode> {
+class CachedBytecode : public ThreadSafeRefCounted<CachedBytecode> {
     WTF_MAKE_NONCOPYABLE(CachedBytecode);
 
 public:

@@ -80,6 +80,9 @@ public:
     static inline std::optional<uint32_t> nextWithAdvance(JSArray*, int64_t& index);
     inline bool next(JSGlobalObject*, JSValue&);
 
+    // For any iterated object. Threads that share the iterator get each index once, unless reading the length runs JavaScript.
+    JS_EXPORT_PRIVATE bool nextOfArrayLike(JSGlobalObject*, JSValue&);
+
     JS_EXPORT_PRIVATE static JSArrayIterator* create(VM&, Structure*, JSObject* iteratedObject, JSValue kind);
     static JSArrayIterator* create(VM& vm, Structure* structure, JSObject* iteratedObject, IterationKind kind)
     {

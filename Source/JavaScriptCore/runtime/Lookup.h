@@ -428,6 +428,7 @@ struct HashTable {
 };
 
 JS_EXPORT_PRIVATE bool setUpStaticFunctionSlot(VM&, const ClassInfo*, const HashTableValue*, JSObject* thisObject, PropertyName, PropertySlot&);
+JS_EXPORT_PRIVATE bool staticPropertyIsPending(VM&, JSObject&, PropertyName);
 JS_EXPORT_PRIVATE bool setUpCustomSlotWithoutRemovedFunctions(const ClassInfo*, const HashTableValue*, JSObject* thisObject, PropertySlot&);
 JS_EXPORT_PRIVATE void reifyStaticAccessor(VM&, const HashTableValue&, JSObject& thisObject, PropertyName);
 
@@ -530,10 +531,15 @@ inline void reifyStaticProperty(VM& vm, const ClassInfo* classInfo, const Proper
         return;
     }
     
+    // Making one of the lazy values can let go of the lock. What another thread has made, stored or deleted meanwhile stands.
+    bool wasPending = threadsEnabled() && staticPropertyIsPending(vm, thisObj, propertyName);
+
     if (value.attributes() & PropertyAttribute::CellProperty) {
         LazyCellProperty* property = std::bit_cast<LazyCellProperty*>(
             std::bit_cast<char*>(&thisObj) + value.lazyCellPropertyOffset());
         JSCell* result = property->get(&thisObj);
+        if (wasPending && !staticPropertyIsPending(vm, thisObj, propertyName)) [[unlikely]]
+            return;
         AllowLazyMaterializationOfImmutableProperties allowMaterialization(vm);
         thisObj.putDirect(vm, propertyName, result, attributesForStructure(value.attributes()));
         return;
@@ -543,6 +549,8 @@ inline void reifyStaticProperty(VM& vm, const ClassInfo* classInfo, const Proper
         LazyClassStructure* lazyStructure = std::bit_cast<LazyClassStructure*>(
             std::bit_cast<char*>(&thisObj) + value.lazyClassStructureOffset());
         JSObject* constructor = lazyStructure->constructor(&uncheckedDowncast<JSGlobalObject>(thisObj));
+        if (wasPending && !staticPropertyIsPending(vm, thisObj, propertyName)) [[unlikely]]
+            return;
         AllowLazyMaterializationOfImmutableProperties allowMaterialization(vm);
         thisObj.putDirect(vm, propertyName, constructor, attributesForStructure(value.attributes()));
         return;
@@ -554,6 +562,8 @@ inline void reifyStaticProperty(VM& vm, const ClassInfo* classInfo, const Proper
         // the two callers (setUpStaticFunctionSlot / reifyAllStaticProperties)
         // check and propagate, so don't put an empty value in the slot here.
         if (!result) [[unlikely]]
+            return;
+        if (wasPending && !staticPropertyIsPending(vm, thisObj, propertyName)) [[unlikely]]
             return;
         AllowLazyMaterializationOfImmutableProperties allowMaterialization(vm);
         thisObj.putDirect(vm, propertyName, result, attributesForStructure(value.attributes()));
@@ -585,6 +595,7 @@ inline void reifyStaticProperty(VM& vm, const ClassInfo* classInfo, const Proper
 template<typename ArrayType>
 inline void reifyStaticProperties(VM& vm, const ClassInfo* classInfo, const ArrayType& values, JSObject& thisObj)
 {
+    CellLocker threadLocker { &thisObj };
     BatchedTransitionOptimizer transitionOptimizer(vm, &thisObj);
     for (auto& value : values) {
         if (value.m_key.isNull())

@@ -95,6 +95,7 @@ ALWAYS_INLINE JSString* objectPrototypeToStringSlow(JSGlobalObject* globalObject
     RETURN_IF_EXCEPTION(scope, nullptr);
     JSString* jsTag = nullptr;
 
+    SharedCellLocker threadLocker { thisObject };
     PropertySlot slot(thisObject, PropertySlot::InternalMethodType::Get);
     VMEntryObserver entryObserver(vm);
     bool hasProperty = thisObject->getPropertySlot(globalObject, vm.propertyNames->toStringTagSymbol, slot);
@@ -134,7 +135,8 @@ ALWAYS_INLINE JSString* objectPrototypeToString(JSGlobalObject* globalObject, JS
     if (thisValue.isNull())
         return vm.smallStrings.objectNullString();
 
-    JSObject* thisObject = thisValue.toObject(globalObject);
+    // For a string, JSCell::toObjectSlow() would be one more call that is out of line.
+    JSObject* thisObject = !thisValue.isObject() && thisValue.isString() ? asString(thisValue)->toObject(globalObject) : thisValue.toObject(globalObject);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     Integrity::auditStructureID(thisObject->structureID());

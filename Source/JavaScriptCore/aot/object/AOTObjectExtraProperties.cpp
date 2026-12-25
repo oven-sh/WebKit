@@ -15,6 +15,7 @@
 #include "AOTPendingStars.h"
 #include "AOTPropertyCaches.h"
 #include "AOTPropertyCachesAnswers.h"
+#include "AOTPropertyCachesKeys.h"
 #include "AOTPropertyListCache.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTState.h"
@@ -459,7 +460,7 @@ static bool hasEveryFieldOfLayout(const Object& object)
 static bool canGetPendingStars(const Object& target)
 {
     const LayoutData& layout = target.layout();
-    if (!hasKeyOrderThatStaysKnown(target) || target.structure()->mayBePrototype())
+    if (target.mayBeShared() || !hasKeyOrderThatStaysKnown(target) || target.structure()->mayBePrototype())
         return false;
     if (layout.isClass() || !layout.extraPropertiesSlot() || layout.impossibleMutations().contains(ObjectMutation::AddProperty))
         return false;
@@ -547,7 +548,7 @@ static bool tryBindFieldsThatTargetLacks(VM& vm, Object& target, Star star)
 
 static bool canBeSourceOfPendingStar(VM& vm, JSGlobalObject* realm, const Object& source)
 {
-    if (!hasKeyOrderThatStaysKnown(source) || (source.hasExtraProperties() && !pendingStarsOf(source)))
+    if (source.mayBeShared() || !hasKeyOrderThatStaysKnown(source) || (source.hasExtraProperties() && !pendingStarsOf(source)))
         return false;
     for (const FieldData& field : source.layout().fields()) {
         if (field.flags & fieldAttributeFlags && !(field.flags & fieldIsNotEnumerable) && source.isInSlot(field))
@@ -814,8 +815,29 @@ JSObject* extraPropertiesIfCreated(const Object& object)
     return cell->type() == InternalFieldTupleType ? nullptr : cell;
 }
 
+NEVER_INLINE JSValue tryGetSparseElement(const Object& object, JSValue key)
+{
+    ASSERT(!object.mayBeShared() || ThreadLocks::holds(ThreadLocks::wordOf(&object)));
+    JSObject* extra = extraPropertiesIfCreated(object);
+    if (!extra || !hasAnyArrayStorage(extra->indexingType()) || TypeInfo::overridesGetOwnPropertySlot(extra->inlineTypeFlags()))
+        return { };
+    ASSERT(!object.isRestricted());
+    std::optional<uint32_t> index = indexOfKey(key);
+    ArrayStorage* storage = extra->butterflyWithoutLock()->arrayStorage();
+    if (!index || *index >= storage->length())
+        return { };
+    if (*index < storage->vectorLength())
+        return storage->m_vector[*index].get();
+    SparseArrayValueMap* map = storage->m_sparseMap.get();
+    if (!map)
+        return { };
+    auto entry = map->find(*index);
+    return entry == map->notFound() || entry->attributes() ? JSValue() : entry->get();
+}
+
 JSObject* Object::extraPropertiesSlow() const
 {
+    subscriptionFence();
     JSObject* cell = cellInPlaceOfExtraProperties(*this);
     if (cell->type() == InternalFieldTupleType) [[unlikely]]
         return makePendingStars(const_cast<Object&>(*this), uncheckedDowncast<InternalFieldTuple>(cell));
@@ -847,6 +869,7 @@ void Object::setExtraProperties(VM& vm, JSObject* extra, CompiledStructure* with
     vm.mutatorFence();
     writeExtraPropertiesWord(*this, extra);
     vm.mutatorFence();
+    publicationFence();
     at<uint32_t>(offsetOfOrderWord) |= orderWordHasExtraProperties;
     vm.mutatorFence();
     setVariantOfStructure(vm, withExtraProperties);
@@ -896,6 +919,7 @@ void Object::didChangeExtraProperties(VM& vm)
 
 void Object::ensureStructureForExtraProperties(VM& vm)
 {
+    CellLocker locker { cellToLock() };
     JSObject* extra = extraProperties();
     if (!extra)
         return;
@@ -928,7 +952,7 @@ static bool isFilledAsTable(Structure* structure)
 void Object::finishFillingExtraProperties(VM& vm)
 {
     JSObject* extra = extraProperties();
-    if (!extra || extra->type() != FinalObjectType || !isFilledAsTable(extra->structure())) [[likely]]
+    if (!extra || extra->type() != FinalObjectType || !isFilledAsTable(extra->structure()) || isOpenToRunningThreads(vm)) [[likely]]
         return;
     Structure* structure = extra->structure();
     if (structure->isUncacheableDictionary() || structure->mayBePrototype() || structure->inlineSize() + structure->outOfLineSize() > static_cast<unsigned>(Structure::s_maxTransitionLength))
@@ -957,7 +981,7 @@ void Object::finishFillingExtraProperties(VM& vm)
 void Object::prepareToListKeys(VM& vm)
 {
     JSObject* extra = extraProperties();
-    if (!extra || isInFrame()) [[likely]]
+    if (!extra || isInFrame() || isOpenToRunningThreads(vm)) [[likely]]
         return;
     if (extra->structure()->isDictionary()) {
         if (state().objects->caches->propertyLists.isSecondWalk(extra->structureID(), shapeWord(), orderWord() & orderAndCountMask))
@@ -970,6 +994,7 @@ void Object::prepareToListKeys(VM& vm)
 
 bool Object::tryNameHeldStructure(VM& vm)
 {
+    CellLocker locker { cellToLock() };
     const CompiledStructure& current = compiledStructure();
     JSObject* held = current.heldExtraProperties();
     if (!held || held->type() != FinalObjectType)
@@ -992,8 +1017,11 @@ bool Object::ensureStructureForExtraPropertiesIfNeeded(VM& vm, JSCell* cell)
     return cell->structure() != structure;
 }
 
-Object::ExtraPropertyStoreResult Object::tryStoreExtraProperty(VM& vm, PropertyName name, JSValue value, OptionSet<ExtraPropertyStoreFlag> flags)
+ALWAYS_INLINE Object::ExtraPropertyStoreResult Object::tryStoreExtraPropertyImpl(VM& vm, PropertyName name, JSValue value, OptionSet<ExtraPropertyStoreFlag> flags)
 {
+    CellLocker locker { cellToLock() };
+    if (isRestricted()) [[unlikely]]
+        return { };
     bool isDefinition = flags.contains(ExtraPropertyStoreFlag::IsDefinition);
     bool namesStructure = flags.contains(ExtraPropertyStoreFlag::NamesExtraPropertiesStructure);
     bool isMadeAtRunTime = flags.contains(ExtraPropertyStoreFlag::IsMadeAtRunTime);
@@ -1008,6 +1036,8 @@ Object::ExtraPropertyStoreResult Object::tryStoreExtraProperty(VM& vm, PropertyN
     if (isValidOffset(offset)) {
         if (attributes & (PropertyAttribute::ReadOnly | PropertyAttribute::AccessorOrCustomAccessorOrValue) || (isDefinition && attributes))
             return { };
+        if (threadsEnabled() && compiledStructure().reportsReplacements()) [[unlikely]]
+            willReplaceOwnProperty(vm, *this, name);
         extra->putDirectOffset(vm, offset, value);
         if (structure()->mayBePrototype() && compiledStructure().reportsReplacements()) [[unlikely]] {
             countEvent(vm, RuntimeCounterID::ValuesReplacedOnCompiledPrototypes);
@@ -1038,6 +1068,11 @@ Object::ExtraPropertyStoreResult Object::tryStoreExtraProperty(VM& vm, PropertyN
         didChangeExtraProperties(vm);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Add, name.uid());
     return { ExtraPropertyStore::Added, slot.cachedOffset() };
+}
+
+Object::ExtraPropertyStoreResult Object::tryStoreExtraProperty(VM& vm, PropertyName name, JSValue value, OptionSet<ExtraPropertyStoreFlag> flags)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(tryStoreExtraPropertyImpl, std::ref(vm), name, value, flags);
 }
 
 bool Object::mayAddExtraProperty(VM& vm, PropertyName name, bool isSpelledByProgram)

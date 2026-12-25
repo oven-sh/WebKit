@@ -12,6 +12,7 @@
 #include "AOTConstantEmitter.h"
 #include "AOTRegExpFlags.h"
 #include "AOTResolvedCallEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStringEmitter.h"
 #include "AOTStubsRegExp.h"
 #include "AOTTypeArena.h"
@@ -67,6 +68,15 @@ Word32 RegExpBuiltinEmitter::flagsOf(CellPointer regExpObject)
 void RegExpBuiltinEmitter::generateRegExpGetLastIndex(const InlineCall& call)
 {
     CellPointer regExpObject = cellOperand(call.receiver());
+    if (call.context().isShared()) {
+        Join<Boxed> join(m_out);
+        LBasicBlock isNotRecent = newBlock();
+        join.add(SharedElementEmitter(m_generator).loadRecentLastIndexOrElse(boxCell(regExpObject), isNotRecent));
+        m_out.appendTo(isNotRecent);
+        join.add(callWithoutSite<Boxed>(RuntimeOperation::LastIndexOfSharedRegExp, { regExpObject }));
+        finish(call, join.finish());
+        return;
+    }
     finish(call, Boxed(m_out.load64(fieldAt(regExpObject.value(), RegExpObject::offsetOfLastIndex()))));
 }
 
@@ -83,7 +93,8 @@ void RegExpBuiltinEmitter::generateNewRegExp(const InlineCall& call)
         }
         flags = *parsed;
     }
-    finish(call, callOperation<CellPointer>(call.context(), RuntimeOperation::NewRegExp, { cellOperand(call.argument(0)), word32(flags.toRaw()) }, { .calledBuiltin = functionOf(call.overload()) }), types().at(types().builtinClass(BuiltinClasses::RegExp)));
+    CellPointer created = callOperation<CellPointer>(call.context(), RuntimeOperation::NewRegExp, { cellOperand(call.argument(0)), word32(flags.toRaw()) }, { .calledBuiltin = functionOf(call.overload()) });
+    finish(call, SharedElementEmitter(m_generator).markRegExpIfShared(call.context(), created), types().at(types().builtinClass(BuiltinClasses::RegExp)));
 }
 
 void RegExpBuiltinEmitter::generateRegExpExec(const InlineCall& call)

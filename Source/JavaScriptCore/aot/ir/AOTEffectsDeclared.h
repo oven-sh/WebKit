@@ -62,7 +62,7 @@ inline constexpr OpcodeSet opcodesThrowingOnlyForLackOfMemory {
     Opcode::Data, Opcode::NewSetFromData, Opcode::NewMapFromData, Opcode::LoopHint,
     Opcode::GetStringCodeUnit, Opcode::Substring, Opcode::FlattenString, Opcode::StringOrder, Opcode::StringStartsWithLiteral, Opcode::StringEndsWithLiteral,
     Opcode::StringOrderToCharacter, Opcode::StringIndexOfLiteral, Opcode::StringIndexOfCharacter, Opcode::StringLastIndexOfLiteral,
-    Opcode::StringRangeEqualsLiteral, Opcode::StringRangeToNumber, Opcode::StringRangeParseInt, Opcode::FindStringRangeInMap,
+    Opcode::StringRangeEqualsLiteral, Opcode::StringRangeToNumber, Opcode::StringRangeParseInt, Opcode::FindStringRangeInMap, Opcode::GetSharedMapValueByStringRange,
     Opcode::SubstringOrUndefined, Opcode::NewRegExpMatchArray, Opcode::NewArrayOfRegExpMatch, Opcode::BoundsOfStringSplit, Opcode::NewStringSplitArray
 };
 

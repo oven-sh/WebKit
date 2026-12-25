@@ -45,6 +45,11 @@ JSDataView* JSDataView::create(
     JSGlobalObject* globalObject, Structure* structure, RefPtr<ArrayBuffer>&& buffer,
     size_t byteOffset, std::optional<size_t> byteLength)
 {
+    return createOnLiveBuffer(globalObject, structure, buffer.get(), byteOffset, byteLength);
+}
+
+JSDataView* JSDataView::createOnLiveBuffer(JSGlobalObject* globalObject, Structure* structure, ArrayBuffer* buffer, size_t byteOffset, std::optional<size_t> byteLength)
+{
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -67,10 +72,10 @@ JSDataView* JSDataView::create(
     }
 
     ConstructionContext context(
-        structure, buffer.copyRef(), byteOffset, byteLength, ConstructionContext::DataView);
+        structure, buffer, byteOffset, byteLength, ConstructionContext::DataView);
     ASSERT(context);
     JSDataView* result =
-        new (NotNull, allocateCell<JSDataView>(vm)) JSDataView(vm, context, buffer.get());
+        new (NotNull, allocateCell<JSDataView>(vm)) JSDataView(vm, context, buffer);
     result->finishCreation(vm);
     return result;
 }

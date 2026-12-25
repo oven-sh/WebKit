@@ -110,8 +110,12 @@ ALWAYS_INLINE uint8_t RegExp::currentUseEpoch(VM& vm)
 template<Yarr::MatchFrom matchFrom>
 ALWAYS_INLINE void RegExp::noteUse(VM& vm)
 {
-    if constexpr (matchFrom == Yarr::MatchFrom::VMThread)
-        m_lastUseEpoch = currentUseEpoch(vm);
+    if constexpr (matchFrom == Yarr::MatchFrom::VMThread) {
+        ASSERT(isOfCurrentThread());
+        // Other threads read the cell on the way to their copies.
+        if (uint8_t epoch = currentUseEpoch(vm); m_lastUseEpoch != epoch) [[unlikely]]
+            m_lastUseEpoch = epoch;
+    }
 }
 
 ALWAYS_INLINE void RegExp::compileIfNecessary(VM& vm, Yarr::CharSize charSize, std::optional<StringView> sampleString)
@@ -165,6 +169,8 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
     compileIfNecessary(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
 
     auto throwError = [&] {
+        if (matchFrom == Yarr::MatchFrom::BlockedVMThread)
+            return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
         if (matchFrom == Yarr::MatchFrom::CompilerThread)
             return -1;
         if (nullOrGlobalObject) {
@@ -219,6 +225,10 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
             if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread) {
                 if (hasHitMatchLimit || !m_regExpBytecode || m_regExpBytecode->m_flatProgram)
                     return static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure);
+            }
+            if constexpr (matchFrom == Yarr::MatchFrom::BlockedVMThread) {
+                if (!prepareToMatchAgain(vm, static_cast<Yarr::JSRegExpResult>(result)))
+                    return throwError();
             }
             if (hasHitMatchLimit)
                 result = matchBehindMatchLimit(vm, s, startOffset, offsetVector);
@@ -335,6 +345,8 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
     compileIfNecessaryMatchOnly(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
 
     auto throwError = [&] {
+        if (matchFrom == Yarr::MatchFrom::BlockedVMThread)
+            return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
         if (matchFrom == Yarr::MatchFrom::CompilerThread)
             return MatchResult::failed();
         if (nullOrGlobalObject) {
@@ -389,6 +401,10 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
         if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread) {
             if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit) || !m_regExpBytecode || m_regExpBytecode->m_flatProgram)
                 return MatchResult(static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0);
+        }
+        if constexpr (matchFrom == Yarr::MatchFrom::BlockedVMThread) {
+            if (!prepareToMatchAgain(vm, static_cast<Yarr::JSRegExpResult>(result.start)))
+                return throwError();
         }
         if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit))
             return matchBehindMatchLimit(vm, s, startOffset);

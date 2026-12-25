@@ -75,6 +75,7 @@ inline JSValue opEnumeratorGetByVal(JSGlobalObject* globalObject, JSValue baseVa
     }
     case JSPropertyNameEnumerator::OwnStructureMode: {
         if (baseValue.isCell()) [[likely]] {
+            SharedCellLocker threadLocker { objectToLock(baseValue) };
             if (baseValue.asCell()->structureID() == enumerator->cachedStructureIDForNamesAndOffsets()) {
                 // We'll only match the structure ID if the base is an object.
                 ASSERT(index < enumerator->endStructurePropertyIndex());
@@ -102,7 +103,7 @@ inline JSValue opEnumeratorGetByVal(JSGlobalObject* globalObject, JSValue baseVa
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-inline bool opInByVal(JSGlobalObject* globalObject, JSValue baseVal, JSValue propName, ArrayProfile* arrayProfile = nullptr)
+ALWAYS_INLINE bool opInByValImpl(JSGlobalObject* globalObject, JSValue baseVal, JSValue propName, ArrayProfile* arrayProfile)
 {
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -122,6 +123,11 @@ inline bool opInByVal(JSGlobalObject* globalObject, JSValue baseVal, JSValue pro
     auto property = propName.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, false);
     RELEASE_AND_RETURN(scope, baseObj->hasProperty(globalObject, property));
+}
+
+inline bool opInByVal(JSGlobalObject* globalObject, JSValue baseVal, JSValue propName, ArrayProfile* arrayProfile = nullptr)
+{
+    return JSC_CALL_WITH_COPY_FOR_THREADS(opInByValImpl, globalObject, baseVal, propName, arrayProfile);
 }
 
 inline bool canAccessArgumentIndexQuickly(JSObject& object, uint32_t index)
@@ -187,6 +193,7 @@ static ALWAYS_INLINE bool canPutDirectFast(VM& vm, Structure* structure, Propert
 
 static ALWAYS_INLINE void putDirectWithReify(VM& vm, JSGlobalObject* globalObject, JSObject* baseObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot, Structure** result = nullptr)
 {
+    CellLocker threadLocker { baseObject };
     auto scope = DECLARE_THROW_SCOPE(vm);
     bool isJSFunction = baseObject->inherits<JSFunction>();
     if (isJSFunction) {
@@ -217,6 +224,7 @@ static ALWAYS_INLINE void putDirectWithReify(VM& vm, JSGlobalObject* globalObjec
 
 static ALWAYS_INLINE void putDirectAccessorWithReify(VM& vm, JSGlobalObject* globalObject, JSObject* baseObject, PropertyName propertyName, GetterSetter* accessor, unsigned attribute)
 {
+    CellLocker threadLocker { baseObject };
     // baseObject is either JSFinalObject during object literal construction, or a userland JSFunction class
     // constructor, both of which are guaranteed to be extensible and without non-configurable |propertyName|.
     // Please also note that static "prototype" accessor in a `class` literal is a syntax error.
@@ -269,6 +277,11 @@ class CallFrame;
 
 #define JSC_DECLARE_COMMON_SLOW_PATH(name) JSC_DECLARE_JIT_OPERATION(name, UGPRPair, (CallFrame*, const JSInstruction*))
 #define JSC_DEFINE_COMMON_SLOW_PATH(name) JSC_DEFINE_JIT_OPERATION(name, UGPRPair, (CallFrame* callFrame, const JSInstruction* pc))
+
+#define JSC_DEFINE_COMMON_SLOW_PATH_WITH_COPY_FOR_THREADS(name) \
+    static ALWAYS_INLINE UGPRPair name##_body(CallFrame*, const JSInstruction*); \
+    JSC_DEFINE_COMMON_SLOW_PATH(name) { return JSC_CALL_WITH_COPY_FOR_THREADS(name##_body, callFrame, pc); } \
+    static ALWAYS_INLINE UGPRPair name##_body(CallFrame* callFrame, const JSInstruction* pc)
 
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_create_this);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_enter);

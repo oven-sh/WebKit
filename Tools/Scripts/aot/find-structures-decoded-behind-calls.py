@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# find-structures-decoded-behind-calls.py <binary> [--symbols <file with the symbol table>] [--only <regex of function names>] [--offset <n>] [--expected <file>] [--show]
+# find-structures-decoded-behind-calls.py <binary> [--symbols <file with the symbol table>] [--only <regex of function names>] [--offset <n>] [--expected <file>] [--wide] [--show]
 #
 # The collector scans stacks and registers for pointers. It does not know a StructureID: 32 bits that become a Structure* when structureIDBase is added. A compiler is free to keep the
 # ID across a call and to add the base behind it, even where the source decodes in front of the call and uses the pointer behind it, and ensureStillAliveHere() at the end does not forbid
@@ -10,9 +10,12 @@
 # The register that is taken for the base is walked back the same way: an add counts only if some way to it loads structureIDBase into that register.
 # The offset of structureIDBase in g_config differs between platforms: without --offset it is the offset that is added to a register most often.
 #
+# --wide (x86-64 only) is for code that runs with threads, where a live object can lose its Structure in any function. It reads every function unless --only is given, follows the ID and the base in the
+# registers other than rax that a preserve_most callee (JSC_THREADS_CALL) keeps, and tries every add of a register that is loaded with the base anywhere in the function. The list of expected functions was not made for it.
+#
 # A function that is listed in --expected (one name a line, '#' starts a comment that says why it is harmless) is not reported. Exit status 1 if anything else is found.
 import re, subprocess, sys, collections
-a = sys.argv[1:]; binary = a[0]; symbols = binary; only = re.compile(r'AOT|llint_slow_path'); offset = None; expected = set(); show = '--show' in a; names_only = '--names-only' in a
+a = sys.argv[1:]; binary = a[0]; symbols = binary; wide = '--wide' in a; only = re.compile('' if wide else r'AOT|llint_slow_path'); offset = None; expected = set(); show = '--show' in a; names_only = '--names-only' in a
 for i, x in enumerate(a):
     if x == '--symbols': symbols = a[i + 1]
     if x == '--only': only = re.compile(a[i + 1])
@@ -35,6 +38,8 @@ dem = dict(zip(names, out))
 wanted = [f for f in funcs if only.search(dem.get(f[2], f[2])) or only.search(f[2])]
 head = run(['llvm-objdump', '-f', binary])
 arm = 'aarch64' in head or 'arm64' in head
+if wide and arm: print('--wide reads x86-64 only'); sys.exit(2)
+NEVER_RETURNS = re.compile(r'WTFCrash|__glibcxx_assert_fail|_ZSt\d+__throw_|<(__wrap_)?abort[@>]|__stack_chk_fail' if wide else '_Z16WTFCrashWithInfoiPKcS0_>')
 X64 = {}
 for r64, r32 in [('rax', 'eax'), ('rbx', 'ebx'), ('rcx', 'ecx'), ('rdx', 'edx'), ('rsi', 'esi'), ('rdi', 'edi'), ('rbp', 'ebp'), ('rsp', 'esp')] + [('r%d' % k, 'r%dd' % k) for k in range(8, 16)]: X64[r32] = r64; X64[r64] = r64
 def canon(r):
@@ -146,16 +151,24 @@ for ad, sz, n in wanted:
                     if r not in ('rbx', 'rbp', 'r12', 'r13', 'r14', 'r15'): base.discard(r)
                 continue
             if ops and canon(ops[0]) in base and op not in ('cmp', 'test', 'push') and not op.startswith('j'): base.discard(canon(ops[0]))
+    if wide and base_loads:
+        decodes = [d for d in decodes if d[2] is None]
+        for k, (pc, op, rest) in enumerate(ins):
+            if op not in ('add', 'lea'): continue
+            pair = operands(rest) if op == 'add' else operands(rest)[-1].strip('[]').split(' + ')[:2]
+            if len(pair) == 2 and all(r in X64.values() for r in pair): decodes += [(k, y, x) for x, y in (pair, pair[::-1]) if x in base_loads.values()]
+    if not decodes: continue
     # predecessors by the branches of the function itself
     index = {pc: q for q, (pc, _, _) in enumerate(ins)}
     preds = collections.defaultdict(list)
     for q, (pc, op, rest) in enumerate(ins):
         uncond = op in ('jmp', 'b', 'ret', 'br', 'ud2', 'brk', 'retq', 'int3', 'udf')
+        uncond |= is_call(op) and bool(NEVER_RETURNS.search(rest))   # it does not return, and an unrelated block follows
         if not uncond and q + 1 < len(ins): preds[q + 1].append(q)
         if (op.startswith('j') or op in ('b', 'cbz', 'cbnz', 'tbz', 'tbnz') or op.startswith('b.')) and not is_call(op):
             m = re.findall(r'0x([0-9a-f]+)', rest.split('<')[0])
             if m and int(m[-1], 16) in index: preds[index[int(m[-1], 16)]].append(q)
-    def saved(r): return (int(r[1:]) >= 19) if arm and re.match(r'^x\d+$', r) else (not arm and r in ('rbx', 'rbp', 'r12', 'r13', 'r14', 'r15'))
+    def saved(r): return (int(r[1:]) >= 19) if arm and re.match(r'^x\d+$', r) else (not arm and (r not in ('rax', 'r11') if wide else r in ('rbx', 'rbp', 'r12', 'r13', 'r14', 'r15')))
     def writes_register(op, ops, r):
         d = canon(ops[0]) if ops and ops[0] else None
         if arm and op == 'ldp' and len(ops) > 1 and canon(ops[1]) == r: return True

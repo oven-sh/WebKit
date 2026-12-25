@@ -1,0 +1,167 @@
+# -- source: main.js
+# globalThis.other = JSON.parse('{"a":1,"b":3}');
+# globalThis.value = 2;
+# new Thread(() => {
+#   print(Atomics.exchange(other, "a", value), Atomics.store(other, "a", value), Atomics.compareExchange(other, "a", 2, value));
+# }).join();
+# new Thread(() => { print(Atomics.exchange(other, "b", value)); }).join();
+# const held = () => 1;
+# function Box(a, b) { this.a = a; this.b = b; }
+# new Thread(() => { new Box(held, value ? held : 1); print(Atomics.exchange(other, "a", value)); }).join();
+# -- end of source
+# Box is the only layout with an `a` or a `b`, so Atomics expect it. Both hold `held`, to which Link leads from f5 but not from f2 or f3.
+# So only f5 tests the stored value for it. f2 leaves everything to the call, and f3 still stores a number in line.
+# OPTIONS: admit=Threads
+# RUN: run-in-shell
+# CHECK: 1 2 2
+# CHECK-NEXT: 3
+# CHECK-NEXT: 2
+# CHECK-NEXT: exited with 0
+# RUN(CODE): emit f2:Body f3:Body f5:Body
+# REQUIRES(CODE): x86_64 as-written
+# CODE-LABEL: unit f2:Body
+# CODE-NOT: AOTObject_shapeNumber, ReadsImmutableHeap
+# CODE-LABEL: unit f3:Body
+# CODE: AOTObject_shapeNumber, ReadsImmutableHeap
+# CODE-NOT: AOTSlimClosure_word, origin
+# CODE-LABEL: unit f5:Body
+# CODE: AOTObject_shapeNumber, ReadsImmutableHeap
+# CODE: AOTSlimClosure_word, origin
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 kind=Instance name="Box" module=m0 position=323 constructor=f1 fields=[{key="a" declared={type=anything} flags=[IsRequired]}, {key="b" declared={type=anything} flags=[IsRequired]}] flags=[IsConstructorFunction] place=323 ownFieldCount=2
+variable g0 name="Box" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+variable g1 name="held" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=2
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @0
+    v1 = PropGet v0 key="globalThis" [isFreeName] @0
+    v2 = Convert v1 declared={type=builtin(GlobalThis) flags=[IsExpected]} @0
+    v3 = Builtin builtin=JSON @19
+    v4 = PropGet v3 key="parse" @19
+    v5 = Convert v4 declared={type=builtin(JSONParse) flags=[IsExpected]} @19
+    v6 = String string="{\"a\":1,\"b\":3}" @30
+    v7 = Call v5, v3, v6 calleeKey="parse" calleeName="JSON.parse" @24
+    PropSet v2, v7 key="other" @0
+    v9 = Builtin builtin=GlobalThis @48
+    v10 = PropGet v9 key="globalThis" [isFreeName] @48
+    v11 = Convert v10 declared={type=builtin(GlobalThis) flags=[IsExpected]} @48
+    v12 = Integer integer=2 @67
+    PropSet v11, v12 key="value" @48
+    v14 = Builtin builtin=GlobalThis @74
+    v15 = PropGet v14 key="Thread" [isFreeName] @74
+    v16 = NewClosure function=f2 @81
+    v17 = Construct v15, -, v16 calleeName="Thread" @74 @70
+    v18 = PropGet v17 key="join" @217
+    v19 = Call v18, v17 calleeKey="join" calleeName="join" @219
+    v20 = Builtin builtin=GlobalThis @231
+    v21 = PropGet v20 key="Thread" [isFreeName] @231
+    v22 = NewClosure function=f3 @238
+    v23 = Construct v21, -, v22 calleeName="Thread" @231 @227
+    v24 = PropGet v23 key="join" @291
+    v25 = Call v24, v23 calleeKey="join" calleeName="join" @293
+    v26 = NewClosure function=f4 @314
+    PutModuleVariable v26 variable=g1 @307
+    v28 = Builtin builtin=GlobalThis @374
+    v29 = PropGet v28 key="Thread" [isFreeName] @374
+    v30 = NewClosure function=f5 @381
+    v31 = Construct v29, -, v30 calleeName="Thread" @374 @370
+    v32 = PropGet v31 key="join" @467
+    v33 = Call v32, v31 calleeKey="join" calleeName="join" @469
+    v34 = Undefined @370
+    Return v34 @370
+}
+function f1 name="Box" module=m0 position=323 flags=[HasThis, HasExplicitName] length=2 thisType={type=L0 flags=[IsExpected]} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: L0, v1: anything, v2: anything):
+    PropSet v0, v1 key="a" @344
+    PropSet v0, v2 key="b" @356
+    v5 = Undefined @356
+    Return v5 @356
+}
+function f2 module=m0 position=81 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @91
+    v1 = PropGet v0 key="print" [isFreeName] @91
+    v2 = Builtin builtin=Atomics @97
+    v3 = Builtin builtin=AtomicsExchange @97
+    v4 = Builtin builtin=GlobalThis @114
+    v5 = PropGet v4 key="other" [isFreeName] @114
+    v6 = String string="a" @121
+    v7 = Builtin builtin=GlobalThis @126
+    v8 = PropGet v7 key="value" [isFreeName] @126
+    v9 = Call v3, v2, v5, v6, v8 calleeName="Atomics.exchange" @105
+    v10 = Builtin builtin=Atomics @134
+    v11 = Builtin builtin=AtomicsStore @134
+    v12 = Builtin builtin=GlobalThis @148
+    v13 = PropGet v12 key="other" [isFreeName] @148
+    v14 = String string="a" @155
+    v15 = Builtin builtin=GlobalThis @160
+    v16 = PropGet v15 key="value" [isFreeName] @160
+    v17 = Call v11, v10, v13, v14, v16 calleeName="Atomics.store" @142
+    v18 = Builtin builtin=Atomics @168
+    v19 = Builtin builtin=AtomicsCompareExchange @168
+    v20 = Builtin builtin=GlobalThis @192
+    v21 = PropGet v20 key="other" [isFreeName] @192
+    v22 = String string="a" @199
+    v23 = Integer integer=2 @204
+    v24 = Builtin builtin=GlobalThis @207
+    v25 = PropGet v24 key="value" [isFreeName] @207
+    v26 = Call v19, v18, v21, v22, v23, v25 calleeName="Atomics.compareExchange" @176
+    v27 = Call v1, -, v9, v17, v26 calleeName="print" @91
+    v28 = Undefined @91
+    Return v28 @91
+}
+function f3 module=m0 position=238 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @246
+    v1 = PropGet v0 key="print" [isFreeName] @246
+    v2 = Builtin builtin=Atomics @252
+    v3 = Builtin builtin=AtomicsExchange @252
+    v4 = Builtin builtin=GlobalThis @269
+    v5 = PropGet v4 key="other" [isFreeName] @269
+    v6 = String string="b" @276
+    v7 = Builtin builtin=GlobalThis @281
+    v8 = PropGet v7 key="value" [isFreeName] @281
+    v9 = Call v3, v2, v5, v6, v8 calleeName="Atomics.exchange" @260
+    v10 = Call v1, -, v9 calleeName="print" @246
+    v11 = Undefined @246
+    Return v11 @246
+}
+function f4 name="held" module=m0 position=314 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Integer integer=1 @320
+    Return v0 @320
+}
+function f5 module=m0 position=381 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0 @393
+    v1 = GetModuleVariable variable=g1 @397
+    v2 = CheckInitialized v1 name="held" @397
+    v3 = Builtin builtin=GlobalThis @403
+    v4 = PropGet v3 key="value" [isFreeName] @403
+    v5 = ToBoolean v4 @403
+    Branch v5 -> taken b1(| 0), notTaken b2(| 0) @403
+  b1(v6):
+    v7 = GetModuleVariable variable=g1 @411
+    v8 = CheckInitialized v7 name="held" @411
+    Jump -> next b3(v8) @411
+  b2(v9):
+    v10 = Integer integer=1 @418
+    Jump -> next b3(v10) @418
+  b3(v11):
+    v12 = Construct v0, -, v2, v11 calleeName="Box" @393 @389
+    v13 = Builtin builtin=GlobalThis @422
+    v14 = PropGet v13 key="print" [isFreeName] @422
+    v15 = Builtin builtin=Atomics @428
+    v16 = Builtin builtin=AtomicsExchange @428
+    v17 = Builtin builtin=GlobalThis @445
+    v18 = PropGet v17 key="other" [isFreeName] @445
+    v19 = String string="a" @452
+    v20 = Builtin builtin=GlobalThis @457
+    v21 = PropGet v20 key="value" [isFreeName] @457
+    v22 = Call v16, v15, v18, v19, v21 calleeName="Atomics.exchange" @436
+    v23 = Call v14, -, v22 calleeName="print" @422
+    v24 = Undefined @422
+    Return v24 @422
+}

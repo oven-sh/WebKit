@@ -28,6 +28,7 @@
 
 #include "Collector.h"
 #include "JSCInlines.h"
+#include "VMGroup.h"
 #include <wtf/TZoneMallocInlines.h>
 
 
@@ -79,6 +80,13 @@ void SpaceTimeMutatorScheduler::beginCollection()
     m_bytesAllocatedThisCycleAtTheEnd = 
         Options::concurrentGCMaxHeadroom() *
         std::max<double>(m_bytesAllocatedThisCycleAtTheBeginning, m_collector.totalMaxEdenSize());
+
+    if (!threadsEnabled())
+        return;
+    // Threads that often wait leave enough of the cores to the markers. They are only stopped once marking has fallen behind.
+    JSC::Heap& heap = m_collector.heap();
+    if (VMGroup* group = heap.vm().group(); group && group->hasThreads())
+        m_bytesAllowedWithoutStops = std::min<double>(std::max<size_t>(heap.sizeAfterLastFullCollection() / 4, 8 * MB), maxHeadroom() / 2);
 }
 
 void SpaceTimeMutatorScheduler::didStop()
@@ -113,6 +121,8 @@ MonotonicTime SpaceTimeMutatorScheduler::timeToStop()
         return MonotonicTime::now();
     case Resumed: {
         Snapshot snapshot(*this);
+        if (bytesSinceBeginningOfCycle(snapshot) < m_bytesAllowedWithoutStops)
+            return MonotonicTime::infinity();
         if (!shouldBeResumed(snapshot))
             return snapshot.now();
         return snapshot.now() - elapsedInPeriod(snapshot) + m_period;

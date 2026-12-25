@@ -21,6 +21,7 @@
 #include "AOTTypedArrayKinds.h"
 #include "AOTWalkKnown.h"
 #include "AOTWalkListReadsInLoops.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
 #include <algorithm>
 #include <optional>
@@ -65,7 +66,7 @@ void hoistInvariants(Walker& walker, BlockID inputHead, const LoopPreview& previ
         operation.forEachOperand([&](ValueID operand, uint32_t) {
             takesOnlyWhatStandsInFront &= operand.index() < head.firstParameter().index() || hoisted.contains(operand);
         });
-        if (takesOnlyWhatStandsInFront && !readsFieldOfScopeThatTurnsStoreForLoopInvariants(operation, preview) && findsSameInEveryTurnForLoopInvariants(walker.program(), operation, preview.effects)) {
+        if (takesOnlyWhatStandsInFront && !isSharedOperation(walker, operation.id()) && !readsFieldOfScopeThatTurnsStoreForLoopInvariants(operation, preview) && findsSameInEveryTurnForLoopInvariants(walker.program(), operation, preview.effects)) {
             walker.walkStretch(inputHead, place, place + 1);
             hoisted.append(operation.id());
             continue;
@@ -189,6 +190,8 @@ Walker::ProofsHoldEverywhere::~ProofsHoldEverywhere()
 void Walker::openLoop(OpenLoop&& loop)
 {
     loop.pollInFront = std::exchange(m_pollInFrontOfLoopBeingEntered, { });
+    if (hasThreads()) [[unlikely]]
+        loop.earlyAccesses = SharedAccesses::earlyAccessesOfLoopBeingEntered(*this);
     uint32_t place = static_cast<uint32_t>(m_openLoops.size()) + 1;
     Frame& frame = m_frames[loop.frame];
     if (frame.placesOfOpenLoops.isEmpty())
@@ -1668,6 +1671,8 @@ bool Walker::isCarriedFieldOfDoubles(Reference value) const
 
 void Walker::requestCarriedField(Reference object, PropertyKeyID key, Reference before, VariableID staticField, Reference stored)
 {
+    if (accessesSharedState() || isInBurst(*this))
+        return;
     if (!before || !before.isValue() || m_code.isConstant(before.id()) || m_isBuildingInPlace || isUnderHandler() || hasStringsInBuilders() || !has(Mechanism::LoopInvariants) || !has(Mechanism::Folding))
         return;
     ValueID read = underlyingCellOf(m_code, before.id());
@@ -1728,6 +1733,8 @@ static constexpr uint8_t someStoredSlotWasRefused = 1 << 3;
 
 bool Walker::canTestStoredSlotBeforeLoop(Reference object, PropertyKeyID key, IterationPurity purity)
 {
+    if (accessesSharedState() && !isInBurst(*this))
+        return false;
     std::optional<uint32_t> place = key && object.isValue() ? specializedOpenLoop(purity) : std::nullopt;
     if (!place || !isInvariantInLoop(*place, object) || typeOf(object) != ownTypeOf(object) || m_openLoops[*place].firstReloadBlock)
         return false;
@@ -2414,6 +2421,8 @@ std::optional<Walker::CarriedUpdate> Walker::findCarriedUpdate(ValueID read, Val
 
 void Walker::carryUpdate(ValueID read, ValueID store, Reference array, Reference key, Reference bits)
 {
+    if (isInBurst(*this))
+        return;
     if (!array || !array.isValue() || !key || !key.isValue() || !bits || !bits.isValue() || hasFailed() || isUnreachable())
         return;
     if (representationOf(key) != Representation::Int32 || representationOf(bits) != Representation::Int32)
@@ -2473,6 +2482,7 @@ void Walker::carryReadElement(const BodyValue& read, Reference array, Reference 
 
 void Walker::carryElement(const RecurringAccess& access, const BodyValue& store, Reference array, Reference stored, bool mayRequest)
 {
+    mayRequest &= !isInBurst(*this);
     const ElementRecurrences& recurrences = elementRecurrences();
     const RecurringAccess* recurrence = &access;
     std::span<const RecurringAccess> reads = std::ranges::equal_range(recurrences.reads, keyOfRecurrence(*recurrence), { }, keyOfRecurrence);
@@ -2594,6 +2604,9 @@ void Walker::carryViewElement(const BodyValue& store, Reference view, Reference 
         }
     }
     if (!readInLoop)
+        return;
+    // The loop would never see what another thread stores there.
+    if (hasThreads() && facts().sharing().ofOperation(currentFunction(), index, readInLoop) != Sharing::Confined)
         return;
     auto isForRead = [&](const CarriedResult& requested) { return requested.isViewElement && requested.site == readInLoop; };
     BlockID inputHead = m_frames[loop.frame].index->loop(loop.loop).head;
@@ -3077,6 +3090,12 @@ std::optional<uint32_t> Walker::outermostLoopForBuiltinPreheaderRead()
     ofFirstRead.mayCollect = true;
     std::optional<uint32_t> outermost = outermostLoopToLookUpInFrontOf({ }, ofFirstRead);
     return outermost == specialized ? outermost : std::nullopt;
+}
+
+Reference Walker::buildAnewInFrontOfOpenLoop(uint32_t indexOfLoop, Draft&& draft, const Effects& effects)
+{
+    SetForScope buildInPlaceScope(m_isBuildingInPlace, true);
+    return buildInFrontOfOpenLoop(indexOfLoop, WTF::move(draft), &effects);
 }
 
 void Walker::holdLookupInFrontAgainstLookupInTurn(Reference believed, Draft&& lookedUpAgain, const Effects& ofLookup, ProofSource source)

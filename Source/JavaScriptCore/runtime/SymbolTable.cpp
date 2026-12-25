@@ -123,6 +123,7 @@ SymbolTableEntry* SymbolTable::entryFor(const ConcurrentJSLocker& locker, ScopeO
 
 SymbolTable* SymbolTable::cloneScopePart(VM& vm, PropagateCloneInvalidationToOriginal propagateCloneInvalidationToOriginal)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     SymbolTable* result = SymbolTable::create(vm);
     
     result->m_usesSloppyEval = m_usesSloppyEval;
@@ -418,6 +419,10 @@ void SymbolTable::setCachedEntries(Decoder& decoder, const CachedSymbolTable* re
 
 void SymbolTable::materializeCachedEntries()
 {
+    EngineLocker codeLocker { EngineLock::Code };
+    SharedStateLocker threadLocker { m_lock.forThreads() };
+    if (threadsEnabled() && !m_cachedEntries) [[unlikely]]
+        return;
     ASSERT(m_cachedEntries && m_map.isEmpty());
     VM& vm = this->vm();
     // Decoding atomizes keys (and may swap JSString contents to atoms): mutator only, and not from inside a GC phase

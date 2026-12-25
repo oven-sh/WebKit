@@ -27,6 +27,7 @@
 
 #if ENABLE(AOT)
 #include <JavaScriptCore/AOTPropertyWalk.h>
+#include <JavaScriptCore/ThreadRestriction.h>
 #endif
 #include <JavaScriptCore/ArrayBufferView.h>
 #include <JavaScriptCore/BigIntObject.h>
@@ -742,7 +743,7 @@ protected:
                 // objects have been handled. If we reach this point and
                 // the input is not an Object object then we should throw
                 // a DataCloneError.
-                bool isPlainObject = inObject->classInfo() == JSFinalObject::info() || inObject->classInfo() == ObjectPrototype::info();
+                bool isPlainObject = inObject->classInfo() == JSFinalObject::info() || inObject->classInfo() == ObjectPrototype::info() || (isRestrictedToThread(inObject) && is<JSFinalObject>(*inObject));
 #if ENABLE(AOT)
                 isPlainObject |= AOT::PropertyWalk::isCompiledObject(inObject);
 #endif

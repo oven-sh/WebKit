@@ -249,6 +249,7 @@ private:
             && operation->m_children[0] == key.children[0] && operation->m_children[1] == key.children[1] && operation->m_children[2] == key.children[2];
     }
     static bool matches(const NumberingKeyOfPurePatch&, const Entry&);
+    bool isEndedBySuspension(const Operation* operation) const { return operation->isNarrowReference() || m_mayResumeOnOtherThread; }
     static bool isAddressInFrame(const Operation* operation)
     {
         if (operation->m_owner)
@@ -285,7 +286,7 @@ private:
                 if (!operation->has(OperationFlag::ReadsImmutableHeap) && entry.clock <= m_timeOfLastWrite && entry.clock <= timeOfLastWriteTo(operation->heap()))
                     return { };
             }
-            if (operation->isNarrowReference() && entry.clock <= m_timeOfLastSuspension)
+            if (entry.clock <= m_timeOfLastSuspension && isEndedBySuspension(operation))
                 return { };
             return { operation, link <= m_endOfInheritedEntries };
         }
@@ -337,6 +338,7 @@ private:
     Arena& m_arena;
     const HeapTree& m_heapTree;
     const bool m_savesFrameOnSuspend;
+    const bool m_mayResumeOnOtherThread;
     ArenaVector<Entry> m_log;
     ArenaVector<uint32_t> m_buckets;
     uint32_t m_floor { 0 };

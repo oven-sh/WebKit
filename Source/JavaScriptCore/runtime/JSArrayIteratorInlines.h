@@ -56,6 +56,9 @@ ALWAYS_INLINE std::optional<uint32_t> JSArrayIterator::nextWithAdvance()
 
 ALWAYS_INLINE bool JSArrayIterator::next(JSGlobalObject* globalObject, JSValue& value)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return nextOfArrayLike(globalObject, value);
+
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
