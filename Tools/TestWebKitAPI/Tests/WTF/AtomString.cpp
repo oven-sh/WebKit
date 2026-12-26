@@ -29,6 +29,9 @@
 #include <array>
 #include <atomic>
 #include <numbers>
+#include <wtf/MonotonicTime.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/NumberOfCores.h>
 #include <wtf/Threading.h>
 #include <wtf/Vector.h>
 #include <wtf/text/AtomString.h>
@@ -856,6 +859,131 @@ TEST(WTF, RegisteredSymbolOwnsItsCharacters)
     external = nullptr;
     EXPECT_EQ(destroyed, 1u);
     EXPECT_TRUE(equal(symbol.ptr(), text.span8()));
+}
+
+enum class ThreadsHaveVM : bool { No, Yes };
+
+// Four threads copy the string until it is immortal or the time is over.
+static bool becomesImmortal(StringImpl& string, Seconds time, ThreadsHaveVM threadsHaveVM = ThreadsHaveVM::Yes)
+{
+    auto deadline = MonotonicTime::now() + time;
+    unsigned refCount = string.refCount();
+    Vector<Ref<Thread>> threads;
+    for (unsigned i = 0; i < 4; ++i) {
+        threads.append(Thread::create("ContendForRefCount"_s, [&] {
+            if (threadsHaveVM == ThreadsHaveVM::Yes)
+                StringImpl::didCreateVMOnThisThread();
+            while (!string.isStatic() && MonotonicTime::now() < deadline) {
+                for (unsigned j = 0; j < 1000; ++j)
+                    Ref copy { string };
+            }
+        }));
+    }
+    for (auto& thread : threads)
+        thread->waitForCompletion();
+    EXPECT_TRUE(string.isStatic() || string.refCount() == refCount);
+    return string.isStatic();
+}
+
+TEST(WTF, ContendedNameBecomesImmortal)
+{
+    // Threads that take turns on one core do not meet.
+    if (WTF::numberOfProcessorCores() < 2)
+        return;
+
+    String longest { Vector<Latin1Character>(FillWith { }, 64, Latin1Character('c')).span() };
+    EXPECT_TRUE(becomesImmortal(*AtomString { longest.span8() }.impl(), 30_s));
+    EXPECT_TRUE(AtomStringImpl::lookUp(longest.span8()));
+
+    EXPECT_TRUE(becomesImmortal(SymbolRegistry::symbolForKey(*longest.impl()).get(), 30_s));
+    EXPECT_TRUE(SymbolRegistry::lookUp(*longest.impl()));
+}
+
+TEST(WTF, ImmortalAtomsAreFoundAmongThreads)
+{
+    for (unsigned i = 0; i < 2; ++i)
+        Thread::create("CreateVM"_s, [] { StringImpl::didCreateVMOnThisThread(); })->waitForCompletion();
+
+    // More atoms than the cache in front of the table has slots.
+    static NeverDestroyed<Vector<TextOfAtom>> texts;
+    for (unsigned i = texts->size(); i < 10000; ++i)
+        texts->append(TextOfAtom { makeString("cached"_s, i).span8() });
+    auto atoms = texts->map([](auto& text) {
+        WTF::HashTranslatorCharBuffer<Latin1Character> buffer { text.characters.span() };
+        return AtomStringImpl::addImmortalWithoutCopying(buffer);
+    });
+    // LeakSanitizer finds the atoms by this.
+    static NeverDestroyed<Vector<Ref<AtomStringImpl>>> heldAtoms { atoms };
+    EXPECT_EQ(heldAtoms->size(), atoms.size());
+
+    std::atomic<unsigned> failureCount { 0 };
+    Vector<Ref<Thread>> threads;
+    for (unsigned i = 0; i < 4; ++i) {
+        threads.append(Thread::create("FindImmortalAtoms"_s, [&] {
+            for (size_t j = 0; j < atoms.size(); ++j) {
+                auto& text = texts.get()[j];
+                auto check = [&](const AtomStringImpl* atom) { failureCount += atom != atoms[j].ptr(); };
+                String string { text.characters.span() };
+                check(AtomString { text.characters.span() }.impl());
+                check(AtomString { text.characters16.span() }.impl());
+                check(AtomString { string }.impl());
+                check(AtomString { String { text.characters16.span() } }.impl());
+                check(text.atomOfSubstring().impl());
+                check(text.atomOf16BitSubstring().impl());
+                check(AtomStringImpl::lookUp(text.characters.span()).get());
+                check(AtomStringImpl::lookUp(text.characters16.span()).get());
+                check(AtomStringImpl::lookUp(string.impl()).get());
+            }
+        }));
+    }
+    for (auto& thread : threads)
+        thread->waitForCompletion();
+    EXPECT_EQ(failureCount.load(), 0u);
+}
+
+TEST(WTF, OtherContendedStringStaysCounted)
+{
+    AtomString tooLong { Vector<Latin1Character>(FillWith { }, 65, Latin1Character('c')).span() };
+    EXPECT_FALSE(becomesImmortal(*tooLong.impl(), 50_ms));
+
+    String notAtom = makeString("contended"_s, 1);
+    EXPECT_FALSE(becomesImmortal(*notAtom.impl(), 50_ms));
+    EXPECT_FALSE(becomesImmortal(SymbolImpl::create(*notAtom.impl()).get(), 50_ms));
+
+    AtomString ofThreadsWithoutVM { makeString("contended"_s, 2) };
+    EXPECT_FALSE(becomesImmortal(*ofThreadsWithoutVM.impl(), 50_ms, ThreadsHaveVM::No));
+}
+
+TEST(WTF, AtomStringBecomesImmortalWhileOtherThreadsDropIt)
+{
+    if (WTF::numberOfProcessorCores() < 2)
+        return;
+
+    // Nothing else holds the atom of the text, so it also dies and is made again until it is immortal.
+    constexpr unsigned textCount = 200;
+    auto deadline = MonotonicTime::now() + 5_s;
+    std::atomic<unsigned> number { 0 };
+    std::atomic<unsigned> failureCount { 0 };
+    Vector<Ref<Thread>> threads;
+    for (unsigned i = 0; i < 4; ++i) {
+        threads.append(Thread::create("DropImmortalAtom"_s, [&] {
+            StringImpl::didCreateVMOnThisThread();
+            for (unsigned current = number; current < textCount && MonotonicTime::now() < deadline + (current ? 0_s : 25_s); current = number) {
+                String text = makeString("dropped"_s, current);
+                AtomString atom { text.span8() };
+                for (unsigned j = 0; j < 20; ++j)
+                    Ref copy { *atom.impl() };
+                if (!equal(atom.impl(), text.span8()) || AtomStringImpl::lookUp(text.span8()) != atom.impl())
+                    ++failureCount;
+                if (atom.impl()->isStatic())
+                    number.compare_exchange_strong(current, current + 1);
+            }
+        }));
+    }
+    for (auto& thread : threads)
+        thread->waitForCompletion();
+    EXPECT_EQ(failureCount.load(), 0u);
+    EXPECT_GT(number.load(), 0u);
 }
 
 #endif // USE(BUN_JSC_ADDITIONS)

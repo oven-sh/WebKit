@@ -337,8 +337,11 @@ private:
     static constexpr uint64_t s_refCountIncrementBits = State(s_refCountIncrement, 0).bits();
 
 #if USE(BUN_JSC_ADDITIONS)
-    // The part of deref() that is not inlined: for the reference that may be the last one.
+    // The part of deref() that is not inlined: for the reference that may be the last one, and for a count that another
+    // thread has just written.
     WTF_EXPORT_PRIVATE static void derefSlowCase(StringImpl*);
+    void didContendForRefCount();
+    static std::atomic<size_t> s_numberOfThreadsThatCreatedVM;
 #endif
 
     // Create a normal 8-bit string with internal storage (BufferInternal).
@@ -546,6 +549,9 @@ public:
     // For a string over characters that live as long as the process, while only its maker has it. From here on it is a
     // static string: it is never counted and never destroyed.
     void setIsImmortal() { m_state.exchangeOr(State { s_refCountFlagIsStaticString, 0 }.bits()); }
+    // Once two threads have called this, an atom or a registered symbol whose count they contend for may become immortal.
+    WTF_EXPORT_PRIVATE static void didCreateVMOnThisThread();
+    static bool haveSeveralThreadsCreatedVM() { return s_numberOfThreadsThatCreatedVM.load(std::memory_order_relaxed) > 1; }
 #endif
 
 private:
@@ -1380,7 +1386,12 @@ inline void StringImpl::setHash(unsigned hash) const
     // in the low bits because it makes them slightly more efficient to access.
     // So, we shift left and right when setting and getting our hash code.
 
+#if USE(BUN_JSC_ADDITIONS)
+    // Other threads may have hashed the string, made it an atom and made that immortal since the caller found no hash.
+    ASSERT(!isStatic() || hasHash());
+#else
     ASSERT(!isStatic());
+#endif
     // Multiple clients assume that StringHasher is the canonical string hash function.
     ASSERT(hash == (is8Bit() ? StringHasher::computeHashAndMaskTop8Bits(span8()) : StringHasher::computeHashAndMaskTop8Bits(span16())));
     ASSERT(!(hash & (s_flagMask << (8 * sizeof(hash) - s_flagCount)))); // Verify that enough high bits are empty.
@@ -1484,17 +1495,16 @@ inline void StringImpl::deref()
     STRING_STATS_DEREF_STRING(*this);
 
 #if USE(BUN_JSC_ADDITIONS)
-    // A static string is not counted. A string with one reference skips the atomic subtract below: derefSlowCase()
-    // destroys it as it is, unless it is of a kind that a table can still find.
+    // A static string is not counted. A string with one reference skips the atomic write: derefSlowCase() destroys it
+    // as it is, unless it is of a kind that a table can still find. The write is a compare-exchange and not a subtract
+    // because its failure tells that another thread is at the same count, while this one still holds its reference.
     auto currentState = state<MemoryOrder::Relaxed>();
     if (currentState.isStatic())
         return;
-    if (currentState.hasOneRef()) {
+    uint64_t bits = currentState.bits();
+    if (currentState.hasOneRef() || m_state.compareExchangeStrong<MemoryOrder::Release>(bits, bits - s_refCountIncrementBits) != bits)
         derefSlowCase(this);
-        return;
-    }
-#endif
-
+#else
 #if TSAN_ENABLED
     if (isStatic())
         return;
@@ -1505,10 +1515,6 @@ inline void StringImpl::deref()
     if (!oldState.hasOneRef())
         return;
 
-#if USE(BUN_JSC_ADDITIONS)
-    // The same call as above, so that the inlined code has one call: derefSlowCase() finds the count at zero.
-    derefSlowCase(this);
-#else
     StringImpl::destroy(this);
 #endif
 }

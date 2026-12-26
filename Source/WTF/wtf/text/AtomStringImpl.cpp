@@ -50,9 +50,68 @@ static ALWAYS_INLINE AtomStringTable& atomStringTable()
     return table.get();
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+
+// Threads that make the same names at run time ask the same shard for them, and wait for its lock. An immortal atom is the
+// atom of its text for good, so once there are several threads with a VM it is kept where it is found without a lock: in
+// one of two slots that its hash names. Only the atoms that the table has answered with get here, and any may be dropped.
+static constinit std::array<std::atomic<AtomStringImpl*>, 8192> immortalAtomCache { };
+
+static ALWAYS_INLINE RefPtr<AtomStringImpl> findInImmortalAtomCacheOrTable(unsigned hash, NOESCAPE const auto& isEqual, NOESCAPE const auto& askTable)
+{
+    size_t index = hash % immortalAtomCache.size();
+    for (size_t way = 0; way < 2; ++way) {
+        SUPPRESS_UNCOUNTED_LOCAL auto* cached = immortalAtomCache[index ^ way].load(std::memory_order_acquire);
+        if (cached && cached->existingHash() == hash && isEqual(cached))
+            return cached;
+    }
+
+    RefPtr<AtomStringImpl> atom = askTable();
+    if (atom && atom->isStatic()) {
+        SUPPRESS_UNCOUNTED_LOCAL auto* displaced = immortalAtomCache[index].exchange(atom.get(), std::memory_order_acq_rel);
+        // An atom that was in its second slot is dropped. One that nobody asks for would go back and forth for good.
+        if (displaced && displaced != atom.get() && displaced->existingHash() % immortalAtomCache.size() == index)
+            immortalAtomCache[index ^ 1].store(displaced, std::memory_order_release);
+    }
+    return atom;
+}
+
+enum class IfAbsent : bool { ReturnNull, Add };
+
+template<typename T, typename HashTranslator>
+static NEVER_INLINE RefPtr<AtomStringImpl> findAmongThreads(const T& value, IfAbsent ifAbsent)
+{
+    return findInImmortalAtomCacheOrTable(HashTranslator::hash(value), [&](StringImpl* atom) {
+        return HashTranslator::equal(AtomStringTable::StringEntry { atom }, value);
+    }, [&]() -> RefPtr<AtomStringImpl> {
+        if (ifAbsent == IfAbsent::Add)
+            return atomStringTable().add<T, HashTranslator>(value);
+        return atomStringTable().lookUp<T, HashTranslator>(value);
+    });
+}
+
+static NEVER_INLINE RefPtr<AtomStringImpl> findExistingAmongThreads(StringImpl& string, IfAbsent ifAbsent)
+{
+    return findInImmortalAtomCacheOrTable(string.hash(), [&](StringImpl* atom) {
+        return equal(*atom, string);
+    }, [&]() -> RefPtr<AtomStringImpl> {
+        if (ifAbsent == IfAbsent::ReturnNull)
+            return atomStringTable().lookUp(string);
+        return atomStringTable().addExisting(string, [](StringImpl& entry) {
+            entry.setIsAtom(true);
+        });
+    });
+}
+
+#endif // USE(BUN_JSC_ADDITIONS)
+
 template<typename T, typename HashTranslator>
 static inline Ref<AtomStringImpl> addToStringTable(const T& value)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    if (StringImpl::haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findAmongThreads<T, HashTranslator>(value, IfAbsent::Add).releaseNonNull();
+#endif
     return atomStringTable().add<T, HashTranslator>(value);
 }
 
@@ -431,6 +490,8 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(StringImpl& string)
 #if USE(BUN_JSC_ADDITIONS)
     if (!ownsCharacters(string)) [[unlikely]]
         return addCopyOfCharacters(string);
+    if (haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findExistingAmongThreads(string, IfAbsent::Add).releaseNonNull();
 #endif
 
     return atomStringTable().addExisting(string, [](StringImpl& entry) {
@@ -454,6 +515,8 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(Ref<StringImpl>&& string)
 #if USE(BUN_JSC_ADDITIONS)
     if (!ownsCharacters(string.get())) [[unlikely]]
         return addCopyOfCharacters(string.get());
+    if (haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findExistingAmongThreads(string.get(), IfAbsent::Add).releaseNonNull();
 #endif
 
     return atomStringTable().addExisting(WTF::move(string), [](StringImpl& entry) {
@@ -488,6 +551,10 @@ RefPtr<AtomStringImpl> AtomStringImpl::lookUpSlowCase(StringImpl& string)
     if (!string.length())
         return uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
 
+#if USE(BUN_JSC_ADDITIONS)
+    if (haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findExistingAmongThreads(string, IfAbsent::ReturnNull);
+#endif
     return atomStringTable().lookUp(string);
 }
 
@@ -548,12 +615,20 @@ RefPtr<AtomStringImpl> AtomStringImpl::fromUTF8(const char* characters)
 RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const Latin1Character> characters)
 {
     Latin1Buffer buffer { characters };
+#if USE(BUN_JSC_ADDITIONS)
+    if (haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findAmongThreads<Latin1Buffer, Latin1BufferTranslator>(buffer, IfAbsent::ReturnNull);
+#endif
     return atomStringTable().lookUp<Latin1Buffer, Latin1BufferTranslator>(buffer);
 }
 
 RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const char16_t> characters)
 {
     UTF16Buffer buffer { characters };
+#if USE(BUN_JSC_ADDITIONS)
+    if (haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findAmongThreads<UTF16Buffer, UTF16BufferTranslator>(buffer, IfAbsent::ReturnNull);
+#endif
     return atomStringTable().lookUp<UTF16Buffer, UTF16BufferTranslator>(buffer);
 }
 

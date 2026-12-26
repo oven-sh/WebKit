@@ -28,6 +28,8 @@
 #include "wtf/DebugHeap.h"
 #include <wtf/text/StringImpl.h>
 
+#include <wtf/HashFunctions.h>
+#include <wtf/Lock.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/SIMDUTF.h>
@@ -178,10 +180,69 @@ NEVER_INLINE void StringImpl::destroy(StringImpl* stringImpl)
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-// deref() comes here for the reference that may be the last one, in one of two states. Either it has counted the
-// reference down and the count is zero: nothing can raise it again, and the string is destroyed. Or it loaded a
-// count of one, which is the caller's reference, and left the count alone. Then the one load below decides, because
-// the count and the kind of the string are in the same word.
+// Atoms and registered symbols are the process's. Threads that run the same program use the same ones as property names,
+// and each copy of a name writes its count: eight threads in Object.entries() spend their time moving that cache line.
+// So a name whose count threads keep meeting at becomes immortal. It is not counted from then on, and it is never freed.
+//
+// That is for short names, and up to a number of bytes for the process. Any other stays counted, which is slower and as
+// correct.
+static constexpr unsigned maxLengthOfImmortalName = 64;
+static constinit std::atomic<int> bytesLeftForImmortalNames { 4 * 1024 * 1024 };
+
+// A thread looks at one in so many of its meetings: a prime, so that a loop over a few names comes to each of them.
+static constexpr uint8_t contentionSamplingPeriod = 13;
+// Zero on a thread without a VM. The collector and the compilers drop names too, but not over and over.
+static constinit thread_local uint8_t contentionsUntilSample { 0 };
+constinit std::atomic<size_t> StringImpl::s_numberOfThreadsThatCreatedVM { 0 };
+
+void StringImpl::didCreateVMOnThisThread()
+{
+    if (contentionsUntilSample)
+        return;
+    contentionsUntilSample = contentionSamplingPeriod;
+    s_numberOfThreadsThatCreatedVM.fetch_add(1, std::memory_order_relaxed);
+}
+
+NEVER_INLINE void StringImpl::didContendForRefCount()
+{
+    if (!contentionsUntilSample || --contentionsUntilSample)
+        return;
+    contentionsUntilSample = contentionSamplingPeriod;
+    if (!haveSeveralThreadsCreatedVM() || bytesLeftForImmortalNames.load(std::memory_order_relaxed) <= 0)
+        return;
+
+    // Any other symbol is of one VM.
+    if (isSymbol() && !uncheckedDowncast<SymbolImpl>(*this).isRegistered())
+        return;
+    // A buffer that a string owns can be much larger than its length.
+    SUPPRESS_UNCOUNTED_LOCAL const StringImpl* holder = bufferOwnership() == BufferSubstring ? substringBuffer() : this;
+    if (holder->bufferOwnership() != BufferInternal || holder->length() > maxLengthOfImmortalName)
+        return;
+
+    // Threads also meet by chance, at a key of the data that they were all given. The first sample is only noted.
+    static constinit std::array<std::atomic<unsigned>, 4096> sampledNames { };
+    unsigned sample = PtrHash<StringImpl*>::hash(this);
+    if (sampledNames[sample % sampledNames.size()].exchange(sample, std::memory_order_relaxed) != sample)
+        return;
+
+    // The flag is in the word of the count, and with it the count is neither one nor zero. So a ref(), tryRef() or deref()
+    // that has not seen it yet may still write the count, but cannot take the string for dead.
+    if (State::fromBits(m_state.exchangeOr<MemoryOrder::Relaxed>(State { s_refCountFlagIsStaticString, 0 }.bits())).isStatic())
+        return;
+    size_t size = (holder != this ? sizeof(RegisteredSymbolImpl) : 0) + sizeof(StringImpl) + (holder->length() << !holder->is8Bit());
+    bytesLeftForImmortalNames.fetch_sub(static_cast<int>(size), std::memory_order_relaxed);
+
+#if ASAN_ENABLED
+    // LeakSanitizer cannot read the packed pointers of the tables.
+    static Lock lock;
+    static NeverDestroyed<Vector<StringImpl*>> names;
+    Locker locker { lock };
+    names->append(this);
+#endif
+}
+
+// deref() comes here with the caller's reference still counted. Either it loaded a count of one, or another thread wrote
+// the state behind its load. The one load below decides, because the count and the kind of the string are in the same word.
 //
 // A thread gets a reference from a thread that holds one, or from a table. The atom table and the symbol registry
 // hold their strings without a reference, and tryRef() takes one for whoever looks up the text, unless the count is
@@ -194,14 +255,14 @@ NEVER_INLINE void StringImpl::destroy(StringImpl* stringImpl)
 NEVER_INLINE void StringImpl::derefSlowCase(StringImpl* stringImpl)
 {
     auto currentState = stringImpl->state<MemoryOrder::Relaxed>();
-    ASSERT(!currentState.isStatic());
-    if (currentState.hasAtLeastOneRef()) {
-        // The caller's reference is still counted.
-        if (!currentState.hasOneRef() || (currentState.hashAndFlags & s_hashMaskStringKind)) {
-            auto oldState = State::fromBits(stringImpl->m_state.exchangeSub<MemoryOrder::Release>(s_refCountIncrementBits));
-            if (!oldState.hasOneRef())
-                return;
-        }
+    ASSERT(currentState.refCountValue());
+    bool isAtomOrSymbol = currentState.hashAndFlags & s_hashMaskStringKind;
+    if (!currentState.hasOneRef() || isAtomOrSymbol) {
+        if (!currentState.hasOneRef() && isAtomOrSymbol) [[unlikely]]
+            stringImpl->didContendForRefCount();
+        auto oldState = State::fromBits(stringImpl->m_state.exchangeSub<MemoryOrder::Release>(s_refCountIncrementBits));
+        if (!oldState.hasOneRef())
+            return;
     }
 
     destroy(stringImpl);
