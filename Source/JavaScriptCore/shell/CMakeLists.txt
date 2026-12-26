@@ -4,13 +4,7 @@ list(TRANSFORM JavaScriptCore_AOT_TEST_SOURCES PREPEND ../ OUTPUT_VARIABLE aotTe
 list(TRANSFORM JavaScriptCore_AOT_STAND_IN_HOST_TEST_SOURCES PREPEND ../ OUTPUT_VARIABLE aotStandInHostTestSources)
 list(APPEND aotTestSources ${JavaScriptCore_AOT_SCHEMA_GENERATED_TEST_SOURCES})
 
-# A static JavaScriptCore leaves the table of built-ins to the program that links it. Compiled once, for all of them.
 if (ENABLE_STATIC_JSC)
-    add_library(aot-builtin-table-obj OBJECT ${JavaScriptCore_AOT_BUILTIN_TABLE_DATA_SOURCES})
-    target_include_directories(aot-builtin-table-obj PRIVATE $<TARGET_PROPERTY:JavaScriptCore,INCLUDE_DIRECTORIES>)
-    target_compile_definitions(aot-builtin-table-obj PRIVATE $<TARGET_PROPERTY:JavaScriptCore,COMPILE_DEFINITIONS>)
-    target_compile_options(aot-builtin-table-obj PRIVATE $<TARGET_PROPERTY:JavaScriptCore,COMPILE_OPTIONS>)
-    add_dependencies(aot-builtin-table-obj JavaScriptCore)
     set(aotBuiltinTableObjects $<TARGET_OBJECTS:aot-builtin-table-obj>)
     list(APPEND aotProgramSources ${aotBuiltinTableObjects})
 endif ()
@@ -352,6 +346,13 @@ if (DEVELOPER_MODE OR ENABLE_BUN_TEST_PROGRAMS)
         ${JAVASCRIPTCORE_DIR}/wasm/debugger/tests
     )
     set(testwasmdebugger_FRAMEWORKS ${jsc_FRAMEWORKS})
+
+    if (USE_EXTERNAL_MIMALLOC)
+        foreach (_program testapi testRegExp testdfg testwasmdebugger)
+            list(APPEND ${_program}_SOURCES ExternalMimallocShims.cpp)
+            list(APPEND ${_program}_LIBRARIES $<TARGET_OBJECTS:mimalloc-obj>)
+        endforeach ()
+    endif ()
 
     WEBKIT_EXECUTABLE_DECLARE(testapi)
     WEBKIT_EXECUTABLE_DECLARE(testRegExp)
