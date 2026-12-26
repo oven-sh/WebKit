@@ -127,6 +127,7 @@ public:
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     void gpuProcessExited();
     void showMediaCapturePermissionPrompt(MediaPermissionPromptCustomization&&, UserMediaPermissionRequestProxy::PromptResultHandler&&);
+    void showScreenCapturePermissionPrompt(CompletionHandler<void(std::optional<UserMediaDisplayCapturePromptType>)>&&);
 #endif
 
     void captureStateChanged(WebCore::MediaProducerMediaStateFlags oldState, WebCore::MediaProducerMediaStateFlags newState);
@@ -274,9 +275,9 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebKit::UserMediaPermissionRequestManagerProxy::RequestAction> {
-    static String toString(const WebKit::UserMediaPermissionRequestManagerProxy::RequestAction type)
+    static RefPtr<StringImpl> toString(const WebKit::UserMediaPermissionRequestManagerProxy::RequestAction type)
     {
-        return convertEnumerationToString(type);
+        return convertEnumerationToString(type).releaseImpl();
     }
 };
 

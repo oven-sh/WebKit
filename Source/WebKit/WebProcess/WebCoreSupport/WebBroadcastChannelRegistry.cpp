@@ -33,6 +33,7 @@
 #include <WebCore/ContextDestructionObserverInlines.h>
 #include <WebCore/MessageWithMessagePorts.h>
 #include <WebCore/SerializedScriptValue.h>
+#include <wtf/Borrow.h>
 #include <wtf/CallbackAggregator.h>
 
 namespace WebKit {
@@ -92,11 +93,12 @@ void WebBroadcastChannelRegistry::unregisterChannel(const WebCore::PartitionedSe
         m_channelsPerOrigin.remove(channelsPerOriginIterator);
 }
 
-void WebBroadcastChannelRegistry::postMessage(const WebCore::PartitionedSecurityOrigin& origin, const String& name, WebCore::BroadcastChannelIdentifier source, Ref<WebCore::SerializedScriptValue>&& message, CompletionHandler<void()>&& completionHandler)
+void WebBroadcastChannelRegistry::postMessage(const WebCore::PartitionedSecurityOrigin& origin, const String& name, WebCore::BroadcastChannelIdentifier source, Ref<WebCore::SerializedScriptValue>&& messageMoveIn, CompletionHandler<void()>&& completionHandler)
 {
+    Ref message = WTF::move(messageMoveIn);
     auto callbackAggregator = CallbackAggregator::create(WTF::move(completionHandler));
     auto blobURLs = message->blobURLs().map([](auto& blobURL) {
-        return URL { blobURL };
+        return URL { blobURL.impl() };
     });
     // Send IPC first. postMessageLocally() consumes the SerializedScriptValue in the message, possibly on a different thread, so sending IPC afterward would be unsafe.
     if (auto clientOrigin = toClientOrigin(origin))
@@ -105,18 +107,23 @@ void WebBroadcastChannelRegistry::postMessage(const WebCore::PartitionedSecurity
     postMessageLocally(origin, name, source, WTF::move(message), WTF::move(callbackAggregator));
 }
 
-void WebBroadcastChannelRegistry::postMessageLocally(const WebCore::PartitionedSecurityOrigin& origin, const String& name, std::optional<WebCore::BroadcastChannelIdentifier> sourceInProcess, Ref<WebCore::SerializedScriptValue>&& message, Ref<WTF::CallbackAggregator>&& callbackAggregator)
+void WebBroadcastChannelRegistry::postMessageLocally(const WebCore::PartitionedSecurityOrigin& origin, const String& name, std::optional<WebCore::BroadcastChannelIdentifier> sourceInProcess, Ref<WebCore::SerializedScriptValue>&& messageMoveIn, Ref<WTF::CallbackAggregator>&& callbackAggregator)
 {
-    auto channelsPerOriginIterator = m_channelsPerOrigin.find(origin);
-    if (channelsPerOriginIterator == m_channelsPerOrigin.end())
-        return;
+    Ref message = WTF::move(messageMoveIn);
+    Vector<WebCore::BroadcastChannelIdentifier> channelIdentifiersForName;
+    {
+        Borrow channelsPerOrigin { m_channelsPerOrigin };
+        auto channelsPerOriginIterator = channelsPerOrigin->find(origin);
+        if (channelsPerOriginIterator == channelsPerOrigin->end())
+            return;
 
-    auto& channelsForOrigin = channelsPerOriginIterator->value;
-    auto channelsForOriginIterator = channelsForOrigin.find(name);
-    if (channelsForOriginIterator == channelsForOrigin.end())
-        return;
+        Borrow channelsForOrigin { channelsPerOriginIterator->value };
+        auto channelsForOriginIterator = channelsForOrigin->find(name);
+        if (channelsForOriginIterator == channelsForOrigin->end())
+            return;
 
-    const Vector channelIdentifiersForName = channelsForOriginIterator->value;
+        channelIdentifiersForName = channelsForOriginIterator->value;
+    }
 
     size_t numberOfMessagesNeeded = channelIdentifiersForName.size();
     for (auto& channelIdentifier : channelIdentifiersForName) {
@@ -124,7 +131,7 @@ void WebBroadcastChannelRegistry::postMessageLocally(const WebCore::PartitionedS
             --numberOfMessagesNeeded;
     }
 
-    for (auto& channelIdentifier : channelIdentifiersForName) {
+    for (auto& channelIdentifier : borrow(channelIdentifiersForName)) {
         if (channelIdentifier == sourceInProcess)
             continue;
         auto messageToDispatch = numberOfMessagesNeeded-- > 1 ? message->clone() : WTF::move(message);
@@ -144,11 +151,11 @@ void WebBroadcastChannelRegistry::networkProcessCrashed()
     if (!WebProcess::singleton().isBroadcastChannelEnabled())
         return;
 
-    for (auto& [origin, channelsForOrigin] : m_channelsPerOrigin) {
+    for (auto& [origin, channelsForOrigin] : borrow(m_channelsPerOrigin)) {
         auto clientOrigin = toClientOrigin(origin);
         if (!clientOrigin)
             continue;
-        for (auto& name : channelsForOrigin.keys())
+        for (auto& name : borrow(channelsForOrigin).keys())
             protect(broadcastChannelNetworkProcessConnection())->send(Messages::NetworkBroadcastChannelRegistry::RegisterChannel { *clientOrigin, name }, 0);
     }
 

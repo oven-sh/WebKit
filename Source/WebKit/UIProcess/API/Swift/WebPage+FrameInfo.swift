@@ -26,14 +26,14 @@
 public import Foundation
 
 @available(anyAppleOSAndDownlevels 26.0, *)
-@_spi_available(watchOSAndOpenSourceTBA, *)
-@_spi_available(tvOSAndOpenSourceTBA, *)
+@_spi_available(watchOSAndOpenSource 27.3, *)
+@_spi_available(tvOSAndOpenSource 27.3, *)
 extension WebPage {
     /// A type that contains information about a frame on a webpage.
     @MainActor
     @available(anyAppleOSAndDownlevels 26.0, *)
-    @_spi_available(watchOSAndOpenSourceTBA, *)
-    @_spi_available(tvOSAndOpenSourceTBA, *)
+    @_spi_available(watchOSAndOpenSource 27.3, *)
+    @_spi_available(tvOSAndOpenSource 27.3, *)
     public struct FrameInfo {
         // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
         @_spi(CrossImportOverlay)
@@ -50,6 +50,12 @@ extension WebPage {
 
         /// The frame’s security origin.
         public var securityOrigin: WKSecurityOrigin { wrapped.securityOrigin }
+
+        /// The security origin of the main frame of the webpage that contains this frame.
+        @available(TBA, *)
+        @_spi_available(watchOSAndOpenSourceTBA, *)
+        @_spi_available(tvOSAndOpenSourceTBA, *)
+        public var topOrigin: WKSecurityOrigin { wrapped.topOrigin }
 
         var wrapped: WKFrameInfo
     }

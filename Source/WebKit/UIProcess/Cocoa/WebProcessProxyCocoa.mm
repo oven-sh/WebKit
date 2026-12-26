@@ -28,9 +28,7 @@
 #include <WebCore/ServiceWorkerTypes.h>
 
 #import "AccessibilitySupportSPI.h"
-#import "CodeSigning.h"
 #import "CoreIPCAuditToken.h"
-#import "DefaultWebBrowserChecks.h"
 #import "Logging.h"
 #import "MemoryFootprintMonitor.h"
 #import "SandboxUtilities.h"
@@ -47,6 +45,7 @@
 #import <pal/Logging.h>
 #import <pal/spi/ios/MobileGestaltSPI.h>
 #import <sys/sysctl.h>
+#import <wtf/Borrow.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/Scope.h>
@@ -271,7 +270,7 @@ void WebProcessProxy::requestAXAuthenticationDecision(CoreIPCAuditToken&& reques
 void WebProcessProxy::hardwareConsoleStateChanged()
 {
     m_isConnectedToHardwareConsole = WindowServerConnection::singleton().hardwareConsoleState() == WindowServerConnection::HardwareConsoleState::Connected;
-    for (const auto& page : m_pageMap.values())
+    for (const auto& page : borrow(m_pageMap).values())
         page->activityStateDidChange(WebCore::ActivityState::IsConnectedToHardwareConsole);
 }
 #endif
@@ -292,36 +291,6 @@ void WebProcessProxy::sendAudioComponentRegistrations()
     });
 }
 #endif
-
-bool WebProcessProxy::messageSourceIsValidWebContentProcess()
-{
-    if (!hasConnection()) {
-        ASSERT_NOT_REACHED();
-        return false;
-    }
-
-#if USE(APPLE_INTERNAL_SDK)
-#if PLATFORM(IOS) || PLATFORM(VISION)
-    // FIXME(rdar://80908833): On iOS, we can only perform the below checks for platform binaries until rdar://80908833 is fixed.
-    if (!currentProcessIsPlatformBinary())
-        return true;
-#endif
-
-    // WebKitTestRunner does not pass the isPlatformBinary check, we should return early in this case.
-    if (isRunningTest(applicationBundleIdentifier()))
-        return true;
-
-    // Confirm that the connection is from a WebContent process:
-    auto [signingIdentifier, isPlatformBinary] = codeSigningIdentifierAndPlatformBinaryStatus(connection().xpcConnection());
-
-    if (!isPlatformBinary || !signingIdentifier.startsWith("com.apple.WebKit.WebContent"_s)) {
-        RELEASE_LOG_ERROR(Process, "Process is not an entitled WebContent process.");
-        return false;
-    }
-#endif
-
-    return true;
-}
 
 std::optional<audit_token_t> WebProcessProxy::auditToken() const
 {
@@ -357,7 +326,7 @@ void WebProcessProxy::createServiceWorkerDebuggable(WebCore::ServiceWorkerIdenti
 
 #if ENABLE(WK_WEB_EXTENSIONS)
     // Set the nameOverride from the extension context's inspection name so the correct name appears for the debuggable before it gets sent to clients.
-    for (auto& page : m_pageMap.values()) {
+    for (auto& page : borrow(m_pageMap).values()) {
         if (RefPtr webExtensionController = page->webExtensionController()) {
             if (RefPtr extensionContext = webExtensionController->extensionContext(url)) {
                 serviceWorkerDebuggableProxy->setNameOverride(extensionContext->backgroundWebViewInspectionName());

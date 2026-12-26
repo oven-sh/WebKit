@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "JSWebExtensionWrapper.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
@@ -127,7 +128,7 @@ JSValueRef callWithArguments(JSObjectRef callbackFunction, JSRetainPtr<JSGlobalC
     if (exception) {
         JSC::JSLockHolder lock(globalObject->vm());
         auto exceptionValue = toJS(globalObject, exception);
-        RELEASE_LOG_ERROR(Extensions, "Uncaught exception in extension callback: %" PUBLIC_LOG_STRING, makeUTF8CString(exceptionValue.toWTFString(globalObject)));
+        RELEASE_LOG_ERROR(Extensions, "Uncaught exception in extension callback: %" PUBLIC_LOG_STRING, exceptionValue.toWTFString(globalObject));
         WebCore::reportException(globalObject, exceptionValue);
     }
 
@@ -148,7 +149,7 @@ void WebExtensionCallbackHandler::reportError(const String& message)
     if (!m_rejectFunction)
         return;
 
-    RELEASE_LOG_ERROR(Extensions, "Promise rejected: %" PUBLIC_LOG_STRING, makeUTF8CString(message));
+    RELEASE_LOG_ERROR(Extensions, "Promise rejected: %" PUBLIC_LOG_STRING, message);
 
     JSValueRef messageValue = JSValueMakeString(m_globalContext.get(), toJSString(message).get());
     JSValueRef error = JSObjectMakeError(m_globalContext.get(), 1, &messageValue, nullptr);
@@ -230,14 +231,6 @@ String toString(JSContextRef context, JSValueRef value, NullStringPolicy nullStr
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-String toString(JSStringRef string)
-{
-    if (!string)
-        return nullString();
-
-    return String { utf8CString(string) };
-}
-
 JSValueRef toWindowObject(JSContextRef context, WebFrame& frame)
 {
     ASSERT(context);
@@ -256,40 +249,11 @@ JSValueRef toWindowObject(JSContextRef context, WebPage& page)
     return toWindowObject(context, page.mainWebFrame());
 }
 
-JSValueRef toJSValueRef(JSContextRef context, const String& string, NullOrEmptyString nullOrEmptyString)
-{
-    ASSERT(context);
-
-    switch (nullOrEmptyString) {
-    case NullOrEmptyString::NullStringAsNull:
-        if (string.isEmpty())
-            return JSValueMakeNull(context);
-        [[fallthrough]];
-
-    case NullOrEmptyString::NullStringAsEmptyString:
-        if (RefPtr stringRef = toJSString(string))
-            return JSValueMakeString(context, stringRef.get());
-
-        return JSValueMakeNull(context);
-    }
-}
-
 JSValueRef toJSValueRef(JSContextRef context, const URL& url, NullOrEmptyString nullOrEmptyString)
 {
     ASSERT(context);
 
     return toJSValueRef(context, url.string(), nullOrEmptyString);
-}
-
-JSObjectRef toJSError(JSContextRef context, const String& string)
-{
-    ASSERT(context);
-
-    RELEASE_LOG_ERROR(Extensions, "Exception thrown: %" PUBLIC_LOG_STRING, makeUTF8CString(string));
-
-    JSValueRef messageArgument = toJSValueRef(context, string, NullOrEmptyString::NullStringAsEmptyString);
-
-    return JSObjectMakeError(context, 1, &messageArgument, nullptr);
 }
 
 JSValueRef deserializeJSONString(JSContextRef context, const String& jsonString)
@@ -305,18 +269,6 @@ JSValueRef deserializeJSONString(JSContextRef context, const String& jsonString)
     }
 
     return JSValueMakeNull(context);
-}
-
-String serializeJSObject(JSContextRef context, JSValueRef value, JSValueRef* exception)
-{
-    ASSERT(context);
-
-    if (!value)
-        return nullString();
-
-    RefPtr string = adoptRef(JSValueCreateJSONString(context, value, 0, exception));
-
-    return toString(string.get());
 }
 
 static JSValueRef fromJSONArray(JSContextRef context, const JSON::Array& array)
@@ -351,7 +303,7 @@ static JSValueRef fromJSONObject(JSContextRef context, const JSON::Object& objec
 
     for (auto& key : object.keys()) {
         if (auto value = object.getValue(key)) {
-            RefPtr jsKey = toJSString(key);
+            RefPtr jsKey = toJSString(key.get());
             JSObjectSetProperty(context, result, jsKey.get(), fromJSON(context, value), 0, nullptr);
         }
     }
@@ -491,7 +443,7 @@ JSValueRef fromObject(JSContextRef context, HashMap<String, Protected<JSValueRef
 
     auto result = JSObjectMake(context, nullptr, nullptr);
 
-    for (auto& key : object.keys()) {
+    for (auto& key : borrow(object).keys()) {
         RefPtr jsKey = toJSString(key);
         JSObjectSetProperty(context, result, jsKey.get(), object.get(key).get(), 0, nullptr);
     }
@@ -617,14 +569,6 @@ RefPtr<WebPage> toWebPage(JSContextRef context)
     return frame ? frame->page() : nullptr;
 }
 
-String toJSONString(JSContextRef context, JSValueRef value)
-{
-    if (!context)
-        return nullString();
-
-    return serializeJSObject(context, value, nullptr);
-}
-
 String toSortedJSONString(JSContextRef context, JSValueRef value)
 {
     String data = toJSONString(context, value);
@@ -633,62 +577,6 @@ String toSortedJSONString(JSContextRef context, JSValueRef value)
         return nullString();
 
     return json->toJSONString(JSON::Value::KeyOrder::Sorted);
-}
-
-bool isFunction(JSContextRef context, JSValueRef value)
-{
-    if (!context || !value || !JSValueIsObject(context, value))
-        return false;
-
-    JSObjectRef functionRef = JSValueToObject(context, value, nullptr);
-    return functionRef && JSObjectIsFunction(context, functionRef);
-}
-
-bool isDictionary(JSContextRef context, JSValueRef value)
-{
-    // Equivalent to JavaScript: this.__proto__ === Object.prototype
-    if (!context || !JSValueIsObject(context, value))
-        return false;
-
-    if (isThenable(context, value))
-        return false;
-
-    RefPtr protoString = toJSString("__proto__"_s);
-    RefPtr objectString = toJSString("Object"_s);
-    RefPtr prototypeString = toJSString("prototype"_s);
-
-    JSObjectRef thisObject = JSValueToObject(context, value, nullptr);
-    JSObjectRef globalObject = JSContextGetGlobalObject(context);
-
-    JSValueRef protoObject = JSObjectGetProperty(context, thisObject, protoString.get(), nullptr);
-    JSObjectRef contextObject = JSValueToObject(context, JSObjectGetProperty(context, globalObject, objectString.get(), nullptr), nullptr);
-    JSValueRef prototypeObject = JSObjectGetProperty(context, contextObject, prototypeString.get(), nullptr);
-
-    return JSValueIsStrictEqual(context, protoObject, prototypeObject);
-}
-
-bool isRegularExpression(JSContextRef context, JSValueRef value)
-{
-    if (!context || !JSValueIsObject(context, value))
-        return false;
-
-    RefPtr regexpString = toJSString("RegExp"_s);
-    JSObjectRef globalObject = JSContextGetGlobalObject(context);
-    JSObjectRef regexpValue = JSValueToObject(context, JSObjectGetProperty(context, globalObject, regexpString.get(), nullptr), nullptr);
-
-    return JSValueIsInstanceOfConstructor(context, value, regexpValue, nullptr);
-}
-
-bool isThenable(JSContextRef context, JSValueRef value)
-{
-    if (!context || !JSValueIsObject(context, value))
-        return false;
-
-    RefPtr thenableString = toJSString("then"_s);
-    JSObjectRef valueObject = JSValueToObject(context, value, nullptr);
-    JSValueRef thenableObject = JSObjectGetProperty(context, valueObject, thenableString.get(), nullptr);
-
-    return isFunction(context, thenableObject);
 }
 
 template<>
@@ -747,7 +635,7 @@ RefPtr<JSON::Value> fromJSValue(JSContextRef context, JSValueRef value, NullValu
     case kJSTypeNumber:
         return JSON::Value::create(JSValueToNumber(context, value, nullptr));
     case kJSTypeString:
-        return JSON::Value::create(toString(context, value));
+        return JSON::Value::create(toString(context, value).releaseImpl());
     case kJSTypeObject:
         if (JSValueIsArray(context, value))
             return toJSONArray(context, value);
@@ -799,15 +687,15 @@ RefPtr<JSON::Value> toJSONValue(JSContextRef context, JSValueRef value, NullValu
 
         if (valuePolicy == ValuePolicy::StopAtTopLevel) {
             if (itemValue)
-                result->setValue(key, itemValue.releaseNonNull()); // FIXME: stringify
+                result->setValue(key.impl(), itemValue.releaseNonNull()); // FIXME: stringify
             continue;
         }
 
         if (isDictionary(context, item)) {
             if (RefPtr itemDictionary = toJSONValue(context, item, nullPolicy))
-                result->setValue(key, itemDictionary.releaseNonNull());
+                result->setValue(key.impl(), itemDictionary.releaseNonNull());
         } else
-            result->setValue(key, itemValue.releaseNonNull());
+            result->setValue(key.impl(), itemValue.releaseNonNull());
     }
 
     JSPropertyNameArrayRelease(propertyNames);

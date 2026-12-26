@@ -135,7 +135,7 @@ B sample at 11.2: no record
 B sample at 11.7: 11.5 (usage 60, main 60, worker 0)
 Stop: 12 (usage 48, main 48, worker 0), 12.5 (usage 40, main 40, worker 0)
 PASS: Should not fail a frontend assertion.
-PASS: Should drop the sample of B whose record was already added.
+PASS: Should keep the sample of B whose record was already added.
 PASS: Should have one record per sample of A.
 PASS: Record should end at 10.
 PASS: Record at 10 should have usage 40.
@@ -161,6 +161,58 @@ PASS: Record should end at 12.5.
 PASS: Record at 12.5 should have usage 40.
 PASS: Record at 12.5 should have main thread usage 40.
 PASS: Record at 12.5 should have worker thread usage 0.
+PASS: Records should follow each other in time.
+
+-- Running test case: ProcessSampleTimeline.CPU.LateProcessDoesNotTakeClock
+A sample at 10: 10 (usage 40, main 40, worker 0)
+B sample at 10.2: no record
+C sample at 10.3: no record
+A sample at 10.5: no record
+C sample at 10.8: no record
+A sample at 11: no record
+C sample at 11.3: no record
+A sample at 11.5: no record
+C sample at 11.8: no record
+A sample at 12: 10.5 (usage 74, main 74, worker 0)
+C sample at 12.3: no record
+A sample at 12.5: 11 (usage 70, main 70, worker 0)
+The clock process A goes away. The main thread of B is busy.
+B sample at 10.7: no record
+C sample at 12.8: 11.5 (usage 70, main 70, worker 0)
+C sample at 13.3: 12 (usage 70, main 70, worker 0)
+PASS: Should not fail a frontend assertion.
+PASS: Should keep the sample of B whose record was already added.
+PASS: C should become the clock, so records keep coming while B is late.
+
+-- Running test case: ProcessSampleTimeline.CPU.LateFirstSample
+A sample at 10: 10 (usage 40, main 40, worker 0)
+A sample at 10.5: 10.5 (usage 40, main 40, worker 0)
+A sample at 11: 11 (usage 40, main 40, worker 0)
+B's first sample arrives after the record at 11 was added.
+B sample at 10.7: no record
+A sample at 11.5: no record
+B sample at 11.7: 11.5 (usage 70, main 70, worker 0)
+Stop: no record
+PASS: Should not fail a frontend assertion.
+PASS: A's sample at 11.5 should wait for B once B's late first sample arrived.
+PASS: Should keep B's late first sample.
+PASS: Should have one record per sample of A.
+PASS: Record should end at 10.
+PASS: Record at 10 should have usage 40.
+PASS: Record at 10 should have main thread usage 40.
+PASS: Record at 10 should have worker thread usage 0.
+PASS: Record should end at 10.5.
+PASS: Record at 10.5 should have usage 40.
+PASS: Record at 10.5 should have main thread usage 40.
+PASS: Record at 10.5 should have worker thread usage 0.
+PASS: Record should end at 11.
+PASS: Record at 11 should have usage 40.
+PASS: Record at 11 should have main thread usage 40.
+PASS: Record at 11 should have worker thread usage 0.
+PASS: Record should end at 11.5.
+PASS: Record at 11.5 should have usage 70.
+PASS: Record at 11.5 should have main thread usage 70.
+PASS: Record at 11.5 should have worker thread usage 0.
 PASS: Records should follow each other in time.
 
 -- Running test case: ProcessSampleTimeline.CPU.Join
@@ -284,6 +336,227 @@ PASS: Record at 11 should have usage 64.
 PASS: Record at 11 should have main thread usage 60.
 PASS: Record at 11 should have worker thread usage 4.
 
+-- Running test case: ProcessSampleTimeline.CPU.ExportTargetKeyedProcess
+PASS: Should not fail a frontend assertion.
+PASS: Should write the combined records.
+PASS: The second record should combine both processes.
+PASS: Should combine the usage of both processes.
+PASS: Should write one main thread per process.
+PASS: Should name the process of every thread with a string.
+PASS: Should name a process without an identifier by its target's identifier.
+PASS: Should not fail a frontend assertion.
+PASS: Should import every record.
+PASS: Should keep one main thread per process.
+
+-- Running test case: ProcessSampleTimeline.CPU.HandoverToNewReporter
+A sample at 10: 10 (usage 40, main 40, worker 0)
+B sample at 10.2: no record
+A sample at 10.5: no record
+B sample at 10.7: 10.5 (usage 62, main 56, worker 6)
+The target that reports for B goes away. Another target of B takes over reporting.
+A sample at 11: no record
+B sample at 11.2: 11 (usage 64, main 60, worker 4)
+A sample at 11.5: no record
+Stop: 11.5 (usage 48, main 48, worker 0)
+PASS: Should not fail a frontend assertion.
+PASS: A's sample at 11 should wait for the new reporter of B.
+PASS: Should have one record per sample of A.
+PASS: Record should end at 10.
+PASS: Record at 10 should have usage 40.
+PASS: Record at 10 should have main thread usage 40.
+PASS: Record at 10 should have worker thread usage 0.
+PASS: Record should end at 10.5.
+PASS: Record at 10.5 should have usage 62.
+PASS: Record at 10.5 should have main thread usage 56.
+PASS: Record at 10.5 should have worker thread usage 6.
+PASS: Record should end at 11.
+PASS: Record at 11 should have usage 64.
+PASS: Record at 11 should have main thread usage 60.
+PASS: Record at 11 should have worker thread usage 4.
+PASS: Record should end at 11.5.
+PASS: Record at 11.5 should have usage 48.
+PASS: Record at 11.5 should have main thread usage 48.
+PASS: Record at 11.5 should have worker thread usage 0.
+PASS: Records should follow each other in time.
+
+-- Running test case: ProcessSampleTimeline.CPU.HandoverToSilentReporter
+A sample at 10: 10 (usage 40, main 40, worker 0)
+B sample at 10.2: no record
+A sample at 10.5: no record
+B sample at 10.7: 10.5 (usage 62, main 56, worker 6)
+The target that reports for B goes away. Another target of B takes over, but stays silent.
+A sample at 11: no record
+A sample at 11.5: no record
+A sample at 12: no record
+A sample at 12.5: 11 (usage 52, main 48, worker 4), 11.5 (usage 40, main 40, worker 0), 12 (usage 40, main 40, worker 0), 12.5 (usage 40, main 40, worker 0)
+A sample at 13: 13 (usage 40, main 40, worker 0)
+A sample at 13.5: 13.5 (usage 40, main 40, worker 0)
+The new reporter of B later starts reporting.
+B sample at 13.7: no record
+A sample at 14: no record
+B sample at 14.2: 14 (usage 60, main 60, worker 0)
+Stop: no record
+PASS: Should not fail a frontend assertion.
+PASS: Records should wait at most two samples for the silent new reporter, then run without lag.
+PASS: Once the new reporter delivers a sample, records should wait for it again.
+PASS: Should have one record per sample of A.
+PASS: Record should end at 10.
+PASS: Record at 10 should have usage 40.
+PASS: Record at 10 should have main thread usage 40.
+PASS: Record at 10 should have worker thread usage 0.
+PASS: Record should end at 10.5.
+PASS: Record at 10.5 should have usage 62.
+PASS: Record at 10.5 should have main thread usage 56.
+PASS: Record at 10.5 should have worker thread usage 6.
+PASS: Record should end at 11.
+PASS: Record at 11 should have usage 52.
+PASS: Record at 11 should have main thread usage 48.
+PASS: Record at 11 should have worker thread usage 4.
+PASS: Record should end at 11.5.
+PASS: Record at 11.5 should have usage 40.
+PASS: Record at 11.5 should have main thread usage 40.
+PASS: Record at 11.5 should have worker thread usage 0.
+PASS: Record should end at 12.
+PASS: Record at 12 should have usage 40.
+PASS: Record at 12 should have main thread usage 40.
+PASS: Record at 12 should have worker thread usage 0.
+PASS: Record should end at 12.5.
+PASS: Record at 12.5 should have usage 40.
+PASS: Record at 12.5 should have main thread usage 40.
+PASS: Record at 12.5 should have worker thread usage 0.
+PASS: Record should end at 13.
+PASS: Record at 13 should have usage 40.
+PASS: Record at 13 should have main thread usage 40.
+PASS: Record at 13 should have worker thread usage 0.
+PASS: Record should end at 13.5.
+PASS: Record at 13.5 should have usage 40.
+PASS: Record at 13.5 should have main thread usage 40.
+PASS: Record at 13.5 should have worker thread usage 0.
+PASS: Record should end at 14.
+PASS: Record at 14 should have usage 60.
+PASS: Record at 14 should have main thread usage 60.
+PASS: Record at 14 should have worker thread usage 0.
+PASS: Records should follow each other in time.
+
+-- Running test case: ProcessSampleTimeline.CPU.ClockHandoverToSlowReporter
+A sample at 10: 10 (usage 40, main 40, worker 0)
+B sample at 10.2: no record
+A sample at 10.5: no record
+B sample at 10.7: 10.5 (usage 62, main 56, worker 6)
+The target that reports for the clock process A goes away. Another target of A takes over, and is slow to send its first sample.
+B sample at 11.2: no record
+A sample at 11.3: 11.2 (usage 62.857143, main 60, worker 2.857143)
+B sample at 11.7: no record
+A sample at 11.8: 11.7 (usage 60, main 60, worker 0)
+Stop: no record
+PASS: Should not fail a frontend assertion.
+PASS: B's sample at 11.2 should wait for the new reporter of A.
+PASS: A's slow sample at 11.3 should complete the pending bin at 11.2.
+PASS: Should have one record per bin.
+PASS: Record should end at 10.
+PASS: Record at 10 should have usage 40.
+PASS: Record at 10 should have main thread usage 40.
+PASS: Record at 10 should have worker thread usage 0.
+PASS: Record should end at 10.5.
+PASS: Record at 10.5 should have usage 62.
+PASS: Record at 10.5 should have main thread usage 56.
+PASS: Record at 10.5 should have worker thread usage 6.
+PASS: Record should end at 11.2.
+PASS: Record at 11.2 should have usage 62.857143.
+PASS: Record at 11.2 should have main thread usage 60.
+PASS: Record at 11.2 should have worker thread usage 2.857143.
+PASS: Record should end at 11.7.
+PASS: Record at 11.7 should have usage 60.
+PASS: Record at 11.7 should have main thread usage 60.
+PASS: Record at 11.7 should have worker thread usage 0.
+PASS: Records should follow each other in time.
+
+-- Running test case: ProcessSampleTimeline.CPU.ClockHandoverToSilentReporter
+A sample at 10: 10 (usage 40, main 40, worker 0)
+B sample at 10.2: no record
+A sample at 10.5: no record
+B sample at 10.7: 10.5 (usage 62, main 56, worker 6)
+The target that reports for the clock process A goes away. Another target of A takes over, but never reports.
+B sample at 11.2: no record
+B sample at 11.7: no record
+B sample at 12.2: no record
+B sample at 12.7: 11.2 (usage 22.857143, main 20, worker 2.857143), 11.7 (usage 20, main 20, worker 0), 12.2 (usage 20, main 20, worker 0), 12.7 (usage 20, main 20, worker 0)
+B sample at 13.2: 13.2 (usage 20, main 20, worker 0)
+B sample at 13.7: 13.7 (usage 20, main 20, worker 0)
+Stop: no record
+PASS: Should not fail a frontend assertion.
+PASS: Clock should move to B, wait at most two samples for the silent reporter of A, then run without lag.
+PASS: Should have one record per bin.
+PASS: Record should end at 10.
+PASS: Record at 10 should have usage 40.
+PASS: Record at 10 should have main thread usage 40.
+PASS: Record at 10 should have worker thread usage 0.
+PASS: Record should end at 10.5.
+PASS: Record at 10.5 should have usage 62.
+PASS: Record at 10.5 should have main thread usage 56.
+PASS: Record at 10.5 should have worker thread usage 6.
+PASS: Record should end at 11.2.
+PASS: Record at 11.2 should have usage 22.857143.
+PASS: Record at 11.2 should have main thread usage 20.
+PASS: Record at 11.2 should have worker thread usage 2.857143.
+PASS: Record should end at 11.7.
+PASS: Record at 11.7 should have usage 20.
+PASS: Record at 11.7 should have main thread usage 20.
+PASS: Record at 11.7 should have worker thread usage 0.
+PASS: Record should end at 12.2.
+PASS: Record at 12.2 should have usage 20.
+PASS: Record at 12.2 should have main thread usage 20.
+PASS: Record at 12.2 should have worker thread usage 0.
+PASS: Record should end at 12.7.
+PASS: Record at 12.7 should have usage 20.
+PASS: Record at 12.7 should have main thread usage 20.
+PASS: Record at 12.7 should have worker thread usage 0.
+PASS: Record should end at 13.2.
+PASS: Record at 13.2 should have usage 20.
+PASS: Record at 13.2 should have main thread usage 20.
+PASS: Record at 13.2 should have worker thread usage 0.
+PASS: Record should end at 13.7.
+PASS: Record at 13.7 should have usage 20.
+PASS: Record at 13.7 should have main thread usage 20.
+PASS: Record at 13.7 should have worker thread usage 0.
+PASS: Records should follow each other in time.
+
+-- Running test case: ProcessSampleTimeline.CPU.ExpectedReporterIsLate
+A sample at 10: no record
+A sample at 10.5: no record
+B sample at 10.7: 10 (usage 40, main 40, worker 0), 10.5 (usage 52, main 52, worker 0)
+A sample at 11: no record
+Stop: 11 (usage 48, main 48, worker 0)
+PASS: Should not fail a frontend assertion.
+PASS: A's samples should wait for the expected reporter of B.
+PASS: Should have one record per sample of A.
+PASS: Record should end at 10.
+PASS: Record at 10 should have usage 40.
+PASS: Record at 10 should have main thread usage 40.
+PASS: Record at 10 should have worker thread usage 0.
+PASS: Record should end at 10.5.
+PASS: Record at 10.5 should have usage 52.
+PASS: Record at 10.5 should have main thread usage 52.
+PASS: Record at 10.5 should have worker thread usage 0.
+PASS: Record should end at 11.
+PASS: Record at 11 should have usage 48.
+PASS: Record at 11 should have main thread usage 48.
+PASS: Record at 11 should have worker thread usage 0.
+PASS: Records should follow each other in time.
+
+-- Running test case: ProcessSampleTimeline.CPU.ExpectedReporterNeverReports
+A sample at 10: no record
+A sample at 10.5: no record
+A sample at 11: no record
+A sample at 11.5: 10 (usage 40, main 40, worker 0), 10.5 (usage 40, main 40, worker 0), 11 (usage 40, main 40, worker 0), 11.5 (usage 40, main 40, worker 0)
+A sample at 12: 12 (usage 40, main 40, worker 0)
+A sample at 12.5: 12.5 (usage 40, main 40, worker 0)
+Stop: no record
+PASS: Should not fail a frontend assertion.
+PASS: Records should wait at most two samples for the silent reporter, then run without lag.
+PASS: Every record should have A's usage alone.
+PASS: Records should follow each other in time.
+
 -- Running test case: ProcessSampleTimeline.Memory.PhaseOffsetAndZeroCategories
 A sample at 10: 10 (total 310: javascript 100, images 0, layers 10, page 200)
 B sample at 10.2: no record
@@ -323,6 +596,104 @@ B sample at 10.2: no record
 A sample at 10.5: no record
 Stop: 10.5 (total 600: javascript 100, images 500, layers 0, page 0)
 PASS: Stopping should add the waiting record with B's last value.
+
+-- Running test case: ProcessSampleTimeline.Memory.HandoverToNewReporter
+A sample at 10: 10 (total 100: javascript 100, images 0, layers 0, page 0)
+B sample at 10.2: no record
+A sample at 10.5: no record
+B sample at 10.7: 10.5 (total 600: javascript 100, images 500, layers 0, page 0)
+The target that reports for B goes away. Another target of B takes over reporting.
+A sample at 11: no record
+B sample at 10.9: no record
+B sample at 11.4: 11 (total 800: javascript 100, images 700, layers 0, page 0)
+A sample at 11.5: no record
+Stop: 11.5 (total 900: javascript 100, images 800, layers 0, page 0)
+PASS: Should not fail a frontend assertion.
+PASS: A's sample at 11 should wait for the new reporter of B.
+PASS: Should keep the new reporter's sample that arrived after A's sample at 11.
+PASS: Should have one record per sample of A.
+PASS: Record should end at 10.
+PASS: Record at 10 should have every category in order.
+PASS: Record at 10 should have sizes 100, 0, 0, 0.
+PASS: Record at 10 should have the sum as total size.
+PASS: Record should end at 10.5.
+PASS: Record at 10.5 should have every category in order.
+PASS: Record at 10.5 should have sizes 100, 500, 0, 0.
+PASS: Record at 10.5 should have the sum as total size.
+PASS: Record should end at 11.
+PASS: Record at 11 should have every category in order.
+PASS: Record at 11 should have sizes 100, 700, 0, 0.
+PASS: Record at 11 should have the sum as total size.
+PASS: Record should end at 11.5.
+PASS: Record at 11.5 should have every category in order.
+PASS: Record at 11.5 should have sizes 100, 800, 0, 0.
+PASS: Record at 11.5 should have the sum as total size.
+PASS: Records should follow each other in time.
+
+-- Running test case: ProcessSampleTimeline.Memory.ExpectedReporterIsLate
+A sample at 10: no record
+A sample at 10.5: no record
+B sample at 10.2: 10 (total 100: javascript 100, images 0, layers 0, page 0)
+B sample at 10.7: 10.5 (total 600: javascript 100, images 500, layers 0, page 0)
+A sample at 11: no record
+Stop: 11 (total 700: javascript 100, images 600, layers 0, page 0)
+PASS: Should not fail a frontend assertion.
+PASS: A's samples should wait for the expected reporter of B.
+PASS: Should have one record per sample of A.
+PASS: Record should end at 10.
+PASS: Record at 10 should have every category in order.
+PASS: Record at 10 should have sizes 100, 0, 0, 0.
+PASS: Record at 10 should have the sum as total size.
+PASS: Record should end at 10.5.
+PASS: Record at 10.5 should have every category in order.
+PASS: Record at 10.5 should have sizes 100, 500, 0, 0.
+PASS: Record at 10.5 should have the sum as total size.
+PASS: Record should end at 11.
+PASS: Record at 11 should have every category in order.
+PASS: Record at 11 should have sizes 100, 600, 0, 0.
+PASS: Record at 11 should have the sum as total size.
+PASS: Records should follow each other in time.
+
+-- Running test case: ProcessSampleTimeline.Memory.LateFirstSample
+A sample at 10: 10 (total 100: javascript 100, images 0, layers 0, page 0)
+A sample at 10.5: 10.5 (total 100: javascript 100, images 0, layers 0, page 0)
+A sample at 11: 11 (total 100: javascript 100, images 0, layers 0, page 0)
+B's first sample arrives after the record at 11 was added.
+B sample at 10.7: no record
+A sample at 11.5: no record
+A sample at 12: no record
+B sample at 12.2: 11.5 (total 600: javascript 100, images 500, layers 0, page 0), 12 (total 600: javascript 100, images 500, layers 0, page 0)
+A sample at 12.5: no record
+Stop: 12.5 (total 700: javascript 100, images 600, layers 0, page 0)
+PASS: Should not fail a frontend assertion.
+PASS: A's later samples should wait for B once B's late first sample arrived.
+PASS: Should keep B's late first sample.
+PASS: Should have one record per sample of A.
+PASS: Record should end at 10.
+PASS: Record at 10 should have every category in order.
+PASS: Record at 10 should have sizes 100, 0, 0, 0.
+PASS: Record at 10 should have the sum as total size.
+PASS: Record should end at 10.5.
+PASS: Record at 10.5 should have every category in order.
+PASS: Record at 10.5 should have sizes 100, 0, 0, 0.
+PASS: Record at 10.5 should have the sum as total size.
+PASS: Record should end at 11.
+PASS: Record at 11 should have every category in order.
+PASS: Record at 11 should have sizes 100, 0, 0, 0.
+PASS: Record at 11 should have the sum as total size.
+PASS: Record should end at 11.5.
+PASS: Record at 11.5 should have every category in order.
+PASS: Record at 11.5 should have sizes 100, 500, 0, 0.
+PASS: Record at 11.5 should have the sum as total size.
+PASS: Record should end at 12.
+PASS: Record at 12 should have every category in order.
+PASS: Record at 12 should have sizes 100, 500, 0, 0.
+PASS: Record at 12 should have the sum as total size.
+PASS: Record should end at 12.5.
+PASS: Record at 12.5 should have every category in order.
+PASS: Record at 12.5 should have sizes 100, 600, 0, 0.
+PASS: Record at 12.5 should have the sum as total size.
+PASS: Records should follow each other in time.
 
 -- Running test case: ProcessSampleTimeline.ReportingTargetRemovedWhileProcessHasAnotherTarget
 CPU, when B's samples end the records:
@@ -405,6 +776,75 @@ PASS: Record should end at 20.
 PASS: Record at 20 should have usage 40.
 PASS: Record at 20 should have main thread usage 40.
 PASS: Record at 20 should have worker thread usage 0.
+
+-- Running test case: ProcessSampleTimeline.SamplesOfOneProcess
+A sample at 10: 10 (usage 40, main 40, worker 0)
+B sample at 10.2: no record
+A sample at 10.5: no record
+B sample at 10.7: 10.5 (usage 62, main 56, worker 6)
+A sample at 11: no record
+B sample at 11.2: 11 (usage 64, main 60, worker 4)
+A sample at 11.5: no record
+PASS: The combined records should not be the samples.
+Samples in 10.4-10.6, where a sample covers the half second before it:
+PASS: A should give the samples that overlap the range.
+PASS: B should give the samples that overlap the range.
+PASS: B should add the sample before and the sample after the range when asked.
+PASS: A sample that touches either end of the range should be in the range.
+PASS: A range after every sample should give only the sample before it when asked.
+PASS: A process that never reported should give no sample.
+Sample closest to a time:
+PASS: B's sample closest to 10.4 should be the one at 10.2.
+PASS: B's sample closest to 10.5 should be the one at 10.7.
+PASS: A's sample at 10.5 should be the one closest to 10.5.
+PASS: B's first sample should be the closest before every sample.
+PASS: B's last sample should be the closest after every sample.
+PASS: A process that never reported should have no sample.
+Samples of two captures:
+PASS: B should give its samples of both captures.
+PASS: B's sample closest to a time in the gap should be the closer one.
+
+-- Running test case: ProcessSampleTimeline.DisplayNameForProcess
+Without leaders, such as before the targets are known:
+PASS: Every target should report for its own process.
+PASS: Every process should be named after its place.
+With leaders:
+PASS: The page's processes should come first, named after the main frame. A frame's process should be named after its frame, and a frame without a URL should keep the name of its place.
+The frame of B and the main frame navigate.
+PASS: A process should keep its name until it reports again.
+PASS: A process should be named after the host it shows when it reports.
+The targets of A and B go away, and the main frame navigates again.
+PASS: A process without targets should keep its last name, and a live page's process should follow the main frame.
+PASS: A reset should forget the names.
+
+-- Running test case: ProcessSampleTimeline.ProcessKeys
+PASS: Without leaders, the processes should be in the order of their first sample.
+PASS: A process without a host should be named after its place in that order.
+PASS: A sample from a frame's process should not change the order.
+PASS: The page's process should come first once it reports while a page target leads it.
+PASS: Its place in the name should follow.
+PASS: The page's process should stay first after its targets go away.
+PASS: A reset should forget the page's process.
+
+-- Running test case: ProcessSampleTimeline.IsReportingProcess
+PASS: A should report while its target leads it.
+PASS: A should not report after its target stops leading it.
+PASS: A should not report while it has a new leader that did not send a sample.
+PASS: A process that never sent a sample should not report.
+PASS: No process should report after the capture stops.
+
+-- Running test case: ProcessSampleTimeline.Memory.MaximumTotalSizeForProcess
+A sample at 10: 10 (total 150: javascript 100, images 50, layers 0, page 0)
+B sample at 10.2: no record
+A sample at 10.5: no record
+B sample at 10.7: 10.5 (total 720: javascript 720, images 0, layers 0, page 0)
+A sample at 11: no record
+Stop: 11 (total 330: javascript 320, images 0, layers 0, page 10)
+PASS: A's largest sample should be the one at 10.5, with every category.
+PASS: B's largest sample should be the one at 10.2.
+PASS: The largest combined record should add up both processes.
+PASS: A process that never reported should have no size.
+PASS: A reset should forget the samples.
 
 -- Running test case: ProcessSampleTimeline.Import
 PASS: Should not fail a frontend assertion.
@@ -521,4 +961,32 @@ PASS: Samples should come from the process of the main target.
 PASS: Should have one record per sample.
 PASS: Every record should export like its sample.
 PASS: Records should follow each other in time.
+
+-- Running test case: ProcessSampleTimeline.CaptureWithFrameTargetLeader
+PASS: The frame target that was added first should lead its process.
+timeline-record-type-cpu:
+PASS: Should start tracking on the frame target that leads its process.
+PASS: Should not start tracking on the frame target that does not lead its process.
+PASS: Should drop a sample from the frame target that does not lead its process.
+PASS: Should keep a sample from the frame target that leads its process.
+timeline-record-type-memory:
+PASS: Should start tracking on the frame target that leads its process.
+PASS: Should not start tracking on the frame target that does not lead its process.
+PASS: Should drop a sample from the frame target that does not lead its process.
+PASS: Should keep a sample from the frame target that leads its process.
+PASS: The other frame target should lead its process once the leader is removed.
+timeline-record-type-cpu:
+PASS: Should start tracking on the frame target that now leads its process.
+PASS: Should not add a record before the frame target that now leads its process reports.
+PASS: Should keep the late sample from the frame target that now leads its process.
+timeline-record-type-memory:
+PASS: Should start tracking on the frame target that now leads its process.
+PASS: Should not add a record before the frame target that now leads its process reports.
+PASS: Should keep the late sample from the frame target that now leads its process.
+PASS: No Memory record should leave out the process whose leader was removed.
+
+-- Running test case: ProcessSampleTimeline.StopFinishedByRemovingLeader
+PASS: Capturing should wait for the frame target that leads its process.
+PASS: Removing the leader should finish stopping.
+PASS: The last records should include the process whose leader was removed.
 

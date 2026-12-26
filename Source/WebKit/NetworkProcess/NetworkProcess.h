@@ -130,6 +130,9 @@ class NetworkStorageManager;
 class ProcessAssertion;
 class RTCDataChannelRemoteManagerProxy;
 class SandboxExtensionHandle;
+#if HAVE(SECURITY_OVERRIDES)
+class SecurityOverridesObserver;
+#endif
 class WebPageNetworkParameters;
 enum class CallDownloadDidStart : bool;
 enum class DidFilterKnownLinkDecoration : bool;
@@ -331,10 +334,12 @@ public:
     void setThirdPartyCookieBlockingMode(PAL::SessionID, WebCore::ThirdPartyCookieBlockingMode, CompletionHandler<void()>&&);
     void setShouldEnbleSameSiteStrictEnforcementForTesting(PAL::SessionID, WebCore::SameSiteStrictEnforcementEnabled, CompletionHandler<void()>&&);
     void setFirstPartyWebsiteDataRemovalModeForTesting(PAL::SessionID, WebCore::FirstPartyWebsiteDataRemovalMode, CompletionHandler<void()>&&);
+    void setScriptWrittenStorageRemovalEnabled(PAL::SessionID, bool enabled, CompletionHandler<void()>&&);
     void setExemptAllowlistedCookiesFromITP(PAL::SessionID, bool, CompletionHandler<void()>&&);
     void setToSameSiteStrictCookiesForTesting(PAL::SessionID, const WebCore::RegistrableDomain&, CompletionHandler<void()>&&);
     void setFirstPartyHostCNAMEDomainForTesting(PAL::SessionID, String&& firstPartyHost, WebCore::RegistrableDomain&& cnameDomain, CompletionHandler<void()>&&);
     void setThirdPartyCNAMEDomainForTesting(PAL::SessionID, WebCore::RegistrableDomain&&, CompletionHandler<void()>&&);
+    void setResolvedCNAMEChainForTesting(PAL::SessionID, String&& host, Vector<String>&& chain, CompletionHandler<void()>&&);
 
     void notifyMediaStreamingActivity(bool);
 
@@ -464,8 +469,10 @@ public:
 
     void getPendingPushMessage(PAL::SessionID, CompletionHandler<void(const std::optional<WebPushMessage>&)>&&);
     void getPendingPushMessages(PAL::SessionID, CompletionHandler<void(const Vector<WebPushMessage>&)>&&);
+    void getPendingNotificationClicks(PAL::SessionID, CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&&);
     void processPushMessage(PAL::SessionID, WebPushMessage&&, WebCore::PushPermissionState, bool builtInNotificationsEnabled, CompletionHandler<void(bool, std::optional<WebCore::NotificationPayload>&&)>&&);
     void processNotificationEvent(WebCore::NotificationData&&, WebCore::NotificationEventType, CompletionHandler<void(bool)>&&);
+    void showDeclarativePushNotification(PAL::SessionID, WebCore::NotificationData&&, CompletionHandler<void()>&&);
 
     void getAllBackgroundFetchIdentifiers(PAL::SessionID, CompletionHandler<void(Vector<String>&&)>&&);
     void getBackgroundFetchState(PAL::SessionID, const String&, CompletionHandler<void(std::optional<BackgroundFetchState>&&)>&&);
@@ -491,6 +498,7 @@ public:
     // Unlike allowsFirstPartyForCookies, this compares the scheme as well as the registrable domain.
     bool allowsFirstPartySite(WebCore::ProcessIdentifier, const WebCore::Site&) const;
     bool hostsDomain(WebCore::ProcessIdentifier, const RegistrableDomain&) const;
+    std::optional<size_t> allowedFirstPartyDomainCountForLogging(WebCore::ProcessIdentifier) const;
 
     void addAllowedFirstPartyForCookies(WebCore::ProcessIdentifier, WebCore::Site&&, LoadedWebArchive, CompletionHandler<void()>&&);
     void addAllowedFirstPartyDomainForCookies(WebCore::ProcessIdentifier, WebCore::RegistrableDomain&&, LoadedWebArchive, CompletionHandler<void()>&&);
@@ -540,6 +548,13 @@ public:
     void isEnhancedSecurityLink(const URL&, CompletionHandler<void(bool)>&&);
 #endif
 
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    void shouldEnableScriptSourceProfiling(CompletionHandler<void(std::optional<bool>)>&&);
+#if ENABLE(IPC_TESTING_API)
+    void setScriptSourceProfilingAlwaysProfileForTesting(bool, CompletionHandler<void(bool)>&&);
+#endif
+#endif
+
 private:
     NetworkProcess();
 
@@ -554,6 +569,7 @@ private:
     
     // AuxiliaryProcess
     void initializeProcess(const AuxiliaryProcessInitializationParameters&) override;
+    const IPC::MessageTable& messageTable() const final;
     void initializeProcessName(const AuxiliaryProcessInitializationParameters&) override;
     void initializeSandbox(const AuxiliaryProcessInitializationParameters&, SandboxInitializationParameters&) override;
     void initializeConnection(IPC::Connection*) override;
@@ -579,6 +595,9 @@ private:
     void sharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
     void securityFlagsDidChange(SecurityFlags::Storage&&);
     void isSecurityFlagEnabledForTesting(const String&, CompletionHandler<void(std::optional<bool>)>&&);
+#if HAVE(SECURITY_OVERRIDES) && defined(ENGINEERING_BUILD) && ENGINEERING_BUILD
+    void setSecurityOverridesForTesting(std::optional<HashMap<String, String>>&&, CompletionHandler<void()>&&);
+#endif
 
     void fetchWebsitesWithUserInteractions(PAL::SessionID, CompletionHandler<void(std::optional<HashMap<RegistrableDomain, WallTime>>&&)>&&);
 
@@ -639,6 +658,7 @@ private:
     void terminateRemoteWorkerContextConnectionWhenPossible(RemoteWorkerType, PAL::SessionID, const WebCore::RegistrableDomain&, WebCore::ProcessIdentifier);
     void runningOrTerminatingServiceWorkerCountForTesting(PAL::SessionID, CompletionHandler<void(unsigned)>&&) const;
     void loadersAwaitingWebProcessTransferCountForTesting(PAL::SessionID, CompletionHandler<void(uint64_t)>&&) const;
+    void webProcessConnectionCountForTesting(PAL::SessionID, CompletionHandler<void(uint64_t)>&&) const;
     void platformFlushCookies(PAL::SessionID, CompletionHandler<void()>&&);
     
     void registerURLSchemeAsSecure(const String&) const;
@@ -780,6 +800,9 @@ private:
     bool m_enableModernDownloadProgress { false };
 #if HAVE(ENHANCED_SECURITY_LINKS)
     bool m_isEnhancedSecurityLinksEnabled { false };
+#endif
+#if HAVE(SECURITY_OVERRIDES)
+    std::unique_ptr<SecurityOverridesObserver> m_securityOverridesObserver;
 #endif
 
     struct DeleteWebsiteDataTask {

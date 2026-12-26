@@ -93,7 +93,7 @@ void LegacyRenderSVGModelObject::mapLocalToContainer(const RenderLayerModelObjec
     SVGRenderSupport::mapLocalToContainer(*this, ancestorContainer, transformState, wasFixed);
 }
 
-const RenderElement* LegacyRenderSVGModelObject::pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap& geometryMap) const
+CheckedPtr<const RenderElement> LegacyRenderSVGModelObject::pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap& geometryMap) const
 {
     return SVGRenderSupport::pushMappingToContainer(*this, ancestorToStopAt, geometryMap);
 }
@@ -121,7 +121,7 @@ LayoutRect LegacyRenderSVGModelObject::outlineBoundsForRepaint(const RenderLayer
     adjustRectForOutlineAndShadow(*this, box);
 
     FloatQuad containerRelativeQuad = localToContainerQuad(FloatRect(box), repaintContainer);
-    return LayoutRect(snapRectToDevicePixels(LayoutRect(containerRelativeQuad.boundingBox()), document().deviceScaleFactor()));
+    return LayoutRect(snapRectToDevicePixels(LayoutRect(containerRelativeQuad.boundingBox()), documentState().deviceScaleFactor));
 }
 
 void LegacyRenderSVGModelObject::boundingRects(Vector<LayoutRect>& rects, const LayoutPoint& accumulatedOffset) const
@@ -147,17 +147,6 @@ void LegacyRenderSVGModelObject::insertedIntoTree()
 {
     RenderElement::insertedIntoTree();
     SVGRenderSupport::elementInsertedIntoTree(*this);
-}
-
-void LegacyRenderSVGModelObject::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    if (diff == Style::DifferenceResult::Layout) {
-        invalidateCachedBoundaries();
-        if (style().affectsTransform() || (oldStyle && oldStyle->affectsTransform()))
-            setNeedsTransformUpdate();
-    }
-    RenderElement::styleDidChange(diff, oldStyle);
-    SVGResourcesCache::clientStyleChanged(*this, diff, oldStyle, protect(style()));
 }
 
 static void getElementCTM(SVGElement* element, AffineTransform& transform)

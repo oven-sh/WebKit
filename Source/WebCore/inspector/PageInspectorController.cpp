@@ -103,7 +103,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(PageInspectorController);
 PageInspectorController::PageInspectorController(Page& page, std::unique_ptr<InspectorBackendClient>&& inspectorBackendClient)
     : m_page(page)
     , m_instrumentingAgents(InstrumentingAgents::create(*this))
-    , m_injectedScriptManager(WebInjectedScriptManager::create(*this, WebInjectedScriptHost::create()))
+    , m_injectedScriptManager(WebInjectedScriptManager::create(*this, WebInjectedScriptHost::create(), m_instrumentingAgents.get()))
     , m_frontendRouter(FrontendRouter::create())
     , m_backendDispatcher(BackendDispatcher::create(m_frontendRouter.copyRef()))
     , m_overlay(makeUniqueRefWithoutRefCountedCheck<InspectorOverlay>(*this))
@@ -359,6 +359,9 @@ void PageInspectorController::disconnectFrontend(FrontendChannel& frontendChanne
         // Notify agents first.
         m_agents.willDestroyFrontendAndBackend(DisconnectReason::InspectorDestroyed);
 
+        // The client suppresses the bars only while it draws highlights of this session.
+        m_overlay->setRulerBarsSuppressed(false);
+
         // Clean up inspector resources.
         m_injectedScriptManager->removeClient();
 
@@ -403,11 +406,7 @@ void PageInspectorController::disconnectAllFrontends()
 
 void PageInspectorController::connectRemoteInstrumentation()
 {
-    // Called before any frontend connects to this WebProcess. The UIProcess has an
-    // active frontend on the web-page target and needs this WebProcess to participate
-    // in instrumentation (e.g., network events) before connectFrontend() is called.
-    // frontendCreated() / registerInstrumentingAgents() make InspectorInstrumentation
-    // hooks active so that FrameNetworkAgentProxy can observe early page loads.
+    // Lets InspectorInstrumentation hooks reach the Network and Page agent proxies when no frontend is connected in this process.
     InspectorInstrumentation::frontendCreated();
     InspectorInstrumentation::registerInstrumentingAgents(m_instrumentingAgents.get());
 }
@@ -464,9 +463,29 @@ unsigned PageInspectorController::paintRectCount() const
     return m_overlay->paintRectCount();
 }
 
+Vector<FloatQuad> PageInspectorController::highlightQuadsForLocalRootForTesting(LocalFrame& rootFrame) const
+{
+    return m_inspectorBackendClient->highlightQuadsForLocalRootForTesting(rootFrame);
+}
+
 bool PageInspectorController::shouldShowOverlay() const
 {
     return m_overlay->shouldShowOverlay();
+}
+
+void PageInspectorController::setShowRulers(bool showRulers)
+{
+    m_overlay->setShowRulers(showRulers);
+}
+
+void PageInspectorController::setRulerBarsSuppressed(bool suppressed)
+{
+    m_overlay->setRulerBarsSuppressed(suppressed);
+}
+
+bool PageInspectorController::drawsRulerBars() const
+{
+    return m_overlay->drawsRulerBars();
 }
 
 // The page DOM agent covers the main frame's document and the documents of the frames below it that live in
@@ -485,15 +504,18 @@ void PageInspectorController::inspect(Node* node)
     if (!enabled())
         return;
 
-    if (!hasRemoteFrontend())
-        show();
-
     if (node) {
         if (RefPtr frame = node->document().frame(); frame && !isCoveredByPageDOMAgent(*frame)) {
-            frame->inspectorController().inspect(*node);
+            Ref frameInspectorController = frame->inspectorController();
+            if (!hasRemoteFrontend() && !frameInspectorController->hasRemoteFrontend())
+                show();
+            frameInspectorController->inspect(*node);
             return;
         }
     }
+
+    if (!hasRemoteFrontend())
+        show();
 
     CheckedRef { ensureDOMAgent() }->inspect(node);
 }
@@ -563,7 +585,7 @@ InspectorAgent& PageInspectorController::ensureInspectorAgent()
         auto pageContext = pageAgentContext();
         auto inspectorAgent = makeUniqueRef<InspectorAgent>(pageContext);
         m_inspectorAgent = inspectorAgent.ptr();
-        m_instrumentingAgents->setPersistentInspectorAgent(m_inspectorAgent.get());
+        m_instrumentingAgents->setPersistentInspectorAgent(inspectorAgent.ptr());
         m_agents.append(WTF::move(inspectorAgent));
     }
     return *m_inspectorAgent;

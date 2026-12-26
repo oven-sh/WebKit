@@ -59,7 +59,7 @@ private:
 
     NODELETE void assignIdentifierToInitialRequest(ResourceLoaderIdentifier, DocumentLoader*, const ResourceRequest&) final;
     NODELETE bool shouldUseCredentialStorage(DocumentLoader*, ResourceLoaderIdentifier) override;
-    NODELETE void dispatchWillSendRequest(DocumentLoader*, ResourceLoaderIdentifier, ResourceRequest&, const ResourceResponse&) final;
+    NODELETE void dispatchWillSendRequest(DocumentLoader*, ResourceLoaderIdentifier, ResourceRequest&, const ResourceResponse&, const std::optional<NetworkRequestDetails>&) final;
     NODELETE void dispatchDidReceiveAuthenticationChallenge(DocumentLoader*, ResourceLoaderIdentifier, const AuthenticationChallenge&) final;
 #if USE(PROTECTION_SPACE_AUTH_CALLBACK)
     NODELETE bool canAuthenticateAgainstProtectionSpace(DocumentLoader*, ResourceLoaderIdentifier, const ProtectionSpace&) final;
@@ -78,14 +78,14 @@ private:
     NODELETE void dispatchDidFailLoading(DocumentLoader*, ResourceLoaderIdentifier, const ResourceError&) final;
     NODELETE bool dispatchDidLoadResourceFromMemoryCache(DocumentLoader*, const ResourceRequest&, const ResourceResponse&, int) final;
 
-    NODELETE void dispatchDidDispatchOnloadEvents() final;
+    NODELETE void dispatchDidDispatchOnloadEvents(DocumentWasOpenedByScript) final;
     NODELETE void dispatchDidReceiveServerRedirectForProvisionalLoad() final;
     NODELETE void dispatchDidCancelClientRedirect() final;
     void dispatchWillPerformClientRedirect(const URL&, double, WallTime, LockBackForwardList) final;
     NODELETE void dispatchDidChangeLocationWithinPage() final;
     NODELETE void dispatchDidPushStateWithinPage() final;
     NODELETE void dispatchDidReplaceStateWithinPage() final;
-    NODELETE void dispatchDidPopStateWithinPage() final;
+    NODELETE void dispatchDidPopStateWithinPage(IsNavigationToCurrentFragment) final;
     NODELETE void dispatchWillClose() final;
     NODELETE void dispatchDidStartProvisionalLoad() final;
     NODELETE void dispatchDidReceiveTitle(const StringWithDirection&) final;
@@ -165,7 +165,6 @@ private:
     NODELETE bool supportsAsyncShouldGoToHistoryItem() const final;
     NODELETE void shouldGoToHistoryItemAsync(HistoryItem&, CompletionHandler<void(ShouldGoToHistoryItem)>&&) const final;
     NODELETE void dispatchGoToBackForwardItemAtIndex(int steps) final;
-    NODELETE void dispatchEnqueueHistoryTraversalDelta(int delta) final;
     void dispatchEnqueueHistoryTraversalToItem(BackForwardFrameItemIdentifier, CompletionHandler<void(bool)>&&) final;
 
     NODELETE void saveViewStateToItem(HistoryItem&) final;

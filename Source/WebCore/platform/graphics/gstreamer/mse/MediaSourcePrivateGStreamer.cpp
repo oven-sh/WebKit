@@ -37,8 +37,8 @@
 
 #if ENABLE(MEDIA_SOURCE) && USE(GSTREAMER)
 
-#include "ContentType.h"
 #include "Logging.h"
+#include "MIMEType.h"
 #include "MediaPlayerPrivateGStreamer.h"
 #include "MediaPlayerPrivateGStreamerMSE.h"
 #include "MediaSourceConfiguration.h"
@@ -106,7 +106,7 @@ void MediaSourcePrivateGStreamer::handleLogMessage(const WTFLogChannel& channel,
         return;
 
     // Parse "foo::bar(hexidentifier) "
-    auto& signature = values[0].value;
+    StringView signature { values[0].value };
     auto leftParenthesisIndex = signature.reverseFind('(');
     if (leftParenthesisIndex == notFound)
         return;
@@ -135,7 +135,7 @@ void MediaSourcePrivateGStreamer::handleLogMessage(const WTFLogChannel& channel,
     else {
         auto methodNameSeparatorIndex = signature.reverseFind(':');
         if (methodNameSeparatorIndex != notFound)
-            methodName = signature.substring(methodNameSeparatorIndex + 1, leftParenthesisIndex - methodNameSeparatorIndex - 1);
+            methodName = signature.substring(methodNameSeparatorIndex + 1, leftParenthesisIndex - methodNameSeparatorIndex - 1).toString();
     }
 
     auto message = builder.toString();
@@ -144,25 +144,25 @@ void MediaSourcePrivateGStreamer::handleLogMessage(const WTFLogChannel& channel,
 #if GST_CHECK_VERSION(1, 22, 0)
     SAFE_GST_DEBUG_LOG_ID_LITERAL(GST_CAT_DEFAULT, gstDebugLevel, file, makeUTF8CString(methodName), line, makeUTF8CString(identifierString), makeUTF8CString(message));
 #else
-    SAFE_GST_DEBUG_LOG(GST_CAT_DEFAULT, gstDebugLevel, file, makeUTF8CString(methodName), line, nullptr, "%s: %s", makeUTF8CString(identifierString), makeUTF8CString(message));
+    SAFE_GST_DEBUG_LOG(GST_CAT_DEFAULT, gstDebugLevel, file, makeUTF8CString(methodName), line, nullptr, "%s: %s", identifierString, message);
 #endif
 }
 #endif // !RELEASE_LOG_DISABLED && !defined(GST_DISABLE_GST_DEBUG)
 
-MediaSourcePrivateGStreamer::AddStatus MediaSourcePrivateGStreamer::addSourceBuffer(const ContentType& contentType, const MediaSourceConfiguration& configuration, RefPtr<SourceBufferPrivate>& sourceBufferPrivate)
+MediaSourcePrivateGStreamer::AddStatus MediaSourcePrivateGStreamer::addSourceBuffer(const MIMEType& mimeType, const MediaSourceConfiguration& configuration, RefPtr<SourceBufferPrivate>& sourceBufferPrivate)
 {
-    DEBUG_LOG(LOGIDENTIFIER, contentType);
+    DEBUG_LOG(LOGIDENTIFIER, mimeType);
 
     // Once every SourceBuffer has had an initialization segment appended playback starts and it's too late to add new SourceBuffers.
     if (m_hasAllTracks)
         return MediaSourcePrivateGStreamer::AddStatus::ReachedIdLimit;
 
-    if (!SourceBufferPrivateGStreamer::isContentTypeSupported(contentType))
+    if (!SourceBufferPrivateGStreamer::isMIMETypeSupported(mimeType))
         return MediaSourcePrivateGStreamer::AddStatus::NotSupported;
 
     {
         Locker locker { m_lock };
-        m_sourceBuffers.append(SourceBufferPrivateGStreamer::create(*this, contentType, configuration.textTracksEnabled));
+        m_sourceBuffers.append(SourceBufferPrivateGStreamer::create(*this, mimeType, configuration.textTracksEnabled));
         sourceBufferPrivate = m_sourceBuffers.last();
     }
     sourceBufferPrivate->setMediaSourceDuration(duration());

@@ -61,12 +61,14 @@ class PaymentMerchantSession;
 class PaymentMethod;
 struct ApplePayCouponCodeUpdate;
 struct ApplePayPaymentMethodUpdate;
+struct ApplePayReferenceRequest;
 struct ApplePayShippingContactUpdate;
 struct ApplePayShippingMethod;
 struct ApplePayShippingMethodUpdate;
 }
 
 OBJC_CLASS NSObject;
+OBJC_CLASS NSViewController;
 OBJC_CLASS PKPaymentAuthorizationViewController;
 OBJC_CLASS PKPaymentRequest;
 OBJC_CLASS UIViewController;
@@ -109,10 +111,16 @@ public:
 #endif
         virtual const String& paymentCoordinatorCTDataConnectionServiceType(const WebPaymentCoordinatorProxy&) = 0;
         virtual Ref<PaymentAuthorizationPresenter> paymentCoordinatorAuthorizationPresenter(WebPaymentCoordinatorProxy&, PKPaymentRequest *) = 0;
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+        virtual RefPtr<PaymentAuthorizationPresenter> paymentCoordinatorDelegatedWebCheckoutPresenter(WebPaymentCoordinatorProxy&, const URL& originatingURL, const Vector<URL>& linkIconURLs) = 0;
+#endif
 #endif
         virtual CocoaWindow *paymentCoordinatorPresentingWindow(const WebPaymentCoordinatorProxy&) const = 0;
         virtual void getPaymentCoordinatorEmbeddingUserAgent(WebPageProxyIdentifier, CompletionHandler<void(const String&)>&&) = 0;
         virtual std::optional<SharedPreferencesForWebProcess> sharedPreferencesForWebPaymentMessages() const = 0;
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+        virtual bool paymentCoordinatorHostAppHasWebBrowserEntitlement(const WebPaymentCoordinatorProxy&) = 0;
+#endif
     };
 
     static Ref<WebPaymentCoordinatorProxy> create(Client&);
@@ -151,6 +159,10 @@ private:
     void presenterDidChangeCouponCode(PaymentAuthorizationPresenter&, const String& couponCode) final;
 #endif
     void presenterWillValidateMerchant(PaymentAuthorizationPresenter&, const URL&) final;
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    void presenterWillValidateDelegate(PaymentAuthorizationPresenter&) final;
+    void presenterDidCompleteDelegatedWebCheckoutPayment(PaymentAuthorizationPresenter&) final;
+#endif
     CocoaWindow *presentingWindowForPaymentAuthorization(PaymentAuthorizationPresenter&) const final;
 
     // Message handlers
@@ -168,6 +180,10 @@ private:
     void completePaymentSession(WebCore::ApplePayPaymentAuthorizationResult&&);
     void abortPaymentSession();
     void cancelPaymentSession();
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    void showDelegatedWebCheckoutUI(WebCore::PageIdentifier destinationID, WebPageProxyIdentifier, const URL& originatingURL, const Vector<URL>& linkIconURLs, CompletionHandler<void(bool)>&&);
+    void completeDelegateValidation(const std::optional<String>& delegateSession);
+#endif
 
     void getSetupFeatures(const PaymentSetupConfiguration&, CompletionHandler<void(PaymentSetupFeatures&&)>&&);
     void beginApplePaySetup(const PaymentSetupConfiguration&, const PaymentSetupFeatures&, CompletionHandler<void(bool)>&&);
@@ -175,18 +191,31 @@ private:
     void platformBeginApplePaySetup(const PaymentSetupConfiguration&, const PaymentSetupFeatures&, CompletionHandler<void(bool)>&&);
     void platformEndApplePaySetup();
 
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+    void prepareReferenceSession(const WebCore::ApplePayReferenceRequest&, bool shouldDiscloseCapability, CompletionHandler<void(std::optional<String>&&)>&&);
+    void platformPrepareReferenceSession(const WebCore::ApplePayReferenceRequest&, bool shouldDiscloseCapability, CompletionHandler<void(std::optional<String>&&)>&&);
+#endif
+
     NODELETE bool canBegin() const;
     NODELETE bool canCancel() const;
     NODELETE bool canCompletePayment() const;
     NODELETE bool canAbort() const;
 
     void didReachFinalState(WebCore::PaymentSessionError&& = { });
+    void didFinishShowingPaymentUI(bool result);
 
     void platformCanMakePayments(CompletionHandler<void(bool)>&&);
     void platformCanMakePaymentsWithActiveCard(const String& merchantIdentifier, const String& domainName, WTF::Function<void(bool)>&& completionHandler);
     void platformOpenPaymentSetup(const String& merchantIdentifier, const String& domainName, WTF::Function<void(bool)>&& completionHandler);
     void platformShowPaymentUI(WebPageProxyIdentifier, const URL& originatingURL, const Vector<URL>& linkIconURLs, const WebCore::ApplePaySessionPaymentRequest&, CompletionHandler<void(bool)>&&);
     void platformCompleteMerchantValidation(const WebCore::PaymentMerchantSession&);
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    void platformShowDelegatedWebCheckoutUI(WebPageProxyIdentifier, const URL& originatingURL, const Vector<URL>& linkIconURLs, CompletionHandler<void(bool)>&&);
+    void platformCompleteDelegateValidation(const std::optional<String>& delegateSession);
+#endif
+#if PLATFORM(MAC)
+    void beginPaymentSheet(NSViewController *, NSWindow *);
+#endif
     void platformCompleteShippingMethodSelection(std::optional<WebCore::ApplePayShippingMethodUpdate>&&);
     void platformCompleteShippingContactSelection(std::optional<WebCore::ApplePayShippingContactUpdate>&&);
     void platformCompletePaymentMethodSelection(std::optional<WebCore::ApplePayPaymentMethodUpdate>&&);
@@ -198,10 +227,18 @@ private:
 #if PLATFORM(COCOA)
     RetainPtr<PKPaymentRequest> platformPaymentRequest(const URL& originatingURL, const Vector<URL>& linkIconURLs, const WebCore::ApplePaySessionPaymentRequest&);
     void platformSetPaymentRequestUserAgent(PKPaymentRequest *, const String& userAgent);
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    bool platformSetUsesDelegateSession(PKPaymentRequest *, const WebCore::ApplePaySessionPaymentRequest&);
+#endif
 #endif
 
     WeakPtr<Client> m_client;
     std::optional<WebCore::PageIdentifier> m_destinationID;
+
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    enum class DelegateValidationState : uint8_t { Idle, Validating, ValidationComplete };
+    DelegateValidationState m_delegateValidationState { DelegateValidationState::Idle };
+#endif
 
     enum class State : uint16_t {
         // Idle - Nothing's happening.

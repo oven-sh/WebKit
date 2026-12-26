@@ -227,8 +227,8 @@ class WebCore::ResourceResponse : WebCore::ResourceResponseBase {
     bool isRangeRequested;
     std::optional<WebCore::CertificateInfo> certificateInfo;
     WebCore::IPAddressSpace ipAddressSpace;
-    bool isFromPrevalentDomain;
     WebCore::IncludesCredentials requestIncludesCredentials;
+    Vector<String> resolvedCNAMEChain;
 };
 
 [CreateUsing=create] class WebCore::HTTPHeaderField {

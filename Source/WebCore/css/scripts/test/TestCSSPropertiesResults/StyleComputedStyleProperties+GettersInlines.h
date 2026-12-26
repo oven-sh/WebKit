@@ -66,6 +66,16 @@ inline decltype(auto) ComputedStyleProperties::testColorPropertyWithVisitedLinkS
     return ColorPropertyResolver<ColorPropertyTraits<PropertyNameConstant<CSSPropertyID::TestColorPropertyWithVisitedLinkSupport>>> { *this };
 }
 
+inline Style::TestEnumeration ComputedStyleProperties::testFontProperty() const
+{
+    return static_cast<Style::TestEnumeration>(level1->testFontProperty);
+}
+
+inline Style::TestEnumeration ComputedStyleProperties::testFontPropertyGetterNodeleteFalse() const
+{
+    return static_cast<Style::TestEnumeration>(level1->testFontPropertyGetterNodeleteFalse);
+}
+
 inline Style::TestEnumeration ComputedStyleProperties::testRenderStyleGetterNodeleteFalse() const
 {
     return static_cast<Style::TestEnumeration>(level1->testRenderStyleGetterNodeleteFalse);
@@ -114,6 +124,11 @@ inline Style::TestRaw ComputedStyleProperties::testRenderStyleStorageOneLevelRaw
 inline const Style::Number<>& ComputedStyleProperties::testRenderStyleStorageOneLevelReference() const
 {
     return level1->testRenderStyleStorageOneLevelReference;
+}
+
+inline Style::Number<> ComputedStyleProperties::testRenderStyleStorageOneLevelSettingsFlag() const
+{
+    return level1->testRenderStyleStorageOneLevelSettingsFlag;
 }
 
 inline Style::Number<> ComputedStyleProperties::testRenderStyleStorageOneLevelValue() const

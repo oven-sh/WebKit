@@ -24,7 +24,6 @@
 #include "config.h"
 #include "RenderEmbeddedObject.h"
 
-#include "CSSValueKeywords.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
 #include "Cursor.h"
@@ -33,10 +32,6 @@
 #include "FontCascadeInlines.h"
 #include "FontSelector.h"
 #include "GraphicsContext.h"
-#include "HTMLEmbedElement.h"
-#include "HTMLNames.h"
-#include "HTMLObjectElement.h"
-#include "HTMLParamElement.h"
 #include "HTMLPlugInElement.h"
 #include "HitTestResult.h"
 #include "LegacyRenderSVGRoot.h"
@@ -60,14 +55,11 @@
 #include "SVGSVGElement.h"
 #include "Settings.h"
 #include "SystemFontDatabase.h"
-#include "Text.h"
 #include "TextRun.h"
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
-
-using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderEmbeddedObject);
 
@@ -246,7 +238,7 @@ static void drawReplacementArrow(GraphicsContext& context, const FloatRect& insi
     context.strokePath(path);
 }
 
-void RenderEmbeddedObject::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void RenderEmbeddedObject::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset) const
 {
     ASSERT(!isSkippedContentRoot(*this));
 
@@ -290,7 +282,7 @@ void RenderEmbeddedObject::paintReplaced(PaintInfo& paintInfo, const LayoutPoint
     float labelX = roundf(replacementTextRect.location().x() + replacementTextRoundedRectLeftTextMargin);
     float labelY = roundf(replacementTextRect.location().y() + (replacementTextRect.size().height() - fontMetrics.intHeight()) / 2 + fontMetrics.intAscent() + replacementTextRoundedRectTopTextMargin);
     context.setFillColor(replacementTextColor);
-    context.drawBidiText(font, run, FloatPoint(labelX, labelY));
+    font.drawBidiText(context, run, FloatPoint(labelX, labelY));
 
     if (shouldUnavailablePluginMessageBeButton(protect(page()), m_pluginUnavailabilityReason)) {
         arrowRect.inflate(-replacementArrowCirclePadding);

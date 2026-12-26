@@ -30,30 +30,131 @@
 #import "Buffer.h"
 #import "CommandBuffer.h"
 #import "CommandEncoder.h"
+#import "CxxBridging.h"
+#import "CxxBridgingPublic.h"
 #import "Device.h"
 #import "IsValidToUseWith.h"
 #import "MetalFunctionWriter.h"
 #import "MetalSPI.h"
 #import "Texture.h"
 #import "TextureView.h"
+#import "WebGPUSwift-Generated.h"
+#import <mutex>
 #import <simd/simd.h>
 #import <wtf/Borrow.h>
 #import <wtf/CheckedArithmetic.h>
+#import <wtf/HashSet.h>
+#import <wtf/NeverDestroyed.h>
+#import <wtf/NumberOfCores.h>
 #import <wtf/StdLibExtras.h>
 #import <wtf/TZoneMallocInlines.h>
+#import <wtf/ThreadSafeWeakHashSet.h>
 #import <wtf/darwin/DispatchExtras.h>
-
-#if ENABLE(WEBGPU_SWIFT)
-#import "CxxBridging.h"
-#import <WebGPU/CxxBridgingPublic.h>
-#import "WebGPUSwift-Generated.h"
-#endif
+#import <wtf/spi/darwin/DispatchSPI.h>
 
 namespace WebGPU::Metal {
 
 constexpr bool skipMemoryAttribution = true;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Queue);
+
+#if PLATFORM(MAC) || PLATFORM(MACCATALYST)
+static constexpr size_t maxExternalImageStagingTotalBytes = 8 * MB;
+static constexpr size_t maxExternalImageStagingTextureBytes = 2 * MB;
+#else
+static constexpr size_t maxExternalImageStagingTotalBytes = 4 * MB;
+static constexpr size_t maxExternalImageStagingTextureBytes = 1 * MB;
+#endif
+static constexpr size_t maxExternalImageStagingTextureCount = 32;
+
+Ref<Queue::ExternalImageStagingTextureCache> Queue::ExternalImageStagingTextureCache::create()
+{
+    static LazyNeverDestroyed<ThreadSafeWeakHashSet<ExternalImageStagingTextureCache>> caches;
+    static std::once_flag onceFlag;
+    std::call_once(onceFlag, [] {
+        caches.construct();
+        constexpr uintptr_t memoryPressureFlags = DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL | DISPATCH_MEMORYPRESSURE_PROC_LIMIT_WARN | DISPATCH_MEMORYPRESSURE_PROC_LIMIT_CRITICAL;
+        static LazyNeverDestroyed<OSObjectPtr<dispatch_source_t>> memoryPressureSource;
+        memoryPressureSource.construct(dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0, memoryPressureFlags, globalDispatchQueueSingleton(QOS_CLASS_UTILITY, 0)));
+        if (memoryPressureSource.get()) {
+            dispatch_source_set_event_handler(memoryPressureSource.get().get(), ^{
+                caches.get().forEach([](auto& cache) {
+                    cache.clear();
+                });
+            });
+            dispatch_resume(memoryPressureSource.get().get());
+        }
+    });
+
+    Ref cache = adoptRef(*new ExternalImageStagingTextureCache());
+    caches.get().add(cache.get());
+    return cache;
+}
+
+RefPtr<Queue::ExternalImageStagingTexture> Queue::ExternalImageStagingTextureCache::takeOrReuse(MTLPixelFormat pixelFormat, uint32_t width, uint32_t height)
+{
+    Locker locker { m_lock };
+    for (size_t i = m_entries.size(); i-- > 0; ) {
+        auto& entry = m_entries[i];
+        if (entry->pixelFormat == pixelFormat && entry->width == width && entry->height == height && !entry->inUse.load(std::memory_order_acquire)) {
+            entry->inUse.store(true, std::memory_order_relaxed);
+            Ref matched = entry.copyRef();
+            if (i + 1 < m_entries.size()) {
+                Ref moved = WTF::move(m_entries[i]);
+                m_entries.removeAt(i);
+                m_entries.append(WTF::move(moved));
+            }
+            return matched;
+        }
+    }
+    return nullptr;
+}
+
+void Queue::ExternalImageStagingTextureCache::insert(Ref<ExternalImageStagingTexture>&& entry)
+{
+    if (entry->byteSize > maxExternalImageStagingTextureBytes)
+        return;
+
+    Vector<Ref<ExternalImageStagingTexture>> evicted;
+    {
+        Locker locker { m_lock };
+        auto exceedsBudget = [&]() WTF_REQUIRES_LOCK(m_lock) {
+            return m_entries.size() >= maxExternalImageStagingTextureCount || m_totalBytes + entry->byteSize > maxExternalImageStagingTotalBytes;
+        };
+        // Prefer evicting idle least-recently-used textures first.
+        for (size_t i = 0; i < m_entries.size() && exceedsBudget(); ) {
+            if (!m_entries[i]->inUse.load(std::memory_order_acquire)) {
+                Ref evictedEntry = WTF::move(m_entries[i]);
+                m_entries.removeAt(i);
+                ASSERT(m_totalBytes >= evictedEntry->byteSize);
+                m_totalBytes -= evictedEntry->byteSize;
+                evicted.append(WTF::move(evictedEntry));
+            } else
+                ++i;
+        }
+        // If every remaining entry is still in flight on the GPU, drop the oldest ones from the
+        // cache anyway; their completion handlers retain them until the GPU finishes.
+        while (!m_entries.isEmpty() && exceedsBudget()) {
+            Ref evictedEntry = WTF::move(m_entries.first());
+            m_entries.removeAt(0);
+            ASSERT(m_totalBytes >= evictedEntry->byteSize);
+            m_totalBytes -= evictedEntry->byteSize;
+            evicted.append(WTF::move(evictedEntry));
+        }
+        m_totalBytes += entry->byteSize;
+        m_entries.append(WTF::move(entry));
+    }
+}
+
+void Queue::ExternalImageStagingTextureCache::clear()
+{
+    Vector<Ref<ExternalImageStagingTexture>> evicted;
+    {
+        Locker locker { m_lock };
+        evicted = std::exchange(m_entries, { });
+        m_totalBytes = 0;
+    }
+}
 
 // Nothing is valid to use with a queue whose device is gone.
 template<typename T>
@@ -72,10 +173,14 @@ Queue::Queue(id<MTLCommandQueue> commandQueue, Adapter& adapter, Device& device)
     m_createdNotCommittedBuffers = [NSMutableOrderedSet orderedSet];
     m_openCommandEncoders = [NSMapTable strongToStrongObjectsMapTable];
     m_retainedCounterSampleBuffers = [NSMutableDictionary dictionary];
+#if PLATFORM(MAC)
+    m_deferredCommitQueue = dispatch_queue_create("com.apple.WebGPU.DeferredCommitQueue", serialQueueWithAutoreleasePoolAttrSingleton());
+#endif
 }
 
 Queue::Queue(Adapter& adapter, Device& device)
     : m_device(device)
+    , m_committedNotCompletedBuffers([NSMutableOrderedSet orderedSet])
     , m_instance(adapter.weakInstance())
 {
 }
@@ -279,6 +384,8 @@ id<MTLCommandBuffer> Queue::commandBufferWithDescriptor(MTLCommandBufferDescript
 
 void Queue::makeInvalid()
 {
+    flushDeferredCommits();
+    m_deferredPassReplays.clear();
     m_commandQueue = nil;
     for (auto& [_, callbackVector] : m_onSubmittedWorkScheduledCallbacks) {
         for (auto& callback : callbackVector)
@@ -291,6 +398,8 @@ void Queue::makeInvalid()
 
     m_onSubmittedWorkScheduledCallbacks.clear();
     m_onSubmittedWorkDoneCallbacks.clear();
+    m_scheduledOutOfOrderSerials.clear();
+    m_completedOutOfOrderSerials.clear();
 
     for (auto& provisionalClear : std::exchange(m_provisionalTextureClears, { })) {
         if (!provisionalClear.dropped) {
@@ -309,6 +418,8 @@ void Queue::makeInvalid()
     m_stagedCopyEncoder = nil;
     m_commandBuffer = nil;
     m_temporaryBuffer = nil;
+    if (RefPtr stagingCache = std::exchange(m_externalImageStagingTextureCache, nullptr))
+        stagingCache->clear();
 }
 
 void Queue::onSubmittedWorkDone(CompletionHandler<void(bool)>&& callback)
@@ -322,6 +433,8 @@ void Queue::onSubmittedWorkDone(CompletionHandler<void(bool)>&& callback)
 
     ASSERT(m_submittedCommandBufferCount >= m_completedCommandBufferCount);
 
+    devicePtr->drainPendingShaderModules();
+    devicePtr->drainPendingPipelines();
     finalizeBlitCommandEncoder();
 
     if (isIdle()) {
@@ -344,6 +457,8 @@ void Queue::onSubmittedWorkScheduled(Function<void()>&& completionHandler)
         return;
     }
 
+    devicePtr->drainPendingShaderModules();
+    devicePtr->drainPendingPipelines();
     finalizeBlitCommandEncoder();
 
     if (isSchedulingIdle()) {
@@ -384,20 +499,58 @@ void Queue::removeMTLCommandBuffer(id<MTLCommandBuffer> commandBuffer)
 
 void Queue::removeMTLCommandBufferInternal(id<MTLCommandBuffer> commandBuffer)
 {
+    if (commandBuffer)
+        m_deferredPassReplays.remove((__bridge const void*)commandBuffer);
     [m_openCommandEncoders removeObjectForKey:commandBuffer];
     [m_createdNotCommittedBuffers removeObject:commandBuffer];
 }
 
+bool Queue::canDeferPass() const
+{
+#if PLATFORM(MAC)
+    if (!m_deferredCommitQueue || !Device::deferredCompilationEnabled())
+        return false;
+    static const uint32_t maxDeferredBuffers = std::min<uint32_t>(32, std::max<uint32_t>(8, WTF::numberOfProcessorCores() * 2));
+    return (m_deferredPassReplays.size() * 2 + m_inFlightDeferredCommits->load(std::memory_order_relaxed)) < maxDeferredBuffers;
+#else
+    return false;
+#endif
+}
+
+void Queue::registerDeferredPassReplay(id<MTLCommandBuffer> commandBuffer, Function<void(id<MTLCommandBuffer>)>&& replay)
+{
+    if (commandBuffer)
+        m_deferredPassReplays.set((__bridge const void*)commandBuffer, WTF::move(replay));
+}
+
+void Queue::flushDeferredCommits()
+{
+    if (m_deferredCommitQueue && m_inFlightDeferredCommits->load(std::memory_order_acquire))
+        dispatch_sync(m_deferredCommitQueue.get(), ^{ });
+}
+
 void Queue::waitForAllCommitedWorkToComplete()
 {
-    id<MTLCommandBuffer> commandBuffer = nil;
-    do {
+    flushDeferredCommits();
+    while (true) {
+        id<MTLCommandBuffer> commandBuffer;
         {
             Locker locker { m_inFlightCommandBuffersLock };
             commandBuffer = m_committedNotCompletedBuffers.firstObject;
         }
+        if (!commandBuffer)
+            return;
+
         [commandBuffer waitUntilCompleted];
-    } while (commandBuffer);
+
+        // The completed handler installed by commitMTLCommandBuffer() removes the buffer, but drop
+        // it here too so that the loop cannot spin on a buffer that is already done.
+        Locker locker { m_inFlightCommandBuffersLock };
+        id<MTLCommandBuffer> previousActiveBuffer = m_committedNotCompletedBuffers.firstObject;
+        [m_committedNotCompletedBuffers removeObject:commandBuffer];
+        if (commandBuffer == previousActiveBuffer && m_committedNotCompletedBuffers.count)
+            m_activeCommandBufferStartTime = MonotonicTime::now();
+    }
 }
 
 template<unsigned errorCode>
@@ -452,20 +605,31 @@ void Queue::scheduleCommandBufferWatchdog(Seconds delay)
 
 void Queue::commitMTLCommandBuffer(id<MTLCommandBuffer> commandBuffer)
 {
-    if (!commandBuffer || commandBuffer.status >= MTLCommandBufferStatusCommitted || !isValid()) {
+    if (!commandBuffer || commandBuffer.status >= MTLCommandBufferStatusEnqueued || !isValid()) {
         removeMTLCommandBuffer(commandBuffer);
         return;
     }
 
+    auto deferredReplay = m_deferredPassReplays.take((__bridge const void*)commandBuffer);
+
     ASSERT(commandBuffer.commandQueue == m_commandQueue);
-    [commandBuffer addScheduledHandler:[protectedThis = protect(*this)](id<MTLCommandBuffer>) {
-        protectedThis->scheduleWork([protectedThis = protectedThis.copyRef()]() {
-            ++(protectedThis->m_scheduledCommandBufferCount);
-            for (auto& callback : protectedThis->m_onSubmittedWorkScheduledCallbacks.take(protectedThis->m_scheduledCommandBufferCount))
-                callback();
+    const uint64_t commandBufferSerial = ++m_submittedCommandBufferCount;
+    [commandBuffer addScheduledHandler:[protectedThis = protect(*this), commandBufferSerial](id<MTLCommandBuffer>) {
+        protectedThis->scheduleWork([protectedThis = protectedThis.copyRef(), commandBufferSerial] {
+            if (commandBufferSerial == protectedThis->m_scheduledCommandBufferCount + 1) {
+                ++(protectedThis->m_scheduledCommandBufferCount);
+                for (auto& callback : protectedThis->m_onSubmittedWorkScheduledCallbacks.take(protectedThis->m_scheduledCommandBufferCount))
+                    callback();
+                while (!protectedThis->m_scheduledOutOfOrderSerials.isEmpty() && protectedThis->m_scheduledOutOfOrderSerials.remove(protectedThis->m_scheduledCommandBufferCount + 1)) {
+                    ++(protectedThis->m_scheduledCommandBufferCount);
+                    for (auto& callback : protectedThis->m_onSubmittedWorkScheduledCallbacks.take(protectedThis->m_scheduledCommandBufferCount))
+                        callback();
+                }
+            } else if (commandBufferSerial > protectedThis->m_scheduledCommandBufferCount + 1)
+                protectedThis->m_scheduledOutOfOrderSerials.add(commandBufferSerial);
         });
     }];
-    [commandBuffer addCompletedHandler:[protectedThis = protect(*this)](id<MTLCommandBuffer> mtlCommandBuffer) {
+    [commandBuffer addCompletedHandler:[protectedThis = protect(*this), commandBufferSerial](id<MTLCommandBuffer> mtlCommandBuffer) {
         MTLCommandBufferStatus status = mtlCommandBuffer.status;
         bool loseTheDevice = false;
         if (NSError *error = mtlCommandBuffer.error; status != MTLCommandBufferStatusCompleted) {
@@ -496,7 +660,6 @@ void Queue::commitMTLCommandBuffer(id<MTLCommandBuffer> commandBuffer)
         {
             Locker locker { protectedThis->m_inFlightCommandBuffersLock };
             id<MTLCommandBuffer> previousActiveBuffer = protectedThis->m_committedNotCompletedBuffers.firstObject;
-            ASSERT([protectedThis->m_committedNotCompletedBuffers containsObject:mtlCommandBuffer]);
             [protectedThis->m_committedNotCompletedBuffers removeObject:mtlCommandBuffer];
             // Give the next buffer a full timeout without counting time it spent in the queue,
             // unless a later buffer failed out-of-order while an earlier one is still running.
@@ -504,10 +667,18 @@ void Queue::commitMTLCommandBuffer(id<MTLCommandBuffer> commandBuffer)
                 protectedThis->m_activeCommandBufferStartTime = MonotonicTime::now();
         }
 
-        protectedThis->scheduleWork([loseTheDevice, protectedThis = protectedThis.copyRef()] {
-            ++(protectedThis->m_completedCommandBufferCount);
-            for (auto& callback : protectedThis->m_onSubmittedWorkDoneCallbacks.take(protectedThis->m_completedCommandBufferCount))
-                callback(true);
+        protectedThis->scheduleWork([loseTheDevice, protectedThis = protectedThis.copyRef(), commandBufferSerial] {
+            if (commandBufferSerial == protectedThis->m_completedCommandBufferCount + 1) {
+                ++(protectedThis->m_completedCommandBufferCount);
+                for (auto& callback : protectedThis->m_onSubmittedWorkDoneCallbacks.take(protectedThis->m_completedCommandBufferCount))
+                    callback(true);
+                while (!protectedThis->m_completedOutOfOrderSerials.isEmpty() && protectedThis->m_completedOutOfOrderSerials.remove(protectedThis->m_completedCommandBufferCount + 1)) {
+                    ++(protectedThis->m_completedCommandBufferCount);
+                    for (auto& callback : protectedThis->m_onSubmittedWorkDoneCallbacks.take(protectedThis->m_completedCommandBufferCount))
+                        callback(true);
+                }
+            } else if (commandBufferSerial > protectedThis->m_completedCommandBufferCount + 1)
+                protectedThis->m_completedOutOfOrderSerials.add(commandBufferSerial);
             if (loseTheDevice) {
                 auto device = protectedThis->m_device.get();
                 if (device)
@@ -515,6 +686,38 @@ void Queue::commitMTLCommandBuffer(id<MTLCommandBuffer> commandBuffer)
             }
         });
     }];
+
+    if ((deferredReplay || m_inFlightDeferredCommits->load(std::memory_order_acquire) > 0) && m_deferredCommitQueue) {
+        [commandBuffer enqueue];
+        removeMTLCommandBufferInternal(commandBuffer);
+        auto inFlightCounter = m_inFlightDeferredCommits;
+        inFlightCounter->fetch_add(1, std::memory_order_acq_rel);
+        RetainPtr<id<MTLCommandBuffer>> retainedCommandBuffer = commandBuffer;
+        ThreadSafeWeakPtr<Queue> weakThis { *this };
+        dispatch_async(m_deferredCommitQueue.get(), makeBlockPtr([weakThis = WTF::move(weakThis), inFlightCounter = WTF::move(inFlightCounter), retainedCommandBuffer = WTF::move(retainedCommandBuffer), deferredReplay = WTF::move(deferredReplay)] mutable {
+            @autoreleasepool {
+                if (deferredReplay)
+                    deferredReplay(retainedCommandBuffer.get());
+                if (RefPtr protectedThis = weakThis) {
+                    Locker locker { protectedThis->m_inFlightCommandBuffersLock };
+                    ASSERT(protectedThis->m_committedNotCompletedBuffers);
+                    ASSERT(![protectedThis->m_committedNotCompletedBuffers containsObject:retainedCommandBuffer.get()]);
+                    bool wasEmpty = !protectedThis->m_committedNotCompletedBuffers.count;
+                    [protectedThis->m_committedNotCompletedBuffers addObject:retainedCommandBuffer.get()];
+                    if (wasEmpty) {
+                        protectedThis->m_activeCommandBufferStartTime = MonotonicTime::now();
+                        if (!protectedThis->m_commandBufferWatchdogActive) {
+                            protectedThis->m_commandBufferWatchdogActive = true;
+                            protectedThis->scheduleCommandBufferWatchdog(commandBufferWatchdogTimeout);
+                        }
+                    }
+                }
+                [retainedCommandBuffer.get() commit];
+                inFlightCounter->fetch_sub(1, std::memory_order_acq_rel);
+            }
+        }).get());
+        return;
+    }
 
     {
         Locker locker { m_inFlightCommandBuffersLock };
@@ -532,7 +735,6 @@ void Queue::commitMTLCommandBuffer(id<MTLCommandBuffer> commandBuffer)
     }
     [commandBuffer commit];
     removeMTLCommandBufferInternal(commandBuffer);
-    ++m_submittedCommandBufferCount;
 }
 
 static void invalidateCommandBuffers(Vector<Ref<WebGPU::Metal::CommandBuffer>>&& commands, auto&& makeInvalidFunc)
@@ -550,27 +752,42 @@ void Queue::submit(Vector<Ref<WebGPU::Metal::CommandBuffer>>&& commands)
     // https://gpuweb.github.io/gpuweb/#dom-gpuqueue-submit
     if (NSString* error = errorValidatingSubmit(commands)) {
         device->generateAValidationError(error ?: @"Validation failure.");
-        return invalidateCommandBuffers(WTF::move(commands), ^(CommandBuffer& command) {
+        return invalidateCommandBuffers(WTF::move(commands), [&](CommandBuffer& command) {
             command.makeInvalid(command.lastError() ?: error);
         });
     }
 
     finalizeBlitCommandEncoder();
 
-    NSMutableOrderedSet<id<MTLCommandBuffer>> *commandBuffersToSubmit = [NSMutableOrderedSet orderedSetWithCapacity:commands.size()];
-    HashMap<void*, Ref<CommandBuffer>> metalCommandBuffersReverseMap;
+    Vector<std::pair<id<MTLCommandBuffer>, Ref<CommandBuffer>>, 4> commandBuffersToSubmit;
+    commandBuffersToSubmit.reserveInitialCapacity(commands.size());
+    HashSet<const void*> seenCommandBuffers;
+    const bool useHashSet = commands.size() > 4;
     NSString* validationError = nil;
-    for (Ref command : commands) {
-        if (id<MTLCommandBuffer> mtlBuffer = command->commandBuffer(); mtlBuffer && ![commandBuffersToSubmit containsObject:mtlBuffer]) {
-            [commandBuffersToSubmit addObject:mtlBuffer];
-            metalCommandBuffersReverseMap.set((__bridge void*)mtlBuffer, WTF::move(command));
-        } else {
+    for (auto& command : commands) {
+        id<MTLCommandBuffer> mtlBuffer = command->commandBuffer();
+        bool isDuplicate = false;
+        if (mtlBuffer) {
+            if (useHashSet)
+                isDuplicate = !seenCommandBuffers.add((__bridge const void*)mtlBuffer).isNewEntry;
+            else {
+                for (const auto& existing : commandBuffersToSubmit) {
+                    if (existing.first == mtlBuffer) {
+                        isDuplicate = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (mtlBuffer && !isDuplicate)
+            commandBuffersToSubmit.append({ mtlBuffer, command.copyRef() });
+        else {
             validationError = command->lastError() ?: @"Command buffer appears twice.";
             break;
         }
     }
 
-    invalidateCommandBuffers(WTF::move(commands), ^(CommandBuffer& command) {
+    invalidateCommandBuffers(WTF::move(commands), [&](CommandBuffer& command) {
         validationError ? command.makeInvalid(command.lastError() ?: validationError) : command.makeInvalidDueToCommit(@"command buffer was submitted");
     });
     if (validationError) {
@@ -578,12 +795,7 @@ void Queue::submit(Vector<Ref<WebGPU::Metal::CommandBuffer>>&& commands)
         return;
     }
 
-    for (id<MTLCommandBuffer> commandBuffer in commandBuffersToSubmit) {
-        RefPtr apiCommandBuffer = metalCommandBuffersReverseMap.get((__bridge void*)commandBuffer);
-#if ASSERT_ENABLED
-        if (!apiCommandBuffer)
-            ASSERT_NOT_REACHED("Always expect command buffer in the container");
-#endif
+    for (auto& [commandBuffer, apiCommandBuffer] : commandBuffersToSubmit) {
         apiCommandBuffer->preCommitHandler();
         // A command encoder that overflowed one MTLCommandBuffer's render encoder budget spilled the
         // filled buffers here. They hold the commands encoded before this one, so they have to be
@@ -592,11 +804,15 @@ void Queue::submit(Vector<Ref<WebGPU::Metal::CommandBuffer>>&& commands)
         for (auto& priorCommandBuffer : borrow(priorCommandBuffers))
             commitMTLCommandBuffer(priorCommandBuffer.get());
         commitMTLCommandBuffer(commandBuffer);
+        if (apiCommandBuffer->hasPostCommitHandlers())
+            flushDeferredCommits();
         apiCommandBuffer->postCommitHandler();
     }
 
-    if ([MTLCaptureManager sharedCaptureManager].isCapturing && device->shouldStopCaptureAfterSubmit())
+    if ([MTLCaptureManager sharedCaptureManager].isCapturing && device->shouldStopCaptureAfterSubmit()) {
+        flushDeferredCommits();
         [[MTLCaptureManager sharedCaptureManager] stopCapture];
+    }
 }
 
 uint64_t Queue::retainCounterSampleBuffer(CommandEncoder& encoder)
@@ -661,6 +877,7 @@ void Queue::synchronizeResourceAndWait(id<MTLBuffer> buffer)
     ALLOW_DEPRECATED_DECLARATIONS_END
     id<MTLCommandBuffer> commandBuffer = m_commandBuffer;
     finalizeBlitCommandEncoder();
+    flushDeferredCommits();
     [commandBuffer waitUntilCompleted];
 #else
     UNUSED_PARAM(buffer);
@@ -780,6 +997,7 @@ void Queue::writeBuffer(Buffer& buffer, uint64_t bufferOffset, std::span<uint8_t
             return;
         }
     }
+    buffer.markMayBeInUseByGPU();
     writeBuffer(buffer.buffer(), bufferOffset, data);
 }
 
@@ -826,37 +1044,13 @@ std::pair<id<MTLBuffer>, uint64_t> Queue::newTemporaryBufferWithBytes(std::span<
 
 void Queue::writeBuffer(id<MTLBuffer> buffer, uint64_t bufferOffset, std::span<uint8_t> data)
 {
-#if ENABLE(WEBGPU_SWIFT)
-    if (isWebGPUSwiftEnabled()) {
-        queueWriteBuffer(this, buffer, bufferOffset, data);
+    if (!buffer || data.empty())
         return;
-    }
-#endif
-
-    stageBufferWrite(buffer, bufferOffset, data);
+    queueWriteBuffer(this, buffer, bufferOffset, data);
 }
 
-void Queue::stageBufferWrite(id<MTLBuffer> buffer, uint64_t bufferOffset, std::span<uint8_t> data)
-{
-    auto device = m_device.get();
-    if (!device || !buffer || data.empty())
-        return;
-
-    bool noCopy = data.size() >= largeBufferSize;
-    auto bufferWithOffset = newTemporaryBufferWithBytes(data, noCopy);
-    id<MTLBuffer> temporaryBuffer = bufferWithOffset.first;
-    uint64_t temporaryBufferOffset = bufferWithOffset.second;
-    if (!temporaryBuffer) {
-        ASSERT_NOT_REACHED();
-        return;
-    }
-
-    encodeStagedCopy(temporaryBuffer, temporaryBufferOffset, buffer, bufferOffset, data.size(), noCopy);
-}
-
-// Encodes an already-staged copy, choosing the channel it rides. Split out from stageBufferWrite so
-// the Swift entry point can share the channel decision without converting spans across the language
-// boundary (Queue.swift).
+// Encodes an already-staged copy, choosing the channel it rides. Takes the staging buffer and byte
+// offsets so Queue.swift can call it without converting spans across the language boundary.
 //
 // Encode the staged copy on the compute channel when possible. Standalone blit-only staging command
 // buffers interleaved with user compute submissions intermittently deadlock the AGX blit/DMA channel
@@ -1753,11 +1947,11 @@ HDRTransferFunction hdrTransferFunctionForPixelBuffer(CVPixelBufferRef pixelBuff
     return HDRTransferFunction::None;
 }
 
-float shaderTargetHeadroom(float linearHeadroom)
+float shaderTargetHeadroom(float linearHDRHeadroom)
 {
-    if (!(linearHeadroom >= 1))
+    if (!(linearHDRHeadroom >= 1))
         return 1;
-    return std::isinf(linearHeadroom) ? 0 : linearHeadroom;
+    return std::isinf(linearHDRHeadroom) ? 0 : linearHDRHeadroom;
 }
 
 std::optional<std::array<float, 9>> primariesConversionMatrixForPixelBuffer(CVPixelBufferRef pixelBuffer, WebGPU::PredefinedColorSpace destination)
@@ -2047,7 +2241,7 @@ void Queue::copyExternalImageToTexture(const WebGPU::ImageCopyExternalImage& sou
         return;
     }
 
-    if (!source.source && !source.pixelBuffer) {
+    if (!source.source && !source.pixelBuffer && source.pixelData.empty()) {
         device->generateAValidationError("GPUQueue.copyExternalImageToTexture: source image is not valid"_s);
         return;
     }
@@ -2075,19 +2269,123 @@ void Queue::copyExternalImageToTexture(const WebGPU::ImageCopyExternalImage& sou
     uint32_t flags = 0;
     uint32_t sourceWidth = 0;
     uint32_t sourceHeight = 0;
+    uint32_t sourceOriginX = source.origin.x;
+    uint32_t sourceOriginY = source.origin.y;
     id<MTLTexture> sourceTexture = nil;
     // The chroma plane of a decoded video frame, or a swizzled view of a single-plane frame's own
     // texture. Bound by the IOSurface path below too, which never reads it, because Metal validates
     // every texture the fragment function declares.
     id<MTLTexture> sourceSecondPlaneTexture = nil;
+    RefPtr<ExternalImageStagingTexture> stagingTextureToRelease;
+    auto releaseStagingOnEarlyReturn = makeScopeExit([&] {
+        if (stagingTextureToRelease)
+            stagingTextureToRelease->inUse.store(false, std::memory_order_release);
+    });
     auto uvRemapMatrix = identityUVRemapMatrix;
     std::array<float, 12> ycbcrMatrix { };
     auto sourcePrimaries = isDisplayP3(source.colorSpace) ? CopyExternalImageSourcePrimaries::DisplayP3 : CopyExternalImageSourcePrimaries::Srgb;
 
-    if (RetainPtr pixelBuffer = source.pixelBuffer) {
+    if (!source.pixelData.empty()) {
+        sourceWidth = source.sourceSize.width;
+        sourceHeight = source.sourceSize.height;
+        if (!sourceWidth || !sourceHeight || !source.sourceFormat || !source.pixelDataBytesPerRow)
+            return;
+
+        MTLPixelFormat sourcePixelFormat = MTLPixelFormatInvalid;
+        uint32_t bytesPerTexel = 0;
+        switch (*source.sourceFormat) {
+        case WebGPU::TextureFormat::Rgba8unorm:
+            sourcePixelFormat = MTLPixelFormatRGBA8Unorm;
+            bytesPerTexel = 4;
+            break;
+        case WebGPU::TextureFormat::Bgra8unorm:
+            sourcePixelFormat = MTLPixelFormatBGRA8Unorm;
+            bytesPerTexel = 4;
+            break;
+        case WebGPU::TextureFormat::Rgba16float:
+            sourcePixelFormat = MTLPixelFormatRGBA16Float;
+            bytesPerTexel = 8;
+            break;
+        case WebGPU::TextureFormat::Rgba16unorm:
+            sourcePixelFormat = MTLPixelFormatRGBA16Unorm;
+            bytesPerTexel = 8;
+            break;
+        default:
+            return;
+        }
+
+        if (source.pixelDataBytesPerRow % bytesPerTexel)
+            return;
+
+        CheckedUint64 minimumBytesPerRow = CheckedUint64 { sourceWidth } * bytesPerTexel;
+        if (minimumBytesPerRow.hasOverflowed() || source.pixelDataBytesPerRow < minimumBytesPerRow.value())
+            return;
+
+        CheckedUint64 requiredBytes = CheckedUint64 { sourceHeight - 1 } * source.pixelDataBytesPerRow + minimumBytesPerRow;
+        if (requiredBytes.hasOverflowed() || source.pixelData.size() < requiredBytes.value())
+            return;
+
+        // Upload only the copied subrect rather than the full source image. This keeps the staging
+        // texture within the destination's validated dimensions (so sources larger than the device's
+        // requested maxTextureDimension2D still work) and avoids uploading untouched pixels.
+        uint32_t subrectOriginX = std::min(source.origin.x, sourceWidth - 1);
+        uint32_t subrectOriginY = std::min(source.origin.y, sourceHeight - 1);
+        uint32_t subrectWidth = std::min(widthForMetal, sourceWidth - subrectOriginX);
+        uint32_t subrectHeight = std::min(heightForMetal, sourceHeight - subrectOriginY);
+
+        constexpr uint64_t maxMetalReplaceRegionRowPixels = 32767;
+        uint32_t uploadBytesPerRow = subrectHeight == 1 ? subrectWidth * bytesPerTexel : source.pixelDataBytesPerRow;
+        if (subrectHeight > 1 && source.pixelDataBytesPerRow >= maxMetalReplaceRegionRowPixels * bytesPerTexel)
+            return;
+
+        CheckedUint64 subrectByteOffset = CheckedUint64 { subrectOriginY } * source.pixelDataBytesPerRow + CheckedUint64 { subrectOriginX } * bytesPerTexel;
+        if (subrectByteOffset.hasOverflowed() || subrectByteOffset.value() >= source.pixelData.size())
+            return;
+
+        if (!m_externalImageStagingTextureCache)
+            m_externalImageStagingTextureCache = ExternalImageStagingTextureCache::create();
+        Ref stagingCache = *m_externalImageStagingTextureCache;
+        if (RefPtr cached = stagingCache->takeOrReuse(sourcePixelFormat, subrectWidth, subrectHeight)) {
+            sourceTexture = cached->texture.get();
+            stagingTextureToRelease = WTF::move(cached);
+        }
+
+        if (!sourceTexture) {
+            auto *sourceTextureDescriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:sourcePixelFormat width:subrectWidth height:subrectHeight mipmapped:NO];
+            sourceTextureDescriptor.usage = MTLTextureUsageShaderRead;
+#if PLATFORM(MAC) || PLATFORM(MACCATALYST)
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+#if ENABLE(WEBGPU_BY_DEFAULT)
+            sourceTextureDescriptor.storageMode = device->hasUnifiedMemory() ? MTLStorageModeShared : MTLStorageModeManaged;
+#else
+            sourceTextureDescriptor.storageMode = MTLStorageModeManaged;
+#endif
+ALLOW_DEPRECATED_DECLARATIONS_END
+#else
+            sourceTextureDescriptor.storageMode = MTLStorageModeShared;
+#endif
+            sourceTexture = device->newTextureWithDescriptor(sourceTextureDescriptor);
+            if (!sourceTexture)
+                return;
+            CheckedSize textureByteSize = CheckedSize { subrectWidth } * subrectHeight * bytesPerTexel;
+            if (!textureByteSize.hasOverflowed() && textureByteSize.value() <= maxExternalImageStagingTextureBytes) {
+                Ref newEntry = ExternalImageStagingTexture::create(sourcePixelFormat, subrectWidth, subrectHeight, textureByteSize.value(), sourceTexture);
+                stagingTextureToRelease = newEntry.ptr();
+                stagingCache->insert(WTF::move(newEntry));
+            }
+        }
+
+        [sourceTexture replaceRegion:MTLRegionMake2D(0, 0, subrectWidth, subrectHeight) mipmapLevel:0 withBytes:source.pixelData.subspan(subrectByteOffset.value()).data() bytesPerRow:uploadBytesPerRow];
+        sourceWidth = subrectWidth;
+        sourceHeight = subrectHeight;
+        sourceOriginX = 0;
+        sourceOriginY = 0;
+        sourceSecondPlaneTexture = sourceTexture;
+    } else if (RetainPtr pixelBuffer = source.pixelBuffer) {
+
         // The frame's planes are wrapped in MTLTextures exactly the way importExternalTexture() wraps
         // them, so a video reaches the destination without its pixels ever leaving the GPU.
-        auto frame = device->createExternalTextureFromPixelBuffer(pixelBuffer.get(), std::nullopt, unspecifiedLinearHeadroom, Device::PremultiplyAlpha::No);
+        auto frame = device->createExternalTextureFromPixelBuffer(pixelBuffer.get(), std::nullopt, unspecifiedLinearHDRHeadroom, Device::PremultiplyAlpha::No);
         sourceTexture = frame.texture0;
         sourceSecondPlaneTexture = frame.texture1;
         if (!sourceTexture || !sourceSecondPlaneTexture)
@@ -2244,8 +2542,8 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     setEncoderForBuffer(commandBuffer, renderCommandEncoder);
 
     CopyExternalImageArguments arguments {
-        .sourceOriginX = std::min(source.origin.x, sourceWidth - 1),
-        .sourceOriginY = std::min(source.origin.y, sourceHeight - 1),
+        .sourceOriginX = std::min(sourceOriginX, sourceWidth - 1),
+        .sourceOriginY = std::min(sourceOriginY, sourceHeight - 1),
         .destinationOriginX = destination.origin.x,
         .destinationOriginY = destination.origin.y,
         .copyWidth = widthForMetal,
@@ -2256,7 +2554,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         .colorMatrix = colorMatrix,
         .uvRemapMatrix = uvRemapMatrix,
         .ycbcrMatrix = ycbcrMatrix,
-        .targetHeadroom = shaderTargetHeadroom(destination.linearHeadroom),
+        .targetHeadroom = shaderTargetHeadroom(destination.linearHDRHeadroom),
     };
 
     // The viewport is what confines the full-NDC quad to the destination rectangle, and it is also
@@ -2278,6 +2576,12 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     [renderCommandEncoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 
     endEncoding(renderCommandEncoder, commandBuffer);
+    if (stagingTextureToRelease) {
+        Ref entry = stagingTextureToRelease.releaseNonNull();
+        [commandBuffer addCompletedHandler:makeBlockPtr([entry = WTF::move(entry)](id<MTLCommandBuffer>) {
+            entry->inUse.store(false, std::memory_order_release);
+        }).get()];
+    }
     // ensureBlitCommandEncoder() would otherwise mint a fresh staging buffer over this one, because it
     // keys off the blit and staged-copy encoders, both of which are nil now. Commit while it can.
     finalizeBlitCommandEncoder();
@@ -2388,15 +2692,25 @@ void Queue::resolveProvisionalTextureClears(std::optional<uint64_t> committingCo
         return;
 
     auto provisionalClears = std::exchange(m_provisionalTextureClears, { });
+    // This relies on m_provisionalTextureClears preserving recording order: an entry from
+    // committingCommandEncoderId that appears after another (or dropped) encoder's entry for the
+    // same subresource was recorded while that earlier provisional clear was pending, so it must
+    // not be promoted and suppress the pre-submit fallback clear. When the committing encoder's
+    // entry comes first, it was recorded while the subresource was uninitialized and can be promoted.
+    HashSet<std::pair<const Texture*, uint64_t>> subresourcesWithPriorUnsubmittedClear;
 
     for (auto& provisionalClear : borrow(provisionalClears)) {
         RefPtr texture = provisionalClear.texture.get();
         if (!texture)
             continue;
+        auto subresourceKey = std::make_pair(texture.get(), Texture::provisionalClearKey(provisionalClear.mipLevel, provisionalClear.slice));
         if (!provisionalClear.dropped && committingCommandEncoderId && provisionalClear.commandEncoderId == *committingCommandEncoderId) {
-            texture->promoteProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
-            continue;
-        }
+            if (!subresourcesWithPriorUnsubmittedClear.contains(subresourceKey)) {
+                texture->promoteProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
+                continue;
+            }
+        } else
+            subresourcesWithPriorUnsubmittedClear.add(subresourceKey);
 
         if (!provisionalClear.dropped) {
             texture->dropProvisionalClear(provisionalClear.mipLevel, provisionalClear.slice);
@@ -2410,7 +2724,7 @@ void Queue::resolveProvisionalTextureClears(std::optional<uint64_t> committingCo
 
     bool encodedAnyClear = false;
     for (auto& provisionalClear : borrow(provisionalClears)) {
-        if (committingCommandEncoderId && provisionalClear.commandEncoderId == *committingCommandEncoderId)
+        if (!provisionalClear.dropped && committingCommandEncoderId && provisionalClear.commandEncoderId == *committingCommandEncoderId)
             continue;
         RefPtr texture = provisionalClear.texture.get();
         if (!texture || texture->previouslyCleared(provisionalClear.mipLevel, provisionalClear.slice))

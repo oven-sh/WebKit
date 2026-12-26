@@ -14,6 +14,7 @@
 #include <mutex>
 #include <queue>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "tests/test_expectations/GPUTestExpectationsParser.h"
@@ -208,6 +209,7 @@ class TestSuite
     std::string mFilterFile;
     std::string mResultsDirectory;
     std::string mResultsFile;
+    std::string mMetalShaderCacheDir;
     std::string mGTestOutput;
     std::string mHistogramJsonFile;
     int mShardCount;
@@ -246,7 +248,7 @@ class TestSuite
     class TestEventListener;
 };
 
-std::string ReplaceDashesWithQuestionMark(std::string dashesString);
+std::string ReplaceDashesWithQuestionMark(std::string_view dashesString);
 bool GetTestResultsFromFile(const char *fileName, TestResults *resultsOut);
 }  // namespace angle
 

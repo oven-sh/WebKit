@@ -38,9 +38,10 @@ enum ProtocolErrorCode {
     ServerError = -32000
 };
 
-CommandResult::CommandResult(RefPtr<JSON::Value>&& result, std::optional<ErrorCode> errorCode)
+CommandResult::CommandResult(RefPtr<JSON::Value>&& resultMoveIn, std::optional<ErrorCode> errorCode)
     : m_errorCode(errorCode)
 {
+    RefPtr result = WTF::move(resultMoveIn);
     if (!m_errorCode) {
         m_result = WTF::move(result);
         return;
@@ -53,7 +54,7 @@ CommandResult::CommandResult(RefPtr<JSON::Value>&& result, std::optional<ErrorCo
     if (!errorObject)
         return;
 
-    auto errorMessage = errorObject->getString("message"_s);
+    String errorMessage = errorObject->getString("message"_s);
     if (!errorMessage)
         return;
 

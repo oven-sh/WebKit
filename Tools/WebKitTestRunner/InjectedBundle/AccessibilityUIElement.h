@@ -290,6 +290,7 @@ public:
     virtual RefPtr<OpaqueJSString> stringForRange(unsigned location, unsigned length);
     virtual RefPtr<OpaqueJSString> attributedStringForRange(unsigned location, unsigned length);
     virtual RefPtr<OpaqueJSString> attributedStringForElement();
+    virtual RefPtr<OpaqueJSString> attributedLabel();
 
     virtual bool attributedStringRangeIsMisspelled(unsigned location, unsigned length);
     virtual unsigned uiElementCountForSearchPredicate(JSContextRef, AccessibilityUIElement* startElement, bool isDirectionNext, JSValueRef searchKey, JSStringRef searchText, bool visibleOnly, bool immediateDescendantsOnly);
@@ -334,6 +335,7 @@ public:
     virtual RefPtr<AccessibilityTextMarkerRange> selectedTextMarkerRange();
     virtual void resetSelectedTextMarkerRange();
     virtual bool replaceTextInRange(JSStringRef, int position, int length);
+    virtual bool replaceTextInTextMarkerRange(JSStringRef, AccessibilityTextMarkerRange*);
     virtual bool insertText(JSStringRef);
     virtual RefPtr<AccessibilityTextMarkerRange> textInputMarkedTextMarkerRange() const;
     virtual RefPtr<AccessibilityTextMarker> startTextMarkerForTextMarkerRange(AccessibilityTextMarkerRange*);
@@ -420,6 +422,7 @@ public:
     virtual bool hasMenuItemTrait();
     virtual bool hasPopupButtonTrait();
     virtual bool hasButtonTrait();
+    virtual bool hasReadOnlyTrait();
     virtual RefPtr<AccessibilityUIElement> fieldsetAncestorElement();
 
     virtual bool isInsertion() const;

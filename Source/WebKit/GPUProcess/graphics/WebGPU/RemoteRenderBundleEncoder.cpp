@@ -26,7 +26,7 @@
 #include "config.h"
 #include "RemoteRenderBundleEncoder.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "GPUConnectionToWebProcess.h"
 #include "Logging.h"
@@ -35,6 +35,7 @@
 #include "StreamServerConnection.h"
 #include "WebGPUObjectHeap.h"
 #include <WebCore/WebGPUCppAPI.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 #define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, m_streamConnection)
@@ -151,6 +152,11 @@ void RemoteRenderBundleEncoder::setBindGroup(uint32_t index, std::optional<WebGP
     protect(m_backing)->setBindGroup(index, convertedBindGroup.get(), dynamicOffsets ? std::optional { dynamicOffsets->span() } : std::nullopt);
 }
 
+void RemoteRenderBundleEncoder::setImmediates(uint32_t rangeOffset, Vector<uint32_t>&& data)
+{
+    protect(m_backing)->setImmediates(rangeOffset, asByteSpan(borrow(data)->span()));
+}
+
 void RemoteRenderBundleEncoder::pushDebugGroup(String&& groupLabel)
 {
     protect(m_backing)->pushDebugGroup(WTF::move(groupLabel));
@@ -189,4 +195,4 @@ void RemoteRenderBundleEncoder::setLabel(String&& label)
 
 #undef MESSAGE_CHECK
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

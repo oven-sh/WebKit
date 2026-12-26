@@ -106,6 +106,11 @@ public:
         return m_defaultMode;
     }
 
+    NODELETE bool allowsEventLoopTasks() const
+    {
+        return m_allowEventLoopTasks;
+    }
+
     bool operator()(const WorkerDedicatedRunLoop::Task& task) const
     {
         return m_defaultMode || m_mode == task.mode() || (m_allowEventLoopTasks && task.mode() == WorkerEventLoop::taskMode());
@@ -234,11 +239,11 @@ void WorkerDedicatedRunLoop::run(WorkerOrWorkletGlobalScope* context)
         if (currentRunLoopStatus.addRunLoopSpin() == RunLoopStatus::ShouldLogExcessiveRunLoopSpinning::No)
             continue;
 
-        RELEASE_LOG(ServiceWorker, "ServiceWorker message queue spun excessively without making web content progress for %f seconds. Shared timer firing in %f seconds. RunLoop rimers before: %s. RunLoop timers after: %s", currentRunLoopStatus.secondsSpentSpinning(), m_sharedTimer->fireTimeDelay().seconds(), makeUTF8CString(result.activeRunLoopTimersBeforeFiring), makeUTF8CString(result.activeRunLoopTimersAfterFiring));
+        RELEASE_LOG(ServiceWorker, "ServiceWorker message queue spun excessively without making web content progress for %f seconds. Shared timer firing in %f seconds. RunLoop rimers before: %s. RunLoop timers after: %s", currentRunLoopStatus.secondsSpentSpinning(), m_sharedTimer->fireTimeDelay().seconds(), result.activeRunLoopTimersBeforeFiring, result.activeRunLoopTimersAfterFiring);
 
 #if PLATFORM(COCOA)
         if (WTF::CocoaApplication::isAppleApplication())
-            RELEASE_LOG_FAULT_WITH_PAYLOAD(ServiceWorker, "ServiceWorker message queue spun excessively without making web content progress for %f seconds. Shared timer firing in %f seconds. RunLoop rimers before: %s. RunLoop timers after: %s", currentRunLoopStatus.secondsSpentSpinning(), protect(m_sharedTimer)->fireTimeDelay().seconds(), makeUTF8CString(result.activeRunLoopTimersBeforeFiring), makeUTF8CString(result.activeRunLoopTimersAfterFiring));
+            RELEASE_LOG_FAULT_WITH_PAYLOAD(ServiceWorker, "ServiceWorker message queue spun excessively without making web content progress for %f seconds. Shared timer firing in %f seconds. RunLoop rimers before: %s. RunLoop timers after: %s", currentRunLoopStatus.secondsSpentSpinning(), protect(m_sharedTimer)->fireTimeDelay().seconds(), result.activeRunLoopTimersBeforeFiring, result.activeRunLoopTimersAfterFiring);
 #endif
 
         // Reset status to start tracking a new sequence of spinning.
@@ -275,28 +280,43 @@ WorkerDedicatedRunLoop::RunInModeResult WorkerDedicatedRunLoop::runInMode(Worker
         this->postTaskForMode([predicateMode](ScriptExecutionContext&) { }, predicateMode);
     });
 
+    // Register before looking at pending timers below, so that a timer set from another thread in between still wakes the wait.
+    CheckedPtr script = context->script();
+    if (script)
+        script->addTimerSetNotification(timerAddedTask);
+
+    // Only run the platform run loop when script may run: it services JSC timers that can run script,
+    // which is not safe from a nested synchronous-operation pump.
+    [[maybe_unused]] bool canRunPlatformRunLoop = (predicate.isDefaultMode() || predicate.allowsEventLoopTasks()) && !context->isClosing();
+
 #if USE(GLIB)
-    GMainContext* mainContext = g_main_context_get_thread_default();
-    if (g_main_context_pending(mainContext))
-        g_main_context_iteration(mainContext, FALSE);
+    if (canRunPlatformRunLoop) {
+        GMainContext* mainContext = g_main_context_get_thread_default();
+        if (g_main_context_pending(mainContext))
+            g_main_context_iteration(mainContext, FALSE);
+    }
 #endif
 
     Seconds timeoutDelay = Seconds::infinity();
 
 #if USE(CF)
-    CFAbsoluteTime nextCFRunLoopTimerFireDate = CFRunLoopGetNextTimerFireDate(RetainPtr { CFRunLoopGetCurrent() }.get(), kCFRunLoopDefaultMode);
-    double timeUntilNextCFRunLoopTimerInSeconds = nextCFRunLoopTimerFireDate - CFAbsoluteTimeGetCurrent();
-    timeoutDelay = std::max(0_s, Seconds(timeUntilNextCFRunLoopTimerInSeconds));
+    std::optional<CFAbsoluteTime> nextCFRunLoopTimerFireDate;
+    double timeUntilNextCFRunLoopTimerInSeconds = 0;
+    if (canRunPlatformRunLoop) {
+        nextCFRunLoopTimerFireDate = CFRunLoopGetNextTimerFireDate(RetainPtr { CFRunLoopGetCurrent() }.get(), kCFRunLoopDefaultMode);
+        timeUntilNextCFRunLoopTimerInSeconds = *nextCFRunLoopTimerFireDate - CFAbsoluteTimeGetCurrent();
+        timeoutDelay = std::max(0_s, Seconds(timeUntilNextCFRunLoopTimerInSeconds));
+    }
 #endif
 
-    CheckedPtr script = context->script();
-
 #if OS(WINDOWS)
-    RunLoop::cycle();
+    if (canRunPlatformRunLoop) {
+        RunLoop::cycle();
 
-    if (script) {
-        JSC::VM& vm = script->vm();
-        timeoutDelay = vm.deferredWorkTimer->timeUntilFire().value_or(Seconds::infinity());
+        if (script) {
+            JSC::VM& vm = script->vm();
+            timeoutDelay = vm.deferredWorkTimer->timeUntilFire().value_or(Seconds::infinity());
+        }
     }
 #endif
 
@@ -305,7 +325,6 @@ WorkerDedicatedRunLoop::RunInModeResult WorkerDedicatedRunLoop::runInMode(Worker
 
     if (script) {
         script->releaseHeapAccess();
-        script->addTimerSetNotification(timerAddedTask);
 
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
         // Apply the STW check cap last so it overrides all platform-specific timeouts.
@@ -353,8 +372,9 @@ WorkerDedicatedRunLoop::RunInModeResult WorkerDedicatedRunLoop::runInMode(Worker
     }
 
 #if USE(CF)
-    if (result != MessageQueueTerminated) {
-        if (nextCFRunLoopTimerFireDate <= CFAbsoluteTimeGetCurrent()) {
+    // The task performed above may have closed the global scope.
+    if (nextCFRunLoopTimerFireDate && result != MessageQueueTerminated && !context->isClosing()) {
+        if (*nextCFRunLoopTimerFireDate <= CFAbsoluteTimeGetCurrent()) {
             runInModeResult.firedRunLoopTimer = true;
 
             runInModeResult.activeRunLoopTimersBeforeFiring = RunLoop::currentSingleton().listActiveTimersForLogging();

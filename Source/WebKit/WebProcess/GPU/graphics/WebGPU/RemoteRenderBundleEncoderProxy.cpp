@@ -26,7 +26,7 @@
 #include "config.h"
 #include "RemoteRenderBundleEncoderProxy.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteRenderBundleEncoderMessages.h"
 #include "RemoteRenderBundleProxy.h"
@@ -122,6 +122,15 @@ void RemoteRenderBundleEncoderProxy::setBindGroup(uint32_t index, const ::WebGPU
     UNUSED_VARIABLE(sendResult);
 }
 
+void RemoteRenderBundleEncoderProxy::setImmediates(uint32_t rangeOffset, std::span<const uint8_t> data)
+{
+    Vector<uint32_t> words(data.size() / sizeof(uint32_t));
+    if (!data.empty())
+        memcpySpan(asMutableByteSpan(words.mutableSpan()), data);
+    auto sendResult = send(Messages::RemoteRenderBundleEncoder::SetImmediates(rangeOffset, WTF::move(words)));
+    UNUSED_VARIABLE(sendResult);
+}
+
 void RemoteRenderBundleEncoderProxy::pushDebugGroup(String&& groupLabel)
 {
     auto sendResult = send(Messages::RemoteRenderBundleEncoder::PushDebugGroup(WTF::move(groupLabel)));
@@ -170,4 +179,4 @@ bool RemoteRenderBundleEncoderProxy::isValid() const
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

@@ -187,7 +187,7 @@ void WebSharedWorkerServerToContextConnection::terminateSharedWorker(const WebSh
 
 void WebSharedWorkerServerToContextConnection::addSharedWorkerObject(WebCore::SharedWorkerObjectIdentifier sharedWorkerObjectIdentifier)
 {
-    CONTEXT_CONNECTION_RELEASE_LOG("addSharedWorkerObject: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING, makeUTF8CString(sharedWorkerObjectIdentifier.toString()));
+    CONTEXT_CONNECTION_RELEASE_LOG("addSharedWorkerObject: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING, sharedWorkerObjectIdentifier.toString());
     auto& sharedWorkerObjects = m_sharedWorkerObjects.ensure(sharedWorkerObjectIdentifier.processIdentifier(), [] { return HashSet<WebCore::SharedWorkerObjectIdentifier> { }; }).iterator->value;
     ASSERT(!sharedWorkerObjects.contains(sharedWorkerObjectIdentifier));
     sharedWorkerObjects.add(sharedWorkerObjectIdentifier);
@@ -204,7 +204,7 @@ void WebSharedWorkerServerToContextConnection::addSharedWorkerObject(WebCore::Sh
 
 void WebSharedWorkerServerToContextConnection::removeSharedWorkerObject(WebCore::SharedWorkerObjectIdentifier sharedWorkerObjectIdentifier)
 {
-    CONTEXT_CONNECTION_RELEASE_LOG("removeSharedWorkerObject: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING, makeUTF8CString(sharedWorkerObjectIdentifier.toString()));
+    CONTEXT_CONNECTION_RELEASE_LOG("removeSharedWorkerObject: sharedWorkerObjectIdentifier=%" PUBLIC_LOG_STRING, sharedWorkerObjectIdentifier.toString());
     auto it = m_sharedWorkerObjects.find(sharedWorkerObjectIdentifier.processIdentifier());
     ASSERT(it != m_sharedWorkerObjects.end());
     if (it == m_sharedWorkerObjects.end())
@@ -221,12 +221,19 @@ void WebSharedWorkerServerToContextConnection::removeSharedWorkerObject(WebCore:
             NetworkProcess::singleton().send(Messages::NetworkProcessProxy::UnregisterRemoteWorkerClientProcess { RemoteWorkerType::SharedWorker, sharedWorkerObjectIdentifier.processIdentifier(), *identifier }, 0);
     }
 
+    startIdleTerminationTimerIfNeeded();
+}
 
-    if (m_sharedWorkerObjects.isEmpty()) {
-        CONTEXT_CONNECTION_RELEASE_LOG("removeSharedWorkerObject: connection is now idle, starting a timer to terminate it");
-        ASSERT(!m_idleTerminationTimer.isActive());
-        m_idleTerminationTimer.startOneShot(MemoryPressureHandler::singleton().isUnderMemoryPressure() || m_shouldTerminateWhenPossible ? 0_s : idleTerminationDelay);
-    }
+void WebSharedWorkerServerToContextConnection::startIdleTerminationTimerIfNeeded()
+{
+    if (!m_sharedWorkerObjects.isEmpty())
+        return;
+
+    ASSERT(!m_idleTerminationTimer.isActive());
+    CONTEXT_CONNECTION_RELEASE_LOG("startIdleTerminationTimerIfNeeded: connection is now idle, starting a timer to terminate it");
+    CheckedPtr server = m_server;
+    bool shouldTerminateImmediately = m_shouldTerminateWhenPossible || MemoryPressureHandler::singleton().isUnderMemoryPressure() || (server && !server->processTerminationDelayEnabled());
+    m_idleTerminationTimer.startOneShot(shouldTerminateImmediately ? 0_s : idleTerminationDelay);
 }
 
 void WebSharedWorkerServerToContextConnection::idleTerminationTimerFired()

@@ -93,13 +93,14 @@ static inline Key makeSubresourcesKey(const Key& resourceKey, const Salt& salt)
 
 static inline ResourceRequest constructRevalidationRequest(const Key& key, const SubresourceInfo& subResourceInfo, const Entry* entry)
 {
-    ResourceRequest revalidationRequest(URL { key.identifier() });
+    ResourceRequest revalidationRequest(URL { key.identifier().impl() });
     revalidationRequest.setShouldBlockThirdPartyStorage(!key.partition().isEmpty());
     revalidationRequest.setHTTPHeaderFields(subResourceInfo.requestHeaders());
     revalidationRequest.setFirstPartyForCookies(subResourceInfo.firstPartyForCookies());
     revalidationRequest.setIsSameSite(subResourceInfo.isSameSite());
     revalidationRequest.setIsTopSite(subResourceInfo.isTopSite());
     revalidationRequest.setIsAppInitiated(subResourceInfo.isAppInitiated());
+    revalidationRequest.setAllowCookies(subResourceInfo.allowCookies() == AllowCookies::Yes);
 
     ASSERT_WITH_MESSAGE(key.range().isEmpty(), "range is not supported");
     
@@ -160,7 +161,7 @@ public:
         return WTF::move(m_entry);
     }
 
-    NODELETE const std::optional<ResourceRequest>& revalidationRequest() const { return m_speculativeValidationRequest; }
+    NODELETE const std::optional<ResourceRequest>& revalidationRequest() const LIFETIME_BOUND { return m_speculativeValidationRequest; }
     NODELETE bool wasRevalidated() const { return !!m_speculativeValidationRequest; }
 
 private:
@@ -181,10 +182,10 @@ public:
     {
     }
 
-    void registerSubresourceLoad(const ResourceRequest& request, const Key& subresourceKey)
+    void registerSubresourceLoad(const ResourceRequest& request, StoredCredentialsPolicy storedCredentialsPolicy, const Key& subresourceKey)
     {
         RELEASE_ASSERT(RunLoop::isMain());
-        m_subresourceLoads.append(makeUnique<SubresourceLoad>(request, subresourceKey));
+        m_subresourceLoads.append(makeUnique<SubresourceLoad>(request, storedCredentialsPolicy, subresourceKey));
         m_loadHysteresisActivity.impulse();
     }
 
@@ -299,16 +300,19 @@ bool SpeculativeLoadManager::canUsePendingPreload(const SpeculativeLoad& load, c
 bool SpeculativeLoadManager::canRetrieve(const Key& storageKey, const WebCore::ResourceRequest& request, const GlobalFrameID& frameID) const
 {
     // Check already preloaded entries.
-    if (auto preloadedEntry = m_preloadedEntries.get(storageKey)) {
-        if (!canUsePreloadedEntry(*preloadedEntry, request)) {
-            LOG_WITH_STREAM(NetworkCacheSpeculativePreloading, stream << "(NetworkProcess) Retrieval: Could not use preloaded entry to satisfy request for '"_s << storageKey.identifier() << "' due to HTTP headers mismatch:"_s);
-            logSpeculativeLoadingDiagnosticMessage(frameID, preloadedEntry->wasRevalidated() ? DiagnosticLoggingKeys::wastedSpeculativeWarmupWithRevalidationKey() : DiagnosticLoggingKeys::wastedSpeculativeWarmupWithoutRevalidationKey());
-            return false;
-        }
+    {
+        Borrow preloadedEntries { m_preloadedEntries };
+        if (auto preloadedEntry = preloadedEntries->get(storageKey)) {
+            if (!canUsePreloadedEntry(*preloadedEntry, request)) {
+                LOG_WITH_STREAM(NetworkCacheSpeculativePreloading, stream << "(NetworkProcess) Retrieval: Could not use preloaded entry to satisfy request for '"_s << storageKey.identifier() << "' due to HTTP headers mismatch:"_s);
+                logSpeculativeLoadingDiagnosticMessage(frameID, preloadedEntry->wasRevalidated() ? DiagnosticLoggingKeys::wastedSpeculativeWarmupWithRevalidationKey() : DiagnosticLoggingKeys::wastedSpeculativeWarmupWithoutRevalidationKey());
+                return false;
+            }
 
-        LOG_WITH_STREAM(NetworkCacheSpeculativePreloading, stream << "(NetworkProcess) Retrieval: Using preloaded entry to satisfy request for '"_s << storageKey.identifier() << "':"_s);
-        logSpeculativeLoadingDiagnosticMessage(frameID, preloadedEntry->wasRevalidated() ? DiagnosticLoggingKeys::successfulSpeculativeWarmupWithRevalidationKey() : DiagnosticLoggingKeys::successfulSpeculativeWarmupWithoutRevalidationKey());
-        return true;
+            LOG_WITH_STREAM(NetworkCacheSpeculativePreloading, stream << "(NetworkProcess) Retrieval: Using preloaded entry to satisfy request for '"_s << storageKey.identifier() << "':"_s);
+            logSpeculativeLoadingDiagnosticMessage(frameID, preloadedEntry->wasRevalidated() ? DiagnosticLoggingKeys::successfulSpeculativeWarmupWithRevalidationKey() : DiagnosticLoggingKeys::successfulSpeculativeWarmupWithoutRevalidationKey());
+            return true;
+        }
     }
 
     // Check pending speculative revalidations.
@@ -358,7 +362,7 @@ bool SpeculativeLoadManager::shouldRegisterLoad(const WebCore::ResourceRequest& 
     return true;
 }
 
-void SpeculativeLoadManager::registerLoad(GlobalFrameID frameID, const ResourceRequest& request, const Key& resourceKey, std::optional<NavigatingToAppBoundDomain> isNavigatingToAppBoundDomain, bool allowPrivacyProxy, OptionSet<AdvancedPrivacyProtections> advancedPrivacyProtections)
+void SpeculativeLoadManager::registerLoad(GlobalFrameID frameID, const ResourceRequest& request, StoredCredentialsPolicy storedCredentialsPolicy, const Key& resourceKey, std::optional<NavigatingToAppBoundDomain> isNavigatingToAppBoundDomain, bool allowPrivacyProxy, OptionSet<AdvancedPrivacyProtections> advancedPrivacyProtections)
 {
     RELEASE_ASSERT(RunLoop::isMain());
     ASSERT(request.url().protocolIsInHTTPFamily());
@@ -398,7 +402,7 @@ void SpeculativeLoadManager::registerLoad(GlobalFrameID frameID, const ResourceR
     }
 
     if (RefPtr pendingFrameLoad = m_pendingFrameLoads.get(frameID))
-        pendingFrameLoad->registerSubresourceLoad(request, resourceKey);
+        pendingFrameLoad->registerSubresourceLoad(request, storedCredentialsPolicy, resourceKey);
 }
 
 void SpeculativeLoadManager::registerMainResourceLoadResponse(const GlobalFrameID& frameID, const WebCore::ResourceRequest& request, const WebCore::ResourceResponse& response)
@@ -490,7 +494,7 @@ void SpeculativeLoadManager::preconnectForSubresource(const SubresourceInfo& sub
     parameters.webPageProxyID = frameID.webPageProxyID;
     parameters.webPageID = frameID.webPageID;
     parameters.webFrameID = frameID.frameID;
-    parameters.storedCredentialsPolicy = StoredCredentialsPolicy::Use;
+    parameters.storedCredentialsPolicy = subresourceInfo.storedCredentialsPolicy();
     parameters.contentSniffingPolicy = ContentSniffingPolicy::DoNotSniffContent;
     parameters.contentEncodingSniffingPolicy = ContentEncodingSniffingPolicy::Default;
     parameters.shouldPreconnectOnly = PreconnectOnly::Yes;
@@ -538,7 +542,7 @@ void SpeculativeLoadManager::revalidateSubresource(const SubresourceInfo& subres
 
     LOG_WITH_STREAM(NetworkCacheSpeculativePreloading, stream << "(NetworkProcess) Speculatively revalidating '"_s << key.identifier() << "':"_s);
 
-    Ref revalidator = SpeculativeLoad::create(protect(m_cache), frameID, revalidationRequest, StoredCredentialsPolicy::Use, WTF::move(entry), isNavigatingToAppBoundDomain, allowPrivacyProxy, advancedPrivacyProtections, [weakThis = WeakPtr { *this }, key, revalidationRequest, frameID](std::unique_ptr<Entry> revalidatedEntry) {
+    Ref revalidator = SpeculativeLoad::create(protect(m_cache), frameID, revalidationRequest, subresourceInfo.storedCredentialsPolicy(), WTF::move(entry), isNavigatingToAppBoundDomain, allowPrivacyProxy, advancedPrivacyProtections, [weakThis = WeakPtr { *this }, key, revalidationRequest, frameID](std::unique_ptr<Entry> revalidatedEntry) {
         ASSERT(!revalidatedEntry || !revalidatedEntry->needsValidation());
         ASSERT(!revalidatedEntry || revalidatedEntry->key() == key);
         CheckedPtr checkedThis = weakThis.get();

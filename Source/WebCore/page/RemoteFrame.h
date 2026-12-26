@@ -26,6 +26,7 @@
 #pragma once
 
 #include <WebCore/AXObjectTypes.h>
+#include <WebCore/ContentExtensionEnablement.h>
 #include <WebCore/Frame.h>
 #include <WebCore/LayerHostingContextIdentifier.h>
 #include <WebCore/ProcessIdentifier.h>
@@ -81,6 +82,7 @@ public:
     String renderTreeAsText(size_t baseIndent, OptionSet<RenderAsTextFlag>);
     void bindRemoteAccessibilityFrames(int processIdentifier, AccessibilityRemoteToken, CompletionHandler<void(AccessibilityRemoteToken, int)>&&);
     void updateRemoteFrameOffsetInMainFrame(IntPoint);
+    void updateFrameRectAndZoom();
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     void updateRemoteFrameAccessibilityInheritedState(const InheritedFrameState&);
 #endif
@@ -106,14 +108,22 @@ public:
     void setColorSchemePreference(ColorSchemePreference colorSchemePreference) { m_colorSchemePreference = colorSchemePreference; }
     NODELETE ColorSchemePreference colorSchemePreference() const final;
 
+    void setContentExtensionEnablement(ContentExtensionEnablement&& enablement) { m_contentExtensionEnablement = WTF::move(enablement); }
+    const ContentExtensionEnablement& contentExtensionEnablement() const LIFETIME_BOUND { return m_contentExtensionEnablement; }
+
+    bool hasFullscreenElement() const { return m_hasFullscreenElement; }
+    void setHasFullscreenElement(bool hasFullscreenElement) { m_hasFullscreenElement = hasFullscreenElement; }
+
     void updateScrollingMode() final;
     void reportMixedContentViolation(bool blocked, const URL& target) const final;
-    void addResourceTimingFromChild(ResourceTiming&&);
+    void addResourceTimingFromChild(FrameIdentifier childFrameID, ResourceTiming&&);
 
     String debugDescription() const final;
 
     WEBCORE_EXPORT const SecurityOrigin& frameDocumentSecurityOriginOrOpaque() const;
     NODELETE bool frameDocumentIsSandboxedOrigin() const;
+
+    WEBCORE_EXPORT void detachLocalDescendants();
 
 private:
     WEBCORE_EXPORT explicit RemoteFrame(Page&, ClientCreator&&, FrameIdentifier, HTMLFrameOwnerElement*, Frame* parent, Markable<LayerHostingContextIdentifier>, Frame* opener, Ref<FrameTreeSyncData>&&, AddToFrameTree = AddToFrameTree::Yes);
@@ -136,7 +146,6 @@ private:
     NODELETE DOMWindow* virtualWindow() const final;
     NODELETE FrameLoaderClient& loaderClient() LIFETIME_BOUND final;
     void reinitializeDocumentSecurityContext() final { }
-    void detachLocalDescendants();
 
     const Ref<RemoteDOMWindow> m_window;
     RefPtr<RemoteFrameView> m_view;
@@ -150,8 +159,10 @@ private:
     bool m_allowPrivacyProxy { true };
     AutoplayPolicy m_autoplayPolicy;
     ColorSchemePreference m_colorSchemePreference;
+    ContentExtensionEnablement m_contentExtensionEnablement { ContentExtensionDefaultEnablement::Enabled, { } };
     bool m_preventsParentFromBeingComplete { true };
     bool m_hasStartedDetaching { false };
+    bool m_hasFullscreenElement { false };
 };
 
 } // namespace WebCore

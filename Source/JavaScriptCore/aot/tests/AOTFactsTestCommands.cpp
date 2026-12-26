@@ -1926,7 +1926,7 @@ static void printWhyGone(PrintStream& out, const LinkFlow& flow, const String& a
     for (uint32_t node = 0; node < numberOfNodes && !subject; ++node) {
         StringPrintStream described;
         flow.describe(described, FlowNodeID(node));
-        if (described.toString() == asked)
+        if (equal(described.toString().get(), asked.impl()))
             subject = node;
     }
     if (!subject) {

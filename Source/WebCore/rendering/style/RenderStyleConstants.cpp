@@ -567,6 +567,24 @@ TextStream& operator<<(TextStream& ts, FieldSizing sizing)
     return ts;
 }
 
+TextStream& operator<<(TextStream& ts, DisplayVisibility visibility)
+{
+    switch (visibility) {
+    case DisplayVisibility::Normal: ts << "normal"_s; break;
+    case DisplayVisibility::None: ts << "none"_s; break;
+    }
+    return ts;
+}
+
+TextStream& operator<<(TextStream& ts, ViewTransitionScope scope)
+{
+    switch (scope) {
+    case ViewTransitionScope::None: ts << "none"_s; break;
+    case ViewTransitionScope::All: ts << "all"_s; break;
+    }
+    return ts;
+}
+
 TextStream& operator<<(TextStream& ts, BaselineSource source)
 {
     switch (source) {
@@ -911,18 +929,6 @@ TextStream& operator<<(TextStream& ts, PointerEvents pointerEvents)
     case PointerEvents::VisibleFill: ts << "visible-fill"_s; break;
     case PointerEvents::VisiblePainted: ts << "visible-painted"_s; break;
     case PointerEvents::All: ts << "all"_s; break;
-    }
-    return ts;
-}
-
-TextStream& operator<<(TextStream& ts, PositionType position)
-{
-    switch (position) {
-    case PositionType::Static: ts << "static"_s; break;
-    case PositionType::Relative: ts << "relative"_s; break;
-    case PositionType::Absolute: ts << "absolute"_s; break;
-    case PositionType::Sticky: ts << "sticky"_s; break;
-    case PositionType::Fixed: ts << "fixed"_s; break;
     }
     return ts;
 }

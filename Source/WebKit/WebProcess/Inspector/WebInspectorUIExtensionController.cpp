@@ -30,7 +30,7 @@
 
 #if ENABLE(INSPECTOR_EXTENSIONS)
 
-#include "JavaScriptEvaluationResult.h"
+#include "JavaScriptEvaluationResultWebProcess.h"
 #include "Logging.h"
 #include "RunJavaScriptResult.h"
 #include "WebInspectorUI.h"
@@ -131,9 +131,9 @@ void WebInspectorUIExtensionController::registerExtension(const Inspector::Exten
     }
 
     Vector<Ref<JSON::Value>> arguments {
-        JSON::Value::create(extensionID),
-        JSON::Value::create(extensionBundleIdentifier),
-        JSON::Value::create(displayName),
+        JSON::Value::create(extensionID.impl()),
+        JSON::Value::create(extensionBundleIdentifier.impl()),
+        JSON::Value::create(displayName.impl()),
     };
     protect(frontendClient->frontendAPIDispatcher())->dispatchCommandWithResultAsync("registerExtension"_s, WTF::move(arguments), [weakThis = WeakPtr { *this }, completionHandler = WTF::move(completionHandler)](WebCore::InspectorFrontendAPIDispatcher::EvaluationResult&& result) mutable {
         RefPtr protectedThis = weakThis;
@@ -159,7 +159,7 @@ void WebInspectorUIExtensionController::unregisterExtension(const Inspector::Ext
         return;
     }
 
-    Vector<Ref<JSON::Value>> arguments { JSON::Value::create(extensionID) };
+    Vector<Ref<JSON::Value>> arguments { JSON::Value::create(extensionID.impl()) };
     protect(frontendClient->frontendAPIDispatcher())->dispatchCommandWithResultAsync("unregisterExtension"_s, WTF::move(arguments), [weakThis = WeakPtr { *this }, completionHandler = WTF::move(completionHandler)](WebCore::InspectorFrontendAPIDispatcher::EvaluationResult&& result) mutable {
         RefPtr protectedThis = weakThis;
         if (!protectedThis || !result) {
@@ -197,8 +197,8 @@ void WebInspectorUIExtensionController::createTabForExtension(const Inspector::E
     }
 
     Vector<Ref<JSON::Value>> arguments {
-        JSON::Value::create(extensionID),
-        JSON::Value::create(tabName),
+        JSON::Value::create(extensionID.impl()),
+        JSON::Value::create(tabName.impl()),
         JSON::Value::create(tabIconURL.string()),
         JSON::Value::create(sourceURL.string()),
     };
@@ -223,7 +223,7 @@ void WebInspectorUIExtensionController::createTabForExtension(const Inspector::E
         }
 
         auto* frontendGlobalObject = protectedThis->frontendGlobalObject();
-        JSC::JSValue foundProperty = objectResult->get(frontendGlobalObject, JSC::Identifier::fromString(frontendGlobalObject->vm(), "result"_s));
+        JSC::JSValue foundProperty = objectResult->get(frontendGlobalObject, JSC::Identifiers::resultAtom());
         if (!foundProperty || !foundProperty.isString()) {
             completionHandler(makeUnexpected(Inspector::ExtensionError::InternalError));
             return;
@@ -250,8 +250,8 @@ void WebInspectorUIExtensionController::evaluateScriptForExtension(const Inspect
         optionalArguments->setBoolean("useContentScriptContext"_s, *useContentScriptContext);
 
     Vector<Ref<JSON::Value>> arguments {
-        JSON::Value::create(extensionID),
-        JSON::Value::create(scriptSource),
+        JSON::Value::create(extensionID.impl()),
+        JSON::Value::create(scriptSource.impl()),
         WTF::move(optionalArguments)
     };
 
@@ -290,7 +290,7 @@ void WebInspectorUIExtensionController::evaluateScriptForExtension(const Inspect
         }
         ASSERT(result.value());
 
-        JSC::JSValue errorPayload = objectResult->get(frontendGlobalObject, JSC::Identifier::fromString(frontendGlobalObject->vm(), "error"_s));
+        JSC::JSValue errorPayload = objectResult->get(frontendGlobalObject, JSC::Identifiers::errorAtom());
         if (!errorPayload.isUndefined()) {
             if (!errorPayload.isString()) {
                 completionHandler(makeUnexpected(std::nullopt), Inspector::ExtensionError::InternalError);
@@ -301,9 +301,9 @@ void WebInspectorUIExtensionController::evaluateScriptForExtension(const Inspect
             return;
         }
 
-        JSC::JSValue resultPayload = objectResult->get(frontendGlobalObject, JSC::Identifier::fromString(frontendGlobalObject->vm(), "result"_s));
+        JSC::JSValue resultPayload = objectResult->get(frontendGlobalObject, JSC::Identifiers::resultAtom());
 
-        if (auto extracted = JavaScriptEvaluationResult::extract(JSContextGetGlobalContext(toRef(frontendGlobalObject)), toRef(frontendGlobalObject, resultPayload)))
+        if (auto extracted = extractJavaScriptEvaluationResult(JSContextGetGlobalContext(toRef(frontendGlobalObject)), toRef(frontendGlobalObject, resultPayload)))
             completionHandler(WTF::move(*extracted), std::nullopt);
         else
             completionHandler(makeUnexpected(std::nullopt), std::nullopt);
@@ -322,12 +322,12 @@ void WebInspectorUIExtensionController::reloadForExtension(const Inspector::Exte
     if (ignoreCache)
         optionalArguments->setBoolean("ignoreCache"_s, *ignoreCache);
     if (userAgent)
-        optionalArguments->setString("userAgent"_s, *userAgent);
+        optionalArguments->setString("userAgent"_s, userAgent->impl());
     if (injectedScript)
-        optionalArguments->setString("injectedScript"_s, *injectedScript);
+        optionalArguments->setString("injectedScript"_s, injectedScript->impl());
 
     Vector<Ref<JSON::Value>> arguments {
-        JSON::Value::create(extensionID),
+        JSON::Value::create(extensionID.impl()),
         WTF::move(optionalArguments)
     };
 
@@ -363,7 +363,7 @@ void WebInspectorUIExtensionController::showExtensionTab(const Inspector::Extens
     }
 
     Vector<Ref<JSON::Value>> arguments {
-        JSON::Value::create(extensionTabIdentifier),
+        JSON::Value::create(extensionTabIdentifier.impl()),
     };
 
     protect(frontendClient->frontendAPIDispatcher())->dispatchCommandWithResultAsync("showExtensionTab"_s, WTF::move(arguments), [weakThis = WeakPtr { *this }, completionHandler = WTF::move(completionHandler)](WebCore::InspectorFrontendAPIDispatcher::EvaluationResult&& result) mutable {
@@ -406,7 +406,7 @@ void WebInspectorUIExtensionController::navigateTabForExtension(const Inspector:
     }
 
     Vector<Ref<JSON::Value>> arguments {
-        JSON::Value::create(extensionTabIdentifier),
+        JSON::Value::create(extensionTabIdentifier.impl()),
         JSON::Value::create(sourceURL.string()),
     };
     protect(frontendClient->frontendAPIDispatcher())->dispatchCommandWithResultAsync("navigateTabForExtension"_s, WTF::move(arguments), [weakThis = WeakPtr { *this }, completionHandler = WTF::move(completionHandler)](WebCore::InspectorFrontendAPIDispatcher::EvaluationResult&& result) mutable {
@@ -443,8 +443,8 @@ void WebInspectorUIExtensionController::evaluateScriptInExtensionTab(const Inspe
     }
 
     Vector<Ref<JSON::Value>> arguments {
-        JSON::Value::create(extensionTabID),
-        JSON::Value::create(scriptSource),
+        JSON::Value::create(extensionTabID.impl()),
+        JSON::Value::create(scriptSource.impl()),
     };
 
     protect(frontendClient->frontendAPIDispatcher())->dispatchCommandWithResultAsync("evaluateScriptInExtensionTab"_s, WTF::move(arguments), [weakThis = WeakPtr { *this }, completionHandler = WTF::move(completionHandler)](WebCore::InspectorFrontendAPIDispatcher::EvaluationResult&& result) mutable {
@@ -482,7 +482,7 @@ void WebInspectorUIExtensionController::evaluateScriptInExtensionTab(const Inspe
         }
         ASSERT(result.has_value());
 
-        JSC::JSValue errorPayload = objectResult->get(frontendGlobalObject, JSC::Identifier::fromString(frontendGlobalObject->vm(), "error"_s));
+        JSC::JSValue errorPayload = objectResult->get(frontendGlobalObject, JSC::Identifiers::errorAtom());
         if (!errorPayload.isUndefined()) {
             if (!errorPayload.isString()) {
                 completionHandler(makeUnexpected(std::nullopt), Inspector::ExtensionError::InternalError);
@@ -493,9 +493,9 @@ void WebInspectorUIExtensionController::evaluateScriptInExtensionTab(const Inspe
             return;
         }
 
-        JSC::JSValue resultPayload = objectResult->get(frontendGlobalObject, JSC::Identifier::fromString(frontendGlobalObject->vm(), "result"_s));
+        JSC::JSValue resultPayload = objectResult->get(frontendGlobalObject, JSC::Identifiers::resultAtom());
 
-        if (auto extracted = JavaScriptEvaluationResult::extract(JSContextGetGlobalContext(toRef(frontendGlobalObject)), toRef(frontendGlobalObject, resultPayload)))
+        if (auto extracted = extractJavaScriptEvaluationResult(JSContextGetGlobalContext(toRef(frontendGlobalObject)), toRef(frontendGlobalObject, resultPayload)))
             completionHandler(WTF::move(*extracted), std::nullopt);
         else
             completionHandler(makeUnexpected(std::nullopt), std::nullopt);

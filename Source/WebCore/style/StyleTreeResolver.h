@@ -123,8 +123,8 @@ private:
     };
 
     struct Parent {
-        Element* element;
-        const Style::ComputedStyle& style;
+        RefPtr<Element> element;
+        CheckedRef<const Style::ComputedStyle> style;
         OptionSet<Change> changes;
         DescendantsToResolve descendantsToResolve { DescendantsToResolve::None };
         bool didPushScope { false };
@@ -140,8 +140,8 @@ private:
         bool didAXUpdateTextColorSubtree { false };
 #endif
 
-        NODELETE Parent(Document&);
-        NODELETE Parent(Element&, const Style::ComputedStyle&, OptionSet<Change>, DescendantsToResolve, IsInDisplayNoneTree);
+        Parent(Document&);
+        Parent(Element&, const Style::ComputedStyle&, OptionSet<Change>, DescendantsToResolve, IsInDisplayNoneTree);
     };
 
     Scope& scope() { return m_scopeStack.last(); }
@@ -180,6 +180,7 @@ private:
     LayoutInterleavingAction updateAnchorPositioningState(Element&, const Style::ComputedStyle*);
 
     void generatePositionOptionsIfNeeded(const ResolvedStyle&, const Styleable&, const ResolutionContext&);
+    bool hasPositionOptions(Element&) const;
     std::unique_ptr<Style::ComputedStyle> generatePositionOption(const PositionTryFallback&, const ResolvedStyle&, const Styleable&, const ResolutionContext&);
     struct PositionOptions;
     void sortPositionOptionsIfNeeded(PositionOptions&, const Styleable&);
@@ -259,18 +260,12 @@ private:
     std::unique_ptr<Update> m_update;
 };
 
-// Integrate with the HTML5 event loop instead, see EventLoop.cpp and consumers.
-void deprecatedQueuePostResolutionCallback(Function<void()>&&);
 NODELETE bool postResolutionCallbacksAreSuspended();
 
 class PostResolutionCallbackDisabler {
 public:
-    enum class DrainCallbacks : bool { No, Yes };
-    explicit PostResolutionCallbackDisabler(Document&, DrainCallbacks = DrainCallbacks::Yes);
+    explicit PostResolutionCallbackDisabler(Document&);
     ~PostResolutionCallbackDisabler();
-
-private:
-    DrainCallbacks m_drainCallbacks;
 };
 
 } // namespace Style

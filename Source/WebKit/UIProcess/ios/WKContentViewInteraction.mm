@@ -59,7 +59,6 @@
 #import "WKClickHighlightView.h"
 #import "WKContextMenuElementInfoInternal.h"
 #import "WKContextMenuElementInfoPrivate.h"
-#import "WKDatePickerViewController.h"
 #import "WKDateTimeInputControl.h"
 #import "WKError.h"
 #import "WKExtendedTextInputTraits.h"
@@ -79,7 +78,6 @@
 #import "WKPreviewActionItemIdentifiers.h"
 #import "WKPreviewActionItemInternal.h"
 #import "WKPreviewElementInfoInternal.h"
-#import "WKQuickboardViewControllerDelegate.h"
 #import "WKScrollView.h"
 #import "WKSelectMenuListViewController.h"
 #import "WKSyntheticFlagsChangedWebEvent.h"
@@ -159,6 +157,7 @@
 #import <WebCore/WindowsKeyboardCodes.h>
 #import <WebCore/WritingDirection.h>
 #import <WebKit/WebSelectionRect.h> // FIXME: WebKit should not include WebKitLegacy headers!
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/cocoa/DataDetectorsCoreSPI.h>
 #import <pal/spi/cocoa/LaunchServicesSPI.h>
@@ -183,6 +182,7 @@
 #import <wtf/cocoa/RuntimeApplicationChecksCocoa.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
+#import <wtf/text/CharacterProperties.h>
 #import <wtf/text/MakeString.h>
 #import <wtf/text/TextStream.h>
 
@@ -235,16 +235,6 @@ static NSString * const WKUITextContentTypeCellularIMEI1 = @"esim-imei1";
 static NSString * const WKUITextContentTypeCellularIMEI2 = @"esim-imei2";
 static NSString * const WKUITextContentTypeCellularNAL = @"esim-nal";
 #endif
-
-#if HAVE(PEPPER_UI_CORE)
-#if HAVE(QUICKBOARD_CONTROLLER)
-@interface WKContentView (QuickboardControllerSupport) <PUICQuickboardControllerDelegate>
-@end
-#endif // HAVE(QUICKBOARD_CONTROLLER)
-
-@interface WKContentView (WatchSupport) <WKFocusedFormControlViewDelegate, WKSelectMenuListViewControllerDelegate, WKTextInputListViewControllerDelegate>
-@end
-#endif // HAVE(PEPPER_UI_CORE)
 
 static void *WKContentViewKVOTransformContext = &WKContentViewKVOTransformContext;
 
@@ -938,7 +928,7 @@ ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     [center addObserver:self selector:@selector(_willHideMenu:) name:UIMenuControllerWillHideMenuNotification object:nil];
 ALLOW_DEPRECATED_DECLARATIONS_END
     
-    [center addObserver:self selector:@selector(_keyboardDidRequestDismissal:) name:UIKeyboardPrivateDidRequestDismissalNotification object:nil];
+    [center addObserver:self selector:@selector(_keyboardDidRequestDismissal:) name:PAL::UIKeyboardPrivateDidRequestDismissalNotification object:nil];
     
     _actionSheetAssistant = adoptNS([[WKActionSheetAssistant alloc] initWithView:self]);
     [protect(_actionSheetAssistant) setDelegate:self];
@@ -1019,6 +1009,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     _isHandlingActiveKeyEvent = NO;
     _isHandlingActivePressesEvent = NO;
     _isDeferringKeyEventsToInputMethod = NO;
+    _keyDownDefaultActionState = { };
     _usingMouseDragForSelection = NO;
 
     if (_interactionViewsContainerView) {
@@ -1179,7 +1170,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     [center removeObserver:self name:UIMenuControllerWillHideMenuNotification object:nil];
 ALLOW_DEPRECATED_DECLARATIONS_END
-    [center removeObserver:self name:UIKeyboardPrivateDidRequestDismissalNotification object:nil];
+    [center removeObserver:self name:PAL::UIKeyboardPrivateDidRequestDismissalNotification object:nil];
 }
 
 - (void)cleanUpInteractionPreviewContainers
@@ -1350,6 +1341,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)_enableInspectorNodeSearch
 {
+    if (_inspectorNodeSearchEnabled)
+        return;
+
     _inspectorNodeSearchEnabled = YES;
 
     [self _cancelInteraction];
@@ -1361,6 +1355,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 - (void)_disableInspectorNodeSearch
 {
+    if (!_inspectorNodeSearchEnabled)
+        return;
+
     _inspectorNodeSearchEnabled = NO;
 
     [self _addDefaultGestureRecognizers];
@@ -2033,12 +2030,12 @@ static void appendRecognizerIfNonNull(RetainPtr<NSMutableArray>& array, const Re
     return self.layer.transform.m11;
 }
 
-- (WebCore::FloatRect)clickHighlightControllerUnobscuredRect:(WKClickHighlightController *)controller
+- (CGRect)clickHighlightControllerUnobscuredRect:(WKClickHighlightController *)controller
 {
     return protect(_page)->unobscuredContentRect();
 }
 
-- (WebCore::FloatRect)clickHighlightControllerBoundaryRect:(WKClickHighlightController *)controller
+- (CGRect)clickHighlightControllerBoundaryRect:(WKClickHighlightController *)controller
 {
     return protect(_page)->exposedContentRect();
 }
@@ -3601,7 +3598,7 @@ static void cancelPotentialTapIfNecessary(WKContentView* contentView)
     protect(_page)->setIsScrollingOrZooming(true);
 
 #if HAVE(PEPPER_UI_CORE)
-    [protect(_focusedFormControlView) disengageFocusedFormControlNavigation];
+    [protect([_quickboardPresenter focusedFormControlView]) disengageFocusedFormControlNavigation];
 #endif
 }
 
@@ -3625,7 +3622,7 @@ static void cancelPotentialTapIfNecessary(WKContentView* contentView)
     [self _resetPanningPreventionFlags];
 
 #if HAVE(PEPPER_UI_CORE)
-    [protect(_focusedFormControlView) engageFocusedFormControlNavigation];
+    [protect([_quickboardPresenter focusedFormControlView]) engageFocusedFormControlNavigation];
 #endif
 }
 
@@ -4171,7 +4168,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (BOOL)shouldAllowHighlightLinkCreation
 {
     Ref page = *_page;
-    URL url { page->currentURL() };
+    URL url { page->currentURL().impl() };
     if (!url.isValid() || !url.protocolIsInHTTPFamily() || [_webView.get() _isDisplayingPDF])
         return NO;
 
@@ -4284,7 +4281,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
             return NO;
 
 #if !PLATFORM(MACCATALYST)
-        if ([(MCProfileConnection *)[PAL::getMCProfileConnectionClassSingleton() sharedConnection] effectiveBoolValueForSetting:PAL::get_ManagedConfiguration_MCFeatureDefinitionLookupAllowedSingleton()] == MCRestrictedBoolExplicitNo)
+        if ([(MCProfileConnection *)[PAL::getMCProfileConnectionClassSingleton() sharedConnection] effectiveBoolValueForSetting:PAL::MCFeatureDefinitionLookupAllowed] == MCRestrictedBoolExplicitNo)
             return NO;
 #endif
             
@@ -4296,7 +4293,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
             return NO;
 
 #if !PLATFORM(MACCATALYST)
-        if ([(MCProfileConnection *)[PAL::getMCProfileConnectionClassSingleton() sharedConnection] effectiveBoolValueForSetting:PAL::get_ManagedConfiguration_MCFeatureDefinitionLookupAllowedSingleton()] == MCRestrictedBoolExplicitNo)
+        if ([(MCProfileConnection *)[PAL::getMCProfileConnectionClassSingleton() sharedConnection] effectiveBoolValueForSetting:PAL::MCFeatureDefinitionLookupAllowed] == MCRestrictedBoolExplicitNo)
             return NO;
 #endif
 
@@ -5028,12 +5025,12 @@ static void selectionChangedWithTouch(WKTextInteractionWrapper *interaction, con
         return;
     }
 
-    [self _internalRequestTextRectsForString:input completion:[view = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](auto& rects) {
-        completionHandler(!rects.isEmpty() ? [WKAutocorrectionRects autocorrectionRectsWithFirstCGRect:rects.first() lastCGRect:rects.last()] : nil);
+    [self _internalRequestTextRectsForString:input completion:[view = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](auto& geometries) {
+        completionHandler(!geometries.isEmpty() ? [WKAutocorrectionRects autocorrectionRectsWithFirstCGRect:geometries.first().rect() lastCGRect:geometries.last().rect()] : nil);
     }];
 }
 
-- (void)_internalRequestTextRectsForString:(NSString *)input completion:(Function<void(const Vector<WebCore::FloatRect>&)>&&)completion
+- (void)_internalRequestTextRectsForString:(NSString *)input completion:(Function<void(const Vector<WebCore::SelectionGeometry>&)>&&)completion
 {
     if (!input.length)
         return completion({ });
@@ -5041,20 +5038,21 @@ static void selectionChangedWithTouch(WKTextInteractionWrapper *interaction, con
     protect(_page)->requestAutocorrectionData(input, [view = retainPtr(self), completion = WTF::move(completion)](const WebKit::WebAutocorrectionData& data) mutable {
         CGRect firstRect;
         CGRect lastRect;
-        auto& rects = data.textRects;
-        if (rects.isEmpty()) {
+        auto& geometries = data.textSelectionGeometries;
+        if (geometries.isEmpty()) {
             firstRect = CGRectZero;
             lastRect = CGRectZero;
         } else {
-            firstRect = rects.first();
-            lastRect = rects.last();
+            firstRect = geometries.first().rect();
+            lastRect = geometries.last().rect();
         }
 
         view->_autocorrectionData.font = data.font;
         view->_autocorrectionData.textFirstRect = firstRect;
         view->_autocorrectionData.textLastRect = lastRect;
+        view->_autocorrectionData.textSelectionGeometries = geometries;
 
-        completion(rects);
+        completion(geometries);
     });
 }
 
@@ -5248,7 +5246,7 @@ static void logTextInteraction(const char* methodName, UIGestureRecognizer *loup
     if (selectionFlags)
         selectionChangeStream << ", " << "selectionFlags=" << toSelectionFlags(*selectionFlags);
 
-    RELEASE_LOG(TextInteraction, "Text interaction changing selection using '%s' (%s).", methodName, makeUTF8CString(selectionChangeStream.release()));
+    RELEASE_LOG(TextInteraction, "Text interaction changing selection using '%s' (%s).", methodName, selectionChangeStream.release());
 }
 
 - (void)selectPositionAtPoint:(CGPoint)point completionHandler:(void (^)(void))completionHandler
@@ -6454,6 +6452,11 @@ static WebKit::WritingDirection coreWritingDirection(NSWritingDirection directio
     if (_isHidingKeyboard && _isChangingFocus)
         return;
 
+    if (_keyDownDefaultActionState.textToIgnoreDuringKeyEventCompletion && [aStringValue isEqualToString:_keyDownDefaultActionState.textToIgnoreDuringKeyEventCompletion]) {
+        RELEASE_LOG(KeyHandling, "Ignoring text insertion from key event completion handler, since the key event's default action was already handled");
+        return;
+    }
+
     Ref page = *_page;
     WebKit::InsertTextOptions options;
     options.processingUserGesture = _isHandlingActiveKeyEvent || _isHandlingActivePressesEvent;
@@ -7180,6 +7183,45 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
     return [[UIKeyboardImpl sharedInstance] handleKeyInputMethodCommandForCurrentEvent];
 }
 
+static RetainPtr<NSString> insertedTextForKeyEvent(::WebEvent *event)
+{
+    if (event.keyboardFlags & WebEventKeyboardInputModifierFlagsChanged)
+        return nil;
+
+    if (event.modifierFlags & WebEventFlagMaskCommandKey)
+        return nil;
+
+    RetainPtr<NSString> characters = event.characters;
+    if ([characters length] != 1)
+        return nil;
+
+    switch (unichar character = [characters characterAtIndex:0]) {
+    case NSNewlineCharacter:
+    case NSCarriageReturnCharacter:
+    case NSEnterCharacter:
+        return @"\n";
+    default:
+        if (isPrivateUseAreaCharacter(character))
+            return nil;
+        return characters;
+    }
+}
+
+- (void)_invokeKeyEventCompletionHandler:(void (^)(::WebEvent *, BOOL))completionHandler forEvent:(::WebEvent *)event wasHandled:(BOOL)wasHandled
+{
+    RetainPtr<NSString> textToIgnore;
+    if (_keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction && [insertedTextForKeyEvent(event) isEqualToString:_keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction])
+        textToIgnore = _keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction;
+
+    {
+        SetForScope ignoreTextInsertionScope { _keyDownDefaultActionState.textToIgnoreDuringKeyEventCompletion, textToIgnore };
+        completionHandler(event, wasHandled);
+    }
+
+    if (textToIgnore && event.type == WebEventKeyUp)
+        _keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction = nil;
+}
+
 - (void)_internalHandleKeyWebEvent:(::WebEvent *)event withCompletionHandler:(void (^)(::WebEvent *event, BOOL wasHandled))completionHandler
 {
     if (!isUIThread()) {
@@ -7214,17 +7256,26 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
     [self _handleDOMPasteRequestWithResult:WebCore::DOMPasteAccessResponse::DeniedForGesture];
 
     using HandledByInputMethod = WebKit::NativeWebKeyboardEvent::HandledByInputMethod;
+    bool isKeyDown = event.type == WebEventKeyDown;
     if ([self _deferKeyEventToInputMethodEditing:event]) {
-        completionHandler(event, YES);
+        if (isKeyDown) {
+            _keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction = nil;
+            _keyDownDefaultActionState.keyDownDeferredToInputMethod = event;
+        }
+        [self _invokeKeyEventCompletionHandler:completionHandler forEvent:event wasHandled:YES];
         _isDeferringKeyEventsToInputMethod = YES;
         protect(_page)->handleKeyboardEvent(WebKit::NativeWebKeyboardEvent::create(event, HandledByInputMethod::Yes));
         return;
     }
 
-    if (protect(_page)->handleKeyboardEvent(WebKit::NativeWebKeyboardEvent::create(event, HandledByInputMethod::No)))
+    if (protect(_page)->handleKeyboardEvent(WebKit::NativeWebKeyboardEvent::create(event, HandledByInputMethod::No))) {
         _keyWebEventHandlers.append({ event, makeBlockPtr(completionHandler) });
-    else
-        completionHandler(event, NO);
+        return;
+    }
+
+    if (isKeyDown)
+        _keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction = nil;
+    [self _invokeKeyEventCompletionHandler:completionHandler forEvent:event wasHandled:NO];
 }
 
 - (void)_didHandleKeyEvent:(::WebEvent *)event eventWasHandled:(BOOL)eventWasHandled
@@ -7237,6 +7288,13 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
 
     if (event.type == WebEventKeyUp)
         _isHandlingActiveKeyEvent = NO;
+
+    if (event.type == WebEventKeyDown) {
+        bool defaultActionWasHandled = eventWasHandled && _keyDownDefaultActionState.keyDownWithInterpretedCharacter != event && _keyDownDefaultActionState.keyDownDeferredToInputMethod != event;
+        _keyDownDefaultActionState.textOfLastKeyDownWithHandledDefaultAction = defaultActionWasHandled ? insertedTextForKeyEvent(event) : nil;
+        _keyDownDefaultActionState.keyDownWithInterpretedCharacter = nil;
+        _keyDownDefaultActionState.keyDownDeferredToInputMethod = nil;
+    }
 
     auto indexOfHandlerToCall = _keyWebEventHandlers.findIf([event](auto& entry) {
         return entry.event == event;
@@ -7252,7 +7310,7 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
     }
 
     _keyWebEventHandlers.removeAt(indexOfHandlerToCall);
-    handler(event, eventWasHandled);
+    [self _invokeKeyEventCompletionHandler:handler.get() forEvent:event wasHandled:eventWasHandled];
 }
 
 - (BOOL)_interpretKeyEvent:(::WebEvent *)event withContext:(WebKit::KeyEventInterpretationContext&&)context
@@ -7260,6 +7318,8 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
     SetForScope interpretKeyEventScope { _isInterpretingKeyEvent, YES };
 
     BOOL isCharEvent = context.isCharEvent;
+    if (isCharEvent && event.type == WebEventKeyDown)
+        _keyDownDefaultActionState.keyDownWithInterpretedCharacter = event;
 
     RetainPtr scrollView = [self _scrollViewForScrollingNodeID:context.scrollingNode];
     RetainPtr keyboardScrollingAnimator = _keyboardScrollingAnimator;
@@ -7953,7 +8013,7 @@ static RetainPtr<NSObject <WKFormPeripheral>> createInputPeripheralWithView(WebK
                     return YES;
 
 #if HAVE(PEPPER_UI_CORE)
-                if (_isChangingFocus && ![protect(_focusedFormControlView) isHidden])
+                if (_isChangingFocus && ![protect([_quickboardPresenter focusedFormControlView]) isHidden])
                     return YES;
 #else
                 if (_isChangingFocus)
@@ -8146,9 +8206,9 @@ static RetainPtr<NSObject <WKFormPeripheral>> createInputPeripheralWithView(WebK
     _waitingForKeyboardAppearanceAnimationToStart = requiresKeyboard && !_isChangingFocus;
 
 #if HAVE(PEPPER_UI_CORE)
-    [self addFocusedFormControlOverlay];
+    [_quickboardPresenter addFocusedFormControlOverlay];
     if (!_isChangingFocus)
-        [self presentViewControllerForCurrentFocusedElement];
+        [_quickboardPresenter presentViewControllerForCurrentFocusedElement];
 #else
     if (requiresKeyboard) {
         [self _showKeyboard];
@@ -8178,7 +8238,7 @@ static RetainPtr<NSObject <WKFormPeripheral>> createInputPeripheralWithView(WebK
 
 #if HAVE(PEPPER_UI_CORE)
     if (_isChangingFocus)
-        [protect(_focusedFormControlView) reloadData:YES];
+        [protect([_quickboardPresenter focusedFormControlView]) reloadData:YES];
 #endif
 
     // _inputPeripheral has been initialized in inputView called by reloadInputViews.
@@ -8236,9 +8296,9 @@ static RetainPtr<NSObject <WKFormPeripheral>> createInputPeripheralWithView(WebK
     [self _hideKeyboard:editableChanged];
 
 #if HAVE(PEPPER_UI_CORE)
-    [self dismissAllInputViewControllers:YES];
+    [_quickboardPresenter dismissAllInputViewControllers:YES];
     if (!_isChangingFocus)
-        [self removeFocusedFormControlOverlay];
+        [_quickboardPresenter removeFocusedFormControlOverlay];
 #endif
 
     if (editableChanged) {
@@ -8470,394 +8530,14 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (void)reloadContextViewForPresentedListViewController
 {
 #if HAVE(PEPPER_UI_CORE)
-    if ([_presentedFullScreenInputViewController isKindOfClass:[WKTextInputListViewController class]])
-        [(WKTextInputListViewController *)_presentedFullScreenInputViewController.get() reloadContextView];
+    [_quickboardPresenter reloadContextViewForPresentedListViewController];
 #endif
 }
-
-#if HAVE(PEPPER_UI_CORE)
-
-- (void)addFocusedFormControlOverlay
-{
-    if (_focusedFormControlView)
-        return;
-
-    _activeFocusedStateRetainBlock = makeBlockPtr(self.webView._retainActiveFocusedState);
-
-    _focusedFormControlView = adoptNS([[WKFocusedFormControlView alloc] initWithFrame:self.webView.bounds delegate:self]);
-    [protect(_focusedFormControlView) hide:NO];
-    [_webView.get() addSubview:_focusedFormControlView.get()];
-    [self setInputDelegate:static_cast<id<UITextInputDelegate>>(_focusedFormControlView.get())];
-}
-
-- (void)removeFocusedFormControlOverlay
-{
-    if (!_focusedFormControlView)
-        return;
-
-    if (auto releaseActiveFocusState = WTF::move(_activeFocusedStateRetainBlock))
-        releaseActiveFocusState();
-
-    [protect(_focusedFormControlView) removeFromSuperview];
-    _focusedFormControlView = nil;
-    [self setInputDelegate:nil];
-}
-
-- (RetainPtr<PUICTextInputContext>)createQuickboardTextInputContext
-{
-    auto context = adoptNS([[PUICTextInputContext alloc] init]);
-    [self _updateTextInputTraits:context.get()];
-    [context setInitialText:_focusedElementInformation.value.createNSString().get()];
-#if HAVE(QUICKBOARD_CONTROLLER)
-    [context setAcceptsEmoji:YES];
-    [context setShouldPresentModernTextInputUI:YES];
-    [context setPlaceholder:self.inputLabelText];
-#endif
-    return context;
-}
-
-#if HAVE(QUICKBOARD_CONTROLLER)
-
-- (RetainPtr<PUICQuickboardController>)_createQuickboardController:(UIViewController *)presentingViewController
-{
-    auto quickboardController = adoptNS([[PUICQuickboardController alloc] init]);
-    auto context = self.createQuickboardTextInputContext;
-    [quickboardController setQuickboardPresentingViewController:presentingViewController];
-    [quickboardController setExcludedFromScreenCapture:[context isSecureTextEntry]];
-    [quickboardController setTextInputContext:context.get()];
-    [quickboardController setDelegate:self];
-
-    return quickboardController;
-}
-
-static bool canUseQuickboardControllerFor(UITextContentType type)
-{
-    return [type isEqualToString:UITextContentTypePassword];
-}
-
-#endif // HAVE(QUICKBOARD_CONTROLLER)
-
-- (void)presentViewControllerForCurrentFocusedElement
-{
-    [self dismissAllInputViewControllers:NO];
-
-    _shouldRestoreFirstResponderStatusAfterLosingFocus = self.isFirstResponder;
-    auto presentingViewController = self._wk_viewControllerForFullScreenPresentation;
-
-    ASSERT(!_presentedFullScreenInputViewController);
-
-    BOOL prefersModalPresentation = NO;
-
-    switch (_focusedElementInformation.elementType) {
-    case WebKit::InputType::Select:
-        _presentedFullScreenInputViewController = adoptNS([[WKSelectMenuListViewController alloc] initWithDelegate:self]);
-        break;
-    case WebKit::InputType::Time:
-        // Time inputs are special, in that the only UI affordances for dismissal are push buttons rather than status bar chevrons.
-        // As such, modal presentation and dismissal is preferred even if a navigation stack exists.
-        prefersModalPresentation = YES;
-        _presentedFullScreenInputViewController = adoptNS([[WKTimePickerViewController alloc] initWithDelegate:self]);
-        break;
-    case WebKit::InputType::Date:
-        _presentedFullScreenInputViewController = adoptNS([[WKDatePickerViewController alloc] initWithDelegate:self]);
-        break;
-    case WebKit::InputType::None:
-        break;
-    default: {
-#if HAVE(QUICKBOARD_CONTROLLER)
-        if (canUseQuickboardControllerFor(self.textContentTypeForQuickboard)) {
-            _presentedQuickboardController = [self _createQuickboardController:presentingViewController];
-            break;
-        }
-#endif
-        _presentedFullScreenInputViewController = adoptNS([[WKTextInputListViewController alloc] initWithDelegate:self]);
-        break;
-    }
-    }
-
-#if HAVE(QUICKBOARD_CONTROLLER)
-    ASSERT_IMPLIES(_presentedQuickboardController, !_presentedFullScreenInputViewController);
-    ASSERT_IMPLIES(_presentedFullScreenInputViewController, !_presentedQuickboardController);
-#endif // HAVE(QUICKBOARD_CONTROLLER)
-    ASSERT(self._isPresentingFullScreenInputView);
-    ASSERT(presentingViewController);
-
-    if (!prefersModalPresentation && [presentingViewController isKindOfClass:[UINavigationController class]])
-        _inputNavigationViewControllerForFullScreenInputs = (UINavigationController *)presentingViewController;
-    else
-        _inputNavigationViewControllerForFullScreenInputs = nil;
-
-    RetainPtr<UIViewController> controller;
-    if (_presentedFullScreenInputViewController) {
-        // Present the input view controller on an existing navigation stack, if possible. If there is no navigation stack we can use, fall back to presenting modally.
-        // This is because the HI specification (for certain scenarios) calls for navigation-style view controller presentation, but WKWebView can't make any guarantees
-        // about clients' view controller hierarchies, so we can only try our best to avoid presenting modally. Clients can implicitly opt in to specced behavior by using
-        // UINavigationController to present the web view.
-        if (_inputNavigationViewControllerForFullScreenInputs)
-            [_inputNavigationViewControllerForFullScreenInputs pushViewController:_presentedFullScreenInputViewController.get() animated:YES];
-        else
-            [presentingViewController presentViewController:_presentedFullScreenInputViewController.get() animated:YES completion:nil];
-        controller = _presentedFullScreenInputViewController.get();
-    }
-
-#if HAVE(QUICKBOARD_CONTROLLER)
-    if (_presentedQuickboardController) {
-        [_presentedQuickboardController present];
-        controller = [presentingViewController presentedViewController];
-    }
-#endif // HAVE(QUICKBOARD_CONTROLLER)
-
-    // Presenting a fullscreen input view controller fully obscures the web view. Without taking this token, the web content process will get backgrounded.
-    _page->legacyMainFrameProcess().startBackgroundActivityForFullscreenInput();
-
-    // FIXME: PUICQuickboardController does not present its view controller immediately, since it asynchronously
-    // establishes a connection to QuickboardViewService before presenting the remote view controller.
-    // Fixing this requires a version of `-[PUICQuickboardController present]` that takes a completion handler.
-    [presentingViewController.transitionCoordinator animateAlongsideTransition:nil completion:[weakWebView = WeakObjCPtr<WKWebView>(_webView), controller] (id <UIViewControllerTransitionCoordinatorContext>) {
-        auto strongWebView = weakWebView.get();
-        id <WKUIDelegatePrivate> uiDelegate = static_cast<id <WKUIDelegatePrivate>>([strongWebView UIDelegate]);
-        if ([uiDelegate respondsToSelector:@selector(_webView:didPresentFocusedElementViewController:)])
-            [uiDelegate _webView:strongWebView.get() didPresentFocusedElementViewController:controller.get()];
-    }];
-}
-
-- (BOOL)_isPresentingFullScreenInputView
-{
-#if HAVE(QUICKBOARD_CONTROLLER)
-    if (_presentedQuickboardController)
-        return YES;
-#endif // HAVE(QUICKBOARD_CONTROLLER)
-    return !!_presentedFullScreenInputViewController;
-}
-
-- (void)dismissAllInputViewControllers:(BOOL)animated
-{
-    auto navigationController = std::exchange(_inputNavigationViewControllerForFullScreenInputs, nil);
-
-    if (!self._isPresentingFullScreenInputView) {
-        ASSERT(!navigationController);
-        return;
-    }
-
-    if (auto controller = std::exchange(_presentedFullScreenInputViewController, nil)) {
-        auto dispatchDidDismiss = makeBlockPtr([weakWebView = WeakObjCPtr<WKWebView>(_webView), controller] {
-            auto strongWebView = weakWebView.get();
-            id <WKUIDelegatePrivate> uiDelegate = static_cast<id <WKUIDelegatePrivate>>([strongWebView UIDelegate]);
-            if ([uiDelegate respondsToSelector:@selector(_webView:didDismissFocusedElementViewController:)])
-                [uiDelegate _webView:strongWebView.get() didDismissFocusedElementViewController:controller.get()];
-        });
-
-        if ([navigationController viewControllers].lastObject == controller.get()) {
-            [navigationController popViewControllerAnimated:animated];
-            [[controller transitionCoordinator] animateAlongsideTransition:nil completion:[dispatchDidDismiss = WTF::move(dispatchDidDismiss)] (id <UIViewControllerTransitionCoordinatorContext>) {
-                dispatchDidDismiss();
-            }];
-        } else if (auto presentedViewController = retainPtr([controller presentedViewController])) {
-            [presentedViewController dismissViewControllerAnimated:animated completion:[controller, animated, dispatchDidDismiss = WTF::move(dispatchDidDismiss)] {
-                [controller dismissViewControllerAnimated:animated completion:dispatchDidDismiss.get()];
-            }];
-        } else
-            [controller dismissViewControllerAnimated:animated completion:dispatchDidDismiss.get()];
-    }
-
-#if HAVE(QUICKBOARD_CONTROLLER)
-    if (auto controller = std::exchange(_presentedQuickboardController, nil)) {
-        auto presentedViewController = retainPtr([controller quickboardPresentingViewController].presentedViewController);
-        [controller dismissWithCompletion:[weakWebView = WeakObjCPtr<WKWebView>(_webView), presentedViewController] {
-            auto strongWebView = weakWebView.get();
-            id <WKUIDelegatePrivate> uiDelegate = static_cast<id <WKUIDelegatePrivate>>([strongWebView UIDelegate]);
-            if ([uiDelegate respondsToSelector:@selector(_webView:didDismissFocusedElementViewController:)])
-                [uiDelegate _webView:strongWebView.get() didDismissFocusedElementViewController:presentedViewController.get()];
-        }];
-    }
-#endif // HAVE(QUICKBOARD_CONTROLLER)
-
-    if (_shouldRestoreFirstResponderStatusAfterLosingFocus) {
-        _shouldRestoreFirstResponderStatusAfterLosingFocus = NO;
-        if (!self.isFirstResponder)
-            [self becomeFirstResponder];
-    }
-
-    _page->legacyMainFrameProcess().endBackgroundActivityForFullscreenInput();
-}
-
-- (void)focusedFormControlViewDidSubmit:(WKFocusedFormControlView *)view
-{
-    [self insertText:@"\n"];
-    _page->blurFocusedElement(_focusedElementInformation.frameID());
-}
-
-- (void)focusedFormControlViewDidCancel:(WKFocusedFormControlView *)view
-{
-    _page->blurFocusedElement(_focusedElementInformation.frameID());
-}
-
-- (void)focusedFormControlViewDidBeginEditing:(WKFocusedFormControlView *)view
-{
-    [self updateCurrentFocusedElementInformation:[weakSelf = WeakObjCPtr<WKContentView>(self)] (bool didUpdate) {
-        if (!didUpdate)
-            return;
-
-        auto strongSelf = weakSelf.get();
-        [strongSelf presentViewControllerForCurrentFocusedElement];
-        [strongSelf->_focusedFormControlView hide:YES];
-    }];
-}
-
-- (CGRect)rectForFocusedFormControlView:(WKFocusedFormControlView *)view
-{
-    return [self convertRect:_focusedElementInformation.interactionRect toView:view];
-}
-
-- (CGRect)nextRectForFocusedFormControlView:(WKFocusedFormControlView *)view
-{
-    if (!_focusedElementInformation.hasNextNode)
-        return CGRectNull;
-
-    return [self convertRect:_focusedElementInformation.nextNodeRect toView:view];
-}
-
-- (CGRect)previousRectForFocusedFormControlView:(WKFocusedFormControlView *)view
-{
-    if (!_focusedElementInformation.hasPreviousNode)
-        return CGRectNull;
-
-    return [self convertRect:_focusedElementInformation.previousNodeRect toView:view];
-}
-
-- (UIScrollView *)scrollViewForFocusedFormControlView:(WKFocusedFormControlView *)view
-{
-    return self._scroller;
-}
-
-- (NSString *)actionNameForFocusedFormControlView:(WKFocusedFormControlView *)view
-{
-    if (_focusedElementInformation.formAction.isEmpty())
-        return nil;
-
-    switch (_focusedElementInformation.elementType) {
-    case WebKit::InputType::Select:
-    case WebKit::InputType::Time:
-    case WebKit::InputType::Date:
-    case WebKit::InputType::Color:
-        return nil;
-    case WebKit::InputType::Search:
-        return WebCore::formControlSearchButtonTitle().createNSString().autorelease();
-    default:
-        return WebCore::formControlGoButtonTitle().createNSString().autorelease();
-    }
-}
-
-- (void)focusedFormControlViewDidRequestNextNode:(WKFocusedFormControlView *)view
-{
-    if (_focusedElementInformation.hasNextNode)
-        _page->focusNextFocusedElement(_focusedElementInformation.frameID(), true, [] { });
-}
-
-- (void)focusedFormControlViewDidRequestPreviousNode:(WKFocusedFormControlView *)view
-{
-    if (_focusedElementInformation.hasPreviousNode)
-        _page->focusNextFocusedElement(_focusedElementInformation.frameID(), false, [] { });
-}
-
-- (BOOL)hasNextNodeForFocusedFormControlView:(WKFocusedFormControlView *)view
-{
-    return _focusedElementInformation.hasNextNode;
-}
-
-- (BOOL)hasPreviousNodeForFocusedFormControlView:(WKFocusedFormControlView *)view
-{
-    return _focusedElementInformation.hasPreviousNode;
-}
-
-- (void)focusedFormControllerDidUpdateSuggestions:(WKFocusedFormControlView *)view
-{
-    if (_isBlurringFocusedElement || ![_presentedFullScreenInputViewController isKindOfClass:[WKTextInputListViewController class]])
-        return;
-
-    [(WKTextInputListViewController *)_presentedFullScreenInputViewController updateTextSuggestions:[protect(_focusedFormControlView) suggestions]];
-}
-
-#pragma mark - WKSelectMenuListViewControllerDelegate
-
-- (void)selectMenu:(WKSelectMenuListViewController *)selectMenu didSelectItemAtIndex:(NSUInteger)index
-{
-    ASSERT(!_focusedElementInformation.isMultiSelect);
-    [self updateFocusedElementSelectedIndex:index allowsMultipleSelection:false];
-}
-
-- (NSUInteger)numberOfItemsInSelectMenu:(WKSelectMenuListViewController *)selectMenu
-{
-    return self.focusedSelectElementOptions.size();
-}
-
-- (NSString *)selectMenu:(WKSelectMenuListViewController *)selectMenu displayTextForItemAtIndex:(NSUInteger)index
-{
-    auto& options = self.focusedSelectElementOptions;
-    if (index >= options.size()) {
-        ASSERT_NOT_REACHED();
-        return @"";
-    }
-
-    return options[index].text.createNSString().autorelease();
-}
-
-- (void)selectMenu:(WKSelectMenuListViewController *)selectMenu didCheckItemAtIndex:(NSUInteger)index checked:(BOOL)checked
-{
-    ASSERT(_focusedElementInformation.isMultiSelect);
-    if (index >= self.focusedSelectElementOptions.size()) {
-        ASSERT_NOT_REACHED();
-        return;
-    }
-
-    auto& option = self.focusedSelectElementOptions[index];
-    if (option.isSelected == checked) {
-        ASSERT_NOT_REACHED();
-        return;
-    }
-
-    [self updateFocusedElementSelectedIndex:index allowsMultipleSelection:true];
-    option.isSelected = checked;
-}
-
-- (BOOL)selectMenuUsesMultipleSelection:(WKSelectMenuListViewController *)selectMenu
-{
-    return _focusedElementInformation.isMultiSelect;
-}
-
-- (BOOL)selectMenu:(WKSelectMenuListViewController *)selectMenu hasSelectedOptionAtIndex:(NSUInteger)index
-{
-    if (index >= self.focusedSelectElementOptions.size()) {
-        ASSERT_NOT_REACHED();
-        return NO;
-    }
-
-    return self.focusedSelectElementOptions[index].isSelected;
-}
-
-#if HAVE(QUICKBOARD_CONTROLLER)
-
-#pragma mark - PUICQuickboardControllerDelegate
-
-- (void)quickboardController:(PUICQuickboardController *)controller textInputValueDidChange:(NSAttributedString *)attributedText
-{
-    _page->setTextAsync(attributedText.string);
-    [self dismissQuickboardViewControllerAndRevealFocusedFormOverlayIfNecessary:controller];
-}
-
-- (void)quickboardControllerTextInputValueCancelled:(PUICQuickboardController *)controller
-{
-    [self dismissQuickboardViewControllerAndRevealFocusedFormOverlayIfNecessary:controller];
-}
-
-#endif // HAVE(QUICKBOARD_CONTROLLER)
-
-#endif // HAVE(PEPPER_UI_CORE)
 
 - (void)_wheelChangedWithEvent:(UIEvent *)event
 {
 #if HAVE(PEPPER_UI_CORE)
-    if ([protect(_focusedFormControlView) handleWheelEvent:event])
+    if ([protect([_quickboardPresenter focusedFormControlView]) handleWheelEvent:event])
         return;
 #endif
     [super _wheelChangedWithEvent:event];
@@ -9530,7 +9210,7 @@ static String fallbackLabelTextForUnlabeledInputFieldInZoomedFormControls(WebCor
 {
     if (!_page)
         return nil;
-    return URL { protect(_page)->currentURL() }.createNSURL().autorelease();
+    return URL { protect(_page)->currentURL().impl() }.createNSURL().autorelease();
 }
 
 - (BOOL)actionSheetAssistant:(WKActionSheetAssistant *)assistant showCustomSheetForElement:(_WKActivatedElementInfo *)element
@@ -9610,9 +9290,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
 #if ENABLE(DATA_DETECTION)
     if (!positionInformation.textBefore.isEmpty())
-        context.get()[PAL::get_DataDetectorsUI_kDataDetectorsLeadingTextSingleton()] = positionInformation.textBefore.createNSString().get();
+        context.get()[PAL::kDataDetectorsLeadingText] = positionInformation.textBefore.createNSString().get();
     if (!positionInformation.textAfter.isEmpty())
-        context.get()[PAL::get_DataDetectorsUI_kDataDetectorsTrailingTextSingleton()] = positionInformation.textAfter.createNSString().get();
+        context.get()[PAL::kDataDetectorsTrailingText] = positionInformation.textAfter.createNSString().get();
 
     auto canShowPreview = ^{
         if (!positionInformation.url.createNSURL().get().iTunesStoreURL)
@@ -9627,7 +9307,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     }();
 
     if (!canShowPreview)
-        context.get()[PAL::get_DataDetectorsUI_kDDContextMenuWantsPreviewKeySingleton()] = @NO;
+        context.get()[PAL::kDDContextMenuWantsPreviewKey] = @NO;
 
     CGRect sourceRect;
     if (positionInformation.isLink && positionInformation.textIndicator)
@@ -10126,9 +9806,7 @@ static WebCore::DataOwnerType coreDataOwnerType(_UIDataOwner platformType)
             completionHandler(nil);
             return;
         }
-        WebCore::ElementContext placeholderToUse { *placeholder };
-        placeholderToUse.boundingRect = [strongSelf convertRect:placeholderToUse.boundingRect fromView:[strongSelf webView]];
-        completionHandler(adoptNS([[WKTextPlaceholder alloc] initWithElementContext:placeholderToUse]).get());
+        completionHandler(adoptNS([[WKTextPlaceholder alloc] initWithElementContext:*placeholder]).get());
     });
 }
 
@@ -10722,38 +10400,9 @@ static WebKit::DocumentEditingContextRequest toWebRequest(id request)
 
 #if HAVE(PEPPER_UI_CORE)
 
-- (void)dismissQuickboardViewControllerAndRevealFocusedFormOverlayIfNecessary:(id)controller
+- (BOOL)isBlurringFocusedElement
 {
-    BOOL shouldRevealFocusOverlay = NO;
-    // In the case where there's nothing the user could potentially do besides dismiss the overlay, we can just automatically without asking the delegate.
-    if ([self.webView._inputDelegate respondsToSelector:@selector(_webView:shouldRevealFocusOverlayForInputSession:)]
-        && ([self actionNameForFocusedFormControlView:_focusedFormControlView.get()] || _focusedElementInformation.hasNextNode || _focusedElementInformation.hasPreviousNode))
-        shouldRevealFocusOverlay = [self.webView._inputDelegate _webView:self.webView shouldRevealFocusOverlayForInputSession:_formInputSession.get()];
-
-    if (shouldRevealFocusOverlay) {
-        [protect(_focusedFormControlView) show:NO];
-        [self updateCurrentFocusedElementInformation:[weakSelf = WeakObjCPtr<WKContentView>(self)] (bool didUpdate) {
-            if (!didUpdate)
-                return;
-
-            auto focusedFormController = weakSelf.get()->_focusedFormControlView;
-            [focusedFormController reloadData:YES];
-            [focusedFormController engageFocusedFormControlNavigation];
-        }];
-    } else
-        _page->blurFocusedElement(_focusedElementInformation.frameID());
-
-    bool shouldDismissViewController = [controller isKindOfClass:UIViewController.class]
-#if HAVE(QUICKBOARD_CONTROLLER)
-        && !_presentedQuickboardController
-#endif
-        && controller != _presentedFullScreenInputViewController;
-    // The Quickboard view controller passed into this delegate method is not necessarily the view controller we originally presented;
-    // this happens in the case when the user chooses an input method (e.g. scribble) and a new Quickboard view controller is presented.
-    if (shouldDismissViewController)
-        [(UIViewController *)controller dismissViewControllerAnimated:YES completion:nil];
-
-    [self dismissAllInputViewControllers:controller == _presentedFullScreenInputViewController];
+    return _isBlurringFocusedElement;
 }
 
 - (UITextContentType)textContentTypeForQuickboard
@@ -10777,100 +10426,6 @@ static WebKit::DocumentEditingContextRequest toWebRequest(id request)
 
         return nil;
     }
-}
-
-#pragma mark - PUICQuickboardViewControllerDelegate
-
-- (void)quickboard:(PUICQuickboardViewController *)quickboard textEntered:(NSAttributedString *)attributedText
-{
-    if (attributedText)
-        _page->setTextAsync(attributedText.string);
-
-    [self dismissQuickboardViewControllerAndRevealFocusedFormOverlayIfNecessary:quickboard];
-}
-
-- (void)quickboardInputCancelled:(PUICQuickboardViewController *)quickboard
-{
-    [self dismissQuickboardViewControllerAndRevealFocusedFormOverlayIfNecessary:quickboard];
-}
-
-#pragma mark - WKQuickboardViewControllerDelegate
-
-- (BOOL)allowsLanguageSelectionForListViewController:(PUICQuickboardViewController *)controller
-{
-    switch (_focusedElementInformation.elementType) {
-    case WebKit::InputType::ContentEditable:
-    case WebKit::InputType::Text:
-    case WebKit::InputType::TextArea:
-    case WebKit::InputType::Search:
-    case WebKit::InputType::Email:
-    case WebKit::InputType::URL:
-        return YES;
-    default:
-        return NO;
-    }
-}
-
-- (UIView *)inputContextViewForViewController:(PUICQuickboardViewController *)controller
-{
-    id <_WKInputDelegate> delegate = self.webView._inputDelegate;
-    if (![delegate respondsToSelector:@selector(_webView:focusedElementContextViewForInputSession:)])
-        return nil;
-
-    return [delegate _webView:self.webView focusedElementContextViewForInputSession:_formInputSession.get()];
-}
-
-- (NSString *)inputLabelTextForViewController:(PUICQuickboardViewController *)controller
-{
-    return [self inputLabelText];
-}
-
-- (NSString *)initialValueForViewController:(PUICQuickboardViewController *)controller
-{
-    return _focusedElementInformation.value.createNSString().autorelease();
-}
-
-- (BOOL)shouldDisplayInputContextViewForListViewController:(PUICQuickboardViewController *)controller
-{
-    switch (_focusedElementInformation.elementType) {
-    case WebKit::InputType::ContentEditable:
-    case WebKit::InputType::Text:
-    case WebKit::InputType::Password:
-    case WebKit::InputType::TextArea:
-    case WebKit::InputType::Search:
-    case WebKit::InputType::Email:
-    case WebKit::InputType::URL:
-    case WebKit::InputType::Phone:
-        return YES;
-    default:
-        return NO;
-    }
-}
-
-#pragma mark - WKTextInputListViewControllerDelegate
-
-- (WKNumberPadInputMode)numericInputModeForListViewController:(WKTextInputListViewController *)controller
-{
-    switch (_focusedElementInformation.elementType) {
-    case WebKit::InputType::Phone:
-        return WKNumberPadInputModeTelephone;
-    case WebKit::InputType::Number:
-        return WKNumberPadInputModeNumbersAndSymbols;
-    case WebKit::InputType::NumberPad:
-        return WKNumberPadInputModeNumbersOnly;
-    default:
-        return WKNumberPadInputModeNone;
-    }
-}
-
-- (PUICTextInputContext *)textInputContextForListViewController:(WKTextInputListViewController *)controller
-{
-    return self.createQuickboardTextInputContext.autorelease();
-}
-
-- (BOOL)allowsDictationInputForListViewController:(PUICQuickboardViewController *)controller
-{
-    return _focusedElementInformation.elementType != WebKit::InputType::Password;
 }
 
 #endif // HAVE(PEPPER_UI_CORE)
@@ -12067,22 +11622,21 @@ static BOOL shouldUseMachineReadableCodeMenuFromImageAnalysisResult(VKCImageAnal
         if (!wasReplaced)
             return completionHandler(@[ ]);
 
-        auto& data = view->_autocorrectionData;
-        RetainPtr firstSelectionRect = [WKUITextSelectionRect selectionRectWithCGRect:data.textFirstRect];
-        if (CGRectEqualToRect(data.textFirstRect, data.textLastRect))
-            return completionHandler(@[ firstSelectionRect.get() ]);
+        auto& geometries = view->_autocorrectionData.textSelectionGeometries;
+        if (geometries.isEmpty())
+            return completionHandler(@[ ]);
 
-        completionHandler(@[ firstSelectionRect.get(), [WKUITextSelectionRect selectionRectWithCGRect:data.textLastRect] ]);
+        if (geometries.first().rect() == geometries.last().rect())
+            return completionHandler([view _textSelectionRects: { geometries.first() }]);
+
+        completionHandler([view _textSelectionRects: { geometries.first(), geometries.last() }]);
     }];
 }
 
 - (void)requestTextRectsForString:(NSString *)input withCompletionHandler:(void (^)(NSArray<UITextSelectionRect *> *rects))completionHandler
 {
-    [self _internalRequestTextRectsForString:input completion:[view = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](auto& rects) mutable {
-        auto selectionRects = createNSArray(rects, [](auto& rect) {
-            return [WKUITextSelectionRect selectionRectWithCGRect:rect];
-        });
-        completionHandler(selectionRects.get());
+    [self _internalRequestTextRectsForString:input completion:[view = retainPtr(self), completionHandler = makeBlockPtr(completionHandler)](auto& geometries) mutable {
+        completionHandler([view _textSelectionRects:geometries]);
     }];
 }
 
@@ -12855,17 +12409,18 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
 - (void)_simulateTextEntered:(NSString *)text
 {
 #if HAVE(PEPPER_UI_CORE)
-    if ([_presentedFullScreenInputViewController isKindOfClass:[WKTextInputListViewController class]]) {
-        [(WKTextInputListViewController *)_presentedFullScreenInputViewController.get() enterText:text];
+    RetainPtr presentedFullScreenInputViewController = [_quickboardPresenter presentedFullScreenInputViewController];
+    if ([presentedFullScreenInputViewController isKindOfClass:[WKTextInputListViewController class]]) {
+        [(WKTextInputListViewController *)presentedFullScreenInputViewController.get() enterText:text];
         return;
     }
 
 #if HAVE(QUICKBOARD_CONTROLLER)
-    if (_presentedQuickboardController) {
-        id <PUICQuickboardControllerDelegate> delegate = [_presentedQuickboardController delegate];
-        ASSERT(delegate == self);
+    if (RetainPtr presentedQuickboardController = [_quickboardPresenter presentedQuickboardController]) {
+        id<PUICQuickboardControllerDelegate> delegate = [presentedQuickboardController delegate];
+        ASSERT(delegate == static_cast<id>(_quickboardPresenter.get()));
         auto string = adoptNS([[NSAttributedString alloc] initWithString:text]);
-        [delegate quickboardController:_presentedQuickboardController.get() textInputValueDidChange:string.get()];
+        [delegate quickboardController:presentedQuickboardController.get() textInputValueDidChange:string.get()];
         return;
     }
 #endif // HAVE(QUICKBOARD_CONTROLLER)
@@ -12902,8 +12457,9 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
 - (void)selectFormAccessoryPickerRow:(NSInteger)rowIndex
 {
 #if HAVE(PEPPER_UI_CORE)
-    if ([_presentedFullScreenInputViewController isKindOfClass:[WKSelectMenuListViewController class]])
-        [(WKSelectMenuListViewController *)_presentedFullScreenInputViewController.get() selectItemAtIndex:rowIndex];
+    RetainPtr presentedFullScreenInputViewController = [_quickboardPresenter presentedFullScreenInputViewController];
+    if ([presentedFullScreenInputViewController isKindOfClass:[WKSelectMenuListViewController class]])
+        [(WKSelectMenuListViewController *)presentedFullScreenInputViewController.get() selectItemAtIndex:rowIndex];
 #else
     if ([_inputPeripheral isKindOfClass:[WKFormSelectControl class]])
         [(WKFormSelectControl *)_inputPeripheral selectRow:rowIndex inComponent:0 extendingSelection:NO];
@@ -12928,11 +12484,12 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
 - (NSString *)textContentTypeForTesting
 {
 #if HAVE(PEPPER_UI_CORE)
-    if ([_presentedFullScreenInputViewController isKindOfClass:[WKTextInputListViewController class]])
-        return [(WKTextInputListViewController *)_presentedFullScreenInputViewController textInputContext].textContentType;
+    RetainPtr presentedFullScreenInputViewController = [_quickboardPresenter presentedFullScreenInputViewController];
+    if ([presentedFullScreenInputViewController isKindOfClass:[WKTextInputListViewController class]])
+        return [(WKTextInputListViewController *)presentedFullScreenInputViewController.get() textInputContext].textContentType;
 #if HAVE(QUICKBOARD_CONTROLLER)
-    if (_presentedQuickboardController)
-        return [_presentedQuickboardController textInputContext].textContentType;
+    if (RetainPtr presentedQuickboardController = [_quickboardPresenter presentedQuickboardController])
+        return [presentedQuickboardController textInputContext].textContentType;
 #endif // HAVE(QUICKBOARD_CONTROLLER)
 #endif // HAVE(PEPPER_UI_CORE)
 #if USE(BROWSERENGINEKIT)
@@ -12953,7 +12510,7 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
 - (NSString *)formInputLabel
 {
 #if HAVE(PEPPER_UI_CORE)
-    return [self inputLabelTextForViewController:_presentedFullScreenInputViewController.get()];
+    return [_quickboardPresenter inputLabelTextForViewController:[_quickboardPresenter presentedFullScreenInputViewController]];
 #else
     return nil;
 #endif
@@ -12962,8 +12519,9 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
 - (void)setTimePickerValueToHour:(NSInteger)hour minute:(NSInteger)minute
 {
 #if HAVE(PEPPER_UI_CORE)
-    if ([_presentedFullScreenInputViewController isKindOfClass:[WKTimePickerViewController class]])
-        [(WKTimePickerViewController *)_presentedFullScreenInputViewController.get() setHour:hour minute:minute];
+    RetainPtr presentedFullScreenInputViewController = [_quickboardPresenter presentedFullScreenInputViewController];
+    if ([presentedFullScreenInputViewController isKindOfClass:[WKTimePickerViewController class]])
+        [(WKTimePickerViewController *)presentedFullScreenInputViewController.get() setHour:hour minute:minute];
 #else
     if ([_inputPeripheral isKindOfClass:[WKDateTimeInputControl class]])
         [(WKDateTimeInputControl *)_inputPeripheral.get() setTimePickerHour:hour minute:minute];
@@ -13010,7 +12568,7 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
                 @"items": itemTitles.get()
             } };
         }
-        NSString *url = [_previewItemController previewData][UIPreviewDataLink];
+        NSString *url = [_previewItemController previewData][PAL::UIPreviewDataLink];
         return @{ userInterfaceItem: @{
             @"url": url,
             @"isLink": [NSNumber numberWithBool:_positionInformation.isLink],
@@ -14010,9 +13568,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     if (canShowLinkPreview) {
         *type = UIPreviewItemTypeLink;
         if (useImageURLForLink)
-            dataForPreview.get()[UIPreviewDataLink] = _positionInformation.imageURL.createNSURL().get();
+            dataForPreview.get()[PAL::UIPreviewDataLink] = _positionInformation.imageURL.createNSURL().get();
         else
-            dataForPreview.get()[UIPreviewDataLink] = linkURL.createNSURL().get();
+            dataForPreview.get()[PAL::UIPreviewDataLink] = linkURL.createNSURL().get();
 #if ENABLE(DATA_DETECTION)
         if (isDataDetectorLink) {
             RetainPtr<NSDictionary> context;
@@ -14023,14 +13581,14 @@ ALLOW_DEPRECATED_DECLARATIONS_END
             // We cannot use a RetainPtr since this is an out-parameter for [DDDetectionController resultForURL:].
             SUPPRESS_UNRETAINED_LOCAL NSDictionary *rawNewContext = nil;
             RetainPtr<NSMutableDictionary> extendedContext;
-            RetainPtr ddResult = [controller resultForURL:checked_objc_cast<NSURL>(dataForPreview.get()[UIPreviewDataLink]) identifier:_positionInformation.dataDetectorIdentifier.createNSString().get() selectedText:[self selectedText] results:_positionInformation.dataDetectorResults.get() context:context extendedContext:&rawNewContext];
+            RetainPtr ddResult = [controller resultForURL:checked_objc_cast<NSURL>(dataForPreview.get()[PAL::UIPreviewDataLink]) identifier:_positionInformation.dataDetectorIdentifier.createNSString().get() selectedText:[self selectedText] results:_positionInformation.dataDetectorResults.get() context:context extendedContext:&rawNewContext];
             RetainPtr newContext = rawNewContext;
             if (ddResult)
-                dataForPreview.get()[UIPreviewDataDDResult] = (__bridge id)ddResult.get();
+                dataForPreview.get()[PAL::UIPreviewDataDDResult] = (__bridge id)ddResult.get();
             if (!_positionInformation.textBefore.isEmpty() || !_positionInformation.textAfter.isEmpty()) {
                 extendedContext = adoptNS([@{
-                    PAL::get_DataDetectorsUI_kDataDetectorsLeadingTextSingleton() : _positionInformation.textBefore.createNSString().get(),
-                    PAL::get_DataDetectorsUI_kDataDetectorsTrailingTextSingleton() : _positionInformation.textAfter.createNSString().get(),
+                    PAL::kDataDetectorsLeadingText : _positionInformation.textBefore.createNSString().get(),
+                    PAL::kDataDetectorsTrailingText : _positionInformation.textAfter.createNSString().get(),
                 } mutableCopy]);
                 
                 if (newContext)
@@ -14038,12 +13596,12 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                 newContext = extendedContext.get();
             }
             if (newContext)
-                dataForPreview.get()[UIPreviewDataDDContext] = newContext.get();
+                dataForPreview.get()[PAL::UIPreviewDataDDContext] = newContext.get();
         }
 #endif // ENABLE(DATA_DETECTION)
     } else if (canShowImagePreview) {
         *type = UIPreviewItemTypeImage;
-        dataForPreview.get()[UIPreviewDataLink] = _positionInformation.imageURL.createNSURL().get();
+        dataForPreview.get()[PAL::UIPreviewDataLink] = _positionInformation.imageURL.createNSURL().get();
     } else if (canShowAttachmentPreview) {
         *type = UIPreviewItemTypeAttachment;
         auto element = adoptNS([[_WKActivatedElementInfo alloc] _initWithType:_WKActivatedElementTypeAttachment URL:linkURL.createNSURL().get() image:nil information:_positionInformation]);
@@ -14051,11 +13609,11 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         if (index != NSNotFound) {
             BOOL sourceIsManaged = NO;
             if (respondsToAttachmentListForWebViewSourceIsManaged)
-                dataForPreview.get()[UIPreviewDataAttachmentList] = [uiDelegate _attachmentListForWebView:self.webView sourceIsManaged:&sourceIsManaged];
+                dataForPreview.get()[PAL::UIPreviewDataAttachmentList] = [uiDelegate _attachmentListForWebView:self.webView sourceIsManaged:&sourceIsManaged];
             else
-                dataForPreview.get()[UIPreviewDataAttachmentList] = [uiDelegate _attachmentListForWebView:self.webView];
-            dataForPreview.get()[UIPreviewDataAttachmentIndex] = [NSNumber numberWithUnsignedInteger:index];
-            dataForPreview.get()[UIPreviewDataAttachmentListIsContentManaged] = [NSNumber numberWithBool:sourceIsManaged];
+                dataForPreview.get()[PAL::UIPreviewDataAttachmentList] = [uiDelegate _attachmentListForWebView:self.webView];
+            dataForPreview.get()[PAL::UIPreviewDataAttachmentIndex] = [NSNumber numberWithUnsignedInteger:index];
+            dataForPreview.get()[PAL::UIPreviewDataAttachmentListIsContentManaged] = [NSNumber numberWithBool:sourceIsManaged];
         }
     }
 
@@ -14073,7 +13631,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 
     [_webView.get() _didShowContextMenu];
 
-    NSURL *targetURL = controller.previewData[UIPreviewDataLink];
+    NSURL *targetURL = controller.previewData[PAL::UIPreviewDataLink];
     URL coreTargetURL = targetURL;
     bool isValidURLForImagePreview = !coreTargetURL.isEmpty() && (coreTargetURL.protocolIsInHTTPFamily() || coreTargetURL.protocolIs("data"_s));
 

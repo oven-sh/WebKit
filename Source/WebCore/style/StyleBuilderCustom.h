@@ -119,6 +119,8 @@ public:
 private:
     static void resetUsedZoom(BuilderState&);
 
+    static void applyFontFamilies(BuilderState&, FontFamilies&&);
+    static float adjustFontSizeForGenericFamilyChange(BuilderState&, float size, bool oldFamilyUsedFixedDefaultSize);
     static float largerFontSize(float size);
     static float smallerFontSize(float size);
     static float determineRubyTextSizeMultiplier(BuilderState&);
@@ -236,33 +238,6 @@ inline void BuilderCustom::applyValueZoom(BuilderState& builderState, CSSValue& 
     builderState.setZoom(isZero(zoom) ? Zoom { 1.0f } : zoom);
 }
 
-void maybeUpdateFontForLetterSpacingOrWordSpacing(BuilderState& builderState, CSSValue& value)
-{
-    // This is unfortunate. It's related to https://github.com/w3c/csswg-drafts/issues/5498.
-    //
-    // From Style::Builder's point of view, there's a dependency cycle:
-    // letter-spacing accepts an arbitrary <length>, which must be resolved against a font, which must
-    // be selected after all the properties that affect font selection are processed, but letter-spacing
-    // itself affects font selection because it can disable font features. Style::Builder has some (valid)
-    // ASSERT()s which would fire because of this cycle.
-    //
-    // There isn't *actually* a dependency cycle, though, as none of the font-relative units are
-    // actually sensitive to font features (luckily). The problem is that our StyleBuilder is only
-    // smart enough to consider fonts as one indivisible thing, rather than having the deeper
-    // understanding that different parts of fonts may or may not depend on each other.
-    //
-    // So, we update the font early here, so that if there is a font-relative unit inside the CSSValue,
-    // its font is updated and ready to go. In the worst case there might be a second call to
-    // updateFont() later, but that isn't bad for perf because 1. It only happens twice if there is
-    // actually a font-relative unit passed to letter-spacing or word-spacing, and 2. updateFont() internally
-    // has logic to only do work if the font is actually dirty.
-
-    if (auto* primitiveValue = dynamicDowncast<CSSPrimitiveValue>(value)) {
-        if (primitiveValue->isFontRelativeLength() || primitiveValue->isCalculated())
-            builderState.updateFont();
-    }
-}
-
 inline void BuilderCustom::applyInheritWordSpacing(BuilderState& builderState)
 {
     builderState.style().setWordSpacing(forwardInheritedValue(builderState.parentStyle().computedWordSpacing()));
@@ -277,7 +252,6 @@ inline void BuilderCustom::applyInitialWordSpacing(BuilderState& builderState)
 
 void BuilderCustom::applyValueWordSpacing(BuilderState& builderState, CSSValue& value)
 {
-    maybeUpdateFontForLetterSpacingOrWordSpacing(builderState, value);
     builderState.style().setWordSpacing(toStyleFromCSSValue<WordSpacing>(builderState, value));
     builderState.setFontDirty();
 }
@@ -296,7 +270,6 @@ inline void BuilderCustom::applyInitialLetterSpacing(BuilderState& builderState)
 
 inline void BuilderCustom::applyValueLetterSpacing(BuilderState& builderState, CSSValue& value)
 {
-    maybeUpdateFontForLetterSpacingOrWordSpacing(builderState, value);
     builderState.style().setLetterSpacing(toStyleFromCSSValue<LetterSpacing>(builderState, value));
     builderState.setFontDirty();
 }
@@ -404,37 +377,48 @@ inline void BuilderCustom::applyValueWebkitTextZoom(BuilderState& builderState, 
     builderState.setFontDirty();
 }
 
-inline void BuilderCustom::applyInitialFontFamily(BuilderState& builderState)
+inline float BuilderCustom::adjustFontSizeForGenericFamilyChange(BuilderState& builderState, float size, bool oldFamilyUsedFixedDefaultSize)
 {
     auto& fontDescription = builderState.fontDescription();
+    bool usesFixedDefaultSize = fontDescription.useFixedDefaultSize();
+    if (usesFixedDefaultSize == oldFamilyUsedFixedDefaultSize)
+        return size;
 
-    // We need to adjust the size to account for the generic family change from monospace to non-monospace.
-    if (fontDescription.useFixedDefaultSize()) {
-        if (auto sizeIdentifier = fontDescription.keywordSizeAsIdentifier(); sizeIdentifier != CSSValueID::Invalid)
-            builderState.setFontDescriptionFontSize(fontSizeForKeyword(sizeIdentifier, false, protect(builderState.document())));
-    }
+    if (auto sizeIdentifier = fontDescription.keywordSizeAsIdentifier(); sizeIdentifier != CSSValueID::Invalid)
+        return fontSizeForKeyword(sizeIdentifier, usesFixedDefaultSize, protect(builderState.document()));
 
-    builderState.setFontDescriptionFamilies(FontFamilies { standardFamily, FontFamilyKind::Generic });
+    if (fontDescription.isAbsoluteSize())
+        return size;
+
+    auto fixedSize = builderState.document().settings().defaultFixedFontSize();
+    auto defaultSize = builderState.document().settings().defaultFontSize();
+    float fixedScaleFactor = fixedSize && defaultSize ? static_cast<float>(fixedSize) / defaultSize : 1;
+    return usesFixedDefaultSize ? size * fixedScaleFactor : size / fixedScaleFactor;
+}
+
+inline void BuilderCustom::applyFontFamilies(BuilderState& builderState, FontFamilies&& families)
+{
+    bool oldFamilyUsedFixedDefaultSize = builderState.fontDescription().useFixedDefaultSize();
+    builderState.setFontDescriptionFamilies(WTF::move(families));
+    if (builderState.fontDescription().useFixedDefaultSize() == oldFamilyUsedFixedDefaultSize)
+        return;
+
+    builderState.setFontDescriptionFontSize(adjustFontSizeForGenericFamilyChange(builderState, builderState.fontDescription().computedSize(), oldFamilyUsedFixedDefaultSize));
+}
+
+inline void BuilderCustom::applyInitialFontFamily(BuilderState& builderState)
+{
+    applyFontFamilies(builderState, FontFamilies { standardFamily, FontFamilyKind::Generic });
 }
 
 inline void BuilderCustom::applyInheritFontFamily(BuilderState& builderState)
 {
-    builderState.setFontDescriptionFamilies(forwardInheritedValue(protect(builderState.parentStyle())->fontFamily()));
+    applyFontFamilies(builderState, forwardInheritedValue(protect(builderState.parentStyle())->fontFamily()));
 }
 
 inline void BuilderCustom::applyValueFontFamily(BuilderState& builderState, CSSValue& value)
 {
-    auto& fontDescription = builderState.fontDescription();
-
-    // Before mapping in a new font-family property, we should reset the generic family.
-    bool oldFamilyUsedFixedDefaultSize = fontDescription.useFixedDefaultSize();
-
-    builderState.setFontDescriptionFamilies(toStyleFromCSSValue<FontFamilies>(builderState, value));
-
-    if (fontDescription.useFixedDefaultSize() != oldFamilyUsedFixedDefaultSize) {
-        if (auto sizeIdentifier = fontDescription.keywordSizeAsIdentifier(); sizeIdentifier != CSSValueID::Invalid)
-            builderState.setFontDescriptionFontSize(fontSizeForKeyword(sizeIdentifier, !oldFamilyUsedFixedDefaultSize, protect(builderState.document())));
-    }
+    applyFontFamilies(builderState, toStyleFromCSSValue<FontFamilies>(builderState, value));
 }
 
 inline void BuilderCustom::applyInitialFontSize(BuilderState& builderState)
@@ -459,7 +443,7 @@ inline void BuilderCustom::applyInheritFontSize(BuilderState& builderState)
         return;
 
     builderState.setFontDescriptionKeywordSize(parentFontDescription.keywordSize());
-    builderState.setFontDescriptionFontSize(size);
+    builderState.setFontDescriptionFontSize(adjustFontSizeForGenericFamilyChange(builderState, size, parentFontDescription.useFixedDefaultSize()));
 }
 
 // When the CSS keyword "larger" is used, this function will attempt to match within the keyword
@@ -649,7 +633,7 @@ inline void BuilderCustom::applyValueFontSize(BuilderState& builderState, CSSVal
     if (size < 0)
         return;
 
-    builderState.setFontDescriptionFontSize(std::min(maximumAllowedFontSize, size));
+    builderState.setFontDescriptionFontSize(adjustFontSizeForGenericFamilyChange(builderState, std::min(maximumAllowedFontSize, size), builderState.parentStyle().fontDescription().useFixedDefaultSize()));
 }
 
 // CanvasText is the initial color according to spec.
@@ -680,7 +664,7 @@ inline void BuilderCustom::applyInitialColor(BuilderState& builderState)
 #endif
     }
 
-    builderState.style().setDisallowsFastPathInheritance();
+    builderState.setDisallowsFastPathInheritance();
     builderState.style().setHasExplicitlySetColor(builderState.isAuthorOrigin());
 }
 
@@ -711,7 +695,7 @@ inline void BuilderCustom::applyValueColor(BuilderState& builderState, CSSValue&
 #endif
     }
 
-    builderState.style().setDisallowsFastPathInheritance();
+    builderState.setDisallowsFastPathInheritance();
     builderState.style().setHasExplicitlySetColor(builderState.isAuthorOrigin());
 }
 
@@ -753,7 +737,7 @@ inline void BuilderCustom::applyHighlightInheritColor(BuilderState& builderState
 #endif
     }
 
-    builderState.style().setDisallowsFastPathInheritance();
+    builderState.setDisallowsFastPathInheritance();
     // Builder::applyHighlightInheritance() calls this with no declaration, so the origin comes from
     // the source style instead.
     // FIXME: At the start of the chain the source is the originating element, so a color set on the

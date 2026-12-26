@@ -56,6 +56,8 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
             timeline.addEventListener(WI.Timeline.Event.TimesUpdated, this._timelineTimesUpdated, this);
         }
 
+        this._resetCount = 0;
+
         this.reset(true);
     }
 
@@ -93,7 +95,7 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
         for (let recordJSON of records) {
             let record = await WI.TimelineRecord.fromJSON(recordJSON);
             if (record) {
-                recording.addRecord(record);
+                recording.addRecord(record, {discontinuity: recording._discontinuityBeforeRecord(record)});
 
                 if (record instanceof WI.ScriptTimelineRecord) {
                     let scriptTimeline = recording.timelineForRecordType(WI.TimelineRecord.Type.Script);
@@ -175,6 +177,7 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
     get imported() { return this._imported; }
     get startTime() { return this._startTime; }
     get endTime() { return this._endTime; }
+    get resetCount() { return this._resetCount; }
 
     start(initiatingTarget, {autoCapture} = {})
     {
@@ -243,6 +246,9 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
 
     capturingStopped(endTime)
     {
+        // The removal of a leader can finish the stop, before the election that picks the next leader.
+        WI.targetManager.electProcessLeadersIfNeeded();
+
         // Capturing has stopped, so add the records that still wait for a process to report.
         for (let timeline of this._timelines.values()) {
             if (timeline instanceof WI.ProcessSampleTimeline) {
@@ -285,6 +291,8 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
 
         if (this._exportDataRecords)
             this.close();
+
+        this._resetCount++;
 
         this._sourceCodeTimelinesMap = new Map;
 
@@ -367,7 +375,7 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
         this.dispatchEventToListeners(WI.TimelineRecording.Event.MarkerAdded, {marker});
     }
 
-    addRecord(record)
+    addRecord(record, {discontinuity = null} = {})
     {
         this._exportDataRecords.push(record);
 
@@ -376,7 +384,6 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
         if (!timeline)
             return;
 
-        let discontinuity = null;
         if (this._firstRecordOfTypeAfterDiscontinuity.take(record.type))
             discontinuity = this._discontinuities.lastValue;
 
@@ -521,6 +528,30 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
     get markersForTesting() { return this._exportDataMarkers; }
 
     // Private
+
+    _discontinuityBeforeRecord(record)
+    {
+        // Only the CPU and Memory timelines use the gap to start a record.
+        if (record.type !== WI.TimelineRecord.Type.CPU && record.type !== WI.TimelineRecord.Type.Memory)
+            return null;
+
+        let timeline = this._timelines.get(record.type);
+        console.assert(timeline, record);
+        if (!timeline)
+            return null;
+
+        // The gap before this record is the last one that ends after the previous record of this type.
+        let previousEndTime = timeline.records.lastValue?.endTime ?? -Infinity;
+        let result = null;
+        for (let discontinuity of this._discontinuities) {
+            if (discontinuity.endTime <= previousEndTime)
+                continue;
+            if (discontinuity.endTime >= record.endTime)
+                break;
+            result = discontinuity;
+        }
+        return result;
+    }
 
     _keyForRecord(record)
     {

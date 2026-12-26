@@ -2652,7 +2652,7 @@ def check_spacing(file_extension, clean_lines, line_number, file_state, error):
     # 'delete []' or 'new char * []'. Objective-C can't follow this rule
     # because of method calls.
     if file_extension != 'mm' and file_extension != 'm':
-        if search(r'\w\s+\[', line) and not search(r'(delete|return|auto)\s+\[', line) and not search(r'\s+\[\[(likely|unlikely|noreturn)\]\]', line):
+        if search(r'\w\s+\[', line) and not search(r'(delete|return|auto)\s+\[', line) and not search(r'\s+\[\[(\w+::)?(?!return\b)\w+', line):
             error(line_number, 'whitespace/brackets', 5,
                   'Extra space before [.')
 
@@ -3359,6 +3359,57 @@ def check_redundant_get(filename, clean_lines, line_number, file_state, error):
                   "Omit '.get()': '%s<>()' takes the smart pointer itself." % cast.group('cast'))
 
 
+def check_raw_js_cell_member(filename, clean_lines, line_number, error):
+    """Looks for data members that are JSValues or raw pointers to JS cells in WebCore / WebKit C++ objects.
+
+    Args:
+      filename: The current file cpp_style is running over.
+      clean_lines: A CleansedLines instance containing the file.
+      line_number: The number of the line to check.
+      error: The function to call with any errors found.
+    """
+
+    if not filename.startswith(('Source/WebCore/', 'Source/WebKit/', 'Source/WebKitLegacy/')):
+        return
+
+    line = clean_lines.elided[line_number]  # Get rid of comments and strings.
+    member_suffix = r'\s*m_\w+\s*(?:\{[^}]*\}|=[^;]*)?\s*;'
+    cell_pointer_member = match(r'^\s*(?:mutable\s+)?(?:const\s+)?(?:JSC::)?(JS[A-Z]\w*)\s*\*' + member_suffix, line)
+    value_member = match(r'^\s*(?:mutable\s+)?(?:const\s+)?(?:JSC::)?(?:JSValue|EncodedJSValue)\s' + member_suffix, line)
+    if cell_pointer_member and cell_pointer_member.group(1) in _NON_JS_CELL_TYPES_WITH_JS_PREFIX:
+        return
+    if not cell_pointer_member and not value_member:
+        return
+
+    error(line_number, 'safercpp/raw_js_cell_member', 4,
+          "Do not store a JSValue or a raw pointer to a JS cell in a C++ object, the garbage collector does not see it. "
+          "Use JSC::Weak or JSValueInWrappedObject instead.")
+
+
+def check_naked_ptr(filename, clean_lines, line_number, error):
+    """Looks for uses of NakedPtr outside of JavaScriptCore.
+
+    Args:
+      filename: The current file cpp_style is running over.
+      clean_lines: A CleansedLines instance containing the file.
+      line_number: The number of the line to check.
+      error: The function to call with any errors found.
+    """
+
+    if filename.startswith('Source/JavaScriptCore/') or filename == 'Source/WTF/wtf/NakedPtr.h':
+        return
+
+    line = clean_lines.elided[line_number]  # Get rid of comments and strings.
+    for naked_ptr in re.finditer(r'\bNakedPtr\s*<\s*(?:const\s+)?([\w:]+)', line):
+        # JavaScriptCore's API reports exceptions through a NakedPtr<JSC::Exception>& out-parameter.
+        if naked_ptr.group(1) in ('JSC::Exception', 'Exception'):
+            continue
+        error(line_number, 'safercpp/naked_ptr', 4,
+              "NakedPtr neither keeps the object alive nor gets cleared when the object is destroyed. "
+              "Use WeakPtr or CheckedPtr for data members, and raw pointers for parameters and return values.")
+        return
+
+
 def check_callonmainthread(filename, clean_lines, line_number, file_state, error):
     """Looks for use of 'callOnMainThread()' which should be replaced with 'callOnMainRunLoop()'.
 
@@ -3860,7 +3911,7 @@ def _is_typed_string_printf_macro(name):
 
 
 def check_log_string_conversions(clean_lines, line_number, file_state, error):
-    """Looks for strings unwrapped to a pointer for a logging macro that converts typed strings itself.
+    """Looks for strings converted or unwrapped to a pointer for a logging macro that converts strings itself.
 
     Args:
       clean_lines: A CleansedLines instance containing the file.
@@ -3874,27 +3925,78 @@ def check_log_string_conversions(clean_lines, line_number, file_state, error):
         return
 
     line = clean_lines.elided[line_number]  # Get rid of comments and strings.
-    if 'legacyCStringPointer' not in line and '.data()' not in line and 'makeLossyASCIICString' not in line:
+    if not re.search(r'legacyCStringPointer|makeASCIICString|makeLatin1CString|makeUTF8CString', line):
         return
 
-    for pointer_call in re.finditer(r'\blegacyCStringPointer\s*\(|\.latin1\s*\(\s*\)\s*\.\s*(data)\s*\(|\bmakeLossyASCIICString\s*(\()', line):
+    for pointer_call in re.finditer(r'\blegacyCStringPointer\s*\(|\b(makeASCIICString|makeLatin1CString|makeUTF8CString)\s*(\()', line):
         macro = _enclosing_function_call(clean_lines, line_number, pointer_call.start())
         if not macro or not _is_typed_string_printf_macro(macro):
             continue
-        if pointer_call.group(2):
-            end = close_expression(clean_lines.elided, Position(line_number, pointer_call.start(2)))
-            if end.column < 0 or not re.match(r'\s*\.\s*data\s*\(', clean_lines.elided[end.row][end.column:]):
+        if not pointer_call.group(1):
+            error(line_number, 'runtime/log_string_conversion', 4,
+                  "Pass the string instead of calling legacyCStringPointer(). '%s()' converts strings itself." % macro)
+            continue
+        end = close_expression(clean_lines.elided, Position(line_number, pointer_call.start(2)))
+        if end.column < 0:
+            continue
+        rest = clean_lines.elided[end.row][end.column:]
+        if pointer_call.group(1) == 'makeUTF8CString':
+            # A conversion mode, a span, or a use of the result, other than as an argument or a conditional operand, is
+            # not something the macro can do itself.
+            if end.row != line_number or not re.match(r'\s*[,):]', rest) or not _format_string_precedes(clean_lines, line_number, pointer_call.start()):
+                continue
+            argument = line[pointer_call.end(2):end.column - 1]
+            if _has_top_level_comma(argument) or re.search(r'span', argument, re.IGNORECASE):
                 continue
             error(line_number, 'runtime/log_string_conversion', 4,
-                  "Pass 'makeUTF8CString(string)' instead of 'makeLossyASCIICString(string).data()' to '%s()'. It converts typed strings itself, and ASCII conversion loses non-ASCII characters."
-                  % macro)
-        elif pointer_call.group(1):
+                  "Pass the string instead of 'makeUTF8CString(string)' to '%s()'. It converts strings itself." % macro)
+            continue
+        if not re.match(r'\s*\.\s*data\s*\(', rest):
+            continue
+        if pointer_call.group(1) == 'makeASCIICString':
             error(line_number, 'runtime/log_string_conversion', 4,
-                  "Pass 'makeUTF8CString(string)' instead of 'string.latin1().data()' to '%s()'. It converts typed strings itself, and a Latin-1 pointer loses non-ASCII characters."
-                  % macro)
+                  "Pass the string instead of 'makeASCIICString(string).data()' to '%s()'. It converts strings itself." % macro)
         else:
             error(line_number, 'runtime/log_string_conversion', 4,
-                  "Pass the typed string instead of calling legacyCStringPointer(). '%s()' converts typed strings itself." % macro)
+                  "Pass the string instead of 'makeLatin1CString(string).data()' to '%s()'. It converts strings to UTF-8 itself, and a Latin-1 pointer loses non-ASCII characters."
+                  % macro)
+
+
+def _format_string_precedes(clean_lines, line_number, position):
+    """Returns whether a string literal precedes the given position in the call that encloses it, as the format
+    of a printf-style macro does. Logging macros that take a message name and typed parameters have none.
+    """
+
+    depth = 0
+    for current_line_number in range(line_number, max(line_number - 10, -1), -1):
+        line = clean_lines.elided[current_line_number]
+        end = position if current_line_number == line_number else len(line)
+        for index in range(end - 1, -1, -1):
+            character = line[index]
+            if character == ')':
+                depth += 1
+            elif character == '(':
+                if not depth:
+                    return False
+                depth -= 1
+            elif character == '"' and not depth:
+                return True
+            elif character in ';{}' and not depth:
+                return False
+    return False
+
+
+def _has_top_level_comma(text):
+    """Returns whether text, a function argument list, has more than one argument."""
+    depth = 0
+    for character in text:
+        if character in '([{':
+            depth += 1
+        elif character in ')]}':
+            depth -= 1
+        elif character == ',' and not depth:
+            return True
+    return False
 
 
 def _is_in_macro_definition(clean_lines, line_number):
@@ -4740,10 +4842,6 @@ def check_safer_cpp(clean_lines, line_number, error):
 
     line = clean_lines.elided[line_number]  # Get rid of comments and strings.
 
-    uses_deprecated_weak_ref_smart_pointer_exception = search(r'struct IsDeprecatedWeakRefSmartPointerException\<.+?\>', line)
-    if uses_deprecated_weak_ref_smart_pointer_exception:
-        error(line_number, 'safercpp/weak_ref_exception', 4, "Do not add IsDeprecatedWeakRefSmartPointerException.")
-
     uses_deprecated_timer_smart_pointer_exception = search(r'struct IsDeprecatedTimerSmartPointerException\<.+?\>', line)
     if uses_deprecated_timer_smart_pointer_exception:
         error(line_number, 'safercpp/timer_exception', 4, "Do not add IsDeprecatedTimerSmartPointerException.")
@@ -5109,6 +5207,11 @@ def _does_primary_header_exist(filename):
         return False
     primary_header = fileinfo.no_extension() + ".h"
     return os.path.isfile(primary_header)
+
+
+_NON_JS_CELL_TYPES_WITH_JS_PREFIX = frozenset([
+    'JSCallbackData',
+])
 
 
 def _is_javascriptcore_file(filename):
@@ -5726,6 +5829,8 @@ def check_identifier_name_in_declaration(filename, line_number, line, file_state
                 and not modified_identifier == "DFG_OPERATION"
                 and not modified_identifier == "LIFETIME_BOUND"
                 and not modified_identifier == "LOG_CHANNEL"
+                and not modified_identifier == "JSC_CONFIG_METHOD"
+                and not modified_identifier == "SOURCE_PROFILER_CONFIG_METHOD"
                 and not modified_identifier == "WTF_GUARDED_BY_LOCK"
                 and not modified_identifier == "WTF_GUARDED_BY_CAPABILITY"
                 and not modified_identifier.startswith("_AX")
@@ -6131,6 +6236,8 @@ def process_line(filename, file_extension,
     check_objc_annotation_macros(filename, clean_lines, line, error)
     check_redundant_get(filename, clean_lines, line, file_state, error)
     check_callonmainthread(filename, clean_lines, line, file_state, error)
+    check_raw_js_cell_member(filename, clean_lines, line, error)
+    check_naked_ptr(filename, clean_lines, line, error)
     check_ismainthread(filename, clean_lines, line, file_state, error)
     check_mainthreadneverdestroyed(filename, clean_lines, line, file_state, error)
     check_mainthreadlazyneverdestroyed(filename, clean_lines, line, file_state, error)
@@ -6326,11 +6433,12 @@ class CppChecker(object):
         'safercpp/memmove',
         'safercpp/memset',
         'safercpp/memset_s',
-        'safercpp/weak_ref_exception',
+        'safercpp/naked_ptr',
         'safercpp/strcmp',
         'safercpp/strncmp',
         'safercpp/printf',
         'safercpp/protected_getter_for_init',
+        'safercpp/raw_js_cell_member',
         'safercpp/sqlite3_bind_blob',
         'safercpp/sqlite3_bind_text',
         'safercpp/sqlite3_column_blob',

@@ -143,7 +143,7 @@ static Ref<FormData> toFormData(const HTTPBody& httpBody)
         }, [&] (const HTTPBody::Element::FileData& data) {
             formData->appendFileRange(data.filePath, data.fileStart, data.fileLength.value_or(BlobDataItem::toEndOfFile), data.expectedFileModificationTime);
         }, [&] (const String& blobURLString) {
-            formData->appendBlob(URL { blobURLString });
+            formData->appendBlob(URL { blobURLString.impl() });
         });
     }
 
@@ -198,7 +198,7 @@ static void applyFrameState(HistoryItemClient& client, HistoryItem& historyItem,
     historyItem.setObscuredInsets(frameState.obscuredInsets);
 #endif
 
-    for (auto& childFrameState : borrow(frameState.children)) {
+    for (Ref childFrameState : borrow(frameState.children)) {
         Ref childHistoryItem = HistoryItem::create(client, childFrameState->urlString, { }, { }, childFrameState->itemID, childFrameState->frameItemID);
         applyFrameState(client, childHistoryItem, childFrameState);
 

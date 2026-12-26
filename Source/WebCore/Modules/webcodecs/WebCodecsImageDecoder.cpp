@@ -158,7 +158,8 @@ void WebCodecsImageDecoder::establishTrackList()
     // FIXME: Can images can have more than one track?
     auto frameCount = protect(m_internalDecoder)->frameCount();
     auto repetitionCount = protect(m_internalDecoder)->repetitionCount();
-    Ref track = WebCodecsImageTrack::create(repetitionCount, frameCount, frameCount > 1, true);
+    auto trackRepetitionCount = repetitionCount == RepetitionCountInfinite ? std::numeric_limits<float>::infinity() : static_cast<float>(repetitionCount);
+    Ref track = WebCodecsImageTrack::create(trackRepetitionCount, frameCount, frameCount > 1, true);
 
     protect(m_tracks)->setTrackList({ WTF::move(track) });
 }
@@ -182,8 +183,9 @@ Ref<WebCodecsImageDecoder::DecodePromise> WebCodecsImageDecoder::createNativeIma
     });
 }
 
-void WebCodecsImageDecoder::fulfillPendingDecodePromises(size_t frameIndex, RefPtr<NativeImage>&& nativeImage)
+void WebCodecsImageDecoder::fulfillPendingDecodePromises(size_t frameIndex, RefPtr<NativeImage>&& nativeImageMoveIn)
 {
+    RefPtr nativeImage = WTF::move(nativeImageMoveIn);
     if (state() == WebCodecsCodecState::Closed) {
         rejectPendingDecodePromises(frameIndex, Exception { ExceptionCode::DataError, "ImageDecoder is closed"_s });
         return;
@@ -257,8 +259,9 @@ void WebCodecsImageDecoder::queuePendingDecodeRequests()
         queueDecodeRequest(DecodeOptions { frameIndex - 1, true });
 }
 
-void WebCodecsImageDecoder::decode(std::optional<DecodeOptions>&& options, Ref<DeferredPromise>&& promise)
+void WebCodecsImageDecoder::decode(std::optional<DecodeOptions>&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (!isTypeSupported(m_type)) {
         promise->reject(Exception { ExceptionCode::NotSupportedError, "Type not supported"_s });
         return;
@@ -301,7 +304,7 @@ ExceptionOr<void> WebCodecsImageDecoder::resetDecoder(const Exception& exception
 
     // Reject pendding decoding promises with exception.
     auto pendingDecodePromises = std::exchange(m_pendingDecodePromises, { });
-    for (auto& framePromises : pendingDecodePromises.values()) {
+    for (auto& framePromises : borrow(pendingDecodePromises).values()) {
         for (auto& promise : borrow(framePromises))
             promise->reject(exception);
     }

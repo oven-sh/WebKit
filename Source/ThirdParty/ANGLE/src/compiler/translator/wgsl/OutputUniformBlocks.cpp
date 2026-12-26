@@ -6,6 +6,8 @@
 
 #include "compiler/translator/wgsl/OutputUniformBlocks.h"
 
+#include <optional>
+
 #include <iostream>
 
 #include "GLSLANG/ShaderVars.h"
@@ -95,6 +97,24 @@ class FindUniformAddressSpaceStructs : public TIntermTraverser
     UniformBlockMetadata *const mUniformBlockMetadata;
 };
 
+// Whether a field of |structure|, or of the structs of its fields, is a row-major matrix.
+bool StructHasRowMajorMatrix(const TStructure &structure)
+{
+    for (const TField *field : structure.fields())
+    {
+        const TType &fieldType = *field->type();
+        if (fieldType.isMatrix() && fieldType.getLayoutQualifier().matrixPacking == EmpRowMajor)
+        {
+            return true;
+        }
+        if (fieldType.getStruct() && StructHasRowMajorMatrix(*fieldType.getStruct()))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 bool RecordUniformBlockMetadata(TIntermBlock *root, UniformBlockMetadata &outMetadata)
@@ -152,7 +172,8 @@ bool OutputUniformWrapperStructsAndConversions(
 
     // matCx2 is represented as array<ANGLE_wrapped_vec2, C> so if there are matCx2s we need to
     // generate an ANGLE_wrapped_vec2 struct.
-    if (!wgslGenerationMetadataForUniforms.outputMatCx2Conversion.empty() &&
+    if ((!wgslGenerationMetadataForUniforms.outputMatCx2Conversion.empty() ||
+         wgslGenerationMetadataForUniforms.structsHaveMatCx2InUniforms) &&
         !generatedVec2WrapperStruct)
     {
         generate16AlignedWrapperStruct(*new TType(TBasicType::EbtFloat, 2));
@@ -333,10 +354,61 @@ bool OutputUniformBlocksAndSamplers(TCompiler *compiler,
     output << "@group(" << kDriverUniformBindGroup << ") @binding(" << kDriverUniformBlockBinding
            << ") var<uniform> " << kDriverUniformsVarName << " : " << kDriverUniformsBlockName
            << ";\n";
-    // TODO(anglebug.com/376553328): now output the UBOs in `compiler->getUniformBlocks()` in its
-    // own bind group.
+
+    // The OpenGL ES 3.0 specification, section 2.12.6: the user uniform blocks read the buffers
+    // bound to their uniform buffer binding. ReduceInterfaceBlocks() made each of them a variable
+    // of a struct, which has the name of the block and the std140 layout of the uniform address
+    // space (see RecordUniformBlockMetadata()). Each is a binding of its own in its bind group,
+    // which the backend numbers with the index of the block in the program.
+    for (const auto &globalVarIter : globalVars)
+    {
+        TIntermDeclaration *declNode    = globalVarIter.second;
+        const TIntermSymbol *declSymbol = &ViewDeclaration(*declNode).symbol;
+        const TType &declType           = declSymbol->getType();
+        const TStructure *structure     = declType.getStruct();
+        if (declType.getQualifier() != EvqBuffer || !structure ||
+            !structure->isImplementingInterfaceBlock() ||
+            declSymbol->getName() == kDefaultUniformBlockVarName ||
+            declSymbol->getName() == kDriverUniformsVarName)
+        {
+            continue;
+        }
+        // WGSL has no row-major matrices.
+        if (StructHasRowMajorMatrix(*structure))
+        {
+            return false;
+        }
+        // Each element of an array of blocks reads a buffer binding of its own, and WGSL has no
+        // arrays of bindings, so each element is a variable of its own, <name>__<index>, and the
+        // block <name>[<index>] of the program.
+        ASSERT(!declType.isArrayOfArrays());
+        TType elementType = declType;
+        if (declType.isArray())
+        {
+            elementType.toArrayElementType();
+        }
+        const unsigned int elementCount = declType.isArray() ? declType.getOutermostArraySize() : 1;
+        for (unsigned int i = 0; i < elementCount; ++i)
+        {
+            output << kUniformBlockBindingMarker << structure->name();
+            if (declType.isArray())
+            {
+                output << "[" << i << "]";
+            }
+            output << ") var<uniform> ";
+            WriteNameOf(output, declSymbol->variable(), kUserVariableNamePrefix);
+            if (declType.isArray())
+            {
+                output << kSamplerArrayElementSeparator << i;
+            }
+            output << " : ";
+            WriteWgslType(output, elementType, {WgslAddressSpace::Uniform});
+            output << ";\n";
+        }
+    }
 
     // Output split texture/sampler variables.
+    bool hasIntegerSamplers = false;
     for (const auto &globalVarIter : globalVars)
     {
         TIntermDeclaration *declNode = globalVarIter.second;
@@ -350,15 +422,61 @@ bool OutputUniformBlocksAndSamplers(TCompiler *compiler,
         }
 
         // Note that this may output ignored symbols.
-        output << kTextureSamplerBindingMarker << kAngleSamplerPrefix << declSymbol->getName()
-               << " : ";
-        WriteWgslSamplerType(output, declType, WgslSamplerTypeConfig::Sampler);
-        output << ";\n";
+        const bool isIntegerSampler  = IsIntegerSamplerWithoutWgslSampler(declType.getBasicType());
+        hasIntegerSamplers           = hasIntegerSamplers || isIntegerSampler;
+        auto outputSamplerAndTexture = [&](std::optional<unsigned int> arrayIndex) {
+            auto outputName = [&](const char *prefix) {
+                output << prefix << declSymbol->getName();
+                if (arrayIndex)
+                {
+                    output << kSamplerArrayElementSeparator << *arrayIndex;
+                }
+            };
+            if (!isIntegerSampler)
+            {
+                output << kTextureSamplerBindingMarker;
+                outputName(kAngleSamplerPrefix);
+                output << " : ";
+                WriteWgslSamplerType(output, declType, WgslSamplerTypeConfig::Sampler);
+                output << ";\n";
+            }
 
-        output << kTextureSamplerBindingMarker << kAngleTexturePrefix << declSymbol->getName()
-               << " : ";
-        WriteWgslSamplerType(output, declType, WgslSamplerTypeConfig::Texture);
-        output << ";\n";
+            output << kTextureSamplerBindingMarker;
+            outputName(kAngleTexturePrefix);
+            output << " : ";
+            WriteWgslSamplerType(output, declType, WgslSamplerTypeConfig::Texture);
+            output << ";\n";
+
+            if (isIntegerSampler)
+            {
+                output << "const ";
+                outputName(kAngleSamplerIndexPrefix);
+                output << " : u32 = " << kSamplerIndexMarker;
+                outputName(kAngleTexturePrefix);
+                output << ";\n";
+            }
+        };
+
+        if (!declType.isArray())
+        {
+            outputSamplerAndTexture(std::nullopt);
+            continue;
+        }
+        // RewriteArrayOfArrayOfOpaqueUniforms() has flattened the arrays of arrays of samplers.
+        ASSERT(!declType.isArrayOfArrays());
+        for (unsigned int i = 0; i < declType.getOutermostArraySize(); ++i)
+        {
+            outputSamplerAndTexture(i);
+        }
+    }
+
+    if (hasIntegerSamplers)
+    {
+        const uint32_t maxSamplers =
+            static_cast<uint32_t>(compiler->getResources().MaxCombinedTextureImageUnits);
+        output << "@group(" << kTextureAndSamplerBindGroup << ") @binding("
+               << GetIntegerSamplerParamsBinding(maxSamplers) << ") var<uniform> "
+               << kIntegerSamplerParamsVarName << " : array<vec4<u32>, " << maxSamplers << ">;\n";
     }
 
     return true;

@@ -77,8 +77,9 @@ std::pair<bool, Vector<Ref<AudioSampleDataSource>>> IncomingAudioMediaStreamTrac
     return std::make_pair(shouldStart, copyToVector(mixer.sources));
 }
 
-void IncomingAudioMediaStreamTrackRendererUnit::addSource(const String& identifier, Ref<AudioSampleDataSource>&& source)
+void IncomingAudioMediaStreamTrackRendererUnit::addSource(const String& identifier, Ref<AudioSampleDataSource>&& sourceMoveIn)
 {
+    Ref source = WTF::move(sourceMoveIn);
     String deviceID = AudioMediaStreamTrackRendererUnit::supportsPerDeviceRendering() ? identifier : AudioMediaStreamTrackRenderer::defaultDeviceID();
 
 #if !RELEASE_LOG_DISABLED
@@ -90,10 +91,11 @@ void IncomingAudioMediaStreamTrackRendererUnit::addSource(const String& identifi
             lazyInitialize(m_logger, Ref { source->logger() });
 #endif
 
-    ASSERT(source->outputDescription());
-    if (!source->outputDescription())
+    auto sourceOutputDescription = source->outputDescription();
+    ASSERT(sourceOutputDescription);
+    if (!sourceOutputDescription)
         return;
-    auto outputDescription = *source->outputDescription();
+    auto outputDescription = *sourceOutputDescription;
 
     auto result = addSourceToMixer(deviceID, WTF::move(source));
     bool shouldStart = result.first;
@@ -217,7 +219,7 @@ void IncomingAudioMediaStreamTrackRendererUnit::renderAudioChunk(uint64_t curren
     for (auto& renderMixer : m_renderMixers.values()) {
         // Mix all sources.
         bool hasCopiedData = false;
-        for (auto& source : renderMixer.inputSources) {
+        for (Ref source : renderMixer.inputSources) {
             if (source->pullAvailableSampleChunk(*m_audioBufferList, m_sampleCount, timeStamp, hasCopiedData ? AudioSampleDataSource::Mix : AudioSampleDataSource::Copy))
                 hasCopiedData = true;
         }

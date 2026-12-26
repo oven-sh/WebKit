@@ -68,7 +68,7 @@ URL BlobURL::getOriginURL(const URL& url)
 {
     ASSERT(url.protocolIsBlob());
 
-    return URL(SecurityOrigin::createForBlobURL(url)->toString());
+    return URL(SecurityOrigin::createForBlobURL(url)->toString().impl());
 }
 
 bool BlobURL::isSecureBlobURL(const URL& url)
@@ -87,14 +87,12 @@ URL BlobURL::createBlobURL(StringView originString)
 {
     ASSERT(!originString.isEmpty());
     String urlString = makeString("blob:"_s, originString, '/', WTF::UUID::createVersion4());
-    return URL({ }, urlString);
+    return URL({ }, urlString.impl());
 }
 
-#if ASSERT_ENABLED
 bool BlobURL::isInternalURL(const URL& url)
 {
-    return url.string().startsWith("blob:blobinternal://"_s);
+    return startsWith(url.string(), "blob:blobinternal://"_s);
 }
-#endif
 
 } // namespace WebCore

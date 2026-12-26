@@ -158,7 +158,7 @@ bool SQLiteDatabase::open(const String& filename, OpenMode openMode, OptionSet<O
         int result = SQLITE_OK;
         {
             SQLiteTransactionInProgressAutoCounter transactionCounter;
-            result = sqliteOpen(FileSystem::fileSystemRepresentation(filename), &m_db, flags);
+            result = sqliteOpen(FileSystem::fileSystemRepresentation(filename.impl()), &m_db, flags);
 #if PLATFORM(COCOA)
             if (result == SQLITE_OK && options.contains(OpenOptions::CanSuspendWhileLocked))
                 SQLiteFileSystem::setCanSuspendLockedFileAttribute(filename);
@@ -193,9 +193,9 @@ bool SQLiteDatabase::open(const String& filename, OpenMode openMode, OptionSet<O
             return false;
 
         auto shmFileName = makeString(filename, "-shm"_s);
-        if (FileSystem::fileExists(shmFileName) && !FileSystem::isSafeToUseMemoryMapForPath(shmFileName)) {
-            RELEASE_LOG_FAULT(SQLDatabase, "Opened an SQLite database with a Class A -shm file. This may trigger a crash when the user locks the device. (%s)", makeUTF8CString(shmFileName));
-            if (!FileSystem::makeSafeToUseMemoryMapForPath(shmFileName))
+        if (FileSystem::fileExists(shmFileName.impl()) && !FileSystem::isSafeToUseMemoryMapForPath(shmFileName.impl())) {
+            RELEASE_LOG_FAULT(SQLDatabase, "Opened an SQLite database with a Class A -shm file. This may trigger a crash when the user locks the device. (%s)", shmFileName);
+            if (!FileSystem::makeSafeToUseMemoryMapForPath(shmFileName.impl()))
                 return false;
         }
     }
@@ -279,7 +279,7 @@ bool SQLiteDatabase::useWALJournalMode()
 #ifndef NDEBUG
         String mode = statement->columnText(0);
         if (!equalLettersIgnoringASCIICase(mode, "wal"_s)) {
-            LOG_ERROR("SQLite database journal_mode should be 'WAL', but is '%s'", makeUTF8CString(mode));
+            LOG_ERROR("SQLite database journal_mode should be 'WAL', but is '%s'", mode);
             return false;
         }
 #endif
@@ -532,7 +532,7 @@ void SQLiteDatabase::clearAllTables()
         tables.append(statement->columnText(0));
     for (auto& table : tables) {
         if (!executeCommandSlow(makeString("DROP TABLE "_s, table)))
-            LOG(SQLDatabase, "Unable to drop table %s", makeUTF8CString(table));
+            LOG(SQLDatabase, "Unable to drop table %s", table);
     }
 }
 
@@ -813,7 +813,7 @@ std::unique_ptr<SQLiteStatement> SQLiteDatabase::prepareStatement(ASCIILiteral q
 {
     auto sqlStatement = constructAndPrepareStatement(*this, query.spanIncludingNullTerminator());
     if (!sqlStatement) {
-        RELEASE_LOG_ERROR(SQLDatabase, "SQLiteDatabase::prepareStatement: Failed to prepare statement %" PUBLIC_LOG_STRING, query.characters());
+        RELEASE_LOG_ERROR(SQLDatabase, "SQLiteDatabase::prepareStatement: Failed to prepare statement %" PUBLIC_LOG_STRING, query);
         return nullptr;
     }
     return std::unique_ptr<SQLiteStatement>(new SQLiteStatement(*this, sqlStatement.value()));

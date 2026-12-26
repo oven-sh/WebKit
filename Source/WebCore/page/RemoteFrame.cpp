@@ -245,9 +245,9 @@ void RemoteFrame::reportMixedContentViolation(bool blocked, const URL& target) c
     m_client->reportMixedContentViolation(blocked, target);
 }
 
-void RemoteFrame::addResourceTimingFromChild(ResourceTiming&& resourceTiming)
+void RemoteFrame::addResourceTimingFromChild(FrameIdentifier childFrameID, ResourceTiming&& resourceTiming)
 {
-    m_client->addResourceTimingFromChild(WTF::move(resourceTiming));
+    m_client->addResourceTimingFromChild(childFrameID, WTF::move(resourceTiming));
 }
 
 SecurityOrigin* RemoteFrame::frameDocumentSecurityOrigin() const
@@ -296,10 +296,20 @@ ColorSchemePreference RemoteFrame::colorSchemePreference() const
 
 float RemoteFrame::frameOwnerZoomFactorForChild(const Frame& child) const
 {
-    if (RefPtr info = frameTreeSyncData().frameGeometry.childrenFrameLayoutInfo.get(child.frameID()))
-        return info->frameOwnerZoomFactor();
+    return child.frameTreeSyncData().frameRectAndZoom.ownerZoom;
+}
 
-    return 1.0;
+void RemoteFrame::updateFrameRectAndZoom()
+{
+    RefPtr view = m_view;
+    if (!view)
+        return;
+    RefPtr parentFrame = tree().parent();
+    FrameRectAndZoom frameRectAndZoom { view->frameRect(), parentFrame ? parentFrame->frameOwnerZoomFactorForChild(*this) : 1.0f };
+    if (frameRectAndZoom == frameTreeSyncData().frameRectAndZoom)
+        return;
+    frameTreeSyncData().frameRectAndZoom = frameRectAndZoom;
+    m_client->frameRectAndZoomDidChange(frameRectAndZoom);
 }
 
 String RemoteFrame::debugDescription() const

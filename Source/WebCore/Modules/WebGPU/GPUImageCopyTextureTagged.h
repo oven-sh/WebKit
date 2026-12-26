@@ -25,6 +25,8 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include "GPUImageCopyTexture.h"
 #include "PredefinedColorSpace.h"
 #include "WebGPUImageCopyTextureTagged.h"
@@ -38,7 +40,7 @@ struct GPUImageCopyTextureTagged : public GPUImageCopyTexture {
             GPUImageCopyTexture::convertToBacking(),
             colorSpace,
             premultipliedAlpha,
-            linearHeadroom,
+            linearHDRHeadroom,
         };
     }
 
@@ -46,7 +48,9 @@ struct GPUImageCopyTextureTagged : public GPUImageCopyTexture {
 
     PredefinedColorSpace colorSpace { PredefinedColorSpace::SRGB };
     bool premultipliedAlpha { false };
-    float linearHeadroom { ::WebGPU::unspecifiedLinearHeadroom };
+    float linearHDRHeadroom { ::WebGPU::unspecifiedLinearHDRHeadroom };
 };
 
 }
+
+#endif // ENABLE(WEBGPU)

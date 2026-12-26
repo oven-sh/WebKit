@@ -4,8 +4,9 @@
 // found in the LICENSE file.
 //
 // VulkanPipelineBinaryPerf:
-//   Measures how quickly an application gets its pipelines back on a later run, from ANGLE's
-//   monolithic VkPipelineCache stored in the blob cache.
+//   Measures how quickly an application gets its pipelines back on a later run, comparing ANGLE's
+//   VkPipelineCache with VK_KHR_pipeline_binary (preferPipelineBinaries), which stores one blob
+//   cache entry per driver pipeline key.
 //
 //   Each story runs three phases against one cache, each a run of the same application:
 //     - cold: the first run.  The cache is empty, so every pipeline is created from scratch and
@@ -32,15 +33,24 @@
 //       loading.
 //
 //   Frames are presented every 16.7 ms while loading and for two seconds after, so ANGLE syncs
-//   the monolithic cache to the blob cache as often as it would in an application.  On Linux and
+//   its pipeline cache to the blob cache as often as it would in an application.  On Linux and
 //   Android, the blob cache is dropped from the page cache before each phase, so entries are read
 //   from storage as they would be after a reboot or under memory pressure.  On Linux the cache is
 //   kept under ~/.cache, as /tmp is often in memory.  Each story salts its shaders with the time
 //   it started, so that no driver's own shader cache has seen them, and the cold phase compiles
 //   every pipeline from scratch.
 //
-//   Stories of 10000 and 20000 pipelines are disabled, as filling them takes minutes.  Run them
-//   with --gtest_also_run_disabled_tests.
+//   Pipeline binary stories are skipped on Linux Intel, where the driver can report a different
+//   global pipeline key for a later Display in the same process, so later phases don't find what
+//   the cold phase stored.
+//
+//   On Android, VulkanPipelineBinaryAndroidBenchmark stories each run one phase through the
+//   platform's own blob cache, for android_blobcache_perf.py to run in a process of its own with
+//   the blob cache limits raised.
+//
+//   Stories of 10000 and 20000 pipelines are disabled, as filling them takes minutes, and so are
+//   the pipeline cache stories, which are there for comparison.  Run them with
+//   --gtest_also_run_disabled_tests.
 //
 //   Metrics, per phase, as .<phase>_<metric>:
 //     - time_to_link_all (ms, deferred draw only): linking every program
@@ -52,6 +62,7 @@
 //
 
 #include "ANGLEPerfTest.h"
+#include "ANGLEPerfTestArgs.h"
 
 #include <algorithm>
 #include <array>
@@ -79,8 +90,10 @@
 #    define ANGLE_CAN_EVICT_PAGE_CACHE 1
 #endif
 
+#include "common/android_util.h"
 #include "common/debug.h"
 #include "common/system_utils.h"
+#include "common/unsafe_buffers.h"
 #include "util/random_utils.h"
 #include "util/shader_utils.h"
 #include "util/test_blob_cache.h"
@@ -89,6 +102,12 @@ using namespace angle;
 
 namespace
 {
+enum class CacheType
+{
+    PipelineCache,
+    PipelineBinary,
+};
+
 enum class Workload
 {
     DrawImmediately,
@@ -106,14 +125,20 @@ constexpr std::array<CachePhase, 3> kPhases = {CachePhase::Cold, CachePhase::War
                                                CachePhase::Partial};
 
 // Frames are presented every 16.7 ms while loading, as an application presents them, rather than
-// after every draw or not at all.  ANGLE syncs the monolithic cache to the blob cache every 60
+// after every draw or not at all.  ANGLE syncs its pipeline cache to the blob cache every 60
 // frames, so presenting after every draw would sync it far more often than an application does,
 // and not presenting would leave it only the idle frames.
 constexpr double kFrameSeconds = 1.0 / 60.0;
 // An application keeps running after its last new pipeline; two seconds give ANGLE two more syncs.
 constexpr int kIdleFrames = 2 * 60;
+// In smoke-test mode (OneFrame()), fewer than 60 frames (kPipelineCacheVkUpdatePeriod) are
+// presented per phase, so smoke runs exercise the phase harness and shader/program blob cache
+// without waiting two seconds per phase for periodic monolithic cache syncs.
+constexpr int kSmokeIdleFrames      = 2;
+constexpr size_t kSmokeProgramCount = 20;
 
-// Large enough that the blob cache never evicts
+// Large enough that the blob cache doesn't evict, for most drivers.  A story that outgrows it is
+// skipped.
 constexpr size_t kBlobCacheMaxTotalSize    = 1024 * 1024 * 1024;
 constexpr size_t kBlobCacheMaxTotalEntries = 1000000;
 
@@ -127,6 +152,20 @@ const char *PhaseName(CachePhase phase)
             return "warm";
         case CachePhase::Partial:
             return "partial";
+        default:
+            UNREACHABLE();
+            return "";
+    }
+}
+
+const char *CacheTypeName(CacheType cacheType)
+{
+    switch (cacheType)
+    {
+        case CacheType::PipelineCache:
+            return "pipeline_cache";
+        case CacheType::PipelineBinary:
+            return "pipeline_binary";
         default:
             UNREACHABLE();
             return "";
@@ -447,8 +486,8 @@ GLuint CompileAndLinkProgram(const ProgramSource &source)
 
 struct PipelineBinaryPerfParams final : public RenderTestParams
 {
-    PipelineBinaryPerfParams(Workload workloadIn, size_t programCountIn)
-        : workload(workloadIn), programCount(programCountIn)
+    PipelineBinaryPerfParams(CacheType cacheTypeIn, Workload workloadIn, size_t programCountIn)
+        : cacheType(cacheTypeIn), workload(workloadIn), programCount(programCountIn)
     {
         iterationsPerStep = 1;
         majorVersion      = 3;
@@ -457,18 +496,43 @@ struct PipelineBinaryPerfParams final : public RenderTestParams
         windowHeight      = 256;
 
         eglParameters = egl_platform::VULKAN();
+        switch (cacheType)
+        {
+            case CacheType::PipelineCache:
+                // VkPipelineCache, as ANGLE uses it without pipeline binaries
+                eglParameters.disable(Feature::PreferPipelineBinaries);
+                break;
+            case CacheType::PipelineBinary:
+                eglParameters.enable(Feature::AllowPipelineBinariesForTesting);
+                break;
+            default:
+                UNREACHABLE();
+                break;
+        }
+    }
 
-        // ANGLE doesn't sync the monolithic cache by default when it warms pipelines up at link
-        // time, and syncing it is what the monolithic cache stories measure
-        eglParameters.enable(Feature::SyncGlobalPipelineCacheToBlobCache);
-        eglParameters.disable(Feature::PreferPipelineBinaries);
+    // The platform stories load ANGLE through the platform EGL loader, a driver the harness names
+    // "native".  They're named for ANGLE's backend like the other stories, and their _platform_
+    // suffix tells them apart.
+    std::string backend() const override
+    {
+        PipelineBinaryPerfParams angleParams = *this;
+        if (usesPlatformBlobCache)
+        {
+            angleParams.driver = GLESDriverType::AngleEGL;
+        }
+        return angleParams.RenderTestParams::backend();
     }
 
     std::string story() const override
     {
         std::stringstream strstr;
         strstr << RenderTestParams::story() << "_" << programCount << "_" << WorkloadName(workload)
-               << "_monolithic_cache";
+               << "_" << CacheTypeName(cacheType);
+        if (usesPlatformBlobCache)
+        {
+            strstr << "_platform_" << PhaseName(platformPhase);
+        }
         return strstr.str();
     }
 
@@ -478,24 +542,31 @@ struct PipelineBinaryPerfParams final : public RenderTestParams
     {
         std::stringstream strstr;
         strstr << RenderTestParams::story() << "_" << programCount << "_" << WorkloadName(workload)
-               << "_" << partialProgramCount() << "_partial_monolithic_cache";
+               << "_" << partialProgramCount(programCount) << "_partial_"
+               << CacheTypeName(cacheType);
+        if (usesPlatformBlobCache)
+        {
+            strstr << "_platform";
+        }
         return strstr.str();
     }
 
     // The programs the partial phase draws: about 5% of them, at least 10, as loading one level of
     // a game would.
-    size_t partialProgramCount() const
+    size_t partialProgramCount(size_t totalPrograms) const
     {
-        return std::min(programCount, std::max<size_t>(10, programCount / 20));
+        return std::min(totalPrograms, std::max<size_t>(10, totalPrograms / 20));
     }
 
     // The programs a phase draws.  Partial's are spread over the catalog.
     std::vector<size_t> workingSet(CachePhase phase) const
     {
-        size_t count = programCount;
+        const size_t totalPrograms =
+            OneFrame() ? std::min(programCount, kSmokeProgramCount) : programCount;
+        size_t count = totalPrograms;
         if (phase == CachePhase::Partial)
         {
-            count = partialProgramCount();
+            count = partialProgramCount(totalPrograms);
         }
         else
         {
@@ -504,13 +575,19 @@ struct PipelineBinaryPerfParams final : public RenderTestParams
         std::vector<size_t> programs;
         for (size_t i = 0; i < count; ++i)
         {
-            programs.push_back(i * programCount / count);
+            programs.push_back(i * totalPrograms / count);
         }
         return programs;
     }
 
+    CacheType cacheType;
     Workload workload;
     size_t programCount;
+    // Whether the story stores through Android's platform blob cache, which keeps a copy in memory
+    // for the life of the process.  Such a story runs only |platformPhase|, so that each phase can
+    // run in a process of its own.
+    bool usesPlatformBlobCache = false;
+    CachePhase platformPhase   = CachePhase::Cold;
 };
 
 std::ostream &operator<<(std::ostream &os, const PipelineBinaryPerfParams &params)
@@ -526,25 +603,65 @@ struct DiskUsage
 };
 
 // Measures the blob cache on disk.
-void MeasureDiskUsage(const std::string &dir, DiskUsage *usageOut)
+void MeasureDiskUsage(const std::vector<std::filesystem::path> &files, DiskUsage *usageOut)
 {
     DiskUsage usage;
+    for (const std::filesystem::path &file : files)
+    {
+        std::error_code ec;
+        const uintmax_t size = std::filesystem::file_size(file, ec);
+        ASSERT_FALSE(ec) << "Failed to measure " << file << ": " << ec.message();
+        usage.bytes += static_cast<size_t>(size);
+        ++usage.files;
+    }
+    *usageOut = usage;
+}
+
+// Appends the regular files in |dir| to |filesOut|.  A missing directory has none.
+void ListFiles(const std::filesystem::path &dir, std::vector<std::filesystem::path> *filesOut)
+{
     std::error_code ec;
+    if (!std::filesystem::exists(dir, ec))
+    {
+        return;
+    }
     std::filesystem::directory_iterator it(dir, ec);
     for (std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec))
     {
         std::error_code entryEc;
         if (it->is_regular_file(entryEc))
         {
-            const uintmax_t size = it->file_size(entryEc);
-            ASSERT_FALSE(entryEc) << "Failed to measure " << it->path() << ": "
-                                  << entryEc.message();
-            usage.bytes += static_cast<size_t>(size);
-            ++usage.files;
+            filesOut->push_back(it->path());
         }
     }
     ASSERT_FALSE(ec) << "Failed to list " << dir << ": " << ec.message();
-    *usageOut = usage;
+}
+
+// The Android user the test runs as.  Each user's apps have uids in a block of 100000.
+uint32_t GetAndroidUserId()
+{
+#if defined(ANGLE_PLATFORM_ANDROID)
+    return getuid() / 100000;
+#else
+    // getuid() isn't available everywhere
+    return 0;
+#endif
+}
+
+// Android's multifile blob cache directory, named as libEGL names it.  It lives in the test
+// package's cache directory in device encrypted storage, and every ANGLE test APK is
+// com.android.angle.test.
+std::filesystem::path GetAndroidBlobCacheDir()
+{
+    std::string suffix;
+    std::string debugSuffix;
+    angle::android::GetSystemProperty("ro.egl.blobcache.multifile_dir_suffix", &suffix);
+    if (angle::android::GetSystemProperty("debug.egl.blobcache.multifile_dir_suffix", &debugSuffix))
+    {
+        suffix = debugSuffix;
+    }
+    return "/data/user_de/" + std::to_string(GetAndroidUserId()) +
+           "/com.android.angle.test/cache/com.android.opengl.shaders_cache.multifile" + suffix;
 }
 
 // Drops a file from the kernel's page cache, so that it's next read from storage.  Sets
@@ -632,6 +749,10 @@ class VulkanPipelineBinaryBenchmark : public ANGLERenderTest,
     void drawBenchmark() override;
 
   private:
+    void listBlobCacheFiles(std::vector<std::filesystem::path> *filesOut) const;
+    void setUpPlatformStorage();
+    bool verifyCacheConfiguration();
+    bool checkColdPhaseFitInBlobCache(CachePhase phase);
     void registerBlobCache();
     void evictBlobCache();
     void setUpDrawResources();
@@ -655,6 +776,7 @@ class VulkanPipelineBinaryBenchmark : public ANGLERenderTest,
 
     // Salts the story's shaders, so that driver shader caches, such as Mesa's, have never seen them
     uint64_t mShaderSalt = 0;
+    std::vector<CachePhase> mPhases;
 
     // Partial's results are recorded for a story of their own
     std::string mPartialStory;
@@ -675,11 +797,27 @@ VulkanPipelineBinaryBenchmark::VulkanPipelineBinaryBenchmark()
     // still run, as the test runner requires their wall_time, but for a single empty step each.
     mStepsToRun = 1;
 
+    if (IsLinux() && IsIntel() && GetParam().cacheType == CacheType::PipelineBinary)
+    {
+        skipTest(
+            "http://anglebug.com/591971550 Different global pipeline key for a later device in "
+            "the same process");
+    }
+
+    if (GetParam().usesPlatformBlobCache)
+    {
+        mPhases.push_back(GetParam().platformPhase);
+    }
+    else
+    {
+        mPhases.assign(kPhases.begin(), kPhases.end());
+    }
+
     // Without the leading '_', as the harness does with the test's own story
     mPartialStory = GetParam().partialStory().substr(1);
     mPartialReporter =
         std::make_unique<perf_test::PerfResultReporter>(mName + mBackend, mPartialStory);
-    for (CachePhase phase : kPhases)
+    for (CachePhase phase : mPhases)
     {
         perf_test::PerfResultReporter *reporter = getPhaseReporter(phase);
         const std::string prefix                = std::string(".") + PhaseName(phase) + "_";
@@ -704,6 +842,11 @@ VulkanPipelineBinaryBenchmark::VulkanPipelineBinaryBenchmark()
                                             .count());
 
     // The storage has to be in place before the Display is created
+    if (GetParam().usesPlatformBlobCache)
+    {
+        setUpPlatformStorage();
+        return;
+    }
     mStorageDir = CreateStorageDirectory();
     if (mStorageDir.empty())
     {
@@ -715,12 +858,128 @@ VulkanPipelineBinaryBenchmark::VulkanPipelineBinaryBenchmark()
 
 VulkanPipelineBinaryBenchmark::~VulkanPipelineBinaryBenchmark()
 {
-    RemoveTestBlobCacheDirectory(mStorageDir);
+    if (!GetParam().usesPlatformBlobCache)
+    {
+        RemoveTestBlobCacheDirectory(mStorageDir);
+    }
+}
+
+// The files of whichever blob cache the benchmark uses.
+void VulkanPipelineBinaryBenchmark::listBlobCacheFiles(
+    std::vector<std::filesystem::path> *filesOut) const
+{
+    if (!GetParam().usesPlatformBlobCache)
+    {
+        ListFiles(mBlobCacheDir, filesOut);
+        return;
+    }
+    ListFiles(GetAndroidBlobCacheDir(), filesOut);
+}
+
+// With the platform blob cache, each phase is its own process, so the storage has a fixed name per
+// story and the cold phase starts it from empty.  The cold phase keeps its shader salt there for
+// the later phases.  The platform reads its cache when the Display is created, so that's when it
+// has to be out of the page cache.
+void VulkanPipelineBinaryBenchmark::setUpPlatformStorage()
+{
+    const Optional<std::string> tempDir = GetTempDirectory();
+    ASSERT_TRUE(tempDir.valid()) << "No temporary directory for the story's storage";
+    // Every phase of the story shares the storage, so it's named for the story without the phase
+    PipelineBinaryPerfParams sharedParams = GetParam();
+    sharedParams.usesPlatformBlobCache    = false;
+    std::string storyName                 = sharedParams.story();
+    std::replace(storyName.begin(), storyName.end(), '/', '_');
+    mStorageDir                = tempDir.value() + "/angle_pipeline_binary_perf" + storyName;
+    const std::string saltPath = mStorageDir + "/shader_salt";
+
+    std::error_code ec;
+    if (mPhases.front() == CachePhase::Cold)
+    {
+        for (const std::filesystem::path &dir :
+             {GetAndroidBlobCacheDir(), std::filesystem::path(mStorageDir)})
+        {
+            std::filesystem::remove_all(dir, ec);
+            ASSERT_FALSE(ec) << "Failed to remove " << dir << ": " << ec.message();
+        }
+        std::filesystem::create_directories(mStorageDir, ec);
+        ASSERT_FALSE(ec) << "Failed to create " << mStorageDir << ": " << ec.message();
+        // Keep this process's salt for the later phases' processes
+        std::ofstream salt(saltPath);
+        salt << mShaderSalt;
+        salt.close();
+        ASSERT_TRUE(static_cast<bool>(salt)) << "Failed to write " << saltPath;
+        return;
+    }
+    ASSERT(mPhases.front() == CachePhase::Warm || mPhases.front() == CachePhase::Partial);
+    // Use the cold phase's salt, so this phase draws the shaders it stored
+    std::ifstream salt(saltPath);
+    salt >> mShaderSalt;
+    ASSERT_TRUE(static_cast<bool>(salt))
+        << "No shader salt at " << saltPath << "; run the cold phase first";
+    ASSERT_NO_FATAL_FAILURE(evictBlobCache());
+}
+
+// Whether ANGLE enabled a Vulkan device extension.
+bool IsDeviceExtensionEnabledByANGLE(EGLDisplay display, std::string_view name)
+{
+    EGLAttrib device     = 0;
+    EGLAttrib extensions = 0;
+    if (!eglQueryDisplayAttribEXT(display, EGL_DEVICE_EXT, &device) || device == 0 ||
+        !eglQueryDeviceAttribEXT(reinterpret_cast<EGLDeviceEXT>(device),
+                                 EGL_VULKAN_DEVICE_EXTENSIONS_ANGLE, &extensions) ||
+        extensions == 0)
+    {
+        return false;
+    }
+
+    const char *const *list = reinterpret_cast<const char *const *>(extensions);
+    bool found              = false;
+    // SAFETY: EGL_VULKAN_DEVICE_EXTENSIONS_ANGLE is a null terminated array of strings.
+    ANGLE_UNSAFE_BUFFERS({
+        for (size_t i = 0; list[i] != nullptr && !found; ++i)
+        {
+            found = name == list[i];
+        }
+    });
+    return found;
+}
+
+// Checked on every phase's Display.  ANGLE enables VK_KHR_pipeline_binary exactly when
+// preferPipelineBinaries survives its own checks, so a device without support skips here.
+bool VulkanPipelineBinaryBenchmark::verifyCacheConfiguration()
+{
+    const bool usesPipelineBinaries =
+        IsDeviceExtensionEnabledByANGLE(eglGetCurrentDisplay(), "VK_KHR_pipeline_binary");
+    switch (GetParam().cacheType)
+    {
+        case CacheType::PipelineCache:
+            if (usesPipelineBinaries)
+            {
+                ADD_FAILURE() << "ANGLE uses pipeline binaries in a story that turns them off";
+                return false;
+            }
+            return true;
+        case CacheType::PipelineBinary:
+            if (!usesPipelineBinaries)
+            {
+                skipTest("ANGLE does not use pipeline binaries on this device");
+                return false;
+            }
+            return true;
+        default:
+            UNREACHABLE();
+            return false;
+    }
 }
 
 // Opening the directory again is what a process restart looks like to the test blob cache.
 void VulkanPipelineBinaryBenchmark::registerBlobCache()
 {
+    // The platform blob cache is already wired to the Display
+    if (GetParam().usesPlatformBlobCache)
+    {
+        return;
+    }
     TestBlobCacheLimits limits;
     limits.maxTotalSize    = kBlobCacheMaxTotalSize;
     limits.maxTotalEntries = kBlobCacheMaxTotalEntries;
@@ -731,20 +990,20 @@ void VulkanPipelineBinaryBenchmark::registerBlobCache()
 // Drops the blob cache from the page cache, so the phase reads its entries from storage.
 void VulkanPipelineBinaryBenchmark::evictBlobCache()
 {
-    std::error_code ec;
-    std::filesystem::directory_iterator it(mBlobCacheDir, ec);
+    std::vector<std::filesystem::path> files;
+    ASSERT_NO_FATAL_FAILURE(listBlobCacheFiles(&files));
     bool resident = false;
-    for (std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec))
+    for (const std::filesystem::path &file : files)
     {
         bool fileResident = false;
-        ASSERT_NO_FATAL_FAILURE(EvictFromPageCache(it->path(), &fileResident));
+        ASSERT_NO_FATAL_FAILURE(EvictFromPageCache(file, &fileResident));
         resident = resident || fileResident;
     }
-    ASSERT_FALSE(ec) << "Failed to list " << mBlobCacheDir << ": " << ec.message();
     if (resident && !mWarnedResident)
     {
-        std::cout << "Part of the blob cache is still resident after eviction, is " << mBlobCacheDir
-                  << " in memory backed storage?" << std::endl;
+        std::cout << "Part of the blob cache is still resident after eviction, is it in memory "
+                     "backed storage?"
+                  << std::endl;
         mWarnedResident = true;
     }
 }
@@ -944,7 +1203,8 @@ void VulkanPipelineBinaryBenchmark::runPhase(CachePhase phase)
     }
 
     // The application keeps running after its last new pipeline
-    for (int frame = 0; frame < kIdleFrames; ++frame)
+    const int idleFrames = OneFrame() ? kSmokeIdleFrames : kIdleFrames;
+    for (int frame = 0; frame < idleFrames; ++frame)
     {
         const double remaining = mNextPresentSeconds - mFrameTimer.getElapsedWallClockTime();
         if (remaining > 0)
@@ -959,13 +1219,30 @@ void VulkanPipelineBinaryBenchmark::runPhase(CachePhase phase)
 }
 
 // Records the phase once its Display is gone, so whatever ANGLE was still writing has landed.
+// Skips the story if the cold phase stored more than the blob cache holds.  A later phase would
+// find only part of what the cold phase stored, and so measure a partly cold cache.
+bool VulkanPipelineBinaryBenchmark::checkColdPhaseFitInBlobCache(CachePhase phase)
+{
+    const TestBlobCacheStats stats = GetTestBlobCacheStats();
+    if (phase != CachePhase::Cold || stats.evictions == 0)
+    {
+        return true;
+    }
+    skipTest("The cold phase outgrew the blob cache, which evicted " +
+             std::to_string(stats.evictions) + " entries");
+    return false;
+}
+
 void VulkanPipelineBinaryBenchmark::recordPhase(CachePhase phase)
 {
+    std::vector<std::filesystem::path> files;
+    ASSERT_NO_FATAL_FAILURE(listBlobCacheFiles(&files));
     DiskUsage usage;
-    ASSERT_NO_FATAL_FAILURE(MeasureDiskUsage(mBlobCacheDir, &usage));
-    const TestBlobCacheStats stats = GetTestBlobCacheStats();
+    ASSERT_NO_FATAL_FAILURE(MeasureDiskUsage(files, &usage));
 
     // A later phase draws nothing the cold phase didn't, so whatever it stores it didn't find
+    const TestBlobCacheStats stats =
+        GetParam().usesPlatformBlobCache ? TestBlobCacheStats() : GetTestBlobCacheStats();
     ASSERT_TRUE(phase == CachePhase::Cold || stats.stores == 0)
         << PhaseName(phase) << " phase stored " << stats.stores
         << " entries the cold phase should have, so it measured a cold cache";
@@ -981,6 +1258,14 @@ void VulkanPipelineBinaryBenchmark::recordPhase(CachePhase phase)
     recordPhaseInteger(phase, "disk_cache_size", usage.bytes, "sizeInBytes",
                        "sizeInBytes_smallerIsBetter");
     recordPhaseInteger(phase, "disk_cache_files", usage.files, "count", "count");
+
+    // The platform blob cache keeps no statistics
+    if (GetParam().usesPlatformBlobCache)
+    {
+        ASSERT_TRUE(phase != CachePhase::Cold || usage.files > 0)
+            << "The cold phase stored nothing";
+        return;
+    }
     recordPhaseInteger(phase, "blob_cache_hits", static_cast<size_t>(stats.hits), "count", "count");
     recordPhaseInteger(phase, "blob_cache_stores", static_cast<size_t>(stats.stores), "count",
                        "count");
@@ -1000,16 +1285,23 @@ void VulkanPipelineBinaryBenchmark::recordPhase(CachePhase phase)
 // for the harness to tear down.
 void VulkanPipelineBinaryBenchmark::initializeBenchmark()
 {
-    for (CachePhase phase : kPhases)
+    for (CachePhase phase : mPhases)
     {
+        if (!verifyCacheConfiguration())
+        {
+            return;
+        }
         registerBlobCache();
-        ASSERT_NO_FATAL_FAILURE(evictBlobCache());
+        if (!GetParam().usesPlatformBlobCache)
+        {
+            ASSERT_NO_FATAL_FAILURE(evictBlobCache());
+        }
         ASSERT_NO_FATAL_FAILURE(setUpDrawResources());
         ASSERT_NO_FATAL_FAILURE(runPhase(phase));
 
         destroyGLWindow();
         ASSERT_NO_FATAL_FAILURE(recordPhase(phase));
-        if (!createGLWindow())
+        if (!createGLWindow() || !checkColdPhaseFitInBlobCache(phase))
         {
             return;
         }
@@ -1034,34 +1326,101 @@ TEST_P(VulkanPipelineBinaryLargeBenchmark, DISABLED_Run)
     run();
 }
 
+class VulkanPipelineBinaryPipelineCacheBenchmark : public VulkanPipelineBinaryBenchmark
+{};
+
+// The same with ANGLE's VkPipelineCache, to compare pipeline binaries with.
+TEST_P(VulkanPipelineBinaryPipelineCacheBenchmark, DISABLED_Run)
+{
+    run();
+}
+
+class VulkanPipelineBinaryAndroidBenchmark : public VulkanPipelineBinaryBenchmark
+{};
+
+// One phase of a story through Android's platform blob cache, for android_blobcache_perf.py.
+TEST_P(VulkanPipelineBinaryAndroidBenchmark, DISABLED_Run)
+{
+    run();
+}
+
 // Adds a story for each workload.
-void AddStories(size_t programCount, std::vector<PipelineBinaryPerfParams> *stories)
+void AddStories(CacheType cacheType,
+                size_t programCount,
+                std::vector<PipelineBinaryPerfParams> *stories)
 {
     constexpr std::array<Workload, 2> kWorkloads = {Workload::DrawImmediately,
                                                     Workload::DeferredDraw};
     for (Workload workload : kWorkloads)
     {
-        stories->push_back(PipelineBinaryPerfParams(workload, programCount));
+        stories->push_back(PipelineBinaryPerfParams(cacheType, workload, programCount));
     }
 }
 
 std::vector<PipelineBinaryPerfParams> PipelineBinaryPerfStories()
 {
     std::vector<PipelineBinaryPerfParams> stories;
-    AddStories(100, &stories);
-    AddStories(1000, &stories);
+    AddStories(CacheType::PipelineBinary, 100, &stories);
+    AddStories(CacheType::PipelineBinary, 1000, &stories);
     return stories;
 }
 
 std::vector<PipelineBinaryPerfParams> PipelineBinaryLargePerfStories()
 {
     std::vector<PipelineBinaryPerfParams> stories;
-    AddStories(10000, &stories);
-    AddStories(20000, &stories);
+    AddStories(CacheType::PipelineBinary, 10000, &stories);
+    AddStories(CacheType::PipelineBinary, 20000, &stories);
+    return stories;
+}
+
+std::vector<PipelineBinaryPerfParams> PipelineBinaryPipelineCachePerfStories()
+{
+    std::vector<PipelineBinaryPerfParams> stories;
+    AddStories(CacheType::PipelineCache, 100, &stories);
+    AddStories(CacheType::PipelineCache, 1000, &stories);
+    AddStories(CacheType::PipelineCache, 10000, &stories);
+    AddStories(CacheType::PipelineCache, 20000, &stories);
+    return stories;
+}
+
+// On Android, a story for each phase of each story above, through the platform blob cache.  The
+// platform EGL loader loads the driver and doesn't pass display attributes on, so
+// android_blobcache_perf.py sets the feature overrides with debug properties.
+std::vector<PipelineBinaryPerfParams> PipelineBinaryAndroidPerfStories()
+{
+    std::vector<PipelineBinaryPerfParams> stories;
+    if (!IsAndroid())
+    {
+        return stories;
+    }
+    for (const std::vector<PipelineBinaryPerfParams> &sources :
+         {PipelineBinaryPerfStories(), PipelineBinaryLargePerfStories(),
+          PipelineBinaryPipelineCachePerfStories()})
+    {
+        for (PipelineBinaryPerfParams params : sources)
+        {
+            params.driver                = GLESDriverType::SystemEGL;
+            params.usesPlatformBlobCache = true;
+            // The loader hides EGL_ANGLE_feature_control, which overrides here would need
+            params.eglParameters.enabledFeatureOverrides.clear();
+            params.eglParameters.disabledFeatureOverrides.clear();
+            for (CachePhase phase : kPhases)
+            {
+                params.platformPhase = phase;
+                stories.push_back(params);
+            }
+        }
+    }
     return stories;
 }
 
 ANGLE_INSTANTIATE_TEST_ARRAY(VulkanPipelineBinaryBenchmark, PipelineBinaryPerfStories());
 ANGLE_INSTANTIATE_TEST_ARRAY(VulkanPipelineBinaryLargeBenchmark, PipelineBinaryLargePerfStories());
+ANGLE_INSTANTIATE_TEST_ARRAY(VulkanPipelineBinaryPipelineCacheBenchmark,
+                             PipelineBinaryPipelineCachePerfStories());
+ANGLE_INSTANTIATE_TEST_ARRAY(VulkanPipelineBinaryAndroidBenchmark,
+                             PipelineBinaryAndroidPerfStories());
+// Only Android has stories
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(VulkanPipelineBinaryAndroidBenchmark);
 
 }  // anonymous namespace

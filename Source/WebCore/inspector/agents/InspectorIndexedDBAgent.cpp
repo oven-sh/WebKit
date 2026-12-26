@@ -161,7 +161,7 @@ static Ref<Inspector::Protocol::IndexedDB::KeyPath> keyPathFromIDBKeyPath(const 
     }, [](const Vector<String>& vector) {
         auto array = JSON::ArrayOf<String>::create();
         for (auto& string : vector)
-            array->addItem(string);
+            array->addItem(string.impl());
         auto keyPath = Inspector::Protocol::IndexedDB::KeyPath::create().setType(Inspector::Protocol::IndexedDB::KeyPath::Type::Array).release();
         keyPath->setArray(WTF::move(array));
         return keyPath;
@@ -252,9 +252,10 @@ private:
     const Ref<IndexedDBBackendDispatcherHandler::RequestDatabaseCallback> m_requestCallback;
 };
 
-static RefPtr<IDBKey> idbKeyFromInspectorObject(Ref<JSON::Object>&& key)
+static RefPtr<IDBKey> idbKeyFromInspectorObject(Ref<JSON::Object>&& keyMoveIn)
 {
-    auto typeString = key->getString("type"_s);
+    const Ref key = WTF::move(keyMoveIn);
+    String typeString = key->getString("type"_s);
     if (!typeString)
         return nullptr;
 
@@ -271,7 +272,7 @@ static RefPtr<IDBKey> idbKeyFromInspectorObject(Ref<JSON::Object>&& key)
     }
 
     case Inspector::Protocol::IndexedDB::Key::Type::String: {
-        auto string = key->getString("string"_s);
+        String string = key->getString("string"_s);
         if (!string)
             return nullptr;
         return IDBKey::createString(string);
@@ -575,8 +576,9 @@ static bool getDocumentAndIDBFactoryFromFrameOrSendFailure(LocalFrame* frame, Re
     return true;
 }
     
-void InspectorIndexedDBAgent::requestDatabaseNames(const String& securityOrigin, Ref<RequestDatabaseNamesCallback>&& callback)
+void InspectorIndexedDBAgent::requestDatabaseNames(const String& securityOrigin, Ref<RequestDatabaseNamesCallback>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     auto frame = frameForSecurityOrigin(securityOrigin);
     if (!frame) {
         callback->sendFailure(frame.error());
@@ -594,14 +596,15 @@ void InspectorIndexedDBAgent::requestDatabaseNames(const String& securityOrigin,
 
         Ref<JSON::ArrayOf<String>> databaseNameArray = JSON::ArrayOf<String>::create();
         for (auto& databaseName : databaseNames)
-            databaseNameArray->addItem(databaseName);
+            databaseNameArray->addItem(databaseName.impl());
 
         callback->sendSuccess(WTF::move(databaseNameArray));
     });
 }
 
-void InspectorIndexedDBAgent::requestDatabase(const String& securityOrigin, const String& databaseName, Ref<RequestDatabaseCallback>&& callback)
+void InspectorIndexedDBAgent::requestDatabase(const String& securityOrigin, const String& databaseName, Ref<RequestDatabaseCallback>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     auto frame = frameForSecurityOrigin(securityOrigin);
     if (!frame) {
         callback->sendFailure(frame.error());
@@ -617,8 +620,10 @@ void InspectorIndexedDBAgent::requestDatabase(const String& securityOrigin, cons
     databaseLoader->start(idbFactory, protect(document->securityOrigin()).ptr(), databaseName);
 }
 
-void InspectorIndexedDBAgent::requestData(const String& securityOrigin, const String& databaseName, const String& objectStoreName, const String& indexName, int skipCount, int pageSize, RefPtr<JSON::Object>&& keyRange, Ref<RequestDataCallback>&& callback)
+void InspectorIndexedDBAgent::requestData(const String& securityOrigin, const String& databaseName, const String& objectStoreName, const String& indexName, int skipCount, int pageSize, RefPtr<JSON::Object>&& keyRangeMoveIn, Ref<RequestDataCallback>&& callbackMoveIn)
 {
+    const RefPtr keyRange = WTF::move(keyRangeMoveIn);
+    Ref callback = WTF::move(callbackMoveIn);
     auto frame = frameForSecurityOrigin(securityOrigin);
     if (!frame) {
         callback->sendFailure(frame.error());
@@ -727,8 +732,9 @@ private:
 
 } // anonymous namespace
 
-void InspectorIndexedDBAgent::clearObjectStore(const String& securityOrigin, const String& databaseName, const String& objectStoreName, Ref<ClearObjectStoreCallback>&& callback)
+void InspectorIndexedDBAgent::clearObjectStore(const String& securityOrigin, const String& databaseName, const String& objectStoreName, Ref<ClearObjectStoreCallback>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     auto frame = frameForSecurityOrigin(securityOrigin);
     if (!frame) {
         callback->sendFailure(frame.error());

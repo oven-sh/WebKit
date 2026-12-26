@@ -27,8 +27,8 @@
 
 #include <WebCore/BackForwardFrameItemIdentifier.h>
 #include <WebCore/BackForwardItemIdentifier.h>
-#include <WebCore/BackForwardItemIdentifier.h>
 #include <WebCore/ProcessIdentifier.h>
+#include <WebCore/SecurityOriginData.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/Forward.h>
 #include <wtf/HashSet.h>
@@ -37,7 +37,12 @@
 #include <wtf/RunLoop.h>
 #include <wtf/SwiftBridging.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/URL.h>
 #include <wtf/Vector.h>
+
+namespace API {
+class WebsitePolicies;
+}
 
 namespace WebKit {
 
@@ -70,8 +75,17 @@ public:
     bool hasCachedChildren() const { return !m_cachedChildren.isEmpty(); }
     void setCachedChildren(Vector<Ref<WebFrameProxy>>&&);
 
+    const std::optional<std::pair<URL, WebCore::SecurityOriginData>>& mainFrameURLAndOrigin() const LIFETIME_BOUND { return m_mainFrameURLAndOrigin; }
+    void setMainFrameURLAndOrigin(URL&& url, WebCore::SecurityOriginData&& origin) { m_mainFrameURLAndOrigin = { { WTF::move(url), WTF::move(origin) } }; }
+
     bool isCachedInPlace() const { return !!m_mainFrameProcess; }
     void setMainFrameProcess(FrameProcess&);
+
+    API::WebsitePolicies* websitePolicies() const LIFETIME_BOUND { return m_websitePolicies.get(); }
+    void setWebsitePolicies(RefPtr<API::WebsitePolicies>&&);
+
+    bool contentExtensionsDisabledByReload() const { return m_contentExtensionsDisabledByReload; }
+    void setContentExtensionsDisabledByReload(bool disabled) { m_contentExtensionsDisabledByReload = disabled; }
 
     std::pair<Vector<Ref<WebFrameProxy>>, Vector<Ref<WebProcessProxy>>> takeForRestoration();
 
@@ -93,7 +107,10 @@ private:
     RefPtr<SuspendedPageProxy> m_suspendedPage;
     RefPtr<FrameProcess> m_mainFrameProcess;
     Vector<Ref<WebFrameProxy>> m_cachedChildren;
+    std::optional<std::pair<URL, WebCore::SecurityOriginData>> m_mainFrameURLAndOrigin;
     RunLoop::Timer m_expirationTimer;
+    RefPtr<API::WebsitePolicies> m_websitePolicies;
+    bool m_contentExtensionsDisabledByReload { false };
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refWebBackForwardCacheEntry, derefWebBackForwardCacheEntry);
 
 } // namespace WebKit

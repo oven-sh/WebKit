@@ -28,6 +28,8 @@
 
 #import "DrawingArea.h"
 #import "EditorState.h"
+#import "FindController.h"
+#import "FindMatchRectsCollector.h"
 #import "GPUProcessConnection.h"
 #import "InsertTextOptions.h"
 #import "InteractionInformationAtPosition.h"
@@ -52,6 +54,7 @@
 #import "VisibleContentRectUpdateInfo.h"
 #import "WKAccessibilityWebPageObjectBase.h"
 #import "WebEventConversion.h"
+#import "WebFoundTextRangeController.h"
 #import "WebFrame.h"
 #import "WebImage.h"
 #import "WebMouseEvent.h"
@@ -85,6 +88,7 @@
 #import <WebCore/DocumentQuirks.h>
 #import <WebCore/DocumentView.h>
 #import <WebCore/DragImage.h>
+#import <WebCore/Editing.h>
 #import <WebCore/EditingHTMLConverter.h>
 #import <WebCore/EditingInlines.h>
 #import <WebCore/Editor.h>
@@ -100,11 +104,13 @@
 #import <WebCore/HTMLAnchorElement.h>
 #import <WebCore/HTMLAreaElement.h>
 #import <WebCore/HTMLBodyElement.h>
+#import <WebCore/HTMLElement.h>
 #import <WebCore/HTMLFrameOwnerElement.h>
 #import <WebCore/HTMLIFrameElement.h>
 #import <WebCore/HTMLImageElement.h>
 #import <WebCore/HTMLLabelElement.h>
 #import <WebCore/HTMLMediaElement.h>
+#import <WebCore/HTMLModelElement.h>
 #import <WebCore/HTMLOListElement.h>
 #import <WebCore/HTMLPlugInElement.h>
 #import <WebCore/HTMLSelectElement.h>
@@ -142,14 +148,18 @@
 #import <WebCore/RemoteFrameGeometryTransformer.h>
 #import <WebCore/RemoteFrameView.h>
 #import <WebCore/RemoteUserInputEventData.h>
+#import <WebCore/RenderBlock.h>
 #import <WebCore/RenderBox.h>
 #import <WebCore/RenderBoxInlines.h>
 #import <WebCore/RenderElement.h>
 #import <WebCore/RenderLayer.h>
+#import <WebCore/RenderObjectInlines.h>
+#import <WebCore/RenderView.h>
 #import <WebCore/RenderedDocumentMarker.h>
 #import <WebCore/SVGImage.h>
 #import <WebCore/Settings.h>
 #import <WebCore/StylePropertiesInlines.h>
+#import <WebCore/TextControlInnerElements.h>
 #import <WebCore/TextIterator.h>
 #import <WebCore/TextPlaceholderElement.h>
 #import <WebCore/UTIRegistry.h>
@@ -306,17 +316,14 @@ void WebPage::platformDidReceiveLoadParameters(const LoadParameters& parameters)
     m_dataDetectionReferenceDate = parameters.dataDetectionReferenceDate;
 }
 
-void WebPage::requestActiveNowPlayingSessionInfo(CompletionHandler<void(bool, WebCore::NowPlayingInfo&&)>&& completionHandler)
+void WebPage::requestActiveNowPlayingSessionInfo(CompletionHandler<void(bool, std::optional<WebCore::NowPlayingInfo>&&, WebCore::NowPlayingSelectionState&&)>&& completionHandler)
 {
-    if (RefPtr manager = mediaSessionManagerIfExists()) {
-        if (auto nowPlayingInfo = manager->nowPlayingInfo()) {
-            bool registeredAsNowPlayingApplication = manager->registeredAsNowPlayingApplication();
-            completionHandler(registeredAsNowPlayingApplication, WTF::move(*nowPlayingInfo));
-            return;
-        }
-    }
+    RefPtr manager = mediaSessionManagerIfExists();
+    if (!manager)
+        return completionHandler(false, std::nullopt, { });
 
-    completionHandler(false, { });
+    // Cached info, as without site isolation. Fresh state, so the UI process can rank this reply against other processes.
+    completionHandler(manager->registeredAsNowPlayingApplication(), manager->nowPlayingInfo(), manager->nowPlayingSelectionState());
 }
 
 #if ENABLE(PDF_PLUGIN)
@@ -560,8 +567,9 @@ void WebPage::dictationAlternativesAtSelection(CompletionHandler<void(Vector<Dic
     completion(WTF::move(contexts));
 }
 
-void WebPage::clearDictationAlternatives(Vector<DictationContext>&& contexts)
+void WebPage::clearDictationAlternatives(Vector<DictationContext>&& contextsMoveIn)
 {
+    const auto contexts = WTF::move(contextsMoveIn);
     RefPtr frame = corePage()->focusController().focusedOrMainFrame();
     if (!frame)
         return;
@@ -572,7 +580,7 @@ void WebPage::clearDictationAlternatives(Vector<DictationContext>&& contexts)
 
     HashSet<DictationContext> setOfContextsToRemove;
     setOfContextsToRemove.reserveInitialCapacity(contexts.size());
-    for (auto context : borrow(contexts))
+    for (auto context : contexts)
         setOfContextsToRemove.add(context);
 
     auto documentRange = makeRangeSelectingNodeContents(*document);
@@ -857,7 +865,16 @@ WebPaymentCoordinator* WebPage::paymentCoordinator()
 void WebPage::getContentsAsAttributedString(CompletionHandler<void(const WebCore::AttributedString&)>&& completionHandler)
 {
     RefPtr localFrame = corePage()->localMainFrame();
-    completionHandler(localFrame ? attributedString(makeRangeSelectingNodeContents(*protect(localFrame->document())), IgnoreUserSelectNone::No) : AttributedString { });
+    if (!localFrame)
+        return completionHandler(AttributedString { });
+
+    auto range = makeRangeSelectingNodeContents(*protect(localFrame->document()));
+    if (!localFrame->tree().containsRemoteFrame())
+        return completionHandler(attributedString(range, IgnoreUserSelectNone::No));
+
+    auto string = attributedString(range, IgnoreUserSelectNone::No, MarkRemoteFrameContentPositions::Yes);
+    auto remoteFrameContent = attributedStringsForRemoteFrames(localFrame->frameID(), { localFrame->frameID() });
+    completionHandler(AttributedString::fromNSAttributedString(attributedStringByReplacingRemoteFrameMarkers(string.nsAttributedString(), remoteFrameContent)));
 }
 
 void WebPage::getSelectionAsAttributedStringForTesting(CompletionHandler<void(const WebCore::AttributedString&)>&& completionHandler)
@@ -973,6 +990,37 @@ static void convertContentToMainFrameView(const LocalFrameView& view, Vector<Sel
         geometry.setQuad(view.contentsToMainFrameView(geometry.quad()));
 }
 
+static std::optional<IntRect> overflowClipRectForSelection(const VisibleSelection& selection)
+{
+    auto range = selection.range();
+    if (!range)
+        return std::nullopt;
+
+    CheckedPtr enclosingLayer = computeEnclosingLayer(*range).enclosingLayer;
+    if (!enclosingLayer)
+        return std::nullopt;
+
+    CheckedRef renderer = enclosingLayer->renderer();
+    std::optional<IntRect> clipRect;
+    CheckedPtr<RenderBoxModelObject> containingBlock = dynamicDowncast<RenderBlock>(renderer);
+    if (!containingBlock)
+        containingBlock = renderer->containingBlock();
+    for (; containingBlock && !is<RenderView>(*containingBlock); containingBlock = containingBlock->containingBlock()) {
+        if (!containingBlock->hasNonVisibleOverflow())
+            continue;
+
+        // Inline boxes don't clip their overflow, so this is a block.
+        CheckedRef block = downcast<RenderBlock>(*containingBlock);
+
+        auto blockClipRect = enclosingIntRect(block->localToAbsoluteQuad(FloatQuad { block->overflowClipRect({ }) }).boundingBox());
+        if (clipRect)
+            clipRect->intersect(blockClipRect);
+        else
+            clipRect = blockClipRect;
+    }
+    return clipRect;
+}
+
 void WebPage::getPlatformEditorStateCommon(LocalFrame& frame, EditorState& result) const
 {
     if (!result.hasPostLayoutAndVisualData())
@@ -1057,15 +1105,28 @@ void WebPage::getPlatformEditorStateCommon(LocalFrame& frame, EditorState& resul
     RefPtr enclosingFormControl = enclosingTextFormControl(selection.start());
     if (RefPtr editableRootOrFormControl = enclosingFormControl.get() ?: selection.rootEditableElement()) {
         postLayoutData.selectionIsTransparentOrFullyClipped = result.isContentEditable && isTransparentOrFullyClipped(*editableRootOrFormControl);
-#if PLATFORM(IOS_FAMILY)
-        result.visualData->editableRootBounds = rootViewInteractionBounds(Ref { *editableRootOrFormControl });
-#endif
+        visualData.editableRootBounds = rootViewInteractionBounds(Ref { *editableRootOrFormControl });
     } else if (result.selectionType == WebCore::SelectionType::Range)
         postLayoutData.selectionIsTransparentOrFullyClipped = selectionIsTransparentOrFullyClipped(selection);
 
 #if PLATFORM(IOS_FAMILY)
-    if (enclosingFormControl || !m_page->settings().selectionHonorsOverflowScrolling())
-        result.visualData->selectionClipRect = result.visualData->editableRootBounds;
+    bool selectionHonorsOverflowScrolling = m_page->settings().selectionHonorsOverflowScrolling();
+#else
+    bool selectionHonorsOverflowScrolling = false;
+#endif
+    if (enclosingFormControl || !selectionHonorsOverflowScrolling)
+        visualData.selectionClipRect = visualData.editableRootBounds;
+
+#if PLATFORM(MAC)
+    // Nothing on macOS moves selection UI along with an overflow scroller, so clip it to the scrollers
+    // that enclose the selection.
+    if (auto overflowClipRect = overflowClipRectForSelection(selection)) {
+        auto overflowClipRectInRootView = view->contentsToRootView(*overflowClipRect);
+        if (visualData.selectionClipRect.isEmpty())
+            visualData.selectionClipRect = overflowClipRectInRootView;
+        else
+            visualData.selectionClipRect.intersect(overflowClipRectInRootView);
+    }
 #endif
 
     bool startNodeIsInsideFixedPosition = false;
@@ -1090,6 +1151,36 @@ void WebPage::getPlatformEditorStateCommon(LocalFrame& frame, EditorState& resul
     }
 
     postLayoutData.insideFixedPosition = startNodeIsInsideFixedPosition || endNodeIsInsideFixedPosition;
+}
+
+void WebPage::clipAndMapSelectionClipRectsForSubframe(LocalFrame& frame, EditorState& result) const
+{
+    if (!result.hasVisualData())
+        return;
+
+    RefPtr view = frame.view();
+    RefPtr localRootView = frame.rootFrame().view();
+    if (frame.rootFrame().isMainFrame() || !view || !localRootView)
+        return;
+
+    auto& visualData = *result.visualData;
+    auto frameClipRect = view->convertToRootView(IntRect { { }, view->size() });
+    for (RefPtr ancestor = dynamicDowncast<LocalFrameView>(view->parent()); ancestor; ancestor = dynamicDowncast<LocalFrameView>(ancestor->parent()))
+        frameClipRect.intersect(ancestor->convertToRootView(IntRect { { }, ancestor->size() }));
+#if !PLATFORM(MAC)
+    if (auto overflowClipRect = overflowClipRectForSelection(frame.selection().selection()))
+        frameClipRect.intersect(view->contentsToRootView(*overflowClipRect));
+#endif
+    if (visualData.selectionClipRect.isEmpty())
+        visualData.selectionClipRect = frameClipRect;
+    else
+        visualData.selectionClipRect.intersect(frameClipRect);
+
+    auto convertRect = [&](IntRect& rect) {
+        rect = roundedIntRect(localRootView->convertToRootViewAcrossIsolatedFrames(FloatRect { rect }));
+    };
+    convertRect(visualData.selectionClipRect);
+    convertRect(visualData.editableRootBounds);
 }
 
 void WebPage::getPDFFirstPageSize(WebCore::FrameIdentifier frameID, CompletionHandler<void(WebCore::FloatSize)>&& completionHandler)
@@ -1243,6 +1334,23 @@ void WebPage::insertMultiRepresentationHEIC(std::span<const uint8_t> data, const
 }
 #endif
 
+#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+static bool isLowEntropyQueryParameter(StringView key, StringView value, StringView rawParameter)
+{
+    if (value.length() != 3 || !value.containsOnly<isASCIIDigit>())
+        return false;
+
+    if (rawParameter.length() != key.length() + 1 + value.length()
+        || !rawParameter.startsWith(key)
+        || rawParameter[key.length()] != '='
+        || !rawParameter.endsWith(value))
+        return false;
+
+    constexpr auto base = 10;
+    return !!WTF::parseInteger<uint8_t>(value, base, WTF::ParseIntegerWhitespacePolicy::Disallow);
+}
+#endif
+
 std::pair<URL, DidFilterLinkDecoration> WebPage::applyLinkDecorationFilteringWithResult(const URL& url, LinkDecorationFilteringTrigger trigger)
 {
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
@@ -1290,13 +1398,13 @@ std::pair<URL, DidFilterLinkDecoration> WebPage::applyLinkDecorationFilteringWit
         bool isCrossSiteNavigation = !sourceDomain.isEmpty() && !sourceDomain.matches(url);
         auto consistencyLevel = document->quirks().consistentQueryParameterFilteringLevel(document->url(), url);
         if (isCrossSiteNavigation && consistencyLevel == ConsistentQueryParameterFilteringLevel::High) {
-            auto removedParameters = WTF::removeQueryParameters(sanitizedURL, [](auto&, auto&) {
+            const Vector removedParameters = WTF::removeQueryParameters(sanitizedURL, [](StringImpl*, StringImpl*, StringView) {
                 return true;
             });
             if (!removedParameters.isEmpty()) {
                 send(Messages::WebPageProxy::DidApplyLinkDecorationFiltering(url, sanitizedURL));
-                auto removedParametersString = makeStringByJoining(borrow(removedParameters).get(), ", "_s);
-                WEBPAGE_RELEASE_LOG(ResourceLoadStatistics, "applyLinkDecorationFilteringWithResult: Removed all query parameters after cross-site navigation: %s", makeUTF8CString(removedParametersString));
+                auto removedParametersString = makeStringByJoining(borrow(removedParameters).get(), ", "_si);
+                WEBPAGE_RELEASE_LOG(ResourceLoadStatistics, "applyLinkDecorationFilteringWithResult: Removed all query parameters after cross-site navigation: %s", removedParametersString);
             }
             return { sanitizedURL, removedParameters.isEmpty() ? DidFilterLinkDecoration::No : DidFilterLinkDecoration::Yes };
         }
@@ -1305,13 +1413,14 @@ std::pair<URL, DidFilterLinkDecoration> WebPage::applyLinkDecorationFilteringWit
     }
 
     bool allowLowEntropyException = !(hasOptedInToLinkDecorationFiltering || needsConsistentQueryParameterFiltering);
-    const Vector removedParameters = WTF::removeQueryParameters(sanitizedURL, [&](auto& key, auto& value) {
-        auto it = m_internals->linkDecorationFilteringData.find(key);
-        if (it == m_internals->linkDecorationFilteringData.end())
+    HashSet<String> keysWithLowEntropyException;
+    const Vector removedParameters = WTF::removeQueryParameters(sanitizedURL, [&](StringImpl* key, StringImpl* value, StringView rawParameter) {
+        Borrow linkDecorationFilteringData { m_internals->linkDecorationFilteringData };
+        auto it = linkDecorationFilteringData->find(key);
+        if (it == linkDecorationFilteringData->end())
             return false;
 
-        constexpr auto base = 10;
-        if (value.length() == 3 && allowLowEntropyException && WTF::parseInteger<uint8_t>(value, base, WTF::ParseIntegerWhitespacePolicy::Disallow))
+        if (allowLowEntropyException && isLowEntropyQueryParameter(key, value, rawParameter) && keysWithLowEntropyException.add(key).isNewEntry)
             return false;
 
         const auto& conditionals = it->value;
@@ -1330,8 +1439,8 @@ std::pair<URL, DidFilterLinkDecoration> WebPage::applyLinkDecorationFilteringWit
     if (trigger != LinkDecorationFilteringTrigger::Unspecified) {
         if (trigger == LinkDecorationFilteringTrigger::Navigation)
             send(Messages::WebPageProxy::DidApplyLinkDecorationFiltering(url, sanitizedURL));
-        auto removedParametersString = makeStringByJoining(removedParameters, ", "_s);
-        WEBPAGE_RELEASE_LOG(ResourceLoadStatistics, "applyLinkDecorationFilteringWithResult: Blocked known tracking query parameters: %s", makeUTF8CString(removedParametersString));
+        auto removedParametersString = makeStringByJoining(removedParameters, ", "_si);
+        WEBPAGE_RELEASE_LOG(ResourceLoadStatistics, "applyLinkDecorationFilteringWithResult: Blocked known tracking query parameters: %s", removedParametersString);
     }
 
     return { sanitizedURL, DidFilterLinkDecoration::Yes };
@@ -1340,27 +1449,179 @@ std::pair<URL, DidFilterLinkDecoration> WebPage::applyLinkDecorationFilteringWit
 #endif
 }
 
-URL WebPage::allowedQueryParametersForAdvancedPrivacyProtections(const URL& url)
-{
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
-    if (m_internals->allowedQueryParametersForAdvancedPrivacyProtections.isEmpty()) {
-        RELEASE_LOG_ERROR(ResourceLoadStatistics, "Unable to hide query parameters from script (missing data)");
-        return url;
+
+enum class LinkComponentPatternMatch : bool { WholeValue, AnyPart };
+
+static bool matchesLinkComponentPattern(const String& pattern, StringView value, LinkComponentPatternMatch match = LinkComponentPatternMatch::WholeValue)
+{
+    if (pattern.isEmpty())
+        return true;
+
+    // Whole-value patterns are anchored when compiled.
+    bool isWholeValue = match == LinkComponentPatternMatch::WholeValue;
+    static MainRunLoopNeverDestroyed<HashMap<String, RetainPtr<NSRegularExpression>>> compiledPatterns;
+    auto cacheKey = makeString(isWholeValue ? "W:"_s : "P:"_s, pattern);
+    auto it = compiledPatterns->find(cacheKey);
+    if (it == compiledPatterns->end()) {
+        auto source = isWholeValue ? makeString("\\A(?:"_s, pattern, ")\\z"_s) : pattern;
+        RetainPtr expression = [NSRegularExpression regularExpressionWithPattern:source.createNSString().get() options:0 error:nil];
+        it = compiledPatterns->add(cacheKey, WTF::move(expression)).iterator;
     }
 
-    if (!url.hasQuery() && !url.hasFragmentIdentifier())
+    RetainPtr expression = it->value;
+    if (!expression)
+        return false;
+
+    RetainPtr string = value.createNSString();
+    return [expression firstMatchInString:string.get() options:0 range:NSMakeRange(0, [string length])];
+}
+
+// The labels left of the registrable domain. For "login.abc.x.com" on x.com this is "login.abc".
+static StringView linkComponentSubdomains(StringView host, const RegistrableDomain& domain)
+{
+    StringView registrableDomain = domain.string();
+    if (host.length() <= registrableDomain.length() + 1 || !host.endsWithIgnoringASCIICase(registrableDomain) || host[host.length() - registrableDomain.length() - 1] != '.')
+        return { };
+    return host.left(host.length() - registrableDomain.length() - 1);
+}
+
+// `index` is 1-based, counting from the leftmost label.
+static StringView linkComponentSubdomainLabel(StringView subdomains, unsigned index)
+{
+    unsigned current = 0;
+    for (auto label : subdomains.splitAllowingEmptyEntries('.')) {
+        if (++current == index)
+            return label;
+    }
+    return { };
+}
+
+// `index` is 1-based.
+static StringView linkComponentPathSegment(StringView path, unsigned index)
+{
+    if (path.startsWith('/'))
+        path = path.substring(1);
+
+    unsigned current = 0;
+    for (auto segment : path.splitAllowingEmptyEntries('/')) {
+        if (++current == index)
+            return segment;
+    }
+    return { };
+}
+
+// The domain is the registrable domain of the URL.
+static bool urlMatchesDocumentURLMutationConstraints(const DocumentURLMutationURLConstraints& constraints, const URL& url, const RegistrableDomain& domain)
+{
+    if (constraints.domain && *constraints.domain != domain)
+        return false;
+
+    if (constraints.subdomain.isEmpty() && constraints.path.isEmpty())
+        return true;
+
+    // When both a subdomain and a path are given, seeing either one is enough.
+    if (!constraints.subdomain.isEmpty()) {
+        for (auto label : linkComponentSubdomains(url.host(), domain).splitAllowingEmptyEntries('.')) {
+            if (equalIgnoringASCIICase(label, constraints.subdomain))
+                return true;
+        }
+    }
+    return !constraints.path.isEmpty() && url.path().contains(StringView { constraints.path });
+}
+
+static bool linkComponentRuleAppliesToURL(const DocumentURLMutationData& rule, const URL& url, const RegistrableDomain& domain, const URL& sourceURL, const RegistrableDomain& sourceDomain)
+{
+    if (!urlMatchesDocumentURLMutationConstraints(rule.documentURL, url, domain))
+        return false;
+
+    if (rule.sourceURL.isEmpty())
+        return true;
+
+    // A rule with source constraints only applies when the navigation source is known.
+    return !sourceDomain.isEmpty() && urlMatchesDocumentURLMutationConstraints(rule.sourceURL, sourceURL, sourceDomain);
+}
+
+#endif // ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+
+URL WebPage::adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL& url, const URL& navigationSourceURL)
+{
+#if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+    bool hasAllowedQueryParameters = !m_internals->allowedQueryParametersForAdvancedPrivacyProtections.isEmpty();
+    if (!hasAllowedQueryParameters)
+        RELEASE_LOG_ERROR(ResourceLoadStatistics, "Unable to hide query parameters from script (missing data)");
+
+    Borrow linkComponentRules = m_internals->documentURLMutationData;
+    if (!hasAllowedQueryParameters && linkComponentRules->isEmpty())
+        return url;
+
+    if (!url.hasQuery() && !url.hasFragmentIdentifier() && linkComponentRules->isEmpty())
         return url;
 
     auto sanitizedURL = url;
+    auto domain = RegistrableDomain { url };
+    // Computed once, rather than for each rule.
+    RegistrableDomain navigationSourceDomain { navigationSourceURL };
 
-    auto allowedParameters = m_internals->allowedQueryParametersForAdvancedPrivacyProtections.get(RegistrableDomain { sanitizedURL });
+    // Rules are evaluated against the original URL, so that hiding one component can't affect the matching of another.
+    bool shouldHidePath = false;
+    bool shouldHideSubdomains = false;
+    bool shouldHideFragment = false;
+    if (!domain.isEmpty()) {
+        for (const auto& rule : linkComponentRules) {
+            if (!linkComponentRuleAppliesToURL(rule, url, domain, navigationSourceURL, navigationSourceDomain))
+                continue;
 
-    if (!allowedParameters.contains("#"_s))
+            switch (rule.component) {
+            case LinkComponent::Query:
+                break;
+            case LinkComponent::Path:
+                if (auto segment = linkComponentPathSegment(url.path(), rule.index); !segment.isEmpty() && matchesLinkComponentPattern(rule.pattern, segment))
+                    shouldHidePath = true;
+                break;
+            case LinkComponent::Subdomain:
+                if (auto label = linkComponentSubdomainLabel(linkComponentSubdomains(url.host(), domain), rule.index); !label.isEmpty() && matchesLinkComponentPattern(rule.pattern, label))
+                    shouldHideSubdomains = true;
+                break;
+            case LinkComponent::Fragment:
+                if (auto fragment = url.fragmentIdentifier(); !fragment.isEmpty() && matchesLinkComponentPattern(rule.pattern, fragment, LinkComponentPatternMatch::AnyPart))
+                    shouldHideFragment = true;
+                break;
+            }
+        }
+    }
+
+    HashSet<String> allowedParameters;
+    if (hasAllowedQueryParameters) {
+        allowedParameters = m_internals->allowedQueryParametersForAdvancedPrivacyProtections.get(domain);
+        if (!allowedParameters.contains("#"_s))
+            sanitizedURL.removeFragmentIdentifier();
+    }
+
+    if (url.hasQuery()) {
+        // A parameter is hidden if it isn't allowed, or if a query rule names it.
+        WTF::removeQueryParameters(sanitizedURL, [&](StringImpl* key, StringImpl* value, StringView) {
+            if (hasAllowedQueryParameters && !allowedParameters.contains(key))
+                return true;
+
+            return linkComponentRules->containsIf([&](const auto& rule) {
+                return rule.component == LinkComponent::Query
+                    && rule.queryParameter == key
+                    && linkComponentRuleAppliesToURL(rule, url, domain, navigationSourceURL, navigationSourceDomain)
+                    && matchesLinkComponentPattern(rule.pattern, value);
+            });
+        });
+    }
+
+    if (shouldHidePath || shouldHideSubdomains || shouldHideFragment)
+        WEBPAGE_RELEASE_LOG(ResourceLoadStatistics, "Hiding link components from script (path: %d, subdomains: %d, fragment: %d)", shouldHidePath, shouldHideSubdomains, shouldHideFragment);
+
+    if (shouldHidePath)
+        sanitizedURL.setPath("/"_s);
+    if (shouldHideSubdomains)
+        sanitizedURL.setHost(domain.string());
+    if (shouldHideFragment)
         sanitizedURL.removeFragmentIdentifier();
-
-    WTF::removeQueryParameters(sanitizedURL, [&](auto& key, auto&) {
-        return !allowedParameters.contains(key);
-    });
 
     return sanitizedURL;
 #else
@@ -1368,13 +1629,14 @@ URL WebPage::allowedQueryParametersForAdvancedPrivacyProtections(const URL& url)
 #endif
 }
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-void WebPage::setMediaPlaybackEnvironment(const String& environment)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+void WebPage::setMediaPlaybackEnvironment(const String& environment, const String& environmentURL)
 {
     m_mediaPlaybackEnvironment = environment;
+    m_mediaPlaybackEnvironmentURL = environmentURL;
     assertIsMainRunLoop();
     if (RefPtr gpuProcessConnection = WebProcess::singleton().existingGPUProcessConnection())
-        gpuProcessConnection->setMediaPlaybackEnvironment(identifier(), environment);
+        gpuProcessConnection->setMediaPlaybackEnvironment(identifier(), environment, environmentURL);
 }
 
 void WebPage::setDisplayCaptureEnvironment(const String& environment)
@@ -1387,10 +1649,11 @@ void WebPage::setDisplayCaptureEnvironment(const String& environment)
 #endif
 
 #if ENABLE(WRITING_TOOLS)
-void WebPage::willBeginWritingToolsSession(const std::optional<WebCore::WritingTools::Session>& session, Vector<WebCore::JSHandleIdentifier>&& preservedNodeIdentifiers, CompletionHandler<void(const Vector<WebCore::WritingTools::Context>&)>&& completionHandler)
+void WebPage::willBeginWritingToolsSession(const std::optional<WebCore::WritingTools::Session>& session, Vector<WebCore::JSHandleIdentifier>&& preservedNodeIdentifiersMoveIn, CompletionHandler<void(const Vector<WebCore::WritingTools::Context>&)>&& completionHandler)
 {
+    const auto preservedNodeIdentifiers = WTF::move(preservedNodeIdentifiersMoveIn);
     WeakHashSet<Node, WeakPtrImplWithEventTargetData> preservedNodes;
-    for (auto& identifier : borrow(preservedNodeIdentifiers)) {
+    for (auto& identifier : preservedNodeIdentifiers) {
         auto* object = WebKitJSHandle::objectForIdentifier(identifier);
         if (!object)
             continue;
@@ -1645,12 +1908,12 @@ void WebPage::createTextIndicatorForElementWithID(const String& elementID, Compl
 
 void WebPage::createBitmapsFromImageData(Ref<WebCore::SharedBuffer>&& buffer, const Vector<unsigned>& lengths, CompletionHandler<void(Vector<Ref<WebCore::ShareableBitmap>>&&)>&& completionHandler)
 {
-    WebCore::Image::decodeToShareableBitmaps(buffer->span(), borrow(lengths)->span(), WTF::move(completionHandler));
+    WebCore::Image::decodeToShareableBitmaps(Ref { WTF::move(buffer) }->span(), borrow(lengths)->span(), WebCore::ImageRenditionOptions::withoutURL("-[WKWebView _createIconDataFromImageData:withLengths:completionHandler:] takes no URL"_s), WTF::move(completionHandler));
 }
 
 void WebPage::decodeImageData(Ref<WebCore::SharedBuffer>&& buffer, std::optional<WebCore::FloatSize> preferredSize, CompletionHandler<void(RefPtr<WebCore::ShareableBitmap>&&)>&& completionHandler)
 {
-    WebCore::Image::decodeToShareableBitmap(buffer->span(), preferredSize, WTF::move(completionHandler));
+    WebCore::Image::decodeToShareableBitmap(Ref { WTF::move(buffer) }->span(), preferredSize, WebCore::ImageRenditionOptions::withoutURL("-[WKWebView _decodeImageData:preferredSize:completionHandler:] takes no URL"_s), WTF::move(completionHandler));
 }
 
 #if HAVE(PDFKIT)
@@ -1924,12 +2187,11 @@ WKAccessibilityWebPageObject* WebPage::accessibilityRemoteObject()
 
 WKAccessibilityWebPageObject* WebPage::ensureRemoteFrameAccessibilityElement(WebCore::FrameIdentifier frameID)
 {
-    auto result = m_remoteFrameAccessibilityElements.ensure(frameID, [&] {
+    return m_remoteFrameAccessibilityElements.ensure(frameID, [&] {
         // The presenting process identifier is corrected by registerRemoteFrameAccessibilityTokens
         // once the UI process binds this frame.
         return createMockAccessibilityElementWithPresenter(0);
-    });
-    return result.iterator->value.get();
+    }).iterator->value.get();
 }
 
 WKAccessibilityWebPageObject* WebPage::accessibilityRemoteObjectForFrame(WebCore::LocalFrame& frame)
@@ -2459,9 +2721,25 @@ void WebPage::willCommitLayerTree(RemoteLayerTreeTransaction& layerTransaction, 
     layerTransaction.setScrollOrigin(frameView->scrollOrigin());
     layerTransaction.setScrollPosition(frameView->scrollPosition());
 
+    findMatchRectsCollector().willCommitLayerTree(layerTransaction, *localRootFrame);
+#if PLATFORM(IOS_FAMILY)
+    findMatchRectsCollector().sendTextIndicatorIfChanged(FindOverlayOwnerType::WebFoundTextRangeController, layerTransaction, *localRootFrame, foundTextRangeController().textIndicatorForFindOverlay(*localRootFrame));
+    findMatchRectsCollector().sendTextIndicatorIfChanged(FindOverlayOwnerType::FindController, layerTransaction, *localRootFrame, findController().textIndicatorForFindOverlay(*localRootFrame));
+#endif
+
     m_pendingThemeColorChange = false;
     m_pendingPageExtendedBackgroundColorChange = false;
     m_pendingSampledPageTopColorChange = false;
+}
+
+void WebPage::setFindMatchRectsAreRequested(FindOverlayOwnerType ownerType, bool matchRectsAreRequested)
+{
+    m_findMatchRectsCollector->setMatchRectsAreRequested(ownerType, matchRectsAreRequested);
+}
+
+void WebPage::setFindMatchRectsNeedUpdate()
+{
+    m_findMatchRectsCollector->setMatchRectsNeedUpdate();
 }
 
 void WebPage::willCommitMainFrameData(MainFrameData& data, const TransactionID& transactionID)
@@ -2525,6 +2803,7 @@ std::optional<EditorState> WebPage::editorStateIfUpdateNeeded()
         editorState = this->editorState();
 
         m_pendingEditorStateUpdateStatus = PendingEditorStateUpdateStatus::NotScheduled;
+        m_pendingEditorStateUpdateIsForSelectionGeometry = false;
         m_needsEditorStateVisualDataUpdate = false;
     }
 
@@ -2834,24 +3113,73 @@ IntRect WebPage::absoluteInteractionBounds(const Node& node)
     return WebCore::absoluteInteractionBounds(*renderer);
 }
 
-static IntRect elementBoundsInFrame(const LocalFrame& frame, const Element& focusedElement)
+static RefPtr<const Element> focusedElementConstraintElement(const Element& focusedElement)
 {
-    WTF::protect(frame.document())->updateLayout(LayoutOptions::IgnorePendingStylesheets);
-
     if (focusedElement.hasTagName(HTMLNames::textareaTag) || focusedElement.hasTagName(HTMLNames::inputTag) || focusedElement.hasTagName(HTMLNames::selectTag))
-        return WebPage::absoluteInteractionBounds(focusedElement);
+        return &focusedElement;
 
     if (RefPtr rootEditableElement = focusedElement.rootEditableElement())
-        return WebPage::absoluteInteractionBounds(*rootEditableElement);
+        return rootEditableElement;
 
-    return { };
+    return nullptr;
 }
+
+#if ENABLE(SPATIAL_PORTAL)
+static bool isInHostedSpatialPortalChild(const Node& node)
+{
+    CheckedPtr renderer = node.renderer();
+    if (!renderer)
+        return false;
+
+    CheckedPtr layer = renderer->enclosingLayer();
+    return layer && layer->enclosingSpatialPortalLayerIfHosted();
+}
+
+static FloatPoint constrainLocalPointInBox(const RenderBox& box, const FloatPoint& localPoint, float inset = 2)
+{
+    FloatRect bounds = box.localInteractionBounds();
+    float minX = bounds.x() + inset;
+    float maxX = bounds.maxX() - inset;
+    float minY = bounds.y() + inset;
+    float maxY = bounds.maxY() - inset;
+
+    FloatPoint constrained = localPoint;
+    if (minX > maxX)
+        constrained.setX(bounds.center().x());
+    else if (localPoint.x() < minX)
+        constrained.setX(minX);
+    else if (localPoint.x() > maxX)
+        constrained.setX(maxX);
+
+    if (minY > maxY)
+        constrained.setY(bounds.center().y());
+    else if (localPoint.y() < minY)
+        constrained.setY(minY);
+    else if (localPoint.y() >= maxY)
+        constrained.setY(maxY);
+
+    return constrained;
+}
+#endif
 
 IntPoint WebPage::constrainPoint(const IntPoint& point, const LocalFrame& frame, const Element& focusedElement)
 {
     ASSERT(&focusedElement.document() == frame.document());
+    WTF::protect(frame.document())->updateLayout(LayoutOptions::IgnorePendingStylesheets);
+
+    RefPtr constraintElement = focusedElementConstraintElement(focusedElement);
+#if ENABLE(SPATIAL_PORTAL)
+    if (constraintElement && isInHostedSpatialPortalChild(*constraintElement)) {
+        if (CheckedPtr box = dynamicDowncast<RenderBox>(constraintElement->renderer())) {
+            FloatPoint localPoint = box->absoluteToLocal(FloatPoint(point), MapCoordinatesMode::UseTransforms);
+            FloatPoint constrainedLocal = constrainLocalPointInBox(*box, localPoint);
+            return roundedIntPoint(box->localToAbsolute(constrainedLocal, MapCoordinatesMode::UseTransforms));
+        }
+    }
+#endif
+
     const int DEFAULT_CONSTRAIN_INSET = 2;
-    IntRect innerFrame = elementBoundsInFrame(frame, focusedElement);
+    IntRect innerFrame = constraintElement ? WebPage::absoluteInteractionBounds(*constraintElement) : IntRect { };
     IntPoint constrainedPoint = point;
 
     int minX = innerFrame.x() + DEFAULT_CONSTRAIN_INSET;
@@ -2875,7 +3203,49 @@ IntPoint WebPage::constrainPoint(const IntPoint& point, const LocalFrame& frame,
 VisiblePosition WebPage::visiblePositionInFocusedNodeForPoint(const LocalFrame& frame, const IntPoint& point, bool isInteractingWithFocusedElement)
 {
     IntPoint adjustedPoint(WTF::protect(frame.view())->rootViewToContents(point));
-    IntPoint constrainedPoint = m_focusedElement && isInteractingWithFocusedElement ? WebPage::constrainPoint(adjustedPoint, frame, WTF::protect(*m_focusedElement)) : adjustedPoint;
+    if (!m_focusedElement || !isInteractingWithFocusedElement)
+        return frame.visiblePositionForPoint(adjustedPoint);
+
+    Ref focusedElement = *m_focusedElement;
+    IntPoint constrainedPoint = WebPage::constrainPoint(adjustedPoint, frame, focusedElement);
+
+#if ENABLE(SPATIAL_PORTAL)
+    if (isInHostedSpatialPortalChild(focusedElement)) {
+        constexpr OptionSet hitType { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::Active, HitTestRequest::Type::AllowVisibleChildFrameContentOnly };
+        HitTestResult result = frame.eventHandler().hitTestResultAtPoint(constrainedPoint, hitType);
+        RefPtr rootEditable = focusedElement->rootEditableElement();
+        if (RefPtr node = result.innerNonSharedNode(); node && (focusedElement->isShadowIncludingInclusiveAncestorOf(node.get()) || (rootEditable && rootEditable->isShadowIncludingInclusiveAncestorOf(node.get())))) {
+            if (CheckedPtr renderer = node->renderer()) {
+                if (auto visiblePosition = renderer->visiblePositionForPoint(result.localPoint(), HitTestSource::User); visiblePosition.isNotNull())
+                    return visiblePosition;
+            }
+        }
+
+        RefPtr<Element> editableTarget;
+        if (RefPtr textControl = dynamicDowncast<HTMLTextFormControlElement>(focusedElement))
+            editableTarget = textControl->innerTextElement();
+        if (!editableTarget) {
+            if (rootEditable)
+                editableTarget = WTF::move(rootEditable);
+            else
+                editableTarget = focusedElement.ptr();
+        }
+
+        if (CheckedPtr targetRenderer = editableTarget ? editableTarget->renderer() : nullptr) {
+            FloatPoint constrainedFloatPoint(constrainedPoint);
+            if (RefPtr constraintElement = focusedElementConstraintElement(focusedElement.get())) {
+                if (CheckedPtr constraintBox = dynamicDowncast<RenderBox>(constraintElement->renderer())) {
+                    FloatPoint localPoint = constraintBox->absoluteToLocal(FloatPoint(adjustedPoint), MapCoordinatesMode::UseTransforms);
+                    constrainedFloatPoint = constraintBox->localToAbsolute(constrainLocalPointInBox(*constraintBox, localPoint), MapCoordinatesMode::UseTransforms);
+                }
+            }
+            FloatPoint targetLocalPoint = targetRenderer->absoluteToLocal(constrainedFloatPoint, MapCoordinatesMode::UseTransforms);
+            if (auto visiblePosition = targetRenderer->visiblePositionForPoint(LayoutPoint(targetLocalPoint), HitTestSource::User); visiblePosition.isNotNull())
+                return visiblePosition;
+        }
+    }
+#endif
+
     return frame.visiblePositionForPoint(constrainedPoint);
 }
 
@@ -2904,12 +3274,6 @@ static void convertPositionInformationToMainFrameCoordinates(const LocalFrameVie
 #if ENABLE(DATA_DETECTION) && PLATFORM(IOS_FAMILY)
     information.dataDetectorBounds = convertRect(information.dataDetectorBounds);
 #endif
-
-    if (information.elementContext)
-        information.elementContext->boundingRect = convertRect(information.elementContext->boundingRect);
-
-    if (information.hostImageOrVideoElementContext)
-        information.hostImageOrVideoElementContext->boundingRect = convertRect(information.hostImageOrVideoElementContext->boundingRect);
 }
 
 std::optional<InteractionInformationAtPosition> WebPage::positionInformation(WebCore::LocalFrame& localRoot, const InteractionInformationRequest& request)
@@ -3174,25 +3538,7 @@ void WebPage::updateSelectionWithExtentPointAndBoundary(WebCore::IntPoint point,
     }
 
 #if PLATFORM(MAC)
-    // AppKit's selection gesture has no edge-autoscroll equivalent to UIKit's `UITextAutoscrolling`,
-    // so the web process owns the decision: start autoscrolling toward `point` while it sits in the
-    // visible-edge band, and stop once the drag returns to the middle. Re-evaluated on every extent
-    // update (including the re-extensions the UI process issues as the page scrolls), so holding near
-    // the edge keeps scrolling and dragging back stops it.
-    //
-    // Capture the drag's first extent as its origin (cleared in `cancelAutoscroll` at gesture begin/end)
-    // and pass it to the edge check, which only autoscrolls once the drag has moved toward an edge by a
-    // threshold - so a selection that merely originates near an edge doesn't scroll. The origin survives
-    // hot-zone enter/exit within a drag because the else branch cancels via the EventHandler, not
-    // `WebPage::cancelAutoscroll`.
-    if (!m_selectionAutoscrollDragOrigin)
-        m_selectionAutoscrollDragOrigin = localPoint;
-
-    if (frame->eventHandler().isPointNearSelectionAutoscrollEdge(localPoint, *m_selectionAutoscrollDragOrigin)) {
-        if (CheckedPtr renderer = rendererForSelectionAutoscroll(*frame))
-            frame->eventHandler().startSelectionAutoscroll(renderer.get(), localPoint);
-    } else
-        frame->eventHandler().cancelSelectionAutoscroll();
+    updateSelectionAutoscroll(*frame, localPoint);
 #endif
 
 #if PLATFORM(IOS_FAMILY)
@@ -3204,6 +3550,409 @@ void WebPage::updateSelectionWithExtentPointAndBoundary(WebCore::IntPoint point,
 #endif // PLATFORM(IOS_FAMILY)
 
     callback(endIsMoving);
+}
+
+static bool insideImageOverlay(const VisiblePosition& position)
+{
+    RefPtr container = position.deepEquivalent().containerNode();
+    return container && ImageOverlay::isInsideOverlay(*container);
+}
+
+static std::optional<SimpleRange> expandForImageOverlay(const SimpleRange& range)
+{
+    VisiblePosition expandedStart(makeContainerOffsetPosition(protect(range.startContainer()), range.startOffset()));
+    VisiblePosition expandedEnd(makeContainerOffsetPosition(protect(range.endContainer()), range.endOffset()));
+
+    for (auto start = expandedStart; insideImageOverlay(start); start = start.previous()) {
+        if (RefPtr container = start.deepEquivalent().containerNode(); is<Text>(container)) {
+            expandedStart = firstPositionInNode(*container).downstream();
+            break;
+        }
+    }
+
+    for (auto end = expandedEnd; insideImageOverlay(end); end = end.next()) {
+        if (RefPtr container = end.deepEquivalent().containerNode(); is<Text>(container)) {
+            expandedEnd = lastPositionInNode(*container).upstream();
+            break;
+        }
+    }
+
+    return makeSimpleRange({ expandedStart, expandedEnd });
+}
+
+struct HostedSpatialPortalChild {
+    Ref<Element> element;
+    RefPtr<Element> portalElement;
+};
+
+static std::optional<HostedSpatialPortalChild> enclosingHostedSpatialPortalChild(const VisibleSelection& selection)
+{
+#if ENABLE(SPATIAL_PORTAL)
+    RefPtr anchorNode = selection.start().anchorNode();
+    if (!anchorNode)
+        anchorNode = selection.anchor().anchorNode();
+    if (!anchorNode)
+        return std::nullopt;
+
+    CheckedPtr renderer = anchorNode->renderer();
+    if (!renderer)
+        return std::nullopt;
+
+    CheckedPtr layer = renderer->enclosingLayer();
+    if (!layer)
+        return std::nullopt;
+
+    CheckedPtr promotedChildLayer = layer->enclosingHostedSpatialPortalChildLayer();
+    if (!promotedChildLayer)
+        return std::nullopt;
+
+    RefPtr promotedChildElement = promotedChildLayer->renderer().element();
+    if (!promotedChildElement)
+        return std::nullopt;
+
+    CheckedPtr portalLayer = layer->enclosingSpatialPortalLayerIfHosted();
+    RefPtr portalElement = portalLayer ? portalLayer->renderer().element() : nullptr;
+    return HostedSpatialPortalChild { promotedChildElement.releaseNonNull(), WTF::move(portalElement) };
+#else
+    UNUSED_PARAM(selection);
+    return std::nullopt;
+#endif
+}
+
+static VisiblePosition fallbackVisiblePositionInSelectionContainer(const VisibleSelection& existingSelection, const Element& promotedChild, const IntPoint& pointInDocument)
+{
+    if (RefPtr editableRoot = existingSelection.rootEditableElement()) {
+        if (CheckedPtr editableRenderer = editableRoot->renderer()) {
+            FloatPoint localPoint = editableRenderer->absoluteToLocal(FloatPoint(pointInDocument), MapCoordinatesMode::UseTransforms);
+            return editableRenderer->visiblePositionForPoint(LayoutPoint(localPoint), HitTestSource::User);
+        }
+    }
+
+    if (CheckedPtr promotedRenderer = promotedChild.renderer()) {
+        FloatPoint localPoint = promotedRenderer->absoluteToLocal(FloatPoint(pointInDocument), MapCoordinatesMode::UseTransforms);
+        return promotedRenderer->visiblePositionForPoint(LayoutPoint(localPoint), HitTestSource::User);
+    }
+
+    return VisiblePosition();
+}
+
+static bool shouldProjectPointOntoHostedPortalChild(const Node* targetNode, const HostedSpatialPortalChild& promotedChild, const VisibleSelection& existingSelection)
+{
+    if (!targetNode)
+        return true;
+    for (RefPtr ancestor = promotedChild.element->parentElementInComposedTree(); ancestor; ancestor = ancestor->parentElementInComposedTree()) {
+        if (targetNode == ancestor)
+            return true;
+        if (ancestor == promotedChild.portalElement)
+            break;
+    }
+#if ENABLE(MODEL_ELEMENT)
+    if (is<HTMLModelElement>(*targetNode))
+        return true;
+#endif
+    if (!HTMLElement::shouldExtendSelectionToTargetNode(*targetNode, existingSelection))
+        return true;
+    return false;
+}
+
+static std::pair<std::optional<SimpleRange>, SelectionWasFlipped> rangeForPointInRootViewCoordinates(LocalFrame& frame, const IntPoint& pointInRootViewCoordinates, bool baseIsStart, bool selectionFlippingEnabled)
+{
+    VisibleSelection existingSelection = frame.selection().selection();
+    VisiblePosition selectionStart = existingSelection.visibleStart();
+    VisiblePosition selectionEnd = existingSelection.visibleEnd();
+
+    RefPtr frameView = frame.view();
+    if (!frameView)
+        return { std::nullopt, SelectionWasFlipped::No };
+
+    // Constrain the drag point (in this frame's root-view coordinates) to the visible viewport so the
+    // selection can't be extended outside it. For a frame whose local root is the main frame, use the main
+    // frame's unobscured content rect, and otherwise this frame's own. Either is converted to root-view
+    // coordinates: the two only coincide where the main frame's scrolling is delegated to a native scroll
+    // view, and clamping against a contents-space rect would fold the scroll offset into the point, which
+    // rootViewToContents would then apply a second time.
+    RefPtr localMainFrame = frame.rootFrame().isMainFrame() ? frame.localMainFrame() : nullptr;
+    RefPtr<LocalFrameView> viewToConstrainWithin = localMainFrame ? localMainFrame->view() : frameView.get();
+    auto viewportToConstrainWithin = viewToConstrainWithin->contentsToRootView(viewToConstrainWithin->unobscuredContentRect());
+    auto pointInDocument = frameView->rootViewToContents(pointInRootViewCoordinates.constrainedWithin(viewportToConstrainWithin));
+    auto promotedChild = enclosingHostedSpatialPortalChild(existingSelection);
+
+    // A hosted spatial portal child may be rotated in 3D, so its text baseline is not
+    // axis-aligned in document coordinates; clamping pointInDocument against an axis-aligned
+    // startY/endY would push points off rotated lines. Logical-order non-flipping is still
+    // enforced below via `flipSelection && !selectionFlippingEnabled`.
+    if (!selectionFlippingEnabled && !promotedChild) {
+        RefPtr node = selectionStart.deepEquivalent().containerNode();
+        if (node && node->renderStyle() && node->renderStyle()->writingMode().isVertical()) {
+            if (baseIsStart) {
+                int startX = selectionStart.absoluteCaretBounds().center().x();
+                if (pointInDocument.x() > startX)
+                    pointInDocument.setX(startX);
+            } else {
+                int endX = selectionEnd.absoluteCaretBounds().center().x();
+                if (pointInDocument.x() < endX)
+                    pointInDocument.setX(endX);
+            }
+        } else {
+            if (baseIsStart) {
+                int startY = selectionStart.absoluteCaretBounds().center().y();
+                if (pointInDocument.y() < startY)
+                    pointInDocument.setY(startY);
+            } else {
+                int endY = selectionEnd.absoluteCaretBounds().center().y();
+                if (pointInDocument.y() > endY)
+                    pointInDocument.setY(endY);
+            }
+        }
+    }
+
+    auto hitTest = frame.eventHandler().hitTestResultAtPoint(pointInDocument, {
+        HitTestRequest::Type::ReadOnly,
+        HitTestRequest::Type::Active,
+        HitTestRequest::Type::AllowVisibleChildFrameContentOnly,
+    });
+
+    RefPtr targetNode = hitTest.targetNode();
+    bool projectOntoPromotedChild = promotedChild && shouldProjectPointOntoHostedPortalChild(targetNode.get(), *promotedChild, existingSelection);
+    if (!projectOntoPromotedChild && targetNode && !HTMLElement::shouldExtendSelectionToTargetNode(*targetNode, existingSelection))
+        return { std::nullopt, SelectionWasFlipped::No };
+
+    VisiblePosition result;
+    std::optional<SimpleRange> range;
+    SelectionWasFlipped selectionFlipped = SelectionWasFlipped::No;
+
+    auto shouldUseOldExtentAsNewBase = [&] {
+#if PLATFORM(IOS_FAMILY)
+        return frame.settings().visuallyContiguousBidiTextSelectionEnabled()
+            && crossesBidiTextBoundaryInSameLine(result, baseIsStart ? selectionEnd : selectionStart);
+#else
+        return false;
+#endif
+    };
+
+    if (projectOntoPromotedChild) {
+        result = fallbackVisiblePositionInSelectionContainer(existingSelection, promotedChild->element.get(), pointInDocument).deepEquivalent();
+        targetNode = existingSelection.rootEditableElement() ? existingSelection.rootEditableElement() : promotedChild->element.ptr();
+    } else if (promotedChild) {
+        if (RefPtr hitNode = hitTest.innerNonSharedNode() ? hitTest.innerNonSharedNode() : targetNode.get()) {
+            result = frame.eventHandler().selectionExtentRespectingEditingBoundary(existingSelection, hitTest.localPoint(), hitNode.get()).deepEquivalent();
+            if (result.isNull())
+                result = fallbackVisiblePositionInSelectionContainer(existingSelection, promotedChild->element.get(), pointInDocument).deepEquivalent();
+        } else {
+            result = frame.visiblePositionForPoint(pointInDocument).deepEquivalent();
+            if (result.isNull())
+                result = fallbackVisiblePositionInSelectionContainer(existingSelection, promotedChild->element.get(), pointInDocument).deepEquivalent();
+        }
+    } else if (targetNode)
+        result = frame.eventHandler().selectionExtentRespectingEditingBoundary(frame.selection().selection(), hitTest.localPoint(), targetNode.get()).deepEquivalent();
+    else
+        result = frame.visiblePositionForPoint(pointInDocument).deepEquivalent();
+
+    if (baseIsStart) {
+        bool flipSelection = result < selectionStart;
+
+        if ((flipSelection && !selectionFlippingEnabled) || result == selectionStart)
+            result = selectionStart.next();
+        else if (RefPtr containerNode = selectionStart.deepEquivalent().containerNode(); containerNode && targetNode && &containerNode->treeScope() != &targetNode->treeScope())
+            result = VisibleSelection::adjustPositionForEnd(result.deepEquivalent(), containerNode.get());
+
+        if (selectionFlippingEnabled && flipSelection) {
+            range = makeSimpleRange(result, shouldUseOldExtentAsNewBase() ? selectionEnd : selectionStart);
+            selectionFlipped = SelectionWasFlipped::Yes;
+        } else
+            range = makeSimpleRange(selectionStart, result);
+    } else {
+        bool flipSelection = selectionEnd < result;
+
+        if ((flipSelection && !selectionFlippingEnabled) || result == selectionEnd)
+            result = selectionEnd.previous();
+        else if (RefPtr containerNode = selectionEnd.deepEquivalent().containerNode(); containerNode && targetNode && &containerNode->treeScope() != &targetNode->treeScope())
+            result = VisibleSelection::adjustPositionForStart(result.deepEquivalent(), containerNode.get());
+
+        if (selectionFlippingEnabled && flipSelection) {
+            range = makeSimpleRange(shouldUseOldExtentAsNewBase() ? selectionStart : selectionEnd, result);
+            selectionFlipped = SelectionWasFlipped::Yes;
+        } else
+            range = makeSimpleRange(result, selectionEnd);
+    }
+
+    if (range && ImageOverlay::isInsideOverlay(*range))
+        return { expandForImageOverlay(*range), SelectionWasFlipped::No };
+
+    return { range, selectionFlipped };
+}
+
+static std::optional<SimpleRange> rangeAtWordBoundaryForPosition(LocalFrame* frame, const VisiblePosition& position, bool baseIsStart)
+{
+    SelectionDirection sameDirection = baseIsStart ? SelectionDirection::Forward : SelectionDirection::Backward;
+    SelectionDirection oppositeDirection = baseIsStart ? SelectionDirection::Backward : SelectionDirection::Forward;
+    VisiblePosition base = baseIsStart ? frame->selection().selection().visibleStart() : frame->selection().selection().visibleEnd();
+    VisiblePosition extent = baseIsStart ? frame->selection().selection().visibleEnd() : frame->selection().selection().visibleStart();
+    VisiblePosition initialExtent = position;
+
+    if (atBoundaryOfGranularity(extent, TextGranularity::WordGranularity, sameDirection)) {
+        // This is a word boundary. Leave selection where it is.
+        return std::nullopt;
+    }
+
+    if (atBoundaryOfGranularity(extent, TextGranularity::WordGranularity, oppositeDirection)) {
+        // This is a word boundary in the wrong direction. Nudge the selection to a character before proceeding.
+        extent = baseIsStart ? extent.previous() : extent.next();
+    }
+
+    // Extend to the boundary of the word.
+
+    VisiblePosition wordBoundary = positionOfNextBoundaryOfGranularity(extent, TextGranularity::WordGranularity, sameDirection);
+    if (wordBoundary.isNotNull()
+        && atBoundaryOfGranularity(wordBoundary, TextGranularity::WordGranularity, sameDirection)
+        && initialExtent != wordBoundary) {
+        extent = wordBoundary;
+        if (!(base < extent))
+            std::swap(base, extent);
+        return makeSimpleRange(base, extent);
+    }
+    // Conversely, if the initial extent equals the current word boundary, then
+    // run the rest of this function to see if the selection should extend
+    // the other direction to the other word.
+
+    // If this is where the extent was initially, then iterate in the other direction in the document until we hit the next word.
+    while (extent.isNotNull()
+        && !atBoundaryOfGranularity(extent, TextGranularity::WordGranularity, sameDirection)
+        && extent != base
+        && !atBoundaryOfGranularity(extent, TextGranularity::LineGranularity, sameDirection)
+        && !atBoundaryOfGranularity(extent, TextGranularity::LineGranularity, oppositeDirection)) {
+        extent = baseIsStart ? extent.next() : extent.previous();
+    }
+
+    // Don't let the smart extension make the extent equal the base.
+    // Expand out to word boundary.
+    if (extent.isNull() || extent == base)
+        extent = wordBoundary;
+    if (extent.isNull())
+        return std::nullopt;
+
+    if (!(base < extent))
+        std::swap(base, extent);
+    return makeSimpleRange(base, extent);
+}
+
+void WebPage::updateSelectionWithTouches(const IntPoint& point, SelectionTouch selectionTouch, bool baseIsStart, CompletionHandler<void(const WebCore::IntPoint&, SelectionTouch, OptionSet<SelectionFlags>)>&& completionHandler)
+{
+    RefPtr frame = m_page->focusController().focusedOrMainFrame();
+    if (!frame)
+        return completionHandler(point, selectionTouch, { });
+
+    auto localPoint = mainFrameCoordinatesToRootView(point);
+
+#if ENABLE(PDF_PLUGIN) && ENABLE(TWO_PHASE_CLICKS)
+    if (RefPtr pluginView = focusedPluginViewForFrame(*frame)) {
+        OptionSet<SelectionFlags> resultFlags;
+        auto startOrEnd = baseIsStart ? SelectionEndpoint::End : SelectionEndpoint::Start;
+        if (pluginView->moveSelectionEndpoint(localPoint, startOrEnd) == SelectionWasFlipped::Yes)
+            resultFlags.add(SelectionFlags::SelectionFlipped);
+        return completionHandler(point, selectionTouch, resultFlags);
+    }
+#endif
+
+    if (selectionTouch == SelectionTouch::Moved
+        && m_bidiSelectionFlippingState != BidiSelectionFlippingState::NotFlipping
+        && baseIsStart == (m_bidiSelectionFlippingState == BidiSelectionFlippingState::FlippingToStart)) {
+        // The last selection update caused the selection base and extent to swap. Ignore any in-flight selection
+        // update that's still trying to adjust the new selection base (after flipping).
+        return completionHandler(point, selectionTouch, { });
+    }
+
+#if PLATFORM(IOS_FAMILY)
+    if (selectionTouch == SelectionTouch::Started)
+        addTextInteractionSources(TextInteractionSource::Touch);
+#endif
+
+    IntPoint pointInDocument = RefPtr(frame->view())->rootViewToContents(localPoint);
+    const auto& existingSelection = frame->selection().selection();
+    VisiblePosition position;
+    if (auto promotedChild = enclosingHostedSpatialPortalChild(existingSelection)) {
+        auto hitTest = frame->eventHandler().hitTestResultAtPoint(pointInDocument, {
+            HitTestRequest::Type::ReadOnly,
+            HitTestRequest::Type::Active,
+            HitTestRequest::Type::AllowVisibleChildFrameContentOnly,
+        });
+        if (RefPtr editableRoot = existingSelection.rootEditableElement()) {
+            if (RefPtr hitNode = hitTest.innerNonSharedNode(); hitNode && editableRoot->isShadowIncludingInclusiveAncestorOf(hitNode.get())) {
+                if (CheckedPtr hitRenderer = hitNode->renderer())
+                    position = hitRenderer->visiblePositionForPoint(hitTest.localPoint(), HitTestSource::User);
+            }
+        } else {
+            RefPtr targetNode = hitTest.targetNode();
+            if (!shouldProjectPointOntoHostedPortalChild(targetNode.get(), *promotedChild, existingSelection))
+                position = frame->visiblePositionForPoint(pointInDocument);
+        }
+        if (position.isNull())
+            position = fallbackVisiblePositionInSelectionContainer(existingSelection, promotedChild->element.get(), pointInDocument);
+    } else
+        position = frame->visiblePositionForPoint(pointInDocument);
+    if (position.isNull())
+        return completionHandler(point, selectionTouch, { });
+
+#if PLATFORM(IOS_FAMILY)
+    if (shouldDispatchSyntheticMouseEventsWhenModifyingSelection())
+        dispatchSyntheticMouseEventsForSelectionGesture(selectionTouch, localPoint);
+#endif
+
+    std::optional<SimpleRange> range;
+    OptionSet<SelectionFlags> flags;
+    SelectionWasFlipped selectionFlipped = SelectionWasFlipped::No;
+
+    switch (selectionTouch) {
+    case SelectionTouch::Started:
+    case SelectionTouch::EndedNotMoving:
+        break;
+
+    case SelectionTouch::Ended:
+        if (frame->selection().selection().isContentEditable())
+            range = makeSimpleRange(closestWordBoundaryForPosition(position));
+        else
+            std::tie(range, selectionFlipped) = rangeForPointInRootViewCoordinates(*frame, localPoint, baseIsStart, selectionFlippingEnabled());
+        break;
+
+    case SelectionTouch::EndedMovingForward:
+    case SelectionTouch::EndedMovingBackward:
+        range = rangeAtWordBoundaryForPosition(frame.get(), position, baseIsStart);
+        break;
+
+    case SelectionTouch::Moved:
+        std::tie(range, selectionFlipped) = rangeForPointInRootViewCoordinates(*frame, localPoint, baseIsStart, selectionFlippingEnabled());
+        break;
+    }
+
+    if (range)
+        protect(frame->selection())->setSelectedRange(range, position.affinity(), WebCore::FrameSelection::ShouldCloseTyping::Yes, UserTriggered::Yes);
+
+#if PLATFORM(IOS_FAMILY)
+    switch (selectionTouch) {
+    case SelectionTouch::Started:
+    case SelectionTouch::Moved:
+        break;
+    case SelectionTouch::Ended:
+    case SelectionTouch::EndedMovingForward:
+    case SelectionTouch::EndedMovingBackward:
+    case SelectionTouch::EndedNotMoving:
+        removeTextInteractionSources(TextInteractionSource::Touch);
+        break;
+    }
+#endif
+
+#if PLATFORM(MAC)
+    if (selectionTouch == SelectionTouch::Moved)
+        updateSelectionAutoscroll(*frame, localPoint);
+#endif
+
+    if (selectionFlipped == SelectionWasFlipped::Yes) {
+        flags.add(SelectionFlags::SelectionFlipped);
+        m_bidiSelectionFlippingState = baseIsStart ? BidiSelectionFlippingState::FlippingToStart : BidiSelectionFlippingState::FlippingToEnd;
+    } else
+        m_bidiSelectionFlippingState = BidiSelectionFlippingState::NotFlipping;
+
+    completionHandler(point, selectionTouch, flags);
 }
 
 void WebPage::updateSelectionWithExtentPoint(WebCore::IntPoint point, bool isInteractingWithFocusedElement, RespectSelectionAnchor respectSelectionAnchor, CompletionHandler<void(bool)>&& callback)
@@ -3290,6 +4039,104 @@ void WebPage::startAutoscrollAtPosition(const WebCore::FloatPoint& positionInWin
 
     completionHandler(frame->eventHandler().startSelectionAutoscroll(renderer.get(), mainFrameCoordinatesToRootView(roundedIntPoint(positionInWindow))));
 }
+
+void WebPage::updateSelectionAppearance()
+{
+    RefPtr frame = m_page->focusController().focusedOrMainFrame();
+    if (!frame)
+        return;
+
+    Ref editor = frame->editor();
+    if (editor->ignoreSelectionChanges())
+        return;
+
+    if (editor->client() && !protect(editor->client())->shouldRevealCurrentSelectionAfterInsertion())
+        return;
+
+    if (!editor->hasComposition() && frame->selection().selection().isNone())
+        return;
+
+#if PLATFORM(MAC)
+    scheduleEditorStateUpdateForSelectionGeometry();
+#else
+    didChangeOrMoveSelection(*frame);
+#endif
+}
+
+void WebPage::scheduleEditorStateUpdateForSelectionGeometry()
+{
+#if PLATFORM(MAC)
+    if (!m_wantsSelectionGeometryUpdates)
+        return;
+
+    RefPtr frame = m_page->focusController().focusedOrMainFrame();
+    if (!frame || frame->selection().selection().isNone())
+        return;
+
+    bool hadPendingUpdate = hasPendingEditorStateUpdate() || m_needsEditorStateVisualDataUpdate;
+    scheduleFullEditorStateUpdate();
+    if (!hadPendingUpdate)
+        m_pendingEditorStateUpdateIsForSelectionGeometry = true;
+#else
+    scheduleFullEditorStateUpdate();
+#endif
+}
+
+void WebPage::scheduleEditorStateUpdateAfterAnimationIfNeeded(const Element& animatedElement)
+{
+    RefPtr frame = m_page->focusController().focusedOrMainFrame();
+    if (!frame)
+        return;
+
+    auto& selection = frame->selection().selection();
+    if (selection.isNoneOrOrphaned())
+        return;
+
+    if (selection.isCaret() && !selection.hasEditableStyle())
+        return;
+
+    auto scheduleEditorStateUpdateForStartOrEndContainerNodeIfNeeded = [&](const Node* container) {
+        if (!animatedElement.isShadowIncludingInclusiveAncestorOf(container))
+            return false;
+
+        frame->selection().setCaretRectNeedsUpdate();
+        scheduleEditorStateUpdateForSelectionGeometry();
+        return true;
+    };
+
+    RefPtr startContainer = selection.start().containerNode();
+    if (scheduleEditorStateUpdateForStartOrEndContainerNodeIfNeeded(startContainer.get()))
+        return;
+
+    RefPtr endContainer = selection.end().containerNode();
+    if (startContainer != endContainer)
+        scheduleEditorStateUpdateForStartOrEndContainerNodeIfNeeded(endContainer.get());
+}
+
+#if PLATFORM(MAC)
+// AppKit's selection gestures have no edge-autoscroll equivalent to UIKit's `UITextAutoscrolling`,
+// so the web process owns the decision: start autoscrolling toward `pointInRootView` while it sits in the
+// visible-edge band, and stop once the drag returns to the middle. Re-evaluated on every extent or
+// selection handle update (including the re-extensions the UI process issues as the page scrolls), so
+// holding near the edge keeps scrolling and dragging back stops it.
+//
+// Capture the drag's first point as its origin (cleared in `cancelAutoscroll` at gesture begin/end)
+// and pass it to the edge check, which only autoscrolls once the drag has moved toward an edge by a
+// threshold - so a selection that merely originates near an edge doesn't scroll. The origin survives
+// hot-zone enter/exit within a drag because the else branch cancels via the EventHandler, not
+// `WebPage::cancelAutoscroll`.
+void WebPage::updateSelectionAutoscroll(LocalFrame& frame, const IntPoint& pointInRootView)
+{
+    if (!m_selectionAutoscrollDragOrigin)
+        m_selectionAutoscrollDragOrigin = pointInRootView;
+
+    if (frame.eventHandler().isPointNearSelectionAutoscrollEdge(pointInRootView, *m_selectionAutoscrollDragOrigin)) {
+        if (CheckedPtr renderer = rendererForSelectionAutoscroll(frame))
+            frame.eventHandler().startSelectionAutoscroll(renderer.get(), pointInRootView);
+    } else
+        frame.eventHandler().cancelSelectionAutoscroll();
+}
+#endif
 
 void WebPage::cancelAutoscroll()
 {
@@ -3510,26 +4357,36 @@ std::optional<WebCore::RemoteUserInputEventData> WebPage::remoteUserInputEventDa
     return WebCore::RemoteUserInputEventData { remoteFrame->frameID(), transformer.transformToRemoteFrameCoordinates(tapLocationInRootView) };
 }
 
+RefPtr<WebCore::SecurityOrigin> WebPage::potentialTapSecurityOrigin(const WebCore::LocalFrame& localRootFrame) const
+{
+    if (m_potentialTapSecurityOriginRootFrameID != localRootFrame.frameID())
+        return nullptr;
+    return m_potentialTapSecurityOrigin;
+}
+
 Awaitable<std::optional<WebCore::RemoteUserInputEventData>> WebPage::potentialTapAtPosition(std::optional<WebCore::FrameIdentifier> frameID, WebKit::TapIdentifier requestID, WebCore::FloatPoint positionInRootView, bool shouldRequestMagnificationInformation, WebKit::WebEventInputSource inputSource)
 {
     m_potentialTapInputSource = platform(inputSource);
 
-    RefPtr localMainFrame = protect(*m_page)->localMainFrame();
-
     RefPtr localRootFrame = this->localRootFrame(frameID);
     if (localRootFrame)
-        m_potentialTapNode = localRootFrame->nodeRespondingToClickEvents(positionInRootView, m_potentialTapLocation, m_potentialTapSecurityOrigin.get());
+        m_potentialTapNode = localRootFrame->nodeRespondingToClickEvents(positionInRootView, m_potentialTapLocation, potentialTapSecurityOrigin(*localRootFrame));
 
     if (auto remoteUserInputEventData = remoteUserInputEventDataForTapTarget(localRootFrame.get(), protect(m_potentialTapNode).get(), m_potentialTapLocation))
         co_return remoteUserInputEventData;
 
 #if PLATFORM(IOS_FAMILY)
-    auto lastTouchLocation = std::exchange(m_lastTouchLocationBeforeTap, { });
+    std::optional<FloatPoint> lastTouchLocation;
+    if (auto lastTouchLocationInMainFrameRootView = std::exchange(m_lastTouchLocationBeforeTap, { }); lastTouchLocationInMainFrameRootView && localRootFrame) {
+        if (RefPtr localRootView = localRootFrame->view())
+            lastTouchLocation = localRootView->convertFromRootViewAcrossIsolatedFrames(*lastTouchLocationInMainFrameRootView);
+    }
+
     bool ignorePotentialTap = [&] {
         if (!m_potentialTapNode)
             return false;
 
-        if (!localMainFrame)
+        if (!localRootFrame)
             return false;
 
         if (!lastTouchLocation)
@@ -3540,7 +4397,7 @@ Awaitable<std::optional<WebCore::RemoteUserInputEventData>> WebPage::potentialTa
             return false;
 
         FloatPoint adjustedLocation;
-        RefPtr lastTouchedNode = localMainFrame->nodeRespondingToClickEvents(*lastTouchLocation, adjustedLocation, m_potentialTapSecurityOrigin.get());
+        RefPtr lastTouchedNode = localRootFrame->nodeRespondingToClickEvents(*lastTouchLocation, adjustedLocation, potentialTapSecurityOrigin(*localRootFrame));
         return lastTouchedNode != m_potentialTapNode;
     }();
 
@@ -3569,7 +4426,7 @@ Awaitable<std::optional<WebCore::RemoteUserInputEventData>> WebPage::potentialTa
     }
 #endif // PLATFORM(IOS_FAMILY)
 
-    sendTapHighlightForNodeIfNecessary(requestID, m_potentialTapNode.get(), positionInRootView);
+    sendTapHighlightForNodeIfNecessary(requestID, protect(m_potentialTapNode).get(), positionInRootView);
 
 #if PLATFORM(IOS_FAMILY)
     if (RefPtr potentialTapNode = m_potentialTapNode; potentialTapNode && !potentialTapNode->allowsDoubleTapGesture())
@@ -3641,7 +4498,7 @@ Awaitable<std::optional<WebCore::FrameIdentifier>> WebPage::commitPotentialTap(s
 #endif
 
     FloatPoint adjustedPoint;
-    RefPtr nodeRespondingToClick = localRootFrame ? localRootFrame->nodeRespondingToClickEvents(m_potentialTapLocation, adjustedPoint, m_potentialTapSecurityOrigin.get()) : nullptr;
+    RefPtr nodeRespondingToClick = localRootFrame ? localRootFrame->nodeRespondingToClickEvents(m_potentialTapLocation, adjustedPoint, potentialTapSecurityOrigin(*localRootFrame)) : nullptr;
     RefPtr frameRespondingToClick = nodeRespondingToClick ? nodeRespondingToClick->document().frame() : nullptr;
 
     if (!frameRespondingToClick) {
@@ -3683,6 +4540,7 @@ void WebPage::clearPotentialTap()
     m_potentialTapNode = nullptr;
     m_potentialTapLocation = FloatPoint();
     m_potentialTapSecurityOrigin = nullptr;
+    m_potentialTapSecurityOriginRootFrameID = std::nullopt;
 }
 
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
@@ -3835,9 +4693,11 @@ void WebPage::sendTapHighlightForNodeIfNecessary(WebKit::TapIdentifier requestID
     if (RefPtr localMainFrame = m_page->localMainFrame()) {
         if (m_page->isEditable() && node == protect(localMainFrame->document())->body())
             return;
+    }
 
-        if (RefPtr element = dynamicDowncast<Element>(*node))
-            localMainFrame->loader().prefetchDNSIfNeeded(element->absoluteLinkURL());
+    if (RefPtr element = dynamicDowncast<Element>(*node)) {
+        if (RefPtr frame = element->document().frame())
+            frame->loader().prefetchDNSIfNeeded(element->absoluteLinkURL());
     }
 
 #if PLATFORM(MAC)

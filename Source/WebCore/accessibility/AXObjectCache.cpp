@@ -127,6 +127,7 @@
 #include "RenderAttachment.h"
 #include "RenderBlock.h"
 #include "RenderBox.h"
+#include "RenderDescendantIterator.h"
 #include "RenderElementInlines.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderImage.h"
@@ -570,7 +571,7 @@ AXObjectCache::~AXObjectCache()
     m_performCacheUpdateTimer.stop();
     m_pendingAnnouncementTimeoutTimer.stop();
 
-    for (const auto& object : m_objects.values())
+    for (Ref object : m_objects.values())
         object->detach(AccessibilityDetachmentType::CacheDestroyed);
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -1057,6 +1058,35 @@ IntPoint AXObjectCache::mapScreenPointToPagePoint(const IntPoint& screenRelative
     return convertedPoint;
 }
 
+IntPoint AXObjectCache::mapScreenPointToContentsPoint(LocalFrameView& frameView, const IntPoint& screenPoint)
+{
+#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+    Ref rootFrame = frameView.frame().rootFrame();
+    if (!rootFrame->isMainFrame()) {
+        // This process's root frame is a cross-site iframe, and frameView is it or a frame nested in it.
+        // The host window would map to the main frame's root view, which isn't in this process.
+        RefPtr rootView = rootFrame->view();
+        RefPtr rootDocument = rootFrame->document();
+        CheckedPtr rootCache = rootDocument ? rootDocument->existingAXObjectCache() : nullptr;
+        if (rootView && rootCache) {
+            if (auto rootContentsPoint = rootCache->mapScreenPointToContentPointUsingFrameGeometry(screenPoint))
+                return frameView.rootViewToContents(rootView->contentsToRootView(*rootContentsPoint));
+        }
+    }
+#endif
+    return frameView.screenToContents(screenPoint);
+}
+
+#if PLATFORM(MAC)
+IntRect AXObjectCache::mapScreenRectToContentsRect(LocalFrameView& frameView, const IntRect& screenRect)
+{
+    // macOS screen coordinates have a bottom-left origin, so the top-left corner in contents is minX, maxY.
+    IntPoint topLeft = mapScreenPointToContentsPoint(frameView, screenRect.minXMaxYCorner());
+    IntPoint bottomRight = mapScreenPointToContentsPoint(frameView, screenRect.maxXMinYCorner());
+    return IntRect(topLeft, bottomRight - topLeft);
+}
+#endif
+
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
 // The inverse of AccessibilityObject::convertFrameToSpace() for screen space.
 std::optional<IntPoint> AXObjectCache::mapScreenPointToContentPointUsingFrameGeometry(const IntPoint& screenPoint) const
@@ -1369,7 +1399,12 @@ AccessibilityObject* AXObjectCache::getOrCreateSlow(Node& node, IsPartOfRelation
 
     // Fallback content is only focusable as long as the canvas is displayed and visible.
     // Update the style before Element::isFocusable() gets called.
-    if (inCanvasSubtree)
+    //
+    // Skip this when re-entered from getOrCreate(RenderObject&), whose callers hold a CheckedPtr to
+    // a renderer across that call: resolving style here can reconstruct and destroy that renderer.
+    // The update isn't lost, as the document stays marked for style resolution and is updated in the
+    // next rendering update, but isFocusable() below can see the previous style.
+    if (inCanvasSubtree && !m_isCreatingObjectForRenderer)
         protect(node.document())->updateStyleIfNeeded();
 
     RefPtr newObject = createFromNode(node);
@@ -1406,6 +1441,12 @@ AccessibilityObject* AXObjectCache::getOrCreate(RenderObject& renderer)
     // incorrect accessibility tree updates and also for renderers to be deleted
     // out from under us, causing memory safety issues (or CheckedPtr crashes if we're lucky).
     AX_BROKEN_ASSERT(!renderer.needsLayout());
+
+    // |renderer| must stay alive until we return, because our callers hold a CheckedPtr to it across
+    // this call, so destroying it here traps in ~CheckedPtr even though the last use of it below is
+    // cacheAndInitializeWrapper(). recomputeIsIgnored() can re-enter the relations code and reach
+    // getOrCreateSlow(), so suppress the style resolution there that would tear the renderer down.
+    SetForScope creatingObjectForRenderer(m_isCreatingObjectForRenderer, true);
 
     Ref object = createObjectFromRenderer(renderer);
 
@@ -1749,8 +1790,13 @@ void AXObjectCache::handleTextChanged(AccessibilityObject* object)
         // when |object| is not static text: a name-source change like aria-label, alt, or title on an
         // element referenced via aria-labelledby alters the referrer's accessible name just the same.
         auto labeledObjects = ancestor->labelForObjects();
-        for (const auto& labeledObject : labeledObjects)
+        for (const auto& labeledObject : borrow(labeledObjects))
             postNotification(&downcast<AccessibilityObject>(labeledObject.get()), nullptr, AXNotification::TextChanged);
+
+        // Changing a text node's data in place, or a name-source attribute like alt or title, doesn't go through
+        // childrenChanged. Post the label and description notifications that handleChildrenChanged would, but skip
+        // rebuilding relations because this kind of change can't add or remove any.
+        handleNameOrDescriptionSourceChanged(*ancestor, UpdateLabelRelations::No);
     }
 
     postNotification(object, protect(object->document()).get(), AXNotification::TextChanged);
@@ -2040,13 +2086,9 @@ void AXObjectCache::handleChildrenChanged(AccessibilityObject& object)
             shouldUpdateParent = false;
         }
 
-        if (parent->isLabel()) {
-            // A label's descendant was added or removed. Update its LabelFor relationships.
-            handleLabelChanged(parent.get());
-        }
-
-        for (const auto& describedObject : parent->descriptionForObjects())
-            postNotification(&downcast<AccessibilityObject>(describedObject.get()), nullptr, AXNotification::ExtendedDescriptionChanged);
+        // A label or description's descendant was added or removed, so update its relations and notify
+        // the objects it labels or describes.
+        handleNameOrDescriptionSourceChanged(*parent, UpdateLabelRelations::Yes);
 
         if (parent->hasElementName(ElementName::HTML_caption))
             foundTableCaption = true;
@@ -2059,6 +2101,17 @@ void AXObjectCache::handleChildrenChanged(AccessibilityObject& object)
     // The role of list objects is dependent on their children, so we'll need to re-compute it here.
     if (object.isAccessibilityList())
         object.updateRole();
+
+#if PLATFORM(IOS_FAMILY)
+    if (m_focusedObjectIDForNameChanges) {
+        for (RefPtr ancestor = &object; ancestor; ancestor = ancestor->parentObject()) {
+            if (ancestor->objectID() == *m_focusedObjectIDForNameChanges) {
+                postNotification(ancestor.get(), nullptr, AXNotification::TextChanged);
+                break;
+            }
+        }
+    }
+#endif
 
 #if PLATFORM(COCOA)
     if (m_formActivityMonitor)
@@ -2344,7 +2397,7 @@ void AXObjectCache::notificationPostTimerFired()
 
     // Filter out the notifications that are not going to be posted to platform clients.
     Vector<std::pair<Ref<AccessibilityObject>, AXNotificationWithData>> notificationsToPost(ReserveCapacityTag { }, notifications.size());
-    for (auto& note : notifications) {
+    for (auto& note : borrow(notifications)) {
         Ref noteObject = note.first;
         if (noteObject->isDetached() || !noteObject->axObjectCache())
             continue;
@@ -2375,7 +2428,7 @@ void AXObjectCache::notificationPostTimerFired()
     processQueuedIsolatedNodeUpdates();
 #endif
 
-    for (const auto& note : notificationsToPost) {
+    for (const auto& note : borrow(notificationsToPost)) {
         WTF::switchOn(note.second.data,
             [&](const AriaNotifyData& data) {
                 postPlatformARIANotifyNotification(note.first, data);
@@ -2761,7 +2814,7 @@ void AXObjectCache::postARIANotifyNotification(Node& node, const String& announc
         if (!cache)
             return;
 
-        cache->onAnnouncedText(segments[0]);
+        cache->onAnnouncedText(borrow(segments)[0]);
         cache->enqueueNotificationToPost(Ref { *object }, AXNotificationWithData(AXNotification::ARIANotify,
             AriaNotifyData { WTF::move(segments[0]), priority, interruptBehavior, language.isEmpty() ? sourceLanguage : language }));
     };
@@ -2819,7 +2872,7 @@ void AXObjectCache::handleTabPanelSelected(Element* oldElement, Element* newElem
             return;
 
         auto controllers = controlPanel->controllers();
-        for (auto& controller : controllers)
+        for (auto& controller : borrow(controllers))
             postNotification(dynamicDowncast<AccessibilityObject>(controller.get()), protect(element.document()).ptr(), AXNotification::SelectedStateChanged);
     };
 
@@ -3245,6 +3298,17 @@ void AXObjectCache::onSelectPickerStyleChange(HTMLSelectElement& select)
         if (!m_performCacheUpdateTimer.isActive())
             m_performCacheUpdateTimer.startOneShot(0_s);
     }
+}
+
+void AXObjectCache::onOptGroupLabelChanged(Element& label)
+{
+#if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
+    // The label of an optgroup is exposed as an item whose value is the label text.
+    if (RefPtr object = get(label))
+        updateIsolatedTree(*object, AXProperty::StringValue);
+#else
+    UNUSED_PARAM(label);
+#endif
 }
 
 void AXObjectCache::onSlottedContentChange(const HTMLSlotElement& slot)
@@ -4432,6 +4496,16 @@ void AXObjectCache::handleAriaHiddenChange(Element& element)
 #endif
         updateCachedTextOfAssociatedObjects(*axObject);
     }
+    handleSelectButtonContentChange(element);
+
+    if (CheckedPtr renderer = element.renderer()) {
+        if (CheckedPtr formattingContextRoot = LayoutIntegration::LineLayout::blockContainer(*renderer))
+            setDirtyStitchGroups(*formattingContextRoot);
+        if (CheckedPtr blockFlow = dynamicDowncast<RenderBlockFlow>(*renderer))
+            setDirtyStitchGroups(*blockFlow);
+        for (CheckedRef blockFlow : descendantsOfType<RenderBlockFlow>(*renderer))
+            setDirtyStitchGroups(blockFlow);
+    }
 
 #if !ENABLE(INCLUDE_IGNORED_IN_CORE_AX_TREE)
     if (RefPtr parent = get(protect(element.parentNode())))
@@ -4675,6 +4749,18 @@ void AXObjectCache::deferAttributeChangeIfNeeded(Element& element, const Qualifi
     handleAttributeChange(protectedElement.ptr(), attrName, oldValue, newValue);
 }
 
+void AXObjectCache::handleReflectedElementAttributeChange(Element& element, const QualifiedName& attrName, const AtomString& oldValue)
+{
+    updateRelations(element, attrName);
+
+    // A deferred change for this attribute will see the stored elements when it's processed.
+    bool hasDeferredChange = m_deferredAttributeChange.containsIf([&](const auto& change) {
+        return change.element.get() == &element && change.attrName == attrName;
+    });
+    if (!hasDeferredChange)
+        deferAttributeChangeIfNeeded(element, attrName, oldValue, emptyAtom());
+}
+
 void AXObjectCache::handleReferenceTargetChanged()
 {
     relationsNeedUpdate(true);
@@ -4762,11 +4848,20 @@ void AXObjectCache::handleAttributeChange(Element* element, const QualifiedName&
 
     if (attrName == roleAttr)
         handleRoleChanged(*element, oldValue, newValue);
-    else if (attrName == altAttr || attrName == titleAttr)
+    else if (attrName == altAttr || attrName == titleAttr) {
+        // A section is a region only when it's named, so its role depends on its title.
+        if (attrName == titleAttr && element->elementName() == ElementName::HTML_section) {
+            if (RefPtr axObject = get(*element))
+                axObject->updateRole();
+        }
         handleTextChanged(protect(getOrCreate(*element)));
-    else if (attrName == contenteditableAttr) {
-        if (RefPtr axObject = get(*element))
+    } else if (attrName == contenteditableAttr) {
+        if (RefPtr axObject = get(*element)) {
+            auto previousRole = axObject->role();
             axObject->updateRole();
+            if (axObject->role() != previousRole && protect(element->document())->focusedElement() == element)
+                postNotification(axObject.get(), protect(element->document()).ptr(), AXNotification::FocusedUIElementChanged);
+        }
     } else if (attrName == disabledAttr)
         postNotification(element, AXNotification::DisabledStateChanged);
     else if (attrName == forAttr) {
@@ -4842,6 +4937,13 @@ void AXObjectCache::handleAttributeChange(Element* element, const QualifiedName&
     }
     else if (attrName == openAttr) {
         if (is<HTMLDialogElement>(*element)) {
+            // showModal() makes the dialog the document's active modal before the deferred modal change runs, so track it now.
+            if (m_modalNodesInitialized) {
+                if (isModalElement(*element))
+                    m_modalElements.appendIfNotContains(element);
+                else
+                    m_modalElements.removeAll(element);
+            }
             deferModalChange(*element);
             recomputeIsIgnored(protect(element->parentNode()));
         } else if (is<HTMLDetailsElement>(*element)) {
@@ -4896,13 +4998,14 @@ void AXObjectCache::handleAttributeChange(Element* element, const QualifiedName&
         // When aria-label changes on an <html> element, it's the web area who needs to re-compute its accessibility text.
         handleTextChanged(protect(get(protect(element->document()).ptr())));
     } else if (attrName == aria_labelAttr || attrName == aria_labeledbyAttr || attrName == aria_labelledbyAttr) {
+        handleSelectButtonContentChange(*element);
         RefPtr axObject = get(*element);
         if (!axObject)
             return;
 
-        if (hasAnyRole(*element, { "form"_s, "region"_s })) {
+        if (hasAnyRole(*element, { "form"_s, "region"_s }) || element->elementName() == ElementName::HTML_section) {
             // https://w3c.github.io/aria/#document-handling_author-errors_roles
-            // The computed role of ARIA forms and regions is dependent on whether they have a label.
+            // The computed role of ARIA forms and regions, and of sections, is dependent on whether they have a label.
             if (oldValue.isEmpty() || newValue.isEmpty())
                 axObject->updateRole();
         }
@@ -4911,6 +5014,7 @@ void AXObjectCache::handleAttributeChange(Element* element, const QualifiedName&
         if (is<HTMLTableElement>(*element))
             relationsNeedUpdate(true);
         handleTextChanged(axObject.get());
+        postNotification(axObject.get(), AXNotification::LabelChanged);
     } else if (attrName == aria_checkedAttr)
         checkedStateChanged(*element);
     else if (attrName == aria_colcountAttr) {
@@ -5086,22 +5190,31 @@ NODELETE static bool hasAnyARIALabelling(Element& element)
         || element.hasAttributeWithoutSynchronization(aria_labeledbyAttr);
 }
 
-void AXObjectCache::handleLabelChanged(AccessibilityObject* object)
+// A <label> doesn't label a control that has ARIA labeling, because the ARIA labeling takes precedence.
+static bool labelDefersToARIA(HTMLLabelElement& label)
+{
+    RefPtr control = Accessibility::controlForLabelElement(label);
+    return control && hasAnyARIALabelling(*control);
+}
+
+void AXObjectCache::handleLabelChanged(AccessibilityObject* object, UpdateLabelRelations updateRelations)
 {
     AXTRACE("AXObjectCache::handleLabelChanged"_s);
 
     if (!object)
         return;
 
-    bool updatedLabelFor = false;
+    // A <label> that doesn't defer to ARIA owns its LabelFor relations, so they're rebuilt from the label itself.
+    bool labelOwnsRelations = false;
     if (RefPtr label = dynamicDowncast<HTMLLabelElement>(object->element()))
-        updatedLabelFor = updateLabelFor(*label);
+        labelOwnsRelations = updateRelations == UpdateLabelRelations::Yes ? updateLabelFor(*label) : !labelDefersToARIA(*label);
 
     RefPtr document = this->document();
-    if (!updatedLabelFor) {
+    if (!labelOwnsRelations) {
         auto labeledObjects = object->labelForObjects();
-        for (auto& labeledObject : labeledObjects) {
-            updateLabeledBy(RefPtr { labeledObject->element() }.get());
+        for (auto& labeledObject : borrow(labeledObjects)) {
+            if (updateRelations == UpdateLabelRelations::Yes)
+                updateLabeledBy(RefPtr { labeledObject->element() }.get());
             postNotification(&downcast<AccessibilityObject>(labeledObject.get()), document, AXNotification::ValueChanged);
         }
     }
@@ -5109,12 +5222,19 @@ void AXObjectCache::handleLabelChanged(AccessibilityObject* object)
     postNotification(object, document, AXNotification::LabelChanged);
 }
 
+void AXObjectCache::handleNameOrDescriptionSourceChanged(AccessibilityObject& object, UpdateLabelRelations updateRelations)
+{
+    if (object.isLabel())
+        handleLabelChanged(&object, updateRelations);
+
+    for (const auto& describedObject : object.descriptionForObjects())
+        postNotification(&downcast<AccessibilityObject>(describedObject), nullptr, AXNotification::ExtendedDescriptionChanged);
+}
+
 bool AXObjectCache::updateLabelFor(HTMLLabelElement& label)
 {
-    if (RefPtr control = Accessibility::controlForLabelElement(label)) {
-        if (hasAnyARIALabelling(*control))
-            return false;
-    }
+    if (labelDefersToARIA(label))
+        return false;
 
     removeRelation(label, AXRelation::LabelFor);
     addLabelForRelation(label);
@@ -5492,7 +5612,7 @@ CharacterOffset AXObjectCache::startOrEndCharacterOffsetForRange(const SimpleRan
 {
     // When getting the end CharacterOffset at node boundary, we don't want to collapse to the previous node.
     if (!isStart && !range.end.offset)
-        return characterOffsetForNodeAndOffset(range.end.container, 0, TraverseOptionIncludeStart);
+        return characterOffsetForNodeAndOffset(protect(range.end.container), 0, TraverseOptionIncludeStart);
 
     // If it's end text marker, we want to go to the end of the range, and stay within the range.
     bool stayWithinRange = !isStart;
@@ -6479,12 +6599,12 @@ void AXObjectCache::prepareForDocumentDestruction(const Document& document)
     m_deferredFocusedNodeChange = std::nullopt;
     m_deferredRemoteFrameFocus = std::nullopt;
 
-    for (const auto& entry : m_deferredAttributeChange) {
+    for (const auto& entry : borrow(m_deferredAttributeChange)) {
         if (entry.element && (!entry.element->isConnected() || &entry.element->document() == &document))
             nodesToRemove.add(*entry.element);
     }
 
-    for (const auto& element : m_modalElements) {
+    for (const auto& element : borrow(m_modalElements)) {
         if (element && (!element->isConnected() || &element->document() == &document))
             nodesToRemove.add(*element);
     }
@@ -6632,7 +6752,7 @@ void AXObjectCache::performDeferredCacheUpdate(ForceLayout forceLayout)
 
     AXLOGDeferredCollection("ElementAddedOrRemovedList"_s, m_deferredElementAddedOrRemovedList);
     auto elementAddedOrRemovedList = copyToVector(m_deferredElementAddedOrRemovedList);
-    for (auto& weakElement : elementAddedOrRemovedList) {
+    for (auto& weakElement : borrow(elementAddedOrRemovedList)) {
         if (RefPtr element = weakElement.get()) {
             handleMenuOpened(*element);
             handleLiveRegionCreated(*element);
@@ -6701,7 +6821,7 @@ void AXObjectCache::performDeferredCacheUpdate(ForceLayout forceLayout)
 
     AXLOGDeferredCollection("TextChangedList"_s, m_deferredTextChangedList);
     auto textChangedList = copyToVector(m_deferredTextChangedList);
-    for (auto& weakNode : textChangedList) {
+    for (auto& weakNode : borrow(textChangedList)) {
         if (RefPtr node = weakNode.get())
             handleTextChanged(protect(getOrCreate(*node)));
     }
@@ -6779,7 +6899,7 @@ void AXObjectCache::performDeferredCacheUpdate(ForceLayout forceLayout)
         if (isModalElement(element.get())) {
             // Add the newly modified node to the modal nodes set.
             // We will recompute the current valid aria modal node in modalNode() when this node is not visible.
-            m_modalElements.append(element.ptr());
+            m_modalElements.appendIfNotContains(element.ptr());
         } else {
             m_modalElements.removeAllMatching([&element] (const auto& modalElement) {
                 return element.ptr() == modalElement.get();
@@ -6803,21 +6923,21 @@ void AXObjectCache::performDeferredCacheUpdate(ForceLayout forceLayout)
     m_deferredScrollbarUpdateChangeList.clear();
 
     AXLOGDeferredCollection("CanvasFocusPathBoundsChanges"_s, m_deferredCanvasFocusPathBoundsChanges);
-    for (const auto& change : m_deferredCanvasFocusPathBoundsChanges)
+    auto canvasFocusPathBoundsChanges = std::exchange(m_deferredCanvasFocusPathBoundsChanges, { });
+    for (const auto& change : borrow(canvasFocusPathBoundsChanges))
         handleCanvasFocusPathBoundsChange(change);
-    m_deferredCanvasFocusPathBoundsChanges.clear();
 
-    for (const auto& notificationData : m_deferredNotifications)
+    auto deferredNotifications = std::exchange(m_deferredNotifications, { });
+    for (const auto& notificationData : borrow(deferredNotifications))
         handleDeferredNotification(notificationData);
-    m_deferredNotifications.clear();
 
-    for (auto& toggledPopover : m_deferredToggledPopovers)
+    auto toggledPopovers = std::exchange(m_deferredToggledPopovers, { });
+    for (Ref toggledPopover : borrow(toggledPopovers))
         handleDeferredPopoverToggle(toggledPopover);
-    m_deferredToggledPopovers.clear();
 
-    for (auto& axSelect : m_deferredToggledSelectPickers)
+    auto toggledSelectPickers = std::exchange(m_deferredToggledSelectPickers, { });
+    for (Ref axSelect : borrow(toggledSelectPickers))
         handleDeferredSelectPickerToggle(axSelect);
-    m_deferredToggledSelectPickers.clear();
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
     if (m_deferredRegenerateIsolatedTree) {
@@ -6934,6 +7054,25 @@ void AXObjectCache::handleMenuListValueChanged(Element& element)
     postPlatformNotification(*object, AXNotification::MenuListValueChanged);
 }
 
+void AXObjectCache::onSelectButtonContentChanged(HTMLSelectElement& select)
+{
+#if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
+    updateIsolatedTree(protect(get(select)), AXProperty::StringValue);
+#else
+    UNUSED_PARAM(select);
+#endif
+}
+
+void AXObjectCache::handleSelectButtonContentChange(Element& element)
+{
+    if (!element.isInSelectOrDataListSubtree())
+        return;
+
+    RefPtr select = lineageOfType<HTMLSelectElement>(element).first();
+    if (RefPtr button = select ? select->buttonElement() : nullptr; button && button->contains(element))
+        onSelectButtonContentChanged(*select);
+}
+
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
 void AXObjectCache::updateIsolatedTree(AccessibilityObject* object, AXNotification notification)
 {
@@ -6962,7 +7101,7 @@ void AXObjectCache::updateIsolatedTree(const Vector<std::pair<Ref<AccessibilityO
             tree->updateDependentProperties(axObject.get());
     };
 
-    for (const auto& notification : notifications) {
+    for (const auto& notification : borrow(notifications)) {
         AXLOG(notification);
         if (protect(notification.first)->isDetached())
             continue;
@@ -7009,7 +7148,7 @@ void AXObjectCache::updateIsolatedTree(const Vector<std::pair<Ref<AccessibilityO
             tree->queueNodeUpdate(notification.first->objectID(), { AXProperty::CurrentState });
             break;
         case AXNotification::CursorTypeChanged:
-            tree->updatePropertiesForSelfAndDescendants(notification.first.get(), { AXProperty::HasCursorPointer });
+            tree->updatePropertiesForSelfAndDescendants(protect(notification.first).get(), { AXProperty::HasCursorPointer });
             break;
         case AXNotification::ColumnCountChanged:
             tree->queueNodeUpdate(notification.first->objectID(), { AXProperty::AXColumnCount });
@@ -7028,13 +7167,13 @@ void AXObjectCache::updateIsolatedTree(const Vector<std::pair<Ref<AccessibilityO
             tree->queueNodeUpdate(notification.first->objectID(), { AXProperty::DatetimeAttributeValue });
             break;
         case AXNotification::DisabledStateChanged:
-            tree->updatePropertiesForSelfAndDescendants(notification.first.get(), { { AXProperty::CanSetFocusAttribute, AXProperty::CanSetSelectedAttribute, AXProperty::IsEnabled } });
+            tree->updatePropertiesForSelfAndDescendants(protect(notification.first).get(), { { AXProperty::CanSetFocusAttribute, AXProperty::CanSetSelectedAttribute, AXProperty::IsEnabled } });
             break;
         case AXNotification::DraggableStateChanged:
             tree->queueNodeUpdate(notification.first->objectID(), { AXProperty::SupportsDragging });
             break;
         case AXNotification::ExpandedChanged:
-            tree->queueNodeUpdate(notification.first->objectID(), { AXProperty::IsExpanded });
+            tree->queueNodeUpdate(notification.first->objectID(), { { AXProperty::SupportsExpanded, AXProperty::IsExpanded } });
             break;
         case AXNotification::FocusedUIElementChanged: {
             // If we're going to inform ATs that the focus has changed, use the handling
@@ -7053,13 +7192,13 @@ void AXObjectCache::updateIsolatedTree(const Vector<std::pair<Ref<AccessibilityO
             tree->queueNodeUpdate(notification.first->objectID(), { AXProperty::CanSetFocusAttribute });
             break;
         case AXNotification::FontChanged:
-            tree->updatePropertiesForSelfAndDescendants(notification.first.get(), { AXProperty::Font });
+            tree->updatePropertiesForSelfAndDescendants(protect(notification.first).get(), { AXProperty::Font });
             break;
         case AXNotification::HiddenStateChanged:
             tree->queueNodeUpdate(notification.first->objectID(), { AXProperty::IsHiddenUntilFoundContainer });
             break;
         case AXNotification::InertOrVisibilityChanged:
-            tree->updatePropertiesForSelfAndDescendants(notification.first.get(), { AXProperty::IsIgnored });
+            tree->updatePropertiesForSelfAndDescendants(protect(notification.first).get(), { AXProperty::IsIgnored });
             break;
         case AXNotification::InputTypeChanged:
             tree->queueNodeUpdate(notification.first->objectID(), { AXProperty::InputType });
@@ -7093,7 +7232,7 @@ void AXObjectCache::updateIsolatedTree(const Vector<std::pair<Ref<AccessibilityO
             tree->queueNodeUpdate(notification.first->objectID(), { { AXProperty::PosInSet, AXProperty::SupportsPosInSet } });
             break;
         case AXNotification::PointerEventsChanged:
-            tree->updatePropertiesForSelfAndDescendants(notification.first.get(), { { AXProperty::HasCursorPointer, AXProperty::HasPointerEventsNone } });
+            tree->updatePropertiesForSelfAndDescendants(protect(notification.first).get(), { { AXProperty::HasCursorPointer, AXProperty::HasPointerEventsNone } });
             break;
         case AXNotification::PopoverTargetChanged:
             tree->queueNodeUpdate(notification.first->objectID(), { { AXProperty::SupportsExpanded, AXProperty::IsExpanded } });
@@ -7148,7 +7287,7 @@ void AXObjectCache::updateIsolatedTree(const Vector<std::pair<Ref<AccessibilityO
             tree->queueNodeUpdate(notification.first->objectID(), { { AXProperty::ShowsCursorOnHover, AXProperty::SelectedOptionCheckmark } });
             break;
         case AXNotification::TextColorChanged:
-            tree->updatePropertiesForSelfAndDescendants(notification.first.get(), { AXProperty::TextColor });
+            tree->updatePropertiesForSelfAndDescendants(protect(notification.first).get(), { AXProperty::TextColor });
             break;
         case AXNotification::TextCompositionChanged:
             tree->queueNodeUpdate(notification.first->objectID(), { AXProperty::TextInputMarkedTextMarkerRange });
@@ -7198,8 +7337,10 @@ void AXObjectCache::updateIsolatedTree(const Vector<std::pair<Ref<AccessibilityO
             // A text control's value and selection must stay consistent for clients that read the
             // selection in response to this notification, so push the current selection alongside the
             // value rather than letting it arrive later on the selection-change channel.
-            if (notification.first->isTextControl())
-                onSelectedTextChanged(protect(notification.first)->selectedVisiblePositionRange(), notification.first.ptr());
+            if (notification.first->isTextControl()) {
+                Ref object = notification.first;
+                onSelectedTextChanged(object->selectedVisiblePositionRange(), object.ptr());
+            }
             break;
         case AXNotification::LabelChanged: {
             tree->queueNodeUpdate(notification.first->objectID(), NodeUpdateOptions::nodeUpdate());
@@ -7245,8 +7386,8 @@ void AXObjectCache::onPaint(const RenderObject& renderer, IntRect&& paintRect, c
         bool cachedNewRect = m_geometryManager->cacheRectIfNeeded(*axID, WTF::move(paintRect));
 
         if (cachedNewRect) {
-            auto* renderImage = dynamicDowncast<RenderImage>(renderer);
-            if (RefPtr imageMap = renderImage ? renderImage->imageMap() : nullptr) {
+            RefPtr imageElement = is<RenderImage>(renderer) ? dynamicDowncast<HTMLImageElement>(renderer.node()) : nullptr;
+            if (RefPtr imageMap = imageElement ? imageElement->associatedMapElement() : nullptr) {
                 // <area> elements have no renderers and thus will never be painted themselves.
                 // If the image was repainted in a new location, the associated area elements
                 // probably need new rects and paths cached too.
@@ -7785,7 +7926,9 @@ bool AXObjectCache::addRelation(AccessibilityObject* origin, AccessibilityObject
     if (!validRelation(origin, target, relation))
         return false;
 
-    if (relationCausesCycle(origin, target, relation))
+    // The symmetric relation (e.g. OwnedBy for OwnerFor) walks the same parent chain the original relation just verified,
+    // and adding the original relation can't change that chain without creating a cycle, so don't walk it twice.
+    if (addSymmetricRelation == AddSymmetricRelation::Yes && relationCausesCycle(origin, target, relation))
         return false;
 
     if (relation == AXRelation::OwnerFor) {
@@ -7819,12 +7962,14 @@ bool AXObjectCache::addRelation(AccessibilityObject* origin, AccessibilityObject
 
     if (relation == AXRelation::OwnerFor) {
         m_hasAriaOwnsRelations = true;
-        // First find and clear the old owner.
-        for (auto oldOwnerIterator = m_relations.begin(); oldOwnerIterator != m_relations.end(); ++oldOwnerIterator) {
-            if (oldOwnerIterator->key == originID)
-                continue;
-
-            removeRelationByID(oldOwnerIterator->key, targetID, AXRelation::OwnerFor);
+        // First find and clear the old owner. Every OwnerFor relation is paired with a symmetric OwnedBy relation on its
+        // target, and this new owner's OwnedBy relation hasn't been added yet, so the target's OwnedBy set names the old owner.
+        // Look it up directly rather than scanning every relation, which is quadratic when building long aria-owns chains.
+        if (std::optional oldOwnerIDs = relatedObjectIDsFor(*target, AXRelation::OwnedBy, UpdateRelations::No)) {
+            for (AXID oldOwnerID : *oldOwnerIDs) {
+                if (oldOwnerID != originID)
+                    removeRelationByID(oldOwnerID, targetID, AXRelation::OwnerFor);
+            }
         }
 
         childrenChanged(origin);
@@ -7897,13 +8042,22 @@ bool AXObjectCache::removeRelation(Element& origin, AXRelation relation)
     }
 
     if (removedRelation && relation == AXRelation::OwnerFor) {
+        auto notifyNaturalParent = [this](AccessibilityObject& object) {
+            RefPtr node = object.node();
+            if (RefPtr parentNode = node ? composedParentIgnoringDocumentFragments(*node) : nullptr)
+                childrenChanged(protect(get(*parentNode)));
+            else if (CheckedPtr renderer = object.renderer())
+                childrenChanged(protect(get(protect(renderer->parent()))));
+        };
+
         childrenChanged(object.get());
         // We also need to notify the object's natural parent it has changed children.
-        RefPtr node = object->node();
-        if (RefPtr parentNode = node ? composedParentIgnoringDocumentFragments(*node) : nullptr)
-            childrenChanged(protect(get(*parentNode)));
-        else if (CheckedPtr renderer = object->renderer())
-            childrenChanged(protect(get(protect(renderer->parent()))));
+        notifyNaturalParent(*object);
+        // The formerly owned objects return to their natural parents, so those need to update their children too.
+        for (AXID targetID : targetIDs) {
+            if (RefPtr target = objectForID(targetID))
+                notifyNaturalParent(*target);
+        }
     }
 
     return removedRelation;
@@ -7964,7 +8118,7 @@ void AXObjectCache::updateRelationsIfNeeded()
     for (Ref element : m_elementsWithRelationAttributes) {
         if (!canHaveRelations(element.get()))
             continue;
-        for (const auto& attribute : relationAttributes())
+        for (const auto& attribute : borrow(relationAttributes()))
             addRelation(element.get(), attribute);
         addLabelForRelation(element.get());
     }
@@ -7987,7 +8141,7 @@ void AXObjectCache::updateRelationsForTree(ContainerNode& rootNode)
         }
 
         bool hasRelationAttribute = false;
-        for (const auto& attribute : relationAttributes()) {
+        for (const auto& attribute : borrow(relationAttributes())) {
             if (addRelation(element, attribute) || !element->attributeWithoutSynchronization(attribute).isNull()) {
                 // Track elements even when addRelation fails to resolve a target, since the target may appear later via an id change.
                 hasRelationAttribute = true;
@@ -8082,7 +8236,7 @@ bool AXObjectCache::addRelation(Element& origin, const QualifiedName& attribute)
     if (value.isNull()) {
         if (CheckedPtr defaultARIA = origin.customElementDefaultARIAIfExists()) {
             if (std::optional elements = defaultARIA->elementsForAttribute(origin, attribute)) {
-                for (auto& target : *elements) {
+                for (auto& target : borrow(*elements)) {
                     if (addRelation(origin, target, relation))
                         addedRelation = true;
                 }
@@ -8253,7 +8407,7 @@ Vector<Ref<AccessibilityObject>> AXObjectCache::formFieldObjects(Element& contai
 void AXObjectCache::addDetectedFormErrors(Vector<DetectedFormErrorPairing>&& detectedErrors)
 {
     bool pairingChanged = false;
-    for (auto& [field, message] : detectedErrors) {
+    for (auto& [field, message] : borrow(detectedErrors)) {
         RefPtr previousMessage = m_detectedFormErrors.get(field.get()).message.get();
         m_detectedFormErrors.set(field.get(), DetectedFormError { message.get(), messageIsEmpty(message.ptr()) });
 
@@ -8415,6 +8569,22 @@ std::optional<OrderedHashSet<AXID>> AXObjectCache::relatedObjectIDsFor(const AXC
     if (targetsIterator == relationsIterator->value.end())
         return std::nullopt;
     return targetsIterator->value;
+}
+
+AccessibilityObject* AXObjectCache::ownerForObject(const AXCoreObject& object)
+{
+    updateRelationsIfNeeded();
+
+    auto relationsIterator = m_relations.find(object.objectID());
+    if (relationsIterator == m_relations.end())
+        return nullptr;
+
+    auto ownersIterator = relationsIterator->value.find(std::to_underlying(AXRelation::OwnedBy));
+    if (ownersIterator == relationsIterator->value.end() || ownersIterator->value.isEmpty())
+        return nullptr;
+
+    AX_ASSERT(ownersIterator->value.size() == 1);
+    return objectForID(ownersIterator->value.first());
 }
 
 #if PLATFORM(COCOA)

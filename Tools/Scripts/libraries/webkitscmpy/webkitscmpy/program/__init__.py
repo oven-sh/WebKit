@@ -41,6 +41,7 @@ from .command import Command
 from .commit import Commit
 from .conflict import Conflict
 from .create_bug import CreateBug
+from .edit_bug import EditBug
 from .diff import Diff
 from .squash import Squash
 from .checkout import Checkout
@@ -60,6 +61,7 @@ from .review import Review
 from .setup_git_svn import SetupGitSvn
 from .setup import Setup
 from .show import Show
+from .stack import Stack
 from .trace import Trace
 from .track import Track
 from .tracker_metadata import TrackerMetadata
@@ -115,11 +117,11 @@ def main(
 
     programs = [
         Apply, Blame, Branch, Canonicalize, Checkout,
-        Clean, Clone, Conflict, CreateBug, Diff, Find, Info, Land, Log, Pull,
+        Clean, Clone, Conflict, CreateBug, Diff, EditBug, Find, Info, Land, Log, Pull,
         PullRequest, Revert, Review, Setup, InstallGitLFS,
         Credentials, Commit, DeletePRBranches, Squash,
         Pickable, CherryPick, Trace, Track, TrackerMetadata, Show, Publish,
-        Classify, InstallHooks,
+        Classify, InstallHooks, Stack,
     ] + (programs or [])
     if subversion:
         programs.append(SetupGitSvn)

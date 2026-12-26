@@ -28,7 +28,6 @@
 #include "RenderTableRow.h"
 
 #include "Document.h"
-#include "HTMLNames.h"
 #include "HitTestResult.h"
 #include "PaintInfo.h"
 #include "RenderBoxInlines.h"
@@ -38,7 +37,6 @@
 #include "RenderLayoutState.h"
 #include "RenderObjectInlines.h"
 #include "RenderTableCell.h"
-#include "RenderTreeBuilder.h"
 #include "RenderView.h"
 #include "TableHitTester.h"
 #include "TablePainter.h"
@@ -46,8 +44,6 @@
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
-
-using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderTableRow);
 
@@ -77,48 +73,6 @@ void RenderTableRow::willBeRemovedFromTree()
     RenderBlock::willBeRemovedFromTree();
 
     protect(section())->setNeedsCellRecalc();
-}
-
-NODELETE static bool borderWidthChanged(const Style::ComputedStyle* oldStyle, const Style::ComputedStyle* newStyle)
-{
-    return Style::effectiveBorderWidths(*oldStyle).left() != Style::effectiveBorderWidths(*newStyle).left()
-        || Style::effectiveBorderWidths(*oldStyle).top() != Style::effectiveBorderWidths(*newStyle).top()
-        || Style::effectiveBorderWidths(*oldStyle).right() != Style::effectiveBorderWidths(*newStyle).right()
-        || Style::effectiveBorderWidths(*oldStyle).bottom() != Style::effectiveBorderWidths(*newStyle).bottom();
-}
-
-void RenderTableRow::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    ASSERT(style().display() == Style::DisplayType::TableRow);
-
-    RenderBlock::styleDidChange(diff, oldStyle);
-    propagateStyleToAnonymousChildren(StylePropagationType::AllChildren);
-
-    if (oldStyle && style().logicalHeight() != oldStyle->logicalHeight()) {
-        if (CheckedPtr section = this->section())
-            section->rowLogicalHeightChanged(rowIndex());
-    }
-
-    // If border was changed, notify table.
-    if (CheckedPtr table = this->table()) {
-        if (oldStyle)
-            table->invalidateCollapsedBordersAfterStyleChangeIfNeeded(*oldStyle, protect(style()));
-
-        if (oldStyle && diff == Style::DifferenceResult::Layout && needsLayout() && table->collapseBorders() && borderWidthChanged(oldStyle, &style())) {
-            // If the border width changes on a row, we need to make sure the cells in the row know to lay out again.
-            // This only happens when borders are collapsed, since they end up affecting the border sides of the cell
-            // itself.
-            auto propagateNeedsLayoutOnBorderSizeChange = [&](RenderTableRow& row) {
-                for (CheckedPtr cell = row.firstCell(); cell; cell = cell->nextCell())
-                    cell->setNeedsLayoutAndInvalidateContentLogicalWidths();
-            };
-            propagateNeedsLayoutOnBorderSizeChange(*this);
-            if (CheckedPtr previousRow = this->previousRow())
-                propagateNeedsLayoutOnBorderSizeChange(*previousRow);
-            if (CheckedPtr nextRow = this->nextRow())
-                propagateNeedsLayoutOnBorderSizeChange(*nextRow);
-        }
-    }
 }
 
 const BorderValue& RenderTableRow::borderAdjoiningStartCell(const RenderTableCell& cell) const

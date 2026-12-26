@@ -174,6 +174,16 @@ struct Styleable {
         element->setHasPropertiesOverridenAfterAnimation(pseudoElementIdentifier, value);
     }
 
+    bool hasDisplayAffectedByAnimations() const
+    {
+        return element->hasDisplayAffectedByAnimations(pseudoElementIdentifier);
+    }
+
+    void setHasDisplayAffectedByAnimations(bool value) const
+    {
+        element->setHasDisplayAffectedByAnimations(pseudoElementIdentifier, value);
+    }
+
     void keyframesRuleDidChange() const
     {
         element->keyframesRuleDidChange(pseudoElementIdentifier);
@@ -187,6 +197,7 @@ struct Styleable {
     void elementWasRemoved() const;
 
     void willChangeRenderer() const;
+    void anchorsDidChange() const;
     void cancelStyleOriginatedAnimations() const;
     void cancelStyleOriginatedAnimations(const WeakStyleOriginatedAnimations&) const;
 
@@ -199,6 +210,7 @@ struct Styleable {
     void updateCSSTransitions(const Style::ComputedStyle& currentStyle, const Style::ComputedStyle& newStyle, WeakStyleOriginatedAnimations&) const;
     void updateCSSScrollTimelines(const Style::ComputedStyle* currentStyle, const Style::ComputedStyle& afterChangeStyle) const;
     void updateCSSViewTimelines(const Style::ComputedStyle* currentStyle, const Style::ComputedStyle& afterChangeStyle) const;
+    void updateCSSTimelineTriggers(const Style::ComputedStyle* currentStyle, const Style::ComputedStyle& afterChangeStyle) const;
 };
 
 class WeakStyleable {

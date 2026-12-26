@@ -60,7 +60,11 @@ CoordinatedPlatformLayer::CoordinatedPlatformLayer(Client* client)
     ASSERT(isMainThread());
 }
 
-CoordinatedPlatformLayer::~CoordinatedPlatformLayer() = default;
+CoordinatedPlatformLayer::~CoordinatedPlatformLayer()
+{
+    // The compositor invalidates the target of every removed layer before it dies.
+    ASSERT(!m_target);
+}
 
 void CoordinatedPlatformLayer::setOwner(GraphicsLayerCoordinated* owner)
 {
@@ -75,7 +79,7 @@ void CoordinatedPlatformLayer::setOwner(GraphicsLayerCoordinated* owner)
     if (m_owner)
         m_client->attachLayer(*this);
     else {
-        purgeBackingStores();
+        purgeBackingStores(tileManager().currentRenderingUpdate());
         m_client->detachLayer(*this);
     }
 }
@@ -156,6 +160,16 @@ void CoordinatedPlatformLayer::notifyScrollingPositionChanged()
     if (!m_client)
         return;
     m_client->didChangeLayerPendingScrollingPosition(*this);
+}
+
+void CoordinatedPlatformLayer::notifyBackingStoreUpdateRequiredIfNeeded()
+{
+    assertIsMainThread();
+    if (!m_client || m_didNotifyBackingStoreUpdateRequired)
+        return;
+
+    m_didNotifyBackingStoreUpdateRequired = true;
+    m_client->notifyBackingStoreUpdateRequired(*this);
 }
 
 void CoordinatedPlatformLayer::addPendingChange(Change change)
@@ -325,10 +339,17 @@ void CoordinatedPlatformLayer::setChildrenTransform(const TransformationMatrix& 
     addPendingChange(Change::ChildrenTransform);
 }
 
-void CoordinatedPlatformLayer::didUpdateLayerTransform()
+void CoordinatedPlatformLayer::setNeedsTilesUpdate(bool value)
 {
     assertIsMainThread();
-    m_needsTilesUpdate = true;
+    m_needsTilesUpdate = value;
+    if (m_needsTilesUpdate)
+        notifyBackingStoreUpdateRequiredIfNeeded();
+}
+
+void CoordinatedPlatformLayer::didUpdateLayerTransform()
+{
+    setNeedsTilesUpdate(true);
 }
 
 void CoordinatedPlatformLayer::setVisibleRect(const FloatRect& visibleRect)
@@ -349,7 +370,7 @@ void CoordinatedPlatformLayer::setTransformedVisibleAndCoverageRects(const IntRe
     m_transformedVisibleRect = transformedVisibleRect;
     m_transformedCoverageRect = transformedCoverageRect;
     m_scrollDirection = scrollDirection;
-    m_needsTilesUpdate = true;
+    setNeedsTilesUpdate(true);
 }
 
 #if ENABLE(SCROLLING_THREAD)
@@ -516,7 +537,7 @@ void CoordinatedPlatformLayer::setContentsScale(float contentsScale)
         return;
 
     m_contentsScale = contentsScale;
-    m_needsTilesUpdate = true;
+    setNeedsTilesUpdate(true);
 }
 
 float CoordinatedPlatformLayer::contentsScale() const
@@ -711,7 +732,11 @@ void CoordinatedPlatformLayer::setContentsTilePhase(const FloatSize& contentsTil
 void CoordinatedPlatformLayer::setDirtyRegion(Damage&& damage)
 {
     assertIsMainThread();
-    m_dirtyRegion = damage.rects();
+    if (damage.isEmpty())
+        return;
+
+    m_dirtyRegion.appendVector(damage.rects());
+    notifyBackingStoreUpdateRequiredIfNeeded();
 }
 
 void CoordinatedPlatformLayer::addDamage(Damage&& damage)
@@ -941,13 +966,15 @@ void CoordinatedPlatformLayer::updateBackingStore()
 {
     assertIsMainThread();
 
-    if (!m_backingStoreProxy || (m_dirtyRegion.isEmpty() && !m_needsTilesUpdate))
+    m_didNotifyBackingStoreUpdateRequired = false;
+
+    if (!m_owner || !m_backingStoreProxy || (m_dirtyRegion.isEmpty() && !m_needsTilesUpdate))
         return;
 
     bool shouldCreateDestroyTiles = m_needsTilesUpdate;
     auto tilesUpdate = m_backingStoreProxy->updateIfNeeded(m_transformedVisibleRect, m_transformedCoverageRect, sizeOnMainThread(), m_visibleRect, m_contentsScale, m_contentsOpaque, m_scrollDirection, shouldCreateDestroyTiles, m_dirtyRegion, *this);
     m_dirtyRegion.clear();
-    m_needsTilesUpdate = false;
+    setNeedsTilesUpdate(false);
 
     if (!tilesUpdate)
         return;
@@ -973,7 +1000,7 @@ void CoordinatedPlatformLayer::updateContents(bool affectedByTransformAnimation)
         if (!m_backingStoreProxy) {
             m_backingStoreProxy = CoordinatedBackingStoreProxy::create();
             m_backingStoreProxy->setAffectedByTransformAnimation(affectedByTransformAnimation);
-            m_needsTilesUpdate = true;
+            setNeedsTilesUpdate(true);
             addPendingChange(Change::BackingStore);
         } else {
             bool wasAffectedByTransformAnimation = !!m_backingStoreProxy->animatedBackingStoreClient();
@@ -984,7 +1011,7 @@ void CoordinatedPlatformLayer::updateContents(bool affectedByTransformAnimation)
         }
     } else {
         if (m_backingStoreProxy) {
-            m_backingStoreProxy->invalidate(*this);
+            m_backingStoreProxy->invalidate(*this, tileManager().currentRenderingUpdate());
             m_backingStoreProxy = nullptr;
             addPendingChange(Change::BackingStore);
 
@@ -994,12 +1021,12 @@ void CoordinatedPlatformLayer::updateContents(bool affectedByTransformAnimation)
     }
 }
 
-void CoordinatedPlatformLayer::purgeBackingStores()
+void CoordinatedPlatformLayer::purgeBackingStores(std::optional<uint64_t> renderingUpdateID)
 {
     assertIsMainThread();
 
     if (m_backingStoreProxy) {
-        m_backingStoreProxy->invalidate(*this);
+        m_backingStoreProxy->invalidate(*this, renderingUpdateID);
         m_backingStoreProxy = nullptr;
     }
     m_tilesUpdate = std::nullopt;
@@ -1038,6 +1065,12 @@ void CoordinatedPlatformLayer::didApplyLayerScrollingPositions()
         m_client->didApplyLayerScrollingPositions();
 }
 
+void CoordinatedPlatformLayer::didFlushLayers()
+{
+    if (m_client)
+        m_client->didFlushLayers();
+}
+
 RunLoop* CoordinatedPlatformLayer::compositingRunLoop() const
 {
     return m_client ? m_client->compositingRunLoop() : nullptr;
@@ -1048,18 +1081,18 @@ int CoordinatedPlatformLayer::maxTextureSize() const
     return m_client ? m_client->maxTextureSize() : 0;
 }
 
-void CoordinatedPlatformLayer::willPaintTile()
+void CoordinatedPlatformLayer::willPaintTile(uint64_t renderingUpdateID)
 {
     ASSERT(isMainThread());
     ASSERT(m_client);
-    m_client->willPaintTile();
+    m_client->willPaintTile(renderingUpdateID);
 }
 
-void CoordinatedPlatformLayer::didPaintTile()
+void CoordinatedPlatformLayer::didPaintTile(uint64_t renderingUpdateID)
 {
     // Could be called from painting threads.
     if (m_client)
-        m_client->didPaintTile();
+        m_client->didPaintTile(renderingUpdateID);
 }
 
 void CoordinatedPlatformLayer::didPaintPreRenderedTile()
@@ -1134,13 +1167,14 @@ void CoordinatedPlatformLayer::flushScrollingPositionChanges(const OptionSet<Com
 
 CoordinatedPlatformLayer::RenderingUpdateProperties::~RenderingUpdateProperties() = default;
 
-bool CoordinatedPlatformLayer::commitPendingRenderingUpdateProperties()
+bool CoordinatedPlatformLayer::commitPendingRenderingUpdateProperties(uint64_t renderingUpdateID)
 {
     assertIsMainThread();
     if (m_pendingChanges.isEmpty())
         return false;
 
     RenderingUpdateProperties properties;
+    properties.renderingUpdateID = renderingUpdateID;
     auto changes = std::exchange(m_pendingChanges, { });
     if (changes.containsAny({ Change::Position, Change::BoundsOrigin, Change::AnchorPoint, Change::Size, Change::Transform, Change::MasksToBounds, Change::Mask, Change::Children })) {
         Locker locker { m_lock };
@@ -1248,151 +1282,150 @@ bool CoordinatedPlatformLayer::commitPendingRenderingUpdateProperties()
     return true;
 }
 
-void CoordinatedPlatformLayer::flushCompositingState(const OptionSet<CompositionReason>& reasons)
+void CoordinatedPlatformLayer::flushCompositingState(const OptionSet<CompositionReason>& reasons, std::optional<uint64_t> renderingUpdateID)
 {
     ASSERT(!isMainThread());
-    flushCompositingStateProperties(reasons);
+    flushCompositingStateProperties(reasons, renderingUpdateID);
     flushCompositingStateScrollbarContents(reasons);
     flushCompositingStateVideoContents(reasons);
     flushCompositingStateOffscreenCanvasContents(reasons);
 }
 
-void CoordinatedPlatformLayer::flushCompositingStateProperties(const OptionSet<CompositionReason>& reasons)
+void CoordinatedPlatformLayer::flushCompositingStateProperties(const OptionSet<CompositionReason>& reasons, std::optional<uint64_t> renderingUpdateID)
 {
-    if (!reasons.contains(CompositionReason::RenderingUpdate))
+    if (!reasons.contains(CompositionReason::RenderingUpdate) || !renderingUpdateID)
         return;
 
-    std::optional<RenderingUpdateProperties> properties;
+    Vector<RenderingUpdateProperties, 2> propertiesList;
     {
         Locker locker { m_committedRenderingUpdatesLock };
-
-        // FIXME: For now the queue can only have at most one item because
-        // we don't allow a layer flush until the previous composition has
-        // finished.
-        ASSERT(m_committedRenderingUpdates.size() <= 1);
-        if (m_committedRenderingUpdates.isEmpty())
-            return;
-
-        properties.emplace(m_committedRenderingUpdates.takeFirst());
+        ASSERT(m_committedRenderingUpdates.size() <= 2);
+        while (!m_committedRenderingUpdates.isEmpty() && m_committedRenderingUpdates.first().renderingUpdateID <= *renderingUpdateID)
+            propertiesList.append(m_committedRenderingUpdates.takeFirst());
     }
+
+    if (propertiesList.isEmpty())
+        return;
 
     auto& layer = ensureTarget();
-    const auto& changes = properties->changes;
-    if (changes.contains(Change::Position)) {
-        Locker locker { m_scrollingPosition.lock };
-        bool scrollingIsNewer = isScrollingPositionNewer(properties->positionScrollingSequence);
-        layer.setPosition(scrollingIsNewer ? *m_scrollingPosition.currentPosition : properties->position);
-        m_scrollingPosition.committedPosition = std::nullopt;
-    }
-    if (changes.contains(Change::BoundsOrigin)) {
-        Locker locker { m_scrollingPosition.lock };
-        bool scrollingIsNewer = isScrollingBoundsOriginNewer(properties->boundsOriginScrollingSequence);
-        layer.setBoundsOrigin(scrollingIsNewer ? *m_scrollingPosition.currentBoundsOrigin : properties->boundsOrigin);
-        m_scrollingPosition.committedBoundsOrigin = std::nullopt;
-    }
-    if (changes.contains(Change::AnchorPoint))
-        layer.setAnchorPoint(properties->anchorPoint);
-    if (changes.contains(Change::Size))
-        layer.setSize(properties->size);
-    if (changes.contains(Change::Transform))
-        layer.setTransform(properties->transform);
-    if (changes.contains(Change::ChildrenTransform))
-        layer.setChildrenTransform(properties->childrenTransform);
-    if (changes.contains(Change::MasksToBounds))
-        layer.setMasksToBounds(properties->masksToBounds);
-    if (changes.contains(Change::Preserves3D))
-        layer.setPreserves3D(properties->preserves3D);
-    if (changes.contains(Change::BackfaceVisibility))
-        layer.setBackfaceVisibility(properties->backfaceVisibility);
-    if (changes.contains(Change::Opacity))
-        layer.setOpacity(properties->opacity);
-    if (changes.contains(Change::BlendMode))
-        layer.setBlendMode(properties->blendMode);
-    if (changes.contains(Change::ContentsVisible))
-        layer.setContentsVisible(properties->contentsVisible);
-    if (changes.contains(Change::ContentsOpaque))
-        layer.setContentsOpaque(properties->contentsOpaque);
-    if (changes.contains(Change::ContentsRect))
-        layer.setContentsRect(properties->contentsRect);
-    if (changes.contains(Change::ContentsRectClipsDescendants))
-        layer.setContentsRectClipsDescendants(properties->contentsRectClipsDescendants);
-    if (changes.contains(Change::ContentsClippingRect))
-        layer.setContentsClippingRect(properties->contentsClippingRect);
-    if (changes.contains(Change::ContentsClipShapePath)) {
-        if (properties->contentsClipShapePath.isEmpty())
-            layer.setContentsClipPath(std::nullopt);
-        else {
-            auto contentsClipPath = *properties->contentsClipShapePath.platformPath();
-            contentsClipPath.setFillType(SkPathFillType::kWinding);
-            layer.setContentsClipPath(WTF::move(contentsClipPath));
+    for (auto& properties : propertiesList) {
+        const auto& changes = properties.changes;
+        if (changes.contains(Change::Position)) {
+            Locker locker { m_scrollingPosition.lock };
+            bool scrollingIsNewer = isScrollingPositionNewer(properties.positionScrollingSequence);
+            layer.setPosition(scrollingIsNewer ? *m_scrollingPosition.currentPosition : properties.position);
+            m_scrollingPosition.committedPosition = std::nullopt;
         }
-    }
-    if (changes.contains(Change::BackgroundColor))
-        layer.setBackgroundColor(WTF::move(properties->backgroundColor));
-    if (changes.contains(Change::ContentsColor))
-        layer.setContentsSolidColor(WTF::move(properties->contentsColor));
-    if (changes.contains(Change::ContentsTiling))
-        layer.setContentsTiling(properties->contentsTileSize, properties->contentsTilePhase);
-    if (changes.contains(Change::ContentsImage))
-        layer.setImageBackingStore(properties->imageBackingStore);
-    if (changes.contains(Change::ContentsBuffer))
-        layer.setContentsBuffer(WTF::move(properties->contentsBuffer));
-    if (changes.contains(Change::OffscreenCanvasBufferSize)) {
-        Locker locker { m_offscreenCanvasContents.lock };
-        m_offscreenCanvasContents.committedBufferSize = properties->offscreenCanvasBufferSize;
-    }
-    if (changes.contains(Change::BackingStore))
-        layer.setUseBackingStore(properties->hasBackingStore, properties->animatedBackingStoreClient);
-    if (changes.contains(Change::BackingStoreTiles))
-        layer.updateBackingStore(WTF::move(*properties->tilesUpdate), properties->contentsScale);
-    if (changes.contains(Change::ClipPath)) {
-        auto clipPath = *properties->clipPath.platformPath();
-        clipPath.setFillType(properties->clipPathWindRule == WindRule::EvenOdd ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding);
-        layer.setClipPath(WTF::move(clipPath));
-    }
-    if (changes.contains(Change::Filters))
-        layer.setFilters(WTF::move(properties->filters));
-    if (changes.contains(Change::Mask))
-        layer.setMask(properties->mask ? RefPtr { &properties->mask->ensureTarget() } : nullptr);
-    if (changes.contains(Change::Replica))
-        layer.setReplica(properties->replica ? RefPtr { &properties->replica->ensureTarget() } : nullptr);
-    if (changes.contains(Change::Backdrop))
-        layer.setBackdropFilters(WTF::move(properties->backdropFilters));
-    if (changes.contains(Change::BackdropRect))
-        layer.setBackdropFiltersRect(properties->backdropRect);
-    if (changes.contains(Change::BackdropShapePath)) {
-        if (properties->backdropShapePath.isEmpty())
-            layer.setBackdropFiltersClipPath(std::nullopt);
-        else {
-            auto backdropClipPath = *properties->backdropShapePath.platformPath();
-            backdropClipPath.setFillType(SkPathFillType::kWinding);
-            layer.setBackdropFiltersClipPath(WTF::move(backdropClipPath));
+        if (changes.contains(Change::BoundsOrigin)) {
+            Locker locker { m_scrollingPosition.lock };
+            bool scrollingIsNewer = isScrollingBoundsOriginNewer(properties.boundsOriginScrollingSequence);
+            layer.setBoundsOrigin(scrollingIsNewer ? *m_scrollingPosition.currentBoundsOrigin : properties.boundsOrigin);
+            m_scrollingPosition.committedBoundsOrigin = std::nullopt;
         }
-    }
-    if (changes.contains(Change::BackdropRoot))
-        layer.setIsBackdropRoot(properties->isBackdropRoot);
-    if (changes.contains(Change::Animations))
-        layer.setAnimations(WTF::move(properties->animations));
-    if (changes.contains(Change::Children)) {
-        layer.setChildren(WTF::map(properties->children, [](auto& child) {
-            return Ref { child->ensureTarget() };
-        }));
-    }
-    if (changes.contains(Change::DebugIndicators)) {
-        Color color;
-        std::optional<float> width;
-        if (properties->debugBorderColor.isVisible()) {
-            color = properties->debugBorderColor;
-            width = properties->debugBorderWidth;
+        if (changes.contains(Change::AnchorPoint))
+            layer.setAnchorPoint(properties.anchorPoint);
+        if (changes.contains(Change::Size))
+            layer.setSize(properties.size);
+        if (changes.contains(Change::Transform))
+            layer.setTransform(properties.transform);
+        if (changes.contains(Change::ChildrenTransform))
+            layer.setChildrenTransform(properties.childrenTransform);
+        if (changes.contains(Change::MasksToBounds))
+            layer.setMasksToBounds(properties.masksToBounds);
+        if (changes.contains(Change::Preserves3D))
+            layer.setPreserves3D(properties.preserves3D);
+        if (changes.contains(Change::BackfaceVisibility))
+            layer.setBackfaceVisibility(properties.backfaceVisibility);
+        if (changes.contains(Change::Opacity))
+            layer.setOpacity(properties.opacity);
+        if (changes.contains(Change::BlendMode))
+            layer.setBlendMode(properties.blendMode);
+        if (changes.contains(Change::ContentsVisible))
+            layer.setContentsVisible(properties.contentsVisible);
+        if (changes.contains(Change::ContentsOpaque))
+            layer.setContentsOpaque(properties.contentsOpaque);
+        if (changes.contains(Change::ContentsRect))
+            layer.setContentsRect(properties.contentsRect);
+        if (changes.contains(Change::ContentsRectClipsDescendants))
+            layer.setContentsRectClipsDescendants(properties.contentsRectClipsDescendants);
+        if (changes.contains(Change::ContentsClippingRect))
+            layer.setContentsClippingRect(properties.contentsClippingRect);
+        if (changes.contains(Change::ContentsClipShapePath)) {
+            if (properties.contentsClipShapePath.isEmpty())
+                layer.setContentsClipPath(std::nullopt);
+            else {
+                auto contentsClipPath = *properties.contentsClipShapePath.platformPath();
+                contentsClipPath.setFillType(SkPathFillType::kWinding);
+                layer.setContentsClipPath(WTF::move(contentsClipPath));
+            }
         }
-        std::optional<unsigned> repaintCount;
-        if (properties->repaintCount != -1)
-            repaintCount = properties->repaintCount;
-        layer.setDebugIndicators(WTF::move(color), width, repaintCount);
-    }
-    if (changes.contains(Change::Damage)) {
-        ASSERT(properties->damage.has_value());
-        layer.addDamage(*std::exchange(properties->damage, std::nullopt));
+        if (changes.contains(Change::BackgroundColor))
+            layer.setBackgroundColor(WTF::move(properties.backgroundColor));
+        if (changes.contains(Change::ContentsColor))
+            layer.setContentsSolidColor(WTF::move(properties.contentsColor));
+        if (changes.contains(Change::ContentsTiling))
+            layer.setContentsTiling(properties.contentsTileSize, properties.contentsTilePhase);
+        if (changes.contains(Change::ContentsImage))
+            layer.setImageBackingStore(properties.imageBackingStore);
+        if (changes.contains(Change::ContentsBuffer))
+            layer.setContentsBuffer(WTF::move(properties.contentsBuffer));
+        if (changes.contains(Change::OffscreenCanvasBufferSize)) {
+            Locker locker { m_offscreenCanvasContents.lock };
+            m_offscreenCanvasContents.committedBufferSize = properties.offscreenCanvasBufferSize;
+        }
+        if (changes.contains(Change::BackingStore))
+            layer.setUseBackingStore(properties.hasBackingStore, properties.animatedBackingStoreClient);
+        if (changes.contains(Change::BackingStoreTiles))
+            layer.updateBackingStore(WTF::move(*properties.tilesUpdate), properties.contentsScale);
+        if (changes.contains(Change::ClipPath)) {
+            auto clipPath = *properties.clipPath.platformPath();
+            clipPath.setFillType(properties.clipPathWindRule == WindRule::EvenOdd ? SkPathFillType::kEvenOdd : SkPathFillType::kWinding);
+            layer.setClipPath(WTF::move(clipPath));
+        }
+        if (changes.contains(Change::Filters))
+            layer.setFilters(WTF::move(properties.filters));
+        if (changes.contains(Change::Mask))
+            layer.setMask(properties.mask ? RefPtr { &properties.mask->ensureTarget() } : nullptr);
+        if (changes.contains(Change::Replica))
+            layer.setReplica(properties.replica ? RefPtr { &properties.replica->ensureTarget() } : nullptr);
+        if (changes.contains(Change::Backdrop))
+            layer.setBackdropFilters(WTF::move(properties.backdropFilters));
+        if (changes.contains(Change::BackdropRect))
+            layer.setBackdropFiltersRect(properties.backdropRect);
+        if (changes.contains(Change::BackdropShapePath)) {
+            if (properties.backdropShapePath.isEmpty())
+                layer.setBackdropFiltersClipPath(std::nullopt);
+            else {
+                auto backdropClipPath = *properties.backdropShapePath.platformPath();
+                backdropClipPath.setFillType(SkPathFillType::kWinding);
+                layer.setBackdropFiltersClipPath(WTF::move(backdropClipPath));
+            }
+        }
+        if (changes.contains(Change::BackdropRoot))
+            layer.setIsBackdropRoot(properties.isBackdropRoot);
+        if (changes.contains(Change::Animations))
+            layer.setAnimations(WTF::move(properties.animations));
+        if (changes.contains(Change::Children)) {
+            layer.setChildren(WTF::map(properties.children, [](auto& child) {
+                return Ref { child->ensureTarget() };
+            }));
+        }
+        if (changes.contains(Change::DebugIndicators)) {
+            Color color;
+            std::optional<float> width;
+            if (properties.debugBorderColor.isVisible()) {
+                color = properties.debugBorderColor;
+                width = properties.debugBorderWidth;
+            }
+            std::optional<unsigned> repaintCount;
+            if (properties.repaintCount != -1)
+                repaintCount = properties.repaintCount;
+            layer.setDebugIndicators(WTF::move(color), width, repaintCount);
+        }
+        if (changes.contains(Change::Damage)) {
+            ASSERT(properties.damage.has_value());
+            layer.addDamage(*std::exchange(properties.damage, std::nullopt));
+        }
     }
 }
 

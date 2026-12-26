@@ -98,7 +98,7 @@ Invalidator::Invalidator(const Vector<Ref<StyleSheetContents>>& sheets, const MQ
 
     RuleSetBuilder ruleSetBuilder(*m_ownedRuleSet, mediaQueryEvaluator, nullptr, RuleSetBuilder::ShrinkToFit::Disable);
 
-    for (auto& sheet : sheets)
+    for (Ref sheet : sheets)
         ruleSetBuilder.addRulesFromSheet(sheet);
 
     m_ruleInformation = collectRuleInformation();
@@ -135,7 +135,7 @@ Invalidator::RuleInformation Invalidator::collectRuleInformation()
     return information;
 }
 
-static void invalidateAssignedElements(HTMLSlotElement& slot)
+void Invalidator::invalidateAssignedElements(HTMLSlotElement& slot)
 {
     auto* assignedNodes = slot.assignedNodes();
     if (!assignedNodes)
@@ -632,6 +632,16 @@ void Invalidator::addToMatchElementRuleSets(Invalidator::MatchElementRuleSets& m
     }).iterator->value.append({ invalidationRuleSet.ruleSet.copyRef(), IsNegation::No, invalidationRuleSet.scopeSelector });
 }
 
+void Invalidator::addToMatchElementRuleSets(Invalidator::MatchElementRuleSets& beforeChange, Invalidator::MatchElementRuleSets& afterChange, const InvalidationRuleSet& invalidationRuleSet, MatchChange matchChange)
+{
+    bool invalidatesBoth = matchChange == MatchChange::StartsOrStops || needsInvalidationBeforeAndAfterChange(invalidationRuleSet.matchElement.relation);
+    bool stopsMatching = (matchChange == MatchChange::Stops) != (invalidationRuleSet.isNegation == IsNegation::Yes);
+    if (invalidatesBoth || stopsMatching)
+        addToMatchElementRuleSets(beforeChange, invalidationRuleSet);
+    if (invalidatesBoth || !stopsMatching)
+        addToMatchElementRuleSets(afterChange, invalidationRuleSet);
+}
+
 void Invalidator::addToMatchElementRuleSetsRespectingNegation(Invalidator::MatchElementRuleSets& matchElementRuleSets, const InvalidationRuleSet& invalidationRuleSet)
 {
     matchElementRuleSets.ensure(invalidationRuleSet.matchElement, [] {
@@ -664,14 +674,17 @@ void Invalidator::invalidateAllStyle(Scope& scope)
 
 void Invalidator::invalidateHostAndSlottedStyleIfNeeded(ShadowRoot& shadowRoot)
 {
-    Ref host = *shadowRoot.host();
+    RefPtr host = shadowRoot.host();
+    if (!host)
+        return;
+
     RefPtr resolver = shadowRoot.styleScope().resolverIfExists();
 
     if (!resolver || resolver->ruleSets().hasMatchingUserOrAuthorStyle([](auto& style) { return style.hasRulesMatchingShadowHost(); }))
         host->invalidateStyle();
 
     if (!resolver || resolver->ruleSets().hasMatchingUserOrAuthorStyle([] (auto& style) { return !style.slottedPseudoElementRules().isEmpty(); })) {
-        for (Ref shadowChild : childrenOfType<Element>(host.get()))
+        for (Ref shadowChild : childrenOfType<Element>(*host))
             shadowChild->invalidateStyle();
     }
 }

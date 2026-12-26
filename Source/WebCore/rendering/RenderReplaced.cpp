@@ -44,6 +44,7 @@
 #include "LegacyRenderSVGRoot.h"
 #include "LocalFrame.h"
 #include "MaskPainter.h"
+#include "ObjectSizeNegotiation.h"
 #include "PositionedLayoutConstraints.h"
 #include "PaintInfoInlines.h"
 #include "RenderBlock.h"
@@ -88,12 +89,9 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderReplaced);
 
-const int cDefaultWidth = 300;
-const int cDefaultHeight = 150;
-
 RenderReplaced::RenderReplaced(Type type, Element& element, UniqueRef<Style::ComputedStyle>&& style, OptionSet<ReplacedFlag> flags)
     : RenderBox(type, element, WTF::move(style), { }, flags)
-    , m_intrinsicSize(cDefaultWidth, cDefaultHeight)
+    , m_intrinsicSize(ObjectSizeNegotiation::defaultObjectSize)
 {
     ASSERT(element.isReplaced(&this->style()) || type == Type::Image);
     setBlockLevelReplacedOrAtomicInline(true);
@@ -130,22 +128,6 @@ bool RenderReplaced::shouldRespectZeroIntrinsicHeight() const
     if (!naturalDimensions.height)
         return false;
     return !naturalDimensions.width || !(naturalDimensions.hasUsableAspectRatio() || style().aspectRatio().hasRatio());
-}
-
-void RenderReplaced::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderBox::styleDidChange(diff, oldStyle);
-    auto previousUsedZoom = oldStyle ? oldStyle->usedZoom() : Style::evaluate<float>(Style::ComputedStyle::initialZoom());
-    if (previousUsedZoom != style().usedZoom())
-        intrinsicSizeChanged();
-    // object-view-box affects the element's natural size, so layout is needed when
-    // dimensions are auto. With explicit sizing, a repaint suffices (see StyleDifference.cpp).
-    if (oldStyle && style().objectViewBox() != oldStyle->objectViewBox()) {
-        CheckedRef s = style();
-        if (s->logicalWidth().isAuto() || s->logicalHeight().isAuto()
-            || s->logicalMinWidth().isAuto() || s->logicalMinHeight().isAuto())
-            setNeedsLayout();
-    }
 }
 
 static bool shouldRepaintOnSizeChange(RenderReplaced& renderer)
@@ -191,15 +173,13 @@ void RenderReplaced::layout()
 
 void RenderReplaced::intrinsicSizeChanged()
 {
-    int scaledWidth = static_cast<int>(cDefaultWidth * style().usedZoom());
-    int scaledHeight = static_cast<int>(cDefaultHeight * style().usedZoom());
-    m_intrinsicSize = IntSize(scaledWidth, scaledHeight);
+    m_intrinsicSize = flooredIntSize(ObjectSizeNegotiation::defaultObjectSize * style().usedZoom());
     setNeedsLayoutAndInvalidateContentLogicalWidths();
 }
 
 bool RenderReplaced::shouldDrawSelectionTint() const
 {
-    return selectionState() != HighlightState::None && !document().printing();
+    return selectionState() != HighlightState::None && !documentState().printing;
 }
 
 Color RenderReplaced::calculateHighlightColor() const
@@ -210,7 +190,7 @@ Color RenderReplaced::calculateHighlightColor() const
         if (appHighlightRegistry->highlightsVisibility() == HighlightVisibility::Visible) {
             for (auto& highlight : appHighlightRegistry->map()) {
                 Ref highlightValue = highlight.value;
-                for (auto& highlightRange : highlightValue->highlightRangesFor(*this)) {
+                for (Ref highlightRange : highlightValue->highlightRangesFor(*this)) {
                     if (!renderHighlight.setRenderRange(highlightRange))
                         continue;
 
@@ -228,7 +208,7 @@ Color RenderReplaced::calculateHighlightColor() const
     if (auto highlightRegistry = document().highlightRegistryIfExists()) {
         for (auto& highlight : highlightRegistry->map()) {
             Ref highlightValue = highlight.value;
-            for (auto& highlightRange : highlightValue->highlightRangesFor(*this)) {
+            for (Ref highlightRange : highlightValue->highlightRangesFor(*this)) {
                 if (!renderHighlight.setRenderRange(highlightRange))
                     continue;
 
@@ -246,7 +226,7 @@ Color RenderReplaced::calculateHighlightColor() const
         if (auto highlightRegistry = document().fragmentHighlightRegistryIfExists()) {
             for (auto& highlight : highlightRegistry->map()) {
                 Ref highlightValue = highlight.value;
-                for (auto& highlightRange : highlightValue->highlightRangesFor(*this)) {
+                for (Ref highlightRange : highlightValue->highlightRangesFor(*this)) {
                     if (!renderHighlight.setRenderRange(highlightRange))
                         continue;
 
@@ -339,8 +319,8 @@ static FloatSize computeIntrinsicSizeForRenderer(const RenderReplaced& replacedR
 
     if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(replacedRenderer)) {
         auto intrinsicSize = FloatSize { renderImage->intrinsicLogicalWidth(), renderImage->intrinsicLogicalHeight() };
-        if (CheckedRef imageResource = renderImage->imageResource(); intrinsicSize.isEmpty() && imageResource->hasDecodedImage()) {
-            auto naturalDimensions = imageResource->naturalDimensions();
+        if (intrinsicSize.isEmpty() && renderImage->hasDecodedImage()) {
+            auto naturalDimensions = renderImage->imageNaturalDimensions();
             if (!naturalDimensions.width || !naturalDimensions.height) {
                 CheckedPtr containingBlock = renderImage->isOutOfFlowPositioned() ? renderImage->container() : renderImage->containingBlock();
                 if (CheckedPtr renderBox = dynamicDowncast<RenderBox>(containingBlock)) {
@@ -376,9 +356,9 @@ void RenderReplaced::computeIntrinsicSizesConstrainedByTransferredMinMaxSizes(Fl
         auto sizeToCache = isHorizontalWritingMode() ? intrinsicSize : intrinsicSize.transposedSize();
         if (embeddedSVGRoot() && isRenderWidget()) {
             if (!sizeToCache.width())
-                sizeToCache.setWidth(cDefaultWidth);
+                sizeToCache.setWidth(ObjectSizeNegotiation::defaultObjectSize.width());
             if (!sizeToCache.height())
-                sizeToCache.setHeight(cDefaultHeight);
+                sizeToCache.setHeight(ObjectSizeNegotiation::defaultObjectSize.height());
             m_intrinsicSize = LayoutSize(sizeToCache);
         } else if (!intrinsicRatio.isEmpty() && !intrinsicSize.isZero())
             m_intrinsicSize = LayoutSize(sizeToCache);
@@ -539,7 +519,7 @@ LayoutRect RenderReplaced::replacedContentRect(NaturalDimensions zoomedNaturalDi
 
     auto concreteObjectSize = ReplacedElementSizing { contentRect.size(), style().objectFit() }.resolve(zoomedNaturalDimensions);
 
-    return placeConcreteObject(style(), contentRect, LayoutSize { concreteObjectSize.size() });
+    return placeConcreteObject(protect(style()), contentRect, LayoutSize { concreteObjectSize.size() });
 }
 
 LayoutRect RenderReplaced::replacedContentPaintRect() const
@@ -601,7 +581,7 @@ LayoutUnit RenderReplaced::computeConstrainedLogicalWidth() const
         auto& logicalRight = style().logicalRight();
         auto containerWidth = protect(containingBlock())->paddingBoxLogicalWidth();
 
-        if (!logicalLeft.isAuto() && !logicalRight.isAuto()) {
+        if (style().insetsConstrainLogicalWidth()) {
             auto left = Style::evaluate<LayoutUnit>(logicalLeft, containerWidth, style().usedZoomForLength());
             auto right = Style::evaluate<LayoutUnit>(logicalRight, containerWidth, style().usedZoomForLength());
             logicalWidth = containerWidth - left - right;
@@ -611,8 +591,8 @@ LayoutUnit RenderReplaced::computeConstrainedLogicalWidth() const
         logicalWidth = protect(containingBlock())->contentBoxLogicalWidth();
 
     // This solves above equation for 'width' (== logicalWidth).
-    auto marginStart = usedStyle().marginStart(logicalWidth).value_or(0_lu);
-    auto marginEnd = usedStyle().marginEnd(logicalWidth).value_or(0_lu);
+    auto marginStart = usedStyle().marginStart(logicalWidth).valueOrZero();
+    auto marginEnd = usedStyle().marginEnd(logicalWidth).valueOrZero();
 
     return std::max(0_lu, (logicalWidth - (marginStart + marginEnd + borderLeft() + borderRight() + paddingLeft() + paddingRight())));
 }
@@ -709,7 +689,7 @@ LayoutUnit RenderReplaced::computeReplacedLogicalWidth(IsComputingIntrinsicSize 
 
                     // For absolutely positioned elements with both insets set, don't let max-width intrinsic
                     // keywords constrain the width.
-                    if (isOutOfFlowPositioned() && !style->logicalLeft().isAuto() && !style->logicalRight().isAuto()) {
+                    if (isOutOfFlowPositioned() && style->insetsConstrainLogicalWidth()) {
                         auto& logicalMinWidth = style->logicalMinWidth();
                         auto& logicalMaxWidth = style->logicalMaxWidth();
                         auto minLogicalWidth = logicalMinWidth.isIntrinsic() ? 0_lu : computeReplacedLogicalWidthUsing(logicalMinWidth);
@@ -728,7 +708,7 @@ LayoutUnit RenderReplaced::computeReplacedLogicalWidth(IsComputingIntrinsicSize 
             // Otherwise, if 'width' has a computed value of 'auto', but none of the conditions above are met, then the used value of 'width' becomes 300px. If 300px is too
             // wide to fit the device, UAs should use the width of the largest rectangle that has a 2:1 ratio and fits the device instead.
             // Note: We fall through and instead return intrinsicLogicalWidth() here - to preserve existing WebKit behavior, which might or might not be correct, or desired.
-            // Changing this to return cDefaultWidth, will affect lots of test results. Eg. some tests assume that a blank <img> tag (which implies width/height=auto)
+            // Changing this to return the default object width, will affect lots of test results. Eg. some tests assume that a blank <img> tag (which implies width/height=auto)
             // has no intrinsic size, which is wrong per CSS 2.1, but matches our behavior since a long time.
         }
 
@@ -796,8 +776,9 @@ std::pair<LayoutUnit, LayoutUnit> RenderReplaced::computeIntrinsicLogicalWidths(
 std::pair<LayoutUnit, LayoutUnit> RenderReplaced::computeIntrinsicKeywordLogicalWidths() const
 {
     if (hasIntrinsicAspectRatio() && !style().logicalHeight().isAuto()) {
-        if (auto fixedHeight = style().logicalHeight().tryFixed()) {
-            auto heightDerivedWidth = LayoutUnit { fixedHeight->resolveZoom(style().usedZoomForLength()) * preferredAspectRatioAsSize().aspectRatioDouble() };
+        auto fixedHeight = style().logicalHeight().tryFixed();
+        if (auto aspectRatio = preferredAspectRatio(); fixedHeight && aspectRatio) {
+            auto heightDerivedWidth = LayoutUnit { fixedHeight->resolveZoom(style().usedZoomForLength()) * *aspectRatio };
             return { heightDerivedWidth, heightDerivedWidth };
         }
     }
@@ -808,11 +789,12 @@ std::pair<LayoutUnit, LayoutUnit> RenderReplaced::computeAspectRatioAdjustedIntr
 {
     auto [minLogicalWidth, maxLogicalWidth] = computeIntrinsicLogicalWidths();
 
-    if (!hasIntrinsicAspectRatio())
+    auto aspectRatio = hasIntrinsicAspectRatio() ? preferredAspectRatio() : std::nullopt;
+    if (!aspectRatio)
         return { minLogicalWidth, maxLogicalWidth };
 
     CheckedRef style = this->style();
-    auto computedAspectRatio = preferredAspectRatioAsSize().aspectRatioDouble();
+    auto computedAspectRatio = *aspectRatio;
     auto computedIntrinsicLogicalWidth = minLogicalWidth;
 
     if (hasReplacedLogicalHeight())
@@ -997,7 +979,7 @@ bool RenderReplaced::isHighlighted(HighlightState state, const RenderHighlight& 
     if (state == HighlightState::Start)
         return !selectionStart;
 
-    unsigned end = element()->hasChildNodes() ? element()->countChildNodes() : 1;
+    unsigned end = element() && element()->hasChildNodes() ? element()->countChildNodes() : 1;
     if (state == HighlightState::End)
         return selectionEnd == end;
     if (state == HighlightState::Both)
@@ -1349,6 +1331,7 @@ LayoutUnit RenderReplaced::computeReplacedLogicalHeightUsingGeneric(const SizeTy
         // https://bugs.webkit.org/show_bug.cgi?id=46500
         if (container->isOutOfFlowPositioned()
             && container->style().height().isAuto()
+            && container->style().insetsAffectPageLayout()
             && !(container->style().top().isAuto() || container->style().bottom().isAuto())) {
             CheckedRef block = downcast<RenderBlock>(*container);
             auto computedValues = block->computeLogicalHeight(block->logicalHeight(), 0);

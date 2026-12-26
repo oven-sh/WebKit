@@ -33,6 +33,7 @@
 #include "MessageNames.h"
 #include "OverrideLanguages.h"
 #include "StreamClientConnection.h"
+#include "UIProcessInitialization.h"
 #include "UIProcessLogInitialization.h"
 #include "WebPageProxy.h"
 #include "WebPageProxyIdentifier.h"
@@ -49,7 +50,6 @@
 #if PLATFORM(COCOA)
 #include "SandboxUtilities.h"
 #include <sys/sysctl.h>
-#include <wtf/cf/TypeCastsCF.h>
 #include <wtf/spi/darwin/SandboxSPI.h>
 #endif
 
@@ -61,7 +61,7 @@
 #include <WebCore/ThermalMitigationNotifier.h>
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
 #include "ExtensionCapabilityGrant.h"
 #endif
 
@@ -131,7 +131,7 @@ AuxiliaryProcessProxy::~AuxiliaryProcessProxy()
 
     replyToPendingMessages();
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     ASSERT(m_extensionCapabilityGrants.isEmpty());
 #endif
     if (m_connection) {
@@ -210,6 +210,8 @@ void AuxiliaryProcessProxy::getLaunchOptions(ProcessLauncher::LaunchOptions& lau
 void AuxiliaryProcessProxy::connect()
 {
     ASSERT(!m_processLauncher);
+    // Before the first launch, so every privileged child process gets the UIProcess's security flags.
+    UIProcess::initialize();
     m_processStart = MonotonicTime::now();
     ProcessLauncher::LaunchOptions launchOptions { m_processIdentifier };
     getLaunchOptions(launchOptions);
@@ -219,6 +221,9 @@ void AuxiliaryProcessProxy::connect()
 void AuxiliaryProcessProxy::terminate(std::optional<IPC::MessageName> invalidMessageName)
 {
     RELEASE_LOG(Process, "AuxiliaryProcessProxy::terminate: PID=%d", processID());
+
+    if (auto pid = processID())
+        m_terminatedProcessID = pid;
 
     if (state() != State::Terminated)
         platformStartConnectionTerminationWatchdog();
@@ -380,7 +385,7 @@ bool AuxiliaryProcessProxy::sendMessageAfterResuming(Vector<uint8_t>&& coalescin
     if (!canSendMessage())
         return false;
 
-    LOG(ProcessSuspension, "%p - AuxiliaryProcessProxy::sendMessageAfterResuming: deferring sending message %s to destination %" PRIu64 " in pid %i because it is suspended", this, description(encoder->messageName()).characters(), encoder->destinationID(), processID());
+    LOG(ProcessSuspension, "%p - AuxiliaryProcessProxy::sendMessageAfterResuming: deferring sending message %s to destination %" PRIu64 " in pid %i because it is suspended", this, description(encoder->messageName()), encoder->destinationID(), processID());
 
     m_messagesToSendOnResume.set(WTF::move(coalescingKey), std::make_pair(m_messagesToSendOnResumeIndex++, encoder.moveToUniquePtr()));
     return true;
@@ -423,35 +428,28 @@ void AuxiliaryProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::C
 
     auto launchTime = MonotonicTime::now() - m_processStart;
     if (launchTime > 1_s)
-        RELEASE_LOG_FAULT(Process, "%s process (%p) took %f seconds to launch", processName().characters(), this, launchTime.value());
+        RELEASE_LOG_FAULT(Process, "%s process (%p) took %f seconds to launch", processName(), this, launchTime.value());
     
     if (!connectionIdentifier)
         return;
 
 #if PLATFORM(MAC) && USE(RUNNINGBOARD)
-    enum class LifetimeActivityState { None, Background, Foreground };
-    static LifetimeActivityState lifetimeActivityState = []() {
-        if (auto value = dynamic_cf_cast<CFStringRef>(adoptCF(CFPreferencesCopyAppValue(CFSTR("LifetimeActivityState"), kCFPreferencesCurrentApplication)))) {
-            if (CFEqual(value, CFSTR("None")))
-                return LifetimeActivityState::None;
-            if (CFEqual(value, CFSTR("BG")))
-                return LifetimeActivityState::Background;
-            if (CFEqual(value, CFSTR("FG")))
-                return LifetimeActivityState::Foreground;
-        }
-        return LifetimeActivityState::Background;
-    }();
-
-    if (lifetimeActivityState == LifetimeActivityState::Foreground)
-        m_lifetimeActivity = protect(throttler())->foregroundActivity("FG Lifetime Activity"_s);
-    else if (lifetimeActivityState == LifetimeActivityState::Background)
+    // WebContent uses a background activity so that prewarmed processes can use the idle jetsam band.
+    //
+    // Other processes use a foreground activity on purpose. We've tried making this a background
+    // activity (so that GPUProcess and NetworkProcess can run at background pri when no views are
+    // visible), but this led ResponsivenessTimer to kill those processes in scenarios like dark wake
+    // when no views were visible and the system was severely throttled.
+    if (type() == Type::WebContent)
         m_lifetimeActivity = protect(throttler())->backgroundActivity("BG Lifetime Activity"_s);
+    else
+        m_lifetimeActivity = protect(throttler())->foregroundActivity("FG Lifetime Activity"_s);
 #endif
 
     RefPtr connection = IPC::Connection::createServerConnection(WTF::move(connectionIdentifier), Thread::QOS::UserInteractive);
     m_connection = connection.copyRef();
-    auto addResult = connectionToProcessMap().add(m_connection->uniqueID(), *this);
-    ASSERT_UNUSED(addResult, addResult.isNewEntry);
+    bool isNewEntry = connectionToProcessMap().add(m_connection->uniqueID(), *this).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry);
 
     connectionWillOpen(*connection);
     connection->open(*this);
@@ -565,6 +563,11 @@ void AuxiliaryProcessProxy::setProcessSuppressionEnabled(bool processSuppression
 #endif
 }
 
+void AuxiliaryProcessProxy::setSimulatedMemoryPressureForTesting(bool isUnderMemoryPressure)
+{
+    send(Messages::AuxiliaryProcess::SetSimulatedMemoryPressureForTesting(isUnderMemoryPressure), 0);
+}
+
 void AuxiliaryProcessProxy::connectionWillOpen(IPC::Connection&)
 {
 }
@@ -630,7 +633,7 @@ bool AuxiliaryProcessProxy::mayBecomeUnresponsive()
 
 void AuxiliaryProcessProxy::didBecomeUnresponsive()
 {
-    RELEASE_LOG_ERROR(Process, "AuxiliaryProcessProxy::didBecomeUnresponsive: %" PUBLIC_LOG_STRING " process with PID %d became unresponsive", processName().characters(), processID());
+    RELEASE_LOG_ERROR(Process, "AuxiliaryProcessProxy::didBecomeUnresponsive: %" PUBLIC_LOG_STRING " process with PID %d became unresponsive", processName(), processID());
 }
 
 void AuxiliaryProcessProxy::checkForResponsiveness(CompletionHandler<void()>&& responsivenessHandler, UseLazyStop useLazyStop)
@@ -743,7 +746,7 @@ void AuxiliaryProcessProxy::didChangeThrottleState(ProcessThrottleState state)
         using PairType = std::pair<unsigned, std::unique_ptr<IPC::Encoder>>;
         Vector<PairType> indexMessagePairs(ReserveCapacityTag { }, m_messagesToSendOnResume.size());
 
-        for (auto& indexMessagePair : m_messagesToSendOnResume.values())
+        for (auto& indexMessagePair : borrow(m_messagesToSendOnResume).values())
             indexMessagePairs.append(WTF::move(indexMessagePair));
 
         // Send messages in the order that they were enqueued after coalescing.
@@ -751,7 +754,7 @@ void AuxiliaryProcessProxy::didChangeThrottleState(ProcessThrottleState state)
 
         for (auto& indexMessagePair : borrow(indexMessagePairs)) {
             auto& encoder = indexMessagePair.second;
-            LOG(ProcessSuspension, "%p - AuxiliaryProcessProxy::didChangeThrottleState: sending deferred message %s to destination %" PRIu64 " in pid %i because it resumed", this, description(encoder->messageName()).characters(), encoder->destinationID(), processID());
+            LOG(ProcessSuspension, "%p - AuxiliaryProcessProxy::didChangeThrottleState: sending deferred message %s to destination %" PRIu64 " in pid %i because it resumed", this, description(encoder->messageName()), encoder->destinationID(), processID());
             sendMessage(makeUniqueRefFromNonNullUniquePtr(WTF::move(encoder)), { });
         }
 

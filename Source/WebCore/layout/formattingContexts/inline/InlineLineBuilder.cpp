@@ -40,6 +40,7 @@
 #include "StyleWebKitLineBoxContain.h"
 #include "TextUtil.h"
 #include "UnicodeBidi.h"
+#include <algorithm>
 #include <ranges>
 #include <wtf/unicode/CharacterNames.h>
 
@@ -207,8 +208,8 @@ struct LineCandidate {
     NODELETE void reset();
 
     struct InlineContent {
-        NODELETE const InlineContentBreaker::ContinuousContent& continuousContent() const { return m_continuousContent; }
-        NODELETE InlineContentBreaker::ContinuousContent& continuousContent() { return m_continuousContent; }
+        NODELETE const InlineContentBreaker::ContinuousContent& continuousContent() const LIFETIME_BOUND { return m_continuousContent; }
+        NODELETE InlineContentBreaker::ContinuousContent& continuousContent() LIFETIME_BOUND { return m_continuousContent; }
         NODELETE const InlineItem* trailingLineBreak() const { return m_trailingLineBreak; }
         NODELETE const InlineItem* trailingWordBreakOpportunity() const { return m_trailingWordBreakOpportunity; }
 
@@ -323,6 +324,16 @@ LineLayoutResult LineBuilder::layoutInlineContent(const LineInput& lineInput, co
     auto blockEllipsis = m_lineClamp.blockEllipsis && (inlineContentEnding || m_lineClamp.blockEllipsisContentOnly) ? m_lineClamp.blockEllipsis : std::nullopt;
     // When the ellipsis moved the entire content to the next line, the line stays with the ellipsis and a strut (see LineLayoutResult::inflowContentType).
     auto hasContentfulInlineContent = inlineContentEnding || blockEllipsis;
+    // https://drafts.csswg.org/css-overflow-4/#block-ellipsis
+    // "If this results in the entire contents of the line box being displaced, the line box is considered to contain a strut styled according to the root inline box"
+    // A line whose only content is a forced line break is treated the same way (https://github.com/w3c/csswg-drafts/issues/14963).
+    auto blockEllipsisDisplacesEntireContent = [&] {
+        if (!blockEllipsis)
+            return false;
+        if (!inlineContentEnding)
+            return true;
+        return *inlineContentEnding == LineLayoutResult::InlineContentEnding::LineBreak && std::ranges::count_if(result.runs, [&](auto& run) { return Line::Run::isContentfulOrHasDecoration(run, formattingContext()); }) == 1;
+    }();
 
     auto updateMarginStateIfNeeded = [&] {
         // When a line places contentful inline content, the block margin from previous content stays
@@ -395,6 +406,7 @@ LineLayoutResult LineBuilder::layoutInlineContent(const LineInput& lineInput, co
         , lineContent->range.isEmpty() && !blockEllipsis ? std::make_optional(m_lineLogicalRect.top() + m_candidateContentMaximumHeight) : std::nullopt
         , blockEllipsis
         , (isLastInlineContent && !nextContentfulInlineItem(lineContent->range.endIndex(), lineInput.needsLayoutRange.endIndex())) || m_lineClamp.isLastLineWithoutBlockEllipsis
+        , blockEllipsisDisplacesEntireContent
     };
 }
 
@@ -1540,6 +1552,13 @@ LineBuilder::Result LineBuilder::handleInlineContent(const InlineItemRange& layo
         else if (continuousInlineContent.logicalWidth() > availableWidthForCandidateContent)
             lineBreakingResult = inlineContentBreaker().processInlineContent(continuousInlineContent, lineStatus);
     }
+    if (m_lineClamp.blockEllipsis && lineBreakingResult.action == InlineContentBreaker::Result::Action::Wrap && m_wrapOpportunityList.isEmpty()) {
+        // The block ellipsis displaces content back to the last soft wrap opportunity on the line that leaves room for it. With none,
+        // characters are removed off the end "as with overflow-wrap: anywhere", also where wrapping is not allowed and with no hyphenation.
+        // https://drafts.csswg.org/css-overflow-4/#block-ellipsis
+        if (auto partialTrailingContent = inlineContentBreaker().breakAtArbitraryPosition(continuousInlineContent, m_line.contentLogicalRight(), availableWidthForCandidateContent))
+            lineBreakingResult = InlineContentBreaker::Result { InlineContentBreaker::Result::Action::Break, InlineContentBreaker::IsEndOfLine::Yes, partialTrailingContent, { } };
+    }
     result = processLineBreakingResult(lineCandidate, layoutRange, lineBreakingResult);
     auto lineGainsNewContent = lineBreakingResult.action == InlineContentBreaker::Result::Action::Keep || lineBreakingResult.action == InlineContentBreaker::Result::Action::Break;
     if (lineGainsNewContent || !lineHasContent) {
@@ -1723,7 +1742,7 @@ void LineBuilder::commitCandidateContent(LineCandidate& lineCandidate, std::opti
 
                 return { };
             };
-            m_line.appendText(*inlineTextItem, run.style, run.contentWidth(), shapingBoundary());
+            m_line.appendText(*inlineTextItem, protect(run.style), run.contentWidth(), shapingBoundary());
             return;
         }
 
@@ -1738,12 +1757,12 @@ void LineBuilder::commitCandidateContent(LineCandidate& lineCandidate, std::opti
         }
 
         if (inlineItem.isInlineBoxStart()) {
-            m_line.appendInlineBoxStart(inlineItem, run.style, run.contentWidth(), run.textSpacingAdjustment);
+            m_line.appendInlineBoxStart(inlineItem, protect(run.style), run.contentWidth(), run.textSpacingAdjustment);
             return;
         }
 
         if (inlineItem.isInlineBoxEnd()) {
-            m_line.appendInlineBoxEnd(inlineItem, run.style, run.contentWidth());
+            m_line.appendInlineBoxEnd(inlineItem, protect(run.style), run.contentWidth());
             return;
         }
 
@@ -1839,6 +1858,12 @@ NODELETE static size_t inlineItemIndex(const InlineItem& inlineItem, const Inlin
 LineBuilder::Result LineBuilder::processLineBreakingResult(LineCandidate& lineCandidate, const InlineItemRange& layoutRange, const InlineContentBreaker::Result& lineBreakingResult)
 {
     auto& candidateRuns = lineCandidate.inlineContent.continuousContent().runs();
+    // Room for the block ellipsis may have pushed the last piece of content (or part of it) off this line, while it would fit without the ellipsis.
+    auto updateIsLastLineWithoutBlockEllipsis = [&] {
+        auto& continuousContent = lineCandidate.inlineContent.continuousContent();
+        auto isLastContent = !lineCandidate.inlineContent.trailingLineBreak() && !nextContentfulInlineItem(inlineItemIndex(candidateRuns.last().inlineItem, layoutRange, m_inlineItemList, m_partialLeadingTextItem) + 1, layoutRange.endIndex());
+        m_lineClamp.isLastLineWithoutBlockEllipsis = isLastContent && continuousContent.logicalWidth() - continuousContent.trailingTrimmableWidth() <= availableWidth(m_line, m_lineLogicalRect.width(), intrinsicWidthMode());
+    };
 
     switch (lineBreakingResult.action) {
     case InlineContentBreaker::Result::Action::Keep: {
@@ -1876,18 +1901,17 @@ LineBuilder::Result LineBuilder::processLineBreakingResult(LineCandidate& lineCa
         // on the first line ('X <span>' and 'X</span>' first and second line respectively).
         // In such cases we need to revert the content on the line to a previous wrapping opportunity to keep such content together.
         if (m_lineClamp.blockEllipsis) {
-            // Room for the block ellipsis may have pushed the last piece of content off this line, while it would fit without the ellipsis.
-            auto& continuousContent = lineCandidate.inlineContent.continuousContent();
-            auto isLastContent = !lineCandidate.inlineContent.trailingLineBreak() && !nextContentfulInlineItem(inlineItemIndex(candidateRuns.last().inlineItem, layoutRange, m_inlineItemList, m_partialLeadingTextItem) + 1, layoutRange.endIndex());
-            m_lineClamp.isLastLineWithoutBlockEllipsis = isLastContent && continuousContent.logicalWidth() - continuousContent.trailingTrimmableWidth() <= availableWidth(m_line, m_lineLogicalRect.width(), intrinsicWidthMode());
+            updateIsLastLineWithoutBlockEllipsis();
 
-            // The block ellipsis displaces content back to the last soft wrap opportunity on the line. With none (an empty line, or
-            // e.g. text-wrap-mode: nowrap, where <wbr> is not one), that is the start of the line and all of the line's content moves.
+            // The block ellipsis displaces content back to the last soft wrap opportunity on the line. With none, content is broken
+            // anywhere (see handleInlineContent), so this is content that doesn't fit even from its first character, e.g. an atomic
+            // inline that doesn't fit next to the ellipsis. With content on the line, the break is right before that first character,
+            // and this content wraps. Otherwise that is the start of the line and all of the line's content moves.
             // A line that floats leave no room for the block ellipsis on is "too small to contain any content": it is no line box,
             // and its content wraps below the floats as usual.
             // https://drafts.csswg.org/css2/#floats
             auto canHoldBlockEllipsis = !isLineConstrainedByFloat() || m_lineClamp.blockEllipsis->logicalWidth <= m_lineLogicalRect.width();
-            if (m_wrapOpportunityList.isEmpty() && canHoldBlockEllipsis) {
+            if (!m_line.hasContent() && canHoldBlockEllipsis) {
                 // "If this results in the entire contents of the line box being displaced, the line box is considered to contain a strut"
                 // https://drafts.csswg.org/css-overflow-4/#block-ellipsis
                 // Everything placed on the line so far (content, inline box starts, floats, out-of-flow boxes) moves to the next line together with the content.
@@ -1923,6 +1947,9 @@ LineBuilder::Result LineBuilder::processLineBreakingResult(LineCandidate& lineCa
         return { InlineContentBreaker::IsEndOfLine::Yes };
     case InlineContentBreaker::Result::Action::Break: {
         ASSERT(lineBreakingResult.isEndOfLine == InlineContentBreaker::IsEndOfLine::Yes);
+        // With the block ellipsis, characters may be removed off the end to make room for it (see handleInlineContent).
+        if (m_lineClamp.blockEllipsis)
+            updateIsLastLineWithoutBlockEllipsis();
         // Commit the combination of full and partial content on the current line.
         ASSERT(lineBreakingResult.partialTrailingContent);
         commitCandidateContent(lineCandidate, lineBreakingResult.partialTrailingContent);

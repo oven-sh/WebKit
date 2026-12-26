@@ -108,8 +108,7 @@ String WebSocketHandshake::getExpectedWebSocketAccept(const String& secWebSocket
 {
     const auto webSocketKeyGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"_span;
     SHA1 sha1;
-    auto keyData = makeLossyASCIICString(secWebSocketKey);
-    sha1.addBytes(std::as_bytes(keyData.span()));
+    sha1.addUTF8Bytes(secWebSocketKey);
     sha1.addBytes(std::as_bytes(webSocketKeyGUID));
     SHA1::Digest hash;
     sha1.computeHash(hash);
@@ -367,7 +366,7 @@ void WebSocketHandshake::addExtensionProcessor(std::unique_ptr<WebSocketExtensio
 
 URL WebSocketHandshake::httpURLForAuthenticationAndCookies() const
 {
-    URL url = m_url.isolatedCopy();
+    URL url = m_url;
     bool couldSetProtocol = url.setProtocol(m_secure ? "https"_s : "http"_s);
     ASSERT_UNUSED(couldSetProtocol, couldSetProtocol);
     return url;

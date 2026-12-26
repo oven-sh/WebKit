@@ -33,16 +33,56 @@ class HitTestLocation;
 class HitTestRequest;
 class HitTestResult;
 class LayoutPoint;
+class RenderBox;
 class RenderElement;
+class RenderLayerModelObject;
 class RenderObject;
 struct PaintInfo;
 
+namespace DisplayIterator {
+class UnfragmentedBox;
+}
+
 namespace Paint {
 
-// Entry points for painting and hit testing a renderer. They pick the painter or hit tester by renderer type.
-// SVG renderers still paint and hit test themselves.
-void paint(RenderElement&, PaintInfo&, const LayoutPoint& paintOffset);
-bool hitTest(RenderObject&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
+// Entry points for painting and hit testing. They pick the painter or hit tester by renderer type.
+// The display box versions cover the CSS box tree, including the SVG roots, and take the box's border box origin.
+// The SVG versions cover the SVG renderers below an SVG root, including SVG text and foreignObject, and take the
+// parent's offset. The RenderLayerModelObject version is for SVG layers, which can hold either.
+bool isBoxTreeBox(const RenderObject&);
+
+void paint(const DisplayIterator::UnfragmentedBox&, PaintInfo&, const LayoutPoint& origin);
+// Paints all of the box's phases at once during the foreground phase, as inline-blocks, floats and grid and flex
+// items do. Call it in every phase.
+void paintAsStackingContainer(const DisplayIterator::UnfragmentedBox&, PaintInfo&, const LayoutPoint& origin);
+bool hitTest(const DisplayIterator::UnfragmentedBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
+bool hitTestAllActions(const DisplayIterator::UnfragmentedBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestFilter = HitTestFilter::All);
+
+void paint(RenderLayerModelObject&, PaintInfo&, const LayoutPoint& paintOffset);
+void paintSVG(RenderElement&, PaintInfo&, const LayoutPoint& paintOffset);
+bool hitTestSVG(RenderElement&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
+
+// Hit tests the foreground, floats, child block backgrounds and the block background, in that order.
+template<typename HitTestForAction> bool hitTestInActionOrder(HitTestFilter, NOESCAPE const HitTestForAction&);
+
+template<typename HitTestForAction>
+bool hitTestInActionOrder(HitTestFilter hitTestFilter, NOESCAPE const HitTestForAction& hitTestForAction)
+{
+    if (hitTestFilter != HitTestFilter::Self) {
+        if (hitTestForAction(HitTestAction::Foreground) || hitTestForAction(HitTestAction::Float) || hitTestForAction(HitTestAction::ChildBlockBackgrounds))
+            return true;
+    }
+    if (hitTestFilter != HitTestFilter::Descendants)
+        return hitTestForAction(HitTestAction::BlockBackground);
+    return false;
+}
+
+// The box tree is painted and hit tested through const renderers, but SVG painting and hit testing aren't const yet.
+// FIXME: Remove once they are.
+template<typename Renderer> Renderer& mutableSVGRenderer(const Renderer& renderer)
+{
+    return const_cast<Renderer&>(renderer);
+}
 
 } // namespace Paint
 } // namespace WebCore

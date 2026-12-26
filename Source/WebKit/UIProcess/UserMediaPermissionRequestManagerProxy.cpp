@@ -23,6 +23,7 @@
 #include "APIPageConfiguration.h"
 #include "APISecurityOrigin.h"
 #include "APIUIClient.h"
+#include "BrowsingContextGroup.h"
 #include "DeviceIdHashSaltStorage.h"
 #include "Logging.h"
 #include "MediaPermissionUtilities.h"
@@ -67,8 +68,11 @@
 #include <WebCore/ScreenCaptureKitCaptureSource.h>
 #endif
 
-#if HAVE(WINDOW_CAPTURE)
+#if PLATFORM(COCOA)
 #include "DisplayCaptureSessionManager.h"
+#endif
+
+#if HAVE(WINDOW_CAPTURE)
 #include "TabCaptureWindow.h"
 #endif
 
@@ -301,7 +305,7 @@ void UserMediaPermissionRequestManagerProxy::denyRequest(UserMediaPermissionRequ
 
     bool shouldCacheResult = true;
 #if ENABLE(WEB_ARCHIVE)
-    shouldCacheResult = !page->didLoadWebArchive();
+    shouldCacheResult = !page->browsingContextGroup().isForWebArchive();
 #endif
 
     if (reason == UserMediaPermissionRequestProxy::UserMediaAccessDenialReason::PermissionDenied && shouldCacheResult)
@@ -338,7 +342,7 @@ void UserMediaPermissionRequestManagerProxy::grantRequest(UserMediaPermissionReq
         });
         bool shouldCacheResult = true;
 #if ENABLE(WEB_ARCHIVE)
-        shouldCacheResult = !page->didLoadWebArchive();
+        shouldCacheResult = !page->browsingContextGroup().isForWebArchive();
 #endif
         if (shouldCacheResult)
             m_grantedRequests.append(request);
@@ -501,7 +505,7 @@ bool UserMediaPermissionRequestManagerProxy::hasGrantedRequest(std::optional<Fra
         return false;
 
 #if ENABLE(WEB_ARCHIVE)
-    if (page->didLoadWebArchive())
+    if (page->browsingContextGroup().isForWebArchive())
         return false;
 #endif
 
@@ -711,9 +715,8 @@ void UserMediaPermissionRequestManagerProxy::startProcessingUserMediaPermissionR
 
 String UserMediaPermissionRequestManagerProxy::ephemeralDeviceHashSaltForFrame(WebCore::FrameIdentifier frameIdentifier)
 {
-    auto iter = m_frameEphemeralHashSalts.find(frameIdentifier);
-    if (iter != m_frameEphemeralHashSalts.end())
-        return iter->value;
+    if (auto hashSalt = m_frameEphemeralHashSalts.getOptional(frameIdentifier))
+        return WTF::move(*hashSalt);
 
     static constexpr unsigned hashSaltSize { 48 };
     static constexpr unsigned randomDataSize { hashSaltSize / 16 };
@@ -727,8 +730,8 @@ String UserMediaPermissionRequestManagerProxy::ephemeralDeviceHashSaltForFrame(W
         builder.append(hex(randomData[i]));
 
     auto hashSaltForFrame = builder.toString();
-    auto firstAddResult = m_frameEphemeralHashSalts.add(frameIdentifier, hashSaltForFrame);
-    RELEASE_ASSERT(firstAddResult.isNewEntry);
+    bool isNewEntry = m_frameEphemeralHashSalts.add(frameIdentifier, hashSaltForFrame).isNewEntry;
+    RELEASE_ASSERT(isNewEntry);
 
     return hashSaltForFrame;
 }
@@ -896,6 +899,24 @@ void UserMediaPermissionRequestManagerProxy::showMediaCapturePermissionPrompt(Me
 
     currentUserMediaRequest->showCapturePromptWithoutDeciding(WTF::move(customization), WTF::move(completionHandler));
 }
+
+void UserMediaPermissionRequestManagerProxy::showScreenCapturePermissionPrompt(CompletionHandler<void(std::optional<UserMediaDisplayCapturePromptType>)>&& completionHandler)
+{
+    // Only one delegate decision is outstanding at a time, so this is the request the application is answering.
+    RefPtr currentUserMediaRequest = m_requestAwaitingDelegateDecision;
+    RefPtr page = m_page;
+    if (!page || !currentUserMediaRequest || !currentUserMediaRequest->isPending()) {
+        RELEASE_LOG_ERROR(WebRTC, "UserMediaPermissionRequestManagerProxy::showScreenCapturePermissionPrompt: no request is being decided");
+        return completionHandler({ });
+    }
+
+    if (!currentUserMediaRequest->requiresDisplayCapture()) {
+        RELEASE_LOG_ERROR(WebRTC, "UserMediaPermissionRequestManagerProxy::showScreenCapturePermissionPrompt: the request being decided is not for display capture");
+        return completionHandler({ });
+    }
+
+    currentUserMediaRequest->showScreenCapturePermissionPrompt(WTF::move(completionHandler));
+}
 #endif
 
 void UserMediaPermissionRequestManagerProxy::decidePolicyForUserMediaPermissionRequest()
@@ -1057,8 +1078,9 @@ private:
     PermissionState m_microphonePermission { PermissionState::Prompt };
 };
 
-void UserMediaPermissionRequestManagerProxy::getUserMediaPermissionInfo(FrameIdentifier frameID, Ref<SecurityOrigin>&& userMediaDocumentOrigin, Ref<SecurityOrigin>&& topLevelDocumentOrigin, CompletionHandler<void(PermissionState, PermissionState)>&& handler)
+void UserMediaPermissionRequestManagerProxy::getUserMediaPermissionInfo(FrameIdentifier frameID, Ref<SecurityOrigin>&& userMediaDocumentOrigin, Ref<SecurityOrigin>&& topLevelDocumentOriginMoveIn, CompletionHandler<void(PermissionState, PermissionState)>&& handler)
 {
+    const Ref topLevelDocumentOrigin = WTF::move(topLevelDocumentOriginMoveIn);
     RefPtr page = m_page.get();
     RefPtr webFrame = WebFrameProxy::webFrame(frameID);
     if (!page || !webFrame || !protocolHostAndPortAreEqual(page->pageLoadState().activeURL(), topLevelDocumentOrigin->data().toURL())) {
@@ -1219,9 +1241,11 @@ void UserMediaPermissionRequestManagerProxy::computeFilteredDeviceList(FrameIden
 }
 #endif
 
-void UserMediaPermissionRequestManagerProxy::enumerateMediaDevicesForFrame(FrameIdentifier frameID, Ref<SecurityOrigin>&& userMediaDocumentOrigin, Ref<SecurityOrigin>&& topLevelDocumentOrigin, CompletionHandler<void(const Vector<CaptureDeviceWithCapabilities>&, MediaDeviceHashSalts&&)>&& completionHandler)
+void UserMediaPermissionRequestManagerProxy::enumerateMediaDevicesForFrame(FrameIdentifier frameID, Ref<SecurityOrigin>&& userMediaDocumentOriginMoveIn, Ref<SecurityOrigin>&& topLevelDocumentOriginMoveIn, CompletionHandler<void(const Vector<CaptureDeviceWithCapabilities>&, MediaDeviceHashSalts&&)>&& completionHandler)
 {
 #if ENABLE(MEDIA_STREAM)
+    Ref userMediaDocumentOrigin = WTF::move(userMediaDocumentOriginMoveIn);
+    Ref topLevelDocumentOrigin = WTF::move(topLevelDocumentOriginMoveIn);
     ALWAYS_LOG(LOGIDENTIFIER);
 
     auto callback = [weakThis = WeakPtr { *this }, frameID, userMediaDocumentOrigin, topLevelDocumentOrigin, completionHandler = WTF::move(completionHandler)](auto cameraState, auto microphoneState) mutable {
@@ -1272,8 +1296,8 @@ void UserMediaPermissionRequestManagerProxy::enumerateMediaDevicesForFrame(Frame
     getUserMediaPermissionInfo(frameID, WTF::move(userMediaDocumentOrigin), WTF::move(topLevelDocumentOrigin), WTF::move(callback));
 #else
     UNUSED_PARAM(frameID);
-    UNUSED_PARAM(userMediaDocumentOrigin);
-    UNUSED_PARAM(topLevelDocumentOrigin);
+    UNUSED_PARAM(userMediaDocumentOriginMoveIn);
+    UNUSED_PARAM(topLevelDocumentOriginMoveIn);
     completionHandler({ }, { });
 #endif
 }

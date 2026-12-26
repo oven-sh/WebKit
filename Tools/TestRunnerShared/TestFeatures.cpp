@@ -118,7 +118,7 @@ static std::optional<double> overrideDeviceScaleFactorForTest(const std::string&
 static bool shouldDumpJSConsoleLogInStdErr(const std::string& pathOrURL)
 {
     // Disable console logging for WPT tests as it frequently causes flakiness.
-    if (auto url = URL { { }, String::fromUTF8(pathOrURL.c_str()) }; isWebPlatformTestURL(url))
+    if (auto url = URL { { }, String::fromUTF8(pathOrURL.c_str()).releaseImpl() }; isWebPlatformTestURL(url))
         return true;
 
     return false;
@@ -172,9 +172,29 @@ static bool shouldEnableLocalNetworkAccess(const std::string& pathOrURL)
     return pathContains(pathOrURL, "/local-network-access/");
 }
 
+static bool shouldEnableDigitalCredentialsOpenID4VP(const std::string& pathOrURL)
+{
+    // Enabled by path because the next WPT import overwrites any test header added to imported tests.
+    return pathContains(pathOrURL, "/digital-credentials/");
+}
+
+static bool shouldValidateWasmFunctionBodiesEagerly(const std::string& pathOrURL)
+{
+    // FIXME: Update the upstream WPT wasm tests so they don't require eager function-body validation.
+    // The spec tests expect compilation to reject a module whose function bodies are invalid, which
+    // lazy parsing defers to the first call. Enabled by path because the next WPT import overwrites
+    // any test header added to imported tests.
+    if (!isWebPlatformTestURL(URL { { }, String::fromUTF8(pathOrURL.c_str()).releaseImpl() }))
+        return false;
+    return pathContains(pathOrURL, "/wasm/core/")
+        || (pathContains(pathOrURL, "/wasm/proposals/") && pathContains(pathOrURL, "/core/"))
+        || pathContains(pathOrURL, "/wasm/webapi/esm-integration/invalid-bytecode.tentative.html")
+        || pathContains(pathOrURL, "/wasm/webapi/esm-integration/module-parse-error.tentative.html");
+}
+
 static bool shouldDumpCSSPageBoxes(const std::string& pathOrURL)
 {
-    if (!isWebPlatformTestURL(URL { { }, String::fromUTF8(pathOrURL.c_str()) }))
+    if (!isWebPlatformTestURL(URL { { }, String::fromUTF8(pathOrURL.c_str()).releaseImpl() }))
         return false;
     return pathContains(pathOrURL, "-print.") || pathContains(pathOrURL, "-print-expected") || pathContains(pathOrURL, "/print/");
 }
@@ -216,8 +236,12 @@ TestFeatures hardcodedFeaturesBasedOnPathForTest(const TestCommand& command)
         features.boolTestRunnerFeatures.insert({ "globalPrivacyControl", true });
     if (shouldEnableLocalNetworkAccess(command.pathOrURL))
         features.boolWebPreferenceFeatures.insert({ "LocalNetworkAccessEnabled", true });
+    if (shouldEnableDigitalCredentialsOpenID4VP(command.pathOrURL))
+        features.boolWebPreferenceFeatures.insert({ "DigitalCredentialsOpenID4VPEnabled", true });
     if (shouldDumpCSSPageBoxes(command.pathOrURL))
         features.boolTestRunnerFeatures.insert({ "dumpCSSPageBoxes", true });
+    if (shouldValidateWasmFunctionBodiesEagerly(command.pathOrURL))
+        features.stringTestRunnerFeatures.insert({ "jscOptions", "--useWasmIPIntLazyParsing=false" });
 
     return features;
 }

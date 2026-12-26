@@ -81,12 +81,20 @@ private:
 
     void abortPaymentSession() override;
     void cancelPaymentSession() override;
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    bool showDelegatedWebCheckoutUI(const URL& originatingURL, const Vector<URL>& linkIconURLs) override;
+    void completeDelegateValidation(const std::optional<String>&) override;
+#endif
 
     bool isWebPaymentCoordinator() const override { return true; }
 
     void getSetupFeatures(const WebCore::ApplePaySetupConfiguration&, const URL&, CompletionHandler<void(Vector<Ref<WebCore::ApplePaySetupFeature>>&&)>&&) final;
     void beginApplePaySetup(const WebCore::ApplePaySetupConfiguration&, const URL&, Vector<Ref<WebCore::ApplePaySetupFeature>>&&, CompletionHandler<void(bool)>&&) final;
     void endApplePaySetup() final;
+
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+    void prepareReferenceSession(const WebCore::ApplePayReferenceRequest&, bool shouldDiscloseCapability, CompletionHandler<void(std::optional<String>&&)>&&) final;
+#endif
 
     // IPC::MessageReceiver.
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
@@ -107,6 +115,10 @@ private:
     void didChangeCouponCode(String&& couponCode);
 #endif
     void didCancelPaymentSession(WebCore::PaymentSessionError&&);
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+    void validateDelegate();
+    void didCompleteDelegatedWebCheckoutPayment();
+#endif
 
     using AvailablePaymentNetworksSet = HashSet<String, ASCIICaseInsensitiveHash>;
     static AvailablePaymentNetworksSet platformAvailablePaymentNetworks();

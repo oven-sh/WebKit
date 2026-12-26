@@ -32,6 +32,7 @@
 #include "config.h"
 #include "RenderSVGModelObject.h"
 
+#include "OutlinePainter.h"
 #include "RenderElementInlines.h"
 #include "RenderGeometryMap.h"
 #include "RenderLayer.h"
@@ -73,7 +74,7 @@ RenderSVGModelObject::~RenderSVGModelObject() = default;
 
 bool RenderSVGModelObject::requiresLayer() const
 {
-    if (document().settings().layerBasedSVGEngineForceLayerCreationEnabled())
+    if (pageSettings().layerBasedSVGEngineForceLayerCreationEnabled)
         return true;
     if (requiresLayerForSVGIntrinsicReasons())
         return true;
@@ -101,14 +102,15 @@ void RenderSVGModelObject::updateFromStyle()
 {
     RenderLayerModelObject::updateFromStyle();
     updateHasSVGTransformFlags();
-    if (!hasLayer())
-        updateCachedNominalTransform();
-    else
-        m_cachedNominalTransform = std::nullopt;
 }
 
 void RenderSVGModelObject::updateCachedNominalTransform()
 {
+    if (hasLayer()) {
+        m_cachedNominalTransform = std::nullopt;
+        return;
+    }
+
     auto transform = computeNominalTransform();
     auto oldTransform = std::exchange(m_cachedNominalTransform, transform);
     invalidateNonScalingStrokeCachesInSubtreeForSVG(oldTransform, transform);
@@ -155,10 +157,10 @@ auto RenderSVGModelObject::computeVisibleRectsInContainer(const RepaintRects& re
     return computeVisibleRectsInSVGContainer(rects, container, context, state);
 }
 
-const RenderElement* RenderSVGModelObject::pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap& geometryMap) const
+CheckedPtr<const RenderElement> RenderSVGModelObject::pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap& geometryMap) const
 {
     ASSERT(ancestorToStopAt != this);
-    ASSERT(style().position() == PositionType::Static);
+    ASSERT(style().position() == Style::PositionType::Static);
 
     bool ancestorSkipped;
     WeakPtr container = this->container(ancestorToStopAt, ancestorSkipped);
@@ -198,76 +200,6 @@ void RenderSVGModelObject::absoluteQuads(Vector<FloatQuad>& quads, bool* wasFixe
     quads.append(localToAbsoluteQuad(FloatRect { { }, m_layoutRect.size() }, MapCoordinatesMode::UseTransforms, wasFixed));
 }
 
-void RenderSVGModelObject::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderLayerModelObject::styleDidChange(diff, oldStyle);
-
-    // A non-layer renderer with a clip-path or a mask is an atomic paint boundary, so rebuild the
-    // enclosing layer's DOM-order paint cache when either is added or removed.
-    if (oldStyle && (oldStyle->clipPath().isNone() != style().clipPath().isNone() || oldStyle->hasMask() != protect(style())->hasMask())) {
-        if (CheckedPtr layer = enclosingLayer(); layer && layer->isSVGLayer())
-            layer->dirtyChildrenInDOMOrderForSVG();
-    }
-
-    // Invalidate cached transform origin when relevant styles change.
-    if (!oldStyle
-        || oldStyle->transformOrigin() != style().transformOrigin()
-        || oldStyle->usedZoomForLength().value != style().usedZoomForLength().value)
-        invalidateCachedTransformOrigin();
-
-    // Invalidate cached visual overflow rect when relevant styles change.
-    if (oldStyle && diff >= Style::DifferenceResult::Repaint) {
-        auto visualOverflowStyleChanged = [](const Style::ComputedStyle& newStyle, const Style::ComputedStyle& oldStyle) {
-            // Stroke properties affect stroke bounding box
-            if (newStyle.strokeWidth() != oldStyle.strokeWidth()
-                || newStyle.capStyle() != oldStyle.capStyle()
-                || newStyle.joinStyle() != oldStyle.joinStyle()
-                || newStyle.strokeMiterLimit() != oldStyle.strokeMiterLimit())
-                return true;
-
-            // Outline properties
-            if (newStyle.outlineStyle() != oldStyle.outlineStyle()
-                || Style::effectiveOutlineWidth(newStyle) != Style::effectiveOutlineWidth(oldStyle)
-                || Style::effectiveOutlineOffset(newStyle) != Style::effectiveOutlineOffset(oldStyle))
-                return true;
-
-            // Resource references (clip-path, mask, filter)
-            if (newStyle.clipPath() != oldStyle.clipPath()
-                || newStyle.maskLayers() != oldStyle.maskLayers()
-                || newStyle.filter() != oldStyle.filter())
-                return true;
-
-            // Marker references
-            if (newStyle.markerStart() != oldStyle.markerStart()
-                || newStyle.markerMid() != oldStyle.markerMid()
-                || newStyle.markerEnd() != oldStyle.markerEnd())
-                return true;
-
-            return false;
-        };
-
-        if (visualOverflowStyleChanged(protect(style()), *oldStyle)) {
-            m_cachedVisualOverflowRect = std::nullopt;
-            // The old area was repainted before the change. Unless layout follows, repaint the new one too.
-            CheckedPtr layer = this->layer();
-            if (layer) {
-                layer->setSelfAndDescendantsNeedPositionUpdate();
-                layer->setRepaintStatus(RepaintStatus::NeedsFullRepaint);
-            }
-            // A layer position update never repaints an SVG container itself, only its contents.
-            if ((!layer || layer->shouldSkipRepaintAfterLayoutForSVG()) && !needsLayout())
-                repaint();
-        }
-    }
-
-    // SVG masks are painted independent of the target renderers visibility.
-    // FIXME: [LBSE] Upstream RenderElement changes
-    // bool hasSVGMask = hasSVGMask();
-    bool hasSVGMask = false;
-    if (hasSVGMask && hasLayer() && usedStyle().visibility() != UsedVisibility::Visible)
-        protect(layer())->setHasVisibleContent();
-}
-
 std::optional<FloatPoint3D> RenderSVGModelObject::cachedTransformOriginForReferenceBox(const Style::ComputedStyle& style, const FloatRect& referenceBox) const
 {
     if (!m_cachedTransformOrigin || m_cachedTransformOriginBox != referenceBox) {
@@ -279,7 +211,7 @@ std::optional<FloatPoint3D> RenderSVGModelObject::cachedTransformOriginForRefere
 
 void RenderSVGModelObject::mapAbsoluteToLocalPoint(OptionSet<MapCoordinatesMode> mode, TransformState& transformState) const
 {
-    ASSERT(style().position() == PositionType::Static);
+    ASSERT(style().position() == Style::PositionType::Static);
 
     if (isTransformed())
         mode.remove(MapCoordinatesMode::IsFixed);
@@ -417,7 +349,7 @@ Path RenderSVGModelObject::computeClipPathGeometry() const
 
 void RenderSVGModelObject::paintSVGOutline(PaintInfo& paintInfo, const LayoutPoint& adjustedPaintOffset)
 {
-    paintOutline(paintInfo, LayoutRect(adjustedPaintOffset, borderBoxRectEquivalent().size()));
+    Paint::OutlinePainter { paintInfo }.paintOutline(*this, LayoutRect(adjustedPaintOffset, borderBoxRectEquivalent().size()));
 }
 
 } // namespace WebCore

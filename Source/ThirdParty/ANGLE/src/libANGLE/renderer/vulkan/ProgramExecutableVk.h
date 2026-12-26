@@ -296,13 +296,6 @@ class ProgramExecutableVk : public ProgramExecutableImpl
 
     const ShaderInterfaceVariableInfoMap &getVariableInfoMap() const { return mVariableInfoMap; }
 
-    angle::Result warmUpPipelineCache(vk::Renderer *renderer,
-                                      vk::PipelineRobustness pipelineRobustness,
-                                      vk::PipelineProtectedAccess pipelineProtectedAccess)
-    {
-        return getPipelineCacheWarmUpTasks(renderer, pipelineRobustness, pipelineProtectedAccess,
-                                           nullptr);
-    }
     angle::Result getPipelineCacheWarmUpTasks(
         vk::Renderer *renderer,
         vk::PipelineRobustness pipelineRobustness,
@@ -347,9 +340,10 @@ class ProgramExecutableVk : public ProgramExecutableImpl
             blockIndex, bufferBinding, mUniformBuffersWriteDescriptorDescs);
     }
 
+    template <typename CommandBufferHelperT>
     angle::Result updateShaderResourcesDescInfo(
         ContextVk *contextVk,
-        vk::CommandBufferHelperCommon *commandBufferHelper,
+        CommandBufferHelperT *commandBufferHelper,
         const FramebufferVk *framebufferVk,
         const gl::BufferVector &shaderStorageBufferBindings,
         const gl::BufferVector &atomicCounterBufferBindings,

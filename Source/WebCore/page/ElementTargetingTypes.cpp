@@ -42,7 +42,7 @@ Ref<SharedBuffer> serializeTargetedElementSelectors(const TargetedElementSelecto
     for (auto selectorSet : selectors) {
         Ref selectorSetArray = JSON::Array::create();
         for (auto selector : selectorSet)
-            selectorSetArray->pushString(selector);
+            selectorSetArray->pushString(selector.impl());
         selectorsArray->pushArray(WTF::move(selectorSetArray));
     }
     rootObject->setArray("selectors"_s, WTF::move(selectorsArray));
@@ -78,7 +78,7 @@ std::optional<TargetedElementSelectors> deserializeTargetedElementSelectors(std:
 
         HashSet<String> selectorSet;
         for (size_t j = 0; j < selectorSetArray->length(); ++j) {
-            auto selectorString = selectorSetArray->get(j)->asString();
+            String selectorString = selectorSetArray->get(j)->asString();
             if (selectorString.isNull())
                 return { };
             selectorSet.add(selectorString);
@@ -93,6 +93,9 @@ void mergeRemoteFrameContent(TargetedElementInfo& info, const TargetedFrameConte
 {
     info.hasAudibleMedia |= content.hasAudibleMedia;
     info.mediaAndLinkURLs.addAll(content.mediaAndLinkURLs);
+
+    info.renderedText = makeString(info.renderedText, ' ', content.renderedText).trim(isASCIIWhitespace);
+    info.screenReaderText = makeString(info.screenReaderText, ' ', content.screenReaderText).trim(isASCIIWhitespace);
 
     if (!info.hasLargeReplacedDescendant) {
         info.hasLargeReplacedDescendant = std::ranges::any_of(content.largestReplacedContentSizes, [&](auto& size) {

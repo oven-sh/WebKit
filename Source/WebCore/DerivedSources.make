@@ -226,6 +226,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/applepay/ApplePayDateComponents.idl \
     $(WebCore)/Modules/applepay/ApplePayDateComponentsRange.idl \
     $(WebCore)/Modules/applepay/ApplePayDeferredPaymentRequest.idl \
+    $(WebCore)/Modules/applepay/ApplePayDelegateSessionUpdate.idl \
     $(WebCore)/Modules/applepay/ApplePayDisbursementRequest.idl \
     $(WebCore)/Modules/applepay/ApplePayDetailsUpdateBase.idl \
     $(WebCore)/Modules/applepay/ApplePayError.idl \
@@ -382,6 +383,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/Modules/gamepad/GamepadHapticEffectType.idl \
     $(WebCore)/Modules/gamepad/Navigator+Gamepad.idl \
     $(WebCore)/Modules/gamepad/WindowEventHandlers+Gamepad.idl \
+    $(WebCore)/Modules/geolocation/AccuracyMode.idl \
     $(WebCore)/Modules/geolocation/Geolocation.idl \
     $(WebCore)/Modules/geolocation/GeolocationCoordinates.idl \
     $(WebCore)/Modules/geolocation/GeolocationPosition.idl \
@@ -980,8 +982,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/animation/AnimationPlaybackEventInit.idl \
     $(WebCore)/animation/AnimationTimeline.idl \
     $(WebCore)/animation/AnimationTrigger.idl \
-    $(WebCore)/animation/AnimationTriggerBehavior.idl \
-    $(WebCore)/animation/AnimationTriggerOptions.idl \
+    $(WebCore)/animation/AnimationTriggerAction.idl \
     $(WebCore)/animation/CSSAnimation.idl \
     $(WebCore)/animation/CSSAnimationEvent.idl \
     $(WebCore)/animation/CSSTransition.idl \
@@ -1011,6 +1012,9 @@ JS_BINDING_IDLS := \
     $(WebCore)/animation/ScrollTimeline.idl \
     $(WebCore)/animation/ScrollTimelineOptions.idl \
     $(WebCore)/animation/TimelineRangeOffset.idl \
+    $(WebCore)/animation/TimelineTrigger.idl \
+    $(WebCore)/animation/TimelineTriggerRange.idl \
+    $(WebCore)/animation/TimelineTriggerRangeInit.idl \
     $(WebCore)/animation/ViewTimeline.idl \
     $(WebCore)/animation/ViewTimelineOptions.idl \
     $(WebCore)/animation/WebAnimation.idl \
@@ -1345,6 +1349,7 @@ JS_BINDING_IDLS := \
     $(WebCore)/fileapi/FileList.idl \
     $(WebCore)/fileapi/FileReader.idl \
     $(WebCore)/fileapi/FileReaderSync.idl \
+    $(WebCore)/html/CameraMovedEvent.idl \
     $(WebCore)/html/CaptionDisplaySettingsOptions.idl \
     $(WebCore)/html/DOMFormData.idl \
     $(WebCore)/html/DOMTokenList.idl \

@@ -50,6 +50,7 @@
 #import <wtf/MainThread.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/URLHelpers.h>
+#import <wtf/WeakObjCPtr.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/text/StringToIntegerConversion.h>
 
@@ -59,8 +60,9 @@ namespace WebKit {
 void DisplayCaptureSessionManager::alertForGetDisplayMedia(WebPageProxy& page, const WebCore::SecurityOriginData& origin, CompletionHandler<void(DisplayCaptureSessionManager::CaptureSessionType)>&& completionHandler)
 {
 #if HAVE(WINDOW_CAPTURE)
-    auto webView = page.cocoaView();
-    if (!webView) {
+    RetainPtr webView = page.cocoaView();
+    RetainPtr window = [webView window];
+    if (!window) {
         completionHandler(DisplayCaptureSessionManager::CaptureSessionType::None);
         return;
     }
@@ -94,7 +96,13 @@ void DisplayCaptureSessionManager::alertForGetDisplayMedia(WebPageProxy& page, c
     button = [alert addButtonWithTitle:doNotAllowButtonString];
     button.get().keyEquivalent = @"\E";
 
-    [alert beginSheetModalForWindow:retainPtr([webView window]) completionHandler:[canShareTab, completionBlock = makeBlockPtr(WTF::move(completionHandler))](NSModalResponse returnCode) {
+    dismissGetDisplayMediaAlert();
+    m_getDisplayMediaAlert = alert;
+    m_getDisplayMediaAlertPageIdentifier = page.identifier();
+
+    [alert beginSheetModalForWindow:window completionHandler:[canShareTab, weakAlert = WeakObjCPtr<NSAlert> { alert }, completionBlock = makeBlockPtr(WTF::move(completionHandler))](NSModalResponse returnCode) {
+        DisplayCaptureSessionManager::singleton().clearAlertIfNeeded(weakAlert.get());
+
         DisplayCaptureSessionManager::CaptureSessionType result = DisplayCaptureSessionManager::CaptureSessionType::None;
         switch (returnCode) {
         case NSAlertFirstButtonReturn:
@@ -113,11 +121,31 @@ void DisplayCaptureSessionManager::alertForGetDisplayMedia(WebPageProxy& page, c
 #else
     UNUSED_PARAM(page);
     UNUSED_PARAM(origin);
-    UNUSED_PARAM(completionHandler);
+    completionHandler(DisplayCaptureSessionManager::CaptureSessionType::None);
 #endif // HAVE(WINDOW_CAPTURE)
 }
 
 #if HAVE(WINDOW_CAPTURE)
+void DisplayCaptureSessionManager::clearAlertIfNeeded(NSAlert *alert)
+{
+    if (m_getDisplayMediaAlert != alert)
+        return;
+
+    m_getDisplayMediaAlert = nullptr;
+    m_getDisplayMediaAlertPageIdentifier = std::nullopt;
+}
+
+void DisplayCaptureSessionManager::dismissGetDisplayMediaAlert()
+{
+    m_getDisplayMediaAlertPageIdentifier = std::nullopt;
+    RetainPtr alert = std::exchange(m_getDisplayMediaAlert, nullptr);
+    if (!alert)
+        return;
+
+    RetainPtr alertWindow = [alert window];
+    [protect([alertWindow sheetParent]) endSheet:alertWindow returnCode:NSModalResponseCancel];
+}
+
 void DisplayCaptureSessionManager::showTabPicker(WebPageProxy& requestingPage, UserMediaPermissionRequestProxy& request, const WebCore::SecurityOriginData& origin, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
 {
     startTabPicker(requestingPage, origin, [request = Ref { request }, completionHandler = WTF::move(completionHandler)](auto&& pickedPage) mutable {
@@ -146,7 +174,7 @@ Ref<TabCapturePicker> DisplayCaptureSessionManager::startTabPicker(WebPageProxy&
 
 Ref<TabCapturePicker> DisplayCaptureSessionManager::showTabPickerForTesting(WebPageProxy& requestingPage, CompletionHandler<void(RefPtr<WebPageProxy>&&)>&& callback)
 {
-    return startTabPicker(requestingPage, WebCore::SecurityOriginData::fromURL(URL { requestingPage.currentURL() }), WTF::move(callback));
+    return startTabPicker(requestingPage, WebCore::SecurityOriginData::fromURL(URL { requestingPage.currentURL().impl() }), WTF::move(callback));
 }
 
 void DisplayCaptureSessionManager::startTabCapture(UserMediaPermissionRequestProxy& request, WebPageProxy& capturedPage, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
@@ -196,23 +224,6 @@ void DisplayCaptureSessionManager::startTabCapture(UserMediaPermissionRequestPro
 }
 #endif // HAVE(WINDOW_CAPTURE)
 
-void DisplayCaptureSessionManager::showWindowOrScreenPicker(WebPageProxy& requestingPage, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
-{
-    if (!WebCore::ScreenCaptureKitSharingSessionManager::isAvailable()) {
-        completionHandler(std::nullopt);
-        return;
-    }
-
-    if (!protect(requestingPage.preferences())->useGPUProcessForDisplayCapture()) {
-        WebCore::ScreenCaptureKitSharingSessionManager::singleton().promptForGetDisplayMedia(WebCore::DisplayCapturePromptType::UserChoose, WTF::move(completionHandler));
-        return;
-    }
-
-    Ref gpuProcess = protect(requestingPage.configuration().processPool())->ensureGPUProcess();
-    gpuProcess->updateSandboxAccess(CaptureSandboxAccess::Display);
-    gpuProcess->promptForGetDisplayMedia(WebCore::DisplayCapturePromptType::UserChoose, WTF::move(completionHandler));
-}
-
 #endif // HAVE(SCREEN_CAPTURE_KIT)
 
 #if HAVE(WINDOW_CAPTURE)
@@ -224,7 +235,6 @@ void DisplayCaptureSessionManager::tabCaptureMutedStateDidChange(TabCaptureWindo
 
 void DisplayCaptureSessionManager::tabCaptureDidEnd(TabCaptureWindowIdentifier identifier, TabCaptureWindowConsumerIdentifier consumerIdentifier)
 {
-    // FIXME: We should end all tab captures of a GPU process in case it crashes.
     RefPtr window = TabCaptureWindow::fromIdentifier(identifier);
     if (!window)
         return;
@@ -256,26 +266,6 @@ std::optional<WebCore::CaptureDevice> DisplayCaptureSessionManager::deviceSelect
 bool DisplayCaptureSessionManager::useMockCaptureDevices() const
 {
     return m_indexOfDeviceSelectedForTesting || WebCore::MockRealtimeMediaSourceCenter::mockRealtimeMediaSourceCenterEnabled();
-}
-
-void DisplayCaptureSessionManager::showWindowPicker(const WebCore::SecurityOriginData& origin, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
-{
-    if (useMockCaptureDevices()) {
-        completionHandler(deviceSelectedForTesting(WebCore::CaptureDevice::DeviceType::Window, m_indexOfDeviceSelectedForTesting.value_or(0)));
-        return;
-    }
-
-    completionHandler(std::nullopt);
-}
-
-void DisplayCaptureSessionManager::showScreenPicker(const WebCore::SecurityOriginData&, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
-{
-    if (useMockCaptureDevices()) {
-        completionHandler(deviceSelectedForTesting(WebCore::CaptureDevice::DeviceType::Screen, m_indexOfDeviceSelectedForTesting.value_or(0)));
-        return;
-    }
-
-    completionHandler(std::nullopt);
 }
 
 bool DisplayCaptureSessionManager::isAvailable()
@@ -313,14 +303,20 @@ bool DisplayCaptureSessionManager::canRequestDisplayCapturePermission()
 }
 
 #if HAVE(SCREEN_CAPTURE_KIT)
-NODELETE static WebCore::DisplayCapturePromptType toScreenCaptureKitPromptType(UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType promptType)
+NODELETE static WebCore::DisplayCapturePromptType toScreenCaptureKitPromptType(UserMediaDisplayCapturePromptType promptType)
 {
-    if (promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Screen)
+    switch (promptType) {
+    case UserMediaDisplayCapturePromptType::Screen:
         return WebCore::DisplayCapturePromptType::Screen;
-    if (promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Window)
+    case UserMediaDisplayCapturePromptType::Window:
         return WebCore::DisplayCapturePromptType::Window;
-    if (promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::UserChoose)
-        return WebCore::DisplayCapturePromptType::UserChoose;
+    case UserMediaDisplayCapturePromptType::WindowOrScreen:
+    case UserMediaDisplayCapturePromptType::UserChoose:
+        return WebCore::DisplayCapturePromptType::WindowOrScreen;
+    case UserMediaDisplayCapturePromptType::Tab:
+        ASSERT_NOT_REACHED();
+        return WebCore::DisplayCapturePromptType::Screen;
+    }
 
     ASSERT_NOT_REACHED();
     return WebCore::DisplayCapturePromptType::Screen;
@@ -329,95 +325,141 @@ NODELETE static WebCore::DisplayCapturePromptType toScreenCaptureKitPromptType(U
 
 void DisplayCaptureSessionManager::promptForGetDisplayMedia(UserMediaPermissionRequestProxy& request, UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType promptType, WebPageProxy& page, const WebCore::SecurityOriginData& origin, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
 {
+    ASSERT(request.isPending());
+
+    if (promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::UserChoose && protect(page.preferences())->screenCaptureForTabEnabled()) {
+        showScreenCapturePermissionPrompt(request, page, [this, weakPage = WeakPtr { page }, request = Ref { request }, origin, completionHandler = WTF::move(completionHandler)](auto chosenPromptType) mutable {
+            RefPtr protectedPage = weakPage;
+            if (!protectedPage || !chosenPromptType) {
+                completionHandler(std::nullopt);
+                return;
+            }
+
+            ASSERT(*chosenPromptType != UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::UserChoose);
+            promptForGetDisplayMedia(request, *chosenPromptType, *protectedPage, origin, WTF::move(completionHandler));
+        });
+        return;
+    }
+
     if (useMockCaptureDevices()) {
 #if HAVE(WINDOW_CAPTURE)
-        RefPtr pageForTesting = page.pageForTesting();
-        if (RefPtr capturedPage = pageForTesting ? pageForTesting->tabPickedForGetDisplayMediaForTesting() : nullptr) {
-            startTabCapture(request, *capturedPage, WTF::move(completionHandler));
-            return;
+        if (protect(page.preferences())->screenCaptureForTabEnabled()) {
+            RefPtr pageForTesting = page.pageForTesting();
+            RefPtr capturedPage = pageForTesting ? pageForTesting->tabPickedForGetDisplayMediaForTesting() : nullptr;
+            if (!capturedPage && promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Tab)
+                capturedPage = &page;
+            if (capturedPage) {
+                startTabCapture(request, *capturedPage, WTF::move(completionHandler));
+                return;
+            }
         }
 #endif
 
-        if (promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Window)
-            showWindowPicker(origin, WTF::move(completionHandler));
-        else
-            showScreenPicker(origin, WTF::move(completionHandler));
+        auto index = m_indexOfDeviceSelectedForTesting.value_or(0);
+        completionHandler([&] -> std::optional<WebCore::CaptureDevice> {
+            switch (promptType) {
+            case UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Tab:
+                return std::nullopt;
+            case UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Window:
+                return deviceSelectedForTesting(WebCore::CaptureDevice::DeviceType::Window, index);
+            case UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::WindowOrScreen:
+            case UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::UserChoose:
+            case UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Screen:
+                return deviceSelectedForTesting(WebCore::CaptureDevice::DeviceType::Screen, index);
+            }
+            ASSERT_NOT_REACHED();
+            return std::nullopt;
+        }());
         return;
     }
 
 #if HAVE(SCREEN_CAPTURE_KIT)
-    ASSERT(isAvailable());
-
-    if (!isAvailable() || !completionHandler) {
+    if (!isAvailable()) {
         completionHandler(std::nullopt);
         return;
     }
 
-    // With tab capture, UserChoose requests show WebKit's prompt, which offers to share a tab.
-    bool showsPromptForUserChoose = protect(page.preferences())->screenCaptureForTabEnabled() && promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::UserChoose;
-    if (WebCore::ScreenCaptureKitSharingSessionManager::isAvailable() && !showsPromptForUserChoose) {
-        if (!protect(page.preferences())->useGPUProcessForDisplayCapture()) {
-            WebCore::ScreenCaptureKitSharingSessionManager::singleton().promptForGetDisplayMedia(toScreenCaptureKitPromptType(promptType), WTF::move(completionHandler));
-            return;
-        }
-
-        Ref gpuProcess = protect(page.configuration().processPool())->ensureGPUProcess();
-        gpuProcess->updateSandboxAccess(CaptureSandboxAccess::Display);
-        gpuProcess->promptForGetDisplayMedia(toScreenCaptureKitPromptType(promptType), WTF::move(completionHandler));
-        return;
-    }
-
-    if (promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Screen) {
-        showScreenPicker(origin, WTF::move(completionHandler));
-        return;
-    }
-
-    if (promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Window) {
-        showWindowPicker(origin, WTF::move(completionHandler));
-        return;
-    }
-
+    if (promptType == UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType::Tab) {
 #if HAVE(WINDOW_CAPTURE)
-    alertForGetDisplayMedia(page, origin, [this, weakPage = WeakPtr { page }, request = Ref { request }, origin, completionHandler = WTF::move(completionHandler)](auto sessionType) mutable {
-        RefPtr protectedPage = weakPage;
-        if (!protectedPage) {
-            completionHandler(std::nullopt);
+        if (protect(page.preferences())->screenCaptureForTabEnabled()) {
+            showTabPicker(page, request, origin, WTF::move(completionHandler));
             return;
         }
+#endif
+        completionHandler(std::nullopt);
+        return;
+    }
 
-        switch (sessionType) {
-        case CaptureSessionType::None:
-            completionHandler(std::nullopt);
-            return;
-        case CaptureSessionType::Screen:
-            showScreenPicker(origin, WTF::move(completionHandler));
-            return;
-        case CaptureSessionType::Window:
-            showWindowPicker(origin, WTF::move(completionHandler));
-            return;
-        case CaptureSessionType::WindowOrScreen:
-            showWindowOrScreenPicker(*protectedPage, WTF::move(completionHandler));
-            return;
-        case CaptureSessionType::Tab:
-            showTabPicker(*protectedPage, request, origin, WTF::move(completionHandler));
-            return;
-        }
-        ASSERT_NOT_REACHED();
-    });
+    if (!WebCore::ScreenCaptureKitSharingSessionManager::isAvailable()) {
+        completionHandler(std::nullopt);
+        return;
+    }
+
+    if (!protect(page.preferences())->useGPUProcessForDisplayCapture()) {
+        WebCore::ScreenCaptureKitSharingSessionManager::singleton().promptForGetDisplayMedia(toScreenCaptureKitPromptType(promptType), WTF::move(completionHandler));
+        return;
+    }
+
+    Ref gpuProcess = protect(page.configuration().processPool())->ensureGPUProcess();
+    gpuProcess->updateSandboxAccess(CaptureSandboxAccess::Display);
+    gpuProcess->promptForGetDisplayMedia(toScreenCaptureKitPromptType(promptType), WTF::move(completionHandler));
 #else
     UNUSED_PARAM(request);
     completionHandler(std::nullopt);
-#endif // HAVE(WINDOW_CAPTURE)
 #endif // HAVE(SCREEN_CAPTURE_KIT)
+}
+
+void DisplayCaptureSessionManager::showScreenCapturePermissionPrompt(UserMediaPermissionRequestProxy& request, WebPageProxy& page, CompletionHandler<void(std::optional<UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType>)>&& completionHandler)
+{
+    ASSERT(request.isPending());
+
+#if HAVE(SCREEN_CAPTURE_KIT)
+    if (!isAvailable()) {
+        completionHandler(std::nullopt);
+        return;
+    }
+
+    alertForGetDisplayMedia(page, request.topLevelDocumentSecurityOrigin().data(), [request = Ref { request }, completionHandler = WTF::move(completionHandler)](auto sessionType) mutable {
+        if (!request->isPending()) {
+            completionHandler(std::nullopt);
+            return;
+        }
+
+        completionHandler([&sessionType] -> std::optional<UserMediaDisplayCapturePromptType> {
+            switch (sessionType) {
+            case CaptureSessionType::None:
+                return std::nullopt;
+            case CaptureSessionType::Screen:
+                return UserMediaDisplayCapturePromptType::Screen;
+            case CaptureSessionType::Window:
+                return UserMediaDisplayCapturePromptType::Window;
+            case CaptureSessionType::WindowOrScreen:
+                return UserMediaDisplayCapturePromptType::WindowOrScreen;
+            case CaptureSessionType::Tab:
+                return UserMediaDisplayCapturePromptType::Tab;
+            }
+            ASSERT_NOT_REACHED();
+            return std::nullopt;
+        }());
+    });
+#else
+    UNUSED_PARAM(request);
+    UNUSED_PARAM(page);
+    completionHandler(std::nullopt);
+#endif
 }
 
 void DisplayCaptureSessionManager::cancelGetDisplayMediaPrompt(WebPageProxy& page)
 {
-    // FIXME: Dismiss the alert shown by alertForGetDisplayMedia if running.
 #if HAVE(SCREEN_CAPTURE_KIT)
     ASSERT(isAvailable());
 
 #if HAVE(WINDOW_CAPTURE)
+    if (m_getDisplayMediaAlertPageIdentifier == page.identifier()) {
+        dismissGetDisplayMediaAlert();
+        return;
+    }
+
     if (RefPtr picker = m_tabCapturePicker; picker && picker->hasRequestingPage(page)) {
         picker->cancel();
         return;

@@ -151,6 +151,9 @@ if (DEVELOPER_MODE)
     endif ()
 endif ()
 
+WEBKIT_WRITE_HEADER_MAPS()
+WEBKIT_WRITE_INFO_PLISTS()
+
 # -----------------------------------------------------------------------------
 # Print the features list last, for maximum visibility.
 # -----------------------------------------------------------------------------

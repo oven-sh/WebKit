@@ -27,6 +27,7 @@
 #pragma once
 
 #include <WebCore/BoxSides.h>
+#include <WebCore/StylePositionType.h>
 #include <initializer_list>
 #include <limits>
 #include <optional>
@@ -217,15 +218,6 @@ enum class OutlineStyle : uint8_t {
     Dashed,
     Solid,
     Double
-};
-
-enum class PositionType : uint8_t {
-    Static = 0,
-    Relative = 1,
-    Absolute = 2,
-    Sticky = 3,
-    // This value is required to pack our bits efficiently in RenderObject.
-    Fixed = 6
 };
 
 enum class Float : uint8_t {
@@ -923,8 +915,6 @@ enum class ColorScheme : uint8_t {
     Dark = 1 << 1
 };
 
-constexpr size_t ColorSchemeBits = 2;
-
 enum class AutoRepeatType : uint8_t {
     None,
     Fill,
@@ -1087,6 +1077,16 @@ enum class FieldSizing : bool {
     Content
 };
 
+enum class DisplayVisibility : bool {
+    Normal,
+    None
+};
+
+enum class ViewTransitionScope : bool {
+    None,
+    All
+};
+
 enum class BaselineSource : uint8_t {
     Auto,
     First,
@@ -1195,8 +1195,6 @@ NODELETE CSSBoxType transformBoxToCSSBoxType(TransformBox);
 
 constexpr float defaultMiterLimit = 4;
 
-enum class UsesSVGZoomRulesForLength : bool { No, Yes };
-
 WTF::TextStream& operator<<(WTF::TextStream&, AnimationDirection);
 WTF::TextStream& operator<<(WTF::TextStream&, AnimationFillMode);
 WTF::TextStream& operator<<(WTF::TextStream&, AnimationPlayState);
@@ -1273,7 +1271,6 @@ WTF::TextStream& operator<<(WTF::TextStream&, OverflowWrap);
 WTF::TextStream& operator<<(WTF::TextStream&, PointerEvents);
 WTF::TextStream& operator<<(WTF::TextStream&, PortalActionType);
 WTF::TextStream& operator<<(WTF::TextStream&, PositionContextType);
-WTF::TextStream& operator<<(WTF::TextStream&, PositionType);
 WTF::TextStream& operator<<(WTF::TextStream&, PrintColorAdjust);
 WTF::TextStream& operator<<(WTF::TextStream&, PseudoElementType);
 WTF::TextStream& operator<<(WTF::TextStream&, QuoteType);
@@ -1319,6 +1316,8 @@ WTF::TextStream& operator<<(WTF::TextStream&, MathShift);
 WTF::TextStream& operator<<(WTF::TextStream&, MathStyle);
 WTF::TextStream& operator<<(WTF::TextStream&, ContainIntrinsicSizeType);
 WTF::TextStream& operator<<(WTF::TextStream&, FieldSizing);
+WTF::TextStream& operator<<(WTF::TextStream&, DisplayVisibility);
+WTF::TextStream& operator<<(WTF::TextStream&, ViewTransitionScope);
 WTF::TextStream& operator<<(WTF::TextStream&, BaselineSource);
 WTF::TextStream& operator<<(WTF::TextStream&, OverflowContinue);
 

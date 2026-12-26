@@ -61,6 +61,7 @@
 #include "ScriptDisallowedScope.h"
 #include "ShadowRoot.h"
 #include "StyleAdjuster.h"
+#include "StyleChange.h"
 #include "StyleComputedStyle+SettersInlines.h"
 #include "StyleKeyword+Mappings.h"
 #include "Text.h"
@@ -127,7 +128,7 @@ static unsigned innerTextLengthFrom(TextControlInnerTextElement& innerText)
 }
 
 HTMLTextFormControlElement::HTMLTextFormControlElement(const QualifiedName& tagName, Document& document)
-    : HTMLFormControlElement(tagName, document)
+    : HTMLFormControlElement(tagName, document, TypeFlag::HasCustomStyleResolveCallbacks)
     , m_cachedSelectionDirection(document.frame() && protect(document.frame())->editor().behavior().shouldConsiderSelectionAsDirectional() ? SelectionHasForwardDirection : SelectionHasNoDirection)
 {
 }
@@ -178,8 +179,9 @@ void HTMLTextFormControlElement::setHovered(bool over, Style::InvalidationScope 
     updatePlaceholderVisibility();
 }
 
-void HTMLTextFormControlElement::dispatchFocusEvent(RefPtr<Element>&& oldFocusedElement, const FocusOptions& options)
+void HTMLTextFormControlElement::dispatchFocusEvent(RefPtr<Element>&& oldFocusedElementMoveIn, const FocusOptions& options)
 {
+    RefPtr oldFocusedElement = WTF::move(oldFocusedElementMoveIn);
     if (supportsPlaceholder())
         updatePlaceholderVisibility();
     handleFocusEvent(oldFocusedElement.get(), options.direction);
@@ -1002,6 +1004,14 @@ void HTMLTextFormControlElement::adjustInnerTextStyle(const Style::ComputedStyle
         textBlockStyle.setDirection(TextDirection::LTR);
     }
 #endif
+}
+
+void HTMLTextFormControlElement::didRecalcStyle(OptionSet<Style::Change> styleChange)
+{
+    if (styleChange) {
+        if (RefPtr innerText = innerTextElement())
+            innerText->invalidateStyle();
+    }
 }
 
 bool HTMLTextFormControlElement::shouldApplyScriptTrackingPrivacyProtection() const

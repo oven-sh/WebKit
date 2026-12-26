@@ -668,6 +668,9 @@
     "imported/w3c/web-platform-tests/content-security-policy/embedded-enforcement/required_csp-header.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-from-serviceworker-cross-site.https.sub.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-nested-cross-in-same-star-allow.html": [
         "slow"
     ],
@@ -1463,6 +1466,12 @@
     "imported/w3c/web-platform-tests/content-security-policy/inheritance/history-iframe.sub.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/content-security-policy/inheritance/sandboxed-data-scheme.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/content-security-policy/parsing/invalid-bytes.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/content-security-policy/report-hash/multiple-policies.https.sub.html": [
         "slow"
     ],
@@ -1652,6 +1661,9 @@
     "imported/w3c/web-platform-tests/css/css-fonts/discrete-no-interpolation.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/css/css-fonts/font-display/font-display-optional-stylesheet-change.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/css/css-fonts/font-display/font-display.html": [
         "slow"
     ],
@@ -1733,6 +1745,24 @@
     "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/hide-before-reveal.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/old_vt_promises_bfcache.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/pageswap-history-change-during-traverse.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/prerender-coop.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/raf-before-outbound-capture-subframe.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/raf-before-outbound-capture.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/reveal-after-aborted-navigation.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/css/css-view-transitions/navigation/skip-outbound-vt-before-reveal.html": [
         "slow"
     ],
@@ -1788,6 +1818,9 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/css/css-writing-modes/forms/select-multiple-options-visual-order.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/css/css-writing-modes/forms/text-input-vertical-overflow-no-scroll.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/css/cssom-view/element-scroll-promise-interruption.html": [
@@ -1884,6 +1917,12 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/custom-state-pseudo-class/state-css-selector.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/digital-credentials/bfcache-pending-request.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/digital-credentials/get-openid4vp-request-validation.https.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/dom/events/Event-dispatch-on-disabled-elements.html": [
@@ -2027,10 +2066,25 @@
     "imported/w3c/web-platform-tests/dom/traversal/TreeWalker.html": [
         "slow"
     ],
-    "imported/w3c/web-platform-tests/domparsing/tentative/stream-html-parser-blocking-script.html": [
+    "imported/w3c/web-platform-tests/domparsing/stream-html-parser-blocking-script.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/domparsing/stream-html-reentrancy.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/domparsing/stream-sanitizer-resource-fetch.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/crashtests/designMode-on-when-textarea-gets-focus.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/editing/crashtests/insertparagraph-in-listitem-in-svg-followed-by-collapsible-spaces.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/crashtests/move-nested-editing-host-to-input.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/crashtests/reload-document-having-autofocus-textarea.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/editing/other/cloning-attributes-at-splitting-element.tentative.html": [
@@ -2127,6 +2181,45 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/editing/other/undo-insertparagraph-after-moving-split-nodes.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/delete-around-linebreak-or-block-boundary.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/delete-part-of-white-spaces.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/forwardDelete-around-linebreak-or-block-boundary.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/forwardDelete-part-of-white-spaces.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/insertHTML.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/insertLineBreak.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/insertParagraph.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/insertText.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/nested-with-contenteditable-true.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/paste-when-nested-with-contenteditable-true.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/paste.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/plaintext-only-in-designMode.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/plaintext-only/styling-commands.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/editing/run/backcolor.html": [
@@ -2231,10 +2324,22 @@
     "imported/w3c/web-platform-tests/editing/run/superscript.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/editing/run/typing-text-in-direct-child-of-editing-host.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/editing/run/underline.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/editing/run/unlink.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/whitespaces/chrome-compat/delete.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/whitespaces/delete-chars-following-collapsible-white-space.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/editing/whitespaces/forwarddelete-chars-following-collapsible-white-space.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/encoding/legacy-mb-japanese/euc-jp/eucjp-decode-cseucpkdfmtjapanese.html": [
@@ -3227,6 +3332,9 @@
     "imported/w3c/web-platform-tests/html/canvas/offscreen/compositing/2d.composite.uncovered.fill.destination-in.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/html/canvas/offscreen/manual/the-offscreen-canvas/offscreencanvas.transferrable.agent-cluster.https.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/cache-storage-reporting-dedicated-worker.https.html": [
         "slow"
     ],
@@ -3246,6 +3354,9 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/report-only-require-corp.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-cached-and-service-worker-responses.https.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/reporting-navigation.https.html": [
@@ -3914,10 +4025,16 @@
     "imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/decode/image-decode.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/many-same-src.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/relevant-mutations-lazy.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/relevant-mutations.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/update-the-image-data/src-then-lazy-load.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/semantics/embedded-content/the-object-element/object-events.html": [
@@ -3987,6 +4104,9 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/semantics/forms/the-select-element/customizable-select/switch-picker-appearance.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/semantics/forms/the-select-element/options-length-too-large.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/semantics/forms/the-select-element/show-picker-multiple.html": [
@@ -4464,6 +4584,42 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/html/user-activation/traverse-to-entry-initiated-by-crossorigin.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/scripting/events/event-handler-attributes-body-alt.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/scripting/events/event-handler-attributes-body-window.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/scripting/events/event-handler-attributes-frameset-alt.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/scripting/events/event-handler-attributes-frameset-window.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/scripting/events/event-handler-attributes-window-frameset.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/scripting/events/event-handler-attributes-window.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/scripting/events/event-handler-attributes-windowless-body.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/system-state-and-capabilities/the-navigator-object/protocol-handler-fragment-nosw.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/system-state-and-capabilities/the-navigator-object/protocol-handler-fragment.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/system-state-and-capabilities/the-navigator-object/protocol-handler-path.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/system-state-and-capabilities/the-navigator-object/protocol-handler-query-nosw.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/html/webappapis/system-state-and-capabilities/the-navigator-object/protocol-handler-query.https.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/image-decodes/image-decode-iframe.html": [
@@ -10472,6 +10628,18 @@
     "imported/w3c/web-platform-tests/selection/addRange-56.html": [
         "slow"
     ],
+    "imported/w3c/web-platform-tests/selection/bidi/caret-around-contenteditable-false.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/selection/bidi/caret-multiline-plaintext.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/selection/bidi/textarea-bidi-line-start.tentative.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/selection/bidi/textarea-bidi-navigation.tentative.html": [
+        "slow"
+    ],
     "imported/w3c/web-platform-tests/selection/collapse-00.html": [
         "slow"
     ],
@@ -10494,6 +10662,9 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/selection/extend-40.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/selection/longpress-selection.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/selection/onselectstart-on-key-in-contenteditable.html": [
@@ -11718,6 +11889,21 @@
         "slow"
     ],
     "imported/w3c/web-platform-tests/webrtc-stats/supported-stats.https.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/webrtc-svc/RTCRtpParameters-scalability-av1.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/webrtc-svc/RTCRtpParameters-scalability-h264.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/webrtc-svc/RTCRtpParameters-scalability-vp8.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/webrtc-svc/RTCRtpParameters-scalability-vp9.html": [
+        "slow"
+    ],
+    "imported/w3c/web-platform-tests/webrtc-svc/RTCRtpParameters-scalability.html": [
         "slow"
     ],
     "imported/w3c/web-platform-tests/webrtc/RTCConfiguration-iceTransportPolicy.html": [

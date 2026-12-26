@@ -143,7 +143,7 @@ size_t ResizeObserver::gatherObservations(size_t deeperThan)
 {
     m_hasSkippedObservations = false;
     size_t minObservedDepth = maxElementDepth();
-    for (const auto& observation : m_observations) {
+    for (Ref observation : m_observations) {
         if (auto currentSizes = observation->elementSizeChanged()) {
             size_t depth = observation->targetElementDepth();
             if (depth > deeperThan) {
@@ -232,8 +232,7 @@ bool ResizeObserver::isReachableFromOpaqueRoots(JSC::AbstractSlotVisitor& visito
 
     // Cannot borrow on the GC thread.
     for (SUPPRESS_UNBORROWED_LOCAL const auto& weakTarget : m_activeObservationTargets) {
-        RefPtr target = weakTarget.get();
-        if (target && containsWebCoreOpaqueRoot(visitor, target.get()))
+        SUPPRESS_UNCOUNTED_LOCAL if (auto* target = weakTarget.get(); target && containsWebCoreOpaqueRoot(visitor, target))
             return true;
     }
     // Cannot borrow on the GC thread.

@@ -47,9 +47,21 @@ RemoteAnimation::RemoteAnimation(const WebCore::AcceleratedEffect& effect, const
 {
 }
 
-void RemoteAnimation::apply(WebCore::AcceleratedEffectValues& values)
+void RemoteAnimation::apply(WebCore::AcceleratedEffectValues& values, Seconds timeOffset)
 {
-    m_effect->apply(values, m_timeline->currentTime(), m_timeline->duration());
+    auto timelineTime = m_timeline->currentTime();
+    if (timeOffset && m_timeline->isMonotonic()) {
+        if (auto time = timelineTime.time())
+            timelineTime = WebCore::WebAnimationTime { *time + timeOffset };
+    }
+    m_effect->apply(values, timelineTime, m_timeline->duration());
+}
+
+WebCore::AcceleratedEffect::TransformRelatedValueChanges RemoteAnimation::transformRelatedValueChanges(Seconds samplingIntervalDuration) const
+{
+    if (m_timeline->isMonotonic())
+        return m_effect->transformRelatedValueChanges(m_timeline->currentTime(), m_timeline->duration(), samplingIntervalDuration);
+    return { };
 }
 
 Ref<JSON::Object> RemoteAnimation::toJSONForTesting() const
@@ -57,7 +69,7 @@ Ref<JSON::Object> RemoteAnimation::toJSONForTesting() const
     auto convertProperties = [](const OptionSet<WebCore::AcceleratedEffectProperty>& properties) {
         Ref convertedProperties = JSON::Array::create();
         for (auto property : properties)
-            convertedProperties->pushString(toStringForTesting(property));
+            convertedProperties->pushString(toStringForTesting(property).impl());
         return convertedProperties;
     };
 

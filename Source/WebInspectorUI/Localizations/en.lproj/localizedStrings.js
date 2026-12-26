@@ -86,6 +86,8 @@ localizedStrings["%s Snapshot %s"] = "%s Snapshot %s";
 localizedStrings["%s \u2013 %s"] = "%s \u2013 %s";
 localizedStrings["%s \u2013 %s (%s)"] = "%s \u2013 %s (%s)";
 localizedStrings["%s \u2014 %s"] = "%s \u2014 %s";
+/* Title of the CPU usage graph of the main thread of one process. %s is the name of the process, such as the host of its frames. */
+localizedStrings["%s \u2014 Main Thread"] = "%s \u2014 Main Thread";
 localizedStrings["%s cannot be modified"] = "%s cannot be modified";
 localizedStrings["%s delay"] = "%s delay";
 localizedStrings["%s eval\n%s async"] = "%s eval\n%s async";
@@ -172,6 +174,7 @@ localizedStrings["All Layers"] = "All Layers";
 localizedStrings["All Microtasks @ JavaScript Breakpoint"] = "All Microtasks";
 /* Property value for `font-variant-capitals: all-petite-caps`. */
 localizedStrings["All Petite Capitals @ Font Details Sidebar Property Value"] = "All Petite Capitals";
+localizedStrings["All Processes"] = "All Processes";
 /* A submenu item of 'Break on' that breaks (pauses) before all network requests */
 localizedStrings["All Requests"] = "All Requests";
 /* Property value for `font-variant-capitals: all-small-caps`. */
@@ -295,6 +298,7 @@ localizedStrings["Break on"] = "Break on";
 localizedStrings["Breakdown"] = "Breakdown";
 localizedStrings["Breakdown of each memory category at the end of the selected time range"] = "Breakdown of each memory category at the end of the selected time range";
 localizedStrings["Breakdown of time spent on the main thread"] = "Breakdown of time spent on the main thread";
+localizedStrings["Breakdown of time spent on the main threads"] = "Breakdown of time spent on the main threads";
 localizedStrings["Breakpoint"] = "Breakpoint";
 localizedStrings["Breakpoints"] = "Breakpoints";
 localizedStrings["Breakpoints disabled"] = "Breakpoints disabled";
@@ -827,6 +831,7 @@ localizedStrings["Flexbox @ Elements details sidebar"] = "Flexbox";
 localizedStrings["Flows"] = "Flows";
 localizedStrings["Focus on Subtree"] = "Focus on Subtree";
 localizedStrings["Focused"] = "Focused";
+localizedStrings["Follow source maps when stepping"] = "Follow source maps when stepping";
 localizedStrings["Font"] = "Font";
 /* Title for the Font details sidebar. */
 localizedStrings["Font @ Font Details Sidebar Title"] = "Font";
@@ -1109,6 +1114,7 @@ localizedStrings["MIME Type @ Local Override Popover"] = "MIME Type";
 localizedStrings["MIME Type:"] = "MIME Type:";
 localizedStrings["MSE Logging:"] = "MSE Logging:";
 localizedStrings["Main Thread"] = "Main Thread";
+localizedStrings["Main Threads"] = "Main Threads";
 localizedStrings["Main: %s"] = "Main: %s";
 /* Navigation item that changes the local override to fetch its content from a directory on disk. */
 localizedStrings["Map to Directory @ Resource Preview"] = "Map to Directory";
@@ -1380,6 +1386,7 @@ localizedStrings["Privacy"] = "Privacy";
 localizedStrings["Probe Expression"] = "Probe Expression";
 localizedStrings["Probe Sample Recorded"] = "Probe Sample Recorded";
 localizedStrings["Probes"] = "Probes";
+localizedStrings["Process %d"] = "Process %d";
 localizedStrings["Processing Instruction"] = "Processing Instruction";
 localizedStrings["Program %d"] = "Program %d";
 /* Title for Projection row in Media Sidebar */
@@ -1407,6 +1414,12 @@ localizedStrings["Readonly"] = "Readonly";
 localizedStrings["Ready"] = "Ready";
 localizedStrings["Reasons for compositing"] = "Reasons for compositing";
 localizedStrings["Reasons for compositing:"] = "Reasons for compositing:";
+/* Label for a canvas that uses the Rec. 2100 HLG color space. */
+localizedStrings["Rec. 2100 HLG @ Color Space"] = "Rec. 2100 HLG";
+/* Label for a canvas that uses the linear Rec. 2100 color space. */
+localizedStrings["Rec. 2100 Linear @ Color Space"] = "Rec. 2100 Linear";
+/* Label for a canvas that uses the Rec. 2100 PQ color space. */
+localizedStrings["Rec. 2100 PQ @ Color Space"] = "Rec. 2100 PQ";
 localizedStrings["Recording"] = "Recording";
 localizedStrings["Recording %d"] = "Recording %d";
 localizedStrings["Recording Error: %s"] = "Recording Error: %s";
@@ -1453,7 +1466,6 @@ localizedStrings["Regular Expression"] = "Regular Expression";
 localizedStrings["Regular Expression @ Context Menu"] = "Regular Expression";
 /* Settings tab checkbox label for whether searches should be treated as regular expressions. */
 localizedStrings["Regular Expression @ Settings"] = "Regular Expression";
-localizedStrings["Reload Page Without Site Isolation"] = "Reload Page Without Site Isolation";
 localizedStrings["Reload Web Inspector"] = "Reload Web Inspector";
 localizedStrings["Reload page (%s)\nReload page ignoring cache (%s)"] = "Reload page (%s)\nReload page ignoring cache (%s)";
 localizedStrings["Removals"] = "Removals";
@@ -1464,7 +1476,6 @@ localizedStrings["Render Pipeline %d"] = "Render Pipeline %d";
 /* Section title for text grouped by rendered font. */
 localizedStrings["Rendered Text @ Font Details Sidebar Section"] = "Rendered Text";
 localizedStrings["Rendering Frames"] = "Rendering Frames";
-localizedStrings["Reopens this page with Site Isolation off and closes the pop-ups that can still reach it."] = "Reopens this page with Site Isolation off and closes the pop-ups that can still reach it.";
 localizedStrings["Repeating Conic Gradient"] = "Repeating Conic Gradient";
 localizedStrings["Repeating Linear Gradient"] = "Repeating Linear Gradient";
 localizedStrings["Repeating Radial Gradient"] = "Repeating Radial Gradient";
@@ -1599,6 +1610,7 @@ localizedStrings["Select an audit in the navigation sidebar to edit it."] = "Sel
 localizedStrings["Select an audit in the navigation sidebar to view its results."] = "Select an audit in the navigation sidebar to view its results.";
 localizedStrings["Select baseline snapshot"] = "Select baseline snapshot";
 localizedStrings["Select comparison snapshot"] = "Select comparison snapshot";
+localizedStrings["Select comparison snapshot of %s"] = "Select comparison snapshot of %s";
 localizedStrings["Selected"] = "Selected";
 /* Appears as a label when a given web animation is logged to the Console */
 localizedStrings["Selected Animation"] = "Selected Animation";
@@ -1700,7 +1712,6 @@ localizedStrings["Snapshot Comparison (%d and %d)"] = "Snapshot Comparison (%d a
 localizedStrings["Snapshot List"] = "Snapshot List";
 localizedStrings["Socket"] = "Socket";
 localizedStrings["Sockets"] = "Sockets";
-localizedStrings["Some Web Inspector features don't work with Site Isolation yet"] = "Some Web Inspector features don't work with Site Isolation yet";
 localizedStrings["Some examples of ways to use this script include (but are not limited to):"] = "Some examples of ways to use this script include (but are not limited to):";
 localizedStrings["Sort Ascending"] = "Sort Ascending";
 localizedStrings["Sort Descending"] = "Sort Descending";
@@ -1884,6 +1895,7 @@ localizedStrings["This text resource could benefit from compression"] = "This te
 localizedStrings["Threads"] = "Threads";
 localizedStrings["Time"] = "Time";
 localizedStrings["Time spent on the main thread"] = "Time spent on the main thread";
+localizedStrings["Time spent on the main threads"] = "Time spent on the main threads";
 localizedStrings["Time to First Byte"] = "Time to First Byte";
 localizedStrings["Timeline"] = "Timeline";
 localizedStrings["Timeline Recording %d"] = "Timeline Recording %d";

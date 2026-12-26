@@ -28,6 +28,7 @@
 #include <wtf/Platform.h>
 #if ENABLE(ATTACHMENT_ELEMENT)
 
+#include <WebCore/AttachmentIcon.h>
 #include <WebCore/HTMLElement.h>
 #include <WebCore/NativeImage.h>
 
@@ -36,6 +37,7 @@ namespace WebCore {
 enum class AttachmentAssociatedElementType : uint8_t;
 
 class AttachmentAssociatedElement;
+class AttachmentElementClient;
 class DOMRectReadOnly;
 class File;
 class HTMLImageElement;
@@ -64,8 +66,6 @@ public:
 
     WEBCORE_EXPORT void updateAttributes(std::optional<uint64_t>&& newFileSize, const AtomString& newContentType, const AtomString& newFilename);
     WEBCORE_EXPORT void updateAssociatedElementWithData(const String& contentType, Ref<FragmentedSharedBuffer>&& data);
-    WEBCORE_EXPORT void updateIconForNarrowLayout(const RefPtr<NativeImage>& icon, const WebCore::FloatSize&);
-    WEBCORE_EXPORT void updateIconForWideLayout(Vector<uint8_t>&&);
 
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) final;
     void removingSteps(RemovalType, ContainerNode&) final;
@@ -81,11 +81,13 @@ public:
     NODELETE const AtomString& attachmentSubtitleForDisplay() const;
     NODELETE WEBCORE_EXPORT String attachmentType() const;
     NODELETE String attachmentPath() const;
-    RefPtr<NativeImage> icon() const { return m_icon; }
+    RefPtr<NativeImage> icon() const { return m_icon.icon; }
     void requestIconIfNeededWithSize(const FloatSize&);
     void requestWideLayoutIconIfNeeded();
-    FloatSize iconSize() const { return m_iconSize; }
+    FloatSize iconSize() const { return m_icon.size; }
+
     void invalidateRendering();
+    void deviceScaleFactorChanged();
     DOMRectReadOnly* saveButtonClientRect() const;
 
 #if ENABLE(SERVICE_CONTROLS)
@@ -119,7 +121,10 @@ private:
     void ensureWideLayoutShadowTree(ShadowRoot&);
     void updateProgress(const AtomString&);
     void updateSaveButton(bool);
-    void updateImage();
+    // Returns false if the icon could not be encoded, in which case the image is left unchanged.
+    bool updateImage(const AttachmentIcon&);
+    void requestIcon(AttachmentElementClient&, const FloatSize&);
+    void updateIcon(AttachmentIcon&&);
 
     NODELETE void setNeedsIconRequest();
 
@@ -144,12 +149,10 @@ private:
 
     RefPtr<File> m_file;
     String m_uniqueIdentifier;
-    RefPtr<NativeImage> m_icon;
-    FloatSize m_iconSize;
-
-    Vector<uint8_t> m_iconForWideLayout;
+    AttachmentIcon m_icon;
 
     const RefPtr<HTMLImageElement> m_imageElement;
+    const RefPtr<HTMLImageElement> m_downloadImageElement;
     const RefPtr<HTMLElement> m_containerElement;
     const RefPtr<HTMLElement> m_placeholderElement;
     const RefPtr<HTMLElement> m_progressElement;
@@ -160,6 +163,7 @@ private:
     RefPtr<HTMLElement> m_saveArea;
     RefPtr<HTMLElement> m_saveButton;
     mutable RefPtr<DOMRectReadOnly> m_saveButtonClientRect;
+    uint64_t m_latestIconRequestID { 0 };
 
     Implementation m_implementation { Implementation::NarrowLayout };
     InlineProgressState m_inlineProgressState { InlineProgressState::Complete };

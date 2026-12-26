@@ -107,7 +107,7 @@ inline static RetainPtr<WKTextExtractionItem> createItemWithChildren(const TextE
 
     RetainPtr accessibilityRole = item.accessibilityRole.createNSString();
     RetainPtr ariaAttributes = adoptNS([[NSMutableDictionary alloc] initWithCapacity:item.ariaAttributes.size()]);
-    for (auto& [attribute, value] : item.ariaAttributes)
+    for (auto& [attribute, value] : borrow(item.ariaAttributes))
         [ariaAttributes setObject:value.createNSString().get() forKey:attribute.createNSString().get()];
 
     return WTF::switchOn(item.data,
@@ -158,6 +158,10 @@ inline static RetainPtr<WKTextExtractionItem> createItemWithChildren(const TextE
             }
             return adoptNS([[WKTextExtractionScrollableItem alloc]
                 initWithContentSize:data.contentSize
+                visibleSize:data.visibleSize
+                contentOffset:data.scrollOffset
+                canScrollHorizontally:data.canScrollHorizontally
+                canScrollVertically:data.canScrollVertically
                 rectInWebView:rectInWebView
                 children:children
                 eventListeners:eventListeners
@@ -218,6 +222,8 @@ inline static RetainPtr<WKTextExtractionItem> createItemWithChildren(const TextE
                 isReadonly:data.isReadonly
                 isDisabled:data.isDisabled
                 isChecked:data.isChecked
+                isIndeterminate:data.isIndeterminate
+                isSwitch:data.isSwitch
                 rectInWebView:rectInWebView
                 children:children
                 eventListeners:eventListeners
@@ -334,7 +340,7 @@ void requestTextExtractionFilterRuleData(CompletionHandler<void(Vector<TextExtra
             }
         }
 
-        for (auto& [ruleName, ruleData] : allData)
+        for (auto& [ruleName, ruleData] : borrow(allData))
             ruleData.name = ruleName;
 
         completion(copyToVector(allData.values()));

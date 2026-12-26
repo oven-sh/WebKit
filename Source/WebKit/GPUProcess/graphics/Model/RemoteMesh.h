@@ -40,8 +40,18 @@
 #include <wtf/WeakRef.h>
 #include <wtf/text/WTFString.h>
 
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(VIDEO) && PLATFORM(COCOA)
+#include <CoreVideo/CVPixelBuffer.h>
+#include <wtf/MediaTime.h>
+#include <wtf/ObjectIdentifier.h>
+#include <wtf/RetainPtr.h>
+#endif
+
 namespace WebCore {
 class Mesh;
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(VIDEO) && PLATFORM(COCOA)
+class PixelBufferConverter;
+#endif
 }
 namespace WebModel {
 struct Float3;
@@ -104,6 +114,8 @@ private:
 #if ENABLE(SPATIAL_PORTAL)
     void updatePortalChildTransform(WebCore::NodeIdentifier, const WebModel::Float4x4&);
     void setPortalContentSources(Vector<WebModel::PortalContentSource>&&, CompletionHandler<void(bool)>&&);
+    void setSelectedPortalContentTextures(Vector<WebModel::TypedResourceId>&&, CompletionHandler<void(bool)>&&);
+    void updateSelectionOcclusionMaskBuffers(unsigned, unsigned, CompletionHandler<void(Vector<MachSendRight>&&)>&&);
 #endif
     void setFOV(float fovY);
     void play(bool);
@@ -118,7 +130,17 @@ private:
 
     void render(uint32_t textureIndex, CompletionHandler<void(bool)>&&);
 #if ENABLE(SPATIAL_PORTAL) && HAVE(IOSURFACE)
+#if ENABLE(VIDEO) && PLATFORM(COCOA)
+    struct FetchedVideoFrame {
+        WebCore::MediaPlayerIdentifier mediaPlayerIdentifier;
+        RetainPtr<CVPixelBufferRef> pixelBuffer;
+        MediaTime presentationTime;
+    };
+    void finishRender(uint32_t textureIndex, CompletionHandler<void(bool)>&&, Vector<FetchedVideoFrame>&& = { });
+    bool updatePortalContentTextures(const Vector<FetchedVideoFrame>&);
+#else
     bool updatePortalContentTextures();
+#endif
 #endif
     void processRemovals(Vector<WebModel::TypedResourceId>&& meshRemovals, Vector<WebModel::TypedResourceId>&& materialRemovals, Vector<WebModel::TypedResourceId>&& textureRemovals, CompletionHandler<void(bool)>&&);
 
@@ -132,10 +154,24 @@ private:
     struct PortalContentTextureState {
         Vector<uint64_t> mappedBuffers;
         uint64_t boundBuffer { 0 };
+#if ENABLE(VIDEO) && PLATFORM(COCOA)
+        Vector<RetainPtr<CVPixelBufferRef>> retainedVideoPixelBuffers;
+        uintptr_t lastSourceVideoPixelBufferAddress { 0 };
+        uint32_t lastSourceVideoSurfaceID { 0 };
+        uint32_t lastSourceVideoSurfaceSeed { 0 };
+        MediaTime lastSourceVideoPresentationTime { MediaTime::invalidTime() };
+#endif
     };
     Vector<WebModel::PortalContentSource> m_portalContentSources;
     Vector<PortalContentTextureState> m_portalContentTextureStates;
+#if ENABLE(VIDEO) && PLATFORM(COCOA)
+    struct PendingRenderIdentifierType;
+    using PendingRenderIdentifier = AtomicObjectIdentifier<PendingRenderIdentifierType>;
+    std::unique_ptr<WebCore::PixelBufferConverter> m_videoPixelBufferConverter;
+    HashMap<PendingRenderIdentifier, CompletionHandler<void(bool)>> m_pendingRenderCompletions;
 #endif
+#endif
+    bool m_isStopped { false };
     const bool m_standardDynamicRange { false };
     HashMap<int64_t, WebModel::MeshDescriptor> m_meshDescriptors;
 };

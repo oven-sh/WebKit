@@ -85,7 +85,9 @@ struct EditorState {
     bool isInPasswordField { false };
     bool hasComposition { false };
     bool triggeredByAccessibilitySelectionChange { false };
+    bool triggeredBySelectionGeometryChange { false };
     bool isInPlugin { false };
+    uint64_t selectionChangeIdentifier { 0 };
 #if PLATFORM(MAC)
     bool canEnableAutomaticSpellingCorrection { true };
     bool inputMethodUsesCorrectKeyEventOrder { false };
@@ -157,10 +159,10 @@ struct EditorState {
         Vector<WebCore::SelectionGeometry> selectionGeometries;
         Vector<WebCore::PlatformLayerIdentifier> intersectingLayerIDs;
         WebCore::IntRect caretRectAtEnd;
-#endif
-#if PLATFORM(IOS_FAMILY)
         WebCore::IntRect selectionClipRect;
         WebCore::IntRect editableRootBounds;
+#endif
+#if PLATFORM(IOS_FAMILY)
         Vector<WebCore::SelectionGeometry> markedTextRects;
         WebCore::IntRect markedTextCaretRectAtStart;
         WebCore::IntRect markedTextCaretRectAtEnd;

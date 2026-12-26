@@ -30,14 +30,13 @@
 
 #include "CSSFontSelector.h"
 #include "ContainerNodeInlines.h"
+#include "DisplayIteratorBox.h"
 #include "DocumentInlines.h"
 #include "FileList.h"
 #include "FontCascadeInlines.h"
 #include "FrameSelection.h"
 #include "GraphicsContext.h"
 #include "HTMLInputElement.h"
-#include "HTMLOptGroupElement.h"
-#include "HTMLOptionElement.h"
 #include "HTMLSelectElement.h"
 #include "Icon.h"
 #include "InlineIteratorTextBox.h"
@@ -46,7 +45,6 @@
 #include "RenderBlockInlines.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
-#include "RenderButton.h"
 #include "RenderElementInlines.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderFileUploadControl.h"
@@ -57,22 +55,58 @@
 #include "Scrollbar.h"
 #include "TextRun.h"
 #include "UnicodeBidi.h"
+#include <wtf/Borrow.h>
 #include <wtf/MathExtras.h>
 
 namespace WebCore {
 namespace Paint {
+
+static LayoutSize listBoxItemOffsetForAlignment(TextRun textRun, const Style::ComputedStyle& elementStyle, const RenderListBox::Item& item, FontCascade itemFont, LayoutRect itemBoundingBox, int optionsSpacingInlineStart)
+{
+    Style::TextAlign actualAlignment = item.textAlign;
+    // FIXME: Firefox doesn't respect Style::TextAlign::Justify. Should we?
+    // FIXME: Handle Style::TextAlign::End here
+    if (actualAlignment == Style::TextAlign::Start || actualAlignment == Style::TextAlign::Justify)
+        actualAlignment = item.writingMode.isLogicalLeftInlineStart() ? Style::TextAlign::Left : Style::TextAlign::Right;
+
+    bool isHorizontalWritingMode = elementStyle.writingMode().isHorizontal();
+
+    auto itemBoundingBoxLogicalWidth = isHorizontalWritingMode ? itemBoundingBox.width() : itemBoundingBox.height();
+    auto itemBoundingBoxLogicalHeight = isHorizontalWritingMode ? itemBoundingBox.height() : itemBoundingBox.width();
+    auto offset = LayoutSize(0, itemFont.metricsOfPrimaryFont().intAscent());
+    if (actualAlignment == Style::TextAlign::Right || actualAlignment == Style::TextAlign::WebKitRight) {
+        float textWidth = itemFont.width(textRun);
+        offset.setWidth(itemBoundingBoxLogicalWidth - textWidth - optionsSpacingInlineStart);
+    } else if (actualAlignment == Style::TextAlign::Center || actualAlignment == Style::TextAlign::WebKitCenter) {
+        float textWidth = itemFont.width(textRun);
+        offset.setWidth((itemBoundingBoxLogicalWidth - textWidth) / 2);
+    } else
+        offset.setWidth(optionsSpacingInlineStart);
+
+    if (elementStyle.writingMode().isLineOverLeft()) {
+        offset.setWidth(offset.width() + itemFont.width(textRun));
+        offset.setHeight(itemBoundingBoxLogicalHeight - offset.height());
+    }
+
+    if (!isHorizontalWritingMode)
+        return LayoutSize { -offset.height(), offset.width() };
+
+    return offset;
+}
 
 bool FormControlPainter::paintsPartsAroundBlock(const RenderBlock& block)
 {
     return is<RenderListBox>(block) || is<RenderFileUploadControl>(block);
 }
 
-bool FormControlPainter::paintBeforeBlock(RenderBlock& block, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+bool FormControlPainter::paintBeforeBlock(const DisplayIterator::BlockBox& box, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
-    if (block.usedStyle().visibility() != UsedVisibility::Visible)
+    CheckedRef block = box.renderer();
+    if (block->usedStyle().visibility() != UsedVisibility::Visible)
         return false;
 
     if (CheckedPtr listBox = dynamicDowncast<RenderListBox>(block)) {
+        ASSERT(listBox->selectStateIsCurrent());
         if (paintInfo.phase == PaintPhase::Foreground) {
             paintListBoxItems(*listBox, paintInfo, paintOffset, [&](PaintInfo& paintInfo, const LayoutPoint& paintOffset, int listItemIndex) {
                 paintListBoxItemForeground(*listBox, paintInfo, paintOffset, listItemIndex);
@@ -82,13 +116,13 @@ bool FormControlPainter::paintBeforeBlock(RenderBlock& block, PaintInfo& paintIn
     }
 
     if (!paintInfo.context().paintingDisabled())
-        paintFileUploadControl(downcast<RenderFileUploadControl>(block), paintInfo, paintOffset);
+        paintFileUploadControl(box, paintInfo, paintOffset);
     return true;
 }
 
-void FormControlPainter::paintAfterBlock(RenderBlock& block, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void FormControlPainter::paintAfterBlock(const DisplayIterator::BlockBox& box, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
-    CheckedPtr listBox = dynamicDowncast<RenderListBox>(block);
+    CheckedPtr listBox = dynamicDowncast<RenderListBox>(box.renderer());
     if (!listBox)
         return;
 
@@ -114,7 +148,7 @@ void FormControlPainter::paintAfterBlock(RenderBlock& block, PaintInfo& paintInf
     }
 }
 
-void FormControlPainter::paintListBoxItems(RenderListBox& listBox, PaintInfo& paintInfo, const LayoutPoint& paintOffset, NOESCAPE const ListBoxItemPainter& paintFunction)
+void FormControlPainter::paintListBoxItems(const RenderListBox& listBox, PaintInfo& paintInfo, const LayoutPoint& paintOffset, NOESCAPE const ListBoxItemPainter& paintFunction)
 {
     int listItemsSize = listBox.numItems();
     int firstVisibleItem = listBox.m_indexOfFirstVisibleItemInsidePaddingBeforeArea.value_or(listBox.indexOffset());
@@ -123,38 +157,24 @@ void FormControlPainter::paintListBoxItems(RenderListBox& listBox, PaintInfo& pa
         paintFunction(paintInfo, paintOffset, i);
 }
 
-void FormControlPainter::paintListBoxItemForeground(RenderListBox& listBox, PaintInfo& paintInfo, const LayoutPoint& paintOffset, int listIndex)
+void FormControlPainter::paintListBoxItemForeground(const RenderListBox& listBox, PaintInfo& paintInfo, const LayoutPoint& paintOffset, int listIndex)
 {
-    Ref element = listBox.selectElement();
-    const auto& listItems = element->listItems();
-    RefPtr listItemElement = listItems[listIndex];
-
-    CheckedPtr itemStyle = listItemElement->computedStyleForEditability();
-    if (!itemStyle)
+    auto items = borrow(listBox.selectState().items);
+    auto& item = items[listIndex];
+    if (!item.hasStyle || item.isHidden)
         return;
 
-    if ((itemStyle->visibility() == Visibility::Hidden || itemStyle->isForceHidden()))
-        return;
-
-    String itemText;
-    RefPtr optionElement = dynamicDowncast<HTMLOptionElement>(*listItemElement);
-    RefPtr optGroupElement = dynamicDowncast<HTMLOptGroupElement>(*listItemElement);
-    if (optionElement)
-        itemText = optionElement->textIndentedToRespectGroupLabel();
-    else if (optGroupElement)
-        itemText = optGroupElement->groupLabelText();
     CheckedRef style = listBox.style();
-    itemText = applyTextTransform(style, itemText);
-
+    auto itemText = applyTextTransform(style, item.label);
     if (itemText.isNull())
         return;
 
-    Color textColor = itemStyle->visitedDependentColorApplyingColorFilter();
-    if (optionElement && optionElement->selected()) {
-        if (listBox.frame().selection().isFocusedAndActive() && listBox.document().focusedElement() == &listBox.selectElement())
+    Color textColor = item.color;
+    if (item.kind == RenderListBox::Item::Kind::Option && item.isSelected) {
+        if (listBox.frame().selection().isFocusedAndActive() && listBox.selectState().isFocused)
             textColor = listBox.theme().activeListBoxSelectionForegroundColor(listBox.styleColorOptions(StyleColorOptionsPurpose::Rendering));
         // Honor the foreground color for disabled items
-        else if (!listItemElement->isDisabledFormControl() && !listBox.selectElement().isDisabledFormControl())
+        else if (!item.isDisabled && !listBox.selectState().isDisabled)
             textColor = listBox.theme().inactiveListBoxSelectionForegroundColor(listBox.styleColorOptions(StyleColorOptionsPurpose::Rendering));
     }
 
@@ -162,10 +182,10 @@ void FormControlPainter::paintListBoxItemForeground(RenderListBox& listBox, Pain
 
     paintInfo.context().setFillColor(textColor);
 
-    TextRun textRun(itemText, 0, 0, ExpansionBehavior::allowRightOnly(), itemStyle->writingMode().bidiDirection(), isOverride(itemStyle->unicodeBidi()), true);
+    TextRun textRun(itemText, 0, 0, ExpansionBehavior::allowRightOnly(), item.writingMode.bidiDirection(), item.hasBidiOverride, true);
     FontCascade itemFont { style->fontCascade() };
     LayoutRect r = listBox.itemBoundingBoxRect(paintOffset, listIndex);
-    r.move(listBoxItemOffsetForAlignment(textRun, style, itemStyle, itemFont, r));
+    r.move(listBoxItemOffsetForAlignment(textRun, style, item, itemFont, r, RenderListBox::optionsSpacingInlineStart));
 
     bool isHorizontalWritingMode = listBox.writingMode().isHorizontal();
     if (!isHorizontalWritingMode) {
@@ -178,7 +198,7 @@ void FormControlPainter::paintListBoxItemForeground(RenderListBox& listBox, Pain
         paintInfo.context().translate(-rotationOrigin);
     }
 
-    if (optGroupElement) {
+    if (item.kind == RenderListBox::Item::Kind::GroupLabel) {
         auto description = itemFont.fontDescription();
         description.setWeight(description.bolderWeight());
         itemFont = FontCascade(WTF::move(description), itemFont);
@@ -186,29 +206,27 @@ void FormControlPainter::paintListBoxItemForeground(RenderListBox& listBox, Pain
     }
 
     // Draw the item text
-    paintInfo.context().drawBidiText(itemFont, textRun, roundedIntPoint(isHorizontalWritingMode ? r.location() : r.maxXMinYCorner()));
+    itemFont.drawBidiText(paintInfo.context(), textRun, roundedIntPoint(isHorizontalWritingMode ? r.location() : r.maxXMinYCorner()));
 }
 
-void FormControlPainter::paintListBoxItemBackground(RenderListBox& listBox, PaintInfo& paintInfo, const LayoutPoint& paintOffset, int listIndex)
+void FormControlPainter::paintListBoxItemBackground(const RenderListBox& listBox, PaintInfo& paintInfo, const LayoutPoint& paintOffset, int listIndex)
 {
-    Ref element = listBox.selectElement();
-    const auto& listItems = element->listItems();
-    RefPtr listItemElement = listItems[listIndex];
-    CheckedPtr itemStyle = listItemElement->computedStyleForEditability();
-    if (!itemStyle)
+    auto items = borrow(listBox.selectState().items);
+    auto& item = items[listIndex];
+    if (!item.hasStyle)
         return;
 
     Color backColor;
-    if (RefPtr option = dynamicDowncast<HTMLOptionElement>(*listItemElement); option && option->selected()) {
-        if (listBox.frame().selection().isFocusedAndActive() && listBox.document().focusedElement() == &listBox.selectElement())
+    if (item.kind == RenderListBox::Item::Kind::Option && item.isSelected) {
+        if (listBox.frame().selection().isFocusedAndActive() && listBox.selectState().isFocused)
             backColor = listBox.theme().activeListBoxSelectionBackgroundColor(listBox.styleColorOptions(StyleColorOptionsPurpose::Rendering));
         else
             backColor = listBox.theme().inactiveListBoxSelectionBackgroundColor(listBox.styleColorOptions(StyleColorOptionsPurpose::Rendering));
     } else
-        backColor = itemStyle->visitedDependentUsedBackgroundColorApplyingColorFilter();
+        backColor = item.backgroundColor;
 
     // Draw the background for &listBox list box item
-    if ((itemStyle->visibility() == Visibility::Hidden || itemStyle->isForceHidden()))
+    if (item.isHidden)
         return;
 
     LayoutRect itemRect = listBox.itemBoundingBoxRect(paintOffset, listIndex);
@@ -216,7 +234,7 @@ void FormControlPainter::paintListBoxItemBackground(RenderListBox& listBox, Pain
     paintInfo.context().fillRect(snappedIntRect(itemRect), backColor);
 }
 
-void FormControlPainter::paintListBoxScrollbar(RenderListBox& listBox, PaintInfo& paintInfo, const LayoutPoint& paintOffset, Scrollbar& scrollbar)
+void FormControlPainter::paintListBoxScrollbar(const RenderListBox& listBox, PaintInfo& paintInfo, const LayoutPoint& paintOffset, Scrollbar& scrollbar)
 {
     auto scrollRect = listBox.rectForScrollbar(scrollbar);
     scrollRect.moveBy(paintOffset);
@@ -224,96 +242,67 @@ void FormControlPainter::paintListBoxScrollbar(RenderListBox& listBox, PaintInfo
     scrollbar.paint(paintInfo.context(), snappedIntRect(paintInfo.rect));
 }
 
-LayoutSize FormControlPainter::listBoxItemOffsetForAlignment(TextRun textRun, const Style::ComputedStyle& elementStyle, const Style::ComputedStyle* itemStyle, FontCascade itemFont, LayoutRect itemBoundingBox)
+void FormControlPainter::paintFileUploadControl(const DisplayIterator::BlockBox& box, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
-    Style::TextAlign actualAlignment = itemStyle->textAlign();
-    // FIXME: Firefox doesn't respect Style::TextAlign::Justify. Should we?
-    // FIXME: Handle Style::TextAlign::End here
-    if (actualAlignment == Style::TextAlign::Start || actualAlignment == Style::TextAlign::Justify)
-        actualAlignment = itemStyle->writingMode().isLogicalLeftInlineStart() ? Style::TextAlign::Left : Style::TextAlign::Right;
-
-    bool isHorizontalWritingMode = elementStyle.writingMode().isHorizontal();
-
-    auto itemBoundingBoxLogicalWidth = isHorizontalWritingMode ? itemBoundingBox.width() : itemBoundingBox.height();
-    auto itemBoundingBoxLogicalHeight = isHorizontalWritingMode ? itemBoundingBox.height() : itemBoundingBox.width();
-    auto offset = LayoutSize(0, itemFont.metricsOfPrimaryFont().intAscent());
-    if (actualAlignment == Style::TextAlign::Right || actualAlignment == Style::TextAlign::WebKitRight) {
-        float textWidth = itemFont.width(textRun);
-        offset.setWidth(itemBoundingBoxLogicalWidth - textWidth - RenderListBox::optionsSpacingInlineStart);
-    } else if (actualAlignment == Style::TextAlign::Center || actualAlignment == Style::TextAlign::WebKitCenter) {
-        float textWidth = itemFont.width(textRun);
-        offset.setWidth((itemBoundingBoxLogicalWidth - textWidth) / 2);
-    } else
-        offset.setWidth(RenderListBox::optionsSpacingInlineStart);
-
-    if (elementStyle.writingMode().isLineOverLeft()) {
-        offset.setWidth(offset.width() + itemFont.width(textRun));
-        offset.setHeight(itemBoundingBoxLogicalHeight - offset.height());
-    }
-
-    if (!isHorizontalWritingMode)
-        return LayoutSize { -offset.height(), offset.width() };
-
-    return offset;
-}
-
-void FormControlPainter::paintFileUploadControl(RenderFileUploadControl& control, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
+    CheckedRef control = downcast<RenderFileUploadControl>(box.renderer());
     // Push a clip.
     GraphicsContextStateSaver stateSaver(paintInfo.context(), false);
     if (paintInfo.phase == PaintPhase::Foreground || paintInfo.phase == PaintPhase::ChildBlockBackgrounds) {
-        auto clipRect = enclosingIntRect(LayoutRect(paintOffset.x() + control.borderLeft(), paintOffset.y() + control.borderTop(), control.borderBoxWidth() - control.borderLeft() - control.borderRight(), control.borderBoxHeight() - control.borderBottom() - control.borderTop() + RenderFileUploadControl::buttonShadowHeight));
+        LayoutRect contentRect { paintOffset, box.borderBoxSize() };
+        contentRect.contract(box.borderWidths());
+        contentRect.setHeight(contentRect.height() + RenderFileUploadControl::buttonShadowHeight);
+        auto clipRect = enclosingIntRect(contentRect);
         if (clipRect.isEmpty())
             return;
         stateSaver.save();
         paintInfo.context().clip(clipRect);
     }
 
-    auto isHorizontalWritingMode = control.writingMode().isHorizontal();
-    auto isBlockFlipped = control.writingMode().isBlockFlipped();
+    auto isHorizontalWritingMode = control->writingMode().isHorizontal();
+    auto isBlockFlipped = control->writingMode().isBlockFlipped();
     auto logicalPaintOffset = isHorizontalWritingMode ? paintOffset : paintOffset.transposedPoint();
 
     if (paintInfo.phase == PaintPhase::Foreground) {
-        const String& displayedFilename = control.fileTextValue();
-        CheckedRef style = control.style();
+        const String& displayedFilename = control->fileTextValue();
+        CheckedRef style = control->style();
         auto& font = style->fontCascade();
         TextRun textRun = RenderBlock::constructTextRun(displayedFilename, style, ExpansionBehavior::allowRightOnly(), RespectDirection | RespectDirectionOverride);
 #if PLATFORM(COCOA)
-        int iconLogicalHeight = RenderFileUploadControl::nodeLogicalHeight(control.uploadButton());
+        int iconLogicalHeight = RenderFileUploadControl::nodeLogicalHeight(control->uploadButton());
         int iconLogicalWidth = iconLogicalHeight;
 #else
         int iconLogicalHeight = RenderFileUploadControl::iconLogicalHeight;
         int iconLogicalWidth = RenderFileUploadControl::iconLogicalWidth;
 #endif
         // Determine where the filename should be placed
-        LayoutUnit contentLogicalLeft = logicalPaintOffset.x() + control.logicalLeftOffsetForContent();
-        if (control.writingMode().isLogicalLeftInlineStart())
-            contentLogicalLeft += control.textIndentOffset();
+        LayoutUnit contentLogicalLeft = logicalPaintOffset.x() + control->logicalLeftOffsetForContent();
+        if (control->writingMode().isLogicalLeftInlineStart())
+            contentLogicalLeft += control->textIndentOffset();
         else
-            contentLogicalLeft -= control.textIndentOffset();
+            contentLogicalLeft -= control->textIndentOffset();
 
-        RefPtr button = control.uploadButton();
+        RefPtr button = control->uploadButton();
         if (!button)
             return;
 
         LayoutUnit buttonLogicalWidth = RenderFileUploadControl::nodeLogicalWidth(button);
         LayoutUnit buttonAndIconLogicalWidth = buttonLogicalWidth + RenderFileUploadControl::afterButtonSpacing
-            + (control.inputElement().icon() ? iconLogicalWidth + RenderFileUploadControl::iconFilenameSpacing : 0);
+            + (control->inputElement().icon() ? iconLogicalWidth + RenderFileUploadControl::iconFilenameSpacing : 0);
         LayoutUnit textLogicalLeft;
-        if (control.writingMode().isLogicalLeftInlineStart())
+        if (control->writingMode().isLogicalLeftInlineStart())
             textLogicalLeft = contentLogicalLeft + buttonAndIconLogicalWidth;
         else
-            textLogicalLeft = contentLogicalLeft + control.contentBoxLogicalWidth() - buttonAndIconLogicalWidth - font.width(textRun);
+            textLogicalLeft = contentLogicalLeft + control->contentBoxLogicalWidth() - buttonAndIconLogicalWidth - font.width(textRun);
 
         // We want to match the button's baseline
         // FIXME: Make &control work with transforms.
         auto textLogicalTop = [&] -> float {
-            if (CheckedPtr buttonRenderer = downcast<RenderButton>(button->renderer())) {
-                if (CheckedPtr buttonTextRenderer = buttonRenderer->textRenderer()) {
+            if (CheckedPtr buttonRenderer = button->renderer()) {
+                if (CheckedPtr buttonTextRenderer = dynamicDowncast<RenderText>(buttonRenderer->firstChild())) {
                     if (auto textBox = InlineIterator::lineLeftmostTextBoxFor(*buttonTextRenderer)) {
                         auto textVisualRect = textBox->blockStartRelativePhysicalRect();
-                        textVisualRect.setLocation(buttonTextRenderer->localToContainerPoint(textVisualRect.location(), &control));
-                        textVisualRect.moveBy(roundPointToDevicePixels(paintOffset, control.document().deviceScaleFactor()));
+                        textVisualRect.setLocation(buttonTextRenderer->localToContainerPoint(textVisualRect.location(), control.ptr()));
+                        textVisualRect.moveBy(roundPointToDevicePixels(paintOffset, control->documentState().deviceScaleFactor));
 
                         auto metrics = textBox->style()->fontCascade().metricsOfPrimaryFont();
 
@@ -332,7 +321,7 @@ void FormControlPainter::paintFileUploadControl(RenderFileUploadControl& control
                 }
             }
             // File upload button is display: none (see ::file-selector-button).
-            return roundToDevicePixel(control.marginBoxLogicalHeight(control.containingBlock()->writingMode()), control.document().deviceScaleFactor());
+            return roundToDevicePixel(control->marginBoxLogicalHeight(control->containingBlock()->writingMode()), control->documentState().deviceScaleFactor);
         }();
 
         paintInfo.context().setFillColor(style->visitedDependentColorApplyingColorFilter());
@@ -341,53 +330,53 @@ void FormControlPainter::paintFileUploadControl(RenderFileUploadControl& control
         {
             GraphicsContextStateSaver stateSaver(paintInfo.context());
 
-            if (control.writingMode().isLineOverLeft()) {
+            if (control->writingMode().isLineOverLeft()) {
                 textLogicalLeft += font.width(textRun);
                 textLogicalTop += font.metricsOfPrimaryFont().ascent();
             }
 
-            auto textOrigin = roundPointToDevicePixels({ textLogicalLeft, textLogicalTop }, control.document().deviceScaleFactor());
+            auto textOrigin = roundPointToDevicePixels({ textLogicalLeft, textLogicalTop }, control->documentState().deviceScaleFactor);
             if (!isHorizontalWritingMode) {
                 textOrigin = textOrigin.transposedPoint();
 
                 paintInfo.context().translate(textOrigin);
-                if (control.writingMode().isLineOverLeft())
+                if (control->writingMode().isLineOverLeft())
                     paintInfo.context().rotate(-piOverTwoFloat);
                 else
                     paintInfo.context().rotate(piOverTwoFloat);
                 paintInfo.context().translate(-textOrigin);
             }
 
-            paintInfo.context().drawBidiText(font, textRun, textOrigin);
+            font.drawBidiText(paintInfo.context(), textRun, textOrigin);
         }
 
-        if (control.inputElement().icon()) {
+        if (control->inputElement().icon()) {
             // Determine where the icon should be placed
-            LayoutUnit borderAndPaddingOffsetForIcon = (!isHorizontalWritingMode && isBlockFlipped) ? control.borderAndPaddingAfter() : control.borderAndPaddingBefore();
-            LayoutUnit iconLogicalTop = logicalPaintOffset.y() + borderAndPaddingOffsetForIcon + (control.contentBoxLogicalHeight() - iconLogicalHeight) / 2;
+            LayoutUnit borderAndPaddingOffsetForIcon = (!isHorizontalWritingMode && isBlockFlipped) ? control->borderAndPaddingAfter() : control->borderAndPaddingBefore();
+            LayoutUnit iconLogicalTop = logicalPaintOffset.y() + borderAndPaddingOffsetForIcon + (control->contentBoxLogicalHeight() - iconLogicalHeight) / 2;
 
-            if (control.writingMode().isLineOverLeft())
-                iconLogicalTop += (control.contentBoxLogicalHeight() - iconLogicalHeight) / 2;
+            if (control->writingMode().isLineOverLeft())
+                iconLogicalTop += (control->contentBoxLogicalHeight() - iconLogicalHeight) / 2;
 
             LayoutUnit iconLogicalLeft;
-            if (control.writingMode().isLogicalLeftInlineStart())
+            if (control->writingMode().isLogicalLeftInlineStart())
                 iconLogicalLeft = contentLogicalLeft + buttonLogicalWidth + RenderFileUploadControl::afterButtonSpacing;
             else
-                iconLogicalLeft = contentLogicalLeft + control.contentBoxLogicalWidth() - buttonLogicalWidth - RenderFileUploadControl::afterButtonSpacing - iconLogicalWidth;
+                iconLogicalLeft = contentLogicalLeft + control->contentBoxLogicalWidth() - buttonLogicalWidth - RenderFileUploadControl::afterButtonSpacing - iconLogicalWidth;
 
             IntRect iconRect(iconLogicalLeft, iconLogicalTop, iconLogicalWidth, iconLogicalHeight);
             if (!isHorizontalWritingMode)
                 iconRect = iconRect.transposedRect();
 
 #if PLATFORM(COCOA)
-            if (CheckedPtr buttonRenderer = downcast<RenderButton>(button->renderer())) {
+            if (CheckedPtr buttonRenderer = button->renderer()) {
                 // Draw the file icon and decorations.
-                auto decorationsType = control.inputElement().files()->length() == 1 ? RenderTheme::FileUploadDecorations::SingleFile : RenderTheme::FileUploadDecorations::MultipleFiles;
-                control.theme().paintFileUploadIconDecorations(control, *buttonRenderer, paintInfo, iconRect, protect(control.inputElement().icon()), decorationsType);
+                auto decorationsType = control->inputElement().files()->length() == 1 ? RenderTheme::FileUploadDecorations::SingleFile : RenderTheme::FileUploadDecorations::MultipleFiles;
+                control->theme().paintFileUploadIconDecorations(control, *buttonRenderer, paintInfo, iconRect, protect(control->inputElement().icon()), decorationsType);
             }
 #else
             // Draw the file icon
-            control.inputElement().icon()->paint(paintInfo.context(), iconRect);
+            control->inputElement().icon()->paint(paintInfo.context(), iconRect);
 #endif
         }
     }

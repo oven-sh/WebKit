@@ -226,6 +226,12 @@ static unsigned initializeMSAASampleCount(GrDirectContext* grContext)
         // If the creation of the surface failed, disable MSAA.
         if (!surface)
             sampleCount = 0;
+
+        // The surface is only allocated, to be cleared, on the next flush, and it would then stay in the cache
+        // as a scratch resource (9 MiB with 8 samples). Flush now to be able to purge it.
+        surface = nullptr;
+        grContext->flushAndSubmit();
+        grContext->purgeUnlockedResources(GrPurgeResourceOptions::kScratchResourcesOnly);
     });
 
     return sampleCount;
@@ -312,17 +318,27 @@ public:
 
     void releaseUnusedResources(WTF::Critical critical)
     {
-        Locker locker { m_lock };
-        if (!m_skiaGLContext)
-            return;
+        GLContext* skiaGLContext;
+        GrDirectContext* skiaGrContext;
+        {
+            Locker locker { m_lock };
+            if (!m_skiaGLContext)
+                return;
 
-        GLContext::ScopedGLContextCurrent scopedCurrent(*m_skiaGLContext);
+            skiaGLContext = m_skiaGLContext.get();
+            skiaGrContext = m_skiaGrContext.get();
+        }
+
+        ASSERT(skiaGLContext);
+        ASSERT(skiaGrContext);
+
+        GLContext::ScopedGLContextCurrent scopedCurrent(*skiaGLContext);
         switch (critical) {
         case Critical::No:
-            m_skiaGrContext->purgeUnlockedResources(GrPurgeResourceOptions::kScratchResourcesOnly);
+            skiaGrContext->purgeUnlockedResources(GrPurgeResourceOptions::kScratchResourcesOnly);
             break;
         case Critical::Yes:
-            m_skiaGrContext->freeGpuResources();
+            skiaGrContext->freeGpuResources();
             break;
         }
     }
@@ -424,8 +440,8 @@ size_t PlatformDisplay::maxSkiaResourceCacheBytes() const
 
 void PlatformDisplay::skiaReleaseUnusedResources(WTF::Critical critical)
 {
-    if (s_skiaGLContext)
-        s_skiaGLContext->releaseUnusedResources(critical);
+    if (RefPtr skiaGLContext = s_skiaGLContext)
+        skiaGLContext->releaseUnusedResources(critical);
 }
 
 void PlatformDisplay::clearSkiaGLContext()

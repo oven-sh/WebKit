@@ -98,7 +98,7 @@ TextMarkerData::TextMarkerData(AXObjectCache& cache, const CharacterOffset& char
 
     auto visiblePosition = cache.visiblePositionFromCharacterOffset(characterOffsetParam);
     treeID = cache.treeID().toUInt64();
-    auto optionalObjectID = nodeID(cache, characterOffsetParam.node.get());
+    auto optionalObjectID = nodeID(cache, protect(characterOffsetParam.node).get());
     objectID = optionalObjectID ? optionalObjectID->toUInt64() : 0;
     auto position = visiblePosition.deepEquivalent();
     offset = !visiblePosition.isNull() ? std::max(position.deprecatedEditingOffset(), 0) : 0;
@@ -553,8 +553,9 @@ String listMarkerTextOnSameLine(const AXTextMarker& marker)
         if (RefPtr listMarker = findUnignoredDescendant(*listItemAncestor, /* includeSelf */ false, [] (const auto& descendant) {
             return descendant.role() == AccessibilityRole::ListMarker;
         })) {
-            auto lineID = AXTextMarker { *listItemAncestor, 0 }.toTextRunMarker().lineID();
-            if (lineID && lineID == marker.lineID())
+            // Only the list item's first text position is adjacent to the marker. A zero offset alone isn't enough:
+            // in <li>Hello <b>World</b></li>, "World" also starts at offset 0 of its own object, on the marker's line.
+            if (AXTextMarker { *listItemAncestor, 0 }.toTextRunMarker().hasSameObjectAndOffset(marker))
                 return listMarker->listMarkerText();
         }
     }
@@ -570,19 +571,21 @@ void AXTextMarkerRange::forEachTextPiece(IncludeListMarkerText includeListMarker
         return;
     auto& [start, end] = *markers;
 
+    // A range with no text of its own, like a caret at the start of a list item, gets no list marker text either.
+    String pendingListMarkerText = includeListMarkerText == IncludeListMarkerText::Yes ? listMarkerTextOnSameLine(start) : String();
+
     // auxiliaryTextForObject needs the most recently emitted character to avoid doubling newlines.
     char16_t lastEmittedCharacter = 0;
     auto emit = [&] (StringView text) {
         if (text.isEmpty())
             return;
+        if (!pendingListMarkerText.isEmpty()) {
+            String listMarkerText = std::exchange(pendingListMarkerText, { });
+            append(listMarkerText);
+        }
         lastEmittedCharacter = text[text.length() - 1];
         append(text);
     };
-
-    if (includeListMarkerText == IncludeListMarkerText::Yes) {
-        String listMarkerText = listMarkerTextOnSameLine(start);
-        emit(listMarkerText);
-    }
 
     // An ignored replaced element (an <img alt=""> say) contributes no character, as TextIterator and
     // auxiliaryTextForObject both have it.
@@ -688,7 +691,7 @@ String AXTextMarkerRange::toString(IncludeListMarkerText includeListMarkerText, 
                 builder.append(objectReplacementCharacter);
         }
     }
-    return builder.toString().isolatedCopy();
+    return builder.toString();
 }
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -1480,7 +1483,7 @@ AXTextMarker AXTextMarker::findMarker(AXDirection direction, CoalesceObjectBreak
             return AXTextMarker { treeID(), objectID(), direction == AXDirection::Next ? offset() + 1 : offset() - 1 };
         }
 
-        CachedTextBreakIterator iterator(runs->toStringView(), { }, TextBreakIterator::CaretMode { }, nullAtom());
+        CachedTextBreakIterator iterator(runs->toStringView(), { }, TextBreakIterator::CaretMode { }, nullptr);
         unsigned newOffset = direction == AXDirection::Next ? iterator.following(offset()).value_or(offset() + 1) : iterator.preceding(offset()).value_or(offset() - 1);
         return AXTextMarker { treeID(), objectID(), newOffset };
     }
@@ -2125,7 +2128,7 @@ RefPtr<AXIsolatedObject> findObjectWithRuns(AXIsolatedObject& start, AXDirection
                     //
                     // We also don't want to descend into non-image replaced elements (e.g. <audio>), which can have user-agent shadow tree markup.
                     // This matches TextIterator behavior, and prevents us from emitting incorrect text.
-                    if (canDescendFrom(object, children[0].get()))
+                    if (canDescendFrom(object, protect(children[0]).get()))
                         return downcast<AXIsolatedObject>(children[0].ptr());
                 }
             }
@@ -2165,7 +2168,7 @@ RefPtr<AXIsolatedObject> findObjectWithRuns(AXIsolatedObject& start, AXDirection
                 return nullptr;
 
             const auto& children = sibling->childrenIncludingIgnored(/* updateChildrenIfNeeded */ true);
-            if (children.size() && canDescendFrom(*sibling, children.last().get()))
+            if (children.size() && canDescendFrom(*sibling, protect(children.last()).get()))
                 return downcast<AXIsolatedObject>(sibling->deepestLastChildIncludingIgnored(/* updateChildrenIfNeeded */ true));
             return downcast<AXIsolatedObject>(WTF::move(sibling));
         }

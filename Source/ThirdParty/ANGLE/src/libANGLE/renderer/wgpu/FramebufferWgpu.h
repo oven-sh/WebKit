@@ -13,6 +13,7 @@
 #include "libANGLE/renderer/FramebufferImpl.h"
 #include "libANGLE/renderer/RenderTargetCache.h"
 #include "libANGLE/renderer/wgpu/RenderTargetWgpu.h"
+#include "libANGLE/renderer/wgpu/UtilsWgpu.h"
 #include "libANGLE/renderer/wgpu/wgpu_utils.h"
 
 namespace rx
@@ -67,6 +68,7 @@ class FramebufferWgpu : public FramebufferImpl
                        const gl::Rectangle &destArea,
                        GLbitfield mask,
                        GLenum filter) override;
+    angle::Result blitRanges(const gl::Context *context, const gl::BlitRanges &ranges) override;
 
     gl::FramebufferStatus checkStatus(const gl::Context *context) const override;
 
@@ -80,28 +82,21 @@ class FramebufferWgpu : public FramebufferImpl
                                     GLfloat *xy) const override;
 
     RenderTargetWgpu *getReadPixelsRenderTarget() const;
+    // Replaces the read render target `renderTarget`, whose staged updates are recorded, with the
+    // render target that a read reads: the color buffer that the multisampled color buffer of a
+    // default framebuffer is resolved into, after the resolve, else `renderTarget` itself.
+    angle::Result getResolvedReadRenderTarget(ContextWgpu *contextWgpu,
+                                              RenderTargetWgpu **renderTarget);
 
-    void addNewColorAttachments(
-        std::vector<webgpu::PackedRenderPassColorAttachment> newColorAttachments);
-
-    void updateDepthStencilAttachment(
-        webgpu::PackedRenderPassDepthStencilAttachment newRenderPassDepthStencilAttachment);
-
-    angle::Result flushOneColorAttachmentUpdate(const gl::Context *context,
-                                                bool deferClears,
-                                                uint32_t colorIndexGL);
+    angle::Result flushOneColorAttachmentUpdate(const gl::Context *context, uint32_t colorIndexGL);
 
     angle::Result flushAttachmentUpdates(const gl::Context *context,
                                          gl::DrawBufferMask dirtyColorAttachments,
-                                         bool dirtyDepthStencilAttachment,
-                                         bool deferColorClears,
-                                         bool deferDepthStencilClears);
+                                         bool dirtyDepthStencilAttachment);
 
-    angle::Result flushDeferredClears(ContextWgpu *contextWgpu);
-
-    // Starts a new render pass iff there are new color and/or depth/stencil attachments.
-    angle::Result startRenderPassNewAttachments(ContextWgpu *contextWgpu);
-
+    // Starts a render pass of the framebuffer with all its attachments, after the updates staged
+    // for them. It does the staged clears that it can with its load operations
+    // (flushAttachmentUpdatesForRenderPass()), and loads the attachments otherwise.
     angle::Result startNewRenderPass(ContextWgpu *contextWgpu);
 
     // WGPU's Framebuffer coordinates are Y down. OpenGL's are Y up. This corrects the coordinates
@@ -118,10 +113,43 @@ class FramebufferWgpu : public FramebufferImpl
         return mCurrentDepthStencilFormat;
     }
 
-    void setFlipY(bool flipY) { mFlipY = flipY; }
-    bool flipY() const { return mFlipY; }
+    // The color attachments whose format has no alpha, but which are stored in a format with alpha.
+    // Their alpha is 1 (OpenGL ES 3.0 section 4.1), so draws must not write it.
+    gl::DrawBufferMask getEmulatedAlphaAttachmentMask() const
+    {
+        return mEmulatedAlphaAttachmentMask;
+    }
+
+    // The WebGPU sample count of the attachments, which the render pipelines must have.
+    uint32_t getCurrentSampleCount() const { return mCurrentSampleCount; }
+
+    // Whether the framebuffer is rendered to with a negated y coordinate, so that the bottom row
+    // in GL window coordinates is the last row of its images in the y-down WebGPU coordinates. A
+    // window surface is flipped, and GL_FRAMEBUFFER_FLIP_Y_MESA (GL_MESA_framebuffer_flip_y)
+    // inverts the flip of a framebuffer, as in FramebufferMtl::getFlipY().
+    void setBackbufferFlipY(bool flipY) { mBackbufferFlipY = flipY; }
+    bool getFlipY() const override { return mBackbufferFlipY != mState.getFlipY(); }
 
   private:
+    // The descriptor of a render pass of the framebuffer with all its attachments, which loads and
+    // stores them.
+    webgpu::PackedRenderPassDescriptor createRenderPassDesc() const;
+    // Records the updates staged for the attachments before the render pass `renderPassDesc` of
+    // the framebuffer, except the clears of an attachment that the render pass can do with its
+    // load operations, which are set in `renderPassDesc` instead.
+    angle::Result flushAttachmentUpdatesForRenderPass(
+        ContextWgpu *contextWgpu,
+        webgpu::PackedRenderPassDescriptor *renderPassDesc);
+    // Whether updates are staged for the level of an attachment.
+    bool hasAttachmentStagedUpdates() const;
+
+    // With robust resource initialization, stages the clear of robust resource initialization on
+    // the invalidated attachments. If `area` is given, only on those that it covers entirely.
+    angle::Result invalidateImpl(const gl::Context *context,
+                                 size_t count,
+                                 const GLenum *attachments,
+                                 const gl::Rectangle *area);
+
     gl::ColorF getClearColorWithCorrectAlpha(const gl::ColorF &clearValue, size_t drawBufferIndex);
 
     angle::Result clearImpl(const gl::Context *context,
@@ -132,40 +160,29 @@ class FramebufferWgpu : public FramebufferImpl
                             float clearDepthValue,
                             uint32_t clearStencilValue);
 
-    void mergeClearWithDeferredClears(const gl::ColorF &clearValue,
-                                      gl::DrawBufferMask clearColorBuffers,
-                                      float depthValue,
-                                      uint32_t stencilValue,
-                                      bool clearColor,
-                                      bool clearDepth,
-                                      bool clearStencil);
+    void updateCurrentSampleCount();
 
-    bool formatsAndSizesMatchForDirectCopy(const gl::Context *context,
-                                           const FramebufferWgpu *readFramebuffer,
-                                           RenderTargetWgpu *readRenderTarget,
-                                           RenderTargetWgpu *drawRenderTarget,
-                                           const gl::Rectangle &sourceArea,
-                                           const gl::Rectangle &destArea) const;
+    angle::Result blitColorAttachment(const gl::Context *context,
+                                      const BlitGeometry &geometry,
+                                      RenderTargetWgpu *readRenderTarget,
+                                      RenderTargetWgpu *drawRenderTarget,
+                                      GLenum filter);
 
+    angle::Result blitDepthStencilAttachment(const gl::Context *context,
+                                             const BlitGeometry &geometry,
+                                             RenderTargetWgpu *readRenderTarget,
+                                             RenderTargetWgpu *drawRenderTarget,
+                                             bool blitDepth,
+                                             bool blitStencil);
+
+    // Copies the destination texels that the blit writes from the source texels of the same size
+    // at srcOrigin.
     angle::Result blitWithDirectCopy(ContextWgpu *contextWgpu,
                                      RenderTargetWgpu *readRenderTarget,
                                      RenderTargetWgpu *drawRenderTarget,
-                                     const gl::Rectangle &sourceArea,
-                                     const gl::Rectangle &destArea,
-                                     bool srcFlipY,
-                                     bool dstFlipY,
+                                     const BlitGeometry &geometry,
+                                     const gl::Offset &srcOrigin,
                                      WGPUTextureAspect aspect);
-
-    angle::Result blitWithShader(const gl::Context *context,
-                                 RenderTargetWgpu *readRenderTarget,
-                                 RenderTargetWgpu *drawRenderTarget,
-                                 const gl::Rectangle &sourceArea,
-                                 const gl::Rectangle &destArea,
-                                 GLenum filter,
-                                 bool srcFlipY,
-                                 bool dstFlipY,
-                                 WGPUTextureAspect aspect,
-                                 const gl::Rectangle *scissor);
 
     angle::Result getBlitImageAndSize(ContextWgpu *contextWgpu,
                                       RenderTargetWgpu *renderTarget,
@@ -173,19 +190,15 @@ class FramebufferWgpu : public FramebufferImpl
                                       WGPUExtent3D *levelSizeOut);
 
     RenderTargetCache<RenderTargetWgpu> mRenderTargetCache;
-    webgpu::PackedRenderPassDescriptor mCurrentRenderPassDesc;
 
     gl::DrawBuffersArray<WGPUTextureFormat> mCurrentColorAttachmentFormats;
+    gl::DrawBufferMask mEmulatedAlphaAttachmentMask;
     WGPUTextureFormat mCurrentDepthStencilFormat = WGPUTextureFormat_Undefined;
+    uint32_t mCurrentSampleCount                 = 1;
 
-    // Secondary descriptor to track new clears that are added and should be run in a new render
-    // pass during flushColorAttachmentUpdates.
-    std::optional<webgpu::PackedRenderPassDescriptor> mNewRenderPassDesc;
-
-    webgpu::ClearValuesArray mDeferredClears;
-
-    // Whether this framebuffer should be rendered to with a negated y coordinate.
-    bool mFlipY = false;
+    // Whether this framebuffer is a window surface, which is rendered to with a negated y
+    // coordinate.
+    bool mBackbufferFlipY = false;
 };
 
 }  // namespace rx

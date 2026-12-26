@@ -46,7 +46,6 @@
 #include "ContainerNodeInlines.h"
 #include "ContentRuleListResults.h"
 #include "ContentSecurityPolicy.h"
-#include "ContentType.h"
 #include "ContextDestructionObserverInlines.h"
 #include "CookieJar.h"
 #include "DNS.h"
@@ -180,6 +179,12 @@
 #include "AudioSession.h"
 #endif
 
+#if ENABLE(SPATIAL_PORTAL)
+#include "RenderLayer.h"
+#include "RenderLayerBacking.h"
+#include "SpatialPortalController.h"
+#endif
+
 #if ENABLE(WEB_AUDIO)
 #include "AudioSourceProvider.h"
 #include "MediaElementAudioSourceNode.h"
@@ -259,14 +264,14 @@ do { \
 namespace WTF {
 template <>
 struct LogArgument<URL> {
-    static String toString(const URL& url)
+    static RefPtr<StringImpl> toString(const URL& url)
     {
 #if !LOG_DISABLED
         static const unsigned maximumURLLengthForLogging = 512;
 
-        if (url.string().length() < maximumURLLengthForLogging)
+        if (length(url.string()) < maximumURLLengthForLogging)
             return url.string();
-        return makeString(StringView(url.string()).left(maximumURLLengthForLogging), "..."_s);
+        return makeString(StringView(url.string()).left(maximumURLLengthForLogging), "..."_s).releaseImpl();
 #else
         UNUSED_PARAM(url);
         return "[url]"_s;
@@ -745,7 +750,7 @@ void HTMLMediaElement::initializeMediaSession()
     if (document->settings().requiresUserGestureToStartAudiblePlaybackWhenHidden())
         mediaSession->addBehaviorRestriction(MediaElementSession::RequireUserGestureToStartAudiblePlaybackWhenHidden);
 
-    if (document->ownerElement() || !document->isMediaDocument()) {
+    if (!document->isTopLevelMediaDocument()) {
         if (m_shouldVideoPlaybackRequireUserGesture) {
             mediaSession->addBehaviorRestriction(MediaElementSession::RequireUserGestureForVideoRateChange);
             if (document->settings().requiresUserGestureToLoadVideo())
@@ -911,11 +916,13 @@ std::optional<NowPlayingInfo> HTMLMediaElement::nowPlayingInfo() const
     return Ref { *m_mediaSession }->computeNowPlayingInfo();
 }
 
-WeakPtr<PlatformMediaSessionInterface> HTMLMediaElement::selectBestMediaSession(const Vector<WeakPtr<PlatformMediaSessionInterface>>& sessions, PlatformMediaSession::PlaybackControlsPurpose purpose)
-{
-    if (!sessions.size())
-        return nullptr;
+struct StrongestCandidateSession {
+    std::optional<MediaElementSessionInfo> candidate;
+    bool atLeastOneNonCandidateMayBeConfusedForMainContent { false };
+};
 
+static StrongestCandidateSession strongestCandidateSession(const Vector<WeakPtr<PlatformMediaSessionInterface>>& sessions, PlatformMediaSession::PlaybackControlsPurpose purpose)
+{
     Vector<MediaElementSessionInfo> candidateSessions;
     bool atLeastOneNonCandidateMayBeConfusedForMainContent = false;
     for (auto& session : sessions) {
@@ -926,15 +933,45 @@ WeakPtr<PlatformMediaSessionInterface> HTMLMediaElement::selectBestMediaSession(
             atLeastOneNonCandidateMayBeConfusedForMainContent = true;
     }
 
-    if (!candidateSessions.size())
-        return nullptr;
+    if (candidateSessions.isEmpty())
+        return { std::nullopt, atLeastOneNonCandidateMayBeConfusedForMainContent };
 
     std::ranges::sort(candidateSessions, preferMediaControlsForCandidateSessionOverOtherCandidateSession);
-    auto strongestSessionCandidate = candidateSessions.first();
-    if (!strongestSessionCandidate.isVisibleInViewportOrFullscreen && !strongestSessionCandidate.isPlayingAudio && atLeastOneNonCandidateMayBeConfusedForMainContent)
+    return { candidateSessions.first(), atLeastOneNonCandidateMayBeConfusedForMainContent };
+}
+
+WeakPtr<PlatformMediaSessionInterface> HTMLMediaElement::selectBestMediaSession(const Vector<WeakPtr<PlatformMediaSessionInterface>>& sessions, PlatformMediaSession::PlaybackControlsPurpose purpose)
+{
+    if (!sessions.size())
         return nullptr;
 
-    return strongestSessionCandidate.session.get();
+    auto [strongestSessionCandidate, atLeastOneNonCandidateMayBeConfusedForMainContent] = strongestCandidateSession(sessions, purpose);
+    if (!strongestSessionCandidate)
+        return nullptr;
+
+    if (!strongestSessionCandidate->isVisibleInViewportOrFullscreen && !strongestSessionCandidate->isPlayingAudio && atLeastOneNonCandidateMayBeConfusedForMainContent)
+        return nullptr;
+
+    return strongestSessionCandidate->session.get();
+}
+
+NowPlayingSelectionState HTMLMediaElement::nowPlayingSelectionState(const Vector<WeakPtr<PlatformMediaSessionInterface>>& sessions)
+{
+    ASSERT(!sessions.isEmpty());
+
+    auto [strongestSessionCandidate, atLeastOneNonCandidateMayBeConfusedForMainContent] = strongestCandidateSession(sessions, PlatformMediaSession::PlaybackControlsPurpose::NowPlaying);
+
+    NowPlayingSelectionState state;
+    state.hasNonCandidateThatMayBeConfusedWithMainContent = atLeastOneNonCandidateMayBeConfusedForMainContent;
+    if (strongestSessionCandidate) {
+        state.bestAudioVideoCandidate = NowPlayingAudioVideoCandidate {
+            .mostRecentUserInteractionTime = strongestSessionCandidate->timeOfLastUserInteraction.asOptional(),
+            .isLargeEnoughForMainContent = strongestSessionCandidate->isLargeEnoughForMainContent,
+            .isVisibleInViewportOrFullscreen = strongestSessionCandidate->isVisibleInViewportOrFullscreen,
+            .isPlayingAudio = strongestSessionCandidate->isPlayingAudio,
+        };
+    }
+    return state;
 }
 
 void HTMLMediaElement::registerWithDocument(Document& document)
@@ -1210,7 +1247,7 @@ void HTMLMediaElement::postConnectionSteps()
             auto& vm = globalObject.vm();
             auto scope = DECLARE_THROW_SCOPE(vm);
 
-            auto functionValue = globalObject.get(&lexicalGlobalObject, JSC::Identifier::fromString(vm, "setupCaptionMirroring"_s));
+            auto functionValue = globalObject.get(&lexicalGlobalObject, JSC::Identifiers::setupCaptionMirroringAtom());
             if (scope.exception()) [[unlikely]]
                 return false;
             if (functionValue.isUndefinedOrNull())
@@ -1240,7 +1277,7 @@ void HTMLMediaElement::postConnectionSteps()
             auto& vm = globalObject.vm();
             auto scope = DECLARE_THROW_SCOPE(vm);
 
-            auto functionValue = globalObject.get(&lexicalGlobalObject, JSC::Identifier::fromString(vm, "setupCaptionMirroring"_s));
+            auto functionValue = globalObject.get(&lexicalGlobalObject, JSC::Identifiers::setupCaptionMirroringAtom());
             if (scope.exception()) [[unlikely]]
                 return false;
             if (functionValue.isUndefinedOrNull())
@@ -1293,7 +1330,7 @@ void HTMLMediaElement::pauseAfterDetachedTask()
             auto* controllerObject = controllerValue.toObject(&lexicalGlobalObject);
             RETURN_IF_EXCEPTION(scope, false);
 
-            auto functionValue = controllerObject->get(&lexicalGlobalObject, JSC::Identifier::fromString(vm, "deinitialize"_s));
+            auto functionValue = controllerObject->get(&lexicalGlobalObject, JSC::Identifiers::deinitializeAtom());
             if (scope.exception()) [[unlikely]]
                 return false;
             if (functionValue.isUndefinedOrNull())
@@ -1360,8 +1397,8 @@ void HTMLMediaElement::willAttachRenderers()
 
 inline void HTMLMediaElement::updateRenderer()
 {
-    if (CheckedPtr renderer = this->renderer())
-        renderer->updateFromElement();
+    if (CheckedPtr renderer = dynamicDowncast<RenderVideo>(this->renderer()))
+        renderer->videoElementChanged();
 
     if (RefPtr mediaControlsHost = m_mediaControlsHost.get())
         mediaControlsHost->updateCaptionDisplaySizes();
@@ -1373,7 +1410,8 @@ inline void HTMLMediaElement::updateRenderer()
 void HTMLMediaElement::didAttachRenderers()
 {
     if (CheckedPtr renderer = this->renderer()) {
-        renderer->updateFromElement();
+        if (CheckedPtr video = dynamicDowncast<RenderVideo>(*renderer))
+            video->videoElementChanged();
         if (RefPtr mediaSession = m_mediaSession; mediaSession && mediaSession->wantsToObserveViewportVisibilityForAutoplay())
             renderer->registerForVisibleInViewportCallback();
     }
@@ -1442,8 +1480,9 @@ void HTMLMediaElement::scheduleRejectPendingPlayPromises(Ref<DOMException>&& err
     });
 }
 
-void HTMLMediaElement::rejectPendingPlayPromises(PlayPromiseVector&& pendingPlayPromises, Ref<DOMException>&& error)
+void HTMLMediaElement::rejectPendingPlayPromises(PlayPromiseVector&& pendingPlayPromises, Ref<DOMException>&& errorMoveIn)
 {
+    const Ref error = WTF::move(errorMoveIn);
     for (auto& promise : pendingPlayPromises)
         promise.rejectType<IDLInterface<DOMException>>(error);
 }
@@ -1598,7 +1637,7 @@ HTMLMediaElement::NetworkState HTMLMediaElement::networkState() const
 String HTMLMediaElement::canPlayType(const String& mimeType) const
 {
     MediaEngineSupportParameters parameters {
-        .type = ContentType(mimeType),
+        .type = MIMEType::parse(mimeType),
         .supportsLimitedMatroska = limitedMatroskaSupportEnabled(),
         .contentTypesRequiringHardwareSupport = mediaContentTypesRequiringHardwareSupport(),
         .allowedMediaContainerTypes = allowedMediaContainerTypes(),
@@ -2015,8 +2054,8 @@ void HTMLMediaElement::queueSelectMediaResourceTask()
                 [element = Ref { element }](Ref<Blob> blob) { element->m_blob = WTF::move(blob); }
             );
 
-            ContentType contentType;
-            element.loadResource(URL(), contentType);
+            std::optional<MIMEType> mimeType;
+            element.loadResource(URL(), mimeType);
             HTMLMEDIAELEMENT_RELEASE_LOG_WITH_THIS(&element, SelectMediaResourceUsingSrcObjectProperty);
 
             //    If that algorithm returns without aborting this one, then the load failed.
@@ -2060,8 +2099,8 @@ void HTMLMediaElement::queueSelectMediaResourceTask()
             // No type or key system information is available when the url comes
             // from the 'src' attribute so MediaPlayer
             // will have to pick a media engine based on the file extension.
-            ContentType contentType;
-            element.loadResource(absoluteURL, contentType);
+            std::optional<MIMEType> mimeType;
+            element.loadResource(absoluteURL, mimeType);
             HTMLMEDIAELEMENT_RELEASE_LOG_WITH_THIS(&element, SelectMediaResourceUsingSrcAttributeUrl);
 
             // 6. Failed with attribute: Reaching this step indicates that the media resource failed to load
@@ -2081,8 +2120,8 @@ void HTMLMediaElement::loadNextSourceChild()
 {
     HTMLMEDIAELEMENT_RELEASE_LOG(LoadNextSourceChild);
 
-    ContentType contentType;
-    auto mediaURL = selectNextSourceChild(&contentType, InvalidURLAction::Complain);
+    std::optional<MIMEType> mimeType;
+    auto mediaURL = selectNextSourceChild(&mimeType, InvalidURLAction::Complain);
     if (!mediaURL.isValid()) {
         waitForSourceChange();
         return;
@@ -2092,7 +2131,7 @@ void HTMLMediaElement::loadNextSourceChild()
     createMediaPlayer();
 
     m_loadState = LoadingFromSourceElement;
-    loadResource(mediaURL, contentType);
+    loadResource(mediaURL, mimeType);
 }
 
 void HTMLMediaElement::maybeUpdatePlayerPreload() const
@@ -2137,12 +2176,12 @@ static VideoRendererPreferences videoRendererPreferences(const Settings& setting
 }
 #endif
 
-void HTMLMediaElement::loadResource(const URL& initialURL, const ContentType& initialContentType)
+void HTMLMediaElement::loadResource(const URL& initialURL, const std::optional<MIMEType>& initialMIMEType, MIMETypeWasInferredFromExtension initialMIMETypeWasInferredFromExtension)
 {
     ASSERT(initialURL.isEmpty() || isSafeToLoadURL(initialURL, InvalidURLAction::Complain));
 
     auto logSiteIdentifier = LOGIDENTIFIER;
-    INFO_LOG(logSiteIdentifier, initialURL, initialContentType);
+    INFO_LOG(logSiteIdentifier, initialURL, initialMIMEType);
 
     RefPtr frame = document().frame();
     if (!frame) {
@@ -2218,7 +2257,8 @@ void HTMLMediaElement::loadResource(const URL& initialURL, const ContentType& in
 
     updateVolume();
 
-    auto contentType = initialContentType;
+    auto mimeType = initialMIMEType;
+    auto mimeTypeWasInferredFromExtension = initialMIMETypeWasInferredFromExtension;
 
     if (m_blob && !m_remotePlaybackConfiguration) {
         ALWAYS_LOG(logSiteIdentifier, "loading generic blob");
@@ -2228,23 +2268,25 @@ void HTMLMediaElement::loadResource(const URL& initialURL, const ContentType& in
         ThreadableBlobRegistry::registerBlobURL(protect(protect(document())->securityOrigin()).ptr(), protect(document())->policyContainer(), m_blobURLForReading, m_blob->url());
 
         url = m_blobURLForReading;
-        if (contentType.isEmpty())
-            contentType = ContentType { m_blob->type() };
+        if (!mimeType)
+            mimeType = MIMEType::parse(m_blob->type());
     }
 
     if (needsContentTypeToPlay() && !url.isEmpty()) {
-        if (contentType.isEmpty() && url.protocolIsData())
-            contentType = ContentType(mimeTypeFromDataURL(url.string()));
+        if (!mimeType && url.protocolIsData())
+            mimeType = MIMEType::parse(mimeTypeFromDataURL(url.string()));
         else {
             // If the MIME type is missing or is not meaningful, try to figure it out from the URL.
-            AtomString containerType { contentType.containerType() };
-            if (containerType.isEmpty() || containerType == applicationOctetStreamAtom() || containerType == textPlainContentTypeAtom())
-                contentType = ContentType::fromURL(url);
+            if (!mimeType || mimeType->essence() == applicationOctetStreamAtom() || mimeType->essence() == textPlainContentTypeAtom()) {
+                mimeType = MIMETypeRegistry::mediaMIMETypeForURL(url);
+                mimeTypeWasInferredFromExtension = mimeType ? MIMETypeWasInferredFromExtension::Yes : MIMETypeWasInferredFromExtension::No;
+            }
         }
     }
 
     MediaPlayer::LoadOptions options = {
-        .contentType = WTF::move(contentType),
+        .mimeType = WTF::move(mimeType),
+        .mimeTypeWasInferredFromExtension = mimeTypeWasInferredFromExtension,
         .requiresRemotePlayback = !!m_remotePlaybackConfiguration,
         .supportsLimitedMatroska = limitedMatroskaSupportEnabled(),
         .disableTeardownOnVisibilityChange = protect(document())->quirks().shouldDisableMediaLayerTeardownOnPageVisibilityChangeQuirk(),
@@ -2356,7 +2398,7 @@ static bool eventTimeCueCompare(const std::pair<MediaTime, RefPtr<TextTrackCue>>
     // 12 - Further sort tasks in events that have the same time by the
     // relative text track cue order of the text track cues associated
     // with these tasks.
-    return protect(a.second)->isOrderedBefore(b.second.get());
+    return protect(a.second)->isOrderedBefore(protect(b.second).get());
 }
 
 static bool compareCueInterval(const CueInterval& one, const CueInterval& two)
@@ -3729,8 +3771,9 @@ MediaKeys* HTMLMediaElement::mediaKeys() const
     return m_mediaKeys.get();
 }
 
-void HTMLMediaElement::setMediaKeys(MediaKeys* mediaKeys, Ref<DeferredPromise>&& promise)
+void HTMLMediaElement::setMediaKeys(MediaKeys* mediaKeys, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     // https://w3c.github.io/encrypted-media/#dom-htmlmediaelement-setmediakeys
     // W3C Editor's Draft 23 June 2017
 
@@ -3972,7 +4015,7 @@ void HTMLMediaElement::cdmClientAttemptToResumePlaybackIfNecessary()
 
 void HTMLMediaElement::cdmClientUnrequestedInitializationDataReceived(const String& initDataType, Ref<SharedBuffer>&& initData)
 {
-    mediaPlayerInitializationDataEncountered(initDataType, initData->tryCreateArrayBuffer());
+    mediaPlayerInitializationDataEncountered(initDataType, Ref { WTF::move(initData) }->tryCreateArrayBuffer());
 }
 
 #endif // ENABLE(ENCRYPTED_MEDIA)
@@ -4916,14 +4959,12 @@ void HTMLMediaElement::pause()
     if (processingUserGestureForMedia())
         removeBehaviorRestrictionsAfterFirstUserGesture(MediaElementSession::RequireUserGestureToControlControlsManager);
 
-    bool suppressPauseEvent = m_videoFullscreenMode == VideoFullscreenModeStandard && protect(document())->quirks().needsSuppressedPauseEventOnFullscreenExitQuirk();
-
-    pauseInternal(!suppressPauseEvent);
+    pauseInternal();
     // If we have a pending seek, ensure playback doesn't resume.
     m_wasPlayingBeforeSeeking = false;
 }
 
-void HTMLMediaElement::pauseInternal(bool dispatchPauseEvent)
+void HTMLMediaElement::pauseInternal()
 {
     HTMLMEDIAELEMENT_RELEASE_LOG(PauseInternal);
 
@@ -4968,8 +5009,7 @@ void HTMLMediaElement::pauseInternal(bool dispatchPauseEvent)
     if (!m_paused && !m_pausedInternal) {
         setPaused(true);
         scheduleTimeupdateEvent(false);
-        if (dispatchPauseEvent)
-            scheduleEvent(eventNames().pauseEvent);
+        scheduleEvent(eventNames().pauseEvent);
         if (!hadInFlightPlayRequest || !m_playPromiseSettlementGuaranteed)
             scheduleRejectPendingPlayPromises(DOMException::create(ExceptionCode::AbortError));
         if (MemoryPressureHandler::singleton().isUnderMemoryPressure())
@@ -5525,8 +5565,9 @@ void HTMLMediaElement::mediaPlayerDidReportGPUMemoryFootprint(size_t footPrint)
         protect(protect(document())->frameMemoryMonitor())->setUsage(footPrint);
 }
 
-void HTMLMediaElement::addAudioTrack(Ref<AudioTrack>&& track)
+void HTMLMediaElement::addAudioTrack(Ref<AudioTrack>&& trackMoveIn)
 {
+    Ref track = WTF::move(trackMoveIn);
 #if !RELEASE_LOG_DISABLED
     track->setLogger(protect(logger()), logIdentifier());
 #endif
@@ -5535,8 +5576,9 @@ void HTMLMediaElement::addAudioTrack(Ref<AudioTrack>&& track)
     ensureAudioTracks().append(WTF::move(track));
 }
 
-void HTMLMediaElement::addTextTrack(Ref<TextTrack>&& track)
+void HTMLMediaElement::addTextTrack(Ref<TextTrack>&& trackMoveIn)
 {
+    Ref track = WTF::move(trackMoveIn);
 #if !RELEASE_LOG_DISABLED
     track->setLogger(protect(logger()), logIdentifier());
 #endif
@@ -5557,8 +5599,9 @@ void HTMLMediaElement::addTextTrack(Ref<TextTrack>&& track)
     ensureTextTracks().append(WTF::move(track));
 }
 
-void HTMLMediaElement::addVideoTrack(Ref<VideoTrack>&& track)
+void HTMLMediaElement::addVideoTrack(Ref<VideoTrack>&& trackMoveIn)
 {
+    Ref track = WTF::move(trackMoveIn);
 #if !RELEASE_LOG_DISABLED
     track->setLogger(protect(logger()), logIdentifier());
 #endif
@@ -5773,7 +5816,7 @@ void HTMLMediaElement::configureMetadataTextTrackGroup(const TrackGroup& group)
     // 3. If there are any text tracks in the media element's list of text tracks whose text track kind is
     // chapters or metadata that correspond to track elements with a default attribute set whose text track mode
     // is set to disabled, then set the text track mode of all such tracks to hidden.
-    for (auto& textTrack : group.tracks) {
+    for (Ref textTrack : group.tracks) {
         if (textTrack->mode() != TextTrack::Mode::Disabled)
             continue;
         if (!textTrack->isDefault())
@@ -6129,7 +6172,7 @@ RefPtr<TextTrack> HTMLMediaElement::bestFindCaptionTrack() const
 
 void HTMLMediaElement::updateFindCaptionTrack()
 {
-    RefPtr best = hasShowingFindSearchableTextTrackExcept(m_findCaptionTrack.get()) ? nullptr : bestFindCaptionTrack();
+    RefPtr best = hasShowingFindSearchableTextTrackExcept(protect(m_findCaptionTrack).get()) ? nullptr : bestFindCaptionTrack();
     if (m_findCaptionTrack == best)
         return;
 
@@ -6213,7 +6256,7 @@ bool HTMLMediaElement::havePotentialSourceChild()
     return nextURL.isValid();
 }
 
-URL HTMLMediaElement::selectNextSourceChild(ContentType* contentType, InvalidURLAction actionIfInvalid)
+URL HTMLMediaElement::selectNextSourceChild(std::optional<MIMEType>* mimeType, InvalidURLAction actionIfInvalid)
 {
     // Don't log if this was just called to find out if there are any valid <source> elements.
     bool shouldLog = willLog(WTFLogLevel::Always) && actionIfInvalid != InvalidURLAction::DoNothing;
@@ -6244,6 +6287,7 @@ URL HTMLMediaElement::selectNextSourceChild(ContentType* contentType, InvalidURL
         auto& srcValue = source->attributeWithoutSynchronization(srcAttr);
         URL mediaURL;
         String type;
+        std::optional<MIMEType> sourceMIMEType;
         if (shouldLog)
             INFO_LOG(LOGIDENTIFIER, "'src' is ", srcValue);
         if (srcValue.isEmpty())
@@ -6276,11 +6320,12 @@ URL HTMLMediaElement::selectNextSourceChild(ContentType* contentType, InvalidURL
         if (!type.isEmpty()) {
             if (shouldLog)
                 INFO_LOG(LOGIDENTIFIER, "'type' is ", type);
+            sourceMIMEType = MIMEType::parse(type);
             MediaEngineSupportParameters parameters {
 #if ENABLE(MEDIA_SOURCE)
                 .platformType = mediaURL.protocolIs(mediaSourceBlobProtocol) && MediaSource::lookup(mediaURL.string()) ? PlatformMediaDecodingType::MediaSource : PlatformMediaDecodingType::FileOrHLS,
 #endif
-                .type = ContentType(type),
+                .type = sourceMIMEType,
                 .url = mediaURL,
                 .supportsLimitedMatroska = limitedMatroskaSupportEnabled()
             };
@@ -6299,8 +6344,8 @@ URL HTMLMediaElement::selectNextSourceChild(ContentType* contentType, InvalidURL
         }
 
         // Making it this far means the <source> looks reasonable.
-        if (contentType)
-            *contentType = ContentType(type);
+        if (mimeType)
+            *mimeType = WTF::move(sourceMIMEType);
         m_nextChildNodeToConsider = Traversal<HTMLSourceElement>::nextSkippingChildren(source);
         m_currentSourceNode = WTF::move(source);
 
@@ -6408,11 +6453,32 @@ void HTMLMediaElement::sourceWasRemoved(HTMLSourceElement& source)
     }
 }
 
+#if ENABLE(SPATIAL_PORTAL)
+static void notifySpatialPortalVideoDidUpdate(HTMLMediaElement& mediaElement)
+{
+    if (!mediaElement.isVideo())
+        return;
+
+    CheckedPtr renderer = mediaElement.renderer();
+    if (!renderer || !renderer->hasLayer())
+        return;
+
+    CheckedPtr layer = renderer->layer();
+    if (auto* backing = layer->backing()) {
+        if (CheckedPtr controller = backing->promotedChildPortalController())
+            controller->promotedChildDidPaint();
+    }
+}
+#endif
+
 void HTMLMediaElement::mediaPlayerTimeChanged()
 {
     HTMLMEDIAELEMENT_RELEASE_LOG(MediaPlayerTimeChanged);
 
     updateActiveTextTrackCues(currentMediaTime());
+#if ENABLE(SPATIAL_PORTAL)
+    notifySpatialPortalVideoDidUpdate(*this);
+#endif
 
     if (seeking())
         return;
@@ -6758,6 +6824,9 @@ void HTMLMediaElement::mediaPlayerEngineUpdated()
     m_havePreparedToPlay = false;
 
     scheduleMediaEngineWasUpdated();
+#if ENABLE(SPATIAL_PORTAL)
+    notifySpatialPortalVideoDidUpdate(*this);
+#endif
 }
 
 // Use WTF_IGNORES_THREAD_SAFETY_ANALYSIS since this function does conditional locking, which is not
@@ -7085,6 +7154,9 @@ void HTMLMediaElement::updatePlayState()
 
             playPlayer();
             resumeSpeakingCueText();
+#if ENABLE(SPATIAL_PORTAL)
+            notifySpatialPortalVideoDidUpdate(*this);
+#endif
         }
 
         startPlaybackProgressTimer();
@@ -7728,8 +7800,9 @@ void HTMLMediaElement::enqueuePlaybackTargetAvailabilityChangedEvent(EnqueueBeha
     scheduleUpdateMediaState();
 }
 
-void HTMLMediaElement::setWirelessPlaybackTarget(Ref<MediaPlaybackTarget>&& device)
+void HTMLMediaElement::setWirelessPlaybackTarget(Ref<MediaPlaybackTarget>&& deviceMoveIn)
 {
+    Ref device = WTF::move(deviceMoveIn);
     bool hasActiveRoute = device->hasActiveRoute();
     ALWAYS_LOG(LOGIDENTIFIER, hasActiveRoute);
 
@@ -8173,11 +8246,9 @@ void HTMLMediaElement::exitFullscreen()
     if (!videoElement)
         return;
 
-    bool suppressPauseEvent = protect(document())->quirks().needsSuppressedPauseEventOnFullscreenExitQuirk();
-
     if (!paused() && protect(mediaSession())->requiresFullscreenForVideoPlayback()) {
         if (!document().settings().allowsInlineMediaPlaybackAfterFullscreen() || isVideoTooSmallForInlinePlayback())
-            pauseInternal(!suppressPauseEvent);
+            pauseInternal();
         else {
             // Allow inline playback, but set a flag so pausing and starting again (e.g. when scrubbing or looping) won't go back to fullscreen.
             // Also set the controls attribute so the user will be able to control playback.
@@ -8953,6 +9024,9 @@ void HTMLMediaElement::createMediaPlayer() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 
     updateSleepDisabling();
     updateRenderer();
+#if ENABLE(SPATIAL_PORTAL)
+    notifySpatialPortalVideoDidUpdate(*this);
+#endif
 }
 
 #if ENABLE(WEB_AUDIO)
@@ -9453,7 +9527,7 @@ double HTMLMediaElement::mediaPlayerRequestedPlaybackRate() const
     return potentiallyPlaying() ? requestedPlaybackRate() : 0;
 }
 
-const Vector<ContentType>& HTMLMediaElement::mediaContentTypesRequiringHardwareSupport() const
+const Vector<MIMEType>& HTMLMediaElement::mediaContentTypesRequiringHardwareSupport() const
 {
     return document().settings().mediaContentTypesRequiringHardwareSupport();
 }
@@ -9563,7 +9637,7 @@ void HTMLMediaElement::removeBehaviorRestrictionsAfterFirstUserGesture(MediaElem
 void HTMLMediaElement::updateRateChangeRestrictions()
 {
     Ref document = this->document();
-    if (!document->ownerElement() && document->isMediaDocument())
+    if (document->isTopLevelMediaDocument())
         return;
 
     RefPtr page = document->page();
@@ -9680,7 +9754,7 @@ bool HTMLMediaElement::ensureMediaControls()
             // Return value:
             //     A reference to the created media controller instance.
 
-            auto functionValue = globalObject.get(&lexicalGlobalObject, JSC::Identifier::fromString(vm, "createControls"_s));
+            auto functionValue = globalObject.get(&lexicalGlobalObject, JSC::Identifiers::createControlsAtom());
             if (functionValue.isUndefinedOrNull())
                 return false;
 
@@ -9729,7 +9803,7 @@ bool HTMLMediaElement::ensureMediaControls()
             auto* controllerObject = controllerValue.toObject(&lexicalGlobalObject);
             RETURN_IF_EXCEPTION(scope, false);
 
-            auto functionValue = controllerObject->get(&lexicalGlobalObject, JSC::Identifier::fromString(vm, "reinitialize"_s));
+            auto functionValue = controllerObject->get(&lexicalGlobalObject, JSC::Identifiers::reinitializeAtom());
             if (scope.exception()) [[unlikely]]
                 return false;
             if (functionValue.isUndefinedOrNull())
@@ -10838,7 +10912,7 @@ void HTMLMediaElement::setShowingStats(bool shouldShowStats)
         auto* controllerObject = controllerValue.toObject(&lexicalGlobalObject);
         RETURN_IF_EXCEPTION(scope, false);
 
-        auto functionValue = controllerObject->get(&lexicalGlobalObject, JSC::Identifier::fromString(vm, "setShowingStats"_s));
+        auto functionValue = controllerObject->get(&lexicalGlobalObject, JSC::Identifiers::setShowingStatsAtom());
         if (scope.exception()) [[unlikely]]
             return false;
         if (functionValue.isUndefinedOrNull())
@@ -11243,20 +11317,23 @@ void HTMLMediaElement::scheduleRebuildMediaEngineForWirelessPlayback()
     });
 }
 
-static ContentType inferredContentTypeFromURL(const URL& url)
+static std::pair<std::optional<MIMEType>, MIMETypeWasInferredFromExtension> inferredMIMETypeFromURL(const URL& url)
 {
-    ContentType contentType;
+    std::optional<MIMEType> mimeType;
+    auto mimeTypeWasInferredFromExtension = MIMETypeWasInferredFromExtension::No;
 
     if (url.protocolIsData())
-        contentType = ContentType { mimeTypeFromDataURL(url.string()) };
+        mimeType = MIMEType::parse(mimeTypeFromDataURL(url.string()));
 
-    if (contentType.isEmpty())
-        contentType = ContentType::fromURL(url);
+    if (!mimeType) {
+        mimeType = MIMETypeRegistry::mediaMIMETypeForURL(url);
+        mimeTypeWasInferredFromExtension = mimeType ? MIMETypeWasInferredFromExtension::Yes : MIMETypeWasInferredFromExtension::No;
+    }
 
-    if (contentType.isEmpty())
-        contentType = ContentType { applicationOctetStreamAtom() };
+    if (!mimeType)
+        mimeType = MIMEType::parse(applicationOctetStreamAtom());
 
-    return contentType;
+    return { WTF::move(mimeType), mimeTypeWasInferredFromExtension };
 }
 
 void HTMLMediaElement::rebuildMediaEngineForWirelessPlayback()
@@ -11270,10 +11347,12 @@ void HTMLMediaElement::rebuildMediaEngineForWirelessPlayback()
         ASSERT_NOT_REACHED();
         break;
 
-    case LoadingFromSrcAttr:
+    case LoadingFromSrcAttr: {
         createMediaPlayer();
-        loadResource(currentSrc(), inferredContentTypeFromURL(currentSrc()));
+        auto [mimeType, mimeTypeWasInferredFromExtension] = inferredMIMETypeFromURL(currentSrc());
+        loadResource(currentSrc(), mimeType, mimeTypeWasInferredFromExtension);
         break;
+    }
 
     case LoadingFromSourceElement:
         m_currentSourceNode = nullptr;

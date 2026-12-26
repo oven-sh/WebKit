@@ -26,14 +26,14 @@
 #include "config.h"
 #include "VideoReceiverEndpointManager.h"
 
-#if ENABLE(GPU_PROCESS) && ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(GPU_PROCESS) && ENABLE(VIDEO_TARGET)
 
 #include "Logging.h"
 #include "RemoteAudioVideoRendererProxyManager.h"
 #include "RemoteMediaPlayerManagerProxy.h"
 #include "VideoReceiverEndpointMessage.h"
 #include <WebCore/MediaPlayerPrivate.h>
-#include <WebCore/VideoTargetFactory.h>
+#include <WebCore/VideoTargetCocoa.h>
 
 namespace WebKit {
 
@@ -87,7 +87,7 @@ void VideoReceiverEndpointManager::handleVideoReceiverEndpointMessage(const Vide
     // Handle caching or uncaching of VideoTargets. Because a VideoTarget can only be created
     // once during the lifetime of an endpoint, we should avoid re-creating these VideoTargets.
     auto ensureVideoTargetResult = m_videoTargetCache.ensure(endpointMessage.endpointIdentifier(), [&] {
-        return WebCore::VideoTargetFactory::createTargetFromEndpoint(endpointMessage.endpoint());
+        return WebCore::VideoTargetCocoa::create(endpointMessage.endpoint().get());
     });
     PlatformVideoTarget cachedVideoTarget = ensureVideoTargetResult.iterator->value;
 

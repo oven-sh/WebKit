@@ -47,7 +47,6 @@
 #import <wtf/BlockPtr.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/HashMap.h>
-#import <wtf/NakedPtr.h>
 #import <wtf/RefPtr.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/UniqueRef.h>
@@ -270,6 +269,7 @@ struct PerWebProcessState {
 
     BOOL waitingForEndAnimatedResize { NO };
     BOOL waitingForCommitAfterAnimatedResize { NO };
+    std::unique_ptr<RunLoop::Timer> animatedResizeRemoteFramePresentationTimeoutTimer;
 
     CGFloat animatedResizeOriginalContentWidth { 0 };
 
@@ -503,6 +503,7 @@ struct LiveResizeSnapshotState {
     RetainPtr<NSTimer> _enclosingScrollViewScrollTimer;
     BOOL _didScrollSinceLastTimerFire;
     BOOL _needsScrollend;
+    BOOL _isReplacingScrollAnimation;
 
 #if PLATFORM(IOS_FAMILY)
     RefPtr<RunLoop::DispatchTimer> _pendingInteractiveObscuredInsetsChangeTimer;
@@ -605,6 +606,10 @@ struct LiveResizeSnapshotState {
 
 #if ENABLE(SYSTEM_TEXT_EXTRACTION)
     std::optional<WTF::UUID> _textExtractionIdentifier;
+#endif
+
+#if PLATFORM(IOS_FAMILY)
+    RetainPtr<NSString> _quickLookPasswordForTesting;
 #endif
 }
 
@@ -747,7 +752,7 @@ struct LiveResizeSnapshotState {
 #endif
 
 - (WKPageRef)_pageForTesting;
-- (NakedPtr<WebKit::WebPageProxy>)_page;
+- (WebKit::WebPageProxy*)_page;
 - (RefPtr<WebKit::WebPageProxy>)_protectedPage;
 #if PLATFORM(MAC)
 - (nullable WebKit::WebViewImpl *)_impl;
@@ -823,6 +828,7 @@ struct LiveResizeSnapshotState {
 - (void)_requestTextExtraction:(nullable _WKTextExtractionConfiguration *)configuration completionHandler:(NS_SWIFT_UI_ACTOR void (^)(WKTextExtractionItem * _Nullable))completionHandler;
 - (void)_describeInteraction:(nullable _WKTextExtractionInteraction *)interaction completionHandler:(NS_SWIFT_UI_ACTOR void (^)(NSString * _Nullable_result, NSError * _Nullable))completionHandler;
 @property (nonatomic, readonly, nullable) NSString *_activeContextMenuTargetNodeIdentifier;
+@property (nonatomic, readonly) uint64_t _textExtractionRevision;
 
 @end
 

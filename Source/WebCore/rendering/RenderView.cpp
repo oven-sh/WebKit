@@ -83,13 +83,18 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderView);
 
-RenderView::RenderView(Document& document, UniqueRef<Style::ComputedStyle>&& style)
+RenderView::RenderView(Document& document, UniqueRef<Style::ComputedStyle>&& style, const RenderTreeDocumentState& documentState, const RenderTreePageSettings& pageSettings)
     : RenderBlockFlow(Type::View, document, WTF::move(style))
     , m_frameView(*document.view())
     , m_initialContainingBlock(makeUniqueRef<Layout::InitialContainingBlock>(*this, Style::ComputedStyle::clone(this->style())))
     , m_layoutState(makeUniqueRef<Layout::LayoutState>(document, m_initialContainingBlock, Layout::LayoutState::Type::Primary, LayoutIntegration::layoutWithFormattingContextForBox, LayoutIntegration::formattingContextRootLogicalWidthForType, LayoutIntegration::formattingContextRootLogicalHeightForType, LayoutIntegration::layoutWithFormattingContextForBlockInInline))
     , m_selection(*this)
+    , m_documentState(documentState)
+    , m_pageSettings(pageSettings)
 {
+    m_layoutState->setCompatibilityMode(documentState.compatibilityMode);
+    m_layoutState->setPageSettings(pageSettings);
+
     // FIXME: We should find a way to enforce this at compile time.
     ASSERT(document.view());
 
@@ -101,7 +106,7 @@ RenderView::RenderView(Document& document, UniqueRef<Style::ComputedStyle>&& sty
 
     invalidateContentLogicalWidths(MarkingBehavior::OnlyThis);
     
-    setPositionState(PositionType::Absolute); // to 0,0 :)
+    setPositionState(Style::PositionType::Absolute); // to 0,0 :)
 
     ASSERT(isRenderView());
 }
@@ -115,26 +120,6 @@ void RenderView::willBeDestroyed()
 {
     invalidateLineLayout(InvalidationReason::InsertionOrRemoval);
     RenderBlockFlow::willBeDestroyed();
-}
-
-void RenderView::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderBlockFlow::styleDidChange(diff, oldStyle);
-
-    if (!oldStyle)
-        return;
-
-    bool writingModeChanged = writingMode().computedWritingMode() != oldStyle->writingMode().computedWritingMode();
-    bool directionChanged = writingMode().bidiDirection() != oldStyle->writingMode().bidiDirection();
-
-    if ((writingModeChanged || directionChanged) && multiColumnFlow()) {
-        if (frameView().pagination().mode != Pagination::Mode::Unpaginated)
-            updateColumnProgressionFromStyle(protect(style()));
-        updateStylesForColumnChildren(oldStyle);
-    }
-
-    if (directionChanged)
-        frameView().topContentDirectionDidChange();
 }
 
 RenderBox::LogicalExtentComputedValues RenderView::computeLogicalHeight(LayoutUnit logicalHeight, LayoutUnit) const
@@ -162,7 +147,7 @@ LayoutUnit RenderView::availableLogicalHeight(AvailableLogicalHeightType) const
     Ref frameView = this->frameView();
 #if PLATFORM(IOS_FAMILY)
     // Workaround for <rdar://problem/7166808>.
-    if (document().isPluginDocument() && frameView->useFixedLayout())
+    if (m_documentState.isPluginDocument() && frameView->useFixedLayout())
         return frameView->fixedLayoutSize().height();
 #endif
     if (auto pageAreaLogicalSize = printedPageAreaLogicalSize())
@@ -178,7 +163,7 @@ bool RenderView::isChildAllowed(const RenderObject& child, const Style::Computed
 void RenderView::layout()
 {
     StackStats::LayoutCheckPoint layoutCheckPoint;
-    if (!document().paginated())
+    if (!m_documentState.paginated)
         m_pageLogicalSize = { };
 
     if (shouldUsePrintingLayout()) {
@@ -221,9 +206,34 @@ void RenderView::layout()
 #endif
 }
 
-void RenderView::updateQuirksMode()
+void RenderView::setDocumentState(const RenderTreeDocumentState& documentState)
 {
-    m_layoutState->updateQuirksMode(protect(document()));
+    // The code that changes this state invalidates style, layout and painting as needed. For example
+    // Page::setDeviceScaleFactor invalidates style and layout for the whole page.
+    if (m_documentState == documentState)
+        return;
+    if (m_documentState.compatibilityMode != documentState.compatibilityMode)
+        m_layoutState->setCompatibilityMode(documentState.compatibilityMode);
+    bool pixelSnappingScaleFactorChanged = m_documentState.pixelSnappingScaleFactor != documentState.pixelSnappingScaleFactor;
+    m_documentState = documentState;
+
+    // A compositing update can run between the scale change and this transfer, snapping layer geometry
+    // to the old grid. Page::setPageScaleFactor does that with delegated scaling.
+    if (pixelSnappingScaleFactorChanged) {
+        Ref frameView = this->frameView();
+        frameView->setNeedsCompositingGeometryUpdate();
+        frameView->setDescendantsNeedUpdateBackingAndHierarchyTraversal();
+    }
+}
+
+void RenderView::setPageSettings(const RenderTreePageSettings& pageSettings)
+{
+    // A settings change is applied to the render tree by the code that schedules the update, for example with a
+    // full style rebuild. This only keeps the copy current.
+    if (m_pageSettings == pageSettings)
+        return;
+    m_pageSettings = pageSettings;
+    m_layoutState->setPageSettings(pageSettings);
 }
 
 void RenderView::updateInitialContainingBlockSize()
@@ -296,7 +306,7 @@ void RenderView::mapLocalToContainer(const RenderLayerModelObject* ancestorConta
     }
 }
 
-const RenderElement* RenderView::pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap& geometryMap) const
+CheckedPtr<const RenderElement> RenderView::pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap& geometryMap) const
 {
     // If a container was specified, and was not nullptr or the RenderView,
     // then we should have found it by now.
@@ -341,35 +351,34 @@ void RenderView::computeColumnCountAndWidth()
     setComputedColumnCountAndWidth(1, columnWidth);
 }
 
-RenderElement* RenderView::rendererForRootBackground() const
+CheckedPtr<RenderElement> RenderView::rendererForRootBackground() const
 {
-    auto* firstChild = this->firstChild();
-    if (!firstChild)
+    CheckedPtr documentRenderer = downcast<RenderElement>(this->firstChild());
+    if (!documentRenderer)
         return nullptr;
 
-    auto& documentRenderer = downcast<RenderElement>(*firstChild);
-    if (documentRenderer.hasBackground())
-        return &documentRenderer;
+    if (documentRenderer->hasBackground())
+        return documentRenderer;
 
     // We propagate the background only for HTML content.
-    if (!is<HTMLHtmlElement>(documentRenderer.element()))
-        return &documentRenderer;
+    if (!is<HTMLHtmlElement>(documentRenderer->element()))
+        return documentRenderer;
 
-    if (documentRenderer.shouldApplyAnyContainment())
+    if (documentRenderer->shouldApplyAnyContainment())
         return nullptr;
 
     if (RefPtr body = document().body()) {
-        if (auto* renderer = body->renderer()) {
+        if (CheckedPtr renderer = body->renderer()) {
             if (!renderer->shouldApplyAnyContainment())
                 return renderer;
         }
     }
-    return &documentRenderer;
+    return documentRenderer;
 }
 
 bool RenderView::shouldRepaint(const LayoutRect& rect) const
 {
-    return !printing() && !rect.isEmpty();
+    return !m_documentState.printing && !rect.isEmpty();
 }
 
 void RenderView::repaintRootContents()
@@ -428,7 +437,7 @@ void RenderView::repaintViewRectangle(const LayoutRect& repaintRect)
 
     Ref document = this->document();
     if (RefPtr ownerElement = document->ownerElement()) {
-        auto* ownerBox = ownerElement->renderBox();
+        CheckedPtr ownerBox = ownerElement->renderBox();
         if (!ownerBox)
             return;
 
@@ -453,7 +462,7 @@ void RenderView::repaintViewRectangle(const LayoutRect& repaintRect)
         return;
     }
 
-    frameView().addTrackedRepaintRect(snapRectToDevicePixels(repaintRect, document->deviceScaleFactor()));
+    frameView().addTrackedRepaintRect(snapRectToDevicePixels(repaintRect, m_documentState.deviceScaleFactor));
 
     if (m_accumulatedRepaintRegion)
         accumulateRepaintRect(enclosingRect, enclosingIntRect(viewRect));
@@ -523,7 +532,7 @@ auto RenderView::computeVisibleRectsInContainer(const RepaintRects& rects, const
     // then we should have found it by now.
     ASSERT_ARG(container, !container || container == this);
 
-    if (printing())
+    if (m_documentState.printing)
         return rects;
 
     auto adjustedRects = rects;
@@ -538,7 +547,7 @@ auto RenderView::computeVisibleRectsInContainer(const RepaintRects& rects, const
 
     // Apply our transform if we have one (because of full page zooming).
     if (!container && hasLayer() && layer()->transform())
-        adjustedRects.transform(*layer()->transform(), document().deviceScaleFactor());
+        adjustedRects.transform(*layer()->transform(), documentState().deviceScaleFactor);
 
     return adjustedRects;
 }
@@ -564,14 +573,10 @@ void RenderView::absoluteQuads(Vector<FloatQuad>& quads, bool* wasFixed) const
     quads.append(FloatRect(FloatPoint(), layer()->size()));
 }
 
-bool RenderView::printing() const
-{
-    SUPPRESS_UNCOUNTED_ARG return document().printing();
-}
 
 bool RenderView::shouldUsePrintingLayout() const
 {
-    if (!printing())
+    if (!m_documentState.printing)
         return false;
     return frameView().frame().shouldUsePrintingLayout();
 }
@@ -1011,12 +1016,19 @@ void RenderView::unregisterScrollStateQueryBox(const RenderBox& box)
 
 void RenderView::registerAnchor(const RenderBoxModelObject& renderer)
 {
-    m_anchors.add(renderer);
+    if (m_anchors.add(renderer).isNewEntry)
+        m_newlyRegisteredAnchors.add(renderer);
 }
 
 void RenderView::unregisterAnchor(const RenderBoxModelObject& renderer)
 {
     m_anchors.remove(renderer);
+    m_newlyRegisteredAnchors.remove(renderer);
+}
+
+SingleThreadWeakHashSet<const RenderBoxModelObject> RenderView::takeNewlyRegisteredAnchors()
+{
+    return std::exchange(m_newlyRegisteredAnchors, { });
 }
 
 void RenderView::registerPositionTryBox(const RenderBox& box)

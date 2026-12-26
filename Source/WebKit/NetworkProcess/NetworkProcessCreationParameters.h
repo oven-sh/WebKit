@@ -29,7 +29,9 @@
 #include "CacheModel.h"
 #include "SandboxExtension.h"
 #include "SecurityFlags.h"
+#include "WebsiteDataStoreParameters.h"
 #include <WebCore/Cookie.h>
+#include <WebCore/OrganizationStorageAccessPromptQuirk.h>
 #include <WebCore/ProcessIdentifier.h>
 #include <WebCore/RegistrableDomain.h>
 #include <wtf/Markable.h>
@@ -43,8 +45,6 @@
 #endif
 
 namespace WebKit {
-
-struct WebsiteDataStoreParameters;
 
 struct NetworkProcessCreationParameters {
     AuxiliaryProcessCreationParameters auxiliaryProcessParameters;
@@ -88,6 +88,9 @@ struct NetworkProcessCreationParameters {
 #endif
 #if HAVE(ENHANCED_SECURITY_LINKS)
     bool enableEnhancedSecurityLinks { false };
+#endif
+#if HAVE(SECURITY_OVERRIDES)
+    bool enableSecurityOverrides { false };
 #endif
     Vector<WebsiteDataStoreParameters> websiteDataStoreParameters;
     HashMap<WebCore::ProcessIdentifier, Vector<String>> allowedFilePaths;

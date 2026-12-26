@@ -34,14 +34,12 @@
 #import "CDMLogging.h"
 #import "CDMMediaCapability.h"
 #import "ContentKeyGroupFactoryAVFObjC.h"
-#import "ExceptionOr.h"
 #import "InitDataRegistry.h"
 #import "Logging.h"
 #import "MediaSampleAVFObjC.h"
 #import "MediaSessionManagerCocoa.h"
 #import "NotImplemented.h"
 #import "SharedBuffer.h"
-#import "TextDecoder.h"
 #import "WebAVContentKeyGroup.h"
 #import <AVFoundation/AVContentKeySession.h>
 #import <algorithm>
@@ -408,22 +406,22 @@ void CDMInstanceFairPlayStreamingAVFObjC::setStorageDirectory(const String& stor
         return;
     }
 
-    auto storagePath = FileSystem::pathByAppendingComponent(storageDirectory, "SecureStop.plist"_s);
+    String storagePath = FileSystem::pathByAppendingComponent(storageDirectory, "SecureStop.plist"_s);
 
-    auto fileType = FileSystem::fileTypeFollowingSymlinks(storageDirectory);
+    auto fileType = FileSystem::fileTypeFollowingSymlinks(storageDirectory.impl());
     if (!fileType) {
-        if (!FileSystem::makeAllDirectories(storageDirectory))
+        if (!FileSystem::makeAllDirectories(storageDirectory.impl()))
             return;
     } else if (*fileType != FileSystem::FileType::Directory) {
         String tempDirectory = FileSystem::createTemporaryDirectory(@"MediaKeys");
         if (tempDirectory.isNull())
             return;
 
-        auto tempStoragePath = FileSystem::pathByAppendingComponent(tempDirectory, FileSystem::pathFileName(storagePath));
-        if (!FileSystem::moveFile(storageDirectory, tempStoragePath))
+        auto tempStoragePath = FileSystem::pathByAppendingComponent(tempDirectory, FileSystem::pathFileName(storagePath.impl()));
+        if (!FileSystem::moveFile(storageDirectory.impl(), tempStoragePath))
             return;
 
-        if (!FileSystem::moveFile(tempDirectory, storageDirectory))
+        if (!FileSystem::moveFile(tempDirectory.impl(), storageDirectory.impl()))
             return;
     }
 
@@ -756,8 +754,9 @@ CDMKeyIDs CDMInstanceSessionFairPlayStreamingAVFObjC::keyIDs()
     return keyIDs;
 }
 
-void CDMInstanceSessionFairPlayStreamingAVFObjC::requestLicense(LicenseType licenseType, KeyGroupingStrategy keyGroupingStrategy, const String& initDataType, Ref<SharedBuffer>&& initData, LicenseCallback&& callback)
+void CDMInstanceSessionFairPlayStreamingAVFObjC::requestLicense(LicenseType licenseType, KeyGroupingStrategy keyGroupingStrategy, const String& initDataType, Ref<SharedBuffer>&& initDataMoveIn, LicenseCallback&& callback)
 {
+    const Ref initData = WTF::move(initDataMoveIn);
     if (!isLicenseTypeSupported(licenseType)) {
         ERROR_LOG(LOGIDENTIFIER, " false, licenseType \"", licenseType, "\" not supported");
         callback(SharedBuffer::create(), emptyString(), false, Failed);
@@ -808,7 +807,7 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
             callback(SharedBuffer::create(), emptyString(), false, Failed);
             return;
         }
-        auto psshString = base64EncodeToString(fairPlayPssh->makeContiguous()->span());
+        String psshString = base64EncodeToString(fairPlayPssh->makeContiguous()->span());
         initializationData = [NSJSONSerialization dataWithJSONObject:@{ @"pssh": psshString.createNSString().get() } options:NSJSONWritingPrettyPrinted error:nil];
     }
 #endif
@@ -835,26 +834,14 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     [m_session processContentKeyRequestWithIdentifier:identifier.get() initializationData:initializationData.get() options:options];
 }
 
-static bool isEqual(const SharedBuffer& data, const String& value)
+static bool isEqual(const SharedBuffer& data, ASCIILiteral value)
 {
-    auto arrayBuffer = data.tryCreateArrayBuffer();
-    if (!arrayBuffer)
-        return false;
-
-    auto exceptionOrDecoder = TextDecoder::create("utf8"_s, TextDecoder::Options());
-    if (exceptionOrDecoder.hasException())
-        return false;
-
-    Ref<TextDecoder> decoder = exceptionOrDecoder.releaseReturnValue();
-    auto stringOrException = decoder->decode(BufferSource(arrayBuffer.releaseNonNull()), TextDecoder::DecodeOptions());
-    if (stringOrException.hasException())
-        return false;
-
-    return stringOrException.returnValue() == value;
+    return equalSpans(data.span(), value.span8());
 }
 
-void CDMInstanceSessionFairPlayStreamingAVFObjC::updateLicense(const String&, LicenseType, Ref<SharedBuffer>&& responseData, LicenseUpdateCallback&& callback)
+void CDMInstanceSessionFairPlayStreamingAVFObjC::updateLicense(const String&, LicenseType, Ref<SharedBuffer>&& responseDataMoveIn, LicenseUpdateCallback&& callback)
 {
+    const Ref responseData = WTF::move(responseDataMoveIn);
     if (!m_expiredSessions.isEmpty() && isEqual(responseData, "acknowledged"_s)) {
         RefPtr certificate = m_instance->serverCertificate();
         RetainPtr storageURL = m_instance->storageURL();
@@ -941,7 +928,8 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::updateLicense(const String&, Li
             return;
         }
 
-        auto parseResponse = [&](Ref<JSON::Value>&& value) -> bool {
+        auto parseResponse = [&](Ref<JSON::Value>&& valueMoveIn) -> bool {
+            const Ref value = WTF::move(valueMoveIn);
             auto object = value->asObject();
             if (!object)
                 return false;
@@ -982,7 +970,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::updateLicense(const String&, Li
                 auto error = adoptNS([[NSError alloc] initWithDomain:@"org.webkit.eme" code:*errorCode userInfo:nil]);
                 [request processContentKeyResponseError:error.get()];
             } else if (hasPayload) {
-                auto payloadString = protect(payloadFindResults->value)->asString();
+                String payloadString = protect(payloadFindResults->value)->asString();
                 if (!payloadString)
                     return false;
                 auto payloadVector = base64Decode(payloadString);
@@ -1308,7 +1296,7 @@ void CDMInstanceSessionFairPlayStreamingAVFObjC::didProvideRequests(Vector<Retai
             auto entry = JSON::Object::create();
             auto& keyID = requestData.first;
             auto& payload = requestData.second;
-            entry->setString("keyID"_s, base64EncodeToString(keyID->makeContiguous()->span()));
+            entry->setString("keyID"_s, base64EncodeToString(protect(keyID)->makeContiguous()->span()));
             entry->setString("payload"_s, base64EncodeToString(span(payload.get())));
             requestJSON->pushObject(WTF::move(entry));
         }

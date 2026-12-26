@@ -41,9 +41,6 @@
 #include <wtf/Vector.h>
 #include <wtf/WeakPtr.h>
 
-// Workaround for rdar://162358154. StdlibExtras.swift uses this even without BACK_FORWARD_LIST_SWIFT.
-using SpanConstChar = std::span<const char>;
-
 #if ENABLE(BACK_FORWARD_LIST_SWIFT)
 
 // Workaround for rdar://162357139
@@ -83,6 +80,7 @@ inline WebKit::EnhancedSecurity frameProcessEnhancedSecurity(const WebKit::WebFr
 }
 
 void setFrameStateBackForwardItemIdentifier(WebKit::FrameState&, const WebCore::BackForwardItemIdentifier&);
+bool mergeFrameStateForSameDocumentNavigation(WebKit::FrameState& targetTree, WebKit::FrameState& updatedState, WebKit::WebProcessProxy&, WebKit::WebPageProxy&);
 
 // Workarounds for rdar://171011011
 void appendToBackForwardStateItems(Vector<WebKit::BackForwardListItemState>& items, const WebKit::WebBackForwardListItem& entry);

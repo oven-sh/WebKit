@@ -29,7 +29,10 @@
 
 #if ENABLE(ATTACHMENT_ELEMENT)
 
+#include "MessageSenderInlines.h"
 #include "WebPage.h"
+#include "WebPageProxyMessages.h"
+#include <WebCore/AttachmentIcon.h>
 
 namespace WebKit {
 
@@ -40,9 +43,9 @@ WebAttachmentElementClient::WebAttachmentElementClient(WebPage& page)
 {
 }
 
-void WebAttachmentElementClient::requestAttachmentIcon(const String& identifier, const WebCore::FloatSize& size)
+void WebAttachmentElementClient::requestAttachmentIcon(WebCore::AttachmentIconRequest&& request, CompletionHandler<void(WebCore::AttachmentIcon&&)>&& completionHandler)
 {
-    Ref { m_page.get() }->requestAttachmentIcon(identifier, size);
+    protect(m_page)->sendWithAsyncReply(Messages::WebPageProxy::RequestAttachmentIcon(WTF::move(request)), WTF::move(completionHandler));
 }
 
 } // namespace WebKit

@@ -256,7 +256,7 @@ void InspectorNetworkAgent::willSendRequest(ResourceLoaderIdentifier identifier,
     String targetId = request.initiatorIdentifier();
 
 
-    m_resourcesData->resourceCreated(requestId, loaderId, type);
+    m_resourcesData->resourceCreated(requestId.impl(), loaderId.impl(), type);
 
     for (auto& entry : m_extraRequestHeaders)
         request.setHTTPHeaderField(entry.key, entry.value);
@@ -266,7 +266,7 @@ void InspectorNetworkAgent::willSendRequest(ResourceLoaderIdentifier identifier,
     RefPtr document = loader && loader->frame() ? loader->frame()->document() : nullptr;
     auto initiatorObject = buildInitiatorObject(document, &request);
 
-    auto& url = loader ? loader->url().string() : request.url().string();
+    String url = loader ? loader->url().string() : request.url().string();
     std::optional<Inspector::Protocol::Page::ResourceType> typePayload;
     if (type != ResourceType::Other)
         typePayload = protocolResourceType;
@@ -359,11 +359,11 @@ void InspectorNetworkAgent::didReceiveResponse(ResourceLoaderIdentifier identifi
     if (cachedResource) {
         // Use mime type from cached resource in case the one in response is empty.
         if (resourceResponse && response.mimeType().isEmpty())
-            resourceResponse->setString("mimeType"_s, cachedResource->response().mimeType());
-        m_resourcesData->addCachedResource(requestId, cachedResource);
+            resourceResponse->setString("mimeType"_s, cachedResource->response().mimeType().impl());
+        m_resourcesData->addCachedResource(requestId.impl(), cachedResource);
     }
 
-    Inspector::ResourceType type = m_resourcesData->resourceType(requestId);
+    Inspector::ResourceType type = m_resourcesData->resourceType(requestId.impl());
     Inspector::ResourceType newType = cachedResource ? ResourceUtilities::inspectorResourceType(*cachedResource) : type;
 
     // FIXME: ResourceType::XHR is returned for CachedResource::Type::RawResource, it should be ResourceType::Other unless it truly is an XHR.
@@ -373,22 +373,23 @@ void InspectorNetworkAgent::didReceiveResponse(ResourceLoaderIdentifier identifi
     
     // FIXME: <webkit.org/b/216125> 304 Not Modified responses for XHR/Fetch do not have all their information from the cache.
     if (isNotModified && (type == ResourceType::XHR || type == ResourceType::Fetch) && (!cachedResource || !cachedResource->encodedSize())) {
-        if (auto previousResourceData = m_resourcesData->dataForURL(response.url().string()); previousResourceData && previousResourceData->hasContent()) {
-            m_resourcesData->setResourceContent(requestId, previousResourceData->content(), previousResourceData->base64Encoded());
+        if (auto previousResourceData = m_resourcesData->dataForURL(protect(response.url().string())); previousResourceData && previousResourceData->hasContent()) {
+            // Take a reference to the content: making room for it can evict previousResourceData and clear its content.
+            m_resourcesData->setResourceContent(requestId.impl(), RefPtr { previousResourceData->content() }, previousResourceData->base64Encoded());
 
             resourceResponse->setString("mimeType"_s, previousResourceData->mimeType());
 
             resourceResponse->setInteger("status"_s, previousResourceData->httpStatusCode());
             resourceResponse->setString("statusText"_s, previousResourceData->httpStatusText());
 
-            resourceResponse->setString("source"_s, Inspector::Protocol::Helpers::getEnumConstantValue(Inspector::Protocol::Network::Response::Source::DiskCache));
+            resourceResponse->setString("source"_s, Inspector::Protocol::Helpers::getEnumConstantValue(Inspector::Protocol::Network::Response::Source::DiskCache).impl());
         }
     }
 
     Inspector::Protocol::Network::FrameId frameId = frameIdentifier(loader);
     Inspector::Protocol::Network::LoaderId loaderId = loaderIdentifier(loader);
 
-    m_resourcesData->responseReceived(requestId, frameId, response, type, shouldForceBufferingNetworkResourceData());
+    m_resourcesData->responseReceived(requestId.impl(), frameId.impl(), response, type, shouldForceBufferingNetworkResourceData());
 
     m_frontendDispatcher->responseReceived(requestId, frameId, loaderId, timestamp(), ResourceUtilities::resourceTypeToProtocol(type), resourceResponse.releaseNonNull());
 
@@ -406,13 +407,13 @@ void InspectorNetworkAgent::didReceiveData(ResourceLoaderIdentifier identifier, 
     String requestId = requestIdentifier(identifier);
 
     if (data) {
-        NetworkResourcesData::ResourceData const* resourceData = m_resourcesData->maybeAddResourceData(requestId, *data);
+        NetworkResourcesData::ResourceData const* resourceData = m_resourcesData->maybeAddResourceData(requestId.impl(), *data);
 
         // For a synchronous XHR, if we didn't add data then we can apply it here as base64 encoded content.
         // Often the data is text and we would have a decoder, but for non-text we won't have a decoder.
         // Sync XHRs may not have a cached resource, while non-sync XHRs usually transfer data over on completion.
         if (m_loadingXHRSynchronously && resourceData && !resourceData->hasBufferedData() && !resourceData->cachedResource())
-            m_resourcesData->setResourceContent(requestId, base64EncodeToString(data->span()), true);
+            m_resourcesData->setResourceContent(requestId.impl(), base64EncodeToString(data->span()).get(), true);
     }
 
     m_frontendDispatcher->dataReceived(requestId, timestamp(), expectedDataLength, encodedDataLength);
@@ -430,13 +431,13 @@ void InspectorNetworkAgent::didFinishLoading(ResourceLoaderIdentifier identifier
         elapsedFinishTime = timestamp();
 
     String requestId = requestIdentifier(identifier);
-    if (loader && loader->frameLoader() && m_resourcesData->resourceType(requestId) == ResourceType::Document)
-        m_resourcesData->addResourceSharedBuffer(requestId, protect(loader->frameLoader()->documentLoader())->mainResourceData(), protect(loader->frame()->document())->encoding());
+    if (loader && loader->frameLoader() && m_resourcesData->resourceType(requestId.impl()) == ResourceType::Document)
+        m_resourcesData->addResourceSharedBuffer(requestId.impl(), protect(loader->frameLoader()->documentLoader())->mainResourceData(), StringImpl::createOrNull(protect(loader->frame()->document())->encoding()));
 
-    m_resourcesData->loadingFinished(requestId);
+    m_resourcesData->loadingFinished(requestId.impl());
 
     String sourceMappingURL;
-    NetworkResourcesData::ResourceData const* resourceData = m_resourcesData->data(requestId);
+    NetworkResourcesData::ResourceData const* resourceData = m_resourcesData->data(requestId.impl());
     if (resourceData && resourceData->cachedResource())
         sourceMappingURL = ResourceUtilities::sourceMapURLForResource(protect(resourceData->cachedResource()));
 
@@ -459,17 +460,17 @@ void InspectorNetworkAgent::didFailLoading(ResourceLoaderIdentifier identifier, 
 
     String requestId = requestIdentifier(identifier);
     m_documentRequestIdentifiers.remove(identifier);
-    m_resourcesData->loadingFailed(requestId);
+    m_resourcesData->loadingFailed(requestId.impl());
 
     if (loadWillContinueInAnotherProcess == LoadWillContinueInAnotherProcess::Yes)
         return;
 
-    if (loader && m_resourcesData->resourceType(requestId) == ResourceType::Document) {
+    if (loader && m_resourcesData->resourceType(requestId.impl()) == ResourceType::Document) {
         RefPtr frame = loader->frame();
         if (frame && frame->loader().documentLoader() && frame->document()) {
-            m_resourcesData->addResourceSharedBuffer(requestId,
+            m_resourcesData->addResourceSharedBuffer(requestId.impl(),
                 protect(frame->loader().documentLoader())->mainResourceData(),
-                protect(frame->document())->encoding());
+                StringImpl::createOrNull(protect(frame->document())->encoding()));
         }
     }
 
@@ -487,7 +488,7 @@ void InspectorNetworkAgent::didLoadResourceFromMemoryCache(DocumentLoader* loade
     Inspector::Protocol::Network::LoaderId loaderId = loaderIdentifier(loader);
     Inspector::Protocol::Network::FrameId frameId = frameIdentifier(loader);
 
-    m_resourcesData->resourceCreated(requestId, loaderId, resource);
+    m_resourcesData->resourceCreated(requestId.impl(), loaderId.impl(), resource);
 
     auto initiatorObject = buildInitiatorObject(protect(loader->frame() ? loader->frame()->document() : nullptr), &protect(resource)->resourceRequest());
 
@@ -500,21 +501,21 @@ void InspectorNetworkAgent::didLoadResourceFromMemoryCache(DocumentLoader* loade
 
 void InspectorNetworkAgent::setInitialScriptContent(ResourceLoaderIdentifier identifier, const String& sourceString)
 {
-    m_resourcesData->setResourceContent(IdentifiersFactory::requestId(identifier.toUInt64()), sourceString);
+    m_resourcesData->setResourceContent(IdentifiersFactory::requestId(identifier.toUInt64()).impl(), sourceString.impl());
 }
 
 void InspectorNetworkAgent::didReceiveScriptResponse(ResourceLoaderIdentifier identifier)
 {
-    m_resourcesData->setResourceType(IdentifiersFactory::requestId(identifier.toUInt64()), ResourceType::Script);
+    m_resourcesData->setResourceType(IdentifiersFactory::requestId(identifier.toUInt64()).impl(), ResourceType::Script);
 }
 
 void InspectorNetworkAgent::didReceiveThreadableLoaderResponse(ResourceLoaderIdentifier identifier, DocumentThreadableLoader& documentThreadableLoader)
 {
     String initiatorType = documentThreadableLoader.options().initiatorType;
     if (initiatorType == cachedResourceRequestInitiatorTypes().fetch)
-        m_resourcesData->setResourceType(IdentifiersFactory::requestId(identifier.toUInt64()), ResourceType::Fetch);
+        m_resourcesData->setResourceType(IdentifiersFactory::requestId(identifier.toUInt64()).impl(), ResourceType::Fetch);
     else if (initiatorType == cachedResourceRequestInitiatorTypes().xmlhttprequest)
-        m_resourcesData->setResourceType(IdentifiersFactory::requestId(identifier.toUInt64()), ResourceType::XHR);
+        m_resourcesData->setResourceType(IdentifiersFactory::requestId(identifier.toUInt64()).impl(), ResourceType::XHR);
 }
 
 void InspectorNetworkAgent::willLoadXHRSynchronously()
@@ -529,7 +530,7 @@ void InspectorNetworkAgent::didLoadXHRSynchronously()
 
 void InspectorNetworkAgent::willDestroyCachedResource(CachedResource& cachedResource)
 {
-    Vector<String> requestIds = m_resourcesData->removeCachedResource(&cachedResource);
+    auto requestIds = m_resourcesData->removeCachedResource(&cachedResource);
     if (!requestIds.size())
         return;
 
@@ -539,7 +540,7 @@ void InspectorNetworkAgent::willDestroyCachedResource(CachedResource& cachedReso
         return;
 
     for (auto& id : requestIds)
-        m_resourcesData->setResourceContent(id, content, base64Encoded);
+        m_resourcesData->setResourceContent(id, content.impl(), base64Encoded);
 }
 
 void InspectorNetworkAgent::willRecalculateStyle()
@@ -724,22 +725,24 @@ void InspectorNetworkAgent::continuePendingResponses()
     m_pendingInterceptResponses.clear();
 }
 
-Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::setExtraHTTPHeaders(Ref<JSON::Object>&& headers)
+Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::setExtraHTTPHeaders(Ref<JSON::Object>&& headersMoveIn)
 {
+    const Ref headers = WTF::move(headersMoveIn);
     m_extraRequestHeaders.clear();
 
     for (auto& entry : headers.get()) {
-        auto stringValue = protect(entry.value)->asString();
-        if (!!stringValue)
-            m_extraRequestHeaders.set(entry.key, stringValue);
+        String stringValue = protect(entry.value)->asString();
+        if (!stringValue.isNull())
+            m_extraRequestHeaders.set(entry.key.get(), stringValue);
     }
 
     return { };
 }
 
-void InspectorNetworkAgent::getResponseBody(const Inspector::Protocol::Network::RequestId& requestId, Ref<GetResponseBodyCallback>&& callback)
+void InspectorNetworkAgent::getResponseBody(const Inspector::Protocol::Network::RequestId& requestId, Ref<GetResponseBodyCallback>&& callbackMoveIn)
 {
-    NetworkResourcesData::ResourceData const* resourceData = m_resourcesData->data(requestId);
+    const Ref callback = WTF::move(callbackMoveIn);
+    NetworkResourcesData::ResourceData const* resourceData = m_resourcesData->data(requestId.impl());
     if (!resourceData) {
         callback->sendFailure("Missing resource for given requestId"_s);
         return;
@@ -755,7 +758,7 @@ void InspectorNetworkAgent::getResponseBody(const Inspector::Protocol::Network::
         return;
     }
 
-    if (resourceData->buffer() && !resourceData->textEncodingName().isNull()) {
+    if (resourceData->buffer() && resourceData->textEncodingName()) {
         String body;
         if (ResourceUtilities::sharedBufferContent(resourceData->buffer(), resourceData->textEncodingName(), false, &body)) {
             callback->sendSuccess(body, false);
@@ -789,8 +792,9 @@ Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::setClearResource
     return { };
 }
 
-void InspectorNetworkAgent::loadResource(const Inspector::Protocol::Network::FrameId& frameId, const String& urlString, Ref<LoadResourceCallback>&& callback)
+void InspectorNetworkAgent::loadResource(const Inspector::Protocol::Network::FrameId& frameId, const String& urlString, Ref<LoadResourceCallback>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     Inspector::Protocol::ErrorString errorString;
     RefPtr context = scriptExecutionContext(errorString, frameId);
     if (!context) {
@@ -807,9 +811,10 @@ void InspectorNetworkAgent::loadResource(const Inspector::Protocol::Network::Fra
     });
 }
 
-void InspectorNetworkAgent::getSerializedCertificate(const Inspector::Protocol::Network::RequestId& requestId, Ref<GetSerializedCertificateCallback>&& callback)
+void InspectorNetworkAgent::getSerializedCertificate(const Inspector::Protocol::Network::RequestId& requestId, Ref<GetSerializedCertificateCallback>&& callbackMoveIn)
 {
-    auto* resourceData = m_resourcesData->data(requestId);
+    const Ref callback = WTF::move(callbackMoveIn);
+    auto* resourceData = m_resourcesData->data(requestId.impl());
     if (!resourceData) {
         callback->sendFailure("Missing resource for given requestId"_s);
         return;
@@ -844,8 +849,9 @@ static JSC::JSValue webSocketAsScriptValue(JSC::JSGlobalObject& state, WebSocket
     return toJS(&state, deprecatedGlobalObjectForPrototype(&state), webSocket);
 }
 
-void InspectorNetworkAgent::resolveWebSocket(const Inspector::Protocol::Network::RequestId& requestId, const String& objectGroup, Ref<ResolveWebSocketCallback>&& callback)
+void InspectorNetworkAgent::resolveWebSocket(const Inspector::Protocol::Network::RequestId& requestId, const String& objectGroup, Ref<ResolveWebSocketCallback>&& callbackMoveIn)
 {
+    const Ref callback = WTF::move(callbackMoveIn);
     RefPtr webSocket = webSocketForRequestId(requestId);
     if (!webSocket) {
         callback->sendFailure("Missing web socket for given requestId"_s);
@@ -929,8 +935,9 @@ Inspector::Protocol::ErrorStringOr<Ref<Inspector::Protocol::Runtime::RemoteObjec
 
 namespace WebCore {
 
-void InspectorNetworkAgent::setInterceptionEnabled(bool enabled, Ref<SetInterceptionEnabledCallback>&& callback)
+void InspectorNetworkAgent::setInterceptionEnabled(bool enabled, Ref<SetInterceptionEnabledCallback>&& callbackMoveIn)
 {
+    const Ref callback = WTF::move(callbackMoveIn);
     if (m_interceptionEnabled == enabled) {
         callback->sendFailure(m_interceptionEnabled ? "Interception already enabled"_s : "Interception already disabled"_s);
         return;
@@ -946,8 +953,9 @@ void InspectorNetworkAgent::setInterceptionEnabled(bool enabled, Ref<SetIntercep
     callback->sendSuccess();
 }
 
-void InspectorNetworkAgent::addInterception(const String& url, Inspector::Protocol::Network::NetworkStage networkStage, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, Ref<AddInterceptionCallback>&& callback)
+void InspectorNetworkAgent::addInterception(const String& url, Inspector::Protocol::Network::NetworkStage networkStage, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, Ref<AddInterceptionCallback>&& callbackMoveIn)
 {
+    const Ref callback = WTF::move(callbackMoveIn);
     Intercept intercept;
     intercept.url = url;
     if (caseSensitive)
@@ -964,8 +972,9 @@ void InspectorNetworkAgent::addInterception(const String& url, Inspector::Protoc
     callback->sendSuccess();
 }
 
-void InspectorNetworkAgent::removeInterception(const String& url, Inspector::Protocol::Network::NetworkStage networkStage, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, Ref<RemoveInterceptionCallback>&& callback)
+void InspectorNetworkAgent::removeInterception(const String& url, Inspector::Protocol::Network::NetworkStage networkStage, std::optional<bool>&& caseSensitive, std::optional<bool>&& isRegex, Ref<RemoveInterceptionCallback>&& callbackMoveIn)
 {
+    const Ref callback = WTF::move(callbackMoveIn);
     Intercept intercept;
     intercept.url = url;
     if (caseSensitive)
@@ -1078,20 +1087,20 @@ Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptWithReq
         return makeUnexpected("Unable to intercept request, it has already been processed"_s);
 
     ResourceRequest request = loader->request();
-    if (!!url)
-        request.setURL(URL({ }, url));
-    if (!!method)
+    if (!url.isNull())
+        request.setURL(URL({ }, url.impl()));
+    if (!method.isNull())
         request.setHTTPMethod(method);
     if (headers) {
         HTTPHeaderMap explicitHeaders;
         for (auto& [key, value] : *headers) {
-            auto headerValue = protect(value)->asString();
-            if (!!headerValue)
-                explicitHeaders.add(key, headerValue);
+            String headerValue = protect(value)->asString();
+            if (!headerValue.isNull())
+                explicitHeaders.add(key.get(), headerValue);
         }
         request.setHTTPHeaderFields(WTF::move(explicitHeaders));
     }
-    if (!!postData) {
+    if (!postData.isNull()) {
         auto buffer = base64Decode(postData);
         if (!buffer)
             return makeUnexpected("Unable to decode given postData"_s);
@@ -1104,8 +1113,9 @@ Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptWithReq
     return { };
 }
 
-Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptWithResponse(const Inspector::Protocol::Network::RequestId& requestId, const String& content, bool base64Encoded, const String& mimeType, std::optional<int>&& status, const String& statusText, RefPtr<JSON::Object>&& headers)
+Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptWithResponse(const Inspector::Protocol::Network::RequestId& requestId, const String& content, bool base64Encoded, const String& mimeType, std::optional<int>&& status, const String& statusText, RefPtr<JSON::Object>&& headersMoveIn)
 {
+    const RefPtr headers = WTF::move(headersMoveIn);
     auto pendingInterceptResponse = m_pendingInterceptResponses.take(requestId);
     if (!pendingInterceptResponse)
         return makeUnexpected("Missing pending intercept response for given requestId"_s);
@@ -1115,19 +1125,22 @@ Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptWithRes
 
     if (status)
         overrideResponse.setHTTPStatusCode(*status);
-    if (!!statusText)
+    if (!statusText.isNull())
         overrideResponse.setHTTPStatusText(String { statusText });
-    if (!!mimeType)
+    if (!mimeType.isNull()) {
         overrideResponse.setMimeType(extractMIMETypeFromMediaType(mimeType));
+        if (auto charset = extractCharsetFromMediaType(mimeType); !charset.isEmpty())
+            overrideResponse.setTextEncodingName(charset.toString());
+    }
     if (headers) {
         HTTPHeaderMap explicitHeaders;
         for (auto& header : *headers) {
-            auto headerValue = protect(header.value)->asString();
-            if (!!headerValue)
-                explicitHeaders.add(header.key, headerValue);
+            String headerValue = protect(header.value)->asString();
+            if (!headerValue.isNull())
+                explicitHeaders.add(header.key.get(), headerValue);
         }
         overrideResponse.setHTTPHeaderFields(WTF::move(explicitHeaders));
-        overrideResponse.setHTTPHeaderField(HTTPHeaderName::ContentType, overrideResponse.mimeType());
+        overrideResponse.setHTTPHeaderField(HTTPHeaderName::ContentType, mimeType.isNull() ? overrideResponse.mimeType() : mimeType);
     }
 
     RefPtr<FragmentedSharedBuffer> overrideData;
@@ -1145,8 +1158,9 @@ Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptWithRes
     return { };
 }
 
-Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptRequestWithResponse(const Inspector::Protocol::Network::RequestId& requestId, const String& content, bool base64Encoded, const String& mimeType, int status, const String& statusText, Ref<JSON::Object>&& headers)
+Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptRequestWithResponse(const Inspector::Protocol::Network::RequestId& requestId, const String& content, bool base64Encoded, const String& mimeType, int status, const String& statusText, Ref<JSON::Object>&& headersMoveIn)
 {
+    const Ref headers = WTF::move(headersMoveIn);
     auto pendingRequest = m_pendingInterceptRequests.take(requestId);
     if (!pendingRequest)
         return makeUnexpected("Missing pending intercept request for given requestId"_s);
@@ -1167,18 +1181,18 @@ Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptRequest
         data = SharedBuffer::create(utf8Bytes(content));
 
     // Mimic data URL load behavior - report didReceiveResponse & didFinishLoading.
-    ResourceResponse response(URL { protect(pendingRequest->m_loader)->url() }, String { mimeType }, data->size(), String());
+    auto response = ResourceResponse::responseForMIMEType(URL { protect(pendingRequest->m_loader)->url() }, mimeType, data->size(), String());
     response.setSource(ResourceResponse::Source::InspectorOverride);
     response.setHTTPStatusCode(status);
     response.setHTTPStatusText(String { statusText });
     HTTPHeaderMap explicitHeaders;
     for (auto& header : headers.get()) {
-        auto headerValue = protect(header.value)->asString();
-        if (!!headerValue)
-            explicitHeaders.add(header.key, headerValue);
+        String headerValue = protect(header.value)->asString();
+        if (!headerValue.isNull())
+            explicitHeaders.add(header.key.get(), headerValue);
     }
     response.setHTTPHeaderFields(WTF::move(explicitHeaders));
-    response.setHTTPHeaderField(HTTPHeaderName::ContentType, response.mimeType());
+    response.setHTTPHeaderField(HTTPHeaderName::ContentType, mimeType);
     loader->didReceiveResponse(WTF::move(response), [loader, buffer = data.releaseNonNull()]() {
         if (loader->reachedTerminalState())
             return;
@@ -1221,7 +1235,7 @@ Inspector::Protocol::ErrorStringOr<void> InspectorNetworkAgent::interceptRequest
     if (loader->reachedTerminalState())
         return makeUnexpected("Unable to abort request, it has already been processed"_s);
 
-    addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::Network, MessageType::Log, MessageLevel::Info, makeString("Web Inspector blocked "_s, loader->url().string(), " from loading"_s), loader->identifier() ? loader->identifier()->toUInt64() : 0));
+    addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(MessageSource::Network, MessageType::Log, MessageLevel::Info, makeString("Web Inspector blocked "_s, protect(loader->url().string()), " from loading"_s), loader->identifier() ? loader->identifier()->toUInt64() : 0));
 
     loader->didFail(ResourceError(InspectorNetworkAgent::errorDomain(), 0, loader->url(), "Blocked by Web Inspector"_s, toResourceErrorType(errorType)));
     return { };
@@ -1275,7 +1289,7 @@ void InspectorNetworkAgent::searchOtherRequests(const JSC::Yarr::RegularExpressi
 {
     Vector<NetworkResourcesData::ResourceData*> resources = m_resourcesData->resources();
     for (auto* resourceData : resources) {
-        if (resourceData->url().isNull())
+        if (!resourceData->url())
             continue;
         // Skip resources already reported by the page agent's cached-resource search to avoid duplicate results.
         if (alreadySearchedURLs.contains(resourceData->url()))
@@ -1290,7 +1304,7 @@ void InspectorNetworkAgent::searchOtherRequests(const JSC::Yarr::RegularExpressi
 
 void InspectorNetworkAgent::searchInRequest(Inspector::Protocol::ErrorString& errorString, const Inspector::Protocol::Network::RequestId& requestId, const String& query, bool caseSensitive, bool isRegex, RefPtr<JSON::ArrayOf<Inspector::Protocol::GenericTypes::SearchMatch>>& results)
 {
-    NetworkResourcesData::ResourceData const* resourceData = m_resourcesData->data(requestId);
+    NetworkResourcesData::ResourceData const* resourceData = m_resourcesData->data(requestId.impl());
     if (!resourceData) {
         errorString = "Missing resource for given requestId"_s;
         return;
@@ -1307,7 +1321,7 @@ void InspectorNetworkAgent::searchInRequest(Inspector::Protocol::ErrorString& er
 void InspectorNetworkAgent::mainFrameNavigated(DocumentLoader& loader)
 {
     if (m_clearResourceDataOnNavigate)
-        m_resourcesData->clear(loaderIdentifier(&loader));
+        m_resourcesData->clear(loaderIdentifier(&loader).releaseImpl());
 }
 
 } // namespace WebCore

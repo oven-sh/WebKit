@@ -13,8 +13,8 @@
 #include "common/debug.h"
 #include "common/unsafe_buffers.h"
 #include "libANGLE/renderer/Format.h"
-#include "libANGLE/renderer/load_functions_table.h"
 #include "libANGLE/renderer/metal/DisplayMtl.h"
+#include "libANGLE/renderer/renderer_utils.h"
 
 namespace rx
 {
@@ -159,7 +159,15 @@ bool Format::needConversion(angle::FormatID srcFormatId) const
         // WebGL allows unswizzled mapping when swizzling is not available. No need to convert.
         return false;
     }
-    return srcFormatId != actualFormatId;
+    // The texels of an sRGB format hold sRGB encoded values, and uploads store the data as is
+    // (OpenGL ES 3.0 section 3.8.16). Data in the layout of the stored format needs no conversion,
+    // whether its format is the linear or the sRGB one, such as GL_RGBA / GL_UNSIGNED_BYTE data
+    // for GL_SRGB8_ALPHA8.
+    auto linearFormat = [](angle::FormatID formatId) {
+        const angle::FormatID linearFormatId = ConvertToLinear(formatId);
+        return linearFormatId != angle::FormatID::NONE ? linearFormatId : formatId;
+    };
+    return linearFormat(srcFormatId) != linearFormat(actualFormatId);
 }
 
 bool Format::isViewCompatible(const Format &srcFormat) const
@@ -230,13 +238,6 @@ angle::Result FormatTable::initialize(const DisplayMtl *display)
 
         mPixelFormatTable[i].init(display, formatId);
         mPixelFormatTable[i].caps = mNativePixelFormatCapsTable[mPixelFormatTable[i].metalFormat];
-
-        if (mPixelFormatTable[i].actualFormatId != mPixelFormatTable[i].intendedFormatId)
-        {
-            mPixelFormatTable[i].textureLoadFunctions = angle::GetLoadFunctionsMap(
-                mPixelFormatTable[i].intendedAngleFormat().glInternalFormat,
-                mPixelFormatTable[i].actualFormatId);
-        }
 
         mVertexFormatTables[0][i].init(formatId, false);
         mVertexFormatTables[1][i].init(formatId, true);

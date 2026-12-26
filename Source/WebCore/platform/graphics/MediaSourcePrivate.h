@@ -43,7 +43,7 @@
 
 namespace WebCore {
 
-class ContentType;
+class MIMEType;
 class MediaPlayerPrivateInterface;
 class SourceBufferPrivate;
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA)
@@ -92,7 +92,7 @@ public:
     virtual bool timeIsProgressing() const;
 
     virtual constexpr MediaPlatformType platformType() const = 0;
-    virtual AddStatus addSourceBuffer(const ContentType&, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>&) = 0;
+    virtual AddStatus addSourceBuffer(const MIMEType&, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>&) = 0;
     virtual void removeSourceBuffer(SourceBufferPrivate&);
     Vector<Ref<SourceBufferPrivate>> sourceBuffers() const;
     void sourceBufferPrivateDidChangeActiveState(SourceBufferPrivate&, bool active);
@@ -243,17 +243,17 @@ template<typename Type> struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::MediaSourcePrivate::AddStatus> {
-    static String toString(const WebCore::MediaSourcePrivate::AddStatus status)
+    static RefPtr<StringImpl> toString(const WebCore::MediaSourcePrivate::AddStatus status)
     {
-        return convertEnumerationToString(status);
+        return convertEnumerationToString(status).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::MediaSourcePrivate::EndOfStreamStatus> {
-    static String toString(const WebCore::MediaSourcePrivate::EndOfStreamStatus status)
+    static RefPtr<StringImpl> toString(const WebCore::MediaSourcePrivate::EndOfStreamStatus status)
     {
-        return convertEnumerationToString(status);
+        return convertEnumerationToString(status).releaseImpl();
     }
 };
 

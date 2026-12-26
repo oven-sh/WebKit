@@ -88,6 +88,8 @@ NODELETE static void prepareConfiguration(webrtc::PeerConnectionInterface::RTCCo
 RefPtr<LibWebRTCMediaEndpoint> LibWebRTCMediaEndpoint::create(RTCPeerConnection& peerConnection, LibWebRTCProvider& client, Document& document, webrtc::PeerConnectionInterface::RTCConfiguration&& configuration, bool shouldEnableServiceClass)
 {
     prepareConfiguration(configuration);
+    if (document.settings().webRTCPostQuantumKeyAgreementEnabled())
+        configuration.crypto_options.ephemeral_key_exchange_cipher_groups.AddFirst(webrtc::CryptoOptions::EphemeralKeyExchangeCipherGroups::kX25519_MLKEM768);
 
     client.setUseL4S(document.settings().webRTCL4SEnabled());
     client.setUseWebCoreVideoDecoder(document.settings().webRTCWebCoreVideoDecoderEnabled());
@@ -159,6 +161,7 @@ bool LibWebRTCMediaEndpoint::setConfiguration(webrtc::PeerConnectionInterface::R
 
     auto oldConfiguration = m_backend->GetConfiguration();
     configuration.certificates = oldConfiguration.certificates;
+    configuration.crypto_options.ephemeral_key_exchange_cipher_groups = oldConfiguration.crypto_options.ephemeral_key_exchange_cipher_groups;
     return m_backend->SetConfiguration(WTF::move(configuration)).ok();
 }
 
@@ -306,8 +309,8 @@ webrtc::scoped_refptr<LibWebRTCStatsCollector> LibWebRTCMediaEndpoint::createSta
         if (protectedThis->isStopped())
             return;
 
-        ActiveDOMObject::queueTaskKeepingObjectAlive(protect(protectedThis->m_peerConnectionBackend->connection()).get(), TaskSource::Networking, [promise = WTF::move(promise), rtcReport = WTF::move(rtcReport), trackIds = protectedThis->m_peerConnectionBackend->trackIds()](auto&) mutable {
-            promise->resolve<IDLInterface<RTCStatsReport>>(LibWebRTCStatsCollector::createReport(WTF::move(rtcReport), WTF::move(trackIds)));
+        ActiveDOMObject::queueTaskKeepingObjectAlive(protect(protectedThis->m_peerConnectionBackend->connection()).get(), TaskSource::Networking, [promise = WTF::move(promise), rtcReport = WTF::move(rtcReport), trackIds = protectedThis->m_peerConnectionBackend->trackIds()](auto& connection) mutable {
+            promise->resolve<IDLInterface<RTCStatsReport>>(LibWebRTCStatsCollector::createReport(WTF::move(rtcReport), WTF::move(trackIds), Performance::timeResolution(protect(connection.scriptExecutionContext()).get())));
         });
     });
 }
@@ -379,7 +382,7 @@ void LibWebRTCMediaEndpoint::collectTransceivers(Vector<Ref<RTCRtpTransceiver>>&
         peerConnectionBackend->addInternalTransceiver(makeUniqueRef<LibWebRTCRtpTransceiverBackend>(toRef(WTF::move(rtcTransceiver))), rtcReceiver->media_type() == webrtc::MediaType::AUDIO ? RealtimeMediaSource::Type::Audio : RealtimeMediaSource::Type::Video);
     }
 
-    for (auto& transceiver : borrow(currentTransceivers))
+    for (Ref transceiver : borrow(currentTransceivers))
         peerConnectionBackend->removeTransceiver(transceiver);
 }
 
@@ -782,10 +785,9 @@ Vector<Ref<MediaStream>> LibWebRTCMediaEndpoint::mediaStreamsFromRTCStreamIds(co
 {
     Ref document = downcast<Document>(*m_peerConnectionBackend->connection().scriptExecutionContext());
     return WTF::map(receiverStreamIds, [this, &document](auto& id) {
-        auto addResult = m_remoteStreamsById.ensure(id, [id, &document]() {
+        return m_remoteStreamsById.ensure(id, [id, &document] {
             return MediaStream::create(document, MediaStreamPrivate::create(document->logger(), { }, String(id)), MediaStream::AllowEventTracks::Yes);
-        });
-        return addResult.iterator->value;
+        }).iterator->value;
     });
 }
 
@@ -853,11 +855,11 @@ public:
     {
     }
 
-    String toJSONString() const
+    RefPtr<StringImpl> toJSONString() const
     {
         if (m_jsonString.isNull())
             m_jsonString = String::fromLatin1(m_stats.ToJson().c_str());
-        return m_jsonString;
+        return m_jsonString.impl();
     }
 
 private:
@@ -962,9 +964,9 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::RTCStatsLogger> {
-    static String toString(const WebCore::RTCStatsLogger& logger)
+    static RefPtr<StringImpl> toString(const WebCore::RTCStatsLogger& logger)
     {
-        return String(logger.toJSONString());
+        return logger.toJSONString();
     }
 };
 

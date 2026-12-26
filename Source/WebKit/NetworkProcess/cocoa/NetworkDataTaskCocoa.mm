@@ -51,6 +51,7 @@
 #import <WebCore/ResourceRequest.h>
 #import <WebCore/SecurityOrigin.h>
 #import <WebCore/TimingAllowOrigin.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <pal/spi/cocoa/NetworkSPI.h>
 #import <wtf/BlockPtr.h>
@@ -174,7 +175,7 @@ void NetworkDataTaskCocoa::applySniffingPoliciesAndBindRequestToInferfaceIfNeede
 #endif
 
     if (!shouldContentSniff)
-        [mutableRequest _setProperty:@NO forKey:bridge_cast(_kCFURLConnectionPropertyShouldSniff)];
+        [mutableRequest _setProperty:@NO forKey:bridge_cast(PAL::_kCFURLConnectionPropertyShouldSniff)];
 
     if (!boundInterfaceIdentifier.isNull())
         [mutableRequest setBoundInterfaceIdentifier:boundInterfaceIdentifier.createNSString().get()];
@@ -238,8 +239,8 @@ NetworkDataTaskCocoa::NetworkDataTaskCocoa(NetworkSession& session, NetworkDataT
     }
 
     if (m_storedCredentialsPolicy == WebCore::StoredCredentialsPolicy::Use && url.protocolIsInHTTPFamily()) {
-        m_user = url.user();
-        m_password = url.password();
+        m_user = url.decodedUsername();
+        m_password = url.decodedPassword();
         request.removeCredentials();
         url = request.url();
     
@@ -405,11 +406,9 @@ NetworkDataTaskCocoa::~NetworkDataTaskCocoa()
         WTFEndSignpost(m_task.get(), DataTask);
 
     if (m_task && m_sessionWrapper) {
-        auto& map = m_sessionWrapper->dataTaskMap;
-        auto iterator = map.find([m_task taskIdentifier]);
-        RELEASE_ASSERT(iterator != map.end());
-        ASSERT(!iterator->value.get());
-        map.remove(iterator);
+        auto removedTask = m_sessionWrapper->dataTaskMap.takeOptional([m_task taskIdentifier]);
+        RELEASE_ASSERT(removedTask);
+        ASSERT(!removedTask->get());
     }
 }
 
@@ -534,8 +533,8 @@ void NetworkDataTaskCocoa::willPerformHTTPRedirection(WebCore::ResourceResponse&
     }
     
     const auto& url = request.url();
-    m_user = url.user();
-    m_password = url.password();
+    m_user = url.decodedUsername();
+    m_password = url.decodedPassword();
     m_lastHTTPMethod = request.httpMethod();
     request.removeCredentials();
     CheckedPtr session = m_session.get();
@@ -660,8 +659,8 @@ void NetworkDataTaskCocoa::setPendingDownloadLocation(const WTF::String& filenam
 
     m_task.get()._pathToDownloadTaskFile = m_pendingDownloadLocation.createNSString().get();
 
-    if (allowOverwrite && FileSystem::fileExists(m_pendingDownloadLocation))
-        FileSystem::deleteFile(filename);
+    if (allowOverwrite && FileSystem::fileExists(m_pendingDownloadLocation.impl()))
+        FileSystem::deleteFile(filename.impl());
 }
 
 bool NetworkDataTaskCocoa::tryPasswordBasedAuthentication(const WebCore::AuthenticationChallenge& challenge, ChallengeCompletionHandler& completionHandler)
@@ -814,15 +813,30 @@ String NetworkDataTaskCocoa::description() const
     return String([m_task description]);
 }
 
+Vector<String> NetworkDataTaskCocoa::resolvedCNAMEChain() const
+{
+    RetainPtr<NSArray<NSString *>> cnameChain = [m_task _resolvedCNAMEChain];
+    Vector<String> result;
+    result.reserveInitialCapacity([cnameChain count]);
+    for (NSString *cname in cnameChain.get()) {
+        String host { cname };
+        if (host.endsWith('.'))
+            host = host.left(host.length() - 1);
+        if (!host.isEmpty())
+            result.append(host.convertToASCIILowercase());
+    }
+    return result;
+}
+
 void NetworkDataTaskCocoa::setH2PingCallback(const URL& url, CompletionHandler<void(std::expected<WTF::Seconds, WebCore::ResourceError>&&)>&& completionHandler)
 {
     ASSERT(m_task.get()._preconnect);
-    auto handler = CompletionHandlerWithFinalizer<void(std::expected<WTF::Seconds, WebCore::ResourceError>&&)>(WTF::move(completionHandler), [url = url.isolatedCopy()] (Function<void(std::expected<WTF::Seconds, WebCore::ResourceError>&&)>& completionHandler) mutable {
-        ensureOnMainRunLoop([completionHandler = WTF::move(completionHandler), url = WTF::move(url).isolatedCopy()]() mutable {
+    auto handler = CompletionHandlerWithFinalizer<void(std::expected<WTF::Seconds, WebCore::ResourceError>&&)>(WTF::move(completionHandler), [url](Function<void(std::expected<WTF::Seconds, WebCore::ResourceError>&&)>& completionHandler) mutable {
+        ensureOnMainRunLoop([completionHandler = WTF::move(completionHandler), url] mutable {
             completionHandler(makeUnexpected(WebCore::internalError(url)));
         });
     }, CompletionHandlerCallThread::AnyThread);
-    [m_task getUnderlyingHTTPConnectionInfoWithCompletionHandler:makeBlockPtr([completionHandler = WTF::move(handler), url = url.isolatedCopy()] (_NSHTTPConnectionInfo *connectionInfo) mutable {
+    [m_task getUnderlyingHTTPConnectionInfoWithCompletionHandler:makeBlockPtr([completionHandler = WTF::move(handler), url](_NSHTTPConnectionInfo *connectionInfo) mutable {
         if (!connectionInfo.isValid)
             return completionHandler(makeUnexpected(WebCore::internalError(url)));
         [connectionInfo sendPingWithReceiveHandler:makeBlockPtr([completionHandler = WTF::move(completionHandler)](NSError *error, NSTimeInterval interval) mutable {

@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteGPU.h"
 #include "StreamMessageReceiver.h"
@@ -82,6 +82,7 @@ private:
 
     void setBindGroup(uint32_t, std::optional<WebGPUBindGroupIdentifier>,
         std::optional<Vector<uint32_t>>&&);
+    void setImmediates(uint32_t rangeOffset, Vector<uint32_t>&& data);
 
     void pushDebugGroup(String&& groupLabel);
     void popDebugGroup();
@@ -99,4 +100,4 @@ private:
 
 } // namespace WebKit
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

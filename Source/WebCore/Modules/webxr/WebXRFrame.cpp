@@ -242,7 +242,7 @@ ExceptionOr<RefPtr<WebXRViewerPose>> WebXRFrame::getViewerPose(const Document& d
             return TransformationMatrix::fromProjection(fov, aspect, near, far).toColumnMajorFloatArray();
         });
 
-        Ref xrView = WebXRView::create(protect(*this), view.eye, Ref { view.underlyingView }, WTF::move(transform), Float32Array::create(projection.data(), projection.size()));
+        Ref xrView = WebXRView::create(protect(*this), view.eye, static_cast<unsigned>(index), Ref { view.underlyingView }, WTF::move(transform), Float32Array::create(projection.data(), projection.size()));
         xrView->setViewportModifiable(m_session->supportsViewportScaling());
 
         //  8.8. Append xrview to xrviews
@@ -391,7 +391,7 @@ ExceptionOr<bool> WebXRFrame::fillPoses(const Document& document, const Vector<R
     // For each space in the spaces sequence:
     for (size_t spaceIndex = 0; spaceIndex < spaces.size(); ++spaceIndex) {
         // 1. Populate the pose of space in baseSpace at the time represented by frame into pose.
-        auto populatePoseResult = populatePose(document, spaces[spaceIndex], baseSpace);
+        auto populatePoseResult = populatePose(document, protect(spaces[spaceIndex]), baseSpace);
         if (populatePoseResult.hasException())
             return populatePoseResult.releaseException();
 

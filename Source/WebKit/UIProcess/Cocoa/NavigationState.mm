@@ -431,9 +431,10 @@ void NavigationState::NavigationClient::shouldGoToBackForwardListItem(WebPagePro
     completionHandler(true);
 }
 
-static void trySOAuthorization(Ref<API::NavigationAction>&& navigationAction, WebPageProxy& page, Function<void(bool)>&& completionHandler)
+static void trySOAuthorization(Ref<API::NavigationAction>&& navigationActionMoveIn, WebPageProxy& page, Function<void(bool)>&& completionHandler)
 {
 #if HAVE(APP_SSO)
+    Ref navigationAction = WTF::move(navigationActionMoveIn);
     if (!navigationAction->shouldPerformSOAuthorization() || !protect(page.preferences())->isExtensibleSSOEnabled()) {
         callOnMainRunLoop([completionHandler = WTF::move(completionHandler)] mutable {
             completionHandler(false);
@@ -473,12 +474,12 @@ static void interceptMarketplaceKitNavigation(Ref<API::NavigationAction>&& actio
         if (!sourceFrameID || !page)
             return;
 
-        page->addConsoleMessage(*sourceFrameID, source, MessageLevel::Error, makeString("Can't handle MarketplaceKit link "_s, url.string(), " due to error: "_s, error));
+        page->addConsoleMessage(*sourceFrameID, source, MessageLevel::Error, makeString("Can't handle MarketplaceKit link "_s, protect(url.string()), " due to error: "_s, error));
     };
 
     RefPtr mainFrame = page.mainFrame();
     auto topOrigin = mainFrame ? WebCore::SecurityOriginData::fromURL(mainFrame->url()) : WebCore::SecurityOriginData { };
-    if (!action->shouldOpenExternalSchemes() || !action->isProcessingUserGesture() || action->isRedirect() || topOrigin.isNull()) {
+    if (!action->shouldOpenExternalSchemes() || !action->isProcessingUserGesture() || action->isRedirect() || !mainFrame || topOrigin.isNull()) {
         RELEASE_LOG_ERROR(Loading, "NavigationState: can't handle MarketplaceKit navigation with shouldOpenExternalSchemes: %d, isProcessingUserGesture: %d, isRedirect: %d, requesterTopOriginIsNull: %d", action->shouldOpenExternalSchemes(), action->isProcessingUserGesture(), action->isRedirect(), topOrigin.isNull());
 
         if (!action->isProcessingUserGesture())
@@ -489,15 +490,16 @@ static void interceptMarketplaceKitNavigation(Ref<API::NavigationAction>&& actio
         return;
     }
 
+    RetainPtr originatingURL = mainFrame->url().createNSURL();
     RetainPtr requesterTopOriginURL = topOrigin.toURL().createNSURL();
     RetainPtr url = action->request().url().createNSURL();
 
-    if (!requesterTopOriginURL || !url) {
-        RELEASE_LOG_ERROR(Loading, "NavigationState: can't handle MarketplaceKit navigation with requesterTopOriginURL: %d url: %d", static_cast<bool>(requesterTopOriginURL), static_cast<bool>(url));
+    if (!originatingURL || !requesterTopOriginURL || !url) {
+        RELEASE_LOG_ERROR(Loading, "NavigationState: can't handle MarketplaceKit navigation with originatingURL: %d requesterTopOriginURL: %d url: %d", static_cast<bool>(originatingURL), static_cast<bool>(requesterTopOriginURL), static_cast<bool>(url));
         return;
     }
 
-    [getWKMarketplaceKitClassSingleton() requestAppInstallationWithTopOrigin:requesterTopOriginURL.get() url:url.get() completionHandler:makeBlockPtr([addConsoleError = WTF::move(addConsoleError)](NSError *error) mutable {
+    [getWKMarketplaceKitClassSingleton() requestAppInstallationWithOriginatingURL:originatingURL.get() topOrigin:requesterTopOriginURL.get() url:url.get() completionHandler:makeBlockPtr([addConsoleError = WTF::move(addConsoleError)](NSError *error) mutable {
         if (!error)
             return;
 
@@ -509,8 +511,9 @@ static void interceptMarketplaceKitNavigation(Ref<API::NavigationAction>&& actio
 
 #endif // HAVE(MARKETPLACE_KIT)
 
-static void tryInterceptNavigation(Ref<API::NavigationAction>&& navigationAction, WebPageProxy& page, WTF::Function<void(bool)>&& completionHandler)
+static void tryInterceptNavigation(Ref<API::NavigationAction>&& navigationActionMoveIn, WebPageProxy& page, WTF::Function<void(bool)>&& completionHandler)
 {
+    Ref navigationAction = WTF::move(navigationActionMoveIn);
     // URLs with a registered WKURLSchemeHandler are handled locally and should not be intercepted by app links or SSO.
     if (page.urlSchemeHandlerForScheme(navigationAction->request().url().protocol())) {
         callOnMainRunLoop([completionHandler = WTF::move(completionHandler)] mutable {
@@ -538,7 +541,7 @@ static void tryInterceptNavigation(Ref<API::NavigationAction>&& navigationAction
         request.setExistingHTTPReferrerToOriginString();
         auto referrerString = request.httpReferrer();
         if (!referrerString.isEmpty())
-            referrerURL = URL { referrerString }.createNSURL();
+            referrerURL = URL { referrerString.impl() }.createNSURL();
 
         auto* localCompletionHandler = new WTF::Function<void (bool)>([navigationAction = WTF::move(navigationAction), weakPage = WeakPtr { page }, completionHandler = WTF::move(completionHandler)] (bool success) mutable {
             RELEASE_ASSERT(RunLoop::isMain());
@@ -593,8 +596,9 @@ static bool isUnsupportedWebExtensionNavigation(API::NavigationAction& navigatio
 }
 #endif // ENABLE(WK_WEB_EXTENSIONS)
 
-void NavigationState::NavigationClient::decidePolicyForNavigationAction(WebPageProxy& webPageProxy, Ref<API::NavigationAction>&& navigationAction, Ref<WebFramePolicyListenerProxy>&& listener)
+void NavigationState::NavigationClient::decidePolicyForNavigationAction(WebPageProxy& webPageProxy, Ref<API::NavigationAction>&& navigationActionMoveIn, Ref<WebFramePolicyListenerProxy>&& listener)
 {
+    Ref navigationAction = WTF::move(navigationActionMoveIn);
     bool subframeNavigation = navigationAction->targetFrame() && !navigationAction->targetFrame()->isMainFrame();
 
     RefPtr<API::WebsitePolicies> defaultWebsitePolicies = protect(webPageProxy.configuration().defaultWebsitePolicies())->copy();
@@ -806,8 +810,10 @@ void NavigationState::NavigationClient::contentRuleListMatchedRule(WebPageProxy&
 }
 #endif
     
-void NavigationState::NavigationClient::decidePolicyForNavigationResponse(WebPageProxy& page, Ref<API::NavigationResponse>&& navigationResponse, Ref<WebFramePolicyListenerProxy>&& listener)
+void NavigationState::NavigationClient::decidePolicyForNavigationResponse(WebPageProxy& page, Ref<API::NavigationResponse>&& navigationResponseMoveIn, Ref<WebFramePolicyListenerProxy>&& listenerMoveIn)
 {
+    const Ref navigationResponse = WTF::move(navigationResponseMoveIn);
+    Ref listener = WTF::move(listenerMoveIn);
     RefPtr navigationState = m_navigationState.get();
     if (!navigationState || !navigationState->m_navigationDelegateMethods.webViewDecidePolicyForNavigationResponseDecisionHandler) {
         RELEASE_LOG(Loading, "NavigationState::decidePolicyForNavigationResponse: Client does not implement decidePolicyForNavigationResponse");
@@ -918,7 +924,7 @@ void NavigationState::NavigationClient::willPerformClientRedirect(WebPageProxy& 
     if (!navigationDelegate)
         return;
 
-    URL url { WTF::move(urlString) };
+    URL url { WTF::move(urlString).releaseImpl() };
 
     [static_cast<id<WKNavigationDelegatePrivate>>(navigationDelegate) _webView:navigationState->webView().get() willPerformClientRedirectToURL:url.createNSURL().get() delay:delay];
 }
@@ -936,8 +942,8 @@ void NavigationState::NavigationClient::didPerformClientRedirect(WebPageProxy& p
     if (!navigationDelegate)
         return;
 
-    URL sourceURL { sourceURLString };
-    URL destinationURL { destinationURLString };
+    URL sourceURL { sourceURLString.impl() };
+    URL destinationURL { destinationURLString.impl() };
 
     [static_cast<id<WKNavigationDelegatePrivate>>(navigationDelegate) _webView:navigationState->webView().get() didPerformClientRedirectFromURL:sourceURL.createNSURL().get() toURL:destinationURL.createNSURL().get()];
 }
@@ -1294,6 +1300,7 @@ static _WKProcessTerminationReason wkProcessTerminationReason(ProcessTermination
     case ProcessTerminationReason::RequestedByNetworkProcess:
     case ProcessTerminationReason::RequestedByGPUProcess:
     case ProcessTerminationReason::RequestedByModelProcess:
+    case ProcessTerminationReason::InvalidMessageToUIProcess:
     case ProcessTerminationReason::Crash:
     case ProcessTerminationReason::NonMainFrameWebContentProcessCrash:
         return _WKProcessTerminationReasonCrash;
@@ -1305,7 +1312,7 @@ static _WKProcessTerminationReason wkProcessTerminationReason(ProcessTermination
     return _WKProcessTerminationReasonCrash;
 }
 
-bool NavigationState::NavigationClient::processDidTerminate(WebPageProxy& page, ProcessTerminationReason reason)
+bool NavigationState::NavigationClient::processDidTerminate(WebPageProxy& page, ProcessID, ProcessTerminationReason reason)
 {
     RefPtr navigationState = m_navigationState.get();
     if (!navigationState)
@@ -1790,12 +1797,6 @@ void NavigationState::didChangeQualifiedServerTrust()
 
 void NavigationState::didSwapWebProcesses()
 {
-#if USE(RUNNINGBOARD)
-    // Transfer our background assertion from the old process to the new one.
-    auto webView = this->webView();
-    if (webView && protect(protect(*webView->_page)->pageLoadState())->isLoading())
-        webView->_page->takeNetworkActivity();
-#endif
 }
 
 void NavigationState::didGeneratePageLoadTiming(const WebPageLoadTiming& timing)

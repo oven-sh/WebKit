@@ -29,6 +29,7 @@
 
 #include <array>
 
+#include "common/span.h"
 #include "libANGLE/renderer/vulkan/BufferVk.h"
 #include "libANGLE/renderer/vulkan/vk_cache_utils.h"
 #include "libANGLE/renderer/vulkan/vk_helpers.h"
@@ -480,7 +481,7 @@ class UtilsVk : angle::NonCopyable
         float stretch[2]         = {};
         float invSrcExtent[2]    = {};
         int32_t srcMip           = 0;
-        int32_t srcLayer         = 0;
+        float srcLayer           = 0;
         int32_t samples          = 0;
         float invSamples         = 0;
         uint32_t outputMask      = 0;
@@ -623,8 +624,7 @@ class UtilsVk : angle::NonCopyable
     // uniform texel buffer.  All resources are put in set 0.
     angle::Result ensureResourcesInitialized(ContextVk *contextVk,
                                              Function function,
-                                             VkDescriptorPoolSize *setSizes,
-                                             size_t setSizesCount,
+                                             angle::Span<const VkDescriptorPoolSize> setSizes,
                                              size_t pushConstantsSize);
 
     // Initializers corresponding to functions, calling into ensureResourcesInitialized with the

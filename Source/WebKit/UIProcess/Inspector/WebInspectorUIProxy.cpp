@@ -52,8 +52,8 @@
 #include <WebCore/CertificateInfo.h>
 #include <WebCore/MockRealtimeMediaSourceCenter.h>
 #include <WebCore/NotImplemented.h>
-#include <pal/text/TextEncoding.h>
 #include <wtf/SetForScope.h>
+#include <wtf/URLEscapeSequences.h>
 
 #if ENABLE(INSPECTOR_EXTENSIONS)
 #include "WebExtensionController.h"
@@ -423,8 +423,8 @@ void WebInspectorUIProxy::toggleElementSelection()
 bool WebInspectorUIProxy::isMainOrTestInspectorPage(const URL& url)
 {
     // Use URL so we can compare the paths and protocols.
-    URL mainPageURL { WebInspectorUIProxy::inspectorPageURL() };
-    if (url.protocol() == mainPageURL.protocol() && PAL::decodeURLEscapeSequences(url.path()) == PAL::decodeURLEscapeSequences(mainPageURL.path()))
+    URL mainPageURL { WebInspectorUIProxy::inspectorPageURL().impl() };
+    if (url.protocol() == mainPageURL.protocol() && equal(decodeURLEscapeSequences(url.path()), decodeURLEscapeSequences(mainPageURL.path())))
         return true;
 
     // We might not have a Test URL in Production builds.
@@ -432,8 +432,8 @@ bool WebInspectorUIProxy::isMainOrTestInspectorPage(const URL& url)
     if (testPageURLString.isNull())
         return false;
 
-    URL testPageURL { testPageURLString };
-    return url.protocol() == testPageURL.protocol() && PAL::decodeURLEscapeSequences(url.path()) == PAL::decodeURLEscapeSequences(testPageURL.path());
+    URL testPageURL { testPageURLString.impl() };
+    return url.protocol() == testPageURL.protocol() && equal(decodeURLEscapeSequences(url.path()), decodeURLEscapeSequences(testPageURL.path()));
 }
 
 void WebInspectorUIProxy::createFrontendPage()
@@ -542,7 +542,7 @@ void WebInspectorUIProxy::openLocalInspectorFrontend()
     if (!inspectorPage)
         return;
 
-    inspectorPage->loadRequest(URL { m_underTest ? WebInspectorUIProxy::inspectorTestPageURL() : WebInspectorUIProxy::inspectorPageURL() });
+    inspectorPage->loadRequest(URL { (m_underTest ? WebInspectorUIProxy::inspectorTestPageURL() : WebInspectorUIProxy::inspectorPageURL()).impl() });
 }
 
 void WebInspectorUIProxy::open()

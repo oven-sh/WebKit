@@ -63,8 +63,8 @@ void WorkerThread::setGlobalScopeCreatedCallbackForTesting(GlobalScopeCreatedCal
 WorkerParameters WorkerParameters::isolatedCopy() const
 {
     return {
-        scriptURL.isolatedCopy(),
-        ownerURL.isolatedCopy(),
+        scriptURL,
+        ownerURL,
         name.isolatedCopy(),
         inspectorIdentifier.isolatedCopy(),
         inspectorBootstrapScript.isolatedCopy(),
@@ -73,7 +73,8 @@ WorkerParameters WorkerParameters::isolatedCopy() const
         isOnline,
         contentSecurityPolicyResponseHeaders.isolatedCopy(),
         shouldBypassMainWorldContentSecurityPolicy,
-        crossOriginEmbedderPolicy.isolatedCopy(),
+        crossOriginEmbedderPolicy,
+        ipAddressSpace,
         timeOrigin,
         referrerPolicy,
         workerType,
@@ -90,7 +91,7 @@ WorkerParameters WorkerParameters::isolatedCopy() const
         isSecureContext,
         hasUnpartitionedStorageAccess,
         canBeCrossOriginIsolated,
-        documentIsolationPolicy.isolatedCopy()
+        documentIsolationPolicy
     };
 }
 

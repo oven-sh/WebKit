@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "WebExtensionController.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
@@ -154,7 +155,7 @@ std::expected<bool, RefPtr<API::Error>> WebExtensionController::load(WebExtensio
     }
 
     if (!m_extensionContextBaseURLMap.add(extensionContext.baseURL().protocolHostAndPort(), extensionContext)) {
-        RELEASE_LOG_ERROR(Extensions, "Extension context already loaded with same base URL: %" PRIVATE_LOG_STRING, makeUTF8CString(extensionContext.baseURL().string()));
+        RELEASE_LOG_ERROR(Extensions, "Extension context already loaded with same base URL: %" PRIVATE_LOG_STRING, extensionContext.baseURL());
         m_extensionContexts.remove(extensionContext);
         return makeUnexpected(extensionContext.createError(WebExtensionContext::Error::BaseURLAlreadyInUse));
     }
@@ -173,8 +174,8 @@ std::expected<bool, RefPtr<API::Error>> WebExtensionController::load(WebExtensio
     });
 
     auto extensionDirectory = storageDirectory(extensionContext);
-    if (!!extensionDirectory && !FileSystem::makeAllDirectories(extensionDirectory))
-        RELEASE_LOG_ERROR(Extensions, "Failed to create directory: %" PRIVATE_LOG_STRING, makeUTF8CString(extensionDirectory));
+    if (!!extensionDirectory && !FileSystem::makeAllDirectories(extensionDirectory.impl()))
+        RELEASE_LOG_ERROR(Extensions, "Failed to create directory: %" PRIVATE_LOG_STRING, extensionDirectory);
 
     auto loadResult = extensionContext.load(*this, WTF::move(extensionDirectory));
     if (!loadResult) {
@@ -237,7 +238,7 @@ void WebExtensionController::addPage(WebPageProxy& page)
     ASSERT(!m_pages.contains(page));
     m_pages.add(page);
 
-    for (auto& entry : m_registeredSchemeHandlers)
+    for (auto& entry : borrow(m_registeredSchemeHandlers))
         page.setURLSchemeHandlerForScheme(entry.value.copyRef(), entry.key);
 
     Ref pool = page.configuration().processPool();
@@ -470,15 +471,15 @@ HashSet<String> WebExtensionController::activeExtensionURLs() const
     HashSet<String> origins;
 
     for (auto& context : m_extensionContexts)
-        origins.add(context->baseURL().protocolHostAndPort().convertToASCIILowercase());
+        origins.add(convertToASCIILowercase(context->baseURL().protocolHostAndPort()));
 
     if (m_configuration->storageIsPersistent()) {
-        for (auto& uniqueIdentifier : FileSystem::listDirectory(m_configuration->storageDirectory())) {
+        for (auto& uniqueIdentifier : FileSystem::listDirectory(m_configuration->storageDirectory().impl())) {
             if (uniqueIdentifier == "StaleExtensionOriginsCleared"_s)
                 continue;
             URL lastSeenBaseURL;
-            if (WebExtensionContext::readLastBaseURLFromState(stateFilePath(uniqueIdentifier), lastSeenBaseURL))
-                origins.add(lastSeenBaseURL.protocolHostAndPort().convertToASCIILowercase());
+            if (WebExtensionContext::readLastBaseURLFromState(stateFilePath(uniqueIdentifier.get()), lastSeenBaseURL))
+                origins.add(convertToASCIILowercase(lastSeenBaseURL.protocolHostAndPort()));
         }
     }
 
@@ -493,7 +494,7 @@ RefPtr<WebExtensionStorageSQLiteStore> WebExtensionController::sqliteStore(const
         return nullptr;
     }
 
-    auto uniqueIdentifier = FileSystem::lastComponentOfPathIgnoringTrailingSlash(storageDirectory);
+    String uniqueIdentifier = FileSystem::lastComponentOfPathIgnoringTrailingSlash(storageDirectory.impl());
     return WebExtensionStorageSQLiteStore::create(uniqueIdentifier, type, storageDirectory, WebExtensionStorageSQLiteStore::UsesInMemoryDatabase::No);
 }
 

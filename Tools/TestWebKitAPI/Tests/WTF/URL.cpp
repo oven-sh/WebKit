@@ -31,6 +31,7 @@
 #include <wtf/MainThread.h>
 #include <wtf/StringPrintStream.h>
 #include <wtf/URL.h>
+#include <wtf/URLEscapeSequences.h>
 #include <wtf/URLParser.h>
 #include <wtf/Vector.h>
 #include <wtf/text/StringHash.h>
@@ -66,8 +67,8 @@ TEST_F(WTF_URL, URLConstructorConstChar)
     EXPECT_EQ(String("www.example.com"_s), kurl.host().toString());
     EXPECT_TRUE(!!kurl.port());
     EXPECT_EQ(8080, kurl.port().value());
-    EXPECT_EQ(String("username"_s), kurl.user());
-    EXPECT_EQ(String("password"_s), kurl.password());
+    EXPECT_EQ(String("username"_s), kurl.decodedUsername());
+    EXPECT_EQ(String("password"_s), kurl.decodedPassword());
     EXPECT_EQ(String("/index.html"_s), kurl.path());
     EXPECT_EQ(String("index.html"_s), kurl.lastPathComponent());
     EXPECT_EQ(String("var=val"_s), kurl.query());
@@ -127,8 +128,8 @@ TEST_F(WTF_URL, URLDataURIStringSharing)
     URL baseURL("http://www.webkit.org/"_s);
     String threeApples = "data:text/plain;charset=utf-8;base64,76O/76O/76O/"_s;
 
-    URL url(baseURL, threeApples);
-    EXPECT_EQ(threeApples.impl(), url.string().impl());
+    URL url(baseURL, threeApples.impl());
+    EXPECT_EQ(threeApples.impl(), url.string());
 }
 
 TEST_F(WTF_URL, URLSetQuery)
@@ -144,10 +145,10 @@ TEST_F(WTF_URL, URLSetQuery)
     url3.setQuery("test"_s);
     url4.setQuery("test"_s);
 
-    EXPECT_EQ(url.string(), url1.string());
-    EXPECT_EQ(url.string(), url2.string());
-    EXPECT_EQ(url.string(), url3.string());
-    EXPECT_EQ(url.string(), url4.string());
+    EXPECT_EQ(url, url1);
+    EXPECT_EQ(url, url2);
+    EXPECT_EQ(url, url3);
+    EXPECT_EQ(url, url4);
 
     URL urlWithFragmentIdentifier = createURL("http://www.webkit.org/?test%C3%83%C2%A5#newFragment"_s);
     URL urlWithFragmentIdentifier1 = createURL("http://www.webkit.org/#newFragment"_s);
@@ -158,9 +159,9 @@ TEST_F(WTF_URL, URLSetQuery)
     urlWithFragmentIdentifier2.setQuery(StringView::fromLatin1("test\xc3\xa5"));
     urlWithFragmentIdentifier3.setQuery(StringView::fromLatin1("test\xc3\xa5"));
 
-    EXPECT_EQ(urlWithFragmentIdentifier.string(), urlWithFragmentIdentifier1.string());
-    EXPECT_EQ(urlWithFragmentIdentifier.string(), urlWithFragmentIdentifier2.string());
-    EXPECT_EQ(urlWithFragmentIdentifier.string(), urlWithFragmentIdentifier3.string());
+    EXPECT_EQ(urlWithFragmentIdentifier, urlWithFragmentIdentifier1);
+    EXPECT_EQ(urlWithFragmentIdentifier, urlWithFragmentIdentifier2);
+    EXPECT_EQ(urlWithFragmentIdentifier, urlWithFragmentIdentifier3);
 }
 
 TEST_F(WTF_URL, URLSetFragmentIdentifier)
@@ -174,9 +175,9 @@ TEST_F(WTF_URL, URLSetFragmentIdentifier)
     url2.setFragmentIdentifier(StringView::fromLatin1("newFragment\xc3\xa5"));
     url3.setFragmentIdentifier(StringView::fromLatin1("newFragment\xc3\xa5"));
 
-    EXPECT_EQ(url.string(), url1.string());
-    EXPECT_EQ(url.string(), url2.string());
-    EXPECT_EQ(url.string(), url3.string());
+    EXPECT_EQ(url, url1);
+    EXPECT_EQ(url, url2);
+    EXPECT_EQ(url, url3);
 
     URL urlWithQuery = createURL("http://www.webkit.org/?test1#newFragment"_s);
     URL urlWithQuery1 = createURL("http://www.webkit.org/?test1"_s);
@@ -187,9 +188,9 @@ TEST_F(WTF_URL, URLSetFragmentIdentifier)
     urlWithQuery2.setFragmentIdentifier("newFragment"_s);
     urlWithQuery3.setFragmentIdentifier("newFragment"_s);
 
-    EXPECT_EQ(urlWithQuery.string(), urlWithQuery1.string());
-    EXPECT_EQ(urlWithQuery.string(), urlWithQuery2.string());
-    EXPECT_EQ(urlWithQuery.string(), urlWithQuery3.string());
+    EXPECT_EQ(urlWithQuery, urlWithQuery1);
+    EXPECT_EQ(urlWithQuery, urlWithQuery2);
+    EXPECT_EQ(urlWithQuery, urlWithQuery3);
 }
 
 TEST_F(WTF_URL, URLRemoveQueryAndFragmentIdentifier)
@@ -208,12 +209,12 @@ TEST_F(WTF_URL, URLRemoveQueryAndFragmentIdentifier)
     url4.removeQueryAndFragmentIdentifier();
     url5.removeQueryAndFragmentIdentifier();
 
-    EXPECT_EQ(url.string(), url.string());
-    EXPECT_EQ(url.string(), url1.string());
-    EXPECT_EQ(url.string(), url2.string());
-    EXPECT_EQ(url.string(), url3.string());
-    EXPECT_EQ(url.string(), url4.string());
-    EXPECT_EQ(url.string(), url5.string());
+    EXPECT_EQ(url, url);
+    EXPECT_EQ(url, url1);
+    EXPECT_EQ(url, url2);
+    EXPECT_EQ(url, url3);
+    EXPECT_EQ(url, url4);
+    EXPECT_EQ(url, url5);
 }
 
 TEST_F(WTF_URL, EqualIgnoringFragmentIdentifier)
@@ -356,7 +357,7 @@ TEST_F(WTF_URL, HostIsMatchingDomain)
 TEST_F(WTF_URL, PrintStream)
 {
     String urlString("http://www.webkit.org/"_s);
-    URL url(urlString);
+    URL url(urlString.impl());
     StringPrintStream out;
     out.print(url);
     EXPECT_EQ(out.toString(), urlString);
@@ -366,7 +367,7 @@ TEST_F(WTF_URL, URLDifferingQueryParameters)
 {
     URL url1 = createURL("www.webkit.org/?"_s);
     URL url2 = createURL("http://www.webkit.org/?key1=val1"_s);
-    Vector<KeyValuePair<String, String>> testVector12 { { "key1"_s, "val1"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector12 { { "key1"_s, "val1"_s } };
     EXPECT_EQ(differingQueryParameters(url1, url2), testVector12);
     
     URL url33 = createURL("http://www.webkit.org/?key1=val1"_s);
@@ -375,7 +376,7 @@ TEST_F(WTF_URL, URLDifferingQueryParameters)
     
     URL url35 = createURL(".org/path/?key1=val1"_s);
     URL url36 = createURL("/path/?key1=val1"_s);
-    Vector<KeyValuePair<String, String>> testVector { };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector { };
     EXPECT_EQ(differingQueryParameters(url35, url36), testVector);
     
     URL url = createURL("http://www.webkit.org/?key1=val1"_s);
@@ -391,67 +392,67 @@ TEST_F(WTF_URL, URLDifferingQueryParameters)
     
     URL url3 = createURL("http://www.webkit.org/?"_s);
     URL url4 = createURL("http://www.webkit.org/?key1=val1"_s);
-    Vector<KeyValuePair<String, String>> testVector34 { { "key1"_s, "val1"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector34 { { "key1"_s, "val1"_s } };
     EXPECT_EQ(differingQueryParameters(url3, url4), testVector34);
     
     URL url5 = createURL("http://www.webkit.org/?key1=val1"_s);
     URL url6 = createURL("http://www.webkit.org/?"_s);
-    Vector<KeyValuePair<String, String>> testVector56 { { "key1"_s, "val1"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector56 { { "key1"_s, "val1"_s } };
     EXPECT_EQ(differingQueryParameters(url5, url6), testVector56);
     
     URL url13 = createURL("http://www.webkit.org/?key1=val1&key2=val2"_s);
     URL url14 = createURL("http://www.webkit.org/?key1=val1&key1=val1"_s);
-    Vector<KeyValuePair<String, String>> testVector1314 { { "key1"_s, "val1"_s }, { "key2"_s, "val2"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector1314 { { "key1"_s, "val1"_s }, { "key2"_s, "val2"_s } };
     EXPECT_EQ(differingQueryParameters(url13, url14), testVector1314);
     
     URL url15 = createURL("http://www.webkit.org/?key1=val1"_s);
     URL url16 = createURL("http://www.webkit.org/?key2=val2"_s);
-    Vector<KeyValuePair<String, String>> testVector1516 { { "key1"_s, "val1"_s }, { "key2"_s, "val2"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector1516 { { "key1"_s, "val1"_s }, { "key2"_s, "val2"_s } };
     EXPECT_EQ(differingQueryParameters(url15, url16), testVector1516);
     
     URL url11 = createURL("http://www.webkit.org/?key2=val2&key1=val1"_s);
     URL url12 = createURL("http://www.webkit.org/?key3=val3&key1=val1"_s);
-    Vector<KeyValuePair<String, String>> testVector1112 { { "key2"_s, "val2"_s }, { "key3"_s, "val3"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector1112 { { "key2"_s, "val2"_s }, { "key3"_s, "val3"_s } };
     EXPECT_EQ(differingQueryParameters(url11, url12), testVector1112);
     
     URL url17 = createURL("http://www.webkit.org/?key1=val1&key2=val2"_s);
     URL url18 = createURL("http://www.webkit.org/?key1&key3=val3"_s);
-    Vector<KeyValuePair<String, String>> testVector1718 { {"key1"_s, ""_s }, { "key1"_s, "val1"_s }, { "key2"_s, "val2"_s }, { "key3"_s, "val3"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector1718 { {"key1"_s, ""_s }, { "key1"_s, "val1"_s }, { "key2"_s, "val2"_s }, { "key3"_s, "val3"_s } };
     EXPECT_EQ(differingQueryParameters(url17, url18), testVector1718);
     
     URL url19 = createURL("http://www.webkit.org/?key2=val2&key1=val1&key2=val2"_s);
     URL url20 = createURL("http://www.webkit.org/?key3=val3&key1"_s);
-    Vector<KeyValuePair<String, String>> testVector1920 { { "key1"_s, ""_s }, { "key1"_s, "val1"_s }, { "key2"_s, "val2"_s }, { "key2"_s, "val2"_s }, { "key3"_s, "val3"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector1920 { { "key1"_s, ""_s }, { "key1"_s, "val1"_s }, { "key2"_s, "val2"_s }, { "key2"_s, "val2"_s }, { "key3"_s, "val3"_s } };
     EXPECT_EQ(differingQueryParameters(url19, url20), testVector1920);
     
     URL url21 = createURL("http://www.webkit.org/??"_s);
     URL url22 = createURL("http://www.webkit.org/?/?test=test"_s);
-    Vector<KeyValuePair<String, String>> testVector2122 { { "/?test"_s, "test"_s }, { "?"_s, ""_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector2122 { { "/?test"_s, "test"_s }, { "?"_s, ""_s } };
     EXPECT_EQ(differingQueryParameters(url21, url22), testVector2122);
     
     URL url23 = createURL("http://www.webkit.org/?=test"_s);
     URL url24 = createURL("http://www.webkit.org/?=="_s);
-    Vector<KeyValuePair<String, String>> testVector2324 { { ""_s, "="_s }, { ""_s, "test"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector2324 { { ""_s, "="_s }, { ""_s, "test"_s } };
     EXPECT_EQ(differingQueryParameters(url23, url24), testVector2324);
     
     URL url27 = createURL("http://www.webkit.org??"_s);
     URL url28 = createURL("http://www.webkit.org?/?test=test"_s);
-    Vector<KeyValuePair<String, String>> testVector2728 { { "/?test"_s, "test"_s }, { "?"_s, ""_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector2728 { { "/?test"_s, "test"_s }, { "?"_s, ""_s } };
     EXPECT_EQ(differingQueryParameters(url27, url28), testVector2728);
     
     URL url29 = createURL("http://www.webkit.org?=test"_s);
     URL url30 = createURL("http://www.webkit.org?=="_s);
-    Vector<KeyValuePair<String, String>> testVector2930 { { ""_s, "="_s }, { ""_s, "test"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector2930 { { ""_s, "="_s }, { ""_s, "test"_s } };
     EXPECT_EQ(differingQueryParameters(url29, url30), testVector2930);
     
     URL url31 = createURL("http://www.webkit.org?=?"_s);
     URL url32 = createURL("http://www.webkit.org=?"_s);
-    Vector<KeyValuePair<String, String>> testVector3132 { { ""_s, "?"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector3132 { { ""_s, "?"_s } };
     EXPECT_EQ(differingQueryParameters(url31, url32), testVector3132);
     
     URL url25 = createURL("http://www.webkit.org/?=?"_s);
     URL url26 = createURL("http://www.webkit.org/=?"_s);
-    Vector<KeyValuePair<String, String>> testVector2526 { { ""_s, "?"_s } };
+    Vector<KeyValuePair<RefPtr<StringImpl>, RefPtr<StringImpl>>> testVector2526 { { ""_s, "?"_s } };
     EXPECT_EQ(differingQueryParameters(url25, url26), testVector2526);
 }
 
@@ -536,14 +537,14 @@ TEST_F(WTF_URL, URLRemoveQueryParameters)
     auto url14 = createURL("http://www.webkit.org/?u+v=x+%20y&key1=foo"_s);
     auto url15 = createURL("http://www.webkit.org/?u+v=x+%20y"_s);
 
-    HashSet<String> keyRemovalSet1 { "key"_s };
-    HashSet<String> keyRemovalSet2 { "key1"_s };
-    HashSet<String> keyRemovalSet3 { "key2"_s };
-    HashSet<String> keyRemovalSet4 { "key"_s, "key1"_s };
+    HashSet<RefPtr<StringImpl>> keyRemovalSet1 { "key"_si };
+    HashSet<RefPtr<StringImpl>> keyRemovalSet2 { "key1"_si };
+    HashSet<RefPtr<StringImpl>> keyRemovalSet3 { "key2"_si };
+    HashSet<RefPtr<StringImpl>> keyRemovalSet4 { "key"_si, "key1"_si };
 
-    auto checkRemovedParameters = [](int lineNumber, const Vector<String>& removedParameters, std::initializer_list<String>&& expected) {
-        Vector<String> expectedParameters { WTF::move(expected) };
-        bool areEqual = removedParameters == expectedParameters;
+    auto checkRemovedParameters = [](int lineNumber, const Vector<RefPtr<StringImpl>>& removedParameters, std::initializer_list<RefPtr<StringImpl>>&& expected) {
+        Vector<RefPtr<StringImpl>> expectedParameters { WTF::move(expected) };
+        bool areEqual = contentEquals(removedParameters, expectedParameters);
         EXPECT_TRUE(areEqual);
         if (areEqual)
             return;
@@ -551,56 +552,56 @@ TEST_F(WTF_URL, URLRemoveQueryParameters)
         WTFLogAlways("Test failed at %s:%d", __FILE__, lineNumber);
         WTFLogAlways("- Got %zu parameter(s)", removedParameters.size());
         for (auto& parameter : removedParameters)
-            SAFE_WTFLOGALWAYS("    %s", makeUTF8CString(parameter));
+            SAFE_WTFLOGALWAYS("    %s", parameter);
         WTFLogAlways("- Expected %zu parameter(s)", expectedParameters.size());
         for (auto& parameter : expectedParameters)
-            SAFE_WTFLOGALWAYS("    %s", makeUTF8CString(parameter));
+            SAFE_WTFLOGALWAYS("    %s", parameter);
     };
 
     auto removedParameters1 = removeQueryParameters(url1, keyRemovalSet2);
-    EXPECT_EQ(url1.string(), url.string());
-    checkRemovedParameters(__LINE__, removedParameters1, { "key1"_s });
+    EXPECT_EQ(url1, url);
+    checkRemovedParameters(__LINE__, removedParameters1, { "key1"_si });
 
     const auto originalURL2 = url2;
     auto removedParameters2 = removeQueryParameters(url2, keyRemovalSet1);
-    EXPECT_EQ(url2.string(), originalURL2.string());
+    EXPECT_EQ(url2, originalURL2);
     checkRemovedParameters(__LINE__, removedParameters2, { });
 
     auto removedParameters3 = removeQueryParameters(url3, keyRemovalSet1);
-    EXPECT_EQ(url3.string(), url6.string());
-    checkRemovedParameters(__LINE__, removedParameters3, { "key"_s });
+    EXPECT_EQ(url3, url6);
+    checkRemovedParameters(__LINE__, removedParameters3, { "key"_si });
 
     auto removedParameters4 = removeQueryParameters(url4, keyRemovalSet1);
-    EXPECT_EQ(url4.string(), url6.string());
-    checkRemovedParameters(__LINE__, removedParameters4, { "key"_s, "key"_s });
+    EXPECT_EQ(url4, url6);
+    checkRemovedParameters(__LINE__, removedParameters4, { "key"_si, "key"_si });
 
     auto removedParameters5 = removeQueryParameters(url5, keyRemovalSet1);
-    EXPECT_EQ(url5.string(), url6.string());
-    checkRemovedParameters(__LINE__, removedParameters5, { "key"_s, "key"_s });
+    EXPECT_EQ(url5, url6);
+    checkRemovedParameters(__LINE__, removedParameters5, { "key"_si, "key"_si });
 
     auto removedParameters6 = removeQueryParameters(url6, keyRemovalSet1);
-    EXPECT_EQ(url6.string(), url9.string());
+    EXPECT_EQ(url6, url9);
     checkRemovedParameters(__LINE__, removedParameters6, { });
 
     auto removedParameters7 = removeQueryParameters(url7, keyRemovalSet2);
-    EXPECT_EQ(url7.string(), url10.string());
+    EXPECT_EQ(url7, url10);
     checkRemovedParameters(__LINE__, removedParameters7, { });
 
     auto removedParameters11 = removeQueryParameters(url11, keyRemovalSet3);
-    EXPECT_EQ(url11.string(), url12.string());
+    EXPECT_EQ(url11, url12);
     checkRemovedParameters(__LINE__, removedParameters11, { });
 
     auto removedParameters12 = removeQueryParameters(url12, keyRemovalSet4);
-    EXPECT_EQ(url12.string(), url9.string());
-    checkRemovedParameters(__LINE__, removedParameters12, { "key"_s, "key1"_s });
+    EXPECT_EQ(url12, url9);
+    checkRemovedParameters(__LINE__, removedParameters12, { "key"_si, "key1"_si });
 
     auto removedParameters13 = removeQueryParameters(url13, keyRemovalSet1);
-    EXPECT_EQ(url13.string(), url8.string());
+    EXPECT_EQ(url13, url8);
     checkRemovedParameters(__LINE__, removedParameters13, { });
 
     auto removedParameters14 = removeQueryParameters(url14, keyRemovalSet4);
-    EXPECT_EQ(url14.string(), url15.string());
-    checkRemovedParameters(__LINE__, removedParameters14, { "key1"_s });
+    EXPECT_EQ(url14, url15);
+    checkRemovedParameters(__LINE__, removedParameters14, { "key1"_si });
 }
 
 TEST_F(WTF_URL, URLStrippedForUseAsReport)
@@ -637,31 +638,15 @@ TEST_F(WTF_URL, URLStrippedForUseAsReport)
     EXPECT_EQ(expectedHTTPURL.string(), url11.strippedForUseAsReport());
 }
 
-TEST_F(WTF_URL, IsolatedCopy)
-{
-    URL url1 { "http://www.apple.com"_str };
-    auto* originalStringImpl = url1.string().impl();
-    URL url1Copy = url1.isolatedCopy();
-    EXPECT_EQ(url1Copy, url1);
-    EXPECT_NE(url1Copy.string().impl(), originalStringImpl); // Should have done a deep copy of the String.
-
-    // Tests optimization for URL::isolatedCopy() on a r-value reference.
-    URL url2 { "https://www.webkit.org"_str };
-    originalStringImpl = url2.string().impl();
-    URL url2Copy = WTF::move(url2).isolatedCopy();
-    EXPECT_EQ(url2Copy, URL { "https://www.webkit.org"_str });
-    EXPECT_EQ(url2Copy.string().impl(), originalStringImpl); // Should have adopted the StringImpl of url2.
-}
-
 TEST_F(WTF_URL, MoveInvalidatesURL)
 {
-    URL url1 { "http://www.apple.com"_str };
+    URL url1 { "http://www.apple.com"_s };
     EXPECT_TRUE(url1.isValid());
     URL url2 { WTF::move(url1) };
     EXPECT_TRUE(url2.isValid());
     SUPPRESS_USE_AFTER_MOVE EXPECT_FALSE(url1.isValid());
 
-    URL url3 { "http://www.webkit.org"_str };
+    URL url3 { "http://www.webkit.org"_s };
     url3 = WTF::move(url2);
     EXPECT_TRUE(url3.isValid());
     SUPPRESS_USE_AFTER_MOVE EXPECT_FALSE(url2.isValid());
@@ -669,9 +654,9 @@ TEST_F(WTF_URL, MoveInvalidatesURL)
     url3 = { };
     EXPECT_FALSE(url3.isValid());
 
-    URL url4 { "http://www.webkit.org"_str };
-    static_assert(std::is_same_v<decltype(url4.string()), const String&>);
-    static_assert(std::is_same_v<decltype(WTF::move(url4).string()), String>);
+    URL url4 { "http://www.webkit.org"_s };
+    static_assert(std::is_same_v<decltype(url4.string()), StringImpl*>);
+    static_assert(std::is_same_v<decltype(WTF::move(url4).string()), RefPtr<StringImpl>>);
     EXPECT_TRUE(url4.isValid());
     String string4 = WTF::move(url4).string();
     SUPPRESS_USE_AFTER_MOVE EXPECT_FALSE(url4.isValid());
@@ -706,6 +691,28 @@ TEST_F(WTF_URL, ProtocolIsSecure)
 
     const auto aboutURL = createURL("about://example.com/"_s);
     EXPECT_FALSE(aboutURL.protocolIsSecure());
+}
+
+TEST_F(WTF_URL, DecodeURLEscapeSequences)
+{
+    EXPECT_FALSE(decodeURLEscapeSequences(StringView { }));
+    EXPECT_EQ(String("abc"_s), decodeURLEscapeSequences("abc"_s));
+    EXPECT_EQ(String("ABc"_s), decodeURLEscapeSequences("%41%42c"_s));
+    EXPECT_EQ(String("%, %4, %4g, %A"_s), decodeURLEscapeSequences("%, %4, %4g, %%41"_s));
+    EXPECT_EQ(utf16String(u"a\0b"), decodeURLEscapeSequences("a%00b"_s));
+    EXPECT_EQ(utf16String(u"\u00E9"), decodeURLEscapeSequences("%C3%A9"_s));
+    EXPECT_EQ(utf16String(u"\uFEFF"), decodeURLEscapeSequences("%EF%BB%BF"_s));
+    EXPECT_EQ(utf16String(u"\uFFFD\uFFFD\uFFFD"), decodeURLEscapeSequences("%ED%A0%80"_s));
+    EXPECT_EQ(utf16String(u"\uFFFDx\uFFFD\uFFFD"), decodeURLEscapeSequences("%E2x%99%A1"_s));
+    EXPECT_EQ(utf16String(u"\u00E9A\xD800" "B"), decodeURLEscapeSequences(utf16String(u"\u00E9%41\xD800%42")));
+}
+
+TEST_F(WTF_URL, DecodeURLEscapeSequencesAsData)
+{
+    EXPECT_EQ(Vector<uint8_t>(), decodeURLEscapeSequencesAsData(StringView { }));
+    EXPECT_EQ(Vector<uint8_t>({ 0x61, 0x41, 0x25, 0x34 }), decodeURLEscapeSequencesAsData("a%41%4"_s));
+    EXPECT_EQ(Vector<uint8_t>({ 0xE2, 0x78, 0xA1, 0x00 }), decodeURLEscapeSequencesAsData("%e2x%a1%00"_s));
+    EXPECT_EQ(Vector<uint8_t>({ 0x41, 0x62 }), decodeURLEscapeSequencesAsData(utf16String(u"%41b")));
 }
 
 } // namespace TestWebKitAPI

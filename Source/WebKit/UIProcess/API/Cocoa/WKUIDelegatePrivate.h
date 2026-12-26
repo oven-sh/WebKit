@@ -116,17 +116,22 @@ typedef NS_OPTIONS(NSUInteger, _WKXRSessionFeatureFlags) {
     _WKXRSessionFeatureFlagsLayers = 1 << 7,
 } WK_API_AVAILABLE(macos(13.0), ios(16.0));
 
-typedef NS_ENUM(NSInteger, WKDisplayCapturePermissionDecision) {
-    WKDisplayCapturePermissionDecisionDeny,
-    WKDisplayCapturePermissionDecisionScreenPrompt,
-    WKDisplayCapturePermissionDecisionWindowPrompt,
-} WK_API_AVAILABLE(macos(13.0), ios(16.0));
-
 typedef NS_ENUM(NSInteger, _WKXRSessionEndReason) {
     _WKXRSessionEndReasonNoError,
     _WKXRSessionEndReasonNoFrameUpdateScheduled,
     _WKXRSessionEndReasonUnknownError,
 } WK_API_AVAILABLE(macos(15.0), ios(18.0), visionos(2.0));
+
+typedef NS_ENUM(NSInteger, _WKGeolocationAccuracy) {
+    _WKGeolocationAccuracyPrecise,
+    _WKGeolocationAccuracyApproximate,
+} WK_API_AVAILABLE(ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+
+typedef NS_ENUM(NSInteger, _WKGeolocationDecision) {
+    _WKGeolocationDecisionDeny,
+    _WKGeolocationDecisionAllowPrecise,
+    _WKGeolocationDecisionAllowApproximate,
+} WK_API_AVAILABLE(ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 
 @protocol WKUIDelegatePrivate <WKUIDelegate>
 
@@ -195,7 +200,7 @@ struct UIEdgeInsets;
 - (void)_unfocusWebView:(WKWebView *)webView WK_API_AVAILABLE(macos(10.13.4), ios(27.0));
 
 - (void)_webView:(WKWebView *)webView requestWebAuthenticationConditionalMediationRegistrationForUser:(NSString *)user completionHandler:(void (^)(BOOL))completionHandler WK_API_AVAILABLE(macos(15.0), ios(18.0), visionos(2.0));
-- (void)_webView:(WKWebView *)webView requestWebAuthenticationConditionalMediationRegistrationForUser:(NSString *)user relatedOrigins:(NSArray<WKSecurityOrigin *> *)relatedOrigins completionHandler:(void (^)(BOOL))completionHandler WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+- (void)_webView:(WKWebView *)webView requestWebAuthenticationConditionalMediationRegistrationForUser:(NSString *)user relatedOrigins:(NSArray<WKSecurityOrigin *> *)relatedOrigins completionHandler:(void (^)(BOOL))completionHandler WK_API_AVAILABLE(macos(27.3), ios(27.3), visionos(27.3));
 
 - (void)_webView:(WKWebView *)webView runWebAuthenticationPanel:(_WKWebAuthenticationPanel *)panel initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(_WKWebAuthenticationPanelResult))completionHandler WK_API_AVAILABLE(macos(10.15.4), ios(13.4));
 
@@ -205,7 +210,7 @@ struct UIEdgeInsets;
 
 - (void)_webView:(WKWebView *)webView requestSpeechRecognitionPermissionForOrigin:(WKSecurityOrigin *)origin decisionHandler:(void (^)(BOOL authorized))decisionHandler WK_API_AVAILABLE(macos(12.0), ios(15.0));
 
-- (void)_webViewDidCompleteApplePayPayment:(WKWebView *)webView WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+- (void)_webViewDidCompleteApplePayPayment:(WKWebView *)webView WK_API_AVAILABLE(macos(27.3), ios(27.3), visionos(27.3));
 
 - (void)_webViewDidEnableInspectorBrowserDomain:(WKWebView *)webView WK_API_AVAILABLE(macos(12.0), ios(15.0));
 - (void)_webViewDidDisableInspectorBrowserDomain:(WKWebView *)webView WK_API_AVAILABLE(macos(12.0), ios(15.0));
@@ -245,6 +250,7 @@ struct UIEdgeInsets;
 - (void)_webViewStatusBarWasTapped:(WKWebView *)webView;
 - (void)_webView:(WKWebView *)webView setShouldKeepScreenAwake:(BOOL)shouldKeepScreenAwake;
 - (void)_webView:(WKWebView *)webView requestGeolocationAuthorizationForURL:(NSURL *)url frame:(WKFrameInfo *)frame decisionHandler:(void (^)(BOOL authorized))decisionHandler WK_API_AVAILABLE(ios(11.0));
+- (void)_webView:(WKWebView *)webView requestGeolocationAuthorizationForURL:(NSURL *)url frame:(WKFrameInfo *)frame requestedAccuracy:(_WKGeolocationAccuracy)requestedAccuracy decisionHandler:(void (^)(_WKGeolocationDecision decision))decisionHandler WK_API_AVAILABLE(ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 - (BOOL)_webView:(WKWebView *)webView fileUploadPanelContentIsManagedWithInitiatingFrame:(WKFrameInfo *)frame;
 
 - (UIViewController *)_webView:(WKWebView *)webView previewViewControllerForURL:(NSURL *)url WK_API_DEPRECATED_WITH_REPLACEMENT("webView:contextMenuConfigurationForElement:completionHandler:", ios(9.0, 13.0));
@@ -328,6 +334,9 @@ struct UIEdgeInsets;
 - (void)_completeImmediateActionAnimationForWebView:(WKWebView *)webView WK_API_AVAILABLE(macos(10.13.4));
 - (void)_showWebView:(WKWebView *)webView WK_API_AVAILABLE(macos(10.13.4));
 - (void)_webViewDidScroll:(WKWebView *)webView WK_API_AVAILABLE(macos(10.13.4));
+
+- (void)_webViewWillBeginMagnification:(WKWebView *)webView WK_API_AVAILABLE(macos(WK_MAC_TBA));
+- (void)_webView:(WKWebView *)webView didEndMagnificationWithScale:(CGFloat)scale scrollPosition:(CGPoint)scrollPosition contentSize:(CGSize)contentSize WK_API_AVAILABLE(macos(WK_MAC_TBA));
 - (void)_webViewRunModal:(WKWebView *)webView WK_API_AVAILABLE(macos(10.13.4));
 - (void)_webView:(WKWebView *)webView didNotHandleWheelEvent:(NSEvent *)event WK_API_AVAILABLE(macos(10.13.4));
 - (void)_webView:(WKWebView *)webView didClickAutoFillButtonWithUserInfo:(id <NSSecureCoding>)userInfo WK_API_AVAILABLE(macos(10.13.4));

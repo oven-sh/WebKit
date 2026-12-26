@@ -30,6 +30,7 @@
 #import "config.h"
 #import "WebExtensionAPICookies.h"
 #import "WebExtensionAPIKeys.h"
+#import <wtf/Borrow.h>
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
@@ -120,7 +121,7 @@ static inline NSArray *toWebAPI(const HashMap<PAL::SessionID, Vector<WebExtensio
 {
     auto *result = [NSMutableArray arrayWithCapacity:stores.size()];
 
-    for (const auto& entry : stores) {
+    for (const auto& entry : borrow(stores)) {
         auto *tabIdentifiers = createNSArray(entry.value, [](const auto& tabIdentifier) {
             return @(toWebAPI(tabIdentifier));
         }).get();
@@ -156,7 +157,7 @@ std::optional<WebExtensionAPICookies::ParsedDetails> WebExtensionAPICookies::par
             return std::nullopt;
         }
 
-        url = URL { urlString };
+        url = URL { StringImpl::create(urlString) };
         if (!url.isValid()) {
             *outExceptionString = toErrorString(nullString(), urlKey, makeString("'"_s, String(urlString), "' is not a valid URL"_s)).createNSString().autorelease();
             return std::nullopt;

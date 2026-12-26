@@ -137,14 +137,14 @@ MemoryCompactRobinHoodHashMap<String, String> ReportingScope::parseReportingEndp
     if (!parsedHeader)
         return reportingEndpoints;
 
-    for (auto& [name, valueAndParameters] : *parsedHeader) {
+    for (auto& [name, valueAndParameters] : borrow(*parsedHeader)) {
         auto* bareItem = std::get_if<RFC8941::BareItem>(&valueAndParameters.first);
         if (!bareItem)
             continue;
         auto* endpointURLString = std::get_if<String>(bareItem);
         if (!endpointURLString)
             continue;
-        URL endpointURL(baseURL, *endpointURLString);
+        URL endpointURL(baseURL, endpointURLString->impl());
         if (!endpointURL.isValid())
             continue;
         if (!shouldTreatAsPotentiallyTrustworthy(endpointURL))
@@ -175,7 +175,7 @@ void ReportingScope::generateTestReport(String&& message, String&& group)
     // https://w3c.github.io/reporting/#generate-test-report-command, step 7.1.10.
     if (document) {
         auto reportFormData = Report::createReportFormDataForViolation(testReportBody->type(), testReportURL, document->httpUserAgent(), group, [&](auto& body) {
-            body.setString("body_message"_s, testReportBody->message());
+            body.setString("body_message"_s, testReportBody->message().impl());
         });
 
         if (group.isNull())

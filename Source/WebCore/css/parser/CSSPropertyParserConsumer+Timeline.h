@@ -44,6 +44,8 @@ enum class SingleAnimationRangeName : uint8_t;
 enum class SingleAnimationRangeType : bool;
 struct SingleAnimationRangeEnd;
 struct SingleAnimationRangeStart;
+struct TimelineTriggerActiveRangeEnd;
+struct TimelineTriggerActiveRangeStart;
 struct ViewTimelineInsetItem;
 }
 
@@ -75,8 +77,21 @@ RefPtr<CSSValue> consumeSingleAnimationRange(CSSParserTokenRange&, CSS::Property
 RefPtr<CSSValue> consumeSingleAnimationRangeStart(CSSParserTokenRange&, CSS::PropertyParserState&);
 RefPtr<CSSValue> consumeSingleAnimationRangeEnd(CSSParserTokenRange&, CSS::PropertyParserState&);
 
+// <single-animation-range-start> <single-animation-range-end>?, with an omitted end derived from the start
+// as specified for the `animation-range` shorthand.
+// https://drafts.csswg.org/scroll-animations-1/#animation-range
+std::optional<std::pair<Ref<CSSValue>, Ref<CSSValue>>> consumeSingleAnimationRangeStartAndEnd(CSSParserTokenRange&, CSS::PropertyParserState&);
+
+// <single-timeline-trigger-active-range-start> <single-timeline-trigger-active-range-end>?, with an omitted end
+// derived from the start as for `consumeSingleAnimationRangeStartAndEnd()`, `auto` being its initial value.
+// https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-active-range
+std::optional<std::pair<Ref<CSSValue>, Ref<CSSValue>>> consumeSingleTimelineTriggerActiveRangeStartAndEnd(CSSParserTokenRange&, CSS::PropertyParserState&);
+
 std::optional<Style::SingleAnimationRangeStart> parseAbsoluteSingleAnimationRangeStartRaw(StringView, const CSSParserContext&, const Document&);
 std::optional<Style::SingleAnimationRangeEnd> parseAbsoluteSingleAnimationRangeEndRaw(StringView, const CSSParserContext&, const Document&);
+
+std::optional<Style::TimelineTriggerActiveRangeStart> parseAbsoluteSingleTimelineTriggerActiveRangeStartRaw(StringView, const CSSParserContext&, const Document&);
+std::optional<Style::TimelineTriggerActiveRangeEnd> parseAbsoluteSingleTimelineTriggerActiveRangeEndRaw(StringView, const CSSParserContext&, const Document&);
 
 } // namespace CSSPropertyParserHelpers
 } // namespace WebCore

@@ -561,7 +561,7 @@ void HistoryController::updateForReloadOrReplace()
 
 void HistoryController::updateForStandardLoad(HistoryUpdateType updateType)
 {
-    LOG(History, "HistoryController %p updateForStandardLoad: Updating History for standard load in frame %p (main frame %d) %s", this, m_frame.ptr(), m_frame->isMainFrame(), makeUTF8CString(m_frame->loader().documentLoader()->url().string()));
+    LOG(History, "HistoryController %p updateForStandardLoad: Updating History for standard load in frame %p (main frame %d) %s", this, m_frame.ptr(), m_frame->isMainFrame(), m_frame->loader().documentLoader()->url());
 
     Ref frameLoader = m_frame->loader();
 
@@ -843,7 +843,7 @@ bool HistoryController::currentItemShouldBeReplaced() const
         return false;
 
     RefPtr currentItem = m_currentItem;
-    return currentItem && !m_previousItem && equalIgnoringASCIICase(currentItem->urlString(), aboutBlankURL().string());
+    return currentItem && !m_previousItem && equalIgnoringASCIICase(currentItem->urlString().impl(), aboutBlankURL().string());
 }
 
 void HistoryController::clearPreviousItem()
@@ -956,8 +956,14 @@ Ref<HistoryItem> HistoryController::createItemTree(HistoryItemClient& client, Lo
             item->setDocumentSequenceNumber(previousItem->documentSequenceNumber());
         }
 
-        for (RefPtr child = m_frame->tree().firstLocalDescendant(); child; child = child->tree().nextLocalSibling())
-            item->addChildItem(child->loader().history().createItemTree(client, targetFrame, clipAtTarget, itemID));
+        Ref frame = m_frame;
+        for (RefPtr child = frame->tree().firstChild(); child;) {
+            if (RefPtr localChild = dynamicDowncast<LocalFrame>(*child)) {
+                item->addChildItem(localChild->loader().history().createItemTree(client, targetFrame, clipAtTarget, itemID));
+                child = child->tree().traverseNextSkippingChildren(frame.ptr());
+            } else
+                child = child->tree().traverseNext(frame.ptr());
+        }
     }
 
     // FIXME: Eliminate the isTargetItem flag in favor of itemSequenceNumber.
@@ -1112,7 +1118,7 @@ void HistoryController::pushState(RefPtr<SerializedScriptValue>&& stateObject, c
     currentItem->setURLString(urlString);
     currentItem->setShouldRestoreScrollPosition(shouldRestoreScrollPosition);
 
-    LOG(History, "HistoryController %p pushState: Adding top item %p, setting url of current item %p to %s, scrollRestoration is %s", this, topItem.ptr(), m_currentItem.get(), makeUTF8CString(urlString), topItem->shouldRestoreScrollPosition() ? "auto" : "manual");
+    LOG(History, "HistoryController %p pushState: Adding top item %p, setting url of current item %p to %s, scrollRestoration is %s", this, topItem.ptr(), m_currentItem.get(), urlString, topItem->shouldRestoreScrollPosition() ? "auto" : "manual");
 
     protect(protect(m_frame)->navigationScheduler())->adjustPendingHistoryNavigationForNewBackForwardEntry();
     protect(page->backForward())->addItem(WTF::move(topItem));
@@ -1123,7 +1129,7 @@ void HistoryController::pushState(RefPtr<SerializedScriptValue>&& stateObject, c
     if (!canRecordHistoryForFrame(frame))
         return;
 
-    addVisitedLink(*page, URL({ }, urlString));
+    addVisitedLink(*page, URL({ }, urlString.impl()));
     protect(frame->loader().client())->updateGlobalHistory();
 }
 
@@ -1133,7 +1139,7 @@ void HistoryController::updateBackForwardListForReplaceState(RefPtr<SerializedSc
     if (!currentItem)
         return;
 
-    LOG(History, "HistoryController %p updateBackForwardListForReplaceState: Setting url of current item %p to %s scrollRestoration %s", this, currentItem.get(), makeUTF8CString(urlString), currentItem->shouldRestoreScrollPosition() ? "auto" : "manual");
+    LOG(History, "HistoryController %p updateBackForwardListForReplaceState: Setting url of current item %p to %s scrollRestoration %s", this, currentItem.get(), urlString, currentItem->shouldRestoreScrollPosition() ? "auto" : "manual");
 
     if (!urlString.isEmpty())
         currentItem->setURLString(urlString);
@@ -1165,7 +1171,7 @@ void HistoryController::replaceState(RefPtr<SerializedScriptValue>&& stateObject
     if (!canRecordHistoryForFrame(frame))
         return;
 
-    addVisitedLink(*page, URL({ }, urlString));
+    addVisitedLink(*page, URL({ }, urlString.impl()));
     protect(frame->loader().client())->updateGlobalHistory();
 }
 

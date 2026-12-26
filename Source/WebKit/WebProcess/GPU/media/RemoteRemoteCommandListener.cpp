@@ -30,7 +30,6 @@
 
 #include "GPUConnectionToWebProcessMessages.h"
 #include "GPUProcessProxy.h"
-#include "RemoteRemoteCommandListenerMessages.h"
 #include "RemoteRemoteCommandListenerProxyMessages.h"
 #include "WebProcess.h"
 
@@ -46,44 +45,35 @@ Ref<RemoteRemoteCommandListener> RemoteRemoteCommandListener::create(RemoteComma
 RemoteRemoteCommandListener::RemoteRemoteCommandListener(RemoteCommandListenerClient& client)
     : RemoteCommandListener(client)
 {
-    ensureGPUProcessConnection();
+    ensureConnection();
 }
 
 RemoteRemoteCommandListener::~RemoteRemoteCommandListener()
 {
-    if (RefPtr gpuProcessConnection = m_gpuProcessConnection.get()) {
-        gpuProcessConnection->messageReceiverMap().removeMessageReceiver(Messages::RemoteRemoteCommandListener::messageReceiverName(), identifier().toUInt64());
-        gpuProcessConnection->connection().send(Messages::GPUConnectionToWebProcess::ReleaseRemoteCommandListener(identifier()), 0);
-    }
+    if (RefPtr connection = m_connection)
+        connection->send(Messages::GPUConnectionToWebProcess::ReleaseRemoteCommandListener(identifier()), 0);
 }
 
-GPUProcessConnection& RemoteRemoteCommandListener::ensureGPUProcessConnection()
+Ref<IPC::Connection> RemoteRemoteCommandListener::ensureConnection()
 {
-    if (!m_gpuProcessConnection.get()) {
-        Ref gpuProcessConnection = WebProcess::singleton().ensureGPUProcessConnection();
-        m_gpuProcessConnection = gpuProcessConnection.get();
-        gpuProcessConnection->addClient(*this);
-        gpuProcessConnection->messageReceiverMap().addMessageReceiver(Messages::RemoteRemoteCommandListener::messageReceiverName(), identifier().toUInt64(), *this);
-        gpuProcessConnection->connection().send(Messages::GPUConnectionToWebProcess::CreateRemoteCommandListener(identifier()), { });
-    }
-    ASSERT(m_gpuProcessConnection.get() == &WebProcess::singleton().ensureGPUProcessConnection());
-    return WebProcess::singleton().ensureGPUProcessConnection();
+    assertIsMainRunLoop();
+    if (RefPtr connection = m_connection)
+        return connection.releaseNonNull();
+    Ref gpuProcessConnection = WebProcess::singleton().ensureGPUProcessConnection();
+    gpuProcessConnection->addClient(*this);
+    Ref connection = gpuProcessConnection->connection();
+    m_connection = connection.get();
+    connection->send(Messages::GPUConnectionToWebProcess::CreateRemoteCommandListener(identifier()), { });
+    return connection;
 }
 
 void RemoteRemoteCommandListener::gpuProcessConnectionDidClose(GPUProcessConnection& gpuProcessConnection)
 {
-    ASSERT(m_gpuProcessConnection.get() == &gpuProcessConnection);
-
-    gpuProcessConnection.messageReceiverMap().removeMessageReceiver(Messages::RemoteRemoteCommandListener::messageReceiverName(), identifier().toUInt64());
-    m_gpuProcessConnection = nullptr;
+    ASSERT_UNUSED(gpuProcessConnection, m_connection.get() == &gpuProcessConnection.connection());
+    m_connection = nullptr;
 
     // FIXME: GPUProcess will be relaunched/RemoteCommandListener re-created when calling updateSupportedCommands().
     // FIXME: Should we relaunch the GPUProcess pro-actively and re-create the RemoteCommandListener?
-}
-
-void RemoteRemoteCommandListener::didReceiveRemoteControlCommand(WebCore::PlatformMediaSession::RemoteControlCommandType type, const PlatformMediaSession::RemoteCommandArgument& argument)
-{
-    client().didReceiveRemoteControlCommand(type, argument);
 }
 
 void RemoteRemoteCommandListener::updateSupportedCommands()
@@ -95,7 +85,7 @@ void RemoteRemoteCommandListener::updateSupportedCommands()
     m_currentCommands = supportedCommands;
     m_currentSupportSeeking = supportsSeeking();
 
-    protect(ensureGPUProcessConnection().connection())->send(Messages::RemoteRemoteCommandListenerProxy::UpdateSupportedCommands { copyToVector(supportedCommands), m_currentSupportSeeking }, identifier());
+    ensureConnection()->send(Messages::RemoteRemoteCommandListenerProxy::UpdateSupportedCommands { copyToVector(supportedCommands), m_currentSupportSeeking }, identifier());
 }
 
 }

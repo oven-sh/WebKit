@@ -30,8 +30,10 @@
 #include "config.h"
 #include "SystemFallbackFontCache.h"
 
+#include "Font.h"
 #include "FontCache.h"
-#include "FontCascade.h"
+#include "TextRenderingPolicies.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/unicode/CharacterNames.h>
 
@@ -60,7 +62,7 @@ RefPtr<Font> SystemFallbackFontCache::systemFallbackFontForCharacterCluster(cons
     RefPtr<Font> fallbackFont;
     return fontAddResult.iterator->value.ensure(WTF::move(key), [&] {
         StringBuilder stringBuilder;
-        stringBuilder.append(FontCascade::normalizeSpaces(characterCluster));
+        stringBuilder.append(TextRenderingPolicies::normalizeSpaces(characterCluster));
 
         // FIXME: Is this the right place to add the variation selectors?
         // Should this be done in platform-specific code instead?
@@ -93,7 +95,7 @@ void SystemFallbackFontCache::remove(Font* font)
     if (!font->isUsedInSystemFallbackFontCache())
         return;
 
-    for (auto& characterMap : m_characterFallbackMaps.values()) {
+    for (auto& characterMap : borrow(m_characterFallbackMaps).values()) {
         characterMap.removeIf([&](auto& entry) {
             return entry.value == font;
         });

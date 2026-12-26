@@ -27,7 +27,6 @@
 #include "RenderTreeBuilderBlock.h"
 
 #include "RenderBlockInlines.h"
-#include "RenderButton.h"
 #include "RenderChildIterator.h"
 #include "RenderMultiColumnFlow.h"
 #include "RenderObjectInlines.h"
@@ -79,7 +78,7 @@ NODELETE static bool canMergeContiguousAnonymousBlocks(const RenderObject& rende
 
 RenderTreeBuilder::Block::Block(RenderTreeBuilder& builder)
     : m_builder(builder)
-    , m_buildsSimpleAnonymousBlocks(!builder.view().settings().anonymousBlockGenerationDisabled())
+    , m_buildsSimpleAnonymousBlocks(!builder.view().pageSettings().anonymousBlockGenerationDisabled)
 {
 }
 
@@ -284,7 +283,7 @@ void RenderTreeBuilder::Block::removeLeftoverAnonymousBlock(RenderBlock& anonymo
         return;
 
     CheckedPtr parent = anonymousBlock.parent();
-    if (isAnyOf<RenderButton, RenderTextControl>(*parent))
+    if (is<RenderTextControl>(*parent))
         return;
 
     m_builder.removePlacedFloats(anonymousBlock);
@@ -424,11 +423,12 @@ void RenderTreeBuilder::Block::dropAnonymousBoxChild(RenderBlock& parent, Render
         childBlockFlow->destroyLineLayout();
 
     parent.setNeedsLayoutAndInvalidateContentLogicalWidths();
-    parent.setChildrenInline(child.childrenInline());
+    auto childrenInline = child.childrenInline();
 
     // FIXME: This should really just be a moveAllChilrenTo (see webkit.org/b/182495)
     moveAllChildrenToInternal(child, parent);
     auto toBeDeleted = m_builder.detachFromRenderElement(parent, child, WillBeDestroyed::Yes);
+    parent.setChildrenInline(childrenInline);
 
     // Delete the now-empty block's lines and nuke it.
     if (CheckedPtr blockFlow = dynamicDowncast<RenderBlockFlow>(parent))

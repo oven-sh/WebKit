@@ -100,7 +100,7 @@ static String processAppIdExtension(const SecurityOrigin& facetId, const String&
         return facetId.toString();
 
     // Step 3. Relax the comparison to same site.
-    URL appIdURL { appId };
+    URL appIdURL { appId.impl() };
     if (!appIdURL.isValid() || facetId.protocol() != appIdURL.protocol() || (RegistrableDomain(appIdURL) != RegistrableDomain::uncheckedCreateFromHost(facetId.host()) && !needsAppIdQuirks(facetId.host(), appId)))
         return String();
     return appId;
@@ -182,7 +182,12 @@ void AuthenticatorCoordinator::create(const Document& document, CredentialCreati
         return;
     }
 
-    // Step 6. Skipped since SecurityOrigin doesn't have the concept of "opaque origin".
+    // Step 6.
+    if (callerOrigin->isOpaque()) {
+        promise.reject(Exception { ExceptionCode::NotAllowedError, "The origin of the document is opaque."_s });
+        return;
+    }
+
     // Step 7. The effective domain may be represented in various manners, such as a domain or an ip address.
     // Only the domain format of host is permitted in WebAuthN.
     if (URL::hostIsIPAddress(callerOrigin->domain())) {
@@ -314,7 +319,12 @@ void AuthenticatorCoordinator::discoverFromExternalSource(Document& document, Cr
         return;
     }
 
-    // Step 5. Skipped since SecurityOrigin doesn't have the concept of "opaque origin".
+    // Step 5.
+    if (callerOrigin->isOpaque()) {
+        promise.reject(Exception { ExceptionCode::NotAllowedError, "The origin of the document is opaque."_s });
+        return;
+    }
+
     // Step 6. The effective domain may be represented in various manners, such as a domain or an ip address.
     // Only the domain format of host is permitted in WebAuthN.
     if (URL::hostIsIPAddress(callerOrigin->domain())) {
@@ -343,7 +353,7 @@ void AuthenticatorCoordinator::discoverFromExternalSource(Document& document, Cr
     }
 
     if (options.extensions && !options.extensions->crossDeviceFallbackURL.isNull()) {
-        URL fallbackURL { options.extensions->crossDeviceFallbackURL };
+        URL fallbackURL { options.extensions->crossDeviceFallbackURL.impl() };
         if (auto error = validateCrossDeviceFallbackURL(fallbackURL)) {
             promise.reject(Exception { ExceptionCode::SecurityError, String { *error } });
             return;

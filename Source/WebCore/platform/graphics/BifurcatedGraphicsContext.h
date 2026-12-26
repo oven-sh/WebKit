@@ -83,6 +83,10 @@ public:
     bool isCALayerContext() const final;
 #endif
 
+#if !USE(CG) && !USE(SKIA)
+    void didUpdateState(GraphicsContextState&) final { }
+#endif
+
     RenderingMode renderingMode() const final;
 
     void resetClip() final;
@@ -127,11 +131,8 @@ public:
     void drawFocusRing(const Path&, float outlineWidth, const Color&, float zoomFactor) final;
     void drawFocusRing(const Vector<FloatRect>&, float outlineWidth, const Color&, float zoomFactor) final;
 
-    FloatSize drawText(const FontCascade&, const TextRun&, const FloatPoint&, unsigned from = 0, std::optional<unsigned> to = std::nullopt) final;
     void drawGlyphs(const Font&, std::span<const GlyphBufferGlyph>, std::span<const GlyphBufferAdvance>, const FloatPoint&, FontSmoothingMode) final;
     void drawGlyphsImmediate(const FontBase&, std::span<const GlyphBufferGlyph>, std::span<const GlyphBufferAdvance>, const FloatPoint&, FontSmoothingMode) final;
-    void drawEmphasisMarks(const FontCascade&, const TextRun&, const AtomString& mark, const FloatPoint&, unsigned from = 0, std::optional<unsigned> to = std::nullopt) final;
-    void drawBidiText(const FontCascade&, const TextRun&, const FloatPoint&, FontCascade::CustomFontNotReadyAction = FontCascade::CustomFontNotReadyAction::DoNotPaintIfFontNotReady) final;
 
     void drawLinesForText(const FloatPoint&, float thickness, std::span<const FloatSegment>, bool isPrinting, bool doubleLines, StrokeStyle) final;
 
@@ -150,11 +151,12 @@ public:
 
     bool supportsInternalLinks() const final;
 
-private:
+protected:
     // The child contexts are kept in sync lazily, before any operation that needs them to
     // observe the current state. They apply the state to their platform contexts in turn.
     void updatePlatformContextStateIfNeeded();
 
+private:
     void verifyStateSynchronization();
 
     bool m_hasLoggedAboutDesynchronizedState { false };

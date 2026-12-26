@@ -40,13 +40,25 @@ public:
     RenderTextControlSingleLine(Type, HTMLInputElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderTextControlSingleLine();
 
-    RenderTextControlInnerBlock* innerTextRenderer() const;
-
     bool innerTextElementHasNonVisibleOverflow() const;
 
+    void setSizeInCharacters(size_t, bool sizeIncludesDecoration);
+    void setIsNumberField(bool isNumberField) { m_isNumberField = isNumberField; }
+    bool isNumberField() const { return m_isNumberField; }
+    void setHasAutofillStrongPasswordButton(bool);
+
+    RenderBox* containerRenderer() const;
+    RenderBox* innerBlockRenderer() const;
+    RenderBox* autoFillButtonRenderer() const;
+    RenderBox* spinButtonRenderer() const;
+    void setContainerRenderer(RenderBox&);
+    void setInnerBlockRenderer(RenderBox&);
+    void setAutoFillButtonRenderer(RenderBox&);
+    void setSpinButtonRenderer(RenderBox&);
+
+    virtual LayoutUnit decorationWidth(LayoutUnit inputWidth) const;
+
 protected:
-    HTMLElement* containerElement() const;
-    HTMLElement* innerBlockElement() const;
     NODELETE HTMLInputElement& inputElement() const;
 
 private:
@@ -70,25 +82,20 @@ private:
     bool scroll(ScrollDirection, ScrollGranularity, unsigned stepCount = 1, Element** stopElement = nullptr, RenderBox* startBox = nullptr, const IntPoint& wheelEventAbsolutePoint = IntPoint()) final;
     bool logicalScroll(ScrollLogicalDirection, ScrollGranularity, unsigned stepCount = 1, Element** stopElement = nullptr) final;
 
-    int textBlockWidth() const;
     float getAverageCharWidth() override;
     LayoutUnit preferredContentLogicalWidth(float charWidth) const override;
     LayoutUnit computeControlLogicalHeight(LayoutUnit lineHeight, LayoutUnit nonContentHeight) const override;
-    
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
 
-    HTMLElement* innerSpinButtonElement() const;
+    SingleThreadWeakPtr<RenderBox> m_containerRenderer;
+    SingleThreadWeakPtr<RenderBox> m_innerBlockRenderer;
+    SingleThreadWeakPtr<RenderBox> m_autoFillButtonRenderer;
+    SingleThreadWeakPtr<RenderBox> m_spinButtonRenderer;
+
+    size_t m_sizeInCharacters { 0 };
+    bool m_sizeIncludesDecoration { false };
+    bool m_isNumberField { false };
+    bool m_hasAutofillStrongPasswordButton { false };
 };
-
-inline HTMLElement* RenderTextControlSingleLine::containerElement() const
-{
-    return protect(inputElement())->containerElement();
-}
-
-inline HTMLElement* RenderTextControlSingleLine::innerBlockElement() const
-{
-    return protect(inputElement())->innerBlockElement();
-}
 
 // ----------------------------
 
@@ -99,12 +106,18 @@ public:
     RenderTextControlInnerBlock(Element&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderTextControlInnerBlock();
 
-    bool requiresLayerForScreenCaptureProtection() const;
-    bool shouldHideFromScreenCapture() const;
+    bool requiresLayerForScreenCaptureProtection() const { return m_requiresLayerForScreenCaptureProtection; }
+    bool shouldHideFromScreenCapture() const { return m_shouldHideFromScreenCapture; }
+    void setScreenCaptureProtection(bool requiresLayer, bool shouldHide);
+    void setIsInStrongPasswordField(bool isInStrongPasswordField) { m_isInStrongPasswordField = isInStrongPasswordField; }
 
 private:
     bool hasLineIfEmpty() const override { return true; }
-    bool canBeProgramaticallyScrolled() const override;
+    bool canBeProgramaticallyScrolled() const override { return !m_isInStrongPasswordField; }
+
+    bool m_requiresLayerForScreenCaptureProtection { false };
+    bool m_shouldHideFromScreenCapture { false };
+    bool m_isInStrongPasswordField { false };
 };
 
 } // namespace WebCore

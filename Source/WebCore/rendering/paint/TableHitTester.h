@@ -37,14 +37,22 @@ class RenderTable;
 class RenderTableRow;
 class RenderTableSection;
 
+namespace DisplayIterator {
+class UnfragmentedBox;
+class TableBox;
+class TableRowBox;
+class TableSectionBox;
+}
+
 namespace Paint {
 
 // Hit tests the structure of tables: the table, its sections and rows. The cells hit test with BlockHitTester.
 class TableHitTester {
 public:
-    static bool hitTest(RenderTable&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
-    static bool hitTest(RenderTableSection&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
-    static bool hitTest(RenderTableRow&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
+    // The table and section hit testers take the box's border box origin.
+    static bool hitTestTable(const DisplayIterator::TableBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
+    static bool hitTestSection(const DisplayIterator::TableSectionBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
+    static bool hitTestRow(const DisplayIterator::TableRowBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
 };
 
 } // namespace Paint

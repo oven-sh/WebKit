@@ -48,10 +48,9 @@ namespace WebKit::Automation {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BidiInputActionsQueue);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BidiInputState);
 
-const Source* BidiInputState::find(const String& id) const
+std::optional<Source> BidiInputState::find(const String& id) const
 {
-    auto it = m_inputStateMap.find(id);
-    return it == m_inputStateMap.end() ? nullptr : &it->value;
+    return m_inputStateMap.getOptional(id);
 }
 
 void BidiInputState::add(const String& id, Source source)
@@ -102,7 +101,7 @@ static SimulatedInputSourceType simulatedSourceType(const Source& source)
 
 SimulatedInputSource& BidiInputState::simulatedSource(const Action& action) LIFETIME_BOUND
 {
-    auto* source = find(action.id);
+    auto source = find(action.id);
     if (!source) {
         add(action.id, { action.sourceType, action.pointerType });
         source = find(action.id);
@@ -260,7 +259,7 @@ static std::expected<void, String> processOrigin(const JSON::Object& item, Actio
     }
 
     if (origin->type() == JSON::Value::Type::String) {
-        auto string = origin->asString();
+        String string = origin->asString();
         if (string == "viewport"_s) {
             action.origin = OriginType::Viewport;
             return { };
@@ -480,7 +479,7 @@ static std::expected<Vector<Action>, String> processInputSourceActionSequence(Bi
     RefPtr typeValue = sequence->getValue("type"_s);
     if (!typeValue || typeValue->type() != JSON::Value::Type::String)
         return makeUnexpected("'type' must be a string"_s);
-    auto typeString = typeValue->asString();
+    String typeString = typeValue->asString();
     SourceType type;
     if (typeString == "none"_s)
         type = SourceType::None;
@@ -496,7 +495,7 @@ static std::expected<Vector<Action>, String> processInputSourceActionSequence(Bi
     RefPtr idValue = sequence->getValue("id"_s);
     if (!idValue || idValue->type() != JSON::Value::Type::String)
         return makeUnexpected("'id' must be a string"_s);
-    auto id = idValue->asString();
+    String id = idValue->asString();
 
     PointerType pointerType = PointerType::Mouse;
     if (type == SourceType::Pointer) {
@@ -510,7 +509,7 @@ static std::expected<Vector<Action>, String> processInputSourceActionSequence(Bi
                 if (pointerTypeValue->type() != JSON::Value::Type::String)
                     return makeUnexpected("'pointerType' must be a string"_s);
 
-                auto value = pointerTypeValue->asString();
+                String value = pointerTypeValue->asString();
                 if (value == "mouse"_s)
                     pointerType = PointerType::Mouse;
                 else if (value == "pen"_s)
@@ -524,7 +523,7 @@ static std::expected<Vector<Action>, String> processInputSourceActionSequence(Bi
     }
 
     // https://w3c.github.io/webdriver/#dfn-get-or-create-an-input-source
-    if (auto* existing = state.find(id)) {
+    if (auto existing = state.find(id)) {
         if (existing->type != type)
             return makeUnexpected("An input source with this id already exists with a different type"_s);
 
@@ -539,7 +538,7 @@ static std::expected<Vector<Action>, String> processInputSourceActionSequence(Bi
         return makeUnexpected("'actions' must be an array"_s);
 
     Vector<Action> actions(ReserveCapacityTag { }, actionItems->length());
-    for (auto& actionItemValue : *actionItems) {
+    for (Ref actionItemValue : *actionItems) {
         RefPtr actionItem = actionItemValue->asObject();
         if (!actionItem)
             return makeUnexpected("Each action must be an object"_s);
@@ -568,7 +567,7 @@ static std::expected<Vector<Action>, String> processInputSourceActionSequence(Bi
 static std::expected<ActionsByTick, String> extractActionSequence(BidiInputState& state, const JSON::Array& actions)
 {
     ActionsByTick actionsByTick;
-    for (auto& sequence : actions) {
+    for (Ref sequence : actions) {
         auto sourceActions = processInputSourceActionSequence(state, sequence.get());
         if (!sourceActions)
             return makeUnexpected(sourceActions.error());
@@ -945,8 +944,9 @@ static void dispatchKeyFrames(WebAutomationSession& session, Automation::BidiInp
 }
 #endif
 
-void BidiInputAgent::performActions(const String& context, Ref<JSON::Array>&& actions, CommandCallback<void>&& callback)
+void BidiInputAgent::performActions(const String& context, Ref<JSON::Array>&& actionsMoveIn, CommandCallback<void>&& callback)
 {
+    const Ref actions = WTF::move(actionsMoveIn);
     RefPtr session = m_session.get();
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!session, InternalError);
 
@@ -1013,8 +1013,10 @@ void BidiInputAgent::releaseActions(const String& context, CommandCallback<void>
 #endif
 }
 
-void BidiInputAgent::setFiles(const String& context, Ref<JSON::Object>&& element, Ref<JSON::Array>&& files, CommandCallback<void>&& callback)
+void BidiInputAgent::setFiles(const String& context, Ref<JSON::Object>&& elementMoveIn, Ref<JSON::Array>&& filesMoveIn, CommandCallback<void>&& callback)
 {
+    const Ref element = WTF::move(elementMoveIn);
+    const Ref files = WTF::move(filesMoveIn);
     RefPtr session = m_session;
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!session, InternalError);
 

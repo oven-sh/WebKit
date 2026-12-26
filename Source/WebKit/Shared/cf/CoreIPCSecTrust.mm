@@ -238,7 +238,7 @@ static String updatePolicyVector(NSDictionary *policyOption, CoreIPCSecTrustData
 
 #define RETURN_IF_OPTIONAL_ERROR \
     if (!optionalDataError.isNull()) { \
-        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust optionalArrayOfDataHelper error: %s", makeUTF8CString(optionalDataError)); \
+        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust optionalArrayOfDataHelper error: %s", optionalDataError); \
         ASSERT_NOT_REACHED(); \
         return; \
     }
@@ -556,7 +556,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
                     CoreIPCSecTrustData::PolicyOption policyVector;
                     String error = updatePolicyVector((NSDictionary *)value, policyVector);
                     if (!error.isNull()) {
-                        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust updatePolicyVector error %s", makeUTF8CString(error));
+                        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust updatePolicyVector error %s", error);
                         ASSERT_NOT_REACHED();
                         return;
                     }
@@ -640,7 +640,7 @@ static bool appendDataObject(NSMutableArray *array, const CoreIPCData& data, ASC
 {
     RetainPtr nsData = data.toID();
     if (!nsData) {
-        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust had a null value in %" PUBLIC_LOG_STRING, description.characters());
+        RELEASE_LOG_ERROR(IPC, "CoreIPCSecTrust had a null value in %" PUBLIC_LOG_STRING, description);
         return false;
     }
     [array addObject:nsData.get()];

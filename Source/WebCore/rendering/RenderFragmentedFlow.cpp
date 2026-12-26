@@ -83,14 +83,6 @@ RenderFragmentedFlow::RenderFragmentedFlow(Type type, Document& document, Unique
 
 RenderFragmentedFlow::~RenderFragmentedFlow() = default;
 
-void RenderFragmentedFlow::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderBlockFlow::styleDidChange(diff, oldStyle);
-
-    if (oldStyle && oldStyle->writingMode().computedWritingMode() != writingMode().computedWritingMode())
-        invalidateFragments();
-}
-
 void RenderFragmentedFlow::removeFlowChildInfo(RenderElement& child)
 {
     if (CheckedPtr box = dynamicDowncast<RenderBox>(child))
@@ -178,7 +170,7 @@ void RenderFragmentedFlow::updateLogicalWidth()
 
 bool RenderFragmentedFlow::shouldRepaint(const LayoutRect& r) const
 {
-    if (view().printing() || r.isEmpty())
+    if (documentState().printing || r.isEmpty())
         return false;
 
     return true;
@@ -263,7 +255,7 @@ private:
     SingleThreadWeakPtr<RenderFragmentContainer> m_result;
 };
 
-RenderFragmentContainer* RenderFragmentedFlow::fragmentAtBlockOffset(const RenderBox* clampBox, LayoutUnit offset, bool extendLastFragment) const
+CheckedPtr<RenderFragmentContainer> RenderFragmentedFlow::fragmentAtBlockOffset(const RenderBox* clampBox, LayoutUnit offset, bool extendLastFragment) const
 {
     ASSERT(!m_fragmentsInvalidated);
 
@@ -539,7 +531,8 @@ bool RenderFragmentedFlow::computedFragmentRangeForBox(const RenderBox& box, Ren
         // If a box doesn't have a cached fragment range it usually means the box belongs to a line so startFragment should be equal with endFragment.
         // FIXME: Find the cases when this startFragment should not be equal with endFragment and make sure these boxes have cached fragment ranges.
         if (containingBlock && hasCachedFragmentRangeForBox(*containingBlock)) {
-            startFragment = endFragment = fragmentAtBlockOffset(containingBlock, containingBlock->offsetFromLogicalTopOfFirstPage(), true);
+            CheckedPtr fragment = fragmentAtBlockOffset(containingBlock, containingBlock->offsetFromLogicalTopOfFirstPage(), true);
+            startFragment = endFragment = fragment;
             return true;
         }
     }
@@ -683,7 +676,8 @@ void RenderFragmentedFlow::mapLocalToContainer(const RenderLayerModelObject* anc
 
         // If the repaint container is nullptr, we have to climb up to the RenderView, otherwise swap
         // it with the fragment's repaint container.
-        CheckedPtr<const RenderLayerModelObject> fragmentAncestorContainer = ancestorContainer ? fragment->containerForRepaint().renderer : nullptr;
+        // FIXME: It's wrong for mapLocalToContainer to consult repaint containers.
+        CheckedPtr<const RenderLayerModelObject> fragmentAncestorContainer = ancestorContainer ? fragment->containerForContentRepaint().renderer : nullptr;
 
         fragmentObject->mapLocalToContainer(fragmentAncestorContainer.get(), transformState, mode, wasFixed);
     }

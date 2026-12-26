@@ -68,7 +68,10 @@ SOFT_LINK_PRIVATE_FRAMEWORK(AssetViewer);
 SOFT_LINK_CLASS(AssetViewer, ARQuickLookWebKitItem);
 
 #if PLATFORM(VISION)
+// FIXME: rdar://194887258 (Builds are failing with 'ASVLaunchPreview', use QuickLook PreviewApplication API instead)
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
 SOFT_LINK_CLASS(AssetViewer, ASVLaunchPreview);
+ALLOW_DEPRECATED_DECLARATIONS_END
 
 @interface ASVLaunchPreview (Staging_101981518)
 + (void)beginPreviewApplicationWithURLs:(NSArray *)urls is3DContent:(BOOL)is3DContent websiteURL:(NSURL *)websiteURL completion:(void (^)(NSError *))handler;
@@ -328,8 +331,9 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 {
     RefPtr previewController = _previewController.get();
     if (RetainPtr HTTPResponse = dynamic_objc_cast<NSHTTPURLResponse>(response)) {
-        if ([NSHTTPURLResponse isErrorStatusCode:HTTPResponse.get().statusCode]) {
-            RELEASE_LOG(SystemPreview, "cancelling subresource load due to error status code: %ld", (long)HTTPResponse.get().statusCode);
+        auto statusCode = HTTPResponse.get().statusCode;
+        if (statusCode < 100 || statusCode >= 400) {
+            RELEASE_LOG(SystemPreview, "cancelling subresource load due to error status code: %ld", (long)statusCode);
             decisionHandler(_WKDataTaskResponsePolicyCancel);
             if (previewController)
                 previewController->loadFailed();
@@ -359,7 +363,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     }();
 
     auto result = FileSystem::openTemporaryFile("SystemPreview"_s, fileExtension);
-    _filePath = result.first;
+    _filePath = WTF::move(result.first);
     _fileHandle = WTF::move(result.second);
     ASSERT(_fileHandle);
 
@@ -471,7 +475,7 @@ void SystemPreviewController::begin(WebProcessProxy& process, const URL& url, co
         protectedThis->m_qlPreviewControllerDelegate = adoptNS([[_WKPreviewControllerDelegate alloc] initWithSystemPreviewController:protectedThis]);
         [protectedThis->m_qlPreviewController setDelegate:protectedThis->m_qlPreviewControllerDelegate.get()];
 
-        protectedThis->m_qlPreviewControllerDataSource = adoptNS([[_WKPreviewControllerDataSource alloc] initWithSystemPreviewController:protectedThis MIMEType:@"model/vnd.usdz+zip" originatingPageURL:URL { webPageProxy->currentURL() }]);
+        protectedThis->m_qlPreviewControllerDataSource = adoptNS([[_WKPreviewControllerDataSource alloc] initWithSystemPreviewController:protectedThis MIMEType:@"model/vnd.usdz+zip" originatingPageURL:URL { webPageProxy->currentURL().impl() }]);
         [protectedThis->m_qlPreviewController setDataSource:protectedThis->m_qlPreviewControllerDataSource.get()];
 
         [presentingViewController presentViewController:protectedThis->m_qlPreviewController.get() animated:YES completion:nullptr];

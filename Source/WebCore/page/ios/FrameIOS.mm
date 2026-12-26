@@ -210,7 +210,7 @@ CGRect LocalFrame::renderRectForPoint(CGPoint point, bool* isReplaced, float* fo
 #if RECT_LOGGING
         CGRect rect = renderer->absoluteBoundingBoxRect(true);
         if (renderer->node())
-            SAFE_PRINTF("%s %f %f %f %f\n", makeUTF8CString(renderer->node()->nodeName()), rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
+            SAFE_PRINTF("%s %f %f %f %f\n", renderer->node()->nodeName(), rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
 #endif
         if (renderer->isRenderBlock() || renderer->isNonReplacedAtomicInlineLevelBox() || renderer->isBlockLevelReplacedOrAtomicInline()) {
             *isReplaced = renderer->isBlockLevelReplacedOrAtomicInline();
@@ -408,7 +408,7 @@ void LocalFrame::dispatchPageHideEventBeforePause()
     if (!isMainFrame())
         return;
 
-    Page::forEachDocumentFromMainFrame(*this, [](Document& document) {
+    forEachDocument([](Document& document) {
         document.dispatchPagehideEvent(PageshowEventPersistence::Persisted);
     });
 }
@@ -419,7 +419,7 @@ void LocalFrame::dispatchPageShowEventBeforeResume()
     if (!isMainFrame())
         return;
 
-    Page::forEachDocumentFromMainFrame(*this, [](Document& document) {
+    forEachDocument([](Document& document) {
         document.dispatchPageshowEvent(PageshowEventPersistence::Persisted);
     });
 }

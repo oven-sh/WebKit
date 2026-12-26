@@ -105,7 +105,7 @@ void ScrollingStateNode::setChildren(Vector<Ref<ScrollingStateNode>>&& children)
 void ScrollingStateNode::traverse(NOESCAPE const Function<void(ScrollingStateNode&)>& function)
 {
     function(*this);
-    for (auto& child : borrow(m_children))
+    for (Ref child : borrow(m_children))
         child->traverse(function);
 }
 
@@ -146,20 +146,22 @@ Ref<ScrollingStateNode> ScrollingStateNode::cloneAndReset(ScrollingStateTree& ad
 
 void ScrollingStateNode::cloneAndResetChildren(ScrollingStateNode& clone, ScrollingStateTree& adoptiveTree)
 {
-    for (auto& child : borrow(m_children))
+    for (Ref child : borrow(m_children))
         clone.appendChild(child->cloneAndReset(adoptiveTree));
 }
 
-void ScrollingStateNode::appendChild(Ref<ScrollingStateNode>&& childNode)
+void ScrollingStateNode::appendChild(Ref<ScrollingStateNode>&& childNodeMoveIn)
 {
+    Ref childNode = WTF::move(childNodeMoveIn);
     childNode->setParent(this);
 
     m_children.append(WTF::move(childNode));
     setPropertyChanged(Property::ChildNodes);
 }
 
-void ScrollingStateNode::insertChild(Ref<ScrollingStateNode>&& childNode, size_t index)
+void ScrollingStateNode::insertChild(Ref<ScrollingStateNode>&& childNodeMoveIn, size_t index)
 {
+    Ref childNode = WTF::move(childNodeMoveIn);
     childNode->setParent(this);
 
     if (index > m_children.size()) {
@@ -229,7 +231,7 @@ void ScrollingStateNode::dump(TextStream& ts, OptionSet<ScrollingStateTreeAsText
         {
             TextStream::IndentScope indentScope(ts);
             ts << "children "_s << children().size();
-            for (auto& child : borrow(m_children))
+            for (Ref child : borrow(m_children))
                 child->dump(ts, behavior);
             ts << '\n';
         }

@@ -106,14 +106,6 @@ inline RefPtr<JSC::ArrayBufferView> toPossiblySharedArrayBufferView(JSC::VM&, JS
     return wrapper->possiblySharedImpl();
 }
 
-inline RefPtr<JSC::ArrayBufferView> toUnsharedArrayBufferView(JSC::VM& vm, JSC::JSValue value)
-{
-    auto result = toPossiblySharedArrayBufferView(vm, value);
-    if (!result || result->isShared())
-        return nullptr;
-    return result;
-}
-
 namespace Detail {
 
 enum class BufferSourceConverterAllowSharedMode { Allow, Disallow };
@@ -231,7 +223,7 @@ struct JSTypedArrayConverter {
     template<std::derived_from<T> U>
     static JSC::JSValue convert(JSC::JSGlobalObject& lexicalGlobalObject, JSDOMGlobalObject& globalObject, Ref<U>&& value)
     {
-        return toJS(&lexicalGlobalObject, &globalObject, value.get());
+        return toJS(&lexicalGlobalObject, &globalObject, Ref { WTF::move(value) }.get());
     }
 
     template<std::derived_from<T> U>
@@ -267,7 +259,7 @@ struct JSTypedArrayConverter {
     template<std::derived_from<T> U>
     static JSC::JSValue convertNewlyCreated(JSC::JSGlobalObject& lexicalGlobalObject, JSDOMGlobalObject& globalObject, Ref<U>&& value)
     {
-        return toJS(&lexicalGlobalObject, &globalObject, value.get());
+        return toJS(&lexicalGlobalObject, &globalObject, Ref { WTF::move(value) }.get());
     }
 };
 

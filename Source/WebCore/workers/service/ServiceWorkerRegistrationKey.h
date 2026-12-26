@@ -45,7 +45,7 @@ public:
     bool isEmpty() const { return *this == emptyKey(); }
     WEBCORE_EXPORT bool isMatching(const SecurityOriginData& topOrigin, const URL& clientURL) const;
     bool originIsMatching(const SecurityOriginData& topOrigin, const URL& clientURL) const;
-    size_t scopeLength() const { return m_scope.string().length(); }
+    size_t scopeLength() const { return length(m_scope.string()); }
 
     WEBCORE_EXPORT ClientOrigin clientOrigin() const;
     const SecurityOriginData& topOrigin() const LIFETIME_BOUND { return m_topOrigin; }
@@ -54,9 +54,6 @@ public:
     void setScope(URL&& scope) { m_scope = WTF::move(scope); }
 
     bool relatesToOrigin(const SecurityOriginData&) const;
-
-    WEBCORE_EXPORT ServiceWorkerRegistrationKey isolatedCopy() const &;
-    WEBCORE_EXPORT ServiceWorkerRegistrationKey isolatedCopy() &&;
 
     String toDatabaseKey() const;
     WEBCORE_EXPORT static std::optional<ServiceWorkerRegistrationKey> fromDatabaseKey(const String&);
@@ -87,5 +84,7 @@ template<> struct HashTraits<WebCore::ServiceWorkerRegistrationKey> : GenericHas
     static void constructDeletedValue(WebCore::ServiceWorkerRegistrationKey& slot) { new (NotNull, &slot.m_topOrigin) WebCore::SecurityOriginData(HashTableDeletedValue); }
     static bool isDeletedValue(const WebCore::ServiceWorkerRegistrationKey& slot) { return slot.m_topOrigin.isHashTableDeletedValue(); }
 };
+
+template<> inline constexpr bool isCrossThreadShareable<WebCore::ServiceWorkerRegistrationKey> = true;
 
 } // namespace WTF

@@ -31,7 +31,6 @@
 #include "DocumentInlines.h"
 #include "ElementInlines.h"
 #include "ElementTraversal.h"
-#include "HTMLNames.h"
 #include "HTMLOListElement.h"
 #include "HTMLUListElement.h"
 #include "InlineIteratorBoxInlines.h"
@@ -56,7 +55,6 @@
 #include "RenderText.h"
 #include "RenderTreeBuilder.h"
 #include "RenderView.h"
-#include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleComputedStyle+SettersInlines.h"
 #include "StyleContent.h"
@@ -71,8 +69,6 @@
 #include <wtf/text/MakeString.h>
 
 namespace WebCore {
-
-using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderListItem);
 
@@ -101,7 +97,7 @@ NODELETE static MarkerSearchBoxType markerSearchBoxType(const RenderObject& box)
         return MarkerSearchBoxType::Opaque;
     if (auto* renderBox = dynamicDowncast<RenderBox>(box); renderBox && renderBox->isWritingModeRoot())
         return MarkerSearchBoxType::Opaque;
-    if (is<RenderListItem>(box.parent()) && box.document().inQuirksMode() && box.node() && isHTMLListElement(*box.node()))
+    if (is<RenderListItem>(box.parent()) && box.documentState().inQuirksMode() && box.node() && isHTMLListElement(*box.node()))
         return MarkerSearchBoxType::NestedListInQuirksMode;
     if (!is<RenderBlock>(box) || is<RenderTable>(box) || box.style().display() == Style::DisplayType::BlockRuby)
         return MarkerSearchBoxType::TableRubyOrReplaced;
@@ -421,7 +417,7 @@ void RenderListItem::updateValue()
 static RenderImage* imageForMarker(const RenderBlockFlow& marker)
 {
     ASSERT(marker.isOutsideListMarker());
-    if (listMarkerUsesContentProperty(marker.style(), marker.document()) || !listMarkerImage(protect(marker.style())))
+    if (listMarkerUsesContentProperty(marker.style(), marker.pageSettings()) || !listMarkerImage(protect(marker.style())))
         return nullptr;
     return dynamicDowncast<RenderImage>(marker.firstChild());
 }
@@ -446,7 +442,7 @@ void RenderListItem::updateMarkerContent()
 {
     if (CheckedPtr markerBox = outsideMarker()) {
         // css-lists-3 §3.3: with a non-normal `content` the marker's contents are the author's, not ours to fill in.
-        if (listMarkerUsesContentProperty(markerBox->style(), document()))
+        if (listMarkerUsesContentProperty(markerBox->style(), pageSettings()))
             return;
 
         if (CheckedPtr imageRenderer = markerImage()) {
@@ -471,7 +467,7 @@ void RenderListItem::updateMarkerContent()
             return;
         CheckedRef markerStyle = markerBox->style();
         auto textContent = listMarkerTextContent(markerStyle, *this);
-        if (listMarkerSynthesizesGlyph(markerStyle, protect(document()))) {
+        if (listMarkerSynthesizesGlyph(markerStyle, pageSettings())) {
             textRenderer->setText(textContent.textWithoutSuffix().toString());
             return;
         }
@@ -497,7 +493,7 @@ void RenderListItem::updateMarkerContent()
 
     CheckedRef markerStyle = marker->style();
     auto textContent = listMarkerTextContent(markerStyle, *this);
-    if (!listMarkerSynthesizesGlyph(markerStyle, protect(document()))) {
+    if (!listMarkerSynthesizesGlyph(markerStyle, pageSettings())) {
         textRenderer->setText(textContent.textWithSuffix);
         return;
     }
@@ -522,7 +518,7 @@ void RenderListItem::updateValueAndMarkerContent()
 // An outside marker shows its list item's list-style-image (it can't have one of its own), so the list item is the image's
 // client and updates the marker in imageChanged(): a failed load turns it into a text marker. An inside marker's RenderImage
 // is a client of the image itself.
-static RefPtr<Style::Image> outsideMarkerImage(const Style::ComputedStyle& style)
+RefPtr<Style::Image> RenderListItem::outsideMarkerImage(const Style::ComputedStyle& style)
 {
     if (style.listStylePosition() != ListStylePosition::Outside)
         return nullptr;
@@ -531,33 +527,11 @@ static RefPtr<Style::Image> outsideMarkerImage(const Style::ComputedStyle& style
 
 void RenderListItem::willBeDestroyed()
 {
-    if (RefPtr image = outsideMarkerImage(style()))
-        image->removeClient(protect(styleImageClient()));
+    if (RefPtr image = outsideMarkerImage(style())) {
+        if (RefPtr client = existingStyleImageClient())
+            image->removeClient(*client);
+    }
     RenderBlockFlow::willBeDestroyed();
-}
-
-void RenderListItem::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderBlockFlow::styleDidChange(diff, oldStyle);
-
-    if (diff == Style::DifferenceResult::Layout) {
-        if (oldStyle && oldStyle->usedCounterDirectives().map.get("list-item"_s) != style().usedCounterDirectives().map.get("list-item"_s))
-            usedCounterDirectivesChanged();
-        if (m_outsideMarkerPosition)
-            invalidateOutsideMarkerContainer();
-    }
-
-    RefPtr oldImage = oldStyle ? outsideMarkerImage(*oldStyle) : nullptr;
-    RefPtr newImage = outsideMarkerImage(style());
-    if (oldImage != newImage) {
-        if (oldImage)
-            oldImage->removeClient(protect(styleImageClient()));
-        if (newImage) {
-            newImage->addClient(protect(styleImageClient()));
-            if (!oldImage || !(*oldImage == *newImage))
-                didStartShowingImage(*newImage);
-        }
-    }
 }
 
 void RenderListItem::forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>& function)
@@ -652,7 +626,7 @@ static std::pair<float, float> outsideMarkerLayoutBounds(const RenderBlockFlow& 
         return { image->logicalHeight().toFloat(), 0.f };
 
     CheckedRef style = marker.style();
-    if (listMarkerUsesContentProperty(style, protect(marker.document()))) {
+    if (listMarkerUsesContentProperty(style, marker.pageSettings())) {
         auto markerLogicalHeight = marker.logicalHeight();
         auto contentBaseline = marker.firstLineBaseline().value_or(markerLogicalHeight);
         return { contentBaseline.toFloat(), (markerLogicalHeight - contentBaseline).toFloat() };
@@ -666,7 +640,7 @@ LayoutUnit outsideMarkerOffsetFromLineStart(const RenderBlockFlow& marker)
     if (imageForMarker(marker))
         return -marker.logicalWidth() - listMarkerImagePadding;
     CheckedRef style = marker.style();
-    if (listMarkerSynthesizesGlyph(style, protect(marker.document())))
+    if (listMarkerSynthesizesGlyph(style, marker.pageSettings()))
         return LayoutUnit { -(style->metricsOfPrimaryFont().intAscent() * 2 / 3) - listMarkerImagePadding - 1 };
     return -marker.logicalWidth();
 }
@@ -677,7 +651,7 @@ static LayoutUnit outsideMarkerContentLogicalTop(const RenderBlockFlow& marker)
     ASSERT(marker.isOutsideListMarker());
     if (CheckedPtr image = imageForMarker(marker))
         return -image->logicalTop();
-    if (listMarkerUsesContentProperty(marker.style(), protect(marker.document())))
+    if (listMarkerUsesContentProperty(marker.style(), marker.pageSettings()))
         return 0_lu;
     // The root inline box of the marker's line is its primary font box.
     auto rootInlineBox = InlineIterator::firstRootInlineBoxFor(marker);
@@ -756,7 +730,7 @@ String RenderListItem::markerText(ListMarkerIncludeSuffix includeSuffix) const
 
     // css-lists-3 §3.3: with a non-normal `content` the marker says whatever its content renderers hold, unless the
     // author gave it alternative text (css-content-3 §1.2).
-    if (listMarkerUsesContentProperty(marker->style(), document())) {
+    if (listMarkerUsesContentProperty(marker->style(), pageSettings())) {
         if (auto altText = marker->style().content().altText(); !altText.isNull())
             return altText;
         StringBuilder text;
@@ -1009,16 +983,16 @@ RefPtr<Style::Image> listMarkerImage(const Style::ComputedStyle& markerStyle)
     return image;
 }
 
-bool listMarkerUsesContentProperty(const Style::ComputedStyle& markerStyle, Document& document)
+bool listMarkerUsesContentProperty(const Style::ComputedStyle& markerStyle, const RenderTreePageSettings& settings)
 {
-    return document.settings().cssMarkerContentEnabled() && markerStyle.content().isData();
+    return settings.cssMarkerContentEnabled && markerStyle.content().isData();
 }
 
-bool listMarkerSynthesizesGlyph(const Style::ComputedStyle& markerStyle, Document& document)
+bool listMarkerSynthesizesGlyph(const Style::ComputedStyle& markerStyle, const RenderTreePageSettings& settings)
 {
     // css-lists-3 §3.3: a non-normal `content` supersedes list-style-type, and a list-style-image draws in place of
     // the glyph unless it failed to load, so neither leaves us a glyph to draw.
-    if (listMarkerUsesContentProperty(markerStyle, document) || listMarkerImage(markerStyle))
+    if (listMarkerUsesContentProperty(markerStyle, settings) || listMarkerImage(markerStyle))
         return false;
 
     auto& listType = markerStyle.listStyleType();

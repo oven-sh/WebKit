@@ -49,9 +49,9 @@ private:
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) final;
     void postConnectionSteps() final;
     void removingSteps(RemovalType, ContainerNode&) final;
-    void movingSteps(MovingType, ContainerNode&) final;
+    void movingSteps(MovingType, ContainerNode&, Node&) final;
 
-    RefPtr<HTMLSelectElement> recalculateDisabledness();
+    RefPtr<HTMLSelectElement> updateOwningSelect();
 
     bool m_isDisabled { false };
     WeakPtr<HTMLSelectElement, WeakPtrImplWithEventTargetData> m_owningSelect;

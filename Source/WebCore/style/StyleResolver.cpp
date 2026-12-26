@@ -136,7 +136,7 @@ public:
             m_rootElementStyle = document.initialContainingBlockStyle();
     }
 
-    NODELETE const Element* element() const { return m_element; }
+    NODELETE const Element* element() const { return m_element.get(); }
 
     void setStyle(std::unique_ptr<Style::ComputedStyle> style) { m_style = WTF::move(style); }
     NODELETE Style::ComputedStyle* style() const { return m_style.get(); }
@@ -144,22 +144,22 @@ public:
 
     void setParentStyle(std::unique_ptr<Style::ComputedStyle> parentStyle)
     {
+        m_parentStyle = parentStyle.get();
         m_ownedParentStyle = WTF::move(parentStyle);
-        m_parentStyle = m_ownedParentStyle.get();
     }
-    NODELETE const Style::ComputedStyle* parentStyle() const { return m_parentStyle; }
-    NODELETE const Style::ComputedStyle* parentHighlightStyle() const { return m_parentHighlightStyle; }
-    NODELETE const Style::ComputedStyle* rootElementStyle() const { return m_rootElementStyle; }
+    NODELETE const Style::ComputedStyle* parentStyle() const { return m_parentStyle.get(); }
+    NODELETE const Style::ComputedStyle* parentHighlightStyle() const { return m_parentHighlightStyle.get(); }
+    NODELETE const Style::ComputedStyle* rootElementStyle() const { return m_rootElementStyle.get(); }
 
     NODELETE CheckedPtr<TreeResolutionState> treeResolutionState() { return m_treeResolutionState; }
 
 private:
-    const Element* m_element { };
+    RefPtr<const Element> m_element;
     std::unique_ptr<Style::ComputedStyle> m_style;
-    const Style::ComputedStyle* m_parentStyle { };
-    const Style::ComputedStyle* m_parentHighlightStyle { };
     std::unique_ptr<const Style::ComputedStyle> m_ownedParentStyle;
-    const Style::ComputedStyle* m_rootElementStyle { };
+    CheckedPtr<const Style::ComputedStyle> m_parentStyle;
+    CheckedPtr<const Style::ComputedStyle> m_parentHighlightStyle;
+    CheckedPtr<const Style::ComputedStyle> m_rootElementStyle;
 
     CheckedPtr<TreeResolutionState> m_treeResolutionState;
 };
@@ -252,17 +252,19 @@ void Resolver::addKeyframeStyle(Ref<StyleRuleKeyframes>&& rule)
 
 auto Resolver::initializeStateAndStyle(const Element& element, const ResolutionContext& context, std::unique_ptr<Style::ComputedStyle>&& initialStyle) -> State
 {
-    auto state = State { element, context.parentStyle, context.documentElementStyle, context.treeResolutionState.get() };
+    auto state = State { element, context.parentStyle.get(), context.documentElementStyle.get(), context.treeResolutionState.get() };
 
     if (initialStyle)
         state.setStyle(WTF::move(initialStyle));
     else if (state.parentStyle()) {
         state.setStyle(Style::ComputedStyle::createPtrWithRegisteredInitialValues(document().customPropertyRegistry()));
+        CheckedRef style = *state.style();
+        CheckedRef parentStyle = *state.parentStyle();
         if (&element == document().documentElement() && !context.isSVGUseTreeRoot) {
             // Initial values for custom properties are inserted to the document element style. Don't overwrite them.
-            state.style()->inheritIgnoringCustomPropertiesFrom(*state.parentStyle());
+            style->inheritIgnoringCustomPropertiesFrom(parentStyle);
         } else
-            state.style()->inheritFrom(*state.parentStyle());
+            style->inheritFrom(parentStyle);
     } else {
         state.setStyle(defaultStyleForElement(&element));
         state.setParentStyle(Style::ComputedStyle::clonePtr(protect(*state.style())));
@@ -302,7 +304,7 @@ BuilderContext Resolver::builderContext(State& state) const
 UnadjustedStyle Resolver::unadjustedStyleForElement(Element& element, const ResolutionContext& context, RuleMatchingBehavior matchingBehavior)
 {
     auto state = initializeStateAndStyle(element, context);
-    auto& style = *state.style();
+    CheckedRef style = *state.style();
 
     UserAgentStyle::ensureDefaultStyleSheetsForElement(element);
 
@@ -317,16 +319,14 @@ UnadjustedStyle Resolver::unadjustedStyleForElement(Element& element, const Reso
     if (state.parentStyle())
         matchedPseudoElements.add(state.parentStyle()->highlightPseudoElementTypes());
     if (matchedPseudoElements)
-        style.setHasPseudoStyles(matchedPseudoElements, collector.pseudoElementBoxGeneration());
-
-    auto elementStyleRelations = commitRelationsToRenderStyle(style, element, collector.styleRelations());
+        style->setHasPseudoStyles(matchedPseudoElements, collector.pseudoElementBoxGeneration());
 
     Ref matchResult = collector.releaseMatchResult();
     applyMatchedProperties(state, matchResult);
 
     return {
         .style = state.takeStyle(),
-        .relations = WTF::move(elementStyleRelations),
+        .relations = collector.styleRelations().isEmpty() ? nullptr : makeUnique<Relations>(collector.styleRelations()),
         .matchResult = WTF::move(matchResult)
     };
 }
@@ -334,11 +334,11 @@ UnadjustedStyle Resolver::unadjustedStyleForElement(Element& element, const Reso
 ResolvedStyle Resolver::styleForElement(Element& element, const ResolutionContext& context, RuleMatchingBehavior matchingBehavior)
 {
     auto unadjustedStyle = unadjustedStyleForElement(element, context, matchingBehavior);
-    auto& parentStyle = context.parentStyle ? *context.parentStyle : Style::ComputedStyle::defaultStyleSingleton();
+    CheckedRef parentStyle = context.parentStyle ? *context.parentStyle : Style::ComputedStyle::defaultStyleSingleton();
 
     auto style = WTF::move(unadjustedStyle.style);
 
-    Adjuster adjuster(document(), parentStyle, context.parentBoxStyle, &element);
+    Adjuster adjuster(document(), parentStyle, protect(context.parentBoxStyle).get(), &element);
     adjuster.adjust(*style);
 
     return {
@@ -365,7 +365,6 @@ UnadjustedStyle Resolver::unadjustedStyleForCachedMatchResult(Element& element, 
     else {
         ASSERT(cachedResult.changedProperties.types == PropertyCascade::normalPropertyTypes());
         state.style()->copyPseudoElementBitsFrom(*unadjustedStyle.style);
-        copyRelations(*state.style(), *unadjustedStyle.style);
         applyMatchedProperties(state, protect(*unadjustedStyle.matchResult));
     }
 
@@ -426,7 +425,7 @@ std::unique_ptr<Style::ComputedStyle> Resolver::styleForKeyframe(Element& elemen
 {
     addAnimatedProperties(blendingKeyframe, keyframe, elementStyle.writingMode());
 
-    auto state = State(element, nullptr, context.documentElementStyle, context.treeResolutionState.get());
+    auto state = State(element, nullptr, context.documentElementStyle.get(), context.treeResolutionState.get());
 
     state.setStyle(Style::ComputedStyle::clonePtr(elementStyle));
     CheckedRef style = *state.style();
@@ -454,7 +453,7 @@ std::unique_ptr<Style::ComputedStyle> Resolver::styleForKeyframe(Element& elemen
     // https://drafts.csswg.org/css-values-5/#interpolate-size
     style->setInterpolateSize(elementStyle.interpolateSize());
 
-    if (state.style()->usesViewportUnits())
+    if (builder.state().usesViewportUnits())
         element.document().setHasStyleWithViewportUnits();
 
     CheckedRef parentStyle = *state.parentStyle();
@@ -462,6 +461,10 @@ std::unique_ptr<Style::ComputedStyle> Resolver::styleForKeyframe(Element& elemen
     adjuster.adjust(style);
 
     blendingKeyframe.setHasPropertiesWithRevertRuleOrLayer(builder.state().hasRevertRuleOrLayerInKeyframeStyle());
+    blendingKeyframe.setUsesTreeCountingFunctions(builder.state().usesTreeCountingFunctions());
+    blendingKeyframe.setDependsOnContainer(builder.state().dependsOnContainer());
+    blendingKeyframe.setUsesViewportUnits(builder.state().usesViewportUnits());
+    blendingKeyframe.setHasExplicitlyInheritedProperties(builder.state().hasExplicitlyInheritedProperties());
 
     return state.takeStyle();
 }
@@ -641,7 +644,7 @@ std::optional<ResolvedStyle> Resolver::styleForPseudoElement(Element& element, c
     if (!parentHighlightStyle && isHighlightPseudoElement(pseudoElementRequest.type()))
         parentHighlightStyle = parentHighlightStyleIgnoringPendingUpdate(element, pseudoElementRequest.identifier());
 
-    auto state = State(element, context.parentStyle, context.documentElementStyle, context.treeResolutionState.get(), parentHighlightStyle.get());
+    auto state = State(element, context.parentStyle.get(), context.documentElementStyle.get(), context.treeResolutionState.get(), parentHighlightStyle.get());
 
     if (CheckedPtr existingParentStyle = state.parentStyle()) {
         auto newStyle = Style::ComputedStyle::createPtrWithRegisteredInitialValues(document().customPropertyRegistry());
@@ -678,8 +681,7 @@ std::optional<ResolvedStyle> Resolver::styleForPseudoElement(Element& element, c
 
     applyMatchedProperties(state, protect(collector.matchResult()));
 
-    CheckedPtr parentBoxStyle = context.parentBoxStyle;
-    Adjuster adjuster(document(), parentStyle, parentBoxStyle.get(), nullptr);
+    Adjuster adjuster(document(), parentStyle, protect(context.parentBoxStyle).get(), nullptr);
     adjuster.adjust(style);
 
     Adjuster::adjustVisibilityForPseudoElement(style, element);
@@ -732,12 +734,12 @@ std::unique_ptr<Style::ComputedStyle> Resolver::defaultStyleForElement(const Ele
     return style;
 }
 
-Vector<Ref<const StyleRule>> Resolver::styleRulesForElement(const Element* element, unsigned rulesToInclude)
+Vector<MatchedStyleRule> Resolver::styleRulesForElement(const Element* element, unsigned rulesToInclude)
 {
     return pseudoStyleRulesForElement(element, { }, rulesToInclude);
 }
 
-Vector<Ref<const StyleRule>> Resolver::pseudoStyleRulesForElement(const Element* element, const std::optional<Style::PseudoElementRequest>& pseudoElementIdentifier, unsigned rulesToInclude)
+Vector<MatchedStyleRule> Resolver::pseudoStyleRulesForElement(const Element* element, const std::optional<Style::PseudoElementRequest>& pseudoElementIdentifier, unsigned rulesToInclude)
 {
     if (!element)
         return { };
@@ -779,15 +781,17 @@ void Resolver::clearCachedDeclarationsAffectedByViewportUnits()
 
 void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResult)
 {
-    auto& style = *state.style();
-    auto& parentStyle = *state.parentStyle();
+    CheckedRef style = *state.style();
+    CheckedRef parentStyle = *state.parentStyle();
     Ref element = *state.element();
+    Ref matchedDeclarationsCache = m_matchedDeclarationsCache;
 
     auto includedProperties = PropertyCascade::normalProperties();
 
-    unsigned cacheHash = MatchedDeclarationsCache::computeHash(matchResult, parentStyle.inheritedCustomProperties());
+    Ref inheritedCustomProperties = parentStyle->inheritedCustomProperties();
+    unsigned cacheHash = MatchedDeclarationsCache::computeHash(matchResult, inheritedCustomProperties);
 
-    auto cacheResult = m_matchedDeclarationsCache.find(cacheHash, matchResult, parentStyle.inheritedCustomProperties(), parentStyle);
+    auto cacheResult = matchedDeclarationsCache->find(cacheHash, matchResult, inheritedCustomProperties, parentStyle);
 
     auto hasUsableEntry = cacheResult && MatchedDeclarationsCache::isCacheable(element.get(), style, parentStyle);
     if (hasUsableEntry) {
@@ -796,19 +800,21 @@ void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResu
         // We can build up the style by copying non-inherited properties from an earlier style object built using the same exact
         // style declarations. We then only need to apply the inherited properties, if any, as their values can depend on the
         // element context. This is fast and saves memory by reusing the style data structures.
-        style.copyNonInheritedFrom(*cacheEntry.renderStyle);
+        CheckedRef cachedStyle = *cacheEntry.renderStyle;
+        style->copyNonInheritedFrom(cachedStyle);
+        commitElementResolutionFlags(element, style, cacheEntry.elementResolutionFlags);
 
-        bool hasExplicitlyInherited = cacheEntry.renderStyle->hasExplicitlyInheritedProperties();
-        bool explicitlyInheritedEqual = !hasExplicitlyInherited || parentStyle.nonInheritedEqual(*cacheEntry.parentRenderStyle);
+        bool hasExplicitlyInherited = cacheEntry.elementResolutionFlags.contains(ElementResolutionFlag::HasExplicitlyInheritedProperties);
+        bool explicitlyInheritedEqual = !hasExplicitlyInherited || parentStyle->nonInheritedEqual(protect(*cacheEntry.parentRenderStyle));
 
         if (inheritedEqual) {
-            InsideLink linkStatus = style.insideLink();
+            InsideLink linkStatus = style->insideLink();
             // If the cache item parent style has identical inherited properties to the current parent style then the
             // resulting style will be identical too. We copy the inherited properties over from the cache and are done.
-            style.inheritFrom(*cacheEntry.renderStyle);
+            style->inheritFrom(cachedStyle);
 
             // Link status is treated like an inherited property. We need to explicitly restore it.
-            style.setInsideLink(linkStatus);
+            style->setInsideLink(linkStatus);
         }
 
         includedProperties = { };
@@ -824,7 +830,7 @@ void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResu
             return;
     }
 
-    Builder builder(style, builderContext(state), matchResult, WTF::move(includedProperties));
+    Builder builder(style.get(), builderContext(state), matchResult, WTF::move(includedProperties));
 
     if (builder.state().isBuildingHighlightStyle())
         builder.applyHighlightInheritance();
@@ -835,9 +841,9 @@ void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResu
     // High priority properties may affect resolution of other properties (they are mostly font related).
     builder.applyHighPriorityProperties();
 
-    if (hasUsableEntry && !cacheResult->entry.isUsableAfterHighPriorityProperties(style)) {
+    if (hasUsableEntry && !cacheResult->entry.isUsableAfterHighPriorityProperties(style.get())) {
         // High-priority properties may affect resolution of other properties. Kick out the existing cache entry and try again.
-        protect(m_matchedDeclarationsCache)->remove(cacheHash);
+        matchedDeclarationsCache->remove(cacheHash);
         applyMatchedProperties(state, matchResult);
         return;
     }
@@ -847,8 +853,13 @@ void Resolver::applyMatchedProperties(State& state, const MatchResult& matchResu
 
     setGlobalStateAfterApplyingProperties(builder.state());
 
-    if (((cacheHash && !cacheResult) || (cacheResult && !cacheResult->inheritedEqual)) && MatchedDeclarationsCache::isCacheable(element, style, parentStyle))
-        m_matchedDeclarationsCache.add(style, parentStyle, cacheHash, matchResult);
+    if (((cacheHash && !cacheResult) || (cacheResult && !cacheResult->inheritedEqual)) && MatchedDeclarationsCache::isCacheable(element, style, parentStyle)
+        && MatchedDeclarationsCache::isCacheable(builder.state())) {
+        auto elementResolutionFlags = builder.state().elementResolutionFlags();
+        if (hasUsableEntry)
+            elementResolutionFlags.add(cacheResult->entry.elementResolutionFlags);
+        matchedDeclarationsCache->add(style, parentStyle, cacheHash, matchResult, elementResolutionFlags);
+    }
 }
 
 void Resolver::applyMatchedPropertiesPartially(State& state, const MatchResult& matchResult, Vector<CSSPropertyID, 4>&& properties)
@@ -858,7 +869,8 @@ void Resolver::applyMatchedPropertiesPartially(State& state, const MatchResult& 
 
     // The style is a copy of the element's previous style, so there is nothing to copy from the matched declarations cache,
     // and the result is not added to it since it was not built from scratch.
-    Builder builder(*state.style(), builderContext(state), matchResult, PropertyCascade::IncludedProperties { .types = { }, .ids = WTF::move(properties) });
+    CheckedRef style = *state.style();
+    Builder builder(style.get(), builderContext(state), matchResult, PropertyCascade::IncludedProperties { .types = { }, .ids = WTF::move(properties) });
     ASSERT(!builder.state().isBuildingHighlightStyle());
 
     // Partially applied properties are always low-priority.
@@ -889,22 +901,8 @@ void Resolver::setGlobalStateAfterApplyingProperties(const BuilderState& builder
         auto affectsShadowTree = scope != currentScope ? AttributeAffectsShadowTree::Yes : AttributeAffectsShadowTree::No;
         scope->registerSubstitutionAttribute(entry.name, affectsShadowTree);
     }
-    if (builderState.style().usesViewportUnits())
-        document().setHasStyleWithViewportUnits();
-}
-
-bool Resolver::hasSelectorForAttribute(const Element& element, const AtomString& attributeName) const
-{
-    ASSERT(!attributeName.isEmpty());
-    if (element.isHTMLElement() && element.document().isHTMLDocument())
-        return m_ruleSets.features().attributeLowercaseLocalNamesInRules.contains(attributeName);
-    return m_ruleSets.features().attributeLocalNamesInRules.contains(attributeName);
-}
-
-bool Resolver::hasSelectorForId(const AtomString& idValue) const
-{
-    ASSERT(!idValue.isEmpty());
-    return m_ruleSets.features().idsInRules.contains(idValue);
+    if (CheckedPtr element = builderState.element())
+        commitElementResolutionFlags(*element, builderState.style(), builderState.elementResolutionFlags());
 }
 
 bool Resolver::hasViewportDependentMediaQueries() const

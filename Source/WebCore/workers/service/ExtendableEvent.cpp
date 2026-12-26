@@ -26,12 +26,10 @@
 #include "config.h"
 #include "ExtendableEvent.h"
 
-#include "EventLoop.h"
 #include "ExceptionOr.h"
 #include "JSDOMGlobalObject.h"
 #include "JSDOMPromise.h"
 #include "ScriptExecutionContextInlines.h"
-#include <JavaScriptCore/Microtask.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
@@ -64,13 +62,14 @@ ExceptionOr<void> ExtendableEvent::waitUntil(Ref<DOMPromise>&& promise)
     return { };
 }
 
-void ExtendableEvent::addExtendLifetimePromise(Ref<DOMPromise>&& promise)
+void ExtendableEvent::addExtendLifetimePromise(Ref<DOMPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     promise->whenSettledWithResult([this, protectedThis = Ref { *this }](auto* globalObject, auto, auto) mutable {
         RefPtr context = globalObject ? globalObject->scriptExecutionContext() : nullptr;
         if (!context)
             return;
-        protect(context->eventLoop())->queueMicrotask(context->vm(), [this, protectedThis = WTF::move(protectedThis), weakContext = WeakPtr { *context }]() mutable {
+        context->queueMicrotask([this, protectedThis = WTF::move(protectedThis), weakContext = WeakPtr { *context }] mutable {
             --m_pendingPromiseCount;
 
             // FIXME: Let registration be the context object's relevant global object's associated service worker's containing service worker registration.

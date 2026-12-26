@@ -46,6 +46,7 @@
 #import "SynchronousLoaderClient.h"
 #import "WebCoreResourceHandleAsOperationQueueDelegate.h"
 #import "WebCoreURLResponse.h"
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #import <pal/spi/cocoa/NSURLConnectionSPI.h>
 #import <wtf/BlockObjCExceptions.h>
@@ -123,7 +124,7 @@ NSURLRequest *ResourceHandle::applySniffingPoliciesIfNeeded(NSURLRequest *reques
 #endif
 
     if (!shouldContentSniff)
-        [mutableRequest _setProperty:@NO forKey:(__bridge NSString *)_kCFURLConnectionPropertyShouldSniff];
+        [mutableRequest _setProperty:@NO forKey:(__bridge NSString *)PAL::_kCFURLConnectionPropertyShouldSniff];
 
     return mutableRequest.autorelease();
 }
@@ -437,8 +438,8 @@ void ResourceHandle::willSendRequest(ResourceRequest&& request, ResourceResponse
         request.clearHTTPReferrer();
 
     const URL& url = request.url();
-    d->m_user = url.user();
-    d->m_password = url.password();
+    d->m_user = url.decodedUsername();
+    d->m_password = url.decodedPassword();
     d->m_lastHTTPMethod = request.httpMethod();
     request.removeCredentials();
 

@@ -128,8 +128,9 @@ void Range::updateDocument()
     protect(m_ownerDocument)->attachRange(*this);
 }
 
-ExceptionOr<void> Range::setStart(Ref<Node>&& container, unsigned offset)
+ExceptionOr<void> Range::setStart(Ref<Node>&& containerMoveIn, unsigned offset)
 {
+    Ref container = WTF::move(containerMoveIn);
     auto childNode = checkNodeOffsetPair(container, offset);
     if (childNode.hasException())
         return childNode.releaseException();
@@ -150,8 +151,9 @@ ExceptionOr<void> Range::setStart(Ref<Node>&& container, unsigned offset)
     return { };
 }
 
-ExceptionOr<void> Range::setEnd(Ref<Node>&& container, unsigned offset)
+ExceptionOr<void> Range::setEnd(Ref<Node>&& containerMoveIn, unsigned offset)
 {
+    Ref container = WTF::move(containerMoveIn);
     auto childNode = checkNodeOffsetPair(container, offset);
     if (childNode.hasException())
         return childNode.releaseException();
@@ -575,7 +577,7 @@ static ExceptionOr<RefPtr<Node>> processContentsBetweenOffsets(Range::ActionType
 
 static ExceptionOr<void> processNodes(Range::ActionType action, Vector<Ref<Node>>& nodes, Node* oldContainer, RefPtr<Node> newContainer)
 {
-    for (auto& node : nodes) {
+    for (Ref node : nodes) {
         switch (action) {
         case Range::Delete: {
             auto result = oldContainer->removeChild(node);
@@ -691,8 +693,9 @@ ExceptionOr<Ref<DocumentFragment>> Range::cloneContents()
     return result.releaseReturnValue().releaseNonNull();
 }
 
-ExceptionOr<void> Range::insertNode(Ref<Node>&& node)
+ExceptionOr<void> Range::insertNode(Ref<Node>&& nodeMoveIn)
 {
+    const Ref node = WTF::move(nodeMoveIn);
     auto startContainerNodeType = startContainer().nodeType();
 
     if (startContainerNodeType == NodeType::Comment || startContainerNodeType == NodeType::ProcessingInstruction)
@@ -807,7 +810,7 @@ ExceptionOr<RefPtr<Node>> Range::checkNodeOffsetPair(Node& node, unsigned offset
 Ref<Range> Range::cloneRange() const
 {
     assertIsOwnerThread();
-    auto result = create(m_ownerDocument);
+    auto result = create(protect(m_ownerDocument));
     result->setStart(protect(startContainer()), m_start.offset());
     result->setEnd(protect(endContainer()), m_end.offset());
     return result;

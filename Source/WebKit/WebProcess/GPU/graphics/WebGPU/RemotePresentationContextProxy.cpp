@@ -26,7 +26,7 @@
 #include "config.h"
 #include "RemotePresentationContextProxy.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemotePresentationContextMessages.h"
 #include "RemoteTextureProxy.h"
@@ -44,7 +44,11 @@ RemotePresentationContextProxy::RemotePresentationContextProxy(RemoteGPUProxy& p
 {
 }
 
-RemotePresentationContextProxy::~RemotePresentationContextProxy() = default;
+RemotePresentationContextProxy::~RemotePresentationContextProxy()
+{
+    auto sendResult = send(Messages::RemotePresentationContext::Destruct());
+    UNUSED_VARIABLE(sendResult);
+}
 
 void RemotePresentationContextProxy::configure(const ::WebGPU::CanvasConfiguration& canvasConfiguration)
 {
@@ -137,4 +141,4 @@ bool RemotePresentationContextProxy::isValid() const
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

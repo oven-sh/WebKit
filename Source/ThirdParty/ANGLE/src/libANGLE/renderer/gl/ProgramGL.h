@@ -79,9 +79,12 @@ class ProgramGL : public ProgramImpl
     friend class PostLinkGL;
 
     angle::Result passthroughLinkJobImpl(const gl::Extensions &extensions);
-    angle::Result linkJobImpl(const gl::Extensions &extensions);
+    angle::Result linkJobImpl(const gl::Extensions &extensions,
+                              const gl::ProgramMergedVaryings &mergedVaryings,
+                              size_t maxVaryingComponents);
     angle::Result postLinkJobImpl(const gl::ProgramLinkedResources &resources,
-                                  StateManagerGL *stateManager);
+                                  StateManagerGL *stateManager,
+                                  bool passthroughShaders);
 
     void attachShaders();
     void applyTransformFeedbackState();
@@ -111,6 +114,7 @@ class ProgramGL : public ProgramImpl
     gl::ShaderMap<GLuint> mAttachedShaders;
 
     GLuint mProgramID;
+    bool mHasAppliedTransformFeedbackVaryings;
 
     std::shared_ptr<RendererGL> mRenderer;
 };

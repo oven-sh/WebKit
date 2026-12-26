@@ -44,7 +44,7 @@ void WebGeolocationManagerProxy::positionChanged(const String& websiteIdentifier
     auto& perDomainData = *it->value;
     perDomainData.lastPosition = WTF::move(position);
     for (Ref webProcessProxy : perDomainData.watchers)
-        webProcessProxy->send(Messages::WebGeolocationManager::DidChangePosition(registrableDomain, perDomainData.lastPosition.value()), 0);
+        sendPosition(webProcessProxy, registrableDomain, perDomainData);
 }
 
 void WebGeolocationManagerProxy::errorOccurred(const String& websiteIdentifier, const String& errorMessage)
@@ -59,8 +59,13 @@ void WebGeolocationManagerProxy::errorOccurred(const String& websiteIdentifier, 
         webProcessProxy->send(Messages::WebGeolocationManager::DidFailToDeterminePosition(registrableDomain, errorMessage), 0);
 }
 
+// FIXME: Revoke the old grants in the UI process (webkit.org/b/336339).
+// FIXME: Reach every page of the site (webkit.org/b/336325).
 void WebGeolocationManagerProxy::resetGeolocation(const String& websiteIdentifier)
 {
+    if (websiteIdentifier.isEmpty())
+        return;
+
     auto registrableDomain = WebCore::RegistrableDomain::uncheckedCreateFromRegistrableDomainString(websiteIdentifier);
     auto it = m_perDomainData.find(registrableDomain);
     if (it == m_perDomainData.end())

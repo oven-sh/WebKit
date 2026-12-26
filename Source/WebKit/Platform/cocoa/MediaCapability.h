@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
 
 #include "ExtensionCapability.h"
 #include <wtf/Forward.h>
@@ -33,6 +33,7 @@
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/URL.h>
 #include <wtf/WeakPtr.h>
+#include <wtf/text/ASCIILiteral.h>
 
 OBJC_CLASS BEMediaEnvironment;
 
@@ -41,6 +42,9 @@ class MediaCapability;
 }
 
 namespace WebKit {
+
+constexpr auto mediaEnvironmentIdentifierKey = "identifier"_s;
+constexpr auto mediaEnvironmentURLKey = "url"_s;
 
 class ExtensionCapabilityGrant;
 
@@ -71,7 +75,9 @@ public:
     const URL& webPageURL() const LIFETIME_BOUND { return m_webPageURL; }
 
     // ExtensionCapability
-    String environmentIdentifier() const final;
+    String environmentIdentifier() const final { return m_environmentIdentifier; }
+
+    const String& environmentURL() const LIFETIME_BOUND { return m_environmentURL; }
 
     BEMediaEnvironment *platformMediaEnvironment() const LIFETIME_BOUND { return m_mediaEnvironment.get(); }
 
@@ -82,8 +88,10 @@ private:
     Kind m_kind;
     State m_state { State::Inactive };
     const RetainPtr<BEMediaEnvironment> m_mediaEnvironment;
+    String m_environmentIdentifier;
+    String m_environmentURL;
 };
 
 } // namespace WebKit
 
-#endif // ENABLE(EXTENSION_CAPABILITIES)
+#endif // ENABLE(EXTENSION_MEDIA_CAPABILITIES)

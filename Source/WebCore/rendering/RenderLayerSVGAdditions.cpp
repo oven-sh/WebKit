@@ -151,7 +151,7 @@ private:
 bool RenderLayer::hasVisibleContentForPaintingForSVG() const
 {
     ASSERT(m_svgData);
-    ASSERT(renderer().document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(renderer().pageSettings().layerBasedSVGEngineEnabled);
 
     // paintResourceLayerForSVG() sets isPaintingResourceLayer on the paint root, a resource
     // container for mask/clipPath/marker/pattern or the referenced content itself for feImage. Any
@@ -173,7 +173,7 @@ bool RenderLayer::hasVisibleContentForPaintingForSVG() const
 void RenderLayer::paintResourceLayerForSVG(GraphicsContext& context, const AffineTransform& layerContentTransform)
 {
     ASSERT(m_svgData);
-    ASSERT(renderer().document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(renderer().pageSettings().layerBasedSVGEngineEnabled);
 
     bool wasPaintingSVGResourceLayer = m_svgData->isPaintingResourceLayer;
     m_svgData->isPaintingResourceLayer = true;
@@ -195,7 +195,7 @@ void RenderLayer::paintResourceLayerForSVG(GraphicsContext& context, const Affin
 bool RenderLayer::setupClipPathIfNeededForSVG(OptionSet<PaintLayerFlag>& paintFlags)
 {
     ASSERT(m_svgData);
-    ASSERT(renderer().document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(renderer().pageSettings().layerBasedSVGEngineEnabled);
 
     // Applying clip-path on <clipPath> enforces us to use mask based clipping, so disable path based clipping.
     // If isPaintingResourceLayerForSVG() is true, this function was invoked via paintResourceLayerForSVG() -- clipping on <clipPath> is already
@@ -210,7 +210,7 @@ bool RenderLayer::setupClipPathIfNeededForSVG(OptionSet<PaintLayerFlag>& paintFl
 bool RenderLayer::paintForegroundForFragmentsForSVG(const LayerFragments& layerFragments, GraphicsContext& context, const LayerPaintingInfo& localPaintingInfo, OptionSet<PaintBehavior> localPaintBehavior, RenderObject* subtreePaintRootForRenderer)
 {
     ASSERT(m_svgData);
-    ASSERT(renderer().document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(renderer().pageSettings().layerBasedSVGEngineEnabled);
 
     if (!is<RenderSVGModelObject>(renderer()) || is<RenderSVGContainer>(renderer()))
         return false;
@@ -309,7 +309,7 @@ RenderLayer::HitLayer RenderLayer::hitTestChildrenForSVG(RenderLayer* rootLayer,
 bool RenderLayer::shouldSkipRepaintAfterLayoutForSVG() const
 {
     ASSERT(m_svgData);
-    ASSERT(renderer().document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(renderer().pageSettings().layerBasedSVGEngineEnabled);
 
     // SVG containers leave repaints to their contents, unless they changed themselves.
     if (!is<RenderSVGContainer>(renderer()) || shouldPaintWithFilters())
@@ -368,7 +368,7 @@ bool RenderLayer::isFlattenedByEnclosingSVGReferenceFilter() const
 bool RenderLayer::shouldSkipHitTestForSVG() const
 {
     ASSERT(m_svgData);
-    ASSERT(renderer().document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(renderer().pageSettings().layerBasedSVGEngineEnabled);
 
     // SVG resource layers and their children are never hit tested.
     if (is<RenderSVGResourceContainer>(m_svgData->enclosingHiddenOrResourceContainer.get()))
@@ -384,7 +384,7 @@ bool RenderLayer::shouldSkipHitTestForSVG() const
 bool RenderLayer::hasFailedFilterForSVG() const
 {
     ASSERT(m_svgData);
-    ASSERT(renderer().document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(renderer().pageSettings().layerBasedSVGEngineEnabled);
 
     // Per the SVG spec, a referenced filter that cannot be applied (missing reference,
     // empty filter) means the element must not be rendered.
@@ -401,7 +401,7 @@ bool RenderLayer::hasFailedFilterForSVG() const
 void RenderLayer::updateAncestorDependentStateForSVG()
 {
     ASSERT(m_svgData);
-    ASSERT(renderer().document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(renderer().pageSettings().layerBasedSVGEngineEnabled);
     m_svgData->enclosingHiddenOrResourceContainer = ancestorsOfType<RenderSVGHiddenContainer>(renderer()).first();
     if (renderer().isRenderSVGRoot())
         updateEstablishesBlendingIsolationGroup();
@@ -599,7 +599,7 @@ void RenderLayer::paintNonLayerChildForFragmentsForSVG(RenderElement& childRende
             childPaintOffset.moveBy(svgRootScrollAdjustment);
 
         auto finalOffset = childPaintOffset + accumulatedAncestorOffset;
-        Paint::paint(childRenderer, paintInfo, finalOffset);
+        Paint::paintSVG(childRenderer, paintInfo, finalOffset);
     }
 }
 
@@ -770,26 +770,13 @@ std::optional<RenderLayer::SVGLocalToContainerTransform> RenderLayer::computeLoc
 {
     CheckedRef layerModelObject = downcast<RenderLayerModelObject>(rendererRef.get());
     TransformationMatrix transform;
-    CheckedRef style = layerModelObject->style();
 
-    // Fast path: a non-layer SVG renderer caches its nominal transform; move it to the user space origin.
     bool isNonLayerSVG = !rendererRef->hasSelfPaintingLayer() && rendererRef->isSVGLayerAwareRenderer();
-    CheckedPtr useTransformRenderer = (isNonLayerSVG && !is<RenderSVGViewportContainer>(rendererRef.get()))
-        ? dynamicDowncast<RenderSVGModelObject>(rendererRef.get()) : nullptr;
-
-    if (useTransformRenderer) {
-        auto nominal = useTransformRenderer->nominalSVGLayoutLocation();
-        transform.translate(nominal.x().toFloat(), nominal.y().toFloat());
-        transform.multiply(TransformationMatrix(useTransformRenderer->nominalTransform()));
-        transform.translate(-nominal.x().toFloat(), -nominal.y().toFloat());
-    } else {
-        auto referenceBoxRect = layerModelObject->transformReferenceBoxRect(style);
-
-        // For non-layer renderers, undo the alignReferenceBox shift applied in transformReferenceBoxRect().
-        if (isNonLayerSVG)
-            referenceBoxRect.moveBy(layerModelObject->nominalSVGLayoutLocation());
-
-        layerModelObject->applyTransform(transform, style, referenceBoxRect, Style::TransformResolver::allTransformOperations);
+    if (isNonLayerSVG)
+        transform = TransformationMatrix(layerModelObject->userSpaceTransform());
+    else {
+        CheckedRef style = layerModelObject->style();
+        layerModelObject->applyTransform(transform, style, layerModelObject->transformReferenceBoxRect(style), Style::TransformResolver::allTransformOperations);
     }
 
     // For the outermost viewport container (anonymous child of RenderSVGRoot), apply the
@@ -828,8 +815,7 @@ void RenderLayer::paintRendererByApplyingTransformForSVG(GraphicsContext& contex
     if (!localToContainerTransform)
         return;
 
-    Ref document = rendererToPaint->document();
-    float deviceScaleFactor = document->deviceScaleFactor();
+    float deviceScaleFactor = rendererToPaint->documentState().deviceScaleFactor;
 
     ASSERT(paintingInfo.subpixelOffset.isZero());
     LayoutSize adjustedSubpixelOffset;
@@ -865,7 +851,7 @@ void RenderLayer::paintRendererByApplyingTransformForSVG(GraphicsContext& contex
                 nullptr, nullptr, &transformedPaintingInfo.rootLayer->renderer(), this,
                 transformedPaintingInfo.requireSecurityOriginAccessForWidgets);
             paintInfo.stateSavedByCaller = rendererStateSavedByCaller;
-            Paint::paint(rendererToPaint.get(), paintInfo, offset);
+            Paint::paintSVG(rendererToPaint.get(), paintInfo, offset);
         };
 
         // A renderer's own paint() positions content at paintOffset + currentSVGLayoutLocation() - at a
@@ -977,17 +963,17 @@ void RenderLayer::paintSubtreeWithinTransformScopeForSVG(GraphicsContext& contex
                 PaintInfo outlinePaintInfo(context, paintingInfo.paintDirtyRect, PaintPhase::SelfOutline, paintBehavior, subtreePaintRoot,
                     nullptr, nullptr, &paintingInfo.rootLayer->renderer(), this,
                     paintingInfo.requireSecurityOriginAccessForWidgets);
-                Paint::paint(child.get(), outlinePaintInfo, paintOffset);
+                Paint::paintSVG(child.get(), outlinePaintInfo, paintOffset);
             } else {
                 LayoutRect dirtyRect = paintingInfo.paintDirtyRect;
                 PaintInfo paintInfo(context, dirtyRect, PaintPhase::Foreground, paintBehavior, subtreePaintRoot,
                     nullptr, nullptr, &paintingInfo.rootLayer->renderer(), this,
                     paintingInfo.requireSecurityOriginAccessForWidgets);
-                Paint::paint(child.get(), paintInfo, paintOffset);
+                Paint::paintSVG(child.get(), paintInfo, paintOffset);
 
                 PaintInfo outlinePaintInfo(paintInfo);
                 outlinePaintInfo.phase = PaintPhase::Outline;
-                Paint::paint(child.get(), outlinePaintInfo, paintOffset);
+                Paint::paintSVG(child.get(), outlinePaintInfo, paintOffset);
             }
         }
     }
@@ -1040,7 +1026,7 @@ RenderLayer::HitLayer RenderLayer::hitTestChildrenInDOMOrderForSVG(RenderLayer* 
         LayoutPoint accumulatedOffset(svgOffset);
         accumulatedOffset += childToPaint.accumulatedAncestorOffset;
 
-        if (Paint::hitTest(childRenderer.get(), request, result, userSpaceLocation, accumulatedOffset, HitTestAction::Foreground))
+        if (Paint::hitTestSVG(childRenderer.get(), request, result, userSpaceLocation, accumulatedOffset, HitTestAction::Foreground))
             return { this, 0 };
     }
 
@@ -1078,7 +1064,7 @@ RenderLayer::HitLayer RenderLayer::hitTestRendererByInversingTransformForSVG(Ren
         if (CheckedPtr parentSvgModel = dynamicDowncast<RenderSVGModelObject>(*parentRenderer))
             accumulatedOffset = parentSvgModel->nominalSVGLayoutLocation();
     }
-    if (Paint::hitTest(rendererToTest, request, result, localLocation, accumulatedOffset, HitTestAction::Foreground))
+    if (Paint::hitTestSVG(rendererToTest, request, result, localLocation, accumulatedOffset, HitTestAction::Foreground))
         return { this, 0 };
     return { };
 }
@@ -1102,7 +1088,7 @@ RenderLayer::HitLayer RenderLayer::hitTestSubtreeWithinTransformScopeForSVG(Rend
         }
 
         if (childElement->hasSelfPaintingLayer()) {
-            if (Paint::hitTest(*childElement, request, result, hitTestLocation, accumulatedOffset, HitTestAction::Foreground))
+            if (Paint::hitTestSVG(*childElement, request, result, hitTestLocation, accumulatedOffset, HitTestAction::Foreground))
                 return { this, 0 };
             continue;
         }
@@ -1119,7 +1105,7 @@ RenderLayer::HitLayer RenderLayer::hitTestSubtreeWithinTransformScopeForSVG(Rend
             if (auto hitLayer = hitTestSubtreeWithinTransformScopeForSVG(*childElement, adjustedOffset, request, result, hitTestRect, hitTestLocation); hitLayer.layer)
                 return hitLayer;
         } else {
-            if (Paint::hitTest(*childElement, request, result, hitTestLocation, accumulatedOffset, HitTestAction::Foreground))
+            if (Paint::hitTestSVG(*childElement, request, result, hitTestLocation, accumulatedOffset, HitTestAction::Foreground))
                 return { this, 0 };
         }
     }

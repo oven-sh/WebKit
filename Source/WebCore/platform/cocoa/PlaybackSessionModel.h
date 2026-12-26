@@ -184,6 +184,8 @@ public:
     virtual void isInWindowFullscreenActiveChanged(bool) { }
 #if ENABLE(LINEAR_MEDIA_PLAYER)
     virtual void supportsLinearMediaPlayerChanged(bool) { }
+#endif
+#if ENABLE(VIDEO_TARGET)
     virtual void didSetVideoReceiverEndpoint() { };
 #endif
     virtual void immersiveVideoMetadataChanged(const std::optional<ImmersiveVideoMetadata>&) { };
@@ -197,7 +199,7 @@ namespace WTF {
 
 template <>
 struct LogArgument<OptionSet<WebCore::PlaybackSessionModel::PlaybackState>> {
-    static String toString(const OptionSet<WebCore::PlaybackSessionModel::PlaybackState> state)
+    static RefPtr<StringImpl> toString(const OptionSet<WebCore::PlaybackSessionModel::PlaybackState> state)
     {
         if (!state.toRaw())
             return "Paused"_s;

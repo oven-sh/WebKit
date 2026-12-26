@@ -1716,6 +1716,16 @@ angle::Result TextureStorage11_EGLImage::getResource(const gl::Context *context,
     return angle::Result::Continue;
 }
 
+angle::Result TextureStorage11_EGLImage::checkSubImageSupported(const gl::Context *context)
+{
+    RenderTarget11 *renderTarget11 = nullptr;
+    ANGLE_TRY(getImageRenderTarget(context, &renderTarget11));
+    ANGLE_CHECK(GetImplAs<Context11>(context),
+                renderTarget11->getTexture().getFormat() != DXGI_FORMAT_Y210,
+                "Uploading to a Y210 texture is not supported.", GL_INVALID_OPERATION);
+    return angle::Result::Continue;
+}
+
 angle::Result TextureStorage11_EGLImage::getSRVForSampler(const gl::Context *context,
                                                           const gl::TextureState &textureState,
                                                           const gl::SamplerState &sampler,
@@ -3263,7 +3273,7 @@ angle::Result TextureStorage11_2DArray::ensureDropStencilTexture(const gl::Conte
     std::vector<GLsizei> layerCounts(mMipLevels, mTextureDepth);
 
     ANGLE_TRY(initDropStencilTexture(
-        context, gl::ImageIndexIterator::Make2DArray(0, mMipLevels, layerCounts.data())));
+        context, gl::ImageIndexIterator::Make2DArray(0, mMipLevels, layerCounts)));
 
     *dropStencilOut = DropStencil::CREATED;
     return angle::Result::Continue;

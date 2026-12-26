@@ -64,7 +64,7 @@ void URLDecomposition::setProtocol(StringView value)
 
 String URLDecomposition::username() const
 {
-    return fullURL().encodedUser().toString();
+    return fullURL().username().toString();
 }
 
 void URLDecomposition::setUsername(StringView user)
@@ -78,7 +78,7 @@ void URLDecomposition::setUsername(StringView user)
 
 String URLDecomposition::password() const
 {
-    return fullURL().encodedPassword().toString();
+    return fullURL().password().toString();
 }
 
 void URLDecomposition::setPassword(StringView password)

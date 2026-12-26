@@ -26,7 +26,11 @@
 #include "config.h"
 #include "ImageRenditionOptions.h"
 
+#include "CSSPropertyParserConsumer+LinkParameters.h"
+#include "Document.h"
 #include "DocumentPage.h"
+#include "Page.h"
+#include "StyleComputedStyle.h"
 
 namespace WebCore {
 
@@ -38,6 +42,38 @@ ImageRenditionOptions ImageRenditionOptions::forDocument(const Document& documen
     }
     options.contentSettings = ImageContentSettings { document.settings() };
     return options;
+}
+
+static UseDarkAppearance resolveUseDarkAppearance(const Document& document, [[maybe_unused]] const Style::ComputedStyle* style)
+{
+#if ENABLE(DARK_MODE_CSS)
+    // When the element or the document (via <meta name="color-scheme">) has a used color-scheme, SVG images follow it. Otherwise keep following the page appearance.
+    if (!document.resolvedColorScheme(style).isEmpty())
+        return document.useDarkAppearance(style) ? UseDarkAppearance::Yes : UseDarkAppearance::No;
+#endif
+    RefPtr page = document.page();
+    return page && page->useDarkAppearance() ? UseDarkAppearance::Yes : UseDarkAppearance::No;
+}
+
+ImageRenditionOptions ImageRenditionOptions::forStyle(const Document& document, const Style::ComputedStyle* style)
+{
+    auto options = forDocument(document);
+    options.useDarkAppearance = resolveUseDarkAppearance(document, style);
+    return options;
+}
+
+void ImageRenditionOptions::setImageURL(const Document& document, URL url, std::span<const CSS::ParamFunction> urlLinkParameters, const Style::LinkParameters& linkParametersProperty)
+{
+    setImageURL(document.cssParserContext(), WTF::move(url), urlLinkParameters, linkParametersProperty);
+}
+
+void ImageRenditionOptions::setImageURL(const CSSParserContext& context, URL url, std::span<const CSS::ParamFunction> urlLinkParameters, const Style::LinkParameters& linkParametersProperty)
+{
+    auto fragmentDirective = url.consumeFragmentDirective();
+    auto parameters = CSSPropertyParserHelpers::parseLinkParametersFromFragmentDirective(fragmentDirective, context);
+    parameters.append(urlLinkParameters);
+    fragmentURL = WTF::move(url);
+    linkParameters = Style::linkParametersForResource(linkParametersProperty, parameters);
 }
 
 } // namespace WebCore

@@ -48,10 +48,10 @@ namespace WebCore {
 static Ref<JSON::Object> toJSONObject(const CDMMediaCapability& capability)
 {
     auto object = JSON::Object::create();
-    object->setString("contentType"_s, capability.contentType);
-    object->setString("robustness"_s, capability.robustness);
+    object->setString("contentType"_s, capability.contentType.impl());
+    object->setString("robustness"_s, capability.robustness.impl());
     if (capability.encryptionScheme)
-        object->setString("encryptionScheme"_s, convertEnumerationToString(capability.encryptionScheme.value()));
+        object->setString("encryptionScheme"_s, convertEnumerationToString(capability.encryptionScheme.value()).releaseImpl());
     return object;
 }
 
@@ -62,7 +62,7 @@ static Ref<JSON::Object> toJSONObject(const CDMRestrictions& restrictions)
     object->setBoolean("persistentStateDenied"_s, restrictions.persistentStateDenied);
     auto deniedSessionTypes = JSON::Array::create();
     for (auto type : restrictions.deniedSessionTypes)
-        deniedSessionTypes->pushString(convertEnumerationToString(type));
+        deniedSessionTypes->pushString(convertEnumerationToString(type).releaseImpl());
     object->setArray("deniedSessionTypes"_s, WTF::move(deniedSessionTypes));
     return object;
 }
@@ -70,11 +70,11 @@ static Ref<JSON::Object> toJSONObject(const CDMRestrictions& restrictions)
 static Ref<JSON::Object> toJSONObject(const CDMKeySystemConfiguration& configuration)
 {
     auto object = JSON::Object::create();
-    object->setString("label"_s, configuration.label);
+    object->setString("label"_s, configuration.label.impl());
 
     auto initDataTypes = JSON::Array::create();
     for (auto initDataType : configuration.initDataTypes)
-        initDataTypes->pushString(initDataType);
+        initDataTypes->pushString(initDataType.impl());
     object->setArray("initDataTypes"_s, WTF::move(initDataTypes));
 
     auto audioCapabilities = JSON::Array::create();
@@ -87,12 +87,12 @@ static Ref<JSON::Object> toJSONObject(const CDMKeySystemConfiguration& configura
         videoCapabilities->pushObject(toJSONObject(capability));
     object->setArray("videoCapabilities"_s, WTF::move(videoCapabilities));
 
-    object->setString("distinctiveIdentifier"_s, convertEnumerationToString(configuration.distinctiveIdentifier));
-    object->setString("persistentState"_s, convertEnumerationToString(configuration.persistentState));
+    object->setString("distinctiveIdentifier"_s, convertEnumerationToString(configuration.distinctiveIdentifier).releaseImpl());
+    object->setString("persistentState"_s, convertEnumerationToString(configuration.persistentState).releaseImpl());
 
     auto sessionTypes = JSON::Array::create();
     for (auto type : configuration.sessionTypes)
-        sessionTypes->pushString(convertEnumerationToString(type));
+        sessionTypes->pushString(convertEnumerationToString(type).releaseImpl());
     object->setArray("sessionTypes"_s, WTF::move(sessionTypes));
 
     return object;
@@ -117,56 +117,56 @@ static String toJSONString(const CDMRestrictions& restrictions)
 
 namespace WTF {
 
-String LogArgument<WebCore::CDMKeySystemConfiguration>::toString(const WebCore::CDMKeySystemConfiguration& configuration)
+RefPtr<StringImpl> LogArgument<WebCore::CDMKeySystemConfiguration>::toString(const WebCore::CDMKeySystemConfiguration& configuration)
 {
-    return toJSONString(configuration);
+    return toJSONString(configuration).releaseImpl();
 }
 
-String LogArgument<WebCore::CDMMediaCapability>::toString(const WebCore::CDMMediaCapability& capability)
+RefPtr<StringImpl> LogArgument<WebCore::CDMMediaCapability>::toString(const WebCore::CDMMediaCapability& capability)
 {
-    return toJSONString(capability);
+    return toJSONString(capability).releaseImpl();
 }
 
-String LogArgument<WebCore::CDMRestrictions>::toString(const WebCore::CDMRestrictions& restrictions)
+RefPtr<StringImpl> LogArgument<WebCore::CDMRestrictions>::toString(const WebCore::CDMRestrictions& restrictions)
 {
-    return toJSONString(restrictions);
+    return toJSONString(restrictions).releaseImpl();
 }
 
-String LogArgument<WebCore::CDMEncryptionScheme>::toString(const WebCore::CDMEncryptionScheme& type)
+RefPtr<StringImpl> LogArgument<WebCore::CDMEncryptionScheme>::toString(const WebCore::CDMEncryptionScheme& type)
 {
-    return convertEnumerationToString(type);
+    return convertEnumerationToString(type).releaseImpl();
 }
 
-String LogArgument<WebCore::CDMKeyStatus>::toString(const WebCore::CDMKeyStatus& type)
+RefPtr<StringImpl> LogArgument<WebCore::CDMKeyStatus>::toString(const WebCore::CDMKeyStatus& type)
 {
-    return convertEnumerationToString(type);
+    return convertEnumerationToString(type).releaseImpl();
 }
 
-String LogArgument<WebCore::CDMMessageType>::toString(const WebCore::CDMMessageType& type)
+RefPtr<StringImpl> LogArgument<WebCore::CDMMessageType>::toString(const WebCore::CDMMessageType& type)
 {
-    return convertEnumerationToString(type);
+    return convertEnumerationToString(type).releaseImpl();
 }
 
-String LogArgument<WebCore::CDMRequirement>::toString(const WebCore::CDMRequirement& type)
+RefPtr<StringImpl> LogArgument<WebCore::CDMRequirement>::toString(const WebCore::CDMRequirement& type)
 {
-    return convertEnumerationToString(type);
+    return convertEnumerationToString(type).releaseImpl();
 }
 
-String LogArgument<WebCore::CDMSessionType>::toString(const WebCore::CDMSessionType& type)
+RefPtr<StringImpl> LogArgument<WebCore::CDMSessionType>::toString(const WebCore::CDMSessionType& type)
 {
-    return convertEnumerationToString(type);
+    return convertEnumerationToString(type).releaseImpl();
 }
 
-String LogArgument<WebCore::CDMKeyID>::toString(const WebCore::CDMKeyID& keyID)
+RefPtr<StringImpl> LogArgument<WebCore::CDMKeyID>::toString(const WebCore::CDMKeyID& keyID)
 {
-    return keyID->toHexString();
+    return keyID->toHexString().releaseImpl();
 }
 
-String LogArgument<WebCore::CDMKeyIDs>::toString(const WebCore::CDMKeyIDs& keys)
+RefPtr<StringImpl> LogArgument<WebCore::CDMKeyIDs>::toString(const WebCore::CDMKeyIDs& keys)
 {
     StringBuilder builder;
     builder.append('[', interleave(borrow(keys), LogArgument<WebCore::CDMKeyID>::toString, ", "_s), ']');
-    return builder.toString();
+    return builder.releaseStringImpl();
 }
 
 }

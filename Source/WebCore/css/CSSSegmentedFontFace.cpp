@@ -41,12 +41,13 @@ CSSSegmentedFontFace::CSSSegmentedFontFace() = default;
 
 CSSSegmentedFontFace::~CSSSegmentedFontFace()
 {
-    for (auto& face : m_fontFaces)
+    for (Ref face : m_fontFaces)
         face->removeClient(*this);
 }
 
-void CSSSegmentedFontFace::appendFontFace(Ref<CSSFontFace>&& fontFace)
+void CSSSegmentedFontFace::appendFontFace(Ref<CSSFontFace>&& fontFaceMoveIn)
 {
+    Ref fontFace = WTF::move(fontFaceMoveIn);
     m_cache.clear();
     fontFace->addClient(*this);
     m_fontFaces.append(WTF::move(fontFace));
@@ -73,6 +74,11 @@ public:
                 m_result = result;
         }
         return m_result.value().get();
+    }
+
+    const Font* fontIfRealized() const final
+    {
+        return m_result ? m_result->get() : nullptr;
     }
 
 private:
@@ -125,7 +131,7 @@ FontRanges CSSSegmentedFontFace::fontRanges(const FontDescription& fontDescripti
     FontRanges ranges;
     auto desiredRequest = fontDescription.fontSelectionRequest();
 
-    for (auto& face : m_fontFaces) {
+    for (Ref face : m_fontFaces) {
         if (face->computeFailureState())
             continue;
 

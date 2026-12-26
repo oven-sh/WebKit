@@ -34,8 +34,9 @@ function test()
             let contextInfo;
 
             if (WI.isSiteIsolationEnabled()) {
-                let target = WI.targets.find((target) => target.type === WI.TargetType.Frame);
-                InspectorTest.assert(target, "Should have a frame target for the sandboxed subframe.");
+                let subframeTargets = WI.targets.filter((target) => target.type === WI.TargetType.Frame && target !== InspectorTest.mainFrameTarget);
+                InspectorTest.assert(subframeTargets.length === 1, "The test page should have one subframe target.");
+                let target = subframeTargets[0];
                 await target.ensureTargetExecutionContext();
                 contextInfo = {executionContext: target.executionContext, target};
             } else {
@@ -85,9 +86,9 @@ function test()
         name: "Runtime.executionContextCreated.SandboxedFrame.BootstrapScript",
         description: "Test that the inspector bootstrap script is evaluated in a frame that cannot run scripts.",
         async test() {
-            await WI.networkManager.createBootstrapScript();
-            WI.networkManager.bootstrapScriptEnabled = true;
-            WI.networkManager.bootstrapScript.currentRevision.updateRevisionContent(`window.valueFromBootstrapScript = 42;`);
+            let bootstrapScript = WI.BootstrapScript.create("Sandboxed frame", null, {targetTypes: new Set([WI.TargetType.Page])});
+            WI.networkManager.addBootstrapScript(bootstrapScript);
+            bootstrapScript.currentRevision.updateRevisionContent(`window.valueFromBootstrapScript = 42;`);
             await WI.mainTarget.RuntimeAgent.evaluate("void 0");
 
             let {executionContext, target} = await contextInfoForNewSandboxedFrame();
@@ -99,7 +100,7 @@ function test()
             });
             InspectorTest.expectEqual(evaluateResult.result.value, 42, "'valueFromBootstrapScript' should be '42' in sandboxed subframe.");
 
-            WI.networkManager.destroyBootstrapScript();
+            WI.networkManager.removeBootstrapScript(bootstrapScript);
         }
     });
 

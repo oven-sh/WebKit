@@ -28,6 +28,7 @@
 
 #include "AnimationEffect.h"
 #include "AnimationTimeline.h"
+#include "AnimationTriggersController.h"
 #include "CSSAnimation.h"
 #include "CSSCustomPropertyValue.h"
 #include "CSSTransition.h"
@@ -61,6 +62,7 @@
 #include "WebAnimation.h"
 #include "WebAnimationUtilities.h"
 #include <ranges>
+#include <wtf/Borrow.h>
 
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
 #include "ContentChangeObserver.h"
@@ -337,8 +339,18 @@ void Styleable::elementWasRemoved() const
 void Styleable::willChangeRenderer() const
 {
     if (auto* animations = this->animations()) {
-        for (const auto& animation : *animations)
+        for (Ref animation : *animations)
             animation->willChangeRenderer();
+    }
+}
+
+void Styleable::anchorsDidChange() const
+{
+    if (auto* animations = this->animations()) {
+        for (const auto& animation : *animations) {
+            if (RefPtr keyframeEffect = animation->keyframeEffect())
+                keyframeEffect->anchorsDidChange();
+        }
     }
 }
 
@@ -412,7 +424,7 @@ void Styleable::updateCSSAnimations(const Style::ComputedStyle* currentStyle, co
     // that animations restart when the subtree becomes visible again).
     if (((!currentStyle || currentStyle->display() != Style::DisplayType::None) && newStyle.display() == Style::DisplayType::None)
         || isInDisplayNoneTree == Style::IsInDisplayNoneTree::Yes) {
-        for (auto& cssAnimation : animationsCreatedByMarkup())
+        for (Ref cssAnimation : animationsCreatedByMarkup())
             cssAnimation->cancelFromStyle();
         keyframeEffectStack.setCSSAnimationList(std::nullopt);
         setAnimationsCreatedByMarkup({ });
@@ -452,7 +464,7 @@ void Styleable::updateCSSAnimations(const Style::ComputedStyle* currentStyle, co
             auto& currentAnimationName = keyframesName->name;
 
             bool foundMatchingAnimation = false;
-            for (auto& previousAnimation : previousAnimations) {
+            for (Ref previousAnimation : previousAnimations) {
                 if (previousAnimation->animationName() == currentAnimationName) {
                     // Timing properties or play state may have changed so we need to update the backing animation with
                     // the Animation found in the current style.
@@ -481,7 +493,7 @@ void Styleable::updateCSSAnimations(const Style::ComputedStyle* currentStyle, co
     for (auto& previousAnimation : previousAnimations) {
         if (!newAnimations.contains(previousAnimation)) {
             if (previousAnimation->owningElement())
-                previousAnimation->cancelFromStyle();
+                protect(previousAnimation)->cancelFromStyle();
         }
     }
 
@@ -627,7 +639,7 @@ static void updateCSSTransitionsForStyleableAndProperty(const Styleable& styleab
             if (auto* keyframeEffectStack = styleable.keyframeEffectStack()) {
                 for (RefPtr effect : keyframeEffectStack->sortedEffects()) {
                     if (effect->animatesProperty(property))
-                        protect(*effect)->apply(style, { nullptr });
+                        effect->apply(style, { nullptr });
                 }
             }
             return style;
@@ -641,13 +653,16 @@ static void updateCSSTransitionsForStyleableAndProperty(const Styleable& styleab
     // from CSS Transitions in the computation, and inheriting from the after-change style of the parent. Note that this means the after-change
     // style does not differ from the before-change style due to newly created or canceled CSS Animations.
     auto afterChangeStyle = [&] -> UniqueRef<Style::ComputedStyle> {
-        if (is<CSSAnimation>(animation) && animation->isRelevant()) {
-            auto animatedStyle = Style::ComputedStyle::clone(newStyle);
-            animation->resolve(animatedStyle, { nullptr });
-            return animatedStyle;
+        auto style = Style::ComputedStyle::clone(newStyle);
+        // As for the before-change style, apply every effect for this property and not just the topmost one, since an effect can depend
+        // on the effects below it through implicit keyframes or a composite operation other than replace.
+        if (auto* keyframeEffectStack = styleable.keyframeEffectStack()) {
+            for (RefPtr effect : keyframeEffectStack->sortedEffects()) {
+                if (effect->animatesProperty(property) && !is<CSSTransition>(effect->animation()))
+                    effect->apply(style, { nullptr });
+            }
         }
-
-        return Style::ComputedStyle::clone(newStyle);
+        return style;
     }();
 
     auto allowsDiscreteTransitions = matchingTransition && matchingTransition->behavior() == TransitionBehavior::AllowDiscrete;
@@ -789,7 +804,7 @@ void Styleable::updateCSSTransitions(const Style::ComputedStyle& currentStyle, c
     if (!currentStyle.transitions().isInitial() && currentStyle.display() != Style::DisplayType::None && newStyle.display() == Style::DisplayType::None && !styleHasDisplayTransition(newStyle, protect(element))) {
         if (hasRunningTransitions()) {
             auto runningTransitions = ensureRunningTransitionsByProperty();
-            for (const auto& cssTransitionsByAnimatableCSSPropertyMapItem : runningTransitions)
+            for (const auto& cssTransitionsByAnimatableCSSPropertyMapItem : borrow(runningTransitions))
                 protect(cssTransitionsByAnimatableCSSPropertyMapItem.value)->cancelFromStyle();
         }
         return;
@@ -845,11 +860,11 @@ void Styleable::updateCSSTransitions(const Style::ComputedStyle& currentStyle, c
         }
 
         if (auto* properties = element->runningTransitionsByProperty(pseudoElementIdentifier)) {
-            for (const auto& [property, transition] : *properties)
+            for (const auto& [property, transition] : borrow(*properties))
                 addProperty(property);
         }
         if (auto* properties = element->completedTransitionsByProperty(pseudoElementIdentifier)) {
-            for (const auto& [property, transition] : *properties)
+            for (const auto& [property, transition] : borrow(*properties))
                 addProperty(property);
         }
 
@@ -915,7 +930,7 @@ void Styleable::updateCSSScrollTimelines(const Style::ComputedStyle* currentStyl
             }
         );
     }
-};
+}
 
 void Styleable::updateCSSViewTimelines(const Style::ComputedStyle* currentStyle, const Style::ComputedStyle& afterChangeStyle) const
 {
@@ -952,7 +967,55 @@ void Styleable::updateCSSViewTimelines(const Style::ComputedStyle* currentStyle,
             }
         );
     }
-};
+}
+
+void Styleable::updateCSSTimelineTriggers(const Style::ComputedStyle* currentStyle, const Style::ComputedStyle& afterChangeStyle) const
+{
+    if (currentStyle && currentStyle->timelineTriggers() == afterChangeStyle.timelineTriggers())
+        return;
+
+    CheckedRef animationTriggersController = protect(element->document())->ensureAnimationTriggersController();
+
+    HashSet<AtomString> registeredTimelineNames;
+
+    for (auto& timelineTrigger : afterChangeStyle.timelineTriggers().usedValues()) {
+        WTF::switchOn(timelineTrigger.name(),
+            [](CSS::Keyword::None) {
+                // Nothing to register.
+            },
+            [&](const Style::ScopedName& scopedName) {
+                auto zoom = afterChangeStyle.usedZoomForLength();
+                animationTriggersController->registerNamedTimeline(scopedName, *this, timelineTrigger.source(), {
+                    .start = timelineTrigger.activationRangeStart(),
+                    .end = timelineTrigger.activationRangeEnd(),
+                    .startZoom = zoom,
+                    .endZoom = zoom,
+                }, {
+                    .start = timelineTrigger.activeRangeStart().resolve(timelineTrigger.activationRangeStart()),
+                    .end = timelineTrigger.activeRangeEnd().resolve(timelineTrigger.activationRangeEnd()),
+                    .startZoom = zoom,
+                    .endZoom = zoom,
+                });
+                registeredTimelineNames.add(scopedName.name);
+            }
+        );
+    }
+
+    if (!currentStyle)
+        return;
+
+    for (auto& previousTimelineTrigger : currentStyle->timelineTriggers().usedValues()) {
+        WTF::switchOn(previousTimelineTrigger.name(),
+            [](CSS::Keyword::None) {
+                // Nothing to unregister.
+            },
+            [&](const Style::ScopedName& scopedName) {
+                if (!registeredTimelineNames.contains(scopedName.name))
+                    animationTriggersController->unregisterNamedTimeline(scopedName.name, *this);
+            }
+        );
+    }
+}
 
 void Styleable::queryContainerDidChange() const
 {

@@ -52,6 +52,7 @@ public:
     void isLayerTreeFrozen(CompletionHandler<void(bool)>&&);
     void isLayerTreeFrozen(WebCore::FrameIdentifier, CompletionHandler<void(bool)>&&);
     void numberOfLiveDocuments(CompletionHandler<void(uint64_t)>&&);
+    void enabledJSCTiers(CompletionHandler<void(Vector<String>&&)>&&);
 
     void setDisplayForTesting(uint32_t displayID, unsigned nominalFramesPerSecond);
     std::optional<unsigned> displayNominalFramesPerSecondOverride() const { return m_displayNominalFramesPerSecondOverride; }
@@ -102,7 +103,7 @@ public:
     WebPageProxy* tabPickedForGetDisplayMediaForTesting() const;
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     bool isDisplayCaptureCapabilityActive() const;
 #endif
 

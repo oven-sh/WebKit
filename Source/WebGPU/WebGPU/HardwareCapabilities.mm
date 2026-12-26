@@ -76,6 +76,27 @@ static bool isIntel(id<MTLDevice> device)
 }
 #endif
 
+bool supportsFamily(id<MTLDevice> device, MTLGPUFamily family)
+{
+#if PLATFORM(IOS_FAMILY_SIMULATOR) && CPU(ARM64)
+    // iOS-family simulators on Apple Silicon advertise Apple2 support, but their Metal capabilities
+    // are closer to Apple7.
+    switch (family) {
+    case MTLGPUFamilyApple1:
+    case MTLGPUFamilyApple2:
+    case MTLGPUFamilyApple3:
+    case MTLGPUFamilyApple4:
+    case MTLGPUFamilyApple5:
+    case MTLGPUFamilyApple6:
+    case MTLGPUFamilyApple7:
+        return true;
+    default:
+        break;
+    }
+#endif
+    return [device supportsFamily:family];
+}
+
 // https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
 
 static HardwareCapabilities::BaseCapabilities baseCapabilities(id<MTLDevice> device)
@@ -106,7 +127,7 @@ static HardwareCapabilities::BaseCapabilities baseCapabilities(id<MTLDevice> dev
         .supportsNonPrivateDepthStencilTextures = false, // To be filled in by the caller.
         // MTLStorageModeMemoryless needs tile memory, which only Apple-family GPUs have, so a
         // transient attachment has to fall back to a private texture on an Intel or AMD GPU.
-        .supportsMemorylessTextures = !![device supportsFamily:MTLGPUFamilyApple1],
+        .supportsMemorylessTextures = supportsFamily(device, MTLGPUFamilyApple1),
         .canPresentRGB10A2PixelFormats = false, // To be filled in by the caller.
         .supportsResidencySets = false,
     };
@@ -154,7 +175,7 @@ static Vector<WebGPU::FeatureName> baseFeatures(id<MTLDevice> device, const Hard
     // Subgroup (SIMD-group) built-in functions are guaranteed across GPU vendors by the
     // Metal 3 feature set, which provides the full reduction, prefix-scan, shuffle, ballot,
     // and quad operation set that the WGSL 'subgroups' extension requires.
-    if ([device supportsFamily:MTLGPUFamilyMetal3])
+    if (supportsFamily(device, MTLGPUFamilyMetal3))
         features.append(WebGPU::FeatureName::Subgroups);
 
 #if !PLATFORM(WATCHOS)
@@ -162,8 +183,12 @@ static Vector<WebGPU::FeatureName> baseFeatures(id<MTLDevice> device, const Hard
         features.append(WebGPU::FeatureName::Float32Filterable);
 #endif
 
+#if PLATFORM(IOS_FAMILY_SIMULATOR) && CPU(ARM64)
+    features.append(WebGPU::FeatureName::TimestampQuery);
+#else
     if (baseCapabilities.timestampCounterSet)
         features.append(WebGPU::FeatureName::TimestampQuery);
+#endif
 
     return features;
 }
@@ -179,85 +204,6 @@ bool isShaderValidationEnabled(id<MTLDevice> device)
         return result;
     }();
     return result;
-}
-
-#if ENABLE(WEBGPU_SWIFT)
-static std::optional<std::array<int, 4>> extractClangVersion()
-{
-    NSString* input = @(__clang_version__);
-    NSError *error = nil;
-    NSRegularExpression *regex = [NSRegularExpression
-        regularExpressionWithPattern:@"clang-([0-9]+)\\.([0-9]+)\\.([0-9]+)\\.([0-9]+)"
-        options:0
-        error:&error];
-
-    if (error)
-        return std::nullopt;
-
-    NSTextCheckingResult *match = [regex firstMatchInString:input options:0 range:NSMakeRange(0, input.length)];
-
-    if (match && match.numberOfRanges > 1) {
-        std::array<int, 4> result;
-        for (int i = 0; i < 4; ++i) {
-            NSRange clangRange = [match rangeAtIndex:i + 1];
-            NSString* substring = [input substringWithRange:clangRange];
-            result[i] = substring.intValue;
-        }
-        return result;
-    }
-
-    return std::nullopt;
-}
-
-static bool swiftCompilerSupportsWebGPU()
-{
-    auto maybeClangVersion = extractClangVersion();
-    if (!maybeClangVersion)
-        return false;
-
-    auto clangVersion = *maybeClangVersion;
-    if (clangVersion[0] == 1700
-        && clangVersion[1] >= 6
-        && (clangVersion[1] > 6 || clangVersion[2] >= 1)
-        && (clangVersion[1] > 6 || clangVersion[2] > 1 || clangVersion[3] >= 1))
-        return true;
-
-    if (clangVersion[0] == 2100
-        && clangVersion[1] >= 0
-        && (clangVersion[1] > 0 || clangVersion[2] >= 101)
-        && (clangVersion[1] > 0 || clangVersion[2] > 101 || clangVersion[3] >= 15))
-        return true;
-
-    if (clangVersion[0] > 2100)
-        return true;
-
-    return false;
-}
-#endif
-
-bool isWebGPUSwiftEnabled()
-{
-#if defined(ENABLE_LIBFUZZER) && ENABLE_LIBFUZZER && defined(ASAN_ENABLED) && ASAN_ENABLED
-    return true;
-#elif !ENABLE(WEBGPU_SWIFT)
-    return false;
-#else
-    static bool isWebGPUSwiftEnabled = [&] {
-        NSNumber* object = [[NSUserDefaults standardUserDefaults] objectForKey:@"WebKitWebGPUSwiftEnabled"];
-        bool isWebGPUSwiftEnabled;
-        if (object)
-            isWebGPUSwiftEnabled = object.boolValue;
-        else
-            isWebGPUSwiftEnabled = swiftCompilerSupportsWebGPU();
-
-        if (isWebGPUSwiftEnabled)
-            WTFLogAlways("WebGPU: using SWIFT backend"); // NOLINT
-        else
-            WTFLogAlways("WebGPU: using C++ backend"); // NOLINT
-        return isWebGPUSwiftEnabled;
-    }();
-    return isWebGPUSwiftEnabled;
-#endif
 }
 
 static HardwareCapabilities apple4(id<MTLDevice> device)
@@ -329,7 +275,7 @@ static HardwareCapabilities apple6(id<MTLDevice> device)
             .maxTextureDimension3D =    2048,
             .maxTextureArrayLayers =    2048,
             .maxBindGroups =    maxBindGroups,
-            .maxBindGroupsPlusVertexBuffers = 30,
+            .maxBindGroupsPlusVertexBuffers = 29,
             .maxBindingsPerBindGroup =    largeReasonableLimit(),
             // A dynamic uniform buffer is still a uniform buffer binding, so advertising more of them
             // than a single stage can hold would let the two limits contradict each other.
@@ -361,6 +307,7 @@ static HardwareCapabilities apple6(id<MTLDevice> device)
             .maxStorageTexturesInFragmentStage = maxBindGroups * tier2LimitForBuffersAndTextures,
             .maxStorageBuffersInVertexStage = maxBindGroups * tier2LimitForBuffersAndTextures,
             .maxStorageTexturesInVertexStage = maxBindGroups * tier2LimitForBuffersAndTextures,
+            .maxImmediateSize = maxSupportedImmediateSize,
         },
         WTF::move(features),
         baseCapabilities,
@@ -390,7 +337,7 @@ static HardwareCapabilities apple7(id<MTLDevice> device)
             .maxTextureDimension3D =    2048,
             .maxTextureArrayLayers =    2048,
             .maxBindGroups =    maxBindGroups,
-            .maxBindGroupsPlusVertexBuffers = 30,
+            .maxBindGroupsPlusVertexBuffers = 29,
             .maxBindingsPerBindGroup =    largeReasonableLimit(),
             // A dynamic uniform buffer is still a uniform buffer binding, so advertising more of them
             // than a single stage can hold would let the two limits contradict each other.
@@ -422,6 +369,7 @@ static HardwareCapabilities apple7(id<MTLDevice> device)
             .maxStorageTexturesInFragmentStage = maxBindGroups * tier2LimitForBuffersAndTextures,
             .maxStorageBuffersInVertexStage = maxBindGroups * tier2LimitForBuffersAndTextures,
             .maxStorageTexturesInVertexStage = maxBindGroups * tier2LimitForBuffersAndTextures,
+            .maxImmediateSize = maxSupportedImmediateSize,
         },
         WTF::move(features),
         baseCapabilities,
@@ -435,9 +383,9 @@ static HardwareCapabilities mac2(id<MTLDevice> device)
 
     baseCapabilities.supportsNonPrivateDepthStencilTextures = false;
     baseCapabilities.canPresentRGB10A2PixelFormats = true;
-    if (![device supportsFamily:MTLGPUFamilyApple4])
+    if (!supportsFamily(device, MTLGPUFamilyApple4))
         baseCapabilities.memoryBarrierLimit = 0;
-    else if (![device supportsFamily:MTLGPUFamilyApple8])
+    else if (!supportsFamily(device, MTLGPUFamilyApple8))
         baseCapabilities.memoryBarrierLimit = 512;
 
     auto features = WebGPU::Metal::baseFeatures(device, baseCapabilities);
@@ -451,7 +399,7 @@ static HardwareCapabilities mac2(id<MTLDevice> device)
             .maxTextureDimension3D =    2048,
             .maxTextureArrayLayers =    2048,
             .maxBindGroups =    maxBindGroups,
-            .maxBindGroupsPlusVertexBuffers = 30,
+            .maxBindGroupsPlusVertexBuffers = 29,
             .maxBindingsPerBindGroup =  1000,
             // A dynamic uniform buffer is still a uniform buffer binding, so advertising more of them
             // than a single stage can hold would let the two limits contradict each other.
@@ -483,6 +431,7 @@ static HardwareCapabilities mac2(id<MTLDevice> device)
             .maxStorageTexturesInFragmentStage = maxBindGroups * tier2LimitForBuffersAndTextures,
             .maxStorageBuffersInVertexStage = maxBindGroups * tier2LimitForBuffersAndTextures,
             .maxStorageTexturesInVertexStage = maxBindGroups * tier2LimitForBuffersAndTextures,
+            .maxImmediateSize = maxSupportedImmediateSize,
         },
         WTF::move(features),
         baseCapabilities,
@@ -541,6 +490,7 @@ static Limits mergeLimits(const Limits& previous, const Limits& next)
         .maxStorageTexturesInFragmentStage = mergeMaximum(previous.maxStorageTexturesInFragmentStage, next.maxStorageTexturesInFragmentStage),
         .maxStorageBuffersInVertexStage = mergeMaximum(previous.maxStorageBuffersInVertexStage, next.maxStorageBuffersInVertexStage),
         .maxStorageTexturesInVertexStage = mergeMaximum(previous.maxStorageTexturesInVertexStage, next.maxStorageTexturesInVertexStage),
+        .maxImmediateSize = mergeMaximum(previous.maxImmediateSize, next.maxImmediateSize),
     };
 };
 
@@ -572,9 +522,9 @@ static HardwareCapabilities::BaseCapabilities mergeBaseCapabilities(const Hardwa
     };
 }
 
-static bool isPhysicalHardware()
+static bool isSupportedEnvironment()
 {
-#if PLATFORM(IOS_FAMILY_SIMULATOR)
+#if PLATFORM(IOS_FAMILY_SIMULATOR) && !CPU(ARM64)
     return false;
 #else
     static bool result = [] {
@@ -595,7 +545,7 @@ static bool isPhysicalHardware()
 
 static std::optional<HardwareCapabilities> rawHardwareCapabilities(id<MTLDevice> device)
 {
-    if (!isPhysicalHardware())
+    if (!isSupportedEnvironment())
         return std::nullopt;
 
     std::optional<HardwareCapabilities> result;
@@ -611,25 +561,32 @@ static std::optional<HardwareCapabilities> rawHardwareCapabilities(id<MTLDevice>
         result->baseCapabilities = mergeBaseCapabilities(result->baseCapabilities, capabilities.baseCapabilities);
     };
 
-    if ([device supportsFamily:MTLGPUFamilyApple4])
+    if (supportsFamily(device, MTLGPUFamilyApple4))
         merge(apple4(device));
-    if ([device supportsFamily:MTLGPUFamilyApple5])
+    if (supportsFamily(device, MTLGPUFamilyApple5))
         merge(apple5(device));
 #if !PLATFORM(WATCHOS) && !PLATFORM(APPLETV)
-    if ([device supportsFamily:MTLGPUFamilyApple6])
+    if (supportsFamily(device, MTLGPUFamilyApple6))
         merge(apple6(device));
-    if ([device supportsFamily:MTLGPUFamilyApple7])
+    if (supportsFamily(device, MTLGPUFamilyApple7))
         merge(apple7(device));
 #endif
     // MTLGPUFamilyMac1 is not supported (yet?).
 ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-    if ([device supportsFamily:MTLGPUFamilyMac2])
+    if (supportsFamily(device, MTLGPUFamilyMac2))
         merge(mac2(device));
 ALLOW_DEPRECATED_DECLARATIONS_END
     if (result) {
         auto maxBufferLength = maxBufferSize(device);
         result->limits.maxUniformBufferBindingSize = maxBufferLength;
         result->limits.maxStorageBufferBindingSize = maxBufferLength;
+#if PLATFORM(IOS_FAMILY_SIMULATOR) && CPU(ARM64)
+        // MTLSimDevice requires MTLStorageModePrivate for depth/stencil and MSAA textures,
+        // and enforces 256-byte buffer offset alignment.
+        result->baseCapabilities.supportsNonPrivateDepthStencilTextures = false;
+        result->limits.minUniformBufferOffsetAlignment = 256;
+        result->limits.minStorageBufferOffsetAlignment = 256;
+#endif
     }
 
     return result;
@@ -646,6 +603,8 @@ bool anyLimitIsBetterThan(const Limits& target, const Limits& reference)
     if (target.maxTextureArrayLayers > reference.maxTextureArrayLayers)
         return true;
     if (target.maxBindGroups > reference.maxBindGroups)
+        return true;
+    if (target.maxBindGroupsPlusVertexBuffers > reference.maxBindGroupsPlusVertexBuffers)
         return true;
     if (target.maxBindingsPerBindGroup > reference.maxBindingsPerBindGroup)
         return true;
@@ -704,6 +663,8 @@ bool anyLimitIsBetterThan(const Limits& target, const Limits& reference)
     if (target.maxStorageBuffersInVertexStage > reference.maxStorageBuffersInVertexStage)
         return true;
     if (target.maxStorageTexturesInVertexStage > reference.maxStorageTexturesInVertexStage)
+        return true;
+    if (target.maxImmediateSize > reference.maxImmediateSize)
         return true;
 
     return false;

@@ -21,7 +21,7 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-#if HAVE_APPKIT_GESTURES_SUPPORT
+#if HAVE_APPKIT_GESTURES_SUPPORT && canImport(Recap)
 
 import Foundation
 import struct Foundation.URL
@@ -49,7 +49,7 @@ extension MacTouchSupportTests {
 
         let page: WebPage = {
             var configuration = WebPage.Configuration()
-            configuration.siteIsolationEnabled = true
+            configuration.enableSiteIsolation()
             return WebPage(configuration: configuration)
         }()
 
@@ -410,4 +410,4 @@ extension MacTouchSupportTests.SiteIsolation {
     }
 }
 
-#endif // HAVE_APPKIT_GESTURES_SUPPORT
+#endif // HAVE_APPKIT_GESTURES_SUPPORT && canImport(Recap)

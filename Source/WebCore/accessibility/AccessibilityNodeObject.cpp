@@ -137,6 +137,7 @@
 #include "VisibleUnits.h"
 #include "XLinkNames.h"
 #include <numeric>
+#include <wtf/Borrow.h>
 #include <wtf/Language.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
@@ -244,14 +245,9 @@ AccessibilityObject* AccessibilityNodeObject::ownerParentObject() const
     if (!anyObjectHasAriaOwns())
         return nullptr;
 
-    auto owners = this->owners();
-    AX_ASSERT(owners.size() <= 1);
-    if (owners.isEmpty())
-        return nullptr;
-
-    // The owner is kept alive by the cache, so look it up there instead of returning a pointer into the local vector.
+    // This is called on every parentObject() step, so avoid owners(), which copies the relation set and allocates a vector.
     CheckedPtr cache = axObjectCache();
-    return cache ? cache->objectForID(owners.first()->objectID()) : nullptr;
+    return cache ? cache->ownerForObject(*this) : nullptr;
 }
 
 AccessibilityObject* AccessibilityNodeObject::parentObject() const
@@ -318,7 +314,7 @@ LayoutRect AccessibilityNodeObject::checkboxOrRadioRect() const
 
     // A checkbox or radio button should encompass its label.
     auto selfRect = boundingBoxRect();
-    for (auto& label : labels) {
+    for (auto& label : borrow(labels)) {
         if (label->renderer()) {
             if (RefPtr axLabel = cache->getOrCreate(label.get()))
                 selfRect.unite(axLabel->elementRect());
@@ -371,7 +367,8 @@ LayoutRect AccessibilityNodeObject::boundingBoxRect() const
 {
     if (hasDisplayContents()) {
         LayoutRect contentsRect;
-        for (const auto& child : const_cast<AccessibilityNodeObject*>(this)->unignoredChildren())
+        auto childrenCopy = const_cast<AccessibilityNodeObject*>(this)->unignoredChildren();
+        for (const auto& child : borrow(childrenCopy))
             contentsRect.unite(child->elementRect());
 
         if (!contentsRect.isEmpty())
@@ -453,12 +450,12 @@ AccessibilityRole AccessibilityNodeObject::determineListRoleWithCleanChildren()
     unsigned listItemCount = 0;
     bool hasVisibleMarkers = false;
 
-    const auto& children = unignoredChildren();
+    auto children = unignoredChildren();
     // DescriptionLists are always semantically a description list, so do not apply heuristics.
     if (isDescriptionList() && children.size())
         return AccessibilityRole::DescriptionList;
 
-    for (const auto& child : children) {
+    for (const auto& child : borrow(children)) {
         RefPtr node = child->node();
         RefPtr axChild = dynamicDowncast<AccessibilityObject>(child.get());
         if (axChild && axChild->ariaRoleAttribute() == AccessibilityRole::ListItem)
@@ -566,7 +563,7 @@ AccessibilityRole AccessibilityNodeObject::determineAccessibilityRoleFromNode(Tr
 
     auto elementName = element->elementName();
     if (elementName == ElementName::HTML_li)
-        return AccessibilityRole::ListItem;
+        return isListItemInNonListContainer(*element) ? AccessibilityRole::Generic : AccessibilityRole::ListItem;
     if (elementName == ElementName::HTML_button)
         return buttonRoleType();
     if (elementName == ElementName::HTML_legend)
@@ -835,7 +832,7 @@ void AccessibilityNodeObject::updateOwnedChildrenIfNecessary()
     });
 
     bool didRemoveChild = false;
-    for (const auto& child : ownedObjects) {
+    for (const auto& child : borrow(ownedObjects)) {
         if (m_children.removeFirst(child)) {
             // If the child already exists as a DOM child, but is also in the owned objects, then
             // we need to re-order this child in the aria-owns order.
@@ -930,10 +927,14 @@ bool AccessibilityNodeObject::canHaveChildren() const
         return false;
 
     if (CheckedPtr renderer = this->renderer(); renderer && renderer->isOutsideListMarker())
-        return listMarkerUsesContentProperty(renderer->style(), protect(renderer->document()));
+        return listMarkerUsesContentProperty(renderer->style(), renderer->pageSettings());
 
     // Markers are exposed as markerText(), so ignore any children.
     if (CheckedPtr renderer = this->renderer(); renderer && renderer->isListMarkerBox())
+        return false;
+
+    // Content of <defs>, <clipPath>, <mask>, gradients and other SVG resources is never rendered on its own.
+    if (CheckedPtr renderer = this->renderer(); renderer && renderer->isRenderOrLegacyRenderSVGHiddenContainer())
         return false;
 
     if (optGroupForLabel())
@@ -942,6 +943,9 @@ bool AccessibilityNodeObject::canHaveChildren() const
     // If this is an AccessibilityRenderObject, then it's okay if this object
     // doesn't have a node - there are some renderers that don't have associated
     // nodes, like scroll areas and css-generated text.
+
+    if (exposesInteractiveDescendants())
+        return true;
 
     // Elements that should not have children.
     switch (role()) {
@@ -983,7 +987,7 @@ AXCoreObject::AccessibilityChildrenVector AccessibilityNodeObject::visibleChildr
         const auto& children = unignoredChildren();
         for (size_t i = 0; i < children.size(); i++) {
             if (renderListBox->listIndexIsVisible(i))
-                result.append(children[i]);
+                result.append(borrow(children)[i]);
         }
         return result;
     }
@@ -1241,6 +1245,33 @@ bool AccessibilityNodeObject::isPressed() const
     return element && element->active();
 }
 
+bool AccessibilityNodeObject::isListItemInNonListContainer(const Element& element)
+{
+    if (element.elementName() != ElementName::HTML_li)
+        return false;
+
+    RefPtr parent = element.parentElement();
+    if (!parent)
+        return false;
+
+    auto parentName = parent->elementName();
+    if (parentName != ElementName::HTML_ul && parentName != ElementName::HTML_ol && parentName != ElementName::HTML_menu)
+        return false;
+
+    switch (ariaRoleToWebCoreRole(parent->attributeWithDefaultARIA(roleAttr))) {
+    case AccessibilityRole::Unknown:
+    case AccessibilityRole::List:
+    case AccessibilityRole::Directory:
+    case AccessibilityRole::Presentational:
+    // A listbox without options and a tree without tree items fall back to a list or group of list items.
+    case AccessibilityRole::ListBox:
+    case AccessibilityRole::Tree:
+        return false;
+    default:
+        return true;
+    }
+}
+
 bool AccessibilityNodeObject::isChecked() const
 {
     RefPtr node = this->node();
@@ -1256,6 +1287,7 @@ bool AccessibilityNodeObject::isChecked() const
     switch (ariaRoleAttribute()) {
     case AccessibilityRole::RadioButton:
     case AccessibilityRole::Checkbox:
+    case AccessibilityRole::ListBoxOption:
     case AccessibilityRole::MenuItem:
     case AccessibilityRole::MenuItemCheckbox:
     case AccessibilityRole::MenuItemRadio:
@@ -1383,7 +1415,7 @@ AXCoreObject::AccessibilityChildrenVector AccessibilityNodeObject::radioButtonGr
         result.reserveInitialCapacity(radioButtonGroup.size());
 
         WeakPtr cache = axObjectCache();
-        for (auto& radioSibling : radioButtonGroup) {
+        for (auto& radioSibling : borrow(radioButtonGroup)) {
             if (!cache)
                 break;
             if (RefPtr object = protect(cache)->getOrCreate(radioSibling.ptr()))
@@ -1495,13 +1527,18 @@ bool AccessibilityNodeObject::isBusy() const
 
 bool AccessibilityNodeObject::isFieldset() const
 {
-    return elementName() == ElementName::HTML_fieldset;
+    return elementName() == ElementName::HTML_fieldset && ariaRoleAttribute() == AccessibilityRole::Unknown;
 }
 
 AccessibilityButtonState AccessibilityNodeObject::checkboxOrRadioValue() const
 {
-    if (RefPtr input = dynamicDowncast<HTMLInputElement>(node()); input && (input->isCheckbox() || input->isRadioButton()))
-        return input->indeterminate() && !input->isSwitch() ? AccessibilityButtonState::Mixed : isChecked() ? AccessibilityButtonState::On : AccessibilityButtonState::Off;
+    if (RefPtr input = dynamicDowncast<HTMLInputElement>(node()); input && (input->isCheckbox() || input->isRadioButton())) {
+        if (input->indeterminate() && !input->isSwitch())
+            return AccessibilityButtonState::Mixed;
+        if (input->isCheckbox() && !input->isSwitch() && equalLettersIgnoringASCIICase(getAttribute(aria_checkedAttr), "mixed"_s))
+            return AccessibilityButtonState::Mixed;
+        return isChecked() ? AccessibilityButtonState::On : AccessibilityButtonState::Off;
+    }
 
     return AccessibilityObject::checkboxOrRadioValue();
 }
@@ -1780,15 +1817,15 @@ bool AccessibilityNodeObject::showsCursorOnHover() const
         if (!invalidationRuleSets)
             continue;
 
-        for (auto& invalidationRuleSet : *invalidationRuleSets) {
+        for (auto& invalidationRuleSet : borrow(*invalidationRuleSets)) {
             element->document().userActionElements().setHovered(*element, invalidationRuleSet.isNegation == Style::IsNegation::No);
 
             Style::ElementRuleCollector ruleCollector(*element, *protect(invalidationRuleSet.ruleSet), nullptr, SelectorChecker::Mode::StyleInvalidation);
             ruleCollector.matchAuthorRules();
             Ref matchResult = ruleCollector.releaseMatchResult();
 
-            for (const auto& matchedProperties : matchResult->authorDeclarations) {
-                if (std::optional cursorType = cursorTypeFrom(matchedProperties.properties))
+            for (const auto& matchedProperties : borrow(matchResult->authorDeclarations)) {
+                if (std::optional cursorType = cursorTypeFrom(protect(matchedProperties.properties)))
                     return *cursorType == CursorType::Pointer;
             }
         }
@@ -1836,6 +1873,19 @@ void AccessibilityNodeObject::alterRangeValue(StepAction stepAction)
         }
     }
 #endif
+
+    if (RefPtr input = dynamicDowncast<HTMLInputElement>(*element); input && input->isRangeControl() && is<HTMLMediaElement>(input->shadowHost())) {
+        // Media control sliders use a tiny step for smooth dragging, so move them by 5% of their range instead.
+        float minValue = minValueForRange();
+        float maxValue = maxValueForRange();
+        float delta = (maxValue - minValue) * .05f;
+        float value = std::clamp(valueForRange() + (stepAction == StepAction::Increment ? delta : -delta), minValue, maxValue);
+        if (!input->setValueAsNumber(value, TextFieldEventBehavior::DispatchInputAndChangeEvent).hasException()) {
+            if (CheckedPtr cache = axObjectCache())
+                cache->postNotification(this, protect(document()), AXNotification::ValueChanged);
+        }
+        return;
+    }
 
     if (!getAttribute(stepAttr).isEmpty())
         changeValueByStep(stepAction);
@@ -2159,7 +2209,7 @@ AXCoreObject::AccessibilityChildrenVector AccessibilityNodeObject::cells()
     // row * columns may not be exactly correct when considering things
     // like rowspan / colspan, but it should be close enough.
     AXCoreObject::AccessibilityChildrenVector cells(ReserveCapacityTag { }, rareData->rowCount() * rareData->columnCount());
-    for (const auto& row : rareData->tableRows())
+    for (Ref row : rareData->tableRows())
         cells.appendVector(row->unignoredChildren());
     return cells;
 }
@@ -2218,7 +2268,7 @@ void AccessibilityNodeObject::updateRowDescendantRoles()
     if (!rareData)
         return;
 
-    for (const auto& row : rareData->tableRows()) {
+    for (Ref row : rareData->tableRows()) {
         downcast<AccessibilityObject>(row.get()).updateRole();
         for (const auto& cell : row->unignoredChildren())
             downcast<AccessibilityObject>(cell.get()).updateRole();
@@ -2323,7 +2373,7 @@ AXCoreObject::AccessibilityChildrenVector AccessibilityNodeObject::rowHeaders()
 
     if (isTableRow() || isTable()) {
         auto rowsCopy = rows();
-        for (const auto& row : rowsCopy) {
+        for (const auto& row : borrow(rowsCopy)) {
             if (RefPtr header = row->rowHeader())
                 headers.append(header.releaseNonNull());
         }
@@ -2409,7 +2459,7 @@ unsigned AccessibilityNodeObject::computeCellSlots()
             cellSlots.grow(rowIndex + 1);
 
         if (cellSlots[rowIndex].size() < columnIndex + 1)
-            cellSlots[rowIndex].grow(columnIndex + 1);
+            borrow(cellSlots)[rowIndex].grow(columnIndex + 1);
     };
 
     // This function implements the "forming a table" algorithm for determining
@@ -2442,7 +2492,7 @@ unsigned AccessibilityNodeObject::computeCellSlots()
     auto growDownwardsCells = [&] () {
         // ...for growing downward-growing cells, the user agent must, for each {cell, cellX, width} tuple in the list
         // of downward-growing cells, extend the cell so that it also covers the slots with coordinates (x, yCurrent), where cellX ≤ x < cellX+width.
-        for (auto& cell : downwardGrowingCells) {
+        for (auto& cell : borrow(downwardGrowingCells)) {
             if (!cell.remainingRowsToSpan)
                 continue;
             --cell.remainingRowsToSpan;
@@ -2700,7 +2750,7 @@ unsigned AccessibilityNodeObject::computeCellSlots()
     // children, so skip them if we encounter them in the DOM traversal.
     auto ownedChildren = ownedObjects();
     HashSet<Node*> ownedChildNodes;
-    for (const auto& ownedChild : ownedChildren) {
+    for (const auto& ownedChild : borrow(ownedChildren)) {
         if (SUPPRESS_UNCOUNTED_LOCAL auto* node = ownedChild->node())
             ownedChildNodes.add(node);
     }
@@ -2716,12 +2766,12 @@ unsigned AccessibilityNodeObject::computeCellSlots()
     }
 
     // Process any aria-owned children that may be rows or rowgroups.
-    for (const auto& ownedChild : ownedChildren)
+    for (const auto& ownedChild : borrow(ownedChildren))
         processTableDescendant(protect(ownedChild->node()));
 
     // Step 19: For each tfoot element in the list of pending tfoot elements, in tree order,
     // run the algorithm for processing row groups.
-    for (const auto& tfootElement : pendingTfootElements)
+    for (const auto& tfootElement : borrow(pendingTfootElements))
         processRowGroup(tfootElement.get());
 
     return xWidth;
@@ -2940,7 +2990,7 @@ RefPtr<AXCoreObject> AccessibilityNodeObject::disclosedByRow() const
         return nullptr;
 
     for (int k = index - 1; k >= 0; --k) {
-        if (protect(allRows[k])->hierarchicalLevel() == level - 1)
+        if (copy(allRows[k])->hierarchicalLevel() == level - 1)
             return WTF::move(allRows[k]);
     }
     return nullptr;
@@ -3327,13 +3377,14 @@ String AccessibilityNodeObject::textAsLabelFor(const AccessibilityObject& labele
 
     if (isNativeLabel()) {
         StringBuilder builder;
-        for (const auto& child : const_cast<AccessibilityNodeObject*>(this)->unignoredChildren()) {
+        auto childrenCopy = const_cast<AccessibilityNodeObject*>(this)->unignoredChildren();
+        for (const auto& child : borrow(childrenCopy)) {
             if (child.ptr() == &labeledObject)
                 continue;
 
             if (child->isListBox()) {
                 auto selectedChildren = child->selectedChildren();
-                for (const auto& selectedGrandChild : selectedChildren)
+                for (const auto& selectedGrandChild : borrow(selectedChildren))
                     appendNameToStringBuilder(builder, accessibleNameForNode(protect(*selectedGrandChild->node())));
                 continue;
             }
@@ -3376,7 +3427,7 @@ String AccessibilityNodeObject::textForLabelElements(Vector<Ref<HTMLElement>>&& 
         || thisElement->hasAttributeWithoutSynchronization(aria_labeledbyAttr));
 
     WeakPtr cache = axObjectCache();
-    for (auto& labelElement : labelElements) {
+    for (Ref labelElement : borrow(labelElements)) {
         RefPtr label = cache ? protect(cache)->getOrCreate(labelElement.get()) : nullptr;
         if (!label)
             continue;
@@ -3424,9 +3475,6 @@ void AccessibilityNodeObject::labelText(Vector<AccessibilityText>& textOrder) co
     if (!element)
         return;
 
-    if (AXTableHelpers::appendCaptionTextIfNecessary(*element, textOrder))
-        return;
-
     Vector<Ref<HTMLElement>> elementLabels;
     auto axLabels = labeledByObjects();
     if (axLabels.size()) {
@@ -3452,6 +3500,9 @@ void AccessibilityNodeObject::labelText(Vector<AccessibilityText>& textOrder) co
         textOrder.append({ WTF::move(ariaLabel), AccessibilityTextSource::LabelByElement });
         return;
     }
+
+    if (AXTableHelpers::appendCaptionTextIfNecessary(*element, textOrder))
+        return;
 }
 
 bool AccessibilityNodeObject::hasTextAlternative() const
@@ -3609,6 +3660,12 @@ void AccessibilityNodeObject::visibleText(Vector<AccessibilityText>& textOrder) 
         // should be included in the menu item's title for VoiceOver to read.
         if (RefPtr optionElement = dynamicDowncast<HTMLOptionElement>(node.get()); optionElement && optionElement->isRenderedWithBaseAppearance())
             mode.includeFocusableContent = true;
+
+#if PLATFORM(IOS_FAMILY)
+        // A button that exposes its interactive descendants still takes its name from all of its content.
+        if ((role() == AccessibilityRole::Button || role() == AccessibilityRole::ToggleButton) && exposesInteractiveDescendants())
+            mode.includeFocusableContent = true;
+#endif
 
         // Track nodes referenced via aria-labelledby to avoid double-counting them
         // when they're encountered again in the tree.
@@ -3859,6 +3916,11 @@ URL AccessibilityNodeObject::url() const
     if (RefPtr areaElement = dynamicDowncast<HTMLAreaElement>(node))
         return areaElement->href();
 
+#if ENABLE(MATHML)
+    if (RefPtr mathElement = dynamicDowncast<MathMLElement>(node); mathElement && isLink())
+        return mathElement->getURLAttribute(MathMLNames::hrefAttr);
+#endif
+
 #if ENABLE(VIDEO)
     if (RefPtr video = dynamicDowncast<HTMLVideoElement>(node); video && isVideo())
         return video->currentSrc();
@@ -3916,8 +3978,8 @@ static bool shouldUseAccessibilityObjectInnerText(AccessibilityObject& object, T
     if (object.isDescendantOfBarrenParent())
         return true;
 
-    // Skip focusable children, so we don't include the text of links and controls.
-    if (object.canSetFocusAttribute() && !mode.includeFocusableContent)
+    // Skip focusable children, so we don't include the text of links and controls. Focusable images only contribute their text alternative, so keep them.
+    if (object.canSetFocusAttribute() && !mode.includeFocusableContent && !object.isImage())
         return false;
 
     if (mode.descendIntoContainers == DescendIntoContainers::No) {
@@ -3986,6 +4048,23 @@ static bool shouldPrependSpace(AccessibilityObject& object, AccessibilityObject*
         || (previousObject && previousObject->isControl());
 }
 
+// Whitespace at the edge of a text node is not rendered where a line wraps, but it still separates words.
+static std::pair<bool, bool> whitespaceDroppedFromTextEdges(const AccessibilityObject& object, const String& renderedText)
+{
+    RefPtr text = dynamicDowncast<Text>(object.node());
+    if (!text || renderedText.isEmpty())
+        return { false, false };
+
+    const auto& data = text->data();
+    if (data.isEmpty())
+        return { false, false };
+
+    return {
+        isASCIIWhitespace(data[0]) && !isASCIIWhitespace(renderedText[0]),
+        isASCIIWhitespace(data[data.length() - 1]) && !isASCIIWhitespace(renderedText[renderedText.length() - 1])
+    };
+}
+
 static bool shouldPrependNewline(AccessibilityObject* previousObject)
 {
     RefPtr node = previousObject ? previousObject->node() : nullptr;
@@ -4019,9 +4098,9 @@ static String selectedOptionLabels(const AccessibilityObject& selectedContent, c
         return labels.isEmpty() ? String() : WTF::move(labels[0]);
 
     auto& language = select.effectiveLang();
-    ListFormatter formatter { makeLossyASCIICString(language.isEmpty() ? defaultLanguage() : language.string()), ListFormatter::Type::Conjunction, ListFormatter::Style::Long };
-    auto list = formatter.format(labels.span());
-    return list ? WTF::move(*list) : makeStringByJoining(labels.span(), ", "_s);
+    ListFormatter formatter { makeASCIICString(language.isEmpty() || !language.string().containsOnlyASCII() ? defaultLanguage() : language.string()), ListFormatter::Type::Conjunction, ListFormatter::Style::Long };
+    auto list = formatter.format(WTF::map(labels, [](auto& label) { return RefPtr { label.impl() }; }).span());
+    return list ? String { WTF::move(*list) } : makeStringByJoining(borrow(labels)->span(), ", "_s);
 }
 
 String AccessibilityNodeObject::textUnderElement(TextUnderElementMode mode) const
@@ -4080,8 +4159,11 @@ String AccessibilityNodeObject::textUnderElement(TextUnderElementMode mode) cons
 
         auto childText = object.textUnderElement(mode);
         if (childText.length()) {
-            appendNameToStringBuilder(builder, WTF::move(childText), previousRequiresSpace || shouldPrependSpace(object, previous.get()), shouldPrependNewline(previous.get()));
+            auto [droppedLeadingSpace, droppedTrailingSpace] = whitespaceDroppedFromTextEdges(object, childText);
+            appendNameToStringBuilder(builder, WTF::move(childText), previousRequiresSpace || droppedLeadingSpace || shouldPrependSpace(object, previous.get()), shouldPrependNewline(previous.get()));
             previousRequiresSpace = false;
+            if (droppedTrailingSpace)
+                builder.append(' ');
         }
     };
 
@@ -4128,7 +4210,7 @@ String AccessibilityNodeObject::textUnderElement(TextUnderElementMode mode) cons
                 // If this child has aria-labelledby, track the referenced elements so we can
                 // skip them if encountered later in the tree (to avoid double-counting).
                 if (mode.nodesReferencedViaLabeledby && !labeledByElements.isEmpty()) {
-                    for (auto& element : labeledByElements)
+                    for (auto& element : borrow(labeledByElements))
                         mode.nodesReferencedViaLabeledby->add(element.ptr());
                 }
                 appendNameToStringBuilder(builder, WTF::move(textOrder[0].text));
@@ -4151,7 +4233,7 @@ String AccessibilityNodeObject::textUnderElement(TextUnderElementMode mode) cons
         auto owners = childObject->owners();
         if (owners.size()) {
             bool isOwnedByOtherObject = false;
-            for (const auto& owner : owners) {
+            for (const auto& owner : borrow(owners)) {
                 if (owner.ptr() == this)
                     continue;
                 Ref ownerObject = downcast<AccessibilityObject>(owner.get());
@@ -4182,7 +4264,7 @@ String AccessibilityNodeObject::textUnderElement(TextUnderElementMode mode) cons
             if (builder.length())
                 previousRequiresSpace = true;
 
-            for (const auto& ownedChild : ownedChildren) {
+            for (const auto& ownedChild : borrow(ownedChildren)) {
                 Ref child = downcast<AccessibilityObject>(ownedChild.get());
                 // Per the ARIA spec, aria-owns must not be resolved when it
                 // references an element that is, or has a DOM ancestor that is,
@@ -4302,6 +4384,29 @@ Vector<AXStitchGroup> AccessibilityNodeObject::stitchGroups() const
             appendToCurrentGroup(object->objectID());
     }
 
+    Vector<Ref<Node>> outOfFlowNodes;
+    for (CheckedPtr<const RenderObject> descendant = renderBlockFlow->firstChild(); descendant;) {
+        if (descendant->isOutOfFlowPositioned()) {
+            if (RefPtr node = descendant->node())
+                outOfFlowNodes.append(node.releaseNonNull());
+            descendant = descendant->nextInPreOrderAfterChildren(renderBlockFlow.get());
+        } else if (descendant->isInlineBox())
+            descendant = descendant->nextInPreOrder(renderBlockFlow.get());
+        else
+            descendant = descendant->nextInPreOrderAfterChildren(renderBlockFlow.get());
+    }
+    auto isSeparatedByOutOfFlowContent = [&](const RenderObject& renderer) {
+        if (outOfFlowNodes.isEmpty() || !context.lastRenderer)
+            return false;
+        RefPtr previousNode = context.lastRenderer->node();
+        RefPtr node = renderer.node();
+        if (!previousNode || !node)
+            return false;
+        return std::ranges::any_of(outOfFlowNodes, [&](auto& outOfFlowNode) {
+            return is_lt(treeOrder<ComposedTree>(*previousNode, outOfFlowNode)) && is_lt(treeOrder<ComposedTree>(outOfFlowNode, *node));
+        });
+    };
+
     for (auto lineBox = inlineLayout->firstLineBox(); lineBox; lineBox.traverseNext()) {
         for (auto box = lineBox->logicalLeftmostLeafBox(); box; box.traverseLogicalRightwardOnLine()) {
             auto updateLastRenderer = makeScopeExit([&] {
@@ -4328,6 +4433,8 @@ Vector<AXStitchGroup> AccessibilityNodeObject::stitchGroups() const
                 AXID axID = object->objectID();
 
                 auto action = stitchActionFor(renderer, *object, context);
+                if (action == StitchAction::Continue && isSeparatedByOutOfFlowContent(renderer))
+                    action = StitchAction::BreakAndAdd;
                 if (action != StitchAction::Continue) {
                     finalizeCurrentGroup();
                     if (action == StitchAction::BreakAndSkip)
@@ -4351,7 +4458,8 @@ Vector<AXStitchGroup> AccessibilityNodeObject::stitchGroups() const
                     }
                 }
 
-                if (!representativeID)
+                // An aria-hidden representative would take the group's visible text out of the tree with it.
+                if (!representativeID && !object->isAXHidden())
                     representativeID = axID;
                 appendToCurrentGroup(axID);
             }
@@ -4375,9 +4483,23 @@ std::optional<AXStitchGroup> AccessibilityNodeObject::stitchGroup(IncludeGroupMe
     if (!blockFlowAncestor)
         return { };
 
-    if (CheckedPtr cache = axObjectCache())
-        return stitchGroupFromGroups(cache->stitchGroupsOwnedBy(*blockFlowAncestor), includeGroupMembers);
-    return { };
+    CheckedPtr cache = axObjectCache();
+    if (!cache)
+        return { };
+
+    // An outside marker is stitched into the first line of its list item, which may be in a descendant block (e.g. <li><p>).
+    if (CheckedPtr renderer = this->renderer(); renderer && renderer->isListMarkerBox()) {
+        if (CheckedPtr listItem = RenderListItem::listItemForMarker(*renderer); listItem && listItem->outsideMarker() == renderer.get()) {
+            if (auto& markerPosition = listItem->outsideMarkerPosition(); markerPosition) {
+                if (CheckedPtr firstLineRoot = markerPosition->firstFormattedLineRoot) {
+                    if (RefPtr lineRoot = cache->getOrCreate(*firstLineRoot))
+                        blockFlowAncestor = WTF::move(lineRoot);
+                }
+            }
+        }
+    }
+
+    return stitchGroupFromGroups(cache->stitchGroupsOwnedBy(*blockFlowAncestor), includeGroupMembers);
 }
 
 String AccessibilityNodeObject::stringValue() const
@@ -4459,12 +4581,13 @@ String AccessibilityNodeObject::stringValue() const
     }
 
     if (isComboBox()) {
-        for (const auto& child : const_cast<AccessibilityNodeObject*>(this)->unignoredChildren()) {
+        auto childrenCopy = const_cast<AccessibilityNodeObject*>(this)->unignoredChildren();
+        for (const auto& child : borrow(childrenCopy)) {
             if (!child->isListBox())
                 continue;
 
             if (auto selectedChildren = child->selectedChildren(); selectedChildren.size())
-                return protect(selectedChildren.first())->stringValue();
+                return copy(selectedChildren.first())->stringValue();
             break;
         }
     }
@@ -4559,7 +4682,8 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode, DescendInt
         if (axObject->isListBox())
             selectedChildren = axObject->selectedChildren();
         else if (axObject->isComboBox()) {
-            for (const auto& child : axObject->unignoredChildren()) {
+            auto childrenCopy = axObject->unignoredChildren();
+            for (const auto& child : borrow(childrenCopy)) {
                 if (child->isListBox()) {
                     selectedChildren = child->selectedChildren();
                     break;
@@ -4568,7 +4692,7 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode, DescendInt
         }
 
         StringBuilder builder;
-        for (const auto& child : selectedChildren)
+        for (const auto& child : borrow(selectedChildren))
             appendNameToStringBuilder(builder, accessibleNameForNode(protect(*child->node()), nullptr, descendIntoContainers));
 
         String childText = builder.toString();
@@ -4582,7 +4706,7 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode, DescendInt
             auto labels = Accessibility::labelsForElement(element);
             if (!labels.isEmpty()) {
                 StringBuilder builder;
-                for (auto& label : labels)
+                for (auto& label : borrow(labels))
                     appendNameToStringBuilder(builder, accessibleNameForNode(label.get(), nullptr, descendIntoContainers));
                 String labelText = builder.toString();
                 if (!labelText.isEmpty())
@@ -4608,9 +4732,10 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode, DescendInt
         // Compute the accessible name for a slot's assigned nodes only if it's being used to label
         // another node. If no assigned nodes exist, fall through to textUnderElement, which will
         // return the slot's fallback content.
-        if (auto* assignedNodes = slotElement->assignedNodes()) {
+        if (auto* slotAssignedNodes = slotElement->assignedNodes()) {
+            auto assignedNodes = *slotAssignedNodes;
             StringBuilder builder;
-            for (const auto& assignedNode : *assignedNodes) {
+            for (const auto& assignedNode : borrow(assignedNodes)) {
                 // Skip hidden assigned nodes, e.g. those with display:none.
                 RefPtr assignedElement = dynamicDowncast<Element>(assignedNode.get());
                 if (assignedElement && (assignedElement->renderer() ? isRenderHidden(*assignedElement->renderer()) : isRenderHidden(safeStyleFrom(*assignedElement))))
@@ -4626,7 +4751,8 @@ static String accessibleNameForNode(Node& node, Node* labelledbyNode, DescendInt
 
     String text;
     if (axObject) {
-        if (axObject->accessibleNameDerivesFromContent())
+        // https://w3c.github.io/accname/#comp_name_from_content: the root of an aria-labelledby or aria-describedby traversal contributes its content regardless of role.
+        if (labelledbyNode || axObject->accessibleNameDerivesFromContent())
             text = axObject->textUnderElement({ TextUnderElementMode::Children::IncludeNameFromContentsChildren, true, true, false, IncludeListMarkerText::No, descendIntoContainers, TrimWhitespace::Yes, labelledbyNode });
     } else
         text = (element ? element->innerText() : node.textContent()).simplifyWhiteSpace(isASCIIWhitespace);
@@ -4670,7 +4796,7 @@ String AccessibilityNodeObject::accessibilityDescriptionForChildren() const
 String AccessibilityNodeObject::descriptionForElements(const Vector<Ref<Element>>& elements) const
 {
     StringBuilder builder;
-    for (auto& element : elements) {
+    for (Ref element : borrow(elements)) {
         // This is the aria-labelledby / aria-describedby traversal, so descend into containers
         // such as lists and tables to match the spec.
         appendNameToStringBuilder(builder, accessibleNameForNode(element.get(), protect(node()), DescendIntoContainers::Yes));
@@ -4762,20 +4888,15 @@ bool AccessibilityNodeObject::isFocused() const
         return false;
 
     Ref document = node()->document();
+
+    // The Document node behind a web area is never the focused element, so a web area is focused when its frame is.
+    if (role() == AccessibilityRole::WebArea) {
+        RefPtr frame = document->frame();
+        return frame && frame->selection().isFocusedAndActive();
+    }
+
     RefPtr focusedElement = document->focusedElement();
-    if (!focusedElement)
-        return false;
-
-    if (focusedElement.get() == node())
-        return true;
-
-    // A web area is represented by the Document node in the DOM tree which isn't focusable.
-    // Instead, check if the frame's selection is focused.
-    if (role() != AccessibilityRole::WebArea)
-        return false;
-
-    RefPtr frame = document->frame();
-    return frame ? frame->selection().isFocusedAndActive() : false;
+    return focusedElement && focusedElement.get() == node();
 }
 
 void AccessibilityNodeObject::setFocused(bool on)
@@ -4893,9 +5014,22 @@ AccessibilityRole AccessibilityNodeObject::determineAriaRoleAttribute() const
 
     AccessibilityRole role = ariaRoleToWebCoreRole(ariaRole);
 
+    // An invalidated presentational role falls back to the implicit role, which for a custom element includes its ElementInternals role.
+    auto implicitRoleForInvalidatedPresentationalRole = [&] {
+        RefPtr element = this->element();
+        CheckedPtr defaultARIA = element ? element->customElementDefaultARIAIfExists() : nullptr;
+        if (!defaultARIA)
+            return AccessibilityRole::Unknown;
+
+        auto defaultRole = ariaRoleToWebCoreRole(defaultARIA->valueForAttribute(*element, roleAttr));
+        if (defaultRole == AccessibilityRole::Presentational)
+            return AccessibilityRole::Unknown;
+        return defaultRole == AccessibilityRole::Button ? buttonRoleType() : defaultRole;
+    };
+
     // ARIA states if an item can get focus, it should not be presentational.
     if (role == AccessibilityRole::Presentational && canSetFocusAttribute())
-        return AccessibilityRole::Unknown;
+        return implicitRoleForInvalidatedPresentationalRole();
 
     if (role == AccessibilityRole::Button)
         role = buttonRoleType();
@@ -4912,7 +5046,7 @@ AccessibilityRole AccessibilityNodeObject::determineAriaRoleAttribute() const
 
     // Presentational roles are invalidated by the presence of ARIA attributes.
     if (role == AccessibilityRole::Presentational && supportsARIAAttributes())
-        role = AccessibilityRole::Unknown;
+        role = implicitRoleForInvalidatedPresentationalRole();
 
     // https://w3c.github.io/aria/#document-handling_author-errors_roles
     // In situations where an author has not specified names for the form and
@@ -4969,7 +5103,7 @@ void AccessibilityNodeObject::setSelectedChildren(const AccessibilityChildrenVec
             child->setSelected(false);
     }
 
-    for (const auto& object : children) {
+    for (Ref object : borrow(children)) {
         if (object->isListBoxOption())
             object->setSelected(true);
     }
@@ -5037,11 +5171,12 @@ static bool childrenContainOnlyStaticText(const AccessibilityObject::Accessibili
 {
     if (children.isEmpty())
         return false;
-    for (const auto& child : children) {
+    auto childrenCopy = children;
+    for (const auto& child : borrow(childrenCopy)) {
         if (child->role() == AccessibilityRole::StaticText)
             continue;
         if (child->isGroup()) {
-            if (!childrenContainOnlyStaticText(child->unignoredChildren()))
+            if (!childrenContainOnlyStaticText(protect(child)->unignoredChildren()))
                 return false;
         } else
             return false;

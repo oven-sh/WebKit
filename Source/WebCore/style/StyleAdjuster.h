@@ -62,6 +62,7 @@ public:
     static bool adjustEventListenerRegionTypesForRootStyle(Style::ComputedStyle&, const Document&);
     static void adjustColumnStylesForPaginationMode(Style::ComputedStyle&, PaginationMode);
     static void propagateToDocumentElementAndInitialContainingBlock(Update&, const Document&);
+    static bool bodyOverflowPropagatesToViewport(const Style::ComputedStyle& documentElementStyle, const Style::ComputedStyle& bodyStyle);
     static std::unique_ptr<Style::ComputedStyle> restoreUsedDocumentElementStyleToComputed(const Style::ComputedStyle&);
     static bool shouldTreatAutoZIndexAsZero(const Style::ComputedStyle&);
 
@@ -93,12 +94,13 @@ private:
     static void adjustMaskLayers(Style::ComputedStyle&);
     static void adjustScrollTimelines(Style::ComputedStyle&);
     static void adjustViewTimelines(Style::ComputedStyle&);
+    static void adjustTimelineTriggers(Style::ComputedStyle&);
 
     static OptionSet<EventListenerRegionType> computeEventListenerRegionTypes(const Document&, const Style::ComputedStyle&, const EventTarget&, OptionSet<EventListenerRegionType>);
 
-    CheckedRef<const Document> m_document;
-    const Style::ComputedStyle& m_parentStyle;
-    const Style::ComputedStyle& m_parentBoxStyle;
+    const CheckedRef<const Document> m_document;
+    const CheckedRef<const Style::ComputedStyle> m_parentStyle;
+    const CheckedRef<const Style::ComputedStyle> m_parentBoxStyle;
     const RefPtr<Element> m_element;
 };
 

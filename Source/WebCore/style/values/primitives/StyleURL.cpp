@@ -59,7 +59,7 @@ AtomString URL::fragment() const
 
     // A bare "#id" same-document reference is stored unresolved (an invalid URL), so WTF::URL can't
     // report its fragment; read it directly from the string.
-    auto string = resolved.string();
+    WTF::String string = resolved.string();
     return string.startsWith('#') ? StringView(string).substring(1).toAtomString() : nullAtom();
 }
 
@@ -109,7 +109,7 @@ auto CSSValueConversion<URL>::operator()(BuilderState& state, const CSSValue& va
 {
     if (RefPtr url = requiredDowncast<CSSURLValue>(state, value))
         return toStyle(url->url(), state);
-    return { .resolved = WTF::URL { emptyString() }, .modifiers = { } };
+    return { .resolved = WTF::URL { emptyString().impl() }, .modifiers = { } };
 }
 
 Ref<DeprecatedCSSOMValue> DeprecatedCSSOMValueCreation<URL>::operator()(CSSValuePool& pool, const Style::ComputedStyle& style, CSSStyleDeclaration& owner, const URL& value)

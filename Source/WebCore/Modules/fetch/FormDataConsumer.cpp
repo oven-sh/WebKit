@@ -97,7 +97,7 @@ void FormDataConsumer::consumeFile(const String& filename)
 {
     m_isReadingFile = true;
     m_fileQueue->dispatch([weakThis = WeakPtr { *this }, identifier = m_context->identifier(), path = filename.isolatedCopy()]() mutable {
-        ScriptExecutionContext::postTaskTo(identifier, [weakThis = WTF::move(weakThis), content = FileSystem::readEntireFile(path)](auto&) {
+        ScriptExecutionContext::postTaskTo(identifier, [weakThis = WTF::move(weakThis), content = FileSystem::readEntireFile(path.impl())](auto&) {
             RefPtr protectedThis = weakThis.get();
             if (!protectedThis || !protectedThis->m_isReadingFile)
                 return;
@@ -133,7 +133,7 @@ void FormDataConsumer::consumeBlob(const URL& blobURL)
             protectedThis->consume(data->span());
     });
     if (RefPtr blobLoader = m_blobLoader.get()) {
-        blobLoader->start(blobURL, m_context.get(), FileReaderLoader::ReadAsArrayBuffer);
+        blobLoader->start(blobURL, protect(m_context).get(), FileReaderLoader::ReadAsArrayBuffer);
         if (blobLoader->isLoading())
             return;
     }

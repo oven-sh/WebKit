@@ -29,7 +29,6 @@
 #include "EditorState.h"
 #include "MessageReceiver.h"
 #include "NavigationActionData.h"
-#include "ProcessActivityGroup.h"
 #include "WebPageProxyMessageReceiverRegistration.h"
 #include "WebProcessProxy.h"
 #include <WebCore/FrameGeometrySyncData.h>
@@ -56,6 +55,7 @@ enum class MouseEventPolicy : uint8_t;
 enum class ScreenOrientationType : uint8_t;
 
 class CertificateInfo;
+class ResourceError;
 class ResourceResponse;
 class ResourceRequest;
 
@@ -76,7 +76,6 @@ class RemotePageWebAuthenticatorCoordinatorProxy;
 class UserData;
 class WebFrameProxy;
 class WebPageProxy;
-class WebProcessActivityState;
 class WebProcessProxy;
 class WebScreenOrientationManagerProxy;
 
@@ -87,6 +86,7 @@ class RemotePageWebDeviceOrientationUpdateProviderProxy;
 struct FrameInfoData;
 struct FrameTreeCreationParameters;
 struct NavigationActionData;
+struct URLSchemeTaskParameters;
 
 using LayerHostingContextID = uint32_t;
 
@@ -104,7 +104,6 @@ public:
     NODELETE WebPageProxy* page() const;
 
     void injectPageIntoNewProcess();
-    void processDidTerminate();
 
     WebPageProxyMessageReceiverRegistration& messageReceiverRegistration() LIFETIME_BOUND { return m_messageReceiverRegistration; }
 
@@ -113,8 +112,6 @@ public:
     WebCore::PageIdentifier pageID() const { return m_webPageID; } // FIXME: Remove this in favor of identifierInSiteIsolatedProcess.
     WebCore::PageIdentifier identifierInSiteIsolatedProcess() const { return m_webPageID; }
     const WebCore::Site& site() const LIFETIME_BOUND { return m_site; }
-
-    NODELETE WebProcessActivityState& processActivityState() LIFETIME_BOUND;
 
     WebCore::MediaProducerMediaStateFlags mediaState() const { return m_mediaState; }
     void setDrawingArea(DrawingAreaProxy*);
@@ -128,6 +125,9 @@ public:
     bool canShortCircuitHorizontalWheelEvents() const { return m_canShortCircuitHorizontalWheelEvents; }
 #if ENABLE(MODEL_PROCESS)
     bool hasModelElement() const { return m_hasModelElement; }
+#endif
+#if ENABLE(MEDIA_STREAM)
+    bool shouldListenToVoiceActivity() const { return m_shouldListenToVoiceActivity; }
 #endif
 
     void disconnect(ShouldSendCloseMessage = ShouldSendCloseMessage::Yes);
@@ -152,18 +152,22 @@ private:
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) final;
     void didReceiveSyncMessage(IPC::Connection&, IPC::Decoder&, UniqueRef<IPC::Encoder>&) final;
     void isPlayingMediaDidChange(WebCore::MediaProducerMediaStateFlags);
+    void startURLSchemeTask(IPC::Connection&, URLSchemeTaskParameters&&);
+    void loadSynchronousURLSchemeTask(IPC::Connection&, URLSchemeTaskParameters&&, CompletionHandler<void(const WebCore::ResourceResponse&, const WebCore::ResourceError&, Vector<uint8_t>&&)>&&);
 
     void setNetworkRequestsInProgress(bool);
     void setCanShortCircuitHorizontalWheelEvents(bool);
 #if ENABLE(MODEL_PROCESS)
     void setHasModelElement(bool hasModelElement) { m_hasModelElement = hasModelElement; }
 #endif
+#if ENABLE(MEDIA_STREAM)
+    void setShouldListenToVoiceActivity(bool);
+#endif
 
     const WebCore::PageIdentifier m_webPageID;
     const Ref<WebProcessProxy> m_process;
     const WeakPtr<WebPageProxy> m_page;
     const WebCore::Site m_site;
-    const UniqueRef<WebProcessActivityState> m_processActivityState;
     RefPtr<RemotePageDrawingAreaProxy> m_drawingArea;
     std::optional<WebCore::FrameViewportInfo> m_lastSentMainFrameViewportInfo;
 #if ENABLE(FULLSCREEN_API)
@@ -192,6 +196,9 @@ private:
     bool m_canShortCircuitHorizontalWheelEvents { true };
 #if ENABLE(MODEL_PROCESS)
     bool m_hasModelElement { false };
+#endif
+#if ENABLE(MEDIA_STREAM)
+    bool m_shouldListenToVoiceActivity { false };
 #endif
     bool m_disconnected { false };
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)

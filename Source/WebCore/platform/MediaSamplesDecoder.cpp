@@ -37,6 +37,7 @@
 #include "VP9Utilities.h"
 #include "VideoDecoder.h"
 #include "VideoFrame.h"
+#include <wtf/Borrow.h>
 #include <wtf/PointerComparison.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -63,9 +64,9 @@ static constexpr FourCC lpcmCodecName { "lpcm" };
 static constexpr FourCC avc1CodecName { "avc1" };
 static constexpr FourCC avc3CodecName { "avc3" };
 static constexpr FourCC vpcCAtomType { "vpcC" };
-static constexpr FourCC vp9CodecName { "vp09" };
 #if ENABLE(VP9)
 static constexpr FourCC vp8CodecName { "vp08" };
+static constexpr FourCC vp9CodecName { "vp09" };
 #endif
 #if ENABLE(AV1)
 static constexpr FourCC av1CodecName { "av01" };
@@ -124,7 +125,6 @@ static std::optional<uint8_t> vp9Profile(const VideoInfo& info)
 #endif
 
 #if ENABLE(AV1)
-// The software AV1 decoder only outputs 8-bit 4:2:0, which is the Main profile without monochrome.
 static bool isSoftwareDecodableAV1(const VideoInfo& info)
 {
     auto record = [&] -> std::optional<AV1CodecConfigurationRecord> {
@@ -134,7 +134,7 @@ static bool isSoftwareDecodableAV1(const VideoInfo& info)
         }
         return parseAV1CodecParameters(info.codecString());
     }();
-    return record && record->profile == AV1ConfigurationProfile::Main && !record->monochrome;
+    return record && VideoDecoder::isAV1Supported(*record, VideoDecoder::HardwareAcceleration::No);
 }
 #endif
 
@@ -178,10 +178,9 @@ static std::optional<VideoDecoderConfiguration> videoDecoderConfiguration(const 
     auto codecName = info.codecName();
 
 #if ENABLE(VP9)
-    if (codecName == vp8CodecName)
+    if (codecName == vp8CodecName && info.bitDepth() == 8)
         return videoDecoderConfiguration(info, "vp8"_s, vpcCAtomType);
-    // FIXME: Use the track's actual VP9 codec string once VideoDecoder::create supports profiles other than 0.
-    if (codecName == vp9CodecName && vp9Profile(info))
+    if (codecName == vp9CodecName && vp9Profile(info).has_value())
         return videoDecoderConfiguration(info, "vp09.00"_s, vpcCAtomType);
 #endif
 #if ENABLE(AV1)
@@ -198,8 +197,7 @@ static std::optional<VideoDecoderConfiguration> decoderConfiguration(const Video
     if (!canUseInProcessDecoder(info, filters))
         return { };
 
-    // VP8 is 8-bit only, and the AV1 decoder only outputs 8-bit frames.
-    if (info.isDecoded() || info.size().isEmpty() || (info.bitDepth() != 8 && info.codecName() != vp9CodecName))
+    if (info.isDecoded() || info.size().isEmpty())
         return { };
 
     auto configuration = videoDecoderConfiguration(info);
@@ -371,12 +369,11 @@ Ref<MediaSamplesDecoder::CreatePromise> MediaSamplesDecoder::createVideo(const V
     };
 
     auto createDecoder = [](const VideoDecoderConfiguration& configuration, VideoDecoder::OutputCallback&& callback) {
-        VideoDecoder::CreatePromise::Producer producer;
-        Ref promise = producer.promise();
-        VideoDecoder::createLocalDecoder(configuration.codec, configuration.config, [producer = WTF::move(producer)](VideoDecoder::CreateResult&& result) mutable {
-            producer.settle(WTF::move(result));
-        }, WTF::move(callback));
-        return promise;
+#if PLATFORM(COCOA)
+        return VideoDecoder::createSoftwareDecoder(configuration.codec, configuration.config, WTF::move(callback));
+#else
+        return VideoDecoder::create(configuration.codec, configuration.config, WTF::move(callback));
+#endif
     };
 
     Vector<Ref<VideoDecoder::CreatePromise>> promises;
@@ -575,7 +572,7 @@ Ref<MediaSamplesDecoder::DecodePromise> MediaSamplesDecoder::decodeOnQueue(Media
     return AudioDecoder::DecodePromise::all(promises)->whenSettled(m_queue.get(), [protectedThis = Ref { *this }, generation = m_generation](auto&& result) {
         assertIsCurrent(protectedThis->m_queue.get());
         if (!result && protectedThis->m_filters.contains(Filter::IgnoreAudioDecodingErrors)) {
-            RELEASE_LOG_ERROR(Media, "MediaSamplesDecoder ignoring audio decoding error: %s", makeUTF8CString(result.error()));
+            RELEASE_LOG_ERROR(Media, "MediaSamplesDecoder ignoring audio decoding error: %s", result.error());
             return protectedThis->settleWithPendingOutput(true, generation);
         }
         return protectedThis->settleWithPendingOutput(!!result, generation);
@@ -668,7 +665,7 @@ Ref<MediaSamplesDecoder::DecodePromise> MediaSamplesDecoder::settleWithPendingOu
     auto blocks = std::exchange(m_completedOutput, { });
     if (!m_pendingOutput.isEmpty()) {
         ASSERT(m_audioOutputInfo);
-        blocks.append({ m_audioOutputInfo, std::exchange(m_pendingOutput, { }) });
+        blocks.append({ protect(m_audioOutputInfo).get(), std::exchange(m_pendingOutput, { }) });
     }
     if (m_discontinuity && !blocks.isEmpty())
         blocks.first().setDiscontinuity(*std::exchange(m_discontinuity, std::nullopt));
@@ -690,8 +687,9 @@ void MediaSamplesDecoder::didFailDecoding()
         m_error = decodingError();
 }
 
-void MediaSamplesDecoder::didDecodeAudio(Ref<PlatformRawAudioData>&& data)
+void MediaSamplesDecoder::didDecodeAudio(Ref<PlatformRawAudioData>&& dataMoveIn)
 {
+    const Ref data = WTF::move(dataMoveIn);
     assertIsCurrent(m_queue.get());
 
     size_t frames = data->numberOfFrames();
@@ -705,7 +703,7 @@ void MediaSamplesDecoder::didDecodeAudio(Ref<PlatformRawAudioData>&& data)
     RefPtr outputInfo = m_audioOutputInfo;
     if (!outputInfo || outputInfo->channelLayout() != channelLayout) {
         if (!m_pendingOutput.isEmpty())
-            m_completedOutput.append({ m_audioOutputInfo, std::exchange(m_pendingOutput, { }) });
+            m_completedOutput.append({ protect(m_audioOutputInfo).get(), std::exchange(m_pendingOutput, { }) });
         m_audioOutputInfo = outputAudioInfo(downcast<AudioInfo>(m_inputInfo), channelLayout);
     }
 
@@ -739,7 +737,7 @@ void MediaSamplesDecoder::didDecodeAudio(Ref<PlatformRawAudioData>&& data)
         size_t sampleCount = frameCount * channels;
         size_t byteSize = sampleCount * sizeof(float);
         RefPtr<SharedBuffer> buffer;
-        if (m_filters.contains(Filter::UseSharedMemory)) {
+        if (m_filters.contains(Filter::UseSharedMemory) && byteSize >= FragmentedSharedBuffer::minimumSharedMemoryIPCSize) {
             RefPtr memory = SharedMemory::allocate(byteSize);
             if (!memory) {
                 if (!m_error)
@@ -767,8 +765,9 @@ void MediaSamplesDecoder::didDecodeVideo(Ref<VideoFrame>&& frame, int64_t sequen
 {
     assertIsCurrent(m_queue.get());
 
-    auto iterator = m_inFlight.find(sequence);
-    if (iterator != m_inFlight.end())
+    Borrow inFlight { m_inFlight };
+    auto iterator = inFlight->find(sequence);
+    if (iterator != inFlight->end())
         iterator->value->colorFrame = WTF::move(frame);
 }
 
@@ -776,8 +775,9 @@ void MediaSamplesDecoder::didDecodeAlpha(Ref<VideoFrame>&& frame, int64_t sequen
 {
     assertIsCurrent(m_queue.get());
 
-    auto iterator = m_inFlight.find(sequence);
-    if (iterator != m_inFlight.end())
+    Borrow inFlight { m_inFlight };
+    auto iterator = inFlight->find(sequence);
+    if (iterator != inFlight->end())
         iterator->value->alphaFrame = WTF::move(frame);
 }
 
@@ -787,8 +787,9 @@ void MediaSamplesDecoder::emitDecodedVideo(int64_t firstSequence, int64_t endSeq
     assertIsCurrent(m_queue.get());
 
     for (int64_t sequence = endSequence - 1; sequence >= firstSequence; --sequence) {
-        auto iterator = m_inFlight.find(sequence);
-        if (iterator == m_inFlight.end())
+        Borrow inFlight { m_inFlight };
+        auto iterator = inFlight->find(sequence);
+        if (iterator == inFlight->end())
             continue;
         auto& [metadata, colorFrame, alphaFrame] = iterator->value.get();
         if (!colorFrame || (metadata.flags & MediaSample::IsNonDisplaying))
@@ -816,7 +817,7 @@ void MediaSamplesDecoder::emitDecodedVideo(int64_t firstSequence, int64_t endSeq
         if (alpha && alpha->presentationSize() != size)
             alpha = nullptr;
         RefPtr<SharedBuffer> buffer;
-        if (m_filters.contains(Filter::UseSharedMemory)) {
+        if (m_filters.contains(Filter::UseSharedMemory) && *byteSize >= FragmentedSharedBuffer::minimumSharedMemoryIPCSize) {
             RefPtr memory = SharedMemory::allocate(*byteSize);
             if (!memory) {
                 if (!m_error)
@@ -839,7 +840,7 @@ void MediaSamplesDecoder::emitDecodedVideo(int64_t firstSequence, int64_t endSeq
         item.data = WTF::move(buffer);
         MediaSamplesBlock::SamplesVector items;
         items.append(WTF::move(item));
-        m_completedOutput.append({ m_videoOutputInfo, WTF::move(items) });
+        m_completedOutput.append({ protect(m_videoOutputInfo), WTF::move(items) });
         return;
     }
 }

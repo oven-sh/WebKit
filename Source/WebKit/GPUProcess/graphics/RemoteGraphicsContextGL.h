@@ -66,7 +66,7 @@
 
 #if ENABLE(VIDEO)
 #include "RemoteVideoFrameIdentifier.h"
-#include "RemoteVideoFrameProxy.h"
+#include "RemoteVideoFrameProxyProperties.h"
 #endif
 
 #if PLATFORM(COCOA)
@@ -131,8 +131,9 @@ protected:
 #endif
     void getErrors(CompletionHandler<void(GCGLErrorCodeSet)>&&);
     void copyNativeImage(WebCore::GraphicsContextGL::SurfaceBuffer, RemoteNativeImageReference);
-#if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
-    void surfaceBufferToVideoFrame(WebCore::GraphicsContextGL::SurfaceBuffer, WebKit::RemoteVideoFrameReference, CompletionHandler<void(std::optional<WebKit::RemoteVideoFrameProxy::Properties>&&)>&&);
+    // FIXME: Enable this with GStreamer when GStreamer ports run media in the GPU process.
+#if (ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)) && !USE(GSTREAMER)
+    void surfaceBufferToVideoFrame(WebCore::GraphicsContextGL::SurfaceBuffer, WebKit::RemoteVideoFrameReference, CompletionHandler<void(std::optional<WebKit::RemoteVideoFrameProxyProperties>&&)>&&);
 #endif
 #if ENABLE(VIDEO) && PLATFORM(COCOA)
     void copyTextureFromVideoFrame(SharedVideoFrame&&, PlatformGLObject texture, uint32_t target, int32_t level, uint32_t internalFormat, uint32_t type, bool unpackFlipY, bool unpackPremultiplyAlpha, CompletionHandler<void(bool)>&&);

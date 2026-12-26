@@ -52,8 +52,9 @@ FidoService::FidoService(AuthenticatorTransportServiceObserver& observer)
 {
 }
 
-void FidoService::getInfo(Ref<CtapDriver>&& driver)
+void FidoService::getInfo(Ref<CtapDriver>&& driverMoveIn)
 {
+    Ref driver = WTF::move(driverMoveIn);
     // Get authenticator info from the device.
     driver->transact(encodeEmptyAuthenticatorRequest(CtapRequestCommand::kAuthenticatorGetInfo), [weakThis = WeakPtr { *this }, weakDriver = WeakPtr { driver.get() }] (Vector<uint8_t>&& response) mutable {
         RELEASE_ASSERT(RunLoop::isMain());
@@ -79,10 +80,12 @@ void FidoService::continueAfterGetInfo(CtapDriver& inputDriver, Vector<uint8_t>&
     if (response.isEmpty())
         return;
 
-    CTAP_RELEASE_LOG("Got response from getInfo: %s", makeUTF8CString(base64EncodeToString(response)));
+    CTAP_RELEASE_LOG("Got response from getInfo: %s", base64EncodeToString(response));
 
     auto info = readCTAPGetInfoResponse(response);
     if (info && info->versions().find(ProtocolVersion::kCtap2) != info->versions().end()) {
+        if (shouldIgnoreAuthenticator(*driver, *info))
+            return;
         driver->setMaxMsgSize(info->maxMsgSize());
         observer->authenticatorAdded(CtapAuthenticator::create(driver.releaseNonNull(), WTF::move(*info)));
         return;

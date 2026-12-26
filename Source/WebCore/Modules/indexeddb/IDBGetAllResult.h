@@ -45,15 +45,11 @@ public:
     {
     }
 
-    enum IsolatedCopyTag { IsolatedCopy };
-    IDBGetAllResult(const IDBGetAllResult&, IsolatedCopyTag);
-    IDBGetAllResult isolatedCopy() const;
-
     IndexedDB::GetAllType type() const { return m_type; }
     const std::optional<IDBKeyPath>& keyPath() const LIFETIME_BOUND { return m_keyPath; }
-    NODELETE WEBCORE_EXPORT const Vector<IDBKeyData>& keys() const;
-    NODELETE WEBCORE_EXPORT const Vector<IDBKeyData>& primaryKeys() const;
-    NODELETE WEBCORE_EXPORT const Vector<IDBValue>& values() const;
+    NODELETE WEBCORE_EXPORT const Vector<IDBKeyData>& keys() const LIFETIME_BOUND;
+    NODELETE WEBCORE_EXPORT const Vector<IDBKeyData>& primaryKeys() const LIFETIME_BOUND;
+    NODELETE WEBCORE_EXPORT const Vector<IDBValue>& values() const LIFETIME_BOUND;
 
     void addKey(IDBKeyData&&);
     void addPrimaryKey(IDBKeyData&&);
@@ -70,8 +66,6 @@ private:
     {
     }
 
-    static void isolatedCopy(const IDBGetAllResult& source, IDBGetAllResult& destination);
-
     IndexedDB::GetAllType m_type { IndexedDB::GetAllType::Keys };
     Vector<IDBKeyData> m_keys;
     Vector<IDBKeyData> m_primaryKeys;
@@ -80,3 +74,5 @@ private:
 };
 
 } // namespace WebCore
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebCore::IDBGetAllResult> = true;

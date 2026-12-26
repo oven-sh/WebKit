@@ -31,6 +31,8 @@
 
 namespace WebCore {
 
+class MIMEType;
+
 struct TypeExtensionPair {
     ASCIILiteral type;
     ASCIILiteral extension;
@@ -38,30 +40,15 @@ struct TypeExtensionPair {
 
 WEBCORE_EXPORT const std::initializer_list<TypeExtensionPair>& commonMediaTypes();
 
-struct MIMETypeRegistryThreadGlobalData {
-    WTF_MAKE_TZONE_ALLOCATED(MIMETypeRegistryThreadGlobalData);
-    WTF_MAKE_NONCOPYABLE(MIMETypeRegistryThreadGlobalData);
-public:
-    MIMETypeRegistryThreadGlobalData(HashSet<String, ASCIICaseInsensitiveHash>&& supportedImageMIMETypesForEncoding)
-        : m_supportedImageMIMETypesForEncoding(WTF::move(supportedImageMIMETypesForEncoding))
-    { }
-
-    const HashSet<String, ASCIICaseInsensitiveHash>& supportedImageMIMETypesForEncoding() const LIFETIME_BOUND { return m_supportedImageMIMETypesForEncoding; }
-
-private:
-    HashSet<String, ASCIICaseInsensitiveHash> m_supportedImageMIMETypesForEncoding;
-};
-
 class MIMETypeRegistry {
 public:
     WEBCORE_EXPORT static String mimeTypeForExtension(StringView);
     WEBCORE_EXPORT static Vector<String> extensionsForMIMEType(const String& type);
     WEBCORE_EXPORT static String preferredExtensionForMIMEType(const String& type);
     WEBCORE_EXPORT static String mediaMIMETypeForExtension(StringView extension);
+    static std::optional<MIMEType> mediaMIMETypeForURL(const URL&);
 
     WEBCORE_EXPORT static String mimeTypeForPath(StringView);
-
-    static std::unique_ptr<MIMETypeRegistryThreadGlobalData> createMIMETypeRegistryThreadGlobalData();
 
     // Check to see if a MIME type is suitable for being loaded inline as an
     // image (e.g., <img> tags).
@@ -72,6 +59,11 @@ public:
 
     // Check to see if a MIME type is suitable for being encoded.
     WEBCORE_EXPORT static bool isSupportedImageMIMETypeForEncoding(const String& mimeType);
+
+    // The type a canvas serializes its bitmap as for a requested type: the requested type in ASCII lowercase
+    // if it can be encoded, otherwise image/png.
+    // https://html.spec.whatwg.org/multipage/canvas.html#a-serialisation-of-the-bitmap-as-a-file
+    WEBCORE_EXPORT static String imageMIMETypeForEncoding(const String& requestedMIMEType);
 
     // Check to see if a MIME type is suitable for being loaded as a JavaScript or JSON resource.
     NODELETE WEBCORE_EXPORT static bool isSupportedJavaScriptMIMEType(StringView mimeType);

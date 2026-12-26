@@ -20,14 +20,15 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-import copy
+import itertools
 import json
 import logging
 import re
 import requests
 
 from ews.common.buildbot import Buildbot
-from ews.models.patch import Change
+from ews.models.build import Build
+from ews.models.change import Change
 from ews.views.statusbubble import StatusBubble
 import ews.config as config
 import ews.common.util as util
@@ -35,7 +36,7 @@ import ews.common.util as util
 _log = logging.getLogger(__name__)
 
 GITHUB_URL = 'https://github.com/'
-GITHUB_PROJECTS = ['WebKit/WebKit', 'WebKit/WebKit-security']
+GITHUB_PROJECTS = ['WebKit/WebKit', 'WebKit/WebKit-security', 'WebKit/WebKit-experiments']
 
 is_test_mode_enabled = util.load_password('EWS_PRODUCTION') is None
 is_dev_instance = (util.get_custom_suffix() != '')
@@ -217,18 +218,11 @@ class GitHubEWS(GitHub):
     ICON_EMPTY_SPACE = u'\U00002003'
     STATUS_BUBBLE_START = u'<!--EWS-Status-Bubble-Start-->'
     STATUS_BUBBLE_END = u'<!--EWS-Status-Bubble-End-->'
-    STATUS_BUBBLE_ROWS = [['style', 'ios', 'mac', 'wpe', 'win'],  # FIXME: generate this list dynamically to have merge queue show up on top
-                          ['bindings', 'ios-sim-cmake', 'mac-cmake-debug', 'wpe-wk2', 'win-tests'],
-                          ['webkitperl', 'ios-cmake-wk2', 'api-mac', 'api-wpe', ''],
-                          ['webkitpy', 'ios-cmake-wk2-wpt', 'api-mac-cmake-debug', 'jsc-wpe', ''],
-                          ['jsc-x86-64', 'api-ios-cmake', 'mac-wk2', 'gtk3-gcc', ''],
-                          ['jsc-debug-arm64', 'ios-safer-cpp', 'mac-cmake-debug-wk2', 'gtk', ''],
-                          ['services', 'vision', 'mac-wk2-stress', 'gtk-wk2', ''],
-                          ['merge', 'vision-sim', 'mac-intel-wk2', 'api-gtk', ''],
-                          ['unsafe-merge', 'vision-wk2', 'mac-safer-cpp', 'playstation', ''],
-                          ['', 'tv', 'mac-site-isolation', '', ''],
-                          ['', 'watch', 'mac-webdriver', '', ''],
-                          ['', 'watch-sim', '', '', '']]
+    STATUS_BUBBLE_COLUMNS = [['style', 'bindings', 'webkitperl', 'webkitpy', 'jsc-x86-64', 'jsc-debug-arm64', 'services', 'merge', 'unsafe-merge'],
+                             ['ios', 'ios-sim-cmake', 'ios-cmake-wk2', 'ios-cmake-wk2-wpt', 'api-ios-cmake', 'ios-safer-cpp', 'vision', 'vision-sim', 'vision-wk2', 'tv', 'watch', 'watch-sim'],
+                             ['mac', 'mac-cmake-debug', 'api-mac', 'api-mac-cmake-debug', 'mac-wk2', 'mac-cmake-debug-wk2', 'mac-wk2-stress', 'mac-intel-wk2', 'mac-safer-cpp', 'mac-site-isolation', 'mac-webdriver', 'mac-swift', 'mac-swift-wk2'],
+                             ['wpe', 'wpe-wk2', 'api-wpe', 'jsc-wpe', 'gtk3-gcc', 'gtk', 'gtk-wk2', 'api-gtk', 'playstation'],
+                             ['win', 'win-tests']]
     approved_user_list_for_apple_internal_builds = []
 
     @classmethod
@@ -267,23 +261,18 @@ class GitHubEWS(GitHub):
         comment = '\n\n| Misc | iOS, visionOS, tvOS & watchOS  | macOS  | Linux |  Windows |'
         comment += '\n| ----- | ---------------------- | ------- |  ----- |  --------- |'
 
-        status_bubble_rows = copy.deepcopy(self.STATUS_BUBBLE_ROWS)
+        columns = self.STATUS_BUBBLE_COLUMNS
         if include_apple_internal_builds:
             comment = comment.replace('Windows', f'Windows | {self.APPLE_INTERNAL_BUILDS_TITLE}')
             comment += ' ------ |'
-            for row in status_bubble_rows:
-                row.append('')
-            for i, queue in enumerate(self.APPLE_INTERNAL_QUEUES):
-                status_bubble_rows[i][-1] = queue
+            columns = columns + [self.APPLE_INTERNAL_QUEUES]
 
-        for row in status_bubble_rows:
-            comment_for_row = '\n'
-            for queue in row:
-                if queue == '':
-                    comment_for_row += '| '
-                    continue
-                comment_for_row += self.github_status_for_queue(change, queue)
-            comment += comment_for_row
+        cells_by_column = []
+        for column in columns:
+            cells = [self.github_status_for_queue(change, queue) for queue in column]
+            cells_by_column.append([cell for cell in cells if cell != '| '])
+        for row in itertools.zip_longest(*cells_by_column, fillvalue='| '):
+            comment += '\n' + ''.join(row)
 
         if change.obsolete:
             comment = u'EWS run on previous version of this PR (hash {})<details>{}</details>'.format(hash_url, comment)
@@ -301,8 +290,14 @@ class GitHubEWS(GitHub):
     def escape_github_markdown(cls, string):
         return string.replace('\n', ' ').replace('"', ' ').replace('|', '\\|')
 
-    def should_include_apple_internal_builds(self, pr_author, pr_project):
-        return (pr_author in self.approved_user_list_for_apple_internal_builds) and (pr_project in GITHUB_PROJECTS)
+    def should_include_apple_internal_builds(self, pr_author, pr_project, change):
+        if pr_author not in self.approved_user_list_for_apple_internal_builds or pr_project not in GITHUB_PROJECTS:
+            return False
+        return not self.targets_feature_branch(change)
+
+    @classmethod
+    def targets_feature_branch(cls, change):
+        return Build.objects.filter(change=change, result=Buildbot.SKIPPED, state_string__startswith='Skipping as PR ', state_string__endswith="' feature branch").exists()
 
     def github_status_for_queue(self, change, queue):
         if queue in self.APPLE_INTERNAL_QUEUES:
@@ -348,6 +343,9 @@ class GitHubEWS(GitHub):
         if builds:
             build = builds[0]
             builds = builds[:10]  # Limit number of builds to display in status-bubble hover over message
+
+        if build and StatusBubble.is_skipped_for_untested_branch(build):
+            return u'| '
 
         hover_over_text = ''
         icon = GitHubEWS.ICON_BUILD_WAITING
@@ -403,6 +401,9 @@ class GitHubEWS(GitHub):
         elif build.result == Buildbot.SKIPPED and StatusBubble.is_skipped_for_no_relevant_changes(build):
             icon = GitHubEWS.ICON_BUILD_SKIPPED
             hover_over_text = StatusBubble.NO_RELEVANT_CHANGES_MESSAGE
+        elif build.result == Buildbot.SKIPPED and StatusBubble.is_skipped_for_equivalent_change(build):
+            icon = GitHubEWS.ICON_BUILD_SKIPPED
+            hover_over_text = StatusBubble.equivalent_change_message(build)
         elif build.result == Buildbot.SKIPPED:
             icon = GitHubEWS.ICON_EMPTY_SPACE
             name = u'~~{}~~'.format(name)
@@ -448,7 +449,7 @@ class GitHubEWS(GitHub):
             _log.error('Change not found for hash: {}. Unable to generate github comment.'.format(sha))
             return -1
         gh = GitHubEWS()
-        include_apple_internal_builds = gh.should_include_apple_internal_builds(pr_author, pr_project)
+        include_apple_internal_builds = gh.should_include_apple_internal_builds(pr_author, pr_project, change)
         comment_text, folded_comment = gh.generate_comment_text_for_change(change, include_apple_internal_builds)
         if not change.obsolete:
             gh.update_pr_description_with_status_bubble(pr_number, comment_text, repository_url)
@@ -462,7 +463,7 @@ class GitHubEWS(GitHub):
             new_comment_id = gh.update_or_leave_comment_on_pr(pr_number, folded_comment, repository_url=repository_url, change=change)
             obsolete_changes = Change.mark_old_changes_as_obsolete(pr_number, sha)
             for obsolete_change in obsolete_changes:
-                obsolete_comment_text, _ = gh.generate_comment_text_for_change(obsolete_change, include_apple_internal_builds)
+                obsolete_comment_text, _ = gh.generate_comment_text_for_change(obsolete_change, gh.should_include_apple_internal_builds(pr_author, pr_project, obsolete_change))
                 gh.update_or_leave_comment_on_pr(pr_number, obsolete_comment_text, repository_url=repository_url, comment_id=obsolete_change.comment_id, change=obsolete_change)
                 _log.info('Updated obsolete status-bubble on pr {} for hash: {}'.format(pr_number, obsolete_change.change_id))
 

@@ -39,6 +39,7 @@
 #include <WebCore/UserGestureTokenIdentifier.h>
 #include <WebCore/WindowOrWorkerGlobalScope.h>
 #include <wtf/AbstractRefCountedAndCanMakeWeakPtr.h>
+#include <wtf/CompletionHandler.h>
 #include <wtf/FixedVector.h>
 #include <wtf/Function.h>
 #include <wtf/HashSet.h>
@@ -61,8 +62,10 @@ class CloseWatcherManager;
 class DocumentPictureInPicture;
 #endif
 class JSDOMGlobalObject;
+class SecurityOrigin;
 class SecurityOriginData;
 class Viewport;
+struct RemoteMessageCallFrame;
 struct ScrollToOptions;
 class UserGestureToken;
 struct UserGestureTokenData;
@@ -71,6 +74,11 @@ struct WindowPostMessageOptions;
 enum class PlatformEventModifier : uint8_t;
 
 template<typename> class ExceptionOr;
+
+struct StickyActivationCarryOverTarget {
+    bool documentWasCreatedViaCrossOriginRedirects { false };
+    bool isReload { false };
+};
 
 class LocalDOMWindowObserver : public AbstractRefCountedAndCanMakeWeakPtr<LocalDOMWindowObserver> {
 public:
@@ -159,9 +167,10 @@ public:
     void notifyActivated(UserGestureToken&);
     WEBCORE_EXPORT bool hasTransientActivation() const;
     NODELETE bool hasStickyActivation() const;
+    void carryOverStickyActivationFromPreviousWindow(const LocalDOMWindow& previousWindow, const SecurityOrigin& previousOrigin, const StickyActivationCarryOverTarget&);
     WEBCORE_EXPORT bool consumeTransientActivation();
     NODELETE WEBCORE_EXPORT bool hasHistoryActionActivation() const;
-    NODELETE WEBCORE_EXPORT bool consumeHistoryActionUserActivation();
+    WEBCORE_EXPORT bool consumeHistoryActionUserActivation();
     NODELETE WEBCORE_EXPORT static Seconds transientActivationDuration();
 
     struct ClickEventData {
@@ -241,7 +250,7 @@ public:
     RefPtr<WebKitPoint> webkitConvertPointFromNodeToPage(Node*, const WebKitPoint*) const;
 
     ExceptionOr<void> postMessage(JSC::JSGlobalObject&, LocalDOMWindow& incumbentWindow, JSC::JSValue message, WindowPostMessageOptions&&);
-    WEBCORE_EXPORT void postMessageFromRemoteFrame(JSC::JSGlobalObject&, RefPtr<WindowProxy>&& source, const SecurityOriginData& sourceOrigin, std::optional<WebCore::SecurityOriginData>&& targetOrigin, const WebCore::MessageWithMessagePorts&, std::optional<UserGestureTokenData>&&);
+    WEBCORE_EXPORT void postMessageFromRemoteFrame(JSC::JSGlobalObject&, RefPtr<WindowProxy>&& source, const SecurityOriginData& sourceOrigin, std::optional<WebCore::SecurityOriginData>&& targetOrigin, const WebCore::MessageWithMessagePorts&, std::optional<UserGestureTokenData>&&, const Vector<Vector<RemoteMessageCallFrame>>& senderStackTrace, CompletionHandlerCallingScope&& didDispatch);
 
     void languagesChanged();
 
@@ -444,7 +453,7 @@ private:
     void decrementGamepadEventListenerCount();
 #endif
 
-    void processPostMessage(JSC::JSGlobalObject&, Ref<SecurityOrigin>&&, const MessageWithMessagePorts&, RefPtr<WindowProxy>&&, RefPtr<SecurityOrigin>&&);
+    void processPostMessage(JSC::JSGlobalObject&, Ref<SecurityOrigin>&&, const MessageWithMessagePorts&, RefPtr<WindowProxy>&&, RefPtr<SecurityOrigin>&&, CompletionHandlerCallingScope&& didDispatch = { }, const Vector<Vector<RemoteMessageCallFrame>>* remoteSenderStackTrace = nullptr);
 
 #if ENABLE(DECLARATIVE_WEB_PUSH)
     bool isActive() const final { return true; }

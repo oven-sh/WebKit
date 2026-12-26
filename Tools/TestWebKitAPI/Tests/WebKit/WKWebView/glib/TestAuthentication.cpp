@@ -303,7 +303,8 @@ static void testWebViewAuthenticationSuccess(AuthenticationTest* test, gconstpoi
     WebKitCredential* credential = webkit_credential_new(authTestUsername, authTestPassword, WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION);
     webkit_authentication_request_authenticate(request, credential);
     webkit_credential_free(credential);
-    test->waitUntilTitleChanged();
+    test->waitUntilLoadFinished();
+    test->waitUntilTitleChangedTo(authExpectedSuccessTitle);
 
     g_assert_cmpint(test->m_loadEvents.size(), ==, 3);
     g_assert_cmpint(test->m_loadEvents[0], ==, LoadTrackingTest::ProvisionalLoadStarted);
@@ -317,7 +318,7 @@ static void testWebViewAuthenticationSuccess(AuthenticationTest* test, gconstpoi
     test->loadURI(kServer->getURIForPath("/auth-test.html"));
     // There is no authentication challenge.
     test->waitUntilLoadFinished();
-    test->waitUntilTitleChanged();
+    test->waitUntilTitleChangedTo(authExpectedSuccessTitle);
 
     g_assert_cmpint(test->m_loadEvents.size(), ==, 3);
     g_assert_cmpint(test->m_loadEvents[0], ==, LoadTrackingTest::ProvisionalLoadStarted);
@@ -547,6 +548,16 @@ static void testWebViewAuthenticationProxyHTTPS(ProxyAuthenticationTest* test, g
     webkit_security_origin_unref(origin);
 }
 
+static void testWebViewAuthenticationDefaultPort(ProxyAuthenticationTest* test, gconstpointer)
+{
+    test->loadURI("http://127.0.0.1/auth-test.html");
+    WebKitAuthenticationRequest* request = test->waitForAuthenticationRequest();
+    g_assert_cmpstr(webkit_authentication_request_get_host(request), ==, "127.0.0.1");
+    g_assert_cmpuint(webkit_authentication_request_get_port(request), ==, 80);
+    g_assert_cmpstr(webkit_authentication_request_get_realm(request), ==, "my realm");
+    g_assert_false(webkit_authentication_request_is_for_proxy(request));
+}
+
 void beforeAll()
 {
     kServer = new WebKitTestServer();
@@ -564,6 +575,7 @@ void beforeAll()
     AuthenticationTest::add("Authentication", "authentication-page-provided-authorization-header", testWebViewAuthenticationPageProvidedAuthorizationHeader);
     ProxyAuthenticationTest::add("Authentication", "authentication-proxy", testWebViewAuthenticationProxy);
     ProxyAuthenticationTest::add("Authentication", "authentication-proxy-https", testWebViewAuthenticationProxyHTTPS);
+    ProxyAuthenticationTest::add("Authentication", "authentication-default-port", testWebViewAuthenticationDefaultPort);
 }
 
 void afterAll()

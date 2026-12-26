@@ -523,9 +523,10 @@ void AudioBufferSourceNode::acquireBufferContent()
         buffer->markBuffersAsNonDetachable();
 }
 
-ExceptionOr<void> AudioBufferSourceNode::setBufferForBindings(RefPtr<AudioBuffer>&& buffer)
+ExceptionOr<void> AudioBufferSourceNode::setBufferForBindings(RefPtr<AudioBuffer>&& bufferMoveIn)
 {
-    ASSERT(isMainThread());
+    RefPtr buffer = WTF::move(bufferMoveIn);
+    assertIsMainThread();
     DEBUG_LOG(LOGIDENTIFIER);
 
     // This synchronizes with process(), it is important to acquire the processLock before the

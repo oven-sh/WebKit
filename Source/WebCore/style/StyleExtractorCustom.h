@@ -185,6 +185,7 @@ public:
     static RefPtr<CSSValue> extractTextWrapShorthand(ExtractorState&);
     static RefPtr<CSSValue> extractTimelineTriggerActivationRangeShorthand(ExtractorState&);
     static RefPtr<CSSValue> extractTimelineTriggerActiveRangeShorthand(ExtractorState&);
+    static RefPtr<CSSValue> extractTimelineTriggerShorthand(ExtractorState&);
     static RefPtr<CSSValue> extractTransformOriginShorthand(ExtractorState&);
     static RefPtr<CSSValue> extractTransitionShorthand(ExtractorState&);
     static RefPtr<CSSValue> extractViewTimelineShorthand(ExtractorState&);
@@ -294,6 +295,7 @@ public:
     static void extractTextWrapShorthandSerialization(ExtractorState&, StringBuilder&, const CSS::SerializationContext&);
     static void extractTimelineTriggerActivationRangeShorthandSerialization(ExtractorState&, StringBuilder&, const CSS::SerializationContext&);
     static void extractTimelineTriggerActiveRangeShorthandSerialization(ExtractorState&, StringBuilder&, const CSS::SerializationContext&);
+    static void extractTimelineTriggerShorthandSerialization(ExtractorState&, StringBuilder&, const CSS::SerializationContext&);
     static void extractTransformOriginShorthandSerialization(ExtractorState&, StringBuilder&, const CSS::SerializationContext&);
     static void extractTransitionShorthandSerialization(ExtractorState&, StringBuilder&, const CSS::SerializationContext&);
     static void extractViewTimelineShorthandSerialization(ExtractorState&, StringBuilder&, const CSS::SerializationContext&);
@@ -338,7 +340,7 @@ template<CSSPropertyID propertyID> struct InsetEdgeSharedAdaptor {
 
             LayoutUnit containingBlockSize;
             if (box->isStickilyPositioned()) {
-                CheckedRef enclosingClippingBox = box->enclosingClippingBoxForStickyPosition().first;
+                CheckedRef enclosingClippingBox = box->enclosingClippingBoxForStickyPosition(isVerticalProperty ? BoxAxis::Vertical : BoxAxis::Horizontal).first;
                 if (isVerticalProperty == enclosingClippingBox->isHorizontalWritingMode())
                     containingBlockSize = enclosingClippingBox->contentBoxLogicalHeight();
                 else
@@ -1388,17 +1390,14 @@ template<GridTrackSizingDirection direction> Ref<CSSValue> extractGridTemplateVa
     auto& tracks = state.style->gridTemplateList(direction);
     auto& trackSizes = tracks.sizes;
     auto& autoRepeatTrackSizes = tracks.autoRepeatSizes;
+    bool isSubgrid = tracks.subgrid;
 
     // Handle the 'none' case.
     bool trackListIsEmpty = trackSizes.isEmpty() && autoRepeatTrackSizes.isEmpty();
-    if (renderGrid && trackListIsEmpty) {
-        // For grids we should consider every listed track, whether implicitly or explicitly
-        // created. Empty grids have a sole grid line per axis.
-        auto& positions = renderGrid->positions(direction);
-        trackListIsEmpty = positions.size() == 1;
+    if (renderGrid && trackListIsEmpty && !isSubgrid) {
+        // For grids we should consider every listed track, whether implicitly or explicitly created.
+        trackListIsEmpty = renderGrid->trackSizesForComputedStyle(direction).isEmpty();
     }
-
-    bool isSubgrid = tracks.subgrid;
 
     if (trackListIsEmpty && !isSubgrid)
         return createCSSValue(state.pool, state.style, CSS::Keyword::None { });
@@ -2011,12 +2010,6 @@ inline RefPtr<CSSValue> extractBorderRadiusSideShorthand(ExtractorState& state, 
     if (!includeVertical)
         return CSSValueList::createSlashSeparated(CSSValueList::createSpaceSeparated(WTF::move(horizontalRadii)));
     return CSSValueList::createSlashSeparated(CSSValueList::createSpaceSeparated(WTF::move(horizontalRadii)), CSSValueList::createSpaceSeparated(WTF::move(verticalRadii)));
-}
-
-inline void extractBorderRadiusSideShorthandSerialization(ExtractorState& state, StringBuilder& builder, const CSS::SerializationContext& context, const StylePropertyShorthand& shorthand)
-{
-    if (auto value = extractBorderRadiusSideShorthand(state, shorthand))
-        builder.append(value->cssText(context));
 }
 
 template<CSSPropertyID property> inline Ref<CSSValue> extractFillLayerPropertyShorthand(ExtractorState& state, const StylePropertyShorthand& propertiesBeforeSlashSeparator, const StylePropertyShorthand& propertiesAfterSlashSeparator, CSSPropertyID lastLayerProperty)
@@ -2842,14 +2835,17 @@ static Ref<CSSValueList> convertAnimationRange(ExtractorState& state, const Sing
 
     Ref startValue = createRangeValue(range.start);
     Ref endValue = createRangeValue(range.end);
-    bool endValueEqualsStart = startValue->equals(endValue);
 
     if (startValue->length())
         list.append(WTF::move(startValue));
 
-    bool isNormal = range.end.isNormal();
-    bool isDefaultAndSameNameAsStart = range.start.name() == range.end.name() && range.end.hasDefaultOffset();
-    if (endValue->length() && !endValueEqualsStart && !isNormal && !isDefaultAndSameNameAsStart)
+    // The end is only omitted if it is equivalent to what an omitted end parses to, which is the <timeline-range-name> of
+    // the start with its default offset if the start has one, and `normal` otherwise. An end without a <timeline-range-name>
+    // at its default offset is equivalent to `normal`.
+    bool startHasRangeName = range.start.name() != SingleAnimationRangeName::Normal && range.start.name() != SingleAnimationRangeName::Omitted;
+    bool hasSameNameAsStartAndDefaultOffset = range.end.name() == range.start.name() && range.end.hasDefaultOffset();
+    bool endIsImplied = hasSameNameAsStartAndDefaultOffset || (!startHasRangeName && range.end.isNormal());
+    if (endValue->length() && !endIsImplied)
         list.append(WTF::move(endValue));
 
     return CSSValueList::createSpaceSeparated(WTF::move(list));
@@ -2889,10 +2885,30 @@ inline void ExtractorCustom::extractTimelineTriggerActivationRangeShorthandSeria
     return extractCoordinatedValueListSerialization<CSSPropertyID::TimelineTriggerActivationRange>(state, builder, context, state.style->timelineTriggers(), mapper);
 }
 
+static Ref<CSSValueList> convertTimelineTriggerActiveRange(ExtractorState& state, const TimelineTriggerActiveRange& range)
+{
+    // The end is only omitted if it is what an omitted end parses to: the <timeline-range-name> of the start
+    // with its default offset if the start has one, `auto` otherwise.
+    auto start = range.start.tryValue();
+    bool startHasRangeName = start && start->name() != SingleAnimationRangeName::Normal && start->name() != SingleAnimationRangeName::Omitted;
+    bool omitEnd = [&] {
+        if (!startHasRangeName)
+            return range.end.isAuto();
+        auto end = range.end.tryValue();
+        return end && end->name() == start->name() && end->hasDefaultOffset();
+    }();
+
+    CSSValueListBuilder list;
+    list.append(createCSSValue(state.pool, state.style, range.start));
+    if (!omitEnd)
+        list.append(createCSSValue(state.pool, state.style, range.end));
+    return CSSValueList::createSpaceSeparated(WTF::move(list));
+}
+
 inline RefPtr<CSSValue> ExtractorCustom::extractTimelineTriggerActiveRangeShorthand(ExtractorState& state)
 {
     auto mapper = [](auto& state, const auto& value, const std::optional<TimelineTrigger>&, const auto&) -> Ref<CSSValue> {
-        return convertAnimationRange(state, value);
+        return convertTimelineTriggerActiveRange(state, value);
     };
     return extractCoordinatedValueListValue<CSSPropertyID::TimelineTriggerActiveRange>(state, state.style->timelineTriggers(), mapper);
 }
@@ -2901,9 +2917,71 @@ inline void ExtractorCustom::extractTimelineTriggerActiveRangeShorthandSerializa
 {
     auto mapper = [&](auto& state, auto& builder, const auto& context, const auto& value, const std::optional<TimelineTrigger>&, const auto&) {
         // FIXME: Do this more efficiently without creating and destroying a CSSValue object.
-        builder.append(convertAnimationRange(state, value)->cssText(context));
+        builder.append(convertTimelineTriggerActiveRange(state, value)->cssText(context));
     };
     return extractCoordinatedValueListSerialization<CSSPropertyID::TimelineTriggerActiveRange>(state, builder, context, state.style->timelineTriggers(), mapper);
+}
+
+static bool timelineTriggerLonghandsHaveMatchingLengths(const TimelineTriggers& timelineTriggers)
+{
+    auto numberOfTriggers = timelineTriggers.computedLengthForProperty<CSSPropertyID::TimelineTriggerName>();
+    return allOfCoordinatedValueListProperties<TimelineTrigger>([&]<CSSPropertyID propertyID> {
+        return timelineTriggers.computedLengthForProperty<propertyID>() == numberOfTriggers;
+    });
+}
+
+static Ref<CSSValue> convertSingleTimelineTrigger(ExtractorState& state, const TimelineTrigger& timelineTrigger)
+{
+    bool serializeSource = timelineTrigger.source() != TimelineTrigger::initialSource();
+    bool serializeActivationRange = timelineTrigger.activationRange() != TimelineTrigger::initialActivationRange();
+    bool serializeActiveRange = timelineTrigger.activeRange() != TimelineTrigger::initialActiveRange();
+    bool sourceCouldBeName = timelineTrigger.source().isNone() || timelineTrigger.source().isScopedName();
+    bool serializeName = timelineTrigger.name() != TimelineTrigger::initialName() || (serializeSource && sourceCouldBeName) || (!serializeSource && !serializeActivationRange);
+
+    CSSValueListBuilder list;
+    if (serializeName)
+        list.append(createCSSValue(state.pool, state.style, timelineTrigger.name()));
+    if (serializeSource)
+        list.append(createCSSValue(state.pool, state.style, timelineTrigger.source()));
+    if (serializeActivationRange)
+        list.append(convertAnimationRange(state, timelineTrigger.activationRange()));
+
+    Ref valueBeforeActiveRange = CSSValueList::createSpaceSeparated(WTF::move(list));
+    if (!serializeActiveRange)
+        return valueBeforeActiveRange;
+    return CSSValueList::createSlashSeparated(WTF::move(valueBeforeActiveRange), convertTimelineTriggerActiveRange(state, timelineTrigger.activeRange()));
+}
+
+inline RefPtr<CSSValue> ExtractorCustom::extractTimelineTriggerShorthand(ExtractorState& state)
+{
+    auto& timelineTriggers = state.style->timelineTriggers();
+    if (timelineTriggers.isInitial())
+        return createCSSValue(state.pool, state.style, CSS::Keyword::None { });
+
+    if (!timelineTriggerLonghandsHaveMatchingLengths(timelineTriggers))
+        return nullptr;
+
+    CSSValueListBuilder list;
+    for (auto& timelineTrigger : timelineTriggers.computedValuesForProperty<CSSPropertyID::TimelineTriggerName>())
+        list.append(convertSingleTimelineTrigger(state, timelineTrigger));
+    return CSSValueList::createCommaSeparated(WTF::move(list));
+}
+
+inline void ExtractorCustom::extractTimelineTriggerShorthandSerialization(ExtractorState& state, StringBuilder& builder, const CSS::SerializationContext& context)
+{
+    auto& timelineTriggers = state.style->timelineTriggers();
+    if (timelineTriggers.isInitial()) {
+        serializationForCSS(builder, context, state.style, CSS::Keyword::None { });
+        return;
+    }
+
+    if (!timelineTriggerLonghandsHaveMatchingLengths(timelineTriggers))
+        return;
+
+    builder.append(interleave(timelineTriggers.computedValuesForProperty<CSSPropertyID::TimelineTriggerName>(), [&](auto& builder, const auto& timelineTrigger) {
+        // FIXME: Do this more efficiently without creating and destroying a CSSValue object.
+        builder.append(convertSingleTimelineTrigger(state, timelineTrigger)->cssText(context));
+    }, ", "_s));
 }
 
 inline RefPtr<CSSValue> ExtractorCustom::extractBackgroundShorthand(ExtractorState& state)

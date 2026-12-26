@@ -26,10 +26,8 @@
 
 namespace WebCore {
 
-class HitTestResult;
 class HTMLImageElement;
-class LayoutPoint;
-class LayoutSize;
+class ImageMap;
 
 class HTMLMapElement final : public HTMLElement {
     WTF_MAKE_TZONE_ALLOCATED(HTMLMapElement);
@@ -41,9 +39,11 @@ public:
 
     const AtomString& getName() const LIFETIME_BOUND { return m_name; }
 
-    bool mapMouseEvent(LayoutPoint location, const LayoutSize&, HitTestResult&);
-    
     RefPtr<HTMLImageElement> imageElement();
+    void areasChanged();
+    // The images using this map share the instance.
+    ImageMap& imageMap();
+    Ref<ImageMap> createImageMap();
     WEBCORE_EXPORT Ref<HTMLCollection> areas();
 
 private:
@@ -53,10 +53,11 @@ private:
 
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) final;
     void removingSteps(RemovalType, ContainerNode&) final;
-    void movingSteps(MovingType, ContainerNode&) final;
+    void movingSteps(MovingType, ContainerNode&, Node&) final;
 
     AtomString m_name;
     AtomString m_registeredId;
+    RefPtr<ImageMap> m_imageMap;
 };
 
 } // namespaces

@@ -59,6 +59,7 @@
 #import "TextIterator.h"
 #import "VisibleUnits.h"
 #import <Accessibility/Accessibility.h>
+#import <wtf/Borrow.h>
 #import <wtf/ObjCRuntimeExtras.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
@@ -444,6 +445,22 @@ NSArray *makeNSArray(const WebCore::AXCoreObject::AccessibilityChildrenVector& c
 }
 
 #if HAVE(ACCESSIBILITY_FRAMEWORK)
+#if PLATFORM(MAC)
+static NSString * const extendedDescriptionLanguageAttributeKey = @"AXLanguage";
+#else
+static NSString * const extendedDescriptionLanguageAttributeKey = @"UIAccessibilitySpeechAttributeLanguage";
+#endif
+
+static String extendedDescriptionLanguage(AXCoreObject& object)
+{
+    for (const auto& describedBy : object.describedByObjects()) {
+        auto language = describedBy->languageIncludingAncestors();
+        if (!language.isEmpty())
+            return language;
+    }
+    return object.languageIncludingAncestors();
+}
+
 - (NSArray<AXCustomContent *> *)accessibilityCustomContent
 {
     RefPtr<AXCoreObject> backingObject = [self baseUpdateBackingStore];
@@ -455,7 +472,15 @@ NSArray *makeNSArray(const WebCore::AXCoreObject::AccessibilityChildrenVector& c
     if (extendedDescription.length()) {
         accessibilityCustomContent = adoptNS([[NSMutableArray alloc] init]);
         Class customContentClass = PAL::getAXCustomContentClassSingleton();
-        RetainPtr contentItem = checked_objc_cast<AXCustomContent>([customContentClass customContentWithLabel:WEB_UI_STRING("description", "description detail").createNSString().get() value:extendedDescription.createNSString().get()]);
+        RetainPtr label = WEB_UI_STRING("description", "description detail").createNSString();
+        RetainPtr value = extendedDescription.createNSString();
+        RetainPtr<AXCustomContent> contentItem;
+        if (auto language = extendedDescriptionLanguage(*backingObject); !language.isEmpty()) {
+            RetainPtr attributedLabel = adoptNS([[NSAttributedString alloc] initWithString:label.get()]);
+            RetainPtr attributedValue = adoptNS([[NSAttributedString alloc] initWithString:value.get() attributes:@{ extendedDescriptionLanguageAttributeKey: language.createNSString().get() }]);
+            contentItem = checked_objc_cast<AXCustomContent>([customContentClass customContentWithAttributedLabel:attributedLabel.get() attributedValue:attributedValue.get()]);
+        } else
+            contentItem = checked_objc_cast<AXCustomContent>([customContentClass customContentWithLabel:label.get() value:value.get()]);
         // Set this to high, so that it's always spoken.
         [contentItem setImportance:AXCustomContentImportanceHigh];
         [accessibilityCustomContent addObject:contentItem];
@@ -550,15 +575,8 @@ static void convertPathToScreenSpaceFunction(PathConversionInfo& conversion, con
     if (!backingObject)
         return NSMakeRange(NSNotFound, 0);
 
-    auto elementRange = makeNSRange(backingObject->simpleRange());
-    if (elementRange.location == NSNotFound)
-        return elementRange;
-
     std::optional visibleRange = backingObject->visibleCharacterRange();
-    if (!visibleRange || visibleRange->location == NSNotFound)
-        return NSMakeRange(NSNotFound, 0);
-
-    return NSMakeRange(visibleRange->location - elementRange.location, visibleRange->length);
+    return visibleRange ? *visibleRange : NSMakeRange(NSNotFound, 0);
 }
 
 - (id)_accessibilityWebDocumentView
@@ -774,7 +792,7 @@ std::optional<SimpleRange> makeDOMRange(Document* document, NSRange range)
 
     NSMutableDictionary<NSString *, id> *results = [NSMutableDictionary dictionary];
     auto editingStyles = axObject->resolvedEditingStyles();
-    for (String& key : editingStyles.keys()) {
+    for (String& key : borrow(editingStyles).keys()) {
         auto value = editingStyles.get(key);
         RetainPtr result = WTF::switchOn(value,
             [] (String& typedValue) -> RetainPtr<id> { return typedValue.createNSString(); },

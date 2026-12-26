@@ -29,6 +29,7 @@
 #include "MemoryStorageArea.h"
 #include "StorageAreaRegistry.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -49,7 +50,7 @@ bool SessionStorageManager::isActive() const
 
 bool SessionStorageManager::hasDataInMemory() const
 {
-    return std::ranges::any_of(m_storageAreas.values(), [&](auto& storageArea) {
+    return std::ranges::any_of(borrow(m_storageAreas).values(), [&](auto& storageArea) {
         return !storageArea->isEmpty();
     });
 }
@@ -76,8 +77,9 @@ void SessionStorageManager::removeNamespace(StorageNamespaceIdentifier namespace
     m_registry->unregisterStorageArea(*identifier);
 }
 
-StorageAreaIdentifier SessionStorageManager::addStorageArea(Ref<MemoryStorageArea>&& storageArea, StorageNamespaceIdentifier namespaceIdentifier)
+StorageAreaIdentifier SessionStorageManager::addStorageArea(Ref<MemoryStorageArea>&& storageAreaMoveIn, StorageNamespaceIdentifier namespaceIdentifier)
 {
+    Ref storageArea = WTF::move(storageAreaMoveIn);
     auto identifier = storageArea->identifier();
     m_registry->registerStorageArea(identifier, storageArea);
     m_storageAreasByNamespace.add(namespaceIdentifier, identifier);
@@ -154,7 +156,7 @@ bool SessionStorageManager::setStorageMap(StorageNamespaceIdentifier storageName
         return false;
 
     bool succeeded = true;
-    for (auto& [key, value] : storageMap) {
+    for (auto& [key, value] : borrow(storageMap)) {
         if (!storageArea->setItem({ }, { }, WTF::move(key), WTF::move(value), { }))
             succeeded = false;
     }

@@ -56,16 +56,16 @@ static ExceptionOr<void> packAndPostMessage(JSDOMGlobalObject& globalObject, Mes
         return Exception { ExceptionCode::InvalidStateError, "Unable to post message"_s };
     JSC::Strong<JSC::JSObject> strongData(vm, data);
 
-    auto* jsType = JSC::jsNontrivialString(vm.get(), type);
+    auto* jsType = JSC::jsNontrivialString(vm.get(), type.impl());
     if (catchScope.exception()) [[unlikely]]
         return Exception { ExceptionCode::InvalidStateError, "Unable to post message"_s };
     JSC::Strong<JSC::JSString> strongType(vm.get(), jsType);
 
-    data->putDirect(vm.get(), vm->propertyNames->type, jsType);
+    data->putDirect(vm.get(), JSC::Identifiers::typeAtom(), jsType);
     if (catchScope.exception()) [[unlikely]]
         return Exception { ExceptionCode::InvalidStateError, "Unable to set value"_s };
 
-    data->putDirect(vm.get(), vm->propertyNames->value, value);
+    data->putDirect(vm.get(), JSC::Identifiers::valueAtom(), value);
     if (catchScope.exception()) [[unlikely]]
         return Exception { ExceptionCode::InvalidStateError, "Unable to set value"_s };
 
@@ -135,17 +135,17 @@ private:
         Ref vm = globalObject.vm();
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
-        auto typeValue = object.get(&globalObject, vm->propertyNames->type);
+        auto typeValue = object.get(&globalObject, JSC::Identifiers::typeAtom());
         if (catchScope.exception()) [[unlikely]]
             return false;
-        auto value = object.get(&globalObject, vm->propertyNames->value);
+        auto value = object.get(&globalObject, JSC::Identifiers::valueAtom());
         if (catchScope.exception()) [[unlikely]]
             return false;
 
         if (!typeValue.isString())
             return false;
 
-        String type = JSC::asString(typeValue)->tryGetValue();
+        String type { JSC::asString(typeValue)->tryGetValue()->get() };
         if (type == "chunk"_s) {
             controller().enqueue(value);
             return true;
@@ -262,17 +262,17 @@ private:
         Ref vm = globalObject.vm();
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
-        auto typeValue = object.get(&globalObject, vm->propertyNames->type);
+        auto typeValue = object.get(&globalObject, JSC::Identifiers::typeAtom());
         if (catchScope.exception()) [[unlikely]]
             return false;
-        auto value = object.get(&globalObject, vm->propertyNames->value);
+        auto value = object.get(&globalObject, JSC::Identifiers::valueAtom());
         if (catchScope.exception()) [[unlikely]]
             return false;
 
         if (!typeValue.isString())
             return false;
 
-        String type = JSC::asString(typeValue)->tryGetValue();
+        String type { JSC::asString(typeValue)->tryGetValue()->get() };
         if (type == "pull"_s) {
             if (auto promise = std::exchange(m_backpressurePromise, { }))
                 promise->resolve();

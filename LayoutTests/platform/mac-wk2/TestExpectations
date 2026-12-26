@@ -49,12 +49,13 @@ view-gestures [ Pass ]
 http/tests/swipe [ Pass ]
 http/tests/ipc/cocoa [ Pass ]
 http/tests/pdf [ Pass ]
+http/tests/site-isolation/scrolling/wheel-over-discrete-pdf-in-cross-origin-iframe.html [ Pass ]
+http/tests/site-isolation/scrolling/wheel-over-discrete-pdf-in-nested-same-origin-iframe.html [ Pass ]
 [ GoldenGate+ ] http/wpt/phone-number-possession [ Pass ]
 pdf [ Pass ]
 tiled-drawing [ Pass ]
 ipc/cocoa [ Pass ]
 ipc/mac [ Pass ]
-ipc/restrictedendpoints/mac [ Pass ]
 fast/page-color-sampling [ Pass ]
 [ Sequoia+ ] webanimations/threaded-animations [ Pass ]
 [ Sequoia+ ] webanimations/threaded-animations/ios [ Skip ]
@@ -103,6 +104,9 @@ fast/visual-viewport/rubberbanding-viewport-rects-header-footer.html  [ Pass ]
 
 http/tests/paymentrequest/ApplePayModifier-disbursementRequest.https.html [ Skip ]
 http/tests/paymentrequest/paymentrequest-isDelegatedRequest.https.html [ Skip ]
+http/tests/ssl/applepay/ApplePaySessionDelegatedRequestValidation.https.html [ Skip ]
+http/tests/ssl/applepay/ApplePaySessionDelegatedWebCheckout-disabled.https.html [ Skip ]
+http/tests/ssl/applepay/ApplePaySessionDelegatedWebCheckout.https.html [ Skip ]
 http/tests/paymentrequest/ApplePayModifier-estimatedLineItem.https.html [ Skip ]
 http/tests/paymentrequest [ Pass ]
 http/tests/inspector/paymentrequest [ Pass ]
@@ -122,6 +126,7 @@ compositing/repaint/sticky-repaint-on-scroll.html [ Pass ]
 
 # Cocoa-only tests
 http/tests/iframe-monitor/ [ Pass ]
+http/tests/site-isolation/iframe-monitor/ [ Pass ]
 
 http/tests/ipc/write-web-archive-frame-ancestry-check.html [ Pass ]
 
@@ -138,10 +143,6 @@ imported/w3c/web-platform-tests/dom/events/scrolling/wheel-event-transactions-ta
 imported/w3c/web-platform-tests/dom/events/scrolling/wheel-event-transactions-target-removal.html [ Pass ]
 imported/w3c/web-platform-tests/dom/events/scrolling/wheel-event-transactions-target-resize.html?include=passive-false [ Pass ]
 imported/w3c/web-platform-tests/dom/events/scrolling/wheel-event-transactions-target-resize.html?include=passive-true [ Pass ]
-
-# These tests are checking that WebContent is terminated when performing an invalid IPC operation for WK2.
-# They crash in debug (as expected) so we skip them there. <rdar://problem/117742950>
-[ Debug ] ipc/restrictedendpoints/mac/deny-access-modelElement.html [ Skip ]
 
 # DigitalCredentials is enabled in debug Cocoa builds but not release; this DC-availability
 # test diverges from the DC-off baseline only on debug.
@@ -448,7 +449,7 @@ imported/w3c/web-platform-tests/css/compositing/mix-blend-mode/mix-blend-mode-pa
 imported/w3c/web-platform-tests/css/css-grid/grid-model/grid-container-scrollbar-vertical-lr-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-model/grid-container-scrollbar-vertical-rl-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-masking/clip/clip-rect-scroll.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-position/position-fixed-scroll-nested-fixed.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-position/position-fixed-scroll-nested-fixed-z-order.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-ui/outline-negative-offset-composited-scroll.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-transforms/transform3d-preserve3d-001.html [ ImageOnlyFailure ]
 
@@ -631,11 +632,7 @@ fast/scrolling/rtl-scrollbars-positioned-intersect-scrollbars.html [ Pass ]
 fast/scrolling/rtl-scrollbars-alternate-body-dir-attr-does-not-update-scrollbar-placement-2.html [ Pass ]
 fast/scrolling/rtl-scrollbars-animation-property.html [ Pass ]
 
-webkit.org/b/307300 [ Debug arm64 ] http/tests/inspector/network/fetch-response-body-304.html [ Pass Timeout ]
 webkit.org/b/307300 [ Debug arm64 ] http/tests/inspector/network/har/har-basic.html [ Pass Timeout ]
-webkit.org/b/307300 [ Debug arm64 ] http/tests/inspector/network/har/har-page-aggressive-gc.html [ Pass Timeout ]
-
-webkit.org/b/167607 [ Debug ] http/tests/inspector/worker/blob-script-with-cross-domain-imported-scripts.html [ Pass Timeout ]
 
 webkit.org/b/160042 accessibility/mac/value-change/value-change-user-info-contenteditable.html [ Pass Failure ]
 
@@ -1230,11 +1227,13 @@ webkit.org/b/325612 [ x86_64 ] http/wpt/webcodecs/webgl-texImage2D-videoFrame-I4
 # Corner-shape box-shadow exceeds its fuzzy pixel count on Intel Mac Pro.
 webkit.org/b/332403 [ x86_64 ] compositing/corner-shape-box-shadow-composited.html [ ImageOnlyFailure ]
 
-# Takes about 30 seconds on Intel Macs.
-webkit.org/b/332404 [ x86_64 ] http/wpt/webcodecs/configure-encoder-big-frame-size.html [ Slow ]
+# VideoEncoder.isConfigSupported() accepts HEVC configurations that then fail to encode on Intel Macs.
+webkit.org/b/334622 [ x86_64 ] http/wpt/webcodecs/videoEncoder-high-bit-depth.html [ Failure ]
+webkit.org/b/334622 [ x86_64 ] media/video-with-alpha-10bit-encode-decode.html [ Failure ]
 
-# The HEVC Main 10 cases get an encoder error on Intel Macs.
-webkit.org/b/332774 [ x86_64 ] http/wpt/webcodecs/videoEncoder-high-bit-depth.html [ Failure ]
+# Realtime H.264 frames are held by the decoder on Intel Macs.
+webkit.org/b/335802 [ x86_64 ] http/wpt/webcodecs/h264-encoder-realtime-decode-without-delay.https.any.html [ Skip ]
+webkit.org/b/335802 [ x86_64 ] http/wpt/webcodecs/h264-encoder-realtime-decode-without-delay.https.any.worker.html [ Skip ]
 
 webkit.org/b/259464 fast/events/wheel/redispatched-wheel-event.html [ Pass Failure ]
 
@@ -1251,6 +1250,77 @@ webkit.org/b/260113 [ arm64 ] http/wpt/webauthn/ctap-hid-failure.https.html [ Pa
 [ Sequoia+ ] fast/canvas/hdr [ Pass ]
 webkit.org/b/320158 [ x86_64 ] fast/canvas/hdr/float16-canvas-imagedata-small-accelerated-srgb-linear.html [ Failure ]
 webkit.org/b/320158 [ x86_64 ] fast/canvas/hdr/float16-canvas-imagedata-small-accelerated-display-p3-linear.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.clearRect.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.clip.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.createImageBitmap.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.drawImage.canvas.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.fillRect.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.globalAlpha.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.globalCompositeOperation.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.gradient.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.imageData.defaultPixelFormat.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.imageData.float16.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.imageData.serialize.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.imageData.unorm8.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.path.fill.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.path.stroke.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.path2d.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.pattern.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.reset.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.resize.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.shadow.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.strokeRect.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.text.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.toneMapping.extended.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/element/color-type/2d.color.type.float16.transform.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.clearRect.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.clearRect.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.clip.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.clip.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.createImageBitmap.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.createImageBitmap.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.drawImage.canvas.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.drawImage.canvas.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.fillRect.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.fillRect.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.globalAlpha.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.globalAlpha.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.globalCompositeOperation.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.globalCompositeOperation.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.gradient.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.gradient.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.imageData.defaultPixelFormat.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.imageData.defaultPixelFormat.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.imageData.float16.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.imageData.float16.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.imageData.serialize.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.imageData.serialize.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.imageData.unorm8.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.imageData.unorm8.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.path.fill.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.path.fill.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.path.stroke.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.path.stroke.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.path2d.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.path2d.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.pattern.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.pattern.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.reset.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.reset.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.resize.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.resize.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.shadow.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.shadow.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.strokeRect.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.strokeRect.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.text.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.text.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.toneMapping.extended.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.toneMapping.extended.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.transferToImageBitmap.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.transferToImageBitmap.worker.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.transform.html [ Failure ]
+webkit.org/b/320158 [ x86_64 ] imported/w3c/web-platform-tests/html/canvas/offscreen/color-type/2d.color.type.float16.transform.worker.html [ Failure ]
 # HAVE(SUPPORT_HDR_DISPLAY_APIS) needed to draw EDR values out of a gain-map image, it's absent on Sequoia.
 [ Sequoia ] fast/canvas/hdr/float16-canvas-drawimage-image-accelerated.html [ Skip ]
 [ Sequoia ] fast/canvas/hdr/float16-canvas-drawimage-image-accelerated-display-p3.html [ Skip ]
@@ -1370,6 +1440,7 @@ fast/webgpu/nocrash/fuzz-286820.html [ Skip ]
 [ x86_64 ] fast/webgpu/nocrash/fuzz-284326.html [ Skip ]
 [ x86_64 ] fast/webgpu/nocrash/fuzz-287519.html [ Skip ]
 [ x86_64 ] fast/webgpu/nocrash/fuzz-293750.html [ Skip ]
+[ x86_64 ] fast/webgpu/timestamp-query-coarsening.html [ Skip ]
 
 [ x86_64 ] fast/webgpu/nocrash/fuzz-145583179.html [ Pass Failure ]
 [ x86_64 ] fast/webgpu/nocrash/fuzz-145584310.html [ Pass Failure ]
@@ -1409,9 +1480,8 @@ http/tests/webgpu/webgpu-in-service-worker-separate-process.html [ Pass ]
 http/tests/webgpu/webgpu/web_platform/canvas/readbackFromWebGPUCanvas.html [ Pass DumpJSConsoleLogInStdErr ]
 http/tests/webgpu/webgpu/web_platform/copyToTexture/canvas.html [ Pass DumpJSConsoleLogInStdErr Timeout ]
 
-# 6 failures: cameraCapture color edges, where 4:2:0 chroma reconstruction is wider than canvas 2D's; Debug's edge texels differ by 2/255.
-[ Debug arm64 ] http/tests/webgpu/webgpu/web_platform/external_texture/video.html [ Pass Failure Slow ]
-[ Release arm64 ] http/tests/webgpu/webgpu/web_platform/external_texture/video.html [ Pass Failure Slow ]
+[ Debug arm64 ] http/tests/webgpu/webgpu/web_platform/external_texture/video.html [ Pass Slow ]
+[ Release arm64 ] http/tests/webgpu/webgpu/web_platform/external_texture/video.html [ Pass Slow ]
 # Fails on Intel, which was not investigated.
 [ x86_64 ] http/tests/webgpu/webgpu/web_platform/external_texture/video.html [ Skip ]
 
@@ -1485,6 +1555,10 @@ http/tests/webgpu/webgpu/api/validation/capability_checks/limits/maxSamplersPerS
 [ Release ] http/tests/webgpu/webgpu/shader/execution/expression/binary/bitwise.html [ Pass Slow ]
 webkit.org/b/332766 [ Debug ] http/tests/webgpu/webgpu/shader/execution/expression/binary/bitwise.html [ Skip ]
 [ arm64 ] http/tests/webgpu/webgpu/shader/execution/expression/binary/f32_matrix_matrix_multiplication.html [ Pass Timeout ]
+
+# Each file runs 1200+ buffer_view shader test cases (now executed rather than skipped), exceeding the 150s Slow timeout.
+webkit.org/b/334176 http/tests/webgpu/webgpu/shader/execution/expression/call/builtin/bufferArrayView.html [ Skip Slow ]
+webkit.org/b/334176 http/tests/webgpu/webgpu/shader/execution/expression/call/builtin/bufferView.html [ Skip Slow ]
 
 # One CTS file per test, so the longest in the suite; they clear 150s only outside a parallel run.
 http/tests/webgpu/webgpu/shader/execution/expression/call/builtin/textureLoad.html [ Pass Timeout ]
@@ -1743,9 +1817,6 @@ webkit.org/b/284511 [ Release ] imported/w3c/web-platform-tests/fs/FileSystemBas
 webkit.org/b/284190 [ Sequoia+ ] http/tests/privateClickMeasurement/send-attribution-conversion-request.https.html [ Failure ]
 webkit.org/b/284190 [ Sequoia+ ] imported/w3c/web-platform-tests/html/anonymous-iframe/cookie.tentative.https.window.html [ Failure ]
 
-webkit.org/b/284492 [ Sequoia+ ] imported/w3c/web-platform-tests/fetch/api/cors/cors-cookies-redirect.any.html [ Failure ]
-webkit.org/b/284492 [ Sequoia+ ] imported/w3c/web-platform-tests/fetch/api/cors/cors-cookies-redirect.any.worker.html [ Failure ]
-
 webkit.org/b/232282 fast/scrolling/mac/scrollbars/overlay-scrollbar-hovered.html [ Pass Failure ]
 
 # webkit.org/b/280415 [ Sequoia wk2 release arm64 ] 2x fast/selectors/* are flaky image only failures.
@@ -1920,7 +1991,7 @@ webkit.org/b/292883 http/wpt/service-workers/basic-fetch-with-contentfilter.http
 
 webkit.org/b/283410 media/media-vp8-webm-with-poster.html [ Pass ImageOnlyFailure ]
 
-webkit.org/b/293761 http/tests/navigation/keyboard-events-during-provisional-navigation.html [ Failure ]
+webkit.org/b/293761 http/tests/navigation/keyboard-events-during-provisional-navigation.html [ Pass Failure ]
 
 # webkit.org/b/294272 REGRESSION(295925@main?) [macOS Debug]: 2x tests in fast/scrolling/Mac/scrollbars are flaky crash
 [ Debug ] fast/scrolling/mac/scrollbars/overflow-overlay-scrollbar-reveal.html [ Pass Crash ]
@@ -2162,7 +2233,6 @@ webkit.org/b/303507 [ Sonoma+ Debug ] inspector/audit/basic-error.html [ Timeout
 webkit.org/b/303507 [ Sonoma+ Debug ] inspector/canvas/console-record-offscreen-webgl.html [ Timeout ]
 webkit.org/b/303507 [ Sonoma+ Debug ] inspector/dom/customElementState.html [ Timeout ]
 webkit.org/b/303507 [ Sonoma+ Debug ] inspector/injected-script/observable.html [ Timeout ]
-webkit.org/b/303507 [ Sonoma+ Debug ] inspector/network/intercept-aborted-request.html [ Timeout ]
 webkit.org/b/303507 [ Sonoma+ Debug ] inspector/page/filter-cookies-for-domain.html [ Timeout ]
 
 webkit.org/b/304427 fast/html/HTMLPluginElement-renderer-destroyed-crash.html [ Skip ]
@@ -2628,11 +2698,8 @@ webkit.org/b/323902 [ x86_64 ] http/tests/webgpu/webgpu/shader/execution/express
 [ GoldenGate ] imported/w3c/web-platform-tests/css/css-overflow/line-clamp/block-ellipsis-bidi-003.html [ ImageOnlyFailure ]
 [ GoldenGate Release ] imported/w3c/web-platform-tests/css/filter-effects/drop-shadow-outsets-sample-composited-child-preserve-3d.html [ ImageOnlyFailure ]
 [ GoldenGate Release ] imported/w3c/web-platform-tests/css/filter-effects/drop-shadow-outsets-sample-composited-child.html [ ImageOnlyFailure ]
-[ GoldenGate ] imported/w3c/web-platform-tests/html/semantics/forms/the-select-element/customizable-select/border-rendering.html [ ImageOnlyFailure ]
 [ GoldenGate ] imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/bidi/u05D0_first.html [ ImageOnlyFailure ]
 [ GoldenGate ] imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/bidi/u0628_first.html [ ImageOnlyFailure ]
-[ GoldenGate ] editing/inserting/typing-space-to-trigger-smart-link.html [ Failure ]
-[ GoldenGate ] fast/events/input-event-insert-link.html [ Failure ]
 [ GoldenGate ] http/tests/resourceLoadStatistics/website-data-removal-for-site-navigated-to-with-filtered-link-decoration-after-long-deletion.html [ Failure ]
 [ GoldenGate ] http/tests/site-isolation/accessibility/client/iframe-bounds.html [ Failure ]
 [ GoldenGate ] http/tests/site-isolation/inspector/network/resource-timing-cross-origin-page-navigation.html [ Failure ]
@@ -2642,6 +2709,8 @@ webkit.org/b/323902 [ x86_64 ] http/tests/webgpu/webgpu/shader/execution/express
 [ GoldenGate ] imported/w3c/web-platform-tests/pointerevents/pointerevent_touch-action-mouse.html [ Failure ]
 [ GoldenGate arm64 ] inspector/timeline/timeline-event-TimerRemove.html [ Failure Timeout ]
 [ GoldenGate ] webgl/video-formats/upload-path-av1-420-bt709-videorange.html [ Failure ]
+
+[ Tahoe+ ] imported/w3c/web-platform-tests/html/rendering/widgets/the-select-element/option-add-label-quirks.html [ Pass ]
 
 # webkit.org/b/304362 REGRESSION(Tahoe): editing/selection/select-across-readonly-input* broken by Liquid Glass
 editing/selection/select-across-readonly-input-2.html [ Failure ]
@@ -2661,7 +2730,6 @@ webkit.org/b/326895 [ Debug ] http/tests/security/registerBlobURL.html [ Skip ]
 webkit.org/b/326899 [ Sequoia+ ] http/tests/cache/cancel-multiple-post-xhrs.html [ Pass Failure ]
 
 webkit.org/b/293973 [ Debug ] http/tests/ipc/cocoa/gpu-load-error-empty-user-info-crssh.html [ Skip ]
-[ Debug ] ipc/cocoa/media-containment-bypass-create-player.html [ Crash ]
 
 # These IPC tests only send their messages in Debug builds, where the IPC testing API exists.
 webkit.org/b/332768 [ Debug ] ipc/back-forward-list-item-for-id-cross-page.html [ Failure Timeout ]
@@ -2681,7 +2749,6 @@ webkit.org/b/324109 [ Tahoe+ Debug ] imported/w3c/web-platform-tests/css/filter-
 
 webkit.org/b/327445 [ Debug arm64 ] imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-path-ignored.window.html [ Pass Failure ]
 
-webkit.org/b/319930 [ Release ] media/video-webkit-playsinline.html [ Pass Timeout ]
 webkit.org/b/328134 [ Release ] accessibility/isolated-tree/datetime/time-input-meridiem.html [ Failure ]
 
 webkit.org/b/328278 [ x86_64 ] imported/w3c/web-platform-tests/css/css-images/cross-fade-target-alpha.html [ ImageOnlyFailure ]
@@ -2693,6 +2760,12 @@ webkit.org/b/329010 [ Tahoe+ ] compositing/filters/filter-fractional-translation
 
 webkit.org/b/329900 [ Sequoia+ Debug arm64 ] http/tests/site-isolation/inspector/debugger/pause-holds-cross-process-frames-until-paused-frame-goes-away.html [ Pass Timeout ]
 
+webkit.org/b/334724 [ Asan ] http/tests/site-isolation/inspector/debugger/pause-holds-cross-process-frames-while-another-frame-is-paused.html [ Slow ]
+webkit.org/b/334724 [ Asan ] http/tests/site-isolation/inspector/debugger/pause-holds-late-joiner-new-process-frame.html [ Slow ]
+webkit.org/b/335285 [ Asan ] http/tests/site-isolation/inspector/page/archive-cross-origin-iframe.html [ Slow ]
+webkit.org/b/335286 [ Asan ] http/tests/site-isolation/inspector/network/reload-with-iframes-single-rows.html [ Slow ]
+webkit.org/b/335286 [ Debug ] http/tests/site-isolation/inspector/network/reload-with-iframes-single-rows.html [ Slow ]
+
 webkit.org/b/329901 [ Sequoia+ Debug arm64 ] http/tests/security/xss-DENIED-xsl-document-securityOrigin.xml [ Pass Failure Timeout ]
 
 webkit.org/b/331276 [ Debug arm64 ] http/tests/security/contentSecurityPolicy/blob-url-inherits-multiple-csp-policies.html [ Pass Failure ]
@@ -2701,6 +2774,57 @@ webkit.org/b/331277 [ Sequoia+ arm64 ] fast/forms/datetimelocal/datetimelocal-ed
 
 webkit.org/b/298476 [ GoldenGate Debug arm64 ] http/tests/canvas/color-fonts/ctm-sbix-2.html [ Pass Crash ]
 
-webkit.org/b/334241 [ x86_64 ] media/video-with-alpha-10bit-encode-decode.html [ Failure ]
+webkit.org/b/335185 http/tests/site-isolation/inspector/network/cross-origin-iframe-load-resource.html [ Pass Failure ]
 
-webkit.org/b/334235 [ x86_64 ] fast/webgpu/batched-write-buffer-bind-group-and-lazy-clear.html [ Failure ]
+# webkit.org/b/335693 [macOS Debug] ASSERTION FAILED: m_verticalScrollerImpDelegate in ScrollbarsControllerMac::willRemoveVerticalScrollbar when destroying a CachedPage
+[ Debug ] fast/history/page-cache-suspended-audiocontext.html [ Pass Crash ]
+[ Debug ] fast/history/multiple-classes-visited.html [ Pass Crash ]
+
+# New WebKitGTK test that timeouts on mac-wk2, but might be considered WebKitGTK specific (webkit.org/b/332430)
+webkit.org/b/332430 media/video-buffering-policy-data-flow-suspension.html [ Skip ]
+
+# Site Isolation enabled by default (webkit.org/b/335051)
+webkit.org/b/335546 imported/w3c/web-platform-tests/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?cross-site&1-4 [ Skip ]
+webkit.org/b/335546 imported/w3c/web-platform-tests/html/browsers/origin/inheritance/about-blank-popup-navigated-by-non-opener.window.html?cross-site&5-last [ Skip ]
+webkit.org/b/335547 [ Debug ] imported/w3c/web-platform-tests/FileAPI/url/sandboxed-iframe.html [ Pass Failure ]
+webkit.org/b/335549 inspector/runtime/execution-context-in-frame-with-failed-load.html [ Failure ]
+webkit.org/b/335549 inspector/runtime/executionContextDestroyed-isolated-world.html [ Failure ]
+webkit.org/b/335551 inspector/model/source-map-range-mappings.html [ Pass Failure Timeout ]
+webkit.org/b/335551 inspector/debugger/setShouldBlackboxURL-source-map-inner.html [ Pass Timeout ]
+webkit.org/b/335552 imported/w3c/web-platform-tests/html/user-activation/traverse-keeps-own-activation.https.html?store [ Failure ]
+webkit.org/b/335553 imported/w3c/web-platform-tests/html/user-activation/propagation-crossorigin.sub.html [ Pass Failure ]
+webkit.org/b/335554 [ Debug ] http/tests/ipc/provisional-page-forged-provisional-url-message-check.html [ Failure ]
+webkit.org/b/335555 [ Debug ] imported/w3c/web-platform-tests/import-maps/bare-specifiers.sub.html [ Pass Failure ]
+webkit.org/b/335555 [ Debug ] imported/w3c/web-platform-tests/import-maps/data-url-specifiers.sub.html [ Pass Failure ]
+webkit.org/b/334578 http/tests/inspector/target/redirect-chain-for-cross-site-redirect.html [ Failure ]
+webkit.org/b/334578 http/tests/inspector/target/redirect-chain-for-cross-site-redirect-with-two-process-swaps.html [ Failure ]
+webkit.org/b/327495 http/tests/websocket/tests/hybi/inspector/before-load.html [ Failure ]
+webkit.org/b/327495 http/tests/websocket/tests/hybi/inspector/set-extra-http-headers.html [ Failure ]
+webkit.org/b/327495 webkit.org/b/332480 http/tests/websocket/tests/hybi/inspector/resolveWebSocket.html [ Failure ]
+webkit.org/b/308894 inspector/network/interceptContinue.html [ Failure ]
+webkit.org/b/308894 inspector/network/intercept-aborted-request.html [ Timeout ]
+webkit.org/b/336804 http/tests/inspector/network/clear-resource-data-on-navigate-disabled-cross-origin-iframe.html [ Failure ]
+webkit.org/b/312828 http/tests/inspector/network/resource-mime-type.html [ Failure Timeout ]
+webkit.org/b/330867 http/tests/inspector/network/set-extra-http-headers.html [ Failure ]
+webkit.org/b/320122 inspector/network/clear-resource-data-on-navigate.html [ Timeout ]
+webkit.org/b/335528 inspector/css/setEmulatedMediaForPrintStyles.html [ Failure ]
+
+webkit.org/b/335732 [ Debug ] webaudio/audioworklet-addmodule-document-stop-crash.html [ Pass Crash ]
+webkit.org/b/335732 [ Debug ] webaudio/crashtest/audioworklet-register-processor-after-gc-crash.html [ Pass Crash Timeout ]
+webkit.org/b/335732 [ Debug ] imported/w3c/web-platform-tests/webaudio/the-audio-api/the-audioworklet-interface/audioworkletprocessor-unconnected-outputs.https.window.html [ Pass Crash Failure ]
+webkit.org/b/336279 [ Debug ] inspector/formatting/source-map-html-5.html [ Timeout ]
+webkit.org/b/336282 [ Debug ] webaudio/audioparam-collected-while-rendering-crash.html [ Timeout ]
+
+# webkit.org/b/336470 REGRESSION(330146@main?): [ macOS  x86_64 ] 4 tests in imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-pause-resume.html?mimeType=video/mp4;codecs are flaky failures
+[ x86_64 ] imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-pause-resume.html?mimeType=video/mp4;codecs=hev1.1.6.L186.B0,mp4a.40.2 [ Pass Failure ]
+[ x86_64 ] imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-pause-resume.html?mimeType=video/mp4;codecs=hev1.1.6.L186.B0,opus [ Pass Failure ]
+[ x86_64 ] imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-pause-resume.html?mimeType=video/mp4;codecs=hvc1.1.6.L186.B0,mp4a.40.2 [ Pass Failure ]
+[ x86_64 ] imported/w3c/web-platform-tests/mediacapture-record/MediaRecorder-pause-resume.html?mimeType=video/mp4;codecs=hvc1.1.6.L186.B0,opus [ Pass Failure ]
+
+webkit.org/b/336822 [ x86_64 ] fast/webgpu/regression/repro_176812014.html [ Pass Timeout ]
+webkit.org/b/336924 [ Tahoe+ arm64 ] fast/forms/form-control-refresh/spinbutton-window-inactive-state-dark-mode.html [ Pass ImageOnlyFailure ]
+webkit.org/b/336927 [ arm64 ] http/tests/site-isolation/scrolling/positioned-node-in-iframe-after-cancelled-main-frame-navigation.html [ Pass Failure ]
+webkit.org/b/336971 http/tests/site-isolation/inspector/debugger/pause-holds-documents-created-during-pause.html [ Pass Failure Timeout Crash ]
+webkit.org/b/336974 http/tests/storageAccess/grant-storage-access-under-opener-after-user-gesture-in-cross-site-iframe-in-popup.https.html [ Pass Failure ]
+webkit.org/b/336990 http/tests/inspector/network/fetch-response-body-304.html [ Pass Failure ]
+webkit.org/b/336995 [ Debug x86_64 ] http/tests/site-isolation/post-message-forged-provisional-url-change.html [ Timeout ]

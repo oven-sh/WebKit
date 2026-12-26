@@ -24,14 +24,47 @@ constexpr WGPUTextureUsage kSurfaceTextureUsage =
     WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc |
     WGPUTextureUsage_CopyDst;
 
-SurfaceWgpu::SurfaceWgpu(const egl::SurfaceState &surfaceState) : SurfaceImpl(surfaceState) {}
+namespace
+{
+constexpr angle::SubjectIndex kColorImageSubjectIndex        = 0;
+constexpr angle::SubjectIndex kDepthStencilImageSubjectIndex = 1;
+}  // namespace
+
+SurfaceWgpu::SurfaceWgpu(const egl::SurfaceState &surfaceState)
+    : SurfaceImpl(surfaceState),
+      mColorImageObserverBinding(this, kColorImageSubjectIndex),
+      mDepthStencilImageObserverBinding(this, kDepthStencilImageSubjectIndex)
+{}
 
 SurfaceWgpu::~SurfaceWgpu() {}
+
+void SurfaceWgpu::onSubjectStateChange(angle::SubjectIndex index, angle::SubjectMessage message)
+{
+    ASSERT(message == angle::SubjectMessage::SubjectChanged);
+    onStateChange(message);
+}
+
+void SurfaceWgpu::observeAttachmentImages(AttachmentImage *colorAttachment,
+                                          AttachmentImage *depthStencilAttachment)
+{
+    mColorImageObserverBinding.bind(&colorAttachment->texture);
+    mDepthStencilImageObserverBinding.bind(&depthStencilAttachment->texture);
+}
+
+uint32_t SurfaceWgpu::getSampleCount() const
+{
+    // WebGPU multisamples only with 4 samples, which the multisampled configs have
+    // (DisplayWgpu::generateConfigs()).
+    const egl::Config *config = mState.config;
+    ASSERT(config->sampleBuffers == 0 || config->samples == 4);
+    return config->sampleBuffers > 0 ? 4 : 1;
+}
 
 angle::Result SurfaceWgpu::createDepthStencilAttachment(const egl::Display *display,
                                                         uint32_t width,
                                                         uint32_t height,
                                                         const webgpu::Format &webgpuFormat,
+                                                        uint32_t sampleCount,
                                                         webgpu::DeviceHandle device,
                                                         AttachmentImage *outDepthStencilAttachment)
 {
@@ -40,7 +73,7 @@ angle::Result SurfaceWgpu::createDepthStencilAttachment(const egl::Display *disp
 
     WGPUTextureDescriptor desc = outDepthStencilAttachment->texture.createTextureDescriptor(
         kSurfaceTextureUsage, WGPUTextureDimension_2D, {width, height, 1},
-        webgpuFormat.getActualWgpuTextureFormat(), 1, 1);
+        webgpuFormat.getActualWgpuTextureFormat(), 1, sampleCount);
 
     constexpr uint32_t level = 0;
     constexpr uint32_t layer = 0;
@@ -58,6 +91,55 @@ angle::Result SurfaceWgpu::createDepthStencilAttachment(const egl::Display *disp
     return angle::Result::Continue;
 }
 
+angle::Result SurfaceWgpu::createMultisampledColorAttachment(const egl::Display *display,
+                                                             uint32_t width,
+                                                             uint32_t height,
+                                                             const webgpu::Format &webgpuFormat,
+                                                             AttachmentImage *resolveAttachment,
+                                                             AttachmentImage *outColorAttachment)
+{
+    DisplayWgpu *displayWgpu  = webgpu::GetImpl(display);
+    const DawnProcTable *wgpu = displayWgpu->getProcs();
+
+    // The multisampled color buffer is resolved with a render pass, so it has the format of the
+    // single-sampled one (UtilsWgpu::resolveColor()).
+    WGPUTextureDescriptor desc = outColorAttachment->texture.createTextureDescriptor(
+        kSurfaceTextureUsage, WGPUTextureDimension_2D, {width, height, 1},
+        webgpuFormat.getActualWgpuTextureFormat(), 1, getSampleCount());
+
+    constexpr uint32_t level = 0;
+    constexpr uint32_t layer = 0;
+
+    ANGLE_TRY(outColorAttachment->texture.initImage(
+        wgpu, webgpuFormat.getIntendedFormatID(), webgpuFormat.getActualImageFormatID(),
+        displayWgpu->getDevice(), gl::LevelIndex(level), desc));
+
+    webgpu::TextureViewHandle view;
+    ANGLE_TRY(outColorAttachment->texture.createTextureViewSingleLevel(
+        gl::LevelIndex(level), layer, view, WGPUTextureAspect_All, WGPUTextureFormat_Undefined));
+    outColorAttachment->renderTarget.set(&outColorAttachment->texture, view,
+                                         webgpu::LevelIndex(level), layer,
+                                         outColorAttachment->texture.toWgpuTextureFormat());
+    outColorAttachment->renderTarget.setResolveTarget(&resolveAttachment->renderTarget);
+    StageAttachmentInitialization(outColorAttachment, webgpu::ImageHelper::Storage::New);
+    return angle::Result::Continue;
+}
+
+// static
+void SurfaceWgpu::StageAttachmentInitialization(AttachmentImage *attachment,
+                                                webgpu::ImageHelper::Storage storage)
+{
+    webgpu::ImageHelper &image = attachment->texture;
+    ASSERT(image.isInitialized());
+
+    const WGPUExtent3D size = image.getSize();
+    image.removeStagedUpdates(gl::LevelIndex(0));
+    image.stageRobustResourceClear(gl::ImageIndex::Make2D(0),
+                                   gl::Extents(size.width, size.height, 1),
+                                   angle::Format::Get(image.getIntendedFormatID()),
+                                   angle::Format::Get(image.getActualFormatID()), storage);
+}
+
 OffscreenSurfaceWgpu::OffscreenSurfaceWgpu(const egl::SurfaceState &surfaceState,
                                            EGLenum clientBufferType,
                                            EGLClientBuffer clientBuffer)
@@ -66,7 +148,12 @@ OffscreenSurfaceWgpu::OffscreenSurfaceWgpu(const egl::SurfaceState &surfaceState
       mHeight(surfaceState.attributes.getAsInt(EGL_HEIGHT, 0)),
       mClientBufferType(clientBufferType),
       mClientBuffer(clientBuffer)
-{}
+{
+    // The framebuffers of the surface draw into the multisampled color buffer if there is one.
+    observeAttachmentImages(
+        getSampleCount() > 1 ? &mMultisampledColorAttachment : &mColorAttachment,
+        &mDepthStencilAttachment);
+}
 
 OffscreenSurfaceWgpu::~OffscreenSurfaceWgpu() {}
 
@@ -113,7 +200,8 @@ angle::Result OffscreenSurfaceWgpu::initializeContents(const gl::Context *contex
                                                        GLenum binding,
                                                        const gl::ImageIndex &imageIndex)
 {
-    UNIMPLEMENTED();
+    // The clear of robust resource initialization is staged when the image is created, or its
+    // contents are destroyed, or it is invalidated (FramebufferWgpu::invalidate()).
     return angle::Result::Continue;
 }
 
@@ -126,7 +214,8 @@ angle::Result OffscreenSurfaceWgpu::getAttachmentRenderTarget(
 {
     if (binding == GL_BACK)
     {
-        *rtOut = &mColorAttachment.renderTarget;
+        *rtOut = getSampleCount() > 1 ? &mMultisampledColorAttachment.renderTarget
+                                      : &mColorAttachment.renderTarget;
     }
     else
     {
@@ -168,6 +257,13 @@ angle::Result OffscreenSurfaceWgpu::initializeImpl(const egl::Display *display)
 
         mWidth  = mColorAttachment.texture.getSize().width;
         mHeight = mColorAttachment.texture.getSize().height;
+
+        if (getSampleCount() > 1)
+        {
+            ANGLE_TRY(createMultisampledColorAttachment(
+                display, static_cast<uint32_t>(mWidth), static_cast<uint32_t>(mHeight),
+                *webgpuFormat, &mColorAttachment, &mMultisampledColorAttachment));
+        }
     }
     else
     {
@@ -195,14 +291,28 @@ angle::Result OffscreenSurfaceWgpu::initializeImpl(const egl::Display *display)
             mColorAttachment.renderTarget.set(&mColorAttachment.texture, view,
                                               webgpu::LevelIndex(level), layer,
                                               mColorAttachment.texture.toWgpuTextureFormat());
+            if (getSampleCount() > 1)
+            {
+                // The single-sampled color buffer is written only by the resolves, which overwrite
+                // all of it.
+                ANGLE_TRY(createMultisampledColorAttachment(
+                    display, static_cast<uint32_t>(mWidth), static_cast<uint32_t>(mHeight),
+                    webgpuFormat, &mColorAttachment, &mMultisampledColorAttachment));
+            }
+            else
+            {
+                StageAttachmentInitialization(&mColorAttachment, webgpu::ImageHelper::Storage::New);
+            }
         }
 
         if (config->depthStencilFormat != GL_NONE)
         {
             const webgpu::Format &webgpuFormat = displayWgpu->getFormat(config->depthStencilFormat);
-            ANGLE_TRY(createDepthStencilAttachment(display, static_cast<uint32_t>(mWidth),
-                                                   static_cast<uint32_t>(mHeight), webgpuFormat,
-                                                   device, &mDepthStencilAttachment));
+            ANGLE_TRY(createDepthStencilAttachment(
+                display, static_cast<uint32_t>(mWidth), static_cast<uint32_t>(mHeight),
+                webgpuFormat, getSampleCount(), device, &mDepthStencilAttachment));
+            StageAttachmentInitialization(&mDepthStencilAttachment,
+                                          webgpu::ImageHelper::Storage::New);
         }
     }
 
@@ -212,7 +322,12 @@ angle::Result OffscreenSurfaceWgpu::initializeImpl(const egl::Display *display)
 WindowSurfaceWgpu::WindowSurfaceWgpu(const egl::SurfaceState &surfaceState,
                                      EGLNativeWindowType window)
     : SurfaceWgpu(surfaceState), mNativeWindow(window)
-{}
+{
+    // The framebuffers of the surface draw into the multisampled color buffer if there is one.
+    observeAttachmentImages(
+        getSampleCount() > 1 ? &mMultisampledColorAttachment : &mColorAttachment,
+        &mDepthStencilAttachment);
+}
 
 WindowSurfaceWgpu::~WindowSurfaceWgpu() {}
 
@@ -226,6 +341,8 @@ void WindowSurfaceWgpu::destroy(const egl::ThreadSafeDisplay *display)
     mSurface   = nullptr;
     mColorAttachment.renderTarget.reset();
     mColorAttachment.texture.resetImage();
+    mMultisampledColorAttachment.renderTarget.reset();
+    mMultisampledColorAttachment.texture.resetImage();
     mDepthStencilAttachment.renderTarget.reset();
     mDepthStencilAttachment.texture.resetImage();
 }
@@ -269,7 +386,8 @@ angle::Result WindowSurfaceWgpu::initializeContents(const gl::Context *context,
                                                     GLenum binding,
                                                     const gl::ImageIndex &imageIndex)
 {
-    UNIMPLEMENTED();
+    // The clear of robust resource initialization is staged when the image is created, or its
+    // contents are destroyed, or it is invalidated (FramebufferWgpu::invalidate()).
     return angle::Result::Continue;
 }
 
@@ -277,13 +395,13 @@ void WindowSurfaceWgpu::attachToFramebuffer(const gl::Context *context,
                                             gl::Framebuffer *framebuffer)
 {
     FramebufferWgpu *framebufferWgpu = GetImplAs<FramebufferWgpu>(framebuffer);
-    framebufferWgpu->setFlipY(true);
+    framebufferWgpu->setBackbufferFlipY(true);
 }
 
 void WindowSurfaceWgpu::detachFromFramebuffer(gl::Framebuffer *framebuffer)
 {
     FramebufferWgpu *framebufferWgpu = GetImplAs<FramebufferWgpu>(framebuffer);
-    framebufferWgpu->setFlipY(false);
+    framebufferWgpu->setBackbufferFlipY(false);
 }
 
 angle::Result WindowSurfaceWgpu::getAttachmentRenderTarget(
@@ -295,7 +413,8 @@ angle::Result WindowSurfaceWgpu::getAttachmentRenderTarget(
 {
     if (binding == GL_BACK)
     {
-        *rtOut = &mColorAttachment.renderTarget;
+        *rtOut = getSampleCount() > 1 ? &mMultisampledColorAttachment.renderTarget
+                                      : &mColorAttachment.renderTarget;
     }
     else
     {
@@ -371,18 +490,45 @@ angle::Result WindowSurfaceWgpu::swapImpl(const gl::Context *context)
     ContextWgpu *contextWgpu    = webgpu::GetImpl(context);
     const DawnProcTable *wgpu   = webgpu::GetProcs(contextWgpu);
 
+    if (getSampleCount() > 1)
+    {
+        // The samples of the multisampled color buffer are combined into the color buffer, which
+        // is presented (OpenGL ES 3.0 specification, section 4.1.3).
+        ANGLE_TRY(mMultisampledColorAttachment.renderTarget.resolve(contextWgpu));
+    }
+    else
+    {
+        // Record the updates staged for the presented image, such as its robust resource
+        // initialization if nothing has drawn into it.
+        ANGLE_TRY(mColorAttachment.texture.flushStagedUpdates(contextWgpu));
+    }
     ANGLE_TRY(contextWgpu->flush(webgpu::RenderPassClosureReason::EGLSwapBuffers));
 
     wgpu->surfacePresent(mSurface.get());
 
     gl::Extents size;
     ANGLE_TRY(getCurrentWindowSize(display, &size));
-    if (size != mCurrentSurfaceSize)
+    const bool resized = size != mCurrentSurfaceSize;
+    if (resized)
     {
         ANGLE_TRY(configureSurface(display, size));
     }
 
     ANGLE_TRY(updateCurrentTexture(display));
+
+    // eglSwapBuffers leaves the contents of the depth and stencil buffers, and of the multisampled
+    // color buffer, undefined, and the color image is a different texture. Their robust resource
+    // initialization is staged again.
+    if (!resized && mDepthStencilFormat)
+    {
+        StageAttachmentInitialization(&mDepthStencilAttachment,
+                                      webgpu::ImageHelper::Storage::Reused);
+    }
+    if (!resized && getSampleCount() > 1)
+    {
+        StageAttachmentInitialization(&mMultisampledColorAttachment,
+                                      webgpu::ImageHelper::Storage::Reused);
+    }
 
     return angle::Result::Continue;
 }
@@ -406,11 +552,19 @@ angle::Result WindowSurfaceWgpu::configureSurface(const egl::Display *display,
 
     wgpu->surfaceConfigure(mSurface.get(), &surfaceConfig);
 
+    if (getSampleCount() > 1)
+    {
+        ANGLE_TRY(createMultisampledColorAttachment(
+            display, static_cast<uint32_t>(size.width), static_cast<uint32_t>(size.height),
+            *mSurfaceTextureFormat, &mColorAttachment, &mMultisampledColorAttachment));
+    }
+
     if (mDepthStencilFormat)
     {
         ANGLE_TRY(createDepthStencilAttachment(
             display, static_cast<uint32_t>(size.width), static_cast<uint32_t>(size.height),
-            *mDepthStencilFormat, device, &mDepthStencilAttachment));
+            *mDepthStencilFormat, getSampleCount(), device, &mDepthStencilAttachment));
+        StageAttachmentInitialization(&mDepthStencilAttachment, webgpu::ImageHelper::Storage::New);
     }
 
     mCurrentSurfaceSize = size;
@@ -444,6 +598,12 @@ angle::Result WindowSurfaceWgpu::updateCurrentTexture(const egl::Display *displa
 
     mColorAttachment.renderTarget.set(&mColorAttachment.texture, view, webgpu::LevelIndex(0), 0,
                                       wgpuFormat);
+    // The swap chain reuses its textures. When the config is multisampled, the texture is written
+    // only by the resolves, which overwrite all of it.
+    if (getSampleCount() == 1)
+    {
+        StageAttachmentInitialization(&mColorAttachment, webgpu::ImageHelper::Storage::Reused);
+    }
 
     return angle::Result::Continue;
 }

@@ -71,25 +71,6 @@ std::optional<ScriptExecutionContextIdentifier> ServiceWorkerJobData::serviceWor
     return std::nullopt;
 }
 
-ServiceWorkerJobData ServiceWorkerJobData::isolatedCopy() const
-{
-    ServiceWorkerJobData result { identifier(), sourceContext };
-    result.workerType = workerType;
-    result.type = type;
-    result.isFromServiceWorkerPage = isFromServiceWorkerPage;
-
-    result.scriptURL = scriptURL.isolatedCopy();
-    result.clientCreationURL = clientCreationURL.isolatedCopy();
-    result.topOrigin = topOrigin.isolatedCopy();
-    result.scopeURL = scopeURL.isolatedCopy();
-    result.shouldBlockThirdPartyStorage = shouldBlockThirdPartyStorage;
-    if (registrationOptions) {
-        ASSERT(type == ServiceWorkerJobType::Register);
-        result.registrationOptions = crossThreadCopy(registrationOptions);
-    }
-    return result;
-}
-
 // https://w3c.github.io/ServiceWorker/#dfn-job-equivalent
 bool ServiceWorkerJobData::isEquivalent(const ServiceWorkerJobData& job) const
 {

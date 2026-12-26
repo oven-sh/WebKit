@@ -194,12 +194,11 @@ static Symbol* privateSymbolOf(Instance* instance, JSCellButterfly* operands, co
 
 static JSObject* createAccessorPair(VM& vm, JSGlobalObject* globalObject, JSValue getter, JSValue setter)
 {
-    auto& builtinNames = vm.propertyNames->builtinNames();
     JSObject* pair = constructEmptyObject(vm, globalObject->nullPrototypeObjectStructure());
     if (getter)
-        pair->putDirect(vm, builtinNames.getPrivateName(), getter);
+        pair->putDirect(vm, Identifiers::getPrivateName(), getter);
     if (setter)
-        pair->putDirect(vm, builtinNames.setPrivateName(), setter);
+        pair->putDirect(vm, Identifiers::setPrivateName(), setter);
     return pair;
 }
 
@@ -336,9 +335,9 @@ JSValue EvalBindings::readAccessorPair(JSGlobalObject* globalObject, const EvalB
     bool isHeldAsPair = binding.function != EvalBindingData::noOperand && kindOf(unsafeMakeSpan(m_request->bindings, m_request->numberOfBindings)[binding.function]) == EvalBindingKind::PrivateAccessorPair;
     if (isHeldAsPair && getter && getter.isObject()) {
         JSObject* held = asObject(getter);
-        getter = held->get(globalObject, vm.propertyNames->get);
+        getter = held->get(globalObject, Identifiers::getAtom());
         RETURN_IF_EXCEPTION(scope, JSValue());
-        setter = held->get(globalObject, vm.propertyNames->set);
+        setter = held->get(globalObject, Identifiers::setAtom());
         RETURN_IF_EXCEPTION(scope, JSValue());
     }
     JSObject* pair = createAccessorPair(vm, realm(), getter, setter);
@@ -413,10 +412,9 @@ DEFINE_VISIT_CHILDREN(EvalBindings);
 
 const EvalBindingData* EvalBindings::find(VM& vm, PropertyName name) const
 {
-    auto& builtinNames = vm.propertyNames->builtinNames();
-    if (name == builtinNames.thisPrivateName())
+    if (name == Identifiers::thisPrivateName())
         return findBinding(bindings(), EvalBindingKind::This);
-    if (name == builtinNames.derivedConstructorPrivateName())
+    if (name == Identifiers::derivedConstructorPrivateName())
         return findBinding(bindings(), EvalBindingKind::HomeObject);
 
     std::optional<uint32_t> number = vm.aotState().identifiers->numberOf(name.uid());
@@ -758,14 +756,14 @@ static EvalScopeChain buildScopeChain(Instance* instance, JSGlobalObject* global
         if (thisBinding && canBeBoundByText(*thisBinding)) {
             homeObjectHolder = DerivedConstructorStandIn::create(vm, ensureStructure(vm, *instance, &DirectEvalStructures::derivedConstructorStandIn, DerivedConstructorStandIn::createStructure), asObject(operandCopy->get(thisBinding->function)));
             if (JSValue initializer = operandOrEmpty(operandCopy, thisBinding->setter))
-                homeObjectHolder->putDirect(vm, vm.propertyNames->builtinNames().instanceFieldInitializerPrivateName(), initializer);
+                homeObjectHolder->putDirect(vm, Identifiers::instanceFieldInitializerPrivateName(), initializer);
         } else if (request.isInDerivedConstructor)
             homeObjectHolder = constructEmptyObject(globalObject, JSFunction::create(vm, globalObject, 0, String(), throwSuperCallInDirectEvalError, ImplementationVisibility::Private, NoIntrinsic, throwSuperCallInDirectEvalError));
         else if (JSObject* parent = request.allowsSuperCall ? parentOfClass(*homeObject) : nullptr)
             homeObjectHolder = constructEmptyObject(globalObject, parent);
         else
             homeObjectHolder = constructEmptyObject(vm, globalObject->nullPrototypeObjectStructure());
-        homeObjectHolder->putDirect(vm, vm.propertyNames->builtinNames().homeObjectPrivateName(), read(*homeObject));
+        homeObjectHolder->putDirect(vm, Identifiers::homeObjectPrivateName(), read(*homeObject));
     }
     JSValue newTarget;
     if (request.allowsNewTarget) {
@@ -933,12 +931,17 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDirectEval, EncodedJSValue, (Instance* inst
         caches = DirectEvalCaches::create(vm, instance->globalObject);
         instance->state->immortalCells->add(caches);
     }
+    LexicallyScopedFeatures lexicallyScopedFeatures = request.isStrict ? StrictModeLexicallyScopedFeature : NoLexicallyScopedFeatures;
+    // For a WithObject binding buildScopeChain() puts a JSWithScope around the text. Only code with the taint that the parser
+    // sets inside `with` passes the with object as the receiver of a bare call that finds its callee there.
+    if (findBinding(unsafeMakeSpan(request.bindings, request.numberOfBindings), EvalBindingKind::WithObject))
+        lexicallyScopedFeatures |= TaintedByWithScopeLexicallyScopedFeature;
     DirectEvalCaller caller {
         .callFrame = std::bit_cast<CallFrame*>(frameRecord),
         .scope = chain.innermost,
         .thisValue = chain.thisValue,
         .sourceOrigin = instance->state->modules->sourceOrigin(ModuleID(request.module)),
-        .lexicallyScopedFeatures = request.isStrict ? StrictModeLexicallyScopedFeature : NoLexicallyScopedFeatures,
+        .lexicallyScopedFeatures = lexicallyScopedFeatures,
         .derivedContextType = request.allowsSuperCall ? DerivedContextType::DerivedConstructorContext : request.allowsSuperProperty ? DerivedContextType::DerivedMethodContext : DerivedContextType::None,
         .evalContextType = request.isInFieldInitializer ? EvalContextType::InstanceFieldEvalContext : request.isInFunction ? EvalContextType::FunctionEvalContext : EvalContextType::None,
         .needsClassFieldInitializer = initializesInstances ? NeedsClassFieldInitializer::Yes : NeedsClassFieldInitializer::No,

@@ -195,7 +195,7 @@ RefPtr<PushClientConnection> PushClientConnection::create(xpc_connection_t conne
     }
 
     if (!hasValidPushPartition) {
-        RELEASE_LOG_ERROR(Push, "PushClientConnection::create failed: invalid push partition %{public}s", makeUTF8CString(pushPartition));
+        RELEASE_LOG_ERROR(Push, "PushClientConnection::create failed: invalid push partition %{public}s", pushPartition);
         return nullptr;
     }
 
@@ -413,9 +413,60 @@ void PushClientConnection::getWebCenterNotificationsForTesting(CompletionHandler
 #endif
 }
 
+void PushClientConnection::activateLatestWebCenterNotificationForTesting(const String& centerIdentifier, unsigned activationCount, CompletionHandler<void(unsigned)>&& completionHandler)
+{
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    WebPushDaemon::singleton().activateLatestWebCenterNotificationForTesting(*this, centerIdentifier, activationCount, WTF::move(completionHandler));
+#else
+    UNUSED_PARAM(centerIdentifier);
+    UNUSED_PARAM(activationCount);
+    completionHandler(0);
+#endif
+}
+
+void PushClientConnection::setWebCenterNotificationsDisabledForTesting(const String& centerIdentifier, bool disabled, CompletionHandler<void()>&& completionHandler)
+{
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    WebPushDaemon::singleton().setWebCenterNotificationsDisabledForTesting(*this, centerIdentifier, disabled, WTF::move(completionHandler));
+#else
+    UNUSED_PARAM(centerIdentifier);
+    UNUSED_PARAM(disabled);
+    completionHandler();
+#endif
+}
+
+void PushClientConnection::getWebCenterBundlesDirectoryForTesting(CompletionHandler<void(String&&)>&& completionHandler)
+{
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    WebPushDaemon::singleton().getWebCenterBundlesDirectoryForTesting(*this, WTF::move(completionHandler));
+#else
+    completionHandler({ });
+#endif
+}
+
+void PushClientConnection::setBuiltInNotificationsEnabledForTesting(bool enabled, CompletionHandler<void()>&& completionHandler)
+{
+    WebPushDaemon::singleton().setBuiltInNotificationsEnabledForTesting(*this, enabled, WTF::move(completionHandler));
+}
+
+void PushClientConnection::getBuiltInNotificationsEnabledForTesting(CompletionHandler<void(bool)>&& completionHandler)
+{
+    WebPushDaemon::singleton().getBuiltInNotificationsEnabledForTesting(*this, WTF::move(completionHandler));
+}
+
 void PushClientConnection::setProtocolVersionForTesting(unsigned version, CompletionHandler<void()>&& completionHandler)
 {
     WebPushDaemon::singleton().setProtocolVersionForTesting(*this, version, WTF::move(completionHandler));
+}
+
+void PushClientConnection::getPendingNotificationClicks(CompletionHandler<void(Vector<WebCore::NotificationData>&&)>&& replySender)
+{
+    WebPushDaemon::singleton().getPendingNotificationClicks(*this, WTF::move(replySender));
+}
+
+void PushClientConnection::injectNotificationClickForTesting(WebCore::NotificationData&& notificationData, CompletionHandler<void(bool)>&& replySender)
+{
+    WebPushDaemon::singleton().injectNotificationClickForTesting(*this, WTF::move(notificationData), WTF::move(replySender));
 }
 
 void PushClientConnection::setServiceWorkerIsBeingInspected(URL&& scopeURL, bool isInspected, CompletionHandler<void()>&& completionHandler)

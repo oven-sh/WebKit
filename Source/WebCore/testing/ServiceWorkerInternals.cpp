@@ -99,9 +99,9 @@ void ServiceWorkerInternals::schedulePushSubscriptionChangeEvent(PushSubscriptio
     std::optional<PushSubscriptionData> oldSubscriptionData;
 
     if (newSubscription)
-        newSubscriptionData = newSubscription->data().isolatedCopy();
+        newSubscriptionData = newSubscription->data();
     if (oldSubscription)
-        oldSubscriptionData = oldSubscription->data().isolatedCopy();
+        oldSubscriptionData = oldSubscription->data();
 
     callOnMainThread([identifier = m_identifier, newSubscriptionData = WTF::move(newSubscriptionData), oldSubscriptionData = WTF::move(oldSubscriptionData)]() mutable {
         SWContextManager::singleton().firePushSubscriptionChangeEvent(identifier, WTF::move(newSubscriptionData), WTF::move(oldSubscriptionData));
@@ -110,7 +110,7 @@ void ServiceWorkerInternals::schedulePushSubscriptionChangeEvent(PushSubscriptio
 
 void ServiceWorkerInternals::waitForFetchEventToFinish(FetchEvent& event, DOMPromiseDeferred<IDLInterface<FetchResponse>>&& promise)
 {
-    event.onResponse([promise = WTF::move(promise), event = Ref { event }] (std::expected<Ref<FetchResponse>, std::optional<ResourceError>>&& result) mutable {
+    event.onResponse([promise = WTF::move(promise), event = Ref { event }](std::expected<Ref<FetchResponse>, std::optional<ResourceError>> result) mutable {
         if (!result.has_value()) {
             String description;
             if (auto& error = result.error())

@@ -196,9 +196,7 @@ class TParseContext : angle::NonCopyable
     const TVariable *getNamedVariable(const TSourceLoc &location,
                                       const ImmutableString &name,
                                       const TSymbol *symbol);
-    TIntermTyped *parseVariableIdentifier(const TSourceLoc &location,
-                                          const ImmutableString &name,
-                                          const TSymbol *symbol);
+    TIntermTyped *parseVariableIdentifier(const TSourceLoc &location, const ImmutableString &name);
 
     // Look at a '.' field selector string and change it into offsets for a vector.
     bool parseVectorFields(const TSourceLoc &line,
@@ -381,8 +379,7 @@ class TParseContext : angle::NonCopyable
     TIntermGlobalQualifierDeclaration *parseGlobalQualifierDeclaration(
         const TTypeQualifierBuilder &typeQualifierBuilder,
         const TSourceLoc &identifierLoc,
-        const ImmutableString &identifier,
-        const TSymbol *symbol);
+        const ImmutableString &identifier);
 
     void parseDeclarator(TPublicType &publicType,
                          const TSourceLoc &identifierLocation,
@@ -431,7 +428,7 @@ class TParseContext : angle::NonCopyable
                                    const ImmutableString &name,
                                    const TSourceLoc &location);
 
-    TFunctionLookup *addNonConstructorFunc(const ImmutableString &name, const TSymbol *symbol);
+    TFunctionLookup *addNonConstructorFunc(const ImmutableString &name);
     TFunctionLookup *addConstructorFunc(const TPublicType &publicType);
 
     TParameter parseParameterDeclarator(const TPublicType &type,
@@ -445,7 +442,7 @@ class TParseContext : angle::NonCopyable
     void parseParameterQualifier(const TSourceLoc &line,
                                  const TTypeQualifierBuilder &typeQualifierBuilder,
                                  TPublicType &type);
-    void addParameter(TFunction *function, TParameter *param);
+    void addParameter(const TSourceLoc &line, TFunction *function, TParameter *param);
 
     TIntermTyped *addIndexExpression(TIntermTyped *baseExpression,
                                      const TSourceLoc &location,
@@ -695,8 +692,10 @@ class TParseContext : angle::NonCopyable
                          GeomTessArray sized,
                          TVariable **variable);
     void addAndCheckVaryings(const TVariable &variable, const TSourceLoc &line);
+    void addAndCheckVertexAttributes(const TVariable &variable, const TSourceLoc &line);
 
     void checkNestingLevel(const TSourceLoc &line);
+    void checkControlFlowMergeBranches(TOperator branchOp, const TSourceLoc &line);
     bool checkCase(const TSourceLoc &line, int64_t caseValue, const char *caseOrDefault);
 
     void checkCanBeDeclaredWithoutInitializer(const TSourceLoc &line,
@@ -707,6 +706,8 @@ class TParseContext : angle::NonCopyable
                                           TType *type);
     bool checkIsValidTypeAndQualifierForArray(const TSourceLoc &indexLocation,
                                               const TPublicType &elementType);
+    bool checkIsNotExternalSamplerArray(const TSourceLoc &indexLocation,
+                                        const TPublicType &elementType);
     // Done for all atomic counter declarations, whether empty or not.
     void atomicCounterQualifierErrorCheck(const TPublicType &publicType,
                                           const TSourceLoc &location);
@@ -790,6 +791,18 @@ class TParseContext : angle::NonCopyable
                                 const ImmutableString &token,
                                 TType *arrayType);
 
+    // Check that a single resource array does not exceed the limit.
+    void checkArraySizeBelowLimit(const TSourceLoc &line,
+                                  const ImmutableString &token,
+                                  const TType &type,
+                                  uint32_t maxLimit,
+                                  const char *errorMessage);
+
+    // Check that the total count of a resource type does not exceed the limit.
+    void checkTotalSamplerCountBelowLimit(const TSourceLoc &line,
+                                          const ImmutableString &token,
+                                          const TType &type);
+
     TIntermTyped *addBinaryMathInternal(TOperator op,
                                         TIntermTyped *left,
                                         TIntermTyped *right,
@@ -851,6 +864,7 @@ class TParseContext : angle::NonCopyable
     void checkFragmentOutputLocations(const TSourceLoc &line, const TVariable *variable);
     void checkVariableLocations(const TSourceLoc &line, const TVariable *variable);
     void postParseValidateFragmentOutputLocations();
+    void postParseSynthesizePrimaryDualSourceFragmentOutput();
 
     void prependPendingStructDeclarations();
 
@@ -989,6 +1003,9 @@ class TParseContext : angle::NonCopyable
 
     // Current count of declared varying components (vertex outputs or fragment inputs).
     unsigned int mNumVaryingComponents;
+    // Current count of declared vertex attribute locations. Only tracked when
+    // mCompileOptions.limitVertexAttributesAtCompileTime is enabled.
+    unsigned int mNumVertexAttributeLocations;
 
     // Keeps track of whether any of the built-ins that can be redeclared (see
     // IsRedeclarableBuiltIn()) has been marked as invariant/precise before the possible
@@ -1024,6 +1041,7 @@ class TParseContext : angle::NonCopyable
     //
     // * That case is within switch, continue is within loop, and break is within loop or switch
     // * That the shader statements don't get too nested (based on `MaxStatementDepth`)
+    // * That control-flow merge points don't exceed `MaxControlFlowMergeBranches` incoming branches
     // * In tessellation control shaders, barrier() cannot be called in divergent control flow.
     // * ESSL 1.0 limits restricts the shape of `for` loops (see Appendix A)
     // * ESSL 1.0 limits array indices to `constant-index-expressions` (see Appendix A)
@@ -1049,8 +1067,14 @@ class TParseContext : angle::NonCopyable
         TBasicType switchType                      = EbtInt;
         static constexpr int64_t kDefaultCaseLabel = std::numeric_limits<int64_t>::max();
         TVector<int64_t> caseLabels;
+
+        // Counts incoming jump branches targeting this loop or switch merge point.
+        uint64_t mergeBranchCount = 0;
+        // Counts `case` and `default` labels in a switch statement.
+        uint64_t caseLabelCount = 0;
     };
     std::vector<ControlFlow> mControlFlow;
+    uint64_t mCurrentFunctionReturnCount;
     // Whether ESSL 1.0 limitations in Appendix A must be enforced.
     bool mValidateESSL100Limitations;
     // Whether the variable is initialized to true, and never modified.  If this is used as a loop
@@ -1122,6 +1146,11 @@ class TParseContext : angle::NonCopyable
     // Track when we add new scope for func body in ESSL 1.00 spec
     bool mFunctionBodyNewScope;
 
+    // Count of resources used by the shader, to validate if they exceed the maximum allowed.
+    // Normally this sort of check is done during link, but some native GL compilers crash before
+    // then.  Currently, only implemented for samplers.
+    angle::base::CheckedNumeric<uint32_t> mTotalSamplerCount;
+
     // Track static usage of samplers with texelFetch.  Such samplers are required to ignore
     // sRGB SKIP_DECODE, and are gathered in a set, namely S.  When a function F is declared, there
     // are four possibilities considered:
@@ -1142,6 +1171,10 @@ class TParseContext : angle::NonCopyable
     // are statically used with texelFetch.
     TUnorderedSet<SamplerAccess> mSamplersStaticallyUsedWithTexelFetch;
     TUnorderedMap<const TFunction *, FunctionSamplerAccess> mFunctionsSamplerAccess;
+
+    // Long names (longer than kESSLMaxIdentifierLength-2), used to implement the
+    // rejectCollidingLongNames feature.
+    TUnorderedSet<TString> mLongNames;
 
     ShShaderOutput mOutputType;
 

@@ -38,7 +38,9 @@
 #include "JSWebXRHitTestSource.h"
 #include "JSWebXRReferenceSpace.h"
 #include "JSWebXRTransientInputHitTestSource.h"
+#include "LocalDOMWindow.h"
 #include "Page.h"
+#include "Performance.h"
 #include "PlatformXR.h"
 #include "SecurityOrigin.h"
 #include "WebCoreOpaqueRoot.h"
@@ -59,6 +61,7 @@
 #include "XRRenderStateInit.h"
 #include "XRSessionEvent.h"
 #include "XRTransientInputHitTestOptionsInit.h"
+#include <wtf/Borrow.h>
 #include <wtf/HashSet.h>
 #include <wtf/RefPtr.h>
 #include <wtf/SystemTracing.h>
@@ -83,13 +86,15 @@ WebXRSession::WebXRSession(Document& document, XRSessionMode mode, PlatformXR::D
     , m_requestedFeatures(WTF::move(requestedFeatures))
     , m_activeRenderState(WebXRRenderState::create(mode))
     , m_viewerReferenceSpace(WebXRReferenceSpace::create(document, *this, XRReferenceSpaceType::Viewer))
-    , m_timeOrigin(MonotonicTime::now())
     , m_views(device.views(mode).map([](auto& viewData) {
         return View { viewData, UnderlyingView::create() };
     }))
 {
     device.setTrackingAndRenderingClient(*this);
-    device.initializeTrackingAndRendering(document.securityOrigin().data(), mode, m_requestedFeatures, std::nullopt);
+    if (!isImmersive(mode) || !m_requestedFeatures.contains(PlatformXR::SessionFeature::WebGPU)) {
+        m_hasInitializedTrackingAndRendering = true;
+        device.initializeTrackingAndRendering(document.securityOrigin().data(), mode, m_requestedFeatures, std::nullopt);
+    }
 
     // https://immersive-web.github.io/webxr/#ref-for-dom-xrreferencespacetype-viewer%E2%91%A2
     // Every session MUST support viewer XRReferenceSpaces.
@@ -136,7 +141,7 @@ const WebXRRenderState& WebXRSession::renderState() const
 const Vector<String> WebXRSession::enabledFeatures() const
 {
     Vector<String> enabledFeatureArray;
-    for (const auto& feature : m_requestedFeatures) {
+    for (const auto& feature : borrow(m_requestedFeatures)) {
         String sessionFeature = PlatformXR::sessionFeatureDescriptor(feature);
         if (sessionFeature != ""_s)
             enabledFeatureArray.append(WTF::move(sessionFeature));
@@ -205,7 +210,7 @@ ExceptionOr<void> WebXRSession::updateRenderState(const XRRenderStateInit& newSt
     // https://www.w3.org/TR/webxrlayers-1/#updaterenderstatechanges
 #if ENABLE(WEBXR_LAYERS)
     else if (newState.layers) {
-        for (auto& layer : *newState.layers) {
+        for (Ref layer : borrow(*newState.layers)) {
             if (layer->isDestroyed())
                 return Exception { ExceptionCode::InvalidStateError, "Cannot set a destroyed layer in the layers list."_s };
         }
@@ -226,10 +231,10 @@ ExceptionOr<void> WebXRSession::updateRenderState(const XRRenderStateInit& newSt
             if (i != newState.layers->reverseFind(layer))
                 return Exception { ExceptionCode::TypeError, "Cannot set the same XRLayer instance multiple times in the layers array."_s };
 
-            if (auto* compositionLayer = dynamicDowncast<XRCompositionLayer>(layer); compositionLayer && compositionLayer->session() != this)
+            if (RefPtr compositionLayer = dynamicDowncast<XRCompositionLayer>(layer); compositionLayer && compositionLayer->session() != this)
                 return Exception { ExceptionCode::TypeError, "XRCompositionLayer's session does not match the XRSession."_s };
 
-            if (auto* webGLLayer = dynamicDowncast<WebXRWebGLLayer>(layer); webGLLayer && webGLLayer->session() != this)
+            if (RefPtr webGLLayer = dynamicDowncast<WebXRWebGLLayer>(layer); webGLLayer && webGLLayer->session() != this)
                 return Exception { ExceptionCode::TypeError, "XRWebGLLayer's session does not match the XRSession."_s };
         }
 
@@ -304,27 +309,49 @@ void WebXRSession::requestReferenceSpace(XRReferenceSpaceType type, RequestRefer
             return;
         }
         // 2.2. Set up any platform resources required to track reference spaces of type type.
-        if (RefPtr device = protectedThis->m_device)
+        RefPtr device = protectedThis->m_device;
+        if (device)
             device->initializeReferenceSpace(type);
 
-        // 2.3. Queue a task to run the following steps:
-        queueTaskKeepingObjectAlive(*protectedThis, TaskSource::WebXR, [type, promise = WTF::move(promise)](auto& session) mutable {
-            if (!session.scriptExecutionContext()) {
-                promise.reject(Exception { ExceptionCode::InvalidStateError });
-                return;
-            }
-            Ref document = downcast<Document>(*session.scriptExecutionContext());
-            // 2.4. Create a reference space, referenceSpace, with type and session.
-            // https://immersive-web.github.io/webxr/#create-a-reference-space
-            RefPtr<WebXRReferenceSpace> referenceSpace;
-            if (type == XRReferenceSpaceType::BoundedFloor)
-                referenceSpace = WebXRBoundedReferenceSpace::create(document, session, type);
-            else
-                referenceSpace = WebXRReferenceSpace::create(document, session, type);
+        auto completeRequest = [type, promise = WTF::move(promise)](WebXRSession& session, bool initialized) mutable {
+            // 2.3. Queue a task to run the following steps:
+            queueTaskKeepingObjectAlive(session, TaskSource::WebXR, [type, initialized, promise = WTF::move(promise)](auto& session) mutable {
+                if (!initialized || !session.scriptExecutionContext()) {
+                    promise.reject(Exception { ExceptionCode::InvalidStateError });
+                    return;
+                }
+                Ref document = downcast<Document>(*session.scriptExecutionContext());
+                // 2.4. Create a reference space, referenceSpace, with type and session.
+                // https://immersive-web.github.io/webxr/#create-a-reference-space
+                RefPtr<WebXRReferenceSpace> referenceSpace;
+                if (type == XRReferenceSpaceType::BoundedFloor)
+                    referenceSpace = WebXRBoundedReferenceSpace::create(document, session, type);
+                else
+                    referenceSpace = WebXRReferenceSpace::create(document, session, type);
 
-            // 2.5. Resolve promise with referenceSpace.
-            promise.resolve(referenceSpace.releaseNonNull());
-        });
+                // 2.5. Resolve promise with referenceSpace.
+                promise.resolve(referenceSpace.releaseNonNull());
+            });
+        };
+
+        // WebGPU sessions defer compositor setup until XRGPUBinding.createProjectionLayer() supplies
+        // the layer formats. Wait for the swapchain dimensions before resolving so callers that read
+        // XRProjectionLayer.textureWidth/textureHeight right after awaiting requestReferenceSpace()
+        // do not observe zeros.
+        if (isImmersive(protectedThis->m_mode)
+            && protectedThis->m_requestedFeatures.contains(PlatformXR::SessionFeature::WebGPU)
+            && protectedThis->m_hasInitializedTrackingAndRendering
+            && !protectedThis->m_initialRenderingDimensions
+            && device
+            && device->supportsRenderingInitializationNotification()) {
+            protectedThis->whenRenderingInitialized([weakThis = WeakPtr { *protectedThis }, completeRequest = WTF::move(completeRequest)](bool initialized) mutable {
+                if (RefPtr session = weakThis)
+                    completeRequest(*session, initialized);
+            });
+            return;
+        }
+
+        completeRequest(*protectedThis, true);
     });
 }
 
@@ -468,7 +495,7 @@ void WebXRSession::shutdown(InitiatedBySystem initiatedBySystem)
 
     // If device will not report shutdown completion via the TrackingAndRenderingClient,
     // complete the shutdown cleanup here.
-    if (!device || !device->supportsSessionShutdownNotification())
+    if (!device || !device->supportsSessionShutdownNotification() || !m_hasInitializedTrackingAndRendering)
         didCompleteShutdown();
 }
 
@@ -542,7 +569,7 @@ void WebXRSession::sessionDidInitializeInputSources(Vector<PlatformXR::FrameData
         //  2. Let sources be any existing input sources attached to session.
         //  3. If sources is non-empty, perform the following steps:
         if (!inputSources.isEmpty()) {
-            auto timestamp = (MonotonicTime::now() - session.m_timeOrigin).milliseconds();
+            auto timestamp = MonotonicTime::now();
             //  3.1. Set session's list of active XR input sources to sources.
             //  3.2. Fire an XRInputSourcesChangeEvent named inputsourceschange on session with added set to sources.
             //  Note: 3.1 and 3.2 steps are handled inside the update() call.
@@ -581,7 +608,7 @@ void WebXRSession::sessionDidInitializeRendering(uint32_t width, uint32_t height
         callback(true);
 }
 
-void WebXRSession::whenRenderingInitialized(CompletionHandler<void(bool)>&& callback)
+void WebXRSession::whenRenderingInitialized(Function<void(bool)>&& callback)
 {
     if (m_initialRenderingDimensions) {
         callback(true);
@@ -677,6 +704,13 @@ void WebXRSession::minimalUpdateRendering()
     }
 }
 
+DOMHighResTimeStamp WebXRSession::relativeTimeFromTimeOrigin(MonotonicTime time) const
+{
+    RefPtr document = downcast<Document>(scriptExecutionContext());
+    RefPtr window = document ? document->window() : nullptr;
+    return window ? protect(window->performance())->relativeTimeFromTimeOriginInReducedResolution(time) : 0;
+}
+
 // https://immersive-web.github.io/webxr/#should-be-rendered
 bool WebXRSession::frameShouldBeRendered() const
 {
@@ -695,7 +729,7 @@ void WebXRSession::requestFrameIfNeeded()
 {
     RELEASE_ASSERT(isMainThread());
 
-    if (m_ended)
+    if (m_ended || !m_hasInitializedTrackingAndRendering)
         return;
 
     if (m_visibilityState == XRVisibilityState::Hidden)
@@ -824,7 +858,8 @@ void WebXRSession::onFrame(PlatformXR::FrameData&& frameData)
 
         session.m_frameData = WTF::move(frameData);
         //  1.Let now be the current high resolution time.
-        auto now = (MonotonicTime::now() - session.m_timeOrigin).milliseconds();
+        auto now = MonotonicTime::now();
+        auto nowTimestamp = session.relativeTimeFromTimeOrigin(now);
 
         Ref frame = WebXRFrame::create(session, WebXRFrame::IsAnimationFrame::Yes);
         //  2.Let frame be session’s animation frame.
@@ -846,7 +881,7 @@ void WebXRSession::onFrame(PlatformXR::FrameData&& frameData)
 #endif
 
 #if ENABLE(WEBXR_PLANE_DETECTION)
-        session.updateDetectedPlanes(now);
+        session.updateDetectedPlanes(nowTimestamp);
 #endif
 
         // 6. If the frame should be rendered for session:
@@ -885,7 +920,7 @@ void WebXRSession::onFrame(PlatformXR::FrameData&& frameData)
                     continue;
                 callback->setFiredOrCancelled();
                 //  6.7.Invoke the Web IDL callback function for entry, passing now and frame as the arguments
-                callback->invoke(now, frame.get());
+                callback->invoke(nowTimestamp, frame.get());
 
                 //  6.8.If an exception is thrown, report the exception.
             }
@@ -1071,10 +1106,16 @@ ExceptionOr<void> WebXRSession::cancelTransientInputHitTestSource(PlatformXR::Tr
 
 void WebXRSession::initializeTrackingAndRendering(std::optional<XRCanvasConfiguration>&& init)
 {
+    if (m_hasInitializedTrackingAndRendering || m_ended)
+        return;
+    m_hasInitializedTrackingAndRendering = true;
+
     RefPtr document = downcast<Document>(scriptExecutionContext());
     RefPtr device = this->device();
     if (document && device)
         device->initializeTrackingAndRendering(document->securityOrigin().data(), m_mode, m_requestedFeatures, WTF::move(init));
+
+    requestFrameIfNeeded();
 }
 
 void WebXRSession::visibilityStateChanged()

@@ -47,6 +47,7 @@
 #include <JavaScriptCore/Weak.h>
 #include <WebCore/AutomationInstrumentation.h>
 #include <WebCore/ScriptExecutionContextIdentifier.h>
+#include <wtf/WeakHashSet.h>
 #endif
 
 namespace JSC {
@@ -58,9 +59,11 @@ struct Cookie;
 class AccessibilityObject;
 class Element;
 class HTMLInputElement;
+class LocalDOMWindow;
 class LocalFrame;
 class Node;
 class ShareableBitmapHandle;
+class WeakPtrImplWithEventTargetData;
 }
 
 namespace WebKit {
@@ -86,6 +89,9 @@ public:
 
     void didClearWindowObjectForFrame(WebFrame&);
     void willDestroyGlobalObjectForFrame(WebCore::FrameIdentifier);
+#if ENABLE(WEBDRIVER_BIDI)
+    void runPreloadScriptsForFrame(WebFrame&);
+#endif
 
     struct JSCallbackIdentifierType { };
     using JSCallbackIdentifier = ObjectIdentifier<JSCallbackIdentifierType>;
@@ -97,6 +103,11 @@ public:
     bool isKnownReference(WebCore::FrameIdentifier, const String& nodeHandle);
     void addKnownReference(WebCore::FrameIdentifier, const String& nodeHandle);
 
+#if ENABLE(WEBDRIVER_BIDI)
+    // Whether a BiDi session is subscribed to a network event, so loads of pages controlled by automation are reported.
+    bool networkEventsEnabled() const { return m_networkEventsEnabled; }
+#endif
+
 private:
     explicit WebAutomationSessionProxy(const String& sessionIdentifier);
     JSObjectRef scriptObject(JSGlobalContextRef);
@@ -104,6 +115,7 @@ private:
     JSObjectRef scriptObjectForFrame(WebFrame&);
     std::expected<Ref<WebCore::Element>, String> elementForNodeHandle(WebFrame&, const String&);
     RefPtr<WebCore::Node> nodeForNodeHandle(WebFrame&, const String&);
+    String nodeHandleForNode(WebFrame&, WebCore::Node&);
     std::expected<Ref<WebCore::HTMLInputElement>, String> fileInputForBidi(WebCore::PageIdentifier, std::optional<WebCore::FrameIdentifier>, const String& nodeHandle, uint64_t fileCount);
     static String errorTypeFromJavaScriptExceptionName(const String& exceptionName);
     WebCore::AccessibilityObject* getAccessibilityObjectForNode(WebCore::PageIdentifier, std::optional<WebCore::FrameIdentifier>, const String& nodeHandle, String& error);
@@ -120,6 +132,7 @@ private:
     void evaluateBidiScript(WebCore::PageIdentifier, std::optional<WebCore::FrameIdentifier>, const String& expression, bool awaitPromise, std::optional<double> maxObjectDepth, std::optional<double> maxDomDepth, const String& includeShadowTree, BidiScriptResultOwnership, bool userActivation, std::optional<double> callbackTimeout, CompletionHandler<void(String&&, std::optional<RealmIdentifier>, String&&)>&&);
     void releaseBidiHandles(WebCore::PageIdentifier, std::optional<WebCore::FrameIdentifier>, std::optional<RealmIdentifier> expectedRealmIdentifier, Vector<String>&& handles, CompletionHandler<void(std::expected<void, String>&&)>&&);
     void evaluateBidiCallFunction(WebCore::PageIdentifier, std::optional<WebCore::FrameIdentifier>, std::optional<RealmIdentifier>, const String& functionDeclaration, const Vector<String>& arguments, std::optional<String> thisValue, bool awaitPromise, std::optional<double> maxObjectDepth, std::optional<double> maxDomDepth, const String& includeShadowTree, bool userActivation, std::optional<double> callbackTimeout, CompletionHandler<void(String&&, std::optional<RealmIdentifier>, String&&)>&&);
+    void nodeHandleForActiveFileChooser(WebCore::PageIdentifier, WebCore::FrameIdentifier, CompletionHandler<void(std::optional<String>&&)>&&);
 #endif
     void resolveChildFrameWithOrdinal(WebCore::PageIdentifier, std::optional<WebCore::FrameIdentifier>, uint32_t ordinal, CompletionHandler<void(std::optional<String>, std::optional<WebCore::FrameIdentifier>)>&&);
     void resolveChildFrameWithNodeHandle(WebCore::PageIdentifier, std::optional<WebCore::FrameIdentifier>, const String& nodeHandle, CompletionHandler<void(std::optional<String>, std::optional<WebCore::FrameIdentifier>)>&&);
@@ -142,6 +155,9 @@ private:
     void deleteCookie(WebCore::PageIdentifier, std::optional<WebCore::FrameIdentifier>, const String& cookieName, CompletionHandler<void(std::optional<String>)>&&);
 
 #if ENABLE(WEBDRIVER_BIDI)
+    static JSValueRef createBidiChannel(JSContextRef, JSObjectRef, JSObjectRef, size_t, const JSValueRef[], JSValueRef*);
+    void sendBidiScriptMessage(JSGlobalContextRef, WebCore::FrameIdentifier, RealmIdentifier, const String& channel, bool rootOwnership, JSObjectRef serializer, JSValueRef message, JSValueRef* exception);
+    void runPreloadScript(WebFrame&, const String& functionDeclaration);
     std::optional<RealmIdentifier> realmIdentifierForFrame(WebCore::LocalFrame&) const;
     std::optional<RealmIdentifier> ensureRealmForFrame(WebCore::LocalFrame&);
     void removeRealm(WebCore::FrameIdentifier);
@@ -156,6 +172,7 @@ private:
     void reloadFrame(WebCore::FrameIdentifier, OptionSet<WebCore::ReloadOption>);
     void rectForBidiScreenshot(WebCore::PageIdentifier, std::optional<WebCore::FrameIdentifier>, bool documentOrigin, std::optional<WebCore::FloatRect>&& clip, std::optional<double>&& maxWidth, std::optional<double>&& maxHeight, CompletionHandler<void(std::optional<String>, WebCore::IntRect&&, WebCore::IntSize&&)>&&);
     void setLogEntriesEnabled(bool enabled) { m_logEntriesEnabled = enabled; }
+    void setNetworkEventsEnabled(bool enabled) { m_networkEventsEnabled = enabled; }
 #endif
 
     String m_sessionIdentifier;
@@ -174,6 +191,8 @@ private:
     // the UI-process copy.
     HashMap<WebCore::FrameIdentifier, ListHashSet<String>> m_knownReferences;
 #if ENABLE(WEBDRIVER_BIDI)
+    WeakHashSet<WebCore::LocalDOMWindow, WebCore::WeakPtrImplWithEventTargetData> m_windowsWithPreloadsRun;
+
     struct DedicatedWorkerRealmInfo {
         RealmIdentifier realmIdentifier { WTF::HashTraits<RealmIdentifier>::emptyValue() };
         RealmIdentifier ownerRealmIdentifier { WTF::HashTraits<RealmIdentifier>::emptyValue() };
@@ -198,6 +217,7 @@ private:
     // arguments runs page getters, so it only happens when someone listens.
     bool m_logEntriesEnabled { false };
     bool m_isSerializingConsoleArguments { false };
+    bool m_networkEventsEnabled { false };
 #endif
 };
 

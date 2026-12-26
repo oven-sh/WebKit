@@ -33,20 +33,14 @@
 #include "Document.h"
 #include "FixedTableLayout.h"
 #include "HitTestResult.h"
-#include "HTMLNames.h"
-#include "HTMLTableElement.h"
-#include "InlineIteratorInlineBox.h"
 #include "LayoutRepainter.h"
 #include "LocalFrameView.h"
-#include "RenderBlockFlow.h"
 #include "RenderBlockInlines.h"
 #include "RenderBoxInlines.h"
 #include "RenderChildIterator.h"
-#include "RenderDescendantIterator.h"
 #include "RenderElementInlines.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderFlexibleBox.h"
-#include "RenderIterator.h"
 #include "RenderLayer.h"
 #include "RenderLayoutState.h"
 #include "RenderObjectInlines.h"
@@ -56,7 +50,6 @@
 #include "RenderTableInlines.h"
 #include "RenderTableRowInlines.h"
 #include "RenderTableSectionInlines.h"
-#include "RenderTreeBuilder.h"
 #include "RenderView.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
@@ -69,8 +62,6 @@
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
-
-using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderTable);
 
@@ -121,44 +112,9 @@ bool RenderTable::collapseBorders() const
     return style().borderCollapse() == BorderCollapse::Collapse;
 }
 
-void RenderTable::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
+void RenderTable::setTableLayout(std::unique_ptr<TableLayout>&& tableLayout)
 {
-    RenderBlock::styleDidChange(diff, oldStyle);
-    propagateStyleToAnonymousChildren(StylePropagationType::AllChildren);
-
-    bool oldFixedTableLayout = oldStyle && oldStyle->isFixedTableLayout();
-
-    auto zoom = style().usedZoomForLength();
-
-    // In the collapsed border model, there is no cell spacing.
-    m_hSpacing = collapseBorders() ? 0 : Style::evaluate<float>(style().borderHorizontalSpacing(), zoom);
-    m_vSpacing = collapseBorders() ? 0 : Style::evaluate<float>(style().borderVerticalSpacing(), zoom);
-    ASSERT(m_hSpacing >= 0);
-    ASSERT(m_vSpacing >= 0);
-
-    if (!m_tableLayout || style().isFixedTableLayout() != oldFixedTableLayout) {
-        // According to the CSS2 spec, you only use fixed table layout if an explicit width is specified on the table. Auto width implies auto table layout.
-        if (style().isFixedTableLayout())
-            m_tableLayout = makeUnique<FixedTableLayout>(this);
-        else {
-            auto invalidateAllTableCellsContentLogicalWidths = [&] {
-                if (!m_tableLayout)
-                    return;
-                // Fixed table layout sets min/max preferred widths to clean without actually computing them (see FixedTableLayout::calcWidthArray).
-                for (CheckedRef section : childrenOfType<RenderTableSection>(*this)) {
-                    for (CheckedPtr row = section->firstRow(); row; row = row->nextRow()) {
-                        for (CheckedPtr cell = row->firstCell(); cell; cell = cell->nextCell())
-                            cell->invalidateContentLogicalWidths();
-                    }
-                }
-            };
-            invalidateAllTableCellsContentLogicalWidths();
-            m_tableLayout = makeUnique<AutoTableLayout>(this);
-        }
-    }
-
-    if (oldStyle)
-        invalidateCollapsedBordersAfterStyleChangeIfNeeded(*oldStyle, protect(style()));
+    m_tableLayout = WTF::move(tableLayout);
 }
 
 static inline void resetSectionPointerIfNotBefore(SingleThreadWeakPtr<RenderTableSection>& section, RenderObject* before)
@@ -281,8 +237,8 @@ void RenderTable::updateLogicalWidth()
         setLogicalWidth(convertStyleLogicalWidthToComputedWidth(styleLogicalWidth, containerWidthInInlineDirection));
     else {
         // Subtract out any fixed margins from our available width for auto width tables.
-        auto marginStart = usedStyle().marginStart(availableLogicalWidth).value_or(0_lu);
-        auto marginEnd = usedStyle().marginEnd(availableLogicalWidth).value_or(0_lu);
+        auto marginStart = usedStyle().marginStart(availableLogicalWidth).valueOrZero();
+        auto marginEnd = usedStyle().marginEnd(availableLogicalWidth).valueOrZero();
         auto marginTotal = marginStart + marginEnd;
 
         // Subtract out our margins to get the available content width.
@@ -332,8 +288,8 @@ void RenderTable::updateLogicalWidth()
         setMarginStart(marginValues.start);
         setMarginEnd(marginValues.end);
     } else {
-        setMarginStart(usedStyle().marginStart(availableLogicalWidth).value_or(0_lu));
-        setMarginEnd(usedStyle().marginEnd(availableLogicalWidth).value_or(0_lu));
+        setMarginStart(usedStyle().marginStart(availableLogicalWidth).valueOrZero());
+        setMarginEnd(usedStyle().marginEnd(availableLogicalWidth).valueOrZero());
     }
 }
 
@@ -348,11 +304,9 @@ template<typename SizeType> LayoutUnit RenderTable::convertStyleLogicalWidthToCo
     if (styleLogicalWidth.isStretchFunction())
         return adjustBorderBoxLogicalWidthForBoxSizing(styleLogicalWidth, Style::evaluateMinimum<LayoutUnit>(styleLogicalWidth, availableWidth, style().usedZoomForLength()), containingBlockLogicalWidthForBoxSizing(styleLogicalWidth));
 
-    // HTML tables' width styles already include borders and padding, but CSS tables' width styles do not.
     LayoutUnit borders;
-    bool isCSSTable = !is<HTMLTableElement>(element());
-    if (isCSSTable && styleLogicalWidth.isSpecified() && styleLogicalWidth.isPossiblyPositive() && style().boxSizing() == BoxSizing::ContentBox)
-        borders = borderStart() + borderEnd() + (collapseBorders() ? 0_lu : paddingStart() + paddingEnd());
+    if (styleLogicalWidth.isSpecified() && styleLogicalWidth.isPossiblyPositive())
+        borders = borderAndPaddingLogicalWidthForContentBoxSizing();
 
     return Style::evaluateMinimum<LayoutUnit>(styleLogicalWidth, availableWidth, style().usedZoomForLength()) + borders;
 }
@@ -375,10 +329,8 @@ template<typename SizeType> LayoutUnit RenderTable::convertStyleLogicalHeightToC
 
     return WTF::switchOn(styleLogicalHeight,
         [&](const typename SizeType::Fixed& fixedStyleLogicalHeight) {
-            // HTML tables size as though CSS height includes border/padding, CSS tables do not.
             LayoutUnit borders;
-            // FIXME: We cannot apply box-sizing: content-box on <table> which other browsers allow.
-            if (is<HTMLTableElement>(checkedThis->element()) || checkedThis->style().boxSizing() == BoxSizing::BorderBox)
+            if (checkedThis->style().boxSizing() == BoxSizing::BorderBox)
                 borders = borderAndPadding;
             return Style::evaluate<LayoutUnit>(fixedStyleLogicalHeight, checkedThis->style().usedZoomForLength()) - borders;
         },
@@ -619,13 +571,16 @@ void RenderTable::layout()
         }
 
         auto& logicalHeightLength = style().logicalHeight();
+        auto overridingLogicalHeight = this->overridingBorderBoxLogicalHeight();
+        // While the flex container measures the table's content, the specified height is not content (like a percentage height isn't).
+        bool flexContainerSizesLogicalHeight = isFlexItem() && (overridingLogicalHeight || view().frameView().layoutContext().isPercentHeightResolveDisabledFor(*this));
         if (!isOutOfFlowPositioned() && shouldComputeLogicalHeightFromAspectRatio()) {
             auto borderBoxLogicalHeight = blockSizeFromAspectRatio(horizontalBorderAndPaddingExtent(), verticalBorderAndPaddingExtent(), style().logicalAspectRatio(), style().boxSizingForAspectRatio(), logicalWidth(), style().aspectRatio(), false);
             computedLogicalHeight = borderBoxLogicalHeight - (borderAndPaddingBefore + borderAndPaddingAfter);
-        } else if (!isOutOfFlowPositioned() && (logicalHeightLength.isIntrinsicOrStretch() || (logicalHeightLength.isSpecified() && logicalHeightLength.isPossiblyPositive())))
+        } else if (!isOutOfFlowPositioned() && !flexContainerSizesLogicalHeight && (logicalHeightLength.isIntrinsicOrStretch() || (logicalHeightLength.isSpecified() && logicalHeightLength.isPossiblyPositive())))
             computedLogicalHeight = convertStyleLogicalHeightToComputedHeight(logicalHeightLength);
 
-        if (auto overridingLogicalHeight = this->overridingBorderBoxLogicalHeight())
+        if (overridingLogicalHeight)
             computedLogicalHeight = std::max(computedLogicalHeight, *overridingLogicalHeight - (borderAndPaddingBefore + borderAndPaddingAfter) - sumCaptionsLogicalHeight());
 
         if (!shouldIgnoreLogicalMinMaxHeightSizes()) {
@@ -649,12 +604,12 @@ void RenderTable::layout()
         for (CheckedPtr section = topSection(); section; section = sectionBelow(section))
             section->layoutRows();
 
-        if (!topSection() && computedLogicalHeight > totalSectionLogicalHeight && !document().inQuirksMode()) {
+        if (!topSection() && computedLogicalHeight > totalSectionLogicalHeight && !documentState().inQuirksMode()) {
             // Completely empty tables (with no sections or anything) should at least honor their
             // overriding or specified height in strict mode, but this value will not be cached.
             shouldCacheContentLogicalHeightForFlexItem = false;
             auto tableLogicalHeight = [&] {
-                if (auto overridingLogicalHeight = this->overridingBorderBoxLogicalHeight())
+                if (overridingLogicalHeight)
                     return *overridingLogicalHeight - borderAndPaddingAfter;
                 return logicalHeight() + computedLogicalHeight;
             };
@@ -788,7 +743,7 @@ void RenderTable::invalidateCollapsedBorders(RenderTableCell* cellWithStyleChang
 }
 
 // Collect all the unique border values that we want to paint in a sorted list.
-void RenderTable::recalcCollapsedBorders()
+void RenderTable::recalcCollapsedBordersForPainting() const
 {
     if (m_collapsedBordersValid)
         return;
@@ -845,7 +800,7 @@ void RenderTable::addOverflowFromInFlowChildren(OptionSet<ComputeOverflowOptions
         addOverflowFromContainedBox(*section);
 }
 
-void RenderTable::adjustBorderBoxRectForPainting(LayoutRect& rect)
+void RenderTable::adjustBorderBoxRectForPainting(LayoutRect& rect) const
 {
     for (auto& caption : m_captions) {
         auto captionLogicalHeightInTableWritingMode = captionLogicalHeight(*protect(caption.get()), writingMode());
@@ -1231,7 +1186,7 @@ LayoutUnit RenderTable::borderStart() const
     const BorderValue& tableStartBorder = style().borderStart();
     if (tableStartBorder.hasHiddenStyle())
         return 0;
-    auto deviceScaleFactor = document().deviceScaleFactor();
+    auto deviceScaleFactor = documentState().deviceScaleFactor;
     if (tableStartBorder.hasVisibleStyle())
         borderWidth = Style::evaluate<float>(tableStartBorder.width, style().usedZoomForLength(), deviceScaleFactor);
 
@@ -1287,7 +1242,7 @@ LayoutUnit RenderTable::borderEnd() const
     const BorderValue& tableEndBorder = style().borderEnd();
     if (tableEndBorder.hasHiddenStyle())
         return 0;
-    auto deviceScaleFactor = document().deviceScaleFactor();
+    auto deviceScaleFactor = documentState().deviceScaleFactor;
     if (tableEndBorder.hasVisibleStyle())
         borderWidth = Style::evaluate<float>(tableEndBorder.width, style().usedZoomForLength(), deviceScaleFactor);
 
@@ -1368,7 +1323,7 @@ LayoutUnit RenderTable::outerBorderBefore() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = document().deviceScaleFactor();
+        auto deviceScaleFactor = documentState().deviceScaleFactor;
         LayoutUnit collapsedBorderWidth = std::max(borderWidth, LayoutUnit(Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor) / 2));
         borderWidth = floorToDevicePixel(collapsedBorderWidth, deviceScaleFactor);
     }
@@ -1391,7 +1346,7 @@ LayoutUnit RenderTable::outerBorderAfter() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = document().deviceScaleFactor();
+        auto deviceScaleFactor = documentState().deviceScaleFactor;
         LayoutUnit collapsedBorderWidth = std::max(borderWidth, LayoutUnit((Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor) + (1 / deviceScaleFactor)) / 2));
         borderWidth = floorToDevicePixel(collapsedBorderWidth, deviceScaleFactor);
     }
@@ -1407,7 +1362,7 @@ LayoutUnit RenderTable::outerBorderStart() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = document().deviceScaleFactor();
+        auto deviceScaleFactor = documentState().deviceScaleFactor;
         return CollapsedBorderValue::adjustedCollapsedBorderWidth(Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor), deviceScaleFactor, writingMode().isInlineFlipped());
     }
 
@@ -1436,7 +1391,7 @@ LayoutUnit RenderTable::outerBorderEnd() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = document().deviceScaleFactor();
+        auto deviceScaleFactor = documentState().deviceScaleFactor;
         return CollapsedBorderValue::adjustedCollapsedBorderWidth(Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor), deviceScaleFactor, !writingMode().isInlineFlipped());
     }
 

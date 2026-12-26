@@ -30,6 +30,7 @@
 #import "Page.h"
 
 #import "DocumentLoader.h"
+#import "FontCacheCoreText.h"
 #import "FrameLoader.h"
 #import "FrameTree.h"
 #import "LocalFrame.h"
@@ -39,6 +40,9 @@
 #import "SVGDocument.h"
 #import "SVGElementTypeHelpers.h"
 #import <pal/Logging.h>
+#import <pal/cocoa/SPIConstants.h>
+#import <wtf/MainThread.h>
+#import <wtf/cf/NotificationCenterCF.h>
 
 #if PLATFORM(IOS_FAMILY)
 #import "WebCoreThreadInternal.h"
@@ -50,10 +54,32 @@ namespace WebCore {
 static void printScrollingStateTree()
 {
     Page::forEachPage([](Page& page) {
-        SAFE_WTFLOGALWAYS("Scrolling state tree for page %p:\n%s", &page, makeUTF8CString(page.scrollingStateTreeAsText()));
+        SAFE_WTFLOGALWAYS("Scrolling state tree for page %p:\n%s", &page, page.scrollingStateTreeAsText());
     });
 }
 #endif // ENABLE(TREE_DEBUGGING)
+
+static void fontEnvironmentChangedNotificationCallback(CFNotificationCenterRef, void*, CFStringRef, const void*, CFDictionaryRef)
+{
+    ensureOnMainThread([] {
+        Page::invalidateAllFontCaches();
+    });
+}
+
+static void registerForFontEnvironmentChangedNotifications()
+{
+    auto localCenter = CFNotificationCenterGetLocalCenterSingleton();
+    CFNotificationCenterAddObserver(localCenter, nullptr, &fontEnvironmentChangedNotificationCallback, kCTFontManagerRegisteredFontsChangedNotification, nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
+#if PLATFORM(IOS_FAMILY)
+    CFNotificationCenterAddObserver(localCenter, nullptr, &fontEnvironmentChangedNotificationCallback, protect(getUIContentSizeCategoryDidChangeNotificationName()).get(), nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
+#endif
+    CFNotificationCenterAddObserver(localCenter, nullptr, &fontEnvironmentChangedNotificationCallback, PAL::kAXSEnhanceTextLegibilityChangedNotification, nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
+#if PLATFORM(MAC)
+    CFNotificationCenterAddObserver(localCenter, nullptr, &fontEnvironmentChangedNotificationCallback, kCFLocaleCurrentLocaleDidChangeNotification, nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
+#else
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenterSingleton(), nullptr, &fontEnvironmentChangedNotificationCallback, CFSTR("com.apple.language.changed"), nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
+#endif
+}
 
 void Page::platformInitialize()
 {
@@ -65,6 +91,8 @@ void Page::platformInitialize()
 
     static std::once_flag onceFlag;
     std::call_once(onceFlag, [] {
+        registerForFontEnvironmentChangedNotifications();
+
 #if ENABLE(TREE_DEBUGGING)
         PAL::registerNotifyCallback("com.apple.WebKit.dumpAccessibilityTreeToStderr"_s, printAccessibilityTreeForLiveDocuments);
         PAL::registerNotifyCallback("com.apple.WebKit.dumpAccessibilityTreeToStderrAfterDelay"_s, printAccessibilityTreeForLiveDocumentsAfterDelay);
@@ -87,20 +115,21 @@ void Page::platformInitialize()
                 RefPtr localTopDocument = page.localTopDocument();
                 if (!localTopDocument)
                     return;
-                SAFE_WTFLOGALWAYS("Page %p with main document %p %s", &page, localTopDocument.get(), localTopDocument ? makeUTF8CString(localTopDocument->url().string()) : ""_s);
+                SAFE_WTFLOGALWAYS("Page %p with main document %p %s", &page, localTopDocument.get(), localTopDocument ? protect(localTopDocument->url().string()) : ""_si);
             });
 
             WTFLogAlways("%u live documents:", Document::allDocuments().size());
             for (auto& document : Document::allDocuments()) {
                 auto documentType = is<SVGDocument>(document.get()) ? "SVGDocument"_s : "Document"_s;
-                SAFE_WTFLOGALWAYS("%s %p %" PRIu64 "-%s (refCount %d, referencingNodeCount %d) %s", documentType, document.ptr(), document->identifier().processIdentifier().toUInt64(), makeUTF8CString(document->identifier().toString()), document->refCount(), document->referencingNodeCount(), makeUTF8CString(document->url().string()));
+                SAFE_WTFLOGALWAYS("%s %p %" PRIu64 "-%s (refCount %d, referencingNodeCount %d) %s", documentType, document.ptr(), document->identifier().processIdentifier().toUInt64(), document->identifier().toString(), document->refCount(), document->referencingNodeCount(), document->url());
             }
         });
     });
 }
 
-void Page::addSchedulePair(Ref<SchedulePair>&& pair)
+void Page::addSchedulePair(Ref<SchedulePair>&& pairMoveIn)
 {
+    const Ref pair = WTF::move(pairMoveIn);
     if (!m_scheduledRunLoopPairs)
         lazyInitialize(m_scheduledRunLoopPairs, makeUnique<SchedulePairHashSet>());
     m_scheduledRunLoopPairs->add(pair.get());
@@ -118,8 +147,9 @@ void Page::addSchedulePair(Ref<SchedulePair>&& pair)
     // FIXME: make SharedTimerMac use these SchedulePairs.
 }
 
-void Page::removeSchedulePair(Ref<SchedulePair>&& pair)
+void Page::removeSchedulePair(Ref<SchedulePair>&& pairMoveIn)
 {
+    const Ref pair = WTF::move(pairMoveIn);
     ASSERT(m_scheduledRunLoopPairs);
     if (!m_scheduledRunLoopPairs)
         return;
