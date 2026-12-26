@@ -10285,6 +10285,15 @@ static void testMove64ToDoubleRepeated32BitPatternBug()
     testPattern(0xfffffffefffffffeULL); // Repeated -2 (as uint32)
 }
 
+// The two 64-bit halves a function returns in returnValueGPR and
+// returnValueGPR2.  Not std::pair, which an ABI may return in memory: libc++
+// with _LIBCPP_DEPRECATED_ABI_DISABLE_PAIR_TRIVIAL_COPY_CTOR, as on FreeBSD,
+// gives it a non-trivial copy constructor.
+struct UInt64Pair {
+    uint64_t low;
+    uint64_t high;
+};
+
 static void testMove128ToVectorMovi()
 {
     auto testPattern = [&](v128_t pattern) {
@@ -10308,7 +10317,7 @@ static void testMove128ToVectorMovi()
         });
 
         // Execute and verify
-        auto [low64, high64] = invoke<std::pair<uint64_t, uint64_t>>(compilation);
+        auto [low64, high64] = invoke<UInt64Pair>(compilation);
         CHECK_EQ(low64, pattern.u64x2[0]);
         CHECK_EQ(high64, pattern.u64x2[1]);
     };
@@ -10813,7 +10822,7 @@ static void testMove128ToVectorComprehensive()
             jit.ret();
         });
 
-        auto [low64, high64] = invoke<std::pair<uint64_t, uint64_t>>(compilation);
+        auto [low64, high64] = invoke<UInt64Pair>(compilation);
         CHECK_EQ(low64, pattern.u64x2[0]);
         CHECK_EQ(high64, pattern.u64x2[1]);
     };
@@ -11101,7 +11110,7 @@ static void testVectorDupElement(CPUFeatureSet features)
     auto testLane = [&](SIMDLane simdLane, unsigned lane, bool inPlace) {
         FPRReg src = FPRInfo::argumentFPR0;
         FPRReg dest = inPlace ? src : FPRInfo::argumentFPR1;
-        auto [low64, high64] = runWithFeatures<std::pair<uint64_t, uint64_t>>(features, [&](CCallHelpers& jit) {
+        auto [low64, high64] = runWithFeatures<UInt64Pair>(features, [&](CCallHelpers& jit) {
             emitFunctionPrologue(jit);
             jit.move128ToVector(input, src);
             jit.vectorDupElement(simdLane, CCallHelpers::TrustedImm32(lane), src, dest);
