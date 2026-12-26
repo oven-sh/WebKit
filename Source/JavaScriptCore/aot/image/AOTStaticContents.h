@@ -21,7 +21,11 @@ public:
     static constexpr Machine::PureFunction truncation { .id = 1, .dependsOnChildren = true };
     using Registers = std::array<StaticContent, 8 * sizeof(Machine::RegisterMask)>;
 
-    using Declarations = HashMap<const Machine::Operation*, StaticContent>;
+    struct Declarations {
+        HashMap<const Machine::Operation*, StaticContent> contents;
+        // From any other heap, the function only loads numbers. That also holds for a load that a pass has made out of another.
+        BitVector mixedHeaps;
+    };
 
     StaticContents(const Machine::Procedure& procedure, const Declarations& declarations)
         : m_procedure(procedure)
@@ -83,7 +87,7 @@ private:
     StaticContent derive(const Machine::Operation* operation) const
     {
         auto child = [&](unsigned index) { return of(operation->child(index)); };
-        auto declared = [&] { return m_declarations.getOptional(operation).value_or(Any); };
+        auto declared = [&] { return m_declarations.contents.getOptional(operation).value_or(Any); };
         auto hasOperandWithin = [&](int64_t min, int64_t max) { return operation->child(1)->hasInt() && operation->child(1)->asInt() >= min && operation->child(1)->asInt() <= max; };
         // Far below the limit of a Whole, and above what boxes a double.
         constexpr int64_t small = 1ll << 37;
@@ -98,7 +102,7 @@ private:
         case Machine::Load:
             if (const Machine::Operation* base = operation->child(0); base->opcode() == Machine::SlotBase)
                 return std::min(declared(), ofSlot(base->slot()));
-            return declared();
+            return operation->heap() == Machine::rootHeapIndex || m_declarations.mixedHeaps.get(operation->heap()) ? declared() : Number;
         case Machine::Load8Z:
         case Machine::Load8S:
         case Machine::Load16Z:
@@ -108,7 +112,10 @@ private:
             return declared();
         case Machine::Patch:
             if (auto function = operation->as<Machine::PatchOperation>()->pureFunction; function && function->id == truncation.id)
-                return most == Any ? Any : Number;
+                return Number;
+            // Arithmetic that needs certain registers.
+            if (auto function = operation->as<Machine::PatchOperation>()->pureFunction; function && function->id >= Machine::PureFunction::firstIDOfBackEnd)
+                break;
             return declared();
         case Machine::SlotBase:
         case Machine::FramePointer:
@@ -178,8 +185,8 @@ private:
             return;
         if (step.kind == Machine::StepKind::Swap)
             std::swap(at(step.destination), at(step.sources[0]));
-        else if (step.kind == Machine::StepKind::Move)
-            at(step.destination) = std::max(of(step.operation), at(step.sources[0]));
+        else if (step.kind == Machine::StepKind::Move && step.sources[0].isRegister())
+            at(step.destination) = at(step.sources[0]);
         else if (step.kind == Machine::StepKind::Reload && step.sources[0].isSpill())
             at(step.destination) = std::max(of(step.operation), ofSpill(step.sources[0].spillIndex()));
         else

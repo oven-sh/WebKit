@@ -38,6 +38,7 @@ public:
         , m_contents(procedure, declarations)
         , m_live(m_frame.frameSize() / wordSize * bitsPerWord)
         , m_liveAtHeads(FillWith { }, procedure.numberOfBlocks(), m_live)
+        , m_registersAtHeads(FillWith { }, procedure.numberOfBlocks(), 0)
     {
         for (const Machine::Block* block : procedure.order().blocksInOrder()) {
             for (auto operations : { block->operations(), block->upsilons() }) {
@@ -49,6 +50,7 @@ public:
             for (const Machine::Block* block : procedure.order().blocksInOrder() | std::views::reverse) {
                 walkBack(block, [](const Machine::Step&) { });
                 changed |= m_liveAtHeads[block->index()].setAndCheck(m_live);
+                changed |= std::exchange(m_registersAtHeads[block->index()], m_registers) != m_registers;
             }
         }
         m_checksLists = true;
@@ -77,7 +79,7 @@ public:
                         fill(live, static_cast<intptr_t>(location.offsetFromSP()) - m_frame.frameSize(), sizeof(CPURegister), true);
                 }
                 for (const RegisterAtOffset& save : m_frame.calleeSaveRegisterAtOffsetList())
-                    fill(live, save.offset(), sizeof(CPURegister), (assignment.usedRegisters & Machine::maskOf(save.reg())) || save.reg() == m_allocation.baseOfFarWords(), m_contents.ofRegistersAt(step)[save.reg().index()]);
+                    fill(live, save.offset(), sizeof(CPURegister), (assignment.usedRegisters & m_registers & Machine::maskOf(save.reg())) || save.reg() == m_allocation.baseOfFarWords(), m_contents.ofRegistersAt(step)[save.reg().index()]);
                 functor(step.operation, live);
             });
         }
@@ -215,6 +217,8 @@ private:
 
     void read(Machine::Location location)
     {
+        if (location.isRegister())
+            m_registers |= Machine::maskOf(location.reg());
         if (location.isSpill())
             fill(m_live, m_frame.offsetFromFPOf(location.spillIndex()), sizeOf(location.spillIndex()), true, m_contents.ofSpill(location.spillIndex()));
     }
@@ -227,14 +231,33 @@ private:
             write(m_allocation.spillOf(value), sizeOf(m_allocation.spillOf(value)));
     }
 
+    // The allocator moves a value around for as long as its range lasts, also on the paths that never use it.
+    bool isIdleCopy(const Machine::Step& step) const
+    {
+        if (step.kind == Machine::StepKind::Save && step.destination.isSpill())
+            return !m_live[firstBitAt(m_frame.offsetFromFPOf(step.destination.spillIndex()))];
+        bool isCopy = step.kind == Machine::StepKind::Move || step.kind == Machine::StepKind::Reload;
+        return isCopy && step.destination.isRegister() && !(m_registers & Machine::maskOf(step.destination.reg()));
+    }
+
     void walkBack(uint32_t begin, uint32_t end, const auto& atPatch)
     {
         for (const Machine::Step& step : m_allocation.steps().subspan(begin, end - begin) | std::views::reverse) {
             bool executes = step.kind == Machine::StepKind::Execute;
+            if (isIdleCopy(step))
+                continue;
+            if (step.kind == Machine::StepKind::Swap && step.destination.isRegister() && step.sources[0].isRegister()) {
+                Machine::RegisterMask both = Machine::maskOf(step.destination.reg()) | Machine::maskOf(step.sources[0].reg());
+                if (std::popcount(m_registers & both) == 1)
+                    m_registers ^= both;
+                continue;
+            }
             if (executes && !step.operation->endsBlock())
                 define(step.operation);
             if (step.kind == Machine::StepKind::Save && step.destination.isSpill())
                 write(step.destination.spillIndex(), bytesForWidth(step.width));
+            else if (step.destination.isRegister() && step.kind != Machine::StepKind::KeepPointer && step.kind != Machine::StepKind::Swap)
+                m_registers &= ~Machine::maskOf(step.destination.reg());
             else
                 read(step.destination);
             for (Machine::Location source : step.sources)
@@ -245,7 +268,12 @@ private:
                 continue;
             for (const Machine::Operation* child : step.operation->children())
                 accessList(child, true);
-            for (Machine::Location location : m_allocation.patchAssignment(step.patchAssignment).locations)
+            auto locations = m_allocation.patchAssignment(step.patchAssignment).locations;
+            if (step.operation->type() != Machine::Void && locations[0].isRegister()) {
+                m_registers &= ~Machine::maskOf(locations[0].reg());
+                locations = locations.subspan(1);
+            }
+            for (Machine::Location location : locations)
                 read(location);
             atPatch(step);
         }
@@ -255,8 +283,10 @@ private:
     void walkBack(const Machine::Block* block, const auto& atPatch)
     {
         m_live.clearAll();
+        m_registers = 0;
         for (unsigned index = 0; index < block->numSuccessors(); ++index) {
             m_live |= m_liveAtHeads[block->successor(index).block()->index()];
+            m_registers |= m_registersAtHeads[block->successor(index).block()->index()];
             if (!index)
                 define(block->last());
         }
@@ -265,8 +295,11 @@ private:
         walkBack(steps.beginOfEdgeMoves, steps.endOfEdgeMoves, atPatch);
         walkBack(steps.begin, steps.end, atPatch);
         for (const Machine::Operation* phi : block->phis()) {
-            if (!m_procedure.liveness().isDropped(phi))
-                define(phi);
+            if (m_procedure.liveness().isDropped(phi))
+                continue;
+            if (m_allocation.isStoredBehindDefinition(phi))
+                m_registers |= Machine::maskOf(m_allocation.registerAtDefinitionOf(phi));
+            define(phi);
         }
         if (m_allocation.hasFramedPart() && m_allocation.isHeadOfFramedPart(block))
             walkBack(m_allocation.headOfFramedPartAbove(block).beginOfSteps, m_allocation.headOfFramedPartAbove(block).endOfSteps, atPatch);
@@ -281,6 +314,8 @@ private:
     bool m_checksLists { false };
     FastBitVector m_live;
     Vector<FastBitVector> m_liveAtHeads;
+    Machine::RegisterMask m_registers { 0 };
+    Vector<Machine::RegisterMask> m_registersAtHeads;
 };
 
 inline Machine::RegisterMask savedRegistersOfValues(const Machine::Procedure& procedure)

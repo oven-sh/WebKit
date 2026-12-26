@@ -407,7 +407,9 @@ private:
             return;
         bool isSite = line.opcode == Machine::Load && line.note;
         StaticContent content = isSite ? StaticContent::Whole : line.content;
-        StaticContent& known = m_declarations.add(value, content).iterator->value;
+        if (line.opcode == Machine::Load && content != StaticContent::Number)
+            m_declarations.mixedHeaps.set(line.heap);
+        StaticContent& known = m_declarations.contents.add(value, content).iterator->value;
         known = std::max(known, content);
     }
 
@@ -418,7 +420,7 @@ private:
             return;
         HashMap<std::pair<unsigned, int64_t>, StaticContent> byPlace;
         for (unsigned round = 0; round < 2; ++round) {
-            for (auto& [load, content] : m_declarations) {
+            for (auto& [load, content] : m_declarations.contents) {
                 if (load->opcode() != Machine::Load || load->heap() != Machine::rootHeapIndex)
                     continue;
                 StaticContent& most = byPlace.add({ bytesForWidth(load->accessWidth()) + load->type().isFloat(), load->offset() }, content).iterator->value;
@@ -436,12 +438,12 @@ private:
             Machine::Type type = m_function.variables[index];
             RELEASE_ASSERT(type != Machine::Float);
             if (registers[index])
-                m_declarations.add(registers[index], m_function.contentsOfParameters[index]);
+                m_declarations.contents.add(registers[index], m_function.contentsOfParameters[index]);
             if (Value whole = registers[index])
                 set(index, whole->type() == type ? whole : m_out.unary(Machine::Trunc, whole));
             else {
                 Value load = m_out.load(Machine::Load, type, m_out.framePointer(), sizeof(CallerFrameAndPC) + reps[index].offsetFromSP(), Machine::AbstractHeap(Machine::rootHeapIndex));
-                m_declarations.add(load, m_function.contentsOfParameters[index]);
+                m_declarations.contents.add(load, m_function.contentsOfParameters[index]);
                 set(index, load);
             }
         }
