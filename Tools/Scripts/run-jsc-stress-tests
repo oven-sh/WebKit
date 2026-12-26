@@ -532,6 +532,12 @@ def determineArchitectureFromMachOBinary
 end
 
 def determineArchitectureFromELFBinary
+    # With --remote and --no-copy, it may be only on the other machine.
+    unless $jscPath.file?
+        $stderr.puts "Warning: unable to determine architecture: no file #{Shellwords.shellescape($jscPath.to_s)}"
+        return nil
+    end
+
     f = File.open($jscPath.to_s, "rb")
     data = f.read(20)
 
@@ -601,7 +607,7 @@ def determineArchitecture
     case $hostOS
     when "darwin"
         determineArchitectureFromMachOBinary
-    when "linux"
+    when "linux", "freebsd", "netbsd", "openbsd", "dragonfly"
         determineArchitectureFromELFBinary
     when "windows"
         determineArchitectureFromPEBinary
@@ -619,6 +625,8 @@ def determineOS
         "darwin"
     when /linux/i
         "linux"
+    when /freebsd|netbsd|openbsd|dragonfly/i
+        $~[0].downcase
     when /mswin|mingw|cygwin/
         "windows"
     else
@@ -1149,7 +1157,7 @@ end
 def bytecodeCacheTemplate
     if ($hostOS == "darwin")
         return "bytecode-cache"
-    elsif ($hostOS == "linux")
+    elsif ["linux", "freebsd", "netbsd", "openbsd", "dragonfly"].include?($hostOS)
         return "bytecode-cacheXXXXXX"
     end
     nil
