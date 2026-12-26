@@ -29,6 +29,8 @@ JS_EXPORT_PRIVATE WTF::Vector<uint8_t> compileStaticCode(std::span<const std::st
 // its note, and the offset of its handler or 0. The bytes follow, padded to a word.
 // Then come as many words as the alignment has above its low byte. If any, they are the size of the frame and a row for each call, C calls too:
 // where it ends, and a bit for each four bytes from the frame pointer down, which is clear if nothing reads what they hold during that call.
+// "Slot <size> <is list> <from> <to>..." is only in use during the calls whose moment is in one of those ranges. The moment of a call follows
+// its type, as in "Call i@3", or else is its note. One that has none may use any slot.
 // At the place of a saved register, the bits are about what the function itself has in that register.
 JS_EXPORT_PRIVATE WTF::Vector<uint8_t> compileUnlinkedStaticCode(std::span<const std::string_view> functions);
 

@@ -472,7 +472,7 @@ private:
             });
         };
         // Blocks can only be merged if their calls have the same one.
-        call->setGenerator(line.kind == Kind::Invoke ? makeGenerator() : m_generators.ensure(line.isIndirect ? entry + 1 : line.number + 2, makeGenerator).iterator->value);
+        call->setGenerator(line.kind == Kind::Invoke ? makeGenerator() : m_generators.ensure({ line.isIndirect ? entry + 1 : line.number + 2, line.moment }, makeGenerator).iterator->value);
         return call;
     }
 
@@ -655,6 +655,8 @@ private:
         case Kind::Slot: {
             Machine::StackSlot* slot = m_procedure.addStackSlot(roundUpToMultipleOf<8>(static_cast<unsigned>(line.number)));
             m_slotsOfLists.set(slot->index(), line.isList);
+            if (line.moment)
+                m_lifetimes.append({ slot, &m_function.lifetimes[line.moment - 1] });
             return m_out.slotBase(slot);
         }
         case Kind::Frame:
@@ -709,6 +711,19 @@ private:
             if (size_t row = rows.get(patch))
                 live.forEachClearBit([&](size_t word) { result[row + word / 32] &= ~(1u << word % 32); });
         });
+        for (auto [slot, lifetime] : m_lifetimes) {
+            size_t end = -slot->offsetFromFP() / StaticFrameLiveness::wordSize;
+            // One that nothing uses has no place.
+            if (!end)
+                continue;
+            for (const CallSite& call : m_calls) {
+                if (lifetime->has(call.line->moment))
+                    continue;
+                size_t row = rows.get(call.patch);
+                for (size_t word = end - slot->byteSize() / StaticFrameLiveness::wordSize; word < end; ++word)
+                    result[row + word / 32] &= ~(1u << word % 32);
+            }
+        }
         return result;
     }
 
@@ -776,7 +791,8 @@ private:
     HashMap<uint64_t, std::pair<SiteForm, Machine::PatchGenerator*>> m_generatorsOfSites;
     BitVector m_slotsOfLists;
     HashMap<const Machine::Operation*, Machine::RegisterMask> m_staleRegisters;
-    HashMap<uint64_t, Machine::PatchGenerator*> m_generators;
+    Vector<std::pair<const Machine::StackSlot*, const StaticFunction::Lifetime*>> m_lifetimes;
+    HashMap<std::pair<uint64_t, uint32_t>, Machine::PatchGenerator*> m_generators;
     HashMap<unsigned, Machine::PatchGenerator*> m_marks;
     uint32_t m_current { 0 };
 };

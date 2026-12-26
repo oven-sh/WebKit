@@ -39,10 +39,18 @@ public:
         bool isUsed { false };
         bool isUsedAsPointer { false };
         uint32_t note { 0 };
+        // See AOTStaticCode.h. That of a slot is one more than the index of its lifetime, or zero.
+        uint32_t moment { 0 };
         uint32_t firstOperand { 0 };
         uint32_t numberOfOperands { 0 };
         // The bits of a constant, a variable, an offset, a size or a callee.
         int64_t number { 0 };
+    };
+    // The moments at which a slot begins and ceases to be in use, in turn and in ascending order.
+    struct Lifetime {
+        bool has(uint32_t moment) const { return !moment || (std::ranges::upper_bound(bounds, moment) - bounds.begin()) % 2; }
+
+        Vector<uint32_t> bounds;
     };
     struct Successor {
         uint32_t block;
@@ -66,6 +74,7 @@ public:
     Vector<Machine::HeapIndex> heapsWrittenAround(uint32_t head);
 
     Vector<Line> lines;
+    Vector<Lifetime> lifetimes;
     Vector<Block> blocks;
     // A walk of the dominator tree in which a block follows its predecessors, other than around a loop.
     Vector<uint32_t> order;

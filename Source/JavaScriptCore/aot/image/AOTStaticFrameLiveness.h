@@ -108,6 +108,30 @@ private:
         }
     }
 
+    bool isList(const Machine::Operation* address) const { return address->opcode() == Machine::SlotBase && !m_escapedSlots.get(address->slot()->index()); }
+
+    // A list only has what has been stored since its start was. The rest is left over from a longer one.
+    void touch(const Machine::Operation* user, FastBitVector& untouched) const
+    {
+        if (user->opcode() == Machine::Store && isList(user->lastChild())) {
+            const Machine::StackSlot* slot = user->lastChild()->slot();
+            if (!user->offset())
+                fill(untouched, slot->offsetFromFP(), slot->byteSize(), true);
+            fill(untouched, slot->offsetFromFP() + user->offset(), bytesForWidth(user->accessWidth()), false);
+        }
+        for (const Machine::Operation* child : user->children()) {
+            if (child->opcode() != Machine::SlotBase) {
+                if (child->hasNoPosition())
+                    touch(child, untouched);
+                continue;
+            }
+            // A patch that is no call may be a store.
+            auto* patch = user->as<Machine::PatchOperation>();
+            if (!isList(child) || (patch && !patch->needsFrameRecord()))
+                fill(untouched, child->slot()->offsetFromFP(), child->slot()->byteSize(), false);
+        }
+    }
+
     // For a patch, the words of the slots whose address no path has used by then. They only have what earlier calls have left there.
     HashMap<const Machine::Operation*, FastBitVector> findUntouchedSlots() const
     {
@@ -116,7 +140,7 @@ private:
         auto walk = [&](const Machine::Block* block, bool value, bool records) {
             for (auto operations : { block->operations(), block->upsilons() }) {
                 for (const Machine::Operation* operation : operations) {
-                    fillSlotsOf(operation, words, value);
+                    value ? fillSlotsOf(operation, words, value) : touch(operation, words);
                     if (records && operation->opcode() == Machine::Patch && !words.isEmpty())
                         result.add(operation, words);
                 }

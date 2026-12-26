@@ -49,10 +49,19 @@ private:
         return result;
     }
 
-    Machine::TypeKind type()
+    static Machine::TypeKind typeNamed(std::string_view name)
     {
         static constexpr std::array types { Machine::Void, Machine::Int32, Machine::Int64, Machine::Float, Machine::Double };
-        return types.at(std::string_view("vwifd").find(word()));
+        return types.at(std::string_view("vwifd").find(name));
+    }
+
+    Machine::TypeKind type() { return typeNamed(word()); }
+
+    void resultOfCall(Line& line)
+    {
+        std::string_view rest = word();
+        line.type = typeNamed(takeUntil(rest, '@'));
+        RELEASE_ASSERT(rest.empty() || std::from_chars(rest.data(), rest.data() + rest.size(), line.moment).ec == std::errc());
     }
 
     void operands(unsigned count = none)
@@ -114,6 +123,14 @@ private:
         case Kind::Slot:
             line.number = number();
             line.isList = !m_rest.empty() && number();
+            if (!m_rest.empty()) {
+                Lifetime lifetime;
+                while (!m_rest.empty())
+                    lifetime.bounds.append(number());
+                RELEASE_ASSERT(std::ranges::is_sorted(lifetime.bounds));
+                m_function.lifetimes.append(WTF::move(lifetime));
+                line.moment = m_function.lifetimes.size();
+            }
             return;
         case Kind::Get:
             line.type = type();
@@ -126,19 +143,20 @@ private:
             return;
         case Kind::Call:
         case Kind::Invoke:
-            line.type = type();
+            resultOfCall(line);
             line.number = number();
             line.access = Access::Writes;
             // It has a note, then the blocks that follow it and that handle its exception.
             if (line.kind == Kind::Invoke) {
                 line.isIndirect = !line.number;
                 line.note = number();
+                line.moment = line.moment ?: line.note;
                 successor();
                 m_function.hasHandlers |= line.hasHandler = successor();
             }
             return operands();
         case Kind::CCall: {
-            line.type = type();
+            resultOfCall(line);
             std::string_view access = word();
             line.access = access == "writes" ? Access::Writes : access == "reads" ? Access::Reads : Access::None;
             line.isIndirect = true;
