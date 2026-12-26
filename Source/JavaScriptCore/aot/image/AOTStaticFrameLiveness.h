@@ -12,6 +12,8 @@
 #include "AOTMachineFrame.h"
 #include "AOTMachineLiveness.h"
 #include "AOTMachineOrder.h"
+#include "AOTStaticContents.h"
+#include "AOTStaticFunction.h"
 #include <wtf/BitVector.h>
 #include <wtf/FastBitVector.h>
 
@@ -22,14 +24,19 @@ namespace JSC { namespace AOT {
 class StaticFrameLiveness {
 public:
     static constexpr int32_t wordSize = sizeof(uint32_t);
+    // A live word has the bit of its StaticContent, and those before it.
+    static constexpr unsigned bitsPerWord = 3;
+    using Layouts = HashMap<const Machine::StackSlot*, StaticFunction::Layout>;
 
     // A list is a slot that is filled from its start, for calls that are given its address and do not keep it.
     // They may also find that address in a global variable, but no other call may.
-    StaticFrameLiveness(const Machine::Procedure& procedure, const BitVector& slotsOfLists)
+    StaticFrameLiveness(const Machine::Procedure& procedure, const BitVector& slotsOfLists, const Layouts& layouts, const StaticContents::Declarations& declarations)
         : m_procedure(procedure)
         , m_allocation(procedure.allocation())
         , m_frame(procedure.frame())
-        , m_live(m_frame.frameSize() / wordSize)
+        , m_layouts(layouts)
+        , m_contents(procedure, declarations)
+        , m_live(m_frame.frameSize() / wordSize * bitsPerWord)
         , m_liveAtHeads(FillWith { }, procedure.numberOfBlocks(), m_live)
     {
         for (const Machine::Block* block : procedure.order().blocksInOrder()) {
@@ -55,7 +62,7 @@ public:
         FastBitVector ofSlots(m_live.size());
         for (const Machine::StackSlot* slot : m_procedure.stackSlots()) {
             if (m_escapedSlots.get(slot->index()))
-                fill(ofSlots, slot->offsetFromFP(), slot->byteSize(), true);
+                fillSlot(ofSlots, slot, true, m_contents.ofSlot(slot));
         }
         HashMap<const Machine::Operation*, FastBitVector> untouched = findUntouchedSlots();
         FastBitVector live(m_live.size());
@@ -70,19 +77,38 @@ public:
                         fill(live, static_cast<intptr_t>(location.offsetFromSP()) - m_frame.frameSize(), sizeof(CPURegister), true);
                 }
                 for (const RegisterAtOffset& save : m_frame.calleeSaveRegisterAtOffsetList())
-                    fill(live, save.offset(), sizeof(CPURegister), (assignment.usedRegisters & Machine::maskOf(save.reg())) || save.reg() == m_allocation.baseOfFarWords());
+                    fill(live, save.offset(), sizeof(CPURegister), (assignment.usedRegisters & Machine::maskOf(save.reg())) || save.reg() == m_allocation.baseOfFarWords(), m_contents.ofRegistersAt(step)[save.reg().index()]);
                 functor(step.operation, live);
             });
         }
     }
 
 private:
-    static void fill(FastBitVector& words, intptr_t offset, unsigned size, bool isLive)
+    static void fill(FastBitVector& words, intptr_t offset, unsigned size, bool isLive, StaticContent content = StaticContent::Any)
     {
-        RELEASE_ASSERT(!(offset % wordSize) && offset + size <= 0 && static_cast<size_t>(-offset / wordSize) <= words.size());
-        for (intptr_t at = offset; at < offset + size; at += wordSize)
-            words[-at / wordSize - 1] = isLive;
+        RELEASE_ASSERT(!(offset % wordSize) && offset + size <= 0 && static_cast<size_t>(-offset / wordSize) * bitsPerWord <= words.size());
+        for (intptr_t at = offset; at < offset + size; at += wordSize) {
+            bool takesAll = !isLive || (content == StaticContent::Whole && (offset | size) % sizeof(CPURegister));
+            bool isHighHalf = content == StaticContent::Whole && at % sizeof(CPURegister);
+            for (unsigned bit = 0; bit <= static_cast<unsigned>(takesAll ? StaticContent::Any : isHighHalf ? StaticContent::Number : content); ++bit)
+                words[firstBitAt(at) + bit] = isLive;
+        }
     }
+
+    void fillSlot(FastBitVector& words, const Machine::StackSlot* slot, bool isLive, StaticContent content) const
+    {
+        fill(words, slot->offsetFromFP(), slot->byteSize(), isLive, content);
+        auto [wholes, numbers] = m_layouts.get(slot);
+        for (unsigned offset = 0; (wholes | numbers) && offset < slot->byteSize(); offset += wordSize, wholes >>= 1, numbers >>= 1) {
+            size_t first = firstBitAt(slot->offsetFromFP() + offset);
+            if ((wholes | numbers) & 1)
+                words[first + static_cast<size_t>(StaticContent::Any)] = false;
+            if (numbers & 1)
+                words[first + static_cast<size_t>(StaticContent::Whole)] = false;
+        }
+    }
+
+    static size_t firstBitAt(intptr_t offset) { return (-offset / wordSize - 1) * bitsPerWord; }
 
     void findEscapedSlots(const Machine::Operation* user, const BitVector& slotsOfLists)
     {
@@ -172,7 +198,7 @@ private:
     void accessList(const Machine::Operation* address, bool reads)
     {
         if (address->opcode() == Machine::SlotBase)
-            fill(m_live, address->slot()->offsetFromFP(), address->slot()->byteSize(), reads);
+            fillSlot(m_live, address->slot(), reads, m_contents.ofSlot(address->slot()));
     }
 
     void storeToList(const Machine::Operation* store)
@@ -181,7 +207,7 @@ private:
         if (!store->offset())
             return accessList(address, false);
         // What is filled in another order is no list.
-        if (m_checksLists && address->opcode() == Machine::SlotBase && !m_live[-address->slot()->offsetFromFP() / wordSize - 1])
+        if (m_checksLists && address->opcode() == Machine::SlotBase && !m_live[firstBitAt(address->slot()->offsetFromFP())])
             m_escapedSlots.set(address->slot()->index());
     }
 
@@ -190,7 +216,7 @@ private:
     void read(Machine::Location location)
     {
         if (location.isSpill())
-            fill(m_live, m_frame.offsetFromFPOf(location.spillIndex()), sizeOf(location.spillIndex()), true);
+            fill(m_live, m_frame.offsetFromFPOf(location.spillIndex()), sizeOf(location.spillIndex()), true, m_contents.ofSpill(location.spillIndex()));
     }
 
     void write(Machine::SpillIndex spill, unsigned size) { fill(m_live, m_frame.offsetFromFPOf(spill), size, false); }
@@ -249,6 +275,8 @@ private:
     const Machine::Procedure& m_procedure;
     const Machine::Allocation& m_allocation;
     const Machine::Frame& m_frame;
+    const Layouts& m_layouts;
+    StaticContents m_contents;
     BitVector m_escapedSlots;
     bool m_checksLists { false };
     FastBitVector m_live;

@@ -13,6 +13,9 @@
 
 namespace JSC { namespace AOT {
 
+// See AOTStaticCode.h. Each may be reported in place of those before it.
+enum class StaticContent : uint8_t { Number, Whole, Any };
+
 // The text of a function of the static tier, with what it takes to replace its variables by phis.
 class StaticFunction {
 public:
@@ -31,6 +34,7 @@ public:
         Access access { Access::None };
         // Accesses of different heaps do not alias. The root is all of memory.
         Machine::HeapIndex heap { Machine::rootHeapIndex };
+        StaticContent content { StaticContent::Any };
         bool hasHandler { false };
         // The address of its callee is its first operand.
         bool isIndirect { false };
@@ -51,6 +55,11 @@ public:
         bool has(uint32_t moment) const { return !moment || (std::ranges::upper_bound(bounds, moment) - bounds.begin()) % 2; }
 
         Vector<uint32_t> bounds;
+    };
+    // See AOTStaticCode.h. The note of a Slot is one more than the index of its layout, or zero.
+    struct Layout {
+        uint64_t wholes { 0 };
+        uint64_t numbers { 0 };
     };
     struct Successor {
         uint32_t block;
@@ -74,6 +83,8 @@ public:
     Vector<Machine::HeapIndex> heapsWrittenAround(uint32_t head);
 
     Vector<Line> lines;
+    Vector<Layout> layouts;
+    Vector<StaticContent, 6> contentsOfParameters;
     Vector<Lifetime> lifetimes;
     Vector<Block> blocks;
     // A walk of the dominator tree in which a block follows its predecessors, other than around a loop.

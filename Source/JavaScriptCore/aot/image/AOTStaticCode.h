@@ -27,9 +27,15 @@ JS_EXPORT_PRIVATE WTF::Vector<uint8_t> compileStaticCode(std::span<const std::st
 // its size, its alignment, and the numbers of its saved registers and of its calls; for each register, its number (from 32 if it is
 // a floating-point one) and its distance below the frame pointer; for each call, where it ends, its callee or 0,
 // its note, and the offset of its handler or 0. The bytes follow, padded to a word.
-// Then come as many words as the alignment has above its low byte. If any, they are the size of the frame and a row for each call, C calls too:
-// where it ends, and a bit for each four bytes from the frame pointer down, which is clear if nothing reads what they hold during that call.
-// "Slot <size> <is list> <from> <to>..." is only in use during the calls whose moment is in one of those ranges. The moment of a call follows
+// Then come as many words as the alignment has above its low byte. If any, they are the size of the frame plus one, and a row for each call, C calls too:
+// where it ends, and two sets of a bit for each four bytes from the frame pointer down. They say what those hold during that call:
+// - neither: something that is not read again.
+// - the first: anything.
+// - both: a number.
+// - the second: the low half of a whole value, which is no address unless it is within 2^48 of zero.
+// The type of a parameter, a load or a call may be followed by "N" or "V" for those two, as in "Load iV". See StaticContents for the rest.
+// "Slot <size> <is list> <wholes> <numbers>" says the same by a bit for each word. If pairs of a first moment and an end follow,
+// it is only in use during the calls whose moment is in one of those ranges. The moment of a call follows
 // its type, as in "Call i@3", or else is its note. One that has none may use any slot.
 // At the place of a saved register, the bits are about what the function itself has in that register.
 JS_EXPORT_PRIVATE WTF::Vector<uint8_t> compileUnlinkedStaticCode(std::span<const std::string_view> functions);

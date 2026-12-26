@@ -57,10 +57,12 @@ private:
 
     Machine::TypeKind type() { return typeNamed(word()); }
 
-    void resultOfCall(Line& line)
+    void result(Line& line)
     {
         std::string_view rest = word();
-        line.type = typeNamed(takeUntil(rest, '@'));
+        std::string_view name = takeUntil(rest, '@');
+        line.type = typeNamed(name.substr(0, 1));
+        line.content = name.ends_with('N') || name == "f" ? StaticContent::Number : name == "iV" || name[0] == 'd' ? StaticContent::Whole : StaticContent::Any;
         RELEASE_ASSERT(rest.empty() || std::from_chars(rest.data(), rest.data() + rest.size(), line.moment).ec == std::errc());
     }
 
@@ -111,8 +113,12 @@ private:
             m_block = block(number());
             return;
         case Kind::Parameters:
-            for (; !m_rest.empty(); ++line.number)
-                m_function.variables.append(type());
+            for (; !m_rest.empty(); ++line.number) {
+                Line parameter;
+                result(parameter);
+                m_function.variables.append(parameter.type);
+                m_function.contentsOfParameters.append(parameter.content);
+            }
             return;
         case Kind::Const:
             line.type = type();
@@ -123,6 +129,10 @@ private:
         case Kind::Slot:
             line.number = number();
             line.isList = !m_rest.empty() && number();
+            if (!m_rest.empty()) {
+                m_function.layouts.append({ static_cast<uint64_t>(number()), static_cast<uint64_t>(number()) });
+                line.note = m_function.layouts.size();
+            }
             if (!m_rest.empty()) {
                 Lifetime lifetime;
                 while (!m_rest.empty())
@@ -143,7 +153,7 @@ private:
             return;
         case Kind::Call:
         case Kind::Invoke:
-            resultOfCall(line);
+            result(line);
             line.number = number();
             line.access = Access::Writes;
             // It has a note, then the blocks that follow it and that handle its exception.
@@ -156,7 +166,7 @@ private:
             }
             return operands();
         case Kind::CCall: {
-            resultOfCall(line);
+            result(line);
             std::string_view access = word();
             line.access = access == "writes" ? Access::Writes : access == "reads" ? Access::Reads : Access::None;
             line.isIndirect = true;
@@ -184,7 +194,9 @@ private:
         RELEASE_ASSERT(line.opcode < Machine::numberOfOpcodes);
         RELEASE_ASSERT(!line.note || line.opcode == Machine::Load || line.opcode == Machine::Store);
         if (bool stores = Machine::isStore(line.opcode); stores || Machine::isLoad(line.opcode)) {
-            line.type = line.opcode == Machine::Load ? type() : Machine::Int32;
+            line.type = Machine::Int32;
+            if (line.opcode == Machine::Load)
+                result(line);
             line.access = stores ? Access::Writes : Access::Reads;
             operands(1 + stores);
             line.number = number();

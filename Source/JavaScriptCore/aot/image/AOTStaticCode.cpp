@@ -71,10 +71,11 @@ public:
                 continue;
             }
             for (uint32_t number : m_function.blocks[m_current].lines)
-                m_values[number] = append(m_function.lines[number]);
+                declare(m_function.lines[number], m_values[number] = append(m_function.lines[number]));
             leaveBlock();
             ++position;
         }
+        reconcileDeclarations();
         Machine::prepareForGeneration(m_procedure);
         stopAtFailure();
 
@@ -399,6 +400,33 @@ private:
         return { state.landingPad, Machine::EdgeClass::Rare };
     }
 
+    // One operation may stand for several lines.
+    void declare(const Line& line, Value value)
+    {
+        if (line.opcode != Machine::Load && line.kind != Kind::Call && line.kind != Kind::Invoke && line.kind != Kind::CCall)
+            return;
+        bool isSite = line.opcode == Machine::Load && line.note;
+        StaticContent content = isSite ? StaticContent::Whole : line.content;
+        StaticContent& known = m_declarations.add(value, content).iterator->value;
+        known = std::max(known, content);
+    }
+
+    // Blocks that are alike are merged, and a load of one then stands for that of the other. Its heap would tell them apart, if it had one.
+    void reconcileDeclarations()
+    {
+        if (m_generators.isEmpty())
+            return;
+        HashMap<std::pair<unsigned, int64_t>, StaticContent> byPlace;
+        for (unsigned round = 0; round < 2; ++round) {
+            for (auto& [load, content] : m_declarations) {
+                if (load->opcode() != Machine::Load || load->heap() != Machine::rootHeapIndex)
+                    continue;
+                StaticContent& most = byPlace.add({ bytesForWidth(load->accessWidth()) + load->type().isFloat(), load->offset() }, content).iterator->value;
+                content = most = std::max(most, content);
+            }
+        }
+    }
+
     void appendParameters(unsigned count)
     {
         ArgumentPlaces places;
@@ -407,10 +435,15 @@ private:
         for (unsigned index = 0; index < count; ++index) {
             Machine::Type type = m_function.variables[index];
             RELEASE_ASSERT(type != Machine::Float);
+            if (registers[index])
+                m_declarations.add(registers[index], m_function.contentsOfParameters[index]);
             if (Value whole = registers[index])
                 set(index, whole->type() == type ? whole : m_out.unary(Machine::Trunc, whole));
-            else
-                set(index, m_out.load(Machine::Load, type, m_out.framePointer(), sizeof(CallerFrameAndPC) + reps[index].offsetFromSP(), Machine::AbstractHeap(Machine::rootHeapIndex)));
+            else {
+                Value load = m_out.load(Machine::Load, type, m_out.framePointer(), sizeof(CallerFrameAndPC) + reps[index].offsetFromSP(), Machine::AbstractHeap(Machine::rootHeapIndex));
+                m_declarations.add(load, m_function.contentsOfParameters[index]);
+                set(index, load);
+            }
         }
     }
 
@@ -481,7 +514,7 @@ private:
     {
         if (number->opcode() == Machine::IToD && number->child(0)->type() == Machine::Int32)
             return m_out.unary(Machine::SExt32, number->child(0));
-        static constexpr Machine::PureFunction truncation { .id = 1, .dependsOnChildren = true };
+        static constexpr Machine::PureFunction truncation = StaticContents::truncation;
         if (Value known = m_out.findPurePatch(truncation, Machine::Int64, std::span { &number, 1 }))
             return known;
         Machine::PatchOperation* patch = m_out.patch(Machine::Int64);
@@ -655,6 +688,8 @@ private:
         case Kind::Slot: {
             Machine::StackSlot* slot = m_procedure.addStackSlot(roundUpToMultipleOf<8>(static_cast<unsigned>(line.number)));
             m_slotsOfLists.set(slot->index(), line.isList);
+            if (line.note)
+                m_layoutsOfSlots.add(slot, m_function.layouts[line.note - 1]);
             if (line.moment)
                 m_lifetimes.append({ slot, &m_function.lifetimes[line.moment - 1] });
             return m_out.slotBase(slot);
@@ -696,20 +731,30 @@ private:
     Vector<uint32_t> findLiveWords(const auto& offsetOf)
     {
         uint32_t frameSize = m_procedure.frame().frameSize();
-        size_t rowSize = 1 + divideRoundedUp<size_t>(frameSize, 32 * StaticFrameLiveness::wordSize);
+        size_t planeSize = divideRoundedUp<size_t>(frameSize, 32 * StaticFrameLiveness::wordSize);
         // The collector leaves larger frames alone.
-        if (m_calls.isEmpty() || frameSize >= 8 * KB || rowSize * std::max<size_t>(m_calls.size(), m_procedure.numberOfBlocks()) >= 1 << 23)
+        if (m_calls.isEmpty() || frameSize >= 8 * KB || (1 + planeSize) * std::max<size_t>(m_calls.size(), m_procedure.numberOfBlocks()) >= 1 << 23)
             return { };
-        Vector<uint32_t> result { frameSize };
+        Vector<uint32_t> result { frameSize + 1 };
         HashMap<const Machine::Operation*, size_t> rows;
         for (const CallSite& call : m_calls) {
             result.append(offsetOf(call.behind));
             rows.add(call.patch, result.size());
-            result.insertFill(result.size(), UINT32_MAX, rowSize - 1);
+            result.insertFill(result.size(), UINT32_MAX, planeSize);
+            result.insertFill(result.size(), 0, planeSize);
         }
-        StaticFrameLiveness(m_procedure, m_slotsOfLists).forEachPatch([&](const Machine::Operation* patch, const FastBitVector& live) {
-            if (size_t row = rows.get(patch))
-                live.forEachClearBit([&](size_t word) { result[row + word / 32] &= ~(1u << word % 32); });
+        StaticFrameLiveness(m_procedure, m_slotsOfLists, m_layoutsOfSlots, m_declarations).forEachPatch([&](const Machine::Operation* patch, const FastBitVector& live) {
+            size_t row = rows.get(patch);
+            if (!row)
+                return;
+            zeroSpan(result.mutableSpan().subspan(row, planeSize));
+            // The bits of a word take it from dead to each StaticContent in turn.
+            live.forEachSetBit([&](size_t bit) {
+                size_t word = bit / StaticFrameLiveness::bitsPerWord;
+                result[row + word / 32] ^= 1u << word % 32;
+                if (static_cast<StaticContent>(bit % StaticFrameLiveness::bitsPerWord) != StaticContent::Whole)
+                    result[row + planeSize + word / 32] ^= 1u << word % 32;
+            });
         });
         for (auto [slot, lifetime] : m_lifetimes) {
             size_t end = -slot->offsetFromFP() / StaticFrameLiveness::wordSize;
@@ -720,8 +765,10 @@ private:
                 if (lifetime->has(call.line->moment))
                     continue;
                 size_t row = rows.get(call.patch);
-                for (size_t word = end - slot->byteSize() / StaticFrameLiveness::wordSize; word < end; ++word)
+                for (size_t word = end - slot->byteSize() / StaticFrameLiveness::wordSize; word < end; ++word) {
                     result[row + word / 32] &= ~(1u << word % 32);
+                    result[row + planeSize + word / 32] &= ~(1u << word % 32);
+                }
             }
         }
         return result;
@@ -790,6 +837,8 @@ private:
     HashMap<std::pair<Value, uint32_t>, std::pair<Value, uint32_t>> m_loadsAtSites;
     HashMap<uint64_t, std::pair<SiteForm, Machine::PatchGenerator*>> m_generatorsOfSites;
     BitVector m_slotsOfLists;
+    StaticFrameLiveness::Layouts m_layoutsOfSlots;
+    StaticContents::Declarations m_declarations;
     HashMap<const Machine::Operation*, Machine::RegisterMask> m_staleRegisters;
     Vector<std::pair<const Machine::StackSlot*, const StaticFunction::Lifetime*>> m_lifetimes;
     HashMap<std::pair<uint64_t, uint32_t>, Machine::PatchGenerator*> m_generators;
