@@ -1512,6 +1512,11 @@ JSArrayBufferView* Graph::tryGetFoldableView(JSValue value)
         return nullptr;
     if (!view->length())
         return nullptr;
+#if USE(BUN_JSC_ADDITIONS)
+    // ArrayBufferViewWatchpointAdaptor::add() would move its storage out of the GC heap.
+    if (view->mode() == FastTypedArray && m_vm.nativeCodeMayKeepAddressesOfViews())
+        return nullptr;
+#endif
     WTF::loadLoadFence();
     freeze(view);
     watchpoints().addLazily(view);

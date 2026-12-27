@@ -72,6 +72,7 @@ FFIContext::FFIContext(VM& vm, JSGlobalObject& owner)
     , m_owner(owner)
 {
     m_vm.heap.addObserver(this);
+    m_vm.setNativeCodeMayKeepAddressesOfViews();
 }
 
 FFIContext::~FFIContext()
