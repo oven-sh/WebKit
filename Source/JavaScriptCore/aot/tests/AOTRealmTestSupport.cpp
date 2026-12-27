@@ -83,6 +83,7 @@ static constexpr ModuleHost testModuleHost {
     .requireExtensions = nullptr,
     .createAsyncModuleRequiredError = failOnModuleHostCall,
     .createLoadError = nullptr,
+    .findErrorOfLoadByName = nullptr,
     .mockOperations = mockOperations,
     .shouldBypassMock = givesOriginalToPackages,
 };
