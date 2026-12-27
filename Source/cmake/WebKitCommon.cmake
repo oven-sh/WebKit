@@ -379,6 +379,8 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
         # at multiples of 256 MiB only.
         if (NOT CMAKE_CROSSCOMPILING)
             include(CheckCXXSourceRuns)
+            # Ask again each time: another library may have been installed since.
+            unset(MIMALLOC_ARENAS_START_ANYWHERE CACHE)
             set(CMAKE_REQUIRED_LIBRARIES ${MIMALLOC_FOR_PROGRAMS})
             check_cxx_source_runs("
                 #include <mimalloc.h>
