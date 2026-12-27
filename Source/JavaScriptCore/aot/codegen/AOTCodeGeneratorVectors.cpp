@@ -1452,8 +1452,9 @@ bool WideLoopFinder::classifyInteger(ValueID value)
     case Opcode::Mod:
         return !!m_generator.maskOfRemainder(operation) && isIntegerOperand(operation.leftOperand());
     case Opcode::LShift:
+    case Opcode::RShift:
     case Opcode::URShift:
-        return isX86_64() && isWord && isInteger(representationOf(operation.leftOperand())) && isOperand(operation.leftOperand()) && m_code.isConstant(operation.rightOperand()) && at(operation.rightOperand()).opcode == Opcode::Integer;
+        return VectorOutput::canShiftWords(operation.opcode) && isWord && isInteger(representationOf(operation.leftOperand())) && isOperand(operation.leftOperand()) && m_code.isConstant(operation.rightOperand()) && at(operation.rightOperand()).opcode == Opcode::Integer;
     default:
         return false;
     }
@@ -1913,8 +1914,9 @@ void CodeGenerator::emitWideOperation(WideLoop& wide, size_t place, unsigned gro
         return;
     }
     case Opcode::LShift:
+    case Opcode::RShift:
     case Opcode::URShift:
-        result = vectors.shiftWords(operation.opcode == Opcode::LShift, wideInteger(wide, operation.leftOperand(), group), code().at(operation.rightOperand()).integer() & 31);
+        result = vectors.shiftWords(operation.opcode, wideInteger(wide, operation.leftOperand(), group), code().at(operation.rightOperand()).integer() & 31);
         return;
     default:
         break;

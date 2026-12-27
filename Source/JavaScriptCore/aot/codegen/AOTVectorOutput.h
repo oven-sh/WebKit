@@ -37,7 +37,8 @@ public:
     LValue splatInteger(LValue word, unsigned lanes);
     LValue joinWords(LValue firstPair, LValue secondPair);
     LValue computeIntegers(Opcode, unsigned lanes, LValue left, LValue right);
-    LValue shiftWords(bool isLeft, LValue words, unsigned amount);
+    static constexpr bool canShiftWords(Opcode opcode) { return opcode == Opcode::LShift || opcode == Opcode::URShift || (opcode == Opcode::RShift && isARM64()); }
+    LValue shiftWords(Opcode, LValue words, unsigned amount);
     LValue compareWords(LValue left, LValue right);
     LValue reduceWords(Opcode, LValue words);
     LValue sumsOfPairs(LValue words);
