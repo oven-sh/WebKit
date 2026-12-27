@@ -90,7 +90,7 @@ private:
         auto declared = [&] { return m_declarations.contents.getOptional(operation).value_or(Any); };
         auto hasOperandWithin = [&](int64_t min, int64_t max) { return operation->child(1)->hasInt() && operation->child(1)->asInt() >= min && operation->child(1)->asInt() <= max; };
         // Far below the limit of a Whole, and above what boxes a double.
-        constexpr int64_t small = 1ll << 37;
+        constexpr int64_t smallOperand = 1ll << 37;
         StaticContent most = Number;
         for (const Machine::Operation* operand : operation->children())
             most = std::max(most, of(operand));
@@ -130,12 +130,12 @@ private:
         case Machine::BitAnd:
             if (hasOperandWithin(0, 255))
                 return Number;
-            if (operation->type() == Machine::Int64 && hasOperandWithin(0, small))
+            if (operation->type() == Machine::Int64 && hasOperandWithin(0, smallOperand))
                 return std::min(most, Whole);
             break;
         case Machine::Add:
         case Machine::Sub:
-            if (hasOperandWithin(-small, small))
+            if (hasOperandWithin(-smallOperand, smallOperand))
                 return most;
             break;
         default:
