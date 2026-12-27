@@ -923,6 +923,7 @@ constinit const ModuleHost moduleHost {
     .requireExtensions = nullptr,
     .createAsyncModuleRequiredError = createAsyncModuleRequiredError,
     .createLoadError = nullptr,
+    .findErrorOfLoadByName = nullptr,
     .findModuleWithAttributes = findModuleWithAttributes,
 };
 
