@@ -139,6 +139,7 @@ inline Ref<SharedTask<void(Visitor&)>> MarkedSpace::forEachWeakInParallel(Visito
                     return;
                 for (auto* result : results)
                     result->visit(visitor);
+                visitor.noteBytesVisitedAgain(results.size() * WeakBlock::blockSize);
             }
         }
 

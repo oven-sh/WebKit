@@ -118,12 +118,16 @@ Ref<SharedTask<void(Visitor&)>> IsoCellSet::forEachMarkedCellInParallel(const Fu
             while (MarkedBlock::Handle* handle = m_blockSource->run()) {
                 unsigned blockIndex = handle->index();
                 auto* bits = m_set.m_bits[blockIndex].get();
+                size_t cells = 0;
                 handle->forEachMarkedCell(
                     [&] (unsigned atomNumber, HeapCell* cell, HeapCell::Kind kind) -> IterationStatus {
-                        if (bits->get(atomNumber))
+                        if (bits->get(atomNumber)) {
                             m_func(visitor, cell, kind);
+                            ++cells;
+                        }
                         return IterationStatus::Continue;
                     });
+                visitor.noteBytesVisitedAgain(cells * handle->cellSize());
             }
 
             if (m_doneVisitingPreciseAllocations.test_and_set(std::memory_order_relaxed))

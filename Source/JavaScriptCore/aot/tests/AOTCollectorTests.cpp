@@ -105,6 +105,36 @@ static void runInProcessWithCompiledCodeOptions()
     }
 }
 
+// Without compiled code a collection starts its helpers when it has had the work for them, or when it has kept its
+// mutators stopped for Options::maximumGCPauseBeforeHelpersStartMS. A test of the first takes the second away: a machine
+// that is slow gives a collection no work.
+static constexpr double pauseBeforeHelpersStartOfTestMS = 1000000000;
+
+template<void (*body)()>
+static void runInProcessThatWaitsForWorkToStartHelpers()
+{
+    if (Options::useAOT() || Options::maximumGCPauseBeforeHelpersStartMS() == pauseBeforeHelpersStartOfTestMS) {
+        body();
+        return;
+    }
+
+    ASCIILiteral name;
+    for (const NativeTest& test : collectorTests()) {
+        if (test.run == &runInProcessThatWaitsForWorkToStartHelpers<body>)
+            name = test.name;
+    }
+    AOT_TEST_CHECK(!name.isNull());
+
+    ChildProcessLauncher launcher(String(programPath()), { });
+    Vector<String> arguments { String(nativeSubcommandName), String(singleProcessFlag), String(name), "--maximumGCPauseBeforeHelpersStartMS=1000000000"_s, "--numberOfGCMarkers=4"_s };
+    ChildProcessResult result = launcher.run(arguments.span());
+    if (!result.exitedWith(0)) {
+        dataLogLn(result.output);
+        dataLogLn("The process that waits for work to start its helpers ", result.description());
+        failNativeTest(__FILE__, __LINE__, name.characters());
+    }
+}
+
 static size_t sizeClassOf(size_t size)
 {
     return MarkedSpace::s_sizeClassForSizeStep[MarkedSpace::sizeClassToIndex(size)];
@@ -301,14 +331,17 @@ static void checkCollectorThreadMarksBesideRunningMutatorWithoutHelpers()
     ensureStillAliveHere(array);
 }
 
-static void testHelpersStartEagerlyWithoutCompiledCode()
+// Without compiled code the helpers are tasks of the shared pool, and a collection asks for them when its conductor has
+// work for them (Collector::startsHelpersLazily).
+static void testHelpersStartOnWorkWithoutCompiledCode()
 {
-    if (Options::useAOT())
+    if (Options::useAOT() || Options::numberOfGCMarkers() < 2 || !Options::minimumBytesMarkedBeforeGCHelpersStart() || Options::collectContinuously())
         return;
     unsigned numberOfHelpers = Options::numberOfGCMarkers() - 1;
     std::atomic<unsigned> demandWhileMarking { 0 };
     TestVM test;
-    test.createRealm();
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
     test.heap().addMarkingConstraint(makeUnique<SimpleMarkingConstraint>(
         "Hd"_s, "Helper Demand of a Test"_s,
         MarkingConstraintExecutorPair([](AbstractSlotVisitor&) { }, [&](SlotVisitor&) {
@@ -318,9 +351,21 @@ static void testHelpersStartEagerlyWithoutCompiledCode()
         ConstraintVolatility::GreyedByExecution,
         ConstraintConcurrency::Concurrent,
         ConstraintParallelism::Sequential));
+
+    // A realm is less than Options::minimumBytesMarkedBeforeGCHelpersStart.
+    test.heap().collectSync(CollectionScope::Full);
+    AOT_TEST_CHECK(!test.heap().collector().hasStartedHelpers());
+
+    demandWhileMarking = 0;
+    constexpr unsigned length = 200000;
+    JSArray* array = JSArray::tryCreate(vm, realm->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), length);
+    AOT_TEST_CHECK(array);
+    for (unsigned index = 0; index < length; ++index)
+        array->putDirectIndex(realm, index, constructEmptyObject(realm));
     test.heap().collectSync(CollectionScope::Full);
     AOT_TEST_CHECK(test.heap().collector().hasStartedHelpers());
     AOT_TEST_CHECK(demandWhileMarking >= numberOfHelpers);
+    ensureStillAliveHere(array);
 }
 
 static void checkEdenCollectionWithEmptyEdenSkipsMarking()
@@ -670,7 +715,7 @@ std::span<const NativeTest> collectorTests()
         { "collector/helpers/small-heap-starts-none"_s, withCompiledCodeOptions<checkSmallHeapStartsNoHelper> },
         { "collector/helpers/wide-heap-starts-them"_s, withCompiledCodeOptions<checkWideHeapStartsHelpers> },
         { "collector/helpers/collector-thread-marks-without-them"_s, withConcurrentMarking<checkCollectorThreadMarksWithoutHelpers> },
-        { "collector/helpers/eager-without-compiled-code"_s, testHelpersStartEagerlyWithoutCompiledCode },
+        { "collector/helpers/start-on-work-without-compiled-code"_s, runInProcessThatWaitsForWorkToStartHelpers<testHelpersStartOnWorkWithoutCompiledCode> },
         { "collector/helpers/collector-thread-marks-beside-a-running-mutator-without-them"_s, withCompiledCodeOptionsCollectingContinuously<checkCollectorThreadMarksBesideRunningMutatorWithoutHelpers> },
         { "collector/roots/full-collection-defers-regions"_s, withCompiledCodeOptions<checkFullCollectionDefersRegionsOfRoots> },
         { "collector/roots/store-after-deferral-is-seen"_s, withCompiledCodeOptions<checkStoreAfterDeferralIsSeen> },

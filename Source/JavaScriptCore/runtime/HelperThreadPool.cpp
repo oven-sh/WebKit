@@ -225,8 +225,10 @@ void HelperThreadPool::setDemand(HelperThreadClient& client, unsigned demand)
     assertIsHolding(locker);
     if (client.m_isUnregistering)
         return;
-    if (std::exchange(client.m_demand, demand) < demand)
+    if (std::exchange(client.m_demand, demand) < demand) {
+        classState(client.m_class).requests++;
         wakeWorkers(locker);
+    }
 }
 
 void HelperThreadPool::waitUntilIdle(HelperThreadClient& client)
@@ -430,6 +432,7 @@ auto HelperThreadPool::statistics() const -> Statistics
         classResult.tasks = state.tasks;
         classResult.tasksWithNoWork = state.tasksWithNoWork;
         classResult.migrations = state.migrations;
+        classResult.requests = state.requests;
     }
     return result;
 }

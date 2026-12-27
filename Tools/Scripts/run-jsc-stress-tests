@@ -703,6 +703,11 @@ end
 
 # We force all tests to use a smaller (1.5M) stack so that stack overflow tests can run faster.
 BASE_OPTIONS = ["--validateOptions=true", "--useFTLJIT=false", "--useFunctionDotArguments=true", "--validateExceptionChecks=true", "--useDollarVM=true", "--maxPerThreadStackUsage=1572864"]
+# Bun: the marking helpers start with every collection, as upstream has it. A collection asks for them when it has 1 MB of
+# work otherwise, which the heaps of most tests never have: with this every mode keeps several threads marking them. The
+# mode "default" runs with the engine's own value (MARKING_HELPERS_START_ON_WORK_OPTIONS).
+BASE_OPTIONS << "--minimumBytesMarkedBeforeGCHelpersStart=0"
+MARKING_HELPERS_START_ON_WORK_OPTIONS = ["--minimumBytesMarkedBeforeGCHelpersStart=#{1024 * 1024}"]
 EAGER_OPTIONS = ["--validateOptions=true", "--thresholdForJITAfterWarmUp=10", "--thresholdForJITSoon=10", "--thresholdForOptimizeAfterWarmUp=20", "--thresholdForOptimizeAfterLongWarmUp=20", "--thresholdForOptimizeSoon=20", "--thresholdForFTLOptimizeAfterWarmUp=20", "--thresholdForFTLOptimizeSoon=20", "--thresholdForOMGOptimizeAfterWarmUp=20", "--thresholdForOMGOptimizeSoon=20", "--maximumEvalCacheableSourceLength=150000", "--useEagerCodeBlockJettisonTiming=true", "--repatchBufferingCountdown=0"]
 # NOTE: Tests rely on this using scribbleFreeCells.
 NO_CJIT_OPTIONS = ["--validateOptions=true", "--useConcurrentJIT=false", "--thresholdForJITAfterWarmUp=100", "--scribbleFreeCells=true"]
@@ -1487,7 +1492,8 @@ BASE_MODES = [
     [
         "Default",
         "default",
-        FTL_OPTIONS
+        FTL_OPTIONS +
+        MARKING_HELPERS_START_ON_WORK_OPTIONS # Bun: see BASE_OPTIONS.
     ],
     [
         "NoFTL",

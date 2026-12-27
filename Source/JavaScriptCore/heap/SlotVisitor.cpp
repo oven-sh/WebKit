@@ -122,6 +122,7 @@ void SlotVisitor::reset()
     RELEASE_ASSERT(!m_extraMemoryInHeap.hasOverflowed() && !m_extraMemoryInHeap);
     m_bytesMarkedHeap = nullptr;
     m_flushedBytesMarked = 0;
+    m_bytesVisitedAgain = 0;
     m_extraMemoryHeap = nullptr;
     m_validatesCellVisits = false;
     RELEASE_ASSERT(!m_currentCell);
@@ -308,8 +309,12 @@ void SlotVisitor::markAuxiliary(const void* base)
     
     ASSERT(m_collector.hasHeap(*cell->heap()));
     
-    if (Heap::testAndSetMarked(m_markingVersion, cell))
+    if (Heap::testAndSetMarked(m_markingVersion, cell)) {
+        // Bun: the owner is visited again, and it scans this storage again (hasWorkForHelpers).
+        if (!m_isFirstVisit)
+            m_bytesVisitedAgain += cell->cellSize();
         return;
+    }
     
     noteLiveAuxiliaryCell(cell);
 }
@@ -526,9 +531,12 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
     if (from.size() < 2)
         return;
 
-    constexpr size_t minCellsPerHelper = 512;
-    if (from.size() < minCellsPerHelper && !collector().hasStartedHelpers())
-        return;
+    // A collection that starts its helpers lazily shares nothing until it has work for them (Collector::startsHelpersLazily).
+    if (!collector().hasStartedHelpers()) {
+        constexpr size_t minCellsPerHelper = 512;
+        if (Collector::usesHeapHelperPool() ? from.size() < minCellsPerHelper : !hasWorkForHelpers())
+            return;
+    }
 
     // If there's already some shared work queued up, be conservative and assume
     // that donating more is not profitable.
@@ -545,12 +553,57 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
     from.donateSomeCellsTo(to);
 
     collector().recallHelpers(locker);
-    if (Collector::startsHelpersLazily()) {
+    if (Collector::usesHeapHelperPool()) {
         collector().startHelpers();
         collector().m_markingConditionVariable.notifyOne();
         return;
     }
+    if (!collector().hasStartedHelpers())
+        collector().startHelpers();
     collector().m_markingConditionVariable.notifyAll();
+}
+
+bool SlotVisitor::hasWorkForHelpers() const
+{
+    // Below this volume one thread is through before a helper has woken and taken the lock.
+    return workForHelpers() >= Options::minimumBytesMarkedBeforeGCHelpersStart();
+}
+
+void SlotVisitor::noteBytesVisitedAgain(size_t bytes)
+{
+    m_bytesVisitedAgain += bytes;
+    if (collector().waitsForWorkToStartHelpers() && hasWorkForHelpers())
+        collector().startHelpers();
+}
+
+// The cells that the mutator stored into are marked, so their visits mark no byte where their children are marked too.
+// Each one counts by its size. Until the helpers have started, the drain stops at the one that makes the work enough: one
+// cell can be an array of any length, and what is behind it on the stack is for the helpers.
+void SlotVisitor::drainMutatorStack(unsigned countdown)
+{
+    if (collector().waitsForWorkToStartHelpers()) [[unlikely]] {
+        for (; countdown && m_mutatorStack.canRemoveLast(); --countdown) {
+            const JSCell* cell = m_mutatorStack.removeLast();
+            m_bytesVisitedAgain += cell->cellSize();
+            visitChildren(cell);
+            if (hasWorkForHelpers())
+                return;
+        }
+        return;
+    }
+
+    auto popAndPrefetch = [&] ALWAYS_INLINE_LAMBDA -> const JSCell* {
+        if (!countdown || !m_mutatorStack.canRemoveLast())
+            return nullptr;
+        --countdown;
+        return m_mutatorStack.popAndPrefetch();
+    };
+    for (const JSCell* next = popAndPrefetch(); next;) {
+        const JSCell* cell = next;
+        next = popAndPrefetch();
+        m_bytesVisitedAgain += cell->cellSize();
+        visitChildren(cell);
+    }
 }
 
 void SlotVisitor::donateKnownParallel()
@@ -690,6 +743,10 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                 if (Options::runsCompiledImage()) {
                     UnlimitedDrainBudget budget;
                     drainStack(stack, countdown, budget);
+                    return IterationStatus::Done;
+                }
+                if (!m_isFirstVisit) {
+                    drainMutatorStack(countdown);
                     return IterationStatus::Done;
                 }
                 auto popAndPrefetch = [&] ALWAYS_INLINE_LAMBDA -> const JSCell* {
@@ -904,7 +961,7 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                 auto canLeave = [&] () -> bool {
                     locker.assertIsHolding(collector().m_markingMutex);
                     return Options::gcHelpersLeaveWhenConductorIsAway()
-                        && !Collector::startsHelpersLazily()
+                        && !Collector::usesHeapHelperPool()
                         && !collector().m_numberOfActiveParallelMarkers
                         && collector().waitsForMutatorToPoll();
                 };
@@ -944,7 +1001,7 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                     });
                 if (isEmpty() && !collector().m_deferredRootRegions.isEmpty())
                     rootRegion = collector().m_deferredRootRegions.takeLast();
-                if (Collector::startsHelpersLazily() && hasWork(locker))
+                if (Collector::usesHeapHelperPool() && hasWork(locker))
                     collector().m_markingConditionVariable.notifyOne();
             }
 

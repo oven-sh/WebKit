@@ -191,6 +191,8 @@ public:
 
     void addToVisitCount(size_t value) { m_visitCount += value; }
 
+    // A parallel constraint task tells the visitor that runs it what it walked: SlotVisitor::noteBytesVisitedAgain().
+    void noteBytesVisitedAgain(size_t) { }
     virtual void addParallelConstraintTask(RefPtr<SharedTask<void(AbstractSlotVisitor&)>>) = 0;
     virtual void addParallelConstraintTask(RefPtr<SharedTask<void(SlotVisitor&)>>) = 0;
 
