@@ -2,7 +2,7 @@
 //@ runDefault
 
 // Where the footprint is the resident set, it includes the shell's own code: count only what the test adds.
-let footprintAtStart = MemoryFootprint().peak;
+let footprintAtStart = MemoryFootprint().current;
 
 let total_slice_call_count = 0;
 
