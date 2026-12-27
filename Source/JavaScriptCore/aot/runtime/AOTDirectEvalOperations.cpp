@@ -359,7 +359,7 @@ static bool isErrorOfUninitializedName(JSGlobalObject* globalObject, JSValue val
 {
     auto* error = dynamicDowncast<ErrorInstance>(value);
     return error && error->errorType() == ErrorType::ReferenceError
-        && error->sanitizedMessageString(globalObject) == makeString("Cannot access '"_s, name.string(), "' before initialization."_s);
+        && String { error->sanitizedMessageString(globalObject) } == makeString("Cannot access '"_s, name.string(), "' before initialization."_s);
 }
 
 JSValue EvalBindings::readImportedName(JSGlobalObject* globalObject, const EvalBindingData& binding) const
