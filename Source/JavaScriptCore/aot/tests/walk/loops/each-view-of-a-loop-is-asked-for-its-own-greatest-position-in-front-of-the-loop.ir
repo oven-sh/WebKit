@@ -1,0 +1,214 @@
+# function mix(one: Int32Array, two: Int32Array, three: Int32Array, four: Int32Array): number { let a = 0, b = 0, c = 0, d = 0;
+#   for (let i = 0; i < 6; i += 2) { a ^= one[0]; b ^= two[0]; c ^= three[0]; d ^= four[0];
+#     a = ((one[1 + (a >>> 30)] + one[5 + (a & 3)]) | 0) ^ one[9]; b = ((two[1 + (b >>> 30)] + two[5 + (b & 3)]) | 0) ^ two[9]; .. the same for three and four ..
+#     one[i] = a; one[i + 1] = b; two[i] = b; two[i + 1] = c; three[i] = c; three[i + 1] = d; four[i] = d; four[i + 1] = a; } return a ^ b ^ c ^ d; }
+# Four views, read under keys whose text shows their range and written under the counter. The greatest position of each is 9.
+# Each view is asked once in front of the loop (`9 < length`), and what passed says nothing of another view. Behind the four tests all sixteen loads and all eight stores lie inside.
+# One view that is too short sends the loop to the copy as it is written.
+# RUN: walk f1 mechanisms=all
+# CHECK-LABEL: code f1:Body
+# CHECK: [[greatest]]: 9 @Int32 = Integer integer=9
+# CHECK: isInLoop=true isLoopHead=true
+# CHECK: undefined|i32 @OptionalInt64 = GetTypedArrayElement
+# CHECK-COUNT-4: boolean @Boolean = Less [[greatest]], {{*}}form=Integers
+# CHECK: isInLoop=true isLoopHead=true
+# CHECK: = Less
+# CHECK-NOT: = Less
+# CHECK-NOT: undefined
+# CHECK: Return
+# RUN(INSIDE): walk f1 mechanisms=all
+# INSIDE-LABEL: code f1:Body
+# INSIDE: [[greatest]]: 9 @Int32 = Integer integer=9
+# INSIDE: = Less [[greatest]],
+# INSIDE: isInLoop=true isLoopHead=true
+# INSIDE-COUNT-16: i32 @Int32 = GetTypedArrayElement {{*}}isInsideView
+# INSIDE-COUNT-8: = PutTypedArrayElement {{*}}isInsideView
+# STATISTIC: TypedArrayBoundsChecksHoisted >= 4
+# RUN(SHELL): run-in-shell let asked = 0; const fill = (count, seed) => Int32Array.from({ length: count }, (_, at) => Math.imul(at + seed, 0x9e3779b1)); const all = [[fill(10, 1), fill(10, 2), fill(10, 3), fill(10, 4)], fill(9, 5)]; globalThis.hidden = () => all[asked++]; globalThis.sink = text => { print(text); };
+# SHELL: 531872585 312845514 2062380119 -753290040
+# SHELL: exited with 0
+# RUN(CHECKED): run-in-shell testing=CheckBoundsAtRunTime let asked = 0; const fill = (count, seed) => Int32Array.from({ length: count }, (_, at) => Math.imul(at + seed, 0x9e3779b1)); const all = [[fill(10, 1), fill(10, 2), fill(10, 3), fill(10, 4)], fill(9, 5)]; globalThis.hidden = () => all[asked++]; globalThis.sink = text => { print(text); };
+# CHECKED: 531872585 312845514 2062380119 -753290040
+# CHECKED: exited with 0
+
+module m0 path="main.ts" displayPath="main.ts" body=f0 namespaceLayout=L(m0)
+entry module=m0
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1 @0
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]} @0
+    v2 = Builtin builtin=GlobalThis @734
+    v3 = PropGet v2 key="hidden" [isFreeName] @734
+    v4 = Call v3 calleeName="hidden" @734
+    v5 = Convert v4 declared={type=undefined|null|Array<undefined|null|Int32Array> flags=[OmitsNull, OmitsUndefined]} @734
+    v6 = Builtin builtin=GlobalThis @770
+    v7 = PropGet v6 key="hidden" [isFreeName] @770
+    v8 = Call v7 calleeName="hidden" @770
+    v9 = Convert v8 declared={type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]} @770
+    v10 = Builtin builtin=GlobalThis @780
+    v11 = PropGet v10 key="sink" [isFreeName] @780
+    v12 = Integer @789
+    v13 = ElemGet v5, v12 @789
+    v14 = Integer integer=1 @799
+    v15 = ElemGet v5, v14 @799
+    v16 = Integer integer=2 @809
+    v17 = ElemGet v5, v16 @809
+    v18 = Integer integer=3 @819
+    v19 = ElemGet v5, v18 @819
+    v20 = Call v1, -, v13, v15, v17, v19 calleeName="mix" @785
+    v21 = String string=" " @831
+    v22 = Add v20, v21 @785
+    v23 = Integer @841
+    v24 = ElemGet v5, v23 @841
+    v25 = Integer integer=1 @851
+    v26 = ElemGet v5, v25 @851
+    v27 = Integer integer=3 @868
+    v28 = ElemGet v5, v27 @868
+    v29 = Call v1, -, v24, v26, v9, v28 calleeName="mix" @837
+    v30 = Add v22, v29 @785
+    v31 = String string=" " @880
+    v32 = Add v30, v31 @785
+    v33 = Integer integer=2 @886
+    v34 = ElemGet v5, v33 @886
+    v35 = Integer integer=3 @886
+    v36 = ElemGet v34, v35 @892
+    v37 = Add v32, v36 @785
+    v38 = String string=" " @900
+    v39 = Add v37, v38 @785
+    v40 = Integer integer=3 @906
+    v41 = ElemGet v9, v40 @906
+    v42 = Add v39, v41 @785
+    v43 = Call v11, -, v42 calleeName="sink" @780
+    v44 = Undefined @780
+    Return v44 @780
+}
+function f1 name="mix" module=m0 position=75 flags=[IsChecked, HasExplicitName] length=4 thisType={type=anything} parameters=[{type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]}, {type=undefined|null|Int32Array flags=[OmitsNull, OmitsUndefined]}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Int32Array, v1: undefined|null|Int32Array, v2: undefined|null|Int32Array, v3: undefined|null|Int32Array):
+    v4 = Integer @179
+    v5 = Convert v4 declared={type=number} @179
+    v6 = Integer @186
+    v7 = Convert v6 declared={type=number} @186
+    v8 = Integer @193
+    v9 = Convert v8 declared={type=number} @193
+    v10 = Integer @200
+    v11 = Convert v10 declared={type=number} @200
+    v12 = Integer @218
+    v13 = Convert v12 declared={type=number} @218
+    Jump -> next b1(v5, v7, v9, v11, v13) @214
+  b1(v14: number, v15: number, v16: number, v17: number, v18: number):
+    LoopHint @214
+    v20 = Integer integer=6 @225
+    v21 = Less v18, v20 @221
+    Branch v21 -> taken b2(), notTaken b3() @221
+  b2():
+    v22 = Integer @247
+    v23 = ElemGet v0, v22 @247
+    v24 = BitXor v14, v23 @247
+    v25 = Convert v24 declared={type=number} @242
+    v26 = Integer @260
+    v27 = ElemGet v1, v26 @260
+    v28 = BitXor v15, v27 @260
+    v29 = Convert v28 declared={type=number} @255
+    v30 = Integer @273
+    v31 = ElemGet v2, v30 @273
+    v32 = BitXor v16, v31 @273
+    v33 = Convert v32 declared={type=number} @268
+    v34 = Integer @288
+    v35 = ElemGet v3, v34 @288
+    v36 = BitXor v17, v35 @288
+    v37 = Convert v36 declared={type=number} @283
+    v38 = Integer integer=1 @311
+    v39 = Integer integer=30 @322
+    v40 = URShift v25, v39 @316
+    v41 = Add v38, v40 @311
+    v42 = ElemGet v0, v41 @307
+    v43 = Integer integer=5 @333
+    v44 = Integer integer=3 @342
+    v45 = BitAnd v25, v44 @338
+    v46 = Add v43, v45 @333
+    v47 = ElemGet v0, v46 @329
+    v48 = Add v42, v47 @307
+    v49 = Integer @349
+    v50 = BitOr v48, v49 @306
+    v51 = Integer integer=9 @354
+    v52 = ElemGet v0, v51 @354
+    v53 = BitXor v50, v52 @305
+    v54 = Convert v53 declared={type=number} @301
+    v55 = Integer integer=1 @372
+    v56 = Integer integer=30 @383
+    v57 = URShift v29, v56 @377
+    v58 = Add v55, v57 @372
+    v59 = ElemGet v1, v58 @368
+    v60 = Integer integer=5 @394
+    v61 = Integer integer=3 @403
+    v62 = BitAnd v29, v61 @399
+    v63 = Add v60, v62 @394
+    v64 = ElemGet v1, v63 @390
+    v65 = Add v59, v64 @368
+    v66 = Integer @410
+    v67 = BitOr v65, v66 @367
+    v68 = Integer integer=9 @415
+    v69 = ElemGet v1, v68 @415
+    v70 = BitXor v67, v69 @366
+    v71 = Convert v70 declared={type=number} @362
+    v72 = Integer integer=1 @435
+    v73 = Integer integer=30 @446
+    v74 = URShift v33, v73 @440
+    v75 = Add v72, v74 @435
+    v76 = ElemGet v2, v75 @429
+    v77 = Integer integer=5 @459
+    v78 = Integer integer=3 @468
+    v79 = BitAnd v33, v78 @464
+    v80 = Add v77, v79 @459
+    v81 = ElemGet v2, v80 @453
+    v82 = Add v76, v81 @429
+    v83 = Integer @475
+    v84 = BitOr v82, v83 @428
+    v85 = Integer integer=9 @480
+    v86 = ElemGet v2, v85 @480
+    v87 = BitXor v84, v86 @427
+    v88 = Convert v87 declared={type=number} @423
+    v89 = Integer integer=1 @501
+    v90 = Integer integer=30 @512
+    v91 = URShift v37, v90 @506
+    v92 = Add v89, v91 @501
+    v93 = ElemGet v3, v92 @496
+    v94 = Integer integer=5 @524
+    v95 = Integer integer=3 @533
+    v96 = BitAnd v37, v95 @529
+    v97 = Add v94, v96 @524
+    v98 = ElemGet v3, v97 @519
+    v99 = Add v93, v98 @496
+    v100 = Integer @540
+    v101 = BitOr v99, v100 @495
+    v102 = Integer integer=9 @545
+    v103 = ElemGet v3, v102 @545
+    v104 = BitXor v101, v103 @494
+    v105 = Convert v104 declared={type=number} @490
+    ElemSet v0, v18, v54 @558
+    v107 = Integer integer=1 @578
+    v108 = Add v18, v107 @574
+    ElemSet v0, v108, v71 @570
+    ElemSet v1, v18, v71 @586
+    v111 = Integer integer=1 @606
+    v112 = Add v18, v111 @602
+    ElemSet v1, v112, v88 @598
+    ElemSet v2, v18, v88 @614
+    v115 = Integer integer=1 @638
+    v116 = Add v18, v115 @634
+    ElemSet v2, v116, v105 @628
+    ElemSet v3, v18, v105 @646
+    v119 = Integer integer=1 @668
+    v120 = Add v18, v119 @664
+    ElemSet v3, v120, v54 @659
+    v122 = Integer integer=2 @233
+    v123 = Add v18, v122 @233
+    v124 = Convert v123 declared={type=number} @228
+    Jump -> next b1(v54, v71, v88, v105, v124) @228
+  b3():
+    v125 = BitXor v14, v15 @689
+    v126 = BitXor v125, v16 @689
+    v127 = BitXor v126, v17 @689
+    v128 = Convert v127 declared={type=number} @689
+    Return v128 @689
+}

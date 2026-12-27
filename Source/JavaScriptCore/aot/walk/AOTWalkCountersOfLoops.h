@@ -69,6 +69,13 @@ struct AccessesNearCounter {
     Vector<ValueID, 4> operations;
 };
 
+struct GreatestPositionInView {
+    ValueID view;
+    int64_t greatest { 0 };
+    bool hasRangedKey { false };
+};
+
+Vector<GreatestPositionInView, 4> findGreatestPositionsInViews(Walker&, BlockID inputHead, NOESCAPE const ScopedLambda<TypeID(ValueID)>& typeInFront);
 AccessesNearCounter findAccessesNearCounter(Walker&, BlockID inputHead, NOESCAPE const ScopedLambda<TypeID(uint32_t position)>& typeThatEnters, NOESCAPE const ScopedLambda<TypeID(ValueID)>& typeInFront);
 CounterHeldBelowRoomOfViews findCounterHeldBelowRoomOfViews(Walker&, BlockID inputHead, NOESCAPE const ScopedLambda<TypeID(uint32_t position)>& typeThatEnters, NOESCAPE const ScopedLambda<TypeID(ValueID)>& typeInFront, NOESCAPE const ScopedLambda<TypeID(Reference)>& typeOfNameInFront, NOESCAPE const ScopedLambda<bool(ValueID)>& isListOnlyReadInLoop, NOESCAPE const ScopedLambda<std::optional<int64_t>(ValueID)>& integerInFront, const Effects& ofTurns, ValueID relationBoundByVariable);
 struct SteppedKey {

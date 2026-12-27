@@ -6167,6 +6167,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     LoopBoundComparison boundVariableOfViews;
     LoopBoundComparison boundValueOfViews;
     AccessesNearCounter accessesNearCounter;
+    Vector<GreatestPositionInView, 4> greatestPositionsInViews;
     bool storesUnderCounterAloneRanOtherCode = false;
     if (const Effects& ofTurns = specializedPreview ? specializedPreview->effects : preview.effects; genericVersionHasEntry && steppedAtHead.asTheyEntered.isEmpty() && !asksAtHead && !m_coldCopyDepth
         && has(Mechanism::TypedOperations) && has(Mechanism::UnboxedNumbers) && !isUnderHandler() && !ofTurns.maySuspend) {
@@ -6220,6 +6221,8 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         bool storesUnderCounterMayRunOtherCode = ofTurns.mayRunOtherCode() && !heldBelowRoom.accesses.isEmpty();
         if (viewsMayBeHeld && (!ofTurns.mayRunOtherCode() || storesUnderCounterMayRunOtherCode) && !m_refusesSecondCounters)
             accessesNearCounter = findAccessesNearCounter(*this, inputHead, scopedLambda<TypeID(uint32_t)>(typeThatEnters), scopedLambda<TypeID(ValueID)>(typeInFront));
+        if (viewsMayBeHeld && !ofTurns.mayRunOtherCode() && !turnsThatRunOtherCodeComeRound && !m_checksKeysOneByOne && !m_walksCopyWithoutQuestionsOfEveryTurn)
+            greatestPositionsInViews = findGreatestPositionsInViews(*this, inputHead, scopedLambda<TypeID(ValueID)>(typeInFront));
         bool holdsViews = heldBelowRoom.viewWhoseLengthIsBound || heldBelowRoom.accesses.containsIf([](const AccessUnderCounterOfLoop& access) { return !access.isOfList; });
         if (holdsViews) {
             heldBelowRoom.accesses.removeAllMatching([](const AccessUnderCounterOfLoop& access) { return access.isOfList; });
@@ -7220,6 +7223,45 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             return false;
         fail("a loop bought for its bound alone asks no bound"_s);
         return true;
+    }
+    for (const GreatestPositionInView& asked : greatestPositionsInViews) {
+        Reference view = isUnreachable() || m_hasFailed ? Reference() : referenceOf(asked.view);
+        for (size_t place = 0; view && place < guesses.size() && place < proofs.size(); ++place) {
+            if (guesses[place].value == view && proofs[place]) {
+                view = proofs[place];
+                break;
+            }
+        }
+        if (Reference checked = view && view.isValue() ? m_state.checkedNameOf(view) : Reference())
+            view = checked;
+        if (!view || !view.isValue() || !isViewOfNumbersReadInLine(*this, typeOf(view)))
+            continue;
+        std::optional<uint64_t> noted = findKnown(*this, KnownNote::RoomOfViewIsAsInFrontOfLoop, view);
+        Reference length = noted ? Reference::fromBits(static_cast<uint32_t>(*noted)) : buildRoomOfViewBesideAddend(*this, view, { }, origin);
+        Draft written(Opcode::Integer, origin);
+        written.setInteger(asked.greatest);
+        Reference greatest = constant(WTF::move(written));
+        if (findWhatHoldsPositionInsideList(view, greatest))
+            continue;
+        Reference test = length && length.isValue() && !isUnreachable() ? buildIntegerOperator(*this, Opcode::Less, greatest, length, origin) : Reference();
+        if (!test || !test.isValue() || m_code.isConstant(test.id()) || isUnreachable())
+            continue;
+        if (!genericStart)
+            genericStart = addBlock(BlockFrequency::Unlikely);
+        hasRareGenericStartEdge = true;
+        hasTestInFront = true;
+        if (!continueIfCheckPasses(test, genericStart))
+            continue;
+        Draft narrowed(Opcode::Narrowed, origin);
+        narrowed.setValueOperand(length);
+        narrowed.setTestOperand(test);
+        narrowed.setOperandIndex(OperandIndex::Less::right);
+        narrowed.setIsOnTakenEdge(true);
+        Reference held = build(WTF::move(narrowed));
+        if (!held || !held.isValue() || held == length)
+            continue;
+        noteKnown(*this, KnownNote::LengthOfList, view, { }, 0, LocationMasks(AbstractHeapSet { AbstractHeap::TypedArrayStorage }), held.bits());
+        count(StatisticID::TypedArrayBoundsChecksHoisted);
     }
     if (!holdsCounterBelowLengthsOfLists)
         buildTestsOfLists();
