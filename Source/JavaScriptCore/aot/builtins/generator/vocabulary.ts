@@ -576,6 +576,8 @@ export const builtinMarks = [
   "IsReportedAsReadOnly",
   "NeedsThreads",
   "AppliesMethodDecorators",
+  // Leads to the object of any module without a load in sight, as jest.requireActual() does.
+  "HandsOutObjectsOfModules",
   // The rest is for the sharing analysis. The first three hold only off the main thread, in a program that has no listener on `process`.
   // It runs no code of the library, whatever it is said to load or call.
   "RunsNoLibraryOnThreads",

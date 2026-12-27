@@ -770,6 +770,7 @@ enum class BuiltinMark : uint8_t {
     IsReportedAsReadOnly,
     NeedsThreads,
     AppliesMethodDecorators,
+    HandsOutObjectsOfModules,
     // Only the sharing analysis reads these. generator/vocabulary.ts says what they promise.
     RunsNoLibraryOnThreads,
     RunsNoLibraryForPlainData,
