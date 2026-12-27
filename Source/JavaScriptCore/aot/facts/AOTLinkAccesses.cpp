@@ -174,6 +174,7 @@ public:
     AccessInLinkAccesses(LinkFlow&, const PrivatePartsInLinkAccesses&, const SharedAccessInLinkAccesses&, uint32_t member, bool laysObservers);
 
     bool answerIsOnlyInspected() const;
+    bool answerIsOnlyReadFromByName() const;
     void resolve();
     void resolveMemberOfSharedAccess();
     void storeNamePassedAt(const LinkFlow::StoreUnderParameter&, FunctionID caller, uint32_t call);
@@ -351,6 +352,8 @@ private:
     bool isKeyAbsentFromChain(BuiltinID) const;
     bool isFollowedOnGlobalObject(BuiltinID);
     bool isFollowedOnBuiltin(BuiltinID);
+    bool readMayAnswerHolder(BuiltinID member, BuiltinID canonicalHolder) const;
+    bool leavesMemberToNamesReadOffUnknownObjects(BuiltinID holder, BuiltinID member);
     bool storesListedObject(BuiltinID holder);
     bool isNameUndefinedFrom(BuiltinID start, BuiltinID followed = { });
     bool giveWhatLightFormServes(BuiltinID);
@@ -389,6 +392,7 @@ private:
     Vector<WordThatItCannotTell, 4> m_wordsThatItCannotTell;
     bool m_keyIsWritten { true };
     bool m_flowBroughtHolder { false };
+    bool m_unknownObjectsStandBesideHolder { false };
     void tellAgainOnceClimbs(FlowNodeID);
     void tellAgainOnceClimbsWhoeverTells(FlowNodeID);
     bool laysWatchAt(FlowNodeID, const FlowObserver&, unsigned line = __builtin_LINE()) const;
@@ -4024,6 +4028,47 @@ bool AccessInLinkAccesses::answerIsOnlyInspected() const
     return index && constructorIsOnlyInspected(m_program, *index, m_access.site);
 }
 
+// Whether every use of a value reads a name off it, calls what such a read found with it as the receiver, or only looks at it.
+static bool isOnlyReadFromByNameInLinkAccesses(const BodyIndex& index, ValueID id)
+{
+    if (index.isUnused(id))
+        return true;
+    bool goesElsewhere = false;
+    index.body().forEachBlock([&](const BodyBlock& block) {
+        goesElsewhere |= block.subject() == id;
+        for (BodyValue value : block.values()) {
+            Opcode opcode = value.opcode();
+            value.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+                if (operand != id)
+                    return;
+                bool readsName = opcode == Opcode::PropGet && operandIndex == OperandIndex::PropGet::object;
+                bool isReceiverOfWhatNameFound = false;
+                if (opcode == Opcode::Call && operandIndex == OperandIndex::Call::thisValue) {
+                    ValueID callee = value.as<Opcode::Call>().calleeOperand();
+                    isReceiverOfWhatNameFound = callee && !index.isParameter(callee) && index.opcodeOf(callee) == Opcode::PropGet && index.value(callee).as<Opcode::PropGet>().objectOperand() == id;
+                }
+                // A store on it, or a built-in that writes on what it is handed, is followed where the member is named.
+                bool isOnlyTested = opcode == Opcode::TypeOf || opcode == Opcode::ToBoolean || allEqualities.contains(opcode);
+                goesElsewhere |= !readsName && !isReceiverOfWhatNameFound && !isOnlyTested;
+            });
+        }
+        BodyTerminator terminator = block.terminator();
+        terminator.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+            goesElsewhere |= operand == id && !(terminator.operandUses(operandIndex) - OperandUses { OperandUse::Inspects }).isEmpty();
+        });
+        block.forEachOutgoingEdge([&](BodyTarget target, bool) {
+            goesElsewhere |= std::ranges::contains(target.arguments(), id);
+        });
+    });
+    return !goesElsewhere;
+}
+
+bool AccessInLinkAccesses::answerIsOnlyReadFromByName() const
+{
+    const BodyIndex* index = m_shared || !m_access.site ? nullptr : bodiesLookedAt(m_flow.looks).find(m_function);
+    return index && isOnlyReadFromByNameInLinkAccesses(*index, m_access.site);
+}
+
 void AccessInLinkAccesses::resolve()
 {
     if (!m_access.key && isRead() && !m_shared) [[unlikely]]
@@ -4224,6 +4269,7 @@ void AccessInLinkAccesses::resolve()
 
     if (subject.builtin && subject.builtin != m_before.builtin) {
         SetForScope flowBroughtHolder(m_flowBroughtHolder, m_shared || (!m_access.readsPrototypeOfHeritage && !m_flow.isSpelledInBody(m_function, m_access.subject)));
+        SetForScope unknownObjectsStandBesideHolder(m_unknownObjectsStandBesideHolder, subject.hasUnknownObjects);
         if (m_flowBroughtHolder && (m_shared || (!tellsMemberThatTableFindsFrom(subject.builtin) && !isServedByLightFormOf(subject.builtin))))
             m_flow.note(LinkFlow::Note::BuiltinUsedViaFlow, m_table.canonicalID(subject.builtin).index());
         resolveOnBuiltin(subject.builtin);
@@ -5927,7 +5973,8 @@ void AccessInLinkAccesses::resolveOnBuiltin(BuiltinID builtin)
             return;
         }
         BuiltinID member;
-        bool isUnknown = lookUpFrom(builtin, member) == LookupInLinkAccesses::Unknown;
+        LookupInLinkAccesses outcome = lookUpFrom(builtin, member);
+        bool isUnknown = outcome == LookupInLinkAccesses::Unknown;
         const auto& holding = m_table.at(m_table.canonicalID(builtin));
         bool inheritsFromObjectAlone = holding.prototypeLink != BuiltinPrototypeLink::Builtin || m_table.at(m_table.canonicalID(holding.inheritsFrom)).prototypeLink != BuiltinPrototypeLink::Builtin;
         if (isUnknown && inheritsFromObjectAlone && !isStoredGlobalName && !m_flow.isGlobalObject(m_table.canonicalID(builtin)) && isNameUndefinedFrom(builtin)) {
@@ -5942,6 +5989,8 @@ void AccessInLinkAccesses::resolveOnBuiltin(BuiltinID builtin)
         }
         if (isUnknown)
             letGoOfMembersFoundFrom(builtin);
+        if (outcome == LookupInLinkAccesses::Found && leavesMemberToNamesReadOffUnknownObjects(builtin, member))
+            return;
         giveWhatIsFoundFrom(builtin, EngineMayDefineInheritedNames::Yes);
         return;
     }
@@ -6371,6 +6420,38 @@ bool AccessInLinkAccesses::isFollowedOnGlobalObject(BuiltinID builtin)
     if (m_nameClass == NameClass::Proto || std::ranges::any_of(namesDefinedByOptions, [&](ASCIILiteral laid) { return name == laid; }))
         return false;
     return isNameUndefinedFrom(canonical);
+}
+
+bool AccessInLinkAccesses::readMayAnswerHolder(BuiltinID member, BuiltinID canonicalHolder) const
+{
+    BuiltinID canonical = m_table.canonicalID(member);
+    if (canonical == canonicalHolder)
+        return true;
+    for (const BuiltinOverload& row : m_table.overloadsOf(canonical)) {
+        if (row.mode != BuiltinCallMode::Get || !row.result.type)
+            continue;
+        for (const BuiltinTypePart& part : m_table.at(row.result.type).parts) {
+            if (part.kind == BuiltinTypePartKind::Operand && part.operand->isReceiver())
+                return true;
+            if (part.kind == BuiltinTypePartKind::Builtin && m_table.canonicalID(part.builtin) == canonicalHolder)
+                return true;
+        }
+    }
+    return false;
+}
+
+// The subject is the holder or an object nobody knows, and the answer goes nowhere but to reads of names.
+// The unknown object answers anything already. The facts builder finds the member by its name, as it finds one off a value nobody knows.
+bool AccessInLinkAccesses::leavesMemberToNamesReadOffUnknownObjects(BuiltinID holder, BuiltinID member)
+{
+    if (!m_unknownObjectsStandBesideHolder || !m_flow.keepsNameBesideUnknownObjects(holder) || m_access.answerIsOnlyCalled)
+        return false;
+    BuiltinID canonicalHolder = m_table.canonicalID(holder);
+    BuiltinID holderOfMember = m_table.at(member).holder;
+    if (!holderOfMember || m_table.canonicalID(holderOfMember) != canonicalHolder || readMayAnswerHolder(member, canonicalHolder) || !answerIsOnlyReadFromByName())
+        return false;
+    m_flow.note(LinkFlow::Note::BuiltinReadByNameOffHolder, member.index());
+    return true;
 }
 
 bool AccessInLinkAccesses::isFollowedOnBuiltin(BuiltinID builtin)

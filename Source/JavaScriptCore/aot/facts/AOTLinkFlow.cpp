@@ -555,6 +555,7 @@ LinkFlow::LinkFlow(Program& program, const ThinSummaries& summaries, const Famil
     , loops(build.parallelLoops())
     , isGivenMore(AOT::hasFlag(build.options().testing, Wire::TestingSwitch::WidenFlowNodes))
     , m_order(order)
+    , m_globalObject(program.builtins().canonicalID(Builtins::GlobalThis))
 {
     RELEASE_ASSERT(summaries.size() == program.functions.size());
     m_keysOfLayoutAreTold = BytesSharedByThreads(program.layouts.size());
@@ -1909,28 +1910,34 @@ LinkType LinkFlow::joined(const LinkType& first, const LinkType& second, LossAtJ
         else if (result.builtin != second.builtin)
             result.hasUnknownObjects = true;
     }
+    BuiltinID kept = keepsNameBesideUnknownObjects(first.builtin) ? first.builtin : keepsNameBesideUnknownObjects(second.builtin) ? second.builtin : BuiltinID();
+    bool losesBuiltin = result.hasUnknownObjects && ((first.builtin && first.builtin != kept) || (second.builtin && second.builtin != kept));
     if ((first.words()[0] | second.words()[0]) & wordOfWhatIsByEscapeAloneInLinkFlow() || result.primitives != primitivesOfBoth)
         joinShadowsInLinkFlow(result, first, second);
     else {
         result.marks |= second.marks;
         result.counts = static_cast<LinkType::Counts>(static_cast<uint8_t>(result.counts) | static_cast<uint8_t>(second.counts));
     }
-    if (result.hasUnknownObjects && result.builtin) {
+    if (losesBuiltin) {
         bool waits = loss == LossAtJoin::WaitsForUse && !(m_marksThatAreUsed & LinkType::BuiltinsLostAtJoins);
         for (BuiltinID lost : { first.builtin, second.builtin }) {
-            if (!waits || (lost && lightFormOf(lost)))
+            if (!lost || lost == kept)
+                continue;
+            if (!waits || lightFormOf(lost))
                 noteLossOf(lost);
-            else if (lost)
+            else
                 (s_laneAtWork ? s_laneAtWork->builtinsLostAtJoins : m_builtinsLostAtJoins).append(lost);
             result.holdsLostBuiltins |= loseInSight(lost);
         }
         if (waits)
             result.marks |= LinkType::BuiltinsLostAtJoins;
-        result.builtin = { };
-        result.isUnknownEscapeOnly = false;
     }
-    if (result.hasUnknownObjects)
+    if (result.hasUnknownObjects) {
+        if (result.builtin)
+            result.isUnknownEscapeOnly = false;
+        result.builtin = kept;
         result.setOfClasses = 0;
+    }
     return result;
 }
 
@@ -2094,12 +2101,18 @@ void LinkFlow::noteWriteOn(const LinkType& subject, PropertyKeyID key, FunctionI
 
 BuiltinID LinkFlow::globalObject() const
 {
-    return program.builtins().canonicalID(Builtins::GlobalThis);
+    return m_globalObject;
 }
 
 bool LinkFlow::isGlobalObject(BuiltinID builtin) const
 {
-    return builtin && program.builtins().canonicalID(builtin) == globalObject();
+    return builtin && program.builtins().canonicalID(builtin) == m_globalObject;
+}
+
+// The `this` of sloppy code is the global object or a value nobody knows, so the global object is the one built-in that a type names beside unknown objects.
+bool LinkFlow::keepsNameBesideUnknownObjects(BuiltinID builtin) const
+{
+    return isGlobalObject(builtin);
 }
 
 BuiltinID LinkFlow::prototypeOfInstancesOf(BuiltinClassID builtinClass) const
@@ -2885,7 +2898,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void LinkFlow::receive(FlowNodeID node, const Lin
         return;
     }
     bool heldNothing = !before.primitives && before.objects == LinkType::Objects::None && before.functions == LinkType::Functions::None && before.classes == LinkType::Classes::None && !before.hasUnknownObjects && !before.holdsLostBuiltins && !before.builtin;
-    if (heldNothing && !(arriving.hasUnknownObjects && arriving.builtin) && !(arriving.primitives & LinkType::oneSymbol)) {
+    if (heldNothing && !(arriving.hasUnknownObjects && arriving.builtin && !keepsNameBesideUnknownObjects(arriving.builtin)) && !(arriving.primitives & LinkType::oneSymbol)) {
         arriving.escapeOnlyPrimitives = withoutLiteralsInLinkFlow(arriving.primitives) & ~withoutLiteralsInLinkFlow(arriving.directPrimitives());
         arriving.primitives = withoutLiteralsInLinkFlow(arriving.primitives);
         if (arriving.holdsLostBuiltins && isNodeOfLibrary(index))
@@ -2898,7 +2911,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void LinkFlow::receive(FlowNodeID node, const Lin
         storeNodeType(target, arriving, before, referencesOfSender);
         return;
     }
-    bool arrivingNamesNothing = arriving.namesNothing() && !before.builtin && !before.setOfClasses;
+    bool arrivingNamesNothing = arriving.namesNothing() && (!before.builtin || keepsNameBesideUnknownObjects(before.builtin)) && !before.setOfClasses;
     if (m_setsMeetingsAside && !arrivingNamesNothing) {
         bool objectsMeet = arriving.objects != LinkType::Objects::None && before.objects != LinkType::Objects::None && before.objects != LinkType::Objects::Lost
             && (arriving.objects != before.objects || arriving.layout != before.layout || arriving.family != before.family);
@@ -3740,7 +3753,7 @@ void LinkFlow::applyNote(Note note, uint32_t number, uint32_t more)
     if (m_testRuns->isTestRun()) {
         if (note == Note::NameRead || note == Note::NameCalled || note == Note::NameReadWithAnswerInSight)
             m_testRuns->noteNameFoundOffUnknownValue(PropertyKeyID::fromBits(number));
-        else if (note == Note::BuiltinRead || note == Note::BuiltinCalled || note == Note::BuiltinCalledOutOfSight)
+        else if (note == Note::BuiltinRead || note == Note::BuiltinCalled || note == Note::BuiltinCalledOutOfSight || note == Note::BuiltinReadByNameOffHolder)
             m_testRuns->noteFound(BuiltinID(number));
     }
     if ((note == Note::BuiltinCalled || note == Note::BuiltinCalledOutOfSight) && program.builtins().has(BuiltinMark::LaysOperandAbovePrototype, BuiltinID(number)))
@@ -3985,6 +3998,9 @@ void LinkFlow::applyNote(Note note, uint32_t number, uint32_t more)
         return;
     case Note::BuiltinFoundWhereFlowBroughtHolder:
         builtinsInReach().noteFoundWhereFlowBroughtHolder(BuiltinID(number), FunctionID(more));
+        return;
+    case Note::BuiltinReadByNameOffHolder:
+        builtinsInReach().noteReadByNameOffHolder(BuiltinID(number));
         return;
     case Note::InstanceMadeOutOfSight:
         builtinsInReach().noteInstanceAtUnseen(BuiltinClassID(static_cast<uint16_t>(number)));
@@ -4900,16 +4916,18 @@ void LinkFlow::receiveInLane(unsigned index)
         if (!functions.isEmpty())
             foldFunctions(after, functions.span());
         if (after.hasUnknownObjects && after.builtin) {
-            bool waits = !(m_marksThatAreUsed & LinkType::BuiltinsLostAtJoins);
-            if (!waits || lightFormOf(after.builtin))
-                noteLossOf(after.builtin);
-            else
-                (s_laneAtWork ? s_laneAtWork->builtinsLostAtJoins : m_builtinsLostAtJoins).append(after.builtin);
-            if (waits)
-                after.marks |= LinkType::BuiltinsLostAtJoins;
-            if (!isNodeOfLibrary(node.index()))
-                after.holdsLostBuiltins |= loseInSight(after.builtin);
-            after.builtin = { };
+            if (!keepsNameBesideUnknownObjects(after.builtin)) {
+                bool waits = !(m_marksThatAreUsed & LinkType::BuiltinsLostAtJoins);
+                if (!waits || lightFormOf(after.builtin))
+                    noteLossOf(after.builtin);
+                else
+                    (s_laneAtWork ? s_laneAtWork->builtinsLostAtJoins : m_builtinsLostAtJoins).append(after.builtin);
+                if (waits)
+                    after.marks |= LinkType::BuiltinsLostAtJoins;
+                if (!isNodeOfLibrary(node.index()))
+                    after.holdsLostBuiltins |= loseInSight(after.builtin);
+                after.builtin = { };
+            }
             after.isUnknownEscapeOnly = false;
         }
         if (after.hasUnknownObjects)

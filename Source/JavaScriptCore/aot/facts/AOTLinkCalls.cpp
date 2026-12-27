@@ -1515,6 +1515,8 @@ NEVER_INLINE void CallInLinkCalls::addBesideWhatCameByEscapeAlone(Values& values
     LinkType arriving = made;
     bool builtinsMeet = values.made.builtin && arriving.builtin && values.made.builtin != arriving.builtin;
     auto loseWithoutWaiting = [&](LinkType& type) {
+        if (m_flow.keepsNameBesideUnknownObjects(type.builtin))
+            return;
         type.holdsLostBuiltins |= m_flow.unseenObjectsBelow(type.builtin, m_caller).holdsLostBuiltins;
         type.builtin = { };
         type.hasUnknownObjects = true;
