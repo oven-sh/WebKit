@@ -50,6 +50,12 @@
 
 #if OS(WINDOWS)
 extern "C" __attribute__((weak)) void Bun__atexit(void (*)());
+#elif OS(DARWIN)
+// Bun's definition takes the place of this one. `jsc` and `testaot` have only this one.
+extern "C" __attribute__((weak)) void Bun__atexit(void (*function)())
+{
+    atexit(function);
+}
 #endif
 
 #if COMPILER(CLANG)
@@ -142,6 +148,7 @@ static Vector<RuntimeCounts*>& countsOfProcess() WTF_REQUIRES_LOCK(s_countsLock)
     return counts.get();
 }
 
+// Bun does not end a process with exit() on Windows, and may not on macOS. It calls what Bun__atexit() was given first.
 static void callHoweverProcessEnds(void (*function)())
 {
 #if OS(WINDOWS)
@@ -149,9 +156,11 @@ static void callHoweverProcessEnds(void (*function)())
         Bun__atexit(function);
         return;
     }
-#endif
     atexit(function);
-#if !OS(DARWIN) && !OS(WINDOWS)
+#elif OS(DARWIN)
+    Bun__atexit(function);
+#else
+    atexit(function);
     at_quick_exit(function);
 #endif
 }
