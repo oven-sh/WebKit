@@ -11,6 +11,7 @@ const withKey = object => Object.assign(object, { key: 1 });
 
 const kinds = {
     object: () => ({ key: 1 }),
+    template: () => ({ key: 1, raw: ["a"] }),
     elements: () => ({ key: 1, 0: 1, 1: 2 }),
     frozen: () => Object.freeze({ key: 1, 0: 1 }),
     dictionary: () => { const object = { key: 1 }; for (let i = 0; i < 200; i++) object["p" + i] = i; delete object.p0; return object; },
@@ -58,6 +59,7 @@ const operations = [
     o => delete o[0],
     o => o instanceof Point,
     o => `${o}`,
+    o => String.raw(o),
     o => o + 1,
     o => { const keys = []; for (const key in o) keys.push(key, o[key]); return keys; },
     o => { const values = []; for (const value of o) values.push(value); return values; },

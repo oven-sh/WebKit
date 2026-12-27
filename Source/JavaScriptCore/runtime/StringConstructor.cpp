@@ -25,6 +25,7 @@
 #include "JSCInlines.h"
 #include "SparseArrayValueMap.h"
 #include "StringPrototype.h"
+#include "ThreadRestriction.h"
 #include <wtf/Borrow.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -220,7 +221,7 @@ JSC_DEFINE_HOST_FUNCTION(stringRaw, (JSGlobalObject* globalObject, CallFrame* ca
     RETURN_IF_EXCEPTION(scope, { });
 
     JSValue rawValue = cooked->getDirect(vm, vm.propertyNames->raw);
-    if (!rawValue || rawValue.isGetterSetter() || rawValue.isCustomGetterSetter()) [[unlikely]] {
+    if (!rawValue || rawValue.isGetterSetter() || rawValue.isCustomGetterSetter() || isRestrictedToThread(cooked)) [[unlikely]] {
         rawValue = cooked->get(globalObject, vm.propertyNames->raw);
         RETURN_IF_EXCEPTION(scope, { });
     }
