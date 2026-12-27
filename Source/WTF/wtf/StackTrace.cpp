@@ -49,16 +49,13 @@ struct BacktraceContext {
     void** stack;
     int capacity;
     int size { 0 };
-    bool isFull { false };
 };
 
 _Unwind_Reason_Code recordFrame(struct _Unwind_Context* frame, void* argument)
 {
     auto& context = *static_cast<BacktraceContext*>(argument);
-    if (context.size >= context.capacity) {
-        context.isFull = true;
+    if (context.size >= context.capacity)
         return _URC_END_OF_STACK;
-    }
     WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     context.stack[context.size++] = reinterpret_cast<void*>(_Unwind_GetIP(frame));
     WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
@@ -71,12 +68,10 @@ _Unwind_Reason_Code recordFrame(struct _Unwind_Context* frame, void* argument)
 void WTFGetBacktrace(void** stack, int* size)
 {
 #if OS(FREEBSD) || OS(NETBSD) || OS(OPENBSD)
-    // This is what libexecinfo's backtrace() does. But that drops the last frame, which is the one below _start, even
-    // where it stopped for want of room, and so comes back one frame short.
+    // This is what libexecinfo's backtrace() does. But that drops the last frame, taking it for one below _start. The
+    // unwinder reports no such frame, and may stop earlier, for want of room or at generated code.
     BacktraceContext context { stack, *size };
     _Unwind_Backtrace(recordFrame, &context);
-    if (context.size && !context.isFull)
-        --context.size;
     *size = context.size;
 #elif HAVE(BACKTRACE)
     *size = backtrace(stack, *size);
