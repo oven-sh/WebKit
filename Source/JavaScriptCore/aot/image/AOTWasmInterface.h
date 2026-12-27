@@ -284,6 +284,9 @@ struct CodeForImage {
     ImageCodeFlavor flavor;
 
     bool dependsOnFlavor { false };
+    // The optimizing tier's code checks the bounds of memory 0, a memory of 32 bits, and a process may run it with a signaling memory. The check then compares with the whole
+    // reserved range, so an access that passes it can fault: the access is one that traps, which B3 neither drops nor narrows.
+    bool meetsSignalingMemory { false };
     ImageCodeFailure failure { ImageCodeFailure::None };
     const B3::Policy* policy { nullptr };
     B3::CompilationScratch* scratch { nullptr };
