@@ -126,7 +126,12 @@ CellPointer DecimalEmitter::olderCellOr(const ValueContext& birth, const Mention
 
     m_out.appendToJoin(hasNone, scope);
     CellPointer made = allocate();
-    m_out.store64(boxCell(made).value(), name);
+    LValue toName = boxCell(made).value();
+    if (m_reused.isStored(object)) {
+        Machine::DeclaredAccessesSuspension suspension(m_out);
+        toName = m_out.select(isNotZero(loadMutable32(AOT_INSTANCE_OFFSET(decimals.structureID))).value(), toName, m_out.int64Zero);
+    }
+    m_out.store64(toName, name);
     join.add(made);
     return join.finishBehind(scope);
 }
@@ -677,6 +682,8 @@ void DecimalEmitter::generate(const ValueContext& context, const DecimalRun::Par
         return;
     }
     case Step::IsLiteral:
+        if (m_reused.contains(context.id()) && m_reused.isStored(m_reused.objectOf(context.id())))
+            requireClassAsMade();
         noteConstant(*m_runs.constantAt(context.id()));
         return;
     case Step::AsksTruth:
@@ -731,6 +738,7 @@ void DecimalEmitter::makeObject(const ValueContext& context)
     unsigned object = m_reused.objectOf(context.id());
     bool waits = m_reused.waitsForStore(context.id());
     if (m_reused.isStored(object)) {
+        ASSERT(m_classIsKnownToBeAsMade);
         m_out.store64(words.low, wordOfReusedObject(wordsOfStoredObject(object), DecimalObject::offsetOfLow()));
         m_out.store64(words.upper, wordOfReusedObject(wordsOfStoredObject(object), DecimalObject::offsetOfUpper()));
         if (!waits && known->trailingZeros == TrailingZeros::Some)

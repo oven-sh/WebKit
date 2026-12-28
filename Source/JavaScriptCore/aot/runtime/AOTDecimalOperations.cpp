@@ -19,15 +19,9 @@
 #include "DecimalPrototype.h"
 #include "DecimalStringCache.h"
 #include "JSCInlines.h"
+#include "Watchdog.h"
 
 namespace JSC { namespace AOT {
-
-static void forgetDecimalClass(DecimalWords& words)
-{
-    words.structureID = 0;
-    words.constructor = DecimalWords::noValue;
-    std::ranges::fill(words.methods, DecimalWords::noValue);
-}
 
 __attribute__((minsize)) NEVER_INLINE void prepareDecimalWords(Instance& instance)
 {
@@ -38,6 +32,11 @@ __attribute__((minsize)) NEVER_INLINE void prepareDecimalWords(Instance& instanc
     DecimalWords& words = instance.decimals;
     instance.decimalTables.tables = &Decimal128::tables();
     instance.state->caches->addClearedEachCollection("Object.prototype without roundingMode"_s, asMutableByteSpan(words.structureIDOfObjectPrototypeWithoutRoundingMode));
+
+    if (vm.watchdog() && vm.watchdog()->hasCallback()) {
+        words.forgetClass();
+        return;
+    }
 
     Structure* structure = realm->decimalStructure();
     JSObject* prototype = structure->storedPrototypeObject();
@@ -50,10 +49,10 @@ __attribute__((minsize)) NEVER_INLINE void prepareDecimalWords(Instance& instanc
             return function && function->isHostFunction() && function->realm() == realm && decimalOperationOf(function->nativeFunction()) == static_cast<DecimalOperation>(index);
         };
         auto watch = PropertyValueWatchpoint::tryWatch(vm, prototype, Identifier::fromString(vm, namesOfDecimalOperations[index]).impl(), isAsMade, [](PropertyValueWatchpoint& fired) {
-            forgetDecimalClass(fired.owner<DecimalWords>());
+            fired.owner<DecimalWords>().forgetClass();
         }, &words);
         if (!watch) {
-            forgetDecimalClass(words);
+            words.forgetClass();
             return;
         }
         instance.state->watchesOfDecimalMethods.append(WTF::move(watch));

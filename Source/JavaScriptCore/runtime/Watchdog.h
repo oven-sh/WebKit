@@ -48,6 +48,7 @@ public:
     typedef bool (*ShouldTerminateCallback)(JSGlobalObject*, void* data1, void* data2);
     void setTimeLimit(Seconds limit, ShouldTerminateCallback = nullptr, void* data1 = nullptr, void* data2 = nullptr);
     Seconds getTimeLimit() const { return m_timeLimit; }
+    bool hasCallback() const { return m_callback; }
 
     bool shouldTerminate(JSGlobalObject*);
 
