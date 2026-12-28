@@ -613,7 +613,7 @@ void DocumentThreadableLoader::loadRequest(ResourceRequest&& request, SecurityCh
 
         request.setAllowCookies(m_options.storedCredentialsPolicy == StoredCredentialsPolicy::Use);
         CachedResourceRequest newRequest(WTF::move(request), options);
-        newRequest.setInitiatorType(AtomString { m_options.initiatorType });
+        newRequest.setInitiatorType(m_options.initiatorType);
         newRequest.setOrigin(protect(securityOrigin()));
 
         ASSERT(!m_resource);
@@ -650,7 +650,7 @@ void DocumentThreadableLoader::loadRequest(ResourceRequest&& request, SecurityCh
     ResourceError error;
     ResourceResponse response;
     Ref frameLoader = frame->loader();
-    auto identifier = frameLoader->loadResourceSynchronously(request, m_options.clientCredentialPolicy, m_options, *m_originalHeaders, error, response, data);
+    auto identifier = frameLoader->loadResourceSynchronously(request, m_options.clientCredentialPolicy, m_options, *m_originalHeaders, error, response, data, m_options.initiatorType);
 
     loadTiming.markEndTime();
 

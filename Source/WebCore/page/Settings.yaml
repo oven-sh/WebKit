@@ -88,6 +88,7 @@ EditingBehaviorType:
 
 FixedBackgroundsPaintRelativeToDocument:
   type: bool
+  webcoreOnChange: renderTreeSettingChanged
   inspectorOverride: true
   defaultValue:
     PLATFORM(IOS_FAMILY): true
@@ -152,6 +153,7 @@ IdempotentModeAutosizingOnlyHonorsPercentages:
 
 ImageSubsamplingEnabled:
   type: bool
+  webcoreOnChange: renderTreeSettingChanged
   defaultValue:
     PLATFORM(COCOA): true
     default: false
@@ -162,36 +164,6 @@ ImagesEnabled:
   webcoreOnChange: imagesEnabledChanged
   inspectorOverride: true
   defaultValue: true
-
-IsPerActivityStateCPUUsageMeasurementEnabled:
-  type: bool
-  defaultValue:
-    PLATFORM(MAC): true
-    default: false
-
-IsPostBackgroundingCPUUsageMeasurementEnabled:
-  type: bool
-  defaultValue:
-    PLATFORM(MAC): true
-    default: false
-
-IsPostBackgroundingMemoryUsageMeasurementEnabled:
-  type: bool
-  defaultValue:
-    PLATFORM(MAC): true
-    default: false
-
-IsPostLoadCPUUsageMeasurementEnabled:
-  type: bool
-  defaultValue:
-    PLATFORM(COCOA): true
-    default: false
-
-IsPostLoadMemoryUsageMeasurementEnabled:
-  type: bool
-  defaultValue:
-    PLATFORM(COCOA): true
-    default: false
 
 LangAttributeAwareFormControlUIEnabled:
   type: bool

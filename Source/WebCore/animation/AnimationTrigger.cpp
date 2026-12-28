@@ -26,27 +26,79 @@
 #include "config.h"
 #include "AnimationTrigger.h"
 
-#include "Document.h"
-#include "DocumentTimeline.h"
+#include "CSSAnimation.h"
+#include "WebAnimation.h"
+#include "WebAnimationUtilities.h"
 
 namespace WebCore {
 
-Ref<AnimationTrigger> AnimationTrigger::create(Document& document, AnimationTriggerOptions&& options)
-{
-    auto timeline = [&] -> Ref<AnimationTimeline> {
-        if (options.timeline && *options.timeline)
-            return options.timeline->releaseNonNull();
-        return document.timeline();
-    }();
+AnimationTrigger::~AnimationTrigger() = default;
 
-    return adoptRef(*new AnimationTrigger(WTF::move(timeline), options.behavior));
+ExceptionOr<void> AnimationTrigger::addAnimation(WebAnimation& animation, AnimationTriggerAction activateAction, AnimationTriggerAction deactivateAction)
+{
+    // https://github.com/w3c/csswg-drafts/pull/14044 (attach an animation to a trigger)
+    RefPtr currentTrigger = animation.trigger();
+    if (currentTrigger && currentTrigger != this)
+        return Exception { ExceptionCode::NotSupportedError, "An animation cannot be attached to multiple triggers."_s };
+
+    if (animation.playState() == WebAnimation::PlayState::Idle) {
+        auto pauseResult = animation.pause();
+        if (pauseResult.hasException())
+            return pauseResult.releaseException();
+    }
+
+    auto currentActivationAction = currentTrigger ? animation.triggerActions().first : AnimationTriggerAction::None;
+
+    if (RefPtr cssAnimation = dynamicDowncast<CSSAnimation>(animation))
+        cssAnimation->triggerWasSetUsingBindings();
+
+    animation.setTriggerActions(activateAction, deactivateAction);
+    animation.setTrigger(this);
+
+    // Newly attached animations are activated by the trigger's next update if it is active.
+    auto it = m_animations.find(animation);
+    if (it != m_animations.end() && it->value == State::Active && currentActivationAction != activateAction)
+        animation.triggerDidTransition(AnimationTriggerTransition::Activation);
+
+    return { };
 }
 
-AnimationTrigger::AnimationTrigger(Ref<AnimationTimeline>&& timeline, std::optional<AnimationTriggerBehavior> behavior)
-    : m_timeline(WTF::move(timeline))
+void AnimationTrigger::removeAnimation(WebAnimation& animation)
 {
-    if (behavior)
-        m_behavior = *behavior;
+    if (animation.trigger() != this)
+        return;
+
+    if (RefPtr cssAnimation = dynamicDowncast<CSSAnimation>(animation))
+        cssAnimation->triggerWasSetUsingBindings();
+
+    animation.setTrigger(nullptr);
+}
+
+Vector<Ref<WebAnimation>> AnimationTrigger::getAnimations() const
+{
+    auto animations = this->animations();
+    std::ranges::sort(animations, compareAnimationsByCompositeOrder, [](auto& animation) -> WebAnimation& {
+        return animation.get();
+    });
+    return animations;
+}
+
+void AnimationTrigger::animationWasAttached(WebAnimation& animation)
+{
+    m_animations.add(animation, State::Pending);
+}
+
+void AnimationTrigger::animationWasDetached(WebAnimation& animation)
+{
+    m_animations.remove(animation);
+}
+
+Vector<Ref<WebAnimation>> AnimationTrigger::animations() const
+{
+    Vector<Ref<WebAnimation>> animations;
+    for (auto [animation, state] : m_animations)
+        animations.append(Ref { animation });
+    return animations;
 }
 
 } // namespace WebCore

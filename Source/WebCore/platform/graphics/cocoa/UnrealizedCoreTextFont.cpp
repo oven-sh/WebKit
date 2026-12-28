@@ -29,12 +29,14 @@
 #include "FontCacheCoreText.h"
 #include "FontCreationContext.h"
 #include "FontDescription.h"
+#include "FontFeatureResolution.h"
 #include "FontInterrogation.h"
 #include "FontMetricsNormalization.h"
 #include "FontPalette.h"
 #include "FontPaletteMix.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <optional>
+#include <pal/cocoa/SPIConstants.h>
 #include <pal/spi/cf/CoreTextSPI.h>
 #include <wtf/cf/VectorCF.h>
 
@@ -112,14 +114,14 @@ static void addLightPalette(CFMutableDictionaryRef attributes)
 {
     CFIndex light = kCTFontPaletteLight;
     auto number = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberCFIndexType, &light));
-    CFDictionarySetValue(attributes, kCTFontPaletteAttribute, number.get());
+    CFDictionarySetValue(attributes, PAL::kCTFontPaletteAttribute, number.get());
 }
 
 static void addDarkPalette(CFMutableDictionaryRef attributes)
 {
     CFIndex dark = kCTFontPaletteDark;
     auto number = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberCFIndexType, &dark));
-    CFDictionarySetValue(attributes, kCTFontPaletteAttribute, number.get());
+    CFDictionarySetValue(attributes, PAL::kCTFontPaletteAttribute, number.get());
 }
 
 static void addAttributesForCustomFontPalettes(CFMutableDictionaryRef attributes, std::optional<FontPaletteIndex> basePalette, const Vector<FontPaletteValues::OverriddenColor>& overrideColors)
@@ -135,7 +137,7 @@ static void addAttributesForCustomFontPalettes(CFMutableDictionaryRef attributes
         case FontPaletteIndex::Type::Integer: {
             int64_t rawIndex = basePalette->integer; // There is no kCFNumberUIntType.
             auto number = adoptCF(CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &rawIndex));
-            CFDictionarySetValue(attributes, kCTFontPaletteAttribute, number.get());
+            CFDictionarySetValue(attributes, PAL::kCTFontPaletteAttribute, number.get());
             break;
         }
         }
@@ -151,7 +153,7 @@ static void addAttributesForCustomFontPalettes(CFMutableDictionaryRef attributes
             CFDictionarySetValue(overrideDictionary.get(), number.get(), colorObject.get());
         }
         if (CFDictionaryGetCount(overrideDictionary.get()))
-            CFDictionarySetValue(attributes, kCTFontPaletteColorsAttribute, overrideDictionary.get());
+            CFDictionarySetValue(attributes, PAL::kCTFontPaletteColorsAttribute, overrideDictionary.get());
     }
 }
 
@@ -258,10 +260,6 @@ void UnrealizedCoreTextFont::modifyFromContext(CFMutableDictionaryRef attributes
 {
     auto fontStyleAxis = variationStyleAxis(fontDescription, fontCreationContext.fontFaceCapabilities());
     const auto& variations = fontDescription.variationSettings();
-    const auto& features = fontDescription.featureSettings();
-    const auto& variantSettings = fontDescription.variantSettings();
-    auto textRenderingMode = fontDescription.textRenderingMode();
-    auto shouldDisableLigaturesForSpacing = fontDescription.shouldDisableLigaturesForSpacing();
 
     // This algorithm is described at https://drafts.csswg.org/css-fonts-4/#feature-variation-precedence
     FeaturesMap featuresToBeApplied;
@@ -288,26 +286,7 @@ void UnrealizedCoreTextFont::modifyFromContext(CFMutableDictionaryRef attributes
 
     addAttributesForOpticalSizing(attributes, variationsToBeApplied, opticalSizingType, size);
 
-    for (auto& newFeature : computeFeatureSettingsFromVariants(variantSettings, fontCreationContext.fontFeatureValues()))
-        featuresToBeApplied.set(newFeature.key, newFeature.value);
-
-    if (textRenderingMode == TextRenderingMode::OptimizeSpeed) {
-        featuresToBeApplied.set(fontFeatureTag("liga"), 0);
-        featuresToBeApplied.set(fontFeatureTag("clig"), 0);
-        featuresToBeApplied.set(fontFeatureTag("dlig"), 0);
-        featuresToBeApplied.set(fontFeatureTag("hlig"), 0);
-        featuresToBeApplied.set(fontFeatureTag("calt"), 0);
-    }
-    if (shouldDisableLigaturesForSpacing) {
-        featuresToBeApplied.set(fontFeatureTag("liga"), 0);
-        featuresToBeApplied.set(fontFeatureTag("clig"), 0);
-        featuresToBeApplied.set(fontFeatureTag("dlig"), 0);
-        featuresToBeApplied.set(fontFeatureTag("hlig"), 0);
-        // Core Text doesn't disable calt when letter-spacing is applied, so we won't either.
-    }
-
-    for (auto& newFeature : features)
-        featuresToBeApplied.set(newFeature.tag(), newFeature.value());
+    applyFontFeatures(featuresToBeApplied, fontDescription, fontCreationContext.fontFeatureValues().get());
 
     for (auto& newVariation : variations)
         variationsToBeApplied.set(newVariation.tag(), newVariation.value());

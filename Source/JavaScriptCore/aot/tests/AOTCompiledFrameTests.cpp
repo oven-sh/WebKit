@@ -1966,7 +1966,7 @@ static void checkBytecodeOffsetsAtEveryInstruction(LoadedProgram& program)
     MarkedArgumentBuffer codeBlocks; // The collector discards what has not run for a while.
     for (ASCIILiteral name : { "callee"_s, "large"_s, "takesFour"_s, "Constructor"_s, "throws"_s, "tailCalls"_s, "tailCallsWithMore"_s, "tailCallsWithList"_s, "next"_s, "putsPrivate"_s }) {
         callees.append(uncheckedDowncast<JSFunction>(registered(name).asCell()));
-        codeBlocks.append(callees.last()->jsExecutable()->eitherCodeBlock());
+        codeBlocks.appendWithCrashOnOverflow(callees.last()->jsExecutable()->eitherCodeBlock());
     }
 
     [[maybe_unused]] unsigned numberOfSamplesBelowHandlers = 0;
@@ -1991,7 +1991,7 @@ static void checkBytecodeOffsetsAtEveryInstruction(LoadedProgram& program)
         JSValue function = evaluate(makeString("(function (first) { if (!first) return; SKIPPED "_s, statements, " })"_s));
         call(function, jsUndefined());
         Vector<JSFunction*> interpretedFunctions { uncheckedDowncast<JSFunction>(function.asCell()) };
-        codeBlocks.append(interpretedFunctions.first()->jsExecutable()->eitherCodeBlock());
+        codeBlocks.appendWithCrashOnOverflow(interpretedFunctions.first()->jsExecutable()->eitherCodeBlock());
         interpretedFunctions.appendVector(callees);
         vm.heap.collectNow(Sync, CollectionScope::Full);
         DeferGC deferGC(vm);

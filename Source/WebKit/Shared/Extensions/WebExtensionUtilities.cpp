@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2022 Apple Inc. All rights reserved.
  * Copyright (C) 2024-2026 Igalia S.L. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -26,12 +27,9 @@
 #include "config.h"
 #include "WebExtensionUtilities.h"
 
-#include "JSWebExtensionWrapper.h"
+#include "Logging.h"
 #include "WebExtensionConstants.h"
 #include "WebExtensionMessage.h"
-#include "WebFrame.h"
-#include <WebCore/Document.h>
-#include <WebCore/LocalFrameInlines.h>
 #include <wtf/Borrow.h>
 #include <wtf/text/MakeString.h>
 
@@ -60,7 +58,7 @@ Vector<String> makeStringVector(const JSON::Array& array)
     Vector<String> vector(ReserveCapacityTag { }, count);
 
     for (Ref value : array) {
-        if (auto string = value->asString(); !string.isNull())
+        if (String string = value->asString(); !string.isNull())
             vector.append(WTF::move(string));
     }
 
@@ -87,7 +85,7 @@ RefPtr<JSON::Object> jsonWithLowercaseKeys(RefPtr<JSON::Object> json)
 
     Ref newObject = JSON::Object::create();
     for (auto& key : json->keys())
-        newObject->setValue(key.convertToASCIILowercase(), *json->getValue(key));
+        newObject->setValue(convertToASCIILowercase(key), *json->getValue(key));
 
     return newObject;
 }
@@ -127,7 +125,7 @@ void serializeToMultipleJSONStrings(Ref<JSON::Object> jsonObject, NOESCAPE const
         if (!value)
             continue;
 
-        size_t entryMemoryCost = key.sizeInBytes() + value->memoryCost();
+        size_t entryMemoryCost = sizeInBytes(key) + value->memoryCost();
 
         // If we've hit the threshold, then create a new JSON string to avoid an overflow.
         if (currentMemoryCost + entryMemoryCost > memoryCostThreshold) {
@@ -164,7 +162,7 @@ size_t storageSizeOf(RefPtr<JSON::Object> keysAndValues)
 
     double storageSize = 0;
     for (const auto& item : *keysAndValues)
-        storageSize += storageSizeOf(item.key) + storageSizeOf(item.value->asString());
+        storageSize += storageSizeOf(item.key.get()) + storageSizeOf(item.value->asString());
 
     return storageSize;
 }
@@ -178,10 +176,10 @@ bool anyItemsExceedQuota(RefPtr<JSON::Object> items, size_t quota, String& outKe
     String keyWithError = nullString();
 
     for (const auto& item : *items) {
-        size_t sizeOfCurrentItem = storageSizeOf(item.key) + storageSizeOf(item.value->asString());
+        size_t sizeOfCurrentItem = storageSizeOf(item.key.get()) + storageSizeOf(item.value->asString());
         if (sizeOfCurrentItem > quota) {
             itemExceededQuota = true;
-            keyWithError = item.key;
+            keyWithError = item.key.get();
             break;
         }
     }
@@ -247,6 +245,119 @@ bool parseMessageSerializationOption(const String& value, const String& sourceKe
 
     outExceptionString = toErrorString(nullString(), sourceKey, makeString("it must be either '"_s, messageSerializationJSON, "' or '"_s, apiMessageSerializationStructuredClone, '\''));
     return false;
+}
+
+String toString(JSStringRef string)
+{
+    if (!string)
+        return nullString();
+
+    return String { utf8CString(string) };
+}
+
+JSValueRef toJSValueRef(JSContextRef context, const String& string, NullOrEmptyString nullOrEmptyString)
+{
+    ASSERT(context);
+
+    switch (nullOrEmptyString) {
+    case NullOrEmptyString::NullStringAsNull:
+        if (string.isEmpty())
+            return JSValueMakeNull(context);
+        [[fallthrough]];
+
+    case NullOrEmptyString::NullStringAsEmptyString:
+        if (RefPtr stringRef = toJSString(string))
+            return JSValueMakeString(context, stringRef.get());
+
+        return JSValueMakeNull(context);
+    }
+}
+
+JSObjectRef toJSError(JSContextRef context, const String& string)
+{
+    ASSERT(context);
+
+    RELEASE_LOG_ERROR(Extensions, "Exception thrown: %" PUBLIC_LOG_STRING, string);
+
+    JSValueRef messageArgument = toJSValueRef(context, string, NullOrEmptyString::NullStringAsEmptyString);
+
+    return JSObjectMakeError(context, 1, &messageArgument, nullptr);
+}
+
+String serializeJSObject(JSContextRef context, JSValueRef value, JSValueRef* exception)
+{
+    ASSERT(context);
+
+    if (!value)
+        return nullString();
+
+    RefPtr string = adoptRef(JSValueCreateJSONString(context, value, 0, exception));
+
+    return toString(string.get());
+}
+
+String toJSONString(JSContextRef context, JSValueRef value)
+{
+    if (!context)
+        return nullString();
+
+    return serializeJSObject(context, value, nullptr);
+}
+
+bool isFunction(JSContextRef context, JSValueRef value)
+{
+    if (!context || !value || !JSValueIsObject(context, value))
+        return false;
+
+    JSObjectRef functionRef = JSValueToObject(context, value, nullptr);
+    return functionRef && JSObjectIsFunction(context, functionRef);
+}
+
+bool isDictionary(JSContextRef context, JSValueRef value)
+{
+    // Equivalent to JavaScript: this.__proto__ === Object.prototype
+    if (!context || !JSValueIsObject(context, value))
+        return false;
+
+    if (isThenable(context, value))
+        return false;
+
+    RefPtr protoString = toJSString("__proto__"_s);
+    RefPtr objectString = toJSString("Object"_s);
+    RefPtr prototypeString = toJSString("prototype"_s);
+
+    JSObjectRef thisObject = JSValueToObject(context, value, nullptr);
+    JSObjectRef globalObject = JSContextGetGlobalObject(context);
+
+    JSValueRef protoObject = JSObjectGetProperty(context, thisObject, protoString.get(), nullptr);
+    JSObjectRef contextObject = JSValueToObject(context, JSObjectGetProperty(context, globalObject, objectString.get(), nullptr), nullptr);
+    JSValueRef prototypeObject = JSObjectGetProperty(context, contextObject, prototypeString.get(), nullptr);
+
+    return JSValueIsStrictEqual(context, protoObject, prototypeObject);
+}
+
+bool isRegularExpression(JSContextRef context, JSValueRef value)
+{
+    if (!context || !JSValueIsObject(context, value))
+        return false;
+
+    RefPtr regexpString = toJSString("RegExp"_s);
+    JSObjectRef globalObject = JSContextGetGlobalObject(context);
+    JSObjectRef regexpValue = JSValueToObject(context, JSObjectGetProperty(context, globalObject, regexpString.get(), nullptr), nullptr);
+
+    return JSValueIsInstanceOfConstructor(context, value, regexpValue, nullptr);
+}
+
+bool isThenable(JSContextRef context, JSValueRef value)
+{
+    if (!context || !JSValueIsObject(context, value))
+        return false;
+
+    RefPtr thenableString = toJSString("then"_s);
+    JSObjectRef valueObject = JSValueToObject(context, value, nullptr);
+    JSValueRef thenableObject = JSObjectGetProperty(context, valueObject, thenableString.get(), nullptr);
+
+    return isFunction(context, thenableObject);
 }
 
 JSObjectRef toJSError(JSContextRef context, const String& callingAPIName, const String& sourceKey, const String& underlyingErrorString)
@@ -365,25 +476,25 @@ bool validateDictionary(RefPtr<JSON::Value> dictionary, const String& sourceKey,
     for (auto& key : borrow(requiredKeys))
         requiredKeysSet.addVoid(key);
     HashSet<String> optionalKeysSet;
-    for (auto& key : keyTypes.keys())
+    for (auto& key : borrow(keyTypes).keys())
         optionalKeysSet.addVoid(key);
     optionalKeysSet.formDifference(requiredKeysSet);
 
     String errorString;
 
     for (auto& key : object->keys()) {
-        if (!requiredKeysSet.contains(key) && !optionalKeysSet.contains(key))
+        if (!requiredKeysSet.contains(key.get()) && !optionalKeysSet.contains(key.get()))
             continue;
 
-        JSON::Value::Type expectedValueType = keyTypes.get(key);
+        JSON::Value::Type expectedValueType = keyTypes.get(key.get());
         auto value = object->getValue(key);
 
-        if (!validate(key, value, expectedValueType, errorString))
+        if (!validate(key.get(), value, expectedValueType, errorString))
             break;
 
-        if (requiredKeysSet.contains(key)) {
+        if (requiredKeysSet.contains(key.get())) {
             remainingRequiredKeys.removeFirstMatching([&key](auto& k) -> bool {
-                return k == key;
+                return equal(k.impl(), key.get());
             });
         }
     }
@@ -483,15 +594,6 @@ void callAfterRandomDelay(Function<void()>&& callback)
     RunLoop::mainSingleton().dispatchAfter(delay, [callback = WTF::move(callback)]() {
         callback();
     });
-}
-
-Markable<WTF::UUID> toDocumentIdentifier(WebFrame& frame)
-{
-    auto* coreFrame = frame.coreLocalFrame();
-    auto* document = coreFrame ? coreFrame->document() : nullptr;
-    if (!document)
-        return { };
-    return document->identifier().object();
 }
 
 } // namespace WebKit

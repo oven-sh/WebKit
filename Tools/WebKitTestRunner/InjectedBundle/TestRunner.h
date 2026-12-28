@@ -38,6 +38,12 @@
 
 namespace WTR {
 
+struct GeolocationPermissionOptions {
+    bool approximate { false };
+};
+
+GeolocationPermissionOptions* toGeolocationPermissionOptions(JSContextRef, JSValueRef);
+
 class TestRunner : public JSWrappable {
 public:
     static Ref<TestRunner> create();
@@ -185,6 +191,7 @@ public:
     // UserContent testing.
     void addUserScript(JSStringRef source, bool runAtStart, bool allFrames);
     void addUserStyleSheet(JSStringRef source, bool allFrames);
+    void removeAllUserContent();
 
     // Text search testing.
     void replaceFindMatchesAtIndices(JSContextRef, JSValueRef matchIndices, JSStringRef replacementText, bool selectionOnly);
@@ -312,7 +319,7 @@ public:
     RefPtr<OpaqueJSString> backgroundFetchState(JSStringRef);
 
     // Geolocation.
-    void setGeolocationPermission(bool);
+    void setGeolocationPermission(bool, GeolocationPermissionOptions*);
     void setMockGeolocationPosition(double latitude, double longitude, double accuracy, std::optional<double> altitude, std::optional<double> altitudeAccuracy, std::optional<double> heading, std::optional<double> speed, std::optional<double> floorLevel);
     void setMockGeolocationPositionUnavailableError(JSStringRef message);
     bool isGeolocationProviderActive();

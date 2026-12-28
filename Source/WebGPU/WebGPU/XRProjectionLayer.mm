@@ -71,6 +71,9 @@ SOFT_LINK_FUNCTION_FOR_SOURCE(WebCore, CompositorServices, cp_proxy_process_rast
 
 SOFT_LINK_FUNCTION_FOR_SOURCE(WebCore, CompositorServices, cp_rasterization_rate_map_update_from_descriptor, void, (cp_proxy_process_rasterization_rate_map_t proxy_map, __unsafe_unretained MTLRasterizationRateMapDescriptor* descriptors[2]), (proxy_map, descriptors))
 
+SOFT_LINK_FUNCTION_MAY_FAIL_FOR_HEADER(WebCore, CompositorServices, cp_layer_renderer_configuration_set_far_plane_discarded, void, (cp_layer_renderer_configuration_t configuration, bool far_plane_discarded), (configuration, far_plane_discarded))
+SOFT_LINK_FUNCTION_MAY_FAIL_FOR_SOURCE(WebCore, CompositorServices, cp_layer_renderer_configuration_set_far_plane_discarded, void, (cp_layer_renderer_configuration_t configuration, bool far_plane_discarded), (configuration, far_plane_discarded))
+
 #define cp_proxy_process_rasterization_rate_map_get_metal_descriptors WebCore::softLink_CompositorServices_cp_proxy_process_rasterization_rate_map_get_metal_descriptors
 #define cp_proxy_process_rasterization_rate_map_get_metal_descriptors WebCore::softLink_CompositorServices_cp_proxy_process_rasterization_rate_map_get_metal_descriptors
 #define cp_rasterization_rate_map_update_from_descriptor WebCore::softLink_CompositorServices_cp_rasterization_rate_map_update_from_descriptor
@@ -113,6 +116,16 @@ void XRProjectionLayer::clearDepthTexture()
     if (!commandBuffer)
         return;
 
+    // The compositor renders reverse-Z, so the far plane is 0, not 1. When the layer is configured
+    // to keep the far plane as content, clearing to 0 does not punch a hole through the layer. On
+    // OS versions without cp_layer_renderer_configuration_set_far_plane_discarded(), fall back to
+    // FLT_MIN so CompositorServices does not treat depth 0.0 pixels as transparent.
+#if USE(APPLE_INTERNAL_SDK) && HAVE(COMPOSITOR_SERVICES)
+    double clearDepth = WebCore::canLoad_CompositorServices_cp_layer_renderer_configuration_set_far_plane_discarded() ? 0.0 : FLT_MIN;
+#else
+    double clearDepth = FLT_MIN;
+#endif
+
     bool hasStencilAspect = depthTexture.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
     for (NSUInteger slice = 0; slice < depthTexture.arrayLength; ++slice) {
         MTLRenderPassDescriptor *descriptor = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -120,12 +133,7 @@ void XRProjectionLayer::clearDepthTexture()
         descriptor.depthAttachment.slice = slice;
         descriptor.depthAttachment.loadAction = MTLLoadActionClear;
         descriptor.depthAttachment.storeAction = MTLStoreActionStore;
-        // The compositor renders reverse-Z, so the far plane is 0, not 1. Do not use 0.0 here:
-        // CompositorServices skips pixels at depth 0.0 and composites them as transparent, which
-        // would punch a hole through the layer. FLT_MIN is the nearest usable far value, and is
-        // what CompositorCoordinator::setUpDepthTextures() clears these same textures to at
-        // session start.
-        descriptor.depthAttachment.clearDepth = FLT_MIN;
+        descriptor.depthAttachment.clearDepth = clearDepth;
         if (hasStencilAspect) {
             descriptor.stencilAttachment.texture = depthTexture;
             descriptor.stencilAttachment.slice = slice;
@@ -145,6 +153,131 @@ void XRProjectionLayer::clearDepthTexture()
     queue->commitMTLCommandBuffer(commandBuffer);
 }
 
+bool XRProjectionLayer::needsDisplayP3ToLinearConversion() const
+{
+#if PLATFORM(VISION)
+    return m_colorFormat == WebGPU::TextureFormat::Rgba16float && m_colorTexture && m_colorTexture.pixelFormat == MTLPixelFormatRGBA16Float && m_colorTexture.sampleCount == 1;
+#else
+    return false;
+#endif
+}
+
+#if PLATFORM(VISION)
+id<MTLRenderPipelineState> XRProjectionLayer::displayP3ToLinearTilePipelineState()
+{
+    if (m_displayP3ToLinearTilePipelineState || m_displayP3ToLinearTilePipelineCreationFailed)
+        return m_displayP3ToLinearTilePipelineState;
+
+    NSError *error = nil;
+    MTLCompileOptions *options = [MTLCompileOptions new];
+    ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    options.fastMathEnabled = NO;
+    ALLOW_DEPRECATED_DECLARATIONS_END
+    id<MTLDevice> device = m_device->device();
+    /* NOLINT */ id<MTLLibrary> library = [device newLibraryWithSource:@R"(
+#include <metal_stdlib>
+using namespace metal;
+
+struct ColorData {
+    float4 color [[color(0)]];
+};
+
+// CompositorServices ignores kIOSurfaceColorSpace on visionOS and always treats
+// rgba16float swapchain textures as extended linear Display P3. Convert rendered
+// extended Display P3 (sRGB transfer function) pixels to linear Display P3 in place,
+// preserving sign for extended-range values.
+static float3 sRGBToLinear(float3 color)
+{
+    float3 magnitude = abs(color);
+    float3 linear = select(pow((magnitude + 0.055f) / 1.055f, 2.4f), magnitude / 12.92f, magnitude <= 0.04045f);
+    return copysign(linear, color);
+}
+
+kernel void convertDisplayP3ToLinear(imageblock<ColorData, imageblock_layout_implicit> imgBlk,
+    ushort2 lid [[thread_position_in_threadgroup]])
+{
+    ColorData data = imgBlk.read(lid);
+    data.color.rgb = sRGBToLinear(data.color.rgb);
+    imgBlk.write(data, lid);
+}
+)" /* NOLINT */ options:options error:&error];
+    if (error || !library) {
+        m_displayP3ToLinearTilePipelineCreationFailed = true;
+        WTFLogAlways("WebGPU: display-p3 to linear tile shader compilation failed: %@", error); // NOLINT
+        return nil;
+    }
+
+    id<MTLFunction> function = [library newFunctionWithName:@"convertDisplayP3ToLinear"];
+    if (!function) {
+        m_displayP3ToLinearTilePipelineCreationFailed = true;
+        return nil;
+    }
+
+    MTLTileRenderPipelineDescriptor *descriptor = [MTLTileRenderPipelineDescriptor new];
+    descriptor.label = @"DisplayP3ToLinearTilePipeline";
+    descriptor.tileFunction = function;
+    descriptor.rasterSampleCount = 1;
+    descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+    descriptor.threadgroupSizeMatchesTileSize = YES;
+
+    m_displayP3ToLinearTilePipelineState = [device newRenderPipelineStateWithTileDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&error];
+    if (error || !m_displayP3ToLinearTilePipelineState) {
+        m_displayP3ToLinearTilePipelineCreationFailed = true;
+        WTFLogAlways("WebGPU: display-p3 to linear tile pipeline creation failed: %@", error); // NOLINT
+        return nil;
+    }
+
+    return m_displayP3ToLinearTilePipelineState;
+}
+#endif
+
+void XRProjectionLayer::endFrame()
+{
+#if PLATFORM(VISION)
+    if (!needsDisplayP3ToLinearConversion())
+        return;
+
+    id<MTLTexture> colorTexture = m_colorTexture;
+    Ref queue = m_device->getQueue();
+    queue->finalizeBlitCommandEncoder();
+    id<MTLCommandBuffer> commandBuffer = queue->commandBufferWithDescriptor([MTLCommandBufferDescriptor new]);
+    if (!commandBuffer)
+        return;
+
+    if (id<MTLRenderPipelineState> pipelineState = displayP3ToLinearTilePipelineState()) {
+        for (NSUInteger slice = 0; slice < colorTexture.arrayLength; ++slice) {
+            MTLRenderPassDescriptor *descriptor = [MTLRenderPassDescriptor renderPassDescriptor];
+            descriptor.colorAttachments[0].texture = colorTexture;
+            descriptor.colorAttachments[0].slice = slice;
+            descriptor.colorAttachments[0].loadAction = MTLLoadActionLoad;
+            descriptor.colorAttachments[0].storeAction = MTLStoreActionStore;
+            descriptor.renderTargetWidth = colorTexture.width;
+            descriptor.renderTargetHeight = colorTexture.height;
+            descriptor.defaultRasterSampleCount = colorTexture.sampleCount;
+            if (pipelineState.maxTotalThreadsPerThreadgroup < 1024) {
+                descriptor.tileWidth = 16;
+                descriptor.tileHeight = 16;
+            }
+
+            if (id<MTLRenderCommandEncoder> renderEncoder = [commandBuffer renderCommandEncoderWithDescriptor:descriptor]) {
+                queue->setEncoderForBuffer(commandBuffer, renderEncoder);
+                if (renderEncoder.tileWidth * renderEncoder.tileHeight <= pipelineState.maxTotalThreadsPerThreadgroup) {
+                    [renderEncoder setRenderPipelineState:pipelineState];
+                    [renderEncoder dispatchThreadsPerTile:MTLSizeMake(renderEncoder.tileWidth, renderEncoder.tileHeight, 1)];
+                }
+                queue->endEncoding(renderEncoder, commandBuffer);
+            }
+        }
+    }
+
+    if (m_sharedEvent.first)
+        [commandBuffer encodeSignalEvent:m_sharedEvent.first value:m_sharedEvent.second];
+    m_sharedEvent = std::make_pair(nil, 0);
+
+    queue->commitMTLCommandBuffer(commandBuffer);
+#endif
+}
+
 void XRProjectionLayer::destroy()
 {
     [m_colorTextures removeAllObjects];
@@ -154,6 +287,10 @@ void XRProjectionLayer::destroy()
     m_sharedEvent = std::make_pair(nil, 0);
     m_rasterizationMapLeft = nil;
     m_rasterizationMapRight = nil;
+#if PLATFORM(VISION)
+    m_displayP3ToLinearTilePipelineState = nil;
+    m_displayP3ToLinearTilePipelineCreationFailed = false;
+#endif
 
     // The device keeps one XR subimage, which wraps the textures of the last layer it was updated
     // from. Those wrappers retain the same compositor textures; update() rewraps them on demand.

@@ -26,12 +26,13 @@
 #include "config.h"
 #include "RemoteComputePassEncoder.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteComputePassEncoderMessages.h"
 #include "StreamServerConnection.h"
 #include "WebGPUObjectHeap.h"
 #include <WebCore/WebGPUCppAPI.h>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -106,6 +107,11 @@ void RemoteComputePassEncoder::setBindGroup(uint32_t index, std::optional<WebGPU
     protect(m_backing)->setBindGroup(index, convertedBindGroup.get(), offsets ? std::optional { offsets->span() } : std::nullopt);
 }
 
+void RemoteComputePassEncoder::setImmediates(uint32_t rangeOffset, Vector<uint32_t>&& data)
+{
+    protect(m_backing)->setImmediates(rangeOffset, asByteSpan(borrow(data)->span()));
+}
+
 void RemoteComputePassEncoder::pushDebugGroup(String&& groupLabel)
 {
     protect(m_backing)->pushDebugGroup(WTF::move(groupLabel));
@@ -128,4 +134,4 @@ void RemoteComputePassEncoder::setLabel(String&& label)
 
 } // namespace WebKit
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

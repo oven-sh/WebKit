@@ -28,15 +28,18 @@
 namespace WebCore {
 
 class ElementInternals;
+class FloatQuad;
 class FormListedElement;
 class FormAssociatedElement;
 class HTMLButtonElement;
 class HTMLFormElement;
 class VisibleSelection;
 
-struct SRGBADescriptor;
-template<typename, typename> struct BoundedGammaEncoded;
-template<typename T> using SRGBA = BoundedGammaEncoded<T, SRGBADescriptor>;
+enum class TransferFunctionMode : uint8_t;
+struct SRGBPrimaries;
+template<typename, TransferFunctionMode> struct SRGBTransferFunction;
+template<typename, typename, template<typename, TransferFunctionMode> typename> struct BoundedGammaEncoded;
+template<typename T> using SRGBA = BoundedGammaEncoded<T, SRGBPrimaries, SRGBTransferFunction>;
 
 struct SimpleRange;
 struct TextRecognitionResult;
@@ -166,7 +169,7 @@ public:
     bool isValidCommandType(const CommandType) override;
     bool handleCommandInternal(HTMLButtonElement& invoker, const CommandType&) override;
 
-    static SelectionRenderingBehavior selectionRenderingBehavior(const Node*);
+    static SelectionRenderingBehavior selectionRenderingBehavior(const Node*, const FloatQuad&);
 
 protected:
     HTMLElement(const QualifiedName& tagName, Document&, OptionSet<TypeFlag> = { });
@@ -192,6 +195,7 @@ protected:
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) override;
     Node::NeedsPostConnectionSteps insertionSteps(InsertionType , ContainerNode& parentOfInsertedTree) override;
     void removingSteps(RemovalType, ContainerNode& oldParentOfRemovedTree) override;
+    void movingSteps(MovingType, ContainerNode& oldParent, Node& subtreeRoot) override;
     bool hasPresentationalHintsForAttribute(const QualifiedName&) const override;
     void collectPresentationalHintsForAttribute(const QualifiedName&, const AtomString&, MutableStyleProperties&) override;
     unsigned parseBorderWidthAttribute(const AtomString&) const;

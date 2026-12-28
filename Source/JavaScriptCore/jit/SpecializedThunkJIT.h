@@ -169,7 +169,7 @@ namespace JSC {
     private:
         void tagReturnAsInt32()
         {
-            or64(numberTagRegister, regT0);
+            boxInt32(regT0, regT0);
         }
 
         void tagReturnAsJSCell()

@@ -41,7 +41,7 @@ namespace WebCore {
 
 class Range;
 
-enum class TextIndicatorOption : uint16_t;
+enum class TextIndicatorOption : uint32_t;
 enum class TextAnimationRunMode : uint8_t;
 
 }
@@ -94,7 +94,7 @@ private:
     void removeTransparentMarkersForTextAnimationID(const WTF::UUID&);
     void removeTransparentMarkersForActiveWritingToolsSession();
 
-    NODELETE WebCore::Document* document() const;
+    RefPtr<WebCore::Document> document() const;
 
     WeakPtr<WebPage> m_webPage;
 

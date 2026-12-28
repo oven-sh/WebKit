@@ -87,9 +87,8 @@ public:
 
     LayoutSize relativePositionOffset() const;
 
-    FloatRect constrainingRectForStickyPosition() const;
-    NODELETE std::pair<const RenderBox&, const RenderLayer*> enclosingClippingBoxForStickyPosition() const;
-    void computeStickyPositionConstraints(StickyPositionViewportConstraints&, const FloatRect& constrainingRect) const;
+    NODELETE std::pair<const RenderBox&, const RenderLayer*> enclosingClippingBoxForStickyPosition(BoxAxis) const;
+    StickyPositionViewportConstraints computeStickyPositionConstraints() const;
     LayoutSize stickyPositionOffset() const;
 
     LayoutSize offsetForInFlowPosition() const;
@@ -236,8 +235,6 @@ public:
     NODELETE bool fixedBackgroundPaintsInLocalCoordinates() const;
     DecodingMode decodingModeForImageDraw(const Image&, const PaintInfo&) const;
 
-    void paintMaskForTextFillBox(GraphicsContext&, const FloatRect&, const InlineIterator::InlineBoxIterator&, const LayoutRect&);
-
     // For RenderBlocks and inline boxes with m_style->pseudoElementType() == PseudoElementType::FirstLetter, this tracks their remaining text fragments
     NODELETE RenderTextFragment* firstLetterRemainingText() const;
     void setFirstLetterRemainingText(RenderTextFragment&);
@@ -246,9 +243,9 @@ public:
     enum class ScaleByUsedZoom : bool { No, Yes };
     LayoutSize calculateImageIntrinsicDimensions(const Style::Image&, const ImageSizingContext&, ScaleByUsedZoom) const;
 
-    RenderBlock* containingBlockForAutoHeightDetection(const Style::PreferredSize& logicalHeight) const;
-    RenderBlock* containingBlockForAutoHeightDetection(const Style::MinimumSize& logicalHeight) const;
-    RenderBlock* containingBlockForAutoHeightDetection(const Style::MaximumSize& logicalHeight) const;
+    CheckedPtr<RenderBlock> containingBlockForAutoHeightDetection(const Style::PreferredSize& logicalHeight) const;
+    CheckedPtr<RenderBlock> containingBlockForAutoHeightDetection(const Style::MinimumSize& logicalHeight) const;
+    CheckedPtr<RenderBlock> containingBlockForAutoHeightDetection(const Style::MaximumSize& logicalHeight) const;
 
     // Out-of-flow boxes this renderer is the containing block for.
     void addOutOfFlowBox(RenderBox&);
@@ -271,19 +268,19 @@ protected:
 
     void willBeDestroyed() override;
 
-    void styleWillChange(Style::Difference, const Style::ComputedStyle& newStyle) override;
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
-
     LayoutPoint adjustedPositionRelativeToOffsetParent(const LayoutPoint&) const;
 
     bool hasVisibleBoxDecorationStyle() const;
 
 protected:
-    const RenderElement* pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap&) const override;
+    CheckedPtr<const RenderElement> pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap&) const override;
     virtual RepaintRects computeVisibleRectsUsingPaintOffset(const RepaintRects&) const;
 
 private:
-    RenderBlock* containingBlockForAutoHeightDetectionGeneric(const auto& logicalHeight) const;
+    CheckedPtr<RenderBlock> containingBlockForAutoHeightDetectionGeneric(const auto& logicalHeight) const;
+
+    FloatRect constrainingRectForStickyPosition(const RenderBox& scrollContainer, const RenderLayer* scrollContainerLayer) const;
+    void computeStickyPositionConstraints(StickyPositionViewportConstraints&, const RenderBox& scrollContainer, const RenderLayer* scrollContainerLayer) const;
 };
 
 NODELETE bool isEmptyInline(const RenderBoxModelObject&);

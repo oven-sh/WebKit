@@ -98,7 +98,6 @@ struct FlexLayoutConstraints {
     LayoutUnit flowAwareBorderAndPaddingEnd;
     LayoutUnit flowAwareBorderAndPaddingBefore;
     LayoutUnit mainAxisAvailableSpace;
-    LayoutUnit mainAxisSizeForLengthResolution;
     LayoutUnit mainAxisBorderBoxExtent;
     LayoutUnit crossAxisSizeForLengthResolution;
     LayoutUnit mainAxisScrollbarExtent;
@@ -137,10 +136,16 @@ public:
     LayoutUnit maximumContentSizeForMultilineColumn(FlexLayoutItems&, const SizeList& flexItemsMaxContentWidths);
 
 private:
+    struct MinMaxMainSizes {
+        // std::nullopt when a content-based minimum is deferred (known to be <= hypotheticalMainSize).
+        std::optional<LayoutUnit> minimum;
+        LayoutUnit maximum;
+    };
+
     struct FlexBaseAndHypotheticalMainSize {
         LayoutUnit flexBase;
         LayoutUnit hypotheticalMainSize;
-        std::pair<LayoutUnit, LayoutUnit> minMaxMainSizes;
+        MinMaxMainSizes minMaxMainSizes;
     };
 
     using FlexBaseAndHypotheticalMainSizeList = Vector<FlexBaseAndHypotheticalMainSize, 4>;
@@ -195,7 +200,8 @@ private:
     LayoutUnit flexBaseSizeForFlexItem(const FlexLayoutItem&);
     LayoutUnit computeFlexBaseSize(const FlexLayoutItem&, const Style::FlexBasis&);
     std::optional<LayoutUnit> ensureBlockAxisContentSizeForFlexItemIfNeeded(const FlexLayoutItem&);
-    std::pair<LayoutUnit, LayoutUnit> minMaxMainSizesForFlexItem(const FlexLayoutItem&);
+    MinMaxMainSizes minMaxMainSizesForFlexItem(const FlexLayoutItem&, LayoutUnit flexBase);
+    bool contentBasedMinMainSizeIsBoundedByFlexBase(const FlexLayoutItem&, LayoutUnit flexBase, std::optional<LayoutUnit> maxExtent);
     std::optional<LayoutUnit> computeUsedMaxMainSize(const FlexLayoutItem&);
     LayoutUnit computeUsedNonAutoMinMainSize(const FlexLayoutItem&, const Style::MinimumSize&);
     LayoutUnit computeContentBasedMinMainSize(const FlexLayoutItem&, std::optional<LayoutUnit> maxExtent);
@@ -210,7 +216,7 @@ private:
     LayoutUnit applyStretchAlignmentToFlexItem(const FlexLayoutItem&, LayoutUnit lineCrossAxisExtent, LayoutUnit crossContentExtent);
     LayoutUnit applyStretchMinMaxCrossSize(const FlexLayoutItem&, LayoutUnit lineCrossAxisExtent, LogicalBoxAxis, LayoutUnit crossContentExtent);
 
-    NODELETE const FlexFormattingUtils& flexFormattingUtils() const;
+    NODELETE const FlexFormattingUtils& flexFormattingUtils() const LIFETIME_BOUND;
     NODELETE FlexLayoutState& layoutState() const;
     const LayoutIntegration::FlexIntegrationUtils& integrationUtils() const LIFETIME_BOUND { return m_integrationUtils; }
     LayoutIntegration::FlexIntegrationUtils& integrationUtils() LIFETIME_BOUND { return m_integrationUtils; }

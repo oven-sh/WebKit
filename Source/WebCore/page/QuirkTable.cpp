@@ -77,13 +77,12 @@ void Quirk::apply(QuirksData& quirksData) const
         quirksData.addBehavior(behavior);
 }
 
-static constexpr std::array rowFields { "bugs"_s, "comment"_s, "matches"_s, "embeddedMatches"_s, "excludeMatches"_s, "queryContains"_s, "fragmentContains"_s, "environment"_s, "available"_s, "behaviors"_s };
+static constexpr std::array rowFields { "bugs"_s, "comment"_s, "matches"_s, "embeddedMatches"_s, "excludeMatches"_s, "queryContains"_s, "fragmentContains"_s, "environment"_s, "available"_s, "osVersion"_s, "webKitVersion"_s, "behaviors"_s };
 static constexpr std::array behaviorFields { "id"_s, "script"_s, "userAgent"_s, "chromeCompatibilityVersion"_s, "cookieNames"_s, "styleSheet"_s, "styleOverride"_s, "elementSelector"_s, "documentSelector"_s, "secondaryURL"_s, "computedStyle"_s, "bugs"_s, "comment"_s };
 
 NODELETE static String nonEmptyString(const JSON::Value& value)
 {
-    auto& string = value.asString();
-    return string.isEmpty() ? String { } : string;
+    return isEmpty(value.asString()) ? String { } : String { value.asString() };
 }
 
 static std::optional<Vector<String>> nonEmptyStrings(JSON::Value& value)
@@ -123,6 +122,54 @@ static bool isBugReference(StringView bug)
         return !number.isEmpty() && number.containsOnly<isASCIIDigit>();
     }
     return false;
+}
+
+static std::optional<VersionRange> parseVersionRange(const JSON::Value& value, String& invalidValue)
+{
+    RefPtr object = value.asObject();
+    if (!object)
+        return std::nullopt;
+
+    std::optional<Version> minimum;
+    std::optional<Version> maximum;
+    for (auto& [name, boundValue] : *object) {
+        auto* bound = equal(name, "min"_s) ? &minimum : equal(name, "max"_s) ? &maximum : nullptr;
+        if (!bound) {
+            invalidValue = name.get();
+            return std::nullopt;
+        }
+        auto version = nonEmptyString(boundValue.get());
+        *bound = Version::parse(version);
+        if (!*bound) {
+            invalidValue = WTF::move(version);
+            return std::nullopt;
+        }
+    }
+    return VersionRange::create(minimum, maximum);
+}
+
+static std::optional<OSVersionCondition> parseOSVersionCondition(const JSON::Value& value, String& invalidValue)
+{
+    RefPtr object = value.asObject();
+    if (!object || !object->size())
+        return std::nullopt;
+
+    OSVersionCondition condition;
+    for (auto& [name, rangeValue] : *object) {
+        auto os = std::ranges::find(OSVersionCondition::osNames, StringView { name.get() }, [](auto& entry) { return StringView { entry.second }; });
+        if (os == OSVersionCondition::osNames.end()) {
+            invalidValue = name.get();
+            return std::nullopt;
+        }
+        auto range = parseVersionRange(rangeValue.get(), invalidValue);
+        if (!range) {
+            if (invalidValue.isNull())
+                invalidValue = name.get();
+            return std::nullopt;
+        }
+        condition.add(os->first, *range);
+    }
+    return condition;
 }
 
 namespace {
@@ -304,8 +351,8 @@ public:
     void rejectUnknown(const std::array<ASCIILiteral, size>& knownFields)
     {
         for (auto& key : m_object->keys()) {
-            if (std::ranges::none_of(knownFields, [&](ASCIILiteral field) { return key == field; }))
-                m_parser.reject(m_location, Kind::UnknownField, String { key });
+            if (std::ranges::none_of(knownFields, [&](ASCIILiteral field) { return equal(key, field); }))
+                m_parser.reject(m_location, Kind::UnknownField, String { key.get() });
         }
     }
 
@@ -392,9 +439,9 @@ public:
 
         Vector<QuirkStyleDeclaration> declarations;
         for (auto& key : object->keys()) {
-            QuirkStyleDeclaration declaration { key, nonEmptyString(*object->getValue(key)) };
+            QuirkStyleDeclaration declaration { key.get(), nonEmptyString(*object->getValue(key)) };
             if (declaration.value.isNull() || !isValidStyleDeclaration(declaration)) {
-                m_parser.reject(m_location, Kind::InvalidStyleDeclarations, field, String { key });
+                m_parser.reject(m_location, Kind::InvalidStyleDeclarations, field, String { key.get() });
                 continue;
             }
             declarations.append(WTF::move(declaration));
@@ -438,7 +485,7 @@ QuirkTableParseResult QuirkTableParser::parse(StringView json)
     QuirkTable table;
     table.quirks.reserveInitialCapacity(rows->length());
     size_t index = 0;
-    for (auto& row : *rows) {
+    for (Ref row : *rows) {
         if (auto quirk = parseRow(row, index++))
             table.quirks.append(WTF::move(*quirk));
     }
@@ -449,8 +496,8 @@ QuirkTableParseResult QuirkTableParser::parse(StringView json)
 void QuirkTableParser::parseConstants(const JSON::Object& namespaceObject, const String& namespacePath)
 {
     for (auto& name : namespaceObject.keys()) {
-        auto path = namespacePath.isNull() ? name : makeString(namespacePath, '.', name);
-        if (name.isEmpty() || name.contains('.')) {
+        auto path = namespacePath.isNull() ? String { name.get() } : makeString(namespacePath, '.', name);
+        if (isEmpty(name) || contains(name, '.')) {
             reject({ }, Kind::InvalidConstantName, "constants"_s, WTF::move(path));
             continue;
         }
@@ -470,8 +517,9 @@ void QuirkTableParser::parseConstants(const JSON::Object& namespaceObject, const
     }
 }
 
-RefPtr<JSON::Value> QuirkTableParser::resolveConstant(Ref<JSON::Value>&& value, ASCIILiteral field, const ErrorLocation& location)
+RefPtr<JSON::Value> QuirkTableParser::resolveConstant(Ref<JSON::Value>&& valueMoveIn, ASCIILiteral field, const ErrorLocation& location)
 {
+    Ref value = WTF::move(valueMoveIn);
     RefPtr reference = value->asObject();
     if (!reference || reference->size() != 1)
         return WTF::move(value);
@@ -480,9 +528,8 @@ RefPtr<JSON::Value> QuirkTableParser::resolveConstant(Ref<JSON::Value>&& value, 
         return WTF::move(value);
 
     auto path = nonEmptyString(*nameValue);
-    auto constant = m_constants.find(path);
-    if (constant != m_constants.end())
-        return constant->value.copyRef();
+    if (RefPtr constant = m_constants.get(path))
+        return constant;
 
     reject(location, m_namespaces.contains(path) ? Kind::NamespaceReference : Kind::UnknownConstant, field, WTF::move(path));
     return nullptr;
@@ -534,6 +581,24 @@ std::optional<Quirk> QuirkTableParser::parseRow(JSON::Value& value, size_t index
         if (!evaluated)
             reject(location, Kind::InvalidAvailableExpression, "available"_s, WTF::move(expression));
         isAvailable = evaluated.value_or(false);
+    }
+
+    if (RefPtr osVersion = fields.value("osVersion"_s)) {
+        String invalidValue;
+        auto condition = parseOSVersionCondition(*osVersion, invalidValue);
+        if (!condition)
+            reject(location, Kind::InvalidOSVersion, "osVersion"_s, WTF::move(invalidValue));
+        else if (!condition->matches(OSVersionCondition::current()))
+            isAvailable = false;
+    }
+
+    if (RefPtr webKitVersion = fields.value("webKitVersion"_s)) {
+        String invalidValue;
+        auto range = parseVersionRange(*webKitVersion, invalidValue);
+        if (!range)
+            reject(location, Kind::InvalidWebKitVersion, "webKitVersion"_s, WTF::move(invalidValue));
+        else if (auto current = currentWebKitVersion(); current && !range->contains(*current))
+            isAvailable = false;
     }
 
     quirk.behaviors = parseBehaviors(*object, location);
@@ -674,6 +739,10 @@ static String message(const QuirkTableParseError& error)
         return "\"environment\" must name a URLEnvironment"_s;
     case InvalidAvailableExpression:
         return "\"available\" must be build condition names combined with !, &&, || and parentheses"_s;
+    case InvalidOSVersion:
+        return "\"osVersion\" must map OS names to { \"min\", \"max\" } version ranges such as { \"iOS\": { \"min\": \"17\", \"max\": \"18.2\" } }"_s;
+    case InvalidWebKitVersion:
+        return "\"webKitVersion\" must be a { \"min\", \"max\" } version range such as { \"min\": \"627.1\", \"max\": \"627.1.10\" }"_s;
     case InvalidBehaviors:
         return "\"behaviors\" must be a non-empty array"_s;
     case UnknownBehavior:
@@ -723,7 +792,7 @@ static QuirkTable loadQuirkTable()
     auto result = parseQuirkTable(json);
     for (auto& error : borrow(result.errors)) {
         UNUSED_VARIABLE(error); // RELEASE_LOG_ERROR compiles away on ports without logging.
-        RELEASE_LOG_ERROR(Loading, "QuirkTable.json: %" PUBLIC_LOG_STRING, makeUTF8CString(error.description()));
+        RELEASE_LOG_ERROR(Loading, "QuirkTable.json: %" PUBLIC_LOG_STRING, error.description());
     }
     ASSERT_WITH_MESSAGE(result.errors.isEmpty(), "QuirkTable.json has errors; see the log");
     return WTF::move(result.table);

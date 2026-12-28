@@ -26,6 +26,7 @@
 #pragma once
 
 #include "InspectorBackendSyncState.h"
+#include "InstrumentedFrameRecord.h"
 #include "MessageReceiver.h"
 #include "Untrusted.h"
 #include "WebPageInspectorAgentBase.h"
@@ -36,6 +37,7 @@
 #include <WebCore/PageIdentifier.h>
 #include <WebCore/ProcessIdentifier.h>
 #include <WebCore/SecurityOriginData.h>
+#include <optional>
 #include <wtf/CheckedPtr.h>
 #include <wtf/HashMap.h>
 #include <wtf/RefCounted.h>
@@ -44,6 +46,8 @@
 #include <wtf/text/WTFString.h>
 
 namespace WebKit {
+class ProvisionalFrameProxy;
+class ProvisionalPageProxy;
 class WebFrameProxy;
 class WebProcessProxy;
 }
@@ -75,14 +79,30 @@ public:
     // own setEmulatedMedia() once there are frame targets (and replays the Print Styles toggle then), so only other
     // page-target clients use this path.
     void pageTargetEmulatedMediaChanged(const String&, WebCore::ProcessIdentifier relayingProcess);
-    void enableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier);
-    void disableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier, WebKit::ShouldNotifyWebProcess = WebKit::ShouldNotifyWebProcess::Yes);
+
+    // Each frame in the page's attached frame tree holds a registration for its document, and one for its provisional
+    // frame if it has one. Registering does nothing while the agent is disabled.
+    void registerFrame(WebKit::WebFrameProxy&);
+    void registerProvisionalFrame(const WebKit::ProvisionalFrameProxy&);
+    // A provisional page's registration is its main frame's provisional frame registration.
+    void registerProvisionalPage(const WebKit::ProvisionalPageProxy&);
+    void unregisterProvisionalPage(const WebKit::ProvisionalPageProxy&);
+    // Returns whether the frame held that registration. WebContent is not told when the registration's key is closedPage,
+    // a WebPage that was closed.
+    bool unregisterFrame(WebCore::FrameIdentifier, IsProvisionalFrame, std::optional<InstrumentedFrameRecord::Key> closedPage = std::nullopt);
+    // The provisional frame's registration replaces the frame's old one.
+    void didCommitProvisionalFrame(WebCore::FrameIdentifier);
+    Vector<WebCore::FrameIdentifier> registeredFrameIDs() const { return m_frameRecord.frameIDs(); }
+
     void processDidTerminate(WebKit::WebProcessProxy&);
 
-    // Authoritative "frame is genuinely gone" signal, reported from the WebFrameProxy destruction
-    // path. Unlike the WebContent-process frameDetached IPC (which also fires on a process swap),
-    // a WebFrameProxy is destroyed only when the frame is truly removed. See webkit.org/b/308896.
+    // Unlike the WebContent-process frameDetached IPC, which also fires on a process swap, a WebFrameProxy is destroyed
+    // only when the frame is removed. Nothing is sent for a frame outside the attached frame tree, such as a frame of a
+    // document in the back/forward cache.
     void frameDestroyed(WebCore::FrameIdentifier);
+
+    void frameCreated(WebKit::WebFrameProxy&);
+    void provisionalFrameCreated(WebKit::WebFrameProxy&, WebCore::ProcessIdentifier);
 
     // Retires the protocol ID the frame had in the process it left (the hosting process is part of the ID).
     void frameSwappedOutOfProcess(WebCore::FrameIdentifier, WebCore::ProcessIdentifier oldProcessID);
@@ -122,11 +142,16 @@ private:
     // IPC::MessageReceiver
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
 
+    // Reference counted per (process, page): one message receiver and one Enable/Disable message per key.
+    void enableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier);
+    void disableInstrumentationForProcess(WebKit::WebProcessProxy&, WebCore::PageIdentifier, WebKit::ShouldNotifyWebProcess);
+
     // IPC message handlers from WebProcess PageAgentProxy
     void frameNavigated(IPC::Connection&, WebCore::FrameIdentifier, IPC::Untrusted<URL>&&, const String& mimeType, IPC::Untrusted<WebCore::SecurityOriginData>&&, std::optional<WebCore::FrameIdentifier> parentFrameID, const String& name, const String& loaderId);
     void domContentEventFired(double timestamp, WebCore::FrameIdentifier);
     void loadEventFired(double timestamp, WebCore::FrameIdentifier);
     void frameDetached(WebCore::FrameIdentifier);
+    void navigatedWithinDocument(IPC::Connection&, WebCore::FrameIdentifier, IPC::Untrusted<URL>&&, IPC::Untrusted<URL>&& baseURL);
 
     void removeAllRegisteredReceivers();
 
@@ -145,6 +170,7 @@ private:
 
     bool m_enabled { false };
     HashMap<std::pair<WebCore::ProcessIdentifier, WebCore::PageIdentifier>, unsigned> m_instrumentedProcessPageCounts;
+    InstrumentedFrameRecord m_frameRecord;
 
     // Latest paint-rects toggle, bootstrap script and setting overrides, sent to every instrumented process and replayed
     // to any process that registers later (e.g. a cross-origin navigation spawns a new one).
@@ -168,10 +194,11 @@ private:
     HashMap<WebCore::ProcessIdentifier, Ref<WebKit::WebProcessProxy>> m_pinnedInstrumentedProcesses;
 
     // Per-frame committed document info, cached from the cross-process frameNavigated
-    // events. buildFrameTree() prefers this over the inspectedPage's WebFrameProxy state,
-    // which is stale for cross-origin children whose commit the UIProcess never observes.
+    // events. buildFrameTree() prefers this over the inspectedPage's WebFrameProxy state
+    // when it matches the frame's current process, and clears stale entries on process swap.
     // See webkit.org/b/308896.
     struct CachedFrameDocumentInfo {
+        WebCore::ProcessIdentifier processID;
         URL url;
         String mimeType;
         WebCore::SecurityOriginData securityOrigin;

@@ -177,7 +177,6 @@ void PageTimelineAgent::internalStop()
 {
     Ref { m_instrumentingAgents.get() }->setTrackingPageTimelineAgent(nullptr);
 
-    m_autoCapturePhase = AutoCapturePhase::None;
     m_pendingClientScreenshotTime = std::nullopt;
 
 #if PLATFORM(COCOA)
@@ -247,10 +246,10 @@ void PageTimelineAgent::didLayout(const RenderElement& layoutRoot, const Vector<
     ASSERT(entry->type == TimelineRecordType::Layout);
 
     if (!layoutAreas.isEmpty())
-        TimelineRecordFactory::appendLayoutRoot(entry->data.get(), layoutAreas[0]);
+        TimelineRecordFactory::appendLayoutRoot(protect(entry->data).get(), layoutAreas[0]);
 
     if (nodeId)
-        TimelineRecordFactory::appendNodeId(entry->data.get(), nodeId);
+        TimelineRecordFactory::appendNodeId(protect(entry->data).get(), nodeId);
 
     didCompleteCurrentRecord(TimelineRecordType::Layout);
 }
@@ -282,7 +281,7 @@ void PageTimelineAgent::didRecalculateStyle(Document& document)
     ASSERT(entry->type == TimelineRecordType::RecalculateStyles);
 
     if (nodeId)
-        TimelineRecordFactory::appendNodeId(entry->data.get(), nodeId);
+        TimelineRecordFactory::appendNodeId(protect(entry->data).get(), nodeId);
 
     didCompleteCurrentRecord(TimelineRecordType::RecalculateStyles);
 }
@@ -306,7 +305,7 @@ void PageTimelineAgent::didComposite(const LocalFrame& frame)
         ASSERT(frame.document());
         Ref document = *frame.document();
         if (auto nodeId = nodeIdForDocument(document.get()))
-            TimelineRecordFactory::appendNodeId(entry->data.get(), nodeId);
+            TimelineRecordFactory::appendNodeId(protect(entry->data).get(), nodeId);
 
         didCompleteCurrentRecord(TimelineRecordType::Composite);
     }
@@ -336,7 +335,7 @@ void PageTimelineAgent::didPaint(RenderObject& renderer, const LayoutRect& clipR
     entry->data = TimelineRecordFactory::createPaintData(clipQuadInMainFrameView);
 
     if (nodeId)
-        TimelineRecordFactory::appendNodeId(entry->data.get(), nodeId);
+        TimelineRecordFactory::appendNodeId(protect(entry->data).get(), nodeId);
 
     didCompleteCurrentRecord(TimelineRecordType::Paint);
 }
@@ -351,18 +350,16 @@ void PageTimelineAgent::didEnqueueLargestContentfulPaint(Element* element, unsig
     appendRecord(TimelineRecordFactory::createLargestContentfulPaintData(nodeIdForNode(element), area), TimelineRecordType::LargestContentfulPaint, false);
 }
 
-void PageTimelineAgent::mainFrameStartedLoading()
+bool PageTimelineAgent::mainFrameStartedLoading()
 {
     if (tracking())
-        return;
+        return false;
 
     if (!m_autoCaptureEnabled)
-        return;
+        return false;
 
     if (instruments().isEmpty())
-        return;
-
-    m_autoCapturePhase = AutoCapturePhase::BeforeLoad;
+        return false;
 
     // Pre-emptively disable breakpoints. The frontend must re-enable them.
     if (CheckedPtr webDebuggerAgent = Ref { m_instrumentingAgents.get() }->enabledWebDebuggerAgent())
@@ -371,16 +368,8 @@ void PageTimelineAgent::mainFrameStartedLoading()
     // Inform the frontend we started an auto capture. The frontend must stop capture.
     autoCaptureStarted();
 
-    toggleInstruments(InstrumentState::Start);
-}
-
-void PageTimelineAgent::mainFrameNavigated()
-{
-    if (m_autoCapturePhase == AutoCapturePhase::BeforeLoad) {
-        m_autoCapturePhase = AutoCapturePhase::FirstNavigation;
-        toggleInstruments(InstrumentState::Start);
-        m_autoCapturePhase = AutoCapturePhase::AfterFirstNavigation;
-    }
+    startAutoCapture();
+    return true;
 }
 
 void PageTimelineAgent::didCompleteRenderingFrame(const LocalFrame& frame)
@@ -403,11 +392,11 @@ void PageTimelineAgent::didCompleteRenderingFrame(const LocalFrame& frame)
 #endif
 }
 
-bool PageTimelineAgent::shouldStartHeapInstrument() const
+bool PageTimelineAgent::shouldSendRenderingFramesWithoutChildren() const
 {
-    if (m_autoCapturePhase == AutoCapturePhase::BeforeLoad || m_autoCapturePhase == AutoCapturePhase::AfterFirstNavigation)
-        return false;
-    return InspectorTimelineAgent::shouldStartHeapInstrument();
+    // Under site isolation, script, layout and paint records come from frame targets, so they never nest under
+    // this agent's rendering frames. The frontend groups them into these frames by time instead.
+    return protect(m_inspectedPage)->settings().siteIsolationEnabled();
 }
 
 #if PLATFORM(COCOA)
@@ -447,11 +436,8 @@ void PageTimelineAgent::captureScreenshot()
     }
 #endif
 
-    if (RefPtr snapshot = snapshotFrameRect(*localMainFrame, localMainFrameView->unobscuredContentRect(), { { }, PixelFormat::BGRA8, ColorSpace::SRGB() })) {
-        Ref snapshotRecord = TimelineRecordFactory::createScreenshotData(encodeDataURL(WTF::move(snapshot), "image/png"_s));
-        pushCurrentRecord(WTF::move(snapshotRecord), TimelineRecordType::Screenshot, false, snapshotStartTime);
-        didCompleteCurrentRecord(TimelineRecordType::Screenshot);
-    }
+    if (RefPtr snapshot = snapshotFrameRect(*localMainFrame, localMainFrameView->unobscuredContentRect(), { { }, PixelFormat::BGRA8, ColorSpace::SRGB() }))
+        appendRecord(TimelineRecordFactory::createScreenshotData(encodeDataURL(WTF::move(snapshot), "image/png"_s)), TimelineRecordType::Screenshot, false, snapshotStartTime);
 }
 
 Inspector::Protocol::DOM::NodeId PageTimelineAgent::nodeIdForNode(Node* node) const

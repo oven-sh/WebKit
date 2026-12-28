@@ -57,10 +57,7 @@ IMAGEIO_EXTERN const CFStringRef kCGImageAuxiliaryDataInfoPixelBuffer;
 IMAGEIO_EXTERN const CFStringRef kCGImageAuxiliaryDataRepresentation;
 IMAGEIO_EXTERN const CFStringRef kCGImageAuxiliaryDataRepresentationPixelBuffer;
 IMAGEIO_EXTERN const CFStringRef kCGImageSourceShouldCacheImmediately;
-IMAGEIO_EXTERN const CFStringRef kCGImageSourceShouldPreferRGB32;
-IMAGEIO_EXTERN const CFStringRef kCGImageSourceSkipMetadata;
 IMAGEIO_EXTERN const CFStringRef kCGImageSourceSubsampleFactor;
-IMAGEIO_EXTERN const CFStringRef kCGImageSourceUseHardwareAcceleration;
 IMAGEIO_EXTERN const CFStringRef kCGTargetPixelFormat;
 IMAGEIO_EXTERN const CFStringRef kCGTargetHeadroom;
 IMAGEIO_EXTERN const CFStringRef kCGTargetColorSpace;
@@ -85,6 +82,11 @@ IMAGEIO_EXTERN CGFloat CGImageGetHDRGainMapHeadroom(CGImageMetadataRef gainMapMe
 IMAGEIO_EXTERN CGImageRef CGImageCreateFromIOSurface(IOSurfaceRef, CFDictionaryRef options);
 
 IMAGEIO_EXTERN OSStatus CGImageCreatePixelBufferAttributesForHDRTarget(CGImageHDRTarget hdrType, CFDictionaryRef attributes, CFDictionaryRef options, CFDictionaryRef* attributesOut);
+
+#if HAVE(IMAGEIO_CODEC_COMPARISON_TELEMETRY_HANDLER)
+typedef void (^CGImageSourceCodecComparisonTelemetryHandler)(CFStringRef eventName, CFDictionaryRef payload);
+IMAGEIO_EXTERN void CGImageSourceSetCodecComparisonTelemetryHandler(CGImageSourceCodecComparisonTelemetryHandler);
+#endif
 
 WTF_EXTERN_C_END
 

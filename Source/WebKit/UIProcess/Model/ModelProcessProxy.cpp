@@ -29,6 +29,9 @@
 #if ENABLE(MODEL_PROCESS)
 
 #include "DrawingAreaProxy.h"
+#if ENABLE(GPU_PROCESS)
+#include "GPUProcessProxy.h"
+#endif
 #include "Logging.h"
 #include "ModelProcessConnectionParameters.h"
 #include "ModelProcessCreationParameters.h"
@@ -127,6 +130,7 @@ void ModelProcessProxy::processWillShutDown(IPC::Connection& connection)
 {
     ASSERT_UNUSED(connection, &this->connection() == &connection);
 
+    m_connectedWebProcesses.clear();
 #if PLATFORM(VISION) && ENABLE(GPU_PROCESS)
     m_didInitializeSharedSimulationConnection = false;
 #endif
@@ -134,6 +138,8 @@ void ModelProcessProxy::processWillShutDown(IPC::Connection& connection)
 
 void ModelProcessProxy::createModelProcessConnection(WebProcessProxy& webProcessProxy, IPC::Connection::Handle&& connectionIdentifier, ModelProcessConnectionParameters&& parameters)
 {
+    m_connectedWebProcesses.add(webProcessProxy);
+
     auto createConnectionBlock = [this, &webProcessProxy](
         IPC::Connection::Handle&& connectionIdentifier,
         ModelProcessConnectionParameters&& parameters,
@@ -196,13 +202,14 @@ void ModelProcessProxy::modelProcessExited(ProcessTerminationReason reason)
     case ProcessTerminationReason::IdleExit:
     case ProcessTerminationReason::Unresponsive:
     case ProcessTerminationReason::Crash:
-        RELEASE_LOG_ERROR(Process, "%p - ModelProcessProxy::modelProcessExited: reason=%" PUBLIC_LOG_STRING, this, processTerminationReasonToString(reason).characters());
+        RELEASE_LOG_ERROR(Process, "%p - ModelProcessProxy::modelProcessExited: reason=%" PUBLIC_LOG_STRING, this, processTerminationReasonToString(reason));
         break;
     case ProcessTerminationReason::ExceededProcessCountLimit:
     case ProcessTerminationReason::NavigationSwap:
     case ProcessTerminationReason::RequestedByNetworkProcess:
     case ProcessTerminationReason::RequestedByGPUProcess:
     case ProcessTerminationReason::RequestedByModelProcess:
+    case ProcessTerminationReason::InvalidMessageToUIProcess:
     case ProcessTerminationReason::GPUProcessCrashedTooManyTimes:
     case ProcessTerminationReason::ModelProcessCrashedTooManyTimes:
     case ProcessTerminationReason::NonMainFrameWebContentProcessCrash:
@@ -214,7 +221,7 @@ void ModelProcessProxy::modelProcessExited(ProcessTerminationReason reason)
         singleton() = nullptr;
 
     for (auto& processPool : WebProcessPool::allProcessPools())
-        processPool->modelProcessExited(processID(), reason);
+        processPool->modelProcessExited(lastProcessID(), reason);
 }
 
 void ModelProcessProxy::processIsReadyToExit()
@@ -243,6 +250,18 @@ void ModelProcessProxy::removeSession(PAL::SessionID sessionID)
 
     if (m_sessionIDs.remove(sessionID))
         send(Messages::ModelProcess::RemoveSession { sessionID }, 0);
+}
+
+void ModelProcessProxy::terminateForInvalidMessage(IPC::MessageName invalidMessageName)
+{
+    Ref protectedThis { *this };
+
+    WebProcessPool::didReceiveInvalidMessage(invalidMessageName);
+
+    // Terminate the model process.
+    terminate(invalidMessageName);
+    shutDownProcess();
+    modelProcessExited(ProcessTerminationReason::Crash);
 }
 
 void ModelProcessProxy::terminateForTesting()
@@ -366,6 +385,26 @@ void ModelProcessProxy::didCreateContextForVisibilityPropagation(WebPageProxyIde
         return;
     }
     RELEASE_LOG(Process, "ModelProcessProxy::didCreateContextForVisibilityPropagation() There was a WebPageProxy for this identifier, but it had the wrong WebPage identifier.");
+}
+#endif
+
+#if ENABLE(GPU_PROCESS)
+void ModelProcessProxy::createGPUProcessConnectionForWebProcess(WebCore::ProcessIdentifier webProcessIdentifier, IPC::Connection::Handle&& connectionIdentifier)
+{
+#if ENABLE(SPATIAL_PORTAL)
+    RefPtr webProcessProxy = WebProcessProxy::processForIdentifier(webProcessIdentifier);
+    if (!webProcessProxy)
+        return;
+
+    MESSAGE_CHECK(m_connectedWebProcesses.contains(*webProcessProxy));
+    const auto& preferences = webProcessProxy->sharedPreferencesForWebProcessValue();
+    MESSAGE_CHECK(preferences.modelElementEnabled && preferences.modelProcessEnabled && preferences.spatialPortalEnabled);
+
+    GPUProcessProxy::getOrCreate()->createGPUConnectionToModelProcess(webProcessIdentifier, WTF::move(connectionIdentifier));
+#else
+    UNUSED_PARAM(webProcessIdentifier);
+    UNUSED_PARAM(connectionIdentifier);
+#endif
 }
 #endif
 

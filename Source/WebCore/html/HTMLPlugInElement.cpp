@@ -568,7 +568,7 @@ bool HTMLPlugInElement::canLoadURL(const URL& completeURL) const
     }
 #endif
 
-    return !isProhibitedSelfReference(completeURL);
+    return true;
 }
 
 // We don't use m_url, or m_serviceType as they may not be the final values
@@ -672,13 +672,9 @@ void HTMLPlugInElement::didAttachRenderers()
     m_needsWidgetUpdate = true;
     scheduleUpdateForAfterStyleResolution();
 
-    // Update the RenderImageResource of the associated RenderImage.
     if (m_imageLoader) {
-        if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(renderer())) {
-            CheckedRef renderImageResource = renderImage->imageResource();
-            if (!renderImageResource->cachedImage())
-                renderImageResource->setCachedImage(protect(m_imageLoader->image()));
-        }
+        if (CheckedPtr renderImage = dynamicDowncast<RenderImage>(renderer()); renderImage && !renderImage->cachedImage())
+            renderImage->setImage(m_imageLoader->styleImage());
     }
 
     HTMLFrameOwnerElement::didAttachRenderers();

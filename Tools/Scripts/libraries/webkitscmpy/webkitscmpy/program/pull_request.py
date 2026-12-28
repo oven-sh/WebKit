@@ -31,6 +31,7 @@ from .commit import Commit
 from .branch import Branch
 from .install_hooks import InstallHooks
 from .squash import Squash
+from .stack import Stack
 
 from webkitbugspy import Tracker, radar
 from webkitcorepy import arguments, run, string_utils, Terminal, OutputCapture
@@ -51,7 +52,7 @@ class PullRequest(Command):
 
     @classmethod
     def parser(cls, parser, loggers=None):
-        Branch.parser(parser, loggers=loggers)
+        Branch.parser(parser, loggers=loggers, stacking=False)
         Squash.parser(parser, loggers=loggers)
         parser.add_argument(
             '--add', '--no-add',
@@ -538,7 +539,7 @@ class PullRequest(Command):
             sys.stderr.write('Checks have failed, aborting pull request.\n')
             return 1
 
-        commits = list(repository.commits(begin=dict(hash=branch_point.hash), end=dict(branch=repository.branch)))
+        commits = list(repository.commits(begin=dict(hash=branch_point.hash), end=dict(branch=repository.branch), include_identifier=False))
         issues = [
             issue
             for commit in commits
@@ -563,7 +564,7 @@ class PullRequest(Command):
                 if run([repository.executable(), 'commit', '--amend', '-m', cleaned], cwd=repository.root_path).returncode:
                     sys.stderr.write("Failed to amend commit message\n")
                     return 1
-                commits = list(repository.commits(begin={'hash': branch_point.hash}, end={'branch': repository.branch}))
+                commits = list(repository.commits(begin={'hash': branch_point.hash}, end={'branch': repository.branch}, include_identifier=False))
 
         radar_issue = next(iter(filter(lambda issue: isinstance(issue.tracker, radar.Tracker), issues)), None)
         not_radar = next(iter(filter(lambda issue: not isinstance(issue.tracker, radar.Tracker), issues)), None)
@@ -893,6 +894,8 @@ class PullRequest(Command):
         if hooks and InstallHooks.hook_needs_update(repository, os.path.join(hooks, 'pre-push')):
             sys.stderr.write("Cannot run a command which invokes `git push` with an out-of-date pre-push hook\n")
             sys.stderr.write("Please re-run `git-webkit setup` to update all local hooks\n")
+            return 1
+        if Stack.refuse_if_stacked(repository, repository.branch):
             return 1
 
         branch_point = cls.pull_request_branch_point(repository, args, **kwargs)

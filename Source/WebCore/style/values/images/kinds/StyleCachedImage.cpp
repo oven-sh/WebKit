@@ -46,9 +46,7 @@
 #include "SVGSVGElement.h"
 #include "SVGURIReference.h"
 #include "StyleComputedStyle+GettersInlines.h"
-#include "CSSParserContext.h"
-#include "CSSPropertyParserConsumer+LinkParameters.h"
-#include "StyleLinkParameters.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore::Style {
@@ -95,13 +93,6 @@ CachedImage::CachedImage(URL&& url, Ref<CSSImageValue>&& cssValue, Resolution<> 
         m_isPending = false;
 }
 
-Vector<CSS::ParamFunction> CachedImage::urlLinkParameters(const CSSParserContext& context, StringView fragmentDirective) const
-{
-    auto parameters = CSSPropertyParserHelpers::parseLinkParametersFromFragmentDirective(fragmentDirective, context);
-    parameters.appendRange(m_url.modifiers.linkParameters);
-    return parameters;
-}
-
 CachedImage::~CachedImage()
 {
     if (m_cachedImage && !clients().isEmpty())
@@ -138,7 +129,7 @@ RefPtr<SVGSVGElement> CachedImage::svgImageRootElement(const RenderElement& rend
     RefPtr image = dynamicDowncast<SVGImage>(protect(m_cachedImage)->image());
     if (!image)
         return nullptr;
-    return image->rootElement(descriptorForRenderer(renderer, ImageDrawDescriptor { DefaultSizing { }.resolve(image->naturalDimensions()) }));
+    return image->rootElement(descriptorForRenderer(renderer, ImageDrawDescriptor { DefaultSizing { }.resolve(image->naturalDimensions()), renditionOptionsForRenderer(renderer) }));
 }
 
 CheckedPtr<LegacyRenderSVGResourceContainer> CachedImage::uncheckedRenderSVGResource(TreeScope& treeScope, const AtomString& fragment) const
@@ -153,7 +144,7 @@ CheckedPtr<LegacyRenderSVGResourceContainer> CachedImage::uncheckedRenderSVGReso
     if (!renderer)
         return nullptr;
 
-    if (!m_referencingModes.contains(SVGReferencingMode::ResourceDocument) || !m_url.resolved.string().contains('#')) {
+    if (!m_referencingModes.contains(SVGReferencingMode::ResourceDocument) || !contains(m_url.resolved.string(), '#')) {
         m_isRenderSVGResource = false;
         return nullptr;
     }
@@ -185,7 +176,7 @@ RenderSVGResourceContainer* CachedImage::renderSVGResource(const RenderElement* 
     if (!renderer)
         return nullptr;
 
-    if (!m_referencingModes.contains(SVGReferencingMode::ResourceDocument) || !m_url.resolved.string().contains('#'))
+    if (!m_referencingModes.contains(SVGReferencingMode::ResourceDocument) || !contains(m_url.resolved.string(), '#'))
         return nullptr;
 
     if (!m_cachedImage) {
@@ -224,6 +215,12 @@ void CachedImage::load(CachedResourceLoader& loader, const ResourceLoaderOptions
 WebCore::CachedImage* CachedImage::cachedImage() const
 {
     return m_cachedImage.get();
+}
+
+bool CachedImage::isOriginClean(SecurityOrigin& origin) const
+{
+    RefPtr cachedImage = m_cachedImage;
+    return !cachedImage || cachedImage->isOriginClean(&origin);
 }
 
 Ref<CSSValue> CachedImage::computedStyleValue(const Style::ComputedStyle& style) const
@@ -284,15 +281,14 @@ WebCore::ImageOrientation CachedImage::usedOrientation(WebCore::ImageOrientation
     return (m_cachedImage && protect(m_cachedImage)->allowsOrientationOverride()) ? orientation : WebCore::ImageOrientation::Orientation::FromImage;
 }
 
-ImageRenditionOptions CachedImage::renditionOptionsForRenderer(const RenderElement& renderer, ImageRenditionOptions rendition) const
+ImageRenditionOptions CachedImage::renditionOptionsForRenderer(const RenderElement& renderer) const
 {
-    rendition = ImageRenditionOptions::forDocument(protect(renderer.document()), WTF::move(rendition));
-    rendition.deviceScaleFactor = renderer.document().deviceScaleFactor();
+    Ref document = renderer.document();
+    CheckedRef style = renderer.style();
+    auto rendition = ImageRenditionOptions::forStyle(document, style.ptr());
+    rendition.deviceScaleFactor = document->deviceScaleFactor();
 
-    auto fragmentURL = m_url.resolved;
-    auto fragmentDirective = fragmentURL.consumeFragmentDirective();
-    rendition.fragmentURL = WTF::move(fragmentURL);
-    rendition.linkParameters = linkParametersForResource(renderer.style().linkParameters(), urlLinkParameters(protect(renderer.document())->cssParserContext(), fragmentDirective));
+    rendition.setImageURL(document, m_url.resolved, borrow(m_url.modifiers.linkParameters.value)->span(), style->linkParametersOutOfLine());
     return rendition;
 }
 
@@ -536,7 +532,7 @@ ImageDrawResult CachedImage::drawNinePiece(GraphicsContext& context, const Rende
 
     auto concreteObjectSize = descriptor.concreteObjectSize;
     if (auto referenced = referencedSVGResource(renderer)) {
-        ImageDrawDescriptor patternDescriptor { concreteObjectSize, descriptor.compositeOperator, descriptor.rendition.interpolationQuality };
+        ImageDrawDescriptor patternDescriptor { concreteObjectSize, descriptor.rendition, descriptor.compositeOperator };
         return drawNinePieceUsing(context, [&](GraphicsContext& context, ConcreteObjectSize, const FloatRect& destination, const FloatRect& source) {
             return drawSVGResource(context, referenced, descriptor, destination, source);
         }, [&](GraphicsContext& context, ConcreteObjectSize pieceConcreteObjectSize, const FloatRect& destination, const FloatRect& tile, const AffineTransform& patternTransform, const FloatPoint& phase, const FloatSize& spacing) {
@@ -560,6 +556,10 @@ bool CachedImage::currentFrameIsComplete(const RenderElement*) const
 
 Resolution<> CachedImage::imageResolution() const
 {
+    // "If the image reference is for a raster image, it also specifies the image's natural resolution".
+    // https://drafts.csswg.org/css-images-4/#image-set-notation
+    if (drawsSVGImage())
+        return 1;
     return m_resolution;
 }
 
@@ -586,7 +586,7 @@ bool CachedImage::canDrawAtSize(const RenderElement& renderer, const FloatSize& 
 RefPtr<NativeImage> CachedImage::nativeImage(const RenderElement& renderer, const ImageDrawDescriptor& descriptor, float resolutionScale) const
 {
     if (!referencedSVGResource(renderer)) {
-        if (RefPtr bitmapImage = dynamicDowncast<BitmapImage>(resolvedImage()))
+        if (RefPtr bitmapImage = dynamicDowncast<BitmapImage>(resolvedImage()); bitmapImage && bitmapImage->canUseNativeImageAsIs(usedOrientation(descriptor.orientation)))
             return bitmapImage->nativeImage();
     }
     return Image::nativeImage(renderer, descriptor, resolutionScale);

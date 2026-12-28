@@ -66,6 +66,7 @@
 #include <WebCore/NetscapePlugInStreamLoader.h>
 #include <WebCore/NetworkLoadInformation.h>
 #include <WebCore/NodeDocument.h>
+#include <WebCore/Page.h>
 #include <WebCore/PendingStreamState.h>
 #include <WebCore/PermissionsPolicy.h>
 #include <WebCore/PlatformStrategies.h>
@@ -146,15 +147,12 @@ void WebLoaderStrategy::deref() const
 void WebLoaderStrategy::loadResource(LocalFrame& frame, CachedResource& resource, ResourceRequest&& request, const ResourceLoaderOptions& options, CompletionHandler<void(RefPtr<SubresourceLoader>&&)>&& completionHandler)
 {
     if (resource.type() != CachedResource::Type::MainResource || !frame.isMainFrame()) {
-        if (RefPtr localMainFrame = frame.localMainFrame()) {
-            if (RefPtr document = localMainFrame->document()) {
-                if (document && document->loader())
-                    request.setIsAppInitiated(document->loader()->lastNavigationWasAppInitiated());
-            }
-        }
+        if (RefPtr page = frame.page())
+            request.setIsAppInitiated(page->topDocumentLastNavigationWasAppInitiated());
     }
 
-    SubresourceLoader::create(frame, resource, WTF::move(request), options, [this, protectedThis = Ref { *this }, referrerPolicy = options.referrerPolicy, completionHandler = WTF::move(completionHandler), resource = Ref { resource }, frame = Ref { frame }] (RefPtr<SubresourceLoader>&& loader) mutable {
+    SubresourceLoader::create(frame, resource, WTF::move(request), options, [this, protectedThis = Ref { *this }, referrerPolicy = options.referrerPolicy, completionHandler = WTF::move(completionHandler), resource = Ref { resource }, frame = Ref { frame }](RefPtr<SubresourceLoader>&& loaderMoveIn) mutable {
+        RefPtr loader = WTF::move(loaderMoveIn);
         if (loader)
             scheduleLoad(*loader, resource.ptr(), referrerPolicy == ReferrerPolicy::NoReferrerWhenDowngrade);
         else
@@ -165,7 +163,8 @@ void WebLoaderStrategy::loadResource(LocalFrame& frame, CachedResource& resource
 
 void WebLoaderStrategy::schedulePluginStreamLoad(LocalFrame& frame, NetscapePlugInStreamLoaderClient& client, ResourceRequest&& request, FetchOptions::Destination destination, CompletionHandler<void(RefPtr<NetscapePlugInStreamLoader>&&)>&& completionHandler)
 {
-    NetscapePlugInStreamLoader::create(frame, client, WTF::move(request), destination, [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), frame = Ref { frame }] (RefPtr<NetscapePlugInStreamLoader>&& loader) mutable {
+    NetscapePlugInStreamLoader::create(frame, client, WTF::move(request), destination, [this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler), frame = Ref { frame }](RefPtr<NetscapePlugInStreamLoader>&& loaderMoveIn) mutable {
+        RefPtr loader = WTF::move(loaderMoveIn);
         if (loader)
             scheduleLoad(*loader, 0, frame->document()->referrerPolicy() == ReferrerPolicy::NoReferrerWhenDowngrade);
         completionHandler(WTF::move(loader));
@@ -199,6 +198,7 @@ NODELETE static Seconds maximumBufferingTime(CachedResource* resource)
     case CachedResource::Type::MediaResource:
         return WebLoaderStrategy::mediaMaximumBufferingTime;
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
     case CachedResource::Type::Icon:
     case CachedResource::Type::RawResource:
     case CachedResource::Type::SVGDocumentResource:
@@ -381,6 +381,11 @@ static void addParametersShared(const LocalFrame* frame, NetworkResourceLoadPara
     if (!frame)
         return;
 
+#if ENABLE(APP_BOUND_DOMAINS)
+    if (RefPtr webFrame = WebFrame::fromCoreFrame(*frame))
+        parameters.isNavigatingToAppBoundDomain = webFrame->isTopFrameNavigatingToAppBoundDomain();
+#endif
+
     // When loading the main frame, we need to get allowPrivacyProxy from the same DocumentLoader that
     // WebLocalFrameLoaderClient::applyToDocumentLoader stored the value on. Otherwise, we need to get the
     // value from the main frame's current DocumentLoader.
@@ -396,6 +401,12 @@ static void addParametersShared(const LocalFrame* frame, NetworkResourceLoadPara
     }
 
     if (RefPtr document = frame->document()) {
+        parameters.frameURL = document->url();
+        parameters.documentURL = document->url();
+        if (!isMainFrameNavigation) {
+            parameters.topOrigin = document->topOrigin();
+            parameters.hasUnpartitionedStorageAccess = document->hasUnpartitionedStorageAccess();
+        }
         parameters.crossOriginEmbedderPolicy = document->crossOriginEmbedderPolicy();
         parameters.documentIsolationPolicy = document->documentIsolationPolicy();
         parameters.isClearSiteDataHeaderEnabled = document->settings().clearSiteDataHTTPHeaderEnabled();
@@ -410,10 +421,17 @@ static void addParametersShared(const LocalFrame* frame, NetworkResourceLoadPara
     }
 
     if (RefPtr page = frame->page()) {
+#if ENABLE(CONTENT_EXTENSIONS) || (ENABLE(CONTENT_FILTERING) && HAVE(WEBCONTENTRESTRICTIONS))
+        parameters.mainDocumentURL = page->mainFrameURL();
+#endif
         parameters.pageHasResourceLoadClient = page->hasResourceLoadClient();
         page->logMediaDiagnosticMessage(parameters.request.httpBody());
 
         if (RefPtr webPage = WebPage::fromCorePage(*page)) {
+#if ENABLE(CONTENT_EXTENSIONS)
+            // FIXME: Instead of passing userContentControllerIdentifier, the NetworkProcess should be able to get it using webPageId.
+            parameters.userContentControllerIdentifier = webPage->userContentControllerIdentifier();
+#endif
 #if ENABLE(WK_WEB_EXTENSIONS) && PLATFORM(COCOA)
             if (auto* extensionControllerProxy = webPage->webExtensionControllerProxy())
                 parameters.pageHasLoadedWebExtensions = extensionControllerProxy->hasLoadedContexts();
@@ -515,24 +533,6 @@ void WebLoaderStrategy::scheduleLoadFromNetworkProcess(ResourceLoader& resourceL
     auto* webFrameLoaderClient = frame ? dynamicDowncast<WebLocalFrameLoaderClient>(frame->loader().client()) : nullptr;
     RefPtr webFrame = webFrameLoaderClient ? &webFrameLoaderClient->webFrame() : nullptr;
 
-#if ENABLE(APP_BOUND_DOMAINS)
-    if (webFrame)
-        loadParameters.isNavigatingToAppBoundDomain = webFrame->isTopFrameNavigatingToAppBoundDomain();
-#endif
-
-    if (document) {
-        loadParameters.frameURL = document->url();
-#if ENABLE(CONTENT_EXTENSIONS) || (ENABLE(CONTENT_FILTERING) && HAVE(WEBCONTENTRESTRICTIONS))
-    if (RefPtr page = document->page())
-        loadParameters.mainDocumentURL = page->mainFrameURL();
-#endif
-#if ENABLE(CONTENT_EXTENSIONS)
-        // FIXME: Instead of passing userContentControllerIdentifier, the NetworkProcess should be able to get it using webPageId.
-        if (RefPtr webPage = webFrame ? webFrame->page() : nullptr)
-            loadParameters.userContentControllerIdentifier = webPage->userContentControllerIdentifier();
-#endif
-    }
-
     // FIXME: All loaders should provide their origin if navigation mode is cors/no-cors/same-origin.
     // As a temporary approach, we use the document origin if available or the HTTP Origin header otherwise.
     if (RefPtr loader = dynamicDowncast<SubresourceLoader>(resourceLoader)) {
@@ -565,13 +565,7 @@ void WebLoaderStrategy::scheduleLoadFromNetworkProcess(ResourceLoader& resourceL
             loadParameters.topOrigin = resourceLoader.documentLoader()->triggeringAction().requester()->topOrigin.ptr();
         else
             loadParameters.topOrigin = SecurityOrigin::create(request.url());
-    } else if (document) {
-        loadParameters.topOrigin = document->topOrigin();
-        loadParameters.hasUnpartitionedStorageAccess = document->hasUnpartitionedStorageAccess();
     }
-
-    if (document)
-        loadParameters.documentURL = document->url();
 
     if (loadParameters.options.mode != FetchOptions::Mode::Navigate) {
         ASSERT(loadParameters.sourceOrigin);
@@ -701,8 +695,8 @@ void WebLoaderStrategy::startLocalLoad(WebCore::ResourceLoader& resourceLoader)
 
 void WebLoaderStrategy::addURLSchemeTaskProxy(WebURLSchemeTaskProxy& task)
 {
-    auto result = m_urlSchemeTasks.add(task.identifier(), task);
-    ASSERT_UNUSED(result, result.isNewEntry);
+    bool isNewEntry = m_urlSchemeTasks.add(task.identifier(), task).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry);
 }
 
 void WebLoaderStrategy::removeURLSchemeTaskProxy(WebURLSchemeTaskProxy& task)
@@ -775,7 +769,7 @@ void WebLoaderStrategy::networkProcessCrashed()
 {
     WEBLOADERSTRATEGY_RELEASE_LOG_ERROR_BASIC("networkProcessCrashed: failing all pending resource loaders");
 
-    for (auto& loader : m_webResourceLoaders.values()) {
+    for (Ref loader : borrow(m_webResourceLoaders).values()) {
         scheduleInternallyFailedLoad(*protect(loader->resourceLoader()));
         loader->detachFromCoreLoader();
     }
@@ -783,7 +777,7 @@ void WebLoaderStrategy::networkProcessCrashed()
     m_webResourceLoaders.clear();
 
     auto preconnectCompletionHandlers = WTF::move(m_preconnectCompletionHandlers);
-    for (auto& preconnectCompletionHandler : preconnectCompletionHandlers.values())
+    for (auto& preconnectCompletionHandler : borrow(preconnectCompletionHandlers).values())
         preconnectCompletionHandler(internalError(URL()));
 }
 
@@ -904,16 +898,11 @@ void WebLoaderStrategy::loadResourceSynchronously(FrameLoader& frameLoader, WebC
 
     loadParameters.options = options;
     loadParameters.sourceOrigin = document->securityOrigin();
-    loadParameters.topOrigin = document->topOrigin();
     if (!document->shouldBypassMainWorldContentSecurityPolicy()) {
         if (CheckedPtr contentSecurityPolicy = document->contentSecurityPolicy())
             loadParameters.cspResponseHeaders = contentSecurityPolicy->responseHeaders();
     }
     loadParameters.originalRequestHeaders = originalRequestHeaders;
-#if ENABLE(APP_BOUND_DOMAINS)
-    if (webFrame)
-        loadParameters.isNavigatingToAppBoundDomain = webFrame->isTopFrameNavigatingToAppBoundDomain();
-#endif
     addParametersShared(protect(webFrame->coreLocalFrame()).get(), loadParameters);
 
     data.shrink(0);
@@ -923,7 +912,7 @@ void WebLoaderStrategy::loadResourceSynchronously(FrameLoader& frameLoader, WebC
 
     auto sendResult = protect(WebProcess::singleton().ensureNetworkProcessConnection().connection())->sendSync(Messages::NetworkConnectionToWebProcess::PerformSynchronousLoad(WTF::move(loadParameters)), 0);
     if (!sendResult.succeeded()) {
-        WEBLOADERSTRATEGY_WITH_FRAMELOADER_RELEASE_LOG_ERROR("loadResourceSynchronously: failed sending synchronous network process message %" PUBLIC_LOG_STRING, IPC::errorAsString(sendResult.error()).characters());
+        WEBLOADERSTRATEGY_WITH_FRAMELOADER_RELEASE_LOG_ERROR("loadResourceSynchronously: failed sending synchronous network process message %" PUBLIC_LOG_STRING, IPC::errorAsString(sendResult.error()));
         if (page)
             protect(page->diagnosticLoggingClient())->logDiagnosticMessage(WebCore::DiagnosticLoggingKeys::internalErrorKey(), WebCore::DiagnosticLoggingKeys::synchronousMessageFailedKey(), WebCore::ShouldSample::No);
         response = ResourceResponse();
@@ -976,25 +965,16 @@ bool WebLoaderStrategy::addDeferredFetch(LocalFrame& frame, DeferredFetchIdentif
         .webPageID = webPage->identifier(),
         .webFrameID = webFrame->frameID(),
         .request = request,
-        .topOrigin = document->topOrigin(),
         .sourceOrigin = document->securityOrigin(),
         .parentPID = legacyPresentingApplicationPID(),
         .storedCredentialsPolicy = options.credentials == FetchOptions::Credentials::Omit ? StoredCredentialsPolicy::DoNotUse : StoredCredentialsPolicy::Use,
         .shouldClearReferrerOnHTTPSToHTTPRedirect = shouldClearReferrerOnHTTPSToHTTPRedirect(&frame),
-#if ENABLE(APP_BOUND_DOMAINS)
-        .isNavigatingToAppBoundDomain = webFrame->isTopFrameNavigatingToAppBoundDomain(),
-#endif
         .identifier = ResourceLoaderIdentifier::generate(),
         .options = options,
         .cspResponseHeaders = WTF::move(cspResponseHeaders),
-        .frameURL = document->url(),
     };
     loadParameters.createSandboxExtensionHandlesIfNecessary();
     addParametersShared(&frame, loadParameters);
-#if ENABLE(CONTENT_EXTENSIONS) || (ENABLE(CONTENT_FILTERING) && HAVE(WEBCONTENTRESTRICTIONS))
-    if (RefPtr page = document->page())
-        loadParameters.mainDocumentURL = page->mainFrameURL();
-#endif
 
     Ref connection = WebProcess::singleton().ensureNetworkProcessConnection().connection();
     connection->send(Messages::NetworkConnectionToWebProcess::AddDeferredFetch(reservationIdentifier, WTF::move(loadParameters)), 0);
@@ -1100,8 +1080,8 @@ void WebLoaderStrategy::preconnectTo(WebCore::ResourceRequest&& request, WebPage
     if (completionHandler) {
         auto preconnectionIdentifier = WebCore::ResourceLoaderIdentifier::generate();
         preconnectRequest.preconnectionIdentifier = preconnectionIdentifier;
-        auto addResult = m_preconnectCompletionHandlers.add(preconnectionIdentifier, WTF::move(completionHandler));
-        ASSERT_UNUSED(addResult, addResult.isNewEntry);
+        bool isNewEntry = m_preconnectCompletionHandlers.add(preconnectionIdentifier, WTF::move(completionHandler)).isNewEntry;
+        ASSERT_UNUSED(isNewEntry, isNewEntry);
     }
 
     // FIXME: Use sendWithAsyncReply instead of preconnectionIdentifier

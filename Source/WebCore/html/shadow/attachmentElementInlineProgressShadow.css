@@ -176,10 +176,22 @@ div#attachment-icon-pop {
     transition: scale var(--settle);
 }
 
-img#attachment-icon {
+div#attachment-icon-pop {
+    isolation: isolate;
+}
+
+img#attachment-icon,
+img#attachment-download-icon {
     width: 100%;
     height: 100%;
     object-fit: contain;
+    mix-blend-mode: plus-lighter;
+    transition: opacity var(--settle);
+}
+
+div#attachment-container:not(.attachment-complete) img#attachment-icon,
+div#attachment-container.attachment-complete img#attachment-download-icon {
+    opacity: 0;
 }
 
 /* MARK: Progress ring */
@@ -300,6 +312,15 @@ div#attachment-save-area {
     grid-area: 1 / 2 / 4;
     align-self: center;
     margin-inline-start: 10px;
+    display: flex;
+    justify-content: flex-end;
+}
+
+/* The save button takes no space while it's hidden, so that the title can use the full width.
+   When it appears or disappears, the title rewraps at once, while the button animates in or out. */
+div#attachment-container:not(.attachment-can-save) div#attachment-save-area {
+    width: 0;
+    margin-inline-start: 0;
 }
 
 button#attachment-save-button {
@@ -406,7 +427,7 @@ div#attachment-container.attachment-indeterminate circle#attachment-progress-tra
 }
 
 div#attachment-container.attachment-was-indeterminate.attachment-downloading circle#attachment-progress-track {
-    animation: attachment-spin 4s cubic-bezier(0.16, 0, 0.84, 1) infinite;
+    animation: attachment-spin calc(4s / 3) linear infinite;
 }
 
 /* MARK: Complete */
@@ -466,6 +487,11 @@ div#attachment-container.attachment-complete div#attachment-icon-scale {
     transition: scale 0.7s var(--spring-pop) 0.12s;
 }
 
+div#attachment-container.attachment-complete img#attachment-icon,
+div#attachment-container.attachment-complete img#attachment-download-icon {
+    transition: opacity 0.245s ease-in-out 0.055s;
+}
+
 /* MARK: Keyframes */
 
 @keyframes attachment-fade-in {
@@ -481,7 +507,7 @@ div#attachment-container.attachment-complete div#attachment-icon-scale {
 }
 
 @keyframes attachment-spin {
-    to { transform: rotate(3turn); }
+    to { transform: rotate(1turn); }
 }
 
 /* MARK: Reduced motion: keep the fades, drop other animations. */

@@ -166,7 +166,7 @@ std::optional<LineLayoutResult> TextOnlySimpleLineBuilder::placeSingleCharacterC
     if (m_inlineItemList.size() != 1)
         return { };
     auto* inlineTextItem = dynamicDowncast<InlineTextItem>(m_inlineItemList[0]);
-    if (!inlineTextItem || inlineTextItem->length() > 1 || inlineTextItem->isWhitespace())
+    if (!inlineTextItem || inlineTextItem->length() > 1 || inlineTextItem->isWhitespace() || inlineTextItem->hasTrimmableTrailingOghamSpaceMark())
         return { };
     ASSERT(lineInput.needsLayoutRange.start.index + 1 == lineInput.needsLayoutRange.end.index && !lineInput.needsLayoutRange.start.offset && !lineInput.needsLayoutRange.end.offset);
 
@@ -364,7 +364,7 @@ TextOnlyLineBreakResult TextOnlySimpleLineBuilder::handleOverflowingTextContent(
     if (lineBreakingResult.action == InlineContentBreaker::Result::Action::Keep) {
         auto& committedRuns = candidateContent.runs();
         for (auto& run : committedRuns)
-            m_line.appendTextFast(downcast<InlineTextItem>(run.inlineItem), run.style, run.contentWidth());
+            m_line.appendTextFast(downcast<InlineTextItem>(run.inlineItem), protect(run.style), run.contentWidth());
         if (m_line.hasContent())
             m_wrapOpportunityList.append(&committedRuns.last().inlineItem);
         return { lineBreakingResult.isEndOfLine, committedRuns.size() };
@@ -391,13 +391,14 @@ TextOnlyLineBreakResult TextOnlySimpleLineBuilder::handleOverflowingTextContent(
             auto& runs = candidateContent.runs();
             for (size_t index = 0; index < trailingRunIndex; ++index) {
                 auto& run = runs[index];
-                m_line.appendTextFast(downcast<InlineTextItem>(run.inlineItem), run.style, run.contentWidth());
+                m_line.appendTextFast(downcast<InlineTextItem>(run.inlineItem), protect(run.style), run.contentWidth());
             }
 
             auto committedInlineItemCount = trailingRunIndex + 1;
             auto& trailingRun = runs[trailingRunIndex];
+            CheckedRef trailingRunStyle = trailingRun.style;
             if (!lineBreakingResult.partialTrailingContent->partialRun) {
-                m_line.appendTextFast(downcast<InlineTextItem>(trailingRun.inlineItem), trailingRun.style, trailingRun.contentWidth());
+                m_line.appendTextFast(downcast<InlineTextItem>(trailingRun.inlineItem), trailingRunStyle, trailingRun.contentWidth());
                 if (auto hyphenWidth = lineBreakingResult.partialTrailingContent->hyphenWidth)
                     m_line.addTrailingHyphen(*hyphenWidth);
                 return { InlineContentBreaker::IsEndOfLine::Yes, committedInlineItemCount };
@@ -405,7 +406,7 @@ TextOnlyLineBreakResult TextOnlySimpleLineBuilder::handleOverflowingTextContent(
 
             auto partialRun = *lineBreakingResult.partialTrailingContent->partialRun;
             auto& trailingInlineTextItem = downcast<InlineTextItem>(runs[trailingRunIndex].inlineItem);
-            m_line.appendTextFast(trailingInlineTextItem.left(partialRun.length), trailingRun.style, partialRun.logicalWidth);
+            m_line.appendTextFast(trailingInlineTextItem.left(partialRun.length), trailingRunStyle, partialRun.logicalWidth);
             if (auto hyphenWidth = partialRun.hyphenWidth)
                 m_line.addTrailingHyphen(*hyphenWidth);
             auto overflowingContentLength = trailingInlineTextItem.length() - partialRun.length;
