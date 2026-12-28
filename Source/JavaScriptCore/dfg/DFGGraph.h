@@ -1447,6 +1447,8 @@ public:
         BasicBlock*, const char* file, int line, const char* function,
         UTF8CStringView assertion);
 
+    bool usesThreads() const { return m_plan.usesThreads(); }
+
     bool hasDebuggerEnabled() const { return m_hasDebuggerEnabled; }
 
     CPSDominators& ensureCPSDominators();

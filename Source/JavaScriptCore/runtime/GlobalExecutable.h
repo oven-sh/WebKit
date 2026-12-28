@@ -65,7 +65,7 @@ public:
     // For code that has run and will not run again (Options::useRunOnceCodeRelease): true if no compiler thread can be
     // looking at the linked code, i.e. it never left the interpreter and no baseline compile of it is queued. Code
     // that did tier up is left to age out like any other.
-    bool canReleaseLinkedCodeNow(VM&);
+    bool canReleaseLinkedCodeNow();
 
 protected:
     friend class ScriptExecutable;

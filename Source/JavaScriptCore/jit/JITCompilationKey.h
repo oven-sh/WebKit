@@ -31,6 +31,7 @@
 namespace JSC {
 
 class JSCell;
+class VM;
 
 class JITCompilationKey {
 public:
@@ -46,8 +47,9 @@ public:
     {
     }
     
-    JITCompilationKey(JSCell* profiledBlock, JITCompilationMode mode)
-        : m_codeBlock(profiledBlock)
+    JITCompilationKey(const VM& vm, JSCell* profiledBlock, JITCompilationMode mode)
+        : m_vm(&vm)
+        , m_codeBlock(profiledBlock)
         , m_mode(mode)
     {
     }
@@ -70,12 +72,14 @@ public:
     
     unsigned hash() const
     {
-        return WTF::pairIntHash(WTF::PtrHash<JSCell*>::hash(m_codeBlock), static_cast<std::underlying_type_t<JITCompilationMode>>(m_mode));
+        return WTF::pairIntHash(WTF::PtrHash<JSCell*>::hash(m_codeBlock) ^ WTF::PtrHash<const VM*>::hash(m_vm), static_cast<std::underlying_type_t<JITCompilationMode>>(m_mode));
     }
     
     void dump(PrintStream&) const;
 
 private:
+    // Threads share an UnlinkedCodeBlock, and each compiles it for its own VM.
+    const VM* m_vm { nullptr };
     // Either CodeBlock* or UnlinkedCodeBlock* for basleline JIT.
     JSCell* m_codeBlock;
     JITCompilationMode m_mode;

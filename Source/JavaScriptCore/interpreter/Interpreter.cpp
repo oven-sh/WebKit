@@ -1956,7 +1956,7 @@ failedJSONP:
     ASSERT(jitCode == program->generatedJITCode().ptr());
     JSValue result = JSValue::decode(enterVM<vmEntryToJavaScript>(jitCode->addressForCall(), &vm, &protoCallFrame));
     // This executable was made for this one run; only the functions it created still refer to it.
-    if (Options::useRunOnceCodeRelease() && program->canReleaseLinkedCodeNow(vm))
+    if (Options::useRunOnceCodeRelease() && program->canReleaseLinkedCodeNow())
         program->clearCode(Heap::ScriptExecutableSpaceAndSets::clearableCodeSetFor(*program->subspace()));
     return result;
     JSC_END_REMOVABLE_ENTRY_POINT

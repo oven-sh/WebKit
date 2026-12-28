@@ -82,7 +82,7 @@ CodeBlock* GlobalExecutable::replaceCodeBlockWith(VM& vm, CodeBlock* newCodeBloc
     return oldCodeBlock;
 }
 
-bool GlobalExecutable::canReleaseLinkedCodeNow(VM& vm)
+bool GlobalExecutable::canReleaseLinkedCodeNow()
 {
     CodeBlock* codeBlock = this->codeBlock();
     if (!codeBlock)
@@ -91,11 +91,11 @@ bool GlobalExecutable::canReleaseLinkedCodeNow(VM& vm)
         return false;
 #if ENABLE(JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull()) {
-        if (worklist->compilationState(vm, JITCompilationKey(codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown)
+        // Another thread can finish the evaluation of a module.
+        VM& vm = codeBlock->vmThatRunsIt();
+        if (worklist->compilationState(vm, JITCompilationKey(vm, codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown)
             return false;
     }
-#else
-    UNUSED_PARAM(vm);
 #endif
     return true;
 }

@@ -16617,6 +16617,11 @@ void SpeculativeJIT::compileCreateThis(Node* node)
     slowPath.append(branchTestPtr(Zero, rareDataGPR, TrustedImm32(JSFunction::rareDataTag)));
     loadPtr(Address(rareDataGPR, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfAllocator() - JSFunction::rareDataTag), allocatorGPR);
     loadPtr(Address(rareDataGPR, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfStructure() - JSFunction::rareDataTag), structureGPR);
+    if (threadsEnabled()) {
+        slowPath.append(branchTestPtr(Zero, structureGPR));
+        slowPath.append(branchTest64(Zero, Address(structureGPR, Structure::prototypeOffset())));
+        emitLoadAllocatorOfFinalObject(vm(), structureGPR, allocatorGPR, scratchGPR);
+    }
 
     auto butterfly = TrustedImmPtr(nullptr);
     emitAllocateJSObject(resultGPR, JITAllocator::variable(), allocatorGPR, structureGPR, butterfly, scratchGPR, slowPath, SlowAllocationResult::UndefinedBehavior);

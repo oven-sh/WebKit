@@ -1430,6 +1430,11 @@ public:
     {
         if (isX86())
             return;
+        if (threadsEnabled()) {
+            // Other threads find the object without the help of the collector.
+            storeFence();
+            return;
+        }
         Jump ok = jumpIfMutatorFenceNotNeeded(vm);
         storeFence();
         ok.link(this);
@@ -1461,11 +1466,16 @@ public:
             return;
         }
 
-        Jump ok = jumpIfNoConcurrentReaders(vm);
+        // With threads there can always be readers.
+        Jump ok;
+        if (!threadsEnabled())
+            ok = jumpIfNoConcurrentReaders(vm);
         or32(TrustedImm32(std::bit_cast<int32_t>(StructureID::nukedStructureIDBit)), Address(object, JSCell::structureIDOffset()));
         storeFence();
         storePtr(butterfly, Address(object, JSObject::butterflyOffset()));
         storeFence();
+        if (threadsEnabled())
+            return;
         Jump done = jump();
         ok.link(this);
         storePtr(butterfly, Address(object, JSObject::butterflyOffset()));
@@ -1601,6 +1611,8 @@ public:
     // atBoundary, if given, is called in front of each instruction between the test of the next interval and the jump back, and behind the last.
     void emitFreeListRefill(const FreeListRefill&, JumpList& slowPath, const ScopedLambda<void()>* atBoundary = nullptr);
     
+    // The allocator in the profile of a constructor is another thread's, if that was the first to call it. The structure must not be null.
+    JS_EXPORT_PRIVATE void emitLoadAllocatorOfFinalObject(VM&, GPRReg structureGPR, GPRReg allocatorGPR, GPRReg scratchGPR);
     void emitAllocate(GPRReg resultGPR, const JITAllocator&, GPRReg allocatorGPR, GPRReg scratchGPR, JumpList& slowPath, SlowAllocationResult = SlowAllocationResult::ClearToNull);
     
     template<typename StructureType>

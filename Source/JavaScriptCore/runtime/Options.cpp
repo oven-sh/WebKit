@@ -992,6 +992,7 @@ void Options::notifyOptionsChanged()
         Options::useBaselineJIT() = false;
         Options::useDFGJIT() = false;
         Options::useFTLJIT() = false;
+        Options::useLOLJIT() = false;
         Options::usePollingTraps() = true;
         Options::useGlobalGC() = false;
         Options::useLOLJIT() = false;

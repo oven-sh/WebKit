@@ -34,6 +34,19 @@ Unlike code that is compiled ahead of time, this code can be thrown away, so the
 
 **A poll can switch Threads.** Another Thread of the carrier can run any code there, so a poll has to allow for invalidation, and nothing may live in the VM across it.
 
+## The table of nodes
+
+`threadSupportOf()` in `dfg/DFGThreadSupport.cpp` has a line for each node, in groups by subject. An entry is an expression, so it can ask for use kinds, the array mode or the tier.
+
+- It is asked after fixup and after every later phase. So it covers the nodes that those make, and a refused node cannot be folded away on the grounds that hold for one thread.
+  A refusal fails the compilation, and the function stays in the tier below.
+- An entry answers for all that is done with its node: in the parser and in fixup, which run before it is asked, in `clobberize()`, the abstract interpreter, constant folding and
+  strength reduction, in both back ends, and in its operations. `Safe`, `HasForm` and `Generic` only say what was found. No phase acts on the difference.
+- It is better not to make a node than to refuse it. An intrinsic can stay a call, and an array mode can be `Array::Generic`.
+- `Graph::usesThreads()` chooses the forms for threads. What differs even while there is one thread, such as the size of a promise or whose `CodeBlock` is called, goes by `threadsEnabled()`.
+- `--logDFGRefusalsForThreads=1` prints each refused node with its use kinds and array mode. `--ignoreDFGRefusalsForThreads=1` compiles them all the same, to test one node while
+  its neighbours are still refused. That option is temporary.
+
 ## Invalidation
 
 *A* is the thread that makes a change. *B* is any thread whose code was compiled from a fact that the change ends. They can be the same.
