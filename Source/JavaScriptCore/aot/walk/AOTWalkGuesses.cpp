@@ -22948,19 +22948,6 @@ Vector<TypeID, 8> typesBehindParameterGuard(Walker& walker, FunctionID id, bool 
     return typesBehindGuard;
 }
 
-// A class below that nobody has seen fails the guard and runs the whole body as closed code. So the body must be small, and some `new` must be seen to enter it.
-static bool guardsNewTargetWithoutLoopInSight(const Walker& walker, FunctionID constructor)
-{
-    constexpr uint32_t mostValuesOfBody = 64;
-    const BodyIndex* body = walker.facts().bodies().find(constructor);
-    const LinkTables& held = walker.facts().held();
-    if (!body || body->hasLoops() || body->numberOfValues() > mostValuesOfBody || walker.facts().runsAtMostOnce(constructor) || constructor.index() >= held.functions.size())
-        return false;
-    std::span<const LinkedParameter> parameters = held.parametersOf(constructor);
-    std::optional<unsigned> newTarget = walker.program().at(constructor).newTargetParameterIndex();
-    return newTarget && *newTarget < parameters.size() && !walker.types().isUninformative(parameters[*newTarget].proven);
-}
-
 static Vector<TypeID, 8> typesAfterGuardByUses(Walker& walker, FunctionID id, bool hasGuard)
 {
     if (!walker.has(Mechanism::ParameterGuards) || !mayHaveParameterGuard(walker, id))
@@ -22975,7 +22962,7 @@ static Vector<TypeID, 8> typesAfterGuardByUses(Walker& walker, FunctionID id, bo
         return { };
     uint32_t firstPositionalParameter = function.firstParameterIndex();
     uint32_t endOfPositionalParameters = firstPositionalParameter + function.numberOfPositionalParameters();
-    bool makesOwnClass = function.kind == FunctionKind::BaseConstructor && function.constructedClass && (link.constructorsCalledInLoops.get(id.index()) || guardsNewTargetWithoutLoopInSight(walker, id)) && walker.plan().isInUse(function.constructedClass);
+    bool makesOwnClass = function.kind == FunctionKind::BaseConstructor && function.constructedClass && link.constructorsCalledInLoops.get(id.index()) && walker.plan().isInUse(function.constructedClass);
     bool makesOwnClassInIterations = makesOwnClass && link.constructorsCalledInNestedIterations.get(id.index());
     auto isTested = [&](uint32_t index) {
         EntryParameter kind = function.entryParameterKind(index);
