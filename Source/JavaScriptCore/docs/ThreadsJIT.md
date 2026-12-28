@@ -26,9 +26,7 @@ under one budget. To share that too is a step that is still to come.
 has a form for threads, calls the generic operation, or is refused. A function with a refused node stays in the tier below. One that is added upstream does not build without an entry.
 An entry also answers for the operations that its node calls.
 
-**Optimized code keeps a fact about the heap only for a reason.** The fact cannot change, or the object has not escaped, or the thread owns it or holds its lock, or a watchpoint guards it.
-Any other access stands alone and is validated as in the interpreter. The aim is that objects which one thread changes, and objects which all threads only read, get nearly today's code.
-Unlike code that is compiled ahead of time, this code can be thrown away, so the watchpoints of Filip Pizlo's design can be used. Arrays share their structures, so they need a test per object.
+**Optimized code may keep a fact that has gone stale.** Storage is laid out so that this does no harm: see [The heap](#the-heap).
 
 **A watchpoint fires before its change can be seen.** No thread waits for another's code: see [Invalidation](#invalidation).
 
@@ -44,6 +42,7 @@ Unlike code that is compiled ahead of time, this code can be thrown away, so the
   strength reduction, in both back ends, and in its operations. `Safe`, `HasForm` and `Generic` only say what was found. No phase acts on the difference.
 - It is better not to make a node than to refuse it. An intrinsic can stay a call, and an array mode can be `Array::Generic`.
 - `Graph::usesThreads()` chooses the forms for threads. What differs even while there is one thread, such as the size of a promise or whose `CodeBlock` is called, goes by `threadsEnabled()`.
+- The FTL addresses the VM from `m_vmValue`, never by an absolute address, and loads what a VM owns outside itself through a field of it.
 - `--logDFGRefusalsForThreads=1` prints each refused node with its use kinds and array mode. `--ignoreDFGRefusalsForThreads=1` compiles them all the same, to test one node while
   its neighbours are still refused. That option is temporary.
 
@@ -69,6 +68,123 @@ What is generated in a `SharedCodeScope` can run on any VM of the group. That is
 - **The compiler thread publishes Baseline code,** because the thread that asked for it may be waiting by then. Other plans for the function take that code.
 - **A thread has an instruction barrier** between getting hold of shared code and running it (`willRunSharedCode()`). The thunks of executables are older than any Thread.
 - A host function has its intrinsic and its DOMJIT signature, but a thunk of its own only if that is in `intrinsicsWithThunkForThreads`.
+
+## The heap
+
+No thread is kept from changing an object because another has tested it. **A test says that the object *had* that structure or shape, at some time since the last poll or call.**
+That is all that the abstract interpreter's structures and array modes mean. It is enough to read, since storage never changes its meaning, and such a read counts as made just before the change that it has missed.
+So readers need no owner, no right and no watchpoint, and do not write to the object.
+
+| Access | Code, for any thread |
+| --- | --- |
+| Read a named property or a variable | As without threads |
+| Read an element or a length | As without threads, from a butterfly that was validated when it was loaded |
+| Overwrite a property in the cell, or a variable | As without threads |
+| Any store to an object that has not escaped | As without threads |
+| Add a property, overwrite one in the butterfly, store an element, `push()` | In a [write](#writes): no atomic operation for the owner, and the lock for others |
+| Overwrite elements in a loop that calls nothing | As without threads, behind a [hold](#polls-and-loops) |
+
+Ownership only makes the fifth row cheaper. No fact rests on it, so a tag may vanish at any time, and a failed test of one is never an exit.
+
+### Slots
+
+With `threadsUseJIT()`, **a slot has one name and one kind, value or accessor, for as long as its object lives, and is not emptied.** The interpreter and C++ keep their protocols, and this is all that they add:
+
+- A deletion *retires* the slot. It gets `undefined` if its value is a cell and no prototype may have the name. Otherwise it keeps its value. Both are what the property once gave.
+- A property that changes its kind moves to a new slot. The old one is retired, and keeps its value.
+- Slots that an uncacheable dictionary adds are reused as today, since no code knows them until it is flattened. An object with many retired slots becomes such a dictionary, and in the end is not flattened again.
+- The butterfly and the value are stored before the structure, as today. On ARM64 the read orders itself behind the structure.
+
+So `CheckStructure` and `GetByOffset` are kept, merged and hoisted as today, and an inline cache may leave out its second look at the header. The butterfly is loaded anew for each named access.
+The exception is a named property of an array, which `shift()` can move. That read is validated as in the interpreter.
+
+Memory safety never rests on a structure being the current one. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
+**An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
+
+### Overwriting in the cell
+
+A late store is safe too: it lands in the property's slot, or in a retired one, and then counts as made before the deletion. But it must not land in a property that has become read-only, whose value has been folded,
+or that `Object.defineProperty()` reads and writes back. So the group has two bits for each hash of a name, an offset and an inline capacity. They go from *unclaimed* to *plain* or *guarded*, by a compare-and-swap.
+
+- The compiler claims *plain* for an overwrite, and watches that. If the key is guarded, the store is a write.
+- Whoever folds a value in a cell claims *guarded*. If the key is plain, there is no fold.
+- A freeze, such a definition and `Thread.restrict()` claim *guarded* before they read the object. If the key is plain, they stop the other threads, invalidate its code and make it guarded. That happens once for a key, and sharing never causes it.
+- `Atomics` change such a slot by a compare-and-swap, and C++ loads it once and whole, both as for a compiled object. The interpreter and the inline caches make no plain stores.
+
+### Elements
+
+The like rule is that **a butterfly which has been read as one shape can be read as that shape for good.** One that has been replaced does not change again.
+
+- Double to Contiguous makes a new butterfly. So does whatever first sets `elementsMayMove()`, and arrays with that bit or an `ArrayStorage` are only read in a write. A vector never gets shorter.
+- Int32 is still converted in place. Its reader tests for an int32 where it tests for a hole today, and no double or cell passes that.
+- Under the lock an element only ever holds its old value, its new value or a hole.
+- Behind the load of the butterfly, one look at the header shows the same shape, no held bit and no `elementsMayMove()`. The held bit is ordinary, so that case waits and does not exit.
+- Butterfly, length and elements are then kept as today. A length that is too long finds a hole. **A miss is not answered from what was kept:** a hole or an index beyond the length exits, or stands alone.
+- The collector does not visit a replaced butterfly, and an alias may have found the new one. So a late phase compares a kept butterfly with the object's before it is used again, if a node that can collect,
+  a write or the load of another butterfly lies in between. That needs no fence, since it is a second load of one word.
+
+### No older value after a newer one
+
+A kept value is only wrong if the thread has seen a newer one by another way. So **a load that stays in the code counts as a store to its abstract heap**, for CSE and LICM: `p.x, p.x` is one load, and `p.x, q.x, p.x` is three.
+That goes for every heap that threads share but the elements of views, so a new node needs no entry. B3 neither merges, hoists, repeats nor splits those loads.
+
+- Likewise a test that admits a structure counts as the transition to it, for each other value whose structure could have become that one.
+- A load of a name or variable that the same compilation has also folded has an invalidation point behind it. No other folded read needs one in front, but for the entry of an inlined call whose callee is not a constant.
+
+Reads of different places may be reordered, also on x86-64. `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
+
+### Writes
+
+A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, and otherwise holds the cell's lock. Tags, their taking and its budget are those of compiled code, with the words in the VM, so `CellLocker` takes part already.
+
+    begin:  vm.section = cell;  if (cell.state != vm.tag) call a thunk, which adopts the cell or locks it
+            test the structure, or the shape and the butterfly, again;  store
+    end:    vm.section = null;  if (vm.hasLocked) call a thunk, which unlocks and runs the write barrier
+
+- Beginning cannot fail, changes no register and is no safepoint. A tagged cell needs no barrier, so the last test takes the place of the barrier's. No constant names the VM.
+- A write has no allocation, call or poll in it. An OSR exit ends it first. Nothing is nuked. Readers do not see a section, so its stores keep their order.
+- A *shared* write shares the lock where it has to lock. That is for overwriting an element, and for reading what moves.
+- `ThreadsAccess` has this for the assembler. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped.
+- A cell gets its tag at birth in optimized code, or from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
+- **Handing over** costs nothing if the consumer reads, or overwrites in the cell. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
+
+### Polls and loops
+
+**`CheckTraps` clobbers the world,** like a call. That covers a switch of Threads, a detached buffer and `while (!ctl.stop)`. An inlined function has none at its entry.
+
+In the FTL an innermost loop that calls nothing runs in *strips* of up to 1024 turns. The inner loop only counts, and the poll is in a loop around it. So whatever is hoisted is loaded and tested again for each strip, and
+a loop sees a write as late as a [burst](Threads.md#bursts) does. A strip that neither allocates nor locks can *hold* the arrays that it overwrites, as a burst does (`LoopHolds`), by the thread's tag or by the shared bit, which outlasts a collection.
+
+### Why this one
+
+The ordinary FTL was made to pay each cost, on Linux x86-64. The times are after warming up. The first two columns are good to about 2%, and the mean of 18 programs of JetStream 2 to 1%.
+
+| | Prettier | tsc | Mean | Worst |
+| --- | --- | --- | --- | --- |
+| A lock for each store | +3% | +5% | +57% | +246% |
+| A section for each store | +1% | +1% | +10% | +36% |
+| The same two, but not to overwrite in the cell | | | +30%, +7% | +146%, +28% |
+| Named reads are validated | +1% | +3% | +17% | +53% |
+| Reads of elements are validated | 0 | 0 | +17% | +73% |
+| No load is merged or hoisted | 0 | -1% | +11% | +35% |
+| A load counts as a store, for CSE | | | +2% | +11% |
+| Polls that keep all facts | 0 | +1% | +4% | +25% |
+| Polls that keep none, without strips | 0 | +2% | +10% | +47% |
+| No structure is proven by its watchpoint | -1% | +1% | +2% | +18% |
+| A flag at an absolute address, at today's invalidation points | +2% | +7% | +9% | +20% |
+| Also in front of folded reads | +2% | +8% | +13% | +29% |
+| A five-byte `nop` in place of the first | | | +1% | +8% |
+
+Whole designs, with polls and that `nop`, on the 18 programs. On Prettier and tsc all were within 10%, and closer than the noise of that run.
+
+| | Mean | Worst | |
+| --- | --- | --- | --- |
+| Each access stands alone, and stores lock | +118% | +343% | |
+| The same with sections | +85% | +250% | |
+| Watchpoints for each structure, and a test of the owner at each store | +8% | +22% | Only until one object of the structure is shared, which for arrays is at once. Needs a lasting owner in each object |
+| Ownership that ends only at polls, tested with each structure | +13% | +29% | Even a reader has to take each object, and waits for an owner that is in native code |
+| This one, without strips, holds, runs of stores or the saved barrier | +14% | +52% | The same whoever made the objects |
+| The same with flags, and no proven structures | +22% | +60% | |
 
 ## Invalidation
 
