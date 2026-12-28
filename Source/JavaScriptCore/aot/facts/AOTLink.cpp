@@ -3899,7 +3899,7 @@ TypeID WriterOfLink::typeIDOf(const LinkType& type)
     }
     if (seen.isNever())
         return { };
-    return typesTurned().turnUnlessAnything(m_flow, typesAtHand(), seen);
+    return unlessRestOfUnknownValue(typesTurned().turnUnlessAnything(m_flow, typesAtHand(), seen), type);
 }
 
 TypeID WriterOfLink::typeIDOfCapture(FunctionID id, uint32_t capture)
@@ -4490,7 +4490,7 @@ ALWAYS_INLINE void WriterOfLink::writeParameters(FunctionID id, const LinkedFunc
             seen.counts = LinkType::Counts::Unknown;
             if (FlowNodeID heirs = function.entryParameterKind(index) == EntryParameter::This ? m_flow.findHeirsThatRun(id) : FlowNodeID(); heirs && !m_flow.typeAt(heirs).isNever())
                 seen = m_flow.typeAt(heirs);
-            TypeID seenToArrive = typeIDOf(seen);
+            TypeID seenToArrive = unlessRestOfUnknownValue(typeIDOf(seen), held);
             parameter.written = written;
             parameter.seenToArrive = typesAtHand().isUninformative(seenToArrive) ? TypeID() : seenToArrive;
             parameter.nothingArrives = !isThis && index != restParameter && held.isNever();

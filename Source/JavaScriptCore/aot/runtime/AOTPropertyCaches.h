@@ -170,6 +170,23 @@ private:
     uint32_t m_versionOfStructuresThatWait { 0 };
 };
 
+// Clears the read groups when an object on a chain gets a name that one of them answers as absent, or another prototype.
+class AbsencesInReadGroups final : public ChainDependentOwner {
+    WTF_MAKE_NONCOPYABLE(AbsencesInReadGroups);
+public:
+    explicit AbsencesInReadGroups(State&);
+
+    void dropChainDependent(VM&, uint32_t, UniquedStringImpl*) final;
+    bool hasChainDependent(VM&, uint32_t, UniquedStringImpl*) const final { return m_someGroupSaysAbsence; }
+    bool readsValuesInPlace() const final { return true; }
+    void keep(UniquedStringImpl*, std::span<JSObject* const> changeableObjects);
+
+private:
+    State& m_state;
+    ChainDependentOwnerID m_ownerID;
+    bool m_someGroupSaysAbsence { false };
+};
+
 class StructuresBelowBuiltinClasses final : public ChainDependentOwner {
     WTF_MAKE_NONCOPYABLE(StructuresBelowBuiltinClasses);
 public:
@@ -652,8 +669,8 @@ public:
     std::optional<uint16_t> holderOfReadGroup(JSObject&, const ReadGroupCache&, uint32_t numberOfReads);
     ReadGroupCache::Row* claimReadGroupRow(JSValue, ReadGroupCache&, uint32_t numberOfReads);
     void claimAndFillReadGroupRow(JSValue, ReadGroupCache&, uint32_t numberOfReads, uint32_t optionalReads);
-    void fillReadGroupPlace(JSCell*, uint32_t identifierNumber, ReadGroupCache::Row&, uint32_t index, bool mayBeAbsent);
-    bool isAbsentFromPlainObject(JSObject*, UniquedStringImpl*);
+    void fillReadGroupPlace(JSCell*, uint32_t identifierNumber, ReadGroupCache::Row&, uint32_t index, bool absenceIsExpected);
+    bool watchAbsenceFromPlainObject(JSObject*, UniquedStringImpl*);
     bool fillAboveFieldLeftOut(uint32_t place, SiteUse, Object&, const CachedName&);
     bool structureSaysFieldIsAbsent(Structure&, const CachedName&);
     JSCell* keyForTraps(UniquedStringImpl*);
@@ -692,6 +709,7 @@ private:
     AnswersAtSites m_answersAtSites;
     StructuresBelowBuiltinClasses m_structuresBelowBuiltinClasses;
     ErrorsWithMessage m_errorsWithMessage;
+    AbsencesInReadGroups m_absencesInReadGroups;
     uint32_t m_stateOfPeriodsOfSamples { 0 };
     Vector<Addition> m_additionsSinceCollection;
     HashMap<UniquedStringImpl*, JSCell*> m_keysForTraps;

@@ -1595,8 +1595,6 @@ void VMPropertyCaches::didChangeObjectOnSomeChain(JSObject* changed, UniquedStri
         didChangeFilteredObject(changed, uidOrNull);
     for (Instance* instance : m_vm.aotState().instances) {
         instance->propertyCaches.accessTable.didChangeObjectOnSomeChain();
-        if (std::exchange(instance->propertyCaches.readGroupsSayAbsence, 0))
-            instance->state->statics->clearCaches();
         if (std::exchange(instance->propertyCaches.placesSayAbsence, 0)) {
             zeroSpan(instance->keyedValuePlaces().first<KeyedValuePlace::numberOfPlacesPerAccess>());
             instance->propertyCaches.forwardingProxyHandlers = { };
@@ -1832,6 +1830,7 @@ PropertyCaches::PropertyCaches(State& state)
     , m_answersAtSites(state, m_siteCaches)
     , m_structuresBelowBuiltinClasses(state)
     , m_errorsWithMessage(state)
+    , m_absencesInReadGroups(state)
     , m_missCounters(state.tableArena.allocate<uint8_t>(numberOfMissCounters), numberOfMissCounters)
     , m_prototypeChainFilters(state.instance.prototypeChainFilters())
     , m_switchTargets(state.tableArena.allocate<StringSwitchTarget>(StringSwitchTarget::numberOfTargets), StringSwitchTarget::numberOfTargets)
@@ -3692,7 +3691,25 @@ ReadGroupCache::Row* PropertyCaches::claimReadGroupRow(JSValue base, ReadGroupCa
     return claimed;
 }
 
-bool PropertyCaches::isAbsentFromPlainObject(JSObject* object, UniquedStringImpl* uid)
+AbsencesInReadGroups::AbsencesInReadGroups(State& state)
+    : m_state(state)
+    , m_ownerID(state.chainDependents->addOwner(*this))
+{
+}
+
+void AbsencesInReadGroups::dropChainDependent(VM&, uint32_t, UniquedStringImpl*)
+{
+    if (std::exchange(m_someGroupSaysAbsence, false))
+        m_state.statics->clearCaches();
+}
+
+void AbsencesInReadGroups::keep(UniquedStringImpl* uid, std::span<JSObject* const> changeableObjects)
+{
+    m_state.chainDependents->add(changeableObjects, { uid, 0, m_ownerID });
+    m_someGroupSaysAbsence = true;
+}
+
+bool PropertyCaches::watchAbsenceFromPlainObject(JSObject* object, UniquedStringImpl* uid)
 {
     Structure* structure = WTF::opaque(object->structure());
     if (structure->typeInfo().type() != FinalObjectType || structure->isCompiledStructure() || structure->isDictionary() || !structure->propertyAccessesAreCacheableForAbsence() || structure->needImpurePropertyWatchpoint())
@@ -3705,10 +3722,11 @@ bool PropertyCaches::isAbsentFromPlainObject(JSObject* object, UniquedStringImpl
     if (walk.result != ChainWalkResult::Absent || walk.firstObjectWithEmptySlot)
         return false;
     ensureChangesAreReported(walk.changeableObjects.span());
+    m_absencesInReadGroups.keep(uid, walk.changeableObjects.span());
     return true;
 }
 
-void PropertyCaches::fillReadGroupPlace(JSCell* base, uint32_t identifierNumber, ReadGroupCache::Row& row, uint32_t index, bool mayBeAbsent)
+void PropertyCaches::fillReadGroupPlace(JSCell* base, uint32_t identifierNumber, ReadGroupCache::Row& row, uint32_t index, bool absenceIsExpected)
 {
     int16_t& place = row.places[index];
     if (place != ReadGroupCache::placeIsNotKnown)
@@ -3731,9 +3749,10 @@ void PropertyCaches::fillReadGroupPlace(JSCell* base, uint32_t identifierNumber,
     }
     unsigned attributes;
     std::optional<PropertyOffset> offset = holder->structure()->getWithoutMaterializing(uid, attributes);
-    if (mayBeAbsent && !row.wordOfExtension && offset && !isValidOffset(*offset) && isAbsentFromPlainObject(holder, uid)) {
+    if (!row.wordOfExtension && offset && !isValidOffset(*offset) && watchAbsenceFromPlainObject(holder, uid)) {
         row.absentReads |= 1u << index;
-        m_state.instance.propertyCaches.readGroupsSayAbsence = 1;
+        if (!absenceIsExpected)
+            row.absentReads |= ReadGroupCache::someAbsentReadIsUnexpected;
         return;
     }
     if (!offset || !isValidOffset(*offset) || (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue))
