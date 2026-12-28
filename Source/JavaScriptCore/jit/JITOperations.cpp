@@ -88,6 +88,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "RepatchInlines.h"
 #include "ShadowChicken.h"
 #include "SuperSampler.h"
+#include "ThreadCarrier.h"
 #include "ThunkGenerators.h"
 #include "TypeProfilerLog.h"
 #include "VMEntryScopeInlines.h"
@@ -3058,6 +3059,7 @@ JSC_DEFINE_JIT_OPERATION(operationHandleTraps, UnusedPtr, (JSGlobalObject* globa
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     ASSERT(vm.traps().needHandling(VMTraps::AsyncEvents));
+    ThreadCarrier::preemptIfRequested(vm);
     vm.traps().handleTraps(VMTraps::AsyncEvents);
     OPERATION_RETURN(scope, nullptr);
 }
@@ -3169,7 +3171,7 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
     // possible in order to minimize the chances of us executing baseline code after
     // optimized code is already available.
     JITWorklist::State worklistState = JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(
-        vm, JITCompilationKey(codeBlock, Options::forceUnlinkedDFG() ? JITCompilationMode::UnlinkedDFG : JITCompilationMode::DFG));
+        vm, JITCompilationKey(vm, codeBlock, Options::forceUnlinkedDFG() ? JITCompilationMode::UnlinkedDFG : JITCompilationMode::DFG));
 
     if (worklistState == JITWorklist::Compiling) {
         CODEBLOCK_LOG_EVENT(codeBlock, "delayOptimizeToDFG", ("compiling"));

@@ -87,7 +87,7 @@ size_t BaselineJITPlan::codeSize() const
 void BaselineJITPlan::notifyReady()
 {
     Base::notifyReady();
-    m_codeBlock->unlinkedCodeBlock()->llintExecuteCounter().forceSlowPathConcurrently();
+    m_codeBlock->llintExecuteCounter().forceSlowPathConcurrently();
 }
 
 bool BaselineJITPlan::isKnownToBeLiveAfterGC()

@@ -68,15 +68,17 @@ UTF8CString FunctionExecutable::inferredNameForTools()
     return makeUTF8CString(ecmaNameWithoutGC());
 }
 
+FunctionCodeBlock* FunctionExecutable::installedCodeBlockFor(CodeSpecializationKind kind)
+{
+    FunctionCodeBlock* codeBlock = codeBlockFor(kind);
+    if (threadsUseJIT() && codeBlock) [[unlikely]]
+        return static_cast<FunctionCodeBlock*>(codeBlock->versionFor(vm()));
+    return codeBlock;
+}
+
 FunctionCodeBlock* FunctionExecutable::baselineCodeBlockFor(CodeSpecializationKind kind)
 {
-    CodeBlock* codeBlock = nullptr;
-    if (kind == CodeSpecializationKind::CodeForCall)
-        codeBlock = codeBlockForCall();
-    else {
-        RELEASE_ASSERT(kind == CodeSpecializationKind::CodeForConstruct);
-        codeBlock = codeBlockForConstruct();
-    }
+    CodeBlock* codeBlock = installedCodeBlockFor(kind);
     if (!codeBlock)
         return nullptr;
     return static_cast<FunctionCodeBlock*>(codeBlock->baselineAlternative());

@@ -137,6 +137,9 @@ void ScriptExecutable::installCode(CodeBlock* codeBlock)
 
 void ScriptExecutable::installCode(VM& vm, CodeBlock* genericCodeBlock, CodeType codeType, CodeSpecializationKind kind, Profiler::JettisonReason reason)
 {
+    if (threadsUseJIT() && genericCodeBlock && (genericCodeBlock->jitType() != JITType::InterpreterThunk || reason != Profiler::JettisonReason::NotJettisoned)) [[unlikely]]
+        return genericCodeBlock->installForThread();
+
     if (genericCodeBlock) {
         CODEBLOCK_LOG_EVENT(genericCodeBlock, "installCode", ());
         switch (reason) {
@@ -343,11 +346,14 @@ CodeBlock* ScriptExecutable::newReplacementCodeBlockFor(
     CodeSpecializationKind kind)
 {
     VM& vm = this->vm();
+    auto baselineOf = [&](CodeBlock* codeBlock) {
+        return (threadsEnabled() ? codeBlock->versionFor(vm) : codeBlock)->baselineVersion();
+    };
     if (classInfo() == EvalExecutable::info()) {
         RELEASE_ASSERT(kind == CodeSpecializationKind::CodeForCall);
         EvalExecutable* executable = uncheckedDowncast<EvalExecutable>(this);
         EvalCodeBlock* baseline = static_cast<EvalCodeBlock*>(
-            executable->codeBlock()->baselineVersion());
+            baselineOf(executable->codeBlock()));
         EvalCodeBlock* result = EvalCodeBlock::create(vm,
             CodeBlock::CopyParsedBlock, *baseline);
         result->setAlternative(vm, baseline);
@@ -358,7 +364,7 @@ CodeBlock* ScriptExecutable::newReplacementCodeBlockFor(
         RELEASE_ASSERT(kind == CodeSpecializationKind::CodeForCall);
         ProgramExecutable* executable = uncheckedDowncast<ProgramExecutable>(this);
         ProgramCodeBlock* baseline = static_cast<ProgramCodeBlock*>(
-            executable->codeBlock()->baselineVersion());
+            baselineOf(executable->codeBlock()));
         ProgramCodeBlock* result = ProgramCodeBlock::create(vm,
             CodeBlock::CopyParsedBlock, *baseline);
         result->setAlternative(vm, baseline);
@@ -369,7 +375,7 @@ CodeBlock* ScriptExecutable::newReplacementCodeBlockFor(
         RELEASE_ASSERT(kind == CodeSpecializationKind::CodeForCall);
         ModuleProgramExecutable* executable = uncheckedDowncast<ModuleProgramExecutable>(this);
         ModuleProgramCodeBlock* baseline = static_cast<ModuleProgramCodeBlock*>(
-            executable->codeBlock()->baselineVersion());
+            baselineOf(executable->codeBlock()));
         ModuleProgramCodeBlock* result = ModuleProgramCodeBlock::create(vm,
             CodeBlock::CopyParsedBlock, *baseline);
         result->setAlternative(vm, baseline);
@@ -379,7 +385,7 @@ CodeBlock* ScriptExecutable::newReplacementCodeBlockFor(
     RELEASE_ASSERT(classInfo() == FunctionExecutable::info());
     FunctionExecutable* executable = uncheckedDowncast<FunctionExecutable>(this);
     FunctionCodeBlock* baseline = static_cast<FunctionCodeBlock*>(
-        executable->codeBlockFor(kind)->baselineVersion());
+        baselineOf(executable->codeBlockFor(kind)));
     FunctionCodeBlock* result = FunctionCodeBlock::create(vm,
         CodeBlock::CopyParsedBlock, *baseline);
     result->setAlternative(vm, baseline);

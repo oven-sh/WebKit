@@ -172,6 +172,29 @@ public:
     // Each has stopped all threads.
     unsigned numberOfCollections() const { return m_numberOfCollections.load(); }
     static VM* exchangeCurrentVM(VM*);
+    // While a compiler thread works for the VM, JSGlobalObject::vm() and HeapCell::vm() return that there. It is not the current
+    // VM: the thread can neither stop nor allocate for it.
+    class CompilationForScope {
+        WTF_MAKE_NONCOPYABLE(CompilationForScope);
+        WTF_FORBID_HEAP_ALLOCATION;
+    public:
+        ALWAYS_INLINE explicit CompilationForScope(VM& vm)
+        {
+            if (threadsEnabled()) [[unlikely]]
+                m_outer = exchangeVMOfCompilation(&vm);
+        }
+
+        ALWAYS_INLINE ~CompilationForScope()
+        {
+            if (threadsEnabled()) [[unlikely]]
+                exchangeVMOfCompilation(m_outer);
+        }
+
+    private:
+        static VM* exchangeVMOfCompilation(VM*);
+
+        VM* m_outer { nullptr };
+    };
     // No cell will be on this thread's stack beyond the address. With glibc, all its thread-local variables are there.
     static void setOriginOfCurrentStack(void*);
 

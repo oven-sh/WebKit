@@ -1064,7 +1064,7 @@ void Heap::didFinishIterating()
 
 void Heap::completeAllJITPlans()
 {
-    if (!usesJITForJavaScript())
+    if (!mayCompileJavaScript())
         return;
 #if ENABLE(JIT)
     JITWorklist::ensureGlobalWorklist().completeAllPlansForVM(vm());
@@ -1076,7 +1076,7 @@ void Heap::iterateExecutingAndCompilingCodeBlocks(Visitor& visitor, NOESCAPE con
 {
     m_codeBlocks->iterateCurrentlyExecuting(func);
 #if ENABLE(JIT)
-    if (usesJITForJavaScript())
+    if (mayCompileJavaScript())
         JITWorklist::ensureGlobalWorklist().iterateCodeBlocksForGC(visitor, vm(), func);
 #else
     UNUSED_PARAM(visitor);
@@ -1116,7 +1116,7 @@ void Heap::gatherVMRoots(ConservativeRoots& roots)
 {
     VM& vm = this->vm();
 #if ENABLE(DFG_JIT)
-    if (usesJITForJavaScript()) {
+    if (mayCompileJavaScript()) {
         vm.gatherScratchBufferRoots(roots);
         vm.scanSideState(roots);
     }
@@ -1147,7 +1147,7 @@ void Heap::beginMarking()
 
 void Heap::removeDeadCompilerWorklistEntries()
 {
-    if (!usesJITForJavaScript())
+    if (!mayCompileJavaScript())
         return;
 #if ENABLE(JIT)
     ASSERT_IMPLIES(vm().numberOfActiveJITPlans(), m_collector->m_isCompilerThreadsSuspended);
@@ -4160,7 +4160,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
 #endif
 
 #if ENABLE(JIT)
-    if (usesJITForJavaScript()) {
+    if (mayCompileJavaScript()) {
         constraints.append(makeUnique<SimpleMarkingConstraint>(
             "Jw"_s, "JIT Worklist"_s,
             MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this] (auto& visitor) {

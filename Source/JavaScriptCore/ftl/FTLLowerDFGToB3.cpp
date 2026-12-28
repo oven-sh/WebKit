@@ -10536,6 +10536,15 @@ IGNORE_CLANG_WARNINGS_END
         LValue rareData = m_out.sub(rareDataTags, m_out.constIntPtr(JSFunction::rareDataTag));
         LValue allocator = m_out.loadPtr(rareData, m_heaps.FunctionRareData_allocator);
         LValue structure = m_out.loadPtr(rareData, m_heaps.FunctionRareData_structure);
+        if (threadsEnabled()) {
+            LBasicBlock hasStructure = m_out.newBlock();
+            LBasicBlock hasMonoProto = m_out.newBlock();
+            m_out.branch(m_out.notNull(structure), usually(hasStructure), rarely(slowPath));
+            m_out.appendTo(hasStructure, hasMonoProto);
+            m_out.branch(m_out.notZero64(m_out.load64(structure, m_heaps.Structure_prototype)), usually(hasMonoProto), rarely(slowPath));
+            m_out.appendTo(hasMonoProto, polyProtoCase);
+            allocator = loadAllocatorOfFinalObject(structure);
+        }
         LValue butterfly = m_out.constIntPtr(0);
         LValue fastObject = allocateObject(allocator, structure, butterfly, slowPath);
         ValueFromBlock fastResult = m_out.anchor(fastObject);
@@ -28868,9 +28877,19 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(continuation, lastNext);
     }
 
+    // See AssemblyHelpers::emitLoadAllocatorOfFinalObject().
+    LValue loadAllocatorOfFinalObject(LValue structure)
+    {
+        LValue capacity = m_out.zeroExtPtr(m_out.load8ZeroExt32(structure, m_heaps.Structure_inlineCapacity));
+        LValue words = m_out.add(capacity, m_out.constIntPtr((sizeof(JSObjectWithButterfly) + MarkedSpace::sizeStep - 1) / sizeof(EncodedJSValue)));
+        return m_out.loadPtr(m_out.baseIndex(
+            m_heaps.CompleteSubspace_allocatorForSizeStep, m_out.constIntPtr(subspaceFor<JSFinalObject>(vm())),
+            m_out.lShr(words, m_out.constInt32(1))));
+    }
+
     void mutatorFence()
     {
-        if (isX86()) {
+        if (isX86() || threadsEnabled()) {
             m_out.fence(&m_heaps.root, nullptr);
             return;
         }
@@ -28894,7 +28913,7 @@ IGNORE_CLANG_WARNINGS_END
 
     void nukeStructureAndSetButterfly(LValue butterfly, LValue object)
     {
-        if (isX86()) {
+        if (isX86() || threadsEnabled()) {
             m_out.store32(
                 m_out.bitOr(
                     m_out.load32(object, m_heaps.JSCell_structureID),
