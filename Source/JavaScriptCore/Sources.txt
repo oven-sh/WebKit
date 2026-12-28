@@ -353,6 +353,7 @@ bytecode/PutByVariant.cpp
 bytecode/RecordedStatuses.cpp
 bytecode/ReduceWhitespace.cpp
 bytecode/Repatch.cpp
+bytecode/RepatchWithThreads.cpp @no-unify
 bytecode/SetPrivateBrandStatus.cpp
 bytecode/SetPrivateBrandVariant.cpp
 bytecode/SharedJITStubSet.cpp

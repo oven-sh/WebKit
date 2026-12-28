@@ -39,6 +39,7 @@
 #include "LinkBuffer.h"
 #include "MacroAssemblerPrinter.h"
 #include "PropertyInlineCache.h"
+#include "RepatchWithThreads.h"
 
 namespace JSC {
 
@@ -85,6 +86,8 @@ void JITInlineCacheGenerator::finalize(
 {
     ASSERT(m_propertyCache);
     auto& repatchingIC = downcast<RepatchingPropertyInlineCache>(*m_propertyCache);
+    if (threadsEnabled()) [[unlikely]]
+        repatchingIC.m_slowOperation = slowOperationWithThreads(m_accessType).retagged<OperationPtrTag>();
     repatchingIC.startLocation = start;
     repatchingIC.doneLocation = fastPath.locationOf<JSInternalPtrTag>(m_done);
     repatchingIC.m_slowPathCallLocation = slowPath.locationOf<JSInternalPtrTag>(m_slowPathCall);
@@ -168,6 +171,10 @@ static void generateGetByIdInlineAccessBaselineDataIC(CCallHelpers& jit, GPRReg 
         break;
     }
     case CacheType::ArrayLength: {
+        if (threadsEnabled()) [[unlikely]] {
+            outSlowCases.append(jit.jump());
+            break;
+        }
         jit.load8(CCallHelpers::Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), scratch1GPR);
         outSlowCases.append(jit.branchTest32(CCallHelpers::Zero, scratch1GPR, CCallHelpers::TrustedImm32(IsArray)));
         outSlowCases.append(jit.branchTest32(CCallHelpers::Zero, scratch1GPR, CCallHelpers::TrustedImm32(IndexingShapeMask)));
