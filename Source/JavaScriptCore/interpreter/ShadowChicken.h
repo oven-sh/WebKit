@@ -190,6 +190,7 @@ public:
     unsigned logSize() const { return m_logSize; }
     Packet** addressOfLogCursor() LIFETIME_BOUND { return &m_logCursor; }
     Packet* logEnd() { return m_logEnd; }
+    Packet** addressOfLogEnd() LIFETIME_BOUND { return &m_logEnd; }
     
     void dump(PrintStream&) const;
     

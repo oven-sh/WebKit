@@ -3227,6 +3227,8 @@ static CodeBlock* codeBlockFromArg(JSGlobalObject* globalObject, CallFrame* call
                 candidateCodeBlock = nullptr;
             else
                 candidateCodeBlock = func->jsExecutable()->eitherCodeBlock();
+            if (candidateCodeBlock && threadsUseJIT())
+                candidateCodeBlock = candidateCodeBlock->versionFor(func->vm());
         } else
             candidateCodeBlock = static_cast<CodeBlock*>(value.asCell());
     }

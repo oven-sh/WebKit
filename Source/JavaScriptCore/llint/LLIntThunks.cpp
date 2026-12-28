@@ -36,10 +36,12 @@
 #include "JSWebAssemblyInstance.h"
 #include "LLIntCLoop.h"
 #include "LLIntData.h"
+#include "LLIntThreads.h"
 #include "LinkBuffer.h"
 #include "MaxFrameExtentForSlowPathCall.h"
 #include "ThunkGenerators.h"
 #include "VMEntryRecord.h"
+#include "VMGroup.h"
 #include "WasmCallingConvention.h"
 #include "WasmContext.h"
 #include <wtf/NeverDestroyed.h>
@@ -110,10 +112,55 @@ static MacroAssemblerCodeRef<tag> generateThunkWithJumpTo(OpcodeID opcodeID, ASC
     return generateThunkWithJumpTo<tag>(LLInt::getCodeFunctionPtr<OperationPtrTag>(opcodeID), thunkKind);
 }
 
+// CodeBlock::versionFor(). Falls through unless this VM has machine code.
+static void emitJumpToCodeOfThread(CCallHelpers& jit, ArityCheckMode arity)
+{
+    using Address = CCallHelpers::Address;
+    constexpr GPRReg codeBlockGPR = GPRInfo::regT0;
+    constexpr GPRReg scratchGPR = GPRInfo::regT1;
+    CCallHelpers::JumpList interpret;
+
+    jit.loadPtr(CCallHelpers::calleeFrameCodeBlockBeforeTailCall(), codeBlockGPR);
+    jit.loadCurrentVM(scratchGPR);
+    auto isOwn = jit.branchPtr(CCallHelpers::Equal, Address(codeBlockGPR, CodeBlock::offsetOfVM()), scratchGPR);
+    jit.loadPtr(Address(scratchGPR, VM::offsetOfGroupMember()), scratchGPR);
+    jit.load32(Address(scratchGPR, VMGroupMember::offsetOfIndex()), scratchGPR);
+    jit.loadPtr(Address(codeBlockGPR, CodeBlock::offsetOfRareData()), codeBlockGPR);
+    jit.loadPtr(Address(codeBlockGPR, OBJECT_OFFSETOF(CodeBlock::RareData, m_copiesOfThreads)), codeBlockGPR);
+    interpret.append(jit.branchTestPtr(CCallHelpers::Zero, codeBlockGPR));
+    interpret.append(jit.branch32(CCallHelpers::AboveOrEqual, scratchGPR, Address(codeBlockGPR, JSCellButterfly::offsetOfPublicLength())));
+    jit.loadPtr(CCallHelpers::BaseIndex(codeBlockGPR, scratchGPR, CCallHelpers::TimesEight, JSCellButterfly::offsetOfData()), codeBlockGPR);
+    interpret.append(jit.branchTestPtr(CCallHelpers::Zero, codeBlockGPR));
+
+    isOwn.link(&jit);
+    jit.loadPtr(Address(codeBlockGPR, CodeBlock::offsetOfRareData()), scratchGPR);
+    jit.loadPtr(Address(scratchGPR, OBJECT_OFFSETOF(CodeBlock::RareData, m_compiledVersion)), codeBlockGPR);
+    interpret.append(jit.branchTestPtr(CCallHelpers::Zero, codeBlockGPR));
+    jit.storePtr(codeBlockGPR, CCallHelpers::calleeFrameCodeBlockBeforeTailCall());
+    jit.farJump(Address(scratchGPR, arity == ArityCheckMode::MustCheckArity ? OBJECT_OFFSETOF(CodeBlock::RareData, m_entryWithArityCheck) : OBJECT_OFFSETOF(CodeBlock::RareData, m_entry)), JSEntryPtrTag);
+
+    interpret.link(&jit);
+}
+
+// JIT code makes near calls, which only reach its own pool.
+MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkWithThreads(VM&)
+{
+#if ENABLE(AOT) && !CPU(ARM64E)
+    return generateThunkWithJumpTo<JITThunkPtrTag>(std::bit_cast<LLIntCode>(&llint_threads_array_push_thunk), "push"_s);
+#else
+    RELEASE_ASSERT_NOT_REACHED();
+#endif
+}
+
 template<PtrTag tag>
 static MacroAssemblerCodeRef<tag> generateThunkWithJumpToPrologue(OpcodeID opcodeID, ASCIILiteral thunkKind)
 {
     JSInterfaceJIT jit;
+
+    if (tag == JSEntryPtrTag && threadsUseJIT()) {
+        bool checksArity = opcodeID == llint_function_for_call_arity_check || opcodeID == llint_function_for_construct_arity_check;
+        emitJumpToCodeOfThread(jit, checksArity ? ArityCheckMode::MustCheckArity : ArityCheckMode::ArityCheckNotRequired);
+    }
 
     LLIntCode target = LLInt::getCodeFunctionPtr<OperationPtrTag>(opcodeID);
     assertIsTaggedWith<OperationPtrTag>(target);

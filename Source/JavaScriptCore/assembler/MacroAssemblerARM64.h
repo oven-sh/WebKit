@@ -4610,14 +4610,43 @@ public:
         moveInternal<TrustedImm32, int32_t>(imm, dest);
     }
 
+    // Only if threadsUseJIT(). Like the next one, it changes nothing but dest, which may be a temp register.
+    void loadCurrentVM(RegisterID dest)
+    {
+#if OS(WINDOWS)
+        m_assembler.ldr<64>(dest, ARM64Registers::x18, static_cast<unsigned>(CurrentVMSlot::offset()));
+#else
+#if OS(DARWIN)
+        m_assembler.mrs_TPIDRRO_EL0(dest);
+        m_assembler.and_<64>(dest, dest, LogicalImmediate::create64(~7ull));
+#else
+        m_assembler.mrs_TPIDR_EL0(dest);
+#endif
+        load64InPlace(CurrentVMSlot::offset(), dest);
+#endif
+    }
+
+    NEVER_INLINE void moveRelativeToVM(TrustedImm64 imm, RegisterID dest)
+    {
+        auto address = *VMRelativeAddress::of(*m_vmOfSharedCode, std::bit_cast<const void*>(imm.m_value));
+        loadCurrentVM(dest);
+        if (address.field)
+            load64InPlace(*address.field, dest);
+        add64InPlace(address.offset, dest);
+    }
+
     void move(TrustedImmPtr imm, RegisterID dest)
     {
+        if (isRelativeToVM(imm)) [[unlikely]]
+            return moveRelativeToVM(TrustedImm64(imm), dest);
         recordImmediate(imm);
         moveInternal<TrustedImmPtr, intptr_t>(imm, dest);
     }
 
     void move(TrustedImm64 imm, RegisterID dest)
     {
+        if (isRelativeToVM(imm)) [[unlikely]]
+            return moveRelativeToVM(imm, dest);
         recordImmediate(imm);
         moveInternal<TrustedImm64, int64_t>(imm, dest);
     }
@@ -8792,8 +8821,27 @@ protected:
         m_assembler.movk<32>(dest, getHalfword(value, 1), 16);
     }
 
+    void add64InPlace(int32_t offset, RegisterID reg)
+    {
+        RELEASE_ASSERT(std::abs(offset) < 1 << 24);
+        for (int shift : { 12, 0 }) {
+            int part = std::abs(offset) >> shift & 0xfff;
+            if (part && offset > 0)
+                m_assembler.add<64>(reg, reg, UInt12(part), shift);
+            else if (part)
+                m_assembler.sub<64>(reg, reg, UInt12(part), shift);
+        }
+    }
+
+    void load64InPlace(int32_t offset, RegisterID reg)
+    {
+        add64InPlace(offset & ~0x7ff8, reg);
+        m_assembler.ldr<64>(reg, reg, static_cast<unsigned>(offset & 0x7ff8));
+    }
+
     void moveWithFixedWidth(TrustedImmPtr imm, RegisterID dest)
     {
+        ASSERT(!isRelativeToVM(imm));
         recordImmediate(imm);
         didEmitPatchablePointer();
         intptr_t value = reinterpret_cast<intptr_t>(imm.m_value);
@@ -8819,6 +8867,10 @@ protected:
     template<int datasize>
     ALWAYS_INLINE void load(const void* address, RegisterID dest)
     {
+        if (isRelativeToVM(address)) [[unlikely]] {
+            moveRelativeToVM(TrustedImm64(TrustedImmPtr(address)), getCachedMemoryTempRegisterIDAndInvalidate());
+            return loadUnsignedImmediate<datasize>(dest, memoryTempRegister, 0);
+        }
         recordPointer(address);
         intptr_t currentRegisterContents;
         if (cachedMemoryTempRegister().value(currentRegisterContents)) {
@@ -8868,6 +8920,10 @@ protected:
     {
         recordPointer(address);
         ASSERT(src != memoryTempRegister);
+        if (isRelativeToVM(address)) [[unlikely]] {
+            moveRelativeToVM(TrustedImm64(TrustedImmPtr(address)), getCachedMemoryTempRegisterIDAndInvalidate());
+            return storeUnsignedImmediate<datasize>(src, memoryTempRegister, 0);
+        }
         intptr_t currentRegisterContents;
         if (cachedMemoryTempRegister().value(currentRegisterContents)) {
             intptr_t addressAsInt = reinterpret_cast<intptr_t>(address);
@@ -8952,6 +9008,8 @@ protected:
     // The 32-bit immediate of a 64-bit operation stands for its sign extension, as on x86-64. A 32-bit move clears the high half.
     void moveToCachedReg(TrustedImmPtr imm, CachedTempRegister& dest)
     {
+        if (isRelativeToVM(imm)) [[unlikely]]
+            return moveRelativeToVM(TrustedImm64(imm), dest.registerIDInvalidate());
         recordImmediate(imm);
         if (tryMoveUsingCacheRegisterContents<64>(imm.asIntptr(), dest))
             return;
@@ -8962,6 +9020,8 @@ protected:
 
     void moveToCachedReg(TrustedImm64 imm, CachedTempRegister& dest)
     {
+        if (isRelativeToVM(imm)) [[unlikely]]
+            return moveRelativeToVM(imm, dest.registerIDInvalidate());
         recordImmediate(imm);
         if (tryMoveUsingCacheRegisterContents<64>(static_cast<intptr_t>(imm.m_value), dest))
             return;

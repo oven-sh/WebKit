@@ -197,6 +197,7 @@ private:
         OP_PUSH_EAX                     = 0x50,
         OP_POP_EAX                      = 0x58,
         OP_MOVSXD_GvEv                  = 0x63,
+        PRE_FS                          = 0x64,
         PRE_GS                          = 0x65,
         PRE_OPERAND_SIZE                = 0x66,
         PRE_SSE_66                      = 0x66,
@@ -4437,6 +4438,11 @@ public:
         m_formatter.prefix(PRE_LOCK);
     }
     
+    void fs()
+    {
+        m_formatter.prefix(PRE_FS);
+    }
+
     // Causes the memory access in the next instruction to be offset by %gs. Usually you use
     // this with a 32-bit absolute address load. That "address" ends up being the offset to
     // %gs. This prefix is ignored by lea. Getting the value of %gs is hard - you can pretty

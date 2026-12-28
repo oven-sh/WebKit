@@ -65,6 +65,8 @@ public:
         : m_codeBlock(codeBlock)
         , m_baselineCodeBlock(codeBlock ? codeBlock->baselineAlternative() : nullptr)
     {
+        if (threadsEnabled()) [[unlikely]]
+            m_vmOfSharedCode = SharedCodeScope::vm();
         if (m_codeBlock) {
             ASSERT(m_baselineCodeBlock);
             ASSERT(!m_baselineCodeBlock->alternative());
