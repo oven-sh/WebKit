@@ -32,8 +32,8 @@
 #include "CacheableIdentifierInlines.h"
 #include "CodeBlock.h"
 #include "DirectArguments.h"
+#include "ElementAssembler.h"
 #include "JITInlines.h"
-#include "JITThreads.h"
 #include "JITThunks.h"
 #include "JSLexicalEnvironment.h"
 #include "LinkBuffer.h"
@@ -78,23 +78,30 @@ void JIT::emit_op_get_by_val(const JSInstruction* currentInstruction)
     emitArrayProfilingSiteWithCellAndProfile(baseGPR, profileGPR, scratch1GPR);
 
     bool propertyIsConstant = property.isConstant();
-    bool emitInlineAccess = (!propertyIsConstant || isOperandConstantInt(property)) && !isGenericBecauseOfThreads(op_get_by_val);
+    bool emitInlineAccess = !propertyIsConstant || isOperandConstantInt(property);
     JumpList notInlineAccess;
     Jump inlineAccessDone;
     if (emitInlineAccess) {
         if (!propertyIsConstant)
             notInlineAccess.append(branchIfNotInt32(propertyGPR));
-        load8(Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), scratch1GPR);
-        and32(TrustedImm32(IndexingShapeMask), scratch1GPR);
-        sub32(TrustedImm32(Int32Shape), scratch1GPR);
-        static_assert(ContiguousShape - Int32Shape == 4);
-        notInlineAccess.append(branchTest32(NonZero, scratch1GPR, TrustedImm32(~4)));
-        loadPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
-        zeroExtend32ToWord(propertyGPR, scratch2GPR);
-        notInlineAccess.append(branch32(AboveOrEqual, scratch2GPR, Address(scratch1GPR, Butterfly::offsetOfPublicLength())));
-        load64(BaseIndex(scratch1GPR, scratch2GPR, TimesEight), scratch2GPR);
-        notInlineAccess.append(branchIfEmpty(scratch2GPR));
-        move(scratch2GPR, resultGPR);
+        if (threadsEnabled()) {
+            using BaselineJITRegisters::GetByVal::scratch3GPR;
+            zeroExtend32ToWord(propertyGPR, scratch3GPR);
+            notInlineAccess.append(ElementAssembler::loadBoxedElement(*this, baseGPR, scratch3GPR, GPRInfo::handlerGPR, scratch1GPR, scratch2GPR));
+            move(GPRInfo::handlerGPR, resultGPR);
+        } else {
+            load8(Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), scratch1GPR);
+            and32(TrustedImm32(IndexingShapeMask), scratch1GPR);
+            sub32(TrustedImm32(Int32Shape), scratch1GPR);
+            static_assert(ContiguousShape - Int32Shape == 4);
+            notInlineAccess.append(branchTest32(NonZero, scratch1GPR, TrustedImm32(~4)));
+            loadPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
+            zeroExtend32ToWord(propertyGPR, scratch2GPR);
+            notInlineAccess.append(branch32(AboveOrEqual, scratch2GPR, Address(scratch1GPR, Butterfly::offsetOfPublicLength())));
+            load64(BaseIndex(scratch1GPR, scratch2GPR, TimesEight), scratch2GPR);
+            notInlineAccess.append(branchIfEmpty(scratch2GPR));
+            move(scratch2GPR, resultGPR);
+        }
         inlineAccessDone = jump();
         notInlineAccess.link(this);
     }

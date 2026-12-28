@@ -27,6 +27,8 @@ using RegisterID = MacroAssembler::RegisterID;
 
 // Jumps for a hole too, which has to be looked at again under the lock.
 [[nodiscard]] JumpList loadElement(MacroAssembler&, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID scratch1, RegisterID scratch2);
+// The same for either Int32Shape or ContiguousShape.
+[[nodiscard]] JumpList loadBoxedElement(MacroAssembler&, RegisterID object, RegisterID index, RegisterID result, RegisterID scratch1, RegisterID scratch2);
 
 enum class Bound : bool { Length, Vector };
 [[nodiscard]] JumpList storeElement(MacroAssembler&, IndexingType shape, Bound, RegisterID object, RegisterID index, RegisterID bits, RegisterID scratch1, RegisterID scratch2, const ScopedLambda<void(RegisterID)>& loadVM);

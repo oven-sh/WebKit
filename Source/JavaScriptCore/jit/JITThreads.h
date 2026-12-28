@@ -8,7 +8,6 @@
 #if ENABLE(JIT)
 
 #include "Opcode.h"
-#include "ThreadsEnabled.h"
 
 namespace JSC {
 
@@ -16,7 +15,6 @@ namespace JSC {
 enum class OpcodeWithThreads : uint8_t {
     Safe,
     HasForm,
-    Generic,
     Refused, // The function stays in the interpreter.
 };
 
@@ -232,7 +230,9 @@ constexpr OpcodeWithThreads opcodeWithThreads(OpcodeID opcode)
 
     // They validate a read.
     case op_enumerator_get_by_val:
+    case op_get_by_val:
     case op_get_from_scope:
+    case op_iterator_next:
         return OpcodeWithThreads::HasForm;
 
     // They lock the object to store a property, and fence a cell before it goes into a slot that needs no lock.
@@ -255,11 +255,6 @@ constexpr OpcodeWithThreads opcodeWithThreads(OpcodeID opcode)
     case op_new_object:
         return OpcodeWithThreads::HasForm;
 
-    // They skip the access in line.
-    case op_get_by_val:
-    case op_iterator_next:
-        return OpcodeWithThreads::Generic;
-
     // The type profiler belongs to one VM.
     case op_profile_type:
         return OpcodeWithThreads::Refused;
@@ -277,11 +272,6 @@ constexpr OpcodeWithThreads opcodeWithThreads(OpcodeID opcode)
 }
 
 #pragma GCC diagnostic pop
-
-inline bool isGenericBecauseOfThreads(OpcodeID opcode)
-{
-    return threadsEnabled() && opcodeWithThreads(opcode) == OpcodeWithThreads::Generic;
-}
 
 } // namespace JSC
 

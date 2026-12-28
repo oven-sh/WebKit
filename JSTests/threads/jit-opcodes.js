@@ -220,6 +220,34 @@ for (const [name, loop] of Object.entries({ "for-of": "for (const value of array
     });
 }
 
+test("elements-of-each-shape", () => {
+    const read = compile(define("array", `
+        const values = [array[2]];
+        for (let i = -1; i < 4; ++i)
+            values.push(array[i]);
+        for (const value of array)
+            values.push(value);
+        return values.map(String).join();`));
+    for (const array of [[1, 2, 3], ["a", "b", "c"], [1.5, 2.5, 3.5], [1, , 3], ["a", , "c"], [1.5, , 3.5]].flatMap(array => [array, array.slice()])) {
+        const all = `${array.at(0)},${array.at(1)},${array.at(2)}`;
+        shouldBe(read(array), `${array.at(2)},undefined,${all},undefined,${all}`);
+    }
+});
+
+// shift() moves the header of a long array over its first element.
+test("elements-that-move", () => {
+    const text = JSON.stringify(Array(400).fill(1));
+    race(500, () => JSON.parse(text), define("array", `
+        for (let i = 0; i < 20; ++i) {
+            const [first] = array;
+            if (first !== 1 || array[0] !== 1 || array[400] !== undefined)
+                throw new Error("read through a butterfly that has moved");
+        }`), array => {
+        for (let i = 0; i < 200; ++i)
+            array.shift();
+    });
+});
+
 test("varargs", () => {
     race(20000, () => JSON.parse("[1, 1, 1, 1, 1, 1, 1, 1]"), define("array", `
         function check(first, b, c, d, e, f, g, last) {

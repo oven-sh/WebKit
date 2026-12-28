@@ -41,7 +41,7 @@ Apart from calls, profiles, inline caches and [allocation](#allocation), these d
 - **A cell that goes into a variable,** an `arguments` object or an internal field has a store fence in front on ARM64.
 - **A string is an atom if the `StringImpl` that was loaded says so.** Another thread can replace that one and set the per-cell bit between the two loads. `ArrayIndexOf` and `ArrayIncludes` test the bit first, which needs a load fence on ARM64.
 - **`apply()` copies an array in C++.** Only the list that a spread has made is copied in line.
-- **`for`-`of` and `array[index]`** load no element in line.
+- **`for`-`of` and `array[index]`** load an element in line with `ElementAssembler`.
 
 ## The table of nodes
 
