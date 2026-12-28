@@ -32,6 +32,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #include "ArithProfile.h"
 #include "ArrayConstructor.h"
+#include "ArrayPrototypeInlines.h"
 #include "BytecodeOperandsForCheckpoint.h"
 #include "CacheableIdentifierInlines.h"
 #include "CodeBlockInlines.h"
@@ -2636,46 +2637,42 @@ JSC_DEFINE_JIT_OPERATION(operationUnlinkedCall, UCPURegister, (CallFrame* callee
 
 JSC_DEFINE_JIT_OPERATION(operationCompareLess, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
 {
-    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     
-    OPERATION_RETURN(scope, jsLess<true>(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
+    OPERATION_RETURN(scope, JSC_CALL_WITH_COPY_FOR_THREADS(jsLess<true>, globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationCompareLessEq, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
 {
-    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, jsLessEq<true>(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
+    OPERATION_RETURN(scope, JSC_CALL_WITH_COPY_FOR_THREADS(jsLessEq<true>, globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationCompareGreater, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
 {
-    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, jsLess<false>(globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
+    OPERATION_RETURN(scope, JSC_CALL_WITH_COPY_FOR_THREADS(jsLess<false>, globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationCompareGreaterEq, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
 {
-    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, jsLessEq<false>(globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
+    OPERATION_RETURN(scope, JSC_CALL_WITH_COPY_FOR_THREADS(jsLessEq<false>, globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationCompareEq, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
@@ -2701,7 +2698,6 @@ JSC_DEFINE_JIT_OPERATION(operationCompareStringEq, EncodedJSValue, (JSGlobalObje
 
 JSC_DEFINE_JIT_OPERATION(operationCompareStrictEq, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
 {
-    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -2710,7 +2706,7 @@ JSC_DEFINE_JIT_OPERATION(operationCompareStrictEq, size_t, (JSGlobalObject* glob
     JSValue src1 = JSValue::decode(encodedOp1);
     JSValue src2 = JSValue::decode(encodedOp2);
 
-    OPERATION_RETURN(scope, JSValue::strictEqual(globalObject, src1, src2));
+    OPERATION_RETURN(scope, JSC_CALL_WITH_COPY_FOR_THREADS(JSValue::strictEqual, globalObject, src1, src2));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationNewArrayWithProfile, EncodedJSValue, (JSGlobalObject* globalObject, ArrayAllocationProfile* profile, const JSValue* values, int size))
@@ -3034,7 +3030,7 @@ JSC_DEFINE_JIT_OPERATION(operationNewRegExp, JSCell*, (JSGlobalObject* globalObj
 
     RegExp* regexp = static_cast<RegExp*>(regexpPtr);
     static constexpr bool areLegacyFeaturesEnabled = true;
-    OPERATION_RETURN(scope, RegExpObject::create(vm, globalObject->regExpStructure(), regexp, areLegacyFeaturesEnabled));
+    OPERATION_RETURN(scope, RegExpObject::create(vm, globalObject->regExpStructure(), regexp, areLegacyFeaturesEnabled)->markAsSharedByThreads());
 }
 
 JSC_DEFINE_JIT_OPERATION(operationNewRegExpShared, JSCell*, (JSGlobalObject* globalObject, JSCell* regexpPtr, WriteBarrier<JSCell>* cachedObject, int32_t forTest))
@@ -3464,7 +3460,7 @@ JSC_DEFINE_JIT_OPERATION(operationIteratorNextTryFast, UGPRPair, (JSGlobalObject
 
     if (auto* arrayIterator = dynamicDowncast<JSArrayIterator>(iterator)) {
         auto* array = downcast<JSArray>(arrayIterator->iteratedObject());
-        ASSERT(isJSArray(array));
+        ASSERT(wasJSArray(array));
         IterationKind kind = arrayIterator->kind();
         IterationMode mode = IterationMode::FastArrayValues;
         switch (kind) {
@@ -3570,7 +3566,7 @@ JSC_DEFINE_JIT_OPERATION(operationIteratorNextFastArray, UGPRPair, (JSGlobalObje
 
     auto& metadata = *std::bit_cast<OpIteratorNext::Metadata*>(metadataPointer);
     JSValue iterable = JSValue::decode(encodedIterable);
-    RELEASE_ASSERT(isJSArray(iterable));
+    RELEASE_ASSERT(wasJSArray(iterable));
     auto* array = asArray(iterable);
     metadata.m_iterableProfile.observeStructureID(array->structureID());
     metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastArray;
@@ -4726,13 +4722,14 @@ JSC_DEFINE_JIT_OPERATION(operationResolveRope, StringImpl*, (JSGlobalObject* glo
 
 JSC_DEFINE_JIT_OPERATION(operationResolveRopeString, JSString*, (JSGlobalObject* globalObject, JSRopeString* string))
 {
-    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    string->resolveRope(globalObject);
+    callWithCopyForThreads([](JSGlobalObject* globalObject, JSRopeString* string) ALWAYS_INLINE_LAMBDA {
+        string->resolveRope(globalObject);
+    }, globalObject, string);
     OPERATION_RETURN(scope, string);
 }
 
@@ -4854,6 +4851,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetFromScope, EncodedJSValue, (JSGlobalObject*
     auto bytecode = pc->as<OpGetFromScope>();
     const Identifier& ident = codeBlock->identifier(bytecode.m_var);
     JSObject* environment = uncheckedDowncast<JSObject>(callFrame->uncheckedR(bytecode.m_scope).jsValue());
+    SharedCellLocker threadLocker { environment };
     GetPutInfo& getPutInfo = bytecode.metadata(codeBlock).m_getPutInfo;
 
     // ModuleVar is always converted to ClosureVar for get_from_scope.
@@ -4901,6 +4899,7 @@ JSC_DEFINE_JIT_OPERATION(operationPutToScope, void, (JSGlobalObject* globalObjec
 
     const Identifier& ident = codeBlock->identifier(bytecode.m_var);
     JSObject* jsScope = uncheckedDowncast<JSObject>(callFrame->uncheckedR(bytecode.m_scope).jsValue());
+    CellLocker threadLocker { jsScope };
     JSValue value = callFrame->r(bytecode.m_value).jsValue();
     GetPutInfo& getPutInfo = metadata.m_getPutInfo;
 

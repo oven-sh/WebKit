@@ -30,9 +30,11 @@
 
 #include "BaselineJITRegisters.h"
 #include "CacheableIdentifierInlines.h"
+#include "CellLockAssembler.h"
 #include "CodeBlock.h"
 #include "DirectArguments.h"
 #include "JITInlines.h"
+#include "JITThreads.h"
 #include "JITThunks.h"
 #include "JSLexicalEnvironment.h"
 #include "LinkBuffer.h"
@@ -76,7 +78,7 @@ void JIT::emit_op_get_by_val(const JSInstruction* currentInstruction)
     emitArrayProfilingSiteWithCellAndProfile(baseGPR, profileGPR, scratch1GPR);
 
     bool propertyIsConstant = property.isConstant();
-    bool emitInlineAccess = !propertyIsConstant || isOperandConstantInt(property);
+    bool emitInlineAccess = (!propertyIsConstant || isOperandConstantInt(property)) && !isGenericBecauseOfThreads(op_get_by_val);
     JumpList notInlineAccess;
     Jump inlineAccessDone;
     if (emitInlineAccess) {
@@ -1197,6 +1199,37 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JIT::slow_op_resolve_scopeGenerator(VM& vm
     return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "slow_op_resolve_scope"_s, "Baseline: slow_op_resolve_scope");
 }
 
+// Leaves the value in returnValueGPR.
+static CCallHelpers::JumpList loadGlobalPropertyWithThreads(CCallHelpers& jit, CCallHelpers::Address metadata)
+{
+    using namespace BaselineJITRegisters::GetFromScope;
+    constexpr GPRReg resultGPR = GPRInfo::returnValueGPR;
+    constexpr GPRReg structureIDGPR = GPRInfo::regT1;
+    static_assert(noOverlap(resultGPR, structureIDGPR, metadataGPR, scopeGPR, bytecodeOffsetGPR, scratch1GPR));
+
+    CCallHelpers::JumpList failed;
+    jit.load32(CCallHelpers::Address(scopeGPR, JSCell::structureIDOffset()), structureIDGPR);
+    failed.append(jit.branch32(CCallHelpers::NotEqual, structureIDGPR, metadata.withOffset(OpGetFromScope::Metadata::offsetOfStructureID())));
+    Ordering::makeDependent32(jit, scopeGPR, structureIDGPR);
+    jit.loadPtr(metadata.withOffset(OpGetFromScope::Metadata::offsetOfOperand()), scratch1GPR);
+    jit.loadPtr(CCallHelpers::Address(scopeGPR, JSObject::butterflyOffset()), resultGPR);
+    jit.negPtr(scratch1GPR);
+    jit.loadValue(CCallHelpers::BaseIndex(resultGPR, scratch1GPR, CCallHelpers::TimesEight, (firstOutOfLineOffset - 2) * sizeof(EncodedJSValue)), resultGPR);
+    failed.append(jit.branchIfEmpty(resultGPR));
+    failed.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, scopeGPR, structureIDGPR, resultGPR));
+    return failed;
+}
+
+// In front of a store to a slot that other threads read without a lock.
+static void fenceCellWithThreads(CCallHelpers& jit, GPRReg valueGPR)
+{
+    if (isX86() || !threadsEnabled())
+        return;
+    auto isNotCell = jit.branchIfNotCell(valueGPR);
+    Ordering::fenceStores(jit);
+    isNotCell.link(&jit);
+}
+
 void JIT::emit_op_get_from_scope(const JSInstruction* currentInstruction)
 {
     auto bytecode = currentInstruction->as<OpGetFromScope>();
@@ -1250,6 +1283,10 @@ void JIT::emit_op_get_from_scope(const JSInstruction* currentInstruction)
         switch (profiledResolveType) {
         case GlobalProperty: {
             addSlowCase(branch32(NotEqual, scratch1GPR, TrustedImm32(profiledResolveType)));
+            if (threadsEnabled()) {
+                addSlowCase(loadGlobalPropertyWithThreads(*this, metadataAddress));
+                break;
+            }
             load32(structureIDAddress, scratch1GPR);
             addSlowCase(branch32(NotEqual, Address(scopeGPR, JSCell::structureIDOffset()), scratch1GPR));
             loadPtr(operandAddress, scratch1GPR);
@@ -1377,6 +1414,10 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JIT::generateOpGetFromScopeThunk(VM& vm)
         case GlobalProperty:
         case GlobalPropertyWithVarInjectionChecks: {
             // Structure check covers var injection since we don't cache structures for anything but the GlobalObject. Additionally, resolve_scope handles checking for the var injection.
+            if (threadsEnabled()) {
+                slowCase.append(loadGlobalPropertyWithThreads(jit, Address(metadataGPR)));
+                break;
+            }
             jit.load32(Address(metadataGPR, OpGetFromScope::Metadata::offsetOfStructureID()), scratch1GPR);
             slowCase.append(jit.branch32(NotEqual, Address(scopeGPR, JSCell::structureIDOffset()), scratch1GPR));
 
@@ -1550,6 +1591,11 @@ void JIT::emit_op_put_to_scope(const JSInstruction* currentInstruction)
         switch (resolveType) {
         case GlobalProperty:
         case GlobalPropertyWithVarInjectionChecks: {
+            if (threadsEnabled()) {
+                addSlowCase(jump());
+                break;
+            }
+
             // Structure check covers var injection since we don't cache structures for anything but the GlobalObject.
             // Additionally, resolve_scope handles checking for the var injection.
             constexpr GPRReg valueGPR = regT0;
@@ -1592,6 +1638,7 @@ void JIT::emit_op_put_to_scope(const JSInstruction* currentInstruction)
 
             emitNotifyWriteWatchpoint(regT3);
 
+            fenceCellWithThreads(*this, regT0);
             storeValue(regT0, Address(regT2));
 
             Jump valueNotCell = branchIfNotCell(regT0);
@@ -1611,6 +1658,7 @@ void JIT::emit_op_put_to_scope(const JSInstruction* currentInstruction)
 
             loadPairPtr(watchpointSetAddress, regT3, regT2);
             emitNotifyWriteWatchpoint(regT3);
+            fenceCellWithThreads(*this, regT0);
             storeValue(regT0, BaseIndex(regT1, regT2, TimesEight, JSLexicalEnvironment::offsetOfVariables()));
 
             emitWriteBarrier(scope, value, ShouldFilterValue);
@@ -1757,6 +1805,7 @@ void JIT::emit_op_put_to_arguments(const JSInstruction* currentInstruction)
 
     static_assert(noOverlap(regT2, regT0));
     emitGetVirtualRegisters({ { arguments, regT2 }, { value, regT0 } });
+    fenceCellWithThreads(*this, regT0);
     storeValue(regT0, Address(regT2, DirectArguments::storageOffset() + index * sizeof(WriteBarrier<Unknown>)));
 
     emitWriteBarrier(arguments, value, ShouldFilterValue);
@@ -1785,6 +1834,7 @@ void JIT::emit_op_put_internal_field(const JSInstruction* currentInstruction)
 
     static_assert(noOverlap(regT2, regT0));
     emitGetVirtualRegisters({ { base, regT2 }, { value, regT0 } });
+    fenceCellWithThreads(*this, regT0);
     storeValue(regT0, Address(regT2, JSInternalFieldObjectImpl<>::offsetOfInternalField(index)));
     emitWriteBarrier(base, value, ShouldFilterValue);
 }
@@ -2024,22 +2074,39 @@ void JIT::emit_op_enumerator_get_by_val(const JSInstruction* currentInstruction)
     load32(Address(baseGPR, JSCell::structureIDOffset()), scratch2GPR);
     Jump structureMismatch = branch32(NotEqual, scratch2GPR, Address(scratch1GPR, JSPropertyNameEnumerator::cachedStructureIDForNamesAndOffsetsOffset()));
 
+    GPRReg offsetGPR = scratch2GPR;
+    GPRReg loadedGPR = resultGPR;
+    if (threadsEnabled()) {
+        offsetGPR = scratch3GPR;
+        loadedGPR = scratch3GPR;
+        Ordering::makeDependent32(*this, baseGPR, scratch2GPR);
+    }
+
     // Compute the offset.
-    emitGetVirtualRegister(index, scratch2GPR);
+    emitGetVirtualRegister(index, offsetGPR);
     // If index is less than the enumerator's cached inline storage, then it's an inline access
-    Jump outOfLineAccess = branch32(AboveOrEqual, scratch2GPR, Address(scratch1GPR, JSPropertyNameEnumerator::cachedInlineCapacityOffset()));
-    signExtend32ToPtr(scratch2GPR, scratch2GPR);
-    load64(BaseIndex(baseGPR, scratch2GPR, TimesEight, JSObject::offsetOfInlineStorage()), resultGPR);
-    doneCases.append(jump());
+    Jump outOfLineAccess = branch32(AboveOrEqual, offsetGPR, Address(scratch1GPR, JSPropertyNameEnumerator::cachedInlineCapacityOffset()));
+    signExtend32ToPtr(offsetGPR, offsetGPR);
+    load64(BaseIndex(baseGPR, offsetGPR, TimesEight, JSObject::offsetOfInlineStorage()), loadedGPR);
+    Jump loadedInline = jump();
 
     // Otherwise it's out of line
     outOfLineAccess.link(this);
-    sub32(Address(scratch1GPR, JSPropertyNameEnumerator::cachedInlineCapacityOffset()), scratch2GPR);
-    neg32(scratch2GPR);
-    signExtend32ToPtr(scratch2GPR, scratch2GPR);
+    sub32(Address(scratch1GPR, JSPropertyNameEnumerator::cachedInlineCapacityOffset()), offsetGPR);
+    neg32(offsetGPR);
+    signExtend32ToPtr(offsetGPR, offsetGPR);
     loadPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
     constexpr intptr_t offsetOfFirstProperty = offsetInButterfly(firstOutOfLineOffset) * static_cast<intptr_t>(sizeof(EncodedJSValue));
-    load64(BaseIndex(scratch1GPR, scratch2GPR, TimesEight, offsetOfFirstProperty), resultGPR);
+    load64(BaseIndex(scratch1GPR, offsetGPR, TimesEight, offsetOfFirstProperty), loadedGPR);
+
+    JumpList raced;
+    if (threadsEnabled()) {
+        loadedInline.link(this);
+        raced.append(branchIfEmpty(loadedGPR));
+        raced.append(CellLockAssembler::branchIfLockedOrStructureChanged(*this, baseGPR, scratch2GPR, loadedGPR));
+        move(loadedGPR, resultGPR);
+    } else
+        doneCases.append(loadedInline);
     doneCases.append(jump());
 
     structureMismatch.link(this);
@@ -2051,6 +2118,7 @@ void JIT::emit_op_enumerator_get_by_val(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(index, propertyGPR);
 
     isNotIndexed.link(this);
+    raced.link(this);
     emitArrayProfilingSiteWithCellAndProfile(baseGPR, profileGPR, scratch1GPR);
 
     JITGetByValGenerator gen(
@@ -2119,6 +2187,10 @@ void JIT::emit_op_enumerator_put_by_val(const JSInstruction* currentInstruction)
     emitNonNullDecodeZeroExtendedStructureID(scratch2GPR, scratch2GPR);
     structureMismatch.append(branchTest32(NonZero, Address(scratch2GPR, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits | Structure::s_isWatchingReplacementBits | Structure::s_anyImmutablePropertiesBits)));
 
+    JumpList notInLine;
+    if (isGenericBecauseOfThreads(op_enumerator_put_by_val))
+        notInLine.append(jump());
+
     // Compute the offset.
     emitGetVirtualRegister(index, scratch2GPR);
     // If index is less than the enumerator's cached inline storage, then it's an inline access
@@ -2146,6 +2218,7 @@ void JIT::emit_op_enumerator_put_by_val(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(index, propertyGPR);
 
     isNotIndexed.link(this);
+    notInLine.link(this);
     emitArrayProfilingSiteWithCellAndProfile(baseGPR, profileGPR, scratch1GPR);
 
     ECMAMode ecmaMode = bytecode.m_ecmaMode;

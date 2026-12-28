@@ -36,6 +36,7 @@
 #include "CallFrameShuffler.h"
 #include "CodeBlock.h"
 #include "JITInlines.h"
+#include "JITThreads.h"
 #include "JITThunks.h"
 #include "JSSentinel.h"
 #include "ScratchRegisterAllocator.h"
@@ -567,6 +568,8 @@ void JIT::emit_op_iterator_next(const JSInstruction* instruction)
     Jump iteratorIsNotFastArraySentinel = branchPtr(NotEqual, scratch1GPR, TrustedImmPtr(vm().fastArraySentinel()));
 
     JumpList slowCases;
+    if (isGenericBecauseOfThreads(op_iterator_next))
+        slowCases.append(jump());
     slowCases.append(branchIfNotInt32(indexGPR));
     emitGetVirtualRegister(bytecode.m_iterable, arrayGPR);
     slowCases.append(branchIfNotCell(arrayGPR));

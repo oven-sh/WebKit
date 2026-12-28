@@ -994,6 +994,7 @@ void Options::notifyOptionsChanged()
         Options::useFTLJIT() = false;
         Options::usePollingTraps() = true;
         Options::useGlobalGC() = false;
+        Options::useLOLJIT() = false;
         // An ArrayStorage is only read under its lock, and threads take turns at filling its holes.
         Options::keepDenseArraysDense() = true;
         // A function keeps the code that it is first given, so no thread's call has to be unlinked by another.
