@@ -707,6 +707,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case PutCellButterflySlot:
     case ArraySortCompact:
     case ArraySortCommit:
+    case AccessSharedElements:
     case NewArrayWithSpecies:
     case NewArrayWithSizeAndStructure:
     case NewArrayBuffer:

@@ -126,6 +126,7 @@ BasicBlock* CloneHelper::cloneBlock(BasicBlock* const block, NOESCAPE const Cust
 
 #define FOR_EACH_NODE_CLONE_STATUS(CLONE_STATUS) \
     CLONE_STATUS(AllocatePropertyStorage, Common) \
+    CLONE_STATUS(AccessSharedElements, Common) \
     CLONE_STATUS(ArithAbs, Common) \
     CLONE_STATUS(ArithAdd, Common) \
     CLONE_STATUS(ArithBitAnd, Common) \

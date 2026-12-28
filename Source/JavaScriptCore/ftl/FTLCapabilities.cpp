@@ -480,6 +480,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case ArrayIncludes:
     case ArrayIndexOf:
     case ArrayJoin:
+    case AccessSharedElements:
     case ArrayPop:
     case ArrayPush:
     case ArrayShift:

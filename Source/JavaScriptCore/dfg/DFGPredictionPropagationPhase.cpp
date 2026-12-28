@@ -1033,6 +1033,7 @@ private:
         case NewArrayWithSpecies:
         case EnumeratorGetByVal:
         case GetByValMegamorphic:
+        case AccessSharedElements:
         case ArrayPop:
         case ArrayPush:
         case ArrayShift:

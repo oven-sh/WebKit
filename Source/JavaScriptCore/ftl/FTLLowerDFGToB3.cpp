@@ -55,6 +55,7 @@
 #include "DFGOSRAvailabilityAnalysisPhase.h"
 #include "DFGOSRExitFuzz.h"
 #include "DFGSharedBuiltins.h"
+#include "DFGSharedElements.h"
 #include "DirectArguments.h"
 #include "FTLExceptionTarget.h"
 #include "FTLForOSREntryJITCode.h"
@@ -1199,6 +1200,9 @@ private:
             break;
         case ArrayPush:
             compileArrayPush();
+            break;
+        case AccessSharedElements:
+            compileAccessSharedElements();
             break;
         case ArrayPop:
             compileArrayPop();
@@ -4372,6 +4376,8 @@ private:
                 speculate(
                     SparseIndex, noValue(), nullptr,
                     m_out.testIsZero32(indexingType, m_out.constInt32(IndexingShapeMask)));
+                if (m_graph.usesThreads()) [[unlikely]]
+                    m_out.fence(nullptr, &m_heaps.root);
                 LValue butterfly = m_out.loadPtr(cell, m_heaps.JSObject_butterfly);
                 speculate(
                     SparseIndex, noValue(), nullptr,
@@ -5376,6 +5382,10 @@ private:
             return;
         }
 
+        // VM::didReachSynchronizationPoint() is left to the native function.
+        if (m_graph.usesThreads()) [[unlikely]]
+            speculate(BadCache, noValue(), nullptr, m_out.load8ZeroExt32(m_out.absolute(vm().addressOfHasOwnLastIndices())));
+
         LValue index = lowInt32(indexEdge);
         LValue args[2];
         for (unsigned i = numExtraArgs; i--;)
@@ -5450,8 +5460,8 @@ private:
         }
         // Signify that the state against which the atomic operations are serialized is confined to just
         // the typed array storage, since that's as precise of an abstraction as we can have of shared
-        // array buffer storage.
-        m_heaps.decorateFencedAccess(&m_heaps.TypedArrayProperties, atomicValue);
+        // array buffer storage. Threads share the whole heap.
+        m_heaps.decorateFencedAccess(m_graph.usesThreads() ? &m_heaps.root : &m_heaps.TypedArrayProperties, atomicValue);
 
         // We have to keep base alive since that keeps storage alive.
         ensureStillAliveHere(lowCell(baseEdge));
@@ -6095,6 +6105,12 @@ IGNORE_CLANG_WARNINGS_END
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
         LValue base = lowCell(m_node->child1());
+
+        // See AssemblyHelpers::loadTypedArrayBufferWrapper().
+        if (m_graph.usesThreads()) [[unlikely]] {
+            setJSValue(vmCall(pointerType(), operationGetTypedArrayBuffer, weakPointer(globalObject), base));
+            return;
+        }
 
         LBasicBlock hasBufferCase = m_out.newBlock();
         LBasicBlock hasWrapperCase = m_out.newBlock();
@@ -9068,6 +9084,57 @@ IGNORE_CLANG_WARNINGS_END
     }
 
 
+    void compileAccessSharedElements()
+    {
+        auto access = SharedElementAccess::of(m_node);
+        DFG_NODE_DO_TO_CHILDREN(m_graph, m_node, speculate);
+        LValue object = lowCell(m_node->child1());
+        LValue index = access.hasIndex() ? lowInt32(m_node->child2()) : m_out.int32Zero;
+        LValue bits = m_out.int64Zero;
+        if (access.hasValue()) {
+            Edge value = access.hasIndex() ? m_node->child3() : m_node->child2();
+            bits = access.shape == DoubleShape ? m_out.bitCast(lowDouble(value), Int64) : lowJSValue(value, ManualOperandSpeculation);
+        }
+        LValue extendedIndex = m_out.zeroExtPtr(index);
+
+        PatchpointValue* patchpoint = m_out.patchpoint(Int64);
+        patchpoint->appendSomeRegister(object);
+        patchpoint->appendSomeRegister(access.hasIndex() ? extendedIndex : object);
+        patchpoint->appendSomeRegister(access.hasValue() ? bits : object);
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->numGPScratchRegisters = 2;
+        patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
+        patchpoint->setGenerator([access, vm = &vm()](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            GPRReg resultGPR = params[0].gpr();
+            auto failed = access.emit(jit, *vm, params[1].gpr(), params[2].gpr(), params[3].gpr(), resultGPR, params.gpScratch(0), params.gpScratch(1));
+            auto done = jit.label();
+            params.addLatePath([=](CCallHelpers& jit) {
+                failed.link(&jit);
+                jit.move(CCallHelpers::TrustedImm32(JSValue::ValueEmpty), resultGPR);
+                jit.jump().linkTo(done, &jit);
+            });
+        });
+
+        LBasicBlock slowPath = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+        ValueFromBlock fastResult = m_out.anchor(patchpoint);
+        m_out.branch(m_out.isZero64(patchpoint), rarely(slowPath), usually(continuation));
+
+        LBasicBlock lastNext = m_out.appendTo(slowPath, continuation);
+        LValue result = vmCall(Int64, operationAccessSharedElements, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), object, index, bits, m_out.constInt32(access.asWord()));
+        speculate(access.exitKind(), noValue(), nullptr, m_out.isZero64(result));
+        ValueFromBlock slowResult = m_out.anchor(result);
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        result = m_out.phi(Int64, fastResult, slowResult);
+        if (access.givesDouble)
+            setDouble(unboxDouble(result));
+        else if (m_node->hasResult())
+            setJSValue(result);
+    }
+
     void compileArrayPop()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
@@ -10835,6 +10902,11 @@ IGNORE_CLANG_WARNINGS_END
             speculateArray(m_node->child1());
         else if (m_node->child1().useKind() == SetObjectUse)
             speculateSetObject(m_node->child1());
+
+        if (m_graph.usesThreads()) [[unlikely]] {
+            setJSValue(vmCall(pointerType(), operationSpreadWithThreads, weakPointer(globalObject), argument));
+            return;
+        }
 
         // Same two decisions the pre-fix code made, so everything downstream is shared verbatim.
         constexpr bool canSpeculate = true;

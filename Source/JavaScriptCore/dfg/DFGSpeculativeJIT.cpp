@@ -9159,6 +9159,14 @@ void SpeculativeJIT::compileSpread(Node* node)
     else if (node->child1().useKind() == SetObjectUse)
         speculateSetObject(node->child1(), argument);
 
+    if (m_graph.usesThreads()) [[unlikely]] {
+        flushRegisters();
+        GPRFlushedCallResult result(this);
+        callOperation(operationSpreadWithThreads, result.gpr(), LinkableConstant::globalObject(*this, node), argument);
+        cellResult(result.gpr(), node);
+        return;
+    }
+
     // Same two decisions the pre-fix code made, so everything downstream is shared verbatim.
     constexpr bool canSpeculate = true;
     Graph::ProtocolWatchResult arrayWatch = Graph::ProtocolWatchResult::Unwatchable;

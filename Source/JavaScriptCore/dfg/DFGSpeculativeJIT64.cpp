@@ -3959,6 +3959,10 @@ void SpeculativeJIT::compile(Node* node)
             break;
         }
         
+        // VM::didReachSynchronizationPoint() is left to the native function.
+        if (m_graph.usesThreads()) [[unlikely]]
+            speculationCheck(BadCache, JSValueSource(), nullptr, branchTest8(NonZero, AbsoluteAddress(vm().addressOfHasOwnLastIndices())));
+
         TypedArrayType type = node->arrayMode().typedArrayType();
         
         SpeculateCellOperand base(this, baseEdge);
@@ -4254,6 +4258,10 @@ void SpeculativeJIT::compile(Node* node)
         break;
     }
         
+    case AccessSharedElements:
+        compileAccessSharedElements(node);
+        break;
+
     case ArrayPop: {
         ASSERT(node->arrayMode().isJSArray());
 

@@ -392,9 +392,14 @@ EncodedJSValue atomicStore(JSGlobalObject* globalObject, VM& vm, JSValue base, J
 
 } // anonymous namespace
 
+static ALWAYS_INLINE bool hasAtomicProperties(JSValue base)
+{
+    return base.isObject() && !isTypedArrayType(base.asCell()->type());
+}
+
 static ALWAYS_INLINE bool isOnProperty(CallFrame* callFrame)
 {
-    return threadsEnabled() && callFrame->argument(0).isObject() && !isTypedArrayType(callFrame->argument(0).asCell()->type());
+    return threadsEnabled() && hasAtomicProperties(callFrame->argument(0));
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncAdd, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -672,6 +677,15 @@ JSC_DEFINE_HOST_FUNCTION(atomicsFuncXor, (JSGlobalObject* globalObject, CallFram
 
 IGNORE_WARNINGS_BEGIN("frame-address")
 
+static ALWAYS_INLINE EncodedJSValue performAtomicForJIT(JSGlobalObject* globalObject, VM& vm, std::span<JSValue> args, PropertyAtomic operation, NOESCAPE const Invocable<EncodedJSValue()> auto& performOnView)
+{
+    if (threadsEnabled() && hasAtomicProperties(args[0])) [[unlikely]]
+        return performPropertyAtomic(globalObject, ArgList(std::bit_cast<EncodedJSValue*>(args.data()), args.size()), operation);
+    EncodedJSValue result = performOnView();
+    vm.didReachSynchronizationPoint();
+    return result;
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAtomicsAdd, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue base, EncodedJSValue index, EncodedJSValue operand))
 {
     VM& vm = globalObject->vm();
@@ -679,7 +693,7 @@ JSC_DEFINE_JIT_OPERATION(operationAtomicsAdd, EncodedJSValue, (JSGlobalObject* g
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue args[] = {JSValue::decode(base), JSValue::decode(index), JSValue::decode(operand)};
-    OPERATION_RETURN(scope, atomicReadModifyWrite(globalObject, vm, args, AddFunc()));
+    OPERATION_RETURN(scope, performAtomicForJIT(globalObject, vm, args, PropertyAtomic::Add, [&] { return atomicReadModifyWrite(globalObject, vm, args, AddFunc()); }));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAtomicsAnd, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue base, EncodedJSValue index, EncodedJSValue operand))
@@ -689,7 +703,7 @@ JSC_DEFINE_JIT_OPERATION(operationAtomicsAnd, EncodedJSValue, (JSGlobalObject* g
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue args[] = {JSValue::decode(base), JSValue::decode(index), JSValue::decode(operand)};
-    OPERATION_RETURN(scope, atomicReadModifyWrite(globalObject, vm, args, AndFunc()));
+    OPERATION_RETURN(scope, performAtomicForJIT(globalObject, vm, args, PropertyAtomic::And, [&] { return atomicReadModifyWrite(globalObject, vm, args, AndFunc()); }));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAtomicsCompareExchange, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue base, EncodedJSValue index, EncodedJSValue expected, EncodedJSValue newValue))
@@ -699,7 +713,7 @@ JSC_DEFINE_JIT_OPERATION(operationAtomicsCompareExchange, EncodedJSValue, (JSGlo
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue args[] = {JSValue::decode(base), JSValue::decode(index), JSValue::decode(expected), JSValue::decode(newValue)};
-    OPERATION_RETURN(scope, atomicReadModifyWrite(globalObject, vm, args, CompareExchangeFunc()));
+    OPERATION_RETURN(scope, performAtomicForJIT(globalObject, vm, args, PropertyAtomic::CompareExchange, [&] { return atomicReadModifyWrite(globalObject, vm, args, CompareExchangeFunc()); }));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAtomicsExchange, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue base, EncodedJSValue index, EncodedJSValue operand))
@@ -709,7 +723,7 @@ JSC_DEFINE_JIT_OPERATION(operationAtomicsExchange, EncodedJSValue, (JSGlobalObje
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue args[] = {JSValue::decode(base), JSValue::decode(index), JSValue::decode(operand)};
-    OPERATION_RETURN(scope, atomicReadModifyWrite(globalObject, vm, args, ExchangeFunc()));
+    OPERATION_RETURN(scope, performAtomicForJIT(globalObject, vm, args, PropertyAtomic::Exchange, [&] { return atomicReadModifyWrite(globalObject, vm, args, ExchangeFunc()); }));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAtomicsIsLockFree, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue size))
@@ -728,7 +742,7 @@ JSC_DEFINE_JIT_OPERATION(operationAtomicsLoad, EncodedJSValue, (JSGlobalObject* 
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue args[] = {JSValue::decode(base), JSValue::decode(index)};
-    OPERATION_RETURN(scope, atomicReadModifyWrite(globalObject, vm, args, LoadFunc()));
+    OPERATION_RETURN(scope, performAtomicForJIT(globalObject, vm, args, PropertyAtomic::Load, [&] { return atomicReadModifyWrite(globalObject, vm, args, LoadFunc()); }));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAtomicsOr, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue base, EncodedJSValue index, EncodedJSValue operand))
@@ -738,7 +752,7 @@ JSC_DEFINE_JIT_OPERATION(operationAtomicsOr, EncodedJSValue, (JSGlobalObject* gl
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue args[] = {JSValue::decode(base), JSValue::decode(index), JSValue::decode(operand)};
-    OPERATION_RETURN(scope, atomicReadModifyWrite(globalObject, vm, args, OrFunc()));
+    OPERATION_RETURN(scope, performAtomicForJIT(globalObject, vm, args, PropertyAtomic::Or, [&] { return atomicReadModifyWrite(globalObject, vm, args, OrFunc()); }));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAtomicsStore, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue base, EncodedJSValue index, EncodedJSValue operand))
@@ -747,7 +761,8 @@ JSC_DEFINE_JIT_OPERATION(operationAtomicsStore, EncodedJSValue, (JSGlobalObject*
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
-    OPERATION_RETURN(scope, atomicStore(globalObject, vm, JSValue::decode(base), JSValue::decode(index), JSValue::decode(operand)));
+    JSValue args[] = { JSValue::decode(base), JSValue::decode(index), JSValue::decode(operand) };
+    OPERATION_RETURN(scope, performAtomicForJIT(globalObject, vm, args, PropertyAtomic::Store, [&] { return atomicStore(globalObject, vm, args[0], args[1], args[2]); }));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAtomicsSub, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue base, EncodedJSValue index, EncodedJSValue operand))
@@ -757,7 +772,7 @@ JSC_DEFINE_JIT_OPERATION(operationAtomicsSub, EncodedJSValue, (JSGlobalObject* g
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue args[] = {JSValue::decode(base), JSValue::decode(index), JSValue::decode(operand)};
-    OPERATION_RETURN(scope, atomicReadModifyWrite(globalObject, vm, args, SubFunc()));
+    OPERATION_RETURN(scope, performAtomicForJIT(globalObject, vm, args, PropertyAtomic::Sub, [&] { return atomicReadModifyWrite(globalObject, vm, args, SubFunc()); }));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAtomicsXor, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue base, EncodedJSValue index, EncodedJSValue operand))
@@ -767,7 +782,7 @@ JSC_DEFINE_JIT_OPERATION(operationAtomicsXor, EncodedJSValue, (JSGlobalObject* g
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue args[] = {JSValue::decode(base), JSValue::decode(index), JSValue::decode(operand)};
-    OPERATION_RETURN(scope, atomicReadModifyWrite(globalObject, vm, args, XorFunc()));
+    OPERATION_RETURN(scope, performAtomicForJIT(globalObject, vm, args, PropertyAtomic::Xor, [&] { return atomicReadModifyWrite(globalObject, vm, args, XorFunc()); }));
 }
 
 IGNORE_WARNINGS_END

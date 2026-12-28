@@ -34,6 +34,7 @@
 #include "DFGGraph.h"
 #include "DFGInsertionSet.h"
 #include "DFGPhase.h"
+#include "DFGSharedElements.h"
 #include "DOMJITCallDOMGetterSnippet.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
@@ -1570,7 +1571,8 @@ private:
             Edge& base = m_graph.child(node, 0);
             Edge& index = m_graph.child(node, 1);
             
-            bool badNews = false;
+            // The DFG's own code would wait for a store-exclusive, which another thread can make fail every time.
+            bool badNews = isARM64() && m_graph.usesThreads() && !m_graph.m_plan.isFTL();
             for (unsigned i = numExtraAtomicsArgs(node->op()); i--;) {
                 Edge& child = m_graph.child(node, 2 + i);
                 // NOTE: DFG is not smart enough to handle double->int conversions in atomics. So, we
@@ -3859,6 +3861,7 @@ private:
         case DirectTailCallInlinedCaller:
         case Construct:
         case DirectConstruct:
+        case AccessSharedElements:
         case CallVarargs:
         case CallDirectEval:
         case TailCallVarargsInlinedCaller:
@@ -4959,7 +4962,7 @@ private:
 
         // NonArray IndexingMode includes various subtle array-like objects, including DirectArguments, String, etc.
         // We do not support them in Multi-ByVal ops.
-        if (~supportedArrays & arrayModes)
+        if (~supportedArrays & arrayModes || (m_graph.usesThreads() && arrayModes & ~ALL_TYPED_ARRAY_MODES))
             return { };
 
         // Unify CoW ArrayModes into non-CoW ones.
@@ -4998,7 +5001,7 @@ private:
         return std::tuple { arrayModes, flags };
     }
 
-    NODELETE static std::optional<ArrayModes> refineArrayModesForMultiPutByVal(Node*, ArrayModes arrayModes)
+    NODELETE std::optional<ArrayModes> refineArrayModesForMultiPutByVal(Node*, ArrayModes arrayModes)
     {
         constexpr ArrayModes supportedArrays = 0
             | asArrayModesIgnoringTypedArrays(ArrayWithInt32)
@@ -5026,7 +5029,7 @@ private:
 
         // NonArray IndexingMode includes various subtle array-like objects, including DirectArguments, String, etc.
         // We do not support them in Multi-ByVal ops.
-        if (~supportedArrays & arrayModes)
+        if (~supportedArrays & arrayModes || (m_graph.usesThreads() && arrayModes & ~ALL_TYPED_ARRAY_MODES))
             return std::nullopt;
 
         unsigned count = std::popcount(arrayModes);
@@ -6135,7 +6138,10 @@ private:
     
 bool performFixup(Graph& graph)
 {
-    return runPhase<FixupPhase>(graph);
+    bool changed = runPhase<FixupPhase>(graph);
+    if (graph.usesThreads()) [[unlikely]]
+        changed |= performSharedElementsLowering(graph);
+    return changed;
 }
 
 } // namespace JSC::DFG

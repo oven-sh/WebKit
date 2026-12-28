@@ -1340,6 +1340,7 @@ public:
     void compileReallocatePropertyStorage(Node*);
     void compileNukeStructureAndSetButterfly(Node*);
     void compileGetButterfly(Node*);
+    void compileAccessSharedElements(Node*);
     void compileCallDOMGetter(Node*);
     void compileCallDOM(Node*);
 #if USE(BUN_JSC_ADDITIONS)

@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "DFGSharedElements.h"
 #include "dfg/DFGNodeType.h"
 #if ENABLE(DFG_JIT)
 
@@ -2795,7 +2796,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             auto foldGetByValOnConstantProperty = [&] (Edge& arrayEdge, Edge& indexEdge) {
                 // FIXME: We can expand this for non x86 environments.
                 // https://bugs.webkit.org/show_bug.cgi?id=134641
-                if (!isX86())
+                if (!isX86() || m_graph.usesThreads())
                     return false;
 
                 AbstractValue& arrayValue = forNode(arrayEdge);
@@ -2958,7 +2959,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         } else {
             unsigned numExtraArgs = numExtraAtomicsArgs(node->op());
             Edge storageEdge = m_graph.child(node, 2 + numExtraArgs);
-            if (!storageEdge)
+            if (!storageEdge || m_graph.usesThreads())
                 clobberWorld();
         }
 
@@ -3335,6 +3336,15 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         setTypeForNode(node, SpecString);
         break;
             
+    case AccessSharedElements: {
+        auto access = SharedElementAccess::of(node);
+        if (access.doesAnything())
+            clobberWorld();
+        if (node->hasResult())
+            setTypeForNode(node, access.resultType());
+        break;
+    }
+
     case ArrayPop:
         clobberWorld();
         makeHeapTopForNode(node);
@@ -3787,6 +3797,10 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         case PhantomCreateRest:
             break;
         default: {
+            if (m_graph.usesThreads()) [[unlikely]] {
+                clobberWorld();
+                break;
+            }
             Graph::ProtocolWatchResult watch = Graph::ProtocolWatchResult::Unwatchable;
             if (node->child1().useKind() == ArrayUse)
                 watch = m_graph.tryWatchArrayIteratorProtocol(node->child1().node(), forNode(node->child1())).first;
@@ -4790,6 +4804,12 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
 
         if (node->arrayMode().alreadyChecked(m_graph, node, value))
             break;
+
+        // Another thread may have given it a shape that an earlier test has ruled out.
+        if (m_graph.usesThreads() && node->arrayMode().usesButterfly() && value.m_type & SpecCell) [[unlikely]] {
+            value.m_structure.makeTop();
+            value.m_arrayModes = ALL_ARRAY_MODES;
+        }
 
         switch (node->arrayMode().type()) {
         case Array::String:
