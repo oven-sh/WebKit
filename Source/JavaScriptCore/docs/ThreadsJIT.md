@@ -341,5 +341,22 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 
 ## Testing
 
-A test has to show that it reached its tier. `JSTests/threads` runs with each tier forced early, and `JSTests/stress` runs with threads on, also inside a Thread.
-Each fast path gets a line in the race fuzzer, and a test that fails when its check is taken out.
+```
+run-jsc-stress-tests --jsc <jsc> JSTests/threads-jit.yaml --filter 'baseline-eager$'
+run-jsc-stress-tests --jsc <jsc> JSTests/threads-stress.yaml --filter 'three-threads-ftl-eager$'
+```
+
+The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread and inside three. CI runs neither yet.
+
+A test has to show that it reached its tier. A mode sets `requiredTier`, and the `jit-*.js` tests fail for each loop in which `$vm.currentTier()` stays below it. So a refused node shows up
+as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTier`. For any other test it is only shown that the mode gets a Thread to the tier.
+
+| Test | What it does |
+| --- | --- |
+| `jit-tiers.js` | Gets each kind of call, loop and exit to the tier on several VMs |
+| `jit-properties.js`, `jit-assumptions.js`, `jit-elements.js`, `jit-library.js` | Compile a loop around one access, and have another thread change what it rests on. See `resources/hot-races.js` |
+| `jit-one-carrier.js` | The same, with the change made on the reader's VM |
+| `jit-memory-order.js` | Stop flags, older values, publication, `Lock` and `Atomics`, for each kind of place |
+| `jit-fuzz-races.js` | The race fuzzer with compiled operations |
+
+Each fast path gets a line in the race fuzzer, and a read or a change in those tables that fails when its check is taken out.
