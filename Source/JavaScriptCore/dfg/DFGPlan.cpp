@@ -579,6 +579,7 @@ bool Plan::isStillValidCodeBlock()
 
 bool Plan::reallyAdd(CommonData* commonData)
 {
+    EngineLocker locker { EngineLock::Watchpoints };
     if (!m_watchpoints.areStillValidOnMainThread(*m_vm, m_codeBlock))
         return false;
 
