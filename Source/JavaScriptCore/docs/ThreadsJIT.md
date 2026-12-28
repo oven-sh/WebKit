@@ -30,10 +30,101 @@ An entry also answers for the operations that its node calls.
 Any other access stands alone and is validated as in the interpreter. The aim is that objects which one thread changes, and objects which all threads only read, get nearly today's code.
 Unlike code that is compiled ahead of time, this code can be thrown away, so the watchpoints of Filip Pizlo's design can be used. Arrays share their structures, so they need a test per object.
 
-**A watchpoint fires before its change can be seen.** The threads with code that depends on it are first brought to a point where that code can be invalidated, and only
-those threads. The difficulty is that watchpoints fire under locks today, and a thread that holds a lock or waits for one cannot be stopped.
+**A watchpoint fires before its change can be seen.** No thread waits for another's code: see [Invalidation](#invalidation).
 
 **A poll can switch Threads.** Another Thread of the carrier can run any code there, so a poll has to allow for invalidation, and nothing may live in the VM across it.
+
+## Invalidation
+
+*A* is the thread that makes a change. *B* is any thread whose code was compiled from a fact that the change ends. They can be the same.
+
+**A thread never waits for another one's code.** A may hold the lock of a cell that B waits for, so nothing that fires under a lock may wait for B. What B may conclude from a
+watchpoint is limited instead, so that this does no harm.
+
+### Three kinds of facts
+
+| | Example | How the change is made |
+| --- | --- | --- |
+| *Fold* | The value of a variable, of a method or of a lookup that misses, the one closure of a function, the structure that a constructor gives | Under any lock, with no wait |
+| *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`) | With the other threads stopped, as today |
+| *Test* | An object has a certain structure, shape, butterfly or length | There is no watchpoint. Each access tests it |
+
+- **A fold may be wrong for a moment, but not harmful.** Each read that has been folded has an invalidation point in front of it, which tests a flag. So it is a read that happened at that point. Whatever
+  B has seen before, it has seen before the test.
+- **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two. So with threads the compiler never
+  proves an object's structure by `transitionWatchpointSet()`, not even a constant's, and `Presence` conditions make nothing `isSafeToLoad()`. They may say where to look, and the access tests the header as any other does.
+  What a cell can never lose counts as proven: its `JSType`, and the `ClassInfo` that goes with it.
+- **A store never rests on a fold alone.** B could store after the change has been seen. So a store to a variable that could become read-only, to a `lastIndex`, or of a new property tests again under the lock that
+  the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost.
+- **A new kind of fact is a *stop* if its change can be foreseen before any lock is taken.** "No other thread has written to an object of this structure" is one: the thread that is about to be the first stops
+  the threads that depend on it, and then starts its operation over. It needs a limit, as `DataWatchpoint` has one: after a few such stops nothing more is compiled from that kind of fact.
+
+### The protocol of a fold
+
+A, under `EngineLock::Watchpoints` and the lock that guards the value:
+
+1. Makes the set `IsInvalidated`.
+2. Sets the flag of each `CodeBlock` that watches it, of any VM. Adaptive watchpoints are moved to the new structure first, where the fact still holds. A can do that for B, because B's watchpoints change only under this lock.
+3. Has a store fence. On ARM64 it also fences the other threads, once for the whole set, if one of the flags belongs to another VM.
+4. Makes the change visible: by storing the value, or by letting go of the object's lock if readers test that.
+
+B, at an invalidation point: loads the flag, and leaves for the Baseline code if it is set. If B has seen the change, or anything that came after it, the flag's load comes later in the program. On x86-64 loads stay in order.
+On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a load that saw step 4 was made after that fence, and so are all loads behind it. If the system refuses that fence, the point has a load fence in front.
+
+- **The flag is data.** No thread writes code that another may be running, so nothing here depends on instruction caches or on who may write to the code's pages. A patched instruction would save a load and a branch. It would need a
+  fence on B's thread on x86-64 too, and an instruction of its own to replace, because B can be in the middle of what `replaceWithJump()` overwrites today. That comes later, if the flag shows up in a profile.
+- **Points.** Besides those of today there is one at each entry of the function, since B's callers go on calling it until B has unlinked them, and one behind each poll, each operation that can wait for a lock,
+  block or synchronize, and in front of each folded read. One is redundant only if nothing in between can have loaded what another thread wrote.
+  A fact that is not a read of one place, such as an unchanged iteration protocol, counts as read at the last point. So a thread that has seen a racy store to `Array.prototype` may still iterate
+  in the old way, until its next call, lock or poll.
+- **The rest is left to B.** A only sets the flag and posts the `CodeBlock` to B's VM. B does what `jettison()` does beyond that: it unlinks calls, installs the Baseline code and counts the reoptimization. It does so at its next poll, and before
+  it compiles, links or enters optimized code. Until then each entry of the old code exits at once. B may be parked or in a long call, so the list may wait for long. The collector drops what dies in it.
+- **Where B can be.** Running the code: it gets to a point, because every loop has a poll. Waiting for A's lock, in an operation or in native code: A does not wait, and the operation has a point behind it if it could have seen anything.
+  Parked: at a poll or in a call, which have a point behind them.
+
+**Changes that are visible before they fire have to be turned around.** A store to a variable comes before the `touch()` today, so that nobody folds the value from before the first store.
+With threads the operation does both under `EngineLock::Watchpoints`: the first store and then `IsWatched`, or else the firing and then the store. Compiled code stores by itself only once the set is `IsInvalidated`, so `NotifyWrite` becomes part of the store.
+A transition fires behind the new structure, but the object is locked until that is over.
+
+### Inline caches
+
+Only B changes its caches. A handler that rests on a watchpoint has a flag of its own, which its code tests first and A sets. The slow path then drops the handler. That covers a value, a miss and a setter that is called.
+A property that is loaded from a prototype needs the test of the holder as well: its structure and its lock, as in the interpreter.
+
+### Installing a plan
+
+A compiler thread reads objects that threads are changing, so whatever it has read is a guess until B installs the code:
+
+1. B links the code. Nothing can reach it yet.
+2. B takes `EngineLock::Watchpoints`, and tests each set, each condition and each value that was folded, with a `SharedCellLocker` on the object, and adds the watchpoint. A holder that waits for this lock lends its object, which is then as it was before the change or after it.
+   If one fails, the code is thrown away.
+3. From here on A finds the flag. So it does not matter that B installs the code later, or whether A fires in between: the point at the entry sees it.
+
+A loaded value without a watchpoint (`addLoadedProperty()`) is tested in the same step and not before it.
+
+## Compiling for several VMs
+
+- The worklist belongs to the process, and a plan to the VM whose thread made it. Only that thread finalizes it. A key has the VM in it, because threads share the `UnlinkedCodeBlock` by which a Baseline plan goes.
+- A compiler thread has no current VM. `vm()` of a cell or a realm gives it the plan's VM. Otherwise it would get the one that made the cell, and compile its address. It is not the VM's thread, so it must neither stop as one nor allocate.
+- It reads objects as the interpreter does without a lock: header, storage, value and header again. It may take a `ConcurrentJSLock`, but not the lock of a cell, and an `EngineLock` never.
+- A thread that waits for its plans is in a `BlockingScope`: the compiler may need a lock that it holds.
+
+## The collector
+
+- Compiler threads are suspended when all threads have stopped, as today. No thread stops while it holds or waits for a lock, so none of them waits for a thread that has stopped.
+- **An eden collection skips the roots of a VM that has not run. One with a plan counts as having run.** A compiler thread picks up young cells of other threads, and may be the last to refer to them.
+- Each heap keeps its own `CodeBlock`s and stub routines, and finds them on its own stacks, since no other thread runs them. **Parked frames are scanned only once.** So what they run is recorded with the fiber, and counts as executing in each collection
+  until the fiber has run again. Otherwise old code would be thrown away under it.
+- Dead code is unlinked by its own thread. `forceCodeBlockLiveness` stays until a VM can let go of its copy, which other threads' copies do not need.
+- The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
+
+## Allocation
+
+- The address of an allocator is a constant in B's code, from B's heap. One that is found in shared data belongs to the thread that filled it in, so it is not used: those of an `ObjectAllocationProfile`, and of what a constructor's rare data has.
+  The profile's structure may be used, and the size follows from that.
+- **A new cell is fenced before it can be found.** On ARM64 there is a store fence between the last plain store into a new object and the first store of a pointer to it, whether the collector marks or not. `mutatorFence()` does that with threads. Stores
+  into the object behind the fence count as stores into a shared object, unless it has not escaped yet. x86-64 needs nothing.
+- **The barrier of a new object is left out** only until the next poll, allocation or operation that may stop. A collection can begin in each of those.
 
 ## Order
 
