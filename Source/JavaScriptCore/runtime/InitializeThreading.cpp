@@ -55,6 +55,7 @@
 #include <mutex>
 #include <wtf/Condition.h>
 #include <wtf/Threading.h>
+#include <wtf/text/SymbolRegistry.h>
 #include <wtf/threads/Signals.h>
 
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
@@ -104,6 +105,10 @@ NEVER_INLINE void initializeWithOptionsCustomization(NOESCAPE const ScopedLambda
         Options::initialize(optionsCustomizationCallback);
 #if COMPILER(CLANG)
         g_threadsEnabledStorage.value = g_jscConfig.options.useJSThreads;
+#endif
+#if USE(BUN_JSC_ADDITIONS)
+        if (g_jscConfig.options.useJSThreads)
+            SymbolRegistry::willBeUsedByThreads();
 #endif
 
         initializePtrTagLookup();

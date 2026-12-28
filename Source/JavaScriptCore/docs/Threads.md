@@ -366,7 +366,8 @@ Threads add this:
   All are short, and their number is bounded.
 - Any symbol can become immortal. So `isStatic()` does not tell the engine's own from the others, and `isStaticSymbol()` does.
 - An atom copies the characters of a string that has only borrowed them (`AtomStringImpl::willBeShared()`).
-- The registry has one lock, so each VM keeps its recent answers alive. The one cell of a registered symbol is in the root's map.
+- The registry of public symbols has 16 tables with a lock each (`SymbolRegistry::willBeUsedByThreads()`), and one in a program
+  without threads. Each VM keeps its recent answers alive, which need no lock. The one cell of a registered symbol is in the root's map.
 
 ## Collections
 
