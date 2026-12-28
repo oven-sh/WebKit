@@ -34,19 +34,19 @@
 namespace JSC::Wasm {
 
 class IPIntCallee;
+class WasmCallingConvention;
 struct ModuleInImage;
 
 class IPIntPlan final : public EntryPlan {
     using Base = EntryPlan;
 
 public:
-    // Yes: the function bodies are kept and validated even if an image of this process holds the module's code. The module must not be instantiated.
-    enum class IsForImage : bool { No, Yes };
-    JS_EXPORT_PRIVATE IPIntPlan(VM&, Vector<uint8_t>&&, CompilerMode, CompletionTask&&, IsForImage = IsForImage::No);
+    // With the convention of an image's processor, the function bodies are kept and validated even if an image of this process holds the module's code. The module must not be instantiated.
+    JS_EXPORT_PRIVATE IPIntPlan(VM&, Vector<uint8_t>&&, CompilerMode, ValidationMode, CompletionTask&&, const WasmCallingConvention* conventionOfImage = nullptr);
     // The bytes are read only until the constructor returns.
-    IPIntPlan(VM&, std::span<const uint8_t>, CompilerMode, CompletionTask&&);
+    IPIntPlan(VM&, std::span<const uint8_t>, CompilerMode, ValidationMode, CompletionTask&&);
     IPIntPlan(VM&, Ref<ModuleInformation>, Ref<IPIntCallees>, CompletionTask&&);
-    IPIntPlan(VM&, Ref<ModuleInformation>, CompilerMode, CompletionTask&&); // For StreamingCompiler.
+    IPIntPlan(VM&, Ref<ModuleInformation>, CompilerMode, ValidationMode, CompletionTask&&);
 
     Ref<IPIntCallees> takeCallees()
     {
@@ -66,10 +66,7 @@ public:
     // Whether more than one thread can have a part of what is left to do. False with the code in an image, where nothing is
     // left to compile, and where one call of work() takes every function: EntryPlan::compileFunctions() hands out at least
     // wasmSmallPartialCompileLimit bytes.
-    bool hasWorkForSeveralThreads() const { return hasWork() && !hasCodeInImage() && m_moduleInformation->totalFunctionSize() >= Options::wasmSmallPartialCompileLimit(); }
-
-    // BBQ takes the size of its frames from the callees of the plan. With the convention of another processor they must not run.
-    void setConventionOfCallees(const WasmCallingConvention& convention) { m_conventionOfCallees = &convention; }
+    bool hasWorkForSeveralThreads() const { return hasWork() && !prefersSynchronousExecution() && !hasCodeInImage() && m_moduleInformation->totalFunctionSize() >= Options::wasmSmallPartialCompileLimit(); }
 
     bool didReceiveFunctionData(FunctionCodeIndex, const FunctionData&) final;
 
@@ -79,16 +76,18 @@ public:
     void didCompileFunctionInStreaming();
     void didFailInStreaming(String&&);
 
+    bool prefersSynchronousExecution() const final { return m_lazyParsing; }
+
 private:
-    void parseSource(VM&, std::span<const uint8_t>, IsForImage = IsForImage::No);
-    bool prepareImpl() final;
+    void parseSource(VM&, std::span<const uint8_t>);
+    void prepareImpl() final;
     void didCompleteCompilation() WTF_REQUIRES_LOCK(m_lock) final;
 
-    Vector<std::unique_ptr<FunctionIPIntMetadataGenerator>> m_wasmInternalFunctions;
     RefPtr<IPIntCallees> m_ipintCallees;
+    CodePtr<WasmEntryPtrTag> m_entrypoint;
     const ModuleInImage* m_moduleInImage { nullptr };
-    const WasmCallingConvention* m_conventionOfCallees { &wasmCallingConvention() };
     bool m_calleesAlreadyRegistered { false };
+    const bool m_lazyParsing { false };
 };
 
 } // namespace JSC::Wasm

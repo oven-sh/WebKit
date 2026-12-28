@@ -24,41 +24,6 @@
 import WebKit_Internal
 import wtf
 
-extension WTF.String {
-    /// Return a `Swift.String` from this `WTF.String`.
-    var description: Swift.String {
-        // We could possibly make this quicker by treating a C++ span as
-        // a Sequence. For now, we want to avoid unsafe as much as possible.
-        Swift.String(WTF.makeUTF8CString(self).toStdString())
-    }
-}
-
-// FIXME(rdar://164119356): conform to LosslessStringConvertible
-// when this moves to WTF (requires members to be public)
-extension WTF.String {
-    /// Construct a `WTF.String` from a `Swift.String`.
-    init(_ string: Swift.String) {
-        // rdar://167712240 prevents us from simply writing
-        // self = WTF.String.fromUTF8(swiftString.utf8CString.span);
-        // Safety - we are guaranteed to get a valid buffer from the Swift
-        // string for the duration that we're using it to construct the WTF::String.
-        // The WTF::String will take a copy.
-        #if compiler(>=6.4)
-        self = string.utf8CString.span.withUnsafeBufferPointer { ptr in
-            // swift-format-ignore: NeverForceUnwrap
-            let cppspan = unsafe SpanConstChar(UnsafeBufferPointer(start: ptr.baseAddress!, count: ptr.count - 1))
-            return unsafe WTF.String.fromUTF8(cppspan)
-        }
-        #else
-        self = unsafe string.utf8CString.span.withUnsafeBufferPointer { ptr in
-            // swift-format-ignore: NeverForceUnwrap
-            let cppspan = unsafe SpanConstChar(UnsafeBufferPointer(start: ptr.baseAddress!, count: ptr.count - 1))
-            return unsafe WTF.String.fromUTF8(cppspan)
-        }
-        #endif
-    }
-}
-
 // FIXME(rdar://164119356)): conform to ExpressibleByStringLiteral
 // when this moves to WTF (requires members to be public)
 extension WTF.String {
@@ -68,42 +33,9 @@ extension WTF.String {
     }
 }
 
-// FIXME (rdar://164119356): Move parts of StdLibExtras.swift into WTF
-// (those parts which are not specific to WebKit-level types) - and enable
-// irrespective of BACK_FORWARD_LIST_SWIFT
-#if ENABLE_BACK_FORWARD_LIST_SWIFT
-
-/// Conform any WTF::Ref<T> to this protocol to get useful extensions.
-protocol CxxRef {
-    associatedtype Pointee // you only need to specify this in your conformance
-    init(_ object: Pointee)
-    func copyRef() -> Self
-}
-
-/// Conform any WTF::Vector<T> to this protocol to get useful extensions and iterators.
-protocol CxxVector {
-    associatedtype Element // you only need to specify this in your conformance
-    init()
-    mutating func append(consuming: Element)
-    mutating func reserveCapacity(_ newCapacity: Int)
-    func size() -> Int
-    // swift-format-ignore: AlwaysUseLowerCamelCase, NoLeadingUnderscores
-    func __atUnsafe(_ index: Int) -> UnsafePointer<Element>
-}
-
-/// Conform any WTF::Vector<WTF::Ref<T>> to this protocol to get useful extensions and iterators.
-protocol CxxRefVector: CxxVector where Element: CxxRef {
-}
-
-extension CxxRefVector {
-    init(array: [Element.Pointee]) {
-        var vec = Self()
-        vec.reserveCapacity(array.count)
-        for item in array {
-            vec.append(consuming: Element(item))
-        }
-        self = vec
+extension WTF.StringImpl {
+    /// Creates a `StringImpl` with the contents of `string`; `nil` only if allocation fails.
+    static func create(from string: Swift.String) -> WTF.StringImpl? {
+        WTF.String(string).impl()
     }
 }
-
-#endif // ENABLE_BACK_FORWARD_LIST_SWIFT

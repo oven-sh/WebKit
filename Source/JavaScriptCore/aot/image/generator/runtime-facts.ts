@@ -40,6 +40,7 @@ const linesAboutThisProcess = new Map([
   ["runtime/AOTInstanceLayout.h", 3],
   ["runtime/AOTOperationScope.h", 1],
   ["runtime/AOTRemovableFeature.h", Infinity],
+  ["runtime/AOTState.h", 3],
   ["stubs/AOTStubLeafConvention.h", 3],
   ["support/AOTTarget.h", 5],
   ["walk/AOTWalkStringFoldsByEngine.cpp", 1],

@@ -123,7 +123,7 @@ static constexpr DescribedRuntime thisRuntime = {
         CPUFeatureSet::buildTarget().bits(),
         static_cast<uint8_t>(hostArchitecture()),
         static_cast<uint8_t>(targetOfThisBuild().platform),
-        static_cast<uint8_t>(imageFormOfThisRuntime()),
+        0,
         (ASSERT_ENABLED ? RuntimeDescription::Assertions : 0) | (ASAN_ENABLED ? RuntimeDescription::AddressSanitizer : 0),
         imageFormatVersion,
     },
@@ -158,7 +158,6 @@ static constexpr TargetRuntime asTarget(const DescribedRuntime& described)
     TargetRuntime target { };
     target.architecture = static_cast<Architecture>(described.header.architecture);
     target.platform = static_cast<BuiltinPlatform>(described.header.platform);
-    target.imageForm = static_cast<Wire::ImageForm>(described.header.imageForm);
     target.cpuFeatures = CPUFeatureSet::fromBits(static_cast<uint32_t>(described.header.cpuFeatures));
     target.stampOfFacts = imageFormatVersion;
     for (uint32_t fact : described.facts)
@@ -186,14 +185,13 @@ TargetRuntime targetRuntimeDescribedBy(std::span<const uint8_t> description)
     return asTarget(described);
 }
 
-uint64_t imageStamp(const TargetRuntime& runtime, CPUFeatureSet features, const std::array<uint8_t, 16>& identity, Wire::ImageForm form)
+uint64_t imageStamp(const TargetRuntime& runtime, CPUFeatureSet features, const std::array<uint8_t, 16>& identity)
 {
     uint64_t stamp = runtime.stampOfFacts;
     for (uint64_t word : std::bit_cast<std::array<uint64_t, 2>>(identity))
         mixIntoStamp(stamp, word);
     mixIntoStamp(stamp, static_cast<uint64_t>(runtime.architecture) | static_cast<uint64_t>(features.bits()) << 8);
-    if (form == Wire::ImageForm::PositionIndependent)
-        mixIntoStamp(stamp, sizeof(ImageStringRecord));
+    mixIntoStamp(stamp, sizeof(ImageStringRecord));
     return stamp;
 }
 
@@ -242,7 +240,6 @@ Vector<uint8_t> describeForTesting(const TargetRuntime& target)
     described.header.cpuFeatures = target.cpuFeatures.bits();
     described.header.architecture = static_cast<uint8_t>(target.architecture);
     described.header.platform = static_cast<uint8_t>(target.platform);
-    described.header.imageForm = static_cast<uint8_t>(target.imageForm);
     if (target.architecture != hostArchitecture()) {
         for (const FactOnOtherCPU& fact : factsOnOtherCPU)
             described.facts[fact.index] = fact.value;
@@ -318,8 +315,6 @@ std::optional<RuntimeDifference> findRuntimeDifference(std::span<const uint8_t> 
         return RuntimeDifference { "the architecture"_s, here.architecture, there.architecture };
     if (there.platform != here.platform && (!ENABLE_AOT_CROSS_COMPILATION || !hasOneBitSet(there.platform) || !everyBuiltinPlatform.contains(static_cast<BuiltinPlatform>(there.platform))))
         return RuntimeDifference { "the operating system"_s, here.platform, there.platform };
-    if (there.imageForm > static_cast<uint8_t>(Wire::ImageForm::PositionIndependent))
-        return RuntimeDifference { "the form of the image"_s, static_cast<uint64_t>(here.imageForm), static_cast<uint64_t>(there.imageForm) };
     if (there.imageFormatVersion != here.imageFormatVersion)
         return RuntimeDifference { "the version of the image format"_s, here.imageFormatVersion, there.imageFormatVersion };
     if (ENABLE_AOT_CROSS_COMPILATION ? !!(there.cpuFeatures >> numberOfCPUFeatures.on(static_cast<Architecture>(there.architecture))) : there.cpuFeatures != here.cpuFeatures)

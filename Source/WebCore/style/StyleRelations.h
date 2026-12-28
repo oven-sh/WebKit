@@ -26,22 +26,23 @@
 #pragma once
 
 #include <wtf/Forward.h>
+#include <wtf/OptionSet.h>
 
 namespace WebCore {
 
+class ContainerNode;
 class Element;
 
 namespace Style {
 
 class ComputedStyle;
-class Update;
 
 struct Relation {
     enum Type {
         AffectedByEmpty,
         AffectedByPreviousSibling,
         DescendantsAffectedByPreviousSibling,
-        // For AffectsNextSibling 'value' tells how many element siblings to mark starting with 'element'.
+        // For AffectsNextSibling 'value' tells how many element siblings to mark starting with 'node'.
         AffectsNextSibling,
         ChildrenAffectedByForwardPositionalRules,
         DescendantsAffectedByForwardPositionalRules,
@@ -49,20 +50,18 @@ struct Relation {
         DescendantsAffectedByBackwardPositionalRules,
         ChildrenAffectedByFirstChildRules,
         ChildrenAffectedByLastChildRules,
-        FirstChild,
-        LastChild,
         NthChildIndex,
         AffectedByHasWithBackwardSiblingRelationship,
         AffectedByHasWithForwardSiblingRelationship,
         AffectedByHasWithAdjacentSiblingRelationship,
     };
     // Raw because the CSS selector JIT stores into this field directly (see SelectorCompiler.cpp).
-    SUPPRESS_UNCHECKED_MEMBER SUPPRESS_UNCOUNTED_MEMBER const Element* element;
+    SUPPRESS_UNCHECKED_MEMBER SUPPRESS_UNCOUNTED_MEMBER const ContainerNode* node;
     Type type;
     unsigned value;
 
-    Relation(const Element& element, Type type, unsigned value = 1)
-        : element(&element)
+    Relation(const ContainerNode& node, Type type, unsigned value = 1)
+        : node(&node)
         , type(type)
         , value(value)
     { }
@@ -70,9 +69,14 @@ struct Relation {
 
 using Relations = Vector<Relation, 8>;
 
-std::unique_ptr<Relations> commitRelationsToRenderStyle(Style::ComputedStyle&, const Element&, const Relations&);
-NODELETE void copyRelations(Style::ComputedStyle&, const Style::ComputedStyle&);
-void commitRelations(std::unique_ptr<Relations>, Update*);
+enum class ElementResolutionFlag : uint8_t {
+    UsesViewportUnits = 1 << 0,
+    HasExplicitlyInheritedProperties = 1 << 1,
+    DisallowsFastPathInheritance = 1 << 2,
+};
+
+void commitRelations(std::unique_ptr<Relations>);
+void commitElementResolutionFlags(const Element&, const ComputedStyle&, OptionSet<ElementResolutionFlag>);
 
 }
 }

@@ -520,6 +520,15 @@ function(AOT_COMPUTE_SOURCES)
         # ld64.lld matches a name without the ending that this adds: there a line has to name the object.
         set_property(SOURCE ${JavaScriptCore_OTHER_CPU_SOURCES} ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -Xclang=-funique-internal-linkage-names)
     endif ()
+    if (COMPILER_IS_CLANG)
+        # The tables that are computed when the compiler is compiled (the effects of every operation) take about 1.3 million steps where the
+        # standard library checks each subscript (_GLIBCXX_ASSERTIONS, the debug iterators of Microsoft's library). clang stops at 1048576.
+        if (MSVC)
+            set_property(SOURCE ${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS /clang:-fconstexpr-steps=4000000)
+        else ()
+            set_property(SOURCE ${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -fconstexpr-steps=4000000)
+        endif ()
+    endif ()
     set(JavaScriptCore_SOURCES ${JavaScriptCore_SOURCES} ${JavaScriptCore_OTHER_CPU_SOURCES} ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} ${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} PARENT_SCOPE)
 endfunction()
 

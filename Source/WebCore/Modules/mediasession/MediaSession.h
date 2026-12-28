@@ -223,6 +223,8 @@ private:
 #endif
     const RefPtr<const Logger> m_logger;
     uint64_t m_logIdentifier { 0 };
+    mutable WeakPtr<HTMLMediaElement> m_activeMediaElementForSelection;
+    mutable uint64_t m_activeMediaElementSelectionIdentifier { 0 };
 
     WeakHashSet<MediaSessionObserver> m_observers;
 
@@ -270,11 +272,11 @@ void MediaSession::visitActionHandlersInGCThread(Visitor& visitor) const
 namespace WTF {
 
 template<> struct LogArgument<WebCore::MediaSessionPlaybackState> {
-    static String toString(WebCore::MediaSessionPlaybackState state) { return convertEnumerationToString(state); }
+    static RefPtr<StringImpl> toString(WebCore::MediaSessionPlaybackState state) { return convertEnumerationToString(state).releaseImpl(); }
 };
 
 template<> struct LogArgument<WebCore::MediaSessionAction> {
-    static String toString(WebCore::MediaSessionAction action) { return convertEnumerationToString(action); }
+    static RefPtr<StringImpl> toString(WebCore::MediaSessionAction action) { return convertEnumerationToString(action).releaseImpl(); }
 };
 
 }

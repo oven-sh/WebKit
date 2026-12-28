@@ -265,7 +265,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> generateCallbackThunk(VM&, JSFFICallback& 
         return { };
 
     patchBuffer.setIsThunk();
-    return FINALIZE_CODE_IF(Options::dumpDisassembly() || Options::dumpFFIDisassembly(), patchBuffer, JITThunkPtrTag, "FFICallbackThunk"_s, "FFI callback %s", makeLossyASCIICString(signature.toString()).data());
+    return FINALIZE_CODE_IF(Options::dumpDisassembly() || Options::dumpFFIDisassembly(), patchBuffer, JITThunkPtrTag, "FFICallbackThunk"_s, "FFI callback %s", makeUTF8CString(signature.toString()));
 }
 
 } // namespace FFI
@@ -444,7 +444,7 @@ namespace FFI {
 
 static NEVER_INLINE JSValue jsStringFromSlot(VM& vm, ThreadsafeInvocation& invocation, unsigned argumentIndex)
 {
-    return jsString(vm, invocation.takeString(argumentIndex));
+    return jsString(vm, invocation.takeString(argumentIndex).releaseImpl());
 }
 
 void runThreadsafeInvocation(ThreadsafeInvocation& invocation)

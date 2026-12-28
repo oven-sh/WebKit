@@ -25,8 +25,9 @@
 
 #include "config.h"
 #include "RemoteMeshProxy.h"
+#include <wtf/Borrow.h>
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "ModelConvertToBackingContext.h"
 #include "RemoteMeshMessages.h"
@@ -61,6 +62,8 @@ static bool areSameSignAndAlmostEqual(float a, float b)
 
     float absA = std::abs(a);
     float absB = std::abs(b);
+    if (absA <= tolerance && absB <= tolerance)
+        return true;
     return std::abs(absA - absB) < tolerance * std::min(absA, absB);
 }
 
@@ -83,7 +86,7 @@ static std::pair<simd_float4, simd_float4> computeMinAndMaxCorners(const Vector<
     simd_float4 minCorner4 = simd_make_float4(FLT_MAX, FLT_MAX, FLT_MAX, 1.f);
     simd_float4 maxCorner4 = simd_make_float4(-FLT_MAX, -FLT_MAX, -FLT_MAX, 1.f);
 
-    for (auto& part : parts) {
+    for (auto& part : borrow(parts)) {
         // Get the 8 corners of the axis-aligned bounding box
         std::array<simd_float3, 8> corners;
         corners[0] = simd_make_float3(part.boundsMin.x, part.boundsMin.y, part.boundsMin.z);
@@ -115,8 +118,8 @@ static std::pair<simd_float4, simd_float4> computeMinAndMaxCorners(const Vector<
         } else
             rootSkinMatrices.append(matrix_identity_float4x4);
 
-        for (auto& transform : instanceTransforms) {
-            for (const auto& skinMatrix : rootSkinMatrices) {
+        for (auto& transform : borrow(instanceTransforms)) {
+            for (const auto& skinMatrix : borrow(rootSkinMatrices)) {
                 const simd_float4x4 worldTransform = simd_mul(transform, skinMatrix);
                 for (int j = 0; j < 8; ++j) {
                     simd_float4 corner4 = simd_make_float4(corners[j].x, corners[j].y, corners[j].z, 1.f);
@@ -284,7 +287,7 @@ void RemoteMeshProxy::updateModel(WebCore::NodeIdentifier nodeID, Vector<WebMode
 
     auto& bounds = m_modelBounds.add(nodeID, ModelBounds { }).iterator->value;
     if (bounds.boundsAreEmpty()) {
-        for (auto& descriptor : descriptorArray) {
+        for (auto& descriptor : borrow(descriptorArray)) {
             auto [minCorner, maxCorner] = computeMinAndMaxCorners(descriptor.parts, descriptor.instanceTransforms, descriptor.deformationData);
             bounds.minCorner = simd_min(bounds.minCorner, minCorner);
             bounds.maxCorner = simd_max(bounds.maxCorner, maxCorner);
@@ -356,7 +359,7 @@ static std::pair<simd_float4, simd_float4> makeCenterAndExtents(simd_float4 minC
 std::pair<simd_float4, simd_float4> RemoteMeshProxy::mergedCenterAndExtents() const
 {
     ModelBounds merged;
-    for (auto& bounds : m_modelBounds.values()) {
+    for (auto& bounds : borrow(m_modelBounds).values()) {
         merged.minCorner = simd_min(merged.minCorner, bounds.minCorner);
         merged.maxCorner = simd_max(merged.maxCorner, bounds.maxCorner);
     }
@@ -369,11 +372,11 @@ std::pair<simd_float4, simd_float4> RemoteMeshProxy::mergedCenterAndExtents() co
 
 std::optional<std::pair<simd_float4, simd_float4>> RemoteMeshProxy::centerAndExtents(WebCore::NodeIdentifier nodeID) const
 {
-    auto it = m_modelBounds.find(nodeID);
-    if (it == m_modelBounds.end() || it->value.boundsAreEmpty())
+    auto bounds = m_modelBounds.getOptional(nodeID);
+    if (!bounds || bounds->boundsAreEmpty())
         return std::nullopt;
 
-    return makeCenterAndExtents(it->value.minCorner, it->value.maxCorner);
+    return makeCenterAndExtents(bounds->minCorner, bounds->maxCorner);
 }
 
 void RemoteMeshProxy::removeModel(WebCore::NodeIdentifier nodeID)
@@ -537,6 +540,9 @@ bool RemoteMeshProxy::supportsTransform(const WebCore::TransformationMatrix& tra
 
     if (!areSameSignAndAlmostEqual(simd_reduce_max(scale), simd_reduce_min(scale)))
         return false;
+
+    if (simd_reduce_max(scale) <= tolerance)
+        return true;
 
     WebModel::Float3x3 rotation;
     rotation.column0 = upperLeft.column0 / scale[0];
@@ -723,8 +729,33 @@ void RemoteMeshProxy::setPortalChildQuads(Vector<PortalChildQuad>&& quads)
 #if ENABLE(GPU_PROCESS_MODEL)
     m_portalChildQuads = WTF::move(quads);
     updatePortalChildQuads();
+    updateSelectedPortalContentTextures();
 #else
     UNUSED_PARAM(quads);
+#endif
+}
+
+void RemoteMeshProxy::setSelectedPortalChild(std::optional<WebCore::NodeIdentifier> rootNodeID)
+{
+#if ENABLE(GPU_PROCESS_MODEL)
+    if (m_selectedPortalChildRootNodeID == rootNodeID)
+        return;
+    m_selectedPortalChildRootNodeID = rootNodeID;
+    updateSelectedPortalContentTextures();
+#else
+    UNUSED_PARAM(rootNodeID);
+#endif
+}
+
+void RemoteMeshProxy::updateSelectionOcclusionMaskBuffers(unsigned width, unsigned height, CompletionHandler<void(Vector<MachSendRight>&&)>&& callback)
+{
+#if ENABLE(GPU_PROCESS_MODEL)
+    auto sendResult = sendWithAsyncReply(Messages::RemoteMesh::UpdateSelectionOcclusionMaskBuffers(width, height), WTF::move(callback));
+    UNUSED_PARAM(sendResult);
+#else
+    UNUSED_PARAM(width);
+    UNUSED_PARAM(height);
+    callback({ });
 #endif
 }
 
@@ -752,6 +783,7 @@ std::optional<WebModel::Float4x4> RemoteMeshProxy::portalChildQuadTransform(cons
     childToPortalContent.columns[3] = simd_make_float4(quad.childOriginInPortal.x(), quad.childOriginInPortal.y(), 0.f, 1.f);
 
     constexpr float metersPerPixel = 1.f / kCSSPixelsPerMeter;
+
     simd_float4x4 portalContentToWorld = simd_matrix(
         simd_make_float4(metersPerPixel, 0.f, 0.f, 0.f),
         simd_make_float4(0.f, -metersPerPixel, 0.f, 0.f),
@@ -785,28 +817,44 @@ void RemoteMeshProxy::updatePortalChildQuads()
     Vector<std::pair<WebCore::NodeIdentifier, WebModel::Float4x4>> changedTransforms;
     HashMap<WebCore::NodeIdentifier, WebModel::Float4x4> transforms;
 
-    for (auto& quad : m_portalChildQuads) {
+    auto meshNodeIDForQuad = [&](const PortalChildQuad& quad) -> WebCore::NodeIdentifier {
+        if (quad.kind == WebCore::PortalHostedLayerKind::Content)
+            return quad.nodeID;
+        return m_portalQuadNodeIDs.ensure(PortalQuadKey { quad.nodeID, static_cast<uint8_t>(quad.kind) }, [] {
+            return WebCore::NodeIdentifier::generate();
+        }).iterator->value;
+    };
+
+    for (auto& quad : borrow(m_portalChildQuads)) {
         auto transform = portalChildQuadTransform(quad);
         if (!transform)
             continue;
 
-        auto textureID = portalChildQuadResourceID(quad.nodeID, PortalChildQuadResource::Texture);
-        sources.append(WebModel::PortalContentSource { quad.bufferSet, textureID, quad.isOpaque });
-        transforms.set(quad.nodeID, *transform);
+        auto meshNodeID = meshNodeIDForQuad(quad);
+        auto textureID = portalChildQuadResourceID(meshNodeID, PortalChildQuadResource::Texture);
+        sources.append(WebModel::PortalContentSource {
+            .bufferSet = quad.bufferSet,
+#if ENABLE(VIDEO)
+            .mediaPlayerIdentifier = quad.mediaPlayerIdentifier,
+#endif
+            .textureIdentifier = textureID,
+            .isOpaque = quad.isOpaque,
+        });
+        transforms.set(meshNodeID, *transform);
 
-        auto previous = m_sentPortalChildTransforms.find(quad.nodeID);
+        auto previous = m_sentPortalChildTransforms.find(meshNodeID);
         bool isNew = previous == m_sentPortalChildTransforms.end();
         if (isNew) {
             newMaterials.append(WebModel::UpdateMaterialDescriptor {
                 .materialGraph = WebModel::MaterialGraph { .graphName = portalChildQuadGraphName },
-                .identifier = portalChildQuadResourceID(quad.nodeID, PortalChildQuadResource::Material),
+                .identifier = portalChildQuadResourceID(meshNodeID, PortalChildQuadResource::Material),
                 .portalContentTextureIdentifier = textureID,
             });
-            newMeshes.append({ quad.nodeID, portalChildQuadMeshUpdate(quad.nodeID) });
+            newMeshes.append({ meshNodeID, portalChildQuadMeshUpdate(meshNodeID) });
         }
 
         if (isNew || !(previous->value == *transform))
-            changedTransforms.append({ quad.nodeID, *transform });
+            changedTransforms.append({ meshNodeID, *transform });
     }
 
     Vector<WebCore::NodeIdentifier> removedNodes;
@@ -823,17 +871,20 @@ void RemoteMeshProxy::updatePortalChildQuads()
         textureRemovals.append(portalChildQuadResourceID(nodeID, PortalChildQuadResource::Texture));
     }
 
+    m_portalQuadNodeIDs.removeIf([&](auto& entry) {
+        return !transforms.contains(entry.value);
+    });
     m_sentPortalChildTransforms = WTF::move(transforms);
 
     if (!newMaterials.isEmpty())
         updateMaterial(WTF::move(newMaterials));
 
-    for (auto& [nodeID, descriptor] : newMeshes) {
+    for (auto& [nodeID, descriptor] : borrow(newMeshes)) {
         auto sendResult = send(Messages::RemoteMesh::UpdateModel(nodeID, { WTF::move(descriptor) }));
         UNUSED_VARIABLE(sendResult);
     }
 
-    for (auto& [nodeID, transform] : changedTransforms) {
+    for (auto& [nodeID, transform] : borrow(changedTransforms)) {
         auto sendResult = send(Messages::RemoteMesh::UpdatePortalChildTransform(nodeID, transform));
         UNUSED_VARIABLE(sendResult);
     }
@@ -851,6 +902,39 @@ void RemoteMeshProxy::updatePortalChildQuads()
 
     if (!meshRemovals.isEmpty())
         processRemovals(WTF::move(meshRemovals), WTF::move(materialRemovals), WTF::move(textureRemovals), [](bool) { });
+}
+
+void RemoteMeshProxy::updateSelectedPortalContentTextures()
+{
+    Vector<WebModel::TypedResourceId> selectedTextures;
+    if (m_selectedPortalChildRootNodeID) {
+        auto selectedRoot = *m_selectedPortalChildRootNodeID;
+        auto meshNodeIDForQuad = [&](const PortalChildQuad& quad) -> std::optional<WebCore::NodeIdentifier> {
+            if (quad.kind == WebCore::PortalHostedLayerKind::Content)
+                return quad.nodeID;
+            auto it = m_portalQuadNodeIDs.find(PortalQuadKey { quad.nodeID, static_cast<uint8_t>(quad.kind) });
+            if (it == m_portalQuadNodeIDs.end())
+                return std::nullopt;
+            return it->value;
+        };
+        for (auto& quad : borrow(m_portalChildQuads)) {
+            auto meshNodeID = meshNodeIDForQuad(quad);
+            if (meshNodeID && quad.rootNodeID == selectedRoot && quad.nodeID == selectedRoot && quad.kind == WebCore::PortalHostedLayerKind::Content && m_sentPortalChildTransforms.contains(*meshNodeID))
+                selectedTextures.append(portalChildQuadResourceID(*meshNodeID, PortalChildQuadResource::Texture));
+        }
+        for (auto& quad : borrow(m_portalChildQuads)) {
+            auto meshNodeID = meshNodeIDForQuad(quad);
+            if (meshNodeID && quad.rootNodeID == selectedRoot && !(quad.nodeID == selectedRoot && quad.kind == WebCore::PortalHostedLayerKind::Content) && m_sentPortalChildTransforms.contains(*meshNodeID))
+                selectedTextures.append(portalChildQuadResourceID(*meshNodeID, PortalChildQuadResource::Texture));
+        }
+    }
+
+    if (selectedTextures == m_sentSelectedPortalContentTextures)
+        return;
+
+    m_sentSelectedPortalContentTextures = selectedTextures;
+    auto sendResult = sendWithAsyncReply(Messages::RemoteMesh::SetSelectedPortalContentTextures(WTF::move(selectedTextures)), [](bool) { });
+    UNUSED_VARIABLE(sendResult);
 }
 #endif
 
@@ -926,4 +1010,4 @@ void RemoteMeshProxy::setRotation(float yaw, float pitch, float roll)
 
 }
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

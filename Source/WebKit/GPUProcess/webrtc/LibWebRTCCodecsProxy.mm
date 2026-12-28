@@ -25,6 +25,7 @@
 
 #import "config.h"
 #import "LibWebRTCCodecsProxy.h"
+#import <wtf/Borrow.h>
 
 #if USE(LIBWEBRTC) && PLATFORM(COCOA) && ENABLE(GPU_PROCESS)
 
@@ -36,24 +37,19 @@
 #import "Logging.h"
 #import "RemoteVideoFrameIdentifier.h"
 #import "RemoteVideoFrameObjectHeap.h"
+#import "RemoteVideoFrameProxyProperties.h"
 #import "SharedVideoFrame.h"
 #import <WebCore/CMUtilities.h>
 #import <WebCore/CVUtilities.h>
 #import <WebCore/FrameRateMonitor.h>
 #import <WebCore/HEVCUtilitiesCocoa.h>
-#import <WebCore/LibWebRTCProvider.h>
 #import <WebCore/PixelBufferConformerCV.h>
+#import <WebCore/PlatformMediaCapabilitiesInfo.h>
 #import <WebCore/VideoFrameCV.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/MediaTime.h>
 #import <wtf/Scope.h>
 #import <wtf/TZoneMallocInlines.h>
-
-WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
-
-#include <webrtc/webkit_sdk/WebKit/WebKitDecoder.h>
-
-WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 
 #import <pal/cf/CoreMediaSoftLink.h>
 #import <WebCore/CoreVideoSoftLink.h>
@@ -99,13 +95,13 @@ void LibWebRTCCodecsProxy::stopListeningForIPC(Ref<LibWebRTCCodecsProxy>&& refFr
 
         assertIsCurrent(protectedThis->workQueue());
         auto decoders = std::exchange(protectedThis->m_decoders, { });
-        for (auto& decoder : decoders.values()) {
+        for (auto& decoder : borrow(decoders).values()) {
             while (!decoder.decodingCallbacks.isEmpty())
                 decoder.decodingCallbacks.takeFirst()(false);
         }
         decoders.clear();
         auto encoders = std::exchange(protectedThis->m_encoders, { });
-        for (auto& encoder : encoders.values()) {
+        for (auto& encoder : borrow(encoders).values()) {
             while (!encoder->encodingCallbacks.isEmpty())
                 encoder->encodingCallbacks.takeFirst()(false);
         }
@@ -160,7 +156,7 @@ auto LibWebRTCCodecsProxy::createDecoderCallback(VideoDecoderIdentifier identifi
             return;
         }
 
-        auto properties = RemoteVideoFrameProxy::properties(videoFrame);
+        auto properties = remoteVideoFrameProxyProperties(videoFrame);
         auto reference = videoFrameObjectHeap->add(WTF::move(videoFrame));
         connection->send(Messages::LibWebRTCCodecs::CompletedDecoding { identifier, timeStamp, timeStampNs, reference, WTF::move(properties) }, 0);
     };
@@ -226,8 +222,8 @@ void LibWebRTCCodecsProxy::createDecoder(VideoDecoderIdentifier identifier, WebC
         });
     }
 
-    auto result = m_decoders.add(identifier,  Decoder { WTF::move(decoder), WTF::move(frameRateMonitor), { } });
-    ASSERT_UNUSED(result, result.isNewEntry || IPC::isTestingIPC());
+    bool isNewEntry = m_decoders.add(identifier,  Decoder { WTF::move(decoder), WTF::move(frameRateMonitor), { }, WebCore::toFourCC(codecType) }).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry || IPC::isTestingIPC());
     m_hasEncodersOrDecoders = true;
     callback(true);
 }
@@ -235,16 +231,15 @@ void LibWebRTCCodecsProxy::createDecoder(VideoDecoderIdentifier identifier, WebC
 void LibWebRTCCodecsProxy::releaseDecoder(VideoDecoderIdentifier identifier)
 {
     assertIsCurrent(workQueue());
-    auto iterator = m_decoders.find(identifier);
-    if (iterator == m_decoders.end())
+    auto decoder = m_decoders.takeOptional(identifier);
+    if (!decoder)
         return;
 
-    m_queue->dispatch([decodingCallbacks = WTF::move(iterator->value.decodingCallbacks)] () mutable {
+    m_queue->dispatch([decodingCallbacks = WTF::move(decoder->decodingCallbacks)] mutable {
         while (!decodingCallbacks.isEmpty())
             decodingCallbacks.takeFirst()(-2);
     });
 
-    m_decoders.remove(iterator);
     m_hasEncodersOrDecoders = !m_encoders.isEmpty() || !m_decoders.isEmpty();
 }
 
@@ -260,11 +255,14 @@ void LibWebRTCCodecsProxy::flushDecoder(VideoDecoderIdentifier identifier, Compl
 void LibWebRTCCodecsProxy::setDecoderVideoInfo(VideoDecoderIdentifier identifier, Ref<WebCore::VideoInfo>&& videoInfo, CompletionHandler<void(bool)>&& callback)
 {
     assertIsCurrent(workQueue());
-    auto iterator = m_decoders.find(identifier);
-    if (iterator == m_decoders.end()) {
+    Borrow decoders { m_decoders };
+    auto iterator = decoders->find(identifier);
+    if (iterator == decoders->end()) {
         callback(false);
         return;
     }
+
+    MESSAGE_CHECK_COMPLETION(videoInfo->codecName() == iterator->value.codecName, callback(false));
 
     callback(iterator->value.webrtcDecoder->setVideoInfo(WTF::move(videoInfo)));
 }
@@ -293,8 +291,9 @@ void LibWebRTCCodecsProxy::decodeFrame(VideoDecoderIdentifier identifier, int64_
 void LibWebRTCCodecsProxy::doDecoderTask(VideoDecoderIdentifier identifier, NOESCAPE const Function<void(Decoder&)>& task)
 {
     assertIsCurrent(workQueue());
-    auto iterator = m_decoders.find(identifier);
-    if (iterator == m_decoders.end())
+    Borrow decoders { m_decoders };
+    auto iterator = decoders->find(identifier);
+    if (iterator == decoders->end())
         return;
 
     task(iterator->value);
@@ -385,8 +384,8 @@ void LibWebRTCCodecsProxy::createEncoder(VideoEncoderIdentifier identifier, WebC
         return;
     }
 
-    auto result = m_encoders.add(identifier, makeUniqueRef<Encoder>(encoder.releaseNonNull(), makeUniqueRef<SharedVideoFrameReader>(Ref { m_videoFrameObjectHeap }, m_resourceOwner), Deque<CompletionHandler<void(bool)>> { }, codecType, useLowLatency));
-    ASSERT_UNUSED(result, result.isNewEntry || IPC::isTestingIPC());
+    bool isNewEntry = m_encoders.add(identifier, makeUniqueRef<Encoder>(encoder.releaseNonNull(), makeUniqueRef<SharedVideoFrameReader>(Ref { m_videoFrameObjectHeap }, m_resourceOwner), Deque<CompletionHandler<void(bool)>> { }, codecType, useLowLatency)).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry || IPC::isTestingIPC());
     m_hasEncodersOrDecoders = true;
     callback(true);
 }
@@ -510,8 +509,9 @@ void LibWebRTCCodecsProxy::notifyDecoderResult(VideoDecoderIdentifier identifier
 
         assertIsCurrent(protectedThis->workQueue());
 
-        auto iterator = protectedThis->m_decoders.find(identifier);
-        if (iterator == protectedThis->m_decoders.end())
+        Borrow decoders { protectedThis->m_decoders };
+        auto iterator = decoders->find(identifier);
+        if (iterator == decoders->end())
             return;
 
         iterator->value.decodingCallbacks.takeFirst()(result);
@@ -565,11 +565,6 @@ bool LibWebRTCCodecsProxy::allowsExitUnderMemoryPressure() const
 {
     assertIsMainRunLoop();
     return !m_hasEncodersOrDecoders;
-}
-
-void LibWebRTCCodecsProxy::setRTCLoggingLevel(WTFLogLevel level)
-{
-    WebCore::LibWebRTCProvider::setRTCLogging(level);
 }
 
 void LibWebRTCCodecsProxy::updateSharedPreferencesForWebProcess(SharedPreferencesForWebProcess sharedPreferencesForWebProcess)

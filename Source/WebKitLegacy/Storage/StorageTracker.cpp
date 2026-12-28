@@ -80,7 +80,7 @@ void StorageTracker::internalInitialize()
     PAL::UTF8Encoding();
     
     storageTracker->setIsActive(true);
-    storageTracker->m_thread->start();  
+    protect(storageTracker->m_thread)->start();
     storageTracker->importOriginIdentifiers();
 
     m_thread->dispatch([this] {
@@ -99,7 +99,7 @@ StorageTracker& StorageTracker::tracker()
 }
 
 StorageTracker::StorageTracker(const String& storagePath)
-    : m_storageDirectoryPath(storagePath.isolatedCopy())
+    : m_storageDirectoryPath(storagePath)
     , m_client(0)
     , m_thread(makeUniqueRef<StorageThread>())
     , m_isActive(false)
@@ -116,9 +116,9 @@ String StorageTracker::trackerDatabasePath()
 static bool ensureDatabaseFileExists(const String& fileName, bool createIfDoesNotExist)
 {
     if (createIfDoesNotExist)
-        return FileSystem::makeAllDirectories(FileSystem::parentPath(fileName));
+        return FileSystem::makeAllDirectories(FileSystem::parentPath(fileName.impl()));
 
-    return FileSystem::fileExists(fileName);
+    return FileSystem::fileExists(fileName.impl());
 }
 
 void StorageTracker::openTrackerDatabase(bool createIfDoesNotExist)
@@ -135,12 +135,12 @@ void StorageTracker::openTrackerDatabase(bool createIfDoesNotExist)
     
     if (!ensureDatabaseFileExists(databasePath, createIfDoesNotExist)) {
         if (createIfDoesNotExist)
-            LOG_ERROR("Failed to create database file '%s'", makeUTF8CString(databasePath));
+            LOG_ERROR("Failed to create database file '%s'", databasePath);
         return;
     }
     
     if (!m_database.open(databasePath)) {
-        LOG_ERROR("Failed to open databasePath %s.", makeUTF8CString(databasePath));
+        LOG_ERROR("Failed to open databasePath %s.", databasePath);
         return;
     }
     
@@ -200,7 +200,7 @@ void StorageTracker::syncImportOriginIdentifiers()
             {
                 Locker lockOrigins { m_originSetMutex };
                 while ((result = statement->step()) == SQLITE_ROW)
-                    m_originSet.add(statement->columnText(0).isolatedCopy());
+                    m_originSet.add(statement->columnText(0));
             }
             
             if (result != SQLITE_DONE) {
@@ -236,10 +236,10 @@ void StorageTracker::syncFileSystemAndTrackerDatabase()
 
     ASSERT(m_isActive);
 
-    Vector<String> fileNames;
+    Vector<RefPtr<StringImpl>> fileNames;
     {
         Locker locker { m_databaseMutex };
-        fileNames = FileSystem::listDirectory(m_storageDirectoryPath);
+        fileNames = FileSystem::listDirectory(m_storageDirectoryPath.impl());
     }
 
     // Use a copy of m_originSet to find expired entries and to schedule their
@@ -248,7 +248,7 @@ void StorageTracker::syncFileSystemAndTrackerDatabase()
     {
         Locker locker { m_originSetMutex };
         for (OriginSet::const_iterator it = m_originSet.begin(), end = m_originSet.end(); it != end; ++it)
-            originSetCopy.add((*it).isolatedCopy());
+            originSetCopy.add((*it));
     }
     
     // Add missing StorageTracker records.
@@ -256,11 +256,11 @@ void StorageTracker::syncFileSystemAndTrackerDatabase()
     String fileExtension = ".localstorage"_s;
 
     for (auto& fileName : borrow(fileNames)) {
-        if (fileName.length() <= fileExtension.length() || !fileName.endsWith(fileExtension))
+        if (length(fileName) <= fileExtension.length() || !endsWith(fileName, fileExtension))
             continue;
 
-        auto filePath = FileSystem::pathByAppendingComponent(m_storageDirectoryPath, fileName);
-        String originIdentifier = fileName.left(fileName.length() - fileExtension.length());
+        String filePath = FileSystem::pathByAppendingComponent(m_storageDirectoryPath, fileName);
+        String originIdentifier = left(fileName, length(fileName) - fileExtension.length());
         if (!originSetCopy.contains(originIdentifier))
             syncSetOriginDetails(originIdentifier, filePath);
 
@@ -273,7 +273,7 @@ void StorageTracker::syncFileSystemAndTrackerDatabase()
         if (foundOrigins.contains(originIdentifier))
             continue;
 
-        callOnMainThread([this, originIdentifier = originIdentifier.isolatedCopy()] {
+        callOnMainThread([this, originIdentifier] {
             deleteOriginWithIdentifier(originIdentifier);
         });
     }
@@ -293,7 +293,7 @@ void StorageTracker::setOriginDetails(const String& originIdentifier, const Stri
         m_originSet.add(originIdentifier);
     }
 
-    auto function = [this, originIdentifier = originIdentifier.isolatedCopy(), databaseFile = databaseFile.isolatedCopy()] {
+    auto function = [this, originIdentifier, databaseFile] {
         syncSetOriginDetails(originIdentifier, databaseFile);
     };
 
@@ -318,7 +318,7 @@ void StorageTracker::syncSetOriginDetails(const String& originIdentifier, const 
 
     auto statement = m_database.prepareStatement("INSERT INTO Origins VALUES (?, ?)"_s);
     if (!statement) {
-        LOG_ERROR("Unable to establish origin '%s' in the tracker", makeUTF8CString(originIdentifier));
+        LOG_ERROR("Unable to establish origin '%s' in the tracker", originIdentifier);
         return;
     } 
     
@@ -326,7 +326,7 @@ void StorageTracker::syncSetOriginDetails(const String& originIdentifier, const 
     statement->bindText(2, databaseFile);
     
     if (statement->step() != SQLITE_DONE)
-        LOG_ERROR("Unable to establish origin '%s' in the tracker", makeUTF8CString(originIdentifier));
+        LOG_ERROR("Unable to establish origin '%s' in the tracker", originIdentifier);
 
     {
         Locker locker { m_originSetMutex };
@@ -413,7 +413,7 @@ void StorageTracker::syncDeleteAllOrigins()
         if (!canDeleteOrigin(statement->columnText(0)))
             continue;
 
-        FileSystem::deleteFile(statement->columnText(1));
+        FileSystem::deleteFile(statement->columnText(1).impl());
 
         {
             Locker locker { m_clientMutex };
@@ -433,7 +433,7 @@ void StorageTracker::syncDeleteAllOrigins()
     }
 
 #if !PLATFORM(IOS_FAMILY)
-    if (!FileSystem::deleteFile(trackerDatabasePath())) {
+    if (!FileSystem::deleteFile(trackerDatabasePath().impl())) {
         // In the case where it is not possible to delete the database file (e.g some other program
         // like a virus scanner is accessing it), make sure to remove all entries.
         openTrackerDatabase(false);
@@ -449,7 +449,7 @@ void StorageTracker::syncDeleteAllOrigins()
             return;
         }
     }
-    FileSystem::deleteEmptyDirectory(m_storageDirectoryPath);
+    FileSystem::deleteEmptyDirectory(m_storageDirectoryPath.impl());
 #endif
 }
 
@@ -487,7 +487,7 @@ void StorageTracker::deleteOrigin(const SecurityOriginData& origin)
         m_originSet.remove(originId);
     }
 
-    m_thread->dispatch([this, originId = WTF::move(originId).isolatedCopy()] {
+    m_thread->dispatch([this, originId = WTF::move(originId)] {
         syncDeleteOrigin(originId);
     });
 }
@@ -501,7 +501,7 @@ void StorageTracker::syncDeleteOrigin(const String& originIdentifier)
     Locker locker { m_databaseMutex };
     
     if (!canDeleteOrigin(originIdentifier)) {
-        LOG_ERROR("Attempted to delete origin '%s' while it was being created\n", makeUTF8CString(originIdentifier));
+        LOG_ERROR("Attempted to delete origin '%s' while it was being created\n", originIdentifier);
         return;
     }
     
@@ -519,17 +519,17 @@ void StorageTracker::syncDeleteOrigin(const String& originIdentifier)
     {
         auto deleteStatement = m_database.prepareStatement("DELETE FROM Origins where origin=?"_s);
         if (!deleteStatement) {
-            LOG_ERROR("Unable to prepare deletion of origin '%s'", makeUTF8CString(originIdentifier));
+            LOG_ERROR("Unable to prepare deletion of origin '%s'", originIdentifier);
             return;
         }
         deleteStatement->bindText(1, originIdentifier);
         if (!deleteStatement->executeCommand()) {
-            LOG_ERROR("Unable to execute deletion of origin '%s'", makeUTF8CString(originIdentifier));
+            LOG_ERROR("Unable to execute deletion of origin '%s'", originIdentifier);
             return;
         }
     }
 
-    FileSystem::deleteFile(path);
+    FileSystem::deleteFile(path.impl());
     
     bool shouldDeleteTrackerFiles = false;
     {
@@ -544,8 +544,8 @@ void StorageTracker::syncDeleteOrigin(const String& originIdentifier)
 #endif
         m_database.close();
 #if !PLATFORM(IOS_FAMILY)
-        FileSystem::deleteFile(trackerDatabasePath());
-        FileSystem::deleteEmptyDirectory(m_storageDirectoryPath);
+        FileSystem::deleteFile(trackerDatabasePath().impl());
+        FileSystem::deleteEmptyDirectory(m_storageDirectoryPath.impl());
 #endif
     }
 
@@ -561,7 +561,7 @@ void StorageTracker::willDeleteAllOrigins()
 
     OriginSet::const_iterator end = m_originSet.end();
     for (OriginSet::const_iterator it = m_originSet.begin(); it != end; ++it)
-        m_originsBeingDeleted.add((*it).isolatedCopy());
+        m_originsBeingDeleted.add((*it));
 }
 
 void StorageTracker::willDeleteOrigin(const String& originIdentifier)
@@ -606,7 +606,7 @@ String StorageTracker::databasePathForOrigin(const String& originIdentifier)
 
     auto pathStatement = m_database.prepareStatement("SELECT path FROM Origins WHERE origin=?"_s);
     if (!pathStatement) {
-        LOG_ERROR("Unable to prepare selection of path for origin '%s'", makeUTF8CString(originIdentifier));
+        LOG_ERROR("Unable to prepare selection of path for origin '%s'", originIdentifier);
         return String();
     }
     pathStatement->bindText(1, originIdentifier);
@@ -628,7 +628,7 @@ uint64_t StorageTracker::diskUsageForOrigin(SecurityOrigin* origin)
     if (path.isEmpty())
         return 0;
 
-    return FileSystem::fileSize(path).value_or(0);
+    return FileSystem::fileSize(path.impl()).value_or(0);
 }
 
 } // namespace WebCore

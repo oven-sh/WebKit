@@ -45,6 +45,7 @@
 #include <wtf/Atomics.h>
 #include <wtf/Condition.h>
 #include <wtf/DataMutex.h>
+#include <wtf/Deque.h>
 #include <wtf/Forward.h>
 #include <wtf/Lock.h>
 #include <wtf/LoggerHelper.h>
@@ -146,6 +147,7 @@ public:
     void pause() override;
     bool paused() const final;
     bool ended() const final;
+    void setBufferingPolicy(MediaPlayer::BufferingPolicy) override;
     Ref<MediaTimePromise> seekToTarget(const SeekTarget&) override;
     void setRate(float) override;
     double rate() const final;
@@ -370,9 +372,10 @@ protected:
     void ensureAudioSourceProvider();
     virtual void checkPlayingConsistency();
 
-    virtual bool doSeek(const SeekTarget&, float rate, bool isAsync = false, bool isSegment = false);
+    virtual bool doSeek(const SeekTarget&, float rate, bool isSegment = false);
     void invalidateCachedPosition() const;
-    bool prepareSeek(const SeekTarget&);
+    enum class IsResumingDataFlow : bool { No, Yes };
+    bool prepareSeek(const SeekTarget&, IsResumingDataFlow = IsResumingDataFlow::No);
 
     static void sourceSetupCallback(MediaPlayerPrivateGStreamer*, GstElement*);
 
@@ -389,6 +392,18 @@ protected:
     void tearDown(bool clearMediaPlayer);
     virtual void willSetPipelineToNull() { }
 
+    // Data flow suspension, driven by setBufferingPolicy(). When the policy becomes purgeable, the pipeline
+    // is flushed and its data flow stopped, as soon as the client has paused it, it has prerolled and no
+    // seek is in flight. Data flow is resumed with a flushing seek when the policy goes back to non-purgeable
+    // (e.g. before play()) or when the client seeks.
+    enum class RestorePosition : bool { No, Yes };
+    void suspendDataFlowIfNeeded();
+    bool isPipelineReadyForDataFlowSuspension() const;
+    virtual bool canSuspendDataFlow() const;
+    virtual void suspendDataFlow();
+    // RestorePosition::No is only for seekToTarget(), where the seek requested by the client restores the position.
+    virtual void resumeDataFlow(RestorePosition);
+
     URL m_url;
     const Ref<MainThreadNotifier<MainThreadNotification>> m_notifier;
     ThreadSafeWeakPtr<MediaPlayer> m_player;
@@ -404,6 +419,17 @@ protected:
     mutable std::optional<bool> m_isLiveStream;
 
     bool isSeamlessSeekingEnabled() const;
+    void primeInitialSegmentSeek();
+    void queueLoopIteration();
+    void handleSegmentDone();
+    void handleSinkEvent(GstEvent*);
+    void segmentReachedSink(uint32_t seqnum, GstClockTime runningTime);
+    std::optional<GstClockTime> loopWrapClockTime() const;
+    bool isLoopWrapDue() const;
+    void scheduleLoopWrap();
+    void unscheduleLoopWrap();
+    void cancelLoopIteration();
+    void installAudioSinkLoopProbe();
     bool m_isSegmentSeekAllowed { true };
 
     // Must reflect whether the last successfull call to gst_element_set_state() was for PLAYING.
@@ -430,6 +456,14 @@ protected:
     bool m_isSeeking { false };
     std::optional<MediaTimePromise::AutoRejectProducer> m_seekPromise;
     bool m_isSeekPending { false };
+    Vector<uint32_t> m_queuedLoopIterationSeqnums;
+    bool m_isLoopIterationDeferred { false };
+    Deque<GstClockTime> m_loopWrapRunningTimes;
+    GRefPtr<GstClockEntry> m_loopWrapClockId;
+    GstClockTime m_loopWrapLatency { 0 };
+    RefPtr<PadProbeHandle<MediaPlayerPrivateGStreamer>> m_audioSinkLoopProbe;
+    bool m_isReportingLoopWrap { false };
+    bool m_isInitialPrimingSeekPending { false };
     SeekTarget m_seekTarget;
     GRefPtr<GstElement> m_source { nullptr };
     bool m_areVolumeAndMuteInitialized { false };
@@ -476,6 +510,9 @@ protected:
 #endif
 
     std::optional<GstVideoDecoderPlatform> m_videoDecoderPlatform;
+
+    bool m_dataFlowSuspended { false };
+    MediaTime m_dataFlowSuspendedCurrentTime { MediaTime::invalidTime() };
 
     TrackIDHashMap<Ref<AudioTrackPrivateGStreamer>> m_audioTracks;
     TrackIDHashMap<Ref<VideoTrackPrivateGStreamer>> m_videoTracks;
@@ -741,6 +778,16 @@ private:
     ContainerType m_containerType { ContainerType::Other };
 
     GRefPtr<GstElement> m_urisourceBin;
+
+    void resetDataFlowSuspension();
+
+    MediaPlayer::BufferingPolicy m_bufferingPolicy { MediaPlayer::BufferingPolicy::Default };
+    bool m_isDataFlowSuspensionPending { false };
+    // Whether the client paused this player (pause()) or never started it, as opposed to playback paused
+    // for buffering or a zero rate. m_isPaused doesn't track this in this class (see its FIXME).
+    bool m_isPausedByClient { true };
+    // The source that got FLUSH_START when suspending the data flow.
+    GRefPtr<GstElement> m_dataFlowSuspendedSource;
 };
 
 } // namespace WebCore

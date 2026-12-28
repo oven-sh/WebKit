@@ -96,9 +96,6 @@ bool Box::establishesBlockFormattingContext() const
     if (is<InitialContainingBlock>(*this))
         return true;
 
-    if (isTableWrapperBox())
-        return true;
-
     // A block box that establishes an independent formatting context establishes a new block formatting context for its contents.
     if (isBlockBox() && establishesIndependentFormattingContext())
         return true;
@@ -166,22 +163,22 @@ bool Box::establishesIndependentFormattingContext() const
 
 bool Box::isRelativelyPositioned() const
 {
-    return m_style.position() == PositionType::Relative;
+    return m_style.position() == Style::PositionType::Relative;
 }
 
 bool Box::isStickyPositioned() const
 {
-    return m_style.position() == PositionType::Sticky;
+    return m_style.position() == Style::PositionType::Sticky;
 }
 
 bool Box::isAbsolutelyPositioned() const
 {
-    return m_style.position() == PositionType::Absolute || isFixedPositioned(); 
+    return isAbsoluteOrSpatialAbsolute(m_style.position()) || isFixedPositioned();
 }
 
 bool Box::isFixedPositioned() const
 {
-    return m_style.position() == PositionType::Fixed;
+    return m_style.position() == Style::PositionType::Fixed;
 }
 
 bool Box::isFloatingPositioned() const
@@ -214,7 +211,7 @@ bool Box::isInlineBlockBox() const
     auto display = m_style.display();
     if (display == Style::DisplayType::InlineFlowRoot)
         return true;
-    return display == Style::DisplayType::InlineFlow && is<ElementBox>(*this) && !isInlineBox() && !isReplacedBox() && !isIFrame();
+    return display == Style::DisplayType::InlineFlow && is<ElementBox>(*this) && !isInlineBox() && !isReplacedBox();
 }
 
 bool Box::isInlineTableBox() const
@@ -225,7 +222,7 @@ bool Box::isInlineTableBox() const
 NODELETE static bool isInsideTable(const Box& box)
 {
     auto& parent = box.parent();
-    return parent.isTableBox() || parent.isTableWrapperBox() || parent.style().display().isInternalTableBox();
+    return parent.isTableBox() || parent.style().display().isInternalTableBox();
 }
 
 bool Box::isBlockLevelBox() const
@@ -461,35 +458,7 @@ bool Box::isInFormattingContextEstablishedBy(const ElementBox& formattingContext
 
 bool Box::isOverflowVisible() const
 {
-    auto isOverflowVisible = m_style.overflowX() == Overflow::Visible || m_style.overflowY() == Overflow::Visible;
-    // UAs must apply the 'overflow' property set on the root element to the viewport. When the root element is an HTML "HTML" element
-    // or an XHTML "html" element, and that element has an HTML "BODY" element or an XHTML "body" element as a child,
-    // user agents must instead apply the 'overflow' property from the first such child element to the viewport,
-    // if the value on the root element is 'visible'. The 'visible' value when used for the viewport must be interpreted as 'auto'.
-    // The element from which the value is propagated must have a used value for 'overflow' of 'visible'.
-    if (isBodyBox()) {
-        auto& documentBox = parent();
-        if (!documentBox.isDocumentBox())
-            return isOverflowVisible;
-        if (!documentBox.isOverflowVisible())
-            return isOverflowVisible;
-        return true;
-    }
-    if (is<InitialContainingBlock>(*this)) {
-        // The document box is a child of RenderView's box.
-        auto* documentBox = downcast<ElementBox>(*downcast<ElementBox>(*this).firstChild()).firstChild();
-        if (!documentBox || !documentBox->isDocumentBox())
-            return isOverflowVisible;
-        auto* elementBox = dynamicDowncast<ElementBox>(*documentBox);
-        if (!elementBox)
-            return isOverflowVisible;
-        auto* bodyBox = elementBox->firstChild();
-        if (!bodyBox || !bodyBox->isBodyBox())
-            return isOverflowVisible;
-        auto& bodyBoxStyle = bodyBox->style();
-        return bodyBoxStyle.overflowX() == Overflow::Visible || bodyBoxStyle.overflowY() == Overflow::Visible;
-    }
-    return isOverflowVisible;
+    return m_style.overflowX() == Overflow::Visible || m_style.overflowY() == Overflow::Visible;
 }
 
 bool Box::isPaddingApplicable() const

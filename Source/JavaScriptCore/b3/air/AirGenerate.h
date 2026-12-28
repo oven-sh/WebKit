@@ -37,6 +37,7 @@ class CCallHelpers;
 namespace B3::Air {
 
 class Code;
+struct GenerationContext;
 
 // This takes an Air::Code that hasn't had any stack allocation and optionally hasn't had any
 // register allocation and does both of those things.
@@ -50,6 +51,11 @@ JS_EXPORT_PRIVATE void prepareForGeneration(std::span<Code* const>);
 // in the supplied code as it is generating.
 JS_EXPORT_PRIVATE void generate(Code&, CCallHelpersOfThisCPU&);
 JS_EXPORT_PRIVATE void generate(Code&, CCallHelpersOfOtherCPU&);
+
+#if HAVE(MUST_TAIL_CALL)
+void generateCode(Code&, CCallHelpersOfThisCPU&, GenerationContext&);
+void generateCodeOfOtherCPU(Code&, CCallHelpersOfOtherCPU&, GenerationContext&);
+#endif
 
 } // namespace B3::Air
 } // namespace JSC

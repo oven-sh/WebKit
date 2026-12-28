@@ -154,6 +154,8 @@ class Runner(object):
             args.append('--force')
         if (port.get_option('site_isolation_enabled_by_default')):
             args.append('--site-isolation-enabled-by-default')
+        if (port.get_option('site_isolation_disabled_by_default')):
+            args.append('--site-isolation-disabled-by-default')
         if getattr(port, 'DEVICE_MANAGER', None):
             assert port.DEVICE_MANAGER.INITIALIZED_DEVICES
             device = port.target_host(worker_number) if worker_number is not None else port.DEVICE_MANAGER.INITIALIZED_DEVICES[0]
@@ -251,7 +253,7 @@ class Runner(object):
                 return
 
             self.printer.write_update('Sharding tests ...')
-            shards = Runner._shard_tests(parallel_tests, self.port.get_option('fully_parallel'))
+            shards = dict(sorted(Runner._shard_tests(parallel_tests, self.port.get_option('fully_parallel')).items(), key=lambda item: len(item[1]), reverse=True))
             self._num_workers = min(workers, max(len(shards), 1))
 
             pool_groups = [group for group in mutually_exclusive_groups if group != 'system']
@@ -460,7 +462,10 @@ class _Worker(object):
                 if line_count > self.log_limit:
                     break
 
-            server_process.stop()
+            if server_process.timed_out:
+                server_process.kill()
+            else:
+                server_process.stop()
 
         TaskPool.Process.queue.send(TaskPool.Task(
             report_result, None, TaskPool.Process.name,

@@ -151,7 +151,7 @@ bool SearchPopupMenuDB::checkDatabaseValidity()
     String resultText = integrity->columnText(0);
 
     if (resultText != "ok"_s) {
-        LOG_ERROR("Search autosave database integrity check failed - %s", makeUTF8CString(resultText));
+        LOG_ERROR("Search autosave database integrity check failed - %s", resultText);
         return false;
     }
 
@@ -162,9 +162,9 @@ void SearchPopupMenuDB::deleteAllDatabaseFiles()
 {
     closeDatabase();
 
-    FileSystem::deleteFile(m_databaseFilename);
-    FileSystem::deleteFile(makeString(m_databaseFilename, "-shm"_s));
-    FileSystem::deleteFile(makeString(m_databaseFilename, "-wal"_s));
+    FileSystem::deleteFile(m_databaseFilename.impl());
+    FileSystem::deleteFile(makeString(m_databaseFilename, "-shm"_s).impl());
+    FileSystem::deleteFile(makeString(m_databaseFilename, "-wal"_s).impl());
 }
 
 bool SearchPopupMenuDB::openDatabase()
@@ -181,15 +181,15 @@ bool SearchPopupMenuDB::openDatabase()
                 existsDatabaseFile = false;
             }
         } else {
-            LOG_ERROR("Failed to open search autosave database: %s, attempting to recreate the database", makeUTF8CString(m_databaseFilename));
+            LOG_ERROR("Failed to open search autosave database: %s, attempting to recreate the database", m_databaseFilename);
             deleteAllDatabaseFiles();
             existsDatabaseFile = false;
         }
     }
 
     if (!existsDatabaseFile) {
-        if (!FileSystem::makeAllDirectories(FileSystem::parentPath(m_databaseFilename)))
-            LOG_ERROR("Failed to create the search autosave database path %s", makeUTF8CString(m_databaseFilename));
+        if (!FileSystem::makeAllDirectories(FileSystem::parentPath(m_databaseFilename.impl())))
+            LOG_ERROR("Failed to create the search autosave database path %s", m_databaseFilename);
 
         m_database.open(m_databaseFilename);
     }

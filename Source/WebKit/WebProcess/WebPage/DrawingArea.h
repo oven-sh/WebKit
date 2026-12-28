@@ -119,6 +119,7 @@ public:
 
     virtual bool supportsAsyncScrolling() const { return false; }
     virtual bool usesDelegatedPageScaling() const { return false; }
+    virtual bool usesUIProcessFindOverlay() const { return false; }
     virtual WebCore::DelegatedScrollingMode delegatedScrollingMode() const;
 
     virtual void registerScrollingTree() { }
@@ -188,6 +189,7 @@ public:
 #if ENABLE(DAMAGE_TESTING)
     virtual void resetDamageHistoryForTesting() { }
     virtual void foreachRegionInDamageHistoryForTesting(NOESCAPE const Function<void(const WebCore::Region&)>&) const { }
+    virtual bool hasPendingRenderingUpdatesForTesting() const { return false; }
 #endif
 
     virtual void adoptLayersFromDrawingArea(DrawingArea&) { }

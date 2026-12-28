@@ -26,7 +26,7 @@
 #import "config.h"
 #import "ExtensionCapabilityGranter.h"
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
 
 #import "BrowsingContextGroup.h"
 #import "ExtensionCapability.h"
@@ -46,8 +46,8 @@
 #import <wtf/NeverDestroyed.h>
 #import <wtf/TZoneMallocInlines.h>
 
-#define GRANTER_RELEASE_LOG(envID, fmt, ...) RELEASE_LOG(ProcessCapabilities, "%{public}s[envID=%{public}s] " fmt, __FUNCTION__, makeUTF8CString(envID), ##__VA_ARGS__)
-#define GRANTER_RELEASE_LOG_ERROR(envID, fmt, ...) RELEASE_LOG_ERROR(ProcessCapabilities, "%{public}s[envID=%{public}s] " fmt, __FUNCTION__, makeUTF8CString(envID), ##__VA_ARGS__)
+#define GRANTER_RELEASE_LOG(envID, fmt, ...) RELEASE_LOG(ProcessCapabilities, "%{public}s[envID=%{public}s] " fmt, __FUNCTION__, envID, ##__VA_ARGS__)
+#define GRANTER_RELEASE_LOG_ERROR(envID, fmt, ...) RELEASE_LOG_ERROR(ProcessCapabilities, "%{public}s[envID=%{public}s] " fmt, __FUNCTION__, envID, ##__VA_ARGS__)
 
 namespace WebKit {
 
@@ -343,4 +343,4 @@ void ExtensionCapabilityGranter::invalidateGrants(Vector<ExtensionCapabilityGran
 #undef GRANTER_RELEASE_LOG
 #undef GRANTER_RELEASE_LOG_ERROR
 
-#endif // ENABLE(EXTENSION_CAPABILITIES)
+#endif // ENABLE(EXTENSION_MEDIA_CAPABILITIES)

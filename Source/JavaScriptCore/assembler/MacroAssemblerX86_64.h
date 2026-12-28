@@ -7082,6 +7082,12 @@ public:
         return Jump(m_assembler.jCC(x86Condition(cond)));
     }
 
+    Jump branchTest64(ResultCondition cond, Address address, TrustedImm64 mask)
+    {
+        move(mask, scratchRegister());
+        return branchTest64(cond, address, scratchRegister());
+    }
+
     Jump branchTest64(ResultCondition cond, Address address, RegisterID reg)
     {
         m_assembler.testq_rm(reg, address.offset, address.base);
@@ -7091,6 +7097,12 @@ public:
     Jump branchTest64(ResultCondition cond, RegisterID reg, Address mask)
     {
         return branchTest64(cond, mask, reg);
+    }
+
+    Jump branchTest64(ResultCondition cond, Address address, Address mask)
+    {
+        load64(mask, scratchRegister());
+        return branchTest64(cond, address, scratchRegister());
     }
 
     Jump branchTest64(ResultCondition cond, BaseIndex address, TrustedImm32 mask = TrustedImm32(-1))

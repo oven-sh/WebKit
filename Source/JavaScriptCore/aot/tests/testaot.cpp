@@ -454,7 +454,7 @@ static std::expected<TargetRuntime, String> readTargetRuntime(StringView value)
         return makeUnexpected("this engine compiles for itself only"_s);
     if (value == otherCPU)
         return thisRuntimeOnOtherCPU();
-    std::optional<Vector<uint8_t>> description = FileSystem::readEntireFile(value.toString());
+    std::optional<Vector<uint8_t>> description = FileSystem::readEntireFile(value.toString().impl());
     if (!description)
         return makeUnexpected("cannot read the file"_s);
     if (!spanHasPrefix(description->span(), descriptionOfThisRuntime().first(sizeof(RuntimeDescription::expectedMagic))))
@@ -528,7 +528,7 @@ int main(int argc, char** argv)
         if (!described)
             return reportError(exitCodeForInvalidCommandLine, "testaot: ", argument, ": ", described.error());
         target = *described;
-        parsedCommandLine->jscOptions.append(value == otherCPU ? argument : makeString(targetRuntimeFlag, '=', FileSystem::realPath(value.toString())));
+        parsedCommandLine->jscOptions.append(value == otherCPU ? argument : makeString(targetRuntimeFlag, '=', FileSystem::realPath(value.toString().impl())));
     }
     TargetScope targetScope(target);
     if (parsedCommandLine->showsRefusedBodies) {

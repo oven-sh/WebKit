@@ -4858,9 +4858,21 @@ public:
         m_assembler.csel<64>(dest, src, dest, ARM64Condition(cond));
     }
 
+    void moveConditionallyTest64(ResultCondition cond, RegisterID testReg, TrustedImm64 mask, RegisterID src, RegisterID dest)
+    {
+        test64(testReg, mask);
+        m_assembler.csel<64>(dest, src, dest, ARM64Condition(cond));
+    }
+
     void moveConditionallyTest64(ResultCondition cond, RegisterID left, RegisterID right, RegisterID thenCase, RegisterID elseCase, RegisterID dest)
     {
         m_assembler.tst<64>(left, right);
+        m_assembler.csel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
+    }
+
+    void moveConditionallyTest64(ResultCondition cond, RegisterID left, TrustedImm64 right, RegisterID thenCase, RegisterID elseCase, RegisterID dest)
+    {
+        test64(left, right);
         m_assembler.csel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
     }
 
@@ -4937,6 +4949,12 @@ public:
     void moveDoubleConditionallyTest64(ResultCondition cond, RegisterID left, RegisterID right, FPRegisterID thenCase, FPRegisterID elseCase, FPRegisterID dest)
     {
         m_assembler.tst<64>(left, right);
+        m_assembler.fcsel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
+    }
+
+    void moveDoubleConditionallyTest64(ResultCondition cond, RegisterID left, TrustedImm64 right, FPRegisterID thenCase, FPRegisterID elseCase, FPRegisterID dest)
+    {
+        test64(left, right);
         m_assembler.fcsel<64>(dest, thenCase, elseCase, ARM64Condition(cond));
     }
 
@@ -5279,6 +5297,23 @@ public:
         return branchTest32(cond, memoryTempRegister, mask);
     }
 
+    void test64(RegisterID reg, TrustedImm64 mask)
+    {
+        recordImmediate(mask);
+        if (mask.m_value == -1)
+            m_assembler.tst<64>(reg, reg);
+        else {
+            LogicalImmediate logicalImm = LogicalImmediate::create64(mask.m_value);
+            if (logicalImm.isValid())
+                m_assembler.tst<64>(reg, logicalImm);
+            else {
+                ASSERT(reg != dataTempRegister);
+                move(mask, getCachedDataTempRegisterIDAndInvalidate());
+                m_assembler.tst<64>(reg, dataTempRegister);
+            }
+        }
+    }
+
     Jump branchTest64(ResultCondition cond, RegisterID reg, RegisterID mask)
     {
         if (reg == mask && (cond == Zero || cond == NonZero))
@@ -5342,6 +5377,12 @@ public:
     }
 
     Jump branchTest64(ResultCondition cond, Address address, TrustedImm32 mask = TrustedImm32(-1))
+    {
+        load64(address, getCachedMemoryTempRegisterIDAndInvalidate());
+        return branchTest64(cond, memoryTempRegister, mask);
+    }
+
+    Jump branchTest64(ResultCondition cond, Address address, TrustedImm64 mask)
     {
         load64(address, getCachedMemoryTempRegisterIDAndInvalidate());
         return branchTest64(cond, memoryTempRegister, mask);
@@ -6237,6 +6278,12 @@ public:
             signExtend32ToPtr(mask, getCachedDataTempRegisterIDAndInvalidate());
             m_assembler.tst<64>(src, dataTempRegister);
         }
+        m_assembler.cset<32>(dest, ARM64Condition(cond));
+    }
+
+    void test64(ResultCondition cond, RegisterID src, TrustedImm64 mask, RegisterID dest)
+    {
+        test64(src, mask);
         m_assembler.cset<32>(dest, ARM64Condition(cond));
     }
 
@@ -8617,12 +8664,12 @@ public:
     }
 
 protected:
-    ALWAYS_INLINE CachedTempRegister& dataMemoryTempRegister()
+    ALWAYS_INLINE CachedTempRegister& dataMemoryTempRegister() LIFETIME_BOUND
     {
         RELEASE_ASSERT(m_allowScratchRegister);
         return m_dataMemoryTempRegister;
     }
-    ALWAYS_INLINE CachedTempRegister& cachedMemoryTempRegister()
+    ALWAYS_INLINE CachedTempRegister& cachedMemoryTempRegister() LIFETIME_BOUND
     {
         RELEASE_ASSERT(m_allowScratchRegister);
         return m_cachedMemoryTempRegister;

@@ -30,6 +30,7 @@
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/Test.h"
+#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
 #import "Helpers/cocoa/TestDownloadDelegate.h"
 #import "Helpers/cocoa/TestLegacyDownloadDelegate.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
@@ -136,7 +137,7 @@ IGNORE_WARNINGS_END
     EXPECT_EQ(expectedUserInitiatedState, download.wasUserInitiated);
     EXPECT_TRUE(_expectedContentLength == NSURLResponseUnknownLength || static_cast<uint64_t>(_expectedContentLength) == _receivedContentLength);
     EXPECT_TRUE([[NSFileManager defaultManager] contentsEqualAtPath:_destinationPath.createNSString().get() andPath:[sourceURL path]]);
-    FileSystem::deleteFile(_destinationPath);
+    FileSystem::deleteFile(_destinationPath.impl());
     isDone = true;
 }
 
@@ -442,7 +443,7 @@ IGNORE_WARNINGS_END
     NSString* expectedContent = @"{\"x\":42,\"s\":\"hello, world\"}";
     NSData* expectedData = [expectedContent dataUsingEncoding:NSUTF8StringEncoding];
     EXPECT_TRUE([[[NSFileManager defaultManager] contentsAtPath:_destinationPath.createNSString().get()] isEqualToData:expectedData]);
-    FileSystem::deleteFile(_destinationPath);
+    FileSystem::deleteFile(_destinationPath.impl());
     isDone = true;
 }
 
@@ -513,7 +514,7 @@ IGNORE_WARNINGS_END
     if (redirectChain.count > 2)
         EXPECT_STREQ("http://pass/", [redirectChain[2].absoluteString UTF8String]);
 
-    FileSystem::deleteFile(_destinationPath);
+    FileSystem::deleteFile(_destinationPath.impl());
     isDone = true;
 }
 
@@ -595,6 +596,33 @@ TEST(_WKDownload, RedirectedSubframeLoadConvertedToDownload)
     [TestProtocol unregister];
 }
 
+TEST(_WKDownload, RedirectedSubframeLoadConvertedToDownloadWithSiteIsolation)
+{
+    [TestProtocol registerWithScheme:@"http"];
+
+    RetainPtr navigationDelegate = adoptNS([[ConvertResponseToDownloadNavigationDelegate alloc] init]);
+    RetainPtr downloadDelegate = adoptNS([[RedirectedDownloadDelegate alloc] init]);
+
+    RetainPtr configuration = adoptNS([[WKWebViewConfiguration alloc] init]);
+    TestWebKitAPI::enableSiteIsolation(configuration.get());
+    TestWebKitAPI::setFeatureEnabled(configuration.get(), @"SiteIsolationSharedProcessEnabled", false);
+
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration.get()]);
+    [webView setNavigationDelegate:navigationDelegate.get()];
+    [[[webView configuration] processPool] _setDownloadDelegate:downloadDelegate.get()];
+
+    expectedOriginatingWebView = webView.get();
+    expectedUserInitiatedState = false;
+    isDone = false;
+    redirectCount = 0;
+    hasReceivedResponse = false;
+    [webView loadHTMLString:@"<body><iframe src='http://redirect/?redirect/?pass'></iframe></body>" baseURL:[NSURL URLWithString:@"http://pass/"]];
+    TestWebKitAPI::Util::run(&isDone);
+    EXPECT_EQ(0U, redirectCount);
+
+    [TestProtocol unregister];
+}
+
 static bool downloadHasDecidedDestination;
 
 @interface CancelDownloadWhileDecidingDestinationDelegate : NSObject <_WKDownloadDelegate>
@@ -666,7 +694,7 @@ TEST(_WKDownload, DownloadCanceledWhileDecidingDestination)
 
 - (void)_downloadDidFinish:(_WKDownload *)download
 {
-    FileSystem::deleteFile(_destinationPath);
+    FileSystem::deleteFile(_destinationPath.impl());
     isDone = true;
 }
 
@@ -1103,9 +1131,9 @@ TEST(WebKit, DownloadNavigationResponseFromMemoryCache)
 
 - (void)download:(WKDownload *)download decideDestinationUsingResponse:(NSURLResponse *)response suggestedFilename:(NSString *)suggestedFilename completionHandler:(void (^)(NSURL *destination))completionHandler
 {
-    _path = FileSystem::createTemporaryFile("TestWebKitAPI"_s).createNSString().get();
+    _path = createNSString(FileSystem::createTemporaryFile("TestWebKitAPI"_s)).get();
     EXPECT_TRUE(_path && [_path.get() length]);
-    FileSystem::deleteFile(String(_path.get()));
+    FileSystem::deleteFile(String(_path.get()).impl());
 
     _observer = adoptNS([DownloadObserver new]);
     _observer.get().progressChangeCallback = ^(int64_t bytesWritten, int64_t totalByteCount) {
@@ -2947,6 +2975,13 @@ TEST(WKDownload, ChallengeFailure)
     });
 }
 
+static RetainPtr<WKWebView> webViewWithoutSafeBrowsing()
+{
+    RetainPtr configuration = adoptNS([WKWebViewConfiguration new]);
+    [configuration preferences].fraudulentWebsiteWarningEnabled = NO;
+    return adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+}
+
 void blobTest(bool downloadFromNavigationAction, std::initializer_list<DownloadCallback> expectedCallbacks)
 {
     NSString *html = @"<script>"
@@ -2959,7 +2994,7 @@ void blobTest(bool downloadFromNavigationAction, std::initializer_list<DownloadC
     "}"
     "</script><body onload='downloadBlob()'></body>";
     RetainPtr expectedDownloadFile = tempFileThatDoesNotExist();
-    RetainPtr webView = adoptNS([WKWebView new]);
+    RetainPtr webView = webViewWithoutSafeBrowsing();
     [webView loadHTMLString:html baseURL:nil];
     RetainPtr delegate = adoptNS([TestDownloadDelegate new]);
     [webView setNavigationDelegate:delegate.get()];
@@ -3273,7 +3308,7 @@ TEST(WKDownload, BlobResponseNoFilename)
     "    a.click();"
     "}"
     "</script><body onload='downloadBlob()'></body>";
-    RetainPtr webView = adoptNS([WKWebView new]);
+    RetainPtr webView = webViewWithoutSafeBrowsing();
     [webView loadHTMLString:html baseURL:[NSURL URLWithString:@"https://webkit.org/"]];
     RetainPtr delegate = adoptNS([TestDownloadDelegate new]);
     [webView setNavigationDelegate:delegate.get()];
@@ -3382,7 +3417,7 @@ TEST(WKDownload, SubframeOriginator)
 
     NSString *mainHTML = [NSString stringWithFormat:@"<iframe src='http://127.0.0.1:%d/'></iframe>", childFrameServer.port()];
 
-    RetainPtr webView = adoptNS([WKWebView new]);
+    RetainPtr webView = webViewWithoutSafeBrowsing();
     [webView loadHTMLString:mainHTML baseURL:[NSURL URLWithString:@"http://webkit.org/"]];
 
     RetainPtr delegate = adoptNS([TestDownloadDelegate new]);
@@ -3673,6 +3708,189 @@ TEST(WKDownload, OriginatingFrameAndUserGesture)
         checkedDownload = true;
     }];
     Util::run(&checkedDownload);
+}
+
+TEST(WKDownload, OriginatingFrameTopOrigin)
+{
+    HTTPServer server { {
+        { "/example"_s, { "<a id='link' href='https://example.com/download'>test</a><iframe src='https://webkit.org/webkit'></iframe>"_s } },
+        { "/webkit"_s, { "<a id='link' href='https://example.com/download'>test</a>"_s } },
+        { "/download"_s, { "hi"_s } }
+    }, HTTPServer::Protocol::HttpsProxy };
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [navigationDelegate allowAnyTLSCertificate];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    __block RetainPtr<WKFrameInfo> mainFrame;
+    __block RetainPtr<WKFrameInfo> childFrame;
+    [webView _frames:^(_WKFrameTreeNode *main) {
+        mainFrame = main.info;
+        childFrame = main.childFrames.firstObject.info;
+    }];
+    ASSERT_TRUE(Util::waitFor(^{
+        return !!childFrame;
+    })) << "The frame tree didn't include the cross-site iframe";
+
+    EXPECT_WK_STREQ([mainFrame topOrigin].host, "example.com");
+    EXPECT_WK_STREQ([childFrame topOrigin].host, "example.com");
+    EXPECT_WK_STREQ([childFrame securityOrigin].host, "webkit.org");
+
+    __block bool checkedDownload { false };
+    __block RetainPtr<WKFrameInfo> originatingFrame { childFrame };
+
+    navigationDelegate.get().decidePolicyForNavigationAction = ^(WKNavigationAction *action, void (^completionHandler)(WKNavigationActionPolicy)) {
+        EXPECT_WK_STREQ(action.sourceFrame.topOrigin.host, "example.com");
+        completionHandler(WKNavigationActionPolicyDownload);
+    };
+    navigationDelegate.get().navigationActionDidBecomeDownload = ^(WKNavigationAction *, WKDownload *download) {
+        EXPECT_WK_STREQ(download.originatingFrame.topOrigin.host, "example.com");
+        EXPECT_WK_STREQ(download.originatingFrame.securityOrigin.host, originatingFrame.get().securityOrigin.host);
+        checkedDownload = true;
+    };
+
+    void (^check)(const char*) = ^(const char* frameDescription) {
+        checkedDownload = false;
+        [webView _evaluateJavaScript:@"document.getElementById('link').click()" withSourceURL:nil inFrame:originatingFrame.get() inContentWorld:WKContentWorld.pageWorld withUserGesture:YES completionHandler:nil];
+        EXPECT_TRUE(Util::waitFor(^{
+            return checkedDownload;
+        })) << "Clicking the link in the " << frameDescription << " didn't start a download";
+    };
+
+    check("cross-site iframe");
+    originatingFrame = mainFrame;
+    check("main frame");
+}
+
+TEST(WKDownload, OriginatingFrameTopOriginDoesNotChangeWhenThePageNavigates)
+{
+    HTTPServer server { {
+        { "/example"_s, { "<a id='link' href='https://example.com/download'>test</a>"_s } },
+        { "/webkit"_s, { "hello"_s } },
+        { "/download"_s, { "hi"_s } }
+    }, HTTPServer::Protocol::HttpsProxy };
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [navigationDelegate allowAnyTLSCertificate];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    __block RetainPtr<WKFrameInfo> sourceFrame;
+    __block RetainPtr<WKDownload> download;
+    __block bool didBecomeDownload { false };
+    navigationDelegate.get().decidePolicyForNavigationAction = ^(WKNavigationAction *action, void (^completionHandler)(WKNavigationActionPolicy)) {
+        if ([action.request.URL.path isEqualToString:@"/download"]) {
+            sourceFrame = action.sourceFrame;
+            return completionHandler(WKNavigationActionPolicyDownload);
+        }
+        completionHandler(WKNavigationActionPolicyAllow);
+    };
+    navigationDelegate.get().navigationActionDidBecomeDownload = ^(WKNavigationAction *, WKDownload *newDownload) {
+        download = newDownload;
+        didBecomeDownload = true;
+    };
+
+    [webView evaluateJavaScript:@"document.getElementById('link').click()" completionHandler:nil];
+    Util::run(&didBecomeDownload);
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://webkit.org/webkit"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    EXPECT_WK_STREQ([webView URL].host, "webkit.org");
+
+    EXPECT_WK_STREQ([sourceFrame topOrigin].host, "example.com");
+    EXPECT_WK_STREQ([download originatingFrame].topOrigin.host, "example.com");
+}
+
+TEST(WKDownload, TopOriginOfNewWindowSourceFrame)
+{
+    HTTPServer server { {
+        { "/example"_s, { "<iframe src='https://webkit.org/webkit'></iframe>"_s } },
+        { "/webkit"_s, { "<a id='link' target='_blank' href='https://example.com/other'>test</a>"_s } },
+        { "/other"_s, { "other"_s } }
+    }, HTTPServer::Protocol::HttpsProxy };
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [navigationDelegate allowAnyTLSCertificate];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
+    [webView setUIDelegate:uiDelegate.get()];
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    __block RetainPtr<WKFrameInfo> childFrame;
+    [webView _frames:^(_WKFrameTreeNode *main) {
+        childFrame = main.childFrames.firstObject.info;
+    }];
+    while (!childFrame)
+        Util::spinRunLoop();
+
+    __block bool checkedNewWindowRequest { false };
+    uiDelegate.get().createWebViewWithConfiguration = ^WKWebView *(WKWebViewConfiguration *, WKNavigationAction *action, WKWindowFeatures *) {
+        EXPECT_WK_STREQ(action.sourceFrame.securityOrigin.host, "webkit.org");
+        EXPECT_WK_STREQ(action.sourceFrame.topOrigin.host, "example.com");
+        checkedNewWindowRequest = true;
+        return nil;
+    };
+
+    [webView _evaluateJavaScript:@"document.getElementById('link').click()" withSourceURL:nil inFrame:childFrame.get() inContentWorld:WKContentWorld.pageWorld withUserGesture:YES completionHandler:nil];
+    Util::run(&checkedNewWindowRequest);
+}
+
+TEST(WKDownload, TopOriginOfNoopenerWindowSourceFrame)
+{
+    HTTPServer server { {
+        { "/example"_s, { "<iframe src='https://webkit.org/webkit'></iframe>"_s } },
+        { "/webkit"_s, { "<a id='link' target='_blank' rel='noopener' href='https://apple.com/other'>test</a>"_s } },
+        { "/other"_s, { "other"_s } }
+    }, HTTPServer::Protocol::HttpsProxy };
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    RetainPtr webView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration.get()]);
+    RetainPtr navigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [navigationDelegate allowAnyTLSCertificate];
+    [webView setNavigationDelegate:navigationDelegate.get()];
+    RetainPtr uiDelegate = adoptNS([TestUIDelegate new]);
+    [webView setUIDelegate:uiDelegate.get()];
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    __block RetainPtr<WKFrameInfo> childFrame;
+    [webView _frames:^(_WKFrameTreeNode *main) {
+        childFrame = main.childFrames.firstObject.info;
+    }];
+    while (!childFrame)
+        Util::spinRunLoop();
+
+    __block RetainPtr<WKWebView> openedWebView;
+    __block RetainPtr<WKFrameInfo> openedWebViewSourceFrame;
+    RetainPtr openedNavigationDelegate = adoptNS([TestNavigationDelegate new]);
+    [openedNavigationDelegate allowAnyTLSCertificate];
+    openedNavigationDelegate.get().decidePolicyForNavigationAction = ^(WKNavigationAction *action, void (^completionHandler)(WKNavigationActionPolicy)) {
+        if ([action.request.URL.path isEqualToString:@"/other"])
+            openedWebViewSourceFrame = action.sourceFrame;
+        completionHandler(WKNavigationActionPolicyAllow);
+    };
+    uiDelegate.get().createWebViewWithConfiguration = ^WKWebView *(WKWebViewConfiguration *configuration, WKNavigationAction *, WKWindowFeatures *) {
+        openedWebView = adoptNS([[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration]);
+        [openedWebView setNavigationDelegate:openedNavigationDelegate.get()];
+        return openedWebView.get();
+    };
+
+    [webView _evaluateJavaScript:@"document.getElementById('link').click()" withSourceURL:nil inFrame:childFrame.get() inContentWorld:WKContentWorld.pageWorld withUserGesture:YES completionHandler:nil];
+    while (!openedWebViewSourceFrame)
+        Util::spinRunLoop();
+
+    EXPECT_WK_STREQ([openedWebViewSourceFrame securityOrigin].host, "webkit.org");
+    EXPECT_WK_STREQ([openedWebViewSourceFrame topOrigin].host, "example.com");
 }
 
 TEST(WKDownload, DestinationFileAlreadyExists)

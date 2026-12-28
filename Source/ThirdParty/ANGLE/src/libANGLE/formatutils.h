@@ -10,9 +10,9 @@
 #define LIBANGLE_FORMATUTILS_H_
 
 #include <stdint.h>
+#include <array>
 #include <cstddef>
 #include <ostream>
-#include "common/unsafe_buffers.h"
 
 #include "angle_gl.h"
 #include "common/android_util.h"
@@ -204,9 +204,11 @@ struct InternalFormat
 
     [[nodiscard]] bool computeCompressedImageSize(const Extents &size, GLuint *resultOut) const;
 
-    [[nodiscard]] bool computeImageSize(const Extents &size,
-                                        GLsizei samples,
-                                        GLuint *resultOut) const;
+    // Calculate an estimate of the image size, erring on larger size.  Used only to prevent overly
+    // large allocations.
+    [[nodiscard]] bool estimateImageSize(const Extents &size,
+                                         GLsizei samples,
+                                         GLuint *resultOut) const;
 
     [[nodiscard]] GLuint getCompressedImageMinBlocks() const;
 
@@ -418,9 +420,11 @@ struct VertexFormat : private angle::NonCopyable
 };
 
 constexpr uint32_t kVertexFormatCount = static_cast<uint32_t>(VertexAttribType::EnumCount);
-extern const angle::FormatID kVertexFormatPureInteger[kVertexFormatCount][4];
-extern const angle::FormatID kVertexFormatNormalized[kVertexFormatCount][4];
-extern const angle::FormatID kVertexFormatScaled[kVertexFormatCount][4];
+// Vertex format IDs indexed by [VertexAttribType][components - 1].
+using VertexFormatTable = std::array<std::array<angle::FormatID, 4>, kVertexFormatCount>;
+extern const VertexFormatTable kVertexFormatPureInteger;
+extern const VertexFormatTable kVertexFormatNormalized;
+extern const VertexFormatTable kVertexFormatScaled;
 
 ANGLE_INLINE angle::FormatID GetVertexFormatID(VertexAttribType type,
                                                GLboolean normalized,
@@ -429,20 +433,10 @@ ANGLE_INLINE angle::FormatID GetVertexFormatID(VertexAttribType type,
 {
     ASSERT(components >= 1 && components <= 4);
 
-    angle::FormatID result;
-    int index = static_cast<int>(type);
-    if (pureInteger)
-    {
-        result = ANGLE_UNSAFE_TODO(kVertexFormatPureInteger[index][components - 1]);
-    }
-    else if (normalized)
-    {
-        result = ANGLE_UNSAFE_TODO(kVertexFormatNormalized[index][components - 1]);
-    }
-    else
-    {
-        result = ANGLE_UNSAFE_TODO(kVertexFormatScaled[index][components - 1]);
-    }
+    const VertexFormatTable &table = pureInteger  ? kVertexFormatPureInteger
+                                     : normalized ? kVertexFormatNormalized
+                                                  : kVertexFormatScaled;
+    angle::FormatID result         = table[static_cast<size_t>(type)][components - 1];
 
     ASSERT(result != angle::FormatID::NONE);
     return result;

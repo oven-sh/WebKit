@@ -44,7 +44,6 @@ enum class BuiltinPlatform : uint8_t;
 struct TargetRuntime {
     Architecture architecture;
     BuiltinPlatform platform;
-    Wire::ImageForm imageForm;
     CPUFeatureSet cpuFeatures;
     uint64_t stampOfFacts;
     RuntimeLayout layout;

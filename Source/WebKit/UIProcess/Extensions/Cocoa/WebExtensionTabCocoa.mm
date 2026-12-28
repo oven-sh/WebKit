@@ -207,8 +207,12 @@ static void overwriteSetFields(Fields& destination, const Fields& source)
 
 void WebExtensionTab::addChangedProperties(OptionSet<ChangedProperties> properties)
 {
-    // Capture the values now, since they can change again before the event fires.
-    overwriteSetFields(m_pendingChangedParameters, unredactedChangedParameters(properties));
+    // Capture the values now, since they can change again before the event fires. Redact them against the
+    // page they describe, since the tab can move to a page with permission before the snapshot is read.
+    auto capturedParameters = unredactedChangedParameters(properties);
+    redactIfNeeded(capturedParameters);
+
+    overwriteSetFields(m_pendingChangedParameters, capturedParameters);
     m_changedProperties.add(properties);
 }
 
@@ -222,9 +226,12 @@ void WebExtensionTab::clearChangedProperties()
 WebExtensionTabParameters WebExtensionTab::changedParameters(ValueSource valueSource) const
 {
     // A property that changed again has lost its earlier value, so only a snapshot can report it.
-    auto result = valueSource == ValueSource::Live ? unredactedChangedParameters(m_changedProperties) : m_pendingChangedParameters;
+    // The snapshot was redacted when captured, since the tab may have moved to another page since then.
+    if (valueSource == ValueSource::Snapshot)
+        return m_pendingChangedParameters;
 
     // Redact when read, since permission can change after the change is reported.
+    auto result = unredactedChangedParameters(m_changedProperties);
     redactIfNeeded(result);
 
     return result;
@@ -377,6 +384,12 @@ bool WebExtensionTab::extensionHasTemporaryPermission() const
     ASSERT(extensionHasAccess());
     RefPtr temporaryPattern = temporaryPermissionMatchPattern();
     return temporaryPattern && temporaryPattern->matchesURL(url());
+}
+
+void WebExtensionTab::setTemporaryPermissionMatchPattern(RefPtr<WebExtensionMatchPattern>&& matchPattern, std::optional<WebCore::SecurityOriginData>&& origin)
+{
+    m_temporaryPermissionOrigin = matchPattern ? WTF::move(origin) : std::nullopt;
+    m_temporaryPermissionMatchPattern = WTF::move(matchPattern);
 }
 
 RefPtr<WebExtensionWindow> WebExtensionTab::window() const

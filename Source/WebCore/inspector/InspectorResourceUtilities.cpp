@@ -160,8 +160,9 @@ static bool dataContent(std::span<const uint8_t> data, const String& textEncodin
     return decodeBuffer(data, textEncodingName, result);
 }
 
-bool sharedBufferContent(RefPtr<FragmentedSharedBuffer>&& buffer, const String& textEncodingName, bool withBase64Encode, String* result)
+bool sharedBufferContent(RefPtr<FragmentedSharedBuffer>&& bufferMoveIn, const String& textEncodingName, bool withBase64Encode, String* result)
 {
+    const RefPtr buffer = WTF::move(bufferMoveIn);
     return dataContent(buffer ? buffer->makeContiguous()->span() : std::span<const uint8_t> { }, textEncodingName, withBase64Encode, result);
 }
 
@@ -376,6 +377,7 @@ Inspector::ResourceType inspectorResourceType(CachedResource::Type type)
     case CachedResource::Type::Script:
         return ResourceType::Script;
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
         return ResourceType::Document;
     case CachedResource::Type::Beacon:
         return ResourceType::Beacon;
@@ -562,7 +564,7 @@ Ref<Inspector::Protocol::Network::Headers> buildObjectForHeaders(const HTTPHeade
     auto headersValue = Inspector::Protocol::Network::Headers::create().release();
     auto headersObject = headersValue->asObject();
     for (const auto& header : headers)
-        headersObject->setString(header.key, header.value);
+        headersObject->setString(header.key.impl(), header.value.impl());
     return headersValue;
 }
 
@@ -672,13 +674,13 @@ Ref<Inspector::Protocol::Security::Security> buildObjectForSecurity(const Certif
 
         auto dnsNamesPayload = JSON::ArrayOf<String>::create();
         for (auto& dnsName : certificateSummaryInfo.value().dnsNames)
-            dnsNamesPayload->addItem(dnsName);
+            dnsNamesPayload->addItem(dnsName.impl());
         if (dnsNamesPayload->length())
             certificatePayload->setDnsNames(WTF::move(dnsNamesPayload));
 
         auto ipAddressesPayload = JSON::ArrayOf<String>::create();
         for (auto& ipAddress : certificateSummaryInfo.value().ipAddresses)
-            ipAddressesPayload->addItem(ipAddress);
+            ipAddressesPayload->addItem(ipAddress.impl());
         if (ipAddressesPayload->length())
             certificatePayload->setIpAddresses(WTF::move(ipAddressesPayload));
 
@@ -739,7 +741,7 @@ InitiatorData copyInitiatorData(Document* document, const ResourceRequest* resou
         // topCallFrameIsBoundary stays false for the synchronous top level; only the async parent
         // levels mark it, matching ScriptCallStack::buildInspectorObject.
         data.stackTrace.append({ copyCallFrames(stackTrace), stackTrace->truncated(), false });
-        appendAsyncStackTraceLevels(stackTrace->parentStackTrace().get(), data.stackTrace);
+        appendAsyncStackTraceLevels(protect(stackTrace->parentStackTrace()).get(), data.stackTrace);
     } else if (document && document->scriptableDocumentParser()) {
         data.type = InitiatorType::Parser;
         data.parserURL = document->url().string();

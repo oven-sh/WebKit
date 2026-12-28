@@ -52,9 +52,9 @@ ParenContext::beginOffset() | a type of the generator, which only generated code
 ParenContext::matchAmountOffset() | a type of the generator, which only generated code reads
 ParenContext::nextOffset() | a type of the generator, which only generated code reads
 ParenContext::returnAddressOffset() | a type of the generator, which only generated code reads
+Entry::offsetOfEncodedOffset() | an entry of MegamorphicCache, which only code of the JITs reads
 Entry::offsetOfEpoch() | an entry of MegamorphicCache, which only code of the JITs reads
 Entry::offsetOfHolder() | an entry of MegamorphicCache, which only code of the JITs reads
-Entry::offsetOfOffset() | an entry of MegamorphicCache, which only code of the JITs reads
 Entry::offsetOfStructureID() | an entry of MegamorphicCache, which only code of the JITs reads
 Entry::offsetOfUid() | an entry of MegamorphicCache, which only code of the JITs reads
 MarkedSpace::s_sizeClassForSizeStep | a table of the process; code for an image has MarkedSpace::sizeClassesFor()

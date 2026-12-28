@@ -32,11 +32,15 @@
 
 namespace WebCore {
 
+class Document;
+
 namespace Layout {
 class Box;
 }
 
 namespace Style {
+
+class Image;
 
 class ComputedStyle final : public ComputedStyleProperties {
 public:
@@ -145,6 +149,7 @@ public:
     LayoutBoxExtent borderImageOutsets(float deviceScaleFactor) const;
     LayoutBoxExtent maskBorderOutsets(float deviceScaleFactor) const;
     inline bool hasBorderImageOutsets() const;
+    NODELETE Image* contentReplacementImage(const Document&) const; // The image that `content` replaces this element with, if any.
 
     // MARK: - Used Values
 
@@ -175,8 +180,6 @@ public:
 
     inline bool hasBackground() const;
     inline bool hasBorderShape() const;
-    // True if the border box is clipped to something other than a rect: border-radius or border-shape.
-    inline bool hasBorderRadiusOrBorderShape() const;
     inline bool hasInlineColumnAxis() const;
     inline bool hasMarkers() const;
     inline bool hasMask() const;
@@ -192,6 +195,9 @@ public:
     inline bool hasStaticInlinePosition(bool horizontal) const;
     inline bool hasStaticBlockPosition(bool horizontal) const;
     inline bool hasOutOfFlowPosition() const;
+    inline bool insetsAffectPageLayout() const;
+    inline bool insetsConstrainLogicalWidth() const;
+    inline bool insetsConstrainLogicalHeight() const;
     inline bool hasInFlowPosition() const;
     inline bool hasViewportConstrainedPosition() const;
 
@@ -249,6 +255,7 @@ LineWidth effectiveOutlineWidth(const ComputedStyle&);
 WEBCORE_EXPORT UsedOutlineOffset effectiveOutlineOffset(const ComputedStyle&);
 // How far the outline reaches outside the border box.
 float effectiveOutlineSize(const ComputedStyle&, ZoomFactor, float deviceScaleFactor);
+NODELETE Visibility effectiveVisibility(const ComputedStyle&);
 
 } // namespace Style
 } // namespace WebCore

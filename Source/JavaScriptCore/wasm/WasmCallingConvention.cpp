@@ -36,53 +36,52 @@ namespace JSC::Wasm {
 
 const JSCallingConvention& jsCallingConvention()
 {
-    static LazyNeverDestroyed<JSCallingConvention> staticJSCallingConvention;
-    static std::once_flag staticJSCCallingConventionFlag;
-    std::call_once(staticJSCCallingConventionFlag, [] () {
-        staticJSCallingConvention.construct(Vector<GPRReg>(), Vector<FPRReg>(), GPRInfo::returnValueGPR, RegisterSet::calleeSaveRegisters());
-    });
+    static NeverDestroyed<JSCallingConvention> staticJSCallingConvention(Vector<GPRReg>(), Vector<FPRReg>(), GPRInfo::returnValueGPR, RegisterSet::calleeSaveRegisters());
 
     return staticJSCallingConvention;
 }
 
 const WasmCallingConvention& wasmCallingConvention()
 {
-    static LazyNeverDestroyed<WasmCallingConvention> staticWasmCallingConvention;
-    static std::once_flag staticWasmCallingConventionFlag;
-    std::call_once(staticWasmCallingConventionFlag, [] () {
-        // One value per GPR.
-        constexpr unsigned numberOfArgumentGPRs = GPRInfo::numberOfArgumentRegisters;
-        Vector<GPRReg> gprArgumentRegisters(numberOfArgumentGPRs);
-        for (unsigned i = 0; i < numberOfArgumentGPRs; ++i)
-            gprArgumentRegisters[i] = GPRInfo::toArgumentRegister(i);
+    static NeverDestroyed<WasmCallingConvention> staticWasmCallingConvention(
+        [] {
+            // One value per GPR.
+            constexpr unsigned numberOfArgumentGPRs = GPRInfo::numberOfArgumentRegisters;
+            Vector<GPRReg> gprArgumentRegisters(numberOfArgumentGPRs);
+            for (unsigned i = 0; i < numberOfArgumentGPRs; ++i)
+                gprArgumentRegisters[i] = GPRInfo::toArgumentRegister(i);
+            return gprArgumentRegisters;
+        }(),
+        [] {
+            Vector<FPRReg> fprArgumentRegisters(FPRInfo::numberOfArgumentRegisters);
+            for (unsigned i = 0; i < FPRInfo::numberOfArgumentRegisters; ++i)
+                fprArgumentRegisters[i] = FPRInfo::toArgumentRegister(i);
+            return fprArgumentRegisters;
+        }(),
+        [] {
+            RegisterSet scratch = RegisterSet::allGPRs();
+            scratch.exclude(RegisterSet::vmCalleeSaveRegisters().includeWholeRegisterWidth());
+            scratch.exclude(RegisterSet::macroClobberedGPRs());
+            scratch.exclude(RegisterSet::reservedHardwareRegisters(layoutOfThisRuntime));
+            scratch.exclude(RegisterSet::stackRegisters());
+            for (unsigned i = 0; i < GPRInfo::numberOfArgumentRegisters; ++i)
+                scratch.remove(GPRInfo::toArgumentRegister(i));
 
-        Vector<FPRReg> fprArgumentRegisters(FPRInfo::numberOfArgumentRegisters);
-        for (unsigned i = 0; i < FPRInfo::numberOfArgumentRegisters; ++i)
-            fprArgumentRegisters[i] = FPRInfo::toArgumentRegister(i);
+            Vector<GPRReg> scratchGPRs;
+            for (Reg reg : scratch)
+                scratchGPRs.append(reg.gpr());
 
-        RegisterSet scratch = RegisterSet::allGPRs();
-        scratch.exclude(RegisterSet::vmCalleeSaveRegisters().includeWholeRegisterWidth());
-        scratch.exclude(RegisterSet::macroClobberedGPRs());
-        scratch.exclude(RegisterSet::reservedHardwareRegisters(layoutOfThisRuntime));
-        scratch.exclude(RegisterSet::stackRegisters());
-        for (GPRReg gpr : gprArgumentRegisters) {
-            scratch.remove(gpr);
-        }
-
-        Vector<GPRReg> scratchGPRs;
-        for (Reg reg : scratch)
-            scratchGPRs.append(reg.gpr());
-
-        // Need at least one JSValue and an additional GPR
-        RELEASE_ASSERT(scratchGPRs.size() >= 2);
-        // The list serves every operating system that we compile for, and they differ in the registers they reserve.
-        scratchGPRs.shrink(2);
+            // Need at least one JSValue and an additional GPR
+            RELEASE_ASSERT(scratchGPRs.size() >= 2);
+            // The list serves every operating system that we compile for, and they differ in the registers they reserve.
+            scratchGPRs.shrink(2);
 #if CPU(ARM64)
-        RELEASE_ASSERT(!scratchGPRs.contains(ARM64Registers::x18));
+            RELEASE_ASSERT(!scratchGPRs.contains(ARM64Registers::x18));
 #endif
 
-        staticWasmCallingConvention.construct(WTF::move(gprArgumentRegisters), WTF::move(fprArgumentRegisters), WTF::move(scratchGPRs), RegisterSet::calleeSaveRegisters());
-    });
+            return scratchGPRs;
+        }(),
+        RegisterSet::calleeSaveRegisters());
 
     return staticWasmCallingConvention;
 }

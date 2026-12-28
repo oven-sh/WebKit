@@ -1,7 +1,6 @@
 set(_webkit_c_api_headers
     Shared/API/c/WKArray.h
     Shared/API/c/WKBase.h
-    Shared/API/c/WKCertificateInfo.h
     Shared/API/c/WKContextMenuItem.h
     Shared/API/c/WKContextMenuItemTypes.h
     Shared/API/c/WKData.h
@@ -67,7 +66,6 @@ set(_webkit_c_api_headers
     UIProcess/API/C/WKNativeEvent.h
     UIProcess/API/C/WKNavigationActionRef.h
     UIProcess/API/C/WKNavigationDataRef.h
-    UIProcess/API/C/WKNavigationRef.h
     UIProcess/API/C/WKNavigationResponseRef.h
     UIProcess/API/C/WKNotification.h
     UIProcess/API/C/WKNotificationManager.h
@@ -83,7 +81,6 @@ set(_webkit_c_api_headers
     UIProcess/API/C/WKPageFindMatchesClient.h
     UIProcess/API/C/WKPageFormClient.h
     UIProcess/API/C/WKPageFullScreenClient.h
-    UIProcess/API/C/WKPageGroup.h
     UIProcess/API/C/WKPageInjectedBundleClient.h
     UIProcess/API/C/WKPageLoaderClient.h
     UIProcess/API/C/WKPageNavigationClient.h
@@ -112,23 +109,18 @@ set(_webkit_c_api_headers
     UIProcess/API/C/WKWebsiteDataStoreConfigurationRef.h
     UIProcess/API/C/WKWebsiteDataStoreRef.h
     UIProcess/API/C/WKWebsitePolicies.h
-    UIProcess/API/C/WKWindowFeaturesRef.h
     UIProcess/API/C/WebKit2_C.h
 
     UIProcess/API/cpp/WKCast.h
     UIProcess/API/cpp/WKRetainPtr.h
 
     WebProcess/InjectedBundle/API/c/WKBundle.h
-    WebProcess/InjectedBundle/API/c/WKBundleBackForwardList.h
-    WebProcess/InjectedBundle/API/c/WKBundleBackForwardListItem.h
     WebProcess/InjectedBundle/API/c/WKBundleDOMWindowExtension.h
-    WebProcess/InjectedBundle/API/c/WKBundleFileHandleRef.h
     WebProcess/InjectedBundle/API/c/WKBundleFrame.h
     WebProcess/InjectedBundle/API/c/WKBundleFramePrivate.h
     WebProcess/InjectedBundle/API/c/WKBundleHitTestResult.h
     WebProcess/InjectedBundle/API/c/WKBundleInitialize.h
     WebProcess/InjectedBundle/API/c/WKBundleNavigationAction.h
-    WebProcess/InjectedBundle/API/c/WKBundleNavigationActionPrivate.h
     WebProcess/InjectedBundle/API/c/WKBundleNodeHandle.h
     WebProcess/InjectedBundle/API/c/WKBundleNodeHandlePrivate.h
     WebProcess/InjectedBundle/API/c/WKBundlePage.h
@@ -162,6 +154,7 @@ if (APPLE)
 list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
     Shared/API/Cocoa/WKDataDetectorTypes.h
     Shared/API/Cocoa/WKFoundation.h
+    Shared/API/Cocoa/WKSecurityOrigin.h
     Shared/API/Cocoa/WebKit.apinotes
     Shared/API/Cocoa/WebKit.h
 
@@ -200,7 +193,6 @@ list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/WKScriptMessage.h
     UIProcess/API/Cocoa/WKScriptMessageHandler.h
     UIProcess/API/Cocoa/WKScriptMessageHandlerWithReply.h
-    UIProcess/API/Cocoa/WKSecurityOrigin.h
     UIProcess/API/Cocoa/WKSnapshotConfiguration.h
     UIProcess/API/Cocoa/WKUIDelegate.h
     UIProcess/API/Cocoa/WKURLSchemeHandler.h
@@ -244,11 +236,11 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     Shared/API/Cocoa/WKBrowsingContextHandlePrivate.h
     Shared/API/Cocoa/WKDragDestinationAction.h
     Shared/API/Cocoa/WKMain.h
+    Shared/API/Cocoa/WKSecurityOriginPrivate.h
     Shared/API/Cocoa/WebKitPrivate.h
+    Shared/API/Cocoa/_WKErrorRecoveryAttempting.h
     Shared/API/Cocoa/_WKFrameHandle.h
-    Shared/API/Cocoa/_WKHitTestResult.h
     Shared/API/Cocoa/_WKNSFileManagerExtras.h
-    Shared/API/Cocoa/_WKNSWindowExtras.h
     Shared/API/Cocoa/_WKRemoteObjectInterface.h
     Shared/API/Cocoa/_WKRemoteObjectRegistry.h
     Shared/API/Cocoa/_WKRenderingProgressEvents.h
@@ -257,8 +249,6 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     Shared/API/c/WKActionMenuItemTypes.h
     Shared/API/c/WKActionMenuTypes.h
     Shared/API/c/WKImmediateActionTypes.h
-    Shared/API/c/WKRenderLayer.h
-    Shared/API/c/WKRenderObject.h
     Shared/API/c/WKUserContentURLPattern.h
 
     Shared/API/c/cf/WKErrorCF.h
@@ -277,17 +267,12 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
 
     UIProcess/_WKWebViewPrintFormatter.h
 
-    UIProcess/API/C/WKContextMenuListener.h
-    UIProcess/API/C/WKKeyValueStorageManager.h
-
     UIProcess/API/C/cg/WKIconDatabaseCG.h
 
     UIProcess/API/C/cocoa/WKContextPrivateMac.h
     UIProcess/API/C/cocoa/WKFrameMac.h
     UIProcess/API/C/cocoa/WKNotificationPrivateMac.h
     UIProcess/API/C/cocoa/WKPagePrivateMac.h
-    UIProcess/API/C/cocoa/WKProtectionSpaceNS.h
-    UIProcess/API/C/cocoa/WKWebsiteDataStoreRefPrivateMac.h
     UIProcess/API/C/mac/WKInspectorPrivateMac.h
 
     UIProcess/API/Cocoa/NSAttributedStringPrivate.h
@@ -321,7 +306,6 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/WKOpenPanelParametersPrivate.h
     UIProcess/API/Cocoa/WKPreferencesPrivate.h
     UIProcess/API/Cocoa/WKProcessPoolPrivate.h
-    UIProcess/API/Cocoa/WKSecurityOriginPrivate.h
     UIProcess/API/Cocoa/WKSnapshotConfigurationPrivate.h
     UIProcess/API/Cocoa/WKUIDelegatePrivate.h
     UIProcess/API/Cocoa/WKURLSchemeTaskPrivate.h
@@ -377,7 +361,6 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/_WKDownload.h
     UIProcess/API/Cocoa/_WKDownloadDelegate.h
     UIProcess/API/Cocoa/_WKElementAction.h
-    UIProcess/API/Cocoa/_WKErrorRecoveryAttempting.h
     UIProcess/API/Cocoa/_WKExperimentalFeature.h
     UIProcess/API/Cocoa/_WKFeature.h
     UIProcess/API/Cocoa/_WKFindDelegate.h
@@ -388,6 +371,7 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/_WKFullscreenDelegate.h
     UIProcess/API/Cocoa/_WKGeolocationCoreLocationProvider.h
     UIProcess/API/Cocoa/_WKGeolocationPosition.h
+    UIProcess/API/Cocoa/_WKHitTestResult.h
     UIProcess/API/Cocoa/_WKIconLoadingDelegate.h
     UIProcess/API/Cocoa/_WKInputDelegate.h
     UIProcess/API/Cocoa/_WKInspector.h
@@ -409,6 +393,7 @@ list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS
     UIProcess/API/Cocoa/_WKModalContainerInfo.h
     UIProcess/API/Cocoa/_WKNSStringExtras.h
     UIProcess/API/Cocoa/_WKNSURLExtras.h
+    UIProcess/API/Cocoa/_WKNSWindowExtras.h
     UIProcess/API/Cocoa/_WKNotificationData.h
     UIProcess/API/Cocoa/_WKOverlayScrollbarStyle.h
     UIProcess/API/Cocoa/_WKPageLoadTiming.h
@@ -599,6 +584,8 @@ set(WebKit_PROJECT_HEADERS
 
 if (WEBKIT_SDK_IS_IOS_FAMILY)
 set(_webkit_ios_headers
+    Shared/Cocoa/WebKitSwiftSoftLink.h
+
     UIProcess/Cocoa/AppKitSoftLink.h
     UIProcess/Cocoa/AutomationClient.h
     UIProcess/Cocoa/AutomationSessionClient.h
@@ -655,7 +642,6 @@ set(_webkit_ios_headers
     UIProcess/Cocoa/WKWebViewContentProviderRegistry.h
     UIProcess/Cocoa/WebInspectorPreferenceObserver.h
     UIProcess/Cocoa/WebKitSwiftOverlayMacros.h
-    UIProcess/Cocoa/WebKitSwiftSoftLink.h
     UIProcess/Cocoa/WebPagePreferencesLockdownModeObserver.h
     UIProcess/Cocoa/WebURLSchemeHandlerCocoa.h
     UIProcess/Cocoa/XPCEventHandler.h
@@ -698,6 +684,7 @@ set(_webkit_ios_headers
     UIProcess/ios/WKPickerPresenter.h
     UIProcess/ios/WKPointerInteractionController.h
     UIProcess/ios/WKPortalVolumetricSceneController.h
+    UIProcess/ios/WKQuickboardPresenter.h
     UIProcess/ios/WKScribbleController.h
     UIProcess/ios/WKScrollView.h
     UIProcess/ios/WKScrollViewTrackingTapGestureRecognizer.h
@@ -739,16 +726,19 @@ set(_webkit_ios_headers
     UIProcess/ios/forms/WKSelectMenuListViewController.h
     UIProcess/ios/forms/WKTextInputListViewController.h
     UIProcess/ios/forms/WKTimePickerViewController.h
-
+)
+set(_webkit_ios_private_headers
     ${CMAKE_SOURCE_DIR}/Source/WebKitLegacy/ios/WebCoreSupport/WebSelectionRect.h
     ${CMAKE_SOURCE_DIR}/Source/WebKitLegacy/mac/Misc/WebNSURLExtras.h
     ${CMAKE_SOURCE_DIR}/Source/WebKitLegacy/mac/WebView/WebFeature.h
 )
 # Mac Catalyst's WebKit.framework ships the macOS headers, so the iOS ones are only the project's there.
 if (WEBKIT_SDK_IS_MACCATALYST)
-    list(APPEND WebKit_PROJECT_HEADERS ${_webkit_ios_headers} Platform/spi/ios/UIKitSPI.h)
+    list(APPEND WebKit_PROJECT_HEADERS ${_webkit_ios_headers} ${_webkit_ios_private_headers} Platform/spi/ios/UIKitSPI.h)
 else ()
-    list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS ${_webkit_ios_headers})
+    list(APPEND WebKit_PRIVATE_HEADERS ${_webkit_ios_headers})
+    list(APPEND WebKit_PRIVATE_FRAMEWORK_HEADERS ${_webkit_ios_private_headers})
 endif ()
 unset(_webkit_ios_headers)
+unset(_webkit_ios_private_headers)
 endif ()
