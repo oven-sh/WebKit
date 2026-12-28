@@ -90,7 +90,7 @@ JSC_DEFINE_HOST_FUNCTION(callSymbol, (JSGlobalObject* globalObject, CallFrame* c
     auto value = string->value(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    return JSValue::encode(Symbol::createWithDescription(vm, value->get(), string));
+    return JSValue::encode(Symbol::createWithDescription(vm, *value->get(), string));
 }
 
 JSC_DEFINE_HOST_FUNCTION(constructSymbol, (JSGlobalObject* globalObject, CallFrame* callFrame))

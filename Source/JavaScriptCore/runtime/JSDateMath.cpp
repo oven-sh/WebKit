@@ -419,11 +419,11 @@ PlainGregorianDateTime DateCache::msToUTCGregorianDateTime(double millisecondsFr
     return findGregorianDateTime<TimeType::UTCTime>(millisecondsFromEpoch, useSharedCache);
 }
 
-double DateCache::parseDate(JSGlobalObject* globalObject, VM& vm, const String& date)
+double DateCache::parseDate(JSGlobalObject* globalObject, VM& vm, StringImpl& date)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (date == m_cachedDateString)
+    if (equal(m_cachedDateString.impl(), &date))
         return m_cachedDateStringValue;
 
     auto parseDateImpl = [&](std::span<const Latin1Character> dateString) {
@@ -446,7 +446,7 @@ double DateCache::parseDate(JSGlobalObject* globalObject, VM& vm, const String& 
                 value -= localTimeOffset(static_cast<int64_t>(value), TimeType::LocalTime).offset;
         }
 
-        m_cachedDateString = date;
+        m_cachedDateString = &date;
         m_cachedDateStringValue = value;
         return value;
     };
@@ -460,10 +460,10 @@ double DateCache::parseDate(JSGlobalObject* globalObject, VM& vm, const String& 
     // narrowNoBreakSpace that ICU >= 72 emits from toLocaleString. Both parsers below scan the
     // UTF-8 encoding one byte at a time, so fold all of those into ASCII spaces here. Line
     // terminators (LS/PS) are intentionally left alone so they continue to reject, matching V8.
-    String updatedString = date;
+    String updatedString { &date };
     if (!isASCII) {
         if (date.is8Bit())
-            updatedString = makeStringByReplacingAll(date, noBreakSpace, space);
+            updatedString = makeStringByReplacingAll(updatedString, noBreakSpace, space);
         else {
             auto characters = date.span16();
             std::span<char16_t> buffer;

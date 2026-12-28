@@ -55,7 +55,7 @@ Symbol::Symbol(VM& vm, SymbolImpl& uid)
 {
 }
 
-Symbol::Symbol(VM& vm, const String& string, JSString* description)
+Symbol::Symbol(VM& vm, StringImpl& string, JSString* description)
     : Base(vm, vm.symbolStructure.get())
     , m_privateName(PrivateName::Description, string)
     , m_description(description, WriteBarrierEarlyInit)
@@ -169,7 +169,7 @@ Symbol* Symbol::createWithDescription(VM& vm, const String& description)
     return symbol;
 }
 
-Symbol* Symbol::createWithDescription(VM& vm, const String& description, JSString* string)
+Symbol* Symbol::createWithDescription(VM& vm, StringImpl& description, JSString* string)
 {
     Symbol* symbol = new (NotNull, allocateCell<Symbol>(vm)) Symbol(vm, description, string);
     symbol->finishCreation(vm);
