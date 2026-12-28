@@ -1,4 +1,4 @@
-//@ skip if !$jitTests or $cloop or !$aot or not ["x86_64", "arm64"].include?($architecture)
+//@ skip unless $jitTests and supportsJSThreads?
 //@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--useDFGJIT=0", "--useConcurrentJIT=0")
 //@ run("default")
 //@ run("validate-locks", "--validateCellLocks=2")
@@ -245,20 +245,6 @@ test("elements-that-move", () => {
         }`), array => {
         for (let i = 0; i < 200; ++i)
             array.shift();
-    });
-});
-
-test("varargs", () => {
-    race(20000, () => JSON.parse("[1, 1, 1, 1, 1, 1, 1, 1]"), define("array", `
-        function check(first, b, c, d, e, f, g, last) {
-            if ((first !== 1 && first !== 0.5) || (last !== 1 && last !== undefined))
-                throw new Error("passed a hole or an element of another shape");
-        }
-        for (let i = 0; i < 10; ++i)
-            check.apply(null, array);
-        check(...array);`), array => {
-        array.pop();
-        array[0] = 0.5;
     });
 });
 

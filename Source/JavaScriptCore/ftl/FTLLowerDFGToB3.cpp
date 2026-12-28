@@ -253,6 +253,7 @@ public:
             }
 
             const unsigned exitFrameSize = m_graph.requiredRegisterCountForExit() * sizeof(Register);
+            const bool pollsInPrologue = m_graph.pollsInPrologue();
             VM* vm = &this->vm();
 
             Ref<B3::Air::PrologueGenerator> mainPrologueGenerator = createSharedTask<B3::Air::PrologueGeneratorFunction>(
@@ -270,9 +271,13 @@ public:
 
                     jit.jitAssertCodeBlockOnCallFrameWithType(scratch, JITType::FTLJIT);
 
-                    jit.addPtr(CCallHelpers::TrustedImm32(-maxFrameSize), GPRInfo::callFrameRegister, scratch);
-                    auto stackOverflow = jit.branchPtr(CCallHelpers::GreaterThan, CCallHelpers::AbsoluteAddress(vm->addressOfSoftStackLimit()), scratch);
-                    stackOverflow.linkThunk(CodeLocationLabel(vm->getCTIStub(CommonJITThunkID::ThrowStackOverflowAtPrologue).retaggedCode<NoPtrTag>()), &jit);
+                    if (pollsInPrologue)
+                        jit.emitStackCheckAndPoll(*vm, maxFrameSize);
+                    else {
+                        jit.addPtr(CCallHelpers::TrustedImm32(-maxFrameSize), GPRInfo::callFrameRegister, scratch);
+                        auto stackOverflow = jit.branchPtr(CCallHelpers::GreaterThan, CCallHelpers::AbsoluteAddress(vm->addressOfSoftStackLimit()), scratch);
+                        stackOverflow.linkThunk(CodeLocationLabel(vm->getCTIStub(CommonJITThunkID::ThrowStackOverflowAtPrologue).retaggedCode<NoPtrTag>()), &jit);
+                    }
 
                     if (ftlFrameSize)
                         jit.subPtr(CCallHelpers::TrustedImm32(ftlFrameSize), CCallHelpers::stackPointerRegister);

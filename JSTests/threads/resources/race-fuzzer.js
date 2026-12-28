@@ -5,6 +5,9 @@
 //
 // A round is a function of its seed, the last one printed. Pass that seed with `rounds: 1, repeat: 1e3` to run it again.
 //
+// With a `tier`, as $vm.currentTier() numbers it, each thread first tries to get the operations there on objects of its own, and
+// they run in short loops. That needs low thresholds. The result says how many racing operations began in each tier.
+//
 // In the texts below x is the object that the threads race on and y is the one before it. V() is some value, P() a primitive,
 // K() a key, I() an index, N(n) a number below n, and F a callback that may run another operation. $K and $I are chosen once.
 // $M calls some method of x.
@@ -630,9 +633,11 @@ const fuzzRaces = (() => {
         };
     }
 
-    function compile(realm, text)
+    function compile(realm, text, isHot)
     {
-        return realm.eval(`((x, y, { V, P, K, I, N, F, S, Stamp, check, same, globalNames }) => ${text})`);
+        if (isHot)
+            text = `{ let outcome; for (let turns = enter($vm.currentTier()); turns--;) ${text.startsWith("{") ? text : `outcome = (${text});`} return outcome; }`;
+        return realm.eval(`((x, y, { V, P, K, I, N, F, S, Stamp, check, same, globalNames, enter }) => ${text})`);
     }
 
     const membersOf = holder => Object.getOwnPropertyNames(holder).filter(name => /^[a-z]\w*$/i.test(name) && !/^(constructor|wait|waitAsync|compile|instantiate)$/.test(name));
@@ -684,7 +689,7 @@ const fuzzRaces = (() => {
         })();
     }
 
-    function runRound(seed, kindNames, iterations, log)
+    function runRound(seed, kindNames, iterations, log, tier, operationsByTier)
     {
         const random = randomFrom(seed);
         const pick = list => list[random(list.length)];
@@ -731,7 +736,11 @@ const fuzzRaces = (() => {
                 }
             };
             const same = (a, b) => a === b || shared.isCutShort || fail(`${String(a)} is not ${String(b)}`);
-            const context = { V, P, K: () => keys[N(keys.length)], I, N, F, S, Stamp, check, same, globalNames, refuel() { fuel = 2; } };
+            const enter = tier => {
+                context.entries[tier]++;
+                return N(2) ? 1 : 3;
+            };
+            const context = { V, P, K: () => keys[N(keys.length)], I, N, F, S, Stamp, check, same, globalNames, enter, entries: [0, 0, 0, 0], refuel() { fuel = 2; } };
             return context;
         }
 
@@ -766,7 +775,7 @@ const fuzzRaces = (() => {
         });
         if (!random(6))
             texts.push(pick(onEverything));
-        operations = texts.map(text => compile(realm, text));
+        operations = texts.map(text => compile(realm, text, tier > 0));
         const lifetime = pick([2, 4, 12, 40]);
 
         // Only one thread stores into a lane. Each mark says which one, and is greater than the one before.
@@ -814,11 +823,24 @@ const fuzzRaces = (() => {
         const stepOfTermination = mayCutShort && globalThis.$vm && !random(8) ? random(iterations >> 2) : -1;
         shared.isCutShort = overflowsStack || stepOfTermination >= 0;
 
+        function warmUp(operation, context)
+        {
+            const deadline = Date.now() + 500;
+            for (let i = 0; i < 2000 && !context.entries.slice(tier).some(Boolean) && Date.now() < deadline; ++i) {
+                try {
+                    operation(make(context), make(context), context);
+                } catch { }
+            }
+            context.entries.fill(0);
+        }
+
         const gate = { waiting: count };
         function run(index)
         {
             const N = randomFrom(seed * 8 + index + 1);
             const context = contextFor(N);
+            if (tier)
+                operations.forEach(operation => warmUp(operation, context));
             if (Atomics.sub(gate, "waiting", 1) === 1)
                 Atomics.notify(gate, "waiting");
             for (let waiting; waiting = Atomics.load(gate, "waiting");)
@@ -853,6 +875,7 @@ const fuzzRaces = (() => {
                     }
                 } catch { }
             }
+            context.entries.forEach((entries, tier) => Atomics.add(operationsByTier, tier, entries));
         }
         const threads = Array.from({ length: count - 1 }, (_, index) => new Thread(run, index + 1));
         run(0);
@@ -879,9 +902,11 @@ const fuzzRaces = (() => {
             throw new Error(`${shared.failure}: ${description}`);
     }
 
-    return function fuzzRaces({ seed = 1, rounds = 100, repeat = 1, iterations = 400, only = Object.keys(kinds), verbose = false } = { })
+    return function fuzzRaces({ seed = 1, rounds = 100, repeat = 1, iterations = 400, only = Object.keys(kinds), verbose = false, tier = 0 } = { })
     {
+        const operationsByTier = [0, 0, 0, 0];
         for (let i = 0; i < rounds * repeat; ++i)
-            runRound(seed + i % rounds, only, iterations, verbose && i < rounds ? printErr : () => { });
+            runRound(seed + i % rounds, only, iterations, verbose && i < rounds ? printErr : () => { }, tier, operationsByTier);
+        return operationsByTier;
     };
 })();
