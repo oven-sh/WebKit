@@ -10,8 +10,11 @@
 #include <dawn/dawn_proc_table.h>
 #include <stdint.h>
 #include <webgpu/webgpu.h>
+#include <atomic>
 #include <climits>
+#include <unordered_map>
 
+#include "common/span.h"
 #include "libANGLE/Caps.h"
 #include "libANGLE/Error.h"
 #include "libANGLE/angletypes.h"
@@ -235,6 +238,61 @@ class WrapperBase
 ANGLE_WGPU_OBJECTS_X(ANGLE_DECLARE_WGPU_OBJECT_WRAPPER)
 #undef ANGLE_DECLARE_WGPU_OBJECT_WRAPPER
 
+// A range of a buffer. Holds a reference to the buffer.
+class BufferSlice
+{
+  public:
+    BufferSlice()                               = default;
+    BufferSlice(const BufferSlice &)            = default;
+    BufferSlice(BufferSlice &&)                 = default;
+    BufferSlice &operator=(const BufferSlice &) = default;
+    BufferSlice &operator=(BufferSlice &&)      = default;
+
+    // Slice of the whole buffer.
+    inline BufferSlice(const DawnProcTable *wgpu, const BufferHandle &buffer);
+
+    bool empty() const { return mSize == 0; }
+    const BufferHandle &buffer() const { return mBuffer; }
+    uint64_t size() const { return mSize; }
+    uint64_t offset() const { return mOffset; }
+
+    inline BufferSlice subslice(uint64_t offset, uint64_t size) const;
+    inline BufferSlice subslice(uint64_t offset) const;
+
+  private:
+    inline BufferSlice(const BufferHandle &buffer, uint64_t offset, uint64_t size);
+
+    BufferHandle mBuffer;
+    uint64_t mSize   = 0;
+    uint64_t mOffset = 0;
+};
+
+inline BufferSlice::BufferSlice(const DawnProcTable *wgpu, const BufferHandle &buffer)
+    : mBuffer(buffer), mSize(buffer ? wgpu->bufferGetSize(buffer.get()) : 0), mOffset(0)
+{}
+
+inline BufferSlice::BufferSlice(const BufferHandle &buffer, uint64_t offset, uint64_t size)
+    : mBuffer(buffer), mSize(size), mOffset(offset)
+{}
+
+inline BufferSlice BufferSlice::subslice(uint64_t offset, uint64_t size) const
+{
+    RELEASE_ASSERT(offset <= mSize && size <= mSize - offset);
+    return BufferSlice(mBuffer, mOffset + offset, size);
+}
+
+inline BufferSlice BufferSlice::subslice(uint64_t offset) const
+{
+    RELEASE_ASSERT(offset <= mSize);
+    return BufferSlice(mBuffer, mOffset + offset, mSize - offset);
+}
+
+// Records a copy of `src` to `dst`. The slices must be of the same size.
+void CopyBufferToBuffer(const DawnProcTable *wgpu,
+                        const CommandEncoderHandle &encoder,
+                        const BufferSlice &src,
+                        const BufferSlice &dst);
+
 template <typename T>
 struct ImplTypeHelper;
 
@@ -262,10 +320,6 @@ GetImplType<T> *GetImpl(const T *glObject)
     return GetImplAs<GetImplType<T>>(glObject);
 }
 
-constexpr size_t kUnpackedDepthIndex   = gl::IMPLEMENTATION_MAX_DRAW_BUFFERS;
-constexpr size_t kUnpackedStencilIndex = gl::IMPLEMENTATION_MAX_DRAW_BUFFERS + 1;
-constexpr uint32_t kUnpackedColorBuffersMask =
-    angle::BitMask<uint32_t>(gl::IMPLEMENTATION_MAX_DRAW_BUFFERS);
 // WebGPU image level index.
 using LevelIndex = gl::LevelIndexWrapper<uint32_t>;
 
@@ -334,6 +388,9 @@ enum class RenderPassClosureReason
     OcclusionQueryBegin,
     OcclusionQueryResult,
     BufferUpdate,
+    BufferCopy,
+    BufferReadback,
+    StagedClear,
 
     InvalidEnum,
     EnumCount = InvalidEnum,
@@ -342,63 +399,15 @@ enum class RenderPassClosureReason
 struct ClearValues
 {
     gl::ColorF clearColor;
-    uint32_t depthSlice;
     float depthValue;
     uint32_t stencilValue;
-};
-
-class ClearValuesArray final
-{
-  public:
-    ClearValuesArray();
-    ~ClearValuesArray();
-
-    ClearValuesArray(const ClearValuesArray &other);
-    ClearValuesArray &operator=(const ClearValuesArray &rhs);
-
-    void store(uint32_t index, const ClearValues &clearValues);
-
-    gl::DrawBufferMask getColorMask() const;
-    void reset()
-    {
-        mValues.fill({});
-        mEnabled.reset();
-    }
-    void reset(size_t index)
-    {
-        mValues[index] = {};
-        mEnabled.reset(index);
-    }
-    void resetDepth()
-    {
-        mValues[kUnpackedDepthIndex] = {};
-        mEnabled.reset(kUnpackedDepthIndex);
-    }
-    void resetStencil()
-    {
-        mValues[kUnpackedStencilIndex] = {};
-        mEnabled.reset(kUnpackedStencilIndex);
-    }
-    const ClearValues &operator[](size_t index) const { return mValues[index]; }
-
-    bool empty() const { return mEnabled.none(); }
-    bool any() const { return mEnabled.any(); }
-
-    bool test(size_t index) const { return mEnabled.test(index); }
-
-    float getDepthValue() const { return mValues[kUnpackedDepthIndex].depthValue; }
-    uint32_t getStencilValue() const { return mValues[kUnpackedStencilIndex].stencilValue; }
-    bool hasDepth() const { return mEnabled.test(kUnpackedDepthIndex); }
-    bool hasStencil() const { return mEnabled.test(kUnpackedStencilIndex); }
-
-  private:
-    gl::AttachmentArray<ClearValues> mValues;
-    gl::AttachmentsMask mEnabled;
 };
 
 struct PackedRenderPassColorAttachment
 {
     TextureViewHandle view;
+    // The single-sampled view that the multisampled view resolves into at the end of the pass.
+    TextureViewHandle resolveTarget;
     uint32_t depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
     WGPULoadOp loadOp   = WGPULoadOp_Undefined;
     WGPUStoreOp storeOp = WGPUStoreOp_Undefined;
@@ -433,13 +442,148 @@ struct PackedRenderPassDescriptor
 bool operator==(const PackedRenderPassDescriptor &a, const PackedRenderPassDescriptor &b);
 bool operator!=(const PackedRenderPassDescriptor &a, const PackedRenderPassDescriptor &b);
 
+// Whether the render passes have the same attachments, with the same store operations and read-only
+// aspects. Their load operations and clear values may differ.
+bool HaveSameAttachments(const PackedRenderPassDescriptor &a, const PackedRenderPassDescriptor &b);
+// Whether a render pass loads and stores all its attachments, so that without commands it does
+// nothing.
+bool IsLoadStoreOnlyRenderPass(const PackedRenderPassDescriptor &desc);
+
 // The occlusion query set is optional: the occlusion queries of the render pass write to it.
 RenderPassEncoderHandle CreateRenderPass(const DawnProcTable *wgpu,
                                          webgpu::CommandEncoderHandle commandEncoder,
                                          const webgpu::PackedRenderPassDescriptor &desc,
                                          const webgpu::QuerySetHandle &occlusionQuerySet);
 
+// The numbers of the WebGPU objects that the backend creates and of the operations that it records,
+// which GL_AMD_performance_monitor reports in the counter group "webgpu". They count those of all
+// the contexts of the process, since its start.
+#define ANGLE_WGPU_PERF_COUNTERS_X(FN) \
+    FN(bindGroups)                     \
+    FN(bufferWrites)                   \
+    FN(buffers)                        \
+    FN(renderPasses)                   \
+    FN(samplers)                       \
+    FN(submits)                        \
+    FN(textureViews)
+
+struct PerfCounters
+{
+#define ANGLE_DECLARE_WGPU_PERF_COUNTER(COUNTER) std::atomic<uint64_t> COUNTER{0};
+    ANGLE_WGPU_PERF_COUNTERS_X(ANGLE_DECLARE_WGPU_PERF_COUNTER)
+#undef ANGLE_DECLARE_WGPU_PERF_COUNTER
+};
+
+PerfCounters &GetPerfCounters();
+
+// Suballocates the data that the commands of a submission read from a few large buffers, so that
+// data that changes from draw to draw, such as the default uniforms, or the data of the uploads to
+// textures, doesn't need a buffer of its own. The data of an allocation is written with a queue
+// write, which happens before the submission of the commands: with WriteMode::OnFlush, the data of
+// the allocations stays in memory until flush() writes it with a queue write for each buffer, and
+// with WriteMode::Immediate, the user of the pool writes the data of each allocation. The next
+// submission reuses the regions of the buffers: a queue write happens after the submissions before
+// it, so it doesn't change the data that they read.
+class BufferPool : angle::NonCopyable
+{
+  public:
+    enum class WriteMode
+    {
+        OnFlush,
+        Immediate,
+    };
+    // The buffers have the usages |usage| and CopyDst. |blockSize| is the size of the buffers that
+    // the allocations of up to that size share.
+    BufferPool(WGPUBufferUsage usage, size_t blockSize, WriteMode writeMode);
+    ~BufferPool();
+
+    struct Allocation
+    {
+        BufferHandle buffer;
+        // Identifies the buffer among the buffers of all the pools. Another buffer can have the
+        // address of the WGPUBuffer after it is released.
+        uint64_t bufferSerial = 0;
+        uint64_t offset       = 0;
+        // The data of the allocation, which flush() writes to the buffer. Empty with
+        // WriteMode::Immediate.
+        angle::Span<uint8_t> data;
+    };
+    // Allocates |size| bytes at an offset that is a multiple of |alignment|, a power of two.
+    // Returns false if the buffer of the allocation can't be created.
+    bool allocate(const DawnProcTable *wgpu,
+                  const DeviceHandle &device,
+                  size_t size,
+                  size_t alignment,
+                  Allocation *allocationOut);
+    // Writes the data of the allocations to the buffers with WriteMode::OnFlush, for the submission
+    // that follows. The allocations after this are for the next submission.
+    void flush(const DawnProcTable *wgpu, const QueueHandle &queue);
+    // Identifies the submission that the allocations are for, among the submissions of all the
+    // pools.
+    uint64_t getSubmissionSerial() const { return mSubmissionSerial; }
+    void destroy();
+
+  private:
+    struct Block
+    {
+        BufferHandle buffer;
+        uint64_t serial = 0;
+        size_t size     = 0;
+        size_t usedSize = 0;
+        // The data of the allocations with WriteMode::OnFlush.
+        std::vector<uint8_t> data;
+    };
+
+    WGPUBufferUsage mUsage;
+    size_t mBlockSize;
+    WriteMode mWriteMode;
+    std::vector<Block> mBlocks;
+    // The blocks before this one have no room for the allocations.
+    size_t mCurrentBlock = 0;
+    uint64_t mSubmissionSerial;
+};
+
+// The samplers of the sampler descriptors. A sampler is immutable, so the bind groups of the same
+// sampler state share one instead of creating one each.
+class SamplerCache : angle::NonCopyable
+{
+  public:
+    SamplerCache();
+    ~SamplerCache();
+
+    // The sampler of |desc|, whose chained structs and label are not used.
+    SamplerHandle getSampler(const DawnProcTable *wgpu,
+                             const DeviceHandle &device,
+                             const WGPUSamplerDescriptor &desc);
+    void clear() { mSamplers.clear(); }
+
+  private:
+    // The fields of WGPUSamplerDescriptor that a sampler depends on, without padding, so that the
+    // keys are hashed and compared as bytes.
+    struct Key
+    {
+        WGPUAddressMode addressModeU;
+        WGPUAddressMode addressModeV;
+        WGPUAddressMode addressModeW;
+        WGPUFilterMode magFilter;
+        WGPUFilterMode minFilter;
+        WGPUMipmapFilterMode mipmapFilter;
+        float lodMinClamp;
+        float lodMaxClamp;
+        WGPUCompareFunction compare;
+        uint32_t maxAnisotropy;
+
+        bool operator==(const Key &other) const;
+    };
+    struct KeyHash
+    {
+        size_t operator()(const Key &key) const;
+    };
+    std::unordered_map<Key, SamplerHandle, KeyHash> mSamplers;
+};
+
 void GenerateCaps(const WGPULimits &limitWgpu,
+                  bool float32Filterable,
                   gl::Caps *glCaps,
                   gl::TextureCapsMap *glTextureCapsMap,
                   gl::Extensions *glExtensions,
@@ -471,8 +615,14 @@ PackedRenderPassDepthStencilAttachment CreateNewDepthStencilAttachment(
 
 bool IsWgpuError(WGPUWaitStatus waitStatus);
 bool IsWgpuError(WGPUMapAsyncStatus mapAsyncStatus);
+bool IsWgpuError(WGPURequestAdapterStatus requestAdapterStatus);
+bool IsWgpuError(WGPURequestDeviceStatus requestDeviceStatus);
 
 bool IsStripPrimitiveTopology(WGPUPrimitiveTopology topology);
+
+// Whether WebGPU can resolve multisampled textures of the format in a render pass, without the
+// optional features, which the backend doesn't request.
+bool IsResolveSupported(WGPUTextureFormat format);
 
 // Required alignments for buffer sizes and mapping
 constexpr size_t kBufferSizeAlignment         = 4;

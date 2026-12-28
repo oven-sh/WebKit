@@ -46,9 +46,9 @@ public:
 private:
     void frameDetached() final;
     void destroyProvisionalFrame() final;
-    void frameRectDidChange(WebCore::IntRect) final;
+    void frameRectAndZoomDidChange(const WebCore::FrameRectAndZoom&) final;
     void paintContents(WebCore::GraphicsContext&, const WebCore::IntRect&) final;
-    void postMessageToRemote(WebCore::FrameIdentifier source, const WebCore::SecurityOriginData& sourceOrigin, WebCore::FrameIdentifier target, std::optional<WebCore::SecurityOriginData> targetOrigin, const WebCore::MessageWithMessagePorts&, const std::optional<WebCore::UserGestureTokenData>&) final;
+    void postMessageToRemote(WebCore::FrameIdentifier source, const WebCore::SecurityOriginData& sourceOrigin, WebCore::FrameIdentifier target, std::optional<WebCore::SecurityOriginData> targetOrigin, const WebCore::MessageWithMessagePorts&, const std::optional<WebCore::UserGestureTokenData>&, Vector<Vector<WebCore::RemoteMessageCallFrame>>&& senderStackTrace) final;
     void changeLocation(WebCore::FrameLoadRequest&&, std::optional<WebCore::PrivateClickMeasurement>&&) final;
     String renderTreeAsText(size_t baseIndent, OptionSet<WebCore::RenderAsTextFlag>) final;
     String layerTreeAsText(size_t baseIndent, OptionSet<WebCore::LayerTreeAsTextOptions>) final;
@@ -69,11 +69,14 @@ private:
     void setPrinting(bool printing, WebCore::FloatSize pageSize, WebCore::FloatSize originalPageSize, float maximumShrinkRatio, WebCore::AdjustViewSize) final;
     void updateScrollingMode(WebCore::ScrollbarMode scrollingMode) final;
     void reportMixedContentViolation(bool blocked, const URL& target) final;
-    void addResourceTimingFromChild(WebCore::ResourceTiming&&) final;
+    void addResourceTimingFromChild(WebCore::FrameIdentifier childFrameID, WebCore::ResourceTiming&&) final;
     void findFocusableElementDescendingIntoRemoteFrame(WebCore::FocusDirection, const WebCore::FocusEventData&, WebCore::ShouldFocusElement, CompletionHandler<void(WebCore::FoundElementInRemoteFrame)>&&) final;
     void findFocusableElementContinuingFromFrame(WebCore::FocusDirection, WebCore::FrameIdentifier, const WebCore::FocusEventData&, WebCore::ShouldFocusElement) final;
     void scrollRectToVisibleContinuingFromFrame(WebCore::FrameIdentifier, const WebCore::IntRect&, const WebCore::ScrollRectToVisibleOptions&) final;
     void dispatchCrossOriginBeforeUnloadCheck(const WebCore::SecurityOriginData& navigatingFrameOrigin) final;
+    void stopAllLoaders(WebCore::ClearProvisionalItem) final;
+    void dispatchEnqueueHistoryTraversalDelta(int delta) final;
+    void disposeOfForwardNavigationEntriesInParents(WebCore::FrameIdentifier navigatedFrameID, WebCore::BackForwardItemIdentifier) final;
 
     void broadcastFrameTreeSyncDataToOtherProcesses(WebCore::FrameTreeSyncSerializationData&&) final;
 

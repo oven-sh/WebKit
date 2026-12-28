@@ -27,7 +27,6 @@
 #include "FontCascade.h"
 #include "NodeInlines.h"
 #include "RenderBlock.h"
-#include "RenderButton.h"
 #include "RenderObjectDocument.h"
 #include "RenderSVGText.h"
 #include "RenderTable.h"
@@ -95,7 +94,7 @@ static UniqueRef<Style::ComputedStyle> styleForFirstLetter(const RenderElement& 
     // Force inline display (except for floating first-letters).
     firstLetterStyle->setDisplay(firstLetterStyle->floating() != Float::None ? Style::DisplayType::BlockFlow : Style::DisplayType::InlineFlow);
     // CSS2 says first-letter can't be positioned.
-    firstLetterStyle->setPosition(PositionType::Static);
+    firstLetterStyle->setPosition(Style::PositionType::Static);
 
     return firstLetterStyle;
 }
@@ -199,8 +198,6 @@ static unsigned firstLetterLength(StringView text, const AtomString& locale)
 
 static bool supportsFirstLetter(RenderBlock& block)
 {
-    if (is<RenderButton>(block))
-        return true;
     if (!is<RenderBlockFlow>(block))
         return false;
     if (is<RenderSVGText>(block))

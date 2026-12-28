@@ -40,12 +40,13 @@ static void ensureMediaSampleDebugCategoryInitialized()
     });
 }
 
-MediaSampleGStreamer::MediaSampleGStreamer(GRefPtr<GstSample>&& sample, const FloatSize& presentationSize, TrackID trackId)
+MediaSampleGStreamer::MediaSampleGStreamer(GRefPtr<GstSample>&& sample, const FloatSize& presentationSize, TrackID trackId, std::optional<unsigned> appendNumber)
     : m_pts(MediaTime::zeroTime())
     , m_dts(MediaTime::zeroTime())
     , m_duration(MediaTime::zeroTime())
     , m_trackId(trackId)
     , m_presentationSize(presentationSize)
+    , m_appendNumber(appendNumber)
 {
     ensureMediaSampleDebugCategoryInitialized();
     ASSERT(sample);
@@ -117,15 +118,15 @@ void MediaSampleGStreamer::updateSampleTimestamps([[maybe_unused]] const String&
     if (m_pts >= MediaTime::zeroTime())
         newPts = toGstClockTime(m_pts);
     else
-        GST_WARNING("New PTS is negative: %s", makeLossyASCIICString(m_pts.toString()).data());
+        GST_WARNING("New PTS is negative: %s", m_pts.toString());
 
     GstClockTime newDts = 0;
     if (m_dts >= MediaTime::zeroTime())
         newDts = toGstClockTime(m_dts);
     else
-        GST_WARNING("New DTS is negative: %s", makeLossyASCIICString(m_dts.toString()).data());
+        GST_WARNING("New DTS is negative: %s", m_dts.toString());
 
-    GST_TRACE("%s, new PTS: %" GST_TIME_FORMAT " (prev: %" GST_TIME_FORMAT "), new DTS: %" GST_TIME_FORMAT " (prev: %" GST_TIME_FORMAT ")", makeLossyASCIICString(debugMessage).data(),
+    GST_TRACE("%s, new PTS: %" GST_TIME_FORMAT " (prev: %" GST_TIME_FORMAT "), new DTS: %" GST_TIME_FORMAT " (prev: %" GST_TIME_FORMAT ")", debugMessage,
         GST_TIME_ARGS(newPts), GST_TIME_ARGS(GST_BUFFER_PTS(buffer.get())),
         GST_TIME_ARGS(newDts), GST_TIME_ARGS(GST_BUFFER_DTS(buffer.get())));
 
@@ -194,7 +195,7 @@ Ref<MediaSample> MediaSampleGStreamer::createNonDisplayingCopy() const
     sample = adoptGRef(gst_sample_make_writable(sample.leakRef()));
     gst_sample_set_buffer(sample.get(), writableBuffer.get());
 
-    return adoptRef(*new MediaSampleGStreamer(WTF::move(sample), m_presentationSize, m_trackId));
+    return adoptRef(*new MediaSampleGStreamer(WTF::move(sample), m_presentationSize, m_trackId, m_appendNumber));
 }
 
 Ref<MediaSample> MediaSampleGStreamer::createCopyWithAdjustedStartTime(const MediaTime& offset) const
@@ -226,7 +227,7 @@ Ref<MediaSample> MediaSampleGStreamer::createCopyWithAdjustedStartTime(const Med
     newSample = adoptGRef(gst_sample_make_writable(newSample.leakRef()));
     gst_sample_set_buffer(newSample.get(), newBuffer.get());
 
-    Ref copy = adoptRef(*new MediaSampleGStreamer(WTF::move(newSample), m_presentationSize, m_trackId));
+    Ref copy = adoptRef(*new MediaSampleGStreamer(WTF::move(newSample), m_presentationSize, m_trackId, std::nullopt));
     copy->m_flags = m_flags;
     return copy;
 }
@@ -252,7 +253,10 @@ void MediaSampleGStreamer::dump(PrintStream& out) const
     if (flags() & ~(MediaSample::IsSync | MediaSample::IsNonDisplaying | MediaSample::HasAlpha))
         appendFlag("unknown-flag"_s);
 
-    out.print("), trackId(", trackID(), "), presentationSize(", presentationSize().width(), "x", presentationSize().height(), ")}");
+    out.print("), trackId(", trackID(), "), ");
+    if (m_appendNumber.has_value())
+        out.print("append(", m_appendNumber.value(), "), ");
+    out.print("presentationSize(", presentationSize().width(), "x", presentationSize().height(), ")}");
 }
 
 } // namespace WebCore.

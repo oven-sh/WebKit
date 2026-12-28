@@ -31,6 +31,7 @@
 
 #include "config.h"
 #include "MediaSourceRegistry.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(MEDIA_SOURCE)
 
@@ -54,7 +55,7 @@ void MediaSourceRegistry::registerURL(const ScriptExecutionContext& context, con
     ASSERT(&registrable.registry() == this);
     RELEASE_ASSERT(isMainThread());
 
-    auto& urlString = url.string();
+    String urlString = url.string();
     m_urlsPerContext.add(context.identifier(), HashSet<String>()).iterator->value.add(urlString);
 
     Ref source = downcast<MediaSource>(registrable);
@@ -68,7 +69,7 @@ void MediaSourceRegistry::unregisterURL(const URL& url, const SecurityOriginData
     if (!isMainThread())
         return;
 
-    auto& urlString = url.string();
+    String urlString = url.string();
     auto [source, contextIdentifier] = m_mediaSources.take(urlString);
     if (!source)
         return;
@@ -100,7 +101,8 @@ void MediaSourceRegistry::unregisterURLsForContext(const ScriptExecutionContext&
 URLRegistrable* MediaSourceRegistry::lookup(const String& url) const
 {
     RELEASE_ASSERT(isMainThread());
-    if (auto it = m_mediaSources.find(url); it != m_mediaSources.end())
+    Borrow mediaSources { m_mediaSources };
+    if (auto it = mediaSources->find(url); it != mediaSources->end())
         return it->value.first.ptr();
     return nullptr;
 }

@@ -49,7 +49,7 @@ static constexpr std::array<uint8_t, 7> validTagLengths { 32, 64, 96, 104, 112, 
 
 NODELETE static inline bool usagesAreInvalidForCryptoAlgorithmAESGCM(CryptoKeyUsageBitmap usages)
 {
-    return usages & (CryptoKeyUsageSign | CryptoKeyUsageVerify | CryptoKeyUsageDeriveKey | CryptoKeyUsageDeriveBits);
+    return usages & ~(CryptoKeyUsageEncrypt | CryptoKeyUsageDecrypt | CryptoKeyUsageWrapKey | CryptoKeyUsageUnwrapKey);
 }
 
 NODELETE static inline bool tagLengthIsValid(uint8_t tagLength)
@@ -193,12 +193,12 @@ void CryptoAlgorithmAESGCM::importKey(CryptoKeyFormat format, KeyData&& data, co
     callback(*result);
 }
 
-void CryptoAlgorithmAESGCM::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& key, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
+void CryptoAlgorithmAESGCM::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& keyMoveIn, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
 {
     using namespace CryptoAlgorithmAESGCMInternal;
-    const auto& aesKey = downcast<CryptoKeyAES>(key.get());
+    const Ref aesKey = downcast<CryptoKeyAES>(WTF::move(keyMoveIn));
 
-    if (aesKey.key().isEmpty()) {
+    if (aesKey->key().isEmpty()) {
         exceptionCallback(ExceptionCode::OperationError);
         return;
     }
@@ -206,11 +206,11 @@ void CryptoAlgorithmAESGCM::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& k
     KeyData result;
     switch (format) {
     case CryptoKeyFormat::Raw:
-        result = Vector<uint8_t>(aesKey.key());
+        result = Vector<uint8_t>(aesKey->key());
         break;
     case CryptoKeyFormat::Jwk: {
-        JsonWebKey jwk = aesKey.exportJwk();
-        switch (aesKey.key().size() * 8) {
+        JsonWebKey jwk = aesKey->exportJwk();
+        switch (aesKey->key().size() * 8) {
         case CryptoKeyAES::s_length128:
             jwk.alg = String(ALG128);
             break;

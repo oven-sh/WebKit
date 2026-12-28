@@ -97,7 +97,7 @@ SourceBufferPrivateAVFObjC::SourceBufferPrivateAVFObjC(MediaSourcePrivateAVFObjC
 {
     ALWAYS_LOG(LOGIDENTIFIER);
 
-    configureParser(m_parser);
+    configureParser(protect(m_parser));
 }
 
 SourceBufferPrivateAVFObjC::~SourceBufferPrivateAVFObjC()
@@ -217,7 +217,7 @@ bool SourceBufferPrivateAVFObjC::precheckInitializationSegment(const Initializat
     assertIsCurrent(m_dispatcher.get());
     ALWAYS_LOG(LOGIDENTIFIER);
 
-    Vector<WebCore::ContentType> mediaContentTypesRequiringHardwareSupport;
+    Vector<WebCore::MIMEType> mediaContentTypesRequiringHardwareSupport;
     // FIXME: shouldCheckHardwareSupport to be called on main thread. Make precheckInitialisationSegment async?
     callOnMainThreadAndWait([&] {
         RefPtr player = this->player();
@@ -355,8 +355,9 @@ void SourceBufferPrivateAVFObjC::processFormatDescriptionForTrackId(Ref<TrackInf
     }
 }
 
-void SourceBufferPrivateAVFObjC::didProvideContentKeyRequestInitializationDataForTrackID(Ref<SharedBuffer>&& initData, TrackID trackID)
+void SourceBufferPrivateAVFObjC::didProvideContentKeyRequestInitializationDataForTrackID(Ref<SharedBuffer>&& initDataMoveIn, TrackID trackID)
 {
+    Ref initData = WTF::move(initDataMoveIn);
     assertIsCurrent(m_dispatcher.get());
 
     RefPtr mediaSource = downcast<MediaSourcePrivateAVFObjC>(m_mediaSource.get());
@@ -676,8 +677,9 @@ void SourceBufferPrivateAVFObjC::enqueueSample(Ref<MediaSample>&& sample, TrackI
     enqueueSample(downcast<MediaSampleAVFObjC>(WTF::move(sample)), trackId);
 }
 
-void SourceBufferPrivateAVFObjC::enqueueSample(Ref<MediaSampleAVFObjC>&& sample, TrackID trackId)
+void SourceBufferPrivateAVFObjC::enqueueSample(Ref<MediaSampleAVFObjC>&& sampleMoveIn, TrackID trackId)
 {
+    const Ref sample = WTF::move(sampleMoveIn);
     auto logSiteIdentifier = LOGIDENTIFIER;
     DEBUG_LOG(logSiteIdentifier, "track ID = ", trackId, ", sample = ", sample.get());
 
@@ -738,18 +740,18 @@ void SourceBufferPrivateAVFObjC::setMinimumUpcomingPresentationTime(TrackID trac
         protect(renderer())->expectMinimumUpcomingPresentationTime(presentationTime);
 }
 
-bool SourceBufferPrivateAVFObjC::canSwitchToType(const ContentType& contentType)
+bool SourceBufferPrivateAVFObjC::canSwitchToType(const MIMEType& mimeType)
 {
     ASSERT(isOnCreationThread());
-    ALWAYS_LOG(LOGIDENTIFIER, contentType);
+    ALWAYS_LOG(LOGIDENTIFIER, mimeType);
 
     MediaEngineSupportParameters parameters {
         .platformType = PlatformMediaDecodingType::MediaSource,
-        .type = contentType
+        .type = mimeType
     };
     if (MediaPlayerPrivateMediaSourceAVFObjC::supportsTypeAndCodecs(parameters) == MediaPlayer::SupportsType::IsNotSupported)
         return false;
-    RefPtr parser = SourceBufferParser::create(contentType, m_configuration);
+    RefPtr parser = SourceBufferParser::create(mimeType, m_configuration);
     if (!parser)
         return false;
     ensureWeakOnDispatcher([parser = parser.releaseNonNull()](auto& buffer) mutable {

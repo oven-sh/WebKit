@@ -8,9 +8,12 @@
 //
 
 #include "libANGLE/renderer/vulkan/UtilsVk.h"
-#include "common/unsafe_buffers.h"
 
+#include <array>
+
+#include "common/span.h"
 #include "common/spirv/spirv_instruction_builder_autogen.h"
+#include "common/unsafe_buffers.h"
 
 #include "libANGLE/renderer/vulkan/ContextVk.h"
 #include "libANGLE/renderer/vulkan/FramebufferVk.h"
@@ -1811,8 +1814,7 @@ void UtilsVk::destroy(ContextVk *contextVk)
 
 angle::Result UtilsVk::ensureResourcesInitialized(ContextVk *contextVk,
                                                   Function function,
-                                                  VkDescriptorPoolSize *setSizes,
-                                                  size_t setSizesCount,
+                                                  angle::Span<const VkDescriptorPoolSize> setSizes,
                                                   size_t pushConstantsSize)
 {
     vk::DescriptorSetLayoutDesc descriptorSetDesc;
@@ -1821,11 +1823,10 @@ angle::Result UtilsVk::ensureResourcesInitialized(ContextVk *contextVk,
         isCompute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
 
     uint32_t currentBinding = 0;
-    for (size_t i = 0; i < setSizesCount; ++i)
+    for (const VkDescriptorPoolSize &setSize : setSizes)
     {
-        descriptorSetDesc.addBinding(currentBinding, ANGLE_UNSAFE_TODO(setSizes[i]).type,
-                                     ANGLE_UNSAFE_TODO(setSizes[i]).descriptorCount, descStages,
-                                     nullptr);
+        descriptorSetDesc.addBinding(currentBinding, setSize.type, setSize.descriptorCount,
+                                     descStages, nullptr);
         ++currentBinding;
     }
 
@@ -1879,13 +1880,13 @@ angle::Result UtilsVk::ensureConvertIndexResourcesInitialized(ContextVk *context
         return angle::Result::Continue;
     }
 
-    VkDescriptorPoolSize setSizes[2] = {
+    static constexpr std::array<VkDescriptorPoolSize, 2> kSetSizes = {{
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
-    };
+    }};
 
-    return ensureResourcesInitialized(contextVk, Function::ConvertIndexBuffer, setSizes,
-                                      ArraySize(setSizes), sizeof(ConvertIndexShaderParams));
+    return ensureResourcesInitialized(contextVk, Function::ConvertIndexBuffer, kSetSizes,
+                                      sizeof(ConvertIndexShaderParams));
 }
 
 angle::Result UtilsVk::ensureConvertIndexIndirectResourcesInitialized(ContextVk *contextVk)
@@ -1895,15 +1896,14 @@ angle::Result UtilsVk::ensureConvertIndexIndirectResourcesInitialized(ContextVk 
         return angle::Result::Continue;
     }
 
-    VkDescriptorPoolSize setSizes[4] = {
+    static constexpr std::array<VkDescriptorPoolSize, 4> kSetSizes = {{
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},  // dst index buffer
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},  // source index buffer
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},  // src indirect buffer
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},  // dst indirect buffer
-    };
+    }};
 
-    return ensureResourcesInitialized(contextVk, Function::ConvertIndexIndirectBuffer, setSizes,
-                                      ArraySize(setSizes),
+    return ensureResourcesInitialized(contextVk, Function::ConvertIndexIndirectBuffer, kSetSizes,
                                       sizeof(ConvertIndexIndirectShaderParams));
 }
 
@@ -1914,16 +1914,15 @@ angle::Result UtilsVk::ensureConvertIndexIndirectLineLoopResourcesInitialized(Co
         return angle::Result::Continue;
     }
 
-    VkDescriptorPoolSize setSizes[4] = {
+    static constexpr std::array<VkDescriptorPoolSize, 4> kSetSizes = {{
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},  // cmd buffer
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},  // dst cmd buffer
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},  // source index buffer
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},  // dst index buffer
-    };
+    }};
 
     return ensureResourcesInitialized(contextVk, Function::ConvertIndexIndirectLineLoopBuffer,
-                                      setSizes, ArraySize(setSizes),
-                                      sizeof(ConvertIndexIndirectLineLoopShaderParams));
+                                      kSetSizes, sizeof(ConvertIndexIndirectLineLoopShaderParams));
 }
 
 angle::Result UtilsVk::ensureConvertIndirectLineLoopResourcesInitialized(ContextVk *contextVk)
@@ -1933,14 +1932,13 @@ angle::Result UtilsVk::ensureConvertIndirectLineLoopResourcesInitialized(Context
         return angle::Result::Continue;
     }
 
-    VkDescriptorPoolSize setSizes[3] = {
+    static constexpr std::array<VkDescriptorPoolSize, 3> kSetSizes = {{
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},  // cmd buffer
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},  // dst cmd buffer
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},  // dst index buffer
-    };
+    }};
 
-    return ensureResourcesInitialized(contextVk, Function::ConvertIndirectLineLoopBuffer, setSizes,
-                                      ArraySize(setSizes),
+    return ensureResourcesInitialized(contextVk, Function::ConvertIndirectLineLoopBuffer, kSetSizes,
                                       sizeof(ConvertIndirectLineLoopShaderParams));
 }
 
@@ -1951,13 +1949,13 @@ angle::Result UtilsVk::ensureConvertVertexResourcesInitialized(ContextVk *contex
         return angle::Result::Continue;
     }
 
-    VkDescriptorPoolSize setSizes[2] = {
+    static constexpr std::array<VkDescriptorPoolSize, 2> kSetSizes = {{
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
-    };
+    }};
 
-    return ensureResourcesInitialized(contextVk, Function::ConvertVertexBuffer, setSizes,
-                                      ArraySize(setSizes), sizeof(ConvertVertexShaderParams));
+    return ensureResourcesInitialized(contextVk, Function::ConvertVertexBuffer, kSetSizes,
+                                      sizeof(ConvertVertexShaderParams));
 }
 
 angle::Result UtilsVk::ensureImageClearResourcesInitialized(ContextVk *contextVk)
@@ -1968,7 +1966,7 @@ angle::Result UtilsVk::ensureImageClearResourcesInitialized(ContextVk *contextVk
     }
 
     // The shader does not use any descriptor sets.
-    return ensureResourcesInitialized(contextVk, Function::ImageClear, nullptr, 0,
+    return ensureResourcesInitialized(contextVk, Function::ImageClear, {},
                                       sizeof(ImageClearShaderParams));
 }
 
@@ -1979,11 +1977,11 @@ angle::Result UtilsVk::ensureImageCopyResourcesInitialized(ContextVk *contextVk)
         return angle::Result::Continue;
     }
 
-    VkDescriptorPoolSize setSizes[1] = {
+    static constexpr std::array<VkDescriptorPoolSize, 1> kSetSizes = {{
         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1},
-    };
+    }};
 
-    return ensureResourcesInitialized(contextVk, Function::ImageCopy, setSizes, ArraySize(setSizes),
+    return ensureResourcesInitialized(contextVk, Function::ImageCopy, kSetSizes,
                                       sizeof(ImageCopyShaderParams));
 }
 
@@ -2034,27 +2032,27 @@ angle::Result UtilsVk::ensureCopyImageToBufferResourcesInitialized(ContextVk *co
         return angle::Result::Continue;
     }
 
-    VkDescriptorPoolSize setSizes[2] = {
+    static constexpr std::array<VkDescriptorPoolSize, 2> kSetSizes = {{
         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
-    };
+    }};
 
-    return ensureResourcesInitialized(contextVk, Function::CopyImageToBuffer, setSizes,
-                                      ArraySize(setSizes), sizeof(CopyImageToBufferShaderParams));
+    return ensureResourcesInitialized(contextVk, Function::CopyImageToBuffer, kSetSizes,
+                                      sizeof(CopyImageToBufferShaderParams));
 }
 
 angle::Result UtilsVk::ensureBlitResolveResourcesInitialized(ContextVk *contextVk)
 {
     if (!mPipelineLayouts[Function::BlitResolve])
     {
-        VkDescriptorPoolSize setSizes[3] = {
+        static constexpr std::array<VkDescriptorPoolSize, 3> kSetSizes = {{
             {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1},
             {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1},
             {VK_DESCRIPTOR_TYPE_SAMPLER, 1},
-        };
+        }};
 
-        ANGLE_TRY(ensureResourcesInitialized(contextVk, Function::BlitResolve, setSizes,
-                                             ArraySize(setSizes), sizeof(BlitResolveShaderParams)));
+        ANGLE_TRY(ensureResourcesInitialized(contextVk, Function::BlitResolve, kSetSizes,
+                                             sizeof(BlitResolveShaderParams)));
     }
 
     return ensureSamplersInitialized(contextVk);
@@ -2064,14 +2062,14 @@ angle::Result UtilsVk::ensureBlitResolveStencilNoExportResourcesInitialized(Cont
 {
     if (!mPipelineLayouts[Function::BlitResolveStencilNoExport])
     {
-        VkDescriptorPoolSize setSizes[3] = {
+        static constexpr std::array<VkDescriptorPoolSize, 3> kSetSizes = {{
             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
             {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1},
             {VK_DESCRIPTOR_TYPE_SAMPLER, 1},
-        };
+        }};
 
         ANGLE_TRY(ensureResourcesInitialized(contextVk, Function::BlitResolveStencilNoExport,
-                                             setSizes, ArraySize(setSizes),
+                                             kSetSizes,
                                              sizeof(BlitResolveStencilNoExportShaderParams)));
     }
 
@@ -2086,12 +2084,12 @@ angle::Result UtilsVk::ensureExportStencilResourcesInitialized(ContextVk *contex
         return angle::Result::Continue;
     }
 
-    VkDescriptorPoolSize setSizes[1] = {
+    const std::array<VkDescriptorPoolSize, 1> setSizes = {{
         {descriptorType, 1},
-    };
+    }};
 
     return ensureResourcesInitialized(contextVk, Function::ExportStencil, setSizes,
-                                      ArraySize(setSizes), sizeof(ExportStencilShaderParams));
+                                      sizeof(ExportStencilShaderParams));
 }
 
 angle::Result UtilsVk::ensureGenerateMipmapResourcesInitialized(ContextVk *contextVk)
@@ -2101,13 +2099,13 @@ angle::Result UtilsVk::ensureGenerateMipmapResourcesInitialized(ContextVk *conte
         return angle::Result::Continue;
     }
 
-    VkDescriptorPoolSize setSizes[2] = {
+    const std::array<VkDescriptorPoolSize, 2> setSizes = {{
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, GetGenerateMipmapMaxLevels(contextVk)},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
-    };
+    }};
 
     return ensureResourcesInitialized(contextVk, Function::GenerateMipmap, setSizes,
-                                      ArraySize(setSizes), sizeof(GenerateMipmapShaderParams));
+                                      sizeof(GenerateMipmapShaderParams));
 }
 
 angle::Result UtilsVk::ensureTransCodeEtcToBcResourcesInitialized(ContextVk *contextVk)
@@ -2116,13 +2114,13 @@ angle::Result UtilsVk::ensureTransCodeEtcToBcResourcesInitialized(ContextVk *con
     {
         return angle::Result::Continue;
     }
-    VkDescriptorPoolSize setSizes[2] = {
+    static constexpr std::array<VkDescriptorPoolSize, 2> kSetSizes = {{
         {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1},
-    };
+    }};
 
-    return ensureResourcesInitialized(contextVk, Function::TransCodeEtcToBc, setSizes,
-                                      ArraySize(setSizes), sizeof(EtcToBcShaderParams));
+    return ensureResourcesInitialized(contextVk, Function::TransCodeEtcToBc, kSetSizes,
+                                      sizeof(EtcToBcShaderParams));
 }
 
 angle::Result UtilsVk::ensureUnresolveResourcesInitialized(ContextVk *contextVk,
@@ -2136,9 +2134,10 @@ angle::Result UtilsVk::ensureUnresolveResourcesInitialized(ContextVk *contextVk,
     }
 
     vk::FramebufferAttachmentArray<VkDescriptorPoolSize> setSizes;
-    std::fill(setSizes.begin(), setSizes.end(), VkDescriptorPoolSize{descriptorType, 1});
+    setSizes.fill(VkDescriptorPoolSize{descriptorType, 1});
 
-    return ensureResourcesInitialized(contextVk, function, setSizes.data(), attachmentCount, 0);
+    return ensureResourcesInitialized(contextVk, function,
+                                      angle::Span(setSizes).first(attachmentCount), 0);
 }
 
 angle::Result UtilsVk::ensureSamplersInitialized(ContextVk *contextVk)
@@ -2185,12 +2184,11 @@ angle::Result UtilsVk::ensureGenerateFragmentShadingRateResourcesInitialized(Con
         return angle::Result::Continue;
     }
 
-    VkDescriptorPoolSize setSizes[1] = {
+    static constexpr std::array<VkDescriptorPoolSize, 1> kSetSizes = {{
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1},
-    };
+    }};
 
-    return ensureResourcesInitialized(contextVk, Function::GenerateFragmentShadingRate, setSizes,
-                                      ArraySize(setSizes),
+    return ensureResourcesInitialized(contextVk, Function::GenerateFragmentShadingRate, kSetSizes,
                                       sizeof(GenerateFragmentShadingRateParameters));
 }
 
@@ -3360,13 +3358,22 @@ angle::Result UtilsVk::setupBlitResolveGraphicsProgram(ContextVk *contextVk,
     shaderParams.invSrcExtent[1] = 1.0f / params.srcExtents[1];
     // Depth/stencil copy views are specific to the level/layer, so no need to offset them further.
     shaderParams.srcMip     = isDepthOrStencil ? 0 : params.srcMip.get();
-    shaderParams.srcLayer   = isDepthOrStencil ? 0 : params.srcLayer.get();
+    shaderParams.srcLayer   = static_cast<float>(isDepthOrStencil ? 0 : params.srcLayer.get());
     shaderParams.samples    = srcImage.getSamples();
     shaderParams.invSamples = 1.0f / shaderParams.samples;
     shaderParams.outputMask = outputMask;
     shaderParams.flipX      = params.flipX;
     shaderParams.flipY      = params.flipY;
     shaderParams.rotateXY   = 0;
+
+    // When sampling from a 2D array image, |srcLayer| is unnormalized.  But for 3D images it should
+    // be normalized.  Since linear filtering may be enabled, the specified slice must be at the
+    // center of the voxel.
+    if (isSrc3D)
+    {
+        shaderParams.srcLayer =
+            (shaderParams.srcLayer + 0.5f) / srcImage.getLevelExtents(params.srcMip).depth;
+    }
 
     // Potentially make adjustments for pre-rotation.  Depending on the angle some of the
     // shaderParams need to be adjusted.
@@ -3468,9 +3475,7 @@ angle::Result UtilsVk::setupBlitResolveGraphicsProgram(ContextVk *contextVk,
         ANGLE_TRY(shaderLibrary.getBlitResolve_frag(contextVk, flags, &fragmentShader));
     }
 
-    Function function = Function::BlitResolve;
-
-    ANGLE_TRY(setupGraphicsProgram(contextVk, function, vertexShader, fragmentShader,
+    ANGLE_TRY(setupGraphicsProgram(contextVk, Function::BlitResolve, vertexShader, fragmentShader,
                                    isSrc3D ? &mBlit3DSrc[flags] : &mBlitResolve[flags],
                                    &pipelineDesc, descriptorSet, &shaderParams,
                                    sizeof(shaderParams), commandBuffer));
@@ -4986,13 +4991,14 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
                                               const angle::FormatID actualFormatID,
                                               const bool isMipmapFiltered)
 {
-    // This function only supports -
-    // 1. color formats that support color attachment feature
-    // 2. image is of type VK_IMAGE_TYPE_2D and is not MSAA
+    // This function only supports color formats that support color attachment feature.
+    // Image cannot be MSAA.
     ASSERT(image);
-    ASSERT(image->getType() == VK_IMAGE_TYPE_2D && image->getSamples() == 1);
+    ASSERT(image->getSamples() == 1);
+
     const angle::Format &actualFormat = angle::Format::Get(actualFormatID);
     ASSERT(!actualFormat.hasDepthOrStencilBits());
+
     // TODO: the following check is not enough; if the image is AHB-imported, then the draw path
     // cannot be taken if AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER hasn't been specified, even if the
     // format is renderable.
@@ -5003,12 +5009,14 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
     // Ensure required resources are initialized
     ANGLE_TRY(ensureBlitResolveResourcesInitialized(contextVk));
 
-    uint32_t layerCount        = image->getLayerCount();
     uint32_t levelCount        = image->getLevelCount();
     GLint sampleCount          = image->getSamples();
     gl::OwnerLevel baseLevelGL = image->getFirstAllocatedLevel();
     vk::LevelIndex baseLevelVK = image->toVkLevel(baseLevelGL);
     vk::LevelIndex maxLevelVK  = baseLevelVK + (levelCount - 1);
+
+    const bool is3D = image->getType() == VK_IMAGE_TYPE_3D;
+    uint32_t layerOrDepthCount = image->getLevelLayerCountOrDepth(baseLevelVK);
 
     // Transition the entire image to color attachment layout. Passing |resources| to
     // getOutsideRenderPassCommandBuffer invokes ContextVk::onResourceAccess, which
@@ -5016,24 +5024,38 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
     // marks all subresources as written, and retains |image| on the command buffer.
     vk::CommandResources resources;
     resources.onImageDrawMipmapGenerationWrite(baseLevelGL, levelCount, gl::OwnerLayer(0),
-                                               layerCount, VK_IMAGE_ASPECT_COLOR_BIT, image);
+                                               layerOrDepthCount, VK_IMAGE_ASPECT_COLOR_BIT, image);
     vk::OutsideRenderPassCommandBuffer *outsideCommandBuffer;
     ANGLE_TRY(contextVk->getOutsideRenderPassCommandBuffer(resources, &outsideCommandBuffer));
 
-    gl::TextureType textureType       = vk::Get2DTextureType(layerCount, sampleCount);
-    gl::SwizzleState swizzle          = {};
+    // Note: a different shader is used for 3D color blits, but otherwise the desc sets, parameters
+    // etc are identical.
+    const gl::TextureType textureType = vk::Get2DTextureType(layerOrDepthCount, sampleCount);
+    const gl::SwizzleState swizzle    = {};
     VkImageUsageFlags imageUsageFlags = image->getUsage();
 
     // Setup shaders for draw
     uint32_t flags = GetColorBlitResolveFlags(actualFormat);
-    flags |= layerCount > 1 ? BlitResolve_frag::kSrcIsArray : 0;
-    Function function = Function::BlitResolve;
+    flags |= layerOrDepthCount > 1 ? BlitResolve_frag::kSrcIsArray : 0;
+
+    if (is3D)
+    {
+        flags = GetFormatFlags(image->getIntendedFormat(), Blit3DSrc_frag::kBlitInt,
+                               Blit3DSrc_frag::kBlitUint, Blit3DSrc_frag::kBlitFloat);
+    }
 
     vk::ShaderLibrary &shaderLibrary                 = contextVk->getShaderLibrary();
     vk::ShaderModulePtr vertexShader;
     vk::ShaderModulePtr fragmentShader;
     ANGLE_TRY(shaderLibrary.getFullScreenTri_vert(contextVk, 0, &vertexShader));
-    ANGLE_TRY(shaderLibrary.getBlitResolve_frag(contextVk, flags, &fragmentShader));
+    if (is3D)
+    {
+        ANGLE_TRY(shaderLibrary.getBlit3DSrc_frag(contextVk, flags, &fragmentShader));
+    }
+    else
+    {
+        ANGLE_TRY(shaderLibrary.getBlitResolve_frag(contextVk, flags, &fragmentShader));
+    }
 
     // Setup blit shader parameters
     BlitResolveShaderParams shaderParams;
@@ -5095,7 +5117,7 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
     barrier.dstQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
     barrier.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
     barrier.subresourceRange.baseArrayLayer = 0;
-    barrier.subresourceRange.layerCount     = layerCount;
+    barrier.subresourceRange.layerCount     = is3D ? 1 : layerOrDepthCount;
     barrier.subresourceRange.baseMipLevel   = baseLevelVK.get();
     barrier.subresourceRange.levelCount     = 1;
     barrier.oldLayout                       = drawLayout;
@@ -5128,15 +5150,26 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
         shaderParams.invSrcExtent[0] = 1.0f / renderArea.width;
         shaderParams.invSrcExtent[1] = 1.0f / renderArea.height;
 
+        vk::ImageView srcImageView;
+        if (is3D)
+        {
+            ANGLE_TRY(image->initReinterpretedLayerImageView(
+                contextVk, gl::TextureType::_3D, image->getAspectFlags(), swizzle, &srcImageView,
+                srcLevelVk, 1, vk::LayerIndex(0), 1, imageUsageFlags, actualFormatID, GL_NONE));
+            layerOrDepthCount = extents.depth;
+        }
+
         // mipLevel N --> mipLevel N+1 must be done for each layer
-        for (vk::LayerIndex currentLayer = vk::LayerIndex(0); currentLayer < layerCount;
+        for (vk::LayerIndex currentLayer = vk::LayerIndex(0); currentLayer < layerOrDepthCount;
              ++currentLayer)
         {
             // Create image views for currentLayer's srcLevelVk and dstLevelVk
-            vk::ImageView srcImageView;
-            ANGLE_TRY(image->initReinterpretedLayerImageView(
-                contextVk, textureType, image->getAspectFlags(), swizzle, &srcImageView, srcLevelVk,
-                1, currentLayer, 1, imageUsageFlags, actualFormatID, GL_NONE));
+            if (!is3D)
+            {
+                ANGLE_TRY(image->initReinterpretedLayerImageView(
+                    contextVk, textureType, image->getAspectFlags(), swizzle, &srcImageView,
+                    srcLevelVk, 1, currentLayer, 1, imageUsageFlags, actualFormatID, GL_NONE));
+            }
 
             vk::ImageView dstImageView;
             ANGLE_TRY(image->initReinterpretedLayerImageView(
@@ -5161,10 +5194,25 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
             VK_CALL(vkUpdateDescriptorSets, contextVk->getDevice(), 2, writeInfos, 0, nullptr);
 
             // Update layer index and create pipeline
-            shaderParams.srcLayer = currentLayer.get();
-            ANGLE_TRY(setupGraphicsProgram(contextVk, function, vertexShader, fragmentShader,
-                                           &mBlitResolve[flags], &pipelineDesc, descriptorSet,
-                                           &shaderParams, sizeof(shaderParams), commandBuffer));
+            if (is3D)
+            {
+                // When sampling from the previous level for a 3D texture, offset the layer such
+                // that it samples between the slices so that interpolation happens.
+                //
+                // The coordinate at the dst level is (dstSlice + 0.5)/dstSliceCount.  Scaling back
+                // to the srcSliceCount
+                //
+                shaderParams.srcLayer =
+                    (static_cast<float>(currentLayer.get()) + 0.5f) / layerOrDepthCount;
+            }
+            else
+            {
+                shaderParams.srcLayer = static_cast<float>(currentLayer.get());
+            }
+            ANGLE_TRY(setupGraphicsProgram(
+                contextVk, Function::BlitResolve, vertexShader, fragmentShader,
+                is3D ? &mBlit3DSrc[flags] : &mBlitResolve[flags], &pipelineDesc, descriptorSet,
+                &shaderParams, sizeof(shaderParams), commandBuffer));
 
             // Set dynamic state
             commandBuffer->setViewport(0, 1, &viewport);
@@ -5177,8 +5225,15 @@ angle::Result UtilsVk::generateMipmapWithDraw(ContextVk *contextVk,
             // ContextVk::startRenderPass. As such, occlusion queries are not enabled.
             commandBuffer->draw(3, 0);
 
-            contextVk->addGarbage(&srcImageView);
+            if (!is3D)
+            {
+                contextVk->addGarbage(&srcImageView);
+            }
             contextVk->addGarbage(&dstImageView);
+        }
+        if (is3D)
+        {
+            contextVk->addGarbage(&srcImageView);
         }
 
         // Close the render pass for this temporary framebuffer.

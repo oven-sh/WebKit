@@ -71,8 +71,9 @@ namespace WebCore {
 class DeferredFetchLoader final : public RefCounted<DeferredFetchLoader>, private CachedRawResourceClient {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(DeferredFetchLoader);
 public:
-    static void create(Ref<CachedRawResource>&& resource)
+    static void create(Ref<CachedRawResource>&& resourceMoveIn)
     {
+        const Ref resource = WTF::move(resourceMoveIn);
         Ref loader = adoptRef(*new DeferredFetchLoader(resource.copyRef()));
         loader->m_selfReference = loader.copyRef();
         resource->addClient(loader);
@@ -244,7 +245,12 @@ void PingLoader::sendViolationReport(LocalFrame& frame, URL&& violationReportURL
     if (reportType == ViolationReportType::ContentSecurityPolicy)
         frame.loader().updateRequestAndAddExtraFields(request, IsMainResource::No);
 
-    String referrer = SecurityPolicy::generateReferrerHeader(document->referrerPolicy(), reportURL, frame.loader().outgoingReferrerURL(), OriginAccessPatternsForWebProcess::singleton());
+    auto outgoingReferrerURL = frame.loader().outgoingReferrerURL();
+    if (outgoingReferrerURL.isEmpty()) {
+        if (RefPtr documentLoader = frame.loader().provisionalDocumentLoader())
+            outgoingReferrerURL = URL { documentLoader->request().httpReferrer().impl() };
+    }
+    auto referrer = SecurityPolicy::generateReferrerHeader(document->referrerPolicy(), reportURL, outgoingReferrerURL, OriginAccessPatternsForWebProcess::singleton());
     if (!referrer.isEmpty())
         request.setHTTPReferrer(referrer);
 

@@ -113,14 +113,14 @@ static bool setTextValueInDatabase(SQLiteDatabase& db, StringView query, const S
 {
     auto statement = db.prepareStatementSlow(query);
     if (!statement) {
-        LOG_ERROR("Failed to prepare statement to set value in database (%s)", makeUTF8CString(query));
+        LOG_ERROR("Failed to prepare statement to set value in database (%s)", query);
         return false;
     }
 
     statement->bindText(1, value);
 
     if (statement->step() != SQLITE_DONE) {
-        LOG_ERROR("Failed to step statement to set value in database (%s)", makeUTF8CString(query));
+        LOG_ERROR("Failed to step statement to set value in database (%s)", query);
         return false;
     }
 
@@ -131,7 +131,7 @@ static bool retrieveTextResultFromDatabase(SQLiteDatabase& db, StringView query,
 {
     auto statement = db.prepareStatementSlow(query);
     if (!statement) {
-        LOG_ERROR("Error (%i) preparing statement to read text result from database (%s)", db.lastError(), makeUTF8CString(query));
+        LOG_ERROR("Error (%i) preparing statement to read text result from database (%s)", db.lastError(), query);
         return false;
     }
 
@@ -145,7 +145,7 @@ static bool retrieveTextResultFromDatabase(SQLiteDatabase& db, StringView query,
         return true;
     }
 
-    LOG_ERROR("Error (%i) reading text result from database (%s)", result, makeUTF8CString(query));
+    LOG_ERROR("Error (%i) reading text result from database (%s)", result, query);
     return false;
 }
 
@@ -165,13 +165,10 @@ NODELETE static HashMap<DatabaseGUID, VersionAndUseCount>& guidToVersionMap() WT
 
 static inline void updateGUIDVersionMap(DatabaseGUID guid, const String& newVersion) WTF_REQUIRES_LOCK(guidLock)
 {
-    // FIXME: This code maps empty string to null string because at one time static strings were not thread-safe.
-    // But that time is long gone. So we can remove the mapping now.
-
     auto addResult = guidToVersionMap().ensure(guid, [&] {
         return VersionAndUseCount { String(), 0 };
     });
-    addResult.iterator->value.version = newVersion.isEmpty() ? String() : newVersion.isolatedCopy(); // Map empty string to null string (see comment above).
+    addResult.iterator->value.version = newVersion.isolatedCopy();
     ++addResult.iterator->value.useCount;
 }
 
@@ -189,9 +186,9 @@ Database::Database(DatabaseContext& context, const String& name, const String& e
     , m_contextThreadSecurityOrigin(protect(protect(m_document)->securityOrigin())->isolatedCopy())
     , m_databaseThreadSecurityOrigin(protect(protect(m_document)->securityOrigin())->isolatedCopy())
     , m_databaseContext(context)
-    , m_name((name.isNull() ? emptyString() : name).isolatedCopy())
-    , m_expectedVersion(expectedVersion.isolatedCopy())
-    , m_displayName(displayName.isolatedCopy())
+    , m_name(name.isNull() ? emptyString() : name)
+    , m_expectedVersion(expectedVersion)
+    , m_displayName(displayName)
     , m_estimatedSize(estimatedSize)
     , m_filename(DatabaseManager::singleton().fullPathForDatabase(protect(protect(m_document)->securityOrigin()), m_name))
     , m_sqliteDatabase(makeUniqueRef<SQLiteDatabase>())
@@ -344,11 +341,9 @@ ExceptionOr<void> Database::performOpenAndVerify(bool shouldSetVersionInNewDatab
     {
         Locker locker { guidLock };
 
-        auto entry = guidToVersionMap().find(m_guid);
-        if (entry != guidToVersionMap().end()) {
-            // Map null string to empty string (see updateGUIDVersionMap()).
-            currentVersion = entry->value.version.isNull() ? emptyString() : entry->value.version.isolatedCopy();
-            LOG(StorageAPI, "Current cached version for guid %i is %s", m_guid, makeUTF8CString(currentVersion));
+        if (auto entry = guidToVersionMap().getOptional(m_guid)) {
+            currentVersion = entry->version.isolatedCopy();
+            LOG(StorageAPI, "Current cached version for guid %i is %s", m_guid, currentVersion);
         } else {
             LOG(StorageAPI, "No cached version for guid %i", m_guid);
 
@@ -377,9 +372,9 @@ ExceptionOr<void> Database::performOpenAndVerify(bool shouldSetVersionInNewDatab
             }
 
             if (currentVersion.length()) {
-                LOG(StorageAPI, "Retrieved current version %s from database %s", makeUTF8CString(currentVersion), makeUTF8CString(databaseDebugName()));
+                LOG(StorageAPI, "Retrieved current version %s from database %s", currentVersion, databaseDebugName());
             } else if (!m_new || shouldSetVersionInNewDatabase) {
-                LOG(StorageAPI, "Setting version %s in database %s that was just created", makeUTF8CString(m_expectedVersion), makeUTF8CString(databaseDebugName()));
+                LOG(StorageAPI, "Setting version %s in database %s that was just created", m_expectedVersion, databaseDebugName());
                 if (!setVersionInDatabase(m_expectedVersion, false)) {
                     String message = formatErrorMessage("unable to open database, failed to write current version"_s, m_sqliteDatabase->lastError(), m_sqliteDatabase->lastErrorMsg());
                     transaction.rollback();
@@ -394,7 +389,7 @@ ExceptionOr<void> Database::performOpenAndVerify(bool shouldSetVersionInNewDatab
     }
 
     if (currentVersion.isNull()) {
-        LOG(StorageAPI, "Database %s does not have its version set", makeUTF8CString(databaseDebugName()));
+        LOG(StorageAPI, "Database %s does not have its version set", databaseDebugName());
         currentVersion = emptyString();
     }
 
@@ -451,7 +446,7 @@ bool Database::getVersionFromDatabase(String& version, bool shouldCacheVersion)
         if (shouldCacheVersion)
             setCachedVersion(version);
     } else
-        LOG_ERROR("Failed to retrieve version from database %s", makeUTF8CString(databaseDebugName()));
+        LOG_ERROR("Failed to retrieve version from database %s", databaseDebugName());
 
     m_databaseAuthorizer->enable();
 
@@ -471,7 +466,7 @@ bool Database::setVersionInDatabase(const String& version, bool shouldCacheVersi
         if (shouldCacheVersion)
             setCachedVersion(version);
     } else
-        LOG_ERROR("Failed to set version %s in database (%s)", makeUTF8CString(version), makeUTF8CString(query));
+        LOG_ERROR("Failed to set version %s in database (%s)", version, query);
 
     m_databaseAuthorizer->enable();
 
@@ -480,7 +475,7 @@ bool Database::setVersionInDatabase(const String& version, bool shouldCacheVersi
 
 void Database::setExpectedVersion(const String& version)
 {
-    m_expectedVersion = version.isolatedCopy();
+    m_expectedVersion = version;
 }
 
 String Database::getCachedVersion() const
@@ -566,7 +561,7 @@ void Database::markAsDeletedAndClose()
     if (m_deleted)
         return;
 
-    LOG(StorageAPI, "Marking %s (%p) as deleted", makeUTF8CString(stringIdentifierIsolatedCopy()), this);
+    LOG(StorageAPI, "Marking %s (%p) as deleted", stringIdentifier(), this);
     m_deleted = true;
 
     close();
@@ -589,24 +584,6 @@ void Database::readTransaction(Ref<SQLTransactionCallback>&& callback, RefPtr<SQ
     runTransaction(WTF::move(callback), WTF::move(errorCallback), WTF::move(successCallback), nullptr, true);
 }
 
-String Database::stringIdentifierIsolatedCopy() const
-{
-    // Return a deep copy for ref counting thread safety
-    return m_name.isolatedCopy();
-}
-
-String Database::displayNameIsolatedCopy() const
-{
-    // Return a deep copy for ref counting thread safety
-    return m_displayName.isolatedCopy();
-}
-
-String Database::expectedVersionIsolatedCopy() const
-{
-    // Return a deep copy for ref counting thread safety
-    return m_expectedVersion.isolatedCopy();
-}
-
 unsigned long long Database::estimatedSize() const
 {
     return m_estimatedSize;
@@ -618,16 +595,10 @@ void Database::setEstimatedSize(unsigned long long estimatedSize)
     DatabaseTracker::singleton().setDatabaseDetails(securityOrigin(), m_name, m_displayName, m_estimatedSize);
 }
 
-String Database::fileNameIsolatedCopy() const
-{
-    // Return a deep copy for ref counting thread safety
-    return m_filename.isolatedCopy();
-}
-
 DatabaseDetails Database::details() const
 {
     // This code path is only used for database quota delegate calls, so file dates are irrelevant and left uninitialized.
-    return DatabaseDetails(stringIdentifierIsolatedCopy(), displayNameIsolatedCopy(), estimatedSize(), 0, std::nullopt, std::nullopt);
+    return DatabaseDetails(stringIdentifier(), displayName(), estimatedSize(), 0, std::nullopt, std::nullopt);
 }
 
 void Database::disableAuthorizer()
@@ -676,7 +647,7 @@ void Database::runTransaction(RefPtr<SQLTransactionCallback>&& callback, RefPtr<
     Locker locker { m_transactionInProgressLock };
     if (!m_isTransactionQueueEnabled) {
         if (errorCallback) {
-            protect(protect(m_document)->eventLoop())->queueTask(TaskSource::Networking, [errorCallback = Ref { *errorCallback }] {
+            protect(m_document)->queueTask(TaskSource::Networking, [errorCallback = Ref { *errorCallback }] {
                 errorCallback->invoke(SQLError::create(SQLError::UNKNOWN_ERR, "database has been closed"_s));
             });
         }
@@ -691,7 +662,7 @@ void Database::runTransaction(RefPtr<SQLTransactionCallback>&& callback, RefPtr<
 void Database::scheduleTransactionCallback(SQLTransaction* transaction)
 {
     callOnMainThread([this, protectedThis = Ref { *this }, transaction = RefPtr { transaction }] mutable {
-        protect(protect(m_document)->eventLoop())->queueTask(TaskSource::Networking, [transaction = WTF::move(transaction)] {
+        protect(m_document)->queueTask(TaskSource::Networking, [transaction = WTF::move(transaction)] {
             transaction->performPendingCallback();
         });
     });
@@ -703,7 +674,7 @@ Vector<String> Database::performGetTableNames()
 
     auto statement = sqliteDatabase().prepareStatement("SELECT name FROM sqlite_master WHERE type='table';"_s);
     if (!statement) {
-        LOG_ERROR("Unable to retrieve list of tables for database %s", makeUTF8CString(databaseDebugName()));
+        LOG_ERROR("Unable to retrieve list of tables for database %s", databaseDebugName());
         enableAuthorizer();
         return Vector<String>();
     }
@@ -719,7 +690,7 @@ Vector<String> Database::performGetTableNames()
     enableAuthorizer();
 
     if (result != SQLITE_DONE) {
-        LOG_ERROR("Error getting tables for database %s", makeUTF8CString(databaseDebugName()));
+        LOG_ERROR("Error getting tables for database %s", databaseDebugName());
         return Vector<String>();
     }
 
@@ -777,7 +748,7 @@ unsigned long long Database::maximumSize()
 
 void Database::didCommitWriteTransaction()
 {
-    DatabaseTracker::singleton().scheduleNotifyDatabaseChanged(securityOrigin(), stringIdentifierIsolatedCopy());
+    DatabaseTracker::singleton().scheduleNotifyDatabaseChanged(securityOrigin(), stringIdentifier());
 }
 
 bool Database::didExceedQuota()
@@ -790,7 +761,7 @@ bool Database::didExceedQuota()
         // oldQuota + 5MB so that the client actually increases the quota.
         setEstimatedSize(oldQuota + quotaIncreaseSize);
     }
-    protect(databaseContext())->databaseExceededQuota(stringIdentifierIsolatedCopy(), details());
+    protect(databaseContext())->databaseExceededQuota(stringIdentifier(), details());
     return tracker.quota(securityOrigin()) > oldQuota;
 }
 

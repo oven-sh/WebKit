@@ -243,9 +243,9 @@ namespace WebCore {
     String AXFooterRoleDescriptionText();
     String AXSuggestionRoleDescriptionText();
     String AXFileUploadButtonText();
-    String AXOutputText();
     String AXSearchFieldCancelButtonText();
     String AXAttachmentRoleText();
+    String AXProgressIndicatorRoleDescriptionText();
     String AXDetailsText();
     String AXSummaryText();
     String AXFeedText();
@@ -501,15 +501,15 @@ namespace WebCore {
 #endif
 
 #if PLATFORM(COCOA)
-#define WEB_UI_FORMAT_CFSTRING(string, description, ...) WebCore::formatLocalizedString(CFSTR(string), LOG_PRINTF_TYPE(__VA_ARGS__))
-#define WEB_UI_FORMAT_CFSTRING_KEY(string, key, description, ...) WebCore::formatLocalizedString(CFSTR(key), LOG_PRINTF_TYPE(__VA_ARGS__))
-#define WEB_UI_FORMAT_STRING(string, description, ...) WebCore::formatLocalizedString(CFSTR(string), LOG_PRINTF_TYPE(__VA_ARGS__))
+#define WEB_UI_FORMAT_CFSTRING(string, description, ...) WebCore::formatLocalizedString(CFSTR(string), PRINTF_TYPE(__VA_ARGS__))
+#define WEB_UI_FORMAT_CFSTRING_KEY(string, key, description, ...) WebCore::formatLocalizedString(CFSTR(key), PRINTF_TYPE(__VA_ARGS__))
+#define WEB_UI_FORMAT_STRING(string, description, ...) WebCore::formatLocalizedString(CFSTR(string), PRINTF_TYPE(__VA_ARGS__))
 #elif PLATFORM(WIN)
-#define WEB_UI_FORMAT_STRING(string, description, ...) WebCore::formatLocalizedString(L##string, LOG_PRINTF_TYPE(__VA_ARGS__))
+#define WEB_UI_FORMAT_STRING(string, description, ...) WebCore::formatLocalizedString(L##string, PRINTF_TYPE(__VA_ARGS__))
 #elif USE(GLIB) && defined(GETTEXT_PACKAGE)
-#define WEB_UI_FORMAT_STRING(string, description, ...) WebCore::formatLocalizedString(_(string), LOG_PRINTF_TYPE(__VA_ARGS__))
+#define WEB_UI_FORMAT_STRING(string, description, ...) WebCore::formatLocalizedString(_(string), PRINTF_TYPE(__VA_ARGS__))
 #else
-#define WEB_UI_FORMAT_STRING(string, description, ...) WebCore::formatLocalizedString(string, LOG_PRINTF_TYPE(__VA_ARGS__))
+#define WEB_UI_FORMAT_STRING(string, description, ...) WebCore::formatLocalizedString(string, PRINTF_TYPE(__VA_ARGS__))
 #endif
 
 #if PLATFORM(COCOA)

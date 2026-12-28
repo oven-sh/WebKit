@@ -33,9 +33,7 @@
 #include <wtf/URL.h>
 #endif
 #include <wtf/glib/GLibExtras.h>
-#if ENABLE(WEBDRIVER_BIDI) && OS(LINUX)
 #include <wtf/glib/GUniquePtr.h>
-#endif
 #include <wtf/glib/SocketConnection.h>
 #include <wtf/text/MakeString.h>
 #if ENABLE(WEBDRIVER_BIDI) && OS(LINUX)
@@ -117,9 +115,9 @@ public:
 #if ENABLE(WEBDRIVER_BIDI)
         auto transportValue = JSON::Value::parseJSON(String::fromUTF8(message));
         auto transportMessage = transportValue ? transportValue->asObject() : nullptr;
-        if (transportMessage && transportMessage->getString("method"_s) == "Automation.bidiMessageSent"_s) {
+        if (transportMessage && equal(transportMessage->getString("method"_s), "Automation.bidiMessageSent"_s)) {
             if (auto parameters = transportMessage->getObject("params"_s)) {
-                auto bidiValue = JSON::Value::parseJSON(parameters->getString("message"_s));
+                auto bidiValue = JSON::Value::parseJSON(parameters->getString("message"_s).get());
                 if (auto bidiMessage = bidiValue ? bidiValue->asObject() : nullptr)
                     m_bidiMessages.append(bidiMessage.releaseNonNull());
             }
@@ -201,7 +199,7 @@ public:
         g_assert_true(!!response);
         auto result = response->getObject("result"_s);
         g_assert_true(!!result);
-        auto browsingContext = result->getString("handle"_s);
+        String browsingContext = result->getString("handle"_s);
         g_assert_false(browsingContext.isEmpty());
         return browsingContext;
     }
@@ -226,11 +224,11 @@ public:
     {
         auto command = JSON::Object::create();
         command->setInteger("id"_s, commandIdentifier);
-        command->setString("method"_s, method);
+        command->setString("method"_s, method.impl());
         command->setObject("params"_s, WTF::move(parameters));
 
         auto automationParameters = JSON::Object::create();
-        automationParameters->setString("message"_s, command->toJSONString());
+        automationParameters->setString("message"_s, command->toJSONString().releaseImpl());
         sendCommandToBackend("processBidiMessage"_s, automationParameters->toJSONString());
     }
 
@@ -243,7 +241,7 @@ public:
             return responseIdentifier && *responseIdentifier == commandIdentifier;
         });
         g_assert_true(!!response);
-        g_assert_true(response->getString("type"_s) == "success"_s);
+        g_assert_true(equal(response->getString("type"_s), "success"_s));
         return response.releaseNonNull();
     }
 
@@ -673,7 +671,7 @@ static bool browsingContextsResponseListsHandle(const JSON::Object& response, co
     g_assert_nonnull(contexts.get());
     for (auto& context : *contexts) {
         auto object = context->asObject();
-        if (object && object->getString("handle"_s) == handle)
+        if (object && equal(object->getString("handle"_s), handle))
             return true;
     }
     return false;
@@ -759,7 +757,7 @@ static Ref<JSON::Array> getRealms(AutomationTest& test, int commandIdentifier, R
 static String getIframeBrowsingContext(AutomationTest& test, int commandIdentifier, const String& topLevelBrowsingContext)
 {
     auto parameters = JSON::Object::create();
-    parameters->setString("root"_s, topLevelBrowsingContext);
+    parameters->setString("root"_s, topLevelBrowsingContext.impl());
     auto response = test.sendBidiCommandAndWait(commandIdentifier, "browsingContext.getTree"_s, WTF::move(parameters));
     auto result = response->getObject("result"_s);
     g_assert_true(!!result);
@@ -768,13 +766,13 @@ static String getIframeBrowsingContext(AutomationTest& test, int commandIdentifi
     g_assert_cmpuint(contexts->length(), ==, 1);
     auto topLevelContext = contexts->get(0)->asObject();
     g_assert_true(!!topLevelContext);
-    g_assert_true(topLevelContext->getString("context"_s) == topLevelBrowsingContext);
+    g_assert_true(equal(topLevelContext->getString("context"_s), topLevelBrowsingContext));
     auto children = topLevelContext->getArray("children"_s);
     g_assert_true(!!children);
     g_assert_cmpuint(children->length(), ==, 1);
     auto iframeContext = children->get(0)->asObject();
     g_assert_true(!!iframeContext);
-    auto iframeBrowsingContext = iframeContext->getString("context"_s);
+    String iframeBrowsingContext = iframeContext->getString("context"_s);
     g_assert_false(iframeBrowsingContext.isEmpty());
     return iframeBrowsingContext;
 }
@@ -784,7 +782,7 @@ static String getIframeBrowsingContext(AutomationTest& test, int commandIdentifi
 static void verifyIframeRealmEnumeration(AutomationTest& test, WebKitWebView* webView, const String& topLevelBrowsingContext)
 {
     auto pageURI = kServer->getURIForPath("/iframe-realm-enumeration.html");
-    auto expectedOrigin = URL { String::fromUTF8(pageURI.span()) }.protocolHostAndPort();
+    String expectedOrigin = URL { String::fromUTF8(pageURI.span()).releaseImpl() }.protocolHostAndPort();
     test.loadURIAndWait(webView, pageURI.legacyCStringPointer());
 
     auto iframeBrowsingContext = getIframeBrowsingContext(test, 1, topLevelBrowsingContext);
@@ -797,10 +795,10 @@ static void verifyIframeRealmEnumeration(AutomationTest& test, WebKitWebView* we
     for (size_t index = 0; index < realms->length(); ++index) {
         auto realm = realms->get(index)->asObject();
         g_assert_true(!!realm);
-        g_assert_true(realm->getString("type"_s) == "window"_s);
-        g_assert_true(realm->getString("origin"_s) == expectedOrigin);
+        g_assert_true(equal(realm->getString("type"_s), "window"_s));
+        g_assert_true(equal(realm->getString("origin"_s), expectedOrigin));
 
-        auto browsingContext = realm->getString("context"_s);
+        String browsingContext = realm->getString("context"_s);
         if (browsingContext == topLevelBrowsingContext) {
             g_assert_true(topLevelRealmIdentifier.isEmpty());
             topLevelRealmIdentifier = realm->getString("realm"_s);
@@ -818,33 +816,33 @@ static void verifyIframeRealmEnumeration(AutomationTest& test, WebKitWebView* we
     g_assert_true(iframeRealm->browsingContext == iframeBrowsingContext);
 
     auto topLevelFilterParameters = JSON::Object::create();
-    topLevelFilterParameters->setString("context"_s, topLevelBrowsingContext);
+    topLevelFilterParameters->setString("context"_s, topLevelBrowsingContext.impl());
     auto topLevelFilteredRealms = getRealms(test, 3, WTF::move(topLevelFilterParameters));
     g_assert_cmpuint(topLevelFilteredRealms->length(), ==, 1);
     auto topLevelFilteredRealm = topLevelFilteredRealms->get(0)->asObject();
     g_assert_true(!!topLevelFilteredRealm);
-    g_assert_true(topLevelFilteredRealm->getString("realm"_s) == topLevelRealmIdentifier);
-    g_assert_true(topLevelFilteredRealm->getString("context"_s) == topLevelBrowsingContext);
+    g_assert_true(equal(topLevelFilteredRealm->getString("realm"_s), topLevelRealmIdentifier));
+    g_assert_true(equal(topLevelFilteredRealm->getString("context"_s), topLevelBrowsingContext));
 
     auto filterParameters = JSON::Object::create();
-    filterParameters->setString("context"_s, iframeRealm->browsingContext);
+    filterParameters->setString("context"_s, iframeRealm->browsingContext.impl());
     auto filteredRealms = getRealms(test, 4, WTF::move(filterParameters));
     g_assert_cmpuint(filteredRealms->length(), ==, 1);
     auto filteredRealm = filteredRealms->get(0)->asObject();
     g_assert_true(!!filteredRealm);
-    g_assert_true(filteredRealm->getString("realm"_s) == iframeRealm->identifier);
-    g_assert_true(filteredRealm->getString("context"_s) == iframeRealm->browsingContext);
+    g_assert_true(equal(filteredRealm->getString("realm"_s), iframeRealm->identifier));
+    g_assert_true(equal(filteredRealm->getString("context"_s), iframeRealm->browsingContext));
 
     auto evaluateParameters = JSON::Object::create();
     evaluateParameters->setString("expression"_s, "1 + 2"_s);
     evaluateParameters->setBoolean("awaitPromise"_s, false);
     auto evaluateTarget = JSON::Object::create();
-    evaluateTarget->setString("context"_s, iframeRealm->browsingContext);
+    evaluateTarget->setString("context"_s, iframeRealm->browsingContext.impl());
     evaluateParameters->setObject("target"_s, WTF::move(evaluateTarget));
     auto evaluateResponse = test.sendBidiCommandAndWait(5, "script.evaluate"_s, WTF::move(evaluateParameters));
     auto evaluateResult = evaluateResponse->getObject("result"_s);
     g_assert_true(!!evaluateResult);
-    g_assert_true(evaluateResult->getString("realm"_s) == iframeRealm->identifier);
+    g_assert_true(equal(evaluateResult->getString("realm"_s), iframeRealm->identifier));
 
     // Use a new scriptless iframe so callFunction, rather than getRealms, creates this realm.
     test.loadURIAndWait(webView, pageURI.legacyCStringPointer());
@@ -855,23 +853,75 @@ static void verifyIframeRealmEnumeration(AutomationTest& test, WebKitWebView* we
     callFunctionParameters->setString("functionDeclaration"_s, "() => 1"_s);
     callFunctionParameters->setBoolean("awaitPromise"_s, false);
     auto callFunctionTarget = JSON::Object::create();
-    callFunctionTarget->setString("context"_s, callFunctionIframeBrowsingContext);
+    callFunctionTarget->setString("context"_s, callFunctionIframeBrowsingContext.impl());
     callFunctionParameters->setObject("target"_s, WTF::move(callFunctionTarget));
     auto callFunctionResponse = test.sendBidiCommandAndWait(7, "script.callFunction"_s, WTF::move(callFunctionParameters));
     auto callFunctionResult = callFunctionResponse->getObject("result"_s);
     g_assert_true(!!callFunctionResult);
-    auto callFunctionRealm = callFunctionResult->getString("realm"_s);
+    String callFunctionRealm = callFunctionResult->getString("realm"_s);
     g_assert_false(callFunctionRealm.isEmpty());
 
     auto callFunctionFilterParameters = JSON::Object::create();
-    callFunctionFilterParameters->setString("context"_s, callFunctionIframeBrowsingContext);
+    callFunctionFilterParameters->setString("context"_s, callFunctionIframeBrowsingContext.impl());
     auto callFunctionRealms = getRealms(test, 8, WTF::move(callFunctionFilterParameters));
     g_assert_cmpuint(callFunctionRealms->length(), ==, 1);
     auto callFunctionRealmInfo = callFunctionRealms->get(0)->asObject();
     g_assert_true(!!callFunctionRealmInfo);
-    g_assert_true(callFunctionRealmInfo->getString("realm"_s) == callFunctionRealm);
-    g_assert_true(callFunctionRealmInfo->getString("context"_s) == callFunctionIframeBrowsingContext);
-    g_assert_true(callFunctionRealmInfo->getString("origin"_s) == expectedOrigin);
+    g_assert_true(equal(callFunctionRealmInfo->getString("realm"_s), callFunctionRealm));
+    g_assert_true(equal(callFunctionRealmInfo->getString("context"_s), callFunctionIframeBrowsingContext));
+    g_assert_true(equal(callFunctionRealmInfo->getString("origin"_s), expectedOrigin));
+}
+
+static void assertPreloadScriptState(AutomationTest& test, WebKitWebView* webView, const char* expression)
+{
+    struct State {
+        GMainLoop* loop;
+        const char* expression;
+        bool completed { false };
+    } state { test.m_mainLoop.get(), expression };
+    webkit_web_view_evaluate_javascript(webView, expression, -1, nullptr, nullptr, nullptr, [](GObject* object, GAsyncResult* result, gpointer data) {
+        auto& state = *static_cast<State*>(data);
+        GUniqueOutPtr<GError> error;
+        GRefPtr value = adoptGRef(webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(object), result, &error.outPtr()));
+        bool success = value && jsc_value_is_boolean(value.get()) && jsc_value_to_boolean(value.get());
+        if (!success)
+            g_test_message("Expected preload state: %s", state.expression);
+        g_assert_no_error(error.get());
+        g_assert_true(success);
+        state.completed = true;
+        g_main_loop_quit(state.loop);
+    }, &state);
+    while (!state.completed)
+        g_main_loop_run(state.loop);
+}
+
+static void testBidiPreloadScriptScope(AutomationTest* test, gconstpointer)
+{
+    webkit_web_context_set_automation_allowed(test->m_webContext.get(), TRUE);
+    auto sessionID = makeUTF8CString(createVersion4UUIDString());
+    g_assert_nonnull(test->requestSession(sessionID));
+    test->setupIfNeeded();
+
+    auto globalParameters = JSON::Object::create();
+    globalParameters->setString("functionDeclaration"_s, "() => { window.globalPreloadRan = true; }"_s);
+    test->sendBidiCommandAndWait(1, "script.addPreloadScript"_s, WTF::move(globalParameters));
+
+    auto defaultContextParameters = JSON::Object::create();
+    defaultContextParameters->setString("functionDeclaration"_s, "() => { window.defaultPreloadRan = true; }"_s);
+    auto userContexts = JSON::Array::create();
+    userContexts->pushString("default"_s);
+    defaultContextParameters->setArray("userContexts"_s, WTF::move(userContexts));
+    test->sendBidiCommandAndWait(2, "script.addPreloadScript"_s, WTF::move(defaultContextParameters));
+
+    auto controlledWebView = test->createWebView("is-controlled-by-automation", TRUE, nullptr);
+    g_assert_true(test->createTopLevelBrowsingContext(controlledWebView.get()));
+    auto uri = kServer->getURIForPath("/");
+    test->loadURIAndWait(controlledWebView.get(), uri.legacyCStringPointer());
+    assertPreloadScriptState(*test, controlledWebView.get(), "window.defaultPreloadRan === true && window.globalPreloadRan === true");
+
+    auto uncontrolledWebView = test->createWebView();
+    test->loadURIAndWait(uncontrolledWebView.get(), uri.legacyCStringPointer());
+    assertPreloadScriptState(*test, uncontrolledWebView.get(), "window.globalPreloadRan === undefined");
 }
 
 static void testBidiCallFunctionNavigationCancelsPendingCommand(AutomationTest* test, gconstpointer)
@@ -889,7 +939,7 @@ static void testBidiCallFunctionNavigationCancelsPendingCommand(AutomationTest* 
     pendingParameters->setString("functionDeclaration"_s, "() => { window.pendingCallStarted = true; return new Promise(() => { }); }"_s);
     pendingParameters->setBoolean("awaitPromise"_s, true);
     auto pendingTarget = JSON::Object::create();
-    pendingTarget->setString("context"_s, topLevelBrowsingContext);
+    pendingTarget->setString("context"_s, topLevelBrowsingContext.impl());
     pendingParameters->setObject("target"_s, WTF::move(pendingTarget));
     test->sendBidiCommand(1, "script.callFunction"_s, WTF::move(pendingParameters));
 
@@ -897,12 +947,12 @@ static void testBidiCallFunctionNavigationCancelsPendingCommand(AutomationTest* 
     probeParameters->setString("functionDeclaration"_s, "() => window.pendingCallStarted"_s);
     probeParameters->setBoolean("awaitPromise"_s, false);
     auto probeTarget = JSON::Object::create();
-    probeTarget->setString("context"_s, topLevelBrowsingContext);
+    probeTarget->setString("context"_s, topLevelBrowsingContext.impl());
     probeParameters->setObject("target"_s, WTF::move(probeTarget));
     auto probeResponse = test->sendBidiCommandAndWait(2, "script.callFunction"_s, WTF::move(probeParameters));
     auto probeResult = probeResponse->getObject("result"_s);
     g_assert_true(!!probeResult);
-    auto initialRealm = probeResult->getString("realm"_s);
+    String initialRealm = probeResult->getString("realm"_s);
     g_assert_false(initialRealm.isEmpty());
     auto probeRemoteValue = probeResult->getObject("result"_s);
     g_assert_true(!!probeRemoteValue);
@@ -914,20 +964,20 @@ static void testBidiCallFunctionNavigationCancelsPendingCommand(AutomationTest* 
     replacementParameters->setString("functionDeclaration"_s, "() => 1"_s);
     replacementParameters->setBoolean("awaitPromise"_s, false);
     auto replacementTarget = JSON::Object::create();
-    replacementTarget->setString("context"_s, topLevelBrowsingContext);
+    replacementTarget->setString("context"_s, topLevelBrowsingContext.impl());
     replacementParameters->setObject("target"_s, WTF::move(replacementTarget));
     auto replacementResponse = test->sendBidiCommandAndWait(3, "script.callFunction"_s, WTF::move(replacementParameters));
     auto replacementResult = replacementResponse->getObject("result"_s);
     g_assert_true(!!replacementResult);
-    g_assert_true(replacementResult->getString("realm"_s) != initialRealm);
+    g_assert_true(!equal(replacementResult->getString("realm"_s), initialRealm));
 
     auto pendingResponse = test->waitForBidiMessage([](const JSON::Object& message) {
         auto responseIdentifier = message.getInteger("id"_s);
         return responseIdentifier && *responseIdentifier == 1;
     });
     g_assert_true(!!pendingResponse);
-    g_assert_true(pendingResponse->getString("type"_s) == "error"_s);
-    g_assert_true(pendingResponse->getString("error"_s) == "no such frame"_s);
+    g_assert_true(equal(pendingResponse->getString("type"_s), "error"_s));
+    g_assert_true(equal(pendingResponse->getString("error"_s), "no such frame"_s));
     g_assert_false(!!test->takeBidiMessage([](const JSON::Object& message) {
         auto responseIdentifier = message.getInteger("id"_s);
         return responseIdentifier && *responseIdentifier == 1;
@@ -1023,10 +1073,10 @@ static PageRealms getPageRealms(AutomationTest& test, int commandIdentifier, con
     auto realms = getRealms(test, commandIdentifier);
     for (size_t index = 0; index < realms->length(); ++index) {
         auto realm = realms->get(index)->asObject();
-        if (!realm || realm->getString("type"_s) != "window"_s)
+        if (!realm || !equal(realm->getString("type"_s), "window"_s))
             continue;
 
-        auto browsingContext = realm->getString("context"_s);
+        String browsingContext = realm->getString("context"_s);
         if (browsingContext == topLevelBrowsingContext) {
             g_assert_true(topLevelRealm.isEmpty());
             topLevelRealm = realm->getString("realm"_s);
@@ -1053,23 +1103,88 @@ static void subscribeToRealmEvents(AutomationTest& test, int commandIdentifier)
     test.sendBidiCommandAndWait(commandIdentifier, "session.subscribe"_s, WTF::move(parameters));
 }
 
-static void evaluateInContext(AutomationTest& test, int commandIdentifier, const String& expression, const String& browsingContext)
+static Ref<JSON::Object> evaluateInContext(AutomationTest& test, int commandIdentifier, const String& expression, const String& browsingContext, bool awaitPromise = false)
 {
     auto parameters = JSON::Object::create();
-    parameters->setString("expression"_s, expression);
-    parameters->setBoolean("awaitPromise"_s, false);
+    parameters->setString("expression"_s, expression.impl());
+    parameters->setBoolean("awaitPromise"_s, awaitPromise);
     auto target = JSON::Object::create();
-    target->setString("context"_s, browsingContext);
+    target->setString("context"_s, browsingContext.impl());
     parameters->setObject("target"_s, WTF::move(target));
-    test.sendBidiCommandAndWait(commandIdentifier, "script.evaluate"_s, WTF::move(parameters));
+    return test.sendBidiCommandAndWait(commandIdentifier, "script.evaluate"_s, WTF::move(parameters));
+}
+
+static void testBidiPreloadScriptFirstDocumentAcrossProcesses(AutomationTest* test, gconstpointer)
+{
+    webkit_web_context_set_automation_allowed(test->m_webContext.get(), TRUE);
+    auto sessionID = makeUTF8CString(createVersion4UUIDString());
+    g_assert_nonnull(test->requestSession(sessionID));
+
+    auto webView = test->createWebView("is-controlled-by-automation", TRUE, nullptr);
+    g_assert_true(test->createTopLevelBrowsingContext(webView.get()));
+    auto topLevelContext = test->browsingContextHandleFromLastResponse();
+
+    auto processForResult = [](const JSON::Object& response) {
+        auto result = response.getObject("result"_s);
+        g_assert_true(!!result);
+        auto value = result->getObject("result"_s);
+        g_assert_true(!!value);
+        g_assert_true(value->getBoolean("value"_s).value_or(false));
+        auto processIdentifier = protocolRealmProcessIdentifier(result->getString("realm"_s));
+        g_assert_true(processIdentifier.has_value());
+        return *processIdentifier;
+    };
+
+    g_test_message("Loading the initial top-level document");
+    test->loadURIAndWait(webView.get(), kServer->getURIForPath("/").legacyCStringPointer());
+    auto initialProcess = processForResult(evaluateInContext(*test, 1, "true"_s, topLevelContext).get());
+
+    auto registerPreload = [&](int commandIdentifier, const String& context) {
+        auto parameters = JSON::Object::create();
+        parameters->setString("functionDeclaration"_s, "() => { window.preloadBeforeParser = document.readyState === 'loading' && !document.documentElement; window.preloadCount = (window.preloadCount ?? 0) + 1; }"_s);
+        auto contexts = JSON::Array::create();
+        contexts->pushString(context.impl());
+        parameters->setArray("contexts"_s, WTF::move(contexts));
+        test->sendBidiCommandAndWait(commandIdentifier, "script.addPreloadScript"_s, WTF::move(parameters));
+    };
+    registerPreload(2, topLevelContext);
+
+    // Changing cross-origin isolation forces a process swap during automation.
+    g_test_message("Navigating to a cross-origin isolated document");
+    test->loadURIAndWait(webView.get(), kServer->getURIForPath("/preload-process-swap.html").legacyCStringPointer());
+    auto expected = "window.preloadBeforeParser === true && window.preloadCount === 1"_s;
+    auto swappedProcess = processForResult(evaluateInContext(*test, 3, makeString("crossOriginIsolated && ("_s, expected, ')'), topLevelContext).get());
+    g_assert_cmpuint(swappedProcess, !=, initialProcess);
+
+    g_test_message("Loading a site-isolated page with a same-site iframe");
+    auto siteIsolatedView = test->createWebView("is-controlled-by-automation", TRUE, nullptr);
+    enableSiteIsolation(siteIsolatedView.get());
+    g_assert_true(test->createTopLevelBrowsingContext(siteIsolatedView.get()));
+    auto siteIsolatedContext = test->browsingContextHandleFromLastResponse();
+    test->loadURIAndWait(siteIsolatedView.get(), kServer->getURIForPath("/iframe-realm-lifecycle.html").legacyCStringPointer());
+    auto iframeContext = getIframeBrowsingContext(*test, 4, siteIsolatedContext);
+    auto parentProcess = processForResult(evaluateInContext(*test, 5, "true"_s, siteIsolatedContext).get());
+    auto originalIframeProcess = processForResult(evaluateInContext(*test, 6, "true"_s, iframeContext).get());
+    g_assert_cmpuint(originalIframeProcess, ==, parentProcess);
+    registerPreload(7, siteIsolatedContext);
+
+    g_test_message("Navigating the iframe to another site");
+    auto iframeURL = makeString("http://localhost:"_s, kServer->port(), "/iframe.html"_s);
+    auto navigateIframe = makeString(
+        "new Promise(resolve => { const iframe = document.querySelector('iframe'); "_s,
+        "iframe.onload = () => resolve(true); iframe.src = '"_s, iframeURL,
+        "'; })"_s);
+    processForResult(evaluateInContext(*test, 8, navigateIframe, siteIsolatedContext, true).get());
+    auto iframeProcess = processForResult(evaluateInContext(*test, 9, makeString("location.hostname === 'localhost' && ("_s, expected, ')'), iframeContext).get());
+    g_assert_cmpuint(iframeProcess, !=, parentProcess);
 }
 
 static bool isRealmEvent(const JSON::Object& message, ASCIILiteral method, const String& realmIdentifier)
 {
-    if (message.getString("method"_s) != method)
+    if (!equal(message.getString("method"_s), method))
         return false;
     auto parameters = message.getObject("params"_s);
-    return parameters && parameters->getString("realm"_s) == realmIdentifier;
+    return parameters && equal(parameters->getString("realm"_s), realmIdentifier);
 }
 
 static Ref<JSON::Object> waitForRealmDestroyed(AutomationTest& test, const String& realmIdentifier)
@@ -1084,16 +1199,16 @@ static Ref<JSON::Object> waitForRealmDestroyed(AutomationTest& test, const Strin
 static String waitForReplacementRealmCreated(AutomationTest& test, const IframeRealm& previousRealm)
 {
     auto message = test.waitForBidiMessage([&](const JSON::Object& message) {
-        if (message.getString("method"_s) != "script.realmCreated"_s)
+        if (!equal(message.getString("method"_s), "script.realmCreated"_s))
             return false;
         auto parameters = message.getObject("params"_s);
-        return parameters && parameters->getString("context"_s) == previousRealm.browsingContext
-            && parameters->getString("realm"_s) != previousRealm.identifier;
+        return parameters && equal(parameters->getString("context"_s), previousRealm.browsingContext)
+            && !equal(parameters->getString("realm"_s), previousRealm.identifier);
     });
     g_assert_true(!!message);
     auto parameters = message->getObject("params"_s);
     g_assert_true(!!parameters);
-    auto realmIdentifier = parameters->getString("realm"_s);
+    String realmIdentifier = parameters->getString("realm"_s);
     g_assert_false(realmIdentifier.isEmpty());
     return realmIdentifier;
 }
@@ -1150,7 +1265,7 @@ static void testBidiIframeRealmDestroyedWhenIframeProcessTerminates(AutomationTe
     for (size_t index = 0; index < activeRealms->length(); ++index) {
         auto realm = activeRealms->get(index)->asObject();
         g_assert_true(!!realm);
-        auto realmIdentifier = realm->getString("realm"_s);
+        String realmIdentifier = realm->getString("realm"_s);
         g_assert_true(realmIdentifier != iframeRealm);
         if (realmIdentifier == initialRealms.topLevel)
             topLevelRealmIsListed = true;
@@ -1323,8 +1438,13 @@ static void serverCallback(SoupServer* server, SoupServerMessage* message, const
         html = "<img src='/slow-image'>";
     else if (g_str_equal(path, "/slow-script-page"))
         html = "<script src='/slow-script'></script><p>parsed</p>";
+    auto* responseHeaders = soup_server_message_get_response_headers(message);
+    if (g_str_equal(path, "/preload-process-swap.html")) {
+        soup_message_headers_append(responseHeaders, "Cross-Origin-Opener-Policy", "same-origin");
+        soup_message_headers_append(responseHeaders, "Cross-Origin-Embedder-Policy", "require-corp");
+    }
     soup_server_message_set_status(message, SOUP_STATUS_OK, nullptr);
-    soup_message_headers_set_content_type(soup_server_message_get_response_headers(message), "text/html", nullptr);
+    soup_message_headers_set_content_type(responseHeaders, "text/html", nullptr);
     auto* responseBody = soup_server_message_get_response_body(message);
     soup_message_body_append(responseBody, SOUP_MEMORY_COPY, html, strlen(html));
     soup_message_body_complete(responseBody);
@@ -1343,8 +1463,10 @@ void beforeAll()
     g_socket_listener_close(listener.get());
 
 #if ENABLE(WEBDRIVER_BIDI)
+    AutomationTest::add("WebKitAutomationSession", "bidi-preload-script-scope", testBidiPreloadScriptScope);
     AutomationTest::add("WebKitAutomationSession", "bidi-call-function-navigation-cancels-pending-command", testBidiCallFunctionNavigationCancelsPendingCommand);
 #if OS(LINUX)
+    AutomationTest::add("WebKitAutomationSession", "bidi-preload-script-first-document-across-processes", testBidiPreloadScriptFirstDocumentAcrossProcesses);
     AutomationTest::add("WebKitAutomationSession", "bidi-iframe-realm-destroyed-when-iframe-process-terminates", testBidiIframeRealmDestroyedWhenIframeProcessTerminates);
 #endif
 #endif

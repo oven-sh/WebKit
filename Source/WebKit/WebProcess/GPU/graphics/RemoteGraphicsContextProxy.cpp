@@ -105,8 +105,12 @@ ALWAYS_INLINE void RemoteGraphicsContextProxy::send(T&& message)
     }
     auto result = connection->send(std::forward<T>(message), m_identifier);
     if (result != IPC::Error::NoError) [[unlikely]] {
+        // A closed connection is not unresponsive, and its sends keep failing until the rendering
+        // backend disconnects this context, so do not log each of them.
+        if (result == IPC::Error::InvalidConnection)
+            return;
         RELEASE_LOG(RemoteLayerBuffers, "RemoteGraphicsContextProxy::send - failed, name:%" PUBLIC_LOG_STRING ", error:%" PUBLIC_LOG_STRING,
-            IPC::description(T::name()).characters(), IPC::errorAsString(result).characters());
+            IPC::description(T::name()), IPC::errorAsString(result));
         didBecomeUnresponsive();
     }
 }
@@ -993,13 +997,9 @@ void RemoteGraphicsContextProxy::appendStateChangeItemIfNecessary()
         if (auto packedColor = fillBrush.packedColor())
             send(Messages::RemoteGraphicsContext::SetFillPackedColor(*packedColor));
         else if (RefPtr pattern = fillBrush.pattern()) {
-            if (RefPtr image = pattern->tileNativeImage()) {
-                if (recordResourceUse(*image))
-                    send(Messages::RemoteGraphicsContext::SetFillPatternNativeImage(image->renderingResourceIdentifier(), pattern->parameters()));
-            } else if (RefPtr buffer = pattern->tileImageBuffer()) {
-                if (recordResourceUse(*buffer))
-                    send(Messages::RemoteGraphicsContext::SetFillPatternImageBuffer(buffer->renderingResourceIdentifier(), pattern->parameters()));
-            }
+            Ref image = pattern->tileImage();
+            if (recordResourceUse(image.get()))
+                send(Messages::RemoteGraphicsContext::SetFillPatternNativeImage(image->renderingResourceIdentifier(), pattern->parameters()));
         } else if (RefPtr gradient = fillBrush.gradient()) {
             if (auto identifier = recordResourceUse(*gradient))
                 send(Messages::RemoteGraphicsContext::SetFillCachedGradient(*identifier, fillBrush.gradientSpaceTransform()));
@@ -1017,13 +1017,9 @@ void RemoteGraphicsContextProxy::appendStateChangeItemIfNecessary()
             } else
                 send(Messages::RemoteGraphicsContext::SetStrokePackedColor(*packedColor));
         } else if (RefPtr pattern = strokeBrush.pattern()) {
-            if (RefPtr image = pattern->tileNativeImage()) {
-                if (recordResourceUse(*image))
-                    send(Messages::RemoteGraphicsContext::SetStrokePatternNativeImage(image->renderingResourceIdentifier(), pattern->parameters()));
-            } else if (RefPtr buffer = pattern->tileImageBuffer()) {
-                if (recordResourceUse(*buffer))
-                    send(Messages::RemoteGraphicsContext::SetStrokePatternImageBuffer(buffer->renderingResourceIdentifier(), pattern->parameters()));
-            }
+            Ref image = pattern->tileImage();
+            if (recordResourceUse(image.get()))
+                send(Messages::RemoteGraphicsContext::SetStrokePatternNativeImage(image->renderingResourceIdentifier(), pattern->parameters()));
         } else if (RefPtr gradient = strokeBrush.gradient()) {
             if (auto identifier = recordResourceUse(*gradient))
                 send(Messages::RemoteGraphicsContext::SetStrokeCachedGradient(*identifier, strokeBrush.gradientSpaceTransform()));

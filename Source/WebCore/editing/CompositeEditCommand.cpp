@@ -90,6 +90,7 @@
 #include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringBuilder.h>
 
 namespace WebCore {
 
@@ -147,8 +148,8 @@ static String stringForVisiblePositionIndexRange(const VisiblePositionIndexRange
 {
     if (range.isNull())
         return String();
-    VisiblePosition start = visiblePositionForIndex(range.startIndex.value, range.startIndex.scope.get());
-    VisiblePosition end = visiblePositionForIndex(range.endIndex.value, range.endIndex.scope.get());
+    VisiblePosition start = visiblePositionForIndex(range.startIndex.value, protect(range.startIndex.scope).get());
+    VisiblePosition end = visiblePositionForIndex(range.endIndex.value, protect(range.endIndex.scope).get());
     return AccessibilityObject::stringForVisiblePositionRange({ WTF::move(start), WTF::move(end) });
 }
 
@@ -188,7 +189,7 @@ void AccessibilityUndoReplacedText::postTextStateChangeNotificationForUnapply(AX
         return;
     if (m_rangeDeletedByUnapply.isNull())
         return;
-    VisiblePosition position = visiblePositionForIndex(m_rangeDeletedByUnapply.endIndex.value, m_rangeDeletedByUnapply.endIndex.scope.get());
+    VisiblePosition position = visiblePositionForIndex(m_rangeDeletedByUnapply.endIndex.value, protect(m_rangeDeletedByUnapply.endIndex.scope).get());
     if (position.isNull())
         return;
     postTextStateChangeNotification(cache, position, textDeletedByUnapply(), m_replacedText);
@@ -203,7 +204,7 @@ void AccessibilityUndoReplacedText::postTextStateChangeNotificationForReapply(AX
         return;
     if (m_rangeDeletedByReapply.isNull())
         return;
-    VisiblePosition position = visiblePositionForIndex(m_rangeDeletedByReapply.startIndex.value, m_rangeDeletedByReapply.startIndex.scope.get());
+    VisiblePosition position = visiblePositionForIndex(m_rangeDeletedByReapply.startIndex.value, protect(m_rangeDeletedByReapply.startIndex.scope).get());
     if (position.isNull())
         return;
     postTextStateChangeNotification(cache, position, textDeletedByReapply(), m_replacedText);
@@ -510,8 +511,9 @@ bool CompositeEditCommand::isInputMethodComposing() const
 //
 // sugary-sweet convenience functions to help create and apply edit commands in composite commands
 //
-void CompositeEditCommand::applyCommandToComposite(Ref<EditCommand>&& command)
+void CompositeEditCommand::applyCommandToComposite(Ref<EditCommand>&& commandMoveIn)
 {
+    Ref command = WTF::move(commandMoveIn);
     command->setParent(this);
     command->doApply();
     if (RefPtr simpleCommand = dynamicDowncast<SimpleEditCommand>(command)) {
@@ -521,8 +523,9 @@ void CompositeEditCommand::applyCommandToComposite(Ref<EditCommand>&& command)
     m_commands.append(WTF::move(command));
 }
 
-void CompositeEditCommand::applyCommandToComposite(Ref<CompositeEditCommand>&& command, const VisibleSelection& selection)
+void CompositeEditCommand::applyCommandToComposite(Ref<CompositeEditCommand>&& commandMoveIn, const VisibleSelection& selection)
 {
+    Ref command = WTF::move(commandMoveIn);
     command->setParent(this);
     if (selection != command->endingSelection()) {
         command->setStartingSelection(selection);
@@ -1075,7 +1078,10 @@ void CompositeEditCommand::deleteInsignificantText(Text& textNode, unsigned star
         if (start >= length || end > length)
             return;
 
-        unsigned removed = 0;
+        auto data = StringView { textNode.data() };
+        CheckedRef style = textRenderer->style();
+        StringBuilder significantText;
+        auto significantTextEnd = start;
         InlineIterator::TextBoxIterator previousRun;
 
         // This loop structure works to process all gaps preceding a box,
@@ -1089,19 +1095,24 @@ void CompositeEditCommand::deleteInsignificantText(Text& textNode, unsigned star
             bool indicesIntersect = start <= gapEnd && end >= gapStart;
             int gapLength = gapEnd - gapStart;
             if (indicesIntersect && gapLength > 0) {
-                gapStart = std::max(gapStart, start);
-                gapEnd = std::min(gapEnd, end);
-                if (string.isNull())
-                    string = textNode.data().substring(start, end - start);
-                // Remove text in the gap.
-                string = makeStringByRemoving(string, gapStart - start - removed, gapLength);
-                removed += gapLength;
+                // Remove the collapsed whitespace in the gap. Line layout also trims a trailing U+1680 OGHAM SPACE MARK, which is content.
+                for (auto offset = std::max(gapStart, start); offset < std::min(gapEnd, end); ++offset) {
+                    if (!style->isCollapsibleWhiteSpace(data[offset]))
+                        continue;
+                    significantText.append(data.substring(significantTextEnd, offset - significantTextEnd));
+                    significantTextEnd = offset + 1;
+                }
             }
 
             previousRun = run;
             if (run)
                 run = InlineIterator::nextTextBoxInLogicalOrder(run, orderCache);
         }
+
+        if (significantTextEnd == start)
+            return;
+        significantText.append(data.substring(significantTextEnd, end - significantTextEnd));
+        string = significantText.toString();
     };
     determineRemovalMode();
 

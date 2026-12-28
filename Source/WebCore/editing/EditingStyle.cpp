@@ -710,8 +710,9 @@ void EditingStyle::overrideWithStyle(const StyleProperties& style)
     return mergeStyle(&style, CSSPropertyOverrideMode::OverrideValues);
 }
 
-static void applyTextDecorationChangeToValueList(CSSValueListBuilder& valueList, TextDecorationChange change, Ref<CSSValue>&& value)
+static void applyTextDecorationChangeToValueList(CSSValueListBuilder& valueList, TextDecorationChange change, Ref<CSSValue>&& valueMoveIn)
 {
+    Ref value = WTF::move(valueMoveIn);
     switch (change) {
     case TextDecorationChange::None:
         break;
@@ -1318,8 +1319,8 @@ void EditingStyle::mergeInlineAndImplicitStyleOfElement(StyledElement& element, 
     if (element.inlineStyle())
         protect(styleFromRules->style())->mergeAndOverrideOnConflict(*protect(element.inlineStyle()));
 
-    styleFromRules->m_mutableStyle = extractEditingProperties(styleFromRules->m_mutableStyle.get(), propertiesToInclude);
-    mergeStyle(styleFromRules->m_mutableStyle.get(), mode);
+    styleFromRules->m_mutableStyle = extractEditingProperties(protect(styleFromRules->m_mutableStyle).get(), propertiesToInclude);
+    mergeStyle(protect(styleFromRules->m_mutableStyle).get(), mode);
 
     for (auto& equivalent : htmlElementEquivalents()) {
         if (elementMatchesAndPropertyIsNotInInlineStyleDecl(*equivalent, element, mode, *this))
@@ -1421,7 +1422,7 @@ static Ref<MutableStyleProperties> styleFromMatchedRulesForElement(Element& elem
         return style;
 
     for (auto& matchedRule : protect(element.styleResolver())->styleRulesForElement(&element, rulesToInclude))
-        style->mergeAndOverrideOnConflict(protect(matchedRule->properties()));
+        style->mergeAndOverrideOnConflict(protect(matchedRule.rule->properties()));
     
     return style;
 }
@@ -1613,14 +1614,14 @@ void EditingStyle::removeEquivalentProperties(T& style)
         if (!style.propertyMatches(property.id(), protect(property.value())))
             continue;
 
-        // Only the text-decoration longhands support serializing with the shorthand in all editing properties.
+        // If this property was not set as part of a shorthand used for serialization, it can be removed independently.
         auto shorthandID = property.shorthandID();
-        if (shorthandID != CSSPropertyID::TextDecoration) {
+        if (shorthandID == CSSPropertyID::Invalid || !canUseShorthandForLonghand(shorthandID, id)) {
             propertiesToRemove.append(property.id());
             continue;
         }
 
-        // Do not remove equivalent properties when they share a shorthand with non-equivalent ones, and the removal would prevent them from being serialized with the shorthand.
+        // Do not remove equivalent properties when they share a shorthand with non-equivalent ones, as the removal would prevent them from being serialized with the shorthand.
         if (mutableStyle->getPropertyValue(shorthandID).isEmpty()) {
             propertiesToRemove.append(property.id());
             continue;
@@ -1675,6 +1676,11 @@ bool EditingStyle::convertPositionStyle()
     RefPtr absolute = CSSKeywordValue::create(CSSValueID::Absolute);
     if (mutableStyle->propertyMatches(CSSPropertyID::Position, absolute.get()))
         return true;
+#if ENABLE(SPATIAL_PORTAL)
+    RefPtr spatialAbsolute = CSSKeywordValue::create(CSSValueID::SpatialAbsolute);
+    if (mutableStyle->propertyMatches(CSSPropertyID::Position, spatialAbsolute.get()))
+        return true;
+#endif
     return false;
 }
 

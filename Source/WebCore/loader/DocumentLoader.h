@@ -34,6 +34,7 @@
 #include <WebCore/AutoplayPolicy.h>
 #include <WebCore/CachedRawResourceClient.h>
 #include <WebCore/CachedResourceHandle.h>
+#include <WebCore/ContentExtensionEnablement.h>
 #include <WebCore/ContentFilterClient.h>
 #include <WebCore/ContentSecurityPolicyClient.h>
 #include <WebCore/CrossOriginOpenerPolicy.h>
@@ -145,9 +146,6 @@ enum class MouseEventPolicy : uint8_t {
 
 enum class ModalContainerObservationPolicy : bool { Disabled, Prompt };
 
-enum class ContentExtensionDefaultEnablement : bool { Disabled, Enabled };
-using ContentExtensionEnablement = std::pair<ContentExtensionDefaultEnablement, HashSet<String>>;
-
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(DocumentLoader);
 
 class DocumentLoader
@@ -193,18 +191,18 @@ public:
     
     DocumentWriter& writer() const LIFETIME_BOUND { return m_writer; }
 
-    const ResourceRequest& originalRequest() const;
-    const ResourceRequest& originalRequestCopy() const;
+    const ResourceRequest& originalRequest() const LIFETIME_BOUND;
+    const ResourceRequest& originalRequestCopy() const LIFETIME_BOUND;
 
-    const ResourceRequest& request() const;
-    ResourceRequest& request();
+    const ResourceRequest& request() const LIFETIME_BOUND;
+    ResourceRequest& request() LIFETIME_BOUND;
 
     CachedResourceLoader& cachedResourceLoader() LIFETIME_BOUND { return m_cachedResourceLoader; }
 
     const SubstituteData& substituteData() const LIFETIME_BOUND { return m_substituteData; }
 
     const URL& url() const;
-    const URL& unreachableURL() const;
+    const URL& unreachableURL() const LIFETIME_BOUND;
 
     const URL& originalURL() const;
     const URL& responseURL() const;
@@ -309,7 +307,7 @@ public:
     void setClientRedirectSourceForHistory(const String& clientRedirectSourceForHistory) { m_clientRedirectSourceForHistory = clientRedirectSourceForHistory; }
     
     String serverRedirectSourceForHistory() const { return (urlForHistory() == url() || url() == aboutBlankURL()) ? String() : urlForHistory().string(); } // null if no server redirect occurred.
-    const String& serverRedirectDestinationForHistory() const { return url().string(); }
+    StringImpl* serverRedirectDestinationForHistory() const { return url().string(); }
 
     bool didCreateGlobalHistoryEntry() const { return m_didCreateGlobalHistoryEntry; }
     void setDidCreateGlobalHistoryEntry(bool didCreateGlobalHistoryEntry) { m_didCreateGlobalHistoryEntry = didCreateGlobalHistoryEntry; }
@@ -330,6 +328,9 @@ public:
 
     const ContentExtensionEnablement& contentExtensionEnablement() const LIFETIME_BOUND { return m_contentExtensionEnablement; }
     void setContentExtensionEnablement(ContentExtensionEnablement&& enablement) { m_contentExtensionEnablement = WTF::move(enablement); }
+
+    bool contentExtensionsDisabledByReload() const { return m_contentExtensionsDisabledByReload; }
+    void setContentExtensionsDisabledByReload(bool disabled) { m_contentExtensionsDisabledByReload = disabled; }
 
     bool hasActiveContentRuleListActions() const { return !m_activeContentRuleListActionPatterns.isEmpty(); }
     bool allowsActiveContentRuleListActionsForURL(const String& contentRuleListIdentifier, const URL&) const;
@@ -495,7 +496,7 @@ public:
     std::optional<ScriptExecutionContextIdentifier> resultingClientId() const { return m_resultingClientId; }
 
     bool lastNavigationWasAppInitiated() const { return m_lastNavigationWasAppInitiated; }
-    void setLastNavigationWasAppInitiated(bool lastNavigationWasAppInitiated) { m_lastNavigationWasAppInitiated = lastNavigationWasAppInitiated; }
+    WEBCORE_EXPORT void setLastNavigationWasAppInitiated(bool);
 
     ContentSecurityPolicy* contentSecurityPolicy() const LIFETIME_BOUND { return m_contentSecurityPolicy.get(); }
     const std::optional<CrossOriginOpenerPolicy>& crossOriginOpenerPolicy() const LIFETIME_BOUND { return m_responseCOOP; }
@@ -521,8 +522,14 @@ public:
     NODELETE bool hasCrossOriginRedirect() const;
     void setHasCrossOriginRedirect(bool hasCrossOriginRedirect) { m_hasCrossOriginRedirect = hasCrossOriginRedirect; }
 
+    AllowFragmentNavigationToCurrentURL allowFragmentNavigationToCurrentURL() const { return m_allowFragmentNavigationToCurrentURL; }
+    void setAllowFragmentNavigationToCurrentURL(AllowFragmentNavigationToCurrentURL allow) { m_allowFragmentNavigationToCurrentURL = allow; }
+
     bool loadStartedDuringSwipeAnimation() const { return m_loadStartedDuringSwipeAnimation; }
     void setLoadStartedDuringSwipeAnimation() { m_loadStartedDuringSwipeAnimation = true; }
+
+    bool shouldReportResourceTimingToParentFrame() const { return m_shouldReportResourceTimingToParentFrame; }
+    void setShouldReportResourceTimingToParentFrame(bool value) { m_shouldReportResourceTimingToParentFrame = value; }
 
     bool isHandledByAboutSchemeHandler() const { return m_isHandledByAboutSchemeHandler; }
     void setIsHandledByAboutSchemeHandler(bool isHandledByAboutSchemeHandler) { m_isHandledByAboutSchemeHandler = isHandledByAboutSchemeHandler; }
@@ -812,7 +819,9 @@ private:
     bool m_isCacheOnlyLoadRetry { false };
     bool m_isRequestFromClientOrUserInput { false };
     bool m_hasCrossOriginRedirect { false };
+    AllowFragmentNavigationToCurrentURL m_allowFragmentNavigationToCurrentURL { AllowFragmentNavigationToCurrentURL::No };
     bool m_loadStartedDuringSwipeAnimation { false };
+    bool m_shouldReportResourceTimingToParentFrame { false };
     bool m_lastNavigationWasAppInitiated { true };
     bool m_allowPrivacyProxy { true };
     bool m_allowsJSHandleCreationInPageWorld : 1 { false };
@@ -824,6 +833,7 @@ private:
     bool m_isStopping { false };
     bool m_gotFirstByte { false };
     bool m_isContentRuleListRedirect { false };
+    bool m_contentExtensionsDisabledByReload { false };
     bool m_isClientRedirect { false };
     NavigationHistoryBehavior m_navigationHistoryBehavior { NavigationHistoryBehavior::Auto };
     bool m_isLoadingMultipartContent { false };
@@ -852,6 +862,7 @@ private:
 #endif
 
     bool m_canUseServiceWorkers { true };
+    bool m_hasReservedServiceWorkerClient { false };
     bool m_prefetchResponseFailed { false };
 
 #if ASSERT_ENABLED

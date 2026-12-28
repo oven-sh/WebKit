@@ -79,8 +79,37 @@ WPE = 'wpe'
 WIN = 'win'
 PLAYSTATION = 'playstation'
 
-APPLE_PORTS = frozenset({MAC, IOS})
-ALL_PORTS = APPLE_PORTS | {GTK, WPE, WIN, PLAYSTATION}
+# Code stacks, as far as relevance goes: what the code in a directory needs to build.
+APPLE_STACK = 'apple'  # Apple system frameworks.
+UNIX_STACK = 'unix'  # Libraries and platform code of the Unix ports, like GLib, GStreamer, libsoup or libwpe.
+SHARED_STACK = 'shared'  # Libraries that non-Apple ports share with Windows, like Skia, Cairo, curl or OpenSSL.
+WIN_STACK = 'win'
+PLAYSTATION_STACK = 'playstation'
+
+# The stacks each port may build. When a port adopts or drops a library, edit its row here.
+#
+# Apple ports never build non-Apple code, and non-Apple ports never build Apple code, since each side's code
+# depends on libraries the other side doesn't have. Unix ports get every non-Apple stack rather than only the
+# libraries they use today, because they adopt each other's libraries from time to time. For the same reason,
+# the GTK and WPE ports share one stack, so changes for one of them still run the other's queues. Windows only
+# builds the shared libraries.
+PORT_STACKS = {
+    MAC: frozenset({APPLE_STACK}),
+    IOS: frozenset({APPLE_STACK}),
+    GTK: frozenset({UNIX_STACK, SHARED_STACK}),
+    WPE: frozenset({UNIX_STACK, SHARED_STACK}),
+    WIN: frozenset({SHARED_STACK, WIN_STACK}),
+    PLAYSTATION: frozenset({UNIX_STACK, SHARED_STACK, PLAYSTATION_STACK}),
+}
+
+ALL_PORTS = frozenset(PORT_STACKS)
+
+
+def ports_with_stack(stack):
+    return frozenset(port for port, stacks in PORT_STACKS.items() if stack in stacks)
+
+
+APPLE_PORTS = ports_with_stack(APPLE_STACK)
 NON_APPLE_PORTS = ALL_PORTS - APPLE_PORTS
 
 # Directory names only say which ports build a file under these roots. Elsewhere, like in
@@ -94,39 +123,38 @@ ALL_PORTS_PATHS = (
     b'Tools/TestWebKitAPI/Resources/',
 )
 
-# Ports that may build or test files in a directory with this name. A file nested in several of
-# these directories affects the ports they have in common.
-#
-# Apple directories never build on other ports, and non-Apple directories never build on Apple ports,
-# since each side's code depends on libraries the other side doesn't have. Library directories like
-# skia/, libwpe/ or adwaita/ map to every non-Apple port, rather than to the ports using them today,
-# because non-Apple ports adopt each other's libraries from time to time. For the same reason, gtk/
-# and wpe/ map to every non-Apple port too, so changes to one of them still run the other's queues.
+# The stack that code in a directory with this name needs. A file nested in several of these
+# directories affects the ports that have all of their stacks.
 #
 # posix/, unix/ and generic/ aren't listed: they hold portable code that Apple, Windows or PlayStation
 # also build.
-DIRECTORY_PORTS = {
-    **{name: APPLE_PORTS for name in (
+DIRECTORY_STACKS = {
+    **dict.fromkeys((
         b'mac', b'ios', b'cocoa', b'Cocoa', b'watchos', b'visionos', b'darwin', b'cf', b'cg', b'ca', b'cv', b'coretext',
         b'coreimage', b'avfoundation', b'commoncrypto',
-    )},
-    **{name: NON_APPLE_PORTS for name in (
-        b'gtk', b'wpe', b'WPEPlatform', b'glib', b'gstreamer', b'soup', b'atspi', b'linux', b'wayland', b'gbm',
-        b'drm', b'manette', b'x11', b'skia', b'texmap', b'coordinated', b'CoordinatedGraphics', b'nicosia', b'cairo',
-        b'adwaita', b'curl', b'libwpe', b'openssl', b'gcrypt', b'tasn1', b'vulkan', b'holepunch', b'hyphen',
-        b'enchant', b'spiel', b'xdg', b'geoclue', b'openxr', b'libsysprof-capture', b'jhbuild',
-    )},
-    b'win': frozenset({WIN}),
-    b'playstation': frozenset({PLAYSTATION}),
+    ), APPLE_STACK),
+    **dict.fromkeys((
+        b'gtk', b'wpe', b'WPEPlatform', b'glib', b'gstreamer', b'soup', b'atspi', b'linux', b'wayland', b'gbm', b'drm',
+        b'manette', b'x11', b'coordinated', b'libwpe', b'gcrypt', b'tasn1', b'vulkan', b'holepunch',
+        b'hyphen', b'enchant', b'spiel', b'xdg', b'geoclue', b'openxr', b'libsysprof-capture', b'jhbuild',
+    ), UNIX_STACK),
+    **dict.fromkeys((
+        b'skia', b'texmap', b'CoordinatedGraphics', b'cairo', b'adwaita', b'curl', b'openssl',
+    ), SHARED_STACK),
+    b'win': WIN_STACK,
+    b'playstation': PLAYSTATION_STACK,
 }
+
+# Ports that may build or test files in a directory with this name.
+DIRECTORY_PORTS = {name: ports_with_stack(stack) for name, stack in DIRECTORY_STACKS.items()}
 
 # LayoutTests/platform/<name> is only read by the ports whose baseline search path includes it, and the mac and
 # iOS ports don't read each other's. Anything not listed here, like wk2, is read by several port families.
 LAYOUT_TESTS_PLATFORM_PORTS = [
     (re.compile(rb'^mac(-|$)'), frozenset({MAC})),
     (re.compile(rb'^(ios|ipad|iphone|visionos|watchos|tvos)(-|$)'), frozenset({IOS})),
-    (re.compile(rb'^(gtk\d*|wpe|glib)(-|$)'), NON_APPLE_PORTS),
-    (re.compile(rb'^win(-|$)'), frozenset({WIN})),
+    (re.compile(rb'^(gtk\d*|wpe|glib)(-|$)'), ports_with_stack(UNIX_STACK)),
+    (re.compile(rb'^win(-|$)'), ports_with_stack(WIN_STACK)),
 ]
 
 # The port of each EWS queue, from the queue's platform in config-template.yaml.
@@ -219,6 +247,8 @@ NO_BUILD_INPUTS = [
     re.compile(rb'^Tools/(CodeCoverage|CopyPermalink|CSSTestSuiteHarness|EWSTools|GCHeapInspector|IonGraph|mangleme|ReducedFTL|Tracing|VisualStudio|WebEditingTester|WebKitBot)/', re.IGNORECASE),
     # Standalone library, only tested by the Services and WebKitPy queues.
     re.compile(rb'^Tools/Scripts/libraries/resultsdbpy/', re.IGNORECASE),
+    # Safer C++ analyzer results, only read by analyze-safer-cpp and the Safer-CPP queues.
+    re.compile(rb'^Source/(?:WebCore/PAL|[^/]+)/SaferCPPExpectations/', re.IGNORECASE),
     re.compile(rb'^(?!Source/).*\.md$', re.IGNORECASE),
 ]
 
@@ -240,6 +270,17 @@ BUILD = Relevance(exclude=NO_BUILD_INPUTS + API_TEST_EXPECTATIONS + GLIB_API_TES
 API_TESTS_BUILD = Relevance(exclude=NO_BUILD_INPUTS + GLIB_API_TEST_EXPECTATIONS)
 
 GLIB_API_TESTS_BUILD = Relevance(exclude=NO_BUILD_INPUTS + API_TEST_EXPECTATIONS)
+
+# Only CMake builds read these. Xcode projects list a few of them, but in no build phase.
+CMAKE_INPUTS = [
+    re.compile(rb'(^|/)CMakeLists\.txt$', re.IGNORECASE),
+    re.compile(rb'(^|/)CMakePresets\.json$', re.IGNORECASE),
+    re.compile(rb'\.cmake(\.in)?$', re.IGNORECASE),
+    re.compile(rb'^Source/cmake/', re.IGNORECASE),
+]
+
+# For builds with Xcode, like Merge-Queue's. Apple ports also have CMake queues, so PortRelevance can't skip these.
+XCODE_BUILD = Relevance(exclude=BUILD.exclude + CMAKE_INPUTS)
 
 # run-webkit-tests, WebKitTestRunner and DumpRenderTree never read these paths either.
 # PerformanceTests/ is not listed because LayoutTests/fast/harness/perftests loads PerformanceTests/resources/runner.js,
@@ -295,20 +336,35 @@ API_TESTS = Relevance(exclude=NO_API_TEST_INPUTS + GLIB_API_TEST_EXPECTATIONS)
 
 GLIB_API_TESTS = Relevance(exclude=NO_API_TEST_INPUTS + API_TEST_EXPECTATIONS)
 
+# run-bindings-tests only generates bindings for its test IDL files and compares them with the checked-in results.
+# It reads the IDL files under Source/WebCore (the generators look up parent and referenced interfaces by name),
+# the generators with their test inputs and expected results, and the scripts that run them.
 BINDINGS_TESTS = Relevance(include=[
-    re.compile(rb'Source/WebCore', re.IGNORECASE),
-    re.compile(rb'Source/WebKit/WebProcess/Extensions/Bindings', re.IGNORECASE),
-    re.compile(rb'Tools', re.IGNORECASE),
+    re.compile(rb'^Source/WebCore/.*\.idl$', re.IGNORECASE),
+    re.compile(rb'^Source/WebCore/bindings/scripts/', re.IGNORECASE),
+    re.compile(rb'^Source/WebKit/WebProcess/Extensions/Bindings/Scripts/', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/run-bindings-tests$', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/webkitpy/bindings/', re.IGNORECASE),
+    # The Python modules that run-bindings-tests and webkitpy/bindings import directly. This is not every module
+    # they load: importing these also runs the package __init__.py files (which pull in webkitpy/port/base.py,
+    # driver.py, factory.py, ...), and scm/git.py imports webkitscmpy. WebKitPy-Tests-EWS runs for changes to all of
+    # Tools/Scripts/webkitpy/ and Tools/Scripts/libraries/, so it catches a change there that breaks these imports.
+    re.compile(rb'^Tools/Scripts/webkitpy/common/checkout/scm/', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/webkitpy/common/system/(abstract)?executive\.py$', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/webkitpy/port/linux_container_sdk_utils\.py$', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/libraries/webkitcorepy/', re.IGNORECASE),
 ])
 
 # Services-EWS runs the build.webkit.org and EWS unit tests and checkconfig, the built-product-archive tests and the
 # resultsdbpy tests. resultsdbpy imports webkitflaskpy and webkitscmpy, and webkitscmpy imports webkitbugspy.
+# relevance_unittest.py reads the Perl tests under Tools/Scripts/webkitperl to find the files they use.
 # ews-app has no step here, but the build queues skip it (NO_BUILD_INPUTS), so a change to it still gets a Services-EWS run.
 SERVICES = Relevance(include=[
     re.compile(rb'^Tools/CISupport/(build-webkit-org(-webserver)?|ews-build(-webserver)?|ews-app|Shared)/', re.IGNORECASE),
     re.compile(rb'^Tools/CISupport/(run-tests|buildbot-cmd|ensure-free-disk-space|built-product-archive|built_product_archive_unittest\.py)$', re.IGNORECASE),
     re.compile(rb'^Tools/Scripts/libraries/(resultsdbpy|webkitbugspy|webkitcorepy|webkitflaskpy|webkitscmpy)/', re.IGNORECASE),
     re.compile(rb'^Tools/Scripts/webkitpy/(autoinstalled/|__init__\.py$)', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/webkitperl/.*\.(pl|pm)$', re.IGNORECASE),
 ])
 
 JSC = Relevance(include=[
@@ -364,6 +420,18 @@ WEBKITPY_TESTS = Relevance(include=[
     re.compile(rb'^Tools/Scripts/test-webkitpy$', re.IGNORECASE),
     re.compile(rb'^Tools/Scripts/swift/', re.IGNORECASE),  # webkitpy/test/main.py registers it as a test tree
     re.compile(rb'^Tools/Scripts/hooks/', re.IGNORECASE),  # prepare_commit_msg_unittest.py renders prepare-commit-msg
+])
+
+# test-webkitperl runs the tests under Tools/Scripts/webkitperl against the Perl modules (any .pl or .pm file), loads
+# prepare-ChangeLog, run-leaks and filter-build-webkit as modules, runs generate-platform-args and cross-toolchain-helper,
+# and reads Source/cmake/WebKitMacros.cmake.
+WEBKITPERL_TESTS = Relevance(include=[
+    re.compile(rb'\.(pl|pm)$', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/test-webkitperl$', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/webkitperl/', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/(prepare-ChangeLog|run-leaks|filter-build-webkit|cross-toolchain-helper)$', re.IGNORECASE),
+    re.compile(rb'^Source/WTF/Scripts/generate-platform-args$', re.IGNORECASE),
+    re.compile(rb'^Source/cmake/WebKitMacros\.cmake$', re.IGNORECASE),
 ])
 
 # Safer CPP runs `make analyze` on WebKit.xcworkspace, which builds these projects, and compares what the

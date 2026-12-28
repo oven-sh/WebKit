@@ -31,7 +31,7 @@ private import TestWebKitAPILibrary.Helpers.cocoa.TestNavigationDelegate
 private import TestWebKitAPILibrary.Helpers.cocoa.TestWKWebView
 private import TestWebKitAPILibrary.Helpers.cocoa.TextExtractionTestingSPI
 import Testing
-import WebKit
+@_spi(Testing) import WebKit
 import WebKit_Private
 private import WebKit_Private.WKContentWorldPrivate
 private import WebKit_Private.WKPreferencesPrivate
@@ -48,6 +48,10 @@ import struct Swift.String
 private import AppKit
 #else
 private import UIKit
+#endif
+
+#if canImport(UIIntelligenceSupport, _version: 8429)
+private import UIIntelligenceSupport
 #endif
 
 // MARK: Supporting helpers
@@ -288,6 +292,56 @@ extension WKWebView {
 }
 
 #endif // ENABLE_UNIFIED_PDF
+
+#if canImport(UIIntelligenceSupport, _version: 8429)
+
+private func allScrollables(in element: IntelligenceElement) -> [IntelligenceElement.Scrollable] {
+    let scrollablesInSubelements = element.subelements.flatMap { allScrollables(in: $0) }
+    guard case .scrollable(let scrollable) = element.content else {
+        return scrollablesInSubelements
+    }
+    return [scrollable] + scrollablesInSubelements
+}
+
+#endif // canImport(UIIntelligenceSupport, _version: 8429)
+
+#if canImport(UIIntelligenceSupport, _version: 9052)
+
+private func allButtonElements(in element: IntelligenceElement) -> [IntelligenceElement] {
+    let buttonElementsInSubelements = element.subelements.flatMap { allButtonElements(in: $0) }
+    guard case .button = element.content else {
+        return buttonElementsInSubelements
+    }
+    return [element] + buttonElementsInSubelements
+}
+
+private func trimmedText(of element: IntelligenceElement?) -> String? {
+    guard case .text(let text) = element?.content else {
+        return nil
+    }
+    return text.text.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+private func imageDescription(of element: IntelligenceElement?) -> String? {
+    guard case .image(let image) = element?.content else {
+        return nil
+    }
+    return image.textDescription
+}
+
+#endif // canImport(UIIntelligenceSupport, _version: 9052)
+
+#if canImport(UIIntelligenceSupport.Radar193651939)
+
+private func allToggles(in element: IntelligenceElement) -> [IntelligenceElement.Toggle] {
+    let togglesInSubelements = element.subelements.flatMap { allToggles(in: $0) }
+    guard case .toggle(let toggle) = element.content else {
+        return togglesInSubelements
+    }
+    return [toggle] + togglesInSubelements
+}
+
+#endif // canImport(UIIntelligenceSupport.Radar193651939)
 
 private func decodeJSONObject(_ text: String) throws -> [String: Any] {
     let data = try #require(text.data(using: .utf8))
@@ -1497,6 +1551,41 @@ struct TextExtractionTests {
         #expect(buttonLine.contains("collapsed section") == false)
         #expect(lines.contains { $0.contains("Update the password for your account") })
         #expect(lines.contains { $0.contains("collapsed section") })
+    }
+
+    @Test
+    func controlsPartiallyInsideTargetRectKeepLabelsOutsideIt() async throws {
+        try await webView.load(
+            html: """
+                <meta name='viewport' content='width=device-width, initial-scale=1'>
+                <style>
+                    body { margin: 0; font: 16px/20px system-ui; }
+                    .row { display: flex; align-items: flex-start; gap: 8px; }
+                    .control { box-sizing: border-box; height: 48px; padding: 14px 16px; border: 1px solid; font: inherit; }
+                </style>
+                <div style='height: 590px'></div>
+                <div class='row'>
+                    <button class='control'>Save</button>
+                    <a class='control' href='https://webkit.org/'>Continue</a>
+                    <div class='control' role='button' tabindex='0'>Update</div>
+                </div>
+                <p>Paragraph below the target rect</p>
+                <button>Button below the target rect</button>
+                """
+        )
+
+        let configuration = extractionConfigurationWithFilteringDisabled()
+        configuration.outputFormat = .textTree
+        configuration.targetRect = CGRect(x: 0, y: 0, width: 800, height: 600)
+
+        let lines = try await webView.debugText(configuration).split(separator: "\n")
+        let identifiedLines = lines.filter { $0.contains("uid=") }
+
+        #expect(identifiedLines.contains { $0.contains("button") && $0.contains("'Save'") })
+        #expect(identifiedLines.contains { $0.contains("link") && $0.contains("'Continue'") })
+        #expect(identifiedLines.contains { $0.contains("role=button") && $0.contains("'Update'") })
+        #expect(lines.contains { $0.contains("Paragraph below the target rect") } == false)
+        #expect(lines.contains { $0.contains("Button below the target rect") } == false)
     }
 
     @Test
@@ -3347,6 +3436,133 @@ struct TextExtractionTests {
         #expect(textContent == "none")
     }
 
+    private static let holdTestMarkup = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta name='viewport' content='width=device-width, initial-scale=1'>
+        </head>
+        <body>
+            <button id='target' style='width: 200px; height: 50px;'>Press and hold</button>
+            <script>
+                window.events = [];
+                window.pressedAt = 0;
+                window.heldFor = -1;
+                const target = document.getElementById('target');
+                target.addEventListener('mousedown', (event) => {
+                    window.events.push(`mousedown:${event.isTrusted}`);
+                    window.pressedAt = performance.now();
+                });
+                target.addEventListener('mouseup', (event) => {
+                    window.events.push(`mouseup:${event.isTrusted}`);
+                    window.heldFor = performance.now() - window.pressedAt;
+                });
+            </script>
+        </body>
+        </html>
+        """
+
+    private func eventsLog(in webView: TestWKWebView) async throws -> String {
+        try await webView.callJavaScript(returning: String.self) { "return window.events.join(',')" }
+    }
+
+    @Test
+    func clickWithDurationHoldsTheButtonDown() async throws {
+        try await webView.load(html: Self.holdTestMarkup)
+
+        let click = _WKTextExtractionInteraction(action: .click)
+        click.text = "Press and hold"
+        click.duration = 0.5
+
+        let result = try #require(await webView._performInteraction(click))
+        #expect(result.error == nil)
+        #expect(try await eventsLog(in: webView) == "mousedown:true,mouseup:true")
+
+        let heldFor = try await webView.callJavaScript(returning: Double.self) { "return window.heldFor" }
+        #expect(heldFor >= 450)
+    }
+
+    @Test
+    func clickWithDurationAtLocationHoldsTheButtonDown() async throws {
+        try await webView.load(html: Self.holdTestMarkup)
+
+        let center = try await webView.callJavaScript(returning: [String: Double].self) {
+            """
+            const rect = document.getElementById('target').getBoundingClientRect();
+            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+            """
+        }
+
+        let click = _WKTextExtractionInteraction(action: .click)
+        click.location = CGPoint(x: try #require(center["x"]), y: try #require(center["y"]))
+        click.duration = 0.5
+
+        let result = try #require(await webView._performInteraction(click))
+        #expect(result.error == nil)
+        #expect(try await eventsLog(in: webView) == "mousedown:true,mouseup:true")
+
+        let heldFor = try await webView.callJavaScript(returning: Double.self) { "return window.heldFor" }
+        #expect(heldFor >= 450)
+    }
+
+    @Test
+    func clickWithoutDurationIsNotHeld() async throws {
+        try await webView.load(html: Self.holdTestMarkup)
+
+        let click = _WKTextExtractionInteraction(action: .click)
+        click.text = "Press and hold"
+
+        let result = try #require(await webView._performInteraction(click))
+        #expect(result.error == nil)
+        #expect(try await eventsLog(in: webView) == "mousedown:true,mouseup:true")
+
+        let heldFor = try await webView.callJavaScript(returning: Double.self) { "return window.heldFor" }
+        #expect(heldFor < 250)
+    }
+
+    @Test(arguments: [-1.0, 61.0])
+    func clickRejectsOutOfRangeDuration(duration: TimeInterval) async throws {
+        try await webView.load(html: Self.holdTestMarkup)
+
+        let click = _WKTextExtractionInteraction(action: .click)
+        click.text = "Press and hold"
+        click.duration = duration
+
+        let result = try #require(await webView._performInteraction(click))
+        #expect(result.error != nil)
+        #expect(try await eventsLog(in: webView).isEmpty)
+    }
+
+    @Test
+    func clickWithDurationRefusesATargetCoveredByAnotherElement() async throws {
+        try await webView.load(
+            html: """
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <meta name='viewport' content='width=device-width, initial-scale=1'>
+                </head>
+                <body>
+                    <button id='target' style='position: absolute; left: 0; top: 0; width: 200px; height: 50px;'>Covered</button>
+                    <div style='position: absolute; left: 0; top: 0; width: 200px; height: 50px;'></div>
+                    <script>
+                        window.events = [];
+                        document.getElementById('target').addEventListener('mousedown', () => window.events.push('mousedown'));
+                    </script>
+                </body>
+                </html>
+                """
+        )
+
+        let click = _WKTextExtractionInteraction(action: .click)
+        click.text = "Covered"
+        click.duration = 0.5
+
+        let result = try #require(await webView._performInteraction(click))
+        #expect(result.error != nil)
+        #expect(try await eventsLog(in: webView).isEmpty)
+    }
+
     @Test
     func interactedElementBounds() async throws {
         try await webView.load(testPageNamed: "debug-text-extraction")
@@ -3803,6 +4019,101 @@ struct TextExtractionTests {
     }
     #endif // HAVE_SAFE_BROWSING
 
+    #if canImport(UIIntelligenceSupport, _version: 9052)
+    @Test
+    func intelligenceElementsForButtons() async throws {
+        let markup = """
+            <style>img { width: 20px; height: 20px; }</style>
+            <p>This text is not inside a button.</p>
+            <button>Add to cart</button>
+            <button><img alt="Search" src="large-red-square.png"></button>
+            <button><img alt="Cart" src="large-red-square.png"> Checkout</button>
+            <button><span>Two</span> <b>spans</b></button>
+            """
+        webView.loadHTMLString(markup, baseURL: Bundle.testResources.resourceURL)
+        try await webView._test_waitForDidFinishNavigation()
+        await webView.nextPresentationUpdate()
+
+        let rootElement = try #require(await webView.intelligenceElementForTesting())
+        let buttonElements = allButtonElements(in: rootElement)
+        try #require(buttonElements.count == 4)
+
+        let buttons = buttonElements.compactMap { element -> IntelligenceElement.Button? in
+            guard case .button(let button) = element.content else {
+                return nil
+            }
+            return button
+        }
+        #expect(buttons.map { trimmedText(of: $0.title) } == ["Add to cart", nil, "Checkout", "Two spans"])
+        #expect(buttons.map { imageDescription(of: $0.image) } == [nil, "Search", "Cart", nil])
+        #expect(buttons.allSatisfy { $0.role == .normal && $0.enablement == .unknown })
+        #expect(buttonElements.allSatisfy { $0.subelements.isEmpty })
+
+        let paragraph = rootElement.subelements.first { trimmedText(of: $0) == "This text is not inside a button." }
+        #expect(paragraph != nil)
+    }
+    #endif // canImport(UIIntelligenceSupport, _version: 9052)
+
+    #if canImport(UIIntelligenceSupport, _version: 8429)
+    @Test
+    func intelligenceElementsForScrollableContainers() async throws {
+        let markup = """
+            <style>
+            .container { width: 200px; height: 100px; }
+            .content { width: 600px; height: 400px; }
+            </style>
+            <div id="both" class="container" style="overflow: scroll;"><div class="content">Scrolls both ways</div></div>
+            <div class="container" style="overflow-x: auto; overflow-y: hidden;"><div class="content">Scrolls horizontally</div></div>
+            <div class="container" style="overflow: hidden;"><div class="content">Clipped</div></div>
+            <script>document.getElementById("both").scrollTo(50, 30)</script>
+            """
+        webView.loadHTMLString(markup, baseURL: Bundle.testResources.resourceURL)
+        try await webView._test_waitForDidFinishNavigation()
+        await webView.nextPresentationUpdate()
+
+        let metrics = try await webView.callJavaScript(returning: [Double].self) {
+            "const both = document.getElementById('both'); return [both.clientWidth, both.clientHeight, both.scrollWidth, both.scrollHeight]"
+        }
+        try #require(metrics.count == 4)
+
+        let rootElement = try #require(await webView.intelligenceElementForTesting())
+        let scrollables = allScrollables(in: rootElement)
+        try #require(scrollables.count == 2)
+
+        #expect(scrollables[0].boundsSize == CGSize(width: metrics[0], height: metrics[1]))
+        #expect(scrollables[0].contentSize == CGSize(width: metrics[2], height: metrics[3]))
+        #expect(scrollables[0].contentOffset == CGPoint(x: 50, y: 30))
+        #expect(scrollables[0].contentInsets == .zero)
+        #expect(scrollables[0].scrollableAxes == .both)
+        #expect(scrollables[1].scrollableAxes == .horizontal)
+    }
+    #endif // canImport(UIIntelligenceSupport, _version: 8429)
+
+    #if canImport(UIIntelligenceSupport.Radar193651939)
+    @Test
+    func intelligenceElementsForCheckboxes() async throws {
+        let markup = """
+            <label><input type="checkbox" checked> Remember me</label>
+            <p><input type="checkbox" id="newsletter"><label for="newsletter">Subscribe to the newsletter</label></p>
+            <p><input type="checkbox" id="mixed" aria-label="Select all"></p>
+            <p><input type="checkbox" switch checked disabled aria-label="Airplane mode"></p>
+            <script>document.getElementById("mixed").indeterminate = true</script>
+            """
+        webView.loadHTMLString(markup, baseURL: Bundle.testResources.resourceURL)
+        try await webView._test_waitForDidFinishNavigation()
+        await webView.nextPresentationUpdate()
+
+        let rootElement = try #require(await webView.intelligenceElementForTesting())
+        let toggles = allToggles(in: rootElement)
+        try #require(toggles.count == 4)
+
+        #expect(toggles.map { trimmedText(of: $0.title) } == ["Remember me", "Subscribe to the newsletter", "Select all", "Airplane mode"])
+        #expect(toggles.map(\.state) == [.on, .off, .mixed, .on])
+        #expect(toggles.map(\.style) == [.checkbox, .checkbox, .checkbox, .switch])
+        #expect(toggles.map(\.enablement) == [.enabled, .enabled, .enabled, .disabled])
+    }
+    #endif // canImport(UIIntelligenceSupport.Radar193651939)
+
     #if ENABLE_SCREEN_TIME
     @Test
     func screenTimeBlocksTextExtraction() async throws {
@@ -3838,3 +4149,50 @@ struct TextExtractionTests {
     }
     #endif // ENABLE_SCREEN_TIME
 }
+
+#if HAVE_UIINTELLIGENCESUPPORT_FRAMEWORK
+
+@MainActor
+@Suite(.enabled(if: WKWebView.supportsCustomTextRepresentationsForTesting))
+struct TextExtractionCustomTextRepresentationTests {
+    private let webView: TestWKWebView
+
+    init() {
+        webView = makeWebViewForTextExtractionTesting()
+    }
+
+    @Test
+    func representationNamesInteractiveElements() async throws {
+        try await webView.load(html: "<button>Submit</button>")
+
+        let representation = try #require(await webView.customTextRepresentationForTesting())
+
+        #expect(extractNodeIdentifier(representation.text, "Submit") != nil)
+    }
+
+    @Test
+    func revisionStaysTheSameForTheSameProcess() async throws {
+        try await webView.load(html: "<button>Submit</button>")
+
+        let first = try #require(await webView.customTextRepresentationForTesting())
+        try await webView.callJavaScript { "document.querySelector('button').textContent = 'Send'" }
+        let second = try #require(await webView.customTextRepresentationForTesting())
+
+        #expect(second.text.contains("Send"))
+        #expect(first.revision == second.revision)
+    }
+
+    @Test
+    func revisionChangesWhenTheWebProcessIsReplaced() async throws {
+        try await webView.load(html: "<button>Submit</button>")
+        let before = try #require(await webView.customTextRepresentationForTesting())
+
+        webView._killWebContentProcessAndResetState()
+        try await webView.load(html: "<button>Submit</button>")
+        let after = try #require(await webView.customTextRepresentationForTesting())
+
+        #expect(before.revision != after.revision)
+    }
+}
+
+#endif // HAVE_UIINTELLIGENCESUPPORT_FRAMEWORK

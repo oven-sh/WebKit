@@ -13,6 +13,7 @@
 #include "common/span.h"
 #include "test_utils/ANGLETest.h"
 #include "test_utils/gl_raii.h"
+#include "util/test_utils.h"
 
 using namespace angle;
 
@@ -98,7 +99,7 @@ class ShaderStorageBufferTest31 : public ANGLETest<>
 
         // Read back shader storage buffer
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-        auto results = MapBufferRange<const GLfloat>(
+        const Span<const GLfloat> results = MapBufferRange<const GLfloat>(
             GL_SHADER_STORAGE_BUFFER, 0, matrixCase.mInputdata.size_bytes(), GL_MAP_READ_BIT);
         ASSERT_FALSE(results.empty());
 
@@ -141,7 +142,7 @@ class ShaderStorageBufferTest31 : public ANGLETest<>
 
         // Read back shader storage buffer
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-        auto results = MapBufferRange<const GLuint>(
+        const Span<const GLuint> results = MapBufferRange<const GLuint>(
             GL_SHADER_STORAGE_BUFFER, 0, vectorCase.mComponents * vectorCase.kBytesPerComponent,
             GL_MAP_READ_BIT);
         ASSERT_FALSE(results.empty());
@@ -362,8 +363,8 @@ TEST_P(ShaderStorageBufferTest31, ShaderStorageBufferReadWrite)
     // Read back shader storage buffer
     static constexpr std::array<unsigned int, 2> kExpectedValues = {3u, 4u};
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer);
-    auto results = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0,
-                                                kElementCount * kArrayStride, GL_MAP_READ_BIT);
+    const Span<const GLuint> results = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, kElementCount * kArrayStride, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     for (unsigned int idx = 0; idx < kElementCount; idx++)
     {
@@ -471,7 +472,7 @@ TEST_P(ShaderStorageBufferTest31, ShaderStorageBufferReadWriteAndBufferSubData)
 
         // Read back shader storage buffer
         static constexpr std::array<unsigned int, 2> kExpectedValues = {3u, 4u};
-        auto results =
+        const Span<const GLuint> results =
             MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
         ASSERT_FALSE(results.empty());
         for (unsigned int idx = 0; idx < kElementCount; idx++)
@@ -479,14 +480,14 @@ TEST_P(ShaderStorageBufferTest31, ShaderStorageBufferReadWriteAndBufferSubData)
             EXPECT_EQ(kExpectedValues[idx], results[idx * kArrayStride / sizeof(GLuint)]);
         }
 
-        auto padding =
+        const Span<const GLuint> padding =
             results.subspan(kOffset1 / sizeof(GLuint), kMiddlePaddingSize / sizeof(GLuint));
         for (GLuint value : padding)
         {
             EXPECT_EQ(kMiddlePaddingValue, value);
         }
 
-        auto secondBlock =
+        const Span<const GLuint> secondBlock =
             results.subspan(kOffset2 / sizeof(GLuint), kShaderUsedSize / sizeof(GLuint));
         for (unsigned int idx = 0; idx < kElementCount; idx++)
         {
@@ -537,8 +538,8 @@ void main()
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer);
-    auto mappedData = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kBytesPerComponent,
-                                                   GL_MAP_READ_BIT);
+    Span<const GLuint> mappedData = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(mappedData.empty());
 
     constexpr unsigned int kExpectedData = 124u;
@@ -577,7 +578,7 @@ void main()
     glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, 0);
     EXPECT_GL_NO_ERROR();
 
-    auto dataColor =
+    const Span<const GLColor> dataColor =
         MapBufferRange<const GLColor>(GL_PIXEL_PACK_BUFFER, 0, kBytesPerComponent, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
     ASSERT_FALSE(dataColor.empty());
@@ -591,8 +592,8 @@ void main()
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer);
-    auto ssboColor = MapBufferRange<const GLColor>(GL_SHADER_STORAGE_BUFFER, 0, kBytesPerComponent,
-                                                   GL_MAP_READ_BIT);
+    const Span<const GLColor> ssboColor = MapBufferRange<const GLColor>(
+        GL_SHADER_STORAGE_BUFFER, 0, kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(ssboColor.empty());
     EXPECT_EQ(GLColor::red, ssboColor[0]);
 
@@ -656,7 +657,7 @@ void main()
     // Read back shader storage buffer
     static constexpr std::array<unsigned int, 2> kExpectedValues = {3u, 4u};
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer);
-    auto results =
+    Span<const GLuint> results =
         MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     for (unsigned int idx = 0; idx < kElementCount; idx++)
@@ -674,6 +675,134 @@ void main()
     }
     glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
 
+    EXPECT_GL_NO_ERROR();
+}
+
+// Test that dispatching with a shader storage buffer that has no data store does not crash, and
+// that the buffer is used once its data store is allocated.
+TEST_P(ShaderStorageBufferTest31, ShaderStorageBufferWithoutStorage)
+{
+    // Using a buffer without a data store does not guarantee valid data, but the Vulkan backend has
+    // a workaround to prevent crashes in this case.
+    ANGLE_SKIP_TEST_IF(!IsVulkan());
+
+    constexpr char kCS[] = R"(#version 310 es
+layout(local_size_x=1) in;
+
+layout(std430, binding = 0) readonly buffer Input {
+    uvec4 value;
+} inputBlock;
+
+layout(std430, binding = 1) buffer Output {
+    uvec4 result;
+} outputBlock;
+
+void main()
+{
+    outputBlock.result = inputBlock.value;
+})";
+
+    constexpr std::array<GLuint, 4> kInputData = {1, 2, 3, 4};
+
+    // Specifying the data store fails because no buffer is bound to GL_SHADER_STORAGE_BUFFER.
+    GLBuffer inputBuffer;
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(kInputData), nullptr, GL_STATIC_DRAW);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(kInputData), kInputData.data());
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+
+    GLBuffer outputBuffer;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, outputBuffer);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(kInputData), nullptr, GL_STATIC_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, outputBuffer);
+
+    // Open a render pass before dispatching with the buffer without a data store.
+    ANGLE_GL_PROGRAM(drawProgram, essl31_shaders::vs::Simple(), essl31_shaders::fs::Red());
+    drawQuad(drawProgram, essl31_shaders::PositionAttrib(), 0.0f);
+
+    // Setup program for dispatch
+    ANGLE_GL_COMPUTE_PROGRAM(program, kCS);
+    glUseProgram(program);
+
+    // Bind the buffer without a data store and dispatch.  Do not check the result, as reading from
+    // the buffer is undefined.
+    glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 0, inputBuffer, 0, sizeof(kInputData));
+    ASSERT_GL_NO_ERROR();
+    glDispatchCompute(1, 1, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Specify the data store and dispatch again.  The buffer must now be used.
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, inputBuffer);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(kInputData), kInputData.data(), GL_STATIC_DRAW);
+    ASSERT_GL_NO_ERROR();
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    glDispatchCompute(1, 1, 1);
+    EXPECT_GL_NO_ERROR();
+
+    // Read back shader storage buffer
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, outputBuffer);
+    Span<const GLuint> mappedData = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, sizeof(kInputData), GL_MAP_READ_BIT);
+    ASSERT_GL_NO_ERROR();
+    ASSERT_FALSE(mappedData.empty());
+
+    std::array<GLuint, 4> result;
+    Span(result).copy_from(mappedData);
+    glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    EXPECT_EQ(result, kInputData);
+
+    EXPECT_GL_NO_ERROR();
+}
+
+// Test that dispatching after glMemoryBarrier in an open render pass does not crash when a shader
+// storage buffer without a data store is bound.  This triggers a check for storage buffer usage in
+// the render pass.
+TEST_P(ShaderStorageBufferTest31, ShaderStorageBufferWithoutStorageAfterMemoryBarrier)
+{
+    // Using a buffer without a data store does not guarantee valid data, but the Vulkan backend has
+    // a workaround to prevent crashes in this case.
+    ANGLE_SKIP_TEST_IF(!IsVulkan());
+
+    constexpr char kCS[] = R"(#version 310 es
+layout(local_size_x=1) in;
+
+layout(std430, binding = 0) readonly buffer Input {
+    uvec4 value;
+} inputBlock;
+
+layout(std430, binding = 1) buffer Output {
+    uvec4 result;
+} outputBlock;
+
+void main()
+{
+    outputBlock.result = inputBlock.value;
+})";
+
+    constexpr GLsizei kBufferSize = sizeof(GLuint) * 4;
+
+    // Specifying the data store fails because no buffer is bound to GL_SHADER_STORAGE_BUFFER.
+    GLBuffer inputBuffer;
+    glBufferData(GL_SHADER_STORAGE_BUFFER, kBufferSize, nullptr, GL_STATIC_DRAW);
+    EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 0, inputBuffer, 0, kBufferSize);
+
+    GLBuffer outputBuffer;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, outputBuffer);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, kBufferSize, nullptr, GL_STATIC_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, outputBuffer);
+    ASSERT_GL_NO_ERROR();
+
+    // Open a render pass and call glMemoryBarrier while the render pass is active.
+    ANGLE_GL_PROGRAM(drawProgram, essl31_shaders::vs::Simple(), essl31_shaders::fs::Red());
+    drawQuad(drawProgram, essl31_shaders::PositionAttrib(), 0.0f);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
+    // The output is not checked, as reading from a buffer without a data store is undefined.
+    ANGLE_GL_COMPUTE_PROGRAM(program, kCS);
+    glUseProgram(program);
+    glDispatchCompute(1, 1, 1);
     EXPECT_GL_NO_ERROR();
 }
 
@@ -1182,7 +1311,7 @@ void main()
     // Read back shader storage buffer
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
     constexpr float kExpectedValues[5] = {1u, 2u, 3u, 4u, 5u};
-    auto results =
+    Span<const GLuint> results =
         MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, totalSize, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     // instanceOut.s[0]
@@ -1298,7 +1427,7 @@ void main()
     // Read back shader storage buffer
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
     constexpr float kExpectedValues[5] = {1u, 2u, 3u, 4u, 5u};
-    auto results =
+    const Span<const GLuint> results =
         MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, totalSize, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
 
@@ -1366,8 +1495,8 @@ void main()
 
     // Read back shader storage buffer
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto results = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0,
-                                                kElementCount * kArrayStride, GL_MAP_READ_BIT);
+    const Span<const GLuint> results = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, kElementCount * kArrayStride, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     for (unsigned int idx = 0; idx < kElementCount; idx++)
     {
@@ -1475,7 +1604,7 @@ void main()
     // Read back shader storage buffer
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
     GLuint kExpectedValues[4] = {1u, 2u, 3u, 4u};
-    auto results =
+    Span<const GLuint> results =
         MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kTotalSize, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     EXPECT_EQ(kExpectedValues[0], results[0]);
@@ -1565,7 +1694,7 @@ void main()
     // Read back shader storage buffer
     GLuint kExpectedValues[7] = {1u, 2u, 3u, 4u, 5u, 6u, 7u};
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto results =
+    Span<const GLuint> results =
         MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kTotalSize, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     EXPECT_EQ(kExpectedValues[0], results[0]);
@@ -1623,8 +1752,8 @@ void main()
     // Read back shader storage buffer
     static constexpr std::array<unsigned int, 2> kExpectedValues = {5u, 7u};
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer);
-    auto results = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0,
-                                                kElementCount * kArrayStride, GL_MAP_READ_BIT);
+    const Span<const GLuint> results = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, kElementCount * kArrayStride, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     for (unsigned int idx = 0; idx < kElementCount; idx++)
     {
@@ -1698,8 +1827,8 @@ void main()
     EXPECT_GL_NO_ERROR();
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer1);
-    auto results1 = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, 3 * arrayStride1,
-                                                 GL_MAP_READ_BIT);
+    const Span<const GLuint> results1 = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, 3 * arrayStride1, GL_MAP_READ_BIT);
     ASSERT_FALSE(results1.empty());
     for (unsigned int idx = 0; idx < numInvocations; idx++)
     {
@@ -1709,8 +1838,8 @@ void main()
     EXPECT_GL_NO_ERROR();
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer2);
-    auto results2 = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, 3 * arrayStride2,
-                                                 GL_MAP_READ_BIT);
+    const Span<const GLuint> results2 = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, 3 * arrayStride2, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
     ASSERT_FALSE(results2.empty());
     for (unsigned int idx = 0; idx < numInvocations; idx++)
@@ -1854,8 +1983,8 @@ void main()
 
     // Read back shader storage buffer
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto results = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, 3 * kBytesPerComponent,
-                                                GL_MAP_READ_BIT);
+    const Span<const GLuint> results = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, 3 * kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     EXPECT_EQ(kB1Value, results[0]);
     EXPECT_EQ(kB2Value[0], results[1]);
@@ -1918,8 +2047,8 @@ void main()
 
     // Read back shader storage buffer
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto results = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, 3 * kBytesPerComponent,
-                                                GL_MAP_READ_BIT);
+    const Span<const GLuint> results = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, 3 * kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     EXPECT_EQ(kBValues[0], results[0]);
     EXPECT_EQ(kBValues[1], results[1]);
@@ -2005,7 +2134,7 @@ void main()
 
     // Read back shader storage buffer
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto results =
+    const Span<const GLuint> results =
         MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kSsbSize, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     EXPECT_EQ(kBValues[0], results[0]);
@@ -2088,7 +2217,7 @@ void main()
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
     static constexpr std::array<GLuint, kAElementCount> kExpectedADatas = {1u, 2u, 3u, 4u,
                                                                            5u, 6u, 7u, 8u};
-    auto results =
+    Span<const GLuint> results =
         MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kTotalSize, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     for (unsigned i = 0u; i < kDimension0; i++)
@@ -2162,7 +2291,7 @@ void main()
     glFinish();
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto results = MapBufferRange<const GLuint>(
+    const Span<const GLuint> results = MapBufferRange<const GLuint>(
         GL_SHADER_STORAGE_BUFFER, 0, kStoreBlockElementCount * kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     for (unsigned int i = 0; i < kStoreBlockElementCount; i++)
@@ -2229,7 +2358,7 @@ void main()
     glFinish();
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto results = MapBufferRange<const GLuint>(
+    const Span<const GLuint> results = MapBufferRange<const GLuint>(
         GL_SHADER_STORAGE_BUFFER, 0, kStoreBlockElementCount * kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     for (unsigned int i = 0; i < kStoreBlockElementCount; i++)
@@ -2261,7 +2390,7 @@ void main()
     glFinish();
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto smallerResults = MapBufferRange<const GLuint>(
+    const Span<const GLuint> smallerResults = MapBufferRange<const GLuint>(
         GL_SHADER_STORAGE_BUFFER, 0, kSmallerStoreBlockElementCount * kBytesPerComponent,
         GL_MAP_READ_BIT);
     ASSERT_FALSE(smallerResults.empty());
@@ -2315,8 +2444,8 @@ void main()
     glFinish();
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto results = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kBytesPerComponent,
-                                                GL_MAP_READ_BIT);
+    const Span<const GLuint> results = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     EXPECT_EQ(kExpectedValue, results[0]);
 
@@ -2373,7 +2502,7 @@ void main()
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-    auto results =
+    const Span<const GLuint> results =
         MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     constexpr unsigned int kExpectedValue = 5 + 7 + 11;
@@ -2441,7 +2570,7 @@ TEST_P(ShaderStorageBufferTest31, ReadonlyBinaryOperator)
     // Read back shader storage buffer
     static constexpr std::array<unsigned int, kComponentCount> kExpectedValues = {9u, 12u};
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[3]);
-    auto results = MapBufferRange<const GLuint>(
+    const Span<const GLuint> results = MapBufferRange<const GLuint>(
         GL_SHADER_STORAGE_BUFFER, 0, kComponentCount * kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     for (unsigned int idx = 0; idx < kComponentCount; idx++)
@@ -2502,8 +2631,8 @@ void main(void)
     glFinish();
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer);
-    auto results = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, 2 * kBytesPerComponent,
-                                                GL_MAP_READ_BIT);
+    const Span<const GLuint> results = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, 2 * kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     EXPECT_EQ(kExpectedValues[0], results[0]);
     EXPECT_EQ(kExpectedValues[1], results[1]);
@@ -2551,8 +2680,8 @@ void main()
     glFinish();
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto results = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kBytesPerComponent,
-                                                GL_MAP_READ_BIT);
+    const Span<const GLuint> results = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(results.empty());
     EXPECT_EQ(kExpectedValue, results[0]);
 
@@ -2807,7 +2936,7 @@ void main()
     // Verify the contents of the buffer.  It should have blue as the first index and green as the
     // second.
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-    auto bufferContents =
+    const Span<const GLColor> bufferContents =
         MapBufferRange<const GLColor>(GL_SHADER_STORAGE_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
     ASSERT_FALSE(bufferContents.empty());
@@ -2917,7 +3046,7 @@ void main()
 
     // Verify the contents of the buffer.
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-    auto bufferContents =
+    const Span<const uint32_t> bufferContents =
         MapBufferRange<const uint32_t>(GL_SHADER_STORAGE_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
     EXPECT_GL_NO_ERROR();
     ASSERT_FALSE(bufferContents.empty());
@@ -3031,8 +3160,8 @@ void main() {
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer);
-    auto mappedData = MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kBytesPerComponent,
-                                                   GL_MAP_READ_BIT);
+    const Span<const GLuint> mappedData = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(mappedData.empty());
 
     constexpr unsigned int kExpectedData = 124u;
@@ -3078,7 +3207,7 @@ void main() {
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer);
-    auto mappedData = MapBufferRange<const GLuint>(
+    const Span<const GLuint> mappedData = MapBufferRange<const GLuint>(
         GL_SHADER_STORAGE_BUFFER, 0, kElementCount * kBytesPerComponent, GL_MAP_READ_BIT);
     ASSERT_FALSE(mappedData.empty());
 
@@ -3137,8 +3266,8 @@ void main() {
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer);
-    auto mappedData = MapBufferRange<const StructValues>(GL_SHADER_STORAGE_BUFFER, 0,
-                                                         sizeof(StructValues), GL_MAP_READ_BIT);
+    const Span<const StructValues> mappedData = MapBufferRange<const StructValues>(
+        GL_SHADER_STORAGE_BUFFER, 0, sizeof(StructValues), GL_MAP_READ_BIT);
     ASSERT_FALSE(mappedData.empty());
 
     EXPECT_EQ(mappedData[0].f, 123.0f);
@@ -3183,7 +3312,7 @@ void main() {
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer);
-    auto mappedData =
+    const Span<const int32_t> mappedData =
         MapBufferRange<const int32_t>(GL_SHADER_STORAGE_BUFFER, 0, kSize, GL_MAP_READ_BIT);
     ASSERT_FALSE(mappedData.empty());
 
@@ -3238,7 +3367,7 @@ void main() {
     ASSERT_GL_NO_ERROR();
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[0]);
-    auto buffer0Data =
+    const Span<const GLfloat> buffer0Data =
         MapBufferRange<const GLfloat>(GL_SHADER_STORAGE_BUFFER, 0, kSize[0], GL_MAP_READ_BIT);
     ASSERT_FALSE(buffer0Data.empty());
     EXPECT_EQ(buffer0Data[0], 0.5f);
@@ -3246,7 +3375,7 @@ void main() {
     glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto buffer1Data =
+    const Span<const GLfloat> buffer1Data =
         MapBufferRange<const GLfloat>(GL_SHADER_STORAGE_BUFFER, 0, kSize[1], GL_MAP_READ_BIT);
     ASSERT_FALSE(buffer1Data.empty());
     EXPECT_EQ(buffer1Data[0], 42.0f);
@@ -3300,7 +3429,7 @@ void main() {
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[0]);
-    auto buffer0Data =
+    const Span<const GLfloat> buffer0Data =
         MapBufferRange<const GLfloat>(GL_SHADER_STORAGE_BUFFER, 0, kSize[0], GL_MAP_READ_BIT);
     ASSERT_FALSE(buffer0Data.empty());
     EXPECT_EQ(buffer0Data[0], 0.5f);
@@ -3308,7 +3437,7 @@ void main() {
     glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[1]);
-    auto buffer1Data =
+    const Span<const GLfloat> buffer1Data =
         MapBufferRange<const GLfloat>(GL_SHADER_STORAGE_BUFFER, 0, kSize[1], GL_MAP_READ_BIT);
     ASSERT_FALSE(buffer1Data.empty());
     EXPECT_EQ(buffer1Data[0], 42.0f);
@@ -3396,7 +3525,7 @@ void main()
     // Validate results.  Barrier needed for glMapBufferRange
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
     std::vector<uint32_t> result(kSSBOSize / 2);
-    auto mappedData =
+    Span<const uint32_t> mappedData =
         MapBufferRange<const uint32_t>(GL_SHADER_STORAGE_BUFFER, 0, kSSBOSize * 2, GL_MAP_READ_BIT);
     ASSERT_FALSE(mappedData.empty());
     Span(result).copy_from(mappedData);
@@ -3569,7 +3698,7 @@ void main() {
     for (int i = 0; i < 10; i++)
     {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, shaderStorageBuffer[i]);
-        auto results =
+        const Span<const GLuint> results =
             MapBufferRange<const GLuint>(GL_SHADER_STORAGE_BUFFER, 0, kBufferSize, GL_MAP_READ_BIT);
         ASSERT_FALSE(results.empty());
         EXPECT_EQ(kGraphicsUniformValue + i, results[0]);
@@ -3578,6 +3707,214 @@ void main() {
         EXPECT_EQ(0u, results[3]);
         glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
     }
+    EXPECT_GL_NO_ERROR();
+}
+
+// Test that a buffer read in an open render pass as a vertex buffer and then written as an SSBO by
+// a compute dispatch (recorded in the outside-render-pass command buffer with a smaller queue
+// serial, without glMemoryBarrier) is not destroyed before the render pass is submitted.
+TEST_P(ShaderStorageBufferTest31, DeleteVertexBufferAfterOutsideRenderPassSSBOWrite)
+{
+    constexpr char kVS[] = R"(#version 310 es
+layout(location = 0) in vec4 aPos;
+void main()
+{
+    gl_Position = aPos;
+})";
+
+    constexpr char kFS[] = R"(#version 310 es
+precision mediump float;
+out vec4 oColor;
+void main()
+{
+    oColor = vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    // Writes X (binding 0) as a storage buffer, and Y (binding 1) so that Y's
+    // write is tracked in the same outside-render-pass batch O.
+    constexpr char kCS[] = R"(#version 310 es
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer BX { uint x[]; };
+layout(std430, binding = 1) buffer BY { uint y[]; };
+void main()
+{
+    x[gl_GlobalInvocationID.x] = 1u;
+    y[0] = 1u;
+})";
+
+    ANGLE_GL_PROGRAM(gfx, kVS, kFS);
+    ANGLE_GL_COMPUTE_PROGRAM(cs, kCS);
+
+    // Render target
+    GLTexture color;
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 64, 64);
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    glViewport(0, 0, 64, 64);
+
+    // BufferX: a big sized buffer may end up with a standalone dedicated VkDeviceMemory in vulkan
+    // backend, which means releasing it ends in vkDestroyBuffer/vkFreeMemory rather than a pool
+    // free.
+    constexpr size_t kXSize = 16u * 1024u * 1024u;
+    std::vector<float> xdata(kXSize / sizeof(float), 0.0f);
+    // A full-screen triangle at the start of the buffer.
+    constexpr std::array<float, 12> kTri = {
+        -1.0f, -1.0f, 0.0f, 1.0f, 3.0f, -1.0f, 0.0f, 1.0f, -1.0f, 3.0f, 0.0f, 1.0f,
+    };
+    Span(xdata).copy_prefix_from(Span(kTri));
+
+    GLBuffer bufferX;
+    glBindBuffer(GL_ARRAY_BUFFER, bufferX);
+    glBufferData(GL_ARRAY_BUFFER, kXSize, xdata.data(), GL_STATIC_DRAW);
+
+    GLBuffer bufferY;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, bufferY);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 256, nullptr, GL_DYNAMIC_READ);
+    ASSERT_GL_NO_ERROR();
+
+    // Step 1: Open render pass R that reads X as a vertex buffer.
+    glUseProgram(gfx);
+    glBindBuffer(GL_ARRAY_BUFFER, bufferX);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glEnableVertexAttribArray(0);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    ASSERT_GL_NO_ERROR();
+
+    // Step 2: Compute dispatch writes X as an SSBO (no glMemoryBarrier). Driver is allowed to
+    // re-order compute before graphics render pass given no glMemoryBarrier is issued here.
+    glUseProgram(cs);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, bufferX);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, bufferY);
+    glDispatchCompute(1, 1, 1);
+    ASSERT_GL_NO_ERROR();
+
+    // Step 3: >= 64 MiB of staged texture uploads, try to trigger batch submit alone.
+    constexpr GLsizei kTexW      = 2048;
+    constexpr GLsizei kTexH      = 2048;  // 4 MiB of R8 texels
+    constexpr GLsizei kRowLength = kTexW + 256;
+    const size_t pixSize         = static_cast<size_t>(kRowLength) * static_cast<size_t>(kTexH);
+    std::vector<uint8_t> pixels(pixSize, 0x41);
+    std::array<GLTexture, 16> tex;
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, kRowLength);
+    for (size_t i = 0; i < 16; i++)
+    {
+        glBindTexture(GL_TEXTURE_2D, tex[i]);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, kTexW, kTexH);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kTexW, kTexH, GL_RED, GL_UNSIGNED_BYTE,
+                        pixels.data());
+    }
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    ASSERT_GL_NO_ERROR();
+
+    // Step 4: Release X.
+    bufferX.reset();
+    ASSERT_GL_NO_ERROR();
+
+    // Step 5: Make ANGLE observe step 3's completion and run garbage cleanup.
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, bufferY);
+    const GLuint *mappedY = static_cast<const GLuint *>(
+        glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, sizeof(GLuint), GL_MAP_READ_BIT));
+    ASSERT_NE(nullptr, mappedY);
+    EXPECT_EQ(1u, *mappedY);
+    glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+
+    // Step 6: Submit the render pass that still references X. It should not crash or trigger asan
+    // complain.
+    glFinish();
+    EXPECT_GL_NO_ERROR();
+}
+
+// Test that when a render pass reads one region of a buffer as a vertex buffer and a compute
+// dispatch writes a non-overlapping region of the same buffer as an SSBO without an intervening
+// glMemoryBarrier, both the compute write and the render pass draw produce the expected results.
+TEST_P(ShaderStorageBufferTest31, VertexBufferReadAndComputeSSBOWriteNonOverlapping)
+{
+    constexpr char kVS[] = R"(#version 310 es
+layout(location = 0) in vec4 aPos;
+void main()
+{
+    gl_Position = aPos;
+})";
+
+    constexpr char kFS[] = R"(#version 310 es
+precision mediump float;
+out vec4 oColor;
+void main()
+{
+    oColor = vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    // Writes the start of X (binding 0) as a storage buffer.
+    constexpr char kCS[] = R"(#version 310 es
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer BX { uint x[]; };
+void main()
+{
+    x[gl_GlobalInvocationID.x] = 1u;
+})";
+
+    ANGLE_GL_PROGRAM(gfx, kVS, kFS);
+    ANGLE_GL_COMPUTE_PROGRAM(cs, kCS);
+
+    // Render target
+    GLTexture color;
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 64, 64);
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+    glViewport(0, 0, 64, 64);
+
+    // Place the full-screen triangle at the end of buffer so that the compute shader (writing
+    // element 0) and the render pass (reading the triangle vertices) use non-overlapping parts of
+    // buffer.
+    constexpr size_t kSize = 1024u;
+    std::vector<float> data(kSize / sizeof(float), 0.0f);
+    constexpr std::array<float, 12> kTri = {
+        -1.0f, -1.0f, 0.0f, 1.0f, 3.0f, -1.0f, 0.0f, 1.0f, -1.0f, 3.0f, 0.0f, 1.0f,
+    };
+    Span(data).last(kTri.size()).copy_from(Span(kTri));
+    constexpr size_t kTriByteOffset = kSize - sizeof(kTri);
+
+    GLBuffer buffer;
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, kSize, data.data(), GL_STATIC_DRAW);
+    ASSERT_GL_NO_ERROR();
+
+    // Step 1: Open render pass R that reads the end of buffer as a vertex buffer.
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(gfx);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0,
+                          reinterpret_cast<const void *>(kTriByteOffset));
+    glEnableVertexAttribArray(0);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    ASSERT_GL_NO_ERROR();
+
+    // Step 2: Compute dispatch writes the start of buffer as an SSBO without glMemoryBarrier.
+    glUseProgram(cs);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
+    glDispatchCompute(1, 1, 1);
+    ASSERT_GL_NO_ERROR();
+
+    // Step 3: Inspect buffer's content written by compute and verify the render pass output is
+    // red.
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+    const GLuint *mappedPtr = static_cast<const GLuint *>(
+        glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, sizeof(GLuint), GL_MAP_READ_BIT));
+    ASSERT_NE(nullptr, mappedPtr);
+    EXPECT_EQ(1u, *mappedPtr);
+    glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
     EXPECT_GL_NO_ERROR();
 }
 

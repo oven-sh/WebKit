@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "ModelConvertFromBackingContext.h"
 #include "ScopedActiveMessageReceiveQueue.h"
@@ -57,7 +57,7 @@ public:
 
     ~ModelObjectHeap();
 
-    NODELETE void addObject(WebModelIdentifier, RemoteMesh&);
+    void addObject(WebModelIdentifier, RemoteMesh&);
 
     void removeObject(WebModelIdentifier);
 
@@ -86,4 +86,4 @@ private:
 
 }
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

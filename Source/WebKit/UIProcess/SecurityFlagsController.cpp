@@ -34,6 +34,7 @@
 #include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RunLoop.h>
+#include <wtf/RuntimeApplicationChecks.h>
 #include <wtf/Vector.h>
 
 namespace WebKit {
@@ -52,15 +53,17 @@ void SecurityFlagsController::initialize()
     singleton();
 }
 
-// No propagation: this runs while the UIProcess initializes, so no privileged child process can have launched yet.
+// No propagation: connect() makes sure this exists before any privileged child process launches.
 SecurityFlagsController::SecurityFlagsController()
     : m_persistentlyDisabledNames(platformPersistentlyDisabledFlagNames())
 {
+    RELEASE_ASSERT(!isInAuxiliaryProcess());
+
     SecurityFlags::Storage::update(flagsWithNamesDisabled({ }, IncludePersistentNames::Yes));
 
     for (auto& name : borrow(m_persistentlyDisabledNames)) {
         UNUSED_VARIABLE(name);
-        RELEASE_LOG(Process, "SecurityFlagsController: security flag %" PUBLIC_LOG_STRING " is disabled by a user default and cannot be enforced again at runtime", makeUTF8CString(name));
+        RELEASE_LOG(Process, "SecurityFlagsController: security flag %" PUBLIC_LOG_STRING " is disabled by a user default and cannot be enforced again at runtime", name);
     }
 
     // Deferred because singleton() is still under construction here. A privileged child process launched before the

@@ -29,6 +29,7 @@
 #include "Logging.h"
 #include "NetworkCacheFileSystem.h"
 #include <fcntl.h>
+#include <wtf/Borrow.h>
 #include <wtf/FileSystem.h>
 #include <wtf/Locker.h>
 #include <wtf/RunLoop.h>
@@ -58,8 +59,9 @@ BlobStorage::MemoryCache::MemoryCache(unsigned fileLimit)
 std::optional<BlobStorage::Blob> BlobStorage::MemoryCache::get(const String& path)
 {
     Locker locker { m_lock };
-    auto it = m_cache.find(path);
-    if (it == m_cache.end())
+    Borrow cache { m_cache };
+    auto it = cache->find(path);
+    if (it == cache->end())
         return std::nullopt;
 
     const Blob& blob = it->value;
@@ -84,7 +86,7 @@ void BlobStorage::MemoryCache::remove(const String& path)
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BlobStorage);
 
 BlobStorage::BlobStorage(const String& blobDirectoryPath, Salt salt, unsigned memoryCacheFileLimit)
-    : m_blobDirectoryPath(crossThreadCopy(blobDirectoryPath))
+    : m_blobDirectoryPath(blobDirectoryPath)
     , m_salt(salt)
 #if ENABLE(NETWORK_CACHE_BLOB_STORAGE_MEMORY_CACHE)
     , m_memoryCache(memoryCacheFileLimit ? WTF::makeUnique<MemoryCache>(memoryCacheFileLimit) : nullptr)
@@ -95,28 +97,23 @@ BlobStorage::BlobStorage(const String& blobDirectoryPath, Salt salt, unsigned me
 #endif
 }
 
-String BlobStorage::blobDirectoryPathIsolatedCopy() const
-{
-    return m_blobDirectoryPath.isolatedCopy();
-}
-
 void BlobStorage::synchronize()
 {
     ASSERT(!RunLoop::isMain());
 
-    auto blobDirectoryPath = blobDirectoryPathIsolatedCopy();
-    FileSystem::makeAllDirectories(blobDirectoryPath);
+    auto blobDirectoryPath = this->blobDirectoryPath();
+    FileSystem::makeAllDirectories(blobDirectoryPath.impl());
 
     m_approximateSize = 0;
     auto blobDirectory = blobDirectoryPath;
     traverseDirectory(blobDirectory, [this, &blobDirectory](const String& name, DirectoryEntryType type) {
         if (type != DirectoryEntryType::File)
             return;
-        auto path = FileSystem::pathByAppendingComponent(blobDirectory, name);
-        auto linkCount = FileSystem::hardLinkCount(path);
+        String path = FileSystem::pathByAppendingComponent(blobDirectory, name);
+        auto linkCount = FileSystem::hardLinkCount(path.impl());
         // No clients left for this blob.
         if (linkCount && *linkCount == 1) {
-            FileSystem::deleteFile(path);
+            FileSystem::deleteFile(path.impl());
 
 #if ENABLE(NETWORK_CACHE_BLOB_STORAGE_MEMORY_CACHE)
             if (m_memoryCache)
@@ -124,7 +121,7 @@ void BlobStorage::synchronize()
 #endif
         }
         else
-            m_approximateSize += FileSystem::fileSize(path).value_or(0);
+            m_approximateSize += FileSystem::fileSize(path.impl()).value_or(0);
     });
 
     LOG(NetworkCacheStorage, "(NetworkProcess) blob synchronization completed approximateSize=%zu", approximateSize());
@@ -133,7 +130,7 @@ void BlobStorage::synchronize()
 String BlobStorage::blobPathForHash(const SHA1::Digest& hash) const
 {
     auto hashAsString = SHA1::hexDigest(hash);
-    return FileSystem::pathByAppendingComponent(blobDirectoryPathIsolatedCopy(), hashAsString);
+    return FileSystem::pathByAppendingComponent(blobDirectoryPath(), hashAsString);
 }
 
 BlobStorage::Blob BlobStorage::add(const String& path, const Data& data, bool addToMemoryCache)
@@ -150,19 +147,19 @@ BlobStorage::Blob BlobStorage::add(const String& path, const Data& data, bool ad
 
     String blobPath = blobPathForHash(hash);
     
-    FileSystem::deleteFile(path);
+    FileSystem::deleteFile(path.impl());
 #if ENABLE(NETWORK_CACHE_BLOB_STORAGE_MEMORY_CACHE)
     if (m_memoryCache)
         m_memoryCache->remove(path);
 #endif
 
-    bool blobExists = FileSystem::fileExists(blobPath);
+    bool blobExists = FileSystem::fileExists(blobPath.impl());
     if (blobExists) {
-        if (FileSystem::makeSafeToUseMemoryMapForPath(blobPath)) {
+        if (FileSystem::makeSafeToUseMemoryMapForPath(blobPath.impl())) {
             auto existingData = mapFile(blobPath);
             if (bytesEqual(existingData, data)) {
-                if (!FileSystem::hardLink(blobPath, path))
-                    SAFE_WTFLOGALWAYS("Failed to create hard link from %s to %s", makeUTF8CString(blobPath), makeUTF8CString(path));
+                if (!FileSystem::hardLink(blobPath.impl(), path.impl()))
+                    SAFE_WTFLOGALWAYS("Failed to create hard link from %s to %s", blobPath, path);
                 BlobStorage::Blob result { existingData, hash };
 #if ENABLE(NETWORK_CACHE_BLOB_STORAGE_MEMORY_CACHE)
                 if (addToMemoryCache && m_memoryCache)
@@ -171,15 +168,15 @@ BlobStorage::Blob BlobStorage::add(const String& path, const Data& data, bool ad
                 return result;
             }
         }
-        FileSystem::deleteFile(blobPath);
+        FileSystem::deleteFile(blobPath.impl());
     }
 
     auto mappedData = data.mapToFile(blobPath);
     if (mappedData.isNull())
         return { };
 
-    if (!FileSystem::hardLink(blobPath, path))
-        SAFE_WTFLOGALWAYS("Failed to create hard link from %s to %s", makeUTF8CString(blobPath), makeUTF8CString(path));
+    if (!FileSystem::hardLink(blobPath.impl(), path.impl()))
+        SAFE_WTFLOGALWAYS("Failed to create hard link from %s to %s", blobPath, path);
 
     m_approximateSize += mappedData.size();
 
@@ -210,7 +207,7 @@ void BlobStorage::remove(const String& path)
 {
     ASSERT(!RunLoop::isMain());
 
-    FileSystem::deleteFile(path);
+    FileSystem::deleteFile(path.impl());
 #if ENABLE(NETWORK_CACHE_BLOB_STORAGE_MEMORY_CACHE)
     if (m_memoryCache)
         m_memoryCache->remove(path);
@@ -221,7 +218,7 @@ unsigned BlobStorage::shareCount(const String& path)
 {
     ASSERT(!RunLoop::isMain());
 
-    auto linkCount = FileSystem::hardLinkCount(path);
+    auto linkCount = FileSystem::hardLinkCount(path.impl());
     if (!linkCount)
         return 0;
     // Link count is 2 in the single client case (the blob file and a link).

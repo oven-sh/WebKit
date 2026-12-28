@@ -53,7 +53,7 @@ namespace WebKit {
 
 class WebPageProxy;
 
-class WebPreferences : public API::ObjectImpl<API::Object::Type::Preferences> {
+class WebPreferences : public API::ObjectImpl<API::Object::Type::Preferences>, public CanMakeWeakPtr<WebPreferences> {
 public:
     static Ref<WebPreferences> create(const String& identifier, const String& keyPrefix, const String& globalDebugKeyPrefix);
     static Ref<WebPreferences> createWithLegacyDefaults(const String& identifier, const String& keyPrefix, const String& globalDebugKeyPrefix);
@@ -67,6 +67,7 @@ public:
 
     void addPage(WebPageProxy&);
     void removePage(WebPageProxy&);
+    bool hasPages() const { return !m_pages.isEmptyIgnoringNullReferences(); }
 
     const WebPreferencesStore& store() const LIFETIME_BOUND { return m_store; }
 
@@ -102,11 +103,22 @@ public:
     NODELETE void startBatchingUpdates();
     void endBatchingUpdates();
 
-    NODELETE static void forceSiteIsolationAlwaysOnForTesting();
-    NODELETE static bool forcedSiteIsolationAlwaysOnForTesting();
+    void removeOverriddenDefaultValueForKey(const String&);
+
+    NODELETE static void setDefaultSiteIsolationEnabledOverrideForTesting(bool);
+    NODELETE static std::optional<bool> defaultSiteIsolationEnabledOverrideForTesting();
+
+    // Re-applies the global preference overrides to every live WebPreferences and updates their pages.
+    static void globalOverridesDidChange();
 
 private:
+    static WeakHashSet<WebPreferences>& allPreferences();
+
     void platformInitializeStore();
+    void resetAllInternalDebugFeaturesGenerated();
+
+    void applyGlobalOverrides();
+    void applyGlobalOverridesAndUpdate();
 
     void update();
 

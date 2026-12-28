@@ -23,9 +23,10 @@
 #include "CSSPageRule.h"
 
 #include "CSSPageDescriptors.h"
-#include "CSSSelectorParser.h"
+#include "CSSParser.h"
 #include "CSSSerializationContext.h"
 #include "CSSStyleSheet.h"
+#include "CSSTokenizer.h"
 #include "CommonAtomStrings.h"
 #include "Document.h"
 #include "MutableStyleProperties.h"
@@ -59,22 +60,21 @@ CSSPageDescriptors& CSSPageRule::style()
 
 String CSSPageRule::selectorText() const
 {
-    if (auto& selector = m_pageRule->selector(); !selector.selectorText().isEmpty())
-        return selector.selectorText();
-    return emptyString();
+    return m_pageRule->selectorList().selectorsText();
 }
 
 void CSSPageRule::setSelectorText(const String& selectorText)
 {
     RefPtr sheet = parentStyleSheet();
     RefPtr sheetContents = sheet ? &sheet->contents() : nullptr;
-    auto selectorList = CSSSelectorParser::parseSelectorList(selectorText, parserContext(), sheetContents.get());
-    if (!selectorList)
+    CSSTokenizer tokenizer(selectorText);
+    auto selectorList = CSSParser::parsePageSelector(tokenizer.tokenRange(), sheetContents.get());
+    if (selectorList.isEmpty())
         return;
 
     CSSStyleSheet::RuleMutationScope mutationScope(this);
 
-    protect(m_pageRule)->wrapperAdoptSelectorList(WTF::move(*selectorList));
+    protect(m_pageRule)->wrapperAdoptSelectorList(WTF::move(selectorList));
 }
 
 String CSSPageRule::cssText() const
@@ -90,7 +90,7 @@ void CSSPageRule::reattach(StyleRuleBase& rule)
 {
     m_pageRule = downcast<StyleRulePage>(rule);
     if (m_propertiesCSSOMWrapper)
-        m_propertiesCSSOMWrapper->reattach(protect(m_pageRule.get().mutableProperties()));
+        m_propertiesCSSOMWrapper->reattach(protect(protect(m_pageRule)->mutableProperties()));
 }
 
 } // namespace WebCore

@@ -60,60 +60,20 @@ bool PrivateClickMeasurement::isValid() const
         && (m_timesToSend.sourceEarliestTimeToSend || m_timesToSend.destinationEarliestTimeToSend);
 }
 
-PCM::UnlinkableToken PCM::UnlinkableToken::isolatedCopy() const &
-{
-    return {
-#if PLATFORM(COCOA)
-        blinder, waitingToken, readyToken,
-#endif
-        valueBase64URL.isolatedCopy()
-    };
-}
-
-PCM::UnlinkableToken PCM::UnlinkableToken::isolatedCopy()&&
-{
-    return {
-#if PLATFORM(COCOA)
-        blinder, waitingToken, readyToken,
-#endif
-        WTF::move(valueBase64URL).isolatedCopy()
-    };
-}
-
-PCM::SourceUnlinkableToken PCM::SourceUnlinkableToken::isolatedCopy() const &
-{
-    return { UnlinkableToken::isolatedCopy() };
-}
-
-PCM::SourceUnlinkableToken PCM::SourceUnlinkableToken::isolatedCopy() &&
-{
-    return { UnlinkableToken::isolatedCopy() };
-}
-
-PCM::DestinationUnlinkableToken PCM::DestinationUnlinkableToken::isolatedCopy() const &
-{
-    return { UnlinkableToken::isolatedCopy() };
-}
-
-PCM::DestinationUnlinkableToken PCM::DestinationUnlinkableToken::isolatedCopy() &&
-{
-    return { UnlinkableToken::isolatedCopy() };
-}
-
 PrivateClickMeasurement PrivateClickMeasurement::isolatedCopy() const &
 {
     PrivateClickMeasurement copy {
         m_sourceID,
-        m_sourceSite.isolatedCopy(),
-        m_destinationSite.isolatedCopy(),
-        m_sourceApplicationBundleID.isolatedCopy(),
-        m_timeOfAdClick.isolatedCopy(),
+        m_sourceSite,
+        m_destinationSite,
+        m_sourceApplicationBundleID,
+        m_timeOfAdClick,
         m_isEphemeral,
     };
     copy.m_attributionTriggerData = m_attributionTriggerData;
     copy.m_timesToSend = m_timesToSend;
     copy.m_ephemeralSourceNonce = crossThreadCopy(m_ephemeralSourceNonce);
-    copy.m_sourceUnlinkableToken = m_sourceUnlinkableToken.isolatedCopy();
+    copy.m_sourceUnlinkableToken = m_sourceUnlinkableToken;
     copy.m_sourceSecretToken = crossThreadCopy(m_sourceSecretToken);
     return copy;
 }
@@ -122,16 +82,16 @@ PrivateClickMeasurement PrivateClickMeasurement::isolatedCopy() &&
 {
     PrivateClickMeasurement copy {
         m_sourceID,
-        WTF::move(m_sourceSite).isolatedCopy(),
-        WTF::move(m_destinationSite).isolatedCopy(),
-        WTF::move(m_sourceApplicationBundleID).isolatedCopy(),
-        WTF::move(m_timeOfAdClick).isolatedCopy(),
+        WTF::move(m_sourceSite),
+        WTF::move(m_destinationSite),
+        WTF::move(m_sourceApplicationBundleID),
+        m_timeOfAdClick,
         m_isEphemeral,
     };
     copy.m_attributionTriggerData = WTF::move(m_attributionTriggerData);
     copy.m_timesToSend = WTF::move(m_timesToSend);
     copy.m_ephemeralSourceNonce = crossThreadCopy(WTF::move(m_ephemeralSourceNonce));
-    copy.m_sourceUnlinkableToken = WTF::move(m_sourceUnlinkableToken).isolatedCopy();
+    copy.m_sourceUnlinkableToken = WTF::move(m_sourceUnlinkableToken);
     copy.m_sourceSecretToken = crossThreadCopy(WTF::move(m_sourceSecretToken));
     return copy;
 }
@@ -161,7 +121,7 @@ std::expected<PCM::AttributionTriggerData, String> PrivateClickMeasurement::pars
     RegistrableDomain sourceDomain;
     for (auto& parameter : borrow(parameters)) {
         if (parameter.key == "attributionSource"_s) {
-            if (parameter.value.isEmpty())
+            if (isEmpty(parameter.value))
                 return makeUnexpected("[Private Click Measurement] Triggering event was not accepted because the URL's attributionSource query parameter had no value."_s);
             if (!sourceDomain.isEmpty())
                 return makeUnexpected("[Private Click Measurement] Triggering event was not accepted because the URL had multiple attributionSource query parameters."_s);
@@ -174,12 +134,12 @@ std::expected<PCM::AttributionTriggerData, String> PrivateClickMeasurement::pars
             if (sourceDomain.isEmpty())
                 return makeUnexpected("[Private Click Measurement] Triggering event was not accepted because the URL's attributionSource query parameter had no registrable domain."_s);
         } else if (parameter.key == "attributionDestinationNonce"_s) {
-            if (parameter.value.isEmpty())
+            if (isEmpty(parameter.value))
                 return makeUnexpected("[Private Click Measurement] Triggering event was not accepted because the URL's attributionDestinationNonce query parameter had no value."_s);
             if (!destinationNonce.nonce.isEmpty())
                 return makeUnexpected("[Private Click Measurement] Triggering event was not accepted because the URL had multiple attributionDestinationNonce query parameters."_s);
 
-            destinationNonce.nonce = parameter.value;
+            destinationNonce.nonce = parameter.value.get();
         } else
             return makeUnexpected("[Private Click Measurement] Triggering event was not accepted because the URL's query string contained unsupported parameters."_s);
     }
@@ -282,7 +242,7 @@ bool PrivateClickMeasurement::hasHigherPriorityThan(const PrivateClickMeasuremen
 
 static URL makeValidURL(const RegistrableDomain& domain, ASCIILiteral path)
 {
-    URL validURL { makeString("https://"_s, domain.string(), path) };
+    URL validURL { makeString("https://"_s, domain.string(), path).releaseImpl() };
     return validURL.isValid() ? validURL : URL { };
 }
 
@@ -314,22 +274,22 @@ Ref<JSON::Object> PrivateClickMeasurement::attributionReportJSON() const
         return reportDetails;
 
     reportDetails->setString("source_engagement_type"_s, "click"_s);
-    reportDetails->setString("source_site"_s, m_sourceSite.registrableDomain.string());
+    reportDetails->setString("source_site"_s, m_sourceSite.registrableDomain.string().impl());
     reportDetails->setInteger("source_id"_s, m_sourceID);
-    reportDetails->setString("attributed_on_site"_s, m_destinationSite.registrableDomain.string());
+    reportDetails->setString("attributed_on_site"_s, m_destinationSite.registrableDomain.string().impl());
     reportDetails->setInteger("trigger_data"_s, m_attributionTriggerData->data);
     reportDetails->setInteger("version"_s, privateClickMeasurementVersion);
 
     // This token has been kept secret this far and cannot be linked to the unlinkable token.
     if (m_sourceSecretToken) {
-        reportDetails->setString("source_secret_token"_s, m_sourceSecretToken->tokenBase64URL);
-        reportDetails->setString("source_secret_token_signature"_s, m_sourceSecretToken->signatureBase64URL);
+        reportDetails->setString("source_secret_token"_s, m_sourceSecretToken->tokenBase64URL.impl());
+        reportDetails->setString("source_secret_token_signature"_s, m_sourceSecretToken->signatureBase64URL.impl());
     }
 
     // This token has been kept secret this far and cannot be linked to the unlinkable token.
     if (m_attributionTriggerData->destinationSecretToken) {
-        reportDetails->setString("destination_secret_token"_s, m_attributionTriggerData->destinationSecretToken->tokenBase64URL);
-        reportDetails->setString("destination_secret_token_signature"_s, m_attributionTriggerData->destinationSecretToken->signatureBase64URL);
+        reportDetails->setString("destination_secret_token"_s, m_attributionTriggerData->destinationSecretToken->tokenBase64URL.impl());
+        reportDetails->setString("destination_secret_token_signature"_s, m_attributionTriggerData->destinationSecretToken->signatureBase64URL.impl());
     }
 
     return reportDetails;
@@ -393,9 +353,9 @@ Ref<JSON::Object> PrivateClickMeasurement::tokenSignatureJSON() const
         return reportDetails;
 
     reportDetails->setString("source_engagement_type"_s, "click"_s);
-    reportDetails->setString("source_nonce"_s, m_ephemeralSourceNonce->nonce);
+    reportDetails->setString("source_nonce"_s, m_ephemeralSourceNonce->nonce.impl());
     // This token can not be linked to the secret token.
-    reportDetails->setString("source_unlinkable_token"_s, m_sourceUnlinkableToken.valueBase64URL);
+    reportDetails->setString("source_unlinkable_token"_s, m_sourceUnlinkableToken.valueBase64URL.impl());
     reportDetails->setInteger("version"_s, privateClickMeasurementVersion);
     return reportDetails;
 }
@@ -410,9 +370,9 @@ Ref<JSON::Object> PCM::AttributionTriggerData::tokenSignatureJSON() const
         return reportDetails;
 
     reportDetails->setString("source_engagement_type"_s, "click"_s);
-    reportDetails->setString("destination_nonce"_s, ephemeralDestinationNonce->nonce);
+    reportDetails->setString("destination_nonce"_s, ephemeralDestinationNonce->nonce.impl());
     // This token can not be linked to the secret token.
-    reportDetails->setString("destination_unlinkable_token"_s, destinationUnlinkableToken->valueBase64URL);
+    reportDetails->setString("destination_unlinkable_token"_s, destinationUnlinkableToken->valueBase64URL.impl());
     reportDetails->setInteger("version"_s, privateClickMeasurementVersion);
     return reportDetails;
 }

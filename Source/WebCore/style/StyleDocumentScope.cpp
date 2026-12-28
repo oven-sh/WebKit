@@ -62,7 +62,7 @@
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/StyleDocumentScopeAdditions.cpp>
 #endif
 
@@ -91,7 +91,7 @@ void DocumentScope::createDocumentResolver()
     if (!m_dynamicViewTransitionsStyle)
         m_dynamicViewTransitionsStyle = RuleSet::create();
 
-    resolver->ruleSets().setDynamicViewTransitionsStyle(m_dynamicViewTransitionsStyle.get());
+    resolver->ruleSets().setDynamicViewTransitionsStyle(protect(m_dynamicViewTransitionsStyle).get());
 
     for (auto& keyframes : m_viewTransitionKeyframes)
         resolver->addKeyframeStyle(keyframes.copyRef());
@@ -261,7 +261,7 @@ bool DocumentScope::invalidateForLayoutDependencies(LayoutDependencyUpdateContex
     didInvalidate |= invalidateForContainerDependencies(context);
     didInvalidate |= invalidateForAnchorDependencies(context);
     didInvalidate |= invalidateForPositionTryFallbacks(context);
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     invalidateForSmartImageResizer(context, didInvalidate);
 #endif
     return didInvalidate;

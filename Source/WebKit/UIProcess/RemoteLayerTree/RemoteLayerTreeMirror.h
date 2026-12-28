@@ -53,6 +53,7 @@ public:
 
     const RemoteLayerTreeHost& host() const LIFETIME_BOUND { return m_host; }
 
+    // Must be parented to a layer with flipped contents to align with primary layer.
     CALayer *layer() const;
 
     void willRequestFullState(WebCore::ProcessIdentifier);
@@ -62,6 +63,8 @@ public:
     void didCommitTransactionToPrimaryTree(const IPC::Connection&, const RemoteLayerTreeTransaction&, const std::optional<MainFrameData>&, const TransactionID&, const RemoteLayerTreeHost& primaryHost);
     void didSetLayerContentsInPrimaryTree(WebCore::PlatformLayerIdentifier, const RemoteLayerTreeHost& primaryHost);
     void copyAnimationsFromPrimaryTree(const RemoteLayerTreeHost&);
+
+    void updateGeometry(const RemoteLayerTreeHost& primaryHost);
 
     void processDidTerminate(WebCore::ProcessIdentifier);
     void processDidLeavePage(WebCore::ProcessIdentifier);

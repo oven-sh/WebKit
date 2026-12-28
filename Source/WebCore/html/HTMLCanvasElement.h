@@ -81,7 +81,7 @@ public:
     WEBCORE_EXPORT ExceptionOr<void> setWidth(unsigned);
     WEBCORE_EXPORT ExceptionOr<void> setHeight(unsigned);
 
-    NODELETE const AtomString& canvasContentForBindings() const;
+    const AtomString& canvasContentForBindings() const;
     CanvasContent canvasContent() const;
     bool hasDrawableContent() const;
 
@@ -107,8 +107,8 @@ public:
     RefPtr<CanvasRenderingContext> getContext(const String&);
 
     static bool is2dType(const String&);
-    CanvasRenderingContext2D* createContext2d(const String&, CanvasRenderingContext2DSettings&&);
-    CanvasRenderingContext2D* getContext2d(const String&, CanvasRenderingContext2DSettings&&);
+    RefPtr<CanvasRenderingContext2D> createContext2d(const String&, CanvasRenderingContext2DSettings&&);
+    RefPtr<CanvasRenderingContext2D> getContext2d(const String&, CanvasRenderingContext2DSettings&&);
 
 #if ENABLE(WEBGL)
     static bool isWebGLType(const String&);
@@ -121,9 +121,12 @@ public:
     ImageBitmapRenderingContext* createContextBitmapRenderer(const String&, ImageBitmapRenderingContextSettings&&);
     ImageBitmapRenderingContext* getContextBitmapRenderer(const String&, ImageBitmapRenderingContextSettings&&);
 
+#if ENABLE(WEBGPU)
     static bool isWebGPUType(const String&);
     GPUCanvasContext* createContextWebGPU(const String&, GPU*);
     GPUCanvasContext* getContextWebGPU(const String&, GPU*);
+#endif
+
 
     WEBCORE_EXPORT ExceptionOr<UncachedString> toDataURL(const String& mimeType, JSC::JSValue quality);
     WEBCORE_EXPORT ExceptionOr<UncachedString> toDataURL(const String& mimeType);

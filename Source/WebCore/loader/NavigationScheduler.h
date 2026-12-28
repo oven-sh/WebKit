@@ -37,6 +37,7 @@
 #include <wtf/CanMakeWeakPtr.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/Forward.h>
+#include <wtf/Vector.h>
 #include <wtf/WeakRef.h>
 
 namespace WebCore {
@@ -49,6 +50,7 @@ class ScheduledNavigation;
 class SecurityOrigin;
 
 enum class NewLoadInProgress : bool { No, Yes };
+enum class DelayOwnerDocumentLoadEvent : bool { No, Yes };
 enum class ScheduleLocationChangeResult : uint8_t { Stopped, Completed, Started };
 enum class ScheduleHistoryNavigationResult : bool { Completed, Aborted };
 
@@ -65,7 +67,7 @@ public:
     bool locationChangePending();
 
     void scheduleRedirect(Document& initiatingDocument, double delay, const URL&, IsMetaRefresh);
-    void scheduleLocationChange(Document& initiatingDocument, SecurityOrigin&, const URL&, const String& referrer, LockHistory = LockHistory::Yes, LockBackForwardList = LockBackForwardList::Yes, NavigationHistoryBehavior historyHandling = NavigationHistoryBehavior::Auto, ReplaceIfNotCompletelyLoaded = ReplaceIfNotCompletelyLoaded::No, CompletionHandler<void(ScheduleLocationChangeResult)>&& = [](ScheduleLocationChangeResult) { });
+    void scheduleLocationChange(Document& initiatingDocument, SecurityOrigin&, const URL&, const String& referrer, LockHistory = LockHistory::Yes, LockBackForwardList = LockBackForwardList::Yes, NavigationHistoryBehavior historyHandling = NavigationHistoryBehavior::Auto, ReplaceIfNotCompletelyLoaded = ReplaceIfNotCompletelyLoaded::No, DelayOwnerDocumentLoadEvent = DelayOwnerDocumentLoadEvent::No, CompletionHandler<void(ScheduleLocationChangeResult)>&& = [](ScheduleLocationChangeResult) { });
     void scheduleFormSubmission(Ref<FormSubmission>&&);
     void scheduleRefresh(Document& initiatingDocument);
     void scheduleHistoryNavigation(int steps);
@@ -88,6 +90,9 @@ private:
     void scheduleHistoryNavigation(Frame& originatingFrame, int steps);
 
     void timerFired();
+    void enqueueHistoryTraversalForRemoteTop(int steps);
+    void dispatchPendingHistoryTraversalsForRemoteTop();
+    bool adjustPendingHistoryTraversalsForRemoteTop();
     void schedule(std::unique_ptr<ScheduledNavigation>);
 
     static LockBackForwardList mustLockBackForwardList(Frame& targetFrame);
@@ -95,6 +100,8 @@ private:
     WeakRef<Frame> m_frame;
     Timer m_timer;
     std::unique_ptr<ScheduledNavigation> m_redirect;
+    Timer m_historyTraversalTimerForRemoteTop;
+    Vector<int> m_pendingHistoryTraversalDeltasForRemoteTop;
 };
 
 } // namespace WebCore

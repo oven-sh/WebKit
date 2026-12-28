@@ -113,7 +113,7 @@ void RenderViewTransitionCapture::intrinsicSizeChanged()
     setNeedsLayout();
 }
 
-void RenderViewTransitionCapture::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void RenderViewTransitionCapture::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset) const
 {
     auto& context = paintInfo.context();
     if (context.detectingContentfulPaint())
@@ -140,7 +140,7 @@ void RenderViewTransitionCapture::paintReplaced(PaintInfo& paintInfo, const Layo
             srcRect = FloatRect(*viewBox);
         } else {
             // Overflow-visible: scale the full image so the view-box region maps onto replacedContentRect.
-            dstRect = snapRectToDevicePixels(computePaintRectForObjectViewBox(replacedContentRect), document().deviceScaleFactor());
+            dstRect = snapRectToDevicePixels(computePaintRectForObjectViewBox(replacedContentRect), documentState().deviceScaleFactor);
         }
     }
 
@@ -186,14 +186,6 @@ void RenderViewTransitionCapture::updateFromStyle()
         || style().usedContain().contains(Style::ContainValue::Paint)
         || (m_isRootElementCapture && style().pseudoElementType() == PseudoElementType::ViewTransitionNew))
         setHasNonVisibleOverflow();
-}
-
-void RenderViewTransitionCapture::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderReplaced::styleDidChange(diff, oldStyle);
-
-    if (oldStyle && (oldStyle->visibility() != style().visibility() || oldStyle->isForceHidden() != style().isForceHidden()) && hasLayer())
-        layer()->setNeedsCompositingLayerConnection();
 }
 
 LayoutPoint RenderViewTransitionCapture::captureContentInset() const
