@@ -47,6 +47,20 @@ Unlike code that is compiled ahead of time, this code can be thrown away, so the
 - `--logDFGRefusalsForThreads=1` prints each refused node with its use kinds and array mode. `--ignoreDFGRefusalsForThreads=1` compiles them all the same, to test one node while
   its neighbours are still refused. That option is temporary.
 
+## Profiles
+
+The interpreter keeps the profiles that it keeps without threads, by the handlers that `llint_threads_jit_entry` installs. Where no JIT takes over, the handlers without profiles stay.
+`$vm.profilesFor()` lists those of a function.
+
+- **Values, arrays, callees and the modes of iteration** are in the metadata of the thread's own `CodeBlock`. Once one thread has asked for Baseline code, the predictions for values and arrays are also merged
+  through the `UnlinkedCodeBlock`, by an atomic operation that writes only what is new.
+- **A sample is not traced**, and can be a cell of another thread. Those of dead cells are dropped in all heaps before any is swept. Of a value only the header is read, or for a string the word
+  that tells of a rope. A profile of allocation reads the vector length of its last array without the lock. That is only a hint, and is clamped.
+- **The profiles of arithmetic** are in the `UnlinkedCodeBlock`, which threads share. Every tier tests the bits before it stores them, so the cache line stays shared. Of two stores that meet, one can be lost.
+  That costs an exit at most. A `JITMathIC` is part of the code of one VM.
+- **The sites that `PropertyCacheOfThread` refills** change without the lock of the `CodeBlock`. So a compiler takes only the structures from them, and checks that they belong together. The caches of scopes still need that lock.
+- **An exit** into the interpreter returns into the ordinary handlers. Those of `instanceof` and of the iterators go on to read a property, so they test the option there. That one step of an iterator is not profiled.
+
 ## Invalidation
 
 *A* is the thread that makes a change. *B* is any thread whose code was compiled from a fact that the change ends. They can be the same.
