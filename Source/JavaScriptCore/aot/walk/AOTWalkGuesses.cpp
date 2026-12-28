@@ -10450,7 +10450,7 @@ static ALWAYS_INLINE bool buildLoneReadOfGuess(Walker& walker, const BodyValue& 
     branchAskedAbout.isAsked = false;
     Reference read = looksAtSlot ? buildReadThatTestsShapeAndSlot(walker, operation, value, guessed) : buildReadThatTestsShapeAndCell(walker, operation, value, guessed);
     if (!read)
-        return false;
+        return walker.isUnreachable() || walker.hasFailed();
     walker.bind(operation.id(), read);
     walker.recordSpeculation();
     return true;
