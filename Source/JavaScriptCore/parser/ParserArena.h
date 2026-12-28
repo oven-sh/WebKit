@@ -25,7 +25,7 @@
 
 #pragma once
 
-#include "CommonIdentifiers.h"
+#include "BuiltinNames.h"
 #include "Identifier.h"
 #include "MathCommon.h"
 #include <array>
@@ -56,7 +56,7 @@ namespace JSC {
         UniquedStringImpl* makeNumericIdentifier(VM&, double number);
         // The text of a Decimal literal, without separators.
         UniquedStringImpl* makeDecimalIdentifier(VM&, StringView unsignedNumber, bool isNegative);
-        UniquedStringImpl* makePrivateIdentifier(VM&, ASCIILiteral, unsigned);
+        UniquedStringImpl* makePrivateIdentifier(ASCIILiteral, unsigned);
 
     public:
         static const int MaximumCachableCharacter = 128;
@@ -80,7 +80,7 @@ namespace JSC {
     ALWAYS_INLINE UniquedStringImpl* IdentifierArena::makeIdentifier(VM& vm, std::span<const T> characters)
     {
         if (characters.empty())
-            return vm.propertyNames->emptyIdentifier.impl();
+            return Identifiers::emptyIdentifier().impl();
         if (characters.front() >= MaximumCachableCharacter) {
             m_identifiers.append(Identifier::fromString(vm, characters).releaseImpl().releaseNonNull());
             return m_identifiers.last().ptr();
@@ -111,7 +111,7 @@ namespace JSC {
     ALWAYS_INLINE UniquedStringImpl* IdentifierArena::makeLatin1Identifier(VM& vm, std::span<const char16_t> characters)
     {
         if (characters.empty())
-            return vm.propertyNames->emptyIdentifier.impl();
+            return Identifiers::emptyIdentifier().impl();
         if (characters.front() >= MaximumCachableCharacter) {
             m_identifiers.append(Identifier::createLatin1(vm, characters).releaseImpl().releaseNonNull());
             return m_identifiers.last().ptr();

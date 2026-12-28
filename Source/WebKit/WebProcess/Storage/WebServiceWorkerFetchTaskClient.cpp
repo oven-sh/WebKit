@@ -114,8 +114,9 @@ void WebServiceWorkerFetchTaskClient::didReceiveFormDataAndFinish(Ref<FormData>&
     didReceiveFormDataAndFinishInternal(WTF::move(formData));
 }
 
-void WebServiceWorkerFetchTaskClient::didReceiveFormDataAndFinishInternal(Ref<FormData>&& formData)
+void WebServiceWorkerFetchTaskClient::didReceiveFormDataAndFinishInternal(Ref<FormData>&& formDataMoveIn)
 {
+    Ref formData = WTF::move(formDataMoveIn);
     if (auto sharedBuffer = formData->asSharedBuffer()) {
         didReceiveDataInternal(sharedBuffer.releaseNonNull());
         didFinishInternal({ });
@@ -142,7 +143,7 @@ void WebServiceWorkerFetchTaskClient::didReceiveFormDataAndFinishInternal(Ref<Fo
         return;
     }
 
-    callOnMainRunLoop([this, protectedThis = Ref { *this }, blobURL = WTF::move(blobURL).isolatedCopy()] () {
+    callOnMainRunLoop([this, protectedThis = Ref { *this }, blobURL = WTF::move(blobURL)] {
         RefPtr serviceWorkerThreadProxy = SWContextManager::singleton().serviceWorkerThreadProxy(m_serviceWorkerIdentifier);
         if (!serviceWorkerThreadProxy) {
             didFail(internalError(blobURL));

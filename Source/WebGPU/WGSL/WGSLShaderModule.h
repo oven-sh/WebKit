@@ -44,6 +44,11 @@
 
 namespace WGSL {
 
+namespace AST {
+class CallExpression;
+class IndexAccessExpression;
+}
+
 class ShaderModule : public AST::DiagnosticContainer {
     WTF_MAKE_TZONE_ALLOCATED(ShaderModule);
 public:
@@ -162,6 +167,145 @@ public:
     bool usesZeroWorkgroupVar() const { return m_usesZeroWorkgroupVar; }
     void setUsesZeroWorkgroupVar() { m_usesZeroWorkgroupVar = true; }
 
+    bool usesBufferView() const { return m_usesBufferView; }
+    void setUsesBufferView() { m_usesBufferView = true; }
+
+    bool usesSubSatU32() const { return m_usesSubSatU32; }
+    void setUsesSubSatU32() { m_usesSubSatU32 = true; }
+
+    struct BufferViewBoundsBinding {
+        const AST::CallExpression* bufferViewCall { nullptr };
+        AST::Expression* boundsExpr { nullptr };
+        unsigned argumentIndex { 0 };
+    };
+
+    void clearBufferViewBindings()
+    {
+        m_boundBufferViewsForIndexAccess.clear();
+        m_boundBufferViewsForCall.clear();
+        m_bufferViewBoundsSizeExprs.clear();
+    }
+
+    void setBoundBufferViewForIndexAccess(const AST::IndexAccessExpression* access, BufferViewBoundsBinding&& binding)
+    {
+        m_boundBufferViewsForIndexAccess.set(access, WTF::move(binding));
+    }
+    const BufferViewBoundsBinding* boundBufferViewForIndexAccess(const AST::IndexAccessExpression* access) const
+    {
+        auto it = m_boundBufferViewsForIndexAccess.find(access);
+        return it == m_boundBufferViewsForIndexAccess.end() ? nullptr : &it->value;
+    }
+    void moveBoundBufferViewForIndexAccess(const AST::IndexAccessExpression* from, const AST::IndexAccessExpression* to)
+    {
+        if (from == to)
+            return;
+        auto it = m_boundBufferViewsForIndexAccess.find(from);
+        if (it == m_boundBufferViewsForIndexAccess.end())
+            return;
+        auto binding = WTF::move(it->value);
+        m_boundBufferViewsForIndexAccess.remove(it);
+        m_boundBufferViewsForIndexAccess.set(to, WTF::move(binding));
+    }
+
+    void addBoundBufferViewForCall(const AST::CallExpression* call, BufferViewBoundsBinding&& binding)
+    {
+        m_boundBufferViewsForCall.add(call, Vector<BufferViewBoundsBinding> { }).iterator->value.append(WTF::move(binding));
+    }
+    const Vector<BufferViewBoundsBinding>* boundBufferViewsForCall(const AST::CallExpression* call) const
+    {
+        auto it = m_boundBufferViewsForCall.find(call);
+        return it == m_boundBufferViewsForCall.end() ? nullptr : &it->value;
+    }
+    void moveBoundBufferViewsForCall(const AST::CallExpression* from, const AST::CallExpression* to)
+    {
+        if (from == to)
+            return;
+        auto it = m_boundBufferViewsForCall.find(from);
+        if (it == m_boundBufferViewsForCall.end())
+            return;
+        auto bindings = WTF::move(it->value);
+        m_boundBufferViewsForCall.remove(it);
+        m_boundBufferViewsForCall.set(to, WTF::move(bindings));
+    }
+
+    void setBufferViewBoundsSizeExpr(const AST::Expression* sizeExpr, const AST::CallExpression* bufferViewCall)
+    {
+        m_bufferViewBoundsSizeExprs.set(sizeExpr, bufferViewCall);
+    }
+    const AST::CallExpression* bufferViewForBoundsSizeExpr(const AST::Expression* sizeExpr) const
+    {
+        return m_bufferViewBoundsSizeExprs.get(sizeExpr);
+    }
+    void moveBufferViewBoundsSizeExpr(const AST::Expression* from, const AST::Expression* to)
+    {
+        if (from == to)
+            return;
+        auto it = m_bufferViewBoundsSizeExprs.find(from);
+        if (it == m_bufferViewBoundsSizeExprs.end())
+            return;
+        auto* bufferViewCall = it->value;
+        m_bufferViewBoundsSizeExprs.remove(it);
+        m_bufferViewBoundsSizeExprs.set(to, bufferViewCall);
+    }
+
+    struct BufferViewCheck {
+        uint64_t minBytes { 0 };
+        unsigned requiredAlign { 1 };
+        unsigned arrayOffset { 0 };
+        uint64_t arrayStride { 0 };
+        bool isArrayView { false };
+        AST::Expression* offsetExpr { nullptr };
+        AST::Expression* sizeExpr { nullptr };
+        SourceSpan span { SourceSpan::empty() };
+    };
+
+    static std::optional<Error> validateBufferViewBounds(const BufferViewCheck&, std::optional<uint64_t> bufferSize, std::optional<int64_t> rawOffset, std::optional<int64_t> rawSize);
+
+    struct ParamBufferViewCheck {
+        unsigned parameterIndex { 0 };
+        BufferViewCheck check;
+    };
+
+    struct ResolvedBufferViewCheck {
+        std::optional<unsigned> fixedBufferSize;
+        AST::Expression* overrideBufferSizeExpr { nullptr };
+        BufferViewCheck check;
+    };
+
+    void addParamBufferViewCheck(const AST::Function* fn, const ParamBufferViewCheck& check)
+    {
+        m_paramBufferViewChecks.add(fn, Vector<ParamBufferViewCheck> { }).iterator->value.append(check);
+    }
+    const Vector<ParamBufferViewCheck>* paramBufferViewChecks(const AST::Function* fn) const
+    {
+        auto it = m_paramBufferViewChecks.find(fn);
+        return it == m_paramBufferViewChecks.end() ? nullptr : &it->value;
+    }
+
+    void addResolvedBufferViewCheck(const AST::Function* fn, const ResolvedBufferViewCheck& check)
+    {
+        m_resolvedBufferViewChecks.add(fn, Vector<ResolvedBufferViewCheck> { }).iterator->value.append(check);
+    }
+    const Vector<ResolvedBufferViewCheck>* resolvedBufferViewChecks(const AST::Function* fn) const
+    {
+        auto it = m_resolvedBufferViewChecks.find(fn);
+        return it == m_resolvedBufferViewChecks.end() ? nullptr : &it->value;
+    }
+
+    void addUnsizedBufferMinSize(const AST::Function* fn, const AST::Variable* globalVar, uint64_t minBytes)
+    {
+        auto& map = m_unsizedBufferMinSizes.add(fn, HashMap<const AST::Variable*, uint64_t> { }).iterator->value;
+        auto it = map.find(globalVar);
+        if (it == map.end())
+            map.add(globalVar, minBytes);
+        else
+            it->value = std::max(it->value, minBytes);
+    }
+    const HashMap<const AST::Variable*, uint64_t>* unsizedBufferMinSizes(const AST::Function* fn) const
+    {
+        auto it = m_unsizedBufferMinSizes.find(fn);
+        return it == m_unsizedBufferMinSizes.end() ? nullptr : &it->value;
+    }
 
     template<typename T>
     std::enable_if_t<std::is_base_of_v<AST::Node, T>, void> replace(T* current, T&& replacement)
@@ -386,6 +530,14 @@ private:
     bool m_usesFtoi { false };
     bool m_usesInsertBits { false };
     bool m_usesZeroWorkgroupVar { false };
+    bool m_usesBufferView { false };
+    bool m_usesSubSatU32 { false };
+    HashMap<const AST::IndexAccessExpression*, BufferViewBoundsBinding> m_boundBufferViewsForIndexAccess;
+    HashMap<const AST::CallExpression*, Vector<BufferViewBoundsBinding>> m_boundBufferViewsForCall;
+    HashMap<const AST::Expression*, const AST::CallExpression*> m_bufferViewBoundsSizeExprs;
+    HashMap<const AST::Function*, Vector<ParamBufferViewCheck>> m_paramBufferViewChecks;
+    HashMap<const AST::Function*, Vector<ResolvedBufferViewCheck>> m_resolvedBufferViewChecks;
+    HashMap<const AST::Function*, HashMap<const AST::Variable*, uint64_t>> m_unsizedBufferMinSizes;
     OptionSet<Extension> m_enabledExtensions;
     OptionSet<LanguageFeature> m_requiredFeatures;
     Configuration m_configuration;

@@ -47,7 +47,7 @@ void setNumberFormatDigitOptions(JSGlobalObject* globalObject, IntlType* intlIns
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    unsigned minimumIntegerDigits = intlNumberOption(globalObject, options, vm.propertyNames->minimumIntegerDigits, 1, 21, 1);
+    unsigned minimumIntegerDigits = intlNumberOption(globalObject, options, Identifiers::minimumIntegerDigitsAtom(), 1, 21, 1);
     RETURN_IF_EXCEPTION(scope, void());
 
     JSValue minimumFractionDigitsValue = jsUndefined();
@@ -55,22 +55,22 @@ void setNumberFormatDigitOptions(JSGlobalObject* globalObject, IntlType* intlIns
     JSValue minimumSignificantDigitsValue = jsUndefined();
     JSValue maximumSignificantDigitsValue = jsUndefined();
     if (options) {
-        minimumFractionDigitsValue = options->get(globalObject, vm.propertyNames->minimumFractionDigits);
+        minimumFractionDigitsValue = options->get(globalObject, Identifiers::minimumFractionDigitsAtom());
         RETURN_IF_EXCEPTION(scope, void());
 
-        maximumFractionDigitsValue = options->get(globalObject, vm.propertyNames->maximumFractionDigits);
+        maximumFractionDigitsValue = options->get(globalObject, Identifiers::maximumFractionDigitsAtom());
         RETURN_IF_EXCEPTION(scope, void());
 
-        minimumSignificantDigitsValue = options->get(globalObject, vm.propertyNames->minimumSignificantDigits);
+        minimumSignificantDigitsValue = options->get(globalObject, Identifiers::minimumSignificantDigitsAtom());
         RETURN_IF_EXCEPTION(scope, void());
 
-        maximumSignificantDigitsValue = options->get(globalObject, vm.propertyNames->maximumSignificantDigits);
+        maximumSignificantDigitsValue = options->get(globalObject, Identifiers::maximumSignificantDigitsAtom());
         RETURN_IF_EXCEPTION(scope, void());
     }
 
     intlInstance->m_minimumIntegerDigits = minimumIntegerDigits;
 
-    unsigned roundingIncrement = intlNumberOption(globalObject, options, vm.propertyNames->roundingIncrement, 1, 5000, 1);
+    unsigned roundingIncrement = intlNumberOption(globalObject, options, Identifiers::roundingIncrementAtom(), 1, 5000, 1);
     RETURN_IF_EXCEPTION(scope, void());
     static constexpr auto roundingIncrementCandidates = WTF::toArray<unsigned>({
         1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000
@@ -82,7 +82,7 @@ void setNumberFormatDigitOptions(JSGlobalObject* globalObject, IntlType* intlIns
         return;
     }
 
-    RoundingMode roundingMode = intlOption<RoundingMode>(globalObject, options, vm.propertyNames->roundingMode, {
+    RoundingMode roundingMode = intlOption<RoundingMode>(globalObject, options, Identifiers::roundingModeAtom(), {
             { "ceil"_s, RoundingMode::Ceil },
             { "floor"_s, RoundingMode::Floor },
             { "expand"_s, RoundingMode::Expand },
@@ -95,10 +95,10 @@ void setNumberFormatDigitOptions(JSGlobalObject* globalObject, IntlType* intlIns
         }, "roundingMode must be either \"ceil\", \"floor\", \"expand\", \"trunc\", \"halfCeil\", \"halfFloor\", \"halfExpand\", \"halfTrunc\", or \"halfEven\""_s, RoundingMode::HalfExpand);
     RETURN_IF_EXCEPTION(scope, void());
 
-    IntlRoundingPriority roundingPriority = intlOption<IntlRoundingPriority>(globalObject, options, vm.propertyNames->roundingPriority, { { "auto"_s, IntlRoundingPriority::Auto }, { "morePrecision"_s, IntlRoundingPriority::MorePrecision }, { "lessPrecision"_s, IntlRoundingPriority::LessPrecision } }, "roundingPriority must be either \"auto\", \"morePrecision\", or \"lessPrecision\""_s, IntlRoundingPriority::Auto);
+    IntlRoundingPriority roundingPriority = intlOption<IntlRoundingPriority>(globalObject, options, Identifiers::roundingPriorityAtom(), { { "auto"_s, IntlRoundingPriority::Auto }, { "morePrecision"_s, IntlRoundingPriority::MorePrecision }, { "lessPrecision"_s, IntlRoundingPriority::LessPrecision } }, "roundingPriority must be either \"auto\", \"morePrecision\", or \"lessPrecision\""_s, IntlRoundingPriority::Auto);
     RETURN_IF_EXCEPTION(scope, void());
 
-    IntlTrailingZeroDisplay trailingZeroDisplay = intlOption<IntlTrailingZeroDisplay>(globalObject, options, vm.propertyNames->trailingZeroDisplay, { { "auto"_s, IntlTrailingZeroDisplay::Auto }, { "stripIfInteger"_s, IntlTrailingZeroDisplay::StripIfInteger } }, "trailingZeroDisplay must be either \"auto\" or \"stripIfInteger\""_s, IntlTrailingZeroDisplay::Auto);
+    IntlTrailingZeroDisplay trailingZeroDisplay = intlOption<IntlTrailingZeroDisplay>(globalObject, options, Identifiers::trailingZeroDisplayAtom(), { { "auto"_s, IntlTrailingZeroDisplay::Auto }, { "stripIfInteger"_s, IntlTrailingZeroDisplay::StripIfInteger } }, "trailingZeroDisplay must be either \"auto\" or \"stripIfInteger\""_s, IntlTrailingZeroDisplay::Auto);
     RETURN_IF_EXCEPTION(scope, void());
 
     if (roundingIncrement != 1)
@@ -122,9 +122,9 @@ void setNumberFormatDigitOptions(JSGlobalObject* globalObject, IntlType* intlIns
 
     if (needSd) {
         if (hasSd) {
-            unsigned minimumSignificantDigits = intlDefaultNumberOption(globalObject, minimumSignificantDigitsValue, vm.propertyNames->minimumSignificantDigits, 1, 21, 1);
+            unsigned minimumSignificantDigits = intlDefaultNumberOption(globalObject, minimumSignificantDigitsValue, Identifiers::minimumSignificantDigitsAtom(), 1, 21, 1);
             RETURN_IF_EXCEPTION(scope, void());
-            unsigned maximumSignificantDigits = intlDefaultNumberOption(globalObject, maximumSignificantDigitsValue, vm.propertyNames->maximumSignificantDigits, minimumSignificantDigits, 21, 21);
+            unsigned maximumSignificantDigits = intlDefaultNumberOption(globalObject, maximumSignificantDigitsValue, Identifiers::maximumSignificantDigitsAtom(), minimumSignificantDigits, 21, 21);
             RETURN_IF_EXCEPTION(scope, void());
             intlInstance->m_minimumSignificantDigits = minimumSignificantDigits;
             intlInstance->m_maximumSignificantDigits = maximumSignificantDigits;
@@ -137,9 +137,9 @@ void setNumberFormatDigitOptions(JSGlobalObject* globalObject, IntlType* intlIns
     if (needFd) {
         if (hasFd) {
             constexpr unsigned undefinedValue = UINT32_MAX;
-            unsigned minimumFractionDigits = intlDefaultNumberOption(globalObject, minimumFractionDigitsValue, vm.propertyNames->minimumFractionDigits, 0, 100, undefinedValue);
+            unsigned minimumFractionDigits = intlDefaultNumberOption(globalObject, minimumFractionDigitsValue, Identifiers::minimumFractionDigitsAtom(), 0, 100, undefinedValue);
             RETURN_IF_EXCEPTION(scope, void());
-            unsigned maximumFractionDigits = intlDefaultNumberOption(globalObject, maximumFractionDigitsValue, vm.propertyNames->maximumFractionDigits, 0, 100, undefinedValue);
+            unsigned maximumFractionDigits = intlDefaultNumberOption(globalObject, maximumFractionDigitsValue, Identifiers::maximumFractionDigitsAtom(), 0, 100, undefinedValue);
             RETURN_IF_EXCEPTION(scope, void());
 
             if (minimumFractionDigits == undefinedValue)
@@ -385,7 +385,7 @@ inline IntlMathematicalValue toIntlMathematicalValue(JSGlobalObject* globalObjec
         return IntlMathematicalValue {
             IntlMathematicalValue::NumberType::Integer,
             bigInt->sign(),
-            makeLossyASCIICString(string),
+            makeASCIICString(string),
         };
     };
 

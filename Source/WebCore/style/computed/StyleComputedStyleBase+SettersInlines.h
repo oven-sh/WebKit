@@ -58,21 +58,6 @@ inline void ComputedStyleBase::NonInheritedFlags::setHasPseudoStyles(EnumSet<Pse
 
 // MARK: - Non-property setters
 
-inline void ComputedStyleBase::setUsesViewportUnits()
-{
-    m_nonInheritedFlags.usesViewportUnits = true;
-}
-
-inline void ComputedStyleBase::setIsContainerDependent()
-{
-    m_nonInheritedFlags.isContainerDependent = true;
-}
-
-inline void ComputedStyleBase::setUsesTreeCountingFunctions()
-{
-    m_nonInheritedFlags.useTreeCountingFunctions = true;
-}
-
 inline void ComputedStyleBase::setColorForHighlight(Color&& colorForHighlight)
 {
     if (m_inheritedRareData->colorForHighlight != colorForHighlight)
@@ -89,29 +74,9 @@ inline void ComputedStyleBase::setIsLink(bool isLink)
     m_nonInheritedFlags.isLink = isLink;
 }
 
-inline void ComputedStyleBase::setFirstChildState()
-{
-    m_nonInheritedFlags.firstChildState = true;
-}
-
-inline void ComputedStyleBase::setLastChildState()
-{
-    m_nonInheritedFlags.lastChildState = true;
-}
-
-inline void ComputedStyleBase::setHasExplicitlyInheritedProperties()
-{
-    m_nonInheritedFlags.hasExplicitlyInheritedProperties = true;
-}
-
 inline void ComputedStyleBase::setHasAuthorHighlightColors()
 {
     m_nonInheritedFlags.hasAuthorHighlightColors = true;
-}
-
-inline void ComputedStyleBase::setDisallowsFastPathInheritance()
-{
-    m_nonInheritedFlags.disallowsFastPathInheritance = true;
 }
 
 inline void ComputedStyleBase::setEffectiveInert(bool effectiveInert)
@@ -119,14 +84,12 @@ inline void ComputedStyleBase::setEffectiveInert(bool effectiveInert)
     SET(m_inheritedRareData, effectiveInert, effectiveInert);
 }
 
-#if ENABLE(SMART_IMAGE_RESIZER)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 inline void ComputedStyleBase::setIsAffectedBySmartImageResizer(bool isAffectedBySmartImageResizer)
 {
     SET(m_inheritedRareData, isAffectedBySmartImageResizer, isAffectedBySmartImageResizer);
 }
-#endif
 
-#if ENABLE(ADAPTIVE_DARK_MODE)
 inline void ComputedStyleBase::setAppleColorFilterOverride(AppleColorFilterOverride colorFilterOverride)
 {
     SET(m_inheritedRareData, appleColorFilterOverride, static_cast<unsigned>(colorFilterOverride));
@@ -143,25 +106,34 @@ inline void ComputedStyleBase::setEffectiveWrapInsideAvoid(bool effectiveWrapIns
     SET(m_inheritedRareData, effectiveWrapInsideAvoid, effectiveWrapInsideAvoid);
 }
 
+#if ENABLE(SPATIAL_PORTAL)
+inline void ComputedStyleBase::setIsInSpatialPortalScope(bool isInSpatialPortalScope)
+{
+    SET(m_inheritedRareData, isInSpatialPortalScope, isInSpatialPortalScope);
+}
+
+inline void ComputedStyleBase::setHasSpatialPortalAncestor(bool hasSpatialPortalAncestor)
+{
+    SET(m_inheritedRareData, hasSpatialPortalAncestor, hasSpatialPortalAncestor);
+}
+#endif
+
 inline void ComputedStyleBase::setEventListenerRegionTypes(OptionSet<EventListenerRegionType> eventListenerTypes)
 {
     SET(m_inheritedRareData, eventListenerRegionTypes, eventListenerTypes);
-}
-
-inline void ComputedStyleBase::setHasAttrContent()
-{
-    SET_NESTED(m_nonInheritedData, miscData, hasAttrContent, true);
-}
-
-inline void ComputedStyleBase::setHasDisplayAffectedByAnimations()
-{
-    SET_NESTED(m_nonInheritedData, miscData, hasDisplayAffectedByAnimations, true);
 }
 
 inline void ComputedStyleBase::setTransformStyleForcedToFlat(bool b)
 {
     SET_NESTED(m_nonInheritedData, rareData, transformStyleForcedToFlat, static_cast<unsigned>(b));
 }
+
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+inline void ComputedStyleBase::setPrefersSpatialSceneLayer(bool b)
+{
+    SET_NESTED(m_nonInheritedData, rareData, prefersSpatialSceneLayer, static_cast<unsigned>(b));
+}
+#endif
 
 inline void ComputedStyleBase::setUsesAnchorFunctions()
 {

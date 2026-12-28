@@ -50,6 +50,7 @@ public:
     using PortSet = HashSet<Ref<WebExtensionAPIPort>>;
 
     static PortSet get(WebExtensionPortChannelIdentifier);
+    static void disconnectPortsForPage(WebPageProxyIdentifier);
 
     WebExtensionContentWorldType targetContentWorldType() const { return m_targetContentWorldType; }
     WebExtensionPortChannelIdentifier channelIdentifier() const { return *m_channelIdentifier; }
@@ -157,7 +158,7 @@ private:
 
     String m_name;
     Protected<JSValueRef> m_error;
-    std::optional<WebExtensionMessageSenderParameters> m_senderParameters;
+    const std::optional<WebExtensionMessageSenderParameters> m_senderParameters;
     bool m_usesStructuredCloneMessageSerialization { false };
 
     const RefPtr<WebExtensionAPIEvent> m_onMessage;

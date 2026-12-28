@@ -52,6 +52,13 @@
 
 namespace WebKit {
 
+static NSArray *ruleIDsToWebAPI(const Vector<double>& ruleIDs)
+{
+    return createNSArray(ruleIDs, [](double ruleID) {
+        return @(ruleID);
+    }).autorelease();
+}
+
 #if ENABLE(DNR_ON_RULE_MATCHED_DEBUG)
 
 static inline NSDictionary *toWebAPI(const WebCore::ContentRuleListMatchedRule& matchedRuleInfo)
@@ -201,8 +208,9 @@ void WebExtensionAPIDeclarativeNetRequest::updateDynamicRules(NSDictionary *opti
     }, extensionContext().identifier());
 }
 
-void WebExtensionAPIDeclarativeNetRequest::getDynamicRules(NSDictionary *filter, Ref<WebExtensionCallbackHandler>&& callback)
+void WebExtensionAPIDeclarativeNetRequest::getDynamicRules(NSDictionary *filter, Ref<WebExtensionCallbackHandler>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     NSString *outExceptionString;
 
     static NSDictionary<NSString *, id> *keyTypes = @{
@@ -225,6 +233,13 @@ void WebExtensionAPIDeclarativeNetRequest::getDynamicRules(NSDictionary *filter,
         }
 
         callback->call(fromJSON(callback->globalContext(), JSON::Value::parseJSON(result.value())));
+    }, extensionContext().identifier());
+}
+
+void WebExtensionAPIDeclarativeNetRequest::getDynamicRuleIds(Ref<WebExtensionCallbackHandler>&& callback)
+{
+    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::DeclarativeNetRequestGetDynamicRuleIDs(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Vector<double>&& ruleIDs) {
+        callback->call(toJSValueRef(callback->globalContext(), ruleIDsToWebAPI(ruleIDs)));
     }, extensionContext().identifier());
 }
 
@@ -272,8 +287,9 @@ void WebExtensionAPIDeclarativeNetRequest::updateSessionRules(NSDictionary *opti
     }, extensionContext().identifier());
 }
 
-void WebExtensionAPIDeclarativeNetRequest::getSessionRules(NSDictionary *filter, Ref<WebExtensionCallbackHandler>&& callback)
+void WebExtensionAPIDeclarativeNetRequest::getSessionRules(NSDictionary *filter, Ref<WebExtensionCallbackHandler>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     NSString *outExceptionString;
 
     static NSDictionary<NSString *, id> *keyTypes = @{
@@ -299,13 +315,20 @@ void WebExtensionAPIDeclarativeNetRequest::getSessionRules(NSDictionary *filter,
     }, extensionContext().identifier());
 }
 
+void WebExtensionAPIDeclarativeNetRequest::getSessionRuleIds(Ref<WebExtensionCallbackHandler>&& callback)
+{
+    WebProcess::singleton().sendWithAsyncReply(Messages::WebExtensionContext::DeclarativeNetRequestGetSessionRuleIDs(), [protectedThis = Ref { *this }, callback = WTF::move(callback)](Vector<double>&& ruleIDs) {
+        callback->call(toJSValueRef(callback->globalContext(), ruleIDsToWebAPI(ruleIDs)));
+    }, extensionContext().identifier());
+}
+
 static NSDictionary *toWebAPI(const Vector<WebExtensionMatchedRuleParameters>& matchedRules)
 {
     NSMutableArray *matchedRuleArray = [NSMutableArray arrayWithCapacity:matchedRules.size()];
 
     for (auto& matchedRule : borrow(matchedRules)) {
         [matchedRuleArray addObject:@{
-            @"request": @{ @"url": matchedRule.url.string().createNSString().get() },
+            @"request": @{ @"url": createNSString(matchedRule.url.string()).get() },
             @"timeStamp": @(floor(matchedRule.timeStamp.secondsSinceEpoch().milliseconds())),
             @"tabId": @(toWebAPI(matchedRule.tabIdentifier))
         }];
@@ -360,8 +383,9 @@ void WebExtensionAPIDeclarativeNetRequest::getMatchedRules(NSDictionary *filter,
     }, extensionContext->identifier());
 }
 
-void WebExtensionAPIDeclarativeNetRequest::isRegexSupported(NSDictionary *options, Ref<WebExtensionCallbackHandler>&& callback, NSString **outExceptionString)
+void WebExtensionAPIDeclarativeNetRequest::isRegexSupported(NSDictionary *options, Ref<WebExtensionCallbackHandler>&& callbackMoveIn, NSString **outExceptionString)
 {
+    const Ref callback = WTF::move(callbackMoveIn);
     static NSDictionary<NSString *, Class> *types = @{
         regexKey: NSString.class,
         regexIsCaseSensitiveKey: @YES.class,
@@ -384,8 +408,9 @@ void WebExtensionAPIDeclarativeNetRequest::isRegexSupported(NSDictionary *option
     }
 }
 
-void WebExtensionAPIDeclarativeNetRequest::setExtensionActionOptions(NSDictionary *options, Ref<WebExtensionCallbackHandler>&& callback, NSString **outExceptionString)
+void WebExtensionAPIDeclarativeNetRequest::setExtensionActionOptions(NSDictionary *options, Ref<WebExtensionCallbackHandler>&& callbackMoveIn, NSString **outExceptionString)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     static NSDictionary<NSString *, Class> *types = @{
         actionCountDisplayActionCountAsBadgeTextKey: @YES.class,
         actionCountTabUpdateKey: NSDictionary.class

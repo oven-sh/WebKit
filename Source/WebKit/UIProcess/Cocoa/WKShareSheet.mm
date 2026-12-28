@@ -268,7 +268,7 @@ static void appendFilesAsShareableURLs(RetainPtr<NSMutableArray>&& shareDataArra
         RetainPtr<NSData> fileData;
     };
     auto fileWriteTasks = files.map([](auto& file) {
-        return FileWriteTask { file.fileName.isolatedCopy(), protect(file.fileData)->createNSData() };
+        return FileWriteTask { file.fileName, protect(file.fileData)->createNSData() };
     });
 
     auto queue = WorkQueue::create("com.apple.WebKit.WKShareSheet.ShareableFileWriter"_s);
@@ -521,7 +521,7 @@ static void appendFilesAsShareableURLs(RetainPtr<NSMutableArray>&& shareDataArra
 {
     RetainPtr quarantineProperties = @{
         bridge_cast(kLSQuarantineTypeKey): bridge_cast(kLSQuarantineTypeWebDownload),
-        bridge_cast(kLSQuarantineAgentBundleIdentifierKey): applicationBundleIdentifier().createNSString().get()
+        bridge_cast(kLSQuarantineAgentBundleIdentifierKey): createNSString(applicationBundleIdentifier()).get()
     };
 
     if (![fileURL setResourceValue:quarantineProperties.get() forKey:NSURLQuarantinePropertiesKey error:nil])
@@ -565,7 +565,7 @@ static void appendFilesAsShareableURLs(RetainPtr<NSMutableArray>&& shareDataArra
 
 + (NSURL *)createRandomSharingDirectoryForFile:(NSURL *)temporaryDirectory
 {
-    RetainPtr randomDirectory = createVersion4UUIDString().createNSString();
+    RetainPtr randomDirectory = createNSString(createVersion4UUIDString());
     if (![randomDirectory length] || !temporaryDirectory)
         return nil;
     RetainPtr dataPath = [temporaryDirectory URLByAppendingPathComponent:randomDirectory.get() isDirectory:YES];

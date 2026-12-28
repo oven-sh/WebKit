@@ -180,7 +180,7 @@ static FragmentReuseResult cloneCachedPrefixAndParseSuffix(std::span<const Chara
     for (RefPtr nodeToClone = cachedContainer->firstChild(); nodeToClone; nodeToClone = nodeToClone->nextSibling()) {
         Ref<Node> clonedChild = nodeToClone->cloneNodeInternal(protect(destinationParent.document()), Node::CloningOperation::SelfWithShadowTree, nullptr);
         if (RefPtr nodeToCloneAsContainer = dynamicDowncast<ContainerNode>(*nodeToClone))
-            nodeToCloneAsContainer->cloneSubtreeForFastParser(protect(destinationParent.document()), nullptr, downcast<ContainerNode>(clonedChild.get()), 0);
+            nodeToCloneAsContainer->cloneSubtreeForFastParser(protect(destinationParent.document()), downcast<ContainerNode>(clonedChild), 0);
         destinationParent.parserAppendChildIntoIsolatedTree(clonedChild.get());
     }
 
@@ -1066,8 +1066,9 @@ private:
             return parseContainerElement<Tag>(Tag::create(m_document), parent);
     }
 
-    template<typename Tag> Ref<typename Tag::HTMLElementClass> parseContainerElement(Ref<typename Tag::HTMLElementClass>&& element, ContainerNode& parent)
+    template<typename Tag> Ref<typename Tag::HTMLElementClass> parseContainerElement(Ref<typename Tag::HTMLElementClass>&& elementMoveIn, ContainerNode& parent)
     {
+        Ref element = WTF::move(elementMoveIn);
         parseAttributes(element);
         if (parsingFailed())
             return WTF::move(element);
@@ -1095,8 +1096,9 @@ private:
         return WTF::move(element);
     }
 
-    template<typename HTMLElementType> Ref<HTMLElementType> parseVoidElement(Ref<HTMLElementType>&& element, ContainerNode& parent)
+    template<typename HTMLElementType> Ref<HTMLElementType> parseVoidElement(Ref<HTMLElementType>&& elementMoveIn, ContainerNode& parent)
     {
+        Ref element = WTF::move(elementMoveIn);
         parseAttributes(element);
         if (parsingFailed())
             return WTF::move(element);

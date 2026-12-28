@@ -276,11 +276,11 @@ public:
     void addLoadedProperty(JSObject*, Structure*, PropertyOffset, JSValue);
     std::optional<std::array<uint64_t, 2>> tryLoadWordsOfDecimal(DecimalObject*);
     
-    void countWatchpoints(CodeBlock*, DesiredIdentifiers&, CommonData*);
+    void countWatchpoints(CodeBlock*, CommonData*);
     
-    bool reallyAdd(CodeBlock*, DesiredIdentifiers&, CommonData*);
+    bool reallyAdd(CodeBlock*, CommonData*);
     
-    bool areStillValidOnMainThread(VM&, DesiredIdentifiers&);
+    bool areStillValidOnMainThread(VM&, CodeBlock*);
 
     bool hasInvalidatedSingleton() const;
     

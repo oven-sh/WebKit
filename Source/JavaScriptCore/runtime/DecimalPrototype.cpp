@@ -292,19 +292,18 @@ static NEVER_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromChar
 // Null if it names none, or threw.
 static ALWAYS_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromName(JSGlobalObject* globalObject, JSString* string)
 {
-    VM& vm = globalObject->vm();
     using Mode = Decimal128::RoundingMode;
     // The string of a literal is that of the identifier.
     auto* impl = string->tryGetValueImpl();
-    if (impl == vm.propertyNames->floor.impl())
+    if (impl == Identifiers::floorAtom().impl())
         return Mode::Floor;
-    if (impl == vm.propertyNames->halfExpand.impl())
+    if (impl == Identifiers::halfExpandAtom().impl())
         return Mode::HalfExpand;
-    if (impl == vm.propertyNames->ceil.impl())
+    if (impl == Identifiers::ceilAtom().impl())
         return Mode::Ceil;
-    if (impl == vm.propertyNames->trunc.impl())
+    if (impl == Identifiers::truncAtom().impl())
         return Mode::Trunc;
-    if (impl == vm.propertyNames->halfEven.impl())
+    if (impl == Identifiers::halfEvenAtom().impl())
         return Mode::HalfEven;
     return roundingModeFromCharacters(globalObject, string);
 }
@@ -397,7 +396,7 @@ static EncodedJSValue stringOrOutOfMemory(JSGlobalObject* globalObject, String&&
         throwOutOfMemoryError(globalObject, scope);
         return { };
     }
-    return JSValue::encode(jsString(vm, WTF::move(string)));
+    return JSValue::encode(jsString(vm, string.releaseImpl()));
 }
 
 // A negative count rounds to a power of ten above 1.
@@ -480,7 +479,7 @@ JSString* DecimalStringCache::add(VM& vm, Set& set, const Decimal128& value, uin
         break;
     }
     ASSERT(!text.isNull());
-    JSString* string = jsString(vm, WTF::move(text));
+    JSString* string = jsString(vm, text.releaseImpl());
     set[1] = set[0];
     set[0] = { value, string, format };
     return string;
@@ -557,9 +556,9 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncToFixed, (JSGlobalObject* globalObject,
     JSValue digitsValue = jsNumber(0);
     JSValue roundingModeValue = jsUndefined();
     if (options) {
-        digitsValue = getOption(globalObject, options, vm.propertyNames->digits);
+        digitsValue = getOption(globalObject, options, Identifiers::digitsAtom());
         RETURN_IF_EXCEPTION(scope, { });
-        roundingModeValue = getOption(globalObject, options, vm.propertyNames->roundingMode);
+        roundingModeValue = getOption(globalObject, options, Identifiers::roundingModeAtom());
         RETURN_IF_EXCEPTION(scope, { });
     }
     JSString* result = tryDecimalToFixed(globalObject, decimal->value(), digitsValue, roundingModeValue);
@@ -592,7 +591,7 @@ JSString* tryDecimalToFixed(JSGlobalObject* globalObject, Decimal128 value, JSVa
     if (digits <= DecimalStringCache::maximumDigits && value.isShort()) [[likely]]
         return vm.decimalStringCache().toFixed(vm, value, static_cast<unsigned>(digits), *mode);
     String text = value.toFixed(digits, *mode);
-    return text.isNull() ? nullptr : jsString(vm, WTF::move(text));
+    return text.isNull() ? nullptr : jsString(vm, text.releaseImpl());
 }
 
 // https://tc39.es/proposal-decimal/#sec-decimal.prototype.toprecision
@@ -609,17 +608,17 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncToPrecision, (JSGlobalObject* globalObj
     RETURN_IF_EXCEPTION(scope, { });
     if (!options)
         return throwVMRangeError(globalObject, scope, "precision must be a positive integer"_s);
-    JSValue precisionValue = getOption(globalObject, options, vm.propertyNames->precision);
+    JSValue precisionValue = getOption(globalObject, options, Identifiers::precisionAtom());
     RETURN_IF_EXCEPTION(scope, { });
     if (precisionValue.isUndefined())
-        return JSValue::encode(jsString(vm, decimal->value().toDecimalString()));
+        return JSValue::encode(jsString(vm, decimal->value().toDecimalString().releaseImpl()));
 
     if (!precisionValue.isNumber()) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "precision must be a number"_s);
     // -Infinity is not in this step. It throws below, behind the second Get.
     if (double number = precisionValue.asNumber(); std::isnan(number) || number == std::numeric_limits<double>::infinity()) [[unlikely]]
         return throwVMRangeError(globalObject, scope, "precision must be a positive integer"_s);
-    JSValue roundingModeValue = getOption(globalObject, options, vm.propertyNames->roundingMode);
+    JSValue roundingModeValue = getOption(globalObject, options, Identifiers::roundingModeAtom());
     RETURN_IF_EXCEPTION(scope, { });
     double precision = toIntegerOption(globalObject, precisionValue, 1, "precision must be a number"_s, "precision must be a positive integer"_s);
     RETURN_IF_EXCEPTION(scope, { });

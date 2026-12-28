@@ -32,7 +32,6 @@
 #include "CustomElementRegistry.h"
 #include "DOMWrapperWorld.h"
 #include "ElementRareData.h"
-#include "EventLoop.h"
 #include "FrameDestructionObserverInlines.h"
 #include "HTMLFormElement.h"
 #include "HTMLMaybeFormAssociatedCustomElement.h"
@@ -167,7 +166,7 @@ static RefPtr<Element> constructCustomElementSynchronously(Document& document, V
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     if (parserConstructElementWithEmptyStack == ParserConstructElementWithEmptyStack::Yes)
-        protect(document.eventLoop())->performMicrotaskCheckpoint(vm);
+        document.performMicrotaskCheckpoint();
 
     ASSERT(!newElement.isEmpty());
     RefPtr wrappedElement = JSHTMLElement::toWrapped(vm, newElement);
@@ -425,7 +424,7 @@ void JSCustomElementInterface::invokeFormStateRestoreCallback(Element& element, 
                 args.append(toJS(lexicalGlobalObject, globalObject, WTF::move(state)));
             },
             [&](String&& state) {
-                args.append(jsString(vm, WTF::move(state)));
+                args.append(jsString(vm, state.releaseImpl()));
             },
             [&](Ref<File>&&) {
                 ASSERT_NOT_REACHED();

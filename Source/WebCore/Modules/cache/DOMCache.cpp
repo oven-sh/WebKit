@@ -200,8 +200,9 @@ public:
 
     bool hasMatchingRecord(const ResourceRequest& request) const
     {
-        auto iterator = m_recordPositionsByURL.find(request.url().stringWithoutFragmentIdentifier());
-        if (iterator == m_recordPositionsByURL.end())
+        Borrow recordPositionsByURL { m_recordPositionsByURL };
+        auto iterator = recordPositionsByURL->find(request.url().stringWithoutFragmentIdentifier());
+        if (iterator == recordPositionsByURL->end())
             return false;
 
         CacheQueryOptions options;
@@ -369,8 +370,9 @@ void DOMCache::addAll(Vector<RequestInfo>&& infos, DOMPromiseDeferred<void>&& pr
     }
 }
 
-void DOMCache::putWithResponseData(DOMPromiseDeferred<void>&& promise, Ref<FetchRequest>&& request, Ref<FetchResponse>&& response, ExceptionOr<RefPtr<SharedBuffer>>&& responseBody)
+void DOMCache::putWithResponseData(DOMPromiseDeferred<void>&& promise, Ref<FetchRequest>&& requestMoveIn, Ref<FetchResponse>&& response, ExceptionOr<RefPtr<SharedBuffer>>&& responseBody)
 {
+    const Ref request = WTF::move(requestMoveIn);
     if (responseBody.hasException()) {
         queueTaskKeepingObjectAlive(*this, TaskSource::DOMManipulation, [promise = WTF::move(promise), exception = responseBody.releaseException()](auto&) mutable {
             promise.reject(WTF::move(exception));
@@ -388,8 +390,9 @@ void DOMCache::putWithResponseData(DOMPromiseDeferred<void>&& promise, Ref<Fetch
     });
 }
 
-void DOMCache::put(RequestInfo&& info, Ref<FetchResponse>&& response, DOMPromiseDeferred<void>&& promise)
+void DOMCache::put(RequestInfo&& info, Ref<FetchResponse>&& responseMoveIn, DOMPromiseDeferred<void>&& promise)
 {
+    Ref response = WTF::move(responseMoveIn);
     if (isContextStopped())
         return;
 
@@ -435,7 +438,7 @@ void DOMCache::put(RequestInfo&& info, Ref<FetchResponse>&& response, DOMPromise
         responseRef->consumeBodyReceivedByChunk([promise = WTF::move(promise), request = WTF::move(request), response = WTF::move(response), data = SharedBufferBuilder(), pendingActivity = makePendingActivity(*this)](auto&& result) mutable {
 
             if (result.hasException()) {
-                pendingActivity->object().putWithResponseData(WTF::move(promise), WTF::move(request), WTF::move(response), result.releaseException().isolatedCopy());
+                pendingActivity->object().putWithResponseData(WTF::move(promise), WTF::move(request), WTF::move(response), result.releaseException());
                 return;
             }
 
@@ -527,7 +530,7 @@ static void queueCORPViolationReports(ScriptExecutionContext& context, const Vec
     // The network process decided what to block, so this only queues the reports.
     for (auto& violation : borrow(violations)) {
         CORPViolationReportContext reportContext { *client, context.url(), FetchOptions::Destination::EmptyString, violation.blockedURL };
-        performCrossOriginResourcePolicyCheck(context.crossOriginEmbedderPolicy(), context.documentIsolationPolicy(), *protect(context.securityOrigin()), violation.blockedURL, false, violation.responseURL, violation.crossOriginResourcePolicy, violation.requestIncludesCredentials, ForNavigation::No, OriginAccessPatternsForWebProcess::singleton(), &reportContext);
+        performCrossOriginResourcePolicyCheck(context.crossOriginEmbedderPolicy(), context.documentIsolationPolicy(), *protect(context.securityOrigin()), violation.blockedURL, false, violation.responseURL, violation.crossOriginResourcePolicy, violation.requestIncludesCredentials, violation.responseAddressSpace, context.ipAddressSpace(), ForNavigation::No, OriginAccessPatternsForWebProcess::singleton(), &reportContext);
     }
 }
 
@@ -539,7 +542,7 @@ void DOMCache::queryCache(ResourceRequest&& request, const CacheQueryOptions& op
         return;
     }
 
-    RetrieveRecordsOptions retrieveOptions { WTF::move(request), context->crossOriginEmbedderPolicy(), context->documentIsolationPolicy(), *context->securityOrigin(), options.ignoreSearch, options.ignoreMethod, options.ignoreVary, shouldRetrieveResponses == ShouldRetrieveResponses::Yes };
+    RetrieveRecordsOptions retrieveOptions { WTF::move(request), context->crossOriginEmbedderPolicy(), context->documentIsolationPolicy(), *context->securityOrigin(), context->ipAddressSpace(), options.ignoreSearch, options.ignoreMethod, options.ignoreVary, shouldRetrieveResponses == ShouldRetrieveResponses::Yes };
 
     context->enqueueTaskWhenSettled(m_connection->retrieveRecords(m_identifier, WTF::move(retrieveOptions)), TaskSource::DOMManipulation, [pendingActivity = makePendingActivity(*this), callback = WTF::move(callback)] (auto&& result) mutable {
         RefPtr scriptExecutionContext = pendingActivity->object().scriptExecutionContext();

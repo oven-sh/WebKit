@@ -106,7 +106,7 @@ String WasmDebuggerDebuggable::url() const
         auto urlString = page->currentURL();
         if (urlString.isEmpty())
             continue;
-        auto host = URL { urlString }.host().toString();
+        auto host = URL { urlString.impl() }.host().toString();
         if (host.isEmpty() || !seenHosts.add(host).isNewEntry)
             continue;
         if (!result.isEmpty())
@@ -155,7 +155,7 @@ void WasmDebuggerDebuggable::disconnect(FrontendChannel& channel)
 
 void WasmDebuggerDebuggable::dispatchMessageFromRemote(String&& message)
 {
-    callOnMainRunLoopAndWait([this, protectedThis = Ref { *this }, message = WTF::move(message).isolatedCopy()]() mutable {
+    callOnMainRunLoopAndWait([this, protectedThis = Ref { *this }, message = WTF::move(message)] mutable {
         RefPtr process = m_process.get();
         if (!process)
             return;

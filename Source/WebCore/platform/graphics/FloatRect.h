@@ -262,7 +262,7 @@ public:
     static constexpr FloatRect nanRect();
     constexpr bool isNaN() const;
 
-    WEBCORE_EXPORT String toJSONString() const;
+    WEBCORE_EXPORT RefPtr<StringImpl> toJSONString() const;
     WEBCORE_EXPORT Ref<JSON::Object> toJSONObject() const;
 
     friend bool operator==(const FloatRect&, const FloatRect&) = default;
@@ -371,6 +371,7 @@ inline void FloatRect::inflate(float deltaX, float deltaY, float deltaMaxX, floa
 
 NODELETE FloatRect normalizeRect(const FloatRect&);
 NODELETE WEBCORE_EXPORT FloatRect encloseRectToDevicePixels(const FloatRect&, float deviceScaleFactor);
+NODELETE WEBCORE_EXPORT FloatRect roundRectToDevicePixels(const FloatRect&, float deviceScaleFactor);
 NODELETE WEBCORE_EXPORT IntRect enclosingIntRect(const FloatRect&);
 NODELETE WEBCORE_EXPORT IntRect enclosingIntRectPreservingEmptyRects(const FloatRect&);
 NODELETE WEBCORE_EXPORT IntRect roundedIntRect(const FloatRect&);
@@ -388,7 +389,7 @@ namespace WTF {
 template<typename Type> struct LogArgument;
 template <>
 struct LogArgument<WebCore::FloatRect> {
-    static String toString(const WebCore::FloatRect& rect)
+    static RefPtr<StringImpl> toString(const WebCore::FloatRect& rect)
     {
         return rect.toJSONString();
     }

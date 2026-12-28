@@ -30,9 +30,12 @@
 #import "APIContentRuleListStore.h"
 #import "NetworkCacheFileSystem.h"
 #import "WKErrorInternal.h"
-#import "WebPrivacyHelpers.h"
+#import "WebPrivacyContentRuleListController.h"
 #import <wtf/BlockPtr.h>
 #import <wtf/CompletionHandler.h>
+#import <wtf/MainThread.h>
+#import <wtf/RunLoop.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
 #if ENABLE(CONTENT_EXTENSIONS)
@@ -88,6 +91,13 @@ WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKContentRuleListStore);
 - (void)compileContentRuleListForIdentifier:(NSString *)identifier encodedContentRuleList:(NSString *)encodedContentRuleList completionHandler:(void (^)(WKContentRuleList *, NSError *))completionHandler
 {
 #if ENABLE(CONTENT_EXTENSIONS)
+    if (!RunLoop::isMain()) {
+        callOnMainRunLoop([strongSelf = protect(self), identifier = checked_objc_cast<NSString>(adoptNS([identifier copy])), encodedContentRuleList = checked_objc_cast<NSString>(adoptNS([encodedContentRuleList copy])), completionHandler = makeBlockPtr(completionHandler)] {
+            [strongSelf compileContentRuleListForIdentifier:identifier.get() encodedContentRuleList:encodedContentRuleList.get() completionHandler:completionHandler.get()];
+        });
+        return;
+    }
+
     protect(*_contentRuleListStore)->compileContentRuleList(identifier, encodedContentRuleList, [completionHandler = makeBlockPtr(completionHandler)](RefPtr<API::ContentRuleList> contentRuleList, std::error_code error) {
         if (error) {
             RetainPtr userInfo = @{ NSHelpAnchorErrorKey: adoptNS([[NSString alloc] initWithFormat:@"Rule list compilation failed: %s", error.message().c_str()]).get() };
@@ -104,6 +114,13 @@ WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKContentRuleListStore);
 - (void)lookUpContentRuleListForIdentifier:(NSString *)identifier completionHandler:(void (^)(WKContentRuleList *, NSError *))completionHandler
 {
 #if ENABLE(CONTENT_EXTENSIONS)
+    if (!RunLoop::isMain()) {
+        callOnMainRunLoop([strongSelf = protect(self), identifier = checked_objc_cast<NSString>(adoptNS([identifier copy])), completionHandler = makeBlockPtr(completionHandler)] {
+            [strongSelf lookUpContentRuleListForIdentifier:identifier.get() completionHandler:completionHandler.get()];
+        });
+        return;
+    }
+
     protect(*_contentRuleListStore)->lookupContentRuleList(identifier, [completionHandler = makeBlockPtr(completionHandler)](RefPtr<API::ContentRuleList> contentRuleList, std::error_code error) {
         if (error) {
             RetainPtr userInfo = @{ NSHelpAnchorErrorKey: adoptNS([[NSString alloc] initWithFormat:@"Rule list lookup failed: %s", error.message().c_str()]).get() };
@@ -120,6 +137,13 @@ WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKContentRuleListStore);
 - (void)getAvailableContentRuleListIdentifiers:(void (^)(NSArray<NSString *>*))completionHandler
 {
 #if ENABLE(CONTENT_EXTENSIONS)
+    if (!RunLoop::isMain()) {
+        callOnMainRunLoop([strongSelf = protect(self), completionHandler = makeBlockPtr(completionHandler)] {
+            [strongSelf getAvailableContentRuleListIdentifiers:completionHandler.get()];
+        });
+        return;
+    }
+
     protect(*_contentRuleListStore)->getAvailableContentRuleListIdentifiers([completionHandler = makeBlockPtr(completionHandler)](const Vector<String>& identifiers) {
         completionHandler(createNSArray(identifiers).get());
     });
@@ -129,6 +153,13 @@ WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKContentRuleListStore);
 - (void)removeContentRuleListForIdentifier:(NSString *)identifier completionHandler:(void (^)(NSError *))completionHandler
 {
 #if ENABLE(CONTENT_EXTENSIONS)
+    if (!RunLoop::isMain()) {
+        callOnMainRunLoop([strongSelf = protect(self), identifier = checked_objc_cast<NSString>(adoptNS([identifier copy])), completionHandler = makeBlockPtr(completionHandler)] {
+            [strongSelf removeContentRuleListForIdentifier:identifier.get() completionHandler:completionHandler.get()];
+        });
+        return;
+    }
+
     protect(*_contentRuleListStore)->removeContentRuleList(identifier, [completionHandler = makeBlockPtr(completionHandler)](std::error_code error) {
         if (error) {
             RetainPtr userInfo = @{ NSHelpAnchorErrorKey: adoptNS([[NSString alloc] initWithFormat:@"Rule list removal failed: %s", error.message().c_str()]).get() };
@@ -204,6 +235,19 @@ WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKContentRuleListStore);
 #pragma clang diagnostic pop
         } else
             rawHandler(source.createNSString().get());
+    });
+#endif
+}
+
+- (void)_lookUpContentRuleListFileAtURL:(NSURL *)fileURL identifier:(NSString *)identifier cssSelectorsAllowed:(BOOL)cssSelectorsAllowed completionHandler:(void (^)(WKContentRuleList *, NSError *))completionHandler
+{
+#if ENABLE(CONTENT_EXTENSIONS)
+    auto cssSelectorsPolicy = cssSelectorsAllowed ? WebCore::ContentExtensions::CSSSelectorsAllowed::Yes : WebCore::ContentExtensions::CSSSelectorsAllowed::No;
+    protect(*_contentRuleListStore)->lookupContentRuleListFile(fileURL.path, identifier, cssSelectorsPolicy, [completionHandler = makeBlockPtr(completionHandler)](RefPtr<API::ContentRuleList> contentRuleList, std::error_code error) {
+        if (error)
+            return completionHandler(nil, [NSError errorWithDomain:WKErrorDomain code:toWKErrorCode(error) userInfo:nil]);
+
+        completionHandler(wrapper(WTF::move(contentRuleList)).get(), nil);
     });
 #endif
 }

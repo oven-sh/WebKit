@@ -256,6 +256,7 @@ struct ResolvedCaptionDisplaySettingsOptions;
 struct SystemPreviewInfo;
 struct TextRecognitionResult;
 struct ViewportArguments;
+struct ViewportScaleLimits;
 struct WindowFeatures;
 
 using PlatformDisplayID = uint32_t;
@@ -272,6 +273,7 @@ enum class DocumentClass : uint16_t;
 enum class EventTrackingRegionsEventType : uint8_t;
 enum class FindOption : uint16_t;
 enum class FilterRenderingMode : uint8_t;
+enum class IPAddressSpace : uint8_t;
 enum class LayoutMilestone : uint16_t;
 enum class LoginStatusAuthenticationType : uint8_t;
 enum class PlatformMediaSessionPlaybackControlsPurpose : uint8_t;
@@ -297,6 +299,8 @@ using MediaProducerMutedStateFlags = OptionSet<MediaProducerMutedState>;
 enum class EventThrottlingBehavior : bool { Responsive, Unresponsive };
 
 enum class PageIsEditable : bool { No, Yes };
+
+enum class IsRenderingSVGFilter : bool { No, Yes };
 
 enum class CompositingPolicy : bool {
     Normal,
@@ -417,9 +421,10 @@ public:
 
     static void updateControlTintsForAllPages();
     WEBCORE_EXPORT static void updateStyleForAllPagesAfterGlobalChangeInEnvironment();
+    WEBCORE_EXPORT static void invalidateAllFontCaches();
     WEBCORE_EXPORT static void clearPreviousItemFromAllPages(BackForwardFrameItemIdentifier);
 
-    WEBCORE_EXPORT void setupForRemoteWorker(const URL& scriptURL, const SecurityOriginData& topOrigin, const String& referrerPolicy, OptionSet<AdvancedPrivacyProtections>, std::optional<bool> globalPrivacyControlEnabled);
+    WEBCORE_EXPORT void setupForRemoteWorker(const URL& scriptURL, const SecurityOriginData& topOrigin, const String& referrerPolicy, IPAddressSpace, OptionSet<AdvancedPrivacyProtections>, std::optional<bool> globalPrivacyControlEnabled);
 
     WEBCORE_EXPORT void updateStyleAfterChangeInEnvironment();
 
@@ -432,6 +437,7 @@ public:
     WEBCORE_EXPORT void destroyRenderTrees();
 
     WEBCORE_EXPORT void setNeedsRecalcStyleInAllFrames();
+    void updateRenderViewStateInAllFrames();
 
     NODELETE WEBCORE_EXPORT OptionSet<DisabledAdaptations> disabledAdaptations() const;
     WEBCORE_EXPORT ViewportArguments viewportArguments() const;
@@ -487,6 +493,9 @@ public:
 
     NODELETE bool hasInjectedUserScript();
     WEBCORE_EXPORT void setHasInjectedUserScript();
+
+    void setTopDocumentLastNavigationWasAppInitiated(bool);
+    NODELETE WEBCORE_EXPORT bool topDocumentLastNavigationWasAppInitiated() const;
 
     WEBCORE_EXPORT void updateTopDocumentSyncData(const DocumentSyncSerializationData&);
     WEBCORE_EXPORT void updateTopDocumentSyncData(Ref<DocumentSyncData>&&);
@@ -622,9 +631,6 @@ public:
     WEBCORE_EXPORT void unmarkAllTextMatches();
     WEBCORE_EXPORT void removeAllActiveTextMatches();
 
-    WEBCORE_EXPORT void dispatchBeforePrintEvent();
-    WEBCORE_EXPORT void dispatchAfterPrintEvent();
-
     // Find all the ranges for the matching text.
     // Upon return, indexForSelection will be one of the following:
     // 0 if there is no user selection
@@ -666,6 +672,8 @@ public:
 
     WEBCORE_EXPORT void setPageScaleFactor(float scale, const IntPoint& origin, bool inStableState = true);
     float pageScaleFactor() const { return m_pageScaleFactor; }
+    // Follows pageScaleFactor() only in stable state.
+    float pageScaleFactorViewsWereSizedFor() const { return m_pageScaleFactorViewsWereSizedFor; }
 
     UserInterfaceLayoutDirection userInterfaceLayoutDirection() const { return m_userInterfaceLayoutDirection; }
     WEBCORE_EXPORT void setUserInterfaceLayoutDirection(UserInterfaceLayoutDirection);
@@ -693,7 +701,13 @@ public:
     WEBCORE_EXPORT void setDeviceScaleFactor(float);
 
     float initialScaleIgnoringContentSize() const { return m_initialScaleIgnoringContentSize; }
-    NODELETE WEBCORE_EXPORT void setInitialScaleIgnoringContentSize(float);
+    WEBCORE_EXPORT void setInitialScaleIgnoringContentSize(float);
+    WEBCORE_EXPORT bool shouldRecomputeIdempotentTextAutosizing(float previousInitialScaleIgnoringContentSize) const;
+
+#if ENABLE(META_VIEWPORT)
+    NODELETE WEBCORE_EXPORT std::optional<ViewportScaleLimits> viewportScaleLimits() const;
+    WEBCORE_EXPORT void setViewportScaleLimits(const ViewportScaleLimits&);
+#endif
 
     WEBCORE_EXPORT void screenPropertiesDidChange(bool affectsStyle = true);
     void windowScreenDidChange(PlatformDisplayID, std::optional<FramesPerSecond> nominalFramesPerSecond);
@@ -751,7 +765,7 @@ public:
     void setTextAutosizingWidth(float textAutosizingWidth) { m_textAutosizingWidth = textAutosizingWidth; }
     WEBCORE_EXPORT void recomputeTextAutoSizingInAllFrames();
 
-    OptionSet<FilterRenderingMode> preferredFilterRenderingModes(const GraphicsContext&) const;
+    OptionSet<FilterRenderingMode> preferredFilterRenderingModes(const GraphicsContext&, IsRenderingSVGFilter) const;
 
     const FloatBoxExtent& fullscreenInsets() const LIFETIME_BOUND { return m_fullscreenInsets; }
     WEBCORE_EXPORT void setFullscreenInsets(const FloatBoxExtent&);
@@ -1029,6 +1043,7 @@ public:
 
     WEBCORE_EXPORT void suspendActiveDOMObjectsAndAnimations();
     WEBCORE_EXPORT void resumeActiveDOMObjectsAndAnimations();
+    WEBCORE_EXPORT void completeFramesRestoredWithoutCommit();
 
 #ifndef NDEBUG
     void setIsPainting(bool painting) { m_isPainting = painting; }
@@ -1061,7 +1076,7 @@ public:
     NODELETE void allowSynchronousLoads();
     NODELETE bool areSynchronousLoadsAllowed();
 
-    void mainFrameLoadStarted(const URL&, FrameLoadType);
+    void mainFrameLoadStarted(FrameLoadType);
 
     void setLastSpatialNavigationCandidateCount(unsigned count) { m_lastSpatialNavigationCandidatesCount = count; }
     unsigned lastSpatialNavigationCandidateCount() const { return m_lastSpatialNavigationCandidatesCount; }
@@ -1261,7 +1276,6 @@ public:
     bool findMatchingLocalDocument(NOESCAPE const Function<bool(Document&)>&) const;
     void forEachRenderableDocument(NOESCAPE const Function<void(Document&)>&) const;
     void forEachMediaElement(NOESCAPE const Function<void(HTMLMediaElement&)>&);
-    static void forEachDocumentFromMainFrame(const Frame&, NOESCAPE const Function<void(Document&)>&);
     WEBCORE_EXPORT void forEachLocalFrame(NOESCAPE const Function<void(LocalFrame&)>&);
     void forEachWindowEventLoop(NOESCAPE const Function<void(WindowEventLoop&)>&);
 
@@ -1285,7 +1299,7 @@ public:
 
     WEBCORE_EXPORT URL applyLinkDecorationFiltering(const URL&, LinkDecorationFilteringTrigger) const;
     String applyLinkDecorationFiltering(const String&, LinkDecorationFilteringTrigger) const;
-    URL allowedQueryParametersForAdvancedPrivacyProtections(const URL&) const;
+    URL adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL&, const URL& navigationSourceURL) const;
 
     LoadSchedulingMode loadSchedulingMode() const { return m_loadSchedulingMode; }
     void setLoadSchedulingMode(LoadSchedulingMode);
@@ -1414,6 +1428,7 @@ public:
     WEBCORE_EXPORT void setSelectionForActiveWritingToolsSession(const CharacterRange&);
 
     WEBCORE_EXPORT std::optional<SimpleRange> contextRangeForActiveWritingToolsSession() const;
+    WEBCORE_EXPORT RefPtr<Document> documentForActiveWritingToolsSession() const;
     WEBCORE_EXPORT void intelligenceTextAnimationsDidComplete();
 #endif
 #if ENABLE(WRITING_TOOLS_TEXT_EFFECTS)
@@ -1449,6 +1464,7 @@ public:
     bool reportScriptTrackingPrivacy(const URL&, ScriptTrackingPrivacyCategory);
     bool shouldAllowScriptAccess(const URL&, const SecurityOrigin& topOrigin, ScriptTrackingPrivacyCategory) const;
     bool requiresScriptTrackingPrivacyProtections(const URL&) const;
+    bool requiresScriptTrackingPrivacyProtections(const Vector<String>& cnameChain) const;
     bool requiresConsistentPrivacyQuirkForDomain(const URL&) const;
 
     NODELETE WEBCORE_EXPORT bool isAlwaysOnLoggingAllowed() const;
@@ -1521,15 +1537,13 @@ private:
 
     void updateValidationMessages();
 
-    struct Navigation {
-        RegistrableDomain domain;
-        FrameLoadType type;
-    };
-    void logNavigation(const Navigation&);
+    void logNavigation(FrameLoadType);
 
     static void firstTimeInitialization();
 
     void initGroup();
+
+    void applyTopDocumentInitialScaleIgnoringContentSize();
 
     void setIsInWindowInternal(bool);
     void setIsVisibleInternal(bool);
@@ -1830,7 +1844,7 @@ private:
 
     WeakHashSet<CanvasRenderingContext> m_gpuCanvasesRequestingPacing;
 
-    std::optional<Navigation> m_navigationToLogWhenVisible;
+    std::optional<FrameLoadType> m_navigationToLogWhenVisible;
 
     const UniqueRef<PerformanceLogging> m_performanceLogging;
 #if ENABLE(WHEEL_EVENT_LATCHING)

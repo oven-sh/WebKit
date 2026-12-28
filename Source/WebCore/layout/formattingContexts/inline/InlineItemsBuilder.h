@@ -44,7 +44,7 @@ class InlineTextBox;
 
 class InlineItemsBuilder {
 public:
-    InlineItemsBuilder(InlineContentCache&, const ElementBox& root, const SecurityOrigin&);
+    InlineItemsBuilder(InlineContentCache&, const ElementBox& root, const SecurityOrigin&, bool shouldNotForceLineBreakAtLineSeparator);
     void build(InlineItemPosition startPosition);
 
     static void populateBreakingPositionCache(const InlineItemList&, const Document&, bool contentMayAdjustWidths);
@@ -58,6 +58,7 @@ private:
     void computeInlineTextItemWidthsAndTextSpacing(InlineItemList&);
     void adjustInlineItemsForWhiteSpaceTrim(InlineItemList&);
 
+    bool isForcedLineBreak(char16_t character, bool shouldPreserveNewline) const;
     void handleTextContent(const InlineTextBox&, InlineItemList&, std::optional<size_t> partialContentOffset);
     bool buildInlineItemListForTextFromBreakingPositionsCache(const InlineTextBox&, InlineItemList&);
     void handleInlineBoxStart(const Box&, InlineItemList&);
@@ -77,8 +78,11 @@ private:
     InlineContentCache& m_inlineContentCache;
     const CheckedRef<const ElementBox> m_root;
     const Ref<const SecurityOrigin> m_securityOrigin;
+    const bool m_shouldNotForceLineBreakAtLineSeparator { false };
 
     size_t m_inlineBoxCount { 0 };
+    // Text before the damaged box, which partial rebuild measures the item rate of the cached items over.
+    size_t m_textLengthBeforeDamagedBox { 0 };
     bool m_hasTextAndLineBreakOnlyContent { true }; // Note that this is true for cases like <span>text content</span>
     bool m_hasTextWithStyleOfItsOwn { false };
     bool m_contentRequiresVisualReordering { false };

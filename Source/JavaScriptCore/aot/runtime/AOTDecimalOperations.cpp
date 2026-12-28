@@ -167,7 +167,7 @@ static bool objectPrototypeLacksRoundingMode(VM& vm, Instance& instance)
     uint32_t& known = instance.decimals.structureIDOfObjectPrototypeWithoutRoundingMode;
     if (known == structure->id().bits()) [[likely]]
         return true;
-    if (isValidOffset(structure->get(vm, vm.propertyNames->roundingMode)))
+    if (isValidOffset(structure->get(vm, Identifiers::roundingModeAtom())))
         return false;
     if (!structure->isDictionary())
         known = structure->id().bits();
