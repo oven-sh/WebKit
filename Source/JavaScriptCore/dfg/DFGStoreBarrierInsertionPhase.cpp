@@ -35,6 +35,7 @@
 #include "DFGInPlaceAbstractState.h"
 #include "DFGInsertionSet.h"
 #include "DFGPhase.h"
+#include "DFGSharedElements.h"
 #include "JSCInlines.h"
 #include "StructureID.h"
 #include <wtf/CommaPrinter.h>
@@ -268,6 +269,13 @@ private:
                 default:
                     break;
                 }
+                break;
+            }
+
+            case AccessSharedElements: {
+                auto access = SharedElementAccess::of(m_node);
+                if (access.hasValue() && access.shape == ContiguousShape)
+                    considerBarrier(m_node->child1(), access.hasIndex() ? m_node->child3() : m_node->child2());
                 break;
             }
 

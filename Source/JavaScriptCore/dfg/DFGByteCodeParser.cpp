@@ -54,6 +54,7 @@
 #include "DFGGraphSafepoint.h"
 #include "DFGLiveCatchVariablePreservationPhase.h"
 #include "DFGOperations.h"
+#include "DFGSharedElements.h"
 #include "DOMJITGetterSetter.h"
 #include "DeleteByStatus.h"
 #include "FunctionCodeBlock.h"
@@ -3168,6 +3169,27 @@ static bool intrinsicSupportsCalleeFromAnyRealm(Intrinsic intrinsic)
     }
 }
 
+// The native function is one step under the lock of its array. The node is not.
+static bool intrinsicOnElementsStaysCallWithThreads(Intrinsic intrinsic, int argumentCountIncludingThis)
+{
+    switch (intrinsic) {
+    case ArrayPushIntrinsic:
+        return argumentCountIncludingThis != 2;
+    case ArrayConcatIntrinsic:
+    case ArrayIncludesIntrinsic:
+    case ArrayIndexOfIntrinsic:
+    case ArrayJoinIntrinsic:
+    case ArrayShiftIntrinsic:
+    case ArraySliceIntrinsic:
+    case ArraySortIntrinsic:
+    case ArraySpliceIntrinsic:
+    case ArrayUnshiftIntrinsic:
+        return true;
+    default:
+        return false;
+    }
+}
+
 template<typename ChecksFunctor>
 auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, CallVariant variant, Intrinsic intrinsic, int registerOffset, int argumentCountIncludingThis, BytecodeIndex osrExitIndex, NodeType callOp, InlineCallFrame::Kind kind, CodeSpecializationKind specializationKind, SpeculatedType prediction, NOESCAPE const ChecksFunctor& insertCalleeChecks) -> CallOptimizationResult
 {
@@ -3183,6 +3205,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             return CallOptimizationResult::DidNothing;
         }
     }
+
+    if (m_graph.usesThreads() && intrinsicOnElementsStaysCallWithThreads(intrinsic, argumentCountIncludingThis)) [[unlikely]]
+        return CallOptimizationResult::DidNothing;
 
     // Natives from every realm share one executable, so the callee may come from a realm other than the calling code's.
     JSGlobalObject* realmToCheck = nullptr;
@@ -3406,7 +3431,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             // push() with no arguments becomes GetArrayLength, which does not throw for an array that is frozen in copy-on-write storage. Keep Array::Write for it.
             if (argumentCountIncludingThis == 1 || (arrayMode.type() != Array::Int32 && arrayMode.type() != Array::Double && arrayMode.type() != Array::Contiguous))
                 arrayMode = getArrayMode(Array::Write);
-            if (!arrayMode.isJSArray())
+            if (!arrayMode.isJSArray() || (m_graph.usesThreads() && m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, ExoticObjectMode)))
                 return CallOptimizationResult::DidNothing;
 
             // push() with no arguments still sets length, which throws when length is not writable.
@@ -3753,7 +3778,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
         case ArrayPopIntrinsic: {
             ArrayMode arrayMode = getArrayMode(Array::Write);
-            if (!arrayMode.isJSArray())
+            if (!arrayMode.isJSArray() || (m_graph.usesThreads() && m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, ExoticObjectMode)))
                 return CallOptimizationResult::DidNothing;
             switch (arrayMode.type()) {
             case Array::Int32:
@@ -13221,6 +13246,22 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
         }
 
+        // Threads that share an iterator get each index once, so the whole step is one operation.
+        if (hasIterator && m_graph.usesThreads()) [[unlikely]] {
+            SharedElementAccess access { SharedElementAccess::Kind::Next, SharedElementAccess::Miss::DoesAnything };
+            Node* valueOrSentinel = addToGraph(AccessSharedElements, OpInfo(access.asWord()), OpInfo(SpecHeapTop), Edge(get(bytecode.m_iterator), CellUse));
+            set(bytecode.m_value, valueOrSentinel);
+            set(bytecode.m_done, addToGraph(CompareEqPtr, OpInfo(m_graph.freeze(m_vm->fastArraySentinel())), valueOrSentinel));
+            m_currentIndex = osrExitIndex;
+            m_exitOK = true;
+            processSetLocalQueue();
+            branchOnDone();
+
+            m_currentIndex = startIndex;
+            generatedCase = true;
+            return;
+        }
+
         BasicBlock* isDoneBlock = allocateUntargetableBlock();
         BasicBlock* doLoadBlock = allocateUntargetableBlock();
 
@@ -13239,8 +13280,8 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
                 auto* data = m_graph.m_getByIdData.add(GetByIdData { CacheableIdentifier::createFromImmortalIdentifier(Identifiers::lengthAtom().impl()), CacheType::GetByIdSelf });
                 length = addToGraph(GetById, OpInfo(data), OpInfo(SpecInt32Only), iteratedObject);
             } else {
-                Node* butterfly = addToGraph(GetButterfly, iteratedObject);
-                length = addToGraph(GetArrayLength, OpInfo(arrayMode.asWord()), Edge(iteratedObject), Edge(butterfly, KnownStorageUse));
+                Edge butterfly = m_graph.usesThreads() ? Edge() : Edge(addToGraph(GetButterfly, iteratedObject), KnownStorageUse);
+                length = addToGraph(GetArrayLength, OpInfo(arrayMode.asWord()), Edge(iteratedObject), butterfly);
             }
             // GetById clobbers the world, and GetArrayLength is pessimized prior to fixup.
             emitExitOK();

@@ -714,6 +714,21 @@ public:
         m_op = MultiPutByOffset;
     }
 
+    void convertToAccessSharedElements(uint32_t accessWord, Edge child1, Edge child2, Edge child3)
+    {
+        m_op = AccessSharedElements;
+        m_opInfo = accessWord;
+        clearFlags(NodeHasVarArgs);
+        mergeFlags(NodeMustGenerate);
+        children = AdjacencyList(AdjacencyList::Fixed, child1, child2, child3);
+    }
+
+    uint32_t sharedElementAccessWord()
+    {
+        ASSERT(m_op == AccessSharedElements);
+        return m_opInfo.as<uint32_t>();
+    }
+
     void convertToMultiGetByVal(MultiGetByValData* data)
     {
         ASSERT(m_op == GetByVal);
@@ -2207,6 +2222,7 @@ public:
         case GetInternalField:
         case GetFromArguments:
         case GetArgument:
+        case AccessSharedElements:
         case ArrayPop:
         case ArrayPush:
         case ArrayShift:

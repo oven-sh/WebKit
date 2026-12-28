@@ -43,6 +43,7 @@
 #include "DFGFlowMap.h"
 #include "DFGMayExit.h"
 #include "DFGNaturalLoops.h"
+#include "DFGSharedElements.h"
 #include "DFGVariableAccessDataDump.h"
 #include "FullBytecodeLiveness.h"
 #include "FunctionExecutableDump.h"
@@ -251,6 +252,8 @@ void Graph::dump(PrintStream& out, const char* prefixStr, Node* node, DumpContex
         out.print(comma, "numberOfArgumentsToSkip = "_s, node->numberOfArgumentsToSkip());
     if (node->hasNumberOfBoundArguments())
         out.print(comma, "numberOfBoundArguments = "_s, node->numberOfBoundArguments());
+    if (node->op() == AccessSharedElements)
+        out.print(comma, SharedElementAccess::of(node));
     if (node->hasArrayMode())
         out.print(comma, node->arrayMode());
     if (node->hasArrayModes())
@@ -1518,6 +1521,11 @@ JSArrayBufferView* Graph::tryGetFoldableView(JSValue value)
         return nullptr;
     WTF::loadLoadFence();
     freeze(view);
+    if (usesThreads()) [[unlikely]] {
+        // The set of a view without a buffer belongs to one VM, and making a buffer takes the view's lock.
+        auto& noneIsDetached = view->realm()->arrayBufferDetachWatchpointSet();
+        return isWatchingGlobalObjectWatchpoint(view->realm(), noneIsDetached, LinkerIR::Type::ArrayBufferDetachWatchpointSet) ? view : nullptr;
+    }
     watchpoints().addLazily(view);
     return view;
 }
