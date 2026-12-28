@@ -102,7 +102,7 @@ WebKitProtocolHandler::WebKitProtocolHandler(WebKitWebContext* context)
 
 void WebKitProtocolHandler::handleRequest(WebKitURISchemeRequest* request)
 {
-    URL requestURL = URL(String::fromLatin1(webkit_uri_scheme_request_get_uri(request)));
+    URL requestURL = URL(String::fromLatin1(webkit_uri_scheme_request_get_uri(request)).releaseImpl());
     if (requestURL.host() == "gpu"_s) {
         auto& page = webkitURISchemeRequestGetWebPage(request);
         protect(page.legacyMainFrameProcess())->sendWithAsyncReply(Messages::WebPage::GetRenderProcessInfo(), [this, request = GRefPtr<WebKitURISchemeRequest>(request)](RenderProcessInfo&& info) {
@@ -325,21 +325,21 @@ static String preferredBufferFormats(WebKitURISchemeRequest* request, JSON::Arra
             auto device = String::fromUTF8(!drmDevice.renderNode.isNull() ? drmDevice.renderNode.span() : drmDevice.primaryNode.span());
             builder.append("<b>rendering</b> using device <i>"_s, device, "</i>"_s);
             jsonObject->setString("Usage"_s, "Rendering"_s);
-            jsonObject->setString("Device"_s, device);
+            jsonObject->setString("Device"_s, device.impl());
             break;
         }
         case RendererBufferFormat::Usage::Scanout: {
             auto device = String::fromUTF8(drmDevice.primaryNode.span());
             builder.append("<b>scanout</b> using device <i>"_s, device, "</i>"_s);
             jsonObject->setString("Usage"_s, "Scanout"_s);
-            jsonObject->setString("Device"_s, device);
+            jsonObject->setString("Device"_s, device.impl());
             break;
         }
         case RendererBufferFormat::Usage::Mapping: {
             auto device = String::fromUTF8(drmDevice.primaryNode.span());
             builder.append("<b>mapping</b> using device <i>"_s, device, "</i>"_s);
             jsonObject->setString("Usage"_s, "Mapping"_s);
-            jsonObject->setString("Device"_s, device);
+            jsonObject->setString("Device"_s, device.impl());
             break;
         }
         }
@@ -358,7 +358,7 @@ static String preferredBufferFormats(WebKitURISchemeRequest* request, JSON::Arra
                 formatsBuilder.append(modifiers);
                 jsonStringBuilder.append(modifiers);
             }
-            jsonFormats->pushString(jsonStringBuilder.toString());
+            jsonFormats->pushString(jsonStringBuilder.releaseStringImpl());
         }
         builder.append(formatsBuilder.toString());
         jsonObject->setArray("Formats"_s, WTF::move(jsonFormats));
@@ -400,7 +400,7 @@ static String supportedBufferFormats(const RenderProcessInfo& info, JSON::Array&
             builder.append(modifiers);
             jsonStringBuilder.append(modifiers);
         }
-        jsonArray.pushString(jsonStringBuilder.toString());
+        jsonArray.pushString(jsonStringBuilder.releaseStringImpl());
     }
 #endif
     return builder.toString();
@@ -536,15 +536,15 @@ static unsigned refreshParameter(const URL& url)
 {
     auto parameters = queryParameters(url);
     for (const auto& parameter : parameters) {
-        if (parameter.key == "refresh"_s)
-            return parseInteger<unsigned>(parameter.value).value_or(0);
+        if (equal(parameter.key, "refresh"_s))
+            return parseInteger<unsigned>(parameter.value.get()).value_or(0);
     }
     return 0;
 }
 
 void WebKitProtocolHandler::handleGPU(WebKitURISchemeRequest* request, RenderProcessInfo&& info)
 {
-    URL requestURL = URL(String::fromLatin1(webkit_uri_scheme_request_get_uri(request)));
+    URL requestURL = URL(String::fromLatin1(webkit_uri_scheme_request_get_uri(request)).releaseImpl());
 
     StringBuilder htmlBuilder;
     htmlBuilder.append("<html><head><title>GPU information</title>"
@@ -582,7 +582,7 @@ void WebKitProtocolHandler::handleGPU(WebKitURISchemeRequest* request, RenderPro
         if (jsonValue)
             jsonObject->setValue(key, jsonValue.releaseNonNull());
         else
-            jsonObject->setString(key, value);
+            jsonObject->setString(key, String { value }.releaseImpl());
     };
 
     auto stopTable = [&] {
@@ -834,7 +834,7 @@ void WebKitProtocolHandler::handleGPU(WebKitURISchemeRequest* request, RenderPro
     webkit_uri_scheme_request_finish(request, stream.get(), streamLength, "text/html");
 
     if (requestURL.path() == "/stdout"_s)
-        SAFE_WTFLOGALWAYS("GPU information\n%s", makeUTF8CString(prettyPrintJSON(infoAsString)));
+        SAFE_WTFLOGALWAYS("GPU information\n%s", prettyPrintJSON(infoAsString));
 }
 
 } // namespace WebKit

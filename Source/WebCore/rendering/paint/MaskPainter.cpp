@@ -46,8 +46,9 @@
 namespace WebCore {
 namespace Paint {
 
-MaskPainter::MaskPainter(RenderBox& renderer, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-    : m_renderer(renderer)
+MaskPainter::MaskPainter(const DisplayIterator::UnfragmentedBox& box, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+    : m_box(box)
+    , m_renderer(box.renderer())
     , m_paintInfo(paintInfo)
     , m_paintOffset(paintOffset)
 {
@@ -67,7 +68,7 @@ void MaskPainter::paintMask()
     if (!shouldPaint())
         return;
 
-    LayoutRect paintRect = LayoutRect(m_paintOffset, m_renderer->borderBoxSize());
+    LayoutRect paintRect = LayoutRect(m_paintOffset, m_box.borderBoxSize());
     m_renderer->adjustBorderBoxRectForPainting(paintRect);
     paintMaskImages(paintRect);
 }
@@ -77,9 +78,9 @@ void MaskPainter::paintClippingMask()
     if (!m_paintInfo.shouldPaintWithinRoot(m_renderer) || m_renderer->usedStyle().visibility() != UsedVisibility::Visible || m_paintInfo.phase != PaintPhase::ClippingMask || m_paintInfo.context().paintingDisabled())
         return;
 
-    LayoutRect paintRect = LayoutRect(m_paintOffset, m_renderer->borderBoxSize());
+    LayoutRect paintRect = LayoutRect(m_paintOffset, m_box.borderBoxSize());
 
-    if (m_renderer->document().settings().layerBasedSVGEngineEnabled() && WTF::holdsAlternative<Style::ReferencePath>(m_renderer->style().clipPath())) {
+    if (m_renderer->pageSettings().layerBasedSVGEngineEnabled && WTF::holdsAlternative<Style::ReferencePath>(m_renderer->style().clipPath())) {
         m_renderer->paintSVGClippingMask(m_paintInfo, paintRect);
         return;
     }
@@ -115,7 +116,7 @@ void MaskPainter::paintMaskImages(const LayoutRect& paintRect)
 
     if (allMaskImagesLoaded) {
         BackgroundPainter { m_renderer, m_paintInfo }.paintFillLayers(Color(), style->maskLayers(), style->usedZoomForLength(), paintRect, BleedAvoidance::None, compositeOp);
-        BorderPainter { m_renderer, m_paintInfo }.paintNinePieceImage(paintRect, m_renderer->usedStyle(), style->maskBorder(), compositeOp);
+        BorderPainter { m_box, m_paintInfo }.paintNinePieceImage(paintRect, m_renderer->usedStyle(), style->maskBorder(), compositeOp);
     }
 
     if (pushTransparencyLayer)

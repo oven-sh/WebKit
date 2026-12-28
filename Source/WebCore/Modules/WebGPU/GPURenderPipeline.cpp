@@ -26,6 +26,8 @@
 #include "config.h"
 #include "GPURenderPipeline.h"
 
+#if ENABLE(WEBGPU)
+
 #include "GPUBindGroupLayout.h"
 #include "GPUDevice.h"
 #include "InspectorInstrumentation.h"
@@ -220,7 +222,7 @@ void GPURenderPipeline::createPipelineForInspectorHighlight(unsigned canvasColor
         return;
     }
 
-    WebCore::createRenderPipelineWithPipelineLayoutFromPipelineAsync(device->backing(), descriptor, m_backing, [completionHandler = WTF::move(completionHandler)](std::expected<Ref<WebGPU::RenderPipeline>, ::WebGPU::PipelineError>&& pipeline) mutable {
+    WebCore::createRenderPipelineWithPipelineLayoutFromPipelineAsync(device->backing(), descriptor, protect(m_backing), [completionHandler = WTF::move(completionHandler)](std::expected<Ref<WebGPU::RenderPipeline>, ::WebGPU::PipelineError>&& pipeline) mutable {
         completionHandler(pipeline ? RefPtr { WTF::move(*pipeline) } : nullptr);
     });
 }
@@ -282,7 +284,7 @@ void GPURenderPipeline::updateShader(const String& source, bool updateVertexShad
         descriptor.fragment->module = *fragmentShaderModule;
     }
 
-    WebCore::createRenderPipelineWithPipelineLayoutFromPipelineAsync(device->backing(), descriptor, m_backing, [weakThis = WeakPtr { *this }, descriptor, vertexShaderModuleDescriptor = WTF::move(vertexShaderModuleDescriptor), fragmentShaderModuleDescriptor = WTF::move(fragmentShaderModuleDescriptor), completionHandler = WTF::move(completionHandler)](std::expected<Ref<WebGPU::RenderPipeline>, ::WebGPU::PipelineError>&& pipeline) mutable {
+    WebCore::createRenderPipelineWithPipelineLayoutFromPipelineAsync(device->backing(), descriptor, protect(m_backing), [weakThis = WeakPtr { *this }, descriptor, vertexShaderModuleDescriptor = WTF::move(vertexShaderModuleDescriptor), fragmentShaderModuleDescriptor = WTF::move(fragmentShaderModuleDescriptor), completionHandler = WTF::move(completionHandler)](std::expected<Ref<WebGPU::RenderPipeline>, ::WebGPU::PipelineError>&& pipeline) mutable {
         RefPtr protectedThis { weakThis };
         if (!protectedThis) {
             completionHandler(false);
@@ -299,3 +301,5 @@ void GPURenderPipeline::updateShader(const String& source, bool updateVertexShad
 }
 
 }
+
+#endif // ENABLE(WEBGPU)

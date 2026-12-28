@@ -260,7 +260,7 @@ Ref<const LayoutShape> makeShapeForShapeOutside(const RenderBox& renderer)
     auto shapeImageThreshold = style->shapeImageThreshold();
     auto& shapeOutside = style->shapeOutside();
     auto zoom = style->usedZoomForLength();
-    auto deviceScaleFactor = renderer.document().deviceScaleFactor();
+    auto deviceScaleFactor = renderer.documentState().deviceScaleFactor;
 
     auto boxSize = computeLogicalBoxSize(renderer, isHorizontalWritingMode);
     auto borderBoxLogicalWidth = isHorizontalWritingMode ? renderer.borderBoxWidth() : renderer.borderBoxHeight();
@@ -388,7 +388,7 @@ bool ShapeOutsideInfo::isEnabledFor(const RenderBox& box)
         [](const Style::ShapeOutside::Shape&) { return true; },
         [](const Style::ShapeOutside::ShapeBox&) { return true; },
         [](const Style::ShapeOutside::ShapeAndShapeBox&) { return true; },
-        [&](const Style::ShapeOutside::Image& image) { return image.isValid() && checkShapeImageOrigin(protect(box.document()), image.image.value); }
+        [&](const Style::ShapeOutside::Image& image) { return image.isValid() && checkShapeImageOrigin(protect(box.document()), protect(image.image.value)); }
     );
 }
 

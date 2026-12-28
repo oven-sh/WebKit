@@ -1103,6 +1103,7 @@ class UsedCodeGenProperties(CodeGenPropertiesGroup):
         Schema.Entry("caller-provided-reference", allowed_types=[bool], default_value=False),
         Schema.Entry("custom", allowed_types=[bool], default_value=False),
         Schema.Entry("pattern", allowed_types=[str]),
+        Schema.Entry("type", allowed_types=[str]),
     )
 
     @classmethod
@@ -1117,6 +1118,8 @@ class UsedCodeGenProperties(CodeGenPropertiesGroup):
             raise Exception(f"{key_path} must specify 'pattern' or 'custom': true.")
         if "pattern" in json_value and json_value["pattern"] not in cls.PATTERNS:
             raise Exception(f"{key_path} has unknown 'pattern' value '{json_value['pattern']}'. Expected one of {cls.PATTERNS}.")
+        if "type" in json_value and json_value.get("pattern") != "evaluate-zoomed-or-auto":
+            raise Exception(f"{key_path} can only specify 'type' with the 'evaluate-zoomed-or-auto' pattern.")
         if json_value.get("caller-provided-reference", False) and "pattern" not in json_value:
             raise Exception(f"{key_path} can't specify 'caller-provided-reference' without 'pattern'.")
 
@@ -5199,7 +5202,9 @@ class GenerateStyleBuilderGenerated:
         to.write(f"builderState.{property.codegen_properties.font.setter.replace('set', 'setFontDescription', 1)}(Style::ComputedStyle::{property.codegen_properties.computed.initial.name}());")
 
     def _generate_font_property_inherit_value_setter(self, to, property):
-        to.write(f"auto inheritedValue = builderState.parentStyle().{property.codegen_properties.computed.getter.name}();")
+        getter = property.codegen_properties.computed.getter
+        parent_style = "builderState.parentStyle()." if getter.nodelete else "protect(builderState.parentStyle())->"
+        to.write(f"auto inheritedValue = {parent_style}{getter.name}();")
         to.write(f"builderState.{property.codegen_properties.font.setter.replace('set', 'setFontDescription', 1)}(WTF::move(inheritedValue));")
 
     def _generate_font_property_value_setter(self, to, property, value):
@@ -5239,7 +5244,7 @@ class GenerateStyleBuilderGenerated:
                     to.write(f"builderState.style().setHasExplicitlySet{property.codegen_properties.computed.name_for_methods}(false);")
 
             if property.codegen_properties.builder.fast_path_inherited:
-                to.write(f"builderState.style().setDisallowsFastPathInheritance();")
+                to.write(f"builderState.setDisallowsFastPathInheritance();")
 
         to.write(f"}}")
 
@@ -5285,7 +5290,7 @@ class GenerateStyleBuilderGenerated:
                     to.write(f"builderState.style().setHasExplicitlySet{property.codegen_properties.computed.name_for_methods}({source_style}hasExplicitlySet{property.codegen_properties.computed.name_for_methods}());")
 
             if property.codegen_properties.builder.fast_path_inherited:
-                to.write(f"builderState.style().setDisallowsFastPathInheritance();")
+                to.write(f"builderState.setDisallowsFastPathInheritance();")
 
         to.write(f"}}")
 
@@ -5319,7 +5324,7 @@ class GenerateStyleBuilderGenerated:
                     to.write(f"builderState.style().setHasExplicitlySet{property.codegen_properties.computed.name_for_methods}(true);")
 
             if property.codegen_properties.builder.fast_path_inherited:
-                to.write(f"builderState.style().setDisallowsFastPathInheritance();")
+                to.write(f"builderState.setDisallowsFastPathInheritance();")
 
         to.write(f"}}")
 
@@ -8664,10 +8669,17 @@ class GenerateUsedStyle:
     # "evaluate-zoomed-or-auto", the callable may return std::optional<LayoutUnit>, where nullopt marks an
     # indefinite reference and makes percentages behave as auto.
 
-    # The getter return type for a pattern: optional when `auto` is possible.
+    # The getter return type: the "type" of the used group if given, otherwise optional when `auto` is possible.
     @staticmethod
-    def _evaluate_zoomed_return_type(used_pattern):
-        return 'std::optional<LayoutUnit>' if used_pattern == "evaluate-zoomed-or-auto" else 'LayoutUnit'
+    def _evaluate_zoomed_return_type(used):
+        if used.type:
+            return used.type
+        return 'std::optional<LayoutUnit>' if used.pattern == "evaluate-zoomed-or-auto" else 'LayoutUnit'
+
+    # The value an "evaluate-zoomed-or-auto" getter returns for `auto`.
+    @staticmethod
+    def _auto_return_value(used):
+        return 'CSS::Keyword::Auto { }' if used.type else '{ }'
 
     def generate(self):
         self.generate_used_style_properties_h()
@@ -8701,10 +8713,10 @@ class GenerateUsedStyle:
             # caller already holds. Both defined out-of-line in UsedStyleProperties.cpp.
             # `evaluate-zoomed-or-auto` is identical but returns std::optional<LayoutUnit> (nullopt = auto).
             if property.codegen_properties.used.caller_provided_reference:
-                return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used.pattern)
+                return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used)
                 to.write(f"template<typename Reference> {return_type} {property.codegen_properties.computed.getter.name}(NOESCAPE const Reference&) const;")
             elif property.codegen_properties.used.pattern:
-                return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used.pattern)
+                return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used)
                 self.generation_context.generate_function_declaration(
                     to=to,
                     function_name=property.codegen_properties.computed.getter.name,
@@ -8828,13 +8840,13 @@ class GenerateUsedStyle:
                 prefix = Name(property_group_name)
 
                 if property.codegen_properties.used.caller_provided_reference:
-                    return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used.pattern)
+                    return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used)
                     for edge in ['Start', 'End', 'Before', 'After', 'LogicalLeft', 'LogicalRight']:
                         to.write(f"template<typename Reference> {return_type} {prefix.id_without_prefix_with_lowercase_first_letter}{edge}(WritingMode, NOESCAPE const Reference&) const;")
                     for edge in ['Start', 'End', 'Before', 'After', 'LogicalLeft', 'LogicalRight']:
                         to.write(f"template<typename Reference> {return_type} {prefix.id_without_prefix_with_lowercase_first_letter}{edge}(NOESCAPE const Reference&) const;")
                 elif property.codegen_properties.used.pattern:
-                    return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used.pattern)
+                    return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used)
                     for edge in ['Start', 'End', 'Before', 'After', 'LogicalLeft', 'LogicalRight']:
                         to.write(f"{return_type} {prefix.id_without_prefix_with_lowercase_first_letter}{edge}(WritingMode, ReferenceSize) const;")
                     for edge in ['Start', 'End', 'Before', 'After', 'LogicalLeft', 'LogicalRight']:
@@ -8876,7 +8888,7 @@ class GenerateUsedStyle:
                     "<WebCore/UsedStyleReferenceSize.h>",
                     "<optional>",
                     "<wtf/CheckedRef.h>",
-                ]
+                ] + sorted({f"<WebCore/{property.codegen_properties.used.type}.h>" for property in self.style_properties.all if property.codegen_properties.used.type})
             )
 
             with self.generation_context.namespace("WebCore", to=writer):
@@ -8922,7 +8934,7 @@ class GenerateUsedStyle:
                 )
 
     def _generate_caller_provided_reference_getter_definitions(self, *, to):
-        def write_definition(name, return_type, parameters, value_expression):
+        def write_definition(name, return_type, auto_value, parameters, value_expression):
             to.write(f"template<typename Reference> inline {return_type} UsedStyleProperties::{name}({parameters}) const")
             to.write(f"{{")
             with to.indent():
@@ -8932,7 +8944,7 @@ class GenerateUsedStyle:
                 else:
                     to.write(f"if (value.isAuto())")
                     with to.indent():
-                        to.write(f"return {{ }};")
+                        to.write(f"return {auto_value};")
                     to.write(f"if constexpr (requires {{ {{ reference() }} -> std::same_as<std::optional<LayoutUnit>>; }}) {{")
                     with to.indent():
                         to.write(f"// An indefinite reference makes percentages behave as auto.")
@@ -8942,7 +8954,7 @@ class GenerateUsedStyle:
                         to.write(f"auto resolvedReference = reference();")
                         to.write(f"if (!resolvedReference)")
                         with to.indent():
-                            to.write(f"return {{ }};")
+                            to.write(f"return {auto_value};")
                         to.write(f"return Style::evaluateMinimum<LayoutUnit>(value, *resolvedReference, computedStyle().usedZoomForLength());")
                     to.write(f"}} else")
                     with to.indent():
@@ -8956,8 +8968,9 @@ class GenerateUsedStyle:
             if not property.codegen_properties.used.caller_provided_reference:
                 continue
             getter = property.codegen_properties.computed.getter.name
-            return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used.pattern)
-            write_definition(getter, return_type, "NOESCAPE const Reference& reference", f"computedStyle().{getter}()")
+            return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used)
+            auto_value = self._auto_return_value(property.codegen_properties.used)
+            write_definition(getter, return_type, auto_value, "NOESCAPE const Reference& reference", f"computedStyle().{getter}()")
 
         for property_group_name, property_group in self.style_properties.logical_property_groups.items():
             if property_group['kind'] != 'side':
@@ -8967,12 +8980,13 @@ class GenerateUsedStyle:
                 continue
             if not property.codegen_properties.used.caller_provided_reference:
                 continue
-            return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used.pattern)
+            return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used)
+            auto_value = self._auto_return_value(property.codegen_properties.used)
             prefix = Name(property_group_name)
             for edge in ['Start', 'End', 'Before', 'After', 'LogicalLeft', 'LogicalRight']:
                 name = f"{prefix.id_without_prefix_with_lowercase_first_letter}{edge}"
-                write_definition(name, return_type, "WritingMode writingMode, NOESCAPE const Reference& reference", f"computedStyle().{name}(writingMode)")
-                write_definition(name, return_type, "NOESCAPE const Reference& reference", f"computedStyle().{name}()")
+                write_definition(name, return_type, auto_value, "WritingMode writingMode, NOESCAPE const Reference& reference", f"computedStyle().{name}(writingMode)")
+                write_definition(name, return_type, auto_value, "NOESCAPE const Reference& reference", f"computedStyle().{name}()")
 
     # Generate UsedStyleProperties.cpp
 
@@ -9015,15 +9029,16 @@ class GenerateUsedStyle:
                         continue
 
                     getter = property.codegen_properties.computed.getter.name
-                    return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used.pattern)
+                    return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used)
                     returns_optional = return_type != 'LayoutUnit'
+                    auto_value = self._auto_return_value(property.codegen_properties.used)
 
                     def write_body(value_expression, reference_expression):
-                        # nullopt for `auto`; the caller decides what `auto` resolves to.
+                        # An empty value for `auto`; the caller decides what `auto` resolves to.
                         if returns_optional:
                             writer.write(f"if ({value_expression}.isAuto())")
                             with writer.indent():
-                                writer.write(f"return {{ }};")
+                                writer.write(f"return {auto_value};")
                         writer.write(f"return Style::evaluateMinimum<LayoutUnit>({value_expression}, {reference_expression}, computedStyle().usedZoomForLength());")
 
                     writer.write(f"{return_type} UsedStyleProperties::{getter}(ReferenceSize referenceSize) const")
@@ -9052,14 +9067,15 @@ class GenerateUsedStyle:
                     if property.codegen_properties.used.caller_provided_reference:
                         continue
 
-                    return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used.pattern)
+                    return_type = self._evaluate_zoomed_return_type(property.codegen_properties.used)
                     returns_optional = return_type != 'LayoutUnit'
+                    auto_value = self._auto_return_value(property.codegen_properties.used)
 
                     def write_logical_body(value_expression, reference_expression):
                         if returns_optional:
                             writer.write(f"if ({value_expression}.isAuto())")
                             with writer.indent():
-                                writer.write(f"return {{ }};")
+                                writer.write(f"return {auto_value};")
                         writer.write(f"return Style::evaluateMinimum<LayoutUnit>({value_expression}, {reference_expression}, computedStyle().usedZoomForLength());")
 
                     prefix = Name(property_group_name)
@@ -9111,21 +9127,28 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
         assert(tree_node.kind == 'opaque')
         assert(not tree_node.children)
 
-        to.write(f"static void {function_name}(const auto&, const auto&, CSSPropertiesBitSet& changingProperties)")
+        animatable_properties = set()
+        non_animatable_properties = set()
+
+        for property in itertools.chain(tree_node.properties, tree_node.visited_link_properties):
+            if not property.is_animatable:
+                non_animatable_properties.add(property)
+            else:
+                animatable_properties.add(property)
+
+        settings_parameter = "const Settings& settings" if any(property.codegen_properties.settings_flag for property in animatable_properties) else "const Settings&"
+
+        to.write(f"static void {function_name}(const auto&, const auto&, CSSPropertiesBitSet& changingProperties, {settings_parameter})")
         to.write(f"{{")
 
         with to.indent():
-            animatable_properties = set()
-            non_animatable_properties = set()
-
-            for property in itertools.chain(tree_node.properties, tree_node.visited_link_properties):
-                if not property.is_animatable:
-                    non_animatable_properties.add(property)
-                else:
-                    animatable_properties.add(property)
-
             for property in sorted(animatable_properties, key=lambda x: x.id):
-                to.write(f"changingProperties.m_properties.set(std::to_underlying({property.id}));")
+                if property.codegen_properties.settings_flag:
+                    to.write(f"if (settings.{property.codegen_properties.settings_flag}())")
+                    with to.indent():
+                        to.write(f"changingProperties.m_properties.set(std::to_underlying({property.id}));")
+                else:
+                    to.write(f"changingProperties.m_properties.set(std::to_underlying({property.id}));")
 
             if non_animatable_properties:
                 to.newline()
@@ -9147,7 +9170,15 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
             )
             return
 
-        to.write(f"static void {function_name}(const auto& a, const auto& b, CSSPropertiesBitSet& changingProperties)")
+        animatable_properties = [property for property in sorted(tree_node.properties, key=lambda x: x.id) if property.is_animatable]
+        non_animatable_properties = [property for property in sorted(tree_node.properties, key=lambda x: x.id) if not property.is_animatable]
+        animatable_visited_link_properties = [property for property in sorted(tree_node.visited_link_properties, key=lambda x: x.id) if property.is_animatable]
+        non_animatable_visited_link_properties = [property for property in sorted(tree_node.visited_link_properties, key=lambda x: x.id) if not property.is_animatable]
+
+        uses_settings = generated_children or any(property.codegen_properties.settings_flag for property in itertools.chain(animatable_properties, animatable_visited_link_properties))
+        settings_parameter = "const Settings& settings" if uses_settings else "const Settings&"
+
+        to.write(f"static void {function_name}(const auto& a, const auto& b, CSSPropertiesBitSet& changingProperties, {settings_parameter})")
         to.write(f"{{")
 
         with to.indent():
@@ -9165,24 +9196,6 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
                 else:
                     struct_children.append(child)
 
-            animatable_properties = []
-            non_animatable_properties = []
-
-            for property in sorted(tree_node.properties, key=lambda x: x.id):
-                if not property.is_animatable:
-                    non_animatable_properties.append(property)
-                else:
-                    animatable_properties.append(property)
-
-            animatable_visited_link_properties = []
-            non_animatable_visited_link_properties = []
-
-            for property in sorted(tree_node.visited_link_properties, key=lambda x: x.id):
-                if not property.is_animatable:
-                    non_animatable_visited_link_properties.append(property)
-                else:
-                    animatable_visited_link_properties.append(property)
-
             # Generate the "data" children, which require an additional check.
             for child in data_children:
                 child_function_name = Name(f"{function_name}_{child.name}").id_without_prefix_with_lowercase_first_letter
@@ -9191,7 +9204,7 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
                 # For "data" nodes, first check if both point to the same object.
                 to.write(f"if (a.{child_value_getter}.ptr() != b.{child_value_getter}.ptr())")
                 with to.indent():
-                    to.write(f"{child_function_name}(*a.{child_value_getter}, *b.{child_value_getter}, changingProperties);")
+                    to.write(f"{child_function_name}(protect(*a.{child_value_getter}).get(), protect(*b.{child_value_getter}).get(), changingProperties, settings);")
 
             if data_children and opaque_children:
                 to.newline()
@@ -9203,7 +9216,7 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
 
                 to.write(f"if (a.{child_value_getter} != b.{child_value_getter})")
                 with to.indent():
-                    to.write(f"{child_function_name}(a.{child_value_getter}, b.{child_value_getter}, changingProperties);")
+                    to.write(f"{child_function_name}(a.{child_value_getter}, b.{child_value_getter}, changingProperties, settings);")
 
             if (data_children or opaque_children) and struct_children:
                 to.newline()
@@ -9213,7 +9226,7 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
                 child_function_name = Name(f"{function_name}_{child.name}").id_without_prefix_with_lowercase_first_letter
                 child_value_getter =  f"{child.name}"
 
-                to.write(f"{child_function_name}(a.{child_value_getter}, b.{child_value_getter}, changingProperties);")
+                to.write(f"{child_function_name}(a.{child_value_getter}, b.{child_value_getter}, changingProperties, settings);")
 
             if (data_children or opaque_children or struct_children) and animatable_properties:
                 to.newline()
@@ -9221,7 +9234,12 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
             # Generate the animatable property children.
             for property in animatable_properties:
                 if property.codegen_properties.computed.changed_for_animation_custom:
-                    to.write(f"ChangedAnimatablePropertiesCustom::conservativelyCollectChangedAnimatablePropertiesFor{property.id_without_prefix}(a, b, changingProperties);")
+                    if property.codegen_properties.settings_flag:
+                        to.write(f"if (settings.{property.codegen_properties.settings_flag}())")
+                        with to.indent():
+                            to.write(f"ChangedAnimatablePropertiesCustom::conservativelyCollectChangedAnimatablePropertiesFor{property.id_without_prefix}(a, b, changingProperties);")
+                    else:
+                        to.write(f"ChangedAnimatablePropertiesCustom::conservativelyCollectChangedAnimatablePropertiesFor{property.id_without_prefix}(a, b, changingProperties);")
                     continue
 
                 if tree_node.kind == 'data':
@@ -9231,7 +9249,10 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
                 elif tree_node.kind == 'physical-group':
                     expression = f"{Name(property.logical_property_group.resolver).id_without_prefix_with_lowercase_first_letter}()"
 
-                to.write(f"if (a.{expression} != b.{expression})")
+                if property.codegen_properties.settings_flag:
+                    to.write(f"if (settings.{property.codegen_properties.settings_flag}() && a.{expression} != b.{expression})")
+                else:
+                    to.write(f"if (a.{expression} != b.{expression})")
                 with to.indent():
                     to.write(f"changingProperties.m_properties.set(std::to_underlying({property.id}));")
 
@@ -9241,7 +9262,12 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
             # Generate the animatable visited link property children.
             for property in animatable_visited_link_properties:
                 if property.codegen_properties.computed.changed_for_animation_custom:
-                    to.write(f"ChangedAnimatablePropertiesCustom::conservativelyCollectChangedAnimatablePropertiesForVisitedLink{property.id_without_prefix}(a, b, changingProperties);")
+                    if property.codegen_properties.settings_flag:
+                        to.write(f"if (settings.{property.codegen_properties.settings_flag}())")
+                        with to.indent():
+                            to.write(f"ChangedAnimatablePropertiesCustom::conservativelyCollectChangedAnimatablePropertiesForVisitedLink{property.id_without_prefix}(a, b, changingProperties);")
+                    else:
+                        to.write(f"ChangedAnimatablePropertiesCustom::conservativelyCollectChangedAnimatablePropertiesForVisitedLink{property.id_without_prefix}(a, b, changingProperties);")
                     continue
 
                 if tree_node.kind == 'data':
@@ -9251,7 +9277,10 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
                 elif tree_node.kind == 'physical-group':
                     expression = f"{Name(property.logical_property_group.resolver).id_without_prefix_with_lowercase_first_letter}()"
 
-                to.write(f"if (a.{expression} != b.{expression})")
+                if property.codegen_properties.settings_flag:
+                    to.write(f"if (settings.{property.codegen_properties.settings_flag}() && a.{expression} != b.{expression})")
+                else:
+                    to.write(f"if (a.{expression} != b.{expression})")
                 with to.indent():
                     to.write(f"changingProperties.m_properties.set(std::to_underlying({property.id}));")
 
@@ -9318,11 +9347,11 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
         to.write(f"}};")
         to.newline()
 
-        to.write(f"void ChangedAnimatablePropertiesGenerated::conservativelyCollectChangedAnimatableProperties(const ComputedStyle& a, const ComputedStyle& b, CSSPropertiesBitSet& changingProperties)")
+        to.write(f"void ChangedAnimatablePropertiesGenerated::conservativelyCollectChangedAnimatableProperties(const ComputedStyle& a, const ComputedStyle& b, CSSPropertiesBitSet& changingProperties, const Settings& settings)")
         to.write(f"{{")
 
         with to.indent():
-            to.write(f"ChangedAnimatablePropertiesFunctions::collect(a, b, changingProperties);")
+            to.write(f"ChangedAnimatablePropertiesFunctions::collect(a, b, changingProperties, settings);")
 
         to.write(f"}}")
         to.newline()
@@ -9343,6 +9372,7 @@ class GenerateStyleChangedAnimatablePropertiesGenerated:
             self.generation_context.generate_includes(
                 to=writer,
                 headers=[
+                    "Settings.h",
                     "StyleChangedAnimatablePropertiesCustom.h",
                 ]
             )

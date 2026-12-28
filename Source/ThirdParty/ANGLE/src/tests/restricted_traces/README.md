@@ -99,6 +99,17 @@ Common options used are:
 --use-gl=native
 ```
 
+### Trace-per-APK builds for Android
+On Android, the traces can also be built as one self-contained APK per trace, alongside
+`angle_trace_tests`. Once the APK is installed, the trace can be run from the app drawer or with
+`adb shell am instrument`, with no other files to push to the device. Add these GN args:
+```
+build_angle_trace_perf_tests = true
+angle_trace_per_apk = true
+```
+See [TracePerApk.md](../../../doc/TracePerApk.md) for building, running and the ANGLE scripts in
+this mode.
+
 ### Building and running all traces for Android
 Our trace library has gotten large enough that they no longer fit in a single APK.  To support building and running the entire library, we can compile the libraries by themselves, outside of the APK, and push them to locations accessible by the test harness.
 
@@ -559,41 +570,6 @@ export TRACE_NAME=octopath_traveler
 src/tests/restricted_traces/retrace_restricted_traces.py upgrade $TRACE_GN_PATH retrace-wip -f $TRACE_NAME
 ```
 
-### Interleaved client attribute analysis
-Apps can use client attribute arrays without binding to the array buffer (e.g., via glVertexAttribPointer())
-to draw.
-The capture tool has been updated to detect interleaved client vertex attributes, i.e., vertex attributes that
-use the same client array data at different offsets for draw. In that case, the client array data is captured
-along with the offsets for each attribute. However, this will not be reflected on the traces captured before
-this feature was introduced. In those traces, each client attribute data is recorded as a separate attribute
-array (`gClientArrays[]`) and treated as an attribute separate from the rest, which can result in different
-behavior between the trace and the real app (such as instruction count).
-
-For example, take a draw using three interleaved client array pointers, each using a 4-byte float value.
-* In the real app, this would look like three glVertexAttribPointer() calls with the pointer
-set to `ptr`, `ptr + 4` and `ptr + 8`.
-* However, before this feature was introduced in the capture tool, these attributes would be recorded as
-`gClientArrays[0]`, `gClientArrays[1]`, and `gClientArrays[2]`.
-
-The script [`check_attribute_interleaving.py`](check_attribute_interleaving.py) has been added to close the gap
-further between the trace and the real app, which the retracing script will use during an upgrade to analyze the
-client array attribute pointers in the trace (`gClientArrays[]`) and their corresponding data.
-Its goal is to detect and restore the interleaved property of such attributes.
-
-If the attributes were found to have matching data with an offset, it will print a notification indicating the
-existence of such cases in the existing trace. However, it will **not** try to merge those attributes yet.
-**To apply the attribute merges to the trace code during the upgrade, the flag `-m` or `--merge-attributes`
-should be used for the retracing script:**
-```
-src/tests/restricted_traces/retrace_restricted_traces.py upgrade $TRACE_GN_PATH retrace-wip -m -f $TRACE_NAME
-```
-
-After this, the attributes determined to be part of the same client array are updated to use the same unified
-data with their respective offsets.
-
-Note that the script [`check_attribute_interleaving.py`](check_attribute_interleaving.py) can also be used as a
-standalone tool to analyze trace code for potential interleaved client attributes.
-
 ## Part 2: Verify it
 
 Before we check in an upgraded trace, we want to put it through enough paces to
@@ -711,6 +687,29 @@ vpython3 restricted_trace_perf.py --cold-run --loop-count 5 --build-dir ../../..
 
 Each iteration clears the shader/pipeline cache and runs one pass with no warmup, so
 `--loop-count N` gives N cold samples. Works with either renderer.
+
+### Comparing cold and warm frames
+
+Add `--compare-frame-times` to record every frame. With `--cold-run`, each iteration replays the
+trace twice in the same process, once with an empty cache and once warm, and compares the two
+passes frame by frame for the native driver and ANGLE:
+
+```
+vpython3 restricted_trace_perf.py --cold-run --compare-frame-times --loop-count 5 --output-tag ${TAG} --build-dir ../../../out/AndroidPerformance
+```
+
+The per-run data goes in `frame_times.${TAG}/`. At the end of the run, `frame_times_summary.py`
+reports each trace's setup time, its first frame (cold and warm) and the total of the remaining
+frames (cold and warm) for native and ANGLE, each with its variance across loops and a compare
+column (native / ANGLE, higher is better for ANGLE). It writes `frame_summary.${TAG}.csv`, plus
+`frame_summary.${TAG}.frames.csv` with every frame's data. To summarize existing data again,
+optionally for a few traces:
+
+```
+python3 frame_times_summary.py frame_times.${TAG} -f ace_racer wuthering_waves
+```
+
+`frame_times_summary_unittest.py` tests the summary with synthetic data.
 
 ## Part 3: Test the upgraded traces under an experimental prefix
 

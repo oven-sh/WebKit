@@ -199,8 +199,9 @@ std::unique_ptr<SerializedImageBuffer> ImageBuffer::sinkIntoSerializedImageBuffe
 #endif
 }
 
-std::unique_ptr<SerializedImageBuffer> ImageBuffer::sinkIntoSerializedImageBuffer(RefPtr<ImageBuffer>&& image)
+std::unique_ptr<SerializedImageBuffer> ImageBuffer::sinkIntoSerializedImageBuffer(RefPtr<ImageBuffer>&& imageMoveIn)
 {
+    RefPtr image = WTF::move(imageMoveIn);
     RELEASE_ASSERT(image->hasOneRef());
     RefPtr<ImageBuffer> move = WTF::move(image);
     return move->sinkIntoSerializedImageBuffer();
@@ -246,9 +247,10 @@ FloatRect ImageBuffer::clampedRect(const FloatRect& rect)
     return FloatRect(rect.location(), clampedSize(rect.size()));
 }
 
-static RefPtr<ImageBuffer> copyImageBuffer(Ref<ImageBuffer> source, PreserveResolution preserveResolution, std::optional<RenderingMode> renderingMode = std::nullopt)
+static RefPtr<ImageBuffer> copyImageBuffer(Ref<ImageBuffer> source, PreserveResolution preserveResolution, std::optional<RenderingMode> renderingMode = std::nullopt, std::optional<PixelFormat> pixelFormat = std::nullopt)
 {
-    if (source->resolutionScale() == 1 || preserveResolution == PreserveResolution::Yes) {
+    auto copyPixelFormat = pixelFormat.value_or(source->pixelFormat());
+    if (copyPixelFormat == source->pixelFormat() && (source->resolutionScale() == 1 || preserveResolution == PreserveResolution::Yes)) {
         if (source->hasOneRef()
 #if USE(SKIA)
             && (!renderingMode || *renderingMode == source->renderingMode())
@@ -258,7 +260,7 @@ static RefPtr<ImageBuffer> copyImageBuffer(Ref<ImageBuffer> source, PreserveReso
     }
     auto copySize = source->logicalSize();
     auto copyScale = preserveResolution == PreserveResolution::Yes ? source->resolutionScale() : 1.f;
-    auto copyBuffer = source->context().createImageBuffer(copySize, copyScale, source->colorSpace(), renderingMode, std::nullopt, { source->pixelFormat() });
+    auto copyBuffer = source->context().createImageBuffer(copySize, copyScale, source->colorSpace(), renderingMode, std::nullopt, { copyPixelFormat });
     if (!copyBuffer)
         return nullptr;
     if (source->hasOneRef())
@@ -271,6 +273,12 @@ static RefPtr<ImageBuffer> copyImageBuffer(Ref<ImageBuffer> source, PreserveReso
 RefPtr<ImageBuffer> ImageBuffer::clone() const
 {
     return copyImageBuffer(const_cast<ImageBuffer&>(*this), PreserveResolution::Yes);
+}
+
+RefPtr<ImageBuffer> ImageBuffer::cloneForLayerContents() const
+{
+    auto layerPixelFormat = contentsFormatForPixelFormat(pixelFormat()) ? pixelFormat() : PixelFormat::BGRA8;
+    return copyImageBuffer(const_cast<ImageBuffer&>(*this), PreserveResolution::Yes, std::nullopt, layerPixelFormat);
 }
 
 GraphicsContext& ImageBuffer::context() const
@@ -308,6 +316,14 @@ void ImageBuffer::prepareForDisplay()
     if (auto* backend = m_backend.get())
         backend->prepareForDisplay();
 }
+
+#if USE(SKIA)
+void ImageBuffer::useSpareSurfacesForDisplay()
+{
+    if (auto* backend = m_backend.get())
+        backend->useSpareSurfacesForDisplay();
+}
+#endif
 
 void ImageBuffer::setBackend(std::unique_ptr<ImageBufferBackend>&& backend)
 {

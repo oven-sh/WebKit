@@ -353,7 +353,7 @@ bool HTMLAnchorElement::isSystemPreviewLink()
 
 std::optional<URL> HTMLAnchorElement::attributionDestinationURLForPCM() const
 {
-    URL destinationURL { attributeWithoutSynchronization(attributiondestinationAttr) };
+    URL destinationURL { attributeWithoutSynchronization(attributiondestinationAttr).impl() };
     if (destinationURL.isValid() && destinationURL.protocolIsInHTTPFamily())
         return destinationURL;
 
@@ -414,7 +414,7 @@ std::optional<PrivateClickMeasurement> HTMLAnchorElement::parsePrivateClickMeasu
         return std::nullopt;
 
 #if PLATFORM(COCOA)
-    auto bundleID = applicationBundleIdentifier();
+    String bundleID = applicationBundleIdentifier();
 #else
     String bundleID;
 #endif
@@ -469,7 +469,7 @@ std::optional<PrivateClickMeasurement> HTMLAnchorElement::parsePrivateClickMeasu
         return std::nullopt;
     }
 
-    URL destinationURL { attributionDestinationAttr };
+    URL destinationURL { attributionDestinationAttr.impl() };
     if (!destinationURL.isValid() || !destinationURL.protocolIsInHTTPFamily()) {
         protect(document())->addConsoleMessage(MessageSource::PrivateClickMeasurement, MessageLevel::Warning, "attributiondestination could not be converted to a valid HTTP-family URL."_s);
         return std::nullopt;
@@ -488,7 +488,7 @@ std::optional<PrivateClickMeasurement> HTMLAnchorElement::parsePrivateClickMeasu
     }
 
 #if PLATFORM(COCOA)
-    auto bundleID = applicationBundleIdentifier();
+    String bundleID = applicationBundleIdentifier();
 #else
     String bundleID;
 #endif
@@ -525,6 +525,11 @@ void HTMLAnchorElement::handleClick(Event& event)
     appendServerMapMousePosition(url, event);
     URL completedURL = document->encodingParseURL(url.toString());
 
+#if ENABLE(DATA_DETECTION) && PLATFORM(MAC)
+    if (DataDetection::handleClickOnDataDetectorLink(*this, event))
+        return;
+#endif
+
 #if ENABLE(DATA_DETECTION) && PLATFORM(IOS_FAMILY)
     if (DataDetection::canPresentDataDetectorsUIForElement(*this)) {
         if (RefPtr page = document->page()) {
@@ -545,7 +550,7 @@ void HTMLAnchorElement::handleClick(Event& event)
         systemPreviewInfo.element.documentIdentifier = document->identifier();
         systemPreviewInfo.element.webPageIdentifier = document->pageID();
         if (RefPtr child = firstElementChild())
-            systemPreviewInfo.previewRect = child->boundsInRootViewSpace();
+            systemPreviewInfo.previewRect = child->boundsInMainFrameViewSpace();
 
         if (RefPtr page = document->page())
             page->beginSystemPreview(completedURL, document->topOrigin().data(), WTF::move(systemPreviewInfo), [keepBlobAlive = URLKeepingBlobAlive(completedURL, document->topOrigin().data())] { });

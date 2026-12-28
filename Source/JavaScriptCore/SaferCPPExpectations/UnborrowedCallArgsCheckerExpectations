@@ -1,7 +1,6 @@
 API/JSWrapperMap.mm
 assembler/AbstractMacroAssembler.h
 b3/B3BasicBlock.cpp
-b3/B3BasicBlockUtils.h
 b3/B3GenericBlockInsertionSet.h
 b3/B3InsertionSet.cpp
 b3/B3LowerToAir.cpp
@@ -29,6 +28,7 @@ bytecode/BytecodeRewriter.cpp
 bytecode/CodeBlock.cpp
 bytecode/CodeBlock.h
 bytecode/CodeOrigin.cpp
+bytecode/ExpressionInfo.cpp
 bytecode/ExpressionInfo.h
 bytecode/InlineCacheCompiler.cpp
 bytecode/Operands.h
@@ -62,7 +62,6 @@ dfg/DFGValidate.cpp
 ftl/FTLLink.cpp
 ftl/FTLLowerDFGToB3.cpp
 ftl/FTLOSRExit.cpp
-heap/GCIncomingRefCountedInlines.h
 heap/GCIncomingRefCountedSetInlines.h
 heap/HeapSnapshotBuilder.cpp
 heap/MarkingConstraintSolver.cpp
@@ -87,6 +86,7 @@ lol/LOLJIT.cpp
 parser/Lexer.cpp
 parser/Parser.h
 parser/ParserArena.cpp
+parser/SourceProviderCacheItem.h
 profiler/ProfilerDatabase.cpp
 profiler/ProfilerOriginStack.cpp
 runtime/AbstractModuleRecord.cpp
@@ -99,7 +99,6 @@ runtime/IntlDurationFormat.cpp
 runtime/IntlLocale.cpp
 runtime/IntlNumberFormatInlines.h
 runtime/IntlObject.cpp
-runtime/IntlObjectInlines.h
 runtime/JSArray.cpp
 runtime/JSBigInt.cpp
 runtime/JSDateMath.cpp
@@ -131,11 +130,8 @@ wasm/WasmConstExprGenerator.cpp
 wasm/WasmEntryPlan.cpp
 wasm/WasmFunctionParser.h
 wasm/WasmIPIntGenerator.cpp
-wasm/WasmIPIntPlan.cpp
 [ macOS ] wasm/WasmIPIntSlowPaths.cpp
-wasm/WasmIndexOrName.cpp
 wasm/WasmMergedProfile.h
-[ macOS ] wasm/WasmModuleInformation.cpp
 wasm/WasmNameSectionParser.cpp
 wasm/WasmOMGIRGenerator.cpp
 wasm/WasmOMGPlan.cpp
@@ -145,7 +141,6 @@ wasm/WasmTypeDefinition.cpp
 [ macOS ] wasm/debugger/WasmExecutionHandler.cpp
 [ macOS ] wasm/debugger/WasmModuleManager.cpp
 wasm/js/WebAssemblyBuiltin.cpp
-wasm/js/WebAssemblyModuleConstructor.cpp
 yarr/YarrInterpreter.cpp
 yarr/YarrJIT.cpp
 yarr/YarrParser.h

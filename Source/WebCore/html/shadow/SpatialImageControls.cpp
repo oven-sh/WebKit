@@ -26,6 +26,7 @@
 #include "config.h"
 #include "SpatialImageControls.h"
 
+#include "CommonAtomStrings.h"
 #include "ContainerNodeInlines.h"
 #include "DiagnosticLoggingClient.h"
 #include "DocumentEventLoop.h"
@@ -33,7 +34,6 @@
 #include "ElementInlines.h"
 #include "ElementRareData.h"
 #include "Event.h"
-#include "EventLoop.h"
 #include "FrameDestructionObserverInlines.h"
 #include "HTMLButtonElement.h"
 #include "HTMLDivElement.h"
@@ -47,6 +47,7 @@
 #include "RenderImage.h"
 #include "Settings.h"
 #include "ShadowRoot.h"
+#include "TaskSource.h"
 #include "TreeScopeInlines.h"
 #include "UserAgentStyleSheets.h"
 #include <wtf/text/AtomString.h>
@@ -117,7 +118,7 @@ void ensureSpatialControls(HTMLImageElement& imageElement)
     if (!shouldHaveSpatialControls(imageElement) || hasSpatialImageControls(imageElement))
         return;
 
-    protect(protect(imageElement.document())->eventLoop())->queueTask(TaskSource::InternalAsyncTask, [weakElement = WeakPtr { imageElement }] {
+    protect(imageElement.document())->queueTask(TaskSource::InternalAsyncTask, [weakElement = WeakPtr { imageElement }] {
         RefPtr element = weakElement.get();
         if (!element)
             return;
@@ -158,7 +159,7 @@ void ensureSpatialControls(HTMLImageElement& imageElement)
         Ref controlLayer = HTMLDivElement::create(document.get());
         controlLayer->setIdAttribute(spatialImageControlsElementIdentifier());
         controlLayer->setAttributeWithoutSynchronization(HTMLNames::contenteditableAttr, falseAtom());
-        controlLayer->setAttributeWithoutSynchronization(HTMLNames::dirAttr, isRTL ? "rtl"_s : "ltr"_s);
+        controlLayer->setAttributeWithoutSynchronization(HTMLNames::dirAttr, isRTL ? rtlAtom() : ltrAtom());
         controlLayer->setInlineStyleProperty(CSSPropertyID::Display, "flex"_s);
         controlLayer->setInlineStyleProperty(CSSPropertyID::FlexDirection, "column"_s);
         controlLayer->setInlineStyleProperty(CSSPropertyID::JustifyContent, "space-between"_s);
@@ -273,7 +274,7 @@ bool handleEvent(HTMLElement& element, Event& event)
 
 void destroySpatialImageControls(HTMLElement& element)
 {
-    protect(protect(element.document())->eventLoop())->queueTask(TaskSource::InternalAsyncTask, [weakElement = WeakPtr { element }] {
+    protect(element.document())->queueTask(TaskSource::InternalAsyncTask, [weakElement = WeakPtr { element }] {
         RefPtr protectedElement = weakElement.get();
         if (!protectedElement)
             return;

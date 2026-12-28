@@ -45,11 +45,15 @@ class RenderLayer;
 class RenderLayerModelObject;
 class RenderObject;
 
+namespace Paint {
+class SelectionFillTracker;
+}
+
 #if ENABLE(ADAPTIVE_DARK_MODE)
 class AXCustomColorBackdropContext;
 #endif
 
-typedef HashMap<OverlapTestRequestClient*, IntRect> OverlapTestRequestMap;
+typedef HashMap<const OverlapTestRequestClient*, IntRect> OverlapTestRequestMap;
 
 enum class StateSavedByCaller : bool { No, Yes };
 
@@ -59,7 +63,7 @@ enum class StateSavedByCaller : bool { No, Yes };
  */
 struct PaintInfo {
     PaintInfo(GraphicsContext& newContext, const LayoutRect& newRect, PaintPhase newPhase, OptionSet<PaintBehavior> newPaintBehavior,
-        RenderObject* newSubtreePaintRoot = nullptr, SingleThreadWeakListHashSet<RenderBoxModelObject>* newOutlineObjects = nullptr,
+        const RenderObject* newSubtreePaintRoot = nullptr, SingleThreadWeakListHashSet<RenderBoxModelObject>* newOutlineObjects = nullptr,
         OverlapTestRequestMap* overlapTestRequests = nullptr, const RenderLayerModelObject* newPaintContainer = nullptr,
         const RenderLayer* enclosingSelfPaintingLayer = nullptr, bool newRequireSecurityOriginAccessForWidgets = false)
             : rect(newRect)
@@ -139,12 +143,13 @@ struct PaintInfo {
     bool requireSecurityOriginAccessForWidgets { false };
     StateSavedByCaller stateSavedByCaller { StateSavedByCaller::No };
     OptionSet<PaintBehavior> paintBehavior;
-    SUPPRESS_FORWARD_DECL_MEMBER RenderObject* subtreePaintRoot; // used to draw just one element and its visual children
+    SUPPRESS_FORWARD_DECL_MEMBER const RenderObject* subtreePaintRoot; // used to draw just one element and its visual children
     SingleThreadWeakListHashSet<RenderBoxModelObject>* outlineObjects; // used to list outlines that should be painted by a block with inline children
     OverlapTestRequestMap* overlapTestRequests;
     SUPPRESS_FORWARD_DECL_MEMBER const RenderLayerModelObject* paintContainer; // the layer object that originates the current painting
     SUPPRESS_FORWARD_DECL_MEMBER const RenderLayer* m_enclosingSelfPaintingLayer { nullptr };
     RegionContext* regionContext { nullptr }; // For PaintPhase::EventRegion and PaintPhase::Accessibility.
+    SUPPRESS_FORWARD_DECL_MEMBER Paint::SelectionFillTracker* selectionFillTracker { nullptr }; // Set during layer painting; null means fill directly.
 
 private:
     GraphicsContext* m_context;

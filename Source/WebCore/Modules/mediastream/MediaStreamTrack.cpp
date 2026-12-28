@@ -160,9 +160,9 @@ static AtomString contentHintToAtomString(MediaStreamTrackHintValue hint)
     case MediaStreamTrackHintValue::Motion:
         return "motion"_s;
     case MediaStreamTrackHintValue::Detail:
-        return "detail"_s;
+        return detailAtom();
     case MediaStreamTrackHintValue::Text:
-        return "text"_s;
+        return textAtom();
     default:
         return emptyAtom();
     }
@@ -675,16 +675,26 @@ RefPtr<WebAudioSourceProvider> MediaStreamTrack::createAudioSourceProvider()
 }
 #endif
 
-bool MediaStreamTrack::isCapturingAudio() const
+bool MediaStreamTrack::needsActiveAudioSession() const
 {
     ASSERT(isCaptureTrack() && m_private->isAudio());
-    return !ended() && !m_private->muted();
+    return !ended() && (!m_private->muted() || isListeningToVoiceActivity());
 }
 
 bool MediaStreamTrack::wantsToCaptureAudio() const
 {
     ASSERT(isCaptureTrack() && m_private->isAudio());
-    return !ended() && (!m_private->muted() || m_private->interrupted());
+    return !ended() && (!m_private->muted() || m_private->interrupted() || isListeningToVoiceActivity());
+}
+
+bool MediaStreamTrack::isListeningToVoiceActivity() const
+{
+#if ENABLE(MEDIA_SESSION)
+    RefPtr document = dynamicDowncast<Document>(scriptExecutionContext());
+    return document && document->shouldListenToVoiceActivity();
+#else
+    return false;
+#endif
 }
 
 UniqueRef<MediaStreamTrackDataHolder> MediaStreamTrack::detach()

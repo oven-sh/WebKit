@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "GPUProcessProxy.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(GPU_PROCESS)
 
@@ -33,9 +34,13 @@
 #include "GPUProcessCreationParameters.h"
 #include "GPUProcessMessages.h"
 #include "GPUProcessPreferences.h"
+#include "GPUProcessPreferencesUIProcess.h"
 #include "GPUProcessProxyMessages.h"
 #include "GPUProcessSessionParameters.h"
 #include "Logging.h"
+#if ENABLE(MODEL_PROCESS)
+#include "ModelProcessProxy.h"
+#endif
 #include "OverrideLanguages.h"
 #include "ProcessTerminationReason.h"
 #include "ProvisionalPageProxy.h"
@@ -84,7 +89,7 @@
 #include "DRMMainDevice.h"
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
 #include "ExtensionCapabilityGrant.h"
 #include "ExtensionCapabilityGranter.h"
 #include "MediaCapability.h"
@@ -163,7 +168,7 @@ static String gpuProcessCachesDirectory()
 
     String path = WebsiteDataStore::cacheDirectoryInContainerOrHomeDirectory(cacheDirectory);
 
-    FileSystem::makeAllDirectories(path);
+    FileSystem::makeAllDirectories(path.impl());
     
     return path;
 }
@@ -171,6 +176,10 @@ static String gpuProcessCachesDirectory()
 
 GPUProcessProxy::GPUProcessProxy()
     : AuxiliaryProcessProxy("GPUProcess"_s, WebProcessPool::anyProcessPoolNeedsUIBackgroundAssertion() ? ShouldTakeUIBackgroundAssertion::Yes : ShouldTakeUIBackgroundAssertion::No)
+    , m_shutdownPreventingScopeCounter([weakThis = WeakPtr { *this }](RefCounterEvent event) {
+        if (RefPtr protectedThis = weakThis)
+            protectedThis->shutdownPreventingScopeCountDidChange(event);
+    })
 #if ENABLE(MEDIA_STREAM)
     , m_useMockCaptureDevices(MockRealtimeMediaSourceCenter::mockRealtimeMediaSourceCenterEnabled())
 #endif
@@ -318,28 +327,28 @@ static inline bool addCameraSandboxExtensions(Vector<SandboxExtension::Handle>& 
             // Needed for rdar://108282689:
             auto appleCameraUserClientExtensionHandle = SandboxExtension::createHandleForMachLookup(appleCameraUserClientPath, std::nullopt);
             if (!appleCameraUserClientExtensionHandle) {
-                RELEASE_LOG_ERROR(WebRTC, "Unable to create %s sandbox extension", appleCameraUserClientPath.characters());
+                RELEASE_LOG_ERROR(WebRTC, "Unable to create %s sandbox extension", appleCameraUserClientPath);
                 return false;
             }
             extensions.append(WTF::move(*appleCameraUserClientExtensionHandle));
 
             auto appleCameraUserClientIOKitClientClassExtensionHandle = SandboxExtension::createHandleForIOKitClassExtension(appleCameraUserClientIOKitClientClass, std::nullopt);
             if (!appleCameraUserClientIOKitClientClassExtensionHandle) {
-                RELEASE_LOG_ERROR(WebRTC, "Unable to create %s sandbox extension", appleCameraUserClientIOKitClientClass.characters());
+                RELEASE_LOG_ERROR(WebRTC, "Unable to create %s sandbox extension", appleCameraUserClientIOKitClientClass);
                 return false;
             }
             extensions.append(WTF::move(*appleCameraUserClientIOKitClientClassExtensionHandle));
 
             auto appleCameraUserClientIOKitServiceClassExtensionHandle = SandboxExtension::createHandleForIOKitClassExtension(appleCameraUserClientIOKitServiceClass, std::nullopt);
             if (!appleCameraUserClientIOKitServiceClassExtensionHandle) {
-                RELEASE_LOG_ERROR(WebRTC, "Unable to create %s sandbox extension", appleCameraUserClientIOKitServiceClass.characters());
+                RELEASE_LOG_ERROR(WebRTC, "Unable to create %s sandbox extension", appleCameraUserClientIOKitServiceClass);
                 return false;
             }
             extensions.append(WTF::move(*appleCameraUserClientIOKitServiceClassExtensionHandle));
 
             auto appleCameraUserClientIOKitServiceClassLoadBalancerExtensionHandle = SandboxExtension::createHandleForIOKitClassExtension(appleCameraUserClientIOKitServiceClassLoadBalancer, std::nullopt);
             if (!appleCameraUserClientIOKitServiceClassLoadBalancerExtensionHandle) {
-                RELEASE_LOG_ERROR(WebRTC, "Unable to create %s sandbox extension", appleCameraUserClientIOKitServiceClassLoadBalancer.characters());
+                RELEASE_LOG_ERROR(WebRTC, "Unable to create %s sandbox extension", appleCameraUserClientIOKitServiceClassLoadBalancer);
                 return false;
             }
             extensions.append(WTF::move(*appleCameraUserClientIOKitServiceClassLoadBalancerExtensionHandle));
@@ -525,7 +534,11 @@ void GPUProcessProxy::promptForGetDisplayMedia(WebCore::DisplayCapturePromptType
 
 void GPUProcessProxy::selectWindowForCapture(uint32_t windowID, TabCaptureWindowIdentifier tabCaptureWindowIdentifier, TabCaptureWindowConsumerIdentifier consumerIdentifier, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
 {
-    sendWithAsyncReply(Messages::GPUProcess::SelectWindowForCapture { windowID, tabCaptureWindowIdentifier, consumerIdentifier }, WTF::move(completionHandler));
+    sendWithAsyncReply(Messages::GPUProcess::SelectWindowForCapture { windowID, tabCaptureWindowIdentifier, consumerIdentifier }, [weakThis = WeakPtr { *this }, tabCaptureWindowIdentifier, consumerIdentifier, completionHandler = WTF::move(completionHandler)](auto&& device) mutable {
+        if (RefPtr protectedThis = weakThis; protectedThis && device)
+            protectedThis->m_tabCaptures.add(consumerIdentifier, tabCaptureWindowIdentifier);
+        completionHandler(WTF::move(device));
+    });
 }
 
 void GPUProcessProxy::cancelGetDisplayMediaPrompt()
@@ -546,6 +559,7 @@ void GPUProcessProxy::tabCaptureMutedStateDidChange(TabCaptureWindowIdentifier i
 
 void GPUProcessProxy::tabCaptureDidEnd(TabCaptureWindowIdentifier identifier, TabCaptureWindowConsumerIdentifier consumerIdentifier)
 {
+    m_tabCaptures.remove(consumerIdentifier);
 #if HAVE(WINDOW_CAPTURE)
     DisplayCaptureSessionManager::singleton().tabCaptureDidEnd(identifier, consumerIdentifier);
 #else
@@ -585,11 +599,27 @@ void GPUProcessProxy::createGPUProcessConnection(WebProcessProxy& webProcessProx
 
     RELEASE_LOG(ProcessSuspension, "%p - GPUProcessProxy is taking a background assertion because a web process is requesting a connection", this);
     startResponsivenessTimer(UseLazyStop::No);
-    sendWithAsyncReply(Messages::GPUProcess::CreateGPUConnectionToWebProcess { webProcessProxy.coreProcessIdentifier(), webProcessProxy.sessionID(), WTF::move(connectionIdentifier), WTF::move(parameters) }, [weakThis = WeakPtr { *this }]() mutable {
-        if (RefPtr protectedThis = weakThis.get())
+    sendWithAsyncReply(Messages::GPUProcess::CreateGPUConnectionToWebProcess { webProcessProxy.coreProcessIdentifier(), webProcessProxy.sessionID(), WTF::move(connectionIdentifier), WTF::move(parameters) }, [weakThis = WeakPtr { *this }, weakWebProcess = WeakPtr { webProcessProxy }, scope = shutdownPreventingScope()] mutable {
+        if (RefPtr protectedThis = weakThis)
             protectedThis->stopResponsivenessTimer();
+        if (RefPtr webProcess = weakWebProcess)
+            webProcess->didCreateGPUProcessConnection();
+        scope = nullptr;
     }, 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
 }
+
+#if ENABLE(MODEL_PROCESS)
+void GPUProcessProxy::createGPUConnectionToModelProcess(WebCore::ProcessIdentifier webProcessIdentifier, IPC::Connection::Handle&& connectionIdentifier)
+{
+    RELEASE_LOG(ProcessSuspension, "%p - GPUProcessProxy is taking a background assertion because the model process is requesting a connection", this);
+    startResponsivenessTimer(UseLazyStop::No);
+    sendWithAsyncReply(Messages::GPUProcess::CreateGPUConnectionToModelProcess { webProcessIdentifier, WTF::move(connectionIdentifier) }, [weakThis = WeakPtr { *this }, scope = shutdownPreventingScope()] mutable {
+        if (RefPtr protectedThis = weakThis)
+            protectedThis->stopResponsivenessTimer();
+        scope = nullptr;
+    }, 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
+}
+#endif
 
 void GPUProcessProxy::sharedPreferencesForWebProcessDidChange(WebProcessProxy& webProcessProxy, SharedPreferencesForWebProcess&& sharedPreferencesForWebProcess, CompletionHandler<void()>&& completionHandler)
 {
@@ -605,6 +635,9 @@ void GPUProcessProxy::gpuProcessExited(ProcessTerminationReason reason)
 {
     Ref protectedThis { *this };
 
+    protect(throttler())->didDisconnectFromProcess();
+    m_needsIdleExitCheck = false;
+
     switch (reason) {
     case ProcessTerminationReason::ExceededMemoryLimit:
     case ProcessTerminationReason::ExceededCPULimit:
@@ -612,13 +645,14 @@ void GPUProcessProxy::gpuProcessExited(ProcessTerminationReason reason)
     case ProcessTerminationReason::IdleExit:
     case ProcessTerminationReason::Unresponsive:
     case ProcessTerminationReason::Crash:
-        RELEASE_LOG_ERROR(Process, "%p - GPUProcessProxy::gpuProcessExited: reason=%" PUBLIC_LOG_STRING, this, processTerminationReasonToString(reason).characters());
+        RELEASE_LOG_ERROR(Process, "%p - GPUProcessProxy::gpuProcessExited: reason=%" PUBLIC_LOG_STRING, this, processTerminationReasonToString(reason));
         break;
     case ProcessTerminationReason::ExceededProcessCountLimit:
     case ProcessTerminationReason::NavigationSwap:
     case ProcessTerminationReason::RequestedByNetworkProcess:
     case ProcessTerminationReason::RequestedByGPUProcess:
     case ProcessTerminationReason::RequestedByModelProcess:
+    case ProcessTerminationReason::InvalidMessageToUIProcess:
     case ProcessTerminationReason::GPUProcessCrashedTooManyTimes:
     case ProcessTerminationReason::ModelProcessCrashedTooManyTimes:
     case ProcessTerminationReason::NonMainFrameWebContentProcessCrash:
@@ -626,7 +660,7 @@ void GPUProcessProxy::gpuProcessExited(ProcessTerminationReason reason)
         break;
     }
 
-#if ENABLE(EXTENSION_CAPABILITIES)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
     ExtensionCapabilityGranter::invalidateGrants(moveToVector(std::exchange(extensionCapabilityGrants(), { }).values()));
 #endif
 
@@ -636,18 +670,46 @@ void GPUProcessProxy::gpuProcessExited(ProcessTerminationReason reason)
     nowPlayingOwnerDidChange(std::nullopt);
 #endif
 
+#if HAVE(WINDOW_CAPTURE)
+    // FIXME: We should be able to restart screen capture, including tab capture.
+    for (auto& [consumerIdentifier, identifier] : std::exchange(m_tabCaptures, { }))
+        DisplayCaptureSessionManager::singleton().tabCaptureDidEnd(identifier, consumerIdentifier);
+#endif
+
     if (keptAliveGPUProcessProxy() == this)
         keptAliveGPUProcessProxy() = nullptr;
     if (singleton() == this)
         singleton() = nullptr;
 
     for (auto& processPool : WebProcessPool::allProcessPools())
-        processPool->gpuProcessExited(processID(), reason);
+        processPool->gpuProcessExited(lastProcessID(), reason);
 }
 
 void GPUProcessProxy::processIsReadyToExit()
 {
-    RELEASE_LOG(Process, "%p - GPUProcessProxy::processIsReadyToExit:", this);
+    RELEASE_LOG(Process, "%p - GPUProcessProxy::processIsReadyToExit: shutdownPreventingScopeCount=%zu", this, m_shutdownPreventingScopeCounter.value());
+    if (m_shutdownPreventingScopeCounter.value()) {
+        RELEASE_LOG(Process, "%p - GPUProcessProxy::processIsReadyToExit: deferring exit while shutdown-preventing scope is active", this);
+        m_needsIdleExitCheck = true;
+        return;
+    }
+    terminateIdleProcess();
+}
+
+void GPUProcessProxy::shutdownPreventingScopeCountDidChange(RefCounterEvent event)
+{
+    if (event != RefCounterEvent::Decrement || m_shutdownPreventingScopeCounter.value() || !m_needsIdleExitCheck)
+        return;
+
+    RELEASE_LOG(Process, "%p - GPUProcessProxy::shutdownPreventingScopeCountDidChange: re-checking if GPUProcess can idle-exit", this);
+    m_needsIdleExitCheck = false;
+    if (canSendMessage())
+        send(Messages::GPUProcess::TryExitIfUnusedAndUnderMemoryPressure(), 0);
+}
+
+void GPUProcessProxy::terminateIdleProcess()
+{
+    m_needsIdleExitCheck = false;
     terminate();
     gpuProcessExited(ProcessTerminationReason::IdleExit); // May cause |this| to get deleted.
 }
@@ -660,7 +722,7 @@ void GPUProcessProxy::childConnectionDidBecomeUnresponsive()
 
 void GPUProcessProxy::terminateForTesting()
 {
-    processIsReadyToExit();
+    terminateIdleProcess();
 }
 
 void GPUProcessProxy::webProcessConnectionCountForTesting(CompletionHandler<void(uint64_t)>&& completionHandler)
@@ -832,6 +894,15 @@ void GPUProcessProxy::terminateWebProcess(WebCore::ProcessIdentifier webProcessI
         process->requestTermination(ProcessTerminationReason::RequestedByGPUProcess, invalidMessageName);
 }
 
+#if ENABLE(MODEL_PROCESS)
+void GPUProcessProxy::terminateModelProcess(IPC::MessageName invalidMessageName)
+{
+    RELEASE_LOG_ERROR(Process, "GPUProcessProxy::terminateModelProcess: invalidMessageName=%" PUBLIC_LOG_STRING, IPC::description(invalidMessageName).characters());
+    if (RefPtr modelProcess = ModelProcessProxy::singletonIfCreated())
+        modelProcess->terminateForInvalidMessage(invalidMessageName);
+}
+#endif
+
 #if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
 static RefPtr<WebPageProxy> pageForNowPlayingOwner(const WebCore::QualifiedPageIdentifier& owner)
 {
@@ -930,7 +1001,7 @@ void GPUProcessProxy::updatePreferences(WebProcessProxy& webProcess)
         Ref webPreferences = page->preferences();
         if (!webPreferences->useGPUProcessForMediaEnabled())
             continue;
-        gpuPreferences.copyEnabledWebPreferences(webPreferences);
+        copyEnabledWebPreferences(webPreferences, gpuPreferences);
     }
     
     send(Messages::GPUProcess::UpdateGPUProcessPreferences(gpuPreferences), 0);
@@ -1011,8 +1082,9 @@ void GPUProcessProxy::startCapturePreview(std::optional<WebCore::CaptureDevice>&
 
 void GPUProcessProxy::capturePreviewAudioLevelChanged(WebCore::PageIdentifier pageIdentifier, float level)
 {
-    auto iterator = m_capturePreviewAudioLevelHandlers.find(pageIdentifier);
-    if (iterator != m_capturePreviewAudioLevelHandlers.end())
+    Borrow capturePreviewAudioLevelHandlers { m_capturePreviewAudioLevelHandlers };
+    auto iterator = capturePreviewAudioLevelHandlers->find(pageIdentifier);
+    if (iterator != capturePreviewAudioLevelHandlers->end())
         iterator->value(level);
 }
 

@@ -23,8 +23,8 @@
 
 #pragma once
 
+#include "RectEdges.h"
 #include "RenderBox.h"
-#include <utility>
 
 namespace WebCore {
 
@@ -38,24 +38,15 @@ namespace Paint {
 class FrameSetPainter;
 }
 
-enum class FrameEdge : uint8_t { Left, Right, Top, Bottom };
-
 struct FrameEdgeInfo {
     explicit FrameEdgeInfo(bool preventResize = false, bool allowBorder = true)
-        : m_preventResize(FillWith { }, 4, preventResize)
-        , m_allowBorder(FillWith { }, 4, allowBorder)
+        : preventResize(preventResize)
+        , allowBorder(allowBorder)
     {
     }
 
-    bool preventResize(FrameEdge edge) const { return m_preventResize[std::to_underlying(edge)]; }
-    bool allowBorder(FrameEdge edge) const { return m_allowBorder[std::to_underlying(edge)]; }
-
-    void setPreventResize(FrameEdge edge, bool preventResize) { m_preventResize[std::to_underlying(edge)] = preventResize; }
-    void setAllowBorder(FrameEdge edge, bool allowBorder) { m_allowBorder[std::to_underlying(edge)] = allowBorder; }
-
-private:
-    Vector<bool> m_preventResize;
-    Vector<bool> m_allowBorder;
+    RectEdges<bool> preventResize;
+    RectEdges<bool> allowBorder;
 };
 
 class RenderFrameSet final : public RenderBox {

@@ -32,7 +32,6 @@
 #include "DocumentQuirks.h"
 #include "DocumentView.h"
 #include "ElementInlines.h"
-#include "EventLoop.h"
 #include "FocusController.h"
 #include "FrameLoader.h"
 #include "HTMLBodyElement.h"
@@ -45,6 +44,7 @@
 #include "ScriptController.h"
 #include "Settings.h"
 #include "SubframeLoader.h"
+#include "TaskSource.h"
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/URL.h>
@@ -88,7 +88,7 @@ bool HTMLFrameElementBase::canLoadURL(const URL& completeURL) const
             return false;
     }
 
-    return !isProhibitedSelfReference(completeURL);
+    return true;
 }
 
 void HTMLFrameElementBase::openURL(LockHistory lockHistory, LockBackForwardList lockBackForwardList)
@@ -187,7 +187,7 @@ void HTMLFrameElementBase::postConnectionSteps()
     if (!m_openingURLAfterInserting)
         work();
     else
-        protect(document->eventLoop())->queueTask(TaskSource::DOMManipulation, WTF::move(work));
+        document->queueTask(TaskSource::DOMManipulation, WTF::move(work));
 }
 
 void HTMLFrameElementBase::didAttachRenderers()

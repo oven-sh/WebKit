@@ -39,8 +39,12 @@
 
 namespace WebCore {
 
+// CSS Counter Styles Level 3 requires supporting representations of at least 60 code points before
+// using the fallback representation. We allow up to 150 UTF-16 code units to match Firefox.
+static constexpr unsigned maxCounterRepresentationLength = 150;
+
 // https://www.w3.org/TR/css-counter-styles-3/#cyclic-system
-String CSSRegisteredCounterStyle::counterForSystemCyclic(int value) const
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemCyclic(int value) const
 {
     auto amountOfSymbols = symbols().size();
     ASSERT(amountOfSymbols > 0);
@@ -50,22 +54,22 @@ String CSSRegisteredCounterStyle::counterForSystemCyclic(int value) const
     size_t symbolIndex = static_cast<size_t>(((static_cast<int64_t>(value) - 1) % symbolCount + symbolCount) % symbolCount);
     ASSERT(symbolIndex < amountOfSymbols);
 
-    return symbols().at(symbolIndex).text;
+    return symbols().at(symbolIndex).text.impl();
 }
 
 // https://www.w3.org/TR/css-counter-styles-3/#fixed-system
-String CSSRegisteredCounterStyle::counterForSystemFixed(int value) const
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemFixed(int value) const
 {
     if (value < firstSymbolValueForFixedSystem())
         return { };
     unsigned valueOffset = value - firstSymbolValueForFixedSystem();
     if (valueOffset >= symbols().size())
         return { };
-    return symbols().at(valueOffset).text;
+    return symbols().at(valueOffset).text.impl();
 }
 
 // https://www.w3.org/TR/css-counter-styles-3/#symbolic-system
-String CSSRegisteredCounterStyle::counterForSystemSymbolic(unsigned value) const
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemSymbolic(unsigned value) const
 {
     auto amountOfSymbols = symbols().size();
     ASSERT(amountOfSymbols > 0);
@@ -74,16 +78,22 @@ String CSSRegisteredCounterStyle::counterForSystemSymbolic(unsigned value) const
         return { };
 
     unsigned symbolIndex = ((value - 1) % amountOfSymbols);
-    unsigned frequency = static_cast<unsigned>(std::ceil(static_cast<float>(value) / amountOfSymbols));
+    unsigned frequency = (value - 1) / amountOfSymbols + 1;
+    auto& symbol = symbols().at(symbolIndex).text;
+
+    auto totalLength = checkedProduct<unsigned>(frequency, symbol.length());
+    if (totalLength.hasOverflowed() || totalLength.value() > maxCounterRepresentationLength)
+        return { };
 
     StringBuilder result;
+    result.reserveCapacity(totalLength.value());
     for (unsigned i = 0; i < frequency; ++i)
-        result.append(symbols().at(symbolIndex).text);
-    return result.toString();
+        result.append(symbol);
+    return result.toString().impl();
 }
 
 // https://www.w3.org/TR/css-counter-styles-3/#alphabetic-system
-String CSSRegisteredCounterStyle::counterForSystemAlphabetic(unsigned value) const
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemAlphabetic(unsigned value) const
 {
     auto amountOfSymbols = symbols().size();
     ASSERT(amountOfSymbols >= 2);
@@ -91,64 +101,68 @@ String CSSRegisteredCounterStyle::counterForSystemAlphabetic(unsigned value) con
     if (value < 1)
         return { };
 
-    Vector<String> reversed;
+    Vector<RefPtr<StringImpl>> reversed;
     while (value) {
         value -= 1;
-        reversed.append(symbols().at(value % amountOfSymbols).text);
+        reversed.append(symbols().at(value % amountOfSymbols).text.impl());
         value = std::floor(value / amountOfSymbols);
     }
     StringBuilder result;
     for (auto iter = reversed.rbegin(); iter != reversed.rend(); ++iter)
         result.append(*iter);
-    return result.toString();
+    return result.toString().impl();
 }
 
 // https://www.w3.org/TR/css-counter-styles-3/#numeric-system
-String CSSRegisteredCounterStyle::counterForSystemNumeric(unsigned value) const
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemNumeric(unsigned value) const
 {
     auto amountOfSymbols = symbols().size();
     ASSERT(amountOfSymbols >= 2);
 
     if (!value)
-        return symbols().at(0).text;
+        return symbols().at(0).text.impl();
 
-    Vector<String> reversed;
+    Vector<RefPtr<StringImpl>> reversed;
     while (value) {
-        reversed.append(symbols().at(value % amountOfSymbols).text);
+        reversed.append(symbols().at(value % amountOfSymbols).text.impl());
         value = static_cast<unsigned>(std::floor(value / amountOfSymbols));
     }
     StringBuilder result;
     for (auto iter = reversed.rbegin(); iter != reversed.rend(); ++iter)
         result.append(*iter);
-    return result.toString();
+    return result.toString().impl();
 }
 
 // https://www.w3.org/TR/css-counter-styles-3/#additive-system
-String CSSRegisteredCounterStyle::counterForSystemAdditive(unsigned value) const
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemAdditive(unsigned value) const
 {
     auto& additiveSymbols = this->additiveSymbols();
     if (!value) {
         for (auto& [symbol, weight] : additiveSymbols) {
             if (!weight)
-                return symbol.text;
+                return symbol.text.impl();
         }
         return { };
     }
 
     StringBuilder result;
-    auto appendToResult = [&](const String& symbol, unsigned frequency) {
+    auto appendToResult = [&](StringImpl* symbol, unsigned frequency) {
         for (unsigned i = 0; i < frequency; ++i)
             result.append(symbol);
     };
 
+    Checked<unsigned, RecordOverflow> totalLength = 0;
     for (auto& [symbol, weight] : additiveSymbols) {
         if (!weight || weight > value)
             continue;
-        auto repetitions = static_cast<unsigned>(std::floor(value / weight));
-        appendToResult(symbol.text, repetitions);
+        auto repetitions = value / weight;
+        totalLength += checkedProduct<unsigned>(repetitions, symbol.text.length());
+        if (totalLength.hasOverflowed() || totalLength.value() > maxCounterRepresentationLength)
+            return { };
+        appendToResult(symbol.text.impl(), repetitions);
         value -= weight * repetitions;
         if (!value)
-            return result.toString();
+            return result.toString().impl();
     }
     return { };
 }
@@ -165,7 +179,7 @@ struct CJKCharacters {
 };
 
 // https://drafts.csswg.org/css-counter-styles/#extended-range-optional
-static String counterForSystemCJK(unsigned number, const CJKCharacters& characters, CJKLanguage language, Formality formality)
+static RefPtr<StringImpl> counterForSystemCJK(unsigned number, const CJKCharacters& characters, CJKLanguage language, Formality formality)
 {
     enum AbstractCJKCharacter : uint8_t {
         NoCharacter,
@@ -176,7 +190,7 @@ static String counterForSystemCJK(unsigned number, const CJKCharacters& characte
     };
 
     if (!number)
-        return span(characters.digits[0]);
+        return StringImpl::create(span(characters.digits[0]));
 
     // Slots hold, in output order, the thousands, hundreds and tens digits each followed by its
     // marker, then the ones digit, the group marker, and the separator the Korean styles need.
@@ -291,33 +305,33 @@ static String counterForSystemCJK(unsigned number, const CJKCharacters& characte
         else
             result[length++] = characters.digits[abstractCharacter - Digit0];
     }
-    return std::span<const char16_t> { result }.first(length);
+    return StringImpl::create(std::span<const char16_t> { result }.first(length));
 }
 
-String CSSRegisteredCounterStyle::counterForSystemDisclosureClosed(WritingMode writingMode)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemDisclosureClosed(WritingMode writingMode)
 {
     if (writingMode.isVerticalTypographic())
-        return span(writingMode.isInlineTopToBottom() ? blackDownPointingTriangle : blackUpPointingTriangle);
-    return span(writingMode.isBidiLTR() ? blackRightPointingTriangle : blackLeftPointingTriangle);
+        return StringImpl::create(span(writingMode.isInlineTopToBottom() ? blackDownPointingTriangle : blackUpPointingTriangle));
+    return StringImpl::create(span(writingMode.isBidiLTR() ? blackRightPointingTriangle : blackLeftPointingTriangle));
 }
 
-String CSSRegisteredCounterStyle::counterForSystemDisclosureOpen(WritingMode writingMode)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemDisclosureOpen(WritingMode writingMode)
 {
     switch (writingMode.blockDirection()) {
     case FlowDirection::TopToBottom:
-        return span(blackDownPointingTriangle);
+        return StringImpl::create(span(blackDownPointingTriangle));
     case FlowDirection::BottomToTop:
-        return span(blackUpPointingTriangle);
+        return StringImpl::create(span(blackUpPointingTriangle));
     case FlowDirection::LeftToRight:
-        return span(blackRightPointingTriangle);
+        return StringImpl::create(span(blackRightPointingTriangle));
     case FlowDirection::RightToLeft:
-        return span(blackLeftPointingTriangle);
+        return StringImpl::create(span(blackLeftPointingTriangle));
     }
     ASSERT_NOT_REACHED();
     return { };
 }
 
-String CSSRegisteredCounterStyle::counterForSystemSimplifiedChineseInformal(unsigned value)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemSimplifiedChineseInformal(unsigned value)
 {
     static constexpr CJKCharacters simplifiedChineseInformalTable {
         { 0x96F6, 0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, 0x4E5D },
@@ -327,7 +341,7 @@ String CSSRegisteredCounterStyle::counterForSystemSimplifiedChineseInformal(unsi
     return counterForSystemCJK(value, simplifiedChineseInformalTable, CJKLanguage::Chinese, Formality::Informal);
 }
 
-String CSSRegisteredCounterStyle::counterForSystemSimplifiedChineseFormal(unsigned value)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemSimplifiedChineseFormal(unsigned value)
 {
     static constexpr CJKCharacters simplifiedChineseFormalTable {
         { 0x96F6, 0x58F9, 0x8D30, 0x53C1, 0x8086, 0x4F0D, 0x9646, 0x67D2, 0x634C, 0x7396 },
@@ -337,7 +351,7 @@ String CSSRegisteredCounterStyle::counterForSystemSimplifiedChineseFormal(unsign
     return counterForSystemCJK(value, simplifiedChineseFormalTable, CJKLanguage::Chinese, Formality::Formal);
 }
 
-String CSSRegisteredCounterStyle::counterForSystemTraditionalChineseInformal(unsigned value)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemTraditionalChineseInformal(unsigned value)
 {
     static constexpr CJKCharacters traditionalChineseInformalTable {
         { 0x96F6, 0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, 0x4E5D },
@@ -347,7 +361,7 @@ String CSSRegisteredCounterStyle::counterForSystemTraditionalChineseInformal(uns
     return counterForSystemCJK(value, traditionalChineseInformalTable, CJKLanguage::Chinese, Formality::Informal);
 }
 
-String CSSRegisteredCounterStyle::counterForSystemTraditionalChineseFormal(unsigned value)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemTraditionalChineseFormal(unsigned value)
 {
     static constexpr CJKCharacters traditionalChineseFormalTable {
         { 0x96F6, 0x58F9, 0x8CB3, 0x53C3, 0x8086, 0x4F0D, 0x9678, 0x67D2, 0x634C, 0x7396 },
@@ -357,7 +371,7 @@ String CSSRegisteredCounterStyle::counterForSystemTraditionalChineseFormal(unsig
     return counterForSystemCJK(value, traditionalChineseFormalTable, CJKLanguage::Chinese, Formality::Formal);
 }
 
-String CSSRegisteredCounterStyle::counterForSystemJapaneseInformal(unsigned value)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemJapaneseInformal(unsigned value)
 {
     static constexpr CJKCharacters japaneseInformalTable {
         { 0x3007, 0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, 0x4E5D },
@@ -367,7 +381,7 @@ String CSSRegisteredCounterStyle::counterForSystemJapaneseInformal(unsigned valu
     return counterForSystemCJK(value, japaneseInformalTable, CJKLanguage::Japanese, Formality::Informal);
 }
 
-String CSSRegisteredCounterStyle::counterForSystemJapaneseFormal(unsigned value)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemJapaneseFormal(unsigned value)
 {
     static constexpr CJKCharacters japaneseFormalTable {
         { 0x96F6, 0x58F1, 0x5F10, 0x53C2, 0x56DB, 0x4F0D, 0x516D, 0x4E03, 0x516B, 0x4E5D },
@@ -377,7 +391,7 @@ String CSSRegisteredCounterStyle::counterForSystemJapaneseFormal(unsigned value)
     return counterForSystemCJK(value, japaneseFormalTable, CJKLanguage::Japanese, Formality::Formal);
 }
 
-String CSSRegisteredCounterStyle::counterForSystemKoreanHangulFormal(unsigned value)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemKoreanHangulFormal(unsigned value)
 {
     static constexpr CJKCharacters koreanHangulFormalTable {
         { 0xC601, 0xC77C, 0xC774, 0xC0BC, 0xC0AC, 0xC624, 0xC721, 0xCE60, 0xD314, 0xAD6C },
@@ -387,7 +401,7 @@ String CSSRegisteredCounterStyle::counterForSystemKoreanHangulFormal(unsigned va
     return counterForSystemCJK(value, koreanHangulFormalTable, CJKLanguage::Korean, Formality::Formal);
 }
 
-String CSSRegisteredCounterStyle::counterForSystemKoreanHanjaInformal(unsigned value)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemKoreanHanjaInformal(unsigned value)
 {
     static constexpr CJKCharacters koreanHanjaInformalTable {
         { 0x96F6, 0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, 0x4E5D },
@@ -397,7 +411,7 @@ String CSSRegisteredCounterStyle::counterForSystemKoreanHanjaInformal(unsigned v
     return counterForSystemCJK(value, koreanHanjaInformalTable, CJKLanguage::Korean, Formality::Informal);
 }
 
-String CSSRegisteredCounterStyle::counterForSystemKoreanHanjaFormal(unsigned value)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemKoreanHanjaFormal(unsigned value)
 {
     static constexpr CJKCharacters koreanHanjaFormalTable {
         { 0x96F6, 0x58F9, 0x8CB3, 0x53C3, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, 0x4E5D },
@@ -407,13 +421,14 @@ String CSSRegisteredCounterStyle::counterForSystemKoreanHanjaFormal(unsigned val
     return counterForSystemCJK(value, koreanHanjaFormalTable, CJKLanguage::Korean, Formality::Formal);
 }
 
-String CSSRegisteredCounterStyle::counterForSystemEthiopicNumeric(unsigned value)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::counterForSystemEthiopicNumeric(unsigned value)
 {
-    ASSERT(value >= 1);
+    if (!value)
+        return { };
 
     if (value == 1) {
         char16_t ethiopicDigitOne = 0x1369;
-        return span(ethiopicDigitOne);
+        return StringImpl::create(span(ethiopicDigitOne));
     }
 
     // Split the number into groups of two digits, starting with the least significant decimal digit.
@@ -446,10 +461,10 @@ String CSSRegisteredCounterStyle::counterForSystemEthiopicNumeric(unsigned value
             isMostSignificantGroup = false;
     }
 
-    return std::span<const char16_t> { buffer }.first(length);
+    return StringImpl::create(std::span<const char16_t> { buffer }.first(length));
 }
 
-String CSSRegisteredCounterStyle::initialRepresentation(int value, WritingMode writingMode) const
+RefPtr<StringImpl> CSSRegisteredCounterStyle::initialRepresentation(int value, WritingMode writingMode) const
 {
     unsigned absoluteValue = absoluteValueAsUnsigned(value);
     switch (system()) {
@@ -488,7 +503,7 @@ String CSSRegisteredCounterStyle::initialRepresentation(int value, WritingMode w
     case CSSCounterStyleDescriptors::System::KoreanHanjaFormal:
         return counterForSystemKoreanHanjaFormal(absoluteValue);
     case CSSCounterStyleDescriptors::System::EthiopicNumeric:
-        return counterForSystemEthiopicNumeric(value);
+        return counterForSystemEthiopicNumeric(absoluteValue);
     case CSSCounterStyleDescriptors::System::Extends:
         // CounterStyle with extends system should have been promoted to another system at this point
         ASSERT_NOT_REACHED();
@@ -497,7 +512,7 @@ String CSSRegisteredCounterStyle::initialRepresentation(int value, WritingMode w
     return { };
 }
 
-String CSSRegisteredCounterStyle::fallbackText(int value, WritingMode writingMode)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::fallbackText(int value, WritingMode writingMode)
 {
     if (m_isFallingBack || !fallback().get()) {
         m_isFallingBack = false;
@@ -509,13 +524,13 @@ String CSSRegisteredCounterStyle::fallbackText(int value, WritingMode writingMod
     return fallbackText;
 }
 
-String CSSRegisteredCounterStyle::text(int value, WritingMode writingMode)
+RefPtr<StringImpl> CSSRegisteredCounterStyle::text(int value, WritingMode writingMode)
 {
     if (!isInRange(value))
         return fallbackText(value, writingMode);
 
     auto result = initialRepresentation(value, writingMode);
-    if (result.isNull())
+    if (!result)
         return fallbackText(value, writingMode);
     if (!applyPadSymbols(result, value))
         return fallbackText(value, writingMode);
@@ -543,34 +558,29 @@ bool CSSRegisteredCounterStyle::shouldApplyNegativeSymbols(int value) const
     case CSSCounterStyleDescriptors::System::KoreanHangulFormal:
     case CSSCounterStyleDescriptors::System::KoreanHanjaInformal:
     case CSSCounterStyleDescriptors::System::KoreanHanjaFormal:
+    case CSSCounterStyleDescriptors::System::EthiopicNumeric:
         return true;
     case CSSCounterStyleDescriptors::System::Cyclic:
     case CSSCounterStyleDescriptors::System::Fixed:
     case CSSCounterStyleDescriptors::System::DisclosureClosed:
     case CSSCounterStyleDescriptors::System::DisclosureOpen:
-    case CSSCounterStyleDescriptors::System::EthiopicNumeric:
     case CSSCounterStyleDescriptors::System::Extends:
         return false;
     }
     return false;
 }
 
-void CSSRegisteredCounterStyle::applyNegativeSymbols(String& text) const
+void CSSRegisteredCounterStyle::applyNegativeSymbols(RefPtr<StringImpl>& text) const
 {
-    text = negative().m_suffix.text.isEmpty() ? makeString(negative().m_prefix.text, text) : makeString(negative().m_prefix.text, text, negative().m_suffix.text);
+    text = (negative().m_suffix.text.isEmpty() ? makeString(negative().m_prefix.text, text) : makeString(negative().m_prefix.text, text, negative().m_suffix.text)).releaseImpl();
 }
 
-bool CSSRegisteredCounterStyle::applyPadSymbols(String& text, int value) const
+bool CSSRegisteredCounterStyle::applyPadSymbols(RefPtr<StringImpl>& text, int value) const
 {
-    // We limit the max UTF-16 padding length to 150 to match Firefox. This complies with CSS
-    // Counter Styles Level 3, which requires us to support counter representations of at least 60
-    // code points before using the fallback representation.
-    static constexpr unsigned maxPadLength = 150;
-
     if (pad().m_padMinimumLength <= 0)
         return true;
 
-    int numberOfSymbolsToAdd = static_cast<int>(pad().m_padMinimumLength - WTF::numGraphemeClusters(text));
+    int numberOfSymbolsToAdd = static_cast<int>(pad().m_padMinimumLength - WTF::numGraphemeClusters(text.get()));
     if (shouldApplyNegativeSymbols(value))
         numberOfSymbolsToAdd -= static_cast<int>(WTF::numGraphemeClusters(negative().m_prefix.text) + WTF::numGraphemeClusters(negative().m_suffix.text));
 
@@ -578,15 +588,15 @@ bool CSSRegisteredCounterStyle::applyPadSymbols(String& text, int value) const
         return true;
 
     auto totalPadLength = checkedProduct<unsigned>(numberOfSymbolsToAdd, pad().m_padSymbol.text.length());
-    if (totalPadLength.hasOverflowed() || totalPadLength.value() > maxPadLength)
+    if (totalPadLength.hasOverflowed() || totalPadLength.value() > maxCounterRepresentationLength)
         return false;
 
     StringBuilder result;
-    result.reserveCapacity(totalPadLength + text.length());
+    result.reserveCapacity(totalPadLength + length(text));
     for (int i = 0; i < numberOfSymbolsToAdd; ++i)
         result.append(pad().m_padSymbol.text);
     result.append(text);
-    text = result.toString();
+    text = result.toString().impl();
     return true;
 }
 

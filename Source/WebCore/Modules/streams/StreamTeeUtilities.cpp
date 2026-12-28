@@ -28,7 +28,6 @@
 #include "StreamTeeUtilities.h"
 
 #include "ContextDestructionObserverInlines.h"
-#include "EventLoop.h"
 #include "JSDOMConvertBufferSource.h"
 #include "JSDOMPromise.h"
 #include "JSDOMPromiseDeferred.h"
@@ -99,7 +98,7 @@ public:
         m_branch2Reason.clear();
     }
 
-    NODELETE ReadableStream& stream() const { return m_stream; }
+    NODELETE ReadableStream& stream() const LIFETIME_BOUND { return m_stream; }
     NODELETE ReadableStream* branch1() const { return m_branch1.get(); }
     NODELETE ReadableStream* branch2() const { return m_branch2.get(); }
     NODELETE void setBranch1(ReadableStream& stream) { m_branch1 = &stream; }
@@ -166,7 +165,7 @@ public:
             return;
 
         auto& globalObject = *downcast<JSDOMGlobalObject>(context->globalObject());
-        protect(context->eventLoop())->queueMicrotask(globalObject.vm(), [task = WTF::move(task), value = JSC::Strong<JSC::Unknown> { globalObject.vm(), value }] {
+        context->queueMicrotask([task = WTF::move(task), value = JSC::Strong<JSC::Unknown> { globalObject.vm(), value }] {
             task(value.get());
         });
     }

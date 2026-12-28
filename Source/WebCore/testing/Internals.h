@@ -126,6 +126,7 @@ class MockPaymentCoordinator;
 class NodeList;
 class Page;
 class PushSubscription;
+class RTCDtlsTransport;
 class RTCPeerConnection;
 class ReadableStream;
 class Range;
@@ -145,6 +146,7 @@ class TextIterator;
 class TextTrack;
 class TimeRanges;
 class TypeConversions;
+class ViewTransition;
 class VoidCallback;
 class WebAnimation;
 class WebGLRenderingContext;
@@ -366,7 +368,6 @@ public:
         String property;
         double speed;
         bool isThreaded;
-        bool hasHighImpact;
     };
     struct ScrollingNodeID {
         uint64_t nodeIdentifier;
@@ -413,9 +414,13 @@ public:
     Ref<DOMRect> boundingBoxInMainFrameViewCoordinates(Element&);
 
     ExceptionOr<Ref<DOMRectList>> inspectorHighlightRects();
+    ExceptionOr<Ref<DOMRectList>> inspectorFrameHighlightRects();
+    ExceptionOr<Ref<DOMRectList>> inspectorLocalRootHighlightRects();
     ExceptionOr<unsigned> inspectorGridOverlayCount();
     ExceptionOr<unsigned> inspectorFlexOverlayCount();
     ExceptionOr<unsigned> inspectorPaintRectCount();
+    ExceptionOr<bool> inspectorDrawsRulerBars();
+    ExceptionOr<void> paintInspectorOverlay();
 
     ExceptionOr<unsigned> markerCountForNode(Node&, const String&);
     ExceptionOr<RefPtr<Range>> markerRangeForNode(Node&, const String& markerType, unsigned index);
@@ -613,7 +618,8 @@ public:
     };
     ExceptionOr<String> layerTreeAsText(Document&, unsigned short flags) const;
     String viewTransitionOldCaptureState(Document&, const AtomString& name) const;
-    enum class LayerType { Primary, Backdrop };
+    unsigned viewTransitionCapturedElementCount(ViewTransition&) const;
+    enum class LayerType { Primary, Backdrop, CanvasContents };
     ExceptionOr<uint64_t> layerIDForElement(Element&, LayerType);
     ExceptionOr<String> repaintRectsAsText() const;
 
@@ -839,6 +845,7 @@ public:
 
     bool isFromCurrentWorld(JSC::JSValue) const;
     JSC::JSValue evaluateInWorldIgnoringException(const String& name, const String& source);
+    void clearWorldWrappers(const String& name);
 
     void setUsesOverlayScrollbars(bool);
 
@@ -906,11 +913,12 @@ public:
 
     NODELETE void setEnableWebRTCEncryption(bool);
     bool hasPeerConnectionEnabledServiceClass(const RTCPeerConnection&);
+    String dtlsKeyExchangeGroup(const RTCDtlsTransport&);
 #endif
 
     String getImageSourceURL(Element&);
 
-    NODELETE String blobInternalURL(const Blob&);
+    String blobInternalURL(const Blob&);
     void isBlobInternalURLRegistered(const String&, DOMPromiseDeferred<IDLBoolean>&&);
 
 #if ENABLE(VIDEO)
@@ -971,6 +979,7 @@ public:
     void setMockCaptionDisplaySettingsClientCallback(RefPtr<MockCaptionDisplaySettingsClientCallback>&&);
     NODELETE MockCaptionDisplaySettingsClientCallback* mockCaptionDisplaySettingsClientCallback() const;
     NODELETE RefPtr<MediaControlsHost> controlsHostForMediaElement(HTMLMediaElement&);
+    void setProjectionViewportSizeForVideoElement(HTMLVideoElement&, double width, double height);
 #endif
 
     ExceptionOr<Ref<DOMRect>> selectionBounds();
@@ -1046,6 +1055,7 @@ public:
     };
     ExceptionOr<Ref<MockPageOverlay>> installMockPageOverlay(PageOverlayType, const MockPageOverlayOptions&);
     ExceptionOr<String> pageOverlayLayerTreeAsText(unsigned short flags) const;
+    ExceptionOr<unsigned> pageOverlayCount() const;
 
     void setPageMuted(StringView);
     String pageMediaState();
@@ -1094,7 +1104,7 @@ public:
 
     String resourceLoadStatisticsForURL(const DOMURL&);
     NODELETE void setTrackingPreventionEnabled(bool);
-    bool isPrevalentDomainScriptOnStack() const;
+    bool isThirdPartyScriptOnStack() const;
 
     bool isReadableStreamDisturbed(ReadableStream&);
     void observeReadableStreamLifetime(ReadableStream&);
@@ -1118,7 +1128,7 @@ public:
 
     NODELETE bool hasHistoryActionActivation();
 
-    NODELETE bool consumeHistoryActionUserActivation();
+    bool consumeHistoryActionUserActivation();
 
     enum class UserInterfaceLayoutDirection : uint8_t { LTR, RTL };
     void setUserInterfaceLayoutDirection(UserInterfaceLayoutDirection);
@@ -1358,6 +1368,7 @@ public:
     ExceptionOr<double> nowPlayingUpdateInterval() const;
     void setNowPlayingUpdateInterval(double);
     ExceptionOr<unsigned> mediaSessionStatusUpdateCount() const;
+    ExceptionOr<unsigned> activeMediaElementPageSearchCount() const;
 
     struct MediaUsageState {
         String mediaURL;
@@ -1527,6 +1538,7 @@ public:
     };
 
     void setCookie(CookieData&&);
+    void deleteCookie(const String& cookieName);
     Vector<CookieData> getCookies() const;
 
     // In combination with createWebDriverCookieData() this attempts to implement
@@ -1617,6 +1629,21 @@ public:
     // Navigation API rate limiter testing
     void setNavigationRateLimiterParameters(DOMWindow&, unsigned maxNavigations, double windowDurationSeconds);
     void resetNavigationRateLimiter(DOMWindow&);
+
+#if ENABLE(GEOLOCATION)
+    struct ReceivedGeolocationPosition {
+        bool hasPosition { false };
+        double latitude { 0 };
+        double longitude { 0 };
+        double accuracy { 0 };
+        std::optional<double> altitude;
+        std::optional<double> altitudeAccuracy;
+        std::optional<double> heading;
+        std::optional<double> speed;
+        std::optional<double> floorLevel;
+    };
+    ReceivedGeolocationPosition lastReceivedGeolocationPosition();
+#endif
 
     ExceptionOr<String> systemColorForCSSValue(const String& cssValue, bool useDarkModeAppearance, bool useElevatedUserInterfaceLevel);
 
@@ -1797,6 +1824,7 @@ public:
         Vector<Ref<DOMRectReadOnly>> rects;
     };
     ExceptionOr<Vector<FrameDamage>> getFrameDamageHistory() const;
+    ExceptionOr<bool> hasPendingRenderingUpdatesForTesting() const;
 #endif
 
     ExceptionOr<Ref<ReadableStream>> readableStreamFromMessagePort(JSDOMGlobalObject&, MessagePort&);
@@ -1810,16 +1838,17 @@ public:
 
 #if ENABLE(MODEL_PROCESS)
     void modelSceneGraphAsText(Element&, const ModelSceneGraphAsTextOptions&, DOMPromiseDeferred<IDLDOMString>&&);
+    void modelLayerTreeAsText(Element&, unsigned, DOMPromiseDeferred<IDLDOMString>&&);
 #endif
 
 #if ENABLE(SPATIAL_PORTAL)
-    NODELETE unsigned numberOfHostedModelsInSpatialPortal(Element&);
+    unsigned numberOfHostedModelsInSpatialPortal(Element&);
     unsigned numberOfHostedPromotedChildrenInSpatialPortal(Element&);
-    NODELETE bool establishesSpatialPortal(Element&);
-    NODELETE RefPtr<Element> spatialPortalAnchorForModel(HTMLModelElement&);
+    bool establishesSpatialPortal(Element&);
+    RefPtr<Element> spatialPortalAnchorForModel(HTMLModelElement&);
     RefPtr<Element> spatialPortalAnchorForPromotedChild(Element&);
-    NODELETE std::optional<Vector<double>> spatialPortalResolvedTransform(Element&);
-    NODELETE String effectiveEnvironmentMap(Element&);
+    std::optional<Vector<double>> spatialPortalResolvedTransform(Element&);
+    String effectiveEnvironmentMap(Element&);
 #endif
 
 #if ENABLE(ADAPTIVE_DARK_MODE)
@@ -1840,7 +1869,7 @@ public:
     void testAsyncIterator(JSDOMGlobalObject&, JSC::JSValue, IteratorResultPromise&&);
 
 #if ENABLE(WIRELESS_PLAYBACK_MEDIA_PLAYER)
-    NODELETE MockMediaDeviceRouteController& mockMediaDeviceRouteController();
+    MockMediaDeviceRouteController& mockMediaDeviceRouteController();
 #endif
 
 private:

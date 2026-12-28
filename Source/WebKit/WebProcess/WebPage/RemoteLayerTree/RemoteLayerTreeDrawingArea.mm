@@ -133,7 +133,7 @@ void RemoteLayerTreeDrawingArea::updateRootLayers()
             if (rootLayer.viewOverlayRootLayer)
                 children.append(Ref { *rootLayer.viewOverlayRootLayer });
         }
-        rootLayer.layer->setChildren(WTF::move(children));
+        protect(rootLayer.layer)->setChildren(WTF::move(children));
     }
 }
 
@@ -217,7 +217,7 @@ void RemoteLayerTreeDrawingArea::updatePreferences(const WebPreferencesStore& pr
     settings.setAcceleratedCompositingForFixedPositionEnabled(true);
 
     for (auto& rootLayer : borrow(m_rootLayers))
-        rootLayer.layer->setShowDebugBorder(settings.showDebugBorders());
+        protect(rootLayer.layer)->setShowDebugBorder(settings.showDebugBorders());
 
     m_remoteLayerTreeContext->setUseDynamicContentScalingDisplayListsForDOMRendering(preferences.getBoolValueForKey(WebPreferencesKey::useCGDisplayListsForDOMRenderingKey()));
 
@@ -233,6 +233,42 @@ void RemoteLayerTreeDrawingArea::setDeviceScaleFactor(float deviceScaleFactor, C
 DelegatedScrollingMode RemoteLayerTreeDrawingArea::delegatedScrollingMode() const
 {
     return DelegatedScrollingMode::DelegatedToNativeScrollView;
+}
+
+bool RemoteLayerTreeDrawingArea::usesUIProcessFindOverlay() const
+{
+    Ref webPage { m_webPage };
+    RefPtr page { webPage->corePage() };
+    if (!page)
+        return false;
+    if (!page->settings().findOverlayInUIProcessEnabled() || !(page->settings().siteIsolationEnabled() || page->settings().alwaysUseFindOverlayInUIProcess()))
+        return false;
+#if ENABLE(PDF_PLUGIN)
+    if (webPage->mainFramePlugIn())
+        return false;
+#endif
+    return true;
+}
+
+void RemoteLayerTreeDrawingArea::willCommitFindOverlayState(MainFrameData& data)
+{
+    data.usesUIProcessFindOverlay = usesUIProcessFindOverlay();
+    if (!data.usesUIProcessFindOverlay)
+        return;
+
+    RefPtr frameView { protect(m_webPage)->localMainFrameView() };
+    if (!frameView)
+        return;
+
+    if (CheckedPtr renderView = frameView->frame().contentRenderer()) {
+        if (RefPtr rootContentsLayer = renderView->compositor().rootContentsLayer()) {
+            data.findOverlayRootContentsLayerID = rootContentsLayer->primaryLayerID();
+            RefPtr page { m_webPage->corePage() };
+            RefPtr documentOverlayRootLayer { page ? page->pageOverlayController().documentOverlayRootLayer() : nullptr };
+            if (documentOverlayRootLayer && documentOverlayRootLayer->parent() == rootContentsLayer)
+                data.documentOverlayRootLayerID = documentOverlayRootLayer->primaryLayerID();
+        }
+    }
 }
 
 void RemoteLayerTreeDrawingArea::setLayerTreeStateIsFrozen(bool isFrozen)
@@ -306,7 +342,7 @@ void RemoteLayerTreeDrawingArea::setViewExposedRect(std::optional<WebCore::Float
     m_viewExposedRect = viewExposedRect;
 
     if (RefPtr frameView = protect(m_webPage)->localMainFrameView())
-        frameView->setViewExposedRect(m_viewExposedRect);
+        frameView->setViewExposedRect(m_viewExposedRect.transform(inViewSpace<FloatRect>));
 }
 
 WebCore::FloatRect RemoteLayerTreeDrawingArea::exposedContentRect() const
@@ -382,7 +418,7 @@ void RemoteLayerTreeDrawingArea::updateRendering()
     FloatRect visibleRect(FloatPoint(), size);
     if (RefPtr mainFrameView = webPage->localMainFrameView()) {
         if (auto exposedRect = mainFrameView->viewExposedRect())
-            visibleRect.intersect(*exposedRect);
+            visibleRect.intersect(exposedRect->raw());
     }
 
     webPage->finalizeRenderingUpdate({ });
@@ -445,6 +481,7 @@ void RemoteLayerTreeDrawingArea::updateRendering()
         mainFrameData.activityStateChangeID = std::exchange(m_activityStateChangeID, ActivityStateChangeAsynchronous);
 
         webPage->willCommitMainFrameData(mainFrameData, transactionID);
+        willCommitFindOverlayState(mainFrameData);
         willCommitMainFrameData(mainFrameData);
     }
 
@@ -553,14 +590,15 @@ RemoteLayerTreeDrawingArea::BackingStoreFlusher::BackingStoreFlusher(Ref<IPC::Co
 {
 }
 
-bool RemoteLayerTreeDrawingArea::BackingStoreFlusher::flush(UniqueRef<IPC::Encoder>&& commitEncoder, Vector<std::unique_ptr<ThreadSafeImageBufferSetFlusher>>&& flushers)
+bool RemoteLayerTreeDrawingArea::BackingStoreFlusher::flush(UniqueRef<IPC::Encoder>&& commitEncoder, Vector<std::unique_ptr<ThreadSafeImageBufferSetFlusher>>&& flushersMoveIn)
 {
+    const auto flushers = WTF::move(flushersMoveIn);
     ASSERT(m_pendingFlushes);
 
     TraceScope tracingScope(BackingStoreFlushStart, BackingStoreFlushEnd);
     bool flushSucceeded = true;
     HashMap<ImageBufferSetIdentifier, std::unique_ptr<BufferSetBackendHandle>> handles;
-    for (auto& flusher : borrow(flushers)) {
+    for (auto& flusher : flushers) {
         flushSucceeded = flusher->flushAndCollectHandles(handles);
         if (!flushSucceeded)
             break;
@@ -616,6 +654,13 @@ void RemoteLayerTreeDrawingArea::adoptLayersFromDrawingArea(DrawingArea& oldDraw
             rootLayerInfo->viewOverlayRootLayer = WTF::move(viewOverlayRootLayer);
         // The size comes from mainFrameContentSizeChanged(), which a restore need not produce again.
         rootLayerInfo->layer->setSize(oldRootLayer.layer->size());
+
+        // The UI process asked for a full scrolling tree commit when it dropped our subtree, but that request can
+        // arrive before CreateWebPage and be consumed by a commit from the drawing area being replaced.
+#if ENABLE(ASYNC_SCROLLING)
+        if (RefPtr scrollingCoordinator = dynamicDowncast<RemoteScrollingCoordinator>(protect(m_webPage)->scrollingCoordinator()))
+            scrollingCoordinator->requestFullScrollingTreeCommit(rootLayerInfo->frameID);
+#endif
     }
 
     updateRootLayers();

@@ -38,6 +38,7 @@
 #include "OffscreenCanvas.h"
 #include "ReadableStream.h"
 #include "SVGImageElement.h"
+#include "Settings.h"
 #include <JavaScriptCore/HeapCellInlines.h>
 #include <wtf/Scope.h>
 #include <wtf/Seconds.h>
@@ -145,8 +146,9 @@ void MediaStreamTrackProcessor::trackEnded()
         m_readableStreamSource->trackEnded();
 }
 
-Ref<MediaStreamTrackProcessor::VideoFrameObserverWrapper> MediaStreamTrackProcessor::VideoFrameObserverWrapper::create(ScriptExecutionContextIdentifier identifier, MediaStreamTrackProcessor& processor, Ref<RealtimeMediaSource>&& source, unsigned short maxVideoFramesCount)
+Ref<MediaStreamTrackProcessor::VideoFrameObserverWrapper> MediaStreamTrackProcessor::VideoFrameObserverWrapper::create(ScriptExecutionContextIdentifier identifier, MediaStreamTrackProcessor& processor, Ref<RealtimeMediaSource>&& sourceMoveIn, unsigned short maxVideoFramesCount)
 {
+    Ref source = WTF::move(sourceMoveIn);
 #if PLATFORM(COCOA)
     if (source->deviceType() == CaptureDevice::DeviceType::Camera)
         maxVideoFramesCount = 1;
@@ -212,6 +214,11 @@ RefPtr<WebCodecsVideoFrame> MediaStreamTrackProcessor::VideoFrameObserver::takeV
         .timestamp = Seconds(videoFrame->presentationTime().toDouble()).microsecondsAs<int64_t>(),
         .colorSpace = videoFrame->colorSpace()
     };
+
+    if (context.settingsValues().webCodecsVideoFrameRotationEnabled && videoFrame->has90DegreeRotation()) {
+        init.displayWidth = init.codedHeight;
+        init.displayHeight = init.codedWidth;
+    }
 
     return WebCodecsVideoFrame::create(context, videoFrame.releaseNonNull(), WTF::move(init));
 }

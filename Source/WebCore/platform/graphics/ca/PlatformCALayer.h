@@ -59,6 +59,9 @@ struct PlatformCALayerDelegatedContents;
 struct PlatformCALayerDelegatedContentsFinishedEvent;
 struct PlatformCALayerInProcessDelegatedContents;
 struct PlatformCALayerInProcessDelegatedContentsFinishedEvent;
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+struct PortalInteractionLayer;
+#endif
 
 typedef Vector<RefPtr<PlatformCALayer>> PlatformCALayerList;
 using AcceleratedEffects = Vector<Ref<AcceleratedEffect>>;
@@ -103,6 +106,7 @@ enum class PlatformCALayerLayerType : uint8_t {
 #endif
         LayerTypeShapeLayer,
         LayerTypeScrollContainerLayer,
+        LayerTypePortalLayer,
 #if ENABLE(MODEL_ELEMENT)
         LayerTypeModelLayer,
 #endif
@@ -297,6 +301,7 @@ public:
     virtual void setShadowPath(const Path&) = 0;
 
     virtual void setHidesFromScreenCapture(bool) = 0;
+    virtual void setPortalSourceLayer(PlatformCALayer*) = 0;
 
     virtual void setAntialiasesEdges(bool) = 0;
 
@@ -343,6 +348,10 @@ public:
     virtual bool isDescendentOfSeparatedPortal() const = 0;
     virtual void setIsDescendentOfSeparatedPortal(bool) = 0;
 #endif
+#endif
+
+#if ENABLE(SPATIAL_PORTAL) && ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
+    virtual void setPortalInteractionLayers(const Vector<PortalInteractionLayer>&, PlatformLayerIdentifier portalContentsLayerID);
 #endif
 
 #if HAVE(CORE_MATERIAL)

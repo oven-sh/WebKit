@@ -37,7 +37,6 @@ class ContainerNode;
 class Document;
 class Element;
 class Node;
-class SVGElement;
 class Text;
 
 namespace Style {
@@ -45,7 +44,7 @@ namespace Style {
 class ComputedStyle;
 
 enum class SVGRendererUpdateType : bool {
-    Default, // Routes through Style::Update -> RenderTreeUpdater::updateSVGRenderer.
+    Default, // Routes through Style::Update -> RenderTreeUpdater::updateRendererState.
     TransformAttributeOnly // LBSE in-place transform refresh, bypasses Style::Update.
 };
 
@@ -53,6 +52,7 @@ struct ElementUpdate {
     std::unique_ptr<Style::ComputedStyle> style;
     OptionSet<Change> changes { };
     bool recompositeLayer { false };
+    bool relayout { false };
     bool mayNeedRebuildRoot { false };
 };
 
@@ -90,8 +90,14 @@ public:
     void addElement(Element&, Element* parent, ElementUpdate&&);
     void addText(Text&, Element* parent, TextUpdate&&);
     void addText(Text&, TextUpdate&&);
-    void addSVGRendererUpdate(SVGElement&);
+    void addRendererStateUpdate(Element&);
+    void addRenderViewStateUpdate();
     void addInitialContainingBlockUpdate(std::unique_ptr<Style::ComputedStyle>);
+
+    // Elements that require their style without having a renderer, like the options of a list box.
+    // The render tree walk may not reach them.
+    const Vector<Ref<Element>>& nonRenderedElementsRequiringStyle() const LIFETIME_BOUND { return m_nonRenderedElementsRequiringStyle; }
+    void addNonRenderedElementRequiringStyle(Element&);
 
 private:
     void addPossibleRoot(Element*);
@@ -103,6 +109,7 @@ private:
     HashMap<Ref<const Element>, ElementUpdate> m_elements;
     HashMap<Ref<const Text>, TextUpdate> m_texts;
     std::unique_ptr<Style::ComputedStyle> m_initialContainingBlockUpdate;
+    Vector<Ref<Element>> m_nonRenderedElementsRequiringStyle;
 };
 
 }

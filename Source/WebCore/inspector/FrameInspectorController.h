@@ -83,13 +83,16 @@ public:
     Vector<size_t> overlayOwnerFlexLineStarts(const RenderObject&) const final;
 
     WEBCORE_EXPORT void drawHighlight(GraphicsContext&) const;
+    WEBCORE_EXPORT void getHighlight(InspectorOverlay::Highlight&, InspectorOverlay::CoordinateSystem) const;
 
     // True when this frame's own overlay holds the highlight state, not the page overlay.
     NODELETE WEBCORE_EXPORT bool hasOverlayContentToDraw() const;
 
     WEBCORE_EXPORT void connectFrontend(Inspector::FrontendChannel&, bool isAutomaticInspection = false, bool immediatelyPause = false);
     WEBCORE_EXPORT void disconnectFrontend(Inspector::FrontendChannel&);
+    bool hasRemoteFrontend() const;
     WEBCORE_EXPORT void dispatchMessageFromFrontend(const String& message);
+    bool hasFrontends() const;
 
     WEBCORE_EXPORT void siteIsolationFirstEnabled();
     void inspectedFrameDestroyed(LocalFrame&);
