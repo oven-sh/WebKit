@@ -1317,7 +1317,7 @@ static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
 {
 #if ENABLE(AOT) && !ENABLE(C_LOOP)
-    if (auto* thunk = bytecodeStaysInInterpreter() ? thunkBesideCompiledCode(intrinsic) : nullptr)
+    if (auto* thunk = Options::runsCompiledImage() || threadsEnabled() ? thunkBesideCompiledCode(intrinsic) : nullptr)
         return adoptRef(*new NativeJITCode(MacroAssemblerCodeRef<JSEntryPtrTag>::createSelfManagedCodeRef(CodePtr<JSEntryPtrTag>::fromUntaggedPtr(reinterpret_cast<void*>(thunk))), JITType::HostCallThunk, NoIntrinsic));
 #endif
     switch (intrinsic) {
@@ -1425,10 +1425,23 @@ NativeExecutable* VM::getRemoteFunction(bool isJSFunction)
     return getOrCreate(m_fastRemoteFunctionExecutable);
 }
 
+#if ENABLE(JIT)
+void VM::prepareForJITWithThreads()
+{
+    if (m_isPreparedForJIT)
+        return;
+    emptyPropertyNameEnumerator();
+    ensureMegamorphicCache();
+    if (isThreadVM())
+        jitStubs->initialize(*this);
+    m_isPreparedForJIT = true;
+}
+#endif
+
 CodePtr<JSEntryPtrTag> VM::getCTIInternalFunctionTrampolineFor(CodeSpecializationKind kind)
 {
 #if ENABLE(JIT)
-    if (usesJITForJavaScript()) {
+    if (usesOwnThunks()) {
         if (kind == CodeSpecializationKind::CodeForCall)
             return jitStubs->ctiInternalFunctionCall(*this).retagged<JSEntryPtrTag>();
         return jitStubs->ctiInternalFunctionConstruct(*this).retagged<JSEntryPtrTag>();
@@ -1442,7 +1455,7 @@ CodePtr<JSEntryPtrTag> VM::getCTIInternalFunctionTrampolineFor(CodeSpecializatio
 MacroAssemblerCodeRef<JSEntryPtrTag> VM::getCTIThrowExceptionFromCallSlowPath()
 {
 #if ENABLE(JIT)
-    if (usesJITForJavaScript())
+    if (usesOwnThunks())
         return getCTIStub(CommonJITThunkID::ThrowExceptionFromCallSlowPath).template retagged<JSEntryPtrTag>();
 #endif
     return LLInt::callToThrow(*this).template retagged<JSEntryPtrTag>();
@@ -1451,7 +1464,7 @@ MacroAssemblerCodeRef<JSEntryPtrTag> VM::getCTIThrowExceptionFromCallSlowPath()
 MacroAssemblerCodeRef<JITStubRoutinePtrTag> VM::getCTIVirtualCall(CallMode callMode)
 {
 #if ENABLE(JIT)
-    if (usesJITForJavaScript()) {
+    if (usesOwnThunks()) {
         switch (callMode) {
         case CallMode::Regular:
             return getCTIStub(CommonJITThunkID::VirtualThunkForRegularCall).template retagged<JITStubRoutinePtrTag>();

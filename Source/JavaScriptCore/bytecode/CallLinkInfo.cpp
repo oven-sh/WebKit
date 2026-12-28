@@ -712,7 +712,7 @@ void DirectCallLinkInfo::setMaxArgumentCountIncludingThis(unsigned value)
 CodeBlock* DirectCallLinkInfo::retrieveCodeBlock(FunctionExecutable* functionExecutable)
 {
     CodeSpecializationKind kind = specializationKind();
-    CodeBlock* codeBlock = functionExecutable->codeBlockFor(kind);
+    CodeBlock* codeBlock = functionExecutable->installedCodeBlockFor(kind);
     if (!codeBlock)
         return nullptr;
 

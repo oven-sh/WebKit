@@ -58,8 +58,10 @@ JITPlan::JITPlan(JITCompilationMode mode, CodeBlock* codeBlock)
     , m_signpostMessage(signpostMessage())
 {
     ASSERT(!isCompilationThread());
-    // Neither JIT code nor some of the operations that it calls take the locks of threads.
-    RELEASE_ASSERT(!threadsEnabled());
+    if (threadsEnabled()) [[unlikely]] {
+        RELEASE_ASSERT(threadsUseJIT() && codeBlock->isRunBy(*m_vm));
+        m_vm->prepareForJITWithThreads();
+    }
     // Every plan is created on the mutator; the block it will read on a compiler thread is completed here at the latest.
     codeBlock->baselineAlternative()->prepareLazyStateForConcurrentCompilation();
     m_vm->changeNumberOfActiveJITPlans(1);

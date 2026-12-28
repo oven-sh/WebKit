@@ -411,6 +411,11 @@ public:
         return copies && index < copies->length() ? std::bit_cast<CodeBlock*>(JSValue::encode(copies->get(index))) : nullptr;
     }
     CodeBlock* createCopyForThread(VM&, JSScope*);
+    // Of an executable's CodeBlock: what that VM runs now, in any tier. Null if it has not run the code. Also for compiler threads.
+    JS_EXPORT_PRIVATE CodeBlock* versionFor(VM&);
+    CodeBlock* ensureVersionFor(VM&, JSScope*);
+    // Makes this what its VM runs. The executable stays as it is.
+    void installForThread();
     CodeBlock* originalOfCopy() const { return m_rareData ? m_rareData->m_originalOfCopy.get() : nullptr; }
 
     VirtualRegister thisRegister() const { return m_unlinkedCode->thisRegister(); }
@@ -653,14 +658,16 @@ public:
 
     void dontJITAnytimeSoon()
     {
-        m_unlinkedCode->llintExecuteCounter().deferIndefinitely();
+        llintExecuteCounter().deferIndefinitely();
     }
 
     void jitSoon();
     void jitNextInvocation();
 
-    const BaselineExecutionCounter& llintExecuteCounter() const
+    BaselineExecutionCounter& llintExecuteCounter() const
     {
+        if (threadsEnabled() && m_rareData) [[unlikely]]
+            return m_rareData->m_llintExecuteCounter;
         return m_unlinkedCode->llintExecuteCounter();
     }
 
@@ -945,6 +952,9 @@ public:
 
         WriteBarrier<JSCellButterfly> m_copiesOfThreads;
         WriteBarrier<CodeBlock> m_originalOfCopy;
+        // With threads, these take the place of what the executable and the UnlinkedCodeBlock have.
+        WriteBarrier<CodeBlock> m_optimizedReplacement;
+        BaselineExecutionCounter m_llintExecuteCounter;
     };
 
     void clearExceptionHandlers()
