@@ -11,6 +11,7 @@
 #include "common/unsafe_buffers.h"
 
 #include <array>
+#include <atomic>
 #include <thread>
 #include <vector>
 
@@ -3778,6 +3779,222 @@ TEST_P(EGLSurfaceTest, SurfaceFixedRateCompression)
     }
 }
 
+// Test concurrent calls to eglQuerySupportedCompressionRatesEXT across multiple threads, and
+// racing against a redundant eglInitialize() and eglTerminate().
+//
+// This intentionally runs even if EGL_EXT_surface_compression is not supported, as on most
+// configurations (e.g. SwiftShader): the entry point doesn't take the display lock on any
+// backend, and skipping would leave it almost no concurrency coverage (e.g. under TSAN). Without
+// the extension, every call must fail with EGL_BAD_ACCESS, or EGL_NOT_INITIALIZED once the
+// display is terminated, which still exercises the display reference, validation and error paths.
+TEST_P(EGLSurfaceTest, ConcurrentQuerySupportedCompressionRates)
+{
+    initializeDisplay();
+
+    const bool extensionSupported =
+        IsEGLDisplayExtensionEnabled(mDisplay, "EGL_EXT_surface_compression");
+    ANGLE_SKIP_TEST_IF(!extensionSupported);
+
+    constexpr EGLint kSurfaceAttributes[] = {EGL_RED_SIZE,
+                                             8,
+                                             EGL_GREEN_SIZE,
+                                             8,
+                                             EGL_BLUE_SIZE,
+                                             8,
+                                             EGL_ALPHA_SIZE,
+                                             8,
+                                             EGL_SURFACE_TYPE,
+                                             EGL_WINDOW_BIT,
+                                             EGL_RENDERABLE_TYPE,
+                                             EGL_OPENGL_ES2_BIT,
+                                             EGL_NONE};
+    auto chooseCompressionConfig          = [&]() {
+        EGLConfig config   = nullptr;
+        EGLint configCount = 0;
+        EXPECT_EGL_TRUE(eglChooseConfig(mDisplay, kSurfaceAttributes, &config, 1, &configCount));
+        if (configCount == 0)
+        {
+            EXPECT_EGL_TRUE(eglGetConfigs(mDisplay, &config, 1, &configCount));
+        }
+        EXPECT_GT(configCount, 0);
+        return config;
+    };
+
+    mConfig = chooseCompressionConfig();
+    ASSERT_NE(mConfig, nullptr);
+
+    constexpr size_t kMaxRates = 16;
+    std::array<EGLint, kMaxRates> expectedRates{};
+    EGLint expectedNumRates = 0;
+
+    if (extensionSupported)
+    {
+        EXPECT_EGL_TRUE(eglQuerySupportedCompressionRatesEXT(
+            mDisplay, mConfig, nullptr, expectedRates.data(), static_cast<EGLint>(kMaxRates),
+            &expectedNumRates));
+        ASSERT_EGL_SUCCESS();
+        ASSERT_GE(expectedNumRates, 0);
+        ASSERT_LE(static_cast<size_t>(expectedNumRates), kMaxRates);
+    }
+
+    // Phase 1: concurrent queries across multiple threads.
+    constexpr int kNumThreads = 4;
+    const int loops           = extensionSupported ? 64 : 16;
+    {
+        std::atomic<bool> start(false);
+        std::vector<std::thread> threads;
+        threads.reserve(kNumThreads);
+
+        for (int t = 0; t < kNumThreads; ++t)
+        {
+            threads.emplace_back([&]() {
+                std::array<EGLint, kMaxRates> rates{};
+                while (!start.load(std::memory_order_acquire))
+                {
+                    std::this_thread::yield();
+                }
+
+                for (int i = 0; i < loops; ++i)
+                {
+                    EGLint numRates   = -1;
+                    EGLBoolean result = eglQuerySupportedCompressionRatesEXT(
+                        mDisplay, mConfig, nullptr, rates.data(), static_cast<EGLint>(kMaxRates),
+                        &numRates);
+                    if (extensionSupported)
+                    {
+                        EXPECT_EGL_TRUE(result);
+                        EXPECT_EGL_SUCCESS();
+                        EXPECT_EQ(numRates, expectedNumRates);
+                        for (EGLint r = 0; r < numRates && r < expectedNumRates; ++r)
+                        {
+                            EXPECT_EQ(rates[r], expectedRates[r]);
+                        }
+
+                        EGLint zeroNumRates = -1;
+                        EXPECT_EGL_TRUE(eglQuerySupportedCompressionRatesEXT(
+                            mDisplay, mConfig, nullptr, nullptr, 0, &zeroNumRates));
+                        EXPECT_EGL_SUCCESS();
+                        EXPECT_GE(zeroNumRates, 0);
+
+                        if (i == 0)
+                        {
+                            EXPECT_EGL_FALSE(eglQuerySupportedCompressionRatesEXT(
+                                mDisplay, mConfig, nullptr, nullptr, -1, &numRates));
+                            EXPECT_EGL_ERROR(EGL_BAD_PARAMETER);
+                        }
+                    }
+                    else
+                    {
+                        EXPECT_EGL_FALSE(result);
+                        EXPECT_EGL_ERROR(EGL_BAD_ACCESS);
+                    }
+                }
+
+                EXPECT_EGL_TRUE(eglReleaseThread());
+            });
+        }
+
+        start.store(true, std::memory_order_release);
+        for (std::thread &thread : threads)
+        {
+            thread.join();
+        }
+    }
+
+    // Phase 2: race eglQuerySupportedCompressionRatesEXT against eglInitialize() and
+    // eglTerminate().
+    constexpr int kRaceIterations = 2;
+    constexpr int kWorkerLoops    = 16;
+    constexpr int kTriggerAtLoop  = 4;
+
+    for (int iter = 0; iter < kRaceIterations; ++iter)
+    {
+        if (iter > 0)
+        {
+            ASSERT_EGL_TRUE(eglInitialize(mDisplay, nullptr, nullptr));
+            mConfig = chooseCompressionConfig();
+            ASSERT_NE(mConfig, nullptr);
+            if (extensionSupported)
+            {
+                EXPECT_EGL_TRUE(eglQuerySupportedCompressionRatesEXT(
+                    mDisplay, mConfig, nullptr, expectedRates.data(),
+                    static_cast<EGLint>(kMaxRates), &expectedNumRates));
+                ASSERT_EGL_SUCCESS();
+            }
+        }
+
+        std::atomic<bool> start(false);
+        std::atomic<int> readyWorkers(0);
+        std::vector<std::thread> threads;
+        threads.reserve(kNumThreads);
+
+        for (int t = 0; t < kNumThreads; ++t)
+        {
+            threads.emplace_back([&]() {
+                std::array<EGLint, kMaxRates> rates{};
+                while (!start.load(std::memory_order_acquire))
+                {
+                    std::this_thread::yield();
+                }
+
+                for (int i = 0; i < kWorkerLoops; ++i)
+                {
+                    if (i == kTriggerAtLoop)
+                    {
+                        readyWorkers.fetch_add(1, std::memory_order_release);
+                    }
+
+                    EGLint numRates   = -1;
+                    EGLBoolean result = eglQuerySupportedCompressionRatesEXT(
+                        mDisplay, mConfig, nullptr, rates.data(), static_cast<EGLint>(kMaxRates),
+                        &numRates);
+                    EGLint err = eglGetError();
+                    if (extensionSupported)
+                    {
+                        if (result == EGL_TRUE)
+                        {
+                            EXPECT_EQ(err, EGL_SUCCESS);
+                            EXPECT_EQ(numRates, expectedNumRates);
+                        }
+                        else
+                        {
+                            EXPECT_EQ(err, EGL_NOT_INITIALIZED);
+                        }
+                    }
+                    else
+                    {
+                        EXPECT_EGL_FALSE(result);
+                        EXPECT_TRUE(err == EGL_BAD_ACCESS || err == EGL_NOT_INITIALIZED);
+                    }
+                }
+
+                EXPECT_EGL_TRUE(eglReleaseThread());
+            });
+        }
+
+        start.store(true, std::memory_order_release);
+
+        // Redundant eglInitialize() while workers are querying.
+        EXPECT_EGL_TRUE(eglInitialize(mDisplay, nullptr, nullptr));
+
+        while (readyWorkers.load(std::memory_order_acquire) < kNumThreads)
+        {
+            std::this_thread::yield();
+        }
+
+        EXPECT_EGL_TRUE(eglTerminate(mDisplay));
+
+        for (std::thread &thread : threads)
+        {
+            thread.join();
+        }
+    }
+
+    // The display was already terminated by the last iteration of the loop above, so clear
+    // mDisplay to skip the redundant cleanup in testTearDown().
+    mDisplay = EGL_NO_DISPLAY;
+}
+
 // Test the validation errors for eglSetDamageRegionKHR
 TEST_P(EGLSurfaceTest, SetDamageRegionNegativeValidation)
 {
@@ -4996,7 +5213,7 @@ TEST_P(EGLSurfaceTest, ClearThenPreserve)
 void EGLSurfaceTest::runPreserveWithSwapIntervalTest(EGLint swapInterval)
 {
     // Necessary for some platforms (NVIDIA on Linux) if there is no per-frame window size query.
-    setWindowVisible(mOSWindow, true);
+    setWindowVisible(mOSWindow, shouldShowWindow());
 
     initializeDisplay();
 
@@ -5086,7 +5303,7 @@ TEST_P(EGLSurfaceTest, PreserveThenResize)
     constexpr std::array<int, kSizeCount> kHeights{64, 499, 200};
 
     // Necessary for some platforms (NVIDIA on Linux) if there is no per-frame window size query.
-    setWindowVisible(mOSWindow, true);
+    setWindowVisible(mOSWindow, shouldShowWindow());
 
     initializeDisplay();
 
@@ -5185,7 +5402,7 @@ TEST_P(EGLSurfaceTest, PreserveThenResize)
 TEST_P(EGLSurfaceTest, CreatePlatformWindowSurface)
 {
     // Necessary for some platforms (NVIDIA on Linux) if there is no per-frame window size query.
-    setWindowVisible(mOSWindow, true);
+    setWindowVisible(mOSWindow, shouldShowWindow());
 
     initializeDisplay();
 
@@ -5206,7 +5423,7 @@ TEST_P(EGLSurfaceTest, CreatePlatformWindowSurface)
 TEST_P(EGLSurfaceTest, CreatePlatformWindowSurfaceEXT)
 {
     // Necessary for some platforms (NVIDIA on Linux) if there is no per-frame window size query.
-    setWindowVisible(mOSWindow, true);
+    setWindowVisible(mOSWindow, shouldShowWindow());
 
     initializeDisplay();
 
@@ -5244,6 +5461,8 @@ ANGLE_INSTANTIATE_TEST(EGLSurfaceTest,
                        WithNoFixture(ES3_D3D11()),
                        WithNoFixture(ES2_METAL()),
                        WithNoFixture(ES3_METAL()),
+                       WithNoFixture(ES2_WEBGPU()),
+                       WithNoFixture(ES3_WEBGPU()),
                        WithNoFixture(ES2_OPENGL()),
                        WithNoFixture(ES3_OPENGL()),
                        WithNoFixture(ES2_OPENGLES()),

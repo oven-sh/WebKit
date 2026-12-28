@@ -43,10 +43,18 @@ NS_SWIFT_UI_ACTOR
 - (instancetype)initWithView:(WKWebView *)view;
 
 - (void)addTextSelectionManager;
+- (void)invalidate;
 
 - (void)selectionDidChange;
 
 - (void)reextendSelectionForAutoscrollIfNeeded;
+
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+- (void)viewportChangeDidBegin;
+- (void)viewportChangeDidEnd;
+
+- (void)mainFrameDidCommitLoad;
+#endif
 
 @end
 
@@ -55,15 +63,28 @@ NS_SWIFT_UI_ACTOR
 @property (nonatomic, readonly) NSRect insertionCursorRect;
 @property (nonatomic, readonly) BOOL selectionIsInsertionPoint;
 
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+@property (nonatomic, readonly) NSRect selectionStartCaretRect;
+@property (nonatomic, readonly) NSRect selectionEndCaretRect;
+@property (nonatomic, readonly) NSInteger selectionLineOrientation;
+@property (nonatomic, readonly) NSRect selectionHandlesVisibleRect;
+@property (nonatomic, readonly) NSRect selectionFirstLineRect;
+#endif
+
 - (BOOL)isTextSelectedAtPoint:(NSPoint)point;
 - (void)showContextMenuAtPoint:(NSPoint)point;
 
-- (void)dragSelectionWithGesture:(NSGestureRecognizer *)gesture completionHandler:(void(^)(NSDraggingSession *))completionHandler;
+- (void)dragSelectionWithGesture:(NSGestureRecognizer *)gesture completionHandler:(void(^)(NSDraggingSession * _Nullable))completionHandler;
+- (void)contextMenuForDragAtPoint:(NSPoint)point completionHandler:(void(^)(NSMenu * _Nullable))completionHandler;
 
 - (void)beginRangeSelectionAtPoint:(NSPoint)point withGranularity:(NSTextSelectionGranularity)granularity;
 - (void)beginRangeSelectionAtPoint:(NSPoint)point withGranularity:(NSTextSelectionGranularity)granularity modifiers:(NSEventModifierFlags)flags;
 - (void)continueRangeSelectionAtPoint:(NSPoint)point;
 - (void)endRangeSelectionAtPoint:(NSPoint)point;
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+- (void)endRangeSelectionAtPoint:(NSPoint)point completionHandler:(void(^)(BOOL selectionChanged))completionHandler NS_SWIFT_DISABLE_ASYNC;
+- (void)beginRangeSelectionAdjustmentWithBaseIsStart:(BOOL)baseIsStart;
+#endif
 
 - (void)moveInsertionCursorToPoint:(NSPoint)point placeAtWordBoundary:(BOOL)wordBoundary completionHandler:(void(^)(BOOL))completionHandler;
 

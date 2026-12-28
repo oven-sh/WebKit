@@ -54,6 +54,7 @@
 #include <pal/text/TextEncoding.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/URL.h>
+#include <wtf/URLEscapeSequences.h>
 #include <wtf/WindowsExtras.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/MakeString.h>
@@ -467,7 +468,7 @@ void Pasteboard::writeString(const String& type, const String& data)
     ClipboardDataType winType = clipboardTypeFromMIMEType(type);
 
     if (winType == ClipboardDataTypeURL) {
-        WebCore::writeURL(m_writableDataObject.get(), URL { data }, String(), false, true);
+        WebCore::writeURL(m_writableDataObject.get(), URL { data.impl() }, String(), false, true);
         return;
     }
 
@@ -629,7 +630,7 @@ static String fileSystemPathFromURLOrTitle(const String& urlString, const String
     }
 
     if (!wcslen(wcharFrom(fsPathBuffer.data()))) {
-        URL url { urlString };
+        URL url { urlString.impl() };
         usedURL = true;
         // The filename for any content based drag or file url should be the last element of 
         // the path. If we can't find it, or we're coming up with the name for a link
@@ -712,7 +713,7 @@ void Pasteboard::writeURLToDataObject(const URL& kurl, const String& titleStr)
 
     String fsPath = fileSystemPathFromURLOrTitle(url, titleStr, ".URL"_s, true);
     auto contentString = makeString("[InternetShortcut]\r\nURL="_s, url, "\r\n"_s);
-    auto content = contentString.latin1();
+    auto content = makeLatin1CString(contentString);
 
     if (fsPath.length() <= 0)
         return;
@@ -982,7 +983,7 @@ static HGLOBAL createGlobalHDropContent(const URL& url, String& fileName, Fragme
     WCHAR filePath[MAX_PATH];
 
     if (url.protocolIsFile()) {
-        String localPath = PAL::decodeURLEscapeSequences(url.path());
+        String localPath = decodeURLEscapeSequences(url.path());
         // windows does not enjoy a leading slash on paths
         if (localPath[0] == '/')
             localPath = localPath.substring(1);

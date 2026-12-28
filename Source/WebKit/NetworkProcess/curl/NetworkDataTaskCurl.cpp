@@ -46,8 +46,8 @@
 #include <WebCore/SharedBuffer.h>
 #include <WebCore/ShouldRelaxThirdPartyCookieBlocking.h>
 #include <WebCore/TimingAllowOrigin.h>
-#include <pal/text/TextEncoding.h>
 #include <wtf/FileSystem.h>
+#include <wtf/URLEscapeSequences.h>
 
 namespace WebKit {
 
@@ -62,8 +62,8 @@ NetworkDataTaskCurl::NetworkDataTaskCurl(NetworkSession& session, NetworkDataTas
     auto request = parameters.request;
     auto url = request.url();
     if (m_storedCredentialsPolicy == StoredCredentialsPolicy::Use && url.protocolIsInHTTPFamily()) {
-        m_user = url.user();
-        m_password = url.password();
+        m_user = url.decodedUsername();
+        m_password = url.decodedPassword();
         request.removeCredentials();
         url = request.url();
 
@@ -307,7 +307,7 @@ void NetworkDataTaskCurl::invokeDidReceiveResponse()
             invalidateAndCancel();
             break;
         case PolicyAction::Download: {
-            m_downloadDestinationFile = FileSystem::openFile(m_pendingDownloadLocation, FileSystem::FileOpenMode::Truncate, FileSystem::FileAccessPermission::All, { }, !m_allowOverwriteDownload);
+            m_downloadDestinationFile = FileSystem::openFile(m_pendingDownloadLocation.impl(), FileSystem::FileOpenMode::Truncate, FileSystem::FileAccessPermission::All, { }, !m_allowOverwriteDownload);
             if (!m_downloadDestinationFile) {
                 if (m_client)
                     m_client->didCompleteWithError(ResourceError(CURLE_WRITE_ERROR, m_response.url()));
@@ -339,7 +339,7 @@ void NetworkDataTaskCurl::willPerformHTTPRedirection()
         return;
     }
 
-    URL redirectedURL = URL(m_response.url(), m_response.httpHeaderField(HTTPHeaderName::Location));
+    URL redirectedURL = URL(m_response.url(), m_response.httpHeaderField(HTTPHeaderName::Location).impl());
     if (redirectedURL.protocolIsFile()) {
         m_client->didCompleteWithError(ResourceError(CURLE_FILE_COULDNT_READ_FILE, m_response.url()));
         return;
@@ -368,8 +368,8 @@ void NetworkDataTaskCurl::willPerformHTTPRedirection()
 
     bool didChangeCredential = false;
     const auto& url = request.url();
-    m_user = url.user();
-    m_password = url.password();
+    m_user = url.decodedUsername();
+    m_password = url.decodedPassword();
     m_lastHTTPMethod = request.httpMethod();
     request.removeCredentials();
 
@@ -620,14 +620,14 @@ String NetworkDataTaskCurl::suggestedFilename() const
     if (!suggestedFilename.isEmpty())
         return suggestedFilename;
 
-    return PAL::decodeURLEscapeSequences(m_response.url().lastPathComponent());
+    return decodeURLEscapeSequences(m_response.url().lastPathComponent());
 }
 
 void NetworkDataTaskCurl::deleteDownloadFile()
 {
     if (m_downloadDestinationFile) {
         m_downloadDestinationFile = { };
-        FileSystem::deleteFile(m_pendingDownloadLocation);
+        FileSystem::deleteFile(m_pendingDownloadLocation.impl());
     }
 }
 

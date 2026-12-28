@@ -328,7 +328,7 @@ void PageClientImpl::setDocumentPictureInPictureWindowFrame(const WebCore::Float
 
 void PageClientImpl::scrollingCoordinatorWasCreated()
 {
-    m_impl->scrollingCoordinatorWasCreated();
+    protect(m_impl)->scrollingCoordinatorWasCreated();
 }
 
 void PageClientImpl::didRelaunchProcess()
@@ -356,6 +356,7 @@ void PageClientImpl::didCommitLoadForMainFrame(const String&, bool)
 #if HAVE(APPKIT_GESTURES_SUPPORT)
     impl->invalidateCachedPositionInformation();
 #endif
+    impl->mainFrameDidCommitLoad();
 #if ENABLE(WRITING_TOOLS)
     impl->hideTextAnimationView();
 #endif
@@ -915,6 +916,18 @@ bool PageClientImpl::everMagnifiedDuringCurrentGesture() const
 #else
     return false;
 #endif
+}
+
+void PageClientImpl::frameInspectorHighlightsDidChange()
+{
+    if (CheckedPtr impl { m_impl })
+        impl->frameInspectorHighlightsDidChange();
+}
+
+void PageClientImpl::frameInspectorHighlightPageGeometryMayHaveChanged()
+{
+    if (CheckedPtr impl { m_impl })
+        impl->frameInspectorHighlightPageGeometryMayHaveChanged();
 }
 
 #if ENABLE(FULLSCREEN_API)

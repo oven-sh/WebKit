@@ -84,7 +84,7 @@ public:
     // Do cleanup while layer->backing() is still valid.
     void willBeDestroyed(OptionSet<UpdateBackingSharingFlags>);
 
-    RenderLayer& owningLayer() const { return m_owningLayer; }
+    RenderLayer& owningLayer() const { return *m_owningLayer; }
 
     // Included layers are non-z-order descendant layers that are painted into this backing.
     const InlineWeakKeyListHashSet<RenderLayer>& backingSharingLayers() const LIFETIME_BOUND { return m_backingSharingLayers; }
@@ -131,6 +131,10 @@ public:
     GraphicsLayer* viewportClippingOrAnchorLayer() const LIFETIME_BOUND { return m_viewportClippingLayer.get() ?: viewportAnchorLayer(); }
 
     GraphicsLayer* foregroundLayer() const LIFETIME_BOUND { return m_foregroundLayer.get(); }
+#if ENABLE(SPATIAL_PORTAL)
+    GraphicsLayer* portalSelectionLayer() const LIFETIME_BOUND { return m_portalSelectionLayer.get(); }
+    GraphicsLayer* portalSelectionMaskLayer() const LIFETIME_BOUND { return m_portalSelectionMaskLayer.get(); }
+#endif
     GraphicsLayer* backgroundLayer() const LIFETIME_BOUND { return m_backgroundLayer.get(); }
     bool backgroundLayerPaintsFixedRootBackground() const { return m_backgroundLayerPaintsFixedRootBackground; }
 
@@ -292,6 +296,9 @@ public:
     bool shouldTemporarilyRetainTileCohorts(const GraphicsLayer*) const override;
     bool useGiantTiles() const override;
     bool cssUnprefixedBackdropFilterEnabled() const override;
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+    bool prefersSpatialSceneLayer() const override;
+#endif
     void logFilledVisibleFreshTile(unsigned) override;
     bool needsPixelAligment() const override { return !m_isMainFrameRenderViewLayer; }
 
@@ -300,7 +307,8 @@ public:
     LayoutSize subpixelOffsetFromRenderer() const { return m_subpixelOffsetFromRenderer; }
 
 #if ENABLE(SPATIAL_PORTAL)
-    SpatialPortalController* hostingSpatialPortalController() const;
+    CheckedPtr<SpatialPortalController> hostingSpatialPortalController() const;
+    SpatialPortalController* promotedChildPortalController() const;
     void updateIsHostedInSpatialPortalScene();
 #endif
 
@@ -330,6 +338,12 @@ public:
     GraphicsLayer* layerForVerticalScrollbar() const LIFETIME_BOUND { return m_layerForVerticalScrollbar.get(); }
     GraphicsLayer* layerForScrollCorner() const LIFETIME_BOUND { return m_layerForScrollCorner.get(); }
     GraphicsLayer* overflowControlsContainer() const LIFETIME_BOUND { return m_overflowControlsContainer.get(); }
+
+    // Draws this layer outside the scroll container of its compositing ancestor, when its containing block is outside of it.
+    GraphicsLayer* clipEscapeLayer() const LIFETIME_BOUND { return m_clipEscapeLayer.get(); }
+    void updateClipEscapeLayer(bool needsClipEscapeLayer);
+    // For a scroller, the clip escape layers of descendants that escape its scroll container.
+    void setClipEscapeLayers(Vector<Ref<GraphicsLayer>>&&);
 
     GraphicsLayer* layerForContents() const;
 
@@ -369,9 +383,10 @@ private:
     
     Ref<GraphicsLayer> createGraphicsLayer(const String&, GraphicsLayerType = GraphicsLayerType::Normal);
 
-    RenderLayerModelObject& renderer() const { return m_owningLayer.renderer(); }
-    RenderBox* renderBox() const { return m_owningLayer.renderBox(); }
-    RenderLayerCompositor& compositor() const { return m_owningLayer.compositor(); }
+    RenderLayerModelObject& renderer() const { return m_owningLayer->renderer(); }
+    RenderBox* renderBox() const { return m_owningLayer->renderBox(); }
+    // The owning layer owns this backing, so it outlives it.
+    RenderLayerCompositor& compositor() const { SUPPRESS_UNCHECKED_ARG SUPPRESS_UNCOUNTED_ARG return m_owningLayer->compositor(); }
 
     void updateInternalHierarchy();
     bool updateViewportConstrainedSublayers(ViewportConstrainedSublayers);
@@ -390,8 +405,8 @@ private:
     template<typename Function> void forEachSVGSegmentLayer(NOESCAPE const Function& function) const
     {
         for (auto& segment : m_svgPaintOrderSegments) {
-            if (segment.graphicsLayer)
-                function(*segment.graphicsLayer);
+            if (RefPtr graphicsLayer = segment.graphicsLayer)
+                function(*graphicsLayer);
         }
     }
     FloatRect computeSVGSegmentBounds(const SVGPaintOrderSegment&);
@@ -402,6 +417,9 @@ private:
 
 #if ENABLE(MODEL_PROCESS)
     bool updateContentsContainmentLayer();
+#endif
+#if ENABLE(SPATIAL_PORTAL)
+    bool updatePortalSelectionLayers(bool needsPortalSelectionLayers);
 #endif
     bool updateMaskingLayer(bool hasMask, bool hasClipPath);
     void updateReflectionLayer();
@@ -429,7 +447,6 @@ private:
     void setBackgroundLayerPaintsFixedRootBackground(bool);
 
     NODELETE LayoutSize contentOffsetInCompositingLayer() const;
-    LayoutSize offsetRelativeToRendererOriginForDescendantLayers() const;
     
     void ensureClippingStackLayers(LayerAncestorClippingStack&);
     void removeClippingStackLayers(LayerAncestorClippingStack&);
@@ -442,7 +459,6 @@ private:
 #if ENABLE(SPATIAL_PORTAL)
     void configureSpatialPortalLayer(SpatialPortalController&);
     void updatePortalPromotedChildren(SpatialPortalController&);
-    SpatialPortalController* promotedChildPortalController() const;
 #endif
     void updateTransform(const Style::ComputedStyle&);
     void updateChildrenTransformAndAnchorPoint(const LayoutRect& primaryGraphicsLayerRect, LayoutSize offsetFromParentGraphicsLayer);
@@ -464,8 +480,6 @@ private:
     NODELETE float compositingOpacity(float rendererOpacity) const;
     Color rendererBackgroundColor() const;
 
-    bool isMainFrameRenderViewLayer() const;
-    
     bool paintsBoxDecorations() const;
     void determinePaintsContent(RenderLayer::PaintedContentRequest&) const;
 
@@ -506,9 +520,6 @@ private:
     
     void paintDebugOverlays(const GraphicsLayer*, GraphicsContext&);
 
-    NODELETE static CSSPropertyID graphicsLayerToCSSProperty(AnimatedProperty);
-    NODELETE static AnimatedProperty cssToGraphicsLayerProperty(CSSPropertyID);
-
     bool canIssueSetNeedsDisplay() const { return !paintsIntoWindow() && !paintsIntoCompositedAncestor(); }
     NODELETE float pixelSnappingScaleFactor() const;
     LayoutRect computeParentGraphicsLayerRect(const RenderLayer* compositedAncestor) const;
@@ -518,7 +529,7 @@ private:
 
     void setNeedsFixedContainerEdgesUpdateIfNeeded();
 
-    RenderLayer& m_owningLayer;
+    InlineWeakPtr<RenderLayer> m_owningLayer;
     
     // A list other layers that paint into this backing store, later than m_owningLayer in paint order.
     InlineWeakKeyListHashSet<RenderLayer> m_backingSharingLayers;
@@ -529,6 +540,10 @@ private:
     RefPtr<GraphicsLayer> m_contentsContainmentLayer; // Only used if we have a background layer; takes the transform.
     RefPtr<GraphicsLayer> m_graphicsLayer;
     RefPtr<GraphicsLayer> m_foregroundLayer; // Only used in cases where we need to draw the foreground separately.
+#if ENABLE(SPATIAL_PORTAL)
+    RefPtr<GraphicsLayer> m_portalSelectionLayer;
+    RefPtr<GraphicsLayer> m_portalSelectionMaskLayer;
+#endif
 
     // A composited SVG child splits its container's DOM-order paint list (childrenInDOMOrderForSVG) at its
     // index. Non-composited content painting after a composited child goes into a single overlay
@@ -563,6 +578,8 @@ private:
 
     RefPtr<GraphicsLayer> m_scrollContainerLayer; // Only used if the layer is using composited scrolling.
     RefPtr<GraphicsLayer> m_scrolledContentsLayer; // Only used if the layer is using composited scrolling.
+    RefPtr<GraphicsLayer> m_clipEscapeLayer;
+    RefPtr<GraphicsLayer> m_clipEscapeLayersContainer;
 
     LayoutRect m_compositedBounds;
     LayoutSize m_subpixelOffsetFromRenderer; // This is the subpixel distance between the primary graphics layer and the associated renderer's bounds.

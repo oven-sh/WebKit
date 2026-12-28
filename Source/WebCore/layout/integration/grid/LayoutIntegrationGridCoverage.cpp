@@ -30,11 +30,13 @@
 #include "Document.h"
 #include "RenderChildIterator.h"
 #include "RenderDescendantIterator.h"
+#include "RenderElementInlines.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderGrid.h"
 #include "RenderText.h"
 #include "RenderView.h"
 #include "Settings.h"
+#include "UsedStyle.h"
 #include <pal/Logging.h>
 #include <wtf/text/TextStream.h>
 
@@ -55,7 +57,6 @@ enum class GridAvoidanceReason : uint8_t {
     GridItemIsSubgrid,
     GridIsEmpty,
     GridHasGridTemplateAreas,
-    GridHasColumnAutoFlow,
     GridHasNonFixedGaps,
     GridIsOutOfFlow,
     GridHasSizeOrInlineSizeContainment,
@@ -75,7 +76,6 @@ enum class GridAvoidanceReason : uint8_t {
     GridItemHasUnsupportedInlineAxisAlignment,
     GridItemHasUnsupportedBlockAxisAlignment,
     GridItemHasNonVisibleOverflow,
-    GridItemHasContainsSize,
     GridItemNeedsSecondColumnSizingPass,
     RelativeGridItemHasPercentageInset,
 
@@ -270,11 +270,42 @@ static bool hasUnsupportedGridTrackListEntry(const Style::GridTrackList& trackLi
     });
 }
 
+static bool isSupportedContentAlignment(const StyleContentAlignmentData& usedContentAlignment, LogicalBoxAxis axis)
+{
+    switch (usedContentAlignment.distribution()) {
+    case ContentDistribution::Default:
+    case ContentDistribution::Stretch:
+        break;
+    case ContentDistribution::SpaceBetween:
+    case ContentDistribution::SpaceAround:
+    case ContentDistribution::SpaceEvenly:
+        return false;
+    }
+
+    switch (usedContentAlignment.position()) {
+    case ContentPosition::Normal:
+    case ContentPosition::Start:
+    case ContentPosition::FlexStart:
+        return true;
+    case ContentPosition::Left:
+        return axis == LogicalBoxAxis::Inline;
+    case ContentPosition::Baseline:
+    case ContentPosition::LastBaseline:
+    case ContentPosition::Center:
+    case ContentPosition::End:
+    case ContentPosition::FlexEnd:
+    case ContentPosition::Right:
+        return false;
+    }
+    ASSERT_NOT_REACHED();
+    return false;
+}
+
 static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& renderGrid, ReasonCollectionMode reasonCollectionMode)
 {
     auto reasons = EnumSet<GridAvoidanceReason> { };
 
-    if (!renderGrid.document().settings().gridFormattingContextIntegrationEnabled())
+    if (!renderGrid.pageSettings().gridFormattingContextIntegrationEnabled)
         ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridFormattingContextIntegrationDisabled, reasons, reasonCollectionMode);
 
     CheckedRef renderGridStyle = renderGrid.style();
@@ -298,12 +329,6 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
 
     if (!renderGrid.firstInFlowChild())
         ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridIsEmpty, reasons, reasonCollectionMode);
-
-    // GFC currently supports grid-auto-flow: row and row dense
-    // Column auto-flow is not yet supported
-    auto gridAutoFlow = renderGridStyle->gridAutoFlow();
-    if (gridAutoFlow.isColumn())
-        ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridHasColumnAutoFlow, reasons, reasonCollectionMode);
 
     // Check for non-fixed gaps. GFC currently only supports fixed-length gaps.
     if (!renderGridStyle->rowGap().isNormal()) {
@@ -336,10 +361,10 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
     if (renderGrid.shouldApplySizeOrInlineSizeContainment())
         ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridHasSizeOrInlineSizeContainment, reasons, reasonCollectionMode);
 
-    if (!renderGridStyle->justifyContent().isNormal())
+    if (!isSupportedContentAlignment(renderGrid.usedStyle().justifyContent(), LogicalBoxAxis::Inline))
         ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridHasUnsupportedJustifyContent, reasons, reasonCollectionMode);
 
-    if (!renderGridStyle->alignContent().isNormal())
+    if (!isSupportedContentAlignment(renderGrid.usedStyle().alignContent(), LogicalBoxAxis::Block))
         ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridHasUnsupportedAlignContent, reasons, reasonCollectionMode);
 
     // GFC cannot yet resolve intrinsic (min-content/max-content/fit-content) sizing on the grid container itself,
@@ -483,7 +508,7 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
         // its containing block, which for a grid item is its grid area. GFC does not yet set the
         // grid-area size on the item, so such percentages would incorrectly resolve against the
         // grid container's content box. Keep these items on the legacy path.
-        if (gridItemStyle->position() == PositionType::Relative || gridItemStyle->position() == PositionType::Sticky) {
+        if (gridItemStyle->position() == Style::PositionType::Relative || gridItemStyle->position() == Style::PositionType::Sticky) {
             auto hasPercentageInsetOffset = gridItemStyle->insetBox().anyOf([](const Style::InsetEdge& insetEdge) {
                 return insetEdge.isPercentOrCalculated();
             });
@@ -496,9 +521,6 @@ static EnumSet<GridAvoidanceReason> gridLayoutAvoidanceReason(const RenderGrid& 
 
         if (!gridItemStyle->isOverflowVisible())
             ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasNonVisibleOverflow, reasons, reasonCollectionMode);
-
-        if (gridItemStyle->usedContain().contains(Style::ContainValue::Size))
-            ADD_REASON_AND_RETURN_IF_NEEDED(GridAvoidanceReason::GridItemHasContainsSize, reasons, reasonCollectionMode);
 
         auto gridItemIsStretchedInBlockAxis = [&] {
             return gridItemHeight.isAuto() && usedAlignSelf.isStretchy(ItemPosition::Stretch);
@@ -588,9 +610,6 @@ static void printReason(GridAvoidanceReason reason, TextStream& stream)
     case GridAvoidanceReason::GridHasGridTemplateAreas:
         stream << "grid has grid-template-areas";
         break;
-    case GridAvoidanceReason::GridHasColumnAutoFlow:
-        stream << "grid has column auto-flow";
-        break;
     case GridAvoidanceReason::GridHasNonFixedGaps:
         stream << "grid has non-fixed gaps";
         break;
@@ -641,9 +660,6 @@ static void printReason(GridAvoidanceReason reason, TextStream& stream)
         break;
     case GridAvoidanceReason::GridItemHasNonVisibleOverflow:
         stream << "grid item has non-visible overflow";
-        break;
-    case GridAvoidanceReason::GridItemHasContainsSize:
-        stream << "grid item has contains: size";
         break;
     case GridAvoidanceReason::GridItemNeedsSecondColumnSizingPass:
         stream << "grid item needs second column sizing support";
@@ -719,7 +735,7 @@ static void printLegacyGridReasons()
         stream << "\n";
     }
     stream << "---------------------------------------------------\n";
-    SAFE_WTFLOGALWAYS("%s", makeUTF8CString(stream.release()));
+    SAFE_WTFLOGALWAYS("%s", stream.release());
 }
 #endif
 

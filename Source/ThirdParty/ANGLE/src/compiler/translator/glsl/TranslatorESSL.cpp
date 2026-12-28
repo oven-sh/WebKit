@@ -17,6 +17,9 @@
 #include "compiler/translator/tree_ops/MonomorphizeUnsupportedFunctions.h"
 #include "compiler/translator/tree_ops/RecordConstantPrecision.h"
 #include "compiler/translator/tree_ops/RemoveDynamicIndexing.h"
+#include "compiler/translator/tree_ops/RewriteArrayOfArrayOfOpaqueUniforms.h"
+#include "compiler/translator/tree_ops/RewriteStructSamplers.h"
+#include "compiler/translator/tree_ops/glsl/EmitWhileAsForWithLatch.h"
 #include "compiler/translator/tree_ops/glsl/WrapStructConstructors.h"
 #include "compiler/translator/tree_util/FindSymbolNode.h"
 #include "compiler/translator/tree_util/ReplaceClipCullDistanceVariable.h"
@@ -55,8 +58,8 @@ bool EmulateClipOrigin(TCompiler *compiler, TIntermBlock *root, TSymbolTable *sy
 
 }  // namespace
 
-TranslatorESSL::TranslatorESSL(sh::GLenum type, ShShaderSpec spec)
-    : TCompiler(type, spec, SH_ESSL_OUTPUT)
+TranslatorESSL::TranslatorESSL(sh::GLenum type, ShShaderSpec spec, ShShaderOutput output)
+    : TCompiler(type, spec, output)
 {}
 
 bool TranslatorESSL::translate(TIntermBlock *root,
@@ -66,25 +69,19 @@ bool TranslatorESSL::translate(TIntermBlock *root,
     TInfoSinkBase &sink = getInfoSink().obj;
 
     int shaderVer = getShaderVersion();  // Frontend shader version.
-    if (shaderVer == 300)
+    if (shaderVer >= 300)
     {
-        // Although ANGLE supports all these extensions with ESSL 3.00,
-        // some drivers may support the required functionality only
-        // with ESSL 3.10.
-        //
-        // When PLS is implemented with shader images, ESSL 3.10 output is required.
-        const bool hasExtensionsThatMayRequireES31 =
-            getResources().EXT_clip_cull_distance || getResources().ANGLE_clip_cull_distance ||
-            getResources().NV_shader_noperspective_interpolation ||
-            getResources().OES_shader_multisample_interpolation ||
-            getResources().ANGLE_texture_multisample ||
-            getResources().OES_texture_storage_multisample_2d_array ||
-            (getResources().ANGLE_shader_pixel_local_storage &&
-             compileOptions.pls.type == ShPixelLocalStorageType::ImageLoadStore);
-
-        if (hasExtensionsThatMayRequireES31)
+        switch (getOutputType())
         {
-            shaderVer = 310;
+            case SH_ESSL_320_OUTPUT:
+                shaderVer = std::max(shaderVer, 320);
+                break;
+            case SH_ESSL_310_OUTPUT:
+                shaderVer = std::max(shaderVer, 310);
+                break;
+            case SH_ESSL_300_OUTPUT:
+            default:
+                break;
         }
     }
     if (shaderVer > 100)
@@ -121,9 +118,36 @@ bool TranslatorESSL::translate(TIntermBlock *root,
 
         // anglebug.com/42265954: The ESSL spec has a bug with images as function arguments. The
         // recommended workaround is to inline functions that accept image arguments.
-        if (shaderVer >= 310 && !MonomorphizeUnsupportedFunctions(
-                                    this, root, &getSymbolTable(),
-                                    UnsupportedFunctionArgsBitSet{UnsupportedFunctionArgs::Image}))
+        //
+        // Additionally, some drivers don't handle structs with samplers passed to functions
+        // correctly.  RewriteStructSamplers and RewriteArrayOfArrayOfOpaqueUniforms also require
+        // that such structs, arrays of arrays of opaque uniforms and atomic counters are not
+        // passed to functions.
+        UnsupportedFunctionArgsBitSet monomorphizeFlags{
+            UnsupportedFunctionArgs::StructContainingSamplers,
+            UnsupportedFunctionArgs::ArrayOfArrayOfSamplerOrImage,
+            UnsupportedFunctionArgs::AtomicCounter};
+        if (shaderVer >= 310)
+        {
+            monomorphizeFlags.set(UnsupportedFunctionArgs::Image);
+        }
+        if (!MonomorphizeUnsupportedFunctions(this, root, &getSymbolTable(), monomorphizeFlags))
+        {
+            return false;
+        }
+
+        // Extract samplers out of structs to avoid driver bugs with samplers in structs.  The
+        // extracted samplers are named after a hash of their path, so that the same uniform has
+        // the same name in every shader stage.
+        if (!RewriteStructSamplers(this, root, &getSymbolTable(), ExtractedSamplerNaming::Path))
+        {
+            return false;
+        }
+
+        // Flatten the arrays of arrays of opaque uniforms, which may have been produced by
+        // RewriteStructSamplers for samplers in arrays of structs and are not supported by ESSL
+        // 1.00 and 3.00.
+        if (!RewriteArrayOfArrayOfOpaqueUniforms(this, root, &getSymbolTable()))
         {
             return false;
         }
@@ -135,6 +159,24 @@ bool TranslatorESSL::translate(TIntermBlock *root,
         {
             return false;
         }
+    }
+
+    if (compileOptions.emitWhileAsForWithLatch)
+    {
+        if (!EmitWhileAsForWithLatch(this, root))
+        {
+            return false;
+        }
+    }
+
+    // TOutputESSL outputs every precision qualifier as highp with ignorePrecisionQualifiers.  Make
+    // the default precisions highp as well, so that anything still relying on them (such as
+    // expressions without any precision-qualified operand) is evaluated at highp too.  Like the
+    // rest of the translator, this assumes highp support in fragment shaders.
+    if (compileOptions.ignorePrecisionQualifiers)
+    {
+        sink << "precision highp float;\n";
+        sink << "precision highp int;\n";
     }
 
     // Write emulated built-in functions if needed.
@@ -243,6 +285,7 @@ bool TranslatorESSL::translate(TIntermBlock *root,
     TOutputESSL outputESSL(this, sink, compileOptions);
 
     root->traverse(&outputESSL);
+    outputESSL.finalize();
 
     return true;
 }
@@ -272,12 +315,7 @@ void TranslatorESSL::writeExtensionBehavior(const ShCompileOptions &compileOptio
         {
             const bool isMultiview = (iter->first == TExtension::OVR_multiview) ||
                                      (iter->first == TExtension::OVR_multiview2);
-            if (getResources().NV_draw_buffers && iter->first == TExtension::EXT_draw_buffers)
-            {
-                sink << "#extension GL_NV_draw_buffers : " << GetBehaviorString(iter->second)
-                     << "\n";
-            }
-            else if (isMultiview)
+            if (isMultiview)
             {
                 // Only either OVR_multiview OR OVR_multiview2 should be emitted.
                 if ((iter->first != TExtension::OVR_multiview) ||
@@ -348,7 +386,9 @@ void TranslatorESSL::writeExtensionBehavior(const ShCompileOptions &compileOptio
             }
             else if (iter->first == TExtension::ANGLE_texture_multisample)
             {
-                // Don't emit anything. This functionality is core in ESSL 3.10.
+                // The ANGLE extension includes both 2D and 2D array textures.
+                sink << "#extension GL_OES_texture_storage_multisample_2d_array : "
+                     << GetBehaviorString(iter->second) << "\n";
                 continue;
             }
             else

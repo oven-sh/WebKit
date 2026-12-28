@@ -147,7 +147,7 @@ static std::optional<String> stringMember(const JSON::Object& object, const Stri
     RefPtr value = object.getValue(name);
     if (!value)
         return std::nullopt;
-    auto string = value->asString();
+    String string = value->asString();
     if (string.isNull())
         isInvalid = true;
     return string;
@@ -187,7 +187,7 @@ static Inspector::Protocol::ErrorStringOr<Vector<uint8_t>> deserializeProtocolBy
     auto type = Inspector::Protocol::WebDriverBidiHelpers::parseEnumValueFromString<BytesValueType>(object->getString("type"_s));
     SYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!type, InvalidParameter);
 
-    auto value = object->getString("value"_s);
+    String value = object->getString("value"_s);
     SYNC_FAIL_WITH_PREDEFINED_ERROR_IF(value.isNull(), InvalidParameter);
 
     switch (*type) {
@@ -305,7 +305,7 @@ Inspector::Protocol::ErrorStringOr<BidiStoragePartition> BidiStorageAgent::resol
         if (*type == Inspector::Protocol::BidiStorage::PartitionDescriptorType::Context) {
             RefPtr contextValue = partitionSpec->getValue("context"_s);
             SYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!contextValue, InvalidParameter);
-            auto context = contextValue->asString();
+            String context = contextValue->asString();
             SYNC_FAIL_WITH_PREDEFINED_ERROR_IF(context.isNull(), InvalidParameter);
 
             // https://w3c.github.io/webdriver-bidi/#get-a-navigable. The context may be a child frame in another
@@ -345,7 +345,7 @@ Inspector::Protocol::ErrorStringOr<BidiStoragePartition> BidiStorageAgent::resol
 
     String sourceOriginHost;
     if (!sourceOrigin.isNull()) {
-        URL sourceOriginURL { sourceOrigin };
+        URL sourceOriginURL { sourceOrigin.impl() };
         SYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!sourceOriginURL.isValid() || sourceOriginURL.host().isEmpty(), InvalidParameter, "sourceOrigin is not a valid origin"_s);
         sourceOriginHost = sourceOriginURL.host().toString();
         // The key holds the serialization of the parsed origin, not the string as given.
@@ -374,9 +374,10 @@ void BidiStorageAgent::getCookies(RefPtr<JSON::Object>&& optionalFilter, RefPtr<
     }
 
     Ref cookieStore = partition->cookieStore();
-    cookieStore->cookies([callback = WTF::move(callback), filter = WTF::move(*filter), partition = WTF::move(*partition)](Vector<WebCore::Cookie>&& storedCookies) mutable {
+    cookieStore->cookies([callback = WTF::move(callback), filter = WTF::move(*filter), partition = WTF::move(*partition)](Vector<WebCore::Cookie>&& storedCookiesMoveIn) mutable {
+        const auto storedCookies = WTF::move(storedCookiesMoveIn);
         auto cookies = JSON::ArrayOf<ProtocolCookie>::create();
-        for (const auto& cookie : borrow(storedCookies)) {
+        for (const auto& cookie : storedCookies) {
             if (partition.containsCookie(cookie) && filter.matches(cookie))
                 cookies->addItem(serializeCookie(cookie));
         }
@@ -493,8 +494,9 @@ static Inspector::Protocol::ErrorStringOr<WebCore::Cookie> cookieFromPartialCook
 }
 
 // https://w3c.github.io/webdriver-bidi/#command-storage-setCookie
-void BidiStorageAgent::setCookie(Ref<JSON::Object>&& protocolCookie, RefPtr<JSON::Object>&& optionalPartition, Inspector::CommandCallback<Ref<PartitionKey>>&& callback)
+void BidiStorageAgent::setCookie(Ref<JSON::Object>&& protocolCookieMoveIn, RefPtr<JSON::Object>&& optionalPartition, Inspector::CommandCallback<Ref<PartitionKey>>&& callback)
 {
+    const Ref protocolCookie = WTF::move(protocolCookieMoveIn);
     // Parse the cookie first, so that a malformed cookie is reported as invalid argument whatever the partition.
     auto cookie = cookieFromPartialCookie(protocolCookie.get());
     if (!cookie) {
@@ -550,12 +552,13 @@ void BidiStorageAgent::deleteCookies(RefPtr<JSON::Object>&& optionalFilter, RefP
     }
 
     Ref cookieStore = partition->cookieStore();
-    cookieStore->cookies([callback = WTF::move(callback), filter = WTF::move(*filter), partition = WTF::move(*partition), cookieStore](Vector<WebCore::Cookie>&& fetchedCookies) mutable {
+    cookieStore->cookies([callback = WTF::move(callback), filter = WTF::move(*filter), partition = WTF::move(*partition), cookieStore](Vector<WebCore::Cookie>&& fetchedCookiesMoveIn) mutable {
+        const auto fetchedCookies = WTF::move(fetchedCookiesMoveIn);
         Ref callbackAggregator = CallbackAggregator::create([callback = WTF::move(callback), partitionKey = partition.partitionKey.copyRef()] mutable {
             callback({ WTF::move(partitionKey) });
         });
 
-        for (auto& cookie : borrow(fetchedCookies)) {
+        for (auto& cookie : fetchedCookies) {
             if (partition.containsCookie(cookie) && filter.matches(cookie))
                 cookieStore->deleteCookie(cookie, [callbackAggregator] { });
         }

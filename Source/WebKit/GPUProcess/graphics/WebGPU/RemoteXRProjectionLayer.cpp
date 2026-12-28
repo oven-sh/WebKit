@@ -26,7 +26,7 @@
 #include "config.h"
 #include "RemoteXRProjectionLayer.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "GPUConnectionToWebProcess.h"
 #include "RemoteGPU.h"
@@ -79,6 +79,7 @@ void RemoteXRProjectionLayer::startFrame(uint64_t frameIndex, MachSendRight&& co
 
 void RemoteXRProjectionLayer::endFrame()
 {
+    protect(m_backing)->endFrame();
 }
 
 void RemoteXRProjectionLayer::destroy()
@@ -95,4 +96,4 @@ void RemoteXRProjectionLayer::stopListeningForIPC()
 
 #undef MESSAGE_CHECK
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

@@ -25,7 +25,7 @@
 
 //# sourceURL=__InjectedScript_WebAutomationSessionProxy.js
 
-(function (sessionIdentifier, currentFrameIdentifier, evaluate, createUUID, isValidNodeIdentifier, isKnownReference, addKnownReference, shadowRootForElement, bidiRemoteValueType, frameIdentifierForWindowProxy, shadowRootMode, accessibilityPropertiesForElement, callFunctionWithUserActivation, isPromise, textForError) {
+(function (sessionIdentifier, currentFrameIdentifier, evaluate, createUUID, isValidNodeIdentifier, isKnownReference, addKnownReference, shadowRootForElement, bidiRemoteValueType, frameIdentifierForWindowProxy, shadowRootMode, accessibilityPropertiesForElement, callFunctionWithUserActivation, isPromise, textForError, createBidiChannel) {
 
 const sessionNodePropertyName = "session-node-" + sessionIdentifier;
 
@@ -36,11 +36,16 @@ const dateToISOString = Date.prototype.toISOString;
 const defineProperty = Object.defineProperty;
 const jsonParse = JSON.parse;
 const jsonStringify = JSON.stringify;
+const mapConstructor = Map;
 const mapDelete = Map.prototype.delete;
 const mapForEach = Map.prototype.forEach;
 const mapGet = Map.prototype.get;
 const mapSet = Map.prototype.set;
 const objectHasOwn = Object.hasOwn;
+const objectPrototypeToString = Object.prototype.toString;
+const promiseConstructor = Promise;
+const promiseReject = Promise.reject;
+const promiseResolve = Promise.resolve;
 const promiseThen = Promise.prototype.then;
 const reflectApply = Reflect.apply;
 const regExpTest = RegExp.prototype.test;
@@ -77,6 +82,12 @@ const dateTimeStringFormat = (() => {
 // of the proxy object.
 let bidiRemoteValueJSONDepth = 0;
 
+function bidiValueCanHaveHandle(value)
+{
+    return value !== undefined && value !== null
+        && typeof value !== "boolean" && typeof value !== "number" && typeof value !== "string" && typeof value !== "bigint";
+}
+
 function safelyReadStringProperty(value, property)
 {
     if (value === null || value === undefined)
@@ -89,6 +100,33 @@ function safelyReadStringProperty(value, property)
     } catch { }
 
     return undefined;
+}
+
+function exceptionText(error)
+{
+    try {
+        let text = convertToString(error);
+        if (typeof text === "string")
+            return text;
+    } catch { }
+
+    try {
+        let text = reflectApply(objectPrototypeToString, error, []);
+        if (typeof text === "string")
+            return text;
+    } catch { }
+
+    return "";
+}
+
+function resolvePromise(value)
+{
+    return reflectApply(promiseResolve, promiseConstructor, [value]);
+}
+
+function rejectPromise(error)
+{
+    return reflectApply(promiseReject, promiseConstructor, [error]);
 }
 
 function createBidiScriptError(error, name, fallbackMessage)
@@ -147,6 +185,15 @@ let AutomationSessionProxy = class AutomationSessionProxy
             });
     }
 
+    executePreloadScript(functionDeclaration)
+    {
+        let functionValue = evaluate("(" + functionDeclaration + ")");
+        if (typeof functionValue !== "function")
+            throw new TypeError("Script did not evaluate to a function.");
+
+        reflectApply(functionValue, null, []);
+    }
+
     evaluateBidiScript(expression, awaitPromise, maxObjectDepth, maxDomDepth, includeShadowTree, resultOwnershipRoot, userActivation, frameID, callbackID, resultCallback, callbackTimeout)
     {
         // FIXME: <https://webkit.org/b/328581> The handle table needs a Map constructor that page script cannot replace.
@@ -159,9 +206,7 @@ let AutomationSessionProxy = class AutomationSessionProxy
             let serializedResult;
             let serializationError;
             try {
-                let canHaveHandle = value !== undefined && value !== null
-                    && typeof value !== "boolean" && typeof value !== "number" && typeof value !== "string" && typeof value !== "bigint";
-                if (resultOwnershipRoot && canHaveHandle && handleGeneration === this._bidiHandleState?.generation) {
+                if (resultOwnershipRoot && bidiValueCanHaveHandle(value) && handleGeneration === this._bidiHandleState?.generation) {
                     handle = "handle-" + createUUID();
                     let remoteValue = result.success ? result.result : result.error.exception;
                     defineProperty(remoteValue, "handle", { __proto__: null, value: handle, enumerable: true });
@@ -288,6 +333,11 @@ let AutomationSessionProxy = class AutomationSessionProxy
         return this._nodeForIdentifier(identifier);
     }
 
+    sharedIdForNode(node)
+    {
+        return this._identifierForNode(node);
+    }
+
     // Private
 
     _execute(functionString, argumentStrings, expectsImplicitCallbackArgument, callbackTimeout)
@@ -385,11 +435,7 @@ let AutomationSessionProxy = class AutomationSessionProxy
 
             let result;
             try {
-                // Evaluate the expression in the target global scope. Passing an arrow function rather than eval itself means
-                // that a page that replaced eval with a non-function gets an exception, as before, not an assertion failure.
-                // FIXME: <https://webkit.org/b/331287> Run the expression as a classic script. A page can block eval with its
-                // Content Security Policy, or replace it, and the replacement then runs with the user activation.
-                result = callFunctionWithUserActivation(userActivation, () => globalThis.eval(expression), null);
+                result = callFunctionWithUserActivation(userActivation, evaluate, null, expression);
             } catch (error) {
                 resolveWithExceptionResult(error);
                 return;
@@ -437,8 +483,7 @@ let AutomationSessionProxy = class AutomationSessionProxy
 
         let errorProperties = {
             exception: serializedException,
-            name: safelyReadStringProperty(error, "name"),
-            message: safelyReadStringProperty(error, "message"),
+            text: exceptionText(error),
             stack: safelyReadStringProperty(error, "stack")
         };
         return { success: false, error: errorProperties };
@@ -449,7 +494,7 @@ let AutomationSessionProxy = class AutomationSessionProxy
         let timeoutPromise;
         let timeoutIdentifier = 0;
         if (callbackTimeout >= 0) {
-            timeoutPromise = new Promise((resolve, reject) => {
+            timeoutPromise = new promiseConstructor((resolve, reject) => {
                 timeoutIdentifier = setTimeout(() => {
                     reject({ name: "JavaScriptTimeout", message: `script timed out after ${callbackTimeout}ms` });
                 }, callbackTimeout);
@@ -484,32 +529,44 @@ let AutomationSessionProxy = class AutomationSessionProxy
             if (prefix)
                 prefix += "\n";
 
-            let functionValue = evaluate(prefix + "(" + lines.join("\n") + "\n)");
-            if (typeof functionValue !== "function")
-                throw new InvalidArgumentError("Function declaration did not evaluate to a callable value.");
+            let functionValue;
+            try {
+                functionValue = evaluate(`${prefix}(${lines.join("\n")}\n)`);
+            } catch (error) {
+                executionPromise = resolvePromise(this._bidiExceptionResult(error));
+            }
 
-            let result = callFunctionWithUserActivation(userActivation, functionValue, thisValue, ...argumentValues);
+            if (!executionPromise) {
+                if (typeof functionValue !== "function")
+                    throw new InvalidArgumentError("Function declaration did not evaluate to a callable value.");
 
-            if (awaitPromise && isPromise(result))
-                // Await with the built-in then, which ECMAScript Await uses, not one that page script installed.
-                executionPromise = reflectApply(promiseThen, result, [serializeResult, error => this._bidiExceptionResult(error)]);
-            else {
+                let result;
                 try {
-                    executionPromise = Promise.resolve(serializeResult(result));
+                    result = callFunctionWithUserActivation(userActivation, functionValue, thisValue, ...argumentValues);
                 } catch (error) {
-                    executionPromise = Promise.reject(error);
+                    executionPromise = resolvePromise(this._bidiExceptionResult(error));
+                }
+
+                if (!executionPromise) {
+                    if (awaitPromise && isPromise(result))
+                        // Await with the built-in then, which ECMAScript Await uses, not one that page script installed.
+                        executionPromise = reflectApply(promiseThen, result, [serializeResult, error => this._bidiExceptionResult(error)]);
+                    else {
+                        try {
+                            executionPromise = resolvePromise(serializeResult(result));
+                        } catch (error) {
+                            executionPromise = rejectPromise(error);
+                        }
+                    }
                 }
             }
         } catch (error) {
-            if (error instanceof InvalidArgumentError || error instanceof NoSuchHandleError || error instanceof NoSuchNodeError)
-                executionPromise = Promise.reject(error);
-            else
-                executionPromise = Promise.resolve(this._bidiExceptionResult(error));
+            executionPromise = rejectPromise(error);
         }
 
         // Settle with whichever of the call and the timeout settles first. Promise.race() and finally() would
         // look up then on Promise.prototype, which page script can replace.
-        return new Promise((resolve, reject) => {
+        return new promiseConstructor((resolve, reject) => {
             let settleWith = settle => value => {
                 if (timeoutIdentifier)
                     clearTimeout(timeoutIdentifier);
@@ -542,6 +599,16 @@ let AutomationSessionProxy = class AutomationSessionProxy
         }
 
         switch (localValue.type) {
+        case "channel": {
+            let properties = localValue.value;
+            let options = objectHasOwn(properties, "serializationOptions") ? properties.serializationOptions : { __proto__: null };
+            let maxObjectDepth = objectHasOwn(options, "maxObjectDepth") ? options.maxObjectDepth : null;
+            let maxDomDepth = objectHasOwn(options, "maxDomDepth") ? options.maxDomDepth : 0;
+            let includeShadowTree = objectHasOwn(options, "includeShadowTree") ? options.includeShadowTree : "none";
+            let rootOwnership = objectHasOwn(properties, "ownership") && properties.ownership === "root";
+            return createBidiChannel(sessionIdentifier, currentFrameIdentifier, properties.channel, rootOwnership, message =>
+                this._serializeBidiChannelMessage(message, maxObjectDepth, maxDomDepth, includeShadowTree, rootOwnership));
+        }
         case "undefined":
             return undefined;
         case "null":
@@ -605,6 +672,29 @@ let AutomationSessionProxy = class AutomationSessionProxy
             let key = typeof entry[0] === "string" ? entry[0] : this._deserializeBidiLocalValue(entry[0]);
             return [key, this._deserializeBidiLocalValue(entry[1])];
         });
+    }
+
+    _serializeBidiChannelMessage(message, maxObjectDepth, maxDomDepth, includeShadowTree, rootOwnership)
+    {
+        let retainRoot = rootOwnership && bidiValueCanHaveHandle(message);
+        let handleState = retainRoot ? this._bidiHandleState ??= { __proto__: null, generation: {}, handles: new mapConstructor } : null;
+        let data = this.serializeBidiRemoteValue(message, maxObjectDepth, maxDomDepth, includeShadowTree, new mapConstructor);
+        let handle = "";
+        if (handleState) {
+            handle = "handle-" + createUUID();
+            defineProperty(data, "handle", { __proto__: null, value: handle, enumerable: true });
+        }
+        let serialized = jsonStringify(data);
+        if (typeof serialized !== "string")
+            return undefined;
+
+        if (handleState) {
+            // Serialization can run page code that retires the realm or ends the session.
+            if (handleState !== this._bidiHandleState)
+                return undefined;
+            reflectApply(mapSet, handleState.handles, [handle, message]);
+        }
+        return [serialized, handle];
     }
 
     _jsonParse(string)

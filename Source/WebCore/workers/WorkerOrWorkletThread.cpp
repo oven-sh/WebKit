@@ -131,7 +131,7 @@ void WorkerOrWorkletThread::workerOrWorkletThread()
 
 #if ENABLE(WEBDRIVER_BIDI)
         if (auto callback = WTF::move(m_globalScopeCreatedCallback))
-            callback(protect(globalScope())->securityOrigin()->data().isolatedCopy());
+            callback(SecurityOriginData { protect(globalScope())->securityOrigin()->data() });
 #endif
 
         String exceptionMessage;
@@ -182,7 +182,7 @@ void WorkerOrWorkletThread::workerOrWorkletThread()
 
 #if ENABLE(WEBDRIVER_BIDI)
     if (auto callback = WTF::move(m_globalScopeCreatedCallback))
-        callback(protect(globalScope())->securityOrigin()->data().isolatedCopy());
+        callback(SecurityOriginData { protect(globalScope())->securityOrigin()->data() });
 #endif
 
     if (shouldWaitForWebInspectorOnStartup()) {
@@ -373,6 +373,22 @@ void WorkerOrWorkletThread::releaseFastMallocFreeMemoryInAllThreads()
             WTF::releaseFastMallocFreeMemory();
         });
     }
+}
+
+void WorkerOrWorkletThread::dispatchToAllThreads(void (*function)())
+{
+    for (Ref workerOrWorkletThread : workerOrWorkletThreads()) {
+        workerOrWorkletThread->runLoop().postTask([function](ScriptExecutionContext&) {
+            function();
+        });
+    }
+}
+
+void onMainThenDispatchToAllWorkerOrWorkletThreads(void (*function)())
+{
+    ASSERT(isMainThread());
+    function();
+    WorkerOrWorkletThread::dispatchToAllThreads(function);
 }
 
 void WorkerOrWorkletThread::addChildThread(WorkerOrWorkletThread& childThread)

@@ -33,19 +33,24 @@ class RenderReplaced;
 class RenderWidget;
 struct PaintInfo;
 
+namespace DisplayIterator {
+class UnfragmentedBox;
+class ReplacedBox;
+}
+
 namespace Paint {
 
 // Paints replaced elements: images, widgets and frames, embedded objects, media and the others. The
 // renderer's paintReplaced() paints the content itself.
 class ReplacedPainter {
 public:
-    static void paint(RenderReplaced&, PaintInfo&, const LayoutPoint& paintOffset);
+    static void paint(const DisplayIterator::ReplacedBox&, PaintInfo&, const LayoutPoint& origin);
 
 private:
-    static void paintBox(RenderReplaced&, PaintInfo&, const LayoutPoint& paintOffset);
-    static void paintWidget(RenderWidget&, PaintInfo&, const LayoutPoint& paintOffset);
-    static void paintEmbeddedObject(RenderEmbeddedObject&, PaintInfo&, const LayoutPoint& paintOffset);
-    static bool shouldPaint(RenderReplaced&, PaintInfo&, const LayoutPoint& paintOffset);
+    static void paintBox(const DisplayIterator::ReplacedBox&, PaintInfo&, const LayoutPoint& origin);
+    static void paintWidget(const DisplayIterator::ReplacedBox&, PaintInfo&, const LayoutPoint& origin);
+    static void paintEmbeddedObject(const DisplayIterator::ReplacedBox&, PaintInfo&, const LayoutPoint& origin);
+    static bool shouldPaint(const RenderReplaced&, PaintInfo&, const LayoutPoint& origin);
 };
 
 } // namespace Paint

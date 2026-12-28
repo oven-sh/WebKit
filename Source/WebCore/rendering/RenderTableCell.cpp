@@ -29,10 +29,6 @@
 
 #include "CollapsedBorderValue.h"
 #include "ElementInlines.h"
-#include "FloatQuad.h"
-#include "HTMLNames.h"
-#include "HTMLTableCellElement.h"
-#include "HTMLTableRowElement.h"
 #include "LayoutScope.h"
 #include "PaintInfo.h"
 #include "RenderBoxInlines.h"
@@ -45,30 +41,22 @@
 #include "RenderTableInlines.h"
 #include "RenderTheme.h"
 #include "RenderView.h"
-#include "Settings.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StyleProperties.h"
-#include "TransformState.h"
 #include <ranges>
 #include <wtf/SetForScope.h>
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
 
-#if ENABLE(MATHML)
-#include "MathMLElement.h"
-#include "MathMLNames.h"
-#endif
-
 namespace WebCore {
-
-using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderTableCell);
 
 struct SameSizeAsRenderTableCell : public RenderBlockFlow {
     unsigned bitfields;
-    LayoutUnit padding[2];
     bool isComputingPreferredSize;
+    uint16_t spans[2];
+    LayoutUnit padding[2];
     std::optional<LayoutUnit> orthogonalCellContentIntrinsicHeight;
 };
 
@@ -78,9 +66,6 @@ static_assert(sizeof(CollapsedBorderValue) <= 24, "CollapsedBorderValue should s
 RenderTableCell::RenderTableCell(Element& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBlockFlow(Type::TableCell, element, WTF::move(style))
 {
-    // We only update the flags when notified of DOM changes in colSpanOrRowSpanChanged()
-    // so we need to set their initial values here in case something asks for colSpan()/rowSpan() before then.
-    updateColAndRowSpanFlags();
     ASSERT(isRenderTableCell());
 }
 
@@ -108,32 +93,6 @@ void RenderTableCell::willBeRemovedFromTree()
     section->setNeedsCellRecalc();
 }
 
-unsigned RenderTableCell::parseColSpanFromDOM() const
-{
-    ASSERT(element());
-    if (RefPtr cell = dynamicDowncast<HTMLTableCellElement>(*element()))
-        return std::min<unsigned>(cell->colSpan(), maxColumnIndex);
-#if ENABLE(MATHML)
-    RefPtr mathMLElement = dynamicDowncast<MathMLElement>(*element());
-    if (mathMLElement && mathMLElement->hasTagName(MathMLNames::mtdTag))
-        return std::min<unsigned>(mathMLElement->colSpan(), maxColumnIndex);
-#endif
-    return 1;
-}
-
-unsigned RenderTableCell::parseRowSpanFromDOM() const
-{
-    ASSERT(element());
-    if (RefPtr cell = dynamicDowncast<HTMLTableCellElement>(*element()))
-        return std::min<unsigned>(cell->rowSpan(), maxRowIndex);
-#if ENABLE(MATHML)
-    RefPtr mathMLElement = dynamicDowncast<MathMLElement>(*element());
-    if (mathMLElement && mathMLElement->hasTagName(MathMLNames::mtdTag))
-        return std::min<unsigned>(mathMLElement->rowSpan(), maxRowIndex);
-#endif
-    return 1;
-}
-
 unsigned RenderTableCell::calculateRowSpanForRowSpanZero() const
 {
     // Handle rowspan="0" which means "span all remaining rows in the row group"
@@ -148,30 +107,35 @@ unsigned RenderTableCell::calculateRowSpanForRowSpanZero() const
     return 1;
 }
 
-void RenderTableCell::updateColAndRowSpanFlags()
+void RenderTableCell::setSpans(unsigned colSpan, unsigned rowSpan)
 {
-    // The vast majority of table cells do not have a colspan or rowspan,
-    // so we keep a bool to know if we need to bother reading from the DOM.
-    m_hasColSpan = element() && parseColSpanFromDOM() != 1;
-    m_hasRowSpan = element() && parseRowSpanFromDOM() != 1;
+    auto clampSpan = [](unsigned span) -> uint16_t {
+        return std::min<unsigned>(span, std::numeric_limits<uint16_t>::max());
+    };
+    auto newColSpan = clampSpan(colSpan);
+    auto newRowSpan = clampSpan(rowSpan);
+    if (newColSpan == m_colSpan && newRowSpan == m_rowSpan)
+        return;
+
+    m_colSpan = newColSpan;
+    m_rowSpan = newRowSpan;
+
+    if (!parent())
+        return;
+    setNeedsLayoutAndInvalidateContentLogicalWidths();
+    if (CheckedPtr section = this->section())
+        section->setNeedsCellRecalc();
 }
 
-void RenderTableCell::colSpanOrRowSpanChanged()
+void RenderTableCell::setHasNowrapAttribute(bool hasNowrapAttribute)
 {
-    ASSERT(element());
-#if ENABLE(MATHML)
-    ASSERT(element()->hasTagName(tdTag) || element()->hasTagName(thTag) || element()->hasTagName(MathMLNames::mtdTag));
-#else
-    ASSERT(element()->hasTagName(tdTag) || element()->hasTagName(thTag));
-#endif
+    if (m_hasNowrapAttribute == hasNowrapAttribute)
+        return;
+    m_hasNowrapAttribute = hasNowrapAttribute;
 
-    updateColAndRowSpanFlags();
-
-    // FIXME: I suspect that we could return early here if !m_hasColSpan && !m_hasRowSpan.
-
+    if (!parent())
+        return;
     setNeedsLayoutAndInvalidateContentLogicalWidths();
-    if (parent() && section())
-        protect(section())->setNeedsCellRecalc();
 }
 
 Style::PreferredSize RenderTableCell::logicalWidthFromColumns(RenderTableCol* firstColForThisCell, const Style::PreferredSize& widthFromStyle) const
@@ -232,7 +196,7 @@ void RenderTableCell::constrainIntrinsicLogicalWidthContributionsByMinMax(Layout
 {
     RenderBlockFlow::constrainIntrinsicLogicalWidthContributionsByMinMax(minContentLogicalWidthContribution, maxContentLogicalWidthContribution);
 
-    if (!element() || !document().inQuirksMode() || !element()->hasAttributeWithoutSynchronization(nowrapAttr))
+    if (!m_hasNowrapAttribute || !documentState().inQuirksMode())
         return;
 
     auto [ logicalWidth, usedZoom ] = styleOrColLogicalWidth();
@@ -264,16 +228,15 @@ bool RenderTableCell::computeIntrinsicPadding(LayoutUnit heightConstraint)
 
     auto intrinsicPaddingBefore = oldIntrinsicPaddingBefore;
     auto alignment = style().verticalAlign();
-    if (auto alignContent = style().alignContent(); !alignContent.isNormal()) {
-        auto resolveAlignedContent = alignContent.resolve();
+    if (auto alignContent = usedStyle().alignContent(); !alignContent.isNormal()) {
         // align-content overrides vertical-align
-        if (resolveAlignedContent.position() == ContentPosition::Baseline)
+        if (alignContent.position() == ContentPosition::Baseline)
             alignment = CSS::Keyword::Baseline { };
-        else if (resolveAlignedContent.isCentered())
+        else if (alignContent.isCentered())
             alignment = CSS::Keyword::Middle { };
-        else if (resolveAlignedContent.isStartward())
+        else if (alignContent.isStartward())
             alignment = CSS::Keyword::Top { };
-        else if (resolveAlignedContent.isEndward())
+        else if (alignContent.isEndward())
             alignment = CSS::Keyword::Bottom { };
     }
 
@@ -369,7 +332,7 @@ LayoutUnit RenderTableCell::logicalHeightForRowSizing() const
     auto computedLogicalSize = Style::evaluate<LayoutUnit>(specifiedSize, 0_lu, style().usedZoomForLength());
     // In strict mode, box-sizing: content-box do the right thing and actually add in the border and padding.
     // Call computedCSSPadding* directly to avoid including implicitPadding.
-    if (!document().inQuirksMode() && style().boxSizing() != BoxSizing::BorderBox)
+    if (!documentState().inQuirksMode() && style().boxSizing() != BoxSizing::BorderBox)
         computedLogicalSize += computedCSSPaddingBefore() + computedCSSPaddingAfter() + borderBefore() + borderAfter();
     return std::max(computedLogicalSize, usedLogicalSize);
 }
@@ -624,42 +587,6 @@ LayoutUnit RenderTableCell::cellBaselinePosition() const
     return { };
 }
 
-static inline void markCellDirtyWhenCollapsedBorderChanges(RenderTableCell* cell)
-{
-    if (!cell)
-        return;
-    cell->setNeedsLayoutAndInvalidateContentLogicalWidths();
-}
-
-void RenderTableCell::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    ASSERT(style().display() == Style::DisplayType::TableCell);
-    ASSERT(!row() || row()->rowIndexWasSet());
-
-    RenderBlockFlow::styleDidChange(diff, oldStyle);
-
-    if (parent() && section() && oldStyle) {
-        auto rowWritingMode = row()->writingMode();
-        if (style().logicalHeight(rowWritingMode) != oldStyle->logicalHeight(rowWritingMode))
-            protect(section())->rowLogicalHeightChanged(rowIndex());
-    }
-
-    // Our intrinsic padding pushes us down to align with the baseline of other cells on the row. If our vertical-align
-    // has changed then so will the padding needed to align with other cells - clear it so we can recalculate it from scratch.
-    if (oldStyle && (style().verticalAlign() != oldStyle->verticalAlign() || style().alignContent() != oldStyle->alignContent()))
-        clearIntrinsicPadding();
-
-    if (CheckedPtr table = this->table(); table && oldStyle) {
-        table->invalidateCollapsedBordersAfterStyleChangeIfNeeded(*oldStyle, protect(style()), this);
-        if (table->collapseBorders() && diff == Style::DifferenceResult::Layout) {
-            markCellDirtyWhenCollapsedBorderChanges(protect(table->cellBelow(this)));
-            markCellDirtyWhenCollapsedBorderChanges(protect(table->cellAbove(this)));
-            markCellDirtyWhenCollapsedBorderChanges(protect(table->cellBefore(this)));
-            markCellDirtyWhenCollapsedBorderChanges(protect(table->cellAfter(this)));
-        }
-    }
-}
-
 // The following rules apply for resolving conflicts and figuring out which border
 // to use.
 // (1) Borders with the 'border-style' of 'hidden' take precedence over all other conflicting 
@@ -723,7 +650,7 @@ bool RenderTableCell::hasEndBorderAdjoiningTable() const
 
 CollapsedBorderValue RenderTableCell::emptyBorder() const
 {
-    return CollapsedBorderValue(BorderValue(), Color(), BorderPrecedence::Cell, style().usedZoomForLength(), document().deviceScaleFactor());
+    return CollapsedBorderValue(BorderValue(), Color(), BorderPrecedence::Cell, style().usedZoomForLength(), documentState().deviceScaleFactor);
 }
 
 CollapsedBorderValue RenderTableCell::collapsedStartBorder(IncludeBorderColorOrNot includeColor) const
@@ -767,7 +694,7 @@ CollapsedBorderValue RenderTableCell::computeCollapsedStartBorder(IncludeBorderC
     // (1) Our start border.
     CSSPropertyID startColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderInlineStartColor, tableWritingMode()) : CSSPropertyID::Invalid;
     CSSPropertyID endColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderInlineEndColor, tableWritingMode()) : CSSPropertyID::Invalid;
-    auto deviceScaleFactor = document().deviceScaleFactor();
+    auto deviceScaleFactor = documentState().deviceScaleFactor;
     CollapsedBorderValue result(style().borderStart(tableWritingMode()), includeColor ? resolvedBorderColor(protect(style()), startColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
 
     CheckedPtr table = this->table();
@@ -880,7 +807,7 @@ CollapsedBorderValue RenderTableCell::computeCollapsedEndBorder(IncludeBorderCol
     CSSPropertyID startColorProperty = includeColor
         ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderInlineStartColor, tableWritingMode()) : CSSPropertyID::Invalid;
     CSSPropertyID endColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderInlineEndColor, tableWritingMode()) : CSSPropertyID::Invalid;
-    auto deviceScaleFactor = document().deviceScaleFactor();
+    auto deviceScaleFactor = documentState().deviceScaleFactor;
     CollapsedBorderValue result = CollapsedBorderValue(style().borderEnd(tableWritingMode()), includeColor ? resolvedBorderColor(protect(style()), endColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
 
     CheckedPtr table = this->table();
@@ -994,7 +921,7 @@ CollapsedBorderValue RenderTableCell::computeCollapsedBeforeBorder(IncludeBorder
     // (1) Our before border.
     CSSPropertyID beforeColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderBlockStartColor, tableWritingMode()) : CSSPropertyID::Invalid;
     CSSPropertyID afterColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderBlockEndColor, tableWritingMode()) : CSSPropertyID::Invalid;
-    auto deviceScaleFactor = document().deviceScaleFactor();
+    auto deviceScaleFactor = documentState().deviceScaleFactor;
     CollapsedBorderValue result = CollapsedBorderValue(style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(protect(style()), beforeColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
 
     CheckedPtr table = this->table();
@@ -1092,7 +1019,7 @@ CollapsedBorderValue RenderTableCell::computeCollapsedAfterBorder(IncludeBorderC
     // (1) Our after border.
     CSSPropertyID beforeColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderBlockStartColor, tableWritingMode()) : CSSPropertyID::Invalid;
     CSSPropertyID afterColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderBlockEndColor, tableWritingMode()) : CSSPropertyID::Invalid;
-    auto deviceScaleFactor = document().deviceScaleFactor();
+    auto deviceScaleFactor = documentState().deviceScaleFactor;
     CollapsedBorderValue result = CollapsedBorderValue(style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(protect(style()), afterColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
 
     CheckedPtr table = this->table();
@@ -1110,7 +1037,7 @@ CollapsedBorderValue RenderTableCell::computeCollapsedAfterBorder(IncludeBorderC
     // For a cell spanning multiple rows, the after border should match with the border
     // of the last row in the span, not the first row.
     size_t lastRowIndex = rowIndex() + rowSpan() - 1;
-    if (CheckedPtr lastRowInSpan = section()->rowRendererAt(lastRowIndex)) {
+    if (CheckedPtr lastRowInSpan = protect(section())->rowRendererAt(lastRowIndex)) {
         result = chooseBorder(result, CollapsedBorderValue(lastRowInSpan->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(protect(lastRowInSpan->style()), afterColorProperty) : Color(), BorderPrecedence::Row, lastRowInSpan->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
@@ -1313,7 +1240,7 @@ LayoutUnit RenderTableCell::borderHalfStart(bool outer) const
 {
     CollapsedBorderValue border = collapsedStartBorder(DoNotIncludeBorderColor);
     if (border.exists())
-        return CollapsedBorderValue::adjustedCollapsedBorderWidth(border.width(), document().deviceScaleFactor(), !(tableWritingMode().isInlineFlipped() ^ outer));
+        return CollapsedBorderValue::adjustedCollapsedBorderWidth(border.width(), documentState().deviceScaleFactor, !(tableWritingMode().isInlineFlipped() ^ outer));
     return 0;
 }
     
@@ -1321,7 +1248,7 @@ LayoutUnit RenderTableCell::borderHalfEnd(bool outer) const
 {
     CollapsedBorderValue border = collapsedEndBorder(DoNotIncludeBorderColor);
     if (border.exists())
-        return CollapsedBorderValue::adjustedCollapsedBorderWidth(border.width(), document().deviceScaleFactor(), tableWritingMode().isInlineFlipped() ^ outer);
+        return CollapsedBorderValue::adjustedCollapsedBorderWidth(border.width(), documentState().deviceScaleFactor, tableWritingMode().isInlineFlipped() ^ outer);
     return 0;
 }
 
@@ -1329,7 +1256,7 @@ LayoutUnit RenderTableCell::borderHalfBefore(bool outer) const
 {
     CollapsedBorderValue border = collapsedBeforeBorder(DoNotIncludeBorderColor);
     if (border.exists())
-        return CollapsedBorderValue::adjustedCollapsedBorderWidth(border.width(), document().deviceScaleFactor(), !(tableWritingMode().isBlockFlipped() ^ outer));
+        return CollapsedBorderValue::adjustedCollapsedBorderWidth(border.width(), documentState().deviceScaleFactor, !(tableWritingMode().isBlockFlipped() ^ outer));
     return 0;
 }
 
@@ -1337,7 +1264,7 @@ LayoutUnit RenderTableCell::borderHalfAfter(bool outer) const
 {
     CollapsedBorderValue border = collapsedAfterBorder(DoNotIncludeBorderColor);
     if (border.exists())
-        return CollapsedBorderValue::adjustedCollapsedBorderWidth(border.width(), document().deviceScaleFactor(), tableWritingMode().isBlockFlipped() ^ outer);
+        return CollapsedBorderValue::adjustedCollapsedBorderWidth(border.width(), documentState().deviceScaleFactor, tableWritingMode().isBlockFlipped() ^ outer);
     return 0;
 }
 
@@ -1383,8 +1310,9 @@ void RenderTableCell::scrollbarsChanged(bool horizontalScrollbarChanged, bool ve
         return;
 
     // Shrink our intrinsic padding as much as possible to accommodate the scrollbar.
-    if ((WTF::holdsAlternative<CSS::Keyword::Middle>(style().verticalAlign()) && style().alignContent().isNormal())
-        || style().alignContent().resolve().isCentered()) {
+    auto alignContent = usedStyle().alignContent();
+    if ((WTF::holdsAlternative<CSS::Keyword::Middle>(style().verticalAlign()) && alignContent.isNormal())
+        || alignContent.isCentered()) {
         LayoutUnit totalHeight = logicalHeight();
         LayoutUnit heightWithoutIntrinsicPadding = totalHeight - intrinsicPaddingBefore() - intrinsicPaddingAfter();
         totalHeight -= scrollbarHeight;

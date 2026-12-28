@@ -67,16 +67,18 @@ extern constinit const JSC::InlineAttribute s_builtinConstructorFromCodeInlineAt
     macro(from, builtinConstructorFrom, 1) \
 
 #define JSC_FOREACH_BUILTIN_CODE(macro) \
-    macro(builtinConstructorFromCode, from, ASCIILiteral(), s_builtinConstructorFromCodeLength) \
-    macro(builtinConstructorOfCode, of, ASCIILiteral(), s_builtinConstructorOfCodeLength) \
+    macro(builtinConstructorFromCode, from, fromPublicName, s_builtinConstructorFromCodeLength) \
+    macro(builtinConstructorOfCode, of, ofPublicName, s_builtinConstructorOfCodeLength) \
 
 #define JSC_FOREACH_BUILTIN_FUNCTION_NAME(macro) \
     macro(from) \
     macro(of) \
 
+#define JSC_FOREACH_BUILTIN_OVERRIDDEN_NAME(macro) \
+
 #define JSC_FOREACH_BUILTIN_LINK_TIME_CONSTANT(macro) \
 
-#define DECLARE_BUILTIN_GENERATOR(codeName, functionName, overriddenName, argumentCount) \
+#define DECLARE_BUILTIN_GENERATOR(codeName, functionName, executableName, argumentCount) \
     JSC::FunctionExecutable* codeName##Generator(JSC::VM&);
 
 JSC_FOREACH_BUILTIN_CODE(DECLARE_BUILTIN_GENERATOR)
@@ -161,10 +163,10 @@ static_assert(2 == JSC::numberOfBuiltinCodes);
 constinit const unsigned s_JSCBuiltinSourceStarts[JSC::numberOfBuiltinCodes] = { 0, 2046 };
 
 
-#define DEFINE_BUILTIN_GENERATOR(codeName, functionName, overriddenName, argumentCount) \
+#define DEFINE_BUILTIN_GENERATOR(codeName, functionName, executableName, argumentCount) \
 JSC::FunctionExecutable* codeName##Generator(JSC::VM& vm) \
 {\
-    return vm.builtinExecutables()->codeName##Executable()->link(vm, nullptr, vm.builtinExecutables()->codeName##Source(), std::nullopt, s_##codeName##Intrinsic); }
+    return vm.builtinExecutables()->codeName##Executable()->link(vm, nullptr, vm.builtinExecutables()->codeName##Source(), nullptr, std::nullopt, s_##codeName##Intrinsic); }
 JSC_FOREACH_BUILTIN_CODE(DEFINE_BUILTIN_GENERATOR)
 #undef DEFINE_BUILTIN_GENERATOR
 

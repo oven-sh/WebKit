@@ -34,11 +34,11 @@
 #include "Performance.h"
 
 #include "ContextDestructionObserverInlines.h"
+#include "CrossOriginMode.h"
 #include "Document.h"
 #include "DocumentLoader.h"
 #include "Event.h"
 #include "EventCounts.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "ExceptionOr.h"
 #include "InspectorInstrumentation.h"
@@ -58,6 +58,7 @@
 #include "PerformanceUserTiming.h"
 #include "ResourceResponse.h"
 #include "ScriptExecutionContext.h"
+#include "TaskSource.h"
 #include "dom/DOMHighResTimeStamp.h"
 #include <JavaScriptCore/ProfilerSupport.h>
 #include <ranges>
@@ -70,8 +71,6 @@
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Performance);
-
-static Seconds timePrecision { 1_ms };
 
 static bool isSignpostEnabled()
 {
@@ -172,19 +171,24 @@ ReducedResolutionSeconds Performance::nowInReducedResolutionSeconds() const
     return reduceTimeResolution(MonotonicTime::now() - m_timeOrigin);
 }
 
-ReducedResolutionSeconds Performance::reduceTimeResolution(Seconds seconds)
+ReducedResolutionSeconds Performance::reduceTimeResolution(Seconds seconds) const
 {
-    return ReducedResolutionSeconds::reduce(seconds, timePrecision);
+    return ReducedResolutionSeconds::reduce(seconds, timeResolution());
 }
 
-void Performance::allowHighPrecisionTime()
+// https://w3c.github.io/hr-time/#dfn-coarsen-time
+Seconds Performance::timeResolution(const ScriptExecutionContext* context)
 {
-    timePrecision = Seconds::highTimePrecision();
+    if (ScriptExecutionContext::crossOriginMode() == CrossOriginMode::Isolated && context && context->crossOriginIsolated())
+        return Seconds::highTimePrecision();
+    return 1_ms;
 }
 
-Seconds Performance::timeResolution()
+Seconds Performance::timeResolution() const
 {
-    return timePrecision;
+    if (!m_timeResolution)
+        m_timeResolution = timeResolution(protect(scriptExecutionContext()).get());
+    return *m_timeResolution;
 }
 
 ReducedResolutionSeconds Performance::relativeTimeFromTimeOriginInReducedResolutionSeconds(MonotonicTime timestamp) const
@@ -398,8 +402,9 @@ void Performance::reportFirstContentfulPaint(DOMHighResTimeStamp timestamp)
     queueEntry(entry);
 }
 
-void Performance::enqueueLargestContentfulPaint(Ref<LargestContentfulPaint>&& paintEntry)
+void Performance::enqueueLargestContentfulPaint(Ref<LargestContentfulPaint>&& paintEntryMoveIn)
 {
+    const Ref paintEntry = WTF::move(paintEntryMoveIn);
     if (RefPtr context = scriptExecutionContext())
         InspectorInstrumentation::didEnqueueLargestContentfulPaint(*context, paintEntry.get());
 
@@ -409,7 +414,7 @@ void Performance::enqueueLargestContentfulPaint(Ref<LargestContentfulPaint>&& pa
 
 void Performance::addNavigationTiming(DocumentLoader& documentLoader, Document& document, CachedResource& resource, const DocumentLoadTiming& timing, const NetworkLoadMetrics& metrics)
 {
-    m_navigationTiming = PerformanceNavigationTiming::create(m_timeOrigin, resource, timing, metrics, document.eventTiming(), protect(document.securityOrigin()), documentLoader.triggeringAction().type());
+    m_navigationTiming = PerformanceNavigationTiming::create(m_timeOrigin, timeResolution(), resource, timing, metrics, document.eventTiming(), protect(document.securityOrigin()), documentLoader.triggeringAction().type());
     addToEntryBuffer(protect(*m_navigationTiming));
 }
 
@@ -434,7 +439,7 @@ void Performance::addResourceTiming(ResourceTiming&& resourceTiming)
 {
     ASSERT(scriptExecutionContext());
 
-    auto entry = PerformanceResourceTiming::create(m_timeOrigin, WTF::move(resourceTiming));
+    auto entry = PerformanceResourceTiming::create(m_timeOrigin, timeResolution(), WTF::move(resourceTiming));
 
     if (m_waitingForBackupBufferToBeProcessed) {
         m_backupResourceTimingBuffer.append(WTF::move(entry));
@@ -617,7 +622,7 @@ void Performance::clearMeasures(const String& measureName)
 
 void Performance::removeAllObservers()
 {
-    for (auto& observer : m_observers)
+    for (Ref observer : m_observers)
         observer->disassociate();
     m_observers.clear();
 }
@@ -635,7 +640,7 @@ void Performance::unregisterPerformanceObserver(PerformanceObserver& observer)
 void Performance::queueEntry(PerformanceEntry& entry)
 {
     bool shouldScheduleTask = false;
-    for (auto& observer : m_observers) {
+    for (Ref observer : m_observers) {
         bool isObserverInterested = observer->typeFilter().contains(entry.performanceEntryType());
         if (entry.performanceEntryType() == PerformanceEntry::Type::Event && entry.duration() < observer->durationThreshold().milliseconds())
             isObserverInterested = false;
@@ -666,7 +671,7 @@ void Performance::scheduleTaskIfNeeded()
         return;
 
     m_hasScheduledDeliveryTask = true;
-    protect(context->eventLoop())->queueTask(TaskSource::PerformanceTimeline, [protectedThis = Ref { *this }, this] {
+    context->queueTask(TaskSource::PerformanceTimeline, [protectedThis = Ref { *this }, this] {
         RefPtr context = scriptExecutionContext();
         if (!context)
             return;

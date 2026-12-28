@@ -264,22 +264,18 @@ bool RenderSVGResourceClipper::hitTestClipContent(const FloatRect& objectBoundin
         return false;
     auto point = inverseContentTransform->mapPoint(nodeAtPoint);
 
-    // Iterate children directly and call nodeAtPoint() on each, rather than using
-    // layer()->hitTest(). The layer hit test infrastructure does not work for children
-    // inside <clipPath> because they are inside a RenderSVGHiddenContainer, where
-    // fragment collection and ancestor offset computation produce incorrect results.
-    // For transformed children (with or without layers), inverse-map the point through
-    // the child's SVG transform before testing.
+    // Layer hit testing would never reach children without a layer: it tests them through
+    // RenderSVGHiddenContainer::nodeAtPoint(), which returns false. Test each child directly,
+    // in the user space of the child.
     constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::SVGClipContent, HitTestRequest::Type::DisallowUserAgentShadowContent };
     for (CheckedPtr child = lastChild(); child; child = child->previousSibling()) {
-        CheckedPtr svgChild = dynamicDowncast<RenderSVGModelObject>(*child);
-        if (!svgChild)
+        if (!is<RenderSVGModelObject>(*child) && !is<RenderSVGText>(*child))
             continue;
+        CheckedRef svgChild = downcast<RenderLayerModelObject>(*child);
 
         auto testPoint = point;
         if (svgChild->isTransformed()) {
-            auto childTransform = svgChild->nominalTransform();
-            auto inverseTransform = childTransform.inverse();
+            auto inverseTransform = svgChild->computeUserSpaceTransform().inverse();
             if (!inverseTransform)
                 continue;
             testPoint = inverseTransform->mapPoint(point);
@@ -288,7 +284,7 @@ bool RenderSVGResourceClipper::hitTestClipContent(const FloatRect& objectBoundin
         HitTestLocation testHitTestLocation(testPoint, FloatRect { testPoint, FloatSize { 1, 1 } }, HitTestLocation::RectBased::No);
         HitTestResult result(testHitTestLocation);
         auto accumulatedOffset = toLayoutPoint(toLayoutSize(svgChild->nominalSVGLayoutLocation()) - toLayoutSize(svgChild->currentSVGLayoutLocation()));
-        if (Paint::hitTest(*child, hitType, result, testHitTestLocation, accumulatedOffset, HitTestAction::Foreground))
+        if (Paint::hitTestSVG(svgChild, hitType, result, testHitTestLocation, accumulatedOffset, HitTestAction::Foreground))
             return true;
     }
     return false;
@@ -316,7 +312,7 @@ void RenderSVGResourceClipper::updateFromStyle()
 
 void RenderSVGResourceClipper::applyTransform(TransformationMatrix& transform, const Style::ComputedStyle& style, const FloatRect& boundingBox, OptionSet<Style::TransformResolverOption> options) const
 {
-    ASSERT(document().settings().layerBasedSVGEngineEnabled());
+    ASSERT(pageSettings().layerBasedSVGEngineEnabled);
     applySVGTransform(transform, protect(clipPathElement()), style, boundingBox, std::nullopt, std::nullopt, options);
 }
 
@@ -325,16 +321,7 @@ bool RenderSVGResourceClipper::needsHasSVGTransformFlags() const
     return protect(clipPathElement())->hasTransformRelatedAttributes();
 }
 
-void RenderSVGResourceClipper::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderSVGHiddenContainer::styleDidChange(diff, oldStyle);
-
-    // Ensure that descendants with layers are rooted within our layer.
-    if (hasLayer())
-        protect(layer())->setIsOpportunisticStackingContext(true);
-}
-
-void RenderSVGResourceClipper::clearCacheBeforeLayout()
+void RenderSVGResourceClipper::invalidateCache()
 {
     m_cachedPathClip = std::nullopt;
     m_cachedPathClipRenderer = nullptr;

@@ -148,11 +148,11 @@ struct RectangleImpl
     constexpr RectangleImpl(T x_in, T y_in, T width_in, T height_in)
         : x(x_in), y(y_in), width(width_in), height(height_in)
     {}
-    explicit constexpr RectangleImpl(const T corners[4])
-        : x(ANGLE_UNSAFE_TODO(corners[0])),
-          y(ANGLE_UNSAFE_TODO(corners[1])),
-          width(ANGLE_UNSAFE_TODO(corners[2] - corners[0])),
-          height(ANGLE_UNSAFE_TODO(corners[3] - corners[1]))
+    explicit constexpr RectangleImpl(angle::Span<const T, 4> corners)
+        : x(corners[0]),
+          y(corners[1]),
+          width(corners[2] - corners[0]),
+          height(corners[3] - corners[1])
     {}
     template <typename S>
     explicit constexpr RectangleImpl(const RectangleImpl<S> rect)
@@ -589,6 +589,9 @@ struct SupportedSampleSet
 
     // Generate a list of supported sample counts
     std::vector<GLint> sampleCounts() const;
+
+    // Remove any sample counts greater than maxSamples.
+    void limitMaxSamples(GLuint maxSamples);
 
     SupportedSampleSet operator&(const SupportedSampleSet &other) const;
 
@@ -1405,16 +1408,38 @@ using BlobCacheHasher = angle::StreamingHasher;
 #endif  // ANGLE_USE_CRYPTO_HASHER
 
 using BlobCacheKey = std::array<uint8_t, kBlobCacheKeyLength>;
-class BlobCacheValue  // To be replaced with std::span when C++20 is required
+class BlobCacheValue final : NonCopyable
 {
   public:
     BlobCacheValue() : mPtr(nullptr), mSize(0) {}
     BlobCacheValue(const uint8_t *ptr, size_t size) : mPtr(ptr), mSize(size) {}
+    explicit BlobCacheValue(const std::shared_ptr<const MemoryBuffer> &owner)
+        : mPtr(owner && !owner->empty() ? owner->data() : nullptr),
+          mSize(owner ? owner->size() : 0),
+          mOwner(owner && !owner->empty() ? std::move(owner) : nullptr)
+    {}
 
-    // A very basic struct to hold the pointer and size together.  The objects of this class
-    // don't own the memory.
-    const uint8_t *data() { return mPtr; }
-    size_t size() { return mSize; }
+    // Move assignment transfers ownership and leaves the source as an empty view rather than a raw
+    // pointer whose lifetime is no longer backed by mOwner.
+    BlobCacheValue &operator=(BlobCacheValue &&other) noexcept
+    {
+        if (this != &other)
+        {
+            mPtr        = other.mPtr;
+            mSize       = other.mSize;
+            mOwner      = std::move(other.mOwner);
+            other.mPtr  = nullptr;
+            other.mSize = 0;
+        }
+        return *this;
+    }
+
+    // A read-only view over a cached blob.  For application-backed cache hits this points into a
+    // caller-owned scratch buffer (mOwner is null); for internal cache hits mOwner retains shared
+    // ownership of the immutable MemoryBuffer so the view remains valid without copying even if
+    // the entry is concurrently evicted from the cache.
+    const uint8_t *data() const { return mPtr; }
+    size_t size() const { return mSize; }
 
     const uint8_t &operator[](size_t pos) const
     {
@@ -1425,6 +1450,7 @@ class BlobCacheValue  // To be replaced with std::span when C++20 is required
   private:
     const uint8_t *mPtr;
     size_t mSize;
+    std::shared_ptr<const MemoryBuffer> mOwner;
 };
 
 bool CompressBlob(const size_t cacheSize, const uint8_t *cacheData, MemoryBuffer *compressedData);
@@ -1432,6 +1458,40 @@ bool DecompressBlob(const uint8_t *compressedData,
                     const size_t compressedSize,
                     size_t maxUncompressedDataSize,
                     MemoryBuffer *uncompressedData);
+
+// Incrementally decompresses a single gzip stream (such as produced by CompressBlob()) across one
+// or more input chunks directly into an internally owned output MemoryBuffer, avoiding an
+// intermediate buffer to concatenate the compressed chunks.  Typical usage: call init() once, feed
+// sequential slices with decompressChunk(), then call finish() to validate stream completion and
+// take ownership of the decompressed buffer.
+class StreamingBlobDecompressor final : NonCopyable
+{
+  public:
+    StreamingBlobDecompressor();
+    ~StreamingBlobDecompressor();
+
+    // Reserves |maxUncompressedDataSize| bytes for the decompressed output and initializes the gzip
+    // inflater, discarding any prior stream state.  Returns false if |maxUncompressedDataSize| is
+    // zero/out of range, allocation fails, or zlib initialization fails.
+    [[nodiscard]] bool init(size_t maxUncompressedDataSize);
+
+    // Inflates the next |compressedData| chunk into the output buffer (no-op if |compressedData|
+    // is empty).  Requires a successful init() with no prior failure or finish().  On failure
+    // (corrupt data, output exceeding |maxUncompressedDataSize|, or trailing bytes after the gzip
+    // trailer), resets internal state and returns false.
+    [[nodiscard]] bool decompressChunk(angle::Span<const uint8_t> compressedData);
+
+    // Verifies that the complete gzip stream (including its CRC32 and ISIZE trailer) was received
+    // with non-empty output, moves the output buffer into |*uncompressedDataOut| sized to the
+    // actual decompressed byte count, and resets internal state.  Requires a successful init() with
+    // no prior failure or finish().  Leaves |*uncompressedDataOut| unchanged and returns false if
+    // the stream is incomplete or invalid.
+    [[nodiscard]] bool finish(MemoryBuffer *uncompressedDataOut);
+
+  private:
+    struct State;
+    std::unique_ptr<State> mState;
+};
 #if defined(ANGLE_HAS_ZSTD)
 bool CompressBlobZstd(const size_t cacheSize,
                       const uint8_t *cacheData,

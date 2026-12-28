@@ -140,13 +140,13 @@ std::expected<void, CookieJarDB::DatabaseError> CookieJarDB::tryOpenDatabase()
     if (!isOnMemory())
         existsDatabaseFile = SQLiteFileSystem::ensureDatabaseFileExists(m_databasePath, false);
 
-    if (!existsDatabaseFile && !isOnMemory() && !FileSystem::makeAllDirectories(FileSystem::parentPath(m_databasePath))) {
-        LOG_ERROR("Unable to create the Cookie Database path %s", makeUTF8CString(m_databasePath));
+    if (!existsDatabaseFile && !isOnMemory() && !FileSystem::makeAllDirectories(FileSystem::parentPath(m_databasePath.impl()))) {
+        LOG_ERROR("Unable to create the Cookie Database path %s", m_databasePath);
         return makeUnexpected(DatabaseError::Unavailable);
     }
 
     if (!m_database.open(m_databasePath)) {
-        LOG_ERROR("Failed to open cookie database %s: %s", makeUTF8CString(m_databasePath), m_database.lastErrorMsg());
+        LOG_ERROR("Failed to open cookie database %s: %s", m_databasePath, m_database.lastErrorMsg());
         return makeUnexpected(errorForSQLiteResult(m_database.lastError()));
     }
 
@@ -273,12 +273,12 @@ void CookieJarDB::flagDatabaseCorruption()
     if (isOnMemory())
         return;
 
-    auto handle = FileSystem::openFile(getCorruptionMarkerPath(), FileSystem::FileOpenMode::Truncate);
+    auto handle = FileSystem::openFile(getCorruptionMarkerPath().impl(), FileSystem::FileOpenMode::Truncate);
 }
 
 bool CookieJarDB::checkDatabaseCorruptionAndRemoveIfNeeded()
 {
-    if (!isOnMemory() && FileSystem::fileExists(getCorruptionMarkerPath())) {
+    if (!isOnMemory() && FileSystem::fileExists(getCorruptionMarkerPath().impl())) {
         LOG_ERROR("Detected cookie database corruption, attempting to recreate the database");
         deleteAllDatabaseFiles();
         return true;
@@ -327,7 +327,7 @@ std::expected<void, CookieJarDB::DatabaseError> CookieJarDB::checkDatabaseValidi
     String resultText = integrity->columnText(0);
 
     if (resultText != "ok"_s) {
-        LOG_ERROR("Cookie database integrity check failed - %s", makeUTF8CString(resultText));
+        LOG_ERROR("Cookie database integrity check failed - %s", resultText);
         return makeUnexpected(DatabaseError::Corrupt);
     }
 
@@ -341,10 +341,10 @@ void CookieJarDB::deleteAllDatabaseFiles()
     if (isOnMemory())
         return;
 
-    FileSystem::deleteFile(m_databasePath);
-    FileSystem::deleteFile(getCorruptionMarkerPath());
-    FileSystem::deleteFile(makeString(m_databasePath, "-shm"_s));
-    FileSystem::deleteFile(makeString(m_databasePath, "-wal"_s));
+    FileSystem::deleteFile(m_databasePath.impl());
+    FileSystem::deleteFile(getCorruptionMarkerPath().impl());
+    FileSystem::deleteFile(makeString(m_databasePath, "-shm"_s).impl());
+    FileSystem::deleteFile(makeString(m_databasePath, "-wal"_s).impl());
 }
 
 bool CookieJarDB::isEnabled() const
@@ -642,7 +642,7 @@ bool CookieJarDB::deleteCookie(const String& url, const String& name)
     if (urlCopied.startsWith('.'))
         urlCopied = urlCopied.substring(1);
 
-    URL urlObj({ }, urlCopied);
+    URL urlObj({ }, urlCopied.impl());
     if (urlObj.isValid()) {
         String hostStr(urlObj.host().toString());
         String pathStr(urlObj.path().toString());

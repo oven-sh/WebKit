@@ -31,6 +31,7 @@
 
 #if ENABLE(WK_WEB_EXTENSIONS)
 
+#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
 #import "Helpers/cocoa/TestWebExtensionsDelegate.h"
 #import "Helpers/cocoa/WebExtensionUtilities.h"
 #import <WebKit/WKPreferencesPrivate.h>
@@ -137,7 +138,7 @@ NSExceptionName testExceptionRaisedBySettingValue(id object, NSString *key, id v
     if (!configuration)
         configuration = WKWebExtensionControllerConfiguration.nonPersistentConfiguration;
 
-    configuration.webViewConfiguration.preferences._siteIsolationEnabled = TestWebKitAPI::Util::shouldEnableSiteIsolationForWebExtensionsTest;
+    TestWebKitAPI::setFeatureEnabled(configuration.webViewConfiguration, @"SiteIsolationEnabled", TestWebKitAPI::Util::shouldEnableSiteIsolationForWebExtensionsTest);
 
     _extension = extension;
     _context = [[WKWebExtensionContext alloc] initForExtension:extension];
@@ -617,6 +618,24 @@ NSExceptionName testExceptionRaisedBySettingValue(id object, NSString *key, id v
     [self done];
 }
 
++ (NSArray<NSString *> *)pathsOfOpenFilesContaining:(NSString *)substring
+{
+    RetainPtr paths = adoptNS([[NSMutableArray alloc] init]);
+
+    int descriptorCount = getdtablesize();
+    for (int descriptor = 0; descriptor < descriptorCount; ++descriptor) {
+        std::array<char, MAXPATHLEN> path;
+        if (fcntl(descriptor, F_GETPATH, path.data()) == -1)
+            continue;
+
+        RetainPtr pathString = [NSString stringWithUTF8String:path.data()];
+        if ([pathString containsString:substring])
+            [paths addObject:pathString.get()];
+    }
+
+    return paths.autorelease();
+}
+
 @end
 
 static WKUserContentController *userContentController(BOOL usingPrivateBrowsing)
@@ -653,8 +672,9 @@ static WKUserContentController *userContentController(BOOL usingPrivateBrowsing)
         configuration.websiteDataStore = usingPrivateBrowsing ? WKWebsiteDataStore.nonPersistentDataStore : extensionController.configuration.defaultWebsiteDataStore;
         configuration.userContentController = userContentController(usingPrivateBrowsing);
 
+        TestWebKitAPI::setFeatureEnabled(configuration, @"SiteIsolationEnabled", TestWebKitAPI::Util::shouldEnableSiteIsolationForWebExtensionsTest);
+
         auto *preferences = configuration.preferences;
-        preferences._siteIsolationEnabled = TestWebKitAPI::Util::shouldEnableSiteIsolationForWebExtensionsTest;
         preferences._developerExtrasEnabled = YES;
 
         if (_window.usingEnhancedSecurity) {
@@ -715,8 +735,9 @@ static WKUserContentController *userContentController(BOOL usingPrivateBrowsing)
         configuration.websiteDataStore = usingPrivateBrowsing ? WKWebsiteDataStore.nonPersistentDataStore : _extensionController.configuration.defaultWebsiteDataStore;
     configuration.userContentController = userContentController(usingPrivateBrowsing);
 
+    TestWebKitAPI::setFeatureEnabled(configuration, @"SiteIsolationEnabled", TestWebKitAPI::Util::shouldEnableSiteIsolationForWebExtensionsTest);
+
     auto *preferences = configuration.preferences;
-    preferences._siteIsolationEnabled = TestWebKitAPI::Util::shouldEnableSiteIsolationForWebExtensionsTest;
     preferences._developerExtrasEnabled = YES;
 
     _webView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600) configuration:configuration];

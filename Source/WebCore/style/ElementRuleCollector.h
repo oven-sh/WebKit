@@ -47,6 +47,11 @@ struct MatchedRule {
     CascadeLayerPriority cascadeLayerPriority;
 };
 
+struct MatchedStyleRule {
+    Ref<const StyleRule> rule;
+    unsigned selectorListIndex { 0 };
+};
+
 class ElementRuleCollector {
 public:
     ElementRuleCollector(const Element&, const ScopeRuleSets&, SelectorMatchingState*, SelectorChecker::Mode = SelectorChecker::Mode::ResolvingStyle);
@@ -69,7 +74,7 @@ public:
     NODELETE const MatchResult& matchResult() const;
     NODELETE Ref<MatchResult> releaseMatchResult();
 
-    NODELETE const Vector<Ref<const StyleRule>>& matchedRuleList() const;
+    NODELETE const Vector<MatchedStyleRule>& matchedRuleList() const LIFETIME_BOUND;
 
     void clearMatchedRules();
 
@@ -122,7 +127,7 @@ private:
     void addMatchedRule(const RuleData&, unsigned specificity, unsigned scopingRootDistance, const RuleSet&, const MatchRequest&);
     void addMatchedProperties(MatchedProperties&&, DeclarationOrigin);
 
-    const Element& element() const { return m_element.get(); }
+    const Element& element() const LIFETIME_BOUND { return m_element.get(); }
 
     const Ref<const Element> m_element;
     const Ref<const RuleSet> m_authorStyle;
@@ -141,7 +146,7 @@ private:
     size_t m_matchedRuleTransferIndex { 0 };
 
     // Output.
-    Vector<Ref<const StyleRule>> m_matchedRuleList;
+    Vector<MatchedStyleRule> m_matchedRuleList;
     Ref<MatchResult> m_result;
     Relations m_styleRelations;
     EnumSet<PseudoElementType> m_matchedPseudoElements;

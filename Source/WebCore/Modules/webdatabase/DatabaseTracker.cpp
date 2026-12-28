@@ -121,7 +121,7 @@ void DatabaseTracker::openTrackerDatabase(TrackerCreationAction createAction)
 
     if (!m_database->open(databasePath)) {
         // FIXME: What do do here?
-        LOG_ERROR("Failed to open databasePath %s.", makeUTF8CString(databasePath));
+        LOG_ERROR("Failed to open databasePath %s.", databasePath);
         return;
     }
     m_database->disableThreadingChecks();
@@ -276,7 +276,7 @@ uint64_t DatabaseTracker::maximumSize(Database& database)
 
     auto quota = quotaNoLock(origin);
     auto diskUsage = usage(origin);
-    auto databaseFileSize = SQLiteFileSystem::databaseFileSize(database.fileNameIsolatedCopy());
+    auto databaseFileSize = SQLiteFileSystem::databaseFileSize(database.fileName());
     ASSERT(databaseFileSize <= diskUsage);
 
     if (diskUsage > quota)
@@ -341,7 +341,7 @@ String DatabaseTracker::fullPathForDatabaseNoLock(const SecurityOriginData& orig
             return String();
 
         if (result != SQLITE_DONE) {
-            LOG_ERROR("Failed to retrieve filename from Database Tracker for origin %s, name %s", makeUTF8CString(originIdentifier), makeUTF8CString(name));
+            LOG_ERROR("Failed to retrieve filename from Database Tracker for origin %s, name %s", originIdentifier, name);
             return String();
         }
     }
@@ -382,7 +382,7 @@ Vector<SecurityOriginData> DatabaseTracker::origins()
     int stepResult;
     while ((stepResult = statement->step()) == SQLITE_ROW) {
         if (auto origin = SecurityOriginData::fromDatabaseIdentifier(statement->columnText(0)))
-            origins.append(WTF::move(origin).value().isolatedCopy());
+            origins.append(WTF::move(origin).value());
     }
     origins.shrinkToFit();
 
@@ -412,7 +412,7 @@ Vector<String> DatabaseTracker::databaseNamesNoLock(const SecurityOriginData& or
     names.shrinkToFit();
 
     if (result != SQLITE_DONE) {
-        LOG_ERROR("Failed to retrieve all database names for origin %s", makeUTF8CString(origin.databaseIdentifier()));
+        LOG_ERROR("Failed to retrieve all database names for origin %s", origin.databaseIdentifier());
         return { };
     }
 
@@ -449,7 +449,7 @@ DatabaseDetails DatabaseTracker::detailsForNameAndOrigin(const String& name, con
             return DatabaseDetails();
 
         if (result != SQLITE_ROW) {
-            LOG_ERROR("Error retrieving details for database %s in origin %s from tracker database", makeUTF8CString(name), makeUTF8CString(originIdentifier));
+            LOG_ERROR("Error retrieving details for database %s in origin %s from tracker database", name, originIdentifier);
             return DatabaseDetails();
         }
         displayName = statement->columnText(0);
@@ -487,12 +487,12 @@ void DatabaseTracker::setDatabaseDetails(const SecurityOriginData& origin, const
 
         if (!guid) {
             if (result != SQLITE_DONE)
-                LOG_ERROR("Error to determing existence of database %s in origin %s in tracker database", makeUTF8CString(name), makeUTF8CString(originIdentifier));
+                LOG_ERROR("Error to determing existence of database %s in origin %s in tracker database", name, originIdentifier);
             else {
                 // This case should never occur - we should never be setting database details for a database that doesn't already exist in the tracker
                 // But since the tracker file is an external resource not under complete control of our code, it's somewhat invalid to make this an ASSERT case
                 // So we'll print an error instead
-                LOG_ERROR("Could not retrieve guid for database %s in origin %s from the tracker database - it is invalid to set database details on a database that doesn't already exist in the tracker", makeUTF8CString(name), makeUTF8CString(originIdentifier));
+                LOG_ERROR("Could not retrieve guid for database %s in origin %s from the tracker database - it is invalid to set database details on a database that doesn't already exist in the tracker", name, originIdentifier);
             }
             return;
         }
@@ -507,7 +507,7 @@ void DatabaseTracker::setDatabaseDetails(const SecurityOriginData& origin, const
     updateStatement->bindInt64(3, guid);
 
     if (updateStatement->step() != SQLITE_DONE) {
-        LOG_ERROR("Failed to update details for database %s in origin %s", makeUTF8CString(name), makeUTF8CString(originIdentifier));
+        LOG_ERROR("Failed to update details for database %s in origin %s", name, originIdentifier);
         return;
     }
 
@@ -518,7 +518,7 @@ void DatabaseTracker::setDatabaseDetails(const SecurityOriginData& origin, const
 void DatabaseTracker::doneCreatingDatabase(Database& database)
 {
     Locker lockDatabase { m_databaseGuard };
-    doneCreatingDatabase(database.securityOrigin(), database.stringIdentifierIsolatedCopy());
+    doneCreatingDatabase(database.securityOrigin(), database.stringIdentifier());
 }
 
 Vector<Ref<Database>> DatabaseTracker::openDatabases()
@@ -527,8 +527,8 @@ Vector<Ref<Database>> DatabaseTracker::openDatabases()
     {
         Locker openDatabaseMapLock { m_openDatabaseMapGuard };
 
-        for (auto& nameMap : m_openDatabaseMap.values()) {
-            for (auto& set : nameMap.values()) {
+        for (auto& nameMap : borrow(m_openDatabaseMap).values()) {
+            for (auto& set : borrow(nameMap).values()) {
                 for (Ref database : set)
                     openDatabases.append(database);
             }
@@ -541,8 +541,8 @@ void DatabaseTracker::addOpenDatabase(Database& database)
 {
     Locker openDatabaseMapLock { m_openDatabaseMapGuard };
 
-    auto name = database.stringIdentifierIsolatedCopy();
-    m_openDatabaseMap.add(database.securityOrigin().isolatedCopy(), DatabaseNameMap { }).iterator->value
+    auto name = database.stringIdentifier();
+    m_openDatabaseMap.add(database.securityOrigin(), DatabaseNameMap { }).iterator->value
         .add(name, DatabaseSet { }).iterator->value
         .add(database);
 
@@ -559,7 +559,7 @@ void DatabaseTracker::removeOpenDatabase(Database& database)
         return;
     }
 
-    auto name = database.stringIdentifierIsolatedCopy();
+    auto name = database.stringIdentifier();
     auto innerIterator = iterator->value.find(name);
     if (innerIterator == iterator->value.end()) {
         ASSERT_NOT_REACHED();
@@ -621,8 +621,8 @@ uint64_t DatabaseTracker::usage(const SecurityOriginData& origin)
 {
     String originPath = this->originPath(origin);
     uint64_t diskUsage = 0;
-    for (auto& fileName : FileSystem::listDirectory(originPath)) {
-        if (fileName.endsWith(".db"_s))
+    for (auto& fileName : FileSystem::listDirectory(originPath.impl())) {
+        if (endsWith(fileName, ".db"_s))
             diskUsage += SQLiteFileSystem::databaseFileSize(FileSystem::pathByAppendingComponent(originPath, fileName));
     }
     return diskUsage;
@@ -673,13 +673,13 @@ void DatabaseTracker::setQuota(const SecurityOriginData& origin, uint64_t quota)
     if (!originEntryExists) {
         auto statement = m_database->prepareStatement("INSERT INTO Origins VALUES (?, ?)"_s);
         if (!statement) {
-            LOG_ERROR("Unable to establish origin %s in the tracker", makeUTF8CString(origin.databaseIdentifier()));
+            LOG_ERROR("Unable to establish origin %s in the tracker", origin.databaseIdentifier());
         } else {
             statement->bindText(1, origin.databaseIdentifier());
             statement->bindInt64(2, quota);
 
             if (statement->step() != SQLITE_DONE)
-                LOG_ERROR("Unable to establish origin %s in the tracker", makeUTF8CString(origin.databaseIdentifier()));
+                LOG_ERROR("Unable to establish origin %s in the tracker", origin.databaseIdentifier());
             else
                 insertedNewOrigin = true;
         }
@@ -694,7 +694,7 @@ void DatabaseTracker::setQuota(const SecurityOriginData& origin, uint64_t quota)
         }
 
         if (error)
-            LOG_ERROR("Failed to set quota %" PRIu64 " in tracker database for origin %s", quota, makeUTF8CString(origin.databaseIdentifier()));
+            LOG_ERROR("Failed to set quota %" PRIu64 " in tracker database for origin %s", quota, origin.databaseIdentifier());
     }
 
     if (RefPtr client = m_client.get()) {
@@ -724,7 +724,7 @@ bool DatabaseTracker::addDatabase(const SecurityOriginData& origin, const String
     statement->bindText(3, path);
 
     if (!statement->executeCommand()) {
-        LOG_ERROR("Failed to add database %s to origin %s: %s\n", makeUTF8CString(name), makeUTF8CString(origin.databaseIdentifier()), m_database->lastErrorMsg());
+        LOG_ERROR("Failed to add database %s to origin %s: %s\n", name, origin.databaseIdentifier(), m_database->lastErrorMsg());
         return false;
     }
 
@@ -755,8 +755,8 @@ void DatabaseTracker::deleteDatabasesModifiedSince(WallTime time)
             // If the file doesn't exist, we previously deleted it but failed to remove the information
             // from the tracker database. We want to delete all of the information associated with this
             // database from the tracker database, so still add its name to databaseNamesToDelete.
-            if (FileSystem::fileExists(fullPath)) {
-                auto modificationTime = FileSystem::fileModificationTime(fullPath);
+            if (FileSystem::fileExists(fullPath.impl())) {
+                auto modificationTime = FileSystem::fileModificationTime(fullPath.impl());
                 if (!modificationTime)
                     continue;
 
@@ -794,10 +794,10 @@ bool DatabaseTracker::deleteOrigin(const SecurityOriginData& origin, DeletionMod
 
         databaseNames = databaseNamesNoLock(origin);
         if (databaseNames.isEmpty())
-            LOG_ERROR("Unable to retrieve list of database names for origin %s", makeUTF8CString(origin.databaseIdentifier()));
+            LOG_ERROR("Unable to retrieve list of database names for origin %s", origin.databaseIdentifier());
 
         if (!canDeleteOrigin(origin)) {
-            LOG_ERROR("Tried to delete an origin (%s) while either creating database in it or already deleting it", makeUTF8CString(origin.databaseIdentifier()));
+            LOG_ERROR("Tried to delete an origin (%s) while either creating database in it or already deleting it", origin.databaseIdentifier());
             ASSERT_NOT_REACHED();
             return false;
         }
@@ -807,9 +807,9 @@ bool DatabaseTracker::deleteOrigin(const SecurityOriginData& origin, DeletionMod
     // We drop the lock here because holding locks during a call to deleteDatabaseFile will deadlock.
     bool failedToDeleteAnyDatabaseFile = false;
     for (auto& name : borrow(databaseNames)) {
-        if (FileSystem::fileExists(fullPathForDatabase(origin, name, false)) && !deleteDatabaseFile(origin, name, deletionMode)) {
+        if (FileSystem::fileExists(fullPathForDatabase(origin, name, false).impl()) && !deleteDatabaseFile(origin, name, deletionMode)) {
             // Even if the file can't be deleted, we want to try and delete the rest, don't return early here.
-            LOG_ERROR("Unable to delete file for database %s in origin %s", makeUTF8CString(name), makeUTF8CString(origin.databaseIdentifier()));
+            LOG_ERROR("Unable to delete file for database %s in origin %s", name, origin.databaseIdentifier());
             failedToDeleteAnyDatabaseFile = true;
         }
     }
@@ -823,7 +823,7 @@ bool DatabaseTracker::deleteOrigin(const SecurityOriginData& origin, DeletionMod
         RELEASE_LOG_ERROR(DatabaseTracker, "Unable to retrieve list of database names for origin");
 #endif
         auto originPath = this->originPath(origin);
-        for (const auto& fileName : FileSystem::listDirectory(originPath)) {
+        for (const auto& fileName : FileSystem::listDirectory(originPath.impl())) {
             if (!FileSystem::deleteFile(FileSystem::pathByAppendingComponent(originPath, fileName)))
                 failedToDeleteAnyDatabaseFile = true;
         }
@@ -849,27 +849,27 @@ bool DatabaseTracker::deleteOrigin(const SecurityOriginData& origin, DeletionMod
         {
             auto statement = m_database->prepareStatement("DELETE FROM Databases WHERE origin=?"_s);
             if (!statement) {
-                LOG_ERROR("Unable to prepare deletion of databases from origin %s from tracker", makeUTF8CString(origin.databaseIdentifier()));
+                LOG_ERROR("Unable to prepare deletion of databases from origin %s from tracker", origin.databaseIdentifier());
                 return false;
             }
 
             statement->bindText(1, origin.databaseIdentifier());
 
             if (!statement->executeCommand()) {
-                LOG_ERROR("Unable to execute deletion of databases from origin %s from tracker", makeUTF8CString(origin.databaseIdentifier()));
+                LOG_ERROR("Unable to execute deletion of databases from origin %s from tracker", origin.databaseIdentifier());
                 return false;
             }
 
             auto originStatement = m_database->prepareStatement("DELETE FROM Origins WHERE origin=?"_s);
             if (!originStatement) {
-                LOG_ERROR("Unable to prepare deletion of origin %s from tracker", makeUTF8CString(origin.databaseIdentifier()));
+                LOG_ERROR("Unable to prepare deletion of origin %s from tracker", origin.databaseIdentifier());
                 return false;
             }
 
             originStatement->bindText(1, origin.databaseIdentifier());
 
             if (!originStatement->executeCommand()) {
-                LOG_ERROR("Unable to execute deletion of databases from origin %s from tracker", makeUTF8CString(origin.databaseIdentifier()));
+                LOG_ERROR("Unable to execute deletion of databases from origin %s from tracker", origin.databaseIdentifier());
                 return false;
             }
         }
@@ -921,7 +921,7 @@ void DatabaseTracker::recordCreatingDatabase(const SecurityOriginData& origin, c
     // We don't use HashMap::ensure here to avoid making an isolated copy of the origin every time.
     auto it = m_beingCreated.find(origin);
     if (it == m_beingCreated.end())
-        it = m_beingCreated.add(origin.isolatedCopy(), HashCountedSet<String>()).iterator;
+        it = m_beingCreated.add(origin, HashCountedSet<String>()).iterator;
     it->value.add(name.isolatedCopy());
 }
 
@@ -946,8 +946,9 @@ bool DatabaseTracker::creatingDatabase(const SecurityOriginData& origin, const S
 {
     RELEASE_ASSERT(m_databaseGuard.isHeld());
 
-    auto iterator = m_beingCreated.find(origin);
-    return iterator != m_beingCreated.end() && iterator->value.contains(name);
+    Borrow beingCreated { m_beingCreated };
+    auto iterator = beingCreated->find(origin);
+    return iterator != beingCreated->end() && iterator->value.contains(name);
 }
 
 bool DatabaseTracker::canDeleteDatabase(const SecurityOriginData& origin, const String& name)
@@ -964,7 +965,7 @@ void DatabaseTracker::recordDeletingDatabase(const SecurityOriginData& origin, c
     // We don't use HashMap::ensure here to avoid making an isolated copy of the origin every time.
     auto it = m_beingDeleted.find(origin);
     if (it == m_beingDeleted.end())
-        it = m_beingDeleted.add(origin.isolatedCopy(), MemoryCompactRobinHoodHashSet<String>()).iterator;
+        it = m_beingDeleted.add(origin, MemoryCompactRobinHoodHashSet<String>()).iterator;
     ASSERT(!it->value.contains(name));
     it->value.add(name.isolatedCopy());
 }
@@ -987,8 +988,9 @@ void DatabaseTracker::doneDeletingDatabase(const SecurityOriginData& origin, con
 bool DatabaseTracker::isDeletingDatabase(const SecurityOriginData& origin, const String& name)
 {
     RELEASE_ASSERT(m_databaseGuard.isHeld());
-    auto it = m_beingDeleted.find(origin);
-    return it != m_beingDeleted.end() && it->value.contains(name);
+    Borrow beingDeleted { m_beingDeleted };
+    auto it = beingDeleted->find(origin);
+    return it != beingDeleted->end() && it->value.contains(name);
 }
 
 bool DatabaseTracker::canDeleteOrigin(const SecurityOriginData& origin)
@@ -1007,7 +1009,7 @@ void DatabaseTracker::recordDeletingOrigin(const SecurityOriginData& origin)
 {
     RELEASE_ASSERT(m_databaseGuard.isHeld());
     ASSERT(!isDeletingOrigin(origin));
-    m_originsBeingDeleted.add(origin.isolatedCopy());
+    m_originsBeingDeleted.add(origin);
 }
 
 void DatabaseTracker::doneDeletingOrigin(const SecurityOriginData& origin)
@@ -1033,8 +1035,8 @@ bool DatabaseTracker::deleteDatabase(const SecurityOriginData& origin, const Str
     }
 
     // We drop the lock here because holding locks during a call to deleteDatabaseFile will deadlock.
-    if (FileSystem::fileExists(fullPathForDatabase(origin, name, false)) && !deleteDatabaseFile(origin, name, DeletionMode::Default)) {
-        LOG_ERROR("Unable to delete file for database %s in origin %s", makeUTF8CString(name), makeUTF8CString(origin.databaseIdentifier()));
+    if (FileSystem::fileExists(fullPathForDatabase(origin, name, false).impl()) && !deleteDatabaseFile(origin, name, DeletionMode::Default)) {
+        LOG_ERROR("Unable to delete file for database %s in origin %s", name, origin.databaseIdentifier());
         Locker lockDatabase { m_databaseGuard };
         doneDeletingDatabase(origin, name);
         return false;
@@ -1044,7 +1046,7 @@ bool DatabaseTracker::deleteDatabase(const SecurityOriginData& origin, const Str
 
     auto statement = m_database->prepareStatement("DELETE FROM Databases WHERE origin=? AND name=?"_s);
     if (!statement) {
-        LOG_ERROR("Unable to prepare deletion of database %s from origin %s from tracker", makeUTF8CString(name), makeUTF8CString(origin.databaseIdentifier()));
+        LOG_ERROR("Unable to prepare deletion of database %s from origin %s from tracker", name, origin.databaseIdentifier());
         doneDeletingDatabase(origin, name);
         return false;
     }
@@ -1053,7 +1055,7 @@ bool DatabaseTracker::deleteDatabase(const SecurityOriginData& origin, const Str
     statement->bindText(2, name);
 
     if (!statement->executeCommand()) {
-        LOG_ERROR("Unable to execute deletion of database %s from origin %s from tracker", makeUTF8CString(name), makeUTF8CString(origin.databaseIdentifier()));
+        LOG_ERROR("Unable to execute deletion of database %s from origin %s from tracker", name, origin.databaseIdentifier());
         doneDeletingDatabase(origin, name);
         return false;
     }
@@ -1090,8 +1092,10 @@ bool DatabaseTracker::deleteDatabaseFile(const SecurityOriginData& origin, const
     // during the synchronous DatabaseThread call it triggers.
     {
         Locker openDatabaseMapLock { m_openDatabaseMapGuard };
-        if (auto iterator = m_openDatabaseMap.find(origin); iterator != m_openDatabaseMap.end()) {
-            if (auto innerIterator = iterator->value.find(name); innerIterator != iterator->value.end()) {
+        Borrow openDatabaseMap { m_openDatabaseMap };
+        if (auto iterator = openDatabaseMap->find(origin); iterator != openDatabaseMap->end()) {
+            Borrow nameMap { iterator->value };
+            if (auto innerIterator = nameMap->find(name); innerIterator != nameMap->end()) {
                 for (Ref database : innerIterator->value)
                     deletedDatabases.append(database);
             }
@@ -1170,7 +1174,7 @@ void DatabaseTracker::removeDeletedOpenedDatabases() WTF_IGNORES_THREAD_SAFETY_A
                         continue;
 
                     // If this database has been deleted or if its database file no longer matches the current version, this database is no longer valid and it should be marked as deleted.
-                    if (databaseFileName.isNull() || databaseFileName != FileSystem::pathFileName(db->fileNameIsolatedCopy())) {
+                    if (databaseFileName.isNull() || !equal(databaseFileName.impl(), FileSystem::pathFileName(db->fileName().impl()))) {
                         deletedDatabases.append(db);
                         foundDeletedDatabase = true;
                     }
@@ -1200,7 +1204,7 @@ void DatabaseTracker::removeDeletedOpenedDatabases() WTF_IGNORES_THREAD_SAFETY_A
     
 static bool isZeroByteFile(const String& path)
 {
-    auto size = FileSystem::fileSize(path);
+    auto size = FileSystem::fileSize(path.impl());
     return size && !*size;
 }
     
@@ -1279,7 +1283,7 @@ NODELETE static NotificationQueue& notificationQueue() WTF_REQUIRES_LOCK(notific
 void DatabaseTracker::scheduleNotifyDatabaseChanged(const SecurityOriginData& origin, const String& name)
 {
     Locker locker { notificationLock };
-    notificationQueue().append(std::make_pair(origin.isolatedCopy(), name.isolatedCopy()));
+    notificationQueue().append(std::make_pair(origin, name.isolatedCopy()));
     scheduleForNotification();
 }
 

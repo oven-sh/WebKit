@@ -46,6 +46,7 @@
 #endif
 
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
+#import "WebPrivacyContentRuleListController.h"
 #import "WebPrivacyHelpers.h"
 #endif
 
@@ -78,7 +79,7 @@ bool NetworkProcessProxy::XPCEventHandler::handleXPCEvent(xpc_object_t event)
         return false;
 
     auto messageName = xpcDictionaryGetString(event, XPCEndpoint::xpcMessageNameKey);
-    if (messageName.isEmpty())
+    if (isEmpty(messageName))
         return false;
 
     if (messageName == LaunchServicesDatabaseXPCConstants::xpcLaunchServicesDatabaseXPCEndpointMessageName) {
@@ -149,7 +150,7 @@ void NetworkProcessProxy::setBackupExclusionPeriodForTesting(PAL::SessionID sess
 void NetworkProcessProxy::getWindowSceneAndBundleIdentifierForPaymentPresentation(WebPageProxyIdentifier webPageProxyIdentifier, CompletionHandler<void(const String&, const String&)>&& completionHandler)
 {
     auto sceneIdentifier = nullString();
-    auto bundleIdentifier = applicationBundleIdentifier();
+    String bundleIdentifier = applicationBundleIdentifier();
     auto page = WebProcessProxy::webPage(webPageProxyIdentifier);
     if (!page || !page->pageClient()) {
         completionHandler(sceneIdentifier, bundleIdentifier);

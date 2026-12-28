@@ -86,7 +86,7 @@ const AtomString& recordTypeName(RecordType recordType)
 
 static size_t computeCapacity(CacheModel cacheModel, const String& cachePath)
 {
-    if (auto diskFreeSize = FileSystem::volumeFreeSpace(cachePath)) {
+    if (auto diskFreeSize = FileSystem::volumeFreeSpace(cachePath.impl())) {
         // As a fudge factor, use 1000 instead of 1024, in case the reported byte
         // count doesn't align exactly to a megabyte boundary.
         *diskFreeSize /= KB * 1000;
@@ -97,7 +97,7 @@ static size_t computeCapacity(CacheModel cacheModel, const String& cachePath)
 
 RefPtr<Cache> Cache::open(const String& cachePath, OptionSet<CacheOption> options, PAL::SessionID sessionID)
 {
-    if (!FileSystem::makeAllDirectories(cachePath))
+    if (!FileSystem::makeAllDirectories(cachePath.impl()))
         return nullptr;
 
     auto cacheModel = NetworkProcess::singleton().cacheModel();
@@ -154,7 +154,7 @@ Cache::Cache(const String& storageDirectory, Ref<Storage>&& storage, OptionSet<C
 #endif
 #if PLATFORM(GTK) || PLATFORM(WPE)
         // Triggers with "touch $cachePath/dump".
-        auto dumpFilePath = fileSystemRepresentation(pathByAppendingComponent(m_storage->basePathIsolatedCopy(), "dump"_s));
+        auto dumpFilePath = fileSystemRepresentation(pathByAppendingComponent(m_storage->basePath(), "dump"_s));
         GRefPtr<GFile> dumpFile = gFileNewForPath(dumpFilePath);
         GFileMonitor* monitor = g_file_monitor_file(dumpFile.get(), G_FILE_MONITOR_NONE, nullptr, nullptr);
         g_signal_connect_swapped(monitor, "changed", G_CALLBACK(dumpFileChanged), this);
@@ -171,7 +171,7 @@ size_t Cache::capacity() const
 
 void Cache::updateCapacity()
 {
-    auto newCapacity = computeCapacity(NetworkProcess::singleton().cacheModel(), m_storage->basePathIsolatedCopy());
+    auto newCapacity = computeCapacity(NetworkProcess::singleton().cacheModel(), m_storage->basePath());
     m_storage->setCapacity(newCapacity);
 }
 
@@ -384,9 +384,6 @@ static bool inline canRequestUseSpeculativeRevalidation(const WebCore::ResourceR
     if (request.isConditional())
         return false;
 
-    if (!request.allowCookies())
-        return false;
-
     if (request.requester() == WebCore::ResourceRequestRequester::XHR || request.requester() == WebCore::ResourceRequestRequester::Fetch)
         return false;
 
@@ -408,9 +405,6 @@ static bool inline canRequestUseSpeculativeRevalidation(const WebCore::ResourceR
 void Cache::startAsyncRevalidationIfNeeded(const WebCore::ResourceRequest& request, WebCore::StoredCredentialsPolicy storedCredentialsPolicy, const NetworkCache::Key& key, std::unique_ptr<Entry>&& entry, const GlobalFrameID& frameID, std::optional<NavigatingToAppBoundDomain> isNavigatingToAppBoundDomain, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtections)
 {
     m_pendingAsyncRevalidations.ensure(key, [&] {
-        auto addResult = m_pendingAsyncRevalidationByPage.ensure(frameID, [] {
-            return WeakHashSet<AsyncRevalidation>();
-        });
         Ref revalidation = AsyncRevalidation::create(*this, frameID, request, storedCredentialsPolicy, WTF::move(entry), isNavigatingToAppBoundDomain, allowPrivacyProxy, advancedPrivacyProtections, [weakThis = WeakPtr { *this }, key](auto result) {
             RefPtr protectedThis = weakThis.get();
             if (!protectedThis)
@@ -419,7 +413,9 @@ void Cache::startAsyncRevalidationIfNeeded(const WebCore::ResourceRequest& reque
             protectedThis->m_pendingAsyncRevalidations.remove(key);
             LOG_WITH_STREAM(NetworkCache, stream << "(NetworkProcess) revalidation completed for '"_s << key.identifier() << "' with result "_s << static_cast<int>(result));
         });
-        addResult.iterator->value.add(revalidation.get());
+        m_pendingAsyncRevalidationByPage.ensure(frameID, [] {
+            return WeakHashSet<AsyncRevalidation>();
+        }).iterator->value.add(revalidation.get());
         return revalidation;
     });
 }
@@ -435,7 +431,7 @@ void Cache::retrieve(const WebCore::ResourceRequest& request, WebCore::StoredCre
 {
     ASSERT(request.url().protocolIsInHTTPFamily());
 
-    LOG(NetworkCache, "(NetworkProcess) retrieving %s priority %d", makeUTF8CString(request.url().stringWithoutFragmentIdentifier()), static_cast<int>(request.internalPriority()));
+    LOG(NetworkCache, "(NetworkProcess) retrieving %s priority %d", request.url().stringWithoutFragmentIdentifier(), static_cast<int>(request.internalPriority()));
 
     Key storageKey = makeCacheKey(RecordType::Resource, request, storedCredentialsPolicy);
     auto priority = static_cast<unsigned>(request.internalPriority());
@@ -448,7 +444,7 @@ void Cache::retrieve(const WebCore::ResourceRequest& request, WebCore::StoredCre
     CheckedPtr speculativeLoadManager = m_speculativeLoadManager.get();
     bool canUseSpeculativeRevalidation = frameID && speculativeLoadManager && canRequestUseSpeculativeRevalidation(request);
     if (canUseSpeculativeRevalidation)
-        speculativeLoadManager->registerLoad(*frameID, request, storageKey, isNavigatingToAppBoundDomain, allowPrivacyProxy, advancedPrivacyProtections);
+        speculativeLoadManager->registerLoad(*frameID, request, storedCredentialsPolicy, storageKey, isNavigatingToAppBoundDomain, allowPrivacyProxy, advancedPrivacyProtections);
 
     auto retrieveDecision = makeRetrieveDecision(request);
     info.retrieveDecision = retrieveDecision;
@@ -631,7 +627,7 @@ void Cache::storeCompressionDictionary(const WebCore::ResourceRequest& request, 
 
     auto key = makeCacheKey(RecordType::CompressionDictionary, request, WebCore::StoredCredentialsPolicy::Use);
 
-    LOG(NetworkCache, "(NetworkProcess) storing compression dictionary %s, partition %s", makeUTF8CString(request.url().stringWithoutFragmentIdentifier()), makeUTF8CString(key.partition()));
+    LOG(NetworkCache, "(NetworkProcess) storing compression dictionary %s, partition %s", request.url().stringWithoutFragmentIdentifier(), key.partition());
 
     StoreDecision storeDecision = makeStoreDecision(request, response, responseData ? responseData->size() : 0);
     if (storeDecision != StoreDecision::Yes) {
@@ -710,8 +706,9 @@ bool Cache::removeFromCompressionDictionaryIndex(const Key& key, WallTime regist
 
 Vector<Key> Cache::compressionDictionaryKeys(const String& partition) const
 {
-    auto it = m_compressionDictionaryIndex.find(partition);
-    if (it == m_compressionDictionaryIndex.end())
+    Borrow compressionDictionaryIndex { m_compressionDictionaryIndex };
+    auto it = compressionDictionaryIndex->find(partition);
+    if (it == compressionDictionaryIndex->end())
         return { };
 
     return it->value.map([](auto& entry) {
@@ -743,7 +740,7 @@ void Cache::populateCompressionDictionaryIndex()
         auto& population = *m_compressionDictionaryIndexPopulation;
         if (entry->timeStamp() >= population.clearedSince)
             return;
-        if (auto it = population.removedKeys.find(entry->key()); it != population.removedKeys.end() && entry->timeStamp() <= it->value)
+        if (auto removedTime = population.removedKeys.getOptional(entry->key()); removedTime && entry->timeStamp() <= *removedTime)
             return;
 
         addToCompressionDictionaryIndex(*entry);
@@ -835,7 +832,7 @@ std::optional<URL> Cache::TraversalRecord::url() const
 
     std::optional<URL> url;
     if (*recordType == RecordType::CompressionDictionary)
-        url = URL { record.key.identifier() };
+        url = URL { record.key.identifier().impl() };
     else
         url = Entry::decodeStorageRecordResponseURL(record);
 
@@ -852,6 +849,8 @@ std::unique_ptr<Entry> Cache::update(const WebCore::ResourceRequest& originalReq
     WebCore::ResourceResponse response = existingEntry.response();
     WebCore::updateResponseHeadersAfterRevalidation(response, validatingResponse);
     response.setIPAddressSpace(validatingResponse.ipAddressSpace());
+    if (!validatingResponse.resolvedCNAMEChain().isEmpty())
+        response.setResolvedCNAMEChain(Vector<String> { validatingResponse.resolvedCNAMEChain() });
 
     auto updateEntry = makeUnique<Entry>(existingEntry.key(), response, privateRelayed, existingEntry.buffer(), collectVaryingRequestHeaders(protect(NetworkProcess::singleton().storageSession(m_sessionID)), originalRequest, response));
     auto updateRecord = updateEntry->encodeAsStorageRecord();
@@ -948,7 +947,7 @@ String Cache::dumpFilePath() const
 
 void Cache::dumpContentsToFile()
 {
-    auto fileHandle = openFile(dumpFilePath(), FileOpenMode::Truncate);
+    auto fileHandle = openFile(dumpFilePath().impl(), FileOpenMode::Truncate);
     if (!fileHandle)
         return;
 
@@ -1004,8 +1003,8 @@ void Cache::dumpContentsToFile()
 
 void Cache::deleteDumpFile()
 {
-    WorkQueue::create("com.apple.WebKit.Cache.delete"_s)->dispatch([path = dumpFilePath().isolatedCopy()] {
-        deleteFile(path);
+    WorkQueue::create("com.apple.WebKit.Cache.delete"_s)->dispatch([path = dumpFilePath()] {
+        deleteFile(path.impl());
     });
 }
 
@@ -1033,11 +1032,6 @@ void Cache::clear()
     clear(-WallTime::infinity(), nullptr);
 }
 
-String Cache::recordsPathIsolatedCopy() const
-{
-    return m_storage->recordsPathIsolatedCopy();
-}
-
 void Cache::fetchData(bool shouldComputeSize, CompletionHandler<void(Vector<WebsiteData::Entry>&&)>&& completionHandler)
 {
     HashMap<WebCore::SecurityOriginData, uint64_t> originsAndSizes;
@@ -1051,9 +1045,7 @@ void Cache::fetchData(bool shouldComputeSize, CompletionHandler<void(Vector<Webs
             if (origin.isNull() || origin.isOpaque())
                 return;
 
-            auto result = originsAndSizes.add(WTF::move(origin), 0);
-            if (shouldComputeSize)
-                result.iterator->value += traversalRecord->record.header.size() + traversalRecord->recordInfo.bodySize;
+            originsAndSizes.add(WTF::move(origin), 0).iterator->value += shouldComputeSize ? traversalRecord->record.header.size() + traversalRecord->recordInfo.bodySize : 0;
             return;
         }
 
@@ -1094,7 +1086,7 @@ void Cache::deleteData(const Vector<WebCore::SecurityOriginData>& origins, Compl
 
     Vector<NetworkCache::Key> keysToDelete;
     for (auto& key : pendingKeys({ RecordType::Resource, RecordType::CompressionDictionary })) {
-        if (matches(URL { key.identifier() }))
+        if (matches(URL { key.identifier().impl() }))
             keysToDelete.append(key);
     }
 
@@ -1126,7 +1118,7 @@ void Cache::deleteDataForRegistrableDomains(const Vector<WebCore::RegistrableDom
     Vector<NetworkCache::Key> keysToDelete;
     HashSet<WebCore::RegistrableDomain> domainsDeleted;
     for (auto& key : pendingKeys({ RecordType::Resource, RecordType::CompressionDictionary })) {
-        if (auto domain = matchingDomain(URL { key.identifier() })) {
+        if (auto domain = matchingDomain(URL { key.identifier().impl() })) {
             keysToDelete.append(key);
             domainsDeleted.add(WTF::move(*domain));
         }

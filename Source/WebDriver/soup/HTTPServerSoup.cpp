@@ -71,7 +71,7 @@ bool HTTPServer::listen(const std::optional<String>& host, unsigned port)
         auto method = String::fromUTF8(soup_server_message_get_method(message));
         auto result = httpServer.m_requestHandler.validateRequestHeaders(hostHeader, originHeader, method, contentTypeHeader);
         if (!result) {
-            RELEASE_LOG_ERROR(WebDriverClassic, "Rejected HTTP request: %s", makeUTF8CString(result.error()));
+            RELEASE_LOG_ERROR(WebDriverClassic, "Rejected HTTP request: %s", result.error());
             auto response = HTTPRequestHandler::rejectedRequestResponse(result.error());
             auto responseCharacters = byteCast<char>(response.data.span());
             soup_server_message_set_status(message, response.statusCode, nullptr);
@@ -84,7 +84,7 @@ bool HTTPServer::listen(const std::optional<String>& host, unsigned port)
         auto* requestBody = soup_server_message_get_request_body(message);
 
         if (httpServer.m_visibleHost.isEmpty()) {
-            URL visibleURL { makeString("http://"_s, hostHeader) };
+            URL visibleURL { makeString("http://"_s, hostHeader).releaseImpl() };
             httpServer.m_visibleHost = visibleURL.isValid() ? visibleURL.host().toString() : "localhost"_s;
         }
 

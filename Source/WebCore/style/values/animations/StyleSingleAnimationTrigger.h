@@ -25,7 +25,7 @@
 
 #pragma once
 
-#include <WebCore/StyleCustomIdent.h>
+#include <WebCore/ScopedName.h>
 #include <WebCore/StyleValueTypes.h>
 
 namespace WebCore::Style {
@@ -36,13 +36,13 @@ using AnimationAction = Variant<CSS::Keyword::None, CSS::Keyword::Play, CSS::Key
 
 // <named-animation-trigger> = [ <dashed-ident> <animation-action>+ ]
 struct NamedAnimationTrigger {
-    CustomIdent name;
+    ScopedName name;
     SpaceSeparatedFixedVector<AnimationAction> actions;
 
     bool operator==(const NamedAnimationTrigger&) const = default;
 };
 
-template<size_t I> const auto& get(const NamedAnimationTrigger& value)
+template<size_t I> const auto& get(const NamedAnimationTrigger& value LIFETIME_BOUND)
 {
     if constexpr (!I)
         return value.name;

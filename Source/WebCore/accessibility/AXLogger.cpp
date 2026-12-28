@@ -45,6 +45,7 @@
 #include "LogInitialization.h"
 #include "Logging.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/OptionSet.h>
 #include <wtf/text/MakeString.h>
@@ -140,7 +141,7 @@ void AXLogger::log(RefPtr<AXCoreObject> object)
         else
             stream << "null";
 
-        LOG(Accessibility, "%s", makeUTF8CString(stream.release()));
+        LOG(Accessibility, "%s", stream.release());
     }
 }
 
@@ -154,7 +155,7 @@ void AXLogger::log(const Vector<Ref<AXCoreObject>>& objects)
             stream << object.get();
         stream << "]";
 
-        LOG(Accessibility, "%s", makeUTF8CString(stream.release()));
+        LOG(Accessibility, "%s", stream.release());
     }
 }
 
@@ -164,7 +165,7 @@ void AXLogger::log(const std::pair<Ref<AccessibilityObject>, AXNotificationWithD
         TextStream stream(TextStream::LineMode::MultipleLine);
         stream << "Notification " << notification.second.notification << " for object ";
         stream << notification.first.get();
-        LOG(Accessibility, "%s", makeUTF8CString(stream.release()));
+        LOG(Accessibility, "%s", stream.release());
     }
 }
 
@@ -177,7 +178,7 @@ void AXLogger::log(const std::pair<RefPtr<AXCoreObject>, AXNotification>& notifi
             stream << *notification.first;
         else
             stream << "null";
-        LOG(Accessibility, "%s", makeUTF8CString(stream.release()));
+        LOG(Accessibility, "%s", stream.release());
     }
 }
 
@@ -188,7 +189,7 @@ void AXLogger::log(const AccessibilitySearchCriteria& criteria)
 
     TextStream stream(TextStream::LineMode::MultipleLine);
     stream << criteria;
-    LOG(Accessibility, "%s", makeUTF8CString(stream.release()));
+    LOG(Accessibility, "%s", stream.release());
 }
 
 void AXLogger::log(AccessibilityObjectInclusion inclusion)
@@ -198,7 +199,7 @@ void AXLogger::log(AccessibilityObjectInclusion inclusion)
 
     TextStream stream(TextStream::LineMode::SingleLine);
     stream.dumpProperty("ObjectInclusion"_s, inclusion);
-    LOG(Accessibility, "%s", makeUTF8CString(stream.release()));
+    LOG(Accessibility, "%s", stream.release());
 }
 
 void AXLogger::log(AXRelation relation)
@@ -208,7 +209,7 @@ void AXLogger::log(AXRelation relation)
 
     TextStream stream(TextStream::LineMode::SingleLine);
     stream.dumpProperty("RelationType"_s, relation);
-    LOG(Accessibility, "%s", makeUTF8CString(stream.release()));
+    LOG(Accessibility, "%s", stream.release());
 }
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -217,7 +218,7 @@ void AXLogger::log(AXIsolatedTree& tree)
     if (shouldLog()) {
         TextStream stream(TextStream::LineMode::MultipleLine);
         stream << tree;
-        LOG(Accessibility, "%s", makeUTF8CString(stream.release()));
+        LOG(Accessibility, "%s", stream.release());
     }
 }
 #endif
@@ -227,7 +228,7 @@ void AXLogger::log(AXObjectCache& axObjectCache)
     if (shouldLog()) {
         TextStream stream(TextStream::LineMode::MultipleLine);
         stream << axObjectCache;
-        LOG(Accessibility, "%s", makeUTF8CString(stream.release()));
+        LOG(Accessibility, "%s", stream.release());
     }
 }
 
@@ -898,8 +899,8 @@ TextStream& operator<<(WTF::TextStream& stream, AXProperty property)
     case AXProperty::IncrementButton:
         stream << "IncrementButton";
         break;
-    case AXProperty::InitialLocalRect:
-        stream << "InitialLocalRect";
+    case AXProperty::InitialRelativeFrame:
+        stream << "InitialRelativeFrame";
         break;
     case AXProperty::InnerHTML:
         stream << "InnerHTML";
@@ -942,6 +943,9 @@ TextStream& operator<<(WTF::TextStream& stream, AXProperty property)
         break;
     case AXProperty::IsExposableTable:
         stream << "IsExposableTable";
+        break;
+    case AXProperty::IsFieldset:
+        stream << "IsFieldset";
         break;
     case AXProperty::IsExposedTableCell:
         stream << "IsExposedTableCell";
@@ -1089,6 +1093,9 @@ TextStream& operator<<(WTF::TextStream& stream, AXProperty property)
         break;
     case AXProperty::MathFencedCloseString:
         stream << "MathFencedCloseString";
+        break;
+    case AXProperty::MathEncloseNotation:
+        stream << "MathEncloseNotation";
         break;
     case AXProperty::MathLineThickness:
         stream << "MathLineThickness";
@@ -1320,7 +1327,7 @@ TextStream& operator<<(TextStream& stream, AXIsolatedTree& tree)
 
 void streamIsolatedSubtreeOnMainThread(TextStream& stream, const AXIsolatedTree& tree, AXID objectID, const OptionSet<AXStreamOptions>& options)
 {
-    AX_ASSERT(isMainThread());
+    assertIsMainThread();
 
     stream.increaseIndent();
     TextStream::GroupScope groupScope(stream);
@@ -1332,7 +1339,7 @@ void streamIsolatedSubtreeOnMainThread(TextStream& stream, const AXIsolatedTree&
     if (options & AXStreamOptions::ParentID)
         stream.dumpProperty("parentObject"_s, ids.parentID);
 
-    for (auto& childID : ids.childrenIDs)
+    for (auto& childID : borrow(ids.childrenIDs))
         streamIsolatedSubtreeOnMainThread(stream, tree, childID, options);
 
     stream.decreaseIndent();

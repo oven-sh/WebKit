@@ -24,7 +24,7 @@
 #include "BaseTarget.xcconfig"
 #include? "<DEVELOPER_DIR>/AppleInternal/XcodeConfig/AppleFeatures.xcconfig"
 
-GCC_PREPROCESSOR_DEFINITIONS = $(ENABLE_RELOCATABLE_WEBPUSHD) $(inherited) $(ENABLE_WEBGPU_SWIFT) $(GENERATE_SINGLE_SWIFT_INTEROP_FILE);
+GCC_PREPROCESSOR_DEFINITIONS = $(ENABLE_RELOCATABLE_WEBPUSHD) $(inherited) $(GENERATE_SINGLE_SWIFT_INTEROP_FILE);
 
 PRODUCT_NAME = WebKit;
 PRODUCT_BUNDLE_IDENTIFIER = com.apple.$(PRODUCT_NAME:rfc1034identifier);
@@ -118,7 +118,7 @@ WK_CORE_SERVICES_LDFLAGS_macosx = -framework CoreServices;
 WK_GRAPHICS_SERVICES_LDFLAGS = $(WK_GRAPHICS_SERVICES_LDFLAGS_$(WK_COCOA_TOUCH));
 WK_GRAPHICS_SERVICES_LDFLAGS_cocoatouch = -framework GraphicsServices;
 
-WK_LIBWEBRTC_LDFLAGS = $(WK_LIBWEBRTC_LDFLAGS_$(ENABLE_WEB_RTC));
+WK_LIBWEBRTC_LDFLAGS = $(WK_LIBWEBRTC_LDFLAGS_$(ENABLE_WEB_RTC)) $(WK_ADDITIONS_LIBWEBRTC_LDFLAGS);
 WK_LIBWEBRTC_LDFLAGS_ = ;
 WK_LIBWEBRTC_LDFLAGS_ENABLE_WEB_RTC = -weak-lwebrtc -Xlinker --no-demangle;
 
@@ -231,6 +231,9 @@ WK_APPSERVERSUPPORT_LDFLAGS[sdk=xr*] = -framework AppServerSupport;
 
 WK_BROWSERENGINEKIT_LDFLAGS =
 WK_BROWSERENGINEKIT_LDFLAGS[sdk=iphone*] = -framework BrowserEngineKit
+WK_BROWSERENGINEKIT_LDFLAGS[sdk=macosx*] = $(WK_BROWSERENGINEKIT_LDFLAGS_$(WK_PLATFORM_NAME))
+WK_BROWSERENGINEKIT_LDFLAGS_macosx = -weak_framework BrowserEngineKit
+WK_BROWSERENGINEKIT_LDFLAGS_maccatalyst =
 WK_BROWSERENGINEKIT_LDFLAGS[sdk=appletv*] =
 WK_BROWSERENGINEKIT_LDFLAGS[sdk=watch*] =
 WK_BROWSERENGINEKIT_LDFLAGS[sdk=xr*] =
@@ -306,14 +309,16 @@ REEXPORTED_LIBRARY_NAMES[sdk=macosx*] = objc;
 // FIXME: Remove -reexport_install_name once rdar://problem/30820233 is fixed.
 OTHER_TAPI_FLAGS = $(inherited) -reexport_install_name $(NORMAL_UMBRELLA_FRAMEWORKS_DIR)/WebKitLegacy.framework/$(WK_FRAMEWORK_VERSION_PREFIX)WebKitLegacy -extra-private-header $(SRCROOT)/Platform/ExtraPrivateSymbolsForTAPI.h -extra-private-header $(SRCROOT)/Shared/Cocoa/XPCEndpoint.h -extra-private-header $(SRCROOT)/Shared/Cocoa/XPCEndpointClient.h $(WK_TAPI_ADDITIONS_PRIVATE_HEADERS_$(USE_INTERNAL_SDK)) -extra-public-header $(SRCROOT)/Platform/ExtraPublicSymbolsForTAPI.h -extra-project-header $(SRCROOT)/UIProcess/Cocoa/WebKitSwiftOverlayMacros.h -Xparser -include -Xparser config.h $(OTHER_TAPI_FLAGS_SPI_CHECKING_$(WK_AUDIT_SPI));
 OTHER_TAPI_FLAGS_SPI_CHECKING_YES = -sdkdb-output-dir $(BUILT_PRODUCTS_DIR)/SDKDB;
-WK_TAPI_ADDITIONS_PRIVATE_HEADERS_YES = -extra-private-header $(WK_WEBKITADDITIONS_HEADERS_FOLDER_PATH)/WebExtensionAdditionsPrivate.h;
+// InstallAPI reads headers from SRCROOT (TAPI_USE_SRCROOT), where API_WEBKIT_ADDITIONS_REPLACEMENT
+// imports are still disabled, so headers they would pull in must be listed here for audit-spi to see them.
+WK_TAPI_ADDITIONS_PRIVATE_HEADERS_YES = -extra-private-header $(WK_WEBKITADDITIONS_HEADERS_FOLDER_PATH)/WebExtensionAdditionsPrivate.h -extra-private-header $(WK_WEBKITADDITIONS_HEADERS_FOLDER_PATH)/WKWebExtensionControllerDelegatePrivateForwardDeclarations.h -extra-private-header $(WK_WEBKITADDITIONS_HEADERS_FOLDER_PATH)/WKWebExtensionControllerDelegatePrivateAdditions.h -extra-private-header $(WK_WEBKITADDITIONS_HEADERS_FOLDER_PATH)/WKWebExtensionTabPrivate.h;
 
 WK_EXCLUDED_WEBPUSHD_SANDBOX = $(WK_EXCLUDED_WEBPUSHD_SANDBOX_$(WK_RELOCATABLE_WEBPUSHD));
 WK_EXCLUDED_WEBPUSHD_SANDBOX_NO = com.apple.WebKit.webpushd.relocatable.mac.sb
 WK_EXCLUDED_WEBPUSHD_SANDBOX_YES = com.apple.WebKit.webpushd.mac.sb
 
 WK_EXCLUDED_SWIFT_IN_FILE_NAMES = $(WK_EXCLUDED_SWIFT_IN_FILE_NAMES_$(USE_INTERNAL_SDK));
-WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = UIWindowScene+Extras.swift WKWebView+SystemTextExtraction.swift GPUProcess/graphics/Model/*.swift;
+WK_EXCLUDED_SWIFT_IN_FILE_NAMES_ = UIWindowScene+Extras.swift WKWebView+SystemTextExtraction.swift GPUProcess/graphics/Model/*.swift WKPanoramaEnvironment.swift WKPanoramaEnvironmentView.swift;
 
 EXCLUDED_EXTENSION_SOURCE_FILE_NAMES = Shared/AuxiliaryProcessExtensions/*;
 

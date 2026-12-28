@@ -34,7 +34,10 @@
 #include "WebPage.h"
 #include "WebPageProxyMessages.h"
 #include "WebProcess.h"
+#include "WebsitePoliciesDataWebProcess.h"
 #include <WebCore/AXObjectCache.h>
+#include <WebCore/Document.h>
+#include <WebCore/DocumentPage.h>
 #include <WebCore/FocusControllerTypes.h>
 #include <WebCore/FrameInlines.h>
 #include <WebCore/FrameLoadRequest.h>
@@ -43,11 +46,13 @@
 #include <WebCore/HTMLFrameOwnerElement.h>
 #include <WebCore/HitTestResult.h>
 #include <WebCore/NodeDocument.h>
+#include <WebCore/Page.h>
 #include <WebCore/PolicyChecker.h>
 #include <WebCore/PrivateClickMeasurement.h>
 #include <WebCore/RemoteFrame.h>
 #include <WebCore/RenderLayer.h>
 #include <WebCore/Settings.h>
+#include <WebCore/URLKeepingBlobAlive.h>
 #include <WebCore/UserGestureIndicator.h>
 #include <wtf/Borrow.h>
 
@@ -86,9 +91,9 @@ void WebRemoteFrameClient::destroyProvisionalFrame()
     m_frame->destroyProvisionalFrame();
 }
 
-void WebRemoteFrameClient::frameRectDidChange(IntRect rect)
+void WebRemoteFrameClient::frameRectAndZoomDidChange(const FrameRectAndZoom& frameRectAndZoom)
 {
-    broadcastFrameRectToOtherProcesses(rect);
+    broadcastFrameRectAndZoomToOtherProcesses(frameRectAndZoom);
 }
 
 void WebRemoteFrameClient::paintContents(GraphicsContext& context, const IntRect& rect)
@@ -99,7 +104,18 @@ void WebRemoteFrameClient::paintContents(GraphicsContext& context, const IntRect
     page->paintRemoteFrameContents(m_frame->frameID(), rect, context);
 }
 
-void WebRemoteFrameClient::postMessageToRemote(FrameIdentifier source, const SecurityOriginData& sourceOrigin, FrameIdentifier target, std::optional<SecurityOriginData> targetOrigin, const MessageWithMessagePorts& message, const std::optional<WebCore::UserGestureTokenData>& userGestureToken)
+static void sendPostMessageToRemote(WebPage& page, FrameIdentifier source, const SecurityOriginData& sourceOrigin, FrameIdentifier target, const std::optional<SecurityOriginData>& targetOrigin, const MessageWithMessagePorts& message, const std::optional<WebCore::UserGestureTokenData>& userGestureToken, const Vector<Vector<RemoteMessageCallFrame>>& senderStackTrace)
+{
+    RefPtr serializedValue = message.message;
+    if (!serializedValue || !serializedValue->hasBlobURLs()) {
+        page.send(Messages::WebPageProxy::PostMessageToRemote(source, sourceOrigin, target, targetOrigin, message, userGestureToken, senderStackTrace));
+        return;
+    }
+
+    page.sendWithAsyncReply(Messages::WebPageProxy::PostMessageToRemoteAndNotifyWhenDispatched(source, sourceOrigin, target, targetOrigin, message, userGestureToken, senderStackTrace), [blobHandles = serializedValue->blobHandles()] { });
+}
+
+void WebRemoteFrameClient::postMessageToRemote(FrameIdentifier source, const SecurityOriginData& sourceOrigin, FrameIdentifier target, std::optional<SecurityOriginData> targetOrigin, const MessageWithMessagePorts& message, const std::optional<WebCore::UserGestureTokenData>& userGestureToken, Vector<Vector<RemoteMessageCallFrame>>&& senderStackTrace)
 {
     for (auto& port : borrow(message.transferredPorts))
         WebMessagePortChannelProvider::singleton().messagePortSentToRemote(port.first);
@@ -112,7 +128,7 @@ void WebRemoteFrameClient::postMessageToRemote(FrameIdentifier source, const Sec
         return;
 
     if (message.transferredPorts.isEmpty() && (!m_pendingPostMessages || m_pendingPostMessages->isEmpty())) {
-        page->send(Messages::WebPageProxy::PostMessageToRemote(source, sourceOrigin, target, targetOrigin, message, userGestureToken));
+        sendPostMessageToRemote(*page, source, sourceOrigin, target, targetOrigin, message, userGestureToken, senderStackTrace);
         return;
     }
 
@@ -120,7 +136,7 @@ void WebRemoteFrameClient::postMessageToRemote(FrameIdentifier source, const Sec
         lazyInitialize(m_pendingPostMessages, PendingPostMessages::create());
 
     RefPtr pendingPostMessages = m_pendingPostMessages;
-    pendingPostMessages->append(PendingPostMessages::PendingPostMessage { source, sourceOrigin, target, targetOrigin, message, userGestureToken });
+    pendingPostMessages->append(PendingPostMessages::PendingPostMessage { source, sourceOrigin, target, targetOrigin, message, userGestureToken, WTF::move(senderStackTrace), { } });
 
     if (message.transferredPorts.isEmpty())
         return;
@@ -128,12 +144,15 @@ void WebRemoteFrameClient::postMessageToRemote(FrameIdentifier source, const Sec
     WebMessagePortChannelProvider::singleton().ensureMessagePortCreatedWithRoundtrip([pendingPostMessages, page] {
         const Vector messagesToSend = pendingPostMessages->takeMessagesThroughNextPortTransfer();
         for (auto& pendingPostMessage : messagesToSend)
-            page->send(Messages::WebPageProxy::PostMessageToRemote(pendingPostMessage.source, pendingPostMessage.sourceOrigin, pendingPostMessage.target, pendingPostMessage.targetOrigin, pendingPostMessage.message, pendingPostMessage.userGestureToken));
+            sendPostMessageToRemote(*page, pendingPostMessage.source, pendingPostMessage.sourceOrigin, pendingPostMessage.target, pendingPostMessage.targetOrigin, pendingPostMessage.message, pendingPostMessage.userGestureToken, pendingPostMessage.senderStackTrace);
     });
 }
 
 void WebRemoteFrameClient::changeLocation(FrameLoadRequest&& request, std::optional<PrivateClickMeasurement>&& privateClickMeasurement)
 {
+    if (RefPtr page = protect(request.requester())->page())
+        request.resourceRequest().setIsAppInitiated(page->topDocumentLastNavigationWasAppInitiated());
+
     NavigationAction action(request);
     // Private Click Measurement parsed in this process for a cross-process main-frame navigation
     // (e.g. <a target="_top"> in a cross-origin iframe) is passed in explicitly; attach it to the
@@ -286,7 +305,7 @@ void WebRemoteFrameClient::applyWebsitePolicies(WebsitePoliciesData&& websitePol
     }
 
     if (coreFrame->isMainFrame())
-        WebsitePoliciesData::applyToSettings(websitePolicies, coreFrame->settings());
+        applyWebsitePoliciesToSettings(websitePolicies, coreFrame->settings());
 
     coreFrame->setCustomUserAgent(WTF::move(websitePolicies.customUserAgent));
     coreFrame->setCustomUserAgentAsSiteSpecificQuirks(WTF::move(websitePolicies.customUserAgentAsSiteSpecificQuirks));
@@ -295,6 +314,7 @@ void WebRemoteFrameClient::applyWebsitePolicies(WebsitePoliciesData&& websitePol
     coreFrame->setCustomNavigatorPlatform(WTF::move(websitePolicies.customNavigatorPlatform));
     coreFrame->setAutoplayPolicy(core(websitePolicies.autoplayPolicy));
     coreFrame->setColorSchemePreference(websitePolicies.colorSchemePreference);
+    coreFrame->setContentExtensionEnablement(WTF::move(websitePolicies.contentExtensionEnablement));
 }
 
 void WebRemoteFrameClient::updateScrollingMode(ScrollbarMode scrollingMode)
@@ -309,10 +329,10 @@ void WebRemoteFrameClient::reportMixedContentViolation(bool blocked, const URL& 
         page->send(Messages::WebPageProxy::ReportMixedContentViolation(m_frame->frameID(), blocked, target));
 }
 
-void WebRemoteFrameClient::addResourceTimingFromChild(WebCore::ResourceTiming&& resourceTiming)
+void WebRemoteFrameClient::addResourceTimingFromChild(WebCore::FrameIdentifier childFrameID, WebCore::ResourceTiming&& resourceTiming)
 {
     if (RefPtr page = m_frame->page())
-        page->send(Messages::WebPageProxy::AddResourceTimingFromSubframe(m_frame->frameID(), WTF::move(resourceTiming)));
+        page->send(Messages::WebPageProxy::AddResourceTimingFromSubframe(childFrameID, WTF::move(resourceTiming)));
 }
 
 void WebRemoteFrameClient::findFocusableElementDescendingIntoRemoteFrame(WebCore::FocusDirection direction, const WebCore::FocusEventData& focusEventData, WebCore::ShouldFocusElement shouldFocusElement, CompletionHandler<void(WebCore::FoundElementInRemoteFrame)>&& completionHandler)
@@ -327,6 +347,11 @@ void WebRemoteFrameClient::findFocusableElementContinuingFromFrame(WebCore::Focu
 
 void WebRemoteFrameClient::scrollRectToVisibleContinuingFromFrame(WebCore::FrameIdentifier childFrameID, const WebCore::IntRect& rectInChildFrameView, const WebCore::ScrollRectToVisibleOptions& options)
 {
+    RefPtr page { m_frame->page() };
+    if (RefPtr callbackAggregator = page ? page->remoteParentScrollCallbackAggregator() : nullptr) {
+        m_frame->sendWithAsyncReply(Messages::WebFrameProxy::ScrollRectToVisibleContinuingFromFrameAndNotifyWhenScrolled(childFrameID, rectInChildFrameView, options), [callbackAggregator = WTF::move(callbackAggregator)] { });
+        return;
+    }
     m_frame->send(Messages::WebFrameProxy::ScrollRectToVisibleContinuingFromFrame(childFrameID, rectInChildFrameView, options));
 }
 
@@ -334,6 +359,22 @@ void WebRemoteFrameClient::dispatchCrossOriginBeforeUnloadCheck(const WebCore::S
 {
     if (RefPtr page = m_frame->page())
         page->send(Messages::WebPageProxy::DispatchCrossOriginBeforeUnloadCheckForFrame(m_frame->frameID(), navigatingFrameOrigin));
+}
+
+void WebRemoteFrameClient::dispatchEnqueueHistoryTraversalDelta(int delta)
+{
+    if (RefPtr page = m_frame->page())
+        page->send(Messages::WebPageProxy::EnqueueHistoryTraversalDelta(delta));
+}
+
+void WebRemoteFrameClient::stopAllLoaders(WebCore::ClearProvisionalItem clearProvisionalItem)
+{
+    m_frame->send(Messages::WebFrameProxy::StopAllLoadersFromParentFrame(clearProvisionalItem));
+}
+
+void WebRemoteFrameClient::disposeOfForwardNavigationEntriesInParents(WebCore::FrameIdentifier navigatedFrameID, WebCore::BackForwardItemIdentifier itemID)
+{
+    m_frame->send(Messages::WebFrameProxy::DisposeOfForwardNavigationEntriesInParents(navigatedFrameID, itemID));
 }
 
 }

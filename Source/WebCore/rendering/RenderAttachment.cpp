@@ -29,6 +29,7 @@
 #if ENABLE(ATTACHMENT_ELEMENT)
 
 #include "ContainerNodeInlines.h"
+#include "DisplayIteratorBox.h"
 #include "FloatRect.h"
 #include "FloatRoundedRect.h"
 #include "FrameSelection.h"
@@ -44,8 +45,6 @@
 #include <wtf/URL.h>
 
 namespace WebCore {
-
-using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderAttachment);
 
@@ -124,7 +123,7 @@ void RenderAttachment::setSelectionState(HighlightState state)
     protect(attachmentElement())->addSelectionClasses(HTMLAttachmentElement::HighlightState(uint8_t(state)));
 }
 
-void RenderAttachment::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& offset)
+void RenderAttachment::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& offset) const
 {
     ASSERT(!isSkippedContentRoot(*this));
 
@@ -155,11 +154,12 @@ bool RenderAttachment::paintWideLayoutAttachmentOnly(const PaintInfo& paintInfo,
 
     if (auto* wideLayoutShadowElement = attachmentElement().wideLayoutShadowContainer()) {
         if (CheckedPtr wideLayoutShadowRenderer = wideLayoutShadowElement->renderer()) {
+            auto shadowBox = DisplayIterator::boxFor(downcast<RenderBox>(*wideLayoutShadowRenderer));
             auto shadowPaintInfo = paintInfo;
             shadowPaintInfo.updateSubtreePaintRootForChildren(this);
             for (PaintPhase phase : { PaintPhase::BlockBackground, PaintPhase::ChildBlockBackgrounds, PaintPhase::Float, PaintPhase::Foreground, PaintPhase::Outline }) {
                 shadowPaintInfo.phase = phase;
-                Paint::paint(*wideLayoutShadowRenderer, shadowPaintInfo, offset);
+                Paint::paint(*shadowBox, shadowPaintInfo, offset + shadowBox->offsetInParent());
             }
         }
 

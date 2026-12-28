@@ -102,7 +102,7 @@ void WebBackForwardCache::addEntry(WebBackForwardListItem& item, Ref<WebBackForw
         removeOldestEntry();
     ASSERT(size() <= capacity());
 
-    RELEASE_LOG(BackForwardCache, "WebBackForwardCache::addEntry: item=%s, hasSuspendedPage=%d, size=%u/%u", makeUTF8CString(item.identifier().toString()), !!item.suspendedPage(), size(), capacity());
+    RELEASE_LOG(BackForwardCache, "WebBackForwardCache::addEntry: item=%s, hasSuspendedPage=%d, size=%u/%u", item.identifier().toString(), !!item.suspendedPage(), size(), capacity());
 }
 
 void WebBackForwardCache::addEntry(WebBackForwardListItem& item, Ref<SuspendedPageProxy>&& suspendedPage)
@@ -132,7 +132,7 @@ void WebBackForwardCache::removeEntry(WebBackForwardListItem& item)
 {
     ASSERT(m_itemsWithCachedPage.contains(item));
     m_itemsWithCachedPage.remove(item);
-    RELEASE_LOG(BackForwardCache, "WebBackForwardCache::removeEntry: item=%s, size=%u/%u", makeUTF8CString(item.identifier().toString()), size(), capacity());
+    RELEASE_LOG(BackForwardCache, "WebBackForwardCache::removeEntry: item=%s, size=%u/%u", item.identifier().toString(), size(), capacity());
     item.setBackForwardCacheEntry(nullptr); // item may be dead after this call.
 }
 
@@ -153,7 +153,7 @@ void WebBackForwardCache::removeEntriesForFrameItem(WebPageProxyIdentifier pageI
 
 Ref<SuspendedPageProxy> WebBackForwardCache::takeSuspendedPage(WebBackForwardListItem& item)
 {
-    RELEASE_LOG(BackForwardCache, "WebBackForwardCache::takeSuspendedPage: item=%s", makeUTF8CString(item.identifier().toString()));
+    RELEASE_LOG(BackForwardCache, "WebBackForwardCache::takeSuspendedPage: item=%s", item.identifier().toString());
 
     ASSERT(m_itemsWithCachedPage.contains(item));
     ASSERT(item.backForwardCacheEntry());
@@ -161,14 +161,14 @@ Ref<SuspendedPageProxy> WebBackForwardCache::takeSuspendedPage(WebBackForwardLis
     auto processIdentifier = item.backForwardCacheEntry()->processIdentifier();
     Ref suspendedPage = protect(item.backForwardCacheEntry())->takeSuspendedPage();
 
-    // Clear SuspendedPageProxy from other entries of the same page in the same process.
+    // Clear SuspendedPageProxy from other entries of the same page sharing it.
     // The process is about to be unsuspended, so these entries become
-    // regular in-process BFCache entries. Entries of other pages keep their
-    // suspended pages: unsuspending this page does not restore those.
+    // regular in-process BFCache entries. Entries of other pages or other
+    // suspended pages keep theirs: unsuspending this page does not restore those.
     for (RefPtr otherItem : m_itemsWithCachedPage) {
         if (otherItem.get() == &item || otherItem->pageID() != item.pageID())
             continue;
-        if (RefPtr entry = otherItem->backForwardCacheEntryForProcess(processIdentifier); entry && entry->suspendedPage())
+        if (RefPtr entry = otherItem->backForwardCacheEntryForProcess(processIdentifier); entry && entry->suspendedPage() == suspendedPage.ptr())
             entry->clearSuspendedPage();
     }
 
@@ -185,16 +185,8 @@ void WebBackForwardCache::removeEntriesForProcess(WebProcessProxy& process)
         if (entry.backForwardCacheEntry()->processIdentifier() == processIdentifier)
             return true;
 
-        // Check subframe processes (multi-process BFCache).
-        if (RefPtr suspendedPage = entry.suspendedPage()) {
-            if (suspendedPage->hasSubframeInProcess(processIdentifier)) {
-                RELEASE_LOG(ProcessSwapping, "WebBackForwardCache::removeEntriesForProcess: subframe process terminated while in BFCache, invalidating cache entry");
-                return true;
-            }
-        }
-
-        // Check iframe processes referenced by cached WebFrameProxys (UI-driven
-        // same-site BFCache with cross-site iframes).
+        // Check iframe processes referenced by cached WebFrameProxys (both same-site
+        // and suspended-page multi-process BFCache entries).
         if (RefPtr cacheEntry = entry.backForwardCacheEntry()) {
             if (cacheEntry->referencesIframeProcess(processIdentifier)) {
                 RELEASE_LOG(ProcessSwapping, "WebBackForwardCache::removeEntriesForProcess: iframe process terminated while in BFCache, invalidating cache entry");
