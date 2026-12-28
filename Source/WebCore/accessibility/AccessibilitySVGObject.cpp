@@ -103,6 +103,8 @@ void AccessibilitySVGObject::accessibilityText(Vector<AccessibilityText>& textOr
     if (!descriptionText.isEmpty())
         textOrder.append(AccessibilityText(descriptionText, AccessibilityTextSource::Alternative));
 
+    visibleText(textOrder);
+
     String helptext = helpTextFromChildren(titleChild.get(), descChild.get(), descriptionText);
     if (!helptext.isEmpty())
         textOrder.append(AccessibilityText(WTF::move(helptext), AccessibilityTextSource::Help));
@@ -129,11 +131,11 @@ auto AccessibilitySVGObject::matchingTitleAndDescChildren() const -> MatchingLan
     // Iterate over SVG children once, bucketing <title> and <desc> elements,
     // then do language matching with a single languageIncludingAncestors() call.
     // This is an optimization based on a profile taken on Speedometer.
-    Vector<String> titleLangs;
+    Vector<RefPtr<StringImpl>> titleLangs;
     Vector<Element*> titleElements;
     RefPtr<Element> titleFallback;
     bool hasTitleWithLang = false;
-    Vector<String> descLangs;
+    Vector<RefPtr<StringImpl>> descLangs;
     Vector<Element*> descElements;
     RefPtr<Element> descFallback;
     bool hasDescWithLang = false;
@@ -141,7 +143,7 @@ auto AccessibilitySVGObject::matchingTitleAndDescChildren() const -> MatchingLan
     for (Ref child : childrenOfType<SVGElement>(*element)) {
         const auto& lang = child->attributeWithoutSynchronization(SVGNames::langAttr);
         if (is<SVGTitleElement>(child.get())) {
-            titleLangs.append(lang);
+            titleLangs.append(lang.impl());
             titleElements.append(const_cast<Element*>(static_cast<const Element*>(child.ptr())));
             if (lang.isEmpty()) {
                 if (!titleFallback)
@@ -149,7 +151,7 @@ auto AccessibilitySVGObject::matchingTitleAndDescChildren() const -> MatchingLan
             } else
                 hasTitleWithLang = true;
         } else if (is<SVGDescElement>(child.get())) {
-            descLangs.append(lang);
+            descLangs.append(lang.impl());
             descElements.append(const_cast<Element*>(static_cast<const Element*>(child.ptr())));
             if (lang.isEmpty()) {
                 if (!descFallback)
@@ -168,9 +170,9 @@ auto AccessibilitySVGObject::matchingTitleAndDescChildren() const -> MatchingLan
     if (languageCode.isEmpty())
         languageCode = defaultLanguage();
 
-    auto matchInList = [&](Vector<String>& langs, Vector<Element*>& elements, RefPtr<Element>& fallback) -> RefPtr<Element> {
+    auto matchInList = [&](Vector<RefPtr<StringImpl>>& langs, Vector<Element*>& elements, RefPtr<Element>& fallback) -> RefPtr<Element> {
         bool exactMatch;
-        size_t index = indexOfBestMatchingLanguageInList(languageCode, langs, exactMatch);
+        size_t index = indexOfBestMatchingLanguageInList(languageCode.impl(), langs, exactMatch);
         if (index < langs.size())
             return elements[index];
         return fallback;
@@ -447,6 +449,9 @@ bool AccessibilitySVGObject::isRootWithAccessibleContent() const
 
     // This SVG hierarchy is accessible if any of its descendants is accessible.
     for (const Ref descendant : descendantsOfType<SVGElement>(*rootElement)) {
+        // The root's own <title> and <desc> name and describe the image; they are not content.
+        if ((is<SVGTitleElement>(descendant) || is<SVGDescElement>(descendant)) && descendant->parentNode() == rootElement.get())
+            continue;
         if (isAccessibleSVGElement(descendant.get()))
             return true;
     }

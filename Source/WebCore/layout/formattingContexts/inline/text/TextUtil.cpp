@@ -133,7 +133,7 @@ InlineLayoutUnit TextUtil::width(const InlineTextBox& inlineTextBox, const FontC
             run.setTabSize(true, Style::toPlatform(style->tabSize(), style->usedZoomForLength()));
         // FIXME: consider moving this to TextRun ctor
         run.setTextSpacingState(spacingState);
-        width = fontCascade.width(run, { }, glyphOverflow);
+        width = fontCascade.width(run, glyphOverflow);
     }
 
     if (extendedMeasuring)
@@ -445,7 +445,7 @@ bool TextUtil::mayBreakInBetween(const InlineTextItem& previousInlineItem, const
         // See the templated CharacterType in nextBreakablePosition for last and lastlast characters.
         nextContent.convertTo16Bit();
     }
-    auto lineBreakIteratorFactory = CachedLineBreakIteratorFactory { nextContent, Style::toPlatform(nextContentStyle->usedLocale()), TextUtil::lineBreakIteratorMode(nextContentStyle->lineBreak()), TextUtil::contentAnalysis(nextContentStyle->wordBreak()) };
+    auto lineBreakIteratorFactory = CachedLineBreakIteratorFactory { nextContent, Style::toPlatform(nextContentStyle->usedLocale()).impl(), TextUtil::lineBreakIteratorMode(nextContentStyle->lineBreak()), TextUtil::contentAnalysis(nextContentStyle->wordBreak()) };
     auto previousContentLength = previousContent.length();
     // FIXME: We should look into the entire uncommitted content for more text context.
     char16_t lastCharacter = previousContentLength ? previousContent[previousContentLength - 1] : 0;

@@ -204,7 +204,9 @@ static EGLDisplay initializeEGLDisplay(const GraphicsContextGLAttributes& attrs,
 
 #if ASSERT_ENABLED
     auto displayExtensions = unsafeSpan(EGL_QueryString(display, EGL_EXTENSIONS));
-    ASSERT(WTF::contains(displayExtensions, "EGL_ANGLE_metal_shared_event_sync"_span));
+    // A display lost in a GPU reset that no context noticed rejects the query. The context creation
+    // then fails with EGL_CONTEXT_LOST, and the context is created on a new display.
+    ASSERT(WTF::contains(displayExtensions, "EGL_ANGLE_metal_shared_event_sync"_span) || EGL_GetError() == EGL_CONTEXT_LOST);
 #endif
 
     return display;
@@ -221,7 +223,6 @@ RefPtr<GraphicsContextGLCocoa> GraphicsContextGLCocoa::create(GraphicsContextGLA
 GraphicsContextGLCocoa::GraphicsContextGLCocoa(GraphicsContextGLAttributes&& creationAttributes, ProcessIdentity&& resourceOwner)
     : GraphicsContextGLANGLE(WTF::move(creationAttributes))
     , m_resourceOwner(WTF::move(resourceOwner))
-    , m_drawingBufferColorSpace(ColorSpace::SRGB())
 {
 }
 
@@ -358,7 +359,11 @@ void GraphicsContextGLANGLE::destroyContext()
 
 bool GraphicsContextGLCocoa::isDisplayInitializedForTesting(GCGLDisplay display)
 {
-    return EGL_QueryString(display, EGL_VENDOR);
+    if (EGL_QueryString(display, EGL_VENDOR))
+        return true;
+    // EGL rejects the queries of a display that was lost in a GPU reset, but the display stays
+    // initialized until it is terminated.
+    return EGL_GetError() == EGL_CONTEXT_LOST;
 }
 
 bool GraphicsContextGLANGLE::makeContextCurrent()
@@ -367,8 +372,16 @@ bool GraphicsContextGLANGLE::makeContextCurrent()
         return false;
     if (currentContext == this)
         return true;
-    if (!EGL_MakeCurrent(m_displayObj, EGL_NO_SURFACE, EGL_NO_SURFACE, m_contextObj))
+    if (!EGL_MakeCurrent(m_displayObj, EGL_NO_SURFACE, EGL_NO_SURFACE, m_contextObj)) {
+        // EGL rejects the contexts of a display that another context saw lost in a GPU reset, so this
+        // context cannot check its reset status. Lose it here, as checkGPUStatus() would.
+        if (EGL_GetError() == EGL_CONTEXT_LOST && !isContextLost()) {
+            RELEASE_LOG(WebGL, "GPU has reset (%p). Lose the context.", this);
+            platformDidLoseDisplay();
+            forceContextLost();
+        }
         return false;
+    }
     currentContext = this;
     return true;
 }
@@ -394,6 +407,9 @@ bool GraphicsContextGLCocoa::reshapeDrawingBuffer()
 
 RetainPtr<IOSurfaceRef> GraphicsContextGLCocoa::copySurfaceBuffer(SurfaceBuffer bufferType)
 {
+    checkGPUStatus();
+    if (isContextLost())
+        return nullptr;
     auto size = getInternalFramebufferSize();
     auto& source = surfaceBuffer(bufferType);
     if (!source || source.size() != size)
@@ -453,8 +469,8 @@ RetainPtr<IOSurfaceRef> GraphicsContextGLCocoa::copySurfaceBuffer(SurfaceBuffer 
     GL_BindFramebuffer(GL_READ_FRAMEBUFFER_ANGLE, sourceFBO);
     GL_FramebufferTexture2D(GL_READ_FRAMEBUFFER_ANGLE, GL_COLOR_ATTACHMENT0, TEXTURE_2D, sourceTextureName, 0);
 
-    ASSERT(GL_CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER_ANGLE) == GL_FRAMEBUFFER_COMPLETE);
-    ASSERT(GL_CheckFramebufferStatus(GL_READ_FRAMEBUFFER_ANGLE) == GL_FRAMEBUFFER_COMPLETE);
+    if (GL_CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER_ANGLE) != GL_FRAMEBUFFER_COMPLETE || GL_CheckFramebufferStatus(GL_READ_FRAMEBUFFER_ANGLE) != GL_FRAMEBUFFER_COMPLETE)
+        return nullptr;
     {
         ScopedGLCapability scopedScissor(GL_SCISSOR_TEST, GL_FALSE);
         ScopedGLCapability scopedDither(GL_DITHER, GL_FALSE);
@@ -542,13 +558,17 @@ IOSurfacePbuffer GraphicsContextGLCocoa::createPbuffer(std::unique_ptr<IOSurface
     return IOSurfacePbuffer { WTF::move(surface), pbuffer };
 }
 
+void GraphicsContextGLCocoa::releaseDrawingBuffer()
+{
+    if (auto& buffer = drawingBuffer())
+        EGL_ReleaseTexImage(m_displayObj, buffer.pbuffer(), EGL_BACK_BUFFER);
+}
+
+// The caller releases the drawing buffer first.
 bool GraphicsContextGLCocoa::bindNextDrawingBuffer()
 {
     ASSERT(!getInternalFramebufferSize().isEmpty());
     updateSpareDrawingBuffers();
-    if (auto& buffer = drawingBuffer())
-        EGL_ReleaseTexImage(m_displayObj, buffer.pbuffer(), EGL_BACK_BUFFER);
-
     m_currentDrawingBufferIndex++;
     auto& buffer = drawingBuffer();
 
@@ -579,8 +599,7 @@ bool GraphicsContextGLCocoa::bindNextDrawingBuffer()
 void GraphicsContextGLCocoa::freeDrawingBuffers()
 {
     // Note: due to a ANGLE bug in ReleaseTexImage, the current context should be the context owning the pbuffer and the texture.
-    if (auto& buffer = drawingBuffer())
-        EGL_ReleaseTexImage(m_displayObj, buffer.pbuffer(), EGL_BACK_BUFFER);
+    releaseDrawingBuffer();
     for (auto& buffer : m_drawingBuffers) {
         if (buffer) {
             EGL_DestroySurface(m_displayObj, buffer.pbuffer());
@@ -897,9 +916,13 @@ void GraphicsContextGLCocoa::prepareForDisplayWithFinishedSignal(Function<void()
         return;
     }
     prepareTexture();
-    // The fence inserted by this will be scheduled because next BindTexImage will wait until scheduled.
+    // The release records the work that completes the contents of the drawing buffer, such as the
+    // robust resource initialization of contents invalidated after the last draw. The reader waits
+    // for the fence, so the release comes before it.
+    releaseDrawingBuffer();
     insertFinishedSignalOrInvoke(WTF::move(finishedSignal));
     bool success = bindNextDrawingBuffer();
+    // Schedules the drawing, the release and the fence.
     waitUntilWorkScheduled();
     if (!success)
         forceContextLost();
@@ -1032,6 +1055,9 @@ NODELETE static CGImageAlphaInfo alphaInfoForSurfaceBufferContents(const Graphic
 RefPtr<NativeImage> GraphicsContextGLCocoa::copyNativeImage(SurfaceBuffer buffer)
 {
     if (!makeContextCurrent())
+        return nullptr;
+    checkGPUStatus();
+    if (isContextLost())
         return nullptr;
     if (buffer == SurfaceBuffer::DrawingBuffer)
         prepareTexture();
@@ -1223,6 +1249,9 @@ static std::expected<void, GraphicsContextGLVideoUploadOutcome> copyFromYUVVideo
     copy(static_cast<GCGLuint>(sourceTexture));
 
     EGL_ReleaseTexImage(display, pbuffer, EGL_BACK_BUFFER);
+    // Submit the copy, so that the GPU stops using the video frame's surface soon. Releasing the
+    // pbuffer doesn't submit the work, and the next submission may be much later.
+    GL_Flush();
     if (GL_GetError() != GL_NO_ERROR) {
         // Drain the rest of the errors, with an arbitrary limit in case of a driver bug.
         for (unsigned i = 0; i < 100 && GL_GetError() != GL_NO_ERROR; ++i) { }

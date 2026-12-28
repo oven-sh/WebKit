@@ -463,7 +463,7 @@ auto RealtimeVideoCaptureSource::takePhoto(PhotoSettings&& photoSettings) -> Ref
     RELEASE_ASSERT(isMainThread());
 
     if (isEnded())
-        return TakePhotoNativePromise::createAndResolve();
+        return TakePhotoNativePromise::createAndReject("Track has ended"_s);
 
     if ((photoSettings.imageHeight && !photoSettings.imageWidth) || (!photoSettings.imageHeight && photoSettings.imageWidth)) {
         IntSize sanitizedSize;
@@ -627,9 +627,9 @@ Ref<JSON::Object> SizeFrameRateAndZoom::toJSONObject() const
     return object;
 }
 
-String SizeFrameRateAndZoom::toJSONString() const
+RefPtr<StringImpl> SizeFrameRateAndZoom::toJSONString() const
 {
-    return toJSONObject()->toJSONString();
+    return toJSONObject()->toJSONString().releaseImpl();
 }
 #endif
 

@@ -59,17 +59,14 @@ const egl::DisplayExtensions &DisplayImpl::getExtensions() const
     return mExtensions;
 }
 
-egl::Error DisplayImpl::handleGPUSwitch()
+egl::Error ThreadSafeDisplayImpl::handleGPUSwitch(egl::ThreadSafeDisplay *display)
 {
     return egl::NoError();
 }
 
-egl::Error DisplayImpl::forceGPUSwitch(EGLint gpuIDHigh, EGLint gpuIDLow)
-{
-    return egl::NoError();
-}
-
-egl::Error DisplayImpl::waitUntilWorkScheduled()
+egl::Error ThreadSafeDisplayImpl::forceGPUSwitch(egl::ThreadSafeDisplay *display,
+                                                 EGLint gpuIDHigh,
+                                                 EGLint gpuIDLow)
 {
     return egl::NoError();
 }
@@ -88,13 +85,14 @@ egl::Error DisplayImpl::validateClientBuffer(const egl::Config *configuration,
     return egl::Error(EGL_BAD_DISPLAY, "DisplayImpl::validateClientBuffer unimplemented.");
 }
 
-egl::Error DisplayImpl::validateImageClientBuffer(const gl::Context *context,
-                                                  EGLenum target,
-                                                  EGLClientBuffer clientBuffer,
-                                                  const egl::AttributeMap &attribs) const
+egl::Error ThreadSafeDisplayImpl::validateImageClientBuffer(const gl::Context *context,
+                                                            EGLenum target,
+                                                            EGLClientBuffer clientBuffer,
+                                                            const egl::AttributeMap &attribs) const
 {
     UNREACHABLE();
-    return egl::Error(EGL_BAD_DISPLAY, "DisplayImpl::validateImageClientBuffer unimplemented.");
+    return egl::Error(EGL_BAD_DISPLAY,
+                      "ThreadSafeDisplayImpl::validateImageClientBuffer unimplemented.");
 }
 
 egl::Error DisplayImpl::validatePixmap(const egl::Config *config,
@@ -126,35 +124,42 @@ angle::NativeWindowSystem DisplayImpl::getWindowSystem() const
     return angle::NativeWindowSystem::Other;
 }
 
-bool DisplayImpl::supportsDmaBufFormat(EGLint format)
+bool ThreadSafeDisplayImpl::supportsDmaBufFormat(EGLint format)
 {
     UNREACHABLE();
     return false;
 }
 
-egl::Error DisplayImpl::queryDmaBufFormats(EGLint max_formats, EGLint *formats, EGLint *num_formats)
+egl::Error ThreadSafeDisplayImpl::queryDmaBufFormats(angle::Span<EGLint> formats,
+                                                     EGLint *num_formats)
 {
     UNREACHABLE();
     return egl::NoError();
 }
 
-egl::Error DisplayImpl::queryDmaBufModifiers(EGLint format,
-                                             EGLint max_modifiers,
-                                             EGLuint64KHR *modifiers,
-                                             EGLBoolean *external_only,
-                                             EGLint *num_modifiers)
+egl::Error ThreadSafeDisplayImpl::queryDmaBufModifiers(EGLint format,
+                                                       EGLint max_modifiers,
+                                                       EGLuint64KHR *modifiers,
+                                                       EGLBoolean *external_only,
+                                                       EGLint *num_modifiers)
 {
     UNREACHABLE();
     return egl::NoError();
 }
 
-egl::Error DisplayImpl::querySupportedCompressionRates(const egl::Config *configuration,
-                                                       const egl::AttributeMap &attributes,
-                                                       EGLint *rates,
-                                                       EGLint rate_size,
-                                                       EGLint *num_rates) const
+egl::Error ThreadSafeDisplayImpl::querySupportedCompressionRates(
+    const egl::Config *configuration,
+    const egl::AttributeMap &attributes,
+    EGLint *rates,
+    EGLint rate_size,
+    EGLint *num_rates) const
 {
     UNREACHABLE();
+    return egl::NoError();
+}
+
+egl::Error ThreadSafeDisplayImpl::waitUntilWorkScheduled(egl::ThreadSafeDisplay *display)
+{
     return egl::NoError();
 }
 }  // namespace rx

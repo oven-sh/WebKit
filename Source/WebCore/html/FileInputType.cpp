@@ -144,7 +144,7 @@ bool FileInputType::appendFormData(DOMFormData& formData) const
         return true;
     }
 
-    for (auto& file : fileList->files())
+    for (Ref file : fileList->files())
         formData.append(name, file.get());
     return true;
 }
@@ -253,12 +253,21 @@ void FileInputType::createShadowSubtree()
     ScriptDisallowedScope::EventAllowedScope eventAllowedScope { shadowRoot };
     shadowRoot->appendChild(ContainerNode::ChildChange::Source::Parser, button);
     disabledStateChanged();
+    if (element->canReceiveDroppedFiles())
+        canReceiveDroppedFilesChanged();
 }
 
 NODELETE static RefPtr<HTMLInputElement> fileSelectorButton(const Element& element)
 {
     auto* root = element.userAgentShadowRoot();
     return root ? downcast<HTMLInputElement>(root->firstChild()) : nullptr;
+}
+
+void FileInputType::canReceiveDroppedFilesChanged()
+{
+    ASSERT(element());
+    if (RefPtr button = fileSelectorButton(*protect(element())))
+        button->setActive(protect(element())->canReceiveDroppedFiles());
 }
 
 void FileInputType::disabledStateChanged()
@@ -410,7 +419,7 @@ void FileInputType::filesChosen(const Vector<FileChooserFileInfo>& paths, const 
     if (!allowsDirectories()) {
         auto files = paths.map([document](auto& fileInfo) {
             std::optional<FileSystem::PlatformFileID> fileID;
-            if (auto handle = FileSystem::openFile(fileInfo.path, FileSystem::FileOpenMode::Read); handle)
+            if (auto handle = FileSystem::openFile(fileInfo.path.impl(), FileSystem::FileOpenMode::Read); handle)
                 fileID = handle.id();
             return File::create(document.get(), fileInfo.path, fileInfo.replacementPath, fileInfo.displayName, fileID);
         });
@@ -447,6 +456,11 @@ void FileInputType::fileChoosingCancelled()
 {
     ASSERT(element());
     protect(element())->dispatchCancelEvent();
+}
+
+RefPtr<Element> FileInputType::fileChooserElement() const
+{
+    return element();
 }
 
 void FileInputType::didCreateFileList(Ref<FileList>&& fileList, RefPtr<Icon>&& icon)

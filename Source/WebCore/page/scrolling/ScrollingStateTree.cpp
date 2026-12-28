@@ -25,6 +25,7 @@
  
 #include "config.h"
 #include "ScrollingStateTree.h"
+#include <wtf/Borrow.h>
 
 #if ENABLE(ASYNC_SCROLLING)
 
@@ -56,7 +57,7 @@ static void setAllPropertiesChangedRecursive(ScrollingStateNode& node)
 {
     node.setAllApplicablePropertiesChanged();
 
-    for (auto& child : node.children())
+    for (Ref child : node.children())
         setAllPropertiesChangedRecursive(child);
 }
 
@@ -74,8 +75,7 @@ std::optional<UniqueRef<ScrollingStateTree>> ScrollingStateTree::createAfterReco
     bool allIdentifiersUnique { true };
     if (RefPtr rootStateNode = tree->m_rootStateNode) {
         rootStateNode->traverse([&] (auto& node) {
-            auto addResult = tree->m_stateNodeMap.add(node.scrollingNodeID(), node);
-            if (!addResult.isNewEntry)
+            if (!tree->m_stateNodeMap.add(node.scrollingNodeID(), node).isNewEntry)
                 allIdentifiersUnique = false;
         });
     }
@@ -341,7 +341,7 @@ void ScrollingStateTree::setAllPropertiesChanged()
 
     // Unparented nodes can be reattached by a later insertNode(), and that path only marks the
     // nodes it actually moves, so mark them here too.
-    for (auto& node : m_unparentedNodes.values())
+    for (Ref node : borrow(m_unparentedNodes).values())
         setAllPropertiesChangedRecursive(node);
 }
 
@@ -460,7 +460,7 @@ void ScrollingStateTree::recursiveNodeWillBeRemoved(ScrollingStateNode& currentN
     currentNode.setParent(nullptr);
     willRemoveNode(currentNode);
 
-    for (auto& child : currentNode.children())
+    for (Ref child : currentNode.children())
         recursiveNodeWillBeRemoved(child);
 }
 
@@ -481,7 +481,7 @@ static void reconcileLayerPositionsRecursive(ScrollingStateNode& currentNode, co
 {
     currentNode.reconcileLayerPositionForViewportRect(layoutViewport, action);
     
-    for (auto& child : currentNode.children()) {
+    for (Ref child : currentNode.children()) {
         // Never need to cross frame boundaries, since viewport rect reconciliation is per frame.
         if (is<ScrollingStateFrameScrollingNode>(child))
             continue;
@@ -520,7 +520,7 @@ void showScrollingStateTree(const WebCore::ScrollingStateTree& tree)
     }
 
     String output = rootNode->scrollingStateTreeAsText(WebCore::debugScrollingStateTreeAsTextBehaviors);
-    SAFE_WTFLOGALWAYS("%s\n", makeUTF8CString(output));
+    SAFE_WTFLOGALWAYS("%s\n", output);
 }
 
 void showScrollingStateTree(const WebCore::ScrollingStateNode& node)

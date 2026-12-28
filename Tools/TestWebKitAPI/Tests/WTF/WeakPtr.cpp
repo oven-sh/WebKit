@@ -42,29 +42,6 @@
 #include <wtf/WeakRef.h>
 
 namespace TestWebKitAPI {
-class Base;
-class Derived;
-struct Int;
-struct Foo;
-class MultipleInheritanceBase1;
-class MultipleInheritanceBase2;
-class MultipleInheritanceDerived;
-class TestType;
-}
-
-namespace WTF {
-template<typename T> struct IsDeprecatedWeakRefSmartPointerException;
-template<> struct IsDeprecatedWeakRefSmartPointerException<TestWebKitAPI::Base> : std::true_type { };
-template<> struct IsDeprecatedWeakRefSmartPointerException<TestWebKitAPI::Derived> : std::true_type { };
-template<> struct IsDeprecatedWeakRefSmartPointerException<TestWebKitAPI::Foo> : std::true_type { };
-template<> struct IsDeprecatedWeakRefSmartPointerException<TestWebKitAPI::Int> : std::true_type { };
-template<> struct IsDeprecatedWeakRefSmartPointerException<TestWebKitAPI::MultipleInheritanceBase1> : std::true_type { };
-template<> struct IsDeprecatedWeakRefSmartPointerException<TestWebKitAPI::MultipleInheritanceBase2> : std::true_type { };
-template<> struct IsDeprecatedWeakRefSmartPointerException<TestWebKitAPI::MultipleInheritanceDerived> : std::true_type { };
-template<> struct IsDeprecatedWeakRefSmartPointerException<TestWebKitAPI::TestType> : std::true_type { };
-}
-
-namespace TestWebKitAPI {
 
 static unsigned s_baseWeakReferences = 0;
 
@@ -86,6 +63,12 @@ public:
     static void decrement() { --s_baseWeakReferences; }
 };
 
+// WeakPtr requires RefPtr or CheckedPtr member functions, which these tests do not exercise.
+struct FakeCheckedPtrCounter {
+    void incrementCheckedPtrCount() const { }
+    void decrementCheckedPtrCount() const { }
+};
+
 template<typename T> using CanMakeWeakPtr = WTF::CanMakeWeakPtr<T, WeakPtrFactoryInitialization::Lazy, WeakPtrImplWithCounter>;
 template<typename T, typename U> using WeakHashMap = WTF::WeakHashMap<T, U, WeakPtrImplWithCounter>;
 template<typename T> using WeakHashSet = WTF::WeakHashSet<T, WeakPtrImplWithCounter>;
@@ -95,14 +78,14 @@ template<typename T> using WeakPtr = WTF::WeakPtr<T, WeakPtrImplWithCounter>;
 template<typename T> using WeakRef = WTF::WeakRef<T, WeakPtrImplWithCounter>;
 template<typename T> using WeakPtrFactory = WTF::WeakPtrFactory<T, WeakPtrImplWithCounter>;
 
-struct Int : public CanMakeWeakPtr<Int> {
+struct Int : public CanMakeWeakPtr<Int>, public FakeCheckedPtrCounter {
     Int(int i) : m_i(i) { }
     operator int() const { return m_i; }
     bool operator==(const Int& other) const { return m_i == other.m_i; }
     int m_i;
 };
 
-class Base : public CanMakeWeakPtr<Base> {
+class Base : public CanMakeWeakPtr<Base>, public FakeCheckedPtrCounter {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Base);
 public:
     Base() { }
@@ -203,7 +186,7 @@ TEST(WTF_WeakPtr, RevokeAll)
     EXPECT_NULL(weakPtr3.get());
 }
 
-struct Foo : public CanMakeWeakPtr<Foo> {
+struct Foo : public CanMakeWeakPtr<Foo>, public FakeCheckedPtrCounter {
     void bar() { };
 };
 
@@ -1439,6 +1422,96 @@ TEST(WTF_WeakPtr, WeakHashMapRanges)
     auto projectKey = [](const auto& entry) -> const Base& { return entry.key; };
     EXPECT_TRUE(std::ranges::any_of(std::as_const(weakHashCountedSet), [&](const Base& base) { return &base == &object2; }, projectKey));
     EXPECT_TRUE(std::ranges::all_of(std::as_const(weakHashCountedSet), [](unsigned count) { return count > 0; }, projectValue));
+}
+
+TEST(WTF_WeakPtr, WeakHashMapContainerSize)
+{
+    WeakHashMap<Base, int> weakHashMap;
+    EXPECT_EQ(containerSize(weakHashMap), 0u);
+    EXPECT_EQ(containerSize(weakHashMap.keys()), 0u);
+    EXPECT_EQ(containerSize(weakHashMap.values()), 0u);
+    EXPECT_TRUE(weakHashMap.keys().computeIsEmpty());
+    EXPECT_TRUE(weakHashMap.values().computeIsEmpty());
+
+    Base object1;
+    Base object2;
+    weakHashMap.add(object1, 1);
+    weakHashMap.add(object2, 2);
+    {
+        Base object3;
+        weakHashMap.add(object3, 3);
+    }
+
+    EXPECT_EQ(containerSize(weakHashMap), 2u);
+    EXPECT_EQ(containerSize(weakHashMap.keys()), 2u);
+    EXPECT_EQ(containerSize(weakHashMap.values()), 2u);
+    EXPECT_EQ(containerSize(std::as_const(weakHashMap).keys()), 2u);
+    EXPECT_EQ(containerSize(std::as_const(weakHashMap).values()), 2u);
+    EXPECT_FALSE(weakHashMap.keys().computeIsEmpty());
+    EXPECT_FALSE(std::as_const(weakHashMap).values().computeIsEmpty());
+}
+
+TEST(WTF_WeakPtr, WeakHashMapKeys)
+{
+    WeakHashMap<Base, int> weakHashMap;
+    static_assert(std::same_as<decltype(*weakHashMap.keys().begin()), Base&>);
+    static_assert(std::same_as<decltype(*std::as_const(weakHashMap).keys().begin()), const Base&>);
+
+    Base object1;
+    Base object2;
+    weakHashMap.add(object1, 1);
+    weakHashMap.add(object2, 2);
+    {
+        Base object3;
+        weakHashMap.add(object3, 3);
+    }
+
+    auto keys = WTF::map(weakHashMap.keys(), [](auto&& key) { return &key; });
+    EXPECT_EQ(keys.size(), 2u);
+    EXPECT_TRUE(keys.contains(&object1));
+    EXPECT_TRUE(keys.contains(&object2));
+
+    auto constKeys = WTF::map(std::as_const(weakHashMap).keys(), [](const Base& key) { return &key; });
+    EXPECT_EQ(constKeys.size(), 2u);
+    EXPECT_TRUE(constKeys.contains(&object1));
+    EXPECT_TRUE(constKeys.contains(&object2));
+
+    EXPECT_TRUE(std::ranges::any_of(weakHashMap.keys(), [&](Base& key) { return &key == &object2; }));
+    EXPECT_EQ(std::ranges::distance(weakHashMap.keys()), 2);
+}
+
+TEST(WTF_WeakPtr, WeakHashMapValues)
+{
+    WeakHashMap<Base, int> weakHashMap;
+    static_assert(std::same_as<decltype(*weakHashMap.values().begin()), int&>);
+    static_assert(std::same_as<decltype(*std::as_const(weakHashMap).values().begin()), const int&>);
+
+    Base object1;
+    Base object2;
+    weakHashMap.add(object1, 1);
+    weakHashMap.add(object2, 2);
+    {
+        Base object3;
+        weakHashMap.add(object3, 3);
+    }
+
+    auto values = copyToVector(std::as_const(weakHashMap).values());
+    std::ranges::sort(values);
+    EXPECT_EQ(values, Vector<int>({ 1, 2 }));
+
+    for (auto& value : weakHashMap.values())
+        value *= 10;
+    EXPECT_EQ(weakHashMap.get(object1), 10);
+    EXPECT_EQ(weakHashMap.get(object2), 20);
+
+    EXPECT_TRUE(std::ranges::all_of(std::as_const(weakHashMap).values(), [](int value) { return value >= 10; }));
+    EXPECT_EQ(std::ranges::distance(weakHashMap.values()), 2);
+
+    WeakHashMap<Base, Ref<ValueObject>> refValueMap;
+    refValueMap.add(object1, ValueObject::create(5));
+    auto refValues = copyToVectorOf<Ref<ValueObject>>(refValueMap.values());
+    EXPECT_EQ(refValues.size(), 1u);
+    EXPECT_EQ(refValues[0]->value, 5);
 }
 
 TEST(WTF_WeakPtr, WeakHashMapExpansion)
@@ -2968,7 +3041,7 @@ TEST(WTF_WeakPtr, WeakListHashSetInsertBefore)
     }
 }
 
-class MultipleInheritanceBase1 : public CanMakeWeakPtr<MultipleInheritanceBase1> {
+class MultipleInheritanceBase1 : public CanMakeWeakPtr<MultipleInheritanceBase1>, public FakeCheckedPtrCounter {
 public:
     MultipleInheritanceBase1() = default;
     virtual ~MultipleInheritanceBase1() = default;
@@ -2978,7 +3051,7 @@ public:
     int dummy; // Prevent empty base class optimization, to make testing more interesting.
 };
 
-class MultipleInheritanceBase2 : public CanMakeWeakPtr<MultipleInheritanceBase2> {
+class MultipleInheritanceBase2 : public CanMakeWeakPtr<MultipleInheritanceBase2>, public FakeCheckedPtrCounter {
 public:
     MultipleInheritanceBase2() = default;
     virtual ~MultipleInheritanceBase2() = default;
@@ -3830,7 +3903,7 @@ private:
 };
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(DidUpdateRefCountWeakPtrImpl);
 
-class TestType : public WTF::CanMakeWeakPtr<TestType, WeakPtrFactoryInitialization::Lazy, DidUpdateRefCountWeakPtrImpl> {
+class TestType : public WTF::CanMakeWeakPtr<TestType, WeakPtrFactoryInitialization::Lazy, DidUpdateRefCountWeakPtrImpl>, public FakeCheckedPtrCounter {
 public:
     TestType() = default;
 

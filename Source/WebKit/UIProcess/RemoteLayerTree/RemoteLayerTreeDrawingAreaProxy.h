@@ -27,6 +27,7 @@
 
 #include "DrawingAreaProxy.h"
 #include "ImageBufferSetIdentifier.h"
+#include "RemoteLayerTreeFindOverlay.h"
 #include "RemoteLayerTreeHost.h"
 #include "TransactionID.h"
 #include <WebCore/AnimationFrameRate.h>
@@ -49,6 +50,7 @@ struct MainFrameData;
 struct PageData;
 struct RemoteLayerTreeCommitBundle;
 class RemoteLayerTreeMirror;
+enum class FindOverlayOwnerType : uint8_t;
 
 #if ENABLE(THREADED_ANIMATIONS)
 class RemoteAnimationStack;
@@ -122,10 +124,6 @@ class RemoteLayerTreeDrawingAreaProxy : public DrawingAreaProxy, public RefCount
     WTF_MAKE_NONCOPYABLE(RemoteLayerTreeDrawingAreaProxy);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RemoteLayerTreeDrawingAreaProxy);
 public:
-    // For contents committed by a process other than the layer's owner, which the caller must have
-    // checked may set them.
-    void setLayerContentsFromAnotherProcess(WebCore::PlatformLayerIdentifier, RemoteLayerBackingStoreProperties&&);
-
     bool startDisplayOnlyImage(RemoteSnapshotIdentifier);
     bool completeDisplayOnlyImage(RemoteSnapshotIdentifier, ImageBufferBackendHandle&&);
     void releaseDisplayOnlyImage(RemoteSnapshotIdentifier);
@@ -136,6 +134,7 @@ public:
     void deref() const final { RefCounted::deref(); }
 
     const RemoteLayerTreeHost& remoteLayerTreeHost() const LIFETIME_BOUND { return *m_remoteLayerTreeHost; }
+    bool hasRemoteLayerTreeHost() const { return !!m_remoteLayerTreeHost; }
     std::unique_ptr<RemoteLayerTreeHost> detachRemoteLayerTreeHost();
 
 #if ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
@@ -175,6 +174,24 @@ public:
     bool isMirrorLayer(CALayer *) const;
     void mirrorLayerWasParented();
 
+    virtual void didUpdateLayerTreeWithMainFrameData(const MainFrameData&) { }
+    void layerTreeDidChangeOutsideCommit();
+
+    void viewIsBecomingVisible() override;
+    void viewIsBecomingInvisible() override;
+    virtual void forEachFindOverlay(NOESCAPE const Function<void(RemoteLayerTreeFindOverlay&)>&);
+    virtual bool attachFindOverlayContainerLayer(FindOverlayOwnerType, CALayer * /* containerLayer */, CALayer * /* rootContentsLayer */, CALayer * /* documentOverlayRootLayer */) { return false; }
+    virtual void detachFindOverlayContainerLayer(FindOverlayOwnerType, CALayer *containerLayer);
+    virtual RetainPtr<CALayer> findOverlayTextIndicatorSuperlayer(FindOverlayOwnerType, CALayer *containerLayer) { return containerLayer; }
+    virtual std::optional<WebCore::FloatRect> findOverlayVisibleRect(CALayer * /* containerLayer */) const { return std::nullopt; }
+    virtual std::optional<double> findOverlayPageScale(CALayer * /* containerLayer */) const { return std::nullopt; }
+    virtual bool isChangingPageScale() const { return false; }
+
+    void findOverlayStatisticsForTesting(CompletionHandler<void(RemoteLayerTreeFindOverlay::Statistics&&)>&&);
+    Vector<WebCore::FloatRect> findOverlayHoleRectsForTesting() const;
+    std::optional<WebCore::FloatRect> findOverlayTextIndicatorRectForTesting() const;
+    void setFindOverlayHoldsTilePaintsForTesting(bool);
+
     RetainPtr<CALayer> layerWithIDForTesting(WebCore::PlatformLayerIdentifier) const;
 
     void viewWillStartLiveResize() final;
@@ -200,19 +217,25 @@ public:
     bool allowMultipleCommitLayerTreePending();
 
 protected:
-    RemoteLayerTreeDrawingAreaProxy(WebPageProxy&, WebProcessProxy&);
+    RemoteLayerTreeDrawingAreaProxy(WebPageProxy&, WebProcessProxy&, FindOverlayOwnerType);
 
     void updateDebugIndicatorPosition();
 
     bool shouldCoalesceVisualEditorStateUpdates() const override { return true; }
 
     ProcessState& processStateForConnection(IPC::Connection&) LIFETIME_BOUND;
+    ProcessState* processStateForConnectionIfExists(IPC::Connection&) LIFETIME_BOUND;
     NODELETE const ProcessState& processStateForIdentifier(WebCore::ProcessIdentifier) const LIFETIME_BOUND;
     IPC::Connection* connectionForIdentifier(WebCore::ProcessIdentifier);
     void forEachProcessState(NOESCAPE const Function<void(ProcessState&, WebProcessProxy&)>&);
 
+    bool isWaitingForDidUpdateGeometry() const { return m_isWaitingForDidUpdateGeometry; }
+    WebCore::IntSize lastSentSize() const { return m_lastSentSize; }
+    bool mainFrameUsesUIProcessFindOverlay(const MainFrameData&) const;
+
     std::unique_ptr<RemoteLayerTreeHost> m_remoteLayerTreeHost;
     bool m_needsDisplayRefreshCallbacksForDrawing { false };
+    const UniqueRef<RemoteLayerTreeFindOverlay> m_findOverlay;
 private:
 
     void remotePageProcessDidTerminate(WebCore::ProcessIdentifier) final;
@@ -228,12 +251,15 @@ private:
 
     virtual void dispatchSetObscuredContentInsets() { }
 
+    virtual void viewSizeDidChange() { }
+
     float indicatorScale(WebCore::IntSize contentsSize) const;
     void updateDebugIndicator() final;
     void updateDebugIndicator(WebCore::IntSize contentsSize, bool rootLayerChanged, float scale, const WebCore::IntPoint& scrollPosition);
 
     void didReceiveMirrorFullState(IPC::Connection&, WebPageProxy&, const RemoteLayerTreeFullState&, bool hasMainFrame);
     void completeMirrorAttachIfReady();
+    void updateMirrorGeometry();
 
     void initializeDebugIndicator();
 
@@ -243,6 +269,7 @@ private:
     void waitForDidUpdateActivityState(ActivityStateChangeID) final;
     void hideContentUntilPendingUpdate() final;
     void hideContentUntilAnyUpdate() final;
+    void didHideContentUntilUpdate();
     bool hasVisibleContent() const final;
 
     WebCore::FloatPoint indicatorLocation() const;
@@ -269,6 +296,7 @@ private:
     bool isFromPreviousWebPage(const ProcessState&, WebCore::PageIdentifier, ASCIILiteral messageName) const;
     void commitLayerTree(IPC::Connection&, const RemoteLayerTreeCommitBundle&, RemoteLayerTreeFullState&&, HashMap<ImageBufferSetIdentifier, std::unique_ptr<BufferSetBackendHandle>>&&);
     void commitLayerTreeTransaction(IPC::Connection&, const RemoteLayerTreeTransaction&, const RemoteScrollingCoordinatorTransaction&, const std::optional<MainFrameData>&, const PageData&, const TransactionID&);
+    void didCommitLayerTreeForFindOverlay(IPC::Connection&, const RemoteLayerTreeTransaction&, const RemoteScrollingCoordinatorTransaction&);
     virtual void didCommitLayerTree(IPC::Connection&, const RemoteLayerTreeTransaction&, const RemoteScrollingCoordinatorTransaction&, const std::optional<MainFrameData>&, const TransactionID&) { }
 
     void asyncSetLayerContents(IPC::Connection&, WebCore::PlatformLayerIdentifier, RemoteLayerBackingStoreProperties&&);

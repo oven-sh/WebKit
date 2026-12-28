@@ -72,6 +72,8 @@ enum class QuirkTableParseErrorKind : uint8_t {
     InvalidMatchPattern,
     InvalidEnvironment,
     InvalidAvailableExpression,
+    InvalidOSVersion,
+    InvalidWebKitVersion,
     InvalidBehaviors,
     UnknownBehavior,
     DuplicateBehavior,

@@ -104,7 +104,7 @@ static JSObject* constructFrozenKeyValueObject(VM& vm, JSGlobalObject& globalObj
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto* plainObjectStructure = JSFinalObject::createStructure(vm, &globalObject, globalObject.objectPrototype(), 0);
     auto* object = JSFinalObject::create(vm, plainObjectStructure);
-    for (auto& pair : paramValuesMap) {
+    for (auto& pair : borrow(paramValuesMap)) {
         PutPropertySlot slot(object, false, PutPropertySlot::PutById);
         // Per the specification, if the value is constant, we pass the JS an array with length 1, with the array item being the constant.
         unsigned jsArraySize = pair.value->containsConstantValue() ? 1 : pair.value->size();
@@ -164,7 +164,7 @@ static void copyDataFromJSArrayToBuses(VM& vm, JSGlobalObject& globalObject, JSA
         auto* channelsArray = getArrayAtIndex<JSArray>(jsArray, globalObject, i);
         RETURN_IF_EXCEPTION(scope, void());
         if (!channelsArray) [[unlikely]] {
-            bus->zero();
+            protect(bus)->zero();
             continue;
         }
         for (unsigned j = 0; j < bus->numberOfChannels(); ++j) {
@@ -213,7 +213,7 @@ static bool copyDataFromParameterMapToJSObject(VM& vm, JSGlobalObject& globalObj
     if (!jsObject)
         return false;
 
-    for (auto& pair : paramValuesMap) {
+    for (auto& pair : borrow(paramValuesMap)) {
         auto* jsTypedArray = dynamicDowncast<JSFloat32Array>(jsObject->get(&globalObject, Identifier::fromString(vm, pair.key)));
         RETURN_IF_EXCEPTION(scope, false);
         if (!jsTypedArray)
@@ -331,7 +331,7 @@ bool AudioWorkletProcessor::process(const Vector<RefPtr<AudioBus>>& inputs, Vect
     }
 
     NakedPtr<JSC::Exception> returnedException;
-    auto result = JSCallbackData::invokeCallback(*globalObject, wrapper(), jsUndefined(), args, JSCallbackData::CallbackType::Object, Identifier::fromString(vm, "process"_s), returnedException);
+    auto result = JSCallbackData::invokeCallback(*globalObject, wrapper(), jsUndefined(), args, JSCallbackData::CallbackType::Object, JSC::Identifiers::processAtom(), returnedException);
     if (returnedException) {
         exceptionDetails.emplace();
         reportException(globalObject, returnedException, nullptr, false, &*exceptionDetails);

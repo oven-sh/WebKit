@@ -26,9 +26,12 @@
 #include "config.h"
 #include "JSGPUError.h"
 
+#if ENABLE(WEBGPU)
+
 #include "GPUInternalError.h"
 #include "GPUOutOfMemoryError.h"
 #include "GPUValidationError.h"
+
 #include "JSDOMWrapperCache.h"
 #include "JSGPUInternalError.h"
 #include "JSGPUOutOfMemoryError.h"
@@ -39,8 +42,9 @@ using namespace JSC;
 
 // GPUError is never instantiated on its own, so an error that reaches the bindings typed only as a
 // GPUError still has to be given the wrapper for whichever concrete error it really is.
-JSValue toJSNewlyCreated(JSGlobalObject*, JSDOMGlobalObject* globalObject, Ref<GPUError>&& error)
+JSValue toJSNewlyCreated(JSGlobalObject*, JSDOMGlobalObject* globalObject, Ref<GPUError>&& errorMoveIn)
 {
+    Ref error = WTF::move(errorMoveIn);
     switch (error->type()) {
     case GPUError::Type::OutOfMemory:
         return createWrapper<GPUOutOfMemoryError>(globalObject, WTF::move(error));
@@ -60,3 +64,5 @@ JSValue toJS(JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* globalObjec
 }
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

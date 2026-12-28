@@ -36,8 +36,9 @@
 
 namespace WebCore {
 
-class ContainerNode;
 class BlendingKeyframes;
+class CachedImage;
+class ContainerNode;
 class GraphicsLayerAnimation;
 class ImageAnimationTimeline;
 class ReferencedSVGResources;
@@ -94,8 +95,6 @@ public:
         Layout::ElementBox::setDidBeginCheckedPtrDeletion();
     }
 
-    static bool isContentDataSupported(const Style::Content&);
-
     enum class ConstructBlockLevelRendererFor {
         Inline              = 1 << 0,
         ListItem            = 1 << 1,
@@ -103,6 +102,12 @@ public:
         DeprecatedFlexBox   = 1 << 3
     };
     static RenderPtr<RenderElement> createFor(Element&, UniqueRef<Style::ComputedStyle>&&, OptionSet<ConstructBlockLevelRendererFor> = { });
+
+    RenderObject::StyleImageClient& styleImageClient() const;
+    RenderObject::StyleImageClient* existingStyleImageClient() const { return m_styleImageClient.get(); }
+
+    // The tag of the element that generated the renderer. ElementName::Unknown for anonymous renderers.
+    ElementName elementName() const { return static_cast<ElementName>(m_elementName); }
 
     bool hasInitializedStyle() const { return m_hasInitializedStyle; }
 
@@ -114,15 +119,17 @@ public:
     Style::ComputedStyle& mutableStyle() LIFETIME_BOUND { return Layout::ElementBox::mutableStyle(); }
 
     void initializeStyle();
+    // Undoes StyleChangeInvalidation::updateViewRegistrations() right before the renderer is destroyed, see RenderObject::destroy().
+    void clearViewRegistrations();
 
     // Calling with minimalStyleDifference > Style::DifferenceResult::Equal indicates that
-    // out-of-band state (e.g. animations) requires that styleDidChange processing
+    // out-of-band state (e.g. animations) requires that style change processing
     // continue even if the style isn't different from the current style.
     // Returns the previous style.
     UniqueRef<Style::ComputedStyle> setStyle(UniqueRef<Style::ComputedStyle>&&, Style::DifferenceResult minimalStyleDifference = Style::DifferenceResult::Equal);
 
     // Resolves and caches the style for a lazily-resolved pseudo-element.
-    const Style::ComputedStyle* lazyPseudoElementStyle(const Style::PseudoElementIdentifier&, const Style::ComputedStyle* parentStyle = nullptr) const LIFETIME_BOUND;
+    CheckedPtr<const Style::ComputedStyle> lazyPseudoElementStyle(const Style::PseudoElementIdentifier&, const Style::ComputedStyle* parentStyle = nullptr) const;
     std::unique_ptr<Style::ComputedStyle> resolvePseudoElementStyle(const Style::PseudoElementRequest&, const Style::ComputedStyle* parentStyle = nullptr, const Style::ComputedStyle* ownStyle = nullptr) const;
 
     // This is null for anonymous renderers.
@@ -158,16 +165,16 @@ public:
 
     bool hasEligibleContainmentForSizeQuery() const;
 
-    const Style::ComputedStyle* selectionPseudoStyle() const LIFETIME_BOUND;
+    CheckedPtr<const Style::ComputedStyle> selectionPseudoStyle() const;
 
     // Obtains the selection colors that should be used when painting a selection.
     Color selectionBackgroundColor() const;
     Color selectionForegroundColor() const;
     Color selectionEmphasisMarkColor() const;
 
-    const Style::ComputedStyle* spellingErrorPseudoStyle() const LIFETIME_BOUND;
-    const Style::ComputedStyle* grammarErrorPseudoStyle() const LIFETIME_BOUND;
-    const Style::ComputedStyle* targetTextPseudoStyle() const LIFETIME_BOUND;
+    CheckedPtr<const Style::ComputedStyle> spellingErrorPseudoStyle() const;
+    CheckedPtr<const Style::ComputedStyle> grammarErrorPseudoStyle() const;
+    CheckedPtr<const Style::ComputedStyle> targetTextPseudoStyle() const;
 
     virtual bool isChildAllowed(const RenderObject&, const Style::ComputedStyle&) const { return true; }
     void didAttachChild(RenderObject& child, RenderObject* beforeChild);
@@ -199,10 +206,6 @@ public:
     void setNeedsLayoutForOverflowChange();
     void setContainingBlockNeedsLayoutForOverflowChange();
 
-    // inline-block elements paint all phases atomically. This function ensures that. Certain other elements
-    // (grid items, flex items) require this behavior as well, and this function exists as a helper for them.
-    // It is expected that the caller will call this function independent of the value of paintInfo.phase.
-    void paintAsInlineBlock(PaintInfo&, const LayoutPoint&);
 
     // Recursive function that computes the size and position of this object and all its descendants.
     virtual void layout();
@@ -213,8 +216,8 @@ public:
     // Repaint only if our old bounds and new bounds are different. The caller may pass in newBounds and newOutlineBox if they are known.
     bool repaintAfterLayoutIfNeeded(SingleThreadWeakPtr<const RenderLayerModelObject>&& repaintContainer, RequiresFullRepaint, const RepaintRects& oldRects, const RepaintRects& newRects);
 
-    void repaintClientsOfReferencedSVGResources() const;
-    void repaintRendererOrClientsOfReferencedSVGResources() const;
+    void updateReferencedSVGResources();
+    void repaintClientsOfEnclosingSVGResourceContainer();
     void repaintOldAndNewPositionsForSVGRenderer() const;
 
     bool borderImageIsLoadedAndCanBeRendered() const;
@@ -235,6 +238,7 @@ public:
 
     inline bool hasBackground() const; // Defined in RenderElementStyleInlines.h.
     inline bool hasMask() const; // Defined in RenderElementStyleInlines.h.
+    inline bool maskHasNoClipLayer() const; // Defined in RenderElementStyleInlines.h.
     inline bool hasClip() const; // Defined in RenderElementStyleInlines.h.
     inline bool hasClipOrNonVisibleOverflow() const; // Defined in RenderElementStyleInlines.h.
     inline bool hasClipPath() const; // Defined in RenderElementStyleInlines.h.
@@ -244,6 +248,8 @@ public:
     NODELETE bool requiresRenderingConsolidationForViewTransition() const;
     bool hasOutlineAnnotation() const;
     inline bool hasOutline() const; // Defined in RenderElementStyleInlines.h.
+    void updateOutlineAutoAncestor(bool hasOutlineAuto);
+    void issueRepaintForOutlineAuto(float outlineSize);
     NODELETE bool hasSelfPaintingLayer() const;
 
     NODELETE bool checkForRepaintDuringLayout() const;
@@ -299,11 +305,6 @@ public:
 
     void didStartShowingImage(const Style::Image&);
 
-#if HAVE(SUPPORT_HDR_DISPLAY)
-    bool hasHDRImages() const { return m_hasHDRImages; }
-    void setHasHDRImages(bool b) { m_hasHDRImages = b; }
-#endif
-
     bool hasCounterNodeMap() const { return m_hasCounterNodeMap; }
     void setHasCounterNodeMap(bool f) { m_hasCounterNodeMap = f; }
 
@@ -317,10 +318,6 @@ public:
 
     void removeFromRenderFragmentedFlow();
     virtual void resetEnclosingFragmentedFlowAndChildInfoIncludingDescendants(RenderFragmentedFlow*);
-
-    // Called before anonymousChild.setStyle(). Override to set custom styles for
-    // the child.
-    virtual void updateAnonymousChildStyle(Style::ComputedStyle&) const { };
 
     bool isFirstLetter() const { return m_isFirstLetter; }
     void setIsFirstLetter() { m_isFirstLetter = true; }
@@ -342,8 +339,8 @@ public:
 
     std::unique_ptr<Style::ComputedStyle> animatedStyle();
 
-    SingleThreadWeakPtr<RenderBlockFlow> pseudoElementRenderer(PseudoElementType) const;
-    void setPseudoElementRenderer(PseudoElementType, RenderBlockFlow&);
+    SingleThreadWeakPtr<RenderBox> pseudoElementRenderer(PseudoElementType) const;
+    void setPseudoElementRenderer(PseudoElementType, RenderBox&);
 
     ReferencedSVGResources& ensureReferencedSVGResources();
     NODELETE ReferencedSVGResources* referencedSVGResources() const;
@@ -358,8 +355,6 @@ public:
 
     bool isDeprecatedFlexItem() const { return !isInline() && !isFloatingOrOutOfFlowPositioned() && parent() && parent()->isRenderDeprecatedFlexibleBox(); }
     bool isFlexItemIncludingDeprecated() const { return !isInline() && !isFloatingOrOutOfFlowPositioned() && parent() && parent()->isFlexibleBoxIncludingDeprecated(); }
-
-    virtual LayoutRect paintRectToClipOutFromBorder(const LayoutRect&) { return { }; }
 
     void establishesTopLayerWillChange();
     void establishesTopLayerDidChange();
@@ -383,10 +378,10 @@ public:
     inline bool isBlockLevelBox() const;
     inline bool isBlockContainer() const;
 
-    RenderBoxModelObject* offsetParent() const;
+    CheckedPtr<RenderBoxModelObject> offsetParent() const;
     // Pushes state onto RenderGeometryMap about how to map coordinates from this renderer to its container, or ancestorToStopAt (whichever is encountered first).
     // Returns the renderer which was mapped to (container or ancestorToStopAt).
-    virtual const RenderElement* pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap&) const;
+    virtual CheckedPtr<const RenderElement> pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap&) const;
 
     inline bool isFixedPositioned() const;
     inline bool isAbsolutelyPositioned() const;
@@ -415,16 +410,9 @@ protected:
 
     NODELETE bool layerCreationAllowedForSubtree() const;
 
-    enum class StylePropagationType {
-        AllChildren,
-        BlockAndRubyChildren
-    };
-    void propagateStyleToAnonymousChildren(StylePropagationType);
-
     bool repaintBeforeStyleChange(Style::Difference, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle);
 
-    virtual void styleWillChange(Style::Difference, const Style::ComputedStyle& newStyle);
-    virtual void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle);
+    virtual void updateFromStyle() { }
 
     void dirtyEnclosingLayerSVGChildrenIfNeeded();
 
@@ -432,6 +420,11 @@ protected:
     void willBeRemovedFromTree() override;
     void willBeDestroyed() override;
     void imageFinishedLoading(const Style::Image&) override;
+
+    void initializeLoadedImage(Style::Image*);
+    void setLoadedImage(RefPtr<Style::Image>&, RefPtr<Style::Image>&&);
+    void loadedImageWillBeDestroyed(Style::Image*);
+    void resetLoadedImageAnimation(Style::Image*);
 
     void pushOntoGeometryMap(RenderGeometryMap&, const RenderLayerModelObject* repaintContainer, RenderElement* container, bool containerSkipped) const;
 
@@ -447,19 +440,15 @@ protected:
     void setRenderBlockFlowLineLayoutPath(unsigned u) { m_renderBlockFlowLineLayoutPath = u; }
     unsigned renderBlockFlowLineLayoutPath() const { return m_renderBlockFlowLineLayoutPath; }
 
-    void paintOutline(PaintInfo&, const LayoutRect&);
-    void updateOutlineAutoAncestor(bool hasOutlineAuto);
-
     void removeFromRenderFragmentedFlowIncludingDescendants(bool shouldUpdateState);
     void adjustFragmentedFlowStateOnContainingBlockChangeIfNeeded(const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle);
 
     bool isVisibleInViewport() const;
 
     bool shouldApplyLayoutOrPaintContainment(bool) const;
-    inline bool shouldApplySizeOrStyleContainment(bool) const;
 
 private:
-    RenderElement(Type, ContainerNode&, UniqueRef<Style::ComputedStyle>&&, OptionSet<TypeFlag>, TypeSpecificFlags);
+    RenderElement(Type, ContainerNode&, ElementName, UniqueRef<Style::ComputedStyle>&&, OptionSet<TypeFlag>, TypeSpecificFlags);
     void node() const = delete;
     void nonPseudoNode() const = delete;
     void isRenderText() const = delete;
@@ -476,16 +465,7 @@ private:
 
     NODELETE RenderElement* rendererForPseudoStyleAcrossShadowBoundary() const;
 
-    // Called when an object that was floating or positioned becomes a normal flow object
-    // again.  We have to make sure the render tree updates as needed to accommodate the new
-    // normal flow object.
-    void handleDynamicFloatPositionChange();
-
     bool shouldRepaintForStyleDifference(Style::Difference) const;
-
-    template<typename FillLayerType> void updateFillImages(const FillLayerType*, const FillLayerType*);
-    void updateImage(Style::Image*, Style::Image*);
-    void updateShapeImage(const Style::ShapeOutside*, const Style::ShapeOutside*);
 
     Style::Difference adjustStyleDifference(Style::Difference) const;
 
@@ -501,13 +481,9 @@ private:
 
     void clearSubtreeLayoutRootIfNeeded() const;
     
-    bool shouldWillChangeCreateStackingContext() const;
-    void issueRepaintForOutlineAuto(float outlineSize);
-    
-    void updateReferencedSVGResources();
     void clearReferencedSVGResources();
 
-    const Style::ComputedStyle* textSegmentPseudoStyle(PseudoElementType) const LIFETIME_BOUND;
+    CheckedPtr<const Style::ComputedStyle> textSegmentPseudoStyle(PseudoElementType) const;
 
     template<typename> Color selectionColor() const;
 
@@ -517,9 +493,6 @@ private:
     unsigned m_hasInitializedStyle : 1 { false };
     unsigned m_hasPausedImageAnimations : 1 { false };
     unsigned m_hasCounterNodeMap : 1 { false };
-#if HAVE(SUPPORT_HDR_DISPLAY)
-    unsigned m_hasHDRImages : 1 { false };
-#endif
     unsigned m_isFirstLetter : 1 { false };
     unsigned m_renderBlockHasMarginBeforeQuirk : 1 { false };
     unsigned m_renderBlockHasMarginAfterQuirk : 1 { false };
@@ -527,7 +500,7 @@ private:
     unsigned m_renderBlockHasRareData : 1 { false };
     unsigned m_renderBoxHasShapeOutsideInfo : 1 { false };
     unsigned m_hasCachedSVGResource : 1 { false };
-    unsigned m_renderBlockFlowLineLayoutPath : 3 { 0 }; // RenderBlockFlow::UndeterminedPath
+    unsigned m_renderBlockFlowLineLayoutPath : 1 { 0 }; // RenderBlockFlow::UndeterminedPath
     unsigned m_mayHaveLayerInSubtree : 1 { false };
     unsigned m_isRegisteredForVisibleInViewportCallback : 1 { false };
     unsigned m_visibleInViewportState : 2 { static_cast<unsigned>(VisibleInViewportState::Unknown) };
@@ -536,6 +509,9 @@ private:
     unsigned m_isInPendingSVGTransformAttributeUpdates : 1 { false };
     unsigned m_mayHaveNonScalingStrokeInSubtree : 1 { false };
     unsigned m_lineClampState : 2 { static_cast<unsigned>(LineClampState::None) };
+    PREFERRED_TYPE(ElementName) unsigned m_elementName : 10 { 0 };
+
+    const RefPtr<RenderObject::StyleImageClient> m_styleImageClient;
     // 8 bits free.
 };
 

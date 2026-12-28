@@ -38,10 +38,12 @@
 #include "WebExtensionConstants.h"
 #include "WebExtensionContextMessages.h"
 #include "WebExtensionControllerProxy.h"
+#include "WebExtensionFrameIdentifierWebProcess.h"
 #include "WebExtensionMessage.h"
 #include "WebExtensionMessageSenderParameters.h"
 #include "WebExtensionMessageTargetParameters.h"
 #include "WebExtensionUtilities.h"
+#include "WebExtensionUtilitiesWebProcess.h"
 #include "WebFrame.h"
 #include "WebPage.h"
 #include "WebProcess.h"
@@ -75,7 +77,7 @@ JSValueRef WebExtensionAPIRuntimeBase::reportError(const String& errorMessage, J
     ASSERT(!errorMessage.isEmpty());
     ASSERT(contextRef);
 
-    RELEASE_LOG_ERROR(Extensions, "Runtime error reported: %" PUBLIC_LOG_STRING, makeUTF8CString(errorMessage));
+    RELEASE_LOG_ERROR(Extensions, "Runtime error reported: %" PUBLIC_LOG_STRING, errorMessage);
 
     auto result = Protected(contextRef, makeErrorValue(contextRef, errorMessage));
 
@@ -132,7 +134,7 @@ bool WebExtensionAPIRuntime::parseConnectOptions(RefPtr<JSON::Value> options, st
     if (!runtimeObject)
         return false;
 
-    auto nameString = runtimeObject->getString(nameKey);
+    String nameString = runtimeObject->getString(nameKey);
     if (!nameString.isEmpty())
         name = nameString;
 
@@ -156,7 +158,7 @@ bool WebExtensionAPIRuntime::parseMessageSerialization(RefPtr<JSON::Value> optio
     return parseMessageSerializationOption(runtimeObject->getString(serializationKey), makeString(sourceKey, ".serialization"_s), usesStructuredClone, outExceptionString);
 }
 
-bool WebExtensionAPIRuntime::isPropertyAllowed(const ASCIILiteral& name, WebPage*)
+bool WebExtensionAPIRuntime::isPropertyAllowed(const ASCIILiteral& name, WebPage* page)
 {
     Ref extensionContext = this->extensionContext();
     if (extensionContext->isUnsupportedAPI(propertyPath(), name)) [[unlikely]]
@@ -164,6 +166,12 @@ bool WebExtensionAPIRuntime::isPropertyAllowed(const ASCIILiteral& name, WebPage
 
     if (name == "connectNative"_s || name == "sendNativeMessage"_s)
         return extensionContext->hasPermission("nativeMessaging"_s);
+
+    // A service worker has no window or frame element to pass as the target.
+    if (name == "getFrameId"_s || name == "getDocumentId"_s) {
+        RefPtr corePage = page ? page->corePage() : nullptr;
+        return !corePage || !corePage->isServiceWorkerPage();
+    }
 
     ASSERT_NOT_REACHED();
     return false;
@@ -180,7 +188,7 @@ URL WebExtensionAPIRuntime::getURL(const String& resourcePath, String& outExcept
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getURL
 
-    return URL { extensionContext().baseURL(), resourcePath };
+    return URL { extensionContext().baseURL(), resourcePath.impl() };
 }
 
 String WebExtensionAPIRuntime::getVersion()
@@ -196,8 +204,9 @@ String WebExtensionAPIRuntime::runtimeIdentifier()
     return extensionContext().uniqueIdentifier();
 }
 
-void WebExtensionAPIRuntime::getPlatformInfo(Ref<WebExtensionCallbackHandler>&& callback)
+void WebExtensionAPIRuntime::getPlatformInfo(Ref<WebExtensionCallbackHandler>&& callbackMoveIn)
 {
+    const Ref callback = WTF::move(callbackMoveIn);
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getPlatformInfo
 
 #if PLATFORM(MAC)
@@ -223,8 +232,9 @@ void WebExtensionAPIRuntime::getPlatformInfo(Ref<WebExtensionCallbackHandler>&& 
     }));
 }
 
-void WebExtensionAPIRuntime::getBackgroundPage(Ref<WebExtensionCallbackHandler>&& callback)
+void WebExtensionAPIRuntime::getBackgroundPage(Ref<WebExtensionCallbackHandler>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getBackgroundPage
 
     if (auto backgroundPage = extensionContext().backgroundPage()) {
@@ -255,12 +265,14 @@ void WebExtensionAPIRuntime::getBackgroundPage(Ref<WebExtensionCallbackHandler>&
 #endif
 }
 
-double WebExtensionAPIRuntime::getFrameId(JSContextRef context, JSValueRef target)
+double WebExtensionAPIRuntime::getFrameId(JSContextRef context, JSValueRef target, String& outExceptionString)
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/runtime/getFrameId
 
-    if (!target)
+    if (!target || !WebFrame::isWindowOrFrameElement(context, target)) {
+        outExceptionString = toErrorString(nullString(), "target"_s, "is not a valid window or frame element"_s);
         return WebExtensionFrameConstants::None;
+    }
 
     RefPtr frame = WebFrame::contentFrameForWindowOrFrameElement(context, target);
     if (!frame)
@@ -294,7 +306,7 @@ void WebExtensionAPIRuntime::setUninstallURL(const URL&, Ref<WebExtensionCallbac
 
     // FIXME: rdar://58000001 Consider implementing runtime.setUninstallURL(), matching the behavior of other browsers.
 
-    callback->call();
+    Ref { WTF::move(callback) }->call();
 }
 
 void WebExtensionAPIRuntime::openOptionsPage(Ref<WebExtensionCallbackHandler>&& callback)
@@ -755,6 +767,10 @@ void WebExtensionContextProxy::internalDispatchRuntimeConnectEvent(WebExtensionC
         if (listeners.isEmpty())
             return;
 
+        auto globalContext = frame.jsContextForWorld(toDOMWrapperWorld(contentWorldType));
+        if (!globalContext)
+            return;
+
         firedEventCounts.add(frame.page()->webPageProxyIdentifier(), listeners.size());
 
         std::optional<WebCore::UserGestureIndicator> gestureIndicator;
@@ -763,7 +779,6 @@ void WebExtensionContextProxy::internalDispatchRuntimeConnectEvent(WebExtensionC
             gestureIndicator.emplace(WebCore::IsProcessingUserGesture::Yes, protect(coreFrame ? coreFrame->document() : nullptr));
         }
 
-        auto globalContext = frame.jsContextForWorld(toDOMWrapperWorld(contentWorldType));
         for (auto& listener : listeners) {
             Ref port = WebExtensionAPIPort::create(namespaceObject, frame.page()->webPageProxyIdentifier(), sourceContentWorldType, channelIdentifier, name, senderParameters);
             listener->call(toJS(globalContext, port.ptr()));
@@ -819,10 +834,10 @@ void WebExtensionContextProxy::dispatchRuntimeInstalledEvent(WebExtensionContext
 {
     Ref<JSON::Object> details = JSON::Object::create();
 
-    details->setString(reasonKey, toWebAPI(installReason));
+    details->setString(reasonKey, toWebAPI(installReason).impl());
 
     if (installReason == WebExtensionContextInstallReason::ExtensionUpdate)
-        details->setString(previousVersionKey, previousVersion);
+        details->setString(previousVersionKey, previousVersion.impl());
 
     enumerateNamespaceObjects([&](auto& namespaceObject) {
         protect(protect(namespaceObject.runtime())->onInstalled())->invokeListenersWithJSONArgument(details->toJSONString());

@@ -233,6 +233,7 @@ interface AccessibilityUIElement {
     DOMString stringForRange(unsigned long location, unsigned long length);
     DOMString attributedStringForRange(unsigned long location, unsigned long length);
     DOMString attributedStringForElement();
+    DOMString attributedLabel();
     boolean attributedStringRangeIsMisspelled(unsigned long location, unsigned long length);
     unsigned long uiElementCountForSearchPredicate(AccessibilityUIElement startElement, boolean isDirectionNext, object searchKey, DOMString searchText, boolean visibleOnly, boolean immediateDescendantsOnly);
     AccessibilityUIElement uiElementForSearchPredicate(AccessibilityUIElement startElement, boolean isDirectionNext, object searchKey, DOMString searchText, boolean visibleOnly, boolean immediateDescendantsOnly);
@@ -274,6 +275,7 @@ interface AccessibilityUIElement {
     AccessibilityTextMarkerRange selectedTextMarkerRange();
     undefined resetSelectedTextMarkerRange();
     boolean replaceTextInRange(DOMString string, long position, long length);
+    boolean replaceTextInTextMarkerRange(DOMString string, AccessibilityTextMarkerRange range);
     boolean insertText(DOMString text);
     AccessibilityTextMarkerRange textInputMarkedTextMarkerRange();
     AccessibilityTextMarker startTextMarkerForTextMarkerRange(AccessibilityTextMarkerRange range);
@@ -359,6 +361,7 @@ interface AccessibilityUIElement {
     readonly attribute boolean hasMenuItemTrait;
     readonly attribute boolean hasPopupButtonTrait;
     readonly attribute boolean hasButtonTrait;
+    readonly attribute boolean hasReadOnlyTrait;
     AccessibilityUIElement fieldsetAncestorElement();
     AccessibilityUIElement focusableAncestor();
     AccessibilityUIElement editableAncestor();

@@ -128,6 +128,7 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA))
 @property (nonatomic, readonly) NSString *_caLayerTreeAsText;
 
 - (NSString *)_caLayerTreeAsTextForLayerWithID:(unsigned long long)layerID;
+- (NSString *)_caLayerTreeAsTextForLayerWithID:(unsigned long long)layerID options:(_WKCALayerTreeAsTextOptions)options;
 - (NSString *)_caLayerTreeAsTextForLayer:(CALayer *)layer;
 - (NSString *)_caLayerTreeAsTextWithOptions:(_WKCALayerTreeAsTextOptions)options;
 - (NSString *)_caLayerTreeAsTextForLayer:(CALayer *)layer options:(_WKCALayerTreeAsTextOptions)options;
@@ -166,19 +167,27 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA))
 
 - (void)_denyNextUserMediaRequest;
 @property (nonatomic, setter=_setMediaCaptureReportingDelayForTesting:) double _mediaCaptureReportingDelayForTesting WK_API_AVAILABLE(macos(12.0), ios(15.0));
+@property (nonatomic, setter=_setGeolocationUsageRecentIntervalForTesting:) double _geolocationUsageRecentIntervalForTesting WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 @property (nonatomic, readonly) BOOL _wirelessVideoPlaybackDisabled;
 
 // Highest end time of the seekable ranges the playback controls manager knows about, NaN when it
 // has none. An empty range here is what leaves the fullscreen scrubber disabled.
 @property (nonatomic, readonly) double _maximumSeekableTime;
+@property (nonatomic, readonly) double _playbackControlsManagerDuration;
+@property (nonatomic, readonly) double _playbackControlsManagerVolume;
 
 @property (nonatomic, readonly) CGRect _lastVideoPresentationSetupRectForTesting;
+
+@property (nonatomic, readonly, nullable) NSDictionary<NSString *, id> *_videoProjectionStateForTesting;
+
+- (BOOL)_setSpatialVideoCameraForTesting:(CGFloat)yaw pitch:(CGFloat)pitch fieldOfView:(CGFloat)fieldOfView;
 
 @property (nonatomic, readonly) NSUInteger _textExtractionTextRecognitionCountForTesting;
 
 - (void)_setIndexOfGetDisplayMediaDeviceSelectedForTesting:(nullable NSNumber *)index;
 - (void)_setSystemCanPromptForGetDisplayMediaForTesting:(BOOL)canPrompt;
 - (void)_setTabPickedForGetDisplayMediaForTesting:(nullable WKWebView *)capturedWebView;
+@property (nonatomic, readonly, nullable) NSValue *_tabCaptureCursorLocationForTesting;
 
 // With @runsPreview, the camera preview and microphone meter are active exactly as they are in a real prompt.
 - (void)_setMediaCapturePermissionPromptHandlerForTesting:(nullable void (^)(_WKMediaCapturePermissionPromptForTesting *prompt))handler runsPreview:(BOOL)runsPreview WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA));
@@ -217,6 +226,13 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA))
 @property (nonatomic, readonly) NSString *_scrollingTreeIncludingNodeIDsAsText;
 @property (nonatomic, readonly) double _rubberbandHyperbolicCoefficientForTesting;
 
+- (void)_findOverlayStatisticsForTesting:(void (^)(NSDictionary<NSString *, NSNumber *> *))completionHandler;
+- (void)_setFindOverlayHoldsTilePaintsForTesting:(BOOL)holdsTilePaints;
+@property (nonatomic, readonly) NSArray<NSValue *> *_findOverlayHoleRectsForTesting;
+@property (nonatomic, readonly) CGRect _findOverlayTextIndicatorRectForTesting;
+@property (nonatomic, readonly) NSDictionary<NSNumber *, NSDictionary<NSString *, id> *> *_findMatchRectsByFrameForTesting;
+@property (nonatomic, readonly) NSDictionary<NSNumber *, NSNumber *> *_receivedFindOverlayDataCountsByFrameForTesting;
+
 @property (nonatomic, readonly) pid_t _networkProcessIdentifier;
 
 @property (nonatomic, readonly) uint64_t _webPageProxyIdentifierForTesting;
@@ -232,6 +248,7 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA))
 @property (nonatomic, readonly, copy) NSString *_processAssertionTypeForTesting;
 - (NSString *)_processAssertionTypeForTestingInProcess:(pid_t)processIdentifier;
 @property (nonatomic, readonly) BOOL _hasDropNearSuspendedAssertionTimerForTesting;
+- (void)_forceWebProcessToTaskSuspendForTesting:(pid_t)processIdentifier;
 - (void)_setJetsamBoostEnabledForTesting:(BOOL)enabled;
 
 - (void)_doAfterProcessingAllPendingMouseEvents:(dispatch_block_t)action;
@@ -272,8 +289,13 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA))
 - (void)_isLayerTreeFrozenForFrame:(_WKFrameHandle *)frameHandle completionHandler:(void (^)(BOOL frozen))completionHandler WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 
 - (void)_numberOfLiveDocumentsForTesting:(void (^)(NSUInteger count))completionHandler;
+- (void)_enabledJSCTiersForTesting:(void (^)(NSArray<NSString *> *tiers))completionHandler;
 
 - (void)_setDisplayForTesting:(uint32_t)displayID nominalFramesPerSecond:(unsigned)nominalFramesPerSecond;
+#if !TARGET_OS_IPHONE
+// Behaves as if the refresh rate of the display showing this web view changed. Passing 0 restores the display's actual refresh rate.
+- (void)_simulateDisplayRefreshRateChangeForTesting:(unsigned)nominalFramesPerSecond;
+#endif
 - (void)_preferredRenderingUpdateIntervalsForTesting:(void (^)(NSArray<NSNumber *> *intervalsInMillisecondsForEachWebProcess))completionHandler;
 
 - (void)_computePagesForPrinting:(_WKFrameHandle *)handle completionHandler:(void(^)(void))completionHandler WK_API_AVAILABLE(macos(13.0), ios(16.0));
@@ -285,6 +307,7 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA))
 - (void)_setPrintProcessIdleTimeoutForTesting:(NSTimeInterval)timeout;
 - (void)_setAlwaysUsePrintProcessForRemoteSnapshottingForTesting:(BOOL)alwaysUse;
 - (void)_printProcessDrawingCountsForTesting:(void(^)(NSUInteger drawnInPrintProcess, NSUInteger drawnAfterPrintProcessFailed))completionHandler;
+@property (nonatomic, readonly, copy) NSString *_printProcessAssertionTypeForTesting;
 
 - (void)_setConnectedToHardwareConsoleForTesting:(BOOL)connected;
 
@@ -296,6 +319,8 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA))
 
 - (void)_getNotifyStateForTesting:(NSString *)notificationName completionHandler:(void(^)(NSNumber * _Nullable))completionHandler WK_API_AVAILABLE(macos(15.4), ios(18.4), visionos(2.4));
 
+- (void)_flushScriptSourceProfilerForTesting:(void(^)(void))completionHandler WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+
 @property (nonatomic, readonly) BOOL _hasAccessibilityActivityForTesting;
 
 + (NSUInteger)_suspendedRemotePageNetworkActivityCountForTesting;
@@ -305,6 +330,7 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA))
 - (void)_textFragmentRangesWithCompletionHandlerForTesting:(void(^)(NSArray<NSValue *> *fragmentRanges))completionHandler WK_API_AVAILABLE(macos(26.0), ios(26.0), visionos(26.0));
 
 @property (nonatomic, readonly) CGRect _textIndicatorBoundingRectForTesting;
+- (void)_setTextIndicatorFadeSuspendedForTesting:(BOOL)suspended;
 
 @property (nonatomic, readonly) _WKRectEdge _fixedContainerEdges;
 #if TARGET_OS_IPHONE
@@ -355,6 +381,9 @@ WK_CLASS_AVAILABLE(macos(WK_MAC_TBA))
 - (void)_disableColorExtensionBehaviorForHorizontalBannerViewOverlaysForTesting;
 - (void)_clearColorExtensionBehaviorOverridesForHorizontalBannerViewOverlaysForTesting;
 #endif
+
+- (void)_setSiteIsolationPageLoadTelemetryDelayForTesting:(NSTimeInterval)delay;
+@property (nonatomic, readonly) BOOL _isSiteIsolationPageLoadTelemetryScheduledForTesting;
 
 @end
 

@@ -73,9 +73,7 @@ set(BUNDLE_VERSION "${MACOSX_FRAMEWORK_BUNDLE_VERSION}")
 set(SHORT_VERSION_STRING "${MACOSX_FRAMEWORK_SHORT_VERSION_STRING}")
 set(PRODUCT_NAME "WebGPU")
 set(PRODUCT_BUNDLE_IDENTIFIER "com.apple.WebGPU")
-set_target_properties(WebGPU PROPERTIES
-    MACOSX_FRAMEWORK_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/../Info.plist"
-)
+WEBKIT_PROCESS_INFO_PLIST("${CMAKE_CURRENT_SOURCE_DIR}/../Info.plist" "${CMAKE_CURRENT_BINARY_DIR}/WebGPU-Info.plist" TARGET WebGPU)
 
 if (SWIFT_REQUIRED)
     # These #import the generated Swift interop header, so they build in a
@@ -112,29 +110,12 @@ WEBKIT_ADD_UMBRELLA_INVALIDATION_HEADER(WebGPU_CopyPrivateHeaders
 )
 
 # Stage the module maps into the bundle so the Swift clang importer finds WebGPU
-# and WebGPU_Private via -F. WEBKIT_COPY_FILES cannot rename, so these need the
-# same explicit rules JavaScriptCore_CopyModules uses. Internal/module.modulemap
-# is not staged; it is consumed in place via -I below.
+# and WebGPU_Private via -F. Internal/module.modulemap is not staged; it is
+# consumed in place via -I below.
 set(_webgpu_modules_dir "${CMAKE_BINARY_DIR}/WebGPU.framework/${WEBKIT_FRAMEWORK_VERSION_PATH}Modules")
-add_custom_command(
-    OUTPUT "${_webgpu_modules_dir}/module.modulemap"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${_webgpu_modules_dir}"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/WebGPU.modulemap"
-        "${_webgpu_modules_dir}/module.modulemap"
-    MAIN_DEPENDENCY "${CMAKE_CURRENT_SOURCE_DIR}/WebGPU.modulemap"
-    VERBATIM)
-add_custom_command(
-    OUTPUT "${_webgpu_modules_dir}/module.private.modulemap"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${_webgpu_modules_dir}"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/WebGPU_Private.modulemap"
-        "${_webgpu_modules_dir}/module.private.modulemap"
-    MAIN_DEPENDENCY "${CMAKE_CURRENT_SOURCE_DIR}/WebGPU_Private.modulemap"
-    VERBATIM)
-add_custom_target(WebGPU_CopyModules ALL DEPENDS
-    "${_webgpu_modules_dir}/module.modulemap"
-    "${_webgpu_modules_dir}/module.private.modulemap")
+WEBKIT_COPY_MODULE_MAPS(WebGPU_CopyModules "${_webgpu_modules_dir}"
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/WebGPU.modulemap"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/WebGPU_Private.modulemap")
 
 set(WebGPU_DEPENDENCIES
     WebGPU_CopyHeaders
@@ -178,9 +159,11 @@ if (SWIFT_REQUIRED)
     WEBKIT_SETUP_SWIFT_AND_GENERATE_SWIFT_CPP_INTEROP_HEADER(WebGPU WebGPU
         "${WebGPU_HEADERS_DIR}"
         "WebGPUSwift-Generated.h")
+    # Reuse the SDK modules WebKit's prewarm builds instead of building them at the same time.
     if (WEBKIT_PLATFORM_MAC)
-        # Reuse the SDK modules SwiftPrewarmMac builds instead of building them at the same time.
         WEBKIT_ORDER_SWIFT_COMPILE_AFTER(WebGPU SwiftPrewarmMac)
+    elseif (WEBKIT_SDK_IS_IOS_FAMILY AND NOT WEBKIT_SDK_IS_MACCATALYST)
+        WEBKIT_ORDER_SWIFT_COMPILE_AFTER(WebGPU SwiftPrewarmIOS)
     endif ()
 
     WEBKIT_DEFINE_SUBTARGET(WebGPU_SwiftInterop WebGPU ${WebGPU_SWIFT_INTEROP_SOURCES})

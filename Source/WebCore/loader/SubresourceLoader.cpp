@@ -30,6 +30,7 @@
 #include "SubresourceLoader.h"
 
 #include "CachedRawResource.h"
+#include "CachedScript.h"
 #include "CrossOriginAccessControl.h"
 #include "DiagnosticLoggingClient.h"
 #include "DiagnosticLoggingKeys.h"
@@ -133,7 +134,7 @@ SubresourceLoader::SubresourceLoader(LocalFrame& frame, CachedResource& resource
     m_resourceType = ContentExtensions::toResourceType(resource.type(), resource.resourceRequest().requester(), frame.isMainFrame());
 #endif
 
-    m_site = CachedResourceLoader::computeFetchMetadataSite(resource.resourceRequest(), resource.type(), options.mode, frame, frame.isMainFrame() && m_documentLoader && m_documentLoader->isRequestFromClientOrUserInput(), m_documentLoader.get());
+    m_site = CachedResourceLoader::computeFetchMetadataSite(resource.resourceRequest(), resource.type(), options.mode, frame, frame.isMainFrame() && m_documentLoader && m_documentLoader->isRequestFromClientOrUserInput(), protect(m_documentLoader).get());
     ASSERT(!resource.resourceRequest().hasHTTPHeaderField(HTTPHeaderName::SecFetchSite) || resource.resourceRequest().httpHeaderField(HTTPHeaderName::SecFetchSite) == convertEnumerationToString(m_site) || m_site == FetchMetadataSite::None);
 }
 
@@ -259,7 +260,7 @@ void SubresourceLoader::willSendRequestInternal(ResourceRequest&& newRequest, co
         RefPtr resource = m_resource;
         if (options().redirect != FetchOptions::Redirect::Follow) {
             if (options().redirect == FetchOptions::Redirect::Error) {
-                ResourceError error { errorDomainWebKitInternal, 0, request().url(), makeString("Not allowed to follow a redirection while loading "_s, request().url().string()), ResourceError::Type::AccessControl };
+                ResourceError error { errorDomainWebKitInternal, 0, request().url(), makeString("Not allowed to follow a redirection while loading "_s, protect(request().url().string())), ResourceError::Type::AccessControl };
 
                 if (RefPtr frame = m_frame; frame && frame->document())
                     protect(frame->document())->addConsoleMessage(MessageSource::Security, MessageLevel::Error, error.localizedDescription());
@@ -333,7 +334,7 @@ void SubresourceLoader::willSendRequestInternal(ResourceRequest&& newRequest, co
 
         auto accessControlCheckResult = checkRedirectionCrossOriginAccessControl(request(), redirectResponse, newRequest);
         if (!accessControlCheckResult) {
-            auto errorMessage = makeString("Cross-origin redirection to "_s, newRequest.url().string(), " denied by Cross-Origin Resource Sharing policy: "_s, accessControlCheckResult.error());
+            auto errorMessage = makeString("Cross-origin redirection to "_s, protect(newRequest.url().string()), " denied by Cross-Origin Resource Sharing policy: "_s, accessControlCheckResult.error());
             if (RefPtr frame = m_frame; frame && frame->document())
                 protect(frame->document())->addConsoleMessage(MessageSource::Security, MessageLevel::Error, errorMessage);
             SUBRESOURCELOADER_RELEASE_LOG(SubResourceLoaderWillSendRequestInternalResourceLoadCancelledAfterRedirectDeniedByCorsPolicy);
@@ -386,6 +387,26 @@ void SubresourceLoader::didReceivePreviewResponse(ResourceResponse&& response)
 }
 
 #endif
+
+static void requireScriptTrackingPrivacyProtectionsForCNAMEChainIfNeeded(CachedResource& resource, const ResourceResponse& response, LocalFrame& frame)
+{
+    if (response.resolvedCNAMEChain().isEmpty() || resource.type() != CachedResource::Type::Script)
+        return;
+
+    Ref script = downcast<CachedScript>(resource);
+    if (script->requiresPrivacyProtections())
+        return;
+
+    RefPtr page = frame.page();
+    if (!page || !page->requiresScriptTrackingPrivacyProtections(response.resolvedCNAMEChain()))
+        return;
+
+    script->setRequiresPrivacyProtections();
+    if (RefPtr resourceToRevalidate = resource.resourceToRevalidate()) {
+        if (RefPtr scriptToRevalidate = dynamicDowncast<CachedScript>(*resourceToRevalidate))
+            scriptToRevalidate->setRequiresPrivacyProtections();
+    }
+}
 
 static bool isLocationURLFailure(const ResourceResponse& response)
 {
@@ -450,11 +471,20 @@ void SubresourceLoader::didReceiveResponse(ResourceResponse&& response, Completi
     }
 
     RefPtr frame = m_frame;
+    if (resource && frame)
+        requireScriptTrackingPrivacyProtectionsForCNAMEChainIfNeeded(*resource, response, *frame);
+
     if (resource && resource->resourceToRevalidate()) {
         if (response.httpStatusCode() == httpStatus304NotModified) {
             // Existing resource is ok, just use it updating the expiration time.
+            RefPtr revalidatedResource = resource->resourceToRevalidate();
             ResourceResponse revalidationResponse = response;
             revalidationResponse.setSource(ResourceResponse::Source::MemoryCacheAfterValidation);
+            // A 304 response omits (or cannot change) the cached representation's Content-Type,
+            // and platform networking layers may sniff a bodyless 304 as text/plain. Carry the
+            // revalidated resource's MIME type so clients such as Web Inspector see the true type.
+            if (String revalidatedMIMEType = revalidatedResource->response().mimeType(); !revalidatedMIMEType.isEmpty())
+                revalidationResponse.setMimeType(WTF::move(revalidatedMIMEType));
             resource->setResponse(ResourceResponse { revalidationResponse });
             MemoryCache::singleton().revalidationSucceeded(*resource, resource->response());
             if (frame && frame->page())
@@ -666,6 +696,7 @@ static void logResourceLoaded(LocalFrame* frame, CachedResource::Type type)
         break;
 #endif
     case CachedResource::Type::LinkPrefetch:
+    case CachedResource::Type::MainResourcePrefetch:
 #if ENABLE(VIDEO)
     case CachedResource::Type::TextTrackResource:
 #endif
@@ -714,7 +745,7 @@ std::expected<void, String> SubresourceLoader::checkRedirectionCrossOriginAccess
     if (options().mode == FetchOptions::Mode::Cors) {
         if (newCrossOriginFlag) {
             auto locationString = redirectResponse.httpHeaderField(HTTPHeaderName::Location);
-            String errorMessage = validateCrossOriginRedirectionURL(URL(redirectResponse.url(), locationString));
+            String errorMessage = validateCrossOriginRedirectionURL(URL(redirectResponse.url(), locationString.impl()));
             if (!errorMessage.isNull())
                 return makeUnexpected(WTF::move(errorMessage));
         }
@@ -760,7 +791,7 @@ std::expected<void, String> SubresourceLoader::checkRedirectionCrossOriginAccess
         updateRequestForAccessControl(newRequest, *protect(m_origin), options().storedCredentialsPolicy);
     }
 
-    updateRequestReferrer(newRequest, referrerPolicy(), URL { previousRequest.httpReferrer() }, OriginAccessPatternsForWebProcess::singleton());
+    updateRequestReferrer(newRequest, referrerPolicy(), URL { previousRequest.httpReferrer().impl() }, OriginAccessPatternsForWebProcess::singleton());
 
     FrameLoader::addHTTPOriginIfNeeded(newRequest, m_origin ? protect(m_origin)->toString() : String());
 
@@ -1007,10 +1038,10 @@ void SubresourceLoader::reportResourceTiming(const NetworkLoadMetrics& networkLo
 
     if (resource->type() == CachedResource::Type::MainResource
         && document->frame()
-        && document->frame()->loader().shouldReportResourceTimingToParentFrame()) {
+        && documentLoader->shouldReportResourceTimingToParentFrame()) {
         if (RefPtr remoteParent = dynamicDowncast<RemoteFrame>(document->frame()->tree().parent())) {
             resourceTiming.overrideInitiatorType(document->frame()->ownerElement() ? document->frame()->ownerElement()->localName() : "iframe"_s);
-            remoteParent->addResourceTimingFromChild(WTF::move(resourceTiming));
+            remoteParent->addResourceTimingFromChild(document->frame()->frameID(), WTF::move(resourceTiming));
             return;
         }
     }

@@ -773,8 +773,9 @@ void LocalAuthenticator::continueGetAssertionAfterResponseSelected(Ref<WebCore::
     m_connection->verifyUser(accessControlRef.get(), context.get(), WTF::move(callback));
 }
 
-void LocalAuthenticator::continueGetAssertionAfterUserVerification(Ref<WebCore::AuthenticatorAssertionResponse>&& response, LocalConnection::UserVerification verification, LAContext *context)
+void LocalAuthenticator::continueGetAssertionAfterUserVerification(Ref<WebCore::AuthenticatorAssertionResponse>&& responseMoveIn, LocalConnection::UserVerification verification, LAContext *context)
 {
+    Ref response = WTF::move(responseMoveIn);
     using namespace LocalAuthenticatorInternal;
     ASSERT(m_state == State::ResponseSelected);
     m_state = State::UserVerified;
@@ -877,7 +878,7 @@ void LocalAuthenticator::continueGetAssertionAfterUserVerification(Ref<WebCore::
 
 void LocalAuthenticator::receiveException(ExceptionData&& exception, WebAuthenticationStatus status) const
 {
-    LOG_ERROR("%s", makeUTF8CString(exception.message));
+    LOG_ERROR("%s", exception.message);
 
     // Roll back the just created credential.
     if (m_provisionalCredentialId) {
