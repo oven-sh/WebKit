@@ -10044,7 +10044,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             if (auto* preamble = preambleAtCurrentIndex(m_inlineStackTop->m_operatorsOnOtherValues)) [[unlikely]] {
                 bool mayNotHaveRun = preambleAtCurrentIndex(m_inlineStackTop->m_operatorsThatMayNotHaveRun);
                 bool mayNotMeetDecimals = preambleAtCurrentIndex(m_inlineStackTop->m_operatorsThatMayNotMeetDecimals);
-                addToGraph(CheckNotBothDecimals, OpInfo(static_cast<unsigned>(mayNotHaveRun)), OpInfo(static_cast<unsigned>(mayNotMeetDecimals)), get(preamble->left), get(preamble->right));
+                addToGraph(CheckNotBothDecimals, OpInfo(mayNotHaveRun ? preamble->moves : 0), OpInfo(static_cast<unsigned>(mayNotMeetDecimals)), get(preamble->left), get(preamble->right));
                 m_currentIndex = BytecodeIndex(preamble->end);
                 continue;
             }
@@ -12705,7 +12705,7 @@ void ByteCodeParser::leaveOutHalvesOfOperators(Vector<JSInstructionStream::Offse
                 m_mayGuessWhichHalfOfOperatorRuns = false;
             return;
         }
-        if (!prediction && hasExited(preamble.begin, InadequateCoverage))
+        if (!prediction && hasExited(preamble.moves, InadequateCoverage))
             m_mayGuessWhichHalfOfOperatorRuns = false;
         if (prediction && hasExited(preamble.begin, BadType))
             m_mayGuessClassOfOperands = false;

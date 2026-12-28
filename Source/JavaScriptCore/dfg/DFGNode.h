@@ -1947,9 +1947,11 @@ public:
     // Had it run on two objects, its profile would say so.
     bool isDecimalOperatorThatHasNotRun()
     {
-        bool mayNotHaveRun = m_opInfo.as<unsigned>();
-        return mayNotHaveRun && mayBothBeDecimals();
+        return siteOfDecimalOperatorThatMayNotHaveRun() && mayBothBeDecimals();
     }
+
+    // Not where the operator begins: there a call leaves that had only thrown.
+    unsigned siteOfDecimalOperatorThatMayNotHaveRun() { return m_opInfo.as<unsigned>(); }
 
     bool isDecimalOperatorThatMeetsOtherObjects()
     {

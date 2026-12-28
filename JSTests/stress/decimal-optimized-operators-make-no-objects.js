@@ -26,3 +26,15 @@ for (const statement of ["total = total + x", "total -= x", "total *= 1m", "tota
 // An operator that has not run is not taken for one on numbers.
 for (const branch of ["total = total - x", "total = (total - x) * x", "total = n ? total - x : -x", "total = x * x", "total++", "total = -x", "count += total < x", "if (x == total) ++count", "if (n.never < total) ++count"])
     test(`total = total + x; if (never) { ${branch}; }`);
+
+// The exit behind a call that had only thrown says nothing about the operator that follows.
+{
+    let hasThrown = 0;
+    globalThis.throwsAtFirst = () => {
+        if (++hasThrown < testLoopCount * 5)
+            throw 0;
+        return 1;
+    };
+    noInline(throwsAtFirst);
+    test("if (!i || hasCaught) { try { count = count + throwsAtFirst(); hasCaught = false; } catch { var hasCaught = true; } } total = total + x");
+}

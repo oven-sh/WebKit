@@ -5571,7 +5571,8 @@ private:
     {
         if (node->isDecimalOperatorThatHasNotRun()) {
             m_graph.m_learnsFromExitSitesAlone = true;
-            m_insertionSet.insertNode(m_indexInBlock, SpecNone, ForceOSRExit, node->origin);
+            CodeOrigin site(BytecodeIndex(node->siteOfDecimalOperatorThatMayNotHaveRun()), node->origin.semantic.inlineCallFrame());
+            m_insertionSet.insertNode(m_indexInBlock, SpecNone, ForceOSRExit, node->origin.withSemantic(site));
             return;
         }
 
@@ -5594,6 +5595,12 @@ private:
                     return;
                 }
             }
+            for (Node* operand : { left, right }) {
+                if (operand->shouldSpeculateNotCell()) {
+                    insertCheck<NotCellUse>(operand);
+                    return;
+                }
+            }
         }
 
         m_graph.m_learnsFromExitSitesAlone = true;
@@ -5612,7 +5619,7 @@ private:
         };
         if (left == right || !node->mayBothBeDecimals()) {
             // Then the check folds.
-            bool isRightUnboxed = right->op() == GetLocal ? isFullNumberSpeculation(typeFilterFor(right->variableAccessData()->flushFormat())) : (defaultFlags(right->op()) & NodeResultMask) != NodeResultJS;
+            bool isRightUnboxed = right->op() == GetLocal ? isFullNumberSpeculation(typeFilterFor(right->variableAccessData()->flushFormat())) : right->result() != NodeResultJS || (defaultFlags(right->op()) & NodeResultMask) != NodeResultJS;
             checkIs(jsBoolean(false), hasTypeOfDecimal(isRightUnboxed || (left->prediction() & SpecObjectOther) ? right : left));
             return;
         }
