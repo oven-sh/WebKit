@@ -93,6 +93,7 @@ class DeferredPromise;
 class Document;
 class EventQueue;
 class EventLoopTaskGroup;
+class EventLoopTimerHandle;
 class EventTarget;
 class FontLoadRequest;
 class GraphicsClient;
@@ -295,6 +296,17 @@ public:
 
     virtual void postTask(Task&&) = 0; // Executes the task on context's thread asynchronously.
 
+    // https://html.spec.whatwg.org/multipage/webappapis.html#queue-a-task
+    // Must be called on the context's thread; use postTask() to reach this context from another thread.
+    WEBCORE_EXPORT void queueTask(TaskSource, Function<void()>&&);
+    WEBCORE_EXPORT void queueMicrotask(Function<void()>&&);
+
+    [[nodiscard]] EventLoopTimerHandle scheduleTask(Seconds timeout, TaskSource, Function<void()>&&);
+    [[nodiscard]] EventLoopTimerHandle scheduleRepeatingTask(Seconds nextTimeout, Seconds interval, TaskSource, Function<void()>&&);
+
+    // https://html.spec.whatwg.org/multipage/webappapis.html#perform-a-microtask-checkpoint
+    void performMicrotaskCheckpoint();
+
     template<typename... Arguments>
     inline void postCrossThreadTask(Arguments&&...);
 
@@ -423,6 +435,7 @@ protected:
     void removeFromContextsMap();
     void removeRejectedPromiseTracker();
     void regenerateIdentifier();
+    void markInDestructor() { m_inScriptExecutionContextDestructor = true; }
 
 private:
 

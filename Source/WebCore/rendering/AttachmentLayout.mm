@@ -36,6 +36,7 @@
 #import "PlatformRenderTheme.h"
 #import "RenderObjectInlines.h"
 #import "RenderTheme.h"
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CoreTextSPI.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 
@@ -77,7 +78,7 @@ void AttachmentLayout::layOutTitle(const RenderAttachment& attachment)
             line.rect.setY(yOffset - origins.last().y);
 
             line.backgroundRect.inflateX(attachmentTitleBackgroundPadding);
-            line.backgroundRect = encloseRectToDevicePixels(line.backgroundRect, attachment.document().deviceScaleFactor());
+            line.backgroundRect = encloseRectToDevicePixels(line.backgroundRect, attachment.documentState().deviceScaleFactor);
         
             // If the text rects are close in size, the curved enclosing background won't
             // look right, so make them the same exact size.
@@ -145,21 +146,12 @@ AttachmentLayout::AttachmentLayout(const RenderAttachment& attachment, Attachmen
         attachmentRect.unite(roundedSubtitleTextRect);
     }
     attachmentRect.inflate(attachmentMargin);
-    attachmentRect = encloseRectToDevicePixels(attachmentRect, attachment.document().deviceScaleFactor());
+    attachmentRect = encloseRectToDevicePixels(attachmentRect, attachment.documentState().deviceScaleFactor);
 }
 
 #endif // PLATFORM(MAC)
 
 #if PLATFORM(IOS_FAMILY)
-
-constexpr CGSize attachmentSize [[maybe_unused]] = { 160, 119 };
-
-constexpr CGFloat attachmentBorderRadius = 16;
-constexpr auto attachmentBorderColor = SRGBA<uint8_t> { 204, 204, 204 };
-static CGFloat attachmentBorderThickness = 1;
-
-constexpr auto attachmentProgressColor = SRGBA<uint8_t> { 222, 222, 222 };
-constexpr CGFloat attachmentProgressBorderThickness = 3;
 
 constexpr CGFloat attachmentProgressSize = 36;
 constexpr CGFloat attachmentIconSize = 48;
@@ -181,7 +173,7 @@ static BOOL getAttachmentProgress(const RenderAttachment& attachment, float& pro
 
 static RetainPtr<CTFontRef> attachmentActionFont()
 {
-    auto style = kCTUIFontTextStyleFootnote;
+    auto style = PAL::kCTUIFontTextStyleFootnote;
     RetainPtr size = contentSizeCategory();
     auto attributes = static_cast<CFDictionaryRef>(@{ (id)kCTFontTraitsAttribute: @{ (id)kCTFontSymbolicTrait: @(kCTFontTraitTightLeading | kCTFontTraitEmphasized) } });
     auto emphasizedFontDescriptor = adoptCF(CTFontDescriptorCreateWithTextStyleAndAttributes(style, size, attributes));
@@ -196,7 +188,7 @@ static RetainPtr<UIColor> attachmentActionColor(const RenderAttachment& attachme
 
 static RetainPtr<CTFontRef> attachmentTitleFont()
 {
-    RetainPtr fontDescriptor = adoptCF(CTFontDescriptorCreateWithTextStyle(kCTUIFontTextStyleShortCaption1, protect(contentSizeCategory()), 0));
+    RetainPtr fontDescriptor = adoptCF(CTFontDescriptorCreateWithTextStyle(PAL::kCTUIFontTextStyleShortCaption1, protect(contentSizeCategory()), 0));
     return adoptCF(CTFontCreateWithFontDescriptor(fontDescriptor.get(), 0, nullptr));
 }
 
@@ -211,14 +203,14 @@ static UIColor *attachmentSubtitleColor(const RenderAttachment& renderer) { retu
 
 static CGFloat shortCaptionPointSizeWithContentSizeCategory(CFStringRef contentSizeCategory)
 {
-    auto descriptor = adoptCF(CTFontDescriptorCreateWithTextStyle(kCTUIFontTextStyleShortCaption1, contentSizeCategory, 0));
+    RetainPtr descriptor = adoptCF(CTFontDescriptorCreateWithTextStyle(PAL::kCTUIFontTextStyleShortCaption1, contentSizeCategory, 0));
     auto pointSize = adoptCF(CTFontDescriptorCopyAttribute(descriptor.get(), kCTFontSizeAttribute));
     return [dynamic_objc_cast<NSNumber>((__bridge id)pointSize.get()) floatValue];
 }
 
-static CGFloat attachmentDynamicTypeScaleFactor()
+CGFloat attachmentDynamicTypeScaleFactor()
 {
-    CGFloat fixedPointSize = shortCaptionPointSizeWithContentSizeCategory(kCTFontContentSizeCategoryL);
+    CGFloat fixedPointSize = shortCaptionPointSizeWithContentSizeCategory(PAL::kCTFontContentSizeCategoryL);
     CGFloat dynamicPointSize = shortCaptionPointSizeWithContentSizeCategory(protect(contentSizeCategory()));
     if (!dynamicPointSize || !fixedPointSize)
         return 1;
@@ -245,7 +237,7 @@ AttachmentLayout::AttachmentLayout(const RenderAttachment& attachment, Attachmen
     }
 
     if (action.isEmpty() && !hasProgress) {
-        protect(attachment.attachmentElement())->requestIconIfNeededWithSize(FloatSize());
+        protect(attachment.attachmentElement())->requestIconIfNeededWithSize(FloatSize(attachmentIconSize, attachmentIconSize));
         FloatSize iconSize = attachment.attachmentElement().iconSize();
         icon = attachment.attachmentElement().icon();
         

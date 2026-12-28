@@ -440,13 +440,13 @@ bool RealtimeMediaSourceCenter::shouldInterruptAudioOnPageVisibilityChange()
 }
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-const String& RealtimeMediaSourceCenter::currentMediaEnvironment() const
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+BEMediaEnvironment *RealtimeMediaSourceCenter::currentMediaEnvironment() const
 {
-    return m_currentMediaEnvironment;
+    return m_currentMediaEnvironment.get();
 }
 
-void RealtimeMediaSourceCenter::setCurrentMediaEnvironment(String&& mediaEnvironment)
+void RealtimeMediaSourceCenter::setCurrentMediaEnvironment(RetainPtr<BEMediaEnvironment>&& mediaEnvironment)
 {
     m_currentMediaEnvironment = WTF::move(mediaEnvironment);
 }

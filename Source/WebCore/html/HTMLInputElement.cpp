@@ -45,7 +45,6 @@
 #include "DocumentView.h"
 #include "Editor.h"
 #include "ElementInlines.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FileChooser.h"
 #include "FileInputType.h"
@@ -82,6 +81,7 @@
 #include "StyleComputedStyle+InitialInlines.h"
 #include "StyleComputedStyle+SettersInlines.h"
 #include "StyleGradientImage.h"
+#include "TaskSource.h"
 #include "TextControlInnerElements.h"
 #include "TextInputType.h"
 #include "TreeScopeInlines.h"
@@ -538,8 +538,10 @@ void HTMLInputElement::invalidateScreenCaptureProtectionOnFocusChangeIfNeeded()
 
 void HTMLInputElement::invalidateScreenCaptureProtection()
 {
-    if (RefPtr innerText = innerTextElement())
+    if (RefPtr innerText = innerTextElement()) {
+        innerText->invalidateRendererState();
         innerText->invalidateStyleAndLayerComposition();
+    }
 }
 
 void HTMLInputElement::resignStrongPasswordAppearance()
@@ -556,7 +558,7 @@ void HTMLInputElement::resignStrongPasswordAppearance()
 void HTMLInputElement::updateType(const AtomString& typeAttributeValue)
 {
     ASSERT(m_inputType);
-    auto newType = InputType::createIfDifferent(*this, typeAttributeValue, m_inputType.get());
+    auto newType = InputType::createIfDifferent(*this, typeAttributeValue, protect(m_inputType).get());
     m_hasType = true;
     if (!newType)
         return;
@@ -835,6 +837,7 @@ void HTMLInputElement::attributeChanged(const QualifiedName& name, const AtomStr
         if (!hasDirtyValue()) {
             updatePlaceholderVisibility();
             invalidateStyleForSubtree();
+            invalidateRendererState();
             setFormControlValueMatchesRenderer(false);
             updateScreenCaptureProtectionIfNeeded();
         }
@@ -889,8 +892,8 @@ void HTMLInputElement::attributeChanged(const QualifiedName& name, const AtomStr
     case AttributeNames::sizeAttr: {
         unsigned oldSize = m_size;
         m_size = limitToOnlyHTMLNonNegativeNumbersGreaterThanZero(newValue, defaultSize);
-        if (CheckedPtr renderer = this->renderer(); m_size != oldSize && renderer)
-            renderer->setNeedsLayoutAndInvalidateContentLogicalWidths();
+        if (m_size != oldSize)
+            invalidateRendererState();
         break;
     }
     case AttributeNames::resultsAttr:
@@ -907,13 +910,16 @@ void HTMLInputElement::attributeChanged(const QualifiedName& name, const AtomStr
     case AttributeNames::stepAttr:
         updateValidity();
         break;
-    case AttributeNames::listAttr:
+    case AttributeNames::listAttr: {
+        bool hadNonEmptyList = m_hasNonEmptyList;
         m_hasNonEmptyList = !newValue.isEmpty();
-        if (m_hasNonEmptyList) {
-            resetListAttributeTargetObserver();
-            dataListMayHaveChanged();
-        }
+        if (!hadNonEmptyList && !m_hasNonEmptyList)
+            break;
+        resetListAttributeTargetObserver();
+        dataListMayHaveChanged();
+        invalidateStyleForSubtree();
         break;
+    }
     case AttributeNames::switchAttr:
         if (document().settings().switchControlEnabled()) {
             auto hasSwitchAttribute = !newValue.isNull();
@@ -1002,12 +1008,10 @@ void HTMLInputElement::willAttachRenderers()
 
 void HTMLInputElement::didAttachRenderers()
 {
-    HTMLTextFormControlElement::didAttachRenderers();
-
     protect(m_inputType)->attach();
 
     if (document().focusedElement() == this) {
-        protect(protect(document())->eventLoop())->queueTask(TaskSource::UserInteraction, [weakThis = WeakPtr { *this }]() {
+        protect(document())->queueTask(TaskSource::UserInteraction, [weakThis = WeakPtr { *this }] {
             RefPtr protectedThis = weakThis.get();
             if (!protectedThis || protectedThis->document().focusedElement() != protectedThis)
                 return;
@@ -1165,11 +1169,6 @@ bool HTMLInputElement::sizeShouldIncludeDecoration(int& preferredSize) const
     return protect(m_inputType)->sizeShouldIncludeDecoration(defaultSize, preferredSize);
 }
 
-float HTMLInputElement::decorationWidth(float inputWidth) const
-{
-    return protect(m_inputType)->decorationWidth(inputWidth);
-}
-
 void HTMLInputElement::copyNonAttributePropertiesFromElement(const Element& source)
 {
     auto& sourceElement = downcast<HTMLInputElement>(source);
@@ -1216,6 +1215,14 @@ ValueOrReference<String> HTMLInputElement::valueWithoutScriptTrackingPrivacyProt
 String HTMLInputElement::valueWithDefault() const
 {
     if (auto value = this->value(); !value->isNull())
+        return value;
+
+    return protect(m_inputType)->defaultValue();
+}
+
+String HTMLInputElement::buttonLabel() const
+{
+    if (auto value = valueWithoutScriptTrackingPrivacyProtection(); !value->isNull())
         return value;
 
     return protect(m_inputType)->defaultValue();
@@ -1390,7 +1397,7 @@ void HTMLInputElement::defaultEventHandler(Event& event)
 
 #if ENABLE(TOUCH_EVENTS)
     if (auto* touchEvent = dynamicDowncast<TouchEvent>(event)) {
-        m_inputType->handleTouchEvent(*touchEvent);
+        protect(m_inputType)->handleTouchEvent(*touchEvent);
         if (event.defaultHandled())
             return;
     }
@@ -1636,6 +1643,9 @@ void HTMLInputElement::setAutofillButtonType(AutoFillButtonType autoFillButtonTy
     protect(m_inputType)->updateAutoFillButton();
     updateInnerTextElementEditability();
     invalidateStyleForSubtree();
+    invalidateRendererState();
+    if (RefPtr innerText = innerTextElement())
+        innerText->invalidateRendererState();
 
     if (CheckedPtr cache = protect(document())->existingAXObjectCache())
         cache->autofillTypeChanged(*this);
@@ -1723,8 +1733,8 @@ void HTMLInputElement::setCanReceiveDroppedFiles(bool canReceiveDroppedFiles)
     if (m_canReceiveDroppedFiles == canReceiveDroppedFiles)
         return;
     m_canReceiveDroppedFiles = canReceiveDroppedFiles;
-    if (CheckedPtr renderer = this->renderer())
-        renderer->updateFromElement();
+    if (RefPtr fileInputType = dynamicDowncast<FileInputType>(m_inputType))
+        fileInputType->canReceiveDroppedFilesChanged();
 }
 
 String HTMLInputElement::visibleValue() const
@@ -1880,9 +1890,9 @@ void HTMLInputElement::removingSteps(RemovalType removalType, ContainerNode& old
     resetListAttributeTargetObserver();
 }
 
-void HTMLInputElement::movingSteps(MovingType movingType, ContainerNode& oldParent)
+void HTMLInputElement::movingSteps(MovingType movingType, ContainerNode& oldParent, Node& subtreeRoot)
 {
-    HTMLTextFormControlElement::movingSteps(movingType, oldParent);
+    HTMLTextFormControlElement::movingSteps(movingType, oldParent, subtreeRoot);
     if (!isRadioButton())
         return;
     if (movingType.didRemoveFromOldTreeScope)
@@ -2002,7 +2012,7 @@ void HTMLInputElement::scheduleDataListMayHaveChanged()
     if (m_dataListMayHaveChangedTaskCancellationGroup.hasPendingTask())
         return;
 
-    protect(protect(document())->eventLoop())->queueTask(TaskSource::DOMManipulation, CancellableTask(m_dataListMayHaveChangedTaskCancellationGroup, [weakThis = WeakPtr { *this }] {
+    protect(document())->queueTask(TaskSource::DOMManipulation, CancellableTask(m_dataListMayHaveChangedTaskCancellationGroup, [weakThis = WeakPtr { *this }] {
         if (RefPtr protectedThis = weakThis)
             protectedThis->dataListMayHaveChanged();
     }));

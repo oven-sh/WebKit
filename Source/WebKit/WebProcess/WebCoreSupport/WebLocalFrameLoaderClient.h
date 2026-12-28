@@ -92,7 +92,7 @@ private:
     
     void assignIdentifierToInitialRequest(WebCore::ResourceLoaderIdentifier, WebCore::DocumentLoader*, const WebCore::ResourceRequest&) final;
     
-    void dispatchWillSendRequest(WebCore::DocumentLoader*, WebCore::ResourceLoaderIdentifier, WebCore::ResourceRequest&, const WebCore::ResourceResponse& redirectResponse) final;
+    void dispatchWillSendRequest(WebCore::DocumentLoader*, WebCore::ResourceLoaderIdentifier, WebCore::ResourceRequest&, const WebCore::ResourceResponse& redirectResponse, const std::optional<WebCore::NetworkRequestDetails>&) final;
     bool shouldUseCredentialStorage(WebCore::DocumentLoader*, WebCore::ResourceLoaderIdentifier) final;
     void dispatchDidReceiveAuthenticationChallenge(WebCore::DocumentLoader*, WebCore::ResourceLoaderIdentifier, const WebCore::AuthenticationChallenge&) final;
 #if USE(PROTECTION_SPACE_AUTH_CALLBACK)
@@ -113,7 +113,7 @@ private:
     void dispatchWillChangeDocument(const URL& currentUrl, const URL& newUrl) final;
     void dispatchDidChangeCSPOriginsThatUpgradeInsecureNavigations(const HashSet<WebCore::SecurityOriginData>&) final;
 
-    void dispatchDidDispatchOnloadEvents() final;
+    void dispatchDidDispatchOnloadEvents(WebCore::DocumentWasOpenedByScript) final;
     void dispatchDidReceiveServerRedirectForProvisionalLoad() final;
     void dispatchDidChangeProvisionalURL() final;
     void dispatchDidCancelClientRedirect() final;
@@ -122,8 +122,8 @@ private:
     void dispatchDidNavigateWithinPage() final;
     void dispatchDidPushStateWithinPage() final;
     void dispatchDidReplaceStateWithinPage() final;
-    void dispatchDidPopStateWithinPage() final;
-    void didSameDocumentNavigationForFrameViaJS(SameDocumentNavigationType);
+    void dispatchDidPopStateWithinPage(WebCore::IsNavigationToCurrentFragment) final;
+    void didSameDocumentNavigationForFrameViaJS(SameDocumentNavigationType, WebCore::IsNavigationToCurrentFragment);
     void dispatchWillClose() final;
     void dispatchDidStartProvisionalLoad() final;
     void dispatchDidReceiveTitle(const WebCore::StringWithDirection&) final;
@@ -180,7 +180,6 @@ private:
     void shouldGoToHistoryItemAsync(WebCore::HistoryItem&, CompletionHandler<void(WebCore::ShouldGoToHistoryItem)>&&) const final;
 
     void dispatchGoToBackForwardItemAtIndex(int steps) final;
-    void dispatchEnqueueHistoryTraversalDelta(int delta) final;
     void dispatchEnqueueHistoryTraversalToItem(WebCore::BackForwardFrameItemIdentifier, CompletionHandler<void(bool)>&&) final;
 
     void didFinishServiceWorkerPageRegistration(bool success) final;
@@ -296,6 +295,7 @@ private:
 
     void didNotifyUserActivation(MonotonicTime, std::optional<WebCore::UserGestureTokenIdentifier> forcedActivationToken) final;
     void didConsumeUserActivation() final;
+    void didConsumeHistoryActionUserActivation() final;
     void didRevokeForcedUserActivation(WebCore::UserGestureTokenIdentifier) final;
     void didHandleFirstUserGesture(MonotonicTime) final;
 
@@ -303,6 +303,7 @@ private:
 
 #if ENABLE(CONTENT_EXTENSIONS)
     void didExceedNetworkUsageThreshold();
+    void addNetworkUsageToParentFrameResourceMonitor(size_t) final;
 #endif
 
     void applyMonitorUnloadToOwnerFrame(WebCore::IFrameUnloadReason) final;
@@ -331,6 +332,7 @@ private:
 
 
     void dispatchLoadEventToOwnerElementInAnotherProcess() final;
+    void renderFallbackContentInOwnerElementInAnotherProcess() final;
 
     void frameNameChanged(const String&) final;
 

@@ -29,11 +29,11 @@
 #if ENABLE(VIDEO)
 
 #include <JavaScriptCore/Forward.h>
-#include <WebCore/ContentType.h>
 #include <WebCore/Cookie.h>
 #include <WebCore/FourCC.h>
 #include <WebCore/GraphicsTypesGL.h>
 #include <WebCore/LayoutRect.h>
+#include <WebCore/MIMEType.h>
 #include <WebCore/MediaPlayerClientIdentifier.h>
 #include <WebCore/MediaPlayerEnums.h>
 #include <WebCore/MediaPlayerIdentifier.h>
@@ -119,11 +119,11 @@ struct VideoFrameMetadata;
 
 struct MediaEngineSupportParameters {
     PlatformMediaDecodingType platformType { PlatformMediaDecodingType::FileOrHLS };
-    ContentType type;
+    std::optional<MIMEType> type;
     URL url { };
     bool requiresRemotePlayback { false };
     bool supportsLimitedMatroska { false };
-    Vector<ContentType> contentTypesRequiringHardwareSupport { };
+    Vector<MIMEType> contentTypesRequiringHardwareSupport { };
     std::optional<Vector<String>> allowedMediaContainerTypes { };
     std::optional<Vector<String>> allowedMediaCodecTypes { };
     std::optional<Vector<FourCC>> allowedMediaVideoCodecIDs { };
@@ -180,8 +180,11 @@ enum class MediaPlayerType {
 
 using TrackID = uint64_t;
 
+enum class MIMETypeWasInferredFromExtension : bool { No, Yes };
+
 struct MediaPlayerLoadOptions {
-    ContentType contentType { };
+    std::optional<MIMEType> mimeType { };
+    MIMETypeWasInferredFromExtension mimeTypeWasInferredFromExtension { MIMETypeWasInferredFromExtension::No };
     bool requiresRemotePlayback { false };
     bool supportsLimitedMatroska { false };
     bool disableTeardownOnVisibilityChange { false };
@@ -317,7 +320,7 @@ public:
     virtual Vector<String> mediaPlayerPreferredAudioCharacteristics() const { return Vector<String>(); }
 
     virtual bool mediaPlayerShouldDisableSleep() const { return false; }
-    virtual const Vector<ContentType>& mediaContentTypesRequiringHardwareSupport() const;
+    virtual const Vector<MIMEType>& mediaContentTypesRequiringHardwareSupport() const;
     virtual bool mediaPlayerShouldCheckHardwareSupport() const { return false; }
 
     virtual const std::optional<Vector<String>>& allowedMediaContainerTypes() const;
@@ -706,12 +709,12 @@ public:
     void setShouldDisableSleep(bool);
     bool shouldDisableSleep() const;
 
-    const ContentType& contentType() const LIFETIME_BOUND { return m_loadOptions.contentType; }
+    const std::optional<MIMEType>& mimeType() const LIFETIME_BOUND { return m_loadOptions.mimeType; }
     String contentMIMEType() const;
     String contentTypeCodecs() const;
     NODELETE bool contentMIMETypeWasInferredFromExtension() const;
 
-    const Vector<ContentType>& mediaContentTypesRequiringHardwareSupport() const;
+    const Vector<MIMEType>& mediaContentTypesRequiringHardwareSupport() const;
     void setShouldCheckHardwareSupport(bool);
 
     const std::optional<Vector<String>>& allowedMediaContainerTypes() const;
@@ -983,13 +986,15 @@ inline bool MediaPlayer::hasMediaEngine() const
 
 } // namespace WebCore
 
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebCore::MediaEngineSupportParameters> = true;
+
 using WebCore::TrackID;
 
 namespace WTF {
 
 template<typename> struct LogArgument;
 template<> struct LogArgument<WebCore::SeekTarget> {
-    static String toString(const WebCore::SeekTarget& target) { return target.toString(); }
+    static RefPtr<StringImpl> toString(const WebCore::SeekTarget& target) { return target.toString().releaseImpl(); }
 };
 
 } // namespace WTF

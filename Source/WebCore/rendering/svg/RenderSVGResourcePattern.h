@@ -20,6 +20,7 @@
 #pragma once
 
 #include "AffineTransform.h"
+#include "NativeImage.h"
 #include "PatternAttributes.h"
 #include "RenderSVGResourcePaintServer.h"
 #include "SVGPatternElement.h"
@@ -51,6 +52,8 @@ public:
             repaintAllClients();
     }
 
+    void invalidateCache() final { invalidatePattern(SuppressRepaint::Yes); }
+
 private:
     bool requiresLayer() const final { return true; }
 
@@ -69,7 +72,7 @@ protected:
 
     struct CachedTile {
         FloatSize absoluteScale;
-        Ref<ImageBuffer> image;
+        Ref<NativeImage> image;
         AffineTransform patternSpaceTransform;
     };
     struct CachedTiles {

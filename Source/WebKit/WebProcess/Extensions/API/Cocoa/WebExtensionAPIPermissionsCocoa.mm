@@ -83,8 +83,9 @@ void WebExtensionAPIPermissions::contains(NSDictionary *details, Ref<WebExtensio
     }, extensionContext().identifier());
 }
 
-void WebExtensionAPIPermissions::request(NSDictionary *details, Ref<WebExtensionCallbackHandler>&& callback, NSString **outExceptionString)
+void WebExtensionAPIPermissions::request(NSDictionary *details, Ref<WebExtensionCallbackHandler>&& callbackMoveIn, NSString **outExceptionString)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/request
 
     static NSString * const apiName = @"permissions.request()";
@@ -120,8 +121,9 @@ void WebExtensionAPIPermissions::request(NSDictionary *details, Ref<WebExtension
     }, extensionContext().identifier());
 }
 
-void WebExtensionAPIPermissions::remove(NSDictionary *details, Ref<WebExtensionCallbackHandler>&& callback, NSString **outExceptionString)
+void WebExtensionAPIPermissions::remove(NSDictionary *details, Ref<WebExtensionCallbackHandler>&& callbackMoveIn, NSString **outExceptionString)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     // Documentation: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/permissions/remove
 
     static NSString * const apiName = @"permissions.remove()";
@@ -185,7 +187,7 @@ bool WebExtensionAPIPermissions::verifyRequestedPermissions(HashSet<String>& per
             return false;
         }
 
-        for (auto& requestedPattern : matchPatterns) {
+        for (Ref requestedPattern : matchPatterns) {
             for (auto& allowedPattern : allowedHostPermissions) {
                 if (allowedPattern->matchesPattern(requestedPattern, { WebExtensionMatchPattern::Options::IgnorePaths })) {
                     *outExceptionString = toErrorString(nullString(), originsKey, @"required permissions cannot be removed").createNSString().autorelease();
@@ -207,7 +209,7 @@ bool WebExtensionAPIPermissions::verifyRequestedPermissions(HashSet<String>& per
         return false;
     }
 
-    for (auto& requestedPattern : matchPatterns) {
+    for (Ref requestedPattern : matchPatterns) {
         bool matchFound = false;
         for (auto& allowedPattern : allowedHostPermissions) {
             if (allowedPattern->matchesPattern(requestedPattern, { WebExtensionMatchPattern::Options::IgnorePaths })) {

@@ -87,10 +87,6 @@ struct SerializedScriptValueInternals {
     std::optional<NonSerializedDataToken> nonSerializedDataToken { };
     // Must stay inside the contiguous run of serialized members at the top of this struct.
     Vector<std::optional<DetachedImageBitmap>> detachedImageBitmaps { };
-#if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
-    // Must stay inside the contiguous run of serialized members at the top of this struct.
-    Vector<std::unique_ptr<DetachedOffscreenCanvas>> detachedOffscreenCanvases { };
-#endif
     Vector<FileSystemHandleKeepAlive> fileSystemHandleKeepAlives { };
 #if ENABLE(WEB_CODECS)
     Vector<WebCodecsVideoFrameData> serializedVideoFrames { };
@@ -109,6 +105,7 @@ struct SerializedScriptValueInternals {
 #endif
     std::unique_ptr<ArrayBufferContentsArray> sharedBufferContentsArray { nullptr };
 #if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
+    Vector<std::unique_ptr<DetachedOffscreenCanvas>> detachedOffscreenCanvases { };
     Vector<Ref<OffscreenCanvas>> inMemoryOffscreenCanvases { };
 #endif
     Vector<Ref<MessagePort>> inMemoryMessagePorts { };
@@ -117,6 +114,7 @@ struct SerializedScriptValueInternals {
     std::unique_ptr<WasmMemoryHandleArray> wasmMemoryHandlesArray { };
 #endif
     Vector<URLKeepingBlobAlive> blobHandles { };
+    Vector<AtomString> sharedStrings { };
     uint64_t memoryCost { 0 };
 
     WEBCORE_EXPORT SerializedScriptValueInternals clone() const;

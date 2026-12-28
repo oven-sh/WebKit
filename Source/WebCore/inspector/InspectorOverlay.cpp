@@ -40,6 +40,9 @@
 #include "ContainerNodeInlines.h"
 #include "DOMCSSNamespace.h"
 #include "DOMTokenList.h"
+#include "DashArray.h"
+#include "DoublePoint.h"
+#include "DoubleSize.h"
 #include "ElementInlines.h"
 #include "FloatLine.h"
 #include "FloatPoint.h"
@@ -280,25 +283,22 @@ static void drawOutlinedQuad(GraphicsContext& context, const FloatQuad& quad, co
     context.strokePath(path);
 }
 
-static void drawFragmentHighlight(GraphicsContext& context, Node& node, const InspectorOverlay::Highlight::Config& highlightConfig, InspectorOverlay::Highlight::Bounds& bounds)
+static void drawFragmentHighlight(GraphicsContext& context, const Vector<FloatQuad>& quads, const InspectorOverlay::Highlight& highlight, InspectorOverlay::Highlight::Bounds& bounds)
 {
-    InspectorOverlay::Highlight highlight;
-    buildNodeHighlight(node, highlightConfig, highlight, InspectorOverlay::CoordinateSystem::Document);
-
     FloatQuad marginQuad;
     FloatQuad borderQuad;
     FloatQuad paddingQuad;
     FloatQuad contentQuad;
 
-    size_t size = highlight.quads.size();
+    size_t size = quads.size();
     if (size >= 1)
-        marginQuad = highlight.quads[0];
+        marginQuad = quads[0];
     if (size >= 2)
-        borderQuad = highlight.quads[1];
+        borderQuad = quads[1];
     if (size >= 3)
-        paddingQuad = highlight.quads[2];
+        paddingQuad = quads[2];
     if (size >= 4)
-        contentQuad = highlight.quads[3];
+        contentQuad = quads[3];
 
     if (!marginQuad.boundingBoxIsEmpty() && marginQuad != borderQuad && highlight.marginColor.isVisible())
         drawOutlinedQuadWithClip(context, marginQuad, borderQuad, highlight.marginColor, bounds);
@@ -313,92 +313,189 @@ static void drawFragmentHighlight(GraphicsContext& context, Node& node, const In
         drawOutlinedQuad(context, contentQuad, highlight.contentColor, highlight.contentOutlineColor, bounds);
 }
 
-static void drawShapeHighlight(GraphicsContext& context, Node& node, InspectorOverlay::Highlight::Bounds& bounds)
+static void drawFragmentHighlight(GraphicsContext& context, Node& node, const InspectorOverlay::Highlight::Config& highlightConfig, InspectorOverlay::Highlight::Bounds& bounds)
+{
+    InspectorOverlay::Highlight highlight;
+    buildNodeHighlight(node, highlightConfig, highlight, InspectorOverlay::CoordinateSystem::Document);
+    drawFragmentHighlight(context, highlight.quads, highlight, bounds);
+}
+
+template<typename MapPoint>
+static Path mapPathPoints(const Path& path, NOESCAPE const MapPoint& mapPoint)
+{
+    Path newPath;
+    path.applyElements([&](const PathElement& pathElement) {
+        switch (pathElement.type) {
+        case PathElement::Type::MoveToPoint:
+            newPath.moveTo(mapPoint(pathElement.points[0]));
+            break;
+
+        case PathElement::Type::AddLineToPoint:
+            newPath.addLineTo(mapPoint(pathElement.points[0]));
+            break;
+
+        case PathElement::Type::AddCurveToPoint:
+            newPath.addBezierCurveTo(mapPoint(pathElement.points[0]), mapPoint(pathElement.points[1]), mapPoint(pathElement.points[2]));
+            break;
+
+        case PathElement::Type::AddQuadCurveToPoint:
+            newPath.addQuadCurveTo(mapPoint(pathElement.points[0]), mapPoint(pathElement.points[1]));
+            break;
+
+        case PathElement::Type::CloseSubpath:
+            newPath.closeSubpath();
+            break;
+        }
+    });
+    return newPath;
+}
+
+static std::optional<InspectorOverlay::Highlight::ShapeOutside> buildShapeOutsideHighlight(Node& node)
 {
     CheckedPtr renderer = node.renderer();
     if (!renderer || renderer->isSkippedContent() || !is<RenderBox>(renderer))
-        return;
+        return std::nullopt;
 
     const ShapeOutsideInfo* shapeOutsideInfo = downcast<RenderBox>(renderer.get())->shapeOutsideInfo();
     if (!shapeOutsideInfo)
-        return;
+        return std::nullopt;
 
     RefPtr containingFrame = protect(node.document())->frame();
     if (!containingFrame)
-        return;
+        return std::nullopt;
 
     RefPtr containingView = containingFrame->view();
     if (!containingView)
-        return;
+        return std::nullopt;
 
     // See buildRendererHighlight(): only read under CoordinateSystem::View, which frames never reach.
     RefPtr containingPage = containingFrame->page();
     RefPtr mainView = containingPage ? protect(containingPage->mainFrame())->virtualView() : nullptr;
 
-    static constexpr auto shapeHighlightColor = SRGBA<uint8_t> { 96, 82, 127, 204 };
-
     LayoutShape::DisplayPaths paths;
     protect(shapeOutsideInfo->computedShape())->buildDisplayPaths(paths);
+
+    InspectorOverlay::Highlight::ShapeOutside shapeOutside;
 
     if (paths.shape.isEmpty()) {
         LayoutRect shapeBounds = shapeOutsideInfo->computedShapePhysicalBoundingBox();
         FloatQuad shapeQuad = renderer->localToAbsoluteQuad(FloatRect(shapeBounds));
         contentsQuadToCoordinateSystem(mainView, *containingView, shapeQuad, InspectorOverlay::CoordinateSystem::Document);
-        drawOutlinedQuad(context, shapeQuad, shapeHighlightColor, Color::transparentBlack, bounds);
+        shapeOutside.boundingQuad = shapeQuad;
+        return shapeOutside;
+    }
+
+    const auto localToRoot = [&](const FloatPoint& point) {
+        return containingView->contentsToRootView(renderer->localToAbsolute(shapeOutsideInfo->shapeToRendererPoint(point)));
+    };
+
+    if (paths.marginShape.length())
+        shapeOutside.marginPath = mapPathPoints(paths.marginShape, localToRoot);
+
+    shapeOutside.shapePath = mapPathPoints(paths.shape, localToRoot);
+    return shapeOutside;
+}
+
+static void drawShapeHighlight(GraphicsContext& context, const InspectorOverlay::Highlight::ShapeOutside& shapeOutside, InspectorOverlay::Highlight::Bounds& bounds)
+{
+    static constexpr auto shapeHighlightColor = SRGBA<uint8_t> { 96, 82, 127, 204 };
+
+    if (shapeOutside.boundingQuad) {
+        drawOutlinedQuad(context, *shapeOutside.boundingQuad, shapeHighlightColor, Color::transparentBlack, bounds);
         return;
     }
 
-    const auto mapPoints = [&] (const Path& path) {
-        Path newPath;
-        path.applyElements([&] (const PathElement& pathElement) {
-            const auto localToRoot = [&] (size_t index) {
-                const FloatPoint& point = pathElement.points[index];
-                return containingView->contentsToRootView(renderer->localToAbsolute(shapeOutsideInfo->shapeToRendererPoint(point)));
-            };
-
-            switch (pathElement.type) {
-            case PathElement::Type::MoveToPoint:
-                newPath.moveTo(localToRoot(0));
-                break;
-
-            case PathElement::Type::AddLineToPoint:
-                newPath.addLineTo(localToRoot(0));
-                break;
-
-            case PathElement::Type::AddCurveToPoint:
-                newPath.addBezierCurveTo(localToRoot(0), localToRoot(1), localToRoot(2));
-                break;
-
-            case PathElement::Type::AddQuadCurveToPoint:
-                newPath.addQuadCurveTo(localToRoot(0), localToRoot(1));
-                break;
-
-            case PathElement::Type::CloseSubpath:
-                newPath.closeSubpath();
-                break;
-            }
-        });
-        return newPath;
-    };
-
-    if (paths.marginShape.length()) {
-        Path marginPath = mapPoints(paths.marginShape);
-        bounds.unite(marginPath.boundingRect());
+    if (shapeOutside.marginPath) {
+        bounds.unite(shapeOutside.marginPath->boundingRect());
 
         GraphicsContextStateSaver stateSaver(context);
 
         constexpr auto shapeMarginHighlightColor = SRGBA<uint8_t> { 96, 82, 127, 153 };
         context.setFillColor(shapeMarginHighlightColor);
-        context.fillPath(marginPath);
+        context.fillPath(*shapeOutside.marginPath);
     }
 
-    Path shapePath = mapPoints(paths.shape);
-    bounds.unite(shapePath.boundingRect());
+    bounds.unite(shapeOutside.shapePath.boundingRect());
 
     GraphicsContextStateSaver stateSaver(context);
 
     context.setFillColor(shapeHighlightColor);
-    context.fillPath(shapePath);
+    context.fillPath(shapeOutside.shapePath);
+}
+
+static void drawShapeHighlight(GraphicsContext& context, Node& node, InspectorOverlay::Highlight::Bounds& bounds)
+{
+    if (auto shapeOutside { buildShapeOutsideHighlight(node) })
+        drawShapeHighlight(context, *shapeOutside, bounds);
+}
+
+static Vector<InspectorOverlayLabel::Content> elementTitleContents(Node&);
+
+// A highlighted quad is in its own frame's view, and everything else is in the local root's view.
+static void mapToMainFrameView(InspectorOverlay::Highlight& highlight, const LocalFrameView& localRootView, const LocalFrameView& quadView)
+{
+    const auto mapPoint = [localRootView = Ref { localRootView }](const FloatPoint& point) {
+        return localRootView->convertToRootViewAcrossIsolatedFrames(point);
+    };
+
+    const auto mapQuad = [&](FloatQuad& quad) {
+        quad = localRootView.convertToRootViewAcrossIsolatedFrames(quad);
+    };
+
+    const auto mapQuads = [&](Vector<FloatQuad>& quads) {
+        for (auto& quad : quads)
+            mapQuad(quad);
+    };
+
+    const auto mapLabels = [&](Vector<InspectorOverlayLabel>& labels) {
+        for (auto& label : labels)
+            label.setLocation(mapPoint(label.location()));
+    };
+
+    const auto mapGridOverlay = [&](InspectorOverlay::Highlight::GridHighlightOverlay& gridOverlay) {
+        for (auto& gridLine : gridOverlay.gridLines)
+            gridLine = { mapPoint(gridLine.start()), mapPoint(gridLine.end()) };
+        mapQuads(gridOverlay.gaps);
+        for (auto& area : gridOverlay.areas)
+            mapQuad(area.quad);
+        mapLabels(gridOverlay.labels);
+    };
+
+    const auto mapFlexOverlay = [&](InspectorOverlay::Highlight::FlexHighlightOverlay& flexOverlay) {
+        mapQuad(flexOverlay.containerBounds);
+        mapQuads(flexOverlay.itemBounds);
+        mapQuads(flexOverlay.mainAxisGaps);
+        mapQuads(flexOverlay.mainAxisSpaceBetweenItemsAndGaps);
+        mapQuads(flexOverlay.spaceBetweenItemsAndCrossAxisSpace);
+        mapQuads(flexOverlay.crossAxisGaps);
+        mapLabels(flexOverlay.labels);
+    };
+
+    for (auto& quad : highlight.quads)
+        quad = quadView.convertToRootViewAcrossIsolatedFrames(quad);
+
+    for (auto& nodeInfo : highlight.nodeInfos) {
+        mapQuads(nodeInfo.quads);
+
+        if (auto& shapeOutside { nodeInfo.shapeOutside }) {
+            if (shapeOutside->boundingQuad)
+                mapQuad(*shapeOutside->boundingQuad);
+            if (shapeOutside->marginPath)
+                shapeOutside->marginPath = mapPathPoints(*shapeOutside->marginPath, mapPoint);
+            shapeOutside->shapePath = mapPathPoints(shapeOutside->shapePath, mapPoint);
+        }
+
+        if (nodeInfo.gridHighlightOverlay)
+            mapGridOverlay(*nodeInfo.gridHighlightOverlay);
+        if (nodeInfo.flexHighlightOverlay)
+            mapFlexOverlay(*nodeInfo.flexHighlightOverlay);
+    }
+
+    for (auto& gridOverlay : highlight.gridHighlightOverlays)
+        mapGridOverlay(gridOverlay);
+
+    for (auto& flexOverlay : highlight.flexHighlightOverlays)
+        mapFlexOverlay(flexOverlay);
 }
 
 InspectorOverlay::InspectorOverlay(InspectorOverlayOwner& owner)
@@ -429,7 +526,7 @@ LocalFrame* InspectorOverlay::frameForGeometry() const
     // localMainFrame(), not localMainOrRootFrame(): the page overlay must not draw against a
     // subframe's geometry, matching PageOverlay::frameForGeometry() that this is named after.
     if (LocalFrame* ownerFrame = m_owner->overlayOwnerFrame())
-        return ownerFrame;
+        return &ownerFrame->rootFrame();
 
     Page* page = this->page();
     return page ? page->localMainFrame() : nullptr;
@@ -455,14 +552,18 @@ void InspectorOverlay::paint(GraphicsContext& context)
     // -- and is a no-op when scrolling is delegated, so this must be too. PageOverlay::drawRect() has
     // already translated by scrollOrigin(), which is part of that same conversion and must not be
     // re-applied here. Must precede the clearRect below, which is also viewport-relative.
-    // FIXME: <rdar://116202544> Remove once frame overlays can use OverlayType::View, which needs a
-    // per-frame view-overlay root layer and attachViewOverlayGraphicsLayer() to stop hardcoding the
-    // main frame.
+    // FIXME: Remove once frame overlays on other ports can use OverlayType::View, which
+    // needs a per-frame view-overlay root layer and attachViewOverlayGraphicsLayer() to stop hardcoding the
+    // main frame. macOS draws frame highlights in the UI process instead, see drawFrameHighlight().
     GraphicsContextStateSaver documentSurfaceStateSaver(context);
     if (isFrameScoped() && !pageView->delegatesScrollingToNativeView())
         context.translate(pageView->documentScrollPositionRelativeToViewOrigin() - pageView->scrollOrigin());
 
-    context.clearRect({ FloatPoint::zero(), viewportSize });
+    // Without the translate this draws in contents coordinates, so offset viewport bounds by the
+    // scroll position, as getHighlight() does.
+    bool offsetBoundsByScroll { isFrameScoped() && pageView->delegatesScrollingToNativeView() };
+
+    context.clearRect({ offsetBoundsByScroll ? FloatPoint { pageView->scrollPosition() } : FloatPoint::zero(), viewportSize });
 
     GraphicsContextStateSaver stateSaver(context);
 
@@ -488,7 +589,7 @@ void InspectorOverlay::paint(GraphicsContext& context)
                 rulerExclusion.bounds.unite(nodeRulerExclusion.bounds);
 
                 if (m_nodeGridOverlayConfig) {
-                    if (auto gridHighlightOverlay = buildGridOverlay({ *node, *m_nodeGridOverlayConfig }))
+                    if (auto gridHighlightOverlay = buildGridOverlay({ *node, *m_nodeGridOverlayConfig }, offsetBoundsByScroll))
                         drawGridOverlay(context, *gridHighlightOverlay);
                 }
 
@@ -506,7 +607,7 @@ void InspectorOverlay::paint(GraphicsContext& context)
         rulerExclusion.titlePath = nodeRulerExclusion.titlePath;
 
         if (m_nodeGridOverlayConfig) {
-            if (auto gridHighlightOverlay = buildGridOverlay({ *m_highlightNode, *m_nodeGridOverlayConfig }))
+            if (auto gridHighlightOverlay = buildGridOverlay({ *m_highlightNode, *m_nodeGridOverlayConfig }, offsetBoundsByScroll))
                 drawGridOverlay(context, *gridHighlightOverlay);
         }
 
@@ -524,7 +625,7 @@ void InspectorOverlay::paint(GraphicsContext& context)
                 continue;
         }
 
-        if (auto gridHighlightOverlay = buildGridOverlay(gridOverlay))
+        if (auto gridHighlightOverlay = buildGridOverlay(gridOverlay, offsetBoundsByScroll))
             drawGridOverlay(context, *gridHighlightOverlay);
     }
 
@@ -543,8 +644,31 @@ void InspectorOverlay::paint(GraphicsContext& context)
     if (!m_paintRects.isEmpty())
         drawPaintRects(context, m_paintRects);
 
-    if (shouldDrawRulers())
+    if (drawsRulerBars())
         drawRulers(context, rulerExclusion);
+}
+
+auto InspectorOverlay::buildNodeInfo(Node& node, const LocalFrameView& localRootView) -> Highlight::NodeInfo
+{
+    Highlight nodeHighlight;
+    buildNodeHighlight(node, m_nodeHighlightConfig, nodeHighlight, CoordinateSystem::Document);
+
+    Highlight::NodeInfo nodeInfo;
+    nodeInfo.quads = WTF::move(nodeHighlight.quads);
+    if (m_nodeHighlightConfig.showInfo) {
+        nodeInfo.shapeOutside = buildShapeOutsideHighlight(node);
+        nodeInfo.titleContents = elementTitleContents(node);
+    }
+
+    // Kept with the node, since paint() draws them right after it.
+    if (m_nodeGridOverlayConfig) {
+        constexpr bool offsetBoundsByScroll = false;
+        nodeInfo.gridHighlightOverlay = buildGridOverlay({ node, *m_nodeGridOverlayConfig }, offsetBoundsByScroll, &localRootView);
+    }
+    if (m_nodeFlexOverlayConfig)
+        nodeInfo.flexHighlightOverlay = buildFlexOverlay({ node, *m_nodeFlexOverlayConfig });
+
+    return nodeInfo;
 }
 
 void InspectorOverlay::getHighlight(InspectorOverlay::Highlight& highlight, InspectorOverlay::CoordinateSystem coordinateSystem)
@@ -553,11 +677,28 @@ void InspectorOverlay::getHighlight(InspectorOverlay::Highlight& highlight, Insp
     if (!m_highlightNode && !m_highlightQuad && !m_highlightNodeList && !m_activeGridOverlays.size() && !m_activeFlexOverlays.size() && !showRulers)
         return;
 
+    bool isMainFrameView { coordinateSystem == CoordinateSystem::MainFrameView };
+    RefPtr<LocalFrameView> quadView;
+    RefPtr<LocalFrameView> localRootView;
+    if (isMainFrameView) {
+        ASSERT(isFrameScoped());
+        // Not frameForGeometry(), which falls back to the main frame if there is no owner frame.
+        RefPtr ownerFrame { m_owner->overlayOwnerFrame() };
+        quadView = ownerFrame ? ownerFrame->view() : nullptr;
+        localRootView = ownerFrame ? ownerFrame->rootFrame().view() : nullptr;
+        if (!quadView || !localRootView)
+            return;
+    }
+
     RefPtr highlightNodeList = m_highlightNodeList;
-    constexpr bool offsetBoundsByScroll = true;
+    bool offsetBoundsByScroll { !isMainFrameView };
 
     highlight.type = InspectorOverlay::Highlight::Type::None;
-    if (m_highlightNode) {
+    if (m_highlightNode && isMainFrameView) {
+        highlight.setDataFromConfig(m_nodeHighlightConfig);
+        highlight.type = InspectorOverlay::Highlight::Type::Node;
+        highlight.nodeInfos.append(buildNodeInfo(protect(*m_highlightNode), *localRootView));
+    } else if (m_highlightNode) {
         buildNodeHighlight(protect(*m_highlightNode), m_nodeHighlightConfig, highlight, coordinateSystem);
 
         if (m_nodeGridOverlayConfig) {
@@ -573,6 +714,11 @@ void InspectorOverlay::getHighlight(InspectorOverlay::Highlight& highlight, Insp
         highlight.setDataFromConfig(m_nodeHighlightConfig);
         for (unsigned i = 0; i < highlightNodeList->length(); ++i) {
             RefPtr node = highlightNodeList->item(i);
+
+            if (isMainFrameView) {
+                highlight.nodeInfos.append(buildNodeInfo(*node, *localRootView));
+                continue;
+            }
 
             InspectorOverlay::Highlight nodeHighlight;
             buildNodeHighlight(*node, m_nodeHighlightConfig, nodeHighlight, coordinateSystem);
@@ -603,7 +749,7 @@ void InspectorOverlay::getHighlight(InspectorOverlay::Highlight& highlight, Insp
                 continue;
         }
 
-        if (auto gridHighlightOverlay = buildGridOverlay(gridOverlay, offsetBoundsByScroll))
+        if (auto gridHighlightOverlay = buildGridOverlay(gridOverlay, offsetBoundsByScroll, localRootView.get()))
             highlight.gridHighlightOverlays.append(*gridHighlightOverlay);
     }
 
@@ -642,6 +788,11 @@ void InspectorOverlay::getHighlight(InspectorOverlay::Highlight& highlight, Insp
             rulerData->boundsForGuides = WTF::move(boundsForGuides);
             highlight.rulerData = WTF::move(rulerData);
         }
+    }
+
+    if (localRootView) {
+        highlight.showRulers = m_showRulersForNodeHighlight;
+        mapToMainFrameView(highlight, *localRootView, *quadView);
     }
 }
 
@@ -720,15 +871,22 @@ void InspectorOverlay::setIndicating(bool indicating)
 bool InspectorOverlay::shouldDrawRulers() const
 {
     // Rulers are page-wide, so a frame overlay draws neither them nor their guide lines and insets.
+    // On macOS the UI process draws them for a frame highlight, see drawFrameHighlight().
     if (isFrameScoped())
         return false;
 
     return m_showRulers || m_showRulersForNodeHighlight;
 }
 
+bool InspectorOverlay::drawsRulerBars() const
+{
+    return shouldDrawRulers() && !m_rulerBarsSuppressed;
+}
+
 bool InspectorOverlay::shouldShowOverlay() const
 {
-    // Rulers alone must not install a frame surface that would paint nothing.
+    // Rulers alone must not install a frame surface that would paint nothing. The page's surface stays while
+    // its bars are suppressed, so they hand over to the UI process's bars without a fade.
     if (m_showRulers && !isFrameScoped())
         return true;
 
@@ -747,13 +905,14 @@ void InspectorOverlay::update()
     if (!client)
         return;
 
+    RefPtr ownerFrame { m_owner->overlayOwnerFrame() };
     RefPtr geometryFrame = frameForGeometry();
 
     // Dispatch on frame-scoped, not on whether a geometry frame exists, so the page path stays direct.
     if (!shouldShowOverlay()) {
         if (std::exchange(m_isVisible, false)) {
-            if (isFrameScoped() && geometryFrame)
-                client->hideHighlightForFrame(*geometryFrame);
+            if (ownerFrame)
+                client->hideHighlightForFrame(*ownerFrame);
             else
                 client->hideHighlight();
         }
@@ -765,8 +924,8 @@ void InspectorOverlay::update()
         return;
 
     m_isVisible = true;
-    if (isFrameScoped())
-        client->highlightFrame(*geometryFrame);
+    if (ownerFrame)
+        client->highlightFrame(*ownerFrame);
     else
         client->highlight();
 }
@@ -815,6 +974,16 @@ void InspectorOverlay::setShowRulers(bool showRulers)
         return;
 
     m_showRulers = showRulers;
+
+    update();
+}
+
+void InspectorOverlay::setRulerBarsSuppressed(bool suppressed)
+{
+    if (m_rulerBarsSuppressed == suppressed)
+        return;
+
+    m_rulerBarsSuppressed = suppressed;
 
     update();
 }
@@ -918,14 +1087,22 @@ InspectorOverlay::RulerExclusion InspectorOverlay::drawNodeHighlight(GraphicsCon
 
     drawFragmentHighlight(context, node, m_nodeHighlightConfig, rulerExclusion.bounds);
 
-    if (m_nodeHighlightConfig.showInfo)
+#if PLATFORM(IOS_FAMILY)
+    // Only frame highlights are painted here on iOS. Match page highlights, which the UI process draws
+    // without node info; a title in a frame overlay would also be clipped at the iframe's edge.
+    bool showInfo { false };
+#else
+    bool showInfo { m_nodeHighlightConfig.showInfo };
+#endif
+
+    if (showInfo)
         drawShapeHighlight(context, node, rulerExclusion.bounds);
 
     if (shouldDrawRulers())
         drawBounds(context, rulerExclusion.bounds);
 
     // Ensure that the title information is drawn after the bounds.
-    if (m_nodeHighlightConfig.showInfo)
+    if (showInfo)
         rulerExclusion.titlePath = drawElementTitle(context, node, rulerExclusion.bounds);
 
     // Note: since grid overlays may cover the entire viewport with little lines, grid overlay bounds
@@ -1003,7 +1180,7 @@ void InspectorOverlay::drawBounds(GraphicsContext& context, const InspectorOverl
         drawBounds(context, std::span { &bounds, 1 }, *viewport);
 }
 
-void InspectorOverlay::drawBounds(GraphicsContext& context, std::span<const FloatRect> boundsForGuides, const RulerViewport& viewport)
+FloatRect InspectorOverlay::drawBounds(GraphicsContext& context, std::span<const FloatRect> boundsForGuides, const RulerViewport& viewport)
 {
     auto& viewportSize = viewport.size;
     auto& obscuredContentInsets = viewport.obscuredContentInsets;
@@ -1044,7 +1221,7 @@ void InspectorOverlay::drawBounds(GraphicsContext& context, std::span<const Floa
     }
 
     if (path.isEmpty())
-        return;
+        return { };
 
     GraphicsContextStateSaver stateSaver(context);
 
@@ -1054,6 +1231,8 @@ void InspectorOverlay::drawBounds(GraphicsContext& context, std::span<const Floa
     context.setStrokeColor(boundsColor);
 
     context.strokePath(path);
+
+    return path.boundingRect();
 }
 
 void InspectorOverlay::drawRulers(GraphicsContext& context, const InspectorOverlay::RulerExclusion& rulerExclusion)
@@ -1066,7 +1245,7 @@ void InspectorOverlay::drawRulers(GraphicsContext& context, const InspectorOverl
     drawRulers(context, *rulerData, *viewport, rulerExclusion.titlePath);
 }
 
-void InspectorOverlay::drawRulers(GraphicsContext& context, const Highlight::RulerData& rulerData, const RulerViewport& viewport, const Path& titlePath)
+auto InspectorOverlay::drawRulers(GraphicsContext& context, const Highlight::RulerData& rulerData, const RulerViewport& viewport, const Path& titlePath) -> std::optional<DrawnRulers>
 {
     constexpr auto rulerBackgroundColor = Color::white.colorWithAlphaByte(153);
     constexpr auto lightRulerColor = Color::black.colorWithAlphaByte(51);
@@ -1074,7 +1253,7 @@ void InspectorOverlay::drawRulers(GraphicsContext& context, const Highlight::Rul
 
     float pageFactor = rulerData.pageZoomFactor * viewport.pageScaleFactor;
     if (!Highlight::RulerData::isValidPageZoomFactor(rulerData.pageZoomFactor) || !(pageFactor > 0) || !std::isfinite(pageFactor))
-        return;
+        return std::nullopt;
 
     auto& bounds = rulerData.bounds;
     auto& obscuredContentInsets = viewport.obscuredContentInsets;
@@ -1104,7 +1283,7 @@ void InspectorOverlay::drawRulers(GraphicsContext& context, const Highlight::Rul
     constexpr float maxTickCoordinate = 1 << 24;
     if (!(width > 0 && width <= maxRulerExtent && height > 0 && height <= maxRulerExtent)
         || !(minX >= -maxTickCoordinate && minY >= -maxTickCoordinate && maxX <= maxTickCoordinate && maxY <= maxTickCoordinate))
-        return;
+        return std::nullopt;
 
     bool drawTopEdge = true;
     bool drawLeftEdge = true;
@@ -1189,7 +1368,7 @@ void InspectorOverlay::drawRulers(GraphicsContext& context, const Highlight::Rul
 
                 GraphicsContextStateSaver verticalLabelStateSaver(context);
                 context.translate(zoom(x) + 0.5f, scrollY);
-                context.drawText(font, TextRun { String::number(x) }, { 2, drawTopEdge ? rulerLabelSize : rulerLabelSize - rulerSize + font.metricsOfPrimaryFont().intHeight() - 1.0f });
+                font.drawText(context, TextRun { String::number(x) }, { 2, drawTopEdge ? rulerLabelSize : rulerLabelSize - rulerSize + font.metricsOfPrimaryFont().intHeight() - 1.0f });
             }
         }
 
@@ -1227,10 +1406,12 @@ void InspectorOverlay::drawRulers(GraphicsContext& context, const Highlight::Rul
                 GraphicsContextStateSaver horizontalLabelStateSaver(context);
                 context.translate(scrollX, zoom(y) + 0.5f);
                 context.rotate(drawLeftEdge ? -piOverTwoFloat : piOverTwoFloat);
-                context.drawText(font, TextRun { String::number(y) }, { 2, drawLeftEdge ? rulerLabelSize : rulerLabelSize - rulerSize });
+                font.drawText(context, TextRun { String::number(y) }, { 2, drawLeftEdge ? rulerLabelSize : rulerLabelSize - rulerSize });
             }
         }
     }
+
+    DrawnRulers rulers { drawTopEdge, drawLeftEdge, { } };
 
     // Draw viewport size.
     {
@@ -1241,7 +1422,8 @@ void InspectorOverlay::drawRulers(GraphicsContext& context, const Highlight::Rul
         FontCascade font(WTF::move(fontDescription));
         font.update(nullptr);
 
-        TextRun viewportTextRun(makeString(viewport.visualViewportSize.width() / rulerData.pageZoomFactor, "px"_s, ' ', multiplicationSign, ' ', viewport.visualViewportSize.height() / rulerData.pageZoomFactor, "px"_s));
+        rulers.viewportSizeText = makeString(viewport.visualViewportSize.width() / rulerData.pageZoomFactor, "px"_s, ' ', multiplicationSign, ' ', viewport.visualViewportSize.height() / rulerData.pageZoomFactor, "px"_s);
+        TextRun viewportTextRun(rulers.viewportSizeText);
 
         const float margin = 4;
         const float padding = 2;
@@ -1285,8 +1467,10 @@ void InspectorOverlay::drawRulers(GraphicsContext& context, const Highlight::Rul
         context.fillRoundedRect(FloatRoundedRect(viewportTextRect, CornerRadii(radius)), rulerBackgroundColor);
 
         context.setFillColor(Color::black);
-        context.drawText(font, viewportTextRun, { margin +  padding, margin + padding + fontHeight - font.metricsOfPrimaryFont().intDescent() });
+        font.drawText(context, viewportTextRun, { margin +  padding, margin + padding + fontHeight - font.metricsOfPrimaryFont().intDescent() });
     }
+
+    return rulers;
 }
 
 NODELETE static bool rendererIsFlexboxItem(RenderObject& renderer)
@@ -1302,11 +1486,8 @@ NODELETE static bool rendererIsGridItem(RenderObject& renderer)
     return false;
 }
 
-Path InspectorOverlay::drawElementTitle(GraphicsContext& context, Node& node, const InspectorOverlay::Highlight::Bounds& bounds)
+static Vector<InspectorOverlayLabel::Content> elementTitleContents(Node& node)
 {
-    if (bounds.isEmpty())
-        return { };
-
     RefPtr element = effectiveElementForNode(node);
     if (!element)
         return { };
@@ -1320,10 +1501,13 @@ Path InspectorOverlay::drawElementTitle(GraphicsContext& context, Node& node, co
     String elementTagName = element->nodeName();
     if (!element->document().isXHTMLDocument())
         elementTagName = elementTagName.convertToASCIILowercase();
+    truncateWithEllipsis(elementTagName, 50);
 
     String elementIDValue;
-    if (element->hasID())
+    if (element->hasID()) {
         elementIDValue = makeString('#', DOMCSSNamespace::escape(element->getIdAttribute()));
+        truncateWithEllipsis(elementIDValue, 50);
+    }
 
     String elementClassValue;
     if (element->hasClass()) {
@@ -1419,24 +1603,11 @@ Path InspectorOverlay::drawElementTitle(GraphicsContext& context, Node& node, co
         }
     }
 
-    RefPtr geometryFrame = frameForGeometry();
-    RefPtr pageView = geometryFrame ? geometryFrame->virtualView() : nullptr;
-    if (!pageView)
-        return { };
+    return labelContents;
+}
 
-    FloatSize viewportSize = pageView->sizeForVisibleContent();
-    auto obscuredContentInsets = pageView->obscuredContentInsets(ScrollView::InsetType::WebCoreOrPlatformInset);
-    // Only reserve space for rulers that were actually drawn, or the label is displaced by rulerSize.
-    if (shouldDrawRulers()) {
-        obscuredContentInsets.setTop(obscuredContentInsets.top() + rulerSize);
-        obscuredContentInsets.setLeft(obscuredContentInsets.left() + rulerSize);
-    }
-
-    // FIXME: For a frame overlay these clamps are against the frame's own viewport, so a tooltip for a
-    // node near an iframe edge is confined to the iframe instead of the window. Fixing it needs the
-    // label drawn into a surface that can extend past the frame, which a per-frame overlay cannot do
-    // today -- it is the same constraint as <rdar://116202544>'s OverlayType::View work.
-
+static InspectorOverlayLabel elementTitleLabel(Vector<InspectorOverlayLabel::Content>&& labelContents, const InspectorOverlay::Highlight::Bounds& bounds, FloatSize viewportSize, const FloatBoxExtent& obscuredContentInsets)
+{
     auto expectedLabelSize = InspectorOverlayLabel::expectedSize(labelContents, InspectorOverlayLabel::Arrow::Direction::Up);
     auto boundsCenterX = bounds.center().x();
 
@@ -1480,27 +1651,227 @@ Path InspectorOverlay::drawElementTitle(GraphicsContext& context, Node& node, co
     }
 
     constexpr auto elementTitleBackgroundColor = SRGBA<uint8_t> { 255, 255, 194 };
+
+    return { WTF::move(labelContents), { labelX, labelY }, elementTitleBackgroundColor, { arrowDirection, arrowAlignment } };
+}
+
+static Path drawElementTitleLabel(GraphicsContext& context, InspectorOverlayLabel& label)
+{
     constexpr auto elementTitleBorderColor = Color::darkGray;
 
     GraphicsContextStateSaver stateSaver(context);
     context.setStrokeThickness(1);
     context.setStrokeColor(elementTitleBorderColor);
 
-    InspectorOverlayLabel label = { WTF::move(labelContents), { labelX, labelY }, elementTitleBackgroundColor, { arrowDirection, arrowAlignment } };
     return label.draw(context);
 }
 
-static void drawLayoutPattern(GraphicsContext& context, const FloatQuad& quad, int hatchSpacing, Flip flip)
+Path InspectorOverlay::drawElementTitle(GraphicsContext& context, Node& node, const InspectorOverlay::Highlight::Bounds& bounds)
+{
+    if (bounds.isEmpty())
+        return { };
+
+    auto labelContents { elementTitleContents(node) };
+    if (labelContents.isEmpty())
+        return { };
+
+    RefPtr geometryFrame = frameForGeometry();
+    RefPtr pageView = geometryFrame ? geometryFrame->virtualView() : nullptr;
+    if (!pageView)
+        return { };
+
+    FloatSize viewportSize = pageView->sizeForVisibleContent();
+    auto obscuredContentInsets = pageView->obscuredContentInsets(ScrollView::InsetType::WebCoreOrPlatformInset);
+    // Only reserve space for rulers that were actually drawn, or the label is displaced by rulerSize.
+    if (shouldDrawRulers()) {
+        obscuredContentInsets.setTop(obscuredContentInsets.top() + rulerSize);
+        obscuredContentInsets.setLeft(obscuredContentInsets.left() + rulerSize);
+    }
+
+    // FIXME: For a frame overlay on ports other than macOS, these clamps are against its local root's
+    // viewport, so a tooltip for a node near an iframe edge is confined to the iframe instead of the
+    // window. macOS draws frame highlights in the UI process against the page, see drawFrameHighlight().
+
+    auto label { elementTitleLabel(WTF::move(labelContents), bounds, viewportSize, obscuredContentInsets) };
+    return drawElementTitleLabel(context, label);
+}
+
+static InspectorOverlay::RulerViewport rulerViewportForPageGeometry(const InspectorOverlay::PageGeometry& pageGeometry)
+{
+    return { pageGeometry.viewportSize, pageGeometry.visualViewportSize, pageGeometry.obscuredContentInsets, FloatPoint { pageGeometry.scrollOffset }, pageGeometry.pageScaleFactor };
+}
+
+// Show Rulers marks highlighted nodes and rects, as paint() does, but not grid or flex overlays alone.
+bool InspectorOverlay::frameHighlightShowsRulers(const Highlight& highlight, bool showRulers)
+{
+    return highlight.showRulers || (showRulers && highlight.type != Highlight::Type::None);
+}
+
+auto InspectorOverlay::drawFrameHighlights(GraphicsContext& context, const Vector<std::reference_wrapper<const Highlight>>& highlights, const PageGeometry& pageGeometry, bool showRulers) -> FrameHighlightsGeometry
+{
+    FrameHighlightsGeometry geometry;
+    std::optional<RulerExclusion> rulerExclusion;
+    for (auto& highlight : highlights)
+        geometry.frames.append(drawFrameHighlight(context, highlight.get(), pageGeometry, frameHighlightShowsRulers(highlight.get(), showRulers), rulerExclusion));
+
+    if (rulerExclusion)
+        geometry.rulers = drawRulers(context, { rulerExclusion->bounds, { }, pageGeometry.pageZoomFactor, pageGeometry.fontFamily }, rulerViewportForPageGeometry(pageGeometry), rulerExclusion->titlePath);
+
+    return geometry;
+}
+
+// Adds to rulerExclusion when showRulers, and drawFrameHighlights() draws the rulers after every highlight.
+auto InspectorOverlay::drawFrameHighlight(GraphicsContext& context, const Highlight& highlight, const PageGeometry& pageGeometry, bool showRulers, std::optional<RulerExclusion>& highlightsRulerExclusion) -> FrameHighlightGeometry
+{
+    FrameHighlightGeometry geometry;
+
+    RulerExclusion* rulerExclusion { nullptr };
+    auto titleInsets { pageGeometry.obscuredContentInsets };
+    if (showRulers) {
+        if (!highlightsRulerExclusion)
+            highlightsRulerExclusion.emplace();
+        rulerExclusion = &*highlightsRulerExclusion;
+        titleInsets.setTop(titleInsets.top() + rulerSize);
+        titleInsets.setLeft(titleInsets.left() + rulerSize);
+    }
+
+    if (highlight.type == Highlight::Type::Rects && !highlight.quads.isEmpty()) {
+        Highlight::Bounds bounds;
+        drawOutlinedQuad(context, highlight.quads[0], highlight.contentColor, highlight.contentOutlineColor, bounds);
+
+        if (rulerExclusion) {
+            drawBounds(context, std::span { &bounds, 1 }, rulerViewportForPageGeometry(pageGeometry));
+            rulerExclusion->bounds.unite(bounds);
+        }
+    }
+
+    for (auto& nodeInfo : highlight.nodeInfos) {
+        Highlight::Bounds bounds;
+        drawFragmentHighlight(context, nodeInfo.quads, highlight, bounds);
+
+        if (nodeInfo.shapeOutside)
+            drawShapeHighlight(context, *nodeInfo.shapeOutside, bounds);
+
+        FloatRect guidesBounds;
+        if (rulerExclusion)
+            guidesBounds = drawBounds(context, std::span { &bounds, 1 }, rulerViewportForPageGeometry(pageGeometry));
+
+        Path titlePath;
+        FloatRect titleBounds;
+        if (!bounds.isEmpty() && !nodeInfo.titleContents.isEmpty()) {
+            auto titleContents { nodeInfo.titleContents };
+            auto label { elementTitleLabel(WTF::move(titleContents), bounds, pageGeometry.viewportSize, titleInsets) };
+            // InspectorOverlayLabel::draw() returns the path relative to the label's location.
+            titlePath = drawElementTitleLabel(context, label);
+            titlePath.translate(toFloatSize(label.location()));
+            titleBounds = titlePath.boundingRect();
+        }
+
+        if (rulerExclusion) {
+            rulerExclusion->bounds.unite(bounds);
+            if (highlight.type == Highlight::Type::Node && !titlePath.isEmpty())
+                rulerExclusion->titlePath = WTF::move(titlePath);
+        }
+
+        if (nodeInfo.gridHighlightOverlay)
+            drawGridOverlay(context, *nodeInfo.gridHighlightOverlay);
+
+        if (nodeInfo.flexHighlightOverlay)
+            drawFlexOverlay(context, *nodeInfo.flexHighlightOverlay);
+
+        geometry.nodes.append({ bounds, titleBounds, guidesBounds });
+    }
+
+    for (auto& gridHighlightOverlay : highlight.gridHighlightOverlays)
+        drawGridOverlay(context, gridHighlightOverlay);
+
+    for (auto& flexHighlightOverlay : highlight.flexHighlightOverlays)
+        drawFlexOverlay(context, flexHighlightOverlay);
+
+    return geometry;
+}
+
+static void drawLayoutPattern(GraphicsContext& context, const FloatQuad& quad, int hatchSpacing, const DashArray& dashes, float dashOffset, Flip flip)
 {
     GraphicsContextStateSaver saver(context);
+    context.setLineDash(dashes, dashOffset);
+    double dashPeriod { 0 };
+    for (auto dash : dashes)
+        dashPeriod += dash;
     context.clipPath(quadToPath(quad));
 
     Path hatchPath;
 
     auto boundingBox = quad.enclosingBoundingBox();
 
+    // Only the parts of lines that can reach the clip are added, so that the work depends on the clip rather than on
+    // the quad, which a transform can make arbitrarily large.
+    auto visibleRect { intersection(FloatRect { boundingBox }, context.clipBounds()) };
+    if (visibleRect.isEmpty())
+        return;
+    visibleRect.inflate(hatchSpacing);
+
+    // Each hatch line keeps x - y constant, or x + y when flipped.
+    auto lineKey = [&](const FloatPoint& point) {
+        return flip == Flip::Yes ? static_cast<double>(point.x()) + point.y() : static_cast<double>(point.x()) - point.y();
+    };
+    auto [minimumVisibleKey, maximumVisibleKey] { std::minmax({ lineKey(visibleRect.minXMinYCorner()), lineKey(visibleRect.maxXMinYCorner()), lineKey(visibleRect.minXMaxYCorner()), lineKey(visibleRect.maxXMaxYCorner()) }) };
+
+    // The visible part starts a whole number of dash periods from the line's start, so that its dashes stay in place.
+    // In double, since a transform can make the line far longer than float can place points along it precisely, and
+    // only the visible part, which is near the clip, goes back to float.
+    auto addVisiblePartOfLine = [&](const DoublePoint& start, const DoublePoint& end) {
+        auto delta { end - start };
+        double enter { 0 };
+        double exit { 1 };
+        auto clipToEdge = [&](double direction, double distanceToEdge) {
+            if (!direction)
+                return distanceToEdge >= 0;
+            if (direction < 0)
+                enter = std::max(enter, distanceToEdge / direction);
+            else
+                exit = std::min(exit, distanceToEdge / direction);
+            return enter < exit;
+        };
+        if (!clipToEdge(-delta.width(), start.x() - visibleRect.x()) || !clipToEdge(delta.width(), visibleRect.maxX() - start.x())
+            || !clipToEdge(-delta.height(), start.y() - visibleRect.y()) || !clipToEdge(delta.height(), visibleRect.maxY() - start.y()))
+            return;
+
+        double length { std::hypot(delta.width(), delta.height()) };
+        double startDistance { std::floor(enter * length / dashPeriod) * dashPeriod };
+        hatchPath.moveTo(FloatPoint { startDistance > 0 ? start + delta.scaledBy(startDistance / length) : start });
+        hatchPath.addLineTo(FloatPoint { exit < 1 ? start + delta.scaledBy(exit) : end });
+    };
+
+    // The sides are edges of the bounding box, so this is the side's start plus or minus the distance.
+    auto pointAlongSide = [](const FloatLine& side, double distance) {
+        DoublePoint start = side.start();
+        if (!side.length())
+            return start;
+        auto direction { side.end() - side.start() };
+        return start + DoubleSize { direction.width(), direction.height() }.scaledBy(distance / side.length());
+    };
+
     auto correctedLineForPoints = [&](const FloatPoint& start, const FloatPoint& end) {
         return (flip == Flip::Yes) ? FloatLine(end, start) : FloatLine(start, end);
+    };
+
+    // Lines start every hatchSpacing along startSide, from -otherSideLength up to startSide's length, and end
+    // otherSideLength further along endSide. Only the ones whose key is visible are added.
+    auto addHatchLines = [&](const FloatLine& startSide, const FloatLine& endSide, float otherSideLength) {
+        auto keyAtStart { lineKey(startSide.start()) };
+        bool keyIncreasesAlongSide { lineKey(startSide.end()) > keyAtStart };
+        double firstVisibleDistance { keyIncreasesAlongSide ? minimumVisibleKey - keyAtStart : keyAtStart - maximumVisibleKey };
+        double lastVisibleDistance { keyIncreasesAlongSide ? maximumVisibleKey - keyAtStart : keyAtStart - minimumVisibleKey };
+
+        float firstDistance { -otherSideLength };
+        double lineCount { std::ceil((static_cast<double>(startSide.length()) - firstDistance) / hatchSpacing) };
+        auto firstIndex { static_cast<uint64_t>(std::clamp(std::ceil((firstVisibleDistance - firstDistance) / hatchSpacing), 0.0, lineCount)) };
+        auto endIndex { static_cast<uint64_t>(std::clamp(std::floor((lastVisibleDistance - firstDistance) / hatchSpacing) + 1, 0.0, lineCount)) };
+        for (auto index = firstIndex; index < endIndex; ++index) {
+            double distance { firstDistance + static_cast<double>(index) * hatchSpacing };
+            addVisiblePartOfLine(pointAlongSide(startSide, distance), pointAlongSide(endSide, distance + otherSideLength));
+        }
     };
 
     auto topSide = correctedLineForPoints(boundingBox.minXMinYCorner(), boundingBox.maxXMinYCorner());
@@ -1510,17 +1881,11 @@ static void drawLayoutPattern(GraphicsContext& context, const FloatQuad& quad, i
     if (topSide.length() > leftSide.length()) {
         auto bottomSide = correctedLineForPoints(boundingBox.minXMaxYCorner(), boundingBox.maxXMaxYCorner());
         // Move across the relative top of the area, starting left of `0, 0` to ensure that the tail of the previous hatch line is drawn while scrolling.
-        for (float x = -leftSide.length(); x < topSide.length(); x += hatchSpacing) {
-            hatchPath.moveTo(topSide.pointAtAbsoluteDistance(x));
-            hatchPath.addLineTo(bottomSide.pointAtAbsoluteDistance(x + leftSide.length()));
-        }
+        addHatchLines(topSide, bottomSide, leftSide.length());
     } else {
         auto rightSide = correctedLineForPoints(boundingBox.maxXMinYCorner(), boundingBox.maxXMaxYCorner());
         // Move down the relative left side of the area, starting above `0, 0` to ensure that the tail of the previous hatch line is drawn while scrolling.
-        for (float y = -topSide.length(); y < leftSide.length(); y += hatchSpacing) {
-            hatchPath.moveTo(leftSide.pointAtAbsoluteDistance(y));
-            hatchPath.addLineTo(rightSide.pointAtAbsoluteDistance(y + topSide.length()));
-        }
+        addHatchLines(leftSide, rightSide, topSide.length());
     }
 
     context.strokePath(hatchPath);
@@ -1531,9 +1896,8 @@ static void drawLayoutStippling(GraphicsContext& context, const FloatQuad& quad,
     GraphicsContextStateSaver saver(context);
     context.setStrokeThickness(1);
     context.setStrokeStyle(StrokeStyle::DashedStroke);
-    context.setLineDash({ 1, density }, 1);
 
-    drawLayoutPattern(context, quad, density, Flip::No);
+    drawLayoutPattern(context, quad, density, { 1, density }, 1, Flip::No);
 }
 
 static void drawLayoutHatching(GraphicsContext& context, const FloatQuad& quad, Flip flip = Flip::No)
@@ -1541,10 +1905,9 @@ static void drawLayoutHatching(GraphicsContext& context, const FloatQuad& quad, 
     GraphicsContextStateSaver saver(context);
     context.setStrokeThickness(0.5);
     context.setStrokeStyle(StrokeStyle::DashedStroke);
-    context.setLineDash({ 2, 2 }, 2);
 
     constexpr auto defaultLayoutHatchSpacing = 12;
-    drawLayoutPattern(context, quad, defaultLayoutHatchSpacing, flip);
+    drawLayoutPattern(context, quad, defaultLayoutHatchSpacing, { 2, 2 }, 2, flip);
 }
 
 void InspectorOverlay::drawGridOverlay(GraphicsContext& context, const InspectorOverlay::Highlight::GridHighlightOverlay& gridOverlay)
@@ -1593,7 +1956,7 @@ static Vector<String> authoredGridTrackSizes(Node* node, Style::GridTrackSizingD
         auto styleRules = protect(element->styleResolver())->styleRulesForElement(element);
         styleRules.reverse();
         for (auto& styleRule : styleRules) {
-            cssValue = protect(styleRule->properties())->getPropertyCSSValue(directionCSSPropertyID);
+            cssValue = protect(styleRule.rule->properties())->getPropertyCSSValue(directionCSSPropertyID);
             if (cssValue)
                 break;
         }
@@ -1702,7 +2065,7 @@ static Style::GridOrderedNamedLinesMap gridLineNames(const Style::ComputedStyle*
     return combinedGridLineNames;
 }
 
-std::optional<InspectorOverlay::Highlight::GridHighlightOverlay> InspectorOverlay::buildGridOverlay(const InspectorOverlay::Grid& gridOverlay, bool offsetBoundsByScroll)
+std::optional<InspectorOverlay::Highlight::GridHighlightOverlay> InspectorOverlay::buildGridOverlay(const InspectorOverlay::Grid& gridOverlay, bool offsetBoundsByScroll, const LocalFrameView* localRootViewForMainFrameView)
 {
     // If the node WeakPtr has been cleared, then the node is gone and there's nothing to draw.
     if (!gridOverlay.gridNode) {
@@ -1732,7 +2095,28 @@ std::optional<InspectorOverlay::Highlight::GridHighlightOverlay> InspectorOverla
     auto scrollPosition = pageView->scrollPosition();
     if (offsetBoundsByScroll)
         viewportBounds.setLocation(scrollPosition);
-    
+
+    // The area under the window's toolbar is drawable, but not meaningfully visible, so we must account for that space.
+    auto topEdgeInset = pageView->obscuredContentInsets(ScrollView::InsetType::WebCoreOrPlatformInset).top();
+
+    // Against the page's view, as for the page highlight.
+    // FIXME: <https://webkit.org/b/335688> In a transformed iframe, viewportBounds is mapped into the local root's view, but scrollPosition, topEdgeInset
+    // and the label sizes are in the main frame's, so the label flips below happen at a different place than in the page
+    // highlight. Do them in the main frame's view instead. Also, once no frame of this process is in view, the UI process
+    // stops sending it the main frame's viewport info (shouldSendMainFrameViewportInfo()), so scrollPosition can be stale
+    // and extended lines drawn across the view can lag behind a horizontal scroll.
+    if (localRootViewForMainFrameView) {
+        ASSERT(!offsetBoundsByScroll);
+        RefPtr page { this->page() };
+        RefPtr mainFrameView { page ? protect(page->mainFrame())->virtualView() : nullptr };
+        if (!mainFrameView)
+            return { };
+
+        viewportBounds = localRootViewForMainFrameView->convertFromRootViewAcrossIsolatedFrames(FloatRect { { }, FloatSize { mainFrameView->layoutViewportRectIncludingObscuredInsets().size() } });
+        scrollPosition = mainFrameView->scrollPosition();
+        topEdgeInset = page->obscuredContentInsets().top();
+    }
+
     CheckedRef renderGrid = downcast<RenderGrid>(*renderer);
     auto columnPositions = renderGrid->columnPositions();
     auto rowPositions = renderGrid->rowPositions();
@@ -1937,8 +2321,6 @@ std::optional<InspectorOverlay::Highlight::GridHighlightOverlay> InspectorOverla
             auto expectedLabelSize = InspectorOverlayLabel::expectedSize(text, arrowDirection);
             auto gapLabelPosition = gapLabelLine.start();
 
-            // The area under the window's toolbar is drawable, but not meaningfully visible, so we must account for that space.
-            auto topEdgeInset = pageView->obscuredContentInsets(ScrollView::InsetType::WebCoreOrPlatformInset).top();
             if (gapLabelLine.start().y() - expectedLabelSize.height() - topEdgeInset + scrollPosition.y() - viewportBounds.y() < 0) {
                 arrowDirection = correctedArrowDirection(InspectorOverlayLabel::Arrow::Direction::Up, Style::GridTrackSizingDirection::Columns);
 

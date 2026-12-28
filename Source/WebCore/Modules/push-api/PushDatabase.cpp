@@ -127,78 +127,14 @@ static constexpr int currentPushDatabaseVersion = std::size(pushDatabaseSchemaSt
 
 static constexpr ASCIILiteral publicTokenKey = "publicToken"_s;
 
-PushRecord PushRecord::isolatedCopy() const &
-{
-    return {
-        identifier,
-        subscriptionSetIdentifier.isolatedCopy(),
-        securityOrigin.isolatedCopy(),
-        scope.isolatedCopy(),
-        endpoint.isolatedCopy(),
-        topic.isolatedCopy(),
-        serverVAPIDPublicKey,
-        clientPublicKey,
-        clientPrivateKey,
-        sharedAuthSecret,
-        expirationTime
-    };
-}
-
-PushRecord PushRecord::isolatedCopy() &&
-{
-    return {
-        identifier,
-        WTF::move(subscriptionSetIdentifier).isolatedCopy(),
-        WTF::move(securityOrigin).isolatedCopy(),
-        WTF::move(scope).isolatedCopy(),
-        WTF::move(endpoint).isolatedCopy(),
-        WTF::move(topic).isolatedCopy(),
-        WTF::move(serverVAPIDPublicKey),
-        WTF::move(clientPublicKey),
-        WTF::move(clientPrivateKey),
-        WTF::move(sharedAuthSecret),
-        expirationTime
-    };
-}
-
-RemovedPushRecord RemovedPushRecord::isolatedCopy() const &
-{
-    return { identifier, topic.isolatedCopy(), serverVAPIDPublicKey };
-}
-
-RemovedPushRecord RemovedPushRecord::isolatedCopy() &&
-{
-    return { identifier, WTF::move(topic).isolatedCopy(), WTF::move(serverVAPIDPublicKey) };
-}
-
-PushSubscriptionSetRecord PushSubscriptionSetRecord::isolatedCopy() const &
-{
-    return { identifier.isolatedCopy(), securityOrigin.isolatedCopy(), enabled };
-}
-
-PushSubscriptionSetRecord PushSubscriptionSetRecord::isolatedCopy() &&
-{
-    return { WTF::move(identifier).isolatedCopy(), WTF::move(securityOrigin).isolatedCopy(), enabled };
-}
-
-PushTopics PushTopics::isolatedCopy() const &
-{
-    return { crossThreadCopy(enabledTopics), crossThreadCopy(ignoredTopics) };
-}
-
-PushTopics PushTopics::isolatedCopy() &&
-{
-    return { crossThreadCopy(WTF::move(enabledTopics)), crossThreadCopy(WTF::move(ignoredTopics)) };
-}
-
 enum class ShouldDeleteAndRetry : bool { No, Yes };
 
 static std::expected<UniqueRef<SQLiteDatabase>, ShouldDeleteAndRetry> openAndMigrateDatabaseImpl(const String& path)
 {
     ASSERT(!RunLoop::isMain());
 
-    if (path != ":memory:"_s && !FileSystem::fileExists(path) && !FileSystem::makeAllDirectories(FileSystem::parentPath(path))) {
-        RELEASE_LOG_ERROR(Push, "Couldn't create PushDatabase parent directories for path %s", makeUTF8CString(path));
+    if (path != ":memory:"_s && !FileSystem::fileExists(path.impl()) && !FileSystem::makeAllDirectories(FileSystem::parentPath(path.impl()))) {
+        RELEASE_LOG_ERROR(Push, "Couldn't create PushDatabase parent directories for path %s", path);
         return makeUnexpected(ShouldDeleteAndRetry::No);
     }
 
@@ -206,7 +142,7 @@ static std::expected<UniqueRef<SQLiteDatabase>, ShouldDeleteAndRetry> openAndMig
     db->disableThreadingChecks();
 
     if (!db->open(path)) {
-        RELEASE_LOG_ERROR(Push, "Couldn't open PushDatabase at path %s", makeUTF8CString(path));
+        RELEASE_LOG_ERROR(Push, "Couldn't open PushDatabase at path %s", path);
         return makeUnexpected(ShouldDeleteAndRetry::Yes);
     }
 
@@ -214,19 +150,19 @@ static std::expected<UniqueRef<SQLiteDatabase>, ShouldDeleteAndRetry> openAndMig
     {
         auto sql = db->prepareStatement("PRAGMA user_version"_s);
         if (!sql || sql->step() != SQLITE_ROW) {
-            RELEASE_LOG_ERROR(Push, "Couldn't get PushDatabase version at path %s", makeUTF8CString(path));
+            RELEASE_LOG_ERROR(Push, "Couldn't get PushDatabase version at path %s", path);
             return makeUnexpected(ShouldDeleteAndRetry::Yes);
         }
         version = sql->columnInt(0);
     }
 
     if (version < 0 || version > currentPushDatabaseVersion) {
-        RELEASE_LOG_ERROR(Push, "Found unexpected PushDatabase version: %d (expected: %d) at path: %s", version, currentPushDatabaseVersion, makeUTF8CString(path));
+        RELEASE_LOG_ERROR(Push, "Found unexpected PushDatabase version: %d (expected: %d) at path: %s", version, currentPushDatabaseVersion, path);
         return makeUnexpected(ShouldDeleteAndRetry::Yes);
     }
 
     if (version < currentPushDatabaseVersion) {
-        FileSystem::setExcludedFromBackup(FileSystem::parentPath(path), true);
+        FileSystem::setExcludedFromBackup(FileSystem::parentPath(path.impl()), true);
 
         SQLiteTransaction transaction(db);
         transaction.begin();
@@ -234,14 +170,14 @@ static std::expected<UniqueRef<SQLiteDatabase>, ShouldDeleteAndRetry> openAndMig
         for (auto i = version; i < currentPushDatabaseVersion; i++) {
             for (auto statement : pushDatabaseSchemaStatements[i]) {
                 if (!db->executeCommand(statement)) {
-                    RELEASE_LOG_ERROR(Push, "Error executing PushDatabase DDL statement %s at path %s: %d", statement.characters(), makeUTF8CString(path), db->lastError());
+                    RELEASE_LOG_ERROR(Push, "Error executing PushDatabase DDL statement %s at path %s: %d", statement, path, db->lastError());
                     return makeUnexpected(ShouldDeleteAndRetry::Yes);
                 }
             }
         }
 
         if (!db->executeCommandSlow(makeString("PRAGMA user_version = "_s, currentPushDatabaseVersion)))
-            RELEASE_LOG_ERROR(Push, "Error setting user version for PushDatabase at path %s: %d", makeUTF8CString(path), db->lastError());
+            RELEASE_LOG_ERROR(Push, "Error setting user version for PushDatabase at path %s: %d", path, db->lastError());
 
         transaction.commit();
     }
@@ -256,11 +192,11 @@ static std::unique_ptr<SQLiteDatabase> openAndMigrateDatabase(const String& path
     auto result = openAndMigrateDatabaseImpl(path);
     if (!result && result.error() == ShouldDeleteAndRetry::Yes) {
         if (path == SQLiteDatabase::inMemoryPath() || !SQLiteFileSystem::deleteDatabaseFile(path)) {
-            RELEASE_LOG_ERROR(Push, "Failed to delete PushDatabase at path %s; bailing on recreating from scratch", makeUTF8CString(path));
+            RELEASE_LOG_ERROR(Push, "Failed to delete PushDatabase at path %s; bailing on recreating from scratch", path);
             return nullptr;
         }
 
-        RELEASE_LOG_ERROR(Push, "Deleted PushDatabase at path %s and recreating from scratch", makeUTF8CString(path));
+        RELEASE_LOG_ERROR(Push, "Deleted PushDatabase at path %s and recreating from scratch", path);
         result = openAndMigrateDatabaseImpl(path);
     }
 
@@ -276,7 +212,7 @@ class PushDatabase::Storage : public ThreadSafeRefCounted<Storage, WTF::Destruct
 public:
     static Ref<Storage> create(Ref<WorkQueue>&& queue, UniqueRef<SQLiteDatabase>&& database) { return adoptRef(*new Storage(WTF::move(queue), WTF::move(database))); }
 
-    NODELETE SQLiteDatabase& database() { return m_db; }
+    NODELETE SQLiteDatabase& database() LIFETIME_BOUND { return m_db; }
 
     SQLiteStatementAutoResetScope cachedStatement(ASCIILiteral query);
     template<typename... Args> SQLiteStatementAutoResetScope bindStatement(ASCIILiteral query, Args&&...);
@@ -305,13 +241,12 @@ SQLiteStatementAutoResetScope PushDatabase::Storage::cachedStatement(ASCIILitera
 {
     releaseAssertIsCurrent(m_queue.get());
 
-    auto it = m_statements.find(query);
-    if (it != m_statements.end())
-        return SQLiteStatementAutoResetScope(it->value.ptr());
+    if (CheckedPtr statement = m_statements.get(query))
+        return SQLiteStatementAutoResetScope(WTF::move(statement));
 
     auto statement = m_db->prepareStatement(query);
     if (!statement) {
-        PUSHDB_RELEASE_LOG_ERROR("Failed with '%" PUBLIC_LOG_STRING "' preparing statement: %" PUBLIC_LOG_STRING, m_db->lastErrorMsg(), query.characters());
+        PUSHDB_RELEASE_LOG_ERROR("Failed with '%" PUBLIC_LOG_STRING "' preparing statement: %" PUBLIC_LOG_STRING, m_db->lastErrorMsg(), query);
         return SQLiteStatementAutoResetScope(nullptr);
     }
 
@@ -326,7 +261,7 @@ SQLiteStatementAutoResetScope PushDatabase::Storage::bindStatement(ASCIILiteral 
 {
     auto sql = cachedStatement(query);
     if (!sql || !sql->bind(std::forward<Args>(args)...)) {
-        PUSHDB_RELEASE_LOG_ERROR("Failed with %d (%" PUBLIC_LOG_STRING ") while binding statement: %" PUBLIC_LOG_STRING, m_db->lastError(), m_db->lastErrorMsg(), query.characters());
+        PUSHDB_RELEASE_LOG_ERROR("Failed with %d (%" PUBLIC_LOG_STRING ") while binding statement: %" PUBLIC_LOG_STRING, m_db->lastError(), m_db->lastErrorMsg(), query);
         return SQLiteStatementAutoResetScope(nullptr);
     }
 

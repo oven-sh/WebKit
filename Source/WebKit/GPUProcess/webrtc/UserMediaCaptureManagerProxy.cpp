@@ -32,6 +32,7 @@
 #include "Logging.h"
 #include "RemoteCaptureSampleManagerMessages.h"
 #include "RemoteVideoFrameObjectHeap.h"
+#include "RemoteVideoFrameProxyProperties.h"
 #include "SharedCARingBuffer.h"
 #include "SharedPreferencesForWebProcess.h"
 #include "UserMediaCaptureManagerMessages.h"
@@ -124,7 +125,7 @@ public:
     }
 
     NODELETE bool isUsingSource(const RealtimeMediaSource& source) const { return m_source.ptr() == &source; }
-    NODELETE RealtimeMediaSource& source() { return m_source; }
+    NODELETE RealtimeMediaSource& source() LIFETIME_BOUND { return m_source; }
 
     void audioUnitWillStart() final
     {
@@ -436,7 +437,7 @@ private:
             return;
         }
 
-        auto properties = RemoteVideoFrameProxy::properties(frame);
+        auto properties = remoteVideoFrameProxyProperties(frame);
         auto reference = m_videoFrameObjectHeap->add(frame);
         m_connection->send(Messages::RemoteCaptureSampleManager::VideoFrameAvailable(m_id, reference, properties, metadata), 0);
     }
@@ -674,7 +675,7 @@ auto UserMediaCaptureManagerProxy::applyCaptureEnvironment(CaptureDevice::Device
 #if ENABLE(APP_PRIVACY_REPORT)
     m_connectionProxy->setTCCIdentity();
 #endif
-#if ENABLE(EXTENSION_CAPABILITIES) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES) && !PLATFORM(IOS_FAMILY_SIMULATOR)
     bool hasValidMediaEnvironmentOrIdentity = m_connectionProxy->setCurrentMediaEnvironment(pageIdentifier) || RealtimeMediaSourceCenter::singleton().hasIdentity();
     if (!hasValidMediaEnvironmentOrIdentity && deviceType == CaptureDevice::DeviceType::Camera
         && WTF::processHasEntitlement("com.apple.developer.web-browser-engine.rendering"_s)) {
@@ -684,7 +685,7 @@ auto UserMediaCaptureManagerProxy::applyCaptureEnvironment(CaptureDevice::Device
 #else
     UNUSED_PARAM(deviceType);
     UNUSED_PARAM(pageIdentifier);
-#endif // ENABLE(EXTENSION_CAPABILITIES) && !PLATFORM(IOS_FAMILY_SIMULATOR)
+#endif // ENABLE(EXTENSION_MEDIA_CAPABILITIES) && !PLATFORM(IOS_FAMILY_SIMULATOR)
     return std::nullopt;
 }
 
@@ -713,12 +714,11 @@ void UserMediaCaptureManagerProxy::stopProducingData(RealtimeMediaSourceIdentifi
 
 void UserMediaCaptureManagerProxy::removeSource(RealtimeMediaSourceIdentifier id)
 {
-    auto iterator = m_proxies.find(id);
-    if (iterator == m_proxies.end())
+    RefPtr removedProxy = m_proxies.take(id);
+    if (!removedProxy)
         return;
 
-    Ref source = iterator->value->source();
-    m_proxies.remove(iterator);
+    Ref source = removedProxy->source();
 
     for (auto& proxy : m_proxies.values()) {
         if (proxy->isUsingSource(source))
@@ -726,8 +726,9 @@ void UserMediaCaptureManagerProxy::removeSource(RealtimeMediaSourceIdentifier id
     }
 
     if (auto pageIdentifier = source->pageIdentifier()) {
-        auto iterator = m_pageSources.find(*pageIdentifier);
-        if (iterator != m_pageSources.end()) {
+        Borrow pageSourcesMap { m_pageSources };
+        auto iterator = pageSourcesMap->find(*pageIdentifier);
+        if (iterator != pageSourcesMap->end()) {
             auto& pageSources = iterator->value;
             if (source->deviceType() == WebCore::CaptureDevice::DeviceType::Camera) {
                 if (pageSources.cameraSources.remove(source.get())) {
@@ -869,7 +870,7 @@ void UserMediaCaptureManagerProxy::clear()
 void UserMediaCaptureManagerProxy::close()
 {
     auto proxies = std::exchange(m_proxies, { });
-    for (auto& proxy : proxies.values())
+    for (auto& proxy : borrow(proxies).values())
         proxy->stop();
 }
 

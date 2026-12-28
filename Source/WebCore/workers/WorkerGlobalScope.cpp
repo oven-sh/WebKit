@@ -39,7 +39,6 @@
 #include "CryptoKeyData.h"
 #include "DOMTimer.h"
 #include "Document.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FontCustomPlatformData.h"
 #include "FontFaceSet.h"
@@ -65,6 +64,7 @@
 #include "ServiceWorkerClientData.h"
 #include "ServiceWorkerGlobalScope.h"
 #include "SocketProvider.h"
+#include "TaskSource.h"
 #include "TrustedType.h"
 #include "URLKeepingBlobAlive.h"
 #include "ViolationReportType.h"
@@ -149,6 +149,7 @@ WorkerGlobalScope::WorkerGlobalScope(WorkerThreadType type, const WorkerParamete
     setContentSecurityPolicy(makeUnique<ContentSecurityPolicy>(URL { m_url }, *this));
     setCrossOriginEmbedderPolicy(params.crossOriginEmbedderPolicy);
     setDocumentIsolationPolicy(params.documentIsolationPolicy);
+    setIPAddressSpace(params.ipAddressSpace);
 }
 
 WorkerGlobalScope::~WorkerGlobalScope()
@@ -221,7 +222,7 @@ URL WorkerGlobalScope::parseURL(const String& url) const
     if (url.isNull())
         return URL();
     // Always use UTF-8 in Workers.
-    return URL(m_url, url);
+    return URL(m_url, url.impl());
 }
 
 String WorkerGlobalScope::userAgent(const URL&) const
@@ -751,9 +752,9 @@ void WorkerGlobalScope::clearDecodedScriptData()
 
 bool WorkerGlobalScope::crossOriginIsolated() const
 {
-    if (documentIsolationPolicy().value != DocumentIsolationPolicyValue::None || crossOriginEmbedderPolicy().value == CrossOriginEmbedderPolicyValue::Credentialless)
+    if (documentIsolationPolicy().value != DocumentIsolationPolicyValue::None || isCompatibleWithCrossOriginIsolation(crossOriginEmbedderPolicy().value))
         return m_canBeCrossOriginIsolated == CanBeCrossOriginIsolated::Yes;
-    return crossOriginEmbedderPolicy().value == CrossOriginEmbedderPolicyValue::RequireCORP;
+    return false;
 }
 
 void WorkerGlobalScope::updateSourceProviderBuffers(const ScriptBuffer& mainScript, const HashMap<URL, ScriptBuffer>& importedScripts)
@@ -786,7 +787,7 @@ void WorkerGlobalScope::updateServiceWorkerClientData()
 
 void WorkerGlobalScope::enqueueSecurityPolicyViolationEvent(SecurityPolicyViolationEventInit&& eventInit)
 {
-    protect(eventLoop())->queueTask(TaskSource::DOMManipulation, [protectedThis = Ref { *this }, event = SecurityPolicyViolationEvent::create(eventNames().securitypolicyviolationEvent, WTF::move(eventInit), Event::IsTrusted::Yes)] {
+    queueTask(TaskSource::DOMManipulation, [protectedThis = Ref { *this }, event = SecurityPolicyViolationEvent::create(eventNames().securitypolicyviolationEvent, WTF::move(eventInit), Event::IsTrusted::Yes)] {
         protectedThis->dispatchEvent(event);
     });
 }

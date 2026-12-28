@@ -101,6 +101,21 @@ void CoordinatedSceneState::didChangeLayerPendingScrollingPosition(CoordinatedPl
     m_layersWithPendingScrollingPosition.append(layer);
 }
 
+void CoordinatedSceneState::layerNeedsBackingStoreUpdate(CoordinatedPlatformLayer& layer)
+{
+    assertIsMainThread();
+    ASSERT(!m_layersWithPendingBackingStoreUpdate.contains(Ref { layer }));
+    m_layersWithPendingBackingStoreUpdate.append(layer);
+}
+
+void CoordinatedSceneState::updatePendingBackingStores()
+{
+    assertIsMainThread();
+    auto layersWithPendingBackingStoreUpdate = WTF::move(m_layersWithPendingBackingStoreUpdate);
+    for (Ref layer : layersWithPendingBackingStoreUpdate)
+        layer->updateBackingStore();
+}
+
 bool CoordinatedSceneState::flush(uint64_t renderingUpdateID)
 {
     assertIsMainThread();
@@ -114,15 +129,17 @@ bool CoordinatedSceneState::flush(uint64_t renderingUpdateID)
         renderingUpdate.layersRemoved = WTF::move(m_layersToRemove);
     }
 
-    if (m_rootLayer->commitPendingRenderingUpdateProperties())
-        renderingUpdate.layersChanged.add(m_rootLayer);
-    for (Ref layer : m_layers) {
-        if (layer->commitPendingRenderingUpdateProperties())
-            renderingUpdate.layersChanged.add(layer);
-    }
+    renderingUpdate.hasLayerChanges = m_rootLayer->commitPendingRenderingUpdateProperties(renderingUpdateID);
+    for (Ref layer : m_layers)
+        renderingUpdate.hasLayerChanges |= layer->commitPendingRenderingUpdateProperties(renderingUpdateID);
 
-    if (renderingUpdate.isEmpty())
-        return false;
+    if (renderingUpdate.isEmpty()) {
+        // Make sure a composition is requested if the rendering update has pending tiles.
+        Locker locker { m_pendingTilesLock };
+        return m_pendingTiles.containsIf([&](const auto& counter) {
+            return counter.renderingUpdateID == renderingUpdateID;
+        });
+    }
 
     Locker locker { m_renderingUpdatesQueueLock };
     m_renderingUpdatesQueue.append(WTF::move(renderingUpdate));
@@ -143,39 +160,44 @@ void CoordinatedSceneState::commitPendingScrollingPositions()
         layer->commitPendingScrollingPosition();
 }
 
-std::optional<CoordinatedSceneState::RenderingUpdate> CoordinatedSceneState::takeRenderingUpdate()
+Vector<CoordinatedSceneState::RenderingUpdate, 2> CoordinatedSceneState::takeRenderingUpdates(uint64_t renderingUpdateID)
 {
     Locker locker { m_renderingUpdatesQueueLock };
-    // FIXME: For now the queue can only have at most one item because
-    // we don't allow a layer flush until the previous composition has
-    // finished.
-    ASSERT(m_renderingUpdatesQueue.size() <= 1);
-    if (m_renderingUpdatesQueue.isEmpty())
-        return std::nullopt;
+    Vector<RenderingUpdate, 2> renderingUpdates;
+    ASSERT(m_renderingUpdatesQueue.size() <= 2);
+    while (!m_renderingUpdatesQueue.isEmpty() && m_renderingUpdatesQueue.first().id <= renderingUpdateID)
+        renderingUpdates.append(m_renderingUpdatesQueue.takeFirst());
 
-    return m_renderingUpdatesQueue.takeFirst();
+    return renderingUpdates;
 }
 
-CoordinatedSceneState::ChangedPreRenderedTiles CoordinatedSceneState::flushCompositingState(const OptionSet<CompositionReason>& reasons, std::optional<RenderingUpdate>&& renderingUpdate)
+CoordinatedSceneState::ChangedPreRenderedTiles CoordinatedSceneState::flushCompositingState(const OptionSet<CompositionReason>& reasons, Vector<RenderingUpdate, 2>&& renderingUpdates, std::optional<uint64_t> renderingUpdateID)
 {
     if (reasons.hasExactlyOneBitSet() && reasons.contains(CompositionReason::Animation))
         return ChangedPreRenderedTiles::No;
 
-    if (renderingUpdate) {
-        for (auto& layer : renderingUpdate->layersRemoved) {
-            layer->invalidateTarget();
+    for (const auto& renderingUpdate : renderingUpdates) {
+        for (auto& layer : renderingUpdate.layersRemoved)
             m_committedLayers.remove(layer);
-        }
 
-        for (auto& layer : renderingUpdate->layersAdded)
+        for (auto& layer : renderingUpdate.layersAdded)
             m_committedLayers.add(layer);
+
+        for (auto& layer : m_committedLayers)
+            layer->flushCompositingStateProperties(reasons, renderingUpdate.id);
     }
 
     Vector<Ref<CoordinatedPlatformLayer>, 16> layersWithPendingTileUpdates;
     for (auto& layer : m_committedLayers) {
-        layer->flushCompositingState(reasons);
+        layer->flushCompositingState(reasons, renderingUpdateID);
         if (layer->hasPendingBackingStoreTileUpdates())
             layersWithPendingTileUpdates.append(Ref { layer });
+    }
+
+    // Flushing a parent can recreate the target of a layer removed in this update.
+    for (const auto& renderingUpdate : renderingUpdates) {
+        for (auto& layer : renderingUpdate.layersRemoved)
+            layer->invalidateTarget();
     }
 
     {
@@ -233,6 +255,7 @@ void CoordinatedSceneState::invalidate()
         layer->invalidateClient();
 
     m_layersToAdd = { };
+    m_layersWithPendingBackingStoreUpdate = { };
 
     {
         Locker pendingLayersLock { m_layersWithPendingScrollingPositionLock };
@@ -253,18 +276,47 @@ void CoordinatedSceneState::waitUntilPaintingFinished()
         layer->waitUntilPaintingFinished();
 }
 
-void CoordinatedSceneState::willPaintTile()
+void CoordinatedSceneState::willPaintTile(uint64_t renderingUpdateID)
 {
-    m_pendingTiles++;
+    ASSERT(renderingUpdateID > 0);
+
+    Locker locker { m_pendingTilesLock };
+    // Tiles are always counted for the current rendering update, so the counters are sorted by ID.
+    ASSERT(m_pendingTiles.isEmpty() || m_pendingTiles.last().renderingUpdateID <= renderingUpdateID);
+    if (!m_pendingTiles.isEmpty() && m_pendingTiles.last().renderingUpdateID == renderingUpdateID) {
+        m_pendingTiles.last().count++;
+        return;
+    }
+
+    m_pendingTiles.append({ renderingUpdateID, 1 });
 }
 
-void CoordinatedSceneState::didPaintTile()
+bool CoordinatedSceneState::didPaintTile(uint64_t renderingUpdateID)
 {
-    ASSERT(m_pendingTiles.load() > 0);
-    m_pendingTiles--;
+    ASSERT(renderingUpdateID > 0);
+
+    Locker locker { m_pendingTilesLock };
+    auto index = m_pendingTiles.findIf([&](const auto& counter) {
+        return counter.renderingUpdateID == renderingUpdateID;
+    });
+    RELEASE_ASSERT(index != notFound);
+    RELEASE_ASSERT(m_pendingTiles[index].count > 0);
+
+    if (!--m_pendingTiles[index].count) {
+        m_pendingTiles.removeAt(index);
+        return true;
+    }
+
+    return false;
 }
 
-CoordinatedSceneState::ChangedPreRenderedTiles CoordinatedSceneState::didPaintPreRenderedTile(WebCore::CoordinatedPlatformLayer& layer)
+bool CoordinatedSceneState::hasPendingTiles(uint64_t renderingUpdateID) const
+{
+    Locker locker { m_pendingTilesLock };
+    return !m_pendingTiles.isEmpty() && m_pendingTiles[0].renderingUpdateID <= renderingUpdateID;
+}
+
+CoordinatedSceneState::ChangedPreRenderedTiles CoordinatedSceneState::didPaintPreRenderedTile(CoordinatedPlatformLayer& layer)
 {
     Locker locker { m_layersWithPreRenderedTilesLock };
     bool wasEmpty = m_layersWithPreRenderedTiles.isEmpty();

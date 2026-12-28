@@ -58,6 +58,28 @@ static bool isKeywordValidForTestCodegenSubgroupVariantSecond(CSSValueID keyword
     }
 }
 
+static bool isKeywordValidForTestFontProperty(CSSValueID keyword)
+{
+    switch (keyword) {
+    case CSSValueID::Bar:
+    case CSSValueID::Foo:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool isKeywordValidForTestFontPropertyGetterNodeleteFalse(CSSValueID keyword)
+{
+    switch (keyword) {
+    case CSSValueID::Bar:
+    case CSSValueID::Foo:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool isKeywordValidForTestKeyword(CSSValueID keyword)
 {
     switch (keyword) {
@@ -234,6 +256,19 @@ static bool isKeywordValidForWebkitTestPrefixedValues(CSSValueID keyword)
 }
 
 static RefPtr<CSSValue> consumeBackgroundCoordinatedValueListPropertyTestDiscrete(CSSParserTokenRange& range, CSS::PropertyParserState& state)
+{
+    // <number>#
+    auto consumeUnboundedRepetition = [](CSSParserTokenRange& range, CSS::PropertyParserState& state) -> RefPtr<CSSValue> {
+        auto consumeRepeatedTerm = [](CSSParserTokenRange& range, CSS::PropertyParserState& state) -> RefPtr<CSSValue> {
+            // <number>
+            return CSSPrimitiveValueResolver<CSS::Number<>>::consumeAndResolve(range, state);
+        };
+        return consumeListSeparatedBy<',', ListBounds::minimumOf(1), ListOptimization::SingleValue, CSSValueList>(range, consumeRepeatedTerm, state);
+    };
+    return consumeUnboundedRepetition(range, state);
+}
+
+static RefPtr<CSSValue> consumeBackgroundCoordinatedValueListPropertyTestSettingsFlag(CSSParserTokenRange& range, CSS::PropertyParserState& state)
 {
     // <number>#
     auto consumeUnboundedRepetition = [](CSSParserTokenRange& range, CSS::PropertyParserState& state) -> RefPtr<CSSValue> {
@@ -3389,6 +3424,7 @@ RefPtr<CSSValue> CSSPropertyParsing::parseStylePropertyLonghand(CSSParserTokenRa
     case CSSPropertyID::TestRenderStyleHasExplicitlySetPolicyAllBorderRadius:
     case CSSPropertyID::TestRenderStyleHasExplicitlySetPolicyValueOnly:
     case CSSPropertyID::TestRenderStyleStorageOneLevelReference:
+    case CSSPropertyID::TestRenderStyleStorageOneLevelSettingsFlag:
     case CSSPropertyID::TestRenderStyleStorageOneLevelValue:
     case CSSPropertyID::TestRenderStyleStorageTwoLevelReference:
     case CSSPropertyID::TestRenderStyleStorageTwoLevelValue:
@@ -3401,6 +3437,8 @@ RefPtr<CSSValue> CSSPropertyParsing::parseStylePropertyLonghand(CSSParserTokenRa
         return CSSPrimitiveValueResolver<CSS::Number<>>::consumeAndResolve(range, state);
     case CSSPropertyID::BackgroundCoordinatedValueListPropertyTestDiscrete:
         return consumeBackgroundCoordinatedValueListPropertyTestDiscrete(range, state);
+    case CSSPropertyID::BackgroundCoordinatedValueListPropertyTestSettingsFlag:
+        return consumeBackgroundCoordinatedValueListPropertyTestSettingsFlag(range, state);
     case CSSPropertyID::BackgroundCoordinatedValueListPropertyTestTwo:
         return consumeBackgroundCoordinatedValueListPropertyTestTwo(range, state);
     case CSSPropertyID::TestBoundedRepetitionWithCommas:
@@ -3440,6 +3478,10 @@ RefPtr<CSSValue> CSSPropertyParsing::parseStylePropertyLonghand(CSSParserTokenRa
         return consumeColor(range, state, { .allowedColorTypes = { CSS::ColorType::Absolute, CSS::ColorType::Current, CSS::ColorType::System } });
     case CSSPropertyID::TestColorAllowsTypesAbsolute:
         return consumeColor(range, state, { .allowedColorTypes = { CSS::ColorType::Absolute } });
+    case CSSPropertyID::TestFontProperty:
+        return consumeIdent(range, isKeywordValidForTestFontProperty);
+    case CSSPropertyID::TestFontPropertyGetterNodeleteFalse:
+        return consumeIdent(range, isKeywordValidForTestFontPropertyGetterNodeleteFalse);
     case CSSPropertyID::TestFunctionBoundedParameters:
         return consumeTestFunctionBoundedParameters(range, state);
     case CSSPropertyID::TestFunctionFixedParameters:
@@ -3630,6 +3672,10 @@ bool CSSPropertyParsing::isKeywordValidForStyleProperty(CSSPropertyID id, CSSVal
         return isKeywordValidForTestCodegenSubgroupVariantFirst(keyword);
     case CSSPropertyID::TestCodegenSubgroupVariantSecond:
         return isKeywordValidForTestCodegenSubgroupVariantSecond(keyword);
+    case CSSPropertyID::TestFontProperty:
+        return isKeywordValidForTestFontProperty(keyword);
+    case CSSPropertyID::TestFontPropertyGetterNodeleteFalse:
+        return isKeywordValidForTestFontPropertyGetterNodeleteFalse(keyword);
     case CSSPropertyID::TestKeyword:
         return isKeywordValidForTestKeyword(keyword);
     case CSSPropertyID::TestKeywordWithAliasedTo:
@@ -3674,6 +3720,8 @@ bool CSSPropertyParsing::isKeywordFastPathEligibleStyleProperty(CSSPropertyID id
     case CSSPropertyID::TestCodegenGroupVariantSecond:
     case CSSPropertyID::TestCodegenSubgroupVariantFirst:
     case CSSPropertyID::TestCodegenSubgroupVariantSecond:
+    case CSSPropertyID::TestFontProperty:
+    case CSSPropertyID::TestFontPropertyGetterNodeleteFalse:
     case CSSPropertyID::TestKeyword:
     case CSSPropertyID::TestKeywordWithAliasedTo:
     case CSSPropertyID::TestMatchOneWithGroupWithSettingsFlag:

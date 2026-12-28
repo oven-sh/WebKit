@@ -281,7 +281,7 @@ void Quirks::updateStorageAccessUserAgentStringQuirks(HashMap<RegistrableDomain,
 {
     auto& quirks = updatableStorageAccessUserAgentStringQuirks();
     quirks.clear();
-    for (auto&& [domain, userAgent] : userAgentStringQuirks)
+    for (auto&& [domain, userAgent] : borrow(userAgentStringQuirks))
         quirks.add(WTF::move(domain), WTF::move(userAgent));
 }
 
@@ -291,12 +291,9 @@ String Quirks::storageAccessUserAgentStringQuirkForDomain(const URL& url)
 
     const auto& quirks = updatableStorageAccessUserAgentStringQuirks();
     RegistrableDomain domain { url };
-    auto iterator = quirks.find(domain);
-    if (iterator == quirks.end())
-        return { };
     if (domain == "live.com"_s && url.host() != "teams.live.com"_s)
         return { };
-    return iterator->value;
+    return quirks.get(domain);
 }
 
 #if ENABLE(TOUCH_EVENTS) || ENABLE(TOUCH_EVENT_REGIONS)
@@ -461,7 +458,7 @@ bool Quirks::shouldOpenAsAboutBlank(const String& stringToOpen) const
     if (!m_document->frame() || !protect(m_document->frame()->loader())->userAgent(openerURL).contains("Macintosh"_s))
         return false;
 
-    URL urlToOpen { URL { }, stringToOpen };
+    URL urlToOpen { URL { }, stringToOpen.impl() };
     if (!urlToOpen.protocolIsAbout())
         return false;
 
@@ -600,15 +597,45 @@ bool Quirks::hasStorageAccessForAllLoginDomains(const HashSet<RegistrableDomain>
     return true;
 }
 
+static HashSet<RegistrableDomain> secondaryURLDomains(const QuirkBehavior& behavior)
+{
+    HashSet<RegistrableDomain> domains;
+    for (const auto& pattern : borrow(behavior.secondaryURL)) {
+        if (!pattern.host().isEmpty())
+            domains.add(RegistrableDomain { URL { makeString("https://"_s, pattern.host(), '/').releaseImpl() } });
+    }
+    return domains;
+}
+
+static const RegistrableDomain& registrableDomainForPatternHost(StringView host)
+{
+    ASSERT(isMainThread());
+    static MainThreadNeverDestroyed<HashMap<String, RegistrableDomain>> cache;
+    return cache.get().ensure(host.toString(), [&] {
+        return RegistrableDomain { URL { makeString("https://"_s, host, '/').releaseImpl() } };
+    }).iterator->value;
+}
+
 static HashSet<RegistrableDomain> singleOwnerLoginDomains(const QuirksData& quirksData)
 {
     HashSet<RegistrableDomain> domains;
-    for (const auto& behavior : quirksData.behaviorsMatching(QuirkBehaviorID::NeedsSingleOwnerLoginStorageAccessQuirk)) {
-        for (const auto& pattern : borrow(behavior.secondaryURL)) {
-            if (!pattern.host().isEmpty())
-                domains.add(RegistrableDomain { URL { makeString("https://"_s, pattern.host(), '/') } });
+    for (const auto& behavior : quirksData.behaviorsMatching(QuirkBehaviorID::NeedsSingleOwnerLoginStorageAccessQuirk))
+        domains.addAll(secondaryURLDomains(behavior));
+    return domains;
+}
+
+const HashSet<RegistrableDomain>& Quirks::domainsWhoseUserInteractionEnablesAQuirk()
+{
+    static NeverDestroyed<HashSet<RegistrableDomain>> domains = [] {
+        HashSet<RegistrableDomain> domains;
+        for (const auto& quirk : borrow(quirkTable().quirks)) {
+            for (const auto& behavior : borrow(quirk.behaviors)) {
+                if (behavior.id == QuirkBehaviorID::NeedsKinjaLoginStorageAccessQuirk || behavior.id == QuirkBehaviorID::NeedsStorageAccessForYouTubeWatchLaterQuirk)
+                    domains.addAll(secondaryURLDomains(behavior));
+            }
         }
-    }
+        return domains;
+    }();
     return domains;
 }
 
@@ -681,33 +708,48 @@ Quirks::StorageAccessResult Quirks::triggerOptionalStorageAccessQuirk(Element& e
 
     QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(Quirks::StorageAccessResult::ShouldNotCancelEvent);
 
-    RegistrableDomain domain { protect(m_document)->url() };
-
-    static NeverDestroyed kinjaURL = URL { "https://kinja.com"_str };
-    static NeverDestroyed<RegistrableDomain> kinjaDomain { kinjaURL };
-
-    static NeverDestroyed<RegistrableDomain> youTubeDomain = RegistrableDomain::uncheckedCreateFromRegistrableDomainString("youtube.com"_s);
-
     static NeverDestroyed<String> loginPopupWindowFeatureString = "toolbar=no,location=yes,directories=no,status=no,menubar=no,scrollbars=yes,resizable=yes,copyhistory=no,width=599,height=600,top=420,left=980.5"_s;
-
-    static NeverDestroyed<UserScript> kinjaLoginUserScript { "function triggerLoginForm() { let elements = document.getElementsByClassName('js_header-userbutton'); if (elements && elements[0]) { elements[0].click(); clearInterval(interval); } } let interval = setInterval(triggerLoginForm, 200);"_s, URL(aboutBlankURL()), Vector<String>(), Vector<String>(), UserScriptInjectionTime::DocumentEnd, UserContentInjectedFrames::InjectInTopFrameOnly };
 
     if (isAnyClick(eventType)) {
         RefPtr document = m_document.get();
         if (!document)
             return Quirks::StorageAccessResult::ShouldNotCancelEvent;
 
+        auto hasHadUserInteraction = [](const QuirkBehavior& behavior) {
+            for (const auto& pattern : borrow(behavior.secondaryURL)) {
+                if (!pattern.host().isEmpty() && ResourceLoadObserver::singleton().hasHadUserInteraction(registrableDomainForPatternHost(pattern.host())))
+                    return true;
+            }
+            return false;
+        };
+
         constexpr auto watchLaterID = QuirkBehaviorID::NeedsStorageAccessForYouTubeWatchLaterQuirk;
-        if (m_quirksData.isBehaviorEnabled(watchLaterID) && ResourceLoadObserver::singleton().hasHadUserInteraction(youTubeDomain)) {
-            if (behaviorAppliesToNode(watchLaterID, &element))
+        for (const auto& behavior : m_quirksData.behaviorsMatching(watchLaterID)) {
+            if (!hasHadUserInteraction(behavior))
+                continue;
+            if (elementMatchesSelectorCondition(behavior.elementSelector, &element))
                 DocumentStorageAccess::requestStorageAccessForDocumentQuirk(*document, [](StorageAccessWasGranted) { });
             return Quirks::StorageAccessResult::ShouldNotCancelEvent;
         }
 
         // Kinja login case.
-        if (behaviorAppliesToNode(QuirkBehaviorID::NeedsKinjaLoginStorageAccessQuirk, &element)) {
+        for (const auto& behavior : m_quirksData.behaviorsMatching(QuirkBehaviorID::NeedsKinjaLoginStorageAccessQuirk)) {
+            if (!elementMatchesSelectorCondition(behavior.elementSelector, &element))
+                continue;
+
+            const RegistrableDomain* kinjaDomainPointer = nullptr;
+            for (const auto& pattern : borrow(behavior.secondaryURL)) {
+                if (!pattern.host().isEmpty()) {
+                    kinjaDomainPointer = &registrableDomainForPatternHost(pattern.host());
+                    break;
+                }
+            }
+            if (!kinjaDomainPointer)
+                continue;
+            auto& kinjaDomain = *kinjaDomainPointer;
+
             if (ResourceLoadObserver::singleton().hasHadUserInteraction(kinjaDomain)) {
-                DocumentStorageAccess::requestStorageAccessForNonDocumentQuirk(*document, kinjaDomain.get().isolatedCopy(), [](StorageAccessWasGranted) { });
+                DocumentStorageAccess::requestStorageAccessForNonDocumentQuirk(*document, RegistrableDomain { kinjaDomain }, [](StorageAccessWasGranted) { });
                 return Quirks::StorageAccessResult::ShouldNotCancelEvent;
             }
 
@@ -715,7 +757,7 @@ Quirks::StorageAccessResult Quirks::triggerOptionalStorageAccessQuirk(Element& e
             if (!window)
                 return Quirks::StorageAccessResult::ShouldNotCancelEvent;
 
-            ExceptionOr<RefPtr<WindowProxy>> proxyOrException =  window->open(*window, *window, kinjaURL->string(), emptyAtom(), loginPopupWindowFeatureString);
+            ExceptionOr<RefPtr<WindowProxy>> proxyOrException = window->open(*window, *window, makeString("https://"_s, kinjaDomain.string()), emptyAtom(), loginPopupWindowFeatureString);
             if (proxyOrException.hasException())
                 return Quirks::StorageAccessResult::ShouldNotCancelEvent;
             auto proxy = proxyOrException.releaseReturnValue();
@@ -723,6 +765,7 @@ Quirks::StorageAccessResult Quirks::triggerOptionalStorageAccessQuirk(Element& e
             RefPtr abstractFrame = proxy->frame();
             if (RefPtr frame = dynamicDowncast<LocalFrame>(abstractFrame)) {
                 auto world = ScriptController::createWorld("kinjaComQuirkWorld"_s, ScriptController::WorldType::User);
+                UserScript kinjaLoginUserScript { String { behavior.script }, URL(aboutBlankURL()), Vector<String>(), Vector<String>(), UserScriptInjectionTime::DocumentEnd, UserContentInjectedFrames::InjectInTopFrameOnly };
                 frame->injectUserScriptImmediately(world.get(), kinjaLoginUserScript);
                 return Quirks::StorageAccessResult::ShouldCancelEvent;
             }
@@ -841,7 +884,7 @@ bool Quirks::needsDisableDOMPasteAccessQuirk() const
 
         Ref vm = globalObject->vm();
         JSC::JSLockHolder lock(vm);
-        auto tableauPrepProperty = JSC::Identifier::fromString(vm, "tableauPrep"_s);
+        auto tableauPrepProperty = JSC::Identifiers::tableauPrepAtom();
         return globalObject->hasProperty(globalObject, tableauPrepProperty);
     });
 }
@@ -878,21 +921,7 @@ std::optional<String> Quirks::needsCustomUserAgentOverride(const URL& url, const
 
 bool Quirks::needsDesktopUserAgent(const URL& url)
 {
-#if PLATFORM(APPLETV)
-    if (!PAL::deviceClassIsHomeView())
-        return false;
-
-    auto domain = RegistrableDomain(url).string();
-    if (domain == "messenger.com"_s || domain == "netflix.com"_s || domain == "webex.com"_s || domain == "hulu.com"_s || domain.startsWith("zoom."_s)
-        || domain == "tiktok.com"_s || domain == "disneyplus.com"_s || domain == "max.com"_s)
-        return true;
-
-    if (url.host() == "meet.google.com"_s || (url.host() == "apps.google.com"_s && url.path().endsWith("/meet/"_s)))
-        return true;
-#else
-    UNUSED_PARAM(url);
-#endif
-    return false;
+    return urlHasQuirk(url, QuirkBehaviorID::NeedsDesktopUserAgentQuirk);
 }
 
 bool Quirks::needsPartitionedCookies(const ResourceRequest& request)
@@ -912,10 +941,22 @@ Vector<String> Quirks::cnameCloakingCookieCapExemptTargetPatterns(const URL& fir
     return patterns;
 }
 
+bool Quirks::needsFirstPartyCookieBlockingLatchModeQuirk(const URL& firstPartyURL, const URL& requestURL, const URL& redirectingURL)
+{
+    if (RegistrableDomain { firstPartyURL } != RegistrableDomain { requestURL })
+        return false;
+    return resolveTopURLQuirks(firstPartyURL).behaviorAppliesToURL(QuirkBehaviorID::NeedsFirstPartyCookieBlockingLatchModeQuirk, redirectingURL);
+}
+
+bool Quirks::needsSameOwnerThirdPartyIPAddressQuirk(const URL& firstPartyURL, const URL& requestURL)
+{
+    return resolveTopURLQuirks(firstPartyURL).behaviorAppliesToURL(QuirkBehaviorID::NeedsSameOwnerThirdPartyIPAddressQuirk, requestURL);
+}
+
 bool Quirks::anyPatternMatchesCNAMETarget(const Vector<String>& patterns, const String& cnameHostName)
 {
     auto hostName = cnameHostName.endsWith('.') ? cnameHostName.left(cnameHostName.length() - 1) : cnameHostName;
-    URLMatchContext context { URL { makeString("https://"_s, hostName, '/') } };
+    URLMatchContext context { URL { makeString("https://"_s, hostName, '/').releaseImpl() } };
     return patterns.containsIf([&](const String& patternString) {
         auto pattern = QuirkMatchPattern::parse(patternString);
         return pattern && pattern->matches(context);
@@ -924,8 +965,8 @@ bool Quirks::anyPatternMatchesCNAMETarget(const Vector<String>& patterns, const 
 
 bool Quirks::isSingleOwnerLoginDomainPair(const RegistrableDomain& topFrameDomain, const RegistrableDomain& subResourceDomain)
 {
-    URL topFrameURL { makeString("https://"_s, topFrameDomain.string(), '/') };
-    URL subResourceURL { makeString("https://"_s, subResourceDomain.string(), '/') };
+    URL topFrameURL { makeString("https://"_s, topFrameDomain.string(), '/').releaseImpl() };
+    URL subResourceURL { makeString("https://"_s, subResourceDomain.string(), '/').releaseImpl() };
     return resolveTopURLQuirks(topFrameURL).behaviorAppliesToURL(QuirkBehaviorID::NeedsSingleOwnerLoginStorageAccessQuirk, subResourceURL);
 }
 
@@ -947,11 +988,15 @@ bool Quirks::needsPopupFromMicrosoftOfficeToOneDrive(const String& targetURLStri
     return m_quirksData.behaviorAppliesToURL(id, protect(m_document)->encodingParseURL(targetURLString));
 }
 
-static ConsistentQueryParameterFilteringLevel consistentQueryParameterFilteringLevelForTesting(const URL& sourceURL, const URL& destinationURL)
+static ConsistentQueryParameterFilteringLevel consistentQueryParameterFilteringLevelForTesting(const URL& sourceURL, const URL& destinationURL, bool isPrivateBrowsing)
 {
-    auto levelForDomain = [](const RegistrableDomain& domain) {
+    auto levelForDomain = [isPrivateBrowsing](const RegistrableDomain& domain) {
         if (equalLettersIgnoringASCIICase(domain.string(), "consistentqueryparameterfiltering.internal"_s))
             return ConsistentQueryParameterFilteringLevel::High;
+        if (equalLettersIgnoringASCIICase(domain.string(), "consistentqueryparameterfiltering-private.internal"_s))
+            return ConsistentQueryParameterFilteringLevels { ConsistentQueryParameterFilteringLevel::Disabled, ConsistentQueryParameterFilteringLevel::High }.levelForBrowsingMode(isPrivateBrowsing);
+        if (equalLettersIgnoringASCIICase(domain.string(), "consistentqueryparameterfiltering-mixed.internal"_s))
+            return ConsistentQueryParameterFilteringLevels { ConsistentQueryParameterFilteringLevel::Low, ConsistentQueryParameterFilteringLevel::High }.levelForBrowsingMode(isPrivateBrowsing);
         if (equalLettersIgnoringASCIICase(domain.string(), "consistentqueryparameterfiltering-medium.internal"_s))
             return ConsistentQueryParameterFilteringLevel::Medium;
         if (equalLettersIgnoringASCIICase(domain.string(), "consistentqueryparameterfiltering-low.internal"_s))
@@ -965,7 +1010,7 @@ static ConsistentQueryParameterFilteringLevel consistentQueryParameterFilteringL
 
     if (equalLettersIgnoringASCIICase(sourceURL.host(), "bundle-file"_s) || equalLettersIgnoringASCIICase(destinationURL.host(), "bundle-file"_s)) {
         auto defaultBundleFileLevel =
-            queryParameters(destinationURL).contains(makeKeyValuePair("level"_str, "high"_str))
+            queryParameters(destinationURL).containsIf([](auto& parameter) { return equal(parameter.key, "level"_s) && equal(parameter.value, "high"_s); })
             ? ConsistentQueryParameterFilteringLevel::High
             : ConsistentQueryParameterFilteringLevel::Low;
         level = std::max(level, defaultBundleFileLevel);
@@ -986,14 +1031,17 @@ ConsistentQueryParameterFilteringLevel Quirks::consistentQueryParameterFiltering
     if (!m_document->settings().consistentQueryParameterFilteringQuirkEnabled())
         return ConsistentQueryParameterFilteringLevel::Disabled;
 
-    if (auto level = consistentQueryParameterFilteringLevelForTesting(sourceURL, destinationURL); level != ConsistentQueryParameterFilteringLevel::Disabled)
+    RefPtr page = m_document->page();
+    bool isPrivateBrowsing = page && page->usesEphemeralSession();
+
+    if (auto level = consistentQueryParameterFilteringLevelForTesting(sourceURL, destinationURL, isPrivateBrowsing); level != ConsistentQueryParameterFilteringLevel::Disabled)
         return level;
 
     auto level = ConsistentQueryParameterFilteringLevel::Disabled;
     if (m_document->settings().consistentQueryParameterFilteringInternalQuirkEnabled())
-        level = needsConsistentQueryParameterFilteringInternal(URL { sourceURL.string().foldCase() }, URL { destinationURL.string().foldCase() });
+        level = needsConsistentQueryParameterFilteringInternal(URL { foldCase(sourceURL.string()) }, URL { foldCase(destinationURL.string()) });
 
-    if (RefPtr page = m_document->page()) {
+    if (page) {
         if (page->requiresConsistentPrivacyQuirkForDomain(sourceURL) || (!destinationURL.isEmpty() && page->requiresConsistentPrivacyQuirkForDomain(destinationURL)))
             level = std::max(level, ConsistentQueryParameterFilteringLevel::Medium);
     }
@@ -1024,7 +1072,7 @@ bool Quirks::needsConsistentQueryParameterFilteringQuirkForScript(const URL& scr
         return true;
 
     if (m_document->settings().consistentQueryParameterFilteringInternalQuirkEnabled()
-        && isConsistentQueryParameterFilteringTrackingScriptInternal(URL { scriptURL.string().foldCase() }))
+        && isConsistentQueryParameterFilteringTrackingScriptInternal(URL { foldCase(scriptURL.string()) }))
         return true;
 
     RefPtr page = m_document->page();
@@ -1062,37 +1110,6 @@ String Quirks::standardUserAgentWithApplicationNameIncludingCompatOverrides(cons
 }
 
 #endif
-
-std::optional<TargetedElementSelectors> Quirks::defaultVisibilityAdjustmentSelectors(const URL& requestURL)
-{
-#if PLATFORM(APPLETV)
-    if (!PAL::deviceClassIsHomeView())
-        return { };
-
-    // FIXME: Remove this quirk when rdar://133550268 is addressed.
-    if (equalIgnoringASCIICase(requestURL.host(), "accounts.google.com"_s) && requestURL.path().endsWithIgnoringASCIICase("/signin/identifier"_s))
-        return { { { "div[data-tag*='passkey_first_auth_factor_error'] iframe"_s } } };
-
-    auto domain = RegistrableDomain(requestURL).string();
-    // FIXME: Remove this quirk when rdar://133550051 is addressed.
-    if (equalIgnoringASCIICase(domain, "goal.com"_s))
-        return { { { "div.modal_modal___IHnY.component-modal.modal_fade-in__PHe0E"_s } } };
-
-    // FIXME: Remove this quirk when rdar://133564017 is addressed.
-    if (equalIgnoringASCIICase(domain, "latimes.com"_s)) {
-        return { {
-            { "modality-custom-element[name^=metering]"_s },
-            { "DIV.modality-content"_s },
-        } };
-    }
-
-    if (equalIgnoringASCIICase(domain, "loveandlemons.com"_s))
-        return { { { "div#subscribe-popup"_s } } };
-#else
-    UNUSED_PARAM(requestURL);
-#endif
-    return { };
-}
 
 Vector<String, 1> Quirks::scriptsToEvaluateBeforeRunningScriptFromURL(const URL& scriptURL)
 {
@@ -1248,7 +1265,7 @@ Vector<std::pair<CSSPropertyID, Ref<CSSValue>>> Quirks::computedStyleOverrides(E
     for (auto& behavior : m_quirksData.behaviors()) {
         if (behavior.id != id || !elementMatchesSelectorCondition(behavior.elementSelector, &element) || !conditionsMatch(behavior))
             continue;
-        for (auto& declaration : behavior.styleOverride) {
+        for (auto& declaration : borrow(behavior.styleOverride)) {
             if (RefPtr parsedValue = parsedQuirkStyleValue(declaration))
                 overrides.append({ cssPropertyID(declaration.longhandProperty), parsedValue.releaseNonNull() });
         }
@@ -1312,7 +1329,7 @@ bool Quirks::needsClaudeSidebarViewportUnitQuirk(Element& element, const Style::
     if (!m_quirksData.isBehaviorEnabled(QuirkBehaviorID::NeedsClaudeSidebarViewportUnitQuirk))
         return false;
 
-    if (style.position() != PositionType::Fixed)
+    if (style.position() != Style::PositionType::Fixed)
         return false;
 
     if (!behaviorAppliesToNode(QuirkBehaviorID::NeedsClaudeSidebarViewportUnitQuirk, &element))
@@ -1353,7 +1370,7 @@ std::optional<Quirks::OpenRiceAdPopupHeight> Quirks::needsOpenRiceAdPopupHeightQ
 }
 
 // amazon.design rdar://175953409
-bool Quirks::needsAmazonDesignMenuViewportUnitQuirk(const Style::ComputedStyle& style, const Style::ComputedStyle& parentStyle) const
+bool Quirks::needsAmazonDesignMenuViewportUnitQuirk(const Element& element, const Style::ComputedStyle& style, const Style::ComputedStyle& parentStyle) const
 {
     QUIRKS_EARLY_RETURN_IF_DISABLED_WITH_VALUE(false);
 
@@ -1363,7 +1380,7 @@ bool Quirks::needsAmazonDesignMenuViewportUnitQuirk(const Style::ComputedStyle& 
     if (style.display() != Style::DisplayType::BlockFlex)
         return false;
 
-    if (!style.usesViewportUnits())
+    if (!element.styleUsesViewportUnits())
         return false;
 
     auto fixedPaddingTop = parentStyle.paddingTop().tryFixed();
@@ -1433,7 +1450,7 @@ std::optional<Quirks::TikTokOverflowingContentQuirkType> Quirks::needsTikTokOver
     if (parentStyle.display() != Style::DisplayType::BlockFlex)
         return { };
 
-    if (parentStyle.position() != PositionType::Fixed)
+    if (parentStyle.position() != Style::PositionType::Fixed)
         return { };
 
     if (!element.hasClass())

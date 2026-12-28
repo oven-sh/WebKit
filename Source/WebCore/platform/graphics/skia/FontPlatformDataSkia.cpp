@@ -27,7 +27,6 @@
 #include "FontPlatformData.h"
 
 #include "FontCache.h"
-#include "FontCascadeInlines.h"
 #include "FontCustomPlatformData.h"
 #include "FontRenderOptions.h"
 #include "FontVariationsSkia.h"
@@ -77,6 +76,12 @@ FontPlatformData::~FontPlatformData()
         // Clear sk_sp<SkTypeface> objects from cache if refcount is 1.
         m_customPlatformData->clearUnusedVariationTypefacesCacheEntries();
     }
+}
+
+void FontPlatformData::releaseNoncriticalMemory() const
+{
+    if (m_customPlatformData)
+        m_customPlatformData->clearVariationTypefacesCache();
 }
 
 bool FontPlatformData::skiaTypefaceHasAnySupportedColorTable(const SkTypeface& typeface)
@@ -248,6 +253,16 @@ FontPlatformData FontPlatformData::create(const Attributes& data, FontCustomPlat
     }
     sk_sp<SkTypeface> typeface = FontCache::forCurrentThread().matchFamilyStyle(AtomString::fromUTF8(data.m_familyName.c_str()), data.m_style);
     return { WTF::move(typeface), data.m_metadata, WTF::move(features) };
+}
+
+bool FontPlatformData::hasBoldTrait() const
+{
+    return skFont().getTypeface()->fontStyle().weight() >= SkFontStyle::kBold_Weight;
+}
+
+bool FontPlatformData::hasItalicTrait() const
+{
+    return skFont().getTypeface()->fontStyle().slant() != SkFontStyle::kUpright_Slant;
 }
 
 FontPlatformData::Attributes FontPlatformData::attributes() const
