@@ -242,6 +242,7 @@ set(JavaScriptCore_AOT_TEST_SOURCES
     aot/tests/AOTDictionaryAccessByNameProgramTests.cpp
     aot/tests/AOTDictionaryExtraPropertiesTests.cpp
     aot/tests/AOTDriverTests.cpp
+    aot/tests/AOTEmbedderTests.cpp
     aot/tests/AOTEnforcedFieldsText.cpp
     aot/tests/AOTEngineHookTests.cpp
     aot/tests/AOTExportsThatStayInCompiledCodeTests.cpp
@@ -371,6 +372,7 @@ set(JavaScriptCore_AOT_TEST_SOURCES
     aot/tests/AOTStackTraceTests.cpp
     aot/tests/AOTStagedBuild.cpp
     aot/tests/AOTStartupTests.cpp
+    aot/tests/AOTStaticCodeTests.cpp
     aot/tests/AOTStaticMembersNamedLikeBuiltinsTests.cpp
     aot/tests/AOTStorageOwnerProgramTests.cpp
     aot/tests/AOTStoreAnswerTests.cpp
