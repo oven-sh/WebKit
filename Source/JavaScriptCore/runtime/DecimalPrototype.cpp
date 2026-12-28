@@ -291,11 +291,10 @@ static NEVER_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromChar
     return Decimal128::roundingModeNamed(view);
 }
 
-// Null if it names none, or threw.
-static ALWAYS_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromName(JSGlobalObject* globalObject, JSString* string)
+// The string of a literal is an atom.
+static ALWAYS_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromAtom(JSString* string)
 {
     using Mode = Decimal128::RoundingMode;
-    // The string of a literal is an atom.
     auto* impl = string->tryGetValueImpl();
     if (impl == Identifiers::floorAtom().impl())
         return Mode::Floor;
@@ -307,6 +306,14 @@ static ALWAYS_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromNam
         return Mode::Trunc;
     if (impl == Identifiers::halfEvenAtom().impl())
         return Mode::HalfEven;
+    return std::nullopt;
+}
+
+// Null if it names none, or threw.
+static ALWAYS_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromName(JSGlobalObject* globalObject, JSString* string)
+{
+    if (auto mode = roundingModeFromAtom(string)) [[likely]]
+        return mode;
     return roundingModeFromCharacters(globalObject, string);
 }
 
@@ -461,7 +468,7 @@ Decimal128 scale10OrNoValue(Decimal128 value, JSValue power)
     return value.scale10(power.asNumber());
 }
 
-JSString* DecimalStringCache::add(VM& vm, Set& set, const Decimal128& value, uint32_t format)
+NEVER_INLINE JSString* DecimalStringCache::add(VM& vm, Set& set, Decimal128 value, uint32_t format)
 {
     auto mode = static_cast<Decimal128::RoundingMode>(format >> 2 & 7);
     unsigned digits = format >> 5;
@@ -480,7 +487,7 @@ JSString* DecimalStringCache::add(VM& vm, Set& set, const Decimal128& value, uin
         text = value.toPrecision(digits, mode);
         break;
     }
-    ASSERT(!text.isNull());
+    RELEASE_ASSERT(!text.isNull());
     JSString* string = jsString(vm, text.releaseImpl());
     set[1] = set[0];
     set[0] = { value, string, format };
@@ -576,7 +583,7 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncToFixed, (JSGlobalObject* globalObject,
     return { };
 }
 
-JSString* tryDecimalToFixed(JSGlobalObject* globalObject, Decimal128 value, JSValue digitsValue, JSValue roundingModeValue)
+static NEVER_INLINE JSString* tryToFixedWithAnyArguments(JSGlobalObject* globalObject, Decimal128 value, JSValue digitsValue, JSValue roundingModeValue)
 {
     VM& vm = globalObject->vm();
     if (!digitsValue.isInt32() && !(digitsValue.isNumber() && isInteger(digitsValue.asNumber()))) [[unlikely]]
@@ -591,9 +598,32 @@ JSString* tryDecimalToFixed(JSGlobalObject* globalObject, Decimal128 value, JSVa
             return nullptr;
     }
     if (digits <= DecimalStringCache::maximumDigits && value.isShort()) [[likely]]
-        return vm.decimalStringCache().toFixed(vm, value, static_cast<unsigned>(digits), *mode);
+        return vm.decimalStringCache().toFixed(vm, value, truncateDoubleToUint32(digits), *mode);
     String text = value.toFixed(digits, *mode);
     return text.isNull() ? nullptr : jsString(vm, text.releaseImpl());
+}
+
+static NEVER_INLINE JSString* tryToFixedWithModeThatIsNoAtom(JSGlobalObject* globalObject, Decimal128 value, unsigned digits, JSValue roundingModeValue)
+{
+    VM& vm = globalObject->vm();
+    auto mode = roundingModeValue.isString() ? roundingModeFromCharacters(globalObject, asString(roundingModeValue)) : std::nullopt;
+    return mode ? vm.decimalStringCache().toFixed(vm, value, digits, *mode) : nullptr;
+}
+
+// Makes tail calls only, so that it has next to nothing to save.
+JSString* tryDecimalToFixed(JSGlobalObject* globalObject, Decimal128 value, JSValue digitsValue, JSValue roundingModeValue)
+{
+    VM& vm = globalObject->vm();
+    auto* cache = vm.m_decimalStringCache.get();
+    if (cache && digitsValue.isInt32() && static_cast<unsigned>(digitsValue.asInt32()) <= DecimalStringCache::maximumDigits && value.isShort()) [[likely]] {
+        std::optional mode = Decimal128::RoundingMode::HalfEven;
+        if (!roundingModeValue.isUndefined())
+            mode = roundingModeValue.isString() ? roundingModeFromAtom(asString(roundingModeValue)) : std::nullopt;
+        if (mode) [[likely]]
+            return cache->toFixed(vm, value, digitsValue.asInt32(), *mode);
+        return tryToFixedWithModeThatIsNoAtom(globalObject, value, digitsValue.asInt32(), roundingModeValue);
+    }
+    return tryToFixedWithAnyArguments(globalObject, value, digitsValue, roundingModeValue);
 }
 
 // https://tc39.es/proposal-decimal/#sec-decimal.prototype.toprecision
@@ -632,7 +662,7 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncToPrecision, (JSGlobalObject* globalObj
         mode = named.value_or(mode);
     }
     if (precision <= DecimalStringCache::maximumDigits && decimal->value().isShort()) [[likely]]
-        return JSValue::encode(vm.decimalStringCache().toPrecision(vm, decimal->value(), static_cast<unsigned>(precision), mode));
+        return JSValue::encode(vm.decimalStringCache().toPrecision(vm, decimal->value(), truncateDoubleToUint32(precision), mode));
     RELEASE_AND_RETURN(scope, stringOrOutOfMemory(globalObject, decimal->value().toPrecision(precision, mode)));
 }
 

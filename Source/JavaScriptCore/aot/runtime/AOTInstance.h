@@ -312,7 +312,7 @@ struct DefaultCollatorWords {
     const uint8_t* knownLevel1Weights;
 };
 
-// Words that no cell and no value has, once a method of Decimal.prototype is not the one it was made with.
+// Words that no cell and no value has, once a method of Decimal.prototype is not the one it was made with, or a watchdog has a callback.
 struct DecimalWords {
     static constexpr EncodedJSValue noValue = JSValue::ValueDeleted;
 
@@ -320,6 +320,13 @@ struct DecimalWords {
     uint32_t structureIDOfObjectPrototypeWithoutRoundingMode;
     EncodedJSValue constructor;
     EncodedJSValue methods[numberOfDecimalOperations];
+
+    void forgetClass()
+    {
+        structureID = 0;
+        constructor = noValue;
+        std::ranges::fill(methods, noValue);
+    }
 };
 void prepareDecimalWords(Instance&);
 

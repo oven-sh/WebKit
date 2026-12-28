@@ -19,7 +19,7 @@ static constexpr int64_t saturatedExponent = 1'000'000'000'000;
 
 static int64_t saturate(double integer)
 {
-    return static_cast<int64_t>(std::clamp<double>(integer, -saturatedExponent, saturatedExponent));
+    return truncateDoubleToInt64(std::clamp<double>(integer, -saturatedExponent, saturatedExponent));
 }
 
 static ALWAYS_INLINE constexpr UInt128 makeUInt128(uint64_t high, uint64_t low)
@@ -1160,7 +1160,7 @@ Decimal128 Decimal128::fromInteger(int64_t value)
 Decimal128 Decimal128::fromDouble(double value)
 {
     // Above 2^53 the digits of the double are not those of the integer.
-    if (int64_t integer = static_cast<int64_t>(std::abs(value) <= 9007199254740992.0 ? value : 0); integer == value)
+    if (int64_t integer = truncateDoubleToInt64(std::abs(value) <= 9007199254740992.0 ? value : 0); integer == value)
         return fromInteger(integer);
     if (!std::isfinite(value)) [[unlikely]]
         return std::isnan(value) ? nan() : infinity(value < 0);
@@ -1823,7 +1823,7 @@ String Decimal128::toFixed(double numberOfDigits, RoundingMode mode) const
         return nonFiniteString(*this);
     if (numberOfDigits > maximumDigitsAskedFor)
         return { };
-    int fractionalDigits = static_cast<int>(numberOfDigits);
+    int fractionalDigits = truncateDoubleToInt32(numberOfDigits);
 
     Decimal128 rounded = *this;
     int exponent = m_exponent;
@@ -1851,7 +1851,7 @@ String Decimal128::toPrecision(double numberOfDigits, RoundingMode mode) const
         return nonFiniteString(*this);
     if (numberOfDigits > maximumDigitsAskedFor)
         return { };
-    int wanted = static_cast<int>(numberOfDigits);
+    int wanted = truncateDoubleToInt32(numberOfDigits);
 
     // The steps have the sign with one digit only, and as many zeros behind the point as there are digits.
     if (isZero() && wanted == 1)

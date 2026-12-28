@@ -17,8 +17,9 @@ namespace JSC { namespace AOT { namespace Typed {
 // good: see DecimalEmitter::letGo().
 //
 // So do results that are stored in one field or variable, and what is read from there. That object is whole after each write, and the
-// trailing zeros are in the frame. It is forgotten in front of whatever may find it. The poll of a loop runs no code. A result that is
-// not sure to be stored waits: it names the object, which is written in front of the store.
+// trailing zeros are in the frame. It is forgotten in front of whatever may find it. The callback of a watchdog may find it wherever
+// traps are handled, so nothing is named once there is one: see DecimalWords. A result that is not sure to be stored waits: it names the
+// object, which is written in front of the store.
 //
 // So do the objects that a loop makes to hold them. What is laid in one of these, and what is read from it, keeps its own object, which is
 // let go with the holder. If that is stored, so is what it holds.
