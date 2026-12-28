@@ -160,7 +160,7 @@ AudioVideoRendererRemote::~AudioVideoRendererRemote() WTF_IGNORES_THREAD_SAFETY_
             stallRequest->disconnect();
         if (auto producer = std::exchange(stallProducer, std::nullopt))
             producer->reject(PlatformMediaError::Cancelled);
-        for (auto& state : audioTrackStates.values())
+        for (auto& state : borrow(audioTrackStates).values())
             releaseDecoder(state);
         if (videoTrackState)
             releaseDecoder(*videoTrackState);
@@ -213,7 +213,7 @@ void AudioVideoRendererRemote::setPreservesPitchAndCorrectionAlgorithm(bool pres
 #if HAVE(AUDIO_OUTPUT_DEVICE_UNIQUE_ID)
 void AudioVideoRendererRemote::setOutputDeviceId(const String& deviceId)
 {
-    ensureOnDispatcherWithConnection([deviceId = deviceId.isolatedCopy()](auto& renderer, auto& connection) {
+    ensureOnDispatcherWithConnection([deviceId](auto& renderer, auto& connection) {
         connection.send(Messages::RemoteAudioVideoRendererProxyManager::SetOutputDeviceId(renderer.m_identifier, deviceId), 0);
     });
 }
@@ -745,8 +745,7 @@ AudioVideoRendererRemote::TrackState* AudioVideoRendererRemote::trackStateIfExis
 
     if (isVideoTrack(trackIdentifier))
         return m_videoTrackState.get();
-    auto iterator = m_audioTrackStates.find(trackIdentifier);
-    return iterator == m_audioTrackStates.end() ? nullptr : iterator->value.ptr();
+    return m_audioTrackStates.get(trackIdentifier);
 }
 
 bool AudioVideoRendererRemote::isVideoTrack(TrackIdentifier trackIdentifier) const
@@ -761,8 +760,11 @@ void AudioVideoRendererRemote::forEachTrackState(NOESCAPE const Function& functi
 {
     assertIsCurrent(queueSingleton());
 
-    for (auto& state : m_audioTrackStates.values())
-        function(state.get());
+    {
+        Borrow audioTrackStates { m_audioTrackStates };
+        for (auto& state : audioTrackStates.values())
+            function(state.get());
+    }
     if (m_videoTrackState)
         function(*m_videoTrackState);
 }
@@ -846,7 +848,7 @@ AudioVideoRendererRemote::TrackState& AudioVideoRendererRemote::createTrackState
 
     ALWAYS_LOG(LOGIDENTIFIER, "track ", trackIdentifier.toUInt64(), " codec ", info->codecName(), " creating decoder");
     auto& state = setTrackState(trackIdentifier, makeUniqueRef<TrackState>(WTF::move(info), isProtected, ++m_nextTrackStateGeneration, TrackState::Mode::Creating));
-    PacedMediaSamplesDecoder::create(state.info, filters, queueSingleton(), [weakThis = ThreadSafeWeakPtr { *this }] {
+    PacedMediaSamplesDecoder::create(protect(state.info), filters, queueSingleton(), [weakThis = ThreadSafeWeakPtr { *this }] {
         if (RefPtr protectedThis { weakThis })
             return protectedThis->playbackPosition();
         return PacedMediaSamplesDecoder::invalidPlaybackPosition;
@@ -887,8 +889,9 @@ RefPtr<GPUProcessConnection> AudioVideoRendererRemote::activeConnection()
     return m_gpuProcessConnection.get();
 }
 
-void AudioVideoRendererRemote::processSample(TrackIdentifier trackIdentifier, Ref<MediaSample>&& mediaSample, std::optional<MediaTime> expectedMinimum)
+void AudioVideoRendererRemote::processSample(TrackIdentifier trackIdentifier, Ref<MediaSample>&& mediaSampleMoveIn, std::optional<MediaTime> expectedMinimum)
 {
+    const Ref mediaSample = WTF::move(mediaSampleMoveIn);
     assertIsCurrent(queueSingleton());
 
     if (isVideoTrack(trackIdentifier)) {
@@ -1075,11 +1078,11 @@ void AudioVideoRendererRemote::hardwareDecoderUnavailable()
     auto* state = trackStateIfExists(trackIdentifier);
     if (!state || state->mode != TrackState::Mode::Compressed)
         return;
-    auto iterator = m_lastSentInfos.find(trackIdentifier);
-    if (iterator == m_lastSentInfos.end())
+    RefPtr lastSentInfo = m_lastSentInfos.get(trackIdentifier);
+    if (!lastSentInfo)
         return;
 
-    Ref info = iterator->value;
+    Ref info = lastSentInfo.releaseNonNull();
     if (!MediaSamplesDecoder::canDecode(info, contentProcessDecoderFilters() | MediaSamplesDecoder::Filter::ForceSoftware)) {
         if (m_errorCallback)
             m_errorCallback(PlatformMediaError::VideoDecodingError);
@@ -1153,8 +1156,7 @@ void AudioVideoRendererRemote::sendSample(TrackIdentifier trackIdentifier, Media
         return;
 
     if (RefPtr info = sample.info()) {
-        auto iterator = m_lastSentInfos.find(trackIdentifier);
-        if (iterator == m_lastSentInfos.end() || iterator->value.ptr() != info.get()) {
+        if (m_lastSentInfos.get(trackIdentifier) != info.get()) {
             m_lastSentInfos.set(trackIdentifier, Ref { *info });
             gpuProcessConnection->connection().send(Messages::RemoteAudioVideoRendererProxyManager::NewTrackInfoForTrack(m_identifier, trackIdentifier, *info), 0);
         }
@@ -1253,7 +1255,7 @@ void AudioVideoRendererRemote::releaseAllDecoders()
     assertIsCurrent(queueSingleton());
 
     auto audioTrackStates = std::exchange(m_audioTrackStates, { });
-    for (auto& state : audioTrackStates.values())
+    for (auto& state : borrow(audioTrackStates).values())
         releaseDecoder(state);
     if (auto videoTrackState = std::exchange(m_videoTrackState, nullptr))
         releaseDecoder(*videoTrackState);
@@ -1322,8 +1324,7 @@ Ref<AudioVideoRenderer::RequestPromise> AudioVideoRendererRemote::requestMediaDa
             return RequestPromise::createAndReject(PlatformMediaError::Shutdown);
         if (protectedThis->isReadyForMoreSamples(trackIdentifier))
             return RequestPromise::createAndResolve(trackIdentifier);
-        auto addResult = protectedThis->m_requestMediaDataWhenReadyDataPromises.set(trackIdentifier, makeUnique<RequestPromise::AutoRejectProducer>(PlatformMediaError::Cancelled));
-        return addResult.iterator->value->promise();
+        return protectedThis->m_requestMediaDataWhenReadyDataPromises.set(trackIdentifier, makeUnique<RequestPromise::AutoRejectProducer>(PlatformMediaError::Cancelled)).iterator->value->promise();
     });
 }
 
@@ -1500,7 +1501,7 @@ void AudioVideoRendererRemote::notifyWhenErrorOccurs(Function<void(PlatformMedia
 
 void AudioVideoRendererRemote::setSpatialTrackingInfo(bool prefersSpatialAudioExperience , SoundStageSize stage, const String& sceneIdentifier, const String& defaultLabel, const String& label)
 {
-    ensureOnDispatcherWithConnection([prefersSpatialAudioExperience, stage, sceneIdentifier = sceneIdentifier.isolatedCopy(), defaultLabel = defaultLabel.isolatedCopy(), label = label.isolatedCopy()](auto& renderer, auto& connection) {
+    ensureOnDispatcherWithConnection([prefersSpatialAudioExperience, stage, sceneIdentifier, defaultLabel, label](auto& renderer, auto& connection) {
         connection.send(Messages::RemoteAudioVideoRendererProxyManager::SetSpatialTrackingInfo(renderer.m_identifier, prefersSpatialAudioExperience, stage, sceneIdentifier, defaultLabel, label), 0);
     });
 }
@@ -1563,8 +1564,7 @@ void AudioVideoRendererRemote::updateCacheState(const RemoteAudioVideoRendererSt
 AudioVideoRendererRemote::ReadyForMoreDataState& AudioVideoRendererRemote::readyForMoreDataState(TrackIdentifier trackIdentifier) LIFETIME_BOUND
 {
     assertIsHeld(m_lock);
-    auto addResult = m_readyForMoreDataStates.add(trackIdentifier, ReadyForMoreDataState { });
-    return addResult.iterator->value;
+    return m_readyForMoreDataStates.add(trackIdentifier, ReadyForMoreDataState { }).iterator->value;
 }
 
 void AudioVideoRendererRemote::resolveRequestMediaDataWhenReadyIfNeeded(TrackIdentifier trackIdentifier)
@@ -1573,10 +1573,8 @@ void AudioVideoRendererRemote::resolveRequestMediaDataWhenReadyIfNeeded(TrackIde
 
     if (!isReadyForMoreSamples(trackIdentifier))
         return;
-    auto iterator = m_requestMediaDataWhenReadyDataPromises.find(trackIdentifier);
-    if (iterator == m_requestMediaDataWhenReadyDataPromises.end())
-        return;
-    m_requestMediaDataWhenReadyDataPromises.take(iterator)->resolve(trackIdentifier);
+    if (auto producer = m_requestMediaDataWhenReadyDataPromises.take(trackIdentifier))
+        producer->resolve(trackIdentifier);
 }
 
 Ref<AudioVideoRenderer::HostingContextPromise> AudioVideoRendererRemote::requestHostingContext()
@@ -1826,8 +1824,9 @@ void AudioVideoRendererRemote::MessageReceiver::trackNeedsReenqueuing(TrackIdent
     if (RefPtr parent = m_parent.get()) {
         assertIsCurrent(queueSingleton());
         parent->updateCacheState(state);
-        auto iterator = parent->m_trackNeedsReenqueuingCallbacks.find(trackIdentifier);
-        if (iterator == parent->m_trackNeedsReenqueuingCallbacks.end() || !iterator->value)
+        Borrow trackNeedsReenqueuingCallbacks { parent->m_trackNeedsReenqueuingCallbacks };
+        auto iterator = trackNeedsReenqueuingCallbacks->find(trackIdentifier);
+        if (iterator == trackNeedsReenqueuingCallbacks->end() || !iterator->value)
             return;
         iterator->value(trackIdentifier, time);
     }

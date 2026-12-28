@@ -111,9 +111,8 @@ public:
     WEBCORE_EXPORT void setFrameRect(const IntRect&) final;
     NODELETE WEBCORE_EXPORT void primeResizeEventBaseline(IntSize);
     Type viewType() const final { return Type::Local; }
-    void writeRenderTreeAsText(TextStream&, OptionSet<RenderAsTextFlag>) override;
 
-    NODELETE WEBCORE_EXPORT LocalFrame& frame() const final;
+    NODELETE WEBCORE_EXPORT LocalFrame& frame() const LIFETIME_BOUND final;
 
     NODELETE WEBCORE_EXPORT RenderView* renderView() const;
 
@@ -241,6 +240,8 @@ public:
 
     WEBCORE_EXPORT void adjustViewSize();
 
+    IntSize layoutSize() const final;
+
     struct OverrideViewportSize {
         std::optional<float> width;
         std::optional<float> height;
@@ -332,8 +333,6 @@ public:
     WEBCORE_EXPORT LayoutRect layoutViewportRect() const final;
     WEBCORE_EXPORT LayoutRect visualViewportRect() const;
 
-    LayoutRect layoutViewportRectIncludingObscuredInsets() const;
-
     std::optional<LayoutRect> visibleRectOfChild(const Frame&) const final;
     OptionSet<FrameOwnerElementAppearance> appearanceOfOwnerElementOfChildFrame(const Frame&) const final;
     LayoutPoint childFrameOwnerContentBoxLocation(const Frame&) const final;
@@ -343,7 +342,7 @@ public:
     FloatRect mapAbsoluteToChildFrameViewRect(const FloatRect&, const Frame& child) const;
     NODELETE static FloatRect mapAbsoluteToChildFrameViewRect(const FloatRect& rectInAbsolute, const TransformationMatrix& absoluteToChildFrameOwnerLocalTransform, FloatPoint childFrameOwnerContentBoxLocation);
 
-    static LayoutRect visibleDocumentRect(const FloatRect& visibleContentRect, float headerHeight, float footerHeight, const FloatSize& totalContentsSize, float pageScaleFactor);
+    WEBCORE_EXPORT static LayoutRect visibleDocumentRect(const FloatRect& visibleContentRect, float headerHeight, float footerHeight, const FloatSize& totalContentsSize, float pageScaleFactor);
 
     // This is different than visibleContentRect() in that it ignores negative (or overly positive)
     // offsets from rubber-banding, and it takes zooming into account. 
@@ -686,8 +685,8 @@ public:
     // of the view is actually exposed on screen (taking into account
     // clipping by other UI elements), whereas visibleContentRect is
     // internal to WebCore and doesn't respect those things.
-    WEBCORE_EXPORT void setViewExposedRect(std::optional<FloatRect>);
-    std::optional<FloatRect> viewExposedRect() const { return m_viewExposedRect; }
+    WEBCORE_EXPORT void setViewExposedRect(std::optional<ViewFloatRect>);
+    std::optional<ViewFloatRect> viewExposedRect() const { return m_viewExposedRect; }
 
     // Set once the main WCP has supplied this iframe root's exposed content rect via childrenFrameLayoutInfo,
     // so a compositing flush that precedes the first sync doesn't clamp coverage to a stale/empty rect.
@@ -869,6 +868,7 @@ private:
     void enableAutoSizeMode(bool enable, const IntSize& minSize, AutoSizeMode);
     void autoSizeIfEnabled();
     void performFixedWidthAutoSize();
+    void setLayoutSizeHeldForDelegatedScale(std::optional<IntSize>);
     void performSizeToContentAutoSize();
 
     void updateScrollGeometryContentSize();
@@ -1061,7 +1061,7 @@ private:
     std::optional<LayoutRect> m_visualViewportOverrideRect; // Used when the iOS keyboard is showing.
     std::optional<LayoutUnit> m_softwareKeyboardHeightForTesting;
 
-    std::optional<FloatRect> m_viewExposedRect;
+    std::optional<ViewFloatRect> m_viewExposedRect;
     std::optional<IntRect> m_visibleRectFromParentFrameProcess;
 
     bool m_hasSetExposedContentRectFromEmbedder { false };
@@ -1161,6 +1161,7 @@ private:
     bool m_inAutoSize { false };
     // True if autosize has been run since m_shouldAutoSize was set.
     bool m_didRunAutosize { false };
+    std::optional<IntSize> m_layoutSizeHeldForDelegatedScale;
     bool m_inUpdateEmbeddedObjects { false };
     bool m_scheduledToScrollToAnchor { false };
 #if ASSERT_ENABLED

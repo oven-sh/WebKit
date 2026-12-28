@@ -46,8 +46,8 @@ void installBreakpadExceptionHandler()
     if (breakpadMinidumpDir.isEmpty())
         return;
 
-    if (FileSystem::fileType(breakpadMinidumpDir) != FileSystem::FileType::Directory) {
-        SAFE_WTFLOGALWAYS("Breakpad dir \"%s\" is not a directory, not installing handler", makeUTF8CString(breakpadMinidumpDir));
+    if (FileSystem::fileType(breakpadMinidumpDir.impl()) != FileSystem::FileType::Directory) {
+        SAFE_WTFLOGALWAYS("Breakpad dir \"%s\" is not a directory, not installing handler", breakpadMinidumpDir);
         return;
     }
 

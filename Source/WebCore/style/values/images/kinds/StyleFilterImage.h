@@ -40,7 +40,7 @@ namespace Style {
 class FilterImage final : public GeneratedImage, private WrappingImageClient<FilterImage> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FilterImage);
 public:
-    static Ref<FilterImage> create(RefPtr<Image> image, Filter filter)
+    static Ref<FilterImage> create(Ref<Image>&& image, Filter&& filter)
     {
         return adoptRef(*new FilterImage(WTF::move(image), WTF::move(filter)));
     }
@@ -54,16 +54,17 @@ public:
     bool equals(const FilterImage&) const;
     bool equalInputImages(const FilterImage&) const;
 
-    RefPtr<Image> inputImage() const { return m_image; }
+    Image& inputImage() const LIFETIME_BOUND { return m_image; }
     const Filter& filter() const LIFETIME_BOUND { return m_filter; }
 
 private:
-    explicit FilterImage(RefPtr<Image>&&, Filter&&);
+    explicit FilterImage(Ref<Image>&&, Filter&&);
 
     Ref<CSSValue> computedStyleValue(const Style::ComputedStyle&) const final;
     Ref<DeprecatedCSSOMValue> computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle&, CSSStyleDeclaration&) const final;
     bool isPending() const final;
     void load(CachedResourceLoader&, const ResourceLoaderOptions&) final;
+    bool isOriginClean(SecurityOrigin&) const final;
     ImageDrawResult draw(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& source, bool isForFirstLine) const final;
     ImageDrawResult drawAsPattern(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing, bool isForFirstLine) const final;
     ImageDrawResult drawTiled(GraphicsContext&, const RenderElement&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing, bool isForFirstLine) const final;
@@ -91,7 +92,7 @@ private:
 
     RefPtr<ImageBuffer> resolvedImage(const RenderElement&, const FloatSize&, const GraphicsContext& destinationContext, bool isForFirstLine) const;
 
-    const RefPtr<Image> m_image;
+    const Ref<Image> m_image;
     Filter m_filter;
     bool m_isClientOfInput { false };
 };

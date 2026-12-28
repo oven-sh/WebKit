@@ -19,6 +19,13 @@ for (const [key, tail] of [["x", " (setting 'x')"], [1.5, " (setting '1.5')"], [
 shouldThrow(() => { const object = { }; object.method(); }, "TypeError: object.method is not a function");
 shouldThrow(() => missing, "ReferenceError: missing is not defined");
 shouldThrow(() => { "use strict"; Object.freeze({ x: 1 }).x = 2; }, "TypeError: Cannot assign to read only property 'x' of object '#<Object>'");
+shouldThrow(() => { "use strict"; Object.freeze([1, 2, 3])[1] = 9; }, "TypeError: Cannot assign to read only property '1' of object '[object Array]'");
+shouldThrow(() => { "use strict"; Object.create(Object.freeze([1, 2, 3]))[1] = 9; }, "TypeError: Cannot assign to read only property '1' of object '[object Object]'");
+shouldThrow(() => Object.freeze([1, 2, 3]).push(4), "TypeError: Cannot add property 3, object is not extensible");
+shouldThrow(() => Object.freeze([1, 2, 3]).pop(), "TypeError: Cannot delete property '2' of [object Array]");
+shouldThrow(() => Object.freeze([1, 2, 3]).unshift(), "TypeError: Cannot assign to read only property 'length' of object '[object Array]'");
+shouldThrow(() => Object.freeze([]).pop(), "TypeError: Cannot assign to read only property 'length' of object '[object Array]'");
+shouldThrow(() => Object.freeze([1, 2, 3]).reverse(), "TypeError: Cannot assign to read only property '0' of object '[object Array]'");
 shouldThrow(() => new Array(-1), "RangeError: Invalid array length");
 shouldThrow(() => new RegExp("x", "x"), "SyntaxError: Invalid flags supplied to RegExp constructor 'x'");
 shouldThrow(() => JSON.parse("{"), "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)");

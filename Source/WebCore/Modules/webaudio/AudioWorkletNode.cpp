@@ -101,7 +101,7 @@ ExceptionOr<Ref<AudioWorkletNode>> AudioWorkletNode::create(JSC::JSGlobalObject&
     {
         auto lock = JSC::JSLockHolder { &globalObject };
         auto* jsOptions = convertDictionaryToJS(globalObject, downcast<JSDOMGlobalObject>(globalObject), options);
-        serializedOptions = SerializedScriptValue::create(globalObject, jsOptions, SerializationForStorage::No, SerializationErrorMode::NonThrowing);
+        serializedOptions = SerializedScriptValue::create(globalObject, jsOptions, SerializationForStorage::No, SerializationErrorMode::NonThrowing, SerializationContext::Default, SerializationStringSharing::Yes);
         if (!serializedOptions)
             serializedOptions = SerializedScriptValue::nullValue();
     }
@@ -271,8 +271,9 @@ void AudioWorkletNode::process(size_t framesToProcess)
         }
     }
 
-    for (auto& audioParam : m_parameters->map().values()) {
-        auto* paramValues = m_paramValuesMap.get(audioParam->name());
+    for (Ref audioParam : m_parameters->map().values()) {
+        Borrow paramValuesMap { m_paramValuesMap };
+        auto* paramValues = paramValuesMap->get(audioParam->name());
         ASSERT(paramValues);
         RELEASE_ASSERT(paramValues->size() >= framesToProcess);
         if (audioParam->hasSampleAccurateValues() && audioParam->automationRate() == AutomationRate::ARate)

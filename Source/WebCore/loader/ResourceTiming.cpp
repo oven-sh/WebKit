@@ -104,9 +104,9 @@ Vector<Ref<PerformanceServerTiming>> ResourceTiming::populateServerTiming() cons
 ResourceTiming ResourceTiming::isolatedCopy() const &
 {
     return ResourceTiming {
-        m_url.isolatedCopy(),
-        m_initiatorType.isolatedCopy(),
-        m_resourceLoadTiming.isolatedCopy(),
+        URL { m_url },
+        String { m_initiatorType },
+        ResourceLoadTiming { m_resourceLoadTiming },
         m_networkLoadMetrics.isolatedCopy(),
         crossThreadCopy(m_serverTiming),
         m_isLoadedFromServiceWorker,
@@ -117,9 +117,9 @@ ResourceTiming ResourceTiming::isolatedCopy() const &
 ResourceTiming ResourceTiming::isolatedCopy() &&
 {
     return ResourceTiming {
-        WTF::move(m_url).isolatedCopy(),
-        WTF::move(m_initiatorType).isolatedCopy(),
-        WTF::move(m_resourceLoadTiming).isolatedCopy(),
+        WTF::move(m_url),
+        WTF::move(m_initiatorType),
+        WTF::move(m_resourceLoadTiming),
         WTF::move(m_networkLoadMetrics).isolatedCopy(),
         crossThreadCopy(WTF::move(m_serverTiming)),
         m_isLoadedFromServiceWorker,

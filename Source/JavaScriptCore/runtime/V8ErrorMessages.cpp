@@ -8,7 +8,7 @@
 
 #include "CodeBlock.h"
 #include "Error.h"
-#include "ErrorInstance.h"
+#include "ErrorInstanceInlines.h"
 #include "ExceptionHelpers.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
@@ -572,7 +572,7 @@ static String specialCaseMessage(JSGlobalObject* globalObject, StringView messag
 
 static void setMessage(VM& vm, JSObject* error, const String& message)
 {
-    error->putDirect(vm, vm.propertyNames->message, jsString(vm, message), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    error->putDirect(vm, Identifiers::messageAtom(), jsString(vm, message.impl()), static_cast<unsigned>(PropertyAttribute::DontEnum));
 }
 
 static String describeKey(PropertyName propertyName)
@@ -609,7 +609,7 @@ String describeAsV8(JSGlobalObject* globalObject, JSValue value)
             return "undefined"_s;
         if (auto* function = dynamicDowncast<JSFunction>(object)) {
             JSString* source = function->toString(globalObject);
-            return source ? String(source->value(globalObject)) : String();
+            return source ? String(source->value(globalObject)->get()) : String();
         }
         if (auto* function = dynamicDowncast<InternalFunction>(object))
             return tryMakeString("function "_s, function->name(), "() { [native code] }"_s);
@@ -617,22 +617,22 @@ String describeAsV8(JSGlobalObject* globalObject, JSValue value)
             return error->sanitizedToString(globalObject);
         if (object->type() == ProxyObjectType)
             return "#<Object>"_s;
-        JSValue toString = dataProperty(globalObject, object, vm.propertyNames->toString);
+        JSValue toString = dataProperty(globalObject, object, Identifiers::toStringAtom());
         if (scope.exception())
             return { };
         if (JSGlobalObject* realm = object->realmMayBeNull(); realm && toString == realm->objectProtoToStringFunction()) {
-            JSValue constructor = dataProperty(globalObject, object, vm.propertyNames->constructor);
+            JSValue constructor = dataProperty(globalObject, object, Identifiers::constructorAtom());
             if (scope.exception())
                 return { };
             if (constructor && constructor.isCallable()) {
                 String name = getCalculatedDisplayName(vm, asObject(constructor));
-                if (JSValue property = name.isEmpty() ? asObject(constructor)->getDirect(vm, vm.propertyNames->name) : JSValue(); property && property.isString())
-                    name = asString(property)->value(globalObject);
+                if (JSValue property = name.isEmpty() ? asObject(constructor)->getDirect(vm, Identifiers::nameAtom()) : JSValue(); property && property.isString())
+                    name = asString(property)->value(globalObject)->get();
                 if (!name.isEmpty())
                     return tryMakeString("#<"_s, name, '>');
             }
         }
-        JSValue tag = dataProperty(globalObject, object, vm.propertyNames->toStringTagSymbol);
+        JSValue tag = dataProperty(globalObject, object, Identifiers::toStringTagSymbol());
         if (scope.exception())
             return { };
         if (tag && tag.isString())
@@ -666,17 +666,17 @@ String describeAsV8(JSGlobalObject* globalObject, JSValue value)
 
 JSObject* createErrorWithV8Message(JSGlobalObject* globalObject, ErrorType type, const String& message)
 {
-    return ErrorInstance::create(globalObject->vm(), globalObject->errorStructure(type), message.isNull() ? "<error>"_s : message, JSValue(), nullptr, TypeNothing, type, true);
+    return ErrorInstance::create(globalObject->vm(), globalObject->errorStructure(type), (message.isNull() ? "<error>"_s : message).impl(), JSValue(), nullptr, TypeNothing, type, true);
 }
 
 JSObject* rewordAsV8(JSGlobalObject* globalObject, JSObject* error, std::optional<StringView> valueDescription)
 {
     using namespace V8ErrorMessagesInternal;
     VM& vm = globalObject->vm();
-    JSValue value = error->getDirect(vm, vm.propertyNames->message);
+    JSValue value = error->getDirect(vm, Identifiers::messageAtom());
     if (!value || !value.isString() || vm.exceptionForInspection())
         return error;
-    String message = asString(value)->tryGetValue();
+    String message = asString(value)->tryGetValue()->get();
     String reworded = specialCaseMessage(globalObject, message);
     ErrorType type = uncheckedDowncast<ErrorInstance>(error)->errorType();
     unsigned valueDescriptionLength = valueDescription && message.startsWith(*valueDescription) ? valueDescription->length() : 0;
@@ -960,7 +960,7 @@ JSObject* createRejectedPropertyError(JSGlobalObject* globalObject, ASCIILiteral
     bool isReadOnly = hasProperty && (slot.attributes() & PropertyAttribute::ReadOnly);
     bool isOpaque = slot.isTaintedByOpaqueObject();
     slot.disallowVMEntry.reset();
-    String type = jsTypeStringForValue(globalObject, receiver)->tryGetValue();
+    String type = jsTypeStringForValue(globalObject, receiver)->tryGetValue()->get();
     if (isAccessor)
         return createErrorWithV8Message(globalObject, ErrorType::TypeError, tryMakeString("Cannot set property "_s, key, " of "_s, description, " which has only a getter"_s));
     if (!isReadOnly && !receiver.isObject())
@@ -995,21 +995,21 @@ bool rejectProperty(JSGlobalObject* globalObject, ThrowScope& scope, bool should
 
 JSObject* createV8NotIterableError(JSGlobalObject* globalObject, JSValue value)
 {
-    auto appender = [](const String& message, StringView source, RuntimeType, ErrorInstance::SourceTextWhereErrorOccurred occurrence) -> String {
+    auto appender = [](StringImpl* message, StringView source, RuntimeType, ErrorInstance::SourceTextWhereErrorOccurred occurrence) -> RefPtr<StringImpl> {
         size_t start = source.find(" of "_s);
         if (occurrence != ErrorInstance::SourceTextWhereErrorOccurred::FoundExactSource || start == notFound)
             return message;
         StringBuilder builder(OverflowPolicy::RecordOverflow);
         V8ErrorMessagesInternal::appendExpression(builder, source.substring(start + 4));
         builder.append(" is not iterable"_s);
-        return builder.hasOverflowed() ? message : builder.toString();
+        return builder.hasOverflowed() ? message : builder.toString().impl();
     };
-    String type = jsTypeStringForValue(globalObject, value)->tryGetValue();
+    String type = jsTypeStringForValue(globalObject, value)->tryGetValue()->get();
     bool showsValue = !value.isObject() && !value.isUndefined();
     String message = tryMakeString(type, showsValue ? " "_s : ""_s, showsValue ? describeAsV8(globalObject, value) : String(), " is not iterable (cannot read property Symbol(Symbol.iterator))"_s);
     if (message.isNull() || V8ErrorMessagesInternal::runningBuiltinFrame(globalObject->vm()))
         return createErrorWithV8Message(globalObject, ErrorType::TypeError, message);
-    return ErrorInstance::create(globalObject->vm(), globalObject->errorStructure(ErrorType::TypeError), message, JSValue(), appender, TypeNothing, ErrorType::TypeError, true);
+    return ErrorInstance::create(globalObject->vm(), globalObject->errorStructure(ErrorType::TypeError), message.impl(), JSValue(), appender, TypeNothing, ErrorType::TypeError, true);
 }
 
 static JSObject* createNullishAccessError(JSGlobalObject* globalObject, JSValue base, NullishAccess access, const String& key)
@@ -1031,7 +1031,7 @@ JSObject* createNullishAccessError(JSGlobalObject* globalObject, JSValue base, N
 {
     if (!usesV8ErrorMessages()) [[likely]]
         return createNotAnObjectError(globalObject, base);
-    if (propertyName == globalObject->vm().propertyNames->iteratorSymbol)
+    if (propertyName == Identifiers::iteratorSymbol())
         return createV8NotIterableError(globalObject, base);
     return createNullishAccessError(globalObject, base, access, V8ErrorMessagesInternal::describeKey(propertyName));
 }

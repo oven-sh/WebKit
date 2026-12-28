@@ -52,7 +52,7 @@ inline void* throwNotAFunctionErrorFromCallIC(JSGlobalObject* globalObject, JSCe
         throwOutOfMemoryError(globalObject, scope);
         return nullptr;
     }
-    String messageWithoutSource = errorMessage;
+    String messageWithoutSource = errorMessage.get();
 
     // Call IC will throw these errors after throwing away the caller's frame when it is a tail-call.
     // But we would like to have error information for them from the thrown frame.
@@ -86,7 +86,7 @@ inline void* throwNotAConstructorErrorFromCallIC(JSGlobalObject* globalObject, J
         throwOutOfMemoryError(globalObject, scope);
         return nullptr;
     }
-    String messageWithoutSource = errorMessage;
+    String messageWithoutSource = errorMessage.get();
     // Call IC will throw these errors after throwing away the caller's frame when it is a tail-call.
     // But we would like to have error information for them from the thrown frame.
     // This frame information can be reconstructed easily since we have CodeOrigin and owner CodeBlock for CallLinkInfo.

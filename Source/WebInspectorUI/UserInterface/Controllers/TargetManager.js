@@ -140,9 +140,13 @@ WI.TargetManager = class TargetManager extends WI.Object
     }
 
     // Under site isolation the page target's debugger never attaches, so it can never pause.
+    // WebKitLegacy frame targets have no process identifier, and there the page target is the debugger.
     isDebuggerThreadTarget(target)
     {
-        return target !== WI.pageTarget || !this.targets.some((target) => target instanceof WI.FrameTarget);
+        if (!(target instanceof WI.PageTarget))
+            return true;
+
+        return !this.targets.some((otherTarget) => otherTarget instanceof WI.FrameTarget && otherTarget.processIdentifier);
     }
 
     get allTargets()
@@ -169,6 +173,16 @@ WI.TargetManager = class TargetManager extends WI.Object
     isProcessLeader(target)
     {
         return this.processLeaderForTarget(target) === target;
+    }
+
+    electProcessLeadersIfNeeded()
+    {
+        // Messages from the backend are dispatched in batches, so a message can follow a target change in the same task.
+        if (!this._processLeaderElectionScheduled)
+            return;
+
+        this._processLeaderElectionScheduled = false;
+        this._electProcessLeaders();
     }
 
     targetForIdentifier(targetId)
@@ -440,15 +454,12 @@ WI.TargetManager = class TargetManager extends WI.Object
 
     _scheduleProcessLeaderElection()
     {
-        // Elect once per task, after its target changes. `targetCreated` initializes a target before it adds it.
+        // Elect after the target changes of a task, unless `electProcessLeadersIfNeeded` runs it sooner. `targetCreated` initializes a target before it adds it.
         if (this._processLeaderElectionScheduled)
             return;
 
         this._processLeaderElectionScheduled = true;
-        queueMicrotask(() => {
-            this._processLeaderElectionScheduled = false;
-            this._electProcessLeaders();
-        });
+        queueMicrotask(() => this.electProcessLeadersIfNeeded());
     }
 
     _electProcessLeaders()

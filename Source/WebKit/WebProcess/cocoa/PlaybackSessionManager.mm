@@ -238,10 +238,9 @@ PlaybackSessionManager::ModelInterfaceTuple PlaybackSessionManager::createModelA
 
 const PlaybackSessionManager::ModelInterfaceTuple& PlaybackSessionManager::ensureModelAndInterface(WebCore::HTMLMediaElementIdentifier contextId) LIFETIME_BOUND
 {
-    auto addResult = m_contextMap.ensure(contextId, [&] {
+    return m_contextMap.ensure(contextId, [&] {
         return createModelAndInterface(contextId);
-    });
-    return addResult.iterator->value;
+    }).iterator->value;
 }
 
 Ref<WebCore::PlaybackSessionModelMediaElement> PlaybackSessionManager::ensureModel(WebCore::HTMLMediaElementIdentifier contextId)
@@ -256,14 +255,13 @@ Ref<PlaybackSessionInterfaceContext> PlaybackSessionManager::ensureInterface(Web
 
 void PlaybackSessionManager::removeContext(WebCore::HTMLMediaElementIdentifier contextId)
 {
-    auto it = m_contextMap.find(contextId);
-    if (it == m_contextMap.end())
+    auto modelAndInterface = m_contextMap.takeOptional(contextId);
+    if (!modelAndInterface)
         return;
-    auto [model, interface] = it->value;
+    auto [model, interface] = WTF::move(*modelAndInterface);
 
     model->removeClient(interface);
     interface->invalidate();
-    m_contextMap.remove(it);
 
     RefPtr mediaElement = model->mediaElement();
     ASSERT(mediaElement);
@@ -339,6 +337,18 @@ void PlaybackSessionManager::clearPlaybackControlsManager()
     page->send(Messages::PlaybackSessionManagerProxy::ClearPlaybackControlsManager());
 }
 
+void PlaybackSessionManager::didRestoreFromBackForwardCache()
+{
+    // After a process swap back to this page, the UI process has a new proxy with none of this state.
+    for (auto& [contextId, modelAndInterface] : copyToVector(m_contextMap)) {
+        Ref model = std::get<0>(modelAndInterface);
+#if !RELEASE_LOG_DISABLED
+        m_page->send(Messages::PlaybackSessionManagerProxy::SetLogIdentifier(contextId, static_cast<PlaybackSessionModel&>(model.get()).logIdentifier()));
+#endif
+        model->updateAll();
+    }
+}
+
 void PlaybackSessionManager::mediaEngineChanged(HTMLMediaElement& mediaElement)
 {
 #if ENABLE(LINEAR_MEDIA_PLAYER)
@@ -358,11 +368,11 @@ void PlaybackSessionManager::mediaEngineChanged(HTMLMediaElement& mediaElement)
     if (!m_controlsManagerContextId)
         return;
 
-    auto it = m_contextMap.find(*m_controlsManagerContextId);
-    if (it == m_contextMap.end())
+    auto modelAndInterface = m_contextMap.getOptional(*m_controlsManagerContextId);
+    if (!modelAndInterface)
         return;
 
-    Ref { std::get<0>(it->value) }->mediaEngineChanged();
+    Ref { std::get<0>(*modelAndInterface) }->mediaEngineChanged();
 }
 
 WebCore::HTMLMediaElementIdentifier PlaybackSessionManager::contextIdForMediaElement(WebCore::HTMLMediaElement& mediaElement)

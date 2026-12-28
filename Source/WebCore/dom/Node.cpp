@@ -91,6 +91,7 @@
 #include "TextManipulationController.h"
 #include "TouchEvent.h"
 #include "TreeScopeInlines.h"
+#include "TypedElementDescendantIteratorInlines.h"
 #include "WebCoreOpaqueRoot.h"
 #include "WheelEvent.h"
 #include "XMLNSNames.h"
@@ -345,7 +346,7 @@ void Node::dumpStatistics()
 
     printf("Element tag name distibution:\n");
     for (auto& stringSizePair : perTagCount)
-        SAFE_PRINTF("  Number of <%s> tags: %zu\n", makeUTF8CString(stringSizePair.key), stringSizePair.value);
+        SAFE_PRINTF("  Number of <%s> tags: %zu\n", stringSizePair.key, stringSizePair.value);
 
     printf("Attributes:\n");
     printf("  Number of Attributes (non-Node and Node): %zu [%zu]\n", attributes, sizeof(Attribute));
@@ -619,7 +620,7 @@ ExceptionOr<RefPtr<Node>> Node::convertNodesOrStringsIntoNode(FixedVector<NodeOr
 }
 
 // https://dom.spec.whatwg.org/#converting-nodes-into-a-node except this returns a NodeVector
-ExceptionOr<NodeVector> Node::convertNodesOrStringsIntoNodeVector(FixedVector<NodeOrString>&& nodeOrStringVector)
+ExceptionOr<NodeVector> ContainerNode::convertNodesOrStringsIntoNodeVector(FixedVector<NodeOrString>&& nodeOrStringVector)
 {
     if (nodeOrStringVector.isEmpty())
         return NodeVector { };
@@ -636,6 +637,8 @@ ExceptionOr<NodeVector> Node::convertNodesOrStringsIntoNodeVector(FixedVector<No
         RefPtr node = WTF::move(std::get<Ref<Node>>(variant));
         ASSERT(node);
         if (RefPtr fragment = dynamicDowncast<DocumentFragment>(node.get()); fragment) [[unlikely]] {
+            if (containsIncludingHostElements(*fragment, *this))
+                return Exception { ExceptionCode::HierarchyRequestError };
             for (RefPtr child = fragment->firstChild(); child; child = child->nextSibling())
                 nodeVector.append(*child);
         } else
@@ -674,15 +677,14 @@ ExceptionOr<void> Node::before(FixedVector<NodeOrString>&& nodeOrStringVector)
     auto nodeSet = nodeSetPreTransformedFromNodeOrStringVector(nodeOrStringVector);
     RefPtr viablePreviousSibling = firstPrecedingSiblingNotInNodeSet(*this, nodeSet);
 
-    auto result = convertNodesOrStringsIntoNodeVector(WTF::move(nodeOrStringVector));
+    auto result = parent->convertNodesOrStringsIntoNodeVector(WTF::move(nodeOrStringVector));
     if (result.hasException())
         return result.releaseException();
 
     auto newChildren = result.releaseReturnValue();
-    if (auto checkResult = parent->ensurePreInsertionValidityForPhantomDocumentFragment(newChildren); checkResult.hasException())
-        return checkResult;
-
     RefPtr viableNextSibling = viablePreviousSibling ? viablePreviousSibling->nextSibling() : parent->firstChild();
+    if (auto checkResult = parent->ensurePreInsertionValidityForPhantomDocumentFragment(newChildren, viableNextSibling.get()); checkResult.hasException())
+        return checkResult;
     return parent->insertChildrenBeforeWithoutPreInsertionValidityCheck(WTF::move(newChildren), viableNextSibling.get());
 }
 
@@ -695,12 +697,12 @@ ExceptionOr<void> Node::after(FixedVector<NodeOrString>&& nodeOrStringVector)
     auto nodeSet = nodeSetPreTransformedFromNodeOrStringVector(nodeOrStringVector);
     RefPtr viableNextSibling = firstFollowingSiblingNotInNodeSet(*this, nodeSet);
 
-    auto result = convertNodesOrStringsIntoNodeVector(WTF::move(nodeOrStringVector));
+    auto result = parent->convertNodesOrStringsIntoNodeVector(WTF::move(nodeOrStringVector));
     if (result.hasException())
         return result.releaseException();
 
     auto newChildren = result.releaseReturnValue();
-    if (auto checkResult = parent->ensurePreInsertionValidityForPhantomDocumentFragment(newChildren); checkResult.hasException())
+    if (auto checkResult = parent->ensurePreInsertionValidityForPhantomDocumentFragment(newChildren, viableNextSibling.get()); checkResult.hasException())
         return checkResult;
 
     return parent->insertChildrenBeforeWithoutPreInsertionValidityCheck(WTF::move(newChildren), viableNextSibling.get());
@@ -807,8 +809,7 @@ ExceptionOr<void> Node::normalize()
 Ref<Node> Node::cloneNode(CloneSubtree subtree) const
 {
     ASSERT(!isShadowRoot());
-    RefPtr registry = CustomElementRegistry::registryForNodeOrTreeScope(*this, treeScope());
-    return cloneNodeInternal(protect(document()), subtree == CloneSubtree::Yes ? CloningOperation::Everything : CloningOperation::SelfWithShadowTree, registry.get());
+    return cloneNodeInternal(protect(document()), subtree == CloneSubtree::Yes ? CloningOperation::Everything : CloningOperation::SelfWithShadowTree, nullptr);
 }
 
 Ref<Node> Node::cloneNodeWithSubtree(ShouldCloneChild shouldCloneChild) const
@@ -817,15 +818,14 @@ Ref<Node> Node::cloneNodeWithSubtree(ShouldCloneChild shouldCloneChild) const
     ASSERT(!isDocumentNode());
     ASSERT(shouldCloneChild);
     Ref document = this->document();
-    RefPtr registry = CustomElementRegistry::registryForNodeOrTreeScope(*this, treeScope());
-    Ref clone = cloneNodeInternal(document, CloningOperation::SelfWithTemplateContent, registry.get());
+    Ref clone = cloneNodeInternal(document, CloningOperation::SelfWithTemplateContent, nullptr);
     if (RefPtr element = dynamicDowncast<Element>(*this)) {
         Ref clonedElement = downcast<Element>(clone);
         ScriptDisallowedScope::EventAllowedScope eventAllowedScope { clonedElement };
         element->cloneShadowTreeIfPossible(clonedElement, shouldCloneChild);
-        element->cloneChildNodes(document, registry.get(), clonedElement, shouldCloneChild);
+        element->cloneChildNodes(document, clonedElement, shouldCloneChild);
     } else if (RefPtr container = dynamicDowncast<ContainerNode>(*this))
-        container->cloneChildNodes(document, registry.get(), downcast<ContainerNode>(clone), shouldCloneChild);
+        container->cloneChildNodes(document, downcast<ContainerNode>(clone), shouldCloneChild);
     return clone;
 }
 
@@ -1494,19 +1494,24 @@ void Node::queueTaskToDispatchEvent(TaskSource source, Ref<Event>&& event)
 }
 
 #if ASSERT_ENABLED
-static Node* traverseToShadowIncludingRoot(Node* current)
-{
-    while (auto* parent = current->parentOrShadowHostNode())
-        current = parent;
-    return current;
-}
-
 static Node* realRootFromShadowIncludingRoot(Node* shadowIncludingRoot)
 {
     auto* root = shadowIncludingRoot;
     if (auto* parent = root->parentNode(); parent && parent->isDocumentFragmentForInnerOuterHTML())
         return parent;
     return root;
+}
+
+static bool hasValidShadowIncludingRoot(Node* node, Node* shadowIncludingRoot, unsigned maximumNumberOfAncestorsToTraverse = 32)
+{
+    auto* realRoot = realRootFromShadowIncludingRoot(shadowIncludingRoot);
+    auto* current = node;
+    for (unsigned depth = 0; auto* parent = current->parentOrShadowHostNode(); ++depth) {
+        if (depth >= maximumNumberOfAncestorsToTraverse)
+            return !realRoot->parentOrShadowHostNode();
+        current = parent;
+    }
+    return current == realRoot;
 }
 #endif
 
@@ -1519,7 +1524,7 @@ ALWAYS_INLINE void Node::updateShadowIncludingRoot()
         m_shadowIncludingRoot = host ? host->m_shadowIncludingRoot : shadowRoot;
     } else
         m_shadowIncludingRoot = this;
-    ASSERT(traverseToShadowIncludingRoot(this) == realRootFromShadowIncludingRoot(m_shadowIncludingRoot));
+    ASSERT(hasValidShadowIncludingRoot(this, m_shadowIncludingRoot.get()));
 }
 
 Node::NeedsPostConnectionSteps Node::insertionSteps(InsertionType insertionType, ContainerNode& parentOfInsertedTree)
@@ -1531,6 +1536,7 @@ Node::NeedsPostConnectionSteps Node::insertionSteps(InsertionType insertionType,
         setEventTargetFlag(EventTargetFlag::IsInShadowTree);
 
     updateShadowIncludingRoot();
+    ASSERT(parentNode() != &parentOfInsertedTree || hasValidShadowIncludingRoot(this, m_shadowIncludingRoot.get(), std::numeric_limits<unsigned>::max()));
 
     invalidateStyle(Style::Validity::SubtreeInvalid, Style::InvalidationMode::InsertedIntoAncestor);
 
@@ -1553,7 +1559,7 @@ void Node::removingSteps(RemovalType removalType, ContainerNode& oldParentOfRemo
     }
 }
 
-void Node::movingSteps(MovingType, ContainerNode&)
+void Node::movingSteps(MovingType, ContainerNode&, Node&)
 {
     setEventTargetFlag(EventTargetFlag::IsInShadowTree, treeScope().rootNode().isShadowRoot());
 
@@ -1998,12 +2004,12 @@ void Node::showNode(ASCIILiteral prefix) const
     if (isTextNode()) {
         String value = makeStringByReplacingAll(nodeValue(), '\\', "\\\\"_s);
         value = makeStringByReplacingAll(value, '\n', "\\n"_s);
-        SAFE_FPRINTF(stderr, "%s%s\t%p \"%s\"\n", prefix, makeUTF8CString(nodeName()), this, makeUTF8CString(value));
+        SAFE_FPRINTF(stderr, "%s%s\t%p \"%s\"\n", prefix, nodeName(), this, value);
     } else {
         StringBuilder attrs;
         appendAttributeDesc(this, attrs, classAttr, " CLASS="_s);
         appendAttributeDesc(this, attrs, styleAttr, " STYLE="_s);
-        SAFE_FPRINTF(stderr, "%s%s\t%p (renderer %p) %s%s%s\n", prefix, makeUTF8CString(nodeName()), this, renderer(), makeUTF8CString(attrs.toString()), needsStyleRecalc() ? " (needs style recalc)"_s : ""_s, childNeedsStyleRecalc() ? " (child needs style recalc)"_s : ""_s);
+        SAFE_FPRINTF(stderr, "%s%s\t%p (renderer %p) %s%s%s\n", prefix, nodeName(), this, renderer(), attrs.toString(), needsStyleRecalc() ? " (needs style recalc)"_s : ""_s, childNeedsStyleRecalc() ? " (child needs style recalc)"_s : ""_s);
     }
 }
 
@@ -2032,7 +2038,7 @@ void Node::showNodePathForThis() const
 
         switch (node->nodeType()) {
         case NodeType::Element: {
-            SAFE_FPRINTF(stderr, "/%s", makeUTF8CString(node->nodeName()));
+            SAFE_FPRINTF(stderr, "/%s", node->nodeName());
 
             const Element& element = uncheckedDowncast<Element>(*node);
             const AtomString& idattr = element.getIdAttribute();
@@ -2043,18 +2049,18 @@ void Node::showNodePathForThis() const
                     if (previous->nodeName() == node->nodeName())
                         ++count;
                 if (hasIdAttr)
-                    SAFE_FPRINTF(stderr, "[@id=\"%s\" and position()=%d]", makeUTF8CString(idattr.string()), count);
+                    SAFE_FPRINTF(stderr, "[@id=\"%s\" and position()=%d]", idattr, count);
                 else
                     fprintf(stderr, "[%d]", count);
             } else if (hasIdAttr)
-                SAFE_FPRINTF(stderr, "[@id=\"%s\"]", makeUTF8CString(idattr.string()));
+                SAFE_FPRINTF(stderr, "[@id=\"%s\"]", idattr);
             break;
         }
         case NodeType::Text:
             fprintf(stderr, "/text()");
             break;
         case NodeType::Attribute:
-            SAFE_FPRINTF(stderr, "/@%s", makeUTF8CString(node->nodeName()));
+            SAFE_FPRINTF(stderr, "/@%s", node->nodeName());
             break;
         default:
             break;
@@ -2075,7 +2081,7 @@ static void traverseTreeAndMark(const String& baseIndent, const Node* rootNode, 
         indent.append(baseIndent);
         for (const Node* tmpNode = node; tmpNode && tmpNode != rootNode; tmpNode = tmpNode->parentOrShadowHostNode())
             indent.append('\t');
-        SAFE_FPRINTF(stderr, "%s", makeUTF8CString(indent.toString()));
+        SAFE_FPRINTF(stderr, "%s", indent.toString());
         node->showNode();
         indent.append('\t');
         if (!node->isShadowRoot()) {
@@ -2108,7 +2114,7 @@ static void showSubTreeAcrossFrame(const Node* node, const Node* markedNode, con
 {
     if (node == markedNode)
         SAFE_FPRINTF(stderr, "*");
-    SAFE_FPRINTF(stderr, "%s\n", makeUTF8CString(indent));
+    SAFE_FPRINTF(stderr, "%s\n", indent);
     node->showNode();
     if (!node->isShadowRoot()) {
         if (auto* frameOwner = dynamicDowncast<HTMLFrameOwnerElement>(node))
@@ -2193,7 +2199,7 @@ static unsigned traverseSubtreeToUpdateTreeScope(Node& root, NOESCAPE const Move
             continue;
 
         if (element->hasSyntheticAttrChildNodes()) {
-            for (auto& attr : element->attrNodeList())
+            for (Ref attr : element->attrNodeList())
                 count += moveNode(attr);
         }
 
@@ -2201,6 +2207,19 @@ static unsigned traverseSubtreeToUpdateTreeScope(Node& root, NOESCAPE const Move
             count += moveShadowRoot(*shadow);
     }
     return count;
+}
+
+static void willMoveTreeToAnotherRealm(Node& root)
+{
+    RefPtr containerNode = dynamicDowncast<ContainerNode>(root);
+    if (!containerNode)
+        return;
+
+    for (Ref element : inclusiveDescendantsOfType<Element>(*containerNode)) {
+        element->willMoveToAnotherRealm();
+        if (RefPtr shadowRoot = element->shadowRoot(); shadowRoot && shadowRoot->mode() != ShadowRootMode::UserAgent)
+            willMoveTreeToAnotherRealm(*shadowRoot);
+    }
 }
 
 NODELETE static ALWAYS_INLINE bool isDocumentEligibleForFastAdoption(Document& oldDocument)
@@ -2277,6 +2296,8 @@ void Node::moveTreeToNewScope(Node& root, TreeScope& oldScope, TreeScope& newSco
     Ref newDocument = newScope.documentScope();
     bool newScopeIsUAShadowTree = newScope.rootNode().hasBeenInUserAgentShadowTree();
     if (&oldDocument.get() != &newDocument.get()) {
+        if (&oldDocument->contextDocument() != &newDocument->contextDocument()) [[unlikely]]
+            willMoveTreeToAnotherRealm(root);
         oldDocument->incrementReferencingNodeCount();
         RefPtr oldScopeScopedRegistry = scopedCustomElementRegistry(oldScope);
         bool isFastCase = isDocumentEligibleForFastAdoption(oldDocument) && !newScopeIsUAShadowTree;
@@ -2884,7 +2905,7 @@ void Node::defaultEventHandler(Event& event)
     case EventType::contextmenu:
         if (RefPtr frame = document().frame()) {
             if (RefPtr page = frame->page())
-                page->contextMenuController().handleContextMenuEvent(event);
+                protect(page->contextMenuController())->handleContextMenuEvent(event);
         }
         break;
 #endif

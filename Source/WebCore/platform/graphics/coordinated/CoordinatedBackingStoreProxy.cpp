@@ -110,17 +110,14 @@ CoordinatedBackingStoreProxy::Tile::Tile(uint32_t id, IntRect&& tileRect)
 
 CoordinatedBackingStoreProxy::Tile::~Tile() = default;
 
-void CoordinatedBackingStoreProxy::Tile::cancelActiveBuffers(CoordinatedPlatformLayer& layer)
+void CoordinatedBackingStoreProxy::Tile::cancelActiveBuffers(CoordinatedPlatformLayer& layer, std::optional<uint64_t> renderingUpdateID)
 {
     if (activeBuffers.isEmpty())
         return;
 
     for (auto& buffer : activeBuffers) {
-        if (auto tileRenderingUpdateID = buffer->cancelPainting()) {
-            // FIXME: pass tileRenderingUpdateID to didPaintTile() when we support starting next rendering
-            // update while waiting for previous composition.
-            layer.didPaintTile();
-        }
+        if (auto tileRenderingUpdateID = buffer->cancelPainting(renderingUpdateID))
+            layer.didPaintTile(*tileRenderingUpdateID);
     }
 
     activeBuffers.clear();
@@ -137,12 +134,12 @@ CoordinatedBackingStoreProxy::~CoordinatedBackingStoreProxy()
     ASSERT(!m_animatedBackingStoreClient);
 }
 
-void CoordinatedBackingStoreProxy::invalidate(CoordinatedPlatformLayer& layer)
+void CoordinatedBackingStoreProxy::invalidate(CoordinatedPlatformLayer& layer, std::optional<uint64_t> renderingUpdateID)
 {
     setAffectedByTransformAnimation(false);
 
     for (auto& tile : m_tiles.values())
-        tile.cancelActiveBuffers(layer);
+        tile.cancelActiveBuffers(layer, renderingUpdateID);
 }
 
 void CoordinatedBackingStoreProxy::setAffectedByTransformAnimation(bool affectedByTransformAnimation)
@@ -197,14 +194,12 @@ std::optional<CoordinatedBackingStoreProxy::Update> CoordinatedBackingStoreProxy
                 tile.isInScrollDirection ? CoordinatedTileBuffer::IsInScrollDirection::Yes : CoordinatedTileBuffer::IsInScrollDirection::No,
                 tileManager.currentRenderingUpdate());
             if (tileRenderingUpdateID) {
-                // FIXME: pass tileRenderingUpdateID to willPaintTile() and didPaintTile() when we support starting next rendering
-                // update while waiting for previous composition.
                 if (tile.distance) {
                     // Became hidden.
-                    layer.didPaintTile();
+                    layer.didPaintTile(*tileRenderingUpdateID);
                 } else {
                     // Became Visible.
-                    layer.willPaintTile();
+                    layer.willPaintTile(*tileRenderingUpdateID);
                 }
             }
 
@@ -217,11 +212,8 @@ std::optional<CoordinatedBackingStoreProxy::Update> CoordinatedBackingStoreProxy
             // schedule a single new task damaging the whole tile.
             if (tile.distance && !tile.activeBuffers.isEmpty()) {
                 auto cancelledCount = tile.activeBuffers.removeAllMatching([&](auto& buffer) {
-                    if (auto tileRenderingUpdateID = buffer->cancelPainting()) {
-                        // FIXME: pass tileRenderingUpdateID to didPaintTile() when we support starting next rendering
-                        // update while waiting for previous composition.
-                        layer.didPaintTile();
-                    }
+                    if (auto tileRenderingUpdateID = buffer->cancelPainting(tileManager.currentRenderingUpdate()))
+                        layer.didPaintTile(*tileRenderingUpdateID);
 
                     return buffer->paintingState() == CoordinatedTileBuffer::PaintingState::Cancelled;
                 });
@@ -317,7 +309,7 @@ void CoordinatedBackingStoreProxy::createOrDestroyTiles(CoordinatedPlatformLayer
         return;
 
     auto removeTile = [&](Tile& tile) {
-        tile.cancelActiveBuffers(layer);
+        tile.cancelActiveBuffers(layer, layer.tileManager().currentRenderingUpdate());
         tilesToRemove.append(tile.id);
     };
 
@@ -443,6 +435,10 @@ IntSize CoordinatedBackingStoreProxy::computeTileSize(const IntSize& viewportSiz
     IntSize tileSize;
     if (ProcessCapabilities::canUseAcceleratedBuffers() && PlatformDisplay::sharedDisplay().skiaGLContext()) {
         static constexpr int minGPUTileHeight = 256;
+        // GPU drivers round texture allocations up to blocks or pages of their own, so a tile slightly taller
+        // than a multiple of 256 pixels wastes memory. For instance, a 1920x270 tile, a quarter of a 1080
+        // pixels high viewport, can take as much memory as a 1920x512 one.
+        static constexpr int gpuTileHeightAlignment = 256;
 
         auto gpuTileSize = [&](const IntSize& baseSize) -> IntSize {
             int width = baseSize.width();
@@ -452,6 +448,7 @@ IntSize CoordinatedBackingStoreProxy::computeTileSize(const IntSize& viewportSiz
             if (m_contentsRect.width() <= baseSize.width() / 4)
                 divisor = 1;
             int height = roundUpToMultipleOfNonPowerOfTwo(divisor, baseSize.height()) / divisor;
+            height = (height / gpuTileHeightAlignment) * gpuTileHeightAlignment;
             return { width, std::max(height, minGPUTileHeight) };
         };
 

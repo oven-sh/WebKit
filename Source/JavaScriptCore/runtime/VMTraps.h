@@ -261,10 +261,8 @@ public:
             updateThreadStopRequestIfNeeded();
         // A thread parked in Atomics.wait / memory.atomic.wait handles no traps; wake it so it sees this one.
         if (event == NeedTermination)
-            notifySyncWaiterOfTermination();
+            notifySyncWaiterForTermination();
     }
-
-    JS_EXPORT_PRIVATE CONCURRENT_SAFE void notifySyncWaiterOfTermination();
 
     // The following returns true if a trap was handled.
     bool handleTraps(BitField mask = AsyncEvents);
@@ -326,6 +324,7 @@ private:
     CONCURRENT_SAFE void cancelThreadStopIfNeeded() WTF_REQUIRES_LOCK(m_trapSignalingLock);
     CONCURRENT_SAFE void requestThreadStopIfNeeded(Locker<Lock>&) WTF_REQUIRES_LOCK(m_trapSignalingLock);
     JS_EXPORT_PRIVATE CONCURRENT_SAFE void updateThreadStopRequestIfNeeded();
+    JS_EXPORT_PRIVATE CONCURRENT_SAFE void notifySyncWaiterForTermination();
 
     JS_EXPORT_PRIVATE void deferTerminationSlow(DeferAction);
     JS_EXPORT_PRIVATE void undoDeferTerminationSlow(DeferAction);
@@ -365,7 +364,7 @@ private:
     // Prevents dispatching multiple idle stop handlers for a single stop cycle.
     Atomic<bool> m_hasDispatchedIdleStopHandler { false };
 
-    Box<Lock> m_trapSignalingLock;
+    const Box<Lock> m_trapSignalingLock;
     Box<Condition> m_condition;
 
 #if ENABLE(SIGNAL_BASED_VM_TRAPS)

@@ -198,7 +198,7 @@ public:
         if (!m_track)
             return;
 
-        GST_DEBUG_OBJECT(m_src.get(), "Starting observation of track %s", makeUTF8CString(m_track->id()));
+        GST_DEBUG_OBJECT(m_src.get(), "Starting observation of track %s", m_track->id());
         m_track->addObserver(*this);
         if (m_track->isAudio())
             m_track->source().addAudioSampleObserver(*this);
@@ -215,7 +215,7 @@ public:
         if (!m_track)
             return;
 
-        GST_DEBUG_OBJECT(m_src.get(), "Stopping observation of track %s", makeUTF8CString(m_track->id()));
+        GST_DEBUG_OBJECT(m_src.get(), "Stopping observation of track %s", m_track->id());
         m_isObserving = false;
 
         if (m_track->isAudio())
@@ -386,7 +386,7 @@ public:
             m_videoMirrored = videoMirrored;
 
             auto orientation = webkitGstImageOrientationTag(m_videoRotation, videoMirrored);
-            GST_DEBUG_OBJECT(m_src.get(), "Setting orientation tag: %s", makeUTF8CString(orientation));
+            GST_DEBUG_OBJECT(m_src.get(), "Setting orientation tag: %s", orientation);
             GRefPtr tags = adoptGRef(gst_tag_list_make_writable(gst_stream_get_tags(m_stream.get())));
             gst_tag_list_add(tags.get(), GST_TAG_MERGE_REPLACE, GST_TAG_IMAGE_ORIENTATION, makeUTF8CString(orientation).legacyCStringPointer(), nullptr);
             gst_stream_set_tags(m_stream.get(), tags.get());
@@ -793,7 +793,7 @@ static void webkitMediaStreamSrcCleanup(WebKitMediaStreamSrc* self, const RefPtr
     gstElementLockAndSetState(appSrc, GST_STATE_NULL);
     gst_bin_remove(GST_BIN_CAST(self), appSrc);
 
-    GRefPtr pad = adoptGRef(gst_element_get_static_pad(element, makeLossyASCIICString(source->padName()).data()));
+    GRefPtr pad = adoptGRef(gst_element_get_static_pad(element, makeUTF8CString(source->padName()).legacyCStringPointer()));
     if (GRefPtr proxyPad = adoptGRef(GST_PAD_CAST(gst_proxy_pad_get_internal(GST_PROXY_PAD(pad.get())))))
         gst_flow_combiner_remove_pad(self->priv->flowCombiner.get(), proxyPad.get());
 
@@ -810,7 +810,7 @@ void WebKitMediaStreamObserver::didRemoveTrack(MediaStreamTrackPrivate& track)
     auto self = WEBKIT_MEDIA_STREAM_SRC_CAST(src.get());
     auto priv = self->priv;
 
-    GST_DEBUG_OBJECT(self, "Track with ID %s was removed", makeUTF8CString(track.id()));
+    GST_DEBUG_OBJECT(self, "Track with ID %s was removed", track.id());
 
     String sourceId;
     for (auto& [padName, currentSource] : priv->sources) {
@@ -846,7 +846,7 @@ void WebKitMediaStreamObserver::didRemoveTrack(MediaStreamTrackPrivate& track)
     }
 
     auto element = GST_ELEMENT_CAST(self);
-    GRefPtr pad = adoptGRef(gst_element_get_static_pad(element, makeLossyASCIICString(source->padName()).data()));
+    GRefPtr pad = adoptGRef(gst_element_get_static_pad(element, makeUTF8CString(source->padName()).legacyCStringPointer()));
 
     gst_pad_push_event(pad.get(), gst_event_new_flush_start());
     gst_pad_push_event(pad.get(), gst_event_new_flush_stop(FALSE));
@@ -1099,7 +1099,7 @@ static GRefPtr<GstStreamCollection> webkitMediaStreamSrcCreateStreamCollection(W
     auto priv = self->priv;
     auto locker = GstObjectLocker(self);
     auto upstreamId = priv->stream ? priv->stream->id() : createVersion4UUIDString();
-    GRefPtr streamCollection = adoptGRef(gst_stream_collection_new(makeLossyASCIICString(upstreamId).data()));
+    GRefPtr streamCollection = adoptGRef(gst_stream_collection_new(makeUTF8CString(upstreamId).legacyCStringPointer()));
     if (isEmpty)
         return streamCollection;
 
@@ -1141,7 +1141,7 @@ void webkitMediaStreamSrcAddTrack(WebKitMediaStreamSrc* self, MediaStreamTrackPr
         counter = self->priv->videoPadCounter.exchangeAdd(1);
     }
 
-    GST_DEBUG_OBJECT(self, "Setup %s source for track %s", sourceType.characters(), makeUTF8CString(track->id()));
+    GST_DEBUG_OBJECT(self, "Setup %s source for track %s", sourceType.characters(), track->id());
 
     auto padName = makeString(sourceType, "_src"_s, counter);
     Ref source = InternalSource::create(GST_ELEMENT_CAST(self), *track, padName, consumerIsVideoPlayer);

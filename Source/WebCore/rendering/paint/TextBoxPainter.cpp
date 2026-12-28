@@ -43,6 +43,7 @@
 #include "LineSelection.h"
 #include "PaintInfo.h"
 #include "PaintInfoInlines.h"
+#include "PaintSelectionFillTracker.h"
 #include "PaintTextStyle.h"
 #include "PlatformRenderTheme.h"
 #include "RenderBlock.h"
@@ -83,7 +84,7 @@ static std::optional<bool> emphasisMarkExistsAndIsAbove(const RenderText& render
     if (style.writingMode().isVerticalTypographic())
         isAbove = !emphasisPosition.contains(Style::TextEmphasisPositionValue::Left);
 
-    auto findRubyAnnotation = [&] -> RenderBlockFlow* {
+    auto findRubyAnnotation = [&] -> const RenderBlockFlow* {
         for (auto* baseCandidate = renderer.parent(); baseCandidate; baseCandidate = baseCandidate->parent()) {
             if (!baseCandidate->isInline())
                 return { };
@@ -196,7 +197,7 @@ TextBoxPainter::TextBoxPainter(const LayoutIntegration::InlineContent& inlineCon
     , m_paintRect(computePaintRect(paintOffset))
     , m_isFirstLine(m_textBox.displayBox().isFirstFormattedLine())
     , m_isCombinedText(m_renderer->layoutBox().isCombined())
-    , m_isPrinting(m_document->printing())
+    , m_isPrinting(m_renderer->documentState().printing)
     , m_haveSelection(computeHaveSelection())
 {
     ASSERT(paintInfo.phase == PaintPhase::Foreground || paintInfo.phase == PaintPhase::Selection || paintInfo.phase == PaintPhase::TextClip || paintInfo.phase == PaintPhase::EventRegion || paintInfo.phase == PaintPhase::Accessibility
@@ -228,8 +229,8 @@ void TextBoxPainter::paint()
 
     if (m_paintInfo.phase == PaintPhase::EventRegion) {
         constexpr OptionSet<HitTestRequest::Type> hitType { HitTestRequest::Type::IgnoreCSSPointerEventsProperty };
-        if (m_renderer->parent()->visibleToHitTesting(hitType))
-            m_paintInfo.eventRegionContext()->unite(FloatRoundedRect(m_paintRect), m_renderer, m_style);
+        if (protect(m_renderer->parent())->visibleToHitTesting(hitType))
+            protect(m_paintInfo.eventRegionContext())->unite(FloatRoundedRect(m_paintRect), m_renderer, m_style);
         return;
     }
 
@@ -254,9 +255,9 @@ void TextBoxPainter::paint()
     if (m_paintInfo.phase == PaintPhase::Accessibility) {
         if (glyphRotation) {
             auto transform = rotation(m_paintRect, *glyphRotation);
-            m_paintInfo.accessibilityRegionContext()->takeBounds(m_renderer, transform.mapRect(m_paintRect), textBox().lineIndex());
+            protect(m_paintInfo.accessibilityRegionContext())->takeBounds(m_renderer, transform.mapRect(m_paintRect), textBox().lineIndex());
         } else
-            m_paintInfo.accessibilityRegionContext()->takeBounds(m_renderer, m_paintRect, textBox().lineIndex());
+            protect(m_paintInfo.accessibilityRegionContext())->takeBounds(m_renderer, m_paintRect, textBox().lineIndex());
 
         return;
     }
@@ -311,7 +312,7 @@ void TextBoxPainter::paint()
             return content.lines.size() == 1 && content.boxes.size() == 2;
         }();
 
-        m_document->didPaintText(textBox().formattingContextRoot(), textBox().blockStartRelativePhysicalRect(), isOnlyTextBoxForElement);
+        m_document->didPaintText(protect(textBox().formattingContextRoot()), textBox().blockStartRelativePhysicalRect(), isOnlyTextBoxForElement);
     }
 
     if (glyphRotation) {
@@ -395,14 +396,14 @@ void TextBoxPainter::paintForegroundAndDecorations()
     auto hasHighlightDecoration = m_document->hasHighlight() && !MarkedText::collectForHighlights(m_renderer, m_selectableRange, MarkedText::PaintPhase::Decoration).isEmpty();
 
     auto hasSpellingOrGrammarDecoration = [&] {
-        auto markedTexts = MarkedText::collectForDocumentMarkers(m_renderer, m_selectableRange, MarkedText::PaintPhase::Decoration);
+        auto markedTexts = MarkedText::collectForDocumentMarkers(m_renderer, m_selectableRange, MarkedText::PaintPhase::Decoration, m_paintInfo.paintBehavior);
 
         auto hasSpellingError = markedTexts.containsIf([](auto&& markedText) {
             return markedText.type == MarkedText::Type::SpellingError;
         });
 
         if (hasSpellingError) {
-            auto spellingErrorStyle = m_renderer->spellingErrorPseudoStyle();
+            CheckedPtr spellingErrorStyle = m_renderer->spellingErrorPseudoStyle();
             if (spellingErrorStyle)
                 return !spellingErrorStyle->textDecorationLineInEffect().isNone();
         }
@@ -412,7 +413,7 @@ void TextBoxPainter::paintForegroundAndDecorations()
         });
 
         if (hasGrammarError) {
-            auto grammarErrorStyle = m_renderer->grammarErrorPseudoStyle();
+            CheckedPtr grammarErrorStyle = m_renderer->grammarErrorPseudoStyle();
             if (grammarErrorStyle)
                 return !grammarErrorStyle->textDecorationLineInEffect().isNone();
         }
@@ -456,7 +457,7 @@ void TextBoxPainter::paintForegroundAndDecorations()
         markedTexts.append({ startPosition, endPosition, MarkedText::Type::Unmarked });
 
         if (!m_isPrinting) {
-            markedTexts.appendVector(MarkedText::collectForDocumentMarkers(m_renderer, m_selectableRange, MarkedText::PaintPhase::Foreground));
+            markedTexts.appendVector(MarkedText::collectForDocumentMarkers(m_renderer, m_selectableRange, MarkedText::PaintPhase::Foreground, m_paintInfo.paintBehavior));
             markedTexts.appendVector(MarkedText::collectForHighlights(m_renderer, m_selectableRange, MarkedText::PaintPhase::Foreground));
 
             bool shouldPaintDraggedContent = !(m_paintInfo.paintBehavior.contains(PaintBehavior::ExcludeSelection));
@@ -525,11 +526,11 @@ void TextBoxPainter::paintForegroundAndDecorations()
             unsigned endOffset = markedText.endOffset;
             if (startOffset < endOffset) {
                 // Avoid measuring the text when the entire line box is selected as an optimization.
-                auto snappedPaintRect = snapRectToDevicePixelsWithWritingDirection(LayoutRect { m_paintRect }, m_document->deviceScaleFactor(), m_paintTextRun.ltr());
+                auto snappedPaintRect = snapRectToDevicePixelsWithWritingDirection(LayoutRect { m_paintRect }, m_renderer->documentState().deviceScaleFactor, m_paintTextRun.ltr());
                 if (startOffset || endOffset != m_paintTextRun.length()) {
                     LayoutRect selectionRect = { m_paintRect.x(), m_paintRect.y(), m_paintRect.width(), m_paintRect.height() };
                     fontCascade().adjustSelectionRectForText(m_renderer->canUseSimplifiedTextMeasuring(), m_paintTextRun, selectionRect, startOffset, endOffset);
-                    snappedPaintRect = snapRectToDevicePixelsWithWritingDirection(selectionRect, m_document->deviceScaleFactor(), m_paintTextRun.ltr());
+                    snappedPaintRect = snapRectToDevicePixelsWithWritingDirection(selectionRect, m_renderer->documentState().deviceScaleFactor, m_paintTextRun.ltr());
                 }
                 auto decorationPaintRect = writingMode().isHorizontal() ? FloatRect { snappedPaintRect.x(), m_paintRect.y(), snappedPaintRect.width(), snappedPaintRect.height() } : snappedPaintRect;
                 auto decorationPainter = createDecorationPainter(markedText, textDecorationSelectionClipOutRect);
@@ -584,7 +585,7 @@ void TextBoxPainter::paintBackgroundFill()
     }
 
     Vector<MarkedText> markedTexts;
-    markedTexts.appendVector(MarkedText::collectForDocumentMarkers(m_renderer, m_selectableRange, MarkedText::PaintPhase::Background));
+    markedTexts.appendVector(MarkedText::collectForDocumentMarkers(m_renderer, m_selectableRange, MarkedText::PaintPhase::Background, m_paintInfo.paintBehavior));
     markedTexts.appendVector(MarkedText::collectForHighlights(m_renderer, m_selectableRange, MarkedText::PaintPhase::Background));
 
     auto styledMarkedTexts = StyledMarkedText::subdivideAndResolve(markedTexts, m_renderer, m_isFirstLine, m_paintInfo);
@@ -603,7 +604,7 @@ void TextBoxPainter::paintBackgroundFill()
             auto selectionLogicalBottom = LineSelection::logicalBottom(lineBox);
             auto selectionMarkedTexts = Vector<MarkedText>::from(WTF::move(selectionMarkedText));
             for (auto& markedText : StyledMarkedText::subdivideAndResolve(selectionMarkedTexts, m_renderer, m_isFirstLine, m_paintInfo))
-                paintBackgroundFillForRange(markedText.startOffset, markedText.endOffset, selectionLogicalTop, selectionLogicalBottom, markedText.style.backgroundColor, BackgroundStyle::Normal);
+                paintBackgroundFillForRange(markedText.startOffset, markedText.endOffset, selectionLogicalTop, selectionLogicalBottom, markedText.style.backgroundColor, BackgroundStyle::Selection);
         }
     }
 #endif
@@ -678,7 +679,7 @@ void TextBoxPainter::paintBackgroundFillForRange(unsigned startOffset, unsigned 
     GraphicsContextStateSaver stateSaver { context };
     updateGraphicsContext(context, TextStyle { color }); // Don't draw text at all!
 
-    auto backgroundRect = snapRectToDevicePixels(backgroundRectForRange(startOffset, endOffset, logicalTop, logicalBottom), m_document->deviceScaleFactor());
+    auto backgroundRect = snapRectToDevicePixels(backgroundRectForRange(startOffset, endOffset, logicalTop, logicalBottom), m_renderer->documentState().deviceScaleFactor);
     if (!textBox().isHorizontal() && !m_isCombinedText) {
         auto glyphRotation = textBox().writingMode().isLineOverLeft() ? RotationDirection::Counterclockwise : RotationDirection::Clockwise;
         if (auto inverseRotation = rotation(m_paintRect, glyphRotation).inverse())
@@ -688,6 +689,11 @@ void TextBoxPainter::paintBackgroundFillForRange(unsigned startOffset, unsigned 
         backgroundRect.expand(-1, -1);
         backgroundRect.move(0.5, 0.5);
         context.fillRoundedRect(FloatRoundedRect { backgroundRect, CornerRadii { 2 } }, color);
+        return;
+    }
+
+    if (backgroundStyle == BackgroundStyle::Selection) {
+        fillSelectionRect(m_paintInfo, backgroundRect, color);
         return;
     }
 
@@ -808,7 +814,7 @@ void TextBoxPainter::paintForeground(const StyledMarkedText& markedText)
     if (markedText.style.textStyles.strokeWidth > 0 && markedText.endOffset < m_paintTextRun.length()) {
         LayoutRect segmentRect { m_paintRect };
         fontCascade().adjustSelectionRectForText(m_renderer->canUseSimplifiedTextMeasuring(), m_paintTextRun, segmentRect, markedText.startOffset, markedText.endOffset);
-        auto snapped = snapRectToDevicePixelsWithWritingDirection(segmentRect, m_document->deviceScaleFactor(), m_paintTextRun.ltr());
+        auto snapped = snapRectToDevicePixelsWithWritingDirection(segmentRect, m_renderer->documentState().deviceScaleFactor, m_paintTextRun.ltr());
         static constexpr float overflowSlack = 4096;
         bool ltr = m_paintTextRun.ltr();
         FloatRect clipRect;
@@ -832,7 +838,7 @@ void TextBoxPainter::paintForeground(const StyledMarkedText& markedText)
 
 bool TextBoxPainter::paintForegroundForShapeRange(TextPainter& textPainter)
 {
-    ASSERT(m_document->settings().textShapingAcrossInlineBoxes());
+    ASSERT(m_renderer->pageSettings().textShapingAcrossInlineBoxes);
     ASSERT(m_textBox.direction() == TextDirection::RTL);
 
     auto& context = m_paintInfo.context();
@@ -893,7 +899,7 @@ TextDecorationPainter TextBoxPainter::createDecorationPainter(const StyledMarked
         fontCascade(),
         markedText.style.textShadow,
         (!markedText.style.textShadow.isNone() && !m_style->appleColorFilter().isNone()) ? m_style->appleColorFilter() : Style::AppleColorFilter::none(),
-        m_document->printing(),
+        m_renderer->documentState().printing,
         writingMode()
     };
 }
@@ -978,7 +984,7 @@ void TextBoxPainter::collectDecoratingBoxesForBackgroundPainting(DecoratingBoxLi
         CheckedRef rootStyle = decoratingBoxStyleForInlineBox(*parentInlineBox, m_isFirstLine);
         decoratingBoxList.append({ parentInlineBox, rootStyle, overrideDecorationStyle, textBoxLocation, decorationWidth });
         // The highlight overlay's decoration layers over the originating box's own decoration rather than replacing it.
-        auto rootDecorationStyle = TextDecorationPainter::stylesForRenderer(parentInlineBox->renderer(), rootStyle->textDecorationLineInEffect(), m_isFirstLine);
+        auto rootDecorationStyle = TextDecorationPainter::stylesForRenderer(protect(parentInlineBox->renderer()), rootStyle->textDecorationLineInEffect(), m_isFirstLine);
         if (!rootStyle->textDecorationLineInEffect().isNone() && overrideDecorationStyle != rootDecorationStyle)
             decoratingBoxList.append({ parentInlineBox, rootStyle, rootDecorationStyle, textBoxLocation, decorationWidth });
         return;
@@ -992,7 +998,7 @@ void TextBoxPainter::collectDecoratingBoxesForBackgroundPainting(DecoratingBoxLi
 
     auto appendIfIsDecoratingBoxForBackground = [&](auto& inlineBox) {
         CheckedRef style = decoratingBoxStyleForInlineBox(*inlineBox, m_isFirstLine);
-        auto computedDecorationStyle = TextDecorationPainter::stylesForRenderer(inlineBox->renderer(), style->textDecorationLineInEffect(), m_isFirstLine);
+        auto computedDecorationStyle = TextDecorationPainter::stylesForRenderer(protect(inlineBox->renderer()), style->textDecorationLineInEffect(), m_isFirstLine);
         auto isParentInlineBox = &inlineBox == &parentInlineBox;
 
         if (inlineBox->isRubyBase()) {
@@ -1008,7 +1014,7 @@ void TextBoxPainter::collectDecoratingBoxesForBackgroundPainting(DecoratingBoxLi
         // Normally text box top is aligned with the parent inline box top (i.e. textBox->logicalTop() == parentInlineBox->logicalTop()) but when inline box sides are trimmed (see: text-box property)
         // inline box gets an offset while text box does not.
         if (&inlineBox->renderer() != &parentInlineBox->renderer()) {
-            auto decoratingBoxContentBoxTop = inlineBox->logicalTop() + (!inlineBox->isRootInlineBox() ? inlineBox->renderer().borderAndPaddingBefore() : LayoutUnit(0_lu));
+            auto decoratingBoxContentBoxTop = inlineBox->logicalTop() + (!inlineBox->isRootInlineBox() ? protect(inlineBox->renderer())->borderAndPaddingBefore() : LayoutUnit(0_lu));
             SUPPRESS_MEMORY_UNSAFE_CAST auto parentInlineBoxContentBoxTop = parentInlineBox->logicalTop() + (!parentInlineBox->isRootInlineBox() ? parentInlineBox->renderer().borderAndPaddingBefore() : LayoutUnit(0_lu));
             decoratingBoxLocation.moveBy(FloatPoint { 0.f, decoratingBoxContentBoxTop - parentInlineBoxContentBoxTop + textBoxEdgeAdjustmentForUnderline(parentInlineBox->style()) });
         } else
@@ -1167,7 +1173,7 @@ void TextBoxPainter::paintBackgroundDecorations(TextDecorationPainter& decoratio
             // so the per-line slots in textDecorationStyles all carry the same value. We pick whichever line
             // we're about to draw just so we have a populated slot to read; the others would do.
             auto& thicknessDecoration = computedTextDecorationType.hasUnderline() ? decoratingBox.textDecorationStyles.underline : computedTextDecorationType.hasOverline() ? decoratingBox.textDecorationStyles.overline : decoratingBox.textDecorationStyles.linethrough;
-            auto textDecorationThickness = resolveTextDecorationThicknessForPaintingBox(thicknessDecoration.thickness, decoratingBox.style.get(), m_document->deviceScaleFactor());
+            auto textDecorationThickness = resolveTextDecorationThicknessForPaintingBox(thicknessDecoration.thickness, decoratingBox.style.get(), m_renderer->documentState().deviceScaleFactor);
             auto underlineOffset = [&] {
                 if (!computedTextDecorationType.hasUnderline())
                     return 0.f;
@@ -1175,7 +1181,7 @@ void TextBoxPainter::paintBackgroundDecorations(TextDecorationPainter& decoratio
                 auto wavyOffset = decoratingBox.textDecorationStyles.underline.decorationStyle == TextDecorationStyle::Wavy ? wavyOffsetFromDecoration() : 0.f;
                 return baseOffset + wavyOffset;
             };
-            auto autoTextDecorationThickness = computedAutoTextDecorationThickness(decoratingBox.style.get(), m_document->deviceScaleFactor());
+            auto autoTextDecorationThickness = computedAutoTextDecorationThickness(decoratingBox.style.get(), m_renderer->documentState().deviceScaleFactor);
             auto overlineOffset = [&] {
                 if (!computedTextDecorationType.hasOverline())
                     return 0.f;
@@ -1199,7 +1205,7 @@ void TextBoxPainter::paintBackgroundDecorations(TextDecorationPainter& decoratio
             };
         };
 
-        decorationPainter.paintBackgroundDecorations(m_style, textRun, computedBackgroundDecorationGeometry(), computedTextDecorationType, decoratingBox.textDecorationStyles, m_document->deviceScaleFactor());
+        decorationPainter.paintBackgroundDecorations(m_style, textRun, computedBackgroundDecorationGeometry(), computedTextDecorationType, decoratingBox.textDecorationStyles, m_renderer->documentState().deviceScaleFactor);
     }
 
     if (m_isCombinedText)
@@ -1220,7 +1226,7 @@ void TextBoxPainter::collectDecoratingBoxesForForegroundPainting(DecoratingBoxLi
         CheckedRef rootStyle = decoratingBoxStyleForInlineBox(*parentInlineBox, m_isFirstLine);
         decoratingBoxList.append({ parentInlineBox, rootStyle, overrideDecorationStyle, textBoxLocation, decorationWidth });
         // The highlight overlay's decoration layers over the originating box's own decoration rather than replacing it.
-        auto rootDecorationStyle = TextDecorationPainter::stylesForRenderer(parentInlineBox->renderer(), rootStyle->textDecorationLineInEffect(), m_isFirstLine);
+        auto rootDecorationStyle = TextDecorationPainter::stylesForRenderer(protect(parentInlineBox->renderer()), rootStyle->textDecorationLineInEffect(), m_isFirstLine);
         if (!rootStyle->textDecorationLineInEffect().isNone() && overrideDecorationStyle != rootDecorationStyle)
             decoratingBoxList.append({ parentInlineBox, rootStyle, rootDecorationStyle, textBoxLocation, decorationWidth });
         return;
@@ -1228,7 +1234,7 @@ void TextBoxPainter::collectDecoratingBoxesForForegroundPainting(DecoratingBoxLi
 
     auto appendIfIsDecoratingBoxForForeground = [&](auto& inlineBox) {
         CheckedRef style = decoratingBoxStyleForInlineBox(*inlineBox, m_isFirstLine);
-        auto computedDecorationStyle = TextDecorationPainter::stylesForRenderer(inlineBox->renderer(), style->textDecorationLineInEffect(), m_isFirstLine);
+        auto computedDecorationStyle = TextDecorationPainter::stylesForRenderer(protect(inlineBox->renderer()), style->textDecorationLineInEffect(), m_isFirstLine);
         auto isParentInlineBox = &inlineBox == &parentInlineBox;
 
         if (!isDecoratingBoxForForeground(*inlineBox, style) && (!isParentInlineBox || overrideDecorationStyle == computedDecorationStyle))
@@ -1238,8 +1244,8 @@ void TextBoxPainter::collectDecoratingBoxesForForegroundPainting(DecoratingBoxLi
         // font metrics), so we only carry the inter-box vertical offset, not textBoxEdgeAdjustmentForUnderline.
         auto decoratingBoxLocation = textBoxLocation;
         if (&inlineBox->renderer() != &parentInlineBox->renderer()) {
-            auto decoratingBoxContentBoxTop = inlineBox->logicalTop() + (!inlineBox->isRootInlineBox() ? inlineBox->renderer().borderAndPaddingBefore() : 0_lu);
-            auto parentInlineBoxContentBoxTop = parentInlineBox->logicalTop() + (!parentInlineBox->isRootInlineBox() ? parentInlineBox->renderer().borderAndPaddingBefore() : 0_lu);
+            auto decoratingBoxContentBoxTop = inlineBox->logicalTop() + (!inlineBox->isRootInlineBox() ? protect(inlineBox->renderer())->borderAndPaddingBefore() : 0_lu);
+            auto parentInlineBoxContentBoxTop = parentInlineBox->logicalTop() + (!parentInlineBox->isRootInlineBox() ? protect(parentInlineBox->renderer())->borderAndPaddingBefore() : 0_lu);
             decoratingBoxLocation.moveBy(FloatPoint { 0.f, decoratingBoxContentBoxTop - parentInlineBoxContentBoxTop });
         }
 
@@ -1269,7 +1275,7 @@ void TextBoxPainter::paintForegroundDecorations(TextDecorationPainter& decoratio
     if (m_isCombinedText)
         m_paintInfo.context().concatCTM(rotation(m_paintRect, RotationDirection::Clockwise));
 
-    auto deviceScaleFactor = m_document->deviceScaleFactor();
+    auto deviceScaleFactor = m_renderer->documentState().deviceScaleFactor;
     for (auto& decoratingBox : decoratingBoxList | std::views::reverse) {
         if (!Paint::computedTextDecorationType(decoratingBox.style.get(), decoratingBox.textDecorationStyles).hasLineThrough())
             continue;
@@ -1434,7 +1440,7 @@ void TextBoxPainter::fillCompositionUnderline(float start, float width, const Co
     // If we're the only box in the path, then we fallback to unconditionally drawing rounded edges.
     // If not, we flatten out the right, left, or both edges depending on whether we're at the start, end, or middle of a path, respectively.
     auto fragmentLocation = textBoxFragmentLocationWithinLayoutBox(m_textBox);
-    auto deviceScaleFactor = m_document->deviceScaleFactor();
+    auto deviceScaleFactor = m_renderer->documentState().deviceScaleFactor;
     if (fragmentLocation.containsAll({ TextBoxFragmentLocationWithinLayoutBox::First, TextBoxFragmentLocationWithinLayoutBox::Last }))
         context.fillRoundedRect(FloatRoundedRect { rect, radii }, underlineColor);
     else if (fragmentLocation == TextBoxFragmentLocationWithinLayoutBox::First)
@@ -1534,16 +1540,16 @@ static void removeMarkersPaintedByTextDecorationPainter(const RenderText& render
 {
     // SpellingError marked text that is styled via ::spelling-error is removed from being painted here and it is painted as regular text-decoration at TextDecorationPainter,
     // unless its text-decoration-line is spelling-error itself. In the latter case we should paint decoration with our native spelling error markers.
-    auto spellingErrorPseudoStyle = renderer.spellingErrorPseudoStyle();
+    CheckedPtr spellingErrorPseudoStyle = renderer.spellingErrorPseudoStyle();
     if (spellingErrorPseudoStyle && !spellingErrorPseudoStyle->textDecorationLineInEffect().isSpellingError()) {
         markedTexts.removeAllMatching([](auto&& markedText) {
             return markedText.type == MarkedText::Type::SpellingError;
         });
     }
 
-    // GrammarError marked text that is styled via ::grammar-error is removed from being painted here and it is painted as regular text-decoration at TextDecorationPainter
-    auto grammarErrorPseudoStyle = renderer.grammarErrorPseudoStyle();
-    if (grammarErrorPseudoStyle && !grammarErrorPseudoStyle->textDecorationLineInEffect().isNone()) {
+    // Same for GrammarError marked text styled via ::grammar-error, unless its text-decoration-line is grammar-error itself.
+    CheckedPtr grammarErrorPseudoStyle = renderer.grammarErrorPseudoStyle();
+    if (grammarErrorPseudoStyle && !grammarErrorPseudoStyle->textDecorationLineInEffect().isGrammarError()) {
         markedTexts.removeAllMatching([](auto&& markedText) {
             return markedText.type == MarkedText::Type::GrammarError;
         });
@@ -1569,7 +1575,7 @@ void TextBoxPainter::paintPlatformDocumentMarkers()
     if (m_paintInfo.paintBehavior.contains(PaintBehavior::Snapshotting) && !m_paintInfo.paintBehavior.contains(PaintBehavior::IncludeDocumentMarkers))
         return;
 
-    auto markedTexts = MarkedText::collectForDocumentMarkers(m_renderer, m_selectableRange, MarkedText::PaintPhase::Decoration);
+    auto markedTexts = MarkedText::collectForDocumentMarkers(m_renderer, m_selectableRange, MarkedText::PaintPhase::Decoration, m_paintInfo.paintBehavior);
     // We want to paint text-decoration-line: spelling-error and grammar-error the same way we natively paint text marked with spelling errors
     auto textDecorationLineSpellingErrorAsMarkedText = markedTextForTextDecorationLineSpellingError(m_renderer);
     auto textDecorationLineGrammarErrorAsMarkedText = markedTextForTextDecorationLineGrammarError(m_renderer);
@@ -1660,7 +1666,7 @@ static void drawWritingToolsUnderline(GraphicsContext& context, const FloatRect&
 void TextBoxPainter::paintPlatformDocumentMarker(const MarkedText& markedText)
 {
     // Never print document markers (rdar://5327887)
-    if (m_document->printing())
+    if (m_renderer->documentState().printing)
         return;
 
     auto bounds = calculateDocumentMarkerBounds(makeIterator(), markedText);
@@ -1726,7 +1732,7 @@ FloatRect TextBoxPainter::computePaintRect(const LayoutPoint& paintOffset)
     boxOrigin.moveBy(localPaintOffset);
     if (writingMode().isVertical()) {
         // This is required by the CTM rotation we do for vertical content.
-        boxOrigin.setX(roundToDevicePixel(LayoutUnit { boxOrigin.x() }, m_document->deviceScaleFactor()));
+        boxOrigin.setX(roundToDevicePixel(LayoutUnit { boxOrigin.x() }, m_renderer->documentState().deviceScaleFactor));
     }
     return { boxOrigin, FloatSize(m_logicalRect.width(), m_logicalRect.height()) };
 }
@@ -1768,7 +1774,7 @@ FloatPoint TextBoxPainter::textOriginFromPaintRect(const FloatRect& paintRect) c
     auto ascent = m_style->metricsOfPrimaryFont().ascent();
     if (writingMode().isVertical()) {
         // FIXME: This is required by the CTM rotation logic. We should eventually (re)move it though.
-        ascent = roundToDevicePixel(LayoutUnit { ascent }, m_document->deviceScaleFactor());
+        ascent = roundToDevicePixel(LayoutUnit { ascent }, m_renderer->documentState().deviceScaleFactor);
     }
 
     auto textOrigin = FloatPoint { paintRect.x(), paintRect.y() + ascent };
@@ -1782,9 +1788,9 @@ FloatPoint TextBoxPainter::textOriginFromPaintRect(const FloatRect& paintRect) c
     }
 
     if (writingMode().isHorizontal())
-        textOrigin.setY(roundToDevicePixel(LayoutUnit { textOrigin.y() }, m_document->deviceScaleFactor()));
+        textOrigin.setY(roundToDevicePixel(LayoutUnit { textOrigin.y() }, m_renderer->documentState().deviceScaleFactor));
     else
-        textOrigin.setX(roundToDevicePixel(LayoutUnit { textOrigin.x() }, m_document->deviceScaleFactor()));
+        textOrigin.setX(roundToDevicePixel(LayoutUnit { textOrigin.x() }, m_renderer->documentState().deviceScaleFactor));
 
     return textOrigin;
 }

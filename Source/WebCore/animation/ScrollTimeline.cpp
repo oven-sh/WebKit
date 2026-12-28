@@ -332,7 +332,7 @@ void ScrollTimeline::cacheCurrentTime()
 
 void ScrollTimeline::sourceMetricsDidChange()
 {
-    for (auto& animation : m_animations)
+    for (Ref animation : m_animations)
         animation->progressBasedTimelineSourceDidChangeMetrics();
 #if ENABLE(THREADED_ANIMATIONS)
     if (m_acceleratedRepresentation)
@@ -482,6 +482,10 @@ bool ScrollTimeline::canBeAccelerated() const
         return false;
 
     ASSERT(renderer->document().settings().threadedScrollDrivenAnimationsEnabled());
+
+    auto data = computeTimelineData();
+    if (!(data.rangeEnd - data.rangeStart))
+        return false;
 
     CheckedPtr sourceScrollableArea = scrollableAreaForSourceRenderer(renderer, protect(renderer->document()));
     return sourceScrollableArea && !!sourceScrollableArea->scrollingNodeID();

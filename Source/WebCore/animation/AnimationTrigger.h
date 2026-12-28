@@ -25,29 +25,39 @@
 
 #pragma once
 
-#include <WebCore/AnimationTimeline.h>
-#include <WebCore/AnimationTriggerBehavior.h>
-#include <WebCore/AnimationTriggerOptions.h>
-#include <wtf/Ref.h>
+#include <WebCore/AnimationTriggerAction.h>
+#include <WebCore/ExceptionOr.h>
+#include <wtf/RefCountedAndCanMakeWeakPtr.h>
+#include <wtf/WeakHashMap.h>
 
 namespace WebCore {
 
-class AnimationTrigger : public RefCounted<AnimationTrigger> {
+class WeakPtrImplWithEventTargetData;
+class WebAnimation;
 
+enum class AnimationTriggerTransition : bool { Activation, Deactivation };
+
+// https://github.com/w3c/csswg-drafts/pull/14044
+class AnimationTrigger : public RefCountedAndCanMakeWeakPtr<AnimationTrigger> {
 public:
-    static Ref<AnimationTrigger> create(Document&, AnimationTriggerOptions&&);
+    virtual ~AnimationTrigger();
 
-    void setTimeline(Ref<AnimationTimeline>&& timeline) { m_timeline = WTF::move(timeline); }
-    AnimationTimeline& timeline() const { return m_timeline.get(); }
+    ExceptionOr<void> addAnimation(WebAnimation&, AnimationTriggerAction activateAction, AnimationTriggerAction deactivateAction);
+    void removeAnimation(WebAnimation&);
+    Vector<Ref<WebAnimation>> getAnimations() const;
 
-    void setBehavior(AnimationTriggerBehavior behavior) { m_behavior = behavior; }
-    AnimationTriggerBehavior behavior() const { return m_behavior; }
+    void animationWasAttached(WebAnimation&);
+    void animationWasDetached(WebAnimation&);
+    Vector<Ref<WebAnimation>> animations() const;
 
-private:
-    explicit AnimationTrigger(Ref<AnimationTimeline>&&, std::optional<AnimationTriggerBehavior>);
+    virtual bool isTimelineTrigger() const { return false; }
 
-    Ref<AnimationTimeline> m_timeline;
-    AnimationTriggerBehavior m_behavior { AnimationTriggerBehavior::Once };
+protected:
+    AnimationTrigger() = default;
+
+    enum class State : uint8_t { Pending, Active, Inactive };
+
+    WeakHashMap<WebAnimation, State, WeakPtrImplWithEventTargetData> m_animations;
 };
 
 } // namespace WebCore

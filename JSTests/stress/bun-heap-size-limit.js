@@ -12,7 +12,10 @@ function fill(make) {
         if (kept.length > 5e6)
             throw new Error("the limit was not reached");
     }
-    return kept.length;
+    // A pending compilation of this loop holds the array.
+    const count = kept.length;
+    kept.length = 0;
+    return count;
 }
 
 fill(i => ({ i }));

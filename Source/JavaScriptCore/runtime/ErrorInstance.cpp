@@ -50,7 +50,7 @@ JSC_DEFINE_CUSTOM_GETTER(errorInstanceMaterializingStackGetter, (JSGlobalObject*
     VM& vm = globalObject->vm();
     auto* errorInstance = uncheckedDowncast<ErrorInstance>(JSValue::decode(thisValue));
     errorInstance->materializeErrorInfoIfNeeded(vm);
-    return JSValue::encode(errorInstance->getDirect(vm, vm.propertyNames->stack));
+    return JSValue::encode(errorInstance->getDirect(vm, Identifiers::stackAtom()));
 }
 
 unsigned ErrorInstance::inlineCapacityOfStructures()
@@ -82,7 +82,7 @@ ErrorInstance::ErrorInstance(VM& vm, Structure* structure, ErrorType errorType)
 {
 }
 
-ErrorInstance* ErrorInstance::create(JSGlobalObject* globalObject, String&& message, ErrorType errorType, LineColumn lineColumn, String&& sourceURL, String&& stackString, String&& cause)
+ErrorInstance* ErrorInstance::create(JSGlobalObject* globalObject, RefPtr<StringImpl>&& message, ErrorType errorType, LineColumn lineColumn, RefPtr<StringImpl>&& sourceURL, RefPtr<StringImpl>&& stackString, RefPtr<StringImpl>&& cause)
 {
     VM& vm = globalObject->vm();
     Structure* structure = globalObject->errorStructure(errorType);
@@ -96,22 +96,22 @@ ErrorInstance* ErrorInstance::create(JSGlobalObject* globalObject, Structure* st
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    String messageString = message.isUndefined() ? String() : message.toWTFString(globalObject);
+    RefPtr<StringImpl> messageString = message.isUndefined() ? nullptr : message.toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     JSValue cause;
     if (options.isObject()) {
         // Since `throw undefined;` is valid, we need to distinguish the case where `cause` is an explicit undefined.
-        cause = asObject(options)->getIfPropertyExists(globalObject, vm.propertyNames->cause);
+        cause = asObject(options)->getIfPropertyExists(globalObject, Identifiers::causeAtom());
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
 
     return create(vm, structure, messageString, cause, appender, type, errorType, useCurrentFrame, subclassCaller);
 }
 
-String appendSourceToErrorMessage(CodeBlock* codeBlock, BytecodeIndex bytecodeIndex, const String& message, RuntimeType type, ErrorInstance::SourceAppender appender)
+RefPtr<StringImpl> appendSourceToErrorMessage(CodeBlock* codeBlock, BytecodeIndex bytecodeIndex, StringImpl* message, RuntimeType type, ErrorInstance::SourceAppender appender)
 {
-    if (!codeBlock->hasExpressionInfo() || message.isNull())
+    if (!codeBlock->hasExpressionInfo() || !message)
         return message;
 
 #if USE(BUN_JSC_ADDITIONS)
@@ -159,7 +159,7 @@ void ErrorInstance::setStackFrames(VM& vm, WTF::Vector<StackFrame>&& stackFrames
     m_returnAddresses = nullptr;
     // A collection may already have formatted the frames these replace.
     if (m_rareData)
-        m_rareData->stackString = String();
+        m_rareData->stackString = nullptr;
     m_hasErrorInfo = false;
 #if USE(BUN_JSC_ADDITIONS)
     m_stackStringIsFramesOnly = false;
@@ -184,7 +184,7 @@ bool ErrorInstance::tryReplaceStackTraceByFramesBelow(VM& vm, JSCell* caller, un
         m_stackTrace = nullptr;
         m_returnAddresses = returnAddresses;
         if (m_rareData)
-            m_rareData->stackString = String();
+            m_rareData->stackString = nullptr;
         m_hasErrorInfo = false;
         m_stackStringIsFramesOnly = false;
     }
@@ -208,7 +208,7 @@ size_t ErrorInstance::stackTraceMemorySize() const
         return size;
     if (m_rareData->capturedStackTrace)
         size += m_rareData->capturedStackTrace->sizeInBytes();
-    if (auto* string = m_rareData->stackString.impl())
+    if (auto* string = m_rareData->stackString.get())
         size += string->sizeInBytes();
     return size;
 }
@@ -270,8 +270,8 @@ size_t ErrorInstance::estimatedSize(JSCell* cell, VM& vm)
     if (errorInstance->m_returnAddresses)
         size += errorInstance->m_returnAddresses->sizeInBytes();
 #endif
-    if (errorInstance->m_rareData && !errorInstance->m_rareData->stackString.isEmpty())
-        size += errorInstance->m_rareData->stackString.impl()->costDuringGC();
+    if (errorInstance->m_rareData && !isEmpty(errorInstance->m_rareData->stackString))
+        size += errorInstance->m_rareData->stackString->costDuringGC();
 
     return Base::estimatedSize(cell, vm) + size;
 }
@@ -344,7 +344,7 @@ void ErrorInstance::captureStackTrace(VM& vm, JSGlobalObject* globalObject, size
     reportStackTraceMemory(vm);
 }
 
-void ErrorInstance::finishCreation(VM& vm, const String& message, JSValue cause, SourceAppender appender, RuntimeType type, bool useCurrentFrame, JSCell* subclassCaller)
+void ErrorInstance::finishCreation(VM& vm, StringImpl* message, JSValue cause, SourceAppender appender, RuntimeType type, bool useCurrentFrame, JSCell* subclassCaller)
 {
     Base::Base::finishCreation(vm);
     ASSERT(inherits(info()));
@@ -363,7 +363,7 @@ void ErrorInstance::finishCreation(VM& vm, const String& message, JSValue cause,
     }
     vm.writeBarrier(this);
 
-    String messageWithSource = message;
+    RefPtr<StringImpl> messageWithSource = message;
 
     if (((m_stackTrace && !m_stackTrace->isEmpty()) || m_returnAddresses) && hasSourceAppender()) {
         auto [codeBlock, bytecodeIndex] = getBytecodeIndex(vm, vm.topCallFrame);
@@ -375,7 +375,7 @@ void ErrorInstance::finishCreation(VM& vm, const String& message, JSValue cause,
             messageWithSource = appendSourceToErrorMessage(codeBlock, bytecodeIndex, message, type, appender);
         }
 #if ENABLE(AOT)
-        else if (String quoted = AOT::failedExpressionSource(vm); !quoted.isNull() && !message.isNull()) {
+        else if (String quoted = AOT::failedExpressionSource(vm); !quoted.isNull() && message) {
             ErrorInstance::SourceAppender appender = sourceAppender();
             clearSourceAppender();
             RuntimeType type = runtimeTypeForCause();
@@ -385,17 +385,17 @@ void ErrorInstance::finishCreation(VM& vm, const String& message, JSValue cause,
 #endif
     }
 
-    if (!messageWithSource.isNull())
-        putDirect(vm, vm.propertyNames->message, jsString(vm, WTF::move(messageWithSource)), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    if (messageWithSource)
+        putDirect(vm, Identifiers::messageAtom(), jsString(vm, WTF::move(messageWithSource)), static_cast<unsigned>(PropertyAttribute::DontEnum));
 
     if (!cause.isEmpty())
-        putDirect(vm, vm.propertyNames->cause, cause, static_cast<unsigned>(PropertyAttribute::DontEnum));
+        putDirect(vm, Identifiers::causeAtom(), cause, static_cast<unsigned>(PropertyAttribute::DontEnum));
 
     if (isLongStackTrace(m_stackTrace)) [[unlikely]]
         reportStackTraceMemory(vm);
 }
 
-void ErrorInstance::finishCreation(VM& vm, const String& message, JSValue cause, JSCell* owner, CallLinkInfo* callLinkInfo)
+void ErrorInstance::finishCreation(VM& vm, StringImpl* message, JSValue cause, JSCell* owner, CallLinkInfo* callLinkInfo)
 {
     Base::Base::finishCreation(vm);
     ASSERT(inherits(info()));
@@ -406,17 +406,17 @@ void ErrorInstance::finishCreation(VM& vm, const String& message, JSValue cause,
         m_stackTrace = WTF::move(stackTrace);
     }
     vm.writeBarrier(this);
-    if (!message.isNull())
-        putDirect(vm, vm.propertyNames->message, jsString(vm, message), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    if (message)
+        putDirect(vm, Identifiers::messageAtom(), jsString(vm, message), static_cast<unsigned>(PropertyAttribute::DontEnum));
 
     if (!cause.isEmpty())
-        putDirect(vm, vm.propertyNames->cause, cause, static_cast<unsigned>(PropertyAttribute::DontEnum));
+        putDirect(vm, Identifiers::causeAtom(), cause, static_cast<unsigned>(PropertyAttribute::DontEnum));
 
     if (isLongStackTrace(m_stackTrace)) [[unlikely]]
         reportStackTraceMemory(vm);
 }
 
-void ErrorInstance::finishCreation(VM& vm, String&& message, LineColumn lineColumn, String&& sourceURL, String&& stackString, String&& cause)
+void ErrorInstance::finishCreation(VM& vm, RefPtr<StringImpl>&& message, LineColumn lineColumn, RefPtr<StringImpl>&& sourceURL, RefPtr<StringImpl>&& stackString, RefPtr<StringImpl>&& cause)
 {
     Base::Base::finishCreation(vm);
     ASSERT(inherits(info()));
@@ -429,12 +429,12 @@ void ErrorInstance::finishCreation(VM& vm, String&& message, LineColumn lineColu
         Locker locker { cellLock() };
         rareData.stackString = WTF::move(stackString);
     }
-    m_hasErrorInfo = !rareData.stackString.isNull();
+    m_hasErrorInfo = !!rareData.stackString;
 
-    if (!message.isNull())
-        putDirect(vm, vm.propertyNames->message, jsString(vm, WTF::move(message)), static_cast<unsigned>(PropertyAttribute::DontEnum));
-    if (!cause.isNull())
-        putDirect(vm, vm.propertyNames->cause, jsString(vm, WTF::move(cause)), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    if (message)
+        putDirect(vm, Identifiers::messageAtom(), jsString(vm, WTF::move(message)), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    if (cause)
+        putDirect(vm, Identifiers::causeAtom(), jsString(vm, WTF::move(cause)), static_cast<unsigned>(PropertyAttribute::DontEnum));
 
     reportStackTraceMemory(vm);
 }
@@ -457,7 +457,7 @@ void ErrorInstance::finishCreationForEmbedderError(VM& vm)
         reportStackTraceMemory(vm);
 }
 
-void ErrorInstance::setErrorInfoForEmbedderError(LineColumn lineColumn, String&& sourceURL, String&& stackString)
+void ErrorInstance::setErrorInfoForEmbedderError(LineColumn lineColumn, RefPtr<StringImpl>&& sourceURL, RefPtr<StringImpl>&& stackString)
 {
     VM& vm = this->vm();
     ASSERT(!m_errorInfoMaterialized);
@@ -472,7 +472,7 @@ void ErrorInstance::setErrorInfoForEmbedderError(LineColumn lineColumn, String&&
     rareData.lineColumn = lineColumn;
     rareData.sourceURL = WTF::move(sourceURL);
     rareData.stackString = WTF::move(stackString);
-    m_hasErrorInfo = !rareData.stackString.isNull();
+    m_hasErrorInfo = !!rareData.stackString;
 #if USE(BUN_JSC_ADDITIONS)
     m_stackStringIsFramesOnly = false;
 #endif
@@ -482,14 +482,14 @@ void ErrorInstance::setErrorInfoForEmbedderError(LineColumn lineColumn, String&&
 // Based on ErrorPrototype's errorProtoFuncToString(), but is modified to
 // have no observable side effects to the user (i.e. does not call proxies,
 // and getters).
-String ErrorInstance::sanitizedMessageString(JSGlobalObject* globalObject)
+RefPtr<StringImpl> ErrorInstance::sanitizedMessageString(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Integrity::auditStructureID(structureID());
 
     JSValue messageValue;
-    auto messagePropertName = vm.propertyNames->message;
+    auto messagePropertName = Identifiers::messageAtom();
     if (structure()->hasAnyKindOfGetterSetterProperties()) [[unlikely]] {
         // A custom value is a message that the engine makes when it is first read. An inquiry may not make it.
         PropertySlot deferredSlot(this, PropertySlot::InternalMethodType::GetOwnProperty);
@@ -508,14 +508,14 @@ String ErrorInstance::sanitizedMessageString(JSGlobalObject* globalObject)
     RELEASE_AND_RETURN(scope, messageValue.toWTFString(globalObject));
 }
 
-String ErrorInstance::sanitizedNameString(JSGlobalObject* globalObject)
+RefPtr<StringImpl> ErrorInstance::sanitizedNameString(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Integrity::auditStructureID(structureID());
 
     JSValue nameValue;
-    auto namePropertName = vm.propertyNames->name;
+    auto namePropertName = Identifiers::nameAtom();
 
     JSValue currentObj = this;
     unsigned prototypeDepth = 0;
@@ -540,34 +540,34 @@ String ErrorInstance::sanitizedNameString(JSGlobalObject* globalObject)
     RELEASE_AND_RETURN(scope, nameValue.toWTFString(globalObject));
 }
 
-String ErrorInstance::sanitizedToString(JSGlobalObject* globalObject)
+RefPtr<StringImpl> ErrorInstance::sanitizedToString(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Integrity::auditStructureID(structureID());
 
-    String nameString = sanitizedNameString(globalObject);
-    RETURN_IF_EXCEPTION(scope, String());
+    RefPtr<StringImpl> nameString = sanitizedNameString(globalObject);
+    RETURN_IF_EXCEPTION(scope, nullptr);
 
-    String messageString = sanitizedMessageString(globalObject);
-    RETURN_IF_EXCEPTION(scope, String());
+    RefPtr<StringImpl> messageString = sanitizedMessageString(globalObject);
+    RETURN_IF_EXCEPTION(scope, nullptr);
 
-    return makeString(nameString, nameString.isEmpty() || messageString.isEmpty() ? ""_s : ": "_s, messageString);
+    return makeString(nameString, isEmpty(nameString) || isEmpty(messageString) ? ""_s : ": "_s, messageString).releaseImpl();
 }
 
-String ErrorInstance::tryGetMessageForDebugging()
+RefPtr<StringImpl> ErrorInstance::tryGetMessageForDebugging()
 {
     VM& vm = this->vm();
 
     JSValue messageValue;
-    auto messagePropertName = vm.propertyNames->message;
+    auto messagePropertName = Identifiers::messageAtom();
     PropertySlot messageSlot(this, PropertySlot::InternalMethodType::VMInquiry, &vm);
     if (JSObject::getOwnNonIndexPropertySlot(vm, structure(), messagePropertName, messageSlot))
         messageValue = messageSlot.getPureResult();
 
     if (JSString* string = dynamicDowncast<JSString>(messageValue))
-        return string->tryGetValue();
-    return emptyString();
+        return RefPtr<StringImpl> { string->tryGetValue() };
+    return StringImpl::empty();
 }
 
 #if USE(BUN_JSC_ADDITIONS)
@@ -607,7 +607,7 @@ static JSValue substituteForDeadReceiver(VM& vm, const StackFrame& frame)
     if (receiver.isHeapBigInt())
         return vm.heapBigIntConstantZero.get();
     if (receiver.isSymbol()) {
-        Symbol* symbol = vm.symbolImplToSymbolMap.get(static_cast<SymbolImpl*>(vm.propertyNames->iteratorSymbol.impl()));
+        Symbol* symbol = vm.symbolImplToSymbolMap.get(static_cast<SymbolImpl*>(Identifiers::iteratorSymbol().impl()));
         return symbol && vm.heap.isMarked(symbol) ? JSValue(symbol) : JSValue();
     }
     auto isNamedByConstructor = [](JSObject* object) {
@@ -617,7 +617,7 @@ static JSValue substituteForDeadReceiver(VM& vm, const StackFrame& frame)
     JSObject* object = receiver.getObject();
     if (!isNamedByConstructor(object))
         return { };
-    for (auto* name : { vm.propertyNames->constructor.impl(), vm.propertyNames->toStringTagSymbol.impl() }) {
+    for (auto* name : { Identifiers::constructorAtom().impl(), Identifiers::toStringTagSymbol().impl() }) {
         if (isValidOffset(object->structure()->getConcurrently(name)))
             return { };
     }
@@ -658,7 +658,7 @@ void ErrorInstance::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope)
     // materialize it into strings while it is still readable.
     if (m_rareData && m_rareData->capturedStackTrace && hasUnmarkedFrame(vm, this, *m_rareData->capturedStackTrace)) {
         DeferGCForAWhile deferGC(vm);
-        String stackString = Interpreter::stackTraceAsString(vm, *m_rareData->capturedStackTrace);
+        RefPtr<StringImpl> stackString = Interpreter::stackTraceAsString(vm, *m_rareData->capturedStackTrace).releaseImpl();
         Locker locker { cellLock() };
         m_rareData->stackString = WTF::move(stackString);
         m_rareData->capturedStackTrace->clear();
@@ -688,17 +688,19 @@ void ErrorInstance::computeErrorInfo(VM& vm, bool allocationAllowed)
     if (m_stackTrace && !m_stackTrace->isEmpty()) {
         auto& fn = vm.onComputeErrorInfo();
         RareData& rareData = ensureRareData();
-        WTF::String stackString;
+        RefPtr<StringImpl> stackString;
         if (fn) {
             if (!m_stackPropertyProvidedByCapturedStackTrace) {
                 // Possibly the end of a collection: the hook formats the frames, and stackWithHeader() prepends the header.
-                stackString = fn(vm, *m_stackTrace.get(), rareData.lineColumn.line, rareData.lineColumn.column, rareData.sourceURL);
+                String sourceURL { rareData.sourceURL.get() };
+                stackString = fn(vm, *m_stackTrace.get(), rareData.lineColumn.line, rareData.lineColumn.column, sourceURL).releaseImpl();
+                rareData.sourceURL = sourceURL.releaseImpl();
                 m_stackStringIsFramesOnly = true;
             }
         } else {
             getLineColumnAndSource(vm, m_stackTrace.get(), rareData.lineColumn, rareData.sourceURL);
             if (!m_stackPropertyProvidedByCapturedStackTrace)
-                stackString = Interpreter::stackTraceAsString(vm, *m_stackTrace.get());
+                stackString = Interpreter::stackTraceAsString(vm, *m_stackTrace.get()).releaseImpl();
         }
         m_hasErrorInfo = true;
 
@@ -718,20 +720,20 @@ void ErrorInstance::computeErrorInfo(VM& vm, bool allocationAllowed)
 // "name: message" in front of the frames a collection formatted, as a stack materialized on access
 // begins. undefined if reading the name or the message throws, which is what the hook that
 // materializes a stack on access leaves.
-JSValue ErrorInstance::stackWithHeader(VM& vm, String&& frames)
+JSValue ErrorInstance::stackWithHeader(VM& vm, RefPtr<StringImpl>&& frames)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* globalObject = this->globalObject();
-    String name = sanitizedNameString(globalObject);
+    RefPtr<StringImpl> name = sanitizedNameString(globalObject);
     RETURN_IF_EXCEPTION(scope, jsUndefined());
-    String message = sanitizedMessageString(globalObject);
+    RefPtr<StringImpl> message = sanitizedMessageString(globalObject);
     RETURN_IF_EXCEPTION(scope, jsUndefined());
     // The name and the message come from JS: past String::MaxLength makeString() calls CRASH().
-    ASCIILiteral separator = name.isEmpty() || message.isEmpty() ? ""_s : ": "_s;
-    String stack = tryMakeString(name, separator, message, frames);
-    if (stack.isNull())
-        stack = tryMakeString(name, separator, message);
-    if (stack.isNull())
+    ASCIILiteral separator = isEmpty(name) || isEmpty(message) ? ""_s : ": "_s;
+    RefPtr<StringImpl> stack = tryMakeString(name, separator, message, frames).releaseImpl();
+    if (!stack)
+        stack = tryMakeString(name, separator, message).releaseImpl();
+    if (!stack)
         stack = WTF::move(message);
     return jsString(vm, WTF::move(stack));
 }
@@ -760,14 +762,17 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm)
 
         bool hasFrames = !m_stackTrace->isEmpty();
         JSValue stack;
-        if (!m_stackPropertyProvidedByCapturedStackTrace)
-            stack = fn(vm, *m_stackTrace.get(), rareData.lineColumn.line, rareData.lineColumn.column, rareData.sourceURL, this);
+        if (!m_stackPropertyProvidedByCapturedStackTrace) {
+            String sourceURL { rareData.sourceURL.get() };
+            stack = fn(vm, *m_stackTrace.get(), rareData.lineColumn.line, rareData.lineColumn.column, sourceURL, this);
+            rareData.sourceURL = sourceURL.releaseImpl();
+        }
 
         {
             Locker locker { cellLock() };
             m_stackTrace->clear();
             m_stackTrace = nullptr;
-            rareData.stackString = String();
+            rareData.stackString = nullptr;
             updateReportedStackTraceMemory();
         }
 
@@ -776,15 +781,15 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm)
         // An error has these from the start, so one with immutable properties still gets them. No JavaScript runs from here on.
         AllowLazyMaterializationOfImmutableProperties allowMaterialization(vm);
         // A position comes from a frame, or from the parser (addErrorInfo). With neither there is none to report.
-        if (hasFrames || rareData.lineColumn.line || !rareData.sourceURL.isEmpty()) {
-            putDirect(vm, vm.propertyNames->line, jsNumber(rareData.lineColumn.line), attributes);
-            putDirect(vm, vm.propertyNames->column, jsNumber(rareData.lineColumn.column), attributes);
-            if (!rareData.sourceURL.isEmpty())
-                putDirect(vm, vm.propertyNames->sourceURL, jsString(vm, WTF::move(rareData.sourceURL)), attributes);
+        if (hasFrames || rareData.lineColumn.line || !isEmpty(rareData.sourceURL)) {
+            putDirect(vm, Identifiers::lineAtom(), jsNumber(rareData.lineColumn.line), attributes);
+            putDirect(vm, Identifiers::columnAtom(), jsNumber(rareData.lineColumn.column), attributes);
+            if (!isEmpty(rareData.sourceURL))
+                putDirect(vm, Identifiers::sourceURLAtom(), jsString(vm, WTF::move(rareData.sourceURL)), attributes);
         }
 
         if (!m_stackPropertyProvidedByCapturedStackTrace)
-            putDirect(vm, vm.propertyNames->stack, stack, attributes);
+            putDirect(vm, Identifiers::stackAtom(), stack, attributes);
         return true;
     }
 
@@ -799,14 +804,14 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm)
         {
             // An error has these from the start, so one with immutable properties still gets them. No JavaScript runs inside.
             AllowLazyMaterializationOfImmutableProperties allowMaterialization(vm);
-            putDirect(vm, vm.propertyNames->line, jsNumber(rareData.lineColumn.line), attributes);
-            putDirect(vm, vm.propertyNames->column, jsNumber(rareData.lineColumn.column), attributes);
-            if (!rareData.sourceURL.isEmpty())
-                putDirect(vm, vm.propertyNames->sourceURL, jsString(vm, WTF::move(rareData.sourceURL)), attributes);
+            putDirect(vm, Identifiers::lineAtom(), jsNumber(rareData.lineColumn.line), attributes);
+            putDirect(vm, Identifiers::columnAtom(), jsNumber(rareData.lineColumn.column), attributes);
+            if (!isEmpty(rareData.sourceURL))
+                putDirect(vm, Identifiers::sourceURLAtom(), jsString(vm, WTF::move(rareData.sourceURL)), attributes);
         }
 
         if (!m_stackPropertyProvidedByCapturedStackTrace) {
-            WTF::String stackString;
+            RefPtr<StringImpl> stackString;
             {
                 Locker locker { cellLock() };
                 stackString = WTF::move(rareData.stackString);
@@ -821,7 +826,7 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm)
 #endif
                 stackValue = jsString(vm, WTF::move(stackString));
             AllowLazyMaterializationOfImmutableProperties allowMaterialization(vm);
-            putDirect(vm, vm.propertyNames->stack, stackValue, attributes);
+            putDirect(vm, Identifiers::stackAtom(), stackValue, attributes);
         }
         m_errorInfoMaterialized = true;
     }
@@ -829,12 +834,12 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm)
     return true;
 }
 
-static bool isErrorInfoProperty(VM& vm, PropertyName propertyName)
+static bool isErrorInfoProperty(VM&, PropertyName propertyName)
 {
-    return propertyName == vm.propertyNames->line
-        || propertyName == vm.propertyNames->column
-        || propertyName == vm.propertyNames->sourceURL
-        || propertyName == vm.propertyNames->stack;
+    return propertyName == Identifiers::lineAtom()
+        || propertyName == Identifiers::columnAtom()
+        || propertyName == Identifiers::sourceURLAtom()
+        || propertyName == Identifiers::stackAtom();
 }
 
 bool ErrorInstance::isLazilyMaterialized(VM& vm, PropertyName propertyName)
@@ -852,17 +857,17 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm, PropertyName propertyNa
 bool ErrorInstance::trySaveCapturedStackTraceForLazyMaterialization(VM& vm, Vector<StackFrame>& stackTrace)
 {
     bool needsPlaceholder = !m_rareData || !m_rareData->capturedStackTrace;
-    if (needsPlaceholder && (isValidOffset(getDirectOffset(vm, vm.propertyNames->stack)) || !isStructureExtensible()))
+    if (needsPlaceholder && (isValidOffset(getDirectOffset(vm, Identifiers::stackAtom())) || !isStructureExtensible()))
         return false;
     auto capturedStackTrace = makeUnique<Vector<StackFrame>>(WTF::move(stackTrace));
     {
         Locker locker { cellLock() };
         RareData& rareData = ensureRareData();
         rareData.capturedStackTrace = WTF::move(capturedStackTrace);
-        rareData.stackString = String();
+        rareData.stackString = nullptr;
     }
     if (needsPlaceholder)
-        putDirectCustomAccessor(vm, vm.propertyNames->stack, CustomGetterSetter::create(vm, errorInstanceMaterializingStackGetter, nullptr), PropertyAttribute::DontEnum | PropertyAttribute::CustomValue);
+        putDirectCustomAccessor(vm, Identifiers::stackAtom(), CustomGetterSetter::create(vm, errorInstanceMaterializingStackGetter, nullptr), PropertyAttribute::DontEnum | PropertyAttribute::CustomValue);
     vm.writeBarrier(this);
     reportStackTraceMemory(vm);
     return true;
@@ -874,19 +879,19 @@ bool ErrorInstance::materializeCapturedStackPropertyIfSaved(VM& vm)
         return false;
 
     std::unique_ptr<Vector<StackFrame>> capturedStackTrace;
-    String stackString;
+    RefPtr<StringImpl> stackString;
     {
         Locker locker { cellLock() };
         capturedStackTrace = WTF::move(m_rareData->capturedStackTrace);
         stackString = WTF::move(m_rareData->stackString);
         updateReportedStackTraceMemory();
     }
-    if (stackString.isNull()) {
+    if (!stackString) {
         // The frames are weak, so a collection while formatting could free what they point to.
         DeferGCForAWhile deferGC(vm);
-        stackString = Interpreter::stackTraceAsString(vm, *capturedStackTrace);
+        stackString = Interpreter::stackTraceAsString(vm, *capturedStackTrace).releaseImpl();
     }
-    putDirect(vm, vm.propertyNames->stack, jsString(vm, WTF::move(stackString)), static_cast<unsigned>(PropertyAttribute::DontEnum));
+    putDirect(vm, Identifiers::stackAtom(), jsString(vm, WTF::move(stackString)), static_cast<unsigned>(PropertyAttribute::DontEnum));
     return true;
 }
 
@@ -920,7 +925,7 @@ bool ErrorInstance::defineOwnProperty(JSObject* object, JSGlobalObject* globalOb
     RETURN_IF_EXCEPTION(scope, {});
 #if USE(BUN_JSC_ADDITIONS)
     // V8's `stack` is an accessor: a new setter leaves its getter in place.
-    if (Options::useV8StackTraces() && propertyName == vm.propertyNames->stack && descriptor.setterPresent() && !descriptor.getterPresent()) [[unlikely]] {
+    if (Options::useV8StackTraces() && propertyName == Identifiers::stackAtom() && descriptor.setterPresent() && !descriptor.getterPresent()) [[unlikely]] {
         if (JSValue stack = thisObject->getDirect(vm, propertyName); stack && stack.isString()) {
             PropertyDescriptor withGetter = descriptor;
             withGetter.setGetter(JSNativeStdFunction::create(vm, globalObject, 0, "stack"_s, [stack](JSGlobalObject*, CallFrame*) {

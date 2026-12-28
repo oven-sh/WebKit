@@ -156,7 +156,7 @@ Inspector::Protocol::ErrorStringOr<Ref<PartitionKey>> InspectorStorageAgent::mak
     // All-optional builder: create() returns a Builder, release() yields the Ref.
     auto partitionKey = PartitionKey::create().release();
 
-    URL pageURL { protect(m_inspectedPage)->currentURL() };
+    URL pageURL { protect(m_inspectedPage)->currentURL().impl() };
     if (pageURL.isValid())
         partitionKey->setSourceOrigin(WebCore::SecurityOriginData::fromURL(pageURL).toString());
 
@@ -201,7 +201,7 @@ void InspectorStorageAgent::fetchCookiesAccessibleToInspectedPage(CompletionHand
         cookieStore->filterAppBoundCookies(copyToVector(*cookies), WTF::move(completionHandler));
     });
 
-    for (auto& entry : framesByProcess.values()) {
+    for (auto& entry : borrow(framesByProcess).values()) {
         Ref process = *entry.process;
         process->sendWithAsyncReply(Messages::WebInspectorBackend::GetFrameCookies { WTF::move(entry.frameIDs) }, [cookies, aggregator, sites = WTF::move(entry.sites)](Vector<WebCore::Cookie>&& frameCookies) {
             for (auto& cookie : borrow(frameCookies)) {
@@ -220,17 +220,19 @@ void InspectorStorageAgent::fetchCookiesAccessibleToInspectedPage(CompletionHand
     }
 }
 
-void InspectorStorageAgent::getCookies(RefPtr<JSON::Object>&& filter, RefPtr<JSON::Object>&& partition, Ref<GetCookiesCallback>&& callback)
+void InspectorStorageAgent::getCookies(RefPtr<JSON::Object>&& filter, RefPtr<JSON::Object>&& partition, Ref<GetCookiesCallback>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     auto partitionKey = makePartitionKey(partition);
     if (!partitionKey) {
         callback->sendFailure(partitionKey.error());
         return;
     }
 
-    fetchCookiesAccessibleToInspectedPage([callback = WTF::move(callback), filter = CookieFilter::fromProtocol(filter), partitionKey = partitionKey.value()](Vector<WebCore::Cookie>&& cookiesList) mutable {
+    fetchCookiesAccessibleToInspectedPage([callback = WTF::move(callback), filter = CookieFilter::fromProtocol(filter), partitionKey = partitionKey.value()](Vector<WebCore::Cookie>&& cookiesListMoveIn) mutable {
+        const auto cookiesList = WTF::move(cookiesListMoveIn);
         Vector<WebCore::Cookie> matchingCookies(ReserveCapacityTag { }, cookiesList.size());
-        for (const auto& cookie : borrow(cookiesList)) {
+        for (const auto& cookie : cookiesList) {
             if (filter.matches(cookie))
                 matchingCookies.append(cookie);
         }
@@ -238,8 +240,10 @@ void InspectorStorageAgent::getCookies(RefPtr<JSON::Object>&& filter, RefPtr<JSO
     });
 }
 
-void InspectorStorageAgent::setCookie(Ref<JSON::Object>&& cookie, RefPtr<JSON::Object>&& partition, Ref<SetCookieCallback>&& callback)
+void InspectorStorageAgent::setCookie(Ref<JSON::Object>&& cookieMoveIn, RefPtr<JSON::Object>&& partition, Ref<SetCookieCallback>&& callbackMoveIn)
 {
+    const Ref cookie = WTF::move(cookieMoveIn);
+    Ref callback = WTF::move(callbackMoveIn);
     auto partitionKey = makePartitionKey(partition);
     if (!partitionKey) {
         callback->sendFailure(partitionKey.error());
@@ -252,9 +256,9 @@ void InspectorStorageAgent::setCookie(Ref<JSON::Object>&& cookie, RefPtr<JSON::O
         return;
     }
 
-    auto name = cookie->getString("name"_s);
-    auto value = cookie->getString("value"_s);
-    auto domain = cookie->getString("domain"_s);
+    String name = cookie->getString("name"_s);
+    String value = cookie->getString("value"_s);
+    String domain = cookie->getString("domain"_s);
     if (name.isEmpty() || domain.isEmpty()) {
         callback->sendFailure("Cookie must have a name and a domain"_s);
         return;
@@ -276,11 +280,11 @@ void InspectorStorageAgent::setCookie(Ref<JSON::Object>&& cookie, RefPtr<JSON::O
         if (auto expires = cookie->getDouble("expires"_s); expires && *expires > 0)
             webCoreCookie.expires = *expires;
     }
-    if (auto sameSite = cookie->getString("sameSite"_s); !sameSite.isEmpty())
+    if (String sameSite = cookie->getString("sameSite"_s); !sameSite.isEmpty())
         webCoreCookie.sameSite = fromProtocol(sameSite);
 
     // Only partition when the caller asks; a synthesized key would break the set/get/delete round-trip.
-    if (auto explicitPartitionKey = cookie->getString("partitionKey"_s); !explicitPartitionKey.isEmpty())
+    if (String explicitPartitionKey = cookie->getString("partitionKey"_s); !explicitPartitionKey.isEmpty())
         webCoreCookie.partitionKey = explicitPartitionKey;
 
     auto resolvedPartitionKey = PartitionKey::create().release();
@@ -309,8 +313,9 @@ static void deleteCookiesSequentially(Ref<API::HTTPCookieStore> store, Vector<We
     });
 }
 
-void InspectorStorageAgent::deleteCookies(RefPtr<JSON::Object>&& filter, RefPtr<JSON::Object>&& partition, Ref<DeleteCookiesCallback>&& callback)
+void InspectorStorageAgent::deleteCookies(RefPtr<JSON::Object>&& filter, RefPtr<JSON::Object>&& partition, Ref<DeleteCookiesCallback>&& callbackMoveIn)
 {
+    Ref callback = WTF::move(callbackMoveIn);
     // Require an explicit filter: an empty request would clear the entire store (matches BidiStorageAgent).
     if (!filter) {
         callback->sendFailure("A filter is required to delete cookies"_s);
@@ -331,9 +336,10 @@ void InspectorStorageAgent::deleteCookies(RefPtr<JSON::Object>&& filter, RefPtr<
 
     // Only cookies the page's frames can access are candidates, so a delete never reaches a cookie the inspector didn't list.
     Ref<API::HTTPCookieStore> store = cookieStore.value();
-    fetchCookiesAccessibleToInspectedPage([store, callback = WTF::move(callback), filter = CookieFilter::fromProtocol(filter), partitionKey = partitionKey.value()](Vector<WebCore::Cookie>&& fetchedCookies) mutable {
+    fetchCookiesAccessibleToInspectedPage([store, callback = WTF::move(callback), filter = CookieFilter::fromProtocol(filter), partitionKey = partitionKey.value()](Vector<WebCore::Cookie>&& fetchedCookiesMoveIn) mutable {
+        const auto fetchedCookies = WTF::move(fetchedCookiesMoveIn);
         Vector<WebCore::Cookie> toDelete(ReserveCapacityTag { }, fetchedCookies.size());
-        for (auto& cookie : borrow(fetchedCookies)) {
+        for (auto& cookie : fetchedCookies) {
             if (filter.matches(cookie))
                 toDelete.append(cookie);
         }

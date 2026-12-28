@@ -85,7 +85,7 @@ inline bool RenderLayer::hasNonOpacityTransparency() const
     if (hasBlendMode() || isolatesBlending())
         return true;
 
-    if (!renderer().document().settings().layerBasedSVGEngineEnabled())
+    if (!renderer().pageSettings().layerBasedSVGEngineEnabled)
         return false;
 
     // SVG clip-paths may use clipping masks, if so, flag this layer as transparent.
@@ -125,14 +125,17 @@ AncestorTraversal traverseAncestorLayers(const RenderLayer& layer, NOESCAPE cons
         bool inContainingBlockChain = true;
 
         switch (positioningBehavior) {
-        case PositionType::Static:
-        case PositionType::Relative:
-        case PositionType::Sticky:
+        case Style::PositionType::Static:
+        case Style::PositionType::Relative:
+        case Style::PositionType::Sticky:
             break;
-        case PositionType::Absolute:
+        case Style::PositionType::Absolute:
+#if ENABLE(SPATIAL_PORTAL)
+        case Style::PositionType::SpatialAbsolute:
+#endif
             inContainingBlockChain = ancestorLayer->renderer().canContainAbsolutelyPositionedObjects();
             break;
-        case PositionType::Fixed:
+        case Style::PositionType::Fixed:
             inContainingBlockChain = ancestorLayer->renderer().canContainFixedPositionObjects();
             break;
         }

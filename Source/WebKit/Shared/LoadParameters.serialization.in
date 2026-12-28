@@ -20,6 +20,7 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+enum class WebCore::AllowFragmentNavigationToCurrentURL : bool;
 enum class WebCore::LockHistory : bool;
 enum class WebCore::LockBackForwardList : bool;
 enum class WebCore::ReplaceIfNotCompletelyLoaded : bool;
@@ -38,6 +39,8 @@ enum class WebCore::ReplaceIfNotCompletelyLoaded : bool;
     String baseURLString;
     String unreachableURLString;
     String provisionalLoadErrorURLString;
+    RefPtr<WebKit::FrameState> provisionalLoadErrorHistoryItem;
+    std::optional<WebCore::FrameLoadType> provisionalLoadErrorLoadType;
     std::optional<WebKit::WebsitePoliciesData> websitePolicies;
     std::optional<WebKit::FrameInfoData> originatingFrame;
     WebCore::ShouldOpenExternalURLsPolicy shouldOpenExternalURLsPolicy;
@@ -63,11 +66,13 @@ enum class WebCore::ReplaceIfNotCompletelyLoaded : bool;
 #endif
     bool isRequestFromClientOrUserInput;
     bool hasCrossOriginRedirect;
+    WebCore::AllowFragmentNavigationToCurrentURL allowFragmentNavigationToCurrentURL;
     bool hadUserGesture;
     WebCore::NavigationUpgradeToHTTPSBehavior navigationUpgradeToHTTPSBehavior;
     bool isHandledByAboutSchemeHandler;
     bool isHistoryItemNavigation;
     bool shouldConsiderEnhancedSecurityForInsecureResponse;
+    bool contentExtensionsDisabledByReload;
 
     std::optional<OptionSet<WebCore::AdvancedPrivacyProtections>> advancedPrivacyProtections;
     uint64_t requiredCookiesVersion;

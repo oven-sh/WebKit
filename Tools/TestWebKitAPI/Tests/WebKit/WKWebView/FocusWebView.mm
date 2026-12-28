@@ -28,12 +28,14 @@
 #import "Helpers/cocoa/HTTPServer.h"
 #import "Helpers/PlatformUtilities.h"
 #import "Helpers/Test.h"
+#import "Helpers/cocoa/SiteIsolationTestUtilities.h"
 #import "Helpers/cocoa/TestNavigationDelegate.h"
 #import "Helpers/cocoa/TestProtocol.h"
 #import "Helpers/cocoa/TestUIDelegate.h"
 #import "Helpers/cocoa/TestWKWebView.h"
 #import "Helpers/cocoa/WKWebViewConfigurationExtras.h"
 #import <QuartzCore/QuartzCore.h>
+#import <WebKit/WKFrameInfoPrivate.h>
 #import <WebKit/WKPreferencesPrivate.h>
 #import <WebKit/_WKFrameTreeNode.h>
 #import <wtf/RetainPtr.h>
@@ -272,7 +274,7 @@ static void runFocusNavigationIntoFrameWithNestedRemoteFrameTest(bool siteIsolat
 
     RetainPtr configuration = server.httpsProxyConfiguration();
     if (siteIsolationEnabled)
-        [[configuration preferences] _setSiteIsolationEnabled:YES];
+        [configuration enableSiteIsolation];
 
     auto [webView, navigationDelegate, uiDelegate] = makeWebViewAndDelegates(WTF::move(configuration));
 
@@ -350,6 +352,58 @@ TEST(FocusWebView, MultipleFramesSomeUnfocusable)
     [webView typeCharacter:'\t'];
 
     EXPECT_WK_STREQ([uiDelegate waitForAlert], "https://apple.com focused");
+}
+
+TEST(FocusWebView, KeyEventsAfterTabIntoHungRemoteFrame)
+{
+    auto exampleHTML = "<body>"
+        "<input id='input'>"
+        "<iframe src='https://webkit.org/webkitframe'></iframe>"
+        "</body>"_s;
+
+    auto iframeHTML = "<body>"
+        "<input id='iframeInput'>"
+        "<script>"
+        "iframeInput.addEventListener('focusin', () => alert(window.origin + ' focused'));"
+        "iframeInput.addEventListener('keydown', (e) => alert(window.origin + ' keydown: ' + e.key));"
+        "</script>"
+        "</body>"_s;
+
+    HTTPServer server({
+        { "/example"_s, { exampleHTML } },
+        { "/webkitframe"_s, { iframeHTML } },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = server.httpsProxyConfiguration();
+    [[configuration preferences] _setSiteIsolationEnabled:YES];
+
+    auto [webView, navigationDelegate, uiDelegate] = makeWebViewAndDelegates(WTF::move(configuration));
+
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/example"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    focusView(webView);
+    [webView evaluateJavaScript:@""
+        "let i = document.getElementById('input');"
+        "i.addEventListener('focusin', () => alert('main frame focused'));"
+        "i.addEventListener('keydown', (e) => { if (e.key === 'a') alert('main frame keydown: ' + e.key); });"
+        "i.focus()" completionHandler:nil];
+    EXPECT_WK_STREQ([uiDelegate waitForAlert], "main frame focused");
+
+    RetainPtr mainFrame = [webView mainFrame];
+    pid_t mainFramePID = [mainFrame info]._processIdentifier;
+    pid_t iframePID = [[mainFrame childFrames].firstObject info]._processIdentifier;
+    EXPECT_NE(iframePID, 0);
+    EXPECT_NE(iframePID, mainFramePID);
+
+    kill(iframePID, SIGSTOP);
+    [webView typeCharacter:'\t'];
+    [webView typeCharacter:'a'];
+    // Without the hold in the UI process, 'a' reaches the main frame process before SIGCONT.
+    Util::runFor(500_ms);
+    kill(iframePID, SIGCONT);
+
+    EXPECT_WK_STREQ([uiDelegate waitForAlert], "https://webkit.org focused");
+    EXPECT_WK_STREQ([uiDelegate waitForAlert], "https://webkit.org keydown: a");
 }
 
 TEST(FocusWebView, DoNotFocusWebViewWhenUnparented)
@@ -587,7 +641,7 @@ void CrossOriginIframeRelinquishToChromeTests::runTest()
     }, HTTPServer::Protocol::HttpsProxy };
 
     RetainPtr configuration = server.httpsProxyConfiguration();
-    [[configuration preferences] _setSiteIsolationEnabled:siteIsolationEnabled()];
+    setFeatureEnabled(configuration.get(), @"SiteIsolationEnabled", siteIsolationEnabled());
 
     RetainPtr focusHandler = adoptNS([[FocusEventMessageHandler alloc] init]);
     [[configuration userContentController] addScriptMessageHandler:focusHandler name:@"focusEvent"];

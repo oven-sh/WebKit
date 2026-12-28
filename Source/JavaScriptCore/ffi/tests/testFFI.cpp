@@ -1212,9 +1212,9 @@ static void testConversions()
     expectSlot(T::CString, jsNumber(0), 0);
     expectSlot(T::Function, jsNumber(0), 0);
     expectSlot(T::Function, jsNumber(65536), 65536);
-    expectSlotThrows(T::Pointer, jsString(vm, String("hello"_s)));
-    expectSlotThrows(T::Buffer, jsString(vm, String("hello"_s)));
-    expectSlotThrows(T::Function, jsString(vm, String("hello"_s)));
+    expectSlotThrows(T::Pointer, jsString(vm, String("hello"_s).releaseImpl()));
+    expectSlotThrows(T::Buffer, jsString(vm, String("hello"_s).releaseImpl()));
+    expectSlotThrows(T::Function, jsString(vm, String("hello"_s).releaseImpl()));
     expectSlotThrows(T::Pointer, Symbol::create(vm, SymbolImpl::createNullSymbol().get()));
     expectSlotThrows(T::Int32, Symbol::create(vm, SymbolImpl::createNullSymbol().get()));
     expectSlotThrows(T::Double, Symbol::create(vm, SymbolImpl::createNullSymbol().get()));
@@ -1225,19 +1225,19 @@ static void testConversions()
 
     {
         uint64_t slot = 0;
-        if (convertToSlot(T::CString, jsString(vm, String("hello"_s)), slot, ExpectThrow::No)) {
+        if (convertToSlot(T::CString, jsString(vm, String("hello"_s).releaseImpl()), slot, ExpectThrow::No)) {
             FFI_CHECK(slot);
             if (slot)
                 FFI_CHECK(!strcmp(reinterpret_cast<const char*>(slot), "hello"));
         }
-        if (convertToSlot(T::CString, jsString(vm, emptyString()), slot, ExpectThrow::No)) {
+        if (convertToSlot(T::CString, jsString(vm, emptyString().impl()), slot, ExpectThrow::No)) {
             FFI_CHECK(slot);
             if (slot)
                 FFI_CHECK_EQ(strlen(reinterpret_cast<const char*>(slot)), 0u);
         }
         static const char utf8Sample[] = "h\xC3\xA9llo \xE2\x86\x92 \xF0\x9D\x84\x9E"; // "héllo → 𝄞"
         String nonASCII = String::fromUTF8(utf8Sample);
-        if (convertToSlot(T::CString, jsString(vm, nonASCII), slot, ExpectThrow::No)) {
+        if (convertToSlot(T::CString, jsString(vm, nonASCII.impl()), slot, ExpectThrow::No)) {
             FFI_CHECK(slot);
             if (slot)
                 FFI_CHECK(!strcmp(reinterpret_cast<const char*>(slot), utf8Sample));
@@ -1250,7 +1250,7 @@ static void testConversions()
         vm.heap.collectNow(Sync, CollectionScope::Full);
         vm.heap.collectNow(Sync, CollectionScope::Full);
         FFI_CHECK(!ffiContext().cachedUTF8(*nonASCII.impl()));
-        JSString* concatenated = jsString(vm, makeString("ro"_s, "pe "_s, 12345));
+        JSString* concatenated = jsString(vm, makeString("ro"_s, "pe "_s, 12345).releaseImpl());
         if (convertToSlot(T::CString, concatenated, slot, ExpectThrow::No)) {
             FFI_CHECK(slot);
             if (slot)
@@ -1260,7 +1260,7 @@ static void testConversions()
 
     {
         JSObject* object = constructEmptyObject(globalObject);
-        JSString* string = jsString(vm, String("napi"_s));
+        JSString* string = jsString(vm, String("napi"_s).releaseImpl());
         expectSlot(T::JSValue, jsNumber(3.5), static_cast<uint64_t>(JSValue::encode(jsNumber(3.5))));
         expectSlot(T::JSValue, jsBoolean(true), static_cast<uint64_t>(JSValue::encode(jsBoolean(true))));
         expectSlot(T::JSValue, jsUndefined(), static_cast<uint64_t>(JSValue::encode(jsUndefined())));
@@ -1913,7 +1913,7 @@ JSC_DEFINE_HOST_FUNCTION(functionCanaryTargetAllocating, (JSGlobalObject* global
     JSObject* garbage = nullptr;
     for (unsigned i = 0; i < 200; ++i) {
         JSObject* object = constructEmptyObject(globalObject);
-        object->putDirect(vm, vm.propertyNames->length, jsNumber(i));
+        object->putDirect(vm, Identifiers::lengthAtom(), jsNumber(i));
         garbage = object;
     }
     return JSValue::encode(garbage ? JSValue(garbage) : jsUndefined());
@@ -2236,13 +2236,13 @@ static void testJSFFIFunctionEndToEnd()
 
     if (JSFFIFunction* strlenFunction = makeFunction({ T::CString }, T::Uint64, reinterpret_cast<void*>(ffi_strlen), "ffi_strlen"_s)) {
         MarkedArgumentBuffer arguments;
-        arguments.append(jsString(vm, String("hello"_s)));
+        arguments.append(jsString(vm, String("hello"_s).releaseImpl()));
         JSValue result = callFunction(strlenFunction, arguments);
         FFI_CHECK(result.isBigInt());
         if (result.isBigInt())
             FFI_CHECK_EQ(JSBigInt::toBigUInt64(result), 5u);
         MarkedArgumentBuffer utf8;
-        utf8.append(jsString(vm, String::fromUTF8("h\xC3\xA9llo")));
+        utf8.append(jsString(vm, String::fromUTF8("h\xC3\xA9llo").releaseImpl()));
         JSValue utf8Result = callFunction(strlenFunction, utf8);
         FFI_CHECK(utf8Result.isBigInt());
         if (utf8Result.isBigInt())
@@ -2440,7 +2440,7 @@ static void testOptimizingTierPointerArgumentWithNonViewCells()
         for (unsigned i = 0; i < 200000; ++i) {
             JSArrayBuffer* buffer = JSArrayBuffer::create(vm, arrayBufferStructure, ArrayBuffer::create(8, 1));
             if (!(i % 8))
-                survivors.append(buffer);
+                survivors.appendWithCrashOnOverflow(buffer);
         }
         vm.heap.collectNow(Sync, CollectionScope::Full);
         WTF::releaseFastMallocFreeMemory();
@@ -2581,10 +2581,10 @@ static void testStrictFunctionInEveryTier()
         FFI_CHECK(!mismatches);
         FFI_CHECK(currentTier() >= tier);
 
-        FFI_CHECK(callHot(jsString(vm, String("abc"_s)), jsNumber(3)) == jsNumber('c'));
+        FFI_CHECK(callHot(jsString(vm, String("abc"_s).releaseImpl()), jsNumber(3)) == jsNumber('c'));
         failsWith(jsNumber(1), length, E::InvalidValue, 0);
         failsWith(JSBigInt::createFrom(globalObject, -1), length, E::PointerOutOfRange, 0);
-        failsWith(jsString(vm, String(std::span<const Latin1Character>({ 'a', 0, 'b' }))), length, E::NullInString, 0);
+        failsWith(jsString(vm, String(std::span<const Latin1Character>({ 'a', 0, 'b' })).releaseImpl()), length, E::NullInString, 0);
         failsWith(view, jsNumber(-1), E::InvalidValue, 1);
         failsWith(view, jsUndefined(), E::InvalidValue, 1);
 

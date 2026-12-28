@@ -565,7 +565,7 @@ static gboolean wpeViewWaylandRenderBuffer(WPEView* view, WPEBuffer* buffer, con
         // error is raised.
         auto scale = wpe_view_get_scale(view);
         if (wpe_view_get_width(view) * scale != wpe_buffer_get_width(buffer) || wpe_view_get_height(view) * scale != wpe_buffer_get_height(buffer)) {
-            wpe_view_buffer_rendered(view, buffer);
+            wpe_view_buffer_discarded(view, buffer);
             return TRUE;
         }
     }

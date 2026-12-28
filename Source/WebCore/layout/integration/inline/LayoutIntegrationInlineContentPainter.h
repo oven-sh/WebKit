@@ -60,14 +60,13 @@ public:
 private:
     void paintDisplayBox(const InlineDisplay::Box&);
     void paintEllipsis(size_t lineIndex);
-    NODELETE LayoutPoint paintOffsetForChild(const RenderBox&) const;
-    NODELETE const RenderBlock& root() const;
+    NODELETE const RenderBlock& root() const LIFETIME_BOUND;
 
     PaintInfo& m_paintInfo;
     const LayoutPoint m_paintOffset;
     LayoutRect m_damageRect;
     const CheckedPtr<const RenderBoxModelObject> m_inlineBoxWithLayer;
-    const InlineContent& m_inlineContent;
+    const CheckedRef<const InlineContent> m_inlineContent;
     const CheckedRef<const RenderBlockFlow> m_root;
     SingleThreadWeakListHashSet<RenderBoxModelObject> m_outlineObjects;
 };

@@ -99,7 +99,17 @@ static double resolveCap(const FontCascade& fontCascadeForUnit)
 // https://drafts.csswg.org/css-values-4/#rch
 static double resolveCh(const FontCascade& fontCascadeForUnit)
 {
-    return unzoomFontMetric(fontCascadeForUnit.zeroWidth(), fontCascadeForUnit.fontDescription());
+    auto& fontDescription = fontCascadeForUnit.fontDescription();
+    if (auto zeroWidth = fontCascadeForUnit.zeroWidth())
+        return unzoomFontMetric(*zeroWidth, fontDescription);
+
+    // "In the cases where it is impossible or impractical to determine the measure of the
+    //  “0” glyph, it must be assumed to be 0.5em wide by 1em tall. Thus, the ch unit falls
+    //  back to 0.5em in the general case, and to 1em when it would be typeset upright (i.e.
+    //  writing-mode is vertical-rl or vertical-lr, and text-orientation is upright)."
+    bool isUpright = fontDescription.orientation() == FontOrientation::Vertical && fontDescription.nonCJKGlyphOrientation() == NonCJKGlyphOrientation::Upright;
+    auto em = resolveEm(fontCascadeForUnit);
+    return isUpright ? em : em / 2;
 }
 
 // Resolve the "ic" and "ric" units.
@@ -107,11 +117,12 @@ static double resolveCh(const FontCascade& fontCascadeForUnit)
 // https://drafts.csswg.org/css-values-4/#ric
 static double resolveIc(const FontCascade& fontCascadeForUnit)
 {
-    auto& fontDescription = fontCascadeForUnit.fontDescription();
-    auto ideogramWidth = fontCascadeForUnit.metricsOfPrimaryFont().ideogramWidth();
-    if (!ideogramWidth)
-        return fontDescription.unzoomedUsedSize();
-    return unzoomFontMetric(ideogramWidth.value(), fontDescription);
+    if (auto ideogramWidth = fontCascadeForUnit.ideogramWidth())
+        return unzoomFontMetric(*ideogramWidth, fontCascadeForUnit.fontDescription());
+
+    // "In the cases where it is impossible or impractical to determine the ideographic advance measure,
+    //  it must be assumed to be 1em."
+    return resolveEm(fontCascadeForUnit);
 }
 
 // Resolve the "lh" and "rlh" units.
@@ -286,7 +297,7 @@ struct CSSToLengthConversionDataAdaptor {
     NODELETE void setUsesContainerUnits() const
     {
         if (CheckedPtr builderState = conversionData.styleBuilderState())
-            builderState->setIsContainerDependent();
+            builderState->setDependsOnContainer();
     }
 
     NODELETE CSSPropertyID property() const
@@ -317,6 +328,7 @@ struct CSSToLengthConversionDataAdaptor {
         case CSSPropertyID::FontVariantPosition:
         case CSSPropertyID::FontWeight:
         case CSSPropertyID::FontWidth:
+        case CSSPropertyID::WebkitTextSizeAdjust:
 #if ENABLE(VARIATION_FONTS)
         case CSSPropertyID::FontOpticalSizing:
         case CSSPropertyID::FontVariationSettings:
@@ -390,17 +402,23 @@ struct CSSToLengthConversionDataAdaptor {
         return textSizeAdjustMultiplierForFontUnits();
     }
 
-    NODELETE const FontCascade& fontCascadeForFontUnits() const
+    const FontCascade& fontCascadeForFontUnits() const
     {
         if (computingFontProperty()) {
             ASSERT(conversionData.parentStyle());
             return conversionData.parentStyle()->fontCascade();
         }
 
+        // The element's own font can be out of date while its style is being built. The font properties have been applied
+        // but not realized when `zoom` is applied, and `letter-spacing` and `word-spacing` make it dirty again. The root
+        // and parent styles are already complete at this point, so only this font may need updating.
+        if (CheckedPtr builderState = conversionData.styleBuilderState())
+            builderState->updateFont();
+
         return conversionData.style().fontCascade();
     }
 
-    NODELETE const FontCascade& fontCascadeForRootFontUnits() const
+    const FontCascade& fontCascadeForRootFontUnits() const
     {
         if (conversionData.rootStyle())
             return conversionData.rootStyle()->fontCascade();

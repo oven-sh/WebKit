@@ -135,15 +135,16 @@ void DateTimeEditBuilder::visitField(DateTimeFormat::FieldType fieldType, int co
         constexpr int countForFullMonth = 4;
         constexpr int countForNarrowMonth = 5;
 
+        CheckedRef locale = m_parameters.locale;
         switch (count) {
         case countForNarrowMonth:
         case countForAbbreviatedMonth: {
-            Ref field = DateTimeSymbolicMonthFieldElement::create(document.get(), m_editElement, fieldType == DateTimeFormat::FieldTypeMonth ? m_parameters.locale->shortMonthLabels() : m_parameters.locale->shortStandAloneMonthLabels());
+            Ref field = DateTimeSymbolicMonthFieldElement::create(document.get(), m_editElement, fieldType == DateTimeFormat::FieldTypeMonth ? locale->shortMonthLabels() : locale->shortStandAloneMonthLabels());
             m_editElement->addField(field);
             return;
         }
         case countForFullMonth: {
-            Ref field = DateTimeSymbolicMonthFieldElement::create(document.get(), m_editElement, fieldType == DateTimeFormat::FieldTypeMonth ? m_parameters.locale->monthLabels() : m_parameters.locale->standAloneMonthLabels());
+            Ref field = DateTimeSymbolicMonthFieldElement::create(document.get(), m_editElement, fieldType == DateTimeFormat::FieldTypeMonth ? locale->monthLabels() : locale->standAloneMonthLabels());
             m_editElement->addField(field);
             return;
         }
@@ -154,7 +155,7 @@ void DateTimeEditBuilder::visitField(DateTimeFormat::FieldType fieldType, int co
     }
 
     case DateTimeFormat::FieldTypePeriod: {
-        m_editElement->addField(DateTimeMeridiemFieldElement::create(document.get(), m_editElement, m_parameters.locale->timeAMPMLabels()));
+        m_editElement->addField(DateTimeMeridiemFieldElement::create(document.get(), m_editElement, protect(m_parameters.locale)->timeAMPMLabels()));
         return;
     }
 
@@ -162,7 +163,7 @@ void DateTimeEditBuilder::visitField(DateTimeFormat::FieldType fieldType, int co
         m_editElement->addField(DateTimeSecondFieldElement::create(document.get(), m_editElement));
 
         if (m_parameters.shouldHaveMillisecondField) {
-            visitLiteral(m_parameters.locale->localizedDecimalSeparator());
+            visitLiteral(protect(m_parameters.locale)->localizedDecimalSeparator());
             visitField(DateTimeFormat::FieldTypeFractionalSecond, 3);
         }
         return;
@@ -292,7 +293,7 @@ void DateTimeEditElement::layout(const LayoutParameters& layoutParameters)
         auto& focusedFieldId = focusedField->userAgentPart();
 
         auto foundFieldToFocus = false;
-        for (auto& field : m_fields) {
+        for (Ref field : m_fields) {
             if (field->userAgentPart() == focusedFieldId) {
                 foundFieldToFocus = true;
                 field->focus();
@@ -436,14 +437,14 @@ void DateTimeEditElement::resetFields()
 void DateTimeEditElement::setValueAsDate(const LayoutParameters& layoutParameters, const DateComponents& date)
 {
     layout(layoutParameters);
-    for (auto& field : m_fields)
+    for (Ref field : m_fields)
         field->setValueAsDate(date);
 }
 
 void DateTimeEditElement::setEmptyValue(const LayoutParameters& layoutParameters)
 {
     layout(layoutParameters);
-    for (auto& field : m_fields)
+    for (Ref field : m_fields)
         field->setEmptyValue();
 }
 
@@ -464,14 +465,14 @@ String DateTimeEditElement::placeholderValue() const
 DateTimeFieldsState DateTimeEditElement::valueAsDateTimeFieldsState(DateTimePlaceholderIfNoValue placeholderIfNoValue) const
 {
     DateTimeFieldsState dateTimeFieldsState;
-    for (auto& field : m_fields)
+    for (Ref field : m_fields)
         field->populateDateTimeFieldsState(dateTimeFieldsState, placeholderIfNoValue);
     return dateTimeFieldsState;
 }
 
 bool DateTimeEditElement::editableFieldsHaveValues() const
 {
-    for (auto& field : m_fields) {
+    for (Ref field : m_fields) {
         if (field->hasValue())
             return true;
     }

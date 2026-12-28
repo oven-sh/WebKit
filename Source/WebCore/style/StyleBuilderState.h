@@ -35,6 +35,7 @@
 #include "StyleComputedStyle.h"
 #include "StyleForVisitedLink.h"
 #include "StyleLocalPropertyRegistry.h"
+#include "StyleRelations.h"
 #include "StyleSubstitutionContext.h"
 #include "TextFlags.h"
 #include "TreeResolutionState.h"
@@ -77,8 +78,6 @@ struct Zoom;
 
 enum class PositionTryFallbackTactic : uint8_t;
 
-void maybeUpdateFontForLetterSpacingOrWordSpacing(BuilderState&, CSSValue&);
-
 enum class ApplyValueType : uint8_t { Value, Initial, Inherit };
 
 struct BuilderPositionTryFallback {
@@ -93,11 +92,11 @@ struct RegisteredSubstitutionAttribute {
 
 struct BuilderContext {
     const Ref<const Document> document;
-    const Style::ComputedStyle* parentStyle { };
+    CheckedPtr<const Style::ComputedStyle> parentStyle { };
     // For highlight pseudo-elements: the corresponding highlight pseudo-element style of the
     // originating element's parent, if any. https://drafts.csswg.org/css-pseudo-4/#highlight-cascade
-    const Style::ComputedStyle* parentHighlightStyle { };
-    const Style::ComputedStyle* rootElementStyle { };
+    CheckedPtr<const Style::ComputedStyle> parentHighlightStyle { };
+    CheckedPtr<const Style::ComputedStyle> rootElementStyle { };
     RefPtr<const Element> element { };
     CheckedPtr<TreeResolutionState> treeResolutionState { };
     std::optional<BuilderPositionTryFallback> positionTryFallback { };
@@ -122,20 +121,22 @@ public:
     ComputedStyle& style() LIFETIME_BOUND { return m_style; }
     const ComputedStyle& style() const LIFETIME_BOUND { return m_style; }
 
-    const ComputedStyle& parentStyle() const LIFETIME_BOUND { return *m_context.parentStyle; }
-    const ComputedStyle* parentStyleIfExists() const LIFETIME_BOUND { return m_context.parentStyle; }
+    // Dereference get() rather than the CheckedPtr to avoid the RELEASE_ASSERT in CheckedPtr::operator*.
+    // Callers expect a parent style; use parentStyleIfExists() if there may be none.
+    const ComputedStyle& parentStyle() const LIFETIME_BOUND { return *m_context.parentStyle.get(); }
+    const ComputedStyle* parentStyleIfExists() const LIFETIME_BOUND { return m_context.parentStyle.get(); }
 
     // The highlight pseudo-element style this one inherits from. Null for the highlight
     // pseudo-element of the root element, and for anything that isn't a highlight pseudo-element.
     // https://drafts.csswg.org/css-pseudo-4/#highlight-cascade
-    const ComputedStyle* parentHighlightStyle() const LIFETIME_BOUND { return m_context.parentHighlightStyle; }
+    const ComputedStyle* parentHighlightStyle() const LIFETIME_BOUND { return m_context.parentHighlightStyle.get(); }
 
     // True for any highlight pseudo-element style, including one with nothing to inherit from.
     inline bool isBuildingHighlightStyle() const;
 
     Builder* callingContextBuilder() const { return m_context.callingContextBuilder; }
 
-    const Style::ComputedStyle* rootElementStyle() const LIFETIME_BOUND { return m_context.rootElementStyle; }
+    const Style::ComputedStyle* rootElementStyle() const LIFETIME_BOUND { return m_context.rootElementStyle.get(); }
 
     const Document& document() const { return m_context.document; }
     const Element* element() const { return m_context.element.get(); }
@@ -152,6 +153,8 @@ public:
 
     bool fontDirty() const { return m_fontDirty; }
     void setFontDirty() { m_fontDirty = true; }
+
+    void updateFont();
 
     inline const FontCascadeDescription& fontDescription() LIFETIME_BOUND;
     inline const FontCascadeDescription& parentFontDescription() LIFETIME_BOUND;
@@ -195,14 +198,26 @@ public:
     NODELETE bool isCurrentPropertyInvalidAtComputedValueTime() const;
     NODELETE void setCurrentPropertyInvalidAtComputedValueTime();
 
-    NODELETE void setUsesViewportUnits();
-    NODELETE void setIsContainerDependent();
+    void setUsesViewportUnits() { m_elementResolutionFlags.add(ElementResolutionFlag::UsesViewportUnits); }
+    bool usesViewportUnits() const { return m_elementResolutionFlags.contains(ElementResolutionFlag::UsesViewportUnits); }
+
+    void setHasExplicitlyInheritedProperties() { m_elementResolutionFlags.add(ElementResolutionFlag::HasExplicitlyInheritedProperties); }
+    bool hasExplicitlyInheritedProperties() const { return m_elementResolutionFlags.contains(ElementResolutionFlag::HasExplicitlyInheritedProperties); }
+
+    void setDisallowsFastPathInheritance() { m_elementResolutionFlags.add(ElementResolutionFlag::DisallowsFastPathInheritance); }
+    OptionSet<ElementResolutionFlag> elementResolutionFlags() const { return m_elementResolutionFlags; }
+
+    void setDependsOnContainer() { m_dependsOnContainer = true; }
+    bool dependsOnContainer() const { return m_dependsOnContainer; }
+    void setUsesAttrFunction() { m_usesAttrFunction = true; }
+    bool usesAttrFunction() const { return m_usesAttrFunction; }
 
     double lookupCSSRandomBaseValue(const CSSCalc::RandomCachingKey&, std::optional<CSS::Keyword::ElementScoped>) const;
 
     // Accessors for sibling information used by the sibling-count() and sibling-index() CSS functions.
     NODELETE unsigned siblingCount();
     NODELETE unsigned siblingIndex();
+    bool usesTreeCountingFunctions() const { return m_usesTreeCountingFunctions; }
 
     AnchorPositionedStates* anchorPositionedStates() LIFETIME_BOUND { return m_context.treeResolutionState ? &m_context.treeResolutionState->anchorPositionedStates : nullptr; }
     const std::optional<BuilderPositionTryFallback>& positionTryFallback() const LIFETIME_BOUND { return m_context.positionTryFallback; }
@@ -260,8 +275,6 @@ public:
     void didApplyAuthorProperty(CSSPropertyID);
 
 private:
-    // See the comment in maybeUpdateFontForLetterSpacingOrWordSpacing() about why this needs to be a friend.
-    friend void maybeUpdateFontForLetterSpacingOrWordSpacing(BuilderState&, CSSValue&);
     friend class BuilderStatePropertyScope;
     friend class Builder;
     friend class SubstitutionResolver;
@@ -269,11 +282,10 @@ private:
     BuilderState(ComputedStyle&, BuilderContext&&);
 
     NODELETE void adjustStyleForInterCharacterRuby();
+    NODELETE void setUsesTreeCountingFunctions();
 
-    void updateFont();
     void updateFontForTextSizeAdjust();
     void updateFontForZoomChange();
-    void updateFontForGenericFamilyChange();
     void updateFontForOrientationChange();
     void updateFontForSizeChange();
 
@@ -301,6 +313,10 @@ private:
     bool m_fontDirty { false };
     bool m_isBuildingKeyframeStyle { false };
     bool m_hasRevertRuleOrLayerInKeyframeStyle { false };
+    OptionSet<ElementResolutionFlag> m_elementResolutionFlags;
+    bool m_usesTreeCountingFunctions { false };
+    bool m_dependsOnContainer { false };
+    bool m_usesAttrFunction { false };
     bool m_isResolvingContainerQueries { false };
 };
 

@@ -32,7 +32,7 @@ class WebGPUTextureImageSiblingWgpu : public ExternalImageSiblingWgpu
     ~WebGPUTextureImageSiblingWgpu() override;
 
     egl::Error initialize(const egl::Display *display) override;
-    void onDestroy(const egl::Display *display) override;
+    void onDestroy(const egl::ThreadSafeDisplay *display) override;
 
     // ExternalImageSiblingImpl interface
     gl::Format getFormat() const override;
@@ -63,6 +63,8 @@ class ImageWgpu : public ImageImpl
     ~ImageWgpu() override;
     egl::Error initialize(const egl::Display *display) override;
 
+    // Called when `sibling` stops using the image. A source gives the image the ownership of its
+    // image. A target records the updates staged for the image.
     angle::Result orphan(const gl::Context *context, egl::ImageSibling *sibling) override;
 
     webgpu::ImageHelper *getImage() const { return mImage; }

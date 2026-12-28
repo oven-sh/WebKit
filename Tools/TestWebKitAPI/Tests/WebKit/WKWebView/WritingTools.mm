@@ -101,22 +101,6 @@
 
 #endif
 
-@protocol WKIntelligenceTextEffectCoordinating;
-
-@protocol WKIntelligenceTextEffectCoordinatorDelegate <NSObject>
-
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator textPreviewsForRange:(NSRange)range completion:(void (^)(UITargetedPreview *))completion;
-#else
-- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator textPreviewsForRange:(NSRange)range completion:(void (^)(NSArray<_WKTextPreview *> *))completion;
-#endif
-
-- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator rectsForProofreadingSuggestionsInRange:(NSRange)range completion:(void (^)(NSArray<NSValue *> *))completion;
-
-- (void)intelligenceTextEffectCoordinator:(id<WKIntelligenceTextEffectCoordinating>)coordinator updateTextVisibilityForRange:(NSRange)range visible:(BOOL)visible identifier:(NSUUID *)identifier completion:(void (^)(void))completion;
-
-@end
-
 @interface NSString (Extras)
 - (NSString *)_withVisibleReplacementCharacters;
 @end
@@ -1475,11 +1459,12 @@ TEST(WritingTools, CompositionWithAttemptedEditing)
         RetainPtr attributedText = adoptNS([[NSAttributedString alloc] initWithString:@"NSAttributedString is a class in the Objective-C programming language that represents a string with attributes. It allows you to set and retrieve attributes for individual characters or ranges of characters in the string. NSAttributedString is a subclass of NSMutableAttributedString, which is a class that allows you to modify the attributes of an attributed string."]);
 
         [[webView writingToolsDelegate] compositionSession:session.get() didReceiveText:attributedText.get() replacementRange:NSMakeRange(0, 476) inContext:contexts.firstObject finished:NO];
-        // FIXME: Remove this, and all other delays, once there is testing infrastructure in place to be able to wait for animations to finish.
-        TestWebKitAPI::Util::runFor(1_s);
+
+        NSString *partiallyRewrittenText = @"NSAttributedString is a class in the Objective-C programming language that represents a string with attributes. It allows you to set and retrieve attributes for individual characters or ranges of characters in the string. NSAttributedString is a subclass of NSMutableAttributedString, which is a class that allows you to modify the attributes of an attributed string.\nAn attributed string identifies attributes by name, using an NSDictionary object to store a value under the specified name. You can assign any attribute name/value pair you wish to a range of characters—it is up to your application to interpret custom attributes (see Attributed String Programming Guide). If you are using attributed strings with the Core Text framework, you can also use the attribute keys defined by that framework";
+        [webView waitForContentValue:partiallyRewrittenText];
 
         [webView attemptEditingForTesting];
-        EXPECT_WK_STREQ("NSAttributedString is a class in the Objective-C programming language that represents a string with attributes. It allows you to set and retrieve attributes for individual characters or ranges of characters in the string. NSAttributedString is a subclass of NSMutableAttributedString, which is a class that allows you to modify the attributes of an attributed string.\nAn attributed string identifies attributes by name, using an NSDictionary object to store a value under the specified name. You can assign any attribute name/value pair you wish to a range of characters—it is up to your application to interpret custom attributes (see Attributed String Programming Guide). If you are using attributed strings with the Core Text framework, you can also use the attribute keys defined by that framework", [webView contentsAsStringWithoutNBSP]);
+        EXPECT_WK_STREQ(partiallyRewrittenText, [webView contentsAsStringWithoutNBSP]);
 
         NSString *result = @"NSAttributedString is a class in the Objective-C programming language that represents a string with attributes. It allows you to set and retrieve attributes for individual characters or ranges of characters in the string. NSAttributedString is a subclass of NSMutableAttributedString, which is a class that allows you to modify the attributes of an attributed string.\n\nAn attributed string is a type of string that can contain attributes. Attributes are properties that can be set on a string and can be accessed and manipulated by other code. The attributes can be used to add custom information to a string, such as colors, fonts, or images. The Core Text framework provides a set of attribute keys that can be used to define the attributes that can be used in attributed strings.";
 
@@ -1883,6 +1868,70 @@ TEST(WritingTools, Composition)
     TestWebKitAPI::Util::run(&finished);
 }
 
+TEST(WritingTools, CompositionWithSelectionStartingAtNonEditableElement)
+{
+    RetainPtr session = adoptNS([[WTSession alloc] initWithType:WTSessionTypeComposition textViewDelegate:nil]);
+
+    RetainPtr webView = adoptNS([[WritingToolsWKWebView alloc] initWithHTMLString:@"<html><head></head><body dir='auto' style='overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;'><div dir='auto'>Thanks &#x200B;<span id='non-editable' contenteditable='false' style='display: inline-block; -webkit-user-select: all;'><b>Non-editable Content</b></span>&nbsp;for teh help, she sent teh file yesterday and it were great!</div></body></html>"]);
+    [webView _setEditable:YES];
+    [webView focusDocumentBodyAndSelectAll];
+
+    [webView stringByEvaluatingJavaScript:@"(() => { const div = document.querySelector('div'); getSelection().setBaseAndExtent(div, 1, div.lastChild, div.lastChild.length); })()"];
+    [webView waitForNextPresentationUpdate];
+
+    RetainPtr originalText = [webView contentsAsStringWithoutNBSP];
+    RetainPtr rewrittenText = @"Non-editable Content was a big help; she sent the file yesterday, and it was great!";
+    RetainPtr expectedText = [[originalText substringToIndex:[originalText rangeOfString:@"Non-editable Content"].location] stringByAppendingString:rewrittenText];
+
+    __block bool finished = false;
+    [[webView writingToolsDelegate] willBeginWritingToolsSession:session requestContexts:^(NSArray<WTContext *> *contexts) {
+        EXPECT_EQ(1UL, contexts.count);
+
+        RetainPtr contextText = [contexts.firstObject attributedText];
+        auto elementRange = [[contextText string] rangeOfString:@"Non-editable Content"];
+        EXPECT_EQ(8UL, elementRange.location);
+        EXPECT_NULL([contextText attribute:WTWritingToolsPreservedAttributeName atIndex:elementRange.location effectiveRange:nil]);
+
+        auto replacementRange = [contexts.firstObject range];
+        EXPECT_EQ(elementRange.location, replacementRange.location);
+        EXPECT_EQ([contextText length], NSMaxRange(replacementRange));
+
+        [[webView writingToolsDelegate] didBeginWritingToolsSession:session contexts:contexts];
+        [[webView writingToolsDelegate] writingToolsSession:session didReceiveAction:WTActionCompositionRestart];
+
+        RetainPtr attributedText = adoptNS([[NSAttributedString alloc] initWithString:rewrittenText]);
+
+        [[webView writingToolsDelegate] compositionSession:session didReceiveText:attributedText replacementRange:replacementRange inContext:contexts.firstObject finished:NO];
+        [webView waitForContentValue:expectedText];
+
+        [[webView writingToolsDelegate] compositionSession:session didReceiveText:attributedText replacementRange:replacementRange inContext:contexts.firstObject finished:YES];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(expectedText, [webView contentsAsStringWithoutNBSP]);
+        EXPECT_FALSE([[webView objectByEvaluatingJavaScript:@"!!document.getElementById('non-editable')"] boolValue]);
+
+        [[webView writingToolsDelegate] writingToolsSession:session didReceiveAction:WTActionShowOriginal];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(originalText, [webView contentsAsStringWithoutNBSP]);
+        EXPECT_TRUE([[webView objectByEvaluatingJavaScript:@"!!document.getElementById('non-editable')"] boolValue]);
+
+        [[webView writingToolsDelegate] writingToolsSession:session didReceiveAction:WTActionShowRewritten];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(expectedText, [webView contentsAsStringWithoutNBSP]);
+
+        [[webView writingToolsDelegate] didEndWritingToolsSession:session accepted:YES];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(expectedText, [webView contentsAsStringWithoutNBSP]);
+
+        finished = true;
+    }];
+
+    TestWebKitAPI::Util::run(&finished);
+}
+
 TEST(WritingTools, CompositionRevert)
 {
     RetainPtr session = adoptNS([[WTSession alloc] initWithType:WTSessionTypeComposition textViewDelegate:nil]);
@@ -1920,6 +1969,166 @@ TEST(WritingTools, CompositionRevert)
         [[webView writingToolsDelegate] didEndWritingToolsSession:session.get() accepted:NO];
 
         EXPECT_WK_STREQ(@"AAAA BBBB CCCC", [webView contentsAsStringWithoutNBSP]);
+
+        finished = true;
+    }];
+
+    TestWebKitAPI::Util::run(&finished);
+}
+
+TEST(WritingTools, CompositionWithUserSelectAllElementInEditableWebView)
+{
+    RetainPtr session = adoptNS([[WTSession alloc] initWithType:WTSessionTypeComposition textViewDelegate:nil]);
+
+    RetainPtr webView = adoptNS([[WritingToolsWKWebView alloc] initWithHTMLString:@"<html><head></head><body style='-webkit-nbsp-mode: space;'>Hi &#x200B;<span id='preserved' contenteditable='false' style='display: inline-block; -webkit-user-select: all;'><b>Marked Preserved Text</b></span>&#x200B; can you help me review the thing that I needed to review<div><div>Sent from my iPhone</div></div></body></html>"]);
+    [webView _setEditable:YES];
+    [webView focusDocumentBodyAndSelectAll];
+
+    // Select everything except the last line.
+    [webView stringByEvaluatingJavaScript:@"getSelection().setBaseAndExtent(document.body.firstChild, 0, document.body.childNodes[2], document.body.childNodes[2].length)"];
+    [webView waitForNextPresentationUpdate];
+
+    RetainPtr worldConfiguration = adoptNS([_WKContentWorldConfiguration new]);
+    [worldConfiguration setJSHandleCreationEnabled:YES];
+    RetainPtr world = [WKContentWorld _worldWithConfiguration:worldConfiguration];
+
+    RetainPtr handle = [webView querySelector:@"#preserved" frame:nil world:world];
+    EXPECT_NOT_NULL(handle);
+    [webView _addWritingToolsPreservedNodes:@[ handle ]];
+
+    RetainPtr textAfterPreservedNode = @"\u200B can you help me review the thing that I needed to review";
+    RetainPtr rewrittenText = @", could you help me review what I needed to review?";
+
+    RetainPtr originalText = [webView contentsAsStringWithoutNBSP];
+    EXPECT_TRUE([originalText containsString:textAfterPreservedNode]);
+    EXPECT_TRUE([originalText containsString:@"Sent from my iPhone"]);
+    RetainPtr expectedText = [originalText stringByReplacingOccurrencesOfString:textAfterPreservedNode withString:rewrittenText];
+
+    __block bool finished = false;
+    [[webView writingToolsDelegate] willBeginWritingToolsSession:session requestContexts:^(NSArray<WTContext *> *contexts) {
+        EXPECT_EQ(1UL, contexts.count);
+
+        RetainPtr<NSAttributedString> contextText = [contexts.firstObject attributedText];
+        EXPECT_WK_STREQ(@"Hi \u200BMarked Preserved Text\u200B can you help me review the thing that I needed to review", [contextText string]);
+        EXPECT_EQ(0UL, [contexts.firstObject range].location);
+        EXPECT_EQ([contextText length], [contexts.firstObject range].length);
+
+        NSRange preservedRange;
+        EXPECT_NOT_NULL([contextText attribute:WTWritingToolsPreservedAttributeName atIndex:4 longestEffectiveRange:&preservedRange inRange:NSMakeRange(0, [contextText length])]);
+        EXPECT_EQ(4UL, preservedRange.location);
+        EXPECT_EQ(21UL, preservedRange.length);
+
+        auto replacementRange = NSMakeRange(NSMaxRange(preservedRange), [contextText length] - NSMaxRange(preservedRange));
+        EXPECT_EQ(25UL, replacementRange.location);
+        EXPECT_EQ(58UL, replacementRange.length);
+        EXPECT_WK_STREQ(textAfterPreservedNode, [[contextText string] substringWithRange:replacementRange]);
+
+        [[webView writingToolsDelegate] didBeginWritingToolsSession:session contexts:contexts];
+        [[webView writingToolsDelegate] writingToolsSession:session didReceiveAction:WTActionCompositionRestart];
+
+        RetainPtr attributedText = adoptNS([[NSAttributedString alloc] initWithString:rewrittenText attributes:[contextText attributesAtIndex:replacementRange.location + 1 effectiveRange:nil]]);
+
+        [[webView writingToolsDelegate] compositionSession:session didReceiveText:attributedText replacementRange:replacementRange inContext:contexts.firstObject finished:NO];
+        [webView waitForContentValue:expectedText];
+
+        [[webView writingToolsDelegate] compositionSession:session didReceiveText:attributedText replacementRange:replacementRange inContext:contexts.firstObject finished:YES];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(expectedText, [webView contentsAsStringWithoutNBSP]);
+
+        [[webView writingToolsDelegate] writingToolsSession:session didReceiveAction:WTActionShowOriginal];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(originalText, [webView contentsAsStringWithoutNBSP]);
+
+        [[webView writingToolsDelegate] writingToolsSession:session didReceiveAction:WTActionShowRewritten];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(expectedText, [webView contentsAsStringWithoutNBSP]);
+
+        [[webView writingToolsDelegate] didEndWritingToolsSession:session accepted:YES];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(expectedText, [webView contentsAsStringWithoutNBSP]);
+
+        finished = true;
+    }];
+
+    TestWebKitAPI::Util::run(&finished);
+}
+
+TEST(WritingTools, CompositionBeforeUserSelectAllElementInEditableWebView)
+{
+    RetainPtr session = adoptNS([[WTSession alloc] initWithType:WTSessionTypeComposition textViewDelegate:nil]);
+
+    RetainPtr webView = adoptNS([[WritingToolsWKWebView alloc] initWithHTMLString:@"<html><head></head><body style='-webkit-nbsp-mode: space;'>I'm having a terribul day &#x200B;<span id='preserved' contenteditable='false' style='display: inline-block; -webkit-user-select: all;'><b>Marked Preserved Text</b></span>&#x200B;&nbsp;<br><div>Sent from my iPhone</div></body></html>"]);
+    [webView _setEditable:YES];
+    [webView focusDocumentBodyAndSelectAll];
+
+    // Select everything except the last line.
+    [webView stringByEvaluatingJavaScript:@"getSelection().setBaseAndExtent(document.body.firstChild, 0, document.body.childNodes[2], document.body.childNodes[2].length)"];
+    [webView waitForNextPresentationUpdate];
+
+    RetainPtr worldConfiguration = adoptNS([_WKContentWorldConfiguration new]);
+    [worldConfiguration setJSHandleCreationEnabled:YES];
+    RetainPtr world = [WKContentWorld _worldWithConfiguration:worldConfiguration];
+
+    RetainPtr handle = [webView querySelector:@"#preserved" frame:nil world:world];
+    EXPECT_NOT_NULL(handle);
+    [webView _addWritingToolsPreservedNodes:@[ handle ]];
+
+    RetainPtr textBeforePreservedNode = @"I'm having a terribul day \u200B";
+    RetainPtr rewrittenText = @"I am experiencing a rather dreadful day.";
+
+    RetainPtr originalText = [webView contentsAsStringWithoutNBSP];
+    EXPECT_TRUE([originalText containsString:textBeforePreservedNode]);
+    EXPECT_TRUE([originalText containsString:@"Sent from my iPhone"]);
+    RetainPtr expectedText = [originalText stringByReplacingOccurrencesOfString:textBeforePreservedNode withString:rewrittenText.get()];
+
+    __block bool finished = false;
+    [[webView writingToolsDelegate] willBeginWritingToolsSession:session requestContexts:^(NSArray<WTContext *> *contexts) {
+        EXPECT_EQ(1UL, contexts.count);
+
+        RetainPtr contextText = [contexts.firstObject attributedText];
+        EXPECT_WK_STREQ(@"I'm having a terribul day \u200BMarked Preserved Text\u200B ", [contextText string]);
+        EXPECT_EQ(0UL, [contexts.firstObject range].location);
+        EXPECT_EQ([contextText length], [contexts.firstObject range].length);
+
+        NSRange preservedRange;
+        EXPECT_NOT_NULL([contextText attribute:WTWritingToolsPreservedAttributeName atIndex:27 longestEffectiveRange:&preservedRange inRange:NSMakeRange(0, [contextText length])]);
+        EXPECT_EQ(27UL, preservedRange.location);
+        EXPECT_EQ(21UL, preservedRange.length);
+
+        auto replacementRange = NSMakeRange(0, preservedRange.location);
+        EXPECT_WK_STREQ(textBeforePreservedNode, [[contextText string] substringWithRange:replacementRange]);
+
+        [[webView writingToolsDelegate] didBeginWritingToolsSession:session contexts:contexts];
+        [[webView writingToolsDelegate] writingToolsSession:session.get() didReceiveAction:WTActionCompositionRestart];
+
+        RetainPtr attributedText = adoptNS([[NSAttributedString alloc] initWithString:rewrittenText.get() attributes:[contextText attributesAtIndex:0 effectiveRange:nil]]);
+
+        [[webView writingToolsDelegate] compositionSession:session didReceiveText:attributedText replacementRange:replacementRange inContext:contexts.firstObject finished:NO];
+        [webView waitForContentValue:expectedText];
+
+        [[webView writingToolsDelegate] compositionSession:session didReceiveText:attributedText replacementRange:replacementRange inContext:contexts.firstObject finished:YES];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(expectedText, [webView contentsAsStringWithoutNBSP]);
+
+        [[webView writingToolsDelegate] writingToolsSession:session didReceiveAction:WTActionShowOriginal];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(originalText, [webView contentsAsStringWithoutNBSP]);
+
+        [[webView writingToolsDelegate] writingToolsSession:session didReceiveAction:WTActionShowRewritten];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(expectedText, [webView contentsAsStringWithoutNBSP]);
+
+        [[webView writingToolsDelegate] didEndWritingToolsSession:session accepted:YES];
+        [webView waitForNextPresentationUpdate];
+
+        EXPECT_WK_STREQ(expectedText, [webView contentsAsStringWithoutNBSP]);
 
         finished = true;
     }];

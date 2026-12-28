@@ -103,7 +103,7 @@ int64_t doubleToInt64(double value)
 
 static bool throwCannotConvert(JSGlobalObject* globalObject, ThrowScope& scope, Type type)
 {
-    throwTypeError(globalObject, scope, makeString("bun:ffi cannot convert argument to '"_s, name(type), '\''));
+    throwTypeError(globalObject, scope, makeString("bun:ffi cannot convert argument to '"_s, name(type), '\'').impl());
     return false;
 }
 
@@ -253,7 +253,7 @@ static bool writeCStringSlot(JSGlobalObject* globalObject, FFIContext& context, 
     StringArena& targetArena = *arena;
     ASSERT_WITH_MESSAGE(targetArena.depth(), "bun:ffi cstring conversion requires an active FFI arena bracket");
 
-    StringImpl* impl = string->impl();
+    StringImpl* impl = string->get();
     if (!impl || !impl->length()) {
         auto storage = targetArena.allocate(1);
         if (storage.empty()) [[unlikely]] {
@@ -553,7 +553,7 @@ void writeStrictArgumentSlot(JSGlobalObject* globalObject, JSFFIFunction& functi
     if (value.isString()) {
         auto string = asString(value)->value(globalObject);
         RETURN_IF_EXCEPTION(scope, void());
-        if (string->contains(static_cast<char16_t>(0))) [[unlikely]]
+        if (StringView(string.data).contains(static_cast<char16_t>(0))) [[unlikely]]
             return fail(StrictError::NullInString);
         FFIContext& context = globalObject->ffiContext();
         scope.release();
@@ -626,7 +626,7 @@ JSValue jsValueFromSlot(JSGlobalObject* globalObject, FFIContext&, Type type, ui
         const char* string = reinterpret_cast<const char*>(static_cast<uintptr_t>(slot));
         if (!string)
             return jsNull();
-        return jsString(getVM(globalObject), stringFromCString(string));
+        return jsString(getVM(globalObject), stringFromCString(string).releaseImpl());
     }
     case Type::Pointer:
     case Type::Function:

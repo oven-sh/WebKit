@@ -74,7 +74,6 @@
 #include "EventCounts.h"
 #include "EventHandler.h"
 #include "EventListener.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "EventPath.h"
 #include "FloatRect.h"
@@ -151,6 +150,7 @@
 #include "StyleMedia.h"
 #include "StyleResolver.h"
 #include "SuddenTermination.h"
+#include "TaskSource.h"
 #include "UserContentProvider.h"
 #include "UserGestureIndicator.h"
 #include "Viewport.h"
@@ -893,7 +893,7 @@ VisualViewport& LocalDOMWindow::visualViewport()
 
 bool LocalDOMWindow::shouldHaveWebKitNamespaceForWorld(DOMWrapperWorld& world, JSC::JSGlobalObject* globalObject)
 {
-    if (world.allowNodeSnapshotCreation())
+    if (world.allowNodeSnapshotCreation() || world.allowAutofill())
         return true;
 
     if (downcast<JSDOMGlobalObject>(globalObject)->allowsJSHandleCreation())
@@ -1003,7 +1003,7 @@ ExceptionOr<Storage*> LocalDOMWindow::localStorage()
     return m_localStorage.get();
 }
 
-void LocalDOMWindow::processPostMessage(JSC::JSGlobalObject& lexicalGlobalObject, Ref<SecurityOrigin>&& sourceOrigin, const MessageWithMessagePorts& message, RefPtr<WindowProxy>&& incumbentWindowProxy, RefPtr<SecurityOrigin>&& targetOrigin)
+void LocalDOMWindow::processPostMessage(JSC::JSGlobalObject& lexicalGlobalObject, Ref<SecurityOrigin>&& sourceOrigin, const MessageWithMessagePorts& message, RefPtr<WindowProxy>&& incumbentWindowProxy, RefPtr<SecurityOrigin>&& targetOrigin, CompletionHandlerCallingScope&& didDispatch, const Vector<Vector<RemoteMessageCallFrame>>* remoteSenderStackTrace)
 {
     // Capture stack trace only when inspector front-end is loaded as it may be time consuming.
     RefPtr document = this->document();
@@ -1015,7 +1015,7 @@ void LocalDOMWindow::processPostMessage(JSC::JSGlobalObject& lexicalGlobalObject
 
     auto userGestureToForward = UserGestureIndicator::currentUserGesture();
 
-    protect(document->eventLoop())->queueTask(TaskSource::PostedMessageQueue, [this, protectedThis = Ref { *this }, message = message, incumbentWindowProxy = WTF::move(incumbentWindowProxy), sourceOrigin = WTF::move(sourceOrigin), userGestureToForward = WTF::move(userGestureToForward), postMessageIdentifier, stackTrace = WTF::move(stackTrace), targetOrigin = WTF::move(targetOrigin)]() mutable {
+    document->queueTask(TaskSource::PostedMessageQueue, [this, protectedThis = Ref { *this }, message = message, incumbentWindowProxy = WTF::move(incumbentWindowProxy), sourceOrigin = WTF::move(sourceOrigin), userGestureToForward = WTF::move(userGestureToForward), postMessageIdentifier, stackTrace = WTF::move(stackTrace), targetOrigin = WTF::move(targetOrigin), didDispatch = WTF::move(didDispatch)] mutable {
         if (!isCurrentlyDisplayedInFrame())
             return;
 
@@ -1063,7 +1063,11 @@ void LocalDOMWindow::processPostMessage(JSC::JSGlobalObject& lexicalGlobalObject
         InspectorInstrumentation::didDispatchPostMessage(frame, postMessageIdentifier);
     });
 
-    InspectorInstrumentation::didPostMessage(*protect(frame()), postMessageIdentifier, lexicalGlobalObject);
+    // A remote message has no JS of the sender on this process's stack. Even when the sender sent no stack, do not record whatever a nested run loop has on it.
+    if (remoteSenderStackTrace)
+        InspectorInstrumentation::didPostMessageFromRemoteFrame(*protect(frame()), postMessageIdentifier, *remoteSenderStackTrace);
+    else
+        InspectorInstrumentation::didPostMessage(*protect(frame()), postMessageIdentifier, lexicalGlobalObject);
 }
 
 ExceptionOr<void> LocalDOMWindow::postMessage(JSC::JSGlobalObject& lexicalGlobalObject, LocalDOMWindow& incumbentWindow, JSC::JSValue messageValue, WindowPostMessageOptions&& options)
@@ -1099,7 +1103,7 @@ ExceptionOr<void> LocalDOMWindow::postMessage(JSC::JSGlobalObject& lexicalGlobal
     return { };
 }
 
-void LocalDOMWindow::postMessageFromRemoteFrame(JSC::JSGlobalObject& lexicalGlobalObject, RefPtr<WindowProxy>&& source, const WebCore::SecurityOriginData& sourceOrigin, std::optional<WebCore::SecurityOriginData>&& targetOriginData, const WebCore::MessageWithMessagePorts& message, std::optional<UserGestureTokenData>&& userGestureToForward)
+void LocalDOMWindow::postMessageFromRemoteFrame(JSC::JSGlobalObject& lexicalGlobalObject, RefPtr<WindowProxy>&& source, const WebCore::SecurityOriginData& sourceOrigin, std::optional<WebCore::SecurityOriginData>&& targetOriginData, const WebCore::MessageWithMessagePorts& message, std::optional<UserGestureTokenData>&& userGestureToForward, const Vector<Vector<RemoteMessageCallFrame>>& senderStackTrace, CompletionHandlerCallingScope&& didDispatch)
 {
     if (!frame())
         return;
@@ -1113,7 +1117,7 @@ void LocalDOMWindow::postMessageFromRemoteFrame(JSC::JSGlobalObject& lexicalGlob
 
     auto userGestureIndicator = userGestureToForward ? UserGestureIndicator(*userGestureToForward, *protect(frame())) : UserGestureIndicator(std::nullopt);
 
-    processPostMessage(lexicalGlobalObject, sourceOrigin.securityOrigin(), message, WTF::move(source), WTF::move(targetOrigin));
+    processPostMessage(lexicalGlobalObject, sourceOrigin.securityOrigin(), message, WTF::move(source), WTF::move(targetOrigin), WTF::move(didDispatch), &senderStackTrace);
 }
 
 DOMSelection* LocalDOMWindow::getSelection()
@@ -1187,7 +1191,7 @@ void LocalDOMWindow::blur()
 
 void LocalDOMWindow::closePage()
 {
-    protect(protect(document())->eventLoop())->queueTask(TaskSource::DOMManipulation, [this, protectedThis = Ref { *this }] {
+    protect(document())->queueTask(TaskSource::DOMManipulation, [this, protectedThis = Ref { *this }] {
         // Calling closeWindow() may destroy the page.
         if (RefPtr page = this->page())
             page->chrome().closeWindow();
@@ -1578,7 +1582,7 @@ void LocalDOMWindow::disownOpener()
 String LocalDOMWindow::origin() const
 {
     RefPtr document = this->document();
-    return document ? protect(document->securityOrigin())->toString() : emptyString();
+    return document ? document->originForBindings() : emptyString();
 }
 
 SecurityOrigin* LocalDOMWindow::securityOrigin() const
@@ -1692,19 +1696,55 @@ void LocalDOMWindow::revokeForcedActivation(UserGestureTokenIdentifier grantingT
     });
 }
 
+void LocalDOMWindow::carryOverStickyActivationFromPreviousWindow(const LocalDOMWindow& previousWindow, const SecurityOrigin& previousOrigin, const StickyActivationCarryOverTarget& target)
+{
+    if (&previousWindow == this || !previousWindow.hasStickyActivation())
+        return;
+
+    RefPtr frame = this->frame();
+    if (!frame || !frame->settings().stickyUserActivationAcrossSameOriginNavigationsEnabled())
+        return;
+
+    RefPtr document = this->document();
+    if (!document)
+        return;
+
+    Ref targetOrigin = document->securityOrigin();
+    if (!previousOrigin.isSameOriginAs(targetOrigin))
+        return;
+
+    if (target.documentWasCreatedViaCrossOriginRedirects)
+        return;
+
+    // FIXME: Carry over sticky activation for same-origin navigations that are not reloads.
+    // https://bugs.webkit.org/show_bug.cgi?id=313716
+    if (!target.isReload)
+        return;
+
+    m_hasStickyActivation = true;
+}
+
 // https://html.spec.whatwg.org/multipage/interaction.html#consume-history-action-user-activation
 bool LocalDOMWindow::consumeHistoryActionUserActivation()
 {
     if (!hasHistoryActionActivation())
         return false;
 
-    for (auto* frame = this->frame() ? &this->frame()->tree().top() : nullptr; frame; frame = frame->tree().traverseNext()) {
+    RefPtr thisFrame = frame();
+    if (!thisFrame)
+        return true;
+
+    for (auto* frame = &thisFrame->tree().top(); frame; frame = frame->tree().traverseNext()) {
         auto* localFrame = dynamicDowncast<LocalFrame>(frame);
         if (!localFrame)
             continue;
         if (auto* window = localFrame->window())
             window->consumeHistoryActionActivation();
     }
+
+    RefPtr page = thisFrame->page();
+    if (page && page->mainFrame().tree().containsRemoteFrame())
+        thisFrame->loader().client().didConsumeHistoryActionUserActivation();
 
     return true;
 }
@@ -1820,10 +1860,10 @@ RefPtr<CSSRuleList> LocalDOMWindow::getMatchedCSSRules(Element* element, const S
     bool allowCrossOrigin = document->settings().crossOriginCheckInGetMatchedCSSRulesDisabled();
 
     auto ruleList = StaticCSSRuleList::create();
-    for (auto& rule : borrow(matchedRules)) {
-        if (!allowCrossOrigin && !rule->hasDocumentSecurityOrigin())
+    for (auto& matchedRule : borrow(matchedRules)) {
+        if (!allowCrossOrigin && !matchedRule.rule->hasDocumentSecurityOrigin())
             continue;
-        ruleList->rules().append(rule->createCSSOMWrapper());
+        ruleList->rules().append(protect(matchedRule.rule)->createCSSOMWrapper());
     }
 
     if (ruleList->rules().isEmpty())
@@ -1925,6 +1965,8 @@ void LocalDOMWindow::scrollTo(const ScrollToOptions& options, ScrollClamping cla
         view->contentsScrollPosition().x(), view->contentsScrollPosition().y()
     );
 
+    view->cancelScheduledScrolls();
+
     // This is an optimization for the common case of scrolling to (0, 0) when the scroller is already at the origin.
     // If an animated scroll is in progress, this optimization is skipped to ensure that the animated scroll is really stopped.
     if (view->scrollAnimationStatus() == ScrollAnimationStatus::NotAnimating && !scrollToOptions.left.value() && !scrollToOptions.top.value() && view->contentsScrollPosition().isZero()) {
@@ -1932,7 +1974,6 @@ void LocalDOMWindow::scrollTo(const ScrollToOptions& options, ScrollClamping cla
         return;
     }
 
-    view->cancelScheduledScrolls();
     protect(document())->updateLayoutIgnorePendingStylesheets(LayoutOptions::UpdateCompositingLayers);
 
     IntPoint layoutPos(view->mapFromCSSToLayoutUnits(scrollToOptions.left.value()), view->mapFromCSSToLayoutUnits(scrollToOptions.top.value()));
@@ -2642,8 +2683,10 @@ void LocalDOMWindow::dispatchEventWithoutDebuggerDeferral(Event& event, EventTar
     }
 
     // FIXME: We should use EventDispatcher everywhere.
-    fireEventListeners(event, EventInvokePhase::Capturing);
-    fireEventListeners(event, EventInvokePhase::Bubbling);
+    if (!event.propagationStopped())
+        fireEventListeners(event, EventInvokePhase::Capturing);
+    if (!event.propagationStopped())
+        fireEventListeners(event, EventInvokePhase::Bubbling);
 
     if (hasListenersForEvent)
         InspectorInstrumentation::didDispatchEventOnWindow(protectedFrame.get(), event);
@@ -2727,23 +2770,22 @@ EventTimingInteractionID LocalDOMWindow::computeInteractionID(Event& event, Even
         if (keyboardEvent->isComposing())
             return { };
 
-        auto it = m_pendingKeyDowns.find(keyboardEvent->keyCode());
-        if (it == m_pendingKeyDowns.end())
+        auto pendingKeyDown = m_pendingKeyDowns.takeOptional(keyboardEvent->keyCode());
+        if (!pendingKeyDown)
             return { };
 
-        auto interactionID = it->value.keyDown.interactionID.isUnassigned() ? generateInteractionID() : it->value.keyDown.interactionID;
-        it->value.keyDown.interactionID = interactionID;
-        queueEventTimingCandidateForDispatch(it->value.keyDown);
-        if (it->value.keyPress) {
-            it->value.keyPress->interactionID = interactionID;
-            queueEventTimingCandidateForDispatch(*it->value.keyPress);
+        auto interactionID = pendingKeyDown->keyDown.interactionID.isUnassigned() ? generateInteractionID() : pendingKeyDown->keyDown.interactionID;
+        pendingKeyDown->keyDown.interactionID = interactionID;
+        queueEventTimingCandidateForDispatch(pendingKeyDown->keyDown);
+        if (pendingKeyDown->keyPress) {
+            pendingKeyDown->keyPress->interactionID = interactionID;
+            queueEventTimingCandidateForDispatch(*pendingKeyDown->keyPress);
         }
-        m_pendingKeyDowns.remove(it);
         keyboardEvent->setInteractionID(interactionID);
         return interactionID;
     }
     case EventType::compositionstart: {
-        for (auto& pendingEntry : m_pendingKeyDowns) {
+        for (auto& pendingEntry : borrow(m_pendingKeyDowns)) {
             queueEventTimingCandidateForDispatch(pendingEntry.value.keyDown);
             if (pendingEntry.value.keyPress)
                 queueEventTimingCandidateForDispatch(*pendingEntry.value.keyPress);
@@ -2923,16 +2965,18 @@ void LocalDOMWindow::markEndOfProcessingForEventTiming(PerformanceEventTimingCan
             queueEventTimingCandidateForDispatch(entry);
             return;
         }
-        auto it = m_pendingKeyDowns.find(keyCode);
-        if (it != m_pendingKeyDowns.end()) {
-            it->value.keyDown.interactionID = generateInteractionIDWithoutIncreasingInteractionCount();
-            queueEventTimingCandidateForDispatch(it->value.keyDown);
-            if (it->value.keyPress) {
-                it->value.keyPress->interactionID = it->value.keyDown.interactionID;
-                queueEventTimingCandidateForDispatch(*it->value.keyPress);
+        {
+            Borrow pendingKeyDowns { m_pendingKeyDowns };
+            if (auto it = pendingKeyDowns->find(keyCode); it != pendingKeyDowns->end()) {
+                it->value.keyDown.interactionID = generateInteractionIDWithoutIncreasingInteractionCount();
+                queueEventTimingCandidateForDispatch(it->value.keyDown);
+                if (it->value.keyPress) {
+                    it->value.keyPress->interactionID = it->value.keyDown.interactionID;
+                    queueEventTimingCandidateForDispatch(*it->value.keyPress);
+                }
+                it->value = { .keyDown = entry };
+                return;
             }
-            it->value = { .keyDown = entry };
-            return;
         }
         m_pendingKeyDowns.set(keyCode, PendingKeyDownState { .keyDown = entry });
         return;
@@ -2944,8 +2988,9 @@ void LocalDOMWindow::markEndOfProcessingForEventTiming(PerformanceEventTimingCan
             return;
         }
         auto keyCode = keyboardEvent->keyCodeForKeyDown();
-        auto it = m_pendingKeyDowns.find(keyCode);
-        if (it == m_pendingKeyDowns.end()) {
+        Borrow pendingKeyDowns { m_pendingKeyDowns };
+        auto it = pendingKeyDowns->find(keyCode);
+        if (it == pendingKeyDowns->end()) {
             queueEventTimingCandidateForDispatch(entry);
             return;
         }
@@ -3025,7 +3070,7 @@ ExceptionOr<RefPtr<Frame>> LocalDOMWindow::createWindow(const String& urlString,
     if (!activeDocument)
         return RefPtr<Frame> { nullptr };
 
-    URL completedURL = urlString.isEmpty() ? URL({ }, emptyString()) : protect(firstFrame.document())->encodingParseURL(urlString);
+    URL completedURL = urlString.isEmpty() ? URL({ }, emptyString().impl()) : protect(firstFrame.document())->encodingParseURL(urlString);
     if (!completedURL.isEmpty() && !completedURL.isValid())
         return Exception { ExceptionCode::SyntaxError };
 
@@ -3051,7 +3096,7 @@ ExceptionOr<RefPtr<Frame>> LocalDOMWindow::createWindow(const String& urlString,
     }
 
     RefPtr openerDocument = openerFrame.document();
-    if (frameLoadRequest.resourceRequest().url().protocolIsBlob() && !protect(openerDocument->securityOrigin())->isSameOriginAs(protect(openerDocument->topOrigin()))) {
+    if (frameLoadRequest.resourceRequest().url().protocolIsBlob() && !protect(openerDocument->securityOrigin())->isSameSiteAs(protect(openerDocument->topOrigin()))) {
         frameLoadRequest.setFrameName(blankTargetFrameName());
         windowFeatures.noopener = true;
     }

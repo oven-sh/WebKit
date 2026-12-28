@@ -26,15 +26,17 @@
 #include "config.h"
 #include "GPUExternalTexture.h"
 
+#if ENABLE(WEBGPU)
+
 #include "GPUDevice.h"
 
 namespace WebCore {
 
-GPUExternalTexture::GPUExternalTexture(Ref<WebGPU::ExternalTexture>&& backing, String&& label, PredefinedColorSpace colorSpace, float linearHeadroom, GPUDevice& device)
+GPUExternalTexture::GPUExternalTexture(Ref<WebGPU::ExternalTexture>&& backing, String&& label, PredefinedColorSpace colorSpace, float linearHDRHeadroom, GPUDevice& device)
     : m_backing(WTF::move(backing))
     , m_label(WTF::move(label))
     , m_colorSpace(colorSpace)
-    , m_linearHeadroom(linearHeadroom)
+    , m_linearHDRHeadroom(linearHDRHeadroom)
     , m_device(device)
 {
 }
@@ -79,3 +81,5 @@ void GPUExternalTexture::undestroy()
 }
 
 }
+
+#endif // ENABLE(WEBGPU)

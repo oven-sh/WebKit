@@ -93,7 +93,7 @@ static String systemErrorMessage(DWORD errorCode)
 void WebInspectorUIProxy::showSavePanelForSingleFile(HWND parentWindow, Vector<WebCore::InspectorFrontendClient::SaveData>&& saveDatas)
 {
     // Remove custom URI schemes such as "web-inspector://" and also remove the leading "/".
-    URL url { saveDatas[0].url };
+    URL url { saveDatas[0].url.impl() };
     auto filePath = url.path().substring(1).toString().wideCharacters();
     filePath.grow(MAX_PATH);
 
@@ -105,7 +105,7 @@ void WebInspectorUIProxy::showSavePanelForSingleFile(HWND parentWindow, Vector<W
     ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT;
 
     if (GetSaveFileName(&ofn)) {
-        auto fileHandle = FileSystem::openFile(filePath.span().data(), FileSystem::FileOpenMode::ReadWrite);
+        auto fileHandle = FileSystem::openFile(StringImpl::create(filePath.span().data()).get(), FileSystem::FileOpenMode::ReadWrite);
         if (!fileHandle)
             return;
 
