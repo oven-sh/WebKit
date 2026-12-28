@@ -298,6 +298,7 @@ const fuzzRaces = (() => {
                 x[I()]
                 x.charCodeAt(I())
                 x === y
+                same(x === "11", typeof x === "string" && x.length === 2 && x.startsWith("11"))
                 x < y
                 (x + y).at(-1)
                 ("<" + x + ">").includes("><")

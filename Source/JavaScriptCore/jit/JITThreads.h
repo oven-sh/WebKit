@@ -235,7 +235,8 @@ constexpr OpcodeWithThreads opcodeWithThreads(OpcodeID opcode)
     case op_get_from_scope:
         return OpcodeWithThreads::HasForm;
 
-    // They fence a cell before they store it.
+    // They lock the object to store a property, and fence a cell before it goes into a slot that needs no lock.
+    case op_enumerator_put_by_val:
     case op_put_internal_field:
     case op_put_to_arguments:
     case op_put_to_scope:
@@ -255,7 +256,6 @@ constexpr OpcodeWithThreads opcodeWithThreads(OpcodeID opcode)
         return OpcodeWithThreads::HasForm;
 
     // They skip the access in line.
-    case op_enumerator_put_by_val:
     case op_get_by_val:
     case op_iterator_next:
         return OpcodeWithThreads::Generic;
