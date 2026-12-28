@@ -925,7 +925,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNewArrayOfView, JSCell*, (Instance
 static JSArray* unmodifiedIteratedArray(JSGlobalObject* globalObject, JSArrayIterator* iterator)
 {
     VM& vm = globalObject->vm();
-    JSArray* array = dynamicDowncast<JSArray>(iterator->iteratedObject());
+    JSArray* array = isJSArray(iterator->iteratedObject()) ? asArray(iterator->iteratedObject()) : nullptr;
     if (!array || iterator->index() || iterator->structure() != globalObject->arrayIteratorStructure())
         return nullptr;
     if (!globalObject->arrayIteratorProtocolWatchpointSet().isStillValid() || !globalObject->mapIteratorProtocolWatchpointSet().isStillValid())

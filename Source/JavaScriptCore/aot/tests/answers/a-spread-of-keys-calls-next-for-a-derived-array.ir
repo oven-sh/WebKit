@@ -1,0 +1,22 @@
+# The storage of an array that C++ derives from JSArray doesn't have its length, so a spread of its keys has to call next().
+#
+#   use(iterator => [...iterator]);
+#
+# LIBRARY: own
+# RUN: run-in-shell --useDollarVM=1 globalThis.use=spread=>{print("plain",spread([7,8].keys()));print("derived",spread([].keys.call($vm.createRuntimeArray(7,8,9))))};
+# CHECK: plain 0,1
+# CHECK: derived 0,1,2
+module m0 path="/main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 name="main" kind=Module results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="use" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = Call v1, -, v2
+    Return
+}
+function f1 kind=Arrow length=1 parameters=[{type=anything}] results=[{type=anything}] {
+    v1 = NewArray contents=anything
+    AppendSpread v1, v0
+    Return v1
+}
