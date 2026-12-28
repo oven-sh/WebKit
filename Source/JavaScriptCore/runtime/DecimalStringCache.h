@@ -69,7 +69,7 @@ private:
     using Set = std::array<Entry, 2>;
 
     // Out of line, so that finding a string is inline.
-    static JSString* add(VM&, Set&, const Decimal128&, uint32_t format);
+    static JSString* add(VM&, Set&, Decimal128, uint32_t format);
 
     std::array<Set, 512> m_sets { };
 };
