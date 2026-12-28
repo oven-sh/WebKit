@@ -176,6 +176,7 @@ export const conditionOnNoOperand: ModelCondition = {
   startsWith: [],
   calledOn: null,
   hasProperty: null,
+  propertyMayBeTruthy: false,
   buildAdmitsRuntimeCode: false,
   callRunsOtherCode: false,
   objectNobodyKnowsIsWritten: false,
@@ -231,6 +232,7 @@ export function resolveCondition(
       ...conditionOnNoOperand,
       operand,
       hasProperty: builder.internComponent(condition.hasProperty),
+      propertyMayBeTruthy: condition.propertyMayBeTruthy === true,
       startsWith: internTexts(builder, condition.startsWith ?? []),
     };
   }

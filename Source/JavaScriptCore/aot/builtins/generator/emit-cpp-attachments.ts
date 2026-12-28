@@ -91,6 +91,7 @@ function formatCondition(context: AttachmentContext, condition: ModelCondition |
       ["startsWith", formatNames(context, condition.startsWith)],
       ["calledOn", formatId("BuiltinID", condition.calledOn)],
       ["hasProperty", formatName(condition.hasProperty)],
+      ["propertyMayBeTruthy", condition.propertyMayBeTruthy ? "true" : null],
       ["buildAdmitsRuntimeCode", condition.buildAdmitsRuntimeCode ? "true" : null],
       ["callRunsOtherCode", condition.callRunsOtherCode ? "true" : null],
       ["objectNobodyKnowsIsWritten", condition.objectNobodyKnowsIsWritten ? "true" : null],

@@ -578,6 +578,7 @@ struct BuiltinCondition {
     std::span<const BuiltinName> startsWith { };
     BuiltinID calledOn { };
     BuiltinName hasProperty { };
+    bool propertyMayBeTruthy { false };
     bool buildAdmitsRuntimeCode { false };
     bool callRunsOtherCode { false };
     bool objectNobodyKnowsIsWritten { false };
@@ -591,6 +592,7 @@ struct BuiltinCondition {
     BuiltinName nameToldUnder() const { return hasProperty ? hasProperty : firstText(); }
     bool isAboutWhatProgramReplaces() const { return testsReplaceBuiltins || programStores; }
 };
+static_assert(sizeof(BuiltinCondition) == 88);
 
 struct BuiltinFeatureUse {
     BuiltinID builtin { };
