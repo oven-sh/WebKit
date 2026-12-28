@@ -461,6 +461,117 @@ void AssemblyHelpers::loadProperty(GPRReg object, GPRReg offset, GPRReg result)
         result);
 }
 
+void AssemblyHelpers::loadLengthOfStringImplsToCompare(GPRReg leftGPR, GPRReg rightGPR, GPRReg lengthGPR, JumpList& notEqual, JumpList& notCompared)
+{
+    ASSERT(noOverlap(leftGPR, rightGPR, lengthGPR));
+
+#if CPU(ARM64)
+    // WTF::equal compares an 8-bit string and a 16-bit one, and two long strings, with vector instructions on this
+    // CPU. A loop over the characters or the words here is slower for them, by more than the call costs.
+    constexpr unsigned maxLength = 256;
+    load32(Address(leftGPR, StringImpl::flagsOffset()), lengthGPR);
+    xor32(Address(rightGPR, StringImpl::flagsOffset()), lengthGPR);
+    notCompared.append(branchTest32(NonZero, lengthGPR, TrustedImm32(StringImpl::flagIs8Bit())));
+    load32(Address(leftGPR, StringImpl::lengthMemoryOffset()), lengthGPR);
+    notCompared.append(branch32(Above, lengthGPR, TrustedImm32(maxLength)));
+#else
+    // WTF::equal has the loops of compareCharactersOfStringImpls() for every pair on the other CPUs.
+    UNUSED_PARAM(notCompared);
+    load32(Address(leftGPR, StringImpl::lengthMemoryOffset()), lengthGPR);
+#endif
+    notEqual.append(branch32(NotEqual, Address(rightGPR, StringImpl::lengthMemoryOffset()), lengthGPR));
+}
+
+void AssemblyHelpers::compareCharactersOfStringImpls(GPRReg leftGPR, GPRReg rightGPR, GPRReg lengthGPR, GPRReg temp1GPR, GPRReg temp2GPR, JumpList& equal, JumpList& notEqual)
+{
+    ASSERT(noOverlap(leftGPR, rightGPR, lengthGPR, temp1GPR, temp2GPR));
+
+    equal.append(branchTest32(Zero, lengthGPR));
+
+    load32(Address(leftGPR, StringImpl::flagsOffset()), temp1GPR);
+#if !CPU(ARM64)
+    load32(Address(rightGPR, StringImpl::flagsOffset()), temp2GPR);
+#endif
+    loadPtr(Address(leftGPR, StringImpl::dataOffset()), leftGPR);
+    loadPtr(Address(rightGPR, StringImpl::dataOffset()), rightGPR);
+#if !CPU(ARM64)
+    xor32(temp1GPR, temp2GPR);
+    Jump differentWidths = branchTest32(NonZero, temp2GPR, TrustedImm32(StringImpl::flagIs8Bit()));
+#endif
+
+    // One width. lengthGPR becomes the number of bytes.
+    Jump is8Bit = branchTest32(NonZero, temp1GPR, TrustedImm32(StringImpl::flagIs8Bit()));
+    lshift32(TrustedImm32(1), lengthGPR);
+    is8Bit.link(this);
+
+    // Less than 8 bytes are compared as the first and the last 4 or 1 of them, which may be the same ones: a loop
+    // over so few bytes would leave at a place that the processor cannot predict. Nothing after a string is read.
+    Jump lessThan8 = branch32(Below, lengthGPR, TrustedImm32(8));
+
+    // 8 bytes or more: a word at a time from the start up to the last word, and then the last word, which may
+    // have bytes of the word before it. leftGPR and rightGPR become the addresses of the last words, and lengthGPR
+    // the offset of the next word from there, which is not positive.
+    sub32(TrustedImm32(8), lengthGPR);
+    addPtr(lengthGPR, leftGPR);
+    addPtr(lengthGPR, rightGPR);
+    neg64(lengthGPR);
+    Jump lastWord = branchTest64(Zero, lengthGPR);
+    Label nextWord = label();
+    load64(BaseIndex(leftGPR, lengthGPR, TimesOne), temp1GPR);
+    load64(BaseIndex(rightGPR, lengthGPR, TimesOne), temp2GPR);
+    notEqual.append(branch64(NotEqual, temp1GPR, temp2GPR));
+    branchAdd64(Signed, TrustedImm32(8), lengthGPR).linkTo(nextWord, this);
+    lastWord.link(this);
+    load64(Address(leftGPR), temp1GPR);
+    load64(Address(rightGPR), temp2GPR);
+    notEqual.append(branch64(NotEqual, temp1GPR, temp2GPR));
+    equal.append(jump());
+
+    lessThan8.link(this);
+    Jump lessThan4 = branch32(Below, lengthGPR, TrustedImm32(4));
+    load32(Address(leftGPR), temp1GPR);
+    load32(Address(rightGPR), temp2GPR);
+    notEqual.append(branch32(NotEqual, temp1GPR, temp2GPR));
+    load32(BaseIndex(leftGPR, lengthGPR, TimesOne, -4), temp1GPR);
+    load32(BaseIndex(rightGPR, lengthGPR, TimesOne, -4), temp2GPR);
+    notEqual.append(branch32(NotEqual, temp1GPR, temp2GPR));
+    equal.append(jump());
+
+    // 1 to 3 bytes: the first one, the last one and the middle one.
+    lessThan4.link(this);
+    load8(Address(leftGPR), temp1GPR);
+    load8(Address(rightGPR), temp2GPR);
+    notEqual.append(branch32(NotEqual, temp1GPR, temp2GPR));
+    load8(BaseIndex(leftGPR, lengthGPR, TimesOne, -1), temp1GPR);
+    load8(BaseIndex(rightGPR, lengthGPR, TimesOne, -1), temp2GPR);
+    notEqual.append(branch32(NotEqual, temp1GPR, temp2GPR));
+    urshift32(TrustedImm32(1), lengthGPR);
+    load8(BaseIndex(leftGPR, lengthGPR, TimesOne), temp1GPR);
+    load8(BaseIndex(rightGPR, lengthGPR, TimesOne), temp2GPR);
+    notEqual.append(branch32(NotEqual, temp1GPR, temp2GPR));
+    equal.append(jump());
+
+#if !CPU(ARM64)
+    // An 8-bit string and a 16-bit one: a character at a time. temp1GPR still holds the flags of the left string.
+    // leftGPR and rightGPR become the ends of the 8-bit and of the 16-bit characters, and lengthGPR the index of
+    // the next character from there, which is negative.
+    differentWidths.link(this);
+    Jump leftIs8Bit = branchTest32(NonZero, temp1GPR, TrustedImm32(StringImpl::flagIs8Bit()));
+    swap(leftGPR, rightGPR);
+    leftIs8Bit.link(this);
+    addPtr(lengthGPR, leftGPR);
+    addPtr(lengthGPR, rightGPR);
+    addPtr(lengthGPR, rightGPR);
+    neg64(lengthGPR);
+    Label nextCharacter = label();
+    load8(BaseIndex(leftGPR, lengthGPR, TimesOne), temp1GPR);
+    load16(BaseIndex(rightGPR, lengthGPR, TimesTwo), temp2GPR);
+    notEqual.append(branch32(NotEqual, temp1GPR, temp2GPR));
+    branchAdd64(NonZero, TrustedImm32(1), lengthGPR).linkTo(nextCharacter, this);
+    equal.append(jump());
+#endif
+}
+
 void AssemblyHelpers::storeProperty(GPRReg value, GPRReg object, GPRReg offset, GPRReg scratch)
 {
     // Actually, object can be the same to scratch.

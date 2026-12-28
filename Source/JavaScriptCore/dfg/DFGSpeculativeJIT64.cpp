@@ -2414,6 +2414,7 @@ void SpeculativeJIT::compileMapGetImpl(Node* node)
     Label loop = label();
     JumpList done;
     JumpList slowPathCases;
+    JumpList stringKeyCases;
     JumpList loopAround;
     notPresentInTable.append(branchIfEmpty(entryKeyIndexGPR));
 
@@ -2445,7 +2446,7 @@ void SpeculativeJIT::compileMapGetImpl(Node* node)
         // The following checks cover String and HeapBigInt.
         // if (entryKey.isString()) {
         //     if (key.isString())
-        //         => slow path
+        //         => compare the strings, or slow path for the pairs that are not compared here
         //     continue;
         // } else if (entryKey.isHeapBigInt()) {
         //     if (key.isHeapBigInt())
@@ -2463,7 +2464,7 @@ void SpeculativeJIT::compileMapGetImpl(Node* node)
         // entryKey is String.
         entryKeyIsString.link(this);
         loopAround.append(branchIfNotString(keyGPR));
-        slowPathCases.append(jump());
+        stringKeyCases.append(jump());
         break;
     }
     case StringUse: {
@@ -2472,7 +2473,7 @@ void SpeculativeJIT::compileMapGetImpl(Node* node)
 
         // entryKey is Cell here.
         loopAround.append(branchIfNotString(entryKeyGPR));
-        slowPathCases.append(jump());
+        stringKeyCases.append(jump());
         break;
     }
     case HeapBigIntUse: {
@@ -2502,7 +2503,7 @@ void SpeculativeJIT::compileMapGetImpl(Node* node)
         // entryKey is String here.
         bucketIsString.link(this);
         loopAround.append(branchIfNotString(keyGPR));
-        slowPathCases.append(jump());
+        stringKeyCases.append(jump());
         break;
     }
     default:
@@ -2511,8 +2512,45 @@ void SpeculativeJIT::compileMapGetImpl(Node* node)
 
     JIT_COMMENT(*this, "The current entryKey doesn't match the target key. Then, get the next entry in the chain and continue.");
     loopAround.link(this);
+    Label nextEntry = label();
     loadValue(Address(entryKeySlotGPR, MapOrSet::Helper::ChainOffset * sizeof(EncodedJSValue)), entryKeyIndexGPR);
     jump().linkTo(loop, this);
+
+    if (!stringKeyCases.empty()) {
+        JIT_COMMENT(*this, "The target key and the current entryKey are two strings. Compare them, or leave them to the operation.");
+        stringKeyCases.link(this);
+
+        // The walk loads entryKeyIndexGPR and entryKeyGPR again at its next step, and bucketCountGPR was only needed for the bucket index.
+        GPRReg keyImplGPR = bucketCountGPR;
+        GPRReg entryImplGPR = entryKeyGPR;
+        GPRReg entryHashGPR = entryKeyIndexGPR;
+
+        loadPtr(Address(keyGPR, JSString::offsetOfValue()), keyImplGPR);
+        loadPtr(Address(entryKeyGPR, JSString::offsetOfValue()), entryImplGPR);
+        or64(keyImplGPR, entryImplGPR, entryHashGPR);
+        slowPathCases.append(branchIfRopeStringImpl(entryHashGPR));
+        done.append(branchPtr(Equal, keyImplGPR, entryImplGPR));
+
+        // hashGPR is the hash of the target key. A StringImpl whose hash is 0 has not computed it yet.
+        load32(Address(entryImplGPR, StringImpl::flagsOffset()), entryHashGPR);
+        urshift32(TrustedImm32(StringImpl::s_flagCount), entryHashGPR);
+        Jump entryHashIsUnknown = branchTest32(Zero, entryHashGPR);
+        branch32(NotEqual, entryHashGPR, hashGPR).linkTo(nextEntry, this);
+        entryHashIsUnknown.link(this);
+
+        // The comparison takes the two registers that the walk can load again, so that this node needs no more of them.
+        JumpList lengthsDiffer;
+        JumpList charactersDiffer;
+        loadLengthOfStringImplsToCompare(keyImplGPR, entryImplGPR, entryHashGPR, lengthsDiffer, slowPathCases);
+        compareCharactersOfStringImpls(keyImplGPR, entryImplGPR, entryHashGPR, mapStorageOrDataGPR, bucketIndexOrDeletedValueGPR, done, charactersDiffer);
+
+        lengthsDiffer.linkTo(nextEntry, this);
+        charactersDiffer.link(this);
+        loadPtr(Address(mapGPR, MapOrSet::offsetOfStorage()), mapStorageOrDataGPR);
+        addPtr(TrustedImm32(JSCellButterfly::offsetOfData()), mapStorageOrDataGPR);
+        loadLinkableConstant(LinkableConstant(*this, vm().orderedHashTableDeletedValue()), bucketIndexOrDeletedValueGPR);
+        jump().linkTo(nextEntry, this);
+    }
 
     if (!slowPathCases.empty()) {
         JIT_COMMENT(*this, "The slow path should call the operation.");
