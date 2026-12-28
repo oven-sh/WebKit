@@ -132,25 +132,31 @@ void emitInlineVarargsFrameForContiguousArray(VM& vm, CCallHelpers& jit, GPRReg 
     slowCase.append(jit.branchIfNotCell(arrayGPR));
     jit.load8(CCallHelpers::Address(arrayGPR, JSCell::typeInfoTypeOffset()), scratchGPR1);
     CCallHelpers::Jump isSpreadButterfly = jit.branch32(CCallHelpers::Equal, scratchGPR1, CCallHelpers::TrustedImm32(JSCellButterflyType));
-    slowCase.append(jit.branch32(CCallHelpers::NotEqual, scratchGPR1, CCallHelpers::TrustedImm32(ArrayType)));
-    jit.load8(CCallHelpers::Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), scratchGPR1);
-    jit.and32(CCallHelpers::TrustedImm32(IndexingTypeMask), scratchGPR1);
-    CCallHelpers::Jump shapeOK = jit.branch32(CCallHelpers::Equal, scratchGPR1, CCallHelpers::TrustedImm32(ArrayWithContiguous));
-    slowCase.append(jit.branch32(CCallHelpers::NotEqual, scratchGPR1, CCallHelpers::TrustedImm32(ArrayWithInt32)));
-    shapeOK.link(&jit);
-    jit.loadPtr(CCallHelpers::Address(arrayGPR, JSObject::butterflyOffset()), arrayGPR);
-    jit.load32(CCallHelpers::Address(arrayGPR, Butterfly::offsetOfPublicLength()), scratchGPR1);
-    slowCase.append(jit.branch32(CCallHelpers::Above, scratchGPR1, CCallHelpers::TrustedImm32(maxInlineLength)));
+    CCallHelpers::JumpList haveElements;
+    // Another thread can convert an array or make it shorter, so C++ copies that under its lock.
+    if (threadsEnabled()) [[unlikely]]
+        slowCase.append(jit.jump());
+    else {
+        slowCase.append(jit.branch32(CCallHelpers::NotEqual, scratchGPR1, CCallHelpers::TrustedImm32(ArrayType)));
+        jit.load8(CCallHelpers::Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), scratchGPR1);
+        jit.and32(CCallHelpers::TrustedImm32(IndexingTypeMask), scratchGPR1);
+        CCallHelpers::Jump shapeOK = jit.branch32(CCallHelpers::Equal, scratchGPR1, CCallHelpers::TrustedImm32(ArrayWithContiguous));
+        slowCase.append(jit.branch32(CCallHelpers::NotEqual, scratchGPR1, CCallHelpers::TrustedImm32(ArrayWithInt32)));
+        shapeOK.link(&jit);
+        jit.loadPtr(CCallHelpers::Address(arrayGPR, JSObject::butterflyOffset()), arrayGPR);
+        jit.load32(CCallHelpers::Address(arrayGPR, Butterfly::offsetOfPublicLength()), scratchGPR1);
+        slowCase.append(jit.branch32(CCallHelpers::Above, scratchGPR1, CCallHelpers::TrustedImm32(maxInlineLength)));
 
-    // Pre-scan for holes; bail to the C++ path otherwise.
-    CCallHelpers::Jump scanDone = jit.branchTest32(CCallHelpers::Zero, scratchGPR1);
-    jit.move(scratchGPR1, scratchGPR2);
-    CCallHelpers::Label scanLoop = jit.label();
-    jit.load64(CCallHelpers::BaseIndex(arrayGPR, scratchGPR2, CCallHelpers::TimesEight, -elementSize), scratchGPR3);
-    slowCase.append(jit.branchTest64(CCallHelpers::Zero, scratchGPR3));
-    jit.branchSubPtr(CCallHelpers::NonZero, CCallHelpers::TrustedImm32(1), scratchGPR2).linkTo(scanLoop, &jit);
-    scanDone.link(&jit);
-    CCallHelpers::Jump haveElements = jit.jump();
+        // Pre-scan for holes; bail to the C++ path otherwise.
+        CCallHelpers::Jump scanDone = jit.branchTest32(CCallHelpers::Zero, scratchGPR1);
+        jit.move(scratchGPR1, scratchGPR2);
+        CCallHelpers::Label scanLoop = jit.label();
+        jit.load64(CCallHelpers::BaseIndex(arrayGPR, scratchGPR2, CCallHelpers::TimesEight, -elementSize), scratchGPR3);
+        slowCase.append(jit.branchTest64(CCallHelpers::Zero, scratchGPR3));
+        jit.branchSubPtr(CCallHelpers::NonZero, CCallHelpers::TrustedImm32(1), scratchGPR2).linkTo(scanLoop, &jit);
+        scanDone.link(&jit);
+        haveElements.append(jit.jump());
+    }
 
     // The operand of f(...x). A spread butterfly has no holes, but a constant one may hold unboxed doubles.
     isSpreadButterfly.link(&jit);
