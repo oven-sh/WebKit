@@ -43,45 +43,44 @@ static JSC_DECLARE_HOST_FUNCTION(decimalProtoFuncToPrecision);
 static JSC_DECLARE_HOST_FUNCTION(decimalProtoFuncToJSON);
 static JSC_DECLARE_HOST_FUNCTION(decimalProtoFuncValueOf);
 
-}
+const ClassInfo DecimalPrototype::s_info = { "Decimal"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(DecimalPrototype) };
 
-#include "DecimalPrototype.lut.h"
+struct DecimalMethod {
+    ASCIILiteral name;
+    NativeFunction::Ptr function;
+    unsigned length;
+};
 
-namespace JSC {
-
-const ClassInfo DecimalPrototype::s_info = { "Decimal"_s, &Base::s_info, &decimalPrototypeTable, nullptr, CREATE_METHOD_TABLE(DecimalPrototype) };
-
-/* Source for DecimalPrototype.lut.h
-@begin decimalPrototypeTable
-  isNaN                decimalProtoFuncIsNaN                DontEnum|Function 0
-  isFinite             decimalProtoFuncIsFinite             DontEnum|Function 0
-  exponent             decimalProtoFuncExponent             DontEnum|Function 0
-  mantissa             decimalProtoFuncMantissa             DontEnum|Function 0
-  abs                  decimalProtoFuncAbs                  DontEnum|Function 0
-  negate               decimalProtoFuncNegate               DontEnum|Function 0
-  add                  decimalProtoFuncAdd                  DontEnum|Function 1
-  subtract             decimalProtoFuncSubtract             DontEnum|Function 1
-  multiply             decimalProtoFuncMultiply             DontEnum|Function 1
-  divide               decimalProtoFuncDivide               DontEnum|Function 1
-  remainder            decimalProtoFuncRemainder            DontEnum|Function 1
-  compare              decimalProtoFuncCompare              DontEnum|Function 1
-  equals               decimalProtoFuncEquals               DontEnum|Function 1
-  notEquals            decimalProtoFuncNotEquals            DontEnum|Function 1
-  lessThan             decimalProtoFuncLessThan             DontEnum|Function 1
-  lessThanOrEqual      decimalProtoFuncLessThanOrEqual      DontEnum|Function 1
-  greaterThan          decimalProtoFuncGreaterThan          DontEnum|Function 1
-  greaterThanOrEqual   decimalProtoFuncGreaterThanOrEqual   DontEnum|Function 1
-  round                decimalProtoFuncRound                DontEnum|Function 1
-  scale10              decimalProtoFuncScale10              DontEnum|Function 1
-  toString             decimalProtoFuncToString             DontEnum|Function 0
-  toLocaleString       decimalProtoFuncToLocaleString       DontEnum|Function 0
-  toExponential        decimalProtoFuncToExponential        DontEnum|Function 0
-  toFixed              decimalProtoFuncToFixed              DontEnum|Function 0
-  toPrecision          decimalProtoFuncToPrecision          DontEnum|Function 0
-  toJSON               decimalProtoFuncToJSON               DontEnum|Function 0
-  valueOf              decimalProtoFuncValueOf              DontEnum|Function 1
-@end
-*/
+// No static table, whose keys can show the order of the first reads: compiled code calls these without reading them.
+static constexpr DecimalMethod decimalMethods[] = {
+    { "isNaN"_s, decimalProtoFuncIsNaN, 0 },
+    { "isFinite"_s, decimalProtoFuncIsFinite, 0 },
+    { "exponent"_s, decimalProtoFuncExponent, 0 },
+    { "mantissa"_s, decimalProtoFuncMantissa, 0 },
+    { "abs"_s, decimalProtoFuncAbs, 0 },
+    { "negate"_s, decimalProtoFuncNegate, 0 },
+    { "add"_s, decimalProtoFuncAdd, 1 },
+    { "subtract"_s, decimalProtoFuncSubtract, 1 },
+    { "multiply"_s, decimalProtoFuncMultiply, 1 },
+    { "divide"_s, decimalProtoFuncDivide, 1 },
+    { "remainder"_s, decimalProtoFuncRemainder, 1 },
+    { "compare"_s, decimalProtoFuncCompare, 1 },
+    { "equals"_s, decimalProtoFuncEquals, 1 },
+    { "notEquals"_s, decimalProtoFuncNotEquals, 1 },
+    { "lessThan"_s, decimalProtoFuncLessThan, 1 },
+    { "lessThanOrEqual"_s, decimalProtoFuncLessThanOrEqual, 1 },
+    { "greaterThan"_s, decimalProtoFuncGreaterThan, 1 },
+    { "greaterThanOrEqual"_s, decimalProtoFuncGreaterThanOrEqual, 1 },
+    { "round"_s, decimalProtoFuncRound, 1 },
+    { "scale10"_s, decimalProtoFuncScale10, 1 },
+    { "toString"_s, decimalProtoFuncToString, 0 },
+    { "toLocaleString"_s, decimalProtoFuncToLocaleString, 0 },
+    { "toExponential"_s, decimalProtoFuncToExponential, 0 },
+    { "toFixed"_s, decimalProtoFuncToFixed, 0 },
+    { "toPrecision"_s, decimalProtoFuncToPrecision, 0 },
+    { "toJSON"_s, decimalProtoFuncToJSON, 0 },
+    { "valueOf"_s, decimalProtoFuncValueOf, 1 },
+};
 
 DecimalPrototype::DecimalPrototype(VM& vm, Structure* structure)
     : Base(vm, structure)
@@ -104,6 +103,8 @@ void DecimalPrototype::finishCreation(VM& vm)
 {
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
+    for (auto& method : decimalMethods)
+        putDirectNativeFunctionWithoutTransition(vm, realm(), Identifier::fromString(vm, method.name), method.length, method.function, ImplementationVisibility::Public, NoIntrinsic, static_cast<unsigned>(PropertyAttribute::DontEnum));
 }
 
 static NEVER_INLINE EncodedJSValue throwNotDecimal(JSGlobalObject* globalObject, ASCIILiteral message)

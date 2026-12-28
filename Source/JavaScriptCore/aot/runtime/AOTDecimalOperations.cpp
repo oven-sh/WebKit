@@ -41,13 +41,6 @@ __attribute__((minsize)) NEVER_INLINE void prepareDecimalWords(Instance& instanc
 
     Structure* structure = realm->decimalStructure();
     JSObject* prototype = structure->storedPrototypeObject();
-    // All are made before the first is watched: each one changes the structure of the prototype.
-    auto names = WTF::map(namesOfDecimalOperations, [&](ASCIILiteral name) {
-        Identifier identifier = Identifier::fromString(vm, name);
-        PropertySlot slot(prototype, PropertySlot::InternalMethodType::VMInquiry, &vm);
-        prototype->methodTable()->getOwnPropertySlot(prototype, realm, identifier, slot);
-        return identifier;
-    });
     words.structureID = structure->id().bits();
     words.constructor = JSValue::encode(realm->decimalConstructor());
     for (unsigned index = 0; index < numberOfDecimalOperations; ++index) {
@@ -56,7 +49,7 @@ __attribute__((minsize)) NEVER_INLINE void prepareDecimalWords(Instance& instanc
             words.methods[index] = JSValue::encode(held);
             return function && function->isHostFunction() && function->realm() == realm && decimalOperationOf(function->nativeFunction()) == static_cast<DecimalOperation>(index);
         };
-        auto watch = PropertyValueWatchpoint::tryWatch(vm, prototype, names[index].impl(), isAsMade, [](PropertyValueWatchpoint& fired) {
+        auto watch = PropertyValueWatchpoint::tryWatch(vm, prototype, Identifier::fromString(vm, namesOfDecimalOperations[index]).impl(), isAsMade, [](PropertyValueWatchpoint& fired) {
             forgetDecimalClass(fired.owner<DecimalWords>());
         }, &words);
         if (!watch) {

@@ -79,6 +79,15 @@ const d = value => new Decimal(value);
     }
 }
 
+// The order of the keys does not show what was read.
+for (const change of [() => { }, Object.entries, Object.freeze, prototype => delete prototype.abs]) {
+    const order = "isNaN,isFinite,exponent,mantissa,abs,negate,add,subtract,multiply,divide,remainder,compare,equals,notEquals,lessThan,lessThanOrEqual,greaterThan,greaterThanOrEqual,round,scale10,toString,toLocaleString,toExponential,toFixed,toPrecision,toJSON,valueOf,constructor";
+    const { prototype } = createGlobalObject().Decimal;
+    shouldBe(typeof prototype.toString + typeof prototype.subtract, "functionfunction");
+    change(prototype);
+    shouldBe(Reflect.ownKeys(prototype).join(), "abs" in prototype ? order : order.replace("abs,", ""), String(change));
+}
+
 const makers = [["abs"], ["negate"], ["mantissa"], ["add", "x"], ["subtract", "x"], ["multiply", "x"], ["divide", "x"], ["remainder", "x"], ["round", 1], ["scale10", 1]];
 
 // Results and errors are of the realm of the method.

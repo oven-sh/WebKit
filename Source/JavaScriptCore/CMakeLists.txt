@@ -70,7 +70,6 @@ set(JavaScriptCore_OBJECT_LUT_SOURCES
     runtime/BooleanPrototype.cpp
     runtime/DateConstructor.cpp
     runtime/DatePrototype.cpp
-    runtime/DecimalPrototype.cpp
     runtime/ErrorPrototype.cpp
     runtime/GeneratorPrototype.cpp
     runtime/IntlCollatorConstructor.cpp
