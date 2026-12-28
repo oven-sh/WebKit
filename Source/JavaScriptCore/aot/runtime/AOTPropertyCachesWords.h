@@ -376,6 +376,7 @@ struct ReadGroupCache {
     };
 
     void giveUp();
+    bool saysAbsence() const;
 
     uint32_t hasGivenUp;
     uint32_t missesLeft;
@@ -428,6 +429,11 @@ inline void ReadGroupCache::giveUp()
     hasGivenUp = 1;
     for (Row& row : rows)
         row.structureThatHoldsAll = 0;
+}
+
+inline bool ReadGroupCache::saysAbsence() const
+{
+    return std::ranges::any_of(rows, [](const Row& row) { return !!row.absentReads; });
 }
 
 struct FrontWords {
