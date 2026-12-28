@@ -961,6 +961,7 @@ private:
     template<HasGap hasGap> void appendContiguousArrayThatStartsWithPrimitive(std::span<const WriteBarrier<Unknown>> elements);
 #endif
     template<HasGap hasGap> void appendUnpreparedObject(JSObject&, StructureID);
+    std::span<const Latin1Character> narrowPropertyName(const StringImpl&);
     String result();
 
     static ALWAYS_INLINE unsigned preparedStructureSlot(StructureID structureID)
@@ -1119,6 +1120,7 @@ private:
 #if ENABLE(AOT)
     std::array<KnownObject, 1u << numberOfKnownObjectsLog2> m_knownObjects;
 #endif
+    std::array<Latin1Character, 256> m_narrowedName;
 };
 
 #if !FAST_STRINGIFY_LOG_USAGE
@@ -1298,6 +1300,20 @@ template<typename CharType, BufferMode bufferMode>
 inline void FastStringifier<CharType, bufferMode>::recordBufferFull()
 {
     recordFailure(FailureReason::BufferFull, "buffer full"_s);
+}
+
+// A flat 16-bit string that becomes an atom stays 16-bit, whatever its characters are. The result is empty on failure, and good until the next call.
+template<typename CharType, BufferMode bufferMode>
+NEVER_INLINE std::span<const Latin1Character> FastStringifier<CharType, bufferMode>::narrowPropertyName(const StringImpl& name)
+{
+    auto characters = name.span16();
+    if (characters.empty() || characters.size() > m_narrowedName.size() || !WTF::charactersAreAllLatin1(characters)) {
+        recordFailure("16-bit property name"_s);
+        return { };
+    }
+    auto narrowed = std::span { m_narrowedName }.first(characters.size());
+    StringImpl::copyCharacters(narrowed, characters);
+    return narrowed;
 }
 
 template<typename CharType, BufferMode bufferMode>
@@ -2438,13 +2454,14 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendUnpreparedObject(
         }
         auto& name = *entry.key();
 
-        // Right now, we do not support 16-bit name here since name in 16-bit is significantly more rare than 16-bit string.
-        // FIXME: We should just extract the `StringType` case into a helper and use that.
-        if (!name.is8Bit()) [[unlikely]] {
-            recordFailure("16-bit property name"_s);
-            return false;
+        std::span<const Latin1Character> span;
+        if (name.is8Bit()) [[likely]]
+            span = name.span8();
+        else {
+            span = narrowPropertyName(name);
+            if (span.empty())
+                return false;
         }
-        auto span = name.span8();
 
         // The structure cannot transition mid-iteration on FastStringifier's case.
         // canPerformFastPropertyEnumeration ruled out getters/setters and
@@ -3071,11 +3088,15 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendCompiledObject(JS
             return false;
         }
 
-        if (!name.is8Bit()) [[unlikely]] {
-            recordFailure("16-bit property name"_s);
-            return false;
+        std::span<const Latin1Character> span;
+        if (name.is8Bit()) [[likely]]
+            span = name.span8();
+        else {
+            span = narrowPropertyName(name);
+            if (span.empty())
+                return false;
         }
-        return appendNamedValue(name.span8(), value);
+        return appendNamedValue(span, value);
     };
     // Index keys come first, in ascending order.
     auto elementsFilter = AOT::PropertyWalk::Elements::NeedGenericPath;
