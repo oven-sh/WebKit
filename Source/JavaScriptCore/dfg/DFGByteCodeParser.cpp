@@ -1955,7 +1955,7 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, 
     CallLinkStatus callLinkStatus = CallLinkStatus::computeFor(
         m_inlineStackTop->m_profiledBlock, currentCodeOrigin(),
         m_inlineStackTop->m_baselineMap, m_icContextStack);
-    if (Options::useDecimal() && callMode != CallMode::Construct)
+    if (Options::useDecimal() && callMode != CallMode::Construct && getPredictionWithoutOSRExit())
         refineForDecimals(callLinkStatus, callTarget);
     refineStatically(callLinkStatus, callTarget);
 

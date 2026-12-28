@@ -245,10 +245,6 @@
 - revoke
 - roundingIncrement
 - roundingMode
-- halfEven
-- halfExpand
-- precision
-- digits
 - roundingPriority
 - script
 - second
@@ -488,6 +484,12 @@
 - normalize
 - isWellFormed
 - toWellFormed
+
+# JavaScriptCore: names of Bun, for the options of the methods of Decimal
+- halfEven
+- halfExpand
+- precision
+- digits
 
 # JavaScriptCore: keywords
 - await
@@ -811,9 +813,9 @@
 - regExpStringIteratorCreate
 - iteratorHelperCreate
 - ReferenceError
-- decimalLiteral
 - enqueueJob
 - resizeAsyncFunctionGenerator
+- decimalLiteral
 
 # JavaScriptCore: builtin function names
 - addDisposableResource

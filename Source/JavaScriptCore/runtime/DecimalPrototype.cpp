@@ -294,7 +294,7 @@ static NEVER_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromChar
 static ALWAYS_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromName(JSGlobalObject* globalObject, JSString* string)
 {
     using Mode = Decimal128::RoundingMode;
-    // The string of a literal is that of the identifier.
+    // The string of a literal is an atom.
     auto* impl = string->tryGetValueImpl();
     if (impl == Identifiers::floorAtom().impl())
         return Mode::Floor;
@@ -612,7 +612,7 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncToPrecision, (JSGlobalObject* globalObj
     JSValue precisionValue = getOption(globalObject, options, Identifiers::precisionAtom());
     RETURN_IF_EXCEPTION(scope, { });
     if (precisionValue.isUndefined())
-        return JSValue::encode(jsString(vm, decimal->value().toDecimalString().releaseImpl()));
+        RELEASE_AND_RETURN(scope, stringOrOutOfMemory(globalObject, decimal->value().toDecimalString()));
 
     if (!precisionValue.isNumber()) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "precision must be a number"_s);
@@ -651,7 +651,6 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncValueOf, (JSGlobalObject* globalObject,
     return throwVMTypeError(globalObject, scope, "Decimal.prototype.valueOf must not be called. To compare Decimals, use compare(), equals() or lessThan()"_s);
 }
 
-// One intrinsic is enough: the function says which method it is.
 __attribute__((minsize)) std::optional<DecimalOperation> decimalOperationOf(TaggedNativeFunction function)
 {
 #define ANSWER(name, method) \
