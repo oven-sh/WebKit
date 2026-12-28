@@ -198,7 +198,7 @@ public:
     JumpList findMegamorphicCacheEntry(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
     std::tuple<JumpList, JumpList> storeMegamorphicProperty(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg valueGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
     JumpList hasMegamorphicProperty(VM&, GPRReg baseGPR, GPRReg uidGPR, UniquedStringImpl*, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR);
-    JumpList loadCacheableIdentifierImpl(GPRReg propertyGPR, GPRReg destGPR, bool propertyIsString, bool propertyIsSymbol, bool canBeRope = true);
+    JumpList loadCacheableIdentifierImpl(GPRReg propertyGPR, GPRReg destGPR, bool propertyIsString, bool propertyIsSymbol, bool canBeRope = true, bool withThreads = threadsEnabled());
 
     void moveValue(JSValue value, GPRReg valueGPR, TagRegistersMode mode = DoNotHaveTagRegisters)
     {
@@ -855,15 +855,19 @@ public:
     // per-cell bit lets both checks be skipped when it is set; a clear bit proves nothing, so the
     // checks remain on the fall-through path. stringGPR must survive the impl load, so the two
     // registers cannot be the same.
-    JumpList branchIfNotAtomStringImpl(GPRReg stringGPR, GPRReg implGPR, bool canBeRope = true)
+    JumpList branchIfNotAtomStringImpl(GPRReg stringGPR, GPRReg implGPR, bool canBeRope = true, bool withThreads = threadsEnabled())
     {
         ASSERT(noOverlap(stringGPR, implGPR));
         JumpList notAtomCases;
-        Jump knownAtom = branchTest8(NonZero, Address(stringGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit));
+        Jump knownAtom;
+        // Another thread may have replaced the StringImpl, and set the bit, since implGPR was loaded.
+        if (!withThreads)
+            knownAtom = branchTest8(NonZero, Address(stringGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit));
         if (canBeRope)
             notAtomCases.append(branchIfRopeStringImpl(implGPR));
         notAtomCases.append(branchTest64(Zero, Address(implGPR, StringImpl::stateOffset()), TrustedImm32(StringImpl::flagIsAtom())));
-        knownAtom.link(this);
+        if (knownAtom.isSet())
+            knownAtom.link(this);
         return notAtomCases;
     }
 

@@ -94,8 +94,9 @@ void loadNameOfKey(StubAssembler& jit, GPRReg key, GPRReg uid, GPRReg, JumpList&
 {
     constexpr bool keyIsString = false;
     constexpr bool keyIsSymbol = false;
+    constexpr bool canBeRope = true;
     RELEASE_ASSERT(noOverlap(key, uid, instanceGPR));
-    hasNoName.append(jit.loadCacheableIdentifierImpl(key, uid, keyIsString, keyIsSymbol));
+    hasNoName.append(jit.loadCacheableIdentifierImpl(key, uid, keyIsString, keyIsSymbol, canBeRope, jit.options().usesThreads));
 }
 
 static void emitLeafLookupCall(StubAssembler& jit, Entry entry, GPRReg base, GPRReg second, std::optional<GPRReg> value)
