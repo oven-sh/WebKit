@@ -249,7 +249,7 @@ public:
 
     JSGlobalObject* globalObject() const
     {
-        // Only JIT code has these caches, and each of their slow paths begins here.
+        // Each ordinary slow path begins here. Those of slowOperationWithThreads() must use m_globalObject.
         assumeThreadsEnabledIs<false>();
         return m_globalObject;
     }

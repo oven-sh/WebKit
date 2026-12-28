@@ -348,6 +348,10 @@ void ftlThunkAwareRepatchCall(CodeBlock* codeBlock, CodeLocationCall<JSInternalP
 
 static void repatchSlowPathCall(CodeBlock* codeBlock, PropertyInlineCache& propertyCache, CodePtr<CFunctionPtrTag> newCalleeFunction)
 {
+    // See slowOperationWithThreads().
+    if (threadsEnabled()) [[unlikely]]
+        return;
+
     if (auto* handlerIC = dynamicDowncast<HandlerPropertyInlineCache>(propertyCache)) {
         handlerIC->m_slowOperation = newCalleeFunction.retagged<OperationPtrTag>();
         return;
