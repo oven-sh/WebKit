@@ -1963,6 +1963,10 @@ void AssemblyHelpers::getArityPadding(VM& vm, unsigned numberOfParameters, GPRRe
 
 AssemblyHelpers::JumpList AssemblyHelpers::loadTypedArrayBufferWrapper(GPRReg baseGPR, GPRReg resultGPR)
 {
+    // Another thread may be replacing the weak handle.
+    if (threadsEnabled()) [[unlikely]]
+        return jump();
+
     JumpList slowCases;
 
     slowCases.append(branchTest8(Zero, Address(baseGPR, JSArrayBufferView::offsetOfMode()), TrustedImm32(isWastefulTypedArrayMode)));

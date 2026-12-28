@@ -132,6 +132,9 @@ void emitInlineVarargsFrameForContiguousArray(VM& vm, CCallHelpers& jit, GPRReg 
     slowCase.append(jit.branchIfNotCell(arrayGPR));
     jit.load8(CCallHelpers::Address(arrayGPR, JSCell::typeInfoTypeOffset()), scratchGPR1);
     CCallHelpers::Jump isSpreadButterfly = jit.branch32(CCallHelpers::Equal, scratchGPR1, CCallHelpers::TrustedImm32(JSCellButterflyType));
+    // Another thread could make a hole between the scan and the copy.
+    if (threadsEnabled()) [[unlikely]]
+        slowCase.append(jit.jump());
     slowCase.append(jit.branch32(CCallHelpers::NotEqual, scratchGPR1, CCallHelpers::TrustedImm32(ArrayType)));
     jit.load8(CCallHelpers::Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), scratchGPR1);
     jit.and32(CCallHelpers::TrustedImm32(IndexingTypeMask), scratchGPR1);
