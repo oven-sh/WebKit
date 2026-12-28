@@ -1070,7 +1070,7 @@ _llint_threads_array_push_thunk:
     loadq CalleeFrameAtEntry + ThisArgumentOffset[sp], t3
     loadq CalleeFrameAtEntry + FirstArgumentOffset[sp], t2
     move constexpr JSValue::NumberTag, t5
-    addq TagOther, t5, t7
+    addq NotCellMaskLowBits, t5, t7
     btqnz t3, t7, .threadsPushHostFunction
     bbneq JSCell::m_type[t3], ArrayType, .threadsPushHostFunction
     loadb JSCell::m_indexingTypeAndMisc[t3], t0

@@ -73,7 +73,6 @@ JSWebAssemblyMemory::JSWebAssemblyMemory(VM& vm, Structure* structure)
     Wasm::willBelongToCurrentThread(vm, m_ownerThread);
 }
 
-// A wrapper reports only the bytes that nothing has reported yet.
 static bool mayUseMemoryOnThisThread(JSGlobalObject* globalObject, ThrowScope& scope, JSWebAssemblyMemory* memory)
 {
     if (!Wasm::belongsToAnotherThread(scope.vm(), memory) || memory->memory().sharingMode() == MemorySharingMode::Shared) [[likely]]
@@ -90,6 +89,7 @@ static CellLocker lockToReplaceBuffer(JSGlobalObject* globalObject, JSWebAssembl
     return CellLocker { memory };
 }
 
+// A wrapper reports only the bytes that nothing has reported yet.
 JSArrayBuffer* JSWebAssemblyMemory::createBufferWrapper(VM& vm, JSGlobalObject* globalObject)
 {
     size_t size = m_buffer->byteLength();
