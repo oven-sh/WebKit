@@ -303,6 +303,13 @@ static void testVectorsCompileWhereTheyCannotRun()
     checkImageIsTheSameWithout(Options::useWasmSIMD(), moduleWithVectors);
 }
 
+static void testVectorsCompileWhereNoTierRunsThem()
+{
+    SetForScope withoutBBQ(Options::useBBQJIT(), false);
+    SetForScope withoutOMG(Options::useOMGJIT(), false);
+    checkImageIsTheSameWithout(Options::useWasmIPIntSIMD(), moduleWithVectors);
+}
+
 static void testSharedMemoryCompilesWhereItCannotRun()
 {
     checkImageIsTheSameWithout(Options::useWasmFaultSignalHandler(), moduleWithSharedMemory);
@@ -337,6 +344,7 @@ std::span<const NativeTest> webAssemblyInstanceTests()
         { "webassembly-instance/tail-calls-between-instances"_s, testTailCallsBetweenInstances },
         { "webassembly-instance/stack-overflow-in-prologue-starts-trace-at-caller"_s, testStackOverflowInPrologueStartsTraceAtCaller },
         { "webassembly-instance/vectors-compile-where-they-cannot-run"_s, testVectorsCompileWhereTheyCannotRun },
+        { "webassembly-instance/vectors-compile-where-no-tier-runs-them"_s, testVectorsCompileWhereNoTierRunsThem },
         { "webassembly-instance/shared-memory-compiles-where-it-cannot-run"_s, testSharedMemoryCompilesWhereItCannotRun },
     };
     return tests;

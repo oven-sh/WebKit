@@ -65,7 +65,7 @@ No lane is built with `-DENABLE_AOT=0`, and Bun does not build against it. For a
 
 With `ENABLE(AOT_CROSS_COMPILATION)` the compiler makes images for every platform that has the compiler. The image is the one that the platform makes itself, byte for byte, with two exceptions. Where one of the two is Windows, some instructions come in another order, because C++ evaluates the arguments of a call from the right there. Where one of the two is macOS, which has the ICU of the system, a build leaves to the run time what it would ask of ICU. Hardened builds and ARM64E compile for themselves only.
 
-**The target is told, not assumed.** Every executable has a description of its run time in a section (`image/AOTRuntimeDescription.h`). `findRuntimeDifference()` holds most of its facts against those of the compiler and refuses an executable that differs. The last facts may differ, and make a `TargetRuntime` (`support/AOTTarget.h`): the processor, the system, the form of the image, `RuntimeLayout` (`jit/RuntimeLayout.h`) and `FOR_EACH_AOT_FACT_OF_TARGET_RUNTIME`. A thread compiles inside a `TargetScope`.
+**The target is told, not assumed.** Every executable has a description of its run time in a section (`image/AOTRuntimeDescription.h`). `findRuntimeDifference()` holds most of its facts against those of the compiler and refuses an executable that differs. The last facts may differ, and make a `TargetRuntime` (`support/AOTTarget.h`): the processor, the system, `RuntimeLayout` (`jit/RuntimeLayout.h`) and `FOR_EACH_AOT_FACT_OF_TARGET_RUNTIME`. A thread compiles inside a `TargetScope`.
 
 **Most code is compiled once** and asks for the processor at run time. **What writes instructions is compiled twice:** `othercpu/` includes those sources again, for the processor that we do not run on.
 
@@ -84,7 +84,7 @@ What this asks of new code:
 - The run time takes `onThisCPU()` of a `PerCPU<T>`. Without it the constant reads a variable of the thread, and outside a `TargetScope` that fails an assertion.
 - Where a build has the engine work for it (a `VM`, a realm, a `Wasm::Plan`), it does so in `TargetScope(thisRuntimeAsTarget)`. The engine generates code for this process on the way.
 - A loop that runs for each site or relocation asks once, in front of the loop (`withTargetArchitectureAsConstant()`).
-- A value that the compiler works out must not come from the C library, ICU or the processor of the machine that builds, unless all platforms give the same.
+- A value that the compiler works out must not come from the C library, ICU or the processor of the machine that builds, unless all platforms give the same. `std::sort` leaves equal elements in an order that differs between standard libraries.
 - A class or function that is compiled twice needs another name for the other processor (`assembler/TargetCPU.h`) or an unnamed namespace. The linker does not report two inline definitions that differ. `Tools/Scripts/aot/check-other-cpu.py` does.
 
 `testaot <command> --target-runtime=other-cpu` compiles for this system on the other processor. `--target-runtime=<file>` takes what `testaot list runtime-description` has printed on another platform. oven-sh/bun holds executables built on different machines against each other (`test/aot/cli/cross-compile-between-machines.test.ts`).

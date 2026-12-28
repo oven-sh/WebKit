@@ -8800,7 +8800,8 @@ class YarrGenerator final : public YarrJITInfo {
                     PatternDisjunction* nestedDisjunction = term->parentheses.disjunction;
                     nestedDisjunction->m_alternatives.last()->m_isLastAlternative = false;
 
-                    std::ranges::sort(nestedDisjunction->m_alternatives, [](auto& l, auto& r) {
+                    // Stable, so that the code does not depend on the standard library of the machine that compiles it.
+                    std::ranges::stable_sort(nestedDisjunction->m_alternatives, [](auto& l, auto& r) {
                         return l->m_minimumSize > r->m_minimumSize;
                     });
                     nestedDisjunction->m_alternatives.last()->m_isLastAlternative = true;
