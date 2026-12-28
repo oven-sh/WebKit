@@ -139,6 +139,45 @@ A loaded value without a watchpoint (`addLoadedProperty()`) is tested in the sam
   into the object behind the fence count as stores into a shared object, unless it has not escaped yet. x86-64 needs nothing.
 - **The barrier of a new object is left out** only until the next poll, allocation or operation that may stop. A collection can begin in each of those.
 
+## What the prototypes taught
+
+These were built for code that is compiled ahead of time ([Owners](Threads.md#owners)). The numbers are from then, in cycles on Linux x86-64, and the ratios are good to about 0.03.
+
+- **Locks were a small part of the cost.** On one Thread, Prettier took 1.31 times as long as without threads, and tsc 1.40 to 1.42. Atomic instructions were about 0.035 of that. Owner tags alone gave 1.24 and 1.40.
+  With reads, calls and closures in line as well it was 1.17 and 1.27. So first give each common operation a form that stays out of C++.
+- **Stores to arrays gain most from a tag.** For one operation:
+
+  | | No threads | Lock | Tag and an atomic exchange | Tag |
+  | --- | --- | --- | --- | --- |
+  | Store an element | 3.5 | 17.8 | 8.6 | 4.5 |
+  | `push()` or `pop()` | 7.8 | 28.7 | 8.3 | 5.5 |
+  | Add a field outside the cell | 9 | 51 | 26 | 25 |
+  | `Map.prototype.set()` | 15 | 21 | 19 | 20 |
+
+- **Few objects change hands, and mostly to be read.** Of 209 million tagged cells in a run on 16 threads, 65,000 were taken from their owner, 98% of them by a reader that locked. A read should not end ownership.
+- **Taking needs a budget.** Each time costs a fence on other threads, and a program that hands lists over became 1.9 times slower than with locks. Where the owner's form comes first, any other thread paid about 35 more instructions.
+- **A tag is not a fact that can be kept.** Another thread takes it at any instruction outside a section, without a poll. So `CheckStructure` and a store behind it have to be in one section, with no allocation or call in between.
+  Nor does a tag make an object private. Readers without a lock ignore it, so the owner's stores keep their order.
+- **The cell state is a poor place for a lasting tag.** The test is free there, but marking erases the tag and turns sections off, and it has room for 92 VMs. At first 7% of the cells had none, since C++ had made them.
+  13% of the stubs' accesses still locked, mostly the thread's own cells. So a failed test is ordinary, and cannot be an OSR exit.
+- **Segmented arrays lost** to locking an array and copying it when it grows: 1.58 against 1.08 billion cycles. They had a linked spine and were only reached through stubs, so that was not their best case. The run on 16 threads made none.
+- **A 16-byte compare-and-swap of header and butterfly faults** on a `PreciseAllocation`, which is aligned to 8 bytes.
+- **Not measured:** a tag in the butterfly pointer, and watchpoints for each structure. Threads that run the same code share their structures, so such a watchpoint has to mean "written by a thread that does not own the object", which needs an owner in each object too.
+- **Most race tests missed the owner's paths,** because the main thread had made their objects. One of the racing threads has to.
+
+### What the JIT pays before any access is validated
+
+Measured without threads, by switching each on in the ordinary JIT: the time after the first iteration for 20 programs of JetStream 2 on Linux x86-64, medians of seven runs. Two such measurements of the same engine differed by 0.6% in the mean, and by up to 8% for one program.
+
+| | Geometric mean | Worst |
+| --- | --- | --- |
+| `usePollingTraps` | +5.9% | +18% |
+| The same, without the polls at the entries of inlined functions | +2.5% | +11% |
+| In place of those, a test of a flag at each of today's invalidation points, which has no call behind it | +3.3% | +9% |
+| No structure is proven by its watchpoint | +1.3% | +14% |
+| The last two together | +4.8% | +24% |
+| `usePollingTraps`, the flags and no proven structures | +8.8% | +37% |
+
 ## Order
 
 The temporary option `useJSThreadsJIT` is off by default until the last step, which removes it. The usual options choose the tiers.
