@@ -172,7 +172,7 @@ CurlStreamScheduler& CurlContext::streamScheduler()
 void CurlContext::clearAlternativeServicesStorageFile()
 {
     if (!m_alternativeServicesStorageFile.isEmpty())
-        FileSystem::deleteFile(m_alternativeServicesStorageFile);
+        FileSystem::deleteFile(m_alternativeServicesStorageFile.impl());
 }
 
 // CurlShareHandle --------------------------------------------
@@ -392,7 +392,7 @@ void CurlHandle::enableShareHandle()
 
 void CurlHandle::setURL(const URL& url, LocalhostAlias localhostAlias)
 {
-    m_url = url.isolatedCopy();
+    m_url = url;
 
     URL curlUrl = url;
 
@@ -541,7 +541,7 @@ void CurlHandle::enableHttpPutRequest(curl_off_t size)
 void CurlHandle::setHttpCustomRequest(const String& method)
 {
     enableHttp();
-    curl_easy_setopt(m_handle, CURLOPT_CUSTOMREQUEST, makeLossyASCIICString(method).data());
+    curl_easy_setopt(m_handle, CURLOPT_CUSTOMREQUEST, byteCast<char>(makeLatin1CString(method).data()));
 }
 
 void CurlHandle::enableAcceptEncoding()

@@ -59,19 +59,19 @@ public:
 
     SandboxFlags sandboxFlags() const { return m_sandboxFlags; }
 
-    WEBCORE_EXPORT void scheduleInvalidateStyleAndLayerComposition();
+    // The content frame changed in a way that affects the layer and compositing of the renderer.
+    WEBCORE_EXPORT void contentFrameCompositingChanged();
 
     virtual bool canLoadScriptURL(const URL&) const = 0;
 
     virtual ReferrerPolicy referrerPolicy() const { return ReferrerPolicy::EmptyString; }
 
     virtual bool shouldLoadFrameLazily() { return false; }
-    virtual bool isLazyLoadObserverActive() const { return false; }
+    virtual bool shouldDelayOwnerDocumentLoadEvent() const { return true; }
 
 protected:
     HTMLFrameOwnerElement(const QualifiedName& tagName, Document&, OptionSet<TypeFlag> = { });
     void setSandboxFlags(SandboxFlags);
-    bool isProhibitedSelfReference(const URL&) const;
     bool isKeyboardFocusable(const FocusEventData&) const override;
 
 private:

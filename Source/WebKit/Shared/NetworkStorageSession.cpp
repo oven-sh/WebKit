@@ -235,9 +235,11 @@ std::optional<Seconds> NetworkStorageSession::maxAgeCacheCap(const ResourceReque
     return std::nullopt;
 }
 
-void NetworkStorageSession::setAgeCapForClientSideCookies(std::optional<Seconds> seconds)
+void NetworkStorageSession::setAgeCapForClientSideCookies(std::optional<Seconds> seconds, ShouldCapAllClientSideCookies shouldCapAllClientSideCookies)
 {
-    m_ageCapForClientSideCookies = seconds;
+    // The general cap applies to all script-written cookies. The remaining caps target specific tracking
+    // scenarios and remain in effect even when script-written storage is otherwise retained.
+    m_ageCapForClientSideCookies = shouldCapAllClientSideCookies == ShouldCapAllClientSideCookies::Yes ? seconds : std::nullopt;
     m_ageCapForClientSideCookiesShort = seconds ? Seconds { seconds->seconds() / 7. } : seconds;
     m_ageCapForClientSideCookiesForScriptTrackingPrivacy = seconds;
 #if ENABLE(JS_COOKIE_CHECKING)
@@ -272,7 +274,7 @@ void NetworkStorageSession::setDomainsWithUserInteractionAsFirstParty(const Vect
 void NetworkStorageSession::setDomainsWithCrossPageStorageAccess(const HashMap<TopFrameDomain, Vector<SubResourceDomain>>& domains)
 {
     m_pairsGrantedCrossPageStorageAccess.clear();
-    for (auto& [topDomain, subResourceDomains] : domains) {
+    for (auto& [topDomain, subResourceDomains] : borrow(domains)) {
         for (auto&& subResourceDomain : borrow(subResourceDomains))
             grantCrossPageStorageAccess(topDomain, subResourceDomain);
     }
@@ -305,15 +307,18 @@ bool NetworkStorageSession::hasStorageAccess(const RegistrableDomain& resourceDo
     }
 
     if (!firstPartyDomain.isEmpty()) {
-        auto pagesGrantedIterator = m_pagesGrantedStorageAccess.find(*webPageProxyID);
-        if (pagesGrantedIterator != m_pagesGrantedStorageAccess.end()) {
-            auto it = pagesGrantedIterator->value.find(firstPartyDomain);
-            if (it != pagesGrantedIterator->value.end() && it->value == resourceDomain)
+        Borrow pagesGrantedStorageAccess { m_pagesGrantedStorageAccess };
+        auto pagesGrantedIterator = pagesGrantedStorageAccess->find(*webPageProxyID);
+        if (pagesGrantedIterator != pagesGrantedStorageAccess->end()) {
+            Borrow domainsGrantedStorageAccess { pagesGrantedIterator->value };
+            auto it = domainsGrantedStorageAccess->find(firstPartyDomain);
+            if (it != domainsGrantedStorageAccess->end() && it->value == resourceDomain)
                 return true;
         }
 
-        auto it = m_pairsGrantedCrossPageStorageAccess.find(firstPartyDomain);
-        if (it != m_pairsGrantedCrossPageStorageAccess.end() && it->value.contains(resourceDomain))
+        Borrow pairsGrantedCrossPageStorageAccess { m_pairsGrantedCrossPageStorageAccess };
+        auto it = pairsGrantedCrossPageStorageAccess->find(firstPartyDomain);
+        if (it != pairsGrantedCrossPageStorageAccess->end() && it->value.contains(resourceDomain))
             return true;
     }
 
@@ -323,8 +328,8 @@ bool NetworkStorageSession::hasStorageAccess(const RegistrableDomain& resourceDo
 Vector<String> NetworkStorageSession::getAllStorageAccessEntries() const
 {
     Vector<String> entries;
-    for (auto& innerMap : m_framesGrantedStorageAccess.values()) {
-        for (auto& value : innerMap.values())
+    for (auto& innerMap : borrow(m_framesGrantedStorageAccess).values()) {
+        for (auto& value : borrow(innerMap).values())
             entries.append(value.string());
     }
     return entries;
@@ -371,8 +376,9 @@ void NetworkStorageSession::grantStorageAccess(const RegistrableDomain& resource
 
 void NetworkStorageSession::removeStorageAccessForFrame(FrameIdentifier frameID, WebPageProxyIdentifier webPageProxyID)
 {
-    auto iteration = m_framesGrantedStorageAccess.find(webPageProxyID);
-    if (iteration == m_framesGrantedStorageAccess.end())
+    Borrow framesGrantedStorageAccess { m_framesGrantedStorageAccess };
+    auto iteration = framesGrantedStorageAccess->find(webPageProxyID);
+    if (iteration == framesGrantedStorageAccess->end())
         return;
 
     iteration->value.remove(frameID);
@@ -503,7 +509,7 @@ std::optional<Seconds> NetworkStorageSession::clientSideCookieCap(const Registra
 
     return std::nullopt;
 #else
-    if (!m_ageCapForClientSideCookies || !webPageProxyID || m_navigatedToWithLinkDecorationByPrevalentResource.isEmpty())
+    if (!m_ageCapForClientSideCookiesShort || !webPageProxyID || m_navigatedToWithLinkDecorationByPrevalentResource.isEmpty())
         return m_ageCapForClientSideCookies;
 
     auto domainIterator = m_navigatedToWithLinkDecorationByPrevalentResource.find(*webPageProxyID);
@@ -515,11 +521,6 @@ std::optional<Seconds> NetworkStorageSession::clientSideCookieCap(const Registra
 
     return m_ageCapForClientSideCookies;
 #endif
-}
-
-void NetworkStorageSession::deleteCookiesForHostnames(std::span<const String> cookieHostNames, CompletionHandler<void()>&& completionHandler)
-{
-    deleteCookiesForHostnames(cookieHostNames, IncludeHttpOnlyCookies::Yes, ScriptWrittenCookiesOnly::No, ExemptAllowlistedCookies::No, WTF::move(completionHandler));
 }
 
 #if !PLATFORM(COCOA)

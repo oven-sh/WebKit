@@ -90,6 +90,27 @@ void RemoteLayerTreeTransaction::setLayerIDsWithNewlyUnreachableBackingStore(Vec
     m_layerIDsWithNewlyUnreachableBackingStore = WTF::move(layerIDsWithNewlyUnreachableBackingStore);
 }
 
+Vector<WebCore::FloatRect> RemoteLayerTreeTransaction::FindOverlayData::nearestMatchRects(const WebCore::FloatRect& visibleRect, Vector<WebCore::FloatRect>&& matchRects)
+{
+    if (matchRects.size() <= maximumMatchRectCount)
+        return WTF::move(matchRects);
+
+    auto distanceToVisibleRect { [&visibleRect](const WebCore::FloatRect& rect) {
+        float horizontalDistance { std::max({ visibleRect.x() - rect.maxX(), rect.x() - visibleRect.maxX(), 0.f }) };
+        float verticalDistance { std::max({ visibleRect.y() - rect.maxY(), rect.y() - visibleRect.maxY(), 0.f }) };
+        return horizontalDistance * horizontalDistance + verticalDistance * verticalDistance;
+    } };
+    Vector<std::pair<float, size_t>> distancesAndIndices { matchRects.size(), [&](size_t index) {
+        return std::pair { distanceToVisibleRect(matchRects[index]), index };
+    } };
+    std::ranges::sort(distancesAndIndices);
+    distancesAndIndices.shrink(maximumMatchRectCount);
+    std::ranges::sort(distancesAndIndices, { }, &std::pair<float, size_t>::second);
+    return distancesAndIndices.map([&](const auto& distanceAndIndex) {
+        return matchRects[distanceAndIndex.second];
+    });
+}
+
 #if !defined(NDEBUG) || !LOG_DISABLED
 
 static void dumpChangedLayers(TextStream& ts, const LayerPropertiesMap& changedLayerProperties)
@@ -268,6 +289,8 @@ static void dumpChangedLayers(TextStream& ts, const LayerPropertiesMap& changedL
                 ts.dumpProperty("animationExtent"_s, "unknown");
         }
 #endif
+        if (layerProperties.changedProperties & LayerChange::PortalLayerSourceChanged)
+            ts.dumpProperty("portalSourceLayer"_s, layerProperties.portalSourceLayerID);
 
         if (auto displayOnlyImage = layerProperties.displayOnlyImage)
             ts.dumpProperty("displayOnlyImage"_s, *displayOnlyImage);
@@ -276,7 +299,7 @@ static void dumpChangedLayers(TextStream& ts, const LayerPropertiesMap& changedL
 
 void RemoteLayerTreeTransaction::dump() const
 {
-    SAFE_WTFLOGALWAYS("%s", makeUTF8CString(description()));
+    SAFE_WTFLOGALWAYS("%s", description());
 }
 
 String RemoteLayerTreeTransaction::description() const
@@ -383,6 +406,9 @@ RemoteLayerTreeTransaction::LayerCreationProperties::LayerCreationProperties(Lay
 
 auto RemoteLayerTreeTransaction::LayerCreationProperties::operator=(LayerCreationProperties&&) -> LayerCreationProperties& = default;
 
+RemoteLayerBackingStoreOrProperties::RemoteLayerBackingStoreOrProperties(std::unique_ptr<RemoteLayerBackingStoreProperties>&& properties)
+    : properties(WTF::move(properties)) { }
+
 RemoteLayerBackingStoreOrProperties::~RemoteLayerBackingStoreOrProperties() = default;
 
 RemoteLayerTreeTransaction::LayerCreationProperties::LayerCreationProperties(Markable<WebCore::PlatformLayerIdentifier> layerID, WebCore::PlatformCALayer::LayerType type, std::optional<RemoteLayerTreeTransaction::LayerCreationProperties::VideoElementData>&& videoElementData, RemoteLayerTreeTransaction::LayerCreationProperties::AdditionalData&& additionalData)
@@ -459,8 +485,8 @@ void ArgumentCoder<WebKit::ChangedLayers>::encode(Encoder& encoder, const WebKit
     }
 }
 
-template<> struct ArgumentCoder<WebKit::RemoteLayerBackingStore> {
-    static void encode(Encoder& encoder, const WebKit::RemoteLayerBackingStore& store)
+template<> struct ArgumentCoder<WebKit::RemoteLayerBackingStoreBase> {
+    static void encode(Encoder& encoder, const WebKit::RemoteLayerBackingStoreBase& store)
     {
         store.encode(encoder);
     }
@@ -469,10 +495,10 @@ template<> struct ArgumentCoder<WebKit::RemoteLayerBackingStore> {
 
 void ArgumentCoder<WebKit::RemoteLayerBackingStoreOrProperties>::encode(Encoder& encoder, const WebKit::RemoteLayerBackingStoreOrProperties& instance)
 {
-    // The web content process has a std::unique_ptr<RemoteLayerBackingStore> but we want it to decode
+    // The web content process has a std::unique_ptr<RemoteLayerBackingStoreBase> but we want it to decode
     // in the UI process as a std::unique_ptr<RemoteLayerBackingStoreProperties>.
     ASSERT(isInWebProcess());
-    CheckedPtr store = instance.store.get();
+    auto* store = instance.store.get();
     bool hasFrontBuffer = store && store->hasFrontBuffer();
     encoder << hasFrontBuffer;
     if (hasFrontBuffer)

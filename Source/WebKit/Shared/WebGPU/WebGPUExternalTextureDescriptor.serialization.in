@@ -20,13 +20,13 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 header: "WebGPUExternalTextureDescriptor.h"
 [RValue] struct WebKit::WebGPU::ExternalTextureDescriptor : WebKit::WebGPU::ObjectDescriptorBase {
     std::optional<WebCore::MediaPlayerIdentifier> mediaIdentifier;
     WebCore::PredefinedColorSpace colorSpace;
     WebCore::IntSize visibleSize;
-    float linearHeadroom;
+    float linearHDRHeadroom;
 #if PLATFORM(COCOA) && ENABLE(VIDEO)
     std::optional<WebKit::SharedVideoFrame> sharedFrame;
 #endif

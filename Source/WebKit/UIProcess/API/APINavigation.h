@@ -64,6 +64,8 @@ class WebBackForwardListFrameItem;
 
 namespace API {
 
+class FrameInfo;
+
 struct SubstituteData {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(SubstituteData);
 
@@ -139,6 +141,7 @@ public:
     WebKit::WebBackForwardListItem* reloadItem() const LIFETIME_BOUND { return m_reloadItem.get(); }
 
     void appendRedirectionURL(const WTF::URL&);
+    const Vector<WTF::URL>& redirectChain() const LIFETIME_BOUND { return m_redirectChain; }
     Vector<WTF::URL> takeRedirectChain() { return WTF::move(m_redirectChain); }
     size_t redirectChainIndex(const WTF::URL&);
 
@@ -147,6 +150,26 @@ public:
     NODELETE void markRequestAsFromClientInput();
     void markAsFromLoadData() { m_isFromLoadData = true; }
     bool isFromLoadData() const { return m_isFromLoadData; }
+
+    // Clients never see an alternate HTML load's navigation.
+    void markAsAlternateHTMLLoad(const WTF::URL& unreachableURL, const WTF::String& provisionalLoadErrorURL)
+    {
+        m_isAlternateHTMLLoad = true;
+        m_unreachableURL = unreachableURL;
+        m_provisionalLoadErrorURL = provisionalLoadErrorURL;
+    }
+    bool isAlternateHTMLLoad() const { return m_isAlternateHTMLLoad; }
+    const WTF::URL& unreachableURL() const LIFETIME_BOUND { return m_unreachableURL; }
+    const WTF::String& provisionalLoadErrorURL() const LIFETIME_BOUND { return m_provisionalLoadErrorURL; }
+
+    void setFailedBackForwardNavigation(Navigation& navigation) { m_failedBackForwardNavigation = &navigation; }
+    Navigation* failedBackForwardNavigation() const LIFETIME_BOUND { return m_failedBackForwardNavigation.get(); }
+    WebKit::WebBackForwardListItem* failedBackForwardItem() const LIFETIME_BOUND
+    {
+        RefPtr navigation = m_failedBackForwardNavigation;
+        return navigation ? navigation->targetItem() : nullptr;
+    }
+    std::optional<WebCore::FrameLoadType> failedBackForwardLoadType() const { return m_failedBackForwardNavigation ? m_failedBackForwardNavigation->backForwardFrameLoadType() : std::nullopt; }
 
     bool shouldPerformDownload() const { return m_lastNavigationAction && !m_lastNavigationAction->downloadAttribute.isNull(); }
 
@@ -175,8 +198,8 @@ public:
     const std::optional<WebKit::NavigationActionData>& lastNavigationAction() const LIFETIME_BOUND { return m_lastNavigationAction; }
     JSHandle* lastNavigationActionHitTestJSHandle() const LIFETIME_BOUND { return m_lastNavigationActionHitTestJSHandle.get(); }
 
-    void setOriginatingFrameInfo(const WebKit::FrameInfoData& frameInfo) { m_originatingFrameInfo = frameInfo; }
-    const std::optional<WebKit::FrameInfoData>& originatingFrameInfo() const LIFETIME_BOUND { return m_originatingFrameInfo; }
+    void setOriginatingFrameInfo(Ref<FrameInfo>&&);
+    FrameInfo* originatingFrameInfo() const LIFETIME_BOUND { return m_originatingFrameInfo.get(); }
 
 
     void setEffectiveContentMode(WebKit::WebContentMode mode) { m_effectiveContentMode = mode; }
@@ -191,6 +214,9 @@ public:
     const WebCore::PrivateClickMeasurement* privateClickMeasurement() const LIFETIME_BOUND { return m_lastNavigationAction && m_lastNavigationAction->privateClickMeasurement ? &*m_lastNavigationAction->privateClickMeasurement : nullptr; }
     void setClientNavigationActivity(Variant<std::monostate, Ref<WebKit::ProcessThrottler::TimedActivity>, Ref<WebKit::ProcessActivityGroup>>&& activity) { m_clientNavigationActivity = WTF::move(activity); }
     void setIsLoadedWithNavigationShared(bool value) { m_isLoadedWithNavigationShared = value; }
+
+    void setAllowsFragmentNavigationToCurrentURL(bool value) { m_allowsFragmentNavigationToCurrentURL = value; }
+    bool allowsFragmentNavigationToCurrentURL() const { return m_allowsFragmentNavigationToCurrentURL; }
     bool isLoadedWithNavigationShared() const { return m_isLoadedWithNavigationShared; }
 
     // True when goToBackForwardItem actually sent a traversal message to a web process; a per-frame
@@ -253,6 +279,12 @@ public:
     std::optional<WebCore::ProcessIdentifier> backForwardCacheMainFrameProcessIdentifier() const { return m_backForwardCacheMainFrameProcessIdentifier; }
     void setBackForwardCacheMainFrameProcessIdentifier(WebCore::ProcessIdentifier identifier) { m_backForwardCacheMainFrameProcessIdentifier = identifier; }
 
+    void setCachedWebsitePolicies(RefPtr<API::WebsitePolicies>&& policies) { m_cachedWebsitePolicies = WTF::move(policies); }
+    API::WebsitePolicies* cachedWebsitePolicies() const LIFETIME_BOUND { return m_cachedWebsitePolicies.get(); }
+
+    void setCachedContentExtensionsDisabledByReload(bool disabled) { m_cachedContentExtensionsDisabledByReload = disabled; }
+    bool cachedContentExtensionsDisabledByReload() const { return m_cachedContentExtensionsDisabledByReload; }
+
     static constexpr Seconds navigationActivityTimeout { 30_s };
 
     unsigned processActivityGroupSizeForTesting() const;
@@ -281,21 +313,28 @@ private:
     const std::unique_ptr<SubstituteData> m_substituteData;
     std::optional<WebKit::NavigationActionData> m_lastNavigationAction;
     RefPtr<JSHandle> m_lastNavigationActionHitTestJSHandle;
-    std::optional<WebKit::FrameInfoData> m_originatingFrameInfo;
+    RefPtr<FrameInfo> m_originatingFrameInfo;
     WebKit::WebContentMode m_effectiveContentMode { WebKit::WebContentMode::Recommended };
     Variant<std::monostate, Ref<WebKit::ProcessThrottler::TimedActivity>, Ref<WebKit::ProcessActivityGroup>> m_clientNavigationActivity;
     bool m_userContentExtensionsEnabled : 1 { true };
     bool m_isLoadedWithNavigationShared : 1 { false };
+    bool m_allowsFragmentNavigationToCurrentURL : 1 { false };
     bool m_backForwardTraversalWasDispatched : 1 { false };
     bool m_backForwardCursorMoveDidArrive : 1 { false };
     bool m_backForwardTraversalDidCommitInAnyFrame : 1 { false };
     bool m_requestIsFromClientInput : 1 { false };
     bool m_isFromLoadData : 1 { false };
+    bool m_isAlternateHTMLLoad : 1 { false };
     bool m_hadSafeBrowsingWarning : 1 { false };
     bool m_hasStorageForCurrentSite : 1 { false };
     bool m_isEnhancedSecurityLinkForCurrentSite : 1 { false };
     bool m_hasCrossOriginRedirect : 1 { false };
+    bool m_cachedContentExtensionsDisabledByReload : 1 { false };
+    WTF::URL m_unreachableURL;
+    WTF::String m_provisionalLoadErrorURL;
+    RefPtr<Navigation> m_failedBackForwardNavigation;
     RefPtr<API::WebsitePolicies> m_websitePolicies;
+    RefPtr<API::WebsitePolicies> m_cachedWebsitePolicies;
     std::optional<OptionSet<WebCore::AdvancedPrivacyProtections>> m_originatorAdvancedPrivacyProtections;
     std::optional<WebCore::RegistrableDomain> m_unpartitionedStorageSite;
     WebCore::BrowsingContextGroupSwitchDecision m_browsingContextGroupSwitchDecisionForEmptyDocument { WebCore::BrowsingContextGroupSwitchDecision::StayInGroup };

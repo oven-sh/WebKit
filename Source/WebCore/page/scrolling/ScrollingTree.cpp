@@ -363,7 +363,7 @@ void ScrollingTree::traverseScrollingTreeRecursive(ScrollingTreeNode& node, NOES
 
     visitorFunction(node.scrollingNodeID(), node.nodeType(), scrollPosition, layoutViewportOrigin, scrolledSinceLastCommit);
 
-    for (auto& child : node.children())
+    for (Ref child : node.children())
         traverseScrollingTreeRecursive(child.get(), visitorFunction);
 }
 
@@ -414,8 +414,9 @@ void ScrollingTree::removeNode(ScrollingNodeID nodeID, ScrollingTreeFrameHosting
     if (auto node = m_nodeMap.take(nodeID)) {
         {
             Locker locker { m_frameIDMapLock };
-            auto nodeList = m_nodeMapPerFrame.find(node->frameIdentifier());
-            if (nodeList != m_nodeMapPerFrame.end())
+            Borrow nodeMapPerFrame { m_nodeMapPerFrame };
+            auto nodeList = nodeMapPerFrame->find(node->frameIdentifier());
+            if (nodeList != nodeMapPerFrame->end())
                 nodeList->value.remove(nodeID);
         }
         removeFromActiveNodes(*node);
@@ -431,8 +432,19 @@ void ScrollingTree::removeFromActiveNodes(ScrollingTreeNode& node)
     // them and remain unresolvable via nodeForID() for the rest of the tree's lifetime.
     if (RefPtr positionedNode = dynamicDowncast<ScrollingTreePositionedNode>(node))
         m_activePositionedNodes.remove(*positionedNode);
-    else if (RefPtr scrollProxyNode = dynamicDowncast<ScrollingTreeOverflowScrollProxyNode>(node))
+    else if (RefPtr scrollProxyNode = dynamicDowncast<ScrollingTreeOverflowScrollProxyNode>(node)) {
         m_activeOverflowScrollProxyNodes.remove(*scrollProxyNode);
+        // A re-committed proxy node appends its ID to its overflow node's related nodes again, so remove the
+        // ID now to avoid a duplicate.
+        if (auto overflowNodeID = scrollProxyNode->overflowScrollingNodeID()) {
+            auto it = m_overflowRelatedNodesMap.find(*overflowNodeID);
+            if (it != m_overflowRelatedNodesMap.end()) {
+                it->value.removeAll(scrollProxyNode->scrollingNodeID());
+                if (it->value.isEmpty())
+                    m_overflowRelatedNodesMap.remove(it);
+            }
+        }
+    }
 
     // Active nodes can also reference the node going away, and those references resolve
     // by ID, so drop the referrers rather than leave them pointing at nothing.
@@ -440,6 +452,7 @@ void ScrollingTree::removeFromActiveNodes(ScrollingTreeNode& node)
         return;
 
     auto removedNodeID = node.scrollingNodeID();
+    m_overflowRelatedNodesMap.remove(removedNodeID);
 
     m_activeOverflowScrollProxyNodes.removeIf([removedNodeID](auto& scrollProxyNode) {
         return scrollProxyNode->overflowScrollingNodeID() == removedNodeID;
@@ -450,9 +463,46 @@ void ScrollingTree::removeFromActiveNodes(ScrollingTreeNode& node)
     });
 }
 
-void ScrollingTree::removeFrameHostingNode(LayerHostingContextIdentifier hostingIdentifier)
+void ScrollingTree::removeFrameHostingNode(const ScrollingTreeFrameHostingNode& node)
 {
-    m_hostedSubtrees.remove(hostingIdentifier);
+    auto hostingIdentifier = node.layerHostingContextIdentifier();
+    if (!hostingIdentifier)
+        return;
+
+    // A replacement hosting node for the same frame may have registered already.
+    auto it = m_hostedSubtrees.find(*hostingIdentifier);
+    if (it != m_hostedSubtrees.end() && it->value.ptr() == &node)
+        m_hostedSubtrees.remove(it);
+}
+
+void ScrollingTree::removeHostedSubtreesFromProcess(ProcessIdentifier processIdentifier)
+{
+    // Scrolling tree nodes reference the layers of the process that sent them. When that process's layers
+    // are removed, any hosted subtree containing its nodes goes stale, so remove those nodes. Removing a
+    // subtree also requests a full scrolling tree commit for its frame, so the process re-sends the subtree
+    // along with its new layers.
+    Locker locker { m_treeLock };
+    for (Ref frameHostingNode : copyToVector(m_hostedSubtrees.values())) {
+        if (frameHostingNode->hostsNodesFromProcess(processIdentifier))
+            frameHostingNode->removeHostedChildren();
+    }
+
+    // Subtrees waiting for their hosting node have had their layers connected already, so they go stale too.
+    HashSet<FrameIdentifier> unpairedFramesNeedingFullCommit;
+    m_hostedSubtreesNeedingPairing.removeIf([&](auto& entry) {
+        entry.value.removeAllMatching([&](auto& stateTree) {
+            bool hasNodesFromProcess = std::ranges::any_of(stateTree->nodeMap().keys(), [&](auto nodeID) {
+                return nodeID.processIdentifier() == processIdentifier;
+            });
+            if (hasNodesFromProcess)
+                unpairedFramesNeedingFullCommit.add(stateTree->rootFrameIdentifier());
+            return hasNodesFromProcess;
+        });
+        return entry.value.isEmpty();
+    });
+
+    for (auto frameID : unpairedFramesNeedingFullCommit)
+        hostedSubtreeNeedsFullCommit(frameID);
 }
 
 bool ScrollingTree::commitTreeStateInternal(std::unique_ptr<ScrollingStateTree>&& scrollingStateTree, std::optional<LayerHostingContextIdentifier> hostingContextIdentifier)
@@ -585,7 +635,7 @@ bool ScrollingTree::commitTreeState(std::unique_ptr<ScrollingStateTree>&& scroll
 
 RefPtr<ScrollingTreeFrameScrollingNode> ScrollingTree::hostedRootNodeForFrame(FrameIdentifier frameID) const
 {
-    for (auto& frameHostingNode : m_hostedSubtrees.values()) {
+    for (auto& frameHostingNode : borrow(m_hostedSubtrees).values()) {
         for (auto& child : frameHostingNode->children()) {
             RefPtr hostedRootNode { dynamicDowncast<ScrollingTreeFrameScrollingNode>(child) };
             if (hostedRootNode && hostedRootNode->frameIdentifier() == frameID)
@@ -608,11 +658,8 @@ bool ScrollingTree::updateTreeFromStateNodeRecursive(const ScrollingStateNode* s
     if (!parentNodeID && state.frameHostingNode && is<ScrollingStateFrameScrollingNode>(stateNode))
         parentNodeID = state.frameHostingNode->scrollingNodeID();
 
-    auto it = m_nodeMap.find(nodeID);
-
-    RefPtr<ScrollingTreeNode> node;
-    if (it != m_nodeMap.end()) {
-        node = it->value.ptr();
+    RefPtr node = m_nodeMap.get(nodeID);
+    if (node) {
         state.unvisitedNodes.remove(nodeID);
     } else {
         node = createScrollingTreeNode(stateNode->nodeType(), nodeID);
@@ -634,10 +681,10 @@ bool ScrollingTree::updateTreeFromStateNodeRecursive(const ScrollingStateNode* s
     }
 
     if (parentNodeID) {
-        auto parentIt = m_nodeMap.find(*parentNodeID);
-        ASSERT_WITH_SECURITY_IMPLICATION(parentIt != m_nodeMap.end());
-        if (parentIt != m_nodeMap.end()) {
-            Ref parent = parentIt->value;
+        RefPtr parentNode = m_nodeMap.get(*parentNodeID);
+        ASSERT_WITH_SECURITY_IMPLICATION(parentNode);
+        if (parentNode) {
+            Ref parent = parentNode.releaseNonNull();
 
             RefPtr oldParent = node->parent();
             if (oldParent)
@@ -648,7 +695,7 @@ bool ScrollingTree::updateTreeFromStateNodeRecursive(const ScrollingStateNode* s
 
             parent->appendChild(*node);
         } else {
-            removeNode(nodeID, state.frameHostingNode.get());
+            removeNode(nodeID, protect(state.frameHostingNode).get());
             return true;
         }
     }
@@ -666,7 +713,7 @@ bool ScrollingTree::updateTreeFromStateNodeRecursive(const ScrollingStateNode* s
         node->removeAllChildren();
 
         // Now update the children if we have any.
-        for (auto& child : stateNode->children()) {
+        for (Ref child : stateNode->children()) {
             ASSERT(child->parent().get() == stateNode);
             if (!updateTreeFromStateNodeRecursive(child.ptr(), state))
                 return false;
@@ -755,7 +802,7 @@ void ScrollingTree::applyLayerPositionsRecursive(ScrollingTreeNode& node)
     if (!shouldDeferLayerPositionForNode(node))
         node.applyLayerPositions();
 
-    for (auto& child : node.children())
+    for (Ref child : node.children())
         applyLayerPositionsRecursive(child.get());
 }
 
@@ -787,7 +834,7 @@ void ScrollingTree::notifyRelatedNodesRecursive(ScrollingTreeNode& node)
     if (!shouldDeferLayerPositionForNode(node))
         node.applyLayerPositions();
 
-    for (auto& child : node.children()) {
+    for (Ref child : node.children()) {
         // Never need to cross frame boundaries, since scroll layer adjustments are isolated to each document.
         if (is<ScrollingTreeFrameScrollingNode>(child))
             continue;
@@ -1321,7 +1368,7 @@ String ScrollingTree::scrollingTreeAsText(OptionSet<ScrollingStateTreeAsTextBeha
                 ts << "overflow related nodes"_s;
                 {
                     TextStream::IndentScope indentScope(ts);
-                    for (auto& it : m_overflowRelatedNodesMap)
+                    for (auto& it : borrow(m_overflowRelatedNodesMap))
                         ts << '\n' << indent << it.key << " -> "_s << it.value;
                 }
             }

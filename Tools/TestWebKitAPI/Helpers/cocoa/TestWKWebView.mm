@@ -1288,12 +1288,20 @@ static UIWindowScene *windowScene()
     [self waitUntilActivityStateUpdateDone];
 }
 
+#if PLATFORM(IOS_FAMILY)
+- (void)_forceUserInterfaceStyle:(UIUserInterfaceStyle)style
+{
+    [self setOverrideUserInterfaceStyle:style];
+    [self updateTraitsIfNeeded];
+}
+#endif
+
 - (void)forceLightMode
 {
 #if USE(APPKIT)
     [self setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
 #else
-    [self setOverrideUserInterfaceStyle:UIUserInterfaceStyleLight];
+    [self _forceUserInterfaceStyle:UIUserInterfaceStyleLight];
 #endif
 }
 
@@ -1302,7 +1310,7 @@ static UIWindowScene *windowScene()
 #if USE(APPKIT)
     [self setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
 #else
-    [self setOverrideUserInterfaceStyle:UIUserInterfaceStyleDark];
+    [self _forceUserInterfaceStyle:UIUserInterfaceStyleDark];
 #endif
 }
 
@@ -1992,5 +2000,27 @@ static NSMenuItem *itemMatchingFilter(NSMenu *menu, MenuItemFilter filter)
 #endif
 
 @end
+
+namespace TestWebKitAPI {
+
+RetainPtr<NSString> webProcessTerminationReasonAfterMemoryPressureEvent(WKProcessPool *processPool, pid_t processIdentifier, Seconds timeout)
+{
+    __block bool terminationReported = false;
+    __block RetainPtr<NSString> terminationReason;
+    [processPool _setWebProcessTerminationHandlerForTesting:^(pid_t terminatedProcessIdentifier, NSString *reason) {
+        if (terminatedProcessIdentifier != processIdentifier)
+            return;
+        terminationReason = reason;
+        terminationReported = true;
+    }];
+
+    [processPool _sendMemoryPressureEventToWebProcessesForTesting:NO];
+    Util::runFor(&terminationReported, timeout);
+
+    [processPool _setWebProcessTerminationHandlerForTesting:nil];
+    return terminationReason;
+}
+
+} // namespace TestWebKitAPI
 
 #endif // __cplusplus

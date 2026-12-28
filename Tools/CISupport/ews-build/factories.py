@@ -46,9 +46,10 @@ class Factory(factory.BuildFactory):
         changeRelevance = self.changeRelevance
         if changeRelevance and changeRelevance.include and platform in LINUX_PLATFORMS:
             changeRelevance = changeRelevance.including(relevance.LINUX_SDK)
-        changeRelevance = relevance.narrowed_to_platform(changeRelevance, platform)
-        if changeRelevance:
-            self.addStep(CheckChangeRelevance(changeRelevance))
+        self.changeRelevance = relevance.narrowed_to_platform(changeRelevance, platform)
+        if self.changeRelevance:
+            self.addStep(CheckChangeRelevance(self.changeRelevance))
+        self.addStep(CheckEquivalentBuild())
         excluded = [] if platform in LINUX_PLATFORMS else self.excluded_branches
         self.addStep(ValidateChange(branches=self.branches, excluded_branches=excluded, excludeFeatureBranches=self.excludeFeatureBranches))
         self.addStep(PrintConfiguration())
@@ -79,6 +80,8 @@ class StyleFactory(factory.BuildFactory):
     def __init__(self, platform, configuration=None, architectures=None, triggers=None, remotes=None, additionalArguments=None, **kwargs):
         factory.BuildFactory.__init__(self)
         self.addStep(ConfigureBuild(platform=platform, configuration=configuration, architectures=architectures, buildOnly=False, triggers=triggers, remotes=remotes, additionalArguments=additionalArguments))
+        # Comments are style checked too, so only carry over results when just the commit message changed.
+        self.addStep(CheckEquivalentBuild(change_kinds=(CheckEquivalentBuild.MESSAGE_ONLY,)))
         self.addStep(ValidateChange(excludeFeatureBranches=False))
         self.addStep(PrintConfiguration())
         self.addStep(CleanGitRepo())
@@ -101,7 +104,9 @@ class SaferCPPStaticAnalyzerFactory(factory.BuildFactory):
     def __init__(self, platform, configuration=None, architectures=None, buildOnly=True, triggers=None, triggered_by=None, remotes=None, additionalArguments=None, **kwargs):
         factory.BuildFactory.__init__(self)
         self.addStep(ConfigureBuild(platform=platform, configuration=configuration, architectures=architectures, buildOnly=buildOnly, triggers=triggers, triggered_by=triggered_by, remotes=remotes, additionalArguments=additionalArguments))
-        self.addStep(CheckChangeRelevance(relevance.narrowed_to_platform(self.changeRelevance, platform)))
+        self.changeRelevance = relevance.narrowed_to_platform(self.changeRelevance, platform)
+        self.addStep(CheckChangeRelevance(self.changeRelevance))
+        self.addStep(CheckEquivalentBuild())
         excluded = [] if platform in LINUX_PLATFORMS else self.excluded_branches
         self.addStep(ValidateChange(excluded_branches=excluded))
         self.addStep(PrintConfiguration())
@@ -141,6 +146,7 @@ class BindingsFactory(Factory):
 class WebKitPerlFactory(Factory):
     excluded_branches = []
     excludeFeatureBranches = False
+    changeRelevance = relevance.WEBKITPERL_TESTS
 
     def __init__(self, platform, configuration=None, architectures=None, additionalArguments=None, **kwargs):
         Factory.__init__(self, platform=platform, configuration=configuration, architectures=architectures, buildOnly=False, additionalArguments=additionalArguments)
@@ -163,6 +169,7 @@ class WebKitPyFactory(Factory):
 class BuildFactory(Factory):
     skipUpload = False
     changeRelevance = relevance.BUILD
+    installSwiftOrgToolchain = False
 
     def __init__(self, platform, configuration=None, architectures=None, triggers=None, additionalArguments=None, rebuild_without_change_on_builder=False, deployment_target=None, **kwargs):
         if not triggers and self.changeRelevance in (relevance.BUILD, relevance.API_TESTS_BUILD, relevance.GLIB_API_TESTS_BUILD):
@@ -178,6 +185,8 @@ class BuildFactory(Factory):
             self.addStep(InstallCMake())
             self.addStep(InstallNinja())
         self.addStep(ValidateChange(addURLs=False, excludeFeatureBranches=self.excludeFeatureBranches))
+        if self.installSwiftOrgToolchain and '--cmake' in (additionalArguments or []):
+            self.addStep(InstallSwiftOrgToolchain())
         if platform in ['gtk', 'wpe']:
             self.addStep(CleanDerivedSources())
         self.addStep(CompileWebKit(skipUpload=self.skipUpload))
@@ -373,6 +382,7 @@ class macOSWK2Factory(TestFactory):
 class macOSSwiftExperimentsBuildFactory(macOSBuildOnlyFactory):
     branches = [r'^swift-adoption-experiments$']
     excludeFeatureBranches = False
+    installSwiftOrgToolchain = True
 
 
 class macOSSwiftExperimentsWK2Factory(macOSWK2Factory):
@@ -484,7 +494,7 @@ class MergeQueueFactory(MergeQueueFactoryBase):
     def __init__(self, platform, **kwargs):
         super(MergeQueueFactory, self).__init__(platform, **kwargs)
 
-        self.addStep(DetermineChangeRelevance(relevance.narrowed_to_platform(relevance.BUILD, platform)))
+        self.addStep(DetermineChangeRelevance(relevance.narrowed_to_platform(relevance.XCODE_BUILD, platform)))
         self.addStep(KillOldProcesses())
         self.addStep(CompileWebKit(skipUpload=True))
         self.addStep(KillOldProcesses())

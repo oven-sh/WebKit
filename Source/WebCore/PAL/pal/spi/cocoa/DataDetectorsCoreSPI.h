@@ -44,10 +44,8 @@ typedef struct CF_BRIDGED_TYPE(id) __DDResult *DDResultRef;
 #import <DataDetectorsCore/DDScannerResult.h>
 #import <DataDetectorsCore/DataDetectorsCore.h>
 
-#if PLATFORM(IOS_FAMILY)
 #import <DataDetectorsCore/DDOptionalSource.h>
 #import <DataDetectorsCore/DDURLifier.h>
-#endif // PLATFORM(IOS_FAMILY)
 
 #else // !USE(APPLE_INTERNAL_SDK)
 
@@ -107,16 +105,6 @@ typedef enum __DDQOS {
     DDQOSHighest = 4,
 } DDQOS;
 #endif
-
-extern CFStringRef const DDBinderHttpURLKey;
-extern CFStringRef const DDBinderWebURLKey;
-extern CFStringRef const DDBinderMailURLKey;
-extern CFStringRef const DDBinderGenericURLKey;
-extern CFStringRef const DDBinderEmailKey;
-extern CFStringRef const DDBinderTrackingNumberKey;
-extern CFStringRef const DDBinderFlightInformationKey;
-extern CFStringRef const DDBinderParsecSourceKey;
-extern CFStringRef const DDBinderSignatureBlockKey;
 
 @interface DDScannerResult : NSObject <NSCoding, NSSecureCoding>
 @property (readonly, nonatomic) NSRange urlificationRange;
@@ -191,8 +179,6 @@ enum {
 };
 
 WTF_EXTERN_C_BEGIN
-
-extern const DDScannerCopyResultsOptions DDScannerCopyResultsOptionsForPassiveUse;
 
 DDScannerRef DDScannerCreate(DDScannerType, DDScannerOptions, CFErrorRef*);
 DDScanQueryRef DDScanQueryCreate(CFAllocatorRef);

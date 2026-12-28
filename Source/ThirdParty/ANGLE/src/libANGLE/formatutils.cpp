@@ -1120,8 +1120,8 @@ static InternalFormatInfoMap BuildInternalFormatInfoMap()
     AddRGBAXFormat(&map, GL_RGBX8_SRGB_ANGLEX,      true,   FB< 8,  8,  8,  0, 8, 0>(), GL_RGB,          GL_UNSIGNED_BYTE,                  GL_UNSIGNED_NORMALIZED, true, RequireRGBXSRGBSupport,                            AlwaysSupported, RequireRGBXSRGBSupport,                            RequireRGBXSRGBSupport,                           NeverSupported);
 
     // Special format to emulate BGR8 with BGRA8 within ANGLE.
-    AddRGBAXFormat(&map, GL_BGRX8_ANGLEX,      true,  FB< 8,  8,  8,  0, 8, 0>(), GL_BGRA_EXT,     GL_UNSIGNED_BYTE,                  GL_UNSIGNED_NORMALIZED, false, RequireExt<&Extensions::textureFormatBGRA8888EXT>, AlwaysSupported,  NeverSupported,                                    NeverSupported,                                NeverSupported);
-    AddRGBAXFormat(&map, GL_BGRX8_SRGB_ANGLEX,      true,  FB< 8,  8,  8,  0, 8, 0>(), GL_BGRA_EXT,     GL_UNSIGNED_BYTE,                  GL_UNSIGNED_NORMALIZED, true, RequireBGRXSRGBSupport,                           AlwaysSupported,  NeverSupported,                                    NeverSupported,                                NeverSupported);
+    AddRGBAXFormat(&map, GL_BGRX8_ANGLEX,      true,  FB< 8,  8,  8,  0, 8, 0>(), GL_RGB,          GL_UNSIGNED_BYTE,                  GL_UNSIGNED_NORMALIZED, false, RequireExt<&Extensions::textureFormatBGRA8888EXT>, AlwaysSupported,  RequireExt<&Extensions::textureFormatBGRA8888EXT>, NeverSupported,                                NeverSupported);
+    AddRGBAXFormat(&map, GL_BGRX8_SRGB_ANGLEX,      true,  FB< 8,  8,  8,  0, 8, 0>(), GL_RGB,          GL_UNSIGNED_BYTE,                  GL_UNSIGNED_NORMALIZED, true, RequireBGRXSRGBSupport,                           AlwaysSupported,  RequireBGRXSRGBSupport,                            NeverSupported,                                NeverSupported);
 
     // This format is supported on ES 2.0 with two extensions, so keep it out-of-line to not widen the table above even more.
     //                 | Internal format     |sized| R | G | B | A |S | Format         | Type                             | Component type        | SRGB | Texture supported                                                                            | Filterable     | Texture attachment                               | Renderbuffer                                   | Blend
@@ -1726,7 +1726,7 @@ GLuint InternalFormat::computePixelBytes(GLenum formatType) const
     // It shouldn't be these internal formats
     ASSERT(sizedInternalFormat != GL_RGBX8_SRGB_ANGLEX &&
            sizedInternalFormat != GL_BGRX8_SRGB_ANGLEX);
-    if (sizedInternalFormat == GL_RGBX8_ANGLE)
+    if (sizedInternalFormat == GL_RGBX8_ANGLE || sizedInternalFormat == GL_BGRX8_ANGLEX)
     {
         components = 4;
     }
@@ -1993,7 +1993,9 @@ bool InternalFormat::computeCompressedImageSize(const Extents &size, GLuint *res
     return CheckedMathResult(bytes, resultOut);
 }
 
-bool InternalFormat::computeImageSize(const Extents &size, GLsizei samples, GLuint *resultOut) const
+bool InternalFormat::estimateImageSize(const Extents &size,
+                                       GLsizei samples,
+                                       GLuint *resultOut) const
 {
     if (paletted || compressed)
     {
@@ -2003,11 +2005,36 @@ bool InternalFormat::computeImageSize(const Extents &size, GLsizei samples, GLui
     else
     {
         ASSERT(samples >= 0);
+
+        // The caller should make sure |samples| is the nearest sample count supported for this
+        // format.  For example, an entry point indicating 3x multisampling would likely result in
+        // |samples| being 4 here.
+        ASSERT(samples == 0 || isPow2(samples));
+
         CheckedNumeric<GLuint> checkedImageSize(size.width);
         checkedImageSize *= size.height;
         checkedImageSize *= size.depth;
         checkedImageSize *= pixelBytes;
         checkedImageSize *= std::max(samples, 1);
+
+        // In the following, note that formats that have a blue channel also have the red and green
+        // channels, so it's sufficient to check the blue channel.
+        if (blueBits > 0 && blueBits < 8)
+        {
+            // For sub-8-bit formats, like RGB565 and RGBA4, the backends may fall back to RGBA8.
+            checkedImageSize *= 2;
+        }
+        else if (blueBits > 0 && alphaBits == 0)
+        {
+            // For RGBN, assume a fallback to RGBXN in the backend.
+            checkedImageSize += checkedImageSize / 3;
+        }
+        else if (depthBits == 24)
+        {
+            // For D24S8, assume a fallback to D32S8 in the backend.
+            checkedImageSize *= 2;
+        }
+
         return CheckedMathResult(checkedImageSize, resultOut);
     }
 }
@@ -2193,7 +2220,7 @@ static_assert(static_cast<uint32_t>(VertexAttribType::Int2101010) == 15);
 static_assert(static_cast<uint32_t>(VertexAttribType::UnsignedInt1010102) == 16);
 static_assert(static_cast<uint32_t>(VertexAttribType::Int1010102) == 17);
 
-const angle::FormatID kVertexFormatPureInteger[kVertexFormatCount][4] = {
+const VertexFormatTable kVertexFormatPureInteger = {{
     // Byte
     {angle::FormatID::R8_SINT, angle::FormatID::R8G8_SINT, angle::FormatID::R8G8B8_SINT,
      angle::FormatID::R8G8B8A8_SINT},
@@ -2244,9 +2271,9 @@ const angle::FormatID kVertexFormatPureInteger[kVertexFormatCount][4] = {
     // Int1010102
     {angle::FormatID::NONE, angle::FormatID::NONE, angle::FormatID::X2R10G10B10_SINT_VERTEX,
      angle::FormatID::A2R10G10B10_SINT_VERTEX},
-};
+}};
 
-const angle::FormatID kVertexFormatNormalized[kVertexFormatCount][4] = {
+const VertexFormatTable kVertexFormatNormalized = {{
     // Byte
     {angle::FormatID::R8_SNORM, angle::FormatID::R8G8_SNORM, angle::FormatID::R8G8B8_SNORM,
      angle::FormatID::R8G8B8A8_SNORM},
@@ -2297,9 +2324,9 @@ const angle::FormatID kVertexFormatNormalized[kVertexFormatCount][4] = {
     // Int1010102
     {angle::FormatID::NONE, angle::FormatID::NONE, angle::FormatID::X2R10G10B10_SNORM_VERTEX,
      angle::FormatID::A2R10G10B10_SNORM_VERTEX},
-};
+}};
 
-const angle::FormatID kVertexFormatScaled[kVertexFormatCount][4] = {
+const VertexFormatTable kVertexFormatScaled = {{
     // Byte
     {angle::FormatID::R8_SSCALED, angle::FormatID::R8G8_SSCALED, angle::FormatID::R8G8B8_SSCALED,
      angle::FormatID::R8G8B8A8_SSCALED},
@@ -2350,7 +2377,7 @@ const angle::FormatID kVertexFormatScaled[kVertexFormatCount][4] = {
     // Int1010102
     {angle::FormatID::NONE, angle::FormatID::NONE, angle::FormatID::X2R10G10B10_SSCALED_VERTEX,
      angle::FormatID::A2R10G10B10_SSCALED_VERTEX},
-};
+}};
 
 angle::FormatID GetVertexFormatID(const VertexAttribute &attrib, VertexAttribType currentValueType)
 {

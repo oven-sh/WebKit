@@ -84,12 +84,14 @@
 #include <JavaScriptCore/SyntheticModuleRecord.h>
 #include <JavaScriptCore/WeakGCMapInlines.h>
 #include <JavaScriptCore/WebAssemblyModuleRecord.h>
+#include <wtf/Borrow.h>
 #include <wtf/MainThread.h>
 #include <wtf/RuntimeApplicationChecks.h>
 #include <wtf/SetForScope.h>
 #include <wtf/SharedTask.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
+#include <wtf/URLEscapeSequences.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/TextPosition.h>
 
@@ -169,8 +171,10 @@ ValueOrException ScriptController::evaluateInWorld(const ScriptSourceCode& sourc
     // and false for <script>doSomething()</script>. Check if it has the
     // expected value in all cases.
     // See smart window.open policy for where this is used.
-    auto& proxy = jsWindowProxy(world);
-    auto& globalObject = *proxy.window();
+    auto* proxy = jsWindowProxy(world);
+    if (!proxy)
+        return makeUnexpected(ExceptionDetails { "Cannot execute JavaScript in this world"_s });
+    auto& globalObject = *proxy->window();
 
     Ref protector { m_frame.get() };
     SetForScope sourceURLScope(m_sourceURL, &sourceURL);
@@ -183,7 +187,7 @@ ValueOrException ScriptController::evaluateInWorld(const ScriptSourceCode& sourc
     InspectorInstrumentation::willEvaluateScript(protect(m_frame), sourceURL.string(), sourceCode.startLine(), sourceCode.startColumn());
 
     NakedPtr<JSC::Exception> evaluationException;
-    JSValue returnValue = JSExecState::profiledEvaluate(&globalObject, JSC::ProfilingReason::Other, jsSourceCode, &proxy, evaluationException);
+    JSValue returnValue = JSExecState::profiledEvaluate(&globalObject, JSC::ProfilingReason::Other, jsSourceCode, proxy, evaluationException);
 
     InspectorInstrumentation::didEvaluateScript(protect(m_frame));
 
@@ -209,8 +213,10 @@ void ScriptController::loadModuleScriptInWorld(LoadableModuleScript& moduleScrip
 {
     JSLockHolder lock(world.vm());
 
-    auto& proxy = jsWindowProxy(world);
-    auto& lexicalGlobalObject = *proxy.window();
+    auto* proxy = jsWindowProxy(world);
+    if (!proxy)
+        return;
+    auto& lexicalGlobalObject = *proxy->window();
 
     auto* promise = JSExecState::loadModule(lexicalGlobalObject, topLevelModuleURL, WTF::move(topLevelFetchParameters), &moduleScript);
     if (!promise) [[unlikely]]
@@ -227,8 +233,10 @@ void ScriptController::loadModuleScriptInWorld(LoadableModuleScript& moduleScrip
 {
     JSLockHolder lock(world.vm());
 
-    auto& proxy = jsWindowProxy(world);
-    auto& lexicalGlobalObject = *proxy.window();
+    auto* proxy = jsWindowProxy(world);
+    if (!proxy)
+        return;
+    auto& lexicalGlobalObject = *proxy->window();
 
     auto* promise = JSExecState::loadModule(lexicalGlobalObject, sourceCode.jsSourceCode(), &moduleScript);
     if (!promise) [[unlikely]]
@@ -247,8 +255,10 @@ JSC::JSPromise* ScriptController::linkAndEvaluateModuleScriptInWorld(LoadableMod
     JSLockHolder lock(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
-    auto& proxy = jsWindowProxy(world);
-    auto& lexicalGlobalObject = *proxy.window();
+    auto* proxy = jsWindowProxy(world);
+    if (!proxy)
+        return nullptr;
+    auto& lexicalGlobalObject = *proxy->window();
 
     // FIXME: Preventing Frame from being destroyed is essentially unnecessary.
     // https://bugs.webkit.org/show_bug.cgi?id=164763
@@ -290,8 +300,10 @@ JSC::JSValue ScriptController::evaluateModule(const URL& sourceURL, AbstractModu
     JSC::VM& vm = world.vm();
     JSLockHolder lock(vm);
 
-    auto& proxy = jsWindowProxy(world);
-    auto& lexicalGlobalObject = *proxy.window();
+    auto* proxy = jsWindowProxy(world);
+    if (!proxy)
+        return { };
+    auto& lexicalGlobalObject = *proxy->window();
 
     Ref frame = m_frame.get();
     SetForScope sourceURLScope(m_sourceURL, &sourceURL);
@@ -370,8 +382,10 @@ static Identifier jsValueToModuleKey(JSGlobalObject* lexicalGlobalObject, JSValu
 
 void ScriptController::setupModuleScriptHandlers(LoadableModuleScript& moduleScriptRef, JSPromise& promise, DOMWrapperWorld& world)
 {
-    auto& proxy = jsWindowProxy(world);
-    auto& lexicalGlobalObject = *proxy.window();
+    auto* proxy = jsWindowProxy(world);
+    if (!proxy)
+        return;
+    auto& lexicalGlobalObject = *proxy->window();
 
     // It is not guaranteed that either fulfillHandler or rejectHandler is eventually called.
     // For example, if the page load is canceled, the DeferredPromise used in the module loader pipeline will stop executing JS code.
@@ -379,7 +393,7 @@ void ScriptController::setupModuleScriptHandlers(LoadableModuleScript& moduleScr
 
     RefPtr<LoadableModuleScript> moduleScript(&moduleScriptRef);
 
-    auto& fulfillHandler = *JSNativeStdFunction::create(lexicalGlobalObject.vm(), proxy.window(), 1, String(), [moduleScript](JSGlobalObject* globalObject, CallFrame* callFrame) -> JSC::EncodedJSValue {
+    auto& fulfillHandler = *JSNativeStdFunction::create(lexicalGlobalObject.vm(), proxy->window(), 1, String(), [moduleScript](JSGlobalObject* globalObject, CallFrame* callFrame) -> JSC::EncodedJSValue {
         VM& vm = globalObject->vm();
         auto scope = DECLARE_THROW_SCOPE(vm);
         Identifier moduleKey = jsValueToModuleKey(globalObject, callFrame->argument(0));
@@ -388,13 +402,13 @@ void ScriptController::setupModuleScriptHandlers(LoadableModuleScript& moduleScr
         return JSValue::encode(jsUndefined());
     });
 
-    auto& rejectHandler = *JSNativeStdFunction::create(lexicalGlobalObject.vm(), proxy.window(), 1, String(), [moduleScript](JSGlobalObject* globalObject, CallFrame* callFrame) {
+    auto& rejectHandler = *JSNativeStdFunction::create(lexicalGlobalObject.vm(), proxy->window(), 1, String(), [moduleScript](JSGlobalObject* globalObject, CallFrame* callFrame) {
         VM& vm = globalObject->vm();
         JSValue errorValue = callFrame->argument(0);
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         if (errorValue.isObject()) {
             auto* object = JSC::asObject(errorValue);
-            if (JSValue failureKindValue = object->getDirect(vm, vm.propertyNames->builtinNames().moduleFetchFailureKindPrivateName())) {
+            if (JSValue failureKindValue = object->getDirect(vm, JSC::Identifiers::moduleFetchFailureKindPrivateName())) {
                 // This is host propagated error in the module loader pipeline.
                 switch (static_cast<ModuleFetchFailureKind>(failureKindValue.asInt32())) {
                 case ModuleFetchFailureKind::WasPropagatedError:
@@ -461,11 +475,11 @@ WindowProxy& ScriptController::windowProxy()
     return m_frame->windowProxy();
 }
 
-JSWindowProxy& ScriptController::jsWindowProxy(DOMWrapperWorld& world)
+JSWindowProxy* ScriptController::jsWindowProxy(DOMWrapperWorld& world)
 {
     auto* jsWindowProxy = protect(m_frame->windowProxy())->jsWindowProxy(world);
-    ASSERT_WITH_MESSAGE(jsWindowProxy, "The JSWindowProxy can only be null if the frame has been destroyed");
-    return *jsWindowProxy;
+    ASSERT_WITH_MESSAGE(jsWindowProxy || world.isRetired(), "The JSWindowProxy can only be null if the frame has been destroyed or the world has been retired");
+    return jsWindowProxy;
 }
 
 TextPosition ScriptController::eventHandlerPosition() const
@@ -573,9 +587,8 @@ Bindings::RootObject* ScriptController::bindingRootObject()
 
 Ref<Bindings::RootObject> ScriptController::createRootObject(void* nativeHandle)
 {
-    auto it = m_rootObjects.find(nativeHandle);
-    if (it != m_rootObjects.end())
-        return it->value.copyRef();
+    if (RefPtr rootObject = m_rootObjects.get(nativeHandle))
+        return rootObject.releaseNonNull();
 
     auto rootObject = Bindings::RootObject::create(nativeHandle, globalObject(pluginWorldSingleton()));
 
@@ -631,19 +644,18 @@ void ScriptController::disconnectPlatformScriptObjects()
 
 void ScriptController::cleanupScriptObjectsForPlugin(void* nativeHandle)
 {
-    auto it = m_rootObjects.find(nativeHandle);
-    if (it == m_rootObjects.end())
+    RefPtr rootObject = m_rootObjects.take(nativeHandle);
+    if (!rootObject)
         return;
 
-    Ref { it->value }->invalidate();
-    m_rootObjects.remove(it);
+    rootObject->invalidate();
 }
 
 void ScriptController::clearScriptObjects()
 {
     JSLockHolder lock(commonVM());
 
-    for (auto& rootObject : m_rootObjects.values())
+    for (Ref rootObject : borrow(m_rootObjects).values())
         rootObject->invalidate();
 
     m_rootObjects.clear();
@@ -704,29 +716,34 @@ ValueOrException ScriptController::callInWorld(RunJavaScriptParameters&& paramet
     ASSERT(parameters.runAsAsyncFunction == RunAsAsyncFunction::Yes);
     ASSERT(parameters.arguments);
 
-    auto& proxy = jsWindowProxy(world);
-    auto& globalObject = *proxy.window();
+    auto* proxy = jsWindowProxy(world);
+    if (!proxy)
+        return makeUnexpected(ExceptionDetails { "Cannot execute JavaScript in this world"_s });
+    auto& globalObject = *proxy->window();
     MarkedArgumentBuffer markedArguments;
     StringBuilder functionStringBuilder;
     String errorMessage;
 
     // Build up a new script string that is an async function with arguments, and deserialize those arguments.
     functionStringBuilder.append("(async function("_s);
-    for (auto argument = parameters.arguments->begin(); argument != parameters.arguments->end();) {
-        functionStringBuilder.append(argument->key);
+    {
+        Borrow arguments { *parameters.arguments };
+        for (auto argument = arguments->begin(); argument != arguments->end();) {
+            functionStringBuilder.append(argument->key);
 
-        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(globalObject.vm());
-        auto jsArgument = argument->value(globalObject);
-        if (scope.exception()) [[unlikely]] {
-            errorMessage = "Unable to deserialize argument to execute asynchronous JavaScript function"_s;
-            break;
+            auto scope = DECLARE_TOP_EXCEPTION_SCOPE(globalObject.vm());
+            auto jsArgument = argument->value(globalObject);
+            if (scope.exception()) [[unlikely]] {
+                errorMessage = "Unable to deserialize argument to execute asynchronous JavaScript function"_s;
+                break;
+            }
+
+            markedArguments.append(jsArgument);
+
+            ++argument;
+            if (argument != arguments->end())
+                functionStringBuilder.append(',');
         }
-
-        markedArguments.append(jsArgument);
-
-        ++argument;
-        if (argument != parameters.arguments->end())
-            functionStringBuilder.append(',');
     }
     ASSERT(!markedArguments.hasOverflowed());
 
@@ -749,7 +766,7 @@ ValueOrException ScriptController::callInWorld(RunJavaScriptParameters&& paramet
     std::optional<ExceptionDetails> optionalDetails;
     JSValue returnValue;
     do {
-        JSValue functionObject = JSExecState::profiledEvaluate(&globalObject, JSC::ProfilingReason::Other, jsSourceCode, &proxy, evaluationException);
+        JSValue functionObject = JSExecState::profiledEvaluate(&globalObject, JSC::ProfilingReason::Other, jsSourceCode, proxy, evaluationException);
 
         if (evaluationException)
             break;
@@ -767,7 +784,7 @@ ValueOrException ScriptController::callInWorld(RunJavaScriptParameters&& paramet
             break;
         }
 
-        returnValue = JSExecState::profiledCall(&globalObject, JSC::ProfilingReason::Other, functionObject, callData, &proxy, markedArguments, evaluationException);
+        returnValue = JSExecState::profiledCall(&globalObject, JSC::ProfilingReason::Other, functionObject, callData, proxy, markedArguments, evaluationException);
     } while (false);
 
     InspectorInstrumentation::didEvaluateScript(protect(m_frame));
@@ -804,9 +821,14 @@ void ScriptController::executeAsynchronousUserAgentScriptInWorld(DOMWrapperWorld
     }
 
     // When running JavaScript as an async function, any "thenable" object gets promise-like behavior of deferred completion.
-    auto thenIdentifier = world.vm().propertyNames->then;
-    auto& proxy = jsWindowProxy(world);
-    auto& globalObject = *proxy.window();
+    auto thenIdentifier = JSC::Identifiers::thenAtom();
+    auto* proxy = jsWindowProxy(world);
+    if (!proxy) {
+        resolveCompletionHandler(result);
+        return;
+    }
+
+    auto& globalObject = *proxy->window();
 
     auto thenFunction = result.value().get(&globalObject, thenIdentifier);
     if (!thenFunction.isObject()) {
@@ -901,7 +923,7 @@ void ScriptController::executeJavaScriptURL(const URL& url, const NavigationActi
     if (!frame->page())
         return;
 
-    JSDOMGlobalObject* globalObject = jsWindowProxy(mainThreadNormalWorldSingleton()).window();
+    JSDOMGlobalObject* globalObject = jsWindowProxy(mainThreadNormalWorldSingleton())->window();
 
     RefPtr scriptExecutionContext = globalObject->scriptExecutionContext();
     if (!scriptExecutionContext)
@@ -924,10 +946,10 @@ void ScriptController::executeJavaScriptURL(const URL& url, const NavigationActi
         return;
 
     const int javascriptSchemeLength = sizeof("javascript:") - 1;
-    String decodedURL = PAL::decodeURLEscapeSequences(preNavigationCheckURLString);
+    String decodedURL = decodeURLEscapeSequences(preNavigationCheckURLString);
     // FIXME: This probably needs to figure out if the origin is considered tainted.
     auto result = executeScriptIgnoringException(decodedURL.substring(javascriptSchemeLength), JSC::SourceTaintedOrigin::Untainted);
-    RELEASE_ASSERT(&vm == &jsWindowProxy(mainThreadNormalWorldSingleton()).window()->vm());
+    RELEASE_ASSERT(&vm == &jsWindowProxy(mainThreadNormalWorldSingleton())->window()->vm());
 
     // If executing script caused this frame to be removed from the page, we
     // don't want to try to replace its document!
@@ -937,8 +959,8 @@ void ScriptController::executeJavaScriptURL(const URL& url, const NavigationActi
     if (!result)
         return;
 
-    String scriptResult;
-    bool isString = result.getString(globalObject, scriptResult);
+    String scriptResult = result.getString(globalObject);
+    bool isString = !scriptResult.isNull();
     RETURN_IF_EXCEPTION(throwScope, void());
 
     if (!isString)
@@ -983,8 +1005,7 @@ void ScriptController::reportExceptionFromScriptError(LoadableScript::Error erro
     JSC::VM& vm = world.vm();
     JSLockHolder lock(vm);
 
-    auto& proxy = jsWindowProxy(world);
-    auto& lexicalGlobalObject = *proxy.window();
+    auto& lexicalGlobalObject = *jsWindowProxy(world)->window();
 
     reportException(&lexicalGlobalObject, error.errorValue.get(), nullptr, isModule);
 }
@@ -1016,7 +1037,7 @@ void ScriptController::registerImportMap(const ScriptSourceCode& sourceCode, con
     auto& world = mainThreadNormalWorldSingleton();
     JSC::VM& vm = world.vm();
     JSLockHolder lock(vm);
-    JSDOMGlobalObject* globalObject = jsWindowProxy(world).window();
+    JSDOMGlobalObject* globalObject = jsWindowProxy(world)->window();
     ImportMapLogReporter reporter(globalObject);
     auto newImportMap = ImportMap::parseImportMapString(sourceCode.jsSourceCode(), baseURL, reporter);
 

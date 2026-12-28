@@ -124,9 +124,9 @@ public:
 
     RecordIdentifier identifier() const { return m_identifier; }
     DeferredFetchIdentifier quotaIdentifier() const { return m_quotaIdentifier; }
-    const ResourceRequest& request() const { return m_request; }
+    const ResourceRequest& request() const LIFETIME_BOUND { return m_request; }
     ResourceRequest takeRequest() { return WTF::move(m_request); }
-    const ResourceLoaderOptions& options() const { return m_options; }
+    const ResourceLoaderOptions& options() const LIFETIME_BOUND { return m_options; }
     FetchLaterResult& result() { return m_result.get(); }
 
     void setAbortAlgorithmIdentifier(RefPtr<AbortSignal>&& signal, uint32_t identifier)
@@ -228,10 +228,10 @@ RefPtr<FetchLaterResult> DeferredFetchRegistry::addDeferredFetch(ResourceRequest
         newRecord->setAbortAlgorithmIdentifier(WTF::move(protectedSignal), algorithmIdentifier);
     }
 
-    RELEASE_LOG(Loading, "[fetchLater] REGISTER id=%llu activateAfter=%d url=%" SENSITIVE_LOG_STRING, static_cast<unsigned long long>(identifier.toUInt64()), activateAfter ? static_cast<int>(activateAfter->milliseconds()) : -1, makeUTF8CString(newRecord->request().url().string()));
+    RELEASE_LOG(Loading, "[fetchLater] REGISTER id=%llu activateAfter=%d url=%" SENSITIVE_LOG_STRING, static_cast<unsigned long long>(identifier.toUInt64()), activateAfter ? static_cast<int>(activateAfter->milliseconds()) : -1, newRecord->request().url());
     if (activateAfter) {
         WeakPtr<Document, WeakPtrImplWithEventTargetData> weakDocument { m_document };
-        auto handle = protect(Ref { m_document }->eventLoop())->scheduleTask(*activateAfter, TaskSource::Networking, [weakDocument, identifier] {
+        auto handle = protect(m_document)->scheduleTask(*activateAfter, TaskSource::Networking, [weakDocument, identifier] {
             RefPtr document { weakDocument };
             if (!document)
                 return;

@@ -47,7 +47,6 @@
 #include <WebCore/DeprecatedGlobalSettings.h>
 #include <WebCore/DocumentLoader.h>
 #include <WebCore/DocumentPage.h>
-#include <WebCore/EventLoop.h>
 #include <WebCore/ExceptionOr.h>
 #include <WebCore/FocusController.h>
 #include <WebCore/FrameDestructionObserverInlines.h>
@@ -61,6 +60,7 @@
 #include <WebCore/ServiceWorkerRegistrationData.h>
 #include <WebCore/ServiceWorkerRegistrationKey.h>
 #include <WebCore/ServiceWorkerRoute.h>
+#include <WebCore/TaskSource.h>
 #include <WebCore/WorkerFetchResult.h>
 #include <WebCore/WorkerScriptLoader.h>
 #include <wtf/Borrow.h>
@@ -147,8 +147,8 @@ void WebSWClientConnection::postMessageToServiceWorker(ServiceWorkerIdentifier d
 
     Vector<URL> blobURLs;
     if (auto& serializedScriptValue = message.message) {
-        blobURLs = serializedScriptValue->blobURLs().map([](auto& blobURL) {
-            return URL { blobURL };
+        blobURLs = protect(serializedScriptValue)->blobURLs().map([](auto& blobURL) {
+            return URL { blobURL.impl() };
         });
     }
 
@@ -281,7 +281,7 @@ void WebSWClientConnection::clear()
     clearPendingJobs();
 
     auto retrieveRecordResponseBodyCallbacks = std::exchange(m_retrieveRecordResponseBodyCallbacks, { });
-    for (auto& callback : retrieveRecordResponseBodyCallbacks.values())
+    for (auto& callback : borrow(retrieveRecordResponseBodyCallbacks).values())
         callback(makeUnexpected(ResourceError { errorDomainWebKitInternal, 0, { }, "Connection to network process lost"_s }));
 
     // Destroying these tasks fires their captured CompletionHandlerWithFinalizer
@@ -490,7 +490,7 @@ void WebSWClientConnection::focusServiceWorkerClient(ScriptExecutionContextIdent
                 return;
             }
 
-            protect(document->eventLoop())->queueTask(TaskSource::Networking, [document = RefPtr { document }, callback = WTF::move(callback)] () mutable {
+            document->queueTask(TaskSource::Networking, [document = RefPtr { document }, callback = WTF::move(callback)] mutable {
                 RefPtr frame = document ? document->frame() : nullptr;
                 RefPtr page = frame ? frame->page() : nullptr;
 

@@ -859,6 +859,13 @@ input:is([type="button"], [type="submit"], [type="reset"]) {
     white-space: pre;
 }
 
+/* FIXME: Use input:not([type="range" i], [type="checkbox" i], [type="radio" i]) to match the spec. Text fields currently clip with
+   hasControlClip() instead, and the other input types haven't been tested with overflow: clip. */
+input:is([type="button"], [type="submit"], [type="reset"]) {
+    overflow: clip !important;
+    /* FIXME: Add overflow-clip-margin: 0 !important once overflow-clip-margin is supported. */
+}
+
 input[type="file"]::file-selector-button {
     white-space: nowrap;
     margin: 0;
@@ -1025,6 +1032,7 @@ input[type="color"]::-webkit-color-swatch-wrapper {
 input[type="color"]::-webkit-color-swatch {
     appearance: auto;
     background-color: #000000;
+    color-scheme: only light;
 #if defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY
     border-radius: inherit;
 #else
@@ -1062,13 +1070,14 @@ select:-internal-uses-menulist {
 #endif /* defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY */
     padding-block: -internal-auto-base(0, 0.5rem);
     align-items: unsafe center;
-    align-content: unsafe center;
+    align-content: -internal-auto-base(normal, unsafe center);
     white-space: -internal-auto-base(pre, nowrap);
     cursor: -internal-auto-base(default, pointer);
     gap: -internal-auto-base(initial, 0.7rem);
     min-block-size: -internal-auto-base(revert-rule, 24px);
     min-inline-size: -internal-auto-base(revert-rule, 4em);
-    overflow: -internal-auto-base(revert-rule, clip);
+    overflow-block: -internal-auto-base(revert-rule, clip);
+    overflow-inline: -internal-auto-base(revert-rule, clip);
     text-overflow: -internal-auto-base(revert-rule, ellipsis);
 
     -webkit-rtl-ordering: -internal-auto-base(logical, inherit);
@@ -1128,10 +1137,19 @@ select:-internal-uses-menulist > button:first-child {
 
 select selectedcontent,
 select::field-content {
-    overflow: clip;
+    overflow-inline: clip;
     text-overflow: inherit;
     min-inline-size: 0;
     flex: 1;
+}
+
+selectedcontent > option {
+    overflow-inline: clip;
+    text-overflow: inherit;
+    max-inline-size: stretch;
+}
+selectedcontent > option:not(:checked) {
+    display-visibility: none;
 }
 
 select::picker-icon {

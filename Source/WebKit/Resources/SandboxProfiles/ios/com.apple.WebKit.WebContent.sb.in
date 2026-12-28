@@ -28,8 +28,10 @@
 (allow dynamic-code-generation)
 (with-filter (lockdown-mode)
     (deny dynamic-code-generation))
+#if PLATFORM(WATCHOS) || PLATFORM(APPLETV)
 (with-filter (enhanced-security)
     (deny dynamic-code-generation))
+#endif
 
 (with-filter (mac-policy-name "Sandbox")
     (allow system-mac-syscall (mac-syscall-number 5 65)))
@@ -63,6 +65,11 @@
 #if ENABLE(BLOCKING_OF_WEBCONTENT_FILE_WRITE)
 (with-filter (require-not (process-attribute is-apple-signed-executable))
     (allow file-read* file-write*
+        (container-subpath "tmp")))
+(with-filter (process-attribute is-apple-signed-executable)
+    (allow file-read*
+        (container-subpath "tmp"))
+    (allow file-write* (with telemetry-backtrace)
         (container-subpath "tmp")))
 #else
 (allow file-read* file-write* (with telemetry) (with report)
@@ -284,8 +291,10 @@
 
 ;; Sandbox extensions
 (read-only-and-issue-extensions (extension "com.apple.app-sandbox.read"))
+#if !ENABLE(BLOCKING_OF_WEBCONTENT_FILE_WRITE)
 (define (read-write-extension-with-telemetry) (with report) (with telemetry) (extension "com.apple.app-sandbox.read-write"))
 (read-write-and-issue-extensions (read-write-extension-with-telemetry))
+#endif
 
 ;; Access to client's cache folder & re-vending to CFNetwork.
 (allow file-issue-extension (require-all

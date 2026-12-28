@@ -70,18 +70,20 @@ WorkQueue& IsolatedSiteStore::sharedWorkQueueSingleton()
     return workQueue.get();
 }
 
-Ref<IsolatedSiteStore> IsolatedSiteStore::create(const String& databaseDirectoryPath, UserInteractionDomainFetcher&& userInteractionDomainFetcher, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&& additionalSitesForTesting)
+Ref<IsolatedSiteStore> IsolatedSiteStore::create(const String& databaseDirectoryPath, UserInteractionDomainFetcher&& userInteractionDomainFetcher, bool userSignalsEnabled, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&& additionalSitesForTesting)
 {
-    return adoptRef(*new IsolatedSiteStore(databaseDirectoryPath, WTF::move(userInteractionDomainFetcher), highValueFraudTargetDomainsEnabled, WTF::move(additionalSitesForTesting)));
+    return adoptRef(*new IsolatedSiteStore(databaseDirectoryPath, WTF::move(userInteractionDomainFetcher), userSignalsEnabled, highValueFraudTargetDomainsEnabled, WTF::move(additionalSitesForTesting)));
 }
 
-IsolatedSiteStore::IsolatedSiteStore(const String& databaseDirectoryPath, UserInteractionDomainFetcher&& userInteractionDomainFetcher, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&& additionalSitesForTesting)
+IsolatedSiteStore::IsolatedSiteStore(const String& databaseDirectoryPath, UserInteractionDomainFetcher&& userInteractionDomainFetcher, bool userSignalsEnabled, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&& additionalSitesForTesting)
     : m_userInteractionDomainFetcher(WTF::move(userInteractionDomainFetcher))
     , m_additionalSitesForTesting(WTF::move(additionalSitesForTesting))
+    , m_userSignalsEnabled(userSignalsEnabled)
     , m_isPersistent(!databaseDirectoryPath.isEmpty())
     , m_highValueFraudTargetDomainsEnabled(highValueFraudTargetDomainsEnabled)
 {
     ASSERT(isMainRunLoop());
+    ASSERT(!m_isPersistent || m_userSignalsEnabled);
 
     if (!m_isPersistent) {
         m_isLoaded = true;
@@ -131,7 +133,7 @@ void IsolatedSiteStore::didLoadSites(HashMap<WebCore::RegistrableDomain, Entry>&
     RELEASE_ASSERT(isMainRunLoop());
     ASSERT(!m_isReady);
 
-    for (auto& [domain, loadedEntry] : sites) {
+    for (auto& [domain, loadedEntry] : borrow(sites)) {
         auto addResult = m_sites.add(domain, loadedEntry);
         if (addResult.isNewEntry)
             continue;
@@ -208,7 +210,7 @@ void IsolatedSiteStore::importUserInteractions()
         auto now = today();
         {
             SetForScope isImporting(protectedThis->m_isImportingUserInteractions, true);
-            for (auto& [domain, interactionTime] : *domains) {
+            for (auto& [domain, interactionTime] : borrow(*domains)) {
                 if (domain.isEmpty())
                     continue;
                 auto lastUpdated = roundDownToDay(interactionTime);
@@ -280,6 +282,9 @@ void IsolatedSiteStore::recordSignals(const WebCore::RegistrableDomain& domain, 
 {
     RELEASE_ASSERT(isMainRunLoop());
 
+    if (!m_userSignalsEnabled)
+        return;
+
     auto& entry = m_sites.add(domain, Entry { }).iterator->value;
     if (entry.signals.containsAll(signals) && entry.lastUpdated >= lastUpdated)
         return;
@@ -293,7 +298,7 @@ void IsolatedSiteStore::recordSignals(const WebCore::RegistrableDomain& domain, 
 
 auto IsolatedSiteStore::evictionTier(OptionSet<Signal> signals) -> EvictionTier
 {
-    if (!firstPartySignals.containsAll(signals))
+    if (signals.containsAny(credentialSignals))
         return EvictionTier::CredentialEvidence;
 
     if (signals.contains(Signal::FirstPartyUserGesture))
@@ -367,6 +372,7 @@ void IsolatedSiteStore::setMaximumSiteCountForTesting(uint32_t maximumSiteCount)
 
 void IsolatedSiteStore::addSite(const WebCore::Site& site, Signal signal)
 {
+    ASSERT(!site.isEmpty());
     recordSignals(site.domain(), signal, today());
 }
 
@@ -375,7 +381,8 @@ void IsolatedSiteStore::allDomains(CompletionHandler<void(Vector<WebCore::Regist
     ASSERT(isMainRunLoop());
 
     whenLoaded([protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)] mutable {
-        completionHandler(copyToVector(protectedThis->m_sites.keys()));
+        auto domains = copyToVector(protectedThis->m_sites.keys());
+        completionHandler(WTF::move(domains));
     });
 }
 
@@ -458,8 +465,8 @@ OptionSet<IsolatedSiteStore::Signal> IsolatedSiteStore::reasonsFor(const WebCore
     RELEASE_ASSERT(isMainRunLoop());
 
     OptionSet<Signal> signals;
-    if (auto it = m_sites.find(site.domain()); it != m_sites.end())
-        signals = it->value.signals;
+    if (auto entry = m_sites.getOptional(site.domain()))
+        signals = entry->signals;
 
     if (isHighValueFraudTargetDomain(site.domain()))
         signals.add(Signal::HighValueFraudTarget);

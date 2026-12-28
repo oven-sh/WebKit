@@ -33,7 +33,6 @@
 #include "Document.h"
 #include "DocumentPage.h"
 #include "DocumentPictureInPictureEvent.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FrameLoadRequest.h"
 #include "FrameDestructionObserverInlines.h"
@@ -45,6 +44,7 @@
 #include "LocalFrame.h"
 #include "LocalFrameInlines.h"
 #include "Page.h"
+#include "TaskSource.h"
 #include "WindowFeatures.h"
 #include "WindowProxy.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -102,8 +102,9 @@ static void closePictureInPictureFrame(LocalFrame& frame)
 }
 
 // https://wicg.github.io/document-picture-in-picture/#dom-documentpictureinpicture-requestwindow
-void DocumentPictureInPicture::requestWindow(Options&& options, Ref<DeferredPromise>&& promise)
+void DocumentPictureInPicture::requestWindow(Options&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    const Ref promise = WTF::move(promiseMoveIn);
     RefPtr window = this->window();
     RefPtr frame = this->frame();
     RefPtr page = frame ? frame->page() : nullptr;
@@ -195,7 +196,7 @@ void DocumentPictureInPicture::requestWindow(Options&& options, Ref<DeferredProm
     Ref windowProxy = newLocalFrame->windowProxy();
 
     // 17. Queue a global task on the DOM manipulation task source to fire an event named enter.
-    protect(document->eventLoop())->queueTask(TaskSource::DOMManipulation, [protectedThis = Ref { *this }, windowProxy] mutable {
+    document->queueTask(TaskSource::DOMManipulation, [protectedThis = Ref { *this }, windowProxy] mutable {
         protectedThis->dispatchEvent(DocumentPictureInPictureEvent::create(eventNames().enterEvent, { { }, WTF::move(windowProxy) }, Event::IsTrusted::Yes));
     });
 

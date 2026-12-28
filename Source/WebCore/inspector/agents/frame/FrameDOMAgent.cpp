@@ -102,10 +102,11 @@ using namespace Inspector;
 WTF_MAKE_TZONE_ALLOCATED_IMPL(FrameDOMAgent);
 
 // FIXME: <https://webkit.org/b/298980> Extract shared tree-building and node-binding logic into a base class shared with InspectorDOMAgent.
-// The highlight and layout-overlay commands below (innerHighlightNode, innerHighlightNodeList,
-// innerHighlightQuad, highlightRect, highlightQuad, showGridOverlay, hideGridOverlay, showFlexOverlay,
-// hideFlexOverlay) are also near-verbatim clones of the page agent's, and belong in that same base
-// class. The config parsing they share already moved to InspectorOverlayConfigParser.
+// The highlight and layout-overlay commands below (highlightSelector, innerHighlightNode,
+// innerHighlightNodeList, innerHighlightQuad, highlightRect, highlightQuad, showGridOverlay,
+// hideGridOverlay, showFlexOverlay, hideFlexOverlay) are also near-verbatim clones of the page
+// agent's, and belong in that same base class. The config parsing they share already moved to
+// InspectorOverlayConfigParser.
 
 static const size_t frameMaxTextSize = 10000;
 static const char16_t frameHorizontalEllipsisUTF16[] = { horizontalEllipsis, 0 };
@@ -509,8 +510,8 @@ Ref<JSON::ArrayOf<String>> FrameDOMAgent::buildArrayForElementAttributes(Element
     if (!element->hasAttributes())
         return attributesValue;
     for (auto& attribute : element->attributes()) {
-        attributesValue->addItem(attribute.name().toString());
-        attributesValue->addItem(attribute.value());
+        attributesValue->addItem(attribute.name().toString().releaseImpl());
+        attributesValue->addItem(attribute.value().impl());
     }
     return attributesValue;
 }
@@ -720,7 +721,7 @@ Inspector::CommandResult<Ref<Inspector::Protocol::DOM::Node>> FrameDOMAgent::get
     reset();
     m_document = document;
 
-    auto root = buildObjectForNode(m_document.get(), 2);
+    auto root = buildObjectForNode(protect(m_document).get(), 2);
 
     if (CheckedPtr cssAgent = Ref { m_instrumentingAgents.get() }->enabledFrameCSSAgent())
         cssAgent->didBindDocument();
@@ -1127,13 +1128,14 @@ Inspector::CommandResult<Ref<JSON::ArrayOf<String>>> FrameDOMAgent::getSupported
     auto list = JSON::ArrayOf<String>::create();
 
     for (auto& event : eventNames().allEventNames())
-        list->addItem(event);
+        list->addItem(event.impl());
 
     return list;
 }
 
-Inspector::CommandResultOf<String, int> FrameDOMAgent::performSearch(const String& query, RefPtr<JSON::Array>&& nodeIds, std::optional<bool>&& caseSensitive)
+Inspector::CommandResultOf<String, int> FrameDOMAgent::performSearch(const String& query, RefPtr<JSON::Array>&& nodeIdsMoveIn, std::optional<bool>&& caseSensitive)
 {
+    const RefPtr nodeIds = WTF::move(nodeIdsMoveIn);
     Inspector::Protocol::ErrorString errorString;
 
     // FIXME: <https://webkit.org/b/316549> Search works with node granularity - number of matches within node is not calculated.
@@ -1152,7 +1154,7 @@ Inspector::CommandResultOf<String, int> FrameDOMAgent::performSearch(const Strin
             finder.performSearch(node.get());
         }
     } else
-        finder.performSearch(m_document.get());
+        finder.performSearch(protect(m_document).get());
 
     auto searchId = generateInspectorObjectIdentifierString();
 
@@ -1175,7 +1177,7 @@ Inspector::CommandResult<Ref<JSON::ArrayOf<int>>> FrameDOMAgent::getSearchResult
 
     auto nodeIds = JSON::ArrayOf<Inspector::Protocol::DOM::NodeId>::create();
     for (int i = fromIndex; i < toIndex; ++i)
-        nodeIds->addItem(pushNodePathToFrontend((it->value)[i].get()));
+        nodeIds->addItem(pushNodePathToFrontend(protect((it->value)[i]).get()));
     return nodeIds;
 }
 
@@ -1502,7 +1504,7 @@ Ref<Inspector::Protocol::DOM::EventListener> FrameDOMAgent::buildObjectForEventL
                 auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
                 // If the handler is not actually a function, see if it implements the EventListener interface and use that.
-                auto handleEventValue = handlerObject->get(globalObject, JSC::Identifier::fromString(vm, "handleEvent"_s));
+                auto handleEventValue = handlerObject->get(globalObject, JSC::Identifiers::handleEventAtom());
 
                 if (scope.exception()) [[unlikely]]
                     scope.clearException();
@@ -1934,6 +1936,16 @@ Inspector::CommandResult<void> FrameDOMAgent::setInspectedNode(int nodeId)
     return { };
 }
 
+Inspector::CommandResult<void> FrameDOMAgent::clearInspectedNode()
+{
+    m_inspectedNode = nullptr;
+
+    if (RefPtr commandLineAPIHost = downcast<WebInjectedScriptManager>(m_injectedScriptManager).commandLineAPIHost())
+        commandLineAPIHost->clearInspectedObject();
+
+    return { };
+}
+
 // MARK: - Highlighting
 
 void FrameDOMAgent::innerHighlightQuad(std::unique_ptr<FloatQuad> quad, RefPtr<JSON::Object>&& color, RefPtr<JSON::Object>&& outlineColor, std::optional<bool>&& usePageCoordinates)
@@ -1960,6 +1972,44 @@ Inspector::CommandResult<void> FrameDOMAgent::highlightQuad(Ref<JSON::Array>&& q
         return makeUnexpected("Unexpected invalid quad"_s);
 
     innerHighlightQuad(WTF::move(quad), WTF::move(color), WTF::move(outlineColor), WTF::move(usePageCoordinates));
+
+    return { };
+}
+
+Inspector::CommandResult<void> FrameDOMAgent::highlightSelector(const String& selectorString, const String& frameId, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject, std::optional<bool>&& showRulers)
+{
+    Inspector::Protocol::ErrorString errorString;
+
+    auto highlightConfig { highlightConfigFromInspectorObject(errorString, WTF::move(highlightInspectorObject)) };
+    if (!highlightConfig)
+        return makeUnexpected(errorString);
+
+    bool providedGridOverlayConfig { !!gridOverlayInspectorObject };
+    auto gridOverlayConfig { gridOverlayConfigFromInspectorObject(errorString, WTF::move(gridOverlayInspectorObject)) };
+    if (providedGridOverlayConfig && !gridOverlayConfig)
+        return makeUnexpected(errorString);
+
+    bool providedFlexOverlayConfig { !!flexOverlayInspectorObject };
+    auto flexOverlayConfig { flexOverlayConfigFromInspectorObject(errorString, WTF::move(flexOverlayInspectorObject)) };
+    if (providedFlexOverlayConfig && !flexOverlayConfig)
+        return makeUnexpected(errorString);
+
+    // Compare the FrameIdentifier only: the hosting process in a frame ID can be stale.
+    if (!frameId.isEmpty()) {
+        auto parsedFrameId { IdentifierRegistry::parseProtocolFrameId(frameId) };
+        if (!parsedFrameId || parsedFrameId->second != m_inspectedFrame->frameID())
+            return makeUnexpected("Missing frame for given frameId"_s);
+    }
+
+    RefPtr document { m_document };
+    if (!document)
+        return makeUnexpected("Missing document of frame for given frameId"_s);
+
+    auto nodes { InspectorDOMAgent::nodesMatchingSelectorForHighlight(*document, selectorString) };
+    if (!nodes)
+        return { };
+
+    protect(overlay())->highlightNodeList(StaticNodeList::create(WTF::move(*nodes)), *highlightConfig, WTF::move(gridOverlayConfig), WTF::move(flexOverlayConfig), showRulers && *showRulers);
 
     return { };
 }
@@ -2010,8 +2060,9 @@ Inspector::CommandResult<void> FrameDOMAgent::highlightNodeList(Ref<JSON::Array>
     return innerHighlightNodeList(WTF::move(nodeIds), WTF::move(highlightInspectorObject), WTF::move(gridOverlayInspectorObject), WTF::move(flexOverlayInspectorObject), WTF::move(showRulers));
 }
 
-Inspector::CommandResult<void> FrameDOMAgent::innerHighlightNodeList(Ref<JSON::Array>&& nodeIds, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject, std::optional<bool>&& showRulers)
+Inspector::CommandResult<void> FrameDOMAgent::innerHighlightNodeList(Ref<JSON::Array>&& nodeIdsMoveIn, Ref<JSON::Object>&& highlightInspectorObject, RefPtr<JSON::Object>&& gridOverlayInspectorObject, RefPtr<JSON::Object>&& flexOverlayInspectorObject, std::optional<bool>&& showRulers)
 {
+    const Ref nodeIds = WTF::move(nodeIdsMoveIn);
     Inspector::Protocol::ErrorString errorString;
 
     Vector<Ref<Node>> nodes;
@@ -2120,18 +2171,16 @@ void FrameDOMAgent::setSearchingForNode(Inspector::Protocol::ErrorString& errorS
     else
         std::ignore = hideHighlight();
 
-    protect(overlay())->didSetSearchingForNode(m_searchingForNode);
-
-    // Unlike the page agent, the backend client is not notified here. elementSelectionChanged() is a
-    // page-wide UI state, and every frame target sharing this page would otherwise fight over it as
-    // the frontend enables the picker on each target in turn.
+    // Unlike the page agent, the backend client is not notified here (neither didSetSearchingForNode()
+    // nor elementSelectionChanged()). Both are page-wide UI state, and every frame target sharing this
+    // page would otherwise fight over them as the frontend enables or disables the picker on each target.
 }
 
 bool FrameDOMAgent::ownsElementSelection() const
 {
     // The main frame belongs to the page target.
-    // FIXME: A nested local subframe's overlay is not hosted by any compositor, so the page agent
-    // keeps it too.
+    // FIXME: <https://webkit.org/b/329358> A local subframe nested under another local root still has
+    // no agent that selects its elements; the page agent reaches it only in the main frame's process.
     Ref frame = m_inspectedFrame;
     return m_searchingForNode && frame->isRootFrame() && !frame->isMainFrame();
 }
@@ -2230,8 +2279,7 @@ void FrameDOMAgent::focusNode()
     if (!node)
         return;
 
-    // Frame targets have no Inspector domain, so Inspector.inspect cannot reach the frontend from here.
-    // DOM.inspect is routed by the frontend to this frame target's tree.
+    // DOM.inspect is routed by the frontend to this frame target's tree without minting a RemoteObject.
     Inspector::Protocol::ErrorString ignored;
     if (auto nodeId = pushNodePathToFrontend(ignored, node.get()))
         m_frontendDispatcher->inspect(nodeId);
@@ -2485,16 +2533,16 @@ Ref<Inspector::Protocol::DOM::AccessibilityProperties> FrameDOMAgent::buildObjec
                     liveRegionRelevant = JSON::ArrayOf<String>::create();
                     SpaceSplitString values(AtomString { ariaRelevantAttrValue }, SpaceSplitString::ShouldFoldCase::Yes);
                     if (values.contains("all"_s)) {
-                        liveRegionRelevant->addItem(ariaRelevantAdditions);
-                        liveRegionRelevant->addItem(ariaRelevantRemovals);
-                        liveRegionRelevant->addItem(ariaRelevantText);
+                        liveRegionRelevant->addItem(ariaRelevantAdditions.impl());
+                        liveRegionRelevant->addItem(ariaRelevantRemovals.impl());
+                        liveRegionRelevant->addItem(ariaRelevantText.impl());
                     } else {
                         if (values.contains(AtomString { ariaRelevantAdditions }))
-                            liveRegionRelevant->addItem(ariaRelevantAdditions);
+                            liveRegionRelevant->addItem(ariaRelevantAdditions.impl());
                         if (values.contains(AtomString { ariaRelevantRemovals }))
-                            liveRegionRelevant->addItem(ariaRelevantRemovals);
+                            liveRegionRelevant->addItem(ariaRelevantRemovals.impl());
                         if (values.contains(AtomString { ariaRelevantText }))
-                            liveRegionRelevant->addItem(ariaRelevantText);
+                            liveRegionRelevant->addItem(ariaRelevantText.impl());
                     }
                 }
 

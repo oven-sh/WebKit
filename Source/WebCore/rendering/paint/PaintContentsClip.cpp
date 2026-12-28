@@ -32,6 +32,7 @@
 #include "PaintContentsClip.h"
 
 #include "BorderShapePainter.h"
+#include "DisplayIteratorBox.h"
 #include "GraphicsContext.h"
 #include "RegionContext.h"
 #include "RenderBoxInlines.h"
@@ -41,31 +42,58 @@
 namespace WebCore {
 namespace Paint {
 
-static void clipToPaddingBoxShape(const RenderBox& box, GraphicsContext& context, const LayoutPoint& accumulatedOffset, float deviceScaleFactor)
+static void clipToPaddingBoxShape(const DisplayIterator::UnfragmentedBox& box, GraphicsContext& context, const LayoutPoint& origin, float deviceScaleFactor)
 {
-    auto borderShape = BorderShapePainter::shapeForBorderRect(box.usedStyle(), LayoutRect(accumulatedOffset, box.borderBoxSize()));
+    auto borderShape = BorderShapePainter::shapeForBorderRect(box.renderer().usedStyle(), LayoutRect(origin, box.borderBoxSize()));
     borderShape.clipToInnerShape(context, deviceScaleFactor);
 }
 
-bool hasContentsClip(const RenderBox& box, PaintPhase phase)
+static bool usesControlClip(const RenderBox& renderer, ContentsClipUse use)
+{
+    return use != ContentsClipUse::EventRegion && renderer.hasControlClip();
+}
+
+bool clipsContents(const DisplayIterator::UnfragmentedBox& box, ContentsClipUse use)
+{
+    CheckedRef renderer = box.renderer();
+    if (usesControlClip(renderer, use))
+        return true;
+    if (!renderer->hasNonVisibleOverflow())
+        return false;
+    return use == ContentsClipUse::HitTesting || !renderer->layer()->isSelfPaintingLayer();
+}
+
+LayoutRect contentsClipRect(const DisplayIterator::UnfragmentedBox& box, const LayoutPoint& origin, ContentsClipUse use, PaintPhase phase)
+{
+    ASSERT(clipsContents(box, use));
+    CheckedRef renderer = box.renderer();
+    if (usesControlClip(renderer, use))
+        return renderer->controlClipRect(origin);
+    auto relevancy = use == ContentsClipUse::HitTesting ? OverlayScrollbarSizeRelevancy::IncludeOverlayScrollbarSize : OverlayScrollbarSizeRelevancy::IgnoreOverlayScrollbarSize;
+    return renderer->overflowClipRect(origin, relevancy, phase);
+}
+
+static ContentsClipUse contentsClipUse(PaintPhase phase)
+{
+    return phase == PaintPhase::EventRegion ? ContentsClipUse::EventRegion : ContentsClipUse::Painting;
+}
+
+bool hasContentsClip(const DisplayIterator::UnfragmentedBox& box, PaintPhase phase)
 {
     if (phase == PaintPhase::BlockBackground || phase == PaintPhase::SelfOutline || phase == PaintPhase::Mask)
         return false;
-    bool isControlClip = phase != PaintPhase::EventRegion && box.hasControlClip();
-    bool isOverflowClip = box.hasNonVisibleOverflow() && !box.layer()->isSelfPaintingLayer();
-    return isControlClip || isOverflowClip;
+    return clipsContents(box, contentsClipUse(phase));
 }
 
-void pushContentsClip(const RenderBox& box, PaintInfo& paintInfo, const LayoutPoint& accumulatedOffset)
+void pushContentsClip(const DisplayIterator::UnfragmentedBox& box, PaintInfo& paintInfo, const LayoutPoint& origin)
 {
     ASSERT(hasContentsClip(box, paintInfo.phase));
 
-    bool isControlClip = paintInfo.phase != PaintPhase::EventRegion && box.hasControlClip();
-    float snappingScaleFactor = box.document().pixelSnappingScaleFactor();
-    FloatRect clipRect = snapRectToDevicePixels((isControlClip ? box.controlClipRect(accumulatedOffset) : box.overflowClipRect(accumulatedOffset, OverlayScrollbarSizeRelevancy::IgnoreOverlayScrollbarSize, paintInfo.phase)), snappingScaleFactor);
+    float snappingScaleFactor = box.renderer().documentState().pixelSnappingScaleFactor;
+    FloatRect clipRect = snapRectToDevicePixels(contentsClipRect(box, origin, contentsClipUse(paintInfo.phase), paintInfo.phase), snappingScaleFactor);
     paintInfo.context().save();
-    if (box.usedStyle().hasBorderRadius())
-        clipToPaddingBoxShape(box, paintInfo.context(), accumulatedOffset, snappingScaleFactor);
+    if (box.renderer().usedStyle().hasBorderRadiusOrBorderShape())
+        clipToPaddingBoxShape(box, paintInfo.context(), origin, snappingScaleFactor);
 
     paintInfo.context().clip(clipRect);
 
@@ -73,7 +101,7 @@ void pushContentsClip(const RenderBox& box, PaintInfo& paintInfo, const LayoutPo
         protect(paintInfo.regionContext)->pushClip(enclosingIntRect(clipRect));
 }
 
-void popContentsClip(const RenderBox& box, PaintInfo& paintInfo)
+void popContentsClip(const DisplayIterator::UnfragmentedBox& box, PaintInfo& paintInfo)
 {
     ASSERT_UNUSED(box, hasContentsClip(box, paintInfo.phase));
 

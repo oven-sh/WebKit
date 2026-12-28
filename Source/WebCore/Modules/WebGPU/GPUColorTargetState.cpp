@@ -26,6 +26,8 @@
 #include "config.h"
 #include "GPUColorTargetState.h"
 
+#if ENABLE(WEBGPU)
+
 #include "JSGPUTextureFormat.h"
 #include <wtf/JSONValues.h>
 
@@ -34,7 +36,7 @@ namespace WebCore {
 Ref<JSON::Object> GPUColorTargetState::toJSON() const
 {
     Ref json = JSON::Object::create();
-    json->setString("format"_s, convertEnumerationToString(format));
+    json->setString("format"_s, convertEnumerationToString(format).releaseImpl());
     if (blend)
         json->setObject("blend"_s, blend->toJSON());
     json->setDouble("writeMask"_s, writeMask);
@@ -42,3 +44,5 @@ Ref<JSON::Object> GPUColorTargetState::toJSON() const
 }
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

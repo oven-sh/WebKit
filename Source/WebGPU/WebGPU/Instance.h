@@ -31,6 +31,7 @@
 
 #import <WebGPU/WebGPU.h>
 #import <WebGPU/WebGPUCpp.h>
+#import <atomic>
 #import <wtf/Box.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/Condition.h>
@@ -61,6 +62,32 @@ class Device;
 class PresentationContext;
 class Texture;
 
+// Tracks live Metal buffer bytes allocated on behalf of a single WebContent process (keyed by
+// webProcessID()), or a single Instance when there is no web process owner (e.g. C API callers).
+class BufferMemoryTracker final : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<BufferMemoryTracker> {
+    WTF_MAKE_TZONE_ALLOCATED(BufferMemoryTracker);
+public:
+    static Ref<BufferMemoryTracker> forWebProcess(const std::optional<const MachSendRight>&);
+    static Ref<BufferMemoryTracker> create();
+    ~BufferMemoryTracker();
+
+    bool tryAllocate(uint64_t size, uint64_t limit);
+    void didAllocate(uint64_t size);
+    void didFree(uint64_t size);
+
+private:
+    BufferMemoryTracker() = default;
+    BufferMemoryTracker(MachSendRight&& webProcessID, uint64_t id)
+        : m_webProcessID(WTF::move(webProcessID))
+        , m_id(id)
+    {
+    }
+
+    const MachSendRight m_webProcessID;
+    const uint64_t m_id { 0 };
+    std::atomic<uint64_t> m_allocatedSize { 0 };
+};
+
 // https://gpuweb.github.io/gpuweb/#gpu
 class Instance final : public WebGPU::Instance {
     WTF_MAKE_TZONE_ALLOCATED(Instance);
@@ -89,8 +116,10 @@ public:
     // This can be called on a background thread.
     using WorkItem = Function<void()>;
     void scheduleWork(WorkItem&&);
+    bool hasExternalWorkScheduler() const { return !!m_scheduleWork; }
     NODELETE const std::optional<const MachSendRight>& webProcessID() const;
     id<MTLDevice> device() const;
+    Ref<BufferMemoryTracker> bufferMemoryTracker() const { return m_bufferMemoryTracker; }
 
     // Every asynchronous compile signals the semaphore once its Metal completion handler no longer
     // holds the instance. See callOnWebGPUThread().
@@ -108,12 +137,43 @@ private:
     HashMap<Ref<Device>, CommandBufferContainer> retainedDeviceInstances;
     Vector<std::pair<Ref<CommandBuffer>, WeakObjCPtr<id<MTLCommandBuffer>>>> m_retainedCommandBufferInstances;
     const std::optional<const MachSendRight> m_webProcessID;
+    const Ref<BufferMemoryTracker> m_bufferMemoryTracker;
     // Null when the work runs on the thread that schedules it.
     const Function<void(WorkItem&&)> m_scheduleWork;
     const Box<Semaphore> m_asyncCompileCompletions { Box<Semaphore>::create(0) };
     // The asynchronous compiles started since destroy() last waited for them.
     uint64_t m_startedAsyncCompileCount { 0 };
     bool m_isValid { true };
+};
+
+// The instance that the Metal completion handler of an asynchronous compile holds. Instance::destroy()
+// waits for every compile to signal that its handler no longer holds the instance, so the handler
+// never releases the last reference to the instance on Metal's threads. It signals when it is
+// destroyed, after it has released the instance, so a handler that is never called signals too.
+class AsyncCompileInstance {
+    WTF_MAKE_NONCOPYABLE(AsyncCompileInstance);
+public:
+    explicit AsyncCompileInstance(Instance& instance)
+        : m_instance(&instance)
+        , m_completions(instance.didStartAsyncCompile())
+    {
+    }
+
+    AsyncCompileInstance(AsyncCompileInstance&&) = default;
+
+    ~AsyncCompileInstance()
+    {
+        m_instance = nullptr;
+        if (m_completions)
+            m_completions->signal();
+    }
+
+    // The returned reference must be released before this is destroyed.
+    RefPtr<Instance> take() { return std::exchange(m_instance, nullptr); }
+
+private:
+    RefPtr<Instance> m_instance;
+    Box<Semaphore> m_completions;
 };
 
 } // namespace WebGPU::Metal

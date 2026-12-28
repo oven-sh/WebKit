@@ -35,7 +35,6 @@
 #include "InspectorInstrumentation.h"
 #include "IntRect.h"
 #include "JSDOMGlobalObject.h"
-#include "JSGPUDevice.h"
 #include "JSImageBitmap.h"
 #include "JSImageBitmapRenderingContext.h"
 #include "JSImageData.h"
@@ -63,6 +62,10 @@
 #include "WebGLRenderingContext.h"
 #endif
 
+#if ENABLE(WEBGPU)
+#include "JSGPUDevice.h"
+#endif
+
 namespace WebCore {
 using namespace Inspector;
 
@@ -75,8 +78,9 @@ WorkerConsoleClient::WorkerConsoleClient(WorkerOrWorkletGlobalScope& globalScope
 
 WorkerConsoleClient::~WorkerConsoleClient() = default;
 
-void WorkerConsoleClient::messageWithTypeAndLevel(MessageType type, MessageLevel level, JSC::JSGlobalObject* exec, Ref<Inspector::ScriptArguments>&& arguments)
+void WorkerConsoleClient::messageWithTypeAndLevel(MessageType type, MessageLevel level, JSC::JSGlobalObject* exec, Ref<Inspector::ScriptArguments>&& argumentsMoveIn)
 {
+    const Ref arguments = WTF::move(argumentsMoveIn);
     String messageText;
     bool messageIsFirstArgument = arguments->getFirstArgumentAsString(messageText);
 
@@ -190,8 +194,10 @@ void WorkerConsoleClient::record(JSC::JSGlobalObject* lexicalGlobalObject, Ref<S
         JSC::VM& vm = lexicalGlobalObject->vm();
         if (RefPtr context = canvasRenderingContext(vm, target))
             InspectorInstrumentation::consoleStartRecordingCanvas(*context, *lexicalGlobalObject, objectArgumentAt(arguments, 1));
+#if ENABLE(WEBGPU)
         else if (RefPtr device = JSGPUDevice::toWrapped(vm, target))
             InspectorInstrumentation::consoleStartRecordingCanvas(*device, *lexicalGlobalObject, objectArgumentAt(arguments, 1));
+#endif
     }
 }
 
@@ -204,8 +210,10 @@ void WorkerConsoleClient::recordEnd(JSC::JSGlobalObject* lexicalGlobalObject, Re
         JSC::VM& vm = lexicalGlobalObject->vm();
         if (RefPtr context = canvasRenderingContext(vm, target))
             InspectorInstrumentation::consoleStopRecordingCanvas(*context);
+#if ENABLE(WEBGPU)
         else if (RefPtr device = JSGPUDevice::toWrapped(vm, target))
             InspectorInstrumentation::consoleStopRecordingCanvas(*device);
+#endif
     }
 }
 
@@ -245,8 +253,8 @@ void WorkerConsoleClient::screenshot(JSC::JSGlobalObject* lexicalGlobalObject, R
                     dataURL = result.value();
             }
         } else {
-            String base64;
-            if (possibleTarget.getString(lexicalGlobalObject, base64) && base64.length() > 5 && startsWithLettersIgnoringASCIICase(base64, "data:"_s)) {
+            String base64 = possibleTarget.getString(lexicalGlobalObject);
+            if (!base64.isNull() && base64.length() > 5 && startsWithLettersIgnoringASCIICase(base64, "data:"_s)) {
                 target = possibleTarget;
                 dataURL = WTF::move(base64);
             }

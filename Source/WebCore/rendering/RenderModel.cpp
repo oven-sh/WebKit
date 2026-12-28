@@ -67,28 +67,7 @@ bool RenderModel::requiresLayer() const
     return true;
 }
 
-void RenderModel::updateFromElement()
-{
-    RenderReplaced::updateFromElement();
-    update();
-}
-
-void RenderModel::styleDidChange(Style::Difference difference, const Style::ComputedStyle* oldStyle)
-{
-    RenderReplaced::styleDidChange(difference, oldStyle);
-
-#if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
-    if (!oldStyle || style().dynamicRangeLimit() != oldStyle->dynamicRangeLimit())
-        protect(modelElement())->dynamicRangeLimitDidChange(style().dynamicRangeLimit().toPlatformDynamicRangeLimit());
-#endif
-
-#if ENABLE(SPATIAL_PORTAL) && ENABLE(MODEL_ELEMENT_ENVIRONMENT_MAP)
-    if (!oldStyle || style().environmentMap() != oldStyle->environmentMap())
-        protect(modelElement())->environmentMapStyleDidChange();
-#endif
-}
-
-void RenderModel::update()
+void RenderModel::modelChanged()
 {
     if (renderTreeBeingDestroyed())
         return;
@@ -96,7 +75,7 @@ void RenderModel::update()
     contentChanged(ContentChangeType::Model);
 }
 
-void RenderModel::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void RenderModel::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOffset) const
 {
     if (paintInfo.phase != PaintPhase::Foreground)
         return;
@@ -107,7 +86,7 @@ void RenderModel::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOf
     if (paintInfo.paintBehavior.contains(PaintBehavior::Snapshotting)) {
         LayoutRect snapshotRect { replacedContentRect() };
         snapshotRect.moveBy(paintOffset);
-        protect(modelElement())->paintCurrentFrameInContext(paintInfo.context(), snapRectToDevicePixels(snapshotRect, document().deviceScaleFactor()));
+        protect(modelElement())->paintCurrentFrameInContext(paintInfo.context(), snapRectToDevicePixels(snapshotRect, documentState().deviceScaleFactor));
     }
 
 #if USE(SYSTEM_PREVIEW)
@@ -126,8 +105,7 @@ void RenderModel::paintReplaced(PaintInfo& paintInfo, const LayoutPoint& paintOf
 
     LayoutRect contentRect = replacedContentRect();
     contentRect.moveBy(paintOffset);
-    RefPtr document = modelElement().document();
-    theme().paintSystemPreviewBadge(paintInfo, snapRectToDevicePixels(contentRect, document->deviceScaleFactor()));
+    theme().paintSystemPreviewBadge(paintInfo, snapRectToDevicePixels(contentRect, documentState().deviceScaleFactor));
 #endif
 }
 

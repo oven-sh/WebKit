@@ -31,8 +31,8 @@
 #include "AudioSampleBufferConverter.h"
 #include "CARingBuffer.h"
 #include "CMUtilities.h"
-#include "ContentType.h"
 #include "Logging.h"
+#include "MIMEType.h"
 #include "MediaRecorderPrivateOptions.h"
 #include "MediaRecorderPrivateWriter.h"
 #include "MediaSampleAVFObjC.h"
@@ -72,11 +72,10 @@ private:
 RefPtr<MediaRecorderPrivateEncoder> MediaRecorderPrivateEncoder::create(bool hasAudio, bool hasVideo, const MediaRecorderPrivateOptions& options)
 {
 #if PLATFORM(COCOA)
-    ContentType mimeType(options.mimeType);
-    auto containerType = mimeType.containerType();
+    auto mimeType = MIMEType::parse(options.mimeType);
     Ref encoder = adoptRef(*new MediaRecorderPrivateEncoder(hasAudio, hasVideo));
 
-    auto writer = MediaRecorderPrivateWriter::create(containerType.isEmpty() ? "video/mp4"_s : containerType, encoder->listener());
+    auto writer = MediaRecorderPrivateWriter::create(mimeType ? mimeType->essence() : "video/mp4"_s, encoder->listener());
     if (!writer || !encoder->initialize(options, makeUniqueRefFromNonNullUniquePtr(WTF::move(writer))))
         return nullptr;
 
@@ -133,15 +132,17 @@ bool MediaRecorderPrivateEncoder::initialize(const MediaRecorderPrivateOptions& 
 
     lazyInitialize(m_writer, writer.moveToUniquePtr());
 
-    ContentType mimeType(options.mimeType);
-    auto containerType = mimeType.containerType();
+    auto mimeType = MIMEType::parse(options.mimeType);
+    if (!mimeType)
+        return false;
+    auto& containerType = mimeType->essence();
 
-    bool isWebM = equalLettersIgnoringASCIICase(containerType, "audio/webm"_s) || equalLettersIgnoringASCIICase(containerType, "video/webm"_s);
+    bool isWebM = containerType == "audio/webm"_s || containerType == "video/webm"_s;
 
     m_videoCodec = isWebM ? 'vp08' : kCMVideoCodecType_H264;
     m_audioCodec = isWebM ? kAudioFormatOpus : kAudioFormatMPEG4AAC;
 
-    for (auto& codec : mimeType.codecs()) {
+    for (auto& codec : mimeType->codecs()) {
         if (isWebM && (codec.startsWith("vp09.02"_s)))
             m_videoCodec = 'vp92';
         else if (isWebM && (codec.startsWith("vp09"_s) || equal(codec, "vp9"_s) || equal(codec, "vp9.0"_s)))
@@ -185,7 +186,7 @@ bool MediaRecorderPrivateEncoder::initialize(const MediaRecorderPrivateOptions& 
         m_audioCodecMimeType = codecStringForMediaVideoCodecId(m_audioCodec);
     if (hasVideo())
         m_videoCodecMimeType = codecStringForMediaVideoCodecId(m_videoCodec);
-    m_mimeType = makeString(containerType);
+    m_mimeType = containerType;
 
     generateMIMEType();
 
@@ -196,8 +197,8 @@ void MediaRecorderPrivateEncoder::generateMIMEType()
 {
     assertIsMainThread();
 
-    ContentType mimeType(m_mimeType);
-    m_mimeType = makeString(mimeType.containerType(), "; codecs="_s, m_videoCodecMimeType, hasVideo() && hasAudio() ? ","_s : ""_s, m_audioCodecMimeType);
+    auto mimeType = MIMEType::parse(m_mimeType);
+    m_mimeType = makeString(mimeType ? mimeType->essence() : emptyString(), "; codecs="_s, m_videoCodecMimeType, hasVideo() && hasAudio() ? ","_s : ""_s, m_audioCodecMimeType);
 }
 
 void MediaRecorderPrivateEncoder::pause()
@@ -448,8 +449,9 @@ void MediaRecorderPrivateEncoder::appendVideoFrame(VideoFrame& frame)
     });
 }
 
-void MediaRecorderPrivateEncoder::appendVideoFrame(MediaTime sampleTime, Ref<VideoFrame>&& frame)
+void MediaRecorderPrivateEncoder::appendVideoFrame(MediaTime sampleTime, Ref<VideoFrame>&& frameMoveIn)
 {
+    Ref frame = WTF::move(frameMoveIn);
     assertIsCurrent(queueSingleton());
 
     if (!m_firstVideoFrameProcessed) {
@@ -603,7 +605,7 @@ void MediaRecorderPrivateEncoder::enqueueCompressedAudioSampleBuffers()
         }
         if (!m_hasStartedAudibleAudioFrame && sample->duration())
             m_hasStartedAudibleAudioFrame = true;
-        m_encodedAudioFrames.append(samplesBlockFromCMSampleBuffer(protect(sample->sampleBuffer()), m_audioCompressedAudioInfo.get()));
+        m_encodedAudioFrames.append(samplesBlockFromCMSampleBuffer(protect(sample->sampleBuffer()), protect(m_audioCompressedAudioInfo).get()));
         m_lastEncodedAudioSampleRange = { sample->presentationTime(), sample->presentationEndTime() };
         LOG(MediaStream, "enqueueCompressedAudioSampleBuffers: adding compressed audio: %f-%f", sample->presentationTime().toDouble(), sample->presentationEndTime().toDouble());
     };
@@ -768,21 +770,14 @@ void MediaRecorderPrivateEncoder::partiallyFlushEncodedQueues()
         interleaveAndEnqueueNextFrame();
 }
 
-Ref<GenericPromise> MediaRecorderPrivateEncoder::waitForMatchingAudio(const MediaTime& flushTime)
+Ref<GenericPromise> MediaRecorderPrivateEncoder::waitForMatchingAudio()
 {
     assertIsCurrent(queueSingleton());
 
-    if (!hasAudio() || !hasVideo() || m_isPaused)
+    if (!hasAudio() || !hasVideo() || m_isPaused || m_encodedVideoFrames.isEmpty())
         return GenericPromise::createAndResolve(); // Nothing to sync.
 
-    MediaSamplesBlock* videoFrame = nullptr;
-    for (auto& frame : m_encodedVideoFrames) {
-        if (frame->presentationTime() > flushTime)
-            break;
-        videoFrame = frame.ptr();
-    }
-    if (!videoFrame)
-        return GenericPromise::createAndResolve();
+    auto* videoFrame = m_encodedVideoFrames.last().ptr();
 
     if (videoFrame->presentationTime() < m_lastMuxedAudioSampleEndTime)
         return GenericPromise::createAndResolve(); // video frame is directly muxable.
@@ -980,8 +975,9 @@ void MediaRecorderPrivateEncoder::fetchData(CompletionHandler<void(Ref<Fragmente
 {
     assertIsMainThread();
 
-    m_currentFlushOperations = Ref { m_currentFlushOperations }->whenSettled(queueSingleton(), [protectedThis = Ref { *this }, this, completionHandler = WTF::move(completionHandler)] mutable {
-        auto currentTime = this->currentTime(lastEnqueuedAudioTime(), MonotonicTime::now());
+    // The flush time is the time at which the data is requested.
+    m_currentFlushOperations = Ref { m_currentFlushOperations }->whenSettled(queueSingleton(), [protectedThis = Ref { *this }, this, completionHandler = WTF::move(completionHandler), audioTime = lastEnqueuedAudioTime(), now = MonotonicTime::now()] mutable {
+        auto currentTime = this->currentTime(audioTime, now);
         return flushPendingData(currentTime)->whenSettled(queueSingleton(), [protectedThis, this, completionHandler = WTF::move(completionHandler), currentTime]() mutable {
             assertIsCurrent(queueSingleton());
             Ref data = takeData();
@@ -1014,12 +1010,12 @@ Ref<GenericPromise> MediaRecorderPrivateEncoder::flushPendingData(const MediaTim
     ASSERT(!m_pendingFlush, "flush are serialized");
     m_pendingFlush++;
 
-    return GenericPromise::all(WTF::move(promises))->whenSettled(queueSingleton(), [weakThis = ThreadSafeWeakPtr { *this }, currentTime] {
+    return GenericPromise::all(WTF::move(promises))->whenSettled(queueSingleton(), [weakThis = ThreadSafeWeakPtr { *this }] {
         assertIsCurrent(queueSingleton());
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return GenericPromise::createAndResolve();
-        return protectedThis->waitForMatchingAudio(protectedThis->mediaTimeForClockTime(currentTime));
+        return protectedThis->waitForMatchingAudio();
     })->whenSettled(queueSingleton(), [weakThis = ThreadSafeWeakPtr { *this }, currentTime](auto&& result) {
         assertIsCurrent(queueSingleton());
         RefPtr protectedThis = weakThis.get();

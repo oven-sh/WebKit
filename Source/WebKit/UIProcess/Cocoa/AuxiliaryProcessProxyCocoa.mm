@@ -119,7 +119,11 @@ void AuxiliaryProcessProxy::platformStartConnectionTerminationWatchdog()
     if (!xpcConnection)
         return;
 
+#if USE(EXTENSIONKIT)
+    Ref assertion = ProcessAndUIAssertion::create(processID(), reason, ProcessAssertionType::Background, environmentIdentifier(), extensionProcess());
+#else
     Ref assertion = ProcessAndUIAssertion::create(processID(), reason, ProcessAssertionType::Background, environmentIdentifier());
+#endif
     auto terminationHandler = [assertion = WTF::move(assertion), xpcConnection = WTF::move(xpcConnection)]() {
         terminateWithReason(xpcConnection.get(), WebKitReasonCode::WatchdogTimerFired, reason);
     };
@@ -226,7 +230,7 @@ bool AuxiliaryProcessProxy::LogXPCEventHandler::handleXPCEvent(xpc_object_t even
         auto pid = xpc_connection_get_pid(protect(xpc_dictionary_get_remote_connection(event)));
 
         OSObjectPtr<os_log_t> osLog;
-        if (!subsystem.isEmpty() && !category.isEmpty())
+        if (!isEmpty(subsystem) && !isEmpty(category))
             osLog = adoptOSObject(osLogCreate(makeUTF8CString(subsystem), makeUTF8CString(category)));
 
         process->didReceiveLogsDuringLaunchForTesting();

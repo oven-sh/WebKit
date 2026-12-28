@@ -105,6 +105,7 @@ public:
     void startElementSelection();
     void stopElementSelection();
     void elementSelectionChanged(bool);
+    bool isElementSelectionActive() const { return m_isElementSelectionActive; }
     void timelineRecordingChanged(bool);
     void takeTimelineScreenshot(const WebCore::IntRect&, double timestamp, CompletionHandler<void()>&&);
     void showPaintRectsChanged(bool);
@@ -124,6 +125,7 @@ public:
 
     void setExtraHTTPHeaders(WebCore::HTTPHeaderMap&&);
     void setResourceCachingDisabled(bool);
+    void setClearResourceDataOnNavigate(bool);
 
     void enablePageInstrumentation();
     void disablePageInstrumentation();
@@ -152,7 +154,7 @@ public:
     // process joining under Site Isolation inherits the config.
     void setEmulationOverrides(Inspector::EmulationOverrides&&);
 
-    Inspector::EmulationManager& emulationManager() { return m_emulationManager.get(); }
+    Inspector::EmulationManager& emulationManager() LIFETIME_BOUND { return m_emulationManager.get(); }
 
     // Set up / tear down every per-frame instrumentation agent for a frame. Callers
     // don't need to know which agents are frame-scoped; each helper no-ops unless its
@@ -163,7 +165,7 @@ public:
 
     void setFrontendConnection(IPC::Connection::Handle&&);
 
-    void disconnectFromPage() { close(); }
+    void disconnectFromPage();
 
 private:
     friend class WebInspectorBackendClient;
@@ -183,6 +185,9 @@ private:
     void ensureNetworkInstrumentationForFrame(WebCore::LocalFrame&);
     void ensurePageInstrumentationForFrame(WebCore::LocalFrame&);
 
+    void updateRemoteInstrumentation();
+    void tearDownInstrumentation();
+
     WeakPtr<WebPage> m_page;
 
     // Owned eagerly (created in the ctor): the backend's lifetime is the manager's lifetime, and the
@@ -194,6 +199,7 @@ private:
 
     bool m_attached { false };
     bool m_previousCanAttach { false };
+    bool m_isElementSelectionActive { false };
 
     // Must outlive m_frameNetworkAgentProxies below: each proxy holds a reference to
     // m_extraRequestHeaders and reads it in willSendRequest.
@@ -206,6 +212,7 @@ private:
 
     HashMap<WebCore::FrameIdentifier, std::unique_ptr<PageAgentProxy>> m_framePageAgentProxies;
     bool m_pageInstrumentationEnabled { false };
+    bool m_hasRemoteInstrumentationConnection { false };
 
     // Latest paint-rects toggle and bootstrap script for this process, remembered so a proxy created later by
     // ensurePageInstrumentationForFrame starts in the correct state (the UIProcess replays state

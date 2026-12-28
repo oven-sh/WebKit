@@ -86,11 +86,11 @@ public:
 
     virtual bool isCanvas() const { return false; }
 
-    const AtomString& kind() const;
-    const String& id() const { return m_private->id(); }
-    NODELETE const String& label() const;
+    const AtomString& kind() const LIFETIME_BOUND;
+    const String& id() const LIFETIME_BOUND { return m_private->id(); }
+    NODELETE const String& label() const LIFETIME_BOUND;
 
-    const AtomString& contentHint() const;
+    const AtomString& contentHint() const LIFETIME_BOUND;
     void setContentHint(const String&);
         
     NODELETE bool enabled() const;
@@ -237,8 +237,9 @@ private:
     void trackConfigurationChanged(MediaStreamTrackPrivate&) final;
 
     // AudioCaptureSource
-    NODELETE bool isCapturingAudio() const final;
-    NODELETE bool wantsToCaptureAudio() const final;
+    bool needsActiveAudioSession() const final;
+    bool wantsToCaptureAudio() const final;
+    bool isListeningToVoiceActivity() const;
 
     RefPtr<MediaSessionManagerInterface> mediaSessionManager() const;
 

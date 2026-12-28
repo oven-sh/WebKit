@@ -34,6 +34,29 @@ constexpr WGPUIndexFormat UnpackIndexFormat(uint32_t packedIndexFormat)
     return static_cast<WGPUIndexFormat>(packedIndexFormat + 1);
 }
 
+namespace
+{
+// GL ignores the blend factors of the GL_MIN and GL_MAX equations, but WebGPU requires them to be
+// one for the min and max operations.
+WGPUBlendComponent UnpackBlendComponent(uint32_t operation, uint32_t srcFactor, uint32_t dstFactor)
+{
+    WGPUBlendComponent component = WGPU_BLEND_COMPONENT_INIT;
+    component.operation          = static_cast<WGPUBlendOperation>(operation);
+    if (component.operation == WGPUBlendOperation_Min ||
+        component.operation == WGPUBlendOperation_Max)
+    {
+        component.srcFactor = WGPUBlendFactor_One;
+        component.dstFactor = WGPUBlendFactor_One;
+    }
+    else
+    {
+        component.srcFactor = static_cast<WGPUBlendFactor>(srcFactor);
+        component.dstFactor = static_cast<WGPUBlendFactor>(dstFactor);
+    }
+    return component;
+}
+}  // namespace
+
 // Can pack the front face into 1 bit since it has 2 values and Undefined is not used.
 static_assert(static_cast<uint32_t>(WGPUFrontFace_CW) == 2U, "Max WGPUFrontFace is not 2");
 static_assert(static_cast<uint32_t>(WGPUFrontFace_Undefined) == 0,
@@ -49,6 +72,24 @@ constexpr WGPUFrontFace UnpackFrontFace(uint32_t packedFrontFace)
     return static_cast<WGPUFrontFace>(packedFrontFace + 1);
 }
 
+// Whether the format has alpha and is blendable without the optional features, which the backend
+// doesn't request. https://gpuweb.github.io/gpuweb/#texture-format-caps
+constexpr bool IsBlendableWithAlpha(WGPUTextureFormat format)
+{
+    switch (format)
+    {
+        case WGPUTextureFormat_RGBA8Unorm:
+        case WGPUTextureFormat_RGBA8UnormSrgb:
+        case WGPUTextureFormat_BGRA8Unorm:
+        case WGPUTextureFormat_BGRA8UnormSrgb:
+        case WGPUTextureFormat_RGB10A2Unorm:
+        case WGPUTextureFormat_RGBA16Float:
+            return true;
+        default:
+            return false;
+    }
+}
+
 PackedVertexAttribute::PackedVertexAttribute()
 {
     ANGLE_UNSAFE_TODO(memset(this, 0, sizeof(PackedVertexAttribute)));
@@ -57,13 +98,14 @@ PackedVertexAttribute::PackedVertexAttribute()
 // GraphicsPipelineDesc implementation.
 RenderPipelineDesc::RenderPipelineDesc()
 {
-    (void)mPad0;
     ANGLE_UNSAFE_TODO(memset(this, 0, sizeof(RenderPipelineDesc)));
 
     mDepthStencilState.stencilReadMask =
         std::numeric_limits<decltype(mDepthStencilState.stencilReadMask)>::max();
     mDepthStencilState.stencilWriteMask =
         std::numeric_limits<decltype(mDepthStencilState.stencilWriteMask)>::max();
+    mSampleCount  = 1;
+    mCoverageMask = std::numeric_limits<decltype(mCoverageMask)>::max();
 }
 
 RenderPipelineDesc::~RenderPipelineDesc() = default;
@@ -324,6 +366,42 @@ bool RenderPipelineDesc::setStencilWriteMask(uint8_t writeMask)
     return true;
 }
 
+bool RenderPipelineDesc::setDepthBias(int32_t depthBias, float slopeScale, float clamp)
+{
+    if (mDepthStencilState.depthBias == depthBias &&
+        mDepthStencilState.depthBiasSlopeScalef == slopeScale &&
+        mDepthStencilState.depthBiasClamp == clamp)
+    {
+        return false;
+    }
+    mDepthStencilState.depthBias            = depthBias;
+    mDepthStencilState.depthBiasSlopeScalef = slopeScale;
+    mDepthStencilState.depthBiasClamp       = clamp;
+    return true;
+}
+
+bool RenderPipelineDesc::setSampleCount(uint32_t sampleCount)
+{
+    ASSERT(sampleCount == 1 || sampleCount == 4);
+    if (mSampleCount == sampleCount)
+    {
+        return false;
+    }
+    mSampleCount = static_cast<uint8_t>(sampleCount);
+    return true;
+}
+
+bool RenderPipelineDesc::setMultisampleCoverage(bool alphaToCoverageEnabled, uint8_t coverageMask)
+{
+    if (mAlphaToCoverageEnabled == alphaToCoverageEnabled && mCoverageMask == coverageMask)
+    {
+        return false;
+    }
+    mAlphaToCoverageEnabled = alphaToCoverageEnabled;
+    mCoverageMask           = coverageMask;
+    return true;
+}
+
 size_t RenderPipelineDesc::hash() const
 {
     return angle::ComputeGenericHash(angle::byte_span_from_ref(*this));
@@ -332,6 +410,7 @@ size_t RenderPipelineDesc::hash() const
 angle::Result RenderPipelineDesc::createPipeline(ContextWgpu *context,
                                                  const PipelineLayoutHandle &pipelineLayout,
                                                  const gl::ShaderMap<ShaderModuleHandle> &shaders,
+                                                 bool fragmentWritesSampleMask,
                                                  RenderPipelineHandle *pipelineOut) const
 {
     const DawnProcTable *wgpu = webgpu::GetProcs(context);
@@ -361,34 +440,42 @@ angle::Result RenderPipelineDesc::createPipeline(ContextWgpu *context,
     pipelineDesc.primitive.frontFace = UnpackFrontFace(mPrimitiveState.frontFace);
     pipelineDesc.primitive.cullMode  = static_cast<WGPUCullMode>(mPrimitiveState.cullMode);
 
-    size_t attribCount = 0;
+    pipelineDesc.multisample.count = mSampleCount;
+    // The samples past the 8 that the mask keeps are covered, though the pipelines have at most 4.
+    pipelineDesc.multisample.mask = 0xFFFFFF00u | mCoverageMask;
+
+    // The context binds the data of the attribute N to the vertex buffer slot N, so the layout N
+    // describes the attribute N. The layouts of the attributes that the pipeline does not have are
+    // empty: no attributes and step mode undefined.
+    size_t vertexBufferCount = 0;
     gl::AttribArray<WGPUVertexBufferLayout> vertexBuffers;
     gl::AttribArray<WGPUVertexAttribute> vertexAttribs;
 
-    for (PackedVertexAttribute packedAttrib : mVertexAttributes)
+    for (size_t attribIndex = 0; attribIndex < mVertexAttributes.size(); ++attribIndex)
     {
+        const PackedVertexAttribute &packedAttrib = mVertexAttributes[attribIndex];
+        WGPUVertexBufferLayout &newBufferLayout   = vertexBuffers[attribIndex];
+        newBufferLayout                           = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
         if (!packedAttrib.enabled)
         {
             continue;
         }
 
-        WGPUVertexAttribute &newAttribute   = vertexAttribs[attribCount];
-        newAttribute                        = WGPU_VERTEX_ATTRIBUTE_INIT;
-        newAttribute.format                 = static_cast<WGPUVertexFormat>(packedAttrib.format);
-        newAttribute.offset                 = packedAttrib.offset;
-        newAttribute.shaderLocation         = packedAttrib.shaderLocation;
+        WGPUVertexAttribute &newAttribute = vertexAttribs[attribIndex];
+        newAttribute                      = WGPU_VERTEX_ATTRIBUTE_INIT;
+        newAttribute.format               = static_cast<WGPUVertexFormat>(packedAttrib.format);
+        newAttribute.offset               = packedAttrib.offset;
+        newAttribute.shaderLocation       = packedAttrib.shaderLocation;
 
-        WGPUVertexBufferLayout &newBufferLayout   = vertexBuffers[attribCount];
-        newBufferLayout                           = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
-        newBufferLayout.arrayStride               = packedAttrib.stride;
-        newBufferLayout.stepMode                  = WGPUVertexStepMode_Undefined;
-        newBufferLayout.attributeCount            = 1;
-        newBufferLayout.attributes                = &newAttribute;
+        newBufferLayout.arrayStride    = packedAttrib.stride;
+        newBufferLayout.stepMode       = WGPUVertexStepMode_Vertex;
+        newBufferLayout.attributeCount = 1;
+        newBufferLayout.attributes     = &newAttribute;
 
-        attribCount++;
+        vertexBufferCount = attribIndex + 1;
     }
 
-    pipelineDesc.vertex.bufferCount = attribCount;
+    pipelineDesc.vertex.bufferCount = vertexBufferCount;
     pipelineDesc.vertex.buffers     = vertexBuffers.data();
 
     WGPUFragmentState fragmentState = WGPU_FRAGMENT_STATE_INIT;
@@ -413,20 +500,13 @@ angle::Result RenderPipelineDesc::createPipeline(ContextWgpu *context,
             outputColorTarget.format = static_cast<WGPUTextureFormat>(packedColorTarget.format);
             if (packedColorTarget.blendEnabled)
             {
-                blendStates[colorTargetIndex] = WGPU_BLEND_STATE_INIT;
-                blendStates[colorTargetIndex].color.srcFactor =
-                    static_cast<WGPUBlendFactor>(packedColorTarget.colorBlendSrcFactor);
-                blendStates[colorTargetIndex].color.dstFactor =
-                    static_cast<WGPUBlendFactor>(packedColorTarget.colorBlendDstFactor);
-                blendStates[colorTargetIndex].color.operation =
-                    static_cast<WGPUBlendOperation>(packedColorTarget.colorBlendOp);
-
-                blendStates[colorTargetIndex].alpha.srcFactor =
-                    static_cast<WGPUBlendFactor>(packedColorTarget.alphaBlendSrcFactor);
-                blendStates[colorTargetIndex].alpha.dstFactor =
-                    static_cast<WGPUBlendFactor>(packedColorTarget.alphaBlendDstFactor);
-                blendStates[colorTargetIndex].alpha.operation =
-                    static_cast<WGPUBlendOperation>(packedColorTarget.alphaBlendOp);
+                blendStates[colorTargetIndex]       = WGPU_BLEND_STATE_INIT;
+                blendStates[colorTargetIndex].color = UnpackBlendComponent(
+                    packedColorTarget.colorBlendOp, packedColorTarget.colorBlendSrcFactor,
+                    packedColorTarget.colorBlendDstFactor);
+                blendStates[colorTargetIndex].alpha = UnpackBlendComponent(
+                    packedColorTarget.alphaBlendOp, packedColorTarget.alphaBlendSrcFactor,
+                    packedColorTarget.alphaBlendDstFactor);
 
                 outputColorTarget.blend = &blendStates[colorTargetIndex];
             }
@@ -443,6 +523,15 @@ angle::Result RenderPipelineDesc::createPipeline(ContextWgpu *context,
         fragmentState.targets     = colorTargets.data();
 
         pipelineDesc.fragment = &fragmentState;
+
+        // WebGPU allows alpha to coverage only for multisampled pipelines whose first color target
+        // has a blendable format with alpha, and whose fragment shader doesn't write sample_mask.
+        // The fragment shaders that write gl_SampleMask emulate it, and the other pipelines can't
+        // apply it.
+        ASSERT(!mAlphaToCoverageEnabled || mSampleCount > 1);
+        pipelineDesc.multisample.alphaToCoverageEnabled =
+            mAlphaToCoverageEnabled && !fragmentWritesSampleMask && colorTargetCount > 0 &&
+            IsBlendableWithAlpha(colorTargets[0].format);
     }
 
     WGPUDepthStencilState depthStencilState = WGPU_DEPTH_STENCIL_STATE_INIT;
@@ -477,9 +566,17 @@ angle::Result RenderPipelineDesc::createPipeline(ContextWgpu *context,
         depthStencilState.stencilReadMask  = packedDepthStencilState.stencilReadMask;
         depthStencilState.stencilWriteMask = packedDepthStencilState.stencilWriteMask;
 
-        depthStencilState.depthBias           = packedDepthStencilState.depthBias;
-        depthStencilState.depthBiasSlopeScale = packedDepthStencilState.depthBiasSlopeScalef;
-        depthStencilState.depthBiasClamp      = packedDepthStencilState.depthBiasClamp;
+        // WebGPU requires no depth bias for the point and line topologies, which OpenGL ES doesn't
+        // offset either.
+        const bool isTriangleTopology =
+            pipelineDesc.primitive.topology == WGPUPrimitiveTopology_TriangleList ||
+            pipelineDesc.primitive.topology == WGPUPrimitiveTopology_TriangleStrip;
+        if (isTriangleTopology)
+        {
+            depthStencilState.depthBias           = packedDepthStencilState.depthBias;
+            depthStencilState.depthBiasSlopeScale = packedDepthStencilState.depthBiasSlopeScalef;
+            depthStencilState.depthBiasClamp      = packedDepthStencilState.depthBiasClamp;
+        }
 
         pipelineDesc.depthStencil = &depthStencilState;
     }
@@ -505,6 +602,7 @@ angle::Result PipelineCache::getRenderPipeline(ContextWgpu *context,
                                                const RenderPipelineDesc &desc,
                                                const PipelineLayoutHandle &pipelineLayout,
                                                const gl::ShaderMap<ShaderModuleHandle> &shaders,
+                                               bool fragmentWritesSampleMask,
                                                RenderPipelineHandle *pipelineOut)
 {
     auto iter = mRenderPipelines.find(desc);
@@ -514,7 +612,8 @@ angle::Result PipelineCache::getRenderPipeline(ContextWgpu *context,
         return angle::Result::Continue;
     }
 
-    ANGLE_TRY(desc.createPipeline(context, pipelineLayout, shaders, pipelineOut));
+    ANGLE_TRY(desc.createPipeline(context, pipelineLayout, shaders, fragmentWritesSampleMask,
+                                  pipelineOut));
     mRenderPipelines.insert(std::make_pair(desc, *pipelineOut));
 
     return angle::Result::Continue;

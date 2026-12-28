@@ -57,12 +57,16 @@
 #include "CanvasLayerContextSwitcher.h"
 #include "CanvasPattern.h"
 #include "CanvasPatternSizing.h"
+#include "CanvasPrintRecorder.h"
 #include "CanvasTextRendering.h"
 #include "ColorConversion.h"
 #include "ColorSerialization.h"
 #include "DOMMatrix.h"
 #include "DOMMatrix2DInit.h"
 #include "Document.h"
+#include "DocumentPage.h"
+#include "DocumentQuirks.h"
+#include "DrawableImage.h"
 #include "FloatQuad.h"
 #include "FontCascadeFonts.h"
 #include "FontCascadeInlines.h"
@@ -286,6 +290,7 @@ CanvasRenderingContext2DBase::CanvasRenderingContext2DBase(CanvasBase& canvas, C
 
 CanvasRenderingContext2DBase::~CanvasRenderingContext2DBase()
 {
+    stopRecordingForPrinting();
     m_unrealizedSaveCount = 0;
     size_t restoreCount = m_stateStack.size() - 1;
     for (size_t i = 0; i < restoreCount; ++i)
@@ -350,6 +355,43 @@ void CanvasRenderingContext2DBase::flushDeferredOperations()
         buffer->flushDrawingContextAsync();
 }
 
+bool CanvasRenderingContext2DBase::drawRecordingForPrinting(GraphicsContext& context, const FloatRect& destination)
+{
+    return m_printRecorder && m_printRecorder->drawRecording(context, destination);
+}
+
+void CanvasRenderingContext2DBase::stopRecordingForPrinting()
+{
+    m_printRecorder = nullptr;
+}
+
+bool CanvasRenderingContext2DBase::shouldRecordForPrinting() const
+{
+    RefPtr canvas = dynamicDowncast<HTMLCanvasElement>(canvasBase());
+    if (!canvas)
+        return false;
+    Ref document = canvas->document();
+    return (document->isDispatchingBeforePrintEvent() || document->printing()) && document->quirks().needsCanvasPrintDisplayListQuirk();
+}
+
+void CanvasRenderingContext2DBase::startRecordingForPrinting()
+{
+    stopRecordingForPrinting();
+
+    // Don't record when a clip or a layer kept the clear from covering the whole canvas.
+    for (auto& savedState : m_stateStack) {
+        if (savedState.hasClip || savedState.targetSwitcher)
+            return;
+    }
+
+    Ref document = protect(downcast<HTMLCanvasElement>(canvasBase()))->document();
+    RefPtr buffer = this->buffer();
+    if (!buffer)
+        return;
+    m_printRecorder = CanvasPrintRecorder::create(*buffer);
+    document->addCanvasRecordingForPrinting(*this);
+}
+
 void CanvasRenderingContext2DBase::reset()
 {
     // CanvasRenderingContext2D.reset() behaves exactly like width/height self-assignment,
@@ -366,6 +408,8 @@ void CanvasRenderingContext2DBase::clearContentsFromLayer()
 
 void CanvasRenderingContext2DBase::didUpdateCanvasSizeProperties(bool sizeChanged)
 {
+    stopRecordingForPrinting();
+
     m_unrealizedSaveCount = 0;
     size_t restoreCount = m_stateStack.size() - 1;
     for (size_t i = 0; i < restoreCount; ++i)
@@ -386,6 +430,8 @@ void CanvasRenderingContext2DBase::didUpdateCanvasSizeProperties(bool sizeChange
             m_buffer = nullptr;
             updateMemoryCost(0);
         }
+        if (hasDrawableContent())
+            ensureBackingStore();
         InspectorInstrumentation::didChangeCanvasSize(*this);
     } else if (RefPtr buffer = m_buffer) {
         auto& context = buffer->context();
@@ -394,6 +440,9 @@ void CanvasRenderingContext2DBase::didUpdateCanvasSizeProperties(bool sizeChange
         context.clearRect(FloatRect { { }, canvasBase().size() });
     }
     canvasBase().setOriginClean();
+
+    if (shouldRecordForPrinting()) [[unlikely]]
+        startRecordingForPrinting();
 }
 
 CanvasRenderingContext2DBase::State::State()
@@ -776,12 +825,12 @@ const FontCascadeDescription& CanvasRenderingContext2DBase::FontProxy::fontDescr
 
 float CanvasRenderingContext2DBase::FontProxy::width(const TextRun& textRun, GlyphOverflow* overflow) const
 {
-    return m_font.width(textRun, 0, overflow);
+    return m_font.width(textRun, overflow);
 }
 
 void CanvasRenderingContext2DBase::FontProxy::drawBidiText(GraphicsContext& context, const TextRun& run, const FloatPoint& point, FontCascade::CustomFontNotReadyAction action) const
 {
-    context.drawBidiText(m_font, run, point, action);
+    m_font.drawBidiText(context, run, point, action);
 }
 
 void CanvasRenderingContext2DBase::realizeSaves()
@@ -833,10 +882,14 @@ void CanvasRenderingContext2DBase::restore()
     if (!c)
         return;
     c->restore();
+    if (m_printRecorder) [[unlikely]]
+        m_printRecorder->didRestore();
 }
 
 void CanvasRenderingContext2DBase::beginLayer()
 {
+    // Keep CanvasLayerContextSwitcher from holding the recorder, which can be destroyed while the layer is open.
+    stopRecordingForPrinting();
     save();
     realizeSaves();
 
@@ -1573,6 +1626,7 @@ void CanvasRenderingContext2DBase::clipInternal(const Path& path, CanvasFillRule
 
     realizeSaves();
     c->clipPath(path, toWindRule(windingRule));
+    modifiableState().hasClip = true;
 }
 
 void CanvasRenderingContext2DBase::beginCompositeLayer()
@@ -1687,6 +1741,13 @@ void CanvasRenderingContext2DBase::clearRect(double x, double y, double width, d
     context->clearRect(rect);
     if (saved)
         context->restore();
+
+    if (rectContainsCanvas(rect)) {
+        if (shouldRecordForPrinting()) [[unlikely]]
+            startRecordingForPrinting();
+        else
+            stopRecordingForPrinting();
+    }
 }
 
 void CanvasRenderingContext2DBase::fillRect(double x, double y, double width, double height)
@@ -2000,15 +2061,11 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(HTMLImageElement& imag
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return { };
 
-    RefPtr sourceImage = imageElement.sourceImage();
-    if (!sourceImage)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasDrawImageSizing { FloatSize { canvasBase().size() } });
+    if (!drawableImage)
         return { };
 
-    auto concreteObjectSize = size(imageElement, FloatSize { canvasBase().size() }, ApplyImageDevicePixelRatio::No);
-
-    auto orientation = imageElement.orientationForSourceImage();
-
-    auto result = drawImage(protect(imageElement.document()).get(), *sourceImage, concreteObjectSize, srcRect, dstRect, op, blendMode, orientation);
+    auto result = drawImage(protect(imageElement.document()).get(), *drawableImage, srcRect, dstRect, op, blendMode);
 
     if (!result.hasException())
         checkOrigin(&imageElement);
@@ -2031,13 +2088,11 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(SVGImageElement& image
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return { };
 
-    RefPtr sourceImage = imageElement.sourceImage();
-    if (!sourceImage)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasDrawImageSizing { FloatSize { canvasBase().size() } });
+    if (!drawableImage)
         return { };
 
-    auto concreteObjectSize = size(imageElement, FloatSize { canvasBase().size() }, ApplyImageDevicePixelRatio::No);
-
-    auto result = drawImage(protect(imageElement.document()).get(), *sourceImage, concreteObjectSize, srcRect, dstRect, op, blendMode);
+    auto result = drawImage(protect(imageElement.document()).get(), *drawableImage, srcRect, dstRect, op, blendMode);
 
     if (!result.hasException())
         checkOrigin(&imageElement);
@@ -2046,18 +2101,12 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(SVGImageElement& image
 
 ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(CSSStyleImageValue& image, const FloatRect& srcRect, const FloatRect& dstRect)
 {
-    RefPtr cachedImage = image.image();
-    if (!cachedImage)
-        return { };
     RefPtr imageDocument = image.document();
-    if (!imageDocument)
+    auto drawableImage = image.drawableImage(CanvasDrawImageSizing { FloatSize { canvasBase().size() } });
+    if (!imageDocument || !drawableImage)
         return { };
-    RefPtr sourceImage = cachedImage->image();
-    if (!sourceImage)
-        return { };
-    auto concreteObjectSize = size(image, FloatSize { canvasBase().size() });
 
-    auto result = drawImage(*imageDocument, *sourceImage, concreteObjectSize, srcRect, dstRect, state().globalComposite, state().globalBlend);
+    auto result = drawImage(*imageDocument, *drawableImage, srcRect, dstRect, state().globalComposite, state().globalBlend);
 
     if (!result.hasException())
         checkOrigin(image);
@@ -2129,7 +2178,7 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(WebCodecsVideoFrame& f
 }
 #endif
 
-ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, Image& sourceImage, ConcreteObjectSize concreteObjectSize, const FloatRect& srcRect, const FloatRect& dstRect, const CompositeOperator& op, const BlendMode& blendMode, ImageOrientation orientation)
+ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, const DrawableImage& drawableImage, const FloatRect& srcRect, const FloatRect& dstRect, const CompositeOperator& op, const BlendMode& blendMode)
 {
     if (!std::isfinite(dstRect.x()) || !std::isfinite(dstRect.y()) || !std::isfinite(dstRect.width()) || !std::isfinite(dstRect.height())
         || !std::isfinite(srcRect.x()) || !std::isfinite(srcRect.y()) || !std::isfinite(srcRect.width()) || !std::isfinite(srcRect.height()))
@@ -2158,7 +2207,9 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, Im
     if (!hasInvertibleTransform()) [[unlikely]]
         return { };
 
-    ImageObserverDisableScope imageObserverDisabler(sourceImage, sourceImage.isSVGImage());
+    Ref sourceImage = drawableImage.image;
+    auto orientation = drawableImage.descriptor.orientation;
+    ImageObserverDisableScope imageObserverDisabler(sourceImage, sourceImage->isSVGImage());
 
     RefPtr<NativeImage> firstFrame;
     auto shouldPostProcess { true };
@@ -2180,8 +2231,7 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, Im
     }
 
     ImageDrawDescriptor descriptor {
-        concreteObjectSize,
-        ImageRenditionOptions::forDocument(document),
+        drawableImage.descriptor,
         op,
         blendMode,
         orientation,
@@ -2191,14 +2241,14 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawImage(Document& document, Im
         InvertContent::No,
 #endif
 #if ENABLE(PIXEL_FORMAT_RGBA16F)
-        (canStoreEDRContent() && !firstFrame && sourceImage.hasHDRContent()) ? DrawsHDRContent::Yes : DrawsHDRContent::No,
+        (canStoreEDRContent() && !firstFrame && sourceImage->hasHDRContent()) ? DrawsHDRContent::Yes : DrawsHDRContent::No,
         document.settings().hdrAcceleratedApplyGainMapEnabled() ? AllowAcceleratedApplyGainMap::Yes : AllowAcceleratedApplyGainMap::No,
 #endif
     };
 
     auto draw = [&](GraphicsContext& context, const FloatRect& destination, const ImageDrawDescriptor& descriptor) {
         if (!firstFrame)
-            sourceImage.draw(context, descriptor, destination, normalizedSrcRect);
+            sourceImage->draw(context, descriptor, destination, normalizedSrcRect);
         else if (auto color = firstFrame->singlePixelSolidColor())
             Image::fillWithSolidColor(context, destination, *color, descriptor.compositeOperator);
         else
@@ -2527,26 +2577,30 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawElementImage(CanvasElementIm
 {
     RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase());
     if (!canvasElement)
-        return Exception { ExceptionCode::InvalidStateError, "drawElementImage: Canvas is disconnected."_s };
+        return Exception { ExceptionCode::InvalidStateError, "drawElementImage: canvas is disconnected."_s };
 
-    auto element = canvasElement->canvasDrawableElement(source);
-    if (element.hasException())
-        return element.releaseException();
-
-    Ref protectedElement = element.releaseReturnValue();
-
-    auto snapshot = WTF::switchOn(source,
-        [&](Ref<Element>& element) -> std::optional<CanvasElementSnapshot> {
-            return canvasElement->canvasDrawableSnapshot(element);
+    return WTF::switchOn(source,
+        [&](Ref<Element>& element) -> ExceptionOr<void> {
+            if (auto snapshot = canvasElement->canvasDrawableSnapshot(element))
+                return drawElementSnapshot(canvasElement.releaseNonNull(), Ref { element }, *snapshot, srcRect, dstRect, options);
+            return Exception { ExceptionCode::InvalidStateError, "drawElementImage: element is not canvas drawable."_s };
         },
-        [&](Ref<CanvasElementImage>& elementImage) -> std::optional<CanvasElementSnapshot> {
-            return elementImage->snapshot();
+        [&](Ref<CanvasElementImage>& elementImage) -> ExceptionOr<void> {
+            const auto& snapshot = elementImage->snapshot();
+            if (!snapshot)
+                return Exception { ExceptionCode::InvalidStateError, "drawElementImage: elementImage is closed."_s };
+            RefPtr element = elementImage->element();
+            if (!element)
+                return Exception { ExceptionCode::InvalidStateError, "drawElementImage: element of elementImage was deleted."_s };
+            if (!element->isCanvasDrawableIntoCanvas(*canvasElement))
+                return Exception { ExceptionCode::InvalidStateError, "drawElementImage: element of elementImage is not canvas drawable."_s };
+            return drawElementSnapshot(canvasElement.releaseNonNull(), element.releaseNonNull(), *snapshot, srcRect, dstRect, options);
         }
     );
+}
 
-    if (!snapshot)
-        return Exception { ExceptionCode::InvalidStateError, "drawElementImage: The element did not record a snapshot."_s };
-
+ExceptionOr<void> CanvasRenderingContext2DBase::drawElementSnapshot(Ref<HTMLCanvasElement>&& canvasElement, Ref<Element>&& element, const CanvasElementSnapshot& snapshot, const FloatRect& srcRect, const FloatRect& dstRect, std::optional<CanvasDrawElementImageOptions> options)
+{
     auto isValidRect = [](const FloatRect& rect) {
         return std::isfinite(rect.x())
             && std::isfinite(rect.y())
@@ -2566,12 +2620,12 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawElementImage(CanvasElementIm
     if (normalizedDstRect.isEmpty())
         return { };
 
-    auto snapshotRect = FloatRect { { }, snapshot->size };
+    auto snapshotRect = FloatRect { { }, snapshot.size };
     auto normalizedSrcRect = intersection(normalizeRect(srcRect), snapshotRect);
     if (normalizedSrcRect.isEmpty())
         return { };
 
-    auto localCanvasTransform = drawElementSnapshot(*snapshot, normalizedSrcRect, normalizedDstRect);
+    auto localCanvasTransform = drawElementSnapshot(snapshot, normalizedSrcRect, normalizedDstRect);
     if (localCanvasTransform.hasException())
         return localCanvasTransform.releaseException();
 
@@ -2589,14 +2643,14 @@ ExceptionOr<void> CanvasRenderingContext2DBase::drawElementImage(CanvasElementIm
     }();
 
     // FIXME: Pass the canvasClip also to updateElementGeometry().
-    return canvasElement->updateElementGeometry(protectedElement, canvasTransform);
+    return canvasElement->updateElementGeometry(element, canvasTransform);
 }
 
 ExceptionOr<AffineTransform> CanvasRenderingContext2DBase::drawElementSnapshot(const CanvasElementSnapshot& snapshot, const FloatRect& srcRect, const FloatRect& dstRect)
 {
     auto* c = effectiveDrawingContext();
     if (!c)
-        return Exception { ExceptionCode::InvalidStateError, "drawElementImage failed to create a drawing context."_s };
+        return Exception { ExceptionCode::InvalidStateError, "drawElementImage: failed to create a drawing context."_s };
 
     auto scale = dstRect.size() / srcRect.size();
 
@@ -2613,7 +2667,7 @@ ExceptionOr<AffineTransform> CanvasRenderingContext2DBase::drawElementSnapshot(c
     c->save();
     c->clip(dstRect);
     c->concatCTM(localCanvasTransform);
-    c->drawDisplayList(snapshot.displayList);
+    c->drawDisplayList(protect(snapshot.displayList));
     c->restore();
 
     return localCanvasTransform;
@@ -2647,9 +2701,11 @@ Path CanvasRenderingContext2DBase::transformAreaToDevice(const FloatRect& rect) 
 
 bool CanvasRenderingContext2DBase::rectContainsCanvas(const FloatRect& rect) const
 {
-    FloatQuad quad(rect);
-    FloatQuad canvasQuad(backingStoreBounds());
-    return state().transform.mapQuad(quad).containsQuad(canvasQuad);
+    auto& transform = state().transform;
+    // FloatQuad::containsQuad() can reject a quad equal to its own, so compare rects when possible.
+    if (transform.preservesAxisAlignment())
+        return transform.mapRect(rect).contains(backingStoreBounds());
+    return transform.mapQuad(FloatQuad(rect)).containsQuad(FloatQuad(backingStoreBounds()));
 }
 
 template<class T> IntRect CanvasRenderingContext2DBase::calculateCompositingBufferRect(const T& area, IntSize* croppedOffset)
@@ -2846,7 +2902,7 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(C
     );
 }
 
-ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(Image& image, ConcreteObjectSize concreteObjectSize, bool originClean, bool repeatX, bool repeatY)
+ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(const DrawableImage& drawableImage, bool originClean, bool repeatX, bool repeatY)
 {
     // FIXME: SVG images with animations can switch between clean and dirty (leaking cross-origin
     // data). We should either:
@@ -2854,19 +2910,15 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(I
     //      the origin is clean.
     //   2) Dynamically verify the origin checks at draw time, and dirty the canvas accordingly.
     // To be on the safe side, taint the origin for all patterns containing SVG images for now.
-    if (image.isSVGImage())
+    Ref image = drawableImage.image;
+    if (image->isSVGImage())
         originClean = false;
 
-    RefPtr nativeImage = image.nativeImage(ImageDrawDescriptor { concreteObjectSize });
+    RefPtr nativeImage = image->nativeImage(drawableImage.descriptor);
     if (!nativeImage)
         return Exception { ExceptionCode::InvalidStateError };
 
-    return RefPtr<CanvasPattern> { CanvasPattern::create({ nativeImage.releaseNonNull() }, repeatX, repeatY, originClean) };
-}
-
-static ConcreteObjectSize concreteObjectSizeForPattern(Image& image)
-{
-    return CanvasPatternSizing { }.resolve(image.naturalDimensions());
+    return RefPtr<CanvasPattern> { CanvasPattern::create(nativeImage.releaseNonNull(), repeatX, repeatY, originClean) };
 }
 
 ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(HTMLImageElement& imageElement, bool repeatX, bool repeatY)
@@ -2880,16 +2932,16 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(H
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return nullptr;
 
-    RefPtr image = imageElement.sourceImage();
-    if (!image)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasPatternSizing { });
+    if (!drawableImage)
         return nullptr;
 
-    auto naturalDimensions = image->naturalDimensions();
+    auto naturalDimensions = protect(drawableImage->image)->naturalDimensions();
     if (!naturalDimensions.width.value_or(0) || !naturalDimensions.height.value_or(0))
         return nullptr;
 
     bool originClean = isOriginClean(imageElement, *protect(protect(canvasBase())->securityOrigin()));
-    return createPattern(*image, concreteObjectSizeForPattern(*image), originClean, repeatX, repeatY);
+    return createPattern(*drawableImage, originClean, repeatX, repeatY);
 }
 
 ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(SVGImageElement& imageElement, bool repeatX, bool repeatY)
@@ -2903,16 +2955,16 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(S
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return nullptr;
 
-    RefPtr image = imageElement.sourceImage();
-    if (!image)
+    auto drawableImage = imageElement.drawableImageForSourceImage(CanvasPatternSizing { });
+    if (!drawableImage)
         return nullptr;
 
-    auto naturalDimensions = image->naturalDimensions();
+    auto naturalDimensions = protect(drawableImage->image)->naturalDimensions();
     if (!naturalDimensions.width.value_or(0) || !naturalDimensions.height.value_or(0))
         return nullptr;
 
     bool originClean = isOriginClean(imageElement, *protect(protect(canvasBase())->securityOrigin()));
-    return createPattern(*image, concreteObjectSizeForPattern(*image), originClean, repeatX, repeatY);
+    return createPattern(*drawableImage, originClean, repeatX, repeatY);
 }
 
 ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(CanvasBase& canvas, bool repeatX, bool repeatY)
@@ -2930,7 +2982,7 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(C
     if (!nativeImage)
         return Exception { ExceptionCode::InvalidStateError };
 
-    return RefPtr<CanvasPattern> { CanvasPattern::create({ nativeImage.releaseNonNull() }, repeatX, repeatY, canvas.originClean()) };
+    return RefPtr<CanvasPattern> { CanvasPattern::create(nativeImage.releaseNonNull(), repeatX, repeatY, canvas.originClean()) };
 }
 
 #if ENABLE(VIDEO)
@@ -2951,7 +3003,7 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(H
 
 #if USE(CG)
     if (auto nativeImage = videoElement.nativeImageForCurrentTime())
-        return RefPtr<CanvasPattern> { CanvasPattern::create({ nativeImage.releaseNonNull() }, repeatX, repeatY, originClean) };
+        return RefPtr<CanvasPattern> { CanvasPattern::create(nativeImage.releaseNonNull(), repeatX, repeatY, originClean) };
 #endif
 
     auto renderingMode = drawingContext() ? drawingContext()->renderingMode() : RenderingMode::Unaccelerated;
@@ -2961,7 +3013,11 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(H
 
     videoElement.paintCurrentFrameInContext(imageBuffer->context(), FloatRect(FloatPoint(), size(videoElement)));
 
-    return RefPtr<CanvasPattern> { CanvasPattern::create({ imageBuffer.releaseNonNull() }, repeatX, repeatY, originClean) };
+    RefPtr nativeImage = ImageBuffer::sinkIntoNativeImage(WTF::move(imageBuffer));
+    if (!nativeImage)
+        return nullptr;
+
+    return RefPtr<CanvasPattern> { CanvasPattern::create(nativeImage.releaseNonNull(), repeatX, repeatY, originClean) };
 }
 
 #endif
@@ -2988,11 +3044,15 @@ ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(I
     if (usability.returnValue() == CanvasImageSourceUsability::Bad)
         return nullptr;
 
-    RefPtr<ImageBuffer> buffer = imageBitmap.buffer();
+    RefPtr buffer = imageBitmap.buffer();
     if (!buffer)
         return Exception { ExceptionCode::InvalidStateError };
 
-    return RefPtr<CanvasPattern> { CanvasPattern::create({ buffer.releaseNonNull() }, repeatX, repeatY, imageBitmap.originClean()) };
+    RefPtr nativeImage = buffer->copyNativeImage();
+    if (!nativeImage)
+        return Exception { ExceptionCode::InvalidStateError };
+
+    return RefPtr<CanvasPattern> { CanvasPattern::create(nativeImage.releaseNonNull(), repeatX, repeatY, imageBitmap.originClean()) };
 }
 
 ExceptionOr<RefPtr<CanvasPattern>> CanvasRenderingContext2DBase::createPattern(CSSStyleImageValue&, bool, bool)
@@ -3116,6 +3176,8 @@ GraphicsContext* CanvasRenderingContext2DBase::drawingContext() const
 {
     if (auto* paintContext = dynamicDowncast<PaintRenderingContext2D>(*this)) [[unlikely]]
         return paintContext->drawingContext();
+    if (m_printRecorder) [[unlikely]]
+        return m_printRecorder.get();
     if (SUPPRESS_UNCOUNTED_LOCAL auto* buffer = this->buffer())
         return &buffer->context();
     return nullptr;
@@ -3145,12 +3207,17 @@ void CanvasRenderingContext2DBase::prepareForDisplay()
         buffer->prepareForDisplay();
 }
 
+bool CanvasRenderingContext2DBase::hasDrawableContent() const
+{
+    RefPtr canvas = dynamicDowncast<HTMLCanvasElement>(canvasBase());
+    return canvas && canvas->hasDrawableContent();
+}
+
 bool CanvasRenderingContext2DBase::delegatesDisplay() const
 {
 #if !USE(SKIA)
     // FIXME: Delegate display of all accelerated 2D canvases.
-    RefPtr canvas = dynamicDowncast<HTMLCanvasElement>(canvasBase());
-    if (!canvas || !canvas->hasDrawableContent())
+    if (!hasDrawableContent())
         return false;
 #endif
     return isAccelerated();
@@ -3171,6 +3238,9 @@ ExceptionOr<Ref<ImageData>> CanvasRenderingContext2DBase::createImageData(int sw
 {
     if (!sw || !sh)
         return Exception { ExceptionCode::IndexSizeError };
+
+    if (RefPtr context = protect(canvasBase())->scriptExecutionContext(); context && settings && settings->colorSpace && !isPredefinedColorSpaceEnabled(*settings->colorSpace, *context))
+        return unsupportedPredefinedColorSpaceException();
 
     return ImageData::create(std::abs(sw), std::abs(sh), m_settings.colorSpace, settings);
 }
@@ -3276,6 +3346,9 @@ ExceptionOr<Ref<ImageData>> CanvasRenderingContext2DBase::getImageData(int sx, i
         return Exception { ExceptionCode::IndexSizeError };
 
     RefPtr scriptContext = protect(canvasBase())->scriptExecutionContext();
+    if (scriptContext && settings && settings->colorSpace && !isPredefinedColorSpaceEnabled(*settings->colorSpace, *scriptContext))
+        return unsupportedPredefinedColorSpaceException();
+
     if (!canvasBase().originClean()) {
         static NeverDestroyed<String> consoleMessage(MAKE_STATIC_STRING_IMPL("Unable to get image data from canvas because the canvas has been tainted by cross-origin data."));
         scriptContext->addConsoleMessage(MessageSource::Security, MessageLevel::Error, consoleMessage);
@@ -3375,6 +3448,7 @@ void CanvasRenderingContext2DBase::putImageData(ImageData& data, int dx, int dy,
         pixelBuffer = data.byteArrayPixelBuffer();
 #endif
     willUpdateContents(FloatRect { destRect }, options);
+    stopRecordingForPrinting();
     buffer->putPixelBuffer(*pixelBuffer, sourceRect, destOffset);
 }
 
@@ -4156,13 +4230,13 @@ void CanvasRenderingContext2DBase::setFontVariantCaps(CanvasFontVariantCaps font
     });
 }
 
-ImageBuffer* CanvasRenderingContext2DBase::buffer() const
+bool CanvasRenderingContext2DBase::ensureBackingStore()
 {
     if (m_hasCreatedImageBuffer)
-        return m_buffer;
+        return true;
     RefPtr buffer = allocateImageBuffer();
     if (!buffer)
-        return nullptr;
+        return false;
     m_hasCreatedImageBuffer = true;
     auto& context = buffer->context();
     context.setShadowsIgnoreTransforms(true);
@@ -4183,7 +4257,14 @@ ImageBuffer* CanvasRenderingContext2DBase::buffer() const
         }
     }
 #endif
-    return m_buffer;
+    return true;
+}
+
+ImageBuffer* CanvasRenderingContext2DBase::buffer() const
+{
+    if (const_cast<CanvasRenderingContext2DBase&>(*this).ensureBackingStore())
+        return m_buffer;
+    return nullptr;
 }
 
 RefPtr<ImageBuffer> CanvasRenderingContext2DBase::allocateImageBuffer() const
