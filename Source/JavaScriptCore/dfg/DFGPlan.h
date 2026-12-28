@@ -77,6 +77,9 @@ public:
     bool checkLivenessAndVisitChildren(AbstractSlotVisitor&) final;
 
 
+    // Whether other threads may use the heap while the code runs. For how a cell is laid out, ask threadsEnabled().
+    bool usesThreads() const { return m_usesThreads; }
+
     bool canTierUpAndOSREnter() const { return !m_tierUpAndOSREnterBytecodes.isEmpty(); }
 
     void cleanMustHandleValuesIfNecessary();
@@ -121,6 +124,7 @@ private:
     Lock m_mustHandleValueCleaningLock;
 
     bool m_willTryToTierUp { false };
+    const bool m_usesThreads { threadsEnabled() };
 
     const BytecodeIndex m_osrEntryBytecodeIndex;
 

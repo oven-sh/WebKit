@@ -68,6 +68,7 @@
 #include "DFGStoreBarrierClusteringPhase.h"
 #include "DFGStoreBarrierInsertionPhase.h"
 #include "DFGStrengthReductionPhase.h"
+#include "DFGThreadSupport.h"
 #include "DFGThunks.h"
 #include "DFGTierUpCheckInjectionPhase.h"
 #include "DFGTypeCheckHoistingPhase.h"
@@ -220,6 +221,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         }                                                        \
         dfg.nextPhase();                                         \
         changed |= phase(dfg);                                   \
+        if (usesThreads() && isRefusedForThreads(dfg)) {         \
+            m_finalizer = makeUnique<FailedFinalizer>(*this);    \
+            return FailPath;                                     \
+        }                                                        \
     } while (false);                                             \
 
     
