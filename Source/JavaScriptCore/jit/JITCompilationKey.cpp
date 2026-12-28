@@ -29,6 +29,7 @@
 #if ENABLE(JIT)
 
 #include "CodeBlock.h"
+#include "ThreadsEnabled.h"
 
 namespace JSC {
 
@@ -38,7 +39,10 @@ void JITCompilationKey::dump(PrintStream& out) const
         out.print("<empty>");
         return;
     }
-    out.print("(Compile of ", RawPointer(m_codeBlock), " with ", m_mode, ")");
+    out.print("(Compile of ", RawPointer(m_codeBlock), " with ", m_mode);
+    if (threadsEnabled())
+        out.print(" for ", RawPointer(m_vm));
+    out.print(")");
 }
 
 } // namespace JSC

@@ -1956,7 +1956,7 @@ failedJSONP:
     ASSERT(jitCode == program->generatedJITCode().ptr());
     JSValue result = JSValue::decode(enterVM<vmEntryToJavaScript>(jitCode->addressForCall(), &vm, &protoCallFrame));
     // This executable was made for this one run; only the functions it created still refer to it.
-    if (Options::useRunOnceCodeRelease() && program->canReleaseLinkedCodeNow(vm))
+    if (Options::useRunOnceCodeRelease() && program->canReleaseLinkedCodeNow())
         program->clearCode(Heap::ScriptExecutableSpaceAndSets::clearableCodeSetFor(*program->subspace()));
     return result;
     JSC_END_REMOVABLE_ENTRY_POINT
@@ -2386,6 +2386,8 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
             CodeBlock* tempCodeBlock;
             eval->prepareForExecution<EvalExecutable>(vm, nullptr, scope, CodeSpecializationKind::CodeForCall, tempCodeBlock);
             RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(throwScope, throwScope.exception());
+            if (threadsUseJIT()) [[unlikely]]
+                tempCodeBlock = tempCodeBlock->ensureVersionFor(vm, scope);
             codeBlock = uncheckedDowncast<EvalCodeBlock>(tempCodeBlock);
             entry = codeBlock->jitCode()->addressForCall();
             ASSERT(codeBlock && codeBlock->numParameters() == 1); // 1 parameter for 'this'.

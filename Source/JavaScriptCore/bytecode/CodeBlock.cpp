@@ -984,8 +984,9 @@ FunctionExecutable* CodeBlock::linkFunctionExpr(unsigned index, UnlinkedFunction
 }
 
 // Called by the prologue, where nothing can be thrown. Whatever linking can fail at was done for the original.
-CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
+NEVER_INLINE CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
 {
+    JSC_REMOVABLE_DEFINITION(Interpreter, &CodeBlock::createCopyForThread);
     ASSERT(!originalOfCopy());
     DeferGCForAWhile deferGC(vm);
     DeferTraps deferTraps(vm);
@@ -1237,7 +1238,8 @@ NEVER_INLINE void CodeBlock::setupWithUnlinkedBaselineCode(Ref<BaselineJITCode> 
         optimizeAfterWarmUp();
     }
 
-    if (jitCode->m_isShareable && !unlinkedCodeBlock()->m_unlinkedBaselineCode && Options::useBaselineJITCodeSharing()) {
+    // It has the address of this VM in it, and threads share the UnlinkedCodeBlock.
+    if (jitCode->m_isShareable && !threadsEnabled() && !unlinkedCodeBlock()->m_unlinkedBaselineCode && Options::useBaselineJITCodeSharing()) {
         jitCode->m_linkedImports = linkedImportsOf(*this);
         unlinkedCodeBlock()->m_unlinkedBaselineCode = WTF::move(jitCode);
     }
@@ -3459,7 +3461,7 @@ bool CodeBlock::checkIfOptimizationThresholdReached()
 {
 #if ENABLE(DFG_JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull()) {
-        if (worklist->isCompiled(*m_vm, JITCompilationKey(this, JITCompilationMode::DFG))) {
+        if (worklist->isCompiled(*m_vm, JITCompilationKey(*m_vm, this, JITCompilationMode::DFG))) {
             optimizeNextInvocation();
             return true;
         }
@@ -4550,7 +4552,7 @@ bool CodeBlock::checkIfJITThresholdReached()
 {
 #if ENABLE(JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull()) {
-        if (worklist->isCompiled(*m_vm, JITCompilationKey(keyOfBaselinePlan(), JITCompilationMode::Baseline)))
+        if (worklist->isCompiled(*m_vm, JITCompilationKey(*m_vm, m_unlinkedCode.get(), JITCompilationMode::Baseline)))
             return true;
     }
 #endif

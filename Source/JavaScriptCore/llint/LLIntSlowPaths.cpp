@@ -431,7 +431,7 @@ static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock, Coun
         // straight through once per call. Its Baseline code is slow to compile and slow on its first runs, so it only pays off
         // after many more calls than a small function needs. A loop back edge reaching the threshold still compiles right away.
         JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull();
-        bool isQueued = worklist && worklist->compilationState(vm, JITCompilationKey(codeBlock->keyOfBaselinePlan(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown;
+        bool isQueued = worklist && worklist->compilationState(vm, JITCompilationKey(vm, codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown;
         double threshold = codeBlock->unlinkedCodeBlock()->thresholdForJIT(Options::thresholdForJITAfterWarmUp()) * codeBlock->optimizationThresholdScalingFactor();
         if (!isQueued && codeBlock->llintExecuteCounter().count() < threshold) {
             dataLogLnIf(Options::verboseOSR(), "    Delaying JIT of a large code block that reached the threshold at a call or return.");
@@ -442,7 +442,7 @@ static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock, Coun
     // Must precede the worklist query so that a plan becoming ready afterwards can still force the slow path. finalize() overrides it.
     codeBlock->jitSoon();
 
-    JITWorklist::State worklistState = JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm, JITCompilationKey(codeBlock->keyOfBaselinePlan(), JITCompilationMode::Baseline));
+    JITWorklist::State worklistState = JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm, JITCompilationKey(vm, codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline));
 
     if (codeBlock->jitType() == JITType::BaselineJIT) {
         dataLogLnIf(Options::verboseOSR(), "    Code was already compiled.");

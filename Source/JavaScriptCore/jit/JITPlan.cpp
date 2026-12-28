@@ -124,10 +124,10 @@ JITCompilationKey JITPlan::key()
 {
     JSCell* codeBlock;
     if (m_mode == JITCompilationMode::Baseline)
-        codeBlock = m_codeBlock->keyOfBaselinePlan();
+        codeBlock = m_codeBlock->unlinkedCodeBlock();
     else
         codeBlock = m_codeBlock->baselineAlternative();
-    return JITCompilationKey(codeBlock, m_mode);
+    return JITCompilationKey(*m_vm, codeBlock, m_mode);
 }
 
 bool JITPlan::isKnownToBeLiveAfterGC()
@@ -270,7 +270,6 @@ void JITPlan::endSignpostImpl(JITPlan::SignpostDetail detail)
 void JITPlan::compileInThread(JITWorkerSlot* workerSlot)
 {
     SetForScope workerSlotScope(m_workerSlot, workerSlot);
-    SetForScope vmScope(VMGroup::vmOfCurrentPlan(), m_vm);
 
     MonotonicTime before;
     UTF8CString codeBlockName;
@@ -283,6 +282,7 @@ void JITPlan::compileInThread(JITWorkerSlot* workerSlot)
     }
 
     CompilationScope compilationScope;
+    VMGroup::CompilationForScope compilationForScope { *m_vm };
 
 #if ENABLE(DFG_JIT)
     if (DFG::logCompilationChanges(m_mode) || Options::logPhaseTimes()) [[unlikely]]

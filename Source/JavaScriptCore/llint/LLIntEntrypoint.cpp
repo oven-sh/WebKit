@@ -59,7 +59,7 @@ static void setFunctionEntrypoint(CodeBlock* codeBlock)
     CodeSpecializationKind kind = codeBlock->specializationKind();
     
 #if ENABLE(JIT)
-    if (usesJITForJavaScript()) {
+    if (mayCompileJavaScript()) {
         if (kind == CodeSpecializationKind::CodeForCall) {
             static DirectJITCode* jitCode = new DirectJITCode(functionForCallEntryThunk(), functionForCallArityCheckThunk().code(), JITType::InterpreterThunk, JITCode::ShareAttribute::Shared);
 
@@ -95,7 +95,7 @@ static void setFunctionEntrypoint(CodeBlock* codeBlock)
 static void setEvalEntrypoint(CodeBlock* codeBlock)
 {
 #if ENABLE(JIT)
-    if (usesJITForJavaScript()) {
+    if (mayCompileJavaScript()) {
         static NativeJITCode* jitCode = new NativeJITCode(evalEntryThunk(), JITType::InterpreterThunk, Intrinsic::NoIntrinsic, JITCode::ShareAttribute::Shared);
         codeBlock->setJITCode(*jitCode);
         return;
@@ -113,7 +113,7 @@ static void setEvalEntrypoint(CodeBlock* codeBlock)
 static void setProgramEntrypoint(CodeBlock* codeBlock)
 {
 #if ENABLE(JIT)
-    if (usesJITForJavaScript()) {
+    if (mayCompileJavaScript()) {
         static NativeJITCode* jitCode = new NativeJITCode(programEntryThunk(), JITType::InterpreterThunk, Intrinsic::NoIntrinsic, JITCode::ShareAttribute::Shared);
         codeBlock->setJITCode(*jitCode);
         return;
@@ -131,7 +131,7 @@ static void setProgramEntrypoint(CodeBlock* codeBlock)
 static void setModuleProgramEntrypoint(CodeBlock* codeBlock)
 {
 #if ENABLE(JIT)
-    if (usesJITForJavaScript()) {
+    if (mayCompileJavaScript()) {
         static NativeJITCode* jitCode = new NativeJITCode(moduleProgramEntryThunk(), JITType::InterpreterThunk, Intrinsic::NoIntrinsic, JITCode::ShareAttribute::Shared);
         codeBlock->setJITCode(*jitCode);
         return;

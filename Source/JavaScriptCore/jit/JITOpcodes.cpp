@@ -1522,6 +1522,11 @@ void JIT::emit_op_create_this(const JSInstruction* currentInstruction)
     addSlowCase(branchTestPtr(Zero, rareDataReg, TrustedImm32(JSFunction::rareDataTag)));
     loadPtr(Address(rareDataReg, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfAllocator() - JSFunction::rareDataTag), allocatorReg);
     loadPtr(Address(rareDataReg, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfStructure() - JSFunction::rareDataTag), structureReg);
+    if (threadsEnabled()) {
+        addSlowCase(branchTestPtr(Zero, structureReg));
+        addSlowCase(branchTest64(Zero, Address(structureReg, Structure::prototypeOffset())));
+        emitLoadAllocatorOfFinalObject(vm(), structureReg, allocatorReg, scratchReg);
+    }
 
     loadPtrFromMetadata(bytecode, OpCreateThis::Metadata::offsetOfCachedCallee(), cachedFunctionReg);
     Jump hasSeenMultipleCallees = branchPtr(Equal, cachedFunctionReg, TrustedImmPtr(JSCell::seenMultipleCalleeObjects()));

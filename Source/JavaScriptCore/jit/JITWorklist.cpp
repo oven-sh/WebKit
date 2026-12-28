@@ -33,6 +33,7 @@
 #include "DeferGCInlines.h"
 #include "HeapInlines.h"
 #include "SlotVisitorInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
@@ -467,7 +468,11 @@ void JITWorklist::waitUntilAllPlansForVMAreReady(VM& vm)
     // There can be the case where we already released heap access, for example when the VM is being
     // destroyed as a result of JSLock::unlock unlocking the last reference to the VM.
     // So we use a Release access scope that checks if we currently have access before releasing and later restoring.
-    ReleaseHeapAccessIfNeededScope releaseHeapAccessScope(vm.heap);
+    // With threads a compiler thread may also be waiting for a lock that this one holds.
+    BlockingScope blockingScope;
+    std::optional<ReleaseHeapAccessIfNeededScope> releaseHeapAccessScope;
+    if (!threadsEnabled())
+        releaseHeapAccessScope.emplace(vm.heap);
 
     // Wait for all of the plans for the given VM to complete. The idea here
     // is that we want all of the caller VM's plans to be done. We don't care

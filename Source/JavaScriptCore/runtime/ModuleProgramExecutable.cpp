@@ -220,7 +220,7 @@ void ModuleProgramExecutable::didFinishEvaluation(VM& vm)
     // executables (and so their CodeBlocks and JIT code) only as long as the linked code they belong to does.
     if (m_isShared)
         return;
-    if (!Options::useRunOnceCodeRelease() || !canReleaseLinkedCodeNow(vm))
+    if (!Options::useRunOnceCodeRelease() || !canReleaseLinkedCodeNow())
         return;
     clearCode(Heap::ScriptExecutableSpaceAndSets::clearableCodeSetFor(*subspace()), ClearCode::KeepWhatNeedsParsing);
 }

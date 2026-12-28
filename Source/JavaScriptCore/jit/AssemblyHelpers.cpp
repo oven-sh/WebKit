@@ -1221,6 +1221,17 @@ void AssemblyHelpers::emitAllocate(GPRReg resultGPR, const JITAllocator& allocat
     emitAllocateWithNonNullAllocator(resultGPR, allocator, allocatorGPR, scratchGPR, slowPath, slowAllocationResult);
 }
 
+void AssemblyHelpers::emitLoadAllocatorOfFinalObject(VM& vm, GPRReg structureGPR, GPRReg allocatorGPR, GPRReg scratchGPR)
+{
+    static_assert(sizeof(JSObjectWithButterfly) + JSFinalObject::maxInlineCapacity * sizeof(EncodedJSValue) <= MarkedSpace::largeCutoff);
+    static_assert(MarkedSpace::sizeStep == 2 * sizeof(EncodedJSValue));
+    load8(Address(structureGPR, Structure::inlineCapacityOffset()), allocatorGPR);
+    addPtr(TrustedImm32((sizeof(JSObjectWithButterfly) + MarkedSpace::sizeStep - 1) / sizeof(EncodedJSValue)), allocatorGPR);
+    urshiftPtr(TrustedImm32(1), allocatorGPR);
+    move(TrustedImmPtr(subspaceFor<JSFinalObject>(vm)->allocatorsForSizeSteps().data()), scratchGPR);
+    loadPtr(BaseIndex(scratchGPR, allocatorGPR, ScalePtr), allocatorGPR);
+}
+
 void AssemblyHelpers::emitAllocateVariableSized(GPRReg resultGPR, const JITAllocator& allocator, Address subspaceAllocatorsBase, GPRReg allocationSize, GPRReg scratchGPR1, GPRReg scratchGPR2, JumpList& slowPath, SlowAllocationResult slowAllocationResult)
 {
     static_assert(!(MarkedSpace::sizeStep & (MarkedSpace::sizeStep - 1)), "MarkedSpace::sizeStep must be a power of two.");

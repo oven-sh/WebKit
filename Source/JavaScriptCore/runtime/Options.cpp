@@ -989,13 +989,7 @@ void Options::notifyOptionsChanged()
 #endif
     if (Options::useJSThreads()) {
         Options::useLLInt() = true;
-        if (Options::runsCompiledImage())
-            Options::useJSThreadsJIT() = false;
-        if (!Options::useJSThreadsJIT()) {
-            Options::useBaselineJIT() = false;
-            Options::useDFGJIT() = false;
-            Options::useFTLJIT() = false;
-        }
+        Options::useLOLJIT() = false;
         Options::usePollingTraps() = true;
         Options::useGlobalGC() = false;
         // The code names its VM, and an UnlinkedCodeBlock is shared.
@@ -1296,6 +1290,15 @@ void Options::finalize()
 {
     ASSERT(!g_jscConfig.options.allowUnfinalizedAccess);
     g_jscConfig.options.isFinalized = true;
+
+    // Only here, so that it does not matter which of the two options is set first.
+    if (Options::runsCompiledImage())
+        Options::useJSThreadsJIT() = false;
+    if (Options::useJSThreads() && !Options::useJSThreadsJIT()) {
+        Options::useBaselineJIT() = false;
+        Options::useDFGJIT() = false;
+        Options::useFTLJIT() = false;
+    }
 
     // Eight markers do not keep up with sixteen threads. Only a compiled program starts its markers as it needs them.
     // Not in notifyOptionsChanged(), after which the embedder may still turn threads off.
