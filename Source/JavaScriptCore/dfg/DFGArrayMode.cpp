@@ -261,6 +261,10 @@ ArrayMode ArrayMode::refine(
             return ArrayMode(Array::Generic, action());
     }
     
+    // These have no form that stands alone.
+    if (graph.usesThreads() && usesButterfly() && (node->op() == EnumeratorGetByVal || node->op() == EnumeratorNextUpdateIndexAndMode)) [[unlikely]]
+        return ArrayMode(Array::Generic, action());
+
     // If we had exited because of an exotic object behavior or a sparse index, then don't try to specialize.
     if ((!isJSArray() && graph.hasExitSite(node->origin.semantic, ExoticObjectMode)) || graph.hasExitSite(node->origin.semantic, SparseIndex))
         return ArrayMode(Array::Generic, action());

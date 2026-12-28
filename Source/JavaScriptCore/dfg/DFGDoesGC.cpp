@@ -31,6 +31,7 @@
 #include "DFGClobberize.h"
 #include "DFGGraph.h"
 #include "DFGNode.h"
+#include "DFGSharedElements.h"
 
 namespace JSC::DFG {
 
@@ -638,6 +639,9 @@ bool doesGC(Graph& graph, Node* node)
 
     case ExtractFromTuple:
         return false;
+
+    case AccessSharedElements:
+        return SharedElementAccess::of(node).doesAnything();
 
     case PutByValDirect:
     case PutByVal:

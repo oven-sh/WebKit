@@ -1100,7 +1100,7 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
 }
 #endif
 
-static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject* globalObject, CallFrame* callFrame, PropertyAtomic operation, ThreadWait* wait = nullptr)
+static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject* globalObject, ArgList arguments, PropertyAtomic operation, ThreadWait* wait = nullptr)
 {
     auto didSynchronize = makeScopeExit([&] {
         globalObject->vm().didSynchronizeWithOtherThreads();
@@ -1108,13 +1108,13 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
     });
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    AtomicProperty property(globalObject, vm, asObject(callFrame->uncheckedArgument(0)));
+    AtomicProperty property(globalObject, vm, asObject(arguments.at(0)));
     JSObject* object = property.object();
     if (object->type() == ProxyObjectType)
         return throwVMTypeError(globalObject, scope, "Atomics operations cannot be performed on a Proxy"_s);
-    property.setKey(callFrame->argument(1));
+    property.setKey(arguments.at(1));
     RETURN_IF_EXCEPTION(scope, { });
-    JSValue operand = callFrame->argument(2);
+    JSValue operand = arguments.at(2);
 
     switch (operation) {
     case PropertyAtomic::Load: {
@@ -1124,7 +1124,7 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
     }
     case PropertyAtomic::Wait:
     case PropertyAtomic::WaitAsync:
-        RELEASE_AND_RETURN(scope, JSValue::encode(waitOnProperty(globalObject, property, operand, callFrame->argument(3), wait)));
+        RELEASE_AND_RETURN(scope, JSValue::encode(waitOnProperty(globalObject, property, operand, arguments.at(3), wait)));
     case PropertyAtomic::Notify: {
         double count = operand.isUndefined() ? UINT_MAX : operand.toIntegerOrInfinity(globalObject);
         RETURN_IF_EXCEPTION(scope, { });
@@ -1153,7 +1153,7 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
 
     JSValue previous;
     auto modify = [&] {
-        previous = modifyPropertyAtomically(globalObject, vm, property, operation, operand, callFrame->argument(3));
+        previous = modifyPropertyAtomically(globalObject, vm, property, operation, operand, arguments.at(3));
     };
     if (property.needsOtherThreadsStopped()) [[unlikely]]
         vm.group()->runWithOtherThreadsStopped(vm, modify);
@@ -1165,12 +1165,17 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
 
 static EncodedJSValue SYSV_ABI beginWaitOnProperty(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
-    return performPropertyAtomicUnderLock(globalObject, callFrame, PropertyAtomic::Wait, &wait);
+    return performPropertyAtomicUnderLock(globalObject, ArgList(callFrame), PropertyAtomic::Wait, &wait);
 }
 
 JSC_WAITING_FUNCTION EncodedJSValue JSC_HOST_CALL_ATTRIBUTES atomicsWaitOnProperty(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
     JSC_WAIT(beginWaitOnProperty, globalObject, callFrame, nullptr);
+}
+
+EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, const ArgList& arguments, PropertyAtomic operation)
+{
+    return performPropertyAtomicUnderLock(globalObject, arguments, operation);
 }
 
 EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* callFrame, PropertyAtomic operation)
@@ -1179,7 +1184,7 @@ EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* ca
     if (JSValue result = tryAtomicOnSlotWithoutLock(callFrame, operation))
         return JSValue::encode(result);
 #endif
-    return performPropertyAtomicUnderLock(globalObject, callFrame, operation);
+    return performPropertyAtomicUnderLock(globalObject, ArgList(callFrame), operation);
 }
 
 } // namespace JSC

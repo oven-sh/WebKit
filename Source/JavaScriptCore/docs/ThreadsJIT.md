@@ -327,6 +327,18 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 | No structure is proven by its watchpoint | +1.3% | +14% |
 | The last two together | +4.8% | +24% |
 | `usePollingTraps`, the flags and no proven structures | +8.8% | +37% |
+## Arrays and views
+
+`ElementAssembler` has the accesses of [Elements](Threads.md#elements) for all tiers. Right behind Fixup, each node that reads or writes a butterfly's elements or length becomes an
+`AccessSharedElements`, which uses it. So no optimization sees the ordinary nodes, and one that is added upstream needs to know nothing of threads.
+
+- `CheckArray`, `CheckStructure` and `Arrayify` stay in front, for the profiles. The access takes from them only that it has an object, or an array.
+- A lock that is held, a hole, an `ArrayStorage` and elements that may move go to an operation, which locks. Contention is no reason to exit.
+- The other functions of `Array.prototype` stay calls. Spread and `apply()` use the interpreter's C++.
+- A step of an array iterator object is an operation too. `for`-`of` over an array makes no such object.
+
+Views have their ordinary code. A poll counts as changing every view's vector, length and elements. Those of a constant view are folded until its realm first detaches one.
+`Atomics` count as changing everything. In line they exit if the thread has a `lastIndex` of its own to give up.
 
 ## Order
 

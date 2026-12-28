@@ -499,6 +499,7 @@ dfg/DFGPutStackSinkingPhase.cpp
 dfg/DFGRegisteredStructureSet.cpp
 dfg/DFGSSAConversionPhase.cpp
 dfg/DFGSSALoweringPhase.cpp
+dfg/DFGSharedElements.cpp
 dfg/DFGSnippetParams.cpp
 dfg/DFGSpeculativeJIT.cpp @no-unify-when(bundle<=8) @cost:9
 dfg/DFGSpeculativeJIT64.cpp @no-unify-when(bundle<=8) @cost:4
@@ -721,6 +722,7 @@ jit/CallFrameShuffleData.cpp
 jit/CallFrameShuffler.cpp
 jit/CallFrameShuffler64.cpp
 jit/ExecutableAllocationFuzz.cpp
+jit/ElementAssembler.cpp
 jit/ExecutableAllocator.cpp
 jit/ExecutableMemoryHandle.cpp
 jit/GCAwareJITStubRoutine.cpp

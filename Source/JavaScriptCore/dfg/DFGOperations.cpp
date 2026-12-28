@@ -3449,6 +3449,7 @@ JSC_DEFINE_JIT_OPERATION(operationEnsureInt32, Butterfly*, (VM* vmPointer, JSCel
     if (!cell->isObject())
         OPERATION_RETURN(scope, nullptr);
 
+    CellLocker threadLocker { cell };
     auto* result = reinterpret_cast<Butterfly*>(asObject(cell)->tryMakeWritableInt32(vm).data());
     ASSERT((!isCopyOnWrite(asObject(cell)->indexingMode()) && hasInt32(cell->indexingMode())) || !result);
     OPERATION_RETURN(scope, result);
@@ -3465,6 +3466,7 @@ JSC_DEFINE_JIT_OPERATION(operationEnsureDouble, Butterfly*, (VM* vmPointer, JSCe
         OPERATION_RETURN(scope, nullptr);
 
     ASSERT(Options::allowDoubleShape());
+    CellLocker threadLocker { cell };
     auto* result = reinterpret_cast<Butterfly*>(asObject(cell)->tryMakeWritableDouble(vm).data());
     ASSERT((!isCopyOnWrite(asObject(cell)->indexingMode()) && hasDouble(cell->indexingMode())) || !result);
     OPERATION_RETURN(scope, result);
@@ -3480,6 +3482,7 @@ JSC_DEFINE_JIT_OPERATION(operationEnsureContiguous, Butterfly*, (VM* vmPointer, 
     if (!cell->isObject())
         OPERATION_RETURN(scope, nullptr);
     
+    CellLocker threadLocker { cell };
     auto* result = reinterpret_cast<Butterfly*>(asObject(cell)->tryMakeWritableContiguous(vm).data());
     ASSERT((!isCopyOnWrite(asObject(cell)->indexingMode()) && hasContiguous(cell->indexingMode())) || !result);
     OPERATION_RETURN(scope, result);
@@ -3495,6 +3498,7 @@ JSC_DEFINE_JIT_OPERATION(operationEnsureArrayStorage, Butterfly*, (VM* vmPointer
     if (!cell->isObject())
         OPERATION_RETURN(scope, nullptr);
 
+    CellLocker threadLocker { cell };
     auto* result = reinterpret_cast<Butterfly*>(asObject(cell)->ensureArrayStorage(vm));
     ASSERT((!isCopyOnWrite(asObject(cell)->indexingMode()) && hasAnyArrayStorage(cell->indexingMode())) || !result);
     OPERATION_RETURN(scope, result);
@@ -6079,19 +6083,14 @@ JSC_DEFINE_JIT_OPERATION(operationCreateImmutableButterfly, JSCell*, (JSGlobalOb
     OPERATION_RETURN(scope, nullptr);
 }
 
-JSC_DEFINE_JIT_OPERATION(operationSpreadGeneric, JSCell*, (JSGlobalObject* globalObject, JSCell* iterable))
+static ALWAYS_INLINE JSCell* spreadGenericImpl(JSGlobalObject* globalObject, VM& vm, JSCell* iterable)
 {
-    assumeThreadsEnabledIs<false>();
-    VM& vm = globalObject->vm();
-    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
-    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
-
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto* result = CommonSlowPaths::trySpreadFast(globalObject, iterable);
-    OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+    RETURN_IF_EXCEPTION(scope, nullptr);
     if (result)
-        OPERATION_RETURN(scope, result);
+        return result;
 
     // FIXME: we can probably make this path faster by having our caller JS code call directly into
     // the iteration protocol builtin: https://bugs.webkit.org/show_bug.cgi?id=164520
@@ -6106,11 +6105,33 @@ JSC_DEFINE_JIT_OPERATION(operationSpreadGeneric, JSCell*, (JSGlobalObject* globa
             JSValue::encode(iterable),
         });
         JSValue arrayResult = call(globalObject, iterationFunction, callData, jsNull(), ArgList { arguments.data(), arguments.size() });
-        OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+        RETURN_IF_EXCEPTION(scope, nullptr);
         array = uncheckedDowncast<JSArray>(arrayResult);
     }
 
-    OPERATION_RETURN(scope, JSCellButterfly::createFromArray(globalObject, vm, array));
+    RELEASE_AND_RETURN(scope, JSCellButterfly::createFromArray(globalObject, vm, array));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationSpreadGeneric, JSCell*, (JSGlobalObject* globalObject, JSCell* iterable))
+{
+    assumeThreadsEnabledIs<false>();
+    VM& vm = globalObject->vm();
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    OPERATION_RETURN(scope, spreadGenericImpl(globalObject, vm, iterable));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationSpreadWithThreads, JSCell*, (JSGlobalObject* globalObject, JSCell* iterable))
+{
+    assumeThreadsEnabledIs<true>();
+    VM& vm = globalObject->vm();
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    OPERATION_RETURN(scope, spreadGenericImpl(globalObject, vm, iterable));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationSpreadSet, JSCell*, (JSGlobalObject* globalObject, JSCell* cell))

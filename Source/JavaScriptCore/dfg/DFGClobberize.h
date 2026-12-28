@@ -32,6 +32,7 @@
 #include "DFGHeapLocation.h"
 #include "DFGLazyNode.h"
 #include "DFGPureValue.h"
+#include "DFGSharedElements.h"
 #include "DOMJITCallDOMGetterSnippet.h"
 #include "DOMJITSignature.h"
 #include "InlineCallFrame.h"
@@ -659,6 +660,12 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case CheckTraps:
         read(InternalState);
         write(InternalState);
+        if (graph.usesThreads()) [[unlikely]] {
+            // Other threads detach and resize buffers here, and a loop has to see what they write.
+            write(MiscFields);
+            write(TypedArrayProperties);
+            write(Watchpoint_fire);
+        }
         return;
 
     case InvalidationPoint:
@@ -764,6 +771,26 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case MatchStructure:
         read(JSCell_structureID);
         return;
+
+    case AccessSharedElements: {
+        auto access = SharedElementAccess::of(node);
+        if (access.doesAnything()) {
+            clobberTop();
+            return;
+        }
+        read(JSCell_indexingType);
+        read(JSCell_structureID);
+        read(JSObject_butterfly);
+        read(Butterfly_publicLength);
+        for (auto elements : { IndexedInt32Properties, IndexedDoubleProperties, IndexedContiguousProperties, IndexedArrayStorageProperties }) {
+            read(elements);
+            if (access.hasValue())
+                write(elements);
+        }
+        // A read stays in its loop, to see what other threads write.
+        write(SideState);
+        return;
+    }
 
     case ArraySlice:
         read(MiscFields);
@@ -1002,7 +1029,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case AtomicsXor: {
         unsigned numExtraArgs = numExtraAtomicsArgs(node->op());
         Edge storageEdge = graph.child(node, 2 + numExtraArgs);
-        if (!storageEdge) {
+        // With threads it orders every access of the heap.
+        if (!storageEdge || graph.usesThreads()) {
             clobberTop();
             return;
         }
