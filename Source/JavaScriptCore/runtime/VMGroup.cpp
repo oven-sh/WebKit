@@ -23,6 +23,7 @@
 #include "ThreadCarrier.h"
 #include "ThreadMemory.h"
 #include "ThreadScheduler.h"
+#include "VMRelativeAddress.h"
 #include <wtf/NumberOfCores.h>
 #include <wtf/ParkingLot.h>
 #include <wtf/Scope.h>
@@ -75,6 +76,8 @@ VM* VMGroup::exchangeCurrentVM(VM* vm)
 {
     AOT::Ownership::forgetWordsOfThread();
     s_rootOfCurrentVM = vm ? &vm->rootVM() : nullptr;
+    if (threadsUseJIT())
+        CurrentVMSlot::set(vm);
     return std::exchange(s_currentVM, vm);
 }
 

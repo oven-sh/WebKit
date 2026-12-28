@@ -279,7 +279,7 @@ void linkPolymorphicCall(VM& vm, JSCell* owner, CallFrame* callFrame, CallLinkIn
 
     MacroAssemblerCodeRef<JITStubRoutinePtrTag> code;
 #if ENABLE(JIT)
-    if (vm.usesOwnThunks()) {
+    if (mayCompileJavaScript()) {
         CommonJITThunkID jitThunk = CommonJITThunkID::PolymorphicThunkForClosure;
         if (notUsingCounting)
             jitThunk = isClosureCall ? CommonJITThunkID::PolymorphicTopTierThunkForClosure : CommonJITThunkID::PolymorphicTopTierThunk;

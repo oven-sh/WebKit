@@ -214,6 +214,7 @@ public:
 
     static constexpr ptrdiff_t offsetOfNumParameters() { return OBJECT_OFFSETOF(CodeBlock, m_numParameters); }
     static constexpr ptrdiff_t offsetOfVM() { return OBJECT_OFFSETOF(CodeBlock, m_vm); }
+    static constexpr ptrdiff_t offsetOfRareData() { return OBJECT_OFFSETOF(CodeBlock, m_rareData); }
 
     CodeBlock* alternative() const { return static_cast<CodeBlock*>(m_alternative.get()); }
     void setAlternative(VM&, CodeBlock*);
@@ -307,6 +308,7 @@ public:
     
 #if ENABLE(JIT)
     RefPtr<BaselineJITCode> sharedBaselineCode();
+    void shareBaselineCode(BaselineJITCode&);
     void setupWithUnlinkedBaselineCode(Ref<BaselineJITCode>);
 
     static constexpr ptrdiff_t offsetOfJITData() { return OBJECT_OFFSETOF(CodeBlock, m_jitData); }
@@ -953,7 +955,9 @@ public:
         WriteBarrier<JSCellButterfly> m_copiesOfThreads;
         WriteBarrier<CodeBlock> m_originalOfCopy;
         // With threads, these take the place of what the executable and the UnlinkedCodeBlock have.
-        WriteBarrier<CodeBlock> m_optimizedReplacement;
+        WriteBarrier<CodeBlock> m_compiledVersion; // Null in the interpreter, then this CodeBlock or its optimized replacement.
+        CodePtr<JSEntryPtrTag> m_entry;
+        CodePtr<JSEntryPtrTag> m_entryWithArityCheck;
         BaselineExecutionCounter m_llintExecuteCounter;
     };
 

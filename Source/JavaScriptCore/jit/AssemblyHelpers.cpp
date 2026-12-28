@@ -796,12 +796,12 @@ AssemblyHelpers::JumpList AssemblyHelpers::hasMegamorphicProperty(VM& vm, GPRReg
     return slowCases;
 }
 
-AssemblyHelpers::JumpList AssemblyHelpers::loadCacheableIdentifierImpl(GPRReg propertyGPR, GPRReg destGPR, bool propertyIsString, bool propertyIsSymbol, bool canBeRope)
+AssemblyHelpers::JumpList AssemblyHelpers::loadCacheableIdentifierImpl(GPRReg propertyGPR, GPRReg destGPR, bool propertyIsString, bool propertyIsSymbol, bool canBeRope, bool withThreads)
 {
     JumpList slowCases;
     if (propertyIsString) {
         loadPtr(Address(propertyGPR, JSString::offsetOfValue()), destGPR);
-        slowCases.append(branchIfNotAtomStringImpl(propertyGPR, destGPR, canBeRope));
+        slowCases.append(branchIfNotAtomStringImpl(propertyGPR, destGPR, canBeRope, withThreads));
     } else if (propertyIsSymbol)
         loadPtr(Address(propertyGPR, Symbol::offsetOfSymbolImpl()), destGPR);
     else {
@@ -813,7 +813,7 @@ AssemblyHelpers::JumpList AssemblyHelpers::loadCacheableIdentifierImpl(GPRReg pr
 
         isString.link(this);
         loadPtr(Address(propertyGPR, JSString::offsetOfValue()), destGPR);
-        slowCases.append(branchIfNotAtomStringImpl(propertyGPR, destGPR, canBeRope));
+        slowCases.append(branchIfNotAtomStringImpl(propertyGPR, destGPR, canBeRope, withThreads));
 
         done.link(this);
     }
@@ -980,8 +980,11 @@ void AssemblyHelpers::emitAllocateWithNonNullAllocator(GPRReg resultGPR, const J
     Jump zeroPath;
     Jump done;
 
-    if (allocator.isConstant())
+    if (allocator.isConstant()) {
+        // Those of the subspaces that every heap has are inside the VM.
+        RELEASE_ASSERT(!emitsSharedCode() || isRelativeToVM(allocator.allocator().localAllocator()));
         move(TrustedImmPtr(allocator.allocator().localAllocator()), allocatorGPR);
+    }
 
 #if CPU(ARM64)
     auto dataTempRegister = getCachedDataTempRegisterIDAndInvalidate();

@@ -477,7 +477,8 @@ void ScriptExecutable::createCodeBlock(VM& vm, JSFunction* function, JSScope* sc
 
     bool installedUnlinkedBaselineCode = false;
 #if ENABLE(JIT)
-    if (RefPtr<BaselineJITCode> baselineRef = codeBlock->sharedBaselineCode()) {
+    // With threads the executable has to get the entry points of the interpreter.
+    if (RefPtr<BaselineJITCode> baselineRef = threadsEnabled() ? nullptr : codeBlock->sharedBaselineCode()) {
         codeBlock->setupWithUnlinkedBaselineCode(baselineRef.releaseNonNull());
         installedUnlinkedBaselineCode = true;
     }

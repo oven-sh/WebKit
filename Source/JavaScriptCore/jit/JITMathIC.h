@@ -79,7 +79,7 @@ public:
         // and for its own math ICs. Those, and DFG and FTL binary ICs, keep waiting so that the
         // first execution records the types and specializes on them.
         bool generateSnippetBeforeFirstExecution = jitType == JITType::BaselineJIT && std::is_same_v<ArithProfileType, BinaryArithProfile>;
-        if (!generateSnippetBeforeFirstExecution && m_arithProfile && m_arithProfile->isObservedTypeEmpty()) {
+        if (!generateSnippetBeforeFirstExecution && !jit.emitsSharedCode() && m_arithProfile && m_arithProfile->isObservedTypeEmpty()) {
             state.slowPathJumps.append(jit.patchableJump());
             size_t inlineSize = jit.m_assembler.buffer().codeSize() - startSize;
             ASSERT_UNUSED(inlineSize, static_cast<ptrdiff_t>(inlineSize) <= MacroAssembler::patchableJumpSize());
@@ -90,7 +90,8 @@ public:
             return true;
         }
 
-        JITMathICInlineResult result = m_generator.generateInline(jit, state, m_arithProfile);
+        // Code that other threads run cannot be patched.
+        JITMathICInlineResult result = jit.emitsSharedCode() ? JITMathICInlineResult::GenerateFullSnippet : m_generator.generateInline(jit, state, m_arithProfile);
 
         switch (result) {
         case JITMathICInlineResult::GeneratedFastPath: {
