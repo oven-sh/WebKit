@@ -86,6 +86,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "PropertyNameInlines.h"
 #include "RegExpObjectInlines.h"
 #include "RepatchInlines.h"
+#include "RepatchWithThreads.h"
 #include "ShadowChicken.h"
 #include "SuperSampler.h"
 #include "ThreadCarrier.h"
@@ -106,7 +107,7 @@ ALWAYS_INLINE ICSlowPathCallFrameTracer::ICSlowPathCallFrameTracer(VM& vm, CallF
     : m_vm(vm)
 #endif
 {
-    assumeThreadsEnabledIs<false>(); // Only the JIT tiers have a PropertyInlineCache.
+    assumeThreadsEnabledIs<false>(); // See slowOperationWithThreads().
     UNUSED_PARAM(vm);
     UNUSED_PARAM(callFrame);
     ASSERT(callFrame);
@@ -1802,6 +1803,18 @@ static void directPutByVal(JSGlobalObject* globalObject, JSObject* baseObject, J
     scope.release();
     PutPropertySlot slot(baseObject, ecmaMode.isStrict());
     CommonSlowPaths::putDirectWithReify(vm, globalObject, baseObject, property, value, slot);
+}
+
+void putByValWithThreads(JSGlobalObject* globalObject, JSValue base, JSValue key, JSValue value, ArrayProfile* profile, ECMAMode ecmaMode, bool isDirect)
+{
+    assumeThreadsEnabledIs<true>();
+    if (!isDirect)
+        return putByVal(globalObject, base, key, value, profile, ecmaMode);
+
+    RELEASE_ASSERT(base.isObject());
+    // The profile is filled in from the butterfly.
+    CellLocker locker { profile && key.isNumber() ? base.asCell() : nullptr };
+    directPutByVal(globalObject, asObject(base), key, value, profile, ecmaMode);
 }
 
 enum class OptimizationResult {
@@ -3605,6 +3618,13 @@ JSC_DEFINE_JIT_OPERATION(operationIteratorNextFastString, UGPRPair, (JSGlobalObj
 
 #endif
 
+ALWAYS_INLINE static bool isBelowLengthOfContiguousArray(JSObject* array, uint32_t index)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return index < array->getArrayLength() && !array->elementsMayMove();
+    return index < array->butterfly()->publicLength();
+}
+
 ALWAYS_INLINE static JSValue getByVal(JSGlobalObject* globalObject, CallFrame* callFrame, ArrayProfile* arrayProfile, JSValue baseValue, JSValue subscript)
 {
     UNUSED_PARAM(callFrame);
@@ -3633,7 +3653,7 @@ ALWAYS_INLINE static JSValue getByVal(JSGlobalObject* globalObject, CallFrame* c
                 return result;
 
             if (object->indexingType() == ArrayWithContiguous
-                && static_cast<uint32_t>(i) < object->butterfly()->publicLength()) {
+                && isBelowLengthOfContiguousArray(object, i)) {
                 // FIXME: expand this to ArrayStorage, Int32, and maybe Double:
                 // https://bugs.webkit.org/show_bug.cgi?id=182940
                 auto* globalObject = object->realm();
@@ -3777,7 +3797,7 @@ ALWAYS_INLINE static JSValue getByValWithThis(JSGlobalObject* globalObject, Call
             bool skipMarkingOutOfBounds = false;
 
             if (object->indexingType() == ArrayWithContiguous
-                && static_cast<uint32_t>(i) < object->butterfly()->publicLength()) {
+                && isBelowLengthOfContiguousArray(object, i)) {
                 // FIXME: expand this to ArrayStorage, Int32, and maybe Double:
                 // https://bugs.webkit.org/show_bug.cgi?id=182940
                 auto* globalObject = object->realm();
@@ -3931,9 +3951,17 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValMegamorphicGeneric, EncodedJSValue, (J
     OPERATION_RETURN(scope, JSValue::encode(getByValMegamorphic(globalObject, vm, callFrame, nullptr, nullptr, baseValue, baseValue, JSValue::decode(encodedSubscript), GetByKind::ByVal)));
 }
 
+NEVER_INLINE JSValue getByValWithThreads(JSGlobalObject* globalObject, JSValue base, JSValue receiver, JSValue key, ArrayProfile* profile)
+{
+    assumeThreadsEnabledIs<true>();
+    CallFrame* callFrame = globalObject->vm().topCallFrame;
+    if (receiver == base)
+        return getByVal(globalObject, callFrame, profile, base, key);
+    return getByValWithThis(globalObject, callFrame, profile, base, key, receiver);
+}
+
 JSC_DEFINE_JIT_OPERATION(operationGetByValGeneric, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue encodedBase, EncodedJSValue encodedSubscript))
 {
-    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -3941,6 +3969,9 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValGeneric, EncodedJSValue, (JSGlobalObje
 
     JSValue baseValue = JSValue::decode(encodedBase);
     JSValue subscript = JSValue::decode(encodedSubscript);
+
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(getByValWithThreads(globalObject, baseValue, baseValue, subscript, nullptr)));
 
     JSValue result = getByVal(globalObject, callFrame, nullptr, baseValue, subscript);
 
@@ -4427,9 +4458,10 @@ JSC_DEFINE_JIT_OPERATION(operationDeleteByIdStrictGeneric, size_t, (JSGlobalObje
     OPERATION_RETURN(scope, deleteById(globalObject, vm, slot, JSValue::decode(encodedBase), identifier, ECMAMode::strict()));
 }
 
+template<bool withThreads = false>
 static bool deleteByVal(JSGlobalObject* globalObject, VM& vm, DeletePropertySlot& slot, JSValue base, JSValue key, ECMAMode ecmaMode)
 {
-    assumeThreadsEnabledIs<false>();
+    assumeThreadsEnabledIs<withThreads>();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSObject* baseObj = base.toObject(globalObject);
@@ -4450,6 +4482,12 @@ static bool deleteByVal(JSGlobalObject* globalObject, VM& vm, DeletePropertySlot
     if (!couldDelete && ecmaMode.isStrict())
         throwTypeError(globalObject, scope, UnableToDeletePropertyError);
     return couldDelete;
+}
+
+NEVER_INLINE bool deleteByValWithThreads(JSGlobalObject* globalObject, JSValue base, JSValue key, ECMAMode ecmaMode)
+{
+    DeletePropertySlot slot;
+    return deleteByVal<true>(globalObject, globalObject->vm(), slot, base, key, ecmaMode);
 }
 
 static ALWAYS_INLINE size_t deleteByValOptimize(JSGlobalObject* globalObject, VM& vm, CallFrame* callFrame, JSValue baseValue, JSValue subscript, PropertyInlineCache* propertyCache, ECMAMode ecmaMode)
@@ -4545,6 +4583,8 @@ JSC_DEFINE_JIT_OPERATION(operationDeleteByValSloppyGeneric, size_t, (JSGlobalObj
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, deleteByValWithThreads(globalObject, JSValue::decode(encodedBase), JSValue::decode(encodedSubscript), ECMAMode::sloppy()));
     DeletePropertySlot slot;
     OPERATION_RETURN(scope, deleteByVal(globalObject, vm, slot, JSValue::decode(encodedBase), JSValue::decode(encodedSubscript), ECMAMode::sloppy()));
 }
@@ -4555,6 +4595,8 @@ JSC_DEFINE_JIT_OPERATION(operationDeleteByValStrictGeneric, size_t, (JSGlobalObj
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, deleteByValWithThreads(globalObject, JSValue::decode(encodedBase), JSValue::decode(encodedSubscript), ECMAMode::strict()));
     DeletePropertySlot slot;
     OPERATION_RETURN(scope, deleteByVal(globalObject, vm, slot, JSValue::decode(encodedBase), JSValue::decode(encodedSubscript), ECMAMode::strict()));
 }

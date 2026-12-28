@@ -32,6 +32,7 @@
 #include "DFGJITCode.h"
 #include "InlineCacheCompiler.h"
 #include "Repatch.h"
+#include "RepatchWithThreads.h"
 
 namespace JSC {
 
@@ -624,6 +625,9 @@ ALWAYS_INLINE void PropertyInlineCache::setCacheType(const ConcurrentJSLockerBas
 
 NODELETE static CodePtr<OperationPtrTag> slowOperationFromUnlinkedPropertyInlineCache(const UnlinkedPropertyInlineCache& unlinkedPropertyCache)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return slowOperationWithThreads(unlinkedPropertyCache.accessType).retagged<OperationPtrTag>();
+
     switch (unlinkedPropertyCache.accessType) {
     case AccessType::DeleteByValStrict:
         return operationDeleteByValStrictOptimize;
