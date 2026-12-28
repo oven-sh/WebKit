@@ -72,13 +72,13 @@ public:
     // scope, and a scope extension of the global object is one: a bare call whose callee is found on the scope's object
     // gets that object as `this`. Code without the taint passes undefined, so the CodeCache keeps the two kinds apart.
     // The key that a bytecode payload stores does not have the bit (CachedSourceCodeKey).
-    // It is the top bit, which no other field reaches: the highest of them, the CodeGenerationMode set, starts at bit 6.
+    // It is the top bit, which no other field reaches.
     static constexpr unsigned taintedByWithScope = 1u << 31;
-    static_assert(6 + 8 * sizeof(OptionSet<CodeGenerationMode>::StorageType) <= 31, "The CodeGenerationMode set must end below taintedByWithScope");
     bool isTaintedByWithScope() const { return m_flags & taintedByWithScope; }
 
 private:
-    static constexpr unsigned countsCoverageFlag = 1 << (6 + 8 * sizeof(CodeGenerationMode));
+    static constexpr unsigned countsCoverageFlag = 1u << 30;
+    static_assert(6 + 8 * sizeof(OptionSet<CodeGenerationMode>::StorageType) <= 30, "The CodeGenerationMode set, which starts at bit 6, must end below countsCoverageFlag");
 
     unsigned m_flags { 0 };
 };

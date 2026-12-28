@@ -37,6 +37,12 @@ for (const marked of [`@1 1; @1 ; @1 `, `@1 1; @1 { @1 }`, `@1 1; @1 @!1 if (fal
     shouldBe($vm.evaluateWithCoverage(source, places, expected.length), (0, eval)(source), marked);
 }
 
+// An early error.
+for (const loop of [`for (@0 eval in {});`, `for (@0 eval of []);`, `for (@0 (@0 eval) in {});`]) {
+    const inputs = [loop, `"use strict"; ${loop}`].map(parse).map(({ source, places, expected }) => [source, places, expected.length]);
+    shouldBe(call($vm.evaluateWithCoverage, inputs), [undefined, "threw SyntaxError: Cannot modify 'eval' in strict mode."], loop);
+}
+
 // A program that could run without code.
 {
     let caller;

@@ -1691,8 +1691,9 @@ ExpressionNode* ASTBuilder::makeAssignNode(const JSTokenLocation& location, Expr
     DotAccessorNode* dot = static_cast<DotAccessorNode*>(loc);
 
     if (op == Operator::Equal) {
-        if (expr->isBaseFuncExprNode()) {
-            auto metadata = static_cast<BaseFuncExprNode*>(expr)->metadata();
+        auto* value = m_coverageCounters ? expr->withoutCounters() : expr;
+        if (value->isBaseFuncExprNode()) {
+            auto metadata = static_cast<BaseFuncExprNode*>(value)->metadata();
             SUPPRESS_UNCOUNTED_ARG metadata->setInferredName(dot->ident());
         }
         return new (m_parserArena) AssignDotNode(location, dot->base(), dot->ident(), dot->type(), expr, exprHasAssignments, dot->divot(), start, end);

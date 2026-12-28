@@ -1812,6 +1812,8 @@ enumerationLoop:
         next();
     }
 
+    if (decls)
+        decls = context.keepReference(decls);
     failIfTrueIfStrict(decls && context.isResolve(decls) && isEvalOrArguments(m_parserState.lastIdentifier), "Cannot modify '", m_parserState.lastIdentifier, "' in strict mode");
 
     // While for-in uses Expression, for-of / for-await-of use AssignmentExpression.
@@ -1840,7 +1842,6 @@ enumerationLoop:
         return context.createForInLoop(location, pattern, expr, statement, declLocation, declsStart, inLocation, exprEnd, WTF::move(lexicalVariables));
     }
 
-    decls = context.keepReference(decls);
     semanticFailIfFalse(isSimpleAssignmentTarget(context, decls), "Left side of assignment is not a reference");
 
     VariableEnvironment lexicalVariables = popLexicalScopeIfNecessary();
