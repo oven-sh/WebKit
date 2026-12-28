@@ -22423,7 +22423,9 @@ static void letThroughNullishThatBodyAsksFor(TypeArena& types, ParameterOfGuard&
 
 static_assert(opcodesWhere([](Opcode opcode) { return inputPassThroughOpcodes.contains(opcode) && (operationsThatOpenGuesses.contains(opcode) || opcode == Opcode::NewObject) && opcode != Opcode::RequireObjectCoercible; }).isEmpty());
 
-static uint32_t countOperationsThatLookAtValuesNamed(const Program& program, const BodyIndex& index, Vector<bool, 256>& namesParameter)
+enum class CountOfLooks : bool { UntilGuardPays, Whole };
+
+static uint32_t countOperationsThatLookAtValuesNamed(const Program& program, const BodyIndex& index, Vector<bool, 256>& namesParameter, CountOfLooks count = CountOfLooks::UntilGuardPays)
 {
     constexpr uint64_t moreUsesThanBodyHolds = 1ull << 32;
     uint64_t usesStillToMeet = 0;
@@ -22442,7 +22444,7 @@ static uint32_t countOperationsThatLookAtValuesNamed(const Program& program, con
 
     uint32_t numberThatLook = 0;
     for (uint32_t number = 0; number < index.numberOfBlocks(); ++number) {
-        if (!usesStillToMeet || static_cast<uint64_t>(numberThatLook) * mostOperationsOfBodyForOneThatLeans >= index.numberOfValues())
+        if (!usesStillToMeet || (count == CountOfLooks::UntilGuardPays && static_cast<uint64_t>(numberThatLook) * mostOperationsOfBodyForOneThatLeans >= index.numberOfValues()))
             return numberThatLook;
         if (!index.isReachable(BlockID(number)))
             continue;
@@ -22513,14 +22515,14 @@ static uint32_t countOperationsThatLookAtValuesNamed(const Program& program, con
     return numberThatLook;
 }
 
-static uint32_t countOperationsThatLookAtParameters(Walker& walker, std::span<const ParameterOfGuard> parameters)
+static uint32_t countOperationsThatLookAtParameters(Walker& walker, std::span<const ParameterOfGuard> parameters, CountOfLooks count = CountOfLooks::UntilGuardPays)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     Vector<bool, 256> namesParameter;
     namesParameter.fill(false, index.numberOfValues());
     for (const ParameterOfGuard& parameter : parameters)
         namesParameter[parameter.entryParameter] = true;
-    return countOperationsThatLookAtValuesNamed(walker.program(), index, namesParameter);
+    return countOperationsThatLookAtValuesNamed(walker.program(), index, namesParameter, count);
 }
 
 static bool isCalledByValueInLoops(const Walker& walker, FunctionID id)
@@ -22948,6 +22950,22 @@ Vector<TypeID, 8> typesBehindParameterGuard(Walker& walker, FunctionID id, bool 
     return typesBehindGuard;
 }
 
+// Some `new` must be seen to enter it. Otherwise only classes below may do so, and all of them fail the guard.
+static bool guardsNewTargetWithoutLoopInSight(const Walker& walker, FunctionID constructor)
+{
+    const LinkTables& held = walker.facts().held();
+    if (!slowBodyMayConstructUnseenClasses(walker.program(), walker.facts(), constructor) || walker.facts().runsAtMostOnce(constructor) || constructor.index() >= held.functions.size())
+        return false;
+    // The guard lets one class pass. The super() of any other would leave its copy of this body on a rare path.
+    if (walker.program().layoutsExpectedBelow(walker.program().at(constructor).constructedClass).size() > 1)
+        return false;
+    std::span<const LinkedParameter> parameters = held.parametersOf(constructor);
+    std::optional<unsigned> newTarget = walker.program().at(constructor).newTargetParameterIndex();
+    return newTarget && *newTarget < parameters.size() && !walker.types().isUninformative(parameters[*newTarget].proven);
+}
+
+static Vector<TypeID, 8> typesAfterGuardIfItPays(Walker&, FunctionID, bool hasGuard, bool makesOwnClassInIterations, Vector<ParameterOfGuard, 8>, const Vector<TypeID, 8>& typesInFrontOfGuard);
+
 static Vector<TypeID, 8> typesAfterGuardByUses(Walker& walker, FunctionID id, bool hasGuard)
 {
     if (!walker.has(Mechanism::ParameterGuards) || !mayHaveParameterGuard(walker, id))
@@ -22962,7 +22980,7 @@ static Vector<TypeID, 8> typesAfterGuardByUses(Walker& walker, FunctionID id, bo
         return { };
     uint32_t firstPositionalParameter = function.firstParameterIndex();
     uint32_t endOfPositionalParameters = firstPositionalParameter + function.numberOfPositionalParameters();
-    bool makesOwnClass = function.kind == FunctionKind::BaseConstructor && function.constructedClass && link.constructorsCalledInLoops.get(id.index()) && walker.plan().isInUse(function.constructedClass);
+    bool makesOwnClass = function.kind == FunctionKind::BaseConstructor && function.constructedClass && (link.constructorsCalledInLoops.get(id.index()) || guardsNewTargetWithoutLoopInSight(walker, id)) && walker.plan().isInUse(function.constructedClass);
     bool makesOwnClassInIterations = makesOwnClass && link.constructorsCalledInNestedIterations.get(id.index());
     auto isTested = [&](uint32_t index) {
         EntryParameter kind = function.entryParameterKind(index);
@@ -23098,6 +23116,26 @@ static Vector<TypeID, 8> typesAfterGuardByUses(Walker& walker, FunctionID id, bo
         }
         parameters.shrink(kept);
     }
+    size_t placeOfNewTarget = parameters.findIf([&](const ParameterOfGuard& parameter) { return function.entryParameterKind(parameter.entryParameter) == EntryParameter::NewTarget; });
+    if (placeOfNewTarget == notFound || link.constructorsCalledInLoops.get(id.index()))
+        return typesAfterGuardIfItPays(walker, id, hasGuard, makesOwnClassInIterations, WTF::move(parameters), typesInFrontOfGuard);
+
+    // Without a loop in sight new.target must not cost the guard that the other parameters get by themselves. A class below that fails on it loses their types too.
+    const ParameterOfGuard& newTarget = parameters[placeOfNewTarget];
+    Vector<ParameterOfGuard, 8> others = parameters;
+    others.removeAt(placeOfNewTarget);
+    Vector<TypeID, 8> ofOthers = typesAfterGuardIfItPays(walker, id, hasGuard, false, others, typesInFrontOfGuard);
+    if (!ofOthers.isEmpty() && countOperationsThatLookAtParameters(walker, others.span(), CountOfLooks::Whole) > countOperationsThatLookAtParameters(walker, singleElementSpan(newTarget), CountOfLooks::Whole))
+        return ofOthers;
+    Vector<TypeID, 8> ofAll = typesAfterGuardIfItPays(walker, id, hasGuard, false, parameters, typesInFrontOfGuard);
+    return !ofAll.isEmpty() && ofAll[newTarget.entryParameter] ? ofAll : ofOthers;
+}
+
+static Vector<TypeID, 8> typesAfterGuardIfItPays(Walker& walker, FunctionID id, bool hasGuard, bool makesOwnClassInIterations, Vector<ParameterOfGuard, 8> parameters, const Vector<TypeID, 8>& typesInFrontOfGuard)
+{
+    TypeArena& types = walker.types();
+    const Function& function = walker.program().at(id);
+    uint32_t numberOfEntryParameters = function.numberOfEntryParameters();
     if (parameters.isEmpty())
         return { };
     Walker::ChoiceOfCost guardIsDrawn = walker.drawChoice(DrawnFor::ParameterGuard, id.index(), 0);
@@ -23269,7 +23307,7 @@ static void explainClosedCall(Walker& walker, const BodyValue& operation, PrintS
     Type provenType = types.at(provenObjects ? provenObjects : TypeID(TypeTable::anything));
     bool objectsAreProven = provenObjects && !provenType.hasUnboundedUnknown() && provenType.isJavaScriptValue() && provenType.hasObjects() && !provenType.primitives;
     ASCIILiteral whereItStands = walker.isInLoop() ? "in a loop"_s : "outside of loops"_s;
-    if (walker.unit().role == CodeRole::SlowBody)
+    if (walker.unit().role == CodeRole::SlowBody && !walker.has(Mechanism::TypedOperations))
         stage = "slow version"_s;
     else if (!walker.opensGuesses())
         stage = "closed arm of a guess"_s;
@@ -23414,7 +23452,7 @@ void explainClosedAccess(Walker& walker, const BodyValue& operation, PrintStream
             return input == receiver ? typeOfReceiver : provenTypeOfInputForGuesses(walker, input);
         };
     };
-    if (walker.unit().role == CodeRole::SlowBody)
+    if (walker.unit().role == CodeRole::SlowBody && !walker.has(Mechanism::TypedOperations))
         stage = "slow version"_s;
     else if (!walker.opensGuesses())
         stage = "closed arm of a guess"_s;

@@ -1,0 +1,190 @@
+# The guard has the body compiled twice. AtLimit has 64 values, PastLimit has 65.
+# class AtLimit { constructor(unused) { this.f0 = 0; ..; this.f28 = 28; } }
+# class PastLimit { constructor() { this.f0 = 0; ..; this.f29 = 29; } }
+# sink(() => new AtLimit(), () => new PastLimit());
+# RUN: walk f1:Body f2:Body mechanisms=all
+# CHECK-LABEL: code f1:Body
+# CHECK-NOT: GetConstructPrototype
+# CHECK: NewObject layout=L0
+# CHECK-LABEL: code f2:Body
+# CHECK: GetConstructPrototype
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 kind=Instance name="AtLimit" module=m0 constructor=f1 fields=[{key="f0" declared={type=anything} flags=[IsRequired]}, {key="f1" declared={type=anything} flags=[IsRequired]}, {key="f2" declared={type=anything} flags=[IsRequired]}, {key="f3" declared={type=anything} flags=[IsRequired]}, {key="f4" declared={type=anything} flags=[IsRequired]}, {key="f5" declared={type=anything} flags=[IsRequired]}, {key="f6" declared={type=anything} flags=[IsRequired]}, {key="f7" declared={type=anything} flags=[IsRequired]}, {key="f8" declared={type=anything} flags=[IsRequired]}, {key="f9" declared={type=anything} flags=[IsRequired]}, {key="f10" declared={type=anything} flags=[IsRequired]}, {key="f11" declared={type=anything} flags=[IsRequired]}, {key="f12" declared={type=anything} flags=[IsRequired]}, {key="f13" declared={type=anything} flags=[IsRequired]}, {key="f14" declared={type=anything} flags=[IsRequired]}, {key="f15" declared={type=anything} flags=[IsRequired]}, {key="f16" declared={type=anything} flags=[IsRequired]}, {key="f17" declared={type=anything} flags=[IsRequired]}, {key="f18" declared={type=anything} flags=[IsRequired]}, {key="f19" declared={type=anything} flags=[IsRequired]}, {key="f20" declared={type=anything} flags=[IsRequired]}, {key="f21" declared={type=anything} flags=[IsRequired]}, {key="f22" declared={type=anything} flags=[IsRequired]}, {key="f23" declared={type=anything} flags=[IsRequired]}, {key="f24" declared={type=anything} flags=[IsRequired]}, {key="f25" declared={type=anything} flags=[IsRequired]}, {key="f26" declared={type=anything} flags=[IsRequired]}, {key="f27" declared={type=anything} flags=[IsRequired]}, {key="f28" declared={type=anything} flags=[IsRequired]}] place=6 ownFieldCount=29
+layout L1 kind=Instance name="PastLimit" module=m0 constructor=f2 fields=[{key="f0" declared={type=anything} flags=[IsRequired]}, {key="f1" declared={type=anything} flags=[IsRequired]}, {key="f2" declared={type=anything} flags=[IsRequired]}, {key="f3" declared={type=anything} flags=[IsRequired]}, {key="f4" declared={type=anything} flags=[IsRequired]}, {key="f5" declared={type=anything} flags=[IsRequired]}, {key="f6" declared={type=anything} flags=[IsRequired]}, {key="f7" declared={type=anything} flags=[IsRequired]}, {key="f8" declared={type=anything} flags=[IsRequired]}, {key="f9" declared={type=anything} flags=[IsRequired]}, {key="f10" declared={type=anything} flags=[IsRequired]}, {key="f11" declared={type=anything} flags=[IsRequired]}, {key="f12" declared={type=anything} flags=[IsRequired]}, {key="f13" declared={type=anything} flags=[IsRequired]}, {key="f14" declared={type=anything} flags=[IsRequired]}, {key="f15" declared={type=anything} flags=[IsRequired]}, {key="f16" declared={type=anything} flags=[IsRequired]}, {key="f17" declared={type=anything} flags=[IsRequired]}, {key="f18" declared={type=anything} flags=[IsRequired]}, {key="f19" declared={type=anything} flags=[IsRequired]}, {key="f20" declared={type=anything} flags=[IsRequired]}, {key="f21" declared={type=anything} flags=[IsRequired]}, {key="f22" declared={type=anything} flags=[IsRequired]}, {key="f23" declared={type=anything} flags=[IsRequired]}, {key="f24" declared={type=anything} flags=[IsRequired]}, {key="f25" declared={type=anything} flags=[IsRequired]}, {key="f26" declared={type=anything} flags=[IsRequired]}, {key="f27" declared={type=anything} flags=[IsRequired]}, {key="f28" declared={type=anything} flags=[IsRequired]}, {key="f29" declared={type=anything} flags=[IsRequired]}] place=463 ownFieldCount=30
+variable g0 name="AtLimit" module=m0 declared={type=absent|f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=1
+variable g1 name="PastLimit" module=m0 declared={type=absent|f2 flags=[IsFromCompiler]} flags=[IsImmutable] place=33
+variable g2 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=88
+variable g3 module=m0 declared={type=f2 flags=[IsFromCompiler]} flags=[IsImmutable] place=96
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g2
+    v3 = FinishClass v1 layout=L0
+    v4 = Convert v3 declared={type=f1 flags=[IsFromCompiler]}
+    v5 = Convert v3 declared={type=f1 flags=[IsFromCompiler]}
+    PutModuleVariable v5 variable=g0
+    v7 = NewClosure function=f2
+    v8 = NewClass v7 layout=L1
+    PutModuleVariable v8 variable=g3
+    v10 = FinishClass v8 layout=L1
+    v11 = Convert v10 declared={type=f2 flags=[IsFromCompiler]}
+    v12 = Convert v10 declared={type=f2 flags=[IsFromCompiler]}
+    PutModuleVariable v12 variable=g1
+    v14 = Builtin builtin=GlobalThis
+    v15 = PropGet v14 key="sink" [isFreeName]
+    v16 = NewClosure function=f3
+    v17 = NewClosure function=f4
+    v18 = Call v15, -, v16, v17 calleeName="sink"
+    v19 = Undefined
+    Return v19
+}
+function f1 name="AtLimit" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything, v1: anything):
+    v2 = GetConstructPrototype v0 layout=L0
+    v3 = NewObject v2 layout=L0
+    v4 = Convert v3 declared={type=L0}
+    v5 = Integer
+    PropSet v4, v5 key="f0"
+    v7 = Integer integer=1
+    PropSet v4, v7 key="f1"
+    v9 = Integer integer=2
+    PropSet v4, v9 key="f2"
+    v11 = Integer integer=3
+    PropSet v4, v11 key="f3"
+    v13 = Integer integer=4
+    PropSet v4, v13 key="f4"
+    v15 = Integer integer=5
+    PropSet v4, v15 key="f5"
+    v17 = Integer integer=6
+    PropSet v4, v17 key="f6"
+    v19 = Integer integer=7
+    PropSet v4, v19 key="f7"
+    v21 = Integer integer=8
+    PropSet v4, v21 key="f8"
+    v23 = Integer integer=9
+    PropSet v4, v23 key="f9"
+    v25 = Integer integer=10
+    PropSet v4, v25 key="f10"
+    v27 = Integer integer=11
+    PropSet v4, v27 key="f11"
+    v29 = Integer integer=12
+    PropSet v4, v29 key="f12"
+    v31 = Integer integer=13
+    PropSet v4, v31 key="f13"
+    v33 = Integer integer=14
+    PropSet v4, v33 key="f14"
+    v35 = Integer integer=15
+    PropSet v4, v35 key="f15"
+    v37 = Integer integer=16
+    PropSet v4, v37 key="f16"
+    v39 = Integer integer=17
+    PropSet v4, v39 key="f17"
+    v41 = Integer integer=18
+    PropSet v4, v41 key="f18"
+    v43 = Integer integer=19
+    PropSet v4, v43 key="f19"
+    v45 = Integer integer=20
+    PropSet v4, v45 key="f20"
+    v47 = Integer integer=21
+    PropSet v4, v47 key="f21"
+    v49 = Integer integer=22
+    PropSet v4, v49 key="f22"
+    v51 = Integer integer=23
+    PropSet v4, v51 key="f23"
+    v53 = Integer integer=24
+    PropSet v4, v53 key="f24"
+    v55 = Integer integer=25
+    PropSet v4, v55 key="f25"
+    v57 = Integer integer=26
+    PropSet v4, v57 key="f26"
+    v59 = Integer integer=27
+    PropSet v4, v59 key="f27"
+    v61 = Integer integer=28
+    PropSet v4, v61 key="f28"
+    v63 = Undefined
+    Return v4
+}
+function f2 name="PastLimit" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L1 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L1
+    v2 = NewObject v1 layout=L1
+    v3 = Convert v2 declared={type=L1}
+    v4 = Integer
+    PropSet v3, v4 key="f0"
+    v6 = Integer integer=1
+    PropSet v3, v6 key="f1"
+    v8 = Integer integer=2
+    PropSet v3, v8 key="f2"
+    v10 = Integer integer=3
+    PropSet v3, v10 key="f3"
+    v12 = Integer integer=4
+    PropSet v3, v12 key="f4"
+    v14 = Integer integer=5
+    PropSet v3, v14 key="f5"
+    v16 = Integer integer=6
+    PropSet v3, v16 key="f6"
+    v18 = Integer integer=7
+    PropSet v3, v18 key="f7"
+    v20 = Integer integer=8
+    PropSet v3, v20 key="f8"
+    v22 = Integer integer=9
+    PropSet v3, v22 key="f9"
+    v24 = Integer integer=10
+    PropSet v3, v24 key="f10"
+    v26 = Integer integer=11
+    PropSet v3, v26 key="f11"
+    v28 = Integer integer=12
+    PropSet v3, v28 key="f12"
+    v30 = Integer integer=13
+    PropSet v3, v30 key="f13"
+    v32 = Integer integer=14
+    PropSet v3, v32 key="f14"
+    v34 = Integer integer=15
+    PropSet v3, v34 key="f15"
+    v36 = Integer integer=16
+    PropSet v3, v36 key="f16"
+    v38 = Integer integer=17
+    PropSet v3, v38 key="f17"
+    v40 = Integer integer=18
+    PropSet v3, v40 key="f18"
+    v42 = Integer integer=19
+    PropSet v3, v42 key="f19"
+    v44 = Integer integer=20
+    PropSet v3, v44 key="f20"
+    v46 = Integer integer=21
+    PropSet v3, v46 key="f21"
+    v48 = Integer integer=22
+    PropSet v3, v48 key="f22"
+    v50 = Integer integer=23
+    PropSet v3, v50 key="f23"
+    v52 = Integer integer=24
+    PropSet v3, v52 key="f24"
+    v54 = Integer integer=25
+    PropSet v3, v54 key="f25"
+    v56 = Integer integer=26
+    PropSet v3, v56 key="f26"
+    v58 = Integer integer=27
+    PropSet v3, v58 key="f27"
+    v60 = Integer integer=28
+    PropSet v3, v60 key="f28"
+    v62 = Integer integer=29
+    PropSet v3, v62 key="f29"
+    v64 = Undefined
+    Return v3
+}
+function f3 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = CheckInitialized v0 name="AtLimit"
+    v2 = Construct v1 calleeName="AtLimit"
+    Return v2
+}
+function f4 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g1
+    v1 = CheckInitialized v0 name="PastLimit"
+    v2 = Construct v1 calleeName="PastLimit"
+    Return v2
+}

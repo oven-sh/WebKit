@@ -1,0 +1,98 @@
+# A class below that failed on new.target would lose the types of x and y with it. Scaled has more to lose than to gain, Doubled has not.
+# class Scaled { constructor(x, y) { this.x = x * x + y * y - x * y; this.y = (x - y) * (x + y); } }
+# class Doubled { constructor(x, y) { this.x = x * 2; this.y = y * 2; } }
+# sink(() => new Scaled(1, 2.5), () => new Doubled(1, 2.5));
+# RUN(GUARD): walk f1:ParameterGuard mechanisms=all
+# GUARD-NOT: TypeTest v0
+# GUARD: TypeTest v1
+# GUARD: TypeTest v2
+# RUN: walk f1:Body f1:SlowBody f2:Body mechanisms=all
+# CHECK-LABEL: code f1:Body
+# CHECK: GetConstructPrototype
+# CHECK-LABEL: code f1:SlowBody
+# CHECK-NOT: ShapeTest
+# CHECK-LABEL: code f2:Body
+# CHECK-NOT: GetConstructPrototype
+# CHECK: NewObject layout=L1
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 kind=Instance name="Scaled" module=m0 constructor=f1 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="y" declared={type=anything} flags=[IsRequired]}] place=6 ownFieldCount=2
+layout L1 kind=Instance name="Doubled" module=m0 constructor=f2 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="y" declared={type=anything} flags=[IsRequired]}] place=105 ownFieldCount=2
+variable g0 name="Scaled" module=m0 declared={type=absent|f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=1
+variable g1 name="Doubled" module=m0 declared={type=absent|f2 flags=[IsFromCompiler]} flags=[IsImmutable] place=6
+variable g2 module=m0 declared={type=f1 flags=[IsFromCompiler]} flags=[IsImmutable] place=33
+variable g3 module=m0 declared={type=f2 flags=[IsFromCompiler]} flags=[IsImmutable] place=41
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g2
+    v3 = FinishClass v1 layout=L0
+    v4 = Convert v3 declared={type=f1 flags=[IsFromCompiler]}
+    v5 = Convert v3 declared={type=f1 flags=[IsFromCompiler]}
+    PutModuleVariable v5 variable=g0
+    v7 = NewClosure function=f2
+    v8 = NewClass v7 layout=L1
+    PutModuleVariable v8 variable=g3
+    v10 = FinishClass v8 layout=L1
+    v11 = Convert v10 declared={type=f2 flags=[IsFromCompiler]}
+    v12 = Convert v10 declared={type=f2 flags=[IsFromCompiler]}
+    PutModuleVariable v12 variable=g1
+    v14 = Builtin builtin=GlobalThis
+    v15 = PropGet v14 key="sink" [isFreeName]
+    v16 = NewClosure function=f3
+    v17 = NewClosure function=f4
+    v18 = Call v15, -, v16, v17 calleeName="sink"
+    v19 = Undefined
+    Return v19
+}
+function f1 name="Scaled" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything, v1: anything, v2: anything):
+    v3 = GetConstructPrototype v0 layout=L0
+    v4 = NewObject v3 layout=L0
+    v5 = Convert v4 declared={type=L0}
+    v6 = Mul v1, v1
+    v7 = Mul v2, v2
+    v8 = Add v6, v7
+    v9 = Mul v1, v2
+    v10 = Sub v8, v9
+    PropSet v5, v10 key="x"
+    v12 = Sub v1, v2
+    v13 = Add v1, v2
+    v14 = Mul v12, v13
+    PropSet v5, v14 key="y"
+    v16 = Undefined
+    Return v5
+}
+function f2 name="Doubled" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L1 {
+  b0(v0: anything, v1: anything, v2: anything):
+    v3 = GetConstructPrototype v0 layout=L1
+    v4 = NewObject v3 layout=L1
+    v5 = Convert v4 declared={type=L1}
+    v6 = Integer integer=2
+    v7 = Mul v1, v6
+    PropSet v5, v7 key="x"
+    v9 = Integer integer=2
+    v10 = Mul v2, v9
+    PropSet v5, v10 key="y"
+    v12 = Undefined
+    Return v5
+}
+function f3 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = CheckInitialized v0 name="Scaled"
+    v2 = Integer integer=1
+    v3 = Double number=2.5
+    v4 = Construct v1, -, v2, v3 calleeName="Scaled" @186
+    Return v4
+}
+function f4 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g1
+    v1 = CheckInitialized v0 name="Doubled"
+    v2 = Integer integer=1
+    v3 = Double number=2.5
+    v4 = Construct v1, -, v2, v3 calleeName="Doubled" @212
+    Return v4
+}
