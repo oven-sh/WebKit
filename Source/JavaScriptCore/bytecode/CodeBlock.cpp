@@ -1040,8 +1040,8 @@ CodeBlock* CodeBlock::versionFor(VM& vm)
     CodeBlock* own = isRunBy(vm) ? baselineAlternative() : copyForThread(vm.groupMember()->index());
     if (!own)
         return nullptr;
-    CodeBlock* optimized = own->m_rareData->m_optimizedReplacement.get();
-    return optimized ? optimized : own;
+    CodeBlock* compiled = own->m_rareData->m_compiledVersion.get();
+    return compiled ? compiled : own;
 }
 
 CodeBlock* CodeBlock::ensureVersionFor(VM& vm, JSScope* scope)
@@ -1057,8 +1057,12 @@ void CodeBlock::installForThread()
     CodeBlock* baseline = baselineAlternative();
     CodeBlock* previous = baseline->replacement();
     m_isJettisoned = false;
+    RareData& data = *baseline->m_rareData;
+    data.m_entry = m_jitCode->addressForCall(ArityCheckMode::ArityCheckNotRequired);
+    if (codeType() == FunctionCode)
+        data.m_entryWithArityCheck = m_jitCode->addressForCall(ArityCheckMode::MustCheckArity);
     publicationFence();
-    baseline->m_rareData->m_optimizedReplacement.setMayBeNull(vm(), baseline, baseline == this ? nullptr : this);
+    data.m_compiledVersion.setMayBeNull(vm(), baseline, JITCode::isJIT(jitType()) ? this : nullptr);
     if (Debugger* debugger = globalObject()->debugger()) [[unlikely]]
         debugger->registerCodeBlock(this);
     previous->unlinkOrUpgradeIncomingCalls(*m_vm, this);
@@ -1181,7 +1185,9 @@ static Vector<BaselineJITCode::LinkedImport, 16> linkedImportsOf(CodeBlock& code
 
 RefPtr<BaselineJITCode> CodeBlock::sharedBaselineCode()
 {
+    ConcurrentJSLocker locker(threadsEnabled() ? &unlinkedCodeBlock()->m_lock : nullptr);
     RefPtr jitCode = unlinkedCodeBlock()->m_unlinkedBaselineCode;
+    locker.unlockEarly();
     if (!jitCode || !std::ranges::equal(jitCode->m_linkedImports, linkedImportsOf(*this)))
         return nullptr;
     return jitCode;
@@ -1190,6 +1196,10 @@ RefPtr<BaselineJITCode> CodeBlock::sharedBaselineCode()
 NEVER_INLINE void CodeBlock::setupWithUnlinkedBaselineCode(Ref<BaselineJITCode> jitCode)
 {
     JSC_REMOVABLE_DEFINITION(JIT, &CodeBlock::setupWithUnlinkedBaselineCode);
+    if (threadsEnabled()) [[unlikely]] {
+        m_vm->prepareForJITWithThreads();
+        SharedCodeScope::willRunSharedCode();
+    }
     prepareLazyStateForConcurrentCompilation(); // shared baseline code can be installed on a block that only ever ran in the LLInt
     setJITCode(jitCode.copyRef());
 
@@ -1238,10 +1248,17 @@ NEVER_INLINE void CodeBlock::setupWithUnlinkedBaselineCode(Ref<BaselineJITCode> 
         optimizeAfterWarmUp();
     }
 
-    // It has the address of this VM in it, and threads share the UnlinkedCodeBlock.
-    if (jitCode->m_isShareable && !threadsEnabled() && !unlinkedCodeBlock()->m_unlinkedBaselineCode && Options::useBaselineJITCodeSharing()) {
-        jitCode->m_linkedImports = linkedImportsOf(*this);
-        unlinkedCodeBlock()->m_unlinkedBaselineCode = WTF::move(jitCode);
+    // With threads the compiler has done that.
+    if (!threadsEnabled()) [[likely]]
+        shareBaselineCode(jitCode);
+}
+
+void CodeBlock::shareBaselineCode(BaselineJITCode& jitCode)
+{
+    ConcurrentJSLocker locker(threadsEnabled() ? &unlinkedCodeBlock()->m_lock : nullptr);
+    if (jitCode.m_isShareable && !unlinkedCodeBlock()->m_unlinkedBaselineCode && Options::useBaselineJITCodeSharing()) {
+        jitCode.m_linkedImports = linkedImportsOf(*this);
+        unlinkedCodeBlock()->m_unlinkedBaselineCode = &jitCode;
     }
 }
 
@@ -1698,7 +1715,7 @@ void CodeBlock::visitChildren(Visitor& visitor)
         if (m_rareData) {
             visitor.append(m_rareData->m_copiesOfThreads);
             visitor.append(m_rareData->m_originalOfCopy);
-            visitor.append(m_rareData->m_optimizedReplacement);
+            visitor.append(m_rareData->m_compiledVersion);
         }
 
         stronglyVisitStrongReferences(locker, visitor);

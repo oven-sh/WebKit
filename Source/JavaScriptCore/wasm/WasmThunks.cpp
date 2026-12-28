@@ -323,7 +323,11 @@ void emitCatchInWasm(CCallHelpers& jit)
     jit.and64(CCallHelpers::TrustedImm64(JSValue::NativeCalleeMask), GPRInfo::regT3);
     auto isWasmCallee = jit.branch64(CCallHelpers::Equal, GPRInfo::regT3, CCallHelpers::TrustedImm32(JSValue::NativeCalleeTag));
     CCallHelpers::JumpList doneCases;
-    {
+    if (threadsUseJIT() && !jit.policy().needsLinkRecords()) {
+        // Any thread may have made the callee.
+        jit.loadCurrentVM(GPRInfo::regT0);
+        doneCases.append(jit.jump());
+    } else {
         // FIXME: Handling precise allocations in WasmOMGIRGenerator catch entrypoints might be unnecessary
         // https://bugs.webkit.org/show_bug.cgi?id=231213
         auto preciseAllocationCase = jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::regT0, CCallHelpers::TrustedImm32(PreciseAllocation::halfAlignment));

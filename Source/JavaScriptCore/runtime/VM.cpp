@@ -457,7 +457,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
         createInitialCells();
 
     // Eagerly initialize constant cells since the concurrent compiler can access them.
-    if (usesJITForJavaScript()) {
+    if (Options::useJIT() && !threadsEnabled()) {
         emptyPropertyNameEnumerator();
         ensureMegamorphicCache();
     }
@@ -587,8 +587,11 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
     if (Options::useJIT()) {
         jitStubs = makeUnique<JITThunks>();
         // These are for calls from JIT code of JavaScript.
-        if (!isThreadVM())
+        if (!isThreadVM()) {
             jitStubs->initialize(*this);
+            if (threadsUseJIT()) [[unlikely]]
+                generateThunksThatThreadsShare();
+        }
 #if ENABLE(FTL_JIT)
         ftlThunks = makeUnique<FTL::Thunks>();
 #endif // ENABLE(FTL_JIT)
@@ -1183,6 +1186,36 @@ NODELETE static ThunkGenerator thunkGeneratorForIntrinsic(Intrinsic intrinsic)
     }
 }
 
+// Any other intrinsic is called like an ordinary host function.
+static constexpr std::array intrinsicsWithThunkForThreads {
+    AbsIntrinsic, ArrayPushIntrinsic, BoundFunctionCallIntrinsic, CeilIntrinsic, CharAtIntrinsic, CharCodeAtIntrinsic, Clz32Intrinsic, ExpIntrinsic, FloorIntrinsic,
+    FromCharCodeIntrinsic, FromCodePointIntrinsic, GlobalIsFiniteIntrinsic, GlobalIsNaNIntrinsic, IMulIntrinsic, LogIntrinsic, MaxIntrinsic, MinIntrinsic,
+    NumberConstructorIntrinsic, NumberIsFiniteIntrinsic, NumberIsNaNIntrinsic, NumberIsSafeIntegerIntrinsic, ObjectIsIntrinsic, RoundIntrinsic, SignIntrinsic, SqrtIntrinsic,
+    StringConstructorIntrinsic, StringPrototypeAtIntrinsic, StringPrototypeCodePointAtIntrinsic, ToIntegerOrInfinityIntrinsic, ToLengthIntrinsic, TruncIntrinsic,
+};
+
+static ThunkGenerator thunkGeneratorWithThreads(Intrinsic intrinsic)
+{
+    if (intrinsic == ArrayPushIntrinsic)
+        return LLInt::arrayPushThunkWithThreads;
+    return std::ranges::count(intrinsicsWithThunkForThreads, intrinsic) ? thunkGeneratorForIntrinsic(intrinsic) : nullptr;
+}
+
+// Threads find these in executables, with no instruction barrier. So they are made before there is a second thread.
+NEVER_INLINE void VM::generateThunksThatThreadsShare()
+{
+    JSC_REMOVABLE_DEFINITION(JIT, &VM::generateThunksThatThreadsShare);
+    for (Intrinsic intrinsic : intrinsicsWithThunkForThreads) {
+        if (ThunkGenerator generator = thunkGeneratorWithThreads(intrinsic))
+            getCTIStub(generator);
+    }
+    getCTIStub(nativeCallWithDebuggerHookGenerator);
+    getCTIStub(nativeConstructWithDebuggerHookGenerator);
+    for (auto thunk : { LLInt::functionForCallEntryThunk, LLInt::functionForConstructEntryThunk, LLInt::functionForCallArityCheckThunk,
+        LLInt::functionForConstructArityCheckThunk, LLInt::evalEntryThunk, LLInt::programEntryThunk, LLInt::moduleProgramEntryThunk })
+        thunk();
+}
+
 MacroAssemblerCodeRef<JITThunkPtrTag> VM::getCTIStub(ThunkGenerator generator)
 {
     return jitStubs->ctiStub(*this, generator);
@@ -1317,7 +1350,7 @@ static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
 {
 #if ENABLE(AOT) && !ENABLE(C_LOOP)
-    if (auto* thunk = Options::runsCompiledImage() || threadsEnabled() ? thunkBesideCompiledCode(intrinsic) : nullptr)
+    if (auto* thunk = bytecodeStaysInInterpreter() ? thunkBesideCompiledCode(intrinsic) : nullptr)
         return adoptRef(*new NativeJITCode(MacroAssemblerCodeRef<JSEntryPtrTag>::createSelfManagedCodeRef(CodePtr<JSEntryPtrTag>::fromUntaggedPtr(reinterpret_cast<void*>(thunk))), JITType::HostCallThunk, NoIntrinsic));
 #endif
     switch (intrinsic) {
@@ -1346,7 +1379,7 @@ NEVER_INLINE static NativeExecutable* hostFunctionStubWithThunk(VM& vm, NativeFu
     JSC_REMOVABLE_DEFINITION(JIT, hostFunctionStubWithThunk);
     return vm.jitStubs->hostFunctionStub(
         vm, toTagged(function), toTagged(constructor),
-        intrinsic != NoIntrinsic ? thunkGeneratorForIntrinsic(intrinsic) : nullptr,
+        intrinsic == NoIntrinsic ? nullptr : threadsEnabled() ? thunkGeneratorWithThreads(intrinsic) : thunkGeneratorForIntrinsic(intrinsic),
         implementationVisibility, intrinsic, signature, length, name);
 }
 #endif // ENABLE(JIT)
@@ -1358,7 +1391,7 @@ NativeExecutable* VM::getHostFunction(NativeFunction function, ImplementationVis
     if (constructor != NativeFunction(callHostFunctionAsConstructor))
         constructor = functionUnlessRemoved(constructor);
 #if ENABLE(JIT)
-    if (usesJITForJavaScript())
+    if (mayCompileJavaScript())
         return hostFunctionStubWithThunk(*this, function, implementationVisibility, intrinsic, constructor, signature, length, name);
 #endif // ENABLE(JIT)
     UNUSED_PARAM(signature);
@@ -1428,20 +1461,18 @@ NativeExecutable* VM::getRemoteFunction(bool isJSFunction)
 #if ENABLE(JIT)
 void VM::prepareForJITWithThreads()
 {
-    if (m_isPreparedForJIT)
+    if (m_scratchBufferOfSharedCode)
         return;
     emptyPropertyNameEnumerator();
     ensureMegamorphicCache();
-    if (isThreadVM())
-        jitStubs->initialize(*this);
-    m_isPreparedForJIT = true;
+    m_scratchBufferOfSharedCode = scratchBufferForSize(sizeOfScratchBufferOfSharedCode);
 }
 #endif
 
 CodePtr<JSEntryPtrTag> VM::getCTIInternalFunctionTrampolineFor(CodeSpecializationKind kind)
 {
 #if ENABLE(JIT)
-    if (usesOwnThunks()) {
+    if (mayCompileJavaScript()) {
         if (kind == CodeSpecializationKind::CodeForCall)
             return jitStubs->ctiInternalFunctionCall(*this).retagged<JSEntryPtrTag>();
         return jitStubs->ctiInternalFunctionConstruct(*this).retagged<JSEntryPtrTag>();
@@ -1455,7 +1486,7 @@ CodePtr<JSEntryPtrTag> VM::getCTIInternalFunctionTrampolineFor(CodeSpecializatio
 MacroAssemblerCodeRef<JSEntryPtrTag> VM::getCTIThrowExceptionFromCallSlowPath()
 {
 #if ENABLE(JIT)
-    if (usesOwnThunks())
+    if (mayCompileJavaScript())
         return getCTIStub(CommonJITThunkID::ThrowExceptionFromCallSlowPath).template retagged<JSEntryPtrTag>();
 #endif
     return LLInt::callToThrow(*this).template retagged<JSEntryPtrTag>();
@@ -1464,7 +1495,7 @@ MacroAssemblerCodeRef<JSEntryPtrTag> VM::getCTIThrowExceptionFromCallSlowPath()
 MacroAssemblerCodeRef<JITStubRoutinePtrTag> VM::getCTIVirtualCall(CallMode callMode)
 {
 #if ENABLE(JIT)
-    if (usesOwnThunks()) {
+    if (mayCompileJavaScript()) {
         switch (callMode) {
         case CallMode::Regular:
             return getCTIStub(CommonJITThunkID::VirtualThunkForRegularCall).template retagged<JITStubRoutinePtrTag>();
@@ -2389,6 +2420,11 @@ ScratchBuffer* VM::scratchBufferForSize(size_t size)
 {
     if (!size)
         return nullptr;
+
+    if (threadsEnabled() && SharedCodeScope::vm()) [[unlikely]] {
+        RELEASE_ASSERT(m_scratchBufferOfSharedCode && size <= sizeOfScratchBufferOfSharedCode);
+        return m_scratchBufferOfSharedCode;
+    }
 
     Locker locker { m_scratchBufferLock };
 

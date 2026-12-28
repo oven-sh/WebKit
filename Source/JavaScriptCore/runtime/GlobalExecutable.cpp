@@ -87,7 +87,8 @@ bool GlobalExecutable::canReleaseLinkedCodeNow()
     CodeBlock* codeBlock = this->codeBlock();
     if (!codeBlock)
         return true;
-    if (codeBlock->jitType() != JITType::InterpreterThunk)
+    // The copy of another thread may have been compiled.
+    if (codeBlock->jitType() != JITType::InterpreterThunk || threadsUseJIT())
         return false;
 #if ENABLE(JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull()) {

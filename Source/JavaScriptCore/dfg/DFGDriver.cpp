@@ -164,6 +164,11 @@ static CompilationResult compileImpl(
 }
 #endif // ENABLE(DFG_JIT)
 
+bool hasRoomToOptimize(VM& vm)
+{
+    return !vm.isThreadVM() || !ExecutableAllocator::underMemoryPressure();
+}
+
 CompilationResult compile(
     VM& vm, CodeBlock* codeBlock, CodeBlock* profiledDFGCodeBlock, JITCompilationMode mode,
     BytecodeIndex osrEntryBytecodeIndex, Operands<std::optional<JSValue>>&& mustHandleValues,

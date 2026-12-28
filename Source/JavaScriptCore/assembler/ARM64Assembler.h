@@ -2788,12 +2788,15 @@ public:
         insn(0xc8208000 | xOrZr(result) << 16 | xOrZr(second) << 10 | xOrSp(dst) << 5 | xOrZr(first));
     }
 
-#if ENABLE(FAST_TLS_JIT)
     void mrs_TPIDRRO_EL0(RegisterID dst)
     {
         insn(0xd53bd060 | xOrZr(dst)); // Thanks, otool -t!
     }
-#endif
+
+    void mrs_TPIDR_EL0(RegisterID dst)
+    {
+        insn(0xd53bd040 | xOrZr(dst));
+    }
 
     template<int datasize>
     ALWAYS_INLINE void orn(RegisterID rd, RegisterID rn, RegisterID rm)

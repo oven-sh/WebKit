@@ -6,6 +6,7 @@
 #pragma once
 
 #include "CPUFeatureSet.h"
+#include "VMRelativeAddress.h"
 
 namespace JSC {
 

@@ -32,6 +32,7 @@
 #include "LLIntCommon.h"
 #include "MacroAssembler.h"
 #include "MinimumReservedZoneSize.h"
+#include "VMRelativeAddress.h"
 #include <algorithm>
 #include <limits>
 #include <mutex>
@@ -992,8 +993,6 @@ void Options::notifyOptionsChanged()
         Options::useLOLJIT() = false;
         Options::usePollingTraps() = true;
         Options::useGlobalGC() = false;
-        // The code names its VM, and an UnlinkedCodeBlock is shared.
-        Options::useBaselineJITCodeSharing() = false;
         // An ArrayStorage is only read under its lock, and threads take turns at filling its holes.
         Options::keepDenseArraysDense() = true;
         // A function keeps the code that it is first given, so no thread's call has to be unlinked by another.
@@ -1293,10 +1292,11 @@ void Options::finalize()
     g_jscConfig.options.isFinalized = true;
 
     // Only here, so that it does not matter which of the two options is set first.
-    if (Options::runsCompiledImage())
+    if (Options::useJSThreads() && Options::useJSThreadsJIT() && (Options::runsCompiledImage() || Options::useExceptionFuzz() || !CurrentVMSlot::tryInitialize()))
         Options::useJSThreadsJIT() = false;
     if (Options::useJSThreads() && !Options::useJSThreadsJIT()) {
         Options::useBaselineJIT() = false;
+        Options::useBaselineJITCodeSharing() = false;
         Options::useDFGJIT() = false;
         Options::useFTLJIT() = false;
     }

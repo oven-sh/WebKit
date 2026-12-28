@@ -6796,6 +6796,11 @@ static void triggerFTLReplacementCompile(VM& vm, CodeBlock* codeBlock, JITCode* 
         return;
     }
 
+    if (!hasRoomToOptimize(vm)) [[unlikely]] {
+        jitCode->optimizeAfterWarmUp(codeBlock);
+        return;
+    }
+
     CODEBLOCK_LOG_EVENT(codeBlock, "triggerFTLReplacement", ());
     // We need to compile the code.
     compile(
@@ -7031,7 +7036,7 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
     // something.
 
     auto triggerIterator = jitCode->tierUpEntryTriggers.find(originBytecodeIndex);
-    if (triggerIterator == jitCode->tierUpEntryTriggers.end()) {
+    if (triggerIterator == jitCode->tierUpEntryTriggers.end() || !hasRoomToOptimize(vm)) {
         jitCode->setOptimizationThresholdBasedOnCompilationResult(codeBlock, CompilationResult::CompilationDeferred);
         return nullptr;
     }

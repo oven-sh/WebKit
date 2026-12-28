@@ -411,6 +411,9 @@ static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock, Coun
         RefPtr<BaselineJITCode> baselineRef = codeBlock->sharedBaselineCode();
         if (!baselineRef)
             return false;
+        // With threads, code is shared before its plans are finalized. Each of those installs it.
+        if (threadsEnabled() && JITWorklist::ensureGlobalWorklist().compilationState(vm, JITCompilationKey(vm, codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown) [[unlikely]]
+            return false;
         codeBlock->setupWithUnlinkedBaselineCode(baselineRef.releaseNonNull());
         codeBlock->ownerExecutable()->installCode(codeBlock);
         codeBlock->jitNextInvocation();

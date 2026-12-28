@@ -1071,7 +1071,7 @@ void JIT::emitMathICSlow(JITUnaryMathIC<Generator>* mathIC, const JSInstruction*
 
     UnaryArithProfile* arithProfile = mathIC->arithProfile();
     loadGlobalObject(globalObjetGPR);
-    if (arithProfile && shouldEmitProfiling()) {
+    if (emitsSharedCode() || (arithProfile && shouldEmitProfiling())) {
         if (mathICGenerationState.shouldSlowPathRepatch)
             mathICGenerationState.slowPathCall = callOperationWithResult(reinterpret_cast<J_JITOperation_GJMic>(profiledRepatchFunction), resultGPR, globalObjetGPR, srcGPR, TrustedImmPtr(mathIC));
         else
@@ -1132,7 +1132,7 @@ void JIT::emitMathICSlow(JITBinaryMathIC<Generator>* mathIC, const JSInstruction
 
     BinaryArithProfile* arithProfile = mathIC->arithProfile();
     loadGlobalObject(globalObjetGPR);
-    if (arithProfile && shouldEmitProfiling()) {
+    if (emitsSharedCode() || (arithProfile && shouldEmitProfiling())) {
         if (mathICGenerationState.shouldSlowPathRepatch)
             mathICGenerationState.slowPathCall = callOperationWithResult(std::bit_cast<J_JITOperation_GJJMic>(profiledRepatchFunction), resultGPR, globalObjetGPR, leftGPR, rightGPR, TrustedImmPtr(mathIC));
         else

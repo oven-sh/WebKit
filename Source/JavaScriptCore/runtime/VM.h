@@ -883,10 +883,9 @@ public:
     SourceProviderCacheMap sourceProviderCacheMap;
 #if ENABLE(JIT)
     std::unique_ptr<JITThunks> jitStubs;
-    // With threads a VM gets its thunks with its first plan. Nothing that another VM can call may point to them.
-    bool usesOwnThunks() const { return threadsEnabled() ? m_isPreparedForJIT : Options::useJIT(); }
+    // Makes what JIT code expects of its VM. Most threads never need it.
     void prepareForJITWithThreads();
-    bool m_isPreparedForJIT { false };
+    void generateThunksThatThreadsShare();
     MacroAssemblerCodeRef<JITThunkPtrTag> getCTIStub(ThunkGenerator);
     MacroAssemblerCodeRef<JITThunkPtrTag> getCTIStub(CommonJITThunkID);
     std::unique_ptr<SharedJITStubSet> m_sharedJITStubs;
@@ -1622,6 +1621,8 @@ private:
 #endif
     std::unique_ptr<FuzzerAgent> m_fuzzerAgent;
     LazyUniqueRef<VM, ShadowChicken> m_shadowChicken;
+    static constexpr size_t sizeOfScratchBufferOfSharedCode = 1 * KB;
+    ScratchBuffer* m_scratchBufferOfSharedCode { nullptr };
     void createBytecodeIntrinsicRegistry();
     std::unique_ptr<BytecodeIntrinsicRegistry> m_bytecodeIntrinsicRegistry;
     uint64_t m_drainMicrotaskDelayScopeCount { 0 };
@@ -1744,6 +1745,7 @@ private:
     DoublyLinkedList<Debugger> m_debuggers;
     const MemoryCompactLookupOnlyRobinHoodHashSet<String>* m_externalPrivateNameSet { nullptr };
 
+    friend struct VMRelativeAddress;
     friend class Heap;
     friend class ExceptionScope; // Friend for exception checking purpose only.
     friend class TopExceptionScope; // Friend for exception checking purpose only.
