@@ -125,11 +125,11 @@ void testShortBigIntsFromTheFreeList(LoadedProgram& program)
 {
     auto bigInt = [&](int64_t value) { return JSValue::encode(JSBigInt::createFrom(program.realm(), value)); };
     constexpr int64_t large = int64_t { 1 } << 40;
-    for (int64_t small = 1; small < 100; ++small) {
-        auto product = callOperationFromTest(program.vm(), operationAOTValueMul, &program.instance(), bigInt(large), bigInt(small));
-        AOT_TEST_CHECK(JSBigInt::toBigInt64(JSValue::decode(product.value)) == large * small);
-        auto difference = callOperationFromTest(program.vm(), operationAOTValueSub, &program.instance(), bigInt(large), bigInt(small));
-        AOT_TEST_CHECK(JSBigInt::toBigInt64(JSValue::decode(difference.value)) == large - small);
+    for (int64_t operand = 1; operand < 100; ++operand) {
+        auto product = callOperationFromTest(program.vm(), operationAOTValueMul, &program.instance(), bigInt(large), bigInt(operand));
+        AOT_TEST_CHECK(JSBigInt::toBigInt64(JSValue::decode(product.value)) == large * operand);
+        auto difference = callOperationFromTest(program.vm(), operationAOTValueSub, &program.instance(), bigInt(large), bigInt(operand));
+        AOT_TEST_CHECK(JSBigInt::toBigInt64(JSValue::decode(difference.value)) == large - operand);
     }
 }
 
