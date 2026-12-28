@@ -25,6 +25,8 @@
 
 #pragma once
 
+#if ENABLE(WEBGPU)
+
 #include <WebCore/IntSize.h>
 #include <WebCore/MediaPlayerIdentifier.h>
 #include <WebCore/VideoFrame.h>
@@ -54,7 +56,9 @@ struct WebGPUExternalTextureDescriptor : public WebGPUObjectDescriptorBase {
     // WebCodecs frame carries a display size of its own, and a video element's intrinsic size accounts
     // for its aspect ratio. Empty when the source could not say, and then the decoded size stands in.
     IntSize visibleSize;
-    float linearHeadroom { ::WebGPU::unspecifiedLinearHeadroom };
+    float linearHDRHeadroom { ::WebGPU::unspecifiedLinearHDRHeadroom };
 };
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

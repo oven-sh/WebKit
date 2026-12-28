@@ -41,6 +41,7 @@
 #import "WebExtensionAPIPort.h"
 #import "WebExtensionContextMessages.h"
 #import "WebExtensionContextProxy.h"
+#import "WebExtensionFrameIdentifierWebProcess.h"
 #import "WebExtensionMatchPattern.h"
 #import "WebExtensionMessageSenderParameters.h"
 #import "WebExtensionMessageTargetParameters.h"
@@ -49,6 +50,7 @@
 #import "WebExtensionTabParameters.h"
 #import "WebExtensionTabQueryParameters.h"
 #import "WebExtensionUtilities.h"
+#import "WebExtensionUtilitiesWebProcess.h"
 #import "WebExtensionWindowIdentifier.h"
 #import "WebFrame.h"
 #import "WebPage.h"
@@ -70,7 +72,7 @@ NSDictionary *toWebAPI(const WebExtensionTabParameters& parameters)
         result[idKey] = @(toWebAPI(parameters.identifier.value()));
 
     if (parameters.url)
-        result[urlKey] = !parameters.url.value().isNull() ? parameters.url.value().string().createNSString().get() : emptyURLValue;
+        result[urlKey] = !parameters.url.value().isNull() ? createNSString(parameters.url.value().string()).get() : emptyURLValue;
 
     if (parameters.title)
         result[titleKey] = !parameters.title.value().isNull() ? parameters.title.value().createNSString().get() : emptyTitleValue;
@@ -239,7 +241,7 @@ bool WebExtensionAPITabs::parseTabUpdateOptions(NSDictionary *options, WebExtens
         return false;
 
     if (NSString *url = objectForKey<NSString>(options, urlKey)) {
-        parameters.url = URL { extensionContext().baseURL(), url };
+        parameters.url = URL { extensionContext().baseURL(), StringImpl::create(url).get() };
 
         if (!parameters.url.value().isValid()) {
             *outExceptionString = toErrorString(nullString(), urlKey, makeString("'"_s, String(url), "' is not a valid URL"_s)).createNSString().autorelease();

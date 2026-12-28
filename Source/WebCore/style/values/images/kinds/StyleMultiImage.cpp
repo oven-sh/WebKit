@@ -80,10 +80,7 @@ void MultiImage::load(CachedResourceLoader& loader, const ResourceLoaderOptions&
         m_selectedImage = bestFitImage.image;
         protect(m_selectedImage)->load(loader, options);
     } else if (RefPtr styleCachedImage = dynamicDowncast<CachedImage>(bestFitImage.image)) {
-        if (styleCachedImage->imageResolution() == bestFitImage.resolution)
-            m_selectedImage = WTF::move(styleCachedImage);
-        else
-            m_selectedImage = CachedImage::copyOverridingResolution(*styleCachedImage, bestFitImage.resolution);
+        m_selectedImage = CachedImage::copyOverridingResolution(*styleCachedImage, bestFitImage.resolution);
 
         if (protect(m_selectedImage)->isPending())
             protect(m_selectedImage)->load(loader, options);
@@ -98,6 +95,11 @@ WebCore::CachedImage* MultiImage::cachedImage() const
     if (!m_selectedImage)
         return nullptr;
     return m_selectedImage->cachedImage();
+}
+
+bool MultiImage::isOriginClean(SecurityOrigin& origin) const
+{
+    return !m_selectedImage || protect(m_selectedImage)->isOriginClean(origin);
 }
 
 bool MultiImage::canRender(const RenderElement* renderer) const
@@ -127,11 +129,11 @@ NaturalDimensions MultiImage::naturalDimensions(const RenderElement& renderer, c
     return protect(m_selectedImage)->naturalDimensions(renderer, context);
 }
 
-ImageRenditionOptions MultiImage::renditionOptionsForRenderer(const RenderElement& renderer, ImageRenditionOptions rendition) const
+ImageRenditionOptions MultiImage::renditionOptionsForRenderer(const RenderElement& renderer) const
 {
     if (!m_selectedImage)
-        return rendition;
-    return protect(m_selectedImage)->renditionOptionsForRenderer(renderer, WTF::move(rendition));
+        return ImageRenditionOptions::withoutURL("No image is selected, so there is no URL"_s);
+    return protect(m_selectedImage)->renditionOptionsForRenderer(renderer);
 }
 
 void MultiImage::didAddFirstClient()

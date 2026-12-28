@@ -57,15 +57,22 @@ DECLARE_SYSTEM_HEADER
 #import <AppKit/NSPressGestureRecognizer_Private.h>
 #import <AppKit/NSRotationGestureRecognizer_Private.h>
 
-#if HAVE(NSVIEW_CORNER_CONFIGURATION)
+#if HAVE(NSVIEW_CORNER_CONFIGURATION) && !HAVE(NSVIEW_CORNER_CONFIGURATION_API)
 #import <AppKit/NSViewCornerConfiguration_Private.h>
 #endif
 
 #if HAVE(APPKIT_GESTURES_SUPPORT)
+#import <AppKit/NSClickGestureRecognizer_Private.h>
 #import <AppKit/NSHitTestContext_Private.h>
 #import <AppKit/NSMouseEmulationGestureConfig_Private.h>
 #import <AppKit/NSTextSelectionManager.h>
+#import <AppKit/NSTouch_Private.h>
 #import <AppKit/NSViewMenuContext_Private.h>
+#endif
+
+#if HAVE(APPKIT_DRAG_CONTEXT_MENU_PROVIDER)
+#import <AppKit/NSDragContextMenuController.h>
+#import <AppKit/NSDragging_Private.h>
 #endif
 
 #if HAVE(LIQUID_GLASS)
@@ -170,7 +177,7 @@ typedef NS_ENUM(NSInteger, NSScrollPocketEdge) {
 @property (readonly) NSTimeInterval timestamp;
 @end
 
-#if HAVE(NSVIEW_CORNER_CONFIGURATION)
+#if HAVE(NSVIEW_CORNER_CONFIGURATION) && !HAVE(NSVIEW_CORNER_CONFIGURATION_API)
 
 @interface _NSCornerRadius : NSObject
 @property (class, copy, readonly) _NSCornerRadius *containerConcentricRadius;
@@ -194,10 +201,6 @@ typedef NS_ENUM(NSInteger, NSScrollPocketEdge) {
 + (instancetype)configurationWithTopLeftRadius:(nullable _NSCornerRadius *)topLeftRadius topRightRadius:(nullable _NSCornerRadius *)topRightRadius bottomLeftRadius:(nullable _NSCornerRadius *)bottomLeftRadius bottomRightRadius:(nullable _NSCornerRadius *)bottomRightRadius;
 @end
 #endif
-
-@interface NSPressGestureRecognizer (SPI)
-@property BOOL cancelPastAllowableMovement;
-@end
 
 @interface NSView (NSViewCornerConfiguration)
 @property (nullable, readonly) NSViewCornerRadii *_effectiveCornerRadii;
@@ -247,6 +250,94 @@ typedef NS_ENUM(NSInteger, _NSGlassEffectViewAdaptiveAppearance) {
 
 #endif
 
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+
+@interface NSPressGestureRecognizer (SPI)
+@property BOOL cancelPastAllowableMovement;
+@end
+
+@interface NSGestureRecognizer ()
+- (void)addTarget:(id)target action:(SEL)action;
+- (void)removeTarget:(id)target action:(SEL)action;
+- (BOOL)acceptsFirstTouch:(NSTouch *)touch event:(NSEvent *)event NS_SWIFT_NAME(acceptsFirst(touch:event:));
+- (NSPoint)_startLocationInView:(NSView *)view;
+@end
+
+@interface NSClickGestureRecognizer ()
+@property (readonly) NSTimeInterval _timestamp;
+@end
+
+typedef NS_ENUM(NSInteger, NSPanShouldRecognizeResponse) {
+    NSPanShouldRecognizeResponseFail,
+    NSPanShouldRecognizeResponseRecognize,
+};
+
+@interface NSPanGestureRecognizer ()
+@property (readonly, retain) NSArray<NSTouch *> *touches;
+@property (readwrite, setter=_setCanPanHorizontally:, getter=_canPanHorizontally) BOOL canPanHorizontally;
+@property (readwrite, setter=_setCanPanVertically:, getter=_canPanVertically) BOOL canPanVertically;
+- (NSPanShouldRecognizeResponse)_shouldRecognizeForDelta:(NSPoint)delta;
+@end
+
+@interface NSMagnificationGestureRecognizer ()
+@property (readonly, retain) NSArray<NSTouch *> *touches;
+@end
+
+@interface NSRotationGestureRecognizer ()
+@property (readonly, retain) NSArray<NSTouch *> *touches;
+@end
+
+@interface NSTouch ()
+@property (readonly) NSInteger _uid;
+@end
+
+typedef enum _NSMouseEmulationGestureConfig : NSUInteger _NSMouseEmulationGestureConfig;
+
+@interface NSResponder (GestureRecognizers_For_Emulation_Private)
+- (_NSMouseEmulationGestureConfig)_gestureRecognizersViewConfigForMouseEmulation;
+@end
+
+typedef enum NSWindowFrameResizePosition : NSInteger NSWindowFrameResizePosition;
+
+typedef NS_ENUM(NSInteger, NSHitTestContextSource) {
+    NSHitTestContextSourceTouch = 2,
+};
+
+@interface NSHitTestContext : NSObject
+@property (readonly) CGPoint point;
+@property (readonly) CGFloat radius;
+@property (readonly) NSHitTestContextSource source;
+@end
+
+typedef NS_ENUM(NSInteger, _NSViewMenuRequestSource) {
+    _NSViewMenuRequestSourceTouch = 2,
+};
+
+@interface _NSViewMenuContext : NSObject
+@property (readonly) NSPoint location;
+@property (readonly) _NSViewMenuRequestSource source;
++ (instancetype)menuContextWithLocation:(NSPoint)location source:(_NSViewMenuRequestSource)source;
+@end
+
+#endif // HAVE(APPKIT_GESTURES_SUPPORT)
+
+#if HAVE(APPKIT_DRAG_CONTEXT_MENU_PROVIDER)
+
+NS_HEADER_AUDIT_BEGIN(nullability, sendability)
+
+@interface NSDragContextMenuController : NSObject
+- (instancetype)initWithView:(NSView *)view;
+@end
+
+@interface NSDraggingSession ()
+@property (readonly) BOOL isTouchDragging;
+@property (strong, nullable) NSDragContextMenuController *contextMenuController;
+@end
+
+NS_HEADER_AUDIT_END(nullability, sendability)
+
+#endif // HAVE(APPKIT_DRAG_CONTEXT_MENU_PROVIDER)
+
 #endif
 
 @interface NSPopover (IPI)
@@ -280,12 +371,37 @@ NS_HEADER_AUDIT_BEGIN(nullability, sendability)
 
 @interface NSTextSelectionManager (WebKit_SPI)
 @property (weak) id /* <NSTextSelectionManagerDelegate> */ _webkitDelegate;
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+- (void)_selectionDidChange;
+- (void)_selectionGeometryDidChange;
+- (BOOL)_selectionHandlesContainPoint:(NSPoint)point;
+#endif
 @end
+
+#if HAVE(APPKIT_DRAG_LIFT_PLATTER)
+// Declared here rather than imported, since NSTextSelectionManager_Private.h redeclares the category above.
+@interface NSTextSelectionManager (DragLift_SPI)
++ (NSBezierPath *)_liftBackgroundPathForRects:(NSArray<NSValue *> *)rects inView:(NSView *)view;
+@end
+#endif
+
+#if HAVE(APPKIT_TOUCH_TEXT_SELECTION_UI)
+@interface NSEvent (WebKit_TouchTextSelection_SPI)
+@property (class, readonly) BOOL _lastInteractionWasDirectTouch;
+@end
+#endif
 
 // FIXME: Move this above once <rdar://problem/188247170> is in an SDK.
 @interface NSPanGestureRecognizer (Staging_188247170)
 - (NSPoint)_startLocationInView:(NSView *)view;
 @end
+
+#if HAVE(APPKIT_DRAG_CONTEXT_MENU_PROVIDER)
+// FIXME: Move this above once <rdar://problem/188886125> is in an SDK.
+@interface NSDragContextMenuController (Staging_188886125)
+@property (nullable, copy) void (^contextMenuProvider)(void (^completionHandler)(NSMenu * _Nullable menu));
+@end
+#endif
 
 @interface NSGestureRecognizer (IPI)
 @property (setter=_setIsScrollGestureRecognizer:) BOOL _isScrollGestureRecognizer;

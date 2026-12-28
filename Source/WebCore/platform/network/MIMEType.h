@@ -45,17 +45,17 @@ public:
     WEBCORE_EXPORT static std::optional<MIMEType> parse(StringView);
 
     const String& essence() const LIFETIME_BOUND { return m_essence; }
-    WEBCORE_EXPORT String charset() const;
+    WEBCORE_EXPORT const String& charset() const LIFETIME_BOUND;
     WEBCORE_EXPORT void setCharset(String&&);
+    WEBCORE_EXPORT Vector<String> codecs() const;
 
-    WEBCORE_EXPORT String parameter(StringView) const;
+    WEBCORE_EXPORT const String& parameter(StringView) const LIFETIME_BOUND;
     size_t parameterCount() const { return m_parameters.size(); }
     std::span<const KeyValuePair<String, String>> parameters() const LIFETIME_BOUND { return m_parameters.span(); }
 
     WEBCORE_EXPORT String serialize() const;
 
-    WEBCORE_EXPORT MIMEType isolatedCopy() const &;
-    WEBCORE_EXPORT MIMEType isolatedCopy() &&;
+    bool operator==(const MIMEType&) const = default;
 
 private:
     MIMEType() = default;
@@ -68,4 +68,16 @@ private:
     Parameters m_parameters;
 };
 
-}
+} // namespace WebCore
+
+namespace WTF {
+
+template<typename> struct LogArgument;
+
+template<> struct LogArgument<WebCore::MIMEType> {
+    static RefPtr<StringImpl> toString(const WebCore::MIMEType& mimeType) { return mimeType.serialize().releaseImpl(); }
+};
+
+template<> inline constexpr bool isCrossThreadShareable<WebCore::MIMEType> = true;
+
+} // namespace WTF

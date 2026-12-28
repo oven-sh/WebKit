@@ -28,6 +28,8 @@
 
 #include "AXObjectCache.h"
 #include "AnchorPositionEvaluator.h"
+#include "AnimationTimelinesController.h"
+#include "AnimationTriggersController.h"
 #include "CSSFontSelector.h"
 #include "CSSPositionTryRule.h"
 #include "CSSSerializationContext.h"
@@ -36,9 +38,9 @@
 #include "Document.h"
 #include "DocumentPage.h"
 #include "DocumentQuirks.h"
-#include "DocumentTimeline.h"
 #include "DocumentView.h"
 #include "EventTarget.h"
+#include "HTMLAreaElement.h"
 #include "HTMLBodyElement.h"
 #include "HTMLInputElement.h"
 #include "HTMLMeterElement.h"
@@ -204,8 +206,9 @@ ResolvedStyle TreeResolver::styleForStyleable(const Styleable& styleable, Resolu
     if (resolutionType == ResolutionType::FastPathInherit && !styleable.hasKeyframeEffects()) {
         // If the only reason we are computing the style is that some parent inherited properties changed, we can just copy them.
         auto style = Style::ComputedStyle::clonePtr(*existingStyle);
-        style->fastPathInheritFrom(parent().style);
-        m_document->styleScope().matchResultCache().updateForFastPathInherit(element, parent().style);
+        CheckedRef parentStyle = parent().style;
+        style->fastPathInheritFrom(parentStyle);
+        m_document->styleScope().matchResultCache().updateForFastPathInherit(element, parentStyle);
         return { WTF::move(style) };
     }
 
@@ -218,24 +221,24 @@ ResolvedStyle TreeResolver::styleForStyleable(const Styleable& styleable, Resolu
 
         if (resolutionType == ResolutionType::FullWithMatchResultCache) {
             if (auto cachedResult = m_document->styleScope().matchResultCache().resultWithCurrentDeclarations(element.get())) {
-                auto result = scope().resolver->unadjustedStyleForCachedMatchResult(element.get(), resolutionContext, WTF::move(*cachedResult));
-                MatchResultCache::update(*cachedResult, *result.style);
+                auto result = protect(scope().resolver)->unadjustedStyleForCachedMatchResult(element.get(), resolutionContext, WTF::move(*cachedResult));
+                MatchResultCache::update(*cachedResult, protect(*result.style));
                 return result;
             }
         }
-        auto result = scope().resolver->unadjustedStyleForElement(element.get(), resolutionContext);
+        auto result = protect(scope().resolver)->unadjustedStyleForElement(element.get(), resolutionContext);
         m_document->styleScope().matchResultCache().set(element.get(), result);
         return result;
     }();
 
     if (unadjustedStyle.relations)
-        commitRelations(WTF::move(unadjustedStyle.relations), m_update.get());
+        commitRelations(WTF::move(unadjustedStyle.relations));
 
     auto style = WTF::move(unadjustedStyle.style);
 
     // Fully custom styles in UA shadow trees that don't originate from selector matching don't need adjusting.
     if (unadjustedStyle.matchResult) {
-        Adjuster adjuster(m_document, *resolutionContext.parentStyle, resolutionContext.parentBoxStyle, element.ptr());
+        Adjuster adjuster(m_document, protect(*resolutionContext.parentStyle), protect(resolutionContext.parentBoxStyle).get(), element.ptr());
         adjuster.adjust(*style);
     }
 
@@ -264,6 +267,7 @@ void TreeResolver::resetStyleForNonRenderedDescendants(Element& subtreeRoot)
             if (element->needsStyleRecalc()) {
                 element->resetComputedStyle();
                 element->resetStyleRelations();
+                element->resetStyleResolutionFlags();
                 element->setHasValidStyle();
             }
         }
@@ -290,6 +294,30 @@ static bool affectsRenderedSubtree(Element& element, const Style::ComputedStyle&
     if (element.renderOrDisplayContentsStyle())
         return true;
     if (element.rendererIsNeeded(newStyle))
+        return true;
+    return false;
+}
+
+// Elements whose style is used without a renderer of their own, mostly by the renderer of another element.
+static bool requiresStyleWithoutRenderer(const Element& element)
+{
+    // An image draws the focus ring of an area of its map.
+    if (is<HTMLAreaElement>(element))
+        return true;
+    return HTMLSelectElement::listBoxSelectForContent(element);
+}
+
+// display:none elements whose descendants still require their style.
+static bool requiresDescendantStylesWithoutRenderer(const Element& element)
+{
+    return HTMLSelectElement::isListBoxContentRequiringDescendantStyles(element);
+}
+
+static bool keepsDisplayNoneStyle(const Element& element)
+{
+    if (element.hasDisplayNone())
+        return true;
+    if (requiresStyleWithoutRenderer(element))
         return true;
     return false;
 }
@@ -355,14 +383,19 @@ auto TreeResolver::resolveElement(Element& element, const Style::ComputedStyle* 
     Styleable styleable { element, { } };
     auto resolvedStyle = styleForStyleable(styleable, resolutionType, resolutionContext, existingStyle);
 
-    updateForPositionVisibility(*resolvedStyle.style, styleable);
+    updateForPositionVisibility(protect(*resolvedStyle.style), styleable);
 
     auto update = createAnimatedElementUpdate(WTF::move(resolvedStyle), styleable, parent().changes, resolutionContext, parent().isInDisplayNoneTree);
 
-    if (!affectsRenderedSubtree(element, *update.style)) {
+    if (!affectsRenderedSubtree(element, protect(*update.style))) {
         styleable.setLastStyleChangeEventStyle(nullptr);
-        if (update.style->display() == DisplayType::None && element.hasDisplayNone())
+        if (update.style->display() == DisplayType::None && keepsDisplayNoneStyle(element)) {
+            if (requiresDescendantStylesWithoutRenderer(element)) {
+                auto descendantsToResolve = computeDescendantsToResolve(update, existingStyle, element.styleValidity());
+                return { WTF::move(update), descendantsToResolve };
+            }
             return { WTF::move(update), DescendantsToResolve::None };
+        }
         return { };
     }
 
@@ -397,8 +430,8 @@ auto TreeResolver::resolveElement(Element& element, const Style::ComputedStyle* 
         HostElementStyle { element, *update.style });
 
     auto resolveAndAddPseudoElementStyle = [&](const PseudoElementIdentifier& pseudoElementIdentifier) {
-        const Style::ComputedStyle* existingPseudoStyle = existingStyle ? existingStyle->pseudoElementStyle(pseudoElementIdentifier) : nullptr;
-        auto pseudoElementUpdate = resolvePseudoElement(element, pseudoElementIdentifier, update, parent().isInDisplayNoneTree, existingPseudoStyle);
+        CheckedPtr<const Style::ComputedStyle> existingPseudoStyle = existingStyle ? existingStyle->pseudoElementStyle(pseudoElementIdentifier) : nullptr;
+        auto pseudoElementUpdate = resolvePseudoElement(element, pseudoElementIdentifier, update, parent().isInDisplayNoneTree, existingPseudoStyle.get());
 
         auto pseudoElementChanges = [&]() -> OptionSet<Change> {
             if (pseudoElementUpdate) {
@@ -556,7 +589,7 @@ std::optional<ElementUpdate> TreeResolver::resolvePseudoElement(Element& element
         return nullptr;
     };
 
-    if (pseudoElementIdentifier.type == PseudoElementType::FirstLine && !scope().resolver->usesFirstLineRules()) {
+    if (pseudoElementIdentifier.type == PseudoElementType::FirstLine && !protect(scope().resolver)->usesFirstLineRules()) {
         // For user-agent shadow tree elements, also check the enclosing (document) scope
         // because user-agent pseudo-elements like details::details-content::first-line
         // are defined in the document scope but target elements in the shadow tree
@@ -565,7 +598,7 @@ std::optional<ElementUpdate> TreeResolver::resolvePseudoElement(Element& element
             return { };
     }
 
-    if (pseudoElementIdentifier.type == PseudoElementType::FirstLetter && !scope().resolver->usesFirstLetterRules()) {
+    if (pseudoElementIdentifier.type == PseudoElementType::FirstLetter && !protect(scope().resolver)->usesFirstLetterRules()) {
         RefPtr resolver = userAgentShadowTreeEnclosingResolver();
         if (!resolver || !resolver->usesFirstLetterRules())
             return { };
@@ -604,7 +637,7 @@ std::optional<ElementUpdate> TreeResolver::resolvePseudoElement(Element& element
             resolvedStyle = tryChoosePositionOption(styleable, resolutionContext);
 
         if (!resolvedStyle) {
-            resolvedStyle = scope().resolver->styleForPseudoElement(element, pseudoElementIdentifier, resolutionContext);
+            resolvedStyle = protect(scope().resolver)->styleForPseudoElement(element, pseudoElementIdentifier, resolutionContext);
 
             if (resolvedStyle && pseudoSupportsPositionTry) {
                 if (shouldInvalidateLastSuccessfulPositionOptionIndex(existingStyle, protect(resolvedStyle->style.get())))
@@ -626,15 +659,15 @@ std::optional<ElementUpdate> TreeResolver::resolvePseudoElement(Element& element
     auto animatedUpdate = createAnimatedElementUpdate(WTF::move(*resolvedStyle), styleable, elementUpdate.changes, resolutionContext, isInDisplayNoneTree);
 
     if (pseudoElementIdentifier.type == PseudoElementType::Before || pseudoElementIdentifier.type == PseudoElementType::After) {
-        if (scope().resolver->usesFirstLineRules()) {
+        if (protect(scope().resolver)->usesFirstLineRules()) {
             // ::first-line can inherit to ::before/::after
             if (auto firstLineContext = makeResolutionContextForInheritedFirstLine(elementUpdate, *elementUpdate.style)) {
-                auto firstLineStyle = scope().resolver->styleForPseudoElement(element, pseudoElementIdentifier, *firstLineContext);
+                auto firstLineStyle = protect(scope().resolver)->styleForPseudoElement(element, pseudoElementIdentifier, *firstLineContext);
                 protect(*firstLineStyle->style)->setPseudoElementIdentifier({ { PseudoElementType::FirstLine } });
                 protect(*animatedUpdate.style)->addPseudoElementStyle(WTF::move(firstLineStyle->style));
             }
         }
-        if (scope().resolver->usesFirstLetterRules()) {
+        if (protect(scope().resolver)->usesFirstLetterRules()) {
             auto beforeAfterContext = makeResolutionContextForPseudoElement(animatedUpdate, { PseudoElementType::FirstLetter });
             if (auto firstLetterStyle = resolveAncestorFirstLetterPseudoElement(element, elementUpdate, beforeAfterContext))
                 protect(*animatedUpdate.style)->addPseudoElementStyle(WTF::move(firstLetterStyle->style));
@@ -709,12 +742,12 @@ std::optional<ResolvedStyle> TreeResolver::resolveAncestorFirstLinePseudoElement
             return nullptr;
 
         for (auto& parent : m_parentStack | std::views::reverse) {
-            if (parent.style.display() == DisplayType::Contents)
+            if (parent.style->display() == DisplayType::Contents)
                 continue;
             if (!supportsFirstLineAndLetterPseudoElement(parent.style))
                 return nullptr;
-            if (parent.style.hasPseudoStyle(PseudoElementType::FirstLine))
-                return parent.element;
+            if (parent.style->hasPseudoStyle(PseudoElementType::FirstLine))
+                return parent.element.get();
             if (!isChildInBlockFormattingContext(parent.style))
                 return nullptr;
         }
@@ -747,16 +780,16 @@ std::optional<ResolvedStyle> TreeResolver::resolveAncestorFirstLetterPseudoEleme
             return nullptr;
 
         for (auto& parent : m_parentStack | std::views::reverse) {
-            if (parent.style.display() == DisplayType::Contents)
+            if (parent.style->display() == DisplayType::Contents)
                 continue;
-            if (skipInlines && parent.style.display() == DisplayType::InlineFlow)
+            if (skipInlines && parent.style->display() == DisplayType::InlineFlow)
                 continue;
             skipInlines = false;
 
             if (!supportsFirstLineAndLetterPseudoElement(parent.style))
                 return nullptr;
-            if (parent.style.hasPseudoStyle(PseudoElementType::FirstLetter))
-                return parent.element;
+            if (parent.style->hasPseudoStyle(PseudoElementType::FirstLetter))
+                return parent.element.get();
             if (!isChildInBlockFormattingContext(parent.style))
                 return nullptr;
         }
@@ -776,7 +809,7 @@ std::optional<ResolvedStyle> TreeResolver::resolveAncestorFirstLetterPseudoEleme
 ResolutionContext TreeResolver::makeResolutionContext()
 {
     return {
-        .parentStyle = &parent().style,
+        .parentStyle = parent().style.ptr(),
         .parentBoxStyle = parentBoxStyle(),
         .documentElementStyle = documentElementStyle(),
         .selectorMatchingState = &scope().selectorMatchingState,
@@ -798,7 +831,7 @@ ResolutionContext TreeResolver::makeResolutionContextForPseudoElement(const Elem
     auto parentHighlightStyle = [&]() -> const Style::ComputedStyle* {
         if (!isHighlightPseudoElement(pseudoElementIdentifier.type))
             return nullptr;
-        return parent().style.pseudoElementStyle(pseudoElementIdentifier);
+        return parent().style->pseudoElementStyle(pseudoElementIdentifier);
     };
 
     return {
@@ -839,9 +872,9 @@ auto TreeResolver::boxGeneratingParent() const -> const Parent*
 {
     // 'display: contents' doesn't generate boxes.
     for (auto& parent : m_parentStack | std::views::reverse) {
-        if (parent.style.display() == DisplayType::None)
+        if (parent.style->display() == DisplayType::None)
             return nullptr;
-        if (parent.style.display() != DisplayType::Contents)
+        if (parent.style->display() != DisplayType::Contents)
             return &parent;
     }
     ASSERT_NOT_REACHED();
@@ -851,7 +884,7 @@ auto TreeResolver::boxGeneratingParent() const -> const Parent*
 const Style::ComputedStyle* TreeResolver::parentBoxStyle() const
 {
     auto* parent = boxGeneratingParent();
-    return parent ? &parent->style : nullptr;
+    return parent ? parent->style.ptr() : nullptr;
 }
 
 const Style::ComputedStyle* TreeResolver::parentBoxStyleForPseudoElement(const ElementUpdate& elementUpdate) const
@@ -884,7 +917,7 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
 {
     Ref element = styleable.element;
     Ref document = element->document();
-    auto* currentStyle = element->renderOrDisplayContentsStyle(styleable.pseudoElementIdentifier);
+    CheckedPtr currentStyle = element->renderOrDisplayContentsStyle(styleable.pseudoElementIdentifier);
 
     std::unique_ptr<Style::ComputedStyle> startingStyle;
 
@@ -893,7 +926,7 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
     // complete and the style is stable.
     auto skipAnimationForAnchorPosition = hasUnresolvedAnchorPosition(styleable) || isTryingPositionOption(styleable);
 
-    auto* oldStyle = [&]() -> const Style::ComputedStyle* {
+    CheckedPtr oldStyle = [&] -> const Style::ComputedStyle* {
         if (auto* styleBefore = beforeResolutionStyle(element.get(), styleable.pseudoElementIdentifier))
             return styleBefore;
 
@@ -933,9 +966,17 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
         if ((oldStyle && !oldStyle->viewTimelines().isInitial()) || !resolvedStyle.style->viewTimelines().isInitial())
             styleable.updateCSSViewTimelines(oldStyle, protect(*resolvedStyle.style));
 
+        if ((oldStyle && !oldStyle->timelineTriggers().isInitial()) || !resolvedStyle.style->timelineTriggers().isInitial())
+            styleable.updateCSSTimelineTriggers(oldStyle, protect(*resolvedStyle.style));
+
         if ((oldStyle && oldStyle->timelineScope().type != NameScope::Type::None) || resolvedStyle.style->timelineScope().type != NameScope::Type::None) {
             CheckedRef styleOriginatedTimelinesController = protect(element->document())->ensureStyleOriginatedTimelinesController();
             styleOriginatedTimelinesController->updateNamedTimelineMapForTimelineScope(resolvedStyle.style->timelineScope(), styleable);
+        }
+
+        if ((oldStyle && oldStyle->triggerScope().type != NameScope::Type::None) || resolvedStyle.style->triggerScope().type != NameScope::Type::None) {
+            CheckedRef animationTriggersController = protect(element->document())->ensureAnimationTriggersController();
+            animationTriggersController->updateNamedTimelineMapForTriggerScope(resolvedStyle.style->triggerScope(), styleable);
         }
     };
 
@@ -985,9 +1026,7 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
             styleable.setHasPropertiesOverridenAfterAnimation(!overriddenAnimatedProperties.isEmpty());
         }
 
-        CheckedRef parentStyle = *resolutionContext.parentStyle;
-        CheckedPtr parentBoxStyle = resolutionContext.parentBoxStyle;
-        Adjuster adjuster(document.get(), parentStyle, parentBoxStyle.get(), !styleable.pseudoElementIdentifier ? styleable.element.ptr() : nullptr);
+        Adjuster adjuster(document.get(), protect(*resolutionContext.parentStyle), protect(resolutionContext.parentBoxStyle).get(), !styleable.pseudoElementIdentifier ? styleable.element.ptr() : nullptr);
         adjuster.adjustAnimatedStyle(*animatedStyle, animationImpact);
 
         return { WTF::move(animatedStyle), animationImpact };
@@ -1043,14 +1082,13 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
     } else if (!newStyleOriginatedAnimations.isEmpty()) {
         // If style-originated animations were not canceled, then we should make sure that
         // the creation of new style-originated animations during this update is known to the
-        // document's timeline as animation scheduling was paused for any animation created
-        // during this update.
-        if (RefPtr timeline = m_document->existingTimeline())
-            timeline->styleOriginatedAnimationsWereCreated();
+        // document's timelines controller as animation scheduling was paused for any animation
+        // created during this update.
+        if (CheckedPtr timelinesController = m_document->timelinesController())
+            timelinesController->styleOriginatedAnimationsWereCreated();
     }
 
-    if (animationsAffectedDisplay)
-        newStyle->setHasDisplayAffectedByAnimations();
+    styleable.setHasDisplayAffectedByAnimations(animationsAffectedDisplay);
 
     bool shouldRecompositeLayer = animationImpact.contains(AnimationImpact::RequiresRecomposite) || element->styleResolutionShouldRecompositeLayer();
 
@@ -1063,7 +1101,7 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
         return false;
     }();
 
-    return { WTF::move(newStyle), changes, shouldRecompositeLayer, mayNeedRebuildRoot };
+    return { .style = WTF::move(newStyle), .changes = changes, .recompositeLayer = shouldRecompositeLayer, .mayNeedRebuildRoot = mayNeedRebuildRoot };
 }
 
 std::unique_ptr<Style::ComputedStyle> TreeResolver::resolveStartingStyle(const ResolvedStyle& resolvedStyle, const Styleable& styleable, const ResolutionContext& resolutionContext)
@@ -1084,7 +1122,7 @@ std::unique_ptr<Style::ComputedStyle> TreeResolver::resolveAfterChangeStyleForNo
 {
     // Element may have after-change style differing from the current style in case they are inheriting from a transitioning element.
     // We need after-change style for non-animating elements only in case there @starting-style rules in the subtree.
-    if (!scope().resolver->usesStartingStyleRules())
+    if (!protect(scope().resolver)->usesStartingStyleRules())
         return nullptr;
 
     if (!resolvedStyle.matchResult)
@@ -1099,6 +1137,19 @@ std::unique_ptr<Style::ComputedStyle> TreeResolver::resolveAfterChangeStyleForNo
     // "Likewise, define the after-change style as.. and inheriting from the after-change style of the parent."
     CheckedRef parentStyle = parentAfterChangeStyle(styleable, resolutionContext);
     return resolveAgainInDifferentContext(resolvedStyle, styleable, parentStyle, PropertyCascade::normalPropertyTypes(), { }, resolutionContext);
+}
+
+bool TreeResolver::hasPositionOptions(Element& element) const
+{
+    if (m_positionOptions.isEmpty())
+        return false;
+    auto hasOptions = [&](std::optional<PseudoElementIdentifier> identifier) {
+        return m_positionOptions.contains(Styleable { element, identifier });
+    };
+    return hasOptions({ })
+        || hasOptions(PseudoElementIdentifier { PseudoElementType::Before })
+        || hasOptions(PseudoElementIdentifier { PseudoElementType::After })
+        || hasOptions(PseudoElementIdentifier { PseudoElementType::Backdrop });
 }
 
 std::unique_ptr<Style::ComputedStyle> TreeResolver::resolveAgainInDifferentContext(const ResolvedStyle& resolvedStyle, const Styleable& styleable, const Style::ComputedStyle& parentStyle, OptionSet<PropertyCascade::PropertyType> properties, std::optional<BuilderPositionTryFallback>&& positionTryFallback, const ResolutionContext& resolutionContext)
@@ -1130,10 +1181,13 @@ std::unique_ptr<Style::ComputedStyle> TreeResolver::resolveAgainInDifferentConte
 
     styleBuilder.applyAllProperties();
 
+    if (styleBuilder.state().positionTryFallback())
+        commitElementResolutionFlags(styleable.element, *newStyle, styleBuilder.state().elementResolutionFlags());
+
     if (newStyle->display() == DisplayType::None)
         return nullptr;
 
-    Adjuster adjuster(m_document, parentStyle, protect(resolutionContext.parentBoxStyle), !styleable.pseudoElementIdentifier ? styleable.element.ptr() : nullptr);
+    Adjuster adjuster(m_document, parentStyle, protect(resolutionContext.parentBoxStyle).get(), !styleable.pseudoElementIdentifier ? styleable.element.ptr() : nullptr);
     adjuster.adjust(*newStyle);
 
     return newStyle;
@@ -1141,7 +1195,7 @@ std::unique_ptr<Style::ComputedStyle> TreeResolver::resolveAgainInDifferentConte
 
 const Style::ComputedStyle& TreeResolver::parentAfterChangeStyle(const Styleable& styleable, const ResolutionContext& resolutionContext) const
 {
-    if (auto* parentElement = !styleable.pseudoElementIdentifier ? parent().element : styleable.element.ptr()) {
+    if (auto* parentElement = !styleable.pseudoElementIdentifier ? parent().element.get() : styleable.element.ptr()) {
         if (auto* afterChangeStyle = parentElement->lastStyleChangeEventStyle({ }))
             return *afterChangeStyle;
     }
@@ -1302,10 +1356,10 @@ auto TreeResolver::determineResolutionType(const Element& element, const Style::
                 return false;
             if (!parentChanges.contains(Change::FastPathInherited))
                 return false;
-            if (!existingStyle || existingStyle->disallowsFastPathInheritance())
+            if (!existingStyle || element.styleDisallowsFastPathInheritance())
                 return false;
             // Some non-inherited property changed along with a fast-path property and we may need to inherit it too.
-            if (parentChanges.contains(Change::NonInherited) && existingStyle->hasExplicitlyInheritedProperties())
+            if (parentChanges.contains(Change::NonInherited) && element.styleHasExplicitlyInheritedProperties())
                 return false;
             return true;
         };
@@ -1314,7 +1368,7 @@ auto TreeResolver::determineResolutionType(const Element& element, const Style::
     case DescendantsToResolve::All:
         return ResolutionType::Full;
     case DescendantsToResolve::ChildrenWithExplicitInherit:
-        if (!existingStyle || existingStyle->hasExplicitlyInheritedProperties())
+        if (!existingStyle || element.styleHasExplicitlyInheritedProperties())
             return ResolutionType::Full;
         return { };
     };
@@ -1370,11 +1424,17 @@ void TreeResolver::resetDescendantStyleRelations(Element& element, DescendantsTo
         element.resetChildStyleRelations();
         break;
     case DescendantsToResolve::All:
+        RefPtr shadowRoot = element.shadowRoot();
         element.resetAllDescendantStyleRelations();
+        if (shadowRoot)
+            shadowRoot->resetAllDescendantStyleRelations();
         if (&element == m_document->documentElement())
             m_isFullDocumentStyleRebuild = true;
-        if (m_isFullDocumentStyleRebuild)
+        if (m_isFullDocumentStyleRebuild) {
             element.resetHasSiblingFlags();
+            if (shadowRoot)
+                shadowRoot->resetHasSiblingFlags();
+        }
         break;
     };
 }
@@ -1401,7 +1461,7 @@ void TreeResolver::resolveComposedTree()
 
         if (RefPtr text = dynamicDowncast<Text>(node)) {
             auto containsOnlyASCIIWhitespace = text->containsOnlyASCIIWhitespace();
-            auto isDisplayContentsParent = parent.style.display() == DisplayType::Contents;
+            auto isDisplayContentsParent = parent.style->display() == DisplayType::Contents;
             auto inheritedDisplayContentsStyle = isDisplayContentsParent ? createInheritedDisplayContentsStyleIfNeeded(protect(parent.style), protect(parentBoxStyle())) : nullptr;
 
             auto needsTextUpdate = [&] {
@@ -1416,7 +1476,7 @@ void TreeResolver::resolveComposedTree()
                         return true;
                 }
 
-                if (!textRenderer && containsOnlyASCIIWhitespace && parent.style.preserveNewline()) {
+                if (!textRenderer && containsOnlyASCIIWhitespace && parent.style->preserveNewline()) {
                     // FIXME: This really needs to be done only when parent.style.preserveNewline() changes value.
                     return true;
                 }
@@ -1426,7 +1486,7 @@ void TreeResolver::resolveComposedTree()
             if (needsTextUpdate()) {
                 TextUpdate textUpdate;
                 textUpdate.inheritedDisplayContentsStyle = WTF::move(inheritedDisplayContentsStyle);
-                update->addText(*text, protect(parent.element), WTF::move(textUpdate));
+                update->addText(*text, protect(parent.element).get(), WTF::move(textUpdate));
             }
 
             if (!containsOnlyASCIIWhitespace)
@@ -1460,7 +1520,7 @@ void TreeResolver::resolveComposedTree()
             continue;
         }
 
-        auto* style = existingStyle(element.get());
+        CheckedPtr style = existingStyle(element.get());
 
         auto changes = OptionSet<Change> { };
         auto descendantsToResolve = DescendantsToResolve::None;
@@ -1473,8 +1533,11 @@ void TreeResolver::resolveComposedTree()
         if (resolutionType) {
             element->resetComputedStyle();
 
-            if (*resolutionType == ResolutionType::Full)
+            if (*resolutionType == ResolutionType::Full) {
                 element->resetStyleRelations();
+                if (!hasPositionOptions(element))
+                    element->resetStyleResolutionFlags();
+            }
 
             if (element->hasCustomStyleResolveCallbacks())
                 element->willRecalcStyle(parent.changes);
@@ -1498,8 +1561,11 @@ void TreeResolver::resolveComposedTree()
             changes = elementUpdate.changes;
             descendantsToResolve = elementDescendantsToResolve;
 
-            if (style || element->hasDisplayNone())
-                update->addElement(element.get(), protect(parent.element), WTF::move(elementUpdate));
+            if (style || element->hasDisplayNone()) {
+                update->addElement(element.get(), protect(parent.element).get(), WTF::move(elementUpdate));
+                if (style && requiresStyleWithoutRenderer(element.get()))
+                    update->addNonRenderedElementRequiringStyle(element.get());
+            }
             if (style && element.ptr() == m_document->documentElement())
                 m_computedDocumentElementStyle = Style::ComputedStyle::clonePtr(*style);
             clearNeedsStyleResolution(element.get());
@@ -1518,7 +1584,7 @@ void TreeResolver::resolveComposedTree()
                 return false;
 
             // Some elements like certain SVG containers create renderers even with display::none, so their descendants still need style resolution.
-            if (style->display() == DisplayType::None && !element->rendererIsNeeded(*style))
+            if (style->display() == DisplayType::None && !element->rendererIsNeeded(*style) && !requiresDescendantStylesWithoutRenderer(element.get()))
                 return false;
 
             // Style resolution will be resumed after the container or anchor-positioned element has been resolved.
@@ -1566,7 +1632,12 @@ const Style::ComputedStyle* TreeResolver::existingStyle(const Element& element)
         }
     }
 
-    return element.renderOrDisplayContentsStyle();
+    if (auto* style = element.renderOrDisplayContentsStyle())
+        return style;
+    // The descendants of these display:none elements are resolved, inheriting from the kept style.
+    if (requiresDescendantStylesWithoutRenderer(element))
+        return element.renderOrDisplayContentsOrNoneStyle();
+    return nullptr;
 }
 
 void TreeResolver::deferDescendantResolution(Element& element, OptionSet<Change> changes, DescendantsToResolve descendantsToResolve)
@@ -1627,7 +1698,12 @@ std::unique_ptr<Update> TreeResolver::resolve()
     RefPtr documentElement = m_document->documentElement();
     if (!documentElement) {
         m_document->styleScope().resolver();
-        return nullptr;
+        if (!m_update)
+            return nullptr;
+        // Keep the document root so the render tree update still transfers the document-level state to RenderView.
+        auto update = makeUnique<Update>(m_document);
+        update->addRenderViewStateUpdate();
+        return update;
     }
 
     if (didInterleavedLayout)
@@ -1863,7 +1939,7 @@ std::unique_ptr<Style::ComputedStyle> TreeResolver::generatePositionOption(const
         .tactics = fallback.ruleAndTactics.tactics->value,
     };
 
-    return resolveAgainInDifferentContext(resolvedStyle, styleable, *protect(resolutionContext.parentStyle), PropertyCascade::normalPropertyTypes(), WTF::move(builderFallback), resolutionContext);
+    return resolveAgainInDifferentContext(resolvedStyle, styleable, protect(*resolutionContext.parentStyle), PropertyCascade::normalPropertyTypes(), WTF::move(builderFallback), resolutionContext);
 }
 
 std::unique_ptr<Style::ComputedStyle> TreeResolver::PositionOptions::currentOption() const
@@ -2135,21 +2211,10 @@ void TreeResolver::collectChangedAnchorNames(const Style::ComputedStyle& newStyl
     }
 }
 
-NODELETE static Vector<Function<void ()>>& postResolutionCallbackQueue()
-{
-    static NeverDestroyed<Vector<Function<void ()>>> vector;
-    return vector;
-}
-
 NODELETE static Vector<Ref<Frame>>& memoryCacheClientCallsResumeQueue()
 {
     static NeverDestroyed<Vector<Ref<Frame>>> vector;
     return vector;
-}
-
-void deprecatedQueuePostResolutionCallback(Function<void()>&& callback)
-{
-    postResolutionCallbackQueue().append(WTF::move(callback));
 }
 
 static void suspendMemoryCacheClientCalls(Document& document)
@@ -2166,8 +2231,7 @@ static void suspendMemoryCacheClientCalls(Document& document)
 
 static unsigned resolutionNestingDepth;
 
-PostResolutionCallbackDisabler::PostResolutionCallbackDisabler(Document& document, DrainCallbacks drainCallbacks)
-    : m_drainCallbacks(drainCallbacks)
+PostResolutionCallbackDisabler::PostResolutionCallbackDisabler(Document& document)
 {
     ++resolutionNestingDepth;
 
@@ -2181,14 +2245,6 @@ PostResolutionCallbackDisabler::PostResolutionCallbackDisabler(Document& documen
 PostResolutionCallbackDisabler::~PostResolutionCallbackDisabler()
 {
     if (resolutionNestingDepth == 1) {
-        if (m_drainCallbacks == DrainCallbacks::Yes) {
-            // Get size each time through the loop because a callback can add more callbacks to the end of the queue.
-            auto& queue = postResolutionCallbackQueue();
-            for (size_t i = 0; i < queue.size(); ++i)
-                queue[i]();
-            queue.clear();
-        }
-
         auto& queue = memoryCacheClientCallsResumeQueue();
         for (size_t i = 0; i < queue.size(); ++i) {
             if (RefPtr page = queue[i]->page())

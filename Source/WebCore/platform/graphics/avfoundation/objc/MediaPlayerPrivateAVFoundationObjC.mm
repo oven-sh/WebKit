@@ -39,7 +39,6 @@
 #import "CDMSessionAVFoundationObjC.h"
 #import "CVUtilities.h"
 #import "ColorSpaceCG.h"
-#import "ContentTypeUtilities.h"
 #import "Cookie.h"
 #import "FloatConversion.h"
 #import "FourCC.h"
@@ -50,6 +49,7 @@
 #import "InbandMetadataTextTrackPrivateAVF.h"
 #import "InbandTextTrackPrivateAVFObjC.h"
 #import "Logging.h"
+#import "MIMETypeUtilities.h"
 #import "MediaPlaybackTargetCocoa.h"
 #import "MediaPlaybackTargetMock.h"
 #import "MediaSelectionGroupAVFObjC.h"
@@ -100,6 +100,7 @@
 #import <objc/runtime.h>
 #import <pal/avfoundation/MediaTimeAVFoundation.h>
 #import <pal/avfoundation/OutputContext.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cocoa/AVFoundationSPI.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
 #import <wtf/BlockObjCExceptions.h>
@@ -171,20 +172,6 @@ NODELETE static void setPlayerScreenReserved(AVPlayer *, bool) { }
 SOFT_LINK_FRAMEWORK(MediaToolbox)
 SOFT_LINK_OPTIONAL(MediaToolbox, MTEnableCaption2015Behavior, Boolean, (), ())
 
-#if PLATFORM(IOS_FAMILY)
-
-#if HAVE(MEDIAEXPERIENCE_AVSYSTEMCONTROLLER)
-SOFT_LINK_PRIVATE_FRAMEWORK(MediaExperience)
-SOFT_LINK_CONSTANT(MediaExperience, AVController_RouteDescriptionKey_RouteCurrentlyPicked, NSString *)
-SOFT_LINK_CONSTANT(MediaExperience, AVController_RouteDescriptionKey_RouteName, NSString *)
-SOFT_LINK_CONSTANT(MediaExperience, AVController_RouteDescriptionKey_AVAudioRouteName, NSString *)
-#define AVController_RouteDescriptionKey_RouteCurrentlyPicked getAVController_RouteDescriptionKey_RouteCurrentlyPickedSingleton()
-#define AVController_RouteDescriptionKey_RouteName getAVController_RouteDescriptionKey_RouteNameSingleton()
-#define AVController_RouteDescriptionKey_AVAudioRouteName getAVController_RouteDescriptionKey_AVAudioRouteNameSingleton()
-#endif // HAVE(MEDIAEXPERIENCE_AVSYSTEMCONTROLLER)
-
-#endif // PLATFORM(IOS_FAMILY)
-
 using namespace WebCore;
 
 enum MediaPlayerAVFoundationObservationContext {
@@ -240,9 +227,9 @@ struct LogArgument;
 
 template <>
 struct LogArgument<AVPlayerTimeControlStatus> {
-    static String toString(const AVPlayerTimeControlStatus status)
+    static RefPtr<StringImpl> toString(const AVPlayerTimeControlStatus status)
     {
-        return convertEnumerationToString(status);
+        return convertEnumerationToString(status).releaseImpl();
     }
 };
 }; // namespace WTF
@@ -327,14 +314,14 @@ static AVAssetCache *ensureAssetCacheExistsForPath(const String& path)
     if (path.isEmpty())
         return nil;
 
-    auto fileType = FileSystem::fileTypeFollowingSymlinks(path);
+    auto fileType = FileSystem::fileTypeFollowingSymlinks(path.impl());
     if (fileType && *fileType != FileSystem::FileType::Directory) {
         // Non-directory file already exists at the path location; bail.
         ASSERT_NOT_REACHED();
         return nil;
     }
 
-    if (!fileType && !FileSystem::makeAllDirectories(path)) {
+    if (!fileType && !FileSystem::makeAllDirectories(path.impl())) {
         // Could not create a directory at the specified location; bail.
         ASSERT_NOT_REACHED();
         return nil;
@@ -351,7 +338,7 @@ HashSet<SecurityOriginData> MediaPlayerPrivateAVFoundationObjC::originsInMediaCa
         return origins;
 
     for (NSString *key in [assetCache.get() allKeys]) {
-        URL keyAsURL { key };
+        URL keyAsURL { StringImpl::create(key) };
         if (keyAsURL.isValid())
             origins.add(SecurityOriginData::fromURL(keyAsURL));
     }
@@ -415,7 +402,7 @@ void MediaPlayerPrivateAVFoundationObjC::clearMediaCacheForOrigins(const String&
         return;
 
     for (NSString *key in [assetCache.get() allKeys]) {
-        URL keyAsURL { key };
+        URL keyAsURL { StringImpl::create(key) };
         if (keyAsURL.isValid()) {
             if (origins.contains(SecurityOriginData::fromURL(keyAsURL)))
                 [assetCache.get() removeEntryForKey:key];
@@ -442,7 +429,7 @@ MediaPlayerPrivateAVFoundationObjC::MediaPlayerPrivateAVFoundationObjC(MediaPlay
     m_defaultSpatialTrackingLabel = player.defaultSpatialTrackingLabel();
     m_spatialTrackingLabel = player.spatialTrackingLabel();
 #endif
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     setVideoTarget(player.videoTarget());
 #endif
 }
@@ -541,9 +528,9 @@ void MediaPlayerPrivateAVFoundationObjC::cancelLoad()
             m_videoFrameMetadataGatheringObserver = nil;
         }
 
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     if (m_videoTarget)
-        [m_avPlayer removeVideoTarget:m_videoTarget];
+        m_videoTarget->detach();
 #endif
 
         m_avPlayer = nil;
@@ -767,7 +754,7 @@ void MediaPlayerPrivateAVFoundationObjC::synchronizeTextTrackState()
 
     const auto& outOfBandTrackSources = player->outOfBandTrackSources();
 
-    for (auto& textTrack : m_textTracks) {
+    for (RefPtr textTrack : m_textTracks) {
         if (textTrack->textTrackCategory() != InbandTextTrackPrivateAVF::OutOfBand)
             continue;
 
@@ -1170,10 +1157,10 @@ void MediaPlayerPrivateAVFoundationObjC::createAVPlayer()
         });
     }];
 
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     if (m_videoTarget) {
         INFO_LOG(LOGIDENTIFIER, "Setting videoTarget");
-        [m_avPlayer addVideoTarget:m_videoTarget];
+        m_videoTarget->attach(m_avPlayer.get());
     }
 #endif
 
@@ -2076,14 +2063,17 @@ MediaPlayer::SupportsType MediaPlayerPrivateAVFoundationObjC::supportsTypeAndCod
         return MediaPlayer::SupportsType::IsNotSupported;
 #endif
 
-    if (!contentTypeMeetsContainerAndCodecTypeRequirements(parameters.type, parameters.allowedMediaContainerTypes, parameters.allowedMediaCodecTypes))
+    if (!parameters.type)
         return MediaPlayer::SupportsType::IsNotSupported;
 
-    auto supported = AVAssetMIMETypeCache::singleton().canDecodeType(parameters.type.raw());
+    if (!mimeTypeMeetsContainerAndCodecTypeRequirements(*parameters.type, parameters.allowedMediaContainerTypes, parameters.allowedMediaCodecTypes))
+        return MediaPlayer::SupportsType::IsNotSupported;
+
+    auto supported = AVAssetMIMETypeCache::singleton().canDecodeType(parameters.type->serialize());
     if (supported != MediaPlayer::SupportsType::IsSupported)
         return supported;
 
-    if (!contentTypeMeetsHardwareDecodeRequirements(parameters.type, parameters.contentTypesRequiringHardwareSupport))
+    if (!mimeTypeMeetsHardwareDecodeRequirements(*parameters.type, parameters.contentTypesRequiringHardwareSupport))
         return MediaPlayer::SupportsType::IsNotSupported;
 
     return MediaPlayer::SupportsType::IsSupported;
@@ -2552,7 +2542,7 @@ void determineChangedTracksFromNewTracksAndOldItems(MediaSelectionGroupAVFObjC* 
     group->updateOptions(characteristics);
 
     ListHashSet<Ref<MediaSelectionOptionAVFObjC>> newSelectionOptions;
-    for (auto& option : group->options()) {
+    for (Ref option : group->options()) {
         RetainPtr avOption = option->avMediaSelectionOption();
         if (!avOption)
             continue;
@@ -2625,7 +2615,7 @@ void MediaPlayerPrivateAVFoundationObjC::updateAudioTracks()
     else
         determineChangedTracksFromNewTracksAndOldItems(m_cachedTracks.get(), AVMediaTypeAudio, m_audioTracks, &AudioTrackPrivateAVFObjC::create, player, &MediaPlayer::removeAudioTrack, &MediaPlayer::addAudioTrack);
 
-    for (auto& track : m_audioTracks)
+    for (Ref track : m_audioTracks)
         track->resetPropertiesFromTrack();
 
     ALWAYS_LOG(LOGIDENTIFIER, "track count was ", count, ", is ", m_audioTracks.size());
@@ -2649,7 +2639,7 @@ void MediaPlayerPrivateAVFoundationObjC::updateVideoTracks()
     if (m_visualGroup)
         determineChangedTracksFromNewTracksAndOldItems(m_visualGroup.get(), m_videoTracks, Vector<String>(), &VideoTrackPrivateAVFObjC::create, player, &MediaPlayer::removeVideoTrack, &MediaPlayer::addVideoTrack);
 
-    for (auto& track : m_videoTracks)
+    for (Ref track : m_videoTracks)
         track->resetPropertiesFromTrack();
 
     // In case the video track content changed, we may be able to perform a readback again.
@@ -3441,12 +3431,12 @@ static RetainPtr<NSString> externalDeviceDisplayNameForPlayer(AVPlayer *player)
     RetainPtr<NSString> displayName = nil;
     // FIXME: Remove the suppression once https://github.com/llvm/llvm-project/pull/230818 is deployed (rdar://189710680).
     for (SUPPRESS_UNRETAINED_LOCAL NSDictionary *pickableRoute in (__bridge NSArray *)pickableRoutes.get()) {
-        if (![pickableRoute[AVController_RouteDescriptionKey_RouteCurrentlyPicked] boolValue])
+        if (![pickableRoute[PAL::AVController_RouteDescriptionKey_RouteCurrentlyPicked] boolValue])
             continue;
 
-        displayName = pickableRoute[AVController_RouteDescriptionKey_RouteName];
+        displayName = pickableRoute[PAL::AVController_RouteDescriptionKey_RouteName];
 
-        NSString *routeName = pickableRoute[AVController_RouteDescriptionKey_AVAudioRouteName];
+        NSString *routeName = pickableRoute[PAL::AVController_RouteDescriptionKey_AVAudioRouteName];
         if (![routeName isEqualToString:@"Speaker"] && ![routeName isEqualToString:@"HDMIOutput"])
             break;
 
@@ -3460,7 +3450,7 @@ static RetainPtr<NSString> externalDeviceDisplayNameForPlayer(AVPlayer *player)
             if (otherRoute == pickableRoute)
                 continue;
 
-            if ([otherRoute[AVController_RouteDescriptionKey_RouteName] rangeOfString:displayName.get()].location != NSNotFound) {
+            if ([otherRoute[PAL::AVController_RouteDescriptionKey_RouteName] rangeOfString:displayName.get()].location != NSNotFound) {
                 includeLocalizedDeviceModelName = YES;
                 break;
             }
@@ -3531,8 +3521,9 @@ OptionSet<MediaPlaybackTargetType> MediaPlayerPrivateAVFoundationObjC::playbackT
     return { MediaPlaybackTargetType::AVOutputContext, MediaPlaybackTargetType::Mock };
 }
 
-void MediaPlayerPrivateAVFoundationObjC::setWirelessPlaybackTarget(Ref<MediaPlaybackTarget>&& target)
+void MediaPlayerPrivateAVFoundationObjC::setWirelessPlaybackTarget(Ref<MediaPlaybackTarget>&& targetMoveIn)
 {
+    const Ref target = WTF::move(targetMoveIn);
 #if !PLATFORM(IOS_FAMILY) || ENABLE(WIRELESS_PLAYBACK_MEDIA_PLAYER)
     m_playbackTarget = target.copyRef();
 
@@ -4043,7 +4034,7 @@ auto MediaPlayerPrivateAVFoundationObjC::asyncVideoPlaybackQualityMetrics() -> R
 
     if (!m_videoLayer)
         return VideoPlaybackQualityMetricsPromise::createAndReject(PlatformMediaError::NotSupportedError);
-    return invokeAsync(metricsWorkQueue.get(), [protectedThis = Ref { *this }, protectedVideoLayer = m_videoLayer, this] {
+    return invokeAsync(protect(metricsWorkQueue.get()), [protectedThis = Ref { *this }, protectedVideoLayer = m_videoLayer, this] {
         if (auto metrics = videoPlaybackQualityMetrics(protectedVideoLayer.get()))
             return VideoPlaybackQualityMetricsPromise::createAndResolve(WTF::move(*metrics));
         return VideoPlaybackQualityMetricsPromise::createAndReject(PlatformMediaError::NotSupportedError);
@@ -4212,7 +4203,7 @@ void MediaPlayerPrivateAVFoundationObjC::updateSpatialTrackingLabel()
 
 void MediaPlayerPrivateAVFoundationObjC::setVideoTarget(const PlatformVideoTarget& videoTarget)
 {
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     assertIsMainThread();
 
     if (m_videoTarget.get() == videoTarget.get())
@@ -4220,13 +4211,13 @@ void MediaPlayerPrivateAVFoundationObjC::setVideoTarget(const PlatformVideoTarge
 
     ALWAYS_LOG(LOGIDENTIFIER, !!videoTarget);
     if (m_videoTarget)
-        [m_avPlayer removeVideoTarget:m_videoTarget];
+        m_videoTarget->detach();
 
     m_videoTarget = videoTarget;
     updateLayerAttachment();
 
     if (m_videoTarget)
-        [m_avPlayer addVideoTarget:m_videoTarget];
+        m_videoTarget->attach(m_avPlayer.get());
 #else
     UNUSED_PARAM(videoTarget);
 #endif
@@ -4234,7 +4225,6 @@ void MediaPlayerPrivateAVFoundationObjC::setVideoTarget(const PlatformVideoTarge
 
 void MediaPlayerPrivateAVFoundationObjC::isInFullscreenOrPictureInPictureChanged(bool isInFullscreenOrPictureInPicture)
 {
-#if ENABLE(LINEAR_MEDIA_PLAYER)
     assertIsMainThread();
 
     if (m_isInFullscreenOrPictureInPicture == isInFullscreenOrPictureInPicture)
@@ -4243,16 +4233,16 @@ void MediaPlayerPrivateAVFoundationObjC::isInFullscreenOrPictureInPictureChanged
     m_isInFullscreenOrPictureInPicture = isInFullscreenOrPictureInPicture;
 
     updateLayerAttachment();
+    setUpVideoRendering();
 
+#if ENABLE(LINEAR_MEDIA_PLAYER)
     if (!m_videoTarget || isInFullscreenOrPictureInPicture)
         return;
 
-    if (RetainPtr videoTarget = std::exchange(m_videoTarget, nullptr)) {
+    if (RefPtr videoTarget = std::exchange(m_videoTarget, nullptr)) {
         INFO_LOG(LOGIDENTIFIER, "Clearing videoTarget");
-        [m_avPlayer removeVideoTarget:videoTarget.get()];
+        videoTarget->detach();
     }
-#else
-    UNUSED_PARAM(isInFullscreenOrPictureInPicture);
 #endif
 }
 
@@ -4317,12 +4307,18 @@ bool MediaPlayerPrivateAVFoundationObjC::shouldAttachLayerToPlayer()
 #if ENABLE(LINEAR_MEDIA_PLAYER)
     if (m_videoTarget && m_isInFullscreenOrPictureInPicture)
         return false;
+#elif ENABLE(VIDEO_TARGET)
+    if (m_videoTarget)
+        return false;
 #endif
 
     // 311380@main started detaching the video layer from the player when the page or the
     // element became non-visible. Some clients keep displaying the video layer they host
     // after hiding their web view, so for those keep the layer attached as it was before.
     if (m_disableTeardownOnVisibilityChange)
+        return true;
+
+    if (m_isInFullscreenOrPictureInPicture)
         return true;
 
     if (!pageIsVisible())

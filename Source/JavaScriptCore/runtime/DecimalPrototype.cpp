@@ -44,45 +44,44 @@ static JSC_DECLARE_HOST_FUNCTION(decimalProtoFuncToPrecision);
 static JSC_DECLARE_HOST_FUNCTION(decimalProtoFuncToJSON);
 static JSC_DECLARE_HOST_FUNCTION(decimalProtoFuncValueOf);
 
-}
+const ClassInfo DecimalPrototype::s_info = { "Decimal"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(DecimalPrototype) };
 
-#include "DecimalPrototype.lut.h"
+struct DecimalMethod {
+    ASCIILiteral name;
+    NativeFunction::Ptr function;
+    unsigned length;
+};
 
-namespace JSC {
-
-const ClassInfo DecimalPrototype::s_info = { "Decimal"_s, &Base::s_info, &decimalPrototypeTable, nullptr, CREATE_METHOD_TABLE(DecimalPrototype) };
-
-/* Source for DecimalPrototype.lut.h
-@begin decimalPrototypeTable
-  isNaN                decimalProtoFuncIsNaN                DontEnum|Function 0
-  isFinite             decimalProtoFuncIsFinite             DontEnum|Function 0
-  exponent             decimalProtoFuncExponent             DontEnum|Function 0
-  mantissa             decimalProtoFuncMantissa             DontEnum|Function 0
-  abs                  decimalProtoFuncAbs                  DontEnum|Function 0
-  negate               decimalProtoFuncNegate               DontEnum|Function 0
-  add                  decimalProtoFuncAdd                  DontEnum|Function 1
-  subtract             decimalProtoFuncSubtract             DontEnum|Function 1
-  multiply             decimalProtoFuncMultiply             DontEnum|Function 1
-  divide               decimalProtoFuncDivide               DontEnum|Function 1
-  remainder            decimalProtoFuncRemainder            DontEnum|Function 1
-  compare              decimalProtoFuncCompare              DontEnum|Function 1
-  equals               decimalProtoFuncEquals               DontEnum|Function 1
-  notEquals            decimalProtoFuncNotEquals            DontEnum|Function 1
-  lessThan             decimalProtoFuncLessThan             DontEnum|Function 1
-  lessThanOrEqual      decimalProtoFuncLessThanOrEqual      DontEnum|Function 1
-  greaterThan          decimalProtoFuncGreaterThan          DontEnum|Function 1
-  greaterThanOrEqual   decimalProtoFuncGreaterThanOrEqual   DontEnum|Function 1
-  round                decimalProtoFuncRound                DontEnum|Function 1
-  scale10              decimalProtoFuncScale10              DontEnum|Function 1
-  toString             decimalProtoFuncToString             DontEnum|Function 0
-  toLocaleString       decimalProtoFuncToLocaleString       DontEnum|Function 0
-  toExponential        decimalProtoFuncToExponential        DontEnum|Function 0
-  toFixed              decimalProtoFuncToFixed              DontEnum|Function 0
-  toPrecision          decimalProtoFuncToPrecision          DontEnum|Function 0
-  toJSON               decimalProtoFuncToJSON               DontEnum|Function 0
-  valueOf              decimalProtoFuncValueOf              DontEnum|Function 1
-@end
-*/
+// No static table, whose keys can show the order of the first reads: compiled code calls these without reading them.
+static constexpr DecimalMethod decimalMethods[] = {
+    { "isNaN"_s, decimalProtoFuncIsNaN, 0 },
+    { "isFinite"_s, decimalProtoFuncIsFinite, 0 },
+    { "exponent"_s, decimalProtoFuncExponent, 0 },
+    { "mantissa"_s, decimalProtoFuncMantissa, 0 },
+    { "abs"_s, decimalProtoFuncAbs, 0 },
+    { "negate"_s, decimalProtoFuncNegate, 0 },
+    { "add"_s, decimalProtoFuncAdd, 1 },
+    { "subtract"_s, decimalProtoFuncSubtract, 1 },
+    { "multiply"_s, decimalProtoFuncMultiply, 1 },
+    { "divide"_s, decimalProtoFuncDivide, 1 },
+    { "remainder"_s, decimalProtoFuncRemainder, 1 },
+    { "compare"_s, decimalProtoFuncCompare, 1 },
+    { "equals"_s, decimalProtoFuncEquals, 1 },
+    { "notEquals"_s, decimalProtoFuncNotEquals, 1 },
+    { "lessThan"_s, decimalProtoFuncLessThan, 1 },
+    { "lessThanOrEqual"_s, decimalProtoFuncLessThanOrEqual, 1 },
+    { "greaterThan"_s, decimalProtoFuncGreaterThan, 1 },
+    { "greaterThanOrEqual"_s, decimalProtoFuncGreaterThanOrEqual, 1 },
+    { "round"_s, decimalProtoFuncRound, 1 },
+    { "scale10"_s, decimalProtoFuncScale10, 1 },
+    { "toString"_s, decimalProtoFuncToString, 0 },
+    { "toLocaleString"_s, decimalProtoFuncToLocaleString, 0 },
+    { "toExponential"_s, decimalProtoFuncToExponential, 0 },
+    { "toFixed"_s, decimalProtoFuncToFixed, 0 },
+    { "toPrecision"_s, decimalProtoFuncToPrecision, 0 },
+    { "toJSON"_s, decimalProtoFuncToJSON, 0 },
+    { "valueOf"_s, decimalProtoFuncValueOf, 1 },
+};
 
 DecimalPrototype::DecimalPrototype(VM& vm, Structure* structure)
     : Base(vm, structure)
@@ -105,6 +104,8 @@ void DecimalPrototype::finishCreation(VM& vm)
 {
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
+    for (auto& method : decimalMethods)
+        putDirectNativeFunctionWithoutTransition(vm, realm(), Identifier::fromString(vm, method.name), method.length, method.function, ImplementationVisibility::Public, NoIntrinsic, static_cast<unsigned>(PropertyAttribute::DontEnum));
 }
 
 static NEVER_INLINE EncodedJSValue throwNotDecimal(JSGlobalObject* globalObject, ASCIILiteral message)
@@ -293,19 +294,18 @@ static NEVER_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromChar
 // Null if it names none, or threw.
 static ALWAYS_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromName(JSGlobalObject* globalObject, JSString* string)
 {
-    VM& vm = globalObject->vm();
     using Mode = Decimal128::RoundingMode;
-    // The string of a literal is that of the identifier.
+    // The string of a literal is an atom.
     auto* impl = string->tryGetValueImpl();
-    if (impl == vm.propertyNames->floor.impl())
+    if (impl == Identifiers::floorAtom().impl())
         return Mode::Floor;
-    if (impl == vm.propertyNames->halfExpand.impl())
+    if (impl == Identifiers::halfExpandAtom().impl())
         return Mode::HalfExpand;
-    if (impl == vm.propertyNames->ceil.impl())
+    if (impl == Identifiers::ceilAtom().impl())
         return Mode::Ceil;
-    if (impl == vm.propertyNames->trunc.impl())
+    if (impl == Identifiers::truncAtom().impl())
         return Mode::Trunc;
-    if (impl == vm.propertyNames->halfEven.impl())
+    if (impl == Identifiers::halfEvenAtom().impl())
         return Mode::HalfEven;
     return roundingModeFromCharacters(globalObject, string);
 }
@@ -398,7 +398,7 @@ static EncodedJSValue stringOrOutOfMemory(JSGlobalObject* globalObject, String&&
         throwOutOfMemoryError(globalObject, scope);
         return { };
     }
-    return JSValue::encode(jsString(vm, WTF::move(string)));
+    return JSValue::encode(jsString(vm, string.releaseImpl()));
 }
 
 // A negative count rounds to a power of ten above 1.
@@ -481,7 +481,7 @@ JSString* DecimalStringCache::add(VM& vm, Set& set, const Decimal128& value, uin
         break;
     }
     ASSERT(!text.isNull());
-    JSString* string = jsString(vm, WTF::move(text));
+    JSString* string = jsString(vm, text.releaseImpl());
     set[1] = set[0];
     set[0] = { value, string, format };
     return string;
@@ -558,9 +558,9 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncToFixed, (JSGlobalObject* globalObject,
     JSValue digitsValue = jsNumber(0);
     JSValue roundingModeValue = jsUndefined();
     if (options) {
-        digitsValue = getOption(globalObject, options, vm.propertyNames->digits);
+        digitsValue = getOption(globalObject, options, Identifiers::digitsAtom());
         RETURN_IF_EXCEPTION(scope, { });
-        roundingModeValue = getOption(globalObject, options, vm.propertyNames->roundingMode);
+        roundingModeValue = getOption(globalObject, options, Identifiers::roundingModeAtom());
         RETURN_IF_EXCEPTION(scope, { });
     }
     JSString* result = tryDecimalToFixed(globalObject, decimal->value(), digitsValue, roundingModeValue);
@@ -593,7 +593,7 @@ JSString* tryDecimalToFixed(JSGlobalObject* globalObject, Decimal128 value, JSVa
     if (digits <= DecimalStringCache::maximumDigits && value.isShort()) [[likely]]
         return vm.decimalStringCache().toFixed(vm, value, static_cast<unsigned>(digits), *mode);
     String text = value.toFixed(digits, *mode);
-    return text.isNull() ? nullptr : jsString(vm, WTF::move(text));
+    return text.isNull() ? nullptr : jsString(vm, text.releaseImpl());
 }
 
 // https://tc39.es/proposal-decimal/#sec-decimal.prototype.toprecision
@@ -610,17 +610,17 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncToPrecision, (JSGlobalObject* globalObj
     RETURN_IF_EXCEPTION(scope, { });
     if (!options)
         return throwVMRangeError(globalObject, scope, "precision must be a positive integer"_s);
-    JSValue precisionValue = getOption(globalObject, options, vm.propertyNames->precision);
+    JSValue precisionValue = getOption(globalObject, options, Identifiers::precisionAtom());
     RETURN_IF_EXCEPTION(scope, { });
     if (precisionValue.isUndefined())
-        return JSValue::encode(jsString(vm, decimal->value().toDecimalString()));
+        RELEASE_AND_RETURN(scope, stringOrOutOfMemory(globalObject, decimal->value().toDecimalString()));
 
     if (!precisionValue.isNumber()) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "precision must be a number"_s);
     // -Infinity is not in this step. It throws below, behind the second Get.
     if (double number = precisionValue.asNumber(); std::isnan(number) || number == std::numeric_limits<double>::infinity()) [[unlikely]]
         return throwVMRangeError(globalObject, scope, "precision must be a positive integer"_s);
-    JSValue roundingModeValue = getOption(globalObject, options, vm.propertyNames->roundingMode);
+    JSValue roundingModeValue = getOption(globalObject, options, Identifiers::roundingModeAtom());
     RETURN_IF_EXCEPTION(scope, { });
     double precision = toIntegerOption(globalObject, precisionValue, 1, "precision must be a number"_s, "precision must be a positive integer"_s);
     RETURN_IF_EXCEPTION(scope, { });
@@ -657,7 +657,6 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncValueOf, (JSGlobalObject* globalObject,
     return throwVMTypeError(globalObject, scope, "Decimal.prototype.valueOf must not be called. To compare Decimals, use compare(), equals() or lessThan()"_s);
 }
 
-// One intrinsic is enough: the function says which method it is.
 __attribute__((minsize)) std::optional<DecimalOperation> decimalOperationOf(TaggedNativeFunction function)
 {
 #define ANSWER(name, method) \

@@ -31,7 +31,7 @@ NEVER_INLINE IntlMathematicalValue DecimalObject::toIntlMathematicalValue() cons
     // The steps answer the Decimal value itself, which is not an Intl mathematical value.
     if (m_value.isZero())
         return IntlMathematicalValue { m_value.isNegative() ? -0.0 : 0.0 };
-    return IntlMathematicalValue { IntlMathematicalValue::NumberType::Integer, m_value.isNegative(), makeLossyASCIICString(m_value.toExponentialString()) };
+    return IntlMathematicalValue { IntlMathematicalValue::NumberType::Integer, m_value.isNegative(), makeASCIICString(m_value.toExponentialString()) };
 }
 
 // https://tc39.es/proposal-decimal/#sec-number-constructor-number-value

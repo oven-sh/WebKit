@@ -32,7 +32,6 @@
 #include "CachedScript.h"
 #include "CachedScriptFetcher.h"
 #include "DocumentInlines.h"
-#include "EventLoop.h"
 #include "FrameDestructionObserverInlines.h"
 #include "JSCSSStyleSheet.h"
 #include "JSDOMBinding.h"
@@ -48,6 +47,7 @@
 #include "ScriptSourceCode.h"
 #include "ServiceWorkerGlobalScope.h"
 #include "SubresourceIntegrity.h"
+#include "TaskSource.h"
 #include "WebAssemblyScriptSourceCode.h"
 #include "WebCoreJSClientData.h"
 #include "WorkerModuleScriptLoader.h"
@@ -116,9 +116,9 @@ static URL parseURLLikeModuleSpecifier(const String& specifier, const URL& baseU
     // https://html.spec.whatwg.org/C#resolving-a-url-like-module-specifier
 
     if (specifier.startsWith('/') || specifier.startsWith("./"_s) || specifier.startsWith("../"_s))
-        return URL(baseURL, specifier);
+        return URL(baseURL, specifier.impl());
 
-    return URL { specifier };
+    return URL { specifier.impl() };
 }
 
 JSC::Identifier ScriptModuleLoader::resolve(JSC::JSGlobalObject* jsGlobalObject, JSC::JSModuleLoader*, JSC::JSValue moduleNameValue, JSC::JSValue importerModuleKey, RefPtr<JSC::ScriptFetcher>, bool useImportMap)
@@ -137,7 +137,7 @@ JSC::Identifier ScriptModuleLoader::resolve(JSC::JSGlobalObject* jsGlobalObject,
         return { };
     }
 
-    String specifier = asString(moduleNameValue)->value(jsGlobalObject);
+    String specifier { asString(moduleNameValue)->value(jsGlobalObject)->get() };
     RETURN_IF_EXCEPTION(scope, { });
 
     URL baseURL = responseURLFromRequestURL(*jsGlobalObject, importerModuleKey);
@@ -146,24 +146,24 @@ JSC::Identifier ScriptModuleLoader::resolve(JSC::JSGlobalObject* jsGlobalObject,
     if (!useImportMap) {
         URL asURL = parseURLLikeModuleSpecifier(specifier, baseURL);
         if (!asURL.isNull())
-            return JSC::Identifier::fromString(vm, asURL.string());
+            return JSC::Identifier::fromString(vm, String { asURL.string() });
     }
 
     auto result = resolveModuleSpecifier(m_context, m_ownerType, jsGlobalObject->importMap(), specifier, baseURL);
     if (!result) {
-        auto* error = JSC::createTypeError(jsGlobalObject, result.error());
+        auto* error = JSC::createTypeError(jsGlobalObject, result.error().impl());
         ASSERT(error);
-        error->putDirect(vm, vm.propertyNames->builtinNames().moduleFetchFailureKindPrivateName(), JSC::jsNumber(std::to_underlying(ModuleFetchFailureKind::WasResolveError)));
+        error->putDirect(vm, JSC::Identifiers::moduleFetchFailureKindPrivateName(), JSC::jsNumber(std::to_underlying(ModuleFetchFailureKind::WasResolveError)));
         JSC::throwException(jsGlobalObject, scope, error);
         return { };
     }
 
-    return JSC::Identifier::fromString(vm, result->string());
+    return JSC::Identifier::fromString(vm, String { result->string() });
 }
 
 static void rejectToPropagateNetworkError(ScriptExecutionContext& context, Ref<DeferredPromise>&& deferred, ModuleFetchFailureKind failureKind, ASCIILiteral message)
 {
-    protect(context.eventLoop())->queueTask(TaskSource::Networking, [deferred = WTF::move(deferred), failureKind, message] {
+    context.queueTask(TaskSource::Networking, [deferred = WTF::move(deferred), failureKind, message] {
         deferred->rejectWithCallback([&] (JSDOMGlobalObject& jsGlobalObject) {
             // We annotate exception with special private symbol. It allows us to distinguish these errors from the user thrown ones.
             JSC::VM& vm = jsGlobalObject.vm();
@@ -171,7 +171,7 @@ static void rejectToPropagateNetworkError(ScriptExecutionContext& context, Ref<D
             // https://bugs.webkit.org/show_bug.cgi?id=167553
             auto* error = JSC::createTypeError(&jsGlobalObject, message);
             ASSERT(error);
-            error->putDirect(vm, vm.propertyNames->builtinNames().moduleFetchFailureKindPrivateName(), JSC::jsNumber(std::to_underlying(failureKind)));
+            error->putDirect(vm, JSC::Identifiers::moduleFetchFailureKindPrivateName(), JSC::jsNumber(std::to_underlying(failureKind)));
             return error;
         });
     });
@@ -180,12 +180,12 @@ static void rejectToPropagateNetworkError(ScriptExecutionContext& context, Ref<D
 static void rejectWithFetchError(ScriptExecutionContext& context, Ref<DeferredPromise>&& deferred, ExceptionCode ec, String&& message)
 {
     // Used to signal to the promise client that the failure was from a fetch, but not one that was propagated from another context.
-    protect(context.eventLoop())->queueTask(TaskSource::Networking, [deferred = WTF::move(deferred), ec, message = WTF::move(message)] {
+    context.queueTask(TaskSource::Networking, [deferred = WTF::move(deferred), ec, message = WTF::move(message)] {
         deferred->rejectWithCallback([&] (JSDOMGlobalObject& jsGlobalObject) {
             JSC::VM& vm = jsGlobalObject.vm();
             JSC::JSObject* error = downcast<JSC::JSObject>(createDOMException(&jsGlobalObject, ec, message));
             ASSERT(error);
-            error->putDirect(vm, vm.propertyNames->builtinNames().moduleFetchFailureKindPrivateName(), JSC::jsNumber(std::to_underlying(ModuleFetchFailureKind::WasFetchError)));
+            error->putDirect(vm, JSC::Identifiers::moduleFetchFailureKindPrivateName(), JSC::jsNumber(std::to_underlying(ModuleFetchFailureKind::WasFetchError)));
             return error;
         });
     });
@@ -212,7 +212,7 @@ JSC::JSPromise* ScriptModuleLoader::fetch(JSC::JSGlobalObject* jsGlobalObject, J
 
     // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script
 
-    URL completedURL { asString(moduleKeyValue)->value(jsGlobalObject) };
+    URL completedURL { asString(moduleKeyValue)->value(jsGlobalObject)->get() };
     if (!completedURL.isValid()) {
         rejectWithFetchError(m_context, WTF::move(deferred), ExceptionCode::TypeError, "Module key is a valid URL."_s);
         return jsPromise;
@@ -256,7 +256,7 @@ URL ScriptModuleLoader::moduleURL(JSC::JSGlobalObject& jsGlobalObject, JSC::JSVa
         return m_context->url();
 
     ASSERT(moduleKeyValue.isString());
-    return URL { asString(moduleKeyValue)->value(&jsGlobalObject) };
+    return URL { asString(moduleKeyValue)->value(&jsGlobalObject)->get() };
 }
 
 URL ScriptModuleLoader::responseURLFromRequestURL(JSC::JSGlobalObject& jsGlobalObject, JSC::JSValue moduleKeyValue)
@@ -268,7 +268,7 @@ URL ScriptModuleLoader::responseURLFromRequestURL(JSC::JSGlobalObject& jsGlobalO
         return baseURLForScriptWithoutURL();
 
     ASSERT(moduleKeyValue.isString());
-    String requestURL = asString(moduleKeyValue)->value(&jsGlobalObject);
+    String requestURL { asString(moduleKeyValue)->value(&jsGlobalObject)->get() };
     RETURN_IF_EXCEPTION(scope, { });
     return responseURLFromRequestURL(requestURL);
 }
@@ -283,14 +283,13 @@ URL ScriptModuleLoader::baseURLForScriptWithoutURL()
 
 URL ScriptModuleLoader::responseURLFromRequestURL(const String& requestURL)
 {
-    ASSERT_WITH_MESSAGE(URL(requestURL).isValid(), "Invalid module referrer never starts importing dependent modules.");
+    ASSERT_WITH_MESSAGE(URL(requestURL.impl()).isValid(), "Invalid module referrer never starts importing dependent modules.");
 
-    auto iterator = m_requestURLToResponseURLMap.find(requestURL);
-    if (iterator == m_requestURLToResponseURLMap.end())
-        return URL { requestURL }; // dynamic-import().
-    URL result = iterator->value;
-    ASSERT(result.isValid());
-    return result;
+    auto result = m_requestURLToResponseURLMap.getOptional(requestURL);
+    if (!result)
+        return URL { requestURL.impl() }; // dynamic-import().
+    ASSERT(result->isValid());
+    return WTF::move(*result);
 }
 
 JSC::JSValue ScriptModuleLoader::evaluate(JSC::JSGlobalObject* jsGlobalObject, JSC::JSModuleLoader*, JSC::JSValue moduleKeyValue, JSC::JSValue moduleRecordValue, RefPtr<JSC::ScriptFetcher>, JSC::JSValue awaitedValue, JSC::JSValue resumeMode)
@@ -388,13 +387,13 @@ JSC::JSPromise* ScriptModuleLoader::importModule(JSC::JSGlobalObject* jsGlobalOb
             scriptFetcher = WorkerScriptFetcher::create(*parameters, FetchOptions::Credentials::SameOrigin, destination, ReferrerPolicy::EmptyString);
         }
     } else {
-        baseURL = URL { sourceOrigin.string() };
+        baseURL = URL { protect(sourceOrigin.string()) };
         if (!baseURL.isValid()) {
             scope.release();
             return rejectPromise(m_context, globalObject, ExceptionCode::TypeError, "Importer module key is not a Symbol or a String."_s);
         }
 
-        URL moduleURL = globalObject.importMap().resolve(specifier, baseURL);
+        URL moduleURL = globalObject.importMap().resolve(specifier->get(), baseURL);
         parameters = ModuleFetchParameters::create(type, globalObject.importMap().integrityForURL(moduleURL), /* isTopLevelModule */ true);
 
         if (sourceOrigin.fetcher()) {
@@ -424,7 +423,7 @@ JSC::JSPromise* ScriptModuleLoader::importModule(JSC::JSGlobalObject* jsGlobalOb
     ASSERT(parameters);
 
     RETURN_IF_EXCEPTION(scope, reject(scope));
-    RELEASE_AND_RETURN(scope, JSC::importModule(jsGlobalObject, JSC::Identifier::fromString(vm, specifier), JSC::Identifier::fromString(vm, baseURL.string()), WTF::move(parameters), WTF::move(scriptFetcher), phase));
+    RELEASE_AND_RETURN(scope, JSC::importModule(jsGlobalObject, JSC::Identifier::fromString(vm, String { specifier->get() }), JSC::Identifier::fromString(vm, String { baseURL.string() }), WTF::move(parameters), WTF::move(scriptFetcher), phase));
 }
 
 JSC::JSObject* ScriptModuleLoader::createImportMetaProperties(JSC::JSGlobalObject* jsGlobalObject, JSC::JSModuleLoader*, JSC::JSValue moduleKeyValue, JSC::JSModuleRecord*, RefPtr<JSC::ScriptFetcher>)
@@ -440,7 +439,7 @@ JSC::JSObject* ScriptModuleLoader::createImportMetaProperties(JSC::JSGlobalObjec
     URL responseURL = responseURLFromRequestURL(*jsGlobalObject, moduleKeyValue);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    metaProperties->putDirect(vm, JSC::Identifier::fromString(vm, "url"_s), JSC::jsString(vm, responseURL.string()));
+    metaProperties->putDirect(vm, JSC::Identifiers::urlAtom(), JSC::jsString(vm, protect(responseURL.string())));
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     String resolveName = "resolve"_s;
@@ -460,11 +459,11 @@ JSC::JSObject* ScriptModuleLoader::createImportMetaProperties(JSC::JSGlobalObjec
         if (!context) [[unlikely]]
             return JSC::throwVMTypeError(globalObject, scope);
 
-        auto result = resolveModuleSpecifier(*context, ownerType, domGlobalObject->importMap(), specifier, responseURL);
+        auto result = resolveModuleSpecifier(*context, ownerType, domGlobalObject->importMap(), specifier.get(), responseURL);
         if (!result) [[unlikely]]
-            return JSC::throwVMTypeError(globalObject, scope, result.error());
+            return JSC::throwVMTypeError(globalObject, scope, result.error().impl());
 
-        return JSC::JSValue::encode(JSC::jsString(vm, result->string()));
+        return JSC::JSValue::encode(JSC::jsString(vm, protect(result->string())));
     });
     metaProperties->putDirect(vm, JSC::Identifier::fromString(vm, resolveName), function);
 
@@ -592,7 +591,7 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
                 break;
             }
 
-            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid JSON MIME type for module script '"_s, sourceURL.string(), "'."_s));
+            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid JSON MIME type for module script '"_s, protect(sourceURL.string()), "'."_s));
             return;
 
         case JSC::ScriptFetchParameters::Type::CSS:
@@ -601,7 +600,7 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
                 break;
             }
 
-            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid CSS MIME type for module script '"_s, sourceURL.string(), "'."_s));
+            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid CSS MIME type for module script '"_s, protect(sourceURL.string()), "'."_s));
             return;
 
         // FIXME: figure out if we need to harden checks for these types too.
@@ -623,7 +622,7 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
             // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script
             // The result of extracting a MIME type from response's header list (ignoring parameters) is not a JavaScript MIME type.
             // For historical reasons, fetching a classic script does not include MIME type checking. In contrast, module scripts will fail to load if they are not of a correct MIME type.
-            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid JavaScript MIME type for module script '"_s, sourceURL.string(), "'."_s));
+            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', cachedResource->response().mimeType(), "' is not a valid JavaScript MIME type for module script '"_s, protect(sourceURL.string()), "'."_s));
             return;
         }
 
@@ -712,7 +711,7 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
                 break;
             }
 
-            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', loader.responseMIMEType(), "' is not a valid JSON MIME type for module script '"_s, sourceURL.string(), "'."_s));
+            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', loader.responseMIMEType(), "' is not a valid JSON MIME type for module script '"_s, protect(sourceURL.string()), "'."_s));
             return;
 
         case JSC::ScriptFetchParameters::Type::CSS:
@@ -737,7 +736,7 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
             // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script
             // The result of extracting a MIME type from response's header list (ignoring parameters) is not a JavaScript MIME type.
             // For historical reasons, fetching a classic script does not include MIME type checking. In contrast, module scripts will fail to load if they are not of a correct MIME type.
-            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', loader.responseMIMEType(), "' is not a valid JavaScript MIME type for module script '"_s, sourceURL.string(), "'."_s));
+            rejectWithFetchError(m_context, WTF::move(promise), ExceptionCode::TypeError, makeString('\'', loader.responseMIMEType(), "' is not a valid JavaScript MIME type for module script '"_s, protect(sourceURL.string()), "'."_s));
             return;
         }
 
@@ -779,7 +778,7 @@ void ScriptModuleLoader::notifyFinished(ModuleScriptLoader& moduleScriptLoader, 
         }
     }
 
-    protect(m_context->eventLoop())->queueTask(TaskSource::Networking, [promise = WTF::move(promise), sourceCode = WTF::move(sourceCode)] mutable {
+    m_context->queueTask(TaskSource::Networking, [promise = WTF::move(promise), sourceCode = WTF::move(sourceCode)] mutable {
         promise->fulfillWithCallback([&, sourceCode = WTF::move(sourceCode)](JSDOMGlobalObject& jsGlobalObject) mutable {
             return WTF::switchOn(sourceCode,
                 [&](JSC::SourceCode& jsSourceCode) -> JSC::JSValue {

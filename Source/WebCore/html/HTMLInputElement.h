@@ -197,7 +197,6 @@ public:
     void setDefaultCheckedState(bool);
 
     bool sizeShouldIncludeDecoration(int& preferredSize) const;
-    float decorationWidth(float inputWidth) const;
 
     // Checks if the specified string would be a valid value.
     // We should not call this for types with no string value such as CHECKBOX and RADIO.
@@ -214,6 +213,8 @@ public:
     WEBCORE_EXPORT String visibleValue() const;
 
     String valueWithDefault() const;
+    // Rendered, not exposed to script, so script tracking privacy protection doesn't apply.
+    String buttonLabel() const;
 
     // This function dispatches 'input' event for non-textfield types. Callers
     // need to handle any DOM structure changes by event handlers, or need to
@@ -384,7 +385,7 @@ private:
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) final;
     void postConnectionSteps() final;
     void removingSteps(RemovalType, ContainerNode&) final;
-    void movingSteps(MovingType, ContainerNode&) final;
+    void movingSteps(MovingType, ContainerNode&, Node&) final;
     void didMoveToNewDocument(Document& oldDocument, Document& newDocument) final;
 
     int defaultTabIndex() const final;

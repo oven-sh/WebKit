@@ -158,23 +158,14 @@ set(SHORT_VERSION_STRING "${MACOSX_FRAMEWORK_SHORT_VERSION_STRING}")
 set(PRODUCT_NAME "WebKitLegacy")
 set(PRODUCT_BUNDLE_IDENTIFIER "com.apple.WebKitLegacy")
 
+WEBKIT_PROCESS_INFO_PLIST(${WEBKITLEGACY_DIR}/mac/Info.plist ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy-Info.plist TARGET WebKitLegacy)
+
 # Platform-specific configuration, selected by the target SDK.
 if (WEBKIT_SDK_IS_IOS_FAMILY)
 
 target_compile_options(WebKitLegacy PRIVATE
     "$<$<COMPILE_LANGUAGE:OBJC>:-std=gnu99>")
 
-if (NOT WEBKIT_SDK_IS_MACOS)
-    WEBKIT_PROCESS_INFO_PLIST(${WEBKITLEGACY_DIR}/mac/Info.plist ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy-Info.plist)
-
-    set(WebKitLegacy_POST_BUILD_COMMAND
-        ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy-Info.plist
-            ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKitLegacy.framework/Info.plist
-    )
-else ()
-    set_target_properties(WebKitLegacy PROPERTIES
-        MACOSX_FRAMEWORK_INFO_PLIST ${WEBKITLEGACY_DIR}/mac/Info.plist)
-endif ()
 set_target_properties(WebKitLegacy PROPERTIES
     INSTALL_NAME_DIR "${WebKitLegacy_INSTALL_NAME_DIR}"
 )
@@ -1123,8 +1114,6 @@ if (NOT EXISTS "${_wkl_fw}/PrivateHeaders")
                      "${_wkl_fw}/PrivateHeaders" SYMBOLIC)
 endif ()
 
-configure_file(${WEBKITLEGACY_DIR}/Modules/WebKitLegacy.modulemap
-               ${_wkl_fw}/Modules/module.modulemap COPYONLY)
 set(_wkl_modulemap_body "")
 foreach (_file ${WebKitLegacy_LEGACY_FORWARDING_HEADERS_FILES})
     get_filename_component(_name "${_file}" NAME)
@@ -1134,11 +1123,18 @@ foreach (_file ${WebKitLegacy_LEGACY_FORWARDING_HEADERS_FILES})
     string(APPEND _wkl_modulemap_body "    header \"${_name}\"\n")
 endforeach ()
 string(APPEND _wkl_modulemap_body "    header \"WorkAround173516139.h\"\n")
-file(WRITE ${_wkl_fw}/Modules/module.private.modulemap
+set(_wkl_private_modulemap_staged ${CMAKE_CURRENT_BINARY_DIR}/WebKitLegacy-module.private.modulemap)
+file(CONFIGURE OUTPUT ${_wkl_private_modulemap_staged} @ONLY CONTENT
 "framework module WebKitLegacy [system] {
 ${_wkl_modulemap_body}    export *
 }
 ")
+WEBKIT_COPY_MODULE_MAPS(WebKitLegacy_CopyModules ${_wkl_fw}/Modules STAMP
+    PUBLIC ${WEBKITLEGACY_DIR}/Modules/WebKitLegacy.modulemap
+    PRIVATE ${_wkl_private_modulemap_staged})
+add_dependencies(WebKitLegacy WebKitLegacy_CopyModules)
+list(APPEND WebKitLegacy_INTERFACE_DEPENDENCIES WebKitLegacy_CopyModules)
+unset(_wkl_private_modulemap_staged)
 unset(_wkl_modulemap_body)
 configure_file(${WEBKITLEGACY_DIR}/Modules/WorkAround173516139.h
                ${WebKitLegacy_FRAMEWORK_HEADERS_DIR}/WebKitLegacy/WorkAround173516139.h
@@ -1178,7 +1174,7 @@ foreach (_file ${WebKitLegacy_LEGACY_FORWARDING_HEADERS_FILES})
 endforeach ()
 list(JOIN _wkl_vfs_modules_entries "," _wkl_vfs_modules_str)
 list(JOIN _wkl_vfs_headers_entries "," _wkl_vfs_headers_str)
-file(WRITE "${_wkl_vfs}"
+file(CONFIGURE OUTPUT "${_wkl_vfs}" @ONLY CONTENT
 "{\"case-sensitive\":\"false\",\"version\":0,\"roots\":[\
 {\"type\":\"directory\",\"name\":\"${_wkl_fw}/Modules\",\"contents\":[${_wkl_vfs_modules_str}]},\
 {\"type\":\"directory\",\"name\":\"${_wkl_fw}/PrivateHeaders\",\"contents\":[${_wkl_vfs_headers_str}]},\
@@ -1203,9 +1199,6 @@ if (WebKitLegacy_INSTALL_NAME_DIR)
     )
 endif ()
 
-set_target_properties(WebKitLegacy PROPERTIES
-    MACOSX_FRAMEWORK_INFO_PLIST ${WEBKITLEGACY_DIR}/mac/Info.plist)
-
 set(WebKitLegacy_XIBS
     ${WEBKITLEGACY_DIR}/en.lproj/WebJavaScriptTextInputPanel.xib
     ${WEBKITLEGACY_DIR}/mac/Panels/en.lproj/WebAuthenticationPanel.xib
@@ -1223,6 +1216,13 @@ foreach (_xib IN LISTS WebKitLegacy_XIBS)
 endforeach ()
 add_custom_target(WebKitLegacy_CompileXIBs DEPENDS ${WebKitLegacy_NIBS})
 add_dependencies(WebKitLegacy WebKitLegacy_CompileXIBs)
+WEBKIT_ADD_CODE_SIGN_INPUTS(WebKitLegacy ${WebKitLegacy_NIBS})
+
+WEBKIT_COPY_FILES(WebKitLegacy_CopyResources
+    DESTINATION ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/WebKitLegacy.framework/Versions/A/Resources
+    FILES ${WEBKITLEGACY_DIR}/mac/Resources/url_icon.tiff
+    FLATTENED NO_SYMLINK)
+add_dependencies(WebKitLegacy WebKitLegacy_CopyResources)
 
 
 # WebKit reexports WebKitLegacy, so the legacy ObjC API is part of WebKit's

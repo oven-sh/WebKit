@@ -46,11 +46,13 @@ public:
     virtual ~ProcessActivityGroupContext();
 
     Ref<ProcessActivityGroup> foregroundProcessActivityGroup(ASCIILiteral name, std::optional<Seconds> timeout = std::nullopt);
+    Ref<ProcessActivityGroup> backgroundProcessActivityGroup(ASCIILiteral name, std::optional<Seconds> timeout = std::nullopt);
 
     virtual Vector<Ref<WebProcessProxy>> activityTargets();
 
     void didAddActivityTarget(WebProcessProxy&);
-    void didRemoveActivityTarget(WebProcessProxy&);
+    void activityTargetsDidChange();
+    Vector<Ref<ProcessActivityGroup>> processDidLoseActivities(WebProcessProxy&);
 
     void addProcessActivityGroup(ProcessActivityGroup&);
     void removeProcessActivityGroup(ProcessActivityGroup&);
@@ -68,7 +70,16 @@ public:
     ~ProcessActivityGroup();
 
     void addActivityForTarget(WebProcessProxy&);
-    void removeActivityForTarget(WebProcessProxy&);
+    void updateTargets(const Vector<Ref<WebProcessProxy>>&);
+
+    bool isValid() const { return m_isValid; }
+    void markInvalid();
+    void invalidate();
+    bool hasInvalidActivityForProcess(WebCore::ProcessIdentifier) const;
+    bool hasActivityForProcess(WebCore::ProcessIdentifier identifier) const { return m_activities.contains(identifier); }
+
+    // Adjusts the timeout relative to when the group was created.
+    void setTimeout(Seconds);
 
     unsigned processActivityGroupSizeForTesting() const { return m_activities.size(); }
 
@@ -84,6 +95,8 @@ private:
     HashMap<WebCore::ProcessIdentifier, Ref<ProcessThrottlerActivity>> m_activities;
     RunLoop::Timer m_timer;
     std::optional<Seconds> m_timeout;
+    MonotonicTime m_startTime;
+    bool m_isValid { true };
 };
 
 }

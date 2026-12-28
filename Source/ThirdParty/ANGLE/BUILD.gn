@@ -245,10 +245,21 @@ config("internal_config") {
     defines += [ "ANGLE_ALWAYS_LOG_INFO" ]
   }
 
+  # Output OpenGLES errors at `ERR`-level severity even in release builds.
+  if (angle_always_log_gles_errors) {
+    defines += [ "ANGLE_ALWAYS_LOG_GLES_ERRORS" ]
+  }
+
   # Enables pipeline cache graph dump functionality.
   # The dump path must have appropriate permissions for this to work.
   if (angle_dump_pipeline_cache_graph) {
     defines += [ "ANGLE_DUMP_PIPELINE_CACHE_GRAPH=1" ]
+  }
+  if (angle_log_pipeline_creation_duration) {
+    defines += [ "ANGLE_LOG_PIPELINE_CREATION_DURATION_STATS=1" ]
+  }
+  if (angle_log_perf_counters) {
+    defines += [ "ANGLE_LOG_PERF_COUNTERS=1" ]
   }
 
   # Checks that unwind backtrace support for Android is enabled only for debug
@@ -333,6 +344,13 @@ config("constructor_and_destructor_warnings") {
       "-Wexit-time-destructors",
       "-Wglobal-constructors",
     ]
+  }
+}
+
+config("no_lifetime_safety_warnings") {
+  if (is_clang && angle_has_build) {
+    cflags_cc = [ "-Wno-lifetime-safety" ]
+    cflags_objcc = [ "-Wno-lifetime-safety" ]
   }
 }
 
@@ -659,6 +677,17 @@ angle_source_set("angle_capture_common") {
   ]
 }
 
+angle_source_set("angle_capture_validation_expression") {
+  sources = [
+    "src/libANGLE/capture/validation_expression.cpp",
+    "src/libANGLE/capture/validation_expression.h",
+  ]
+  deps = [
+    ":angle_common",
+    ":preprocessor",
+  ]
+}
+
 config("angle_image_util_config") {
   include_dirs = [
     "include",
@@ -857,6 +886,11 @@ angle_static_library("translator") {
   if (angle_enable_wgpu) {
     sources += angle_translator_lib_wgsl_sources
     defines += [ "ANGLE_ENABLE_WGPU" ]
+
+    # The WGSL translator rewrites the row-major matrices of the uniform blocks.
+    if (!((angle_enable_glsl || use_fuzzing_engine) && is_apple)) {
+      sources += [ "src/compiler/translator/tree_ops/glsl/apple/RewriteRowMajorMatrices.cpp" ]
+    }
   }
 
   if (_needs_glsl_base) {
@@ -1404,6 +1438,7 @@ template("libANGLE_template") {
                     ]
       deps = [
         ":angle_capture_common",
+        ":angle_capture_validation_expression",
         ":angle_compression",
       ]
       public_configs = [ ":angle_frame_capture_enabled" ]
@@ -1528,6 +1563,12 @@ template("angle_libGLESv2") {
       sources += [ "src/libGLESv2/${invoker.output_name}_autogen.def" ]
       sources += [ "src/libGLESv2/libGLESv2.rc" ]
       deps += [ ":angle_version" ]
+    } else if (angle_ir &&
+               (is_android || is_linux || is_chromeos || is_fuchsia)) {
+      _version_script = "src/libGLESv2/hide_cxx_symbols.map"
+      inputs = [ _version_script ]
+      ldflags = [ "-Wl,--version-script=" +
+                  rebase_path(_version_script, root_build_dir) ]
     }
   }
 }

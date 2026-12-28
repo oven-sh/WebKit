@@ -39,13 +39,13 @@ public:
     PseudoClassChangeInvalidation(Element&, CSSSelector::PseudoClass, AnyValueTag);
     PseudoClassChangeInvalidation(Element&, std::initializer_list<std::pair<CSSSelector::PseudoClass, bool>>);
     PseudoClassChangeInvalidation(Element&, std::initializer_list<CSSSelector::PseudoClass>, AnyValueTag);
+    PseudoClassChangeInvalidation(Element&, std::span<const AtomString> customStates, bool value);
 
     ~PseudoClassChangeInvalidation();
 
 private:
-    enum class Value : uint8_t { False, True, Any };
-    void computeInvalidation(CSSSelector::PseudoClass, Value, Style::InvalidationScope);
-    void collectRuleSets(const PseudoClassInvalidationKey&, Value, InvalidationScope);
+    void computeInvalidation(CSSSelector::PseudoClass, Invalidator::MatchChange, Style::InvalidationScope, std::span<const AtomString> customStates = { });
+    void collectRuleSets(const PseudoClassInvalidationKey&, Invalidator::MatchChange, InvalidationScope);
     void invalidateBeforeChange();
     void invalidateAfterChange();
 
@@ -68,9 +68,10 @@ inline PseudoClassChangeInvalidation::PseudoClassChangeInvalidation(Element& ele
     , m_element(m_isEnabled ? &element : nullptr)
 
 {
+    ASSERT(pseudoClass != CSSSelector::PseudoClass::State);
     if (!m_isEnabled)
         return;
-    computeInvalidation(pseudoClass, value ? Value::True : Value::False, invalidationScope);
+    computeInvalidation(pseudoClass, value ? Invalidator::MatchChange::Starts : Invalidator::MatchChange::Stops, invalidationScope);
     invalidateBeforeChange();
 }
 
@@ -79,9 +80,10 @@ inline PseudoClassChangeInvalidation::PseudoClassChangeInvalidation(Element& ele
     , m_element(m_isEnabled ? &element : nullptr)
 
 {
+    ASSERT(pseudoClass != CSSSelector::PseudoClass::State);
     if (!m_isEnabled)
         return;
-    computeInvalidation(pseudoClass, Value::Any, InvalidationScope::All);
+    computeInvalidation(pseudoClass, Invalidator::MatchChange::StartsOrStops, InvalidationScope::All);
     invalidateBeforeChange();
 }
 
@@ -91,8 +93,10 @@ inline PseudoClassChangeInvalidation::PseudoClassChangeInvalidation(Element& ele
 {
     if (!m_isEnabled)
         return;
-    for (auto pseudoClass : pseudoClasses)
-        computeInvalidation(pseudoClass.first, pseudoClass.second ? Value::True : Value::False, Style::InvalidationScope::All);
+    for (auto pseudoClass : pseudoClasses) {
+        ASSERT(pseudoClass.first != CSSSelector::PseudoClass::State);
+        computeInvalidation(pseudoClass.first, pseudoClass.second ? Invalidator::MatchChange::Starts : Invalidator::MatchChange::Stops, Style::InvalidationScope::All);
+    }
     invalidateBeforeChange();
 }
 
@@ -102,8 +106,20 @@ inline PseudoClassChangeInvalidation::PseudoClassChangeInvalidation(Element& ele
 {
     if (!m_isEnabled)
         return;
-    for (auto pseudoClass : pseudoClasses)
-        computeInvalidation(pseudoClass, Value::Any, Style::InvalidationScope::All);
+    for (auto pseudoClass : pseudoClasses) {
+        ASSERT(pseudoClass != CSSSelector::PseudoClass::State);
+        computeInvalidation(pseudoClass, Invalidator::MatchChange::StartsOrStops, Style::InvalidationScope::All);
+    }
+    invalidateBeforeChange();
+}
+
+inline PseudoClassChangeInvalidation::PseudoClassChangeInvalidation(Element& element, std::span<const AtomString> customStates, bool value)
+    : m_isEnabled(element.needsStyleInvalidation())
+    , m_element(m_isEnabled ? &element : nullptr)
+{
+    if (!m_isEnabled)
+        return;
+    computeInvalidation(CSSSelector::PseudoClass::State, value ? Invalidator::MatchChange::Starts : Invalidator::MatchChange::Stops, Style::InvalidationScope::All, customStates);
     invalidateBeforeChange();
 }
 

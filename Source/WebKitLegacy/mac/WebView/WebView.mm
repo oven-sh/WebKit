@@ -574,7 +574,9 @@ static BOOL s_didSetCacheModel;
 static WebCacheModel s_cacheModel = WebCacheModelDocumentViewer;
 
 const auto WKLockdownModeEnabledKeyCFString = CFSTR(STRINGIZE_VALUE_OF(WKLockdownModeEnabled));
+#if !HAVE(LOCKDOWN_MODE_FRAMEWORK)
 const auto LDMEnabledKey = CFSTR("LDMGlobalEnabled");
+#endif
 
 #if PLATFORM(IOS_FAMILY)
 static Class s_pdfRepresentationClass;
@@ -1598,13 +1600,13 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     page->setGroupName(groupName);
 
 #if ENABLE(GEOLOCATION)
-    WebCore::provideGeolocationTo(_private->page.get(), WebGeolocationClient::create(self));
+    WebCore::provideGeolocationTo(page.ptr(), WebGeolocationClient::create(self));
 #endif
 #if ENABLE(NOTIFICATIONS)
-    WebCore::provideNotification(_private->page.get(), new WebNotificationClient(self));
+    WebCore::provideNotification(page.ptr(), new WebNotificationClient(self));
 #endif
 #if ENABLE(ENCRYPTED_MEDIA)
-    WebCore::provideMediaKeySystemTo(*_private->page.get(), WebMediaKeySystemClient::singleton());
+    WebCore::provideMediaKeySystemTo(page, WebMediaKeySystemClient::singleton());
 #endif
 
     _private->inspectorController = LegacyWebPageInspectorController::create(page);
@@ -1635,7 +1637,7 @@ static void WebKitInitializeGamepadProviderIfNecessary()
     if ([[NSUserDefaults standardUserDefaults] objectForKey:WebSmartInsertDeleteEnabled])
         [self setSmartInsertDeleteEnabled:[[NSUserDefaults standardUserDefaults] boolForKey:WebSmartInsertDeleteEnabled]];
 
-    [WebFrame _createMainFrameWithPage:_private->page.get() frameName:frameName frameView:frameView.get()];
+    [WebFrame _createMainFrameWithPage:page.ptr() frameName:frameName frameView:frameView.get()];
 
 #if PLATFORM(IOS_FAMILY)
     RetainPtr runLoop = WebThreadNSRunLoop();
@@ -2767,7 +2769,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif // PLATFORM(IOS_FAMILY)
 #endif // ENABLE(REMOTE_INSPECTOR)
 
-- (NakedPtr<WebCore::Page>)page
+- (WebCore::Page*)page
 {
     return _private->page.get();
 }
@@ -7501,7 +7503,7 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
     if (jsValue.isBoolean())
         return [NSAppleEventDescriptor descriptorWithBoolean:jsValue.asBoolean()];
     if (jsValue.isString())
-        return [NSAppleEventDescriptor descriptorWithString:asString(jsValue)->value(lexicalGlobalObject).data.createNSString().get()];
+        return [NSAppleEventDescriptor descriptorWithString:createNSString(asString(jsValue)->value(lexicalGlobalObject)->get()).get()];
     if (jsValue.isNumber()) {
         double value = jsValue.asNumber();
         int intValue = value;
@@ -7771,7 +7773,7 @@ static NSAppleEventDescriptor* aeDescFromJSValue(JSC::JSGlobalObject* lexicalGlo
 #if PLATFORM(IOS_FAMILY)
 - (void)removeVisitedLink:(NSURL *)url
 {
-    protect(_private->group->visitedLinkStore())->removeVisitedLink(URL(url).string().createNSString().get());
+    protect(_private->group->visitedLinkStore())->removeVisitedLink(createNSString(URL(url).string()).get());
 }
 #endif
 
@@ -8920,7 +8922,7 @@ FORWARD(toggleUnderline)
 
 #if ENABLE(VIDEO_PRESENTATION_MODE)
 
-- (void)_enterVideoFullscreenForVideoElement:(NakedPtr<WebCore::HTMLVideoElement>)videoElement mode:(WebCore::HTMLMediaElementEnums::VideoFullscreenMode)mode
+- (void)_enterVideoFullscreenForVideoElement:(WebCore::HTMLVideoElement*)videoElement mode:(WebCore::HTMLMediaElementEnums::VideoFullscreenMode)mode
 {
     if (_private->fullscreenController) {
         if ([_private->fullscreenController videoElement] == videoElement) {
@@ -8931,7 +8933,7 @@ FORWARD(toggleUnderline)
         }
 
         // First exit Fullscreen for the old videoElement.
-        protect([_private->fullscreenController videoElement].get())->exitFullscreen();
+        protect([_private->fullscreenController videoElement])->exitFullscreen();
         _private->fullscreenControllersExiting.append(std::exchange(_private->fullscreenController, nil));
     }
 
@@ -9023,7 +9025,7 @@ FORWARD(toggleUnderline)
 #endif // ENABLE(VIDEO)
 
 #if ENABLE(FULLSCREEN_API) && !PLATFORM(IOS_FAMILY)
-- (BOOL)_supportsFullScreenForElement:(NakedPtr<const WebCore::Element>)element withKeyboard:(BOOL)withKeyboard
+- (BOOL)_supportsFullScreenForElement:(WebCore::Element*)element withKeyboard:(BOOL)withKeyboard
 {
     if (![[self preferences] fullScreenEnabled])
         return NO;
@@ -9031,17 +9033,17 @@ FORWARD(toggleUnderline)
     return true;
 }
 
-- (void)_enterFullScreenForElement:(NakedPtr<WebCore::Element>)element willEnterFullscreen:(CompletionHandler<void(WebCore::ExceptionOr<void>)>&&)willEnterFullscreen didEnterFullscreen:(CompletionHandler<void(bool)>&&)didEnterFullscreen
+- (void)_enterFullScreenForElement:(WebCore::Element*)element willEnterFullscreen:(CompletionHandler<void(WebCore::ExceptionOr<void>)>&&)willEnterFullscreen didEnterFullscreen:(CompletionHandler<void(bool)>&&)didEnterFullscreen
 {
     if (!_private->newFullscreenController)
         _private->newFullscreenController = adoptNS([[WebFullScreenController alloc] init]);
 
-    [_private->newFullscreenController setElement:element.get()];
+    [_private->newFullscreenController setElement:element];
     [_private->newFullscreenController setWebView:self];
     [_private->newFullscreenController enterFullScreen:[[self window] screen] willEnterFullscreen:WTF::move(willEnterFullscreen) didEnterFullscreen:WTF::move(didEnterFullscreen)];
 }
 
-- (void)_exitFullScreenForElement:(NakedPtr<WebCore::Element>)element completionHandler:(CompletionHandler<void()>&&)completionHandler
+- (void)_exitFullScreenForElement:(WebCore::Element*)element completionHandler:(CompletionHandler<void()>&&)completionHandler
 {
     if (!_private->newFullscreenController)
         return completionHandler();
@@ -9770,7 +9772,7 @@ NODELETE static NSTextAlignment nsTextAlignmentFromRenderStyle(const WebCore::St
 {
 #if ENABLE(GEOLOCATION)
     if (_private && _private->page)
-        protect(WebCore::GeolocationController::from(_private->page.get()))->positionChanged(core(position));
+        protect(WebCore::GeolocationController::from(protect(_private->page).get()))->positionChanged(core(position));
 #endif // ENABLE(GEOLOCATION)
 }
 
@@ -9779,7 +9781,7 @@ NODELETE static NSTextAlignment nsTextAlignmentFromRenderStyle(const WebCore::St
 #if ENABLE(GEOLOCATION)
     if (_private && _private->page) {
         auto geolocatioError = WebCore::GeolocationError::create(WebCore::GeolocationError::PositionUnavailable, errorMessage);
-        protect(WebCore::GeolocationController::from(_private->page.get()))->errorOccurred(geolocatioError.get());
+        protect(WebCore::GeolocationController::from(protect(_private->page).get()))->errorOccurred(geolocatioError.get());
     }
 #endif // ENABLE(GEOLOCATION)
 }
@@ -9836,7 +9838,7 @@ NODELETE static NSTextAlignment nsTextAlignmentFromRenderStyle(const WebCore::St
         return 0;
     JSContextRef context = [[self mainFrame] globalContext];
     RefPtr notification = WebCore::JSNotification::toWrapped(toJS(context)->vm(), toJS(toJS(context), jsNotification));
-    return notification->identifier().toString().createNSString().autorelease();
+    return createNSString(notification->identifier().toString()).autorelease();
 #else
     return nil;
 #endif

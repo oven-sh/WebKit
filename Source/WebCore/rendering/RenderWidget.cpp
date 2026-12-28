@@ -48,6 +48,7 @@
 #include "RenderView.h"
 #include "RenderWidgetInlines.h"
 #include "SecurityOrigin.h"
+#include <wtf/Borrow.h>
 #include <wtf/Ref.h>
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -76,7 +77,7 @@ void WidgetHierarchyUpdatesSuspensionScope::moveWidgets()
     ASSERT(s_haveScheduledWidgetToMove);
     while (!widgetNewParentMap().isEmpty()) {
         auto map = std::exchange(widgetNewParentMap(), { });
-        for (auto& entry : map) {
+        for (auto& entry : borrow(map)) {
             Ref child = entry.key;
             RefPtr currentParent = child->parent();
             CheckedPtr newParent = entry.value.get();
@@ -143,6 +144,12 @@ bool RenderWidget::setWidgetGeometry(const LayoutRect& frame)
     bool clipChanged = m_clipRect != clipRect;
     bool boundsChanged = oldFrameRect != newFrameRect;
 
+    // The owner's zoom can change without changing the rect.
+    if (!boundsChanged) {
+        if (RefPtr remoteFrameView = dynamicDowncast<RemoteFrameView>(m_widget))
+            protect(remoteFrameView->frame())->updateFrameRectAndZoom();
+    }
+
     if (!boundsChanged && !clipChanged)
         return false;
 
@@ -196,13 +203,14 @@ bool RenderWidget::updateWidgetGeometry()
     return setWidgetGeometry(absoluteContentRect);
 }
 
-void RenderWidget::setWidget(RefPtr<Widget>&& widget)
+void RenderWidget::setWidget(RefPtr<Widget>&& widgetMoveIn)
 {
+    const RefPtr widget = WTF::move(widgetMoveIn);
     if (widget == m_widget)
         return;
 
     if (is<RemoteFrameView>(m_widget) != is<RemoteFrameView>(widget))
-        protect(frameOwnerElement())->scheduleInvalidateStyleAndLayerComposition();
+        protect(frameOwnerElement())->contentFrameCompositingChanged();
 
     Ref frameView = view().frameView();
     if (RefPtr oldWidget = m_widget) {
@@ -252,46 +260,13 @@ void RenderWidget::layout()
     clearNeedsLayout();
 }
 
-void RenderWidget::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderReplaced::styleDidChange(diff, oldStyle);
-    if (m_widget) {
-        if (usedStyle().visibility() != UsedVisibility::Visible)
-            protect(m_widget)->hide();
-        else
-            protect(m_widget)->show();
-
-        if (CheckedPtr cache = document().existingAXObjectCache())
-            cache->onWidgetVisibilityChanged(*this);
-    }
-
-    if (oldStyle && embeddedSVGRoot() && (oldStyle->objectFit() != style().objectFit() || oldStyle->objectPosition() != style().objectPosition() || oldStyle->objectViewBox() != style().objectViewBox()))
-        setNeedsLayout();
-
-    // If this is an iframe and its zoom or an ancestor's changed, the content's root zoom changes.
-    if (oldStyle && oldStyle->usedZoom() != style().usedZoom()) {
-        if (RefPtr frameView = dynamicDowncast<LocalFrameView>(m_widget))
-            protect(frameView->frame())->frameOwnerZoomDidChange();
-    }
-
-    // This is a subset of RenderElement::visibleToHitTesting(), only considering styles. Keep in sync.
-    auto isStyleVisibleToHitTesting = [](const Style::ComputedStyle& style) {
-        return style.visibility() == Visibility::Visible && !style.isForceHidden() && style.usedPointerEvents() != PointerEvents::None;
-    };
-
-    // If this is a frame and its own or an ancestor's visibility to hit testing changes, the
-    // iframe needs to check if it becomes scrollable.
-    if (oldStyle && isStyleVisibleToHitTesting(*oldStyle) != isStyleVisibleToHitTesting(style())) {
-        if (RefPtr frameView = dynamicDowncast<LocalFrameView>(m_widget))
-            frameView->frameOwnerVisibleToHitTestingDidChange();
-    }
-}
-
-void RenderWidget::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void RenderWidget::paintContents(PaintInfo& paintInfo, const LayoutPoint& origin) const
 {
     ASSERT(!isSkippedContentRoot(*this));
 
-    if (paintInfo.requireSecurityOriginAccessForWidgets) {
+    bool requireSecurityOriginAccess = paintInfo.requireSecurityOriginAccessForWidgets || paintInfo.paintBehavior.contains(PaintBehavior::RecordCanvasDrawable);
+
+    if (requireSecurityOriginAccess) {
         bool shouldAllow = [&] () {
             RefPtr contentFrame = protect(frameOwnerElement())->contentFrame();
             if (!contentFrame)
@@ -311,14 +286,14 @@ void RenderWidget::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintO
     auto contentBoxRect = this->contentBoxRect();
     auto contentPaintRect = replacedContentPaintRect();
 
-    auto contentPaintOffset = paintOffset + location() + contentPaintRect.location();
-    auto snappedPaintOffset = roundPointToDevicePixels(contentPaintOffset, document().deviceScaleFactor());
+    auto contentPaintOffset = origin + contentPaintRect.location();
+    auto snappedPaintOffset = roundPointToDevicePixels(contentPaintOffset, documentState().deviceScaleFactor);
 
     bool clip = !contentBoxRect.contains(contentPaintRect);
     GraphicsContextStateSaver stateSaver(paintInfo.context(), clip);
     if (clip) {
-        contentBoxRect.moveBy(paintOffset + location());
-        paintInfo.context().clip(snapRectToDevicePixels(contentBoxRect, document().deviceScaleFactor()));
+        contentBoxRect.moveBy(origin);
+        paintInfo.context().clip(snapRectToDevicePixels(contentBoxRect, documentState().deviceScaleFactor));
     }
 
     // Tell the widget to paint now. This is the only time the widget is allowed
@@ -350,7 +325,7 @@ void RenderWidget::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintO
     }
 
     // FIXME: Remove repaintrect enclosing/integral snapping when RenderWidget becomes device pixel snapped.
-    protect(m_widget)->paint(paintInfo.context(), enclosingIntRect(paintRect), paintInfo.requireSecurityOriginAccessForWidgets ? Widget::SecurityOriginPaintPolicy::AccessibleOriginOnly : Widget::SecurityOriginPaintPolicy::AnyOrigin, regionContext);
+    protect(m_widget)->paint(paintInfo.context(), enclosingIntRect(paintRect), requireSecurityOriginAccess ? Widget::SecurityOriginPaintPolicy::AccessibleOriginOnly : Widget::SecurityOriginPaintPolicy::AnyOrigin, regionContext);
 
     if (regionContext)
         regionContext->popTransform();
@@ -369,7 +344,7 @@ void RenderWidget::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintO
     }
 }
 
-void RenderWidget::setOverlapTestResult(bool isOverlapped)
+void RenderWidget::setOverlapTestResult(bool isOverlapped) const
 {
     ASSERT(m_widget);
     downcast<LocalFrameView>(*protect(m_widget)).setIsOverlapped(isOverlapped);

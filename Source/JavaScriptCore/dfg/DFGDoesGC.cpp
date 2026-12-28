@@ -208,8 +208,6 @@ bool doesGC(Graph& graph, Node* node)
     case GetUndetachedTypeArrayLength:
     case GetTypedArrayLengthAsInt52:
     case GetVectorLength:
-    case StringCharCodeAt:
-    case StringCodePointAt:
     case GetTypedArrayByteOffset:
     case GetTypedArrayByteOffsetAsInt52:
     case GetPrototypeOf:
@@ -649,6 +647,8 @@ bool doesGC(Graph& graph, Node* node)
         return true;
 
     case ResolveRope:
+    case StringCharCodeAt:
+    case StringCodePointAt:
         return true;
 
     case ExtractFromTuple:

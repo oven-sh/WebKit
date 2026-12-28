@@ -234,7 +234,6 @@ MESSAGE_RECEIVERS = \
 	WebProcess/GPU/media/RemoteImageDecoderAVFManager \
 	WebProcess/GPU/media/RemoteLegacyCDMSession \
 	WebProcess/GPU/media/RemoteMediaResourceLoaderProxy \
-	WebProcess/GPU/media/RemoteRemoteCommandListener \
 	WebProcess/GPU/media/ios/RemoteMediaSessionHelper \
 	WebProcess/GPU/webrtc/RemoteVideoFrameObjectHeapProxyProcessor \
 	WebProcess/WebStorage/StorageAreaMap \
@@ -289,6 +288,7 @@ MESSAGE_RECEIVERS = \
 	WebProcess/WebPage/Cocoa/TextCheckingControllerProxy \
 	WebProcess/WebPage/ViewUpdateDispatcher \
 	WebProcess/XR/PlatformXRSystemProxy \
+	GPUProcess/GPUConnectionToModelProcess \
 	GPUProcess/GPUConnectionToWebProcess \
 	GPUProcess/RemoteSharedResourceCache \
 	GPUProcess/ShapeDetection/RemoteBarcodeDetector \
@@ -369,6 +369,7 @@ GENERATE_MESSAGE_RECEIVER_SCRIPTS = \
     $(WebKit2)/Scripts/webkit/parser.py \
     $(WebKit2)/Scripts/webkit/opaque_ipc_types.py \
     $(WebKit2)/Scripts/webkit/opaque_ipc_types.tracking.in \
+    $(WebKit2)/Scripts/webkit/output.py \
     $(WebKit2)/Scripts/webkit/swift_types.py \
     $(WebKit2)/Scripts/webkit/untrusted_origins.py \
     $(WebKit2)/DerivedSources.make \
@@ -409,7 +410,7 @@ FEATURE_AND_PLATFORM_DEFINES := $(patsubst -D%, %, $(filter -D%, $(FEATURE_AND_P
 MESSAGE_RECEIVER_FILES := $(addsuffix MessageReceiver.cpp,$(notdir $(MESSAGE_RECEIVERS)))
 MESSAGES_FILES := $(addsuffix Messages.h,$(notdir $(MESSAGE_RECEIVERS)))
 
-GENERATED_MESSAGES_FILES := $(addprefix IPC/,$(MESSAGE_RECEIVER_FILES) $(MESSAGES_FILES) MessageNames.h MessageNames.cpp MessageArgumentDescriptions.cpp)
+GENERATED_MESSAGES_FILES := $(addprefix IPC/,$(MESSAGE_RECEIVER_FILES) $(MESSAGES_FILES) MessageNames.h MessageNames.cpp MessageNamesGPU.cpp MessageNamesLookup.cpp MessageNamesModel.cpp MessageNamesNetworking.cpp MessageArgumentDescriptions.cpp)
 GENERATED_MESSAGES_FILES_AS_PATTERNS := $(call to-pattern, $(GENERATED_MESSAGES_FILES))
 
 MESSAGES_IN_FILES := $(addsuffix .messages.in,$(MESSAGE_RECEIVERS))
@@ -590,6 +591,7 @@ WEBDRIVER_BIDI_PROTOCOL_INPUT_FILES = \
     $(WebKit2)/UIProcess/Automation/protocol/BidiScript.json \
     $(WebKit2)/UIProcess/Automation/protocol/BidiSession.json \
     $(WebKit2)/UIProcess/Automation/protocol/BidiStorage.json \
+    $(WebKit2)/UIProcess/Automation/protocol/BidiWebExtension.json \
 #
 
 WEBDRIVER_BIDI_PROTOCOL_OUTPUT_FILES = \
@@ -669,24 +671,12 @@ $(SECURITY_FLAGS_PATTERNS) : $(WTF_BUILD_SCRIPTS_DIR)/GenerateSecurityFlags.rb $
 	$(RUBY) $< $(addprefix --template , $(SECURITY_FLAGS_TEMPLATES)) $(SECURITY_FLAGS)
 
 SERIALIZATION_DESCRIPTION_FILES = \
-	GPUProcess/GPUProcessCreationParameters.serialization.in \
-	GPUProcess/GPUProcessPreferences.serialization.in \
-	GPUProcess/GPUProcessSessionParameters.serialization.in \
-	GPUProcess/graphics/PathSegment.serialization.in \
-	GPUProcess/graphics/RemoteGraphicsContextGLInitializationState.serialization.in \
-	GPUProcess/graphics/WebGPU/RemoteGPURequestAdapterResponse.serialization.in \
-	GPUProcess/media/AudioTrackPrivateRemoteConfiguration.serialization.in \
 	GPUProcess/media/InitializationSegmentInfo.serialization.in \
 	GPUProcess/media/MediaDescriptionInfo.serialization.in \
-	GPUProcess/media/RemoteMediaPlayerProxyConfiguration.serialization.in \
-	GPUProcess/media/TextTrackPrivateRemoteConfiguration.serialization.in \
-	GPUProcess/media/TrackPrivateRemoteConfiguration.serialization.in \
-	GPUProcess/media/VideoTrackPrivateRemoteConfiguration.serialization.in \
 	ModelProcess/ModelProcessCreationParameters.serialization.in \
 	NetworkProcess/NetworkActivityTracker.serialization.in \
 	NetworkProcess/NetworkProcessCreationParameters.serialization.in \
 	NetworkProcess/NetworkResourceLoadParameters.serialization.in \
-	NetworkProcess/NetworkSessionCreationParameters.serialization.in \
 	NetworkProcess/PreconnectRequest.serialization.in \
 	NetworkProcess/Classifier/ITPThirdPartyData.serialization.in \
 	NetworkProcess/Classifier/ITPThirdPartyDataForSpecificFirstParty.serialization.in \
@@ -706,6 +696,7 @@ SERIALIZATION_DESCRIPTION_FILES = \
 	Platform/cocoa/MediaPlaybackTargetContextSerialized.serialization.in \
 	Shared/Automation/BidiScriptResultOwnership.serialization.in \
 	Shared/AuxiliaryProcessCreationParameters.serialization.in \
+	Shared/Automation/BidiPreloadScripts.serialization.in \
 	Shared/JavaScriptEvaluationResult.serialization.in \
 	Shared/API/APIArray.serialization.in \
 	Shared/API/APIData.serialization.in \
@@ -725,6 +716,7 @@ SERIALIZATION_DESCRIPTION_FILES = \
 	Shared/AdditionalFonts.serialization.in \
 	Shared/AlternativeTextClient.serialization.in \
 	Shared/AppPrivacyReportTestingData.serialization.in \
+	Shared/AudioTrackPrivateRemoteConfiguration.serialization.in \
 	Shared/Authentication/AuthenticationChallengeDisposition.serialization.in \
 	Shared/BackgroundFetchChange.serialization.in \
 	Shared/BackgroundFetchState.serialization.in \
@@ -823,8 +815,12 @@ SERIALIZATION_DESCRIPTION_FILES = \
 	Shared/FrameTreeNodeData.serialization.in \
 	Shared/FullScreenMediaDetails.serialization.in \
 	Shared/Gamepad/GamepadData.serialization.in \
+	Shared/GPUProcessConnectionInfo.serialization.in \
 	Shared/GPUProcessConnectionParameters.serialization.in \
+	Shared/GPUProcessCreationParameters.serialization.in \
 	Shared/GPUProcessMediaCodecCapabilities.serialization.in \
+	Shared/GPUProcessPreferences.serialization.in \
+	Shared/GPUProcessSessionParameters.serialization.in \
 	Shared/GoToBackForwardItemParameters.serialization.in \
 	Shared/ImageOptions.serialization.in \
 	Shared/ImmersiveElementDetails.serialization.in \
@@ -841,13 +837,17 @@ SERIALIZATION_DESCRIPTION_FILES = \
 	Shared/JavaScriptCore.serialization.in \
 	Shared/LayerTreeContext.serialization.in \
 	Shared/LoadParameters.serialization.in \
+	Shared/LoginDetectionMethod.serialization.in \
+	Shared/MediaOverridesForTesting.serialization.in \
 	Shared/MediaPlaybackState.serialization.in \
+	Shared/MediaTimeUpdateData.serialization.in \
 	Shared/Model.serialization.in \
 	Shared/ModelProcessConnectionParameters.serialization.in \
 	Shared/MonotonicObjectIdentifier.serialization.in \
 	Shared/NavigationActionData.serialization.in \
 	Shared/NavigationResponseProcessSwap.serialization.in \
 	Shared/NetworkProcessConnectionParameters.serialization.in \
+	Shared/NetworkSessionCreationParameters.serialization.in \
 	Shared/NodeHitTestResult.serialization.in \
 	Shared/PDFAccessibilityDisplayModeState.serialization.in \
 	Shared/PDFDisplayMode.serialization.in \
@@ -856,10 +856,19 @@ SERIALIZATION_DESCRIPTION_FILES = \
 	Shared/PolicyDecision.serialization.in \
 	Shared/PrintInfo.serialization.in \
 	Shared/ProcessQualified.serialization.in \
+	Shared/ProfiledScriptSource.serialization.in \
 	Shared/ProvisionalFrameCreationParameters.serialization.in \
 	Shared/PushMessageForTesting.serialization.in \
 	Shared/RTCNetwork.serialization.in \
 	Shared/RTCPacketOptions.serialization.in \
+	Shared/RemoteAudioSessionConfiguration.serialization.in \
+	Shared/RemoteAudioVideoRendererState.serialization.in \
+	Shared/RemoteCDMConfiguration.serialization.in \
+	Shared/RemoteCDMInstanceConfiguration.serialization.in \
+	Shared/RemoteMediaPlayerConfiguration.serialization.in \
+	Shared/RemoteMediaPlayerProxyConfiguration.serialization.in \
+	Shared/RemoteMediaPlayerState.serialization.in \
+	Shared/RemoteVideoFrameProxyProperties.serialization.in \
 	Shared/RemoteWebTouchEvent.serialization.in \
 	Shared/RemoteWorkerInitializationData.serialization.in \
 	Shared/RemoteWorkerType.serialization.in \
@@ -875,17 +884,21 @@ SERIALIZATION_DESCRIPTION_FILES = \
 	Shared/ServiceWorkerTimingInfo.serialization.in \
 	Shared/SessionState.serialization.in \
 	Shared/ShareableSpatialImage.serialization.in \
+	Shared/SharedVideoFrame.serialization.in \
 	Shared/SyntheticEditingCommandType.serialization.in \
 	Shared/TextFlags.serialization.in \
 	Shared/TextAnimationTypes.serialization.in \
 	Shared/TextManipulationParameters.serialization.in \
 	Shared/TextRecognitionResult.serialization.in \
 	Shared/TextRecognitionUpdateResult.serialization.in \
+	Shared/TextTrackPrivateRemoteConfiguration.serialization.in \
+	Shared/TrackPrivateRemoteConfiguration.serialization.in \
 	Shared/URLSchemeTaskParameters.serialization.in \
 	Shared/UndoOrRedo.serialization.in \
 	Shared/UserContentControllerParameters.serialization.in \
 	Shared/UserData.serialization.in \
 	Shared/UserInterfaceIdiom.serialization.in \
+	Shared/VideoTrackPrivateRemoteConfiguration.serialization.in \
 	Shared/WebCompiledContentRuleListData.serialization.in \
 	Shared/ViewWindowCoordinates.serialization.in \
 	Shared/VisibleContentRectUpdateInfo.serialization.in \
@@ -928,6 +941,7 @@ SERIALIZATION_DESCRIPTION_FILES = \
 	Shared/Databases/IndexedDB/WebIDBResult.serialization.in \
 	Shared/RemoteLayerTree/RemoteLayerTree.serialization.in \
 	Shared/RemoteLayerTree/BufferAndBackendInfo.serialization.in \
+	Shared/RemoteLayerTree/PlatformCAAnimationRemoteProperties.serialization.in \
 	Shared/RemoteLayerTree/RemoteScrollingCoordinatorTransaction.serialization.in \
 	Shared/RemoteLayerTree/RemoteScrollingUIState.serialization.in \
 	Shared/cf/CFTypes.serialization.in \
@@ -940,7 +954,11 @@ SERIALIZATION_DESCRIPTION_FILES = \
 	Shared/cf/CoreIPCSecCertificate.serialization.in \
 	Shared/cf/CoreIPCSecKeychainItem.serialization.in \
 	Shared/cf/CoreIPCSecTrust.serialization.in \
+	Shared/graphics/BufferIdentifierSet.serialization.in \
 	Shared/graphics/DisplayListData.serialization.in \
+	Shared/graphics/PathSegment.serialization.in \
+	Shared/graphics/PrepareBackingStoreBuffersData.serialization.in \
+	Shared/graphics/RemoteGraphicsContextGLInitializationState.serialization.in \
 	Shared/graphics/RemoteImageBufferSetConfiguration.serialization.in \
 	Shared/mac/PDFContextMenuItem.serialization.in \
 	Shared/mac/WebHitTestResultPlatformData.serialization.in \
@@ -950,6 +968,7 @@ SERIALIZATION_DESCRIPTION_FILES = \
 	Shared/WebsiteData/WebsiteData.serialization.in \
 	Shared/WebsiteData/WebsiteDataFetchOption.serialization.in \
 	Shared/WebsiteData/WebsiteDataType.serialization.in \
+	Shared/WebGPU/RemoteGPURequestAdapterResponse.serialization.in \
 	Shared/WebGPU/WebGPUBindGroupDescriptor.serialization.in \
 	Shared/WebGPU/WebGPUBindGroupLayoutDescriptor.serialization.in \
 	Shared/WebGPU/WebGPUBindGroupLayoutEntry.serialization.in \
@@ -1016,26 +1035,12 @@ SERIALIZATION_DESCRIPTION_FILES = \
 	Shared/XR/XRSystem.serialization.in \
 	Shared/WebUserContentControllerDataTypes.serialization.in \
 	UIProcess/Extensions/WebExtension.serialization.in \
-	WebProcess/GPU/GPUProcessConnectionInfo.serialization.in \
-	WebProcess/GPU/graphics/BufferIdentifierSet.serialization.in \
-	WebProcess/GPU/graphics/PrepareBackingStoreBuffersData.serialization.in \
-	WebProcess/GPU/media/MediaOverridesForTesting.serialization.in \
-	WebProcess/GPU/media/MediaTimeUpdateData.serialization.in \
-	WebProcess/GPU/media/RemoteCDMConfiguration.serialization.in \
-	WebProcess/GPU/media/RemoteCDMInstanceConfiguration.serialization.in \
-	WebProcess/GPU/media/RemoteAudioSessionConfiguration.serialization.in \
-	WebProcess/GPU/media/RemoteMediaPlayerConfiguration.serialization.in \
-	WebProcess/GPU/media/RemoteAudioVideoRendererState.serialization.in \
-	WebProcess/GPU/media/RemoteMediaPlayerState.serialization.in \
-	WebProcess/GPU/media/RemoteVideoFrameProxyProperties.serialization.in \
-	WebProcess/GPU/webrtc/SharedVideoFrame.serialization.in \
 	WebProcess/Media/RemoteMediaSessionState.serialization.in \
 	WebProcess/MediaStream/MediaDeviceSandboxExtensions.serialization.in \
 	WebProcess/Model/ModelProcessConnectionInfo.serialization.in \
 	WebProcess/Network/NetworkProcessConnectionInfo.serialization.in \
 	WebProcess/UserContent/InjectUserScriptImmediately.serialization.in \
 	WebProcess/WebCoreSupport/WebSpeechSynthesisVoice.serialization.in \
-	WebProcess/WebPage/RemoteLayerTree/PlatformCAAnimationRemoteProperties.serialization.in \
 	SharedPreferencesForWebProcess.serialization.in \
 	SecurityFlags.serialization.in \
 #
@@ -1097,7 +1102,7 @@ GENERATED_SERIALIZERS_OUTPUT_PATTERNS = $(call to-pattern, $(GENERATED_SERIALIZE
 SERIALIZATION_ADDITIONS_FILES := $(foreach I,$(WEBKITADDITIONS_SERIALIZATION_IN_FILES),$(call find-webkitadditions-file,$I))
 OPAQUE_IPC_TYPES_ADDITIONS_FILES := $(call find-webkitadditions-file,OpaqueIPCTypesAdditions.tracking.in)
 
-$(GENERATED_SERIALIZERS_OUTPUT_PATTERNS) : $(WebKit2)/Scripts/generate-serializers.py $(SERIALIZATION_DESCRIPTION_FILES) $(SERIALIZATION_ADDITIONS_FILES) $(OPAQUE_IPC_TYPES_ADDITIONS_FILES) $(WebKit2)/DerivedSources.make $(WEBCORE_SERIALIZATION_DESCRIPTION_FILES_FULLPATH) $(WebKit2)/Scripts/webkit/opaque_ipc_types.py $(WebKit2)/Scripts/webkit/opaque_ipc_types.tracking.in $(WebKit2)/Scripts/webkit/swift_types.py
+$(GENERATED_SERIALIZERS_OUTPUT_PATTERNS) : $(WebKit2)/Scripts/generate-serializers.py $(SERIALIZATION_DESCRIPTION_FILES) $(SERIALIZATION_ADDITIONS_FILES) $(OPAQUE_IPC_TYPES_ADDITIONS_FILES) $(WebKit2)/DerivedSources.make $(WEBCORE_SERIALIZATION_DESCRIPTION_FILES_FULLPATH) $(WebKit2)/Scripts/webkit/opaque_ipc_types.py $(WebKit2)/Scripts/webkit/opaque_ipc_types.tracking.in $(WebKit2)/Scripts/webkit/output.py $(WebKit2)/Scripts/webkit/swift_types.py
 	$(PYTHON) $(WebKit2)/Scripts/generate-serializers.py mm --split-by-directory --output-dir=IPC $(addprefix --opaque-ipc-types-tracking-file=,$(OPAQUE_IPC_TYPES_ADDITIONS_FILES)) $(filter %.serialization.in,$^)
 
 EXTENSIONS_DIR = $(WebKit2)/WebProcess/Extensions
@@ -1220,4 +1225,15 @@ PhoneNumberPossessionExtras.swift : $(PHONE_NUMBER_POSSESSION_EXTRAS)
 	$(if $(PHONE_NUMBER_POSSESSION_EXTRAS),cp -f $< $@,: > $@)
 
 all : PhoneNumberPossessionExtras.swift
+
+PANORAMA_ENVIRONMENT = $(call find-webkitadditions-file,WKPanoramaEnvironment.swift.in)
+PANORAMA_ENVIRONMENT_VIEW = $(call find-webkitadditions-file,WKPanoramaEnvironmentView.swift.in)
+
+WKPanoramaEnvironment.swift : $(PANORAMA_ENVIRONMENT)
+	$(if $(PANORAMA_ENVIRONMENT),cp -f $< $@,: > $@)
+
+WKPanoramaEnvironmentView.swift : $(PANORAMA_ENVIRONMENT_VIEW)
+	$(if $(PANORAMA_ENVIRONMENT_VIEW),cp -f $< $@,: > $@)
+
+all : WKPanoramaEnvironment.swift WKPanoramaEnvironmentView.swift
 endif

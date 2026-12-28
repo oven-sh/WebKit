@@ -57,12 +57,9 @@ public:
     RefPtr<Frame> firstRenderedChild() const;
     RefPtr<Frame> nextRenderedSibling() const;
 
-    NODELETE LocalFrame* firstLocalDescendant() const;
-    NODELETE LocalFrame* nextLocalSibling() const;
-
     NODELETE WEBCORE_EXPORT bool isDescendantOf(const Frame* ancestor) const;
 
-    NODELETE bool containsRemoteFrame() const;
+    NODELETE WEBCORE_EXPORT bool containsRemoteFrame() const;
     bool containsLocalFrame() const;
     WEBCORE_EXPORT bool hasRemoteFrameAncestor() const;
     

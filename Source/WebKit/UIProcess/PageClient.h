@@ -141,6 +141,7 @@ enum class TextIndicatorDismissalAnimation : uint8_t;
 enum class DOMPasteAccessCategory : uint8_t;
 enum class DOMPasteAccessResponse : uint8_t;
 enum class DOMPasteRequiresInteraction : bool;
+enum class AccuracyMode : bool;
 enum class ScrollIsAnimated : bool;
 enum class InterruptScrollAnimation : uint8_t;
 
@@ -337,7 +338,7 @@ public:
 
 #if PLATFORM(IOS_FAMILY)
     // FIXME: Adopt the WKUIDelegatePrivate callback on iOS and remove this.
-    virtual void decidePolicyForGeolocationPermissionRequest(WebFrameProxy&, const FrameInfoData&, Function<void(bool)>&) = 0;
+    virtual void decidePolicyForGeolocationPermissionRequest(WebFrameProxy&, const FrameInfoData&, WebCore::AccuracyMode, Function<void(std::optional<WebCore::AccuracyMode>)>&) = 0;
 #endif
 
     virtual void didStartProvisionalLoadForMainFrame() { };
@@ -714,6 +715,9 @@ public:
 
 #if PLATFORM(MAC)
     virtual bool everMagnifiedDuringCurrentGesture() const { return false; }
+
+    virtual void frameInspectorHighlightsDidChange() { }
+    virtual void frameInspectorHighlightPageGeometryMayHaveChanged() { }
 #endif
 
     virtual void didFirstVisuallyNonEmptyLayoutForMainFrame() = 0;
@@ -773,6 +777,9 @@ public:
     virtual void displayCaptureChanged() { }
     virtual void displayCaptureSurfacesChanged() { }
     virtual void systemAudioCaptureChanged() { }
+
+    virtual void geolocationUsageStateWillChange() { }
+    virtual void geolocationUsageStateDidChange() { }
 
     virtual void videoControlsManagerDidChange() { }
     virtual void videosInElementFullscreenChanged() { }

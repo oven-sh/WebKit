@@ -267,7 +267,7 @@ void LocalFrameViewLayoutContext::performLayout(bool canDeferUpdateLayerPosition
             return;
 
         layoutRoot = subtreeLayoutRoot() ? subtreeLayoutRoot() : renderView();
-        m_needsFullRepaint = is<RenderView>(layoutRoot) && (m_firstLayout || protect(renderView())->printing());
+        m_needsFullRepaint = is<RenderView>(layoutRoot) && (m_firstLayout || protect(renderView())->documentState().printing);
 
         LOG_WITH_STREAM(Layout, stream << "LocalFrameView " << &view() << " layout " << m_layoutUpdateCount << " - subtree root " << subtreeLayoutRoot() << ", needsFullRepaint " << m_needsFullRepaint);
 
@@ -326,7 +326,7 @@ void LocalFrameViewLayoutContext::performLayout(bool canDeferUpdateLayerPosition
     {
         SetForScope layoutPhase(m_layoutPhase, LayoutPhase::InViewSizeAdjust);
         ScriptDisallowedScope::InMainThread scriptDisallowedScope;
-        if (is<RenderView>(layoutRoot) && !protect(renderView())->printing()) {
+        if (is<RenderView>(layoutRoot) && !protect(renderView())->documentState().printing) {
             // This is to protect m_needsFullRepaint's value when layout() is getting re-entered through adjustViewSize().
             SetForScope needsFullRepaint(m_needsFullRepaint);
             protect(view())->adjustViewSize();
@@ -591,9 +591,7 @@ void LocalFrameViewLayoutContext::flushPendingSVGTransformAttributeUpdatesIfNeed
         const RenderLayerModelObject* key = container ? container : view.get();
         if (!key)
             return;
-        auto addResult = unionByContainer.add(key, rect);
-        if (!addResult.isNewEntry)
-            addResult.iterator->value.unite(rect);
+        unionByContainer.add(key, rect).iterator->value.unite(rect);
     };
 
     // Fast path: union each moved child's old and new rect in its parent's space, grouped by parent,
@@ -612,14 +610,12 @@ void LocalFrameViewLayoutContext::flushPendingSVGTransformAttributeUpdatesIfNeed
             continue;
         // ensure() runs the functor only when inserting, so the repaint container is resolved once per
         // parent (all children of a parent share it), never once per child.
-        auto addResult = unionByParent.ensure(parent.get(), [&] {
-            return std::make_pair(renderer->containerForRepaint().renderer.get(), rect);
-        });
-        if (!addResult.isNewEntry)
-            addResult.iterator->value.second.unite(rect);
+        unionByParent.ensure(parent.get(), [&] {
+            return std::make_pair(renderer->containerForContentRepaint().renderer.get(), rect);
+        }).iterator->value.second.unite(rect);
     }
     // Map each parent-space union to its repaint container, once per parent.
-    for (auto& entry : unionByParent) {
+    for (auto& entry : borrow(unionByParent)) {
         CheckedPtr container = entry.value.first;
         addToContainer(container, protect(entry.key)->computeRectForRepaint(entry.value.second, container));
     }
@@ -635,7 +631,7 @@ void LocalFrameViewLayoutContext::flushPendingSVGTransformAttributeUpdatesIfNeed
         addToContainer(repaintContainer.get(), rect);
     }
 
-    for (auto& entry : unionByContainer)
+    for (auto& entry : borrow(unionByContainer))
         protect(entry.key)->repaintUsingContainer(SingleThreadWeakPtr<const RenderLayerModelObject> { entry.key }, entry.value);
 
     if (!anyWorkDone)
@@ -879,7 +875,7 @@ void LocalFrameViewLayoutContext::applyTextSizingIfNeeded(RenderElement& layoutR
         return;
     Ref settings = layoutRoot.settings();
     bool idempotentMode = settings->textAutosizingUsesIdempotentMode();
-    if (!document->textAutosizingEnabled() || idempotentMode || protect(renderView())->printing())
+    if (!document->textAutosizingEnabled() || idempotentMode || protect(renderView())->documentState().printing)
         return;
     auto minimumZoomFontSize = settings->minimumZoomFontSize();
     if (!idempotentMode && !minimumZoomFontSize)

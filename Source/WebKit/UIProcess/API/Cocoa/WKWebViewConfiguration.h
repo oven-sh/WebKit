@@ -167,6 +167,15 @@ on the system setting.
 */
 @property (nonatomic) BOOL allowsInlinePredictions API_AVAILABLE(macos(14.0), ios(17.0));
 
+/*! @abstract An enum value indicating the type of data detection desired.
+ @discussion The default value is WKDataDetectorTypeNone.
+ An example of how this property may affect the content loaded in the WKWebView is that content like
+ 'Visit apple.com on July 4th or call 1 800 555-5545' will be transformed to add links around 'apple.com', 'July 4th' and '1 800 555-5545'
+ if the dataDetectorTypes property is set to WKDataDetectorTypePhoneNumber | WKDataDetectorTypeLink | WKDataDetectorTypeCalendarEvent.
+ On macOS, clicking a detected address, date, flight number or tracking number shows a menu of actions for it.
+ */
+@property (nonatomic) WKDataDetectorTypes dataDetectorTypes WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(10.0));
+
 #if TARGET_OS_IPHONE
 /*! @abstract A Boolean value indicating whether HTML5 videos play inline
  (YES) or use the native full-screen controller (NO).
@@ -186,15 +195,6 @@ on the system setting.
  @discussion The default value is YES.
  */
 @property (nonatomic) BOOL allowsPictureInPictureMediaPlayback WK_API_AVAILABLE(ios(9.0));
-
-/*! @abstract An enum value indicating the type of data detection desired.
- @discussion The default value is WKDataDetectorTypeNone.
- An example of how this property may affect the content loaded in the WKWebView is that content like
- 'Visit apple.com on July 4th or call 1 800 555-5545' will be transformed to add links around 'apple.com', 'July 4th' and '1 800 555-5545'
- if the dataDetectorTypes property is set to WKDataDetectorTypePhoneNumber | WKDataDetectorTypeLink | WKDataDetectorTypeCalendarEvent.
-
- */
-@property (nonatomic) WKDataDetectorTypes dataDetectorTypes WK_API_AVAILABLE(ios(10.0));
 
 /*! @abstract A Boolean value indicating whether the WKWebView should always allow scaling of the web page, regardless of author intent.
  @discussion This will override the user-scalable property.
@@ -257,6 +257,20 @@ on the system setting.
  */
 @property (nonatomic) BOOL allowsImmersiveEnvironments WK_API_AVAILABLE(visionos(27.0));
 #endif
+
+/*! @abstract Ensures site isolation will be enabled for web views created with this configuration.
+ @discussion When site isolation is enabled, frames from different sites are loaded in separate web content processes.
+ Once enabled, site isolation cannot be disabled for this configuration.
+ This method has no effect if the configuration is already in use by another web view, or if it's the configuration
+ for a web view related to a web view without site isolation, like the configuration passed to
+ @link WKUIDelegate @/link's <code>webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:</code>.
+ */
+- (void)enableSiteIsolation WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
+
+/*! @abstract A Boolean value indicating whether site isolation is enabled for web views created with this configuration.
+ @discussion If the value is `NO` and you desire site isolation to be enabled in your app, use `-enableSiteIsolation` to enable site isolation.
+ */
+@property (nonatomic, readonly, getter=isSiteIsolationEnabled) BOOL siteIsolationEnabled WK_API_AVAILABLE(macos(WK_MAC_TBA), ios(WK_IOS_TBA), visionos(WK_XROS_TBA));
 
 @end
 

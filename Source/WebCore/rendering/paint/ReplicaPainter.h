@@ -31,12 +31,16 @@ class LayoutPoint;
 class RenderReplica;
 struct PaintInfo;
 
+namespace DisplayIterator {
+class UnfragmentedBox;
+}
+
 namespace Paint {
 
 // Paints a reflection by painting the reflected layer again.
 class ReplicaPainter {
 public:
-    static void paint(RenderReplica&, PaintInfo&, const LayoutPoint& paintOffset);
+    static void paint(const DisplayIterator::UnfragmentedBox&, PaintInfo&, const LayoutPoint& origin);
 };
 
 } // namespace Paint

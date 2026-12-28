@@ -78,6 +78,7 @@ messages -> WebPage WantsAsyncDispatchMessage {
     UpdateSelectionWithExtentPoint(WebCore::IntPoint point, bool isInteractingWithFocusedElement, enum:bool WebKit::RespectSelectionAnchor respectSelectionAnchor) -> (bool endIsMoving)
     UpdateSelectionWithExtentPointAndBoundary(WebCore::IntPoint point, enum:uint8_t WebCore::TextGranularity granularity, bool isInteractingWithFocusedElement, enum:uint8_t WebKit::TextInteractionSource sources, enum:bool WebKit::SelectionExtentAnchor anchor) -> (bool endIsMoving)
     SelectTextWithGranularityAtPoint(std::optional<WebCore::FrameIdentifier> frameID, WebCore::IntPoint point, enum:uint8_t WebCore::TextGranularity granularity, bool isInteractingWithFocusedElement) -> (struct std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData, bool preventedByPage)
+    UpdateSelectionWithTouches(WebCore::IntPoint point, enum:uint8_t WebKit::SelectionTouch touches, bool baseIsStart) -> (WebCore::IntPoint point, enum:uint8_t WebKit::SelectionTouch touch, OptionSet<WebKit::SelectionFlags> selectionFlags)
 #endif
 
 #if ENABLE(TWO_PHASE_CLICKS)
@@ -88,6 +89,7 @@ messages -> WebPage WantsAsyncDispatchMessage {
 #endif
 
 #if PLATFORM(MAC)
+    SetWantsSelectionGeometryUpdates(bool wantsUpdates)
     DispatchTrackedPointerEvent(std::optional<WebCore::FrameIdentifier> frameID, enum:uint8_t WebKit::WebEventPhase phase, WebCore::FloatPoint locationInRootView, OptionSet<WebKit::WebEventModifier> modifiers) -> (bool wasCanceled, struct std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData)
 #endif
 
@@ -106,10 +108,9 @@ messages -> WebPage WantsAsyncDispatchMessage {
     AttemptSyntheticClick(std::optional<WebCore::FrameIdentifier> frameID, WebCore::IntPoint point, OptionSet<WebKit::WebEventModifier> modifiers, WebKit::TransactionID lastLayerTreeTransactionId) -> (struct std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData)
     TapHighlightAtPosition(std::optional<WebCore::FrameIdentifier> frameID, WebKit::TapIdentifier requestID, WebCore::FloatPoint point) -> (struct std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData)
     DidRecognizeLongPress()
-    InspectorNodeSearchMovedToPosition(WebCore::FloatPoint point)
-    InspectorNodeSearchEndedAtPosition(WebCore::FloatPoint point)
+    InspectorNodeSearchMovedToPosition(std::optional<WebCore::FrameIdentifier> frameID, WebCore::FloatPoint point) -> (struct std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData)
+    InspectorNodeSearchEndedAtPosition(std::optional<WebCore::FrameIdentifier> frameID, WebCore::FloatPoint point) -> (struct std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData)
     BlurFocusedElement()
-    UpdateSelectionWithTouches(WebCore::IntPoint point, enum:uint8_t WebKit::SelectionTouch touches, bool baseIsStart) -> (WebCore::IntPoint point, enum:uint8_t WebKit::SelectionTouch touch, OptionSet<WebKit::SelectionFlags> selectionFlags)
     SelectWithTwoTouches(std::optional<WebCore::FrameIdentifier> frameID, WebCore::IntPoint from, WebCore::IntPoint to, enum:uint8_t WebKit::GestureType gestureType, enum:uint8_t WebKit::GestureRecognizerState gestureState) -> (WebCore::IntPoint point, enum:uint8_t WebKit::GestureType gestureType, enum:uint8_t WebKit::GestureRecognizerState gestureState, OptionSet<WebKit::SelectionFlags> selectionFlags, struct std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData)
     ExtendSelection(enum:uint8_t WebCore::TextGranularity granularity) -> ()
     SelectWordBackward()
@@ -187,6 +188,10 @@ messages -> WebPage WantsAsyncDispatchMessage {
     ConnectInspector(Inspector::FrontendChannel::ConnectionType connectionType)
     DisconnectInspector()
     SendMessageToTargetBackend(String message)
+    SetInspectorShowRulers(bool showRulers)
+#if PLATFORM(MAC)
+    SetInspectorRulerBarsSuppressed(bool suppressed)
+#endif
 
 #if ENABLE(REMOTE_INSPECTOR)
     SetIndicating(bool indicating);
@@ -219,10 +224,13 @@ messages -> WebPage WantsAsyncDispatchMessage {
     GoToBackForwardItemWaitingForProcessLaunch(struct WebKit::GoToBackForwardItemParameters parameters, WebKit::WebPageProxyIdentifier pageID)
     TryRestoreScrollPosition()
 
-    LoadURLInFrame(URL url, String referrer, WebCore::FrameIdentifier frameID)
+    LoadURLInFrame(URL url, String referrer, WebCore::FrameIdentifier frameID, enum:bool WebCore::AllowFragmentNavigationToCurrentURL allowFragmentNavigationToCurrentURL)
     LoadDataInFrame(std::span<const uint8_t> data, String MIMEType, String encodingName, URL baseURL, WebCore::FrameIdentifier frameID, struct WebCore::AgentClusterAssignment agentClusterAssignment)
 
     ApplyMonitorUnloadToIFrameElement(WebCore::FrameIdentifier frameID, enum:bool WebCore::IFrameUnloadReason reason)
+#if ENABLE(CONTENT_EXTENSIONS)
+    AddNetworkUsageToResourceMonitor(WebCore::FrameIdentifier frameID, uint64_t bytes)
+#endif
 
     LoadRequest(struct WebKit::LoadParameters loadParameters)
     LoadDidCommitInAnotherProcess(WebCore::FrameIdentifier frameID, WebCore::ProcessIdentifier hostingProcessID, std::optional<WebCore::LayerHostingContextIdentifier> layerHostingContextIdentifier, RefPtr<WebCore::DocumentSyncData> topDocumentSyncData, struct std::optional<WebKit::BackForwardItemIdentifiers> cacheIdentifiers) -> (enum:bool WebKit::DidCacheOutgoingDocument didCache)
@@ -245,7 +253,8 @@ messages -> WebPage WantsAsyncDispatchMessage {
     AllFrameTreeSyncDataChangedInAnotherProcess(WebCore::FrameIdentifier frameID, Ref<WebCore::FrameTreeSyncData> frameTreeSyncData)
 
     UpdateUserActivationState(Vector<WebCore::FrameIdentifier> frameIDs, MonotonicTime activationTime, std::optional<WebCore::UserGestureTokenIdentifier> forcedActivationToken)
-    ConsumeUserActivations(Vector<WebCore::FrameIdentifier> frameIDs)
+    ConsumeUserActivations()
+    ConsumeHistoryActionUserActivations()
     RevokeForcedUserActivation(WebCore::UserGestureTokenIdentifier forcedActivationToken)
     UpdateLastHandledUserGestureTimestamp(Vector<WebCore::FrameIdentifier> frameIDs, MonotonicTime gestureTime)
 
@@ -402,6 +411,9 @@ messages -> WebPage WantsAsyncDispatchMessage {
     SelectFindMatch(uint32_t matchIndex)
     IndicateFindMatch(uint32_t matchIndex)
     HideFindUI()
+#if PLATFORM(IOS_FAMILY)
+    HideFindIndicator()
+#endif
     UpdateFindUIAfterFindingAllMatches(bool found, String string, OptionSet<WebKit::FindOptions> findOptions, unsigned maxMatchCount, bool shouldUpdateFindIndicator)
     CountStringMatches(String string, OptionSet<WebKit::FindOptions> findOptions, unsigned maxMatchCount) -> (uint32_t matchCount)
     ReplaceMatches(Vector<uint32_t> matchIndices, String replacementText, bool selectionOnly) -> (uint64_t numberOfReplacements)
@@ -411,7 +423,7 @@ messages -> WebPage WantsAsyncDispatchMessage {
     DecorateTextRangeWithStyle(struct WebKit::WebFoundTextRange range, enum:uint8_t WebKit::FindDecorationStyle style)
     ScrollTextRangeToVisible(struct WebKit::WebFoundTextRange range)
     ClearAllDecoratedFoundText();
-    DidBeginTextSearchOperation();
+    SetTextSearchOperationIsActive(bool textSearchOperationIsActive)
 
     RequestRectForFoundTextRange(struct WebKit::WebFoundTextRange range) -> (WebCore::FloatRect rect)
     AddLayerForFindOverlay() -> (std::optional<WebCore::PlatformLayerIdentifier> findLayerID)
@@ -437,6 +449,9 @@ messages -> WebPage WantsAsyncDispatchMessage {
     StageModeSessionDidBegin(std::optional<WebCore::FrameIdentifier> frameID, WebCore::NodeIdentifier nodeID, WebCore::TransformationMatrix transform)
     StageModeSessionDidUpdate(std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::NodeIdentifier> nodeID, WebCore::TransformationMatrix transform)
     StageModeSessionDidEnd(std::optional<WebCore::FrameIdentifier> frameID, std::optional<WebCore::NodeIdentifier> nodeID)
+#if ENABLE(SPATIAL_PORTAL)
+    [EnabledBy=SpatialPortalEnabled] SetPortalInteractionRegionContexts(WebCore::PlatformLayerIdentifier modelLayerIdentifier, Vector<std::pair<WebCore::NodeIdentifier, WebKit::LayerHostingContextID>> contexts)
+#endif
 #endif
 
 #if ENABLE(MODEL_PROCESS) && ENABLE(DRAG_SUPPORT)
@@ -477,6 +492,9 @@ messages -> WebPage WantsAsyncDispatchMessage {
     DidDismissContextMenu()
     DidSelectItemFromActiveContextMenu(WebKit::WebContextMenuItemData menuItem) -> ()
     ContextMenuForKeyEvent()
+#if HAVE(APPKIT_GESTURES_SUPPORT)
+    RequestContextMenuForDrag(std::optional<WebCore::FrameIdentifier> frameID, WebCore::IntPoint locationInRootView, WebCore::IntPoint locationInScreen, WebKit::ContextMenuForDragRequestIdentifier requestID) -> ()
+#endif
 #endif
 
     # Open panel.
@@ -507,7 +525,7 @@ messages -> WebPage WantsAsyncDispatchMessage {
 
 #if ENABLE(GEOLOCATION)
     # Geolocation
-    DidReceiveGeolocationPermissionDecision(WebKit::GeolocationIdentifier geolocationID, String authorizationToken)
+    DidReceiveGeolocationPermissionDecision(WebKit::GeolocationIdentifier geolocationID, String authorizationToken, enum:bool WebCore::AccuracyMode grantedAccuracyMode)
 #endif
 
 #if ENABLE(MEDIA_STREAM)
@@ -737,7 +755,7 @@ messages -> WebPage WantsAsyncDispatchMessage {
 #endif
 
 #if PLATFORM(COCOA)
-    RequestActiveNowPlayingSessionInfo() -> (bool registeredAsNowPlayingApplication, struct WebCore::NowPlayingInfo nowPlayingInfo)
+    RequestActiveNowPlayingSessionInfo() -> (bool registeredAsNowPlayingApplication, std::optional<WebCore::NowPlayingInfo> nowPlayingInfo, struct WebCore::NowPlayingSelectionState selectionState)
 #endif
 
     SetShouldDispatchFakeMouseMoveEvents(bool shouldDispatchFakeMouseMoveEvents)
@@ -783,7 +801,6 @@ messages -> WebPage WantsAsyncDispatchMessage {
 #if ENABLE(ATTACHMENT_ELEMENT)
     InsertAttachment(String identifier, std::optional<uint64_t> fileSize, String fileName, String contentType) -> ()
     UpdateAttachmentAttributes(String identifier, std::optional<uint64_t> fileSize, String contentType, String fileName, IPC::SharedBufferReference associatedElementData) -> ()
-    UpdateAttachmentIcon(String identifier, std::optional<WebCore::ShareableBitmapHandle> icon, WebCore::FloatSize size)
 #endif
 
 #if ENABLE(APPLICATION_MANIFEST)
@@ -902,6 +919,7 @@ messages -> WebPage WantsAsyncDispatchMessage {
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
     SetLinkDecorationFilteringData(Vector<WebCore::LinkDecorationFilteringData> strings);
     SetAllowedQueryParametersForAdvancedPrivacyProtections(Vector<WebCore::LinkDecorationFilteringData> allowedStrings);
+    SetDocumentURLMutationData(Vector<WebCore::DocumentURLMutationData> rules);
 #endif
 
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
@@ -914,12 +932,14 @@ messages -> WebPage WantsAsyncDispatchMessage {
     UpdateFrameScrollingMode(WebCore::FrameIdentifier frame, enum:uint8_t WebCore::ScrollbarMode scrollingMode)
 
     DispatchLoadEventToFrameOwnerElement(WebCore::FrameIdentifier frameID)
-    AddResourceTimingFromSubframe(WebCore::FrameIdentifier parentFrameID, WebCore::ResourceTiming resourceTiming)
+    RenderFallbackContentInFrameOwnerElement(WebCore::FrameIdentifier frameID)
+    AddResourceTimingFromSubframe(WebCore::FrameIdentifier childFrameID, WebCore::ResourceTiming resourceTiming)
 
     FrameWasFocusedInAnotherProcess(std::optional<WebCore::FrameIdentifier> frameID)
     FocusedFrameProcessDidTerminate(WebCore::FrameIdentifier frameID)
 
-    RemotePostMessage(WebCore::FrameIdentifier source, WebCore::SecurityOriginData sourceOrigin, WebCore::FrameIdentifier target, std::optional<WebCore::SecurityOriginData> targetOrigin, struct WebCore::MessageWithMessagePorts message, struct std::optional<WebCore::UserGestureTokenData> userGestureToken)
+    RemotePostMessage(WebCore::FrameIdentifier source, WebCore::SecurityOriginData sourceOrigin, WebCore::FrameIdentifier target, std::optional<WebCore::SecurityOriginData> targetOrigin, struct WebCore::MessageWithMessagePorts message, struct std::optional<WebCore::UserGestureTokenData> userGestureToken, Vector<Vector<WebCore::RemoteMessageCallFrame>> senderStackTrace)
+    RemotePostMessageAndNotifyWhenDispatched(WebCore::FrameIdentifier source, WebCore::SecurityOriginData sourceOrigin, WebCore::FrameIdentifier target, std::optional<WebCore::SecurityOriginData> targetOrigin, struct WebCore::MessageWithMessagePorts message, struct std::optional<WebCore::UserGestureTokenData> userGestureToken, Vector<Vector<WebCore::RemoteMessageCallFrame>> senderStackTrace) -> ()
     RenderTreeAsTextForTesting(WebCore::FrameIdentifier frameID, uint64_t baseIndent, OptionSet<WebCore::RenderAsTextFlag> behavior) -> (String renderTreeDump) Synchronous
     LayerTreeAsTextForTesting(WebCore::FrameIdentifier frameID, uint64_t baseIndent, OptionSet<WebCore::LayerTreeAsTextOptions> options) -> (String layerTreeDump) Synchronous
     FrameTextForTesting(WebCore::FrameIdentifier frameID) -> (String text) Synchronous
@@ -941,8 +961,8 @@ messages -> WebPage WantsAsyncDispatchMessage {
     ShouldDismissKeyboardAfterTapAtPoint(std::optional<WebCore::FrameIdentifier> frameID, WebCore::FloatPoint point, std::optional<float> unobscuredContentWidth) -> (Variant<bool, WebCore::RemoteUserInputEventData> result)
 #endif
 
-#if ENABLE(EXTENSION_CAPABILITIES)
-    SetMediaPlaybackEnvironment(String environment)
+#if ENABLE(EXTENSION_MEDIA_CAPABILITIES)
+    SetMediaPlaybackEnvironment(String environment, String environmentURL)
     SetDisplayCaptureEnvironment(String environment)
 #endif
 
@@ -998,8 +1018,6 @@ messages -> WebPage WantsAsyncDispatchMessage {
     AdjustVisibilityForTargetedElements(Vector<WebCore::TargetedElementAdjustment> adjustments) -> (bool success)
     NumberOfVisibilityAdjustmentRects() -> (uint64_t count)
 
-    ContentsToRootViewRect(WebCore::FrameIdentifier frameID, WebCore::FloatRect rect) -> (WebCore::FloatRect rect)
-    ContentsToRootViewPoint(WebCore::FrameIdentifier frameID, WebCore::FloatPoint point) -> (WebCore::FloatPoint point)
     ContentsToMainFrameViewRect(WebCore::FrameIdentifier frameID, WebCore::FloatRect rect) -> (WebCore::FloatRect rect)
     HitTestAtPoint(WebCore::FrameIdentifier frameID, WebCore::FloatPoint point, struct WebKit::ContentWorldData world) -> (struct WebKit::NodeHitTestResult result)
 

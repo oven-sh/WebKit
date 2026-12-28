@@ -47,7 +47,7 @@ WebExtension::WebExtension(GFile* resourcesFile, RefPtr<API::Error>& outError)
     outError = nullptr;
 
     auto baseURL = GMallocString::unsafeAdoptFromUTF8(g_file_get_uri(resourcesFile));
-    m_resourceBaseURL = URL { makeString(baseURL.span(), '/') };
+    m_resourceBaseURL = URL { makeString(baseURL.span(), '/').releaseImpl() };
 
     if (m_resourceBaseURL.isValid()) {
         auto isDirectory = g_file_query_file_type(resourcesFile, G_FILE_QUERY_INFO_NONE, nullptr) == G_FILE_TYPE_DIRECTORY;
@@ -76,7 +76,7 @@ std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForP
 
     if (allowInlineResourceURLs == AllowInlineResourceURLs::Yes) {
         if (path.startsWith("data:"_s)) {
-            if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path }))
+            if (auto decodedURL = WebCore::DataURLDecoder::decode(URL { path.impl() }))
                 return API::Data::create(decodedURL.value().data);
             ASSERT(path == "data:"_s);
             return API::Data::create(std::span<const uint8_t> { });
@@ -104,7 +104,7 @@ std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForP
         return makeUnexpected(nullptr);
     }
 
-    auto rawData = FileSystem::readEntireFile(resourceURL.fileSystemPath());
+    auto rawData = FileSystem::readEntireFile(resourceURL.fileSystemPath().get());
     if (!rawData.has_value()) {
         if (suppressErrors == SuppressNotFoundErrors::No)
             return makeUnexpected(createError(Error::ResourceNotFound, WEB_UI_FORMAT_STRING("Unable to find “%s” in the extension’s resources.", "WKWebExtensionErrorResourceNotFound description with file name", makeUTF8CString(path))));
@@ -120,7 +120,7 @@ std::expected<Ref<API::Data>, RefPtr<API::Error>> WebExtension::resourceDataForP
 
 void WebExtension::recordError(Ref<API::Error> error)
 {
-    RELEASE_LOG_ERROR(Extensions, "Error recorded: %s", makeUTF8CString(error->localizedDescription()));
+    RELEASE_LOG_ERROR(Extensions, "Error recorded: %s", error->localizedDescription());
 
     // Only the first occurrence of each error is recorded in the array. This prevents duplicate errors,
     // such as repeated "resource not found" errors, from being included multiple times.

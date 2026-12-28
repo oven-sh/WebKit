@@ -145,6 +145,7 @@ public:
 
     virtual void scrollingTreeNodeWillStartPanGesture(WebCore::ScrollingNodeID) { }
     virtual void scrollingTreeNodeWillStartScroll(WebCore::ScrollingNodeID) { }
+    virtual void scrollingTreeNodeDidScroll(WebCore::ScrollingNodeID) { }
     virtual void scrollingTreeNodeDidEndScroll(WebCore::ScrollingNodeID) { }
     virtual void clearNodesWithUserScrollInProgress() { }
     virtual void hasNodeWithAnimatedScrollChanged(bool) { }
@@ -176,7 +177,7 @@ public:
     virtual String animationStackJSONForNodeWithIDForTesting(WebCore::PlatformLayerIdentifier) const { return emptyString(); }
     virtual HashSet<Ref<RemoteProgressBasedTimeline>> timelinesForScrollingNodeIDForTesting(WebCore::ScrollingNodeID) const { return { }; }
     virtual HashSet<Ref<RemoteMonotonicTimeline>> monotonicTimelinesForProcessForTesting(WebCore::ProcessIdentifier) const { return { }; }
-    virtual bool hasHighImpactMonotonicAnimations() const { return false; }
+    virtual bool monotonicAnimationsWantHighFrameRate() const { return false; }
     virtual bool hasVisibleMonotonicAnimations() const { return false; }
     virtual void setAnimatedContentVisibilityNeedsUpdate() { }
     virtual void updateAnimatedContentVisibilityIfNeeded() { }
@@ -231,10 +232,13 @@ public:
     void scrollingTreeNodeScrollbarVisibilityDidChange(WebCore::ScrollingNodeID, WebCore::ScrollbarOrientation, bool);
     void scrollingTreeNodeScrollbarMinimumThumbLengthDidChange(WebCore::ScrollingNodeID, WebCore::ScrollbarOrientation, int);
     void requestFullScrollingTreeCommitForFrame(WebCore::FrameIdentifier);
+    void removeHostedSubtreesFromProcess(WebCore::ProcessIdentifier);
     void receivedLastScrollingTreeNodeUpdateReply();
     NODELETE bool isMonitoringWheelEvents();
 
     void establishLayerTreeScrollingRelations(IPC::Connection&);
+
+    Lock& scrollingTreeLock() const LIFETIME_BOUND WTF_RETURNS_LOCK(m_scrollingTree->treeLock());
 
 protected:
     explicit RemoteScrollingCoordinatorProxy(WebPageProxy&);

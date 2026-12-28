@@ -26,7 +26,7 @@
 #include "config.h"
 #include "RemoteQueue.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "Logging.h"
 #include "RemoteBufferProxy.h"
@@ -40,6 +40,7 @@
 #include <WebCore/WebGPUImageCopyExternalImage.h>
 #include <WebCore/WebGPUImageCopyTextureTagged.h>
 #include <wtf/Borrow.h>
+#include <wtf/CheckedArithmetic.h>
 #include <wtf/TZoneMallocInlines.h>
 
 #if PLATFORM(COCOA) && ENABLE(VIDEO)
@@ -94,10 +95,11 @@ void RemoteQueue::stopListeningForIPC()
     protect(m_streamConnection)->stopReceivingMessages(Messages::RemoteQueue::messageReceiverName(), m_identifier.toUInt64());
 }
 
-void RemoteQueue::submit(Vector<WebGPUCommandBufferIdentifier>&& commandBuffers)
+void RemoteQueue::submit(Vector<WebGPUCommandBufferIdentifier>&& commandBuffersMoveIn)
 {
+    const auto commandBuffers = WTF::move(commandBuffersMoveIn);
     Vector<Ref<::WebGPU::CommandBuffer>> convertedCommandBuffers(ReserveCapacityTag { }, commandBuffers.size());
-    for (WebGPUCommandBufferIdentifier identifier : borrow(commandBuffers)) {
+    for (WebGPUCommandBufferIdentifier identifier : commandBuffers) {
         auto convertedCommandBuffer = protect(m_objectHeap)->get(identifier);
         ASSERT(convertedCommandBuffer);
         if (!convertedCommandBuffer)
@@ -135,8 +137,9 @@ void RemoteQueue::writeBuffer(
 void RemoteQueue::writeBufferWithCopy(
     WebGPUBufferIdentifier buffer,
     uint64_t bufferOffset,
-    Vector<uint8_t>&& data)
+    Vector<uint8_t>&& dataMoveIn)
 {
+    const auto data = WTF::move(dataMoveIn);
     Ref objectHeap = m_objectHeap.get();
     auto convertedBuffer = objectHeap->get(buffer);
     ASSERT(convertedBuffer);
@@ -144,7 +147,7 @@ void RemoteQueue::writeBufferWithCopy(
         return;
 
     MESSAGE_CHECK(data.size() <= WebGPU::maxCrossProcessResourceCopySize);
-    protect(m_backing)->writeBuffer(protect(*convertedBuffer), bufferOffset, borrow(data)->span());
+    protect(m_backing)->writeBuffer(protect(*convertedBuffer), bufferOffset, data.span());
 }
 
 void RemoteQueue::writeTexture(
@@ -171,10 +174,11 @@ void RemoteQueue::writeTexture(
 
 void RemoteQueue::writeTextureWithCopy(
     const WebGPU::ImageCopyTexture& destination,
-    Vector<uint8_t>&& data,
+    Vector<uint8_t>&& dataMoveIn,
     const WebGPU::ImageDataLayout& dataLayout,
     const WebGPU::Extent3D& size)
 {
+    const auto data = WTF::move(dataMoveIn);
     Ref objectHeap = m_objectHeap.get();
     auto convertedDestination = deserialize(objectHeap, destination);
     ASSERT(convertedDestination);
@@ -182,7 +186,7 @@ void RemoteQueue::writeTextureWithCopy(
         return;
 
     MESSAGE_CHECK(data.size() <= WebGPU::maxCrossProcessResourceCopySize);
-    protect(m_backing)->writeTexture(*convertedDestination, borrow(data)->span(), dataLayout, size);
+    protect(m_backing)->writeTexture(*convertedDestination, data.span(), dataLayout, size);
 }
 
 void RemoteQueue::copyExternalImageToTexture(
@@ -217,6 +221,61 @@ void RemoteQueue::copyExternalImageToTexture(
 
     if (RefPtr gpu = protect(m_gpu)->backing())
         gpu->copyExternalImageToTexture(protect(m_backing), *convertedSource, *convertedDestination, copySize);
+}
+
+static std::optional<uint32_t> externalImageDataBytesPerTexel(::WebGPU::TextureFormat format)
+{
+    switch (format) {
+    case ::WebGPU::TextureFormat::Rgba8unorm:
+    case ::WebGPU::TextureFormat::Bgra8unorm:
+        return 4;
+    case ::WebGPU::TextureFormat::Rgba16float:
+    case ::WebGPU::TextureFormat::Rgba16unorm:
+        return 8;
+    default:
+        return std::nullopt;
+    }
+}
+
+void RemoteQueue::copyExternalImageDataToTexture(
+    const WebGPU::ImageCopyExternalImageData& source,
+    Vector<uint32_t>&& data,
+    const WebGPU::ImageCopyTextureTagged& destination,
+    const WebGPU::Extent3D& copySize)
+{
+    Borrow borrowedData = data;
+    auto byteSpan = asBytes(borrowedData->span());
+    MESSAGE_CHECK(byteSpan.size() <= WebGPU::maxCrossProcessResourceCopySize);
+    MESSAGE_CHECK(source.width && source.height && source.width <= WebCore::maxWebGPUExternalImageDataDimension && source.height <= WebCore::maxWebGPUExternalImageDataDimension && source.bytesPerRow);
+    auto bytesPerTexel = externalImageDataBytesPerTexel(source.format);
+    MESSAGE_CHECK(bytesPerTexel.has_value());
+    MESSAGE_CHECK(!(source.bytesPerRow % *bytesPerTexel));
+    constexpr uint64_t maxMetalReplaceRegionRowPixels = 32767;
+    MESSAGE_CHECK(source.bytesPerRow < maxMetalReplaceRegionRowPixels * *bytesPerTexel);
+    CheckedUint64 minimumBytesPerRow = CheckedUint64 { source.width } * *bytesPerTexel;
+    MESSAGE_CHECK(!minimumBytesPerRow.hasOverflowed() && source.bytesPerRow >= minimumBytesPerRow.value());
+    CheckedUint64 requiredBytes = CheckedUint64 { source.height - 1 } * source.bytesPerRow + minimumBytesPerRow;
+    MESSAGE_CHECK(!requiredBytes.hasOverflowed() && byteSpan.size() >= requiredBytes.value());
+
+    Ref objectHeap = m_objectHeap;
+    auto convertedDestination = deserialize(objectHeap, destination);
+    ASSERT(convertedDestination);
+    if (!convertedDestination)
+        return;
+
+    WebCore::WebGPUExternalImageSource externalSource;
+    externalSource.origin = source.origin;
+    externalSource.flipY = source.flipY;
+    externalSource.premultipliedAlpha = source.premultipliedAlpha;
+    externalSource.pixelData = byteSpan;
+    externalSource.pixelDataBytesPerRow = source.bytesPerRow;
+    externalSource.pixelDataSize = { source.width, source.height };
+    externalSource.pixelDataFormat = source.format;
+    externalSource.pixelDataHasAlpha = source.hasAlpha;
+    externalSource.pixelDataColorSpace = source.isDisplayP3 ? ::WebGPU::PredefinedColorSpace::DisplayP3 : ::WebGPU::PredefinedColorSpace::SRGB;
+
+    if (RefPtr gpu = protect(m_gpu)->backing())
+        gpu->copyExternalImageToTexture(protect(m_backing), externalSource, *convertedDestination, copySize);
 }
 
 #if PLATFORM(COCOA) && ENABLE(VIDEO)
@@ -290,4 +349,4 @@ void RemoteQueue::setLabel(String&& label)
 
 } // namespace WebKit
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

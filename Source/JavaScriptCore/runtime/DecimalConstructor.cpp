@@ -47,7 +47,7 @@ __attribute__((minsize)) NEVER_INLINE void DecimalConstructor::expose(VM& vm, JS
 void DecimalConstructor::finishCreation(VM& vm, DecimalPrototype* prototype)
 {
     Base::finishCreation(vm, 1, "Decimal"_s, PropertyAdditionMode::WithoutStructureTransition);
-    putDirectWithoutTransition(vm, vm.propertyNames->prototype, prototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+    putDirectWithoutTransition(vm, Identifiers::prototypeAtom(), prototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
 }
 
 JSC_DEFINE_HOST_FUNCTION(callDecimal, (JSGlobalObject* globalObject, CallFrame*))
