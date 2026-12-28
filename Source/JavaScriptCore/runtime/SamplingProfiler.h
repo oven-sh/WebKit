@@ -182,6 +182,7 @@ public:
         RegExp* regExp;
         Vector<UnprocessedStackFrame> frames;
         bool wasWalked { true };
+        CalleeBits outermostCallee { }; // If it was walked to the end.
     };
 
     // The profilers that take a sample at the same time keep it once.

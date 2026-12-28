@@ -23,6 +23,7 @@
 #include "AOTTestHarness.h"
 #include "AOTThreads.h"
 #include "AOTVector.h"
+#include "APICast.h"
 #include "BytecodeStructs.h"
 #include "CodeBlock.h"
 #include "CodeBlockSet.h"
@@ -38,6 +39,7 @@
 #include "JSCInlines.h"
 #include "JSGlobalObjectInspectorController.h"
 #include "JSNativeStdFunction.h"
+#include "JSObjectRef.h"
 #include "LLIntData.h"
 #include "LLIntEntrypoint.h"
 #include "LLIntPCRanges.h"
@@ -465,6 +467,85 @@ static void testSamplerStopsAtFrameThatIsItsOwnCaller()
         return JSValue::encode(jsUndefined());
     }));
     realms.evaluate(realm, "host()"_s);
+}
+
+// The first callee is on top. AddressSanitizer would not have the frames on the stack.
+SUPPRESS_ASAN NEVER_INLINE static WTF::Vector<SamplingProfiler::StackTrace> sampleInFramesWithCallees(VM& vm, SamplingProfiler& samplingProfiler, std::span<const EncodedJSValue> callees, CallFrame* callerFrame)
+{
+    constexpr size_t frameSize = WTF::roundUpToMultipleOf<stackAlignmentRegisters()>(CallFrame::headerSizeInRegisters);
+    alignas(stackAlignmentBytes()) std::array<Register, 2 * frameSize> registers { };
+    for (size_t i = callees.size(); i--;) {
+        auto* frame = std::bit_cast<CallFrame*>(&registers[i * frameSize]);
+        frame->setCallerFrame(callerFrame);
+        frame->registers()[static_cast<int>(CallFrameSlot::callee)] = callees[i];
+        callerFrame = frame;
+    }
+    SetForScope topCallFrame(vm.topCallFrame, callerFrame);
+    samplingProfiler.start();
+    WTF::Vector<SamplingProfiler::StackTrace> stackTraces;
+    while (true) {
+        WTF::sleep(100_us);
+        Locker locker { samplingProfiler.getLock() };
+        stackTraces.appendVector(samplingProfiler.releaseSamples().stackTraces);
+        if (stackTraces.size() < 4)
+            continue;
+        samplingProfiler.pause();
+        return stackTraces;
+    }
+}
+
+static void testSamplerLeavesOutCallOfWhatCannotBeCalled()
+{
+    Realms realms;
+    VM& vm = realms.vm();
+    JSGlobalObject* realm = realms.plain();
+    JSObject* constructor = toJS(JSObjectMakeConstructor(toRef(realm), nullptr, nullptr));
+    Ref samplingProfiler = vm.createSamplingProfiler(Stopwatch::create());
+    samplingProfiler->setTimingInterval(100_us);
+    realm->putDirect(vm, Identifier::fromString(vm, "host"_s), JSNativeStdFunction::create(vm, realm, 0, "host"_s, [&](JSGlobalObject*, CallFrame* callFrame) {
+        DeferGC deferGC(vm);
+        auto check = [&](std::initializer_list<EncodedJSValue> callees, ASCIILiteral expected, size_t maximumStackDepth = SamplingProfiler::unlimitedStackDepth, CallFrame* callerFrame = nullptr) {
+            {
+                Locker locker { samplingProfiler->getLock() };
+                samplingProfiler->setMaximumStackDepth(maximumStackDepth);
+            }
+            for (auto& stackTrace : sampleInFramesWithCallees(vm, samplingProfiler, callees, callerFrame ? callerFrame : callFrame)) {
+                StringBuilder names;
+                for (auto& frame : stackTrace.frames)
+                    names.append(frame.displayName(vm), ' ');
+                AOT_TEST_CHECK(names.toString() == expected);
+            }
+        };
+
+        for (unsigned i = 0; i < callFrame->argumentCount(); ++i)
+            check({ JSValue::encode(callFrame->uncheckedArgument(i)) }, "host outermost "_s);
+        check({ JSValue::encode(realm->zombieFrameCallee()) }, "host outermost "_s);
+        check({ JSValue::encode(constructor) }, "(host) host outermost "_s);
+
+        // What a walk that has gone wrong finds.
+        alignas(MarkedBlock::atomSize) static std::array<uint8_t, MarkedBlock::atomSize> notInHeap;
+        check({ 0 }, "(unknown) host outermost "_s);
+        for (auto& byte : notInHeap)
+            check({ std::bit_cast<EncodedJSValue>(&byte) }, "(unknown) host outermost "_s);
+        EncodedJSValue number = JSValue::encode(jsNumber(1));
+        check({ JSValue::encode(callFrame->jsCallee()), number }, "host (unknown) host outermost "_s);
+
+        auto* entryFrame = std::bit_cast<CallFrame*>(vm.topEntryFrame);
+        check({ number }, "outermost "_s, SamplingProfiler::unlimitedStackDepth, entryFrame);
+        check({ number }, "outermost "_s, 1, entryFrame);
+        check({ number }, "(unknown) "_s, 1);
+        check({ number }, "host "_s, 2);
+
+        Ref walksOn = vm.createSamplingProfiler(Stopwatch::create());
+        walksOn->setTimingInterval(100_us);
+        walksOn->start();
+        check({ number }, "(unknown) "_s, 1);
+        walksOn->shutdown();
+        return JSValue::encode(jsUndefined());
+    }));
+    JSValue outermost = realms.evaluate(realm, "(function outermost() { host(1, 0.5, true, false, undefined, null, 'string', Symbol(), 1n, { }, new Proxy({ }, { })); })"_s);
+    JSC::call(realm, outermost, JSC::getCallData(outermost), jsUndefined(), ArgList());
+    samplingProfiler->shutdown();
 }
 
 #if !USE(PLATFORM_REGISTERS_WITH_PROFILE)
@@ -2030,6 +2111,7 @@ std::span<const NativeTest> compiledFrameTests()
         { "compiled-frames/inspector-takes-the-lock-to-start-sampling"_s, testInspectorTakesTheLockToStartSampling },
         { "compiled-frames/sampling-thread-is-gone-with-last-profiler"_s, testSamplingThreadIsGoneWithLastProfiler },
         { "compiled-frames/sampler-stops-at-frame-that-is-its-own-caller"_s, testSamplerStopsAtFrameThatIsItsOwnCaller },
+        { "compiled-frames/sampler-leaves-out-call-of-what-cannot-be-called"_s, testSamplerLeavesOutCallOfWhatCannotBeCalled },
 #if !USE(PLATFORM_REGISTERS_WITH_PROFILE)
         { "compiled-frames/handler-is-entered-without-bytecode-offset"_s, testHandlerIsEnteredWithoutBytecodeOffset },
 #endif

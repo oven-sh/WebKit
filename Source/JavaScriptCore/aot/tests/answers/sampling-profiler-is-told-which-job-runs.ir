@@ -21,7 +21,7 @@
 #   resumed();
 #   resumedNext();
 #   Promise.resolve().then(handler);
-#   Promise.resolve().then(function firstOfChain() { work("firstOfChain"); }).then(function secondOfChain() { work("secondOfChain"); });
+#   Promise.resolve().then(function firstOfChain() { return work("firstOfChain"); }).then(function secondOfChain() { work("secondOfChain"); });
 #   generator().next();
 # }
 # function nothing() { }
@@ -34,7 +34,7 @@
 
 module m0 path="main.mjs" displayPath="main.mjs" body=f0 namespaceLayout=L(m0)
 entry module=m0
-layout L0 module=m0 position=775 fields=[{key="awaitsOnce" declared={type=anything} flags=[IsRequired]}, {key="awaitsTwice" declared={type=anything} flags=[IsRequired]}, {key="entered" declared={type=anything} flags=[IsRequired]}, {key="lower" declared={type=anything} flags=[IsRequired]}, {key="nothing" declared={type=anything} flags=[IsRequired]}, {key="queue" declared={type=anything} flags=[IsRequired]}] declaredOrder=[2, 4, 3, 0, 1, 5] place=775 ownFieldCount=6
+layout L0 module=m0 position=782 fields=[{key="awaitsOnce" declared={type=anything} flags=[IsRequired]}, {key="awaitsTwice" declared={type=anything} flags=[IsRequired]}, {key="entered" declared={type=anything} flags=[IsRequired]}, {key="lower" declared={type=anything} flags=[IsRequired]}, {key="nothing" declared={type=anything} flags=[IsRequired]}, {key="queue" declared={type=anything} flags=[IsRequired]}] declaredOrder=[2, 4, 3, 0, 1, 5] place=782 ownFieldCount=6
 variable g0 name="resumed" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
 variable g1 name="resumedNext" module=m0 declared={type=f2 flags=[IsFromCompiler]} initialization=Function function=f2 flags=[IsImmutable] place=2
 variable g2 name="handler" module=m0 declared={type=f3 flags=[IsFromCompiler]} initialization=Function function=f3 flags=[IsImmutable] place=3
@@ -53,13 +53,13 @@ function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anythi
     v9 = Convert v8 declared={type=f9 flags=[IsFromCompiler]} @0
     v10 = NewClosure function=f10 @0
     v11 = Convert v10 declared={type=f10 flags=[IsFromCompiler]} @0
-    v12 = Builtin builtin=GlobalThis @769
-    v13 = PropGet v12 key="drive" [isFreeName] @769
-    v14 = NewObject -, v1, v3, v5, v7, v9, v11 layout=L0 fields=[2, 4, 3, 0, 1, 5] @775
-    v15 = FinishObject v14 @775
-    v16 = Call v13, -, v15 calleeName="drive" @769
-    v17 = Undefined @769
-    Return v17 @769
+    v12 = Builtin builtin=GlobalThis @776
+    v13 = PropGet v12 key="drive" [isFreeName] @776
+    v14 = NewObject -, v1, v3, v5, v7, v9, v11 layout=L0 fields=[2, 4, 3, 0, 1, 5] @782
+    v15 = FinishObject v14 @782
+    v16 = Call v13, -, v15 calleeName="drive" @776
+    v17 = Undefined @776
+    Return v17 @776
 }
 function f1 name="resumed" module=m0 flags=[IsAsync, HasThis, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
   b0(v0: anything):
@@ -132,78 +132,77 @@ function f5 name="entered" module=m0 position=218 flags=[HasExplicitName] thisTy
     v23 = PropGet v22 key="then" @341
     v24 = NewClosure function=f11 @348
     v25 = Call v23, v22, v24 calleeKey="then" calleeName="then" @343
-    v26 = PropGet v25 key="then" @397
-    v27 = NewClosure function=f12 @404
-    v28 = Call v26, v25, v27 calleeKey="then" calleeName="then" @399
-    v29 = GetModuleVariable variable=g3 @460
-    v30 = Call v29 calleeName="generator" @460
-    v31 = PropGet v30 key="next" @470
-    v32 = Call v31, v30 calleeKey="next" calleeName="next" @472
-    v33 = Undefined @460
-    Return v33 @460
+    v26 = PropGet v25 key="then" @404
+    v27 = NewClosure function=f12 @411
+    v28 = Call v26, v25, v27 calleeKey="then" calleeName="then" @406
+    v29 = GetModuleVariable variable=g3 @467
+    v30 = Call v29 calleeName="generator" @467
+    v31 = PropGet v30 key="next" @477
+    v32 = Call v31, v30 calleeKey="next" calleeName="next" @479
+    v33 = Undefined @467
+    Return v33 @467
 }
-function f6 name="nothing" module=m0 position=482 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+function f6 name="nothing" module=m0 position=489 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
   b0():
-    v0 = Undefined @482
-    Return v0 @482
+    v0 = Undefined @489
+    Return v0 @489
 }
-function f7 name="lower" module=m0 position=505 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+function f7 name="lower" module=m0 position=512 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
   b0(v0: anything):
-    v1 = PropGet v0 key="text" @537
-    v2 = PropGet v1 key="toLowerCase" @544
-    v3 = Call v2, v1 calleeKey="toLowerCase" calleeName="holder.text.toLowerCase" @549
-    ReturnCall v3 @549
+    v1 = PropGet v0 key="text" @544
+    v2 = PropGet v1 key="toLowerCase" @551
+    v3 = Call v2, v1 calleeKey="toLowerCase" calleeName="holder.text.toLowerCase" @556
+    ReturnCall v3 @556
 }
-function f8 name="awaitsOnce" module=m0 position=566 flags=[IsAsync, HasThis, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+function f8 name="awaitsOnce" module=m0 position=573 flags=[IsAsync, HasThis, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
   b0(v0: anything):
-    v1 = Integer @602
-    v2 = Await v1, v0 @602
-    v3 = Undefined @596
-    Return v3 @596
+    v1 = Integer @609
+    v2 = Await v1, v0 @609
+    v3 = Undefined @603
+    Return v3 @603
 }
-function f9 name="awaitsTwice" module=m0 position=607 flags=[IsAsync, HasThis, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+function f9 name="awaitsTwice" module=m0 position=614 flags=[IsAsync, HasThis, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
   b0(v0: anything):
-    v1 = Integer @644
-    v2 = Await v1, v0 @644
-    v3 = Integer @653
-    v4 = Await v3, v0 @653
-    v5 = Undefined @647
-    Return v5 @647
+    v1 = Integer @651
+    v2 = Await v1, v0 @651
+    v3 = Integer @660
+    v4 = Await v3, v0 @660
+    v5 = Undefined @654
+    Return v5 @654
 }
-function f10 name="queue" module=m0 position=658 flags=[HasExplicitName] length=3 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+function f10 name="queue" module=m0 position=665 flags=[HasExplicitName] length=3 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
   b0(v0: anything, v1: anything, v2: anything):
-    v3 = Integer @719
-    v4 = Convert v3 declared={type=number flags=[IsExpected]} @719
-    Jump -> next b1(v4) @715
+    v3 = Integer @726
+    v4 = Convert v3 declared={type=number flags=[IsExpected]} @726
+    Jump -> next b1(v4) @722
   b1(v5):
-    LoopHint @715
-    v7 = Less v5, v2 @722
-    Branch v7 -> taken b2(), notTaken b3() @722
+    LoopHint @722
+    v7 = Less v5, v2 @729
+    Branch v7 -> taken b2(), notTaken b3() @729
   b2():
-    v8 = PropGet v0 key="then" @738
-    v9 = Call v8, v0, v1 calleeKey="then" calleeName="promise.then" @746
-    v10 = Increment v5 @733
-    v11 = Convert v10 declared={type=number flags=[IsExpected]} @733
-    Jump -> next b1(v11) @733
+    v8 = PropGet v0 key="then" @745
+    v9 = Call v8, v0, v1 calleeKey="then" calleeName="promise.then" @753
+    v10 = Increment v5 @740
+    v11 = Convert v10 declared={type=number flags=[IsExpected]} @740
+    Jump -> next b1(v11) @740
   b3():
-    v12 = Undefined @733
-    Return v12 @733
+    v12 = Undefined @740
+    Return v12 @740
 }
 function f11 name="firstOfChain" module=m0 position=348 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
   b0():
-    v0 = Builtin builtin=GlobalThis @374
-    v1 = PropGet v0 key="work" [isFreeName] @374
-    v2 = String string="firstOfChain" @379
-    v3 = Call v1, -, v2 calleeName="work" @374
-    v4 = Undefined @374
-    Return v4 @374
+    v0 = Builtin builtin=GlobalThis @381
+    v1 = PropGet v0 key="work" [isFreeName] @381
+    v2 = String string="firstOfChain" @386
+    v3 = Call v1, -, v2 calleeName="work" @381
+    ReturnCall v3 @381
 }
-function f12 name="secondOfChain" module=m0 position=404 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+function f12 name="secondOfChain" module=m0 position=411 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
   b0():
-    v0 = Builtin builtin=GlobalThis @431
-    v1 = PropGet v0 key="work" [isFreeName] @431
-    v2 = String string="secondOfChain" @436
-    v3 = Call v1, -, v2 calleeName="work" @431
-    v4 = Undefined @431
-    Return v4 @431
+    v0 = Builtin builtin=GlobalThis @438
+    v1 = PropGet v0 key="work" [isFreeName] @438
+    v2 = String string="secondOfChain" @443
+    v3 = Call v1, -, v2 calleeName="work" @438
+    v4 = Undefined @438
+    Return v4 @438
 }

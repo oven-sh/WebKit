@@ -67,6 +67,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/ObjectIdentifier.h>
 #include <wtf/RobinHoodHashSet.h>
 #include <wtf/ScopedLambda.h>
+#include <wtf/SetForScope.h>
 #include <wtf/ThreadSafeRefCountedWithSuppressingSaferCPPChecking.h>
 #include <wtf/WeakRandom.h>
 #include <wtf/text/AdaptiveStringSearcher.h>
@@ -456,6 +457,8 @@ public:
     CodeBlock* outermostCodeBlock { nullptr };
     void* outermostCallee { nullptr }; // A JSCell, the AOT::ClosureWord or the code of a function that has none, or null between two jobs of compiled code, where nothing is entered.
     static constexpr uintptr_t startsModules = JSValue::ValueUndefined; // outermostCallee until compiled code gets to a body. Unlike with null, there can be frames.
+    // For a built-in function without a name, while it makes the call that it is there for.
+    [[nodiscard]] SetForScope<void*> passOnOutermostCallee(JSCell* from, JSCell* to) { return { outermostCallee, outermostCallee == from ? to : outermostCallee }; }
 private:
 
     struct EntryScopeServicesBits {

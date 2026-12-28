@@ -12,6 +12,7 @@ if (platformSupportsSamplingProfiler()) {
     }
     noInline(work);
 
+    class Subclass extends Promise { }
     const entries = {
         noArguments: resolve => Promise.resolve().finally(function noArguments() { work(); resolve(); }),
         oneArgument: resolve => Promise.resolve(1).then(function oneArgument() { work(); resolve(); }),
@@ -21,6 +22,11 @@ if (platformSupportsSamplingProfiler()) {
         asyncGenerator: resolve => (async function* asyncGenerator() { await undefined; work(); resolve(); })().next(),
         sleepSeconds: resolve => Promise.resolve(0.001).then(sleepSeconds).then(resolve),
         "bound work": resolve => Promise.resolve().then(work.bind()).then(resolve),
+        targetOfProxy: resolve => Promise.resolve().then(new Proxy(new Proxy(function targetOfProxy() { work(); resolve(); }, { }), { })),
+        apply: resolve => Promise.resolve().then(new Proxy(work, { apply() { work(); resolve(); } })),
+        afterFulfillment: resolve => Subclass.resolve().finally(function afterFulfillment() { work(); resolve(); }),
+        afterRejection: resolve => Subclass.reject().finally(function afterRejection() { work(); resolve(); }).catch(() => { }),
+        callsProxy: resolve => Promise.resolve().then(function callsProxy() { new Proxy(work, { apply(target) { target(); } })(); resolve(); }),
     };
 
     startSamplingProfiler({ intervalInMicroseconds: 100 });
@@ -48,6 +54,23 @@ if (platformSupportsSamplingProfiler()) {
             });
             const others = Object.keys(entries).filter(other => other !== name).concat("work", "spin", "toJSON", "compare", "(no frames)");
             assert(!others.some(other => tally.withStack(other)), `${name}: ${tally}`);
+        }
+
+        let hasReturned = false;
+        class SlowAfterwards extends Promise {
+            then(...handlers) {
+                if (hasReturned)
+                    work();
+                hasReturned = false;
+                return super.then(...handlers);
+            }
+        }
+        for (let tally; !(tally?.withStack("returns") < tally?.stackTraces / 2);) {
+            failIfOutOfTime(() => tally);
+            tally = await new Tally().repeatAsyncUntil(tally => tally.stackTraces >= 20, () => {
+                startSamplingProfiler();
+                return SlowAfterwards.resolve().finally(function returns() { hasReturned = true; }).then(pauseSamplingProfiler);
+            });
         }
     });
 }

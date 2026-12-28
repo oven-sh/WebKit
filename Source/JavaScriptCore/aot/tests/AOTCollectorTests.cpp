@@ -13,9 +13,11 @@
 #include "AOTVector.h"
 #include "Collector.h"
 #include "DeferGCInlines.h"
+#include "DirectArguments.h"
 #include "FastMarkAppender.h"
 #include "HeapHelperPool.h"
 #include "HeapInlines.h"
+#include "HeapUtil.h"
 #include "HelperThreadPool.h"
 #include "JSArrayInlines.h"
 #include "JSCInlines.h"
@@ -768,6 +770,20 @@ static void checkCollectorThreadReleasesRetainedExternalStrings()
     checkConductorReleasesRetainedExternalStrings(GCConductor::Collector);
 }
 
+static void testLargeAuxiliaryAllocationIsNoObject()
+{
+    TestVM test;
+    VM& vm = test.vm();
+    test.heap().objectSpace().enablePreciseAllocationTracking();
+    auto isObject = [&](void* pointer) {
+        AOT_TEST_CHECK(static_cast<HeapCell*>(pointer)->isPreciseAllocation());
+        return HeapUtil::isPointerGCObjectJSCell(test.heap(), test.heap().objectSpace().blocks().filter(), static_cast<JSCell*>(pointer));
+    };
+    constexpr unsigned length = MarkedSpace::largeCutoff / sizeof(JSValue);
+    AOT_TEST_CHECK(isObject(DirectArguments::create(vm, test.createRealm()->directArgumentsStructure(), length, length)));
+    AOT_TEST_CHECK(!isObject(vm.auxiliarySpace().allocate(vm, 2 * MarkedSpace::largeCutoff, nullptr, AllocationFailureMode::Assert)));
+}
+
 template<void (*body)()>
 static constexpr void (*withCompiledCodeOptions)() = runInProcessWithCompiledCodeOptions<body, CollectorPause::Unlimited>;
 
@@ -803,6 +819,7 @@ std::span<const NativeTest> collectorTests()
         { "collector/structures/chain-stays-without-compiled-code"_s, testTransitionChainStaysWithoutCompiledCode },
         { "collector/retained-strings/a-conducting-mutator-releases-the-external-ones"_s, withCompiledCodeOptions<checkMutatorReleasesRetainedExternalStrings> },
         { "collector/retained-strings/a-conducting-collector-thread-releases-the-external-ones"_s, withCompiledCodeOptions<checkCollectorThreadReleasesRetainedExternalStrings> },
+        { "collector/unverified-pointer/a-large-auxiliary-allocation-is-no-object"_s, testLargeAuxiliaryAllocationIsNoObject },
 #if ASSERT_ENABLED
         { "collector/stack/misaligned-header-is-skipped"_s, withCompiledCodeOptions<checkMisalignedHeaderIsSkipped> },
 #endif

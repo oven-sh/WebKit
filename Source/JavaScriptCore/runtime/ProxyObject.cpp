@@ -977,6 +977,7 @@ JSC_DEFINE_HOST_FUNCTION(performProxyCall, (JSGlobalObject* globalObject, CallFr
     JSObject* applyMethod = proxy->getHandlerTrap(globalObject, handler, callData, Identifiers::applyAtom(), ProxyObject::HandlerTrap::Apply);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
     JSObject* target = proxy->target();
+    auto outermostCallee = vm.passOnOutermostCallee(proxy, applyMethod ? applyMethod : target);
     if (!applyMethod) {
         auto callData = JSC::getCallDataInline(target);
         RELEASE_ASSERT(callData.type != CallData::Type::None);

@@ -5,7 +5,7 @@ if (platformSupportsSamplingProfiler()) {
 
     function recurse(depth) {
         if (!depth)
-            return spin(1);
+            return spin(stretchInSlowBuild(1));
         recurse(depth - 1);
         return depth;
     }
@@ -13,7 +13,7 @@ if (platformSupportsSamplingProfiler()) {
 
     // There is room for that many at first. Only a walk that has no more does not get to the frame that it cannot make sense of.
     const depth = jscOptions().forceSamplingProfilerToFailAtStackDepth;
-    const create = maximumStackDepth => createSamplingProfiler({ intervalInMicroseconds: 200, maximumStackDepth });
+    const create = maximumStackDepth => createSamplingProfiler({ intervalInMicroseconds: stretchInSlowBuild(200), maximumStackDepth });
     function isServed(profiler) {
         profiler.releaseSamples();
         recurse(350);
@@ -24,7 +24,7 @@ if (platformSupportsSamplingProfiler()) {
             failIfOutOfTime(() => "not served");
             const unlimited = create(Infinity);
             // So that no sample is taken for only one of them.
-            spin(1);
+            spin(stretchInSlowBuild(1));
             if (isServed(limited))
                 return unlimited;
             unlimited.shutdown();

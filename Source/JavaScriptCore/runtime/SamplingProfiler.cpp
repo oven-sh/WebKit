@@ -1104,6 +1104,7 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
             void* machineStackPointer;
             CallFrame* callFrame;
             EntryFrame* entryFrame = m_vm.topEntryFrame;
+            CalleeBits outermostCallee = std::bit_cast<CalleeBits>(m_vm.outermostCallee);
             void* machinePC;
             bool topFrameIsLLInt = false;
             RegExp* regExp = nullptr;
@@ -1274,7 +1275,8 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
                             stackTrace.append(UnprocessedStackFrame { machinePC });
                         stackTrace.append(currentFrames.first(depth));
                         index = stackTracesByDepth.size();
-                        stackTracesByDepth.append({ depth, adoptRef(*new SharedStackTrace({ machinePC, regExp, WTF::move(stackTrace) })) });
+                        bool isComplete = depth == walkSize && !didRunOutOfVectorSpace;
+                        stackTracesByDepth.append({ depth, adoptRef(*new SharedStackTrace({ machinePC, regExp, WTF::move(stackTrace), true, isComplete ? outermostCallee : CalleeBits() })) });
                     }
                     profiler->appendStackTrace(timestamp, stackTracesByDepth[index].second);
                 }
@@ -1422,6 +1424,7 @@ void SamplingProfiler::processUnverifiedStackTraces()
         };
 #endif
 
+        bool showsOutermostCallee = !unprocessedStackTrace.wasWalked;
 #if ENABLE(AOT)
         bool wasCalledWithoutCell = false;
 #endif
@@ -1472,7 +1475,7 @@ void SamplingProfiler::processUnverifiedStackTraces()
                 return true;
             };
 
-            if (image && !unprocessedStackTrace.wasWalked && !alreadyHasExecutable) {
+            if (image && showsOutermostCallee && !alreadyHasExecutable) {
                 wasCalledWithoutCell = storeFunctionOfClosureWord(std::bit_cast<uint64_t>(calleeBits)) || storeFunctionWithCodeAt(calleeBits.rawPtr());
                 if (wasCalledWithoutCell)
                     return;
@@ -1490,8 +1493,7 @@ void SamplingProfiler::processUnverifiedStackTraces()
             auto setFallbackFrameType = [&] {
                 ASSERT(!alreadyHasExecutable);
                 FrameType result = FrameType::Unknown;
-                auto callData = JSC::getCallData(calleeCell);
-                if (callData.type == CallData::Type::Native)
+                if (JSC::getCallData(calleeCell).type == CallData::Type::Native || JSC::getConstructData(calleeCell).type == CallData::Type::Native)
                     result = FrameType::Host;
 
                 stackFrame.frameType = result;
@@ -1507,7 +1509,7 @@ void SamplingProfiler::processUnverifiedStackTraces()
                 stackFrame.compiledFrame = { { }, AOT::FunctionDescription(*function).sourceFunction(), CallSiteIndex(), false, false };
                 return;
             }
-            if (auto* savedFrame = unprocessedStackTrace.wasWalked ? nullptr : dynamicDowncast<AOT::SavedFrame>(calleeCell)) {
+            if (auto* savedFrame = showsOutermostCallee ? dynamicDowncast<AOT::SavedFrame>(calleeCell) : nullptr) {
                 storeFunctionWithCodeAt(savedFrame->resumeAddress());
                 return;
             }
@@ -1537,6 +1539,15 @@ void SamplingProfiler::processUnverifiedStackTraces()
             RELEASE_ASSERT(HeapUtil::isPointerGCObjectJSCell(m_vm.heap, filter, executable));
             stackFrame.frameType = FrameType::Executable;
             stackFrame.executable = executable;
+        };
+
+        // First that value, then JSGlobalObject::zombieFrameCallee(), which replaces it before the error is made.
+        auto lastFrameCallsValueThatCannotBeCalled = [&] (const UnprocessedStackFrame& unprocessedStackFrame) {
+            StackFrame& stackFrame = stackTrace.frames.last();
+            if (stackFrame.frameType != FrameType::Unknown || stackFrame.isCompiledFrame())
+                return false;
+            JSValue callee = JSValue::decode(unprocessedStackFrame.unverifiedCallee.encodedBits());
+            return callee.isNumber() || callee.isBoolean() || callee.isUndefinedOrNull() || HeapUtil::isValueGCObject(m_vm.heap, filter, callee);
         };
 
         auto appendCodeOrigin = [&] (CodeBlock* machineCodeBlock, CodeOrigin origin) {
@@ -1611,6 +1622,7 @@ void SamplingProfiler::processUnverifiedStackTraces()
 #if ENABLE(AOT)
         AOT::ShownFrameFilter shownFrames;
 #endif
+        size_t indexOfTopCallFrame = std::ranges::find(unprocessedStackTrace.frames, nullptr, &UnprocessedStackFrame::cCodePC) - unprocessedStackTrace.frames.begin();
         for (size_t i = startIndex; i < unprocessedStackTrace.frames.size(); i++) {
             UnprocessedStackFrame& unprocessedStackFrame = unprocessedStackTrace.frames[i];
             if (CodeBlock* codeBlock = unprocessedStackFrame.verifiedCodeBlock) {
@@ -1647,11 +1659,22 @@ void SamplingProfiler::processUnverifiedStackTraces()
             // the machine frame will be at the top of the processed stack trace.
             if (!unprocessedStackFrame.cCodePC)
                 storeCalleeIntoLastFrame(unprocessedStackFrame);
+
+            if (i != indexOfTopCallFrame || !lastFrameCallsValueThatCannotBeCalled(unprocessedStackFrame))
+                continue;
+            stackTrace.frames.removeLast();
+            if (i + 1 < unprocessedStackTrace.frames.size())
+                continue;
+            // A tail call has taken the only frame.
+            showsOutermostCallee = true;
+            UnprocessedStackFrame outermostFrame(nullptr, unprocessedStackTrace.outermostCallee, CallSiteIndex());
+            appendEmptyFrame();
+            storeCalleeIntoLastFrame(outermostFrame);
         }
 
-        if (!unprocessedStackTrace.wasWalked) {
+        if (showsOutermostCallee) {
             StackFrame& frame = stackTrace.frames.last();
-            bool isShown = frame.frameType != FrameType::Unknown;
+            bool isShown = frame.frameType != FrameType::Unknown || unprocessedStackTrace.wasWalked;
 #if ENABLE(AOT)
             if (frame.isCompiledFrame()) {
                 // The hidden body that calls the code of a file is defined where that is, and stands for it.
