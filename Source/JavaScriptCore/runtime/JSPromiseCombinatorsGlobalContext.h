@@ -50,7 +50,7 @@ public:
 
     static Structure* createStructure(VM&, JSGlobalObject*, JSValue);
 
-    static JSPromiseCombinatorsGlobalContext* create(VM&, JSValue promise, JSValue values, uint32_t remainingElementsCount, PromiseCombinatorMode = PromiseCombinatorMode::Iterable);
+    static JSPromiseCombinatorsGlobalContext* create(VM&, JSValue promise, JSValue values, uint32_t remainingElementsCount, PromiseCombinatorMode);
 
     JSValue promise() const { return m_promise.get(); }
     JSValue values() const { return m_values.get(); }
@@ -99,5 +99,6 @@ private:
 };
 
 STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(JSPromiseCombinatorsGlobalContext);
+static_assert(sizeof(JSPromiseCombinatorsGlobalContext) <= 32);
 
 } // namespace JSC

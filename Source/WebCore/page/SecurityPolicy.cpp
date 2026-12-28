@@ -86,8 +86,8 @@ String SecurityPolicy::referrerToOriginString(const URL& referrer)
 
 String SecurityPolicy::generateReferrerHeader(ReferrerPolicy referrerPolicy, const URL& url, const URL& referrer, const OriginAccessPatterns& patterns)
 {
-    ASSERT(referrer.string() == URL { referrer.string() }.strippedForUseAsReferrer().string
-        || referrer.string() == SecurityOrigin::create(URL { referrer.string() })->toString());
+    ASSERT(equal(referrer.string(), URL { referrer.string() }.strippedForUseAsReferrer().string)
+        || equal(referrer.string(), SecurityOrigin::create(URL { referrer.string() })->toString().impl()));
 
     if (referrer.isEmpty())
         return String();
@@ -213,7 +213,8 @@ bool SecurityPolicy::isAccessAllowed(const SecurityOrigin& activeOrigin, const S
     ASSERT(targetOrigin.equal(SecurityOrigin::create(targetURL)));
     {
         Locker locker { originAccessMapLock };
-        if (auto* list = originAccessMap().get(activeOrigin.data())) {
+        Borrow map { originAccessMap() };
+        if (auto* list = map->get(activeOrigin.data())) {
             for (auto& entry : borrow(*list)) {
                 if (entry.matchesOrigin(targetOrigin))
                     return true;

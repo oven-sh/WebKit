@@ -390,6 +390,18 @@ private:
         jit.urshift32(TrustedImm32(8), structureAndEntry);
     }
 
+    // For the offset in the register of the header, which is lost.
+    BaseIndex locatePropertyThroughT10(GPRReg holder)
+    {
+        constexpr int32_t bias = (firstOutOfLineOffset + offsetInButterfly(firstOutOfLineOffset)) * static_cast<int32_t>(sizeof(EncodedJSValue));
+        jit.addPtr(TrustedImm32(static_cast<int32_t>(JSObject::offsetOfInlineStorage()) - bias), holder, T10);
+        Jump isInCell = jit.branch32(CCallHelpers::Below, header, TrustedImm32(firstOutOfLineOffset));
+        jit.loadPtr(Address(holder, JSObject::butterflyOffset()), T10);
+        jit.neg64(header);
+        isInCell.link(&jit);
+        return BaseIndex(T10, header, CCallHelpers::TimesEight, bias);
+    }
+
     // Leaves in T10 the value, or isNotInTable, or the empty value if it cannot tell.
     static constexpr int32_t isNotInTable = JSValue::ValueDeleted;
     void searchDictionary()
@@ -397,7 +409,7 @@ private:
         JumpList isAbsent;
         JumpList findsNothing;
         locateInPropertyTable(SlotAccess::Read, isAbsent, findsNothing);
-        jit.loadProperty(T14, header, T10);
+        jit.load64(locatePropertyThroughT10(T14), T10);
         JumpList isLoaded { jit.jump() };
         isAbsent.link(&jit);
         jit.move(TrustedImm32(isNotInTable), T10);
@@ -493,10 +505,10 @@ void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg 
     jit.move64ToDouble(holder, object);
     Jump isOrdinary = jit.branchTest8(CCallHelpers::Zero, flags, TrustedImm32(OverridesGetOwnPropertySlot | OverridesGetPrototype | HasStaticPropertyTable));
     slowPath.append(jit.branchTest8(CCallHelpers::NonZero, flags, TrustedImm32(OverridesGetPrototype)));
-    slowPath.append(jit.branchTest32(CCallHelpers::NonZero, Address(uid, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIsSymbol())));
+    slowPath.append(jit.branchTest32(CCallHelpers::NonZero, Address(uid, StringImpl::hashAndFlagsOffset()), TrustedImm32(StringImpl::flagIsSymbol())));
     slowPath.append(branchIfNotCompiledObjectOfThisImage(jit, holder));
     JumpList isNoField;
-    locateFieldOfObject(jit, { .receiver = receiver, .name = T11, .uid = uid, .object = holder, .structure = InvalidGPRReg, .size = InvalidGPRReg, .vector = payload, .index = header }, ObjectLookupName::IsGivenByUID, isNoField, slowPath);
+    locateFieldOfObject(jit, { .receiver = receiver, .name = T11, .uid = uid, .object = holder, .structure = header, .size = IndexRegisterOfObjectLookup(jit), .vector = payload, .index = header }, ObjectLookupName::IsGivenByUID, isNoField, slowPath);
     slowPath.append(jit.jump());
     isNoField.link(&jit);
     // Object.assign() stores fields ahead of the names that come between them.
@@ -541,7 +553,7 @@ void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg 
     if (question == ObjectLookupQuestion::Read) {
         slowPath.append(jit.branchTest32(CCallHelpers::NonZero, header, TrustedImm32(static_cast<int32_t>(PropertyAttribute::AccessorOrCustomAccessorOrValue))));
         jit.urshift32(TrustedImm32(8), header);
-        jit.loadProperty(holder, header, T10);
+        jit.load64(locatePropertyThroughT10(holder), T10);
         slowPath.append(jit.branchTest64(CCallHelpers::Zero, T10));
     }
     validate();
@@ -1172,7 +1184,7 @@ void Access::store(PutMode mode)
         countMiss();
         slowPath.append(Ownership::tryEnterOrLock(jit, receiver, spare, T10));
         locateInPropertyTable(accessFor(mode), failedWithLock, failedWithLock);
-        jit.storeProperty(value, T14, header, T10);
+        jit.store64(value, locatePropertyThroughT10(T14));
         unlock();
         returnAfterStoring(jit, T14, value);
     } else

@@ -45,6 +45,7 @@
 #include <WebCore/FrameDestructionObserverInlines.h>
 #include <WebCore/FrameLoader.h>
 #include <WebCore/HTTPHeaderMap.h>
+#include <WebCore/HTTPStatusCodes.h>
 #include <WebCore/InspectorIdentifierRegistry.h>
 #include <WebCore/InspectorResourceType.h>
 #include <WebCore/InspectorResourceUtilities.h>
@@ -56,6 +57,7 @@
 #include <WebCore/Page.h>
 #include <WebCore/PageInspectorController.h>
 #include <WebCore/PlatformStrategies.h>
+#include <WebCore/ProcessIdentifier.h>
 #include <WebCore/ProcessQualified.h>
 #include <WebCore/ResourceLoadTiming.h>
 #include <WebCore/ResourceLoader.h>
@@ -205,11 +207,11 @@ void FrameNetworkAgentProxy::willSendRequest(ResourceLoaderIdentifier resourceID
     if (!frameID)
         return;
 
-    m_resourcesData->resourceCreated(resourceID, *frameID, resourceType);
+    m_resourcesData->resourceCreated(resourceID, *frameID, loaderId, resourceType);
 
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
     auto walltime = WallTime::now().secondsSinceEpoch().value();
-    auto documentURL = protectedLoader->url().string();
+    String documentURL = protectedLoader->url().string();
     std::optional<ResourceResponse> optionalRedirectResponse;
     if (!redirectResponse.isNull())
         optionalRedirectResponse = redirectResponse;
@@ -251,11 +253,11 @@ void FrameNetworkAgentProxy::willSendRequestOfType(ResourceLoaderIdentifier reso
 
     // FIXME: Map from UncachedLoadType to a more specific ResourceType.
     // https://webkit.org/b/312828
-    m_resourcesData->resourceCreated(resourceID, *frameID, ResourceType::Other);
+    m_resourcesData->resourceCreated(resourceID, *frameID, loaderId, ResourceType::Other);
 
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
     auto walltime = WallTime::now().secondsSinceEpoch().value();
-    auto documentURL = protectedLoader->url().string();
+    String documentURL = protectedLoader->url().string();
 
     RefPtr frame = protectedLoader->frame();
     RefPtr document = frame->document();
@@ -289,6 +291,27 @@ void FrameNetworkAgentProxy::didReceiveResponse(ResourceLoaderIdentifier resourc
     // Look up the ResourceType cached from willSendRequest, falling back to Other.
     auto* resourceData = m_resourcesData->data(resourceID);
     auto resourceType = resourceData ? resourceData->type() : ResourceType::Other;
+
+    // FIXME: <webkit.org/b/216125> 304 Not Modified responses for XHR/Fetch do not have all their information from the cache.
+    std::optional<ResourceResponse> responseFromPreviousLoad;
+    if (response.httpStatusCode() == httpStatus304NotModified && (resourceType == ResourceType::XHR || resourceType == ResourceType::Fetch)) {
+        RefPtr frame = protectedLoader->frame();
+        RefPtr cachedResource = ResourceUtilities::cachedResource(frame.get(), response.url());
+        if (!cachedResource || !cachedResource->encodedSize()) {
+            if (auto* previousResourceData = m_resourcesData->dataForURL(response.url().string()); previousResourceData && previousResourceData->hasContent()) {
+                responseFromPreviousLoad = response;
+                responseFromPreviousLoad->setMimeType(String { previousResourceData->mimeType() });
+                responseFromPreviousLoad->setHTTPStatusCode(previousResourceData->httpStatusCode());
+                responseFromPreviousLoad->setHTTPStatusText(String { previousResourceData->httpStatusText() });
+                responseFromPreviousLoad->setSource(ResourceResponse::Source::DiskCache);
+
+                // Copy the content first because making room for it can evict `previousResourceData`.
+                String content = previousResourceData->content();
+                m_resourcesData->setResourceContent(resourceID, content, previousResourceData->base64Encoded());
+            }
+        }
+    }
+
     m_resourcesData->responseReceived(resourceID, response, resourceType);
 
     // The rest of the phase breakdown travels inside the response's own NetworkLoadMetrics; only the
@@ -297,9 +320,21 @@ void FrameNetworkAgentProxy::didReceiveResponse(ResourceLoaderIdentifier resourc
     if (resourceLoader)
         resourceLoadStartTime = resourceLoader->loadTiming().startTime();
 
+    // The NetworkProcess strips headers this process must not see (Set-Cookie, and for CORS responses
+    // everything outside the safelist) before forwarding the response. Like the legacy
+    // InspectorNetworkAgent::didReceiveResponse, report the unfiltered response the NetworkProcess
+    // recorded for the inspector instead. It is recorded because enabling network instrumentation in
+    // this process turned on setCaptureExtraNetworkLoadMetricsEnabled.
+    std::optional<ResourceResponse> realResponse;
+    if (platformStrategies()->loaderStrategy()->havePerformedSecurityChecks(responseFromPreviousLoad ? *responseFromPreviousLoad : response)) {
+        ASSERT(isMainRunLoop());
+        if (auto networkResponse = platformStrategies()->loaderStrategy()->responseFromResourceLoadIdentifier(resourceID); !networkResponse.isNull())
+            realResponse = WTF::move(networkResponse);
+    }
+
     protect(WebProcess::singleton().parentProcessConnection())->send(
         Messages::ProxyingNetworkAgent::ResponseReceived(
-            qualifyResourceID(resourceID), *frameID, loaderId, response, resourceType, timestamp, resourceLoadStartTime),
+            qualifyResourceID(resourceID), *frameID, loaderId, realResponse ? *realResponse : (responseFromPreviousLoad ? *responseFromPreviousLoad : response), resourceType, timestamp, resourceLoadStartTime),
         page->identifier());
 }
 
@@ -323,6 +358,8 @@ void FrameNetworkAgentProxy::didFinishLoading(ResourceLoaderIdentifier resourceI
     if (m_hiddenRequestIdentifiers.remove(resourceID))
         return;
 
+    m_resourcesData->loadingFinished(resourceID);
+
     if (!loader || !loader->frame() || !loader->frame()->document())
         return;
 
@@ -337,15 +374,13 @@ void FrameNetworkAgentProxy::didFinishLoading(ResourceLoaderIdentifier resourceI
         }
     }
 
-    m_resourcesData->maybeDecodeDataToContent(resourceID);
-
     // A memory cache hit synthesizes the loader callbacks with a null buffer
     // (FrameLoader::loadedResourceFromMemoryCache), so no body ever reached didReceiveData. The
     // store keeps no CachedResource references, so copy the body out here, while the cache entry
     // that served this load is still alive. The resource is found by URL because this path has no
     // ResourceLoader to ask for it.
     if (auto* resourceData = m_resourcesData->data(resourceID); resourceData && resourceData->receivedNoContent()) {
-        if (RefPtr cachedResource = ResourceUtilities::cachedResource(frame.get(), URL { resourceData->url() })) {
+        if (RefPtr cachedResource = ResourceUtilities::cachedResource(frame.get(), URL { resourceData->url().impl() })) {
             String content;
             bool base64Encoded;
             if (ResourceUtilities::cachedResourceContent(*cachedResource, &content, &base64Encoded))
@@ -398,6 +433,8 @@ void FrameNetworkAgentProxy::didFailLoading(ResourceLoaderIdentifier resourceID,
     if (m_hiddenRequestIdentifiers.remove(resourceID))
         return;
 
+    m_resourcesData->loadingFailed(resourceID);
+
     if (!loader || !loader->frame() || !loader->frame()->document())
         return;
 
@@ -422,7 +459,7 @@ void FrameNetworkAgentProxy::didLoadResourceFromMemoryCache(DocumentLoader* load
     if (!frameID)
         return;
 
-    m_resourcesData->resourceCreated(resourceID, *frameID, resourceType);
+    m_resourcesData->resourceCreated(resourceID, *frameID, loaderId, resourceType);
 
     // Copy content from the CachedResource now, since the store does not hold
     // CachedResource references and memory-cached resources don't go through
@@ -439,7 +476,7 @@ void FrameNetworkAgentProxy::didLoadResourceFromMemoryCache(DocumentLoader* load
     auto bodySize = cachedResource.encodedSize();
 
     auto timestamp = MonotonicTime::now().secondsSinceEpoch().value();
-    auto documentURL = protectedLoader->url().string();
+    String documentURL = protectedLoader->url().string();
 
     RefPtr frame = protectedLoader->frame();
     RefPtr document = frame->document();
@@ -455,6 +492,8 @@ void FrameNetworkAgentProxy::didLoadResourceFromMemoryCache(DocumentLoader* load
 
 void FrameNetworkAgentProxy::didReceiveScriptResponse(ResourceLoaderIdentifier resourceID)
 {
+    // This must run before didReceiveResponse() sends the resource type to the UI process. SubresourceLoader ensures that by notifying
+    // the cached resource's clients (Worker::didReceiveResponse) before ResourceLoader::didReceiveResponse reaches instrumentation.
     m_resourcesData->setResourceType(resourceID, ResourceType::Script);
 }
 
@@ -471,9 +510,16 @@ void FrameNetworkAgentProxy::setInitialScriptContent(ResourceLoaderIdentifier re
     m_resourcesData->setResourceContent(resourceID, sourceString);
 }
 
-void FrameNetworkAgentProxy::mainFrameNavigated(DocumentLoader&)
+void FrameNetworkAgentProxy::mainFrameNavigated(DocumentLoader& loader)
 {
-    m_resourcesData->clear();
+    if (m_resourcesData->clearResourceDataOnNavigate())
+        m_resourcesData->clear(loaderIdForLoader(protect(m_page), &loader));
+}
+
+// Must match the requestId that ProxyingNetworkAgent mints from qualifyResourceID() for this load's events.
+String FrameNetworkAgentProxy::requestIdentifier(ResourceLoaderIdentifier resourceID) const
+{
+    return IdentifierRegistry::protocolRequestId(Process::identifier(), resourceID);
 }
 
 // WebSocket hooks. Each forwards to ProxyingNetworkAgent keyed by this process and the channel's progress

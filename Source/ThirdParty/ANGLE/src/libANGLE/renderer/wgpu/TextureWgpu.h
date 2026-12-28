@@ -191,15 +191,32 @@ class TextureWgpu : public TextureImpl, public angle::ObserverInterface
                                const gl::ImageIndex &index,
                                const gl::Extents &size,
                                const gl::PixelUnpackState &unpack,
+                               gl::Buffer *unpackBuffer,
                                const uint8_t *pixels);
 
+    // Stages the upload of the texels of `area` from `pixels`, which is a pointer to client memory
+    // when `unpackBuffer` is null, and an offset into `unpackBuffer` otherwise.
     angle::Result setSubImageImpl(const gl::Context *context,
                                   const webgpu::Format &webgpuFormat,
                                   GLenum type,
                                   const gl::ImageIndex &index,
                                   const gl::Box &area,
                                   const gl::PixelUnpackState &unpack,
+                                  gl::Buffer *unpackBuffer,
                                   const uint8_t *pixels);
+
+    // Makes the image ready for a copy from `srcImage` into the region of `extents` at `dstOffset`
+    // of the level of `index`, and returns in `stageCopyOut` whether the copy must be staged
+    // instead of written to the image.
+    angle::Result prepareImageForCopy(ContextWgpu *contextWgpu,
+                                      const gl::ImageIndex &index,
+                                      const gl::Offset &dstOffset,
+                                      const gl::Extents &extents,
+                                      const webgpu::ImageHelper *srcImage,
+                                      bool *stageCopyOut);
+    // Whether a level is redefined incompatibly with the image, which is then replaced at the next
+    // sync.
+    bool hasRedefinedLevels() const;
 
     angle::Result copySubImageImpl(const gl::Context *context,
                                    const gl::ImageIndex &index,
@@ -237,7 +254,9 @@ class TextureWgpu : public TextureImpl, public angle::ObserverInterface
     uint32_t getMaxLevelCount() const;
     angle::Result respecifyImageStorageIfNecessary(ContextWgpu *contextWgpu, gl::Command source);
     void prepareForGenerateMipmap(ContextWgpu *contextWgpu);
-    angle::Result maybeUpdateBaseMaxLevels(ContextWgpu *contextWgpu);
+    // `generatedLevels` are the levels that glGenerateMipmap replaces after this, if any.
+    angle::Result maybeUpdateBaseMaxLevels(ContextWgpu *contextWgpu,
+                                           const gl::TexLevelMask &generatedLevels);
     angle::Result initSingleLayerRenderTargets(ContextWgpu *contextWgpu,
                                                GLuint layerCount,
                                                gl::LevelIndex levelIndex,
@@ -246,6 +265,11 @@ class TextureWgpu : public TextureImpl, public angle::ObserverInterface
 
     void setImageHelper(webgpu::ImageHelper *imageHelper, bool ownsImageHelper);
 
+    // Stages the copies of the levels of the image that are defined as they are in the image, and
+    // not redefined, for the image that replaces it. `skippedLevels` are not copied, as they are
+    // replaced after this.
+    void stageCopiesOfDefinedLevels(ContextWgpu *contextWgpu,
+                                    const gl::TexLevelMask &skippedLevels);
     void resetImageAndReleaseViews();
     void releaseRenderTargets();
     bool mOwnsImage             = false;

@@ -59,7 +59,7 @@ private:
     bool appendWithoutSideEffects(JSGlobalObject*, JSValue);
     void append(JSString*, StringViewWithUnderlyingString&&);
     static void copyViewIfOutsideUnderlyingString(StringViewWithUnderlyingString&);
-    void append8Bit(const String&);
+    void append8Bit(StringImpl*);
     unsigned joinedLength(JSGlobalObject*) const;
     JSString* joinImpl(JSGlobalObject*);
 
@@ -94,7 +94,7 @@ inline JSString* JSStringJoiner::join(JSGlobalObject* globalObject)
         ASSERT(!m_hasOverflowed);
         if (m_lastString)
             return m_lastString;
-        return jsString(globalObject->vm(), m_strings[0].m_view.toString());
+        return jsString(globalObject->vm(), m_strings[0].m_view.toString().impl());
     }
     return joinImpl(globalObject);
 }
@@ -118,11 +118,11 @@ ALWAYS_INLINE void JSStringJoiner::append(JSString* jsString, StringViewWithUnde
     m_lastString = jsString;
 }
 
-ALWAYS_INLINE void JSStringJoiner::append8Bit(const String& string)
+ALWAYS_INLINE void JSStringJoiner::append8Bit(StringImpl* string)
 {
-    ASSERT(string.is8Bit());
+    ASSERT(is8Bit(string));
     ++m_stringsCount;
-    m_accumulatedStringsLength += string.length();
+    m_accumulatedStringsLength += length(string);
     m_hasOverflowed |= !m_strings.tryAppend({ { string, string }, 0 });
     m_lastString = nullptr;
 }
@@ -163,7 +163,7 @@ ALWAYS_INLINE bool JSStringJoiner::appendWithoutSideEffects(JSGlobalObject* glob
             // Since getting the view didn't OOM, we know that the underlying String exists and isn't
             // a rope. Thus, `tryGetValue` on the owner JSString will succeed. Since jsString could be
             // a substring we make sure to get the owner's String not jsString's.
-            append(jsString, StringViewWithUnderlyingString(view, uncheckedDowncast<JSString>(view.owner)->tryGetValue()));
+            append(jsString, StringViewWithUnderlyingString(view, uncheckedDowncast<JSString>(view.owner)->tryGetValue()->get()));
             return true;
         }
         return false;
@@ -178,11 +178,11 @@ ALWAYS_INLINE bool JSStringJoiner::appendWithoutSideEffects(JSGlobalObject* glob
         return true;
     }
     if (value.isTrue()) {
-        append8Bit(globalObject->vm().propertyNames->trueKeyword.string());
+        append8Bit(Identifiers::trueAtom().string().impl());
         return true;
     }
     if (value.isFalse()) {
-        append8Bit(globalObject->vm().propertyNames->falseKeyword.string());
+        append8Bit(Identifiers::falseAtom().string().impl());
         return true;
     }
 
@@ -206,7 +206,7 @@ ALWAYS_INLINE bool JSStringJoiner::append(JSGlobalObject* globalObject, JSValue 
         auto view = jsString->view(globalObject);
         RETURN_IF_EXCEPTION(scope, false);
         scope.release();
-        append(jsString, StringViewWithUnderlyingString(view, uncheckedDowncast<JSString>(view.owner)->tryGetValue()));
+        append(jsString, StringViewWithUnderlyingString(view, uncheckedDowncast<JSString>(view.owner)->tryGetValue()->get()));
         return false;
     }
     return true;
@@ -214,7 +214,7 @@ ALWAYS_INLINE bool JSStringJoiner::append(JSGlobalObject* globalObject, JSValue 
 
 ALWAYS_INLINE void JSStringJoiner::appendNumber(VM& vm, int32_t value)
 {
-    append8Bit(vm.numericStrings.add(value));
+    append8Bit(protect(vm.numericStrings.add(value)).get());
 }
 
 ALWAYS_INLINE void JSStringJoiner::appendNumber(VM& vm, double value)
@@ -222,7 +222,7 @@ ALWAYS_INLINE void JSStringJoiner::appendNumber(VM& vm, double value)
     if (auto int32Value = tryConvertToStrictInt32(value))
         appendNumber(vm, int32Value.value());
     else
-        append8Bit(vm.numericStrings.add(value));
+        append8Bit(protect(vm.numericStrings.add(value)).get());
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN

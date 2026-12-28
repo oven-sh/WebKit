@@ -689,15 +689,15 @@ COLD String ThreadScheduler::describeError(JSGlobalObject* realm, JSValue value,
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     auto* error = dynamicDowncast<ErrorInstance>(value);
     CellLocker locker { error };
-    JSValue stack = error ? error->getDirect(vm, vm.propertyNames->stack) : JSValue();
+    JSValue stack = error ? error->getDirect(vm, Identifiers::stackAtom()) : JSValue();
     bool hasStack = stack && stack.isString();
     // Thousands can be kept, and the monitor must not fill a pipe with them.
     constexpr unsigned longest = 2000;
     // sanitizedToString() crashes if they are too long together.
     auto nameAndMessage = [&] {
-        String name = error->sanitizedNameString(realm).left(longest);
+        String name = String { error->sanitizedNameString(realm) }.left(longest);
         scope.clearException();
-        String message = error->sanitizedMessageString(realm).left(longest);
+        String message = String { error->sanitizedMessageString(realm) }.left(longest);
         return makeString(name, name.isEmpty() || message.isEmpty() ? ""_s : ": "_s, message);
     };
     String text = hasStack ? stack.toWTFString(realm) : error ? nameAndMessage() : errorDescriptionForValue(realm, value);

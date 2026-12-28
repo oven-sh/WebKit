@@ -88,7 +88,7 @@ bool JSArrayIterator::nextOfArrayLike(JSGlobalObject* globalObject, JSValue& val
         RETURN_IF_EXCEPTION(scope, false);
         length = view->length();
     } else {
-        JSValue written = iterated->get(globalObject, vm.propertyNames->length);
+        JSValue written = iterated->get(globalObject, Identifiers::lengthAtom());
         RETURN_IF_EXCEPTION(scope, false);
         length = written.toLength(globalObject);
         RETURN_IF_EXCEPTION(scope, false);

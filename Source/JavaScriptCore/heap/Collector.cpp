@@ -225,11 +225,7 @@ Collector& Collector::globalCollector()
 {
     RELEASE_ASSERT(Options::useGlobalGC());
     // Never destroyed, since it outlives every heap.
-    static Collector* collector;
-    static std::once_flag onceFlag;
-    std::call_once(onceFlag, [] {
-        collector = new Collector;
-    });
+    static Collector* collector = new Collector;
     return *collector;
 }
 
@@ -1033,25 +1029,6 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
     assertIsConductorWithWorldStopped(conn);
     m_scheduler->endCollection();
 
-    {
-        Locker locker { m_markingMutex };
-        // Stop dispatching helpers first, so that one which returns below is not handed this client again.
-        // Bun: with the lock, as every change of the demand behind startHelpers(). This one is the last of the collection.
-        if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient)) {
-            m_helpersHaveLeft = false;
-            HelperThreadPool::singleton().setDemand(**parallelMarkingClient, 0);
-        }
-        m_parallelMarkersShouldExit = true;
-        m_markingConditionVariable.notifyAll();
-    }
-    WTF::switchOn(m_helperClient,
-        [](ParallelHelperClient& client) {
-            client.finish();
-        },
-        [](std::unique_ptr<ParallelMarkingClient>& client) {
-            HelperThreadPool::singleton().waitUntilIdle(*client);
-        });
-
     assertMarkStacksEmpty();
     RELEASE_ASSERT(m_raceMarkStack->isEmpty());
 
@@ -1106,21 +1083,21 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
 }
 
 #if ENABLE(AOT)
-// With the VM and without the atom table, as in Heap::pruneDeadReferences().
+// With the VM, as in Heap::pruneDeadReferences().
 static void finalizeCachesOfThread(Heap& heap)
 {
     if (!AOT::HeapHooks::canFinalizeInParallel(heap.vm()))
         return;
     VM* ownVM = VMGroup::exchangeCurrentVM(&heap.vm());
-    AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(nullptr);
     AOT::HeapHooks::finalize(heap.vm(), *heap.collectionScope());
-    Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
     VMGroup::exchangeCurrentVM(ownVM);
 }
 #endif
 
 void Collector::endCollectionInEachHeap(GCConductor conn)
 {
+    // Marking has converged with the world stopped, so no mark bit changes from here on. The marking helpers
+    // have not exited: they wait idle in drainFromShared() until told to exit below.
     forEachHeap([&](Heap& heap) {
         assertIsConductorWithWorldStopped(conn);
         ASSERT(heap.m_mutatorMarkStack->isEmpty() || heap.canSkipMarking());
@@ -1152,13 +1129,11 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
     auto actAsEachHeap = [&](NOESCAPE const auto& step) {
         if (!m_group)
             return forEachHeap(step);
-        AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_group->rootVM().atomStringTable());
         forEachHeap([&](Heap& heap) {
             VMGroup::exchangeCurrentVM(&heap.vm());
             step(heap);
         });
         VMGroup::exchangeCurrentVM(nullptr);
-        Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
     };
     if (m_group) {
         forEachHeap([&](Heap& heap) {
@@ -1169,6 +1144,44 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
     actAsEachHeap([&](Heap& heap) {
         assertIsConductorWithWorldStopped(conn);
         heap.verifyHeapAfterMarking();
+    });
+
+    // Waiting helpers pick this up through runTaskInParallel(), so it must run before they exit. Their concurrent
+    // isMarked() reads are safe because mark bits are final.
+    actAsEachHeap([&](Heap& heap) {
+        assertIsConductorWithWorldStopped(conn);
+        // Bun: a heap that can skip marking prunes nothing (Heap::pruneDeadReferences), and where the collection skipped
+        // marking no stack was scanned, so the strings that a stack still refers to are not known.
+        if (heap.canSkipMarking())
+            return;
+        heap.reconcileCodeBlockOwnDataInParallel();
+        heap.reconcileWeakReferencesInParallel();
+        heap.destroyRetainedStringsInParallel();
+        heap.sweepArrayBuffersInParallel();
+    });
+
+    {
+        Locker locker { m_markingMutex };
+        // Stop dispatching helpers first, so that one which returns below is not handed this client again.
+        // Bun: with the lock, as every change of the demand behind startHelpers(). This one is the last of the collection.
+        if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient)) {
+            m_helpersHaveLeft = false;
+            HelperThreadPool::singleton().setDemand(**parallelMarkingClient, 0);
+        }
+        m_parallelMarkersShouldExit = true;
+        m_markingConditionVariable.notifyAll();
+    }
+    WTF::switchOn(m_helperClient,
+        [](ParallelHelperClient& client) {
+            client.finish();
+        },
+        [](std::unique_ptr<ParallelMarkingClient>& client) {
+            HelperThreadPool::singleton().waitUntilIdle(*client);
+        });
+
+    // Every helper has returned its SlotVisitor and none can be dispatched again, so only the conductor runs from here.
+    actAsEachHeap([&](Heap& heap) {
+        assertIsConductorWithWorldStopped(conn);
         heap.pruneDeadReferences();
 #if ENABLE(AOT)
         // The root's heap is the first.

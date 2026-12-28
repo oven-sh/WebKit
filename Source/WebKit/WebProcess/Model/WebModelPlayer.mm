@@ -47,6 +47,9 @@
 #import <WebCore/GraphicsLayer.h>
 #import <WebCore/GraphicsLayerContentsDisplayDelegate.h>
 #import <WebCore/HTMLModelElement.h>
+#if HAVE(IOSURFACE)
+#import <WebCore/IOSurface.h>
+#endif
 #import <WebCore/ImageBuffer.h>
 #import <WebCore/ModelPlayerAnimationState.h>
 #import <WebCore/ModelPlayerGraphicsLayerConfiguration.h>
@@ -60,6 +63,7 @@
 #import <WebCore/PlatformScreen.h>
 #import <WebCore/ScreenProperties.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/WeakObjCPtr.h>
 #import <wtf/cocoa/SpanCocoa.h>
@@ -74,6 +78,11 @@
 #import "PlatformCALayerRemote.h"
 #import "RemoteLayerBackingStore.h"
 #import <WebCore/CSSUnits.h>
+#if ENABLE(VIDEO)
+#import <WebCore/HTMLVideoElement.h>
+#import <WebCore/MediaPlayer.h>
+#import <WebCore/Node.h>
+#endif
 #endif
 
 #import "WebKitSwiftSoftLink.h"
@@ -88,6 +97,26 @@ WebModelPlayer::HostedModel::~HostedModel() = default;
 static constexpr unsigned portalContentBufferFrameCount = 3;
 static constexpr unsigned portalRenderRetryLimit = 30;
 #endif
+static constexpr Seconds unloadModelDelay { 4_s };
+
+static WebCore::IntSize clampedModelBackingPixelSize(WebCore::LayoutSize cssSize, float deviceScaleFactor)
+{
+    if (cssSize.isEmpty() || !std::isfinite(deviceScaleFactor) || deviceScaleFactor <= 0)
+        return { };
+
+    auto scaled = cssSize;
+    scaled.scale(deviceScaleFactor);
+    unsigned width = std::max(1u, scaled.width().toUnsigned());
+    unsigned height = std::max(1u, scaled.height().toUnsigned());
+#if HAVE(IOSURFACE)
+    auto maximumSize = WebCore::IOSurface::maximumSize();
+    if (maximumSize.width() > 0)
+        width = std::min(width, static_cast<unsigned>(maximumSize.width()));
+    if (maximumSize.height() > 0)
+        height = std::min(height, static_cast<unsigned>(maximumSize.height()));
+#endif
+    return { static_cast<int>(width), static_cast<int>(height) };
+}
 
 class ModelDisplayBufferDisplayDelegate final : public WebCore::GraphicsLayerContentsDisplayDelegate {
 public:
@@ -111,7 +140,7 @@ public:
             layer.clearContents();
 
         if (RefPtr player = m_modelPlayer)
-            player->scheduleUpdateIfNeeded();
+            player->frameDisplayed();
     }
     WebCore::GraphicsLayer::CompositingCoordinatesOrientation orientation() const final
     {
@@ -162,6 +191,7 @@ WebModelPlayer::WebModelPlayer(WebCore::Page& page, WebCore::ModelPlayerClient& 
 : m_client { client }
 , m_id { WebCore::ModelPlayerIdentifier::generate() }
 , m_page(page)
+, m_unloadModelTimer(RunLoop::mainSingleton(), "WebModelPlayer::UnloadModelTimer"_s, this, &WebModelPlayer::unloadModelTimerFired)
 {
 #if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
     updateScreenHeadroomFromPage();
@@ -181,7 +211,10 @@ WebModelPlayer::WebModelPlayer(WebCore::Page& page, WebCore::ModelPlayerClient& 
 #endif
 }
 
-WebModelPlayer::~WebModelPlayer() = default;
+WebModelPlayer::~WebModelPlayer()
+{
+    m_unloadModelTimer.stop();
+}
 
 void WebModelPlayer::ensureOnMainThreadWithProtectedThis(Function<void(Ref<WebModelPlayer>)>&& task)
 {
@@ -254,7 +287,7 @@ bool WebModelPlayer::ensureModelBacking(WebCore::LayoutSize size)
     m_renderTextureIndex = 0;
     m_displayTextureIndex = 0;
     m_hasRenderedFrame = false;
-    m_isUpdateLoopRunning = false;
+    transitionUpdateLoop(UpdateLoopEvent::Reset);
     RefPtr document = clientDocument();
     if (!document)
         return false;
@@ -268,8 +301,10 @@ bool WebModelPlayer::ensureModelBacking(WebCore::LayoutSize size)
         return false;
 
     auto cssSize = size;
-    size.scale(document->deviceScaleFactor());
-    m_currentPixelSize = WebCore::IntSize(size.width().toUnsigned(), size.height().toUnsigned());
+    auto pixelSize = clampedModelBackingPixelSize(cssSize, document->deviceScaleFactor());
+    if (pixelSize.isEmpty())
+        return false;
+    m_currentPixelSize = pixelSize;
 
 #if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
     m_lastLayoutSize = cssSize;
@@ -281,14 +316,14 @@ bool WebModelPlayer::ensureModelBacking(WebCore::LayoutSize size)
     bool standardDynamicRange = m_dynamicRangeLimit == WebCore::PlatformDynamicRangeLimit::standard();
     m_usingStandardDynamicRange = standardDynamicRange;
 #else
-    bool standardDynamicRange = false;
+    bool standardDynamicRange = true;
 #endif
 
 #if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
     m_lastSentContentsHeadroom = -1.f;
 #endif
     Ref backing = gpu->backing();
-    m_currentModel = static_cast<RemoteGPUProxy&>(backing.get()).createModelBacking(m_currentPixelSize.width(), m_currentPixelSize.height(), WTF::move(diffuseTexture), WTF::move(specularTexture), standardDynamicRange, [protectedThis = protect(*this)](Vector<MachSendRight>&& surfaceHandles) {
+    m_currentModel = downcast<RemoteGPUProxy>(backing).createModelBacking(m_currentPixelSize.width(), m_currentPixelSize.height(), WTF::move(diffuseTexture), WTF::move(specularTexture), standardDynamicRange, [protectedThis = protect(*this)](Vector<MachSendRight>&& surfaceHandles) {
         if (surfaceHandles.size()) {
             protectedThis->m_displayBuffers = WTF::move(surfaceHandles);
             protectedThis->m_renderTextureIndex = 0;
@@ -302,16 +337,26 @@ bool WebModelPlayer::ensureModelBacking(WebCore::LayoutSize size)
 #endif
         }
     });
-    if (!m_currentModel)
+    RefPtr currentModel = m_currentModel;
+    if (!currentModel)
         return false;
-    m_currentModel->setViewportSize(cssSize.width().toFloat(), cssSize.height().toFloat());
+    currentModel->setViewportSize(cssSize.width().toFloat(), cssSize.height().toFloat());
 
 #if ENABLE(SPATIAL_PORTAL)
+    m_selectionMaskDisplayBuffers.clear();
+    m_selectionMaskBuffersSize = { };
+    m_hasRenderedSelectionMask = false;
+    m_isAllocatingSelectionMaskBuffers = false;
     if (m_portalTransform) {
-        Ref currentModel = *m_currentModel;
         currentModel->setPortalTransform(*m_portalTransform);
+        if (m_portalAction == WebCore::PortalActionKind::Orbit && m_orbitSimulator)
+            currentModel->setRotation([m_orbitSimulator currentYaw], [m_orbitSimulator currentPitch]);
         if (!m_portalChildQuads.isEmpty())
             currentModel->setPortalChildQuads(Vector<PortalChildQuad> { m_portalChildQuads });
+        if (m_selectedPortalChildRootNodeID) {
+            currentModel->setSelectedPortalChild(m_selectedPortalChildRootNodeID);
+            ensureSelectionOcclusionMaskBuffers();
+        }
     }
 #endif
 
@@ -323,13 +368,13 @@ bool WebModelPlayer::ensureModelBacking(WebCore::LayoutSize size)
 
 static void trackResourceIDs(HashMap<String, WebModel::TypedResourceId>& tracked, const Vector<WebModel::TypedResourceId>& identifiers)
 {
-    for (auto& identifier : identifiers)
+    for (auto& identifier : borrow(identifiers))
         tracked.add(identifier.value, identifier);
 }
 
 static void forgetResourceIDs(HashMap<String, WebModel::TypedResourceId>& tracked, const Vector<WebModel::TypedResourceId>& removals)
 {
-    for (auto& identifier : removals)
+    for (auto& identifier : borrow(removals))
         tracked.remove(identifier.value);
 }
 
@@ -439,32 +484,29 @@ void WebModelPlayer::loadHostedModel(WebCore::NodeIdentifier nodeID, WebCore::Mo
     if (!ensureModelBacking(size))
         return;
 
-    auto& hosted = ensureHostedModel(nodeID);
+    Ref protectedThis { *this };
+    CheckedRef hosted = ensureHostedModel(nodeID);
     removeHostedModelResources(nodeID, hosted);
-    hosted.didFinishLoading = false;
-    hosted.pendingClientFinishLoadingNotification = false;
-    hosted.pauseState = HostedModel::PauseState::None;
+    hosted->didFinishLoading = false;
+    hosted->pendingClientFinishLoadingNotification = false;
+    hosted->pauseState = HostedModel::PauseState::None;
 
 #if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
-    hosted.cachedModelSource = &modelSource;
+    hosted->cachedModelSource = &modelSource;
 #endif
 
-    hosted.loader = adoptNS([allocWKBridgeModelLoaderInstance() initWithGPUFamily:MTLGPUFamilyApple7]);
-    setLoaderCallbacks(nodeID, hosted.loader.get());
+    hosted->loader = adoptNS([allocWKBridgeModelLoaderInstance() initWithGPUFamily:MTLGPUFamilyApple7]);
+    setLoaderCallbacks(nodeID, hosted->loader.get());
 
 #if ENABLE(SPATIAL_PORTAL)
-    if (hosted.childTransform || hosted.anchorNode)
+    if (hosted->childTransform || hosted->anchorNode)
         pushPortalChildTransform(nodeID);
 #endif
 
-    hosted.retainedData = modelSource.data()->createNSData();
-    Ref protectedThis { *this };
-    if ([hosted.loader loadModel:hosted.retainedData.get() mimeType:modelSource.mimeType().createNSString().get()]) {
+    hosted->retainedData = modelSource.data()->createNSData();
+    RetainPtr surfaceColor = modelSource.surfaceColor() ? WebCore::cachedCGColor(*modelSource.surfaceColor()) : nullptr;
+    if ([hosted->loader loadModel:hosted->retainedData.get() mimeType:modelSource.mimeType().createNSString().get() surfaceColor:surfaceColor.get()]) {
 #if ENABLE(SPATIAL_PORTAL)
-        for (auto& dependent : m_hostedModels.values()) {
-            if (dependent->anchorNode == nodeID)
-                dependent->anchorCorrection = std::nullopt;
-        }
         pushAnchoredPortalChildTransforms(nodeID);
 #endif
         startUpdateLoopIfNeeded();
@@ -553,31 +595,58 @@ void WebModelPlayer::sizeDidChange(WebCore::LayoutSize size)
         return;
 
     auto cssSize = size;
-    size.scale(document->deviceScaleFactor());
-    auto newPixelSize = WebCore::IntSize(size.width().toUnsigned(), size.height().toUnsigned());
+    auto newPixelSize = clampedModelBackingPixelSize(cssSize, document->deviceScaleFactor());
+    if (newPixelSize.isEmpty())
+        return;
+
+    if (m_isResizingRenderBuffers) {
+        m_pendingResizeLayoutSize = cssSize;
+        currentModel->setViewportSize(cssSize.width().toFloat(), cssSize.height().toFloat());
+        notifyEntityTransformUpdated();
+        return;
+    }
+
     if (newPixelSize == m_currentPixelSize)
         return;
 
     m_currentPixelSize = newPixelSize;
+    m_isResizingRenderBuffers = true;
 #if HAVE(SUPPORT_HDR_DISPLAY) && ENABLE(PIXEL_FORMAT_RGBA16F)
     m_lastLayoutSize = cssSize;
 #endif
 
-    currentModel->sizeDidChange(newPixelSize.width(), newPixelSize.height(), [protectedThis = protect(*this)](Vector<MachSendRight>&& newBuffers) {
-        if (newBuffers.isEmpty())
+    currentModel->sizeDidChange(newPixelSize.width(), newPixelSize.height(), [protectedThis = protect(*this), expectedModel = currentModel, requestedSize = newPixelSize](Vector<MachSendRight>&& newBuffers) {
+        if (protectedThis->m_currentModel != expectedModel)
             return;
 
-        protectedThis->m_displayBuffers = WTF::move(newBuffers);
-        protectedThis->m_renderTextureIndex = 0;
-        protectedThis->m_displayTextureIndex = 0;
-        protectedThis->m_hasRenderedFrame = false;
-#if ENABLE(SPATIAL_PORTAL)
-        protectedThis->setDisplayedPortalChildren({ });
-#endif
-        if (protectedThis->m_contentsDisplayDelegate)
-            protect(protectedThis->m_contentsDisplayDelegate)->setDisplayBuffer(*protectedThis->displayBuffer());
-        protectedThis->startUpdateLoopIfNeeded();
+        protectedThis->m_isResizingRenderBuffers = false;
+        auto pendingSize = std::exchange(protectedThis->m_pendingResizeLayoutSize, std::nullopt);
+
+        if (!newBuffers.isEmpty() && requestedSize == protectedThis->m_currentPixelSize) {
+            ++protectedThis->m_displayBufferGeneration;
+            protectedThis->m_displayBuffers = WTF::move(newBuffers);
+            protectedThis->m_renderTextureIndex = 0;
+            protectedThis->m_displayTextureIndex = 0;
+            protectedThis->m_hasRenderedFrame = false;
+            protectedThis->startUpdateLoopIfNeeded();
+        }
+
+        if (pendingSize)
+            protectedThis->sizeDidChange(*pendingSize);
     });
+
+#if ENABLE(SPATIAL_PORTAL)
+    m_hasRenderedSelectionMask = false;
+    if (RefPtr selectionLayer = m_portalSelectionLayer)
+        selectionLayer->setMaskLayer(nullptr);
+    if (m_selectedPortalChildRootNodeID || !m_selectionMaskDisplayBuffers.isEmpty()) {
+        m_selectionMaskDisplayBuffers.clear();
+        m_selectionMaskBuffersSize = { };
+        m_isAllocatingSelectionMaskBuffers = false;
+        if (m_selectedPortalChildRootNodeID)
+            ensureSelectionOcclusionMaskBuffers();
+    }
+#endif
 
     if (RefPtr model = m_currentModel)
         model->setViewportSize(cssSize.width().toFloat(), cssSize.height().toFloat());
@@ -588,11 +657,16 @@ void WebModelPlayer::enterFullscreen()
 {
 }
 
-void WebModelPlayer::handleMouseDown(const WebCore::LayoutPoint& startingPoint, MonotonicTime)
+void WebModelPlayer::handleMouseDown(const WebCore::LayoutPoint& startingPoint, MonotonicTime timestamp)
 {
     m_initialPoint = startingPoint;
     if (!m_orbitSimulator) {
         lazyInitialize(m_orbitSimulator, adoptNS([[WKStageModeOrbitSimulator alloc] init]));
+#if ENABLE(SPATIAL_PORTAL)
+        if (isSpatialPortal())
+            [m_orbitSimulator setSettlesPitch:NO];
+        else
+#endif
         // Seed from the current pose so a gesture after reload doesn't snap to default.
         if (RefPtr model = m_currentModel) {
             if (auto transform = model->entityTransform()) {
@@ -604,11 +678,11 @@ void WebModelPlayer::handleMouseDown(const WebCore::LayoutPoint& startingPoint, 
             }
         }
     }
-    [m_orbitSimulator gestureDidBegin];
+    [m_orbitSimulator gestureDidBeginWithTimestamp:timestamp.secondsSinceEpoch().value()];
     startUpdateLoopIfNeeded();
 }
 
-void WebModelPlayer::handleMouseMove(const WebCore::LayoutPoint& currentPoint, MonotonicTime)
+void WebModelPlayer::handleMouseMove(const WebCore::LayoutPoint& currentPoint, MonotonicTime timestamp)
 {
     if (!m_initialPoint)
         return;
@@ -626,7 +700,7 @@ void WebModelPlayer::handleMouseMove(const WebCore::LayoutPoint& currentPoint, M
     if (!orbitSimulator)
         return;
 
-    [orbitSimulator gestureDidUpdateWithDeltaX:totalDeltaX deltaY:totalDeltaY];
+    [orbitSimulator gestureDidUpdateWithDeltaX:totalDeltaX deltaY:totalDeltaY timestamp:timestamp.secondsSinceEpoch().value()];
     startUpdateLoopIfNeeded();
 }
 
@@ -635,11 +709,11 @@ bool WebModelPlayer::supportsMouseInteraction()
     return true;
 }
 
-void WebModelPlayer::handleMouseUp(const WebCore::LayoutPoint&, MonotonicTime)
+void WebModelPlayer::handleMouseUp(const WebCore::LayoutPoint&, MonotonicTime timestamp)
 {
     m_initialPoint = std::nullopt;
     if (RetainPtr orbitSimulator = m_orbitSimulator) {
-        [orbitSimulator gestureDidEnd];
+        [orbitSimulator gestureDidEndWithTimestamp:timestamp.secondsSinceEpoch().value()];
         startUpdateLoopIfNeeded();
     }
 }
@@ -783,22 +857,23 @@ bool WebModelPlayer::simulate(float elapsedTime)
         return false;
 
     bool isGestureActive = m_initialPoint.has_value();
+    bool wasActive = [orbitSimulator isActive];
     bool inertiaActive = [orbitSimulator stepWithElapsedTime:elapsedTime];
-    if (isGestureActive || inertiaActive) {
+    if (isGestureActive || inertiaActive || wasActive) {
         float yaw = [orbitSimulator currentYaw];
         float pitch = [orbitSimulator currentPitch];
         model->setRotation(yaw, pitch);
         m_needsEntityTransformNotification = true;
-        return true;
+        return isGestureActive || inertiaActive;
     }
     return false;
 }
 
 void WebModelPlayer::setPlaybackRate(WebCore::NodeIdentifier nodeID, double newRate, CompletionHandler<void(double effectivePlaybackRate)>&& completion)
 {
-    auto& hosted = ensureHostedModel(nodeID);
-    hosted.playbackRate = newRate;
-    if (auto& animationStateToRestore = hosted.animationStateToRestore; animationStateToRestore && animationStateToRestore->effectivePlaybackRate() != newRate) {
+    CheckedRef hosted = ensureHostedModel(nodeID);
+    hosted->playbackRate = newRate;
+    if (auto& animationStateToRestore = hosted->animationStateToRestore; animationStateToRestore && animationStateToRestore->effectivePlaybackRate() != newRate) {
         animationStateToRestore->setCurrentTime(animationStateToRestore->currentTime(), MonotonicTime::now());
         animationStateToRestore->setPlaybackRate(newRate);
     }
@@ -806,39 +881,129 @@ void WebModelPlayer::setPlaybackRate(WebCore::NodeIdentifier nodeID, double newR
     completion(newRate);
 }
 
-void WebModelPlayer::startUpdateLoopIfNeeded()
+void WebModelPlayer::frameDisplayed()
 {
-    if (m_isUpdateLoopRunning)
-        return;
-    m_isUpdateLoopRunning = true;
-    scheduleUpdateIfNeeded();
+    transitionUpdateLoop(UpdateLoopEvent::FrameDisplayed);
 }
 
-void WebModelPlayer::scheduleUpdateIfNeeded()
+void WebModelPlayer::transitionUpdateLoop(UpdateLoopEvent event)
 {
-    if (!m_isUpdateLoopRunning || m_isUpdateScheduled || !m_page)
-        return;
+    auto scheduleTask = [&] {
+        if (!m_page)
+            return false;
 
-    RefPtr document = clientDocument();
-    if (!document)
-        return;
+        RefPtr document = clientDocument();
+        if (!document)
+            return false;
 
-    m_isUpdateScheduled = true;
-    protect(document->eventLoop())->queueTask(WebCore::TaskSource::ModelElement, [protectedThis = protect(*this)] {
-        protectedThis->m_isUpdateScheduled = false;
-        protectedThis->update();
-    });
+        m_updateLoopState = UpdateLoopState::Scheduled;
+        document->queueTask(WebCore::TaskSource::ModelElement, [protectedThis = protect(*this)] {
+            protectedThis->update();
+        });
+        return true;
+    };
+
+    switch (event) {
+    case UpdateLoopEvent::RequestUpdate:
+        switch (m_updateLoopState) {
+        case UpdateLoopState::Idle:
+            scheduleTask();
+            break;
+        case UpdateLoopState::RenderingOnce:
+            m_updateLoopState = UpdateLoopState::RenderingContinuous;
+            break;
+        case UpdateLoopState::Scheduled:
+        case UpdateLoopState::RenderingContinuous:
+        case UpdateLoopState::AwaitingDisplay:
+            break;
+        }
+        break;
+    case UpdateLoopEvent::BeginUpdate:
+        if (m_updateLoopState == UpdateLoopState::Scheduled)
+            m_updateLoopState = UpdateLoopState::RenderingOnce;
+        break;
+    case UpdateLoopEvent::RenderCompleted:
+        switch (m_updateLoopState) {
+        case UpdateLoopState::RenderingOnce:
+            m_updateLoopState = UpdateLoopState::Idle;
+            break;
+        case UpdateLoopState::RenderingContinuous:
+            m_updateLoopState = UpdateLoopState::AwaitingDisplay;
+            break;
+        case UpdateLoopState::Idle:
+        case UpdateLoopState::Scheduled:
+        case UpdateLoopState::AwaitingDisplay:
+            break;
+        }
+        break;
+    case UpdateLoopEvent::RenderSkipped:
+        switch (m_updateLoopState) {
+        case UpdateLoopState::RenderingOnce:
+            m_updateLoopState = UpdateLoopState::Idle;
+            break;
+        case UpdateLoopState::RenderingContinuous:
+            if (!scheduleTask())
+                m_updateLoopState = UpdateLoopState::Idle;
+            break;
+        case UpdateLoopState::Idle:
+        case UpdateLoopState::Scheduled:
+        case UpdateLoopState::AwaitingDisplay:
+            break;
+        }
+        break;
+    case UpdateLoopEvent::RetryRender:
+        switch (m_updateLoopState) {
+        case UpdateLoopState::RenderingOnce:
+        case UpdateLoopState::RenderingContinuous:
+            if (!scheduleTask())
+                m_updateLoopState = UpdateLoopState::Idle;
+            break;
+        case UpdateLoopState::Idle:
+        case UpdateLoopState::Scheduled:
+        case UpdateLoopState::AwaitingDisplay:
+            break;
+        }
+        break;
+    case UpdateLoopEvent::FrameDisplayed:
+        if (m_updateLoopState == UpdateLoopState::AwaitingDisplay && !scheduleTask())
+            m_updateLoopState = UpdateLoopState::Idle;
+        break;
+    case UpdateLoopEvent::Stop:
+        switch (m_updateLoopState) {
+        case UpdateLoopState::Scheduled:
+        case UpdateLoopState::AwaitingDisplay:
+            m_updateLoopState = UpdateLoopState::Idle;
+            break;
+        case UpdateLoopState::RenderingContinuous:
+            m_updateLoopState = UpdateLoopState::RenderingOnce;
+            break;
+        case UpdateLoopState::Idle:
+        case UpdateLoopState::RenderingOnce:
+            break;
+        }
+        break;
+    case UpdateLoopEvent::Reset:
+        m_updateLoopState = UpdateLoopState::Idle;
+        break;
+    }
+}
+
+void WebModelPlayer::startUpdateLoopIfNeeded()
+{
+    transitionUpdateLoop(UpdateLoopEvent::RequestUpdate);
 }
 
 void WebModelPlayer::update()
 {
-    if (m_hostedModels.isEmpty() && !hasPromotedDOMContent())
+    if (m_updateLoopState != UpdateLoopState::Scheduled)
         return;
 
-    if (!m_isUpdateLoopRunning || m_isUpdating)
-        return;
+    transitionUpdateLoop(UpdateLoopEvent::BeginUpdate);
 
-    m_isUpdating = true;
+    if (m_hostedModels.isEmpty() && !hasPromotedDOMContent()) {
+        transitionUpdateLoop(UpdateLoopEvent::Reset);
+        return;
+    }
 
     auto now = MonotonicTime::now();
     float elapsed = m_lastUpdateTime ? static_cast<float>((now - m_lastUpdateTime).seconds()) : (1.f / 60.f);
@@ -897,19 +1062,21 @@ void WebModelPlayer::update()
     }
 #endif
 
-    if (!render())
-        m_isUpdating = false;
+    bool didStartRender = render();
 
 #if ENABLE(SPATIAL_PORTAL)
     if (m_portalContentBufferFrames)
         --m_portalContentBufferFrames;
 
-    if (everyChildIsAtRest && !stageModeActive && !m_portalContentBufferFrames && !m_portalPromotedChildrenNeedResolution && !promotedChildrenAreAnimating)
-        m_isUpdateLoopRunning = false;
+    bool shouldKeepRunning = !everyChildIsAtRest || stageModeActive || m_portalContentBufferFrames || m_portalPromotedChildrenNeedResolution || promotedChildrenAreAnimating;
 #else
-    if (everyChildIsAtRest && !stageModeActive)
-        m_isUpdateLoopRunning = false;
+    bool shouldKeepRunning = !everyChildIsAtRest || stageModeActive;
 #endif
+    if (shouldKeepRunning)
+        transitionUpdateLoop(UpdateLoopEvent::RequestUpdate);
+
+    if (!didStartRender)
+        transitionUpdateLoop(UpdateLoopEvent::RenderSkipped);
 
     if (m_needsEntityTransformNotification)
         notifyEntityTransformUpdated();
@@ -928,27 +1095,47 @@ bool WebModelPlayer::render()
         return false;
 
     RefPtr currentModel = m_currentModel;
-    if (!currentModel)
+    if (!currentModel || m_displayBuffers.isEmpty())
         return false;
 
-    uint32_t textureIndex = m_renderTextureIndex;
-    if (++m_renderTextureIndex >= m_displayBuffers.size())
-        m_renderTextureIndex = 0;
+    uint32_t textureIndex = m_renderTextureIndex % m_displayBuffers.size();
+    if (m_hasRenderedFrame && m_displayBuffers.size() > 1 && textureIndex == m_displayTextureIndex)
+        textureIndex = (textureIndex + 1) % m_displayBuffers.size();
 
 #if ENABLE(SPATIAL_PORTAL)
     m_inFlightPortalChildren.clear();
-    for (auto& quad : m_portalChildQuads) {
+    for (auto& quad : borrow(m_portalChildQuads)) {
         if (!m_inFlightPortalChildren.contains(quad.rootNodeID))
             m_inFlightPortalChildren.append(quad.rootNodeID);
     }
+    std::optional<WebCore::NodeIdentifier> renderedSelectedChild;
+    if (m_selectedPortalChildRootNodeID && m_selectionMaskBuffersSize == m_currentPixelSize && textureIndex < m_selectionMaskDisplayBuffers.size())
+        renderedSelectedChild = m_selectedPortalChildRootNodeID;
 #endif
 
-    currentModel->render(textureIndex, [protectedThis = protect(*this), textureIndex](bool result) mutable {
-        protectedThis->ensureOnMainThreadWithProtectedThis([result, textureIndex](Ref<WebModelPlayer> protectedThis) {
-            protectedThis->m_isUpdating = false;
+    uint64_t bufferGeneration = m_displayBufferGeneration;
+    currentModel->render(textureIndex, [protectedThis = protect(*this), expectedModel = currentModel, bufferGeneration, textureIndex
+#if ENABLE(SPATIAL_PORTAL)
+        , renderedSelectedChild
+#endif
+    ](bool result) mutable {
+        protectedThis->ensureOnMainThreadWithProtectedThis([expectedModel = WTF::move(expectedModel), bufferGeneration, result, textureIndex
+#if ENABLE(SPATIAL_PORTAL)
+            , renderedSelectedChild
+#endif
+        ](Ref<WebModelPlayer> protectedThis) {
+            if (protectedThis->m_currentModel != expectedModel)
+                return;
+            if (protectedThis->m_displayBufferGeneration != bufferGeneration) {
+                protectedThis->transitionUpdateLoop(UpdateLoopEvent::RenderSkipped);
+                return;
+            }
             if (!result) {
+                protectedThis->notifyClientDidFinishLoading();
 #if ENABLE(SPATIAL_PORTAL)
                 protectedThis->retryRenderForPortalContent();
+#else
+                protectedThis->transitionUpdateLoop(UpdateLoopEvent::Reset);
 #endif
                 return;
             }
@@ -958,6 +1145,8 @@ bool WebModelPlayer::render()
             bool isFirstFrame = !protectedThis->m_hasRenderedFrame;
 #endif
             protectedThis->m_displayTextureIndex = textureIndex;
+            if (!protectedThis->m_displayBuffers.isEmpty())
+                protectedThis->m_renderTextureIndex = (textureIndex + 1) % protectedThis->m_displayBuffers.size();
             protectedThis->m_hasRenderedFrame = true;
             if (auto* machSendRight = protectedThis->displayBuffer(); machSendRight && protectedThis->contentsDisplayDelegate()) {
                 Ref delegate = *protectedThis->m_contentsDisplayDelegate;
@@ -974,8 +1163,26 @@ bool WebModelPlayer::render()
 #endif
             }
 
+#if ENABLE(SPATIAL_PORTAL)
+            if (renderedSelectedChild && renderedSelectedChild == protectedThis->m_selectedPortalChildRootNodeID && textureIndex < protectedThis->m_selectionMaskDisplayBuffers.size()) {
+                if (!protectedThis->m_selectionMaskDisplayDelegate)
+                    protectedThis->m_selectionMaskDisplayDelegate = ModelDisplayBufferDisplayDelegate::create(protectedThis.get());
+                Ref maskDelegate = *protectedThis->m_selectionMaskDisplayDelegate;
+                maskDelegate->setContentsFormat(WebCore::ContentsFormat::RGBA8);
+                maskDelegate->setDisplayBuffer(borrow(protectedThis->m_selectionMaskDisplayBuffers)[textureIndex]);
+                protectedThis->m_hasRenderedSelectionMask = true;
+                if (RefPtr maskLayer = protectedThis->m_portalSelectionMaskLayer) {
+                    maskLayer->setContentsDisplayDelegate(maskDelegate.ptr(), WebCore::GraphicsLayer::ContentsLayerPurpose::Canvas);
+                    maskLayer->setContentsNeedsDisplay();
+                    if (RefPtr selectionLayer = protectedThis->m_portalSelectionLayer) {
+                        selectionLayer->setMaskLayer(maskLayer.copyRef());
+                        selectionLayer->setContentsNeedsDisplay();
+                    }
+                }
+            }
+#endif
+
             protectedThis->notifyClientDidFinishLoading();
-            protectedThis->scheduleDisplayUpdate();
 
 #if ENABLE(SPATIAL_PORTAL)
             protectedThis->setDisplayedPortalChildren(WTF::move(protectedThis->m_inFlightPortalChildren));
@@ -984,16 +1191,22 @@ bool WebModelPlayer::render()
                     client->didUpdate(protectedThis.get());
             }
 #endif
+            protectedThis->transitionUpdateLoop(UpdateLoopEvent::RenderCompleted);
+            if (!protectedThis->scheduleDisplayUpdate())
+                protectedThis->transitionUpdateLoop(UpdateLoopEvent::FrameDisplayed);
         });
     });
 
     return true;
 }
 
-void WebModelPlayer::scheduleDisplayUpdate()
+bool WebModelPlayer::scheduleDisplayUpdate()
 {
-    if (RefPtr graphicsLayer = m_graphicsLayer)
+    if (RefPtr graphicsLayer = m_graphicsLayer) {
         graphicsLayer->setContentsNeedsDisplay();
+        return true;
+    }
+    return false;
 }
 
 void WebModelPlayer::notifyClientDidFinishLoading()
@@ -1068,23 +1281,23 @@ void WebModelPlayer::updateMeshPlayState()
 
 void WebModelPlayer::setLoop(WebCore::NodeIdentifier nodeID, bool loop)
 {
-    auto& hosted = ensureHostedModel(nodeID);
-    if (hosted.isLooping == loop)
+    CheckedRef hosted = ensureHostedModel(nodeID);
+    if (hosted->isLooping == loop)
         return;
 
-    hosted.isLooping = loop;
-    if (hosted.animationStateToRestore)
-        hosted.animationStateToRestore->setLoop(loop);
-    [hosted.loader setLoop:loop];
+    hosted->isLooping = loop;
+    if (hosted->animationStateToRestore)
+        hosted->animationStateToRestore->setLoop(loop);
+    [hosted->loader setLoop:loop];
     startUpdateLoopIfNeeded();
 }
 
 void WebModelPlayer::setAutoplay(WebCore::NodeIdentifier nodeID, bool autoplay)
 {
-    auto& hosted = ensureHostedModel(nodeID);
-    hosted.autoplay = autoplay;
-    if (hosted.animationStateToRestore)
-        hosted.animationStateToRestore->setAutoplay(autoplay);
+    CheckedRef hosted = ensureHostedModel(nodeID);
+    hosted->autoplay = autoplay;
+    if (hosted->animationStateToRestore)
+        hosted->animationStateToRestore->setAutoplay(autoplay);
 }
 
 void WebModelPlayer::setPaused(WebCore::NodeIdentifier nodeID, bool paused, CompletionHandler<void(bool succeeded)>&& completion)
@@ -1213,6 +1426,27 @@ void WebModelPlayer::setPortalAction(WebCore::PortalActionKind kind)
     }
 }
 
+std::optional<WebCore::FloatPoint> WebModelPlayer::portalOrbitRotation() const
+{
+    if (!m_orbitSimulator)
+        return std::nullopt;
+    return WebCore::FloatPoint { [m_orbitSimulator currentYaw], [m_orbitSimulator currentPitch] };
+}
+
+void WebModelPlayer::setPortalOrbitRotation(WebCore::FloatPoint rotation)
+{
+    if (!m_orbitSimulator) {
+        lazyInitialize(m_orbitSimulator, adoptNS([[WKStageModeOrbitSimulator alloc] init]));
+        [m_orbitSimulator setSettlesPitch:NO];
+    }
+    [m_orbitSimulator setCurrentYaw:rotation.x() pitch:rotation.y()];
+    if (RefPtr model = m_currentModel) {
+        model->setRotation(rotation.x(), rotation.y());
+        notifyPortalTransformUpdated();
+        startUpdateLoopIfNeeded();
+    }
+}
+
 bool WebModelPlayer::hasPromotedDOMContent() const
 {
     return isSpatialPortal() && !m_portalPromotedChildren.isEmpty();
@@ -1240,31 +1474,105 @@ void WebModelPlayer::setDisplayedPortalChildren(Vector<WebCore::NodeIdentifier>&
         client->didUpdateHostedPortalChildren(*this);
 }
 
+void WebModelPlayer::configurePortalSelectionLayers(WebCore::GraphicsLayer* selectionLayer, WebCore::GraphicsLayer* selectionMaskLayer)
+{
+    m_portalSelectionLayer = selectionLayer;
+    m_portalSelectionMaskLayer = selectionMaskLayer;
+
+    if (selectionMaskLayer && m_selectionMaskDisplayDelegate)
+        selectionMaskLayer->setContentsDisplayDelegate(m_selectionMaskDisplayDelegate.get(), WebCore::GraphicsLayer::ContentsLayerPurpose::Canvas);
+
+    if (selectionLayer) {
+        if (m_selectedPortalChildRootNodeID && m_hasRenderedSelectionMask && selectionMaskLayer)
+            selectionLayer->setMaskLayer(RefPtr { selectionMaskLayer });
+        else
+            selectionLayer->setMaskLayer(nullptr);
+    }
+}
+
+void WebModelPlayer::setSelectedPortalPromotedChild(std::optional<WebCore::NodeIdentifier> rootNodeID)
+{
+    if (m_selectedPortalChildRootNodeID == rootNodeID)
+        return;
+
+    m_selectedPortalChildRootNodeID = rootNodeID;
+    m_hasRenderedSelectionMask = false;
+    if (RefPtr selectionLayer = m_portalSelectionLayer)
+        selectionLayer->setMaskLayer(nullptr);
+
+    RefPtr model = m_currentModel;
+    if (!model)
+        return;
+
+    model->setSelectedPortalChild(m_selectedPortalChildRootNodeID);
+    if (!m_selectedPortalChildRootNodeID)
+        return;
+
+    ensureSelectionOcclusionMaskBuffers();
+    m_portalContentBufferFrames = std::max(m_portalContentBufferFrames, 1u);
+    startUpdateLoopIfNeeded();
+}
+
+void WebModelPlayer::ensureSelectionOcclusionMaskBuffers()
+{
+    if (m_currentPixelSize.isEmpty())
+        return;
+    if (m_selectionMaskBuffersSize == m_currentPixelSize && !m_selectionMaskDisplayBuffers.isEmpty())
+        return;
+    if (m_isAllocatingSelectionMaskBuffers)
+        return;
+
+    RefPtr model = m_currentModel;
+    if (!model)
+        return;
+
+    m_isAllocatingSelectionMaskBuffers = true;
+    auto requestedSize = m_currentPixelSize;
+    model->updateSelectionOcclusionMaskBuffers(requestedSize.width(), requestedSize.height(), [protectedThis = protect(*this), requestedSize](Vector<MachSendRight>&& buffers) {
+        protectedThis->m_isAllocatingSelectionMaskBuffers = false;
+        if (requestedSize != protectedThis->m_currentPixelSize) {
+            if (protectedThis->m_selectedPortalChildRootNodeID)
+                protectedThis->ensureSelectionOcclusionMaskBuffers();
+            return;
+        }
+        if (buffers.isEmpty())
+            return;
+
+        protectedThis->m_selectionMaskDisplayBuffers = WTF::move(buffers);
+        protectedThis->m_selectionMaskBuffersSize = requestedSize;
+        if (protectedThis->m_selectedPortalChildRootNodeID) {
+            protectedThis->m_portalContentBufferFrames = std::max(protectedThis->m_portalContentBufferFrames, 1u);
+            protectedThis->startUpdateLoopIfNeeded();
+        }
+    });
+}
+
 void WebModelPlayer::setPortalPromotedChildren(const Vector<WebCore::PortalPromotedChild>& children)
 {
     m_portalPromotedChildren = children;
+    m_portalRenderRetries = 0;
     resolvePortalPromotedChildren();
 }
 
 void WebModelPlayer::portalPromotedChildDidPaint()
 {
     m_portalContentBufferFrames = portalContentBufferFrameCount;
+#if ENABLE(VIDEO)
+    if (m_portalPromotedChildren.containsIf([](auto& child) { return child.kind == WebCore::PortalHostedLayerKind::Video; }))
+        m_portalPromotedChildrenNeedResolution = true;
+#endif
     m_portalRenderRetries = 0;
     startUpdateLoopIfNeeded();
 }
 
 void WebModelPlayer::retryRenderForPortalContent()
 {
-    if (!hasPromotedDOMContent())
-        return;
-
-    if (m_portalRenderRetries++ >= portalRenderRetryLimit) {
-        m_isUpdateLoopRunning = false;
+    if (!hasPromotedDOMContent() || m_portalRenderRetries++ >= portalRenderRetryLimit) {
+        transitionUpdateLoop(UpdateLoopEvent::Reset);
         return;
     }
 
-    m_isUpdateLoopRunning = true;
-    scheduleUpdateIfNeeded();
+    transitionUpdateLoop(UpdateLoopEvent::RetryRender);
 }
 
 std::optional<WebModelPlayer::PortalLayerBacking> WebModelPlayer::portalLayerBacking(WebCore::GraphicsLayer* layer)
@@ -1277,8 +1585,8 @@ std::optional<WebModelPlayer::PortalLayerBacking> WebModelPlayer::portalLayerBac
     if (!platformLayer)
         return std::nullopt;
 
-    CheckedPtr backingStore = platformLayer->properties().backingStoreOrProperties.store.get();
-    if (!backingStore || backingStore->type() != RemoteLayerBackingStore::Type::IOSurface)
+    CheckedPtr backingStore = platformLayer->backingStore();
+    if (!backingStore || backingStore->type() != RemoteLayerBackingStoreType::IOSurface)
         return std::nullopt;
 
     if (platformLayer->contentsFormat() != WebCore::ContentsFormat::RGBA8) {
@@ -1311,28 +1619,82 @@ void WebModelPlayer::resolvePortalPromotedChildren()
     Vector<PortalChildQuad> quads;
     quads.reserveInitialCapacity(m_portalPromotedChildren.size());
     Vector<WebCore::NodeIdentifier> unresolvedRoots;
-    for (auto& child : m_portalPromotedChildren) {
-        auto backing = portalLayerBacking(child.layer.get());
-        if (!backing) {
-            if (!unresolvedRoots.contains(child.rootNodeID))
-                unresolvedRoots.append(child.rootNodeID);
-            continue;
+    for (auto& child : borrow(m_portalPromotedChildren)) {
+        std::optional<ImageBufferSetIdentifier> bufferSet;
+#if ENABLE(VIDEO)
+        std::optional<WebCore::MediaPlayerIdentifier> mediaPlayerIdentifier;
+#endif
+        bool isOpaque = false;
+
+#if ENABLE(VIDEO)
+        if (child.kind == WebCore::PortalHostedLayerKind::Video) {
+            if (RefPtr video = dynamicDowncast<WebCore::HTMLVideoElement>(WebCore::Node::fromIdentifier(child.nodeID))) {
+                if (RefPtr player = video->player())
+                    mediaPlayerIdentifier = player->identifier();
+            } else
+                mediaPlayerIdentifier = child.videoMediaPlayerIdentifier;
+            if (!mediaPlayerIdentifier) {
+                if (!unresolvedRoots.contains(child.rootNodeID))
+                    unresolvedRoots.append(child.rootNodeID);
+                continue;
+            }
+            // FIXME: https://bugs.webkit.org/show_bug.cgi?id=335484 Support border-radius and object-fit clipping on GPUProcess portal video quads.
+            isOpaque = false;
+        } else
+#endif
+        {
+            RefPtr childLayer = child.layer;
+            auto backing = portalLayerBacking(childLayer.get());
+            if (!backing) {
+                if (!unresolvedRoots.contains(child.rootNodeID))
+                    unresolvedRoots.append(child.rootNodeID);
+                continue;
+            }
+            bufferSet = backing->bufferSet;
+            isOpaque = backing->isOpaque;
         }
 
         quads.append(PortalChildQuad {
             .nodeID = child.nodeID,
             .rootNodeID = child.rootNodeID,
-            .bufferSet = backing->bufferSet,
-            .isOpaque = backing->isOpaque,
+            .kind = child.kind,
+            .bufferSet = bufferSet,
+#if ENABLE(VIDEO)
+            .mediaPlayerIdentifier = mediaPlayerIdentifier,
+#endif
+            .isOpaque = isOpaque,
             .quadRectInChildSpace = child.quadRectInChildSpace,
             .childOriginInPortal = child.childOriginInPortal,
             .transform = child.transform,
         });
     }
 
-    quads.removeAllMatching([&](auto& quad) {
-        return unresolvedRoots.contains(quad.rootNodeID);
-    });
+    // Keep already-displayed promoted children hosted using their last resolved quads in their
+    // original paint order while a newly composited descendant layer waits to paint.
+    if (!unresolvedRoots.isEmpty()) {
+        Vector<PortalChildQuad> orderedQuads;
+        orderedQuads.reserveInitialCapacity(m_portalPromotedChildren.size());
+        Vector<WebCore::NodeIdentifier> emittedRoots;
+        for (auto& child : borrow(m_portalPromotedChildren)) {
+            if (emittedRoots.contains(child.rootNodeID))
+                continue;
+            emittedRoots.append(child.rootNodeID);
+            if (unresolvedRoots.contains(child.rootNodeID)) {
+                if (!m_displayedPortalChildren.contains(child.rootNodeID))
+                    continue;
+                for (auto& previousQuad : borrow(m_portalChildQuads)) {
+                    if (previousQuad.rootNodeID == child.rootNodeID)
+                        orderedQuads.append(previousQuad);
+                }
+                continue;
+            }
+            for (auto& quad : borrow(quads)) {
+                if (quad.rootNodeID == child.rootNodeID)
+                    orderedQuads.append(WTF::move(quad));
+            }
+        }
+        quads = WTF::move(orderedQuads);
+    }
 
     m_portalPromotedChildrenNeedResolution = !unresolvedRoots.isEmpty();
 
@@ -1390,13 +1752,12 @@ void WebModelPlayer::notifyPortalTransformUpdated()
 
 void WebModelPlayer::setAnchor(WebCore::NodeIdentifier nodeID, std::optional<WebCore::NodeIdentifier> anchorNode, const String& placement)
 {
-    auto& hosted = ensureHostedModel(nodeID);
-    if (hosted.anchorNode == anchorNode && hosted.anchorPlacementName == placement)
+    CheckedRef hosted = ensureHostedModel(nodeID);
+    if (hosted->anchorNode == anchorNode && hosted->anchorPlacementName == placement)
         return;
 
-    hosted.anchorNode = anchorNode;
-    hosted.anchorPlacementName = placement;
-    hosted.anchorCorrection = std::nullopt;
+    hosted->anchorNode = anchorNode;
+    hosted->anchorPlacementName = placement;
 
     if (!m_currentModel)
         return;
@@ -1406,7 +1767,7 @@ void WebModelPlayer::setAnchor(WebCore::NodeIdentifier nodeID, std::optional<Web
     startUpdateLoopIfNeeded();
 }
 
-WebCore::TransformationMatrix WebModelPlayer::HostedModel::anchorPlacementTransform(const HostedModel& anchor)
+WebCore::TransformationMatrix WebModelPlayer::HostedModel::anchorPlacementTransform(const HostedModel& anchor) const
 {
     RetainPtr anchorLoader = anchor.loader;
     if (!anchorLoader || anchorPlacementName.isEmpty())
@@ -1417,16 +1778,10 @@ WebCore::TransformationMatrix WebModelPlayer::HostedModel::anchorPlacementTransf
     placementMatrix.columns[3] = simd_make_float4(simd_make_float3(placementMatrix.columns[3]) * cssPixelsPerMeter, 1);
 
     WebCore::TransformationMatrix placement { placementMatrix };
-    WebCore::TransformationMatrix::Decomposed4Type decomposition;
-    if (!placement.decompose4(decomposition))
+    if (!placement.isInvertible())
         return { };
 
-    if (!anchorCorrection) {
-        auto& rotation = decomposition.quaternion;
-        anchorCorrection = WebCore::TransformationMatrix::fromQuaternion({ -rotation.x, -rotation.y, -rotation.z, rotation.w });
-    }
-
-    return placement * (*anchorCorrection);
+    return placement;
 }
 
 static WebCore::TransformationMatrix childTransformInAnchorFrame(WebCore::TransformationMatrix childTransform, const WebCore::TransformationMatrix& anchorFrame)
@@ -1470,8 +1825,10 @@ void WebModelPlayer::pushPortalChildTransform(WebCore::NodeIdentifier nodeID)
     WebCore::TransformationMatrix transform;
     for (size_t index = chain.size(); index--;) {
         CheckedPtr current = chain[index];
-        if (index + 1 < chain.size())
-            transform = transform * current->anchorPlacementTransform(*chain[index + 1]);
+        if (index + 1 < chain.size()) {
+            CheckedPtr anchor = chain[index + 1];
+            transform = transform * current->anchorPlacementTransform(*anchor);
+        }
         transform = transform * childTransformInAnchorFrame(current->childTransform.value_or(WebCore::TransformationMatrix { }), transform);
     }
     model->setPortalChildTransform(nodeID, static_cast<simd_float4x4>(transform));
@@ -1598,9 +1955,9 @@ void WebModelPlayer::pushEnvironmentMapToModel()
         return;
 #endif
 
-    auto data = m_environmentMap;
-    if (!data)
+    if (!m_environmentMap)
         return;
+    Ref data = *m_environmentMap;
 
     RetainPtr<WKBridgeModelLoader> loader;
     for (auto& hosted : m_hostedModels.values()) {
@@ -1614,10 +1971,14 @@ void WebModelPlayer::pushEnvironmentMapToModel()
         return;
 
     bool success = false;
-    if (auto environmentMap = [loader loadEnvironmentMap:(*data)->createNSData().get()]) {
+    if (auto environmentMap = [loader loadEnvironmentMap:data->createNSData().get()]) {
         currentModel->setEnvironmentMap(convert(environmentMap));
         success = true;
     }
+#if ENABLE(SPATIAL_PORTAL)
+    else
+        currentModel->setDefaultEnvironmentMap();
+#endif
     m_environmentMapPushedToCurrentModel = true;
     startUpdateLoopIfNeeded();
 
@@ -1633,6 +1994,7 @@ static bool disableReloading()
 
 void WebModelPlayer::releaseModelResources()
 {
+    m_unloadModelTimer.stop();
     m_currentModel = nullptr;
     for (auto& hosted : m_hostedModels.values()) {
         hosted->loader = nil;
@@ -1645,9 +2007,9 @@ void WebModelPlayer::releaseModelResources()
     }
     m_displayBuffers.clear();
     m_environmentMapPushedToCurrentModel = false;
-    m_isUpdateLoopRunning = false;
-    m_isUpdateScheduled = false;
-    m_isUpdating = false;
+    transitionUpdateLoop(UpdateLoopEvent::Reset);
+    m_isResizingRenderBuffers = false;
+    m_pendingResizeLayoutSize = std::nullopt;
     m_displayTextureIndex = 0;
     m_hasRenderedFrame = false;
 #if ENABLE(SPATIAL_PORTAL)
@@ -1658,11 +2020,35 @@ void WebModelPlayer::releaseModelResources()
 void WebModelPlayer::visibilityStateDidChange()
 {
     RefPtr client { m_client };
-    if (!client || disableReloading() || client->isVisible())
+    if (!client || disableReloading())
         return;
+
+    if (client->isVisible()) {
+        m_unloadModelTimer.stop();
+        if (m_currentModel)
+            startUpdateLoopIfNeeded();
+        return;
+    }
+
+    transitionUpdateLoop(UpdateLoopEvent::Stop);
 
     RefPtr page = m_page;
     if (!page)
+        return;
+
+    if (page->shouldDisableModelLoadDelaysForTesting()) {
+        unloadModelTimerFired();
+        return;
+    }
+
+    if (!m_unloadModelTimer.isActive())
+        m_unloadModelTimer.startOneShot(unloadModelDelay);
+}
+
+void WebModelPlayer::unloadModelTimerFired()
+{
+    RefPtr client { m_client };
+    if (!client || disableReloading() || client->isVisible())
         return;
 
     Ref protectedThis { *this };
@@ -1674,17 +2060,22 @@ void WebModelPlayer::reload(WebCore::NodeIdentifier nodeID, WebCore::Model& mode
     if (disableReloading())
         return;
 
-    auto& hosted = ensureHostedModel(nodeID);
-    hosted.autoplay = animationState.autoplay();
-    hosted.isLooping = animationState.loop();
+    CheckedRef hosted = ensureHostedModel(nodeID);
+    hosted->autoplay = animationState.autoplay();
+    hosted->isLooping = animationState.loop();
     if (auto playbackRate = animationState.effectivePlaybackRate())
-        hosted.playbackRate = *playbackRate;
-    hosted.animationStateToRestore = animationState;
+        hosted->playbackRate = *playbackRate;
+    hosted->animationStateToRestore = animationState;
 
     loadHostedModel(nodeID, modelSource, size);
 
     if (transformState) {
+#if ENABLE(SPATIAL_PORTAL)
+        if (!isSpatialPortal())
+            setStageMode(transformState->stageMode());
+#else
         setStageMode(transformState->stageMode());
+#endif
         if (auto entityTransform = transformState->entityTransform())
             setEntityTransform(nodeID, *entityTransform);
     }
@@ -1832,8 +2223,10 @@ void WebModelPlayer::dynamicRangeLimitDidChange()
 
     releaseModelResources();
 
-    for (auto& pending : pendingReloads)
-        reload(pending.nodeID, *pending.modelSource, m_lastLayoutSize, pending.animationState, WTF::move(pending.transformState));
+    for (auto& pending : borrow(pendingReloads)) {
+        Ref modelSource = *pending.modelSource;
+        reload(pending.nodeID, modelSource, m_lastLayoutSize, pending.animationState, WTF::move(pending.transformState));
+    }
 }
 #endif
 

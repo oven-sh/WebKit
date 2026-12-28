@@ -248,7 +248,7 @@ bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, 
 
     // 2. If P is "length", then
     // https://tc39.es/ecma262/#sec-arraysetlength
-    if (propertyName == vm.propertyNames->length) {
+    if (propertyName == Identifiers::lengthAtom()) {
         // FIXME: Nothing prevents this from being called on a RuntimeArray, and the length function will always return 0 in that case.
         unsigned newLength = array->length();
         if (descriptor.value()) {
@@ -329,9 +329,8 @@ bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, 
 
 bool JSArray::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
-    VM& vm = globalObject->vm();
     JSArray* thisObject = uncheckedDowncast<JSArray>(object);
-    if (propertyName == vm.propertyNames->length) {
+    if (propertyName == Identifiers::lengthAtom()) {
         SharedCellLocker threadLocker { thisObject };
         unsigned attributes = thisObject->isLengthWritable() ? PropertyAttribute::DontDelete | PropertyAttribute::DontEnum : PropertyAttribute::DontDelete | PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly;
         slot.setValue(thisObject, attributes, jsNumber(thisObject->length()));
@@ -363,13 +362,13 @@ bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName prope
 {
     if (threadsEnabled() && slot.thisValue() == cell) [[unlikely]] {
         VM& vm = globalObject->vm();
-        if (propertyName != vm.propertyNames->length && tryOverwriteNamedPropertyWithThreads(vm, asObject(cell), propertyName, value, slot))
+        if (propertyName != Identifiers::lengthAtom() && tryOverwriteNamedPropertyWithThreads(vm, asObject(cell), propertyName, value, slot))
             return true;
     }
 
     // Stores to all arrays come by Array.prototype, which they only read.
     if (threadsEnabled() && slot.thisValue() != cell) [[unlikely]] {
-        if (propertyName != globalObject->vm().propertyNames->length)
+        if (propertyName != Identifiers::lengthAtom())
             return JSObject::put(cell, globalObject, propertyName, value, slot);
         if (SharedCellLocker locker { cell }; uncheckedDowncast<JSArray>(cell)->isLengthWritable()) {
             locker.unlockEarly();
@@ -382,12 +381,15 @@ bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName prope
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSArray* thisObject = uncheckedDowncast<JSArray>(cell);
-    // (An array whose elements stay in copy-on-write storage goes to JSObject's implementation, which refuses for it and serves
-    // another receiver. Not for length, which JSObject's implementation does not know this array has: the branch below does both.)
-    if (!thisObject->tryMakeWritable(vm) && propertyName != vm.propertyNames->length) [[unlikely]]
-        RELEASE_AND_RETURN(scope, JSObject::put(cell, globalObject, propertyName, value, slot));
+    // A frozen array rejects every write below, so it never needs a writable butterfly.
+    if (!thisObject->hasFrozenCopyOnWriteButterfly()) [[likely]] {
+        // (An array whose elements stay in copy-on-write storage goes to JSObject's implementation, which refuses for it and serves
+        // another receiver. Not for length, which JSObject's implementation does not know this array has: the branch below does both.)
+        if (!thisObject->tryMakeWritable(vm) && propertyName != Identifiers::lengthAtom()) [[unlikely]]
+            RELEASE_AND_RETURN(scope, JSObject::put(cell, globalObject, propertyName, value, slot));
+    }
 
-    if (propertyName == vm.propertyNames->length) {
+    if (propertyName == Identifiers::lengthAtom()) {
         if (!thisObject->isLengthWritable()) {
             if (slot.isStrictMode())
                 throwTypeError(globalObject, scope, "Array length is not writable"_s);
@@ -417,10 +419,9 @@ bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName prope
 
 bool JSArray::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot& slot)
 {
-    VM& vm = globalObject->vm();
     JSArray* thisObject = uncheckedDowncast<JSArray>(cell);
 
-    if (propertyName == vm.propertyNames->length)
+    if (propertyName == Identifiers::lengthAtom())
         return false;
 
     return JSObject::deleteProperty(thisObject, globalObject, propertyName, slot);
@@ -433,11 +434,10 @@ NODELETE static int compareKeysForQSort(const void* a, const void* b)
     return (da > db) - (da < db);
 }
 
-void JSArray::getOwnSpecialPropertyNames(JSObject*, JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
+void JSArray::getOwnSpecialPropertyNames(JSObject*, JSGlobalObject*, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
 {
-    VM& vm = globalObject->vm();
     if (mode == DontEnumPropertiesMode::Include)
-        propertyNames.add(vm.propertyNames->length);
+        propertyNames.add(Identifiers::lengthAtom());
 }
 
 // With threads no compiler reads properties, and arrays that have nothing to do with each other would take turns.
@@ -661,6 +661,9 @@ static ALWAYS_INLINE void fillElements(T* data, size_t count, T pattern)
 
 bool JSArray::fastFill(VM& vm, unsigned startIndex, unsigned endIndex, JSValue value)
 {
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return false;
+
     if (!tryMakeWritable(vm)) [[unlikely]]
         return false;
 
@@ -952,6 +955,15 @@ std::optional<bool> JSArray::fastIncludes(JSGlobalObject* globalObject, JSValue 
             return false;
         }
 
+        if (searchElement.isString()) {
+            JSString* searchString = asString(searchElement);
+            if (!searchString->isRope() && searchString->getValueImpl()->isAtom()) {
+                int32_t result = arrayIndexOfAtomString(globalObject, vm, data, length, searchString, index);
+                RETURN_IF_EXCEPTION(scope, { });
+                return result != -1;
+            }
+        }
+
         bool searchElementIsUndefined = searchElement.isUndefined();
         for (; index < length; ++index) {
             JSValue value = data[index].get();
@@ -999,7 +1011,8 @@ bool JSArray::fastCopyWithin(JSGlobalObject* globalObject, uint64_t from64, uint
         && this->getArrayLength() == length
         && from64 == from
         && to64 == to
-        && count64 == count;
+        && count64 == count
+        && !hasFrozenCopyOnWriteButterfly();
 
     if (!canDoFastPath)
         return false;
@@ -1165,6 +1178,8 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
     IndexingType type = indexingType();
     if (type != ArrayWithInt32 && type != ArrayWithDouble && type != ArrayWithContiguous)
         return false;
+    if (hasFrozenCopyOnWriteButterfly())
+        return false;
     // (indexingType() does not say copy-on-write, which an array with immutable properties is. False: the caller's generic
     // path, whose puts and deletes are refused.)
     if (structure()->hasImmutableProperties()) [[unlikely]]
@@ -1302,6 +1317,9 @@ bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startI
     CellLocker threadLocker { this };
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return false;
+
     if (!tryMakeWritable(vm)) [[unlikely]]
         return false;
 
@@ -1383,7 +1401,7 @@ static bool isImmutableOnPrototypeChain(JSObject* first, UniquedStringImpl* name
     return false;
 }
 
-void JSArray::validatePristine(VM& vm) const
+void JSArray::validatePristine(VM&) const
 {
     if (!isPristine())
         return;
@@ -1405,7 +1423,7 @@ void JSArray::validatePristine(VM& vm) const
     }
     structure->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
         UniquedStringImpl* name = entry.key();
-        check((!name->isSymbol() || Structure::isSymbolThatNothingProbes(name)) && name != vm.propertyNames->toJSON.impl() && name != vm.propertyNames->then.impl());
+        check((!name->isSymbol() || Structure::isSymbolThatNothingProbes(name)) && name != Identifiers::toJSONAtom().impl() && name != Identifiers::thenAtom().impl());
         check(!isImmutableOnPrototypeChain(realm->arrayPrototype(), name));
         check(!structure->hasPristineElements() || !isCanonicalNumericIndexString(name));
         return true;
@@ -1503,7 +1521,7 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
     case ArrayClass:
         // (An array with immutable properties has no element storage, copy-on-write storage or array storage: a put of length
         // fails for it in those three cases, the length it has included.)
-        if (structure()->isImmutableProperty(vm.propertyNames->length.impl())) [[unlikely]]
+        if (structure()->isImmutableProperty(Identifiers::lengthAtom().impl())) [[unlikely]]
             return typeError(globalObject, scope, throwException, ReadonlyPropertyWriteError);
         if (!newLength)
             return true;
@@ -1518,6 +1536,8 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
     case CopyOnWriteArrayWithInt32:
     case CopyOnWriteArrayWithDouble:
     case CopyOnWriteArrayWithContiguous:
+        if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+            return typeError(globalObject, scope, throwException, ReadonlyPropertyWriteError);
         if (structure()->hasImmutableProperties()) [[unlikely]]
             return typeError(globalObject, scope, throwException, ReadonlyPropertyWriteError);
         if (newLength == butterfly->publicLength())
@@ -1573,7 +1593,7 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
         
     case ArrayWithArrayStorage:
     case ArrayWithSlowPutArrayStorage:
-        if (structure()->isImmutableProperty(vm.propertyNames->length.impl())) [[unlikely]]
+        if (structure()->isImmutableProperty(Identifiers::lengthAtom().impl())) [[unlikely]]
             return typeError(globalObject, scope, throwException, ReadonlyPropertyWriteError);
         RELEASE_AND_RETURN(scope, setLengthWithArrayStorage(globalObject, newLength, throwException, arrayStorage()));
         
@@ -1592,6 +1612,11 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
     if (structure()->hasFrozenElementsInPlace()) [[unlikely]]
         moveFrozenElementsToSparseMap(vm);
 
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]] {
+        throwTypeError(globalObject, scope, length() ? UnableToDeletePropertyError : ReadonlyPropertyWriteError);
+        return jsUndefined();
+    }
+
     if (!tryMakeWritable(vm)) [[unlikely]] {
         throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
         return jsUndefined();
@@ -1602,7 +1627,7 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
     switch (indexingType()) {
     case ArrayClass:
         // (pop() ends with a put of length, which fails for such an array even when there is nothing to remove.)
-        if (structure()->isImmutableProperty(vm.propertyNames->length.impl())) [[unlikely]]
+        if (structure()->isImmutableProperty(Identifiers::lengthAtom().impl())) [[unlikely]]
             throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
         return jsUndefined();
         
@@ -1652,10 +1677,10 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
         if (!length) {
             // Throws on any thread but the owner.
             if (isRestrictedToThread(this)) [[unlikely]] {
-                get(globalObject, vm.propertyNames->length);
+                get(globalObject, Identifiers::lengthAtom());
                 RETURN_IF_EXCEPTION(scope, { });
             }
-            if (!isLengthWritable() || structure()->isImmutableProperty(vm.propertyNames->length.impl()))
+            if (!isLengthWritable() || structure()->isImmutableProperty(Identifiers::lengthAtom().impl()))
                 throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
             return jsUndefined();
         }
@@ -1702,6 +1727,9 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
 JSValue JSArray::fastShift(VM& vm)
 {
     CellLocker threadLocker { this };
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return { };
+
     if (!tryMakeWritable(vm)) [[unlikely]]
         return { };
 
@@ -1784,6 +1812,9 @@ JSValue JSArray::fastShift(VM& vm)
 JSValue JSArray::fastUnshift(VM& vm, JSValue value)
 {
     CellLocker threadLocker { this };
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return { };
+
     // (Empty: the caller's generic path, whose puts are refused.)
     if (!tryMakeWritable(vm)) [[unlikely]]
         return { };
@@ -2061,6 +2092,9 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
     VM& vm = globalObject->vm();
     RELEASE_ASSERT(count > 0);
 
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return false;
+
     // (False: ArrayPrototype's generic path, whose puts and deletes are refused.)
     if (!tryMakeWritable(vm)) [[unlikely]]
         return false;
@@ -2258,6 +2292,9 @@ bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsi
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
+        return false;
 
     // (False: ArrayPrototype's generic path, whose puts and deletes are refused.)
     if (!tryMakeWritable(vm)) [[unlikely]]
@@ -2602,7 +2639,7 @@ bool JSArray::isIteratorProtocolFastAndNonObservable()
         return false;
 
     VM& vm = globalObject->vm();
-    if (getDirectOffset(vm, vm.propertyNames->iteratorSymbol) != invalidOffset)
+    if (getDirectOffset(vm, Identifiers::iteratorSymbol()) != invalidOffset)
         return false;
 
     return true;
@@ -2857,6 +2894,8 @@ static uint64_t calculateFlattenedLength(JSGlobalObject* globalObject, JSArray* 
 
     IndexingType sourceType = sourceArray->indexingType();
     switch (sourceType) {
+    case ArrayWithUndecided:
+        break;
     case ArrayWithInt32: {
         auto* sourceBuffer = sourceArray->butterfly()->contiguous().data();
         for (uint64_t i = 0; i < sourceLength; ++i) {
@@ -2989,6 +3028,8 @@ static uint64_t fastFlatIntoBuffer(JSGlobalObject* globalObject, T* resultBuffer
 
     uint64_t resultIndex = startIndex;
     switch (sourceType) {
+    case ArrayWithUndecided:
+        break;
     case ArrayWithInt32: {
         auto* sourceBuffer = sourceArray->butterfly()->contiguous().data();
         for (uint64_t i = 0; i < sourceLength; ++i) {

@@ -24,16 +24,13 @@
 #include "config.h"
 #include <wtf/text/AtomStringImpl.h>
 
-#include <wtf/ScopedLambda.h>
-#include <wtf/Threading.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/dtoa.h>
 #include <wtf/text/ASCIIFastPath.h>
 #include <wtf/text/AtomStringTable.h>
-#include <wtf/text/StringView.h>
+#include <wtf/text/IntegerToStringConversion.h>
+#include <wtf/text/StringImplFunctions.h>
 #include <wtf/text/WTFString.h>
-
-#if USE(WEB_THREAD)
-#include <wtf/Lock.h>
-#endif
 
 namespace WTF {
 
@@ -47,221 +44,114 @@ AtomStringImpl::~AtomStringImpl()
 }
 IGNORE_CLANG_WARNINGS_END
 
-#if USE(WEB_THREAD)
-
-class AtomStringTableLocker : public Locker<Lock> {
-    WTF_MAKE_NONCOPYABLE(AtomStringTableLocker);
-
-    static Lock s_stringTableLock;
-public:
-    AtomStringTableLocker()
-        : Locker<Lock>(s_stringTableLock)
-    {
-    }
-};
-
-Lock AtomStringTableLocker::s_stringTableLock;
-
-#else
-
-class AtomStringTableLocker {
-    WTF_MAKE_NONCOPYABLE(AtomStringTableLocker);
-public:
-    AtomStringTableLocker() { }
-};
-
-#endif // USE(WEB_THREAD)
-
-using StringTableImpl = AtomStringTable::StringTableImpl;
-
-static ALWAYS_INLINE StringTableImpl& stringTable()
+static ALWAYS_INLINE AtomStringTable& atomStringTable()
 {
-    return Thread::currentSingleton().atomStringTable()->table();
+    static NeverDestroyed<AtomStringTable> table;
+    return table.get();
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-static ALWAYS_INLINE AtomStringImpl* lookUpReadOnlyAtom(StringView text, unsigned hash)
+
+// Threads that make the same names at run time ask the same shard for them, and wait for its lock. An immortal atom is the
+// atom of its text for good, so once there are several threads with a VM it is kept where it is found without a lock: in
+// one of two slots that its hash names. Only the atoms that the table has answered with get here, and any may be dropped.
+static constinit std::array<std::atomic<AtomStringImpl*>, 8192> immortalAtomCache { };
+
+static constinit std::atomic<bool> atomsAreUsedInParallel { false };
+
+bool AtomStringImpl::isUsedInParallel()
 {
-    auto lookUp = AtomStringTable::readOnlyAtomLookup();
-    if (!lookUp) [[likely]]
-        return nullptr;
-    return lookUp(text, hash);
+    return atomsAreUsedInParallel.load(std::memory_order_relaxed);
 }
 
-// HashTable::add() fills the bucket it found empty and cannot be told to leave it empty. So where read-only atoms exist, the table is searched before it is added to.
-template<typename HashTranslator, typename T>
-static NEVER_INLINE AtomStringImpl* findAtomBeforeAdding(AtomStringTable::ReadOnlyAtomLookup lookUp, StringTableImpl& atomStringTable, const T& value)
+void AtomStringImpl::willBeUsedInParallel()
 {
-    auto iterator = atomStringTable.find<HashTranslator>(value);
-    if (iterator != atomStringTable.end())
-        return uncheckedDowncast<AtomStringImpl>(iterator->get());
-    return lookUp(HashTranslator::text(value), HashTranslator::hash(value));
+    static constinit std::atomic<int> budget { 256 * 1024 };
+    atomsAreUsedInParallel.store(true, std::memory_order_relaxed);
+    atomStringTable().anyLockedTable([](const AtomStringTable::StringTableImpl& table) {
+        for (auto& atom : table)
+            atom->tryMakeImmortal(budget);
+        return false;
+    });
 }
 
-static NEVER_INLINE AtomStringImpl* findAtomBeforeAdding(AtomStringTable::ReadOnlyAtomLookup lookUp, StringTableImpl& atomStringTable, StringImpl& string)
+// Threads that go through many names take the lines of their counts and of the shards from each other all the time, but
+// are seldom at one count at the same moment. Returns whether the atom is to be put into the cache, which is a write too.
+static NEVER_INLINE bool didGetFromTableInParallel(AtomStringImpl& atom, unsigned hash)
 {
-    auto iterator = atomStringTable.find(&string);
-    if (iterator != atomStringTable.end())
-        return uncheckedDowncast<AtomStringImpl>(iterator->get());
-    return lookUp(StringView(string), string.hash());
+    static constinit std::atomic<int> budgetForNewAtoms { 32 * 1024 };
+    static constinit std::atomic<int> budgetForFrequentAtoms { 32 * 1024 };
+    bool isImmortal = atom.tryMakeImmortal(budgetForNewAtoms);
+
+    constexpr uint8_t samplingPeriod = 13;
+    static constinit thread_local uint8_t answersSinceSample { 0 };
+    if (++answersSinceSample < samplingPeriod)
+        return false;
+    answersSinceSample = 0;
+    if (isImmortal)
+        return true;
+
+    // By the hash, because a name that nothing keeps is a new atom each time.
+    alignas(64) static constinit std::array<std::atomic<unsigned>, 256> sampledHashes { };
+    return sampledHashes[hash % sampledHashes.size()].exchange(hash, std::memory_order_relaxed) == hash && atom.tryMakeImmortal(budgetForFrequentAtoms);
 }
-#endif
 
-// The lookups in a table that threads share.
-class SharedAtoms {
-public:
-    static bool isShared(AtomStringTable& table) { return !!table.m_shared; }
-    static ALWAYS_INLINE bool isInUse() { return StringImpl::threadsShareReferences() && currentTableIsShared(); }
+static ALWAYS_INLINE RefPtr<AtomStringImpl> findInImmortalAtomCacheOrTable(unsigned hash, NOESCAPE const auto& isEqual, NOESCAPE const auto& askTable)
+{
+    size_t index = hash % immortalAtomCache.size();
+    for (size_t way = 0; way < 2; ++way) {
+        SUPPRESS_UNCOUNTED_LOCAL auto* cached = immortalAtomCache[index ^ way].load(std::memory_order_acquire);
+        if (cached && cached->existingHash() == hash && isEqual(cached))
+            return cached;
+    }
 
-    static NEVER_INLINE RefPtr<AtomStringImpl> find(StringView text, unsigned hash)
-    {
-        return findOrAdd(currentTable(), text, hash, []() -> StringImpl* {
-            return nullptr;
+    RefPtr<AtomStringImpl> atom = askTable();
+    if (atom && (AtomStringImpl::isUsedInParallel() ? didGetFromTableInParallel(*atom, hash) : atom->isStatic())) {
+        SUPPRESS_UNCOUNTED_LOCAL auto* displaced = immortalAtomCache[index].exchange(atom.get(), std::memory_order_acq_rel);
+        // An atom that was in its second slot is dropped. One that nobody asks for would go back and forth for good.
+        if (displaced && displaced != atom.get() && displaced->existingHash() % immortalAtomCache.size() == index)
+            immortalAtomCache[index ^ 1].store(displaced, std::memory_order_release);
+    }
+    return atom;
+}
+
+enum class IfAbsent : bool { ReturnNull, Add };
+
+template<typename T, typename HashTranslator>
+static NEVER_INLINE RefPtr<AtomStringImpl> findAmongThreads(const T& value, IfAbsent ifAbsent)
+{
+    return findInImmortalAtomCacheOrTable(HashTranslator::hash(value), [&](StringImpl* atom) {
+        return HashTranslator::equal(AtomStringTable::StringEntry { atom }, value);
+    }, [&]() -> RefPtr<AtomStringImpl> {
+        if (ifAbsent == IfAbsent::Add)
+            return atomStringTable().add<T, HashTranslator>(value);
+        return atomStringTable().lookUp<T, HashTranslator>(value);
+    });
+}
+
+static NEVER_INLINE RefPtr<AtomStringImpl> findExistingAmongThreads(StringImpl& string, IfAbsent ifAbsent)
+{
+    return findInImmortalAtomCacheOrTable(string.hash(), [&](StringImpl* atom) {
+        return equal(*atom, string);
+    }, [&]() -> RefPtr<AtomStringImpl> {
+        if (ifAbsent == IfAbsent::ReturnNull)
+            return atomStringTable().lookUp(string);
+        return atomStringTable().addExisting(string, [](StringImpl& entry) {
+            entry.setIsAtom(true);
         });
-    }
-
-    template<typename HashTranslator, typename T>
-    static NEVER_INLINE Ref<AtomStringImpl> add(const T& value)
-    {
-        unsigned hash = HashTranslator::hash(value);
-        return findOrAdd(currentTable(), HashTranslator::text(value), hash, [&] {
-            AtomStringTable::StringEntry entry;
-            HashTranslator::translate(&entry, value, hash);
-            return entry.get();
-        }).releaseNonNull();
-    }
-
-    static NEVER_INLINE Ref<AtomStringImpl> add(StringImpl& string) { return add(currentTable(), string); }
-    static NEVER_INLINE Ref<AtomStringImpl> add(AtomStringTable& table, StringImpl& string)
-    {
-        return findOrAdd(table, string, string.hash(), [&] {
-            // The atom outlives its users, which may have lent it its characters, and any thread frees it.
-            if (string.isStatic() ? string.isAtom() : string.ownsCharacters() && string.trySetIsAtom())
-                return &Ref { string }.leakRef();
-            auto create = [&](auto characters) {
-                return string.isStatic() ? StringImpl::createWithoutCopying(characters) : StringImpl::create(characters);
-            };
-            Ref atom = string.is8Bit() ? create(string.span8()) : create(string.span16());
-            atom->hash();
-            atom->setIsAtom(true);
-            if (string.isStatic())
-                table.holdAtomOfStaticString(atom);
-            return &atom.leakRef();
-        }).releaseNonNull();
-    }
-
-private:
-    using Shard = AtomStringTable::Shard;
-    using Shared = AtomStringTable::Shared;
-    // Returns a new atom with a reference for the caller, or null. It is called under the lock.
-    using CreateAtom = ScopedLambda<StringImpl*()>;
-
-    template<typename CharacterType>
-    struct Key {
-        static unsigned hash(const Key& key) { return key.hashOfCharacters; }
-        static bool equal(const AtomStringTable::StringEntry& string, const Key& key) { return WTF::equal(string.get(), key.characters); }
-
-        std::span<const CharacterType> characters;
-        unsigned hashOfCharacters;
-    };
-
-    static AtomStringTable& currentTable() { return *Thread::currentSingleton().atomStringTable(); }
-    static NEVER_INLINE bool currentTableIsShared() { return isShared(currentTable()); }
-
-    static RefPtr<AtomStringImpl> findOrAdd(AtomStringTable& table, StringView text, unsigned hash, const CreateAtom& create)
-    {
-        if (text.is8Bit())
-            return findOrAdd(*table.m_shared, text.span8(), hash, create);
-        return findOrAdd(*table.m_shared, text.span16(), hash, create);
-    }
-
-    template<typename CharacterType>
-    static NEVER_INLINE RefPtr<AtomStringImpl> findOrAdd(Shared& shared, std::span<const CharacterType> characters, unsigned hash, const CreateAtom& create)
-    {
-        for (unsigned way = 0; way < 2; ++way) {
-            SUPPRESS_UNCOUNTED_LOCAL StringImpl* atom = shared.immortalAtoms[(hash ^ way) % shared.immortalAtoms.size()].load(std::memory_order_acquire);
-            if (atom && atom->existingHash() == hash && equal(atom, characters))
-                return uncheckedDowncast<AtomStringImpl>(atom);
-        }
-
-        Vector<Ref<StringImpl>> unused;
-        Shard& shard = shared.shardFor(hash);
-        Locker locker { shard.lock };
-        auto iterator = shard.table.find<Key<CharacterType>>(Key<CharacterType> { characters, hash });
-        SUPPRESS_UNCOUNTED_LOCAL StringImpl* existing = iterator != shard.table.end() ? iterator->get() : nullptr;
-#if USE(BUN_JSC_ADDITIONS)
-        if (!existing)
-            existing = lookUpReadOnlyAtom(characters, hash);
-#endif
-        if (existing) {
-            didFind(shared, shard, *existing, hash);
-            return uncheckedDowncast<AtomStringImpl>(existing);
-        }
-
-        RefPtr atom = adoptRef(uncheckedDowncast<AtomStringImpl>(create()));
-        if (!atom)
-            return nullptr;
-        atom->ref();
-        shard.table.add(atom.get());
-
-        if (shared.isUsedInParallel.load(std::memory_order_relaxed))
-            atom->tryMakeImmortal(s_budgetForNewAtoms);
-
-        size_t size = AtomStringTable::approximateSizeOf(*atom);
-        if (size > AtomStringTable::minimumBytesBetweenRemovals)
-            shared.bytesOfNewLargeAtoms.fetch_add(size, std::memory_order_relaxed);
-        shard.bytesUntilRemoval -= size;
-        if (shard.bytesUntilRemoval < 0)
-            unused = shard.takeUnusedAtoms();
-        return atom;
-    }
-
-    static void didFind(Shared& shared, Shard& shard, StringImpl& atom, unsigned hash)
-    {
-        constexpr unsigned samplingPeriod = 13;
-        if (++shard.numberOfHits < samplingPeriod)
-            return;
-        shard.numberOfHits = 0;
-        if (!atom.isImmortal()) {
-            bool isFrequent = std::exchange(shard.lastSampledAtom, &atom) == &atom;
-            if (!isFrequent || !shared.isUsedInParallel.load(std::memory_order_relaxed) || !atom.tryMakeImmortal(s_budgetForFrequentAtoms))
-                return;
-        }
-        size_t index = hash % shared.immortalAtoms.size();
-        if (StringImpl* displaced = shared.immortalAtoms[index].exchange(&atom, std::memory_order_acq_rel); displaced && displaced != &atom)
-            shared.immortalAtoms[index ^ 1].store(displaced, std::memory_order_release);
-    }
-
-    static inline constinit std::atomic<int> s_budgetForNewAtoms { 32 * 1024 };
-    static inline constinit std::atomic<int> s_budgetForFrequentAtoms { 32 * 1024 };
-};
-
-template<typename T, typename HashTranslator>
-static ALWAYS_INLINE Ref<AtomStringImpl> addToStringTable(AtomStringTableLocker&, StringTableImpl& atomStringTable, const T& value)
-{
-#if USE(BUN_JSC_ADDITIONS)
-    if (auto lookUp = AtomStringTable::readOnlyAtomLookup()) [[unlikely]] {
-        if (AtomStringImpl* atom = findAtomBeforeAdding<HashTranslator>(lookUp, atomStringTable, value))
-            return *atom;
-    }
-#endif
-
-    auto addResult = atomStringTable.add<HashTranslator>(value);
-
-    // If the string is newly-translated, then we need to adopt it.
-    // The boolean in the pair tells us if that is so.
-    if (addResult.isNewEntry)
-        return adoptRef(uncheckedDowncast<AtomStringImpl>(*addResult.iterator->get()));
-    return *uncheckedDowncast<AtomStringImpl>(addResult.iterator->get());
+    });
 }
 
+#endif // USE(BUN_JSC_ADDITIONS)
+
 template<typename T, typename HashTranslator>
-static ALWAYS_INLINE Ref<AtomStringImpl> addToStringTable(const T& value)
+static inline Ref<AtomStringImpl> addToStringTable(const T& value)
 {
-    if (SharedAtoms::isInUse()) [[unlikely]]
-        return SharedAtoms::add<HashTranslator>(value);
-    AtomStringTableLocker locker;
-    return addToStringTable<T, HashTranslator>(locker, stringTable(), value);
+#if USE(BUN_JSC_ADDITIONS)
+    if (StringImpl::haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findAmongThreads<T, HashTranslator>(value, IfAbsent::Add).releaseNonNull();
+#endif
+    return atomStringTable().add<T, HashTranslator>(value);
 }
 
 using UTF16Buffer = HashTranslatorCharBuffer<char16_t>;
@@ -269,11 +159,6 @@ struct UTF16BufferTranslator {
     NODELETE static unsigned hash(const UTF16Buffer& buf)
     {
         return buf.hash;
-    }
-
-    static StringView text(const UTF16Buffer& buf)
-    {
-        return buf.characters;
     }
 
     NODELETE static bool equal(AtomStringTable::StringEntry const& str, const UTF16Buffer& buf)
@@ -284,8 +169,7 @@ struct UTF16BufferTranslator {
     static void translate(AtomStringTable::StringEntry* location, const UTF16Buffer& buf, unsigned hash)
     {
         Ref stringImpl = StringImpl::create8BitIfPossible(buf.characters);
-        stringImpl->setHash(hash);
-        stringImpl->setIsAtom(true);
+        stringImpl->initializeHashAndIsAtom(hash);
         std::construct_at(location, &stringImpl.leakRef());
     }
 };
@@ -320,16 +204,18 @@ struct SubstringLocation {
 };
 
 struct SubstringTranslator {
-    static StringView text(const SubstringLocation& buffer)
-    {
-        return StringView(*buffer.baseString).substring(buffer.start, buffer.length);
-    }
-
     static void translate(AtomStringTable::StringEntry* location, const SubstringLocation& buffer, unsigned hash)
     {
+#if USE(BUN_JSC_ADDITIONS)
+        // An atom owns its characters (AtomStringImpl::ownsCharacters()): it gets a copy of the part and does not keep
+        // the base string.
+        Ref stringImpl = buffer.baseString->is8Bit()
+            ? StringImpl::create(buffer.baseString->span8().subspan(buffer.start, buffer.length))
+            : StringImpl::create8BitIfPossible(buffer.baseString->span16().subspan(buffer.start, buffer.length));
+#else
         SUPPRESS_UNCOUNTED_ARG Ref stringImpl = StringImpl::createSubstringSharingImpl(*buffer.baseString, buffer.start, buffer.length);
-        stringImpl->setHash(hash);
-        stringImpl->setIsAtom(true);
+#endif
+        stringImpl->initializeHashAndIsAtom(hash);
         std::construct_at(location, &stringImpl.leakRef());
     }
 };
@@ -386,11 +272,6 @@ struct Latin1BufferTranslator {
         return buf.hash;
     }
 
-    static StringView text(const Latin1Buffer& buf)
-    {
-        return buf.characters;
-    }
-
     NODELETE static bool equal(AtomStringTable::StringEntry const& str, const Latin1Buffer& buf)
     {
         return WTF::equal(str.get(), buf.characters);
@@ -399,8 +280,7 @@ struct Latin1BufferTranslator {
     static void translate(AtomStringTable::StringEntry* location, const Latin1Buffer& buf, unsigned hash)
     {
         Ref stringImpl = StringImpl::create(buf.characters);
-        stringImpl->setHash(hash);
-        stringImpl->setIsAtom(true);
+        stringImpl->initializeHashAndIsAtom(hash);
         std::construct_at(location, &stringImpl.leakRef());
     }
 };
@@ -413,11 +293,6 @@ struct BufferFromStaticDataTranslator {
         return buf.hash;
     }
 
-    static StringView text(const Buffer& buf)
-    {
-        return buf.characters;
-    }
-
     NODELETE static bool equal(AtomStringTable::StringEntry const& str, const Buffer& buf)
     {
         return WTF::equal(str.get(), buf.characters);
@@ -426,8 +301,7 @@ struct BufferFromStaticDataTranslator {
     static void translate(AtomStringTable::StringEntry* location, const Buffer& buf, unsigned hash)
     {
         Ref stringImpl = StringImpl::createWithoutCopying(buf.characters);
-        stringImpl->setHash(hash);
-        stringImpl->setIsAtom(true);
+        stringImpl->initializeHashAndIsAtom(hash);
         std::construct_at(location, &stringImpl.leakRef());
     }
 };
@@ -450,11 +324,6 @@ struct StaticStringAtomTranslator {
     NODELETE static unsigned hash(const Buffer& buf)
     {
         return buf.hash;
-    }
-
-    static StringView text(const Buffer& buf)
-    {
-        return buf.characters;
     }
 
     NODELETE static bool equal(AtomStringTable::StringEntry const& str, const Buffer& buf)
@@ -491,7 +360,10 @@ RefPtr<AtomStringImpl> AtomStringImpl::add(std::span<const Latin1Character> char
     return addToStringTable<Latin1Buffer, Latin1BufferTranslator>(buffer);
 }
 
-Ref<AtomStringImpl> AtomStringImpl::addLiteral(std::span<const Latin1Character> characters)
+// This may create the atom table and rehash it, but no iterator into the table can outlive its lock: the table is
+// private and every function that accesses it returns a reference to the string, never an iterator. Entries are raw
+// pointers, so a rehash only frees the table's own buffer, and evicting a dying entry only unlinks it. Nothing is destroyed.
+SUPPRESS_NODELETE Ref<AtomStringImpl> AtomStringImpl::addLiteral(std::span<const Latin1Character> characters)
 {
     ASSERT(characters.data());
     ASSERT(!characters.empty());
@@ -516,30 +388,70 @@ Ref<AtomStringImpl> AtomStringImpl::addWithoutCopying(HashTranslatorCharBuffer<c
         return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
     return addToStringTable<UTF16Buffer, BufferFromStaticDataTranslator<char16_t>>(buffer);
 }
+
+template<typename CharType>
+struct ImmortalAtomFromStaticDataTranslator : BufferFromStaticDataTranslator<CharType> {
+    static void translate(AtomStringTable::StringEntry* location, const HashTranslatorCharBuffer<CharType>& buffer, unsigned hash)
+    {
+        BufferFromStaticDataTranslator<CharType>::translate(location, buffer, hash);
+        location->get()->setIsImmortal();
+    }
+};
+
+Ref<AtomStringImpl> AtomStringImpl::addImmortalWithoutCopying(HashTranslatorCharBuffer<Latin1Character>& buffer)
+{
+    ASSERT(isValidPrecomputedHash(buffer.hash));
+    if (buffer.characters.empty())
+        return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
+    return addToStringTable<Latin1Buffer, ImmortalAtomFromStaticDataTranslator<Latin1Character>>(buffer);
+}
+
+Ref<AtomStringImpl> AtomStringImpl::addImmortalWithoutCopying(HashTranslatorCharBuffer<char16_t>& buffer)
+{
+    ASSERT(isValidPrecomputedHash(buffer.hash));
+    if (buffer.characters.empty())
+        return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
+    return addToStringTable<UTF16Buffer, ImmortalAtomFromStaticDataTranslator<char16_t>>(buffer);
+}
 #endif
 
-static Ref<AtomStringImpl> addSymbol(AtomStringTableLocker& locker, StringTableImpl& atomStringTable, StringImpl& base)
+static Ref<AtomStringImpl> addSymbol(StringImpl& base)
 {
     ASSERT(base.length());
     ASSERT(base.isSymbol());
 
     SubstringLocation buffer = { &base, 0, base.length() };
     if (base.is8Bit())
-        return addToStringTable<SubstringLocation, SubstringTranslator8>(locker, atomStringTable, buffer);
-    return addToStringTable<SubstringLocation, SubstringTranslator16>(locker, atomStringTable, buffer);
+        return addToStringTable<SubstringLocation, SubstringTranslator8>(buffer);
+    return addToStringTable<SubstringLocation, SubstringTranslator16>(buffer);
 }
 
-static inline Ref<AtomStringImpl> addSymbol(StringImpl& base)
+// An atom made from a static string that is not an atom lives as long as the table, and is never counted: the threads
+// that use the name write no count that they share. The list is what LeakSanitizer finds the atoms by.
+static void holdAtomOfStaticString(StringImpl& atom)
 {
-    AtomStringTableLocker locker;
-    return addSymbol(locker, stringTable(), base);
+    static Lock lock;
+    static NeverDestroyed<Vector<Ref<StringImpl>>> atomsOfStaticStrings;
+    Locker locker { lock };
+    atomsOfStaticStrings->append(atom);
+#if USE(BUN_JSC_ADDITIONS)
+    atom.setIsImmortal();
+#endif
 }
 
-static Ref<AtomStringImpl> addStatic(AtomStringTableLocker& locker, AtomStringTable& table, const StringImpl& base)
+template<typename CharType>
+struct AtomOfStaticStringTranslator : BufferFromStaticDataTranslator<CharType> {
+    static void translate(AtomStringTable::StringEntry* location, const HashTranslatorCharBuffer<CharType>& buf, unsigned hash)
+    {
+        BufferFromStaticDataTranslator<CharType>::translate(location, buf, hash);
+        holdAtomOfStaticString(*location->get());
+    }
+};
+
+static Ref<AtomStringImpl> addStatic(const StringImpl& base)
 {
     ASSERT(base.length());
     RELEASE_ASSERT(base.isStatic());
-    StringTableImpl& atomStringTable = table.table();
 
     // StaticStringImpl with StringAtom: store the static pointer directly in the
     // atom table with no heap allocation. The isAtom() flag is already set at
@@ -549,27 +461,18 @@ static Ref<AtomStringImpl> addStatic(AtomStringTableLocker& locker, AtomStringTa
     if (base.isAtom()) {
         if (base.is8Bit()) {
             StaticStringAtomBuffer<Latin1Character> buffer { base, base.span8(), base.hash() };
-            return addToStringTable<StaticStringAtomBuffer<Latin1Character>, StaticStringAtomTranslator<Latin1Character>>(locker, atomStringTable, buffer);
+            return addToStringTable<StaticStringAtomBuffer<Latin1Character>, StaticStringAtomTranslator<Latin1Character>>(buffer);
         }
         StaticStringAtomBuffer<char16_t> buffer { base, base.span16(), base.hash() };
-        return addToStringTable<StaticStringAtomBuffer<char16_t>, StaticStringAtomTranslator<char16_t>>(locker, atomStringTable, buffer);
+        return addToStringTable<StaticStringAtomBuffer<char16_t>, StaticStringAtomTranslator<char16_t>>(buffer);
     }
 
-    unsigned sizeBefore = atomStringTable.size();
-    Ref atom = base.is8Bit()
-        ? addToStringTable<Latin1Buffer, BufferFromStaticDataTranslator<Latin1Character>>(locker, atomStringTable, Latin1Buffer { base.span8(), base.hash() })
-        : addToStringTable<UTF16Buffer, BufferFromStaticDataTranslator<char16_t>>(locker, atomStringTable, UTF16Buffer { base.span16(), base.hash() });
-    if (atomStringTable.size() != sizeBefore)
-        table.holdAtomOfStaticString(atom.get());
-    return atom;
-}
-
-static inline Ref<AtomStringImpl> addStatic(const StringImpl& base)
-{
-    if (SharedAtoms::isInUse()) [[unlikely]]
-        return SharedAtoms::add(const_cast<StringImpl&>(base));
-    AtomStringTableLocker locker;
-    return addStatic(locker, *Thread::currentSingleton().atomStringTable(), base);
+    if (base.is8Bit()) {
+        Latin1Buffer buffer { base.span8(), base.hash() };
+        return addToStringTable<Latin1Buffer, AtomOfStaticStringTranslator<Latin1Character>>(buffer);
+    }
+    UTF16Buffer buffer { base.span16(), base.hash() };
+    return addToStringTable<UTF16Buffer, AtomOfStaticStringTranslator<char16_t>>(buffer);
 }
 
 RefPtr<AtomStringImpl> AtomStringImpl::add(const StaticStringImpl& string)
@@ -578,6 +481,55 @@ RefPtr<AtomStringImpl> AtomStringImpl::add(const StaticStringImpl& string)
     SUPPRESS_UNCOUNTED_ARG return addStatic(static_cast<const StringImpl&>(string));
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+// Finds the atom of the text of a string as the table finds it for a string that it can take: by the hash of the string
+// and by its characters. Where the table has none, the new atom is not the string. It has a copy of the characters, like
+// the atom that Latin1BufferTranslator and UTF16BufferTranslator make of characters.
+struct CopyOfStringTranslator {
+    static unsigned hash(const StringImpl* string)
+    {
+        return string->hash();
+    }
+
+    NODELETE static bool equal(AtomStringTable::StringEntry const& entry, const StringImpl* string)
+    {
+        return WTF::equal(entry.get(), string);
+    }
+
+    static void translate(AtomStringTable::StringEntry* location, const StringImpl* string, unsigned hash)
+    {
+        if (string->is8Bit())
+            Latin1BufferTranslator::translate(location, Latin1Buffer { string->span8(), hash }, hash);
+        else
+            UTF16BufferTranslator::translate(location, UTF16Buffer { string->span16(), hash }, hash);
+    }
+};
+
+// The atom of the text of a string that may not become the atom itself (AtomStringImpl::ownsCharacters()). The string
+// stays as it is.
+static Ref<AtomStringImpl> addCopyOfCharacters(StringImpl& string)
+{
+    return addToStringTable<const StringImpl*, CopyOfStringTranslator>(&string);
+}
+
+static constinit std::atomic<bool> atomsAreShared { false };
+
+void AtomStringImpl::willBeShared()
+{
+    atomsAreShared.store(true, std::memory_order_relaxed);
+}
+
+static ALWAYS_INLINE bool canBecomeAtom(const StringImpl& string)
+{
+    if (atomsAreShared.load(std::memory_order_relaxed) && string.bufferOwnership() == StringImpl::BufferInternal) [[unlikely]] {
+        size_t headerSize = string.is8Bit() ? StringImpl::headerSize<Latin1Character>() : StringImpl::headerSize<char16_t>();
+        auto characters = string.is8Bit() ? std::bit_cast<uintptr_t>(string.span8().data()) : std::bit_cast<uintptr_t>(string.span16().data());
+        return characters == std::bit_cast<uintptr_t>(&string) + headerSize;
+    }
+    return AtomStringImpl::ownsCharacters(string);
+}
+#endif
+
 Ref<AtomStringImpl> AtomStringImpl::addSlowCase(StringImpl& string)
 {
     // This check is necessary for null symbols.
@@ -585,32 +537,22 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(StringImpl& string)
     if (!string.length())
         return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
 
-    if (SharedAtoms::isInUse()) [[unlikely]]
-        return SharedAtoms::add(string);
-
     if (string.isStatic())
         return addStatic(string);
 
     if (string.isSymbol())
         return addSymbol(string);
 
-    ASSERT_WITH_MESSAGE(!string.isAtom(), "AtomStringImpl should not hit the slow case if the string is already an atom.");
-
-    AtomStringTableLocker locker;
 #if USE(BUN_JSC_ADDITIONS)
-    if (auto lookUp = AtomStringTable::readOnlyAtomLookup()) [[unlikely]] {
-        if (AtomStringImpl* atom = findAtomBeforeAdding(lookUp, stringTable(), string))
-            return *atom;
-    }
+    if (!canBecomeAtom(string)) [[unlikely]]
+        return addCopyOfCharacters(string);
+    if (haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findExistingAmongThreads(string, IfAbsent::Add).releaseNonNull();
 #endif
-    auto addResult = stringTable().add(&string);
 
-    if (addResult.isNewEntry) {
-        ASSERT(addResult.iterator->get() == &string);
-        string.setIsAtom(true);
-    }
-
-    return *uncheckedDowncast<AtomStringImpl>(addResult.iterator->get());
+    return atomStringTable().addExisting(string, [](StringImpl& entry) {
+        entry.setIsAtom(true);
+    });
 }
 
 Ref<AtomStringImpl> AtomStringImpl::addSlowCase(Ref<StringImpl>&& string)
@@ -620,119 +562,56 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(Ref<StringImpl>&& string)
     if (!string->length())
         return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
 
-    if (SharedAtoms::isInUse()) [[unlikely]]
-        return SharedAtoms::add(string.get());
-
     if (string->isStatic())
         return addStatic(WTF::move(string));
 
     if (string->isSymbol())
         return addSymbol(WTF::move(string));
 
-    ASSERT_WITH_MESSAGE(!string->isAtom(), "AtomStringImpl should not hit the slow case if the string is already an atom.");
-
-    AtomStringTableLocker locker;
 #if USE(BUN_JSC_ADDITIONS)
-    if (auto lookUp = AtomStringTable::readOnlyAtomLookup()) [[unlikely]] {
-        if (AtomStringImpl* atom = findAtomBeforeAdding(lookUp, stringTable(), string.get()))
-            return *atom;
-    }
+    if (!canBecomeAtom(string.get())) [[unlikely]]
+        return addCopyOfCharacters(string.get());
+    if (haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findExistingAmongThreads(string.get(), IfAbsent::Add).releaseNonNull();
 #endif
-    auto addResult = stringTable().add(string.ptr());
 
-    if (addResult.isNewEntry) {
-        ASSERT(addResult.iterator->get() == string.ptr());
-        string->setIsAtom(true);
-        return uncheckedDowncast<AtomStringImpl>(WTF::move(string));
-    }
-
-    return *uncheckedDowncast<AtomStringImpl>(addResult.iterator->get());
+    return atomStringTable().addExisting(WTF::move(string), [](StringImpl& entry) {
+        entry.setIsAtom(true);
+    });
 }
 
-Ref<AtomStringImpl> AtomStringImpl::addSlowCase(AtomStringTable& stringTable, StringImpl& string)
-{
-    // This check is necessary for null symbols.
-    // Their length is zero, but they are not AtomStringImpl.
-    if (!string.length())
-        return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
-
-    if (SharedAtoms::isShared(stringTable)) [[unlikely]]
-        return SharedAtoms::add(stringTable, string);
-
-    if (string.isStatic()) {
-        AtomStringTableLocker locker;
-        return addStatic(locker, stringTable, string);
-    }
-
-    if (string.isSymbol()) {
-        AtomStringTableLocker locker;
-        return addSymbol(locker, stringTable.table(), string);
-    }
-
-    ASSERT_WITH_MESSAGE(!string.isAtom(), "AtomStringImpl should not hit the slow case if the string is already an atom.");
-
-    AtomStringTableLocker locker;
 #if USE(BUN_JSC_ADDITIONS)
-    if (auto lookUp = AtomStringTable::readOnlyAtomLookup()) [[unlikely]] {
-        if (AtomStringImpl* atom = findAtomBeforeAdding(lookUp, stringTable.table(), string))
-            return *atom;
-    }
-#endif
-    auto addResult = stringTable.table().add(&string);
-
-    if (addResult.isNewEntry) {
-        ASSERT(addResult.iterator->get() == &string);
-        string.setIsAtom(true);
-    }
-
-    return *uncheckedDowncast<AtomStringImpl>(addResult.iterator->get());
-}
-
-void AtomStringImpl::reserveCapacityForCurrentThread(unsigned additionalCount)
+bool AtomStringImpl::hasAtomOfLengthAtLeast(unsigned length)
 {
-    if (SharedAtoms::isInUse()) [[unlikely]]
-        return;
-    AtomStringTableLocker locker;
-    auto& table = stringTable();
-    table.reserveCapacity(table.size() + additionalCount);
+    return atomStringTable().anyLockedTable([&](const AtomStringTable::StringTableImpl& table) {
+        for (auto& atom : table) {
+            if (atom->length() >= length)
+                return true;
+        }
+        return false;
+    });
 }
-
-// When removing a string from the table, we know it's already the one in the table, so no need for a string equality check.
-struct AtomStringTableRemovalHashTranslator {
-    static unsigned hash(const AtomStringImpl* string) { return string->hash(); }
-    NODELETE static bool equal(const AtomStringTable::StringEntry& a, const AtomStringImpl* b) { return a == b; }
-};
+#endif
 
 void AtomStringImpl::remove(AtomStringImpl* string)
 {
     ASSERT(string->isAtom());
-    AtomStringTableLocker locker;
-    auto& atomStringTable = stringTable();
-    auto iterator = atomStringTable.find<AtomStringTableRemovalHashTranslator>(string);
-    bool wasRemoved = atomStringTable.remove(iterator);
-    RELEASE_ASSERT(wasRemoved, "The string being removed is an atom in the string table of an other thread!");
+    atomStringTable().remove(string);
 }
 
 RefPtr<AtomStringImpl> AtomStringImpl::lookUpSlowCase(StringImpl& string)
 {
-    if (SharedAtoms::isInUse() && string.length()) [[unlikely]]
-        return SharedAtoms::find(string, string.hash());
-
-    ASSERT_WITH_MESSAGE(!string.isAtom(), "AtomStringImpl objects should return from the fast case.");
+    // Another thread sharing the string may have atomized it in place since the caller checked, in which case the table
+    // contains the string itself.
 
     if (!string.length())
         return uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
 
-    AtomStringTableLocker locker;
-    auto& atomStringTable = stringTable();
-    auto iterator = atomStringTable.find(&string);
-    if (iterator != atomStringTable.end())
-        return uncheckedDowncast<AtomStringImpl>(iterator->get());
 #if USE(BUN_JSC_ADDITIONS)
-    return lookUpReadOnlyAtom(StringView(string), string.hash());
-#else
-    return nullptr;
+    if (haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findExistingAmongThreads(string, IfAbsent::ReturnNull);
 #endif
+    return atomStringTable().lookUp(string);
 }
 
 RefPtr<AtomStringImpl> AtomStringImpl::add(std::span<const char8_t> characters)
@@ -745,58 +624,74 @@ RefPtr<AtomStringImpl> AtomStringImpl::add(std::span<const char8_t> characters)
     return add(string.releaseImpl());
 }
 
+RefPtr<AtomStringImpl> AtomStringImpl::fromNumber(int number)
+{
+    return numberToStringSigned<RefPtr<AtomStringImpl>>(number);
+}
+
+RefPtr<AtomStringImpl> AtomStringImpl::fromNumber(unsigned number)
+{
+    return numberToStringUnsigned<RefPtr<AtomStringImpl>>(number);
+}
+
+RefPtr<AtomStringImpl> AtomStringImpl::fromNumber(unsigned long number)
+{
+    return numberToStringUnsigned<RefPtr<AtomStringImpl>>(number);
+}
+
+RefPtr<AtomStringImpl> AtomStringImpl::fromNumber(unsigned long long number)
+{
+    return numberToStringUnsigned<RefPtr<AtomStringImpl>>(number);
+}
+
+RefPtr<AtomStringImpl> AtomStringImpl::fromNumber(float number)
+{
+    NumberToStringBuffer buffer;
+    auto span = numberToStringAndSize(number, buffer);
+    return AtomStringImpl::add(byteCast<Latin1Character>(span));
+}
+
+RefPtr<AtomStringImpl> AtomStringImpl::fromNumber(double number)
+{
+    NumberToStringBuffer buffer;
+    auto span = numberToStringAndSize(number, buffer);
+    return AtomStringImpl::add(byteCast<Latin1Character>(span));
+}
+
+RefPtr<AtomStringImpl> AtomStringImpl::fromUTF8(std::span<const char> characters)
+{
+    return add(byteCast<char8_t>(characters));
+}
+
+RefPtr<AtomStringImpl> AtomStringImpl::fromUTF8(const char* characters)
+{
+    return add(byteCast<char8_t>(unsafeSpan(characters)));
+}
+
 RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const Latin1Character> characters)
 {
-    if (SharedAtoms::isInUse()) [[unlikely]]
-        return SharedAtoms::find(characters, Latin1Buffer { characters }.hash);
-
-    AtomStringTableLocker locker;
-    auto& table = stringTable();
-
     Latin1Buffer buffer { characters };
-    auto iterator = table.find<Latin1BufferTranslator>(buffer);
-    if (iterator != table.end())
-        return uncheckedDowncast<AtomStringImpl>(iterator->get());
 #if USE(BUN_JSC_ADDITIONS)
-    return lookUpReadOnlyAtom(buffer.characters, buffer.hash);
-#else
-    return nullptr;
+    if (haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findAmongThreads<Latin1Buffer, Latin1BufferTranslator>(buffer, IfAbsent::ReturnNull);
 #endif
+    return atomStringTable().lookUp<Latin1Buffer, Latin1BufferTranslator>(buffer);
 }
 
 RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const char16_t> characters)
 {
-    if (SharedAtoms::isInUse()) [[unlikely]]
-        return SharedAtoms::find(characters, UTF16Buffer { characters }.hash);
-
-    AtomStringTableLocker locker;
-    auto& table = stringTable();
-
     UTF16Buffer buffer { characters };
-    auto iterator = table.find<UTF16BufferTranslator>(buffer);
-    if (iterator != table.end())
-        return uncheckedDowncast<AtomStringImpl>(iterator->get());
 #if USE(BUN_JSC_ADDITIONS)
-    return lookUpReadOnlyAtom(buffer.characters, buffer.hash);
-#else
-    return nullptr;
+    if (haveSeveralThreadsCreatedVM()) [[unlikely]]
+        return findAmongThreads<UTF16Buffer, UTF16BufferTranslator>(buffer, IfAbsent::ReturnNull);
 #endif
+    return atomStringTable().lookUp<UTF16Buffer, UTF16BufferTranslator>(buffer);
 }
 
 #if ASSERT_ENABLED
 bool AtomStringImpl::isInAtomStringTable(StringImpl* string)
 {
-    if (SharedAtoms::isInUse())
-        return !!SharedAtoms::find(*string, string->hash());
-
-    AtomStringTableLocker locker;
-    if (stringTable().contains(string))
-        return true;
-#if USE(BUN_JSC_ADDITIONS)
-    return lookUpReadOnlyAtom(StringView(*string), string->hash()) == string;
-#else
-    return false;
-#endif
+    return atomStringTable().contains(string);
 }
 #endif
 

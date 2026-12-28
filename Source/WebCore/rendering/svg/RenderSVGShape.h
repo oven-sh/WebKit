@@ -154,8 +154,6 @@ private:
 
     virtual void drawMarkers(PaintInfo&) { }
 
-    void styleWillChange(Style::Difference, const Style::ComputedStyle& newStyle) override;
-
     FloatRect calculateApproximateStrokeBoundingBox() const;
 
 protected:

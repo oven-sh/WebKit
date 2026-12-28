@@ -26,6 +26,8 @@
 #include "config.h"
 #include "GPUPipelineLayoutDescriptor.h"
 
+#if ENABLE(WEBGPU)
+
 #include <wtf/JSONValues.h>
 
 namespace WebCore {
@@ -34,7 +36,10 @@ Ref<JSON::Object> GPUPipelineLayoutDescriptor::toJSON() const
 {
     Ref json = GPUObjectDescriptorBase::toJSON();
     // `GPUBindGroupLayout` is not JSON serializable.
+    json->setInteger("immediateSize"_s, immediateSize);
     return json;
 }
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

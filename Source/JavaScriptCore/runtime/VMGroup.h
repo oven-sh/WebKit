@@ -16,7 +16,6 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/Threading.h>
-#include <wtf/text/AtomStringTable.h>
 
 namespace JSC {
 
@@ -104,8 +103,8 @@ public:
     const std::unique_ptr<OwnLastIndices> ownLastIndices;
     RecentThreadLocals recentThreadLocals;
 
-    // For Symbol.for, by the hash of the key. The registry keeps them alive.
-    std::array<WTF::SymbolImpl*, 64> recentRegisteredSymbols { };
+    // For Symbol.for, by the hash of the key.
+    std::array<RefPtr<WTF::SymbolImpl>, 64> recentRegisteredSymbols;
 
     // The LazyProperty that this thread waits for another to initialize. Under EngineLock::Code.
     uintptr_t* awaitedLazyProperty { nullptr };
@@ -274,7 +273,6 @@ public:
     void beginDestruction();
     void waitForOtherVMsToGetHere();
     void endDestruction(VMGroupMember&);
-    void keepAtomStringTable(std::unique_ptr<AtomStringTable>&&);
 
 private:
     friend class BlockingScope;
@@ -342,8 +340,6 @@ private:
 
     VM& m_rootVM;
     const std::unique_ptr<ThreadScheduler> m_scheduler;
-    AtomStringTable* m_sharedAtomStringTable { nullptr };
-    std::unique_ptr<AtomStringTable> m_ownedAtomStringTable;
     bool m_hasThreads { false };
     bool m_isBeingDestroyed { false };
 

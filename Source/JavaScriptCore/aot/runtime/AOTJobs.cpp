@@ -154,7 +154,7 @@ static JSValue tryGetThenQuickly(VM& vm, JSObject* object)
 {
     if (threadsEnabled()) [[unlikely]]
         return { };
-    const Identifier& name = vm.propertyNames->then;
+    const Identifier& name = Identifiers::thenAtom();
     JSObject* holder = object;
     while (true) {
         if (PropertyWalk::isCompiledObject(holder)) {
@@ -199,7 +199,7 @@ static void resumeWhenOtherObjectSettles(JSGlobalObject* globalObject, VM& vm, J
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         then = tryGetThenQuickly(vm, object);
         if (!then)
-            then = object->get(globalObject, vm.propertyNames->then);
+            then = object->get(globalObject, Identifiers::thenAtom());
         if (scope.exception()) [[unlikely]] {
             JSValue error = scope.exception()->value();
             if (scope.clearExceptionExceptTermination())
@@ -1501,7 +1501,7 @@ static bool findsReturnOfEngine(JSGlobalObject* realm, JSObject* prototype)
     VM& vm = realm->vm();
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     PropertySlot slot(prototype, PropertySlot::InternalMethodType::VMInquiry, &vm);
-    bool isFound = prototype->getPropertySlot(realm, vm.propertyNames->returnKeyword, slot);
+    bool isFound = prototype->getPropertySlot(realm, Identifiers::returnAtom(), slot);
     scope.assertNoException();
     return isFound && !slot.isTaintedByOpaqueObject() && slot.slotBase() == realm->generatorPrototype();
 }

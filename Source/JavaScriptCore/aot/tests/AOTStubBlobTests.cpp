@@ -270,8 +270,6 @@ static void testNoLoopWaitsForStoreExclusive()
         AOT_TEST_CHECK(numberOfLoopsAroundStoreExclusive(options));
         options.targetFeatures = CPUFeatureSet().with(CPUFeature::LSE);
         AOT_TEST_CHECK(!numberOfLoopsAroundStoreExclusive(options));
-        options.isPositionIndependent = true;
-        AOT_TEST_CHECK(!numberOfLoopsAroundStoreExclusive(options));
     }
 }
 #endif

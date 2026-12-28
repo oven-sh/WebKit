@@ -52,18 +52,17 @@ bool GenericArgumentsImpl<Type>::getOwnPropertySlot(JSObject* object, JSGlobalOb
 {
     SharedCellLocker threadLocker { object };
     Type* thisObject = uncheckedDowncast<Type>(object);
-    VM& vm = globalObject->vm();
 
     if (!thisObject->overrodeThings()) {
-        if (ident == vm.propertyNames->length) {
+        if (ident == Identifiers::lengthAtom()) {
             slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::DontEnum), jsNumber(thisObject->internalLength()));
             return true;
         }
-        if (ident == vm.propertyNames->callee) {
+        if (ident == Identifiers::calleeAtom()) {
             slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::DontEnum), thisObject->callee());
             return true;
         }
-        if (ident == vm.propertyNames->iteratorSymbol) {
+        if (ident == Identifiers::iteratorSymbol()) {
             slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::DontEnum), thisObject->realm()->arrayProtoValuesFunction());
             return true;
         }
@@ -114,9 +113,9 @@ void GenericArgumentsImpl<Type>::getOwnPropertyNames(JSObject* object, JSGlobalO
     }
 
     if (mode == DontEnumPropertiesMode::Include && !thisObject->overrodeThings()) {
-        array.add(vm.propertyNames->length);
-        array.add(vm.propertyNames->callee);
-        array.add(vm.propertyNames->iteratorSymbol);
+        array.add(Identifiers::lengthAtom());
+        array.add(Identifiers::calleeAtom());
+        array.add(Identifiers::iteratorSymbol());
     }
     thisObject->getOwnNonIndexPropertyNames(globalObject, array, mode);
 }
@@ -130,9 +129,9 @@ bool GenericArgumentsImpl<Type>::put(JSCell* cell, JSGlobalObject* globalObject,
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (!thisObject->overrodeThings()
-        && (ident == vm.propertyNames->length
-            || ident == vm.propertyNames->callee
-            || ident == vm.propertyNames->iteratorSymbol)) {
+        && (ident == Identifiers::lengthAtom()
+            || ident == Identifiers::calleeAtom()
+            || ident == Identifiers::iteratorSymbol())) {
         thisObject->overrideThingsIfNecessary(globalObject);
         RETURN_IF_EXCEPTION(scope, false);
         PutPropertySlot dummy = slot; // This put is not cacheable, so we shadow the slot that was given to us.
@@ -177,9 +176,9 @@ bool GenericArgumentsImpl<Type>::deleteProperty(JSCell* cell, JSGlobalObject* gl
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (!thisObject->overrodeThings()
-        && (ident == vm.propertyNames->length
-            || ident == vm.propertyNames->callee
-            || ident == vm.propertyNames->iteratorSymbol)) {
+        && (ident == Identifiers::lengthAtom()
+            || ident == Identifiers::calleeAtom()
+            || ident == Identifiers::iteratorSymbol())) {
         thisObject->overrideThings(globalObject);
         RETURN_IF_EXCEPTION(scope, false);
     }
@@ -230,9 +229,9 @@ bool GenericArgumentsImpl<Type>::defineOwnProperty(JSObject* object, JSGlobalObj
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (ident == vm.propertyNames->length
-        || ident == vm.propertyNames->callee
-        || ident == vm.propertyNames->iteratorSymbol) {
+    if (ident == Identifiers::lengthAtom()
+        || ident == Identifiers::calleeAtom()
+        || ident == Identifiers::iteratorSymbol()) {
         thisObject->overrideThingsIfNecessary(globalObject);
         RETURN_IF_EXCEPTION(scope, false);
     } else if (std::optional<uint32_t> optionalIndex = parseIndex(ident)) {

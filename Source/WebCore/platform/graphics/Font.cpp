@@ -36,12 +36,9 @@
 #include <pal/spi/cf/CoreTextSPI.h>
 #endif
 
-#include "CachedFont.h"
 #include "FontCache.h"
-#include "FontCascade.h"
-#include "FontCustomPlatformData.h"
+#include "GlyphBuffer.h"
 #include "GlyphPage.h"
-#include "SharedBuffer.h"
 
 #include <wtf/MathExtras.h>
 #include <wtf/NeverDestroyed.h>
@@ -49,6 +46,7 @@
 #include <wtf/text/AtomStringHash.h>
 #include <wtf/text/CharacterProperties.h>
 #include <wtf/text/TextStream.h>
+#include <wtf/unicode/CharacterNames.h>
 
 #if ENABLE(OPENTYPE_VERTICAL)
 #include "OpenTypeVerticalData.h"
@@ -71,17 +69,6 @@ DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(Font);
 Ref<Font> Font::create(const FontPlatformData& platformData, Origin origin, IsInterstitial interstitial, Visibility visibility, IsOrientationFallback orientationFallback, IsSmallCapsFace smallCapsFace, std::optional<RenderingResourceIdentifier> identifier)
 {
     return adoptRef(*new Font(platformData, origin, interstitial, visibility, orientationFallback, smallCapsFace, identifier));
-}
-
-Ref<Font> Font::create(Ref<SharedBuffer>&& fontFaceData, Font::Origin origin, float fontSize, bool, bool, DownloadableBinaryFontTrustedTypes trustedType)
-{
-    bool wrapping;
-    auto customFontData = CachedFont::createCustomFontData(fontFaceData.get(), { }, wrapping, trustedType);
-    FontDescription description;
-    description.setUsedSize(fontSize);
-    // FIXME: Why doesn't this pass in any meaningful data for the last few arguments?
-    auto platformData = CachedFont::platformDataFromCustomData(*customFontData, description, { });
-    return Font::create(WTF::move(platformData), origin);
 }
 
 Ref<Font> Font::create(FontInternalAttributes&& attributes, FontPlatformData&& platformData)
@@ -162,14 +149,12 @@ void Font::platformGlyphInit()
 
     // Use the width of the CJK water ideogram (U+6C34) as the
     // approximated width of ideograms in the font, as mentioned in
-    // https://www.w3.org/TR/css-values-4/#ic. This is currently only used
-    // to support the ic unit. If the width is not available, falls back to
-    // 1em as specified.
-    if (RefPtr page = glyphPage(GlyphPage::pageNumberForCodePoint(cjkWater))) {
-        auto glyph = page->glyphDataForCharacter(cjkWater).glyph;
-        m_fontMetrics.setIdeogramWidth(widthForGlyph(glyph));
-    } else
-        m_fontMetrics.setIdeogramWidth(platformData().size());
+    // https://www.w3.org/TR/css-values-4/#ic.
+    Glyph ideogramGlyph = 0;
+    if (RefPtr page = glyphPage(GlyphPage::pageNumberForCodePoint(cjkWater)))
+        ideogramGlyph = page->glyphDataForCharacter(cjkWater).glyph;
+    if (ideogramGlyph)
+        m_fontMetrics.setIdeogramWidth(widthForGlyph(ideogramGlyph));
 
     m_spaceWidth = widthForGlyph(m_spaceGlyph);
     auto amountToAdjustLineGap = std::min(m_fontMetrics.lineGap(), 0.0f);
@@ -566,6 +551,11 @@ RefPtr<Font> Font::createHalfWidthFont() const
 }
 
 #if !USE(CORE_TEXT)
+bool Font::canApplyTransforms(const FontTransformsRequest& request) const
+{
+    return !request.enableKerning && !request.requiresShaping && !request.synthesizesSmallCaps && !request.emojiPresentation;
+}
+
 GlyphBufferAdvance Font::applyTransforms(GlyphBuffer&, unsigned, unsigned, bool, bool, const AtomString&, StringView, TextDirection) const
 {
     return makeGlyphBufferAdvance();
@@ -659,10 +649,8 @@ ColorGlyphType Font::colorGlyphType(Glyph glyph) const
 
     return WTF::switchOn(m_emojiType, [](NoEmojiGlyphs) {
         return ColorGlyphType::Outline;
-#if USE(SKIA)
     }, [](AllEmojiGlyphs) {
         return ColorGlyphType::Color;
-#endif
     }, [glyph](const SomeEmojiGlyphs& someEmojiGlyphs) {
         return someEmojiGlyphs.colorGlyphs.get(glyph) ? ColorGlyphType::Color : ColorGlyphType::Outline;
     });

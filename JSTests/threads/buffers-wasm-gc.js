@@ -18,3 +18,21 @@ inParallel(4, thread => {
 });
 fullGC();
 shouldBe(instantiate().sum(state.head), 20101);
+
+// A string has only characters that the array has had.
+{
+    const module = new WebAssembly.Module(wasmBytes.characters, { builtins: ["js-string"] });
+    const [narrow, wide, length] = [0x61, 0x162, 2000];
+    const array = new WebAssembly.Instance(module, { }).exports.make(narrow, length);
+    inParallel(2, thread => {
+        const { setFirst, read } = new WebAssembly.Instance(module, { }).exports;
+        for (let i = 0; i < (thread ? 100000 : 5000); ++i) {
+            if (thread) {
+                setFirst(array, i & 1 ? narrow : wide);
+                continue;
+            }
+            const first = read(array, 0, length).charCodeAt(0);
+            assert(first === narrow || first === wide, `got ${first}`);
+        }
+    });
+}

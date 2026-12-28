@@ -62,18 +62,13 @@ struct TimeZoneLRUCachePolicy {
 static RefPtr<TimeZoneCacheEntry> timeZoneCacheEntry(const TimeZone& timeZone)
 {
     using Cache = TinyLRUCache<TimeZone, RefPtr<TimeZoneCacheEntry>, 16, TimeZoneLRUCachePolicy>;
-    static Lock cacheLock;
-    static LazyNeverDestroyed<Cache> cache;
     // An entry is used under its lock, so threads that share one take turns.
-    static LazyNeverDestroyed<ThreadSpecific<Cache>> cacheOfThread;
-    static std::once_flag onceFlag;
-    std::call_once(onceFlag, [] {
-        cache.construct();
-        if (threadsEnabled())
-            cacheOfThread.construct();
-    });
-    if (threadsEnabled()) [[unlikely]]
+    if (threadsEnabled()) [[unlikely]] {
+        static NeverDestroyed<ThreadSpecific<Cache>> cacheOfThread;
         return cacheOfThread.get()->get(timeZone);
+    }
+    static Lock cacheLock;
+    static NeverDestroyed<Cache> cache;
     Locker locker { cacheLock };
     return cache.get().get(timeZone);
 }

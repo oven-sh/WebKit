@@ -236,11 +236,11 @@ void installGeneratorMethodsForCompiledGenerators(JSGlobalObject* realm)
         JSFunction* method = JSFunction::create(vm, realm, length, name.string(), function, ImplementationVisibility::Public);
         prototype->putDirect(vm, name, method, static_cast<unsigned>(PropertyAttribute::DontEnum));
     };
-    install(realm->generatorPrototype(), vm.propertyNames->next, 1, generatorNextOfEitherKind);
-    install(realm->generatorPrototype(), vm.propertyNames->returnKeyword, 1, generatorReturnOfEitherKind);
-    install(realm->generatorPrototype(), vm.propertyNames->throwKeyword, 1, generatorThrowOfEitherKind);
-    install(realm->iteratorHelperPrototype(), vm.propertyNames->next, 0, iteratorHelperNextOfEitherKind);
-    install(realm->iteratorHelperPrototype(), vm.propertyNames->returnKeyword, 0, iteratorHelperReturnOfEitherKind);
+    install(realm->generatorPrototype(), Identifiers::nextAtom(), 1, generatorNextOfEitherKind);
+    install(realm->generatorPrototype(), Identifiers::returnAtom(), 1, generatorReturnOfEitherKind);
+    install(realm->generatorPrototype(), Identifiers::throwAtom(), 1, generatorThrowOfEitherKind);
+    install(realm->iteratorHelperPrototype(), Identifiers::nextAtom(), 0, iteratorHelperNextOfEitherKind);
+    install(realm->iteratorHelperPrototype(), Identifiers::returnAtom(), 0, iteratorHelperReturnOfEitherKind);
 }
 
 // Asked by the return() of an iterator helper, which goes on to end the generator and close its source. With threads the

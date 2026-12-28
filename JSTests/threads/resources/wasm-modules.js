@@ -18,6 +18,15 @@ var wasmBytes = {
     //   (func (export "catches") (result i32)
     //     (try (result i32) (do (call $callback) (i32.const 0)) (catch_all (i32.const 1)))))
     catcher: Uint8Array.fromBase64("AGFzbQEAAAABCAJgAABgAAF/AhABA2VudghjYWxsYmFjawAAAwIBAQcLAQdjYXRjaGVzAAEKDgEMAAZ/EABBABlBAQsL"),
+    // (module (func $recurse (export "recurse") (call $recurse)))
+    endless: Uint8Array.fromBase64("AGFzbQEAAAABBAFgAAADAgEABwsBB3JlY3Vyc2UAAAoGAQQAEAAL"),
+    // (module
+    //   (type $a (array (mut i16)))
+    //   (import "wasm:js-string" "fromCharCodeArray" (func $read (param (ref null $a) i32 i32) (result (ref extern))))
+    //   (func (export "make") (param i32 i32) (result (ref null $a)) (array.new $a (local.get 0) (local.get 1)))
+    //   (func (export "setFirst") (param (ref null $a) i32) (array.set $a (local.get 0) (i32.const 0) (local.get 1)))
+    //   (func (export "read") (param (ref null $a) i32 i32) (result (ref extern)) (call $read (local.get 0) (local.get 1) (local.get 2))))
+    characters: Uint8Array.fromBase64("AGFzbQEAAAABGgRedwFgA2MAf38BZG9gAn9/AWMAYAJjAH8AAiQBDndhc206anMtc3RyaW5nEWZyb21DaGFyQ29kZUFycmF5AAEDBAMCAwEHGgMEbWFrZQABCHNldEZpcnN0AAIEcmVhZAADCiIDCQAgACAB+wYACwsAIABBACAB+w4ACwoAIAAgASACEAAL"),
     // (module (import "env" "table" (table 1 funcref)) (import "env" "memory" (memory 1)))
     importer: Uint8Array.fromBase64("AGFzbQEAAAACnYCAgAACA2VudgV0YWJsZQFwAAEDZW52Bm1lbW9yeQIAAQ=="),
     // (module

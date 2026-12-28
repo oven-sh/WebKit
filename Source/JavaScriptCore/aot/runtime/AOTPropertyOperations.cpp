@@ -71,7 +71,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetById, EncodedJSValue, (Instance* instanc
         throwException(globalObject, scope, createNotAnObjectError(globalObject, value, identifierAt(instance, name)));
         OPERATION_RETURN(scope, encodedJSValue());
     }
-    if (value.isCell() && value.asCell()->type() == StringObjectType && identifierAt(instance, name) == vm.propertyNames->length)
+    if (value.isCell() && value.asCell()->type() == StringObjectType && identifierAt(instance, name) == Identifiers::lengthAtom())
         OPERATION_RETURN(scope, JSValue::encode(jsNumber(uncheckedDowncast<StringObject>(value.asCell())->internalValue()->length())));
     LookByName look(vm, value, identifierAt(instance, name).impl());
     OPERATION_RETURN(scope, JSValue::encode(getWithoutCaches(instance, value, identifierAt(instance, name))));
@@ -274,7 +274,7 @@ static size_t deleteFromValue(JSGlobalObject* globalObject, JSValue base, const 
     if (auto longKeyName = name ? std::nullopt : findNameEqualToLongString(object, key, false)) [[unlikely]] {
         if (!*longKeyName)
             return 1;
-        nameOfKey = Identifier::fromUid(vm, *longKeyName);
+        nameOfKey = Identifier::fromUid(vm, longKeyName->get());
     } else if (!name) {
         nameOfKey = key.toPropertyKey(globalObject);
         RETURN_IF_EXCEPTION(scope, 0);
@@ -464,7 +464,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTScopeHasBinding, size_t, (Instance* instanc
     OPERATION_RETURN_IF_EXCEPTION(scope, false);
     if (!hasBinding)
         OPERATION_RETURN(scope, false);
-    JSValue unscopables = object->get(globalObject, vm.propertyNames->unscopablesSymbol);
+    JSValue unscopables = object->get(globalObject, Identifiers::unscopablesSymbol());
     OPERATION_RETURN_IF_EXCEPTION(scope, false);
     if (!unscopables.isObject())
         OPERATION_RETURN(scope, true);

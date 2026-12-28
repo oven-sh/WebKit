@@ -99,7 +99,7 @@ NEVER_INLINE bool LiteralParser<CharType, reviverMode>::tryJSONPParse(Vector<JSO
         // Unguarded next to start off the lexer
         Identifier name = Identifier::fromString(vm, m_lexer.currentToken()->identifier());
         JSONPPathEntry entry;
-        if (name == vm.propertyNames->varKeyword) {
+        if (name == Identifiers::varAtom()) {
             if (m_lexer.nextOutOfLine() != TokIdentifier)
                 return false;
             entry.m_type = JSONPPathEntryTypeDeclareVar;
@@ -229,7 +229,7 @@ ALWAYS_INLINE JSString* LiteralParser<CharType, reviverMode>::tryMakeJSString(VM
     if constexpr (Lexer::isUTF8) {
         if (token->stringOrIdentifierLength > JSONCache::maxLongStringLength) [[unlikely]] {
             if (String string = m_lexer.takeStringOfCurrentToken(); !string.isNull())
-                return jsNontrivialString(vm, WTF::move(string));
+                return jsNontrivialString(vm, string.releaseImpl());
         }
     }
     bool isSourceText = m_lexer.currentStringIsSourceText();
@@ -2356,7 +2356,7 @@ JSValue LiteralParser<CharType, reviverMode>::parseRecursively(VM& vm, uint8_t* 
                         && equalIdentifier(transition->transitionPropertyName(), m_lexer.currentToken())) {
                         if constexpr (parserMode == StrictJSON)
                             return existingProperty(transition, transition->transitionOffset());
-                        else if (transition->transitionPropertyName() != vm.propertyNames->underscoreProto && m_visitedUnderscoreProto.isEmpty())
+                        else if (transition->transitionPropertyName() != Identifiers::underscoreProtoAtom() && m_visitedUnderscoreProto.isEmpty())
                             return existingProperty(transition, transition->transitionOffset());
                     }
                 } else if (!originalStructure->isDictionary()) {
@@ -2405,7 +2405,7 @@ JSValue LiteralParser<CharType, reviverMode>::parseRecursively(VM& vm, uint8_t* 
                                     jsonCache.addPrefixedName(originalStructure, newStructure, offset);
                                 }
                                 return existingProperty(newStructure, offset);
-                            } else if (newStructure->transitionPropertyName() != vm.propertyNames->underscoreProto && m_visitedUnderscoreProto.isEmpty())
+                            } else if (newStructure->transitionPropertyName() != Identifiers::underscoreProtoAtom() && m_visitedUnderscoreProto.isEmpty())
                                 return existingProperty(newStructure, offset);
                         }
                         return Identifier::fromString(vm, ident);
@@ -2445,7 +2445,7 @@ JSValue LiteralParser<CharType, reviverMode>::parseRecursively(VM& vm, uint8_t* 
             } else {
                 ASSERT(std::holds_alternative<Identifier>(property));
                 auto& ident = std::get<Identifier>(property);
-                if (parserMode != StrictJSON && ident == vm.propertyNames->underscoreProto) [[unlikely]] {
+                if (parserMode != StrictJSON && ident == Identifiers::underscoreProtoAtom()) [[unlikely]] {
                     if (!m_visitedUnderscoreProto.add(object).isNewEntry) [[unlikely]] {
                         m_parseErrorMessage = "Attempted to redefine __proto__ property"_s;
                         return { };
@@ -2706,7 +2706,7 @@ JSValue LiteralParser<CharType, reviverMode>::parse(VM& vm, ParserState initialS
                     if (!primitive) [[unlikely]]
                         RELEASE_AND_RETURN(scope, { });
 
-                    if (m_mode != StrictJSON && ident == vm.propertyNames->underscoreProto) [[unlikely]] {
+                    if (m_mode != StrictJSON && ident == Identifiers::underscoreProtoAtom()) [[unlikely]] {
                         ASSERT(!sourceRanges);
                         if (!m_visitedUnderscoreProto.add(object).isNewEntry) [[unlikely]] {
                             m_parseErrorMessage = "Attempted to redefine __proto__ property"_s;
@@ -2794,7 +2794,7 @@ JSValue LiteralParser<CharType, reviverMode>::parse(VM& vm, ParserState initialS
         {
             JSObject* object = asObject(m_objectStack.last());
             Identifier ident = m_identifierStack.takeLast();
-            if (m_mode != StrictJSON && ident == vm.propertyNames->underscoreProto) [[unlikely]] {
+            if (m_mode != StrictJSON && ident == Identifiers::underscoreProtoAtom()) [[unlikely]] {
                 ASSERT(!sourceRanges);
                 if (!m_visitedUnderscoreProto.add(object).isNewEntry) [[unlikely]] {
                     m_parseErrorMessage = "Attempted to redefine __proto__ property"_s;

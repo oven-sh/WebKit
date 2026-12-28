@@ -65,9 +65,9 @@ void ArrayIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject
     ASSERT(inherits(info()));
     // A compiled image has its own code for the built-in, which only the realms that run the program get.
     if (threadsEnabled() && !hasCompiledBuiltins(globalObject)) [[unlikely]]
-        JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->next, arrayIteratorProtoFuncNextWithThreads, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public);
+        JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::nextAtom(), arrayIteratorProtoFuncNextWithThreads, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public);
     else
-        JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->next, arrayIteratorPrototypeNextCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
+        JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(Identifiers::nextAtom(), arrayIteratorPrototypeNextCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }
 

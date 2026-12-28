@@ -83,6 +83,7 @@ class GCDeferralContext;
 class EdenGCActivityCallback;
 class FastMallocAlignedMemoryAllocator;
 class FullGCActivityCallback;
+class FunctionExecutable;
 class GCActivityCallback;
 class GCAwareJITStubRoutine;
 class GigacageAlignedMemoryAllocator;
@@ -111,6 +112,7 @@ class StopIfNecessaryTimer;
 class StoredCellLog;
 class StructureAlignedMemoryAllocator;
 class SweepingScope;
+class SymbolTable;
 class VM;
 class WeakGCHashTable;
 struct CurrentThreadState;
@@ -390,6 +392,7 @@ public:
 
     Heap(VM&, HeapType);
     ~Heap();
+    HeapType heapType() const { return m_heapType; }
     void shutDown();
     void releaseDelayedReleasedObjects();
 
@@ -422,7 +425,7 @@ public:
     JS_EXPORT_PRIVATE void setGarbageCollectionTimerEnabled(bool);
     JS_EXPORT_PRIVATE void scheduleOpportunisticFullCollection();
 
-    IncrementalSweeper& sweeper() { return m_sweeper.get(); }
+    IncrementalSweeper& sweeper() LIFETIME_BOUND { return m_sweeper.get(); }
 
     void addObserver(HeapObserver* observer) { m_observers.append(observer); }
     void removeObserver(HeapObserver* observer) { m_observers.removeFirst(observer); }
@@ -672,7 +675,10 @@ public:
     // sweep running finalizeDeadHandles() off the mutator must finish before the next collection
     // reaps. clearConcurrently() must run on a GC aware thread, one that stop-the-world pauses
     // halt, so it never runs while the world is stopped, which is when marking and reaping walk the
-    // weak blocks. Never hold it across a finalizer, since clearing a handle may take it.
+    // weak blocks. The marking helpers may still clear() with the world stopped, between the end of
+    // marking and the conductor's reaping, when nothing walks the weak blocks; this lock serializes
+    // the block releases those clears trigger.
+    // Never hold it across a finalizer, since clearing a handle may take it.
     Lock& weakBlockLock() WTF_RETURNS_LOCK(m_weakBlockLock) { return m_weakBlockLock; }
 
 #if ENABLE(RESOURCE_USAGE)
@@ -778,7 +784,7 @@ public:
     
     uint64_t mutatorExecutionVersion() const { return m_mutatorExecutionVersion; }
 
-    
+
     JS_EXPORT_PRIVATE void addMarkingConstraint(std::unique_ptr<MarkingConstraint>);
     
     HeapVerifier* verifier() const LIFETIME_BOUND { return m_verifier.get(); }
@@ -931,13 +937,16 @@ private:
     void willEndMarkingInGroup() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void endMarking() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void verifyHeapAfterMarking() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void reconcileCodeBlockOwnDataInParallel() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void reconcileWeakReferencesInParallel() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void destroyRetainedStringsInParallel() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void sweepArrayBuffersInParallel() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void pruneDeadReferences() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void prepareForAllocation() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 
     void cancelDeferredWorkIfNeeded() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void reapWeakHandles() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void reconcileWeakGCHashTables() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
-    void sweepArrayBuffers() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     bool addReferenceWithThreads(JSCell*, ArrayBuffer*);
     size_t firstArrayBufferWithDataToMark() const { return m_collectionScope == CollectionScope::Eden ? m_numberOfOldArrayBuffersWithDataInHeap : 0; }
     void snapshotUnswept() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
@@ -1079,7 +1088,7 @@ private:
     ProtectCountSet m_protectedValues;
     HashSet<MarkedVectorBase*> m_markListSet;
 
-    std::unique_ptr<MachineThreads> m_machineThreads;
+    const std::unique_ptr<MachineThreads> m_machineThreads;
     
     // The Collector this heap owns, which collects only this heap. Null with useGlobalGC.
     const std::unique_ptr<Collector> m_localCollector;
@@ -1090,7 +1099,7 @@ private:
     std::unique_ptr<StoredCellLog> m_storedCellLog;
     
     StrongSet m_strongSet;
-    std::unique_ptr<CodeBlockSet> m_codeBlocks;
+    const std::unique_ptr<CodeBlockSet> m_codeBlocks;
     std::unique_ptr<JITStubRoutineSet> m_jitStubRoutines;
     CFinalizerOwner m_cFinalizerOwner;
     LambdaFinalizerOwner m_lambdaFinalizerOwner;
@@ -1210,6 +1219,10 @@ private:
 
     uint64_t m_mutatorExecutionVersion { 0 };
 
+    Lock m_cellsWithDeadWeakReferencesLock;
+    Vector<FunctionExecutable*> m_functionExecutablesWithDeadWeakReferences WTF_GUARDED_BY_LOCK(m_cellsWithDeadWeakReferencesLock);
+    Vector<SymbolTable*> m_symbolTablesWithDeadWeakReferences WTF_GUARDED_BY_LOCK(m_cellsWithDeadWeakReferencesLock);
+
     MonotonicTime m_lastGCEndTime;
     MonotonicTime m_currentGCStartTime;
     MonotonicTime m_lastFullGCEndTime;
@@ -1308,7 +1321,7 @@ public:
     // constant somewhere.
     // FIXME: Maybe it would be better if everyone abstracted this?
     // https://bugs.webkit.org/show_bug.cgi?id=175248
-    ALWAYS_INLINE CompleteSubspace& gigacageAuxiliarySpace(Gigacage::Kind kind)
+    ALWAYS_INLINE CompleteSubspace& gigacageAuxiliarySpace(Gigacage::Kind kind) LIFETIME_BOUND
     {
         switch (kind) {
         case Gigacage::Primitive:

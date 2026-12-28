@@ -634,7 +634,6 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
 
 NEVER_INLINE void ThreadCarrierPool::runNativeThread(ThreadCarrier& carrier, const ScopedLambda<void(VM&, JSGlobalObject*)>& didCreateVM)
 {
-    AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_group.rootVM().atomStringTable());
     RefPtr<VM> protectedVM = VM::createForThread(m_group);
     VM& vm = *protectedVM;
     VMGroupMember& member = *vm.groupMember();
@@ -692,7 +691,6 @@ NEVER_INLINE void ThreadCarrierPool::runNativeThread(ThreadCarrier& carrier, con
         JSLockHolder apiLocker(vm);
         protectedVM = nullptr;
     }
-    Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
 }
 
 uint64_t ThreadCarrierPool::numberOfLiveThreads() const

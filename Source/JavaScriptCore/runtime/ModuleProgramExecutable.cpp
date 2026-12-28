@@ -162,18 +162,18 @@ bool ModuleProgramExecutable::ImportedBinding::operator==(const ImportedBinding&
     return exporterSource->hash() == other.exporterSource->hash() && exporterSource->source() == other.exporterSource->source();
 }
 
-FunctionExecutable* ModuleProgramExecutable::functionDeclaration(VM& vm, unsigned index)
+FunctionExecutable* ModuleProgramExecutable::functionDeclaration(VM& vm, JSGlobalObject* globalObject, unsigned index)
 {
     EngineLocker codeLocker { EngineLock::Code };
     if (FunctionExecutable* executable = m_functionDeclarations[index].get())
         return executable;
-    return linkFunctionDeclaration(vm, index, unlinkedCodeBlock()->functionDecl(index));
+    return linkFunctionDeclaration(vm, globalObject, index, unlinkedCodeBlock()->functionDecl(index));
 }
 
-FunctionExecutable* ModuleProgramExecutable::linkFunctionDeclaration(VM& vm, unsigned index, UnlinkedFunctionExecutable* unlinkedExecutable)
+FunctionExecutable* ModuleProgramExecutable::linkFunctionDeclaration(VM& vm, JSGlobalObject* globalObject, unsigned index, UnlinkedFunctionExecutable* unlinkedExecutable)
 {
     ASSERT(!linkedFunctionDeclaration(index));
-    FunctionExecutable* executable = unlinkedExecutable->link(vm, this, source());
+    FunctionExecutable* executable = unlinkedExecutable->link(vm, this, source(), globalObject);
     if (index < m_functionDeclarations.size()) {
         Locker locker { cellLock() };
         m_functionDeclarations[index].set(vm, this, executable);
@@ -193,7 +193,7 @@ ModuleProgramExecutable* ModuleProgramExecutable::tryCreate(JSGlobalObject* glob
     return executable;
 }
 
-FunctionExecutable* ModuleProgramExecutable::functionExpression(VM& vm, unsigned index, unsigned numberOfFunctionExpressions, UnlinkedFunctionExecutable* unlinkedExecutable)
+FunctionExecutable* ModuleProgramExecutable::functionExpression(VM& vm, JSGlobalObject* globalObject, unsigned index, unsigned numberOfFunctionExpressions, UnlinkedFunctionExecutable* unlinkedExecutable)
 {
     EngineLocker codeLocker { EngineLock::Code };
     if (m_functionExpressions.size() != numberOfFunctionExpressions) {
@@ -204,7 +204,7 @@ FunctionExecutable* ModuleProgramExecutable::functionExpression(VM& vm, unsigned
     }
     if (FunctionExecutable* executable = m_functionExpressions[index].get())
         return executable;
-    FunctionExecutable* executable = unlinkedExecutable->link(vm, this, source());
+    FunctionExecutable* executable = unlinkedExecutable->link(vm, this, source(), globalObject);
     m_functionExpressions[index].set(vm, this, executable);
     return executable;
 }

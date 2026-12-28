@@ -332,6 +332,11 @@ void RemoteScrollingCoordinatorProxy::applyScrollingTreeLayerPositionsAfterCommi
     m_scrollingTree->applyLayerPositions();
 }
 
+Lock& RemoteScrollingCoordinatorProxy::scrollingTreeLock() const
+{
+    return m_scrollingTree->treeLock();
+}
+
 void RemoteScrollingCoordinatorProxy::currentSnapPointIndicesDidChange(WebCore::ScrollingNodeID nodeID, std::optional<unsigned> horizontal, std::optional<unsigned> vertical)
 {
     protect(webPageProxy())->sendToProcessContainingFrame(m_scrollingTree->frameIDForScrollingNodeID(nodeID), Messages::RemoteScrollingCoordinator::CurrentSnapPointIndicesChangedForNode(nodeID, horizontal, vertical));
@@ -660,9 +665,15 @@ void RemoteScrollingCoordinatorProxy::scrollingTreeNodeScrollbarVisibilityDidCha
 
 void RemoteScrollingCoordinatorProxy::requestFullScrollingTreeCommitForFrame(WebCore::FrameIdentifier frameID)
 {
-    ASSERT(!m_framesAwaitingFullScrollingTreeCommit.contains(frameID));
-    m_framesAwaitingFullScrollingTreeCommit.add(frameID);
+    // A frame can have both an attached subtree and a queued one dropped for the same process.
+    if (!m_framesAwaitingFullScrollingTreeCommit.add(frameID).isNewEntry)
+        return;
     protect(webPageProxy())->sendToProcessContainingFrame(frameID, Messages::RemoteScrollingCoordinator::RequestFullScrollingTreeCommit(frameID));
+}
+
+void RemoteScrollingCoordinatorProxy::removeHostedSubtreesFromProcess(WebCore::ProcessIdentifier processIdentifier)
+{
+    m_scrollingTree->removeHostedSubtreesFromProcess(processIdentifier);
 }
 
 void RemoteScrollingCoordinatorProxy::scrollingTreeNodeScrollbarMinimumThumbLengthDidChange(WebCore::ScrollingNodeID nodeID, ScrollbarOrientation orientation, int minimumThumbLength)

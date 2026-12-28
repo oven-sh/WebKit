@@ -51,7 +51,7 @@ ALWAYS_INLINE bool JSSet::isIteratorProtocolFastAndNonObservable()
         return false;
 
     SharedCellLocker threadLocker { this };
-    if (getDirectOffset(vm, vm.propertyNames->iteratorSymbol) != invalidOffset)
+    if (getDirectOffset(vm, Identifiers::iteratorSymbol()) != invalidOffset)
         return false;
 
     return true;

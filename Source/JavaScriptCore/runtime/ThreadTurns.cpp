@@ -402,7 +402,7 @@ COLD void DeferredErrors::watchOnItsWay(JSPromise* promise)
         if (m_onTheirWay.size() >= 4 || m_numberOfWarningsLeft.load() <= 0 || promise->status() != JSPromise::Status::Rejected)
             return;
     }
-    String text = ThreadScheduler::describeError(promise->realm(), promise->result(), { }).isolatedCopy();
+    String text = ThreadScheduler::describeError(promise->realm(), promise->result(), { });
     Locker locker { m_lock };
     m_onTheirWay.add(promise, std::pair { WTF::move(text), MonotonicTime::now() + longestFatalDeferral() / 2 });
     planLookAndUnlock(locker);
@@ -494,9 +494,9 @@ COLD void DeferredErrors::defer(JSGlobalObject* realm, Vector<JSCell*>&& cells, 
     for (JSCell* cell : cells) {
         bool hasFrames = deferral->warnings.size() < 4;
         if (auto* promise = dynamicDowncast<JSPromise>(cell))
-            deferral->warnings.append({ cell, ThreadScheduler::describeError(realm, promise->result(), { }, hasFrames).isolatedCopy() });
+            deferral->warnings.append({ cell, ThreadScheduler::describeError(realm, promise->result(), { }, hasFrames) });
         else if (auto* thread = dynamicDowncast<JSThread>(cell))
-            deferral->warnings.append({ cell, vm.isThreadVM() ? makeString("Thread "_s, thread->id(), " has failed"_s) : ThreadScheduler::describeFailure(vm, thread).isolatedCopy() });
+            deferral->warnings.append({ cell, vm.isThreadVM() ? makeString("Thread "_s, thread->id(), " has failed"_s) : ThreadScheduler::describeFailure(vm, thread) });
     }
     HashSet<Ref<ThreadTurn>> turns;
     turns.addAll(openTurns(vm));
@@ -608,7 +608,7 @@ COLD void DeferredErrors::leaveToTestRunner(JSGlobalObject* realm, JSValue error
     VM& vm = realm->vm();
     DeferredErrors& self = *of(vm);
     auto* exception = dynamicDowncast<Exception>(error);
-    String text = ThreadScheduler::describeError(realm, exception ? exception->value() : error, { }).isolatedCopy();
+    String text = ThreadScheduler::describeError(realm, exception ? exception->value() : error, { });
     // run() goes on watching one that has been put off.
     if (!addToQueue() || self.isJudging(vm))
         return;
@@ -701,7 +701,7 @@ COLD Vector<String> DeferredErrors::texts(ThreadDeferral& deferral)
         return texts;
     for (auto& [error, text] : deferral.warnings) {
         if (texts.size() < 10 && (!error || (deferral.isFailure && deferral.isLeftToRoot.load()) || isUnhandled(error)))
-            texts.append(text.isolatedCopy());
+            texts.append(text);
     }
     return texts;
 }
@@ -793,7 +793,7 @@ COLD void DeferredErrors::look()
             return false;
         }
         if (m_numberOfWarningsLeft-- > 0)
-            texts.append(text.isolatedCopy());
+            texts.append(text);
         time = MonotonicTime::infinity();
         return !m_group.scheduler().client().runsTests();
     });
@@ -934,7 +934,7 @@ COLD void DeferredErrors::addTextsOfFailures(VM& vm)
         auto* failed = uncheckedDowncast<JSThread>(error->cells[0]);
         EnsureStillAliveScope keepsFailed { failed };
         locker.unlockEarly();
-        String text = ThreadScheduler::describeFailure(vm, failed).isolatedCopy();
+        String text = ThreadScheduler::describeFailure(vm, failed);
         Locker again { m_lock };
         error->warnings[0].second = WTF::move(text);
     }

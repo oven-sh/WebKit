@@ -30,6 +30,7 @@
 
 #import "Logging.h"
 #import "PictureInPictureSupport.h"
+#import "PlaybackSessionInterfaceAVKitLegacy.h"
 #import "TimeRanges.h"
 #import "UIViewControllerUtilities.h"
 #import "WebAVPlayerLayer.h"
@@ -42,6 +43,7 @@
 #import <UIKit/UIWindow.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/ios/UIKitSPI.h>
 #import <pal/system/ios/UserInterfaceIdiom.h>
 #import <wtf/BlockPtr.h>
@@ -335,7 +337,7 @@ void VideoPresentationInterfaceIOS::doSetup()
         [m_window setRootViewController:m_viewController.get()];
         auto textEffectsWindowLevel = [&] {
             auto *textEffectsWindow = [PAL::getUITextEffectsWindowClassSingleton() sharedTextEffectsWindowForWindowScene:[m_window windowScene]];
-            return textEffectsWindow ? textEffectsWindow.windowLevel : PAL::get_UIKit_UITextEffectsBeneathStatusBarWindowLevelSingleton();
+            return textEffectsWindow ? textEffectsWindow.windowLevel : PAL::UITextEffectsBeneathStatusBarWindowLevel;
         }();
         [m_window setWindowLevel:textEffectsWindowLevel - 1];
         [m_window makeKeyAndVisible];
@@ -347,6 +349,9 @@ void VideoPresentationInterfaceIOS::doSetup()
     [playerLayerView setBackgroundColor:clearColor];
 
     setupPlayerViewController();
+
+    if (RefPtr model = videoPresentationModel())
+        model->didCreateFullscreenPlayerLayer();
 
     if (RetainPtr playerViewController = this->playerViewController()) {
         if (m_viewController) {
@@ -431,12 +436,23 @@ void VideoPresentationInterfaceIOS::setInlineRect(const FloatRect& inlineRect, b
 
 WebAVPlayerController *VideoPresentationInterfaceIOS::playerController() const
 {
-    return playbackSessionInterface().playerController();
+    return downcast<PlaybackSessionInterfaceAVKitLegacy>(playbackSessionInterface()).playerController();
 }
 
 void VideoPresentationInterfaceIOS::applicationDidBecomeActive()
 {
     LOG(Fullscreen, "VideoPresentationInterfaceIOS::applicationDidBecomeActive(%p)", this);
+}
+
+FloatSize VideoPresentationInterfaceIOS::stablePresentationSize() const
+{
+    if (m_window)
+        return FloatSize([m_window bounds].size);
+
+    if (m_parentView)
+        return FloatSize([m_parentView bounds].size);
+
+    return { };
 }
 
 void VideoPresentationInterfaceIOS::enterFullscreen()

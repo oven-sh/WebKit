@@ -135,7 +135,7 @@ bool MemoryCache::add(CachedResource& resource)
     
     resourceAccessed(resource);
 
-    LOG(ResourceLoading, "MemoryCache::add Added '%.255s', resource %p\n", makeUTF8CString(resource.url().string()), &resource);
+    LOG(ResourceLoading, "MemoryCache::add Added '%.255s', resource %p\n", resource.url(), &resource);
     return true;
 }
 
@@ -250,11 +250,16 @@ void MemoryCache::forEachSessionResource(PAL::SessionID sessionID, NOESCAPE cons
 {
     RELEASE_ASSERT(isMainThread());
     RELEASE_ASSERT(sessionID.isValid());
-    auto it = m_sessionResources.find(sessionID);
-    if (it == m_sessionResources.end())
-        return;
+    Vector<RefPtr<CachedResource>> resources;
+    {
+        Borrow sessionResources { m_sessionResources };
+        auto it = sessionResources->find(sessionID);
+        if (it == sessionResources->end())
+            return;
+        resources = copyToVector(it->value->values());
+    }
 
-    for (auto& weakResource : copyToVector(it->value->values())) {
+    for (auto& weakResource : borrow(resources)) {
         if (RefPtr resource = weakResource)
             function(*resource);
     }
@@ -297,7 +302,7 @@ void MemoryCache::pruneLiveResourcesToSize(unsigned targetSize, bool shouldDestr
     while (it != m_liveDecodedResources.end()) {
         RefPtr current = *it;
 
-        LOG(ResourceLoading, " live resource %p %.255s - loaded %d, decodedSize %u", current.get(), makeUTF8CString(current->url().string()), current->isLoaded(), current->decodedSize());
+        LOG(ResourceLoading, " live resource %p %.255s - loaded %d, decodedSize %u", current.get(), current->url(), current->isLoaded(), current->decodedSize());
 
         // Increment the iterator now because the call to destroyDecodedData() below
         // may cause a call to ListHashSet::remove() and invalidate the current
@@ -429,7 +434,7 @@ void MemoryCache::remove(CachedResource& resource)
     RELEASE_ASSERT(isMainThread());
     RefPtr protectedResource { resource };
 
-    LOG(ResourceLoading, "Evicting resource %p for '%.255s' from cache", &resource, makeUTF8CString(resource.url().string()));
+    LOG(ResourceLoading, "Evicting resource %p for '%.255s' from cache", &resource, resource.url());
     // The resource may have already been removed by someone other than our caller,
     // who needed a fresh copy for a reload. See <http://bugs.webkit.org/show_bug.cgi?id=12479#c6>.
     if (auto* resources = sessionResourceMap(resource.sessionID())) {
@@ -535,7 +540,7 @@ void MemoryCache::removeResourcesWithOrigin(const SecurityOrigin& origin, const 
 {
     RELEASE_ASSERT(isMainThread());
     Vector<WeakPtr<CachedResource>> resourcesWithOrigin;
-    for (auto& resources : m_sessionResources.values()) {
+    for (auto& resources : borrow(m_sessionResources).values()) {
         for (auto& keyValue : *resources) {
             Ref resource = *keyValue.value;
             auto& partitionName = keyValue.key.second;
@@ -580,13 +585,13 @@ void MemoryCache::removeResourcesWithOrigins(PAL::SessionID sessionID, const Has
 
     HashSet<String> originPartitions;
 
-    for (auto& origin : origins) {
+    for (Ref origin : origins) {
         RegistrableDomain domain = RegistrableDomain::uncheckedCreateFromHost(origin->host());
         originPartitions.add(domain.isEmpty() ? emptyString() : domain.string());
     }
 
     Vector<WeakPtr<CachedResource>> resourcesToRemove;
-    for (auto& keyValuePair : *resourceMap) {
+    for (auto& keyValuePair : borrow(*resourceMap)) {
         Ref resource = *keyValuePair.value;
         auto& partitionName = keyValuePair.key.second;
         if (originPartitions.contains(partitionName)) {
@@ -606,7 +611,7 @@ void MemoryCache::removeResourcesWithOrigins(PAL::SessionID sessionID, const Has
 void MemoryCache::getOriginsWithCache(SecurityOriginSet& origins)
 {
     RELEASE_ASSERT(isMainThread());
-    for (auto& resources : m_sessionResources.values()) {
+    for (auto& resources : borrow(m_sessionResources).values()) {
         for (auto& keyValue : *resources) {
             Ref resource = *keyValue.value;
             auto& partitionName = keyValue.key.second;
@@ -624,8 +629,9 @@ HashSet<Ref<SecurityOrigin>> MemoryCache::originsWithCache(PAL::SessionID sessio
 
     HashSet<Ref<SecurityOrigin>> origins;
 
-    auto it = m_sessionResources.find(sessionID);
-    if (it != m_sessionResources.end()) {
+    Borrow sessionResources { m_sessionResources };
+    auto it = sessionResources->find(sessionID);
+    if (it != sessionResources->end()) {
         for (auto& keyValue : *it->value) {
             Ref resource = *keyValue.value;
             auto& partitionName = keyValue.key.second;
@@ -698,10 +704,13 @@ void MemoryCache::removeRequestFromSessionCaches(ScriptExecutionContext& context
     }
 
     Ref memoryCache = MemoryCache::singleton();
-    for (auto& resources : memoryCache->m_sessionResources) {
-        if (RefPtr resource = memoryCache->resourceForRequestImpl(request, *resources.value))
-            memoryCache->remove(*resource);
+    Vector<Ref<CachedResource>> resourcesToRemove;
+    for (auto& resources : borrow(memoryCache->m_sessionResources).values()) {
+        if (RefPtr resource = memoryCache->resourceForRequestImpl(request, *resources))
+            resourcesToRemove.append(resource.releaseNonNull());
     }
+    for (auto& resource : borrow(resourcesToRemove))
+        memoryCache->remove(resource);
 }
 
 void MemoryCache::TypeStatistic::addResource(CachedResource& resource)
@@ -716,8 +725,8 @@ MemoryCache::Statistics MemoryCache::getStatistics()
 {
     Statistics stats;
 
-    for (auto& resources : m_sessionResources.values()) {
-        for (auto& resource : resources->values()) {
+    for (auto& resources : borrow(m_sessionResources).values()) {
+        for (RefPtr resource : resources->values()) {
             switch (resource->type()) {
             case CachedResource::Type::ImageResource:
                 stats.images.addResource(*resource);
@@ -846,7 +855,7 @@ void MemoryCache::dumpLRULists(bool includeLive) const
         WTFLogAlways("\nList %d:\n", i);
         for (Ref resource : *m_allResources[i]) {
             if (includeLive || !resource->hasClients())
-                SAFE_WTFLOGALWAYS("  %p %.255s %.1fK, %.1fK, accesses: %u, clients: %d\n", resource.ptr(), makeUTF8CString(resource->url().string()), resource->decodedSize() / 1024.0f, (resource->encodedSize() + resource->overheadSize()) / 1024.0f, resource->accessCount(), resource->numberOfClients());
+                SAFE_WTFLOGALWAYS("  %p %.255s %.1fK, %.1fK, accesses: %u, clients: %d\n", resource.ptr(), resource->url(), resource->decodedSize() / 1024.0f, (resource->encodedSize() + resource->overheadSize()) / 1024.0f, resource->accessCount(), resource->numberOfClients());
         }
     }
 }

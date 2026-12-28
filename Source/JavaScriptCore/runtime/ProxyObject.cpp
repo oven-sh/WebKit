@@ -123,9 +123,9 @@ static JSObject* callableTrap(JSGlobalObject* globalObject, JSValue value, CallD
 
     callData = JSC::getCallDataInline(value);
     if (callData.type == CallData::Type::None) {
-        if (ident == vm.propertyNames->builtinNames().applyPublicName() || ident == vm.propertyNames->construct)
+        if (ident == Identifiers::applyAtom() || ident == Identifiers::constructAtom())
             globalObject = CallFrame::globalObjectOfClosestCodeBlock(vm, vm.topCallFrame);
-        throwTypeError(globalObject, scope, makeString('\'', String(ident.impl()), "' property of a Proxy's handler should be callable"_s));
+        throwTypeError(globalObject, scope, makeString('\'', String(ident.impl()), "' property of a Proxy's handler should be callable"_s).impl());
         return nullptr;
     }
 
@@ -433,7 +433,7 @@ static JSValue performProxyGet(JSGlobalObject* globalObject, ProxyObject* proxyO
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* getHandler = proxyObject->getHandlerTrap(globalObject, handler, callData, vm.propertyNames->get, ProxyObject::HandlerTrap::Get);
+    JSObject* getHandler = proxyObject->getHandlerTrap(globalObject, handler, callData, Identifiers::getAtom(), ProxyObject::HandlerTrap::Get);
     RETURN_IF_EXCEPTION(scope, { });
     if (!getHandler)
         return performDefaultGet();
@@ -565,7 +565,7 @@ void ProxyObject::finishSet(JSGlobalObject* globalObject, JSValue trapResult, JS
     RETURN_IF_EXCEPTION(scope, void());
     if (!trapResultAsBool) {
         if (shouldThrow)
-            throwTypeError(globalObject, scope, makeString("Proxy object's 'set' trap returned falsy value for property '"_s, StringView(name.impl()), '\''));
+            throwTypeError(globalObject, scope, makeString("Proxy object's 'set' trap returned falsy value for property '"_s, StringView(name.impl()), '\'').impl());
         return;
     }
     RELEASE_AND_RETURN(scope, validatePositiveSetTrapResult(globalObject, target, name, putValue));
@@ -661,7 +661,7 @@ bool ProxyObject::performInternalMethodGetOwnProperty(JSGlobalObject* globalObje
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* getOwnPropertyDescriptorMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->getOwnPropertyDescriptor, HandlerTrap::GetOwnPropertyDescriptor);
+    JSObject* getOwnPropertyDescriptorMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::getOwnPropertyDescriptorAtom(), HandlerTrap::GetOwnPropertyDescriptor);
     RETURN_IF_EXCEPTION(scope, false);
     if (!getOwnPropertyDescriptorMethod)
         RELEASE_AND_RETURN(scope, performDefaultGetOwnProperty());
@@ -792,7 +792,7 @@ bool ProxyObject::performHasProperty(JSGlobalObject* globalObject, PropertyName 
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* hasMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->has, HandlerTrap::Has);
+    JSObject* hasMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::hasAtom(), HandlerTrap::Has);
     RETURN_IF_EXCEPTION(scope, false);
     if (!hasMethod)
         RELEASE_AND_RETURN(scope, performDefaultHasProperty());
@@ -914,7 +914,7 @@ bool ProxyObject::performPut(JSGlobalObject* globalObject, JSValue putValue, JSV
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* setMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->set, HandlerTrap::Set);
+    JSObject* setMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::setAtom(), HandlerTrap::Set);
     RETURN_IF_EXCEPTION(scope, false);
     if (!setMethod)
         RELEASE_AND_RETURN(scope, performDefaultPut());
@@ -932,7 +932,7 @@ bool ProxyObject::performPut(JSGlobalObject* globalObject, JSValue putValue, JSV
     RETURN_IF_EXCEPTION(scope, false);
     if (!trapResultAsBool) {
         if (shouldThrow)
-            throwTypeError(globalObject, scope, makeString("Proxy object's 'set' trap returned falsy value for property '"_s, StringView(propertyName.uid()), '\''));
+            throwTypeError(globalObject, scope, makeString("Proxy object's 'set' trap returned falsy value for property '"_s, StringView(propertyName.uid()), '\'').impl());
         return false;
     }
 
@@ -1032,7 +1032,7 @@ JSC_DEFINE_HOST_FUNCTION(performProxyCall, (JSGlobalObject* globalObject, CallFr
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* applyMethod = proxy->getHandlerTrap(globalObject, handler, callData, vm.propertyNames->builtinNames().applyPublicName(), ProxyObject::HandlerTrap::Apply);
+    JSObject* applyMethod = proxy->getHandlerTrap(globalObject, handler, callData, Identifiers::applyAtom(), ProxyObject::HandlerTrap::Apply);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
     JSObject* target = proxy->target();
     if (!applyMethod) {
@@ -1084,7 +1084,7 @@ JSC_DEFINE_HOST_FUNCTION(performProxyConstruct, (JSGlobalObject* globalObject, C
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* constructMethod = proxy->getHandlerTrap(globalObject, handler, callData, vm.propertyNames->construct, ProxyObject::HandlerTrap::Construct);
+    JSObject* constructMethod = proxy->getHandlerTrap(globalObject, handler, callData, Identifiers::constructAtom(), ProxyObject::HandlerTrap::Construct);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
     JSObject* target = proxy->target();
@@ -1151,7 +1151,7 @@ bool ProxyObject::performDelete(JSGlobalObject* globalObject, PropertyName prope
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* deletePropertyMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->deleteProperty, HandlerTrap::DeleteProperty);
+    JSObject* deletePropertyMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::deletePropertyAtom(), HandlerTrap::DeleteProperty);
     RETURN_IF_EXCEPTION(scope, false);
     JSObject* target = this->target();
     if (!deletePropertyMethod)
@@ -1255,7 +1255,7 @@ bool ProxyObject::performPreventExtensions(JSGlobalObject* globalObject)
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* preventExtensionsMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->preventExtensions, HandlerTrap::PreventExtensions);
+    JSObject* preventExtensionsMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::preventExtensionsAtom(), HandlerTrap::PreventExtensions);
     RETURN_IF_EXCEPTION(scope, false);
     JSObject* target = this->target();
     if (!preventExtensionsMethod)
@@ -1306,7 +1306,7 @@ bool ProxyObject::performIsExtensible(JSGlobalObject* globalObject)
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* isExtensibleMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->isExtensible, HandlerTrap::IsExtensible);
+    JSObject* isExtensibleMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::isExtensibleAtom(), HandlerTrap::IsExtensible);
     RETURN_IF_EXCEPTION(scope, false);
 
     JSObject* target = this->target();
@@ -1375,7 +1375,7 @@ bool ProxyObject::performDefineOwnProperty(JSGlobalObject* globalObject, Propert
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* definePropertyMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->defineProperty, HandlerTrap::DefineProperty);
+    JSObject* definePropertyMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::definePropertyAtom(), HandlerTrap::DefineProperty);
     RETURN_IF_EXCEPTION(scope, false);
 
     if (!definePropertyMethod)
@@ -1398,7 +1398,7 @@ bool ProxyObject::performDefineOwnProperty(JSGlobalObject* globalObject, Propert
 
     if (!trapResultAsBool) {
         if (shouldThrow)
-            throwTypeError(globalObject, scope, makeString("Proxy's 'defineProperty' trap returned falsy value for property '"_s, StringView(propertyName.uid()), '\''));
+            throwTypeError(globalObject, scope, makeString("Proxy's 'defineProperty' trap returned falsy value for property '"_s, StringView(propertyName.uid()), '\'').impl());
         return false;
     }
 
@@ -1504,7 +1504,7 @@ void ProxyObject::performGetOwnPropertyNames(JSGlobalObject* globalObject, Prope
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* ownKeysMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->ownKeys, HandlerTrap::OwnKeys);
+    JSObject* ownKeysMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::ownKeysAtom(), HandlerTrap::OwnKeys);
     RETURN_IF_EXCEPTION(scope, void());
     JSObject* target = this->target();
     if (!ownKeysMethod) {
@@ -1572,7 +1572,7 @@ void ProxyObject::performGetOwnPropertyNames(JSGlobalObject* globalObject, Prope
 
     for (UniquedStringImpl* impl : targetNonConfigurableKeys) {
         if (!uncheckedResultKeys.remove(impl)) {
-            throwTypeError(globalObject, scope, makeString("Proxy object's 'target' has the non-configurable property '"_s, StringView(impl), "' that was not in the result from the 'ownKeys' trap"_s));
+            throwTypeError(globalObject, scope, makeString("Proxy object's 'target' has the non-configurable property '"_s, StringView(impl), "' that was not in the result from the 'ownKeys' trap"_s).impl());
             return;
         }
     }
@@ -1580,7 +1580,7 @@ void ProxyObject::performGetOwnPropertyNames(JSGlobalObject* globalObject, Prope
     if (!targetIsExensible) {
         for (UniquedStringImpl* impl : targetConfigurableKeys) {
             if (!uncheckedResultKeys.remove(impl)) {
-                throwTypeError(globalObject, scope, makeString("Proxy object's non-extensible 'target' has configurable property '"_s, StringView(impl), "' that was not in the result from the 'ownKeys' trap"_s));
+                throwTypeError(globalObject, scope, makeString("Proxy object's non-extensible 'target' has configurable property '"_s, StringView(impl), "' that was not in the result from the 'ownKeys' trap"_s).impl());
                 return;
             }
         }
@@ -1643,7 +1643,7 @@ bool ProxyObject::performSetPrototype(JSGlobalObject* globalObject, JSValue prot
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* setPrototypeOfMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->setPrototypeOf, HandlerTrap::SetPrototypeOf);
+    JSObject* setPrototypeOfMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::setPrototypeOfAtom(), HandlerTrap::SetPrototypeOf);
     RETURN_IF_EXCEPTION(scope, false);
 
     JSObject* target = this->target();
@@ -1714,7 +1714,7 @@ JSValue ProxyObject::performGetPrototype(JSGlobalObject* globalObject)
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
-    JSObject* getPrototypeOfMethod = getHandlerTrap(globalObject, handler, callData, vm.propertyNames->getPrototypeOf, HandlerTrap::GetPrototypeOf);
+    JSObject* getPrototypeOfMethod = getHandlerTrap(globalObject, handler, callData, Identifiers::getPrototypeOfAtom(), HandlerTrap::GetPrototypeOf);
     RETURN_IF_EXCEPTION(scope, { });
 
     JSObject* target = this->target();

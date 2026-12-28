@@ -23,6 +23,7 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#import <pal/cocoa/SPIConstants.h>
 #include <wtf/Assertions.h>
 #if ENABLE(WEB_AUTHN) && (HAVE(UNIFIED_ASC_AUTH_UI) || HAVE(WEB_AUTHN_AS_MODERN))
 
@@ -76,6 +77,10 @@
 #if HAVE(WEB_AUTHN_AS_MODERN)
 #import "AuthenticationServicesSoftLink.h"
 #import "WebKitSwiftSoftLink.h"
+
+@interface ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest (WebKitCredentialParameters)
+@property (nonatomic, copy) NSArray<ASAuthorizationPublicKeyCredentialParameters *> *credentialParameters;
+@end
 
 @interface CredentialUpdaterShim : NSObject
 + (void)signalUnknownCredentialWithRelyingPartyIdentifier:(NSString *)relyingPartyIdentifier credentialID:(NSData *)credentialID completionHandler:(void (^)(NSError *))completionHandler;
@@ -334,11 +339,17 @@ RetainPtr<NSArray> WebAuthenticatorCoordinatorProxy::requestsForRegistration(con
         }
     }
 
+    RetainPtr<NSMutableArray<ASAuthorizationPublicKeyCredentialParameters *>> parameters = adoptNS([[NSMutableArray alloc] init]);
+    for (auto& parameter : borrow(options.pubKeyCredParams))
+        [parameters addObject:adoptNS([allocASAuthorizationPublicKeyCredentialParametersInstance() initWithAlgorithm:parameter.alg]).get()];
+
     RetainPtr<ASPublicKeyCredentialClientData> clientData = adoptNS([allocASPublicKeyCredentialClientDataInstance() initWithChallenge:toNSData(options.challenge).get() origin:callerOrigin.toString().createNSString().get()]);
     if (includePlatformRequest) {
         RetainPtr provider = adoptNS([allocASAuthorizationPlatformPublicKeyCredentialProviderInstance() initWithRelyingPartyIdentifier:options.rp.id.createNSString().get()]);
         // Despite the API naming, this returns an autoreleased value and there is no need to adopt.
         RetainPtr request = [provider createCredentialRegistrationRequestWithClientData:clientData.get() name:options.user.name.createNSString().get() userID:toNSData(options.user.id).get()];
+        if ([request respondsToSelector:@selector(setCredentialParameters:)])
+            request.get().credentialParameters = parameters.get();
 
         if (m_isConditionalMediation && [request respondsToSelector:@selector(setRequestStyle:)])
             request.get().requestStyle = ASAuthorizationPlatformPublicKeyCredentialRegistrationRequestStyleConditional;
@@ -386,9 +397,6 @@ RetainPtr<NSArray> WebAuthenticatorCoordinatorProxy::requestsForRegistration(con
         }
 #endif
         request.get().attestationPreference = toAttestationConveyancePreference(options.attestation).get();
-        RetainPtr<NSMutableArray<ASAuthorizationPublicKeyCredentialParameters *>> parameters = adoptNS([[NSMutableArray alloc] init]);
-        for (auto alg : borrow(options.pubKeyCredParams))
-            [parameters addObject:adoptNS([allocASAuthorizationPublicKeyCredentialParametersInstance() initWithAlgorithm:alg.alg]).get()];
         request.get().credentialParameters = parameters.get();
         if (options.authenticatorSelection) {
             request.get().userVerificationPreference = toASUserVerificationPreference(options.authenticatorSelection->userVerification).get();
@@ -580,6 +588,25 @@ void WebAuthenticatorCoordinatorProxy::makeActiveConditionalAssertion()
     unpauseConditionalAssertion();
 }
 
+void WebAuthenticatorCoordinatorProxy::cancelModalRequestIfViewLeftWindow()
+{
+    if (!m_controller || m_isConditionalMediation || m_paused)
+        return;
+
+    callOnMainRunLoop([weakThis = WeakPtr { *this }] {
+        RefPtr protectedThis = weakThis;
+        if (!protectedThis || !protectedThis->m_controller || protectedThis->m_isConditionalMediation || protectedThis->m_paused)
+            return;
+
+        RefPtr webPageProxy = protectedThis->m_webPageProxy;
+        if (webPageProxy && webPageProxy->isInWindow())
+            return;
+
+        RELEASE_LOG(WebAuthn, "Cancelling modal request because the view left its window.");
+        [protectedThis->m_controller cancel];
+    });
+}
+
 inline static Vector<AuthenticatorTransport> toTransports(NSArray<ASAuthorizationSecurityKeyPublicKeyCredentialDescriptorTransport> *asTransports)
 {
     Vector<AuthenticatorTransport> transports;
@@ -632,9 +659,9 @@ void WebAuthenticatorCoordinatorProxy::performRequest(WebAuthenticationRequestDa
             if (!protect(webPageProxy->preferences())->webAuthenticationCrossDeviceFallbackURLEnabled())
                 requestOptions->extensions->crossDeviceFallbackURL = nullString();
             else {
-                URL fallbackURL { requestOptions->extensions->crossDeviceFallbackURL };
+                URL fallbackURL { requestOptions->extensions->crossDeviceFallbackURL.impl() };
                 if (auto error = WebCore::validateCrossDeviceFallbackURL(fallbackURL)) {
-                    RELEASE_LOG_ERROR(WebAuthn, "%" PUBLIC_LOG_STRING, error->characters());
+                    RELEASE_LOG_ERROR(WebAuthn, "%" PUBLIC_LOG_STRING, *error);
                     handler({ }, AuthenticatorAttachment::Platform, ExceptionData { ExceptionCode::SecurityError, String { *error } });
                     return;
                 }
@@ -658,7 +685,7 @@ void WebAuthenticatorCoordinatorProxy::performRequest(WebAuthenticationRequestDa
     RelatedOriginsValidation::validate(*webPageProxy, WTF::move(originsToValidate), relyingPartyIdentifier, [weakThis = WeakPtr { *this }, requestData = WTF::move(requestData), handler = WTF::move(handler), isValidatingFallbackOrigin](RelatedOriginsValidation::Result&& result) mutable {
         if (!result.isRelated) {
             auto message = isValidatingFallbackOrigin ? "The origin of the document and the cross-device fallback URL must both be authorized for the provided RP ID."_s : "The origin of the document is not authorized for the provided RP ID."_s;
-            RELEASE_LOG_ERROR(WebAuthn, "%" PUBLIC_LOG_STRING, message.characters());
+            RELEASE_LOG_ERROR(WebAuthn, "%" PUBLIC_LOG_STRING, message);
             handler({ }, AuthenticatorAttachment::Platform, ExceptionData { ExceptionCode::SecurityError, message });
             return;
         }
@@ -723,7 +750,7 @@ void WebAuthenticatorCoordinatorProxy::performRequestWithValidatedRelyingPartyId
                 switch (error.get().code) {
                 case ASAuthorizationErrorFailed: {
                     RetainPtr<NSError> underlyingError = retainPtr(error.get().userInfo[NSUnderlyingErrorKey]);
-                    if ([underlyingError.get().domain isEqualToString:ASCAuthorizationErrorDomain] && underlyingError.get().code == ASCAuthorizationErrorSecurityError)
+                    if ([underlyingError.get().domain isEqualToString:PAL::ASCAuthorizationErrorDomain] && underlyingError.get().code == ASCAuthorizationErrorSecurityError)
                         exceptionData = { ExceptionCode::SecurityError, dynamic_objc_cast<NSString>(underlyingError.get().userInfo[NSLocalizedFailureReasonErrorKey]) };
                     else if ([underlyingError.get().domain isEqualToString:WKErrorDomain])
                         exceptionData = { toExceptionCode(underlyingError.get().code), dynamic_objc_cast<NSString>(underlyingError.get().userInfo[NSLocalizedDescriptionKey]) };
@@ -1276,7 +1303,7 @@ static inline void continueAfterRequest(RetainPtr<id <ASCCredentialProtocol>> cr
         } else {
             exceptionCode = ExceptionCode::NotAllowedError;
 
-            if ([error.get().domain isEqualToString:ASCAuthorizationErrorDomain] && error.get().code == ASCAuthorizationErrorUserCanceled) {
+            if ([error.get().domain isEqualToString:PAL::ASCAuthorizationErrorDomain] && error.get().code == ASCAuthorizationErrorUserCanceled) {
                 errorMessage = @"This request has been cancelled by the user.";
                 RELEASE_LOG_ERROR(WebAuthn, "Request cancelled after ASCAuthorizationErrorUserCanceled.");
             } else {

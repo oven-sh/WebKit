@@ -129,7 +129,7 @@ void WatchpointSet::add(Watchpoint* watchpoint)
         return;
     m_set.push(watchpoint);
     m_setIsNotEmpty = true;
-    m_state = IsWatched;
+    m_state.storeRelaxed(IsWatched);
 }
 
 ALWAYS_INLINE void WatchpointSet::fireAllSlowImpl(VM& vm, const FireDetail& detail)
@@ -139,10 +139,10 @@ ALWAYS_INLINE void WatchpointSet::fireAllSlowImpl(VM& vm, const FireDetail& deta
         return;
     ASSERT(state() == IsWatched);
     
-    WTF::storeStoreFence();
-    m_state = IsInvalidated; // Do this first. Needed for adaptive watchpoints.
+    m_state.storeWithStoreFence(IsInvalidated); // Do this first. Needed for adaptive watchpoints.
     fireAllWatchpoints(vm, detail);
-    WTF::storeStoreFence();
+    // A thread that sees the change which follows has to see what the watchpoints have cleared.
+    publicationFence();
 }
 
 void WatchpointSet::fireAllSlow(VM& vm, const FireDetail& detail)
@@ -157,10 +157,8 @@ void WatchpointSet::fireAllSlow(VM&, DeferredWatchpointFire* deferredWatchpoints
         return;
     ASSERT(state() == IsWatched);
 
-    WTF::storeStoreFence();
     deferredWatchpoints->takeWatchpointsToFire(this);
-    m_state = IsInvalidated; // Do after moving watchpoints to deferredWatchpoints so deferredWatchpoints gets our current state.
-    WTF::storeStoreFence();
+    m_state.storeWithStoreFence(IsInvalidated); // Do after moving watchpoints to deferredWatchpoints so deferredWatchpoints gets our current state.
 }
 
 void WatchpointSet::fireAllSlow(VM& vm, const char* reason)
@@ -209,7 +207,7 @@ void WatchpointSet::take(WatchpointSet* other)
     ASSERT(state() == ClearWatchpoint);
     m_set.takeFrom(other->m_set);
     m_setIsNotEmpty = other->m_setIsNotEmpty;
-    m_state = other->m_state;
+    m_state.storeRelaxed(other->m_state.loadRelaxed());
     other->m_setIsNotEmpty = false;
 }
 
@@ -230,25 +228,24 @@ WatchpointSet* InlineWatchpointSet::inflateSlow()
         return fat();
     ASSERT(isThin());
     ASSERT(!isCompilationThread());
-    uintptr_t data = WTF::atomicLoad<MemoryOrder::Relaxed>(&m_data);
+    uintptr_t data = m_data.loadRelaxed();
     WatchpointSet* fat = &WatchpointSet::create(decodeState(data)).leakRef();
     if (threadsEnabled()) [[unlikely]] {
-        if (WTF::atomicCompareExchangeStrong(&m_data, data, std::bit_cast<uintptr_t>(fat)) == data)
+        if (m_data.compareExchangeStrong(data, std::bit_cast<uintptr_t>(fat)) == data)
             return fat;
         // tryInvalidateWithoutLock() came first.
-        fat->m_state = IsInvalidated;
+        fat->m_state.storeRelaxed(IsInvalidated);
     }
-    WTF::storeStoreFence();
-    m_data = std::bit_cast<uintptr_t>(fat);
+    m_data.store<MemoryOrder::Release>(std::bit_cast<uintptr_t>(fat));
     return fat;
 }
 
 bool InlineWatchpointSet::tryInvalidateWithoutLock()
 {
-    uintptr_t data = WTF::atomicLoad<MemoryOrder::Relaxed>(&m_data);
+    uintptr_t data = m_data.loadRelaxed();
     if (data == encodeState(IsInvalidated))
         return true;
-    return isThin(data) && isThin(WTF::atomicCompareExchangeStrong(&m_data, data, encodeState(IsInvalidated)));
+    return isThin(data) && isThin(m_data.compareExchangeStrong(data, encodeState(IsInvalidated)));
 }
 
 void InlineWatchpointSet::freeFat()

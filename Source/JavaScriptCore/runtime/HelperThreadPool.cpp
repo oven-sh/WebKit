@@ -162,11 +162,7 @@ private:
 
 HelperThreadPool& HelperThreadPool::singleton()
 {
-    static HelperThreadPool* pool;
-    static std::once_flag onceFlag;
-    std::call_once(onceFlag, [] {
-        pool = new HelperThreadPool;
-    });
+    static HelperThreadPool* pool = new HelperThreadPool;
     return *pool;
 }
 

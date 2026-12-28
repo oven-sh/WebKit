@@ -50,7 +50,7 @@ ALWAYS_INLINE bool setPrimordialWatchpointIsValid(VM& vm, JSSet* object)
         return false;
 
     SharedCellLocker threadLocker { object };
-    return object->getDirectOffset(vm, vm.propertyNames->has) == invalidOffset && object->getDirectOffset(vm, vm.propertyNames->keys) == invalidOffset;
+    return object->getDirectOffset(vm, Identifiers::hasAtom()) == invalidOffset && object->getDirectOffset(vm, Identifiers::keysAtom()) == invalidOffset;
 }
 
 inline Structure* SetPrototype::createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype)

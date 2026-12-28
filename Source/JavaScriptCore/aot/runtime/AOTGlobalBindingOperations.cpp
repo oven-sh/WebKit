@@ -256,7 +256,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTCheckEvaluation, void, (Instance* instance)
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTCheckEvaluation);
     if (instance->state->home.disallowsEvaluation) [[unlikely]]
-        throwException(globalObject, scope, createEvalError(globalObject, globalObject->evalDisabledErrorMessage()));
+        throwException(globalObject, scope, createEvalError(globalObject, globalObject->evalDisabledErrorMessage().impl()));
     OPERATION_RETURN(scope);
 }
 
@@ -278,7 +278,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDeclareGlobal, void, (Instance* instance, u
         JSValue holder = JSScope::resolveScopeForHoistingFuncDeclInEval(globalObject, globalObject->globalScope(), name);
         OPERATION_RETURN_IF_EXCEPTION(scope);
         if (holder.isUndefined())
-            throwSyntaxError(globalObject, scope, makeString("Can't create duplicate variable in eval: '"_s, StringView(name.impl()), '\''));
+            throwSyntaxError(globalObject, scope, makeString("Can't create duplicate variable in eval: '"_s, StringView(name.impl()), '\'').impl());
         break;
     }
     case Typed::GlobalDeclarationStep::CheckProperty:

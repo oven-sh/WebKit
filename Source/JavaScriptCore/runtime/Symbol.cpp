@@ -111,7 +111,7 @@ JSString* Symbol::toString(JSGlobalObject* globalObject)
         throwOutOfMemoryError(globalObject, scope);
         return nullptr;
     }
-    auto* string = jsNontrivialString(vm, description.value());
+    auto* string = jsNontrivialString(vm, description.value().impl());
     m_string.set(vm, this, string);
     ASSERT(!string->isRope());
     return string;
@@ -150,7 +150,7 @@ JSString* Symbol::description(VM& vm)
     if (uid.isNullSymbol())
         return nullptr;
 
-    auto* string = jsString(vm, String(uid));
+    auto* string = jsString(vm, String(uid).releaseImpl());
     m_description.set(vm, this, string);
     return string;
 }
@@ -199,7 +199,7 @@ NEVER_INLINE Symbol* Symbol::findOrCreateForAllThreads(VM& vm, SymbolImpl& uid)
     auto& symbolsOfRoot = vm.rootVM().symbolImplToSymbolMap;
     if (Symbol* symbol = symbolsOfRoot.get(&uid))
         return symbol;
-    if (!uid.isRegistered() && !uid.isStatic()) {
+    if (!uid.isRegistered() && !uid.isStaticSymbol()) {
         for (VM* other : vm.group()->vms()) {
             if (Symbol* symbol = other->symbolImplToSymbolMap.get(&uid))
                 return symbol;

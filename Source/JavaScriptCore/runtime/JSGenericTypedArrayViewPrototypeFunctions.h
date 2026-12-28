@@ -115,7 +115,7 @@ inline JSArrayBufferView* speciesConstruct(JSGlobalObject* globalObject, ViewCla
             RELEASE_AND_RETURN(scope, defaultConstructor());
     }
 
-    JSValue constructorValue = exemplar->get(globalObject, vm.propertyNames->constructor);
+    JSValue constructorValue = exemplar->get(globalObject, Identifiers::constructorAtom());
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     if (constructorValue.isUndefined())
@@ -134,7 +134,7 @@ inline JSArrayBufferView* speciesConstruct(JSGlobalObject* globalObject, ViewCla
             RELEASE_AND_RETURN(scope, defaultConstructor());
     }
 
-    JSValue species = constructor->get(globalObject, vm.propertyNames->speciesSymbol);
+    JSValue species = constructor->get(globalObject, Identifiers::speciesSymbol());
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     if (species.isUndefinedOrNull())

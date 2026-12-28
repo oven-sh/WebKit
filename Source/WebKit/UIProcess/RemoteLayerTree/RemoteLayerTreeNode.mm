@@ -26,6 +26,7 @@
 #import "config.h"
 #import "RemoteLayerTreeNode.h"
 
+#import "RemoteLayerBackingStorePropertiesUIProcess.h"
 #import "RemoteLayerTreeHost.h"
 #import "RemoteLayerTreeLayers.h"
 #import <QuartzCore/CALayer.h>
@@ -158,7 +159,7 @@ void RemoteLayerTreeNode::applyBackingStore(RemoteLayerTreeHost* host, RemoteLay
     hostingView = uiView();
 #endif
 
-    bool applied = properties.applyBackingStoreToNode(*this, host->replayDynamicContentScalingDisplayListsIntoBackingStore(), hostingView.get());
+    bool applied = applyBackingStoreToNode(properties, *this, host->replayDynamicContentScalingDisplayListsIntoBackingStore(), hostingView.get());
     setAsyncContentsIdentifier(applied ? properties.contentsFrameIdentifier() : std::nullopt);
 }
 
@@ -451,8 +452,6 @@ void RemoteLayerTreeNode::setAcceleratedEffectsAndBaseValues(const WebCore::Acce
         animationStack->clear(layer.get());
     host.animationsWereRemovedFromNode(*this);
 
-    m_hasHighImpactMonotonicAnimations = false;
-
     if (effects.isEmpty()) {
         m_animationStack = nullptr;
         return;
@@ -462,8 +461,6 @@ void RemoteLayerTreeNode::setAcceleratedEffectsAndBaseValues(const WebCore::Acce
         TimelineID timelineID { effect->timelineIdentifier(), m_layerID.processIdentifier() };
         RefPtr timeline = host.timeline(timelineID);
         RELEASE_ASSERT(timeline, "Remote layer tree animations should have a pre-registered timeline.");
-        if (!m_hasHighImpactMonotonicAnimations && timeline->isMonotonic())
-            m_hasHighImpactMonotonicAnimations = effect->hasHighImpact();
         return RemoteAnimation::create(Ref { effect }.get(), *timeline);
     }), baseValues.clone(), layer.get().bounds);
     m_animationStack = animationStack.copyRef();

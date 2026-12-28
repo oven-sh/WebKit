@@ -2,7 +2,7 @@
 
 With `--useJSThreads`, `new Thread(fn)` runs `fn` on another core, in the same realm and on the same objects. There is no
 global interpreter lock. JavaScript runs in the interpreter or as ahead-of-time compiled code: the option turns the
-JavaScript JIT tiers off.
+JavaScript JIT tiers off, and with them their inline caches. The JITs of regular expressions and of WebAssembly stay on.
 
 The engine is large and was written for one thread. The design is chosen so that code which knows nothing about threads is
 right by default, and so that the places which do have to know can be found by assertions, without a race having to happen.
@@ -177,7 +177,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
 Every thread has a `VM` of its own. The VMs that share objects are a `VMGroup`. `JSGlobalObject::vm()` and `HeapCell::vm()`
 return the calling thread's VM, so the pending exception, the stack limits, the microtask queue and every cache and scratch
 buffer in `VM` are per thread, including the ones that are added tomorrow. What has an identity (the VM's structures,
-symbols, sentinels, the atom table) is the group's.
+symbols, sentinels) is the group's.
 
 Each VM allocates from its own `Heap`, without locks, and sweeps it. Cells point to each other across heaps freely. One
 `Collector` marks all of them, concurrently with the threads, with the same phases and barriers as without threads. A VM whose thread
@@ -286,7 +286,8 @@ another thread can run it too. The first value that is stored stands, and every 
 Whatever changes an object's shape, butterfly, length or sparse map holds `CellLocker`. Overwriting one element below the
 length with a value that fits the shape needs `SharedCellLocker` only, so threads that fill one array do not take turns.
 They do at the holes of an `ArrayStorage`, which counts its values. So dense arrays stay dense, as they do for compiled code, and
-an empty array that is given a `length` gets the storage of `new Array(length)`.
+an empty array that is given a `length` gets the storage of `new Array(length)`. An array is frozen as it is for compiled code too, by `tryFreezeArrayInPlace()` or
+into a sparse map. The other frozen form, `hasFrozenCopyOnWriteButterfly()`, does not exist with threads.
 
 A read without the lock loads the indexing byte three times: before it loads the butterfly, before it uses the butterfly, and
 before it uses the element. It has to be the same each time, unlocked, and of an Int32, Double or Contiguous shape, and
@@ -354,10 +355,18 @@ thread stays right because of these rules:
 - The fibers of a rope that has been resolved are good until the next point at which a collection can happen. A substring that is on a
   stack keeps its base alive even then.
 
-The threads of a group have one `AtomStringTable`, in shards with a lock each. It has a reference to every atom, so that no thread
-finds one that another is destroying, and it drops those that have no other reference when it grows and after a full collection.
-A bounded number of short atoms and symbols become immortal: their references are not counted, and the atoms are found without a
-lock, so threads that use the same names write to no common memory.
+Threads reach a `StringImpl` through the one reference of its cell, so a count of one says nothing about how many use it. Its hash and flags are
+set atomically. Only the holder of that reference skips an atomic write: when the cell is made (`costForHolder()`) and when it is swept.
+
+The atom table and the symbol registry are the process's, as without threads. They hold no reference, so any thread frees a name with the last one, and a
+pointer to a name needs an owner. A name whose count two native threads meet at becomes immortal: it is not counted, and such an atom is found without a lock.
+Threads add this:
+
+- The first atoms and symbols, and the atoms that are looked up most, become immortal without a meeting (`AtomStringImpl::willBeUsedInParallel()`).
+  All are short, and their number is bounded.
+- Any symbol can become immortal. So `isStatic()` does not tell the engine's own from the others, and `isStaticSymbol()` does.
+- An atom copies the characters of a string that has only borrowed them (`AtomStringImpl::willBeShared()`).
+- The registry has one lock, so each VM keeps its recent answers alive. The one cell of a registered symbol is in the root's map.
 
 ## Collections
 
@@ -507,6 +516,8 @@ buffer can change at any time, and code that makes two passes over them works on
 
 A WebAssembly instance runs only on the thread that made it, and tables and unshared memories belong to a thread too
 (`wasm/WasmThreads.h`). Threads that run one module each instantiate it. All tiers poll in loops and around calls.
+Threads share what a module makes lazily in the same way as Workers do. A compiled handler takes its VM from the frame that throws. A prologue that
+throws gives its frame a callee of any thread, which is sound because WebAssembly catches neither a stack overflow nor a termination.
 The buffer of an unshared memory points to that memory, so the embedder can finish a read into it on any thread after it has grown (`willBeUsedByAnotherThread()`).
 
 An FFI call pins its arguments and counts as blocked. A callback runs on the thread that the native code calls it on.
@@ -567,7 +578,8 @@ Why the short ways of those stubs are safe:
 - **Places.** The thread's table of places remembers a key and a structure, in forms that the ordinary stubs do not take for theirs. A place is filed under the structure of its slot.
   A value from it is validated like any other, and an absence counts only if no change of a prototype has been posted. The slot at the site of a store needs that too.
 - **Without a slot**, a stub goes up the chain, one object at a time. It searches a table that is no dictionary's without a lock, since that never changes, and afterwards needs
-  the object to be unlocked and the holder to have the same structure. It searches a dictionary under the lock, and only that of the receiver. A key whose text is no atom names no property.
+  the object to be unlocked and the holder to have the same structure. It searches a dictionary under the lock, and only that of the receiver. A key whose text is no atom names no property,
+  unless it is a name of the image, which has no atom before its first use.
 - **Elements** of anything but a vector are found under the lock. An object that has had elements never looks as if it had not, so a prototype without any needs no lock.
 - **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it. The order word that they test for
   is the one that the walk would test in front of them for one thread (`likelyOrderWordAfter`).
@@ -771,7 +783,7 @@ because a module installs its hook only once, on whichever thread loads it. The 
 
 `LowLevelInterpreterThreads.asm` replaces the handlers that use an object's storage or that write to the shared
 `UnlinkedCodeBlock`. Since no JIT takes over, it also installs those handlers of `LowLevelInterpreterAOT.asm` that need no compiled
-code. The prologue swaps in the thread's own `CodeBlock`.
+code. Where one of those goes on to the ordinary handler, it must leave it no case that writes a profile of arithmetic. The prologue swaps in the thread's own `CodeBlock`.
 
 Its property caches have no watchpoints, so no thread has to clear another's. An entry names the structure of every object from
 the base to the holder, and they are compared at each use. That relies on an object never going back to a structure that has properties.
@@ -784,6 +796,8 @@ What compiled code makes at first use, and all threads must agree on, is made un
 classes and their guards, the one closure of a function, string constants, template objects, built-in cells and global bindings.
 Compiled code reads single words of these tables without the lock. No stub fills them.
 
+- The slots of the image's identifiers are not among them. They belong to the process, and any thread fills one by a compare-and-swap that releases, with only plain locks and no
+  allocation of a cell. So that may happen under any lock. Compiled code reaches the atom by an address dependency, and concludes nothing from an empty slot.
 - The variants of a layout's structure are found without the lock, so a class is told of another prototype before such a variant is filed. They are filed
   behind a release fence and loaded with an acquire. An outgrown table is freed at a later growth, after a collection has stopped its readers. Threads other
   than the home's make a variant with extra properties and the usual prototype before they take the lock.
@@ -869,6 +883,9 @@ The embedder sets its own thread-local VM aside too (`willActAsCollector()`), so
 callbacks find what they would on the collector thread. Only `JSLock` itself still names the thread as its owner. A thread near
 the end of its stack neither conducts nor helps.
 
+Before they leave, the markers reconcile the code blocks, executables and symbol tables of the root's heap, as without threads. The conductor does that alone for the other heaps, and for [a small one](#small-heaps).
+The markers also free the `ArrayBuffer`s of any heap that has many. A blocked thread can drop a reference to one meanwhile, so its count changes atomically in a pause too.
+
 A pause that follows a concurrent phase which ran out of work may mark for twice as long as all such pauses before it took together,
 so a collection ends however fast the threads dirty their tables. No other pause grows with those before it.
 
@@ -910,7 +927,6 @@ also has fewer page faults and cache misses.
   a larger eden would save: their fixed work, and marking cells that were merely in use at the time (`sampleEden()`). It goes by the median of five
   collections, and that part stops at about the size of the rest of the process. Where the cores are busy, stops are slow and eden gets as large as that of any heap.
 - A full collection comes once the old generation has grown by half, and what it is expected to free is worth the time that the last one took.
-  It leaves unused atoms to their table, unless it was asked for.
 - Marking stays concurrent for as much allocation as with the largest eden. So a program whose collections outlast their first pause saves little memory.
   That does not hold after an eden collection in which most survived, also one before the first thread: the heap would grow to a multiple of what is marked meanwhile.
 - A thread that has allocated more than its share sweeps in its epilogue, and frees the empty blocks beyond that share.

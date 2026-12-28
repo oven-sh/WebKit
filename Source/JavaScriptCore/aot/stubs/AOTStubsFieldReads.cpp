@@ -857,6 +857,8 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
     static_assert(noOverlap(object, token, field, value, definition, place, storage, structureAfter, owner, instanceGPR));
     RELEASE_ASSERT(signatureOfWriteBarrier(writeBarrier()).operands[0] == Reg(owner));
     constexpr int32_t bytesOfDefinition = ClassToken::slotsPerDefinition * sizeof(EncodedJSValue);
+    // A StructureID is the low 32 bits of the Structure's address: a register that holds a Structure is compared and stored as 32 bits.
+    static_assert(StructureID::structureIDMask == UINT32_MAX);
     auto slotOfDefinition = [&](ClassToken::DefinitionSlot slot, unsigned half = 0) {
         return slotOfButterfly(definition, ClassToken::slotOfDefinition(0, 0) + slot).withOffset(static_cast<int32_t>(half * sizeof(uint16_t)));
     };
@@ -965,7 +967,6 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
         if (!leavesThroughBarrier || isShared)
             givesUp.append(branchIfBarrierIsNeeded(jit, owner, storage));
         jit.load64(slotOfDefinition(ClassToken::StructureAfter), structureAfter);
-        jit.emitEncodeStructureID(structureAfter, structureAfter);
         withTokenAndField(givesUp, [&](JumpList& cannot) {
             defineInOwner(token, cannot);
         });
@@ -989,11 +990,10 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
         if (!leavesThroughBarrier)
             givesUp.append(branchIfBarrierIsNeeded(jit, owner, storage));
         jit.load64(slotOfDefinition(ClassToken::StructureAfter), storage);
-        jit.emitEncodeStructureID(storage, storage);
         givesUp.append(jit.branch32(CCallHelpers::NotEqual, storage, Address(successor, CompiledStructure::offsetOfExtraPropertiesStructureID())));
         withTokenAndField(givesUp, [&](JumpList& cannot) {
             constexpr GPRReg structureOfInstance = field;
-            jit.emitEncodeStructureID(successor, structureOfInstance);
+            jit.move(successor, structureOfInstance);
             jit.move(storage, structureAfter);
             defineInOwner(token, cannot);
             publishStructure(structureOfInstance, object);
@@ -1003,10 +1003,8 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
         hasNoExtraProperties.link(&jit);
         givesUp.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordIsNotExtensible)));
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.emptyExtraPropertiesStructure)), place);
-        jit.emitEncodeStructureID(place, place);
         findDefinition(givesUp);
         jit.load64(slotOfDefinition(ClassToken::StructureAfter), storage);
-        jit.emitEncodeStructureID(storage, storage);
         givesUp.append(jit.branch32(CCallHelpers::NotEqual, storage, Address(successor, CompiledStructure::offsetOfExtraPropertiesStructureID())));
         withTokenAndField(givesUp, [&](JumpList& cannot) {
             constexpr GPRReg size = token;
@@ -1038,7 +1036,7 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
             if (isShared)
                 jit.storeFence();
             jit.or32(TrustedImm32(orderWordHasExtraProperties), Address(object, offsetOfOrderWord));
-            jit.emitEncodeStructureID(successor, storage);
+            jit.move(successor, storage);
             publishStructure(storage, object);
         });
 

@@ -81,7 +81,7 @@ DEFINE_VISIT_AGGREGATE(ThreadRealmState);
 
 Exception* throwConcurrentAccessError(JSGlobalObject* globalObject, ThrowScope& scope, const String& message)
 {
-    return throwException(globalObject, scope, ErrorInstance::create(globalObject->vm(), globalObject->threadClassStructure(ThreadClass::ConcurrentAccessError), message, JSValue()));
+    return throwException(globalObject, scope, ErrorInstance::create(globalObject->vm(), globalObject->threadClassStructure(ThreadClass::ConcurrentAccessError), message.impl(), JSValue()));
 }
 
 static Structure* structureForNewTarget(JSGlobalObject* globalObject, CallFrame* callFrame, ThreadClass which)
@@ -110,7 +110,7 @@ DEFINE_THREAD_FUNCTION(callThreadClassWithoutNew)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    return throwVMTypeError(globalObject, scope, makeString("Cannot call "_s, uncheckedDowncast<JSFunction>(callFrame->jsCallee())->name(vm), " without new"_s));
+    return throwVMTypeError(globalObject, scope, makeString("Cannot call "_s, uncheckedDowncast<JSFunction>(callFrame->jsCallee())->name(vm), " without new"_s).impl());
 }
 
 template<typename Type, ThreadClass which>
@@ -383,13 +383,13 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
 
     auto install = [&](ThreadClass which, Structure* structure, ASCIILiteral name) {
         globalObject->m_threadClassStructures[static_cast<unsigned>(which)].set(vm, globalObject, structure);
-        constructor->putDirect(vm, vm.propertyNames->prototype, prototype, dontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
-        prototype->putDirect(vm, vm.propertyNames->constructor, constructor, dontEnum);
+        constructor->putDirect(vm, Identifiers::prototypeAtom(), prototype, dontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+        prototype->putDirect(vm, Identifiers::constructorAtom(), constructor, dontEnum);
         globalObject->putDirect(vm, Identifier::fromString(vm, name), constructor, dontEnum);
     };
     auto beginClass = [&](ThreadClass which, const ClassInfo* info, unsigned length, NativeFunction construct) {
         prototype = constructEmptyObject(globalObject);
-        prototype->putDirect(vm, vm.propertyNames->toStringTagSymbol, jsNontrivialString(vm, info->className), dontEnum | PropertyAttribute::ReadOnly);
+        prototype->putDirect(vm, Identifiers::toStringTagSymbol(), jsNontrivialString(vm, info->className), dontEnum | PropertyAttribute::ReadOnly);
         constructor = JSFunction::create(vm, globalObject, length, info->className, callThreadClassWithoutNew, ImplementationVisibility::Public, NoIntrinsic, construct);
         install(which, Structure::create(vm, globalObject, prototype, TypeInfo(ObjectType, JSNonFinalObject::StructureFlags), info), info->className);
     };
@@ -426,8 +426,8 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
 
     constexpr auto errorName = "ConcurrentAccessError"_s;
     prototype = constructEmptyObject(globalObject, globalObject->errorPrototype());
-    prototype->putDirect(vm, vm.propertyNames->name, jsNontrivialString(vm, errorName), dontEnum);
-    prototype->putDirect(vm, vm.propertyNames->message, jsEmptyString(vm), dontEnum);
+    prototype->putDirect(vm, Identifiers::nameAtom(), jsNontrivialString(vm, errorName), dontEnum);
+    prototype->putDirect(vm, Identifiers::messageAtom(), jsEmptyString(vm), dontEnum);
     constructor = ConcurrentAccessErrorConstructor::create(vm, globalObject, errorName);
     install(ThreadClass::ConcurrentAccessError, ErrorInstance::createStructure(vm, globalObject, prototype), errorName);
 }
@@ -618,7 +618,7 @@ public:
             return false;
         if (loaded.isString())
             return hasPutOfHost();
-        return m_index ? isTypedArrayType(m_object->type()) : m_name == m_vm.propertyNames->length.impl() && m_object->inherits<JSArray>();
+        return m_index ? isTypedArrayType(m_object->type()) : m_name == Identifiers::lengthAtom().impl() && m_object->inherits<JSArray>();
     }
 
     // After load(). The object is only a view, such as the namespace of a mocked module, so its lock does not guard the value.
@@ -643,7 +643,7 @@ public:
     {
         if (m_index)
             return m_object->type() == DirectArgumentsType || m_object->type() == ScopedArgumentsType;
-        return m_object->type() == RegExpObjectType && m_name == m_vm.propertyNames->lastIndex.impl();
+        return m_object->type() == RegExpObjectType && m_name == Identifiers::lastIndexAtom().impl();
     }
 
 private:
@@ -839,8 +839,8 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
         if (!isAsync)
             return value;
         JSObject* result = constructEmptyObject(globalObject);
-        result->putDirect(vm, vm.propertyNames->async, jsBoolean(value->isObject()));
-        result->putDirect(vm, vm.propertyNames->value, value);
+        result->putDirect(vm, Identifiers::asyncAtom(), jsBoolean(value->isObject()));
+        result->putDirect(vm, Identifiers::valueAtom(), value);
         return result;
     };
 

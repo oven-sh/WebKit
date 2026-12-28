@@ -36,15 +36,15 @@ public:
     ~IdChangeInvalidation();
 
 private:
-    void invalidateStyle(const AtomString&);
-    void invalidateStyleWithRuleSets();
+    void invalidateStyle(const AtomString&, Invalidator::MatchChange);
+    void invalidateBeforeChange();
+    void invalidateAfterChange();
 
     const bool m_isEnabled;
     const Ref<Element> m_element;
 
-    AtomString m_newId;
-
-    Invalidator::MatchElementRuleSets m_matchElementRuleSets;
+    Invalidator::MatchElementRuleSets m_beforeChangeRuleSets;
+    Invalidator::MatchElementRuleSets m_afterChangeRuleSets;
 };
 
 inline IdChangeInvalidation::IdChangeInvalidation(Ref<Element>&& element, const AtomString& oldId, const AtomString& newId)
@@ -55,18 +55,17 @@ inline IdChangeInvalidation::IdChangeInvalidation(Ref<Element>&& element, const 
         return;
     if (oldId == newId)
         return;
-    m_newId = newId;
 
-    invalidateStyle(oldId);
-    invalidateStyleWithRuleSets();
+    invalidateStyle(oldId, Invalidator::MatchChange::Stops);
+    invalidateStyle(newId, Invalidator::MatchChange::Starts);
+    invalidateBeforeChange();
 }
 
 inline IdChangeInvalidation::~IdChangeInvalidation()
 {
     if (!m_isEnabled)
         return;
-    invalidateStyle(m_newId);
-    invalidateStyleWithRuleSets();
+    invalidateAfterChange();
 }
 
 }

@@ -140,6 +140,7 @@ const fuzzRaces = (() => {
         + [].indexOf.call(x, V())
         + [].lastIndexOf.call(x, V())
         + [].includes.call(x, V())
+        + [].includes.call(x, "a")
         + [].map.call(x, F)
         + [].filter.call(x, F)
         + [x, [y]].flat(2)
@@ -314,6 +315,7 @@ const fuzzRaces = (() => {
                 [x, y].join()
                 [x, y].sort()
                 [y, "a"].indexOf(x)
+                same([y, x].includes(Object.keys({ [x]: 1 })[0]), true)
                 { switch (x) { case "a": case "11": return 1; } }
                 { +x; parseInt(x); Date.parse(x); }
                 x.replace("a", y)

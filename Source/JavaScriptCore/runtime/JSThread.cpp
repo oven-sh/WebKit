@@ -33,7 +33,7 @@ bool checkThreadMayBlock(JSGlobalObject* globalObject, ASCIILiteral functionName
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (vm.isThreadVM() || vm.m_typedArrayController->isAtomicsWaitAllowedOnCurrentThread())
         return true;
-    throwTypeError(globalObject, scope, makeString(functionName, " cannot block the current thread"_s));
+    throwTypeError(globalObject, scope, makeString(functionName, " cannot block the current thread"_s).impl());
     return false;
 }
 

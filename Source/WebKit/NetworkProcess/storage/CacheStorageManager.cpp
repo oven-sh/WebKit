@@ -156,7 +156,7 @@ static FileSystem::Salt readOrMakeSalt(const String& saltPath)
     if (saltPath.isEmpty())
         return { };
 
-    return valueOrDefault(FileSystem::readOrMakeSalt(saltPath));
+    return valueOrDefault(FileSystem::readOrMakeSalt(saltPath.impl()));
 }
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CacheStorageManager);
@@ -173,22 +173,22 @@ String CacheStorageManager::cacheStorageOriginDirectory(const String& rootDirect
 
 void CacheStorageManager::copySaltFileToOriginDirectory(const String& rootDirectory, const String& originDirectory)
 {
-    if (!FileSystem::fileExists(originDirectory))
+    if (!FileSystem::fileExists(originDirectory.impl()))
         return;
 
     auto targetFilePath = saltFilePath(originDirectory);
-    if (FileSystem::fileExists(targetFilePath))
+    if (FileSystem::fileExists(targetFilePath.impl()))
         return;
 
     auto sourceFilePath = saltFilePath(rootDirectory);
-    FileSystem::hardLinkOrCopyFile(sourceFilePath, targetFilePath);
+    FileSystem::hardLinkOrCopyFile(sourceFilePath.impl(), targetFilePath.impl());
 }
 
 HashSet<WebCore::ClientOrigin> CacheStorageManager::originsOfCacheStorageData(const String& rootDirectory)
 {
     HashSet<WebCore::ClientOrigin> result;
-    for (auto& originName : FileSystem::listDirectory(rootDirectory)) {
-        auto originFile = FileSystem::pathByAppendingComponents(rootDirectory, std::initializer_list<StringView>({ originName, cachesOriginFileName }));
+    for (auto& originName : FileSystem::listDirectory(rootDirectory.impl())) {
+        String originFile = FileSystem::pathByAppendingComponents(rootDirectory, std::initializer_list<StringView>({ originName, cachesOriginFileName }));
         if (auto origin = WebCore::StorageUtilities::readOriginFromFile(originFile))
             result.add(*origin);
     }
@@ -203,8 +203,8 @@ static uint64_t getDirectorySize(const String& originDirectory)
     paths.append(originDirectory);
     while (!paths.isEmpty()) {
         auto path = paths.takeFirst();
-        if (FileSystem::fileType(path) == FileSystem::FileType::Directory) {
-            const auto fileNames = FileSystem::listDirectory(path);
+        if (FileSystem::fileType(path.impl()) == FileSystem::FileType::Directory) {
+            const auto fileNames = FileSystem::listDirectory(path.impl());
             for (auto& fileName : fileNames) {
                 // Files in /Blobs directory are hard link.
                 if (fileName == "Blobs"_s)
@@ -213,7 +213,7 @@ static uint64_t getDirectorySize(const String& originDirectory)
             }
             continue;
         }
-        directorySize += FileSystem::fileSize(path).value_or(0);
+        directorySize += FileSystem::fileSize(path.impl()).value_or(0);
     }
     return directorySize;
 }
@@ -253,7 +253,7 @@ CacheStorageManager::CacheStorageManager(const String& path, CacheStorageRegistr
     if (m_path.isEmpty() || shouldWriteOriginFile == ShouldWriteOriginFile::No)
         return;
 
-    auto originFile = FileSystem::pathByAppendingComponent(m_path, cachesOriginFileName);
+    String originFile = FileSystem::pathByAppendingComponent(m_path, cachesOriginFileName);
     WebCore::StorageUtilities::writeOriginToFile(originFile, m_origin);
 }
 
@@ -273,7 +273,7 @@ void CacheStorageManager::reset()
         m_registry->unregisterCache(cache->identifier());
     m_caches.clear();
 
-    for (auto& identifier : m_removedCaches.keys())
+    for (auto& identifier : borrow(m_removedCaches).keys())
         m_registry->unregisterCache(identifier);
     m_removedCaches.clear();
 
@@ -400,7 +400,7 @@ void CacheStorageManager::requestSpaceAfterInitializingSize(uint64_t spaceReques
     for (Ref cache : caches.get())
         m_pendingSize.second.add(cache->identifier());
 
-    for (auto& identifier : m_removedCaches.keys())
+    for (auto& identifier : borrow(m_removedCaches).keys())
         m_pendingSize.second.add(identifier);
 
     for (Ref cache : caches.get())
@@ -443,20 +443,23 @@ void CacheStorageManager::reference(IPC::Connection::UniqueID connection, WebCor
 
 void CacheStorageManager::dereference(IPC::Connection::UniqueID connection, WebCore::DOMCacheIdentifier cacheIdentifier)
 {
-    auto iter = m_cacheRefConnections.find(cacheIdentifier);
-    if (iter == m_cacheRefConnections.end())
-        return;
+    {
+        Borrow cacheRefConnections { m_cacheRefConnections };
+        auto iter = cacheRefConnections->find(cacheIdentifier);
+        if (iter == cacheRefConnections->end())
+            return;
 
-    auto& refConnections = iter->value;
-    auto index = refConnections.findIf([&](auto& refConnection) {
-        return refConnection == connection;
-    });
-    if (index == notFound)
-        return;
+        auto& refConnections = iter->value;
+        auto index = refConnections.findIf([&](auto& refConnection) {
+            return refConnection == connection;
+        });
+        if (index == notFound)
+            return;
 
-    refConnections.removeAt(index);
-    if (!refConnections.isEmpty())
-        return;
+        refConnections.removeAt(index);
+        if (!refConnections.isEmpty())
+            return;
+    }
 
     removeUnusedCache(cacheIdentifier);
 }
@@ -535,7 +538,7 @@ String CacheStorageManager::representationString()
 
     builder.append("], \"removed\": ["_s);
     isFirst = true;
-    for (auto& cache : m_removedCaches.values()) {
+    for (auto& cache : borrow(m_removedCaches).values()) {
         if (!isFirst)
             builder.append(", "_s);
         isFirst = false;

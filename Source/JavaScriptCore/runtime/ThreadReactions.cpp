@@ -569,7 +569,7 @@ bool ThreadCarrierPool::throwIfRootIsInDeadlock(VM& vm)
     m_scheduler.warnOfFailuresBehindDeadlock(vm);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* globalObject = vm.entryScope->globalObject();
-    throwException(globalObject, scope, createError(globalObject, makeString(startOfDeadlockMessage, m_root.m_current->waitsForLock ? "asyncHold() instead of hold()"_s : "asyncJoin() instead of join()"_s)));
+    throwException(globalObject, scope, createError(globalObject, makeString(startOfDeadlockMessage, m_root.m_current->waitsForLock ? "asyncHold() instead of hold()"_s : "asyncJoin() instead of join()"_s).impl()));
     return true;
 }
 

@@ -40,6 +40,7 @@
 #include "VMTrapsInlines.h"
 #include <wtf/DataLog.h>
 #include <wtf/NeverDestroyed.h>
+#include <wtf/ParkingLot.h>
 #include <wtf/RawPointer.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -69,36 +70,40 @@ static DeferredWorkTimer::WorkType workTypeOfAsyncWaiter(VM& vm)
 Waiter::Waiter(JSPromise* promise)
     : m_vm(&promise->vm())
     , m_globalObject(promise->realm())
-    , m_ticket(m_vm->deferredWorkTimer->addPendingWork(workTypeOfAsyncWaiter(*m_vm), *m_vm, promise, { }))
+    , m_ticket(protect(m_vm->deferredWorkTimer)->addPendingWork(workTypeOfAsyncWaiter(*m_vm), *m_vm, promise, { }))
     , m_isAsync(true)
 {
 }
 
-Waiter::~Waiter() = default;
-
-void Waiter::setParkedList(RefPtr<WaiterList>&& list)
+template<typename Functor>
+void Waiter::waitUntil(Lock& listLock, const TimeWithDynamicClockType& timeout, NOESCAPE const Functor& shouldStop) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
     ASSERT(!m_isAsync);
-    Locker locker { m_parkedListLock };
-    m_parkedList = WTF::move(list);
+    // Waiter uses ParkingLot directly instead of a Condition. With a Condition, shouldStop() would be checked before
+    // parking, and a notify() that came in between would find no parked thread and do nothing. Here the check runs
+    // inside parkConditionally(), under the bucket lock that notify() also takes. So a notify() either finds this
+    // thread parked, or runs before the check, and then the check sees what the notifier changed.
+    bool didUnlock = false;
+    ParkingLot::parkConditionally(this,
+        [&] {
+            return !shouldStop();
+        },
+        [&]() WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
+            listLock.unlock();
+            didUnlock = true;
+        },
+        timeout);
+    if (didUnlock)
+        listLock.lock();
 }
 
-void Waiter::notifyOfTerminationRequest()
+void Waiter::notify()
 {
     ASSERT(!m_isAsync);
-    RefPtr<WaiterList> parkedList;
-    {
-        Locker locker { m_parkedListLock };
-        parkedList = m_parkedList;
-    }
-    // Not parked (yet): waitSyncImpl publishes the list before it tests for the request, so a wait
-    // that starts after this sees the NeedTermination trap our caller has already fired.
-    if (!parkedList)
-        return;
-    // Notify under the list's lock, which the waiter holds from testing for the request until it is
-    // parked, so that the notification cannot fall in between.
-    Locker listLocker { parkedList->lock };
-    m_condition.notifyOne();
+    // The callback form is the one documented to take the bucket lock even when nobody is parked.
+    ParkingLot::unparkOne(this, [](ParkingLot::UnparkResult) -> intptr_t {
+        return 0;
+    });
 }
 
 // A termination is only ever established (VM::hasTerminationRequest) by the mutator thread itself,
@@ -115,11 +120,7 @@ static ALWAYS_INLINE bool shouldStopWaitingForTermination(VM& vm)
 
 WaiterListManager& WaiterListManager::singleton()
 {
-    static LazyNeverDestroyed<WaiterListManager> manager;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
-        manager.construct();
-    });
+    static NeverDestroyed<WaiterListManager> manager;
     return manager;
 }
 
@@ -170,6 +171,10 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
     Ref<WaiterList> list = findOrCreateList(ptr);
     MonotonicTime time = MonotonicTime::timePointFromNow(timeout);
 
+    auto isTerminating = [&] {
+        return shouldStopWaitingForTermination(vm);
+    };
+
     {
         VMBlockingScope waitScope(vm, StopTheWorldEvent::AtomicsWaitBlocked);
         BlockingScope blocking;
@@ -180,7 +185,6 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
 
         list->addLast(listLocker, syncWaiter);
         dataLogLnIf(WaiterListsManagerInternal::verbose, "<WaiterListManager> <Thread:", Thread::currentSingleton(), "> added a new SyncWaiter=", syncWaiter.get(), " to a waiterList for ptr ", RawPointer(ptr));
-        syncWaiter->setParkedList(list.copyRef());
 
 #if USE(MIMALLOC)
         // Only the owning thread can return the memory its thread-local heap holds, so do that once in a wait that
@@ -192,7 +196,7 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
 #if USE(MIMALLOC)
             if (!didReleaseFreeMemory && releaseFreeMemoryTime < time) {
                 if (MonotonicTime::now() < releaseFreeMemoryTime) {
-                    syncWaiter->condition().waitUntil(list->lock, releaseFreeMemoryTime.approximate<WallTime>());
+                    syncWaiter->waitUntil(list->lock, releaseFreeMemoryTime.approximate<WallTime>(), isTerminating);
                     continue;
                 }
                 didReleaseFreeMemory = true;
@@ -205,10 +209,8 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
                 continue;
             }
 #endif
-            syncWaiter->condition().waitUntil(list->lock, time.approximate<WallTime>());
+            syncWaiter->waitUntil(list->lock, time.approximate<WallTime>(), isTerminating);
         }
-
-        syncWaiter->setParkedList(nullptr);
 
         // At this point, syncWaiter should be either notified (dequeued) or timeout (not dequeued).
         bool didGetDequeued = !syncWaiter->isOnList();
@@ -275,8 +277,8 @@ JSValue WaiterListManager::waitAsyncImpl(JSGlobalObject* globalObject, VM& vm, V
         }
     }
 
-    object->putDirect(vm, vm.propertyNames->async, jsBoolean(isAsync));
-    object->putDirect(vm, vm.propertyNames->value, value);
+    object->putDirect(vm, Identifiers::asyncAtom(), jsBoolean(isAsync));
+    object->putDirect(vm, Identifiers::valueAtom(), value);
     return object;
 }
 
@@ -300,8 +302,9 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSync(VM& vm, int64_t* p
     return waitSyncImpl(vm, ptr, expected, timeout);
 }
 
-void WaiterListManager::timeoutAsyncWaiter(void* ptr, Ref<Waiter>&& waiter)
+void WaiterListManager::timeoutAsyncWaiter(void* ptr, Ref<Waiter>&& waiterMoveIn)
 {
+    Ref waiter = WTF::move(waiterMoveIn);
     dataLogLnIf(WaiterListsManagerInternal::verbose, "<WaiterListManager> <Thread:", Thread::currentSingleton(), "> timeoutAsyncWaiter ", waiter.get(), ") for ptr ", RawPointer(ptr));
     if (RefPtr<WaiterList> list = findList(ptr)) {
         Locker listLocker { list->lock };
@@ -334,8 +337,9 @@ unsigned WaiterListManager::notifyWaiter(void* ptr, unsigned count)
     return notified;
 }
 
-void WaiterListManager::notifyWaiterImpl(const AbstractLocker& listLocker, Ref<Waiter>&& waiter, const ResolveResult resolveResult)
+void WaiterListManager::notifyWaiterImpl(const AbstractLocker& listLocker, Ref<Waiter>&& waiterMoveIn, const ResolveResult resolveResult)
 {
+    const Ref waiter = WTF::move(waiterMoveIn);
     ASSERT(!waiter->isOnList());
 
     if (waiter->isAsync()) {
@@ -351,7 +355,7 @@ void WaiterListManager::notifyWaiterImpl(const AbstractLocker& listLocker, Ref<W
 
     if (waiter->parker)
         return waiter->parker->unpark(VMGroup::currentVM());
-    waiter->condition().notifyOne();
+    waiter->notify();
 }
 
 size_t WaiterListManager::waiterListSize(void* ptr)
@@ -380,7 +384,7 @@ size_t WaiterListManager::totalWaiterCount()
 void Waiter::scheduleWorkAndClear(const AbstractLocker& listLocker, DeferredWorkTimer::Task&& task)
 {
     ASSERT(m_isAsync && m_vm && !isOnList());
-    if (m_vm->deferredWorkTimer->scheduleWorkSoonIfActive(m_ticket, WTF::move(task)))
+    if (protect(m_vm->deferredWorkTimer)->scheduleWorkSoonIfActive(m_ticket, WTF::move(task)))
         clearTicket(listLocker);
     clearTimer(listLocker);
 }
@@ -389,7 +393,7 @@ void Waiter::cancelAndClear(const AbstractLocker& listLocker)
 {
     ASSERT(m_isAsync);
     if (auto ticket = this->ticket(listLocker)) {
-        m_vm->deferredWorkTimer->cancelPendingWork(*ticket);
+        protect(m_vm->deferredWorkTimer)->cancelPendingWork(*ticket);
         clearTicket(listLocker);
     }
     clearTimer(listLocker);

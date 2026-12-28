@@ -365,13 +365,13 @@ MediaTime TrackBuffer::findSeekTimeForTargetTime(const MediaTime& targetTime, co
     auto futureSeekTime = MediaTime::positiveInfiniteTime();
     if (futureSyncSampleIterator != upperBound) {
         auto& sample = futureSyncSampleIterator->second;
-        futureSeekTime = sample->presentationTime();
+        futureSeekTime = protect(sample)->presentationTime();
     }
 
     auto pastSeekTime = MediaTime::negativeInfiniteTime();
     if (pastSyncSampleIterator != lowerBound) {
         auto& sample = pastSyncSampleIterator->second;
-        pastSeekTime = sample->presentationTime();
+        pastSeekTime = protect(sample)->presentationTime();
     }
 
     return abs(targetTime - futureSeekTime) < abs(targetTime - pastSeekTime) ? futureSeekTime : pastSeekTime;
@@ -398,7 +398,7 @@ PlatformTimeRanges TrackBuffer::removeSamples(const DecodeOrderSampleMap::MapTyp
         Ref sample = sampleIt.second;
 
 #if !RELEASE_LOG_DISABLED
-        DEBUG_LOG_IF(m_logger, logId, "removing sample ", sampleIt.second.get());
+        DEBUG_LOG_IF(m_logger, logId, "removing sample ", protect(sampleIt.second).get());
 #endif
 
         // Remove the erased samples from the TrackBuffer sample map.

@@ -139,7 +139,7 @@ static int runWGSL(const CommandLine& options)
     };
 
     String fileName = String::fromLatin1(options.file());
-    auto readResult = FileSystem::readEntireFile(fileName);
+    auto readResult = FileSystem::readEntireFile(fileName.impl());
     if (!readResult) {
         dataLogLn("Failed to open ", fileName);
         return EXIT_FAILURE;
@@ -200,7 +200,7 @@ static int runWGSL(const CommandLine& options)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
     if (options.dumpGeneratedCode())
-        SAFE_PRINTF("%s", makeUTF8CString(msl));
+        SAFE_PRINTF("%s", msl);
 #pragma clang diagnostic pop
 
     return EXIT_SUCCESS;

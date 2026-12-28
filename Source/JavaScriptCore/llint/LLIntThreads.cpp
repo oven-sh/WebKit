@@ -257,7 +257,7 @@ JSValue PropertyCacheOfThread::get(JSGlobalObject* globalObject, JSValue base, J
     PropertySlot slot(receiver, PropertySlot::InternalMethodType::Get);
     if (!base.isCell())
         RELEASE_AND_RETURN(scope, base.get(globalObject, name, slot));
-    if (name == vm.propertyNames->length) {
+    if (name == Identifiers::lengthAtom()) {
         if (base.isString())
             return jsNumber(asString(base)->length());
         if (isJSArray(base) && !isRestrictedToThread(base.asCell()))
@@ -322,7 +322,7 @@ extern "C" EncodedJSValue SYSV_ABI llint_get_by_symbol_from_cache_of_thread(JSCe
 extern "C" EncodedJSValue SYSV_ABI llint_get_length_from_cache_of_thread(JSCell*, GetByIdModeMetadata&, VM&) REFERENCED_FROM_ASM WTF_INTERNAL;
 extern "C" EncodedJSValue SYSV_ABI llint_get_length_from_cache_of_thread(JSCell* base, GetByIdModeMetadata& site, VM& vm)
 {
-    return JSValue::encode(tryGetFromCacheOfThread(vm, base, vm.propertyNames->length.impl(), &site));
+    return JSValue::encode(tryGetFromCacheOfThread(vm, base, Identifiers::lengthAtom().impl(), &site));
 }
 
 extern "C" EncodedJSValue SYSV_ABI llint_write_barrier_of_current_thread(JSCell*, EncodedJSValue) REFERENCED_FROM_ASM WTF_INTERNAL;

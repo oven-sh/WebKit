@@ -68,7 +68,7 @@ public:
     void clear(uint32_t);
     JSObject* type(JSGlobalObject*);
 
-    Wasm::Table* table() { return m_table.ptr(); }
+    Wasm::Table* table() LIFETIME_BOUND { return m_table.ptr(); }
 
     uint64_t ownerThread() const { return m_ownerThread; }
 

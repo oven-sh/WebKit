@@ -517,6 +517,7 @@ inline PropertyOffset PropertyTable::nextOffset(PropertyOffset inlineCapacity)
     if (hasDeletedOffset())
         return takeDeletedOffset();
 
+    ASSERT(offsetForPropertyNumber(size(), inlineCapacity) <= maxPropertyOffset);
     return offsetForPropertyNumber(size(), inlineCapacity);
 }
 

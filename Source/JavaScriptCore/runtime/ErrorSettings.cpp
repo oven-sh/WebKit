@@ -118,7 +118,7 @@ void ErrorSettings::install(VM& vm, JSGlobalObject* realm, JSObject* errorConstr
     shared->m_structureOfTurn.set(vm, shared, structureOf(OfTurn::info()));
     publicationFence();
     realm->m_errorSettings.set(vm, realm, shared);
-    errorConstructor->putDirectCustomGetterSetterWithoutTransition(vm, vm.propertyNames->stackTraceLimit, CustomGetterSetter::create(vm, loadStackTraceLimit, storeStackTraceLimit), static_cast<unsigned>(PropertyAttribute::CustomValue));
+    errorConstructor->putDirectCustomGetterSetterWithoutTransition(vm, Identifiers::stackTraceLimitAtom(), CustomGetterSetter::create(vm, loadStackTraceLimit, storeStackTraceLimit), static_cast<unsigned>(PropertyAttribute::CustomValue));
 }
 
 ALWAYS_INLINE auto ErrorSettings::ofTurn(VM& vm) -> OfTurn*
@@ -203,7 +203,7 @@ bool ErrorSettings::tryRedefine(JSObject* errorConstructor, PropertyName name, P
     auto* custom = uncheckedDowncast<CustomGetterSetter>(errorConstructor->getDirect(offset));
     if (attributes & PropertyAttribute::ReadOnly) {
         ErrorSettings* shared = realm->m_errorSettings.get();
-        Which which = name == vm.propertyNames->stackTraceLimit ? StackTraceLimit : PrepareStackTrace;
+        Which which = name == Identifiers::stackTraceLimitAtom() ? StackTraceLimit : PrepareStackTrace;
         if (OfTurn* turn = shared->ofTurn(vm); turn && !turn->settings[which].wasStored && !descriptor.value()) {
             turn->settings[which].drop();
             current.setValue(JSValue::decode(custom->getter()(realm, JSValue::encode(errorConstructor), name)));

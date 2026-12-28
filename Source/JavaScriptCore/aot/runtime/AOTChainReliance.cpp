@@ -96,7 +96,6 @@ bool ChainReliance::othersRelyOn(JSObject* object) const
 void ChainReliance::post(JSObject* changed, UniquedStringImpl* nameOrNull)
 {
     Locker locker { m_postLock };
-    m_namesOfDeadObjects.clear();
     if (auto added = m_posted.add(changed, nameOrNull); added.iterator->value != nameOrNull)
         added.iterator->value = nullptr;
     didPost();
@@ -157,11 +156,7 @@ size_t ChainReliance::removeDeadEntries(VM& vm, CollectionScope scope)
     {
         Locker locker { m_postLock };
         m_posted.removeIf([&](auto& entry) {
-            assertIsHeld(m_postLock);
-            if (vm.heap.isMarked(entry.key))
-                return false;
-            m_namesOfDeadObjects.append(WTF::move(entry.value));
-            return true;
+            return !vm.heap.isMarked(entry.key);
         });
     }
     if (!std::exchange(m_hasAddedSinceCollection, false) && scope == CollectionScope::Eden)

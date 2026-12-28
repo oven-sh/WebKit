@@ -28,9 +28,6 @@
 #include "RenderTableSection.h"
 
 #include "Document.h"
-#include "HTMLFieldSetElement.h"
-#include "HTMLFormControlElement.h"
-#include "HTMLNames.h"
 #include "HitTestResult.h"
 #include "PaintInfo.h"
 #include "RenderBoxInlines.h"
@@ -44,21 +41,15 @@
 #include "RenderTableCol.h"
 #include "RenderTableRow.h"
 #include "RenderTableSectionInlines.h"
-#include "RenderTextControl.h"
-#include "RenderTreeBuilder.h"
 #include "RenderView.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "TableHitTester.h"
 #include "TablePainter.h"
-#include <limits>
-#include <ranges>
 #include <wtf/HashSet.h>
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebCore {
-
-using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderTableSection);
 
@@ -105,23 +96,48 @@ RenderTableSection::RenderTableSection(Document& document, UniqueRef<Style::Comp
 
 RenderTableSection::~RenderTableSection() = default;
 
+RenderTableRow* RenderTableSection::rowRendererAt(unsigned row) const
+{
+    ASSERT(!m_needsCellRecalc);
+    return m_grid[row].rowRenderer;
+}
+
 ASCIILiteral RenderTableSection::renderName() const
 {
     return (isAnonymous() || isPseudoElement()) ? "RenderTableSection (anonymous)"_s : "RenderTableSection"_s;
 }
 
-void RenderTableSection::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderBox::styleDidChange(diff, oldStyle);
-    propagateStyleToAnonymousChildren(StylePropagationType::AllChildren);
-
-    if (CheckedPtr table = this->table(); table && oldStyle)
-        table->invalidateCollapsedBordersAfterStyleChangeIfNeeded(*oldStyle, protect(style()));
-}
-
 void RenderTableSection::willBeRemovedFromTree()
 {
     RenderBox::willBeRemovedFromTree();
+
+    auto hasSiblingSection = [](const RenderTableSection& section) {
+        for (CheckedPtr sibling = section.previousSibling(); sibling; sibling = sibling->previousSibling()) {
+            if (sibling->isRenderTableSection())
+                return true;
+        }
+        for (CheckedPtr sibling = section.nextSibling(); sibling; sibling = sibling->nextSibling()) {
+            if (sibling->isRenderTableSection())
+                return true;
+        }
+        return false;
+    };
+    if (CheckedPtr table = this->table(); table && !renderTreeBeingDestroyed() && table->collapseBorders() && hasSiblingSection(*this)) {
+        table->invalidateCollapsedBorders();
+        // sectionAbove() and sectionBelow() recalculate the sections, which can shrink the column count.
+        CheckedPtr sectionAbove = table->sectionAbove(this, SkipEmptySections::Yes);
+        CheckedPtr sectionBelow = table->sectionBelow(this, SkipEmptySections::Yes);
+        auto setNeedsLayoutOnCellsInRow = [numberOfColumns = table->numEffCols()](RenderTableSection& section, unsigned row) {
+            for (unsigned column = 0; column < numberOfColumns; ++column) {
+                if (CheckedPtr cell = section.primaryCellAt(row, column))
+                    cell->setNeedsLayoutAndInvalidateContentLogicalWidths();
+            }
+        };
+        if (sectionAbove)
+            setNeedsLayoutOnCellsInRow(*sectionAbove, sectionAbove->numRows() - 1);
+        if (sectionBelow)
+            setNeedsLayoutOnCellsInRow(*sectionBelow, 0);
+    }
 
     // Preventively invalidate our cells as we may be re-inserted into
     // a new table which would require us to rebuild our structure.
@@ -540,10 +556,10 @@ NODELETE static bool shouldFlexCellChild(const RenderTableCell& cell, const Rend
         return true;
     if (cellDescendant.isBlockLevelReplacedOrAtomicInline())
         return true;
-    return is<HTMLFormControlElement>(cellDescendant.element()) && !is<HTMLFieldSetElement>(cellDescendant.element());
+    return cellDescendant.isFormControlElementRenderer() && !cellDescendant.isFieldset();
 }
 
-void RenderTableSection::relayoutCellIfFlexed(RenderTableCell& cell, int rowIndex, int rowHeight)
+void RenderTableSection::relayoutCellIfFlexed(RenderTableCell& cell, int rowIndex, LayoutUnit rowHeight)
 {
     // Force percent height children to lay themselves out again.
     // This will cause these children to grow to fill the cell.
@@ -806,7 +822,7 @@ LayoutUnit RenderTableSection::calcBlockDirectionOuterBorder(BlockBorderSide sid
     if (sectionBorder.hasHiddenStyle())
         return -1;
 
-    auto deviceScaleFactor = document().deviceScaleFactor();
+    auto deviceScaleFactor = documentState().deviceScaleFactor;
     if (sectionBorder.hasVisibleStyle())
         borderWidth = Style::evaluate<float>(sectionBorder.width, style().usedZoomForLength(), deviceScaleFactor);
 
@@ -886,7 +902,7 @@ LayoutUnit RenderTableSection::calcInlineDirectionOuterBorder(InlineBorderSide s
     if (sectionBorder.hasHiddenStyle())
         return -1;
 
-    auto deviceScaleFactor = document().deviceScaleFactor();
+    auto deviceScaleFactor = documentState().deviceScaleFactor;
     if (sectionBorder.hasVisibleStyle())
         borderWidth = Style::evaluate<float>(sectionBorder.width, style().usedZoomForLength(), deviceScaleFactor);
 
@@ -1115,7 +1131,7 @@ Color RenderTableSection::rowGroupBorderColor(CSSPropertyID borderColor) const
     }
 }
 
-LayoutUnit RenderTableSection::offsetLeftForRowGroupBorder(RenderTableCell* cell, const LayoutRect& rowGroupRect, unsigned row)
+LayoutUnit RenderTableSection::offsetLeftForRowGroupBorder(const RenderTableCell* cell, const LayoutRect& rowGroupRect, unsigned row) const
 {
 
     if (table()->writingMode().isHorizontal()) {
@@ -1127,7 +1143,7 @@ LayoutUnit RenderTableSection::offsetLeftForRowGroupBorder(RenderTableCell* cell
     return rowGroupRect.width() - m_rowPos[row + 1] + (isLastRow ? -outerBorderLeft(table()->writingMode()) : 0_lu);
 }
 
-LayoutUnit RenderTableSection::offsetTopForRowGroupBorder(RenderTableCell* cell, BoxSide borderSide, unsigned row)
+LayoutUnit RenderTableSection::offsetTopForRowGroupBorder(const RenderTableCell* cell, BoxSide borderSide, unsigned row) const
 {
     bool isLastRow = row + 1 == m_grid.size();
 
@@ -1138,7 +1154,7 @@ LayoutUnit RenderTableSection::offsetTopForRowGroupBorder(RenderTableCell* cell,
     return borderSide == BoxSide::Right ? -outerBorderTop(table()->writingMode()) : 0_lu;
 }
 
-LayoutUnit RenderTableSection::verticalRowGroupBorderHeight(RenderTableCell* cell, const LayoutRect& rowGroupRect, unsigned row)
+LayoutUnit RenderTableSection::verticalRowGroupBorderHeight(const RenderTableCell* cell, const LayoutRect& rowGroupRect, unsigned row) const
 {
     bool isLastRow = row + 1 == m_grid.size();
 
@@ -1149,7 +1165,7 @@ LayoutUnit RenderTableSection::verticalRowGroupBorderHeight(RenderTableCell* cel
     return cell ? rowGroupRect.height() - (cell->y() - cell->borderBoxHeight()) : 0_lu;
 }
 
-LayoutUnit RenderTableSection::horizontalRowGroupBorderWidth(RenderTableCell* cell, const LayoutRect& rowGroupRect, unsigned row, unsigned column)
+LayoutUnit RenderTableSection::horizontalRowGroupBorderWidth(const RenderTableCell* cell, const LayoutRect& rowGroupRect, unsigned row, unsigned column) const
 {
     if (table()->writingMode().isHorizontal()) {
         if (table()->writingMode().isInlineLeftToRight())
@@ -1327,7 +1343,7 @@ CollapsedBorderValue RenderTableSection::cachedCollapsedBorder(const RenderTable
     auto it = m_cellsCollapsedBorders.find(std::make_pair(&cell, std::to_underlying(side)));
     // Only non-empty collapsed borders are in the hashmap.
     if (it == m_cellsCollapsedBorders.end())
-        return CollapsedBorderValue(BorderValue(), Color(), BorderPrecedence::Cell, cell.style().usedZoomForLength(), document().deviceScaleFactor());
+        return CollapsedBorderValue(BorderValue(), Color(), BorderPrecedence::Cell, cell.style().usedZoomForLength(), documentState().deviceScaleFactor);
     return it->value;
 }
 

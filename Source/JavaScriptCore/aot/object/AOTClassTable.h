@@ -344,7 +344,7 @@ public:
             if (place.structureID != structureID)
                 continue;
             subscriptionFence();
-            JSValue prototype = asObject(function)->getDirect(place.offset);
+            JSValue prototype = asObject(function)->getDirect(propertyOffsetFromIndexRelativeToBase(place.offset));
             return prototype.isObject() ? asObject(prototype) : nullptr;
         }
         size_t firstClassObject = indexOfClassObject(function);
@@ -456,7 +456,8 @@ private:
         Vector<uint32_t> m_pagesInUse;
     };
 
-    static_assert(std::is_same_v<PropertyOffset, decltype(PlaceOfPrototypeProperty::offset)>);
+    // The offset of a place is stored as indexRelativeToBase(), the form that the stub's loadPropertyWithEncodedOffset() takes.
+    static_assert(std::is_same_v<decltype(indexRelativeToBase(PropertyOffset())), decltype(PlaceOfPrototypeProperty::offset)>);
     static size_t indexOfPlace(uint32_t structureID) { return indexOfPlaceOfPrototypeProperty(structureID); }
 
     static size_t indexOfClassObject(const JSCell* classObject) { return productOfClassObject(std::bit_cast<uintptr_t>(classObject)) >> classObjectProductShift << 1; }

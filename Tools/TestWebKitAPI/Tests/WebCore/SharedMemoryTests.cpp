@@ -521,6 +521,134 @@ TEST(SharedMemoryTransfer, FromIPCDataCopiesVolatileMemory)
     Ref contiguous = (*buffer)->makeContiguous();
     EXPECT_FALSE(isInReadOnlyMapping(contiguous->span()));
 }
+
+static Ref<SharedMemory> allocateTestPattern(uint8_t seed, size_t size = transferSize)
+{
+    RefPtr memory = SharedMemory::allocate(size);
+    RELEASE_ASSERT(memory);
+    fillTestPattern(memory->mutableSpan(), seed);
+    return memory.releaseNonNull();
+}
+
+static std::optional<unsigned> vmObjectIdentifier(std::span<const uint8_t> data)
+{
+    mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(data.data());
+    mach_vm_size_t size = 0;
+    uint32_t depth = 0;
+    vm_region_submap_short_info_data_64_t info { };
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+    if (mach_vm_region_recurse(mach_task_self(), &address, &size, &depth, reinterpret_cast<vm_region_recurse_info_t>(&info), &count) != KERN_SUCCESS)
+        return { };
+    return info.object_id;
+}
+
+struct SharedMemoryBackedBuffer {
+    RefPtr<FragmentedSharedBuffer> buffer;
+    std::optional<unsigned> sourceObject;
+};
+
+static SharedMemoryBackedBuffer createSharedMemoryBuffer(uint8_t seed, size_t size, std::optional<MemoryLedger> ledger = { })
+{
+    Ref memory = allocateTestPattern(seed);
+    return { memory->createSharedBuffer(size, ledger), vmObjectIdentifier(memory->span()) };
+}
+
+TEST(SharedMemoryTransfer, TryDonateMakesReceiverExclusive)
+{
+    RefPtr<SharedMemory> memory = allocateTestPattern(11);
+    auto handle = SharedMemory::tryDonate(memory, { });
+    ASSERT_TRUE(handle.has_value());
+    EXPECT_NULL(memory);
+
+    RefPtr received = SharedMemory::mapTransfer(WTF::move(*handle));
+    ASSERT_NOT_NULL(received);
+    EXPECT_TRUE(received->isExclusive());
+    expectTestPattern(received->span(), 11);
+}
+
+TEST(SharedMemoryTransfer, TryDonateDeclinesWhenMemoryRetained)
+{
+    Ref retained = allocateTestPattern(12);
+    RefPtr<SharedMemory> memory = retained.ptr();
+    EXPECT_FALSE(SharedMemory::tryDonate(memory, { }).has_value());
+    EXPECT_TRUE(memory == retained.ptr());
+    expectTestPattern(retained->span(), 12);
+}
+
+TEST(SharedMemoryTransfer, TryDonateWithLedgerMakesReceiverExclusive)
+{
+    RefPtr<SharedMemory> memory = allocateTestPattern(13);
+    auto handle = SharedMemory::tryDonate(memory, MemoryLedger::Media);
+    ASSERT_TRUE(handle.has_value());
+    EXPECT_NULL(memory);
+
+    RefPtr received = SharedMemory::mapTransfer(WTF::move(*handle));
+    ASSERT_NOT_NULL(received);
+    EXPECT_TRUE(received->isExclusive());
+    expectTestPattern(received->span(), 13);
+}
+
+TEST(SharedMemoryTransfer, TakeIPCDataDonatesSharedMemoryBuffer)
+{
+    auto [buffer, sourceObject] = createSharedMemoryBuffer(14, transferSize, MemoryLedger::Media);
+    ASSERT_TRUE(sourceObject.has_value());
+
+    auto data = FragmentedSharedBuffer::takeIPCData(buffer);
+    ASSERT_TRUE(data.has_value());
+    EXPECT_NULL(buffer);
+
+    auto received = FragmentedSharedBuffer::fromIPCData(WTF::move(*data));
+    ASSERT_TRUE(received.has_value());
+    Ref contiguous = (*received)->makeContiguous();
+    EXPECT_TRUE(isInReadOnlyMapping(contiguous->span()));
+    EXPECT_EQ(vmObjectIdentifier(contiguous->span()), sourceObject);
+    expectTestPattern(contiguous->span(), 14);
+}
+
+TEST(SharedMemoryTransfer, TakeIPCDataDeclinesWhenBufferRetained)
+{
+    RefPtr buffer = createSharedMemoryBuffer(15, transferSize).buffer;
+    Ref retained = *buffer;
+
+    EXPECT_FALSE(FragmentedSharedBuffer::takeIPCData(buffer).has_value());
+    EXPECT_TRUE(buffer == retained.ptr());
+    expectTestPattern(retained->makeContiguous()->span(), 15);
+}
+
+TEST(SharedMemoryTransfer, TakeIPCDataDeclinesWhenMemoryRetained)
+{
+    Ref memory = allocateTestPattern(16);
+    RefPtr<FragmentedSharedBuffer> buffer = memory->createSharedBuffer(transferSize);
+
+    EXPECT_FALSE(FragmentedSharedBuffer::takeIPCData(buffer).has_value());
+    ASSERT_NOT_NULL(buffer);
+    expectTestPattern(buffer->makeContiguous()->span(), 16);
+    expectTestPattern(memory->span(), 16);
+}
+
+TEST(SharedMemoryTransfer, TakeIPCDataDeclinesPartialSharedMemoryBuffer)
+{
+    RefPtr buffer = createSharedMemoryBuffer(17, transferSize - 1).buffer;
+
+    EXPECT_FALSE(FragmentedSharedBuffer::takeIPCData(buffer).has_value());
+    ASSERT_NOT_NULL(buffer);
+    EXPECT_EQ(buffer->size(), transferSize - 1);
+}
+
+TEST(SharedMemoryTransfer, TakeIPCDataDeclinesBufferSmallerThanAPage)
+{
+    static constexpr size_t smallSize = 1024;
+    RefPtr<FragmentedSharedBuffer> buffer = allocateTestPattern(18, smallSize)->createSharedBuffer(smallSize);
+
+    EXPECT_FALSE(FragmentedSharedBuffer::takeIPCData(buffer).has_value());
+    ASSERT_NOT_NULL(buffer);
+
+    auto received = FragmentedSharedBuffer::fromIPCData(buffer->toIPCData());
+    ASSERT_TRUE(received.has_value());
+    Ref contiguous = (*received)->makeContiguous();
+    EXPECT_EQ(contiguous->size(), smallSize);
+    expectTestPattern(contiguous->span(), 18);
+}
 #endif // HAVE(SAFE_MEMORY_TRANSFER)
 
 #if PLATFORM(COCOA)
@@ -540,5 +668,105 @@ INSTANTIATE_TEST_SUITE_P(SharedMemoryTest,
         ANY_MEMORY_SOURCE,
         testing::Values(SharedMemory::Protection::ReadOnly, SharedMemory::Protection::ReadWrite)),
     TestParametersToStringFormatter());
+
+#if PLATFORM(COCOA)
+struct ZeroedEdgesSpan {
+    const char* name;
+    int startPage;
+    int startByte;
+    int endPage;
+    int endByte;
+    bool hasInteriorPages;
+};
+
+void PrintTo(const ZeroedEdgesSpan& span, ::std::ostream* o)
+{
+    *o << span.name;
+}
+
+class SharedMemoryWrapMapWithZeroedEdgesTest : public testing::TestWithParam<ZeroedEdgesSpan> {
+};
+
+// Tests that the memory entry made by wrapMapWithZeroedEdges() contains the bytes of the span, and
+// that all of the other bytes on the pages of the memory entry are zero.
+TEST_P(SharedMemoryWrapMapWithZeroedEdgesTest, OnlySpanIsVisible)
+{
+    constexpr size_t sourcePages = 6;
+    auto pageSize = static_cast<size_t>(vm_page_size);
+    auto sourceSize = sourcePages * pageSize;
+    mach_vm_address_t sourceAddress = 0;
+    ASSERT_EQ(mach_vm_allocate(mach_task_self(), &sourceAddress, sourceSize, VM_FLAGS_ANYWHERE), KERN_SUCCESS);
+    VMAllocSpan sourceAllocation { unsafeMakeSpan(reinterpret_cast<uint8_t*>(sourceAddress), sourceSize) };
+    auto source = unsafeMakeSpan(reinterpret_cast<uint8_t*>(sourceAddress), sourceSize);
+    for (size_t i = 0; i < source.size(); ++i)
+        source[i] = (i % 251) + 1;
+    ASSERT_EQ(mach_vm_protect(mach_task_self(), sourceAddress, sourceSize, false, VM_PROT_READ), KERN_SUCCESS);
+
+    auto start = static_cast<size_t>(GetParam().startPage * static_cast<ptrdiff_t>(pageSize) + GetParam().startByte);
+    auto end = static_cast<size_t>(GetParam().endPage * static_cast<ptrdiff_t>(pageSize) + GetParam().endByte);
+    auto data = source.subspan(start, end - start);
+
+    RefPtr sharedMemory = SharedMemory::wrapMapWithZeroedEdges(data);
+    if (!GetParam().hasInteriorPages) {
+        EXPECT_NULL(sharedMemory);
+        return;
+    }
+    ASSERT_NOT_NULL(sharedMemory);
+    EXPECT_EQ(sharedMemory->size(), data.size());
+
+    auto handle = sharedMemory->createHandle(SharedMemory::Protection::ReadOnly);
+    ASSERT_TRUE(handle.has_value());
+    EXPECT_EQ(handle->size(), data.size());
+
+    RefPtr mapped = SharedMemory::map(SharedMemory::Handle { *handle }, SharedMemory::Protection::ReadOnly);
+    ASSERT_NOT_NULL(mapped);
+    EXPECT_TRUE(equalSpans(mapped->span(), std::span<const uint8_t> { data }));
+
+    // A mapping always covers whole pages, so a receiver can read the bytes before and after the span.
+    auto mappedAddress = reinterpret_cast<uintptr_t>(mapped->span().data());
+    mach_vm_address_t entryStart = roundDownToMultipleOf(pageSize, mappedAddress);
+    mach_vm_address_t entryEnd = roundUpToMultipleOf(pageSize, mappedAddress + data.size());
+    for (auto address = entryStart; address < entryEnd;) {
+        auto regionAddress = address;
+        mach_vm_size_t regionSize = 0;
+        vm_region_basic_info_data_64_t info { };
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t objectName = MACH_PORT_NULL;
+        ASSERT_EQ(mach_vm_region(mach_task_self(), &regionAddress, &regionSize, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &objectName), KERN_SUCCESS);
+        ASSERT_EQ(regionAddress, address);
+        EXPECT_TRUE(info.protection & VM_PROT_READ);
+        address = regionAddress + regionSize;
+    }
+
+    auto entry = unsafeMakeSpan(reinterpret_cast<const uint8_t*>(entryStart), entryEnd - entryStart);
+    auto offsetInPage = mappedAddress - entryStart;
+    EXPECT_EQ(offsetInPage, start % pageSize);
+    size_t nonZeroBytesOutsideSpan = 0;
+    for (size_t i = 0; i < entry.size(); ++i) {
+        if ((i < offsetInPage || i >= offsetInPage + data.size()) && entry[i])
+            ++nonZeroBytesOutsideSpan;
+    }
+    EXPECT_EQ(nonZeroBytesOutsideSpan, 0u);
+}
+
+static const ZeroedEdgesSpan zeroedEdgesSpans[] = {
+    { "PageAligned", 1, 0, 4, 0, true },
+    { "UnalignedStart", 0, 0x80, 4, 0, true },
+    { "UnalignedEnd", 1, 0, 3, 0x142, true },
+    { "UnalignedStartAndEnd", 0, 0x80, 3, 0x142, true },
+    { "OneByteEdges", 1, -1, 3, 1, true },
+    { "OneInteriorPage", 1, -0x80, 2, 0x80, true },
+    { "AllSourcePages", 0, 1, 6, -1, true },
+    { "OnePageBoundary", 1, -0x80, 1, 0x142, false },
+    { "InsideOnePage", 1, 0x10, 1, 0x200, false },
+};
+
+INSTANTIATE_TEST_SUITE_P(SharedMemoryTest,
+    SharedMemoryWrapMapWithZeroedEdgesTest,
+    testing::ValuesIn(zeroedEdgesSpans),
+    [](const testing::TestParamInfo<ZeroedEdgesSpan>& info) {
+        return std::string { info.param.name };
+    });
+#endif // PLATFORM(COCOA)
 
 }

@@ -223,6 +223,8 @@ private:
     [[nodiscard]] Result<void> visitAttributes(AST::Attribute::List&);
     [[nodiscard]] Result<void> visitStatements(AST::Statement::List&);
     [[nodiscard]] Result<void> bitcast(AST::CallExpression&, const Vector<const Type*>&);
+    [[nodiscard]] Result<void> bufferLength(AST::CallExpression&, const Vector<const Type*>&);
+    [[nodiscard]] Result<void> bufferView(AST::CallExpression&, const Vector<const Type*>&, bool isArrayView);
 
     [[nodiscard]] Result<const Type*> check(AST::Expression&, Constraint, Evaluation);
     [[nodiscard]] Result<const Type*> infer(AST::Expression&, Evaluation, DiscardResult = DiscardResult::No);
@@ -388,15 +390,21 @@ const TypeChecker::ContextMap& TypeChecker::sharedBuiltinBindings()
                     if (elementType->isTexture() || elementType->isSampler()) [[unlikely]]
                         TYPE_ERROR(type.span(), '\'', *elementType, "' cannot be used as the store type of a pointer in the <"_s, toString(addressSpace), "> address space"_s);
 
-                    if (std::holds_alternative<Types::Atomic>(*elementType) && addressSpace != AddressSpace::Storage && addressSpace != AddressSpace::Workgroup) [[unlikely]]
+                    if (elementType->containsAtomic() && addressSpace != AddressSpace::Storage && addressSpace != AddressSpace::Workgroup) [[unlikely]]
                         TYPE_ERROR(type.span(), '\'', *elementType, "' atomic variables must have <storage> or <workgroup> address space"_s);
 
-                    if (elementType->containsRuntimeArray() && addressSpace != AddressSpace::Storage) [[unlikely]]
-                        TYPE_ERROR(type.span(), "runtime-sized arrays can only be used in the <storage> address space"_s);
+                    if (elementType->containsRuntimeArray() && addressSpace != AddressSpace::Storage && addressSpace != AddressSpace::Workgroup && addressSpace != AddressSpace::Uniform) [[unlikely]]
+                        TYPE_ERROR(type.span(), "runtime-sized arrays can only be used in the <storage>, <workgroup>, or <uniform> address space"_s);
+
+                    if (std::holds_alternative<Types::Buffer>(*elementType) && addressSpace != AddressSpace::Storage && addressSpace != AddressSpace::Workgroup && addressSpace != AddressSpace::Uniform) [[unlikely]]
+                        TYPE_ERROR(type.span(), '\'', *elementType, "' buffer types can only be used in the <storage>, <workgroup>, or <uniform> address space"_s);
 
                     // https://www.w3.org/TR/WGSL/#array-types
-                    if (elementType->containsOverrideArray() && addressSpace != AddressSpace::Workgroup) [[unlikely]]
-                        TYPE_ERROR(type.span(), "array with an 'override' element count can only be pointed to in the <workgroup> address space"_s);
+                    if ((elementType->containsOverrideArray() || elementType->containsOverrideBuffer()) && addressSpace != AddressSpace::Workgroup) [[unlikely]]
+                        TYPE_ERROR(type.span(), "override-sized types can only be pointed to in the <workgroup> address space"_s);
+
+                    if (addressSpace == AddressSpace::Immediate && (!elementType->isHostShareable() || !elementType->isConstructible() || elementType->containsArray())) [[unlikely]]
+                        TYPE_ERROR(type.span(), '\'', *elementType, "' cannot be used as the store type of a pointer in the <immediate> address space"_s);
 
                     AccessMode accessMode;
                     if (argumentCount > 2) {
@@ -417,6 +425,7 @@ const TypeChecker::ContextMap& TypeChecker::sharedBuiltinBindings()
                         case AddressSpace::Uniform:
                         case AddressSpace::Storage:
                         case AddressSpace::Handle:
+                        case AddressSpace::Immediate:
                             accessMode = AccessMode::Read;
                             break;
                         }
@@ -441,6 +450,39 @@ const TypeChecker::ContextMap& TypeChecker::sharedBuiltinBindings()
                 }
             )));
 
+            CHECK(introduceType(AST::Identifier::make("buffer"_s), makeTypeConstructor(
+                "buffer"_s,
+                [](TypeChecker& checker, AST::ElaboratedTypeExpression& type) -> Result<const Type*> {
+                    if (type.arguments().size() != 1) [[unlikely]]
+                        TYPE_ERROR(type.span(), "'buffer' requires exactly 1 template argument"_s);
+
+                    checker.m_shaderModule.setUsesBufferView();
+                    auto& sizeArg = type.arguments()[0];
+                    UNWRAP(sizeType, checker.infer(sizeArg, std::min(checker.m_maxEvaluation, Evaluation::Override)));
+                    if (!checker.unify(checker.m_types.i32Type(), sizeType) && !checker.unify(checker.m_types.u32Type(), sizeType)) [[unlikely]]
+                        TYPE_ERROR(sizeArg.span(), "buffer size must be an i32 or u32 value, found '"_s, *sizeType, '\'');
+
+                    unsigned minBufferSize = checker.m_shaderModule.enabledExtensions().contains(Extension::F16) ? 2u : 4u;
+                    if (sizeArg.evaluation() == Evaluation::Constant) {
+                        RELEASE_ASSERT(sizeArg.constantValue().has_value());
+                        auto intSize = sizeArg.constantValue()->integerValue();
+                        if (intSize < static_cast<int64_t>(minBufferSize) || intSize > std::numeric_limits<uint32_t>::max()) [[unlikely]]
+                            TYPE_ERROR(sizeArg.span(), "buffer size ("_s, intSize, ") must be at least "_s, minBufferSize, " and fit in u32"_s);
+                        if (sizeType == checker.m_types.abstractIntType()) {
+                            CHECK(checker.convertValue(sizeArg.span(), checker.m_types.u32Type(), sizeArg.m_constantValue));
+                            sizeArg.m_inferredType = checker.m_types.u32Type();
+                        }
+                        return { checker.m_types.bufferType(static_cast<unsigned>(intSize)) };
+                    }
+
+                    AST::Expression* sizeExpression = &sizeArg;
+                    if (auto* identifier = dynamicDowncast<AST::IdentifierExpression>(sizeExpression)) {
+                        auto result = checker.m_arrayCountOverrides.add(identifier->identifier().id(), identifier);
+                        sizeExpression = result.iterator->value;
+                    }
+                    return { checker.m_types.bufferType(sizeExpression) };
+                }
+            )));
 
             constexpr auto validateVector = +[](const Type* element) -> std::optional<String> {
                 if (!satisfies(element, Constraints::Scalar))
@@ -532,6 +574,7 @@ const TypeChecker::ContextMap& TypeChecker::sharedBuiltinBindings()
             CHECK(introduceValue(AST::Identifier::make("rgba16unorm"_s), types.texelFormatType()));
 
             CHECK(introduceValue(AST::Identifier::make("function"_s), types.addressSpaceType()));
+            CHECK(introduceValue(AST::Identifier::make("immediate"_s), types.addressSpaceType()));
             CHECK(introduceValue(AST::Identifier::make("private"_s), types.addressSpaceType()));
             CHECK(introduceValue(AST::Identifier::make("workgroup"_s), types.addressSpaceType()));
             CHECK(introduceValue(AST::Identifier::make("uniform"_s), types.addressSpaceType()));
@@ -730,8 +773,16 @@ Result<void> TypeChecker::visit(AST::Variable& variable)
         case AddressSpace::Uniform:
             if (!result->isHostShareable()) [[unlikely]]
                 TYPE_ERROR(variable.span(), "type '"_s, *result, "' cannot be used in address space <uniform> because it's not host-shareable"_s);
-            if (!result->isConstructible()) [[unlikely]]
+            if (!result->isConstructible() && !(std::holds_alternative<Types::Buffer>(*result) && std::get<Types::Buffer>(*result).isCreationFixed())) [[unlikely]]
                 TYPE_ERROR(variable.span(), "type '"_s, *result, "' cannot be used in address space <uniform> because it's not constructible"_s);
+            break;
+        case AddressSpace::Immediate:
+            if (!result->isHostShareable()) [[unlikely]]
+                TYPE_ERROR(variable.span(), "type '"_s, *result, "' cannot be used in address space <immediate> because it's not host-shareable"_s);
+            if (!result->isConstructible()) [[unlikely]]
+                TYPE_ERROR(variable.span(), "type '"_s, *result, "' cannot be used in address space <immediate> because it's not constructible"_s);
+            if (result->containsArray()) [[unlikely]]
+                TYPE_ERROR(variable.span(), "type '"_s, *result, "' cannot be used in address space <immediate> because it contains an array"_s);
             break;
         case AddressSpace::Workgroup:
             if (!result->hasFixedFootprint()) [[unlikely]]
@@ -765,10 +816,10 @@ Result<void> TypeChecker::visit(AST::Variable& variable)
             TYPE_ERROR(variable.span(), "module-scope 'var' must not use address space 'function'"_s);
         if (addressSpace != AddressSpace::Function && !isModuleScope()) [[unlikely]]
             TYPE_ERROR(variable.span(), "function-scope 'var' declaration must use 'function' address space"_s);
-        if ((addressSpace == AddressSpace::Storage || addressSpace == AddressSpace::Uniform || addressSpace == AddressSpace::Handle || addressSpace == AddressSpace::Workgroup) && variable.maybeInitializer()) [[unlikely]]
+        if ((addressSpace == AddressSpace::Storage || addressSpace == AddressSpace::Uniform || addressSpace == AddressSpace::Handle || addressSpace == AddressSpace::Workgroup || addressSpace == AddressSpace::Immediate) && variable.maybeInitializer()) [[unlikely]]
             TYPE_ERROR(variable.span(), "variables in the address space '"_s, toString(addressSpace), "' cannot have an initializer"_s);
-        if (addressSpace != AddressSpace::Workgroup && result->containsOverrideArray()) [[unlikely]]
-            TYPE_ERROR(variable.span(), "array with an 'override' element count can only be used as the store type of a 'var<workgroup>'"_s);
+        if (addressSpace != AddressSpace::Workgroup && (result->containsOverrideArray() || result->containsOverrideBuffer())) [[unlikely]]
+            TYPE_ERROR(variable.span(), "override-sized type can only be used as the store type of a 'var<workgroup>'"_s);
     }
 
     if (value)
@@ -1103,6 +1154,9 @@ Result<void> TypeChecker::visit(AST::AssignmentStatement& statement)
     if (reference->accessMode == AccessMode::Read) [[unlikely]]
         TYPE_ERROR(statement.span(), "cannot store into a read-only type '"_s, *lhs, '\'');
 
+    if (!reference->element->isConstructible()) [[unlikely]]
+        TYPE_ERROR(statement.span(), "cannot assign to a non-constructible type '"_s, *reference->element, '\'');
+
     if (hasDuplicateSwizzleComponents(statement.lhs())) [[unlikely]]
         TYPE_ERROR(statement.span(), "cannot assign to swizzle with duplicate components"_s);
 
@@ -1129,6 +1183,9 @@ Result<void> TypeChecker::visit(AST::CompoundAssignmentStatement& statement)
     auto* referenceType = std::get_if<Types::Reference>(left);
     if (!referenceType) [[unlikely]]
         TYPE_ERROR(statement.span(), "cannot assign to a value of type '"_s, *left, '\'');
+
+    if (referenceType->accessMode != AccessMode::ReadWrite) [[unlikely]]
+        TYPE_ERROR(statement.span(), "cannot store into a read-only type '"_s, *left, '\'');
 
     if (hasDuplicateSwizzleComponents(statement.leftExpression())) [[unlikely]]
         TYPE_ERROR(statement.span(), "cannot assign to swizzle with duplicate components"_s);
@@ -1301,32 +1358,34 @@ Result<void> TypeChecker::visit(AST::SwitchStatement& statement)
         TYPE_ERROR(statement.value().span(), "switch selector must be of type i32 or u32"_s);
 
     // https://www.w3.org/TR/WGSL/#switch-statement
-    // No two case selectors in a switch may have the same value. A switch has few enough clauses
+    // The expressions in the case_selectors must be const-expressions, and no two case
+    // selectors in a switch may have the same value. A switch has few enough clauses
     // that a linear scan is cheaper than building a hash table.
     Vector<int64_t> selectorValues;
     const auto& visitClause = [&](AST::SwitchClause& clause) -> Result<void> {
         for (auto& selector : clause.selectors) {
-            UNWRAP(selectorType, infer(selector, Evaluation::Runtime));
-            if (auto& constantValue = selector.constantValue(); constantValue.has_value()) {
-                auto value = constantValue->integerValue();
-                if (selectorValues.contains(value)) [[unlikely]]
-                    TYPE_ERROR(selector.span(), "the case selector value '"_s, String::number(value), "' appears more than once in the switch statement"_s);
-                selectorValues.append(value);
-            }
+            UNWRAP(selectorType, infer(selector, Evaluation::Constant));
+            if (!satisfies(selectorType, Constraints::ConcreteInteger)) [[unlikely]]
+                TYPE_ERROR(selector.span(), "case selector must be of type i32 or u32"_s);
             if (unify(valueType, selectorType)) {
                 // If the selectorType can satisfy the value type, we're good to go.
                 // e.g. valueType is i32 or u32 and the selector is a literal of type AbstractInt
-                continue;
-            }
-            if (unify(selectorType, valueType)) {
+            } else if (unify(selectorType, valueType)) {
                 // If the opposite is true, we have to promote valueType
                 // e.g. valueType is a constant of type AbstractInt and the selector has type i32 or u32
                 valueType = selectorType;
-                continue;
+            } else {
+                // Otherwise, the types are incompatible, and we have an error
+                // e.g. valueType has type u32 the selector has type i32
+                TYPE_ERROR(selector.span(), "the case selector values must have the same type as the selector expression: the selector expression has type '"_s, *valueType, "' and case selector has type '"_s, *selectorType, '\'');
             }
-            // Otherwise, the types are incompatible, and we have an error
-            // e.g. valueType has type u32 the selector has type i32
-            TYPE_ERROR(selector.span(), "the case selector values must have the same type as the selector expression: the selector expression has type '"_s, *valueType, "' and case selector has type '"_s, *selectorType, '\'');
+            auto& constantValue = selector.constantValue();
+            if (!constantValue.has_value()) [[unlikely]]
+                TYPE_ERROR(selector.span(), "case selector must be a const-expression"_s);
+            auto value = constantValue->integerValue();
+            if (selectorValues.contains(value)) [[unlikely]]
+                TYPE_ERROR(selector.span(), "the case selector value '"_s, String::number(value), "' appears more than once in the switch statement"_s);
+            selectorValues.append(value);
         }
         CHECK(visit(clause.body));
 
@@ -1639,25 +1698,24 @@ Result<void> TypeChecker::visit(AST::CallExpression& call)
     bool isNamedType = is<AST::IdentifierExpression>(target);
     bool isParameterizedType = is<AST::ElaboratedTypeExpression>(target);
     bool isArrayType = is<AST::ArrayTypeExpression>(target);
+    bool hasTemplateArguments = isParameterizedType || (isArrayType && downcast<AST::ArrayTypeExpression>(target).maybeElementType());
 
     Vector<const Type*> typeArguments;
-    UNWRAP(targetName, [&]() -> Result<String> {
+    String targetName = [&] -> String {
         if (isNamedType)
-            return { downcast<AST::IdentifierExpression>(target).identifier() };
+            return downcast<AST::IdentifierExpression>(target).identifier();
         if (isArrayType)
-            return { "array"_s };
-        auto& elaborated = downcast<AST::ElaboratedTypeExpression>(target);
-        for (auto& argument : elaborated.arguments()) {
-            UNWRAP(argumentType, resolve(argument));
-            typeArguments.append(argumentType);
-        }
-        return { elaborated.base() };
-    }());
+            return "array"_s;
+        return downcast<AST::ElaboratedTypeExpression>(target).base();
+    }();
 
     auto* targetBinding = readVariable(targetName);
     if (targetBinding) {
         target.m_inferredType = targetBinding->type;
         if (targetBinding->kind == Binding::Type) {
+            if (hasTemplateArguments && !std::holds_alternative<Types::TypeConstructor>(*targetBinding->type)) [[unlikely]]
+                TYPE_ERROR(target.span(), "type '"_s, *targetBinding->type, "' does not take template arguments"_s);
+
             CHECK(validateF16Usage(call.span(), targetBinding->type));
 
             call.m_isConstructor = true;
@@ -1738,6 +1796,9 @@ Result<void> TypeChecker::visit(AST::CallExpression& call)
                 isArrayType = true;
             }
         } else if (targetBinding->kind == Binding::Function) {
+            if (hasTemplateArguments) [[unlikely]]
+                TYPE_ERROR(target.span(), "function '"_s, targetName, "' does not take template arguments"_s);
+
             auto& functionType = std::get<Types::Function>(*targetBinding->type);
             auto numberOfArguments = call.arguments().size();
             auto numberOfParameters = functionType.parameters.size();
@@ -1759,14 +1820,30 @@ Result<void> TypeChecker::visit(AST::CallExpression& call)
             if (m_discardResult == DiscardResult::No && isPrimitive(functionType.result, Types::Primitive::Void)) [[unlikely]]
                 TYPE_ERROR(call.span(), "function '"_s, targetName, "' does not return a value"_s);
 
+            auto canPassBufferPointerArgument = [](const Type* parameterType, const Type* argumentType) {
+                auto* toPointer = std::get_if<Types::Pointer>(parameterType);
+                auto* fromPointer = std::get_if<Types::Pointer>(argumentType);
+                if (!toPointer || !fromPointer || fromPointer->addressSpace != toPointer->addressSpace || fromPointer->accessMode != toPointer->accessMode)
+                    return false;
+                auto* toBuffer = std::get_if<Types::Buffer>(toPointer->element);
+                auto* fromBuffer = std::get_if<Types::Buffer>(fromPointer->element);
+                if (!toBuffer || !fromBuffer)
+                    return false;
+                if (toBuffer->isUnsized())
+                    return true;
+                if (fromBuffer->isCreationFixed() && toBuffer->isCreationFixed())
+                    return std::get<unsigned>(fromBuffer->size) >= std::get<unsigned>(toBuffer->size);
+                return false;
+            };
+
             for (unsigned i = 0; i < numberOfArguments; ++i) {
                 auto& argument = call.arguments()[i];
                 auto* parameterType = borrow(functionType.parameters)[i];
                 UNWRAP(argumentType, infer(argument, m_maxEvaluation));
-                if (!unify(parameterType, argumentType)) [[unlikely]]
+                if (!unify(parameterType, argumentType) && !canPassBufferPointerArgument(parameterType, argumentType)) [[unlikely]]
                     TYPE_ERROR(argument.span(), "type in function call does not match parameter type: expected '"_s, *parameterType, "', found '"_s, *argumentType, '\'');
 
-                argument.m_inferredType = parameterType;
+                argument.m_inferredType = std::holds_alternative<Types::Pointer>(*argumentType) ? argumentType : parameterType;
                 auto& value = argument.m_constantValue;
                 if (value.has_value())
                     CHECK(convertValue(argument.span(), argument.inferredType(), value));
@@ -1776,6 +1853,14 @@ Result<void> TypeChecker::visit(AST::CallExpression& call)
             return { };
         } else [[unlikely]]
             TYPE_ERROR(target.span(), "cannot call value of type '"_s, *targetBinding->type, '\'');
+    }
+
+    if (isParameterizedType) {
+        auto& elaborated = downcast<AST::ElaboratedTypeExpression>(target);
+        for (auto& argument : elaborated.arguments()) {
+            UNWRAP(argumentType, resolve(argument));
+            typeArguments.append(argumentType);
+        }
     }
 
     if (isNamedType || isParameterizedType) {
@@ -1866,6 +1951,21 @@ Result<void> TypeChecker::visit(AST::CallExpression& call)
         if (targetName == "bitcast"_s) {
             call.m_resolvedTarget = targetName;
             CHECK(bitcast(call, typeArguments));
+            return { };
+        }
+        if (targetName == "bufferLength"_s) {
+            call.m_resolvedTarget = targetName;
+            CHECK(bufferLength(call, typeArguments));
+            return { };
+        }
+        if (targetName == "bufferView"_s) {
+            call.m_resolvedTarget = targetName;
+            CHECK(bufferView(call, typeArguments, false));
+            return { };
+        }
+        if (targetName == "bufferArrayView"_s) {
+            call.m_resolvedTarget = targetName;
+            CHECK(bufferView(call, typeArguments, true));
             return { };
         }
 
@@ -2062,6 +2162,90 @@ Result<void> TypeChecker::bitcast(AST::CallExpression& call, const Vector<const 
     TYPE_ERROR(call.span(), "cannot bitcast from '"_s, *concreteType, "' to '"_s, *destinationType, '\'');
 }
 
+Result<void> TypeChecker::bufferLength(AST::CallExpression& call, const Vector<const Type*>& typeArguments)
+{
+    if (!typeArguments.isEmpty()) [[unlikely]]
+        TYPE_ERROR(call.span(), "bufferLength does not take template arguments"_s);
+    if (call.arguments().size() != 1) [[unlikely]]
+        TYPE_ERROR(call.span(), "bufferLength expects a single argument, found "_s, call.arguments().size());
+    if (m_discardResult == DiscardResult::Yes) [[unlikely]]
+        TYPE_ERROR(call.span(), "cannot discard the result of bufferLength"_s);
+    if (m_maxEvaluation < Evaluation::Runtime) [[unlikely]]
+        TYPE_ERROR(call.span(), "cannot call bufferLength from "_s, evaluationToString(m_maxEvaluation), " context"_s);
+
+    UNWRAP(argType, infer(call.arguments()[0], Evaluation::Runtime));
+    auto* pointer = std::get_if<Types::Pointer>(argType);
+    if (!pointer || !std::holds_alternative<Types::Buffer>(*pointer->element)) [[unlikely]]
+        TYPE_ERROR(call.arguments()[0].span(), "bufferLength argument must be a pointer to a buffer, found '"_s, *argType, '\'');
+
+    m_shaderModule.setUsesBufferView();
+    call.m_resolvedTarget = "bufferLength"_s;
+    inferred(m_types.u32Type());
+    evaluated(Evaluation::Runtime);
+    return { };
+}
+
+Result<void> TypeChecker::bufferView(AST::CallExpression& call, const Vector<const Type*>& typeArguments, bool isArrayView)
+{
+    ASCIILiteral funcName = isArrayView ? "bufferArrayView"_s : "bufferView"_s;
+    unsigned expectedArgs = isArrayView ? 3u : 2u;
+    if (typeArguments.size() != 1) [[unlikely]]
+        TYPE_ERROR(call.span(), funcName, " expects 1 template argument, found "_s, typeArguments.size());
+    if (call.arguments().size() != expectedArgs) [[unlikely]]
+        TYPE_ERROR(call.span(), funcName, " expects "_s, expectedArgs, " arguments, found "_s, call.arguments().size());
+    if (m_discardResult == DiscardResult::Yes) [[unlikely]]
+        TYPE_ERROR(call.span(), "cannot discard the result of "_s, funcName);
+    if (m_maxEvaluation < Evaluation::Runtime) [[unlikely]]
+        TYPE_ERROR(call.span(), "cannot call "_s, funcName, " from "_s, evaluationToString(m_maxEvaluation), " context"_s);
+
+    const Type* viewType = typeArguments[0];
+    if (!viewType->isHostShareable() || std::holds_alternative<Types::Buffer>(*viewType) || viewType->containsOverrideArray() || viewType->containsOverrideBuffer()) [[unlikely]]
+        TYPE_ERROR(call.span(), '\'', *viewType, "' cannot be used as the view type of "_s, funcName);
+    if (isArrayView && !viewType->containsRuntimeArray()) [[unlikely]]
+        TYPE_ERROR(call.span(), '\'', *viewType, "' must contain a runtime-sized array for bufferArrayView"_s);
+
+    UNWRAP(bufArgType, infer(call.arguments()[0], Evaluation::Runtime));
+    auto* bufPointer = std::get_if<Types::Pointer>(bufArgType);
+    if (!bufPointer || !std::holds_alternative<Types::Buffer>(*bufPointer->element)) [[unlikely]]
+        TYPE_ERROR(call.arguments()[0].span(), funcName, " first argument must be a pointer to a buffer, found '"_s, *bufArgType, '\'');
+
+    if (viewType->containsAtomic()) {
+        bool validAtomicSpace = bufPointer->addressSpace == AddressSpace::Workgroup
+            || (bufPointer->addressSpace == AddressSpace::Storage && bufPointer->accessMode == AccessMode::ReadWrite);
+        if (!validAtomicSpace) [[unlikely]]
+            TYPE_ERROR(call.span(), "atomic view type '"_s, *viewType, "' requires workgroup or read_write storage buffer"_s);
+    }
+
+    auto checkIntegerArg = [&](AST::Expression& expr, ASCIILiteral argName) -> Result<void> {
+        UNWRAP(argType, infer(expr, Evaluation::Runtime));
+        if (auto* ref = std::get_if<Types::Reference>(argType)) {
+            argType = ref->element;
+            expr.m_inferredType = argType;
+        }
+        if (argType != m_types.i32Type() && argType != m_types.u32Type() && argType != m_types.abstractIntType()) [[unlikely]]
+            TYPE_ERROR(expr.span(), funcName, ' ', argName, " argument must be an i32 or u32, found '"_s, *argType, '\'');
+        if (argType == m_types.abstractIntType()) {
+            RELEASE_ASSERT(expr.constantValue().has_value());
+            if (expr.constantValue()->integerValue() < 0) [[unlikely]]
+                TYPE_ERROR(expr.span(), funcName, ' ', argName, " cannot be negative"_s);
+            CHECK(convertValue(expr.span(), m_types.u32Type(), expr.m_constantValue));
+            expr.m_inferredType = m_types.u32Type();
+        }
+        return { };
+    };
+
+    CHECK(checkIntegerArg(call.arguments()[1], "offset"_s));
+    if (isArrayView)
+        CHECK(checkIntegerArg(call.arguments()[2], "size"_s));
+
+    const Type* returnPtrType = m_types.pointerType(bufPointer->addressSpace, viewType, bufPointer->accessMode);
+    call.m_resolvedTarget = funcName;
+    call.target().m_inferredType = returnPtrType;
+    inferred(returnPtrType);
+    evaluated(Evaluation::Runtime);
+    return { };
+}
+
 Result<void> TypeChecker::visit(AST::UnaryExpression& unary)
 {
     if (unary.operation() == AST::UnaryOperation::AddressOf) {
@@ -2084,7 +2268,7 @@ Result<void> TypeChecker::visit(AST::UnaryExpression& unary)
     if (unary.operation() == AST::UnaryOperation::Dereference) {
         UNWRAP(type, infer(unary.expression(), Evaluation::Runtime));
         auto* pointer = std::get_if<Types::Pointer>(type);
-        if (!pointer) [[unlikely]]
+        if (!pointer || std::holds_alternative<Types::Buffer>(*pointer->element)) [[unlikely]]
             TYPE_ERROR(unary.span(), "cannot dereference expression of type '"_s, *type, '\'');
 
         evaluated(Evaluation::Runtime);
@@ -2733,8 +2917,13 @@ Result<const Type*> TypeChecker::resolve(AST::Expression& type)
     ASSERT(m_inferredType);
     ASSERT(m_currentEvaluation);
 
-    if (std::holds_alternative<Types::TypeConstructor>(*m_inferredType)) [[unlikely]]
-        TYPE_ERROR(type.span(), "type '"_s, *m_inferredType, "' requires template arguments"_s);
+    if (auto* constructor = std::get_if<Types::TypeConstructor>(m_inferredType)) {
+        if (is<AST::IdentifierExpression>(type) && constructor->name == "buffer"_s) {
+            m_shaderModule.setUsesBufferView();
+            m_inferredType = m_types.bufferType();
+        } else [[unlikely]]
+            TYPE_ERROR(type.span(), "type '"_s, *m_inferredType, "' requires template arguments"_s);
+    }
 
     if (shouldDumpInferredTypes) [[unlikely]] {
         dataLog("> Type inference [type]: ");

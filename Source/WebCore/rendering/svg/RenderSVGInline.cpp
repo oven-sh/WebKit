@@ -101,14 +101,14 @@ FloatRect RenderSVGInline::decoratedBoundingBox() const
 
 LayoutRect RenderSVGInline::clippedOverflowRect(const RenderLayerModelObject* repaintContainer, const VisibleRectContext& context) const
 {
-    if (document().settings().layerBasedSVGEngineEnabled())
+    if (pageSettings().layerBasedSVGEngineEnabled)
         return RenderBoxModelObject::clippedOverflowRect(repaintContainer, context);
     return SVGRenderSupport::clippedOverflowRectForRepaint(*this, repaintContainer, context);
 }
 
 auto RenderSVGInline::rectsForRepaintingAfterLayout(const RenderLayerModelObject* repaintContainer, RepaintOutlineBounds repaintOutlineBounds) const -> RepaintRects
 {
-    if (document().settings().layerBasedSVGEngineEnabled())
+    if (pageSettings().layerBasedSVGEngineEnabled)
         return RenderBoxModelObject::rectsForRepaintingAfterLayout(repaintContainer, repaintOutlineBounds);
 
     auto rects = RepaintRects { SVGRenderSupport::clippedOverflowRectForRepaint(*this, repaintContainer, visibleRectContextForRepaint()) };
@@ -120,7 +120,7 @@ auto RenderSVGInline::rectsForRepaintingAfterLayout(const RenderLayerModelObject
 
 std::optional<FloatRect> RenderSVGInline::computeFloatVisibleRectInContainer(const FloatRect& rect, const RenderLayerModelObject* container, const VisibleRectContext& context, VisibleRectState state) const
 {
-    if (document().settings().layerBasedSVGEngineEnabled()) {
+    if (pageSettings().layerBasedSVGEngineEnabled) {
         ASSERT_NOT_REACHED();
         return std::nullopt;
     }
@@ -129,23 +129,23 @@ std::optional<FloatRect> RenderSVGInline::computeFloatVisibleRectInContainer(con
 
 void RenderSVGInline::mapLocalToContainer(const RenderLayerModelObject* ancestorContainer, TransformState& transformState, OptionSet<MapCoordinatesMode> mode, bool* wasFixed) const
 {
-    if (document().settings().layerBasedSVGEngineEnabled()) {
+    if (pageSettings().layerBasedSVGEngineEnabled) {
         RenderBoxModelObject::mapLocalToContainer(ancestorContainer, transformState, mode, wasFixed);
         return;
     }
     SVGRenderSupport::mapLocalToContainer(*this, ancestorContainer, transformState, wasFixed);
 }
 
-const RenderElement* RenderSVGInline::pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap& geometryMap) const
+CheckedPtr<const RenderElement> RenderSVGInline::pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap& geometryMap) const
 {
-    if (document().settings().layerBasedSVGEngineEnabled())
+    if (pageSettings().layerBasedSVGEngineEnabled)
         return RenderBoxModelObject::pushMappingToContainer(ancestorToStopAt, geometryMap);
     return SVGRenderSupport::pushMappingToContainer(*this, ancestorToStopAt, geometryMap);
 }
 
 void RenderSVGInline::absoluteQuads(Vector<FloatQuad>& quads, bool* wasFixed) const
 {
-    if (document().settings().layerBasedSVGEngineEnabled()) {
+    if (pageSettings().layerBasedSVGEngineEnabled) {
         RenderBoxModelObject::absoluteQuads(quads, wasFixed);
         return;
     }
@@ -172,24 +172,10 @@ void RenderSVGInline::absoluteQuadsForSelection(Vector<FloatQuad>& quads) const
 
 void RenderSVGInline::willBeDestroyed()
 {
-    if (!document().settings().layerBasedSVGEngineEnabled())
+    if (!pageSettings().layerBasedSVGEngineEnabled)
         SVGResourcesCache::clientDestroyed(*this);
 
     RenderBoxModelObject::willBeDestroyed();
-}
-
-void RenderSVGInline::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    if (document().settings().layerBasedSVGEngineEnabled()) {
-        RenderBoxModelObject::styleDidChange(diff, oldStyle);
-        return;
-    }
-
-    if (diff == Style::DifferenceResult::Layout)
-        invalidateCachedBoundaries();
-    RenderBoxModelObject::styleDidChange(diff, oldStyle);
-    if (!isAnonymous())
-        SVGResourcesCache::clientStyleChanged(*this, diff, oldStyle, protect(style()));
 }
 
 bool RenderSVGInline::needsHasSVGTransformFlags() const
@@ -203,7 +189,7 @@ void RenderSVGInline::updateFromStyle()
 {
     RenderBoxModelObject::updateFromStyle();
 
-    if (document().settings().layerBasedSVGEngineEnabled()) {
+    if (pageSettings().layerBasedSVGEngineEnabled) {
         updateHasSVGTransformFlags();
 
         if (style().vectorEffect() == VectorEffect::NonScalingStroke)

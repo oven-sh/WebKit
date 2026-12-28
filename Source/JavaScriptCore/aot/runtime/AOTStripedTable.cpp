@@ -1425,7 +1425,7 @@ static ALWAYS_INLINE StripedTable::Place tryFindWithoutCalls(JSCell* owner, JSVa
     size_t length;
     if (impl) {
         // The characters usually follow the header, and can reach into the next cache line.
-        __builtin_prefetch(std::bit_cast<const char*>(impl) + StringImpl::flagsOffset() + sizeof(uint32_t) + StripedTable::Text::maxLength);
+        __builtin_prefetch(std::bit_cast<const char*>(impl) + StringImpl::lengthMemoryOffset() + sizeof(uint32_t) + StripedTable::Text::maxLength);
         length = impl->length();
     } else if (asString(key)->isSubstring()) {
         auto* rope = static_cast<JSRopeString*>(asString(key));

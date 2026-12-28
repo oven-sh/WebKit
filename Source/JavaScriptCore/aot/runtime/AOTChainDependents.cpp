@@ -473,9 +473,9 @@ static void tellOwnThreadOfChangeOfChainObject(VM& vm, JSObject* changed, Unique
 }
 
 // Caches read values in place, but for a few functions that the language looks up by itself.
-static bool isMemberReadInPlace(VM& vm, UniquedStringImpl* uid)
+static bool isMemberReadInPlace(UniquedStringImpl* uid)
 {
-    return !uid->isSymbol() && uid != vm.propertyNames->constructor.impl() && uid != vm.propertyNames->prototype.impl();
+    return !uid->isSymbol() && uid != Identifiers::constructorAtom().impl() && uid != Identifiers::prototypeAtom().impl();
 }
 
 static ALWAYS_INLINE Vector<State*, 1> homesThatHearOfChange(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull, const Invocable<bool(ClassSide)> auto& onlyValueMatters)
@@ -501,7 +501,7 @@ static NEVER_INLINE void tellAllThreadsOfChangeOfChainObject(VM& vm, JSObject* c
     SharedCellLocker threadLocker { cellToLock(changed) };
     tellOwnThreadOfChangeOfChainObject(vm, changed, uidOrNull, change);
 
-    bool keepsPlace = change == ChangeOfChainObject::ReplacesValue || (change == ChangeOfChainObject::ReplacesMember && isMemberReadInPlace(vm, uidOrNull));
+    bool keepsPlace = change == ChangeOfChainObject::ReplacesValue || (change == ChangeOfChainObject::ReplacesMember && isMemberReadInPlace(uidOrNull));
     if (ChainReliance* reliance = vm.aotState().chainReliance.get(); reliance && !keepsPlace)
         reliance->postToOthers(changed, uidOrNull);
 
@@ -548,7 +548,7 @@ void RuntimeHooks::willReplaceMemberOfPrototypeWithThreads(VM& vm, JSObject* cha
                 state->objects->classes.willReplaceMember(*layout, side, uid);
         }
     }
-    if (ChainReliance* reliance = vm.aotState().chainReliance.get(); reliance && !isMemberReadInPlace(vm, uid))
+    if (ChainReliance* reliance = vm.aotState().chainReliance.get(); reliance && !isMemberReadInPlace(uid))
         reliance->postToOthers(changed, uid);
     publicationFence();
 }
@@ -810,13 +810,13 @@ static StepResult passLazyClassPrototypes(const ChainWalkStart& start, UniquedSt
     return StepResult::Continue;
 }
 
-static bool isCompleteClassObject(VM& vm, JSObject* object, Structure* structure)
+static bool isCompleteClassObject(JSObject* object, Structure* structure)
 {
     auto* closure = uncheckedDowncast<Closure>(object);
     if (!closure->classData())
         return true;
     unsigned attributes = 0;
-    std::optional<PropertyOffset> prototype = structure->getWithoutMaterializing(vm.propertyNames->prototype.impl(), attributes);
+    std::optional<PropertyOffset> prototype = structure->getWithoutMaterializing(Identifiers::prototypeAtom().impl(), attributes);
     return prototype && isValidOffset(*prototype) && !closure->hasStaticFieldsLeft();
 }
 
@@ -825,8 +825,8 @@ static bool hasOrdinaryLookupForName(const ChainWalkStart& start, JSObject* obje
     VM& vm = start.globalObject->vm();
     TypeInfo typeInfo = structure->typeInfo();
     if (start.mode == ChainWalkMode::AllocatesNothing && typeInfo.type() == CompiledClosureType) {
-        bool isNameOfEveryFunction = uid == vm.propertyNames->length || uid == vm.propertyNames->name || uid == vm.propertyNames->prototype || uid == vm.propertyNames->underscoreProto;
-        return !isNameOfEveryFunction && isCompleteClassObject(vm, object, structure);
+        bool isNameOfEveryFunction = uid == Identifiers::lengthAtom() || uid == Identifiers::nameAtom() || uid == Identifiers::prototypeAtom() || uid == Identifiers::underscoreProtoAtom();
+        return !isNameOfEveryFunction && isCompleteClassObject(object, structure);
     }
     if (!structure->propertyAccessesAreCacheableForAbsence()) {
         return start.mode == ChainWalkMode::MayAllocate && !mayHaveLazyProperty(vm, object, uid, LookupPosition::PrototypeChain);
@@ -836,8 +836,8 @@ static bool hasOrdinaryLookupForName(const ChainWalkStart& start, JSObject* obje
 
     JSType type = typeInfo.type();
     bool answersOnlyForLength = type == ArrayType || type == DerivedStringObjectType || object == start.globalObject->arrayPrototype();
-    if (uid == vm.propertyNames->length || uid == vm.propertyNames->name || uid == vm.propertyNames->prototype || uid == vm.propertyNames->underscoreProto) {
-        return answersOnlyForLength && (uid == vm.propertyNames->name || uid == vm.propertyNames->prototype);
+    if (uid == Identifiers::lengthAtom() || uid == Identifiers::nameAtom() || uid == Identifiers::prototypeAtom() || uid == Identifiers::underscoreProtoAtom()) {
+        return answersOnlyForLength && (uid == Identifiers::nameAtom() || uid == Identifiers::prototypeAtom());
     }
     if (type == InternalFunctionType && !typeInfo.overridesGetOwnPropertySlot() && structure->classInfoForCells()->methodTable.put == InternalFunction::info()->methodTable.put)
         return true;
@@ -937,7 +937,7 @@ static StepResult lookUpInObject(const ChainWalkStart& start, UniquedStringImpl*
         return stopAt(object, walk);
     if (structure->isCompiledStructure())
         return isCompiledObject(object) ? lookUpInCompiledObject(start, uid, *uncheckedDowncast<Object>(object), walk) : stopAt(object, walk);
-    if (start.use == ChainWalkUse::KeptForStores && uid == vm.propertyNames->length && isArrayPrototypeWithWritableLength(start.globalObject, object)) {
+    if (start.use == ChainWalkUse::KeptForStores && uid == Identifiers::lengthAtom() && isArrayPrototypeWithWritableLength(start.globalObject, object)) {
         walk.changeableObjects.append(object);
         return stopAtProperty(walk, object, object, invalidOffset, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
     }

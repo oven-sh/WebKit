@@ -196,10 +196,10 @@ static void loadRememberedPrototypeProperty(StubAssembler& jit, GPRReg function,
     jit.addPtr(TrustedImm32(sizeof(PlaceOfPrototypeProperty)), place);
     Jump isStructureNotRemembered = jit.branch32(CCallHelpers::NotEqual, Address(place, OBJECT_OFFSETOF(PlaceOfPrototypeProperty, structureID)), structureID);
     isFirstOfSet.link(&jit);
-    jit.load32(Address(place, OBJECT_OFFSETOF(PlaceOfPrototypeProperty, offset)), offset);
+    jit.load32SignedExtendTo64(Address(place, OBJECT_OFFSETOF(PlaceOfPrototypeProperty, offset)), offset);
     if (jit.options().usesThreads)
         Ordering::fenceLoads(jit);
-    jit.loadProperty(function, offset, prototype);
+    jit.loadPropertyWithEncodedOffset(function, offset, prototype);
     isNotRemembered.append(jit.branchIfNotCell(prototype));
     isNotRemembered.append(jit.branchIfNotObject(prototype));
     Jump isLoaded = jit.jump();

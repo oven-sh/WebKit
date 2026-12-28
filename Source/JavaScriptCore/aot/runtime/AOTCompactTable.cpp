@@ -1455,7 +1455,7 @@ std::optional<uint32_t> CompactTable::findInImage(JSGlobalObject* globalObject, 
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto string = key->value(globalObject);
     RETURN_IF_EXCEPTION(scope, std::nullopt);
-    const StringImpl& impl = *string->impl();
+    const StringImpl& impl = *string->get();
     return entries.find(image, StringView { impl }, impl.hash());
 }
 
@@ -1690,7 +1690,7 @@ std::optional<uint32_t> CompactTable::findString(JSGlobalObject* globalObject, J
         tryResolveLongText(*instance, key);
     auto string = key->value(globalObject);
     RETURN_IF_EXCEPTION(scope, std::nullopt);
-    const StringImpl* impl = string->impl();
+    const StringImpl* impl = string->get();
     unsigned hash = impl->hash();
     return findWithHash(hash, [&](uint32_t entry) {
         const StringImpl* other = stringImplOrNull(uncheckedKeyAt(entry));

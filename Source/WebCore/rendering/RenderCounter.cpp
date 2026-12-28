@@ -28,7 +28,6 @@
 #include "Document.h"
 #include "ContainerNodeInlines.h"
 #include "ElementInlines.h"
-#include "HTMLNames.h"
 #include "HTMLOListElement.h"
 #include "RenderChildIterator.h"
 #include "RenderElementStyleInlines.h"
@@ -37,6 +36,7 @@
 #include "RenderObjectInlines.h"
 #include "RenderView.h"
 #include "StyleComputedStyle.h"
+#include <wtf/Borrow.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -45,8 +45,6 @@
 #endif
 
 namespace WebCore {
-
-using namespace HTMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderCounter);
 
@@ -447,7 +445,7 @@ String RenderCounter::originalText() const
     RefPtr counterNode = m_counterNode.get();
     int value = counterNode->actsAsReset() ? counterNode->value() : counterNode->countInParent();
 
-    auto counterText = [&](int value) {
+    auto counterText = [&](int value) -> String {
         return counterStyle()->text(value, writingMode());
     };
     auto text = counterText(value);
@@ -499,7 +497,7 @@ static void destroyCounterNodeWithoutMapRemoval(const AtomString& identifier, Co
 
 void RenderCounter::createCounterNodes(RenderElement& owner)
 {
-    for (auto& identifier : owner.style().usedCounterDirectives().map.keys())
+    for (auto& identifier : borrow(owner.style().usedCounterDirectives().map).keys())
         makeCounterNode(owner, identifier, false);
 }
 
@@ -531,6 +529,14 @@ void RenderCounter::destroyCounterNode(RenderElement& owner, const AtomString& i
     // will be called.
 }
 
+void RenderCounter::rendererStyleChanged(RenderElement& renderer, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle)
+{
+    if (oldStyle.usedCounterDirectives().map.isEmpty() && newStyle.usedCounterDirectives().map.isEmpty())
+        return;
+
+    rendererStyleChangedSlowCase(renderer, &oldStyle, newStyle);
+}
+
 void RenderCounter::rendererStyleChangedSlowCase(RenderElement& renderer, const Style::ComputedStyle* oldStyle, const Style::ComputedStyle& newStyle)
 {
     RefPtr element = renderer.generatingElement();
@@ -540,10 +546,9 @@ void RenderCounter::rendererStyleChangedSlowCase(RenderElement& renderer, const 
     if (oldStyle && !oldStyle->usedCounterDirectives().map.isEmpty()) {
         auto& oldCounterDirectives = oldStyle->usedCounterDirectives();
         if (auto& newCounterDirectives = newStyle.usedCounterDirectives().map; !newCounterDirectives.isEmpty()) {
-            for (auto& keyValue : newCounterDirectives) {
-                auto existingEntry = oldCounterDirectives.map.find(keyValue.key);
-                if (existingEntry != oldCounterDirectives.map.end()) {
-                    if (existingEntry->value == keyValue.value)
+            for (auto& keyValue : borrow(newCounterDirectives)) {
+                if (auto existingValue = oldCounterDirectives.map.getOptional(keyValue.key)) {
+                    if (*existingValue == keyValue.value)
                         continue;
                     RenderCounter::destroyCounterNode(renderer, keyValue.key);
                 }
@@ -553,7 +558,7 @@ void RenderCounter::rendererStyleChangedSlowCase(RenderElement& renderer, const 
                 makeCounterNode(renderer, keyValue.key, false);
             }
             // Destroying old counters that do not exist in the new counterDirective map.
-            for (auto& key : oldCounterDirectives.map.keys()) {
+            for (auto& key : borrow(oldCounterDirectives.map).keys()) {
                 if (!newCounterDirectives.contains(key))
                     RenderCounter::destroyCounterNode(renderer, key);
             }

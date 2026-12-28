@@ -236,11 +236,11 @@ void installGeneratorMethodsForThreads(VM& vm, JSGlobalObject* globalObject)
     auto install = [&](JSObject* prototype, const Identifier& name, unsigned length, NativeFunction function) {
         prototype->putDirect(vm, name, JSFunction::create(vm, globalObject, length, name.string(), function, ImplementationVisibility::Public), static_cast<unsigned>(PropertyAttribute::DontEnum));
     };
-    install(globalObject->generatorPrototype(), vm.propertyNames->next, 1, generatorNextWithThreads);
-    install(globalObject->generatorPrototype(), vm.propertyNames->returnKeyword, 1, generatorReturnWithThreads);
-    install(globalObject->generatorPrototype(), vm.propertyNames->throwKeyword, 1, generatorThrowWithThreads);
-    install(globalObject->iteratorHelperPrototype(), vm.propertyNames->next, 0, iteratorHelperNextWithThreads);
-    install(globalObject->iteratorHelperPrototype(), vm.propertyNames->returnKeyword, 0, iteratorHelperReturnWithThreads);
+    install(globalObject->generatorPrototype(), Identifiers::nextAtom(), 1, generatorNextWithThreads);
+    install(globalObject->generatorPrototype(), Identifiers::returnAtom(), 1, generatorReturnWithThreads);
+    install(globalObject->generatorPrototype(), Identifiers::throwAtom(), 1, generatorThrowWithThreads);
+    install(globalObject->iteratorHelperPrototype(), Identifiers::nextAtom(), 0, iteratorHelperNextWithThreads);
+    install(globalObject->iteratorHelperPrototype(), Identifiers::returnAtom(), 0, iteratorHelperReturnWithThreads);
 }
 
 } // namespace JSC

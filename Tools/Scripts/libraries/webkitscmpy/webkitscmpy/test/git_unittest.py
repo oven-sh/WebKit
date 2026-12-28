@@ -1138,6 +1138,33 @@ CommitDate: {time_c}
             result = repo.pull(rebase=True, branch='main', remote='origin')
             self.assertEqual(result, 0)
 
+    def test_pull_fetches_once(self):
+        with mocks.local.Git(self.path) as mock_git, OutputCapture():
+            mock_git.head = mock_git.commits['branch-a'][-1]
+            mock_git.commits['main'] = mock_git.commits['main'][:-1]
+            repo = local.Git(self.path)
+
+            with patch('webkitscmpy.local.git.run', wraps=run) as mock_run:
+                self.assertEqual(repo.pull(rebase=True, branch='main', remote='origin', prune=False), 0)
+            commands = [call[0][0][1:] for call in mock_run.call_args_list]
+            self.assertEqual([command for command in commands if command[0] in ('fetch', 'pull')], [
+                ['fetch', 'origin', 'main:main', '+refs/heads/main:refs/remotes/origin/main'],
+            ])
+            self.assertIn(['rebase', '--fork-point', '--autostash', 'refs/remotes/origin/main'], commands)
+
+    def test_pull_worktree_fetches_remote_tracking_branch(self):
+        with mocks.local.Git(self.path, is_worktree=True) as mock_git, OutputCapture():
+            mock_git.head = mock_git.commits['branch-a'][-1]
+            repo = local.Git(self.path)
+
+            with patch('webkitscmpy.local.git.run', wraps=run) as mock_run:
+                self.assertEqual(repo.pull(rebase=True, branch='main', remote='origin', prune=True), 0)
+            commands = [call[0][0][1:] for call in mock_run.call_args_list]
+            self.assertEqual([command for command in commands if command[0] in ('fetch', 'pull', 'rebase')], [
+                ['fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main', '--prune'],
+                ['rebase', '--fork-point', '--autostash', 'refs/remotes/origin/main'],
+            ])
+
     def test_source_remotes_default(self):
         with mocks.local.Git(self.path), OutputCapture():
             self.assertEqual(local.Git(self.path).source_remotes(), ['origin'])
@@ -1458,6 +1485,24 @@ class TestMockGit(testing.PathTestCase):
             with patch('shutil.which', lambda _: 'everything-command'):
                 self.assertEqual(os.path.realpath('everything-command'), local.Git.executable())
                 self.assertEqual('everything-command', shutil.which('echo'))
+
+    def test_executable_fallback(self):
+        local.Git.executable.clear()
+        with patch('shutil.which', lambda *args, **kwargs: None):
+            with mocks.local.Git(self.path) as mock_git:
+                self.assertEqual(mock_git.executable, os.path.realpath('/usr/bin/git'))
+                self.assertEqual(mock_git.executable, local.Git.executable())
+                self.assertEqual(local.Git(self.path).branch, 'main')
+
+    def test_which_forwarding_and_reentry(self):
+        mock_git = mocks.local.Git(self.path)
+        initial_patch_count = len(mock_git.patches)
+        with mock_git:
+            self.assertEqual(len(mock_git.patches), initial_patch_count)
+            self.assertIsNone(shutil.which('echo', mode=os.F_OK, path=''))
+        with mock_git:
+            self.assertEqual(len(mock_git.patches), initial_patch_count)
+            self.assertEqual(mock_git.executable, local.Git.executable())
 
 
 class TestGitHub(testing.TestCase):

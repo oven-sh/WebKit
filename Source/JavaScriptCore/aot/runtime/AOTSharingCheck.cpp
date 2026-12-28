@@ -387,7 +387,7 @@ void Checker::check(Instance& instance, SharingEvent event, JSValue subject, JSV
     else if (event.name == Name::Computed && value.isSymbol())
         uid = &asSymbol(value)->uid();
     else if (event.name == Name::Computed && value.isString())
-        uid = AtomString(asString(value)->tryGetValueWithoutGC()).impl();
+        uid = AtomStringImpl::add(asString(value)->tryGetValueWithoutGC()->get());
     if (event.kind == Kind::CallMethod) {
         std::optional<Effect> effect = effectOfMethod(asObject(cell), uid.get());
         access.key = { };

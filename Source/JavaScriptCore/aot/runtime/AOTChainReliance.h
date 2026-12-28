@@ -84,8 +84,6 @@ private:
     Lock m_postLock;
     // A null name stands for all.
     HashMap<JSObject*, RefPtr<UniquedStringImpl>> m_posted WTF_GUARDED_BY_LOCK(m_postLock);
-    // The collector's thread must not destroy an atom.
-    Vector<RefPtr<UniquedStringImpl>> m_namesOfDeadObjects WTF_GUARDED_BY_LOCK(m_postLock);
 };
 
 } } // namespace JSC::AOT

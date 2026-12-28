@@ -41,6 +41,7 @@
 #include "Settings.h"
 #include <webrtc/rtc_base/time_utils.h>
 #include <wtf/MonotonicTime.h>
+#include <wtf/ReducedResolutionSeconds.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/WallTime.h>
 
@@ -48,8 +49,9 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LibWebRTCRtpReceiverBackend);
 
-LibWebRTCRtpReceiverBackendAndSource LibWebRTCRtpReceiverBackend::create(Document& document, Ref<webrtc::RtpReceiverInterface>&& rtcReceiver)
+LibWebRTCRtpReceiverBackendAndSource LibWebRTCRtpReceiverBackend::create(Document& document, Ref<webrtc::RtpReceiverInterface>&& rtcReceiverMoveIn)
 {
+    Ref rtcReceiver = WTF::move(rtcReceiverMoveIn);
     RefPtr source = [&] -> RefPtr<RealtimeMediaSource> {
         auto rtcTrack = rtcReceiver->track();
         switch (rtcReceiver->media_type()) {
@@ -116,47 +118,47 @@ double LibWebRTCRtpReceiverBackend::webrtcToWallTimeOffset() const
     return *m_webrtcToWallTimeOffset;
 }
 
-static inline void fillRTCRtpContributingSource(RTCRtpContributingSource& source, const webrtc::RtpSource& rtcSource, double webrtcToWallTimeOffset)
+static inline void fillRTCRtpContributingSource(RTCRtpContributingSource& source, const webrtc::RtpSource& rtcSource, double webrtcToWallTimeOffset, Seconds timeResolution)
 {
-    source.timestamp = rtcSource.timestamp().ms() + webrtcToWallTimeOffset;
+    source.timestamp = ReducedResolutionSeconds::reduce(Seconds::fromMilliseconds(rtcSource.timestamp().ms() + webrtcToWallTimeOffset), timeResolution).milliseconds();
     source.rtpTimestamp = rtcSource.rtp_timestamp();
     source.source = rtcSource.source_id();
     if (rtcSource.audio_level())
         source.audioLevel = (*rtcSource.audio_level() == 127) ? 0 : pow(10, -*rtcSource.audio_level() / 20);
 }
 
-static inline RTCRtpContributingSource toRTCRtpContributingSource(const webrtc::RtpSource& rtcSource, double webrtcToWallTimeOffset)
+static inline RTCRtpContributingSource toRTCRtpContributingSource(const webrtc::RtpSource& rtcSource, double webrtcToWallTimeOffset, Seconds timeResolution)
 {
     RTCRtpContributingSource source;
-    fillRTCRtpContributingSource(source, rtcSource, webrtcToWallTimeOffset);
+    fillRTCRtpContributingSource(source, rtcSource, webrtcToWallTimeOffset, timeResolution);
     return source;
 }
 
-static inline RTCRtpSynchronizationSource toRTCRtpSynchronizationSource(const webrtc::RtpSource& rtcSource, double webrtcToWallTimeOffset)
+static inline RTCRtpSynchronizationSource toRTCRtpSynchronizationSource(const webrtc::RtpSource& rtcSource, double webrtcToWallTimeOffset, Seconds timeResolution)
 {
     RTCRtpSynchronizationSource source;
-    fillRTCRtpContributingSource(source, rtcSource, webrtcToWallTimeOffset);
+    fillRTCRtpContributingSource(source, rtcSource, webrtcToWallTimeOffset, timeResolution);
     return source;
 }
 
-Vector<RTCRtpContributingSource> LibWebRTCRtpReceiverBackend::getContributingSources() const
+Vector<RTCRtpContributingSource> LibWebRTCRtpReceiverBackend::getContributingSources(Seconds timeResolution) const
 {
     Vector<RTCRtpContributingSource> sources;
     auto offset = webrtcToWallTimeOffset();
     for (auto& rtcSource : m_rtcReceiver->GetSources()) {
         if (rtcSource.source_type() == webrtc::RtpSourceType::CSRC)
-            sources.append(toRTCRtpContributingSource(rtcSource, offset));
+            sources.append(toRTCRtpContributingSource(rtcSource, offset, timeResolution));
     }
     return sources;
 }
 
-Vector<RTCRtpSynchronizationSource> LibWebRTCRtpReceiverBackend::getSynchronizationSources() const
+Vector<RTCRtpSynchronizationSource> LibWebRTCRtpReceiverBackend::getSynchronizationSources(Seconds timeResolution) const
 {
     Vector<RTCRtpSynchronizationSource> sources;
     auto offset = webrtcToWallTimeOffset();
     for (auto& rtcSource : m_rtcReceiver->GetSources()) {
         if (rtcSource.source_type() == webrtc::RtpSourceType::SSRC)
-            sources.append(toRTCRtpSynchronizationSource(rtcSource, offset));
+            sources.append(toRTCRtpSynchronizationSource(rtcSource, offset, timeResolution));
     }
     return sources;
 }

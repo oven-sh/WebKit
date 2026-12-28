@@ -511,7 +511,7 @@ static ObjectLookup findHiddenRootOfClass(JSGlobalObject* realm, BuiltinID id)
     if (id == prototypeID)
         return prototype;
 
-    auto constructor = findOwnProperty(realm, prototype, realm->vm().propertyNames->constructor, PropertyKind::Data);
+    auto constructor = findOwnProperty(realm, prototype, Identifiers::constructorAtom(), PropertyKind::Data);
     if (!constructor)
         return makeUnexpected(constructor.error());
     if (!constructor->isObject())
@@ -554,7 +554,7 @@ static ObjectLookup findHiddenRoot(JSGlobalObject* realm, BuiltinID id)
 
 static Lookup findPrivateGlobal(JSGlobalObject* realm, const Identifier& name, PropertyKind kind)
 {
-    PrivateSymbolImpl* privateName = realm->vm().propertyNames->builtinNames().lookUpPrivateName(name);
+    PrivateSymbolImpl* privateName = realm->vm().lookUpPrivateName(name.string());
     if (!privateName)
         return makeUnexpected(BuiltinLookupFailure::IsMissing);
     return findOwnProperty(realm, realm, Identifier::fromUid(*privateName), kind);
@@ -864,7 +864,7 @@ JSObject* findExistingBuiltin(JSGlobalObject* realm, BuiltinID id)
     JSObject* prototype = prototypeID ? findExistingHiddenPrototype(realm, builtin.instanceClass) : nullptr;
     if (!prototype || id == prototypeID)
         return prototype;
-    return findExistingObject(prototype, vm.propertyNames->constructor.impl());
+    return findExistingObject(prototype, Identifiers::constructorAtom().impl());
 }
 
 class ExistingBuiltins {
@@ -916,7 +916,7 @@ JSObject* ExistingBuiltins::findHiddenRoot(BuiltinID id)
     JSObject* prototype = prototypeID ? findExistingHiddenPrototype(m_realm, m_table.at(id).instanceClass) : nullptr;
     if (!prototype || id == prototypeID)
         return prototype;
-    return findExistingObject(prototype, m_realm->vm().propertyNames->constructor.impl());
+    return findExistingObject(prototype, Identifiers::constructorAtom().impl());
 }
 
 JSObject* ExistingBuiltins::findSymbolMember(const Builtin& builtin)

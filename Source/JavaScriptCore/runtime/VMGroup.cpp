@@ -27,7 +27,7 @@
 #include <wtf/ParkingLot.h>
 #include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
-#include <wtf/text/AtomStringTable.h>
+#include <wtf/text/AtomStringImpl.h>
 
 #if OS(LINUX)
 #include <sched.h>
@@ -167,7 +167,7 @@ bool VMGroup::tryPrepareForFirstThread()
             return false;
     }
     m_rootVM.createCellsThatThreadsShare();
-    m_sharedAtomStringTable->willBeUsedInParallel();
+    AtomStringImpl::willBeUsedInParallel();
     m_hasThreads = true;
     m_edenIsSmall = heapIsSmall();
     // A stop is slow while threads are starting, and how many will is not known yet.
@@ -204,9 +204,7 @@ void VMGroup::didEndStopOfAll()
 void VMGroup::didConstruct(VM& vm)
 {
     if (&vm == &m_rootVM) {
-        // From the start, because the collector thread destroys cells.
-        m_sharedAtomStringTable = vm.atomStringTable();
-        m_sharedAtomStringTable->startSharing();
+        AtomStringImpl::willBeShared();
         updateBytesAllowedPerCycle();
     }
     vm.groupMember()->m_isConstructed.store(true);
@@ -1391,10 +1389,6 @@ void VMGroup::resumeAfterPause(bool endsCollection)
             m_bytesWhenPauseIsOverdue.store(std::max(bytesAllocatedThisCycle(), bytesAllowedWithoutLimitOfEden()) * (Options::concurrentGCMaxHeadroom() + 0.125));
         m_lengthOfEarlierPauses = m_lengthOfEarlierPauses.value_or(0_s) + (m_endOfLastPause - m_startOfPause);
     }
-    // Null while the root VM is being made.
-    AtomStringTable* sharedAtomStringTable = m_sharedAtomStringTable;
-    // That can take longer than a full collection of a small heap. The table also removes them by itself as it grows.
-    bool removesAtoms = m_rootVM.heap.lastCollectionScope() == CollectionScope::Full && (!m_edenIsSmall || m_rootVM.heap.collector().m_currentRequest.scope);
     s_stoppedGroup = nullptr;
     resumeThreads(m_stoppedByCollector, wantedForCollection, endsCollection ? GiveTurn::Yes : GiveTurn::No);
     if (!endsCollection)
@@ -1403,8 +1397,6 @@ void VMGroup::resumeAfterPause(bool endsCollection)
     ParkingLot::unparkAll(&m_numberOfCollections);
     if (!withNewGarbage.isEmpty())
         m_scheduler->didLeaveGarbage();
-    if (sharedAtomStringTable)
-        sharedAtomStringTable->removeUnusedSharedAtoms(removesAtoms);
 }
 
 void VMGroup::didFinishCollection(Members& withNewGarbage)
@@ -1412,7 +1404,6 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
     evaluateSampleOfEden();
     noteSurvivors();
     decideOnSmallEden();
-    AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_rootVM.atomStringTable());
     for (VMGroupMember* member : m_members) {
         VM& vm = member->m_vm;
         JSC::Heap& heap = vm.heap;
@@ -1459,7 +1450,6 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
         if (mayHaveGarbage && !member->m_hasGarbage.exchange(true))
             withNewGarbage.append(member);
     }
-    Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
 
     MonotonicTime now = MonotonicTime::now();
     Seconds paused = m_lengthOfEarlierPauses.value_or(0_s) + (now - m_startOfPause);
@@ -1521,12 +1511,6 @@ void VMGroup::endDestruction(VMGroupMember& member) WTF_IGNORES_THREAD_SAFETY_AN
     if (member.index())
         return;
     m_scheduler->waitForDestroyedThreads();
-    m_sharedAtomStringTable->stopSharing();
-}
-
-void VMGroup::keepAtomStringTable(std::unique_ptr<AtomStringTable>&& table)
-{
-    m_ownedAtomStringTable = WTF::move(table);
 }
 
 static VMGroup::LazyInitialization* findLazyInitialization(VMGroup& group, uintptr_t* property)

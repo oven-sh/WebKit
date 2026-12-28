@@ -952,7 +952,7 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                     //   if we reached termination.
                     // So, this tells the runloop that it's got things to do.
                     if (!threadsEnabled())
-                        m_collector.heap().m_stopIfNecessaryTimer->scheduleSoon();
+                        protect(m_collector.heap().m_stopIfNecessaryTimer)->scheduleSoon();
                 }
 
                 auto isReady = [&] () -> bool {

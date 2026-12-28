@@ -95,11 +95,13 @@ void TrackBase::didMoveToNewDocument(Document& newDocument)
 
 void TrackBase::setOpaqueRoot(TrackOpaqueRoot& opaqueRoot)
 {
+    Locker locker { m_trackOpaqueRootLock };
     m_trackOpaqueRoot = opaqueRoot;
 }
 
 SUPPRESS_NODELETE WebCoreOpaqueRoot TrackBase::opaqueRoot() const
 {
+    Locker locker { m_trackOpaqueRootLock };
     if (RefPtr trackOpaqueRoot = m_trackOpaqueRoot)
         return trackOpaqueRoot->opaqueRoot();
     return WebCoreOpaqueRoot { const_cast<TrackBase*>(this) };
@@ -120,12 +122,14 @@ void TrackBase::setSourceBuffer(SourceBuffer* buffer)
 void TrackBase::setTrackList(TrackListBase& trackList)
 {
     m_trackList = trackList;
+    Locker locker { m_trackOpaqueRootLock };
     m_trackOpaqueRoot = trackList.trackOpaqueRoot();
 }
 
 void TrackBase::clearTrackList()
 {
     m_trackList = nullptr;
+    Locker locker { m_trackOpaqueRootLock };
     m_trackOpaqueRoot = nullptr;
 }
 
@@ -243,7 +247,7 @@ static std::optional<AtomString> trackUID(const std::optional<String>& id)
 }
 
 MediaTrackBase::MediaTrackBase(ScriptExecutionContext* context, Type type, const std::optional<String>& id, TrackID trackId, const String& label, const String& language)
-    : TrackBase(context, type, trackUID(id), trackId, AtomString { label.isolatedCopy() }, AtomString { language.isolatedCopy() })
+    : TrackBase(context, type, trackUID(id), trackId, AtomString { label }, AtomString { language })
 {
 }
 

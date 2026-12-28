@@ -2,8 +2,8 @@
 load("./resources/harness.js", "caller relative");
 
 // A Number object takes the slow path, which says what the handler has to give.
-const numbers = [0, -0, 1, -1, 3, 0.5, -1.5, 2 ** 31 - 1, -(2 ** 31), 2 ** 31, 2 ** 53, 5e-324, Infinity, -Infinity, NaN];
-const operations = [(a, b) => a + b, (a, b) => a / b, a => -a, a => +a, a => --a, a => a--];
+const numbers = [0, -0, 1, -1, 3, 0.5, -1.5, 2 ** 31 - 1, -(2 ** 31), 2 ** 31, 2 ** 53, 2 ** 62 + 1024, 2 ** 63 - 1024, 1024 - 2 ** 63, 2 ** 63, -(2 ** 63), 2 ** 63 + 2048, -(2 ** 63) - 2048, 5e-324, Infinity, -Infinity, NaN];
+const operations = [(a, b) => a + b, (a, b) => a / b, a => -a, a => +a, a => --a, a => a--, (a, b) => a | b, (a, b) => a << b, (a, b) => a >>> b];
 
 function shouldKeepThrowing(func, errorType) {
     for (let i = 0; i < 5; ++i)

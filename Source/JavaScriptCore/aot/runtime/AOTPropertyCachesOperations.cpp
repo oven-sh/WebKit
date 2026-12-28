@@ -15,6 +15,7 @@
 #include "AOTClosure.h"
 #include "AOTClosureTable.h"
 #include "AOTErrorMessages.h"
+#include "AOTImage.h"
 #include "AOTModuleHost.h"
 #include "AOTObject.h"
 #include "AOTObjectInternal.h"
@@ -499,7 +500,7 @@ bool instanceOfAndCache(Instance* instance, JSValue value, JSValue constructorVa
 
     JSObject* constructor = asObject(constructorValue);
     SharedCellLocker locker { cellToLock(constructorValue) };
-    const Identifier& hasInstanceSymbol = vm.propertyNames->hasInstanceSymbol;
+    const Identifier& hasInstanceSymbol = Identifiers::hasInstanceSymbol();
     createStaticsOnChain(vm, constructor, hasInstanceSymbol.impl());
     Structure* structureBefore = WTF::opaque(constructor->structure());
     PropertySlot hasInstanceSlot(constructor, PropertySlot::InternalMethodType::Get);
@@ -512,13 +513,13 @@ bool instanceOfAndCache(Instance* instance, JSValue value, JSValue constructorVa
     bool readsPrototype = value.isObject();
     structureBefore = WTF::opaque(constructor->structure());
     PropertySlot prototypeSlot(constructor, readsPrototype ? PropertySlot::InternalMethodType::Get : PropertySlot::InternalMethodType::VMInquiry, &vm);
-    bool hasPrototype = constructor->getPropertySlot(globalObject, vm.propertyNames->prototype, prototypeSlot);
+    bool hasPrototype = constructor->getPropertySlot(globalObject, Identifiers::prototypeAtom(), prototypeSlot);
     prototypeSlot.disallowVMEntry.reset();
     RETURN_IF_EXCEPTION(scope, false);
-    JSValue prototype = hasPrototype && readsPrototype ? prototypeSlot.getValue(globalObject, vm.propertyNames->prototype) : jsUndefined();
+    JSValue prototype = hasPrototype && readsPrototype ? prototypeSlot.getValue(globalObject, Identifiers::prototypeAtom()) : jsUndefined();
     RETURN_IF_EXCEPTION(scope, false);
     if (!prototypeSlot.isTaintedByOpaqueObject())
-        fileRead(instance, constructor, structureBefore, { vm.propertyNames->prototype.impl(), std::nullopt }, prototypeSlot);
+        fileRead(instance, constructor, structureBefore, { Identifiers::prototypeAtom().impl(), std::nullopt }, prototypeSlot);
     RELEASE_AND_RETURN(scope, JSObject::defaultHasInstance(globalObject, value, prototype));
 }
 
@@ -592,7 +593,7 @@ static bool isAcceptedBinaryData(Instance* instance, JSValue value, JSValue prot
     else if (type == ArrayBufferType && !uncheckedDowncast<JSArrayBuffer>(value.asCell())->isShared())
         constructor = realm->arrayBufferConstructor(ArrayBufferSharingMode::Default);
     VM& vm = *instance->vm;
-    return constructor && constructor->getDirect(vm, vm.propertyNames->prototype) == prototype && constructor->getDirect(vm, vm.propertyNames->hasInstanceSymbol);
+    return constructor && constructor->getDirect(vm, Identifiers::prototypeAtom()) == prototype && constructor->getDirect(vm, Identifiers::hasInstanceSymbol());
 }
 
 static NEVER_INLINE void fillPrototypeChainFilterWithThreads(Instance& instance, Structure* structure)
@@ -734,7 +735,7 @@ static bool forwardsDefinitionsToTarget(JSGlobalObject* globalObject, JSValue ha
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!handler.isObject())
         return false;
-    for (const Identifier* name : { &vm.propertyNames->getOwnPropertyDescriptor, &vm.propertyNames->defineProperty }) {
+    for (const Identifier* name : { &Identifiers::getOwnPropertyDescriptorAtom(), &Identifiers::definePropertyAtom() }) {
         PropertySlot slot(handler, PropertySlot::InternalMethodType::VMInquiry, &vm);
         bool isFound = asObject(handler)->getPropertySlot(globalObject, *name, slot);
         RETURN_IF_EXCEPTION(scope, false);
@@ -776,7 +777,7 @@ static void cacheForwardingHandler(Instance* instance, JSObject* handler)
     Object* compiled = compiledObjectOrNull(handler);
     if (structure->isDictionary() || (compiled ? compiled->hasFlagsInOrderWord() : handler->type() != FinalObjectType))
         return;
-    for (const Identifier* name : { &vm.propertyNames->getOwnPropertyDescriptor, &vm.propertyNames->defineProperty }) {
+    for (const Identifier* name : { &Identifiers::getOwnPropertyDescriptorAtom(), &Identifiers::definePropertyAtom() }) {
         getUnderKeyForReceiver(instance, handler, *name, handler);
         RETURN_IF_EXCEPTION(scope, void());
         const Slot* slot = handler->structureID() == structureID ? instance->state->propertyCaches->findByKey(structure, name->impl(), SlotAccess::Read) : nullptr;
@@ -1104,7 +1105,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTOwnValueUnderKeyOrEmpty, EncodedJS
     return JSValue::encode(asObject(base)->getDirect(offset));
 }
 
-static RefPtr<UniquedStringImpl> nameOfExistingKey(JSValue property)
+// A name of an image has no atom before something asks for it. So the image of a compiled base is asked for a text that the atom table lacks.
+static RefPtr<UniquedStringImpl> nameOfExistingKey(JSValue base, JSValue property)
 {
     if (property.isSymbol())
         return &asSymbol(property)->uid();
@@ -1112,6 +1114,10 @@ static RefPtr<UniquedStringImpl> nameOfExistingKey(JSValue property)
         return nullptr;
     StringImpl* text = asString(property)->tryGetValueImpl();
     RefPtr<AtomStringImpl> name = text ? AtomStringImpl::lookUp(text) : nullptr;
+    if (!name && text) {
+        if (Object* object = compiledObjectOrNull(base))
+            name = object->instance().program->text().atomOfText(StringView(*text), text->hash());
+    }
     if (!name || parseIndex(*name))
         return nullptr;
     return RefPtr<UniquedStringImpl>(WTF::move(name));
@@ -1184,8 +1190,7 @@ static uint64_t placeInGlobalObject(JSObject* proxy, UniquedStringImpl* name)
 static uint64_t addressInFunction(Closure& function, UniquedStringImpl* name)
 {
     VM& vm = function.vm();
-    const CommonIdentifiers& names = *vm.propertyNames;
-    if (function.classData() || name == names.prototype.impl() || name == names.name.impl() || name == names.length.impl() || function.refusesOwnProperty(vm, name))
+    if (function.classData() || name == Identifiers::prototypeAtom().impl() || name == Identifiers::nameAtom().impl() || name == Identifiers::lengthAtom().impl() || function.refusesOwnProperty(vm, name))
         return 0;
     return addressOfReplaceableValue(&function, name);
 }
@@ -1195,8 +1200,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTOwnPropertyAddress, uint64_t, (Enc
     JSValue base = JSValue::decode(encodedBase);
     if (!base.isObject())
         return 0;
-    RefPtr<UniquedStringImpl> name = nameOfExistingKey(JSValue::decode(encodedProperty));
-    if (!name || name == base.asCell()->vm().propertyNames->underscoreProto.impl())
+    RefPtr<UniquedStringImpl> name = nameOfExistingKey(base, JSValue::decode(encodedProperty));
+    if (!name || name == Identifiers::underscoreProtoAtom().impl())
         return 0;
     if (static_cast<AddressHolders>(holders) == AddressHolders::GlobalObject)
         return placeInGlobalObject(asObject(base), name.get());
@@ -1299,8 +1304,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTOwnValueByKeyOrEmpty, EncodedJSVal
     JSValue base = JSValue::decode(encodedBase);
     if (!base.isObject())
         return JSValue::encode(JSValue());
-    RefPtr<UniquedStringImpl> name = nameOfExistingKey(JSValue::decode(encodedProperty));
-    if (!name || name == base.asCell()->vm().propertyNames->underscoreProto.impl())
+    RefPtr<UniquedStringImpl> name = nameOfExistingKey(base, JSValue::decode(encodedProperty));
+    if (!name || name == Identifiers::underscoreProtoAtom().impl())
         return JSValue::encode(JSValue());
     if (Object* object = compiledObjectOrNull(base)) {
         if (hasPendingStars(*object))
@@ -1340,7 +1345,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTHasDefaultHasInstance, size_t, (En
     if (!constructor.isObject())
         return false;
     JSObject* current = asObject(constructor);
-    UniquedStringImpl* name = current->vm().propertyNames->hasInstanceSymbol.impl();
+    UniquedStringImpl* name = Identifiers::hasInstanceSymbol().impl();
     JSFunction* ofEngine = current->globalObject()->functionProtoHasInstanceSymbolFunction();
     while (true) {
         if (current->type() == ProxyObjectType)
@@ -1404,7 +1409,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetByValAndCache, EncodedJSValue, (Instance
     if (auto name = base.isCell() ? nameOfShortArray(instance, property) : std::nullopt) [[unlikely]]
         OPERATION_RETURN(scope, JSValue::encode(base.get(globalObject, *name)));
     if (auto longKeyName = findNameEqualToLongString(base, property)) [[unlikely]]
-        OPERATION_RETURN(scope, JSValue::encode(*longKeyName ? asObject(base)->get(globalObject, Identifier::fromUid(vm, *longKeyName)) : jsUndefined()));
+        OPERATION_RETURN(scope, JSValue::encode(*longKeyName ? asObject(base)->get(globalObject, Identifier::fromUid(vm, longKeyName->get())) : jsUndefined()));
     if (!base.isCell())
         OPERATION_RETURN(scope, JSValue::encode(getByVal(instance, base, property)));
 
@@ -1425,7 +1430,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetByValAndCache, EncodedJSValue, (Instance
         } else {
             auto text = asString(property)->value(globalObject);
             OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-            if (!parseIndex(*text.data.impl()) && hasOnlyOrdinaryLookupsOnChain(asObject(base)))
+            if (!parseIndex(*text->get()) && hasOnlyOrdinaryLookupsOnChain(globalObject, asObject(base), asString(property)))
                 OPERATION_RETURN(scope, JSValue::encode(jsUndefined()));
         }
     }
@@ -1443,7 +1448,7 @@ static void putByValAndCache(Instance* instance, JSValue base, JSValue property,
     bool isStrict = mode == PutMode::Strict;
     PutPropertySlot slot(base, isStrict);
     if (auto longKeyName = findNameEqualToLongString(base, property); longKeyName && *longKeyName) [[unlikely]]
-        RELEASE_AND_RETURN(scope, void(base.put(globalObject, Identifier::fromUid(vm, *longKeyName), value, slot)));
+        RELEASE_AND_RETURN(scope, void(base.put(globalObject, Identifier::fromUid(vm, longKeyName->get()), value, slot)));
 
     if (base.isObject() && compiledObjectOrNull(property)) [[unlikely]] {
         property = primitiveKeyIfKnown(instance, property);
@@ -1634,7 +1639,7 @@ static bool hasByValAndCache(Instance* instance, JSObject* object, JSValue prope
         if (!existingAtom) {
             auto text = asString(property)->value(globalObject);
             RETURN_IF_EXCEPTION(scope, false);
-            if (!parseIndex(*text.data.impl()) && hasOnlyOrdinaryLookupsOnChain(object))
+            if (!parseIndex(*text->get()) && hasOnlyOrdinaryLookupsOnChain(globalObject, object, asString(property)))
                 return false;
         }
     }
@@ -1726,7 +1731,7 @@ static ALWAYS_INLINE void resolveSubstringKeyOfSharedObject(Instance* instance, 
         instance->state->propertyCaches->tables().tryResolveToRememberedName(*static_cast<JSRopeString*>(asString(property)));
 }
 
-// A text that is no atom is the name of no property. One that comes again is made an atom, so that the stubs find it.
+// A text that is neither an atom nor a name of the image names no property. One that comes again is made an atom, so that the stubs find it.
 static bool keyIsNameOfNothingIn(Instance* instance, JSValue base, JSValue property)
 {
     resolveSubstringKeyOfSharedObject(instance, property);
@@ -1737,7 +1742,7 @@ static bool keyIsNameOfNothingIn(Instance* instance, JSValue base, JSValue prope
     if (nameOfKeyForLeaf(instance, key, lastKeyWithoutAtom == key ? KeyAtomization::Atomize : KeyAtomization::OnlyExisting).kind != KeyNameKind::HasNoAtom)
         return false;
     lastKeyWithoutAtom = key;
-    return hasOnlyOrdinaryLookupsOnChain(asObject(base));
+    return hasOnlyOrdinaryLookupsOnChain(instance->globalObject, asObject(base), asString(key));
 }
 
 static bool isSharedDictionary(JSValue base)
@@ -1782,9 +1787,9 @@ static void flattenSharedTableThatIsOnlyRead(VM& vm, JSValue base)
 }
 
 // A restricted one has another ClassInfo.
-static RegExpObject* regExpIfNamesLastIndex(VM& vm, JSValue base, UniquedStringImpl* uid)
+static RegExpObject* regExpIfNamesLastIndex(JSValue base, UniquedStringImpl* uid)
 {
-    return uid == vm.propertyNames->lastIndex.impl() && base.isCell() && base.asCell()->classInfo() == RegExpObject::info() ? uncheckedDowncast<RegExpObject>(base) : nullptr;
+    return uid == Identifiers::lastIndexAtom().impl() && base.isCell() && base.asCell()->classInfo() == RegExpObject::info() ? uncheckedDowncast<RegExpObject>(base) : nullptr;
 }
 
 static ALWAYS_INLINE PropertyWalk::SharedLookup lookUpUnlessDueForFiling(Instance* instance, JSValue base, UniquedStringImpl* uid, PropertyWalk::Prototypes prototypes = PropertyWalk::Prototypes::Search)
@@ -1807,7 +1812,7 @@ static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedString
     auto scope = DECLARE_THROW_SCOPE(vm);
     instance->propertyCaches.missIsDueForFiling = false;
     ++instance->propertyCaches.slowPathReadCount;
-    if (RegExpObject* regExp = regExpIfNamesLastIndex(vm, base, uid))
+    if (RegExpObject* regExp = regExpIfNamesLastIndex(base, uid))
         return regExp->getLastIndex();
     // Their locks guard nothing that is read here.
     if (base.isCell() && (base.asCell()->type() == ProxyObjectType || (base.isObject() && isModuleNamespace(asObject(base)))) && !uid->isSymbol() && findSlotOfSharedObject(instance, base.asCell()->structure(), uid, SlotAccess::Read))
@@ -1863,7 +1868,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* 
     if (UniquedStringImpl* uid = base.isUndefinedOrNull() ? nullptr : nameOfKeyOfSharedObject(property))
         OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, base, uid)));
     JSValue value = getByVal(instance, base, property);
-    if (UniquedStringImpl* uid = nameOfKeyOfSharedObject(property); uid && uid != vm.propertyNames->underscoreProto.impl())
+    if (UniquedStringImpl* uid = nameOfKeyOfSharedObject(property); uid && uid != Identifiers::underscoreProtoAtom().impl())
         instance->state->propertyCaches->tables().rememberNameOfText(uid);
     OPERATION_RETURN(scope, JSValue::encode(value));
 }
@@ -1872,7 +1877,7 @@ static void putToSharedObject(Instance* instance, JSValue base, UniquedStringImp
 {
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
-    if (RegExpObject* regExp = regExpIfNamesLastIndex(vm, base, uid); regExp && mode != PutMode::Define) {
+    if (RegExpObject* regExp = regExpIfNamesLastIndex(base, uid); regExp && mode != PutMode::Define) {
         regExp->setLastIndex(globalObject, value, mode != PutMode::Sloppy);
         return;
     }

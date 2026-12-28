@@ -114,7 +114,6 @@ Tests/WebKit/WKWebView/CloseWebViewAfterEnterFullscreen.mm @nonARC
 Tests/WebKit/WKWebView/CloseWebViewDuringEnterFullscreen.mm @nonARC
 Tests/WebKit/WKWebView/CocoaHelpersTests.mm @nonARC
 Tests/WebKit/WKWebView/CommandBackForward.mm @nonARC
-Tests/WebKit/WKWebView/CompressionDictionary.mm @nonARC
 Tests/WebKit/WKWebView/Configuration.mm @nonARC
 Tests/WebKit/WKWebView/ContentFiltering.mm @nonARC
 Tests/WebKit/WKWebView/ContentRuleListNotification.mm @nonARC
@@ -129,6 +128,7 @@ Tests/WebKit/WKWebView/CustomUserAgent.mm @nonARC
 Tests/WebKit/WKWebView/DataDetection.mm @nonARC
 Tests/WebKit/WKWebView/WebAuthnRelatedOriginsFetch.mm @nonARC
 Tests/WebKit/WKWebView/WebAutomationBidiEvents.mm @nonARC
+Tests/WebKit/WKWebView/WebAutomationBidiWebExtension.mm @nonARC
 Tests/WebKit/WKWebView/WebAutomationPageZoom.mm @nonARC
 Tests/WebKit/WKWebView/WritingTools.mm @nonARC
 Tests/WebKit/WKWebView/DecidePolicyForNavigationAction.mm @nonARC
@@ -136,6 +136,7 @@ Tests/WebKit/WKWebView/DeviceManagementRestrictions.mm @nonARC
 Tests/WebKit/WKWebView/DeviceOrientation.mm @nonARC
 Tests/WebKit/WKWebView/DictationStreamingOpacity.mm @nonARC
 Tests/WebKit/WKWebView/DisplayName.mm @nonARC
+Tests/WebKit/WKWebView/DisplayRefreshRate.mm @nonARC
 Tests/WebKit/WKWebView/DoAfterNextPresentationUpdateAfterCrash.mm @nonARC
 Tests/WebKit/WKWebView/DoAfterNextPresentationUpdateOffscreen.mm @nonARC
 Tests/WebKit/WKWebView/DocumentEditingContext.mm @nonARC
@@ -155,6 +156,7 @@ Tests/WebKit/WKWebView/ExitFullscreenOnEnterPiP.mm @nonARC
 Tests/WebKit/WKWebView/ExitPiPOnSuspendVideoElement.mm @nonARC
 Tests/WebKit/WKWebView/FTP.mm @nonARC
 Tests/WebKit/WKWebView/FileSystemAccess.mm @nonARC
+Tests/WebKit/WKWebView/FindAcrossFrames.mm @nonARC
 Tests/WebKit/WKWebView/FindCAPI.mm @nonARC
 Tests/WebKit/WKWebView/FindInPage.mm @nonARC
 Tests/WebKit/WKWebView/FindInPageAPI.mm @nonARC
@@ -177,6 +179,7 @@ Tests/WebKit/WKWebView/FullscreenScrollAndResize.mm @nonARC
 Tests/WebKit/WKWebView/FullscreenVideoTextRecognition.mm @nonARC
 Tests/WebKit/WKWebView/GPUProcess.mm @nonARC
 Tests/WebKit/WKWebView/Geolocation.mm @nonARC
+Tests/WebKit/WKWebView/GeolocationUsageState.mm @nonARC
 Tests/WebKit/WKWebView/GetComputedStyleAfterIframeRemoval.mm @nonARC
 Tests/WebKit/WKWebView/GetDisplayMedia.mm @nonARC
 Tests/WebKit/WKWebView/GetDisplayMediaWindowAndScreen.mm @nonARC
@@ -184,9 +187,7 @@ Tests/WebKit/WKWebView/GetResourceData.mm @nonARC
 Tests/WebKit/WKWebView/GetUserMedia.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/GetUserMediaReprompt.mm @nonARC
 Tests/WebKit/WKWebView/HistoryDelegate.mm @nonARC
-Tests/WebKit/WKWebView/HSTS.mm @nonARC
 Tests/WebKit/WKWebView/IDBCheckpointWAL.mm @nonARC
-Tests/WebKit/WKWebView/IDBDeleteRecovery.mm @nonARC
 Tests/WebKit/WKWebView/IDBIndexUpgradeToV2.mm @nonARC
 Tests/WebKit/WKWebView/IDBObjectStoreInfoUpgradeToV2.mm @nonARC
 Tests/WebKit/WKWebView/IPCTestingAPI.mm @nonARC
@@ -194,7 +195,6 @@ Tests/WebKit/WKWebView/IconLoadingDelegate.mm @nonARC
 Tests/WebKit/WKWebView/ImageAnalysisTests.mm @nonARC
 Tests/WebKit/WKWebView/InAppBrowserPrivacy.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBDatabaseProcessKill.mm @nonARC
-Tests/WebKit/WKWebView/IndexedDBFileName.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBInPageCache.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBMultiProcess.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBPersistence.mm @nonARC
@@ -281,6 +281,7 @@ Tests/WebKit/WKWebView/ProcessPreWarming.mm @nonARC
 Tests/WebKit/WKWebView/ProcessSuspendMediaBuffering.mm @nonARC
 Tests/WebKit/WKWebView/ProcessSuspension.mm @nonARC
 Tests/WebKit/WKWebView/ProcessSwapOnNavigation.mm @nonARC
+Tests/WebKit/WKWebView/ProjectedVideoSubstitution.mm @nonARC
 Tests/WebKit/WKWebView/ProvisionalURLNotChange.mm @nonARC
 Tests/WebKit/WKWebView/Proxy.mm @nonARC
 Tests/WebKit/WKWebView/PushAPI.mm @nonARC
@@ -320,14 +321,23 @@ Tests/WebKit/WKWebView/ShouldGoToBackForwardListItem.mm @nonARC
 Tests/WebKit/WKWebView/ShouldOpenExternalURLsInNewWindowActions.mm @nonARC
 Tests/WebKit/WKWebView/ShrinkToFit.mm @nonARC
 Tests/WebKit/WKWebView/ShouldOpenAppLinks.mm @nonARC
+Tests/WebKit/WKWebView/FrameTreeChecks.mm @nonARC
 Tests/WebKit/WKWebView/SiteIsolation-1.mm @nonARC
-Tests/WebKit/WKWebView/SiteIsolation.mm @nonARC
+Tests/WebKit/WKWebView/SiteIsolationAnimatedResize.mm @nonARC
+Tests/WebKit/WKWebView/SiteIsolationCrossOriginIsolation.mm @nonARC
+Tests/WebKit/WKWebView/SiteIsolationFindAndEditing.mm @nonARC
+Tests/WebKit/WKWebView/SiteIsolationHistory.mm @nonARC
+Tests/WebKit/WKWebView/SiteIsolationInput.mm @nonARC
+Tests/WebKit/WKWebView/SiteIsolationMediaAndPrinting.mm @nonARC
+Tests/WebKit/WKWebView/SiteIsolationNavigation.mm @nonARC
+Tests/WebKit/WKWebView/SiteIsolationProcesses.mm @nonARC
+Tests/WebKit/WKWebView/SiteIsolationSystemPreview.mm @nonARC
 Tests/WebKit/WKWebView/SnapshotStore.mm @nonARC
 Tests/WebKit/WKWebView/ImmersiveVideoMetadata.mm @nonARC
 Tests/WebKit/WKWebView/SpatialPortal.mm @nonARC
 Tests/WebKit/WKWebView/SpeechRecognition.mm @nonARC
+Tests/WebKit/WKWebView/SpeechSynthesis.mm @nonARC
 Tests/WebKit/WKWebView/StopSuspendResumeAllMedia.mm @nonARC
-Tests/WebKit/WKWebView/StorageQuota.mm @nonARC
 Tests/WebKit/WKWebView/JSBuffer.mm @nonARC
 Tests/WebKit/WKWebView/SwitchInputTests.mm @nonARC
 Tests/WebKit/WKWebView/SystemColors.mm @nonARC

@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <cmath>
 #include <wtf/Atomics.h>
+#include <wtf/text/StringHasherInlines.h>
 
 namespace JSC { namespace AOT {
 
@@ -310,8 +311,7 @@ static bool isFunctionThatListsNames(Instance* instance, JSObject* object, Uniqu
     bool listsNames = object->type() == SlimClosureWithPropertiesType || (object->type() == CompiledClosureType && !uncheckedDowncast<Closure>(object)->classData());
     if (!listsNames || object->structure()->realm() != instance->globalObject)
         return false;
-    const CommonIdentifiers& names = *instance->vm->propertyNames;
-    return uid != names.length && uid != names.name && uid != names.prototype && uid != names.underscoreProto;
+    return uid != Identifiers::lengthAtom() && uid != Identifiers::nameAtom() && uid != Identifiers::prototypeAtom() && uid != Identifiers::underscoreProtoAtom();
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReadRunningNoCode, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
@@ -639,7 +639,7 @@ static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, L
         return { };
     case KeyNameKind::HasNoAtom:
         lastKeyWithoutAtom = key;
-        return hasOnlyOrdinaryLookupsOnChain(object) ? StructuralRead { jsUndefined(), LeafPresence::Absent } : StructuralRead { };
+        return hasOnlyOrdinaryLookupsOnChain(instance->globalObject, object, asString(key)) ? StructuralRead { jsUndefined(), LeafPresence::Absent } : StructuralRead { };
     case KeyNameKind::Index: {
         if (question == LeafQuestion::NamedValue)
             return { };
@@ -951,8 +951,12 @@ static std::optional<StringImpl*> tryFindAtomOfShortWidePart(const JSString& str
     if (!characters)
         return std::nullopt;
     RefPtr<AtomStringImpl> atom = AtomStringImpl::lookUp(*characters);
-    if (atom)
-        part.resolveBySharing(*atom);
+    if (!atom)
+        return nullptr;
+    part.resolveBySharing(*atom);
+    // If another thread has resolved the string first, nothing keeps the atom alive.
+    if (threadsEnabled() && part.tryGetValueImpl() != atom.get()) [[unlikely]]
+        return std::nullopt;
     return atom.get();
 }
 
@@ -990,7 +994,7 @@ KeyName nameOfKeyWithoutAllocating(JSGlobalObject* globalObject, JSCell* key, Ke
     }
     if (std::optional<uint32_t> index = parseIndex(*text))
         return { KeyNameKind::Index, nullptr, *index };
-    if (text == globalObject->vm().propertyNames->underscoreProto.impl())
+    if (text == Identifiers::underscoreProtoAtom().impl())
         return { };
     return { KeyNameKind::Name, static_cast<UniquedStringImpl*>(text) };
 }
@@ -1072,7 +1076,7 @@ void checkNameGivenByBuiltinFunction(JSGlobalObject* globalObject, JSCell* funct
     if (name.isString()) {
         auto text = asString(name)->value(globalObject);
         RETURN_IF_EXCEPTION(scope, void());
-        if (text->startsWith("function "_s) && text->contains("[native code]"_s))
+        if (startsWith(text, "function "_s) && contains(text, "[native code]"_s))
             return;
     }
     JSObject* prototype = globalObject->objectPrototype();
@@ -1085,7 +1089,7 @@ void checkNameGivenByBuiltinFunction(JSGlobalObject* globalObject, JSCell* funct
         });
     }
     if (isMember)
-        throwTypeError(globalObject, scope, nameOfChangedBuiltinFunctionMessage());
+        throwTypeError(globalObject, scope, nameOfChangedBuiltinFunctionMessage().impl());
 }
 
 UniquedStringImpl* atomOfKey(JSValue key)
@@ -1146,7 +1150,7 @@ static bool hasOrdinaryLookups(JSObject* object)
     return !TypeInfo::overridesGetOwnPropertySlot(object->inlineTypeFlags()) && !TypeInfo::hasStaticPropertyTable(object->inlineTypeFlags()) && !structure->typeInfo().overridesGetPrototype() && !structure->isCompiledStructure();
 }
 
-std::optional<UniquedStringImpl*> findNameEqualToLongString(JSValue base, JSValue key, bool checksPrototypes)
+std::optional<RefPtr<UniquedStringImpl>> findNameEqualToLongString(JSValue base, JSValue key, bool checksPrototypes)
 {
     if (!key.isString() || asString(key)->length() <= JSString::maxLengthForOnStackResolve || !base.isObject() || atomOfKey(key))
         return std::nullopt;
@@ -1155,7 +1159,8 @@ std::optional<UniquedStringImpl*> findNameEqualToLongString(JSValue base, JSValu
     JSGlobalObject* globalObject = asObject(base)->globalObject();
     unsigned length = string->length();
     uint64_t remainingNames = length / 16;
-    UniquedStringImpl* nameWithSameLength = nullptr;
+    // Another thread can delete the property once its object is unlocked.
+    RefPtr<UniquedStringImpl> nameWithSameLength;
     std::optional<RefPtr<AtomStringImpl>> atom;
     for (JSObject* object = asObject(base); object; object = checksPrototypes ? object->getPrototypeDirect().getObject() : nullptr) {
         SharedCellLocker locker { cellToLock(object) };
@@ -1209,7 +1214,7 @@ std::optional<UniquedStringImpl*> findNameEqualToLongString(JSValue base, JSValu
     VMState::KeysComparedLastWithLongNames& comparedLast = vm.aotState().keysComparedLastWithLongNames;
     if (uint64_t version = vm.heap.mutatorExecutionVersion(); std::exchange(comparedLast.versionOfHeap, version) != version)
         comparedLast.byName.clear();
-    auto added = comparedLast.byName.add(nameWithSameLength, string);
+    auto added = comparedLast.byName.add(nameWithSameLength.get(), string);
     if (!added.isNewEntry && std::exchange(added.iterator->value, string) == string) {
         comparedLast.byName.remove(added.iterator);
         string->toExistingAtomString(globalObject);
@@ -1229,6 +1234,44 @@ bool hasOnlyOrdinaryLookupsOnChain(JSObject* base)
     for (JSObject* object = base; object; object = object->getPrototypeDirect().getObject()) {
         if (!findsOnlyAtomNames(object))
             return false;
+    }
+    return true;
+}
+
+template<typename CharacterType>
+static NEVER_INLINE bool isRopeEqualToNameOfImage(const ImageText& text, JSString* rope)
+{
+    ASSERT(rope->wasRope() && rope->length() <= JSString::maxLengthForOnStackResolve);
+    std::array<CharacterType, JSString::maxLengthForOnStackResolve> buffer;
+    std::span<CharacterType> characters = std::span { buffer }.first(rope->length());
+    rope->resolveToBuffer(characters);
+    return !!text.atomOfText(StringView { characters }, StringHasher::computeHashAndMaskTop8Bits(std::span<const CharacterType> { characters }));
+}
+
+// True also for a rope that is too long to tell. A name of the image that the key is equal to has its atom from here on.
+static bool mayBeEqualToNameOfImage(const ImageText& text, JSString* key)
+{
+    if (StringImpl* flat = key->tryGetValueImpl())
+        return !!text.atomOfText(StringView(*flat), flat->hash());
+    if (key->length() > JSString::maxLengthForOnStackResolve) [[unlikely]]
+        return true;
+    return key->is8Bit() ? isRopeEqualToNameOfImage<Latin1Character>(text, key) : isRopeEqualToNameOfImage<char16_t>(text, key);
+}
+
+bool hasOnlyOrdinaryLookupsOnChain(JSGlobalObject*, JSObject* base, JSString* keyWithoutAtom)
+{
+    const Image* asked = nullptr;
+    for (JSObject* object = base; object; object = object->getPrototypeDirect().getObject()) {
+        if (!findsOnlyAtomNames(object))
+            return false;
+        Object* compiled = compiledObjectOrNull(object);
+        const Image* image = compiled ? compiled->instance().program : nullptr;
+        if (!image || image == asked)
+            continue;
+        // The fields of a compiled object are names of its image, and such a name has no atom before something asks for it.
+        if (mayBeEqualToNameOfImage(image->text(), keyWithoutAtom))
+            return false;
+        asked = image;
     }
     return true;
 }

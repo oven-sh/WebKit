@@ -23,8 +23,8 @@
 #pragma once
 
 #include "ArgList.h"
+#include "BuiltinNames.h"
 #include "CallFrame.h"
-#include "CommonIdentifiers.h"
 #include "EnsureStillAliveHere.h"
 #include "ExceptionEventLocation.h"
 #include "GCOwnedDataScope.h"
@@ -53,32 +53,35 @@ namespace JSC {
 class JSString;
 class JSRopeString;
 class LLIntOffsetsExtractor;
+class RegExpObject;
 
 JSString* jsEmptyString(VM&);
-JSString* jsString(VM&, const String&); // returns empty string if passed null string
-JSString* jsString(VM&, String&&); // returns empty string if passed null string
-JSString* jsString(VM&, const AtomString&); // returns empty string if passed null string
-JSString* jsString(VM&, AtomString&&); // returns empty string if passed null string
-JSString* jsString(VM&, StringView); // returns empty string if passed null string
-
-JSString* jsString(VM&, RefPtr<AtomStringImpl>&&);
-JSString* jsString(VM&, Ref<AtomStringImpl>&&);
-JSString* jsString(VM&, Ref<StringImpl>&&);
+// All of these return the empty string if passed a null string.
+JSString* jsString(VM&, StringImpl*);
+JSString* jsString(VM&, RefPtr<StringImpl>&&);
+JSString* jsString(VM&, StringView);
+JSString* jsString(VM&, const String&) = delete;
+JSString* jsString(VM&, const AtomString&) = delete;
+template<WTF::StringImplClass T> JSString* jsString(VM&, const RefPtr<T>&);
+template<WTF::StringImplClass T> requires (!std::same_as<T, StringImpl>) JSString* jsString(VM&, RefPtr<T>&&);
+template<WTF::StringImplClass T> JSString* jsString(VM&, const Ref<T>&);
+template<WTF::StringImplClass T> JSString* jsString(VM&, Ref<T>&&);
 
 JSString* jsSingleCharacterString(VM&, char16_t);
 JSString* jsSingleCharacterString(VM&, Latin1Character);
-JSString* jsSubstring(VM&, const String&, unsigned offset, unsigned length);
+JSString* jsSubstring(VM&, StringImpl*, unsigned offset, unsigned length);
 
 // Non-trivial strings are two or more characters long.
 // These functions are faster than just calling jsString.
-JSString* jsNontrivialString(VM&, const String&);
-JSString* jsNontrivialString(VM&, String&&);
+JSString* jsNontrivialString(VM&, StringImpl*);
+JSString* jsNontrivialString(VM&, RefPtr<StringImpl>&&);
+JSString* jsNontrivialString(VM&, ASCIILiteral);
 JSString* jsShortString(VM&, Ref<StringImpl>&&);
 
 // Should be used for strings that are owned by an object that will
 // likely outlive the JSValue this makes, such as the parse tree or a
 // DOM object that contains a String
-JSString* jsOwnedString(VM&, const String&);
+JSString* jsOwnedString(VM&, StringImpl*);
 JSString* jsOwnedStringKeepingImpl(VM&, StringImpl&);
 
 bool isJSString(JSCell*);
@@ -135,7 +138,7 @@ public:
     // is INT_MAX. Hence, it cannot be changed into another length value without
     // breaking all the bounds and overflow checks that assume this.
     static constexpr unsigned MaxLength = std::numeric_limits<int32_t>::max();
-    static_assert(MaxLength == String::MaxLength);
+    static_assert(MaxLength == StringImpl::MaxLength);
 
     // Minimum rope length for rope-walk optimizations (tryFindOneChar, tryReplaceOneChar).
     static constexpr unsigned minLengthForRopeWalk = 0x128;
@@ -149,12 +152,12 @@ public:
     inline void resolveToBuffer(std::span<CharacterType>);
 
 private:
-    String& uninitializedValueInternal() const
+    RefPtr<StringImpl>& uninitializedValueInternal() const
     {
-        return *std::bit_cast<String*>(&m_fiber);
+        return *std::bit_cast<RefPtr<StringImpl>*>(&m_fiber);
     }
 
-    String& valueInternal() const
+    RefPtr<StringImpl>& valueInternal() const
     {
         ASSERT(!isRope());
         return uninitializedValueInternal();
@@ -175,7 +178,7 @@ private:
     JSString(VM& vm, Ref<StringImpl>&& value)
         : JSCell(CreatingWellDefinedBuiltinCell, vm.stringStructure.get()->id(), typeInfoBlobForAtomness(value->isAtom()))
     {
-        new (&uninitializedValueInternal()) String(WTF::move(value));
+        new (&uninitializedValueInternal()) RefPtr<StringImpl>(WTF::move(value));
     }
 
     JSString(VM& vm)
@@ -187,14 +190,14 @@ private:
     void finishCreation(VM& vm, unsigned length)
     {
         ASSERT_UNUSED(length, length > 0);
-        ASSERT(!valueInternal().isNull());
+        ASSERT(valueInternal());
         Base::finishCreation(vm);
     }
 
     void finishCreation(VM& vm, unsigned length, size_t cost)
     {
         ASSERT_UNUSED(length, length > 0);
-        ASSERT(!valueInternal().isNull());
+        ASSERT(valueInternal());
         Base::finishCreation(vm);
         vm.heap.reportExtraMemoryAllocated(this, cost);
     }
@@ -202,7 +205,7 @@ private:
     void finishCreation(VM& vm, GCDeferralContext* deferralContext, unsigned length, size_t cost)
     {
         ASSERT_UNUSED(length, length > 0);
-        ASSERT(!valueInternal().isNull());
+        ASSERT(valueInternal());
         Base::finishCreation(vm);
         vm.heap.reportExtraMemoryAllocated(deferralContext, this, cost);
     }
@@ -254,9 +257,9 @@ public:
 #if USE(BUN_JSC_ADDITIONS)
     JS_EXPORT_PRIVATE bool equalResolvingRopes(JSString* other) const;
 #endif
-    GCOwnedDataScope<const String&> value(JSGlobalObject*) const;
-    inline GCOwnedDataScope<const String&> tryGetValue(bool allocationAllowed = true) const;
-    GCOwnedDataScope<const String&> tryGetValueWithoutGC() const;
+    GCOwnedDataScope<const RefPtr<StringImpl>&> value(JSGlobalObject*) const;
+    inline GCOwnedDataScope<const RefPtr<StringImpl>&> tryGetValue(bool allocationAllowed = true) const;
+    GCOwnedDataScope<const RefPtr<StringImpl>&> tryGetValueWithoutGC() const;
     StringImpl* getValueImpl() const;
     StringImpl* tryGetValueImpl() const;
     ALWAYS_INLINE unsigned length() const;
@@ -333,7 +336,7 @@ public:
 
     AtomStringImpl* existingAtomOrNull() const
     {
-        StringImpl* impl = valueInternal().impl();
+        StringImpl* impl = valueInternal().get();
         if (!impl->isAtom())
             return nullptr;
         // Record for profiling.
@@ -377,27 +380,27 @@ private:
     void swapToAtomString(VM&, RefPtr<AtomStringImpl>&&) const;
 
     friend JSString* jsString(VM&, StringImpl&);
-    friend JSString* jsString(VM&, const String&);
-    friend JSString* jsString(VM&, String&&);
+    friend JSString* jsString(VM&, StringImpl*);
+    friend JSString* jsString(VM&, RefPtr<StringImpl>&&);
     friend JSString* jsString(VM&, StringView);
     friend JSString* jsString(JSGlobalObject*, JSString*, JSString*);
-    friend JSString* jsString(JSGlobalObject*, const String&, JSString*);
-    friend JSString* jsString(JSGlobalObject*, JSString*, const String&);
-    friend JSString* jsString(JSGlobalObject*, const String&, const String&);
+    friend JSString* jsString(JSGlobalObject*, StringImpl*, JSString*);
+    friend JSString* jsString(JSGlobalObject*, JSString*, StringImpl*);
+    friend JSString* jsString(JSGlobalObject*, StringImpl*, StringImpl*);
     friend JSString* jsString(JSGlobalObject*, JSString*, JSString*, JSString*);
-    friend JSString* jsString(JSGlobalObject*, const String&, const String&, const String&);
+    friend JSString* jsString(JSGlobalObject*, StringImpl*, StringImpl*, StringImpl*);
     friend JS_EXPORT_PRIVATE JSString* jsStringWithCacheSlowCase(VM&, StringImpl&);
     friend JSString* jsSingleCharacterString(VM&, char16_t);
     friend JSString* jsSingleCharacterString(VM&, Latin1Character);
-    friend JSString* jsNontrivialString(VM&, const String&);
-    friend JSString* jsNontrivialString(VM&, String&&);
+    friend JSString* jsNontrivialString(VM&, StringImpl*);
+    friend JSString* jsNontrivialString(VM&, RefPtr<StringImpl>&&);
     friend JSString* jsShortString(VM&, Ref<StringImpl>&&);
-    friend JSString* jsSubstring(VM&, const String&, unsigned, unsigned);
+    friend JSString* jsSubstring(VM&, StringImpl*, unsigned, unsigned);
     friend JSString* jsSubstring(JSGlobalObject*, VM&, JSString*, unsigned, unsigned);
     friend JSString* tryJSSubstringImpl(VM&, JSString*, unsigned, unsigned);
     friend JSString* jsSubstringOfResolved(VM&, GCDeferralContext*, JSString*, unsigned, unsigned);
     friend JSString* jsOwnedString(VM&, StringImpl&);
-    friend JSString* jsOwnedString(VM&, const String&);
+    friend JSString* jsOwnedString(VM&, StringImpl*);
     friend JSString* jsOwnedStringKeepingImpl(VM&, StringImpl&);
     friend class DecoderStringTable;
     friend JSString* jsAtomString(JSGlobalObject*, VM&, JSString*);
@@ -611,7 +614,7 @@ public:
 private:
     friend class LLIntOffsetsExtractor;
 
-    void convertToNonRope(String&&) const;
+    void convertToNonRope(RefPtr<StringImpl>&&) const;
     JS_EXPORT_PRIVATE JSC_THREADS_CALL void convertToNonRopeWithThreads(StringImpl* adoptedImpl) const;
 
     void initializeIs8Bit(bool flag) const
@@ -705,8 +708,8 @@ public:
 
     // If nullOrExecForOOM is null, resolveRope() will be do nothing in the event of an OOM error.
     // The rope value will remain a null string in that case.
-    JS_EXPORT_PRIVATE const String& resolveRope(JSGlobalObject* nullOrGlobalObjectForOOM) const;
-    JS_EXPORT_PRIVATE const String& resolveRopeWithoutGC() const;
+    JS_EXPORT_PRIVATE const RefPtr<StringImpl>& resolveRope(JSGlobalObject* nullOrGlobalObjectForOOM) const;
+    JS_EXPORT_PRIVATE const RefPtr<StringImpl>& resolveRopeWithoutGC() const;
 
     // For what has been seen to be a rope, and then to be no substring. The last ones can be null. If another thread has
     // resolved the rope since, its only fiber is the rope itself.
@@ -824,8 +827,9 @@ private:
     }
 
     friend JSValue jsStringFromRegisterArray(JSGlobalObject*, Register*, unsigned);
+    friend RegExpObject* regExpCreate(JSGlobalObject*, JSValue newTarget, JSValue patternArg, JSValue flagsArg);
 
-    template<bool reportAllocation, typename Function> const String& resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function&) const;
+    template<bool reportAllocation, typename Function> const RefPtr<StringImpl>& resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function&) const;
     JS_EXPORT_PRIVATE GCOwnedDataScope<AtomStringImpl*> resolveRopeToAtomString(JSGlobalObject*) const;
     GCOwnedDataScope<AtomStringImpl*> resolveRopeToAtomStringImpl(JSGlobalObject*) const;
     JS_EXPORT_PRIVATE GCOwnedDataScope<AtomStringImpl*> resolveRopeToExistingAtomString(JSGlobalObject*) const;
@@ -881,11 +885,11 @@ private:
     mutable CompactFibers m_compactFibers;
 
     friend JSString* jsString(JSGlobalObject*, JSString*, JSString*);
-    friend JSString* jsString(JSGlobalObject*, const String&, JSString*);
-    friend JSString* jsString(JSGlobalObject*, JSString*, const String&);
-    friend JSString* jsString(JSGlobalObject*, const String&, const String&);
+    friend JSString* jsString(JSGlobalObject*, StringImpl*, JSString*);
+    friend JSString* jsString(JSGlobalObject*, JSString*, StringImpl*);
+    friend JSString* jsString(JSGlobalObject*, StringImpl*, StringImpl*);
     friend JSString* jsString(JSGlobalObject*, JSString*, JSString*, JSString*);
-    friend JSString* jsString(JSGlobalObject*, const String&, const String&, const String&);
+    friend JSString* jsString(JSGlobalObject*, StringImpl*, StringImpl*, StringImpl*);
     friend JSString* jsSubstringOfResolved(VM&, GCDeferralContext*, JSString*, unsigned, unsigned);
     friend JSString* jsSubstring(JSGlobalObject*, VM&, JSString*, unsigned, unsigned);
 
@@ -978,16 +982,21 @@ ALWAYS_INLINE JSString* jsSingleCharacterString(VM& vm, Latin1Character c)
     return vm.smallStrings.singleCharacterString(c);
 }
 
-inline JSString* jsNontrivialString(VM& vm, const String& s)
+inline JSString* jsNontrivialString(VM& vm, StringImpl* s)
 {
-    ASSERT(s.length() > 1);
-    return JSString::create(vm, *s.impl());
+    ASSERT(length(s) > 1);
+    return JSString::create(vm, *s);
 }
 
-inline JSString* jsNontrivialString(VM& vm, String&& s)
+inline JSString* jsNontrivialString(VM& vm, RefPtr<StringImpl>&& s)
 {
-    ASSERT(s.length() > 1);
-    return JSString::create(vm, s.releaseImpl().releaseNonNull());
+    ASSERT(length(s) > 1);
+    return JSString::create(vm, WTF::move(s).releaseNonNull());
+}
+
+inline JSString* jsNontrivialString(VM& vm, ASCIILiteral s)
+{
+    return jsNontrivialString(vm, RefPtr<StringImpl> { StringImpl::create(s) });
 }
 
 ALWAYS_INLINE JSString* jsShortString(VM& vm, Ref<StringImpl>&& impl)
@@ -1022,7 +1031,7 @@ ALWAYS_INLINE void JSString::swapToAtomString(VM& vm, RefPtr<AtomStringImpl>&& a
     ASSERT(atom && atom->isAtom());
     if (threadsEnabled()) [[unlikely]]
         return adoptAtomWithThreads(vm, *atom);
-    String target(WTF::move(atom));
+    RefPtr<StringImpl> target(WTF::move(atom));
     WTF::storeStoreFence(); // Ensure AtomStringImpl's string is fully initialized when it is exposed to concurrent threads.
     valueInternal().swap(target);
     WTF::storeStoreFence(); // Publish the impl before the per-cell bit that advertises it.
@@ -1052,9 +1061,9 @@ ALWAYS_INLINE GCOwnedDataScope<AtomStringImpl*> JSString::toAtomString(JSGlobalO
         return { this, atom };
     if (threadsEnabled()) [[unlikely]]
         return { this, atomizeWithThreads(getVM(globalObject), false) };
-    AtomString atom(valueInternal());
-    swapToAtomString(getVM(globalObject), atom.releaseImpl());
-    return { this, static_cast<AtomStringImpl*>(valueInternal().impl()) };
+    RefPtr<AtomStringImpl> atom(AtomStringImpl::add(protect(valueInternal())));
+    swapToAtomString(getVM(globalObject), WTF::move(atom));
+    return { this, static_cast<AtomStringImpl*>(valueInternal().get()) };
 }
 
 ALWAYS_INLINE GCOwnedDataScope<AtomStringImpl*> JSString::toExistingAtomString(JSGlobalObject* globalObject) const
@@ -1067,14 +1076,14 @@ ALWAYS_INLINE GCOwnedDataScope<AtomStringImpl*> JSString::toExistingAtomString(J
         return { this, atom };
     if (threadsEnabled()) [[unlikely]]
         return { this, atomizeWithThreads(getVM(globalObject), true) };
-    if (auto atom = AtomStringImpl::lookUp(valueInternal().impl())) {
+    if (auto atom = AtomStringImpl::lookUp(protect(valueInternal()).get())) {
         swapToAtomString(getVM(globalObject), WTF::move(atom));
-        return { this, static_cast<AtomStringImpl*>(valueInternal().impl()) };
+        return { this, static_cast<AtomStringImpl*>(valueInternal().get()) };
     }
     return { };
 }
 
-inline GCOwnedDataScope<const String&> JSString::value(JSGlobalObject* globalObject) const
+inline GCOwnedDataScope<const RefPtr<StringImpl>&> JSString::value(JSGlobalObject* globalObject) const
 {
     if constexpr (validateDFGDoesGC)
         getVM(globalObject).verifyCanGC();
@@ -1091,7 +1100,7 @@ inline void JSString::value(jsstring_iterator* iterator) const
       }
 
 
-    auto internal = valueInternal().impl();
+    auto internal = valueInternal().get();
     if (this->is8Bit()) {
         auto span8 = internal->span8();
         iterator->append8(iterator, (void*)span8.data(), span8.size());
@@ -1102,7 +1111,7 @@ inline void JSString::value(jsstring_iterator* iterator) const
 }
 #endif
 
-inline GCOwnedDataScope<const String&> JSString::tryGetValue(bool allocationAllowed) const
+inline GCOwnedDataScope<const RefPtr<StringImpl>&> JSString::tryGetValue(bool allocationAllowed) const
 {
     if (allocationAllowed) {
         if (isRope()) {
@@ -1169,33 +1178,11 @@ inline JSString* JSString::toStringThatHoldsAtom(JSGlobalObject* globalObject)
     return this;
 }
 
-inline JSString* jsString(VM& vm, const String& s)
+inline JSString* jsString(VM& vm, StringImpl* s)
 {
-    if (!s.impl())
+    if (!s)
         return vm.smallStrings.emptyString();
-    return jsString(vm, *s.impl());
-}
-
-inline JSString* jsString(VM& vm, String&& s)
-{
-    int size = s.length();
-    if (!size)
-        return vm.smallStrings.emptyString();
-    if (size == 1) {
-        if (auto c = s.codeUnitAt(0); c <= maxSingleCharacterString)
-            return vm.smallStrings.singleCharacterString(c);
-    }
-    return JSString::create(vm, s.releaseImpl().releaseNonNull());
-}
-
-ALWAYS_INLINE JSString* jsString(VM& vm, const AtomString& s)
-{
-    return jsString(vm, s.string());
-}
-
-ALWAYS_INLINE JSString* jsString(VM& vm, AtomString&& s)
-{
-    return jsString(vm, s.releaseString());
+    return jsString(vm, *s);
 }
 
 inline JSString* jsString(VM& vm, StringView s)
@@ -1211,19 +1198,36 @@ inline JSString* jsString(VM& vm, StringView s)
     return JSString::create(vm, WTF::move(impl));
 }
 
-ALWAYS_INLINE JSString* jsString(VM& vm, RefPtr<AtomStringImpl>&& s)
+template<WTF::StringImplClass T> ALWAYS_INLINE JSString* jsString(VM& vm, const RefPtr<T>& s)
 {
-    return jsString(vm, String { WTF::move(s) });
+    return jsString(vm, static_cast<StringImpl*>(s.get()));
 }
 
-ALWAYS_INLINE JSString* jsString(VM& vm, Ref<AtomStringImpl>&& s)
+inline JSString* jsString(VM& vm, RefPtr<StringImpl>&& s)
 {
-    return jsString(vm, String { WTF::move(s) });
+    int size = length(s);
+    if (!size)
+        return vm.smallStrings.emptyString();
+    if (size == 1) {
+        if (auto c = codeUnitAt(s, 0); c <= maxSingleCharacterString)
+            return vm.smallStrings.singleCharacterString(c);
+    }
+    return JSString::create(vm, WTF::move(s).releaseNonNull());
 }
 
-ALWAYS_INLINE JSString* jsString(VM& vm, Ref<StringImpl>&& s)
+template<WTF::StringImplClass T> requires (!std::same_as<T, StringImpl>) ALWAYS_INLINE JSString* jsString(VM& vm, RefPtr<T>&& s)
 {
-    return jsString(vm, String { WTF::move(s) });
+    return jsString(vm, RefPtr<StringImpl> { WTF::move(s) });
+}
+
+template<WTF::StringImplClass T> ALWAYS_INLINE JSString* jsString(VM& vm, const Ref<T>& s)
+{
+    return jsString(vm, static_cast<StringImpl*>(s.ptr()));
+}
+
+template<WTF::StringImplClass T> ALWAYS_INLINE JSString* jsString(VM& vm, Ref<T>&& s)
+{
+    return jsString(vm, RefPtr<StringImpl> { WTF::move(s) });
 }
 
 inline JSString* tryJSSubstringImpl(VM& vm, JSString* base, unsigned offset, unsigned length)
@@ -1311,16 +1315,16 @@ inline JSString* jsSubstring(JSGlobalObject* globalObject, JSString* s, unsigned
     return jsSubstring(globalObject, getVM(globalObject), s, offset, length);
 }
 
-inline JSString* jsSubstring(VM& vm, const String& s, unsigned offset, unsigned length)
+inline JSString* jsSubstring(VM& vm, StringImpl* s, unsigned offset, unsigned length)
 {
-    ASSERT(offset <= s.length());
-    ASSERT(length <= s.length());
-    ASSERT(offset + length <= s.length());
+    ASSERT(offset <= WTF::length(s));
+    ASSERT(length <= WTF::length(s));
+    ASSERT(offset + length <= WTF::length(s));
     if (!length)
         return vm.smallStrings.emptyString();
     if (length == 1)
-        return jsSingleCharacterString(vm, s.codeUnitAt(offset));
-    auto impl = StringImpl::createSubstringSharingImpl(*s.impl(), offset, length);
+        return jsSingleCharacterString(vm, codeUnitAt(s, offset));
+    auto impl = StringImpl::createSubstringSharingImpl(*s, offset, length);
     if (impl->isSubString())
         return JSString::createHasOtherOwner(vm, WTF::move(impl));
     return JSString::create(vm, WTF::move(impl));
@@ -1336,11 +1340,11 @@ inline JSString* jsOwnedString(VM& vm, StringImpl& s)
     return JSString::createHasOtherOwner(vm, Ref { s });
 }
 
-inline JSString* jsOwnedString(VM& vm, const String& s)
+inline JSString* jsOwnedString(VM& vm, StringImpl* s)
 {
-    if (!s.impl())
+    if (!s)
         return vm.smallStrings.emptyString();
-    return jsOwnedString(vm, *s.impl());
+    return jsOwnedString(vm, *s);
 }
 
 // Bun: jsOwnedString() as it was before 328205@main. Since then it answers one character beyond Latin-1 with the cell that the
@@ -1365,13 +1369,13 @@ inline JSString* jsOwnedStringKeepingImpl(VM& vm, const String& s)
     return jsOwnedStringKeepingImpl(vm, *s.impl());
 }
 
-ALWAYS_INLINE JSString* jsStringWithCache(VM& vm, const String& s)
+ALWAYS_INLINE JSString* jsStringWithCache(VM& vm, StringImpl* s)
 {
-    unsigned length = s.length();
+    unsigned length = WTF::length(s);
     if (!length)
         return jsEmptyString(vm);
 
-    auto& stringImpl = *s.impl();
+    auto& stringImpl = *s;
     if (length == 1)
         return jsSingleCharacterString(vm, stringImpl[0]);
 
@@ -1388,7 +1392,7 @@ ALWAYS_INLINE bool JSString::getStringPropertySlot(JSGlobalObject* globalObject,
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (propertyName == vm.propertyNames->length) {
+    if (propertyName == Identifiers::lengthAtom()) {
         slot.setValue(this, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly, jsNumber(length()));
         return true;
     }

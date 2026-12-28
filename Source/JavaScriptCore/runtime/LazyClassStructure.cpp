@@ -114,7 +114,7 @@ void LazyClassStructure::Initializer::setConstructor(JSObject* constructor)
     if (threadsEnabled()) [[unlikely]]
         LazyConstructors::markAsPrototype(vm, constructor);
 
-    prototype->putDirectWithoutTransition(vm, vm.propertyNames->constructor, constructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    prototype->putDirectWithoutTransition(vm, Identifiers::constructorAtom(), constructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
     classStructure.m_constructor.set(vm, global, constructor);
 
 #if ENABLE(AOT)

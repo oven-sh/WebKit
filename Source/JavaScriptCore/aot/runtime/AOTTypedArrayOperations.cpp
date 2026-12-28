@@ -297,7 +297,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTypedArrayLength, uint64_t, (JSCel
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTViewFindsBuiltinLength, size_t, (JSCell* cell))
 {
     JSObject* holder = cellArgument<JSArrayBufferView>(cell, Entry::operationAOTViewFindsBuiltinLength);
-    UniquedStringImpl* length = holder->vm().propertyNames->length.impl();
+    UniquedStringImpl* length = Identifiers::lengthAtom().impl();
     while (!holder->inherits<JSTypedArrayViewPrototype>()) {
         Structure* structure = holder->structure();
         if (structure->isCompiledStructure() || isValidOffset(structure->getConcurrently(length)))

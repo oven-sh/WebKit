@@ -159,18 +159,13 @@ struct CalendarLRUCachePolicy {
 static RefPtr<CalendarCacheEntry> calendarCacheEntry(CalendarID calendarId)
 {
     using Cache = TinyLRUCache<CalendarID, RefPtr<CalendarCacheEntry>, 8, CalendarLRUCachePolicy>;
-    static Lock cacheLock;
-    static LazyNeverDestroyed<Cache> cache;
     // An entry is used under its lock, so threads that share one take turns.
-    static LazyNeverDestroyed<ThreadSpecific<Cache>> cacheOfThread;
-    static std::once_flag onceFlag;
-    std::call_once(onceFlag, [] {
-        cache.construct();
-        if (threadsEnabled())
-            cacheOfThread.construct();
-    });
-    if (threadsEnabled()) [[unlikely]]
+    if (threadsEnabled()) [[unlikely]] {
+        static NeverDestroyed<ThreadSpecific<Cache>> cacheOfThread;
         return cacheOfThread.get()->get(calendarId);
+    }
+    static Lock cacheLock;
+    static NeverDestroyed<Cache> cache;
     Locker locker { cacheLock };
     return cache.get().get(calendarId);
 }
@@ -345,32 +340,31 @@ struct EraRow {
 };
 static const Vector<EraRow>& eraTable()
 {
-    static LazyNeverDestroyed<Vector<EraRow>> table;
-    static std::once_flag initializeOnce;
-    std::call_once(initializeOnce, [] {
-        table.construct();
-        table->append({ buddhistCalendarID(), "be"_s, { }, EraKind::Epoch, 0 });
-        table->append({ copticCalendarID(), "am"_s, { }, EraKind::Epoch, 0 });
-        table->append({ ethioaaCalendarID(), "aa"_s, { }, EraKind::Epoch, 0 });
-        table->append({ ethiopicCalendarID(), "am"_s, { }, EraKind::Epoch, 0 });
-        table->append({ ethiopicCalendarID(), "aa"_s, { }, EraKind::Offset, -5499 });
-        table->append({ gregoryCalendarID(), "ce"_s, "ad"_s, EraKind::Epoch, 0 });
-        table->append({ gregoryCalendarID(), "bce"_s, "bc"_s, EraKind::Negative, 0 });
-        table->append({ hebrewCalendarID(), "am"_s, { }, EraKind::Epoch, 0 });
-        table->append({ indianCalendarID(), "shaka"_s, { }, EraKind::Epoch, 0 });
+    static NeverDestroyed<Vector<EraRow>> table = [] {
+        Vector<EraRow> result;
+        result.append({ buddhistCalendarID(), "be"_s, { }, EraKind::Epoch, 0 });
+        result.append({ copticCalendarID(), "am"_s, { }, EraKind::Epoch, 0 });
+        result.append({ ethioaaCalendarID(), "aa"_s, { }, EraKind::Epoch, 0 });
+        result.append({ ethiopicCalendarID(), "am"_s, { }, EraKind::Epoch, 0 });
+        result.append({ ethiopicCalendarID(), "aa"_s, { }, EraKind::Offset, -5499 });
+        result.append({ gregoryCalendarID(), "ce"_s, "ad"_s, EraKind::Epoch, 0 });
+        result.append({ gregoryCalendarID(), "bce"_s, "bc"_s, EraKind::Negative, 0 });
+        result.append({ hebrewCalendarID(), "am"_s, { }, EraKind::Epoch, 0 });
+        result.append({ indianCalendarID(), "shaka"_s, { }, EraKind::Epoch, 0 });
         for (auto cal : { islamicCivilCalendarID(), islamicTblaCalendarID(), islamicUmalquraCalendarID() }) {
-            table->append({ cal, "ah"_s, { }, EraKind::Epoch, 0 });
-            table->append({ cal, "bh"_s, { }, EraKind::Negative, 0 });
+            result.append({ cal, "ah"_s, { }, EraKind::Epoch, 0 });
+            result.append({ cal, "bh"_s, { }, EraKind::Negative, 0 });
         }
         // japanese: modern era rows + legacy ce/bce (for ISO ≤ 1872, per spec).
-        table->append({ japaneseCalendarID(), "ce"_s, "ad"_s, EraKind::Epoch, 0 });
-        table->append({ japaneseCalendarID(), "bce"_s, "bc"_s, EraKind::Negative, 0 });
+        result.append({ japaneseCalendarID(), "ce"_s, "ad"_s, EraKind::Epoch, 0 });
+        result.append({ japaneseCalendarID(), "bce"_s, "bc"_s, EraKind::Negative, 0 });
         for (auto& e : japaneseEras)
-            table->append({ japaneseCalendarID(), e.name, { }, EraKind::Offset, e.epochYear });
-        table->append({ persianCalendarID(), "ap"_s, { }, EraKind::Epoch, 0 });
-        table->append({ rocCalendarID(), "roc"_s, { }, EraKind::Epoch, 0 });
-        table->append({ rocCalendarID(), "broc"_s, { }, EraKind::Negative, 0 });
-    });
+            result.append({ japaneseCalendarID(), e.name, { }, EraKind::Offset, e.epochYear });
+        result.append({ persianCalendarID(), "ap"_s, { }, EraKind::Epoch, 0 });
+        result.append({ rocCalendarID(), "roc"_s, { }, EraKind::Epoch, 0 });
+        result.append({ rocCalendarID(), "broc"_s, { }, EraKind::Negative, 0 });
+        return result;
+    }();
     return table.get();
 }
 

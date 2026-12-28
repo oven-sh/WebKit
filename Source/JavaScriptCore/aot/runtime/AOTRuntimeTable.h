@@ -409,6 +409,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(StringComparisonOperations, StringCodeUnitAt) \
     v(StringComparisonOperations, StringSwitchCase) \
     v(StringComparisonOperations, TryResolveRope) \
+    v(StringComparisonOperations, AtomOfName) \
     v(StringComparisonOperations, StringEqualsCharacters) \
     v(StringComparisonOperations, StringEqualsLiteral) \
     v(StringComparisonOperations, StringEqualsLiteralInRegister) \

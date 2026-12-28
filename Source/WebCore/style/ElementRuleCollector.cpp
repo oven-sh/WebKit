@@ -134,7 +134,7 @@ Ref<MatchResult> ElementRuleCollector::releaseMatchResult()
     return WTF::move(m_result);
 }
 
-const Vector<Ref<const StyleRule>>& ElementRuleCollector::matchedRuleList() const
+const Vector<MatchedStyleRule>& ElementRuleCollector::matchedRuleList() const
 {
     ASSERT(m_mode == SelectorChecker::Mode::CollectingRules);
     return m_matchedRuleList;
@@ -328,7 +328,7 @@ void ElementRuleCollector::transferMatchedRules(DeclarationOrigin declarationOri
             break;
 
         if (m_mode == SelectorChecker::Mode::CollectingRules) {
-            m_matchedRuleList.append(protect(matchedRule.ruleData->styleRule()));
+            m_matchedRuleList.append({ protect(matchedRule.ruleData->styleRule()), matchedRule.ruleData->selectorListIndex() });
             continue;
         }
 
@@ -589,7 +589,7 @@ static Vector<AtomString> classListForNamedViewTransitionPseudoElement(const Doc
 
     ASSERT(!name.isNull());
 
-    auto* capturedElement = activeViewTransition->namedElements().find(name);
+    auto* capturedElement = activeViewTransition->namedElements().get(name);
     if (!capturedElement)
         return { };
 
