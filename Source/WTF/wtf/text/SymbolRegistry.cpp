@@ -39,9 +39,12 @@ using SymbolRegistryTable = UniquedStringTable<RegisteredSymbolImpl>;
 
 static ALWAYS_INLINE SymbolRegistryTable& symbolTable(SymbolRegistry::Type type)
 {
+    if (type == SymbolRegistry::Type::Private) {
+        static NeverDestroyed<SymbolRegistryTable> privateTable;
+        return privateTable;
+    }
     static NeverDestroyed<SymbolRegistryTable> publicTable;
-    static NeverDestroyed<SymbolRegistryTable> privateTable;
-    return type == SymbolRegistry::Type::Private ? privateTable.get() : publicTable.get();
+    return publicTable;
 }
 
 #if USE(BUN_JSC_ADDITIONS)
@@ -56,13 +59,19 @@ void SymbolRegistry::willBeUsedByThreads()
     static NeverDestroyed<StripedSymbolRegistryTable> table;
     stripedPublicTable.store(&table.get(), std::memory_order_relaxed);
 }
+
+// Out of line, so that symbolForKey() stays small enough to be inlined for a program without threads.
+static NEVER_INLINE decltype(auto) withStripedTable(StripedSymbolRegistryTable& table, auto functor)
+{
+    return functor(table);
+}
 #endif
 
 static ALWAYS_INLINE decltype(auto) withPublicTable(NOESCAPE const auto& functor)
 {
 #if USE(BUN_JSC_ADDITIONS)
     if (auto* table = stripedPublicTable.load(std::memory_order_relaxed)) [[unlikely]]
-        return functor(*table);
+        return withStripedTable(*table, functor);
 #endif
     return functor(symbolTable(SymbolRegistry::Type::Public));
 }
