@@ -74,7 +74,7 @@ public:
     LayoutUnit minimumContentSize(InlineDamage* = nullptr);
     LayoutUnit maximumContentSize(InlineDamage* = nullptr);
 
-    const ElementBox& root() const { return m_rootBlockContainer; }
+    const ElementBox& root() const LIFETIME_BOUND { return m_rootBlockContainer; }
     const InlineFormattingUtils& formattingUtils() const LIFETIME_BOUND { return m_inlineFormattingUtils; }
     const InlineQuirks& quirks() const LIFETIME_BOUND { return m_inlineQuirks; }
     const FloatingContext& floatingContext() const LIFETIME_BOUND { return m_floatingContext; }
@@ -82,10 +82,7 @@ public:
     InlineLayoutState& layoutState() LIFETIME_BOUND { return m_inlineLayoutState; }
     const InlineLayoutState& layoutState() const LIFETIME_BOUND { return m_inlineLayoutState; }
 
-    enum class EscapeReason {
-        InkOverflowNeedsInitialContiningBlockForStrokeWidth
-    };
-    const BoxGeometry& geometryForBox(const Box&, std::optional<EscapeReason> = std::nullopt) const LIFETIME_BOUND;
+    const BoxGeometry& geometryForBox(const Box&) const LIFETIME_BOUND;
     BoxGeometry& geometryForBox(const Box&) LIFETIME_BOUND;
 
     const IntegrationUtils& integrationUtils() const LIFETIME_BOUND { return m_integrationUtils; }

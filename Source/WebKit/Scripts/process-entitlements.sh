@@ -11,7 +11,7 @@ function plistbuddy()
 # Mac entitlements
 # ========================================
 
-function mac_process_webcontent_entitlements()
+function mac_process_webcontent_jit_entitlements()
 {
     plistbuddy Add :com.apple.security.cs.allow-jit bool YES
 
@@ -21,7 +21,11 @@ function mac_process_webcontent_entitlements()
         plistbuddy Add :com.apple.private.verified-jit-mode integer 1
         plistbuddy Add :com.apple.security.cs.single-jit bool YES
     fi
+}
 
+function mac_process_webcontent_entitlements()
+{
+    mac_process_webcontent_jit_entitlements
     mac_process_webcontent_shared_entitlements
 }
 
@@ -41,6 +45,7 @@ function mac_process_webcontent_captiveportal_entitlements()
 
 function mac_process_webcontent_enhancedsecurity_entitlements()
 {
+    mac_process_webcontent_jit_entitlements
     mac_process_webcontent_shared_entitlements
 }
 
@@ -166,16 +171,22 @@ function webcontent_sandbox_entitlements()
     plistbuddy Add :com.apple.private.security.mutable-state-flags:3 string EnableQuickLookSandboxResources
     plistbuddy Add :com.apple.private.security.mutable-state-flags:4 string ParentProcessCanEnableQuickLookStateFlag
     plistbuddy Add :com.apple.private.security.mutable-state-flags:5 string UnifiedPDFEnabled
-    plistbuddy Add :com.apple.private.security.mutable-state-flags:6 string WebProcessDidNotInjectStoreBundle
-    plistbuddy Add :com.apple.private.security.mutable-state-flags:7 string BlockUserInstalledFonts
+    if [[ "${WK_PLATFORM_NAME}" == macosx ]]
+    then
+        plistbuddy Add :com.apple.private.security.mutable-state-flags:6 string WebProcessDidNotInjectStoreBundle
+        plistbuddy Add :com.apple.private.security.mutable-state-flags:7 string BlockUserInstalledFonts
+    fi
     plistbuddy Add :com.apple.private.security.enable-state-flags array
     plistbuddy Add :com.apple.private.security.enable-state-flags:0 string EnableExperimentalSandbox
     plistbuddy Add :com.apple.private.security.enable-state-flags:1 string BlockIOKitInWebContentSandbox
     plistbuddy Add :com.apple.private.security.enable-state-flags:2 string local:WebContentProcessLaunched
     plistbuddy Add :com.apple.private.security.enable-state-flags:3 string ParentProcessCanEnableQuickLookStateFlag
     plistbuddy Add :com.apple.private.security.enable-state-flags:4 string UnifiedPDFEnabled
-    plistbuddy Add :com.apple.private.security.enable-state-flags:5 string WebProcessDidNotInjectStoreBundle
-    plistbuddy Add :com.apple.private.security.enable-state-flags:6 string BlockUserInstalledFonts
+    if [[ "${WK_PLATFORM_NAME}" == macosx ]]
+    then
+        plistbuddy Add :com.apple.private.security.enable-state-flags:5 string WebProcessDidNotInjectStoreBundle
+        plistbuddy Add :com.apple.private.security.enable-state-flags:6 string BlockUserInstalledFonts
+    fi
 }
 
 function extract_notification_names() {
@@ -339,14 +350,18 @@ function maccatalyst_process_webcontent_shared_entitlements()
     webcontent_sandbox_entitlements
 }
 
-function maccatalyst_process_webcontent_entitlements()
+function maccatalyst_process_webcontent_jit_entitlements()
 {
     plistbuddy Add :com.apple.security.cs.allow-jit bool YES
 
     plistbuddy Add :com.apple.private.verified-jit bool YES
     plistbuddy Add :com.apple.private.verified-jit-mode integer 1
     plistbuddy Add :com.apple.security.cs.single-jit bool YES
+}
 
+function maccatalyst_process_webcontent_entitlements()
+{
+    maccatalyst_process_webcontent_jit_entitlements
     maccatalyst_process_webcontent_shared_entitlements
 }
 
@@ -363,6 +378,7 @@ function maccatalyst_process_webcontent_captiveportal_entitlements()
 
 function maccatalyst_process_webcontent_enhancedsecurity_entitlements()
 {
+    maccatalyst_process_webcontent_jit_entitlements
     maccatalyst_process_webcontent_shared_entitlements
 }
 
@@ -438,7 +454,6 @@ function ios_family_process_webcontent_shared_entitlements()
     plistbuddy Add :com.apple.private.allow-explicit-graphics-priority bool YES
     plistbuddy Add :com.apple.private.coremedia.extensions.audiorecording.allow bool YES
     plistbuddy Add :com.apple.private.coremedia.pidinheritance.allow bool YES
-    plistbuddy Add :com.apple.private.disable-log-mach-ports bool YES
     plistbuddy Add :com.apple.private.memorystatus bool YES
     plistbuddy Add :com.apple.private.network.socket-delegate bool YES
     plistbuddy Add :com.apple.private.webinspector.allow-remote-inspection bool YES
@@ -470,7 +485,7 @@ function ios_family_process_webcontent_shared_entitlements()
     webcontent_sandbox_entitlements
 }
 
-function ios_family_process_webcontent_entitlements()
+function ios_family_process_webcontent_jit_entitlements()
 {
     if [[ "${PLATFORM_NAME}" != watchos && "${PLATFORM_NAME}" != appletvos ]]; then
         plistbuddy Add :com.apple.private.verified-jit bool YES
@@ -485,6 +500,11 @@ function ios_family_process_webcontent_entitlements()
             plistbuddy Add :dynamic-codesigning bool YES
         fi
     fi
+}
+
+function ios_family_process_webcontent_entitlements()
+{
+    ios_family_process_webcontent_jit_entitlements
     plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
 
     ios_family_process_webcontent_shared_entitlements
@@ -508,6 +528,7 @@ function ios_family_process_webcontent_captiveportal_entitlements()
 function ios_family_process_webcontent_enhancedsecurity_entitlements()
 {
     plistbuddy Add :com.apple.private.webkit.enhanced-security bool YES
+    ios_family_process_webcontent_jit_entitlements
     plistbuddy Add :com.apple.developer.kernel.extended-virtual-addressing bool YES
 
     ios_family_process_webcontent_shared_entitlements
@@ -698,10 +719,15 @@ then
 
     if [[ "${PRODUCT_NAME}" == com.apple.WebKit.WebContent.Development ]]; then mac_process_webcontent_entitlements
     elif [[ "${PRODUCT_NAME}" == com.apple.WebKit.WebContent ]]; then mac_process_webcontent_entitlements
+    elif [[ "${PRODUCT_NAME}" == WebContentExtension ]]; then mac_process_webcontent_entitlements
     elif [[ "${PRODUCT_NAME}" == com.apple.WebKit.WebContent.CaptivePortal ]]; then mac_process_webcontent_captiveportal_entitlements
+    elif [[ "${PRODUCT_NAME}" == WebContentCaptivePortalExtension ]]; then mac_process_webcontent_captiveportal_entitlements
     elif [[ "${PRODUCT_NAME}" == com.apple.WebKit.WebContent.EnhancedSecurity ]]; then mac_process_webcontent_enhancedsecurity_entitlements
+    elif [[ "${PRODUCT_NAME}" == WebContentEnhancedSecurityExtension ]]; then mac_process_webcontent_enhancedsecurity_entitlements
     elif [[ "${PRODUCT_NAME}" == com.apple.WebKit.Networking ]]; then mac_process_network_entitlements
+    elif [[ "${PRODUCT_NAME}" == NetworkingExtension ]]; then mac_process_network_entitlements
     elif [[ "${PRODUCT_NAME}" == com.apple.WebKit.GPU ]]; then mac_process_gpu_entitlements
+    elif [[ "${PRODUCT_NAME}" == GPUExtension ]]; then mac_process_gpu_entitlements
     elif [[ "${PRODUCT_NAME}" == webpushd* ]]; then mac_process_webpushd_entitlements
     elif [[ "${PRODUCT_NAME}" != adattributiond ]]; then echo "Unsupported/unknown product: ${PRODUCT_NAME}"
     fi

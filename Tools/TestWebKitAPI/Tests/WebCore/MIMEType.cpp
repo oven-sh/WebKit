@@ -27,6 +27,7 @@
 
 #include "Helpers/Test.h"
 #include <WebCore/MIMEType.h>
+#include <wtf/CrossThreadCopier.h>
 #include <wtf/text/StringBuilder.h>
 
 namespace TestWebKitAPI {
@@ -294,8 +295,8 @@ TEST(MIMEType, Copy)
     auto copy = *mimeType;
     EXPECT_EQ(copy.serialize(), "text/html;charset=gbk;x=\"a b\""_s);
 
-    auto isolatedCopy = mimeType->isolatedCopy();
-    EXPECT_EQ(isolatedCopy.serialize(), "text/html;charset=gbk;x=\"a b\""_s);
+    auto crossThreadCopiedType = crossThreadCopy(*mimeType);
+    EXPECT_EQ(crossThreadCopiedType.serialize(), "text/html;charset=gbk;x=\"a b\""_s);
 
     copy.setCharset("utf-8"_s);
     EXPECT_EQ(copy.serialize(), "text/html;charset=utf-8;x=\"a b\""_s);
@@ -309,6 +310,20 @@ TEST(MIMEType, SetCharset)
     mimeType->setCharset("utf-8"_s);
     EXPECT_EQ(mimeType->serialize(), "text/plain;charset=utf-8"_s);
     EXPECT_EQ(mimeType->charset(), "utf-8"_s);
+}
+
+TEST(MIMEType, Codecs)
+{
+    auto mimeType = WebCore::MIMEType::parse("video/mp4;codecs=\" avc1.4d001e , mp4a.40.2\""_s);
+    ASSERT_TRUE(mimeType);
+    auto codecs = mimeType->codecs();
+    ASSERT_EQ(codecs.size(), 2u);
+    EXPECT_EQ(codecs[0], "avc1.4d001e"_s);
+    EXPECT_EQ(codecs[1], "mp4a.40.2"_s);
+
+    mimeType = WebCore::MIMEType::parse("video/mp4"_s);
+    ASSERT_TRUE(mimeType);
+    EXPECT_TRUE(mimeType->codecs().isEmpty());
 }
 
 } // namespace TestWebKitAPI

@@ -34,14 +34,12 @@
 #include "CustomElementReactionQueue.h"
 #include "CustomElementRegistry.h"
 #include "Document.h"
-#include "DocumentEventLoop.h"
 #include "DocumentFragment.h"
 #include "DocumentInlines.h"
 #include "DocumentResourceLoader.h"
 #include "DocumentSecurityOrigin.h"
 #include "DocumentType.h"
 #include "ElementInlines.h"
-#include "EventLoop.h"
 #include "FrameConsoleClient.h"
 #include "FrameDestructionObserverInlines.h"
 #include "FrameLoader.h"
@@ -511,7 +509,7 @@ static void* openFunc(const char* uri)
     RefPtr document = cachedResourceLoader->document();
     // Same logic as Document::completeURL(). Keep them in sync.
     auto* encoding = (document && document->decoder()) ? protect(document->decoder())->encodingForURLParsing() : nullptr;
-    URL url(document ? document->fallbackBaseURL() : URL(), String::fromLatin1(uri), encoding);
+    URL url(document ? document->fallbackBaseURL() : URL(), String::fromLatin1(uri).releaseImpl(), encoding);
 
     if (!shouldAllowExternalLoad(url))
         return &globalDescriptor;
@@ -585,7 +583,7 @@ static xmlExternalEntityLoader defaultEntityLoader { nullptr };
 
 xmlParserInputPtr externalEntityLoader(const char* url, const char* id, xmlParserCtxtPtr context)
 {
-    if (!shouldAllowExternalLoad(URL(String::fromUTF8(url))))
+    if (!shouldAllowExternalLoad(URL(String::fromUTF8(url).releaseImpl())))
         return nullptr;
     RELEASE_ASSERT_WITH_MESSAGE(!!defaultEntityLoader, "Missing call to initializeXMLParser()");
     return defaultEntityLoader(url, id, context);
@@ -896,7 +894,7 @@ void XMLDocumentParser::startElementNs(const xmlChar* xmlLocalName, const xmlCha
 
     if (willConstructCustomElement) [[unlikely]] {
         markupInsertionCountIncrementer.emplace(*document);
-        protect(document->eventLoop())->performMicrotaskCheckpoint(document->vm());
+        document->performMicrotaskCheckpoint();
         // Draining the microtask queue may have stopped or detached this parser, in which case we
         // must not keep building the tree.
         if (isStopped())
@@ -1021,7 +1019,7 @@ void XMLDocumentParser::endElementNs()
     m_requestingScript = true;
 
     Ref document = *this->document();
-    protect(document->eventLoop())->performMicrotaskCheckpoint(document->vm());
+    document->performMicrotaskCheckpoint();
     if (scriptElement->prepareScript(m_scriptStartPosition)) {
         if (scriptElement->readyToBeParserExecuted()) {
             if (!document->haveStylesheetsLoaded()) {
@@ -1430,20 +1428,19 @@ uint64_t XMLDocumentParser::computeTransitiveEntityReferenceCount(const AtomStri
     if (name.isEmpty())
         return 0;
 
-    auto it = m_entityTransitiveReferenceCounts.find(name);
-    if (it != m_entityTransitiveReferenceCounts.end())
-        return it->value;
+    if (auto cachedCount = m_entityTransitiveReferenceCounts.getOptional(name))
+        return *cachedCount;
 
     if (!visiting.add(name).isNewEntry)
         return 0;
 
-    auto contentIt = entityContents.find(name);
-    if (contentIt == entityContents.end()) {
+    auto entityContent = entityContents.getOptional(name);
+    if (!entityContent) {
         m_entityTransitiveReferenceCounts.set(name, 0);
         return 0;
     }
 
-    auto& content = contentIt->value;
+    auto& content = *entityContent;
     CheckedUint64 count = 0;
     size_t i = 0;
     while (i < content.length()) {

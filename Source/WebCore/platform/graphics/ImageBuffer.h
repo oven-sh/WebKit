@@ -79,6 +79,10 @@ struct ImageBufferCreationContext {
 #if ENABLE(RE_DYNAMIC_CONTENT_SCALING)
     DynamicContentScalingResourceCache dynamicContentScalingResourceCache;
 #endif
+#if USE(SKIA)
+    // A buffer drawn into a canvas, e.g. for a canvas filter, is accelerated and uses MSAA like the canvas.
+    bool isDrawnIntoCanvas { false };
+#endif
     ProcessIdentity resourceOwner;
 
     ImageBufferCreationContext() = default;
@@ -143,6 +147,7 @@ public:
     NODELETE static FloatRect clampedRect(const FloatRect&);
 
     WEBCORE_EXPORT RefPtr<ImageBuffer> clone() const;
+    WEBCORE_EXPORT RefPtr<ImageBuffer> cloneForLayerContents() const;
 
     WEBCORE_EXPORT virtual GraphicsContext& context() const;
 
@@ -152,6 +157,9 @@ public:
     WEBCORE_EXPORT virtual void submitDrawingCommands();
 
     WEBCORE_EXPORT virtual void prepareForDisplay();
+#if USE(SKIA)
+    void useSpareSurfacesForDisplay();
+#endif
 
     WEBCORE_EXPORT IntSize backendSize() const;
 

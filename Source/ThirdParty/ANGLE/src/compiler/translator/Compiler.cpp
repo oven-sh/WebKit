@@ -1284,6 +1284,11 @@ ShCompileOptions TCompiler::adjustOptions(const ShCompileOptions &compileOptions
         compileOptions.expandFragmentOutputsToVec4   = false;
     }
 
+    if (mShaderType != GL_VERTEX_SHADER && mShaderType != GL_FRAGMENT_SHADER)
+    {
+        compileOptions.validateResourceUseCount = false;
+    }
+
 #if !defined(ANGLE_IR)
     compileOptions.useIR = false;
 #endif
@@ -1308,7 +1313,7 @@ bool TCompiler::compile(angle::Span<const char *const> shaderStrings,
     if (mShaderSpec == SH_WEBGL2_SPEC)
     {
         ASSERT(!mResources.EXT_frag_depth && !mResources.EXT_shader_texture_lod &&
-               !mResources.EXT_draw_buffers && !mResources.NV_draw_buffers);
+               !mResources.EXT_draw_buffers);
     }
 
     // Reset the extension behavior for each compilation unit.  Support for some extensions depends
@@ -1420,6 +1425,7 @@ void TCompiler::setResourceString()
         << ":EXT_draw_buffers:" << mResources.EXT_draw_buffers
         << ":MaxExpressionComplexity:" << mResources.MaxExpressionComplexity
         << ":MaxStatementDepth:" << mResources.MaxStatementDepth
+        << ":MaxControlFlowMergeBranches:" << mResources.MaxControlFlowMergeBranches
         << ":MaxCallStackDepth:" << mResources.MaxCallStackDepth
         << ":MaxFunctionParameters:" << mResources.MaxFunctionParameters
         << ":EXT_blend_func_extended:" << mResources.EXT_blend_func_extended
@@ -1450,7 +1456,6 @@ void TCompiler::setResourceString()
         << ":MaxVertexUniformBlocks:" << mResources.MaxVertexUniformBlocks
         << ":MaxDualSourceDrawBuffers:" << mResources.MaxDualSourceDrawBuffers
         << ":MaxViewsOVR:" << mResources.MaxViewsOVR
-        << ":NV_draw_buffers:" << mResources.NV_draw_buffers
         << ":ANGLE_multi_draw:" << mResources.ANGLE_multi_draw
         << ":ANGLE_base_vertex_base_instance_shader_builtin:" << mResources.ANGLE_base_vertex_base_instance_shader_builtin
         << ":APPLE_clip_distance:" << mResources.APPLE_clip_distance

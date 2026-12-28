@@ -11,8 +11,10 @@
 
 #include "common/PackedGLEnums_autogen.h"
 #include "common/debug.h"
+#include "common/unsafe_buffers.h"
 #include "libANGLE/Error.h"
 #include "libANGLE/angletypes.h"
+#include "libANGLE/renderer/wgpu/BufferWgpu.h"
 #include "libANGLE/renderer/wgpu/ContextWgpu.h"
 #include "libANGLE/renderer/wgpu/DisplayWgpu.h"
 #include "libANGLE/renderer/wgpu/FramebufferWgpu.h"
@@ -80,11 +82,22 @@ void GetRenderTargetLayerCountAndIndex(webgpu::ImageHelper *image,
 }
 
 bool IsTextureLevelDefinitionCompatibleWithImage(webgpu::ImageHelper *image,
+                                                 gl::TextureType type,
+                                                 gl::LevelIndex level,
                                                  const gl::Extents &size,
                                                  const webgpu::Format &format)
 {
-    return size == wgpu_gl::GetExtents(image->getSize()) &&
-           image->getIntendedFormatID() == format.getIntendedFormatID() &&
+    if (!image->isTextureLevelInAllocatedImage(level))
+    {
+        return false;
+    }
+    // Compare with the size of the level, and of one face of a cube map.
+    gl::Extents imageExtents = wgpu_gl::GetExtents(image->getLevelSize(image->toWgpuLevel(level)));
+    if (type == gl::TextureType::CubeMap)
+    {
+        imageExtents.depth = 1;
+    }
+    return size == imageExtents && image->getIntendedFormatID() == format.getIntendedFormatID() &&
            image->getActualFormatID() == format.getActualImageFormatID();
 }
 
@@ -162,7 +175,7 @@ angle::Result TextureWgpu::setImage(const gl::Context *context,
                                     gl::Buffer *unpackBuffer,
                                     const uint8_t *pixels)
 {
-    return setImageImpl(context, internalFormat, type, index, size, unpack, pixels);
+    return setImageImpl(context, internalFormat, type, index, size, unpack, unpackBuffer, pixels);
 }
 
 angle::Result TextureWgpu::setSubImage(const gl::Context *context,
@@ -177,7 +190,7 @@ angle::Result TextureWgpu::setSubImage(const gl::Context *context,
     ContextWgpu *contextWgpu             = GetImplAs<ContextWgpu>(context);
     const gl::InternalFormat &formatInfo = gl::GetInternalFormatInfo(format, type);
     return setSubImageImpl(context, contextWgpu->getFormat(formatInfo.sizedInternalFormat), type,
-                           index, area, unpack, pixels);
+                           index, area, unpack, unpackBuffer, pixels);
 }
 
 angle::Result TextureWgpu::setCompressedImage(const gl::Context *context,
@@ -261,19 +274,7 @@ angle::Result TextureWgpu::copySubImage(const gl::Context *context,
                                         const gl::Rectangle &sourceArea,
                                         gl::Framebuffer *source)
 {
-    ContextWgpu *contextWgpu                 = GetImplAs<ContextWgpu>(context);
     const gl::InternalFormat &internalFormat = *mState.getImageDesc(index).format.info;
-    const webgpu::Format &webgpuFormat = contextWgpu->getFormat(internalFormat.sizedInternalFormat);
-
-    // TODO(crbug.com/438268609): Remove this and implement path to initialize the destination image
-    // then stage a copy update.
-    if (!mImage->isInitialized())
-    {
-        ANGLE_TRY(initializeImageImpl(contextWgpu, webgpuFormat, index.getLevelIndex() + 1,
-                                      gl::LevelIndex(mState.getEffectiveBaseLevel()),
-                                      mState.getBaseLevelDesc().size));
-    }
-
     return copySubImageImpl(context, index, destOffset, sourceArea, internalFormat, source);
 }
 
@@ -310,17 +311,27 @@ angle::Result TextureWgpu::copySubImageImpl(const gl::Context *context,
         return angle::Result::Continue;
     }
 
+    bool stageCopy = false;
+    ANGLE_TRY(prepareImageForCopy(contextWgpu, index, modifiedDestOffset,
+                                  gl::Extents(clippedSourceArea.width, clippedSourceArea.height, 1),
+                                  colorReadRT->getImage(), &stageCopy));
+    // The copy reads the source after the updates staged for it. The sync of the framebuffer may
+    // have left them staged, as for a draw or a clear that records nothing.
+    ANGLE_TRY(colorReadRT->flushImageStagedUpdates(contextWgpu));
+    ANGLE_TRY(framebufferWgpu->getResolvedReadRenderTarget(contextWgpu, &colorReadRT));
+
     const webgpu::Format &dstFormat = contextWgpu->getFormat(internalFormat.sizedInternalFormat);
     angle::FormatID dstIntendedFormatID = dstFormat.getIntendedFormatID();
     angle::FormatID dstActualFormatID   = dstFormat.getActualImageFormatID();
 
-    bool isViewportFlipY = framebufferWgpu->flipY();
+    bool isViewportFlipY = framebufferWgpu->getFlipY();
 
     gl::Box clippedSourceBox(clippedSourceArea.x, clippedSourceArea.y, colorReadRT->getLayer(),
                              clippedSourceArea.width, clippedSourceArea.height, 1);
 
     // If it's possible to perform the copy with a transfer, that's the best option.
-    if (CanCopyWithTransferForTexImage(*colorReadRT->getImage(), dstIntendedFormatID,
+    if (!stageCopy &&
+        CanCopyWithTransferForTexImage(*colorReadRT->getImage(), dstIntendedFormatID,
                                        dstActualFormatID, mImage->getUsage(), isViewportFlipY))
     {
         return mImage->CopyImage(contextWgpu, colorReadRT->getImage(), index, modifiedDestOffset,
@@ -329,14 +340,16 @@ angle::Result TextureWgpu::copySubImageImpl(const gl::Context *context,
     }
 
     // If it's possible to perform the copy with a draw call, do that.
-    if (CanCopyWithDraw(*colorReadRT->getImage(), mImage->getUsage()))
+    if (!stageCopy && CanCopyWithDraw(*colorReadRT->getImage(), mImage->getUsage()))
     {
         webgpu::TextureViewHandle dstView;
         ANGLE_TRY(mImage->createTextureViewSingleLevel(
             gl::LevelIndex(index.getLevelIndex()), index.hasLayer() ? index.getLayerIndex() : 0,
             dstView, WGPUTextureAspect_All, WGPUTextureFormat_Undefined));
 
-        WGPUExtent3D srcSize = colorReadRT->getImage()->getTextureDescriptor().size;
+        // A flipped framebuffer is flipped by the height of the level of the read attachment, as
+        // for readPixels() (FramebufferWgpu::getReadArea()).
+        WGPUExtent3D srcSize = colorReadRT->getImage()->getLevelSize(colorReadRT->getLevelIndex());
         WGPUExtent3D dstSize = mImage->getTextureDescriptor().size;
         const angle::Format &srcFormat =
             angle::Format::Get(colorReadRT->getImage()->getIntendedFormatID());
@@ -352,7 +365,65 @@ angle::Result TextureWgpu::copySubImageImpl(const gl::Context *context,
     return getImage()->copyImageCpuReadback(
         context, index, clippedSourceArea, modifiedDestOffset,
         gl::Extents(clippedSourceArea.width, clippedSourceArea.height, 1), internalFormat,
-        colorReadRT->getImage(), source->getExtents());
+        colorReadRT->getImage(), colorReadRT->getGlLevel(), colorReadRT->getLayer(),
+        isViewportFlipY);
+}
+
+angle::Result TextureWgpu::prepareImageForCopy(ContextWgpu *contextWgpu,
+                                               const gl::ImageIndex &index,
+                                               const gl::Offset &dstOffset,
+                                               const gl::Extents &extents,
+                                               const webgpu::ImageHelper *srcImage,
+                                               bool *stageCopyOut)
+{
+    gl::LevelIndex level(index.getLevelIndex());
+    *stageCopyOut = false;
+
+    // The current image is released at the next sync if a level is redefined, and doesn't have the
+    // new definition of the level. Recreate the image now, which flushes the updates staged for it
+    // into the new image, unless the copy reads from the current image. Then the copy is staged
+    // after those updates instead.
+    if (hasRedefinedLevels())
+    {
+        if (srcImage == mImage)
+        {
+            *stageCopyOut = true;
+            return angle::Result::Continue;
+        }
+        ANGLE_TRY(respecifyImageStorageIfNecessary(contextWgpu, gl::Command::CopyImage));
+    }
+
+    // A texture without an image gets one with the definitions of its levels, as for a draw into
+    // it. If they don't define one yet, such as those of a cube map whose faces differ, the copy is
+    // staged for the image that is created when they do.
+    if (!mImage->isInitialized())
+    {
+        const bool levelsDefineImage =
+            (mState.getType() != gl::TextureType::CubeMap || mState.isCubeComplete()) &&
+            !mState.getBaseLevelDesc().size.empty();
+        if (!levelsDefineImage)
+        {
+            *stageCopyOut = true;
+            return angle::Result::Continue;
+        }
+        ANGLE_TRY(initializeImage(contextWgpu, ImageMipLevels::EnabledLevels));
+    }
+
+    if (!mImage->isTextureLevelInAllocatedImage(level))
+    {
+        *stageCopyOut = true;
+        return angle::Result::Continue;
+    }
+
+    // The copies write to the image directly, so the updates staged before them, such as the clear
+    // of robust resource initialization or an upload, must be recorded first. Those that the copy
+    // overwrites entirely are removed instead.
+    return mImage->flushSingleLevelUpdatesBeforeCopy(contextWgpu, index, dstOffset, extents);
+}
+
+bool TextureWgpu::hasRedefinedLevels() const
+{
+    return TextureHasAnyRedefinedLevels(mRedefinedLevels);
 }
 
 angle::Result TextureWgpu::copyTexture(const gl::Context *context,
@@ -408,17 +479,6 @@ angle::Result TextureWgpu::copySubTexture(const gl::Context *context,
         *mState.getImageDesc(target, dstLevelGL.get()).format.info;
     const webgpu::Format &dstWebgpuFormat =
         contextWgpu->getFormat(internalFormat.sizedInternalFormat);
-    const gl::ImageDesc &srcImageDesc = sourceTextureWgpu->mState.getImageDesc(
-        NonCubeTextureTypeToTarget(source->getType()), sourceLevel.get());
-
-    // TODO(crbug.com/438268609): Remove this and implement path to initialize the destination image
-    // then stage a copy update.
-    if (!mImage->isInitialized())
-    {
-        ANGLE_TRY(initializeImageImpl(contextWgpu, dstWebgpuFormat, index.getLevelIndex() + 1,
-                                      gl::LevelIndex(sourceLevel), srcImageDesc.size));
-        mImage->removeStagedUpdates(dstLevelGL);
-    }
     return copySubTextureImpl(context, index, destOffset, sourceLevel.get(), sourceBox, unpackFlipY,
                               unpackPremultiplyAlpha, unpackUnmultiplyAlpha, dstWebgpuFormat,
                               internalFormat, sourceTextureWgpu);
@@ -438,10 +498,21 @@ angle::Result TextureWgpu::copySubTextureImpl(const gl::Context *context,
 {
     ContextWgpu *contextWgpu = webgpu::GetImpl(context);
     // We need to ensure both that the source texture is initialized and any updates to it are
-    // staged so we are not copying from a blank texture.
+    // staged so we are not copying from a blank texture. If a source level is redefined, the
+    // updates staged for the source are for the image that replaces the current one.
+    if (sourceTextureWgpu->hasRedefinedLevels())
+    {
+        ANGLE_TRY(sourceTextureWgpu->respecifyImageStorageIfNecessary(contextWgpu,
+                                                                      gl::Command::CopyImage));
+    }
     ANGLE_TRY(sourceTextureWgpu->ensureImageInitialized(context));
     ANGLE_TRY(sourceTextureWgpu->getImage()->flushStagedUpdates(contextWgpu));
-    if (CanCopyWithTransferForCopyTexture(
+    bool stageCopy = false;
+    ANGLE_TRY(prepareImageForCopy(contextWgpu, index, destOffset,
+                                  gl::Extents(sourceBox.width, sourceBox.height, sourceBox.depth),
+                                  sourceTextureWgpu->getImage(), &stageCopy));
+    if (!stageCopy &&
+        CanCopyWithTransferForCopyTexture(
             contextWgpu, *sourceTextureWgpu->getImage(), dstWebgpuFormat.getIntendedFormatID(),
             dstWebgpuFormat.getActualImageFormatID(), mImage->getUsage(), unpackFlipY,
             unpackPremultiplyAlpha, unpackUnmultiplyAlpha))
@@ -451,16 +522,18 @@ angle::Result TextureWgpu::copySubTextureImpl(const gl::Context *context,
                                  sourceBox, WGPUTextureAspect_All);
     }
 
-    if (CanCopyWithDraw(*sourceTextureWgpu->getImage(), mImage->getUsage()))
+    if (!stageCopy && CanCopyWithDraw(*sourceTextureWgpu->getImage(), mImage->getUsage()))
     {
         webgpu::TextureViewHandle srcView;
         ANGLE_TRY(sourceTextureWgpu->getImage()->createTextureViewSingleLevel(
             gl::LevelIndex(sourceLevel), 0, srcView, WGPUTextureAspect_All,
             WGPUTextureFormat_Undefined));
+        // The destination is the face of a cube map, or the layer of an array texture, of the
+        // index.
         webgpu::TextureViewHandle dstView;
-        ANGLE_TRY(mImage->createTextureViewSingleLevel(gl::LevelIndex(index.getLevelIndex()), 0,
-                                                       dstView, WGPUTextureAspect_All,
-                                                       WGPUTextureFormat_Undefined));
+        ANGLE_TRY(mImage->createTextureViewSingleLevel(
+            gl::LevelIndex(index.getLevelIndex()), index.hasLayer() ? index.getLayerIndex() : 0,
+            dstView, WGPUTextureAspect_All, WGPUTextureFormat_Undefined));
 
         WGPUExtent3D srcSize = sourceTextureWgpu->getImage()->getTextureDescriptor().size;
         WGPUExtent3D dstSize = mImage->getTextureDescriptor().size;
@@ -476,13 +549,11 @@ angle::Result TextureWgpu::copySubTextureImpl(const gl::Context *context,
             nullptr);
     }
 
-    const gl::ImageDesc &srcImageDesc = sourceTextureWgpu->mState.getImageDesc(
-        NonCubeTextureTypeToTarget(sourceTextureWgpu->mState.getType()),
-        gl::LevelIndex(sourceLevel).get());
     return mImage->copyImageCpuReadback(
         context, index, gl::Rectangle(sourceBox.x, sourceBox.y, sourceBox.width, sourceBox.height),
         destOffset, gl::Extents(sourceBox.width, sourceBox.height, sourceBox.depth), internalFormat,
-        sourceTextureWgpu->getImage(), srcImageDesc.size);
+        sourceTextureWgpu->getImage(), gl::LevelIndex(sourceLevel),
+        static_cast<uint32_t>(sourceBox.z), /*srcFlipY=*/false);
 }
 
 angle::Result TextureWgpu::copyRenderbufferSubData(const gl::Context *context,
@@ -528,6 +599,40 @@ angle::Result TextureWgpu::setStorage(const gl::Context *context,
                                       GLenum internalFormat,
                                       const gl::Extents &size)
 {
+    ContextWgpu *contextWgpu = webgpu::GetImpl(context);
+
+    // The storage replaces all the levels. The image is created at the first use, and gets the
+    // updates staged for it.
+    if (mImage == nullptr || !mOwnsImage)
+    {
+        setImageHelper(new webgpu::ImageHelper(), true);
+    }
+    else
+    {
+        if (mImage->isInitialized())
+        {
+            resetImageAndReleaseViews();
+        }
+        for (uint32_t level = 0; level < gl::IMPLEMENTATION_MAX_TEXTURE_LEVELS; ++level)
+        {
+            mImage->removeStagedUpdates(gl::LevelIndex(level));
+        }
+    }
+
+    const webgpu::Format &webgpuFormat = contextWgpu->getFormat(internalFormat);
+    if (!webgpuFormat.valid())
+    {
+        UNIMPLEMENTED();
+        return angle::Result::Continue;
+    }
+    for (size_t level = 0; level < levels; ++level)
+    {
+        const gl::Extents levelSize = ComputeMipSize(size, static_cast<int>(level), type);
+        mImage->stageRobustResourceClear(
+            gl::ImageIndex::MakeFromType(type, static_cast<GLint>(level)), levelSize,
+            webgpuFormat.getIntendedFormat(), webgpuFormat.getActualImageFormat(),
+            webgpu::ImageHelper::Storage::New);
+    }
     return angle::Result::Continue;
 }
 
@@ -550,9 +655,6 @@ angle::Result TextureWgpu::setEGLImageTarget(const gl::Context *context,
                                              egl::Image *image)
 {
     ImageWgpu *imageWgpu = webgpu::GetImpl(image);
-    // The render targets hold views of the previous image, and that image may be destroyed after
-    // this. The image belongs to the EGLImage, so only the views are released.
-    releaseRenderTargets();
     setImageHelper(imageWgpu->getImage(), false);
     ASSERT(mImage->isInitialized());
 
@@ -586,7 +688,6 @@ angle::Result TextureWgpu::generateMipmap(const gl::Context *context)
             sourceLevel, 0, srcView, WGPUTextureAspect_All, WGPUTextureFormat_Undefined));
         gl::Extents sourceSize =
             ComputeMipSize(baseLevelDesc.size, sourceLevel - baseLevel, mState.getType());
-        gl::Rectangle sourceRect(0, 0, sourceSize.width, sourceSize.height);
 
         gl::LevelIndex destLevel = sourceLevel + 1;
         webgpu::TextureViewHandle dstView;
@@ -594,12 +695,24 @@ angle::Result TextureWgpu::generateMipmap(const gl::Context *context)
                                                        WGPUTextureFormat_Undefined));
         gl::Extents destSize =
             ComputeMipSize(baseLevelDesc.size, destLevel - baseLevel, mState.getType());
-        gl::Rectangle destRect(0, 0, destSize.width, destSize.height);
 
-        ANGLE_TRY(contextWgpu->getUtils()->blit(
-            contextWgpu, srcView, dstView, sourceRect, destRect, gl_wgpu::GetExtent3D(sourceSize),
-            gl_wgpu::GetExtent3D(destSize), GL_LINEAR, false, false, 1, format.getIntendedFormat(),
-            format.getIntendedFormatID(), format.getActualImageFormatID(), nullptr));
+        // A GL_LINEAR blit of the whole level, whose source coordinates are computed in floats. The
+        // source coordinate of the center of destination texel m is (m + 0.5) * scale.
+        webgpu::UtilsWgpu::BlitParams params;
+        auto setAxis = [](BlitAxis *axis, int srcSize, int dstSize) {
+            axis->dstBegin  = 0;
+            axis->dstEnd    = dstSize;
+            axis->texScale  = static_cast<double>(srcSize) / dstSize;
+            axis->texOffset = 0.5 * axis->texScale;
+        };
+        setAxis(&params.geometry.x, sourceSize.width, destSize.width);
+        setAxis(&params.geometry.y, sourceSize.height, destSize.height);
+        params.dstSize = gl_wgpu::GetExtent3D(destSize);
+        params.filter  = GL_LINEAR;
+        ANGLE_TRY(contextWgpu->getUtils()->blitColor(
+            contextWgpu, params, srcView, 1, format.getIntendedFormatID(),
+            format.getActualImageFormatID(), dstView, format.getIntendedFormatID(),
+            format.getActualImageFormatID()));
     }
 
     return angle::Result::Continue;
@@ -649,6 +762,10 @@ angle::Result TextureWgpu::initializeContents(const gl::Context *context,
                                               GLenum binding,
                                               const gl::ImageIndex &imageIndex)
 {
+    // The clear of robust resource initialization is staged when the storage is allocated or the
+    // attachment invalidated, in front of the updates that come after it (redefineLevel(),
+    // setStorage(), FramebufferWgpu::invalidate()). Every use of the image records the staged
+    // updates first, so there is nothing to do when the front end initializes the image.
     return angle::Result::Continue;
 }
 
@@ -713,8 +830,15 @@ angle::Result TextureWgpu::ensureImageInitialized(const gl::Context *context)
 
 void TextureWgpu::releaseOwnershipOfImage(const gl::Context *context)
 {
+    // The texture is the source of an EGLImage and stops using the image, which the EGLImage keeps.
+    if (mImage->isInitialized())
+    {
+        (void)mImage->flushStagedUpdates(webgpu::GetImpl(context));
+    }
+    // The image now belongs to the EGLImage. The texture gets a new image, which the
+    // respecification that orphaned the EGLImage defines.
     mOwnsImage = false;
-    setImageHelper(nullptr, true);
+    setImageHelper(new webgpu::ImageHelper(), true);
 }
 
 angle::Result TextureWgpu::setImageImpl(const gl::Context *context,
@@ -723,6 +847,7 @@ angle::Result TextureWgpu::setImageImpl(const gl::Context *context,
                                         const gl::ImageIndex &index,
                                         const gl::Extents &size,
                                         const gl::PixelUnpackState &unpack,
+                                        gl::Buffer *unpackBuffer,
                                         const uint8_t *pixels)
 {
     ContextWgpu *contextWgpu           = GetImplAs<ContextWgpu>(context);
@@ -731,7 +856,7 @@ angle::Result TextureWgpu::setImageImpl(const gl::Context *context,
         contextWgpu->getFormat(internalFormatInfo.sizedInternalFormat);
     ANGLE_TRY(redefineLevel(context, webgpuFormat, index, size));
     return setSubImageImpl(context, webgpuFormat, type, index, gl::Box(gl::kOffsetZero, size),
-                           unpack, pixels);
+                           unpack, unpackBuffer, pixels);
 }
 
 angle::Result TextureWgpu::setSubImageImpl(const gl::Context *context,
@@ -740,6 +865,7 @@ angle::Result TextureWgpu::setSubImageImpl(const gl::Context *context,
                                            const gl::ImageIndex &index,
                                            const gl::Box &area,
                                            const gl::PixelUnpackState &unpack,
+                                           gl::Buffer *unpackBuffer,
                                            const uint8_t *pixels)
 {
     ContextWgpu *contextWgpu = GetImplAs<ContextWgpu>(context);
@@ -752,7 +878,15 @@ angle::Result TextureWgpu::setSubImageImpl(const gl::Context *context,
 
     const gl::InternalFormat &inputInternalFormatInfo = webgpuFormat.getInternalFormatInfo(type);
     gl::Extents glExtents                 = gl::Extents(area.width, area.height, area.depth);
+    if (glExtents.empty() || (unpackBuffer == nullptr && pixels == nullptr))
+    {
+        return angle::Result::Continue;
+    }
 
+    // The OpenGL ES 3.0 specification, section 3.7.2: the data of the texels starts after the
+    // images, rows and pixels that GL_UNPACK_SKIP_IMAGES, GL_UNPACK_SKIP_ROWS and
+    // GL_UNPACK_SKIP_PIXELS skip, and its rows and images are GL_UNPACK_ROW_LENGTH and
+    // GL_UNPACK_IMAGE_HEIGHT apart, in rows aligned to GL_UNPACK_ALIGNMENT.
     GLuint inputRowPitch = 0;
     GLuint inputDepthPitch = 0;
     GLuint inputSkipBytes  = 0;
@@ -766,13 +900,95 @@ angle::Result TextureWgpu::setSubImageImpl(const gl::Context *context,
                                                 static_cast<uint32_t>(webgpu::kTextureRowSizeAlignment));
     uint32_t outputDepthPitch         = outputRowPitch * glExtents.height;
     uint32_t allocationSize           = outputDepthPitch * glExtents.depth;
+    const gl::Offset destOffset(area.x, area.y, area.z);
 
-    // Stage the texture upload on ImageHelper, passing the sub-region offset (area.x, area.y,
-    // area.z) so that partial uploads (e.g. glTexSubImage2D) place data at the requested
-    // coordinates rather than overwriting the whole subresource from (0, 0).
-    ANGLE_TRY(mImage->stageTextureUpload(
-        contextWgpu, webgpuFormat, type, glExtents, inputRowPitch, inputDepthPitch, outputRowPitch,
-        outputDepthPitch, allocationSize, index, pixels, gl::Offset(area.x, area.y, area.z)));
+    if (unpackBuffer == nullptr)
+    {
+        // Stage the texture upload on ImageHelper, passing the sub-region offset (area.x, area.y,
+        // area.z) so that partial uploads (e.g. glTexSubImage2D) place data at the requested
+        // coordinates rather than overwriting the whole subresource from (0, 0).
+        ANGLE_TRY(mImage->stageTextureUpload(
+            contextWgpu, webgpuFormat, type, glExtents, inputRowPitch, inputDepthPitch,
+            outputRowPitch, outputDepthPitch, allocationSize, index,
+            ANGLE_UNSAFE_TODO(pixels + inputSkipBytes), destOffset));
+        return angle::Result::Continue;
+    }
+
+    // The OpenGL ES 3.0 specification, section 3.7.1: with a pixel unpack buffer bound, `pixels`
+    // is the offset of the data in the buffer. The data ends with the last pixel of the last row
+    // of the last image.
+    BufferWgpu *bufferWgpu = GetImplAs<BufferWgpu>(unpackBuffer);
+    GLuint endByte         = 0;
+    ANGLE_CHECK_GL_MATH(contextWgpu, inputInternalFormatInfo.computePackUnpackEndByte(
+                                         type, glExtents, unpack, index.usesTex3D(), &endByte));
+    angle::CheckedNumeric<size_t> checkedDataOffset = reinterpret_cast<uintptr_t>(pixels);
+    checkedDataOffset += inputSkipBytes;
+    size_t dataOffset = 0;
+    ANGLE_CHECK_GL_MATH(contextWgpu, checkedDataOffset.AssignIfValid(&dataOffset));
+    ASSERT(endByte >= inputSkipBytes);
+    const size_t dataSize = endByte - inputSkipBytes;
+
+    // The texels are copied from the buffer when the data needs no conversion and has a layout
+    // that WebGPU copies from: rows whose pitch is a multiple of 256 bytes and no less than the
+    // size of a row of the upload, images that are no fewer rows apart than the height of the
+    // upload, at an offset that is a multiple of the size of a texel. GL_UNPACK_ROW_LENGTH less
+    // than the width and GL_UNPACK_IMAGE_HEIGHT less than the height are valid, and make rows or
+    // images that overlap, which WebGPU doesn't copy from. The data is first copied to a buffer of
+    // its own, so that the upload, which is staged, sees the contents of the buffer as of now,
+    // whatever the writes to the buffer after this. Data that the CPU has, such as data that
+    // glBufferData or glBufferSubData just wrote, is read rather than copied on the GPU.
+    const LoadImageFunctionInfo loadFunctionInfo = webgpuFormat.getTextureLoadFunction(type);
+    const size_t copyOffset   = rx::roundDownPow2(dataOffset, webgpu::kBufferCopyToBufferAlignment);
+    const size_t layoutOffset = dataOffset - copyOffset;
+    const bool hasRows        = glExtents.height > 1 || glExtents.depth > 1;
+    const uint64_t rowBytes   = static_cast<uint64_t>(glExtents.width) * actualFormat.pixelBytes;
+    const bool canCopy =
+        !loadFunctionInfo.requiresConversion && !actualFormat.isBlock &&
+        actualFormat.depthBits == 0 && actualFormat.stencilBits == 0 &&
+        layoutOffset % actualFormat.pixelBytes == 0 &&
+        (!hasRows ||
+         (inputRowPitch % webgpu::kTextureRowSizeAlignment == 0 && inputRowPitch >= rowBytes)) &&
+        (glExtents.depth == 1 ||
+         (inputDepthPitch % inputRowPitch == 0 &&
+          inputDepthPitch / inputRowPitch >= static_cast<GLuint>(glExtents.height))) &&
+        bufferWgpu->getBuffer().canCopyFrom() &&
+        !bufferWgpu->canReadDataWithoutWaiting(dataOffset, dataSize);
+    if (canCopy)
+    {
+        // The copy reads up to the next multiple of 4 bytes, which is within the buffer, as its
+        // size is a multiple of 4.
+        const size_t copySize =
+            rx::roundUpPow2(layoutOffset + dataSize, webgpu::kBufferCopyToBufferAlignment);
+        webgpu::BufferHelper dataBuffer;
+        ANGLE_TRY(dataBuffer.initBuffer(webgpu::GetProcs(contextWgpu), contextWgpu->getDevice(),
+                                        copySize, WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst,
+                                        webgpu::MapAtCreation::No));
+        // The copy is an update of the image, which comes before the current render pass unless
+        // the render pass uses the image.
+        webgpu::CommandEncoderHandle commandEncoder;
+        ANGLE_TRY(contextWgpu->getCommandEncoderForImageUpdate(
+            mImage, webgpu::RenderPassClosureReason::CopyBufferToTexture, &commandEncoder));
+        ANGLE_TRY(bufferWgpu->recordCopyToBuffer(contextWgpu, commandEncoder, copyOffset, copySize,
+                                                 dataBuffer.slice().subslice(0, copySize)));
+
+        WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        layout.offset                    = layoutOffset;
+        layout.bytesPerRow               = hasRows ? inputRowPitch : WGPU_COPY_STRIDE_UNDEFINED;
+        layout.rowsPerImage =
+            glExtents.depth > 1 ? inputDepthPitch / inputRowPitch : WGPU_COPY_STRIDE_UNDEFINED;
+        mImage->stageTextureUploadFromBuffer(contextWgpu, index, destOffset, glExtents,
+                                             dataBuffer.getBuffer(), layout);
+        return angle::Result::Continue;
+    }
+
+    // Otherwise the data is read from the buffer, after the commands issued so far, and converted
+    // on the CPU as data in client memory is.
+    angle::MemoryBuffer data;
+    ANGLE_TRY(contextWgpu->resizeMemoryBuffer(&data, dataSize));
+    ANGLE_TRY(bufferWgpu->readData(contextWgpu, dataOffset, data.span()));
+    ANGLE_TRY(mImage->stageTextureUpload(contextWgpu, webgpuFormat, type, glExtents, inputRowPitch,
+                                         inputDepthPitch, outputRowPitch, outputDepthPitch,
+                                         allocationSize, index, data.data(), destOffset));
     return angle::Result::Continue;
 }
 
@@ -854,7 +1070,8 @@ angle::Result TextureWgpu::redefineLevel(const gl::Context *context,
                     ? TextureLevelAllocation::WithinAllocatedImage
                     : TextureLevelAllocation::OutsideAllocatedImage;
             TextureLevelDefinition levelDefinition =
-                IsTextureLevelDefinitionCompatibleWithImage(mImage, size, webgpuFormat)
+                IsTextureLevelDefinitionCompatibleWithImage(
+                    mImage, index.getType(), gl::LevelIndex(levelIndexGL.get()), size, webgpuFormat)
                     ? TextureLevelDefinition::Compatible
                     : TextureLevelDefinition::Incompatible;
             // Note: ImageHelper::mFirstAllocatedLevel should eventually track gl::OwnerLevel
@@ -872,6 +1089,25 @@ angle::Result TextureWgpu::redefineLevel(const gl::Context *context,
     else
     {
         setImageHelper(new webgpu::ImageHelper, true);
+    }
+
+    // The new definition of the level has no contents yet. Stage its robust resource
+    // initialization. The data of glTexImage* supersedes it. The level is in a texture that is
+    // created after this if there is no image, if the image doesn't have the level, or if the
+    // image is released at the next sync because the level is redefined incompatibly.
+    if (webgpuFormat.valid())
+    {
+        const gl::OwnerImageIndex ownerIndex = mState.toOwnerIndex(index);
+        const gl::OwnerLevel ownerLevel      = ownerIndex.getLevelIndex();
+        const uint32_t face =
+            index.getType() == gl::TextureType::CubeMap ? ownerIndex.getLayerIndex().get() : 0;
+        const gl::LevelIndex level(index.getLevelIndex());
+        const bool isNewStorage = !mImage->isTextureLevelInAllocatedImage(level) ||
+                                  mRedefinedLevels[face].test(ownerLevel.get());
+        mImage->stageRobustResourceClear(index, size, webgpuFormat.getIntendedFormat(),
+                                         webgpuFormat.getActualImageFormat(),
+                                         isNewStorage ? webgpu::ImageHelper::Storage::New
+                                                      : webgpu::ImageHelper::Storage::Reused);
     }
 
     return angle::Result::Continue;
@@ -910,13 +1146,19 @@ angle::Result TextureWgpu::respecifyImageStorageIfNecessary(ContextWgpu *context
     // generation.  In that case, drop every staged change for the subsequent mips after base, and
     // make sure the image is created with the complete mip chain.
     const bool isGenerateMipmap = source == gl::Command::GenerateMipmap;
+    // The levels after the base level, which glGenerateMipmap replaces, so the image that replaces
+    // this one doesn't need their contents.
+    gl::TexLevelMask generatedLevels;
     if (isGenerateMipmap)
     {
         prepareForGenerateMipmap(contextWgpu);
+        generatedLevels =
+            gl::TexLevelMask(angle::BitMask<uint32_t>(mState.getMipmapMaxLevel() + 1) &
+                             ~angle::BitMask<uint32_t>(mState.getEffectiveBaseLevel() + 1));
     }
 
     // Set base and max level before initializing the image
-    ANGLE_TRY(maybeUpdateBaseMaxLevels(contextWgpu));
+    ANGLE_TRY(maybeUpdateBaseMaxLevels(contextWgpu, generatedLevels));
 
     // It is possible for the image to have a single level (because it doesn't use mipmapping),
     // then have more levels defined in it and mipmapping enabled.  In that case, the image needs
@@ -935,19 +1177,21 @@ angle::Result TextureWgpu::respecifyImageStorageIfNecessary(ContextWgpu *context
          mImage->getLevelCount() !=
              getMipLevelCount(ImageMipLevels::FullMipChainForGenerateMipmap)))
     {
-        ANGLE_TRY(mImage->flushStagedUpdates(contextWgpu));
-
+        stageCopiesOfDefinedLevels(contextWgpu, generatedLevels);
         resetImageAndReleaseViews();
     }
 
     // Also recreate the image if it's changed in usage, or if any of its levels are redefined and
     // no update to base/max levels were done (otherwise the above call would have already taken
     // care of this).
-    // TODO(liza): Respecify the image once copying images is supported.
+    //
+    // The staged updates are not flushed into the image that is released: those of redefined
+    // levels, such as robust resource initialization clears, are for the new definitions, and the
+    // others would be lost with the image. They are flushed into the new image, after the copies
+    // of the levels that are not redefined, which the new image keeps.
     if (TextureHasAnyRedefinedLevels(mRedefinedLevels) || isMipmapEnabledByMinFilter)
     {
-        ANGLE_TRY(mImage->flushStagedUpdates(contextWgpu));
-
+        stageCopiesOfDefinedLevels(contextWgpu, generatedLevels);
         resetImageAndReleaseViews();
     }
 
@@ -981,7 +1225,8 @@ void TextureWgpu::prepareForGenerateMipmap(ContextWgpu *contextWgpu)
     }
 }
 
-angle::Result TextureWgpu::maybeUpdateBaseMaxLevels(ContextWgpu *contextWgpu)
+angle::Result TextureWgpu::maybeUpdateBaseMaxLevels(ContextWgpu *contextWgpu,
+                                                    const gl::TexLevelMask &generatedLevels)
 {
     bool baseLevelChanged = mCurrentBaseLevel.get() != static_cast<GLint>(mState.getBaseLevel());
     bool maxLevelChanged  = mCurrentMaxLevel.get() != static_cast<GLint>(mState.getMaxLevel());
@@ -991,12 +1236,23 @@ angle::Result TextureWgpu::maybeUpdateBaseMaxLevels(ContextWgpu *contextWgpu)
         return angle::Result::Continue;
     }
 
+    // The levels that the texture uses, which the image has: the maximum level is not larger than
+    // the base level plus the number of the levels of the size of the base level (the OpenGL ES 3.0
+    // specification, section 3.8.10.4). The maximum level of a mutable texture is 1000 by default.
     gl::LevelIndex newBaseLevel = gl::LevelIndex(mState.getEffectiveBaseLevel());
-    gl::LevelIndex newMaxLevel  = gl::LevelIndex(mState.getEffectiveMaxLevel());
+    gl::LevelIndex newMaxLevel  = gl::LevelIndex(mState.getMipmapMaxLevel());
     ASSERT(newBaseLevel <= newMaxLevel);
+
+    // The levels are compared with those of the state at the next sync.
+    const gl::LevelIndex stateBaseLevel(mState.getBaseLevel());
+    const gl::LevelIndex stateMaxLevel(mState.getMaxLevel());
 
     if (!mImage->isInitialized())
     {
+        // The image is created with the current base and max levels. Otherwise the next sync after
+        // its creation would see them as changed, and release it with its contents.
+        mCurrentBaseLevel = stateBaseLevel;
+        mCurrentMaxLevel  = stateMaxLevel;
         return angle::Result::Continue;
     }
 
@@ -1015,13 +1271,13 @@ angle::Result TextureWgpu::maybeUpdateBaseMaxLevels(ContextWgpu *contextWgpu)
     }
     else
     {
-        // TODO(liza): Respecify the image once copying images is supported.
+        stageCopiesOfDefinedLevels(contextWgpu, generatedLevels);
         resetImageAndReleaseViews();
         return angle::Result::Continue;
     }
 
-    mCurrentBaseLevel = newBaseLevel;
-    mCurrentMaxLevel  = newMaxLevel;
+    mCurrentBaseLevel = stateBaseLevel;
+    mCurrentMaxLevel  = stateMaxLevel;
 
     return angle::Result::Continue;
 }
@@ -1072,27 +1328,91 @@ const webgpu::Format &TextureWgpu::getBaseLevelFormat(ContextWgpu *contextWgpu) 
 
 void TextureWgpu::setImageHelper(webgpu::ImageHelper *imageHelper, bool ownsImageHelper)
 {
-    if (mOwnsImage && mImage)
+    // The render targets hold views of the current image. That image may stay in use by an
+    // EGLImage, or be destroyed, so the render targets are made again for the new image.
+    releaseRenderTargets();
+
+    // Stop observing the current image also when the texture does not own it.
+    mImageObserverBinding.bind(imageHelper);
+    if (mOwnsImage)
     {
-        mImageObserverBinding.bind(nullptr);
         SafeDelete(mImage);
     }
 
     mImage     = imageHelper;
     mOwnsImage = ownsImageHelper;
 
-    if (mImage)
-    {
-        mImageObserverBinding.bind(mImage);
-    }
-
     onStateChange(angle::SubjectMessage::SubjectChanged);
+}
+
+void TextureWgpu::stageCopiesOfDefinedLevels(ContextWgpu *contextWgpu,
+                                             const gl::TexLevelMask &skippedLevels)
+{
+    // GL keeps the contents of the levels that are not specified again (the OpenGL ES 3.0
+    // specification, section 3.8.3), but the image that replaces this one is created for the
+    // current definitions of the levels, with more levels, other levels or another size. It gets
+    // the copies of the levels that are defined as they are in this image.
+    if (!mOwnsImage || mImage == nullptr || !mImage->isInitialized())
+    {
+        return;
+    }
+    // WebGPU doesn't copy depth24plus. These levels are not kept.
+    const WGPUTextureFormat wgpuFormat = mImage->toWgpuTextureFormat();
+    if (wgpuFormat == WGPUTextureFormat_Depth24Plus ||
+        wgpuFormat == WGPUTextureFormat_Depth24PlusStencil8)
+    {
+        return;
+    }
+    const gl::TextureType type = mState.getType();
+    const bool isCubeMap       = type == gl::TextureType::CubeMap;
+    const uint32_t faceCount   = isCubeMap ? gl::kCubeFaceCount : 1;
+    for (gl::LevelIndex levelGL = mImage->getFirstAllocatedLevel();
+         levelGL <= mImage->getLastAllocatedLevel(); ++levelGL)
+    {
+        const gl::OwnerLevel ownerLevel = mState.toOwnerLevel(levelGL);
+        if (skippedLevels.test(levelGL.get()))
+        {
+            continue;
+        }
+        for (uint32_t face = 0; face < faceCount; ++face)
+        {
+            // A level that is redefined has new contents.
+            if (mRedefinedLevels[face].test(ownerLevel.get()))
+            {
+                continue;
+            }
+            const gl::TextureTarget target = isCubeMap ? gl::CubeFaceIndexToTextureTarget(face)
+                                                       : gl::NonCubeTextureTypeToTarget(type);
+            const gl::ImageDesc &desc      = mState.getImageDesc(target, levelGL.get());
+            if (desc.format.info == nullptr || !desc.format.valid() || desc.size.empty())
+            {
+                continue;
+            }
+            const webgpu::Format &format =
+                contextWgpu->getFormat(desc.format.info->sizedInternalFormat);
+            if (!IsTextureLevelDefinitionCompatibleWithImage(mImage, type, levelGL, desc.size,
+                                                             format))
+            {
+                continue;
+            }
+            const uint32_t layerCount =
+                isCubeMap || type == gl::TextureType::_3D
+                    ? 1
+                    : mImage->getLevelSize(mImage->toWgpuLevel(levelGL)).depthOrArrayLayers;
+            mImage->stageCopyOfLevel(levelGL, isCubeMap ? face : 0, layerCount);
+        }
+    }
 }
 
 void TextureWgpu::resetImageAndReleaseViews()
 {
     releaseRenderTargets();
     mImage->resetImage();
+    // The image that replaces this one is created with the current level definitions.
+    for (gl::TexLevelMask &redefinedLevels : mRedefinedLevels)
+    {
+        redefinedLevels.reset();
+    }
 }
 
 void TextureWgpu::releaseRenderTargets()

@@ -38,6 +38,7 @@
 #import "PDFPluginIdentifier.h"
 #import "WKAPICast.h"
 #import "WKAppKitGestureController.h"
+#import "WKClickHighlightController.h"
 #import "WKIntelligenceTextEffectCoordinator.h"
 #import "WKTextFinderClient.h"
 #import "WKWebViewConfigurationPrivate.h"
@@ -262,7 +263,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 #if HAVE(APPKIT_GESTURES_SUPPORT)
 - (_NSMouseEmulationGestureConfig)_gestureRecognizersViewConfigForMouseEmulation
 {
-    return 0;
+    return (_NSMouseEmulationGestureConfig)0;
 }
 
 - (NSView *)_hitTestToBlockWindowResizingForResizeDirection:(NSWindowFrameResizePosition)direction context:(NSHitTestContext *)context
@@ -889,14 +890,23 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 #if HAVE(NSVIEW_CORNER_CONFIGURATION)
 
+#if HAVE(NSVIEW_CORNER_CONFIGURATION_API)
+- (void)viewDidChangeEffectiveCornerRadii
+#else
 - (void)_viewDidChangeEffectiveCornerRadii
+#endif
 {
     if (!_impl)
         return;
 
     WebCore::CornerRadii newRadii;
 ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
-    if (RetainPtr<NSViewCornerRadii> radii = self._effectiveCornerRadii) {
+#if HAVE(NSVIEW_CORNER_CONFIGURATION_API)
+    RetainPtr<NSViewCornerRadii> radii = self.effectiveCornerRadii;
+#else
+    RetainPtr<NSViewCornerRadii> radii = self._effectiveCornerRadii;
+#endif
+    if (radii) {
         newRadii = WebCore::CornerRadii {
             static_cast<float>([radii topLeft]),
             static_cast<float>([radii topRight]),
@@ -913,6 +923,18 @@ ALLOW_NEW_API_WITHOUT_GUARDS_END
     _page->setScrollbarAvoidanceCornerRadii(WTF::move(newRadii));
 }
 
+#if HAVE(NSVIEW_CORNER_CONFIGURATION_API)
+
+- (NSViewCornerConfiguration *)cornerConfiguration
+{
+    if (self.enclosingScrollView)
+        return [super cornerConfiguration];
+
+    return [NSViewCornerConfiguration configurationWithRadius:NSViewCornerRadius.containerConcentricRadius];
+}
+
+#else
+
 ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
 - (NSViewCornerConfiguration *)_cornerConfiguration
 {
@@ -923,6 +945,8 @@ ALLOW_NEW_API_WITHOUT_GUARDS_BEGIN
     SUPPRESS_MEMORY_UNSAFE_CAST return [NSViewCornerConfiguration configurationWithRadius:(id)_NSCornerRadius.containerConcentricRadius];
 }
 ALLOW_NEW_API_WITHOUT_GUARDS_END
+
+#endif
 
 #endif
 
@@ -1325,7 +1349,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 - (void)_didNotHandleTapAsClick:(const WebCore::IntPoint&)point
 {
     if (RetainPtr gestureController = _impl->appKitGestureController())
-        [gestureController didNotHandleTapAsClick:point];
+        [gestureController didNotHandleTapAsClickAtPoint:point];
 }
 
 - (void)_didHandleTapAsHover
@@ -1348,8 +1372,13 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 
 - (void)_didGetTapHighlightGeometries:(WebKit::TapIdentifier)requestID color:(const WebCore::Color&)color quads:(const Vector<WebCore::FloatQuad>&)highlightedQuads cornerRadii:(WebCore::CornerRadii&&)cornerRadii nodeHasBuiltInClickHandling:(BOOL)nodeHasBuiltInClickHandling
 {
-    if (RetainPtr gestureController = _impl->appKitGestureController())
-        [gestureController didGetTapHighlightForRequest:requestID color:color quads:highlightedQuads cornerRadii:WTF::move(cornerRadii) nodeHasBuiltInClickHandling:nodeHasBuiltInClickHandling];
+    RetainPtr gestureController = _impl->appKitGestureController();
+    if (!gestureController)
+        return;
+
+    RELEASE_LOG(ViewGestures, "[pageProxyID=%llu] %s: Received tap highlight for request %llu, nodeHasBuiltInClickHandling=%d", _page->logIdentifier(), __PRETTY_FUNCTION__, requestID.toUInt64(), nodeHasBuiltInClickHandling);
+
+    [protect([gestureController clickHighlightController]) didReceiveHighlightForRequest:requestID color:color quads:highlightedQuads cornerRadii:WTF::move(cornerRadii) nodeHasBuiltInClickHandling:nodeHasBuiltInClickHandling];
 }
 
 - (BOOL)_isPotentialTapInProgress
@@ -1362,7 +1391,7 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
 - (void)_disableDoubleTapGesturesDuringTapIfNecessary:(WebKit::TapIdentifier)requestID
 {
     if (RetainPtr gestureController = _impl->appKitGestureController())
-        [gestureController disableDoubleTapGesturesDuringTapIfNecessary:requestID];
+        [gestureController disableDoubleTapGesturesDuringTapIfNecessaryForRequest:requestID.toUInt64()];
 }
 
 - (void)_handleSmartMagnificationInformationForPotentialTap:(WebKit::TapIdentifier)requestID renderRect:(const WebCore::FloatRect&)renderRect fitEntireRect:(BOOL)fitEntireRect viewportMinimumScale:(double)viewportMinimumScale viewportMaximumScale:(double)viewportMaximumScale nodeIsRootLevel:(BOOL)nodeIsRootLevel nodeIsPluginElement:(BOOL)nodeIsPluginElement

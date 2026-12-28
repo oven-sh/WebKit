@@ -36,7 +36,7 @@
 #include "RemoteMediaPlayerState.h"
 #include "RemoteMediaResourceIdentifier.h"
 #include "RemoteMediaResourceLoaderIdentifier.h"
-#include "RemoteVideoFrameProxy.h"
+#include "RemoteVideoFrameProxyProperties.h"
 #include "SandboxExtension.h"
 #include "ScopedRenderingResourcesRequest.h"
 #include <WebCore/Cookie.h>
@@ -321,7 +321,7 @@ private:
     Vector<String> mediaPlayerPreferredAudioCharacteristics() const final;
 
     bool mediaPlayerShouldDisableSleep() const final;
-    const Vector<WebCore::ContentType>& mediaContentTypesRequiringHardwareSupport() const final;
+    const Vector<WebCore::MIMEType>& mediaContentTypesRequiringHardwareSupport() const final;
     bool mediaPlayerShouldCheckHardwareSupport() const final;
 
     const std::optional<Vector<String>>& allowedMediaContainerTypes() const LIFETIME_BOUND final { return m_configuration.allowedMediaContainerTypes; };
@@ -364,7 +364,7 @@ private:
     WebCore::FloatSize mediaPlayerVideoLayerSize() const final;
     void colorSpace(CompletionHandler<void(WebCore::ColorSpace)>&&);
 #endif
-    void videoFrameForCurrentTimeIfChanged(RemoteVideoFrameReference, CompletionHandler<void(std::optional<RemoteVideoFrameProxy::Properties>&&, bool)>&&);
+    void videoFrameForCurrentTimeIfChanged(RemoteVideoFrameReference, CompletionHandler<void(std::optional<RemoteVideoFrameProxyProperties>&&, bool)>&&);
     void bitmapImageForCurrentTime(CompletionHandler<void(std::optional<WebCore::ShareableBitmap::Handle>&&)>&&);
 
     void setShouldDisableHDR(bool);
@@ -412,7 +412,7 @@ private:
     const RefPtr<WebCore::MediaPlayer> m_player;
     WeakPtr<RemoteMediaPlayerManagerProxy> m_manager;
     WebCore::MediaPlayerEnums::MediaEngineIdentifier m_engineIdentifier;
-    Vector<WebCore::ContentType> m_typesRequiringHardwareSupport;
+    Vector<WebCore::MIMEType> m_typesRequiringHardwareSupport;
     RunLoop::Timer m_updateCachedStateMessageTimer;
     RemoteMediaPlayerState m_cachedState;
     RemoteMediaPlayerProxyConfiguration m_configuration;

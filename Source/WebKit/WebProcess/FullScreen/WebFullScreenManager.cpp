@@ -54,6 +54,7 @@
 #include <WebCore/LocalFrameViewInlines.h>
 #include <WebCore/MIMETypeRegistry.h>
 #include <WebCore/NodeDocument.h>
+#include <WebCore/RemoteFrame.h>
 #include <WebCore/RenderImage.h>
 #include <WebCore/RenderLayerBacking.h>
 #include <WebCore/RenderView.h>
@@ -822,6 +823,12 @@ void WebFullScreenManager::requestExitFullScreen()
         return;
     }
 
+    if (!protect(m_element->document())->frame()) {
+        ALWAYS_LOG(LOGIDENTIFIER, "fullscreen element's document has no frame, closing");
+        close();
+        return;
+    }
+
     RefPtr localMainFrame = m_page->localMainFrame();
     RefPtr topDocument = localMainFrame ? localMainFrame->document() : nullptr;
     if (topDocument && !protect(topDocument->fullscreen())->fullscreenElement()) {
@@ -924,8 +931,9 @@ void WebFullScreenManager::endTextRecognitionForMainVideoIfNeeded()
 }
 #endif // ENABLE(IMAGE_ANALYSIS)
 
-void WebFullScreenManager::setMainVideoElement(RefPtr<WebCore::HTMLVideoElement>&& element)
+void WebFullScreenManager::setMainVideoElement(RefPtr<WebCore::HTMLVideoElement>&& elementMoveIn)
 {
+    const RefPtr element = WTF::move(elementMoveIn);
     if (element == m_mainVideoElement.get())
         return;
 
@@ -976,6 +984,9 @@ void WebFullScreenManager::enterFullScreenForOwnerElements(WebCore::FrameIdentif
     if (!coreFrame)
         return completionHandler();
 
+    if (RefPtr remoteFrame = dynamicDowncast<RemoteFrame>(coreFrame))
+        remoteFrame->setHasFullscreenElement(true);
+
     Vector<Ref<Element>> elements;
     for (Ref frame : inclusiveAncestorFrames(*coreFrame)) {
         if (RefPtr element = frame->ownerElement())
@@ -990,6 +1001,16 @@ void WebFullScreenManager::enterFullScreenForOwnerElements(WebCore::FrameIdentif
     completionHandler();
 }
 
+void WebFullScreenManager::saveScrollPositionInMainFrame()
+{
+    m_mainFrameScrollPositionToRestore = std::nullopt;
+    RefPtr localMainFrame = m_page->localMainFrame();
+    if (!localMainFrame)
+        return;
+    if (RefPtr view = localMainFrame->view())
+        m_mainFrameScrollPositionToRestore = view->scrollPosition();
+}
+
 void WebFullScreenManager::exitFullScreenInMainFrame(CompletionHandler<void()>&& completionHandler)
 {
     RefPtr mainFrame = m_page->mainFrame();
@@ -1000,6 +1021,10 @@ void WebFullScreenManager::exitFullScreenInMainFrame(CompletionHandler<void()>&&
     if (RefPtr localMainFrame = m_page->localMainFrame()) {
         if (RefPtr document = localMainFrame->document())
             document->updateLayout();
+        if (auto scrollPosition = std::exchange(m_mainFrameScrollPositionToRestore, std::nullopt)) {
+            if (RefPtr view = localMainFrame->view())
+                view->setScrollPosition(*scrollPosition);
+        }
     }
     completionHandler();
 }

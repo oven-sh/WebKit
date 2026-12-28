@@ -64,6 +64,7 @@
 #include "WebInjectedScriptHost.h"
 #include "WebInjectedScriptManager.h"
 #include <JavaScriptCore/Debugger.h>
+#include <JavaScriptCore/InspectorAgent.h>
 #include <JavaScriptCore/InspectorAgentBase.h>
 #include <JavaScriptCore/InspectorBackendDispatcher.h>
 #include <JavaScriptCore/InspectorFrontendRouter.h>
@@ -84,7 +85,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(FrameInspectorController);
 FrameInspectorController::FrameInspectorController(LocalFrame& frame, PageInspectorController& parentPageController)
     : m_frame(frame)
     , m_instrumentingAgents(InstrumentingAgents::create(*this, parentPageController.instrumentingAgents()))
-    , m_injectedScriptManager(WebInjectedScriptManager::create(*this, WebInjectedScriptHost::create()))
+    , m_injectedScriptManager(WebInjectedScriptManager::create(*this, WebInjectedScriptHost::create(), m_instrumentingAgents.get(), &parentPageController.injectedScriptManager().inspectedObjectSlot()))
     , m_frontendRouter(FrontendRouter::create())
     , m_backendDispatcher(BackendDispatcher::create(m_frontendRouter.copyRef(), &parentPageController.backendDispatcher()))
     , m_overlay(makeUniqueRefWithoutRefCountedCheck<InspectorOverlay>(*this))
@@ -138,6 +139,11 @@ Vector<size_t> FrameInspectorController::overlayOwnerFlexLineStarts(const Render
 void FrameInspectorController::drawHighlight(GraphicsContext& context) const
 {
     m_overlay->paint(context);
+}
+
+void FrameInspectorController::getHighlight(InspectorOverlay::Highlight& highlight, InspectorOverlay::CoordinateSystem coordinateSystem) const
+{
+    m_overlay->getHighlight(highlight, coordinateSystem);
 }
 
 bool FrameInspectorController::hasOverlayContentToDraw() const
@@ -200,6 +206,11 @@ void FrameInspectorController::createLazyAgents()
     lazyInitialize(m_debugger, makeUnique<FrameDebugger>(frame.get()));
 
     auto context = frameAgentContext();
+
+    auto inspectorAgent = makeUniqueRef<InspectorAgent>(context);
+    m_instrumentingAgents->setPersistentInspectorAgent(protect(inspectorAgent).ptr());
+    m_agents.append(WTF::move(inspectorAgent));
+
     auto debuggerAgent = makeUniqueRef<FrameDebuggerAgent>(context);
     CheckedPtr debuggerAgentPtr = debuggerAgent.ptr();
     m_agents.append(WTF::move(debuggerAgent));
@@ -256,6 +267,11 @@ void FrameInspectorController::connectFrontend(Inspector::FrontendChannel& front
         CheckedRef { *m_domAgent }->inspect(*node);
 }
 
+bool FrameInspectorController::hasRemoteFrontend() const
+{
+    return m_frontendRouter->hasRemoteFrontend();
+}
+
 void FrameInspectorController::inspect(Node& node)
 {
     if (m_frontendRouter->hasFrontends() && m_domAgent) {
@@ -281,6 +297,12 @@ void FrameInspectorController::disconnectFrontend(Inspector::FrontendChannel& fr
     if (disconnectedLastFrontend) {
         m_pendingNodeToInspect = nullptr;
         m_agents.willDestroyFrontendAndBackend(DisconnectReason::InspectorDestroyed);
+
+        // As InspectorDOMAgent does for the page; FrameDOMAgent cannot, see its willDestroyFrontendAndBackend().
+        m_overlay->hideHighlight();
+        m_overlay->clearAllGridOverlays();
+        m_overlay->clearAllFlexOverlays();
+
         m_injectedScriptManager->removeClient();
         InspectorInstrumentation::unregisterInstrumentingAgents(m_instrumentingAgents.get());
     }
@@ -312,6 +334,11 @@ void FrameInspectorController::inspectedFrameDestroyed(LocalFrame& frame)
 void FrameInspectorController::dispatchMessageFromFrontend(const String& message)
 {
     m_backendDispatcher->dispatch(message);
+}
+
+bool FrameInspectorController::hasFrontends() const
+{
+    return m_frontendRouter->hasFrontends();
 }
 
 bool FrameInspectorController::developerExtrasEnabled() const

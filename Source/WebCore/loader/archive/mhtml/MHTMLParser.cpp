@@ -180,7 +180,6 @@ RefPtr<ArchiveResource> MHTMLParser::parseNextPart(const MIMEHeader& mimeHeader,
                 endOfPartReached = true;
                 break;
             }
-            // Note that we use makeUTF8CString(line) and not makeLossyASCIICString(line) as it turns special characters (such as tab, line-feed...) into '?'.
             content.append(makeUTF8CString(line).span());
             if (mimeHeader.contentTransferEncoding() == MIMEHeader::QuotedPrintable) {
                 // The line reader removes the \r\n, but we need them for the content in this case as the QuotedPrintable decoder expects CR-LF terminated lines.
@@ -220,7 +219,7 @@ RefPtr<ArchiveResource> MHTMLParser::parseNextPart(const MIMEHeader& mimeHeader,
     // FIXME: the URL in the MIME header could be relative, we should resolve it if it is.
     // The specs mentions 5 ways to resolve a URL: http://tools.ietf.org/html/rfc2557#section-5
     // IE and Firefox (UNMht) seem to generate only absolute URLs.
-    URL location { mimeHeader.contentLocation() };
+    URL location { mimeHeader.contentLocation().releaseImpl() };
     return ArchiveResource::create(WTF::move(contentBuffer), location, mimeHeader.contentType(), mimeHeader.charset(), String());
 }
 

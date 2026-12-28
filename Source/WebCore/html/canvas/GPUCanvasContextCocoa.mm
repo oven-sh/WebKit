@@ -26,12 +26,13 @@
 #include "config.h"
 #include "GPUCanvasContextCocoa.h"
 
+#if ENABLE(WEBGPU)
+
 #include "Chrome.h"
 #include "ChromeClient.h"
 #include "ColorSpace.h"
 #include "Document.h"
 #include "DocumentPage.h"
-#include "EventLoop.h"
 #include "GPUAdapter.h"
 #include "GPUCanvasConfiguration.h"
 #include "GPUDevice.h"
@@ -54,6 +55,7 @@
 #include "ScreenProperties.h"
 #include "ScriptExecutionContext.h"
 #include "Settings.h"
+#include "TaskSource.h"
 #include "VideoFrame.h"
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/ThreadSafeRefCounted.h>
@@ -280,6 +282,7 @@ GPUCanvasContextCocoa::GPUCanvasContextCocoa(CanvasBase& canvas, Ref<WebGPUInteg
 
 GPUCanvasContextCocoa::~GPUCanvasContextCocoa()
 {
+    protect(m_presentationContext)->unconfigure();
     CanvasRenderingContext::updateMemoryCost(0);
 
     if (auto configuration = std::exchange(m_configuration, std::nullopt))
@@ -583,6 +586,14 @@ static ColorSpace toWebCoreColorSpace(const PredefinedColorSpace& colorSpace, co
     case PredefinedColorSpace::DisplayP3Linear:
         return toneMapping.mode == GPUCanvasToneMappingMode::Standard ? ColorSpace::LinearDisplayP3() : ColorSpace::ExtendedLinearDisplayP3();
 #endif
+#if ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+    case PredefinedColorSpace::Rec2100HLG:
+        return ColorSpace::Rec2100HLG();
+    case PredefinedColorSpace::Rec2100PQ:
+        return ColorSpace::Rec2100PQ();
+    case PredefinedColorSpace::Rec2100Linear:
+        return ColorSpace::ExtendedLinearRec2020();
+#endif
     }
 
     return ColorSpace::SRGB();
@@ -685,13 +696,17 @@ ExceptionOr<void> GPUCanvasContextCocoa::configure(GPUCanvasConfiguration&& conf
         std::nullopt,
         { },
     };
+    updateMemoryCost();
     if (!dueToReshape)
-        InspectorInstrumentation::didChangeGPUDeviceClientNodes(m_configuration->device);
+        InspectorInstrumentation::didChangeGPUDeviceClientNodes(protect(m_configuration->device));
     return { };
 }
 
 ExceptionOr<void> GPUCanvasContextCocoa::configure(GPUCanvasConfiguration&& configuration)
 {
+    if (isRec2100ColorSpace(configuration.colorSpace))
+        return Exception { ExceptionCode::TypeError, "GPUCanvasContext.configure: Rec. 2100 color spaces are not supported"_s };
+
     return configure(WTF::move(configuration), false);
 }
 
@@ -753,7 +768,7 @@ ExceptionOr<Ref<GPUTexture>> GPUCanvasContextCocoa::getCurrentTexture()
     // callbacks do, so waiting for it would hand the same texture, and the previous frame's contents,
     // to the first animation frame callback that asks for one.
     if (RefPtr scriptExecutionContext = protect(canvasBase())->scriptExecutionContext()) {
-        protect(scriptExecutionContext->eventLoop())->queueTask(TaskSource::WebGPU, [weakThis = WeakPtr { *this }, texture = currentTexture] {
+        scriptExecutionContext->queueTask(TaskSource::WebGPU, [weakThis = WeakPtr { *this }, texture = currentTexture] {
             RefPtr protectedThis = weakThis.get();
             // Anything which expired the texture in the meantime, presenting above all, has already
             // moved on to a new frame.
@@ -892,14 +907,22 @@ void GPUCanvasContextCocoa::updateMemoryCost() const
 {
     // Computes only a rough ballpark figure to drive garbage collection.
     size_t newMemoryCost = 0;
+    if (m_configuration) {
+        size_t bytesPerPixel = m_configuration->format == GPUTextureFormat::Rgba16float ? 8 : 4;
+        CheckedSize surfaceBytes = CheckedSize { m_width } * m_height * bytesPerPixel;
+        size_t perBufferCost = surfaceBytes.hasOverflowed() ? std::numeric_limits<size_t>::max() / 4 : std::max<size_t>(surfaceBytes.value(), 64 * KB);
+        newMemoryCost += perBufferCost * m_configuration->renderBufferCount;
+    }
     if (RefPtr readDisplayBuffer = m_readDisplayBuffer)
         newMemoryCost += readDisplayBuffer->memoryCost();
     if (RefPtr image = m_readDisplayBufferImage)
         newMemoryCost += image->sizeInBytes();
-    if (m_currentTexture)
-        newMemoryCost += m_currentTexture->estimatedMemoryCost();
+    if (RefPtr currentTexture = m_currentTexture)
+        newMemoryCost += currentTexture->estimatedMemoryCost();
     CanvasRenderingContext::updateMemoryCost(newMemoryCost);
 }
 
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

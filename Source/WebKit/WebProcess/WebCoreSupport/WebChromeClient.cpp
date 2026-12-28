@@ -42,6 +42,7 @@
 #include "HangDetectionDisabler.h"
 #include "ImageBufferShareableBitmapBackend.h"
 #include "InjectedBundleNodeHandle.h"
+#include "LoginDetectionMethod.h"
 #include "MessageSenderInlines.h"
 #include "ModelDowncastConvertToBackingContext.h"
 #include "NavigationActionData.h"
@@ -53,7 +54,6 @@
 #include "RemoteFaceDetectorProxy.h"
 #include "RemoteGPUProxy.h"
 #include "RemoteImageBufferProxy.h"
-#include "RemotePlaceholderRenderingContextSource.h"
 #include "RemoteRenderingBackendProxy.h"
 #include "RemoteTextDetectorProxy.h"
 #include "SharedBufferReference.h"
@@ -65,7 +65,7 @@
 #include "WebExtensionControllerProxy.h"
 #include "WebFrame.h"
 #include "WebFullScreenManager.h"
-#include "WebHitTestResultData.h"
+#include "WebHitTestResultDataWebProcess.h"
 #include "WebImage.h"
 #include "WebLocalFrameLoaderClient.h"
 #include "WebOpenPanelResultListener.h"
@@ -74,7 +74,6 @@
 #include "WebPageProxyMessages.h"
 #include "WebPopupMenu.h"
 #include "WebProcess.h"
-#include "WebProcessPoolMessages.h"
 #include "WebProcessProxyMessages.h"
 #include "WebSearchPopupMenu.h"
 #include "WebWorkerClient.h"
@@ -438,7 +437,7 @@ RefPtr<Page> WebChromeClient::createWindow(LocalFrame& frame, const String& open
         page->canHandleRequest(navigationAction.originalRequest()),
         navigationAction.shouldOpenExternalURLsPolicy(),
         navigationAction.downloadAttribute(),
-        mouseEventData ? mouseEventData->locationInRootViewCoordinates : FloatPoint { },
+        mouseEventData ? mouseEventData->locationInMainFrameViewCoordinates : FloatPoint { },
         { }, /* redirectResponse */
         navigationAction.isRequestFromClientOrUserInput(),
         false, /* hasOpenedFrames */
@@ -521,11 +520,6 @@ void WebChromeClient::runModal()
 {
     if (RefPtr page = m_page.get())
         page->runModal();
-}
-
-void WebChromeClient::reportProcessCPUTime(Seconds cpuTime, ActivityStateForCPUSampling activityState)
-{
-    WebProcess::singleton().send(Messages::WebProcessPool::ReportWebContentCPUTime(cpuTime, activityState), 0);
 }
 
 bool WebChromeClient::isPopup() const
@@ -1058,7 +1052,7 @@ void WebChromeClient::mouseDidMoveOverElement(const HitTestResult& hitTestResult
         return;
 
     // Notify the UIProcess.
-    WebHitTestResultData webHitTestResultData(hitTestResult, toolTip);
+    auto webHitTestResultData = makeWebHitTestResultData(hitTestResult, toolTip);
     webHitTestResultData.elementBoundingBox = webHitTestResultData.elementBoundingBox.toRectWithExtentsClippedToNumericLimits();
     page->send(Messages::WebPageProxy::MouseDidMoveOverElement(webHitTestResultData, wkModifiers));
 }
@@ -1290,19 +1284,6 @@ RefPtr<WebCore::ImageBuffer> WebChromeClient::createImageBufferFromTransferHandl
         return nullptr;
     return protect(page->ensureRemoteRenderingBackendProxy())->takeTransferredBuffer(handle);
 }
-
-#if ENABLE(OFFSCREEN_CANVAS)
-RefPtr<WebCore::PlaceholderRenderingContextSource> WebChromeClient::createPlaceholderRenderingContextSource(const WebCore::RemotePlaceholderRenderingContextIdentifier& identifier)
-{
-    return RemotePlaceholderRenderingContextSource::create(identifier);
-}
-
-void WebChromeClient::offscreenCanvasPlaceholderLayerChanged(WebCore::PlaceholderRenderingContextIdentifier identifier, std::optional<WebCore::PlatformLayerIdentifier> layerID)
-{
-    if (RefPtr page = m_page.get())
-        page->send(Messages::WebPageProxy::SetOffscreenCanvasPlaceholderLayer(identifier, layerID));
-}
-#endif
 
 #if HAVE(IOSURFACE)
 RefPtr<NativePromise<Ref<WebCore::NativeImage>, void>> WebChromeClient::createDisplayOnlyImage(WebCore::FrameIdentifier rootFrameIdentifier, const WebCore::FloatSize& size, float scale, const WebCore::ColorSpace& colorSpace, NOESCAPE const Function<void(WebCore::GraphicsContext&)>& paint)
@@ -1746,6 +1727,18 @@ void WebChromeClient::enterVideoFullscreenForVideoElement(HTMLVideoElement& vide
 #endif
     if (RefPtr page = m_page.get())
         protect(page->videoPresentationManager())->enterVideoFullscreenForVideoElement(videoElement, mode, standby);
+}
+
+void WebChromeClient::videoProjectionLayerChanged(HTMLVideoElement& videoElement, std::optional<WebCore::PlatformLayerIdentifier> layerID, bool rendererStopped)
+{
+    if (RefPtr page = m_page)
+        protect(page->videoPresentationManager())->videoProjectionLayerChanged(videoElement, layerID, rendererStopped);
+}
+
+void WebChromeClient::videoSpatialCameraChanged(HTMLVideoElement& videoElement, double yaw, double pitch, double fieldOfView)
+{
+    if (RefPtr page = m_page)
+        protect(page->videoPresentationManager())->videoSpatialCameraChanged(videoElement, yaw, pitch, fieldOfView);
 }
 
 void WebChromeClient::setPlayerIdentifierForVideoElement(HTMLVideoElement& videoElement)
@@ -2215,14 +2208,14 @@ RefPtr<API::Object> userDataFromJSONData(JSON::Value& value)
         auto result = API::Dictionary::create();
         RefPtr jsonObject = value.asObject();
         for (auto [key, value] : *jsonObject)
-            result->add(key, userDataFromJSONData(protect(value)));
+            result->add(key.get(), userDataFromJSONData(protect(value)));
         return result;
     }
     case JSON::Value::Type::Array: {
         auto array = value.asArray();
         Vector<RefPtr<API::Object>> result;
         RefPtr jsonArray = value.asArray();
-        for (auto& item : *jsonArray)
+        for (Ref item : *jsonArray)
             result.append(userDataFromJSONData(item));
         return API::Array::create(WTF::move(result));
     }
@@ -2257,11 +2250,15 @@ void WebChromeClient::handleAutoFillButtonClick(HTMLInputElement& inputElement)
 
 void WebChromeClient::didCompleteAutofill(HTMLInputElement& inputElement)
 {
-    auto site = Site { inputElement.document().url() };
-    if (site.isEmpty())
+    if (!inputElement.hasEverBeenPasswordField() || inputElement.value()->isEmpty())
         return;
 
-    protect(WebProcess::singleton().parentProcessConnection())->send(Messages::WebProcessProxy::DidCompleteAutofill(site), 0);
+    RefPtr page = m_page;
+    if (!page)
+        return;
+
+    if (RefPtr frame = inputElement.document().frame())
+        page->didDetectPossibleLogin(*frame, LoginDetectionMethod::Autofill);
 }
 
 void WebChromeClient::didObserveFirstPartyUserGesture()
@@ -2388,10 +2385,10 @@ void WebChromeClient::requestStorageAccess(RegistrableDomain&& subFrameDomain, R
         completionHandler({ });
 }
 
-void WebChromeClient::setLoginStatus(RegistrableDomain&& domain, IsLoggedIn loggedInStatus, CompletionHandler<void()>&& completionHandler)
+void WebChromeClient::setLoginStatus(LocalFrame& frame, RegistrableDomain&& domain, IsLoggedIn loggedInStatus, CompletionHandler<void()>&& completionHandler)
 {
     if (RefPtr page = m_page.get())
-        page->setLoginStatus(WTF::move(domain), loggedInStatus, WTF::move(completionHandler));
+        page->setLoginStatus(frame, WTF::move(domain), loggedInStatus, WTF::move(completionHandler));
     else
         completionHandler();
 }
@@ -2513,10 +2510,10 @@ std::pair<URL, DidFilterLinkDecoration> WebChromeClient::applyLinkDecorationFilt
     return page->applyLinkDecorationFilteringWithResult(url, trigger);
 }
 
-URL WebChromeClient::allowedQueryParametersForAdvancedPrivacyProtections(const URL& url) const
+URL WebChromeClient::adjustedLinkComponentsParametersForAdvancedPrivacyProtections(const URL& url, const URL& navigationSourceURL) const
 {
     RefPtr page = m_page.get();
-    return page ? page->allowedQueryParametersForAdvancedPrivacyProtections(url) : URL();
+    return page ? page->adjustedLinkComponentsParametersForAdvancedPrivacyProtections(url, navigationSourceURL) : URL();
 }
 
 void WebChromeClient::didAddOrRemoveViewportConstrainedObjects()
@@ -2746,6 +2743,11 @@ bool WebChromeClient::requiresScriptTrackingPrivacyProtections(const URL& url, c
     return WebProcess::singleton().requiresScriptTrackingPrivacyProtections(url, topOrigin);
 }
 
+bool WebChromeClient::requiresScriptTrackingPrivacyProtections(const Vector<String>& cnameChain, const SecurityOrigin& topOrigin) const
+{
+    return WebProcess::singleton().requiresScriptTrackingPrivacyProtections(cnameChain, topOrigin);
+}
+
 HTMLFrameOwnerElement* WebChromeClient::frameOwnerElementForFrameID(FrameIdentifier frameID) const
 {
     RefPtr webFrame = WebFrame::webFrame(frameID);
@@ -2787,6 +2789,14 @@ void WebChromeClient::didDispatchClickEvent(const PlatformMouseEvent& event, Nod
         page->didDispatchClickEvent(event, node);
 }
 
+#if PLATFORM(COCOA)
+void WebChromeClient::mousePressWasNotHandledByPageOverlays(LocalFrame& frame, const PlatformMouseEvent& event)
+{
+    if (RefPtr page { m_page })
+        page->findController().mousePressWasNotHandledByPageOverlays(frame, event);
+}
+#endif
+
 void WebChromeClient::didProgrammaticallyClearTextFormControl(const HTMLTextFormControlElement& element)
 {
     if (RefPtr page = m_page.get())
@@ -2810,6 +2820,17 @@ void WebChromeClient::foreachRegionInDamageHistoryForTesting(Function<void(const
 
     if (const RefPtr drawingArea = m_page->drawingArea())
         drawingArea->foreachRegionInDamageHistoryForTesting(WTF::move(callback));
+}
+
+bool WebChromeClient::hasPendingRenderingUpdatesForTesting() const
+{
+    if (!m_page)
+        return false;
+
+    if (const RefPtr drawingArea = m_page->drawingArea())
+        return drawingArea->hasPendingRenderingUpdatesForTesting();
+
+    return false;
 }
 #endif
 

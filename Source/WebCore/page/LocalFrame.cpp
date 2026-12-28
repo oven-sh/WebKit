@@ -42,6 +42,7 @@
 #include "Chrome.h"
 #include "ChromeClient.h"
 #include "ComposedTreeIterator.h"
+#include "ContentSecurityPolicy.h"
 #include "DiagnosticLoggingClient.h"
 #include "DiagnosticLoggingKeys.h"
 #include "DocumentLoader.h"
@@ -76,6 +77,7 @@
 #include "HTMLFrameElementBase.h"
 #include "HTMLIFrameElement.h"
 #include "HTMLNames.h"
+#include "HTMLObjectElement.h"
 #include "HTMLTableCellElement.h"
 #include "HTMLTableRowElement.h"
 #include "HitTestResult.h"
@@ -91,6 +93,7 @@
 #include "LocalizedStrings.h"
 #include "Logging.h"
 #include "MixedContentChecker.h"
+#include "Navigation.h"
 #include "Navigator.h"
 #include "NodeList.h"
 #include "NodeTraversal.h"
@@ -154,10 +157,6 @@ namespace WebCore {
 
 using namespace HTMLNames;
 
-#if PLATFORM(IOS_FAMILY)
-static const Seconds scrollFrequency { 1000_s / 60. };
-#endif
-
 struct OverrideScreenSize {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(OverrideScreenSize);
 
@@ -212,6 +211,7 @@ LocalFrame::LocalFrame(Page& page, ClientCreator&& clientCreator, FrameIdentifie
 
 void LocalFrame::init()
 {
+    InspectorInstrumentation::frameAttached(*this);
     loader().init();
 }
 
@@ -264,12 +264,12 @@ LocalFrame::~LocalFrame()
 
 RefPtr<const LocalFrame> LocalFrame::localMainFrame() const
 {
-    return dynamicDowncast<const LocalFrame>(mainFrame());
+    return dynamicDowncast<const LocalFrame>(mainFrameIfExists());
 }
 
 RefPtr<LocalFrame> LocalFrame::localMainFrame()
 {
-    return dynamicDowncast<LocalFrame>(mainFrame());
+    return dynamicDowncast<LocalFrame>(mainFrameIfExists());
 }
 
 JSC::Debugger* LocalFrame::debugger() const
@@ -323,8 +323,9 @@ void LocalFrame::setView(RefPtr<LocalFrameView>&& view)
     loader().resetMultipleFormSubmissionProtection();
 }
 
-void LocalFrame::setDocument(RefPtr<Document>&& newDocument)
+void LocalFrame::setDocument(RefPtr<Document>&& newDocumentMoveIn)
 {
+    const RefPtr newDocument = WTF::move(newDocumentMoveIn);
     ASSERT(!newDocument || newDocument->frame() == this);
 
     if (m_documentIsBeingReplaced)
@@ -384,11 +385,29 @@ void LocalFrame::frameDetached()
     loader().frameDetached();
 }
 
+bool LocalFrame::renderFallbackContentInOwnerElement()
+{
+    if (RefPtr owner = dynamicDowncast<HTMLObjectElement>(ownerElement())) {
+        owner->renderFallbackContent();
+        return true;
+    }
+
+    RefPtr parentFrame = tree().parent();
+    if (!parentFrame)
+        parentFrame = protect(loader().client())->provisionalParentFrame();
+    if (is<RemoteFrame>(parentFrame))
+        protect(loader().client())->renderFallbackContentInOwnerElementInAnotherProcess();
+    return false;
+}
+
 bool LocalFrame::preventsParentFromBeingComplete() const
 {
-    if (loader().isWaitingForDelegatedBackForwardLoad())
+    Ref loader = this->loader();
+    if (loader->isWaitingForDelegatedBackForwardLoad())
         return true;
-    return !loader().isComplete() && (!ownerElement() || !protect(ownerElement())->isLazyLoadObserverActive());
+    if (RefPtr ownerElement = this->ownerElement(); ownerElement && !ownerElement->shouldDelayOwnerDocumentLoadEvent())
+        return false;
+    return !loader->isComplete() || loader->hasInFlightLoadDelayingOwnerDocumentLoadEvent();
 }
 
 void LocalFrame::changeLocation(FrameLoadRequest&& request)
@@ -455,7 +474,7 @@ void LocalFrame::invalidateContentEventRegionsIfNeeded(InvalidateContentEventReg
 #if ENABLE(ORIENTATION_EVENTS)
 void LocalFrame::orientationChanged()
 {
-    Page::forEachDocumentFromMainFrame(*this, [newOrientation = orientation()] (Document& document) {
+    forEachDocument([newOrientation = orientation()](Document& document) {
         document.orientationChanged(newOrientation);
     });
 }
@@ -704,15 +723,22 @@ void LocalFrame::setPrinting(bool printing, FloatSize pageSize, FloatSize origin
     Frame::setPrinting(printing, pageSize, originalPageSize, maximumShrinkRatio, shouldAdjustViewSize, notifyUIProcess);
 
     RefPtr document = m_doc;
+    document->updateRenderTreeForOwnerElementBox();
     // In setting printing, we should not validate resources already cached for the document.
     // See https://bugs.webkit.org/show_bug.cgi?id=43704
     ResourceCacheValidationSuppressor validationSuppressor(document->cachedResourceLoader());
 
     protect(view())->adjustMediaTypeForPrinting(printing);
+    document->updateRenderViewState();
 
     // FIXME: Consider invoking Page::updateRendering or an equivalent.
     document->styleScope().didChangeStyleSheetEnvironment();
     document->evaluateMediaQueriesAndReportChanges();
+    if (!view())
+        return;
+
+    // The forced layout below doesn't update style, so transfer the printing state to the render tree first.
+    document->updateStyleIfNeeded();
     if (!view())
         return;
 
@@ -837,25 +863,7 @@ void LocalFrame::injectUserScriptImmediately(DOMWrapperWorld& world, const UserS
     if (script.injectedFrames() == UserContentInjectedFrames::InjectInTopFrameOnly && !isMainFrame())
         return;
 
-    auto url = document->url();
-
-    if (RefPtr parentDocument = document->parentDocument()) {
-        switch (script.matchParentFrame()) {
-        case UserContentMatchParentFrame::ForOpaqueOrigins:
-            if (url.protocolIsAbout() || url.protocolIsBlob() || url.protocolIsData())
-                url = parentDocument->url();
-            break;
-
-        case UserContentMatchParentFrame::ForAboutBlank:
-            if (url.isAboutBlank())
-                url = parentDocument->url();
-            break;
-
-        case UserContentMatchParentFrame::Never:
-            break;
-        }
-    }
-
+    auto url = UserContentURLPattern::urlForMatching(*document, script.matchParentFrame());
     if (!UserContentURLPattern::matchesPatterns(url, script.allowlist(), script.blocklist()))
         return;
 
@@ -1063,6 +1071,12 @@ LocalDOMWindow* LocalFrame::window() const
     return document() ? document()->window() : nullptr;
 }
 
+void LocalFrame::disposeOfForwardNavigationEntriesInParents(FrameIdentifier navigatedFrameID, BackForwardItemIdentifier itemID)
+{
+    if (RefPtr window = this->window())
+        protect(window->navigation())->recursivelyDisposeOfForwardEntriesInParents(itemID, navigatedFrameID);
+}
+
 DOMWindow* LocalFrame::virtualWindow() const
 {
     return window();
@@ -1238,7 +1252,7 @@ void LocalFrame::deviceOrPageScaleFactorChanged()
     }
 
     if (RefPtr document = this->document())
-        document->updateDeviceScaleFactor();
+        document->updateRenderViewState();
 
     if (CheckedPtr root = contentRenderer())
         protect(root->compositor())->deviceOrPageScaleFactorChanged();
@@ -1353,7 +1367,7 @@ LocalFrame* LocalFrame::fromJSContext(JSContextRef context)
     return nullptr;
 }
 
-LocalFrame* LocalFrame::contentFrameFromWindowOrFrameElement(JSContextRef context, JSValueRef valueRef)
+Frame* LocalFrame::contentFrameFromWindowOrFrameElement(JSContextRef context, JSValueRef valueRef)
 {
     ASSERT(context);
     ASSERT(valueRef);
@@ -1362,14 +1376,29 @@ LocalFrame* LocalFrame::contentFrameFromWindowOrFrameElement(JSContextRef contex
     JSC::JSValue value = toJS(globalObject, valueRef);
 
     if (RefPtr window = JSDOMWindow::toWrapped(globalObject->vm(), value))
-        return dynamicDowncast<LocalFrame>(window->frame());
+        return window->frame();
 
     auto* jsNode = dynamicDowncast<JSNode>(value);
     if (!jsNode)
         return nullptr;
 
     RefPtr frameOwner = dynamicDowncast<HTMLFrameOwnerElement>(jsNode->wrapped());
-    return frameOwner ? dynamicDowncast<LocalFrame>(frameOwner->contentFrame()) : nullptr;
+    return frameOwner ? frameOwner->contentFrame() : nullptr;
+}
+
+bool LocalFrame::isWindowOrFrameElement(JSContextRef context, JSValueRef valueRef)
+{
+    ASSERT(context);
+    ASSERT(valueRef);
+
+    JSC::JSGlobalObject* globalObject = toJS(context);
+    JSC::JSValue value = toJS(globalObject, valueRef);
+
+    if (JSDOMWindow::toWrapped(globalObject->vm(), value))
+        return true;
+
+    auto* jsNode = dynamicDowncast<JSNode>(value);
+    return jsNode && is<HTMLFrameOwnerElement>(jsNode->wrapped());
 }
 
 void LocalFrame::documentURLOrOriginDidChange()
@@ -1715,9 +1744,9 @@ void LocalFrame::showResourceMonitoringError()
         protect(page->diagnosticLoggingClient())->logDiagnosticMessageWithValueDictionary(DiagnosticLoggingKeys::iframeResourceMonitoringKey(), "IFrame ResourceMonitoring Unloaded"_s, valueDictionaryForResult(true), ShouldSample::No);
     }
 
-    FRAME_RELEASE_LOG(ResourceMonitoring, "Detected excessive network usage in frame at %" SENSITIVE_LOG_STRING " and main frame at %" SENSITIVE_LOG_STRING ": unloading", url.isValid() ? makeUTF8CString(url.string()) : "invalid"_s, mainFrameURL.isValid() ? makeUTF8CString(mainFrameURL.string()) : "invalid"_s);
+    FRAME_RELEASE_LOG(ResourceMonitoring, "Detected excessive network usage in frame at %" SENSITIVE_LOG_STRING " and main frame at %" SENSITIVE_LOG_STRING ": unloading", url.isValid() ? protect(url.string()) : "invalid"_si, mainFrameURL.isValid() ? protect(mainFrameURL.string()) : "invalid"_si);
 
-    document->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Error, makeString("Frame was unloaded because its network usage exceeded the limit: "_s, ResourceMonitorChecker::singleton().networkUsageThreshold(), " bytes, url="_s, url.string()));
+    document->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Error, makeString("Frame was unloaded because its network usage exceeded the limit: "_s, ResourceMonitorChecker::singleton().networkUsageThreshold(), " bytes, url="_s, protect(url.string())));
 
     for (RefPtr<Frame> frame = this; frame; frame = frame->tree().traverseNext()) {
         if (RefPtr localFrame = dynamicDowncast<LocalFrame>(frame)) {
@@ -1746,7 +1775,7 @@ void LocalFrame::reportResourceMonitoringWarning()
         protect(page->diagnosticLoggingClient())->logDiagnosticMessageWithValueDictionary(DiagnosticLoggingKeys::iframeResourceMonitoringKey(), "IFrame ResourceMonitoring Throttled"_s, valueDictionaryForResult(false), ShouldSample::No);
     }
 
-    FRAME_RELEASE_LOG(ResourceMonitoring, "Detected excessive network usage in frame at %" SENSITIVE_LOG_STRING " and main frame at %" SENSITIVE_LOG_STRING ": not unloading due to global limits", url.isValid() ? makeUTF8CString(url.string()) : "invalid"_s, mainFrameURL.isValid() ? makeUTF8CString(mainFrameURL.string()) : "invalid"_s);
+    FRAME_RELEASE_LOG(ResourceMonitoring, "Detected excessive network usage in frame at %" SENSITIVE_LOG_STRING " and main frame at %" SENSITIVE_LOG_STRING ": not unloading due to global limits", url.isValid() ? protect(url.string()) : "invalid"_si, mainFrameURL.isValid() ? protect(mainFrameURL.string()) : "invalid"_si);
 
     if (RefPtr document = this->document())
         document->addConsoleMessage(MessageSource::ContentBlocker, MessageLevel::Warning, "Frame's network usage exceeded the limit."_s);
@@ -1841,7 +1870,9 @@ std::optional<DocumentSecurityPolicy> LocalFrame::frameDocumentSecurityPolicy() 
     if (!document)
         return std::nullopt;
 
-    return DocumentSecurityPolicy { document->crossOriginEmbedderPolicy(), document->crossOriginOpenerPolicy(), document->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No, document->agentClusterIdentifier(), document->isSandboxed(SandboxFlag::Origin) };
+    CheckedPtr contentSecurityPolicy = document->contentSecurityPolicy();
+    bool hasUpgradeInsecureRequests = contentSecurityPolicy && contentSecurityPolicy->upgradeInsecureRequests();
+    return DocumentSecurityPolicy { document->crossOriginEmbedderPolicy(), document->crossOriginOpenerPolicy(), document->isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No, document->agentClusterIdentifier(), document->isSandboxed(SandboxFlag::Origin), document->shouldEnforceContentDispositionAttachmentSandbox(), hasUpgradeInsecureRequests };
 }
 
 std::optional<AgentClusterIdentifier> LocalFrame::frameAgentClusterIdentifier() const
@@ -1856,6 +1887,13 @@ String LocalFrame::frameURLProtocol() const
         return document->url().protocol().toString();
 
     return ""_s;
+}
+
+FrameAncestorRange<Frame> ancestorFramesOfPossiblyProvisionalFrame(const LocalFrame& frame)
+{
+    if (RefPtr parent = frame.tree().parent())
+        return inclusiveAncestorFrames(parent.get());
+    return inclusiveAncestorFrames(protect(frame.loader().client())->provisionalParentFrame().get());
 }
 
 #if PLATFORM(COCOA)

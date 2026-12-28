@@ -40,17 +40,21 @@ class RenderListBox;
 class RenderTextControlMultiLine;
 class RenderTextControlSingleLine;
 
+namespace DisplayIterator {
+class UnfragmentedBox;
+}
+
 namespace Paint {
 
 // Hit tests form controls that map a hit on their box to an inner element: list box items and the inner
 // text element of text fields and text areas.
 class FormControlHitTester {
 public:
-    static bool hitTestListBox(RenderListBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
-    static bool hitTestTextControlMultiLine(RenderTextControlMultiLine&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
-    static bool hitTestTextControlSingleLine(RenderTextControlSingleLine&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction);
+    static bool hitTestListBox(const DisplayIterator::UnfragmentedBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
+    static bool hitTestTextControlMultiLine(const DisplayIterator::UnfragmentedBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
+    static bool hitTestTextControlSingleLine(const DisplayIterator::UnfragmentedBox&, const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction);
 
-    static bool isPointInListBoxScrollbar(RenderListBox&, HitTestResult&, const LayoutPoint& locationInContainer, const LayoutPoint& accumulatedOffset);
+    static bool isPointInListBoxScrollbar(const RenderListBox&, HitTestResult&, const LayoutPoint& locationInContainer, const LayoutPoint& accumulatedOffset);
 };
 
 } // namespace Paint

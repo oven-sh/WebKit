@@ -96,6 +96,9 @@
 #include "ShadowRoot.h"
 #include "SimpleCaretAnimator.h"
 #include "SimpleRange.h"
+#if ENABLE(SPATIAL_PORTAL)
+#include "SpatialPortalController.h"
+#endif
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleProperties.h"
 #include "StyleTreeResolver.h"
@@ -478,6 +481,9 @@ bool FrameSelection::setSelectionWithoutUpdatingAppearance(const VisibleSelectio
     // It will be restored by the vertical arrow navigation code if necessary.
     m_xPosForVerticalArrowNavigation = std::nullopt;
     selectFrameElementInParentIfFullySelected();
+#if ENABLE(SPATIAL_PORTAL)
+    SpatialPortalController::updateActiveSelection(m_selection, m_spatialPortalWithActiveSelection);
+#endif
     if (!options.contains(SetSelectionOption::DoNotNotifyEditorClients))
         protect(document->editor())->respondToChangedSelection(oldSelection, options);
 
@@ -486,7 +492,7 @@ bool FrameSelection::setSelectionWithoutUpdatingAppearance(const VisibleSelectio
             textControl->scheduleSelectionChangeEvent();
         else if (!m_hasScheduledSelectionChangeEventOnDocument) {
             m_hasScheduledSelectionChangeEventOnDocument = true;
-            protect(document->eventLoop())->queueTask(TaskSource::UserInteraction, [weakDocument = WeakPtr { document.get() }] {
+            document->queueTask(TaskSource::UserInteraction, [weakDocument = WeakPtr { document.get() }] {
                 if (RefPtr document = weakDocument.get()) {
                     document->selection().m_hasScheduledSelectionChangeEventOnDocument = false;
                     document->dispatchEvent(Event::create(eventNames().selectionchangeEvent, Event::CanBubble::No, Event::IsCancelable::No));
@@ -1957,7 +1963,7 @@ bool FrameSelection::recomputeCaretRect()
         bool previousOrNewCaretNodeIsContentEditable = m_selection.isContentEditable() || (m_previousCaretNode && protect(m_previousCaretNode)->isContentEditable());
         if (shouldRepaintCaret(view.get(), previousOrNewCaretNodeIsContentEditable)) {
             if (m_previousCaretNode)
-                repaintCaretForLocalRect(m_previousCaretNode.get(), oldRect, protect(m_caretAnimator).ptr());
+                repaintCaretForLocalRect(protect(m_previousCaretNode).get(), oldRect, protect(m_caretAnimator).ptr());
             m_previousCaretNode = caretNode;
             repaintCaretForLocalRect(caretNode.get(), newRect, protect(m_caretAnimator).ptr());
         }
@@ -2907,6 +2913,9 @@ void FrameSelection::updateAppearanceAfterUpdatingRendering()
     setCaretRectNeedsUpdate();
     updateAndRevealSelection(m_selectionRevealIntent);
     updateDataDetectorsForSelection();
+#if ENABLE(SPATIAL_PORTAL)
+    SpatialPortalController::updateActiveSelection(m_selection, m_spatialPortalWithActiveSelection);
+#endif
 }
 
 #if ENABLE(TREE_DEBUGGING)

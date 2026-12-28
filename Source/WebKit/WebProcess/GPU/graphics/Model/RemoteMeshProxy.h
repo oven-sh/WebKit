@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "Mesh.h"
 #include "RemoteDeviceProxy.h"
@@ -124,7 +124,7 @@ private:
     void render(uint32_t textureIndex, Function<void(bool)>&&) final;
     void setLabelInternal(const String&) final;
     void setEntityTransform(const WebModel::Float4x4&) final;
-    NODELETE void setEntityTransformInternal(const WebModel::Float4x4&);
+    void setEntityTransformInternal(const WebModel::Float4x4&);
 #if PLATFORM(COCOA)
     std::optional<WebModel::Float4x4> entityTransform() const final;
 #endif
@@ -141,12 +141,15 @@ private:
     void setPortalTransform(const WebCore::UsedPortalTransform&) final;
     void setPortalChildTransform(WebCore::NodeIdentifier, const WebModel::Float4x4&) final;
     void setPortalChildQuads(Vector<PortalChildQuad>&&) final;
+    void setSelectedPortalChild(std::optional<WebCore::NodeIdentifier>) final;
+    void updateSelectionOcclusionMaskBuffers(unsigned, unsigned, CompletionHandler<void(Vector<MachSendRight>&&)>&&) final;
     std::optional<WebModel::Float4x4> resolvedPortalTransform() const final;
 #endif
 #if ENABLE(SPATIAL_PORTAL) && ENABLE(GPU_PROCESS_MODEL)
     std::pair<simd_float4, simd_float4> portalContentCenterAndExtents(const simd_float4x4& transformBeforeAuto) const;
     std::optional<WebModel::Float4x4> portalChildQuadTransform(const PortalChildQuad&) const;
     void updatePortalChildQuads();
+    void updateSelectedPortalContentTextures();
 #endif
     void setEnvironmentMap(WebModel::UpdateTextureDescriptor&&) final;
 #if ENABLE(SPATIAL_PORTAL)
@@ -181,7 +184,11 @@ private:
     std::optional<WebModel::Float4x4> m_fittedPortalTransform;
     std::optional<WebModel::Float4x4> m_sentEntityTransform;
     Vector<PortalChildQuad> m_portalChildQuads;
+    using PortalQuadKey = std::pair<WebCore::NodeIdentifier, uint8_t>;
+    HashMap<PortalQuadKey, WebCore::NodeIdentifier> m_portalQuadNodeIDs;
     HashMap<WebCore::NodeIdentifier, WebModel::Float4x4> m_sentPortalChildTransforms;
+    std::optional<WebCore::NodeIdentifier> m_selectedPortalChildRootNodeID;
+    Vector<WebModel::TypedResourceId> m_sentSelectedPortalContentTextures;
     Vector<WebModel::PortalContentSource> m_sentPortalContentSources;
 #endif
 };
@@ -192,4 +199,4 @@ SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::RemoteMeshProxy)
     static bool isType(const WebKit::Mesh& mesh) { return mesh.isRemoteMeshProxy(); }
 SPECIALIZE_TYPE_TRAITS_END()
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

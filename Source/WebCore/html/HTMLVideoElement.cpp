@@ -29,8 +29,10 @@
 #if ENABLE(VIDEO)
 
 #include "CSSPropertyNames.h"
+#include "CameraMovedEvent.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
+#include "ContainerNodeInlines.h"
 #include "Document.h"
 #include "DocumentPage.h"
 #include "DocumentQuirks.h"
@@ -38,6 +40,7 @@
 #include "ElementInlines.h"
 #include "EventNames.h"
 #include "FrameDestructionObserverInlines.h"
+#include "HTMLCanvasElement.h"
 #include "HTMLImageLoader.h"
 #include "HTMLNames.h"
 #include "HTMLParserIdioms.h"
@@ -54,6 +57,8 @@
 #include "Performance.h"
 #include "PictureInPictureSupport.h"
 #include "RenderImage.h"
+#include "RenderLayer.h"
+#include "RenderLayerBacking.h"
 #include "RenderLayerCompositor.h"
 #include "RenderObjectDocument.h"
 #include "RenderVideoInlines.h"
@@ -150,7 +155,7 @@ void HTMLVideoElement::didAttachRenderers()
         m_imageLoader->updateFromElement();
         resumePosterLoadIfAlreadyVisible();
         if (CheckedPtr renderer = this->renderer())
-            protect(renderer->imageResource())->setCachedImage(protect(m_imageLoader->image()));
+            renderer->setImage(m_imageLoader->styleImage());
     }
 }
 
@@ -239,8 +244,8 @@ void HTMLVideoElement::attributeChanged(const QualifiedName& name, const AtomStr
             if (m_imageLoader && m_imageLoader->isDeferred() && posterImageURL().isEmpty())
                 m_imageLoader->updateFromElementIgnoringPreviousError();
             if (CheckedPtr renderer = this->renderer()) {
-                protect(renderer->imageResource())->clearCachedImage();
-                renderer->updateFromElement();
+                renderer->setImage(nullptr);
+                renderer->videoElementChanged();
             }
         }
     } else {
@@ -251,8 +256,15 @@ void HTMLVideoElement::attributeChanged(const QualifiedName& name, const AtomStr
             scheduleEvent(eventNames().webkitprojectionchangedEvent);
         }
 
-        if ((name == fieldofviewAttr || name == yawAttr || name == pitchAttr) && document().settings().spatialVideoRenderingEnabled())
+        if ((name == fieldofviewAttr || name == yawAttr || name == pitchAttr) && document().settings().spatialVideoRenderingEnabled()) {
+            if (name == yawAttr)
+                m_cameraYaw = std::nullopt;
+            else if (name == pitchAttr)
+                m_cameraPitch = std::nullopt;
+            else
+                m_cameraFieldOfView = std::nullopt;
             scheduleEvent(eventNames().webkitcameraviewchangedEvent);
+        }
 
 #if PLATFORM(IOS_FAMILY) && ENABLE(WIRELESS_PLAYBACK_TARGET)
         if (name == webkitairplayAttr)
@@ -270,7 +282,27 @@ void HTMLVideoElement::spatialCameraDidMove(double yaw, double pitch, double fie
     m_cameraPitch = pitch;
     m_cameraFieldOfView = fieldOfView;
 
-    scheduleEvent(eventNames().webkitcameramovedEvent);
+    scheduleEvent(CameraMovedEvent::create(eventNames().cameramovedEvent, yaw, pitch, fieldOfView));
+
+    if (RefPtr page = document().page())
+        page->chrome().client().videoSpatialCameraChanged(*this, yaw, pitch, fieldOfView);
+}
+
+// The renderer adopts a scripted value on its next frame and reports back what it used, so these
+// store without clamping and the bounds stay in one place.
+void HTMLVideoElement::setYaw(double yaw)
+{
+    m_cameraYaw = yaw;
+}
+
+void HTMLVideoElement::setPitch(double pitch)
+{
+    m_cameraPitch = pitch;
+}
+
+void HTMLVideoElement::setFieldOfView(double fieldOfView)
+{
+    m_cameraFieldOfView = fieldOfView;
 }
 
 enum class DeclaredProjection : uint8_t { Auto, Rectilinear, Projection };
@@ -306,6 +338,45 @@ static bool isRenderedProjectionKind(VideoProjectionMetadataKind kind)
     }
     ASSERT_NOT_REACHED();
     return false;
+}
+
+void HTMLVideoElement::projectionFrameDidRender(HTMLCanvasElement& canvas)
+{
+    std::optional<PlatformLayerIdentifier> layerID;
+    if (CheckedPtr box = dynamicDowncast<RenderBoxModelObject>(canvas.renderer()); box && box->hasLayer()) {
+        if (auto* backing = box->layer()->backing()) {
+            if (RefPtr graphicsLayer = backing->graphicsLayer())
+                layerID = graphicsLayer->contentsLayerIDForCanvas();
+        }
+    }
+
+    if (layerID == m_projectionLayerID)
+        return;
+
+    m_projectionLayerID = layerID;
+    ALWAYS_LOG(LOGIDENTIFIER, "projection layer: ", layerID ? layerID->object().toUInt64() : 0);
+
+    if (RefPtr page = document().page())
+        page->chrome().client().videoProjectionLayerChanged(*this, layerID, false);
+}
+
+void HTMLVideoElement::projectionRendererDidStop()
+{
+    if (!m_projectionLayerID)
+        return;
+
+    m_projectionLayerID = std::nullopt;
+    if (RefPtr page = document().page())
+        page->chrome().client().videoProjectionLayerChanged(*this, std::nullopt, true);
+}
+
+void HTMLVideoElement::setProjectionViewportSize(const FloatSize& size)
+{
+    if (m_projectionViewportSize == size)
+        return;
+
+    ALWAYS_LOG(LOGIDENTIFIER, size);
+    m_projectionViewportSize = size;
 }
 
 bool HTMLVideoElement::hasSpatialVideoProjection() const
@@ -495,7 +566,7 @@ void HTMLVideoElement::mediaPlayerFirstVideoFrameAvailable()
         player->prepareForRendering();
 
     if (CheckedPtr renderer = this->renderer()) {
-        renderer->updateFromElement();
+        renderer->videoElementChanged();
         protect(document())->didPaintImage(*this, nullptr, renderer->videoBox());
     }
 }

@@ -85,7 +85,7 @@ void CryptoAlgorithmRSA_PSS::generateKey(const CryptoAlgorithmParameters& parame
 {
     const auto& rsaParameters = downcast<CryptoAlgorithmRsaHashedKeyGenParams>(parameters);
 
-    if (usages & (CryptoKeyUsageDecrypt | CryptoKeyUsageEncrypt | CryptoKeyUsageDeriveKey | CryptoKeyUsageDeriveBits | CryptoKeyUsageWrapKey | CryptoKeyUsageUnwrapKey)) {
+    if (usages & ~(CryptoKeyUsageSign | CryptoKeyUsageVerify)) {
         exceptionCallback(ExceptionCode::SyntaxError);
         return;
     }
@@ -179,12 +179,12 @@ void CryptoAlgorithmRSA_PSS::importKey(CryptoKeyFormat format, KeyData&& data, c
     callback(*result);
 }
 
-void CryptoAlgorithmRSA_PSS::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& key, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
+void CryptoAlgorithmRSA_PSS::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& keyMoveIn, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
 {
     using namespace CryptoAlgorithmRSA_PSSInternal;
-    const auto& rsaKey = downcast<CryptoKeyRSA>(key.get());
+    const Ref rsaKey = downcast<CryptoKeyRSA>(WTF::move(keyMoveIn));
 
-    if (!rsaKey.keySizeInBits()) {
+    if (!rsaKey->keySizeInBits()) {
         exceptionCallback(ExceptionCode::OperationError);
         return;
     }
@@ -192,8 +192,8 @@ void CryptoAlgorithmRSA_PSS::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& 
     KeyData result;
     switch (format) {
     case CryptoKeyFormat::Jwk: {
-        JsonWebKey jwk = rsaKey.exportJwk();
-        switch (rsaKey.hashAlgorithmIdentifier()) {
+        JsonWebKey jwk = rsaKey->exportJwk();
+        switch (rsaKey->hashAlgorithmIdentifier()) {
         case CryptoAlgorithmIdentifier::SHA_1:
             jwk.alg = String(ALG1);
             break;
@@ -216,7 +216,7 @@ void CryptoAlgorithmRSA_PSS::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& 
         break;
     }
     case CryptoKeyFormat::Spki: {
-        auto spki = rsaKey.exportSpki();
+        auto spki = rsaKey->exportSpki();
         if (spki.hasException()) {
             exceptionCallback(spki.releaseException().code());
             return;
@@ -225,7 +225,7 @@ void CryptoAlgorithmRSA_PSS::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& 
         break;
     }
     case CryptoKeyFormat::Pkcs8: {
-        auto pkcs8 = rsaKey.exportPkcs8();
+        auto pkcs8 = rsaKey->exportPkcs8();
         if (pkcs8.hasException()) {
             exceptionCallback(pkcs8.releaseException().code());
             return;

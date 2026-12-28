@@ -165,8 +165,8 @@ CaptionUserPreferencesMediaAF::CaptionUserPreferencesMediaAF(PageGroup& group)
 CaptionUserPreferencesMediaAF::~CaptionUserPreferencesMediaAF()
 {
     if (m_observer) {
-        if (kMAXCaptionAppearanceSettingsChangedNotification)
-            CFNotificationCenterRemoveObserver(CFNotificationCenterGetLocalCenterSingleton(), m_observer.get(), RetainPtr { kMAXCaptionAppearanceSettingsChangedNotification }.get(), 0);
+        if (kMACaptionAppearanceSettingsChangedNotification)
+            CFNotificationCenterRemoveObserver(CFNotificationCenterGetLocalCenterSingleton(), m_observer.get(), RetainPtr { kMACaptionAppearanceSettingsChangedNotification }.get(), 0);
         if (kMAAudibleMediaSettingsChangedNotification)
             CFNotificationCenterRemoveObserver(CFNotificationCenterGetLocalCenterSingleton(), m_observer.get(), RetainPtr { kMAAudibleMediaSettingsChangedNotification }.get(), 0);
     }
@@ -289,7 +289,7 @@ void CaptionUserPreferencesMediaAF::setInterestedInCaptionPreferenceChanges()
     if (!MediaAccessibilityLibrary())
         return;
 
-    if (!kMAXCaptionAppearanceSettingsChangedNotification && !canLoad_MediaAccessibility_kMAAudibleMediaSettingsChangedNotification())
+    if (!kMACaptionAppearanceSettingsChangedNotification && !canLoad_MediaAccessibility_kMAAudibleMediaSettingsChangedNotification())
         return;
 
     m_listeningForPreferenceChanges = true;
@@ -298,8 +298,8 @@ void CaptionUserPreferencesMediaAF::setInterestedInCaptionPreferenceChanges()
     if (!m_observer)
         lazyInitialize(m_observer, createWeakObserver(this));
     auto suspensionBehavior = static_cast<CFNotificationSuspensionBehavior>(CFNotificationSuspensionBehaviorCoalesce | _CFNotificationObserverIsObjC);
-    if (kMAXCaptionAppearanceSettingsChangedNotification)
-        CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenterSingleton(), m_observer.get(), userCaptionPreferencesChangedNotificationCallback, RetainPtr { kMAXCaptionAppearanceSettingsChangedNotification }.get(), 0, suspensionBehavior);
+    if (kMACaptionAppearanceSettingsChangedNotification)
+        CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenterSingleton(), m_observer.get(), userCaptionPreferencesChangedNotificationCallback, RetainPtr { kMACaptionAppearanceSettingsChangedNotification }.get(), 0, suspensionBehavior);
 
     if (canLoad_MediaAccessibility_kMAAudibleMediaSettingsChangedNotification())
         CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenterSingleton(), m_observer.get(), userCaptionPreferencesChangedNotificationCallback, RetainPtr { kMAAudibleMediaSettingsChangedNotification }.get(), 0, suspensionBehavior);
@@ -769,7 +769,7 @@ static String addTrackKindDisplayNameIfNeeded(const TrackBase& track, const Stri
     return text;
 }
 
-static String trackDisplayName(const TrackBase& track, const Vector<String>& preferredLanguages)
+static String trackDisplayName(const TrackBase& track, const Vector<RefPtr<StringImpl>>& preferredLanguages)
 {
     if (&track == &TextTrack::captionMenuOffItemSingleton())
         return textTrackOffMenuItemText();
@@ -783,13 +783,13 @@ static String trackDisplayName(const TrackBase& track, const Vector<String>& pre
     String label = track.label().string().trim(isASCIIWhitespace);
     String trackLanguageIdentifier = track.validBCP47Language();
 
-    auto defaultLanguage = !preferredLanguages.isEmpty() ? preferredLanguages[0] : emptyString(); // This matches `defaultLanguage`.
+    String defaultLanguage = !preferredLanguages.isEmpty() ? String { preferredLanguages[0].get() } : emptyString(); // This matches `defaultLanguage`.
     RetainPtr currentLocale = adoptCF(CFLocaleCreate(kCFAllocatorDefault, defaultLanguage.createCFString().get()));
     RetainPtr localeIdentifier = adoptCF(CFLocaleCreateCanonicalLocaleIdentifierFromString(kCFAllocatorDefault, trackLanguageIdentifier.createCFString().get()));
     String languageDisplayName = adoptCF(CFLocaleCopyDisplayNameForPropertyValue(currentLocale.get(), kCFLocaleLanguageCode, localeIdentifier.get())).get();
 
     bool exactMatch;
-    bool matchesDefaultLanguage = !indexOfBestMatchingLanguageInList(trackLanguageIdentifier, { defaultLanguage }, exactMatch);
+    bool matchesDefaultLanguage = !indexOfBestMatchingLanguageInList(trackLanguageIdentifier.impl(), { defaultLanguage.impl() }, exactMatch);
 
     // Only add the language if the track isn't for the default language or the track's label doesn't already contain the language.
     if (!label.isEmpty() && (matchesDefaultLanguage || (!languageDisplayName.isEmpty() && label.contains(languageDisplayName))))
@@ -837,7 +837,7 @@ Vector<Ref<AudioTrack>> CaptionUserPreferencesMediaAF::sortedTrackListForMenu(Au
 
     for (unsigned i = 0, length = trackList->length(); i < length; ++i) {
         Ref track = trackList->item(i);
-        String language = displayNameForLanguageLocale(track->validBCP47Language());
+        String language = displayNameForLanguageLocale(track->validBCP47Language().impl());
         tracksForMenu.append(WTF::move(track));
     }
 
@@ -871,7 +871,7 @@ Vector<Ref<TextTrack>> CaptionUserPreferencesMediaAF::sortedTrackListForMenu(Tex
         if (!kinds.contains(track->kind()))
             continue;
 
-        String language = displayNameForLanguageLocale(track->validBCP47Language());
+        String language = displayNameForLanguageLocale(track->validBCP47Language().impl());
 
         if (displayMode == CaptionDisplayMode::Manual) {
             LOG_WITH_STREAM(Media, stream << "CaptionUserPreferencesMediaAF::sortedTrackListForMenu - adding '"_s << track->kindKeyword().string() << "' track with language '"_s << language << "' because selection mode is 'manual'"_s);
@@ -935,7 +935,7 @@ Vector<Ref<TextTrack>> CaptionUserPreferencesMediaAF::sortedTrackListForMenu(Tex
         // Now that we have filtered for the user's accessibility/translation preference, add  all tracks with a unique language without regard to track type.
         for (unsigned i = 0, length = trackList->length(); i < length; ++i) {
             Ref track = *trackList->item(i);
-            String language = displayNameForLanguageLocale(track->language());
+            String language = displayNameForLanguageLocale(track->language().impl());
 
             if (tracksForMenu.contains(track.ptr()))
                 continue;
@@ -974,9 +974,9 @@ Vector<Ref<TextTrack>> CaptionUserPreferencesMediaAF::sortedTrackListForMenu(Tex
 
     auto textTrackDatas = tracksForMenu.map([preferredLanguages = userPreferredLanguages(ShouldMinimizeLanguages::No)](auto& track) {
         bool exactMatch = false;
-        auto userLanguageIndex = indexOfBestMatchingLanguageInList(track->validBCP47Language(), preferredLanguages, exactMatch);
+        auto userLanguageIndex = indexOfBestMatchingLanguageInList(track->validBCP47Language().impl(), preferredLanguages, exactMatch);
         auto displayName = trackDisplayName(track, preferredLanguages);
-        auto languageDisplayName = displayNameForLanguageLocale(languageIdentifier(track->validBCP47Language()));
+        String languageDisplayName = displayNameForLanguageLocale(languageIdentifier(track->validBCP47Language()).impl());
         auto isMainContent = track->isMainProgramContent();
         auto isCC = track->isClosedCaptions();
         auto uniqueId = track->uniqueId();

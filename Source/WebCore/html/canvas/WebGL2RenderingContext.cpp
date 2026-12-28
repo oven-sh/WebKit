@@ -45,7 +45,6 @@
 #include "EXTTextureFilterAnisotropic.h"
 #include "EXTTextureMirrorClampToEdge.h"
 #include "EXTTextureNorm16.h"
-#include "EventLoop.h"
 #include "HTMLCanvasElement.h"
 #include "HTMLImageElement.h"
 #include "HTMLVideoElement.h"
@@ -1853,7 +1852,7 @@ void WebGL2RenderingContext::endQuery(ScriptExecutionContext& scriptExecutionCon
     protect(graphicsContextGL())->endQuery(target);
 
     // A query's result must not be made available until control has returned to the user agent's main loop.
-    protect(scriptExecutionContext.eventLoop())->queueMicrotask(scriptExecutionContext.vm(), [query = m_activeQueries[*activeQueryKey].releaseNonNull()] {
+    scriptExecutionContext.queueMicrotask([query = m_activeQueries[*activeQueryKey].releaseNonNull()] {
         query->makeResultAvailable();
     });
 }
@@ -2623,7 +2622,7 @@ void WebGL2RenderingContext::deleteVertexArray(WebGLVertexArrayObject* arrayObje
     if (!arrayObject->isDefaultObject() && arrayObject == m_boundVertexArrayObject) {
         // The default VAO was removed in OpenGL 3.3 but not from WebGL 2; bind the default for WebGL to use.
         protect(graphicsContextGL())->bindVertexArray(m_defaultVertexArrayObject->object());
-        setBoundVertexArrayObject(locker, m_defaultVertexArrayObject.get());
+        setBoundVertexArrayObject(locker, protect(m_defaultVertexArrayObject).get());
     }
 
     arrayObject->deleteObject(locker, protect(graphicsContextGL()));
@@ -2651,7 +2650,7 @@ void WebGL2RenderingContext::bindVertexArray(WebGLVertexArrayObject* arrayObject
         setBoundVertexArrayObject(locker, arrayObject);
     } else {
         protect(graphicsContextGL())->bindVertexArray(m_defaultVertexArrayObject->object());
-        setBoundVertexArrayObject(locker, m_defaultVertexArrayObject.get());
+        setBoundVertexArrayObject(locker, protect(m_defaultVertexArrayObject).get());
     }
 }
 

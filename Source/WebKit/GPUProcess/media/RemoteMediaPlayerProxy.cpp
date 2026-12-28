@@ -74,7 +74,7 @@
 #include <WebCore/VideoFrameCV.h>
 #endif
 
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
 #include "VideoReceiverEndpointManager.h"
 #endif
 
@@ -547,7 +547,7 @@ LayoutRect RemoteMediaPlayerProxy::mediaPlayerContentBoxRect() const
     return m_playerContentBoxRect;
 }
 
-const Vector<WebCore::ContentType>& RemoteMediaPlayerProxy::mediaContentTypesRequiringHardwareSupport() const
+const Vector<WebCore::MIMEType>& RemoteMediaPlayerProxy::mediaContentTypesRequiringHardwareSupport() const
 {
     return m_typesRequiringHardwareSupport;
 }
@@ -638,7 +638,7 @@ void RemoteMediaPlayerProxy::addRemoteAudioTrackProxy(WebCore::AudioTrackPrivate
     for (auto& audioTrack : borrow(m_audioTracks).get()) {
         if (audioTrack.get() == track)
             return;
-        if (audioTrack->id() == track.id()) {
+        if (protect(audioTrack)->id() == track.id()) {
             audioTrack = RemoteAudioTrackProxy::create(*manager->gpuConnectionToWebProcess(), track, m_id);
             return;
         }
@@ -671,7 +671,7 @@ void RemoteMediaPlayerProxy::addRemoteVideoTrackProxy(WebCore::VideoTrackPrivate
     for (auto& videoTrack : borrow(m_videoTracks).get()) {
         if (videoTrack.get() == track)
             return;
-        if (videoTrack->id() == track.id()) {
+        if (protect(videoTrack)->id() == track.id()) {
             videoTrack = RemoteVideoTrackProxy::create(*manager->gpuConnectionToWebProcess(), track, m_id);
             return;
         }
@@ -704,7 +704,7 @@ void RemoteMediaPlayerProxy::addRemoteTextTrackProxy(WebCore::InbandTextTrackPri
     for (auto& textTrack : borrow(m_textTracks).get()) {
         if (textTrack.get() == track)
             return;
-        if (textTrack->id() == track.id()) {
+        if (protect(textTrack)->id() == track.id()) {
             textTrack = RemoteTextTrackProxy::create(*manager->gpuConnectionToWebProcess(), track, m_id);
             return;
         }
@@ -801,8 +801,9 @@ void RemoteMediaPlayerProxy::mediaPlayerKeyNeeded(const SharedBuffer& message)
 #endif
 
 #if ENABLE(ENCRYPTED_MEDIA)
-void RemoteMediaPlayerProxy::mediaPlayerInitializationDataEncountered(const String& initDataType, RefPtr<ArrayBuffer>&& initData)
+void RemoteMediaPlayerProxy::mediaPlayerInitializationDataEncountered(const String& initDataType, RefPtr<ArrayBuffer>&& initDataMoveIn)
 {
+    const RefPtr initData = WTF::move(initDataMoveIn);
     protect(m_webProcessConnection)->send(Messages::MediaPlayerPrivateRemote::InitializationDataEncountered(initDataType, initData->mutableSpan()), m_id);
 }
 
@@ -936,7 +937,7 @@ bool RemoteMediaPlayerProxy::mediaPlayerShouldCheckHardwareSupport() const
 
 WebCore::PlatformVideoTarget RemoteMediaPlayerProxy::mediaPlayerVideoTarget() const
 {
-#if ENABLE(LINEAR_MEDIA_PLAYER)
+#if ENABLE(VIDEO_TARGET)
     if (m_manager) {
         if (RefPtr gpuConnectionToWebProcess = m_manager->gpuConnectionToWebProcess())
             return gpuConnectionToWebProcess->videoReceiverEndpointManager().takeVideoTargetForMediaElementIdentifier(m_clientIdentifier, m_id);
@@ -967,9 +968,9 @@ void RemoteMediaPlayerProxy::currentTimeChanged(const MediaTime& mediaTime)
     protect(m_webProcessConnection)->send(Messages::MediaPlayerPrivateRemote::CurrentTimeChanged(timeUpdateData(*m_player, mediaTime)), m_id);
 }
 
-void RemoteMediaPlayerProxy::videoFrameForCurrentTimeIfChanged(RemoteVideoFrameReference reference, CompletionHandler<void(std::optional<RemoteVideoFrameProxy::Properties>&&, bool)>&& completionHandler)
+void RemoteMediaPlayerProxy::videoFrameForCurrentTimeIfChanged(RemoteVideoFrameReference reference, CompletionHandler<void(std::optional<RemoteVideoFrameProxyProperties>&&, bool)>&& completionHandler)
 {
-    std::optional<RemoteVideoFrameProxy::Properties> result;
+    std::optional<RemoteVideoFrameProxyProperties> result;
     bool changed = false;
     RefPtr<WebCore::VideoFrame> videoFrame;
     if (m_player)
@@ -978,7 +979,7 @@ void RemoteMediaPlayerProxy::videoFrameForCurrentTimeIfChanged(RemoteVideoFrameR
         m_videoFrameForCurrentTime = videoFrame;
         changed = true;
         if (videoFrame) {
-            result = RemoteVideoFrameProxy::properties(*videoFrame);
+            result = remoteVideoFrameProxyProperties(*videoFrame);
             protect(m_videoFrameObjectHeap)->add(reference, videoFrame.releaseNonNull());
         }
     }

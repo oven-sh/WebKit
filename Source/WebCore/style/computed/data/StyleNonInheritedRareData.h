@@ -56,6 +56,7 @@
 #include <WebCore/StylePageSize.h>
 #include <WebCore/StylePerspective.h>
 #include <WebCore/StylePerspectiveOrigin.h>
+#include <WebCore/StylePortalStage.h>
 #include <WebCore/StylePortalTransform.h>
 #include <WebCore/StylePositionAnchor.h>
 #include <WebCore/StylePositionArea.h>
@@ -94,6 +95,7 @@
 
 #if ENABLE(SPATIAL_PORTAL)
 #include <WebCore/StyleEnvironmentMap.h>
+#include <WebCore/StyleInset.h>
 #endif
 
 namespace WebCore::Style {
@@ -176,7 +178,10 @@ public:
     PerspectiveOrigin perspectiveOrigin;
     PortalTransform portalTransform;
 #if ENABLE(SPATIAL_PORTAL)
+    PortalStage portalStage;
     EnvironmentMap environmentMap;
+    InsetEdge insetFront;
+    InsetEdge insetBack;
 #endif
 
     Style::ContainerType containerType;
@@ -241,6 +246,9 @@ public:
 
     PREFERRED_TYPE(TransformStyle3D) unsigned transformStyle3D : 2;
     PREFERRED_TYPE(bool) unsigned transformStyleForcedToFlat : 1; // The used value for transform-style is forced to flat by a grouping property.
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+    PREFERRED_TYPE(bool) unsigned prefersSpatialSceneLayer : 1;
+#endif
     PREFERRED_TYPE(BackfaceVisibility) unsigned backfaceVisibility : 1;
 
     PREFERRED_TYPE(BlendMode) unsigned blendMode: 5;
@@ -269,7 +277,10 @@ public:
     PREFERRED_TYPE(AppleVisualEffect) unsigned appleVisualEffect : 5;
 #endif
     PREFERRED_TYPE(FieldSizing) unsigned fieldSizing : 1;
+    PREFERRED_TYPE(ViewTransitionScope) unsigned viewTransitionScope : 1;
     PREFERRED_TYPE(bool) unsigned nativeAppearanceDisabled : 1;
+
+    PREFERRED_TYPE(DisplayVisibility) unsigned displayVisibility : 1;
 
     PREFERRED_TYPE(PositionTryOrder) unsigned positionTryOrder : 3;
     PREFERRED_TYPE(PositionVisibility) unsigned positionVisibility : 5;
