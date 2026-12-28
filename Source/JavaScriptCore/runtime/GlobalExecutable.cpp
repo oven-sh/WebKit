@@ -91,7 +91,7 @@ bool GlobalExecutable::canReleaseLinkedCodeNow(VM& vm)
         return false;
 #if ENABLE(JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull()) {
-        if (worklist->compilationState(vm, JITCompilationKey(codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown)
+        if (worklist->compilationState(vm, JITCompilationKey(codeBlock->keyOfBaselinePlan(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown)
             return false;
     }
 #else

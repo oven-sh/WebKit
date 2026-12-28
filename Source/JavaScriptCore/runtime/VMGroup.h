@@ -172,6 +172,8 @@ public:
     // Each has stopped all threads.
     unsigned numberOfCollections() const { return m_numberOfCollections.load(); }
     static VM* exchangeCurrentVM(VM*);
+    // On a compiler thread, this is what the vm() of a cell gives.
+    static VM*& vmOfCurrentPlan();
     // No cell will be on this thread's stack beyond the address. With glibc, all its thread-local variables are there.
     static void setOriginOfCurrentStack(void*);
 

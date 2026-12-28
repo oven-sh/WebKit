@@ -169,7 +169,7 @@ MacroAssemblerCodeRef<JSEntryPtrTag> unlinkedCall()
 CodePtr<JITThunkPtrTag> arityFixup()
 {
 #if ENABLE(JIT)
-    if (usesJITForJavaScript())
+    if (mayCompileJavaScript())
         return CodePtr<JITThunkPtrTag>::fromTaggedPtr(g_jscConfig.arityFixupThunk);
 #endif
     return nullptr;

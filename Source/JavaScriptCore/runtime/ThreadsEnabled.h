@@ -85,7 +85,19 @@ ALWAYS_INLINE auto callWithCopyForThreads(Function function, Arguments... argume
     } \
     static ALWAYS_INLINE JSC::EncodedJSValue name##Body parameters
 
-// Whether JavaScript is entered through generated thunks. They have the address of one VM in them.
+// See docs/ThreadsJIT.md.
+ALWAYS_INLINE bool threadsUseJIT()
+{
+    return threadsEnabled() && Options::useJSThreadsJIT() && Options::useJIT();
+}
+
+// Whether there can be plans and code of the Baseline JIT, the DFG and the FTL.
+ALWAYS_INLINE bool mayCompileJavaScript()
+{
+    return Options::useJIT() && (!threadsEnabled() || Options::useJSThreadsJIT());
+}
+
+// Whether executables are entered through generated thunks. They have the address of one VM in them.
 ALWAYS_INLINE bool usesJITForJavaScript()
 {
     return Options::useJIT() && !threadsEnabled();
@@ -94,7 +106,7 @@ ALWAYS_INLINE bool usesJITForJavaScript()
 // Whether bytecode is made and linked for the handlers of LowLevelInterpreterAOT.asm, from which no JIT takes over.
 ALWAYS_INLINE bool bytecodeStaysInInterpreter()
 {
-    return Options::runsCompiledImage() || threadsEnabled();
+    return Options::runsCompiledImage() || (threadsEnabled() && !threadsUseJIT());
 }
 
 JS_EXPORT_PRIVATE JSC_THREADS_CALL PURE_FUNCTION VM& vmOfCurrentThreadSlow(VM&);

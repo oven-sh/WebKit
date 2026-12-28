@@ -989,11 +989,17 @@ void Options::notifyOptionsChanged()
 #endif
     if (Options::useJSThreads()) {
         Options::useLLInt() = true;
-        Options::useBaselineJIT() = false;
-        Options::useDFGJIT() = false;
-        Options::useFTLJIT() = false;
+        if (Options::runsCompiledImage())
+            Options::useJSThreadsJIT() = false;
+        if (!Options::useJSThreadsJIT()) {
+            Options::useBaselineJIT() = false;
+            Options::useDFGJIT() = false;
+            Options::useFTLJIT() = false;
+        }
         Options::usePollingTraps() = true;
         Options::useGlobalGC() = false;
+        // The code names its VM, and an UnlinkedCodeBlock is shared.
+        Options::useBaselineJITCodeSharing() = false;
         // An ArrayStorage is only read under its lock, and threads take turns at filling its holes.
         Options::keepDenseArraysDense() = true;
         // A function keeps the code that it is first given, so no thread's call has to be unlinked by another.

@@ -109,6 +109,8 @@ public:
         return codeBlockForConstruct();
     }
 
+    // With threads, these two give what vm() runs, and codeBlockFor() gives what every VM can be called with.
+    FunctionCodeBlock* installedCodeBlockFor(CodeSpecializationKind);
     FunctionCodeBlock* baselineCodeBlockFor(CodeSpecializationKind);
         
     FunctionCodeBlock* profiledCodeBlockFor(CodeSpecializationKind kind)

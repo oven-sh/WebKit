@@ -2191,6 +2191,8 @@ CodeBlock* Interpreter::prepareForCachedCall(CachedCall& cachedCall, JSFunction*
     RETURN_IF_EXCEPTION(throwScope, { });
 
     ASSERT(newCodeBlock);
+    if (threadsUseJIT()) [[unlikely]]
+        newCodeBlock = newCodeBlock->ensureVersionFor(vm, function->scope());
 
     cachedCall.m_addressForCall = newCodeBlock->jitCode()->addressForCall();
     newCodeBlock->linkIncomingCall(nullptr, &cachedCall);
@@ -2208,6 +2210,8 @@ CodeBlock* Interpreter::prepareForMicrotaskCall(MicrotaskCall& microtaskCall, JS
     RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(throwScope, { });
 
     ASSERT(newCodeBlock);
+    if (threadsUseJIT()) [[unlikely]]
+        newCodeBlock = newCodeBlock->ensureVersionFor(vm, function->scope());
 
     microtaskCall.m_addressForCall = newCodeBlock->jitCode()->addressForCall();
     newCodeBlock->linkIncomingCall(nullptr, &microtaskCall);

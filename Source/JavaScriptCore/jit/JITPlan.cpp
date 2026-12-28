@@ -36,6 +36,7 @@
 #include "JSCellInlines.h"
 #include "ProfilerSupport.h"
 #include "ThreadsEnabled.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include <wtf/CompilationThread.h>
 #include <wtf/StringPrintStream.h>
@@ -57,8 +58,10 @@ JITPlan::JITPlan(JITCompilationMode mode, CodeBlock* codeBlock)
     , m_signpostMessage(signpostMessage())
 {
     ASSERT(!isCompilationThread());
-    // Neither JIT code nor some of the operations that it calls take the locks of threads.
-    RELEASE_ASSERT(!threadsEnabled());
+    if (threadsEnabled()) [[unlikely]] {
+        RELEASE_ASSERT(threadsUseJIT() && codeBlock->isRunBy(*m_vm));
+        m_vm->prepareForJITWithThreads();
+    }
     // Every plan is created on the mutator; the block it will read on a compiler thread is completed here at the latest.
     codeBlock->baselineAlternative()->prepareLazyStateForConcurrentCompilation();
     m_vm->changeNumberOfActiveJITPlans(1);
@@ -121,7 +124,7 @@ JITCompilationKey JITPlan::key()
 {
     JSCell* codeBlock;
     if (m_mode == JITCompilationMode::Baseline)
-        codeBlock = m_codeBlock->unlinkedCodeBlock();
+        codeBlock = m_codeBlock->keyOfBaselinePlan();
     else
         codeBlock = m_codeBlock->baselineAlternative();
     return JITCompilationKey(codeBlock, m_mode);
@@ -267,6 +270,7 @@ void JITPlan::endSignpostImpl(JITPlan::SignpostDetail detail)
 void JITPlan::compileInThread(JITWorkerSlot* workerSlot)
 {
     SetForScope workerSlotScope(m_workerSlot, workerSlot);
+    SetForScope vmScope(VMGroup::vmOfCurrentPlan(), m_vm);
 
     MonotonicTime before;
     UTF8CString codeBlockName;

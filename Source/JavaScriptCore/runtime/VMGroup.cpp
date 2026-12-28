@@ -53,6 +53,7 @@ static constexpr size_t fixedCostOfHeapInMarkedBytes = 32 * KB;
 
 static constinit thread_local VM* s_currentVM;
 static constinit thread_local VM* s_rootOfCurrentVM;
+static constinit thread_local VM* s_vmOfCurrentPlan;
 static constinit thread_local void* s_originOfStack;
 
 // The group whose other threads this one has stopped.
@@ -82,12 +83,19 @@ void VMGroup::setOriginOfCurrentStack(void* origin)
     s_originOfStack = origin;
 }
 
+VM*& VMGroup::vmOfCurrentPlan()
+{
+    return s_vmOfCurrentPlan;
+}
+
 static ALWAYS_INLINE VM& currentVMInGroupOf(VM& vm)
 {
     VM* current = s_currentVM;
     // The root is the usual argument, and its thread keeps writing next to its group().
     if (s_rootOfCurrentVM == &vm) [[likely]]
         return *current;
+    if (!current)
+        current = s_vmOfCurrentPlan;
     return current && (current == &vm || current->group() == vm.group()) ? *current : vm;
 }
 

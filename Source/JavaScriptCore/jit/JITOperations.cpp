@@ -88,6 +88,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "RepatchInlines.h"
 #include "ShadowChicken.h"
 #include "SuperSampler.h"
+#include "ThreadCarrier.h"
 #include "ThunkGenerators.h"
 #include "TypeProfilerLog.h"
 #include "VMEntryScopeInlines.h"
@@ -3058,6 +3059,7 @@ JSC_DEFINE_JIT_OPERATION(operationHandleTraps, UnusedPtr, (JSGlobalObject* globa
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     ASSERT(vm.traps().needHandling(VMTraps::AsyncEvents));
+    ThreadCarrier::preemptIfRequested(vm);
     vm.traps().handleTraps(VMTraps::AsyncEvents);
     OPERATION_RETURN(scope, nullptr);
 }

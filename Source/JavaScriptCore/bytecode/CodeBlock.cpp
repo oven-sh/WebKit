@@ -418,6 +418,8 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
     ASSERT(vm.heap.isDeferred());
     if (threadsEnabled()) [[unlikely]] {
         createRareDataIfNecessary();
+        if (threadsUseJIT())
+            llintExecuteCounter().setNewThreshold(unlinkedCodeBlock->thresholdForJIT(Options::thresholdForJITAfterWarmUp()));
         if (unlinkedCodeBlock->wasCompiledWithDebuggingOpcodes())
             vm.ensureShadowChicken();
     }
@@ -1026,16 +1028,49 @@ CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
         m_rareData->m_copiesOfThreads.set(vm, this, larger);
         copies = larger;
     }
+    publicationFence();
     copies->setIndex(vm, index, copy);
     return copy;
+}
+
+CodeBlock* CodeBlock::versionFor(VM& vm)
+{
+    ASSERT(threadsEnabled() && (isRunBy(vm) || !originalOfCopy()));
+    CodeBlock* own = isRunBy(vm) ? baselineAlternative() : copyForThread(vm.groupMember()->index());
+    if (!own)
+        return nullptr;
+    CodeBlock* optimized = own->m_rareData->m_optimizedReplacement.get();
+    return optimized ? optimized : own;
+}
+
+CodeBlock* CodeBlock::ensureVersionFor(VM& vm, JSScope* scope)
+{
+    CodeBlock* version = versionFor(vm);
+    return version ? version : createCopyForThread(vm, scope);
+}
+
+void CodeBlock::installForThread()
+{
+    RELEASE_ASSERT(JITCode::isExecutableScript(jitType()));
+    dataLogLnIf(Options::verboseOSR(), "Installing ", *this);
+    CodeBlock* baseline = baselineAlternative();
+    CodeBlock* previous = baseline->replacement();
+    m_isJettisoned = false;
+    publicationFence();
+    baseline->m_rareData->m_optimizedReplacement.setMayBeNull(vm(), baseline, baseline == this ? nullptr : this);
+    if (Debugger* debugger = globalObject()->debugger()) [[unlikely]]
+        debugger->registerCodeBlock(this);
+    previous->unlinkOrUpgradeIncomingCalls(*m_vm, this);
 }
 
 FunctionExecutable* CodeBlock::materializeFunctionDeclSlow(unsigned index)
 {
     EngineLocker locker { EngineLock::Code };
     if (threadsEnabled()) [[unlikely]] {
-        if (CodeBlock* original = originalOfCopy())
+        if (CodeBlock* original = originalOfCopy()) {
             m_functionDecls[index].set(vm(), this, original->functionDecl(index));
+            m_numberOfUnmaterializedFunctionExecutables--;
+        }
         if (m_functionDecls[index])
             return m_functionDecls[index].get();
     }
@@ -1047,8 +1082,10 @@ FunctionExecutable* CodeBlock::materializeFunctionExprSlow(unsigned index)
 {
     EngineLocker locker { EngineLock::Code };
     if (threadsEnabled()) [[unlikely]] {
-        if (CodeBlock* original = originalOfCopy())
+        if (CodeBlock* original = originalOfCopy()) {
             m_functionExprs[index].set(vm(), this, original->functionExpr(index));
+            m_numberOfUnmaterializedFunctionExecutables--;
+        }
         if (m_functionExprs[index])
             return m_functionExprs[index].get();
     }
@@ -1065,6 +1102,8 @@ FunctionExecutable* CodeBlock::materializeFunctionExprSlow(unsigned index)
 
 void CodeBlock::ensureFunctionExecutablesMaterialized()
 {
+    // The threads that have copies fill in the original's too.
+    EngineLocker locker { EngineLock::Code };
     if (!m_numberOfUnmaterializedFunctionExecutables) [[likely]]
         return;
     for (unsigned i = firstLazilyMaterializedFunctionDecl(); i < m_functionDecls.size(); ++i)
@@ -1657,6 +1696,7 @@ void CodeBlock::visitChildren(Visitor& visitor)
         if (m_rareData) {
             visitor.append(m_rareData->m_copiesOfThreads);
             visitor.append(m_rareData->m_originalOfCopy);
+            visitor.append(m_rareData->m_optimizedReplacement);
         }
 
         stronglyVisitStrongReferences(locker, visitor);
@@ -1804,7 +1844,7 @@ ALWAYS_INLINE bool CodeBlock::shouldJettisonDueToOldAge(const ConcurrentJSLocker
         bool hasCounter = false;
         switch (type) {
         case JITType::InterpreterThunk:
-            currentCount = m_unlinkedCode->llintExecuteCounter().count();
+            currentCount = llintExecuteCounter().count();
             hasCounter = true;
             break;
 #if ENABLE(JIT)
@@ -2464,7 +2504,7 @@ NEVER_INLINE void CodeBlock::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionSc
         case JITType::HostCallThunk:
             return;
         case JITType::InterpreterThunk:
-            count = m_unlinkedCode->llintExecuteCounter().count();
+            count = llintExecuteCounter().count();
             break;
         case JITType::BaselineJIT:
 #if ENABLE(JIT)
@@ -2893,8 +2933,9 @@ void CodeBlock::shrinkToFit(const ConcurrentJSLocker&, ShrinkMode shrinkMode)
 
 void CodeBlock::linkIncomingCall(JSCell* caller, CallLinkInfoBase* incoming)
 {
-    // With threads a function gets other code only when all of its callers do (VM::deleteAllCodeToGenerateItAgain()).
-    if (threadsEnabled()) [[unlikely]]
+    // Without the JIT no code is ever replaced. With it, a call is linked to the code of its own VM.
+    ASSERT(!threadsUseJIT() || !caller || isRunBy(caller->vm()) || vm().heap.currentThreadIsDoingGCWork());
+    if (threadsEnabled() && !threadsUseJIT()) [[unlikely]]
         return;
     if (caller)
         noticeIncomingCall(caller);
@@ -3013,6 +3054,9 @@ void CodeBlock::collectProfiledCallees(Vector<std::pair<JSCell*, CodeSpecializat
 
 CodeBlock* CodeBlock::replacement()
 {
+    if (threadsUseJIT()) [[unlikely]]
+        return versionFor(*m_vm);
+
     const ClassInfo* classInfo = this->classInfo();
 
     if (classInfo == FunctionCodeBlock::info())
@@ -3771,7 +3815,7 @@ bool CodeBlock::keepsValueProfileSamplesInBuckets()
         return true;
     if (jitType() != JITType::InterpreterThunk)
         return false;
-    return m_unlinkedCode->llintExecuteCounter().count() < Options::thresholdForValueProfilePredictions();
+    return llintExecuteCounter().count() < Options::thresholdForValueProfilePredictions();
 }
 
 void CodeBlock::updateAllNonLazyValueProfilePredictionsAndCountLiveness(unsigned& numberOfLiveNonArgumentValueProfiles, unsigned& numberOfSamplesInProfiles, ValueProfileSamples samples)
@@ -4506,21 +4550,21 @@ bool CodeBlock::checkIfJITThresholdReached()
 {
 #if ENABLE(JIT)
     if (JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull()) {
-        if (worklist->isCompiled(*m_vm, JITCompilationKey(m_unlinkedCode.get(), JITCompilationMode::Baseline)))
+        if (worklist->isCompiled(*m_vm, JITCompilationKey(keyOfBaselinePlan(), JITCompilationMode::Baseline)))
             return true;
     }
 #endif
-    return m_unlinkedCode->llintExecuteCounter().checkIfThresholdCrossedAndSet(this, jitType() == JITType::BaselineJIT ? 1 : vm().startupJITDeferralScale());
+    return llintExecuteCounter().checkIfThresholdCrossedAndSet(this, jitType() == JITType::BaselineJIT ? 1 : vm().startupJITDeferralScale());
 }
 
 void CodeBlock::jitSoon()
 {
-    m_unlinkedCode->llintExecuteCounter().setNewThreshold(unlinkedCodeBlock()->thresholdForJIT(Options::thresholdForJITSoon()), this);
+    llintExecuteCounter().setNewThreshold(unlinkedCodeBlock()->thresholdForJIT(Options::thresholdForJITSoon()), this);
 }
 
 void CodeBlock::jitNextInvocation()
 {
-    m_unlinkedCode->llintExecuteCounter().setNewThreshold(0, this);
+    llintExecuteCounter().setNewThreshold(0, this);
 }
 
 CodePtr<JSEntryPtrTag> CodeBlock::addressForCallConcurrently(const ConcurrentJSLocker&, ArityCheckMode arityCheck) const

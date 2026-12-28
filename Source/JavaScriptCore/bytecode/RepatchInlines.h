@@ -269,6 +269,10 @@ ALWAYS_INLINE void* linkFor(VM& vm, JSCell* owner, CallFrame* calleeFrame, CallL
         else
             arity = ArityCheckMode::ArityCheckNotRequired;
         codePtr = functionExecutable->entrypointFor(kind, arity);
+        if (threadsUseJIT()) [[unlikely]] {
+            *codeBlockSlot = codeBlock = codeBlock->ensureVersionFor(vm, scope);
+            codePtr = codeBlock->jitCode()->addressForCall(arity);
+        }
     }
 
     switch (callLinkInfo->mode()) {

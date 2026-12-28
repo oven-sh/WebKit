@@ -82,6 +82,7 @@
 #include "SuperSampler.h"
 #include "SymbolTableInlines.h"
 #include "ThreadCarrier.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include "VMTrapsInlines.h"
 #include <wtf/NeverDestroyed.h>
@@ -430,7 +431,7 @@ static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock, Coun
         // straight through once per call. Its Baseline code is slow to compile and slow on its first runs, so it only pays off
         // after many more calls than a small function needs. A loop back edge reaching the threshold still compiles right away.
         JITWorklist* worklist = JITWorklist::existingGlobalWorklistOrNull();
-        bool isQueued = worklist && worklist->compilationState(vm, JITCompilationKey(codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown;
+        bool isQueued = worklist && worklist->compilationState(vm, JITCompilationKey(codeBlock->keyOfBaselinePlan(), JITCompilationMode::Baseline)) != JITWorklist::NotKnown;
         double threshold = codeBlock->unlinkedCodeBlock()->thresholdForJIT(Options::thresholdForJITAfterWarmUp()) * codeBlock->optimizationThresholdScalingFactor();
         if (!isQueued && codeBlock->llintExecuteCounter().count() < threshold) {
             dataLogLnIf(Options::verboseOSR(), "    Delaying JIT of a large code block that reached the threshold at a call or return.");
@@ -441,7 +442,7 @@ static inline bool jitCompileAndSetHeuristics(VM& vm, CodeBlock* codeBlock, Coun
     // Must precede the worklist query so that a plan becoming ready afterwards can still force the slow path. finalize() overrides it.
     codeBlock->jitSoon();
 
-    JITWorklist::State worklistState = JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm, JITCompilationKey(codeBlock->unlinkedCodeBlock(), JITCompilationMode::Baseline));
+    JITWorklist::State worklistState = JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm, JITCompilationKey(codeBlock->keyOfBaselinePlan(), JITCompilationMode::Baseline));
 
     if (codeBlock->jitType() == JITType::BaselineJIT) {
         dataLogLnIf(Options::verboseOSR(), "    Code was already compiled.");
@@ -521,6 +522,36 @@ LLINT_SLOW_PATH_DECL(entry_osr_function_for_construct_arityCheck)
 {
     UNUSED_PARAM(pc);
     return entryOSR(uncheckedDowncast<JSFunction>(callFrame->jsCallee())->jsExecutable()->codeBlockForConstruct(), "entry_osr_function_for_construct_arityCheck", ArityCheck);
+}
+
+// Puts what this VM runs in the frame. Returns its machine code, or null if that is the interpreter.
+static ALWAYS_INLINE void* enterCodeOfThread(CallFrame* callFrame, ArityCheckMode arity)
+{
+    ASSERT(!ThreadLocks::holdsAny());
+    VM& vm = *VMGroup::currentVM();
+    CodeBlock* codeBlock = callFrame->codeBlock()->ensureVersionFor(vm, uncheckedDowncast<JSCallee>(callFrame->jsCallee())->scope());
+    callFrame->setCodeBlock(codeBlock);
+    if (codeBlock->jitType() == JITType::InterpreterThunk) {
+        // The return is counted here too.
+        if ((codeBlock->llintExecuteCounter().m_counter += 15) < 0)
+            return nullptr;
+        entryOSR(codeBlock, "enterCodeOfThread", Prologue);
+        if (codeBlock->jitType() == JITType::InterpreterThunk)
+            return nullptr;
+    }
+    return codeBlock->jitCode()->addressForCall(arity).taggedPtr();
+}
+
+extern "C" void* SYSV_ABI llint_enter_code_of_thread(CallFrame*) REFERENCED_FROM_ASM WTF_INTERNAL;
+extern "C" void* SYSV_ABI llint_enter_code_of_thread(CallFrame* callFrame)
+{
+    return enterCodeOfThread(callFrame, ArityCheckMode::ArityCheckNotRequired);
+}
+
+extern "C" void* SYSV_ABI llint_enter_code_of_thread_with_arity_check(CallFrame*) REFERENCED_FROM_ASM WTF_INTERNAL;
+extern "C" void* SYSV_ABI llint_enter_code_of_thread_with_arity_check(CallFrame* callFrame)
+{
+    return enterCodeOfThread(callFrame, ArityCheckMode::MustCheckArity);
 }
 
 LLINT_SLOW_PATH_DECL(loop_osr)

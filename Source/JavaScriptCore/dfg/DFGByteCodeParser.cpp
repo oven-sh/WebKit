@@ -227,7 +227,7 @@ unsigned InliningPlan::priceCandidate(CallVariant callee, CodeSpecializationKind
 
     CodeBlock* targetCodeBlock = baselineCodeBlock;
     if (m_jitType == JITType::FTLJIT) {
-        if (CodeBlock* newest = executable->codeBlockFor(kind))
+        if (CodeBlock* newest = executable->installedCodeBlockFor(kind))
             targetCodeBlock = newest;
     }
 
@@ -252,7 +252,7 @@ unsigned InliningPlan::priceCandidate(CallVariant callee, CodeSpecializationKind
 static double calleeTierBonus(FunctionExecutable* executable, CodeSpecializationKind kind)
 {
     unsigned rank = 0;
-    if (CodeBlock* codeBlock = executable->codeBlockFor(kind)) {
+    if (CodeBlock* codeBlock = executable->installedCodeBlockFor(kind)) {
         switch (codeBlock->jitType()) {
         case JITType::FTLJIT:
             rank = Options::inliningPlanTierBonusPowerForFTL();
@@ -2242,7 +2242,7 @@ std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant c
         return { UINT_MAX, InlineAttribute::None };
     }
 
-    CodeBlock* targetCodeBlock = executable->codeBlockFor(specializationKind);
+    CodeBlock* targetCodeBlock = executable->installedCodeBlockFor(specializationKind);
     if (!m_graph.m_plan.isFTL())
         targetCodeBlock = codeBlock;
 
