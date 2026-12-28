@@ -38,6 +38,7 @@
 #import "StyleTextShadow.h"
 #import "StyleVerticalAlign.h"
 #import "TextIterator.h"
+#import <pal/cocoa/SPIConstants.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 
 #if PLATFORM(MAC)
@@ -95,9 +96,15 @@ std::optional<NSRange> AccessibilityObject::visibleCharacterRange() const
     if (!range)
         return std::nullopt;
 
+    auto elementStart = range->start;
     auto contentRect = unobscuredContentRect();
     auto elementRect = snappedIntRect(this->elementRect());
-    return makeNSRange(visibleCharacterRangeInternal(*range, contentRect, elementRect));
+    std::optional visibleRange = visibleCharacterRangeInternal(*range, contentRect, elementRect);
+    if (!visibleRange)
+        return NSMakeRange(NSNotFound, 0);
+
+    auto characters = characterRange(elementStart, *visibleRange);
+    return NSMakeRange(characters.location, characters.length);
 }
 
 // NSAttributedString support.
@@ -138,7 +145,7 @@ static void attributedStringAppendWrapper(NSMutableAttributedString *attrString,
 #if PLATFORM(MAC)
         attributes:@{ NSAccessibilityAttachmentTextAttribute : (__bridge id)adoptCF(NSAccessibilityCreateAXUIElementRef(wrapper)).get() }
 #else
-        attributes:@{ AccessibilityTokenAttachment : wrapper }
+        attributes:@{ PAL::UIAccessibilityTokenAttachment : wrapper }
 #endif
     ]).get()];
 }

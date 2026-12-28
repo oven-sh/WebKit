@@ -122,7 +122,7 @@ ALWAYS_INLINE auto RemoteImageBufferSetProxy::send(T&& message)
     auto result = connection->send(std::forward<T>(message), identifier());
     if (result != IPC::Error::NoError) [[unlikely]] {
         RELEASE_LOG(RemoteLayerBuffers, "RemoteImageBufferSetProxy::send - failed, name:%" PUBLIC_LOG_STRING ", error:%" PUBLIC_LOG_STRING,
-            IPC::description(T::name()).characters(), IPC::errorAsString(result).characters());
+            IPC::description(T::name()), IPC::errorAsString(result));
         didBecomeUnresponsive();
     }
     return result;
@@ -142,12 +142,12 @@ ALWAYS_INLINE auto RemoteImageBufferSetProxy::sendSync(T&& message)
     RefPtr remoteRenderingBackendProxy = m_remoteRenderingBackendProxy.get();
     if (!remoteRenderingBackendProxy) [[unlikely]] {
         RELEASE_LOG(RemoteLayerBuffers, "[renderingBackend was deleted] Proxy::sendSync - failed, name:%" PUBLIC_LOG_STRING ", error:%" PUBLIC_LOG_STRING,
-            IPC::description(T::name()).characters(), IPC::errorAsString(result.error()).characters());
+            IPC::description(T::name()), IPC::errorAsString(result.error()));
         return result;
     }
 
     RELEASE_LOG(RemoteLayerBuffers, "[renderingBackend=%" PRIu64 "] Proxy::sendSync - failed, name:%" PUBLIC_LOG_STRING ", error:%" PUBLIC_LOG_STRING,
-        remoteRenderingBackendProxy->renderingBackendIdentifier().toUInt64(), IPC::description(T::name()).characters(), IPC::errorAsString(result.error()).characters());
+        remoteRenderingBackendProxy->renderingBackendIdentifier().toUInt64(), IPC::description(T::name()), IPC::errorAsString(result.error()));
     didBecomeUnresponsive();
 
     return result;
@@ -296,6 +296,9 @@ void RemoteImageBufferSetProxy::willPrepareForDisplay()
         m_context.emplace(FloatRect { { }, m_configuration.logicalSize }, transform, m_configuration.colorSpace, m_configuration.contentsFormat, m_configuration.renderingMode, m_contextIdentifier, *renderingBackend);
     }
     m_remoteNeedsConfigurationUpdate = false;
+#if ENABLE(MODEL_PROCESS) && ENABLE(SPATIAL_PORTAL)
+    sendExternalReadTokenIfNeeded();
+#endif
 
     Locker locker { m_lock };
 
@@ -325,6 +328,9 @@ void RemoteImageBufferSetProxy::disconnect()
     m_remoteFrontBufferIsMissing = true;
     m_generation++;
     m_remoteNeedsConfigurationUpdate = true;
+#if ENABLE(MODEL_PROCESS) && ENABLE(SPATIAL_PORTAL)
+    m_remoteNeedsExternalReadTokenUpdate = !!m_externalReadToken;
+#endif
     m_context = std::nullopt;
 }
 
@@ -349,21 +355,57 @@ std::optional<WebCore::DynamicContentScalingDisplayList> RemoteImageBufferSetPro
 }
 #endif
 
-#if ENABLE(MODEL_PROCESS) && ENABLE(SPATIAL_PORTAL)
-void RemoteImageBufferSetProxy::frontBufferForExternalRead(CompletionHandler<void(std::optional<MachSendRight>&&)>&& completionHandler)
+std::optional<RemoteRenderingBackendIdentifier> RemoteImageBufferSetProxy::renderingBackendIdentifier() const
 {
-    RefPtr connection = this->connection();
-    if (!connection) [[unlikely]] {
-        completionHandler(std::nullopt);
+    if (RefPtr renderingBackend = m_remoteRenderingBackendProxy)
+        return renderingBackend->renderingBackendIdentifier();
+    return std::nullopt;
+}
+
+#if ENABLE(MODEL_PROCESS) && ENABLE(SPATIAL_PORTAL)
+bool RemoteImageBufferSetProxy::isClosed()
+{
+    Locker locker { m_lock };
+    return m_closed;
+}
+
+void RemoteImageBufferSetProxy::sendExternalReadTokenIfNeeded()
+{
+    if (!m_remoteNeedsExternalReadTokenUpdate || !m_externalReadToken || isClosed() || !connection())
         return;
+
+    if (send(Messages::RemoteImageBufferSet::SetExternalReadToken(m_externalReadToken.asOptional())) == IPC::Error::NoError)
+        m_remoteNeedsExternalReadTokenUpdate = false;
+}
+
+void RemoteImageBufferSetProxy::retainExternalReadToken()
+{
+    if (!m_externalReadUseCount++) {
+        m_externalReadToken = WTF::UUID::createVersion4();
+        m_remoteNeedsExternalReadTokenUpdate = true;
     }
+    sendExternalReadTokenIfNeeded();
+}
 
-    // Unlike sendWithAsyncReply(), this replies on the connection's dispatcher, the main run loop.
-    auto replyID = connection->sendWithAsyncReply(Messages::RemoteImageBufferSet::FrontBufferForExternalRead(), WTF::move(completionHandler), identifier());
+void RemoteImageBufferSetProxy::releaseExternalReadToken()
+{
+    ASSERT(m_externalReadUseCount);
+    if (--m_externalReadUseCount)
+        return;
 
-    // A send that fails early leaves the completion handler with the caller.
-    if (!replyID && completionHandler)
-        completionHandler(std::nullopt);
+    m_externalReadToken.reset();
+    m_remoteNeedsExternalReadTokenUpdate = false;
+    if (!isClosed() && connection())
+        send(Messages::RemoteImageBufferSet::SetExternalReadToken(std::nullopt));
+}
+
+std::optional<WTF::UUID> RemoteImageBufferSetProxy::externalReadToken()
+{
+    if (isClosed())
+        return std::nullopt;
+
+    sendExternalReadTokenIfNeeded();
+    return m_externalReadToken.asOptional();
 }
 #endif
 

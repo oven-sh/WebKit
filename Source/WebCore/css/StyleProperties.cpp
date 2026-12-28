@@ -193,7 +193,7 @@ AtomString StyleProperties::asTextAtom(const CSS::SerializationContext& context)
     return asTextInternal(context).toAtomString();
 }
 
-NODELETE static constexpr bool canUseShorthandForLonghand(CSSPropertyID shorthandID, CSSPropertyID longhandID)
+bool canUseShorthandForLonghand(CSSPropertyID shorthandID, CSSPropertyID longhandID)
 {
     ASSERT(isShorthand(shorthandID));
     ASSERT(isLonghand(longhandID));
@@ -415,7 +415,7 @@ static_assert(sizeof(StyleProperties) == sizeof(SameSizeAsStyleProperties), "sty
 #ifndef NDEBUG
 void StyleProperties::showStyle()
 {
-    SAFE_FPRINTF(stderr, "%s\n", makeLossyASCIICString(asText(CSS::defaultSerializationContext())));
+    SAFE_FPRINTF(stderr, "%s\n", asText(CSS::defaultSerializationContext()));
 }
 #endif
 

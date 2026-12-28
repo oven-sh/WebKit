@@ -30,7 +30,6 @@
 #include "RenderLayerCompositor.h"
 #include "ScrollingConstraints.h"
 #include "ScrollingCoordinator.h"
-#include <ranges>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
@@ -97,16 +96,6 @@ GraphicsLayer* LayerAncestorClippingStack::firstLayer() const
 GraphicsLayer* LayerAncestorClippingStack::lastLayer() const
 {
     return m_stack.last().parentForSublayers();
-}
-
-std::optional<ScrollingNodeID> LayerAncestorClippingStack::lastOverflowScrollProxyNodeID() const
-{
-    for (auto& entry : m_stack | std::views::reverse) {
-        if (entry.overflowScrollProxyNodeID)
-            return entry.overflowScrollProxyNodeID;
-    }
-    
-    return std::nullopt;
 }
 
 void LayerAncestorClippingStack::updateScrollingNodeLayers(ScrollingCoordinator& scrollingCoordinator)
@@ -177,6 +166,8 @@ static TextStream& operator<<(TextStream& ts, const LayerAncestorClippingStack::
     ts.dumpProperty("clip"_s, entry.clipData.clipRect);
     ts.dumpProperty("isOverflowScroll"_s, entry.clipData.isOverflowScroll);
     ts.dumpProperty("cornerCurvatures"_s, entry.clipData.cornerCurvatures);
+    if (entry.clipData.clipsToBorderShape)
+        ts.dumpProperty("clipsToBorderShape"_s, true);
     if (entry.overflowScrollProxyNodeID)
         ts.dumpProperty("overflowScrollProxyNodeID"_s, entry.overflowScrollProxyNodeID);
     if (entry.clippingLayer)

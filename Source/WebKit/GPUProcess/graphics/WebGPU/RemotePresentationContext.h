@@ -25,7 +25,7 @@
 
 #pragma once
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteGPU.h"
 #include "StreamMessageReceiver.h"
@@ -79,6 +79,7 @@ private:
 
     void configure(const WebGPU::CanvasConfiguration&);
     void unconfigure();
+    void destruct();
 
     void getCurrentTexture(WebGPUTextureIdentifier, uint32_t frameIndex);
 
@@ -92,4 +93,4 @@ private:
 
 } // namespace WebKit
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

@@ -1,0 +1,11 @@
+
+PASS top, child
+PASS top, grandchild
+PASS top, great-grandchild
+PASS bottom, child
+PASS bottom, grandchild
+PASS bottom, great-grandchild
+PASS top, nested top-aligned subtree is excluded
+PASS bottom, nested bottom-aligned subtree is excluded
+PASS top, grandchild text-top uses intermediate parent's font
+

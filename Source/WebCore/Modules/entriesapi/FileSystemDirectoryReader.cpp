@@ -65,8 +65,10 @@ Document* FileSystemDirectoryReader::document() const
 }
 
 // https://wicg.github.io/entries-api/#dom-filesystemdirectoryentry-readentries
-void FileSystemDirectoryReader::readEntries(ScriptExecutionContext& context, Ref<FileSystemEntriesCallback>&& successCallback, RefPtr<ErrorCallback>&& errorCallback)
+void FileSystemDirectoryReader::readEntries(ScriptExecutionContext& context, Ref<FileSystemEntriesCallback>&& successCallbackMoveIn, RefPtr<ErrorCallback>&& errorCallbackMoveIn)
 {
+    Ref successCallback = WTF::move(successCallbackMoveIn);
+    RefPtr errorCallback = WTF::move(errorCallbackMoveIn);
     if (m_isReading) {
         if (errorCallback)
             errorCallback->scheduleCallback(context, DOMException::create(Exception { ExceptionCode::InvalidStateError, "Directory reader is already reading"_s }));
@@ -87,12 +89,12 @@ void FileSystemDirectoryReader::readEntries(ScriptExecutionContext& context, Ref
     m_isReading = true;
     callOnMainThread([context = Ref { context }, successCallback = WTF::move(successCallback), errorCallback = WTF::move(errorCallback), pendingActivity = makePendingActivity(*this)]() mutable {
         pendingActivity->object().m_isReading = false;
-        protect(pendingActivity->object().m_directory->filesystem())->listDirectory(context, pendingActivity->object().m_directory, [successCallback = WTF::move(successCallback), errorCallback = WTF::move(errorCallback), pendingActivity = WTF::move(pendingActivity)](ExceptionOr<Vector<Ref<FileSystemEntry>>>&& result) mutable {
+        protect(pendingActivity->object().m_directory->filesystem())->listDirectory(context, protect(pendingActivity->object().m_directory), [successCallback = WTF::move(successCallback), errorCallback = WTF::move(errorCallback), pendingActivity = WTF::move(pendingActivity)](ExceptionOr<Vector<Ref<FileSystemEntry>>>&& result) mutable {
             RefPtr document = pendingActivity->object().document();
             if (result.hasException()) {
                 pendingActivity->object().m_error = result.releaseException();
                 if (errorCallback && document) {
-                    protect(document->eventLoop())->queueTask(TaskSource::Networking, [errorCallback = WTF::move(errorCallback), pendingActivity = WTF::move(pendingActivity)]() mutable {
+                    document->queueTask(TaskSource::Networking, [errorCallback = WTF::move(errorCallback), pendingActivity = WTF::move(pendingActivity)] mutable {
                         errorCallback->invoke(DOMException::create(*pendingActivity->object().m_error));
                     });
                 }
@@ -100,7 +102,7 @@ void FileSystemDirectoryReader::readEntries(ScriptExecutionContext& context, Ref
             }
             pendingActivity->object().m_isDone = true;
             if (document) {
-                protect(document->eventLoop())->queueTask(TaskSource::Networking, [successCallback = WTF::move(successCallback), pendingActivity = WTF::move(pendingActivity), result = result.releaseReturnValue()]() mutable {
+                document->queueTask(TaskSource::Networking, [successCallback = WTF::move(successCallback), pendingActivity = WTF::move(pendingActivity), result = result.releaseReturnValue()] mutable {
                     successCallback->invoke(WTF::move(result));
                 });
             }

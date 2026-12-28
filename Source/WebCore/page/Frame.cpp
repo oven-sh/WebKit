@@ -36,6 +36,7 @@
 #include "HTMLIFrameElement.h"
 #include "InspectorInstrumentation.h"
 #include "LocalDOMWindow.h"
+#include "LocalFrameInlines.h"
 #include "LocalFrameView.h"
 #include "NavigationScheduler.h"
 #include "NodeDocument.h"
@@ -50,6 +51,7 @@
 #include "WindowProxy.h"
 #include <ranges>
 #include <wtf/Assertions.h>
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 
 namespace WebCore {
@@ -374,18 +376,11 @@ void Frame::stopForBackForwardCache()
     }
 }
 
-static void updateLocalChildrenFrameOwnerZoom(Frame& frame)
-{
-    for (RefPtr child = frame.tree().firstChild(); child; child = child->tree().nextSibling()) {
-        if (RefPtr localChild = dynamicDowncast<LocalFrame>(child))
-            localChild->frameOwnerZoomDidChange();
-    }
-}
-
 void Frame::updateFrameTreeSyncData(Ref<FrameTreeSyncData>&& data)
 {
     m_frameTreeSyncData = WTF::move(data);
-    updateLocalChildrenFrameOwnerZoom(*this);
+    if (RefPtr localFrame = dynamicDowncast<LocalFrame>(*this))
+        localFrame->frameOwnerZoomDidChange();
     if (RefPtr remoteFrame = dynamicDowncast<RemoteFrame>(*this))
         remoteFrame->updateViewScrollPositionFromFrameTreeSyncData();
 }
@@ -395,6 +390,8 @@ void Frame::updateFrameTreeSyncData(const FrameTreeSyncSerializationData& data)
     auto dataType = static_cast<FrameTreeSyncDataType>(data.value.index());
     if (dataType != FrameTreeSyncDataType::FrameGeometry) {
         protect(frameTreeSyncData())->update(data);
+        if (RefPtr localFrame = dynamicDowncast<LocalFrame>(*this); localFrame && dataType == FrameTreeSyncDataType::FrameRectAndZoom)
+            localFrame->frameOwnerZoomDidChange();
         if (RefPtr remoteFrame = dynamicDowncast<RemoteFrame>(*this); remoteFrame && dataType == FrameTreeSyncDataType::FrameViewportInfo)
             remoteFrame->updateViewScrollPositionFromFrameTreeSyncData();
         return;
@@ -425,7 +422,6 @@ void Frame::updateFrameTreeSyncData(const FrameTreeSyncSerializationData& data)
     protect(frameTreeSyncData())->update(data);
 
     invalidateChildFrameForDarkAppearanceChange(oldChildrenFrameLayoutMap, m_frameTreeSyncData->frameGeometry.childrenFrameLayoutInfo);
-    updateLocalChildrenFrameOwnerZoom(*this);
 }
 
 bool Frame::frameCanCreatePaymentSession() const
@@ -445,6 +441,44 @@ void Frame::setPrinting(bool printing, FloatSize pageSize, FloatSize originalPag
     m_isPrinting = printing;
     if (notifyUIProcess == NotifyUIProcess::Yes && m_settings->siteIsolationEnabled())
         loaderClient().setPrinting(printing, pageSize, originalPageSize, maximumShrinkRatio, shouldAdjustViewSize);
+}
+
+void Frame::forEachDocument(NOESCAPE const Function<void(Document&)>& functor) const
+{
+    RefPtr stayWithin = tree().parent() ? this : nullptr;
+
+    Vector<Ref<Document>, 8> documents;
+    for (RefPtr frame = this; frame; frame = frame->tree().traverseNext(stayWithin.get())) {
+        RefPtr localFrame = dynamicDowncast<LocalFrame>(*frame);
+        if (!localFrame)
+            continue;
+        if (RefPtr document = localFrame->document())
+            documents.append(document.releaseNonNull());
+    }
+
+    for (auto& document : borrow(documents))
+        functor(document);
+}
+
+void Frame::dispatchBeforePrintEvent()
+{
+    Vector<Ref<Document>> documents;
+    forEachDocument([&](Document& document) {
+        document.setIsDispatchingBeforePrintEvent(true);
+        documents.append(document);
+    });
+
+    for (auto& document : borrow(documents))
+        document->dispatchBeforePrintEvent();
+    for (auto& document : borrow(documents))
+        document->setIsDispatchingBeforePrintEvent(false);
+}
+
+void Frame::dispatchAfterPrintEvent()
+{
+    forEachDocument([](Document& document) {
+        document.dispatchAfterPrintEvent();
+    });
 }
 
 SecurityOrigin& Frame::topOrigin() const

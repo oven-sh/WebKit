@@ -48,7 +48,8 @@ void RenderGeometryMap::mapToContainer(TransformState& transformState, const Ren
 {
     // If the mapping includes something like columns, we have to go via renderers.
     if (hasNonUniformStep()) {
-        m_mapping.last().m_renderer->mapLocalToContainer(container, transformState, MapCoordinatesMode::ApplyContainerFlip | m_mapCoordinatesFlags);
+        CheckedPtr renderer = m_mapping.last().m_renderer;
+        renderer->mapLocalToContainer(container, transformState, MapCoordinatesMode::ApplyContainerFlip | m_mapCoordinatesFlags);
         return;
     }
     
@@ -172,13 +173,14 @@ void RenderGeometryMap::pushMappingsToAncestor(const RenderLayer* layerArg, cons
 {
     if (!ancestorLayer) {
         ASSERT(!m_mapping.size());
-        pushMappingsToAncestor(&layerArg->renderer().view(), nullptr);
+        CheckedRef view = layerArg->renderer().view();
+        pushMappingsToAncestor(view.ptr(), nullptr);
 
         SetForScope positionChange(m_insertionPosition, m_mapping.size());
         CheckedPtr layer = layerArg;
-        while (layer->parent()) {
-            pushMappingsToAncestor(layer, layer->parent(), respectTransforms);
-            layer = layer->parent();
+        while (CheckedPtr<const RenderLayer> parent = layer->parent()) {
+            pushMappingsToAncestor(layer.get(), parent.get(), respectTransforms);
+            layer = WTF::move(parent);
         }
         ASSERT(m_mapping[0].m_renderer->isRenderView());
         return;

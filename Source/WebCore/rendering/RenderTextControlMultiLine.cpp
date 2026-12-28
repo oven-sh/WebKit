@@ -29,6 +29,7 @@
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderLayerScrollableArea.h"
+#include "RenderObjectInlines.h"
 #include "ShadowRoot.h"
 #include "StyleComputedStyle+SettersInlines.h"
 #include "TextControlInnerElements.h"
@@ -52,6 +53,17 @@ HTMLTextAreaElement& RenderTextControlMultiLine::textAreaElement() const
     return downcast<HTMLTextAreaElement>(RenderTextControl::textFormControlElement());
 }
 
+void RenderTextControlMultiLine::setColsAndRows(unsigned cols, unsigned rows)
+{
+    if (m_cols == cols && m_rows == rows)
+        return;
+    m_cols = cols;
+    m_rows = rows;
+
+    if (parent())
+        setNeedsLayoutAndInvalidateContentLogicalWidths();
+}
+
 float RenderTextControlMultiLine::getAverageCharWidth()
 {
 #if !PLATFORM(IOS_FAMILY)
@@ -67,7 +79,7 @@ float RenderTextControlMultiLine::getAverageCharWidth()
 
 LayoutUnit RenderTextControlMultiLine::preferredContentLogicalWidth(float charWidth) const
 {
-    float width = ceilf(charWidth * textAreaElement().cols());
+    float width = ceilf(charWidth * m_cols);
 
     auto overflow = writingMode().isHorizontal() ? style().overflowY() : style().overflowX();
 
@@ -80,23 +92,18 @@ LayoutUnit RenderTextControlMultiLine::preferredContentLogicalWidth(float charWi
 
 LayoutUnit RenderTextControlMultiLine::computeControlLogicalHeight(LayoutUnit lineHeight, LayoutUnit nonContentHeight) const
 {
-    return lineHeight * textAreaElement().rows() + nonContentHeight;
+    return lineHeight * m_rows + nonContentHeight;
 }
 
 void RenderTextControlMultiLine::layoutExcludedChildren(RelayoutChildren relayoutChildren)
 {
     RenderTextControl::layoutExcludedChildren(relayoutChildren);
-    RefPtr placeholder = protect(textFormControlElement())->placeholderElement();
-    CheckedPtr placeholderRenderer = placeholder ? placeholder->renderer() : 0;
-    if (!placeholderRenderer)
+    CheckedPtr placeholderBox = placeholderRenderer();
+    if (!placeholderBox)
         return;
-    if (CheckedPtr placeholderBox = dynamicDowncast<RenderBox>(placeholderRenderer.get())) {
-        auto usedZoomForLength = placeholderBox->style().usedZoomForLength().value;
-        protect(placeholderBox->mutableStyle())->setLogicalWidth(Style::PreferredSize::Fixed { (contentBoxLogicalWidth() - placeholderBox->borderAndPaddingLogicalWidth()) / usedZoomForLength });
-        placeholderBox->layoutIfNeeded();
-        placeholderBox->setX(borderLeft() + paddingLeft());
-        placeholderBox->setY(borderTop() + paddingTop());
-    }
+    placeholderBox->layoutIfNeeded();
+    placeholderBox->setX(borderLeft() + paddingLeft());
+    placeholderBox->setY(borderTop() + paddingTop());
 }
     
 }

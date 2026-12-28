@@ -66,8 +66,6 @@ public:
     virtual void invalidate();
     virtual ~PlaybackSessionInterfaceCocoa();
 
-    virtual WebAVPlayerController *playerController() const = 0;
-    virtual WKSLinearMediaPlayer *linearMediaPlayer() const = 0;
 #if HAVE(AVEXPERIENCECONTROLLER)
     virtual WKAVContentSource *contentSource() const;
 #endif
@@ -99,7 +97,14 @@ public:
 
     virtual void swapFullscreenModesWith(PlaybackSessionInterfaceCocoa&) { }
 
-    virtual bool isPlaybackSessionInterfaceMac() const { return false; }
+    enum class Type : uint8_t {
+        AVKit,
+        AVKitLegacy,
+        LinearMediaKit,
+        Mac,
+        TVOS,
+    };
+    virtual Type type() const = 0;
 
 #if !RELEASE_LOG_DISABLED
     uint64_t logIdentifier() const;

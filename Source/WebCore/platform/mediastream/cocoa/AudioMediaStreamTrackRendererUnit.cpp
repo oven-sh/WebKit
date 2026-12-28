@@ -165,8 +165,9 @@ void AudioMediaStreamTrackRendererUnit::Unit::close()
     m_internalUnit->close();
 }
 
-void AudioMediaStreamTrackRendererUnit::Unit::addSource(Ref<AudioSampleDataSource>&& source)
+void AudioMediaStreamTrackRendererUnit::Unit::addSource(Ref<AudioSampleDataSource>&& sourceMoveIn)
 {
+    Ref source = WTF::move(sourceMoveIn);
 #if !RELEASE_LOG_DISABLED
     protect(source->logger())->logAlways(LogWebRTC, "AudioMediaStreamTrackRendererUnit::addSource ", source->logIdentifier());
 #endif
@@ -290,7 +291,7 @@ OSStatus AudioMediaStreamTrackRendererUnit::Unit::render(size_t sampleCount, Aud
 
     // Mix all sources.
     bool hasCopiedData = false;
-    for (auto& source : m_renderSources) {
+    for (Ref source : m_renderSources) {
         if (source->pullSamples(ioData, sampleCount, sampleTime, hostTime, hasCopiedData ? AudioSampleDataSource::Mix : AudioSampleDataSource::Copy))
             hasCopiedData = true;
     }

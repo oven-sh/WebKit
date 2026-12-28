@@ -48,6 +48,7 @@
 #include "ScriptController.h"
 #include "ScriptDisallowedScope.h"
 #include "Settings.h"
+#include "ThreadGlobalData.h"
 #include "WebCoreOpaqueRoot.h"
 #include <JavaScriptCore/HeapCellInlines.h>
 #include <JavaScriptCore/JSCJSValueStructure.h>
@@ -95,8 +96,9 @@ bool EventTarget::isPaymentRequest() const
     return false;
 }
 
-bool EventTarget::addEventListener(const AtomString& eventType, Ref<EventListener>&& listener, const AddEventListenerOptions& options)
+bool EventTarget::addEventListener(const AtomString& eventType, Ref<EventListener>&& listenerMoveIn, const AddEventListenerOptions& options)
 {
+    const Ref listener = WTF::move(listenerMoveIn);
 #if ASSERT_ENABLED
     listener->checkValidityForEventTarget(*this);
 #endif
@@ -164,8 +166,9 @@ void EventTarget::addEventListenerForBindings(const AtomString& eventType, RefPt
     WTF::visit(visitor, variant);
 }
 
-void EventTarget::removeEventListenerForBindings(const AtomString& eventType, RefPtr<EventListener>&& listener, EventListenerOptionsOrBoolean&& variant)
+void EventTarget::removeEventListenerForBindings(const AtomString& eventType, RefPtr<EventListener>&& listenerMoveIn, EventListenerOptionsOrBoolean&& variant)
 {
+    const RefPtr listener = WTF::move(listenerMoveIn);
     if (!listener)
         return;
 
@@ -216,8 +219,9 @@ void EventTarget::setAttributeEventListener(const AtomString& eventType, JSC::JS
 template void EventTarget::setAttributeEventListener<JSErrorHandler>(const AtomString& eventType, JSC::JSValue listener, JSC::JSObject& jsEventTarget);
 template void EventTarget::setAttributeEventListener<JSEventListener>(const AtomString& eventType, JSC::JSValue listener, JSC::JSObject& jsEventTarget);
 
-bool EventTarget::setAttributeEventListener(const AtomString& eventType, RefPtr<EventListener>&& listener, DOMWrapperWorld& isolatedWorld)
+bool EventTarget::setAttributeEventListener(const AtomString& eventType, RefPtr<EventListener>&& listenerMoveIn, DOMWrapperWorld& isolatedWorld)
 {
+    RefPtr listener = WTF::move(listenerMoveIn);
     RefPtr existingListener = attributeEventListener(eventType, isolatedWorld);
     if (!listener) {
         if (existingListener)
@@ -283,8 +287,10 @@ void EventTarget::dispatchEvent(Event& event)
     event.setEventPhase(Event::AT_TARGET);
     event.resetBeforeDispatch();
     event.setEventPath(eventPath);
-    fireEventListeners(event, EventInvokePhase::Capturing);
-    fireEventListeners(event, EventInvokePhase::Bubbling);
+    if (!event.propagationStopped())
+        fireEventListeners(event, EventInvokePhase::Capturing);
+    if (!event.propagationStopped())
+        fireEventListeners(event, EventInvokePhase::Bubbling);
     event.resetAfterDispatch();
 }
 

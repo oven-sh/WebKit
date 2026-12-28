@@ -67,6 +67,18 @@ enum class ConsistentQueryParameterFilteringLevel : uint8_t {
     High,
 };
 
+// The levels that apply to one domain (or source and destination pair). The Private Browsing level applies only in
+// Private Browsing, in addition to the all-modes level, so Private Browsing never gets a weaker level than regular browsing.
+struct ConsistentQueryParameterFilteringLevels {
+    ConsistentQueryParameterFilteringLevel allBrowsingModes { ConsistentQueryParameterFilteringLevel::Disabled };
+    ConsistentQueryParameterFilteringLevel privateBrowsing { ConsistentQueryParameterFilteringLevel::Disabled };
+
+    ConsistentQueryParameterFilteringLevel levelForBrowsingMode(bool isPrivateBrowsing) const
+    {
+        return isPrivateBrowsing ? std::max(allBrowsingModes, privateBrowsing) : allBrowsingModes;
+    }
+};
+
 namespace Style {
 class ComputedStyle;
 }
@@ -115,16 +127,17 @@ public:
 
     WEBCORE_EXPORT static void updateStorageAccessUserAgentStringQuirks(HashMap<RegistrableDomain, String>&&);
     WEBCORE_EXPORT String storageAccessUserAgentStringQuirkForDomain(const URL&);
-    NODELETE WEBCORE_EXPORT static bool needsDesktopUserAgent(const URL&);
+    WEBCORE_EXPORT static bool needsDesktopUserAgent(const URL&);
     WEBCORE_EXPORT static std::optional<String> needsCustomUserAgentOverride(const URL&, const String& applicationNameForUserAgent, const String& currentUserAgent);
 
     WEBCORE_EXPORT static bool needsPartitionedCookies(const ResourceRequest&);
     WEBCORE_EXPORT static Vector<String> cnameCloakingCookieCapExemptTargetPatterns(const URL& firstPartyURL);
+    WEBCORE_EXPORT static bool needsFirstPartyCookieBlockingLatchModeQuirk(const URL& firstPartyURL, const URL& requestURL, const URL& redirectingURL);
+    WEBCORE_EXPORT static bool needsSameOwnerThirdPartyIPAddressQuirk(const URL& firstPartyURL, const URL& requestURL);
+    WEBCORE_EXPORT static const HashSet<RegistrableDomain>& domainsWhoseUserInteractionEnablesAQuirk();
     WEBCORE_EXPORT static bool anyPatternMatchesCNAMETarget(const Vector<String>& patterns, const String& cnameHostName);
     WEBCORE_EXPORT static bool isSingleOwnerLoginDomainPair(const RegistrableDomain& topFrameDomain, const RegistrableDomain& subResourceDomain);
     WEBCORE_EXPORT static bool shouldExemptCookieFromITPDataRemoval(const String& cookieName);
-
-    NODELETE WEBCORE_EXPORT static std::optional<Vector<HashSet<String>>> defaultVisibilityAdjustmentSelectors(const URL&);
 
     NODELETE WEBCORE_EXPORT bool static shouldDisableBlobFileAccessEnforcement();
 
@@ -192,7 +205,7 @@ public:
 
     bool shouldNotMoveFocusWhenMutatingSelectionRange() const;
 
-    bool needsAmazonDesignMenuViewportUnitQuirk(const Style::ComputedStyle&, const Style::ComputedStyle& parentStyle) const;
+    bool needsAmazonDesignMenuViewportUnitQuirk(const Element&, const Style::ComputedStyle&, const Style::ComputedStyle& parentStyle) const;
     bool needsClaudeSidebarViewportUnitQuirk(Element&, const Style::ComputedStyle&) const;
     struct OpenRiceAdPopupHeight {
         std::optional<float> clampedHeight;

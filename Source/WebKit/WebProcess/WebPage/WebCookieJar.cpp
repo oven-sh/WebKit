@@ -46,6 +46,7 @@
 #include <WebCore/Settings.h>
 #include <WebCore/StorageSessionProvider.h>
 #include <optional>
+#include <wtf/Borrow.h>
 #include <wtf/HashSet.h>
 #include <wtf/Vector.h>
 
@@ -81,7 +82,7 @@ static BlockCookies shouldBlockCookies(WebFrame* frame, const URL& firstPartyFor
         return BlockCookies::No;
 
     if (frame) {
-        if (protect(frame->localFrameLoaderClient())->hasFrameSpecificStorageAccess())
+        if (RefPtr client = frame->localFrameLoaderClient(); client && client->hasFrameSpecificStorageAccess())
             return BlockCookies::No;
         if (RefPtr page = frame->page()) {
             if (page->hasPageLevelStorageAccess(firstPartyDomain, resourceDomain))
@@ -184,8 +185,9 @@ void WebCookieJar::setCookies(WebCore::Document& document, const URL& url, const
 
 void WebCookieJar::cookiesAdded(const String& host, Vector<WebCore::Cookie>&& cookies)
 {
-    auto it = m_changeListeners.find(host);
-    if (it == m_changeListeners.end())
+    Borrow changeListeners { m_changeListeners };
+    auto it = changeListeners->find(host);
+    if (it == changeListeners->end())
         return;
 
     it->value.forEach([&](auto& listener) {
@@ -195,8 +197,9 @@ void WebCookieJar::cookiesAdded(const String& host, Vector<WebCore::Cookie>&& co
 
 void WebCookieJar::cookiesDeleted(const String& host, Vector<WebCore::Cookie>&& cookies)
 {
-    auto it = m_changeListeners.find(host);
-    if (it == m_changeListeners.end())
+    Borrow changeListeners { m_changeListeners };
+    auto it = changeListeners->find(host);
+    if (it == changeListeners->end())
         return;
 
     it->value.forEach([&](auto& listener) {
@@ -312,9 +315,9 @@ bool WebCookieJar::getRawCookies(WebCore::Document& document, const URL& url, Ve
     return true;
 }
 
-void WebCookieJar::setRawCookie(const WebCore::Document& document, const Cookie& cookie, ShouldPartitionCookie shouldPartitionCookie)
+void WebCookieJar::setRawCookie(const WebCore::Document& document, const URL& url, const Cookie& cookie, ShouldPartitionCookie shouldPartitionCookie)
 {
-    protect(WebProcess::singleton().ensureNetworkProcessConnection().connection())->send(Messages::NetworkConnectionToWebProcess::SetRawCookie(document.firstPartyForCookies(), document.cookieURL(), cookie, shouldPartitionCookie), 0);
+    protect(WebProcess::singleton().ensureNetworkProcessConnection().connection())->send(Messages::NetworkConnectionToWebProcess::SetRawCookie(document.firstPartyForCookies(), url, cookie, shouldPartitionCookie), 0);
 }
 
 void WebCookieJar::deleteCookie(const WebCore::Document& document, const URL& url, const String& cookieName, CompletionHandler<void()>&& completionHandler)
@@ -386,9 +389,12 @@ void WebCookieJar::addChangeListenerWithAccess(const URL& url, const URL& firstP
 {
     auto host = url.host().toString();
 
-    if (auto iter = m_changeListeners.find(host); iter != m_changeListeners.end()) {
-        if (iter->value.contains(listener))
-            return;
+    {
+        Borrow changeListeners { m_changeListeners };
+        if (auto iter = changeListeners->find(host); iter != changeListeners->end()) {
+            if (iter->value.contains(listener))
+                return;
+        }
     }
 
     auto completionHandler = [protectedThis = Ref { *this }, this, host, weakListener = WeakPtr { listener }] (bool listenerAdded)  {

@@ -246,7 +246,7 @@ public:
     static bool clipsCompositingDescendants(const RenderLayer&);
 
     // Whether the given layer needs an extra 'contents' layer.
-    NODELETE bool needsContentsCompositingLayer(const RenderLayer&) const;
+    bool needsContentsCompositingLayer(const RenderLayer&) const;
 
     bool fixedLayerIntersectsViewport(const RenderLayer&) const;
 
@@ -271,9 +271,6 @@ public:
     void layerGainedCompositedScrollableOverflow(RenderLayer&);
 
     void establishesTopLayerWillChangeForLayer(RenderLayer&);
-
-    // Get the nearest ancestor layer that has overflow or clip, but is not a stacking context
-    NODELETE RenderLayer* enclosingNonStackingClippingLayer(const RenderLayer&) const;
 
     // Repaint all composited layers.
     void repaintCompositedLayers();
@@ -332,11 +329,11 @@ public:
 #endif
 
 #if ENABLE(SPATIAL_PORTAL)
-    static bool isSpatialPortal(const RenderObject&);
-    static const RenderLayer* spatialPortalReachableFrom(const RenderLayer&);
-    static const RenderLayer* spatialPortalForPromotedChild(const RenderLayer&);
+    NODELETE static bool isSpatialPortal(const RenderObject&);
+    static CheckedPtr<const RenderLayer> spatialPortalReachableFrom(const RenderLayer&);
+    static CheckedPtr<const RenderLayer> spatialPortalForPromotedChild(const RenderLayer&);
     static bool isPromotedSpatialPortalChild(const RenderLayer&);
-    static RenderLayer* promotedSpatialPortalChildForLayer(RenderLayer&);
+    static CheckedPtr<RenderLayer> promotedSpatialPortalChildForLayer(RenderLayer&);
 #endif
 
     bool isRunningTransformAnimation(RenderLayerModelObject&) const;
@@ -456,6 +453,7 @@ private:
     bool updateCompositingPolicy();
     bool canUpdateCompositingPolicy() const;
     void beginWillChangeAreaEstimate();
+    void updateRootBackgroundColorOrTransparency();
     void addToWillChangeAreaEstimate(const LayerOverlapMap&, const RenderLayer&);
     bool willChangeAreaEstimateExceedsBudget();
 
@@ -576,6 +574,7 @@ private:
     NODELETE bool requiresCompositingForSpatialPortal(RenderLayerModelObject&) const;
     bool requiresCompositingForSpatialPortalHosting(const RenderLayer&) const;
     bool requiresCompositingForScreenCaptureProtection(RenderLayerModelObject&) const;
+    NODELETE bool requiresCompositingForPreferredSpatialScene(RenderLayerModelObject&) const;
 
     // Layout-dependent
     bool requiresCompositingForPlugin(RenderLayerModelObject&, RequiresCompositingData&) const;

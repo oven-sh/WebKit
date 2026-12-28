@@ -108,7 +108,7 @@ public:
         Decoder(VideoDecoderIdentifier identifier, WebCore::VideoCodecType type, const String& codec, bool isAnnexB, std::optional<WebCore::PlatformVideoColorSpace>&& colorSpaceOverride, WebCore::VideoFrameRotation rotation, bool isMirrored)
             : identifier(identifier)
             , type(type)
-            , codec(codec.isolatedCopy())
+            , codec(codec)
             , isAnnexB(isAnnexB)
             , rotation(rotation)
             , isMirrored(isMirrored)
@@ -163,7 +163,7 @@ public:
         explicit Encoder(VideoEncoderIdentifier identifier, WebCore::VideoCodecType type, const String& codec, bool useAnnexB, bool isRealtime, WebCore::VideoEncoderScalabilityMode scalabilityMode, WebCore::IntSize size)
             : identifier(identifier)
             , type(type)
-            , codec(codec.isolatedCopy())
+            , codec(codec)
             , useAnnexB(useAnnexB)
             , isRealtime(isRealtime)
             , scalabilityMode(scalabilityMode)
@@ -227,7 +227,6 @@ public:
     void setVP9HardwareSupportForTesting(std::optional<bool> value) { m_vp9HardwareSupportForTesting = value; }
     void setVP9VTBSupport(bool isSupportingVP9HardwareDecoder) { m_isSupportingVP9HardwareDecoder = isSupportingVP9HardwareDecoder; }
     bool isSupportingVP9HardwareDecoder() const { return m_vp9HardwareSupportForTesting.value_or(m_isSupportingVP9HardwareDecoder); }
-    void setLoggingLevel(WTFLogLevel);
 
 #if ENABLE(AV1)
     void setHasAV1HardwareDecoder(bool);
@@ -309,7 +308,6 @@ private:
     size_t m_pixelBufferPoolHeight { 0 };
     std::optional<bool> m_vp9HardwareSupportForTesting;
     bool m_isSupportingVP9HardwareDecoder { false };
-    std::optional<WTFLogLevel> m_loggingLevel;
     bool m_useGPUProcess { false };
     bool m_useRemoteFrames { false };
     bool m_hasAV1HardwareDecoder { false };

@@ -119,7 +119,7 @@ template<> struct Coder<WTF::URL> {
     template<typename Encoder>
     static void encode(Encoder& encoder, const WTF::URL& instance)
     {
-        encoder << instance.string();
+        encoder << String { instance.string() };
     }
     template<typename Decoder>
     static std::optional<WTF::URL> decode(Decoder& decoder)
@@ -128,7 +128,7 @@ template<> struct Coder<WTF::URL> {
         decoder >> string;
         if (!string)
             return std::nullopt;
-        return { WTF::URL(WTF::move(*string)) };
+        return { WTF::URL(WTF::move(*string).releaseImpl()) };
     }
 };
 
