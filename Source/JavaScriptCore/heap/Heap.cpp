@@ -651,6 +651,9 @@ void Heap::reportExtraMemoryAllocatedPossiblyFromAlreadyMarkedCell(const JSCell*
     // get scanned again. If we lose then someone else will barrier the object again. That would
     // be unfortunate but not the end of the world.
     reportExtraMemoryVisited(size);
+#if USE(BUN_JSC_ADDITIONS)
+    m_extraMemoryAllocatedThisCycle -= std::min(size, m_extraMemoryAllocatedThisCycle);
+#endif
 }
 
 #if USE(BUN_JSC_ADDITIONS)
@@ -710,6 +713,9 @@ void Heap::deprecatedReportExtraMemorySlowCase(size_t size)
         newSize = checkedNewSize.value();
     m_deprecatedExtraMemorySize = newSize;
     reportExtraMemoryAllocatedSlowCase(nullptr, nullptr, size);
+#if USE(BUN_JSC_ADDITIONS)
+    m_extraMemoryAllocatedThisCycle -= std::min(size, m_extraMemoryAllocatedThisCycle);
+#endif
 }
 
 #if USE(MEMORY_FOOTPRINT_API) && USE(BUN_JSC_ADDITIONS)
