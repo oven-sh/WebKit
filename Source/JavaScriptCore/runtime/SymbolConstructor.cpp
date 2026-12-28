@@ -90,7 +90,7 @@ JSC_DEFINE_HOST_FUNCTION(callSymbol, (JSGlobalObject* globalObject, CallFrame* c
     auto value = string->value(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    return JSValue::encode(Symbol::createWithDescription(vm, value->get(), string));
+    return JSValue::encode(Symbol::createWithDescription(vm, *value->get(), string));
 }
 
 JSC_DEFINE_HOST_FUNCTION(constructSymbol, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -100,7 +100,7 @@ JSC_DEFINE_HOST_FUNCTION(constructSymbol, (JSGlobalObject* globalObject, CallFra
     return throwVMError(globalObject, scope, createNotAConstructorError(globalObject, callFrame->jsCallee()));
 }
 
-// The registry has one lock for all threads.
+// The registry has 16 locks for all threads. A symbol that this one asked for lately takes none.
 static NEVER_INLINE Symbol* registeredSymbolWithThreads(VM& vm, StringImpl& key)
 {
     auto& recentSymbols = vm.groupMember()->recentRegisteredSymbols;

@@ -118,6 +118,12 @@ public:
 #endif
 
 #if ASSERT_ENABLED
+    bool isEmpty()
+    {
+        Locker locker { m_lock };
+        return m_table.isEmpty();
+    }
+
     bool contains(StringImpl* string)
     {
         Locker locker { m_lock };
