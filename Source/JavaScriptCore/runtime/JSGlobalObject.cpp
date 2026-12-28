@@ -4632,11 +4632,14 @@ FunctionExecutable* JSGlobalObject::tryGetCachedFunctionExecutableForFunctionCon
     if (lexicallyScopedFeatures != unlinkedExecutable->lexicallyScopedFeatures())
         return nullptr;
 
+    // The source of an executable never changes, and every thread that makes a function waits for this lock.
+    codeLocker.unlockEarly();
+
     // The synthesized program is "<prefix><name>(<params>\n) {\n<body>\n}", so a cached range must
     // begin exactly at the '('. That offset also discriminates the construction mode, since the
     // prefix length is what moves it: an "async function" candidate cannot answer a "function"
     // request even when the text from '(' onward agrees.
-    auto storedSource = executable->source();
+    const SourceCode& storedSource = executable->source();
     int offset = functionConstructorPrefix(functionConstructionMode).length() + name.length();
     if (storedSource.startOffset() != offset)
         return nullptr;
@@ -4644,7 +4647,8 @@ FunctionExecutable* JSGlobalObject::tryGetCachedFunctionExecutableForFunctionCon
     if (program.substring(offset) != storedSource.view())
         return nullptr;
 
-    RefPtr storedProvider = executable->source().provider();
+    // The executable keeps it. Threads that make the same function would all write to its reference count.
+    SUPPRESS_UNCOUNTED_LOCAL auto* storedProvider = storedSource.provider();
     if (storedProvider->startPosition() != startPosition)
         return nullptr;
 
@@ -4662,7 +4666,6 @@ FunctionExecutable* JSGlobalObject::tryGetCachedFunctionExecutableForFunctionCon
 
 void JSGlobalObject::cachedFunctionExecutableForFunctionConstructor(FunctionExecutable* executable)
 {
-    EngineLocker codeLocker { EngineLock::Code };
     if (!defaultCodeGenerationMode().isEmpty())
         return;
     if (executable->source().provider()->couldBeTainted())
@@ -4670,6 +4673,7 @@ void JSGlobalObject::cachedFunctionExecutableForFunctionConstructor(FunctionExec
     auto* unlinkedExecutable = executable->unlinkedExecutable();
     if (unlinkedExecutable->features() & TaggedTemplateFeature)
         return;
+    EngineLocker codeLocker { EngineLock::Code };
     m_executableForCachedFunctionExecutableForFunctionConstructor.set(vm(), executable);
 }
 
