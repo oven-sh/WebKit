@@ -28610,6 +28610,14 @@ IGNORE_CLANG_WARNINGS_END
         if (!m_interpreter.needsTypeCheck(edge, SpecStringIdent | ~SpecString))
             return;
 
+        // See AssemblyHelpers::branchIfNotAtomStringImpl().
+        if (m_graph.usesThreads()) {
+            speculate(BadStringType, jsValueValue(string), edge.node(), m_out.testNonZeroPtr(stringImpl, m_out.constIntPtr(JSString::isRopeInPointer)));
+            speculate(BadStringType, jsValueValue(string), edge.node(), m_out.testIsZero64(m_out.load64(stringImpl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIsAtom())));
+            m_interpreter.filter(edge, SpecStringIdent | ~SpecString);
+            return;
+        }
+
         LBasicBlock checkCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
