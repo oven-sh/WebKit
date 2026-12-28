@@ -91,6 +91,7 @@ NEVER_INLINE void OwnLastIndices::setInMap(const JSCell* regExp, JSValue value)
 {
     removeRecent(regExp);
     m_others.set(regExp, JSValue::encode(value));
+    m_mayHaveOthers = true;
     m_mayHoldCells |= value.isCell();
 }
 
@@ -99,6 +100,7 @@ void OwnLastIndices::clear()
     for (uint8_t index : usedIndices())
         m_recent[index].key = Recent::neverUsed;
     m_numberOfUsedIndices = 0;
+    m_mayHaveOthers = false;
     m_mayHoldCells = false;
     m_others.clear();
 }
@@ -118,6 +120,7 @@ void OwnLastIndices::takeBack(SetAside&& entries)
 {
     clear();
     m_others = WTF::move(entries.others);
+    m_mayHaveOthers = !m_others.isEmpty();
     m_mayHoldCells = entries.mayHoldCells;
     for (auto& place : entries.recent)
         setRecent(place.regExp(), JSValue::decode(place.value));
@@ -266,7 +269,7 @@ void StripedLastIndices::settle()
 // Then it is made read-only with the other threads stopped.
 static ALWAYS_INLINE bool lastIndexIsStoredWithoutLock(VM& vm, const RegExpObject& object)
 {
-    return vm.hasCompiledCode() && object.isSharedByThreads() && object.storedRegExp()->globalOrSticky();
+    return (vm.hasCompiledCode() || Options::useDFGJIT()) && object.isSharedByThreads() && object.storedRegExp()->globalOrSticky();
 }
 
 bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)

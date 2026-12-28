@@ -123,6 +123,7 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case CompareBelow:
     case CompareBelowEq:
     case CompareEqPtr:
+    case MapIteratorStep:
     case MapIteratorNext:
     case MapIteratorKey:
     case MapIteratorValue:

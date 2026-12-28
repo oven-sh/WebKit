@@ -206,7 +206,8 @@
 - nanosecond
 - nanoseconds
 - nanosecondsDisplay
-- next
+- string: next
+  aliases: [nextOverriddenName]
 - now
 - numInlinedCalls
 - numInlinedGetByIds
@@ -812,6 +813,10 @@
 - appendToDisposableStack
 - tryClaimDisposableStack
 - useJSThreads
+- claimGenerator
+- releaseGenerator
+- beginHold
+- endHold
 
 # JavaScriptCore: builtin function names
 - addDisposableResource
@@ -875,6 +880,10 @@
 - wrappedIterator
 - zip
 - zipKeyed
+- generatorNextWithThreads
+- generatorStepWithThreads
+- hold
+- iteratorHelperNextWithThreads
 
 # JavaScriptCore: builtin overridden names
 - string: "[Symbol.asyncDispose]"

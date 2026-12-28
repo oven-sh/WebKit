@@ -161,6 +161,7 @@ bool doesGC(Graph& graph, Node* node)
     case NormalizeMapKey:
     case MapGet:
     case LoadMapValue:
+    case MapIteratorStep:
     case MapIteratorNext:
     case MapIteratorKey:
     case MapIteratorValue:
@@ -468,6 +469,13 @@ bool doesGC(Graph& graph, Node* node)
     case MaterializeNewInternalFieldObject:
     case MaterializeCreateActivation:
     case SetFunctionName:
+    case ClaimGenerator:
+    case ReleaseGenerator:
+    case BeginHold:
+    case EndHold:
+    case GetThreadLocal:
+    case PutThreadLocal:
+    case AsyncIteratorNext:
     case EnqueueAsyncGeneratorDriver:
     case StrCat:
     case StringReplace:

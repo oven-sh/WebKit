@@ -737,6 +737,14 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case CallNumberConstructor:
     case NumberToStringWithRadix:
     case SetFunctionName:
+    case MapIteratorStep:
+    case ClaimGenerator:
+    case ReleaseGenerator:
+    case BeginHold:
+    case EndHold:
+    case GetThreadLocal:
+    case PutThreadLocal:
+    case AsyncIteratorNext:
     case EnqueueAsyncGeneratorDriver:
     case NewStringObject:
     case NewRegExpUntyped:

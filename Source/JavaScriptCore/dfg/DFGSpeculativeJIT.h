@@ -1589,6 +1589,7 @@ public:
     void emitRegExpSearchDirectJITCall(GPRReg globalObjectGPR, GPRReg baseGPR, GPRReg argumentGPR, bool argumentIsString, bool argumentCanBeRope, GPRReg regExpAndFlagsGPR, GPRReg resultGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, JumpList& doneCases);
 #endif
     void compileRegExpTestInline(Node*);
+    void compileBuiltinWithThreads(Node*);
     void compileRegExpSearch(Node*);
     void compileRegExpStringIteratorNext(Node*);
     void compileStringReplace(Node*);

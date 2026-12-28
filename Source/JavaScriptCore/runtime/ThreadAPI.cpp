@@ -22,6 +22,7 @@
 #include "InternalFieldTuple.h"
 #include "InternalFunctionInlines.h"
 #include "JSBoundFunction.h"
+#include "JSCBuiltins.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
@@ -260,6 +261,26 @@ DEFINE_THREAD_FUNCTION(threadLockProtoFuncHold)
     RELEASE_AND_RETURN(scope, JSValue::encode(lock->hold(globalObject, function, callData)));
 }
 
+JSC_DEFINE_HOST_FUNCTION(threadLockPrivateFuncBeginHold, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    auto* lock = dynamicDowncast<JSThreadLock>(callFrame->uncheckedArgument(0));
+    if (!lock) [[unlikely]]
+        return throwVMTypeError(globalObject, scope, "Lock.prototype.hold called on an incompatible receiver"_s);
+    if (!callFrame->uncheckedArgument(1).isCallable()) [[unlikely]]
+        return throwVMTypeError(globalObject, scope, "Lock.prototype.hold requires a function"_s);
+    scope.release();
+    lock->beginBuiltinHold(globalObject);
+    return encodedJSUndefined();
+}
+
+// Its argument only keeps the lock alive.
+JSC_DEFINE_HOST_FUNCTION(threadLockPrivateFuncEndHold, (JSGlobalObject* globalObject, CallFrame*))
+{
+    JSThreadLock::endBuiltinHold(globalObject->vm());
+    return encodedJSUndefined();
+}
+
 DEFINE_THREAD_FUNCTION(threadLockProtoFuncAsyncHold)
 {
     BEGIN_THREAD_METHOD(JSThreadLock, lock, "Lock.prototype.asyncHold");
@@ -319,13 +340,13 @@ DEFINE_THREAD_FUNCTION(constructThreadLocal)
     return constructWithoutArguments<JSThreadLocal, ThreadClass::ThreadLocal>(globalObject, callFrame);
 }
 
-DEFINE_THREAD_FUNCTION(threadLocalProtoGetterValue)
+JSC_DEFINE_HOST_FUNCTION(threadLocalProtoGetterValue, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     BEGIN_THREAD_METHOD(JSThreadLocal, local, "ThreadLocal.prototype.value");
     return JSValue::encode(local->value(vm));
 }
 
-DEFINE_THREAD_FUNCTION(threadLocalProtoSetterValue)
+JSC_DEFINE_HOST_FUNCTION(threadLocalProtoSetterValue, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     BEGIN_THREAD_METHOD(JSThreadLocal, local, "ThreadLocal.prototype.value");
     local->setValue(vm, callFrame->argument(0));
@@ -410,7 +431,10 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
     accessor(prototype, "id"_s, threadProtoGetterID, nullptr);
 
     beginClass(ThreadClass::Lock, JSThreadLock::info(), 0, constructThreadLock);
-    method(prototype, "hold"_s, 1, threadLockProtoFuncHold);
+    if (Options::useDFGJIT() && !vm.hasCompiledCode())
+        prototype->putDirectBuiltinFunction(vm, globalObject, Identifiers::holdAtom(), threadOperationsHoldCodeGenerator(vm), dontEnum);
+    else
+        method(prototype, "hold"_s, 1, threadLockProtoFuncHold);
     method(prototype, "asyncHold"_s, 0, threadLockProtoFuncAsyncHold);
     globalObject->m_threadClassStructures[static_cast<unsigned>(ThreadClass::LockWaiters)].set(vm, globalObject, JSThreadLock::createStructureOfWaiters(vm, globalObject));
 

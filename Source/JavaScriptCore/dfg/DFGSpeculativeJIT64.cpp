@@ -37,6 +37,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "DFGAbstractInterpreterInlines.h"
 #include "DFGDoesGC.h"
 #include "DFGOperations.h"
+#include "DFGSharedBuiltins.h"
 #include "DFGSlowPathGenerator.h"
 #include "DateInstance.h"
 #include "HasOwnPropertyCache.h"
@@ -2399,21 +2400,26 @@ void SpeculativeJIT::compileMapGetImpl(Node* node)
     loadPtr(Address(mapGPR, MapOrSet::offsetOfStorage()), mapStorageOrDataGPR);
     notPresentInTable.append(branchTestPtr(Zero, mapStorageOrDataGPR));
 
-    JIT_COMMENT(*this, "Compute the bucketCount = Capacity and bucketIndex = hashTableStartIndex + (hash & bucketCount - 1).");
-    addPtr(TrustedImm32(JSCellButterfly::offsetOfData()), mapStorageOrDataGPR);
-    load32(Address(mapStorageOrDataGPR, MapOrSet::Helper::capacityIndex() * sizeof(uint64_t)), bucketCountGPR);
-    sub32(bucketCountGPR, TrustedImm32(1), bucketIndexOrDeletedValueGPR);
-    and32(hashGPR, bucketIndexOrDeletedValueGPR);
-    add32(TrustedImm32(MapOrSet::Helper::hashTableStartIndex()), bucketIndexOrDeletedValueGPR);
+    JumpList slowPathCases;
+    if (m_graph.usesThreads()) {
+        slowPathCases = SharedBuiltins::loadFirstLink(*this, mapGPR, mapStorageOrDataGPR, hashGPR, entryKeyIndexGPR);
+        addPtr(TrustedImm32(JSCellButterfly::offsetOfData()), mapStorageOrDataGPR);
+    } else {
+        JIT_COMMENT(*this, "Compute the bucketCount = Capacity and bucketIndex = hashTableStartIndex + (hash & bucketCount - 1).");
+        addPtr(TrustedImm32(JSCellButterfly::offsetOfData()), mapStorageOrDataGPR);
+        load32(Address(mapStorageOrDataGPR, MapOrSet::Helper::capacityIndex() * sizeof(uint64_t)), bucketCountGPR);
+        sub32(bucketCountGPR, TrustedImm32(1), bucketIndexOrDeletedValueGPR);
+        and32(hashGPR, bucketIndexOrDeletedValueGPR);
+        add32(TrustedImm32(MapOrSet::Helper::hashTableStartIndex()), bucketIndexOrDeletedValueGPR);
 
-    JIT_COMMENT(*this, "Get the entryKeyIndex JSValue.");
-    loadValue(BaseIndex(mapStorageOrDataGPR, bucketIndexOrDeletedValueGPR, TimesEight), entryKeyIndexGPR);
+        JIT_COMMENT(*this, "Get the entryKeyIndex JSValue.");
+        loadValue(BaseIndex(mapStorageOrDataGPR, bucketIndexOrDeletedValueGPR, TimesEight), entryKeyIndexGPR);
+    }
     loadLinkableConstant(LinkableConstant(*this, vm().orderedHashTableDeletedValue()), bucketIndexOrDeletedValueGPR);
 
     JIT_COMMENT(*this, "Try to find the matched entryKey in the chain located in the bucketIndex.");
     Label loop = label();
     JumpList done;
-    JumpList slowPathCases;
     JumpList loopAround;
     notPresentInTable.append(branchIfEmpty(entryKeyIndexGPR));
 
@@ -2946,6 +2952,10 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
 
         loadPtr(Address(stringImplGPR, StringImpl::dataOffset()), stringDataGPR);
         load32(Address(stringImplGPR, StringImpl::lengthMemoryOffset()), strLengthGPR);
+        if (m_graph.usesThreads()) {
+            slowCases.append(branch32(AboveOrEqual, strLengthGPR, TrustedImm32(RegExp::minLengthOfLongSearch)));
+            slowCases.append(SharedBuiltins::checkCanRecordMatch(*this, &vm(), globalObjectGPR, outputGPR));
+        }
 
         // Clobbering input registers is OK since we already called flushRegisters.
         // All slowCases jumps, except the JIT failure check below are already done.
@@ -2973,14 +2983,15 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
         auto failedMatch = branch32(LessThan, yarrRegisters.returnRegister, TrustedImm32(0));
 
         //  Saved cached result
+        GPRReg recordGPR = SharedBuiltins::baseForRecordingMatch(*this, &vm(), globalObjectGPR, outputGPR);
         ptrdiff_t offset = JSGlobalObject::regExpGlobalDataOffset() + RegExpGlobalData::offsetOfCachedResult();
 
-        storeLinkableConstant(LinkableConstant(*this, regExp), Address(globalObjectGPR, offset + RegExpCachedResult::offsetOfLastRegExp()));
-        storePtr(argumentGPR, Address(globalObjectGPR, offset + RegExpCachedResult::offsetOfLastInput()));
-        store32(yarrRegisters.returnRegister, Address(globalObjectGPR, offset + RegExpCachedResult::offsetOfResult() + OBJECT_OFFSETOF(MatchResult, start)));
-        store32(yarrRegisters.returnRegister2, Address(globalObjectGPR, offset + RegExpCachedResult::offsetOfResult() + OBJECT_OFFSETOF(MatchResult, end)));
-        store8(TrustedImm32(0), Address(globalObjectGPR, offset + RegExpCachedResult::offsetOfReified()));
-        store8(TrustedImm32(0), Address(globalObjectGPR, offset + RegExpCachedResult::offsetOfOneCharacterMatch()));
+        storeLinkableConstant(LinkableConstant(*this, regExp), Address(recordGPR, offset + RegExpCachedResult::offsetOfLastRegExp()));
+        storePtr(argumentGPR, Address(recordGPR, offset + RegExpCachedResult::offsetOfLastInput()));
+        store32(yarrRegisters.returnRegister, Address(recordGPR, offset + RegExpCachedResult::offsetOfResult() + OBJECT_OFFSETOF(MatchResult, start)));
+        store32(yarrRegisters.returnRegister2, Address(recordGPR, offset + RegExpCachedResult::offsetOfResult() + OBJECT_OFFSETOF(MatchResult, end)));
+        store8(TrustedImm32(0), Address(recordGPR, offset + RegExpCachedResult::offsetOfReified()));
+        store8(TrustedImm32(0), Address(recordGPR, offset + RegExpCachedResult::offsetOfOneCharacterMatch()));
 
         JumpList doneCases;
 
@@ -5598,6 +5609,16 @@ void SpeculativeJIT::compile(Node* node)
         compileMapStorageOrSentinel(node);
         break;
 
+    case ClaimGenerator:
+    case ReleaseGenerator:
+    case BeginHold:
+    case EndHold:
+    case GetThreadLocal:
+    case PutThreadLocal:
+    case MapIteratorStep:
+        compileBuiltinWithThreads(node);
+        break;
+
     case MapIteratorNext:
         compileMapIteratorNext(node);
         break;
@@ -5837,6 +5858,7 @@ void SpeculativeJIT::compile(Node* node)
         compileSetFunctionName(node);
         break;
 
+    case AsyncIteratorNext:
     case EnqueueAsyncGeneratorDriver:
         compileEnqueueAsyncGeneratorDriver(node);
         break;
@@ -7016,7 +7038,12 @@ void SpeculativeJIT::compileArithRandom(Node* node)
     GPRTemporary temp2(this);
     GPRTemporary temp3(this);
     FPRTemporary result(this);
-    emitRandomThunk(globalObject, temp1.gpr(), temp2.gpr(), temp3.gpr(), result.fpr());
+    if (m_graph.usesThreads()) {
+        GPRTemporary random(this);
+        SharedBuiltins::loadWeakRandom(*this, &vm(), globalObject, random.gpr());
+        emitRandomThunk(Address(random.gpr()), temp1.gpr(), temp2.gpr(), temp3.gpr(), result.fpr());
+    } else
+        emitRandomThunk(globalObject, temp1.gpr(), temp2.gpr(), temp3.gpr(), result.fpr());
     doubleResult(result.fpr(), node);
 }
 

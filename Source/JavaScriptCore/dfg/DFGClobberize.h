@@ -894,6 +894,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case HasOwnProperty:
     case ValueNegate:
     case SetFunctionName:
+    case ClaimGenerator:
+    case ReleaseGenerator:
+    case BeginHold:
+    case EndHold:
+    case AsyncIteratorNext:
     case EnqueueAsyncGeneratorDriver:
     case GetDynamicVar:
     case PutDynamicVar:
@@ -2417,13 +2422,10 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
 
     case RegExpMatchFast:
-        read(RegExpState);
-        read(RegExpObject_lastIndex);
-        write(RegExpState);
-        write(RegExpObject_lastIndex);
-        return;
-
     case RegExpExecSticky:
+        // Another thread can store an object in lastIndex behind its check.
+        if (graph.usesThreads())
+            return clobberTop();
         read(RegExpState);
         read(RegExpObject_lastIndex);
         write(RegExpState);
@@ -2439,7 +2441,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case StringReplace:
     case StringReplaceAll:
     case StringReplaceRegExp:
-        if (node->child1().useKind() == StringUse
+        if (!graph.usesThreads()
+            && node->child1().useKind() == StringUse
             && node->child2().useKind() == RegExpObjectUse
             && node->child3().useKind() == StringUse) {
             read(RegExpState);
@@ -2589,6 +2592,20 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         def(HeapLocation(LoadMapValueLoc, heap, keySlotEdge), LazyNode(node));
         return;
     }
+
+    case GetThreadLocal:
+        read(MiscFields);
+        return;
+
+    case PutThreadLocal:
+        write(MiscFields);
+        return;
+
+    case MapIteratorStep:
+        read(node->child1().useKind() == MapIteratorObjectUse ? JSMapFields : JSSetFields);
+        read(JSInternalFields);
+        write(JSInternalFields);
+        return;
 
     case MapIteratorNext: {
         Edge& iteratedObjectEdge = node->child2();

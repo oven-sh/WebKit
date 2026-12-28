@@ -2403,6 +2403,7 @@ private:
 
                 if (uid == Identifiers::lastIndexAtom().impl()
                     && node->child1()->shouldSpeculateRegExpObject()) {
+                    checkRegExpIsNotRestricted(node);
                     node->setOp(GetRegExpObjectLastIndex);
                     node->clearFlags(NodeMustGenerate);
                     fixEdge<RegExpObjectUse>(node->child1());
@@ -2471,6 +2472,7 @@ private:
                 
                 if (uid == Identifiers::lastIndexAtom().impl()
                     && node->child1()->shouldSpeculateRegExpObject()) {
+                    checkRegExpIsNotRestricted(node);
                     node->convertToSetRegExpObjectLastIndex();
                     fixEdge<RegExpObjectUse>(node->child1());
                     speculateForBarrier(node->child2());
@@ -3120,6 +3122,7 @@ private:
             break;
         }
 
+        case AsyncIteratorNext:
         case EnqueueAsyncGeneratorDriver: {
             fixEdge<KnownCellUse>(node->child1());
             fixEdge<KnownCellUse>(node->child2());
@@ -3204,6 +3207,12 @@ private:
         case MapIterationEntryKey:
         case MapIterationEntryValue:
             fixEdge<CellUse>(node->child1());
+            break;
+
+        case MapIteratorStep:
+            m_graph.m_tupleData.at(node->tupleOffset()).resultFlags = NodeResultJS;
+            m_graph.m_tupleData.at(node->tupleOffset() + 1).resultFlags = NodeResultJS;
+            m_graph.m_tupleData.at(node->tupleOffset() + 2).resultFlags = NodeResultBoolean;
             break;
 
         case MapIteratorNext:
@@ -3893,6 +3902,12 @@ private:
         case CheckBadValue:
         case CheckNotEmpty:
         case AssertNotEmpty:
+        case ClaimGenerator:
+        case ReleaseGenerator:
+        case BeginHold:
+        case EndHold:
+        case GetThreadLocal:
+        case PutThreadLocal:
         case CheckTraps:
         case Unreachable:
         case ExtractOSREntryLocal:
@@ -4719,6 +4734,15 @@ private:
         m_insertionSet.insertNode(
             m_indexInBlock, SpecNone, Check, node->origin,
             Edge(lastIndexProperty, NumberUse));
+    }
+
+    // Thread.restrict() leaves its type as it is.
+    void checkRegExpIsNotRestricted(Node* node)
+    {
+        if (!m_graph.usesThreads())
+            return;
+        Structure* structure = m_graph.globalObjectFor(node->origin.semantic)->regExpStructure();
+        m_insertionSet.insertNode(m_indexInBlock, SpecNone, CheckStructure, node->origin, OpInfo(m_graph.addStructureSet(structure)), Edge(node->child1().node(), CellUse));
     }
 
     Node* checkArray(ArrayMode arrayMode, const NodeOrigin& origin, Node* array, Node* index, bool (*storageCheck)(const ArrayMode&) = canCSEStorage)

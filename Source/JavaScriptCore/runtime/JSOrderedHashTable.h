@@ -89,12 +89,14 @@ public:
     ALWAYS_INLINE JSValue* getKeySlot(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
     {
         if (m_storage)
-            return Helper::find(globalObject, storageRef(), key, hash).entryKeySlot;
+            return threadsEnabled() ? findKeySlotWithThreads(globalObject, key, hash) : Helper::find(globalObject, storageRef(), key, hash).entryKeySlot;
         return nullptr;
     }
 
     // Empty if the key is not there. Otherwise, in a map, its value.
     JS_EXPORT_PRIVATE JSValue findWithThreads(JSGlobalObject*, JSValue key);
+    // Only for an ordinary storage. The entry can be deleted at any time.
+    JSValue* findKeySlotWithThreads(JSGlobalObject*, JSValue normalizedKey, uint32_t hash);
     JS_EXPORT_PRIVATE void addWithThreads(JSGlobalObject*, JSValue key, JSValue value);
     JS_EXPORT_PRIVATE bool removeWithThreads(JSGlobalObject*, JSValue key);
     JS_EXPORT_PRIVATE JSValue findOrAddWithThreads(JSGlobalObject*, JSValue key, JSValue value);
@@ -144,7 +146,8 @@ public:
     }
     ALWAYS_INLINE void addNormalized(JSGlobalObject* globalObject, JSValue key, JSValue value, uint32_t hash)
     {
-        RELEASE_ASSERT(!threadsEnabled());
+        if (threadsEnabled()) [[unlikely]]
+            return addWithThreads(globalObject, key, value);
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -173,7 +176,8 @@ public:
     }
     ALWAYS_INLINE bool removeNormalized(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
     {
-        RELEASE_ASSERT(!threadsEnabled());
+        if (threadsEnabled()) [[unlikely]]
+            return removeWithThreads(globalObject, key);
         if (m_storage)
             return Helper::removeNormalized(globalObject, this, storageRef(), key, hash);
         return false;
@@ -229,6 +233,7 @@ public:
 #endif
         Storage* storage = Helper::tryCreate(globalObject);
         RETURN_IF_EXCEPTION(scope, void());
+        publicationFence();
         m_storage.set(vm, this, storage);
     }
 

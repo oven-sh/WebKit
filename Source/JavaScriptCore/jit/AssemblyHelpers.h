@@ -1587,6 +1587,7 @@ public:
     void makeSpaceOnStackForCCall();
     void reclaimSpaceOnStackForCCall();
 
+    void emitRandomThunk(Address weakRandom, GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, FPRReg result);
     void emitRandomThunk(JSGlobalObject*, GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, FPRReg result);
     void emitRandomThunk(GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, GPRReg scratch3, FPRReg result);
 

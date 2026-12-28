@@ -300,6 +300,7 @@ public:
     // Null without useJSThreads.
     VMGroup* group() const { return m_group; }
     VMGroupMember* groupMember() const { return m_groupMember.get(); }
+    static constexpr ptrdiff_t offsetOfGroupMember() { return OBJECT_OFFSETOF(VM, m_groupMember); }
     // This VM, unless it is that of a thread that `new Thread` started.
     VM& rootVM() const { return *m_rootVM; }
     bool isThreadVM() const { return m_rootVM != this; }
@@ -1142,6 +1143,7 @@ public:
     ThreadSynchronizationState& synchronizationState() LIFETIME_BOUND { return m_synchronizationState; }
     static constexpr ptrdiff_t offsetOfSynchronizationState() { return OBJECT_OFFSETOF(VM, m_synchronizationState); }
     bool hasOwnLastIndices() const { return m_hasOwnLastIndices; }
+    static constexpr ptrdiff_t offsetOfHasOwnLastIndices() { return OBJECT_OFFSETOF(VM, m_hasOwnLastIndices); }
     JS_EXPORT_PRIVATE JSC_THREADS_CALL void setHasOwnLastIndices(bool);
 
 #if ENABLE(REGEXP_TRACING)

@@ -543,10 +543,13 @@ namespace JSC::DFG {
     macro(ProfileControlFlow, NodeMustGenerate) \
     macro(SetFunctionName, NodeMustGenerate) \
     macro(EnqueueAsyncGeneratorDriver, NodeMustGenerate) \
+    macro(AsyncIteratorNext, NodeResultJS | NodeMustGenerate) \
     macro(HasOwnProperty, NodeMustGenerate | NodeResultBoolean) \
     \
     macro(GetInternalField, NodeResultJS) \
     macro(PutInternalField, NodeMustGenerate) \
+    macro(ClaimGenerator, NodeResultInt32 | NodeMustGenerate) \
+    macro(ReleaseGenerator, NodeResultBoolean | NodeMustGenerate) \
     \
     macro(CreateActivation, NodeResultJS) \
     macro(PushWithScope, NodeResultJS | NodeMustGenerate) \
@@ -622,6 +625,8 @@ namespace JSC::DFG {
     macro(MapGet, NodeResultStorage) \
     macro(LoadMapValue, NodeResultJS) \
     macro(MapIteratorNext, 0) \
+    /* With threads: (key, value, done) from (iterator, iterable, what stands for the key and the value at the end). */ \
+    macro(MapIteratorStep, NodeMustGenerate) \
     macro(MapIteratorKey, NodeResultJS) \
     macro(MapIteratorValue, NodeResultJS) \
     macro(MapStorage, NodeResultJS) /* Get the map storage if exists. */ \
@@ -684,6 +689,10 @@ namespace JSC::DFG {
     macro(DateGetMilliseconds, NodeResultJS) \
     macro(DateGetTime, NodeResultDouble) \
     macro(DateSetTime, NodeMustGenerate | NodeResultDouble) \
+    macro(BeginHold, NodeMustGenerate) \
+    macro(EndHold, NodeMustGenerate) \
+    macro(GetThreadLocal, NodeResultJS) \
+    macro(PutThreadLocal, NodeMustGenerate) \
     /* Promise */ \
     macro(ResolvePromiseFirstResolving, NodeMustGenerate) \
     macro(RejectPromiseFirstResolving, NodeMustGenerate) \
