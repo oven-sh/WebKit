@@ -1522,6 +1522,7 @@ public:
     }
 
     MicrotaskQueue& microtaskQueue() const;
+    MicrotaskQueue& microtaskQueue(VM&) const;
     JS_EXPORT_PRIVATE void setMicrotaskQueue(Ref<MicrotaskQueue>&&);
 
 protected:

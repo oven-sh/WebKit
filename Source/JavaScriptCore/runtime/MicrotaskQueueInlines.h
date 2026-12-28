@@ -100,7 +100,13 @@ inline void MicrotaskQueue::clearForGlobalObject(JSGlobalObject* targetGlobalObj
 
 inline MicrotaskQueue& JSGlobalObject::microtaskQueue() const
 {
-    if (VM& vm = this->vm(); &vm != m_vm) [[unlikely]]
+    return microtaskQueue(vm());
+}
+
+inline MicrotaskQueue& JSGlobalObject::microtaskQueue(VM& vm) const
+{
+    ASSERT(&vm == &this->vm());
+    if (&vm != m_vm) [[unlikely]]
         return vm.defaultMicrotaskQueue();
     return m_microtaskQueue.get();
 }

@@ -2167,7 +2167,7 @@ static void runPromiseResolveWithoutHandlerJob(JSGlobalObject* globalObject, VM&
     JSValue promiseOrCapability = argument0;
     JSValue resolution = argument1;
     auto status = static_cast<JSPromise::Status>(payload);
-    globalObject->microtaskQueue().prefetchUpcomingJobs();
+    globalObject->microtaskQueue(vm).prefetchUpcomingJobs();
 
     if (auto* promise = dynamicDowncast<JSPromise>(promiseOrCapability)) [[likely]] {
         switch (status) {
@@ -2416,7 +2416,7 @@ static void runPromiseResolveThenableJobFast(JSGlobalObject* globalObject, VM& v
     auto* promise = uncheckedDowncast<JSPromise>(argument0);
     auto* promiseToResolve = uncheckedDowncast<JSPromise>(argument1);
 #endif
-    globalObject->microtaskQueue().prefetchUpcomingJobs();
+    globalObject->microtaskQueue(vm).prefetchUpcomingJobs();
 
     if (promise->structureID() == globalObject->promiseStructure()->id() && globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && promise->isFulfilledAndDelivered()) [[likely]] {
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), promiseToResolve, promise->settlementValue(), jsUndefined());
@@ -2505,7 +2505,7 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue promiseOrCapability = argument0;
     JSValue handler = argument1;
-    globalObject->microtaskQueue().prefetchUpcomingJobs();
+    globalObject->microtaskQueue(vm).prefetchUpcomingJobs();
 #if USE(BUN_JSC_ADDITIONS)
     // argument3 is the async context captured by performPromiseThen when the
     // payload says so; otherwise it is performPromiseThenWithContext's handler
