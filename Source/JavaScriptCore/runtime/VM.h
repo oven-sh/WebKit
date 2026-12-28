@@ -882,6 +882,10 @@ public:
     SourceProviderCacheMap sourceProviderCacheMap;
 #if ENABLE(JIT)
     std::unique_ptr<JITThunks> jitStubs;
+    // With threads a VM gets its thunks with its first plan. Nothing that another VM can call may point to them.
+    bool usesOwnThunks() const { return threadsEnabled() ? m_isPreparedForJIT : Options::useJIT(); }
+    void prepareForJITWithThreads();
+    bool m_isPreparedForJIT { false };
     MacroAssemblerCodeRef<JITThunkPtrTag> getCTIStub(ThunkGenerator);
     MacroAssemblerCodeRef<JITThunkPtrTag> getCTIStub(CommonJITThunkID);
     std::unique_ptr<SharedJITStubSet> m_sharedJITStubs;

@@ -643,9 +643,10 @@ bool JSPromise::hasUnhandledRejectionChain() const
         if (!function || function->isHostOrBuiltinFunction())
             return;
 
-        auto* codeBlock = function->jsExecutable()->baselineCodeBlockFor(CodeSpecializationKind::CodeForCall);
+        auto* codeBlock = function->jsExecutable()->codeBlockForCall();
         if (!codeBlock)
             return;
+        codeBlock = static_cast<FunctionCodeBlock*>(codeBlock->baselineAlternative());
 
         auto bytecodeIndex = generator->resumeBytecodeIndex(*codeBlock);
         if (!bytecodeIndex || codeBlock->handlerForIndex(bytecodeIndex->offset(), RequiredHandler::CatchHandler))

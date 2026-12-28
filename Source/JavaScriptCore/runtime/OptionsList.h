@@ -271,6 +271,8 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, verboseExitProfile, false, Normal, nullptr) \
     v(Bool, verboseCFA, false, Normal, nullptr) \
     v(Bool, verboseDFGFailure, false, Normal, nullptr) \
+    v(Bool, logDFGRefusalsForThreads, false, Normal, "With useJSThreads, print each node that keeps a function out of the DFG or the FTL."_s) \
+    v(Bool, ignoreDFGRefusalsForThreads, false, Restricted, "With useJSThreads, compile such nodes as if there were no threads, which is unsafe."_s) \
     v(Bool, verboseFTLToJSThunk, false, Normal, nullptr) \
     v(Bool, verboseFTLFailure, false, Normal, nullptr) \
     v(Bool, testTheFTL, false, Normal, nullptr) \
@@ -531,6 +533,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, validateCellLocks, 0, Normal, "With useJSThreads and assertions, 1 logs and 2 crashes on a use of an object's storage without its lock."_s) \
     v(Bool, useGlobalGC, false, Normal, nullptr) \
     v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \
+    v(Bool, useJSThreadsJIT, false, Normal, "Unfinished. With useJSThreads, leaves the JIT tiers on, except in a compiled program. See docs/ThreadsJIT.md."_s) \
     v(Bool, useSoloMarking, true, Normal, "In a compiled program, mark without atomic instructions while no other thread can mark or mutate. With threads, that marker also works beside others"_s) \
     v(Bool, verifySoloMarking, false, Normal, "verifyGC checks the result of solo marking, in place of each visit of the usual marker"_s) \
     v(Bool, useCollectionPacer, false, Normal, "In a compiled program, size eden by what it costs to collect, and run cheap full collections early"_s) \

@@ -34,6 +34,19 @@ Unlike code that is compiled ahead of time, this code can be thrown away, so the
 
 **A poll can switch Threads.** Another Thread of the carrier can run any code there, so a poll has to allow for invalidation, and nothing may live in the VM across it.
 
+## The table of nodes
+
+`threadSupportOf()` in `dfg/DFGThreadSupport.cpp` has a line for each node, in groups by subject. An entry is an expression, so it can ask for use kinds, the array mode or the tier.
+
+- It is asked after fixup and after every later phase. So it covers the nodes that those make, and a refused node cannot be folded away on the grounds that hold for one thread.
+  A refusal fails the compilation, and the function stays in the tier below.
+- An entry answers for all that is done with its node: in the parser and in fixup, which run before it is asked, in `clobberize()`, the abstract interpreter, constant folding and
+  strength reduction, in both back ends, and in its operations. `Safe`, `HasForm` and `Generic` only say what was found. No phase acts on the difference.
+- It is better not to make a node than to refuse it. An intrinsic can stay a call, and an array mode can be `Array::Generic`.
+- `Graph::usesThreads()` chooses the forms for threads. What differs even while there is one thread, such as the size of a promise or whose `CodeBlock` is called, goes by `threadsEnabled()`.
+- `--logDFGRefusalsForThreads=1` prints each refused node with its use kinds and array mode. `--ignoreDFGRefusalsForThreads=1` compiles them all the same, to test one node while
+  its neighbours are still refused. That option is temporary.
+
 ## Invalidation
 
 *A* is the thread that makes a change. *B* is any thread whose code was compiled from a fact that the change ends. They can be the same.
@@ -125,6 +138,45 @@ A loaded value without a watchpoint (`addLoadedProperty()`) is tested in the sam
 - **A new cell is fenced before it can be found.** On ARM64 there is a store fence between the last plain store into a new object and the first store of a pointer to it, whether the collector marks or not. `mutatorFence()` does that with threads. Stores
   into the object behind the fence count as stores into a shared object, unless it has not escaped yet. x86-64 needs nothing.
 - **The barrier of a new object is left out** only until the next poll, allocation or operation that may stop. A collection can begin in each of those.
+
+## What the prototypes taught
+
+These were built for code that is compiled ahead of time ([Owners](Threads.md#owners)). The numbers are from then, in cycles on Linux x86-64, and the ratios are good to about 0.03.
+
+- **Locks were a small part of the cost.** On one Thread, Prettier took 1.31 times as long as without threads, and tsc 1.40 to 1.42. Atomic instructions were about 0.035 of that. Owner tags alone gave 1.24 and 1.40.
+  With reads, calls and closures in line as well it was 1.17 and 1.27. So first give each common operation a form that stays out of C++.
+- **Stores to arrays gain most from a tag.** For one operation:
+
+  | | No threads | Lock | Tag and an atomic exchange | Tag |
+  | --- | --- | --- | --- | --- |
+  | Store an element | 3.5 | 17.8 | 8.6 | 4.5 |
+  | `push()` or `pop()` | 7.8 | 28.7 | 8.3 | 5.5 |
+  | Add a field outside the cell | 9 | 51 | 26 | 25 |
+  | `Map.prototype.set()` | 15 | 21 | 19 | 20 |
+
+- **Few objects change hands, and mostly to be read.** Of 209 million tagged cells in a run on 16 threads, 65,000 were taken from their owner, 98% of them by a reader that locked. A read should not end ownership.
+- **Taking needs a budget.** Each time costs a fence on other threads, and a program that hands lists over became 1.9 times slower than with locks. Where the owner's form comes first, any other thread paid about 35 more instructions.
+- **A tag is not a fact that can be kept.** Another thread takes it at any instruction outside a section, without a poll. So `CheckStructure` and a store behind it have to be in one section, with no allocation or call in between.
+  Nor does a tag make an object private. Readers without a lock ignore it, so the owner's stores keep their order.
+- **The cell state is a poor place for a lasting tag.** The test is free there, but marking erases the tag and turns sections off, and it has room for 92 VMs. At first 7% of the cells had none, since C++ had made them.
+  13% of the stubs' accesses still locked, mostly the thread's own cells. So a failed test is ordinary, and cannot be an OSR exit.
+- **Segmented arrays lost** to locking an array and copying it when it grows: 1.58 against 1.08 billion cycles. They had a linked spine and were only reached through stubs, so that was not their best case. The run on 16 threads made none.
+- **A 16-byte compare-and-swap of header and butterfly faults** on a `PreciseAllocation`, which is aligned to 8 bytes.
+- **Not measured:** a tag in the butterfly pointer, and watchpoints for each structure. Threads that run the same code share their structures, so such a watchpoint has to mean "written by a thread that does not own the object", which needs an owner in each object too.
+- **Most race tests missed the owner's paths,** because the main thread had made their objects. One of the racing threads has to.
+
+### What the JIT pays before any access is validated
+
+Measured without threads, by switching each on in the ordinary JIT: the time after the first iteration for 20 programs of JetStream 2 on Linux x86-64, medians of seven runs. Two such measurements of the same engine differed by 0.6% in the mean, and by up to 8% for one program.
+
+| | Geometric mean | Worst |
+| --- | --- | --- |
+| `usePollingTraps` | +5.9% | +18% |
+| The same, without the polls at the entries of inlined functions | +2.5% | +11% |
+| In place of those, a test of a flag at each of today's invalidation points, which has no call behind it | +3.3% | +9% |
+| No structure is proven by its watchpoint | +1.3% | +14% |
+| The last two together | +4.8% | +24% |
+| `usePollingTraps`, the flags and no proven structures | +8.8% | +37% |
 
 ## Order
 

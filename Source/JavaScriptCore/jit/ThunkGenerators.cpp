@@ -300,6 +300,8 @@ static MacroAssemblerCodeRef<JITThunkPtrTag> virtualThunkFor(VM& vm, CallMode mo
     // Now we know that we have a CodeBlock, and we're committed to making a fast call.
 
     auto isNative = jit.branchIfNotType(GPRInfo::regT0, FunctionExecutableType);
+    if (threadsEnabled())
+        jit.loadFence();
     jit.loadPtr(
         CCallHelpers::Address(GPRInfo::regT0, FunctionExecutable::offsetOfCodeBlockFor(kind)),
         GPRInfo::regT5);

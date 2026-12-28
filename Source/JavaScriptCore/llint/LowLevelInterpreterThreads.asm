@@ -331,6 +331,65 @@ op(llint_threads_function_arity_check, macro ()
 end)
 endSigningLinkRegister
 
+# With the JIT, these are what an executable points to for good. They go on to the code of this VM, whatever its tier.
+macro threadsJITPrologue(enterCodeOfThread)
+    functionPrologue()
+    move cfr, a0
+    cCall2(enterCodeOfThread)
+    btpz r0, .interpret
+    functionEpilogue()
+    untagReturnAddress sp
+    jmp r0, JSEntryPtrTag
+.interpret:
+    loadp CodeBlock[cfr], t1
+    prologueWithCodeBlock()
+end
+
+op(llint_threads_jit_prologue, macro ()
+    threadsJITPrologue(_llint_enter_code_of_thread)
+    dispatch(0)
+end)
+
+macro threadsJITFunctionPrologues(kind, profileArgSkip)
+    op(llint_threads_jit_%kind%_prologue, macro ()
+        threadsJITPrologue(_llint_enter_code_of_thread)
+        functionInitialization(profileArgSkip)
+        dispatch(0)
+    end)
+
+    op(llint_threads_jit_%kind%_arity_check, macro ()
+        threadsJITPrologue(_llint_enter_code_of_thread_with_arity_check)
+        functionArityCheck(llint_threads_jit_%kind%_arity_check, .begin)
+    .begin:
+        functionInitialization(profileArgSkip)
+        dispatch(0)
+    end)
+end
+
+threadsJITFunctionPrologues(for_call, 0)
+threadsJITFunctionPrologues(for_construct, 1)
+
+threadsOp(op_loop_hint, OpLoopHint, macro (size, get, dispatch, metadata, return)
+    loadp CodeBlock[cfr], t0
+    loadp CodeBlock::m_rareData[t0], t0
+    baddis 1, (CodeBlock::RareData::m_llintExecuteCounter + BaselineExecutionCounter::m_counter)[t0], .continue
+    storePC()
+    prepareStateForCCall()
+    move cfr, a0
+    move PC, a1
+    cCall2(_llint_loop_osr)
+    if JIT
+        btpz r0, .recover
+        move r1, sp
+        loadBaselineJITConstantPool()
+        jmp r0, JSEntryPtrTag
+    .recover:
+    end
+    loadPC()
+.continue:
+    dispatch()
+end)
+
 macro hostCallTrampolineWithThreads(loadRealmAndFunction)
     functionPrologue()
     storep 0, CodeBlock[cfr]
@@ -1222,6 +1281,25 @@ entry(llint_threads, macro ()
     setEntryAddress(constexpr llint_function_for_construct_prologue, _llint_threads_function_prologue)
     setEntryAddress(constexpr llint_function_for_call_arity_check, _llint_threads_function_arity_check)
     setEntryAddress(constexpr llint_function_for_construct_arity_check, _llint_threads_function_arity_check)
+end)
+
+# On top of those, where a JIT takes over.
+entry(llint_threads_jit, macro ()
+    macro useHandler(origin, opcodeName)
+        setEntryAddress(constexpr %opcodeName%, _llint_%origin%_%opcodeName%)
+        setEntryAddressWide16(constexpr %opcodeName%, _llint_%origin%_%opcodeName%_wide16)
+        setEntryAddressWide32(constexpr %opcodeName%, _llint_%origin%_%opcodeName%_wide32)
+    end
+
+    useHandler(threads, op_loop_hint)
+
+    setEntryAddress(constexpr llint_program_prologue, _llint_threads_jit_prologue)
+    setEntryAddress(constexpr llint_module_program_prologue, _llint_threads_jit_prologue)
+    setEntryAddress(constexpr llint_eval_prologue, _llint_threads_jit_prologue)
+    setEntryAddress(constexpr llint_function_for_call_prologue, _llint_threads_jit_for_call_prologue)
+    setEntryAddress(constexpr llint_function_for_construct_prologue, _llint_threads_jit_for_construct_prologue)
+    setEntryAddress(constexpr llint_function_for_call_arity_check, _llint_threads_jit_for_call_arity_check)
+    setEntryAddress(constexpr llint_function_for_construct_arity_check, _llint_threads_jit_for_construct_arity_check)
 end)
 
 # A program without the bytecode interpreter still has these.

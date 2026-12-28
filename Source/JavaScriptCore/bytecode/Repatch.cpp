@@ -209,7 +209,10 @@ void linkPolymorphicCall(VM& vm, JSCell* owner, CallFrame* callFrame, CallLinkIn
         CodeBlock* codeBlock = nullptr;
         if (variant.executable() && !variant.executable()->isHostFunction()) {
             ExecutableBase* executable = variant.executable();
-            codeBlock = uncheckedDowncast<FunctionExecutable>(executable)->codeBlockForCall();
+            codeBlock = uncheckedDowncast<FunctionExecutable>(executable)->installedCodeBlockFor(CodeSpecializationKind::CodeForCall);
+            // This VM is about to run it for the first time.
+            if (threadsUseJIT() && !codeBlock && executable == newVariant.executable() && executable->hasJITCodeForCall()) [[unlikely]]
+                codeBlock = uncheckedDowncast<FunctionExecutable>(executable)->codeBlockForCall()->ensureVersionFor(vm, newVariant.function()->scope());
             // If we cannot handle a callee, because we don't have a CodeBlock,
             // assume that it's better for this whole thing to be a virtual call.
             if (!codeBlock) {
@@ -247,7 +250,10 @@ void linkPolymorphicCall(VM& vm, JSCell* owner, CallFrame* callFrame, CallLinkIn
                         arityCheck = ArityCheckMode::MustCheckArity;
 
                 }
-                codePtr = variant.executable()->generatedJITCodeForCall()->addressForCall(arityCheck);
+                if (threadsUseJIT() && codeBlock) [[unlikely]]
+                    codePtr = codeBlock->jitCode()->addressForCall(arityCheck);
+                else
+                    codePtr = variant.executable()->generatedJITCodeForCall()->addressForCall(arityCheck);
                 slot.m_arityCheckMode = arityCheck;
             }
         } else {
@@ -273,7 +279,7 @@ void linkPolymorphicCall(VM& vm, JSCell* owner, CallFrame* callFrame, CallLinkIn
 
     MacroAssemblerCodeRef<JITStubRoutinePtrTag> code;
 #if ENABLE(JIT)
-    if (usesJITForJavaScript()) {
+    if (vm.usesOwnThunks()) {
         CommonJITThunkID jitThunk = CommonJITThunkID::PolymorphicThunkForClosure;
         if (notUsingCounting)
             jitThunk = isClosureCall ? CommonJITThunkID::PolymorphicTopTierThunkForClosure : CommonJITThunkID::PolymorphicTopTierThunk;

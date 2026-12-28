@@ -72,6 +72,7 @@ extern "C" void SYSV_ABI llint_entry(void*, void*, void*);
 extern "C" void SYSV_ABI llint_bytecode_entry(void*, void*, void*);
 #if ENABLE(AOT) && !CPU(ARM64E)
 extern "C" void SYSV_ABI llint_threads_entry(void*, void*, void*);
+extern "C" void SYSV_ABI llint_threads_jit_entry(void*, void*, void*);
 extern "C" void SYSV_ABI llint_threads_trampolines_entry(void*, void*, void*);
 #endif
 #if ENABLE(AOT)
@@ -93,6 +94,8 @@ static NEVER_INLINE void installBytecodeInterpreter(JSC::Opcode* opcodeMap, JSC:
 #if ENABLE(AOT) && !CPU(ARM64E)
     if (threadsEnabled())
         llint_threads_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
+    if (threadsUseJIT())
+        llint_threads_jit_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
 #endif
     g_opcodeConfig.bytecodePCRangeStart = untagCodePtr<uintptr_t, CFunctionPtrTag>(llintBytecodePCRangeStart);
     g_opcodeConfig.bytecodePCRangeEnd = untagCodePtr<uintptr_t, CFunctionPtrTag>(llintBytecodePCRangeEnd);

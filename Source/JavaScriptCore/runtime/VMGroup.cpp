@@ -54,6 +54,7 @@ static constexpr size_t fixedCostOfHeapInMarkedBytes = 32 * KB;
 static constinit thread_local VM* s_currentVM;
 static constinit thread_local VM* s_rootOfCurrentVM;
 static constinit thread_local void* s_originOfStack;
+static constinit thread_local VM* s_vmOfCompilation;
 
 // The group whose other threads this one has stopped.
 static constinit thread_local const VMGroup* s_stoppedGroup;
@@ -77,6 +78,11 @@ VM* VMGroup::exchangeCurrentVM(VM* vm)
     return std::exchange(s_currentVM, vm);
 }
 
+VM* VMGroup::CompilationForScope::exchangeVMOfCompilation(VM* vm)
+{
+    return std::exchange(s_vmOfCompilation, vm);
+}
+
 void VMGroup::setOriginOfCurrentStack(void* origin)
 {
     s_originOfStack = origin;
@@ -88,6 +94,8 @@ static ALWAYS_INLINE VM& currentVMInGroupOf(VM& vm)
     // The root is the usual argument, and its thread keeps writing next to its group().
     if (s_rootOfCurrentVM == &vm) [[likely]]
         return *current;
+    if (!current) [[unlikely]]
+        current = s_vmOfCompilation;
     return current && (current == &vm || current->group() == vm.group()) ? *current : vm;
 }
 
