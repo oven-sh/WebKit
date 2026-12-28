@@ -29,6 +29,7 @@ static ThreadSupport byArrayMode(Node* node, ThreadSupport ifGeneric)
 {
     switch (node->arrayMode().type()) {
     case Array::ForceExit:
+    case Array::String:
         return ThreadSupport::Safe;
     case Array::Generic:
         return ifGeneric;
@@ -327,10 +328,10 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
 
     // Arrays
     ENTRY(AccessSharedElements, HasForm)
-    ENTRY(GetByVal, byArrayMode(node, Refused))
+    ENTRY(GetByVal, byArrayMode(node, Generic))
     ENTRY(MultiGetByVal, node->arrayModes() & ~ALL_TYPED_ARRAY_MODES ? Refused : Safe)
-    ENTRY(PutByVal, byArrayMode(node, Refused))
-    ENTRY(PutByValDirect, byArrayMode(node, Refused))
+    ENTRY(PutByVal, byArrayMode(node, Generic))
+    ENTRY(PutByValDirect, byArrayMode(node, Generic))
     ENTRY(PutByValDirectResolved, byArrayMode(node, Refused))
     ENTRY(MultiPutByVal, node->arrayModes() & ~ALL_TYPED_ARRAY_MODES ? Refused : Safe)
     ENTRY(HasIndexedProperty, byArrayMode(node, Generic))

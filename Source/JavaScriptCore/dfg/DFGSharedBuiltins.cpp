@@ -74,7 +74,67 @@ bool mayInline(Intrinsic intrinsic)
     case NumberPrototypeToStringIntrinsic:
     case NumberConstructorIntrinsic:
     case BooleanConstructorIntrinsic:
-    // Arrays and typed arrays
+    // Arrays and views. See intrinsicOnElementsStaysCallWithThreads() too.
+    case ArrayConstructorOfIntrinsic:
+    case ArrayEntriesIntrinsic:
+    case ArrayKeysIntrinsic:
+    case ArrayValuesIntrinsic:
+    case ArrayIsArrayIntrinsic:
+    case ArrayPushIntrinsic:
+    case ArrayPopIntrinsic:
+    case ArrayConcatIntrinsic:
+    case ArrayIncludesIntrinsic:
+    case ArrayIndexOfIntrinsic:
+    case ArrayJoinIntrinsic:
+    case ArrayShiftIntrinsic:
+    case ArraySliceIntrinsic:
+    case ArraySortIntrinsic:
+    case ArraySpliceIntrinsic:
+    case ArrayUnshiftIntrinsic:
+    case TypedArrayEntriesIntrinsic:
+    case TypedArrayKeysIntrinsic:
+    case TypedArrayValuesIntrinsic:
+    case TypedArraySetIntrinsic:
+    case TypedArrayLengthIntrinsic:
+    case TypedArrayByteLengthIntrinsic:
+    case TypedArrayByteOffsetIntrinsic:
+    case TypedArrayBufferIntrinsic:
+    case DataViewByteLengthIntrinsic:
+    case DataViewGetInt8:
+    case DataViewGetUint8:
+    case DataViewGetInt16:
+    case DataViewGetUint16:
+    case DataViewGetInt32:
+    case DataViewGetUint32:
+    case DataViewGetFloat16:
+    case DataViewGetFloat32:
+    case DataViewGetFloat64:
+    case DataViewGetBigInt64:
+    case DataViewGetBigUint64:
+    case DataViewSetInt8:
+    case DataViewSetUint8:
+    case DataViewSetInt16:
+    case DataViewSetUint16:
+    case DataViewSetInt32:
+    case DataViewSetUint32:
+    case DataViewSetFloat16:
+    case DataViewSetFloat32:
+    case DataViewSetFloat64:
+    case DataViewSetBigInt64:
+    case DataViewSetBigUint64:
+    case AtomicsAddIntrinsic:
+    case AtomicsAndIntrinsic:
+    case AtomicsCompareExchangeIntrinsic:
+    case AtomicsExchangeIntrinsic:
+    case AtomicsIsLockFreeIntrinsic:
+    case AtomicsLoadIntrinsic:
+    case AtomicsOrIntrinsic:
+    case AtomicsStoreIntrinsic:
+    case AtomicsSubIntrinsic:
+    case AtomicsXorIntrinsic:
+#if USE(BUN_JSC_ADDITIONS)
+    case BufferAccessorIntrinsic:
+#endif
     case IsTypedArrayViewIntrinsic:
     case ArrayBufferIsViewIntrinsic:
     // Strings and symbols
