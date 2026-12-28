@@ -2826,8 +2826,31 @@ public:
         m_assembler.movl_i32r(imm.m_value, dest);
     }
 
+    // Only if threadsUseJIT(). Like the next one, it changes nothing but dest.
+    void loadCurrentVM(RegisterID dest)
+    {
+#if OS(DARWIN) || OS(WINDOWS)
+        m_assembler.gs();
+#else
+        m_assembler.fs();
+#endif
+        m_assembler.movq_mr(static_cast<uint32_t>(CurrentVMSlot::offset()), dest);
+    }
+
+    NEVER_INLINE void moveRelativeToVM(TrustedImm64 imm, RegisterID dest)
+    {
+        auto address = *VMRelativeAddress::of(*m_vmOfSharedCode, std::bit_cast<const void*>(imm.m_value));
+        loadCurrentVM(dest);
+        if (address.field)
+            m_assembler.movq_mr(*address.field, dest, dest);
+        if (address.offset)
+            m_assembler.leaq_mr(address.offset, dest, dest);
+    }
+
     void moveWithoutClobberingFlags(TrustedImm64 imm, RegisterID dest)
     {
+        if (isRelativeToVM(imm)) [[unlikely]]
+            return moveRelativeToVM(imm, dest);
         recordImmediate(imm);
         m_assembler.movq_i64r(imm.m_value, dest);
     }
@@ -2839,6 +2862,8 @@ public:
 
     void move(TrustedImm64 imm, RegisterID dest)
     {
+        if (isRelativeToVM(imm)) [[unlikely]]
+            return moveRelativeToVM(imm, dest);
         recordImmediate(imm);
         int64_t value = imm.m_value;
         if (!value)
@@ -5128,7 +5153,7 @@ public:
     void load32(const void* address, RegisterID dest)
     {
         recordPointer(address);
-        if (dest == X86Registers::eax)
+        if (dest == X86Registers::eax && !isRelativeToVM(address))
             m_assembler.movl_mEAX(address);
         else {
             move(TrustedImmPtr(address), dest);
@@ -5169,7 +5194,7 @@ public:
     void store32(RegisterID source, void* address)
     {
         recordPointer(address);
-        if (source == X86Registers::eax)
+        if (source == X86Registers::eax && !isRelativeToVM(address))
             m_assembler.movl_EAXm(address);
         else {
             move(TrustedImmPtr(address), scratchRegister());
@@ -5322,7 +5347,7 @@ public:
     void add64(TrustedImm64 imm, RegisterID dest)
     {
         recordImmediate(imm);
-        if (isRepresentableAs<int32_t>(imm.m_value))
+        if (isRepresentableAs<int32_t>(imm.m_value) && !isRelativeToVM(imm))
             return add64(TrustedImm32(static_cast<int32_t>(imm.m_value)), dest);
         move(imm, scratchRegister());
         add64(scratchRegister(), dest);
@@ -5346,7 +5371,7 @@ public:
             return;
         }
 
-        if (WTF::isRepresentableAs<int32_t>(imm.m_value))
+        if (WTF::isRepresentableAs<int32_t>(imm.m_value) && !isRelativeToVM(imm))
             m_assembler.leaq_mr(imm.m_value, src, dest);
         else {
             move(src, dest);
@@ -6066,7 +6091,7 @@ public:
     void sub64(TrustedImm64 imm, RegisterID dest)
     {
         recordImmediate(imm);
-        if (isRepresentableAs<int32_t>(imm.m_value))
+        if (isRepresentableAs<int32_t>(imm.m_value) && !isRelativeToVM(imm))
             return sub64(TrustedImm32(static_cast<int32_t>(imm.m_value)), dest);
         move(imm, scratchRegister());
         sub64(scratchRegister(), dest);
@@ -6262,7 +6287,7 @@ public:
     void load64(const void* address, RegisterID dest)
     {
         recordPointer(address);
-        if (dest == X86Registers::eax)
+        if (dest == X86Registers::eax && !isRelativeToVM(address))
             m_assembler.movq_mEAX(address);
         else {
             move(TrustedImmPtr(address), dest);
@@ -6319,7 +6344,7 @@ public:
     void store64(RegisterID src, void* address)
     {
         recordPointer(address);
-        if (src == X86Registers::eax)
+        if (src == X86Registers::eax && !isRelativeToVM(address))
             m_assembler.movq_EAXm(address);
         else {
             move(TrustedImmPtr(address), scratchRegister());
@@ -6341,10 +6366,18 @@ public:
     {
         recordImmediate(imm);
         recordPointer(address);
+        RELEASE_ASSERT(!isRelativeToVM(imm));
         if (CAN_SIGN_EXTEND_32_64(imm.m_value)) {
             auto addressReg = scratchRegister();
             move(TrustedImmPtr(address), addressReg);
             store64(TrustedImm32(static_cast<int32_t>(imm.m_value)), Address(addressReg));
+            return;
+        }
+
+        if (isRelativeToVM(address)) [[unlikely]] {
+            move(TrustedImmPtr(address), scratchRegister());
+            store32(TrustedImm32(static_cast<int32_t>(imm.m_value)), Address(scratchRegister()));
+            store32(TrustedImm32(static_cast<int32_t>(imm.m_value >> 32)), Address(scratchRegister(), sizeof(int32_t)));
             return;
         }
 
@@ -6358,7 +6391,7 @@ public:
     void store64(TrustedImm64 imm, Address address)
     {
         recordImmediate(imm);
-        if (CAN_SIGN_EXTEND_32_64(imm.m_value)) {
+        if (CAN_SIGN_EXTEND_32_64(imm.m_value) && !isRelativeToVM(imm)) {
             store64(TrustedImm32(static_cast<int32_t>(imm.m_value)), address);
             return;
         }
@@ -6898,7 +6931,7 @@ public:
             }
         }
 
-        if (isRepresentableAs<int32_t>(right.m_value))
+        if (isRepresentableAs<int32_t>(right.m_value) && !isRelativeToVM(right))
             m_assembler.cmpq_ir(right.m_value, left);
         else {
             move(right, scratchRegister());
@@ -7568,6 +7601,7 @@ public:
     {
         padBeforePatch();
         recordImmediate(initialValue);
+        ASSERT(!isRelativeToVM(initialValue));
         didEmitPatchablePointer();
         m_assembler.movq_i64r(initialValue.asIntptr(), dest);
         return DataLabelPtr(this);

@@ -18,9 +18,9 @@ As each part is built, its section is rewritten to say what the code does.
 
 ## Design
 
-**Code belongs to a VM.** A thread already runs its own copy of a `CodeBlock`. That copy tiers up, so machine code can keep naming its VM, its allocators and its
-scratch buffers, and an inline cache keeps its one writer. What a shared executable or `UnlinkedCodeBlock` points to must work on every VM.
-This alone warms up as slowly as Workers do. Sharing profiles and code comes afterwards, so new code gets at the VM through one helper.
+**Data belongs to a VM, and code should not.** A thread runs its own copy of a `CodeBlock`, so a profile or an inline cache keeps its one writer. There can be hundreds of VMs, and a few dozen with
+their own code for a large program would fill the pool of ARM64. So Baseline code, thunks and the common handlers of inline caches are [shared](#shared-code). Optimized code belongs to a VM for now,
+under one budget. To share that too is a step that is still to come.
 
 **Nothing is compiled until it has been looked at.** Each opcode, kind of access case and DFG node has an entry in a table with no default: it is safe as it is,
 has a form for threads, calls the generic operation, or is refused. A function with a refused node stays in the tier below. One that is added upstream does not build without an entry.
@@ -46,6 +46,29 @@ Unlike code that is compiled ahead of time, this code can be thrown away, so the
 - `Graph::usesThreads()` chooses the forms for threads. What differs even while there is one thread, such as the size of a promise or whose `CodeBlock` is called, goes by `threadsEnabled()`.
 - `--logDFGRefusalsForThreads=1` prints each refused node with its use kinds and array mode. `--ignoreDFGRefusalsForThreads=1` compiles them all the same, to test one node while
   its neighbours are still refused. That option is temporary.
+
+## Tiers and calls
+
+- **An executable keeps its first `CodeBlock` and the entry points of the interpreter.** Those find the current VM's copy and jump to its machine code, if it has any (`emitJumpToCodeOfThread()`).
+  Virtual and bound calls and calls from C++ go that way. A call that is linked goes straight to the version of its own VM, so a list of incoming calls has one writer.
+- `CodeBlock::versionFor()` is what a VM runs, in any tier. `installCode()` ends in `installForThread()`, which changes only that VM's copy. The interpreter counts in the copy too.
+- **The budget.** The VMs of Threads optimize nothing more while over half of the pool is in use (`hasRoomToOptimize()`). They ask again later.
+- **A switch of Threads** sets the side state of checkpoints and the active scratch buffers aside with the fiber. Frames come back to the same address, and a fiber with a `CachedCall` is pinned.
+
+## Shared code
+
+What is generated in a `SharedCodeScope` can run on any VM of the group. That is Baseline code and all that comes from `getCTIStub()`.
+
+- **The assembler does the work.** A `TrustedImmPtr` or `AbsoluteAddress` that points into the VM, which includes its heap, becomes `loadCurrentVM()` and an offset. So does one into
+  the few objects that `VMRelativeAddress::of()` lists. That changes no other register and no flag. An integer is never taken for an address, and neither is a constant of B3.
+- **Anything else that differs between VMs has to be loaded through the VM,** or added to that list. That goes for allocators outside the heap object, caches, the state of a realm, cells that each VM makes, and numbers such as its index.
+  Nothing finds such a constant for you, except for an allocator or a part of the `VMGroupMember`. The reverse holds too: shared code cannot name a field of the root VM.
+- `loadCurrentVM()` reads a thread-local word (`CurrentVMSlot`): a variable of the initial-exec model with ELF, a key of pthreads on Darwin and Android, and one of the first 64 slots on Windows.
+  A mark is read back through the thread register at the start. If that fails the JIT stays off, as it does with `useExceptionFuzz`.
+- **It is never patched.** An arithmetic operation gets its whole snippet at once.
+- **The compiler thread publishes Baseline code,** because the thread that asked for it may be waiting by then. Other plans for the function take that code.
+- **A thread has an instruction barrier** between getting hold of shared code and running it (`willRunSharedCode()`). The thunks of executables are older than any Thread.
+- A host function has its intrinsic and its DOMJIT signature, but a thunk of its own only if that is in `intrinsicsWithThunkForThreads`.
 
 ## Invalidation
 
@@ -182,10 +205,10 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 
 The temporary option `useJSThreadsJIT` is off by default until the last step, which removes it. The usual options choose the tiers.
 
-1. The Baseline JIT runs on every thread, with generic operations for the heap. The tables exist.
+1. Every thread runs the same Baseline code, with generic operations for the heap. The tables exist.
 2. Inline caches. The DFG and the FTL run on every thread, with every access standing alone.
 3. Invalidation across threads, and the optimizations that rest on it and on ownership.
-4. No node that real programs use is refused. Warm-up and memory.
+4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
 
 ## Testing

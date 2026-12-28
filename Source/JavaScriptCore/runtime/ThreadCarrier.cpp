@@ -19,6 +19,7 @@
 #include "AOTRuntimeHooks.h"
 #include "AOTState.h"
 #include "AOTStubEntrypoints.h"
+#include "CheckpointOSRExitSideState.h"
 #include "CodeBlockSetInlines.h"
 #include "ErrorSettings.h"
 #include "FrameTracers.h"
@@ -752,7 +753,7 @@ ALWAYS_INLINE bool ThreadCarrier::hasRareState() const
     VM& vm = *m_vm;
     if (m_isPreempting || !vm.m_defaultMicrotaskQueue->isEmpty() || vm.hasOwnLastIndices() || !m_member->keptWeakRefTargets.isEmpty()
         || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || vm.watchdog() || modules.numberOfClaims
-        || vm.traps().isDeferringTermination() || currentThreadDefersCollections() || !vm.m_didPopListeners.isEmpty()) [[unlikely]]
+        || vm.traps().isDeferringTermination() || currentThreadDefersCollections() || !vm.m_didPopListeners.isEmpty() || vm.hasCheckpointOSRSideState()) [[unlikely]]
         return true;
 #if ENABLE(AOT)
     if (auto& instances = vm.aotState().instances; !instances.isEmpty())
@@ -1002,6 +1003,23 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
                     keep(argument);
             }
         }
+        auto checkpoints = std::exchange(vm.m_checkpointSideState, { });
+        for (auto& checkpoint : checkpoints) {
+            for (JSValue value : checkpoint->tmps)
+                keep(value);
+        }
+        Vector<std::span<uint8_t>> scratchBuffers;
+#if ENABLE(DFG_JIT)
+        if (threadsUseJIT()) {
+            vm.forEachActiveScratchBuffer([&](void* begin, void* end) {
+                scratchBuffers.append({ static_cast<uint8_t*>(begin), static_cast<uint8_t*>(end) });
+            });
+        }
+#endif
+        for (auto bytes : scratchBuffers) {
+            words.push(bytes);
+            ScratchBuffer::fromData(bytes.data())->setActiveLength(0);
+        }
         bool hadOwnLastIndices = vm.hasOwnLastIndices();
         bool changesQueueing = hadOwnLastIndices || vm.m_synchronousModuleQueue;
         intptr_t lockCount = std::exchange(vm.apiLock().m_lockCount, 1);
@@ -1090,6 +1108,12 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         words.putBack(fieldsOfVM());
         takeBackRegExpStatics(fiber);
         vm.apiLock().m_lockCount = lockCount;
+        while (!scratchBuffers.isEmpty()) {
+            auto bytes = scratchBuffers.takeLast();
+            words.pop(bytes);
+            ScratchBuffer::fromData(bytes.data())->setActiveLength(bytes.size());
+        }
+        vm.m_checkpointSideState = WTF::move(checkpoints);
         m_member->ownLastIndices->takeBack(WTF::move(lastIndices));
         if (changesQueueing)
             vm.setHasOwnLastIndices(hadOwnLastIndices);
@@ -1123,6 +1147,10 @@ inline void ThreadCarrier::assertIsAtRest() const
         return;
     ASSERT(!vm.exceptionForInspection());
     ASSERT(!vm.topJSPIContext);
+    ASSERT(!vm.hasCheckpointOSRSideState());
+#if ENABLE(DFG_JIT)
+    vm.forEachActiveScratchBuffer([](void*, void*) { ASSERT_NOT_REACHED(); });
+#endif
     ASSERT(!vm.stringRecursionCheckFirstObject);
     ASSERT(!vm.m_drainMicrotaskDelayScopeCount);
     ASSERT(!vm.m_synchronousModuleQueue);

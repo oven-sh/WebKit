@@ -38,6 +38,9 @@ namespace DFG {
 
 NODELETE JS_EXPORT_PRIVATE unsigned getNumCompilations();
 
+// Each VM has its own optimized code. Those of Threads leave half of the JIT's pool to the root, and to the code that all share.
+bool hasRoomToOptimize(VM&);
+
 // If the worklist is non-null, we do a concurrent compile. Otherwise we do a synchronous
 // compile. Even if we do a synchronous compile, we call the callback with the result.
 CompilationResult compile(

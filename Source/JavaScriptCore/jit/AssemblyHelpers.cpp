@@ -980,8 +980,11 @@ void AssemblyHelpers::emitAllocateWithNonNullAllocator(GPRReg resultGPR, const J
     Jump zeroPath;
     Jump done;
 
-    if (allocator.isConstant())
+    if (allocator.isConstant()) {
+        // Those of the subspaces that every heap has are inside the VM.
+        RELEASE_ASSERT(!emitsSharedCode() || isRelativeToVM(allocator.allocator().localAllocator()));
         move(TrustedImmPtr(allocator.allocator().localAllocator()), allocatorGPR);
+    }
 
 #if CPU(ARM64)
     auto dataTempRegister = getCachedDataTempRegisterIDAndInvalidate();

@@ -57,6 +57,7 @@ public:
     VMGroup& group() const { return m_group.get(); }
     // Dense. The root VM has zero.
     unsigned index() const { return m_index; }
+    static constexpr ptrdiff_t offsetOfIndex() { return OBJECT_OFFSETOF(VMGroupMember, m_index); }
 
     // Null in the root VM, and between two threads.
     JSThread* thread { nullptr };

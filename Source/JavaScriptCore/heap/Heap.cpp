@@ -1652,7 +1652,9 @@ void Heap::deleteAllUnlinkedCodeBlocks(DeleteAllCodeEffort effort, OptionSet<Unl
     // (Not when only code that nothing links against goes: what stays linked would recompile what it shares.)
     if (Options::useBaselineJITCodeSharing() && !which.contains(UnlinkedCodeToDelete::OnlyWithoutLinkedCode)) {
         auto clearUnlinkedBaselineCode = [] (HeapCell* cell, HeapCell::Kind) {
-            static_cast<UnlinkedCodeBlock*>(cell)->m_unlinkedBaselineCode = nullptr;
+            auto* unlinked = static_cast<UnlinkedCodeBlock*>(cell);
+            ConcurrentJSLocker locker(threadsEnabled() ? &unlinked->m_lock : nullptr);
+            unlinked->m_unlinkedBaselineCode = nullptr;
         };
         for (auto* space : { m_unlinkedFunctionCodeBlockSpace.get(), m_unlinkedProgramCodeBlockSpace.get(), m_unlinkedEvalCodeBlockSpace.get(), m_unlinkedModuleProgramCodeBlockSpace.get() }) {
             if (space)
