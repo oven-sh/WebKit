@@ -486,6 +486,7 @@ private:
     void handleMinMax(Operand result, NodeType op, int registerOffset, int argumentCountIncludingThis, NOESCAPE const ChecksFunctor& insertChecks);
     
     void refineStatically(CallLinkStatus&, Node* callTarget);
+    void exitIfOnlyOtherVMsCall(const LazyCallLinkInfo&, const CallLinkStatus&, CallMode);
     // Blocks can either be targetable (i.e. in the m_blockLinkingTargets of one InlineStackEntry) with a well-defined bytecodeBegin,
     // or they can be untargetable, with bytecodeBegin==UINT_MAX, to be managed manually and not by the linkBlock machinery.
     // This is used most notably when doing polyvariant inlining (it requires a fair bit of control-flow with no bytecode analog).
@@ -1911,6 +1912,11 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, 
         m_inlineStackTop->m_profiledBlock, currentCodeOrigin(),
         m_inlineStackTop->m_baselineMap, m_icContextStack);
     refineStatically(callLinkStatus, callTarget);
+    // Only a prediction for the result tells that any VM has made the call.
+    if constexpr (std::is_same_v<CallOp, OpCall> || std::is_same_v<CallOp, OpConstruct>) {
+        if (m_graph.m_plan.sharedCode()) [[unlikely]]
+            exitIfOnlyOtherVMsCall(bytecode.metadata(m_inlineStackTop->m_profiledBlock).m_callLinkInfo, callLinkStatus, callMode);
+    }
 
     InlineCallFrame::Kind kind = InlineCallFrame::kindFor(callMode);
     ASSERT(osrExitIndex);
@@ -1942,6 +1948,20 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, 
         m_currentIndex = savedIndex;
     }
     return terminality;
+}
+
+// Their predictions say that the call runs, but this VM has nothing to inline. One for which it is hot has to leave the code, or would keep it for good.
+void ByteCodeParser::exitIfOnlyOtherVMsCall(const LazyCallLinkInfo& site, const CallLinkStatus& status, CallMode callMode)
+{
+    // The first exit executes the site, so this does not repeat.
+    if (!m_graph.m_plan.isFTL() || status.couldTakeSlowPath() || !site.hasNeverExecuted(*m_vm) || ExecutableAllocator::underMemoryPressure())
+        return;
+    auto isUnknown = [&](const CallVariant& callee) {
+        FunctionExecutable* executable = callee.functionExecutable();
+        return executable && executable->intrinsic() == NoIntrinsic && !executable->baselineCodeBlockFor(specializationKindFor(callMode));
+    };
+    if (std::ranges::all_of(status.variants(), isUnknown))
+        addToGraph(ForceOSRExit);
 }
 
 void ByteCodeParser::refineStatically(CallLinkStatus& callLinkStatus, Node* callTarget)
