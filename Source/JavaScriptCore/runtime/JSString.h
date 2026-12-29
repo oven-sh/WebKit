@@ -212,11 +212,17 @@ private:
 
     static JSString* createEmptyString(VM&);
 
+    static ALWAYS_INLINE size_t costToReport(const StringImpl& impl)
+    {
+        // The cost of a substring is that of its base.
+        return Heap::shouldReportExtraMemory(impl.length() * sizeof(char16_t)) || impl.isSubString() ? impl.costForHolder() : 0;
+    }
+
     static JSString* create(VM& vm, Ref<StringImpl>&& value)
     {
         unsigned length = value->length();
         ASSERT(length > 0);
-        size_t cost = value->costForHolder();
+        size_t cost = costToReport(value.get());
         JSString* newString = new (NotNull, allocateCell<JSString>(vm)) JSString(vm, WTF::move(value));
         newString->finishCreation(vm, length, cost);
         return newString;
@@ -226,7 +232,7 @@ private:
     {
         unsigned length = value->length();
         ASSERT(length > 0);
-        size_t cost = value->costForHolder();
+        size_t cost = costToReport(value.get());
         JSString* newString = new (NotNull, allocateCell<JSString>(vm, deferralContext)) JSString(vm, WTF::move(value));
         newString->finishCreation(vm, deferralContext, length, cost);
         return newString;

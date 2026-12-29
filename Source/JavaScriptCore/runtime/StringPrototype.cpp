@@ -814,17 +814,26 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncCharAt, (JSGlobalObject* globalObject, C
 
 JSC_DEFINE_HOST_FUNCTION(stringProtoFuncCharCodeAt, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    JSValue thisValue = callFrame->thisValue();
+    JSValue a0 = callFrame->argumentCount() ? callFrame->uncheckedArgument(0) : jsNumber(0);
+
+    // The common case does without the VM, which costs a test of threadsEnabled().
+    if (thisValue.isString() && !asString(thisValue)->isNonSubstringRope() && a0.isNumber()) [[likely]] {
+        uint32_t i = a0.isInt32() ? a0.asInt32() : clampTo<int32_t>(a0.toIntegerOrInfinity(globalObject));
+        // If another thread resolves the string meanwhile, this can run out of memory. The view is empty then.
+        auto view = asString(thisValue)->view(globalObject);
+        return JSValue::encode(i < view->length() ? jsNumber(view[i]) : jsNaN());
+    }
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    JSValue thisValue = callFrame->thisValue();
     if (!checkObjectCoercible(thisValue)) [[unlikely]]
         return throwVMTypeError(globalObject, scope);
     auto* thisString = thisValue.toString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
     auto view = thisString->view(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
-    JSValue a0 = callFrame->argument(0);
     if (a0.isUInt32()) {
         uint32_t i = a0.asUInt32();
         if (i < view->length())

@@ -107,19 +107,25 @@ void MapPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
     globalObject->installMapPrototypeWatchpoint(this);
 }
 
+NEVER_INLINE static EncodedJSValue throwNotAMapError(JSGlobalObject* globalObject, JSValue thisValue)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (!thisValue.isCell())
+        return throwVMError(globalObject, scope, createNotAnObjectError(globalObject, thisValue));
+    return throwVMTypeError(globalObject, scope, "Map operation called on non-Map object"_s);
+}
+
 ALWAYS_INLINE static JSMap* getMap(JSGlobalObject* globalObject, JSValue thisValue)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (!thisValue.isCell()) [[unlikely]] {
-        throwVMError(globalObject, scope, createNotAnObjectError(globalObject, thisValue));
-        return nullptr;
-    }
-
-    if (auto* map = dynamicDowncast<JSMap>(thisValue.asCell())) [[likely]]
+    if (auto* map = dynamicDowncast<JSMap>(thisValue)) [[likely]]
         return map;
-    throwTypeError(globalObject, scope, "Map operation called on non-Map object"_s);
+    scope.release();
+    throwNotAMapError(globalObject, thisValue);
     return nullptr;
 }
 
@@ -149,24 +155,16 @@ JSC_DEFINE_HOST_FUNCTION(mapProtoFuncDelete, (JSGlobalObject* globalObject, Call
 
 JSC_DEFINE_HOST_FUNCTION(mapProtoFuncGet, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
-
-    JSMap* map = getMap(globalObject, callFrame->thisValue());
-    RETURN_IF_EXCEPTION(scope, JSValue::encode(jsUndefined()));
-
-    RELEASE_AND_RETURN(scope, JSValue::encode(map->get(globalObject, callFrame->argument(0))));
+    if (auto* map = dynamicDowncast<JSMap>(callFrame->thisValue())) [[likely]]
+        return JSValue::encode(map->get(globalObject, callFrame->argument(0)));
+    return throwNotAMapError(globalObject, callFrame->thisValue());
 }
 
 JSC_DEFINE_HOST_FUNCTION(mapProtoFuncHas, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
-
-    JSMap* map = getMap(globalObject, callFrame->thisValue());
-    RETURN_IF_EXCEPTION(scope, JSValue::encode(jsUndefined()));
-
-    RELEASE_AND_RETURN(scope, JSValue::encode(jsBoolean(map->has(globalObject, callFrame->argument(0)))));
+    if (auto* map = dynamicDowncast<JSMap>(callFrame->thisValue())) [[likely]]
+        return JSValue::encode(jsBoolean(map->has(globalObject, callFrame->argument(0))));
+    return throwNotAMapError(globalObject, callFrame->thisValue());
 }
 
 JSC_DEFINE_HOST_FUNCTION(mapProtoFuncSet, (JSGlobalObject* globalObject, CallFrame* callFrame))
