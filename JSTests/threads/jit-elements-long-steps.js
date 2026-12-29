@@ -70,6 +70,18 @@ try {
         test("return a.length;", { make, change: array => array.push(...items), isRight: length => length === 1 || length === 1 + items.length });
     }
 
+    // The last element is moved first, and a hole does not make the array longer.
+    const size = 1 << 17;
+    const makeWithHoleAtEnd = (value, room) => () => {
+        const array = filled(size + room, value);
+        array.length = size;
+        delete array[size - 1];
+        return Object.setPrototypeOf(array, prototype);
+    };
+    const unshift = array => array.unshift(7, 8);
+    for (const [change, value, room] of [[unshift, 1, 2], [unshift, 1.5, 0], [array => array.splice(0, 1, 7, 8, 9), "x", 2]])
+        test("return a.length;", { make: makeWithHoleAtEnd(value, room), change, isRight: length => length === size || length === size + 2 });
+
     // A butterfly that the array outgrows keeps the length that it had then.
     const makeEmpty = () => Reflect.construct(Array, []);
     noDFG(makeEmpty);
