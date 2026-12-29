@@ -26,6 +26,7 @@
 #include "config.h"
 #include "MapPrototype.h"
 
+#include "AOTStripedTable.h"
 #include "BuiltinNames.h"
 #include "CachedCallInlines.h"
 #include "GetterSetter.h"
@@ -268,6 +269,10 @@ JSC_DEFINE_HOST_FUNCTION(mapProtoFuncSize, (JSGlobalObject* globalObject, CallFr
     JSMap* map = getMap(globalObject, callFrame->thisValue());
     RETURN_IF_EXCEPTION(scope, JSValue::encode(jsUndefined()));
 
+#if ENABLE(AOT)
+    if (auto size = threadsEnabled() ? AOT::StripedTable::trySize(map) : std::nullopt) [[unlikely]]
+        return JSValue::encode(jsNumber(*size));
+#endif
     return JSValue::encode(jsNumber(map->size()));
 }
 

@@ -26,6 +26,7 @@
 #include "config.h"
 #include "SetPrototype.h"
 
+#include "AOTStripedTable.h"
 #include "CachedCallInlines.h"
 #include "InterpreterInlines.h"
 #include "BuiltinNames.h"
@@ -187,6 +188,10 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncSize, (JSGlobalObject* globalObject, CallFr
     JSSet* set = getSet(globalObject, callFrame->thisValue());
     RETURN_IF_EXCEPTION(scope, JSValue::encode(jsUndefined()));
 
+#if ENABLE(AOT)
+    if (auto size = threadsEnabled() ? AOT::StripedTable::trySize(set) : std::nullopt) [[unlikely]]
+        return JSValue::encode(jsNumber(*size));
+#endif
     return JSValue::encode(jsNumber(set->size()));
 }
 
