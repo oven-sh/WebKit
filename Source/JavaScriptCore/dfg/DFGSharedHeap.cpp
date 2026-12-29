@@ -8,6 +8,7 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "CompileForSize.h"
 #include "DFGBasicBlockInlines.h"
 #include "DFGBlockInsertionSet.h"
 #include "DFGBlockWorklist.h"
@@ -940,7 +941,7 @@ public:
     }
 
     // With the slots that the stores have left. The hold stands for the tests of the butterfly and the length.
-    void holdForReads()
+    COMPILE_FOR_SIZE void holdForReads()
     {
         for (Strip& strip : m_strips) {
             if (!m_graph.m_sharedHeap.blocksBehindReads.contains(strip.latch) || !strip.blocksThatRelease.isEmpty())
@@ -991,7 +992,7 @@ private:
     Node* butterflyOf(Node* access) { return m_graph.child(access, access->op() == GetByVal ? 2 : 3).node(); }
     bool contains(const Strip& strip, BasicBlock* block) { return m_graph.m_ssaNaturalLoops->innerMostLoopOf(block) == strip.loop; }
 
-    void countUses()
+    COMPILE_FOR_SIZE void countUses()
     {
         m_graph.initializeNodeOwners();
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
@@ -1000,7 +1001,7 @@ private:
         }
     }
 
-    void tryHoldForRead(Strip& strip, Node* test, Node* length, Node* bound, Node* read)
+    COMPILE_FOR_SIZE void tryHoldForRead(Strip& strip, Node* test, Node* length, Node* bound, Node* read)
     {
         if (read->op() != GetByVal || bound->op() != CheckInBounds || length->op() != GetArrayLength || test->op() != CheckButterfly)
             return;
