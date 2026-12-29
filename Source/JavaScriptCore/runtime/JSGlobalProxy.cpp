@@ -48,13 +48,19 @@ DEFINE_VISIT_CHILDREN_WITH_MODIFIER(JS_EXPORT_PRIVATE, JSGlobalProxy);
 
 void JSGlobalProxy::setTarget(VM& vm, JSGlobalObject* globalObject)
 {
-    m_target.set(vm, this, globalObject);
-    setPrototypeDirect(vm, globalObject->getPrototypeDirect());
-    Structure* oldStructure = structure();
-    DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-    Structure* newStructure = Structure::changeGlobalProxyTargetTransition(vm, oldStructure, globalObject, deferred);
-    willTransition(vm, newStructure);
-    setStructure(vm, newStructure);
+    JSValue prototype = globalObject->getPrototypeDirect();
+    if (threadsEnabled() && prototype.isObject()) [[unlikely]]
+        asObject(prototype)->didBecomePrototype(vm);
+    {
+        CellLocker threadLocker { this };
+        setPrototypeDirect(vm, prototype);
+        Structure* oldStructure = structure();
+        DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
+        Structure* newStructure = Structure::changeGlobalProxyTargetTransition(vm, oldStructure, globalObject, deferred);
+        willTransition(vm, newStructure);
+        m_target.set(vm, this, globalObject);
+        setStructure(vm, newStructure);
+    }
     if (mayBePrototype())
         globalObject->didBecomePrototype(vm);
 }

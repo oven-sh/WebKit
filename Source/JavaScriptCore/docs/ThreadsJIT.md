@@ -304,8 +304,8 @@ watchpoint is limited instead, so that this does no harm.
 - **Nothing is proven about a load that stays in the code.** It can return a newer value than the one that is watched, and whatever uses it would have left out its check. So the parser and `SharedHeap::tryFoldLoad()` fold, because they replace the load,
   and the abstract interpreter does not (`Graph::mayFoldLoads()`). It is the same for an object that a constructor makes: the code asks for the allocation profile again.
 - **What runs no JavaScript is never a fold,** if something would go wrong should it run some after all: an unobservable `toString()`, or a plain store to an object whose prototype has no setter.
-- **A store never rests on a fold alone.** B could store after the change has been seen. So a store to a variable that could become read-only, to a `lastIndex`, or of a new property tests again under the lock that
-  the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost. So is [overwriting in the cell](#overwriting-in-the-cell), which rests on a stop.
+- **A store never rests on a fold alone.** B could store after the change has been seen. So a store to a `lastIndex`, or of a new property, tests again under the lock that
+  the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost. So are [overwriting in the cell](#overwriting-in-the-cell) and a store to a variable that could become read-only, which rest on a stop.
 - **A new kind of fact is a *stop* if its change can be foreseen before any lock is taken.** "No other thread has written to an object of this structure" is one: the thread that is about to be the first stops
   the threads that depend on it, and then starts its operation over. It needs a limit, as `DataWatchpoint` has one: after a few such stops nothing more is compiled from that kind of fact.
 
@@ -334,10 +334,12 @@ On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a
 **The change comes last.** For a variable and for `InferredValue` both are one step under the lock (`storeAndTouch()`): the first store and then `IsWatched`, or else the firing and then the store.
 Compiled code stores by itself only once the set is `IsInvalidated`, so `NotifyWrite` comes before the store. `didReplaceProperty()` comes before it too, under the object's lock, which `DesiredWatchpoints` takes to look at the value.
 
-**A variable becomes read-only while the other threads are stopped.** A store that has tested `varReadOnlyWatchpointSet()` cannot be called back, but no thread stops between that test and the store.
-
 **So does a transition.** Before a thread changes anything of an object that gets another structure, the watchpoints of the old structure have fired (`JSObject::willTransition()`). Adaptive ones go by the structure that the
 object is about to get (`Structure::ofObjectInTransition()`), and stay if their fact holds there. Whoever finds a transition that another thread has just made sees to the same, so nobody waits in the middle of a change.
+A value that is replaced in the same step, or by a batch, is told of first, for the structure that the object still has. If that can wait for the lock, the lock is kept until both sets have fired: the object is readable while its holder waits, and someone could begin to watch the value.
+
+**The first variable of a realm that becomes read-only stops the other threads.** A store that has tested `varReadOnlyWatchpointSet()` cannot be called back, but no thread stops between that test and the store.
+From then on every store to a variable of that realm is made under the lock of the global object, so there is no second stop (`endStoresToVariablesWithoutLock()`).
 
 ### Installing a plan
 
@@ -378,7 +380,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 - Each heap keeps its own `CodeBlock`s and stub routines, and finds them on its own stacks, since no other thread runs them. **Parked frames are scanned only once.** So what they run is recorded with the fiber, and counts as executing in each collection
   until the fiber has run again. Otherwise old code would be thrown away under it.
 - **Optimized code is held weakly** by the Baseline code of its VM. If something that it refers to dies, it is jettisoned in the last pause (`jettisonUnproven()`), while its thread is stopped outside of it.
-  An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
+  An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. So is a finished plan that its thread has not installed yet, which can be for long if that sleeps. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
 - Other dead code is unlinked by its own thread. `forceCodeBlockLiveness` stays until a VM can let go of its copy, which other threads' copies do not need.
 - The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
 

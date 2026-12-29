@@ -37,23 +37,24 @@ const kinds = {
             }
             return { call, change() { Base${id}.prototype.added = 2; } };
         })()`,
-    // Optimized code takes the prototype from any structure, and no lock.
+    // Optimized code takes the prototype from any structure, and no lock. The fold has passed the object whose prototype changes.
     prototype: id => `
         const first${id} = { value: 0 };
         const second${id} = { value: 2 };
-        const object${id} = Object.create(first${id});
+        const middle${id} = Object.create(first${id});
+        const object${id} = Object.create(middle${id});
         (() => {
-            const objects = [object${id}, { }, { a: 1 }, [], object${id}, Object.create(null), object${id}, () => { }];
+            const objects = [middle${id}, { }, { a: 1 }, [], middle${id}, Object.create(null), middle${id}, () => { }];
             let next = 0;
             function call() {
-                // Only optimized code gets here often enough, and it does not know which object this is.
+                // It does not know which object this is.
                 const prototype = Object.getPrototypeOf(objects[next++ & 7]);
                 const value = object${id}.value;
                 if (prototype === second${id} && value !== 2)
                     throw new Error("got a value from a prototype that had been replaced");
                 return value;
             }
-            return { call, change() { Object.setPrototypeOf(object${id}, second${id}); } };
+            return { call, change() { Object.setPrototypeOf(middle${id}, second${id}); } };
         })()`,
 };
 
