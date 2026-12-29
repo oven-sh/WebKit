@@ -46,7 +46,6 @@
 #include <wtf/BitVector.h>
 #include <wtf/HashMap.h>
 #include <wtf/JSONValues.h>
-#include <wtf/SetForScope.h>
 #include <wtf/StackCheck.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/Vector.h>
@@ -1259,7 +1258,6 @@ public:
     // something about a load that stays is not enough: the load can return a newer value than the one that has been watched.
     bool mayFoldLoads() const { return !usesThreads() || m_replacesFoldedLoads; }
     void setReplacesFoldedLoads(bool value) { m_replacesFoldedLoads = value; }
-    SetForScope<bool> keepLoads() { return { m_replacesFoldedLoads, false }; }
     bool tryFoldMutableValue() { return !usesThreads() || (m_sharedHeap.tryAddInvalidationPoint && m_sharedHeap.tryAddInvalidationPoint()); }
 
     const WTF::BitSet<256>* tryGetConstantRegExpFirstCharacterBitmap(Node*, FirstCharacterFilterPosition);

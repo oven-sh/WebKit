@@ -17,7 +17,6 @@
 
 namespace JSC {
 
-class JSValue;
 class MacroAssembler;
 class PutByVariant;
 class Structure;
@@ -55,8 +54,7 @@ struct State {
 // A node that is executed finds the heap as it is. So the abstract interpreter concludes nothing about it from what may be stale.
 void forgetStructureIfReadAgain(Graph&, Node*, Edge, AbstractValue&);
 void forgetValueIfLoaded(Graph&, Node*, AbstractValue&);
-// For one who replaces the node with the result.
-JSValue tryFoldLoad(Graph&, Node*, InPlaceAbstractState&);
+bool tryFoldLoad(Graph&, InPlaceAbstractState&, InsertionSet&, unsigned index, Node*);
 
 // Whoever lets a proof stand for a node's look at an operand's header puts a RetestStructure in its place.
 bool needsRetest(Graph&, Node*, Edge);

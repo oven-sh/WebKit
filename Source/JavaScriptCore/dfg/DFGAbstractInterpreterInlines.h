@@ -455,7 +455,6 @@ String AbstractInterpreter<AbstractStateType>::tryGetConstantString(Node* childN
 template<typename AbstractStateType>
 bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimit, Node* node)
 {
-    auto foldScope = m_graph.keepLoads();
     verifyEdges(node);
     
     m_state.createValueForNode(node);
@@ -6149,9 +6148,6 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         DFG_CRASH(m_graph, node, "Unexpected node type"_s);
         break;
     }
-
-    if (m_graph.usesThreads() && node->hasResult() && !node->isTuple() && forNode(node).m_value) [[unlikely]]
-        SharedHeap::forgetValueIfLoaded(m_graph, node, forNode(node));
     
     return m_state.isValid();
 }

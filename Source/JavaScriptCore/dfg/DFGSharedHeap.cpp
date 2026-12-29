@@ -167,27 +167,43 @@ void forgetValueIfLoaded(Graph& graph, Node* node, AbstractValue& value)
     }
 }
 
-JSValue tryFoldLoad(Graph& graph, Node* node, InPlaceAbstractState& state)
+bool tryFoldLoad(Graph& graph, InPlaceAbstractState& state, InsertionSet& insertionSet, unsigned index, Node* node)
 {
+    JSValue value;
     switch (node->op()) {
     case GetByOffset:
-    case GetGetterSetterByOffset: {
-        JSValue value = graph.tryGetConstantProperty(state.forNode(node->child2()), node->storageAccessData().offset);
-        return value && value.isGetterSetter() == (node->op() == GetGetterSetterByOffset) ? value : JSValue();
-    }
+    case GetGetterSetterByOffset:
     case GetClosureVar:
-    case GetLazyClosureVar:
-        return graph.tryGetConstantClosureVar(state.forNode(node->child1()), node->scopeOffset());
+    case GetLazyClosureVar: {
+        bool isProperty = node->hasStorageAccessData();
+        AbstractValue& base = state.forNode(isProperty ? node->child2() : node->child1());
+        if (!base.value() || !node->origin.exitOK)
+            return false;
+        graph.setReplacesFoldedLoads(true);
+        graph.m_sharedHeap.tryAddInvalidationPoint = [&] {
+            insertionSet.insertNode(index, SpecNone, InvalidationPoint, node->origin)->mergeFlags(NodeGuardsFold);
+            return true;
+        };
+        value = isProperty ? graph.tryGetConstantProperty(base, node->storageAccessData().offset) : graph.tryGetConstantClosureVar(base, node->scopeOffset());
+        graph.m_sharedHeap.tryAddInvalidationPoint = nullptr;
+        graph.setReplacesFoldedLoads(false);
+        break;
+    }
     case GetPrototypeOf: {
         AbstractValue& object = state.forNode(node->child1());
         RegisteredStructure structure = object.m_structure.onlyStructure();
         if (object.isType(SpecObject) && structure && structure->hasMonoProto() && !structure->typeInfo().overridesGetPrototype())
-            return structure->storedPrototype();
-        return { };
+            value = structure->storedPrototype();
+        break;
     }
     default:
-        return { };
+        break;
     }
+    if (!value || (node->hasDoubleResult() && !value.isNumber()) || value.isGetterSetter() != (node->op() == GetGetterSetterByOffset))
+        return false;
+    insertionSet.insertCheck(graph, index, node);
+    graph.convertToConstant(node, graph.freeze(value));
+    return true;
 }
 
 // Otherwise only loads that may be of one place keep their order.

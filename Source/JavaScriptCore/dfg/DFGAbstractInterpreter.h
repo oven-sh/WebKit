@@ -259,6 +259,8 @@ private:
     void setConstant(Node* node, FrozenValue value)
     {
         setBuiltInConstant(node, value);
+        if (m_graph.usesThreads()) [[unlikely]]
+            SharedHeap::forgetValueIfLoaded(m_graph, node, forNode(node));
     }
     
     void setTupleConstant(Node* node, unsigned index, FrozenValue value)
