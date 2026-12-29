@@ -7,6 +7,7 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "CodeOrigin.h"
 #include "DFGAbstractHeap.h"
 #include "DFGEdge.h"
 #include "DFGNodeFlags.h"
@@ -27,6 +28,7 @@ class Structure;
 
 namespace DFG {
 
+class BasicBlock;
 class Graph;
 class InPlaceAbstractState;
 class InsertionSet;
@@ -50,6 +52,9 @@ struct State {
     HashSet<Node*> readsThatMayBeRepeated;
     HashSet<Node*> readsOfNewArrays;
     HashMap<Node*, Hold> holdsOfStores;
+    // See DFGReadsInFront.h. By the origin of the LoopHint, and with the block that has the reads.
+    HashMap<CodeOrigin, SpeculatedType> elementsThatSteerLoops;
+    HashMap<BasicBlock*, BasicBlock*> blocksBehindReads;
     // For validation: the object and structures of each retest that a point stands for.
     HashMap<Node*, std::pair<Node*, const RegisteredStructureSet*>> watchedRetests;
 };

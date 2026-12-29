@@ -13506,8 +13506,11 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileCheckReload()
     {
-        auto bitsOf = [&](Edge edge) { return edge->hasDoubleResult() ? m_out.bitCast(lowDouble(edge), Int64) : lowJSValue(edge); };
-        speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2())));
+        bool areLengths = m_node->child1()->hasInt32Result() && m_node->child2()->hasInt32Result();
+        auto bitsOf = [&](Edge edge) { return areLengths ? lowInt32(edge, ManualOperandSpeculation) : edge->hasDoubleResult() ? m_out.bitCast(lowDouble(edge), Int64) : lowJSValue(edge); };
+        LValue differs = m_out.notEqual(bitsOf(m_node->child1()), bitsOf(m_node->child2()));
+        // The third child is 1 if both are from one place.
+        speculate(BadConstantValue, noValue(), nullptr, m_node->child3() ? m_out.bitAnd(differs, lowInt32(m_node->child3())) : differs);
     }
 
     void compileStripGoesOn()

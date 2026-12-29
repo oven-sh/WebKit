@@ -499,6 +499,7 @@ dfg/DFGPredictionPropagationPhase.cpp
 dfg/DFGPromotedHeapLocation.cpp
 dfg/DFGPureValue.cpp
 dfg/DFGPutStackSinkingPhase.cpp
+dfg/DFGReadsInFront.cpp
 dfg/DFGRegisteredStructureSet.cpp
 dfg/DFGSSAConversionPhase.cpp
 dfg/DFGSSALoweringPhase.cpp
