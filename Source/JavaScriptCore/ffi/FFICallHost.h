@@ -37,6 +37,7 @@ namespace JSC {
 class CallFrame;
 class JSFFICallback;
 class JSGlobalObject;
+class VM;
 
 namespace FFI {
 
@@ -52,6 +53,8 @@ void runCallbackOfBlockedCall(JSFFICallback&, const uint64_t* slots, const Scope
 } // namespace FFI
 
 JSC_DECLARE_JIT_OPERATION(operationFFICallSlowPath, EncodedJSValue, (JSGlobalObject*, CallFrame*));
+// No slot may point to what an argument owns.
+JSC_DECLARE_JIT_OPERATION(operationFFICallWithThreads, void, (VM*, JSCell* function, uint64_t* slots));
 
 } // namespace JSC
 

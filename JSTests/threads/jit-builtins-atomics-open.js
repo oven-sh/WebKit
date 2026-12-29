@@ -1,6 +1,6 @@
 //@ skip unless $hostOS == "linux"
 //@ $skipModes.merge([:default, :no_jit_destroy_vm, :small_heap, :collect_continuously]) # They have no JIT, and so no owners.
-//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--jsThreadCarriers=3")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--jsThreadCarriers=3", "--verifyGC=1")
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 

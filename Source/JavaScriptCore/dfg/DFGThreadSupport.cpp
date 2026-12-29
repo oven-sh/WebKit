@@ -619,7 +619,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(GetWebAssemblyInstanceExports, Safe)
     ENTRY(CallWasm, Refused) // Not made.
     ENTRY(TailCallInlinedCallerWasm, Refused) // Not made.
-    ENTRY(CallFFI, Refused) // Not made.
+    ENTRY(CallFFI, HasForm)
     ENTRY(CallCustomAccessorGetter, Generic)
     ENTRY(CallCustomAccessorSetter, Generic)
     ENTRY(CallDOMGetter, Generic)

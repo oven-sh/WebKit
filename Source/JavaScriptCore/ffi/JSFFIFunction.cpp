@@ -148,6 +148,18 @@ JSFFIFunction* JSFFIFunction::create(VM& vm, JSGlobalObject* globalObject, Struc
 #endif
 }
 
+bool JSFFIFunction::canTakeOnlyNumbers() const
+{
+    auto canBeNumber = [](FFI::Type type) {
+        return type != FFI::Type::CString && type != FFI::Type::Buffer && type != FFI::Type::BufferLength && type != FFI::Type::JSValue;
+    };
+    for (unsigned i = 0; i < m_signature->argumentCount(); ++i) {
+        if (!canBeNumber(m_signature->argumentType(i)))
+            return false;
+    }
+    return canBeNumber(m_signature->returnType());
+}
+
 } // namespace JSC
 
 #endif // ENABLE(FFI)

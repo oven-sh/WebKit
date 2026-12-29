@@ -41,6 +41,22 @@
 
 namespace JSC { namespace FFI {
 
+// Only the host function pins a buffer.
+static bool tryCheckThatPointersAreNoCells(DFG::Graph& graph, DFG::InsertionSet& insertionSet, unsigned nodeIndex, DFG::Node* node, Signature& signature)
+{
+    Vector<DFG::Node*, 4> pointers;
+    for (unsigned index = 0; index < signature.argumentCount(); ++index) {
+        if (Type type = signature.argumentType(index); type != Type::Pointer && type != Type::Function)
+            continue;
+        pointers.append(graph.varArgChild(node, 2 + index).node());
+        if (!pointers.last()->shouldSpeculateNotCell() || graph.hasExitSite(node, BadType))
+            return false;
+    }
+    for (DFG::Node* pointer : pointers)
+        insertionSet.insertCheck(nodeIndex, node->origin, DFG::Edge(pointer, DFG::NotCellUse));
+    return true;
+}
+
 bool tryConvertCallToCallFFI(DFG::Graph& graph, DFG::InsertionSet& insertionSet, unsigned nodeIndex, DFG::Node* node, JSFunction* function)
 {
     if (!Options::useFFICallInDFG())
@@ -68,6 +84,9 @@ bool tryConvertCallToCallFFI(DFG::Graph& graph, DFG::InsertionSet& insertionSet,
 
     if (!node->origin.exitOK)
         return false;
+    if (threadsEnabled() && !tryCheckThatPointersAreNoCells(graph, insertionSet, nodeIndex, node, signature)) [[unlikely]]
+        return false;
+
     unsigned checkIndex = nodeIndex;
 
     graph.m_parameterSlots = std::max(graph.m_parameterSlots, DFG::Graph::parameterSlotsForArgCount(signature.slotCount() + 1));

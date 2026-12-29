@@ -112,9 +112,10 @@ CallsOfThread* CallsOfThread::current()
     JSThread* thread = vm ? vm->groupMember()->thread : nullptr;
     if (!thread)
         return nullptr;
+    if (ThreadMailbox* mailbox = thread->mailbox(); mailbox && mailbox->nativeCalls) [[likely]]
+        return static_cast<CallsOfThread*>(mailbox->nativeCalls.get());
     auto& calls = thread->ensureMailbox().nativeCalls;
-    if (!calls) [[unlikely]]
-        calls = makeUnique<CallsOfThread>(*vm);
+    calls = makeUnique<CallsOfThread>(*vm);
     return static_cast<CallsOfThread*>(calls.get());
 }
 

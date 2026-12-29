@@ -580,25 +580,22 @@ public:
 #endif
     }
 
-    bool isOfPlainObjectOrArray() const { return m_receiver == m_object && (m_object->classInfo() == JSFinalObject::info() || m_object->classInfo() == JSArray::info()); }
-
     // Empty unless it is a writable property or a dense element of a plain object or an array.
     JSValue tryLoadWithoutLock()
     {
-        // This outlasts the wake of a thread that has been handed the lock. Spinning threads that queued there would keep each other asleep.
         for (unsigned attempt = 0, waits = 0; attempt < 4 && m_receiver == m_object; ++attempt) {
             Structure* structure = WTF::opaque(m_object->structure());
             EnsureStillAliveScope keepStructure(structure);
             if ((structure->classInfoForCells() != JSFinalObject::info() && structure->classInfoForCells() != JSArray::info()) || structure->mayHaveImmutableProperties())
                 return { };
-            if (m_index ? !structure->isStructureExtensible() || hasAnyArrayStorage(structure->indexingType()) : structure->isDictionary())
+            if (m_index ? !structure->isStructureExtensible() || hasAnyArrayStorage(structure->indexingType()) || m_object->elementsMayMove() : structure->isDictionary())
                 return { };
             unsigned attributes = 0;
             const PropertyOffset offset = m_index ? 0 : structure->get(m_vm, m_name, attributes);
             if (!isValidOffset(offset) || attributes & (PropertyAttribute::ReadOnly | PropertyAttribute::AccessorOrCustomAccessorOrValue))
                 return { };
-            for (; waits < 400 && isLockedForAtomics(m_object); ++waits)
-                waits < 100 ? spinLoopPause(4) : Thread::yield();
+            for (; waits < 32 && isLockedForAtomics(m_object); ++waits)
+                spinLoopPause(4);
             if (m_index)
                 WTF::storeLoadFence();
             const JSValue value = m_index ? m_object->tryGetElementWithoutLock(*m_index).value_or(JSValue()) : tryLoadKnownSlot(m_object, structure->id(), offset);
@@ -1239,6 +1236,8 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
         result = tryChange();
     }
     vm.writeBarrier(object, next);
+    if (operation == PropertyAtomic::CompareExchange && next && result == next)
+        leaveCounterToWinner();
     return result.value_or(JSValue());
 }
 
@@ -1346,18 +1345,16 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
     RETURN_IF_EXCEPTION(scope, { });
     JSValue operand = arguments.at(2);
 
-    auto loadUnderSharedLock = [&](AtomicProperty::Intent intent) {
-        auto contextLockers = property.lockContexts<SharedCellLocker>();
-        ThreadLocks::setSpinsLong(true);
-        SharedCellLocker locker { object };
-        ThreadLocks::setSpinsLong(false);
-        return property.load(intent);
-    };
+    JSValue matched;
     switch (operation) {
     case PropertyAtomic::Load: {
         if (JSValue current = property.tryLoadWithoutLock())
             return JSValue::encode(current);
-        RELEASE_AND_RETURN(scope, JSValue::encode(loadUnderSharedLock(AtomicProperty::Intent::Read)));
+        auto contextLockers = property.lockContexts<SharedCellLocker>();
+        ThreadLocks::setSpinsLong(true);
+        SharedCellLocker locker { object };
+        ThreadLocks::setSpinsLong(false);
+        RELEASE_AND_RETURN(scope, JSValue::encode(property.load(AtomicProperty::Intent::Read)));
     }
     case PropertyAtomic::Wait:
     case PropertyAtomic::WaitAsync:
@@ -1384,15 +1381,12 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
         break;
     case PropertyAtomic::CompareExchange:
         // One that fails only loads. The second look of one that succeeds cannot be observed.
-        if (property.isOfPlainObjectOrArray()) {
-            JSValue current = property.tryLoadWithoutLock();
-            if (!current)
-                current = loadUnderSharedLock(AtomicProperty::Intent::Write);
-            RETURN_IF_EXCEPTION(scope, { });
+        if (JSValue current = property.tryLoadWithoutLock()) {
             bool matches = isSameValueZeroForAtomics(globalObject, current, operand);
             RETURN_IF_EXCEPTION(scope, { });
             if (!matches)
                 return JSValue::encode(current);
+            matched = current;
         }
         break;
     case PropertyAtomic::Exchange:
@@ -1409,6 +1403,8 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
     else
         modify();
     RETURN_IF_EXCEPTION(scope, { });
+    if (matched && matched != previous)
+        leaveCounterToWinner();
     return JSValue::encode(operation == PropertyAtomic::Store ? operand : previous);
 }
 

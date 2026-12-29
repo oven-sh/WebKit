@@ -165,6 +165,7 @@ Two facts of different times have no intersection, and a node that is executed f
   It gets no watched value either. That is the same in every phase, so what it knows is only ever about the nodes as they are.
 - **Whoever lets a proof stand for a look at a header leaves a `RetestStructure`.** Constant folding does so for each operand of each node that it replaces, and LICM for a test that it hoists. The last phase drops it if the object is new,
   in a write, or was tested by the last shared access, or if the structures are watched and an invalidation point lies behind that access. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly. Nor does the test for an element of a typed array, which only asks for its class.
+  Such a test exits as `UnstableStructure`, and then that function no longer folds the node. The exits of FTL code for a loop's entry are never tallied, so a fold that only the FTL makes can keep failing there.
 
 Memory safety never rests on a structure being the current one. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
 **An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
@@ -177,7 +178,7 @@ With `threadsUseJIT()`, **a slot has one name and one kind for as long as its ob
 
 - A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
-- An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary. Once it has been flattened, a change of attributes does that only with 1024. With so many it is not flattened again.
+- An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary. Once it has been flattened, a change of attributes does that with 1024, or as without threads after 128 transitions in a row. With 1024 it is not flattened again.
 - The header of an array with named properties does not move, so its `shift()` moves the elements, and draining it takes quadratic time. The slots would move with the header, in an `ArrayStorage` too.
 - The butterfly and the value are stored before the structure, as today.
 
@@ -252,7 +253,6 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
   For a shared write that is `SharedRead`, which lets all threads make such writes in sections.
 - **Handing over** costs nothing if the consumer only reads. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
   Unlike compiled code, it locks only to the end of a batch, if the pauses between batches have been long compared with a fence.
-  If that happens again at once, its new objects get no tag for 60 to 500 ms, and its others keep theirs (`reviewBirths()`).
 
 ### Polls and loops
 
@@ -506,7 +506,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Object.defineProperty()`** reads a descriptor in one step. So only a literal that has not escaped is taken apart.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
 - **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless that has found the searches of a `test()` dense there, and no match is folded.
-  That exception keeps lexers fast, and is a limit: in every tier, after 32 searches in one 16 KB region of a subject, a thread that searches there is a straggler ("Stopping threads" in `Threads.md`).
+  That exception keeps lexers fast, and is a limit: in every tier, after 32 searches in one 16 KB region of a subject, a thread that searches there, or further back with a sticky pattern, is a straggler ("Stopping threads" in `Threads.md`).
   So nothing is collected until it ends, and threads that allocate are slowed down while the heap grows.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
@@ -524,7 +524,8 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
-- **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.
+- **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call goes through its host function, unless it only passes and returns numbers.
+  Then `CallFFI` converts them in line, and an operation blocks as the host function does. A pointer is checked not to be a cell, since nothing would pin its buffer.
 
 ## Order
 

@@ -701,7 +701,7 @@ JumpList replaceByCopyOfThread(CCallHelpers& jit, RunningVM vm, GPRReg regExp, G
 }
 
 // searchMayTakeLong(), which does the counting.
-JumpList branchIfSearchMayTakeLong(CCallHelpers& jit, RunningVM vm, GPRReg length, GPRReg start, GPRReg member, GPRReg scratch)
+JumpList branchIfSearchMayTakeLong(CCallHelpers& jit, RunningVM vm, GPRReg regExp, GPRReg length, GPRReg start, GPRReg member, GPRReg scratch)
 {
     jit.sub32(length, start, scratch);
     Jump isShort = jit.branch32(CCallHelpers::Below, scratch, TrustedImm32(RegExp::minLengthOfLongSearch));
@@ -709,7 +709,11 @@ JumpList branchIfSearchMayTakeLong(CCallHelpers& jit, RunningVM vm, GPRReg lengt
     loadGroupMember(jit, vm, member);
     static_assert(hasOneBitSet(RegExp::minLengthOfLongSearch));
     jit.urshift32(start, TrustedImm32(std::countr_zero(RegExp::minLengthOfLongSearch)), scratch);
-    mayTakeLong.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(member, OBJECT_OFFSETOF(VMGroupMember, regionOfLastSearch))));
+    Address lastRegion(member, OBJECT_OFFSETOF(VMGroupMember, regionOfLastSearch));
+    Jump isSameRegion = jit.branch32(CCallHelpers::Equal, scratch, lastRegion);
+    mayTakeLong.append(jit.branch32(CCallHelpers::GreaterThan, scratch, lastRegion));
+    mayTakeLong.append(jit.branchTest16(CCallHelpers::Zero, Address(regExp, RegExp::offsetOfFlags()), TrustedImm32(std::to_underlying(Yarr::Flags::Sticky))));
+    isSameRegion.link(&jit);
     mayTakeLong.append(jit.branchTest32(CCallHelpers::NonZero, Address(member, OBJECT_OFFSETOF(VMGroupMember, longSearchesLeftInRegion))));
     isShort.link(&jit);
     return mayTakeLong;

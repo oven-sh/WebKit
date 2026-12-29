@@ -74,11 +74,13 @@ public:
     void* target() const { return m_target; }
     JSObject* owner() const { return m_owner.get(); }
     const FFI::CallHooks* hooks() const { return m_hooks; }
-    bool isHostPathOnly() const { return !!m_hooks; }
+    bool isHostPathOnly() const { return m_hooks || (threadsEnabled() && !canTakeOnlyNumbers()); }
     JITCode* icCode() const { return m_icCode.get(); }
 
 private:
     JSFFIFunction(VM&, NativeExecutable*, JSGlobalObject*, Structure*, Ref<FFI::Signature>&&, void* target, RefPtr<JITCode>&& icCode, const FFI::CallHooks* hooks);
+
+    bool canTakeOnlyNumbers() const;
 
     Ref<FFI::Signature> m_signature;
     void* m_target;

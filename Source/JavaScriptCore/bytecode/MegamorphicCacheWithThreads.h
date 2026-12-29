@@ -61,8 +61,7 @@ public:
     Table& stores() LIFETIME_BOUND { return m_stores; }
     static constexpr ptrdiff_t offsetOfLoads() { return OBJECT_OFFSETOF(MegamorphicCacheWithThreads, m_loads); }
 
-    // False if another entry had to go.
-    bool add(Table&, Entry&&, std::span<const Prototype>);
+    void add(Table&, Entry&&, std::span<const Prototype>);
     // Code has the addresses of the tables, so they stay.
     void releaseMemory();
     void reconcileWeakReferencesAtGCEnd(VM&);

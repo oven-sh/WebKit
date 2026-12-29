@@ -10846,10 +10846,11 @@ void SpeculativeJIT::compileTypeOf(Node* node)
 void SpeculativeJIT::emitStructureCheck(Node* node, GPRReg cellGPR, GPRReg tempGPR)
 {
     ASSERT(node->structureSet().size());
+    ExitKind exitKind = node->flags() & NodeIsExitOfThreads ? UnstableStructure : BadCache;
     
     if (node->structureSet().size() == 1) {
         speculationCheck(
-            BadCache, JSValueSource(cellGPR), nullptr,
+            exitKind, JSValueSource(cellGPR), nullptr,
             branchWeakStructure(
                 NotEqual,
                 Address(cellGPR, JSCell::structureIDOffset()),
@@ -10876,7 +10877,7 @@ void SpeculativeJIT::emitStructureCheck(Node* node, GPRReg cellGPR, GPRReg tempG
         }
         
         speculationCheck(
-            BadCache, JSValueSource(cellGPR), nullptr,
+            exitKind, JSValueSource(cellGPR), nullptr,
             branchWeakStructure(
                 NotEqual, structureGPR, node->structureSet()[0]));
         
