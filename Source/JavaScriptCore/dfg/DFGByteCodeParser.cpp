@@ -7753,6 +7753,9 @@ Node* ByteCodeParser::load(
     // Make sure backwards propagation knows that we've used base.
     addToGraph(Phantom, base);
     
+    // The first condition or test below is that of the receiver.
+    SetForScope receiverScope(m_hasTestedReceiver, true);
+
     bool needStructureCheck = true;
     
     UniquedStringImpl* uid = m_graph.identifiers()[identifierNumber];
@@ -7830,10 +7833,9 @@ Node* ByteCodeParser::load(
     }
     
     Node* loadedValue;
-    if (!variant.conditionSet().isEmpty()) {
-        SetForScope receiverScope(m_hasTestedReceiver, true);
+    if (!variant.conditionSet().isEmpty())
         loadedValue = load(loadPrediction, variant.conditionSet(), loadOp);
-    } else {
+    else {
         if (needStructureCheck && unwrapped->hasConstant()) {
             // We did emit a structure check. That means that we have an opportunity to do constant folding
             // here, since we didn't do it above.
