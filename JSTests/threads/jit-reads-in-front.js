@@ -6,7 +6,7 @@ load("./resources/meetings.js", "caller relative");
 // See "Reads in front of a strip" in docs/Threads.md. Each value is 0.5 before the change and 1.5 behind it.
 const turns = 3, lock = new Lock;
 const viewOf = value => new Float64Array(turns).fill(value), listOf = value => Array.from(viewOf(value));
-var variable, constant, readVariable;
+var variable, constant = { }, readConstant, folds = 0;
 function nothing() { }
 noInline(nothing);
 
@@ -26,14 +26,17 @@ function changeAll(o, rowOf)
     o.flags.fill(1);
 }
 
+function prepareFold()
+{
+    constant = { ["name" + ++folds]: 0, x: 0.5 };
+    readConstant = new Function("constant", `return () => constant.x; // ${folds}`)(constant);
+}
+
 function test(name, loop, check, { rowOf = viewOf, change = o => changeAll(o, rowOf), setUp, others = [] } = { })
 {
     const make = isForMeeting => { const values = makeState(rowOf); setUp?.(values, isForMeeting); return values; };
     atEachNode(`${name}: ${loop}`, {
-        prepare(place) {
-            constant = { ["name" + place]: 0, x: 0.5 };
-            readVariable = new Function("constant", `return () => constant.x; // ${place} ${loop}`)(constant);
-        },
+        prepare: loop.includes("readConstant") ? prepareFold : undefined,
         make,
         others: others.map(other => () => { const values = make(); other(...values); return values; }),
         use: `use(o, log, n) { const p = o.alias, k = o.zero, flags = o.flags, values = o.values; ${loop} }`,
@@ -55,7 +58,7 @@ for (const rowOf of [viewOf, listOf]) {
 }
 test("element", readInTurn("values[0]", "values[i >> 4]"), neverGoesBack, { change(o) { o.values[0] = 1.5; } });
 test("object of each turn", readInTurn("o.x", "values[i].x"), neverGoesBack, { setUp([o]) { o.values = [o, o, o]; } });
-test("fold", readInTurn("readVariable()", "p.x"), neverGoesBack, { setUp([o]) { o.alias = constant; } });
+test("fold", readInTurn("readConstant()", "p.x"), neverGoesBack, { setUp([o]) { o.alias = constant; } });
 test("structure", readInTurn("o.x", "1.5 - ('x' in p)"), log => !log.some((value, i) => value === 0.5 && log[i - 1] === 1.5), {
     setUp([o], isForMeeting) { if (!isForMeeting) delete (o.alias = makeState(viewOf)[0]).x; },
     change(o) { delete o.x; },
@@ -88,7 +91,7 @@ for (const data of ["o.x", "o.rows[0][i]"]) {
         change(o) { changeAll(o, viewOf); o.values[turns - 1] = 0.5; },
     });
     test("read right behind the last of the loop", `let up = 0, i = 0, sum = 0; do { up = flags[i]; sum += ${data} + o.x; } while (++i < n); if (up) log[0] = o.x; log[1] = sum;`, hasNoOld, { others: [allUp] });
-    test("fold behind the loop", `let up = 0, i = 0; do { values[i] = readVariable() + ${data}; up = flags[i]; } while (++i < n); log[0] = up * readVariable();`, hasNoOld);
+    test("fold behind the loop", `let up = 0, i = 0; do { values[i] = readConstant() + ${data}; up = flags[i]; } while (++i < n); log[0] = up * readConstant();`, hasNoOld);
     test("read behind the loop", `let up = 0; for (var i = 0; i < n; ++i) { values[i] = ${data}; up = flags[i]; } i = 0; log[0] = up * ${data};`, hasNoOld);
 }
 
