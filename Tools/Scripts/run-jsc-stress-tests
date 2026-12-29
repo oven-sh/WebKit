@@ -1781,7 +1781,7 @@ def runInThreads
     }
 end
 
-# Of the JIT modes, only those that pass. JSTests/threads-jit.yaml has all.
+# Without the JIT, then in every JIT mode. JSTests/threads-jit.yaml has the JIT modes alone.
 def defaultRunThreads
     unless supportsJSThreads?
         skip

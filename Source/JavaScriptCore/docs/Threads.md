@@ -377,7 +377,8 @@ thread stays right because of these rules:
 - No string has a `SymbolImpl` as its value (`withoutSymbol()`), so that pointer tells a key that is a string from one that is a symbol.
 - An 8-bit string stays 8-bit, and a flat string keeps its width. So a string whose atom has the other width does not get it as
   its `StringImpl`: use what `toAtomString()` returns.
-- `RetainedStrings` keeps a replaced `StringImpl`, and an atom of the other width, for as long as the `JSString` lives.
+- `RetainedStrings` keeps a replaced `StringImpl`, and an atom of the other width, for as long as the `JSString` lives. Each thread
+  finds such an atom again by the address of the `JSString` (`AtomsOfOtherWidth`).
 - The fibers of a rope that has been resolved are good until the next point at which a collection can happen. A substring that is on a
   stack keeps its base alive even then.
 
