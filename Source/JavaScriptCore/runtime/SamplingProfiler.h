@@ -193,6 +193,7 @@ public:
             : unprocessed(WTF::move(unprocessed))
         { }
 
+        bool endsWithFrameThatLedHere { false };
         std::optional<UnprocessedStackTrace> unprocessed;
         Vector<StackFrame> frames;
     };
@@ -202,6 +203,9 @@ public:
         Seconds stopwatchTimestamp;
         std::span<StackFrame> frames;
         Ref<SharedStackTrace> ownerOfFrames;
+
+        // Of VM::outermostCallee, if no frame is of it, of JavaScript or of WebAssembly, as after a tail call. For those who hide what is left.
+        StackFrame* frameThatLedHere() const { return ownerOfFrames->endsWithFrameThatLedHere ? &ownerOfFrames->frames.last() : nullptr; }
     };
 
     enum class ThreadState : uint8_t {

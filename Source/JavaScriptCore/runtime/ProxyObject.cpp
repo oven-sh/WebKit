@@ -1031,6 +1031,7 @@ JSC_DEFINE_HOST_FUNCTION(performProxyConstruct, (JSGlobalObject* globalObject, C
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
     JSObject* target = proxy->target();
+    auto outermostCallee = vm.passOnOutermostCallee(proxy, constructMethod ? constructMethod : target);
     if (!constructMethod) {
         auto constructData = JSC::getConstructDataInline(target);
         RELEASE_ASSERT(constructData.type != CallData::Type::None);

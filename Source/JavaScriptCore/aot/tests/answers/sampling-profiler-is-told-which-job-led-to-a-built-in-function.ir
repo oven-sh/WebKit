@@ -1,0 +1,6 @@
+# after tail calls to a built-in function the job comes with the frames of a sample, also if it is a step of a chain of reactions, which has no cell, and not if it has a frame
+# LIBRARY: own
+# RUN: run-in-shell const text = JSON.stringify(Array.from({ length: 200 }, (_, i) => ({ i }))); work = function (name) { "use strict"; return JSON.parse(text); }; noInline(work); drive = async ({ entered }) => { const profiler = createSamplingProfiler({ intervalInMicroseconds: 50 }); const found = { }; const expected = ["parse after firstOfChain", "parse,secondOfChain after undefined", "parse,handler after undefined", "parse,entered,(host) after undefined"]; const isRight = () => expected.every(stack => found[stack] > 5); for (const end = Date.now() + 60000; !isRight() && Date.now() < end;) { profiler.start(); for (let i = 0; i < 10; i++) Promise.resolve().then(new Proxy(entered, { })); await new Promise(resolve => setTimeout(resolve, 0)); profiler.pause(); for (const { frames, ledHere } of profiler.releaseSamples().stackTraces) { const stack = frames + " after " + ledHere; found[stack] = (found[stack] ?? 0) + 1; } } profiler.shutdown(); print(isRight() ? "right" : JSON.stringify(found)); };
+# CHECK: right
+# CHECK-NEXT: exited with 0
+# PROGRAM-OF: sampling-profiler-is-told-which-job-runs.ir

@@ -28,6 +28,7 @@
 #include "CodeBlock.h"
 #include "CodeBlockSet.h"
 #include "Completion.h"
+#include "ConstructData.h"
 #include "DeferGCInlines.h"
 #include "ExecutableAllocator.h"
 #include "FunctionCodeBlock.h"
@@ -44,6 +45,7 @@
 #include "LLIntEntrypoint.h"
 #include "LLIntPCRanges.h"
 #include "MachineContext.h"
+#include "ObjectConstructor.h"
 #include "SamplingProfiler.h"
 #include "StackAlignment.h"
 #include "VMEntryRecord.h"
@@ -504,6 +506,7 @@ static void testSamplerLeavesOutCallOfWhatCannotBeCalled()
     samplingProfiler->setTimingInterval(100_us);
     realm->putDirect(vm, Identifier::fromString(vm, "host"_s), JSNativeStdFunction::create(vm, realm, 0, "host"_s, [&](JSGlobalObject*, CallFrame* callFrame) {
         DeferGC deferGC(vm);
+        size_t capacity = 0;
         auto check = [&](std::initializer_list<EncodedJSValue> callees, ASCIILiteral expected, size_t maximumStackDepth = SamplingProfiler::unlimitedStackDepth, CallFrame* callerFrame = nullptr) {
             {
                 Locker locker { samplingProfiler->getLock() };
@@ -513,7 +516,10 @@ static void testSamplerLeavesOutCallOfWhatCannotBeCalled()
                 StringBuilder names;
                 for (auto& frame : stackTrace.frames)
                     names.append(frame.displayName(vm), ' ');
+                if (auto* frame = stackTrace.frameThatLedHere())
+                    names.append("after "_s, frame->displayName(vm));
                 AOT_TEST_CHECK(names.toString() == expected);
+                capacity = stackTrace.ownerOfFrames->frames.capacity();
             }
         };
 
@@ -536,6 +542,18 @@ static void testSamplerLeavesOutCallOfWhatCannotBeCalled()
         check({ number }, "(unknown) "_s, 1);
         check({ number }, "host "_s, 2);
 
+        EncodedJSValue host = JSValue::encode(callFrame->jsCallee());
+        check({ host }, "host after outermost"_s, SamplingProfiler::unlimitedStackDepth, entryFrame);
+        AOT_TEST_CHECK(capacity == 2);
+        check({ number, JSValue::encode(constructor) }, "(host) after outermost"_s, SamplingProfiler::unlimitedStackDepth, entryFrame);
+        check({ JSValue::encode(realms.evaluate(realm, "(function notEnteredYet() { })"_s)) }, "notEnteredYet "_s, SamplingProfiler::unlimitedStackDepth, entryFrame);
+        check({ host, host }, "host "_s, 1, entryFrame);
+        AOT_TEST_CHECK(capacity == 1);
+        for (void* tellsNothing : { std::bit_cast<void*>(host), std::bit_cast<void*>(VM::startsModules) }) {
+            SetForScope outermostCallee(vm.outermostCallee, tellsNothing);
+            check({ host }, "host "_s, SamplingProfiler::unlimitedStackDepth, entryFrame);
+        }
+
         Ref walksOn = vm.createSamplingProfiler(Stopwatch::create());
         walksOn->setTimingInterval(100_us);
         walksOn->start();
@@ -546,6 +564,64 @@ static void testSamplerLeavesOutCallOfWhatCannotBeCalled()
     JSValue outermost = realms.evaluate(realm, "(function outermost() { host(1, 0.5, true, false, undefined, null, 'string', Symbol(), 1n, { }, new Proxy({ }, { })); })"_s);
     JSC::call(realm, outermost, JSC::getCallData(outermost), jsUndefined(), ArgList());
     samplingProfiler->shutdown();
+}
+
+NEVER_INLINE static Weak<JSObject> makeObject(JSGlobalObject* realm, void*& address)
+{
+    JSObject* object = constructEmptyObject(realm);
+    address = object;
+    return Weak<JSObject>(object);
+}
+
+static void testSamplerKeepsOutermostCalleeAlive()
+{
+    Realms realms;
+    VM& vm = realms.vm();
+    auto countSurvivors = [&] {
+        SetForScope outermostCallee(vm.outermostCallee);
+        unsigned count = 0;
+        for (unsigned i = 0; i < 10; ++i) {
+            Weak<JSObject> callee = makeObject(realms.plain(), vm.outermostCallee);
+            void* takesItsPlaceElsewhere;
+            makeObject(realms.plain(), takesItsPlaceElsewhere);
+            vm.heap.collectNow(Sync, CollectionScope::Full);
+            count += !!callee;
+        }
+        return count;
+    };
+    Ref samplingProfiler = vm.createSamplingProfiler(Stopwatch::create());
+    AOT_TEST_CHECK(countSurvivors() < 10);
+    JSObject* host = JSNativeStdFunction::create(vm, realms.plain(), 0, "host"_s, [&](JSGlobalObject*, CallFrame*) {
+        AOT_TEST_CHECK(countSurvivors() == 10);
+        {
+            // As the code of a function that has no cell.
+            alignas(MarkedBlock::atomSize) static std::array<uint8_t, MarkedBlock::atomSize> notInHeap;
+            SetForScope outermostCallee(vm.outermostCallee, notInHeap.data());
+            vm.heap.collectNow(Sync, CollectionScope::Full);
+        }
+        samplingProfiler->shutdown();
+        AOT_TEST_CHECK(countSurvivors() < 10);
+        return JSValue::encode(jsUndefined());
+    });
+    JSC::call(realms.plain(), host, JSC::getCallData(host), jsUndefined(), ArgList());
+}
+
+static void testProxyThatConstructsPassesOnOutermostCallee()
+{
+    Realms realms;
+    VM& vm = realms.vm();
+    JSGlobalObject* realm = realms.plain();
+    unsigned numberOfChecks = 0;
+    realm->putDirect(vm, Identifier::fromString(vm, "check"_s), JSNativeStdFunction::create(vm, realm, 0, "check"_s, [&](JSGlobalObject*, CallFrame* callFrame) {
+        AOT_TEST_CHECK(vm.outermostCallee == callFrame->argument(0).asCell());
+        ++numberOfChecks;
+        return JSValue::encode(jsUndefined());
+    }));
+    for (ASCIILiteral source : { "new Proxy(function target() { check(target); }, { })"_s, "new Proxy(Object, { construct: function trap() { check(trap); return { }; } })"_s }) {
+        JSValue proxy = realms.evaluate(realm, source);
+        JSC::construct(realm, proxy, JSC::getConstructData(proxy), ArgList());
+    }
+    AOT_TEST_CHECK(numberOfChecks == 2);
 }
 
 #if !USE(PLATFORM_REGISTERS_WITH_PROFILE)
@@ -1984,6 +2060,23 @@ static void checkSamplesAtEveryInstruction(LoadedProgram& program)
     AOT_TEST_CHECK(!vm.hasSamplingProfiler);
 }
 
+static void checkFrameOfCompiledFunctionBeforeItsFirstInstruction(LoadedProgram& program)
+{
+    VM& vm = program.vm();
+    JSObject* registry = program.realms().object(program.realm(), "globalThis.registry = { }"_s);
+    evaluateModuleSynchronously(program.realm(), ModuleID { 0u });
+    Ref samplingProfiler = vm.createSamplingProfiler(Stopwatch::create());
+    samplingProfiler->setTimingInterval(100_us);
+    JSObject* host = JSNativeStdFunction::create(vm, program.realm(), 0, "host"_s, [&](JSGlobalObject*, CallFrame* callFrame) {
+        std::array callees { JSValue::encode(registry->getDirect(vm, Identifier::fromString(vm, "six"_s))) };
+        for (auto& stackTrace : sampleInFramesWithCallees(vm, samplingProfiler, callees, callFrame))
+            AOT_TEST_CHECK(stackTrace.frames.size() == 2 && stackTrace.frames[0].displayName(vm) == "six"_s);
+        return JSValue::encode(jsUndefined());
+    });
+    JSC::call(program.realm(), host, JSC::getCallData(host), jsUndefined(), ArgList());
+    samplingProfiler->shutdown();
+}
+
 static void checkBytecodeOffsetsAtEveryInstruction(LoadedProgram& program)
 {
     VM& vm = program.vm();
@@ -2112,6 +2205,8 @@ std::span<const NativeTest> compiledFrameTests()
         { "compiled-frames/sampling-thread-is-gone-with-last-profiler"_s, testSamplingThreadIsGoneWithLastProfiler },
         { "compiled-frames/sampler-stops-at-frame-that-is-its-own-caller"_s, testSamplerStopsAtFrameThatIsItsOwnCaller },
         { "compiled-frames/sampler-leaves-out-call-of-what-cannot-be-called"_s, testSamplerLeavesOutCallOfWhatCannotBeCalled },
+        { "compiled-frames/sampler-keeps-outermost-callee-alive"_s, testSamplerKeepsOutermostCalleeAlive },
+        { "compiled-frames/proxy-that-constructs-passes-on-outermost-callee"_s, testProxyThatConstructsPassesOnOutermostCallee },
 #if !USE(PLATFORM_REGISTERS_WITH_PROFILE)
         { "compiled-frames/handler-is-entered-without-bytecode-offset"_s, testHandlerIsEnteredWithoutBytecodeOffset },
 #endif
@@ -2125,6 +2220,7 @@ std::span<const NativeTest> compiledFrameTests()
 #endif
 #if AOT_TESTS_CAN_STEP
         { "compiled-frames/sampled-at-every-instruction"_s, runNativeTestWithLoadedProgram<compiledFrameTests, textOfSampledProgram, checkSamplesAtEveryInstruction> },
+        { "compiled-frames/sampled-before-its-first-instruction"_s, runNativeTestWithLoadedProgram<compiledFrameTests, textOfSampledProgram, checkFrameOfCompiledFunctionBeforeItsFirstInstruction> },
         { "compiled-frames/bytecode-offset-sampled-at-every-instruction"_s, runNativeTestWithLoadedProgram<compiledFrameTests, textOfSampledProgram, checkBytecodeOffsetsAtEveryInstruction> },
 #endif
         { "compiled-frames/call-site-cache-makes-room-in-the-other-slot"_s, testCallSiteCacheMakesRoomInTheOtherSlot },

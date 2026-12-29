@@ -1360,7 +1360,7 @@ static void appendCompiledFrames(const AOT::Image& image, const UnprocessedStack
                 return;
             frame.semanticLocation.lineColumn = position->lineColumn;
             frame.compiledSiteModule = position->source;
-        });
+        }, AOT::CallersOfTailCalls::AreShown);
         return;
     }
 
@@ -1550,6 +1550,13 @@ void SamplingProfiler::processUnverifiedStackTraces()
             return callee.isNumber() || callee.isBoolean() || callee.isUndefinedOrNull() || HeapUtil::isValueGCObject(m_vm.heap, filter, callee);
         };
 
+        auto appendFrameOfOutermostCallee = [&] {
+            showsOutermostCallee = true;
+            UnprocessedStackFrame outermostFrame(nullptr, unprocessedStackTrace.outermostCallee, CallSiteIndex());
+            appendEmptyFrame();
+            storeCalleeIntoLastFrame(outermostFrame);
+        };
+
         auto appendCodeOrigin = [&] (CodeBlock* machineCodeBlock, CodeOrigin origin) {
             size_t startIndex = stackTrace.frames.size(); // We want to change stack traces that we're about to append.
 
@@ -1666,15 +1673,21 @@ void SamplingProfiler::processUnverifiedStackTraces()
             if (i + 1 < unprocessedStackTrace.frames.size())
                 continue;
             // A tail call has taken the only frame.
-            showsOutermostCallee = true;
-            UnprocessedStackFrame outermostFrame(nullptr, unprocessedStackTrace.outermostCallee, CallSiteIndex());
-            appendEmptyFrame();
-            storeCalleeIntoLastFrame(outermostFrame);
+            appendFrameOfOutermostCallee();
+        }
+
+        void* outermostCallee = unprocessedStackTrace.outermostCallee.rawPtr();
+        bool isBesideFrames = outermostCallee && std::ranges::none_of(stackTrace.frames, [&](StackFrame& frame) {
+            return frame.isCompiledFrame() || frame.frameType == FrameType::Wasm || (frame.executable && !frame.executable->isHostFunction()) || frame.callee == outermostCallee;
+        });
+        if (isBesideFrames) {
+            stackTrace.frames.reserveCapacity(stackTrace.frames.size() + 1);
+            appendFrameOfOutermostCallee();
         }
 
         if (showsOutermostCallee) {
             StackFrame& frame = stackTrace.frames.last();
-            bool isShown = frame.frameType != FrameType::Unknown || unprocessedStackTrace.wasWalked;
+            bool isShown = frame.frameType != FrameType::Unknown || (unprocessedStackTrace.wasWalked && !isBesideFrames);
 #if ENABLE(AOT)
             if (frame.isCompiledFrame()) {
                 // The hidden body that calls the code of a file is defined where that is, and stands for it.
@@ -1682,7 +1695,11 @@ void SamplingProfiler::processUnverifiedStackTraces()
                 isShown = shownFrames.shows(description.visibility(), false) || (wasCalledWithoutCell && description.isOfProgram());
             }
 #endif
-            if (!isShown)
+            if (isShown)
+                stackTrace.endsWithFrameThatLedHere = isBesideFrames;
+            else if (isBesideFrames)
+                stackTrace.frames.removeLast();
+            else
                 stackTrace.frames.clear();
         }
 
@@ -1690,8 +1707,9 @@ void SamplingProfiler::processUnverifiedStackTraces()
     }
 
     for (StackTrace& stackTrace : unverifiedStackTraces) {
-        stackTrace.frames = stackTrace.ownerOfFrames->frames.mutableSpan();
-        for (StackFrame& frame : stackTrace.frames) {
+        std::span frames = stackTrace.ownerOfFrames->frames.mutableSpan();
+        stackTrace.frames = frames.first(frames.size() - stackTrace.ownerOfFrames->endsWithFrameThatLedHere);
+        for (StackFrame& frame : frames) {
             for (JSCell* cell : std::initializer_list<JSCell*> { frame.executable, frame.callee, frame.regExp, frame.machineLocation ? frame.machineLocation->second : nullptr }) {
                 if (cell)
                     m_liveCellPointers.add(cell);
@@ -1709,6 +1727,11 @@ void SamplingProfiler::visit(Visitor& visitor)
         return;
     for (JSCell* cell : m_liveCellPointers)
         visitor.appendUnbarriered(cell);
+
+    // For the samples to come. A tail call can overwrite the last reference to it.
+    JSValue outermostCallee = JSValue::decode(std::bit_cast<EncodedJSValue>(m_vm.outermostCallee));
+    if (m_vm.topEntryFrame && HeapUtil::isValueGCObject(m_vm.heap, m_vm.heap.objectSpace().blocks().filter(), outermostCallee))
+        visitor.appendUnbarriered(outermostCallee);
 }
 
 template void SamplingProfiler::visit(AbstractSlotVisitor&);

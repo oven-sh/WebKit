@@ -1395,12 +1395,12 @@ bool tryGetStackTrace(VM& vm, JSCell* owner, WTF::Vector<StackFrame>& results, s
     return true;
 }
 
-void forEachShownFrame(CompiledFunctionID code, const CallSiteRecord& site, ShownFrameFilter& filter, const ScopedLambda<void(const TraceFrame&)>& functor)
+void forEachShownFrame(CompiledFunctionID code, const CallSiteRecord& site, ShownFrameFilter& filter, const ScopedLambda<void(const TraceFrame&)>& functor, CallersOfTailCalls callersOfTailCalls)
 {
     const Image& image = *Image::current();
     InlineFrameReader reader;
     for (LogicalFrame frame = innermostLogicalFrame(image, reader, { code, site.callSite, site.inlineFrame, site.isTailDeleted(false) });; frame = callerOfInlinedFrame(image, reader, code, frame)) {
-        if (filter.shows(FunctionDescription(frame.function).visibility(), frame.isTailDeleted))
+        if (filter.shows(FunctionDescription(frame.function).visibility(), frame.isTailDeleted && callersOfTailCalls == CallersOfTailCalls::AreLeftOut))
             functor(TraceFrame { code, frame.function, frame.callSite, !!frame.inlineFrame, frame.isInlinedConstructCall, false, false, false });
         if (!frame.hasCallerInMachineFrame())
             break;

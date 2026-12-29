@@ -4085,7 +4085,7 @@ JSC_DEFINE_HOST_FUNCTION(functionSetSamplingProfilerThreadIsIdle, (JSGlobalObjec
     return JSValue::encode(jsUndefined());
 }
 
-// Returns { stackTraces: [{ timestamp, stopwatchTimestamp, frames: [name], urls: [url] }], withoutFrames: [{ state, first, last, count }], timestampOfDroppedSample }, with times in milliseconds.
+// Returns { stackTraces: [{ timestamp, stopwatchTimestamp, frames: [name], urls: [url], ledHere }], withoutFrames: [{ state, first, last, count }], timestampOfDroppedSample }, with times in milliseconds.
 static EncodedJSValue releaseSamples(JSGlobalObject* globalObject, SamplingProfiler& samplingProfiler)
 {
     VM& vm = globalObject->vm();
@@ -4111,6 +4111,8 @@ static EncodedJSValue releaseSamples(JSGlobalObject* globalObject, SamplingProfi
         object->setDouble("stopwatchTimestamp"_s, stackTrace.stopwatchTimestamp.milliseconds());
         object->setValue("frames"_s, WTF::move(frames));
         object->setValue("urls"_s, WTF::move(urls));
+        if (auto* frame = stackTrace.frameThatLedHere())
+            object->setString("ledHere"_s, frame->displayName(vm).releaseImpl());
         stackTraces->pushValue(WTF::move(object));
     }
 

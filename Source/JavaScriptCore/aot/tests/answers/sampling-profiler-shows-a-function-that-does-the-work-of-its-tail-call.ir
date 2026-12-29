@@ -1,0 +1,160 @@
+# a function that has made a call in tail position is shown for as long as it has its machine frame: if the call is compiled as an operation or inlined, and below the `then` that an await or a return reads; one that has given it up is not, but is known through a Proxy whose call is forwarded
+# LIBRARY: own
+# RUN: run-in-shell const text = JSON.stringify(Array.from({ length: 200 }, (_, i) => ({ i }))); const spin = function spin() { for (const end = preciseTime() + 0.0002; preciseTime() < end;) { } return ""; }; parse = function () { "use strict"; return JSON.parse(text); }; work = spin; drive = async ({ converts, keys, calls, inlines, leaves, awaits, awaitsValue, returnsValue, nothing }) => { const profiler = createSamplingProfiler({ intervalInMicroseconds: 50 }); const thenable = { value: Object.defineProperty({ }, "then", { get: spin }) }; const holder = { value: 10n ** 2000n, list: Array.from({ length: 2000 }, (_, i) => i), callee: converts }; for (const [expected, job, argument = holder] of [["converts", converts], ["keys", keys], ["converts,calls", calls], ["spin,converts", converts, { value: { toString: spin } }], ["spin,awaits", awaits], ["spin,awaitsValue", awaitsValue, thenable], ["spin,returnsValue", returnsValue, thenable], ["spin,inlined,inlines", inlines, thenable], ["parse after leaves", new Proxy(leaves, { })]]) { let found; const isRight = () => found?.[expected] > found?.all / 3; for (let attempts = 0; attempts < 10 && !isRight(); attempts++) { found = { all: 0 }; for (const end = Date.now() + 6000; found.all < 60 && Date.now() < end;) { profiler.start(); Promise.resolve().then(nothing); for (let i = 0; i < 20; i++) Promise.resolve(argument).then(job); await new Promise(resolve => setTimeout(resolve, 0)); profiler.pause(); for (const { frames, ledHere } of profiler.releaseSamples().stackTraces) { const stack = frames.filter(name => name !== "preciseTime") + (ledHere ? " after " + ledHere : ""); found[stack] = (found[stack] ?? 0) + 1; found.all++; } } } print(expected, isRight() ? "is right" : JSON.stringify(found)); } profiler.shutdown(); };
+# CHECK: converts is right
+# CHECK-NEXT: keys is right
+# CHECK-NEXT: converts,calls is right
+# CHECK-NEXT: spin,converts is right
+# CHECK-NEXT: spin,awaits is right
+# CHECK-NEXT: spin,awaitsValue is right
+# CHECK-NEXT: spin,returnsValue is right
+# CHECK-NEXT: spin,inlined,inlines is right
+# CHECK-NEXT: parse after leaves is right
+# CHECK-NEXT: exited with 0
+# CHECK-NEXT: the shell cannot run the source itself
+# -- source: main.ts
+# declare const drive: any, parse: any, work: any;
+# function converts(holder: any) { return String(holder.value); }
+# function keys(holder: any) { return Object.keys(holder.list); }
+# function calls(holder: any) { holder.callee(holder); }
+# function inlined(holder: any) { return holder.then + 1; }
+# function inlines(holder: any) { return inlined(holder.value); }
+# function leaves() { return parse(); }
+# async function returns() { await 0; return 1; }
+# async function awaits() { await returns(); work(); }
+# async function awaitsValue(holder: any) { await holder.value; }
+# async function returnsValue(holder: any) { try { return holder.value; } finally { holder.hasReturned = true; } }
+# function nothing() { }
+# drive({ converts, keys, calls, inlines, leaves, awaits, awaitsValue, returnsValue, nothing });
+# -- end of source
+
+module m0 path="main.ts" displayPath="main.ts" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 module=m0 position=699 fields=[{key="awaits" declared={type=anything} flags=[IsRequired]}, {key="awaitsValue" declared={type=anything} flags=[IsRequired]}, {key="calls" declared={type=anything} flags=[IsRequired]}, {key="converts" declared={type=anything} flags=[IsRequired]}, {key="inlines" declared={type=anything} flags=[IsRequired]}, {key="keys" declared={type=anything} flags=[IsRequired]}, {key="leaves" declared={type=anything} flags=[IsRequired]}, {key="nothing" declared={type=anything} flags=[IsRequired]}, {key="returnsValue" declared={type=anything} flags=[IsRequired]}] declaredOrder=[3, 5, 2, 4, 6, 0, 1, 8, 7] place=699 ownFieldCount=9
+variable g0 name="inlined" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=4
+variable g1 name="returns" module=m0 declared={type=f2 flags=[IsFromCompiler]} initialization=Function function=f2 flags=[IsImmutable] place=7
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f3 @0
+    v1 = Convert v0 declared={type=f3 flags=[IsFromCompiler]} @0
+    v2 = NewClosure function=f4 @0
+    v3 = Convert v2 declared={type=f4 flags=[IsFromCompiler]} @0
+    v4 = NewClosure function=f5 @0
+    v5 = Convert v4 declared={type=f5 flags=[IsFromCompiler]} @0
+    v6 = NewClosure function=f6 @0
+    v7 = Convert v6 declared={type=f6 flags=[IsFromCompiler]} @0
+    v8 = NewClosure function=f7 @0
+    v9 = Convert v8 declared={type=f7 flags=[IsFromCompiler]} @0
+    v10 = NewClosure function=f8 @0
+    v11 = Convert v10 declared={type=f8 flags=[IsFromCompiler]} @0
+    v12 = NewClosure function=f9 @0
+    v13 = Convert v12 declared={type=f9 flags=[IsFromCompiler]} @0
+    v14 = NewClosure function=f10 @0
+    v15 = Convert v14 declared={type=f10 flags=[IsFromCompiler]} @0
+    v16 = NewClosure function=f11 @0
+    v17 = Convert v16 declared={type=f11 flags=[IsFromCompiler]} @0
+    v18 = Builtin builtin=GlobalThis @693
+    v19 = PropGet v18 key="drive" [isFreeName] @693
+    v20 = NewObject -, v1, v3, v5, v7, v9, v11, v13, v15, v17 layout=L0 fields=[3, 5, 2, 4, 6, 0, 1, 8, 7] @699
+    v21 = FinishObject v20 @699
+    v22 = Call v19, -, v21 calleeName="drive" @693
+    v23 = Undefined @693
+    Return v23 @693
+}
+function f1 name="inlined" module=m0 position=232 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="then" @271
+    v2 = Integer integer=1 @285
+    v3 = Add v1, v2 @271
+    Return v3 @271
+}
+function f2 name="returns" module=m0 position=392 flags=[IsAsync, HasThis, IsChecked, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Integer @425
+    v2 = Await v1, v0 @425
+    v3 = Integer integer=1 @435
+    Return v3 @435
+}
+function f3 name="converts" module=m0 position=49 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Builtin builtin=String @89
+    v2 = PropGet v0 key="value" @96
+    v3 = Call v1, -, v2 calleeName="String" @89
+    ReturnCall v3 casts=[{declared={type=undefined|null|string flags=[OmitsNull, OmitsUndefined]}}] @89
+}
+function f4 name="keys" module=m0 position=113 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Builtin builtin=Object @149
+    v2 = Builtin builtin=ObjectKeys @149
+    v3 = PropGet v0 key="list" @161
+    v4 = Call v2, v1, v3 calleeName="Object.keys" @156
+    ReturnCall v4 casts=[{declared={type=undefined|null|Array<undefined|null|string> flags=[OmitsNull, OmitsUndefined]}}] @156
+}
+function f5 name="calls" module=m0 position=177 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="callee" @207
+    v2 = Call v1, v0, v0 calleeKey="callee" calleeName="holder.callee" @214
+    v3 = Undefined @207
+    Return v3 @207
+}
+function f6 name="inlines" module=m0 position=290 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g0 @329
+    v2 = PropGet v0 key="value" @337
+    v3 = Call v1, -, v2 calleeName="inlined" @329
+    ReturnCall v3 @329
+}
+function f7 name="leaves" module=m0 position=354 flags=[IsChecked, HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @381
+    v1 = PropGet v0 key="parse" [isFreeName] @381
+    v2 = Call v1 calleeName="parse" @381
+    ReturnCall v2 @381
+}
+function f8 name="awaits" module=m0 position=440 flags=[IsAsync, HasThis, IsChecked, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g1 @472
+    v2 = Call v1 calleeName="returns" @472
+    v3 = Await v2, v0 @472
+    v4 = Builtin builtin=GlobalThis @483
+    v5 = PropGet v4 key="work" [isFreeName] @483
+    v6 = Call v5 calleeName="work" @483
+    v7 = Undefined @483
+    Return v7 @483
+}
+function f9 name="awaitsValue" module=m0 position=493 flags=[IsAsync, HasThis, IsChecked, HasExplicitName] length=1 syntax=[HasLiveAwait] thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v1 key="value" @541
+    v3 = Await v2, v1, v0 @541
+    v4 = Undefined @535
+    Return v4 @535
+}
+function f10 name="returnsValue" module=m0 position=557 flags=[IsAsync, HasThis, IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    Jump -> next b1() @600
+  b1() handler=b3():
+    v2 = PropGet v1 key="value" @613
+    Jump -> next b2(v2) @613
+  b2(v3):
+    v4 = Integer @613
+    v5 = Undefined @613
+    Jump -> next b4(v4, v3, v5) @613
+  b3() role=CleanupHandler:
+    v6 = CatchValue @613
+    v7 = Integer integer=1 @613
+    v8 = Undefined @613
+    Jump -> next b4(v7, v8, v6) @613
+  b4(v9, v10, v11):
+    v12 = Boolean boolean=true @660
+    PropSet v1, v12 key="hasReturned" @639
+    Switch v9 cases=[0] -> case b5(), otherwise b6() @639
+  b5():
+    Return v10 @639
+  b6():
+    Throw v11 @639
+}
+function f11 name="nothing" module=m0 position=670 flags=[IsChecked, HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Undefined @670
+    Return v0 @670
+}

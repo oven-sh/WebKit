@@ -1,4 +1,4 @@
-//@ requireOptions("--forceSamplingProfilerToMissStacks=1", "--useSamplingProfiler=1")
+//@ requireOptions("--forceSamplingProfilerToMissStacks=1", "--useSamplingProfiler=1", "--useShadowRealm=1")
 //@ defaultNoEagerRun
 
 if (platformSupportsSamplingProfiler()) {
@@ -13,6 +13,13 @@ if (platformSupportsSamplingProfiler()) {
     noInline(work);
 
     class Subclass extends Promise { }
+    const realm = new ShadowRealm;
+    function wrap(expression, name) {
+        const wrapper = realm.evaluate(`var target = callback => { callback(); }; ${expression}`);
+        // The wrapper has taken the first one.
+        realm.evaluate(`Object.defineProperty(target, "name", { value: "${name}" }), 0`);
+        return wrapper;
+    }
     const entries = {
         noArguments: resolve => Promise.resolve().finally(function noArguments() { work(); resolve(); }),
         oneArgument: resolve => Promise.resolve(1).then(function oneArgument() { work(); resolve(); }),
@@ -24,9 +31,12 @@ if (platformSupportsSamplingProfiler()) {
         "bound work": resolve => Promise.resolve().then(work.bind()).then(resolve),
         targetOfProxy: resolve => Promise.resolve().then(new Proxy(new Proxy(function targetOfProxy() { work(); resolve(); }, { }), { })),
         apply: resolve => Promise.resolve().then(new Proxy(work, { apply() { work(); resolve(); } })),
+        wrapped: resolve => Promise.resolve(() => { work(); resolve(); }).then(wrap("target", "wrapped")),
+        wrappedBehindProxy: resolve => Promise.resolve(() => { work(); resolve(); }).then(wrap("new Proxy(target, { })", "wrappedBehindProxy")),
         afterFulfillment: resolve => Subclass.resolve().finally(function afterFulfillment() { work(); resolve(); }),
         afterRejection: resolve => Subclass.reject().finally(function afterRejection() { work(); resolve(); }).catch(() => { }),
         callsProxy: resolve => Promise.resolve().then(function callsProxy() { new Proxy(work, { apply(target) { target(); } })(); resolve(); }),
+        callsProxyAgain: resolve => Promise.resolve(new Proxy(work, { })).then(function callsProxyAgain(proxy) { proxy(); proxy(); resolve(); }),
     };
 
     startSamplingProfiler({ intervalInMicroseconds: 100 });
