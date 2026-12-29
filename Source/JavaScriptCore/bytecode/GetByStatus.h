@@ -116,6 +116,7 @@ public:
     // Whether to use a node that reads the MegamorphicCache.
     bool isMegamorphic() const { return m_state == Megamorphic && !threadsEnabled(); }
     bool isMegamorphicWithThreads() const { return m_state == Megamorphic && threadsEnabled(); }
+    bool isSlowWithoutCalls() const { return m_state == LikelyTakesSlowPath || m_state == ObservedTakesSlowPath; }
     bool isModuleNamespace() const { return m_state == ModuleNamespace; }
     bool isProxyObject() const { return m_state == ProxyObject; }
 

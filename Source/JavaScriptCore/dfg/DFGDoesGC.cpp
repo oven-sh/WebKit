@@ -270,6 +270,7 @@ bool doesGC(Graph& graph, Node* node)
     case FilterDeleteByStatus:
     case RetestStructure:
     case ExpectAccess:
+    case CheckReload:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case DateGetStorage:

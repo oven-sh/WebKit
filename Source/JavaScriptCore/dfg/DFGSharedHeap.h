@@ -124,6 +124,11 @@ inline AbstractHeap fixedMiscFields() { return AbstractHeap(MiscFields, static_c
 using Heaps = Vector<AbstractHeap, 32>;
 Heaps heapsObservedBy(Graph&, Node*);
 
+// An object that has been loaded before can be used again, with all that is known of it, if a second load finds the same.
+bool mayCompareWithOlderValue(Graph&, Node*);
+void insertReload(Graph&, InsertionSet&, unsigned index, NodeOrigin, Node* load, Node* olderValue);
+
+bool tryFoldProperty(Graph&, Structure*, PropertyOffset);
 void describeStore(Graph&, StorageAccessData&, const PutByVariant&);
 
 // See $vm.meetBetweenNodes().
