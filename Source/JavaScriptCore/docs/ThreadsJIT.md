@@ -126,9 +126,9 @@ So readers need no owner, no right and no watchpoint, and do not write to the ob
 | --- | --- |
 | Read a named property or a variable | As without threads |
 | Read an element or a length | As without threads, from a butterfly that was validated when it was loaded |
-| Overwrite a property in the cell, or a variable | As without threads |
+| Overwrite a variable | As without threads |
 | Any store to an object that has not escaped | As without threads |
-| Add a property, overwrite one in the butterfly, store an element, `push()` | In a [write](#writes): no atomic operation for the owner, and the lock for others |
+| Add or overwrite a property, store an element, `push()` | In a [write](#writes): no atomic operation for the owner, and the lock for others |
 | Overwrite elements in a loop that calls nothing | As without threads, behind a [hold](#holds) |
 
 Ownership only makes the fifth row cheaper. No fact rests on it, so a tag may vanish at any time, and a failed test of one is never an exit.
@@ -163,7 +163,10 @@ On ARM64 each read depends on a load of the structure, and each store that needs
 
 ### Overwriting in the cell
 
-A late store is safe too: it lands in the property's slot, or in a retired one, and then counts as made before the deletion. But it must not land in a property that has become read-only, whose value has been folded,
+Only `Atomics` do this outside of a write, and optimized code with `usePlainStoresWithThreads`, which is off: the processor can test the structure before an earlier store is visible,
+so `o.x = 10; o.y = 11` against `delete o.y; o.x = 1` could end with the first store and without the second.
+
+A late store is safe: it lands in the property's slot, or in a retired one, and then counts as made before the deletion. But it must not land in a property that has become read-only, whose value has been folded,
 or that `Object.defineProperty()` reads and writes back. So the group has two bits for each hash of a name, an offset and an inline capacity. They go from *unclaimed* to *plain* or *guarded*, by a compare-and-swap.
 
 - The compiler claims *plain* for an overwrite, and watches that. If the key is guarded, the store is a write.
@@ -221,7 +224,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 - `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped.
 - An array or plain object that JIT code makes is born with the tag. Any other cell gets it from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
   For a shared write that is `SharedRead`, which lets all threads make such writes in sections.
-- **Handing over** costs nothing if the consumer reads, or overwrites in the cell. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
+- **Handing over** costs nothing if the consumer only reads. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
 
 ### Polls and loops
 

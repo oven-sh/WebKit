@@ -1191,6 +1191,8 @@ private:
 
     bool tryAllowPlainStore(const StructureSet& structures, unsigned identifierNumber, PropertyOffset offset)
     {
+        if (!Options::usePlainStoresWithThreads())
+            return false;
         for (Structure* structure : structures) {
             WatchpointSet* set = PlainStores::tryAllow(vm(), structure, m_graph.identifiers()[identifierNumber], offset);
             if (!set)
