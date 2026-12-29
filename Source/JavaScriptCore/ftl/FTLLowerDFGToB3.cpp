@@ -9374,9 +9374,29 @@ IGNORE_CLANG_WARNINGS_END
         });
     }
 
-    void compileCheckButterfly()
+    COMPILE_FOR_SIZE void compileCheckButterfly()
     {
-        LValue current = m_out.loadPtr(lowCell(m_node->child1()), m_heaps.JSObject_butterfly);
+        LValue object = lowCell(m_node->child1());
+        if (m_node->waitsForChange()) {
+            PatchpointValue* patchpoint = m_out.patchpoint(Void);
+            patchpoint->appendSomeRegister(object);
+            patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+            patchpoint->effects = Effects::none();
+            patchpoint->effects.controlDependent = true;
+            m_heaps.decoratePatchpointWrite(&m_heaps.JSObject_butterfly, patchpoint);
+            patchpoint->setGenerator([state = &m_ftlState](CCallHelpers& jit, const StackmapGenerationParams& params) COMPILE_FOR_SIZE {
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+                auto isHeld = ElementAssembler::branchIfHeld(jit, params[0].gpr());
+                auto done = jit.label();
+                params.addLatePath([=](CCallHelpers& jit) COMPILE_FOR_SIZE {
+                    AllowMacroScratchRegisterUsage allowScratch(jit);
+                    isHeld.link(&jit);
+                    callOperation(state->vm(), params.unavailableRegisters(), jit, nullptr, operationWaitForChangeOfElements, InvalidGPRReg, params[0].gpr());
+                    jit.jump().linkTo(done, &jit);
+                });
+            });
+        }
+        LValue current = m_out.loadPtr(object, m_heaps.JSObject_butterfly);
         speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
     }
 

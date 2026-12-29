@@ -483,7 +483,6 @@ static bool isBrief(Graph& graph, Node* node)
     case GetGlobalVar:
     case GetGlobalLexicalVariable:
     case GetArrayLength:
-    case CheckButterfly:
         return true;
     case GetByVal:
         return node->arrayMode().usesButterfly();
@@ -895,6 +894,7 @@ private:
         switch (node->op()) {
         // Their operations release the holds.
         case GetValidatedButterfly:
+        case CheckButterfly:
         case AccessSharedElements:
         case PutByOffset:
         case PutStructure:
@@ -1138,10 +1138,23 @@ private:
         m_node->convertRetestToCheckStructure();
     }
 
+    void handleCheckOfButterfly()
+    {
+        Node* object = m_node->child1().node();
+        if (object == m_objectOfWrite)
+            m_indexBehindLastWrite = m_index + 1;
+        else if (!m_newObjects.contains(object)) {
+            endWrite();
+            m_node->setWaitsForChange();
+        }
+    }
+
     void handleNode()
     {
         if (overwritesElement(m_graph, m_node))
             return handleStoreOfElement();
+        if (m_node->op() == CheckButterfly)
+            return handleCheckOfButterfly();
         if (m_writeIsShared && !isBrief(m_graph, m_node))
             endWrite();
         if (m_node->op() == GetByVal && m_newObjects.contains(m_graph.child(m_node, 0).node()))
@@ -1326,9 +1339,9 @@ private:
         m_writeIsShared = false;
         if (!std::exchange(m_objectOfWrite, nullptr))
             return;
-        // It is a store, or what is left of a retest.
+        // It is a store, a test of the butterfly, or what is left of a retest.
         Node* last = m_block->at(m_indexBehindLastWrite - 1);
-        m_insertionSet.insertNode(m_indexBehindLastWrite, SpecNone, EndWrite, last->op() == Check ? last->origin : last->origin.withInvalidExit());
+        m_insertionSet.insertNode(m_indexBehindLastWrite, SpecNone, EndWrite, last->op() == Check || last->op() == CheckButterfly ? last->origin : last->origin.withInvalidExit());
     }
 
     InsertionSet m_insertionSet;

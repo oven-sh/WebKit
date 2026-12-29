@@ -139,7 +139,7 @@ So readers need no owner, no right and no watchpoint, and do not write to the ob
 | Access | Code, for any thread |
 | --- | --- |
 | Read a named property or a variable | As without threads |
-| Read an element or a length | As without threads, from a butterfly that was validated when it was loaded |
+| Read an element or a length | A look at the held bit and at the butterfly, and then as without threads |
 | Overwrite a variable | As without threads |
 | Any store to an object that has not escaped | As without threads |
 | Add or overwrite a property, store an element, `push()` | In a [write](#writes): no atomic operation for the owner, and the lock for others |
@@ -199,7 +199,9 @@ The like rule is that **a butterfly which has been read as one shape can be read
 - Behind the load of the butterfly, one look at the header shows the same shape, no held bit and no `elementsMayMove()`. The held bit is ordinary, so that case waits and does not exit.
 - Butterfly, length and elements are then kept as today. A length that is too long finds a hole. **A miss is not answered from what was kept:** a hole or an index beyond the length exits, or stands alone.
 - The collector does not visit a replaced butterfly, and an alias may have found the new one. So a late phase compares a kept butterfly with the object's before it is used again, if a node that can collect,
-  a write, the load of another butterfly or any shared load that is not from this one lies in between. That needs no fence, since it is a second load of one word.
+  a write, the load of another butterfly or any shared load but that of the read's own bound lies in between. That needs no fence, since it is a second load of one word.
+- **That test first waits while the held bit is set**, unless the object is new or is that of the current write. An earlier load may have shown a part of a `shift()` or a `reverse()`, which are [one step](Threads.md#array-built-ins).
+  On ARM64 two reads can still pass each other, and so show the state behind such a step and then the one in front.
 
 ### No older value after a newer one
 
@@ -219,7 +221,7 @@ So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsK
 `--validateSharedAccesses=1`, in a build with assertions, checks the final graph by `clobberize()` alone. Behind fixup, each node that reads something mutable gets an `ExpectAccess` in front, which stays whatever becomes of the node. In the end:
 
 - Each is answered by an access to that heap of that object, in its own bytecode or as the last shared access. For a constant object an invalidation point will do, but not in place of a test.
-- The last shared access in front of a `GetByOffset` or `PutByOffset` is a test of its object, and in front of an element it is the load of the length. A butterfly has been loaded or compared since.
+- The last shared access in front of a `GetByOffset` or `PutByOffset` is a test of its object, and in front of an element it is the load of the length. A butterfly has been loaded or compared since. That test waits for the held bit, or else is in its object's write.
 - A bytecode that rests on a watchpoint has a point with no shared access between that and its first effect.
 - No exit that only threads have (`NodeIsExitOfThreads`) is behind an effect of the bytecode that it exits to. `--takeEveryNthExitOfThreads=n` takes those exits, so any test covers them without a race.
 
@@ -236,7 +238,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 - Beginning cannot fail, changes no register and is no safepoint. A tagged cell needs no barrier, so the last test takes the place of the barrier's. No constant names the VM.
 - A write has no allocation or poll in it, and calls nothing that could lock. An OSR exit ends it first. Nothing is nuked. Readers do not see a section, so its stores keep their order.
 - A *shared* write shares the lock where it has to lock. That is for overwriting an element, and for reading what moves.
-- `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped.
+- `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped. A read from another shared array ends the run.
 - An array or plain object that JIT code makes is born with the tag. Any other cell gets it from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
   For a shared write that is `SharedRead`, which lets all threads make such writes in sections.
 - **Handing over** costs nothing if the consumer only reads. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
@@ -277,7 +279,7 @@ Whole designs, with polls and that `nop`, on the 18 programs. On Prettier and ts
 | The same with sections | +85% | +250% | |
 | Watchpoints for each structure, and a test of the owner at each store | +8% | +22% | Only until one object of the structure is shared, which for arrays is at once. Needs a lasting owner in each object |
 | Ownership that ends only at polls, tested with each structure | +13% | +29% | Even a reader has to take each object, and waits for an owner that is in native code |
-| This one, without strips, holds, runs of stores or the saved barrier | +14% | +52% | The same whoever made the objects |
+| This one, without strips, holds, runs of stores, the saved barrier or the look at the held bit for each read | +14% | +52% | The same whoever made the objects |
 | The same with flags, and no proven structures | +22% | +60% | |
 
 ## Invalidation

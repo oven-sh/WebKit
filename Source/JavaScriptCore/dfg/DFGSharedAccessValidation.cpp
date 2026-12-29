@@ -265,7 +265,7 @@ private:
             m_state.lastAccess = node;
             m_state.hasPoint = false;
             m_state.butterflies.clear();
-            if (Node* butterfly = butterflyOf(node))
+            if (Node* butterfly = butterflyOf(node); butterfly && node->op() != GetByVal && node->op() != GetArrayLength)
                 m_state.butterflies.append(butterfly);
         }
         if (node->op() == InvalidationPoint)
@@ -362,6 +362,12 @@ private:
             case EndWrite:
                 isInWrite = false;
                 break;
+            case CheckButterfly:
+                if (node->waitsForChange())
+                    require(!isInWrite, node, "A write waits for another"_s);
+                else
+                    require(isAllocation(node->child1().node()) || (isInWrite && objectOfWrite == node->child1().node()), node, "A read does not wait for a change that is under way"_s);
+                break;
             case GetByOffset:
             case GetGetterSetterByOffset:
             case PutByOffset:
@@ -370,9 +376,11 @@ private:
             case GetByVal:
             case GetArrayLength:
                 if (Node* butterfly = butterflyOf(node); butterfly && !isAllocation(m_graph.child(node, 0).node())) {
-                    require(m_state.butterflies.contains(butterfly), node, "A butterfly is used behind another shared access"_s);
+                    Node* last = m_state.lastAccess;
+                    bool isBehindLength = node->op() == GetByVal && last && last->op() == GetArrayLength && butterflyOf(last) == butterfly;
+                    require(m_state.butterflies.contains(butterfly) || (isBehindLength && last->origin.semantic == node->origin.semantic), node, "A butterfly is used behind another shared access"_s);
                     if (node->op() == GetByVal && m_graph.m_form == SSA && node->arrayMode().permitsBoundsCheckLowering())
-                        require(m_state.lastAccess && m_state.lastAccess->op() == GetArrayLength && butterflyOf(m_state.lastAccess) == butterfly, node, "A length is used behind another shared access"_s);
+                        require(isBehindLength, node, "A length is used behind another shared access"_s);
                 }
                 break;
             default:
