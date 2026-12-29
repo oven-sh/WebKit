@@ -383,7 +383,7 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
         Boxed current(bits);
         branch(Condition(m_out.equal(current.value(), operand->value())), { normalEdge(isExpected), unlikelyEdge(differs) });
         m_out.appendTo(differs);
-        branchUnless(Condition(m_out.equal(loadBehindFence(), bits)), callsFunction);
+        branchUnless(Condition(m_out.equal(loadBehindFence(), bits)), hasLostRace);
         LBasicBlock asksForType = newBlock();
         branch(logicalAnd(isInt32(current), isInt32(*operand)), { normalEdge(isDone), normalEdge(asksForType) });
         m_out.appendTo(asksForType);

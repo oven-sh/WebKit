@@ -149,3 +149,27 @@ for (const source of ["/[a-z]+ /y", "/[a-z]+ /g"]) {
     } // ${source}`)(eval(source), texts);
     raceOptimized(2000, scan, scan, scan);
 }
+
+// A lastIndex that threads contend for, that one of them then has to itself, and so on. A new thread sees the last store.
+{
+    const regExp = /a/g, text = "ba".repeat(50);
+    const search = (i, thread) => {
+        const start = (i + thread) % 50 * 2;
+        regExp.lastIndex = start;
+        assert(regExp.test(text));
+        shouldBe(regExp.lastIndex, start + 2);
+        return currentTier() >= requiredTier;
+    };
+    const readElsewhere = () => new Thread(() => regExp.lastIndex).join();
+    for (let round = 0; round < 4; ++round) {
+        raceOptimized(5000, search, search, search);
+        new Thread(() => { regExp.lastIndex = 1000; }).join();
+        shouldBe(readElsewhere(), 1000);
+        for (let i = 0; i <= 10000; ++i)
+            regExp.lastIndex = i;
+        shouldBe(readElsewhere(), 10000);
+        if (round & 1)
+            edenGC();
+        shouldBe(readElsewhere(), 10000);
+    }
+}

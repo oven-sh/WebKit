@@ -725,10 +725,12 @@ bool mayFenceAllThreads()
     static const bool result = [] {
         // The calling thread may be the only one, and is not asked.
         BinarySemaphore mayEnd;
-        Ref<Thread> thread = Thread::create("Fence probe"_s, [&] { mayEnd.wait(); });
+        RefPtr<Thread> thread = Thread::tryCreate("Fence probe"_s, [&] { mayEnd.wait(); });
+        if (!thread)
+            return false;
         bool hasFenced = false;
         for (unsigned attemptsLeft = 10; !hasFenced && attemptsLeft; --attemptsLeft) {
-            hasFenced = tryFenceAllThreads();
+            hasFenced = tryFenceAllThreads() && tryFenceThread(*thread);
             if (!hasFenced)
                 Thread::yield();
         }

@@ -908,15 +908,17 @@ const WTF::BitSet<256>* RegExp::firstCharacterBitmap(FirstCharacterFilterPositio
 // Letting the others collect costs as much as a short search, so where matches are dense only some searches do.
 static bool searchMayTakeLong(VM& vm, StringView s, unsigned startOffset)
 {
-    if (s.length() - startOffset < RegExp::minLengthOfLongSearch || !vm.group()->hasThreads())
+    if (s.length() - startOffset < RegExp::minLengthOfLongSearch)
         return false;
     constexpr unsigned maxSearchesPerRegion = 32;
-    static thread_local unsigned lastRegion;
-    static thread_local unsigned searchesInRegion;
+    VMGroupMember& member = *vm.groupMember();
     unsigned region = startOffset / RegExp::minLengthOfLongSearch;
-    if (std::exchange(lastRegion, region) != region || !startOffset)
-        searchesInRegion = 0;
-    return searchesInRegion++ < maxSearchesPerRegion;
+    if (std::exchange(member.regionOfLastSearch, region) != region || !startOffset)
+        member.longSearchesLeftInRegion = maxSearchesPerRegion;
+    if (!member.longSearchesLeftInRegion)
+        return false;
+    --member.longSearchesLeftInRegion;
+    return vm.group()->hasThreads();
 }
 
 NEVER_INLINE int RegExp::matchWhileOthersCollect(JSGlobalObject* globalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)

@@ -58,7 +58,7 @@ export default b.declarations(
   ),
   b.excluded("GeneratorPrototype", "generatorResume"),
   b.excluded("ShadowRealmPrototype", "crossRealmThrow", "evaluate", "importValue", "wrapRemoteValue"),
-  b.excluded("ThreadOperations", "arrayIteratorNextWithThreads", "generatorNextWithThreads", "generatorStepWithThreads", "hold", "iteratorHelperNextWithThreads"),
+  b.excluded("ThreadOperations", "arrayIteratorNextWithThreads", "generatorNextWithThreads", "generatorReturnWithThreads", "generatorStepWithThreads", "hold", "iteratorHelperNextWithThreads"),
   b.handwritten(
     "ArrayConstructor",
     "ArrayIteratorPrototype",

@@ -165,3 +165,40 @@ for (let round = 0; round < Math.min(testLoopCount / 10, 100); ++round) {
         assert(Object.entries(object).every(([key, value]) => key === name || value === (key.length > 1 ? -1 : 0)), `${change}`);
     });
 }
+
+// A compareExchange() that fails only loads, wherever the property is. It still refuses what it could not change.
+for (const [make, key] of [
+    [() => ({ turn: 0 }), "turn"],
+    [() => Object.assign({ a: 1 }, { b: 1, c: 1, d: 1, e: 1, f: 1, g: 1, turn: 0 }), "turn"],
+    [() => Object.assign([], { turn: 0 }), "turn"],
+    [() => [0, 1], 0],
+    [() => [0, 0.5], 0],
+    [() => [0, { }], 0],
+    [() => ({ 0: 0 }), 0],
+]) {
+    const object = make(), guarded = { count: 0 }, counts = new Int32Array(3);
+    const takeTurn = (i, thread) => {
+        if (Atomics.compareExchange(object, key, thread, -1) === thread) {
+            shouldBe(guarded.count++ % 3, thread);
+            ++counts[thread];
+            shouldBe(Atomics.load(object, key), -1);
+            Atomics.store(object, key, (thread + 1) % 3);
+        }
+        return currentTier() >= requiredTier;
+    };
+    raceOptimized(2000, takeTurn, takeTurn, takeTurn);
+    shouldBe(guarded.count, counts[0] + counts[1] + counts[2]);
+
+    const fail = object => Atomics.compareExchange(object, key, 5, 6);
+    shouldBe(fail(Object.seal(make())), 0);
+    shouldBe(Atomics.load(Object.freeze(make()), key), 0);
+    shouldThrow(() => fail(Object.freeze(make())), TypeError);
+    shouldThrow(() => fail(Object.defineProperty(make(), key, { writable: false })), TypeError);
+    shouldThrow(() => fail(Object.defineProperty(make(), key, { get: () => 0 })), TypeError);
+    shouldThrow(() => fail(Object.create(make())), TypeError);
+    const restricted = new Thread(() => Thread.restrict(make())).join();
+    shouldThrow(() => fail(restricted), ConcurrentAccessError);
+    shouldThrow(() => Atomics.load(restricted, key), ConcurrentAccessError);
+    delete object[key];
+    shouldThrow(() => Atomics.load(object, key), TypeError);
+}
