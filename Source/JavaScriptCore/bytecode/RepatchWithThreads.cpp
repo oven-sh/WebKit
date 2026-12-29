@@ -388,7 +388,6 @@ void AccessWithThreads::addEntriesOfLookup(Links links, CacheableIdentifier name
     for (size_t last = 0; last + 1 < links.size(); ++last) {
         if (!links[last].structure->hasPolyProto())
             continue;
-        m_cache.hasMegamorphicPolyProtoWithThreads = true;
         addEntry(false, links[first].structure, links.subspan(first + 1, last - first), name, knownPolyProtoOffset, { .kind = Kind::PolyProto });
         first = last + 1;
     }

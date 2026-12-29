@@ -308,23 +308,28 @@ MacroAssemblerCodeRef<JITThunkPtrTag> loadMegamorphicPropertyWithThreadsThunk()
     Address structureIDOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, structureID));
     Address uidOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, uid));
     Address offsetOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, encodedOffset));
+    Address kindOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, kind));
     CCallHelpers jit;
 
-    jit.loadCurrentVM(table);
-    jit.loadPtr(Address(table, VM::offsetOfGroupMember()), table);
-    jit.loadPtr(Address(table, OBJECT_OFFSETOF(VMGroupMember, megamorphicCache)), table);
-    static_assert(!Cache::offsetOfLoads());
+    auto loadTable = [&](GPRReg result) {
+        jit.loadCurrentVM(result);
+        jit.loadPtr(Address(result, VM::offsetOfGroupMember()), result);
+        jit.loadPtr(Address(result, OBJECT_OFFSETOF(VMGroupMember, megamorphicCache)), result);
+        static_assert(!Cache::offsetOfLoads());
+    };
+    loadTable(table);
     CCallHelpers::JumpList failed = jit.branchTestPtr(CCallHelpers::Zero, table);
     emitFindPlaces(jit, table, baseGPR, uid, structureID, entry);
+    jit.move(baseGPR, holder);
+    auto hasPlaces = jit.label();
     CCallHelpers::JumpList isNotFirst = jit.branch32(CCallHelpers::NotEqual, structureID, structureIDOfEntry);
     isNotFirst.append(jit.branchPtr(CCallHelpers::NotEqual, uid, uidOfEntry));
 
     auto found = jit.label();
-    jit.move(baseGPR, holder);
     auto hasPrototypes = jit.branchTestPtr(CCallHelpers::NonZero, Address(entry, OBJECT_OFFSETOF(Cache::Entry, prototypes)));
 
     auto hasHolder = jit.label();
-    failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(entry, OBJECT_OFFSETOF(Cache::Entry, kind))));
+    auto isNotPlain = jit.branchTest8(CCallHelpers::NonZero, kindOfEntry);
     jit.load32SignedExtendTo64(offsetOfEntry, offset);
     auto isAbsent = jit.branchTest32(CCallHelpers::Zero, offset);
     Ordering::makeDependent32(jit, holder, structureID);
@@ -341,6 +346,19 @@ MacroAssemblerCodeRef<JITThunkPtrTag> loadMegamorphicPropertyWithThreadsThunk()
     isAbsent.link(&jit);
     jit.moveTrustedValue(jsUndefined(), resultGPR);
     jit.ret();
+
+    isNotPlain.link(&jit);
+    failed.append(jit.branch8(CCallHelpers::NotEqual, kindOfEntry, CCallHelpers::TrustedImm32(static_cast<uint8_t>(Cache::Kind::PolyProto))));
+    jit.loadPtr(uidOfEntry, uid);
+    failed.append(ThreadsAccess::loadProperty(jit, holder, structureID, knownPolyProtoOffset, resultGPR));
+    failed.append(jit.branchIfNotCell(resultGPR, DoNotHaveTagRegisters));
+    jit.move(resultGPR, holder);
+    // No register is left for the table. If the structure changes between its two loads, the places have no entry or the right one.
+    emitFindPlaces(jit, CCallHelpers::TrustedImm32(0), holder, uid, structureID, entry);
+    loadTable(structureID);
+    jit.addPtr(structureID, entry);
+    jit.load32(Address(holder, JSCell::structureIDOffset()), structureID);
+    jit.jump().linkTo(hasPlaces, &jit);
 
     isNotFirst.link(&jit);
     jit.addPtr(CCallHelpers::TrustedImm32(sizeof(Cache::Entry)), entry);
