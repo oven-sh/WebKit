@@ -1820,12 +1820,12 @@ void CodeBlock::visitChildren(Visitor& visitor)
         stronglyVisitWeakReferences(locker, visitor);
     }
 
-    // Update profiles during concurrent marking so less is left for the end phase, which runs with the world stopped.
     if (threadsEnabled() && m_rareData && !JSC::JITCode::isOptimizingJIT(jitType())) [[unlikely]] {
         if (!tryProveOptimizedCodeLive(visitor) && std::is_same_v<Visitor, SlotVisitor>)
             m_vm->groupMember()->codeToJettison.addUnproven(this);
     }
 
+    // Update profiles during concurrent marking so less is left for the end phase, which runs with the world stopped.
     if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
         if (visitor.isFirstVisit() && JITCode::isBaselineCode(jitType()))
             updatePredictionsConcurrently(Options::useLazyValueProfilePredictions() ? ValueProfileSamples::Keep : ValueProfileSamples::Record);

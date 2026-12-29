@@ -904,7 +904,7 @@ public:
     NODELETE void didTransitionFromThisStructureWithoutFiringWatchpoint() const;
     // With threads this comes before an object leaves this structure, and before anything of the object changes. So no thread finds the change
     // while optimized code still has what was before it. Without an object, whatever depends on this structure is taken to end.
-    void fireTransitionWatchpoints(VM&, JSObject* = nullptr, Structure* next = nullptr) const;
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL void fireTransitionWatchpoints(VM&, JSObject* = nullptr, Structure* next = nullptr) const;
     // For a transition that has been found: the thread that made it may not have got that far.
     ALWAYS_INLINE void ensureTransitionWatchpointsHaveFired() const
     {
@@ -914,7 +914,7 @@ public:
     // Whoever finds a transition without calling that must not apply it before this is true.
     ALWAYS_INLINE bool haveTransitionWatchpointsFired() const { return !threadsEnabled() || m_transitionWatchpointSet.state() == IsInvalidated; }
     // The structure that an adaptive watchpoint goes by: while those of a structure fire, the one that the object is about to get.
-    static Structure* ofObjectInTransition(JSObject*);
+    JS_EXPORT_PRIVATE static Structure* ofObjectInTransition(JSObject*);
 
     void fireStructureTransitionWatchpoint(DeferredStructureTransitionWatchpointFire*) const;
 

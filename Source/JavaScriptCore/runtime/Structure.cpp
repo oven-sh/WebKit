@@ -2451,7 +2451,8 @@ static constinit thread_local Structure* s_nextStructure;
 void Structure::fireTransitionWatchpoints(VM& vm, JSObject* object, Structure* next) const
 {
     ASSERT(threadsEnabled() && !isCompilationThread());
-    if (m_transitionWatchpointSet.state() == IsInvalidated || m_transitionWatchpointSet.tryInvalidateWithoutLock())
+    // An uncacheable dictionary stays the same.
+    if (next == this || m_transitionWatchpointSet.state() == IsInvalidated || m_transitionWatchpointSet.tryInvalidateWithoutLock())
         return;
     EngineLocker locker { EngineLock::Watchpoints };
     SetForScope objectScope(s_objectInTransition, object);
