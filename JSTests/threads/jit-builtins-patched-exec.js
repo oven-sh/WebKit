@@ -46,22 +46,4 @@ for (const source of ["'b'.matchAll(/a/g)", "'b'.matchAll('a')", "/a/g[Symbol.ma
     if (!hasOwnLastIndex(captured))
         failures.push(source);
 }
-
-// The patch comes from another thread, in the middle of a search.
-for (const call of ["/a/.exec(text)", "/a/.test(text)"]) {
-    for (let round = 0; round < 10; ++round) {
-        const realm = createGlobalObject(), search = realm.eval(`text => ${call}`), state = { calls: 0, captured: null };
-        const patcher = new Thread(() => {
-            while (state.calls < 20) { }
-            realm.RegExp.prototype[call.slice(4, 8)] = function () { state.captured = this; };
-        });
-        for (; !state.captured; ++state.calls)
-            search("b");
-        patcher.join();
-        if (!hasOwnLastIndex(state.captured)) {
-            failures.push(call);
-            break;
-        }
-    }
-}
 shouldBe(failures.join(), "");

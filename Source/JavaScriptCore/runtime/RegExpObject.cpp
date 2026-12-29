@@ -33,11 +33,8 @@ JSObject* RegExpObject::literalAsReceiverSlow(JSGlobalObject* globalObject, Code
 {
     VM& vm = globalObject->vm();
     ASSERT(!regExp->global() && !regExp->sticky());
-    // Another thread could replace the method before the next bytecode loads it.
-    if (threadsEnabled()) [[unlikely]]
-        return create(vm, globalObject->regExpStructure(), regExp)->markAsSharedByThreads();
     bool canShare = Options::useSharedRegExpLiteralObjects() && canShareLiteralAsReceiver(globalObject, forTest);
-    auto* object = canShare ? createSharedLiteral(vm, globalObject->regExpStructure(), regExp) : create(vm, globalObject->regExpStructure(), regExp);
+    auto* object = canShare ? createSharedLiteral(vm, globalObject->regExpStructure(), regExp) : create(vm, globalObject->regExpStructure(), regExp)->markAsSharedByThreads();
 
     // The DFG reads the slot, and looks at the object in it, from its compiler threads under this lock.
     ConcurrentJSLocker locker(codeBlock->m_lock);
