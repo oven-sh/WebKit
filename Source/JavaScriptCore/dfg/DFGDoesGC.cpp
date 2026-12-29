@@ -106,6 +106,7 @@ bool doesGC(Graph& graph, Node* node)
     case CheckStructureImmediate:
     case GetExecutable:
     case CheckButterfly:
+    case CheckNotExposed:
     case GetValidatedButterfly:
     case GetButterfly:
     case CheckJSCast:

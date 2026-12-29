@@ -3245,7 +3245,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
     }
 
-    if (m_graph.usesThreads() && intrinsicOnElementsStaysCallWithThreads(intrinsic, argumentCountIncludingThis)) [[unlikely]]
+    if (m_graph.usesThreads() && !simulates(ExposureSimulation::ArrayIntrinsics) && intrinsicOnElementsStaysCallWithThreads(intrinsic, argumentCountIncludingThis)) [[unlikely]]
         return CallOptimizationResult::DidNothing;
 
     // Natives from every realm share one executable, so the callee may come from a realm other than the calling code's.
@@ -3529,7 +3529,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             if (!arrayMode.isJSArrayWithOriginalStructure())
                 return CallOptimizationResult::DidNothing;
 
-            if (m_graph.usesThreads() && (!m_graph.m_plan.isFTL() || arrayMode.doesConversion() || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, UnstableButterfly))) [[unlikely]]
+            if (m_graph.mayRace() && (!m_graph.m_plan.isFTL() || arrayMode.doesConversion() || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, UnstableButterfly))) [[unlikely]]
                 return CallOptimizationResult::DidNothing;
 
             switch (arrayMode.type()) {
@@ -3571,7 +3571,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
                     structureSet.add(globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithInt32));
                     structureSet.add(globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithContiguous));
                     structureSet.add(globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithDouble));
-                    if (m_graph.usesThreads()) [[unlikely]]
+                    if (m_graph.mayRace()) [[unlikely]]
                         structureSet = originalStructuresOf(globalObject, arrayMode);
                     addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(structureSet)), array);
 
@@ -7699,7 +7699,7 @@ ObjectPropertyCondition ByteCodeParser::presenceConditionIfConsistent(JSObject* 
 void ByteCodeParser::checkReplacement(
     Node* base, UniquedStringImpl* uid, PropertyOffset offset, const StructureSet& set)
 {
-    if (JSObject* knownBase = base->dynamicCastConstant<JSObject*>(); knownBase && !m_graph.usesThreads()) {
+    if (JSObject* knownBase = base->dynamicCastConstant<JSObject*>(); knownBase && !m_graph.mayRace()) {
         auto condition = presenceConditionIfConsistent(knownBase, uid, offset, set);
         if (condition) {
             auto replacementCondition = condition.attemptToMakeReplacementWithoutBarrier();
@@ -8307,7 +8307,7 @@ void ByteCodeParser::handleGetScope(VirtualRegister destination)
 
 void ByteCodeParser::handleCheckTraps()
 {
-    if (Options::usePollingTraps() || m_graph.m_plan.isUnlinked()) {
+    if ((Options::usePollingTraps() && !simulates(ExposureSimulation::NoPolls)) || m_graph.m_plan.isUnlinked()) {
         addToGraph(CheckTraps);
         return;
     }
@@ -8846,7 +8846,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             emitExitOK();
 
             // Another thread may have just made this closure, in a second instance of a scope that is folded.
-            if (m_graph.usesThreads() && inlineCallFrame() && inlineCallFrame()->isClosureCall)
+            if (m_graph.mayRace() && inlineCallFrame() && inlineCallFrame()->isClosureCall)
                 addToGraph(InvalidationPoint, OpInfo(true));
 
             handleCheckTraps();
@@ -13336,7 +13336,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             return speculatedGet(bytecode.m_iterable, SpecArray, ArrayUse);
         };
         // Another thread can step the same iterator. So its index is read once, and compared when it is replaced.
-        bool mayShareIterator = hasIterator && m_graph.usesThreads();
+        bool mayShareIterator = hasIterator && m_graph.mayRace();
         Operand indexThatWasRead;
         auto getIndex = [&] {
             if (indexThatWasRead.isValid())
@@ -13436,7 +13436,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
                 auto* data = m_graph.m_getByIdData.add(GetByIdData { CacheableIdentifier::createFromImmortalIdentifier(Identifiers::lengthAtom().impl()), CacheType::GetByIdSelf });
                 length = addToGraph(GetById, OpInfo(data), OpInfo(SpecInt32Only), iteratedObject);
             } else {
-                Edge butterfly = m_graph.usesThreads() ? Edge() : Edge(addToGraph(GetButterfly, iteratedObject), KnownStorageUse);
+                Edge butterfly = m_graph.mayRace() ? Edge() : Edge(addToGraph(GetButterfly, iteratedObject), KnownStorageUse);
                 length = addToGraph(GetArrayLength, OpInfo(arrayMode.asWord()), Edge(iteratedObject), butterfly);
             }
             // GetById clobbers the world, and GetArrayLength is pessimized prior to fixup.

@@ -181,7 +181,7 @@ private:
 
         bool changed = false;
         m_state.beginBasicBlock(block);
-        if (m_graph.usesThreads()) [[unlikely]] {
+        if (m_graph.mayRace()) [[unlikely]] {
             for (unsigned indexInBlock = 0; indexInBlock < block->size() && m_state.isValid(); ++indexInBlock)
                 changed |= foldNodeWithThreads(block, indexInBlock);
         } else
@@ -2769,7 +2769,7 @@ private:
     {
         ASSERT(node->op() == DefineDataProperty);
         // Another thread can define the property first.
-        if (m_graph.usesThreads())
+        if (m_graph.mayRace())
             return false;
 
         Edge baseEdge = m_graph.varArgChild(node, 0);

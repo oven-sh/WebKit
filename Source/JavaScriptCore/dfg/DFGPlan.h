@@ -31,6 +31,7 @@
 #include "DFGDesiredTransitions.h"
 #include "DFGDesiredWatchpoints.h"
 #include "DFGDesiredWeakReferences.h"
+#include "DFGExposure.h"
 #include "DFGFinalizer.h"
 #include "DFGJITCode.h"
 #include "DeferredCompilationCallback.h"
@@ -79,6 +80,7 @@ public:
 
     // Whether other threads may use the heap while the code runs. For how a cell is laid out, ask threadsEnabled().
     bool usesThreads() const { return m_usesThreads; }
+    bool mayRace() const { return m_usesThreads && !simulates(ExposureSimulation::OrdinaryHeap); }
 
     bool canTierUpAndOSREnter() const { return !m_tierUpAndOSREnterBytecodes.isEmpty(); }
 

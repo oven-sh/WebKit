@@ -621,7 +621,7 @@ void SpeculativeJIT::compileInvalidationPoint(Node* node)
         return;
     }
 
-    if (threadsEnabled()) {
+    if (threadsEnabled() && !simulates(ExposureSimulation::PatchesInvalidationPoints)) {
         if (!CodeInvalidation::fencesOtherThreads())
             loadFence();
         auto exitJump = branchTest8(NonZero, AbsoluteAddress(jitCode()->common.addressOfShouldExit()));
@@ -635,6 +635,8 @@ void SpeculativeJIT::compileInvalidationPoint(Node* node)
         UncountableInvalidation, JSValueSource(), MethodOfGettingAValueProfile(),
         this, m_stream.size()));
     info.m_replacementSource = watchpointLabel();
+    if (simulates(ExposureSimulation::PatchesInvalidationPoints))
+        emitNops(5);
     RELEASE_ASSERT(info.m_replacementSource.isSet());
     noResult(node);
 }

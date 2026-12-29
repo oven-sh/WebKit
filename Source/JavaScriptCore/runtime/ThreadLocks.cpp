@@ -12,6 +12,8 @@
 #include "AOTVMState.h"
 #include "CellLockOrderValidation.h"
 #include "EnsureStillAliveHere.h"
+#include "ExposureCensus.h"
+#include "ExposureSimulation.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
 #include "ThreadCarrier.h"
@@ -1149,6 +1151,8 @@ static ALWAYS_INLINE void validateOrder([[maybe_unused]] Word& word, [[maybe_unu
 template<Kind kind>
 static ALWAYS_INLINE Word* lockCellUnlessHeld(Word& word)
 {
+    if (simulates(ExposureSimulation::NoCellLocks) && static_cast<int32_t>(Ownership::s_wordsOfThread->owned) > 0)
+        return nullptr;
     // The caller may store a value that it has made under this lock. JIT code reads that without waiting for the lock's end.
     if (hasWeakMemoryOrder && kind == Kind::Cell && threadsUseJIT() && word.load(std::memory_order_relaxed) & ThreadLocks::heldBit)
         WTF::storeStoreFence();
@@ -1158,6 +1162,8 @@ static ALWAYS_INLINE Word* lockCellUnlessHeld(Word& word)
         sleepForTesting();
         return nullptr;
     }
+    if (Options::countExposure()) [[unlikely]]
+        ExposureCensus::countLock(Ownership::cellOf(word));
 #if ASSERT_ENABLED
     kind == Kind::Cell ? ThreadLocks::lockCell(word) : ThreadLocks::lockCellShared(word);
     return &word;

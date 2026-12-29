@@ -34,6 +34,7 @@
 #include "CodeBlock.h"
 #include "CodeBlockWithJITType.h"
 #include "DFGCapabilities.h"
+#include "ExposureCensus.h"
 #include "JITInlines.h"
 #include "JITOperations.h"
 #include "JITSizeStatistics.h"
@@ -304,6 +305,9 @@ void JIT::privateCompileMainPass()
                 dataLogLn("JIT [", bytecodeOffset, "] ", opcodeNames[opcodeID], " cfr ", RawPointer(ctx.fp()), " @ ", codeBlock);
             });
         }
+
+        if (Options::countExposure()) [[unlikely]]
+            ExposureCensus::emitCount(*this, m_profiledCodeBlock, currentInstruction, bytecodeOffset);
 
         // Labels bound at the bytecode start are fine: everything that jumps to the start goes
         // through m_labels, which a reload stub replaces.

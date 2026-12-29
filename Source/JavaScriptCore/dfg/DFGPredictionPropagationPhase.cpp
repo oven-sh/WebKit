@@ -1760,6 +1760,7 @@ private:
         case CheckTierUpAndOSREnter:
         case AssertInBounds:
         case CheckButterfly:
+        case CheckNotExposed:
         case GetValidatedButterfly:
         case CheckInBounds:
         case CheckInBoundsInt52:

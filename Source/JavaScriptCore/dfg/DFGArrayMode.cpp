@@ -250,7 +250,7 @@ ArrayMode ArrayMode::refine(
         return ArrayMode(Array::ForceExit, action());
     }
     
-    if (graph.usesThreads() && graph.m_sharedHeap.readsThatMayBeRepeated.contains(node)) [[unlikely]]
+    if (graph.mayRace() && graph.m_sharedHeap.readsThatMayBeRepeated.contains(node)) [[unlikely]]
         return *this;
 
     if (!isInt32Speculation(index) && !mayBeLargeTypedArray()) {
@@ -276,7 +276,7 @@ ArrayMode ArrayMode::refine(
         return withSpeculation(Array::OutOfBounds).refine(graph, node, base, index, value);
 
     // The profile does not learn of a length that was too short only for a moment.
-    if (graph.usesThreads() && usesButterfly() && isInBounds() && graph.hasExitSite(node->origin.semantic, OutOfBounds)) [[unlikely]]
+    if (graph.mayRace() && usesButterfly() && isInBounds() && graph.hasExitSite(node->origin.semantic, OutOfBounds)) [[unlikely]]
         return withSpeculation(Array::OutOfBounds).refine(graph, node, base, index, value);
 
     // Note: our profiling currently doesn't give us good information in case we have

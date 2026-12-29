@@ -505,6 +505,7 @@ dfg/DFGSSALoweringPhase.cpp
 dfg/DFGSharedBuiltins.cpp
 dfg/DFGSharedElements.cpp
 dfg/DFGSharedHeap.cpp
+dfg/DFGExposure.cpp @no-unify
 dfg/DFGSnippetParams.cpp
 dfg/DFGSpeculativeJIT.cpp @no-unify-when(bundle<=8) @cost:9
 dfg/DFGSpeculativeJIT64.cpp @no-unify-when(bundle<=8) @cost:4
@@ -777,6 +778,7 @@ jit/SIMDInfo.cpp
 jit/SlowPathCall.cpp
 jit/TagRegistersMode.cpp
 jit/ThreadsAccessAssembler.cpp
+jit/ExposureCensus.cpp @no-unify
 jit/ThunkGenerators.cpp
 jit/JITTZoneImpls.cpp
 jit/Width.cpp

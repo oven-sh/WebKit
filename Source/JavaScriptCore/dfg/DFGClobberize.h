@@ -667,7 +667,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
 
     case CheckTraps:
         // Other Threads run here, or stop this one for any change, and a loop has to see what they write.
-        if (graph.usesThreads()) [[unlikely]] {
+        if (graph.pollsClobberWorld()) [[unlikely]] {
             if (Options::validateDFGClobberize())
                 clobberTopFunctor();
             read(Heap);
@@ -1632,6 +1632,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         read(MiscFields);
         return; 
         
+    case CheckNotExposed:
+        read(MiscFields);
+        def(HeapLocation(CheckNotExposedLoc, MiscFields, node->child1()), LazyNode(node));
+        return;
+
     case CheckTypeInfoFlags:
         read(JSCell_typeInfoFlags);
         def(HeapLocation(CheckTypeInfoFlagsLoc, JSCell_typeInfoFlags, node->child1()), LazyNode(node));
@@ -1986,7 +1991,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         case Array::SlowPutArrayStorage:
             read(Butterfly_publicLength);
             // Another thread can give the array a shorter vector, so a length only holds for the butterfly that it is from.
-            def(HeapLocation(ArrayLengthLoc, Butterfly_publicLength, graph.usesThreads() ? node->child2() : node->child1()), LazyNode(node));
+            def(HeapLocation(ArrayLengthLoc, Butterfly_publicLength, graph.mayRace() ? node->child2() : node->child1()), LazyNode(node));
             return;
             
         case Array::String:

@@ -259,7 +259,7 @@ private:
     void setConstant(Node* node, FrozenValue value)
     {
         setBuiltInConstant(node, value);
-        if (m_graph.usesThreads()) [[unlikely]]
+        if (m_graph.mayRace()) [[unlikely]]
             SharedHeap::forgetValueIfLoaded(m_graph, node, forNode(node));
     }
     

@@ -84,6 +84,10 @@ static void emitWrite(MacroAssembler& jit, IsPrivate isPrivate, ThreadsAccess::W
 {
     if (isPrivate == IsPrivate::Yes)
         return body(failed);
+    if (simulates(ExposureSimulation::OrdinaryCaches) && runsBarrier == ThreadsAccess::RunsBarrier::No) {
+        failed.append(jit.branch8(MacroAssembler::Equal, Address(object, JSCell::cellStateOffset()), TrustedImm32(0x7f)));
+        return body(failed);
+    }
 
     jit.loadCurrentVM(vm);
     auto begin = ThreadsAccess::beginWrite(jit, vm, object, scratch, mode);

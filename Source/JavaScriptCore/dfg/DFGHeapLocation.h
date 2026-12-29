@@ -43,6 +43,7 @@ enum LocationKind {
     DataViewByteLengthLoc,
     DataViewByteLengthAsInt52Loc,
     CheckTypeInfoFlagsLoc,
+    CheckNotExposedLoc,
     CheckPrivateBrandLoc,
     OverridesHasInstanceLoc,
     ClosureVariableLoc,

@@ -600,7 +600,7 @@ private:
 
                     m_lastDefinition.second = LazyNode();
                     clobberize(m_graph, m_node, *this);
-                    if (m_graph.usesThreads()) [[unlikely]]
+                    if (m_graph.mayRace()) [[unlikely]]
                         forgetOlderValues();
                 }
             }
@@ -722,7 +722,7 @@ public:
             m_impureData = &m_impureDataMap[m_block];
             for (unsigned nodeIndex = m_block->size(); nodeIndex--;)
                 addWrites(m_graph, m_block->at(nodeIndex), m_impureData->writes);
-            if (m_graph.usesThreads() && !m_leavesReloads) [[unlikely]] {
+            if (m_graph.mayRace() && !m_leavesReloads) [[unlikely]] {
                 for (Node* node : *m_block) {
                     for (AbstractHeap heap : SharedHeap::heapsObservedBy(m_graph, node))
                         m_impureData->writes.add(heap);
@@ -771,7 +771,7 @@ public:
                 } else {
                     m_lastDefinition.second = LazyNode();
                     clobberize(m_graph, m_node, *this);
-                    if (m_graph.usesThreads() && !m_leavesReloads) [[unlikely]]
+                    if (m_graph.mayRace() && !m_leavesReloads) [[unlikely]]
                         forgetOlderValues();
                 }
             }
@@ -779,7 +779,7 @@ public:
             m_insertionSet.execute(m_block);
             
             // Without the loads that have been replaced.
-            if (m_graph.usesThreads()) [[unlikely]]
+            if (m_graph.mayRace()) [[unlikely]]
                 m_impureData->writes = m_writesSoFar;
 
             m_impureData->didVisit = true;

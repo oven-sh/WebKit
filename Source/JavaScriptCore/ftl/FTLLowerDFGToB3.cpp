@@ -452,7 +452,7 @@ public:
         // generated lazily because we have an infinite number of numbered, indexed, and
         // absolute heaps. We only become aware of the ones we actually mention while lowering.
         m_heaps.computeRangesAndDecorateInstructions();
-        if (m_graph.usesThreads())
+        if (m_graph.mayRace())
             describeRaces();
 
         // We create all Phi's up front, but we may then decide not to compile the basic block
@@ -1228,6 +1228,9 @@ private:
             break;
         case CheckReload:
             speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(lowJSValue(m_node->child1()), lowJSValue(m_node->child2())));
+            break;
+        case CheckNotExposed:
+            speculate(BadCache, noValue(), nullptr, m_out.equal(m_out.load8ZeroExt32(lowCell(m_node->child1()), m_heaps.JSCell_cellState), m_out.constInt32(0x7f)));
             break;
         case CheckButterfly:
             compileCheckButterfly();
@@ -6990,7 +6993,7 @@ IGNORE_CLANG_WARNINGS_END
             LValue maskedIndexingType = m_out.bitAnd(indexingMode, m_out.constInt32(IndexingTypeMask));
 
             auto tryLoadJSArray = [&](IndexingType expectedType, LBasicBlock continuation) {
-                if (m_graph.usesThreads()) [[unlikely]] {
+                if (m_graph.mayRace()) [[unlikely]] {
                     results.append(m_out.anchor(getSharedElement(expectedType & IndexingShapeMask, base, index)));
                     m_out.jump(continuation);
                     return;
@@ -7821,7 +7824,7 @@ IGNORE_CLANG_WARNINGS_END
             LValue maskedIndexingMode = m_out.bitAnd(indexingMode, m_out.constInt32(IndexingModeMask));
 
             auto tryStoreJSArray = [&](IndexingType expectedMode, LBasicBlock continuation) {
-                if (m_graph.usesThreads()) [[unlikely]] {
+                if (m_graph.mayRace()) [[unlikely]] {
                     SharedElementAccess access {
                         .kind = SharedElementAccess::Kind::Put,
                         .miss = arrayMode.isOutOfBounds() ? SharedElementAccess::Miss::DoesAnything : SharedElementAccess::Miss::Exits,
@@ -8533,7 +8536,7 @@ IGNORE_CLANG_WARNINGS_END
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
         LValue sourceArray = lowCell(m_graph.varArgChild(m_node, 0));
-        LValue sourceStorage = m_graph.usesThreads() ? validatedButterfly(sourceArray, m_node->shapeOfSlice()) : lowStorage(m_graph.varArgChild(m_node, m_node->numChildren() - 1));
+        LValue sourceStorage = m_graph.mayRace() ? validatedButterfly(sourceArray, m_node->shapeOfSlice()) : lowStorage(m_graph.varArgChild(m_node, m_node->numChildren() - 1));
         LValue inputLength = m_out.load32(sourceStorage, m_heaps.Butterfly_publicLength);
 
         LValue startIndex = nullptr;
@@ -8558,7 +8561,7 @@ IGNORE_CLANG_WARNINGS_END
 
         ArrayValues arrayResult;
         {
-            LValue indexingType = m_graph.usesThreads() ? m_out.constInt32(IsArray | m_node->shapeOfSlice()) : m_out.load8ZeroExt32(sourceArray, m_heaps.JSCell_indexingTypeAndMisc);
+            LValue indexingType = m_graph.mayRace() ? m_out.constInt32(IsArray | m_node->shapeOfSlice()) : m_out.load8ZeroExt32(sourceArray, m_heaps.JSCell_indexingTypeAndMisc);
             // We can ignore the writability of the cell since we won't write to the source.
             indexingType = m_out.bitAnd(indexingType, m_out.constInt32(AllWritableArrayTypesAndHistory));
             // When we emit an ArraySlice, we dominate the use of the array by a CheckStructure
@@ -8576,7 +8579,7 @@ IGNORE_CLANG_WARNINGS_END
         // Keep the sourceArray alive at least until after anything that can GC.
         ensureStillAliveHere(sourceArray);
 
-        if (m_graph.usesThreads()) [[unlikely]] {
+        if (m_graph.mayRace()) [[unlikely]] {
             beginWrite(sourceArray, ThreadsAccess::WriteMode::Shared);
             // After an exit the collector may still find the new array.
             m_out.store32(m_out.int32Zero, arrayResult.butterfly, m_heaps.Butterfly_publicLength);
@@ -8617,7 +8620,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(continuation, lastNext);
 
-        if (m_graph.usesThreads()) [[unlikely]] {
+        if (m_graph.mayRace()) [[unlikely]] {
             endWrite(ThreadsAccess::RunsBarrier::No);
             // A hole that it has copied can be newer than an element of a prototype.
             compileInvalidationPoint();
@@ -13478,7 +13481,7 @@ IGNORE_CLANG_WARNINGS_END
         }
         bool structuresChecked = m_interpreter.forNode(m_node->child1()).m_structure.isSubsetOf(baseSet);
 
-        bool everyCaseLoadsFromBaseButterfly = !m_graph.usesThreads() && data.cases.size() >= 2 && std::ranges::all_of(data.cases, [](const MultiGetByOffsetCase& getCase) {
+        bool everyCaseLoadsFromBaseButterfly = !m_graph.mayRace() && data.cases.size() >= 2 && std::ranges::all_of(data.cases, [](const MultiGetByOffsetCase& getCase) {
             return getCase.method().kind() == GetByOffsetMethod::Load && !isInlineOffset(getCase.method().offset());
         });
         LValue baseButterfly = everyCaseLoadsFromBaseButterfly ? m_out.loadPtr(base, m_heaps.JSObject_butterfly) : nullptr;
@@ -17334,7 +17337,7 @@ IGNORE_CLANG_WARNINGS_END
         OSRExitDescriptor* descriptor = appendOSRExitDescriptor(noValue(), nullptr);
         NodeOrigin origin = m_origin;
         patchpoint->appendColdAnys(buildExitArguments(descriptor, origin.forExit, noValue()));
-        if (threadsEnabled())
+        if (threadsEnabled() && !simulates(ExposureSimulation::PatchesInvalidationPoints))
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
         State* state = &m_ftlState;
@@ -17343,7 +17346,7 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->setGenerator(
             [=] (CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
                 JIT_COMMENT(jit, "InvalidationPoint");
-                if (threadsEnabled()) {
+                if (threadsEnabled() && !simulates(ExposureSimulation::PatchesInvalidationPoints)) {
                     AllowMacroScratchRegisterUsage allowScratch(jit);
                     if (!CodeInvalidation::fencesOtherThreads())
                         jit.loadFence();
@@ -17358,6 +17361,8 @@ IGNORE_CLANG_WARNINGS_END
                 // will ensure that this is followed by a nop shadow but only when this is actually
                 // necessary.
                 CCallHelpers::Label label = jit.watchpointLabel();
+                if (simulates(ExposureSimulation::PatchesInvalidationPoints))
+                    jit.emitNops(5);
 
                 RefPtr<OSRExitHandle> handle = descriptor->emitOSRExitLater(
                     *state, UncountableInvalidation, origin, params, nodeIndex, 0);

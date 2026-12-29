@@ -9,6 +9,7 @@
 
 #include "AssemblyHelpers.h"
 #include "CellLockAssembler.h"
+#include "ExposureSimulation.h"
 #include "JITThunks.h"
 #include "PolyProtoAccessChain.h"
 
@@ -21,6 +22,8 @@ using JumpList = MacroAssembler::JumpList;
 
 [[nodiscard]] inline JumpList validateProperty(AssemblyHelpers& jit, GPRReg object, GPRReg structureID, GPRReg value)
 {
+    if (simulates(ExposureSimulation::OrdinaryCaches))
+        return { };
     JumpList failed = jit.branchIfEmpty(value);
     failed.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, object, structureID, value));
     return failed;
@@ -102,8 +105,12 @@ public:
             ASSERT(noOverlap(structureID, state, scratch));
         if constexpr (std::is_same_v<decltype(structureID), Address>)
             ASSERT(noOverlap(structureID.base, state, scratch));
-        jit.loadCurrentVM(state);
-        m_slowPaths.append(beginWrite(jit, state, object, scratch));
+        if (simulates(ExposureSimulation::OrdinaryCaches))
+            giveUp(jit.branch8(MacroAssembler::Equal, Address(object, JSCell::cellStateOffset()), MacroAssembler::TrustedImm32(0x7f)));
+        else {
+            jit.loadCurrentVM(state);
+            m_slowPaths.append(beginWrite(jit, state, object, scratch));
+        }
         jit.load32(Address(object, JSCell::structureIDOffset()), scratch);
         giveUp(jit.branch32(MacroAssembler::NotEqual, scratch, structureID));
         // A section has no fence, and the value may be a cell that this thread has just made.
@@ -115,7 +122,11 @@ public:
 
     void storeStructureID(GPRReg structureID) { Ordering::storeRelease32(m_jit, structureID, Address(m_object, JSCell::structureIDOffset())); }
 
-    void end() { m_slowPaths.append(endWrite(m_jit, m_state, RunsBarrier::No)); }
+    void end()
+    {
+        if (!simulates(ExposureSimulation::OrdinaryCaches))
+            m_slowPaths.append(endWrite(m_jit, m_state, RunsBarrier::No));
+    }
 
     // Goes behind a jump or a return. Falls through, with the object unchanged.
     void linkFailures()

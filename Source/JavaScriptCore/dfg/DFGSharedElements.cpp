@@ -318,7 +318,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationHoldAndOverwriteElement, size_t, (VM*
 
 bool overwritesElement(Graph& graph, Node* node)
 {
-    return graph.usesThreads() && (node->op() == PutByVal || node->op() == PutByValDirect) && node->arrayMode().usesButterfly();
+    return graph.mayRace() && (node->op() == PutByVal || node->op() == PutByValDirect) && node->arrayMode().usesButterfly();
 }
 
 StructureSet originalStructuresOf(JSGlobalObject* globalObject, ArrayMode mode)
@@ -337,7 +337,7 @@ bool initializesNewArray(Node* node)
 
 bool mayFindConvertedElement(Graph& graph, Node* node)
 {
-    return graph.usesThreads() && node->arrayMode().type() == Array::Int32;
+    return graph.mayRace() && node->arrayMode().type() == Array::Int32;
 }
 
 void SpeculativeJIT::compileGetValidatedButterfly(Node* node)

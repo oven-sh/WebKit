@@ -93,7 +93,7 @@ public:
         disableHoistingForVariablesWithInsufficientVotes<StructureTypeCheck>();
 
         clearVariableVotes();
-        if (!m_graph.usesThreads())
+        if (!m_graph.mayRace())
             identifyRedundantArrayChecks();
         disableHoistingForVariablesWithInsufficientVotes<ArrayTypeCheck>();
 
@@ -652,7 +652,7 @@ private:
     void noticeStructureCheck(VariableAccessData* variable, RegisteredStructure structure)
     {
         // No other proof outlasts a poll.
-        if (m_graph.usesThreads() && structure && !structure->dfgMayWatch())
+        if (m_graph.mayRace() && structure && !structure->dfgMayWatch())
             structure = RegisteredStructure();
         if (structure && !isPredictionAcceptedByCheck(variable, speculationFromStructure(structure.get())))
             structure = RegisteredStructure();

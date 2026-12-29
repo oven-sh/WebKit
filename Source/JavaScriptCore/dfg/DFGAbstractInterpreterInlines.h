@@ -184,7 +184,7 @@ NEVER_INLINE void AbstractInterpreter<AbstractStateType>::forgetStructuresThatAr
 template<typename AbstractStateType>
 void AbstractInterpreter<AbstractStateType>::executeEdges(Node* node)
 {
-    if (m_graph.usesThreads()) [[unlikely]]
+    if (m_graph.mayRace()) [[unlikely]]
         forgetStructuresThatAreReadAgain(node);
 
     m_graph.doToChildren(
@@ -197,7 +197,7 @@ void AbstractInterpreter<AbstractStateType>::executeEdges(Node* node)
 template<typename AbstractStateType>
 void AbstractInterpreter<AbstractStateType>::executeKnownEdgeTypes(Node* node)
 {
-    if (m_graph.usesThreads()) [[unlikely]]
+    if (m_graph.mayRace()) [[unlikely]]
         forgetStructuresThatAreReadAgain(node);
 
     // Some use kinds are required to not have checks, because we know somehow that the incoming
@@ -2812,7 +2812,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             auto foldGetByValOnConstantProperty = [&] (Edge& arrayEdge, Edge& indexEdge) {
                 // FIXME: We can expand this for non x86 environments.
                 // https://bugs.webkit.org/show_bug.cgi?id=134641
-                if (!isX86() || m_graph.usesThreads())
+                if (!isX86() || m_graph.mayRace())
                     return false;
 
                 AbstractValue& arrayValue = forNode(arrayEdge);
@@ -3353,6 +3353,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
             
     case CheckButterfly:
+    case CheckNotExposed:
         break;
 
     case AccessSharedElements: {
@@ -5783,7 +5784,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
 
     case CheckTraps:
-        if (m_graph.usesThreads())
+        if (m_graph.pollsClobberWorld())
             clobberWorld();
         break;
 

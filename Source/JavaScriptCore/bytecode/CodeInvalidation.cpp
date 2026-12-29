@@ -58,6 +58,8 @@ void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason
     ASSERT(EngineLocker::isHeld(EngineLock::Watchpoints));
     if (!codeBlock.jitCode()->dfgCommon()->tryRequestExit())
         return;
+    for (auto& replacement : codeBlock.jitCode()->dfgCommon()->m_jumpReplacements)
+        replacement.fire();
     VM& vm = codeBlock.vmThatRunsIt();
     didSetFlagOf(vm);
     CodeToJettison& posted = vm.groupMember()->codeToJettison;

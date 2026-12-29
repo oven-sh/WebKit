@@ -2861,6 +2861,7 @@ private:
         case CheckTierUpAndOSREnter:
         case AssertInBounds:
         case CheckButterfly:
+        case CheckNotExposed:
         case GetValidatedButterfly:
         case CheckInBounds:
         case CheckInBoundsInt52:
@@ -5024,7 +5025,7 @@ private:
 
     bool threadsAllowMultiAccess(Node* node, ArrayModes arrayModes)
     {
-        if (!m_graph.usesThreads() || !(arrayModes & ~ALL_TYPED_ARRAY_MODES))
+        if (!m_graph.mayRace() || !(arrayModes & ~ALL_TYPED_ARRAY_MODES))
             return true;
         return m_graph.m_plan.isFTL() && !m_graph.hasExitSite(node, LoadFromHole) && !m_graph.hasExitSite(node, NegativeIndex);
     }
@@ -6170,7 +6171,7 @@ private:
 bool performFixup(Graph& graph)
 {
     bool changed = runPhase<FixupPhase>(graph);
-    if (graph.usesThreads()) [[unlikely]]
+    if (graph.mayRace()) [[unlikely]]
         changed |= performSharedElementsLowering(graph);
     return changed;
 }

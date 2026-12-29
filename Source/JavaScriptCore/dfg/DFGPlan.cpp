@@ -223,7 +223,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         }                                                        \
         dfg.nextPhase();                                         \
         changed |= phase(dfg);                                   \
-        if (usesThreads() && isRefusedForThreads(dfg)) {         \
+        if (mayRace() && isRefusedForThreads(dfg)) {         \
             m_finalizer = makeUnique<FailedFinalizer>(*this);    \
             return FailPath;                                     \
         }                                                        \
@@ -332,9 +332,11 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performTierUpCheckInjection);
 
-        if (usesThreads()) [[unlikely]]
+        if (usesThreads() && !mayRace()) [[unlikely]]
+            RUN_PHASE(performExposureCheckInsertion);
+        if (mayRace()) [[unlikely]]
             RUN_PHASE(performButterflyCheckInsertion);
-        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+        if (mayRace() && !tryLowerSharedAccesses(dfg)) {
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }
@@ -396,7 +398,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         }
         RUN_PHASE(performSSAConversion);
         RUN_PHASE(performSSALowering);
-        if (usesThreads()) [[unlikely]]
+        if (mayRace()) [[unlikely]]
             RUN_PHASE(performLiteralLengthFolding);
         
         // Ideally, these would be run to fixpoint with the object allocation sinking phase.
@@ -442,8 +444,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             RUN_PHASE(performValueRepReduction);
             RUN_PHASE(performStrengthReduction);
         }
-        if (usesThreads()) [[unlikely]]
+        if (mayRace()) [[unlikely]]
             RUN_PHASE(performGlobalCSEWithReloads);
+        if (usesThreads() && !mayRace()) [[unlikely]]
+            RUN_PHASE(performExposureCheckInsertion);
         if (changed) {
             // State-at-tail and state-at-head will be invalid if we did strength reduction since
             // it might increase live ranges.
@@ -476,7 +480,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         RUN_PHASE(performCleanUp);
         RUN_PHASE(performIntegerCheckCombining);
         RUN_PHASE(performGlobalCSE);
-        if (usesThreads()) [[unlikely]]
+        if (mayRace()) [[unlikely]]
             RUN_PHASE(performButterflyCheckInsertion);
 
         // At this point we're not allowed to do any further code motion because our reasoning
@@ -485,7 +489,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
-        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+        if (mayRace() && !tryLowerSharedAccesses(dfg)) {
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }

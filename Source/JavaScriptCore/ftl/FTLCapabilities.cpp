@@ -74,6 +74,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case ArrayifyToStructure:
     case PutStructure:
     case CheckButterfly:
+    case CheckNotExposed:
     case GetValidatedButterfly:
     case GetButterfly:
     case NewObject:

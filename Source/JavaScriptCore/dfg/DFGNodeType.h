@@ -265,6 +265,7 @@ namespace JSC::DFG {
     macro(GetButterfly, NodeResultStorage) \
     macro(GetValidatedButterfly, NodeResultStorage) \
     macro(CheckButterfly, NodeMustGenerate) \
+    macro(CheckNotExposed, NodeMustGenerate) \
     macro(NukeStructureAndSetButterfly, NodeMustGenerate) \
     macro(CheckArray, NodeMustGenerate) \
     macro(CheckArrayOrEmpty, NodeMustGenerate) \

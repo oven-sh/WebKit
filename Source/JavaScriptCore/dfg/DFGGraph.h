@@ -1256,9 +1256,9 @@ public:
 
     // With threads, whether a load may be replaced by the value that a watchpoint guards. Whoever sets this replaces the node. To prove
     // something about a load that stays is not enough: the load can return a newer value than the one that has been watched.
-    bool mayFoldLoads() const { return !usesThreads() || m_replacesFoldedLoads; }
+    bool mayFoldLoads() const { return !mayRace() || m_replacesFoldedLoads; }
     void setReplacesFoldedLoads(bool value) { m_replacesFoldedLoads = value; }
-    bool tryFoldMutableValue() { return !usesThreads() || (m_sharedHeap.tryAddInvalidationPoint && m_sharedHeap.tryAddInvalidationPoint()); }
+    bool tryFoldMutableValue() { return !mayRace() || (m_sharedHeap.tryAddInvalidationPoint && m_sharedHeap.tryAddInvalidationPoint()); }
 
     const WTF::BitSet<256>* tryGetConstantRegExpFirstCharacterBitmap(Node*, FirstCharacterFilterPosition);
     const WTF::BitSet<256>* regExpFirstCharacterBitmap(RegExp*, FirstCharacterFilterPosition);
@@ -1455,6 +1455,8 @@ public:
         UTF8CStringView assertion);
 
     bool usesThreads() const { return m_plan.usesThreads(); }
+    bool mayRace() const { return m_plan.mayRace(); }
+    bool pollsClobberWorld() const { return usesThreads() && !simulates(ExposureSimulation::PollsKeepFacts); }
     // Then op_enter needs no CheckTraps. The debugger would look for the scope in a frame that has none yet.
     bool pollsInPrologue() const { return threadsEnabled() && m_codeBlock->codeType() == FunctionCode && m_plan.mode() != JITCompilationMode::FTLForOSREntry && !hasDebuggerEnabled(); }
 

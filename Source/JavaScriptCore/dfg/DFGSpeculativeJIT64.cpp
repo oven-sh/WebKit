@@ -4263,6 +4263,13 @@ void SpeculativeJIT::compile(Node* node)
         break;
     }
         
+    case CheckNotExposed: {
+        SpeculateCellOperand cell(this, node->child1());
+        speculationCheck(BadCache, JSValueSource(), nullptr, branch8(Equal, Address(cell.gpr(), JSCell::cellStateOffset()), TrustedImm32(0x7f)));
+        noResult(node);
+        break;
+    }
+
     case CheckButterfly:
         compileCheckButterfly(node);
         break;

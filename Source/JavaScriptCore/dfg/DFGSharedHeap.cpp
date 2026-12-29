@@ -341,7 +341,7 @@ bool tryFoldProperty(Graph& graph, Structure* structure, PropertyOffset offset)
 
 void describeStore(Graph& graph, StorageAccessData& data, const PutByVariant& variant)
 {
-    if (!graph.usesThreads())
+    if (!graph.mayRace())
         return;
     data.structures = graph.addStructureSet(variant.oldStructure());
     data.overwrites = variant.kind() == PutByVariant::Replace;
