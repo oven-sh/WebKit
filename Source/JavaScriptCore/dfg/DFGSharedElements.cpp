@@ -115,7 +115,12 @@ MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGloba
     switch (kind) {
     case Kind::Length:
     case Kind::Push:
-        failed = kind == Kind::Length ? load() : ElementAssembler::push(jit, shape, object, bits, result, scratch1, privacy);
+        if (kind == Kind::Length)
+            failed = load();
+        else if (isOfArrayStorage)
+            failed = ElementAssembler::addToArrayStorage(jit, globalObject, object, std::nullopt, bits, result, scratch1, privacy);
+        else
+            failed = ElementAssembler::push(jit, shape, object, bits, result, scratch1, privacy);
         jit.or64(MacroAssembler::TrustedImm64(JSValue::NumberTag), result);
         return failed;
     case Kind::Get:
@@ -148,9 +153,16 @@ MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGloba
         return ElementAssembler::pop(jit, shape, object, result, scratch1, scratch2, privacy);
     case Kind::Put:
     case Kind::PutDirect:
-        if (isOfArrayStorage)
+        if (isOfArrayStorage) {
             failed = ElementAssembler::overwriteInArrayStorage(jit, object, index, bits, scratch1, scratch2);
-        else
+            if (doesAnything()) {
+                auto done = jit.jump();
+                failed.link(&jit);
+                failed = jit.branchTest64(MacroAssembler::NonZero, scratch2);
+                failed.append(ElementAssembler::addToArrayStorage(jit, globalObject, object, index, bits, scratch1, scratch2, privacy));
+                done.link(&jit);
+            }
+        } else
             failed = ElementAssembler::storeElement(jit, shape, doesAnything() || appends ? ElementAssembler::Bound::Vector : ElementAssembler::Bound::Length, object, index, bits, scratch1, scratch2, privacy);
         break;
     case Kind::Advance:
@@ -769,7 +781,7 @@ private:
             .isStrict = node->hasECMAMode() && node->ecmaMode().isStrict(),
             .givesDouble = node->hasDoubleResult(),
             .appends = appends,
-            .isOfArrayStorage = hasAnyArrayStorage(shape) && kind <= Kind::PutDirect && miss != Miss::GivesUndefined,
+            .isOfArrayStorage = hasAnyArrayStorage(shape) && (kind <= Kind::PutDirect || kind == Kind::Push) && miss != Miss::GivesUndefined,
             .isOfUndecided = shape == UndecidedShape && miss == Miss::GivesUndefined,
         };
         access.expectsMovingElements = access.shape != NoIndexingShape && kind <= Kind::Has && (node->arrayMode().arrayClass() == Array::Array || node->arrayMode().arrayClass() == Array::PossiblyArray);
