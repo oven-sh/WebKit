@@ -166,7 +166,7 @@ public:
                         insertionSet.insertNode(
                             indexInBlock + 1, SpecNone, checkOp, origin,
                             OpInfo(m_graph.addStructureSet(iter->value.m_structure)),
-                            Edge(getLocal, CellUse))->mergeFlags(NodeNeedsNoRetest);
+                            Edge(getLocal, CellUse))->mergeFlags(SharedHeap::flagsOfTestForElements());
                     } else if (iter->value.m_arrayModeIsValid) {
                         ASSERT(iter->value.m_arrayModeHoistingOkay);
                         auto checkOp = CheckArray;
@@ -209,7 +209,7 @@ public:
                             indexForChecks, SpecNone, (SpecCellCheck & SpecEmpty) ? CheckStructureOrEmpty : CheckStructure,
                             originForChecks.withSemantic(origin.semantic),
                             OpInfo(m_graph.addStructureSet(iter->value.m_structure)),
-                            Edge(child1.node(), CellUse))->mergeFlags(NodeNeedsNoRetest);
+                            Edge(child1.node(), CellUse))->mergeFlags(SharedHeap::flagsOfTestForElements());
                     } else if (iter->value.m_arrayModeIsValid) {
                         ASSERT(iter->value.m_arrayModeHoistingOkay);
                         insertionSet.insertNode(

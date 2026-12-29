@@ -154,7 +154,7 @@ Two facts of different times have no intersection, and a node that is executed f
   and a node with an array mode of its own, which has to test what it needs.
   It gets no watched value either. That is the same in every phase, so what it knows is only ever about the nodes as they are.
 - **Whoever lets a proof stand for a look at a header leaves a `RetestStructure`.** Constant folding does so for each operand of each node that it replaces, and LICM for a test that it hoists. The last phase drops it if the object is new,
-  or has been tested since the last load. Otherwise it becomes a test, or an invalidation point if the structures are watched. Only a read of an own data property needs none (`ownReadsKeepProofs`), and elements, which compare their butterfly.
+  in a write, or was tested by the last shared access. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly.
 
 Memory safety never rests on a structure being the current one. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
 **An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
@@ -165,7 +165,7 @@ Memory safety never rests on a structure being the current one. So a proof by `t
 
 With `threadsUseJIT()`, **a slot has one name and one kind for as long as its object lives** (`StableSlots.h`). The kinds are value, accessor, custom value and custom accessor. The interpreter and C++ keep their protocols, and add only this:
 
-- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties.
+- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
 - An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary, and with 1024 it is not flattened again.
 - The header of an array with named properties does not move, so its `shift()` moves the elements.
@@ -199,15 +199,26 @@ The like rule is that **a butterfly which has been read as one shape can be read
 
 ### No older value after a newer one
 
-A kept value is only wrong if the thread has seen something newer by another way. So **a load that stays in the code counts as a store to all shared heaps**, for CSE and LICM: `p.x, p.x` is one load, and `p.x, q.y, p.x` is three.
-That goes for each node that reads such a heap, or a structure, by `clobberize()`. B3 neither merges, hoists, reorders nor repeats those loads, and keeps a store that repeats a value (`Procedure::mayRace()`).
+A kept value is only wrong if the thread has seen something newer by another way. So **a load, store or test that stays in the code counts as a store to all shared heaps**, for CSE and LICM. Only the last such access can stand for another.
+Every heap is shared unless `isShared()` lists it. That goes for each node that touches one, or a structure, by `clobberize()`. B3 neither merges, hoists, reorders nor repeats those loads, and keeps a store that repeats a value (`Procedure::mayRace()`).
 So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsKeepProgramOrder` a load would only count as a store to its own heap.
 
-- **A folded read has an invalidation point in front,** unless it is of a `const`. Where the code cannot exit, nothing is folded (`Graph::tryFoldMutableValue()`). CSE removes the point if no load has stayed since the last one.
-- In the FTL an object that has been loaded before is used again, with its proofs, if a second load finds the same (`CheckReload`). Otherwise the code exits. The length for the bounds check of a read is kept without that.
-- The one exception: until the next call or poll, code that has tested an object can read the last value of a data property that has since been deleted or made an accessor.
+- **A bytecode that rests on a watchpoint has an invalidation point** behind its loads and in front of its effects, unless there has been no shared access since the last one. `DesiredWatchpoints::addLazily()` notes the bytecode, and the last phase
+  inserts the point. If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
+- There are four exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor), `keepProofsOfElementsWithThreads`,
+  `keepBoundsWithThreads` (an element can be read behind a shorter length) and `compareReloadsWithThreads`.
 
 `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
+
+### Validation
+
+`--validateSharedAccesses=1`, in a build with assertions, checks the final graph by `clobberize()` alone. Behind fixup, each node that reads something mutable gets an `ExpectAccess` in front, which stays whatever becomes of the node. In the end:
+
+- Each is answered by an access to that heap of that object, in its own bytecode or as the last shared access. For a constant object an invalidation point will do, but not in place of a test.
+- The last shared access in front of a `GetByOffset` or `PutByOffset` is a test of its object, and in front of an element it is the load of the length. A butterfly has been loaded or compared since.
+- A bytecode that rests on a watchpoint has a point with no shared access between that and its first effect.
+
+It takes `clobberize()` and the inside of a node on trust, tells no two indices apart, and takes any allocation for unescaped. Of the parser's folds it knows only those that were noted, and a few by their shape.
 
 ### Writes
 
@@ -230,7 +241,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 **`CheckTraps` clobbers the world,** like a call. That covers a switch of Threads, a detached buffer and `while (!ctl.stop)`. An inlined function has none at its entry.
 
 In the FTL an innermost loop that calls nothing runs in *strips* of up to 1024 turns. The inner loop only counts, and the poll is in a loop around it. So whatever is hoisted is loaded and tested again for each strip, and
-a loop with only one load sees a write as late as a [burst](Threads.md#bursts) does. A strip can [hold](#holds) the arrays that it overwrites, as a burst does (`LoopHolds`), by the thread's tag or by the shared bit, which outlasts a collection.
+a loop whose only shared access is one load sees a write as late as a [burst](Threads.md#bursts) does. A strip can [hold](#holds) the arrays that it overwrites, as a burst does (`LoopHolds`), by the thread's tag or by the shared bit, which outlasts a collection.
 
 ### Why this one
 
@@ -331,12 +342,15 @@ A loaded value without a watchpoint (`addLoadedProperty()`) is tested in the sam
 
 Only the thread of a `CodeBlock` changes its caches, and **no case rests on a watchpoint.** A case names the structure of each prototype on its way, and its code compares them at each use.
 
-- `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads, for handlers and for the stubs of the FTL. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
+- `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads. All tiers use handlers. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
 - A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of poly proto objects belong to a VM.
 - A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
   It drops the cases of changed prototypes when it adds one.
 - A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
-- `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too.
+- `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too. `instanceof` needs neither.
+  A megamorphic `GetById` looks at the table in line, and its cache fills it.
+  A site becomes megamorphic whatever its other cases are. What no entry can stand for gets a case behind the megamorphic handler.
+  A key never takes an atom of the other width for its own, so it makes its site megamorphic, and has entries under its own characters.
 
 ## Compiling for several VMs
 

@@ -779,7 +779,7 @@ private:
             }
         }
 
-        if (SharedHeap::meetsBefore(m_graph, m_node) && !m_isInWrite) [[unlikely]] {
+        if (m_graph.usesThreads() && SharedHeap::meetsBefore(m_graph, m_node) && !m_isInWrite) [[unlikely]] {
             PatchpointValue* patchpoint = m_out.patchpoint(Void);
             patchpoint->effects = Effects::none();
             patchpoint->effects.writesLocalState = true;
@@ -23020,6 +23020,7 @@ IGNORE_CLANG_WARNINGS_END
         cache.propertyIsInt32 = !cache.propertyIsString && isSubtypeSpeculation(access.typeOfProperty, SpecInt32Only);
         cache.propertyIsSymbol = !cache.propertyIsString && isSubtypeSpeculation(access.typeOfProperty, SpecSymbol);
         cache.throwsIfAbsent = m_node->hasGetByIdData() && m_node->getByIdData().m_throwsIfAbsent;
+        cache.canBeMegamorphic = m_node->hasGetByIdData() && m_node->getByIdData().m_cacheType == CacheType::MegamorphicWithThreads;
         auto registers = PropertyInlineCache::registersOfHandlers(access.type);
         bool hasResult = !access.value && registers.valueGPR != InvalidGPRReg;
 
@@ -23082,6 +23083,41 @@ IGNORE_CLANG_WARNINGS_END
         return patchpoint;
     }
 
+    NEVER_INLINE LValue getByIdWithThreads(const HandlerCacheAccess& access)
+    {
+        if (!m_node->hasGetByIdData() || m_node->getByIdData().m_cacheType != CacheType::MegamorphicWithThreads)
+            return callHandlerCache(access);
+
+        LBasicBlock slowPath = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        PatchpointValue* patchpoint = m_out.patchpoint(Int64);
+        patchpoint->appendSomeRegister(access.base);
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->numGPScratchRegisters = 3;
+        patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
+        patchpoint->setGenerator([uid = access.identifier.uid()](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            GPRReg result = params[0].gpr();
+            jit.move(CCallHelpers::TrustedImmPtr(uid), params.gpScratch(0));
+            auto failed = loadMegamorphicPropertyWithThreads(jit, params[1].gpr(), params.gpScratch(0), result, params.gpScratch(1), params.gpScratch(2));
+            params.addLatePath([=, done = jit.label()](CCallHelpers& jit) {
+                failed.link(&jit);
+                jit.moveTrustedValue(JSValue(), result);
+                jit.jump().linkTo(done, &jit);
+            });
+        });
+        ValueFromBlock fastResult = m_out.anchor(patchpoint);
+        m_out.branch(m_out.isZero64(patchpoint), rarely(slowPath), usually(continuation));
+
+        LBasicBlock lastNext = m_out.appendTo(slowPath, continuation);
+        ValueFromBlock slowResult = m_out.anchor(callHandlerCache(access));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        return m_out.phi(Int64, fastResult, slowResult);
+    }
+
     LValue getById(LValue base, AccessType type)
     {
         Node* node = m_node;
@@ -23089,7 +23125,7 @@ IGNORE_CLANG_WARNINGS_END
         bool throwsIfAbsent = node->hasGetByIdData() && node->getByIdData().m_throwsIfAbsent;
 
         if (threadsEnabled())
-            return callHandlerCache({ .type = type, .base = base, .identifier = identifier });
+            return getByIdWithThreads({ .type = type, .base = base, .identifier = identifier });
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
@@ -26809,7 +26845,7 @@ IGNORE_CLANG_WARNINGS_END
 
         if (kind == Gigacage::Primitive && !Gigacage::disablingPrimitiveGigacageIsForbidden()) {
             if (vm().primitiveGigacageEnabled().isStillValid())
-                m_graph.watchpoints().addLazily(vm().primitiveGigacageEnabled());
+                m_graph.watchpoints().addLazily(vm().primitiveGigacageEnabled(), NeedsPoint::No);
             else
                 return ptr;
             SharedCodeScope::keepToOneVM();
@@ -27718,6 +27754,11 @@ IGNORE_CLANG_WARNINGS_END
     template<typename Functor>
     PatchpointValue* lazySlowPath(const Functor& functor, std::span<const LValue> userArguments)
     {
+        return addLazySlowPath(createSharedTask<RefPtr<LazySlowPath::Generator>(const Vector<Location>&)>(functor), userArguments);
+    }
+
+    NEVER_INLINE PatchpointValue* addLazySlowPath(Ref<SharedTask<RefPtr<LazySlowPath::Generator>(const Vector<Location>&)>> makeGenerator, std::span<const LValue> userArguments)
+    {
         CodeOrigin origin = m_origin.semantic;
 
         PatchpointValue* result = m_out.patchpoint(B3::Int64);
@@ -27736,7 +27777,7 @@ IGNORE_CLANG_WARNINGS_END
                 for (const B3::ValueRep& rep : params)
                     locations.append(Location::forValueRep(rep));
 
-                RefPtr<LazySlowPath::Generator> generator = functor(locations);
+                RefPtr<LazySlowPath::Generator> generator = makeGenerator->run(locations);
 
                 CCallHelpers::PatchableJump patchableJump = jit.patchableJump();
                 CCallHelpers::Label done = jit.label();

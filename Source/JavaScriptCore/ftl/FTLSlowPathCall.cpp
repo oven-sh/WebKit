@@ -32,7 +32,6 @@
 #include "FTLState.h"
 #include "FTLThunks.h"
 #include "GPRInfo.h"
-#include "RepatchWithThreads.h"
 
 namespace JSC::FTL {
 
@@ -135,9 +134,6 @@ SlowPathCallKey SlowPathCallContext::keyWithTarget(CCallHelpers::Address address
 
 SlowPathCall SlowPathCallContext::makeCall(VM& vm, CodePtr<CFunctionPtrTag> callTarget)
 {
-    if (threadsEnabled()) [[unlikely]]
-        callTarget = replaceSlowOperationWithThreads(callTarget);
-
     SlowPathCallKey key = keyWithTarget(callTarget);
     SlowPathCall result = SlowPathCall(m_jit.call(JITThunkPtrTag), key);
 

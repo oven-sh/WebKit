@@ -7782,7 +7782,7 @@ Node* ByteCodeParser::load(
 
     if (needStructureCheck) {
         Node* check = addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.structureSet())), unwrapped);
-        if (SharedHeap::ownReadsKeepProofs && !variant.isPropertyUnset() && variant.conditionSet().isEmpty() && !variant.callLinkStatus() && variant.intrinsic() == NoIntrinsic)
+        if (Options::keepProofsOfOwnReadsWithThreads() && !variant.isPropertyUnset() && variant.conditionSet().isEmpty() && !variant.callLinkStatus() && variant.intrinsic() == NoIntrinsic)
             check->mergeFlags(NodeNeedsNoRetest);
     }
 
@@ -7883,6 +7883,11 @@ void ByteCodeParser::handleGetById(
         }
     }
     if (type == AccessType::GetById) {
+        if (getByStatus.isMegamorphicWithThreads() && identifier != Identifiers::lengthAtom()) {
+            data->m_cacheType = CacheType::MegamorphicWithThreads;
+            set(destination, addToGraph(GetById, OpInfo(data), OpInfo(prediction), base));
+            return;
+        }
         if (getByStatus.isMegamorphic() && canUseMegamorphicGetById(identifier.uid())) {
             set(destination, addToGraph(GetByIdMegamorphic, OpInfo(data), OpInfo(prediction), base));
             return;
@@ -8853,10 +8858,6 @@ void ByteCodeParser::parseBlock(unsigned limit)
             // Normally we wouldn't be allowed to exit here, but in this case we'd
             // only be re-initializing the locals and resetting the scope register
             emitExitOK();
-
-            // Another thread may have just made this closure, in a second instance of a scope that is folded.
-            if (m_graph.usesThreads() && inlineCallFrame() && inlineCallFrame()->isClosureCall)
-                addToGraph(InvalidationPoint, OpInfo(true));
 
             handleCheckTraps();
             if (m_graph.usesThreads() && (inlineCallFrame() || m_graph.pollsInPrologue()))
@@ -11232,8 +11233,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     // reading are added, we might access freed memory if we do variableAt().
                     WriteBarrier<Unknown>* pointer = std::bit_cast<WriteBarrier<Unknown>*>(operand);
                     JSValue value = pointer->get();
-                    if (value && (isReadOnly || m_graph.tryFoldMutableValue())) {
-                        m_graph.watchpoints().addLazily(*watchpoints);
+                    if (value) {
+                        m_graph.watchpoints().addLazily(*watchpoints, isReadOnly ? NeedsPoint::No : NeedsPoint::Yes);
                         set(bytecode.m_dst, weakJSConstant(value));
                         break;
                     }
@@ -15125,11 +15126,14 @@ void ByteCodeParser::planInlining()
 
 bool ByteCodeParser::parse()
 {
-    m_graph.m_sharedHeap.tryAddInvalidationPoint = [this] {
-        if (m_exitOK && (m_currentBlock->isEmpty() || m_currentBlock->last()->op() != InvalidationPoint))
-            addToGraph(InvalidationPoint)->mergeFlags(NodeGuardsFold);
-        return m_exitOK;
+    auto originOfFold = [this] {
+        // The bytecode may leave no other node that says where its invalidation point belongs.
+        NodeOrigin origin = currentNodeOrigin();
+        if (m_exitOK && m_currentBlock && !m_currentBlock->terminal() && (m_currentBlock->isEmpty() || m_currentBlock->last()->op() != ExitOK || m_currentBlock->last()->origin != origin))
+            addToGraph(ExitOK);
+        return origin.semantic;
     };
+    DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
     // Set during construction.
     ASSERT(!m_currentIndex.offset());
@@ -15194,7 +15198,6 @@ bool parse(Graph& graph)
     graph.setReplacesFoldedLoads(true);
     bool result = ByteCodeParser(graph).parse();
     graph.setReplacesFoldedLoads(false);
-    graph.m_sharedHeap.tryAddInvalidationPoint = nullptr;
     return result;
 }
 

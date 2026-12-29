@@ -272,6 +272,11 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, verboseCFA, false, Normal, nullptr) \
     v(Bool, verboseDFGFailure, false, Normal, nullptr) \
     v(Bool, logDFGRefusalsForThreads, false, Normal, "With useJSThreads, print each node that keeps a function out of the DFG or the FTL."_s) \
+    v(Bool, validateSharedAccesses, false, Normal, "With useJSThreads and assertions, check that optimized code keeps its shared accesses in order."_s) \
+    v(Bool, keepProofsOfOwnReadsWithThreads, false, Restricted, "For testing. A read of an own data property does not test the structure again behind a load."_s) \
+    v(Bool, keepProofsOfElementsWithThreads, false, Restricted, "For testing. Neither does an access to elements, or a test that was hoisted to a variable."_s) \
+    v(Bool, keepBoundsWithThreads, false, Restricted, "For testing. The length for the bounds check of a read is kept behind a load."_s) \
+    v(Bool, compareReloadsWithThreads, false, Restricted, "For testing. An object that is loaded again is compared with the first, whose proofs are kept."_s) \
     v(Bool, ignoreDFGRefusalsForThreads, false, Restricted, "With useJSThreads, compile such nodes as if there were no threads, which is unsafe."_s) \
     v(Bool, verboseFTLToJSThunk, false, Normal, nullptr) \
     v(Bool, verboseFTLFailure, false, Normal, nullptr) \

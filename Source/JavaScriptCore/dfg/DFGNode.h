@@ -2557,6 +2557,12 @@ public:
         return m_opInfo.as<Transition*>();
     }
     
+    std::pair<uint64_t, uint64_t> expectedHeaps()
+    {
+        ASSERT(op() == ExpectAccess);
+        return { m_opInfo.as<uint64_t>(), m_opInfo2.as<uint64_t>() };
+    }
+
     void convertRetestToCheckStructure()
     {
         ASSERT(op() == RetestStructure);

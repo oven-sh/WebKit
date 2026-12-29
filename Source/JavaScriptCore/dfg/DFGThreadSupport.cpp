@@ -280,7 +280,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(MultiGetByOffset, HasForm)
     ENTRY(PutByOffset, HasForm)
     ENTRY(MultiPutByOffset, HasForm)
-    ENTRY(MultiDeleteByOffset, Refused) // No deletion is cached.
+    ENTRY(MultiDeleteByOffset, node->multiDeleteByOffsetData().writesStructures() ? Refused : Safe) // Only those that delete nothing are cached.
     ENTRY(GetPrototypeOf, HasForm)
     ENTRY(OverridesHasInstance, Safe)
     ENTRY(InstanceOfCustom, Generic)
@@ -294,6 +294,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
 
     // Only with threads
     ENTRY(RetestStructure, HasForm)
+    ENTRY(ExpectAccess, HasForm)
     ENTRY(CheckReload, HasForm)
     ENTRY(BeginWrite, HasForm)
     ENTRY(EndWrite, HasForm)
@@ -333,7 +334,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(PutByValMegamorphic, Refused) // Not made.
     ENTRY(InByIdMegamorphic, Refused) // Not made.
     ENTRY(InByValMegamorphic, Refused) // Not made.
-    ENTRY(InstanceOfMegamorphic, Refused) // Not made.
+    ENTRY(InstanceOfMegamorphic, Safe)
 
     // Arrays
     ENTRY(AccessSharedElements, HasForm)

@@ -62,6 +62,7 @@
 #include "DFGPutStackSinkingPhase.h"
 #include "DFGSSAConversionPhase.h"
 #include "DFGSSALoweringPhase.h"
+#include "DFGSharedAccessValidation.h"
 #include "DFGSharedElements.h"
 #include "DFGSpeculativeJIT.h"
 #include "DFGStackLayoutPhase.h"
@@ -293,6 +294,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
     RUN_PHASE(performPredictionPropagation);
     RUN_PHASE(performFixup);
     RUN_PHASE(performInvalidationPointInjection);
+#if ASSERT_ENABLED
+    if (usesThreads() && Options::validateSharedAccesses())
+        RUN_PHASE(performSharedAccessMarking);
+#endif
     RUN_PHASE(performTypeCheckHoisting);
 
     dfg.m_fixpointState = FixpointNotConverged;
@@ -366,6 +371,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }
+#if ASSERT_ENABLED
+        if (usesThreads() && Options::validateSharedAccesses())
+            RUN_PHASE(performSharedAccessValidation);
+#endif
         RUN_PHASE(performFastStoreBarrierInsertion);
         RUN_PHASE(performStoreBarrierClustering);
         RUN_PHASE(performCleanUp);
@@ -470,7 +479,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             RUN_PHASE(performValueRepReduction);
             RUN_PHASE(performStrengthReduction);
         }
-        if (usesThreads()) [[unlikely]]
+        if (usesThreads() && (Options::compareReloadsWithThreads() || Options::keepBoundsWithThreads())) [[unlikely]]
             RUN_PHASE(performGlobalCSEWithReloads);
         if (changed) {
             // State-at-tail and state-at-head will be invalid if we did strength reduction since
@@ -517,6 +526,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }
+#if ASSERT_ENABLED
+        if (usesThreads() && Options::validateSharedAccesses())
+            RUN_PHASE(performSharedAccessValidation);
+#endif
         RUN_PHASE(performGlobalStoreBarrierInsertion);
         RUN_PHASE(performStoreBarrierClustering);
 
