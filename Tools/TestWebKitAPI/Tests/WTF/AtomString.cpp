@@ -1090,6 +1090,10 @@ TEST(WTF_AtomStringDeathTest, SharedAtomDoesNotBorrowCharacters)
         AtomStringImpl::willBeShared();
         TextOfAtom text { makeString("borrowed"_s, 1).span8() };
         auto becomesAtom = [](const String& string) { return AtomString { string }.impl() == string.impl(); };
+        // The atom of a Latin-1 text is 8-bit.
+        if (becomesAtom(StringImpl::create(text.characters16.span())))
+            return false;
+        text.characters16[0] = 0x3042;
         if (becomesAtom(StringImpl::createWithoutCopying(text.characters.span())) || becomesAtom(StringImpl::createWithoutCopying(text.characters16.span())))
             return false;
         if (!becomesAtom(StringImpl::create(text.characters.span())))
