@@ -17149,6 +17149,8 @@ IGNORE_CLANG_WARNINGS_END
         OSRExitDescriptor* descriptor = appendOSRExitDescriptor(noValue(), nullptr);
         NodeOrigin origin = m_origin;
         patchpoint->appendColdAnys(buildExitArguments(descriptor, origin.forExit, noValue()));
+        if (threadsEnabled())
+            patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
         State* state = &m_ftlState;
 
