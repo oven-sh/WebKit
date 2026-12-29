@@ -3140,9 +3140,11 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPollInPrologue, UGPRPair, (CodeBlock*
     CodeInvalidation::finish(vm);
     CodeBlock* replacement = baseline->replacement();
     callFrame->setCodeBlock(replacement);
+#if ENABLE(DFG_JIT)
     // A trap that is deferred would stop the same code again.
     if (replacement == codeBlock)
         return encodeResult(codeBlock->jitCode()->dfgCommon()->behindPollInPrologue.taggedPtr(), callFrame);
+#endif
     return encodeResult(replacement->jitCode()->addressForCall(ArityCheckMode::ArityCheckNotRequired).taggedPtr(), nullptr);
 }
 

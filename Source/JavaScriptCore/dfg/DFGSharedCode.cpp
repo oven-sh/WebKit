@@ -8,6 +8,8 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "AccessCase.h"
+#include "BaselineJITCode.h"
 #include "CodeBlock.h"
 #include "DFGJITCode.h"
 #include "FTLForOSREntryJITCode.h"
@@ -62,11 +64,40 @@ static bool isWorthSharing(CodeBlock& baseline)
 {
     // The last four give a copy functions or counters of its own.
     return Options::useSharedOptimizedCode() && baseline.codeType() == FunctionCode && (baseline.firstCopy()->hasCopies() || Options::forceSharedOptimizedCode())
-        && !Options::forceUnlinkedDFG() && baseline.unlinkedCodeBlock()->codeGenerationMode().isEmpty() && Options::useLazyFunctionExecutables()
+        && !Options::forceUnlinkedDFG() && !Options::alwaysUseShadowChicken() && baseline.unlinkedCodeBlock()->codeGenerationMode().isEmpty() && Options::useLazyFunctionExecutables()
         && !Options::returnEarlyFromInfiniteLoopsForFuzzing() && !baseline.vm().m_perBytecodeProfiler;
 }
 
-static SharedCode::Advice adviseOnSharing(CodeBlock& baseline, JITCompilationMode mode, BytecodeIndex entry, CodeBlock** codeToTake)
+// Threads that each make the same classes have a structure each for the same objects. Code for those of another would exit,
+// and what the compiler learns from exits would make the code of all of them generic.
+bool SharedCode::isForOtherClassesThan(CodeBlock& baseline) const
+{
+    CommonData& common = *m_original->jitCode()->dfgCommon();
+    auto isTwin = [&](AccessCase* accessCase) {
+        Structure* own = accessCase->structure();
+        return own && own->hasRareData() && !common.m_weakStructureReferences.contains(own->id()) && std::ranges::any_of(common.m_weakStructureReferences, [&](StructureID other) {
+            return Structure::shouldConvertToPolyProto(own, other.decode());
+        });
+    };
+    auto hasSeenTwin = [&](CodeBlock& copy) {
+        BaselineJITData* data = copy.isRunBy(baseline.vm()) ? copy.baselineJITData() : nullptr;
+        if (!data)
+            return false;
+        ConcurrentJSLocker locker(copy.m_lock);
+        return std::ranges::any_of(data->propertyInlineCaches(), [&](PropertyInlineCache& cache) {
+            return std::ranges::any_of(cache.listedAccessCases(locker), isTwin);
+        });
+    };
+    if (common.inlineCallFrames) {
+        for (InlineCallFrame* frame : *common.inlineCallFrames) {
+            if (hasSeenTwin(*baselineCodeBlockForInlineCallFrame(frame)))
+                return true;
+        }
+    }
+    return hasSeenTwin(baseline);
+}
+
+static SharedCode::Advice adviseOnSharing(CodeBlock& baseline, JITCompilationMode mode, BytecodeIndex entry, CodeBlock*& codeToTake, bool shouldClaim)
 {
     using enum SharedCode::Advice;
     if (!threadsEnabled()) [[likely]]
@@ -76,8 +107,10 @@ static SharedCode::Advice adviseOnSharing(CodeBlock& baseline, JITCompilationMod
     auto withoutSharing = [&] {
         return baseline.vm().isThreadVM() && ExecutableAllocator::underMemoryPressure() ? Wait : CompileForOneVM;
     };
-    if (!isWorthSharing(baseline) || baseline.numberOfMisfits() >= maxMisfitsOfSharedCode)
+    if (!isWorthSharing(baseline))
         return withoutSharing();
+    if (baseline.numberOfMisfits() >= maxMisfitsOfSharedCode && withoutSharing() != Wait)
+        return CompileForOneVM;
 
     MonotonicTime now = MonotonicTime::now();
     LockedOffer offer { baseline, mode, entry };
@@ -86,26 +119,30 @@ static SharedCode::Advice adviseOnSharing(CodeBlock& baseline, JITCompilationMod
 
     CodeBlock* code = offer->code.get();
     if (code && !code->jitCode()->dfgCommon()->shouldExit()) {
-        if (codeToTake)
-            *codeToTake = code;
+        codeToTake = code;
         return Take;
     }
     if (now < offer->endOfClaim)
         return Wait;
-    if (codeToTake)
+    if (shouldClaim)
         offer->endOfClaim = now + timeToCompileSharedCode;
     return CompileForAll;
 }
 
 auto SharedCode::adviceFor(CodeBlock& baseline, JITCompilationMode mode, BytecodeIndex entry) -> Advice
 {
-    return adviseOnSharing(baseline, mode, entry, nullptr);
+    CodeBlock* original = nullptr;
+    Advice advice = adviseOnSharing(baseline, mode, entry, original, false);
+    if (!original || !original->sharedOptimizedCode()->isForOtherClassesThan(baseline))
+        return advice;
+    baseline.numberOfMisfits() = maxMisfitsOfSharedCode;
+    return adviseOnSharing(baseline, mode, entry, original, false);
 }
 
 auto SharedCode::takeOrClaim(CodeBlock& replacement, JITCompilationMode mode, BytecodeIndex entry) -> Advice
 {
     CodeBlock* original = nullptr;
-    Advice advice = adviseOnSharing(*replacement.alternative(), mode, entry, &original);
+    Advice advice = adviseOnSharing(*replacement.alternative(), mode, entry, original, true);
     if (original && !original->jitCode()->dfgCommon()->shared->tryTake(replacement))
         return Advice::Wait;
     return advice;
@@ -239,32 +276,51 @@ void SharedCode::didFinalize(CodeBlock& original, CompilationResult result)
     m_triesToTierUp = !original.alternative()->m_didFailFTLCompilation;
     LockedOffer offer { original, m_mode, m_entry };
     offer->endOfClaim = { };
-    // Or the VMs would wait for each other in vain.
-    if (m_isForOneVM || result == CompilationResult::CompilationFailed)
+    if (result == CompilationResult::CompilationFailed && ExecutableAllocator::underMemoryPressure()) {
+        // A VM that fails does not try again, so the others wait for room.
+        offer->endOfClaim = MonotonicTime::now() + timeToCompileSharedCode;
+    } else if (m_isForOneVM || result == CompilationResult::CompilationFailed) {
+        // Or the VMs would wait for each other in vain.
         offer->isForOneVM = true;
-    else if (result == CompilationResult::CompilationSuccessful)
+    } else if (result == CompilationResult::CompilationSuccessful)
         offer->code.set(original.vm(), &offer.owner(), &original);
 }
 
-void SharedCode::withdraw()
+bool SharedCode::withdraw()
 {
     LockedOffer offer { *m_original, m_mode, m_entry };
-    if (offer->code.get() == m_original)
-        offer->code.clear();
+    if (offer->code.get() != m_original)
+        return false;
+    offer->code.clear();
+    return true;
 }
 
 void SharedCode::willJettison(CodeBlock& instance, Profiler::JettisonReason reason, ReoptimizationMode mode)
 {
-    withdraw();
+    bool isFirstToLeave = withdraw();
 
     // The code is still right, and may suit the other VMs.
     if (reason == Profiler::JettisonDueToOSRExit || reason == Profiler::JettisonDueToBaselineLoopReoptimizationTrigger
         || reason == Profiler::JettisonDueToBaselineLoopReoptimizationTriggerOnOSREntryFail) {
-        if (&instance != m_original && !instance.dfgJITData()->isInvalidated())
+        if (instance.dfgJITData()->isInvalidated() || instance.jitCode()->dfgCommon()->shouldExit())
+            return;
+#if ENABLE(FTL_JIT)
+        // From now on this tells how long its frames go on.
+        if (!isFTL(m_mode))
+            instance.jitCode()->dfg()->optimizeAfterWarmUp(&instance);
+#endif
+        if (&instance != m_original)
             ++instance.baselineAlternative()->numberOfMisfits();
+        // The function's other code would exit for the same reason.
+        if (isFirstToLeave)
+            instance.baselineAlternative()->firstCopy()->withdrawOffersOfOptimizedCode();
         return;
     }
+    invalidate(instance, reason, mode);
+}
 
+void SharedCode::invalidate(CodeBlock& instance, Profiler::JettisonReason reason, ReoptimizationMode mode)
+{
     EngineLocker locker { EngineLock::Watchpoints };
     CodeInvalidation::invalidate(instance, reason, mode, StringFireDetail("An instance is jettisoned"));
     // Later changes will fence nobody.

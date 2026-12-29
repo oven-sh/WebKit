@@ -31,6 +31,7 @@
 #include "CodeBlock.h"
 #include "FTLForOSREntryJITCode.h"
 #include "JumpTable.h"
+#include "VMGroup.h"
 
 namespace JSC::DFG {
 
@@ -112,6 +113,21 @@ std::unique_ptr<JITData> JITData::createWithThreads(CodeBlock& codeBlock)
     if (shared)
         shared->instantiate(codeBlock, *data);
     return data;
+}
+
+void JITData::addExitStubOfSharedCode(VM& vm, unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag> code)
+{
+    auto stub = std::ranges::find(m_exitStubs, exitIndex, &OSRExitStub::exitIndex);
+    bool isRepeated = stub != m_exitStubs.end();
+    // An exit cannot fail, and hundreds of VMs could fill the pool with theirs. No JavaScript runs before this one is over.
+    double pressure = ExecutableAllocator::memoryPressureMultiplier(0); // That is 1 again when nothing is left.
+    bool hasAnEighthLeft = pressure > 1 && pressure <= 8;
+    if (ExecutableAllocator::underMemoryPressure() && !(isRepeated && hasAnEighthLeft))
+        vm.groupMember()->rampOfLastExit = std::exchange(code, { }).executableMemory();
+    if (isRepeated)
+        stub->code = WTF::move(code);
+    else
+        appendExitStub(exitIndex, WTF::move(code));
 }
 
 void* JITData::findExitStub(unsigned exitIndex) const

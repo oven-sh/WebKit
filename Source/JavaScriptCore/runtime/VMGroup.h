@@ -6,6 +6,7 @@
 #pragma once
 
 #include <JavaScriptCore/CodeInvalidation.h>
+#include <JavaScriptCore/ExecutableMemoryHandle.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/RecentThreadLocals.h>
 #include <JavaScriptCore/ThreadLocks.h>
@@ -71,6 +72,11 @@ public:
     ThreadParker* parker { nullptr };
     // Null while the VM of a carrier is being made.
     ThreadCarrier* carrier { nullptr };
+    // With the JIT: its copies of CodeBlocks that have not been destroyed.
+    std::atomic<unsigned> numberOfCopies { 0 };
+#if ENABLE(DFG_JIT)
+    RefPtr<ExecutableMemoryHandle> rampOfLastExit;
+#endif
     unsigned numberOfMovableCalls { 0 };
     // Null in the root VM.
     std::unique_ptr<ThreadRealmState> realmState;
