@@ -168,7 +168,7 @@ Memory safety never rests on a structure being the current one. So a proof by `t
 
 With `threadsUseJIT()`, **a slot has one name and one kind for as long as its object lives** (`StableSlots.h`). The kinds are value, accessor, custom value and custom accessor. The interpreter and C++ keep their protocols, and add only this:
 
-- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
+- A deletion *retires* the slot. A property that changes its kind or becomes read-only moves to a new slot, and retires the old one. So the value that it gets with that is only ever seen with the structure that says so. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
 - An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary, and with 1024 it is not flattened again.
 - The header of an array with named properties does not move, so its `shift()` moves the elements.
@@ -348,7 +348,8 @@ A loaded value without a watchpoint (`addLoadedProperty()`) is tested in the sam
 Only the thread of a `CodeBlock` changes its caches, and **no case rests on a watchpoint.** A case names the structure of each prototype on its way, and its code compares them at each use.
 
 - `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads. All tiers use handlers. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
-- A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of poly proto objects belong to a VM.
+- A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters, of custom values and of poly proto objects belong to a VM.
+- A custom setter may rely on the lock of its receiver. So the slow operation calls that of a custom accessor, and its case only saves the lookup. Of the custom values only the `ErrorSettings` are cached, and need no lock.
 - A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
   It drops the cases of changed prototypes when it adds one.
 - A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
@@ -515,7 +516,7 @@ as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTie
 | `jit-properties.js`, `jit-assumptions.js`, `jit-elements.js`, `jit-library.js` | Compile a loop around one access, and have another thread change what it rests on. See `resources/hot-races.js` |
 | `jit-one-carrier.js` | The same, with the change made on the reader's VM |
 | `jit-between-instructions.js` | Makes the change behind each instruction of an access in turn, by single-stepping. `hotRaceOptions = { places: 500 }` does that for the other tables. Linux on x86-64 only |
-| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving. `resources/random-interleavings.js` draws the objects, the warm-up and the changes at random. `resources/invalidations.js` invalidates the code of random statements between their nodes, and compares their effects |
+| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving. `resources/random-interleavings.js` draws the objects, the warm-up and the changes at random. `resources/invalidations.js` invalidates the code of random statements between their nodes, and compares their effects. It also draws changes that matter to an expression, which has to show them behind a flag |
 | `jit-memory-order.js` | Stop flags, older values, publication, `Lock` and `Atomics`, for each kind of place |
 | `jit-fuzz-races.js` | The race fuzzer with compiled operations |
 

@@ -71,6 +71,12 @@ struct IntegralTypedArrayAdaptor {
 #if HAVE(FJCVTZS_INSTRUCTION)
         return static_cast<Type>(toInt32(value));
 #else
+        // Keeps the compiler from loading the value again for toInt32(), after another thread may have changed it.
+#if CPU(X86_64)
+        __asm__("" : "+x"(value));
+#elif CPU(ARM64)
+        __asm__("" : "+w"(value));
+#endif
         int32_t result = truncateDoubleToInt32(value);
         if (static_cast<double>(result) != value)
             result = toInt32(value);

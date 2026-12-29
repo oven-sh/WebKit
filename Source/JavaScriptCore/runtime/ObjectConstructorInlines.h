@@ -65,7 +65,7 @@ ALWAYS_INLINE bool canPerformFastPropertyNameEnumerationForJSONStringifyWithSide
 // there was an instant at which the object had exactly those. This gives `count` back, with no pass, if it can tell that no other thread fills a hole.
 unsigned recountElementsWithThreads(JSObject*, unsigned count);
 
-// After a pass that has found that many.
+// After a pass that has found that many, and has allocated no cell.
 ALWAYS_INLINE bool mayHaveMissedElements(JSObject* object, unsigned count)
 {
     return threadsEnabled() && count != object->butterfly()->publicLength() && count != recountElementsWithThreads(object, count);
@@ -79,6 +79,9 @@ ALWAYS_INLINE bool mayMissElements(JSObject* object)
     unsigned length = object->butterfly()->publicLength();
     return length != recountElementsWithThreads(object, length);
 }
+
+// For a source that mayMissElements(). Stores nothing if one of its holes is filled meanwhile.
+bool tryAssignElementsWithThreads(JSGlobalObject*, JSObject* target, JSObject* source);
 
 ALWAYS_INLINE void forEachEnumerableOwnProperty(JSGlobalObject* globalObject, JSObject* object, PropertyNameMode propertyNameMode, NOESCAPE const Invocable<void(VM&, JSGlobalObject*, const Identifier&, JSValue)> auto& callback)
 {
@@ -430,9 +433,10 @@ ALWAYS_INLINE bool objectAssignFast(JSGlobalObject* globalObject, JSFinalObject*
     });
 
     if (hasElements && source != target) {
-        if (mayMissElements(source)) [[unlikely]]
-            return false;
-        objectAssignIndexedPropertiesFast(globalObject, target, source);
+        if (!mayMissElements(source)) [[likely]]
+            objectAssignIndexedPropertiesFast(globalObject, target, source);
+        else if (!tryAssignElementsWithThreads(globalObject, target, source))
+            RELEASE_AND_RETURN(scope, false);
         RETURN_IF_EXCEPTION(scope, { });
     }
 
