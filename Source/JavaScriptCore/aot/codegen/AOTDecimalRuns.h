@@ -84,6 +84,7 @@ public:
     bool mayFindSome() const { return !m_evidence.isEmpty(); }
     bool isLikelyDecimal(ValueID) const;
     bool makesDecimal(ValueID) const;
+    bool isLiteral(ValueID) const;
     bool isLikelyInRun(ValueID) const;
     bool onlyReadsWordsOf(ValueID reader, ValueID decimal) const;
 
@@ -102,7 +103,6 @@ private:
     bool findOptionsOfToFixed(ValueID argument, DecimalCall&) const;
     ValueID callOfMethodReadAt(ValueID) const;
     bool readsConstructor(ValueID) const;
-    bool isLiteral(ValueID) const;
     bool mayConstructDecimal(ValueID) const;
     Evidence evidenceOf(ValueID call, const DecimalCall&) const;
     // In a block that is taken to be rare: the walk has guessed the objects that have the name.
