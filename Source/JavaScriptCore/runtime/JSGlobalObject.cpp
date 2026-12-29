@@ -2698,6 +2698,17 @@ bool JSGlobalObject::storesToVariablesWithoutLock() const
     return threadsEnabled() && !m_varReadOnlyWatchpointSet->hasBeenInvalidated();
 }
 
+bool JSGlobalObject::hasWritableVariable() const
+{
+    SymbolTable* symbolTable = this->symbolTable();
+    ConcurrentJSLocker locker(symbolTable->m_lock);
+    for (auto iter = symbolTable->begin(locker), end = symbolTable->end(locker); iter != end; ++iter) {
+        if (!iter->value.isReadOnly() && !iter->key->isSymbol())
+            return true;
+    }
+    return false;
+}
+
 void JSGlobalObject::endStoresToVariablesWithoutLock()
 {
     if (!storesToVariablesWithoutLock())
