@@ -382,6 +382,7 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 - In the FTL, each case of a polymorphic access has the code of such a node for a shared array.
 - `indexOf()` and `includes()` have their ordinary code in a shared write, if they search numbers, or for an object or a symbol. Otherwise an operation searches, with no lock if the array is an unchanged literal.
 - `slice()` in the FTL allocates by a validated length, and copies in a shared write if the structure, the butterfly and the length are still the same.
+- A `push()` of up to eight values or a `pop()` that is not inlined goes to a thunk, which makes a write. To grow or convert the array, that calls the host function.
 - The other functions of `Array.prototype` stay calls. Spread and `apply()` use the interpreter's C++.
 - A step of an array iterator object replaces the index if that is still the one which it has read. To end the iterator it reads the length again, under the lock. Allocation sinking takes either for a plain store. If it keeps failing, the whole step is an operation.
   With the DFG, `next()` is a function of `ThreadOperations.js` that does the same. `for`-`of` over an array makes no such object.

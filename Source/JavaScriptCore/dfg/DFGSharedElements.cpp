@@ -197,6 +197,10 @@ static NEVER_INLINE JSValue searchSharedElements(JSGlobalObject* globalObject, V
     }
     Butterfly* butterfly = literal ? literal->toButterfly() : array->butterfly();
 
+    if (wanted.isString() && literal && JSCellButterfly::isOnlyAtomStringsStructure(vm, butterfly)) {
+        if (StringImpl* atom = asString(wanted)->tryGetValueImpl(); atom && atom->isAtom())
+            return findElement(vm, butterfly, start, isIncludes, [=](JSValue element) { return asString(element)->getValueImpl() == atom; });
+    }
     if (wanted.isString()) {
         return findElement(vm, butterfly, start, isIncludes, [&, length = asString(wanted)->length()](JSValue element) {
             return element == wanted || (element && element.isString() && asString(element)->length() == length && asString(element)->equalInline(globalObject, asString(wanted)));

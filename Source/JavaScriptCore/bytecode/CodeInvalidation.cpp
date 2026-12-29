@@ -39,13 +39,9 @@ void CodeInvalidation::fenceThreadsIfNeeded()
 {
     if (!std::exchange(s_didSetFlagOfOtherVM, false) || !fencesOtherThreads())
         return;
-    // Where threads are fenced one by one, this fails if one of them, of whatever kind, ends meanwhile.
-    for (unsigned attempts = ThreadPlatform::fencesThreadsOneByOne ? 1000 : 1; attempts--;) {
-        if (ThreadPlatform::tryFenceAllThreads())
-            return;
+    // This fails if the kernel is out of memory or, where threads are fenced one by one, if one of them, of whatever kind, ends meanwhile.
+    while (!ThreadPlatform::tryFenceAllThreads())
         Thread::yield();
-    }
-    RELEASE_ASSERT_NOT_REACHED();
 }
 
 void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason reason, ReoptimizationMode mode, const FireDetail& detail)
@@ -73,8 +69,11 @@ void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason
 NEVER_INLINE void CodeToJettison::jettisonSlow(VM& vm)
 {
     ASSERT(&vm == VMGroup::currentVM());
-    if (ThreadLocks::holdsAny())
+    if (ThreadLocks::holdsAny()) {
+        if (!vm.traps().needHandling(VMTraps::NeedSafepoint))
+            vm.traps().fireTrap(VMTraps::NeedSafepoint);
         return;
+    }
     DeferGCForAWhile deferGC(vm);
     Vector<Entry> entries;
     {

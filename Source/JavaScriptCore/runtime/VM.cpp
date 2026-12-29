@@ -1200,7 +1200,7 @@ NODELETE static ThunkGenerator thunkGeneratorForIntrinsic(Intrinsic intrinsic)
 
 // Any other intrinsic is called like an ordinary host function.
 static constexpr std::array intrinsicsWithThunkForThreads {
-    AbsIntrinsic, ArrayPushIntrinsic, BoundFunctionCallIntrinsic, CeilIntrinsic, CharAtIntrinsic, CharCodeAtIntrinsic, Clz32Intrinsic, ExpIntrinsic, FloorIntrinsic,
+    AbsIntrinsic, ArrayPopIntrinsic, ArrayPushIntrinsic, BoundFunctionCallIntrinsic, CeilIntrinsic, CharAtIntrinsic, CharCodeAtIntrinsic, Clz32Intrinsic, ExpIntrinsic, FloorIntrinsic,
     FromCharCodeIntrinsic, FromCodePointIntrinsic, GlobalIsFiniteIntrinsic, GlobalIsNaNIntrinsic, IMulIntrinsic, LogIntrinsic, MaxIntrinsic, MinIntrinsic,
     NumberConstructorIntrinsic, NumberIsFiniteIntrinsic, NumberIsNaNIntrinsic, NumberIsSafeIntegerIntrinsic, ObjectIsIntrinsic, RoundIntrinsic, SignIntrinsic, SqrtIntrinsic,
     StringConstructorIntrinsic, StringPrototypeAtIntrinsic, StringPrototypeCodePointAtIntrinsic, ToIntegerOrInfinityIntrinsic, ToLengthIntrinsic, TruncIntrinsic,
@@ -1209,7 +1209,9 @@ static constexpr std::array intrinsicsWithThunkForThreads {
 static ThunkGenerator thunkGeneratorWithThreads(Intrinsic intrinsic)
 {
     if (intrinsic == ArrayPushIntrinsic)
-        return LLInt::arrayPushThunkWithThreads;
+        return arrayPushThunkGeneratorWithThreads;
+    if (intrinsic == ArrayPopIntrinsic)
+        return arrayPopThunkGeneratorWithThreads;
     return std::ranges::count(intrinsicsWithThunkForThreads, intrinsic) ? thunkGeneratorForIntrinsic(intrinsic) : nullptr;
 }
 
@@ -2109,7 +2111,8 @@ WatchpointSet& VM::ensureDetachingWatchpointSet(JSArrayBufferView* view)
 
 void VM::didDetach(JSArrayBufferView* view)
 {
-    if (threadsEnabled()) [[unlikely]] {
+    // A VM that shuts down detaches the buffers that only it has left.
+    if (threadsEnabled() && !heap.isShuttingDown()) [[unlikely]] {
         // Each thread's code watches a set of its own. No thread compiles code now.
         RELEASE_ASSERT(!group()->hasThreads() || group()->currentThreadHasStoppedOthers());
         for (VM* vm : group()->vms()) {
