@@ -142,7 +142,7 @@ void forgetStructureIfReadAgain(Graph& graph, Node* node, Edge edge, AbstractVal
 
 void forgetValueIfLoaded(Graph& graph, Node* node, AbstractValue& value)
 {
-    if (node->hasConstant() || (heapsObservedBy(graph, node).isEmpty() && !(node->flags() & NodeIsReload)) || clobbersHeap(graph, node))
+    if (node->hasConstant() || heapsObservedBy(graph, node).isEmpty() || clobbersHeap(graph, node))
         return;
     switch (node->result()) {
     case NodeResultBoolean:
@@ -179,11 +179,14 @@ bool tryFoldLoad(Graph& graph, InPlaceAbstractState& state, InsertionSet& insert
     case GetLazyClosureVar: {
         bool isProperty = node->hasStorageAccessData();
         AbstractValue& base = state.forNode(isProperty ? node->child2() : node->child1());
-        if (!base.value() || !node->origin.exitOK)
+        if (!base.value() || !node->origin.exitOK || (isProperty && !base.m_structure.isFinite()))
             return false;
         graph.setReplacesFoldedLoads(true);
         value = isProperty ? graph.tryGetConstantProperty(base, node->storageAccessData().offset) : graph.tryGetConstantClosureVar(base, node->scopeOffset());
         graph.setReplacesFoldedLoads(false);
+        // Only an object with one of these structures fires the watchpoint.
+        if (value && isProperty)
+            insertionSet.insert(index, createRetest(graph, node->origin, node->child2().node(), base.m_structure.set(), CellUse));
         break;
     }
     case GetPrototypeOf: {
@@ -252,28 +255,11 @@ static void appendSharedHeaps(Heaps& heaps)
 Heaps heapsObservedBy(Graph& graph, Node* node)
 {
     Heaps heaps;
-    // It finds nothing new, or exits.
-    if (node->flags() & NodeIsReload)
-        return heaps;
-    if (!node->hasResult() && !node->isTuple() && node->op() != CheckStructure && node->op() != CheckStructureOrEmpty) {
-        // That the store was in bounds tells of the current length.
-        if (overwritesElement(graph, node) || node->op() == AccessSharedElements)
-            heaps.append(Butterfly_publicLength);
-        if (node->op() == MultiPutByVal && node->arrayModes() & ~ALL_TYPED_ARRAY_MODES)
-            heaps.appendList({ AbstractHeap(Butterfly_publicLength), AbstractHeap(IndexedInt32Properties), AbstractHeap(IndexedDoubleProperties), AbstractHeap(IndexedContiguousProperties) });
-        // The array may have been read with an earlier shape.
-        if (overwritesElement(graph, node) && node->arrayMode().type() != Array::Int32) {
-            heaps.append(IndexedInt32Properties);
-            if (node->arrayMode().type() != Array::Double)
-                heaps.append(IndexedDoubleProperties);
-        }
-        return heaps;
-    }
     bool readsElements = false;
     forEachRead(graph, node, [&](AbstractHeap heap) {
         if (heap.kind() >= IndexedInt32Properties && heap.kind() <= IndexedArrayStorageProperties)
             readsElements = true;
-        else if (heap.overlaps(JSCell_structureID))
+        else if (heap.overlaps(JSCell_structureID) || heap == JSCell_indexingType)
             heaps.appendList({ AbstractHeap(JSCell_structureID), AbstractHeap(NamedProperties) });
         else if (isShared(heap.kind()) && heap != fixedMiscFields())
             heaps.append(heap);
@@ -306,7 +292,7 @@ bool mayCompareWithOlderValue(Graph& graph, Node* node)
     case GetClosureVar:
     case GetGlobalVar:
     case GetGlobalLexicalVariable:
-        return node->result() == NodeResultJS && node->prediction() & SpecCell && isCellOrOtherSpeculation(node->prediction() & ~SpecEmpty)
+        return Options::compareReloadsWithThreads() && node->result() == NodeResultJS && node->prediction() & SpecCell && isCellOrOtherSpeculation(node->prediction() & ~SpecEmpty)
             && node->origin.exitOK && !graph.hasExitSite(node, BadConstantValue);
     default:
         return false;
@@ -315,7 +301,6 @@ bool mayCompareWithOlderValue(Graph& graph, Node* node)
 
 void insertReload(Graph& graph, InsertionSet& insertionSet, unsigned index, NodeOrigin origin, Node* load, Node* olderValue)
 {
-    // A length that is too short exits, and one that is too long finds a hole.
     if (load->op() == GetArrayLength)
         return;
     Node* reload = graph.cloneAndAdd(*load);
@@ -906,14 +891,13 @@ public:
     {
         if (m_graph.m_form == SSA)
             findNewObjects();
-        BitVector hasPointAtHead = insertPointsOfFolds();
+        insertPointsOfFolds();
 
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             m_block = block;
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             m_indexBehindLastWrite = 0;
-            forgetTests();
-            m_hasInvalidationPoint = hasPointAtHead.get(block->index());
+            m_tests.shrink(0);
             for (m_index = 0; m_index < block->size(); ++m_index) {
                 m_node = block->at(m_index);
                 handleTests();
@@ -948,22 +932,13 @@ private:
         }
     }
 
-    bool mayShowChange(Node* node)
-    {
-        return !heapsObservedBy(m_graph, node).isEmpty() || writesOverlap(m_graph, node, Watchpoint_fire) || writesOverlap(m_graph, node, JSCell_structureID);
-    }
-
     // A fold counts as read at the last point. So there is one behind the loads of its bytecode, and in front of the effects.
-    BitVector insertPointsOfFolds()
+    void insertPointsOfFolds()
     {
-        BitVector hasPointAtHead;
         BitVector hasPointAtTail;
         dataLogLnIf(Options::logDFGRefusalsForThreads() && m_graph.watchpoints().hasFoldAnywhere(), "A fold has no origin in ", m_graph.m_codeBlock->inferredNameWithHash());
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
-            bool hasPoint = !block->predecessors.isEmpty() && !block->isOSRTarget
-                && std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()); });
-            hasPointAtHead.set(block->index(), hasPoint);
-            bool hasLoaded = !hasPoint && !block->predecessors.isEmpty();
+            bool hasLoaded = !std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()); });
             NodeOrigin originOfStore;
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
@@ -972,7 +947,6 @@ private:
                         return;
                     m_insertionSet.insertNode(indexOfPoint, SpecNone, InvalidationPoint, node->origin)->owner = block;
                     hasLoaded = false;
-                    hasPoint = true;
                 };
                 // The test of a store's structure belongs to its write, which has no point in it.
                 if (node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls()) {
@@ -983,41 +957,26 @@ private:
                 bool isEffect = node->isTerminal() || clobbersExitState(m_graph, node);
                 if (isEffect)
                     insertPointIfNeeded(index);
-                if (node->op() == InvalidationPoint) {
-                    hasLoaded = false;
-                    hasPoint = true;
-                } else if (mayShowChange(node)) {
-                    hasLoaded |= node->op() != PutStructure && node->op() != NukeStructureAndSetButterfly;
-                    hasPoint = false;
-                }
+                hasLoaded = node->op() != InvalidationPoint && (hasLoaded || !heapsObservedBy(m_graph, node).isEmpty());
                 if (node->isTerminal())
                     break;
                 if (!isEffect && block->at(index + 1)->origin != node->origin)
                     insertPointIfNeeded(index + 1);
             }
-            hasPointAtTail.set(block->index(), hasPoint);
+            hasPointAtTail.set(block->index(), !hasLoaded);
             m_insertionSet.execute(block);
         }
-        return hasPointAtHead;
-    }
-
-    void forgetTests()
-    {
-        m_tests.shrink(0);
-        m_hasInvalidationPoint = false;
     }
 
     void handleTests()
     {
         if (m_node->op() == RetestStructure)
             lowerRetest();
-        else if (mayShowChange(m_node))
-            forgetTests();
+        else if (!heapsObservedBy(m_graph, m_node).isEmpty())
+            m_tests.shrink(0);
 
         if (m_node->op() == CheckStructure)
             m_tests.append({ m_node->child1().node(), m_node->structureSet() });
-        else if (m_node->op() == InvalidationPoint && std::exchange(m_hasInvalidationPoint, true))
-            m_node->removeWithoutChecks();
     }
 
     void lowerRetest()
@@ -1033,12 +992,7 @@ private:
                 m_indexBehindLastWrite = m_index + 1;
             return;
         }
-        for (RegisteredStructure structure : structures) {
-            if (!m_graph.tryWatch(structure.get()))
-                return m_node->convertRetestToCheckStructure();
-        }
-        m_node->removeWithoutChecks();
-        m_node->setOpAndDefaultFlags(InvalidationPoint);
+        m_node->convertRetestToCheckStructure();
     }
 
     void handleNode()
@@ -1236,7 +1190,6 @@ private:
     NewObjects m_newObjects;
     // What has been looked at since the last load.
     Vector<std::pair<Node*, RegisteredStructureSet>, 4> m_tests;
-    bool m_hasInvalidationPoint { false };
     BasicBlock* m_block { nullptr };
     unsigned m_index { 0 };
     Node* m_node { nullptr };

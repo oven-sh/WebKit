@@ -170,7 +170,7 @@ private:
 
         for (Node* retest : retests) {
             bool isOwnRead = node->op() == GetByOffset && node->child2().node() == retest->child1().node();
-            if ((SharedHeap::ownReadsKeepProofs && isOwnRead) || (node->op() == originalOp && SharedHeap::needsRetest(m_graph, node, retest->child1())))
+            if ((Options::keepProofsOfOwnReadsWithThreads() && isOwnRead) || (node->op() == originalOp && SharedHeap::needsRetest(m_graph, node, retest->child1())))
                 retest->removeWithoutChecks();
         }
         return changed;

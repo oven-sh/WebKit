@@ -125,3 +125,11 @@ atEachNode("what the length of a growable view announces", {
     change(view, holder) { holder.table = "new"; view.buffer.grow(2); },
     check: ([, , length, table]) => length === 1 || table === "new",
 });
+
+atEachNode("a length that was also loaded for a bounds check", {
+    prepare() { },
+    make: () => [Array.of(1, 2, 3), { isUp: false }],
+    use(list, flag) { return [list[0], flag.isUp, list[1], list.length]; },
+    change(list, flag) { list.pop(); flag.isUp = true; },
+    check: ([, isUp, , length]) => !isUp || length === 2,
+});

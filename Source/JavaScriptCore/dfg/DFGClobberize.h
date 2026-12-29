@@ -1910,7 +1910,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         // since it might affect performance.
         auto location = node->hasDoubleResult() ? NamedPropertyDoubleLoc : NamedPropertyLoc;
         // Another thread can change the kind of a property between two tests.
-        if (node->op() == GetGetterSetterByOffset)
+        if (node->op() == GetGetterSetterByOffset && graph.usesThreads())
             location = NamedAccessorLoc;
         if (graph.m_planStage >= PlanStage::LICMAndLater)
             def(HeapLocation(location, heap, node->child2(), &node->storageAccessData()), LazyNode(node));

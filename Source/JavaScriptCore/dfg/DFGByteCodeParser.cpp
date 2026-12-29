@@ -7779,7 +7779,7 @@ Node* ByteCodeParser::load(
 
     if (needStructureCheck) {
         Node* check = addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.structureSet())), unwrapped);
-        if (SharedHeap::ownReadsKeepProofs && !variant.isPropertyUnset() && variant.conditionSet().isEmpty() && !variant.callLinkStatus() && variant.intrinsic() == NoIntrinsic)
+        if (Options::keepProofsOfOwnReadsWithThreads() && !variant.isPropertyUnset() && variant.conditionSet().isEmpty() && !variant.callLinkStatus() && variant.intrinsic() == NoIntrinsic)
             check->mergeFlags(NodeNeedsNoRetest);
     }
 

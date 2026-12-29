@@ -9,6 +9,8 @@
 
 #include "DFGAbstractHeap.h"
 #include "DFGEdge.h"
+#include "DFGNodeFlags.h"
+#include "Options.h"
 #include "PropertyOffset.h"
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
@@ -34,7 +36,6 @@ struct StorageAccessData;
 namespace SharedHeap {
 
 constexpr int32_t turnsOfStrip = 1024;
-constexpr bool ownReadsKeepProofs = true;
 
 struct Hold {
     unsigned slot { 0 };
@@ -54,6 +55,7 @@ bool tryFoldLoad(Graph&, InPlaceAbstractState&, InsertionSet&, unsigned index, N
 
 // Whoever lets a proof stand for a node's look at an operand's header puts a RetestStructure in its place.
 bool needsRetest(Graph&, Node*, Edge);
+inline NodeFlags flagsOfTestForElements() { return Options::keepProofsOfElementsWithThreads() ? NodeNeedsNoRetest : 0; }
 Node* createRetest(Graph&, NodeOrigin, Node* object, const RegisteredStructureSet&, UseKind);
 
 // What never changes, or only while the other threads are stopped.

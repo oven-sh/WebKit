@@ -139,7 +139,7 @@ Two facts of different times have no intersection, and a node that is executed f
   and a node with an array mode of its own, which has to test what it needs.
   It gets no watched value either. That is the same in every phase, so what it knows is only ever about the nodes as they are.
 - **Whoever lets a proof stand for a look at a header leaves a `RetestStructure`.** Constant folding does so for each operand of each node that it replaces, and LICM for a test that it hoists. The last phase drops it if the object is new,
-  or has been tested since the last load. Otherwise it becomes a test, or an invalidation point if the structures are watched. Only a read of an own data property needs none (`ownReadsKeepProofs`), and elements, which compare their butterfly.
+  or has been tested since the last load. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly.
 
 Memory safety never rests on a structure being the current one. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
 **An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
@@ -150,7 +150,7 @@ Memory safety never rests on a structure being the current one. So a proof by `t
 
 With `threadsUseJIT()`, **a slot has one name and one kind for as long as its object lives** (`StableSlots.h`). The kinds are value, accessor, custom value and custom accessor. The interpreter and C++ keep their protocols, and add only this:
 
-- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties.
+- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
 - An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary, and with 1024 it is not flattened again.
 - The header of an array with named properties does not move, so its `shift()` moves the elements.
@@ -190,8 +190,8 @@ So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsK
 
 - **A bytecode that rests on a watchpoint has an invalidation point** behind its loads and in front of its effects, unless nothing has been loaded since the last one. `DesiredWatchpoints::addLazily()` notes the bytecode, and the last phase
   inserts the point. If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late to ask for a point.
-- In the FTL an object that has been loaded before is used again, with its proofs, if a second load finds the same (`CheckReload`). Otherwise the code exits. The length for the bounds check of a read is kept without that.
-- The one exception: until the next call or poll, code that has tested an object can read the last value of a data property that has since been deleted or made an accessor.
+- There are four exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor), `keepProofsOfElementsWithThreads`,
+  `keepBoundsWithThreads` (an element can be read behind a shorter length) and `compareReloadsWithThreads`.
 
 `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
 

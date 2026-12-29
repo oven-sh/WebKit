@@ -228,3 +228,27 @@ for (const [first, change] of [[["a"], p => { p.y = "theirs"; }], [six.slice(0, 
         check: ([, x], p) => x === p.x,
     });
 }
+
+atEachNode("a read behind a store by an alias", {
+    prepare() { },
+    make: () => twice(objectWith("a", "x")),
+    others: [() => { const q = objectWith("a", "x"); delete q.x; return [objectWith("a", "x"), q]; }],
+    use(p, q) { const a = p.a; q.x = "mine"; return [a, p.x]; },
+    change(p) { delete p.x; },
+    check: isOneOf("a,mine", "a,"),
+});
+
+var constantHolder;
+atEachNode("a folded property of an object that has had a transition", {
+    prepare(place) {
+        const names = [...ten, "unique" + place, "x"];
+        objectWith(...names, "more");
+        constantHolder = objectWith(...names);
+        readTwo = new Function("p", "flag", `return [p.a, flag.isOn, p.x]; // ${place}`);
+        storeByKey = new Function("p", "read", `return flag => read(p, flag); // ${place}`)(constantHolder, readTwo);
+    },
+    make: () => [{ isOn: false }],
+    use(flag) { return storeByKey(flag); },
+    change(flag) { constantHolder.more = 1; constantHolder.x = "new"; flag.isOn = true; },
+    check: ([, isOn, x]) => !isOn || x === "new",
+});
