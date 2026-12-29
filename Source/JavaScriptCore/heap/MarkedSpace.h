@@ -128,6 +128,13 @@ public:
 
     void stopAllocating();
     void resumeAllocating(); // If we just stopped allocation but we didn't do a collection, we need to resume allocation.
+    // In place of resumeAllocating() if the VM does not run: it stays stopped, through any number of pauses, until vmWillRun().
+    void resumeAllocatingWhenVMRuns();
+    ALWAYS_INLINE void vmWillRun()
+    {
+        if (std::exchange(m_resumesWhenVMRuns, false))
+            resumeAllocating();
+    }
     
     
     void prepareForConservativeScan() WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole);
@@ -245,6 +252,7 @@ private:
     bool m_isIterating { false };
     bool m_isMarking { false };
     bool m_conservativeScanIsPrepared { false };
+    bool m_resumesWhenVMRuns { false };
     Lock m_directoryLock;
     MarkedBlockSet m_blocks;
 #if BUSE(HARDENED_MALLOC)
