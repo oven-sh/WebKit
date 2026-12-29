@@ -129,6 +129,52 @@ JSThread* UnstartedThreads::takeSecondOldest(uint32_t limit)
     return thread;
 }
 
+void UnstartedThreads::forgetUrgentThatHaveLeft()
+{
+    while (numberOfUrgent() && (*m_positionsOfUrgent)[m_firstUrgent % mostUrgent] - m_oldest >= size())
+        ++m_firstUrgent;
+}
+
+std::optional<uint32_t> UnstartedThreads::numberAheadOfUrgent()
+{
+    std::optional<uint32_t> result;
+    if (!numberOfUrgent())
+        return result;
+    lock();
+    forgetUrgentThatHaveLeft();
+    if (numberOfUrgent())
+        result = (*m_positionsOfUrgent)[m_firstUrgent % mostUrgent] - m_oldest;
+    m_isLocked.store(false, std::memory_order_release);
+    return result;
+}
+
+void UnstartedThreads::markNewestAsUrgent()
+{
+    if (!m_positionsOfUrgent)
+        m_positionsOfUrgent = makeUniqueWithoutFastMallocCheck<std::array<uint32_t, mostUrgent>>();
+    lock();
+    forgetUrgentThatHaveLeft();
+    if (numberOfUrgent() < mostUrgent) {
+        (*m_positionsOfUrgent)[m_endOfUrgent % mostUrgent] = m_end - 1;
+        ++m_endOfUrgent;
+    }
+    m_isLocked.store(false, std::memory_order_release);
+}
+
+JSThread* UnstartedThreads::takeUrgent()
+{
+    if (!numberOfUrgent())
+        return nullptr;
+    JSThread* thread = nullptr;
+    lock();
+    for (; !thread && numberOfUrgent(); ++m_firstUrgent) {
+        if (uint32_t position = (*m_positionsOfUrgent)[m_firstUrgent % mostUrgent]; position - m_oldest < m_end - m_oldest)
+            thread = std::exchange(slot(position), nullptr);
+    }
+    trimAndUnlock(false);
+    return thread;
+}
+
 JSThread* UnstartedThreads::takeNewest()
 {
     JSThread* thread = nullptr;
@@ -1485,6 +1531,9 @@ NEVER_INLINE JSThread* ThreadCarrier::steal(ThreadCarrier& victim, Share share)
 
 JSThread* ThreadCarrier::stealUpTo(ThreadCarrier& victim, size_t limit, bool runsOldestLast)
 {
+    // It would not be urgent in this queue.
+    if (auto ahead = m_pool.m_takesUrgentFirst ? victim.m_unstarted.numberAheadOfUrgent() : std::nullopt) [[unlikely]]
+        limit = std::min<size_t>(limit, std::max(*ahead, 1u));
     std::array<JSThread*, 128> room;
     auto threads = std::span { room }.first(victim.m_unstarted.takeOldest(std::span { room }.first(std::min(limit, room.size()))));
     if (threads.empty())
@@ -1571,6 +1620,33 @@ NEVER_INLINE bool ThreadCarrier::spinForNews()
     return false;
 }
 
+NEVER_INLINE void ThreadCarrier::markAsUrgentIfAwaited()
+{
+    if (uintptr_t turn = m_vm->currentWeakRefVersion(); std::exchange(m_turnOfLastStart, turn) != turn) {
+        // The monitor may have yet to see that the root has a backlog.
+        if (isRoot() ? m_pool.m_marksNoneAsUrgent.get() : !m_pool.m_takesUrgentFirst) {
+            m_urgentStartsForInput = m_urgentStartsForTimer = 0;
+            return;
+        }
+        // A request may await something first, and may start a few. If its first finds no queue, the others only wait for their own kind.
+        constexpr unsigned urgentStartsPerEvent = 16;
+        unsigned allowance = m_unstarted.size() > 1 || m_pool.m_hasBacklog ? urgentStartsPerEvent : 0;
+        if (uint32_t version = m_client->versionOfInput(); std::exchange(m_versionOfInput, version) != version)
+            m_urgentStartsForInput = allowance;
+        m_urgentStartsForTimer = m_client->isInTimer() ? allowance : 0;
+    }
+    if (unsigned& left = m_urgentStartsForTimer ? m_urgentStartsForTimer : m_urgentStartsForInput) {
+        --left;
+        m_unstarted.markNewestAsUrgent();
+    }
+}
+
+// Not every time, so that the others get on too.
+NEVER_INLINE JSThread* ThreadCarrier::tryTakeUrgentInTurn()
+{
+    return m_numberOfThreadsTakenInTurn % 4 ? m_pool.takeUrgent() : nullptr;
+}
+
 NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
 {
     ThreadCarrier* victim = std::exchange(m_victim, nullptr);
@@ -1579,6 +1655,8 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
     if (!takesThreads())
         return nullptr;
     m_mayHaveThreads = true;
+    if (JSThread* thread = m_pool.m_takesUrgentFirst && m_fibers.size() <= m_quotaOfFibers ? tryTakeUrgentInTurn() : nullptr) [[unlikely]]
+        return fiberForNewThread(thread);
     if (JSThread* thread = acceptInvitation())
         return fiberForNewThread(thread);
     // The next invitation usually comes sooner than a survey would end.
@@ -1707,13 +1785,13 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
         if (m_pool.m_keepsThreadsApart) {
             // One only, or the other would wait behind it.
             m_isHelping = false;
-            if (ThreadFiber* fiber = !takesThreads() || m_firstReady ? nullptr : fiberForNewThread(steal(victim, Share::Oldest)) ?: (victim.mayMoveTo(*this) ? claimOffer(victim) : nullptr) ?: stealOffer())
+            if (ThreadFiber* fiber = !takesThreads() || m_firstReady ? nullptr : fiberForNewThread(m_pool.takeUrgentAsOverdue() ?: steal(victim, Share::Oldest)) ?: (victim.mayMoveTo(*this) ? claimOffer(victim) : nullptr) ?: stealOffer())
                 return fiber;
             return m_requestsToResume.load() ? resumeForLateTasks() : nullptr;
         }
         if (ThreadFiber* fiber = victim.mayMoveTo(*this) ? claimOffer(victim) : nullptr)
             makeReady(*fiber);
-        if (ThreadFiber* fiber = takesThreads() ? fiberForNewThread(steal(victim, Share::Oldest)) : nullptr)
+        if (ThreadFiber* fiber = takesThreads() ? fiberForNewThread(m_pool.takeUrgentAsOverdue() ?: steal(victim, Share::Oldest)) : nullptr)
             return fiber;
     }
     return m_requestsToResume.load() ? resumeForLateTasks() : nullptr;
@@ -3005,7 +3083,9 @@ ALWAYS_INLINE JSThread* ThreadCarrier::takeThreadForSameFiber()
     if (hasReadyFiber() || m_inbox.load(std::memory_order_relaxed) || m_requests.load(std::memory_order_relaxed) || !takesThreads() || m_fibers.size() > m_quotaOfFibers + 1
         || !m_currentStack->waitingForPinnedOccupant.isEmpty() || (m_hasSharedFibers && m_pool.m_keepsThreadsApart))
         return nullptr;
-    JSThread* thread = m_unstarted.size() ? m_unstarted.takeNewest() : nullptr;
+    JSThread* thread = m_pool.m_takesUrgentFirst ? tryTakeUrgentInTurn() : nullptr;
+    if (!thread && m_unstarted.size())
+        thread = m_unstarted.takeNewest();
     ++m_numberOfSwitches;
     return thread && mayRun(thread) ? thread : nullptr;
 }
