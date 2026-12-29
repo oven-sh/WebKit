@@ -4800,7 +4800,7 @@ private:
                 if (!structures.isEmpty()) {
                     m_insertionSet.insertNode(
                         m_indexInBlock, SpecNone, CheckStructure, origin,
-                        OpInfo(m_graph.addStructureSet(structures)), Edge(array, CellUse))->mergeFlags(SharedHeap::flagsOfTestForElements());
+                        OpInfo(m_graph.addStructureSet(structures)), Edge(array, CellUse))->mergeFlags(index && arrayMode.isSomeTypedArrayView() ? NodeNeedsNoRetest : SharedHeap::flagsOfTestForElements());
                 } else {
                     m_insertionSet.insertNode(
                         m_indexInBlock, SpecNone, CheckArray, origin,

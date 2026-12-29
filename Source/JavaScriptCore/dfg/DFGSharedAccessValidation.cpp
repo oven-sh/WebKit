@@ -129,6 +129,8 @@ private:
             return true;
         case CheckStructure:
         case CheckStructureOrEmpty:
+            if (node->flags() & NodeNeedsNoRetest && isTypedArrayType(node->structureSet().at(0)->typeInfo().type()))
+                return true;
             return node->structureSet().isEmpty() || !node->structureSet().at(0)->isObject();
         default:
             return false;
