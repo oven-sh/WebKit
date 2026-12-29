@@ -198,7 +198,9 @@ private:
     // Whether it has escaped is not checked.
     bool isAllocation(Node* node)
     {
-        return node && (node->op() == CreateThis || node->op() == ObjectCreate || (writesOverlap(m_graph, node, HeapObjectCount) && !Access(m_graph, node).isShared));
+        if (!node || node->op() == GetLazyClosureVar || node->op() == ToThis)
+            return false;
+        return node->op() == CreateThis || node->op() == ObjectCreate || (writesOverlap(m_graph, node, HeapObjectCount) && !clobbersHeap(m_graph, node));
     }
 
     static bool isSame(Node* a, Node* b) { return a == b || (a && b && a->hasConstant() && b->hasConstant() && a->constant() == b->constant()); }
@@ -257,13 +259,17 @@ private:
             if (!entry || entry->isReadOnly())
                 return true;
         }
-        return m_state.hasPoint && header != JSCell_structureID && mark->child1()->hasConstant();
+        if (!!header && mark->child1()->hasConstant() && !mark->child1()->asJSValue().isObject())
+            return true;
+        return m_state.hasPoint && header != JSCell_structureID && (mark->child1()->hasConstant() || m_graph.watchpoints().hasFoldAt(mark->origin.semantic));
     }
 
     void validateBlock(BasicBlock* block)
     {
         Vector<Node*> marks;
+        // The end of a write is as good as a test.
         Node* objectOfWrite = nullptr;
+        bool isInWrite = false;
         CodeOrigin originOfStore;
         for (Node* node : *block) {
             if (node->op() == ForceOSRExit || node->op() == Unreachable)
@@ -300,8 +306,13 @@ private:
                 break;
             }
             case BeginWrite:
+                objectOfWrite = node->child1().node();
+                isInWrite = true;
+                if (m_state.hasPoint)
+                    originOfStore = node->origin.semantic;
+                break;
             case EndWrite:
-                objectOfWrite = node->op() == BeginWrite ? node->child1().node() : nullptr;
+                isInWrite = false;
                 break;
             case GetByOffset:
             case GetGetterSetterByOffset:
@@ -320,6 +331,8 @@ private:
                 break;
             }
             execute(node);
+            if (!isInWrite && m_state.lastAccess == node)
+                objectOfWrite = nullptr;
         }
     }
 
