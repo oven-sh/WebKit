@@ -780,7 +780,7 @@ private:
         if (SharedHeap::meetsBetweenNodes(m_graph) && !m_isInWrite) [[unlikely]] {
             PatchpointValue* patchpoint = m_out.patchpoint(Void);
             patchpoint->effects = Effects::none();
-            patchpoint->effects.exitsSideways = true;
+            patchpoint->effects.writesLocalState = true;
             patchpoint->setGenerator([](CCallHelpers& jit, const StackmapGenerationParams&) { SharedHeap::emitMeeting(jit); });
         }
 
