@@ -339,7 +339,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileOSRExit, void, (CallFrame* cal
     vm.osrExitJumpDestination = exitCode.code().taggedPtr();
     if (!vm.groupMember()) [[likely]]
         codeBlock->dfgJITData()->appendExitStub(exitIndex, exitCode);
-    else if (!tryKeepExitStubWithThreads(vm, codeBlock->dfgJITData()->exitStubs(), exitIndex, exit.m_kind, exitCode) || jitCode->common.shared)
+    else if (!tryKeepExitStubWithThreads(vm, *codeBlock, codeBlock->dfgJITData()->exitStubs(), exitIndex, exitCode) || jitCode->common.shared)
         return;
 
     if (jitCode->isUnlinked())
