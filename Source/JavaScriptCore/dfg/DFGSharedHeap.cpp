@@ -555,30 +555,72 @@ public:
     }
 
 private:
-    // Its time can grow with the size of an operand. One that only has to resolve a rope ends the strip by itself.
-    bool mayTakeLong(Node* node)
+    // Its time does not grow with the size of an operand. One that only has to resolve a rope ends the strip by itself.
+    bool isShort(Node* node)
     {
         switch (node->op()) {
-        case ArrayIncludes:
-        case ArrayIndexOf:
-        case ArrayShift:
-        case TypedArraySet:
-            return true;
-        case AccessSharedElements:
         case AllocatePropertyStorage:
+        case ArithCeil:
+        case ArithClz32:
+        case ArithFRound:
+        case ArithPow:
+        case ArithRandom:
+        case ArithRound:
+        case ArithSign:
+        case ArithTrunc:
+        case ArithUnary:
+        case CheckArrayOrEmpty:
+        case CheckDetached:
+        case CheckIdent:
         case CreateActivation:
+        case DataViewGetFloat:
+        case DataViewGetInt:
+        case DataViewSet:
+        case FilterCheckPrivateBrandStatus:
+        case FilterInByStatus:
+        case GetButterfly:
         case GetByVal:
+        case GetCallee:
+        case GetGetter:
+        case GetGetterSetterByOffset:
+        case GetIndexedPropertyStorage:
+        case GetInternalField:
+        case GetUndetachedTypeArrayLength:
+        case GetValidatedButterfly:
+        case IsCellWithType:
+        case IsNumber:
+        case IsObject:
         case MakeRope:
+        case MatchStructure:
         case NewArray:
         case NewFunction:
         case NewObject:
+        case NukeStructureAndSetButterfly:
+        case PutByOffset:
         case PutByVal:
+        case PutByValDirectResolved:
+        case PutClosureVar:
+        case PutGlobalVariable:
+        case PutInternalField:
+        case PutStructure:
         case ResolveRope:
         case StringCharAt:
         case StringCharCodeAt:
-            return false;
+        case TypeOfIsUndefined:
+            return true;
+        case AccessSharedElements: {
+            using enum SharedElementAccess::Kind;
+            auto kind = SharedElementAccess::of(node).kind;
+            return kind == Length || kind == Get || kind == Advance || kind == Next;
+        }
+        // It compares two words.
+        case CompareEq:
+        case CompareStrictEq:
+            return std::ranges::any_of(std::array { node->child1(), node->child2() }, [](Edge edge) {
+                return edge.useKind() == StringIdentUse || !(typeFilterFor(edge.useKind()) & (SpecString | SpecBigInt));
+            });
         default:
-            return doesGC(m_graph, node);
+            return isBrief(m_graph, node);
         }
     }
 
@@ -620,7 +662,7 @@ private:
                     pointsOfPolls.append(node);
                 else {
                     firesWatchpoints |= writesOverlap(m_graph, node, Watchpoint_fire);
-                    turnMayBeLong |= mayTakeLong(node);
+                    turnMayBeLong |= !isShort(node);
                 }
             }
         }
