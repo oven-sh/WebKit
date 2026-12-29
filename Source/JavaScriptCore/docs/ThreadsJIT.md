@@ -170,7 +170,7 @@ That goes for every heap that threads share but the elements of views, so a new 
 - An access whose test of the structure has been removed gets it back, if another access of the compilation admits a structure that the object may get later, and that has the name elsewhere.
 - A load of a name or variable that the same compilation has also folded has an invalidation point behind it. No other folded read needs one in front, but for the entry of an inlined call whose callee is not a constant.
 
-With `loadsKeepProgramOrder` it counts as a store to all of them. `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
+With `loadsKeepProgramOrder` it counts as a store to all of them, and every load of a property, or of a variable of a scope, has that point. Other reads have none yet: elements, lengths, `arguments`, collections, internal fields and what a structure alone answers. `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
 
 ### Writes
 
