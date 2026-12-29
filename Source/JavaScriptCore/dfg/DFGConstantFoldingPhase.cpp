@@ -171,7 +171,10 @@ private:
             SpeculatedType type = value.m_type & typeFilterFor(edge.useKind());
             if (node->op() == CheckStructure)
                 type &= ~SpecEmpty;
-            if (node->origin.exitOK && !(type & ~(SpecCell | SpecOther)))
+            // A test would exit as well if it stayed, and no other thread has a descriptor that is folded.
+            bool hasFailedBefore = !node->hasStructureSet() && node->op() != ObjectDefineProperty && m_graph.hasExitSite(node, UnstableStructure)
+                && m_graph.hasExitSite(CodeOrigin(outermostBytecodeIndex(node->origin.semantic)), UnstableStructure);
+            if (node->origin.exitOK && !(type & ~(SpecCell | SpecOther)) && !hasFailedBefore)
                 retests.append(m_insertionSet.insert(indexInBlock, SharedHeap::createRetest(m_graph, node->origin, edge.node(), value.m_structure.set(), type & SpecOther ? CellOrOtherUse : CellUse)));
             else
                 value.m_structure.makeTop();
@@ -933,6 +936,7 @@ private:
                             GetByOffsetMethod::load(variant.offset())));
                 }
                 data->identifierNumber = identifierNumber;
+                data->exitKind = m_graph.usesThreads() ? UnstableStructure : BadCache;
                 node->convertToMultiGetByOffset(data);
                 changed = true;
                 break;
@@ -3071,6 +3075,7 @@ private:
         MultiPutByOffsetData* data = m_graph.m_multiPutByOffsetData.add();
         data->variants = status.variants();
         data->identifierNumber = identifierNumber;
+        data->exitKind = m_graph.usesThreads() ? UnstableStructure : BadCache;
         node->convertToMultiPutByOffset(data);
     }
 

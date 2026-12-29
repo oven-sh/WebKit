@@ -921,7 +921,7 @@ static ALWAYS_INLINE JSArray* tryCreateArrayFromIterableFastInline(JSGlobalObjec
             result = tryCreateArrayFromSetIterator(globalObject, setIterator);
             RETURN_IF_EXCEPTION(scope, { });
         }
-    } else if (threadsEnabled() && items && is<JSMap>(items)) [[unlikely]] {
+    } else if (threadsEnabled() && !vm.hasCompiledCode() && items && is<JSMap>(items)) [[unlikely]] {
         result = tryCreateArrayFromMapWithThreads(globalObject, uncheckedDowncast<JSMap>(items));
         RETURN_IF_EXCEPTION(scope, { });
     }

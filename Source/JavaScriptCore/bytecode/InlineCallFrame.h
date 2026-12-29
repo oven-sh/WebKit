@@ -261,6 +261,14 @@ inline CodeBlock* baselineCodeBlockForInlineCallFrame(InlineCallFrame* inlineCal
     return inlineCallFrame->baselineCodeBlock.get();
 }
 
+inline BytecodeIndex outermostBytecodeIndex(const CodeOrigin& codeOrigin)
+{
+    const CodeOrigin* current = &codeOrigin;
+    while (auto* inlineCallFrame = current->inlineCallFrame())
+        current = &inlineCallFrame->directCaller;
+    return current->bytecodeIndex();
+}
+
 inline CodeBlock* baselineCodeBlockForOriginAndBaselineCodeBlock(const CodeOrigin& codeOrigin, CodeBlock* baselineCodeBlock)
 {
     ASSERT(JITCode::isBaselineCode(baselineCodeBlock->jitType()));

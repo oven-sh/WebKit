@@ -160,22 +160,19 @@ namespace JSC {
         codeBlock->valueProfileForOffset(bytecode.profileName).m_buckets[0] = JSValue::encode(value); \
     } while (false)
 
-JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_this)
+JSC_DEFINE_COMMON_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_create_this)
 {
     BEGIN();
     auto bytecode = pc->as<OpCreateThis>();
     JSObject* result;
     JSObject* constructorAsObject = asObject(GET(bytecode.m_callee).jsValue());
     JSFunction* constructor = dynamicDowncast<JSFunction>(constructorAsObject);
-    auto profileCallee = [&] ALWAYS_INLINE_LAMBDA {
+    if (constructor && constructor->canUseAllocationProfiles()) {
         WriteBarrier<JSCell>& cachedCallee = bytecode.metadata(codeBlock).m_cachedCallee;
         if (!cachedCallee)
             cachedCallee.set(vm, codeBlock, constructor);
         else if (cachedCallee.unvalidatedGet() != JSCell::seenMultipleCalleeObjects() && cachedCallee.get() != constructor)
             cachedCallee.setWithoutWriteBarrier(JSCell::seenMultipleCalleeObjects());
-    };
-    if (constructor && constructor->canUseAllocationProfiles()) {
-        profileCallee();
 
         size_t inlineCapacity = bytecode.m_inlineCapacity;
         ObjectAllocationProfileWithPrototype* allocationProfile = constructor->ensureRareDataAndObjectAllocationProfile(globalObject, inlineCapacity)->objectAllocationProfile();
@@ -195,12 +192,6 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_this)
             publicationFence();
         }
     } else {
-        if (threadsEnabled()) [[unlikely]] {
-            if (Structure* structure = constructor ? constructor->tryGetAllocationStructureOfBuiltin(vm, bytecode.m_inlineCapacity) : nullptr) {
-                profileCallee();
-                RETURN(constructEmptyObject(vm, structure));
-            }
-        }
         // https://tc39.es/ecma262/#sec-getprototypefromconstructor
         JSValue proto = constructorAsObject->get(globalObject, Identifiers::prototypeAtom());
         CHECK_EXCEPTION();
@@ -577,7 +568,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_sub)
     });
 }
 
-JSC_DEFINE_COMMON_SLOW_PATH(slow_path_div)
+JSC_DEFINE_COMMON_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_div)
 {
     BEGIN();
     auto bytecode = pc->as<OpDiv>();

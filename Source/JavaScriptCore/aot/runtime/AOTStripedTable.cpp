@@ -1400,6 +1400,7 @@ void StripedTable::settle(JSCell* owner)
     if (!table)
         return;
     VM& vm = owner->vm();
+    ASSERT(&vm == VMGroup::currentVM());
     DeferGCForAWhile deferGC(vm);
     Locker locker { table->m_base->cellLock() };
     if (table->isSettled())

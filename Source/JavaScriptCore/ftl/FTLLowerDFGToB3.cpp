@@ -135,6 +135,7 @@
 #include "YarrJITRegisters.h"
 #include "YarrMatchingContextHolder.h"
 #if USE(BUN_JSC_ADDITIONS)
+#include "FFICallHost.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
 #include "FFISignature.h"
@@ -1784,7 +1785,6 @@ private:
         case ReleaseGenerator:
         case BeginHold:
         case EndHold:
-        case GetAsyncContextOfThread:
         case GetThreadLocal:
         case PutThreadLocal:
         case MapIteratorStep:
@@ -4230,7 +4230,7 @@ private:
         if (m_node->child1()->hasConstant())
             exitKind = BadConstantCache;
         else
-            exitKind = BadCache;
+            exitKind = m_node->flags() & NodeIsExitOfThreads ? UnstableStructure : BadCache;
 
         switch (m_node->child1().useKind()) {
         case CellUse:
@@ -13661,7 +13661,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(exit, continuation);
         if (!structuresChecked)
-            speculate(BadCache, noValue(), nullptr, m_out.booleanTrue);
+            speculate(data.exitKind, noValue(), nullptr, m_out.booleanTrue);
         m_out.unreachable();
 
         m_out.appendTo(continuation, lastNext);
@@ -13775,7 +13775,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(exit, continuation);
         if (!structuresChecked)
-            speculate(BadCache, noValue(), nullptr, m_out.booleanTrue);
+            speculate(data.exitKind, noValue(), nullptr, m_out.booleanTrue);
         m_out.unreachable();
 
         m_out.appendTo(continuation, lastNext);
@@ -16652,6 +16652,9 @@ IGNORE_CLANG_WARNINGS_END
                 exceptionCheckWithArenaExit(nullptr);
             else
                 operationExceptionCheck<void>(nullptr);
+        } else if (threadsEnabled()) {
+            DFG_ASSERT(m_graph, node, !needsArena);
+            vmCall(Void, operationFFICallWithThreads, m_vmValue, weakPointer(ffiFunction), slots);
         } else if (needsArena) {
             callPreflight();
             m_out.storePtr(m_callFrame, m_out.absolute(&vm().topCallFrame));
@@ -16728,7 +16731,7 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileCallFFI()
     {
-        bool directCall = Options::useFFIDirectCall();
+        bool directCall = Options::useFFIDirectCall() && !threadsEnabled();
 #if OS(WINDOWS)
         directCall = false;
 #elif CPU(ARM64) && OS(DARWIN)
@@ -21909,9 +21912,9 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(callCase, matchedCase);
         if (m_graph.usesThreads()) {
-            emitSharedCode(Void, { globalObject, length, start }, operationCase, { 2, /* writes */ false, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
-                auto slowCases = SharedBuiltins::checkCanRecordMatch(jit, r.runningVM, r[0], r[3]);
-                slowCases.append(SharedBuiltins::branchIfSearchMayTakeLong(jit, r.runningVM, r[1], r[2], r[3], r[4]));
+            emitSharedCode(Void, { globalObject, regExp, length, start }, operationCase, { 2, /* writes */ false, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
+                auto slowCases = SharedBuiltins::checkCanRecordMatch(jit, r.runningVM, r[0], r[4]);
+                slowCases.append(SharedBuiltins::branchIfSearchMayTakeLong(jit, r.runningVM, r[1], r[2], r[3], r[4], r[5]));
                 return slowCases;
             } });
         }

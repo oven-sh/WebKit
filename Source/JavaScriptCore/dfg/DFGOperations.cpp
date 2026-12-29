@@ -445,11 +445,6 @@ JSC_DEFINE_JIT_OPERATION(operationCreateThis, JSCell*, (JSGlobalObject* globalOb
         OPERATION_RETURN(scope, result);
     }
 
-    if (threadsEnabled()) [[unlikely]] {
-        if (Structure* structure = constructor->type() == JSFunctionType ? uncheckedDowncast<JSFunction>(constructor)->tryGetAllocationStructureOfBuiltin(vm, inlineCapacity) : nullptr)
-            OPERATION_RETURN(scope, constructEmptyObject(vm, structure));
-    }
-
     JSValue proto = constructor->get(globalObject, Identifiers::prototypeAtom());
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     if (proto.isObject())
@@ -1561,6 +1556,7 @@ static ALWAYS_INLINE JSValue arrayUnshiftSingleImpl(JSGlobalObject* globalObject
 
 JSC_DEFINE_JIT_OPERATION(operationArrayUnshift, EncodedJSValue, (JSGlobalObject* globalObject, JSArray* array, EncodedJSValue encodedValue))
 {
+    RELEASE_ASSERT(!threadsEnabled());
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -1570,6 +1566,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayUnshift, EncodedJSValue, (JSGlobalObject*
 
 JSC_DEFINE_JIT_OPERATION(operationArrayUnshiftDouble, EncodedJSValue, (JSGlobalObject* globalObject, JSArray* array, double value))
 {
+    RELEASE_ASSERT(!threadsEnabled());
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);

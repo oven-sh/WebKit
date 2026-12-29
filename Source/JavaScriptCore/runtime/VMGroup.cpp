@@ -1660,7 +1660,7 @@ uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& pro
         }
         if (vm.groupMember()->thread)
             ThreadCarrier::of(vm).yieldInNativeCode();
-        BlockingScope blocking;
+        BlockingScopeInOperation blocking;
         sleep(100_us);
     }
     if (!(property & lazyTag))
@@ -1722,7 +1722,7 @@ void BlockingScope::interrupt(const ScopedLambda<void()>& function)
     VMGroupMember& member = *vm->groupMember();
     CurrentThreadState* threadState = member.m_threadState;
     uint8_t stopped = member.m_state.load() & VMGroup::stoppedForAnyChange;
-    leave(*vm);
+    resume(*vm);
     function();
     if (!threadState)
         return vm->group()->releaseAccess(*vm);
@@ -1739,11 +1739,46 @@ VM* BlockingScope::enter()
     return vm;
 }
 
+void BlockingScope::didCall(VM& vm)
+{
+    if (!vm.group()->endsScriptAfterCalls()) [[likely]]
+        return;
+    if (!vm.isThreadVM() || !vm.group()->isRunning(vm) || !vm.topCallFrame)
+        return;
+    // It replaces whatever a callback has thrown.
+    std::ignore = vm.exception();
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    vm.notifyNeedTermination();
+    vm.throwTerminationExceptionIfNeeded();
+    (void)scope.exception();
+    // In case the caller clears it.
+    vm.notifyNeedTermination();
+}
+
+void BlockingScope::runCall(const ScopedLambda<void()>& function)
+{
+    run(WhileBlocked::ChangeAnything, function);
+    if (VM* vm = vmThatCanBlock())
+        didCall(*vm);
+}
+
 void BlockingScope::leave(VM& vm)
+{
+    resume(vm);
+    didCall(vm);
+}
+
+void BlockingScope::resume(VM& vm)
 {
     vm.group()->willRun(*vm.groupMember());
     vm.group()->didBlock(vm);
     vm.didSynchronizeWithOtherThreads();
+}
+
+COLD void VMGroup::endScriptAfterCalls()
+{
+    scheduler().pool().terminateThreadsForGood();
+    m_endsScriptAfterCalls.store(true);
 }
 
 bool VMGroup::isRunning(const VM& vm) const

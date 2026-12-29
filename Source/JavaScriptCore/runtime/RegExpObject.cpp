@@ -21,6 +21,7 @@
 #include "config.h"
 #include "RegExpObject.h"
 
+#include "CellWatch.h"
 #include "OwnLastIndices.h"
 #include "RegExpObjectInlines.h"
 #include "StampClock.h"
@@ -298,7 +299,8 @@ NEVER_INLINE bool StripedLastIndices::tryStore(VM& vm, RegExpObject& object, JSV
         return false;
     if (unsigned index = vm.groupMember()->index(); index < property->stripes.size() && value.isNumber()) [[likely]] {
         Stripe& stripe = property->stripes[index];
-        if (!(++stripe.numberOfStores % 4096) && property->tryRetire(stripe, value)) [[unlikely]]
+        // A reader does not order the word behind the bit.
+        if (!hasWeakMemoryOrder && !(++stripe.numberOfStores % 4096) && property->tryRetire(stripe, value)) [[unlikely]]
             return true;
         const uint64_t now = StampClock::take(property->clock);
         stripe.stamp.store(Stripe::isBeingWritten, std::memory_order_relaxed);
@@ -338,7 +340,7 @@ void StripedLastIndices::settle()
 
 bool RegExpObject::mustStopOthersToFixLastIndex(VM& vm) const
 {
-    return lastIndexIsStoredWithoutLock(vm, *this) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
+    return lastIndexIsWritable() && lastIndexIsStoredWithoutLock(vm, *this) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
 }
 
 bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)
@@ -400,6 +402,7 @@ JSValue RegExpObject::lastIndexOfCurrentThread() const
 void RegExpObject::setLastIndexIsNotWritableWithThreads()
 {
     CellLocker threadLocker { this };
+    CellWatch::note(CellWatch::Change::Redefinition, this, Identifiers::lastIndexAtom());
     if (isSharedByThreads())
         m_lastIndex.set(vm(), this, lastIndexOfCurrentThread());
     publicationFence();
@@ -518,7 +521,7 @@ JSValue RegExpObject::exec(JSGlobalObject* globalObject, JSString* string)
 // Shared implementation used by test and exec.
 MatchResult RegExpObject::match(JSGlobalObject* globalObject, JSString* string)
 {
-    return matchInline(globalObject, string);
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(matchInline, globalObject, string);
 }
 
 JSValue RegExpObject::matchGlobal(JSGlobalObject* globalObject, JSString* string)

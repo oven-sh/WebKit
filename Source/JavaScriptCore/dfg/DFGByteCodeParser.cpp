@@ -3289,6 +3289,9 @@ static bool intrinsicOnElementsStaysCallWithThreads(Graph& graph, Intrinsic intr
     switch (intrinsic) {
     case ArrayPushIntrinsic:
         return graph.usesThreads() && argumentCountIncludingThis != 2;
+    case ArrayShiftIntrinsic:
+    case ArraySortIntrinsic:
+        return !graph.usesThreads();
     case ArrayConcatIntrinsic:
     case ArrayJoinIntrinsic:
     case ArraySpliceIntrinsic:
@@ -5291,8 +5294,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             unsigned kindFieldIndex = isMapIterator ? static_cast<unsigned>(JSMapIterator::Field::Kind) : static_cast<unsigned>(JSSetIterator::Field::Kind);
 
             // Pass true so endSpecialCase skips emitArgumentPhantoms; we emit our own
-            // intra-continuation-block Phantoms below.
-            insertChecks(true);
+            // intra-continuation-block Phantoms below. With threads it stays in one block.
+            insertChecks(!m_graph.usesThreads());
 
             VirtualRegister iteratorOperand = virtualRegisterForArgumentIncludingThis(0, registerOffset);
 
@@ -11292,14 +11295,6 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 if (!m_graph.watchGlobalProperty(globalObject, identifierNumber))
                     addToGraph(ForceOSRExit);
 
-#if USE(BUN_JSC_ADDITIONS)
-                if (threadsEnabled() && uid == Identifiers::asyncContextPrivateName().impl()) [[unlikely]] {
-                    addToGraph(Phantom, get(bytecode.m_scope));
-                    set(bytecode.m_dst, addToGraph(GetAsyncContextOfThread, weakJSConstant(globalObject->m_asyncContextData.get())));
-                    break;
-                }
-#endif
-
                 SpeculatedType prediction = getPrediction();
 
                 CacheableIdentifier identifier = CacheableIdentifier::createFromIdentifierOwnedByCodeBlock(m_inlineStackTop->m_profiledBlock, uid);
@@ -14743,6 +14738,9 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         else if (comparatorNode->isFunctionAllocation())
             comparatorExecutable = comparatorNode->castOperand<FunctionExecutable*>();
     }
+    // An intrinsic would take the call of sort() for its own bytecode, and exit behind that.
+    if (m_graph.usesThreads() && comparatorFunction && (comparatorFunction->isHostFunction() || comparatorFunction->intrinsic() != NoIntrinsic))
+        comparatorFunction = nullptr;
     bool tryInlineComparator = comparatorFunction || comparatorExecutable;
 
     JSGlobalObject* globalObject = m_graph.globalObjectFor(currentNodeOrigin().semantic);
@@ -15013,6 +15011,11 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         m_currentBlock = innerCmpBlock;
         clearCaches();
         emitExitOK();
+        // One comparison can take long.
+        if (m_graph.usesThreads()) [[unlikely]] {
+            handleCheckTraps();
+            emitExitOK();
+        }
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* j = get(tmpJ);
         Node* pivot = get(tmpPivot);
@@ -15088,7 +15091,6 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         m_currentBlock = innerShift;
         clearCaches();
         emitExitOK();
-        m_currentBlock->last()->mergeFlags(NodeEndsOneOfFewTurns);
         keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
         Node* j = get(tmpJ);
         Node* current = addToGraph(GetCellButterflySlot, OpInfo(arrayMode.asWord()), get(tmpScratch), j);

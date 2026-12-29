@@ -70,6 +70,7 @@
 #include "BooleanObjectInlines.h"
 #include "BooleanPrototypeInlines.h"
 #include "BuiltinNames.h"
+#include "CellWatch.h"
 #include "ChainedWatchpoint.h"
 #include "ClonedArguments.h"
 #include "CodeBlock.h"
@@ -2079,9 +2080,6 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::arrayIteratorNextUnderLock)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 1, "next"_s, arrayIteratorPrivateFuncNextUnderLock, ImplementationVisibility::Private));
     });
-    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::advanceArrayIteratorBehindGetter)].initLater([](const Initializer<JSCell>& init) {
-        init.set(JSFunction::create(init.vm, init.owner, 2, "next"_s, arrayIteratorPrivateFuncAdvanceBehindGetter, ImplementationVisibility::Private));
-    });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::tryAdvanceArrayIterator)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 3, "tryAdvanceArrayIterator"_s, arrayIteratorPrivateFuncTryAdvance, ImplementationVisibility::Private));
     });
@@ -2649,6 +2647,7 @@ bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalO
         }
 
         if (threadsEnabled() && becomesReadOnly) [[unlikely]] {
+            CellWatch::note(CellWatch::Change::Redefinition, thisObject, propertyName);
             // Others read the value and the attributes under the lock of the table, so both change under it.
             EngineLocker watchpointsLocker { EngineLock::Watchpoints };
             SymbolTable* symbolTable = thisObject->symbolTable();

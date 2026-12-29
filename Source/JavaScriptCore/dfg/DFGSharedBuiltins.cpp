@@ -352,16 +352,6 @@ void loadWeakRandom(CCallHelpers& jit, RunningVM vm, JSGlobalObject* realm, GPRR
     done.link(&jit);
 }
 
-// JSGlobalObject::asyncContextData().
-static JumpList loadAsyncContext(CCallHelpers& jit, RunningVM vm, GPRReg contextOfRealm, GPRReg result, GPRReg scratch)
-{
-    jit.move(contextOfRealm, result);
-    Jump isRoot = loadRealmState(jit, vm, scratch);
-    jit.loadPtr(Address(scratch, OBJECT_OFFSETOF(ThreadRealmState, asyncContextData)), result);
-    isRoot.link(&jit);
-    return { };
-}
-
 // The tables of Map and Set differ only in their entries.
 using Table = JSMap::Helper;
 
@@ -711,7 +701,7 @@ JumpList replaceByCopyOfThread(CCallHelpers& jit, RunningVM vm, GPRReg regExp, G
 }
 
 // searchMayTakeLong(), which does the counting.
-JumpList branchIfSearchMayTakeLong(CCallHelpers& jit, RunningVM vm, GPRReg length, GPRReg start, GPRReg member, GPRReg scratch)
+JumpList branchIfSearchMayTakeLong(CCallHelpers& jit, RunningVM vm, GPRReg regExp, GPRReg length, GPRReg start, GPRReg member, GPRReg scratch)
 {
     jit.sub32(length, start, scratch);
     Jump isShort = jit.branch32(CCallHelpers::Below, scratch, TrustedImm32(RegExp::minLengthOfLongSearch));
@@ -719,7 +709,11 @@ JumpList branchIfSearchMayTakeLong(CCallHelpers& jit, RunningVM vm, GPRReg lengt
     loadGroupMember(jit, vm, member);
     static_assert(hasOneBitSet(RegExp::minLengthOfLongSearch));
     jit.urshift32(start, TrustedImm32(std::countr_zero(RegExp::minLengthOfLongSearch)), scratch);
-    mayTakeLong.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(member, OBJECT_OFFSETOF(VMGroupMember, regionOfLastSearch))));
+    Address lastRegion(member, OBJECT_OFFSETOF(VMGroupMember, regionOfLastSearch));
+    Jump isSameRegion = jit.branch32(CCallHelpers::Equal, scratch, lastRegion);
+    mayTakeLong.append(jit.branch32(CCallHelpers::GreaterThan, scratch, lastRegion));
+    mayTakeLong.append(jit.branchTest16(CCallHelpers::Zero, Address(regExp, RegExp::offsetOfFlags()), TrustedImm32(std::to_underlying(Yarr::Flags::Sticky))));
+    isSameRegion.link(&jit);
     mayTakeLong.append(jit.branchTest32(CCallHelpers::NonZero, Address(member, OBJECT_OFFSETOF(VMGroupMember, longSearchesLeftInRegion))));
     isShort.link(&jit);
     return mayTakeLong;
@@ -1064,8 +1058,6 @@ Form formOf(Graph& graph, Node* node)
         FORM(3, true, return beginHold(jit, r.runningVM, r[1], { r[0], r[2], r[3], r[4] }));
     case EndHold:
         FORM(2, true, return endHold(jit, r.runningVM, r[1], { r[0], r[2], r[3] }));
-    case GetAsyncContextOfThread:
-        FORM(1, false, return loadAsyncContext(jit, r.runningVM, r[1], r[0], r[2]));
     case GetThreadLocal:
         FORM(1, false, return loadThreadLocal(jit, r.runningVM, r[1], r[0], r[2]));
     case PutThreadLocal:
@@ -1088,7 +1080,7 @@ Form formOf(Graph& graph, Node* node)
 
 bool hasSlowCases(Node* node)
 {
-    return node->op() != MapIterationEntry && node->op() != MapIterationEntryKey && node->op() != MapIterationEntryValue && node->op() != ReleaseGenerator && node->op() != GetAsyncContextOfThread;
+    return node->op() != MapIterationEntry && node->op() != MapIterationEntryKey && node->op() != MapIterationEntryValue && node->op() != ReleaseGenerator;
 }
 
 } // namespace SharedBuiltins

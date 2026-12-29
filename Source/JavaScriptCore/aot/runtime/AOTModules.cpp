@@ -39,6 +39,7 @@
 #include "AbstractSlotVisitorInlines.h"
 #include "AsyncContextSwapScope.h"
 #include "CellLockValidation.h"
+#include "CellWatch.h"
 #include "DeferGCInlines.h"
 #include "DeferTermination.h"
 #include "DeferredWorkTimer.h"
@@ -13961,6 +13962,7 @@ void ModuleNamespace::getOwnPropertyNames(JSObject* object, JSGlobalObject* glob
     if (JSObject* mock = thisObject->activeMock()) [[unlikely]] {
         if (!canAskMock(globalObject, scope)) [[unlikely]]
             return;
+        CellWatch::extend(thisObject, mock);
         PropertyNameArrayBuilder namesOfMock(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
         mock->methodTable()->getOwnPropertyNames(mock, globalObject, namesOfMock, DontEnumPropertiesMode::Exclude);
         RETURN_IF_EXCEPTION(scope, void());

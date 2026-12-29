@@ -1369,13 +1369,18 @@ COLD bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own, bool oth
     return entries && !m_scheduler.deferredErrors().isAny() && entries == look();
 }
 
-COLD void ThreadCarrierPool::shutDown()
+COLD void ThreadCarrierPool::terminateThreadsForGood()
 {
     {
         Locker locker { m_lock };
         m_isShuttingDown = true;
     }
     terminateThreads();
+}
+
+COLD void ThreadCarrierPool::shutDown()
+{
+    terminateThreadsForGood();
     if (!m_monitor)
         return;
     m_root.failUnstarted();

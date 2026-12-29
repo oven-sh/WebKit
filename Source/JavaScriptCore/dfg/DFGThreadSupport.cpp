@@ -612,7 +612,6 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(DateSetTime, Refused) // Not made.
     ENTRY(BeginHold, HasForm)
     ENTRY(EndHold, HasForm)
-    ENTRY(GetAsyncContextOfThread, HasForm)
     ENTRY(GetThreadLocal, HasForm)
     ENTRY(PutThreadLocal, HasForm)
 
@@ -620,7 +619,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(GetWebAssemblyInstanceExports, Safe)
     ENTRY(CallWasm, Refused) // Not made.
     ENTRY(TailCallInlinedCallerWasm, Refused) // Not made.
-    ENTRY(CallFFI, Refused) // Not made.
+    ENTRY(CallFFI, HasForm)
     ENTRY(CallCustomAccessorGetter, Generic)
     ENTRY(CallCustomAccessorSetter, Generic)
     ENTRY(CallDOMGetter, Generic)

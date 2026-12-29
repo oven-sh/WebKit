@@ -64,6 +64,8 @@ public:
     JS_EXPORT_PRIVATE static bool holdsExclusively(Word&);
     // Null unless the last lock that the thread has taken, of those that it holds, is a cell's.
     static JSCell* innermostCell();
+    // Steps through the cells of the thread's CellLockers, from position zero until it gives null.
+    static JSCell* nextExclusiveCell(size_t& position);
 
     // Returns what resume() takes, or zero if nothing was held.
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static unsigned suspend();

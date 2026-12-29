@@ -1781,6 +1781,7 @@ private:
     friend class FFI::CallbackEntryScope;
     friend class JSArrayBufferView;
 #endif
+    friend class BlockingScope;
     friend class ThreadCarrier;
     friend class VMTraps;
     friend class VMEntryScope;

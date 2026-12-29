@@ -2028,7 +2028,7 @@ JSC_DEFINE_JIT_OPERATION(operationPutByValStrictGeneric, void, (JSGlobalObject* 
     JSValue subscript = JSValue::decode(encodedSubscript);
     JSValue value = JSValue::decode(encodedValue);
 
-    putByVal(globalObject, baseValue, subscript, value, nullptr, ECMAMode::strict());
+    JSC_CALL_WITH_COPY_FOR_THREADS(putByVal, globalObject, baseValue, subscript, value, nullptr, ECMAMode::strict());
 
     LOG_IC((ICEvent::OperationPutByValStrictGeneric, baseValue.classInfoOrNull()));
 
@@ -4861,9 +4861,7 @@ JSC_DEFINE_JIT_OPERATION(operationResolveRopeString, JSString*, (JSGlobalObject*
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    callWithCopyForThreads([](JSGlobalObject* globalObject, JSRopeString* string) ALWAYS_INLINE_LAMBDA {
-        string->resolveRope(globalObject);
-    }, globalObject, string);
+    string->resolveRope(globalObject);
     OPERATION_RETURN(scope, string);
 }
 
@@ -5238,7 +5236,7 @@ JSC_DEFINE_JIT_OPERATION(operationValueAdd, EncodedJSValue, (JSGlobalObject* glo
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
-    OPERATION_RETURN(scope, JSValue::encode(jsAdd(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))));
+    OPERATION_RETURN(scope, JSValue::encode(JSC_CALL_WITH_COPY_FOR_THREADS(jsAdd, globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationValueAddProfiled, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2, BinaryArithProfile* arithProfile))

@@ -27,6 +27,7 @@
 #include "ProxyObject.h"
 
 #include "BuiltinNames.h"
+#include "CellWatch.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "JSGlobalProxy.h"
@@ -738,6 +739,21 @@ bool ProxyObject::finishGetOwnProperty(JSGlobalObject* globalObject, JSObject* s
         trapResultAsDescriptor, isTargetPropertyDescriptorDefined, targetPropertyDescriptor, throwException);
     RETURN_IF_EXCEPTION(scope, false);
     if (!valid) {
+        // Object.freeze() has asked, and another thread may have made the answer wrong. It gets the target's attributes,
+        // by which a proxy in front of this one is checked too. No value or function of the target gets past the trap.
+        bool mayHaveChanged = trapResultAsDescriptor.configurable() || (trapResultAsDescriptor.isDataDescriptor() && trapResultAsDescriptor.writable());
+        if (threadsEnabled() && mayHaveChanged) {
+            if (!isTargetPropertyDescriptorDefined && CellWatch::explainsAbsence(vm, propertyName))
+                return false;
+            if (isTargetPropertyDescriptorDefined && CellWatch::hasSeenChange(vm, propertyName)) {
+                unsigned attributes = targetPropertyDescriptor.attributes() & (PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
+                if (targetPropertyDescriptor.isAccessorDescriptor())
+                    slot.setGetterSlot(slotBase, (attributes | PropertyAttribute::Accessor) & ~PropertyAttribute::ReadOnly, trapResultAsDescriptor.slowGetterSetter(globalObject));
+                else
+                    slot.setValue(slotBase, attributes, trapResultAsDescriptor.value() ? trapResultAsDescriptor.value() : jsUndefined());
+                return true;
+            }
+        }
         throwTypeError(globalObject, scope, "Result from 'getOwnPropertyDescriptor' fails the IsCompatiblePropertyDescriptor test"_s);
         return false;
     }
@@ -1423,6 +1439,9 @@ bool ProxyObject::performDefineOwnProperty(JSGlobalObject* globalObject, Propert
     if (!settingConfigurableToFalse && !isClosedOrHasFixedProperties(target))
         return true;
 
+    if (threadsEnabled() && descriptor.sealsOrFreezes()) [[unlikely]]
+        CellWatch::ignoreChangesOf(vm, propertyName);
+
     PropertyDescriptor targetDescriptor;
     bool isTargetDescriptorDefined = target->getOwnPropertyDescriptor(globalObject, propertyName, targetDescriptor);
     RETURN_IF_EXCEPTION(scope, false);
@@ -1602,7 +1621,10 @@ void ProxyObject::performGetOwnPropertyNames(JSGlobalObject* globalObject, Prope
             }
         }
 
-        if (uncheckedResultKeys.size()) {
+        // Object.freeze() and Object.seal() skip a key that another thread has deleted.
+        for (auto& key : uncheckedResultKeys) {
+            if (threadsEnabled() && CellWatch::explainsAbsence(vm, &*key))
+                continue;
             throwTypeError(globalObject, scope, "Proxy handler's 'ownKeys' method returned a key that was not present in its non-extensible target"_s);
             return;
         }
@@ -1614,6 +1636,7 @@ void ProxyObject::performGetOwnEnumerablePropertyNames(JSGlobalObject* globalObj
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    AllPropertiesLocker threadLocker { targetToLock(this) };
     PropertyNameArrayBuilder unfilteredNames(vm, propertyNames.propertyNameMode(), propertyNames.privateSymbolMode());
     performGetOwnPropertyNames(globalObject, unfilteredNames);
     RETURN_IF_EXCEPTION(scope, void());

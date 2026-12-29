@@ -303,7 +303,8 @@ inline bool ProxyObject::forwardsOwnPropertyDefinitionToTarget()
 
 JSObject* objectBehindProxies(JSObject*);
 
-// For a locker around several internal methods of an object. They are then one step on a proxy too, unless it has a trap for them.
+// For a locker around several internal methods of an object. Other threads still get in between them wherever that lock is let go:
+// for a trap or other JavaScript, a stop or a back-off.
 ALWAYS_INLINE JSObject* targetToLock(JSObject* object)
 {
     if (threadsEnabled() && object->isProxy()) [[unlikely]]
@@ -316,7 +317,9 @@ class AllPropertiesLocker : public ThreadLocker {
 public:
     ALWAYS_INLINE explicit AllPropertiesLocker(const JSCell* cell)
     {
-        if (threadsEnabled() && cell) [[unlikely]] {
+        if (threadsEnabled()) [[unlikely]] {
+            if (!cell)
+                return;
             if (TypeInfo::hasStaticPropertyTable(cell->inlineTypeFlags()) && hasPropertyToCreate(asObject(const_cast<JSCell*>(cell))))
                 lockCellWith<ThreadLocks::lockCellUnlessHeld>(cell);
             else
@@ -325,7 +328,7 @@ public:
     }
 
 private:
-    static bool hasPropertyToCreate(JSObject*);
+    JSC_THREADS_CALL static bool hasPropertyToCreate(JSObject*);
 };
 
 } // namespace JSC

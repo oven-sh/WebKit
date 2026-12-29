@@ -906,15 +906,18 @@ const WTF::BitSet<256>* RegExp::firstCharacterBitmap(FirstCharacterFilterPositio
 }
 
 // Letting the others collect costs as much as a short search, so where matches are dense only some searches do.
-static bool searchMayTakeLong(VM& vm, StringView s, unsigned startOffset)
+static bool searchMayTakeLong(VM& vm, const RegExp& regExp, StringView s, unsigned startOffset)
 {
     if (s.length() - startOffset < RegExp::minLengthOfLongSearch)
         return false;
     constexpr unsigned maxSearchesPerRegion = 32;
     VMGroupMember& member = *vm.groupMember();
     unsigned region = startOffset / RegExp::minLengthOfLongSearch;
-    if (std::exchange(member.regionOfLastSearch, region) != region || !startOffset)
+    // Sticky searches that jump about in a subject are dense too.
+    if (int32_t step = region - member.regionOfLastSearch; step > 0 || (step && !regExp.sticky()) || !startOffset) {
+        member.regionOfLastSearch = region;
         member.longSearchesLeftInRegion = maxSearchesPerRegion;
+    }
     if (!member.longSearchesLeftInRegion)
         return false;
     --member.longSearchesLeftInRegion;
@@ -940,7 +943,7 @@ int RegExp::match(JSGlobalObject* globalObject, StringView s, unsigned startOffs
 {
     VM& vm = globalObject->vm();
     RegExp* regExp = forCurrentThread();
-    if (threadsEnabled() && searchMayTakeLong(vm, s, startOffset)) [[unlikely]]
+    if (threadsEnabled() && searchMayTakeLong(vm, *this, s, startOffset)) [[unlikely]]
         return regExp->matchWhileOthersCollect(globalObject, vm, s, startOffset, ovector);
     return regExp->matchInline(globalObject, vm, s, startOffset, ovector);
 }
@@ -1067,7 +1070,7 @@ MatchResult RegExp::match(JSGlobalObject* globalObject, StringView s, unsigned s
 {
     VM& vm = globalObject->vm();
     RegExp* regExp = forCurrentThread();
-    if (threadsEnabled() && searchMayTakeLong(vm, s, startOffset)) [[unlikely]]
+    if (threadsEnabled() && searchMayTakeLong(vm, *this, s, startOffset)) [[unlikely]]
         return regExp->matchWhileOthersCollect(globalObject, vm, s, startOffset);
     return regExp->matchInline(globalObject, vm, s, startOffset);
 }
