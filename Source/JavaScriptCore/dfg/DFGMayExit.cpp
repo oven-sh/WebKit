@@ -89,6 +89,7 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case BeginWrite:
     case EndWrite:
     case PublicationFence:
+    case ReleaseHolds:
     case BeginStrip:
     case StripGoesOn:
     case SuperSamplerBegin:

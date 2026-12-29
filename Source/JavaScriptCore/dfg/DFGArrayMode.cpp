@@ -250,6 +250,9 @@ ArrayMode ArrayMode::refine(
         return ArrayMode(Array::ForceExit, action());
     }
     
+    if (graph.usesThreads() && graph.m_sharedHeap.readsThatMayBeRepeated.contains(node)) [[unlikely]]
+        return *this;
+
     if (!isInt32Speculation(index) && !mayBeLargeTypedArray()) {
         // A flow-insensitive local initialized to null or undefined is predicted Int32|Other even
         // when only Int32 indices reach the access; the Int32 index check exits with BadType otherwise.

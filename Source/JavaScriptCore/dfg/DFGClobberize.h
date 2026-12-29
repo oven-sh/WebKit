@@ -36,6 +36,7 @@
 #include "DOMJITCallDOMGetterSnippet.h"
 #include "DOMJITSignature.h"
 #include "InlineCallFrame.h"
+#include "JSArrayIterator.h"
 #include "JSCellButterfly.h"
 
 namespace JSC::DFG {
@@ -635,6 +636,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case BeginWrite:
     case EndWrite:
     case PublicationFence:
+    case ReleaseHolds:
     case BeginStrip:
     case StripGoesOn:
     case LoopHint:
@@ -781,6 +783,12 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         auto access = SharedElementAccess::of(node);
         if (access.doesAnything()) {
             clobberTop();
+            return;
+        }
+        if (access.kind == SharedElementAccess::Kind::Advance) {
+            AbstractHeap index(JSInternalFields, static_cast<unsigned>(JSArrayIterator::Field::Index));
+            read(index);
+            write(index);
             return;
         }
         read(JSCell_indexingType);
