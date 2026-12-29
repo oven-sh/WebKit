@@ -1918,7 +1918,6 @@ private:
         case FilterDeleteByStatus:
         case RetestStructure:
         case ExpectAccess:
-        case CheckReload:
         case FilterCheckPrivateBrandStatus:
         case FilterSetPrivateBrandStatus:
         case ClearCatchLocals:

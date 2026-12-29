@@ -35,7 +35,6 @@
 #include "DFGControlEquivalenceAnalysis.h"
 #include "DFGEdgeDominates.h"
 #include "DFGGraph.h"
-#include "DFGInsertionSet.h"
 #include "DFGMayExit.h"
 #include "DFGNaturalLoops.h"
 #include "DFGPhase.h"
@@ -51,9 +50,8 @@ class LICMPhase : public Phase {
 
     struct LoopData {
         ClobberSet writes;
-        // With threads. See SharedHeap::heapsObservedBy().
+        // With threads. What two nodes observe counts as written.
         ClobberSet observed;
-        ClobberSet observedTwice;
         ClobberSet arrayifyWrites;
         HashSet<Node*> arrayifiedCells;
         BasicBlock* preHeader { nullptr };
@@ -233,7 +231,6 @@ public:
             
             for (unsigned nodeIndex = 0; nodeIndex < block->size(); ++nodeIndex) {
                 Node*& nodeRef = block->at(nodeIndex);
-                m_nodeIndex = nodeIndex;
                 if (nodeRef->op() == ForceOSRExit)
                     break;
                 for (unsigned stackIndex = loopStack.size(); stackIndex--;) {
@@ -245,10 +242,6 @@ public:
 
                     changed |= attemptHoist(block, nodeRef, loopStack[stackIndex]);
                 }
-            }
-            if (m_reloads.execute(block)) [[unlikely]] {
-                for (Node* node : *block)
-                    node->owner = block;
             }
         }
 
@@ -304,7 +297,7 @@ private:
             LoopData& data = m_data[loop->index()];
             for (AbstractHeap heap : heaps) {
                 if (heap != JSCell_structureID && data.observed.overlaps(heap))
-                    data.observedTwice.add(heap);
+                    data.writes.add(heap);
             }
             for (AbstractHeap heap : heaps)
                 data.observed.add(heap);
@@ -493,13 +486,9 @@ private:
             return tryHoistChecks();
         }
         
-        bool needsReload = false;
-        if (m_graph.usesThreads() && node->op() != CheckStructure) [[unlikely]] {
-            needsReload = node->flags() & NodeIsReload || readsOverlap(m_graph, node, data.observedTwice);
-            if (needsReload ? !SharedHeap::mayCompareWithOlderValue(m_graph, node) : SharedHeap::needsRetest(m_graph, node, m_graph.numChildren(node) ? m_graph.child(node, 0) : Edge())) {
-                dataLogLnIf(verbose, "    Not hoisting ", node, " because another thread can change what it reads.");
-                return tryHoistChecks();
-            }
+        if (m_graph.usesThreads() && node->op() != CheckStructure && SharedHeap::needsRetest(m_graph, node, m_graph.numChildren(node) ? m_graph.child(node, 0) : Edge())) [[unlikely]] {
+            dataLogLnIf(verbose, "    Not hoisting ", node, " because another thread can change the header that it reads.");
+            return tryHoistChecks();
         }
 
         if (addsBlindSpeculation && !canSpeculateBlindly) {
@@ -533,8 +522,6 @@ private:
         
         dataLogLnIf(verbose, "    Hoisting ", node, " from ", *fromBlock, " to ", *data.preHeader);
 
-        if (needsReload) [[unlikely]]
-            SharedHeap::insertReload(m_graph, m_reloads, m_nodeIndex, originalOrigin, node, node);
         insertHoistedNode(node);
         updateAbstractState();
 
@@ -551,8 +538,6 @@ private:
     AtTailAbstractState m_state;
     AbstractInterpreter<AtTailAbstractState> m_interpreter;
     Vector<LoopData> m_data;
-    InsertionSet m_reloads { m_graph };
-    unsigned m_nodeIndex { 0 };
 };
 
 bool performLICM(Graph& graph)

@@ -860,8 +860,6 @@ VM::~VM()
     if (m_group) {
         if (!isThreadVM()) {
             m_group->scheduler().destroyThreads();
-            if (m_groupMember->retiredSlots)
-                m_group->plainStores().willDestroyAllVMs();
             m_group->destroyNoThreadsWatchpointSet();
         }
         m_group->beginDestruction();
@@ -2848,10 +2846,8 @@ void VM::removeLoopHintExecutionCounter(const JSInstruction* instruction)
 
 void VM::beginMarking()
 {
-    if (auto* slots = m_groupMember ? m_groupMember->retiredSlots.get() : nullptr) {
+    if (auto* slots = m_groupMember ? m_groupMember->retiredSlots.get() : nullptr)
         slots->releaseValues(*this);
-        m_group->plainStores().dropPassingClaimsIfMany();
-    }
     m_microtaskQueues.forEach([&](MicrotaskQueue* microtaskQueue) {
         microtaskQueue->beginMarking();
     });

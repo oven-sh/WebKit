@@ -30,7 +30,6 @@
 #include "ObjectConstructor.h"
 #include "ProxyObject.h"
 #include "RegExpGlobalDataInlines.h"
-#include "StableSlots.h"
 #include "ThreadCarrierInlines.h"
 #include "ThreadRestriction.h"
 #include "ThreadSynchronization.h"
@@ -632,8 +631,6 @@ public:
         }
         if (WriteBarrierBase<Unknown>* variable = globalVariableToWrite())
             return tryExchange(*variable, loaded, value);
-        if (PlainStores::ruleOut(m_vm, m_object, m_name))
-            return false;
         PutPropertySlot slot(m_object, shouldThrow);
         m_object->methodTable()->put(m_object, m_globalObject, m_name, value, slot);
         return true;

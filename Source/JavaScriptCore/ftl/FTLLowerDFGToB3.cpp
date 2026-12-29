@@ -1231,9 +1231,6 @@ private:
         case GetValidatedButterfly:
             compileGetValidatedButterfly();
             break;
-        case CheckReload:
-            speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(lowJSValue(m_node->child1()), lowJSValue(m_node->child2())));
-            break;
         case CheckButterfly:
             compileCheckButterfly();
             break;

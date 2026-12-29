@@ -696,11 +696,10 @@ private:
 
 class GlobalCSEPhase : public Phase {
 public:
-    GlobalCSEPhase(Graph& graph, bool leavesReloads)
+    GlobalCSEPhase(Graph& graph)
         : Phase(graph, "global common subexpression elimination"_s)
         , m_impureDataMap(graph.numBlocks())
         , m_insertionSet(graph)
-        , m_leavesReloads(leavesReloads)
     {
     }
     
@@ -723,7 +722,7 @@ public:
             m_impureData = &m_impureDataMap[m_block];
             for (unsigned nodeIndex = m_block->size(); nodeIndex--;)
                 addWrites(m_graph, m_block->at(nodeIndex), m_impureData->writes);
-            if (m_graph.usesThreads() && !m_leavesReloads) [[unlikely]] {
+            if (m_graph.usesThreads()) [[unlikely]] {
                 for (Node* node : *m_block) {
                     for (AbstractHeap heap : SharedHeap::heapsObservedBy(m_graph, node))
                         m_impureData->writes.add(heap);
@@ -759,7 +758,7 @@ public:
             
             dataLogLnIf(DFGCSEPhaseInternal::verbose, "Processing block ", *m_block, ":");
 
-            const bool forgetsOlderValues = m_graph.usesThreads() && !m_leavesReloads;
+            const bool forgetsOlderValues = m_graph.usesThreads();
             for (unsigned nodeIndex = 0; nodeIndex < m_block->size(); ++nodeIndex) {
                 m_nodeIndex = nodeIndex;
                 m_node = m_block->at(nodeIndex);
@@ -965,12 +964,6 @@ public:
         }
 
         if (value.isNode() && value.asNode() == m_node) {
-            if (m_leavesReloads && m_node->op() != GetValidatedButterfly) [[unlikely]] {
-                if (!match.isNode() || !SharedHeap::mayCompareWithOlderValue(m_graph, m_node))
-                    return;
-                SharedHeap::insertReload(m_graph, m_insertionSet, m_nodeIndex, m_node->origin, m_node, match.asNode());
-            }
-
             if (!match.isNode()) {
                 // We need to properly record the constant in order to use an existing one if applicable.
                 // This ensures that re-running GCSE will not find new optimizations.
@@ -1031,7 +1024,6 @@ public:
     ImpureBlockData* m_impureData;
     ClobberSet m_writesSoFar;
     InsertionSet m_insertionSet;
-    const bool m_leavesReloads;
     
     bool m_changed;
 };
@@ -1045,12 +1037,7 @@ bool performLocalCSE(Graph& graph)
 
 bool performGlobalCSE(Graph& graph)
 {
-    return runPhase<GlobalCSEPhase>(graph, false);
-}
-
-bool performGlobalCSEWithReloads(Graph& graph)
-{
-    return runPhase<GlobalCSEPhase>(graph, true);
+    return runPhase<GlobalCSEPhase>(graph);
 }
 
 } // namespace JSC::DFG

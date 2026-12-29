@@ -479,8 +479,6 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             RUN_PHASE(performValueRepReduction);
             RUN_PHASE(performStrengthReduction);
         }
-        if (usesThreads() && (Options::compareReloadsWithThreads() || Options::keepBoundsWithThreads())) [[unlikely]]
-            RUN_PHASE(performGlobalCSEWithReloads);
         if (changed) {
             // State-at-tail and state-at-head will be invalid if we did strength reduction since
             // it might increase live ranges.
