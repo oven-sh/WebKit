@@ -127,6 +127,7 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case ExtractFromTuple:
+    case SelectValue:
     case CompareBelow:
     case CompareBelowEq:
     case CompareEqPtr:

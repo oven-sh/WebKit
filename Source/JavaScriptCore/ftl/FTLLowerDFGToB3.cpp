@@ -1795,6 +1795,9 @@ private:
         case MapIteratorValue:
             compileMapIteratorValue();
             break;
+        case SelectValue:
+            setJSValue(m_out.select(m_out.equal(lowJSValue(m_node->child1()), m_out.constInt64(JSValue::ValueTrue)), lowJSValue(m_node->child2()), lowJSValue(m_node->child3())));
+            break;
         case ExtractValueFromWeakMapGet:
             compileExtractValueFromWeakMapGet();
             break;
