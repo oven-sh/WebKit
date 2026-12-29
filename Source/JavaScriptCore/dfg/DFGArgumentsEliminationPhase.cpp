@@ -502,6 +502,7 @@ private:
                 case FilterInByStatus:
                 case FilterDeleteByStatus:
                 case RetestStructure:
+                case ExpectAccess:
                 case FilterCheckPrivateBrandStatus:
                 case FilterSetPrivateBrandStatus:
                     break;
@@ -1490,6 +1491,7 @@ private:
                 case FilterInByStatus:
                 case FilterDeleteByStatus:
                 case RetestStructure:
+                case ExpectAccess:
                 case FilterCheckPrivateBrandStatus:
                 case FilterSetPrivateBrandStatus: {
                     if (!isEliminatedAllocation(node->child1().node()))

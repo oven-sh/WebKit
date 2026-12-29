@@ -7799,7 +7799,7 @@ void SpeculativeJIT::cageTypedArrayStorage(GPRReg baseReg, GPRReg storageReg)
         VM& vm = this->vm();
         if (!vm.primitiveGigacageEnabled().isStillValid())
             return;
-        m_graph.watchpoints().addLazily(vm.primitiveGigacageEnabled());
+        m_graph.watchpoints().addLazily(vm.primitiveGigacageEnabled(), NeedsPoint::No);
     }
     
     cage(Gigacage::Primitive, storageReg);

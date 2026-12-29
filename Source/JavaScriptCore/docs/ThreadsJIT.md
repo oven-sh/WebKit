@@ -150,7 +150,7 @@ Memory safety never rests on a structure being the current one. So a proof by `t
 
 With `threadsUseJIT()`, **a slot has one name and one kind for as long as its object lives** (`StableSlots.h`). The kinds are value, accessor, custom value and custom accessor. The interpreter and C++ keep their protocols, and add only this:
 
-- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones.
+- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
 - An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary, and with 1024 it is not flattened again.
 - The header of an array with named properties does not move, so its `shift()` moves the elements.
@@ -189,11 +189,21 @@ Every heap is shared unless `isShared()` lists it. That goes for each node that 
 So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsKeepProgramOrder` a load would only count as a store to its own heap.
 
 - **A bytecode that rests on a watchpoint has an invalidation point** behind its loads and in front of its effects, unless there has been no shared access since the last one. `DesiredWatchpoints::addLazily()` notes the bytecode, and the last phase
-  inserts the point. If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late to ask for a point.
+  inserts the point. If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
 - There are four exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor), `keepProofsOfElementsWithThreads`,
   `keepBoundsWithThreads` (an element can be read behind a shorter length) and `compareReloadsWithThreads`.
 
 `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
+
+### Validation
+
+`--validateSharedAccesses=1`, in a build with assertions, checks the final graph by `clobberize()` alone. Behind fixup, each node that reads something mutable gets an `ExpectAccess` in front, which stays whatever becomes of the node. In the end:
+
+- Each is answered by an access to that heap of that object, in its own bytecode or as the last shared access. For a constant object an invalidation point will do, but not in place of a test.
+- The last shared access in front of a `GetByOffset` or `PutByOffset` is a test of its object, and in front of an element it is the load of the length. A butterfly has been loaded or compared since.
+- A bytecode that rests on a watchpoint has a point with no shared access between that and its first effect.
+
+It takes `clobberize()` and the inside of a node on trust, tells no two indices apart, and takes any allocation for unescaped. Of the parser's folds it knows only those that were noted, and a few by their shape.
 
 ### Writes
 

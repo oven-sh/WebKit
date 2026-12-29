@@ -649,6 +649,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
+    case ExpectAccess:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
         write(SideState);

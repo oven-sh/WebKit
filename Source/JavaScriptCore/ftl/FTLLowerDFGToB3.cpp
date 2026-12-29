@@ -26808,7 +26808,7 @@ IGNORE_CLANG_WARNINGS_END
 
         if (kind == Gigacage::Primitive && !Gigacage::disablingPrimitiveGigacageIsForbidden()) {
             if (vm().primitiveGigacageEnabled().isStillValid())
-                m_graph.watchpoints().addLazily(vm().primitiveGigacageEnabled());
+                m_graph.watchpoints().addLazily(vm().primitiveGigacageEnabled(), NeedsPoint::No);
             else
                 return ptr;
         }

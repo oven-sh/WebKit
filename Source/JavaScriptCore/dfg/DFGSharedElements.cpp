@@ -598,6 +598,7 @@ private:
         case CheckVarargs:
         case CheckStructure:
         case RetestStructure:
+        case ExpectAccess:
         case CheckArray:
         case ArrayifyToStructure:
         case FilterGetByStatus:

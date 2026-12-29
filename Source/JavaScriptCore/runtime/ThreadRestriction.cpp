@@ -192,7 +192,9 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
 
     if (auto* proxy = dynamicDowncast<ProxyObject>(this))
         RELEASE_AND_RETURN(scope, vm.group()->runWithOtherThreadsStopped(vm, [&] { ThreadRestriction::restrictProxy(globalObject, proxy); }));
-    if (otherThreadsMayTakeForPristineArray(vm, this))
+    // Unlike a property, lastIndex cannot move away from optimized code that has tested the structure.
+    bool hasFixedSlot = type() == RegExpObjectType && threadsUseJIT() && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
+    if (hasFixedSlot || otherThreadsMayTakeForPristineArray(vm, this))
         RELEASE_AND_RETURN(scope, vm.group()->runWithOtherThreadsStopped(vm, [&] { restrictToCurrentThread(globalObject); }));
 
     // Before the lock, because it can run JavaScript.

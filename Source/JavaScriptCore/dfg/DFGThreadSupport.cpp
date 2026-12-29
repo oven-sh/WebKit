@@ -294,6 +294,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
 
     // Only with threads
     ENTRY(RetestStructure, HasForm)
+    ENTRY(ExpectAccess, HasForm)
     ENTRY(CheckReload, HasForm)
     ENTRY(BeginWrite, HasForm)
     ENTRY(EndWrite, HasForm)
