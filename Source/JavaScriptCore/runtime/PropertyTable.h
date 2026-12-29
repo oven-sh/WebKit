@@ -160,7 +160,7 @@ public:
     unsigned numberOfRetiredOffsets() const { return m_deletedOffsets ? m_deletedOffsets->numberOfRetired : 0; }
     void reuseOffsetsAfter(PropertyOffset);
     void stopReusingOffsets();
-    bool moveIfMeaningChanges(VM&, const KeyType&, unsigned attributes, PropertyOffset inlineCapacity);
+    bool moveIfKindChanges(VM&, const KeyType&, unsigned attributes, PropertyOffset inlineCapacity);
     
     PropertyOffset nextOffset(PropertyOffset inlineCapacity);
 
