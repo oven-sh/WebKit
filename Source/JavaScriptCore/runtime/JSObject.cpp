@@ -3830,7 +3830,7 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         {
             // While this waits for the lock, others may read the object and watch the value. Then nobody can before the store.
             std::optional<EngineLocker> watchpointsLocker;
-            if (structure->isWatchingReplacement(offset) || (!structure->haveTransitionWatchpointsFired() && !structure->transitionWatchpointSet().tryInvalidateWithoutLock()))
+            if (structure->isWatchingAnyReplacement(singleElementSpan(offset)) || (!structure->haveTransitionWatchpointsFired() && !structure->transitionWatchpointSet().tryInvalidateWithoutLock()))
                 watchpointsLocker.emplace(EngineLock::Watchpoints);
             structure->didReplaceProperty(offset);
             willTransition(vm, newStructure);
@@ -5493,6 +5493,20 @@ TransitionKind JSObject::suggestedArrayStorageTransition() const
 
 void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return putOwnDataPropertyBatchingWithThreads(vm, properties, values, size);
+    putOwnDataPropertyBatchingImpl<false>(vm, properties, values, size);
+}
+
+NEVER_INLINE void JSObject::putOwnDataPropertyBatchingWithThreads(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
+{
+    putOwnDataPropertyBatchingImpl<true>(vm, properties, values, size);
+}
+
+template<bool withThreads>
+ALWAYS_INLINE void JSObject::putOwnDataPropertyBatchingImpl(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
+{
+    assumeThreadsEnabledIs<withThreads>();
     CellLocker threadLocker { this };
 #if USE(BUN_JSC_ADDITIONS)
     // Bun: a copy has the limit of a keyed store, as before 328206@main gave it that of put_by_id: it is batched up to 128
@@ -5507,7 +5521,8 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 #endif
     unsigned i = 0;
     Structure* structure = this->structure();
-    bool replacesAny = false;
+    // With threads: they come first in a batch.
+    unsigned numberOfReplacements = 0;
     bool goesOnInNextBatch = false;
     bool canBatch = !(structure->isCompiledStructure() || structure->isDictionary() || (structure->transitionCountEstimate() + size) > maxTransitionLength || !structure->canPerformFastPropertyEnumerationCommon());
 #if ENABLE(AOT)
@@ -5516,7 +5531,7 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
         canBatch = false;
 #endif
     if (canBatch) {
-        Vector<PropertyOffset, 16> offsets(size, [&](size_t index) -> std::optional<PropertyOffset> {
+        auto addOrReplace = [&](size_t index) ALWAYS_INLINE_LAMBDA -> std::optional<PropertyOffset> {
             PropertyName propertyName(properties[index]);
 
             PropertyOffset offset;
@@ -5528,13 +5543,13 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
             unsigned currentAttributes;
             offset = structure->get(vm, propertyName, currentAttributes);
             if (offset != invalidOffset) {
-                if (threadsEnabled()) [[unlikely]] {
+                if constexpr (withThreads) {
                     // Nobody sees what has been added before the structure, so a value that comes after that has to wait.
                     if (structure != this->structure()) {
                         goesOnInNextBatch = true;
                         return std::nullopt;
                     }
-                    replacesAny = true;
+                    ++numberOfReplacements;
                 }
                 structure->didReplaceProperty(offset);
                 return offset;
@@ -5557,17 +5572,25 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 
             structure = newStructure;
             return offset;
-        }, NulloptBehavior::Abort);
+        };
+        Vector<PropertyOffset, 16> offsets;
+        offsets.reserveInitialCapacity(size);
+        for (unsigned index = 0; index < size; ++index) {
+            std::optional<PropertyOffset> offset = addOrReplace(index);
+            if (!offset)
+                break;
+            offsets.append(*offset);
+        }
 
         // Flush batching here. Note that it is possible that offsets.size() is not equal to size, if we stop batching due to transition-watchpoint-firing.
 
         Butterfly* newButterfly = this->butterfly();
         auto* oldStructure = this->structure();
         // While this waited for a lock, others could read the object and watch a value.
-        if (replacesAny && std::ranges::any_of(offsets, [&](PropertyOffset offset) { return oldStructure->isWatchingReplacement(offset); })) [[unlikely]] {
-            EngineLocker watchpointsLocker { EngineLock::Watchpoints };
-            for (PropertyOffset offset : offsets) {
-                if (oldStructure->isWatchingReplacement(offset))
+        if constexpr (withThreads) {
+            if (std::span replacements = offsets.span().first(numberOfReplacements); oldStructure->isWatchingAnyReplacement(replacements)) [[unlikely]] {
+                EngineLocker watchpointsLocker { EngineLock::Watchpoints };
+                for (PropertyOffset offset : replacements)
                     oldStructure->didReplaceProperty(offset);
             }
         }

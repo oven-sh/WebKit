@@ -124,10 +124,11 @@ bool tryKeepExitStubWithThreads(VM& vm, CodeBlock& codeBlock, OSRExitStubs& stub
     // An exit cannot fail, and hundreds of VMs could fill the pool with theirs.
     double pressure = ExecutableAllocator::memoryPressureMultiplier(0); // That is 1 again when nothing is left.
     bool hasAnEighthLeft = pressure > 1 && pressure <= 8;
-    // Only a debugger runs JavaScript before a ramp is over, if that throws for lack of memory.
-    bool isKept = !ExecutableAllocator::underMemoryPressure() || (isRepeated && hasAnEighthLeft) || vm.hasDebuggers();
+    bool isKept = !ExecutableAllocator::underMemoryPressure() || (isRepeated && hasAnEighthLeft);
     if (!isKept) {
+        // A ramp neither polls nor runs JavaScript. It throws only for lack of memory, which Debugger::exception() ignores.
         vm.groupMember()->rampOfLastExit = std::exchange(code, { }).executableMemory();
+        vm.traps().fireTrap(VMTraps::NeedSafepoint);
         // Baseline code is faster than compiling it again and again, and exits to a catch are not even counted.
         if (isRepeated && !codeBlock.isJettisoned())
             CodeToJettison::post(codeBlock, Profiler::JettisonDueToOSRExit, CountReoptimization);

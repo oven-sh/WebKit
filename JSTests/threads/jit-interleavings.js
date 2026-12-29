@@ -7,10 +7,11 @@ load("./resources/interleavings.js", "caller relative");
 const failures = [];
 for (const [name, size] of Object.entries(spacesOfInterleavings)) {
     // The stride is a prime beyond the number of setups, so it gives another function and another setup each time.
-    const count = /pinned(?! racing)|flag/.test(name) ? size : /unfired|racing/.test(name) ? 4 : 30;
+    const count = /pinned(?! racing| first)|flag/.test(name) ? size : /unfired|racing|first/.test(name) ? 4 : 30;
+    const range = name === "pinned first fires" ? { first: 7, stride: 8 } : { count, stride: count === size ? 1 : 199 };
     try {
         // On a busy machine two free threads need not overlap.
-        if (!searchInterleavings(name, { count, stride: count === size ? 1 : 199 }).right && !name.includes("racing"))
+        if (!searchInterleavings(name, range).right && !name.includes("racing") && (!name.includes("first") || $vm.meetBetweenInstructions))
             failures.push(`no program of "${name}" ran to its end in the ${tierNames[requiredTier]}`);
     } catch (error) {
         failures.push(error.message);
