@@ -252,7 +252,6 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
   For a shared write that is `SharedRead`, which lets all threads make such writes in sections.
 - **Handing over** costs nothing if the consumer only reads. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
   Unlike compiled code, it locks only to the end of a batch, if the pauses between batches have been long compared with a fence.
-  If that happens again at once, its new objects get no tag for 60 to 500 ms, and its others keep theirs (`reviewBirths()`).
 
 ### Polls and loops
 
