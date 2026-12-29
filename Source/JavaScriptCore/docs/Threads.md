@@ -921,6 +921,7 @@ that sleeps is woken to free its dead cells. An eden collection skips the roots 
 since the last collection, so no other thread may store a cell there, except in `actAsEachVM()`. Cells are never
 allocated in the heap of another thread, not even there: an allocation can run finalizers. So no view of an `Instance` is
 created there either: for a stopped `VM` that has none, `aotInstance()` is the home instance.
+Every pause stops the allocators of each heap that has allocated since the last collection. Those of a thread that does not run stay stopped through all pauses of the collection, and it resumes them itself when it runs again (`MarkedSpace::vmWillRun()`).
 
 The debugger and the sampling profiler see one thread. An attached debugger is not told of a script that another thread loads, or of a native function that another is the first to use. Without the JIT it does not pause in native functions. Heap snapshots and the control flow profiler see all. There is no type profiler.
 

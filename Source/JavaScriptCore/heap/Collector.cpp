@@ -1376,7 +1376,7 @@ NEVER_INLINE void Collector::resumeThePeriphery(GCConductor conn)
 #endif
     auto resume = [this, conn](Heap& heap) {
         assertIsConductor(conn);
-        heap.resumeThePeriphery();
+        heap.resumeThePeriphery(!m_group || m_group->isRunning(heap.vm()));
     };
     if (m_group)
         m_helpingThreads->forEachHeapInParallel(resume);

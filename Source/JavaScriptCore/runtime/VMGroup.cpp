@@ -365,6 +365,10 @@ void VMGroup::willRun(VMGroupMember& member)
     member.m_threadState = nullptr;
     member.m_hasRunSinceLastCollection = true;
     member.m_vm.heap.setHasAccessInGroup(true);
+    {
+        auto actAsVM = actAsStoppedVM(member.m_vm);
+        member.m_vm.heap.objectSpace().vmWillRun();
+    }
 }
 
 void VMGroup::whileStopped(VM& vm, uint8_t stopped, const ScopedLambda<void()>& function)
