@@ -491,7 +491,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
 - **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is changed in a [write](#writes), by a compare-and-swap.
   It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A `compareExchange()` that fails is such a read, unless it finds a string or a BigInt.
-  Everything else takes the lock, and that `compareExchange()` takes it exclusively: a slot of the butterfly, an element, a dictionary, a prototype, any object that is not plain, and all without `threadsUseJIT()`. A change under the lock ends with a fence.
+  Everything else takes the lock, and that `compareExchange()` takes it exclusively: a slot of the butterfly, an element, a dictionary, a prototype, any object that is not plain, and all without `threadsUseJIT()`. So do `wait()`, a read-only slot and a key that is not yet an atom.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.

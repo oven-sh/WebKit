@@ -27,10 +27,11 @@ right by default, and so that the places which do have to know can be found by a
   A thread that keeps colliding with others stays away for longer each time, up to 16 microseconds (`backOff()`).
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
-  No operation's read passes the thread's earlier stores: it has a fence in front of it, unless it is part of a swap or under a lock that every store takes. A compiled `load()` of a typed array has one too.
-  A `compareExchange()` that fails takes no lock only for such a slot and, with the JITs, for a slot in the cell of a plain object, and not if that holds a string or a BigInt. It locks for
-  any other slot, an element, `globalThis`, a function, and a compiled object whose slots move under the lock or that no code stores to as a shared one.
-  Compiled code uses such a slot in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
+  No read of a property by `Atomics` passes the thread's earlier stores: it has a fence in front of it, unless it is part of a swap or under a lock that every store takes. A compiled `load()` of a typed array has one too.
+  As the language allows, a `wait()` on a typed array that finds another value can pass an earlier plain store, and on ARM64 so can a `compareExchange()` that fails there. A later plain load can pass any change.
+  A `compareExchange()` that fails takes no lock only for a filled slot in the cell of a compiled object and, with the JITs, for a slot in the cell of a plain object, and not if that holds a string or a BigInt. It locks for
+  any other slot, an element, a dictionary, a prototype, `globalThis`, a function, and a compiled object whose slots move under the lock or that no code stores to as a shared one.
+  Compiled code uses a slot that needs no lock in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
   to a race. Otherwise a stub finds the slot in a table of the thread (`OwnershipWords::atomicFields`).
   They refuse a proxy. On a global object that has a `contextifiedObject()` they lock both, in that order, and use the property and the waiters
   of the second, or of its target if it is a proxy without a trap that they would call. The global object has a copy, which they update under those locks.
