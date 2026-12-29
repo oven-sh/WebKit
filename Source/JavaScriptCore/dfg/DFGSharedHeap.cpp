@@ -22,6 +22,7 @@
 #include "DFGNaturalLoops.h"
 #include "DFGPhase.h"
 #include "DFGSharedElements.h"
+#include "DFGThreadSupport.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
 #include "ProbeContext.h"
@@ -62,27 +63,8 @@ static bool readsHeader(Graph& graph, Node* node)
 
 static bool mayConcludeFromHeader(Graph& graph, Node* node)
 {
-    switch (node->op()) {
-    // These are common.
-    case MovHint:
-    case SetLocal:
-    case PutStack:
-    case Upsilon:
-    case Check:
-    case RetestStructure:
-    case GetByOffset:
-    case PutByOffset:
-    case PutStructure:
-    case Call:
-    case DirectCall:
-    case Construct:
-    case DirectConstruct:
-    case TailCallInlinedCaller:
-    case DirectTailCallInlinedCaller:
-        return false;
-    default:
-        return readsHeader(graph, node);
-    }
+    ASSERT(!concludesNothingFromHeader(node->op()) || node->op() == RetestStructure || clobbersHeap(graph, node) || !readsHeader(graph, node));
+    return !concludesNothingFromHeader(node->op()) && readsHeader(graph, node);
 }
 
 bool needsRetest(Graph& graph, Node* node, Edge edge)
@@ -1436,7 +1418,7 @@ bool performStripMining(Graph& graph)
 
 bool tryLowerSharedAccesses(Graph& graph)
 {
-    return runPhase<SharedHeap::LoweringPhase>(graph);
+    return runPhase<SharedHeap::LoweringPhase>(graph) && !isRefusedForThreads(graph);
 }
 
 } // namespace JSC::DFG

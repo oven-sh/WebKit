@@ -10,6 +10,7 @@
 #include "DFGAbstractHeap.h"
 #include "DFGEdge.h"
 #include "DFGNodeFlags.h"
+#include "DFGNodeType.h"
 #include "Opcode.h"
 #include "Options.h"
 #include "PropertyOffset.h"
@@ -52,6 +53,56 @@ struct State {
     // For validation: the object and structures of each retest that a point stands for.
     HashMap<Node*, std::pair<Node*, const RegisteredStructureSet*>> watchedRetests;
 };
+
+// Only the common ones are listed.
+constexpr bool concludesNothingFromHeader(NodeType op)
+{
+    switch (op) {
+    case AssertNotEmpty:
+    case Branch:
+    case Call:
+    case Check:
+    case CheckIsConstant:
+    case Construct:
+    case DirectCall:
+    case DirectConstruct:
+    case DirectTailCallInlinedCaller:
+    case ExitOK:
+    case FencedStoreBarrier:
+    case FilterCallLinkStatus:
+    case FilterGetByStatus:
+    case FilterPutByStatus:
+    case Flush:
+    case GetButterfly:
+    case GetByOffset:
+    case GetClosureVar:
+    case GetExecutable:
+    case GetLocal:
+    case GetScope:
+    case InvalidationPoint:
+    case JSConstant:
+    case Jump:
+    case KillStack:
+    case MovHint:
+    case Phantom:
+    case PhantomLocal:
+    case PutByOffset:
+    case PutClosureVar:
+    case PutHint:
+    case PutStack:
+    case PutStructure:
+    case RetestStructure:
+    case Return:
+    case SetLocal:
+    case SkipScope:
+    case TailCallInlinedCaller:
+    case Upsilon:
+    case ZombieHint:
+        return true;
+    default:
+        return false;
+    }
+}
 
 // A node that is executed finds the heap as it is. So the abstract interpreter concludes nothing about it from what may be stale.
 void forgetStructureIfReadAgain(Graph&, Node*, Edge, AbstractValue&);
