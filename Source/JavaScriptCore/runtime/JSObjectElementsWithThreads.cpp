@@ -217,6 +217,9 @@ bool JSObject::trySetIndexQuicklyWithThreads(VM& vm, unsigned index, JSValue val
     if (!appends && tryOverwriteElement(vm, index, value))
         return true;
     CellLocker locker { this };
+    // The interpreter cannot lock an array that has an owner, and then has not noted this.
+    if (arrayProfile && !butterfly && index >= getVectorLength())
+        arrayProfile->setOutOfBounds();
     return trySetIndexQuicklyImpl(vm, index, value, arrayProfile);
 }
 
