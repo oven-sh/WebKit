@@ -1098,9 +1098,26 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
     const PropertyOffset offset = entry->offset;
     // One that fails is a load. Threads that retry it would keep the lock from the one that can succeed.
     if (operation == PropertyAtomic::CompareExchange) {
-        const JSValue current = tryAtomicOnKnownSlot(vm, arguments, PropertyAtomic::Load);
-        if (JSValue next = current ? valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3)) : current; !next || next == current)
-            return next;
+        for (unsigned attemptsLeft = 64;; --attemptsLeft) {
+            const JSValue current = tryAtomicOnKnownSlot(vm, arguments, PropertyAtomic::Load);
+            const JSValue next = current ? valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3)) : current;
+            if (!next)
+                return next;
+            if (next != current)
+                break;
+            if (!isInlineOffset(offset))
+                return next;
+            // This can be the last value of a property that becomes read-only. The count first: a change that is over has left its structure.
+            WTF::loadLoadFence();
+            const bool mayBeChangingAttributes = vm.group()->numberOfAttributeChanges.load(std::memory_order_acquire);
+            if (object->structureID() != structureID)
+                return { };
+            if (!mayBeChangingAttributes)
+                return next;
+            if (!attemptsLeft)
+                return { };
+            spinLoopPause(1);
+        }
     }
     const bool locks = stores || !isInlineOffset(offset);
     CellLocker locker { stores ? object : nullptr };

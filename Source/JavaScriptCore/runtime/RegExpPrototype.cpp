@@ -406,7 +406,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncCompile, (JSGlobalObject* globalObject, 
             isImmutable = thisRegExp->structure()->hasImmutableProperties();
             if (isImmutable)
                 return;
-            group->actAsEachVM(willRecompile);
+            group->actAsEachVM(willRecompile, VMGroup::MayPatchCode::No);
             thisRegExp->setRegExp(vm, regExp);
         });
         if (isImmutable)

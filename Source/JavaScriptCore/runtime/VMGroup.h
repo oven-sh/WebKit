@@ -276,6 +276,8 @@ public:
 
     // The VMs are running, unless the caller has stopped them.
     JS_EXPORT_PRIVATE Vector<VM*, 8> vms();
+    // Without the lock. The caller has stopped the others.
+    void forEachVMWithOthersStopped(const ScopedLambda<void(VM&)>&);
 
     // Calls the function while every other thread is at a poll or blocked, where it holds no lock and expects nothing of any
     // object. To the caller this is like a call to JavaScript: other threads can do anything before and after the function.
@@ -288,7 +290,9 @@ public:
         return m_numberOfStopsOfAll;
     }
     // Calls the function as the thread of each VM. The other threads must be stopped.
-    JS_EXPORT_PRIVATE void actAsEachVM(const ScopedLambda<void(VM&)>&);
+    // If the function can change machine code, each thread fences before it runs on.
+    enum class MayPatchCode : bool { No, Yes };
+    JS_EXPORT_PRIVATE void actAsEachVM(const ScopedLambda<void(VM&)>&, MayPatchCode = MayPatchCode::Yes);
 
     // Whether the VM's thread, which must be the caller, has access to the heap.
     JS_EXPORT_PRIVATE bool isRunning(const VM&) const;
@@ -336,6 +340,10 @@ public:
 
     // A function keeps its code, so that has the debugger's hooks from the moment a debugger could attach.
     std::atomic<bool> generatesCodeForDebugger { false };
+    // Whether any VM has had a DetachingWatchpointSets.
+    std::atomic<bool> codeWatchesViews { false };
+    // How many threads are in JSObject::replaceValueAndAttributesAtomically(), between the store of the value and that of the structure.
+    std::atomic<unsigned> numberOfAttributeChanges { 0 };
 
     // Goes up when the object gets another prototype and keeps its structure: after the store, under its lock. Other objects share the count.
     static std::atomic<unsigned>& polyProtoChanges(const JSCell*);
