@@ -4712,6 +4712,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         case ObjectDefinePropertyIntrinsic: {
             if (argumentCountIncludingThis != 4)
                 return CallOptimizationResult::DidNothing;
+            if (threadsEnabled() && m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
+                return CallOptimizationResult::DidNothing;
 
             insertChecks();
             Node* target = get(virtualRegisterForArgumentIncludingThis(1, registerOffset));

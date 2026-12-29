@@ -248,6 +248,7 @@ bool mayInline(Intrinsic intrinsic)
     case WrapForValidIteratorCreateIntrinsic:
     // Objects and functions
     case ObjectCreateIntrinsic:
+    case ObjectDefinePropertyIntrinsic:
     case ObjectIsIntrinsic:
     case ObjectKeysIntrinsic:
     case ObjectGetOwnPropertyNamesIntrinsic:

@@ -580,8 +580,8 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     // Listing and defining properties
     ENTRY(DefineDataProperty, Generic)
     ENTRY(DefineAccessorProperty, Generic)
-    ENTRY(ObjectDefineProperty, Refused) // Not made.
-    ENTRY(ObjectDefinePropertyFromFields, Refused) // Not made.
+    ENTRY(ObjectDefineProperty, Generic)
+    ENTRY(ObjectDefinePropertyFromFields, Generic)
     ENTRY(ObjectAssign, Refused) // Not made.
     ENTRY(ObjectCreate, Safe)
     ENTRY(ObjectKeys, Safe)
