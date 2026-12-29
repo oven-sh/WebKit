@@ -858,8 +858,11 @@ void VM::queueMicrotask(QueuedTask&& task)
 VM::~VM()
 {
     if (m_group) {
-        if (!isThreadVM())
+        if (!isThreadVM()) {
             m_group->scheduler().destroyThreads();
+            if (m_groupMember->retiredSlots)
+                m_group->plainStores().willDestroyAllVMs();
+        }
         m_group->beginDestruction();
     }
 

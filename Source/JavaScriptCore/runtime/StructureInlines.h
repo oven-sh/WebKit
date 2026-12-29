@@ -379,14 +379,13 @@ inline PropertyOffset Structure::attributeChange(VM& vm, PropertyName propertyNa
     ASSERT(JSC::isValidOffset(get(vm, propertyName)));
 
     checkConsistency();
-    if (threadsEnabled() && table->moveIfKindChanges(vm, propertyName.uid(), attributes, m_inlineCapacity)) [[unlikely]]
-        setIsQuickPropertyAccessAllowedForEnumeration(false);
+    PropertyOffset newMaxOffset = maxOffset();
+    if (threadsEnabled()) [[unlikely]]
+        newMaxOffset = willChangeAttributesWithThreads(vm, *table, propertyName, attributes);
     PropertyOffset offset = table->updateAttributeIfExists(propertyName.uid(), attributes);
     if (offset == invalidOffset)
         return offset;
 
-    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue && threadsEnabled()) [[unlikely]]
-        setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == Identifiers::underscoreProtoAtom());
     if (attributes & PropertyAttribute::DontEnum) {
         setHasNonEnumerableProperties(true);
         setIsQuickPropertyAccessAllowedForEnumeration(false);
@@ -398,8 +397,6 @@ inline PropertyOffset Structure::attributeChange(VM& vm, PropertyName propertyNa
     }
     if (attributes & PropertyAttribute::ReadOnly)
         setContainsReadOnlyProperties();
-
-    PropertyOffset newMaxOffset = std::max(offset, maxOffset());
 
     func(locker, offset, newMaxOffset);
 

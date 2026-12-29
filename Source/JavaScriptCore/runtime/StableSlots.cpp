@@ -30,7 +30,8 @@ static WriteBarrierBase<Unknown>& retiredSlotOf(JSObject* object, PropertyOffset
 void RetiredSlots::add(VM& vm, JSObject* object, PropertyOffset offset)
 {
     auto& slot = retiredSlotOf(object, offset);
-    if (!slot.get().isCell())
+    // A late store can still put a cell into the object itself.
+    if (!slot.get().isCell() && !isInlineOffset(offset))
         return;
     if (!vm.group()->hasThreads())
         return slot.setUndefined();
@@ -89,6 +90,14 @@ auto PlainStores::claim(unsigned key, Claim wanted) -> Claim
     }
     m_numberOfPassingClaims += wanted == GuardedWhileLocked;
     return wanted;
+}
+
+void PlainStores::willDestroyAllVMs()
+{
+    auto users = [&] {
+        Locker locker { m_lock };
+        return std::exchange(m_users, { });
+    }();
 }
 
 void PlainStores::dropPassingClaimsIfMany()

@@ -5815,6 +5815,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
+    case RetestStructure:
+    case CheckReload:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case ClearCatchLocals:
@@ -6146,9 +6148,6 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         DFG_CRASH(m_graph, node, "Unexpected node type"_s);
         break;
     }
-
-    if (m_graph.usesThreads() && node->hasResult() && !node->isTuple() && forNode(node).m_value) [[unlikely]]
-        SharedHeap::forgetValueIfLoaded(m_graph, node, forNode(node));
     
     return m_state.isValid();
 }

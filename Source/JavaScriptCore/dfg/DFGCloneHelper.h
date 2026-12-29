@@ -232,6 +232,7 @@ BasicBlock* CloneHelper::cloneBlock(BasicBlock* const block, NOESCAPE const Cust
     CLONE_STATUS(FilterGetByStatus, Common) \
     CLONE_STATUS(FilterInByStatus, Common) \
     CLONE_STATUS(FilterPutByStatus, Common) \
+    CLONE_STATUS(RetestStructure, Common) \
     CLONE_STATUS(Flush, Common) \
     CLONE_STATUS(GetArrayLength, Common) \
     CLONE_STATUS(GetButterfly, Common) \

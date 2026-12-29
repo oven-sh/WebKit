@@ -27,8 +27,13 @@ public:
         const Prototype* prototypes { nullptr };
         // For a store that adds the property.
         StructureID newStructureID;
+        // The outOfLineCapacity() of that, if it is the next larger one.
+        uint8_t newCapacity { 0 };
         bool isAccessor { false };
     };
+
+    // Larger storage is allocated by C++.
+    static constexpr unsigned maxNewCapacity = 64;
 
     // Each key has two places, side by side.
     static constexpr unsigned hashBits = 10;

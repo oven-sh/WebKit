@@ -63,6 +63,8 @@ public:
 
     // In a pause of the collector, when no object is locked.
     void dropPassingClaimsIfMany();
+    // Destroying a set of watchpoints takes a current VM.
+    void willDestroyAllVMs();
 
 private:
     static constexpr unsigned numberOfKeys = 1 << 18;
