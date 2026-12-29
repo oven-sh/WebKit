@@ -619,7 +619,9 @@ JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg re
 
     isNotRecent.link(&jit);
     JumpList slowCases = jit.branchTest8(CCallHelpers::NonZero, Address(scratch, OwnLastIndices::offsetOfMayHaveOthers()));
-    slowCases.append(branchIfMayBeStriped(jit, object));
+    // The word has only been the newest since this bit was cleared.
+    jit.load8(Address(object, JSCell::typeInfoFlagsOffset()), scratch);
+    slowCases.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(TypeInfoPerCellBit)));
     isNotShared.link(&jit);
     jit.load64(Ordering::behind(jit, scratch, Address(object, RegExpObject::offsetOfLastIndex())), result);
     done.link(&jit);

@@ -206,6 +206,7 @@ struct StripedLastIndices::Property {
         word().store(JSValue::encode(value));
         isRetired.store(true);
         unlockWord();
+        WTF::storeStoreFence();
         clearBit();
         ThreadLocks::unlock(ThreadLocks::wordOf(&object));
         return true;
@@ -299,8 +300,7 @@ NEVER_INLINE bool StripedLastIndices::tryStore(VM& vm, RegExpObject& object, JSV
         return false;
     if (unsigned index = vm.groupMember()->index(); index < property->stripes.size() && value.isNumber()) [[likely]] {
         Stripe& stripe = property->stripes[index];
-        // A reader does not order the word behind the bit.
-        if (!hasWeakMemoryOrder && !(++stripe.numberOfStores % 4096) && property->tryRetire(stripe, value)) [[unlikely]]
+        if (!(++stripe.numberOfStores % 4096) && property->tryRetire(stripe, value)) [[unlikely]]
             return true;
         const uint64_t now = StampClock::take(property->clock);
         stripe.stamp.store(Stripe::isBeingWritten, std::memory_order_relaxed);
@@ -395,6 +395,8 @@ JSValue RegExpObject::lastIndexOfCurrentThread() const
         if (JSValue newest = tryLoad(*this))
             return newest;
     }
+    // The word has only been the newest since the bit was cleared.
+    WTF::loadLoadFence();
     return m_lastIndex.get();
 }
 
