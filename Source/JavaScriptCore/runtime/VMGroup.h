@@ -36,6 +36,7 @@ class ThreadParker;
 class ThreadScheduler;
 class VM;
 class VMGroup;
+struct BufferInUse;
 struct CurrentThreadState;
 struct HelpingThread;
 struct ThreadRealmState;
@@ -184,6 +185,14 @@ private:
     ThreadSafeWeakPtr<Thread> m_nativeThread;
     uint32_t m_nativeThreadUID { 0 };
     Vector<std::pair<ThreadSafeWeakPtr<Thread>, Vector<uintptr_t>>> m_stacksOfOtherNativeThreads;
+
+public:
+    // Changed by the thread while it runs, and read by one that has stopped it.
+    Vector<BufferInUse*> buffersInUse;
+#if ENABLE(FFI)
+    // See FFI::runCallbackOfBlockedCall().
+    RefPtr<ExecutableMemoryHandle> thunkOfLastCallbackOutsideFFICall;
+#endif
 };
 
 // The VMs whose threads share objects: one made by the embedder, the root, and one for each thread that it has started.

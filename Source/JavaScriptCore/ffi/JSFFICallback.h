@@ -65,6 +65,8 @@ public:
     // the callback is alive; it does not extend the callback's lifetime. Native code must be told to stop
     // calling before the callback is closed or its VM torn down.
     JS_EXPORT_PRIVATE void* nativeEntrypoint() const;
+    // Null for an entry of the pool, whose code is never freed.
+    ExecutableMemoryHandle* memoryOfThunk() const { return m_entryCode.executableMemory(); }
 
     JS_EXPORT_PRIVATE void close();
     bool isClosed() const { return m_closed; }
@@ -77,6 +79,7 @@ public:
     void* embedderContext() const { return m_embedderContext; }
     static constexpr unsigned closedBit = 0x80000000u;
     static constexpr unsigned countMask = 0x7fffffffu;
+    // Also for a callback that is not threadsafe, while runCallbackOfBlockedCall() waits for the heap.
     bool tryBeginThreadsafeInvocation()
     {
         unsigned state = m_threadsafeState.load(std::memory_order_acquire);

@@ -531,6 +531,25 @@ throws gives its frame a callee of any thread, which is sound because WebAssembl
 The buffer of an unshared memory points to that memory, so the embedder can finish a read into it on any thread after it has grown (`willBeUsedByAnotherThread()`).
 
 An FFI call pins its arguments and counts as blocked. A callback runs on the thread that the native code calls it on.
+A buffer that a callback returns as a pointer is not pinned, because native code can say in any way that it is done with it. It detaches and resizes as ever, but **its bytes stay mapped
+until the next callback of that call begins**, or the call returns. That is as long as nothing can happen to them without threads.
+If an argument of that callback points into the result's buffer or at its end, they stay until it has returned. The call only lists the buffer (`BufferInUse`).
+A thread that detaches or resizes a listed buffer makes the call a joint owner of the bytes, wherever they go from there.
+An embedder can become one too, with `shareBytes()` in `Client::willDetachOrResize()`. The program has to see to the rest:
+
+- Bytes that an embedder's destructor frees when it is run. That is not put off, because native code may be waiting for it. One that frees them with its last reference is covered.
+  If the call has that reference, the thread that made the call drops it, with access to the heap.
+- What an embedder reads after `callWithThreads()` has returned. It can copy a string that the native function has passed on as its own result in `didReturn`.
+- A result that the next callback gets through a structure, and not as an argument.
+- A result that is a number, even if it is the address of the last one.
+- Earlier results, and the result of a callback outside any FFI call or of another `VMGroup`.
+- A result in a call that has hooks or takes or returns a `JSValue`. Such a call is not blocked, so the result is good until the next poll.
+- WebAssembly memory that moves when it grows. To hold up the other threads, as for an argument, would deadlock native code that waits for one.
+- Bytes that were gone before. A buffer that has shrunk, even to nothing, still has an address, as a result and as an argument.
+
+A callback can be closed while it runs, and its thunk goes on after the thread counts as blocked again. So the call keeps the cell alive, from before it waits for the heap until
+its next callback has returned. A VM that is blocked outside any FFI call keeps the code of its last one, and a call keeps no more than that of a callback of another `VMGroup`. Nothing covers the instructions ahead of `runCallbackOfBlockedCall()`: to close a callback
+that native code may be about to call remains the program's error.
 
 ## Array built-ins
 
