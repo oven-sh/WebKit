@@ -1340,6 +1340,8 @@ public:
     void compileReallocatePropertyStorage(Node*);
     void compileNukeStructureAndSetButterfly(Node*);
     void compileGetButterfly(Node*);
+    void compileGetValidatedButterfly(Node*);
+    void compileCheckButterfly(Node*);
     void compileAccessSharedElements(Node*);
     void compileCallDOMGetter(Node*);
     void compileCallDOM(Node*);

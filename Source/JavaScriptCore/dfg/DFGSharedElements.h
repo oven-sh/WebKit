@@ -68,8 +68,19 @@ struct SharedElementAccess {
 // Gives the empty value if it has done nothing and the node has to exit.
 JSC_DECLARE_JIT_OPERATION(operationAccessSharedElements, EncodedJSValue, (JSGlobalObject*, JSObject*, int32_t index, int64_t bits, uint32_t access));
 
-// Turns the nodes that use a butterfly's elements into AccessSharedElements. It runs right behind Fixup, so that no optimization has seen them.
+// Null if the object no longer has the shape, or its elements may move.
+JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationGetValidatedButterfly, Butterfly*, (JSObject*, uint32_t shape));
+
+// Whether a read has to test for an int32, since another thread converts that shape in place.
+bool mayFindConvertedElement(Graph&, Node*);
+
+// Gives each node that uses a butterfly's elements a GetValidatedButterfly, or turns it into an AccessSharedElements.
+// It runs right behind Fixup, so that no optimization has seen them.
 bool performSharedElementsLowering(Graph&);
+
+// Puts a CheckButterfly in front of a read from a butterfly that another thread may have replaced, where that could show: the thread may have
+// seen the new one, or a collection may have freed the cells of the old. No node may be moved or merged afterwards.
+bool performButterflyCheckInsertion(Graph&);
 
 } // namespace JSC::DFG
 
