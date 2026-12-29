@@ -146,6 +146,7 @@ private:
     {
         Node* node = block->at(indexInBlock);
         NodeType originalOp = node->op();
+        NodeFlags keptFlags = node->flags() & NodeIsTestOfCondition;
         auto originOfFold = [node] { return node->origin.semantic; };
         DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
@@ -175,6 +176,7 @@ private:
         changed |= foldNodes(block, indexInBlock, indexInBlock + 1);
 
         for (Node* retest : retests) {
+            retest->mergeFlags(keptFlags);
             bool isOwnRead = node->op() == GetByOffset && node->child2().node() == retest->child1().node();
             if ((Options::keepProofsOfOwnReadsWithThreads() && isOwnRead) || (node->op() == originalOp && SharedHeap::needsRetest(m_graph, node, retest->child1())))
                 retest->removeWithoutChecks();
@@ -2946,7 +2948,7 @@ private:
                         indexInBlock, SpecNone, CheckStructure, node->origin,
                         OpInfo(m_graph.addStructureSet(structure)),
                         m_insertionSet.insertConstantForUse(
-                            indexInBlock, node->origin, condition.object(), KnownCellUse));
+                            indexInBlock, node->origin, condition.object(), KnownCellUse))->mergeFlags(NodeIsTestOfCondition);
                 }
 
                 ASSERT(privateFieldPutKind.isNone() || privateFieldPutKind.isDefine());
