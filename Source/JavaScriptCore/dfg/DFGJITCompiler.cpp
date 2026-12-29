@@ -294,6 +294,8 @@ void JITCompiler::link(LinkBuffer& linkBuffer)
                 jumpReplacements.append(JumpReplacement(
                     linkBuffer.locationOf<JSInternalPtrTag>(info.m_replacementSource),
                     linkBuffer.locationOf<OSRExitPtrTag>(info.m_replacementDestination)));
+                if (m_graph.usesThreads()) [[unlikely]]
+                    jumpReplacements.last().prepareForThreads();
             }
         }
         m_jitCode->common.m_jumpReplacements = WTF::move(jumpReplacements);

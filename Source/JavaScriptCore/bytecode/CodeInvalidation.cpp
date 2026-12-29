@@ -24,6 +24,17 @@ bool CodeInvalidation::fencesOtherThreads()
     return isPrepared;
 }
 
+bool CodeInvalidation::s_patchesCode;
+
+bool CodeInvalidation::patchesCode()
+{
+    static std::once_flag flag;
+    std::call_once(flag, [] {
+        s_patchesCode = (isX86_64() || isARM64()) && Options::usePatchedInvalidationPoints() && ThreadPlatform::tryPrepareToFenceInstructions();
+    });
+    return s_patchesCode;
+}
+
 void CodeInvalidation::finishWithThreads(VM& vm)
 {
     vm.groupMember()->codeToJettison.jettison(vm);
@@ -37,9 +48,12 @@ void CodeInvalidation::didSetFlagOfSlow(VM& vm)
 
 void CodeInvalidation::fenceThreadsIfNeeded()
 {
-    if (!std::exchange(s_didSetFlagOfOtherVM, false) || !fencesOtherThreads())
+    if (!std::exchange(s_didSetFlagOfOtherVM, false))
         return;
-    ThreadPlatform::fenceAllThreads();
+    if (s_patchesCode)
+        ThreadPlatform::fenceInstructionsOfAllThreads();
+    else if (fencesOtherThreads())
+        ThreadPlatform::fenceAllThreads();
 }
 
 void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason reason, ReoptimizationMode mode, const FireDetail& detail)
@@ -55,7 +69,7 @@ void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason
 void CodeInvalidation::requestExit([[maybe_unused]] CodeBlock& codeBlock, [[maybe_unused]] Profiler::JettisonReason reason, [[maybe_unused]] ReoptimizationMode mode)
 {
 #if ENABLE(DFG_JIT)
-    // Only code from before the first Thread has any, and it tests no flag.
+    // Code has either these or tests of the flag. Other threads may be running it, unless it is from before the first Thread.
     for (auto& jumpReplacement : codeBlock.jitCode()->dfgCommon()->m_jumpReplacements | std::views::reverse)
         jumpReplacement.fire();
     if (!codeBlock.jitCode()->dfgCommon()->tryRequestExit())

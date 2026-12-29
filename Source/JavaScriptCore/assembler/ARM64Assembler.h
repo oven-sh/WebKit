@@ -4143,6 +4143,10 @@ public:
         replaceWithUnconditionalBranch(UnconditionalBranchKind::Jump, where, to);
     }
 
+    // The architecture lets one thread turn this into a branch while another executes it.
+    void nopForJump() { nop(); }
+    static void setDisplacementOfNopForJump(void*, void*) { }
+
     static void replaceWithCall(void* where, void* to)
     {
         replaceWithUnconditionalBranch(UnconditionalBranchKind::Call, where, to);

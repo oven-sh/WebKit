@@ -762,6 +762,17 @@ void fenceAllThreads()
         Thread::yield();
 }
 
+// Whoever returns from the kernel has fenced its instructions.
+bool tryPrepareToFenceInstructions()
+{
+    return true;
+}
+
+void fenceInstructionsOfAllThreads()
+{
+    fenceAllThreads();
+}
+
 #else // OS(DARWIN)
 
 #if OS(WINDOWS)
@@ -782,6 +793,17 @@ bool tryFenceAllThreads()
     FlushProcessWriteBuffers();
     std::atomic_thread_fence(std::memory_order_seq_cst);
     return true;
+}
+
+// It is not documented whether FlushProcessWriteBuffers() does that.
+bool tryPrepareToFenceInstructions()
+{
+    return false;
+}
+
+void fenceInstructionsOfAllThreads()
+{
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 #else
@@ -820,6 +842,25 @@ bool tryPrepareToFenceAllThreads()
 bool tryFenceAllThreads()
 {
     return !callMembarrier(privateExpeditedMembarrier) || (tryPrepareToFenceAllThreads() && !callMembarrier(privateExpeditedMembarrier));
+}
+
+static constexpr int privateExpeditedSyncCoreMembarrier = 1 << 5;
+
+bool tryPrepareToFenceInstructions()
+{
+    constexpr int query = 0;
+    constexpr int registerPrivateExpeditedSyncCore = 1 << 6;
+    long commands = callMembarrier(query);
+    return commands > 0 && (commands & privateExpeditedSyncCoreMembarrier) && !callMembarrier(registerPrivateExpeditedSyncCore);
+}
+
+// Also does what fenceAllThreads() does.
+void fenceInstructionsOfAllThreads()
+{
+    while (callMembarrier(privateExpeditedSyncCoreMembarrier)) {
+        RELEASE_ASSERT(errno == ENOMEM || errno == EAGAIN);
+        Thread::yield();
+    }
 }
 
 #endif
