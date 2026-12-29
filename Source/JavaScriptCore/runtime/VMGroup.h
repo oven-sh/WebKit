@@ -310,6 +310,10 @@ public:
     // Goes up when the object gets another prototype and keeps its structure: after the store, under its lock. Other objects share the count.
     static std::atomic<unsigned>& polyProtoChanges(const JSCell*);
 
+    // Whether any VM has had a DetachingWatchpointSets.
+    std::atomic<bool> codeWatchesViews { false };
+    // How many threads are in JSObject::replaceValueAndAttributesAtomically(), between the store of the value and that of the structure.
+    std::atomic<unsigned> numberOfAttributeChanges { 0 };
     // For LazyProperty. Under EngineLock::Code.
     struct LazyInitialization {
         uintptr_t* property;
