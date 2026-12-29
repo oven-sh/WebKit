@@ -59,6 +59,7 @@ bool JSObject::tryReallocateWithElementsStartOffset(VM& vm, unsigned vectorLengt
     newButterfly->indexingHeader()->elementsStartOffset(propertyCapacity) = numberOfFreeSlots;
 
     if (newStructure != oldStructure) {
+        willTransition(vm, newStructure);
         willMoveElements();
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
         setStructure(vm, newStructure);

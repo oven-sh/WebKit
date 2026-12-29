@@ -127,10 +127,6 @@ Threads, started or not, none is left where only one carrier can run it, unless 
 A private carrier is replaced at once, unless its last wait was in `Lock.prototype.hold()` and another carrier of the pool is running. The next Thread would probably join that queue, so then the pool
 only grows for overdue Threads, and for stranded ones until there is a carrier per core behind a `Lock`. The time for which that keeps Threads from starting is added up, and forgotten at a tenth of the speed while no carrier is behind a `Lock`. At 200 ms the pool grows freely until all is forgotten.
 
-With the JIT a VM also has to warm up, which is put at 50 µs for each function that the fullest one has copied, up to 100 ms. If that is over 5 time slices and no core is free, the pool grows by one carrier in that time,
-or in ten times as long while Threads keep ending (`tryTakeTurnToGrow()`). It grows freely once no Thread has been made or has ended for the longer time, while most busy carriers have run one Thread for that long,
-and behind a new carrier whose Thread waits. So in a large program a new Thread can wait longer behind busy ones.
-
 A carrier costs about 0.4 MB and 0.6 ms, and never ends. Once the last of the list has had no Thread for 50 ms, the empty extra ones at its end are left out of surveys (`carriersInUse()`).
 Threads that came to share one while there were more go on doing so. An heir shares the VM of the Thread that it stands for.
 The default is lower where memory, descriptors or native threads are scarce (`numberOfAffordableCarriers()`). It is off under a limit on memory, and for good

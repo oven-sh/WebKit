@@ -174,6 +174,14 @@ void forgetValueIfLoaded(Graph& graph, Node* node, AbstractValue& value)
     }
 }
 
+CodeOrigin markFold(InsertionSet& insertionSet, BasicBlock* block, unsigned index)
+{
+    NodeOrigin origin = block->at(index)->origin;
+    if (insertionSet.graph().usesThreads() && origin.exitOK && (!index || block->at(index - 1)->op() != ExitOK || block->at(index - 1)->origin != origin))
+        insertionSet.insertNode(index, SpecNone, ExitOK, origin);
+    return origin.semantic;
+}
+
 bool tryFoldLoad(Graph& graph, InPlaceAbstractState& state, InsertionSet& insertionSet, unsigned index, Node* node)
 {
     JSValue value;
@@ -378,6 +386,13 @@ bool meetsBefore(Graph& graph, Node* node)
     }
 }
 
+uint32_t counterOfExits;
+
+uint32_t limitOfExitBefore(Node* node)
+{
+    return Options::takeEveryNthExitOfThreads() && node->flags() & NodeIsExitOfThreads ? UINT32_MAX / Options::takeEveryNthExitOfThreads() : 0;
+}
+
 static void SYSV_ABI meet(Probe::Context&)
 {
     auto* words = VMGroup::currentVM()->groupMember()->wordsOfMeeting;
@@ -385,8 +400,9 @@ static void SYSV_ABI meet(Probe::Context&)
         return;
     words[1] = 1;
     LoopHolds& holds = *VMGroup::currentVM()->ownership().loopHolds;
+    VMTraps& traps = VMGroup::currentVM()->traps();
     // The other thread may have to stop this one.
-    for (MonotonicTime start = MonotonicTime::now(), now = start; words[1] == 1 && !holds.isAnyWanted() && now < start + 20_ms; now = MonotonicTime::now()) {
+    for (MonotonicTime start = MonotonicTime::now(), now = start; words[1] == 1 && !holds.isAnyWanted() && now < start + (traps.maybeNeedHandling() ? 1_ms : 20_ms); now = MonotonicTime::now()) {
         if (now > start + 100_us)
             Thread::yield();
     }
@@ -605,7 +621,7 @@ private:
         };
 
         BasicBlock* start = newBlock(header->index(), timesEntered);
-        start->appendNode(m_graph, SpecNone, InvalidationPoint, origin);
+        start->appendNode(m_graph, SpecNone, InvalidationPoint, origin)->mergeFlags(NodeIsExitOfThreads);
         start->appendNode(m_graph, SpecNone, BeginStrip, origin);
         start->appendNode(m_graph, SpecNone, Jump, origin, OpInfo(header));
 
@@ -992,40 +1008,105 @@ private:
         }
     }
 
-    // A fold counts as read at the last point. So there is one behind the loads of its bytecode, and in front of the effects.
+    // Behind this its bytecode cannot begin again, nor can a call that it is inlined into, whatever a later exitOK says.
+    bool commitsBytecode(Node* node)
+    {
+        switch (node->op()) {
+        case LoopHint:
+        case StripGoesOn:
+            return true;
+        // The others only say where a value is.
+        case KillStack:
+        case MovHint:
+        case ZombieHint:
+            return node->origin.exitOK && !node->unlinkedOperand().isTmp();
+        case PutHint:
+            return false;
+        case PutByOffset:
+            return !node->storageAccessData().initializes;
+        default:
+            return clobbersExitState(m_graph, node);
+        }
+    }
+
+    // The last nodes that did, by all paths.
+    using Commits = Vector<Node*, 2>;
+    Vector<Commits> findCommitsAtHeads()
+    {
+        Vector<Commits> atHead(m_graph.numBlocks());
+        Vector<Node*> lastOfBlock(FillWith { }, m_graph.numBlocks(), nullptr);
+        Vector<std::pair<BasicBlock*, Node*>> worklist;
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (unsigned index = block->size(); index-- && !lastOfBlock[block->index()];) {
+                if (commitsBytecode(block->at(index)))
+                    worklist.append({ block, lastOfBlock[block->index()] = block->at(index) });
+            }
+        }
+        while (!worklist.isEmpty()) {
+            auto [block, commit] = worklist.takeLast();
+            for (BasicBlock* successor : block->successors()) {
+                if (atHead[successor->index()].appendIfNotContains(commit) && !lastOfBlock[successor->index()])
+                    worklist.append({ successor, commit });
+            }
+        }
+        return atHead;
+    }
+
+    static bool isCommitted(const Commits& commits, const CodeOrigin& origin)
+    {
+        return commits.containsIf([&](Node* commit) {
+            const CodeOrigin* current = &commit->origin.semantic;
+            while (current->inlineCallFrame() && current->inlineCallFrame() != origin.inlineCallFrame())
+                current = &current->inlineCallFrame()->directCaller;
+            return current->inlineCallFrame() == origin.inlineCallFrame() && current->bytecodeIndex().offset() == origin.bytecodeIndex().offset()
+                && current->bytecodeIndex().checkpoint() >= origin.bytecodeIndex().checkpoint();
+        });
+    }
+
+    // A fold counts as read at the last point. So there is one behind the loads of its bytecode, and in front of the first effect.
     void insertPointsOfFolds()
     {
         BitVector hasPointAtTail;
+        Vector<Commits> commitsAtHead = findCommitsAtHeads();
         dataLogLnIf(Options::logDFGRefusalsForThreads() && m_graph.watchpoints().hasFoldAnywhere(), "A fold has no origin in ", m_graph.m_codeBlock->inferredNameWithHash());
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             bool hasLoaded = !std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()); });
+            Commits& commits = commitsAtHead[block->index()];
             NodeOrigin originOfStore;
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             for (unsigned index = 0; index < block->size(); ++index) {
-                Node* node = block->at(index);
+                m_node = block->at(index);
+                NodeOrigin origin = m_node->origin;
                 auto insertPointIfNeeded = [&](unsigned indexOfPoint) {
-                    if (!hasLoaded || !node->origin.exitOK || node->origin == originOfStore || !m_graph.watchpoints().hasFoldAt(node->origin.semantic))
+                    if (!hasLoaded || origin == originOfStore || !m_graph.watchpoints().hasFoldAt(origin.semantic) || isCommitted(commits, origin.semantic))
                         return;
-                    m_insertionSet.insertNode(indexOfPoint, SpecNone, InvalidationPoint, node->origin)->owner = block;
-                    hasLoaded = false;
+                    if (origin.exitOK && !isCommitted(commits, origin.forExit)) {
+                        Node* point = m_insertionSet.insertNode(indexOfPoint, SpecNone, InvalidationPoint, origin);
+                        point->mergeFlags(NodeIsExitOfThreads);
+                        point->owner = block;
+                        hasLoaded = false;
+                    } else if (m_node->op() == MovHint ? m_node->child1()->op() != Phi : m_node->op() == Branch || commitsBytecode(m_node))
+                        fail("has a fold and no place for its invalidation point"_s);
                 };
                 // The back ends ask for this.
-                if (node->op() == GetByVal && node->arrayMode().type() == Array::String && node->arrayMode().isOutOfBounds())
-                    m_graph.isWatchingStringPrototypeChainIsSaneWatchpoint(node);
+                if (m_node->op() == GetByVal && m_node->arrayMode().type() == Array::String && m_node->arrayMode().isOutOfBounds())
+                    m_graph.isWatchingStringPrototypeChainIsSaneWatchpoint(m_node);
                 // The test of a store's structure belongs to its write, which has no point in it.
-                if (node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls()) {
+                if (m_node->op() == FilterPutByStatus && !m_node->putByStatus()->makesCalls()) {
                     originOfStore = { };
                     insertPointIfNeeded(index);
-                    originOfStore = node->origin;
+                    originOfStore = origin;
                 }
-                bool isEffect = node->isTerminal() || clobbersExitState(m_graph, node);
+                bool isEffect = m_node->isTerminal() || clobbersExitState(m_graph, m_node);
                 if (isEffect)
                     insertPointIfNeeded(index);
-                hasLoaded = node->op() != InvalidationPoint && (hasLoaded || isSharedAccess(node));
-                m_newObjects.execute(m_graph, node);
-                if (node->isTerminal())
+                hasLoaded = m_node->op() != InvalidationPoint && (hasLoaded || isSharedAccess(m_node));
+                m_newObjects.execute(m_graph, m_node);
+                if (m_node->isTerminal())
                     break;
-                if (!isEffect && block->at(index + 1)->origin != node->origin)
+                if (commitsBytecode(m_node))
+                    commits = { m_node };
+                if (!isEffect && block->at(index + 1)->origin != origin)
                     insertPointIfNeeded(index + 1);
             }
             hasPointAtTail.set(block->index(), !hasLoaded);
@@ -1183,14 +1264,16 @@ private:
         m_indexBehindLastWrite = m_index + 1;
     }
 
-    void fail()
+    void fail(ASCIILiteral reason = "to an object that may be shared"_s)
     {
-        dataLogLnIf(Options::logDFGRefusalsForThreads(), "Refused for threads: ", Graph::opName(m_node->op()), " to an object that may be shared, in ", m_graph.m_codeBlock->inferredNameWithHash(), " at ", m_node->origin.semantic);
+        dataLogLnIf(Options::logDFGRefusalsForThreads(), "Refused for threads: ", Graph::opName(m_node->op()), " ", reason, ", in ", m_graph.m_codeBlock->inferredNameWithHash(), " at ", m_node->origin.semantic);
         m_hasFailed = true;
     }
 
     bool tryAllowPlainStore(const StructureSet& structures, unsigned identifierNumber, PropertyOffset offset)
     {
+        if (!Options::usePlainStoresWithThreads())
+            return false;
         for (Structure* structure : structures) {
             WatchpointSet* set = PlainStores::tryAllow(vm(), structure, m_graph.identifiers()[identifierNumber], offset);
             if (!set)
@@ -1232,7 +1315,7 @@ private:
         if (structures && !(m_structuresInWrite && m_structuresInWrite->isSubsetOf(*structures))) {
             if (!m_node->origin.exitOK)
                 return fail();
-            m_insertionSet.insertNode(m_index, SpecNone, CheckStructure, m_node->origin, OpInfo(structures), Edge(base, KnownCellUse));
+            m_insertionSet.insertNode(m_index, SpecNone, CheckStructure, m_node->origin, OpInfo(structures), Edge(base, KnownCellUse))->mergeFlags(NodeIsExitOfThreads);
             m_structuresInWrite = structures;
         }
         m_indexBehindLastWrite = m_index + 1;

@@ -60,7 +60,8 @@ struct DataWatchpoint {
     // These two are called under the lock. The fences that are paid for this way take a sixteenth of one thread's time at most, over all owners.
     void didFire(MonotonicTime startOfFence, unsigned numberOfCarriers)
     {
-        Seconds price = (MonotonicTime::now() - startOfFence) * 16 * numberOfCarriers;
+        constexpr unsigned fencesOfFiring = hasWeakMemoryOrder ? 2 : 1;
+        Seconds price = (MonotonicTime::now() - startOfFence) * fencesOfFiring * 16 * numberOfCarriers;
         timeEarned = std::max(std::min(timeEarned + (startOfFence - timeWhenSet), price * 8) - price, 0_s);
         reviewsSinceTake = 0;
     }
@@ -177,7 +178,7 @@ static void fenceThreadsOf(std::span<Carrier> carriers)
 {
     countForLog(s_numberOfFences);
     if (!ThreadPlatform::fencesThreadsOneByOne) {
-        RELEASE_ASSERT(ThreadPlatform::tryFenceAllThreads());
+        ThreadPlatform::fenceAllThreads();
         return;
     }
     Locker locker { s_lock };
@@ -610,7 +611,7 @@ static void setAgainBetweenBatches(DataWatchpoint& watchpoint)
     if (++watchpoint.reviewsSinceTake != reviewsThatEndBatch)
         return;
     Locker locker { watchpoint.lock };
-    if (watchpoint.hasFired && watchpoint.timeEarned > 0_s)
+    if (watchpoint.hasFired && watchpoint.reviewsSinceTake >= reviewsThatEndBatch && watchpoint.timeEarned > 0_s)
         watchpoint.setAgain();
 }
 

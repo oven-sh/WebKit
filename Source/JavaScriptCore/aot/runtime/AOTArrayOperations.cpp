@@ -135,6 +135,7 @@ static ALWAYS_INLINE bool tryFillEmptyTarget(VM& vm, JSArray* target, unsigned l
             if (newStructure == oldStructure)
                 target->setButterfly(vm, butterfly);
             else {
+                target->willTransition(vm, newStructure);
                 target->nukeStructureAndSetButterfly(vm, oldStructureID, butterfly);
                 target->setStructure(vm, newStructure);
             }

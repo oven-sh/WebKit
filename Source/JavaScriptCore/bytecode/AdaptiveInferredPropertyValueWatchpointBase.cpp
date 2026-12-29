@@ -51,7 +51,7 @@ void AdaptiveInferredPropertyValueWatchpointBase::install(VM& vm)
 {
     ASSERT(m_key.isWatchable(PropertyCondition::MakeNoChanges)); // This is really costly.
 
-    Structure* structure = m_key.object()->structure();
+    Structure* structure = Structure::ofObjectInTransition(m_key.object());
 
     structure->addTransitionWatchpoint(&m_structureWatchpoint);
 

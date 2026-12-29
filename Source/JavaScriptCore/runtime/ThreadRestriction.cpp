@@ -229,7 +229,7 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     // Compiled code tells classes apart by the type of the cell, and never asks twice.
     TypeInfo typeInfo(type() == ArrayType && !vm.hasCompiledCode() ? DerivedArrayType : type(), oldStructure->typeInfo().flags() | ThreadRestriction::structureFlags);
     DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-    setStructure(vm, Structure::restrictToThreadTransition(vm, oldStructure, subclass, typeInfo, &deferred));
+    changeStructure(vm, Structure::restrictToThreadTransition(vm, oldStructure, subclass, typeInfo, &deferred));
     // Optimized code that has tested the old structure must not find what the owner stores from now on.
     if (threadsUseJIT() && vm.group()->hasThreads()) {
         Vector<std::tuple<RefPtr<UniquedStringImpl>, PropertyOffset, unsigned>, 8> properties;

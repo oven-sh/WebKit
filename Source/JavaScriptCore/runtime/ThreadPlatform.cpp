@@ -756,6 +756,12 @@ bool tryFenceAllThreads()
     return hasFenced;
 }
 
+void fenceAllThreads()
+{
+    while (!tryFenceAllThreads())
+        Thread::yield();
+}
+
 #else // OS(DARWIN)
 
 #if OS(WINDOWS)
@@ -817,6 +823,15 @@ bool tryFenceAllThreads()
 }
 
 #endif
+
+void fenceAllThreads()
+{
+    while (!tryFenceAllThreads()) {
+        // The kernel needs memory for it.
+        RELEASE_ASSERT(errno == ENOMEM || errno == EAGAIN);
+        Thread::yield();
+    }
+}
 
 bool tryFenceThread(Thread&)
 {

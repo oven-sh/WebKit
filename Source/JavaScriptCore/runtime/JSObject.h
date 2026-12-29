@@ -660,6 +660,9 @@ public:
     inline void nukeStructureAndSetButterfly(VM&, StructureID oldStructureID, Butterfly*); // Defined in JSObjectInlines.h
 
     inline void setStructure(VM&, Structure*); // Defined in StructureCreateInlines.h
+    // See Structure::fireTransitionWatchpoints().
+    inline void willTransition(VM&, Structure* next); // Defined in StructureCreateInlines.h
+    inline void changeStructure(VM&, Structure* next); // Both. Defined in StructureCreateInlines.h
 
     JS_EXPORT_PRIVATE void convertToDictionary(VM&);
     JS_EXPORT_PRIVATE void convertToUncacheableDictionary(VM&);

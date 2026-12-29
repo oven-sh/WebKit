@@ -1137,7 +1137,7 @@ private:
     void validateFence(Value* value)
     {
         MemoryValue* memory = value->as<MemoryValue>();
-        if (memory->hasFence())
+        if (memory->hasFenceOfProcessor())
             VALIDATE(memory->accessBank() == GP, ("Fence at ", *memory));
     }
 

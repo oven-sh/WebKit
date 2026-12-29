@@ -28,6 +28,10 @@ function makeGarbage()
     return sum;
 }
 
+// The faster a thread allocates, the larger is eden, and so are the blocks that it keeps for that. In optimized code they are as large as those that it should free.
+if (globalThis.noDFG)
+    noDFG(makeGarbage);
+
 function test()
 {
     const threads = Array.from({ length: numberOfThreads }, () => new Thread(() => {

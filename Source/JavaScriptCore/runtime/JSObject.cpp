@@ -1251,7 +1251,7 @@ void JSObject::notifyPresenceOfIndexedAccessors(VM& vm)
     {
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AddIndexedAccessors, &deferred));
+        changeStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AddIndexedAccessors, &deferred));
     }
 
     if (!mayBePrototype())
@@ -1292,6 +1292,7 @@ Butterfly* JSObject::createInitialUndecided(VM& vm, unsigned length)
         Structure* oldStructure = oldStructureID.decode();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateUndecided, &deferred);
+        willTransition(vm, newStructure);
         DeferGC deferGC(vm);
         Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
@@ -1306,6 +1307,7 @@ Butterfly* JSObject::createInitialUndecided(VM& vm, unsigned length)
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateUndecided, &deferred);
+        willTransition(vm, newStructure);
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
         setStructure(vm, newStructure);
     }
@@ -1320,6 +1322,7 @@ ContiguousJSValues JSObject::createInitialInt32(VM& vm, unsigned length)
         Structure* oldStructure = oldStructureID.decode();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateInt32, &deferred);
+        willTransition(vm, newStructure);
         DeferGC deferGC(vm);
         Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
         for (unsigned i = newButterfly->vectorLength(); i--;)
@@ -1338,6 +1341,7 @@ ContiguousJSValues JSObject::createInitialInt32(VM& vm, unsigned length)
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateInt32, &deferred);
+        willTransition(vm, newStructure);
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
         setStructure(vm, newStructure);
     }
@@ -1352,6 +1356,7 @@ ContiguousDoubles JSObject::createInitialDouble(VM& vm, unsigned length)
         Structure* oldStructure = oldStructureID.decode();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred);
+        willTransition(vm, newStructure);
         DeferGC deferGC(vm);
         Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
         for (unsigned i = newButterfly->vectorLength(); i--;)
@@ -1370,6 +1375,7 @@ ContiguousDoubles JSObject::createInitialDouble(VM& vm, unsigned length)
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred);
+        willTransition(vm, newStructure);
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
         setStructure(vm, newStructure);
     }
@@ -1384,6 +1390,7 @@ ContiguousJSValues JSObject::createInitialContiguous(VM& vm, unsigned length)
         Structure* oldStructure = oldStructureID.decode();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred);
+        willTransition(vm, newStructure);
         DeferGC deferGC(vm);
         Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
         for (unsigned i = newButterfly->vectorLength(); i--;)
@@ -1402,6 +1409,7 @@ ContiguousJSValues JSObject::createInitialContiguous(VM& vm, unsigned length)
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred);
+        willTransition(vm, newStructure);
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
         setStructure(vm, newStructure);
     }
@@ -1454,6 +1462,7 @@ ArrayStorage* JSObject::createArrayStorage(VM& vm, unsigned length, unsigned vec
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, suggestedArrayStorageTransition(), &deferred);
+        willTransition(vm, newStructure);
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
         setStructure(vm, newStructure);
     }
@@ -1477,7 +1486,7 @@ ContiguousJSValues JSObject::convertUndecidedToInt32(VM& vm)
     {
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateInt32, &deferred));
+        changeStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateInt32, &deferred));
     }
     return this->butterfly()->contiguousInt32();
 }
@@ -1494,7 +1503,7 @@ ContiguousDoubles JSObject::convertUndecidedToDouble(VM& vm)
     {
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred));
+        changeStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred));
     }
     return this->butterfly()->contiguousDouble();
 }
@@ -1511,7 +1520,7 @@ ContiguousJSValues JSObject::convertUndecidedToContiguous(VM& vm)
     {
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred));
+        changeStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred));
     }
     return this->butterfly()->contiguous();
 }
@@ -1556,6 +1565,7 @@ ArrayStorage* JSObject::convertUndecidedToArrayStorage(VM& vm, TransitionKind tr
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, transition, &deferred);
+        willTransition(vm, newStructure);
         nukeStructureAndSetButterfly(vm, oldStructureID, storage->butterfly());
         setStructure(vm, newStructure);
     }
@@ -1576,6 +1586,7 @@ ContiguousDoubles JSObject::convertInt32ToDouble(VM& vm)
     Structure* oldStructure = structure();
     DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
     Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred);
+    willTransition(vm, newStructure);
 
     auto* butterfly = this->butterfly();
     for (unsigned i = butterfly->vectorLength(); i--;) {
@@ -1604,7 +1615,7 @@ ContiguousJSValues JSObject::convertInt32ToContiguous(VM& vm)
     {
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred));
+        changeStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred));
     }
     return this->butterfly()->contiguous();
 }
@@ -1629,6 +1640,7 @@ ArrayStorage* JSObject::convertInt32ToArrayStorage(VM& vm, TransitionKind transi
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, transition, &deferred);
+        willTransition(vm, newStructure);
         nukeStructureAndSetButterfly(vm, oldStructureID, newStorage->butterfly());
         setStructure(vm, newStructure);
     }
@@ -1649,6 +1661,7 @@ ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm, IsBeingInitialize
     Structure* oldStructure = structure();
     DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
     Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred);
+    willTransition(vm, newStructure);
 
     auto* butterfly = this->butterfly();
     // Optimized code of another thread may go on reading the old butterfly as doubles. It keeps none whose elements may move.
@@ -1698,6 +1711,7 @@ ArrayStorage* JSObject::convertDoubleToArrayStorage(VM& vm, TransitionKind trans
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, transition, &deferred);
+        willTransition(vm, newStructure);
         nukeStructureAndSetButterfly(vm, oldStructureID, newStorage->butterfly());
         setStructure(vm, newStructure);
     }
@@ -1779,6 +1793,7 @@ ArrayStorage* JSObject::convertContiguousToArrayStorage(VM& vm, TransitionKind t
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, transition, &deferred);
+        willTransition(vm, newStructure);
 
         // Ensure new Butterfly initialization is correctly done before exposing it to the concurrent threads.
         if (isX86() || vm.heap.mutatorShouldBeFenced())
@@ -1961,6 +1976,7 @@ void JSObject::convertFromCopyOnWrite(VM& vm, unsigned additionalLength)
     {
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, transition, &deferred);
+        willTransition(vm, newStructure);
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
         setStructure(vm, newStructure);
     }
@@ -2272,6 +2288,7 @@ void JSObject::switchToSlowPutArrayStorage(VM& vm)
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::SwitchToSlowPutArrayStorage, &deferred);
+        willTransition(vm, newStructure);
         setStructure(vm, newStructure);
         break;
     }
@@ -2330,6 +2347,7 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
     if (structure()->hasMonoProto()) {
         DeferredStructureTransitionWatchpointFire deferred(vm, structure());
         Structure* newStructure = Structure::changePrototypeTransition(vm, structure(), prototype, deferred);
+        willTransition(vm, newStructure);
         setStructure(vm, newStructure);
         // Prototype-chain gets changed for the already cached structures. Invalidate the cache.
         if (mayBePrototype()) [[unlikely]]
@@ -2798,6 +2816,7 @@ NEVER_INLINE bool JSObject::deletePropertyImpl(JSCell* cell, JSGlobalObject* glo
         } else {
             DeferredStructureTransitionWatchpointFire deferredWatchpointFire(vm, structure);
             structure = Structure::removePropertyTransition(vm, structure, propertyName, offset, &deferredWatchpointFire);
+            thisObject->willTransition(vm, structure);
             slot.setHit(offset);
             ASSERT(structure->outOfLineCapacity() || !thisObject->structure()->outOfLineCapacity());
             thisObject->setStructure(vm, structure);
@@ -3328,7 +3347,7 @@ void JSObject::seal(VM& vm)
     {
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::sealTransition(vm, oldStructure, &deferred));
+        changeStructure(vm, Structure::sealTransition(vm, oldStructure, &deferred));
     }
 }
 
@@ -3364,7 +3383,7 @@ void JSObject::freeze(VM& vm)
     {
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::freezeTransition(vm, oldStructure, &deferred));
+        changeStructure(vm, Structure::freezeTransition(vm, oldStructure, &deferred));
         if (mayBePrototype()) [[unlikely]]
             vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this);
     }
@@ -3420,6 +3439,7 @@ bool JSObject::tryFreezeWithCopyOnWrite(VM& vm)
         StructureID oldStructureID = structureID();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::freezeTransition(vm, oldStructure, &deferred);
+        willTransition(vm, newStructure);
         ASSERT(isCopyOnWrite(newStructure->indexingMode()));
         if (cellButterfly) {
             WTF::storeStoreFence();
@@ -3583,7 +3603,10 @@ JSCellButterfly* JSObject::tryCreateCopyOnWriteButterfly(VM& vm, JSObject* objec
 bool JSObject::makePropertiesImmutable(VM& vm)
 {
     std::optional<StopOtherThreadsScope> stopOtherThreads;
-    if (type() == RegExpObjectType && uncheckedDowncast<RegExpObject>(this)->mustStopOthersToFixLastIndex(vm))
+    // See JSGlobalObject::defineOwnProperty().
+    if (threadsEnabled() && type() == GlobalObjectType)
+        stopOtherThreads.emplace(vm);
+    else if (type() == RegExpObjectType && uncheckedDowncast<RegExpObject>(this)->mustStopOthersToFixLastIndex(vm))
         stopOtherThreads.emplace(vm);
     CellLocker threadLocker { this };
     PlainStores::ruleOut(vm, this);
@@ -3644,6 +3667,7 @@ bool JSObject::makePropertiesImmutable(VM& vm)
     // Deferred, so adaptive watchpoints on this object see the new structure and re-install instead of firing their sets.
     DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
     Structure* newStructure = Structure::makePropertiesImmutableTransition(vm, oldStructure, &deferred);
+    willTransition(vm, newStructure);
     RELEASE_ASSERT(isCopyOnWrite(newStructure->indexingMode()) == (copyOnWriteButterfly || isCopyOnWrite(oldStructure->indexingMode())));
     if (copyOnWriteButterfly)
         nukeStructureAndSetButterfly(vm, oldStructureID, copyOnWriteButterfly->toButterfly());
@@ -3655,6 +3679,9 @@ bool JSObject::makePropertiesImmutable(VM& vm)
 
 bool JSObject::makePropertiesImmutable(VM& vm, ImmutablePropertyNames& requestedNames)
 {
+    std::optional<StopOtherThreadsScope> stopOtherThreads;
+    if (threadsEnabled() && type() == GlobalObjectType)
+        stopOtherThreads.emplace(vm);
     CellLocker threadLocker { this };
     PlainStores::ruleOut(vm, this);
     Structure* oldStructure = structure();
@@ -3694,7 +3721,7 @@ bool JSObject::makePropertiesImmutable(VM& vm, ImmutablePropertyNames& requested
     }
 
     DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-    setStructure(vm, Structure::makeListedPropertiesImmutableTransition(vm, oldStructure, names.get(), &deferred));
+    changeStructure(vm, Structure::makeListedPropertiesImmutableTransition(vm, oldStructure, names.get(), &deferred));
     if (mayBePrototype()) [[unlikely]]
         vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this);
     return true;
@@ -3727,6 +3754,7 @@ bool JSObject::tryPutDirectPropertyRun(VM& vm, const PropertyRun& run, std::span
         newStructure = Structure::addPropertyRunTransition(vm, oldStructure, run, &*deferred);
         if (!newStructure)
             return false;
+        willTransition(vm, newStructure);
     }
 
     putAddedPropertiesAndSetStructure(vm, this, newStructure, values);
@@ -3756,7 +3784,7 @@ bool JSObject::preventExtensions(JSObject* object, JSGlobalObject* globalObject)
     {
         Structure* oldStructure = object->structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        object->setStructure(vm, Structure::preventExtensionsTransition(vm, oldStructure, &deferred));
+        object->changeStructure(vm, Structure::preventExtensionsTransition(vm, oldStructure, &deferred));
     }
     return true;
 }
@@ -3800,6 +3828,7 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         setStructure(vm, structure);
     } else {
         Structure* newStructure = Structure::attributeChangeTransition(vm, structure, propertyName, attributes, &deferred);
+        willTransition(vm, newStructure);
         if (newStructure->maxOffset() != structure->maxOffset())
             newOffset = newStructure->maxOffset();
         store(newStructure->maxOffset());
@@ -4383,6 +4412,7 @@ bool JSObject::tryConvertArrayStorageToContiguous(VM& vm)
     Structure* newStructure = Structure::nonPropertyTransition(vm, structure, TransitionKind::AllocateContiguous, &deferred);
     if (vm.heap.objectSpace().isMarking())
         return false;
+    willTransition(vm, newStructure);
     {
         Locker locker { cellLock() };
         willMoveElements();
@@ -5277,7 +5307,7 @@ void JSObject::convertToDictionary(VM& vm)
     if (threadsEnabled() && oldStructure->isUncacheableDictionary()) [[unlikely]]
         return;
     DeferredStructureTransitionWatchpointFire deferredWatchpointFire(vm, oldStructure);
-    setStructure(vm, Structure::toCacheableDictionaryTransition(vm, oldStructure, &deferredWatchpointFire));
+    changeStructure(vm, Structure::toCacheableDictionaryTransition(vm, oldStructure, &deferredWatchpointFire));
 }
 
 void JSObject::convertToUncacheableDictionary(VM& vm)
@@ -5287,7 +5317,7 @@ void JSObject::convertToUncacheableDictionary(VM& vm)
     if (oldStructure->isUncacheableDictionary())
         return;
     DeferredStructureTransitionWatchpointFire deferredWatchpointFire(vm, oldStructure);
-    setStructure(vm, Structure::toUncacheableDictionaryTransition(vm, oldStructure, &deferredWatchpointFire));
+    changeStructure(vm, Structure::toUncacheableDictionaryTransition(vm, oldStructure, &deferredWatchpointFire));
     if (mayBePrototype()) [[unlikely]]
         vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this);
 }
