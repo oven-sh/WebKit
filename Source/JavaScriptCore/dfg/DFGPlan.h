@@ -52,6 +52,7 @@ namespace DFG {
 
 class ThreadData;
 class JITData;
+class SharedCode;
 
 #if ENABLE(DFG_JIT)
 
@@ -81,6 +82,11 @@ public:
     // Whether other threads may use the heap while the code runs. For how a cell is laid out, ask threadsEnabled().
     bool usesThreads() const { return m_usesThreads; }
     bool mayRace() const { return m_usesThreads && !simulates(ExposureSimulation::OrdinaryHeap); }
+
+    void compileForAllVMs();
+    SharedCode* sharedCode() const { return m_sharedCode.get(); }
+    // Sets the CodeBlock's JITCode and JITData, for the FTL or for shared code.
+    void setCodeWithThreads(JSC::JITCode&);
 
     bool canTierUpAndOSREnter() const { return !m_tierUpAndOSREnterBytecodes.isEmpty(); }
 
@@ -124,6 +130,7 @@ private:
     Operands<std::optional<JSValue>> m_mustHandleValues;
     bool m_mustHandleValuesMayIncludeGarbage WTF_GUARDED_BY_LOCK(m_mustHandleValueCleaningLock) { true };
     Lock m_mustHandleValueCleaningLock;
+    std::unique_ptr<SharedCode> m_sharedCode;
 
     bool m_willTryToTierUp { false };
     const bool m_usesThreads { threadsEnabled() };

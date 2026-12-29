@@ -39,13 +39,9 @@ void CodeInvalidation::fenceThreadsIfNeeded()
 {
     if (!std::exchange(s_didSetFlagOfOtherVM, false) || !fencesOtherThreads())
         return;
-    // Where threads are fenced one by one, this fails if one of them, of whatever kind, ends meanwhile.
-    for (unsigned attempts = ThreadPlatform::fencesThreadsOneByOne ? 1000 : 1; attempts--;) {
-        if (ThreadPlatform::tryFenceAllThreads())
-            return;
+    // This fails if the kernel is out of memory or, where threads are fenced one by one, if one of them, of whatever kind, ends meanwhile.
+    while (!ThreadPlatform::tryFenceAllThreads())
         Thread::yield();
-    }
-    RELEASE_ASSERT_NOT_REACHED();
 }
 
 void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason reason, ReoptimizationMode mode, const FireDetail& detail)
@@ -60,23 +56,32 @@ void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason
         return;
     for (auto& replacement : codeBlock.jitCode()->dfgCommon()->m_jumpReplacements)
         replacement.fire();
-    VM& vm = codeBlock.vmThatRunsIt();
-    didSetFlagOf(vm);
-    CodeToJettison& posted = vm.groupMember()->codeToJettison;
-    {
-        Locker locker { posted.m_lock };
-        posted.m_entries.append({ &codeBlock, reason, mode });
-        posted.m_isEmpty.store(false, std::memory_order_relaxed);
+    CodeBlock* only = &codeBlock;
+    auto& shared = codeBlock.jitCode()->dfgCommon()->shared;
+    for (CodeBlock* instance : shared ? shared->instances() : std::span<CodeBlock* const> { singleElementSpan(only) }) {
+        if (instance != &codeBlock && instance->isPendingDestruction())
+            continue;
+        VM& vm = instance->vmThatRunsIt();
+        didSetFlagOf(vm);
+        CodeToJettison& posted = vm.groupMember()->codeToJettison;
+        {
+            Locker locker { posted.m_lock };
+            posted.m_entries.append({ instance, reason, mode });
+            posted.m_isEmpty.store(false, std::memory_order_relaxed);
+        }
+        vm.traps().fireTrap(VMTraps::NeedSafepoint);
     }
-    vm.traps().fireTrap(VMTraps::NeedSafepoint);
 #endif
 }
 
 NEVER_INLINE void CodeToJettison::jettisonSlow(VM& vm)
 {
     ASSERT(&vm == VMGroup::currentVM());
-    if (ThreadLocks::holdsAny())
+    if (ThreadLocks::holdsAny()) {
+        if (!vm.traps().needHandling(VMTraps::NeedSafepoint))
+            vm.traps().fireTrap(VMTraps::NeedSafepoint);
         return;
+    }
     DeferGCForAWhile deferGC(vm);
     Vector<Entry> entries;
     {

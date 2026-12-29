@@ -77,6 +77,13 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
         JSLexicalEnvironment* lexicalEnvironment = uncheckedDowncast<JSLexicalEnvironment>(scope);
 
         SymbolTable* symbolTable = lexicalEnvironment->symbolTable();
+        if (threadsEnabled() && getOrPut == Put) [[unlikely]] {
+            // Several threads can hold the lock below.
+            ConcurrentJSLocker locker(symbolTable->m_lock);
+            auto iter = symbolTable->find(locker, ident.impl());
+            if (iter != symbolTable->end(locker))
+                iter->value.prepareToWatch();
+        }
         {
             SymbolTableReadLocker locker(*symbolTable);
             auto iter = symbolTable->find(locker, ident.impl());
@@ -89,7 +96,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
                     return true;
                 }
 
-                if (getOrPut == Put)
+                if (getOrPut == Put && !threadsEnabled())
                     entry.prepareToWatch();
                 op = ResolveOp(makeType(ClosureVar, needsVarInjectionChecks), depth, nullptr, lexicalEnvironment, entry.watchpointSet(), entry.scopeOffset().offset());
                 return true;

@@ -127,6 +127,7 @@ private:
     unsigned threadsForCurrentLoad() const;
     unsigned planLoad(JITPlan&);
 
+    unsigned limitOfTier(unsigned tier) const { return m_maximumNumberOfConcurrentCompilationsPerTier[tier] + m_numberOfOtherBusyCarriers; }
     bool canDequeueFromTier(unsigned tier) const;
     bool hasDequeueablePlan() const;
     bool dequeuePlan(const AbstractLocker&, JITWorkerSlot&);
@@ -140,6 +141,8 @@ private:
 
     void waitUntilAllPlansForVMAreReady(VM&);
 
+    static void forEachPlanOf(const AbstractLocker&, VM&, NOESCAPE const Invocable<void(JITPlan&)> auto&);
+
     template<typename MatchFunction>
     void removeMatchingPlansForVM(VM&, NOESCAPE const MatchFunction&);
 
@@ -151,6 +154,8 @@ private:
     unsigned m_totalLoad { 0 }; // Total load of the queues and ongoing compilations
     std::array<unsigned, static_cast<size_t>(JITPlan::Tier::Count)> m_ongoingCompilationsPerTier { 0, 0, 0 };
     std::array<unsigned, static_cast<size_t>(JITPlan::Tier::Count)> m_maximumNumberOfConcurrentCompilationsPerTier;
+    // Those limits are meant for one thread that waits for its code. Each further one may use another slot.
+    unsigned m_numberOfOtherBusyCarriers { 0 };
     std::array<unsigned, static_cast<size_t>(JITPlan::Tier::Count)> m_loadWeightsPerTier;
 
     bool m_isSuspended { false };
@@ -165,10 +170,6 @@ private:
     // to know: did I get here because a better version of me just got
     // compiled?
     HashMap<JITCompilationKey, RefPtr<JITPlan>> m_plans;
-
-    // Used to quickly find which plans have been compiled and are ready to
-    // be completed.
-    Vector<Ref<JITPlan>, 16> m_readyPlans;
 
     Lock m_suspensionLock;
     mutable Lock m_lock;

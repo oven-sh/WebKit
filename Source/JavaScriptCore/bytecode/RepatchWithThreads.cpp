@@ -133,8 +133,13 @@ ALWAYS_INLINE CacheableIdentifier AccessWithThreads::nameOf(JSValue key)
 ALWAYS_INLINE bool AccessWithThreads::shouldLearn(JSValue base, CacheableIdentifier name)
 {
     // The code raises the countdown if it has found an entry that it cannot use.
-    if (m_cache.isMegamorphicWithThreads)
-        return !std::exchange(m_cache.countdown, 0) && base.isObject() && name && !m_primitiveKey && base.asCell()->structure()->hasMonoProto();
+    if (m_cache.isMegamorphicWithThreads) {
+        if (std::exchange(m_cache.countdown, 0) || !name || m_primitiveKey)
+            return false;
+        if (base.isObject())
+            return base.asCell()->structure()->hasMonoProto();
+        return base.isString() && is(GetById, GetByIdWithThis, GetByVal, GetByValWithThis) && canUseMegamorphicGetByIdExcludingIndex(name.uid());
+    }
     return m_cache.considerRepatchingCacheBy(m_vm, m_codeBlock, base.structureOrNull(), name);
 }
 
@@ -341,7 +346,7 @@ void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell*
     PropertyOffset offset = found && !isCustom ? slot.cachedOffset() : invalidOffset;
     if (m_cache.isMegamorphicWithThreads) {
         if (!isCustom && !viaGlobalProxy && canUseMegamorphicGetByIdExcludingIndex(name.uid()))
-            addEntry(false, structure, prototypes, name, offset, { .isAccessor = found && slot.isAccessor() });
+            addEntry(false, chain[0].structure, links.subspan(1), name, offset, { .isAccessor = found && slot.isAccessor() });
         return;
     }
     if (viaGlobalProxy && (depth || !found || isQuery()))
@@ -607,8 +612,8 @@ void AccessWithThreads::learnStore(const PrototypeChainSnapshot& chain, Structur
 
     if (structure->isDictionary() || (isPrivatePut() && !structure->privateElementAdditionsAreCacheable()))
         return;
-    // The code of a megamorphic store does not allocate.
-    if (isMegamorphic && structure->outOfLineCapacity() != newStructure->outOfLineCapacity())
+    unsigned newCapacity = structure->outOfLineCapacity() == newStructure->outOfLineCapacity() ? 0 : newStructure->outOfLineCapacity();
+    if (isMegamorphic && newCapacity && (newCapacity > MegamorphicCacheWithThreads::maxNewCapacity || structure->couldHaveIndexingHeader()))
         return;
     if (structure->mayBePrototype() || newStructure->isDictionary() || !newStructure->propertyAccessesAreCacheable()
         || Structure::addPropertyTransitionToExistingStructureConcurrently(structure, name.uid(), static_cast<unsigned>(PropertyAttribute::None), offset) != newStructure)
@@ -621,10 +626,12 @@ void AccessWithThreads::learnStore(const PrototypeChainSnapshot& chain, Structur
             return;
         prototypes = chain.links().subspan(1);
     }
+    // Otherwise the conditions see to that.
+    if ((isMegamorphic || leadsThroughPolyProto(structure, prototypes)) && std::ranges::any_of(prototypes, [&](auto& link) { return mayInterceptPut(link.structure, name.uid()); }))
+        return cannotCache();
     if (isMegamorphic) {
-        if (std::ranges::none_of(prototypes, [&](auto& link) { return mayInterceptPut(link.structure, name.uid()); }))
-            addEntry(true, structure, prototypes, name, offset, { .newStructureID = newStructure->id() });
-        return;
+        RELEASE_ASSERT(!newCapacity || newCapacity == std::max(structure->outOfLineCapacity() * outOfLineGrowthFactor, initialOutOfLineCapacity));
+        return addEntry(true, structure, prototypes, name, offset, { .newStructureID = newStructure->id(), .newCapacity = static_cast<uint8_t>(newCapacity) });
     }
     auto description = describe(structure, prototypes, [&](JSObject* object, Structure* structureOfPrototype) {
         return ObjectPropertyCondition::absenceOfSetEffect(m_vm, m_codeBlock, object, name.uid(), structureOfPrototype->storedPrototypeObject());
@@ -668,6 +675,8 @@ void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue valu
     Structure* newStructure = base.asCell()->structure();
     EnsureStillAliveScope keepNewStructure(newStructure);
     locker.unlockEarly();
+    if (name == Identifiers::lengthAtom() && isJSArray(base) && is(PutByIdStrict, PutByIdSloppy) && !m_cache.isMegamorphicWithThreads)
+        return addCase(AccessCase::create(m_vm, m_codeBlock, AccessCase::ArrayLengthStore, name));
     learnStore(chain, newStructure, name, slot);
 }
 

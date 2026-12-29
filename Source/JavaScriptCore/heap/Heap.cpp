@@ -1138,7 +1138,9 @@ void Heap::beginMarking()
     ASSERT(!m_bytesMarkedThisCycle.load<MemoryOrder::Relaxed>());
     if (*m_collectionScope == CollectionScope::Full)
         m_mutatorMarkStack->clear();
-    m_jitStubRoutines->clearMarks();
+    // An eden collection does not scan the unchanged stacks of threads again. See ThreadCarrier::scanOtherStacks().
+    if (!vm().group() || *m_collectionScope == CollectionScope::Full)
+        m_jitStubRoutines->clearMarks();
     m_objectSpace.beginMarking();
     vm().beginMarking();
     setMutatorShouldBeFenced(true);
@@ -4529,6 +4531,20 @@ DEFINE_DYNAMIC_ISO_SUBSPACE_MEMBER_SLOW(moduleProgramExecutableSpace)
 
 #undef DEFINE_DYNAMIC_ISO_SUBSPACE_MEMBER_SLOW_IMPL
 #undef DEFINE_DYNAMIC_ISO_SUBSPACE_MEMBER_SLOW
+
+const void* Heap::fieldFor(LocalAllocator* allocator) const
+{
+    static_assert(sizeof(IsoSubspace) == sizeof(LocalAllocator));
+#define OFFSET_OF_SUBSPACE(name, heapCellType, type) OBJECT_OFFSETOF(Heap, m_##name),
+    static constexpr uint16_t offsets[] = { FOR_EACH_JSC_DYNAMIC_ISO_SUBSPACE(OFFSET_OF_SUBSPACE) };
+#undef OFFSET_OF_SUBSPACE
+    for (uint16_t offset : offsets) {
+        auto* field = std::bit_cast<const std::unique_ptr<IsoSubspace>*>(std::bit_cast<uintptr_t>(this) + offset);
+        if (static_cast<void*>(field->get()) == allocator)
+            return field;
+    }
+    return nullptr;
+}
 
 } // namespace GCClient
 

@@ -1494,6 +1494,8 @@ public:
 
     inline VM& vm() const;
     JSC::Heap& server() { return m_server; }
+    // The field that points to it, if its subspace is made on demand.
+    const void* fieldFor(LocalAllocator*) const;
 
     // FIXME GlobalGC: need a GCClient::Heap::lastChanceToFinalize() and in there,
     // relinquish memory from the IsoSubspace LocalAllocators back to the server.
