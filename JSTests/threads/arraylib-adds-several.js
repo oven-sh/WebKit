@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useDollarVM=1")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--useImportDefer=1")
 load("./resources/harness.js", "caller relative");
 
 // With threads an array gets its new shape and length before several elements are added. jit-elements-long-steps.js has the race.
@@ -38,3 +38,15 @@ const entriesAfter = change => {
 shouldBe(entriesAfter(array => array.push(7, 8)), "0,1 2,3 4,7 5,8 of 6");
 shouldBe(entriesAfter(array => array.unshift(7, 8)), "0,7 1,8 2,1 3,a 4,3 of 6");
 shouldBe(entriesAfter(array => array.splice(0, 1, 7, 8, 9)), "0,7 1,8 2,9 3,a 4,3 of 6");
+
+// The length stays if the first move throws.
+function shouldKeepLength(prototype, adjust = array => array) {
+    const array = adjust(Object.setPrototypeOf([1, 2, ,], prototype));
+    shouldThrow(() => Array.prototype.unshift.call(array, 7, 8), TypeError);
+    shouldBe(array.length, 3);
+}
+asyncTest(async () => {
+    shouldKeepLength([0], Object.preventExtensions);
+    shouldKeepLength(Object.setPrototypeOf([0], await import.defer("./resources/throws-type-error.js")));
+    shouldKeepLength({ get 2() { throw new TypeError; } });
+});
