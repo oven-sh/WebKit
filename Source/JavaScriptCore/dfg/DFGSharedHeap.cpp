@@ -190,6 +190,8 @@ Heaps heapsObservedBy(Graph& graph, Node* node)
         // That the store was in bounds tells of the current length.
         if (overwritesElement(graph, node) || node->op() == AccessSharedElements)
             heaps.append(Butterfly_publicLength);
+        if (node->op() == MultiPutByVal && node->arrayModes() & ~ALL_TYPED_ARRAY_MODES)
+            heaps.appendList({ AbstractHeap(Butterfly_publicLength), AbstractHeap(IndexedInt32Properties), AbstractHeap(IndexedDoubleProperties), AbstractHeap(IndexedContiguousProperties) });
         // The array may have been read with an earlier shape.
         if (overwritesElement(graph, node) && node->arrayMode().type() != Array::Int32) {
             heaps.append(IndexedInt32Properties);
@@ -533,6 +535,7 @@ public:
         case ObjectCreate:
         case NewArray:
         case NewArrayWithSize:
+        case ArraySlice:
         case NewArrayWithButterfly:
         case MaterializeNewArrayWithButterfly:
             m_entries.append({ node, false });
@@ -604,7 +607,7 @@ private:
         case PutByValDirectResolved:
             return indexOfChild || !node->arrayMode().usesButterfly();
         case AccessSharedElements:
-            return indexOfChild || SharedElementAccess::of(node).doesAnything();
+            return indexOfChild || SharedElementAccess::of(node).mayRunJavaScript();
         case PutByOffset:
             return indexOfChild == 2;
         case MultiPutByOffset:
@@ -920,6 +923,17 @@ private:
         case GetButterfly:
             return;
 
+        case AccessSharedElements: {
+            endWrite();
+            auto access = SharedElementAccess::of(m_node);
+            access.isPrivate = m_newObjects.contains(m_node->child1().node());
+            m_node->convertToAccessSharedElements(access.asWord(), m_node->child1(), m_node->child2(), m_node->child3());
+            return;
+        }
+        case ArrayIndexOf:
+        case ArrayIncludes:
+            return handleSearch();
+
         case ReallocatePropertyStorage:
             endWrite();
             loadButterflyAgain(m_node->child2(), m_node->child1());
@@ -985,6 +999,21 @@ private:
                 endWrite();
             return;
         }
+    }
+
+    void handleSearch()
+    {
+        endWrite();
+        Edge array(m_graph.child(m_node, 0).node(), KnownCellUse);
+        if (m_newObjects.contains(array.node()))
+            return;
+        m_insertionSet.insertNode(m_index, SpecNone, BeginWrite, m_node->origin, OpInfo(true), array);
+        m_insertionSet.insertNode(m_index, SpecNone, CheckStructure, m_node->origin, OpInfo(m_graph.addStructureSet(originalStructuresOf(m_graph.globalObjectFor(m_node->origin.semantic), m_node->arrayMode()))), array);
+        loadButterflyAgain(m_graph.child(m_node, m_node->numChildren() - 1), array);
+        m_insertionSet.insertNode(m_index + 1, SpecNone, EndWrite, m_node->origin);
+        // A hole that it has seen can be newer than an element of a prototype.
+        m_insertionSet.insertNode(m_index + 1, SpecNone, InvalidationPoint, m_node->origin);
+        m_indexBehindLastWrite = m_index + 1;
     }
 
     // In a write, the store tests the shape and the butterfly again.

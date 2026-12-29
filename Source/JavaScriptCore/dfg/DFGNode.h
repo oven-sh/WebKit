@@ -3194,6 +3194,13 @@ public:
         return child2()->transition()->previous->outOfLineCapacity();
     }
 
+    // Only with threads has the array been tested for this one.
+    IndexingType shapeOfSlice()
+    {
+        ASSERT(op() == ArraySlice);
+        return m_opInfo.as<IndexingType>();
+    }
+
     unsigned numberOfHolds()
     {
         ASSERT(op() == ReleaseHolds);

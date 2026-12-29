@@ -31,19 +31,23 @@ using RegisterID = MacroAssembler::RegisterID;
 
 // Jumps for a hole too, which has to be looked at again under the lock.
 [[nodiscard]] JumpList loadElement(MacroAssembler&, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID scratch1, RegisterID scratch2);
+[[nodiscard]] JumpList loadElementOfTestedShape(MacroAssembler&, IndexingType shape, RegisterID object, RegisterID index, RegisterID result);
 // The same for either Int32Shape or ContiguousShape.
 [[nodiscard]] JumpList loadBoxedElement(MacroAssembler&, RegisterID object, RegisterID index, RegisterID result, RegisterID scratch);
 
+// An object that has not escaped needs no write.
+enum class IsPrivate : bool { No, Yes };
+
 enum class Bound : bool { Length, Vector };
-[[nodiscard]] JumpList storeElement(MacroAssembler&, IndexingType shape, Bound, RegisterID object, RegisterID index, RegisterID bits, RegisterID scratch1, RegisterID scratch2);
+[[nodiscard]] JumpList storeElement(MacroAssembler&, IndexingType shape, Bound, RegisterID object, RegisterID index, RegisterID bits, RegisterID scratch1, RegisterID scratch2, IsPrivate = IsPrivate::No);
 
 // Gives the new length.
-[[nodiscard]] JumpList push(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID bits, RegisterID result, RegisterID scratch);
+[[nodiscard]] JumpList push(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID bits, RegisterID result, RegisterID scratch, IsPrivate = IsPrivate::No);
 
-[[nodiscard]] JumpList pop(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID result, RegisterID scratch1, RegisterID scratch2);
+[[nodiscard]] JumpList pop(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID result, RegisterID scratch1, RegisterID scratch2, IsPrivate = IsPrivate::No);
 
 // Falls through if the array has one of the structures, which are of that shape, and no such element.
-[[nodiscard]] JumpList testForAbsence(MacroAssembler&, IndexingType shape, StructureID, StructureID ifCopyOnWrite, RegisterID array, RegisterID index, RegisterID scratch1, RegisterID scratch2);
+[[nodiscard]] JumpList testForAbsence(MacroAssembler&, IndexingType shape, StructureID, StructureID ifCopyOnWrite, RegisterID array, RegisterID index, RegisterID scratch1, RegisterID scratch2, IsPrivate = IsPrivate::No);
 
 // In a write, for an object that has had the shape.
 [[nodiscard]] int32_t bitsAgainstOverwriting(IndexingType shape);
