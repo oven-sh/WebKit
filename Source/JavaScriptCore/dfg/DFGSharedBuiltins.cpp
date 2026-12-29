@@ -946,8 +946,6 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
         mayMatch.link(&jit);
     }
 
-    // The operation backs off.
-    slowCases.append(jit.branchTest8(CCallHelpers::NonZero, CellLockAssembler::addressOfLock(object), CellLockAssembler::heldBit));
     loadVM(jit, r.runningVM, scratch1);
     auto begin = ThreadsAccess::beginWrite(jit, scratch1, object, scratch2);
     JumpList givesUp = branchIfStructureHasChanged();
