@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--jsThreadCarriers=1", "--jsThreadSpareCarriers=0", "--useConcurrentJIT=0", "--sweepSynchronously=1", "--scribbleFreeCells=1")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--useDollarVM=1", "--jsThreadCarriers=1", "--jsThreadSpareCarriers=0", "--useConcurrentJIT=0", "--sweepSynchronously=1", "--scribbleFreeCells=1")
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 

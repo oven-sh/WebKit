@@ -1574,7 +1574,7 @@ private:
             Edge& base = m_graph.child(node, 0);
             Edge& index = m_graph.child(node, 1);
 
-            if (m_graph.usesThreads() && base->shouldSpeculateFinalObject() && index->shouldSpeculateString()) {
+            if (threadsEnabled() && base->shouldSpeculateFinalObject() && index->shouldSpeculateString()) {
                 node->setArrayMode(ArrayMode(Array::Generic, node->arrayMode().action()));
                 fixEdge<FinalObjectUse>(base);
                 fixEdge<StringUse>(index);

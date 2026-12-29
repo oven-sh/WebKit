@@ -1,7 +1,7 @@
 //@ skip unless $jitTests and $aot and ["x86_64", "arm64"].include?($architecture)
 //@ requireOptions("--useDollarVM=1", "--useConcurrentJIT=0", "--thresholdForOptimizeAfterWarmUp=100000000", "--thresholdForOptimizeAfterLongWarmUp=100000000")
 //@ run("without-threads")
-//@ run("default", "--useJSThreads=1", "--useJSThreadsJIT=1")
+//@ run("default", "--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1")
 load("./resources/harness.js", "caller relative");
 
 // With threads Baseline code stores the bits of a profile only if one is missing, which must lose none.

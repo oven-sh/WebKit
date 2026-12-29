@@ -7,8 +7,8 @@ const long = "a".repeat(1 << 22);
 for (let round = 0; round < 5; ++round) {
     const calls = new Int32Array(1), shared = { hasBegun: false };
     const resolve = new Function("object", "text", "calls", "result", `
-        const before = calls[0] + object.a;
-        const index = text.lastIndexOf("aab");
+        const index = object.a + text.lastIndexOf("aab");
+        const before = calls[0];
         const promise = Promise.resolve(object);
         result.seen = calls[0] + before + index;
         result.promise = promise;

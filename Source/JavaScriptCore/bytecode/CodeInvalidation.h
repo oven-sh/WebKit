@@ -62,6 +62,8 @@ public:
 
     // From a watchpoint that fires, on any thread. Without threads this is CodeBlock::jettison().
     static void invalidate(CodeBlock&, Profiler::JettisonReason, ReoptimizationMode, const FireDetail&);
+    // The same with threads, for a caller that cannot take the lock. The VM has to be the only one.
+    static void requestExit(CodeBlock&, Profiler::JettisonReason, ReoptimizationMode);
 
     // For the thread of the VM: does what invalidate() has left to it.
     ALWAYS_INLINE static void finish(VM& vm)
