@@ -1570,6 +1570,13 @@ private:
         case AtomicsXor: {
             Edge& base = m_graph.child(node, 0);
             Edge& index = m_graph.child(node, 1);
+
+            if (m_graph.usesThreads() && base->shouldSpeculateFinalObject() && index->shouldSpeculateString()) {
+                node->setArrayMode(ArrayMode(Array::Generic, node->arrayMode().action()));
+                fixEdge<FinalObjectUse>(base);
+                fixEdge<StringUse>(index);
+                break;
+            }
             
             // The DFG's own code would wait for a store-exclusive, which another thread can make fail every time.
             bool badNews = isARM64() && m_graph.usesThreads() && !m_graph.m_plan.isFTL();

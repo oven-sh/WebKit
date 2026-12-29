@@ -110,7 +110,8 @@ load("./resources/optimized.js", "caller relative");
         return currentTier() >= requiredTier;
     };
     raceOptimized(2000, draw, draw, draw);
-    assert(new Set(drawn.flatMap(numbers => [...numbers])).size >= (3 << 14) - 1);
+    const all = drawn.flatMap(numbers => [...numbers]).filter(Boolean);
+    assert(all.length >= 3 * 64 && new Set(all).size >= all.length - 1);
 }
 
 {

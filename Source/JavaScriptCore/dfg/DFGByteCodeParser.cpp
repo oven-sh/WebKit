@@ -730,6 +730,26 @@ private:
         
         return getDirect(m_inlineStackTop->remapOperand(operand));
     }
+
+    // The argument of replace() or match(). With threads, a literal that nothing else refers to is left to the exits, and the search gets its own.
+    Node* getPattern(VirtualRegister argument)
+    {
+        Node* pattern = get(argument);
+        if (!m_graph.usesThreads() || pattern->op() != NewRegExp || !pattern->castOperand<RegExp*>()->global())
+            return pattern;
+        // One is for the register of the argument.
+        unsigned numberOfHints = 0;
+        for (unsigned i = m_currentBlock->size(); i--;) {
+            Node* node = m_currentBlock->at(i);
+            if (node == pattern)
+                return addToGraph(NewRegExp, OpInfo(pattern->cellOperand()), OpInfo(true), pattern->child1());
+            bool isUser = false;
+            m_graph.doToChildren(node, [&](Edge edge) { isUser |= edge.node() == pattern; });
+            if (isUser && node->op() != SetLocal && node->op() != Phantom && (node->op() != MovHint || numberOfHints++))
+                break;
+        }
+        return pattern;
+    }
     
     enum SetMode {
         // A normal set which follows a two-phase commit that spans code origins. During
@@ -4096,7 +4116,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
             insertChecks();
             Node* thisValue = get(virtualRegisterForArgumentIncludingThis(0, registerOffset));
-            Node* regexp = get(virtualRegisterForArgumentIncludingThis(1, registerOffset));
+            Node* regexp = getPattern(virtualRegisterForArgumentIncludingThis(1, registerOffset));
             Node* result = addToGraph(StringMatch, thisValue, regexp);
             setResult(result);
             return CallOptimizationResult::Inlined;
@@ -4752,7 +4772,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
             insertChecks();
 
-            Node* resultNode = addToGraph(intrinsic == StringPrototypeReplaceIntrinsic ? StringReplace : StringReplaceAll, OpInfo(0), OpInfo(prediction), get(virtualRegisterForArgumentIncludingThis(0, registerOffset)), get(virtualRegisterForArgumentIncludingThis(1, registerOffset)), get(virtualRegisterForArgumentIncludingThis(2, registerOffset)));
+            Node* resultNode = addToGraph(intrinsic == StringPrototypeReplaceIntrinsic ? StringReplace : StringReplaceAll, OpInfo(0), OpInfo(prediction), get(virtualRegisterForArgumentIncludingThis(0, registerOffset)), getPattern(virtualRegisterForArgumentIncludingThis(1, registerOffset)), get(virtualRegisterForArgumentIncludingThis(2, registerOffset)));
             setResult(resultNode);
             return CallOptimizationResult::Inlined;
         }

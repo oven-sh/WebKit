@@ -933,12 +933,14 @@ private:
                     NodeOrigin origin = m_node->origin;
                     m_insertionSet.insertNode(
                         m_nodeIndex, SpecNone, Check, origin, m_node->children.justChecks());
-                    m_insertionSet.insertNode(
-                        m_nodeIndex, SpecNone, SetRegExpObjectLastIndex, origin,
-                        OpInfo(false),
-                        Edge(regExpObjectNode, RegExpObjectUse),
-                        m_insertionSet.insertConstantForUse(
-                            m_nodeIndex, origin, jsNumber(0), UntypedUse));
+                    if (!regExpObjectNode->isRegExpForOneSearch()) {
+                        m_insertionSet.insertNode(
+                            m_nodeIndex, SpecNone, SetRegExpObjectLastIndex, origin,
+                            OpInfo(false),
+                            Edge(regExpObjectNode, RegExpObjectUse),
+                            m_insertionSet.insertConstantForUse(
+                                m_nodeIndex, origin, jsNumber(0), UntypedUse));
+                    }
                     origin = origin.withInvalidExit();
                     m_node->convertToRegExpMatchFastGlobalWithoutChecks(m_graph.freeze(regExp));
                     m_node->origin = origin;
@@ -1756,7 +1758,7 @@ private:
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
             if ((baseEdge.useKind() == ObjectUse || (m_node->op() == GetByValMegamorphic && baseEdge.useKind() == CellUse)) && m_node->arrayMode().type() == Array::Generic) {
-                if (keyEdge->op() == MakeRope) {
+                if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
                 }
@@ -1773,7 +1775,7 @@ private:
             switch (m_node->arrayMode().modeForPut().type()) {
             case Array::Generic: {
                 if (baseEdge.useKind() == CellUse || baseEdge.useKind() == KnownCellUse) {
-                    if (keyEdge->op() == MakeRope) {
+                    if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
                         keyEdge->setOp(MakeAtomString);
                         m_changed = true;
                     }
@@ -1854,7 +1856,7 @@ private:
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
             if (baseEdge.useKind() == CellUse) {
-                if (keyEdge->op() == MakeRope) {
+                if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
                 }
@@ -1864,7 +1866,7 @@ private:
 
         case HasOwnProperty: {
             Edge& keyEdge = m_graph.child(m_node, 1);
-            if (keyEdge->op() == MakeRope) {
+            if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
                 keyEdge->setOp(MakeAtomString);
                 m_changed = true;
             }
