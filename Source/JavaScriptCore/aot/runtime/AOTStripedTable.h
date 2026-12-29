@@ -28,12 +28,7 @@ public:
     static ALWAYS_INLINE StripedTable* of(JSCell* owner)
     {
         JSCell* storage = static_cast<JSOrderedHashTable<MapTraits>*>(owner)->storage();
-        if (!storage)
-            return nullptr;
-        if (Ordinary::isCompact(*storage))
-            return static_cast<CompactTable*>(storage)->stripes();
-        auto* count = std::bit_cast<std::atomic<EncodedJSValue>*>(Ordinary::slot(Ordinary::ordinary(*storage), Ordinary::aliveEntryCountIndex()));
-        return JSValue::decode(count->load(std::memory_order_acquire)).isInt32() ? nullptr : placeInOrdinaryBase(storage).load(std::memory_order_acquire);
+        return storage && JSOrderedHashTable<MapTraits>::Helper::isCompact(*storage) ? static_cast<CompactTable*>(storage)->stripes() : nullptr;
     }
 
     // For a thread that is about to use one key. Stripes the table if threads keep meeting at its lock.
@@ -48,7 +43,6 @@ public:
 
     // These take no lock of the owner. Without an answer they have done nothing, and the caller takes it. They can throw.
     std::optional<JSValue> tryFind(JSGlobalObject*, JSValue key);
-    std::optional<JSValue> tryFindNormalized(JSValue resolvedKey);
     enum class IfPresent : bool { Keep, Replace };
     // The value that the key has afterwards.
     std::optional<JSValue> tryAdd(JSGlobalObject*, JSValue key, JSValue, IfPresent);
@@ -77,17 +71,6 @@ public:
 private:
     class Reserve;
     class Settler;
-    // The tables of Map and Set differ only in their entries.
-    using Ordinary = JSOrderedHashTable<MapTraits>::Helper;
-
-    // The last word, which is empty in any other ordinary storage.
-    static ALWAYS_INLINE std::atomic<StripedTable*>& placeInOrdinaryBase(JSCell* base)
-    {
-        auto& storage = Ordinary::ordinary(*base);
-        return *std::bit_cast<std::atomic<StripedTable*>*>(Ordinary::slot(storage, storage.length() - 1));
-    }
-    CompactTable* compactBase() const { return Ordinary::isCompact(*m_base) ? static_cast<CompactTable*>(m_base) : nullptr; }
-    bool isSettled() const { return compactBase() ? compactBase()->status() != CompactTable::Status::Striped : !placeInOrdinaryBase(m_base).load(); }
 
     StripedTable(VM& vm, Structure* structure)
         : Base(vm, structure)
@@ -107,7 +90,7 @@ private:
     StripedTable* m_first { this }; // Of those that have replaced each other for a larger directory. The reserve lives as long as that one.
     Reserve* m_reserve { nullptr };
     JSCell* m_owner;
-    JSCell* m_base { nullptr }; // What the owner has for a table.
+    CompactTable* m_base { nullptr }; // What the owner has for a table.
     uint32_t m_usedOfBase;
     uint8_t m_shift;
     bool m_hasTexts;

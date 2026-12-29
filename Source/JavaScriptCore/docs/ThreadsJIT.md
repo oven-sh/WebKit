@@ -134,6 +134,7 @@ Any other function, and code at the top level, gets code for its own VM, with co
 - **A VM that takes code early has holes in its profiles**, and may inline the function from them later. An exit in front of an instruction fills the hole. The one behind a call that has never returned does not, so it is planted only once.
 - **Predictions are shared, and caches are not.** So the FTL exits at a call that only other VMs have made, and one that makes it often compiles again. Not over the budget.
   A property access, a tail call or a call whose result is ignored gets an inline cache instead, for good.
+- **A VM that takes code early has holes in its profiles**, and may inline the function from them later. An exit in front of an instruction fills the hole. The one behind a call that has never returned does not, so it is planted only once.
 - **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 
@@ -497,11 +498,8 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 
 - **Strings.** A rope can be resolved between two loads of its first word. So code tests the word that it goes on to use, and does not take the per-cell bit as proof that a `StringImpl` which it has loaded before is an atom.
   A flat string stays flat and keeps its width, and the other words of a rope never change, so all else is as without threads.
-- **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete. `MapGet` gives its value, which is compared with the deleted mark.
+- **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `next()` uses it too. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
-  A contended table is [striped](Threads.md#striped-tables), but not while code from before the first Thread can run. It then has a storage that is obsolete and its own successor, so machine code calls the operation.
-  The last word of that storage has the stripes. Settling makes an ordinary storage its successor, and clears that word last.
-  Stripes find a substring without resolving it. So in the FTL a `MapGet` whose key may be a rope has no `MapHash`, and gives a rope to an operation.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
 - **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless that has found the searches of a `test()` dense there, and no match is folded.
   That exception keeps lexers fast, and is a limit: in every tier, after 32 searches in one 16 KB region of a subject, a thread that searches there is a straggler ("Stopping threads" in `Threads.md`).

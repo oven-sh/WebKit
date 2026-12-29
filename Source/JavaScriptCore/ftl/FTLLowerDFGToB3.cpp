@@ -18060,17 +18060,7 @@ IGNORE_CLANG_WARNINGS_END
         if (m_node->child2().useKind() != UntypedUse)
             speculate(m_node->child2());
 
-        Vector<ValueFromBlock, 4> results;
-        if (!m_node->child3()) {
-            LBasicBlock ropeCase = m_out.newBlock();
-            LBasicBlock resolvedCase = m_out.newBlock();
-            m_out.branch(isRopeString(key, m_node->child2()), unsure(ropeCase), unsure(resolvedCase));
-            m_out.appendTo(ropeCase);
-            results.append(m_out.anchor(vmCall(Int64, operationFindRopeInSharedTable, weakPointer(globalObject), map, key)));
-            m_out.jump(done);
-            m_out.appendTo(resolvedCase);
-        }
-        LValue hash = m_node->child3() ? lowInt32(m_node->child3()) : mapHashString(key, m_node->child2());
+        LValue hash = lowInt32(m_node->child3());
 
         // Get the JSCellButterfly first.
         LValue mapStorage = m_out.loadPtr(map, m_heaps.JSSet_storage);
@@ -18234,13 +18224,12 @@ IGNORE_CLANG_WARNINGS_END
 
         // Found a matched entryKey.
         m_out.appendTo(presentInTable, slowPath);
-        const bool givesValue = m_graph.usesThreads() && std::same_as<MapOrSet, JSMap>;
-        ValueFromBlock entryValueResult = m_out.anchor(givesValue ? m_out.load64(m_out.address(m_heaps.OrderedHashTableData, entryKeySlot.value(), sizeof(EncodedJSValue))) : entryKeySlot.value());
+        ValueFromBlock entryValueResult = m_out.anchor(entryKeySlot.value());
         m_out.jump(done);
 
         // The slow path should call the operation.
         m_out.appendTo(slowPath, notPresentInTable);
-        auto operation = m_graph.usesThreads() ? operationFindInSharedTable : std::is_same<MapOrSet, JSMap>::value ? OR_WITH_THREADS(operationMapGet) : OR_WITH_THREADS(operationSetGet);
+        auto operation = std::is_same<MapOrSet, JSMap>::value ? OR_WITH_THREADS(operationMapGet) : OR_WITH_THREADS(operationSetGet);
         ValueFromBlock slowPathResult = m_out.anchor(vmCall(Int64, operation, weakPointer(globalObject), map, key, hash));
         m_out.jump(done);
 
@@ -18251,8 +18240,7 @@ IGNORE_CLANG_WARNINGS_END
 
         // Done.
         m_out.appendTo(done, lastNext);
-        results.appendList({ entryValueResult, slowPathResult, notPresentResult });
-        setStorage(m_out.phi(Int64, results));
+        setStorage(m_out.phi(Int64, entryValueResult, slowPathResult, notPresentResult));
     }
 
     void compileMapGet()
@@ -18376,7 +18364,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.jump(done);
 
         m_out.appendTo(presentInTable, done);
-        LValue value = m_graph.usesThreads() ? mapKeySlot : m_out.load64(m_out.address(m_heaps.OrderedHashTableData, mapKeySlot, sizeof(EncodedJSValue)));
+        LValue value = m_out.load64(m_out.address(m_heaps.OrderedHashTableData, mapKeySlot, sizeof(EncodedJSValue)));
         ValueFromBlock presentResult = m_out.anchor(value);
         // Another thread may have deleted the entry since it was found.
         if (m_graph.usesThreads())

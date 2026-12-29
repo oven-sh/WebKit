@@ -9,7 +9,6 @@
 #if ENABLE(DFG_JIT)
 
 #include "AOTOwnership.h"
-#include "AOTStripedTable.h"
 #include "AtomicSlots.h"
 #include "CellLockAssembler.h"
 #include "CompileForSize.h"
@@ -1192,13 +1191,11 @@ static ALWAYS_INLINE bool tryAddAsOwner([[maybe_unused]] VM& vm, [[maybe_unused]
 #if ENABLE(AOT)
     using Helper = typename Collection::Helper;
     if (!AOT::Ownership::tryBeginSectionAsOwner(vm.ownership(), table)) {
-        // That can take the lock, which would undo the stripes.
-        if (!AOT::StripedTable::of(table))
-            considerAdopting(vm, table);
+        considerAdopting(vm, table);
         return false;
     }
     auto* storage = table->storage() ? &Helper::ordinary(*table->storage()) : nullptr;
-    const bool isDone = storage && !Helper::isObsolete(*storage) && [&] ALWAYS_INLINE_LAMBDA {
+    const bool isDone = storage && [&] ALWAYS_INLINE_LAMBDA {
         const auto capacity = Helper::capacity(*storage);
         const auto bucket = Helper::bucketIndex(capacity, hash);
         for (JSValue link = Helper::get(*storage, bucket); link; link = Helper::get(*storage, Helper::toNumber(link) + Helper::ChainOffset)) {
@@ -1274,10 +1271,6 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationBuiltinWithThreads, EncodedJSValue, (
     case AtomicsXor:
         return performAtomic(PropertyAtomic::Xor);
     case MapOrSetSize:
-#if ENABLE(AOT)
-        if (std::optional<uint32_t> size = AOT::StripedTable::trySize(base))
-            return *size;
-#endif
         return base->type() == JSMapType ? uncheckedDowncast<JSMap>(base)->size() : uncheckedDowncast<JSSet>(base)->size();
     case MapIterationNext:
         if (ForEachCursor::get(base, ForEachCursor::Field::Table).asCell()->type() == JSMapType)
@@ -1540,20 +1533,6 @@ JSC_DEFINE_JIT_OPERATION(operationMapHashWithThreads, UCPUStrictInt32, (JSGlobal
 {
     BEGIN_OPERATION();
     OPERATION_RETURN(scope, toUCPUStrictInt32(jsMapHash(globalObject, vm, JSValue::decode(key))));
-}
-
-JSC_DEFINE_JIT_OPERATION(operationFindInSharedTable, JSValue*, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))
-{
-    BEGIN_OPERATION();
-    JSValue found = table->type() == JSMapType ? uncheckedDowncast<JSMap>(table)->findNormalizedWithThreads(globalObject, JSValue::decode(key), hash)
-        : uncheckedDowncast<JSSet>(table)->findNormalizedWithThreads(globalObject, JSValue::decode(key), hash);
-    OPERATION_RETURN(scope, std::bit_cast<JSValue*>(JSValue::encode(found)));
-}
-
-JSC_DEFINE_JIT_OPERATION(operationFindRopeInSharedTable, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* table, JSString* key))
-{
-    BEGIN_OPERATION();
-    OPERATION_RETURN(scope, JSValue::encode(table->type() == JSMapType ? uncheckedDowncast<JSMap>(table)->findWithThreads(globalObject, key) : uncheckedDowncast<JSSet>(table)->findWithThreads(globalObject, key)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationMapGetWithThreads, JSValue*, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))
