@@ -9,12 +9,14 @@
 #if ENABLE(JIT)
 
 #include "AOTOwnership.h"
+#include "ArrayPrototype.h"
 #include "Butterfly.h"
 #include "CellLockAssembler.h"
 #include "CompileForSize.h"
 #include "JSArrayIterator.h"
 #include "JSObject.h"
 #include "LoopHolds.h"
+#include "ObjectPrototype.h"
 #include "VM.h"
 
 namespace JSC::ElementAssembler {
@@ -221,9 +223,64 @@ JumpList overwriteInArrayStorage(MacroAssembler& jit, RegisterID object, Registe
     JumpList failed;
     changeInWrite(jit, IsPrivate::No, ThreadsAccess::WriteMode::Shared, ArrayStorageShape, object, butterfly, scratch, done, failed, [&](JumpList& givesUp) {
         auto slot = slotOf(butterfly, index).withOffset(ArrayStorage::vectorOffset());
+        jit.move(TrustedImm32(1), scratch);
         givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, vectorLengthOf(butterfly)));
-        givesUp.append(jit.branchTest64(MacroAssembler::Zero, slot));
+        jit.load64(slot, scratch);
+        givesUp.append(jit.branchTest64(MacroAssembler::Zero, scratch));
         Ordering::storeRelease64(jit, bits, slot);
+    });
+    done.link(&jit);
+    return failed;
+}
+
+// JSObject::attemptToInterceptPutByIndexOnHole(). In a bad time, an indexed accessor of Array.prototype shows only as a sparse map.
+static JumpList branchIfHolesMayBeIntercepted(AssemblyHelpers& jit, JSGlobalObject* globalObject, RegisterID object, RegisterID scratch)
+{
+    JumpList areNot = jit.branchTest8(MacroAssembler::Zero, headerOf(object), TrustedImm32(SlowPutArrayStorageShape & ~ArrayStorageShape));
+    // It had that shape when all other threads were stopped, and keeps it.
+    if (!globalObject->isHavingABadTime() || !hasSlowPutArrayStorage(globalObject->arrayPrototype()->indexingType())) {
+        Jump mayBe = jit.jump();
+        areNot.link(&jit);
+        return mayBe;
+    }
+
+    StructureID original = globalObject->originalArrayStructureForIndexingType(ArrayWithSlowPutArrayStorage)->id();
+    JumpList mayBe = jit.branch32(MacroAssembler::NotEqual, Address(object, JSCell::structureIDOffset()), TrustedImm32(original.bits()));
+
+    MacroAssembler::TrustedImmPtr prototype(globalObject->arrayPrototype());
+    jit.move(prototype, scratch);
+    jit.emitLoadStructure(scratch, scratch);
+    mayBe.append(jit.branchPtr(MacroAssembler::NotEqual, Address(scratch, Structure::prototypeOffset()), MacroAssembler::TrustedImmPtr(globalObject->objectPrototype())));
+    jit.move(prototype, scratch);
+    jit.loadPtr(butterflyOf(scratch), scratch);
+    mayBe.append(jit.branchTestPtr(MacroAssembler::NonZero, Address(scratch, ArrayStorage::sparseMapOffset())));
+    areNot.append(jit.branchIfInlineWatchpointSetIsStillValid(globalObject->objectPrototypeChainIsSaneWatchpointSet(), scratch));
+    mayBe.append(jit.jump());
+    areNot.link(&jit);
+    return mayBe;
+}
+
+JumpList addToArrayStorage(AssemblyHelpers& jit, JSGlobalObject* globalObject, RegisterID object, std::optional<RegisterID> givenIndex, RegisterID bits, RegisterID end, RegisterID butterfly, IsPrivate isPrivate)
+{
+    JumpList done;
+    JumpList failed;
+    changeInWrite(jit, isPrivate, ThreadsAccess::WriteMode::Exclusive, ArrayStorageShape, object, butterfly, end, done, failed, [&](JumpList& givesUp) {
+        givesUp.append(branchIfHolesMayBeIntercepted(jit, globalObject, object, end));
+        RegisterID index = givenIndex.value_or(end);
+        if (!givenIndex)
+            jit.load32(lengthOf(butterfly), index);
+        auto slot = slotOf(butterfly, index).withOffset(ArrayStorage::vectorOffset());
+        givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, vectorLengthOf(butterfly)));
+        if (givenIndex)
+            givesUp.append(jit.branchTest64(MacroAssembler::NonZero, slot));
+        Ordering::storeRelease64(jit, bits, slot);
+        jit.add32(TrustedImm32(1), Address(butterfly, ArrayStorage::numValuesInVectorOffset()));
+        jit.add32(TrustedImm32(1), index, end);
+        JumpList isWithinLength;
+        if (givenIndex)
+            isWithinLength = jit.branch32(MacroAssembler::BelowOrEqual, end, lengthOf(butterfly));
+        jit.store32(end, lengthOf(butterfly));
+        isWithinLength.link(&jit);
     });
     done.link(&jit);
     return failed;
