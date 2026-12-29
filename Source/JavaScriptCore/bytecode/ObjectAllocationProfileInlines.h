@@ -54,6 +54,7 @@ ALWAYS_INLINE void ObjectAllocationProfileBase<Derived>::initializeProfile(VM& v
             RELEASE_ASSERT(structure->typeInfo().type() == FinalObjectType);
             prototype->didBecomePrototype(vm);
             m_allocator = subspaceFor<JSFinalObject>(vm)->allocatorFor(JSFinalObject::allocationSize(structure->inlineCapacity()), AllocatorForMode::EnsureAllocator);
+            publicationFence();
             m_structure.set(vm, owner, structure);
             static_cast<Derived*>(this)->setPrototype(vm, owner, prototype);
             return;

@@ -18,6 +18,18 @@ class MegamorphicCacheWithThreads {
 public:
     using Prototype = PolyProtoAccessChain::Prototype;
 
+    enum class Kind : uint8_t {
+        Plain,
+        Accessor,
+        // It is from a direct store, which did not look at the prototypes.
+        Direct,
+        // The entry of a poly proto object's prototype says the rest. For a load, that prototype is the value at the offset.
+        PolyProto,
+        // Not for a store to the object: neither it nor its prototypes keep an heir from getting the property.
+        // It is in the neighboring Places, so that it is not taken for the entry of such a store and does not replace it.
+        PassesStore,
+    };
+
     struct Entry {
         // Until the next full collection, this can also be what a string has in place of its atom of the other width.
         RefPtr<StringImpl> uid;
@@ -30,9 +42,7 @@ public:
         StructureID newStructureID;
         // The outOfLineCapacity() of that, if it is the next larger one.
         uint8_t newCapacity { 0 };
-        bool isAccessor { false };
-        // It is from a direct store, which did not look at the prototypes.
-        bool isDirect { false };
+        Kind kind { Kind::Plain };
     };
 
     // Larger storage is allocated by C++.

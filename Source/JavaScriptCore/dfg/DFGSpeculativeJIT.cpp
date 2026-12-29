@@ -16766,12 +16766,14 @@ void SpeculativeJIT::compileCreateThis(Node* node)
     GPRTemporary allocator(this);
     GPRTemporary structure(this);
     GPRTemporary scratch(this);
+    std::optional<GPRTemporary> prototype;
 
     GPRReg calleeGPR = callee.gpr();
     GPRReg resultGPR = result.gpr();
     GPRReg allocatorGPR = allocator.gpr();
     GPRReg structureGPR = structure.gpr();
     GPRReg scratchGPR = scratch.gpr();
+    GPRReg prototypeGPR = threadsEnabled() ? prototype.emplace(this).gpr() : scratchGPR;
     // Rare data is only used to access the allocator & structure
     // We can avoid using an additional GPR this way
     GPRReg rareDataGPR = structureGPR;
@@ -16781,11 +16783,13 @@ void SpeculativeJIT::compileCreateThis(Node* node)
     slowPath.append(branchIfNotFunction(calleeGPR));
     loadPtr(Address(calleeGPR, JSFunction::offsetOfExecutableOrRareData()), rareDataGPR);
     slowPath.append(branchTestPtr(Zero, rareDataGPR, TrustedImm32(JSFunction::rareDataTag)));
+    if (threadsEnabled())
+        loadPtr(Address(rareDataGPR, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfPrototype() - JSFunction::rareDataTag), prototypeGPR);
     loadPtr(Address(rareDataGPR, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfAllocator() - JSFunction::rareDataTag), allocatorGPR);
     loadPtr(Address(rareDataGPR, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfStructure() - JSFunction::rareDataTag), structureGPR);
     if (threadsEnabled()) {
         slowPath.append(branchTestPtr(Zero, structureGPR));
-        slowPath.append(branchTest64(Zero, Address(structureGPR, Structure::prototypeOffset())));
+        slowPath.append(branchTestPtr(Zero, prototypeGPR));
         emitLoadAllocatorOfFinalObject(vm(), structureGPR, allocatorGPR, scratchGPR);
     }
 
@@ -16795,9 +16799,11 @@ void SpeculativeJIT::compileCreateThis(Node* node)
     load8(Address(structureGPR, Structure::inlineCapacityOffset()), scratchGPR);
     emitInitializeInlineStorage(resultGPR, scratchGPR);
     Jump hasMonoProto = branchTest64(NonZero, Address(structureGPR, Structure::prototypeOffset()));
-    loadPtr(Address(calleeGPR, JSFunction::offsetOfExecutableOrRareData()), scratchGPR);
-    loadPtr(Address(scratchGPR, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfPrototype() - JSFunction::rareDataTag), scratchGPR);
-    store64(scratchGPR, Address(resultGPR, offsetRelativeToBase(knownPolyProtoOffset)));
+    if (!threadsEnabled()) {
+        loadPtr(Address(calleeGPR, JSFunction::offsetOfExecutableOrRareData()), scratchGPR);
+        loadPtr(Address(scratchGPR, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfPrototype() - JSFunction::rareDataTag), prototypeGPR);
+    }
+    store64(prototypeGPR, Address(resultGPR, offsetRelativeToBase(knownPolyProtoOffset)));
     hasMonoProto.link(this);
     mutatorFence(vm());
 

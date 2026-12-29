@@ -10976,13 +10976,15 @@ IGNORE_CLANG_WARNINGS_END
         LValue rareData = m_out.sub(rareDataTags, m_out.constIntPtr(JSFunction::rareDataTag));
         LValue allocator = m_out.loadPtr(rareData, m_heaps.FunctionRareData_allocator);
         LValue structure = m_out.loadPtr(rareData, m_heaps.FunctionRareData_structure);
+        LValue prototype = nullptr;
         if (threadsEnabled()) {
             LBasicBlock hasStructure = m_out.newBlock();
-            LBasicBlock hasMonoProto = m_out.newBlock();
+            LBasicBlock hasPrototype = m_out.newBlock();
             m_out.branch(m_out.notNull(structure), usually(hasStructure), rarely(slowPath));
-            m_out.appendTo(hasStructure, hasMonoProto);
-            m_out.branch(m_out.notZero64(m_out.load64(structure, m_heaps.Structure_prototype)), usually(hasMonoProto), rarely(slowPath));
-            m_out.appendTo(hasMonoProto, polyProtoCase);
+            m_out.appendTo(hasStructure, hasPrototype);
+            prototype = m_out.loadPtr(rareData, m_heaps.FunctionRareData_prototype);
+            m_out.branch(m_out.notNull(prototype), usually(hasPrototype), rarely(slowPath));
+            m_out.appendTo(hasPrototype, polyProtoCase);
             allocator = loadAllocatorOfFinalObject(structure);
         }
         LValue butterfly = m_out.constIntPtr(0);
@@ -10991,7 +10993,8 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(m_out.isZero64(m_out.load64(structure, m_heaps.Structure_prototype)), rarely(polyProtoCase), usually(continuation));
 
         m_out.appendTo(polyProtoCase, slowPath);
-        LValue prototype = m_out.loadPtr(rareData, m_heaps.FunctionRareData_prototype);
+        if (!prototype)
+            prototype = m_out.loadPtr(rareData, m_heaps.FunctionRareData_prototype);
         m_out.store64(prototype, m_out.address(m_heaps.properties.atAnyNumber(), fastObject, offsetRelativeToBase(knownPolyProtoOffset)));
         ValueFromBlock polyProtoResult = m_out.anchor(fastObject);
         m_out.jump(continuation);

@@ -50,10 +50,11 @@ public:
         JSCell* object { nullptr };
         StructureID structureID;
     };
-    static Ref<PolyProtoAccessChain> createWithThreads(std::span<const Prototype>, bool usesPolyProto);
+    static Ref<PolyProtoAccessChain> createWithThreads(std::span<const Prototype>);
 
-    // Empty if the structures do not tell which objects they are.
+    // Empty without threads. The prototype of a poly proto object has a null object, since no structure keeps that alive.
     const FixedVector<Prototype>& knownPrototypes() const LIFETIME_BOUND { return m_knownPrototypes; }
+    bool usesPolyProto() const { return m_usesPolyProto; }
 
     const FixedVector<StructureID>& chain() const LIFETIME_BOUND { return m_chain; }
 
@@ -87,6 +88,7 @@ private:
     {
     }
 
+    bool m_usesPolyProto { true };
     // This does not include the base. We rely on AccessCase providing it for us. That said, this data
     // structure is tied to the base that it was created with.
     FixedVector<StructureID> m_chain;

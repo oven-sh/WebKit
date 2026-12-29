@@ -51,7 +51,7 @@ void MegamorphicCacheWithThreads::add(Table& table, Entry&& entry, std::span<con
         m_prototypes.append({ });
     }
 
-    Places& places = table[(entry.structureID.bits() + static_cast<uint32_t>(std::bit_cast<uintptr_t>(entry.uid.get()))) * hashMultiplier >> (32 - hashBits)];
+    Places& places = table[((entry.structureID.bits() + static_cast<uint32_t>(std::bit_cast<uintptr_t>(entry.uid.get()))) * hashMultiplier >> (32 - hashBits)) ^ (entry.kind == Kind::PassesStore)];
     if (places[0].structureID && (places[0].structureID != entry.structureID || places[0].uid.get() != entry.uid.get()))
         places[1] = WTF::move(places[0]);
     places[0] = WTF::move(entry);
