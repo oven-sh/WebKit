@@ -3934,6 +3934,7 @@ private:
         case ReleaseGenerator:
         case BeginHold:
         case EndHold:
+        case GetAsyncContextOfThread:
         case GetThreadLocal:
         case PutThreadLocal:
         case CheckTraps:

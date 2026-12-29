@@ -445,6 +445,11 @@ JSC_DEFINE_JIT_OPERATION(operationCreateThis, JSCell*, (JSGlobalObject* globalOb
         OPERATION_RETURN(scope, result);
     }
 
+    if (threadsEnabled()) [[unlikely]] {
+        if (Structure* structure = constructor->type() == JSFunctionType ? uncheckedDowncast<JSFunction>(constructor)->tryGetAllocationStructureOfBuiltin(vm, inlineCapacity) : nullptr)
+            OPERATION_RETURN(scope, constructEmptyObject(vm, structure));
+    }
+
     JSValue proto = constructor->get(globalObject, Identifiers::prototypeAtom());
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     if (proto.isObject())

@@ -5945,6 +5945,10 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         clobberWorld();
         break;
 
+    case GetAsyncContextOfThread:
+        setTypeForNode(node, SpecCell);
+        break;
+
     case GetThreadLocal:
         makeHeapTopForNode(node);
         break;

@@ -2661,6 +2661,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
     }
 
+    case GetAsyncContextOfThread:
+        // A VM keeps its tuple. A switch of Threads changes the fields.
+        def(PureValue(node));
+        return;
+
     case GetThreadLocal:
         read(SharedHeap::fixedMiscFields());
         return;
