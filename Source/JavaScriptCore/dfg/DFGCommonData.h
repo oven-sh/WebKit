@@ -36,6 +36,7 @@
 #include "DFGCodeOriginPool.h"
 #include "DFGJumpReplacement.h"
 #include "DFGOSREntry.h"
+#include "DFGSharedCode.h"
 #include "InlineCallFrameSet.h"
 #include "JITMathIC.h"
 #include "JSCast.h"
@@ -128,6 +129,9 @@ public:
     void clearWatchpoints();
     void clearDirectCallLinkInfos();
 
+    OptimizingCallLinkInfo* addCallLinkInfo(CodeOrigin, CodeBlock* owner);
+    DirectCallLinkInfo* addDirectCallLinkInfo(CodeOrigin, CodeBlock* owner, ExecutableBase*);
+
     RefPtr<InlineCallFrameSet> inlineCallFrames;
     Ref<CodeOriginPool> codeOrigins;
     
@@ -152,6 +156,8 @@ public:
 
     ScratchBuffer* catchOSREntryBuffer;
     RefPtr<Profiler::Compilation> compilation;
+    std::unique_ptr<SharedCode> shared;
+    CodePtr<JSEntryPtrTag> behindPollInPrologue;
 
     unsigned frameRegisterCount { std::numeric_limits<unsigned>::max() };
     unsigned requiredRegisterCountForExit { std::numeric_limits<unsigned>::max() };

@@ -45,6 +45,7 @@
 #if ENABLE(DFG_JIT)
 #include "DFGCodeOriginPool.h"
 #include "LazyValueProfile.h"
+#include <wtf/Bag.h>
 #endif
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -54,6 +55,7 @@ namespace JSC {
 #if ENABLE(DFG_JIT)
 namespace DFG {
 class JITData;
+class SharedCode;
 } // namespace DFG
 #endif
 
@@ -66,6 +68,7 @@ class LazyCallLinkInfo;
 class CallLinkInfoBase;
 class CodeBlockSet;
 class JITCodeMap;
+class DirectCallLinkInfo;
 class JSModuleEnvironment;
 class LLIntOffsetsExtractor;
 class LLIntPrototypeLoadAdaptiveStructureWatchpoint;
@@ -127,7 +130,8 @@ protected:
     CodeBlock(VM&, Structure*, ScriptExecutable* ownerExecutable, UnlinkedCodeBlock*, JSScope*);
 
     void finishCreation(VM&, CopyParsedBlockTag, CodeBlock& other);
-    bool finishCreation(VM&, ScriptExecutable* ownerExecutable, UnlinkedCodeBlock*, JSScope*);
+    // With a model, variables are resolved as they were for that, and the scope only gives the realm.
+    bool finishCreation(VM&, ScriptExecutable* ownerExecutable, UnlinkedCodeBlock*, JSScope*, CodeBlock* model = nullptr);
 
     WriteBarrier<JSGlobalObject> m_globalObject;
 
@@ -358,10 +362,13 @@ public:
     CodeBlock* newReplacement();
     NODELETE CodeBlock* replacement();
 
+    bool isChargedFor(JSC::JITCode& code) { return !code.isShared() && (!threadsEnabled() || isChargedWithThreadsFor(code)); }
+    JS_EXPORT_PRIVATE bool isChargedWithThreadsFor(JSC::JITCode&);
+
     void setJITCode(Ref<JSC::JITCode>&& codeMoveIn)
     {
         Ref code = WTF::move(codeMoveIn);
-        if (!code->isShared())
+        if (isChargedFor(code))
             heap()->reportExtraMemoryAllocated(this, code->size());
 
         ConcurrentJSLocker locker(m_lock);
@@ -412,7 +419,29 @@ public:
         JSCellButterfly* copies = m_rareData->m_copiesOfThreads.get();
         return copies && index < copies->length() ? std::bit_cast<CodeBlock*>(JSValue::encode(copies->get(index))) : nullptr;
     }
+    // A function can do without a scope.
     CodeBlock* createCopyForThread(VM&, JSScope*);
+    bool hasCopies() const { return !!m_rareData->m_copiesOfThreads; }
+    CodeBlock* firstCopy() { return originalOfCopy() ? originalOfCopy() : this; }
+    JS_EXPORT_PRIVATE CodeBlock* copyOfCurrentVMIfAny();
+
+    // See DFG::SharedCode. The first copy has one for the DFG, for the FTL and for each loop at which that is entered.
+    struct OfferOfOptimizedCode {
+        WriteBarrier<CodeBlock> code;
+        MonotonicTime endOfClaim;
+        unsigned key { 0 };
+        bool isForOneVM { false };
+    };
+    OfferOfOptimizedCode& offerOfOptimizedCode(const ConcurrentJSLocker&, unsigned key) LIFETIME_BOUND;
+    // How often code that this copy had taken has exited too much.
+    uint8_t& numberOfMisfits() LIFETIME_BOUND { return m_rareData->m_numberOfMisfits; }
+#if ENABLE(DFG_JIT)
+    DFG::SharedCode* sharedOptimizedCode();
+    void becomeInstanceOf(CodeBlock&);
+    // Then its DFG::CommonData belongs to another CodeBlock.
+    bool hasTakenItsCode();
+    Bag<DirectCallLinkInfo>& directCallLinkInfos() LIFETIME_BOUND;
+#endif
     // Of an executable's CodeBlock: what that VM runs now, in any tier. Null if it has not run the code. Also for compiler threads.
     JS_EXPORT_PRIVATE CodeBlock* versionFor(VM&);
     CodeBlock* ensureVersionFor(VM&, JSScope*);
@@ -961,6 +990,8 @@ public:
         CodePtr<JSEntryPtrTag> m_entry;
         CodePtr<JSEntryPtrTag> m_entryWithArityCheck;
         BaselineExecutionCounter m_llintExecuteCounter;
+        Vector<OfferOfOptimizedCode, 0, CrashOnOverflow, 2> m_offersOfOptimizedCode;
+        uint8_t m_numberOfMisfits { 0 };
     };
 
     void clearExceptionHandlers()

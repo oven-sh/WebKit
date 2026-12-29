@@ -6,6 +6,8 @@
 #include "config.h"
 #include "VMRelativeAddress.h"
 
+#include "DFGSharedCode.h"
+#include "HasOwnPropertyCache.h"
 #include "MicrotaskCall.h"
 #include "ShadowChicken.h"
 #include "ThreadsEnabled.h"
@@ -30,21 +32,35 @@ std::optional<VMRelativeAddress> VMRelativeAddress::of(VM& vm, const void* point
         return std::bit_cast<uintptr_t>(to) - std::bit_cast<uintptr_t>(from);
     };
     if (distance(&vm, pointer) < sizeof(VM))
-        return VMRelativeAddress { std::nullopt, static_cast<int32_t>(distance(&vm, pointer)) };
+        return VMRelativeAddress { std::nullopt, { }, static_cast<int32_t>(distance(&vm, pointer)) };
     // The same code would come out differently if the root compiled it.
     RELEASE_ASSERT(distance(&vm.rootVM(), pointer) >= sizeof(VM));
-    RELEASE_ASSERT(distance(vm.groupMember(), pointer) >= sizeof(VMGroupMember));
+
+    auto isIn = [&](const auto* object) {
+        return object && distance(object, pointer) < sizeof(*object);
+    };
+    if (isIn(vm.groupMember()) || isIn(vm.groupMember()->realmState.get()))
+        SharedCodeScope::keepToOneVM();
+
+#if ENABLE(DFG_JIT)
+    if (auto* code = SharedCodeScope::optimizedCode()) {
+        if (auto address = code->addressOf(pointer))
+            return address;
+        code->usesHasOwnPropertyCache |= isIn(vm.hasOwnPropertyCache());
+    }
+#endif
 
     std::optional<VMRelativeAddress> result;
     auto lookIn = [&](const auto& field, const void* object, size_t size) {
         static_assert(sizeof(field) == sizeof(void*));
         if (object && distance(object, pointer) < size)
-            result = { static_cast<int32_t>(distance(&vm, std::addressof(field))), static_cast<int32_t>(distance(object, pointer)) };
+            result = { std::nullopt, { static_cast<int32_t>(distance(&vm, std::addressof(field))) }, static_cast<int32_t>(distance(object, pointer)) };
     };
     // A VM has made these before it runs code that uses them.
+    lookIn(vm.m_hasOwnPropertyCache, vm.hasOwnPropertyCache(), sizeof(HasOwnPropertyCache));
     lookIn(vm.m_syncResumeCallCache, &vm.syncResumeCallCache(), sizeof(MicrotaskCallCache));
     lookIn(vm.m_shadowChicken, vm.shadowChicken(), sizeof(ShadowChicken));
-    lookIn(vm.m_scratchBufferOfSharedCode, vm.m_scratchBufferOfSharedCode, ScratchBuffer::allocationSize(VM::sizeOfScratchBufferOfSharedCode));
+    lookIn(vm.m_scratchBufferOfSharedCode, std::bit_cast<const void*>(scratchBuffer), std::numeric_limits<int32_t>::max());
     return result;
 }
 
@@ -53,21 +69,23 @@ NEVER_INLINE bool VMRelativeAddress::exists(VM& vm, const void* pointer)
     return !!of(vm, pointer);
 }
 
-static constinit thread_local VM* s_vmOfSharedCode;
+static constinit thread_local SharedCodeScope* s_innermostSharedCodeScope;
 static std::atomic<uint64_t> s_versionOfSharedCode;
 static constinit thread_local uint64_t s_fencedVersionOfSharedCode;
 
-SharedCodeScope::SharedCodeScope(VM& vm)
+SharedCodeScope::SharedCodeScope(VM& vm, DFG::SharedCode* optimizedCode)
+    : m_vm(vm)
+    , m_optimizedCode(optimizedCode)
 {
     if (threadsUseJIT()) [[unlikely]]
-        m_outer = std::exchange(s_vmOfSharedCode, &vm);
+        m_outer = std::exchange(s_innermostSharedCodeScope, this);
 }
 
 SharedCodeScope::~SharedCodeScope()
 {
     if (!threadsUseJIT()) [[likely]]
         return;
-    s_vmOfSharedCode = m_outer;
+    s_innermostSharedCodeScope = m_outer;
     s_versionOfSharedCode.fetch_add(1, std::memory_order_release);
 }
 
@@ -80,7 +98,21 @@ void SharedCodeScope::willRunSharedCode()
 
 VM* SharedCodeScope::vm()
 {
-    return s_vmOfSharedCode;
+    return s_innermostSharedCodeScope ? &s_innermostSharedCodeScope->m_vm : nullptr;
+}
+
+DFG::SharedCode* SharedCodeScope::optimizedCode()
+{
+    return s_innermostSharedCodeScope ? s_innermostSharedCodeScope->m_optimizedCode : nullptr;
+}
+
+void SharedCodeScope::keepToOneVM()
+{
+    RELEASE_ASSERT(optimizedCode() || !vm());
+#if ENABLE(DFG_JIT)
+    if (auto* code = optimizedCode())
+        code->keepToOneVM();
+#endif
 }
 
 static int32_t s_offsetOfCurrentVMSlot;

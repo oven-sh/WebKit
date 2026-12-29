@@ -255,6 +255,9 @@ struct InlineCallFrame {
 inline CodeBlock* baselineCodeBlockForInlineCallFrame(InlineCallFrame* inlineCallFrame)
 {
     RELEASE_ASSERT(inlineCallFrame);
+    // Another VM may have compiled the code.
+    if (threadsEnabled()) [[unlikely]]
+        return inlineCallFrame->baselineCodeBlock->copyOfCurrentVMIfAny();
     return inlineCallFrame->baselineCodeBlock.get();
 }
 

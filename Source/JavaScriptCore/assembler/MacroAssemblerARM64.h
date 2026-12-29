@@ -4622,16 +4622,18 @@ public:
 #else
         m_assembler.mrs_TPIDR_EL0(dest);
 #endif
-        load64InPlace(CurrentVMSlot::offset(), dest);
+        load64WithoutTemp(dest, CurrentVMSlot::offset(), dest);
 #endif
     }
 
     NEVER_INLINE void moveRelativeToVM(TrustedImm64 imm, RegisterID dest)
     {
         auto address = *VMRelativeAddress::of(*m_vmOfSharedCode, std::bit_cast<const void*>(imm.m_value));
-        loadCurrentVM(dest);
-        if (address.field)
-            load64InPlace(*address.field, dest);
+        auto base = static_cast<RegisterID>(address.base.value_or(dest));
+        if (!address.base)
+            loadCurrentVM(dest);
+        for (int32_t field : address.fields)
+            load64WithoutTemp(std::exchange(base, dest), field, dest);
         add64InPlace(address.offset, dest);
     }
 
@@ -8833,10 +8835,13 @@ protected:
         }
     }
 
-    void load64InPlace(int32_t offset, RegisterID reg)
+    void load64WithoutTemp(RegisterID base, int32_t offset, RegisterID dest)
     {
-        add64InPlace(offset & ~0x7ff8, reg);
-        m_assembler.ldr<64>(reg, reg, static_cast<unsigned>(offset & 0x7ff8));
+        if (offset & ~0x7ff8) {
+            move(std::exchange(base, dest), dest);
+            add64InPlace(offset & ~0x7ff8, dest);
+        }
+        m_assembler.ldr<64>(dest, base, static_cast<unsigned>(offset & 0x7ff8));
     }
 
     void moveWithFixedWidth(TrustedImmPtr imm, RegisterID dest)
