@@ -505,6 +505,12 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
 
+Known bugs, to be fixed before step 5. In each, optimized code sees a part of what should be one step:
+
+- When `Object.defineProperty()` changes a value together with its attributes, it can see the new value first. So a `compareExchange()` that fails can return a read-only value without throwing, in Baseline code too.
+- When `splice()` shrinks the storage of an array with a hole while `Array.prototype` has an element, it can see a moved element and then the old length.
+- When `push()`, `unshift()` or `splice()` adds several values to an array that has never had one, or `push()` adds values of several types, it can see a length in between.
+
 ## Testing
 
 ```
