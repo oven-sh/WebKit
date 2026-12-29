@@ -18060,7 +18060,17 @@ IGNORE_CLANG_WARNINGS_END
         if (m_node->child2().useKind() != UntypedUse)
             speculate(m_node->child2());
 
-        LValue hash = lowInt32(m_node->child3());
+        Vector<ValueFromBlock, 4> results;
+        if (!m_node->child3()) {
+            LBasicBlock ropeCase = m_out.newBlock();
+            LBasicBlock resolvedCase = m_out.newBlock();
+            m_out.branch(isRopeString(key, m_node->child2()), unsure(ropeCase), unsure(resolvedCase));
+            m_out.appendTo(ropeCase);
+            results.append(m_out.anchor(vmCall(Int64, operationFindRopeInSharedTable, weakPointer(globalObject), map, key)));
+            m_out.jump(done);
+            m_out.appendTo(resolvedCase);
+        }
+        LValue hash = m_node->child3() ? lowInt32(m_node->child3()) : mapHashString(key, m_node->child2());
 
         // Get the JSCellButterfly first.
         LValue mapStorage = m_out.loadPtr(map, m_heaps.JSSet_storage);
@@ -18241,7 +18251,8 @@ IGNORE_CLANG_WARNINGS_END
 
         // Done.
         m_out.appendTo(done, lastNext);
-        setStorage(m_out.phi(Int64, entryValueResult, slowPathResult, notPresentResult));
+        results.appendList({ entryValueResult, slowPathResult, notPresentResult });
+        setStorage(m_out.phi(Int64, results));
     }
 
     void compileMapGet()

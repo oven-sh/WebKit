@@ -175,6 +175,9 @@ void Plan::notifyReady()
 {
     m_heapReaderScope.reset();
     Base::notifyReady();
+    // Only the compiler needs these. The thread that installs the code may sleep for long.
+    if (threadsEnabled()) [[unlikely]]
+        m_mustHandleValues = { };
     m_callback->compilationDidBecomeReadyAsynchronously(m_codeBlock, m_profiledDFGCodeBlock);
 }
 

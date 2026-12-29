@@ -549,6 +549,20 @@ void JITWorklist::waitUntilAllPlansForVMAreReady(VM& vm)
         m_planCompiledOrCancelled.wait(m_lock);
 }
 
+void JITWorklist::waitUntilAllPlansOfGroupAreReady(VMGroup& group, Seconds patience)
+{
+    MonotonicTime deadline = MonotonicTime::now() + patience;
+    BlockingScope blockingScope;
+    Locker locker { m_lock };
+    auto isPending = [&](auto& entry) {
+        return entry.value->stage() < JITPlanStage::Ready && entry.value->vm()->group() == &group;
+    };
+    while (std::ranges::any_of(m_plans, isPending)) {
+        if (!m_planCompiledOrCancelled.waitUntil(m_lock, deadline))
+            return;
+    }
+}
+
 NEVER_INLINE void JITWorklist::completeAllPlansForVM(VM& vm)
 {
     JSC_REMOVABLE_DEFINITION(JIT, &JITWorklist::completeAllPlansForVM);
