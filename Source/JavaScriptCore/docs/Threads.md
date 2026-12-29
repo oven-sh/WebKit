@@ -365,7 +365,8 @@ So another thread can delete a key that has been listed, or change the kind of a
 The specification asks for just that if the thread's own trap has made the change, or has lied. So the object does not tell what to do, and a `CellWatch` notes the keys that other Threads
 delete, or give another kind, or restrict for good. Other changes of attributes may be noted. A read is not, and neither is a store to a value or a definition of only the value.
 
-- **Whoever deletes a property of a shared object, or changes its attributes, calls `CellWatch::note()`** or one of its siblings. No machine code does either.
+- **Whoever deletes a property of a shared object, or changes its attributes, calls `CellWatch::note()`** or one of its siblings.
+  Freezing an object that is still extensible needs no note, since whoever takes the steps has prevented extensions first. Machine code does only that, in the stub of `Object.freeze()`.
 - The two descriptors are marked (`PropertyDescriptor::sealsOrFreezes()`). For a noted key they are fitted to the property where they are applied, under its lock:
   a key that another Thread has deleted is skipped, an accessor stays one, and a value becomes read-only. **A `defineOwnProperty()` that has configurable properties of its own has to do that behind the last place
   where it lets go of the lock.**
@@ -381,7 +382,8 @@ These races remain:
 
 - A `defineProperty` trap gets an ordinary object, which has no mark. Its definition can turn another thread's new accessor into `undefined`, leave its new value writable, or fail for a key that is gone.
 - Other traps can still throw where their proxy is in front of another with traps, or next to an object that passes definitions on.
-  So can `getOwnPropertyDescriptor` if another thread's freeze was already waiting for a stop, or its definition of a read-only `length` has to convert the value.
+  So can `getOwnPropertyDescriptor` if another thread's freeze was already waiting for a stop, or its definition of a read-only `length` has to convert the value or is given `-0`.
+- Native code that puts an accessor in the place of an element, as Bun's `spyOn()` does on an arguments object, is not noted. Behind a trap that accessor can become `undefined`.
 - Behind such an object, another thread's deletion can be undone or cause an exception, and an accessor that it defines is only sure to stay if it took the place of a value.
 - While the getter of a custom value runs for a definition, another thread's store is missed if a native setter takes it and leaves the property as it is.
 - `ordinarySetWithOwnDescriptor()` does not watch its own read of a custom value, so its store can undo another thread's deletion or redefinition.
