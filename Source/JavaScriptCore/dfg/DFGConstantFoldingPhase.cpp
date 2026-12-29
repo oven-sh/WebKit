@@ -146,8 +146,13 @@ private:
     {
         Node* node = block->at(indexInBlock);
         NodeType originalOp = node->op();
+        NodeFlags keptFlags = node->flags() & NodeIsTestOfCondition;
         auto originOfFold = [node] { return node->origin.semantic; };
         DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
+
+        // Only an object's header can change.
+        if (ASSERT_ENABLED && node->op() == ExpectAccess && !!std::bit_cast<AbstractHeap>(node->expectedHeaps().first) && !(m_state.forNode(node->child1()).m_type & SpecObject))
+            node->removeWithoutChecks();
 
         // What cannot be a cell has no structure to leave a retest for.
         if (node->op() == CheckStructure && m_state.forNode(node->child1()).m_structure.isClear()) {
@@ -175,6 +180,7 @@ private:
         changed |= foldNodes(block, indexInBlock, indexInBlock + 1);
 
         for (Node* retest : retests) {
+            retest->mergeFlags(keptFlags);
             bool isOwnRead = node->op() == GetByOffset && node->child2().node() == retest->child1().node();
             if ((Options::keepProofsOfOwnReadsWithThreads() && isOwnRead) || (node->op() == originalOp && SharedHeap::needsRetest(m_graph, node, retest->child1())))
                 retest->removeWithoutChecks();
@@ -2931,8 +2937,15 @@ private:
         for (const PutByVariant& variant : status.variants()) {
             if (variant.kind() == PutByVariant::Transition) {
                 for (const ObjectPropertyCondition& condition : variant.conditionSet()) {
-                    if (m_graph.watchCondition(condition))
+                    m_graph.setReplacesFoldedLoads(true);
+                    bool isWatched = m_graph.watchCondition(condition);
+                    m_graph.setReplacesFoldedLoads(false);
+                    if (isWatched)
                         continue;
+
+                    // The prototype would be tested before the structure that selects it.
+                    if (m_graph.usesThreads() && status.numVariants() > 1)
+                        return;
 
                     Structure* structure = condition.object()->structure();
                     if (!condition.structureEnsuresValidity(Concurrency::ConcurrentThread, structure))
@@ -2942,7 +2955,7 @@ private:
                         indexInBlock, SpecNone, CheckStructure, node->origin,
                         OpInfo(m_graph.addStructureSet(structure)),
                         m_insertionSet.insertConstantForUse(
-                            indexInBlock, node->origin, condition.object(), KnownCellUse));
+                            indexInBlock, node->origin, condition.object(), KnownCellUse))->mergeFlags(NodeIsTestOfCondition);
                 }
 
                 ASSERT(privateFieldPutKind.isNone() || privateFieldPutKind.isDefine());

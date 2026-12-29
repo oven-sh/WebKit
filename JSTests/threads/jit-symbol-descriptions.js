@@ -49,7 +49,19 @@ testOtherWidth("too long to become an 8-bit copy");
 for (const [symbol, text] of [[Symbol.iterator, "Symbol.iterator"], [Symbol.for(""), ""], [Symbol.for("a"), "a"], [Symbol.for("long".repeat(100)), "long".repeat(100)], [Symbol(), undefined]])
     shouldBe(symbol.description, text);
 
-// These strings are made from private names, which an assertion checks.
-const makeMethod = $vm.createBuiltin("(function () { return { @iteratedObject() { } }.@iteratedObject; })");
-shouldBe(makeMethod().bind().name, "bound " + makeMethod().name);
-$vm.getStructureTransitionList({ [Symbol("name")]: 1 });
+const builtin = body => $vm.createBuiltin(`(function (f) { "use strict"; ${body} })`);
+const method = () => builtin("return { @iteratedObject() { } }.@iteratedObject;")();
+const named = () => builtin("return function @iteratedObject() { };")();
+const sources = {
+    "description": () => Symbol.for("registered").description,
+    "name": () => method().name,
+    "bound name": () => [method().bind()].map(bound => [bound, bound.name]),
+    "declared name": () => [named()].map(f => [f.bind(), f.name]),
+    "constant of a TDZ check": () => [builtin("if (f) @iteratedObject; let @iteratedObject;")].map(f => [f, f()]),
+    "transition": () => $vm.getStructureTransitionList({ [Symbol("name")]: 1 }),
+};
+const kept = [];
+for (const [name, make] of Object.entries(sources)) {
+    kept.push(make());
+    shouldBe(`${name}: ${$vm.countStringsHoldingSymbols()}`, `${name}: 0`);
+}
