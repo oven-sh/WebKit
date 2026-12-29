@@ -16,6 +16,7 @@
 #include "DeferTermination.h"
 #include "HelpingThreads.h"
 #include "IncrementalSweeper.h"
+#include "JITWorklist.h"
 #include "JSCInlines.h"
 #include "LLIntThreads.h"
 #include "LoopHolds.h"
@@ -172,6 +173,28 @@ VMGroup::VMGroup(VM& root)
 
 VMGroup::~VMGroup() = default;
 
+WatchpointSet* VMGroup::noThreadsWatchpointSetIfValid() const
+{
+    return m_noThreadsWatchpointSet && m_noThreadsWatchpointSet->isStillValid() ? m_noThreadsWatchpointSet.get() : nullptr;
+}
+
+void VMGroup::fireNoThreadsWatchpoint()
+{
+    WatchpointSet* set = noThreadsWatchpointSetIfValid();
+    if (!set)
+        return;
+    ASSERT(s_currentVM == &m_rootVM);
+    SuspendLocksScope suspendLocks;
+#if ENABLE(JIT)
+    // They read the heap as if nothing raced, and to fail later would count as a reoptimization.
+    if (m_rootVM.numberOfActiveJITPlans())
+        JITWorklist::ensureGlobalWorklist().cancelOptimizingPlans(m_rootVM);
+#endif
+    SingletonInvalidationFireDetail detail("The first Thread starts");
+    set->fireAll(m_rootVM, detail);
+    m_rootVM.groupMember()->codeToJettison.jettison(m_rootVM);
+}
+
 bool VMGroup::tryPrepareForFirstThread()
 {
     ASSERT(s_currentVM == &m_rootVM);
@@ -182,6 +205,7 @@ bool VMGroup::tryPrepareForFirstThread()
         if (Options::useGC() && !collector.handWorkToThread(locker))
             return false;
     }
+    fireNoThreadsWatchpoint();
     m_rootVM.createCellsThatThreadsShare();
     AtomStringImpl::willBeUsedInParallel();
     m_hasThreads = true;
@@ -224,8 +248,12 @@ void VMGroup::didConstruct(VM& vm)
         updateBytesAllowedPerCycle();
     }
     if (threadsUseJIT()) {
-        if (&vm == &m_rootVM)
+        if (&vm == &m_rootVM) {
             m_plainStores = makeUnique<PlainStores>();
+            // The operations of such code do not all lock.
+            if (Options::useDFGJIT() && !Options::fireNoThreadsWatchpointAtStart() && !Options::validateCellLocks())
+                m_noThreadsWatchpointSet = WatchpointSet::create(IsWatched);
+        }
         vm.groupMember()->retiredSlots = makeUnique<RetiredSlots>();
         AOT::Ownership::didCreateVM(vm);
     }

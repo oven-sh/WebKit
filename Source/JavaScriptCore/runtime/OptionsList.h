@@ -534,6 +534,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useGlobalGC, false, Normal, nullptr) \
     v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \
     v(Bool, useJSThreadsJIT, false, Normal, "Unfinished. With useJSThreads, leaves the JIT tiers on, except in a compiled program. See docs/ThreadsJIT.md."_s) \
+    v(Bool, fireNoThreadsWatchpointAtStart, false, Normal, "For tests. Optimized code has its forms for threads even before the first Thread."_s) \
     v(Bool, useSoloMarking, true, Normal, "In a compiled program, mark without atomic instructions while no other thread can mark or mutate. With threads, that marker also works beside others"_s) \
     v(Bool, verifySoloMarking, false, Normal, "verifyGC checks the result of solo marking, in place of each visit of the usual marker"_s) \
     v(Bool, useCollectionPacer, false, Normal, "In a compiled program, size eden by what it costs to collect, and run cheap full collections early"_s) \

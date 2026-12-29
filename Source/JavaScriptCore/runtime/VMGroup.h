@@ -27,6 +27,7 @@ class MarkedBlock;
 class OwnLastIndices;
 class PlainStores;
 class RetiredSlots;
+class WatchpointSet;
 struct AtomicSlots;
 class ThreadCarrier;
 class ThreadMemory;
@@ -223,6 +224,11 @@ public:
     // Once true, stays true. Only the root's thread can see it change.
     bool hasThreads() const { return m_hasThreads; }
 
+    // Null unless optimized code may still assume that there is one Thread. See "Before the first Thread" in docs/ThreadsJIT.md.
+    WatchpointSet* noThreadsWatchpointSetIfValid() const;
+    // On the root's thread, if it has not fired. No such code runs on behind the current call.
+    void fireNoThreadsWatchpoint();
+
     // Only with threadsUseJIT().
     PlainStores& plainStores() const { return *m_plainStores; }
     bool tryPrepareForFirstThread();
@@ -414,6 +420,7 @@ private:
     Condition m_didAdmitMembers;
 
     std::unique_ptr<PlainStores> m_plainStores;
+    RefPtr<WatchpointSet> m_noThreadsWatchpointSet;
 
     std::atomic<unsigned> m_numberOfWaitingStoppers { 0 };
     // Held by the thread that stops the others. It guards what follows.

@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--ignoreDFGRefusalsForThreads=1", "--jsThreadCarriers=1", "--jsThreadSpareCarriers=0", "--jsThreadTimeSlice=50")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--ignoreDFGRefusalsForThreads=1", "--jsThreadCarriers=1", "--jsThreadSpareCarriers=0", "--jsThreadTimeSlice=50")
 load("./resources/harness.js", "caller relative");
 
 // None of these has a loop or ends by itself. If one did not poll, it would hold up the collector and the other Threads of its carrier.

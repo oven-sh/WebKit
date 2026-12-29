@@ -148,6 +148,10 @@ Plan::Plan(CodeBlock* passedCodeBlock, CodeBlock* profiledDFGCodeBlock,
 {
     RELEASE_ASSERT(m_codeBlock->alternative()->jitCode());
     m_inlineCallFrames->disableThreadingChecks();
+    if (WatchpointSet* set = m_usesThreads ? m_vm->group()->noThreadsWatchpointSetIfValid() : nullptr) [[unlikely]] {
+        m_watchpoints.addLazily(*set);
+        m_usesThreads = false;
+    }
 }
 
 Plan::~Plan() = default;
@@ -334,7 +338,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         if (usesThreads()) [[unlikely]]
             RUN_PHASE(performButterflyCheckInsertion);
-        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+        if (usesThreads() ? !tryLowerSharedAccesses(dfg) : threadsEnabled() && isRefusedForThreads(dfg)) {
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }
@@ -485,7 +489,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
-        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+        if (usesThreads() ? !tryLowerSharedAccesses(dfg) : threadsEnabled() && isRefusedForThreads(dfg)) {
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }

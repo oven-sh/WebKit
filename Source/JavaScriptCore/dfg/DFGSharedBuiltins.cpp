@@ -54,9 +54,14 @@ using TrustedImm32 = CCallHelpers::TrustedImm32;
 using TrustedImm64 = CCallHelpers::TrustedImm64;
 using TrustedImmPtr = CCallHelpers::TrustedImmPtr;
 
-bool mayInline(Intrinsic intrinsic)
+bool mayInline(Graph& graph, Intrinsic intrinsic)
 {
     switch (intrinsic) {
+    case JSMapIteratorNextIntrinsic:
+    case JSSetIteratorNextIntrinsic:
+    case JSStringIteratorNextIntrinsic:
+        return !graph.usesThreads();
+
     // Numbers
 #define CASE_OF_UNARY_OP(capitalizedName, lowerName) case capitalizedName##Intrinsic:
     FOR_EACH_ARITH_UNARY_OP(CASE_OF_UNARY_OP)
@@ -704,12 +709,15 @@ static Address fieldOf(GPRReg generator, JSGenerator::Field field)
     return Address(generator, JSGenerator::offsetOfInternalField(std::to_underlying(field)));
 }
 
-static JumpList tryClaimGenerator(CCallHelpers& jit, GPRReg generator, GPRReg body, GPRReg state, GPRReg scratch)
+static JumpList tryClaimGenerator(CCallHelpers& jit, bool usesThreads, GPRReg generator, GPRReg body, GPRReg state, GPRReg scratch)
 {
     jit.moveTrustedValue(jsNull(), scratch);
     JumpList slowCases = jit.branch64(CCallHelpers::Equal, body, scratch);
-    jit.move(body, state);
-    slowCases.append(tryCompareAndSwap(jit, state, scratch, fieldOf(generator, JSGenerator::Field::Next)));
+    if (usesThreads) {
+        jit.move(body, state);
+        slowCases.append(tryCompareAndSwap(jit, state, scratch, fieldOf(generator, JSGenerator::Field::Next)));
+    } else
+        jit.store64(scratch, fieldOf(generator, JSGenerator::Field::Next));
     jit.load32(fieldOf(generator, JSGenerator::Field::State), state);
     Jump isSuspended = jit.branchTest32(CCallHelpers::PositiveOrZero, state);
     Ordering::storeRelease64(jit, body, fieldOf(generator, JSGenerator::Field::Next));
@@ -919,7 +927,7 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
     return slowCases;
 }
 
-Form formOf(Node* node)
+Form formOf(Graph& graph, Node* node)
 {
 #define FORM(numberOfScratch, writes, ...) \
     return { numberOfScratch, writes, [](CCallHelpers& jit, const Context& r) -> JumpList { __VA_ARGS__; }, variant }
@@ -947,7 +955,8 @@ Form formOf(Node* node)
     case SetRegExpObjectLastIndex:
         FORM(1, true, return storeLastIndex(jit, r.runningVM, r[1], r[2], r[0], r[3]));
     case ClaimGenerator:
-        FORM(1, true, return tryClaimGenerator(jit, r[1], r[2], r[0], r[3]));
+        variant = graph.usesThreads();
+        FORM(1, true, return tryClaimGenerator(jit, r.variant, r[1], r[2], r[0], r[3]));
     case ReleaseGenerator:
         FORM(1, true, releaseGenerator(jit, r[1], r[2], r[0], r[3]); return { });
     case BeginHold:
@@ -983,7 +992,7 @@ bool hasSlowCases(Node* node)
 
 void SpeculativeJIT::compileBuiltinWithThreads(Node* node)
 {
-    const SharedBuiltins::Form form = SharedBuiltins::formOf(node);
+    const SharedBuiltins::Form form = SharedBuiltins::formOf(m_graph, node);
     SharedBuiltins::Context context { vm(), &vm(), form.variant };
     unsigned count = 0;
     auto addTemporaries = [&](unsigned number) {
@@ -1231,6 +1240,33 @@ JSC_DEFINE_JIT_OPERATION(operationNewFulfilledPromise, JSCell*, (JSGlobalObject*
     auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
     promise->fulfill(vm, JSValue::decode(value));
     OPERATION_RETURN(scope, promise);
+}
+
+JSC_DEFINE_JIT_OPERATION(operationArrayPushWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue value, JSArray* array))
+{
+    BEGIN_OPERATION();
+    CellLocker locker { array };
+    array->push(globalObject, JSValue::decode(value));
+    OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationArrayPushMultipleSlowWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, JSArray* array, EncodedJSValue* buffer, int32_t elementCount))
+{
+    BEGIN_OPERATION();
+    // A setter can use the buffer again.
+    MarkedArgumentBuffer values;
+    for (EncodedJSValue value : unsafeMakeSpan(buffer, elementCount))
+        values.append(JSValue::decode(value));
+    if (values.hasOverflowed()) [[unlikely]] {
+        throwOutOfMemoryError(globalObject, scope);
+        OPERATION_RETURN(scope, encodedJSValue());
+    }
+    CellLocker locker { array };
+    for (unsigned i = 0; i < values.size(); ++i) {
+        array->push(globalObject, values.at(i));
+        OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    }
+    OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationGetByValObjectStringWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* base, JSCell* key))

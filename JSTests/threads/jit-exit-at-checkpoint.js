@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--ignoreDFGRefusalsForThreads=1", "--jsThreadCarriers=1", "--jsThreadSpareCarriers=0", "--useConcurrentJIT=0")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--ignoreDFGRefusalsForThreads=1", "--jsThreadCarriers=1", "--jsThreadSpareCarriers=0", "--useConcurrentJIT=0")
 load("./resources/harness.js", "caller relative");
 
 // An exit from a call that is inlined in the middle of a bytecode leaves state in the VM until that call returns.

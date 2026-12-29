@@ -8,7 +8,7 @@
 // Each race has a realm of its own, in which the group's script runs first. Without a script, or with `isRepeatable`, it is repeated with new subjects.
 // The group's `rehearse` runs before each call of the warm-up. A "polymorphic" race is also warmed up on another subject and on a changed one.
 //
-//   jsc --useJSThreads=1 --useJSThreadsJIT=1 --useDollarVM=1 -e 'requiredTier = 3; hotRaceOptions = { only: /delete/, verbose: true }' jit-properties.js
+//   jsc --useJSThreads=1 --useJSThreadsJIT=1 --fireNoThreadsWatchpointAtStart=1 --useDollarVM=1 -e 'requiredTier = 3; hotRaceOptions = { only: /delete/, verbose: true }' jit-properties.js
 //
 // Another seed gives each pair another subject, way of waiting and placement. The interpreter runs the first pair of each group, and one in ten of the other races.
 //
