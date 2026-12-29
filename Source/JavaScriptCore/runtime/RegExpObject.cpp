@@ -290,7 +290,7 @@ void StripedLastIndices::settle()
 
 bool RegExpObject::mustStopOthersToFixLastIndex(VM& vm) const
 {
-    return lastIndexIsStoredWithoutLock(vm, *this) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
+    return lastIndexIsWritable() && lastIndexIsStoredWithoutLock(vm, *this) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
 }
 
 bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)
