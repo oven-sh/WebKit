@@ -5814,6 +5814,7 @@ JSC_DEFINE_HOST_FUNCTION(functionOverrideExportValue, (JSGlobalObject* globalObj
         return throwVMTypeError(globalObject, scope, "Expected a module namespace"_s);
     Identifier name = callFrame->argument(1).toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
+    object->realm()->prepareToOverrideExports();
     RELEASE_AND_RETURN(scope, JSValue::encode(jsBoolean(object->overrideExportValue(globalObject, name, callFrame->argument(2)))));
 }
 

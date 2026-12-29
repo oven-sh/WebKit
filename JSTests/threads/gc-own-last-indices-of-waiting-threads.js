@@ -24,7 +24,7 @@ const user = new Thread(() => {
 const collector = new Thread(() => {
     fullGC();
     const before = gcHeapSize();
-    while (!shared.isReady) { }
+    while (!shared.isReady || !shared.regExps) { }
     // The other Thread does not see this before it synchronizes. So what it finds afterwards comes from what it remembers.
     for (const regExp of shared.regExps)
         regExp.lastIndex = -1;

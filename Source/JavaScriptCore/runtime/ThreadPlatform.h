@@ -168,7 +168,7 @@ bool tryPrepareToFenceAllThreads();
 bool tryFenceAllThreads();
 // For a process that has prepared for it. Tries again if a thread has ended meanwhile, or the kernel is out of memory.
 void fenceAllThreads();
-// Whether the system has such a call. This does not prepare for it.
+// Whether the system lets this process do that. This does not prepare for it. On macOS the first call tries it, with a thread made for that, and says no for good if there is room for none.
 bool mayFenceAllThreads();
 
 #if OS(DARWIN)
