@@ -67,9 +67,6 @@ inline void JSObject::didBecomePrototype(VM& vm)
 {
     if (threadsEnabled() && isFunctionType(type())) [[unlikely]]
         LazyConstructors::didGetHeir(this);
-    // First, because whoever freezes the global object holds its lock and not that of the proxy.
-    if (threadsEnabled() && type() == GlobalProxyType) [[unlikely]]
-        uncheckedDowncast<JSGlobalProxy>(this)->target()->didBecomePrototype(vm);
     Structure* oldStructure = structure();
     // With threads a prototype has a structure of its own. Arrays that are frozen in place share one.
     bool needsLock = threadsEnabled() && (!oldStructure->mayBePrototype() || (oldStructure->hasFrozenElementsInPlace() && !oldStructure->previousID()->hasFrozenElementsInPlace()));
