@@ -62,8 +62,10 @@ JumpList loadFirstLink(CCallHelpers&, GPRReg table, GPRReg storage, GPRReg hash,
 
 JumpList loadEnumeratedProperty(CCallHelpers&, GPRReg base, GPRReg enumerator, GPRReg index, GPRReg result, GPRReg scratch);
 
-// For a /g or /y RegExp it fails unless storeLastIndex() is likely to work. For any other the result only tells whether it is an int32.
+// For a /g or /y RegExp it fails unless lastIndex is writable and the thread has its own. For any other the result only tells whether it is an int32.
 JumpList loadLastIndexForSearch(CCallHelpers&, RunningVM, GPRReg object, GPRReg isGlobalOrSticky, GPRReg result, GPRReg scratch);
+// For code that uses the word in the object. With the forms for threads it also jumps for one that threads can share.
+CCallHelpers::Jump branchIfLastIndexCannotBeStored(CCallHelpers&, Graph&, GPRReg object);
 JumpList storeLastIndex(CCallHelpers&, RunningVM, GPRReg object, GPRReg value, GPRReg scratch1, GPRReg scratch2);
 // RegExp::forCurrentThread(), in place.
 JumpList replaceByCopyOfThread(CCallHelpers&, RunningVM, GPRReg regExp, GPRReg scratch1, GPRReg scratch2);

@@ -132,7 +132,9 @@ struct StripedLastIndices::Stripe {
 
     std::atomic<uint64_t> stamp { 0 };
     std::atomic<EncodedJSValue> value { 0 };
-    [[maybe_unused]] std::array<uint8_t, 112> padding;
+    uint64_t numberOfStores { 0 };
+    uint64_t stampOfLastReview { 0 };
+    [[maybe_unused]] std::array<uint8_t, 96> padding;
 };
 
 struct StripedLastIndices::Property {
@@ -164,8 +166,42 @@ struct StripedLastIndices::Property {
         return JSValue::decode(result.second);
     }
 
+    void lockWord()
+    {
+        while (stampOfWord.exchange(Stripe::isBeingWritten) == Stripe::isBeingWritten)
+            Thread::yield();
+    }
+
+    void unlockWord() { stampOfWord.store(StampClock::take(clock), std::memory_order_release); }
+
+    // Stores the value in the word, if no other thread has stored since the last call. A store to a stripe that is under way counts as earlier.
+    NEVER_INLINE bool tryRetire(Stripe& own, JSValue value)
+    {
+        const uint64_t since = std::exchange(own.stampOfLastReview, own.stamp.load());
+        if (stampOfWord.load() > since || std::ranges::any_of(stripes, [&](const Stripe& other) { return &other != &own && other.stamp.load() > since; }))
+            return false;
+        if (!ThreadLocks::tryLock(ThreadLocks::wordOf(&object), ThreadLocks::Kind::Cell))
+            return false;
+        lockWord();
+        word().store(JSValue::encode(value));
+        isRetired.store(true);
+        unlockWord();
+        clearBit();
+        ThreadLocks::unlock(ThreadLocks::wordOf(&object));
+        return true;
+    }
+
+    void clearBit()
+    {
+        // JSObject::elementsMayMove()
+        if (!hasIndexedProperties(object.indexingType()))
+            object.setPerCellBit(false);
+    }
+
     RegExpObject& object;
     const StampClock::Quality clock;
+    // Then only the word counts.
+    std::atomic<bool> isRetired { false };
     // By VMGroupMember::index(). They hold numbers.
     Vector<Stripe> stripes;
     // The word in the object is the stripe of all other values and VMs.
@@ -215,6 +251,13 @@ NEVER_INLINE void StripedLastIndices::noteContention(VM& vm, RegExpObject& objec
     if (!Options::useClockToOrderMapEntries() || (!pays && threshold > 1) || !ThreadLocks::tryLock(ThreadLocks::wordOf(&object), ThreadLocks::Kind::Cell))
         return;
 
+    if (Property* retired = object.perCellBit() ? nullptr : find(object)) {
+        retired->lockWord();
+        retired->unlockWord();
+        retired->isRetired.store(false);
+        WTF::storeStoreFence();
+        object.setPerCellBit(true);
+    }
     for (size_t step = 0; step < m_properties.size() && !object.perCellBit(); ++step) {
         auto& place = m_properties[(firstPlaceOfStripes(object) + step) % m_properties.size()];
         if (place.load())
@@ -232,20 +275,21 @@ NEVER_INLINE void StripedLastIndices::noteContention(VM& vm, RegExpObject& objec
 NEVER_INLINE bool StripedLastIndices::tryStore(VM& vm, RegExpObject& object, JSValue value)
 {
     Property* property = find(object);
-    if (!property) [[unlikely]]
+    if (!property || property->isRetired.load()) [[unlikely]]
         return false;
     if (unsigned index = vm.groupMember()->index(); index < property->stripes.size() && value.isNumber()) [[likely]] {
         Stripe& stripe = property->stripes[index];
+        if (!(++stripe.numberOfStores % 4096) && property->tryRetire(stripe, value)) [[unlikely]]
+            return true;
         const uint64_t now = StampClock::take(property->clock);
         stripe.stamp.store(Stripe::isBeingWritten, std::memory_order_relaxed);
         stripe.value.store(JSValue::encode(value), std::memory_order_release);
         stripe.stamp.store(now, std::memory_order_release);
         return true;
     }
-    while (property->stampOfWord.exchange(Stripe::isBeingWritten) == Stripe::isBeingWritten)
-        Thread::yield();
+    property->lockWord();
     property->word().store(JSValue::encode(value), std::memory_order_release);
-    property->stampOfWord.store(StampClock::take(property->clock), std::memory_order_release);
+    property->unlockWord();
     vm.writeBarrier(&object, value);
     return true;
 }
@@ -253,7 +297,10 @@ NEVER_INLINE bool StripedLastIndices::tryStore(VM& vm, RegExpObject& object, JSV
 JSValue StripedLastIndices::tryLoad(const RegExpObject& object) const
 {
     Property* property = find(object);
-    return property ? property->newest() : JSValue();
+    if (!property)
+        return { };
+    JSValue newest = property->newest();
+    return property->isRetired.load() ? JSValue() : newest;
 }
 
 void StripedLastIndices::settle()
@@ -264,11 +311,9 @@ void StripedLastIndices::settle()
             continue;
         place.store(nullptr);
         // Otherwise it has been made read-only.
-        if (property->object.isSharedByThreads())
+        if (property->object.isSharedByThreads() && !property->isRetired.load())
             property->word().store(JSValue::encode(property->newest()));
-        // JSObject::elementsMayMove()
-        if (!hasIndexedProperties(property->object.indexingType()))
-            property->object.setPerCellBit(false);
+        property->clearBit();
     }
 }
 

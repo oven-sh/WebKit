@@ -10373,7 +10373,7 @@ void SpeculativeJIT::emitRegExpStickyFirstCharacterFilterGuards(const uint8_t* b
     slowCases.append(branchTest64(Zero, Address(scratch1GPR, StringImpl::stateOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
 
     // lastIndex must be writable so the inline no-match path can reset it to 0.
-    slowCases.append(branchTest32(NonZero, Address(baseGPR, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag)));
+    slowCases.append(SharedBuiltins::branchIfLastIndexCannotBeStored(*this, m_graph, baseGPR));
 
     load64(Address(baseGPR, RegExpObject::offsetOfLastIndex()), scratch2GPR);
     slowCases.append(branchIfNotInt32(scratch2GPR));
