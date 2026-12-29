@@ -284,7 +284,7 @@ public:
     };
     void didFold(const CodeOrigin* = nullptr);
     bool hasFoldAnywhere() const { return m_hasFoldAnywhere; }
-    bool hasFoldAt(const CodeOrigin& origin) const { return m_hasFoldAnywhere || m_originsOfFolds.contains(origin); }
+    bool hasFoldAt(const CodeOrigin&) const;
 
     void addLazily(WatchpointSet&, NeedsPoint = NeedsPoint::Yes);
     void addLazily(InlineWatchpointSet&, NeedsPoint = NeedsPoint::Yes);

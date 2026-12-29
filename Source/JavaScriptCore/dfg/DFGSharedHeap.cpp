@@ -17,7 +17,6 @@
 #include "DFGGraph.h"
 #include "DFGInPlaceAbstractState.h"
 #include "DFGInsertionSet.h"
-#include "DFGMayExit.h"
 #include "DFGNaturalLoops.h"
 #include "DFGPhase.h"
 #include "DFGSharedElements.h"
@@ -34,9 +33,14 @@ namespace JSC::DFG {
 
 namespace SharedHeap {
 
-static NEVER_INLINE void forEachRead(Graph& graph, Node* node, const ScopedLambda<void(AbstractHeap)>& function)
+static NEVER_INLINE void forEachAccess(Graph& graph, Node* node, const ScopedLambda<void(AbstractHeap)>& read, const ScopedLambda<void(AbstractHeap)>& write)
 {
-    clobberize(graph, node, function, NoOpClobberize(), NoOpClobberize());
+    clobberize(graph, node, read, write, NoOpClobberize());
+}
+
+static void forEachRead(Graph& graph, Node* node, const ScopedLambda<void(AbstractHeap)>& function)
+{
+    forEachAccess(graph, node, function, [](AbstractHeap) { });
 }
 
 static bool reads(Graph& graph, Node* node, AbstractHeap heap)
@@ -64,6 +68,7 @@ static bool mayConcludeFromHeader(Graph& graph, Node* node)
     case PutStack:
     case Upsilon:
     case Check:
+    case RetestStructure:
     case GetByOffset:
     case PutByOffset:
     case PutStructure:
@@ -256,14 +261,15 @@ Heaps heapsObservedBy(Graph& graph, Node* node)
 {
     Heaps heaps;
     bool readsElements = false;
-    forEachRead(graph, node, [&](AbstractHeap heap) {
+    auto visit = [&](AbstractHeap heap) {
         if (heap.kind() >= IndexedInt32Properties && heap.kind() <= IndexedArrayStorageProperties)
             readsElements = true;
         else if (heap.overlaps(JSCell_structureID) || heap == JSCell_indexingType)
             heaps.appendList({ AbstractHeap(JSCell_structureID), AbstractHeap(NamedProperties) });
         else if (isShared(heap.kind()) && heap != fixedMiscFields())
             heaps.append(heap);
-    });
+    };
+    forEachAccess(graph, node, visit, visit);
     if (readsElements) {
         if (node->op() == GetByVal && node->arrayMode().isInBounds())
             heaps.clear();
@@ -933,7 +939,7 @@ public:
             m_block = block;
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             m_indexBehindLastWrite = 0;
-            m_tests.shrink(0);
+            m_lastTest = nullptr;
             for (m_index = 0; m_index < block->size(); ++m_index) {
                 m_node = block->at(m_index);
                 handleTests();
@@ -968,6 +974,21 @@ private:
         }
     }
 
+    bool isSharedAccess(Node* node)
+    {
+        switch (node->op()) {
+        case GetByOffset:
+        case PutByOffset:
+            return !m_newObjects.contains(node->child2().node());
+        case RetestStructure:
+        case PutStructure:
+        case NukeStructureAndSetButterfly:
+            return !m_newObjects.contains(node->child1().node());
+        default:
+            return !heapsObservedBy(m_graph, node).isEmpty();
+        }
+    }
+
     // A fold counts as read at the last point. So there is one behind the loads of its bytecode, and in front of the effects.
     void insertPointsOfFolds()
     {
@@ -976,6 +997,7 @@ private:
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             bool hasLoaded = !std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()); });
             NodeOrigin originOfStore;
+            m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
                 auto insertPointIfNeeded = [&](unsigned indexOfPoint) {
@@ -993,7 +1015,8 @@ private:
                 bool isEffect = node->isTerminal() || clobbersExitState(m_graph, node);
                 if (isEffect)
                     insertPointIfNeeded(index);
-                hasLoaded = node->op() != InvalidationPoint && (hasLoaded || !heapsObservedBy(m_graph, node).isEmpty());
+                hasLoaded = node->op() != InvalidationPoint && (hasLoaded || isSharedAccess(node));
+                m_newObjects.execute(m_graph, node);
                 if (node->isTerminal())
                     break;
                 if (!isEffect && block->at(index + 1)->origin != node->origin)
@@ -1008,11 +1031,8 @@ private:
     {
         if (m_node->op() == RetestStructure)
             lowerRetest();
-        else if (!heapsObservedBy(m_graph, m_node).isEmpty())
-            m_tests.shrink(0);
-
-        if (m_node->op() == CheckStructure)
-            m_tests.append({ m_node->child1().node(), m_node->structureSet() });
+        if (isSharedAccess(m_node))
+            m_lastTest = m_node->op() == CheckStructure ? m_node : nullptr;
     }
 
     void lowerRetest()
@@ -1021,7 +1041,7 @@ private:
         const RegisteredStructureSet& structures = m_node->structureSet();
         if (m_newObjects.contains(object)
             || (object == m_objectOfWrite && !m_writeIsShared && m_structuresInWrite && m_structuresInWrite->isSubsetOf(structures))
-            || m_tests.containsIf([&](auto& test) { return test.first == object && test.second.isSubsetOf(structures); })) {
+            || (m_lastTest && m_lastTest->child1().node() == object && m_lastTest->structureSet().isSubsetOf(structures))) {
             m_node->removeWithoutChecks();
             // The write has to reach this far.
             if (object == m_objectOfWrite)
@@ -1224,8 +1244,8 @@ private:
     Vector<std::optional<NewObjects>> m_newObjectsAtHead;
     HoldsOfStrips m_holds;
     NewObjects m_newObjects;
-    // What has been looked at since the last load.
-    Vector<std::pair<Node*, RegisteredStructureSet>, 4> m_tests;
+    // Null if it is not the last shared access.
+    Node* m_lastTest { nullptr };
     BasicBlock* m_block { nullptr };
     unsigned m_index { 0 };
     Node* m_node { nullptr };

@@ -122,10 +122,20 @@ bool AdaptiveStructureWatchpointAdaptor::add(CodeBlock* codeBlock, const ObjectP
 DesiredWatchpoints::DesiredWatchpoints() = default;
 DesiredWatchpoints::~DesiredWatchpoints() = default;
 
+static CodeOrigin withoutCheckpoint(const CodeOrigin& origin)
+{
+    return CodeOrigin(BytecodeIndex(origin.bytecodeIndex().offset()), origin.inlineCallFrame());
+}
+
+bool DesiredWatchpoints::hasFoldAt(const CodeOrigin& origin) const
+{
+    return m_hasFoldAnywhere || m_originsOfFolds.contains(withoutCheckpoint(origin));
+}
+
 NEVER_INLINE void DesiredWatchpoints::didFold(const CodeOrigin* origin)
 {
     if (origin || m_currentOrigin)
-        m_originsOfFolds.add(origin ? *origin : (*m_currentOrigin)());
+        m_originsOfFolds.add(withoutCheckpoint(origin ? *origin : (*m_currentOrigin)()));
     else
         m_hasFoldAnywhere = true;
 }

@@ -649,7 +649,6 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
-    case RetestStructure:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
         write(SideState);
@@ -1700,6 +1699,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         def(HeapLocation(ButterflyLoc, JSObject_butterfly, node->child1()), LazyNode(node->child2().node()));
         return;
         
+    case RetestStructure:
+        read(JSCell_structureID);
+        write(SideState);
+        return;
+
     case CheckReload:
         def(PureValue(node));
         return;

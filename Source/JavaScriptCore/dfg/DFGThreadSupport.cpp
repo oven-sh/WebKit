@@ -280,7 +280,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(MultiGetByOffset, HasForm)
     ENTRY(PutByOffset, HasForm)
     ENTRY(MultiPutByOffset, HasForm)
-    ENTRY(MultiDeleteByOffset, Refused) // No deletion is cached.
+    ENTRY(MultiDeleteByOffset, node->multiDeleteByOffsetData().writesStructures() ? Refused : Safe) // Only those that delete nothing are cached.
     ENTRY(GetPrototypeOf, HasForm)
     ENTRY(OverridesHasInstance, Safe)
     ENTRY(InstanceOfCustom, Generic)

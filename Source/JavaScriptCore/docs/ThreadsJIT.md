@@ -139,7 +139,7 @@ Two facts of different times have no intersection, and a node that is executed f
   and a node with an array mode of its own, which has to test what it needs.
   It gets no watched value either. That is the same in every phase, so what it knows is only ever about the nodes as they are.
 - **Whoever lets a proof stand for a look at a header leaves a `RetestStructure`.** Constant folding does so for each operand of each node that it replaces, and LICM for a test that it hoists. The last phase drops it if the object is new,
-  or has been tested since the last load. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly.
+  in a write, or was tested by the last shared access. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly.
 
 Memory safety never rests on a structure being the current one. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
 **An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
@@ -184,11 +184,11 @@ The like rule is that **a butterfly which has been read as one shape can be read
 
 ### No older value after a newer one
 
-A kept value is only wrong if the thread has seen something newer by another way. So **a load that stays in the code counts as a store to all shared heaps**, for CSE and LICM: `p.x, p.x` is one load, and `p.x, q.y, p.x` is three.
-Every heap is shared unless `isShared()` lists it. That goes for each node that reads one, or a structure, by `clobberize()`. B3 neither merges, hoists, reorders nor repeats those loads, and keeps a store that repeats a value (`Procedure::mayRace()`).
+A kept value is only wrong if the thread has seen something newer by another way. So **a load, store or test that stays in the code counts as a store to all shared heaps**, for CSE and LICM. Only the last such access can stand for another.
+Every heap is shared unless `isShared()` lists it. That goes for each node that touches one, or a structure, by `clobberize()`. B3 neither merges, hoists, reorders nor repeats those loads, and keeps a store that repeats a value (`Procedure::mayRace()`).
 So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsKeepProgramOrder` a load would only count as a store to its own heap.
 
-- **A bytecode that rests on a watchpoint has an invalidation point** behind its loads and in front of its effects, unless nothing has been loaded since the last one. `DesiredWatchpoints::addLazily()` notes the bytecode, and the last phase
+- **A bytecode that rests on a watchpoint has an invalidation point** behind its loads and in front of its effects, unless there has been no shared access since the last one. `DesiredWatchpoints::addLazily()` notes the bytecode, and the last phase
   inserts the point. If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late to ask for a point.
 - There are four exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor), `keepProofsOfElementsWithThreads`,
   `keepBoundsWithThreads` (an element can be read behind a shorter length) and `compareReloadsWithThreads`.
@@ -216,7 +216,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 **`CheckTraps` clobbers the world,** like a call. That covers a switch of Threads, a detached buffer and `while (!ctl.stop)`. An inlined function has none at its entry.
 
 In the FTL an innermost loop that calls nothing runs in *strips* of up to 1024 turns. The inner loop only counts, and the poll is in a loop around it. So whatever is hoisted is loaded and tested again for each strip, and
-a loop with only one load sees a write as late as a [burst](Threads.md#bursts) does. A strip can [hold](#holds) the arrays that it overwrites, as a burst does (`LoopHolds`), by the thread's tag or by the shared bit, which outlasts a collection.
+a loop whose only shared access is one load sees a write as late as a [burst](Threads.md#bursts) does. A strip can [hold](#holds) the arrays that it overwrites, as a burst does (`LoopHolds`), by the thread's tag or by the shared bit, which outlasts a collection.
 
 ### Why this one
 
