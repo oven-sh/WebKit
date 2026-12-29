@@ -242,6 +242,10 @@ JSValue identifierToJSValue(VM&, const Identifier&);
 // non-internal code, make sure to use this function and not the above one.
 JSValue identifierToSafePublicJSValue(VM&, const Identifier&);
 
+// For a name that may be a symbol's and may end up in a JSString. With threads, none has a SymbolImpl as its value.
+JS_EXPORT_PRIVATE String withoutSymbol(String&&);
+JS_EXPORT_PRIVATE JSValue jsStringOfPrivateName(VM&, const Identifier&);
+
 // FIXME: It may be better for this to just be a typedef for PtrHash, since PtrHash may be cheaper to
 // compute than loading the StringImpl's hash from memory. That change would also reduce the likelihood of
 // crashes in code that somehow dangled a StringImpl.
