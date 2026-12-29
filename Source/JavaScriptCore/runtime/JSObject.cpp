@@ -2306,24 +2306,9 @@ static ALWAYS_INLINE void willBecomePrototypeOfLockedObject(VM& vm, JSValue prot
         asObject(prototype)->didBecomePrototype(vm);
 }
 
-static PropertyName restrictionIsKnownName()
-{
-    static constinit SymbolImpl::StaticSymbolImpl symbol { "restrictionIsKnown", SymbolImpl::s_flagIsPrivate };
-    return PropertyName(&static_cast<SymbolImpl&>(symbol));
-}
-
-// One of them may have found the object unrestricted, and be about to load its prototype. No poll lies between the two, so one stop ends that.
-static bool otherThreadsMayHaveMissedRestriction(VM& vm, JSObject* object)
-{
-    return isRestrictedToThread(object) && vm.group()->hasThreads() && !object->structure()->isCompiledStructure() && !object->getDirect(vm, restrictionIsKnownName());
-}
-
+// A thread that sees a chain which intercepts indexed accesses takes it that the objects below it have been converted.
 static bool mustStopOtherThreadsToSetPrototype(VM& vm, JSObject* object, JSValue prototype)
 {
-    if (otherThreadsMayHaveMissedRestriction(vm, object)) [[unlikely]]
-        return !vm.group()->currentThreadHasStoppedOthers();
-
-    // A thread that sees a chain which intercepts indexed accesses takes it that the objects below it have been converted.
     return object->mayBePrototype() && prototype.isObject() && asObject(prototype)->anyObjectInChainMayInterceptIndexedAccesses()
         && !object->needsSlowPutIndexing() && !vm.group()->currentThreadHasStoppedOthers();
 }
@@ -2346,15 +2331,11 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
     else if (!prototype.isNull()) [[unlikely]] // Conservative hardening.
         return;
 
-    if (threadsEnabled()) [[unlikely]] {
-        if (mustStopOtherThreadsToSetPrototype(vm, this, prototype)) {
-            vm.group()->runWithOtherThreadsStopped(vm, [=, this, &vm] {
-                setPrototypeDirect(vm, prototype);
-            });
-            return;
-        }
-        if (otherThreadsMayHaveMissedRestriction(vm, this))
-            putDirect(vm, restrictionIsKnownName(), jsBoolean(true), PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
+    if (threadsEnabled() && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
+        vm.group()->runWithOtherThreadsStopped(vm, [=, this, &vm] {
+            setPrototypeDirect(vm, prototype);
+        });
+        return;
     }
 
     bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses();
@@ -2473,7 +2454,7 @@ bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, 
     }
 
     // Stopping them lets go of the locks, so the checks are made again.
-    if (threadsEnabled() && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
+    if (chainsLocker && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
         bool didSet = false;
         vm.group()->runWithOtherThreadsStopped(vm, [&] {
             didSet = setPrototypeWithCycleCheck(vm, globalObject, prototype, false);

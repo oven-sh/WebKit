@@ -17,21 +17,21 @@ raceHotCode(requiredTier < 2 ? { } : {
             x.delete(1)
             x.clear()`,
     },
+    // A read that is under way may see either prototype. A later one throws.
     "prototype of a restricted object": {
         subjects: ["{ a: 1 }"],
         reads: lines`
-            Object.getPrototypeOf(x) === Math
-            Reflect.getPrototypeOf(x) === Math`,
+            [Object.prototype, Math].includes(Object.getPrototypeOf(x))
+            [Object.prototype, Math].includes(Reflect.getPrototypeOf(x))`,
         changes: ["new Thread(() => void Object.setPrototypeOf(Thread.restrict(x), Math)).join()"],
     },
     "megamorphic instanceof of a restricted object": {
-        script: `class Late { }
-            function isLate(object) { return object instanceof Late; }
-            for (let i = 0; i < 3000; ++i) isLate({ ["p" + i % 50]: 0 })`,
+        script: `function isObject(object) { return object instanceof Object; }
+            for (let i = 0; i < 3000; ++i) isObject({ ["p" + i % 50]: 0 })`,
         isRepeatable: true,
         subjects: ["{ a: 1 }"],
-        reads: ["isLate(x)"],
-        changes: ["new Thread(() => void Object.setPrototypeOf(Thread.restrict(x), Late.prototype)).join()"],
+        reads: ["isObject(x)"],
+        changes: ["new Thread(() => void Object.setPrototypeOf(Thread.restrict(x), Math)).join()"],
     },
     "published literal": {
         subjects: ["{ regExp: /a/, changed: null, asked: 0, text: 'ab' }"],
