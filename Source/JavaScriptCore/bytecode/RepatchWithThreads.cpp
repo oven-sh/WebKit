@@ -97,7 +97,7 @@ private:
     size_t numberOfCasesToKeep();
     bool hasTransitionFor(JSValue base, CacheableIdentifier);
     std::optional<AccessCase::AccessType> megamorphicCase() const;
-    void becomeMegamorphic();
+    bool tryBecomeMegamorphic(bool callsGetter = false);
     bool tryUseEntries(bool callsGetter = false);
     void cannotCache() { m_cache.tookSlowPath = true; }
     void flattenOrGiveUp(JSCell* obstacle);
@@ -173,7 +173,7 @@ ALWAYS_INLINE bool AccessWithThreads::shouldLearn(JSValue base, CacheableIdentif
         return false;
     // Optimized code can have used the table in line, and then this access is not typical.
     if (m_cache.canBeMegamorphic)
-        becomeMegamorphic();
+        tryBecomeMegamorphic();
     return true;
 }
 
@@ -196,8 +196,6 @@ size_t AccessWithThreads::numberOfCasesToKeep()
 
 std::optional<AccessCase::AccessType> AccessWithThreads::megamorphicCase() const
 {
-    if (m_cache.hasMegamorphicGetterWithThreads)
-        return AccessCase::LoadMegamorphicGetter;
     if (is(GetById, GetByIdWithThis, GetPrivateNameById))
         return AccessCase::LoadMegamorphic;
     if (is(GetByVal, GetByValWithThis, GetPrivateName))
@@ -213,18 +211,21 @@ std::optional<AccessCase::AccessType> AccessWithThreads::megamorphicCase() const
     return std::nullopt;
 }
 
-// What no entry can stand for gets its case again later.
-void AccessWithThreads::becomeMegamorphic()
+// The handler replaces all cases. What no entry can stand for gets its case again later.
+bool AccessWithThreads::tryBecomeMegamorphic(bool callsGetter)
 {
     // So the DFG uses a cache there too. Its megamorphic nodes read the MegamorphicCache.
     m_cache.tookSlowPath = true;
     if (Options::forceICFailure())
-        return;
-    Ref accessCase = AccessCase::create(m_vm, m_codeBlock, *megamorphicCase(), m_cache.hasMegamorphicGetterWithThreads ? m_cache.identifier() : CacheableIdentifier());
+        return false;
+    callsGetter |= m_cache.hasMegamorphicGetterWithThreads;
+    Ref accessCase = AccessCase::create(m_vm, m_codeBlock, callsGetter ? AccessCase::LoadMegamorphicGetter : *megamorphicCase(), callsGetter ? m_cache.identifier() : CacheableIdentifier());
     GCSafeConcurrentJSLocker locker(m_codeBlock->m_lock, m_vm);
-    m_cache.reset(locker, m_codeBlock);
+    if (!m_cache.addAccessCase(locker, m_globalObject, m_codeBlock, ECMAMode::fromBool(isStrict()), m_cache.identifier(), WTF::move(accessCase)).generatedMegamorphicCode())
+        return false;
     m_cache.canBeMegamorphic = true;
-    m_cache.addAccessCase(locker, m_globalObject, m_codeBlock, ECMAMode::fromBool(isStrict()), m_cache.identifier(), WTF::move(accessCase));
+    m_cache.hasMegamorphicGetterWithThreads = callsGetter;
+    return true;
 }
 
 // For an access that an entry can stand for. False if it is to get a case.
@@ -234,11 +235,9 @@ bool AccessWithThreads::tryUseEntries(bool callsGetter)
         return false;
     if (m_cache.isMegamorphicWithThreads && (!callsGetter || m_cache.hasMegamorphicGetterWithThreads))
         return true;
-    if (!megamorphicCase() || (!m_keyOfOtherWidth && numberOfCasesToKeep() + 1 < Options::maxAccessVariantListSize()))
+    if (!megamorphicCase() || (!m_keyOfOtherWidth && numberOfCasesToKeep() + !m_cache.isMegamorphicWithThreads < Options::maxAccessVariantListSize()))
         return false;
-    m_cache.hasMegamorphicGetterWithThreads |= callsGetter;
-    becomeMegamorphic();
-    return m_cache.isMegamorphicWithThreads;
+    return tryBecomeMegamorphic(callsGetter);
 }
 
 ALWAYS_INLINE bool AccessWithThreads::shouldLearnElement(JSValue base, JSValue key, ArrayProfile* profile)
@@ -440,7 +439,7 @@ void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell*
 
     Links links = chain.links().first(depth + 1);
     // Functions of one structure can differ in what they have yet to reify.
-    if (!canUseMegamorphicGetByIdExcludingIndex(name.uid()) && std::ranges::any_of(links.first(depth + !found), [](auto& link) { return link.structure->typeInfo().type() == JSFunctionType; }))
+    if (JSObject::mightBeSpecialProperty(JSFunctionType, name.uid()) && std::ranges::any_of(links.first(depth + !found), [](auto& link) { return link.structure->typeInfo().type() == JSFunctionType; }))
         return cannotCache();
 
     bool viaGlobalProxy = base->type() == GlobalProxyType;

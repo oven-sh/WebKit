@@ -2306,10 +2306,21 @@ static ALWAYS_INLINE void willBecomePrototypeOfLockedObject(VM& vm, JSValue prot
         asObject(prototype)->didBecomePrototype(vm);
 }
 
+static PropertyName restrictionIsKnownName()
+{
+    static constinit SymbolImpl::StaticSymbolImpl symbol { "restrictionIsKnown", SymbolImpl::s_flagIsPrivate };
+    return PropertyName(&static_cast<SymbolImpl&>(symbol));
+}
+
+// One of them may have found the object unrestricted, and be about to load its prototype. No poll lies between the two, so one stop ends that.
+static bool otherThreadsMayHaveMissedRestriction(VM& vm, JSObject* object)
+{
+    return isRestrictedToThread(object) && vm.group()->hasThreads() && !object->structure()->isCompiledStructure() && !object->getDirect(vm, restrictionIsKnownName());
+}
+
 static bool mustStopOtherThreadsToSetPrototype(VM& vm, JSObject* object, JSValue prototype)
 {
-    // One of them may have found the object unrestricted, and be about to load its prototype. No poll lies between the two.
-    if (isRestrictedToThread(object) && vm.group()->hasThreads()) [[unlikely]]
+    if (otherThreadsMayHaveMissedRestriction(vm, object)) [[unlikely]]
         return !vm.group()->currentThreadHasStoppedOthers();
 
     // A thread that sees a chain which intercepts indexed accesses takes it that the objects below it have been converted.
@@ -2335,11 +2346,15 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
     else if (!prototype.isNull()) [[unlikely]] // Conservative hardening.
         return;
 
-    if (threadsEnabled() && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
-        vm.group()->runWithOtherThreadsStopped(vm, [=, this, &vm] {
-            setPrototypeDirect(vm, prototype);
-        });
-        return;
+    if (threadsEnabled()) [[unlikely]] {
+        if (mustStopOtherThreadsToSetPrototype(vm, this, prototype)) {
+            vm.group()->runWithOtherThreadsStopped(vm, [=, this, &vm] {
+                setPrototypeDirect(vm, prototype);
+            });
+            return;
+        }
+        if (otherThreadsMayHaveMissedRestriction(vm, this))
+            putDirect(vm, restrictionIsKnownName(), jsBoolean(true), PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
     }
 
     bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses();
