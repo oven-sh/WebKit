@@ -182,6 +182,28 @@ test("strings-of-other-threads", () => {
     inParallel(3, () => shouldBe(strings.map(compile(func)).join(" ") + " ", "0 0 1,case,b 1,a,\u1234,\u{1F600} ".repeat(2)));
 });
 
+test("comparisons", () => {
+    let log;
+    const primitives = [1, 1.5, NaN, -0, "", "1", "ab", ["a", "b"].join(""), "a\u1234", 1n, 2n ** 70n, true, null, undefined, Symbol()];
+    const values = [...primitives, ...primitives.map((value, index) => ({ valueOf() { log.push(index); return value; } })), { valueOf() { throw new RangeError; } }];
+    const outcome = (func, a, b) => {
+        log = [];
+        try {
+            return `${func(a, b)} ${log}`;
+        } catch (error) {
+            return `${error} ${log}`;
+        }
+    };
+    let serial = 0;
+    for (const operator of ["<", "<=", ">", ">="]) {
+        const compiled = compile(define("a, b", `return a ${operator} b;`));
+        for (const a of values) {
+            for (const b of values)
+                shouldBe(outcome(compiled, a, b), outcome(new Function("a, b", `assert($vm.llintTrue(), ${serial++}); return a ${operator} b;`), a, b));
+        }
+    }
+});
+
 test("allocation", () => {
     const Point = define("owner, index", `this.owner = owner; this.index = index; assert(index !== 49999 || $vm.baselineJITTrue());`);
     const fill = define("Point, owner", `
