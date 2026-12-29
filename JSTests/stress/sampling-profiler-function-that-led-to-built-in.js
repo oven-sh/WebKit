@@ -24,26 +24,25 @@ if (platformSupportsSamplingProfiler()) {
     for (let i = 0; i < testLoopCount; i++)
         parses("1");
 
-    const hasFrameOfCOnTop = jscOptions().collectExtraSamplingProfilerData;
+    const mayHaveFrameOfCOnTop = jscOptions().collectExtraSamplingProfilerData;
     function releaseSamples() {
         const samples = releaseSamplingProfilerSamples();
-        for (const { frames, ledHere } of samples.stackTraces) {
-            if (hasFrameOfCOnTop)
+        for (const { frames, urls, ledHere } of samples.stackTraces) {
+            if (mayHaveFrameOfCOnTop && !urls[0])
                 frames.shift();
             frames.push(`after ${ledHere}`);
         }
         return samples;
     }
-    async function expect(stack, ledHere, step) {
+    async function expect(stack, ledHere, step, share = 0.9) {
         const expected = [...stack, `after ${ledHere}`];
-        // A Proxy takes time before it knows what to call.
-        const isRight = tally => tally?.withStack(...expected) > tally?.withTopFrame(stack[0]) * (ledHere ? 0.3 : 0.9);
+        const isRight = tally => tally?.withStack(...expected) > tally?.withTopFrame(stack[0]) * share;
         for (let tally, attempts = 0; !isRight(tally); attempts++) {
             assert(attempts < 10, `${expected}: ${tally}`);
-            tally = await new Tally(releaseSamples).repeatAsyncUntil(tally => tally.withTopFrame(stack[0]) >= 20, async () => {
+            tally = await new Tally(releaseSamples).repeatAsyncUntil(tally => tally.withTopFrame(stack[0]) >= 20, async function round() {
                 startSamplingProfiler();
                 for (const end = preciseTime() + 0.002; preciseTime() < end;)
-                    await step().catch(() => { });
+                    await step().catch(function ignore() { });
                 pauseSamplingProfiler();
             });
         }
@@ -52,12 +51,14 @@ if (platformSupportsSamplingProfiler()) {
     startSamplingProfiler({ intervalInMicroseconds: stretchInSlowBuild(20) });
     pauseSamplingProfiler();
     runAsyncTest(async () => {
-        const job = callback => () => Promise.resolve(text).then(callback);
+        const job = callback => function step() { return Promise.resolve(text).then(callback); };
         await expect(["parse"], "parses", job(parses));
         await expect(["parse", "(host)"], "parses", job(new Proxy(parses, { })));
-        await expect(["(host)"], "fails", job(new Proxy(fails, { })));
-        await expect(["(host)"], "fails", job(new Proxy(class { }, { apply: fails })));
-        await expect([""], "fails", () => Subclass.resolve().finally(fails));
+        // A Proxy takes time before it knows what to call.
+        await expect(["(host)"], "fails", job(new Proxy(fails, { })), 2 / 3);
+        await expect(["(host)"], "fails", job(new Proxy(class { }, { apply: fails })), 2 / 3);
+        // The functions that resolve a promise have no name either.
+        await expect([""], "fails", function step() { return Subclass.resolve().finally(fails); }, 1 / 2);
         await expect(["parse", "wrapped"], "wrapped", job(new ShadowRealm().evaluate(`"use strict"; (function wrapped(text) { return JSON.parse(text); })`)));
 
         await expect(["parse"], undefined, job(JSON.parse));
