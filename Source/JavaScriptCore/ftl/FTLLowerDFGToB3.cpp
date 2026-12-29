@@ -24780,7 +24780,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue baseImpl = m_out.loadPtr(substringBase, m_heaps.JSString_value);
         LValue substringOffset = m_out.lShr(packedBaseUpperAndOffset, m_out.constInt32(16));
         LValue baseData = m_out.loadPtr(baseImpl, m_heaps.StringImpl_data);
-        // The rope's cached is8Bit bit can go stale: atomizing the base may swap in an equal 16-bit StringImpl.
+        // The rope's cached is8Bit bit can go stale: atomizing the base may swap in an equal StringImpl of the other width.
         m_out.branch(m_out.testIsZero64(m_out.load64(baseImpl, m_heaps.StringImpl_state), m_out.constInt64(StringImpl::flagIs8Bit())), to16BitCase(substring16BitCase), to8BitCase(substring8BitCase));
 
         m_out.appendTo(substring8BitCase, substring16BitCase);

@@ -664,6 +664,17 @@ static String copyIn16Bits(const String& text)
     return String(WTF::move(copy));
 }
 
+// The atom table gives a Latin-1 text an 8-bit atom, so this string has a wider character while it is added.
+static String makeAtomIn16Bits(const String& text)
+{
+    std::span<char16_t> characters;
+    Ref<StringImpl> copy = StringImpl::createUninitialized(text.length(), characters);
+    StringView(text).getCharacters(characters);
+    copy->hash();
+    SetForScope widerCharacter { characters[0], u'\u0100' };
+    return AtomString(copy.ptr()).string();
+}
+
 static void checkGrowingTextTakesPartsWhoseCharactersHaveChangedWidth(LoadedProgram& program)
 {
     VM& vm = program.vm();
@@ -697,7 +708,7 @@ static void checkGrowingTextTakesPartsWhoseCharactersHaveChangedWidth(LoadedProg
     };
     auto turnWide = [&](JSString* string) {
         AOT_TEST_CHECK(string->is8Bit());
-        takeCharactersOfName(string, copyIn16Bits(charactersOf(string)));
+        takeCharactersOfName(string, makeAtomIn16Bits(charactersOf(string)));
     };
     auto turnNarrow = [&](JSString* string) {
         AOT_TEST_CHECK(!string->is8Bit());
