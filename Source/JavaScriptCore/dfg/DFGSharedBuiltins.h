@@ -13,6 +13,7 @@
 
 namespace JSC::DFG {
 
+class Graph;
 struct Node;
 
 // The forms that nodes for built-in objects have with threads, for both tiers. See "Built-in objects" in docs/ThreadsJIT.md.
@@ -24,7 +25,7 @@ using JumpList = CCallHelpers::JumpList;
 using RunningVM = Variant<VM*, GPRReg>;
 
 // Any other stays a call.
-bool mayInline(Intrinsic);
+bool mayInline(Graph&, Intrinsic);
 
 // With threads a WebAssembly function has no intrinsic. Its entry for call caches checks the thread, and is faster than a direct call.
 bool prefersCallCache(JSFunction*);
@@ -51,7 +52,7 @@ struct Form {
     // What the emitter has to know of the node, which is gone when the FTL runs it.
     unsigned variant { 0 };
 };
-Form formOf(Node*);
+Form formOf(Graph&, Node*);
 bool hasSlowCases(Node*);
 
 void loadWeakRandom(CCallHelpers&, RunningVM, JSGlobalObject*, GPRReg result);
@@ -61,7 +62,7 @@ JumpList loadFirstLink(CCallHelpers&, GPRReg table, GPRReg storage, GPRReg hash,
 
 JumpList loadEnumeratedProperty(CCallHelpers&, GPRReg base, GPRReg enumerator, GPRReg index, GPRReg result, GPRReg scratch);
 
-// For a /g or /y RegExp it fails unless storeLastIndex() would work. For any other the result only tells whether it is an int32.
+// For a /g or /y RegExp it fails unless storeLastIndex() is likely to work. For any other the result only tells whether it is an int32.
 JumpList loadLastIndexForSearch(CCallHelpers&, RunningVM, GPRReg object, GPRReg isGlobalOrSticky, GPRReg result, GPRReg scratch);
 JumpList storeLastIndex(CCallHelpers&, RunningVM, GPRReg object, GPRReg value, GPRReg scratch1, GPRReg scratch2);
 // RegExp::forCurrentThread(), in place.
@@ -81,6 +82,8 @@ JSC_DECLARE_JIT_OPERATION(operationNewFulfilledPromise, JSCell*, (JSGlobalObject
 
 // These stand in for operations that are only for programs without threads.
 #define OR_WITH_THREADS(operation) (threadsEnabled() ? operation##WithThreads : operation)
+JSC_DECLARE_JIT_OPERATION(operationArrayPushWithThreads, EncodedJSValue, (JSGlobalObject*, EncodedJSValue, JSArray*));
+JSC_DECLARE_JIT_OPERATION(operationArrayPushMultipleSlowWithThreads, EncodedJSValue, (JSGlobalObject*, JSArray*, EncodedJSValue* buffer, int32_t elementCount));
 JSC_DECLARE_JIT_OPERATION(operationGetByValObjectStringWithThreads, EncodedJSValue, (JSGlobalObject*, JSCell*, JSCell* string));
 JSC_DECLARE_JIT_OPERATION(operationPutByValCellStringStrictWithThreads, void, (JSGlobalObject*, JSCell*, JSCell* string, EncodedJSValue encodedValue));
 JSC_DECLARE_JIT_OPERATION(operationPutByValCellStringSloppyWithThreads, void, (JSGlobalObject*, JSCell*, JSCell* string, EncodedJSValue encodedValue));

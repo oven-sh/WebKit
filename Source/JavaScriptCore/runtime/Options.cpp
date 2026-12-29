@@ -991,7 +991,6 @@ void Options::notifyOptionsChanged()
     if (Options::useJSThreads()) {
         Options::useLLInt() = true;
         Options::useLOLJIT() = false;
-        Options::usePollingTraps() = true;
         Options::useGlobalGC() = false;
         // An ArrayStorage is only read under its lock, and threads take turns at filling its holes.
         Options::keepDenseArraysDense() = true;
