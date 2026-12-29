@@ -142,16 +142,19 @@ With the JIT, a queue of Threads that compute and end is fastest on one VM per c
 There is a *backlog* while more Threads are unstarted than there are cores, some VM has copied 50 functions, and only one carrier is starting Threads: if that changes twice in 300 ms, there is none for as long.
 That holds whether or not Threads are kept apart.
 
-Waiting in that queue is bad for a request, so a process that may answer requests has no backlog (`Client::mayAnswerRequests()`). In Bun that holds for good once it has opened any socket or named pipe,
-even for `fetch()`, or streams a pipe or terminal such as its standard input. Reads through `node:fs` do not count, nor does the output of a child process, also in a `Bun.Terminal`.
+Waiting in that queue is bad for a request, so there is no backlog during *steady input* (`Client::versionOfInput()`). Each look of the monitor that finds new input, after one that found a queue, adds 100 ms to a level
+that drains in real time and holds a second at most. Above 400 ms the input is steady, and it counts as that until the Threads from that time have started. In Bun, input is data or a connection on any socket, or data from a streamed pipe or terminal.
+Reads through `node:fs` do not count, nor does the output of a child process. An embedder that cannot tell has no backlogs (`Client::mayAnswerRequests()`).
 How Threads are started would not tell: a bundler starts one whenever it has read a file, as a server does for each request.
 
 - **Credit.** Any other carrier *works off* the backlog while it runs and has credit. Each function that it copies in a Thread's first second adds a time slice, up to 100 ms. Taking the next Thread, after one has ended
   or as the backlog begins, sets it to a slice for each copy of the fullest VM, up to 300 ms. A Thread that spins until another has started earns none.
 - Such a carrier is neither stuck for running long nor engrossed. While there is one for each core and nothing is on offer, no Thread is overdue. One that blocks is replaced as ever.
 - What is queued on a carrier that neither is the starter nor works off the backlog is *left behind*. Thieves prefer it, and it still becomes overdue, after a second and one at a time.
+- The first 16 Threads that are started after some input, or in a timer's turn, are *urgent* if the first finds a queue, which holds up to 128 such. They get three of four turns on the carriers that run anyway. If none has been taken for 20 ms, the first is overdue,
+  unless more than 64 wait or no other is ahead. They go first for as long again as the backlog has lasted, up to two seconds.
 
-A Thread waits for all that are ahead of it, also a short one that a timer has started. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
+Any other Thread waits for all that are ahead of it, so a rare request does too if it starts more than 16, or if others start 16 while it awaits something. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
 Threads that each take longer than that still get a VM each, and so may those of several starters.
 
 ### What Threads of one carrier still share
