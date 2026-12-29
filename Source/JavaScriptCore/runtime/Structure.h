@@ -280,14 +280,15 @@ public:
         return m_keyedAddsPastTransitionLimit < std::numeric_limits<uint8_t>::max() && 4 * static_cast<int>(m_keyedAddsPastTransitionLimit) < transitionCountEstimate();
     }
 
-    inline bool shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange()
+    inline bool shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange(bool isAttributeChange = false)
     {
-        if (threadsUseJIT() && numberOfRetiredOffsets() >= s_maxTransitionLength) [[unlikely]]
+        if (threadsUseJIT() && numberOfRetiredOffsets() >= (isAttributeChange && hasBeenFlattenedBefore() ? mostRetiredOffsets : s_maxTransitionLength)) [[unlikely]]
             return true;
         return transitionCountEstimate() > s_maxTransitionLengthForRemove || transitionCountHasOverflowed();
     }
 
     // See PropertyTable::retires().
+    static constexpr unsigned mostRetiredOffsets = 1024;
     JS_EXPORT_PRIVATE unsigned numberOfRetiredOffsets();
     bool retires(PropertyOffset);
 

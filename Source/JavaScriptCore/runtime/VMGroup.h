@@ -111,6 +111,16 @@ public:
     std::unique_ptr<LLInt::PropertyCacheOfThread> propertyCacheOfInterpreter;
     // Machine code has its address.
     std::unique_ptr<MegamorphicCacheWithThreads> megamorphicCache;
+    // Property keys that optimized code has concatenated. Each collection drops them.
+    struct RecentKeys {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(RecentKeys);
+        struct Key {
+            std::array<JSString*, 3> parts;
+            JSString* whole;
+        };
+        std::array<Key, 64> keys { };
+    };
+    std::unique_ptr<RecentKeys> recentKeys;
     // For tests.
     unsigned missesOfInlineCaches { 0 };
     // After one has found no room in the pool.

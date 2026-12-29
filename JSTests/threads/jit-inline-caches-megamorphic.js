@@ -10,6 +10,12 @@ new Thread(() => {
         if (isCached)
             check("(o[k] = 5, o.wide)", { base: () => inherit(prototype), key, before: 5, change: () => Object.freeze(prototype), after: 1 });
     }
+    {
+        const key = $vm.make16BitStringIfPossible("wide"), proxy = new Proxy({ }, { get: (_, name) => name, has: (_, name) => name === "wide" });
+        check("o[k]", { base: () => proxy, key, before: "wide" });
+        check("k in o", { base: () => proxy, key, before: true });
+        check("({ [k]: 5 }).wide", { base: () => ({ }), key, before: 5 });
+    }
 
     check("o[k]", { base: () => true, key: "ofBoolean", isCached: false, before: undefined, change: () => define(Boolean.prototype, "ofBoolean", { get() { "use strict"; return this; } }), after: true });
     delete Boolean.prototype.ofBoolean;

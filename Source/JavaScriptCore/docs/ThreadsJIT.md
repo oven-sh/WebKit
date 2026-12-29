@@ -176,7 +176,7 @@ With `threadsUseJIT()`, **a slot has one name and one kind for as long as its ob
 
 - A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
-- An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary, and with 1024 it is not flattened again.
+- An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary. Once it has been flattened, a change of attributes does that only with 1024. With so many it is not flattened again.
 - The header of an array with named properties does not move, so its `shift()` moves the elements, and draining it takes quadratic time. The slots would move with the header, in an `ArrayStorage` too.
 - The butterfly and the value are stored before the structure, as today.
 
@@ -361,13 +361,14 @@ A loaded value without a watchpoint (`addLoadedProperty()`) is tested in the sam
 Only the thread of a `CodeBlock` changes its caches, and **no case rests on a watchpoint.** A case names the structure of each prototype on its way, and its code compares them at each use.
 
 - `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads. All tiers use handlers. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
-- A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters, of custom values and of poly proto objects belong to a VM.
+- A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of custom values belong to a VM.
 - A custom setter may rely on the lock of its receiver. So the slow operation calls that of a custom accessor, and its case only saves the lookup. Of the custom values only the `ErrorSettings` are cached, and need no lock.
 - A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
   It drops the cases of changed prototypes when it adds one.
 - A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
 - `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too. `instanceof` needs neither.
   A megamorphic `GetById` looks at the table through one thunk, and its cache fills it. In the FTL so does each other one that stays generic and has called no getter.
+  No two prototypes have one structure, so each copy of a poly proto class needs a case of its own. In the table, the entry of such an object leads on to that of its prototype.
   A site becomes megamorphic whatever its other cases are. What no entry can stand for gets a case behind the megamorphic handler.
   A key never takes an atom of the other width for its own, so it makes its site megamorphic, and has entries under its own characters.
 

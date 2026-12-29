@@ -321,7 +321,7 @@ public:
 
     bool usesPolyProto() const
     {
-        return m_polyProtoAccessChain && m_polyProtoAccessChain->knownPrototypes().isEmpty();
+        return m_polyProtoAccessChain && m_polyProtoAccessChain->usesPolyProto();
     }
 
     NODELETE bool requiresIdentifierNameMatch() const;

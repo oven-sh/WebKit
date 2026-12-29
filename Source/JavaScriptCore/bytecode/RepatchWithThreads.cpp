@@ -73,6 +73,7 @@ private:
     using Link = PrototypeChainSnapshot::Link;
     using Links = std::span<const Link>;
     using Entry = MegamorphicCacheWithThreads::Entry;
+    using Kind = MegamorphicCacheWithThreads::Kind;
 
     // The code of a case compares the chain. The conditions say the same to the DFG.
     struct Prototypes {
@@ -107,6 +108,7 @@ private:
     std::optional<Prototypes> describeLookup(Structure* base, Links prototypes, UniquedStringImpl*, JSObject* holder, const void* customFunction = nullptr);
     void addCase(RefPtr<AccessCase>&&, RefPtr<PolyProtoAccessChain>&& = nullptr);
     void addEntry(bool isStore, Structure* base, Links prototypes, CacheableIdentifier, PropertyOffset, Entry&& = { });
+    void addEntriesOfLookup(Links, CacheableIdentifier, PropertyOffset, Kind);
 
     bool lookUp(JSValue base, CacheableIdentifier, PropertySlot&, bool learns);
     bool tryLearnSpecialProperty(JSCell*, CacheableIdentifier, const PropertySlot&);
@@ -115,6 +117,7 @@ private:
     void learnAbsentElement(JSCell*, int32_t index);
     void learnProxy(CacheableIdentifier);
     void learnStore(const PrototypeChainSnapshot&, Structure* newStructure, CacheableIdentifier, const PutPropertySlot&);
+    void learnStoreToGlobalObject(const PrototypeChainSnapshot&, CacheableIdentifier, const PutPropertySlot&);
     void learnSetter(const PrototypeChainSnapshot&, CacheableIdentifier, const PutPropertySlot&);
     void learnInstanceOf(JSCell*, JSObject* prototype);
 
@@ -131,7 +134,7 @@ private:
 // A case compares the key with an atom, so only a megamorphic site can know this one. It has no atom at its first use.
 CacheableIdentifier AccessWithThreads::nameOfKeyOfOtherWidth(JSString* key)
 {
-    if (!is(GetByVal, PutByValStrict, PutByValSloppy, InByVal) || key->isRope())
+    if (!is(GetByVal, PutByValStrict, PutByValSloppy, PutByValDirectStrict, PutByValDirectSloppy, InByVal) || key->isRope())
         return { };
     AtomStringImpl* atom = m_vm.retainedStrings().atomOfOtherWidth(key);
     if (!atom || parseIndex(*atom))
@@ -154,7 +157,7 @@ ALWAYS_INLINE CacheableIdentifier AccessWithThreads::nameOf(JSValue key)
 }
 
 // A site never stops trying for good. Its cool-down makes that rare, and it is how the cases of changed prototypes get dropped.
-// Those of poly proto objects name no prototype, and stay until their structures die.
+// A case does not name the prototype of a poly proto object. If that changes, the case stays until its old structure dies.
 ALWAYS_INLINE bool AccessWithThreads::shouldLearn(JSValue base, CacheableIdentifier name)
 {
     // The code raises the countdown if it has found an entry that it cannot use.
@@ -278,11 +281,11 @@ static bool leadsThroughPolyProto(Structure* structure, std::span<const Prototyp
     });
 }
 
-static Vector<PolyProtoAccessChain::Prototype, PrototypeChainSnapshot::maxDepth + 1> prototypesToCompare(std::span<const PrototypeChainSnapshot::Link> links)
+static Vector<PolyProtoAccessChain::Prototype, PrototypeChainSnapshot::maxDepth + 1> prototypesToCompare(Structure* structure, std::span<const PrototypeChainSnapshot::Link> links)
 {
     Vector<PolyProtoAccessChain::Prototype, PrototypeChainSnapshot::maxDepth + 1> prototypes;
     for (auto& link : links)
-        prototypes.append({ link.object, link.structure->id() });
+        prototypes.append({ std::exchange(structure, link.structure)->hasPolyProto() ? nullptr : link.object, link.structure->id() });
     return prototypes;
 }
 
@@ -291,9 +294,8 @@ auto AccessWithThreads::describe(Structure* base, Links prototypes, NOESCAPE con
     if (prototypes.empty())
         return Prototypes { };
 
-    bool usesPolyProto = leadsThroughPolyProto(base, prototypes);
-    Prototypes result { { }, PolyProtoAccessChain::createWithThreads(prototypesToCompare(prototypes).span(), usesPolyProto) };
-    if (usesPolyProto)
+    Prototypes result { { }, PolyProtoAccessChain::createWithThreads(prototypesToCompare(base, prototypes).span()) };
+    if (result.chain->usesPolyProto())
         return result;
 
     Vector<ObjectPropertyCondition, 8> conditions;
@@ -369,19 +371,33 @@ void AccessWithThreads::addCase(RefPtr<AccessCase>&& accessCase, RefPtr<PolyProt
 void AccessWithThreads::addEntry(bool isStore, Structure* base, Links prototypes, CacheableIdentifier name, PropertyOffset offset, Entry&& entry)
 {
     ASSERT(!leadsThroughPolyProto(base, prototypes));
-    // This pays for two attempts. A key that is no atom may never come again.
-    if (!m_keyOfOtherWidth)
-        m_cache.repatchCount -= std::min<uint8_t>(m_cache.repatchCount, 2);
+    bool leadsOn = entry.kind == Kind::PolyProto;
     entry.uid = m_keyOfOtherWidth ? m_keyOfOtherWidth : name.uid();
     entry.structureID = base->id();
-    entry.isDirect = isDirectPut();
     entry.encodedOffset = isValidOffset(offset) ? indexRelativeToBase(offset) : 0;
     auto& cache = MegamorphicCacheWithThreads::of(m_vm);
-    cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(prototypes).span());
+    bool hadRoom = cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(base, prototypes).span());
+    // This pays for two attempts. A key that is no atom may never come again, and the entry of a poly proto object is added for each of its prototypes.
+    if (hadRoom && !m_keyOfOtherWidth && !leadsOn)
+        m_cache.repatchCount -= std::min<uint8_t>(m_cache.repatchCount, 2);
+}
+
+void AccessWithThreads::addEntriesOfLookup(Links links, CacheableIdentifier name, PropertyOffset offset, Kind kind)
+{
+    size_t first = 0;
+    for (size_t last = 0; last + 1 < links.size(); ++last) {
+        if (!links[last].structure->hasPolyProto())
+            continue;
+        addEntry(false, links[first].structure, links.subspan(first + 1, last - first), name, knownPolyProtoOffset, { .kind = Kind::PolyProto });
+        first = last + 1;
+    }
+    addEntry(false, links[first].structure, links.subspan(first + 1), name, offset, { .kind = kind });
 }
 
 NEVER_INLINE void AccessWithThreads::learnProxy(CacheableIdentifier name)
 {
+    // The case of a proxy takes any key.
+    m_keyOfOtherWidth = nullptr;
     const bool isById = is(GetById, GetByIdWithThis, InById, PutByIdStrict, PutByIdSloppy);
     if (name.isPrivateName() || m_primitiveKey || m_cache.throwsIfAbsent || !mayAddCase() || !(isById || is(GetByVal, GetByValWithThis, InByVal, PutByValStrict, PutByValSloppy)))
         return cannotCache();
@@ -444,6 +460,15 @@ static bool isIntrinsicGetterSafeWithThreads(Intrinsic intrinsic)
         || intrinsic == DataViewByteLengthIntrinsic || intrinsic == SpeciesGetterIntrinsic;
 }
 
+// Functions of one structure can differ in what they have yet to reify. Those that get no `prototype` have structures of their own.
+static bool mayReifyLater(JSCell* object, CacheableIdentifier name)
+{
+    if (object->type() != JSFunctionType)
+        return false;
+    auto* function = uncheckedDowncast<JSFunction>(object);
+    return name != Identifiers::prototypeAtom() || function->isHostOrBuiltinFunction() || function->jsExecutable()->hasPrototypeProperty();
+}
+
 void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell* base, CacheableIdentifier name, bool found, const PropertySlot& slot)
 {
     if ((found && !slot.isCacheable()) || slot.isTaintedByOpaqueObject() || slot.watchpointSet())
@@ -454,8 +479,7 @@ void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell*
         return;
 
     Links links = chain.links().first(depth + 1);
-    // Functions of one structure can differ in what they have yet to reify.
-    if (JSObject::mightBeSpecialProperty(JSFunctionType, name.uid()) && std::ranges::any_of(links.first(depth + !found), [](auto& link) { return link.structure->typeInfo().type() == JSFunctionType; }))
+    if (JSObject::mightBeSpecialProperty(JSFunctionType, name.uid()) && std::ranges::any_of(links.first(depth + !found), [&](auto& link) { return mayReifyLater(link.object, name); }))
         return cannotCache();
 
     bool viaGlobalProxy = base->type() == GlobalProxyType;
@@ -465,9 +489,12 @@ void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell*
     PropertyOffset offset = found && !isCustom ? slot.cachedOffset() : invalidOffset;
     bool isAccessor = found && slot.isAccessor();
     // A string uses the entries of its prototype, which has another length.
-    bool fitsEntry = !isCustom && !viaGlobalProxy && (base->isObject() || base->isString()) && name != Identifiers::lengthAtom() && !leadsThroughPolyProto(structure, prototypes);
+    bool fitsEntry = !isCustom && !viaGlobalProxy && (base->isObject() || base->isString()) && name != Identifiers::lengthAtom();
+    // A typed array ends the search for such a name, so nothing is known of its prototypes.
+    if (!found && leadsThroughPolyProto(structure, prototypes) && isCanonicalNumericIndexString(name.uid()))
+        fitsEntry = false;
     if (fitsEntry && tryUseEntries(isAccessor && !isQuery()))
-        return addEntry(false, chain[0].structure, links.subspan(1), name, offset, { .isAccessor = isAccessor });
+        return addEntriesOfLookup(links, name, offset, isAccessor ? Kind::Accessor : Kind::Plain);
     if (!mayAddCase())
         return;
     if (viaGlobalProxy && (depth || !found || isQuery()))
@@ -780,9 +807,13 @@ void AccessWithThreads::learnStore(const PrototypeChainSnapshot& chain, Structur
     bool usesPolyProto = leadsThroughPolyProto(structure, prototypes);
     if (mayBeIntercepted && usesPolyProto)
         return cannotCache();
-    if (isPlain && !mayBeIntercepted && !usesPolyProto && !needsOperation && tryUseEntries()) {
+    bool hasPolyProtoAbove = usesPolyProto && leadsThroughPolyProto(prototypes[0].structure, prototypes.subspan(1));
+    if (isPlain && !mayBeIntercepted && !hasPolyProtoAbove && !needsOperation && tryUseEntries()) {
         RELEASE_ASSERT(!newCapacity || newCapacity == std::max(structure->outOfLineCapacity() * outOfLineGrowthFactor, initialOutOfLineCapacity));
-        return addEntry(true, structure, prototypes, name, offset, { .newStructureID = newStructure->id(), .newCapacity = static_cast<uint8_t>(newCapacity) });
+        if (usesPolyProto)
+            addEntry(true, prototypes[0].structure, prototypes.subspan(1), name, invalidOffset, { .kind = Kind::PassesStore });
+        Kind kind = isDirectPut() ? Kind::Direct : usesPolyProto ? Kind::PolyProto : Kind::Plain;
+        return addEntry(true, structure, usesPolyProto ? Links() : prototypes, name, offset, { .newStructureID = newStructure->id(), .newCapacity = static_cast<uint8_t>(newCapacity), .kind = kind });
     }
     if (!mayAddCase())
         return;
@@ -791,6 +822,17 @@ void AccessWithThreads::learnStore(const PrototypeChainSnapshot& chain, Structur
     });
     if (description)
         addCase(AccessCase::createTransition(m_vm, m_codeBlock, name, offset, structure, newStructure, description->conditions, nullptr, m_cache), WTF::move(description->chain));
+}
+
+// Only its proxy was locked before the store.
+void AccessWithThreads::learnStoreToGlobalObject(const PrototypeChainSnapshot& chain, CacheableIdentifier name, const PutPropertySlot& slot)
+{
+    if (chain.links().empty() || m_primitiveKey || !slot.isCacheablePut() || slot.type() != PutPropertySlot::ExistingProperty || slot.base() != chain[0].object || chain[0].structure->mayHaveImmutableProperties())
+        return cannotCache();
+    if (!chain.isUnchanged(0, 0) || !mayAddCase())
+        return;
+    chain[0].structure->didCachePropertyReplacement(m_vm, slot.cachedOffset());
+    addCase(AccessCase::createReplace(m_vm, m_codeBlock, name, slot.cachedOffset(), chain[0].structure, /* viaGlobalProxy */ true));
 }
 
 // The code of a case neither grows the storage of an array nor calls the setter of a custom accessor, which may rely on the lock
@@ -843,7 +885,8 @@ void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue valu
         learns = false;
     }
     CellLocker locker { objectToLock(base) };
-    PrototypeChainSnapshot chain(learns ? base.asCell() : nullptr);
+    bool viaGlobalProxy = learns && base.asCell()->type() == GlobalProxyType && !isPrivatePut() && !isDirectPut();
+    PrototypeChainSnapshot chain(viaGlobalProxy ? uncheckedDowncast<JSGlobalProxy>(base)->target() : learns ? base.asCell() : nullptr);
     // Many keys at one site are a sign of a table.
     PutPropertySlot slot(base, isStrict(), m_cache.identifier() || !m_cache.tookSlowPath ? m_codeBlock->putByIdContext() : PutPropertySlot::UnknownContext);
     VMEntryObserver entryObserver(m_vm);
@@ -864,6 +907,8 @@ void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue valu
     Structure* newStructure = base.asCell()->structure();
     EnsureStillAliveScope keepNewStructure(newStructure);
     locker.unlockEarly();
+    if (viaGlobalProxy)
+        return learnStoreToGlobalObject(chain, name, slot);
     if (name == Identifiers::lengthAtom() && isJSArray(base) && is(PutByIdStrict, PutByIdSloppy) && mayAddCase())
         return addCase(AccessCase::create(m_vm, m_codeBlock, AccessCase::ArrayLengthStore, name));
     if (is(PutByIdStrict, PutByIdSloppy) && isCacheableLastIndex(base.asCell(), name) && mayAddCase())
