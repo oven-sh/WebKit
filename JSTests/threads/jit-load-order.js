@@ -125,3 +125,37 @@ atEachNode("what the length of a growable view announces", {
     change(view, holder) { holder.table = "new"; view.buffer.grow(2); },
     check: ([, , length, table]) => length === 1 || table === "new",
 });
+
+const isNot = forbidden => result => String(result) !== forbidden;
+
+atEachNode("two stores", {
+    make: () => [{ first: 0, second: 0 }],
+    use(o) { o.first = 10; o.second = 11; },
+    change(o) { delete o.second; o.first = 1; },
+    check: (_, o) => o.first !== 10 || o.second === 11,
+});
+
+atEachNode("what Map.prototype.delete() finds", {
+    prepare() { },
+    make: () => [Object.assign(Array.of(1, 2, 3, 4), { length: 3 }), new Map],
+    use(list, map) { return [list.length, map.delete(1), list.length]; },
+    change(list, map) { list.push(1); map.set(1, 1); },
+    check: isNot("3,true,3"),
+});
+
+atEachNode("the length of arguments in a loop", {
+    prepare() { },
+    make: () => [(function () { return arguments; })(1, 2, 3), { z: 0 }, 2],
+    use(list, o, turns) { let seen = 0; for (let i = 0; i < turns; ++i) seen = seen * 100 + list.length * 10 + o.z; return seen; },
+    change(list, o) { list.length = 0; o.z = 1; },
+    check: isNot("3131"),
+});
+
+atEachNode("a miss that has been folded", {
+    prepare(place) { inherited = { ["u" + place]: 1 }; },
+    make: () => [Object.assign(Object.create(inherited), { x: 1 })],
+    others: [() => { const o = Object.assign(Object.create(inherited), { x: 1 }); delete o.x; return [o]; }],
+    use(o) { return o.x; },
+    change(o) { inherited.x = 15; delete o.x; },
+    check: isNot("undefined"),
+});

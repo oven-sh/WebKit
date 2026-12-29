@@ -94,6 +94,12 @@ private:
     static bool mayBeAnsweredByType(Node* node)
     {
         switch (node->op()) {
+        case CompareEq:
+        case CompareGreater:
+        case CompareGreaterEq:
+        case CompareLess:
+        case CompareLessEq:
+        case UnwrapGlobalProxy:
         // The access has a butterfly of that shape, which is checked.
         case CheckArray:
         case CheckArrayOrEmpty:
