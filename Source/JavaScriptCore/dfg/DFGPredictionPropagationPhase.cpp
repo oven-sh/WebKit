@@ -1205,9 +1205,11 @@ private:
             setPrediction(SpecPromiseObject);
             break;
 
-        case MapIteratorStep:
-            setTuplePredictions(m_currentNode->getHeapPrediction(), m_currentNode->getHeapPrediction(), SpecBoolean);
+        case MapIteratorStep: {
+            SpeculatedType prediction = m_currentNode->getHeapPrediction() | speculationFromValue(m_currentNode->child3()->asJSValue());
+            setTuplePredictions(prediction, prediction, SpecBoolean);
             break;
+        }
 
         case MapIteratorNext: {
             setTuplePredictions(SpecCellOther, SpecInt32Only);

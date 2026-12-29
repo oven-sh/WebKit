@@ -50,8 +50,8 @@ class LICMPhase : public Phase {
 
     struct LoopData {
         ClobberSet writes;
-    // With threads. What two nodes observe counts as written.
-    ClobberSet observed;
+        // With threads. What two nodes observe counts as written.
+        ClobberSet observed;
         ClobberSet arrayifyWrites;
         HashSet<Node*> arrayifiedCells;
         BasicBlock* preHeader { nullptr };

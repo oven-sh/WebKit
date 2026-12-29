@@ -746,7 +746,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
 
             if (bytecode.m_getPutInfo.resolveType() == ResolvedClosureVar) {
                 // Only do watching if the property we're putting to is not anonymous.
-                if (bytecode.m_var != UINT_MAX && !threadsEnabled()) {
+                if (bytecode.m_var != UINT_MAX && (!threadsEnabled() || threadsUseJIT())) {
                     SymbolTable* symbolTable = uncheckedDowncast<SymbolTable>(getConstant(bytecode.m_symbolTableOrScopeDepth.symbolTable()));
                     const Identifier& ident = identifier(bytecode.m_var);
                     {

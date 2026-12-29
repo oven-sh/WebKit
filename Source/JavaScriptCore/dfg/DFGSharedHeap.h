@@ -10,10 +10,8 @@
 #include "DFGAbstractHeap.h"
 #include "DFGEdge.h"
 #include "PropertyOffset.h"
-#include <wtf/BitVector.h>
-#include <wtf/HashSet.h>
+#include <wtf/Function.h>
 #include <wtf/Vector.h>
-#include <wtf/text/UniquedStringImpl.h>
 
 namespace JSC {
 
@@ -37,17 +35,21 @@ struct State {
     // may be stale only for constant folding, which takes the conclusion back unless it replaces the node.
     bool mayConclude { false };
     bool didConclude { false };
+    bool tryConclude()
+    {
+        didConclude |= mayConclude;
+        return mayConclude;
+    }
 
-    // Of the variables and properties whose values a watchpoint has given.
-    BitVector foldedScopeOffsets;
-    HashSet<UniquedStringImpl*> foldedNames;
+    // A read whose answer can change is only folded where it can have an invalidation point. CSE removes that unless a load lies in front.
+    Function<bool()> tryAddInvalidationPoint;
 };
 
 void forgetStructureIfReadAgain(Graph&, Node*, Edge, AbstractValue&);
 void forgetValueIfLoaded(Graph&, Node*, AbstractValue&);
 
 // If the node stays in the code, no older value of these may be used behind it.
-using Heaps = Vector<AbstractHeap, 4>;
+using Heaps = Vector<AbstractHeap, 24>;
 Heaps heapsObservedBy(Graph&, Node*);
 
 bool tryFoldProperty(Graph&, Structure*, PropertyOffset);

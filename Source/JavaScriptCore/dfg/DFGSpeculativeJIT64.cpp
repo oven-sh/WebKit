@@ -2524,7 +2524,7 @@ void SpeculativeJIT::compileMapGetImpl(Node* node)
     if (!slowPathCases.empty()) {
         JIT_COMMENT(*this, "The slow path should call the operation.");
         slowPathCases.link(this);
-        auto operation = std::same_as<MapOrSet, JSMap> ? operationMapGet : operationSetGet;
+        auto operation = std::same_as<MapOrSet, JSMap> ? OR_WITH_THREADS(operationMapGet) : OR_WITH_THREADS(operationSetGet);
         callOperationWithSilentSpill(operation, entryKeySlotGPR, LinkableConstant::globalObject(*this, node), mapGPR, keyGPR, hashGPR);
         done.append(jump());
     }
@@ -3016,7 +3016,7 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
         auto doneCases = regExpTestInlineCase(argumentGPR, slowCases);
 
         slowCases.link(this);
-        callOperation(operationRegExpTestString, temp0GPR, globalObjectGPR, baseGPR, argumentGPR);
+        callOperation(OR_WITH_THREADS(operationRegExpTestString), temp0GPR, globalObjectGPR, baseGPR, argumentGPR);
 
         doneCases.link(this);
         unblessedBooleanResult(temp0GPR, node);
@@ -3890,6 +3890,10 @@ void SpeculativeJIT::compile(Node* node)
     case AtomicsStore:
     case AtomicsSub:
     case AtomicsXor: {
+        if (m_graph.child(node, 0).useKind() == FinalObjectUse) {
+            compileBuiltinWithThreads(node);
+            break;
+        }
         unsigned numExtraArgs = numExtraAtomicsArgs(node->op());
         Edge baseEdge = m_graph.child(node, 0);
         Edge indexEdge = m_graph.child(node, 1);
@@ -5550,7 +5554,7 @@ void SpeculativeJIT::compile(Node* node)
             done.append(jump());
 
             slowPath.link(this);
-            callOperationWithSilentSpill(operationMapHash, resultGPR, LinkableConstant::globalObject(*this, node), inputGPR);
+            callOperationWithSilentSpill(OR_WITH_THREADS(operationMapHash), resultGPR, LinkableConstant::globalObject(*this, node), inputGPR);
 
             done.link(this);
             strictInt32Result(resultGPR, node);
@@ -5594,7 +5598,7 @@ void SpeculativeJIT::compile(Node* node)
         done.append(jump());
 
         slowPath.link(this);
-        callOperationWithSilentSpill(operationMapHash, resultGPR, LinkableConstant::globalObject(*this, node), inputGPR);
+        callOperationWithSilentSpill(OR_WITH_THREADS(operationMapHash), resultGPR, LinkableConstant::globalObject(*this, node), inputGPR);
 
         done.link(this);
         strictInt32Result(resultGPR, node);
@@ -6020,7 +6024,7 @@ void SpeculativeJIT::compile(Node* node)
         auto done = jump();
 
         slowPath.link(this);
-        callOperationWithSilentSpill(operationHasOwnProperty, resultGPR, LinkableConstant::globalObject(*this, node), objectGPR, keyGPR);
+        callOperationWithSilentSpill(OR_WITH_THREADS(operationHasOwnProperty), resultGPR, LinkableConstant::globalObject(*this, node), objectGPR, keyGPR);
 
         done.link(this);
         or32(TrustedImm32(JSValue::ValueFalse), resultGPR);
@@ -9265,7 +9269,7 @@ void SpeculativeJIT::compileNewResolvedPromise(Node* node)
         storeValue(argumentGPR, Address(resultGPR, JSPromise::offsetOfSlot()));
         mutatorFence(vm());
 
-        addSlowPathGenerator(slowPathCall(slowCases, this, operationNewResolvedPromise, resultGPR, LinkableConstant::globalObject(*this, node), argumentGPR));
+        addSlowPathGenerator(slowPathCall(slowCases, this, m_graph.usesThreads() ? operationNewFulfilledPromise : operationNewResolvedPromise, resultGPR, LinkableConstant::globalObject(*this, node), argumentGPR));
 
         cellResult(resultGPR, node);
         return;

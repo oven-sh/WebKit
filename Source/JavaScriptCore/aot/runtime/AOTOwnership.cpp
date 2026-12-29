@@ -96,6 +96,11 @@ bool wordsOfThreadAreOfCurrentVM()
     return s_wordsOfThread->tag == NoTag || s_carriers[s_wordsOfThread->tag].vm == VMGroup::currentVM();
 }
 
+static uint64_t bitsOfBirthFor(uint32_t tag)
+{
+    return static_cast<uint64_t>(tag ^ static_cast<uint8_t>(CellState::DefinitelyWhite)) << 56;
+}
+
 // Machine code loads a header before the word that it compares it with, and the cell may have been taken in between. So a word begins
 // to match only by the hand of its own thread, or while that is stopped.
 enum class MayBeginToMatch : bool { No, Yes };
@@ -114,6 +119,8 @@ static void updateWords(Carrier& carrier, MayBeginToMatch mayBeginToMatch = MayB
     expect(words.ownedContiguous, carrier.ownersAreAlone, words.tag, ContiguousShape);
     expect(words.sharedRead, s_openCellsStayOpen, SharedRead);
     expect(words.sharedWrite, s_openCellsStayOpen, SharedWrite);
+    if (!carrier.instance && words.tag != NoTag)
+        WTF::atomicStore<MemoryOrder::Relaxed>(&words.bitsOfBirth, carrier.ownersAreAlone.hasFired ? 0 : bitsOfBirthFor(words.tag));
 }
 
 static void clearWordsThatHaveFired(std::span<Carrier> carriers)
@@ -499,7 +506,7 @@ static void enroll(OwnershipWords& words, VM* vm, Instance* instance)
             continue;
         words.tag = tag;
         carrier.handsOverPromises = false;
-        words.bitsOfBirth = static_cast<uint64_t>(tag ^ static_cast<uint8_t>(CellState::DefinitelyWhite)) << 56;
+        words.bitsOfBirth = bitsOfBirthFor(tag);
         carrier.words = &words;
         carrier.instance = instance;
         carrier.vm = vm;
@@ -571,34 +578,43 @@ void useWordsOf(VM& vm)
         s_wordsOfThread = &words;
 }
 
-static bool tryAdopt(VM& vm, JSCell* cell)
+static bool tryTagForJIT(VM& vm, JSCell* cell, bool isShared)
 {
     OwnershipWords& words = vm.ownership();
     if (words.tag == NoTag)
         return false;
-    DataWatchpoint& watchpoint = s_carriers[words.tag].ownersAreAlone;
-    setAgainIfPaid(watchpoint);
+    DataWatchpoint& ownersAreAlone = s_carriers[words.tag].ownersAreAlone;
+    setAgainIfPaid(ownersAreAlone);
+    setAgainIfPaid(s_openCellsStayOpen);
     catchUpWithWatchpoints(words);
 
     int tag = tagOf(cell);
-    if (vm.heap.mutatorShouldBeFenced() || watchpoint.hasFired || tag > Closed || ThreadLocks::wordOf(cell).load() & lockBits)
+    bool hasOtherUsers = ThreadLocks::wordOf(cell).load() & lockBits;
+    if (vm.heap.mutatorShouldBeFenced() || (tag > Closed && tag != static_cast<int>(words.tag)) || (hasOtherUsers && !isShared))
         return false;
-    // Another thread may want it back, which must not be what fires the watchpoint.
-    if ((tag >= Unowned || &cell->owningVM() != &vm) && !watchpoint.maySetAgain())
+    bool isOwn = tag < Unowned && &cell->owningVM() == &vm && !hasOtherUsers;
+    bool opens = isShared && !isOwn && (tag < Closed || hasOtherUsers);
+    // If another thread may want the tag off again, that must not be what fires the watchpoint.
+    DataWatchpoint& watchpoint = opens ? s_openCellsStayOpen : ownersAreAlone;
+    if (watchpoint.hasFired || (!isOwn && !watchpoint.maySetAgain()))
         return false;
 
+    if (!tag) {
+        SharedCellLocker locker { cell };
+        if (!paysToRemember(words, cell))
+            return false;
+    }
     CellLocker locker { cell };
-    if (!tag && !paysToRemember(words, cell))
-        return false;
     vm.writeBarrier(cell);
-    return tryChangeTag(cell, tag ? tag : static_cast<int>(CellState::PossiblyGrey), words.tag);
+    tag = tagOf(cell);
+    return tag != BeingTaken && tryChangeTag(cell, tag, opens ? static_cast<uint32_t>(SharedRead) : words.tag);
 }
 
-void reviewWrite(VM& vm, JSCell* cell)
+void reviewWrite(VM& vm, JSCell* cell, bool isShared)
 {
     OwnershipWords& words = vm.ownership();
     words.random = words.random * 1664525 + 1013904223;
-    words.locksUntilReview = 1 + (words.random >> (tryAdopt(vm, cell) ? 26 : 23));
+    words.locksUntilReview = 1 + (words.random >> (tryTagForJIT(vm, cell, isShared) ? 26 : 23));
     countForLog(s_numberOfLocksOfStubs, words.locksUntilReview);
 }
 

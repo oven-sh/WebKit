@@ -81,3 +81,20 @@ for (const flattens of [false, true]) {
     busy.join();
     assert(alive <= 10, `${alive} values of ${holders.length / 2} objects are alive`);
 }
+
+// The slot of a deleted property is cleared later, and no other property has moved into it by then.
+new Thread(() => {
+    const object = { first: { }, second: { }, third: 3 };
+    for (let i = 0; i < 20; ++i)
+        object["key" + i] = [i];
+    delete object.first;
+    $vm.toUncacheableDictionary(object);
+    delete object.second;
+    delete object.key19;
+    $vm.flattenDictionaryObject(object);
+    Object.assign(object, { second: [2], fourth: [4], key19: [19] });
+    const before = JSON.stringify(object);
+    for (let i = 0; i < 3; ++i)
+        fullGC();
+    shouldBe(JSON.stringify(object), before);
+}).join();

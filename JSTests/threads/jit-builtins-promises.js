@@ -35,19 +35,18 @@ asyncTest(async () => {
         }
     });
     const react = (state, promise) => {
-        state.optimized += currentTier() >= requiredTier;
+        state.isDone ||= state.isLast(currentTier() >= requiredTier);
         return promise.then(() => shouldBe(Thread.current, state.thread));
     };
     noInline(react);
     const reactOften = async () => {
-        const state = { thread: Thread.current, optimized: 0 };
-        while (state.optimized < 3000) {
+        const state = { thread: Thread.current, isDone: false, isLast: countRunsInTier(3000, react) };
+        while (!state.isDone) {
             await Promise.all(Array.from({ length: 100 }, () => react(state, box.current.promise)));
             shouldBe(Thread.current, state.thread);
         }
     };
-    await Promise.all([reactOften(), new Thread(reactOften).asyncJoin(), new Thread(reactOften).asyncJoin()]);
-    box.stop = true;
+    await Promise.all([reactOften(), new Thread(reactOften).asyncJoin(), new Thread(reactOften).asyncJoin()]).finally(() => box.stop = true);
     await settler.asyncJoin();
 
     // Loops on several threads over one async generator.
@@ -58,12 +57,13 @@ asyncTest(async () => {
     box.unfinished = 3;
     const consume = async () => {
         const thread = Thread.current;
-        let count = 0, left = 1000, last = -1;
+        const isLast = countRunsInTier(1000, consume);
+        let count = 0, last = -1;
         for await (const value of generator) {
             assert(value > last && Thread.current === thread);
             last = value;
             ++count;
-            if (currentTier() >= requiredTier && !--left)
+            if (isLast(currentTier() >= requiredTier))
                 Atomics.sub(box, "unfinished", 1);
         }
         return count;

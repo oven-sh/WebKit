@@ -164,13 +164,15 @@ The like rule is that **a butterfly which has been read as one shape can be read
 
 ### No older value after a newer one
 
-A kept value is only wrong if the thread has seen a newer one by another way. So **a load that stays in the code counts as a store to its abstract heap**, for CSE and LICM: `p.x, p.x` is one load, and `p.x, q.x, p.x` is three.
-That goes for every heap that threads share but the elements of views, so a new node needs no entry. B3 neither merges, hoists, reorders nor repeats those loads, and keeps a store that repeats a value (`Procedure::mayRace()`).
+A kept value is only wrong if the thread has seen something newer by another way. So **a load that stays in the code counts as a store to all shared heaps**, for CSE and LICM: `p.x, p.x` is one load, and `p.x, q.y, p.x` is three.
+That goes for each node that reads such a heap, by `clobberize()`, and for those that tell the program what a structure says. B3 neither merges, hoists, reorders nor repeats those loads, and keeps a store that repeats a value (`Procedure::mayRace()`).
+So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsKeepProgramOrder` a load would only count as a store to its own heap.
 
-- An access whose test of the structure has been removed gets it back, if another access of the compilation admits a structure that the object may get later, and that has the name elsewhere.
-- A load of a name or variable that the same compilation has also folded has an invalidation point behind it. No other folded read needs one in front, but for the entry of an inlined call whose callee is not a constant.
+- **A folded read has an invalidation point in front,** unless it is of a `const`. Where the code cannot exit, nothing is folded (`Graph::tryFoldMutableValue()`). CSE removes the point if no load has stayed since the last one.
+- Structures are kept behind a load. An access whose test has been removed gets it back if it finds no property, or if another access of the compilation admits a structure that the object may get later, and that has the name elsewhere.
+  So until the next call or poll, code can still read a property that has been deleted, or inherit one that has been shadowed, and `instanceof` can go by the old prototype.
 
-With `loadsKeepProgramOrder` it counts as a store to all of them, and every load of a property, or of a variable of a scope, has that point. Other reads have none yet: elements, lengths, `arguments`, collections, internal fields and what a structure alone answers. `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
+`Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
 
 ### Writes
 
@@ -184,7 +186,8 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 - A write has no allocation, call or poll in it. An OSR exit ends it first. Nothing is nuked. Readers do not see a section, so its stores keep their order.
 - A *shared* write shares the lock where it has to lock. That is for overwriting an element, and for reading what moves.
 - `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped.
-- A cell gets its tag from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
+- An array or plain object that JIT code makes is born with the tag. Any other cell gets it from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
+  For a shared write that is `SharedRead`, which lets all threads make such writes in sections.
 - **Handing over** costs nothing if the consumer reads, or overwrites in the cell. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
 
 ### Polls and loops
@@ -243,7 +246,7 @@ watchpoint is limited instead, so that this does no harm.
 - **A fold may be wrong for a moment, but not harmful.** It counts as read at the last invalidation point, which tests a flag. Whatever B has learnt from a call, a lock or a poll comes before such a point.
 - **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two.
 - **Nothing is proven about a load that stays in the code.** It can return a newer value than the one that is watched, and whatever uses it would have left out its check. So the parser folds, because it replaces the load,
-  and the abstract interpreter does not (`Graph::mayFoldLoads()`). It is the same for an object that a constructor makes: the code asks for the allocation profile again.
+  and the abstract interpreter only does for constant folding (`Graph::mayFoldLoads()`). It is the same for an object that a constructor makes: the code asks for the allocation profile again.
 - **What runs no JavaScript is never a fold,** if something would go wrong should it run some after all: an unobservable `toString()`, or a plain store to an object whose prototype has no setter.
 - **A store never rests on a fold alone.** B could store after the change has been seen. So a store to a variable that could become read-only, to a `lastIndex`, or of a new property tests again under the lock that
   the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost.
@@ -380,19 +383,23 @@ Views have their ordinary code. A poll counts as changing every view's vector, l
 ## Built-in objects
 
 `dfg/DFGSharedBuiltins.cpp` has the forms for both tiers, and `mayInline()`, the list of the intrinsics that have been looked at. Any other stays a call. The forms reach what belongs to a thread from `loadVM()`.
+A hot operation gets no test for threads. Its caller picks a thin one of that file, with `OR_WITH_THREADS()`. **The slow path of a node without effects must not repeat a lookup** that a test in front of it has answered.
 
 - **Strings.** A rope can be resolved between two loads of its first word. So code tests the word that it goes on to use, and does not take the per-cell bit as proof that a `StringImpl` which it has loaded before is an atom.
   A flat string stays flat and keeps its width, and the other words of a rope never change, so all else is as without threads.
 - **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
-  A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `forEach()` steps its `ForEachCursor`. Changes are made by operations, under the lock.
+  A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
 - **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, and no match is folded.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
+  A literal that is only the argument of `replace()` or `match()` has an ordinary `lastIndex`.
 - **`for`-`in`** validates the read of an own property as the interpreter does. A store is an ordinary `PutByVal`, and the operation finds the next element.
 - **Generators.** With the DFG, `next()` is a function of `ThreadOperations.js`, so the body can be inlined. It takes the same claim as the native `return()` and `throw()`. `for await` awaits a promise (`AsyncIteratorNext`).
 - **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM
   whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
+- **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is read with no lock. It is changed by a compare-and-swap alone
+  while its key is [*plain*](#overwriting-in-the-cell), which the entry has claimed and each use tests. A change under the lock ends with a fence.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.
 

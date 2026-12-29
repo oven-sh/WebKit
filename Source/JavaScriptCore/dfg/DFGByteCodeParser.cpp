@@ -730,6 +730,26 @@ private:
         
         return getDirect(m_inlineStackTop->remapOperand(operand));
     }
+
+    // The argument of replace() or match(). With threads, a literal that nothing else refers to is left to the exits, and the search gets its own.
+    Node* getPattern(VirtualRegister argument)
+    {
+        Node* pattern = get(argument);
+        if (!m_graph.usesThreads() || pattern->op() != NewRegExp || !pattern->castOperand<RegExp*>()->global())
+            return pattern;
+        // One is for the register of the argument.
+        unsigned numberOfHints = 0;
+        for (unsigned i = m_currentBlock->size(); i--;) {
+            Node* node = m_currentBlock->at(i);
+            if (node == pattern)
+                return addToGraph(NewRegExp, OpInfo(pattern->cellOperand()), OpInfo(true), pattern->child1());
+            bool isUser = false;
+            m_graph.doToChildren(node, [&](Edge edge) { isUser |= edge.node() == pattern; });
+            if (isUser && node->op() != SetLocal && node->op() != Phantom && (node->op() != MovHint || numberOfHints++))
+                break;
+        }
+        return pattern;
+    }
     
     enum SetMode {
         // A normal set which follows a two-phase commit that spans code origins. During
@@ -4096,7 +4116,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
             insertChecks();
             Node* thisValue = get(virtualRegisterForArgumentIncludingThis(0, registerOffset));
-            Node* regexp = get(virtualRegisterForArgumentIncludingThis(1, registerOffset));
+            Node* regexp = getPattern(virtualRegisterForArgumentIncludingThis(1, registerOffset));
             Node* result = addToGraph(StringMatch, thisValue, regexp);
             setResult(result);
             return CallOptimizationResult::Inlined;
@@ -4752,7 +4772,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
             insertChecks();
 
-            Node* resultNode = addToGraph(intrinsic == StringPrototypeReplaceIntrinsic ? StringReplace : StringReplaceAll, OpInfo(0), OpInfo(prediction), get(virtualRegisterForArgumentIncludingThis(0, registerOffset)), get(virtualRegisterForArgumentIncludingThis(1, registerOffset)), get(virtualRegisterForArgumentIncludingThis(2, registerOffset)));
+            Node* resultNode = addToGraph(intrinsic == StringPrototypeReplaceIntrinsic ? StringReplace : StringReplaceAll, OpInfo(0), OpInfo(prediction), get(virtualRegisterForArgumentIncludingThis(0, registerOffset)), getPattern(virtualRegisterForArgumentIncludingThis(1, registerOffset)), get(virtualRegisterForArgumentIncludingThis(2, registerOffset)));
             setResult(resultNode);
             return CallOptimizationResult::Inlined;
         }
@@ -11071,6 +11091,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             GetPutInfo getPutInfo(0);
             Structure* structure = nullptr;
             InlineWatchpointSet* watchpoints = nullptr;
+            bool isReadOnly = false;
             uintptr_t operand;
             {
                 ConcurrentJSLocker locker(m_inlineStackTop->m_profiledBlock->m_lock);
@@ -11087,8 +11108,10 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 SymbolTable* symbolTable = (resolveType == GlobalVar || resolveType == GlobalVarWithVarInjectionChecks) ? globalObject->symbolTable() : globalObject->globalLexicalEnvironment()->symbolTable();
                 ConcurrentJSLocker locker(symbolTable->m_lock);
                 auto iter = symbolTable->find(locker, uid);
-                if (iter != symbolTable->end(locker))
+                if (iter != symbolTable->end(locker)) {
                     watchpoints = iter->value.watchpointSet();
+                    isReadOnly = iter->value.isReadOnly();
+                }
             }
 
             if (needsDynamicLookup(resolveType, op_get_from_scope)) {
@@ -11180,7 +11203,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     // reading are added, we might access freed memory if we do variableAt().
                     WriteBarrier<Unknown>* pointer = std::bit_cast<WriteBarrier<Unknown>*>(operand);
                     JSValue value = pointer->get();
-                    if (value) {
+                    if (value && (isReadOnly || m_graph.tryFoldMutableValue())) {
                         m_graph.watchpoints().addLazily(*watchpoints);
                         set(bytecode.m_dst, weakJSConstant(value));
                         break;
@@ -15039,6 +15062,12 @@ void ByteCodeParser::planInlining()
 
 bool ByteCodeParser::parse()
 {
+    m_graph.m_sharedHeap.tryAddInvalidationPoint = [this] {
+        if (m_exitOK && (m_currentBlock->isEmpty() || m_currentBlock->last()->op() != InvalidationPoint))
+            addToGraph(InvalidationPoint);
+        return m_exitOK;
+    };
+
     // Set during construction.
     ASSERT(!m_currentIndex.offset());
     
@@ -15102,6 +15131,7 @@ bool parse(Graph& graph)
     graph.setReplacesFoldedLoads(true);
     bool result = ByteCodeParser(graph).parse();
     graph.setReplacesFoldedLoads(false);
+    graph.m_sharedHeap.tryAddInvalidationPoint = nullptr;
     return result;
 }
 

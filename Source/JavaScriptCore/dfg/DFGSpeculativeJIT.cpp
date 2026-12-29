@@ -1617,7 +1617,7 @@ void SpeculativeJIT::compileStringSliceOrSubstring(Node* node)
 
     addSlowPathGenerator(slowPathCall(bigCharacter, this, operationSingleCharacterString, tempGPR, TrustedImmPtr(&vm), tempGPR));
 
-    addSlowPathGenerator(slowPathCall(slowCases, this, operationStringSubstr, tempGPR, LinkableConstant::globalObject(*this, node), stringGPR, startIndexGPR, tempGPR));
+    addSlowPathGenerator(slowPathCall(slowCases, this, OR_WITH_THREADS(operationStringSubstr), tempGPR, LinkableConstant::globalObject(*this, node), stringGPR, startIndexGPR, tempGPR));
 
     if (isRope.isSet()) {
         switch (node->op()) {
@@ -1716,7 +1716,7 @@ void SpeculativeJIT::compileStringSubstr(Node* node)
     loadPtr(Address(tempGPR), tempGPR);
 
     addSlowPathGenerator(slowPathCall(bigCharacter, this, operationSingleCharacterString, tempGPR, TrustedImmPtr(&vm), tempGPR));
-    addSlowPathGenerator(slowPathCall(slowCases, this, operationStringSubstr, tempGPR, LinkableConstant::globalObject(*this, node), stringGPR, startIndexGPR, tempGPR));
+    addSlowPathGenerator(slowPathCall(slowCases, this, OR_WITH_THREADS(operationStringSubstr), tempGPR, LinkableConstant::globalObject(*this, node), stringGPR, startIndexGPR, tempGPR));
 
     if (isRope.isSet()) {
         if (lengthGPR != InvalidGPRReg)
@@ -3702,7 +3702,7 @@ void SpeculativeJIT::compileGetByValForObjectWithString(Node* node, NOESCAPE con
     auto [resultGPR, dataFormat] = prefix(DataFormatJS, needsFlush);
     speculateObject(m_graph.varArgChild(node, 0), arg1GPR);
     speculateString(m_graph.varArgChild(node, 1), arg2GPR);
-    callOperation(operationGetByValObjectString, resultGPR, LinkableConstant::globalObject(*this, node), arg1GPR, arg2GPR);
+    callOperation(OR_WITH_THREADS(operationGetByValObjectString), resultGPR, LinkableConstant::globalObject(*this, node), arg1GPR, arg2GPR);
     jsValueResult(resultGPR, node);
 }
 
@@ -3759,8 +3759,8 @@ void SpeculativeJIT::compilePutByValForCellWithString(Node* node)
     flushRegisters();
     callOperation(
         node->ecmaMode().isStrict() ?
-            (node->op() == PutByValDirect ? operationPutByValDirectCellStringStrict : operationPutByValCellStringStrict) :
-            (node->op() == PutByValDirect ? operationPutByValDirectCellStringSloppy : operationPutByValCellStringSloppy),
+            (node->op() == PutByValDirect ? operationPutByValDirectCellStringStrict : OR_WITH_THREADS(operationPutByValCellStringStrict)) :
+            (node->op() == PutByValDirect ? operationPutByValDirectCellStringSloppy : OR_WITH_THREADS(operationPutByValCellStringSloppy)),
         LinkableConstant::globalObject(*this, node), arg1GPR, arg2GPR, arg3GPR);
 
     noResult(node);
@@ -7591,13 +7591,13 @@ void SpeculativeJIT::compileStringCompare(Node* node, RelationalCondition condit
 
     C_JITOperation_B_GJssJss compareFunction = nullptr;
     if (condition == LessThan)
-        compareFunction = operationCompareStringLess;
+        compareFunction = OR_WITH_THREADS(operationCompareStringLess);
     else if (condition == LessThanOrEqual)
-        compareFunction = operationCompareStringLessEq;
+        compareFunction = OR_WITH_THREADS(operationCompareStringLessEq);
     else if (condition == GreaterThan)
-        compareFunction = operationCompareStringGreater;
+        compareFunction = OR_WITH_THREADS(operationCompareStringGreater);
     else if (condition == GreaterThanOrEqual)
-        compareFunction = operationCompareStringGreaterEq;
+        compareFunction = OR_WITH_THREADS(operationCompareStringGreaterEq);
     else
         RELEASE_ASSERT_NOT_REACHED();
 
@@ -12125,12 +12125,12 @@ void SpeculativeJIT::compileNewRegExp(Node* node)
     emitAllocateJSObject<RegExpObject>(resultGPR, TrustedImmPtr(structure), butterfly, scratch1GPR, scratch2GPR, slowPath, SlowAllocationResult::UndefinedBehavior);
 
     storeLinkableConstant(LinkableConstant(*this, node->cellOperand()->cell()), Address(resultGPR, RegExpObject::offsetOfRegExpAndFlags()));
-    if (threadsEnabled())
+    if (threadsEnabled() && !node->isRegExpForOneSearch())
         or32(TrustedImm32(RegExpObject::sharedByThreadsFlags), Address(resultGPR, RegExpObject::offsetOfRegExpAndFlags()));
     storeValue(lastIndexGPR, Address(resultGPR, RegExpObject::offsetOfLastIndex()));
     mutatorFence(vm());
 
-    addSlowPathGenerator(slowPathCall(slowPath, this, operationNewRegExpWithLastIndex, resultGPR, LinkableConstant::globalObject(*this, node), LinkableConstant(*this, regexp), lastIndexGPR));
+    addSlowPathGenerator(slowPathCall(slowPath, this, OR_WITH_THREADS(operationNewRegExpWithLastIndex), resultGPR, LinkableConstant::globalObject(*this, node), LinkableConstant(*this, regexp), lastIndexGPR));
 
     cellResult(resultGPR, node);
 }
@@ -13768,7 +13768,11 @@ void SpeculativeJIT::compilePutInternalField(Node* node)
     GPRReg valueGPR = value.gpr();
 
     jitAssertGeneratorFrameSlotInBounds(baseGPR, node->internalFieldIndex());
+    if (m_graph.usesThreads() && m_state.forNode(node->child2()).couldBeType(SpecCell))
+        storeFence();
     storeValue(valueGPR, Address(baseGPR, fieldOffset));
+    if (m_graph.usesThreads() && SharedBuiltins::mayInitializeField(node))
+        storeFence();
     noResult(node);
 }
 
@@ -13990,7 +13994,7 @@ void SpeculativeJIT::emitRegExpTestWithDirectJITCallAndFilter(Node* node, GPRReg
 
     slowCases.link(this);
     if (argumentIsString)
-        callOperation(operationRegExpTestString, resultGPR, globalObjectGPR, baseGPR, argumentGPR);
+        callOperation(OR_WITH_THREADS(operationRegExpTestString), resultGPR, globalObjectGPR, baseGPR, argumentGPR);
     else
         callOperation(operationRegExpTest, resultGPR, globalObjectGPR, baseGPR, argumentGPR);
 
@@ -14430,7 +14434,7 @@ void SpeculativeJIT::compileRegExpExecNonGlobalOrSticky(Node* node)
             doneCases.append(jump());
 
             slowCases.link(this);
-            callOperation(operationRegExpExecNonGlobalOrSticky, resultGPR, globalObjectGPR, LinkableConstant(*this, node->cellOperand()->cell()), argumentGPR);
+            callOperation(OR_WITH_THREADS(operationRegExpExecNonGlobalOrSticky), resultGPR, globalObjectGPR, LinkableConstant(*this, node->cellOperand()->cell()), argumentGPR);
 
             doneCases.link(this);
             jsValueResult(resultGPR, node);
@@ -14442,7 +14446,7 @@ void SpeculativeJIT::compileRegExpExecNonGlobalOrSticky(Node* node)
     GPRFlushedCallResult result(this);
     GPRReg resultGPR = result.gpr();
     callOperation(
-        operationRegExpExecNonGlobalOrSticky, resultGPR,
+        OR_WITH_THREADS(operationRegExpExecNonGlobalOrSticky), resultGPR,
         globalObjectGPR, LinkableConstant(*this, node->cellOperand()->cell()), argumentGPR);
 
     jsValueResult(resultGPR, node);
@@ -14490,7 +14494,7 @@ void SpeculativeJIT::compileRegExpExecSticky(Node* node)
             doneCases.append(jump());
 
             slowCases.link(this);
-            callOperation(operationRegExpExecStickyKnownRegExp, resultGPR, globalObjectGPR, LinkableConstant(*this, node->cellOperand()->cell()), baseGPR, argumentGPR);
+            callOperation(OR_WITH_THREADS(operationRegExpExecStickyKnownRegExp), resultGPR, globalObjectGPR, LinkableConstant(*this, node->cellOperand()->cell()), baseGPR, argumentGPR);
 
             doneCases.link(this);
             jsValueResult(resultGPR, node);
@@ -14502,7 +14506,7 @@ void SpeculativeJIT::compileRegExpExecSticky(Node* node)
     GPRFlushedCallResult result(this);
     GPRReg resultGPR = result.gpr();
     callOperation(
-        operationRegExpExecStickyKnownRegExp, resultGPR,
+        OR_WITH_THREADS(operationRegExpExecStickyKnownRegExp), resultGPR,
         globalObjectGPR, LinkableConstant(*this, node->cellOperand()->cell()), baseGPR, argumentGPR);
 
     jsValueResult(resultGPR, node);
@@ -14521,7 +14525,7 @@ void SpeculativeJIT::compileRegExpMatchFastGlobal(Node* node)
     GPRFlushedCallResult result(this);
     GPRReg resultGPR = result.gpr();
     callOperation(
-        operationRegExpMatchFastGlobalString, resultGPR,
+        OR_WITH_THREADS(operationRegExpMatchFastGlobalString), resultGPR,
         globalObjectGPR, LinkableConstant(*this, node->cellOperand()->cell()), argumentGPR);
 
     jsValueResult(resultGPR, node);
@@ -17158,7 +17162,7 @@ void SpeculativeJIT::compileSetAdd(Node* node)
     speculateSetObject(node->child1(), setGPR);
 
     flushRegisters();
-    callOperation(operationSetAdd, LinkableConstant::globalObject(*this, node), setGPR, keyGPR, hashGPR);
+    callOperation(OR_WITH_THREADS(operationSetAdd), LinkableConstant::globalObject(*this, node), setGPR, keyGPR, hashGPR);
     noResult(node);
 }
 
@@ -17177,7 +17181,7 @@ void SpeculativeJIT::compileMapSet(Node* node)
     speculateMapObject(m_graph.varArgChild(node, 0), mapGPR);
 
     flushRegisters();
-    callOperation(operationMapSet, LinkableConstant::globalObject(*this, node), mapGPR, keyGPR, valueGPR, hashGPR);
+    callOperation(OR_WITH_THREADS(operationMapSet), LinkableConstant::globalObject(*this, node), mapGPR, keyGPR, valueGPR, hashGPR);
     noResult(node);
 }
 
@@ -17201,7 +17205,7 @@ void SpeculativeJIT::compileMapOrSetDelete(Node* node)
     flushRegisters();
     GPRFlushedCallResult result(this);
     GPRReg resultGPR = result.gpr();
-    callOperation(node->child1().useKind() == MapObjectUse ? operationMapDelete : operationSetDelete, resultGPR, LinkableConstant::globalObject(*this, node), mapOrSetGPR, keyGPR, hashGPR);
+    callOperation(node->child1().useKind() == MapObjectUse ? OR_WITH_THREADS(operationMapDelete) : OR_WITH_THREADS(operationSetDelete), resultGPR, LinkableConstant::globalObject(*this, node), mapOrSetGPR, keyGPR, hashGPR);
     unblessedBooleanResult(resultGPR, node);
 }
 
@@ -18548,7 +18552,9 @@ void SpeculativeJIT::compileStringIndexOf(Node* node)
     flushRegisters();
     GPRFlushedCallResult result(this);
     GPRReg resultGPR = result.gpr();
-    if (character)
+    if (character && threadsEnabled())
+        callOperation(operationStringIndexOfWithIndexWithOneChar, resultGPR, LinkableConstant::globalObject(*this, node), baseGPR, TrustedImm32(0), TrustedImm32(character.value()));
+    else if (character)
         callOperation(operationStringIndexOfWithOneChar, resultGPR, LinkableConstant::globalObject(*this, node), baseGPR, TrustedImm32(character.value()));
     else
         callOperation(operationStringIndexOf, resultGPR, LinkableConstant::globalObject(*this, node), baseGPR, argumentGPR);

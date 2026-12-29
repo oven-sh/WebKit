@@ -8,11 +8,18 @@ $vm.meetBetweenNodes(wordsOfMeeting);
 
 // `use` gets the values that `make` returns, and so does `change`. `check` gets the result of `use` in front of them.
 // The code is compiled for those of `make` and of `others`, with no change.
+// `use` may read the variable `folded`, which is "old" until just before the change and then "new". It is compiled anew for each place.
 function atEachNode(name, { make, others = [], use, change, check })
 {
     const source = String(use), start = source.indexOf("{") + 1;
-    const compiled = (0, eval)(`(function ${source.slice(0, start)} "use strict"; if (tierOfUse < 0) tierOfUse = currentTier(); ${source.slice(start)})`);
-    noInline(compiled);
+    let compiled, unfold;
+    const compile = place => {
+        [compiled, unfold] = new Function(`// ${name} ${place}
+            let folded = "old";
+            return [function ${source.slice(0, start)} "use strict"; if (tierOfUse < 0) tierOfUse = currentTier(); ${source.slice(start)}, () => { folded = "new"; }];`)();
+        noInline(compiled);
+    };
+    compile(0);
     const makers = [make, ...others];
     const warm = () => {
         let lowest = 3;
@@ -31,6 +38,7 @@ function atEachNode(name, { make, others = [], use, change, check })
             if (!state)
                 continue;
             try {
+                unfold();
                 change(...values);
             } finally {
                 Atomics.store(wordsOfMeeting, request, 0);
@@ -47,6 +55,8 @@ function atEachNode(name, { make, others = [], use, change, check })
         waitForChanger();
 
         for (let place = 1; ; ++place) {
+            if (source.includes("folded"))
+                compile(place);
             shouldReachTier(name, warm);
             values = make();
             const [a, b, c] = values;

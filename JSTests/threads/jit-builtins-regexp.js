@@ -124,3 +124,14 @@ load("./resources/optimized.js", "caller relative");
         shouldThrow(() => access(restricted), ConcurrentAccessError);
     }
 }
+
+// A literal that is also kept somewhere is the one that is searched with.
+{
+    runOptimized(() => {
+        let kept;
+        shouldBe("aba".replace(/a/g, "c") + "aba".match(/a/g).length + RegExp.leftContext, "cbc2ab");
+        shouldBe("aba".replace(kept = /a/g, (kept.lastIndex = 2, "c")), "cbc");
+        shouldBe(kept.lastIndex, 0);
+        return currentTier() >= requiredTier;
+    });
+}

@@ -27,6 +27,7 @@ class MarkedBlock;
 class OwnLastIndices;
 class PlainStores;
 class RetiredSlots;
+struct AtomicSlots;
 class ThreadCarrier;
 class ThreadMemory;
 class ThreadParker;
@@ -118,6 +119,7 @@ public:
 
     const std::unique_ptr<OwnLastIndices> ownLastIndices;
     RecentThreadLocals recentThreadLocals;
+    std::unique_ptr<AtomicSlots> atomicSlots;
 
     // For Symbol.for, by the hash of the key.
     std::array<RefPtr<WTF::SymbolImpl>, 64> recentRegisteredSymbols;

@@ -97,10 +97,8 @@ void forgetStructureIfReadAgain(Graph& graph, Node* node, Edge edge, AbstractVal
     default:
         if (!readsHeader(graph, node))
             return;
-        if (graph.m_sharedHeap.mayConclude) {
-            graph.m_sharedHeap.didConclude = true;
+        if (graph.m_sharedHeap.tryConclude())
             return;
-        }
         // The back ends assert that an array mode has been checked.
         if (node->hasArrayMode() && node->arrayMode().isSpecific() && node->op() != Arrayify && node->op() != ArrayifyToStructure)
             return;
@@ -114,10 +112,8 @@ void forgetValueIfLoaded(Graph& graph, Node* node, AbstractValue& value)
 {
     if (node->hasConstant() || (heapsObservedBy(graph, node).isEmpty() && !reads(graph, node, NamedProperties)))
         return;
-    if (graph.m_sharedHeap.mayConclude) {
-        graph.m_sharedHeap.didConclude = true;
+    if (graph.m_sharedHeap.tryConclude())
         return;
-    }
     switch (node->result()) {
     case NodeResultBoolean:
         return value.setNonCellType(SpecBoolean);
@@ -153,6 +149,7 @@ static constexpr bool loadsKeepProgramOrder = true;
     macro(IndexedContiguousProperties) \
     macro(IndexedArrayStorageProperties) \
     macro(Butterfly_publicLength) \
+    macro(TypedArrayProperties) \
     macro(DirectArgumentsProperties) \
     macro(ScopeProperties) \
     macro(Absolute) \
@@ -183,7 +180,10 @@ static bool isShared(AbstractHeapKind kind)
 Heaps heapsObservedBy(Graph& graph, Node* node)
 {
     Heaps heaps;
-    if (!node->hasResult() && !node->isTuple())
+    // These tell the program what a structure says.
+    if (node->op() == MatchStructure || node->op() == GetPrototypeOf || node->op() == FilterInByStatus)
+        heaps.append(NamedProperties);
+    else if (!node->hasResult() && !node->isTuple())
         return heaps;
     bool readsElements = false;
     forEachRead(graph, node, [&](AbstractHeap heap) {
@@ -204,21 +204,22 @@ Heaps heapsObservedBy(Graph& graph, Node* node)
         FOR_EACH_SHARED_HEAP(APPEND)
 #undef APPEND
     }
+    if (!heaps.isEmpty())
+        heaps.append(Watchpoint_fire);
     return heaps;
 }
 
 bool tryFoldProperty(Graph& graph, Structure* structure, PropertyOffset offset)
 {
-    UniquedStringImpl* name = nullptr;
-    structure->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
-        if (entry.offset() == offset)
-            name = entry.key();
-        return !name;
-    });
-    if (!name || !PlainStores::tryRuleOut(graph.m_vm, structure, name, offset))
-        return false;
-    graph.m_sharedHeap.foldedNames.add(name);
-    return true;
+    bool mayFold = !isInlineOffset(offset);
+    if (!mayFold) {
+        structure->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
+            if (entry.offset() == offset)
+                mayFold = PlainStores::tryRuleOut(graph.m_vm, structure, entry.key(), offset);
+            return entry.offset() != offset;
+        });
+    }
+    return mayFold && graph.tryFoldMutableValue();
 }
 
 void describeStore(Graph& graph, StorageAccessData& data, const PutByVariant& variant)
@@ -370,27 +371,30 @@ public:
     }
 
 private:
-    static bool isAccess(Node* node)
+    // Its time can grow with the size of an operand.
+    bool mayTakeLong(Node* node)
     {
         switch (node->op()) {
-        case InvalidationPoint:
-        case GetButterfly:
-        case GetValidatedButterfly:
-        case AccessSharedElements:
-        case GetIndexedPropertyStorage:
-        case GetArrayLength:
-        case GetUndetachedTypeArrayLength:
-        case GetByVal:
-        case PutByVal:
-        case PutByValDirectResolved:
-        case PutByOffset:
-        case PutStructure:
-        case PutClosureVar:
-        case PutGlobalVariable:
-        case StringCharCodeAt:
+        case ArrayIncludes:
+        case ArrayIndexOf:
+        case ArrayShift:
+        case TypedArraySet:
             return true;
-        default:
+        case AccessSharedElements:
+        case AllocatePropertyStorage:
+        case CreateActivation:
+        case GetByVal:
+        case MakeRope:
+        case NewArray:
+        case NewFunction:
+        case NewObject:
+        case PutByVal:
+        case ResolveRope:
+        case StringCharAt:
+        case StringCharCodeAt:
             return false;
+        default:
+            return doesGC(m_graph, node);
         }
     }
 
@@ -410,7 +414,7 @@ private:
                 else if (clobbersHeap(m_graph, node))
                     return;
                 else
-                    turnMayBeLong |= !isBrief(m_graph, node) && !isAccess(node);
+                    turnMayBeLong |= mayTakeLong(node);
             }
         }
         if (!poll || !origin.exitOK)
@@ -425,41 +429,46 @@ private:
             else if (predecessor->index() > lastLatch->index())
                 lastLatch = predecessor;
         }
-        BasicBlock* start = m_insertionSet.insertBefore(header, timesEntered);
-        BasicBlock* latch = m_insertionSet.insert(lastLatch->index() + 1, header->executionCount);
-        BasicBlock* pause = m_insertionSet.insert(lastLatch->index() + 1, 0);
-        for (BasicBlock* predecessor : header->predecessors) {
-            for (unsigned index = predecessor->numSuccessors(); index--;) {
-                if (predecessor->successor(index) == header)
-                    predecessor->successor(index) = loops.belongsTo(predecessor, loop) ? latch : start;
-            }
-        }
-
-        // Threading the graph again would lose variables of unrolled loops.
-        for (BasicBlock* block : { start, latch, pause }) {
+        auto newBlock = [&](BlockIndex indexOfBlock, float executionCount) {
+            BasicBlock* block = m_insertionSet.insert(indexOfBlock, executionCount);
+            // Threading the graph again would lose variables of unrolled loops.
             for (unsigned index = header->variablesAtHead.size(); index--;) {
                 if (Node* node = header->variablesAtHead[index]) {
                     block->phis.append(m_graph.addNode(Phi, node->origin, OpInfo(node->variableAccessData())));
                     block->variablesAtHead[index] = block->variablesAtTail[index] = block->phis.last();
                 }
             }
-        }
+            return block;
+        };
 
+        BasicBlock* start = newBlock(header->index(), timesEntered);
         start->appendNode(m_graph, SpecNone, InvalidationPoint, origin);
         start->appendNode(m_graph, SpecNone, BeginStrip, origin);
         start->appendNode(m_graph, SpecNone, Jump, origin, OpInfo(header));
 
-        BranchData* targets = m_graph.m_branchData.add();
-        targets->taken = BranchTarget(header);
-        targets->taken.count = header->executionCount;
-        targets->notTaken = BranchTarget(pause);
-        targets->notTaken.count = 0;
-        Node* goesOn = latch->appendNode(m_graph, SpecBoolean, StripGoesOn, origin, OpInfo(turnMayBeLong));
-        latch->appendNode(m_graph, SpecNone, Branch, origin, OpInfo(targets), Edge(goesOn, KnownBooleanUse));
-
+        BasicBlock* pause = newBlock(lastLatch->index() + 1, 0);
         pause->appendNode(m_graph, SpecNone, CheckTraps, origin);
         pause->appendNode(m_graph, SpecNone, ExitOK, origin);
         pause->appendNode(m_graph, SpecNone, Jump, origin, OpInfo(start));
+
+        BasicBlock* latch = header;
+        for (unsigned endsAtTrap = 0; endsAtTrap <= turnMayBeLong; ++endsAtTrap) {
+            BranchData* targets = m_graph.m_branchData.add();
+            targets->taken = BranchTarget(latch);
+            targets->taken.count = header->executionCount;
+            targets->notTaken = BranchTarget(pause);
+            targets->notTaken.count = 0;
+            latch = newBlock(lastLatch->index() + 1, header->executionCount);
+            Node* goesOn = latch->appendNode(m_graph, SpecBoolean, StripGoesOn, origin, OpInfo(endsAtTrap));
+            latch->appendNode(m_graph, SpecNone, Branch, origin, OpInfo(targets), Edge(goesOn, KnownBooleanUse));
+        }
+
+        for (BasicBlock* predecessor : header->predecessors) {
+            for (unsigned index = predecessor->numSuccessors(); index--;) {
+                if (predecessor->successor(index) == header)
+                    predecessor->successor(index) = loops.belongsTo(predecessor, loop) ? latch : start;
+            }
+        }
     }
 
     BlockInsertionSet m_insertionSet;
@@ -685,7 +694,9 @@ private:
         }
         StructureSet structures;
         forEachCaseOfSite(m_node, [&](Structure* structure, UniquedStringImpl*) { structures.add(structure); });
-        bool mayDisagree = false;
+        // A property that is missing may be what another thread was about to add.
+        auto misses = [](auto& variant) { return !isValidOffset(variant.offset()); };
+        bool mayDisagree = !structures.isEmpty() && (m_node->op() == FilterInByStatus || (m_node->op() == FilterGetByStatus && m_node->getByStatus()->isSimple() && std::ranges::any_of(m_node->getByStatus()->variants(), misses)));
         forEachCaseOfSite(m_node, [&](Structure* earlier, UniquedStringImpl* absentName) {
             if (earlier->transitionWatchpointSetIsStillValid() || !earlier->isObject())
                 return;
@@ -704,25 +715,10 @@ private:
         case FilterPutByStatus:
             return testAgainIfAliasMayDisagree();
 
-        case MultiGetByOffset:
-            if (mustPrecedeFolds(m_node->multiGetByOffsetData().identifierNumber) && std::ranges::any_of(m_node->multiGetByOffsetData().cases, [](auto& getCase) { return getCase.method().kind() != GetByOffsetMethod::Constant; }))
-                invalidateBehindLoad();
-            return;
         case GetByOffset:
         case GetGetterSetterByOffset:
-            if (mustPrecedeFolds(m_node->storageAccessData().identifierNumber))
-                invalidateBehindLoad();
             if (!isInlineOffset(m_node->storageAccessData().offset))
                 loadButterflyAgain(m_node->child1(), m_node->child2());
-            return;
-        case GetClosureVar:
-            if (loadsKeepProgramOrder || (!m_node->child1()->hasConstant() && m_graph.m_sharedHeap.foldedScopeOffsets.get(m_node->scopeOffset().offset())))
-                invalidateBehindLoad();
-            return;
-        case GetGlobalVar:
-        case GetGlobalLexicalVariable:
-            if (loadsKeepProgramOrder)
-                invalidateBehindLoad();
             return;
         case GetButterfly:
             return;
@@ -816,19 +812,6 @@ private:
     {
         if (!m_newObjects.contains(base.node()))
             storage.setNode(m_insertionSet.insertNode(m_index, SpecNone, GetButterfly, m_node->origin, Edge(base.node(), KnownCellUse)));
-    }
-
-    // A fold counts as read at the last invalidation point.
-    bool mustPrecedeFolds(unsigned identifierNumber) { return loadsKeepProgramOrder || m_graph.m_sharedHeap.foldedNames.contains(m_graph.identifiers()[identifierNumber]); }
-
-    void invalidateBehindLoad()
-    {
-        endWrite();
-        unsigned index = m_index + 1;
-        while (index < m_block->size() && !m_block->at(index)->origin.exitOK)
-            ++index;
-        if (index < m_block->size())
-            m_insertionSet.insertNode(index, SpecNone, InvalidationPoint, m_block->at(index)->origin);
     }
 
     void ensureWrite(Node* base, RegisteredStructureSet* structures)
