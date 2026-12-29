@@ -16,6 +16,9 @@ const findsOldAttributes = {
     stringify: object => JSON.stringify(object).includes("y"),
     propertyIsEnumerable: object => object.propertyIsEnumerable("y"),
     descriptor: object => Object.getOwnPropertyDescriptor(object, "y").writable,
+};
+// These would change an object that is still as it was made.
+const changes = {
     put: object => Reflect.set(object, "y", -1),
     putInStrictMode: object => {
         "use strict";
@@ -36,26 +39,38 @@ const findsOldAttributes = {
     },
     remove: object => Reflect.deleteProperty(object, "y"),
 };
+const reads = {
+    "object.y": object => object.y,
+    "Reflect.get()": object => Reflect.get(object, "y"),
+    "Atomics.load()": object => Atomics.load(object, "y"),
+};
 
-for (const [name, test] of Object.entries(findsOldAttributes)) {
+function check(name, read, test, needsNewValue) {
     const shared = { object: null, tested: 0, isOver: 0 };
+    // It looks right behind the read, also while nothing has changed, so that the old answer is in every cache.
+    const isWrong = needsNewValue ? object => read(object) === -1 && test(object) : object => {
+        const value = read(object);
+        return test(object) && value === -1;
+    };
     const readers = Array.from({ length: 2 }, () => new Thread(() => {
         let wrong = 0;
         let last = null;
         while (!Atomics.load(shared, "isOver")) {
             const { object } = shared;
-            if (object === last || object.y !== -1)
+            if (!object || object === last)
                 continue;
-            last = object;
-            Atomics.add(shared, "tested", 1);
-            if (test(object))
+            if (isWrong(object))
                 wrong++;
+            if (read(object) === -1) {
+                last = object;
+                Atomics.add(shared, "tested", 1);
+            }
         }
         return wrong;
     }));
-    for (let i = 0; i < 4000 || Atomics.load(shared, "tested") < 100; i++) {
+    for (let i = 0; i < 3000 || Atomics.load(shared, "tested") < 100; i++) {
         // The readers may not have a core yet.
-        if (i >= 4000)
+        if (i >= 3000)
             Atomics.wait(shared, "isOver", 0, 1);
         const object = { x: 1, y: 0 };
         shared.object = object;
@@ -66,3 +81,10 @@ for (const [name, test] of Object.entries(findsOldAttributes)) {
     Atomics.store(shared, "isOver", 1);
     shouldBe(`${name}: ${readers.map(reader => reader.join()).join()}`, `${name}: 0,0`);
 }
+
+for (const [way, read] of Object.entries(reads)) {
+    for (const [name, test] of Object.entries(findsOldAttributes))
+        check(`${way}, ${name}`, read, test, false);
+}
+for (const [name, test] of Object.entries(changes))
+    check(name, reads["object.y"], test, true);
