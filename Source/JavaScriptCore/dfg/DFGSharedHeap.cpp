@@ -99,6 +99,7 @@ bool needsRetest(Graph& graph, Node* node, Edge edge)
     case PutByIdFlush:
     case PutByIdDirect:
     case PutByIdMegamorphic:
+    case PutPrivateNameById:
     case MultiPutByOffset:
         return edge.node() == node->child1().node();
     default:
