@@ -947,6 +947,7 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
     size_t unstarted = 0;
     bool hasSteadyInput = m_endOfRecentInput > now + slicesOfSteadyInput * slice;
     bool areRequestsQueued = false;
+    unsigned numberOfQueues = 0;
     // The VM that has run a function first has no copy of it.
     unsigned mostCopies = 0;
     for (ThreadCarrier* carrier : carriers()) {
@@ -960,6 +961,7 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
             endOfRequests = oldest + size;
         if (endOfRequests && (!size || static_cast<int32_t>(*endOfRequests - oldest) <= 0))
             endOfRequests.reset();
+        numberOfQueues += !!size;
         areRequestsQueued |= !!endOfRequests;
         if (uint64_t started = carrier->m_numberOfStartedThreads; std::exchange(carrier->m_startedAtLastLook, started) != started && carrier->m_index != m_indexOfLastStarter) {
             m_indexOfLastStarter = carrier->m_index;
@@ -1009,7 +1011,8 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
         if (isLeftBehind(*carrier) && carrier->m_unstarted.size())
             isAnyOverdue |= carrier->m_sightingOfOldest.age(carrier->m_unstarted.positionOfOldest(), now) >= slicesUntilOverdueIfLeftBehind * slice;
         // If there are many, or no others, they are the backlog.
-        if (UnstartedThreads& queue = carrier->m_unstarted; m_hasBacklog && queue.numberAheadOfUrgent().value_or(0) && queue.numberOfUrgent() <= UnstartedThreads::mostUrgent / 2)
+        UnstartedThreads& queue = carrier->m_unstarted;
+        if (auto ahead = m_hasBacklog ? queue.numberAheadOfUrgent() : std::nullopt; ahead && (*ahead || numberOfQueues > 1) && queue.numberOfUrgent() <= UnstartedThreads::mostUrgent / 2)
             isUrgentOverdue |= carrier->m_sightingOfUrgent.age(queue.numberOfUrgentTaken(), now) >= slicesUntilOverdueIfUrgent * slice;
     }
     m_areOnlyUrgentOverdue = isUrgentOverdue && !isAnyOverdue && working >= width();
@@ -1019,11 +1022,15 @@ COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
     return working >= width() && !isAnyOverdue && !isUrgentOverdue;
 }
 
-JSThread* ThreadCarrierPool::takeUrgent()
+JSThread* ThreadCarrierPool::takeUrgent(bool onlyBehindOthers)
 {
     if (!m_takesUrgentFirst)
         return nullptr;
-    for (ThreadCarrier* carrier : carriersInUse(*carriers()[0])) {
+    auto all = carriersInUse(*carriers()[0]);
+    for (ThreadCarrier* carrier : all) {
+        auto hasOthers = [&](ThreadCarrier* other) { return other != carrier && other->m_unstarted.size(); };
+        if (onlyBehindOthers && carrier->m_unstarted.numberAheadOfUrgent() == 0u && std::ranges::none_of(all, hasOthers))
+            continue;
         if (JSThread* thread = carrier->m_unstarted.takeUrgent())
             return thread;
     }
