@@ -3833,7 +3833,7 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         {
             // While this waits for the lock, others may read the object and watch the value. Then nobody can before the store.
             std::optional<EngineLocker> watchpointsLocker;
-            if (structure->isWatchingReplacement() || (!structure->haveTransitionWatchpointsFired() && !structure->transitionWatchpointSet().tryInvalidateWithoutLock()))
+            if (structure->isWatchingReplacement(offset) || (!structure->haveTransitionWatchpointsFired() && !structure->transitionWatchpointSet().tryInvalidateWithoutLock()))
                 watchpointsLocker.emplace(EngineLock::Watchpoints);
             structure->didReplaceProperty(offset);
             willTransition(vm, newStructure);
@@ -5569,11 +5569,11 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 
         Butterfly* newButterfly = this->butterfly();
         auto* oldStructure = this->structure();
-        if (threadsEnabled() && replacesAny && oldStructure->isWatchingReplacement()) [[unlikely]] {
-            // The values that optimized code has folded are those of the structure that the object still has.
+        // While this waited for a lock, others could read the object and watch a value.
+        if (replacesAny && std::ranges::any_of(offsets, [&](PropertyOffset offset) { return oldStructure->isWatchingReplacement(offset); })) [[unlikely]] {
             EngineLocker watchpointsLocker { EngineLock::Watchpoints };
             for (PropertyOffset offset : offsets) {
-                if (oldStructure->isValidOffset(offset))
+                if (oldStructure->isWatchingReplacement(offset))
                     oldStructure->didReplaceProperty(offset);
             }
         }
