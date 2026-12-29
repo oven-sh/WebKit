@@ -7,6 +7,7 @@ name: CI
 #   plan ──> image ──> build, build-tested ──> release
 #                           └────────> test
 #        ──> generators
+#        ──> tsan
 #        ──> prune (main only)
 #
 # A lane is one <label>.tar.gz on the release. The lanes (which runner, which Dockerfile, which settings, tested or not)
@@ -350,7 +351,8 @@ jobs:
             Source/WTF/Scripts
             Source/WTF/wtf/text
             Tools/Scripts
-      - name: Install the Bun of Dockerfile
+      - &install_bun
+        name: Install the Bun of Dockerfile
         run: |
           set -euo pipefail
           version=$(sed -n 's/^ARG BUN_VERSION=//p' Dockerfile)
@@ -369,6 +371,65 @@ jobs:
       - run: python3 Tools/Scripts/aot/check-removable-definitions.py
       - run: bun Tools/Scripts/compare-jsc-generators.ts
       - run: bun Tools/Scripts/check-built-in-names-are-static-atoms.ts
+
+  # Every thread shares the atom table, the symbol registry and the counts of strings, and part of that takes no lock. A
+  # memory order that is too weak there does nothing on x86_64 and next to nothing on arm64, so TestWTF's tests of strings
+  # also run with ThreadSanitizer. This is no lane: it builds WTF alone, ships nothing and does not hold back the release.
+  tsan:
+    name: Test strings with ThreadSanitizer
+    permissions:
+      contents: read
+    needs: plan
+    # The release that the LLVM packages below are for.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # Not env.REF: a branch that has not merged main may not have the suppressions yet.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          sparse-checkout: |
+            Source/bmalloc
+            Source/cmake
+            Source/JavaScriptCore
+            Source/ThirdParty/capstone
+            Source/ThirdParty/gmock
+            Source/ThirdParty/gtest
+            Source/ThirdParty/unifdef
+            Source/WebGPU
+            Source/WTF
+            Tools/Scripts
+            Tools/TestWebKitAPI
+      - *install_bun
+      - name: Install the LLVM of Dockerfile.macos
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^ARG LLVM_VERSION="\(.*\)"/\1/p' Dockerfile.macos)
+          sha256=$(sed -n 's/^ARG LLVM_DEBS_SHA256="\(.*\)"/\1/p' Dockerfile.macos)
+          mkdir "$RUNNER_TEMP/llvm" && cd "$RUNNER_TEMP/llvm"
+          curl -fsSL --retry 5 --retry-connrefused "https://github.com/oven-sh/WebKit/releases/download/llvm-$version-debs/llvm-$version-noble-amd64.tar.gz" -o llvm.tar.gz
+          echo "$sha256  llvm.tar.gz" | sha256sum -c -
+          # lldb conflicts with the runner's own.
+          tar -xzf llvm.tar.gz --exclude='*lldb*'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ./*.deb cmake libicu-dev ninja-build
+          echo "/usr/lib/llvm-$version/bin" >> "$GITHUB_PATH"
+      - name: Build TestWTF
+        run: |
+          set -euo pipefail
+          cmake -G Ninja -S . -B "$RUNNER_TEMP/build" \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -g1 -DNDEBUG=1" -DCMAKE_CXX_FLAGS=-fno-c++-static-destructors \
+            -DPORT=JSCOnly -DENABLE_STATIC_JSC=ON -DUSE_BUN_JSC_ADDITIONS=ON -DUSE_BUN_EVENT_LOOP=ON \
+            -DENABLE_BUN_SKIP_FAILING_ASSERTIONS=ON -DENABLE_ASSERTS=ON -DENABLE_SANITIZERS=thread
+          cmake --build "$RUNNER_TEMP/build" --target TestWTF
+      # The tests of AtomString, StringImpl and SymbolRegistry are in the suite WTF. Not all of TestWTF: some of upstream's
+      # tests race themselves, and the end of any WorkQueue may be reported, because ThreadSanitizer does not model the
+      # fence in the deref() of ThreadSafeWeakPtr.h.
+      - name: TestWTF
+        env:
+          TSAN_OPTIONS: suppressions=${{ github.workspace }}/Tools/Scripts/tsan_suppressions.txt
+        run: |
+          "$RUNNER_TEMP/build/bin/TestWebKitAPI/TestWTF" --gtest_filter='WTF.*:WTF_String*:StringBuilder*:WTF_CrossThreadCopier.*'
 
   # JavaScriptCore's own test suites (JSTests/, LayoutTests/js, the PerformanceTests collections), run by
   # Tools/Scripts/run-javascriptcore-tests with the jsc shell that a tested lane ships in its tarball's bin/, on a

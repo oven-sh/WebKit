@@ -556,6 +556,33 @@ TEST(WTF, StaticAtomStringsAreFoundOnEveryThread)
     EXPECT_EQ(failureCount.load(), 0u);
 }
 
+TEST(WTF, ImmortalAtomIsPublishedToThreadThatTakesNoLock)
+{
+    for (unsigned i = 0; i < 2; ++i)
+        Thread::create("CreateVM"_s, [] { StringImpl::didCreateVMOnThisThread(); })->waitForCompletion();
+
+    // The flag is relaxed, so nothing but the cache in front of the table orders the making of the atom before the other
+    // thread's reads of it. ThreadSanitizer reports it if the cache does not.
+    static constexpr auto text = "ImmortalAtomIsPublishedToThreadThatTakesNoLock"_s;
+    BinarySemaphore hasStarted;
+    std::atomic<bool> wasAdded { false };
+    RefPtr<AtomStringImpl> found;
+    Ref otherThread = Thread::create("FindImmortalAtom"_s, [&] {
+        hasStarted.signal();
+        while (!wasAdded.load(std::memory_order_relaxed))
+            Thread::yield();
+        found = AtomStringImpl::add(text.span8());
+    });
+    hasStarted.wait();
+
+    WTF::HashTranslatorCharBuffer<Latin1Character> buffer { text.span8() };
+    // LeakSanitizer finds the atom by this.
+    static NeverDestroyed<Ref<AtomStringImpl>> atom { AtomStringImpl::addImmortalWithoutCopying(buffer) };
+    wasAdded.store(true, std::memory_order_relaxed);
+    otherThread->waitForCompletion();
+    EXPECT_EQ(found.get(), atom.get().ptr());
+}
+
 TEST(WTF, AtomStringHasAtomOfLengthAtLeastSeesEveryShard)
 {
     // A length that no atom of the process has.

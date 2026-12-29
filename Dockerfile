@@ -90,7 +90,7 @@ RUN curl -fsSL --retry 5 --retry-connrefused \
     && rm /tmp/node.tar.xz \
     && node --version
 
-# Install Bun (for offlineasm and JavaScriptCore's other generators). The `generators` job of ci.yml reads these two ARGs.
+# Install Bun (for offlineasm and JavaScriptCore's other generators). The `generators` and `tsan` jobs of ci.yml read these two ARGs.
 ARG BUN_VERSION=1.4.4
 ARG BUN_SHA256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
 RUN curl -fsSL --retry 5 --retry-connrefused \
