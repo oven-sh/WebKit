@@ -55,12 +55,9 @@ using TrustedImm32 = CCallHelpers::TrustedImm32;
 using TrustedImm64 = CCallHelpers::TrustedImm64;
 using TrustedImmPtr = CCallHelpers::TrustedImmPtr;
 
-bool mayInline(Graph& graph, Intrinsic intrinsic)
+bool mayInline(Intrinsic intrinsic)
 {
     switch (intrinsic) {
-    case JSStringIteratorNextIntrinsic:
-        return !graph.usesThreads();
-
     // Numbers
 #define CASE_OF_UNARY_OP(capitalizedName, lowerName) case capitalizedName##Intrinsic:
     FOR_EACH_ARITH_UNARY_OP(CASE_OF_UNARY_OP)
@@ -203,6 +200,7 @@ bool mayInline(Graph& graph, Intrinsic intrinsic)
     case RegExpUnicodeSetsIntrinsic:
     case RegExpStickyIntrinsic:
     // Collections
+    case JSStringIteratorNextIntrinsic:
     case JSMapIteratorNextIntrinsic:
     case JSSetIteratorNextIntrinsic:
     case JSMapGetIntrinsic:

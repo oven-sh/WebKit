@@ -13,6 +13,8 @@ const copy = (func, tag) => (0, eval)(`(${func}) // ${tag}`);
         shouldBe(set.values().next().value, 3);
         shouldBe(map.entries().next().value.join(), "1,a");
         shouldBe(set.entries().next().value.join(), "3,3");
+        shouldBe(Array.from(map).join(" "), "1,a 2,b");
+        shouldBe(Array.from("a\u{10000}b").length + Array.from(empty).length, 3);
         const { value, done } = empty.values().next();
         assert(value === undefined && done === true);
         return currentTier() >= requiredTier;
@@ -25,6 +27,7 @@ for (const make of [
     () => new Map(numbers.map(i => [i, -1])).keys(),
     () => new Map(numbers.map(i => [~i, i])).values(),
     () => new Set(numbers).values(),
+    () => String.fromCodePoint(...numbers.map(i => i & 1 ? 0x10000 + i : i))[Symbol.iterator](),
     () => (function () { return arguments[Symbol.iterator](); })(...numbers),
     () => (function () { "use strict"; return arguments[Symbol.iterator](); })(...numbers),
     () => Array.prototype.values.call({ ...numbers, length: 64 }),
@@ -37,7 +40,7 @@ for (const make of [
     const take = copy((box, begin) => (i, thread) => {
         const { iterator, seen } = box.round, { value, done } = iterator.next();
         if (!done)
-            shouldBe(Atomics.add(seen, value, 1), 0);
+            shouldBe(Atomics.add(seen, typeof value === "string" ? value.codePointAt(0) & 63 : value, 1), 0);
         else if (!thread)
             begin();
         return currentTier() >= requiredTier;

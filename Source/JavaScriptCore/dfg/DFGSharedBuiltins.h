@@ -25,7 +25,7 @@ using JumpList = CCallHelpers::JumpList;
 using RunningVM = Variant<VM*, GPRReg>;
 
 // Any other stays a call.
-bool mayInline(Graph&, Intrinsic);
+bool mayInline(Intrinsic);
 
 // With threads a WebAssembly function has no intrinsic. Its entry for call caches checks the thread, and is faster than a direct call.
 bool prefersCallCache(JSFunction*);
