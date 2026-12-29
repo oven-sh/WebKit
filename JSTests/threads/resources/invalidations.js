@@ -110,6 +110,43 @@ function makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, ta
             see(@o.@p ??= tick()) ## @a.forEach(tick) ## { const { a, b } = @o; see(b); }`,
     };
 
+    // One bytecode can look up several properties, and call what it finds. A point is most easily misplaced where one of those has an effect and a later one is folded.
+    // So D is one of two objects of the same structure that follow all such protocols, and each property is of a random kind. K is 0 in the first and 1 in the second.
+    const protocols = {
+        drawnResults: { done: "position > 2", value: "K" },
+        drawnIterators: { next: "() => (tick(), drawnResults[++position & 1])", return: "() => (tick(), q)" },
+        drawn: {
+            "[Symbol.iterator]": "() => (tick(), position = 0, drawnIterators[K])", "[Symbol.hasInstance]": ["() => tick() > K", "Function[Symbol.hasInstance]"], "[Symbol.toPrimitive]": "() => tick() + K",
+            valueOf: "() => tick() + K", toString: "() => names[tick()]", then: "resolve => resolve(tick())", prototype: "A.prototype", length: "1 + K", 0: "K", a: "K", b: "K",
+            get: "() => tick() + K", has: "() => tick() > K", set: "() => (tick(), true)",
+        },
+    };
+    leaves.D = choices`drawn[0] ## drawn[i & 1] ## drawn[i & 1]`;
+    forms.S.push(...choices`
+        for (const x of @D) see(x) ## for (const x of i % 3 ? @D : ai) h++ ## for (const x of @D) break ## { const [x, y] = @D; see(y); } ## see([...@D]) ## see(@f(...@D))
+        see(@f.apply(null, @D)) ## see(inst instanceof drawnFunctions[i & 1]) ## see(@D + @D) ## see(@D < @v) ## see(o[@D]) ## o[@D] = j ## see(@D.a + @D.b) ## see({ ...@D })
+        see(new Proxy(o, @D).a) ## see(drawnProxies[i & 1].a) ## see(@k in drawnProxies[i & 1]) ## drawnProxies[i & 1][@k] = j ## Promise.resolve(@D).then(see)
+        (async () => { for await (const x of @D) see(x); })() ## for (const x of (function* (d) { yield* d; })(@D)) see(x)`);
+
+    function drawProtocols(pick, kinds)
+    {
+        return Object.entries(protocols).map(([name, properties]) => {
+            const own = [], inherited = [], values = [];
+            for (const [key, value] of Object.entries(properties)) {
+                const kind = pick(["own getter", "own getter", "inherited getter", ...key === "done" ? [] : ["own", "inherited"], .../done|next|iterator/.test(key) ? [] : ["absent", "absent"]]);
+                const held = key === "done" ? value : `${name}${values.push(pick([value].flat()))}_K`;
+                kinds.push(`${key}: ${kind}`);
+                if (kind !== "absent")
+                    (kind.startsWith("own") ? own : inherited).push(kind.endsWith("getter") ? `get ${key}() { return tick(), ${held}; }` : `${key}: ${held}`);
+            }
+            const both = text => [0, 1].map(k => text.replaceAll("K", k));
+            return `const ${values.map((value, i) => both(`${name}${i + 1}_K = ${value}`))}, ${name}Base = { ${both(`${inherited}`)[0]} }, ${name} = [${both(`{ __proto__: ${name}Base, ${own} }`)}];`;
+        }).join("\n") + `
+            let position = 0;
+            const drawnProxies = drawn.map(handler => new Proxy(o, handler));
+            const drawnFunctions = drawn.map(x => Object.defineProperties(() => { }, { prototype: { value: A.prototype }, ...Object.getOwnPropertyDescriptors(drawnBase), ...Object.getOwnPropertyDescriptors(x) }));`;
+    }
+
     // Programs take the forms in turn. Statements have the most effects and invalidation points, so they come three times.
     const outermost = [...forms.S, ...forms.S, ...Object.entries(forms).flatMap(([type, list]) => list.map(form => type === "S" ? form : `see(${form})`))];
 
@@ -120,11 +157,12 @@ function makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, ta
             const text = fill(pick(depth > 0 && forms[type] && percent(/[oatkxfr]/.test(type) ? 30 : 70) ? forms[type] : leaves[type]), depth - 1);
             return type === "S" ? `do { ${text}; } while (0)` : /^[a-z]+$/.test(text) ? text : `(${text})`;
         });
-        return { statement: fill(outermost[number % outermost.length], below(3)), calls: 150 + below(24), turns: pick([1, 1, 2]) };
+        const statement = fill(outermost[number % outermost.length], below(3)), kinds = [];
+        return { statement, kinds, declarations: statement.includes("drawn") ? drawProtocols(pick, kinds) : "", calls: 150 + below(24), turns: pick([1, 1, 2]) };
     }
 
     // tick() counts an effect, and see() logs a value.
-    const sourceOf = ({ statement, turns }) => `var gv = 1; let gl = 2; globalThis.gp = 3; (atEnd => {
+    const sourceOf = ({ statement, declarations, turns }) => `var gv = 1; let gl = 2; globalThis.gp = 3; (atEnd => {
         let unrelated = 1, log = [], effects = 0, ci = 1, cn = 1.5, cs = "abc", cv = 2, fn;
         const shown = x => Object(x) === x ? typeof x : Object.is(x, -0) ? "-0" : String(x).slice(0, 50);
         function see(x) { log.push(x instanceof Error ? x.name : Array.isArray(x) ? [x.length, x[0], x[1], x[2], x[3]].map(shown) : x && typeof x === "object" ? [x.a, x.b].map(shown) : shown(x)); }
@@ -165,6 +203,7 @@ function makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, ta
             function (d) { return results[+d]; },
             function (d) { return bare[+d]; },
         ].map(Step => ({ n: 0, [Symbol.iterator]() { return tick(), this.n = 0, this; }, next() { return tick(), new Step(++this.n > 2); }, return() { return tick(), { }; } }));
+        ${declarations}
         const isInTier = ${requiredTier > 2 ? "$vm.ftlTrue" : "$vm.dfgTrue"};
         function hot(i) {
             const began = isInTier();
@@ -264,5 +303,5 @@ function makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, ta
         return [verdict];
     }
 
-    return { size: outermost.length * 20, programAt, describe: ({ statement, turns }) => `${turns > 1 ? "loop: " : ""}${statement}`, search };
+    return { size: outermost.length * 20, programAt, describe: ({ statement, kinds, turns }) => `${turns > 1 ? "loop: " : ""}${statement} | ${kinds.join(", ")}`, search };
 }
