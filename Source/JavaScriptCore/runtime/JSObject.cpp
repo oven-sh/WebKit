@@ -2795,6 +2795,12 @@ NEVER_INLINE bool JSObject::deletePropertyImpl(JSCell* cell, JSGlobalObject* glo
         }
 #endif
 
+        if (threadsEnabled() && KeptSlots::release(vm, thisObject, propertyName.uid())) [[unlikely]] {
+            bool result = cell->methodTable()->deleteProperty(cell, globalObject, propertyName, slot);
+            slot.disableCaching();
+            return result;
+        }
+
         auto vacate = [&](PropertyOffset offset) ALWAYS_INLINE_LAMBDA {
             if (threadsEnabled() && structure->retires(offset)) [[unlikely]] {
                 RetiredSlots::add(vm, thisObject, offset);
@@ -3809,6 +3815,11 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         }
     }
 #endif
+    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue && KeptSlots::release(vm, this, propertyName.uid())) [[unlikely]] {
+        PutPropertySlot slot(this);
+        putDirectInternal<PutModeDefineOwnProperty>(vm, propertyName, value, attributes, slot);
+        return;
+    }
     Structure* structure = this->structure();
     DeferredStructureTransitionWatchpointFire deferred(vm, structure);
     PropertyOffset newOffset = offset;
@@ -5278,6 +5289,8 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
         return result;
     }
 #endif
+    if (threadsEnabled() && isCurrentDefined && descriptor.isAccessorDescriptor() && KeptSlots::release(vm, this, propertyName.uid())) [[unlikely]]
+        RELEASE_AND_RETURN(throwScope, methodTable()->defineOwnProperty(this, globalObject, propertyName, descriptor, throwException));
     if (threadsEnabled() && isCurrentDefined && classInfo() == ErrorConstructor::info()) [[unlikely]] {
         if (callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::tryRedefine>(this, propertyName, current, descriptor))
             return true;

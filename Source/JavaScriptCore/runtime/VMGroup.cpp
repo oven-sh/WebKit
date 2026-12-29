@@ -250,6 +250,7 @@ void VMGroup::didConstruct(VM& vm)
     }
     if (threadsUseJIT()) {
         if (&vm == &m_rootVM) {
+            m_keptSlots = makeUnique<KeptSlots>();
             // Such code is never shared, and its operations do not all lock.
             m_noThreadsWatchpointIsValid = Options::useDFGJIT() && !Options::fireNoThreadsWatchpointAtStart() && !Options::forceSharedOptimizedCode() && !Options::validateCellLocks();
             m_noThreadsWatchpointSet = WatchpointSet::create(IsWatched);

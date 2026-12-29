@@ -24,6 +24,7 @@ namespace JSC {
 class BlockDirectory;
 class Heap;
 class JSThread;
+class KeptSlots;
 class MarkedBlock;
 class OwnLastIndices;
 class RetiredSlots;
@@ -239,6 +240,9 @@ public:
     // On the root's thread, if it has not fired. No such code runs on behind the current call.
     void fireNoThreadsWatchpoint();
 
+    // Only with threadsUseJIT().
+    KeptSlots& keptSlots() const { return *m_keptSlots; }
+
     bool tryPrepareForFirstThread();
     // A collection is due and there is no collector thread, and so no thread but the root's.
     void setRootMustConduct(bool value) { m_rootMustConduct.store(value, std::memory_order_relaxed); }
@@ -427,6 +431,7 @@ private:
     unsigned m_numberOfStopsOfAll WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     Condition m_didAdmitMembers;
 
+    std::unique_ptr<KeptSlots> m_keptSlots;
     RefPtr<WatchpointSet> m_noThreadsWatchpointSet;
     std::atomic<bool> m_noThreadsWatchpointIsValid { false };
 

@@ -102,6 +102,8 @@ struct StorageAccessData {
     unsigned identifierNumber;
     // For a store with threads, unless its object is new: the structures that it is right for.
     RegisteredStructureSet* structures { nullptr };
+    // For the validation of a read. See SharedHeap::tryKeepSlot().
+    bool slotIsKept { false };
     // It closes a cycle of objects that have just been materialized.
     bool initializes { false };
 };
@@ -2572,6 +2574,14 @@ public:
     {
         ASSERT(op() == CheckButterfly);
         m_opInfo = true;
+    }
+
+    // For a CheckStructure, the read of an own data property if that is all that it is for.
+    StorageAccessData* onlyRead() { return op() == CheckStructure && flags() & NodeHasOnlyRead ? m_opInfo2.as<StorageAccessData*>() : nullptr; }
+    void setOnlyRead(StorageAccessData& data)
+    {
+        mergeFlags(NodeHasOnlyRead);
+        m_opInfo2 = &data;
     }
 
     void convertRetestToCheckStructure()

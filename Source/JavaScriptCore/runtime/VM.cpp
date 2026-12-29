@@ -860,6 +860,8 @@ VM::~VM()
     if (m_group) {
         if (!isThreadVM()) {
             m_group->scheduler().destroyThreads();
+            if (m_groupMember->retiredSlots)
+                m_group->keptSlots().willDestroyAllVMs();
             m_group->destroyNoThreadsWatchpointSet();
         }
         m_group->beginDestruction();

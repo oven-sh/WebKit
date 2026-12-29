@@ -140,7 +140,7 @@ So readers need no owner, no right and no watchpoint, and do not write to the ob
 
 | Access | Code, for any thread |
 | --- | --- |
-| Read a named property or a variable | As without threads, but [in order](#no-older-value-after-a-newer-one) and with a test of its own |
+| Read a named property or a variable | As without threads, but [in order](#no-older-value-after-a-newer-one) |
 | Read an element or a length | A look at the held bit and at the butterfly, and then as without threads |
 | Overwrite a variable | As without threads |
 | Any store to an object that has not escaped | As without threads |
@@ -168,7 +168,7 @@ Memory safety never rests on a structure being the current one. So a proof by `t
 
 With `threadsUseJIT()`, **a slot has one name and one kind for as long as its object lives** (`StableSlots.h`). The kinds are value, accessor, custom value and custom accessor. The interpreter and C++ keep their protocols, and add only this:
 
-- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
+- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, unless the slot is [kept](#kept-slots). `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
 - An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary, and with 1024 it is not flattened again.
 - The header of an array with named properties does not move, so its `shift()` moves the elements.
@@ -176,6 +176,14 @@ With `threadsUseJIT()`, **a slot has one name and one kind for as long as its ob
 
 So a `GetByOffset` is safe behind a test of any age. The butterfly is loaded anew for each named access. Inline caches keep their second look at the header.
 On ARM64 each read depends on a load of the structure, and each store that needs a write barrier has a store fence in front (`PublicationFence`). The table below does not have those costs.
+
+### Kept slots
+
+A data property stays in its slot until that is retired, so its read needs no retest if that is a *stop*. `KeptSlots` has a state for each hash of a name, an offset and an inline capacity, for plain objects only.
+
+- A compiler that would leave a retest for such a read makes the state *kept*, and watches it. If it is *released*, the retest stays.
+- Whoever is about to retire such a slot, or to restrict its object, makes it *released*, for good. If it was kept, that thread stops the others, invalidates the code and begins its operation again. That happens once for a key.
+- A program that deletes very many different names releases most hashes, and its later code has the retests.
 
 ### Elements
 
@@ -201,7 +209,7 @@ So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsK
   and a test exits itself. A store has one in its write. A few common bytecodes have no place (`hasPlaceOfPoint()`), and a fold in one of them fails the compilation.
   `DesiredWatchpoints::addLazily()` notes the bytecode. The last phase leaves out a point with no shared access in front of it, or with no effect before the next.
   If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
-- There are two exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor) and `keepProofsOfElementsWithThreads`.
+- `keepProofsOfElementsWithThreads` is an exception, which is off and only for testing.
 
 `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
 

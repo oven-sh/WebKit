@@ -129,6 +129,9 @@ private:
             return true;
         case CheckStructure:
         case CheckStructureOrEmpty:
+            // The read is checked by itself.
+            if (node->onlyRead())
+                return true;
             if (node->flags() & NodeNeedsNoRetest && isTypedArrayType(node->structureSet().at(0)->typeInfo().type()))
                 return true;
             return node->structureSet().isEmpty() || !node->structureSet().at(0)->isObject();
@@ -322,8 +325,13 @@ private:
         return { std::bit_cast<AbstractHeap>(header), std::bit_cast<AbstractHeap>(contents) };
     }
 
+    static bool readsKeptSlot(Node* node) { return node->op() == GetByOffset && node->storageAccessData().slotIsKept; }
+
     bool answers(Node* node, Node* mark)
     {
+        // It is what has become of a generic read.
+        if (readsKeptSlot(node) && node->origin.semantic == mark->origin.semantic && isSame(node->child2().node(), mark->child1().node()))
+            return true;
         auto [header, contents] = heapsOf(mark);
         return accesses(node, mark->child1().node(), !header ? header : AbstractHeap(JSCell_structureID)) || accesses(node, mark->child1().node(), contents);
     }
@@ -416,7 +424,7 @@ private:
             case GetByOffset:
             case GetGetterSetterByOffset:
             case PutByOffset:
-                require(hasTest(node->child2().node()) || (node->child2()->hasConstant() && m_graph.watchpoints().hasFoldAt(node->origin.semantic)), node, "A structure is used behind another shared access"_s);
+                require(hasTest(node->child2().node()) || readsKeptSlot(node) || (node->child2()->hasConstant() && m_graph.watchpoints().hasFoldAt(node->origin.semantic)), node, "A structure is used behind another shared access"_s);
                 break;
             case GetByVal:
             case GetArrayLength:

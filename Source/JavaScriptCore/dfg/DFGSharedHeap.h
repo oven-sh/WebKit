@@ -63,6 +63,8 @@ bool hasPlaceOfPoint(OpcodeID);
 // Whoever lets a proof stand for a node's look at an operand's header puts a RetestStructure in its place.
 bool needsRetest(Graph&, Node*, Edge);
 inline NodeFlags flagsOfTestForElements() { return Options::keepProofsOfElementsWithThreads() ? NodeNeedsNoRetest : 0; }
+// Then that read needs none. See KeptSlots.
+bool tryKeepSlot(Graph&, const RegisteredStructureSet&, StorageAccessData&);
 Node* createRetest(Graph&, NodeOrigin, Node* object, const RegisteredStructureSet&, UseKind);
 
 // What never changes, or only while the other threads are stopped.

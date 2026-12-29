@@ -260,3 +260,28 @@ atEachNode("the lastIndex of a restricted RegExp", {
     change(regExp) { Thread.restrict(regExp); regExp.lastIndex = 77; },
     check: result => result !== 77,
 });
+
+// Each is the first change to a property of its name, so the code reads it by an old test.
+let keptName, numberOfKeptNames = 0;
+for (const [change, expected] of [
+    [p => { delete p[keptName]; }, undefined],
+    [p => { $vm.toUncacheableDictionary(p); delete p[keptName]; p[keptName] = "new"; }, "new"],
+    [p => { Object.defineProperty(p, keptName, { get: getSeven }); }, 7],
+    [p => { p.__defineGetter__(keptName, getSeven); }, 7],
+    [p => { Object.assign(p, objectWith(..."klmnopqrstuv")); p[keptName] = "new"; }, "new"],
+    [p => { Thread.restrict(p); }, "only an error"],
+]) {
+    for (const names of [["a"], ten]) {
+        atEachNode(`a kept slot behind ${names.length} others and ${change}`, {
+            prepare() {
+                keptName = "kept" + numberOfKeptNames++;
+                objectWith(...names, keptName, "unwatched");
+                readTwo = new Function("p", "flag", `return [p.a, flag.isOn, p.${keptName}];`);
+            },
+            make: () => [objectWith(...names, keptName), { isOn: false }],
+            use(p, flag) { return readTwo(p, flag); },
+            change(p, flag) { change(p); flag.isOn = true; },
+            check: result => result instanceof Error ? expected === "only an error" : !result[1] || result[2] === expected,
+        });
+    }
+}

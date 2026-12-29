@@ -25,6 +25,7 @@
 #include "LoopHolds.h"
 #include "ProbeContext.h"
 #include "PutByStatus.h"
+#include "StableSlots.h"
 #include "VMGroup.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -103,6 +104,20 @@ bool needsRetest(Graph& graph, Node* node, Edge edge)
     default:
         return !(node->flags() & NodeNeedsNoRetest) && mayConcludeFromHeader(graph, node);
     }
+}
+
+bool tryKeepSlot(Graph& graph, const RegisteredStructureSet& structures, StorageAccessData& read)
+{
+    Vector<WatchpointSet*, 4> sets;
+    for (RegisteredStructure structure : structures) {
+        sets.append(KeptSlots::tryKeep(graph.m_vm, structure.get(), graph.identifiers()[read.identifierNumber], read.offset));
+        if (!sets.last())
+            return false;
+    }
+    for (WatchpointSet* set : sets)
+        graph.watchpoints().addLazily(*set, NeedsPoint::No);
+    read.slotIsKept = true;
+    return true;
 }
 
 Node* createRetest(Graph& graph, NodeOrigin origin, Node* object, const RegisteredStructureSet& structures, UseKind useKind)

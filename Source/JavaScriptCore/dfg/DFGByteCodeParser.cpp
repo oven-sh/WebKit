@@ -7794,11 +7794,7 @@ Node* ByteCodeParser::load(
         }
     }
 
-    if (needStructureCheck) {
-        Node* check = addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.structureSet())), unwrapped);
-        if (Options::keepProofsOfOwnReadsWithThreads() && !variant.isPropertyUnset() && variant.conditionSet().isEmpty() && !variant.callLinkStatus() && variant.intrinsic() == NoIntrinsic)
-            check->mergeFlags(NodeNeedsNoRetest);
-    }
+    Node* structureCheck = needStructureCheck ? addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.structureSet())), unwrapped) : nullptr;
 
     if (variant.isPropertyUnset()) {
         if (m_graph.watchConditions(variant.conditionSet()))
@@ -7831,6 +7827,8 @@ Node* ByteCodeParser::load(
 
         loadedValue = handleGetByOffset(
             loadPrediction, unwrapped, identifierNumber, variant.offset(), loadOp);
+        if (structureCheck && loadOp == GetByOffset)
+            structureCheck->setOnlyRead(loadedValue->storageAccessData());
     }
 
     return loadedValue;

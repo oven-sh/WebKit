@@ -146,6 +146,7 @@ private:
     {
         Node* node = block->at(indexInBlock);
         NodeType originalOp = node->op();
+        StorageAccessData* onlyRead = node->onlyRead();
         auto originOfFold = [node] { return node->origin.semantic; };
         DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
@@ -179,8 +180,10 @@ private:
         changed |= foldNodes(block, indexInBlock, indexInBlock + 1);
 
         for (Node* retest : retests) {
-            bool isOwnRead = node->op() == GetByOffset && node->child2().node() == retest->child1().node();
-            if ((Options::keepProofsOfOwnReadsWithThreads() && isOwnRead) || (node->op() == originalOp && SharedHeap::needsRetest(m_graph, node, retest->child1())))
+            if (node->op() == GetByOffset && node->child2().node() == retest->child1().node())
+                onlyRead = &node->storageAccessData();
+            bool testsItself = node->op() == originalOp && SharedHeap::needsRetest(m_graph, node, retest->child1());
+            if (testsItself || (onlyRead && retests.size() == 1 && SharedHeap::tryKeepSlot(m_graph, retest->structureSet(), *onlyRead)))
                 retest->removeWithoutChecks();
         }
         return changed;
