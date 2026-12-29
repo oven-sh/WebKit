@@ -569,6 +569,8 @@ TargetedElementSelectors ElementTargetingController::selectorsForElement(Element
 
 NODELETE static inline RectEdges<bool> computeOffsetEdges(const Style::ComputedStyle& style)
 {
+    if (!style.insetsAffectPageLayout())
+        return { };
     return {
         style.top().isSpecified(),
         style.right().isSpecified(),
@@ -757,7 +759,7 @@ static std::optional<TargetedElementInfo> targetedElementInfo(Element& element, 
 
     FloatRect boundsInClientCoordinates;
     RectEdges<bool> offsetEdges;
-    PositionType positionType = PositionType::Static;
+    Style::PositionType positionType = Style::PositionType::Static;
     {
         WeakPtr renderer = element.renderer();
         if (!renderer)
@@ -958,7 +960,7 @@ Vector<NodeIdentifier> ElementTargetingController::topologicallySortElements(con
     HashSet<NodeIdentifier> processingIDs;
     HashSet<NodeIdentifier> unprocessedIDs;
 
-    unprocessedIDs.addAll(nodeIDToOccludedElementIDs.keys());
+    unprocessedIDs.addAll(borrow(nodeIDToOccludedElementIDs).keys());
 
     while (!unprocessedIDs.isEmpty() || !processingIDs.isEmpty()) {
         if (unprocessedIDs.isEmpty()) {
@@ -1213,10 +1215,13 @@ static TargetedFrameContent targetedFrameContent(Document& document)
     document.updateLayoutIgnorePendingStylesheets();
 
     RefPtr documentElement = document.documentElement();
+    auto text = TextExtraction::extractRenderedTextPerFrame(document);
     return {
         .hasAudibleMedia = documentElement && hasAudibleMedia(*documentElement),
         .largestReplacedContentSizes = TextExtraction::extractLargestReplacedContentSizes(document),
         .mediaAndLinkURLs = documentElement ? collectMediaAndLinkURLs(*documentElement) : HashSet<URL> { },
+        .renderedText = WTF::move(text.textWithReplacedContent),
+        .screenReaderText = WTF::move(text.textWithoutReplacedContent),
     };
 }
 
@@ -1318,8 +1323,10 @@ static IntRect absoluteBoundsForTargetAreaRatio(const Element& element, WeakHash
     return bounds;
 }
 
-Vector<TargetedElementInfo> ElementTargetingController::extractTargets(Vector<Ref<Node>>&& nodes, RefPtr<Element>&& innerElement, CheckViewportAreaRatio checkViewportAreaRatio, IncludeNearbyElements includeNearbyElements)
+Vector<TargetedElementInfo> ElementTargetingController::extractTargets(Vector<Ref<Node>>&& nodesMoveIn, RefPtr<Element>&& innerElementMoveIn, CheckViewportAreaRatio checkViewportAreaRatio, IncludeNearbyElements includeNearbyElements)
 {
+    const RefPtr innerElement = WTF::move(innerElementMoveIn);
+    const auto nodes = WTF::move(nodesMoveIn);
     RefPtr page = m_page.get();
     if (!page) {
         ASSERT_NOT_REACHED();
@@ -1358,7 +1365,7 @@ Vector<TargetedElementInfo> ElementTargetingController::extractTargets(Vector<Re
     RefPtr onlyMainElement = findOnlyMainElement(*bodyElement);
     auto candidates = [&] {
         Vector<Ref<Element>> elements(ReserveCapacityTag { }, nodes.size());
-        for (auto& node : borrow(nodes)) {
+        for (auto& node : nodes) {
             if (RefPtr element = dynamicDowncast<Element>(node); element && isTargetCandidate(*element, onlyMainElement.get(), innerElement.get()))
                 elements.append(element.releaseNonNull());
         }

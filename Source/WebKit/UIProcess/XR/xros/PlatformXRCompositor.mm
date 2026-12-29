@@ -24,6 +24,7 @@
 #import <WebCore/TransformationMatrix.h>
 #import <pal/spi/cocoa/MetalSPI.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/SystemTracing.h>
 
@@ -182,6 +183,13 @@ static RetainPtr<cp_layer_renderer_configuration_t> makeLayerRendererConfigurati
     cp_layer_renderer_configuration_set_foveation_enabled(configuration.get(), enableFoveation);
     cp_layer_renderer_configuration_set_use_shared_events(configuration.get(), true);
 
+    // WebXR pages are free to draw out to the far plane (skyboxes, or a cleared depth buffer
+    // under the scene), which in reverse-Z is a depth of 0. By default the compositor skips
+    // those tiles as empty space and composites them as transparent, punching a hole through
+    // the session; an immersive-vr layer covers the whole view, so treat them as content.
+    if (PAL::canLoad_CompositorServices_cp_layer_renderer_configuration_set_far_plane_discarded())
+        cp_layer_renderer_configuration_set_far_plane_discarded(configuration.get(), false);
+
     // Nothing plumbs an XRCanvasConfiguration through yet, so on the WebGL path these have to
     // stand on their own; they are what the immersive space host asks for.
     auto colorFormat = init ? toMTLPixelFormat(init->colorFormat) : MTLPixelFormatInvalid;
@@ -242,6 +250,11 @@ static void configureBuiltInImmersiveSpaceLayer(cp_layer_renderer_configuration_
     // CompositorCoordinator reads the layer's completion event as an MTLSharedEvent so it
     // can hand a port to the web process. Without this the event is process-local.
     cp_layer_renderer_configuration_set_use_shared_events(configuration, true);
+
+    // Keep pixels at the reverse-Z far plane (depth 0) as content rather than empty space.
+    // See makeLayerRendererConfiguration().
+    if (PAL::canLoad_CompositorServices_cp_layer_renderer_configuration_set_far_plane_discarded())
+        cp_layer_renderer_configuration_set_far_plane_discarded(configuration, false);
 }
 #endif
 
@@ -313,7 +326,7 @@ void CompositorCoordinator::getPrimaryDeviceInfo(WebPageProxy& page, DeviceInfoC
 
         m_foveationEnabled = cp_layer_renderer_configuration_get_foveation_enabled(configuration.get()) && !xrFoveationDisabledByDefaults();
         auto layout = cp_layer_renderer_configuration_get_layout(configuration.get());
-        RELEASE_LOG(XR, "CompositorCoordinator: requesting layer renderer layout %" PUBLIC_LOG_STRING " (%u), foveation %d", layerRendererLayoutName(layout).characters(), static_cast<unsigned>(layout), m_foveationEnabled);
+        RELEASE_LOG(XR, "CompositorCoordinator: requesting layer renderer layout %" PUBLIC_LOG_STRING " (%u), foveation %d", layerRendererLayoutName(layout), static_cast<unsigned>(layout), m_foveationEnabled);
         m_layeredModeEnabled = layout;
 
         auto depthRange = cp_layer_renderer_configuration_get_default_depth_range(configuration.get());
@@ -356,7 +369,7 @@ void CompositorCoordinator::getPrimaryDeviceInfo(WebPageProxy& page, DeviceInfoC
     // layered one, and the viewport packing in render() assumes the shared layout unconditionally.
     // Log the negotiated layout so a repro can be attributed without a new build.
     auto layout = cp_layer_renderer_configuration_get_layout(defaultConfiguration.get());
-    RELEASE_LOG(XR, "CompositorCoordinator: negotiated layer renderer layout is %" PUBLIC_LOG_STRING " (%u), foveation %d", layerRendererLayoutName(layout).characters(), static_cast<unsigned>(layout), m_foveationEnabled);
+    RELEASE_LOG(XR, "CompositorCoordinator: negotiated layer renderer layout is %" PUBLIC_LOG_STRING " (%u), foveation %d", layerRendererLayoutName(layout), static_cast<unsigned>(layout), m_foveationEnabled);
     m_layeredModeEnabled = layout;
 
     auto defaultDepthRange = cp_layer_renderer_configuration_get_default_depth_range(defaultConfiguration.get());
@@ -508,11 +521,9 @@ void CompositorCoordinator::startSession(WebPageProxy& page, WeakPtr<PlatformXRC
     // An immersive space is a SwiftUI scene on the embedding app, but nothing about presenting
     // it is browser specific, so it is hosted here rather than behind a UI-delegate method.
     //
-    // A page creates its XRGPUBinding after the session has started, so nothing has described
-    // the canvas by the time the layer renderer has to be configured: `init` is still null even
-    // for a WebGPU session, and the granted feature list is the only thing that says which
-    // layout to ask for. The formats stay unspecified in that case and the host falls back to
-    // the preferred ones.
+    // WebGPU sessions defer initialization until XRGPUBinding.createProjectionLayer() supplies
+    // `init` with the requested color and depth formats; WebGL sessions leave `init` null and
+    // fall back to the preferred formats.
     //
     // The host lives in libWebKitSwift, which is only loaded here, when a session starts.
     if (!getWKWebXRImmersiveSpaceHostClassSingleton()) {
@@ -794,7 +805,7 @@ void CompositorCoordinator::update()
 
         auto frameMadeNoProgress = [&](ASCIILiteral reason) {
             if (skippedFrameCount >= minSkippedFrameCountForStalledRendering) {
-                RELEASE_LOG_ERROR(XR, "CompositorCoordinator: stall detected in render loop (%" PUBLIC_LOG_STRING "), terminating session...", reason.characters());
+                RELEASE_LOG_ERROR(XR, "CompositorCoordinator: stall detected in render loop (%" PUBLIC_LOG_STRING "), terminating session...", reason);
                 isRenderingStalled = true;
                 return StallCheck::Stalled;
             }
@@ -1392,17 +1403,17 @@ void CompositorCoordinator::didCompleteSessionSetup(WebPageProxy& page, WebCore:
         if (RetainPtr swapchainObject = (__bridge id)cp_layer_renderer_get_swapchain(m_cpLayer.get()); [swapchainObject isKindOfClass:getCP_OBJECT_cp_swapchainClassSingleton()]) {
             RetainPtr<CP_OBJECT_cp_swapchain> swapchain = (CP_OBJECT_cp_swapchain *)swapchainObject.get();
             for (cp_swapchain_link_t swapchainLink in swapchain.get().swapchainLinks) {
-                id<MTLTexture> referenceTexture = swapchainLink.depthTextures.firstObject;
+                RetainPtr<id<MTLTexture>> referenceTexture = swapchainLink.colorTextures.firstObject ?: swapchainLink.depthTextures.firstObject;
                 if (!referenceTexture)
                     continue;
-                initialWidth = static_cast<uint32_t>(referenceTexture.width);
-                initialHeight = static_cast<uint32_t>(referenceTexture.height);
-                initialArrayLength = static_cast<uint32_t>(referenceTexture.arrayLength);
+                initialWidth = static_cast<uint32_t>(referenceTexture.get().width);
+                initialHeight = static_cast<uint32_t>(referenceTexture.get().height);
+                initialArrayLength = static_cast<uint32_t>(referenceTexture.get().arrayLength);
                 break;
             }
         }
         if (!initialWidth || !initialHeight || !initialArrayLength)
-            RELEASE_LOG_ERROR(XR, "CompositorCoordinator: No swapchain depth texture to derive initial rendering dimensions from");
+            RELEASE_LOG_ERROR(XR, "CompositorCoordinator: No swapchain texture to derive initial rendering dimensions from");
         sessionEventClient->sessionDidInitializeRendering(m_headsetIdentifier.value(), initialWidth, initialHeight, initialArrayLength);
     }
 
@@ -1459,6 +1470,11 @@ void CompositorCoordinator::setUpDepthTextures()
     id<MTLCommandBuffer> commandBuffer = [mtlCommandQueue commandBuffer];
     ASSERT(commandBuffer);
 
+    // The compositor renders reverse-Z, so the far plane is 0, not 1. When the layer is
+    // configured to keep the far plane as content, clearing to 0 does not punch a hole through
+    // the session; fall back to FLT_MIN on OS versions without that API.
+    double clearDepth = PAL::canLoad_CompositorServices_cp_layer_renderer_configuration_set_far_plane_discarded() ? 0.0 : FLT_MIN;
+
     for (cp_swapchain_link_t swapchainLink in swapchain.get().swapchainLinks) {
         for (id<MTLTexture> depthTexture in swapchainLink.depthTextures) {
             for (NSUInteger slice = 0; slice < depthTexture.arrayLength; slice++) {
@@ -1467,7 +1483,7 @@ void CompositorCoordinator::setUpDepthTextures()
                 passDescriptor.depthAttachment.slice = slice;
                 passDescriptor.depthAttachment.loadAction = MTLLoadActionClear;
                 passDescriptor.depthAttachment.storeAction = MTLStoreActionStore;
-                passDescriptor.depthAttachment.clearDepth = FLT_MIN;
+                passDescriptor.depthAttachment.clearDepth = clearDepth;
 
                 id<MTLRenderCommandEncoder> commandEncoder = [commandBuffer renderCommandEncoderWithDescriptor:passDescriptor];
                 [commandEncoder endEncoding];
@@ -1538,7 +1554,7 @@ void CompositorCoordinator::getSupportedFeatures(WebPageProxy& page)
 std::optional<size_t> CompositorCoordinator::indexOfReusableTextures(id<MTLTexture> colorTexture, id<MTLTexture> depthTexture)
 {
     for (size_t i = 0; i < m_compositorTextures.size(); ++i) {
-        auto [cachedColorTexture, cachedDepthTexture] = m_compositorTextures[i];
+        auto [cachedColorTexture, cachedDepthTexture] = borrow(m_compositorTextures)[i];
         if (cachedColorTexture && cachedColorTexture.get() == colorTexture && cachedDepthTexture && cachedDepthTexture.get() == depthTexture)
             return i;
     }

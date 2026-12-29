@@ -535,12 +535,28 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         if (script)
             return script;
 
+        if (!deliveredOnTarget)
+            return null;
+
+        // Only a frame target's connection is bound to a single process, where script identifiers are unique.
+        // A page target also relays events from other processes, so it must not search other targets.
+        if (target instanceof WI.FrameTarget && target.processIdentifier) {
+            for (let [otherTarget, targetData] of this._targetDebuggerDataMap) {
+                if (otherTarget === target || !(otherTarget instanceof WI.FrameTarget) || otherTarget.processIdentifier !== target.processIdentifier)
+                    continue;
+
+                script = targetData.scriptForIdentifier(id);
+                if (script)
+                    return script;
+            }
+        }
+
         // FIXME: <https://webkit.org/b/325881> Remove once no domain delivers stack traces on the page target.
         // Under Site Isolation the page target owns no scripts, but its connection only reaches the main
         // frame's process, so an identifier delivered on it names a script in that process. A payload that is
         // only resolved against the page target, such as a Network initiator, may come from any process, and
         // script identifiers collide across processes.
-        if (!deliveredOnTarget || !(target instanceof WI.PageTarget))
+        if (!(target instanceof WI.PageTarget))
             return null;
 
         let mainFrame = WI.networkManager.mainFrame;
@@ -714,19 +730,27 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
     pause()
     {
+        for (let targetData of this._targetDebuggerDataMap.values())
+            targetData.activeSourceMapStep = null;
+
         if (this.paused)
             return Promise.resolve();
 
         this.dispatchEventToListeners(WI.DebuggerManager.Event.WaitingToPause);
 
         let promises = [this.awaitEvent(WI.DebuggerManager.Event.Paused, this)];
-        for (let targetData of this._targetDebuggerDataMap.values())
-            promises.push(targetData.pauseIfNeeded());
+        for (let [target, targetData] of this._targetDebuggerDataMap) {
+            if (WI.targetManager.isDebuggerThreadTarget(target))
+                promises.push(targetData.pauseIfNeeded());
+        }
         return Promise.all(promises);
     }
 
     resume()
     {
+        for (let targetData of this._targetDebuggerDataMap.values())
+            targetData.activeSourceMapStep = null;
+
         if (!this.paused)
             return Promise.resolve();
 
@@ -745,10 +769,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         if (!this.paused || !this._activeCallFrame)
             return Promise.reject(new Error("Cannot step next because debugger is not paused."));
 
-        return Promise.all([
-            this.awaitEvent(WI.DebuggerManager.Event.ActiveCallFrameDidChange, this),
-            this._activeCallFrame.target.DebuggerAgent.stepNext(),
-        ]);
+        return this._step((debuggerAgent) => debuggerAgent.stepNext());
     }
 
     stepOver()
@@ -756,10 +777,9 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         if (!this.paused || !this._activeCallFrame)
             return Promise.reject(new Error("Cannot step over because debugger is not paused."));
 
-        return Promise.all([
-            this.awaitEvent(WI.DebuggerManager.Event.ActiveCallFrameDidChange, this),
-            this._activeCallFrame.target.DebuggerAgent.stepOver(),
-        ]);
+        // When following a source map, "step over" repeats "step next" (see `_stepUsingSourceMap`) so
+        // stepping tracks original statements even when several were compiled into one generated statement.
+        return this._stepUsingSourceMap((debuggerAgent) => debuggerAgent.stepNext()) || this._step((debuggerAgent) => debuggerAgent.stepOver());
     }
 
     stepInto()
@@ -767,10 +787,8 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         if (!this.paused || !this._activeCallFrame)
             return Promise.reject(new Error("Cannot step into because debugger is not paused."));
 
-        return Promise.all([
-            this.awaitEvent(WI.DebuggerManager.Event.ActiveCallFrameDidChange, this),
-            this._activeCallFrame.target.DebuggerAgent.stepInto(),
-        ]);
+        let step = (debuggerAgent) => debuggerAgent.stepInto();
+        return this._stepUsingSourceMap(step) || this._step(step);
     }
 
     stepOut()
@@ -778,31 +796,32 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         if (!this.paused || !this._activeCallFrame)
             return Promise.reject(new Error("Cannot step out because debugger is not paused."));
 
-        return Promise.all([
-            this.awaitEvent(WI.DebuggerManager.Event.ActiveCallFrameDidChange, this),
-            this._activeCallFrame.target.DebuggerAgent.stepOut(),
-        ]);
+        return this._step((debuggerAgent) => debuggerAgent.stepOut());
     }
 
     continueUntilNextRunLoop(target)
     {
-        return this.dataForTarget(target).continueUntilNextRunLoop();
+        let targetData = this.dataForTarget(target);
+        targetData.activeSourceMapStep = null;
+        return targetData.continueUntilNextRunLoop();
     }
 
     resumeThread(target)
     {
         let targetData = this.dataForTarget(target);
+        targetData.activeSourceMapStep = null;
 
-        // A frame target pauses independently of everything else, so resuming one is a full resume.
-        // Other targets live in the page's process, so keep the bounded advance (bug 164305): resuming
+        // A frame target that no paused target pauses together with is independent, so resuming it is a full resume.
+        // Any other target shares its process with the paused ones, so keep the bounded advance (bug 164305): resuming
         // fully would let the target run free while the rest of the process is still paused.
-        if (target instanceof WI.FrameTarget)
+        if (target instanceof WI.FrameTarget && !this._hasPausedTargetPropagatingTo(target))
             return targetData.resumeIfNeeded();
         return targetData.continueUntilNextRunLoop();
     }
 
     continueToLocation(script, lineNumber, columnNumber)
     {
+        this.dataForTarget(script.target).activeSourceMapStep = null;
         return script.target.DebuggerAgent.continueToLocation({scriptId: script.id, lineNumber, columnNumber});
     }
 
@@ -1033,27 +1052,21 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         WI.Script.resetUniqueDisplayNameNumbers(target);
 
-        for (let script of this._targetDebuggerDataMap.get(target)?.scripts || [])
-            script.releaseDisplayName();
+        let targetData = this._targetDebuggerDataMap.get(target);
+        if (targetData) {
+            targetData.activeSourceMapStep = null;
+            for (let script of targetData.scripts)
+                script.releaseDisplayName();
+        }
 
         // Only clear state belonging to the target that was cleared. The Debugger domain's
         // targetTypes includes "frame", so a subframe appearing emits this for its own target.
         this._internalWebKitScripts.delete(target);
         this._targetDebuggerDataMap.delete(target);
 
-        this._ignoreBreakpointDisplayLocationDidChangeEvent = true;
-
         // Mark this target's breakpoints as unresolved. They will be reported as resolved when
-        // breakpointResolved is called as the page loads. A breakpoint can be resolved in more
-        // than one target, so only drop the locations belonging to the cleared target.
-        for (let breakpoint of this._breakpoints) {
-            breakpoint.clearResolvedLocationsForTarget(target);
-
-            if (breakpoint.sourceCodeLocation.sourceCode?.target === target)
-                breakpoint.sourceCodeLocation.sourceCode = null;
-        }
-
-        this._ignoreBreakpointDisplayLocationDidChangeEvent = false;
+        // breakpointResolved is called as the page loads.
+        this._clearBreakpointLocationsForTarget(target);
 
         this.dispatchEventToListeners(WI.DebuggerManager.Event.ScriptsCleared, {target});
 
@@ -1078,7 +1091,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         for (var i = 0; i < callFramesPayload.length; ++i) {
             var callFramePayload = callFramesPayload[i];
-            var sourceCodeLocation = this._sourceCodeLocationFromPayload(target, callFramePayload.location);
+            var sourceCodeLocation = this._sourceCodeLocationFromPayload(target, callFramePayload.location, {deliveredOnTarget: true});
             // FIXME: There may be useful call frames without a source code location (native callframes), should we include them?
             if (!sourceCodeLocation)
                 continue;
@@ -1109,22 +1122,36 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
             return;
         }
 
+        let sourceMapStep = targetData.activeSourceMapStep;
+        if (sourceMapStep && this._shouldContinueSteppingUsingSourceMap(sourceMapStep, pauseReason, activeCallFrame, callFrames.length)) {
+            sourceMapStep.command(target.DebuggerAgent).catch((error) => {
+                if (targetData.activeSourceMapStep !== sourceMapStep)
+                    return;
+
+                targetData.activeSourceMapStep = null;
+                WI.reportInternalError(error);
+                this.debuggerDidPause(target, callFramesPayload, reason, data, asyncStackTracePayload);
+            });
+            return;
+        }
+
+        targetData.activeSourceMapStep = null;
+
         let stackTrace = new WI.StackTrace(callFrames, {
-            parentStackTrace: WI.StackTrace.fromPayload(target, asyncStackTracePayload),
+            parentStackTrace: WI.StackTrace.fromPayload(target, asyncStackTracePayload, {deliveredOnTarget: true}),
         });
+
+        let activeSourceCodeLocation = activeCallFrame.sourceCodeLocation;
+        if (WI.settings.experimentalSourceMapStepping.value && activeSourceCodeLocation.hasMappedLocation())
+            activeSourceCodeLocation.displaySourceCode.updateStatementBoundaryPositionsIfNeeded();
+
         targetData.updateForPause(stackTrace, pauseReason, pauseData);
 
         // Pause other targets because at least one target has paused.
         // FIXME: Should this be done on the backend?
-        // Don't propagate pause to/from frame targets — they run in separate processes
-        // under site isolation with independent execution. A frame target pausing should
-        // not freeze the page, and the page pausing should not force-pause frame targets.
-        if (!(target instanceof WI.FrameTarget)) {
-            for (let [otherTarget, otherTargetData] of this._targetDebuggerDataMap) {
-                if (otherTarget instanceof WI.FrameTarget)
-                    continue;
+        for (let [otherTarget, otherTargetData] of this._targetDebuggerDataMap) {
+            if (this._pausePropagatesTo(target, otherTarget))
                 otherTargetData.pauseIfNeeded();
-            }
         }
 
         let activeCallFrameDidChange = this._activeCallFrame && this._activeCallFrame.target === target;
@@ -1255,6 +1282,33 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
     // Private
 
+    _pausePropagatesTo(pausedTarget, otherTarget)
+    {
+        if (!WI.targetManager.isDebuggerThreadTarget(otherTarget))
+            return false;
+
+        // Frame targets of one process share a thread, and the backend already holds the others while one is paused.
+        if (pausedTarget instanceof WI.FrameTarget && otherTarget instanceof WI.FrameTarget)
+            return false;
+
+        // A target in another process pauses independently, unless the global debugger pause holds its frames.
+        if (pausedTarget.processIdentifier && otherTarget.processIdentifier)
+            return pausedTarget.processIdentifier === otherTarget.processIdentifier;
+
+        // COMPATIBILITY (macOS 27.3, iOS 27.3): `Target.TargetInfo.processIdentifier` did not exist yet.
+        // WebKitLegacy does not send it either. Without it, frame targets are not paused together with other targets.
+        return !(pausedTarget instanceof WI.FrameTarget) && !(otherTarget instanceof WI.FrameTarget);
+    }
+
+    _hasPausedTargetPropagatingTo(target)
+    {
+        for (let [otherTarget, otherTargetData] of this._targetDebuggerDataMap) {
+            if (otherTarget !== target && otherTargetData.paused && this._pausePropagatesTo(otherTarget, target))
+                return true;
+        }
+        return false;
+    }
+
     _frameForExecutionContext(target, executionContextId)
     {
         if (!executionContextId)
@@ -1273,10 +1327,9 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         return null;
     }
 
-    _sourceCodeLocationFromPayload(target, payload)
+    _sourceCodeLocationFromPayload(target, payload, options)
     {
-        let targetData = this.dataForTarget(target);
-        let script = targetData.scriptForIdentifier(payload.scriptId);
+        let script = this.scriptForStackTraceIdentifier(payload.scriptId, target, options);
         if (!script)
             return null;
 
@@ -1780,6 +1833,21 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         this._stopDisablingBreakpointsTemporarily();
     }
 
+    _clearBreakpointLocationsForTarget(target)
+    {
+        this._ignoreBreakpointDisplayLocationDidChangeEvent = true;
+
+        // A breakpoint can be resolved in more than one target, so only drop the locations belonging to this target.
+        for (let breakpoint of this._breakpoints) {
+            breakpoint.clearResolvedLocationsForTarget(target);
+
+            if (breakpoint.sourceCodeLocation.sourceCode?.target === target)
+                breakpoint.sourceCodeLocation.sourceCode = null;
+        }
+
+        this._ignoreBreakpointDisplayLocationDidChangeEvent = false;
+    }
+
     _targetRemoved(event)
     {
         let wasPaused = this.paused;
@@ -1797,10 +1865,17 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
             }
         }
 
-        for (let script of this._targetDebuggerDataMap.get(target)?.scripts || [])
-            script.releaseDisplayName();
+        let targetData = this._targetDebuggerDataMap.get(target);
+        if (targetData) {
+            targetData.activeSourceMapStep = null;
+            for (let script of targetData.scripts)
+                script.releaseDisplayName();
+        }
 
         this._targetDebuggerDataMap.delete(target);
+
+        // A removed target sends no globalObjectCleared, so drop its breakpoint locations here.
+        this._clearBreakpointLocationsForTarget(target);
 
         if (!this.paused && wasPaused)
             this.dispatchEventToListeners(WI.DebuggerManager.Event.Resumed);
@@ -1861,6 +1936,10 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
     _didResumeInternal(target)
     {
+        let targetData = this._targetDebuggerDataMap.get(target);
+        if (targetData)
+            targetData.activeSourceMapStep = null;
+
         if (!this.paused)
             return;
 
@@ -1917,6 +1996,98 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
             this.dispatchEventToListeners(WI.DebuggerManager.Event.ProbeSetAdded, {probeSet});
         }
         return probeSet;
+    }
+
+    _step(command, sourceMapStep)
+    {
+        sourceMapStep ||= null;
+
+        let targetData = this.dataForTarget(this._activeCallFrame.target);
+        targetData.activeSourceMapStep = sourceMapStep;
+
+        return Promise.all([
+            this.awaitEvent(WI.DebuggerManager.Event.ActiveCallFrameDidChange, this),
+            command(targetData.target.DebuggerAgent).catch((error) => {
+                if (targetData.activeSourceMapStep === sourceMapStep)
+                    targetData.activeSourceMapStep = null;
+                throw error;
+            }),
+        ]);
+    }
+
+    _stepUsingSourceMap(command)
+    {
+        if (!WI.settings.experimentalSourceMapStepping.value)
+            return null;
+
+        // COMPATIBILITY (iOS 13.4): Debugger.stepNext did not exist yet.
+        let target = this._activeCallFrame.target;
+        if (!target.hasCommand("Debugger.stepNext"))
+            return null;
+
+        let callFrames = this.dataForTarget(target).stackTrace?.callFrames;
+        let sourceCodeLocation = callFrames?.[0]?.sourceCodeLocation;
+        if (!sourceCodeLocation?.hasMappedLocation())
+            return null;
+
+        sourceCodeLocation.displaySourceCode.updateStatementBoundaryPositionsIfNeeded();
+
+        return this._step(command, {
+            command,
+            sourceCodeLocation,
+            callFrameCount: callFrames.length,
+            stepCount: 0,
+        });
+    }
+
+    _shouldContinueSteppingUsingSourceMap(sourceMapStep, pauseReason, callFrame, callFrameCount)
+    {
+        if (!WI.settings.experimentalSourceMapStepping.value)
+            return false;
+
+        // Never skip a real pause (i.e. only skip pauses from stepping).
+        if (pauseReason !== WI.DebuggerManager.PauseReason.Other)
+            return false;
+
+        // Prevent loops (or a pathological source map) from infinitely stepping.
+        if (sourceMapStep.stepCount >= 500)
+            return false;
+
+        if (callFrameCount !== sourceMapStep.callFrameCount)
+            return false;
+
+        let startSourceCodeLocation = sourceMapStep.sourceCodeLocation;
+        let currentSourceCodeLocation = callFrame.sourceCodeLocation;
+
+        if (!currentSourceCodeLocation.hasMappedLocation())
+            return false;
+
+        if (currentSourceCodeLocation.displaySourceCode !== startSourceCodeLocation.displaySourceCode)
+            return false;
+
+        // Skip generated pauses (e.g. sub-expression calls) that map to the same original statement.
+        if (this._findClosestSourceMapStatementBoundary(currentSourceCodeLocation).equals(this._findClosestSourceMapStatementBoundary(startSourceCodeLocation))) {
+            ++sourceMapStep.stepCount;
+            return true;
+        }
+
+        if (currentSourceCodeLocation.displayIsAfter(startSourceCodeLocation))
+            return false;
+
+        // Only pause when the generated location also moved backwards if the mapped
+        // location also moved backwards (e.g. a loop revisiting an earlier statement).
+        if (currentSourceCodeLocation.isBefore(startSourceCodeLocation))
+            return false;
+
+        ++sourceMapStep.stepCount;
+        return true;
+    }
+
+    _findClosestSourceMapStatementBoundary(sourceCodeLocation)
+    {
+        let boundaries = sourceCodeLocation.displaySourceCode.statementBoundaryPositions;
+        let index = (boundaries?.upperBound(sourceCodeLocation.displayPosition(), WI.SourceCodePosition.compare) || 0) - 1;
+        return boundaries?.[index] || new WI.SourceCodePosition(sourceCodeLocation.displayLineNumber, 0);
     }
 
     *#allSupportedTargets() {

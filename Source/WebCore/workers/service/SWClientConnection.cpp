@@ -46,6 +46,7 @@
 #include "WorkerFetchResult.h"
 #include "WorkerGlobalScope.h"
 #include "WorkerSWClientConnection.h"
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/text/MakeString.h>
 
@@ -76,8 +77,8 @@ SWClientConnection::~SWClientConnection() = default;
 
 void SWClientConnection::scheduleJob(ServiceWorkerOrClientIdentifier contextIdentifier, const ServiceWorkerJobData& jobData)
 {
-    auto addResult = m_scheduledJobSources.add(jobData.identifier().jobIdentifier, contextIdentifier);
-    ASSERT_UNUSED(addResult, addResult.isNewEntry);
+    bool isNewEntry = m_scheduledJobSources.add(jobData.identifier().jobIdentifier, contextIdentifier).isNewEntry;
+    ASSERT_UNUSED(isNewEntry, isNewEntry);
 
     scheduleJobInServer(jobData);
 }
@@ -88,7 +89,7 @@ bool SWClientConnection::postTaskForJob(ServiceWorkerJobIdentifier jobIdentifier
 
     auto iterator = m_scheduledJobSources.find(jobIdentifier);
     if (iterator == m_scheduledJobSources.end()) {
-        LOG_ERROR("Job %s was not found", makeUTF8CString(jobIdentifier.loggingString()));
+        LOG_ERROR("Job %s was not found", jobIdentifier.loggingString());
         return false;
     }
     auto isPosted = dispatchToContextThreadIfNecessary(iterator->value, [jobIdentifier, task = WTF::move(task)] (ScriptExecutionContext& context) mutable {
@@ -104,7 +105,7 @@ bool SWClientConnection::postTaskForJob(ServiceWorkerJobIdentifier jobIdentifier
 
 void SWClientConnection::jobRejectedInServer(ServiceWorkerJobIdentifier jobIdentifier, ExceptionData&& exceptionData)
 {
-    postTaskForJob(jobIdentifier, IsJobComplete::Yes, [exceptionData = WTF::move(exceptionData).isolatedCopy()] (auto& job) mutable {
+    postTaskForJob(jobIdentifier, IsJobComplete::Yes, [exceptionData = WTF::move(exceptionData)](auto& job) mutable {
         job.failedWithException(WTF::move(exceptionData).toException());
     });
 }
@@ -112,7 +113,7 @@ void SWClientConnection::jobRejectedInServer(ServiceWorkerJobIdentifier jobIdent
 void SWClientConnection::registrationJobResolvedInServer(ServiceWorkerJobIdentifier jobIdentifier, ServiceWorkerRegistrationData&& registrationData, ShouldNotifyWhenResolved shouldNotifyWhenResolved)
 {
     auto registrationKey = registrationData.key;
-    bool isPosted = postTaskForJob(jobIdentifier, IsJobComplete::Yes, [registrationData = WTF::move(registrationData).isolatedCopy(), shouldNotifyWhenResolved] (auto& job) mutable {
+    bool isPosted = postTaskForJob(jobIdentifier, IsJobComplete::Yes, [registrationData = WTF::move(registrationData), shouldNotifyWhenResolved](auto& job) mutable {
         job.resolvedWithRegistration(WTF::move(registrationData), shouldNotifyWhenResolved);
     });
 
@@ -126,7 +127,7 @@ void SWClientConnection::startScriptFetchForServer(ServiceWorkerJobIdentifier jo
         job.startScriptFetch(cachePolicy);
     });
     if (!isPosted)
-        finishFetchingScriptInServer({ serverConnectionIdentifier(), jobIdentifier }, WTF::move(registrationKey), workerFetchError(ResourceError { errorDomainWebKitInternal, 0, { }, makeString("Failed to fetch script for service worker with scope "_s, registrationKey.scope().string()) }));
+        finishFetchingScriptInServer({ serverConnectionIdentifier(), jobIdentifier }, WTF::move(registrationKey), workerFetchError(ResourceError { errorDomainWebKitInternal, 0, { }, makeString("Failed to fetch script for service worker with scope "_s, protect(registrationKey.scope().string())) }));
 }
 
 static void postMessageToContainer(ScriptExecutionContext& context, MessageWithMessagePorts&& message, ServiceWorkerData&& sourceData, const SecurityOriginData& sourceOrigin)
@@ -143,7 +144,7 @@ void SWClientConnection::dispatchMessageToServiceWorkerClient(ScriptExecutionCon
         postMessageToContainer(*destinationDocument, WTF::move(message), WTF::move(sourceData), sourceOrigin);
         return;
     }
-    ScriptExecutionContext::postTaskTo(destinationContextIdentifier, [message = WTF::move(message), sourceData = WTF::move(sourceData).isolatedCopy(), sourceOrigin = sourceOrigin.isolatedCopy(), messageDispatched = WTF::move(messageDispatched)](auto& context) mutable {
+    ScriptExecutionContext::postTaskTo(destinationContextIdentifier, [message = WTF::move(message), sourceData = WTF::move(sourceData), sourceOrigin, messageDispatched = WTF::move(messageDispatched)](auto& context) mutable {
         postMessageToContainer(context, WTF::move(message), WTF::move(sourceData), sourceOrigin);
     });
 }
@@ -305,7 +306,7 @@ void SWClientConnection::clearPendingJobs()
     RELEASE_ASSERT(isMainThread());
 
     auto jobSources = WTF::move(m_scheduledJobSources);
-    for (auto& keyValue : jobSources) {
+    for (auto& keyValue : borrow(jobSources)) {
         dispatchToContextThreadIfNecessary(keyValue.value, [identifier = keyValue.key] (auto& context) {
             if (RefPtr container = context.serviceWorkerContainer()) {
                 if (RefPtr job = container->job(identifier))

@@ -49,13 +49,18 @@ public:
         FirstPartyVisit = 1 << 1,
         FirstPartyUserGesture = 1 << 2,
         HighValueFraudTarget = 1 << 3,
+        PasswordInput = 1 << 4,
+        OAuth = 1 << 5,
+        Passkey = 1 << 6,
+        LoginStatus = 1 << 7,
     };
-    static constexpr OptionSet<Signal> persistedSignals { Signal::Autofill, Signal::FirstPartyVisit, Signal::FirstPartyUserGesture };
+    static constexpr OptionSet<Signal> persistedSignals { Signal::Autofill, Signal::FirstPartyVisit, Signal::FirstPartyUserGesture, Signal::PasswordInput, Signal::OAuth, Signal::Passkey, Signal::LoginStatus };
     static constexpr OptionSet<Signal> firstPartySignals { Signal::FirstPartyVisit, Signal::FirstPartyUserGesture };
+    static constexpr OptionSet<Signal> credentialSignals { Signal::Autofill, Signal::PasswordInput, Signal::OAuth, Signal::Passkey, Signal::LoginStatus };
     static constexpr uint32_t defaultMaximumSiteCount = 5000;
 
     using UserInteractionDomainFetcher = Function<void(CompletionHandler<void(std::optional<HashMap<WebCore::RegistrableDomain, WallTime>>&&)>&&)>;
-    static Ref<IsolatedSiteStore> create(const String& databaseDirectoryPath, UserInteractionDomainFetcher&&, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&& additionalSitesForTesting);
+    static Ref<IsolatedSiteStore> create(const String& databaseDirectoryPath, UserInteractionDomainFetcher&&, bool userSignalsEnabled, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&& additionalSitesForTesting);
     ~IsolatedSiteStore();
 
     void addSite(const WebCore::Site&, Signal);
@@ -77,7 +82,7 @@ public:
     void setMaximumSiteCountForTesting(uint32_t);
 
 private:
-    IsolatedSiteStore(const String& databaseDirectoryPath, UserInteractionDomainFetcher&&, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&&);
+    IsolatedSiteStore(const String& databaseDirectoryPath, UserInteractionDomainFetcher&&, bool userSignalsEnabled, bool highValueFraudTargetDomainsEnabled, HashSet<WebCore::RegistrableDomain>&&);
 
     static WorkQueue& sharedWorkQueueSingleton();
 
@@ -112,6 +117,7 @@ private:
     UserInteractionDomainFetcher m_userInteractionDomainFetcher;
     HashSet<WebCore::RegistrableDomain> m_additionalSitesForTesting;
     uint32_t m_maximumSiteCount { defaultMaximumSiteCount };
+    const bool m_userSignalsEnabled { false };
     const bool m_isPersistent { false };
     bool m_highValueFraudTargetDomainsEnabled { false };
     bool m_isLoaded { false };

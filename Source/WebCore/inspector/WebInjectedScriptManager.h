@@ -30,9 +30,11 @@
 #include <wtf/FastMalloc.h>
 #include <wtf/RefPtr.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/WeakPtr.h>
 
 namespace WebCore {
 
+class InstrumentingAgents;
 class LocalDOMWindow;
 
 class WebInjectedScriptManager final : public Inspector::InjectedScriptManager, public RefCounted<WebInjectedScriptManager> {
@@ -40,11 +42,13 @@ class WebInjectedScriptManager final : public Inspector::InjectedScriptManager, 
     WTF_MAKE_TZONE_ALLOCATED(WebInjectedScriptManager);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(WebInjectedScriptManager);
 public:
-    NODELETE static Ref<WebInjectedScriptManager> create(Inspector::InspectorEnvironment&, Ref<Inspector::InjectedScriptHost>&&);
+    // A manager created without a shared slot owns its $0 and resets it when it discards its injected scripts.
+    NODELETE static Ref<WebInjectedScriptManager> create(Inspector::InspectorEnvironment&, Ref<Inspector::InjectedScriptHost>&&, InstrumentingAgents&, RefPtr<CommandLineAPIHost::InspectedObjectSlot>&& sharedInspectedObjectSlot = nullptr);
 
     ~WebInjectedScriptManager() final;
 
     CommandLineAPIHost* commandLineAPIHost() const LIFETIME_BOUND { return m_commandLineAPIHost.get(); }
+    CommandLineAPIHost::InspectedObjectSlot& inspectedObjectSlot() const LIFETIME_BOUND { return m_inspectedObjectSlot.get(); }
 
     void addClient();
     void removeClient();
@@ -52,17 +56,21 @@ public:
     void connect() final;
     void disconnect() final;
     void discardInjectedScripts() final;
+    std::optional<Inspector::Protocol::Runtime::ExecutionContextId> discardInjectedScriptFor(JSC::JSGlobalObject&) final;
 
     void discardInjectedScriptsFor(LocalDOMWindow&);
 
 private:
     bool isWebInjectedScriptManager() const final { return true; }
 
-    WebInjectedScriptManager(Inspector::InspectorEnvironment&, Ref<Inspector::InjectedScriptHost>&&);
+    WebInjectedScriptManager(Inspector::InspectorEnvironment&, Ref<Inspector::InjectedScriptHost>&&, InstrumentingAgents&, RefPtr<CommandLineAPIHost::InspectedObjectSlot>&&);
 
     void didCreateInjectedScript(const Inspector::InjectedScript&) final;
 
+    WeakPtr<InstrumentingAgents> m_instrumentingAgents;
     RefPtr<CommandLineAPIHost> m_commandLineAPIHost;
+    const Ref<CommandLineAPIHost::InspectedObjectSlot> m_inspectedObjectSlot;
+    const bool m_ownsInspectedObjectSlot;
     int m_clientCount { 0 };
 };
 

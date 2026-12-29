@@ -285,8 +285,8 @@ public:
     // Identical to multiply(TransformationMatrix&), but saving a AffineTransform -> TransformationMatrix roundtrip for identity or translation matrices.
     TransformationMatrix& multiplyAffineTransform(const AffineTransform&);
 
-    NODELETE WEBCORE_EXPORT TransformationMatrix& scale(double);
-    NODELETE WEBCORE_EXPORT TransformationMatrix& scaleNonUniform(double sx, double sy);
+    NODELETE WEBCORE_EXPORT TransformationMatrix& scale(double) LIFETIME_BOUND;
+    NODELETE WEBCORE_EXPORT TransformationMatrix& scaleNonUniform(double sx, double sy) LIFETIME_BOUND;
     NODELETE TransformationMatrix& scale3d(double sx, double sy, double sz);
 
     enum class RotationSnapping {
@@ -304,7 +304,7 @@ public:
     TransformationMatrix& rotate3d(double x, double y, double z, double angle, RotationSnapping = RotationSnapping::Snap90degRotations);
 
     NODELETE WEBCORE_EXPORT TransformationMatrix& translate(double tx, double ty);
-    NODELETE WEBCORE_EXPORT TransformationMatrix& translate3d(double tx, double ty, double tz);
+    NODELETE WEBCORE_EXPORT TransformationMatrix& translate3d(double tx, double ty, double tz) LIFETIME_BOUND;
 
     // translation added with a post-multiply
     NODELETE TransformationMatrix& translateRight(double tx, double ty);
@@ -330,7 +330,7 @@ public:
     //
     //     new_mat * (scale3d(z, z, z) * x) == scale3d(z, z, z) * (mat * x)
     //
-    NODELETE TransformationMatrix& zoom(double zoomFactor);
+    NODELETE TransformationMatrix& zoom(double zoomFactor) LIFETIME_BOUND;
     NODELETE TransformationMatrix& unzoom(double zoomFactor);
 
     NODELETE WEBCORE_EXPORT bool isInvertible() const;
@@ -381,6 +381,12 @@ public:
     NODELETE WEBCORE_EXPORT void flatten();
 
     NODELETE WEBCORE_EXPORT AffineTransform toAffineTransform() const;
+
+    // Computes the first-order Taylor expansion (Jacobian linearization) of the 2D projective
+    // homography (z = 0) around the given local reference point. Returns std::nullopt when the
+    // point lies on or behind the eye plane (w <= 0).
+    // See https://en.wikipedia.org/wiki/Linear_approximation
+    WEBCORE_EXPORT std::optional<AffineTransform> affineApproximation(const FloatPoint&) const;
 
     struct Translation2DIPCData {
         double m41 { 0 };
@@ -451,7 +457,7 @@ public:
 
     NODELETE bool isIntegerTranslation() const;
 
-    NODELETE bool containsOnlyFiniteValues() const;
+    NODELETE WEBCORE_EXPORT bool containsOnlyFiniteValues() const;
 
     // Returns the matrix without 3D components.
     NODELETE TransformationMatrix to2dTransform() const;

@@ -41,7 +41,7 @@ public:
 
     void setActive(bool) final;
 
-    State state() const override;
+    NODELETE State state() const override;
     void setState(State) override;
 
     State stateToRestore() const final { return m_stateToRestore; }
@@ -84,6 +84,7 @@ public:
     bool canPlayConcurrently(const PlatformMediaSessionInterface&) const final;
 
     WeakPtr<PlatformMediaSessionInterface> selectBestMediaSession(const Vector<WeakPtr<PlatformMediaSessionInterface>>&, PlaybackControlsPurpose) override;
+    NowPlayingSelectionState nowPlayingSelectionState(const Vector<WeakPtr<PlatformMediaSessionInterface>>&) override;
 
     bool isActiveNowPlayingSession() const final { return m_isActiveNowPlayingSession; }
     void setActiveNowPlayingSession(bool) final;
@@ -132,33 +133,33 @@ struct LogArgument;
 
 template <>
 struct LogArgument<WebCore::PlatformMediaSession::State> {
-    static String toString(const WebCore::PlatformMediaSession::State state)
+    static RefPtr<StringImpl> toString(const WebCore::PlatformMediaSession::State state)
     {
-        return convertEnumerationToString(state);
+        return convertEnumerationToString(state).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::PlatformMediaSession::InterruptionType> {
-    static String toString(const WebCore::PlatformMediaSession::InterruptionType state)
+    static RefPtr<StringImpl> toString(const WebCore::PlatformMediaSession::InterruptionType state)
     {
-        return convertEnumerationToString(state);
+        return convertEnumerationToString(state).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::PlatformMediaSession::RemoteControlCommandType> {
-    static String toString(const WebCore::PlatformMediaSession::RemoteControlCommandType command)
+    static RefPtr<StringImpl> toString(const WebCore::PlatformMediaSession::RemoteControlCommandType command)
     {
-        return convertEnumerationToString(command);
+        return convertEnumerationToString(command).releaseImpl();
     }
 };
 
 template <>
 struct LogArgument<WebCore::PlatformMediaSession::MediaType> {
-    static String toString(const WebCore::PlatformMediaSession::MediaType mediaType)
+    static RefPtr<StringImpl> toString(const WebCore::PlatformMediaSession::MediaType mediaType)
     {
-        return convertEnumerationToString(mediaType);
+        return convertEnumerationToString(mediaType).releaseImpl();
     }
 };
 

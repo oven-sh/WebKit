@@ -76,7 +76,6 @@
 #import "WebContentReader.h"
 #import "markup.h"
 #import <pal/spi/cocoa/NSAttributedStringSPI.h>
-#import <ranges>
 #import <wtf/BlockObjCExceptions.h>
 #import <wtf/Borrow.h>
 #import <wtf/HashSet.h>
@@ -84,6 +83,10 @@
 #import <wtf/cocoa/SpanCocoa.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/text/MakeString.h>
+
+#if PLATFORM(IOS_FAMILY)
+#import "UIFoundationSoftLink.h"
+#endif
 
 namespace WebCore {
 
@@ -96,7 +99,8 @@ String Editor::selectionInHTMLFormat()
 {
     if (ImageOverlay::isInsideOverlay(document().selection().selection()))
         return { };
-    return serializePreservingVisualAppearance(document().selection().selection(), ResolveURLs::YesExcludingURLsForPrivacy, SerializeComposedTree::Yes, IgnoreUserSelectNone::Yes);
+    return serializePreservingVisualAppearance(document().selection().selection(), ResolveURLs::YesExcludingURLsForPrivacy, SerializeComposedTree::Yes, IgnoreUserSelectNone::Yes,
+        PreserveBaseElement::No, PreserveDirectionForInlineText::No, nullptr, FilterLinkDecoration::Yes);
 }
 
 #if ENABLE(ATTACHMENT_ELEMENT)
@@ -168,39 +172,39 @@ static RetainPtr<NSAttributedString> selectionAsAttributedString(const Document&
     return range ? attributedString(*range, IgnoreUserSelectNone::Yes, MarkRemoteFrameContentPositions::Yes).nsAttributedString() : adoptNS([NSAttributedString new]);
 }
 
-static RetainPtr<NSAttributedString> attributedStringByReplacingRemoteFrameMarkers(RetainPtr<NSAttributedString>&& string, const HashMap<FrameIdentifier, AttributedString>& remoteFrameContent)
+static RetainPtr<NSAttributedString> attributedStringByFilteringLinkDecoration(RetainPtr<NSAttributedString>&& inputString, const Document& document)
 {
-    HashMap<String, AttributedString> contentByFrameIdentifier;
-    for (auto& [frameIdentifier, content] : remoteFrameContent)
-        contentByFrameIdentifier.set(makeString(frameIdentifier.toUInt64()), content);
+    RetainPtr string = WTF::move(inputString);
+    RefPtr page = document.page();
+    if (!page || ![string length])
+        return string;
 
-    RetainPtr result = adoptNS([[NSMutableAttributedString alloc] initWithAttributedString:string]);
-    HashSet<String> replacedFrameIdentifiers;
-    while (true) {
-        Vector<std::pair<NSRange, String>> markers;
-        [result enumerateAttribute:protect(remoteFrameIdentifierAttributeName()) inRange:NSMakeRange(0, [result length]) options:0 usingBlock:[&](id value, NSRange range, BOOL *) {
-            if (RetainPtr identifier = dynamic_objc_cast<NSString>(value))
-                markers.append({ range, identifier.get() });
-        }];
+    __block RetainPtr<NSMutableAttributedString> filteredString;
+    [string enumerateAttribute:NSLinkAttributeName inRange:NSMakeRange(0, [string length]) options:0 usingBlock:^(id value, NSRange range, BOOL *) {
+        URL url;
+        if (RetainPtr nsURL = dynamic_objc_cast<NSURL>(value))
+            url = URL { nsURL.get() };
+        else if (RetainPtr urlString = dynamic_objc_cast<NSString>(value))
+            url = URL { String { urlString.get() }.impl() };
+        if (!url.isValid())
+            return;
 
-        if (markers.isEmpty())
-            break;
+        auto filteredURL = page->applyLinkDecorationFiltering(url, LinkDecorationFilteringTrigger::Copy);
+        if (filteredURL == url)
+            return;
 
-        // Replace back to front so that each range stays valid as earlier ones are substituted.
-        for (auto& [range, frameIdentifier] : borrow(markers).get() | std::views::reverse) {
-            RetainPtr<NSAttributedString> content;
-            if (replacedFrameIdentifiers.add(frameIdentifier).isNewEntry) {
-                if (auto it = contentByFrameIdentifier.find(frameIdentifier); it != contentByFrameIdentifier.end())
-                    content = it->value.nsAttributedString();
-            }
+        RetainPtr filteredNSURL = filteredURL.createNSURL();
+        if (!filteredNSURL)
+            return;
 
-            if (content)
-                [result replaceCharactersInRange:range withAttributedString:content];
-            else
-                [result deleteCharactersInRange:range];
-        }
-    }
-    return result;
+        if (!filteredString)
+            filteredString = adoptNS([string mutableCopy]);
+        [filteredString addAttribute:NSLinkAttributeName value:filteredNSURL.get() range:range];
+    }];
+
+    if (filteredString)
+        return filteredString;
+    return string;
 }
 
 template<typename PasteboardContent>
@@ -213,8 +217,8 @@ void populateRichTextDataIfNeeded(PasteboardContent& content, const Document& do
     if (!stringWithRemoteFrameMarkers)
         return;
 
-    auto string = attributedStringByReplacingRemoteFrameMarkers(WTF::move(stringWithRemoteFrameMarkers), remoteFrameContent);
-    content.dataInRTFDFormat = [string containsAttachments] ? Editor::dataInRTFDFormat(string.get()) : nullptr;
+    auto string = attributedStringByFilteringLinkDecoration(attributedStringByReplacingRemoteFrameMarkers(WTF::move(stringWithRemoteFrameMarkers), remoteFrameContent), document);
+    content.dataInRTFDFormat = [string containsAttachmentsInRange:NSMakeRange(0, [string length])] ? Editor::dataInRTFDFormat(string.get()) : nullptr;
     content.dataInRTFFormat = Editor::dataInRTFFormat(string.get());
     content.dataInAttributedStringFormat = AttributedString::fromNSAttributedString(string.get());
 }

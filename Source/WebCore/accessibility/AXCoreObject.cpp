@@ -46,7 +46,9 @@
 #include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "TextDecorationPainter.h"
+#include <wtf/Borrow.h>
 #include <wtf/Deque.h>
+#include <wtf/OrderedHashSet.h>
 #include <wtf/text/MakeString.h>
 
 namespace WebCore {
@@ -477,7 +479,7 @@ std::optional<AXStitchGroup> AXCoreObject::stitchGroupFromGroups(const Vector<AX
         return { };
 
     AXID thisAXID = objectID();
-    for (const auto& group : *groups) {
+    for (const auto& group : borrow(*groups)) {
         // Stitching zero or one elements doesn't make sense, so ensure our group is two or larger.
         AX_ASSERT(group.members().size() >= 2);
 
@@ -525,11 +527,11 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::crossFrameUnignoredChild
             appendCrossFrameContent(result, *crossFrameChild);
     } else {
         AccessibilityChildrenVector splicedResult(ReserveCapacityTag { }, result.size());
-        for (size_t i = 0; i < result.size(); i++) {
-            if (RefPtr crossFrameChild = protect(result[i])->crossFrameChildObject())
+        for (auto& child : borrow(result)) {
+            if (RefPtr crossFrameChild = child->crossFrameChildObject())
                 appendCrossFrameContent(splicedResult, *crossFrameChild);
             else
-                splicedResult.append(WTF::move(result[i]));
+                splicedResult.append(WTF::move(child));
         }
         result = WTF::move(splicedResult);
     }
@@ -648,7 +650,7 @@ RefPtr<AXCoreObject> AXCoreObject::nextSiblingUnignored() const
         return nullptr;
 
     for (size_t i = index + 1; i < siblings.size(); ++i) {
-        auto& sibling = siblings[i];
+        Ref sibling = siblings[i];
         if (sibling->isIgnored())
             continue;
         // Skip children that have been stitched into another object,
@@ -676,7 +678,7 @@ RefPtr<AXCoreObject> AXCoreObject::previousSiblingUnignored() const
         return nullptr;
 
     for (size_t i = index; i > 0; --i) {
-        auto& sibling = siblings[i - 1];
+        Ref sibling = siblings[i - 1];
         if (sibling->isIgnored())
             continue;
         // Skip children that have been stitched into another object,
@@ -812,7 +814,7 @@ RefPtr<AXCoreObject> AXCoreObject::previousInPreOrder(bool updateChildrenIfNeede
         const auto& descendants = previous->crossFrameChildrenIncludingIgnored(updateChildrenIfNeeded);
         if (descendants.isEmpty())
             break;
-        previous = descendants[descendants.size() - 1];
+        previous = copy(descendants[descendants.size() - 1]);
     }
     return previous;
 }
@@ -828,7 +830,7 @@ RefPtr<AXCoreObject> AXCoreObject::deepestLastChildIncludingIgnored(bool updateC
         const auto& descendants = deepestChild->childrenIncludingIgnored(updateChildrenIfNeeded);
         if (descendants.isEmpty())
             break;
-        deepestChild = descendants[descendants.size() - 1];
+        deepestChild = copy(descendants[descendants.size() - 1]);
     }
     return deepestChild;
 }
@@ -837,8 +839,13 @@ size_t AXCoreObject::indexInSiblings(const AccessibilityChildrenVector& siblings
 {
     unsigned indexOfThis = indexInParent();
     if (indexOfThis >= siblings.size() || siblings[indexOfThis]->objectID() != objectID()) [[unlikely]] {
+#if ENABLE(INCLUDE_IGNORED_IN_CORE_AX_TREE)
         // If this happens, the accessibility tree is an incorrect state.
         AX_ASSERT_NOT_REACHED();
+#else
+        // Ignored objects are never among their unignored parent's children, so only a miss for an unignored object means the tree is in an incorrect state.
+        AX_ASSERT(isIgnored());
+#endif
 
         return siblings.findIf([this] (const Ref<AXCoreObject>& object) {
             return object.ptr() == this;
@@ -1146,7 +1153,7 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::selectedRows()
     }
 
     auto rowsIteration = [&](const auto& rows) {
-        for (auto& row : rows) {
+        for (Ref row : borrow(rows)) {
             if (row->isSelected() || row->isActiveDescendantOfFocusedContainer()) {
                 result.append(row);
                 if (!isMulti)
@@ -1174,10 +1181,12 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::selectedListItems()
     return selectedListItems;
 }
 
-void AXCoreObject::ariaTreeRows(AccessibilityChildrenVector& rows, AccessibilityChildrenVector& ancestors)
+void AXCoreObject::ariaTreeRows(OrderedHashSet<Ref<AXCoreObject>>& rows, HashSet<Ref<AXCoreObject>>& ancestors)
 {
-    auto ownedObjects = this->ownedObjects();
-    ancestors.append(*this);
+    if (!ancestors.add(*this).isNewEntry)
+        return;
+
+    OrderedHashSet<Ref<AXCoreObject>> ownedObjects(this->ownedObjects());
 
     // The ordering of rows is first DOM children *not* in aria-owns, followed by all specified
     // in aria-owns.
@@ -1191,10 +1200,8 @@ void AXCoreObject::ariaTreeRows(AccessibilityChildrenVector& rows, Accessibility
 
             // The result set may already contain the child through aria-owns. For example,
             // a treeitem sitting under the tree root, which is owned elsewhere in the tree.
-            if (rows.contains(child))
+            if (!rows.add(child).isNewEntry)
                 continue;
-
-            rows.append(child);
         }
 
         // Now see if this item also has rows hiding inside of it.
@@ -1214,31 +1221,29 @@ void AXCoreObject::ariaTreeRows(AccessibilityChildrenVector& rows, Accessibility
             // Hopefully a flow that does not occur often in practice, but if someone were to include
             // the owned child ealier in the top level of the tree, then reference via aria-owns later,
             // move it to the right place.
-            if (rows.contains(child))
-                rows.removeFirst(child);
-
-            rows.append(child);
+            rows.remove(child);
+            rows.add(child);
         }
 
         // Now see if this item also has rows hiding inside of it.
         child->ariaTreeRows(rows, ancestors);
     }
 
-    ancestors.removeLast();
+    ancestors.remove(*this);
 }
 
 AXCoreObject::AccessibilityChildrenVector AXCoreObject::ariaTreeRows()
 {
-    AccessibilityChildrenVector rows;
-    AccessibilityChildrenVector ancestors;
+    OrderedHashSet<Ref<AXCoreObject>> rows;
+    HashSet<Ref<AXCoreObject>> ancestors;
     ariaTreeRows(rows, ancestors);
-    return rows;
+    return copyToVector(rows);
 }
 
 bool AXCoreObject::isActiveDescendantOfFocusedContainer() const
 {
     auto containers = activeDescendantOfObjects();
-    for (auto& container : containers) {
+    for (auto& container : borrow(containers)) {
         if (container->isFocused())
             return true;
     }
@@ -1444,7 +1449,7 @@ RefPtr<AXCoreObject> AXCoreObject::rowHeader()
 
     // Verify that the row header is not part of an entire row of headers.
     // In that case, it is unlikely this is a row header (for non-grid rows).
-    for (const auto& child : rowChildren) {
+    for (const auto& child : borrow(rowChildren)) {
         // We found a non-header cell, so this is not an entire row of headers -- return the original header cell.
         if (!isARIAGridRow && !child->hasElementName(ElementName::HTML_th))
             return firstCell;
@@ -1485,7 +1490,7 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::columnHeaders()
         }
     } else if (isTable()) {
         auto columns = this->columns();
-        for (const auto& column : columns) {
+        for (const auto& column : borrow(columns)) {
             if (RefPtr header = column->columnHeader())
                 headers.append(header.releaseNonNull());
         }
@@ -1592,6 +1597,11 @@ String AXCoreObject::roleDescription()
 
     if (role() == AccessibilityRole::Suggestion)
         return AXSuggestionRoleDescriptionText();
+
+#if PLATFORM(IOS_FAMILY)
+    if (role() == AccessibilityRole::ProgressIndicator)
+        return AXProgressIndicatorRoleDescriptionText();
+#endif
 
     return { };
 }
@@ -1915,7 +1925,7 @@ String AXCoreObject::descriptionAttributeValue(Vector<AccessibilityText>* comput
     }
 
     StringBuilder returnText;
-    for (const auto& text : *computedText) {
+    for (const auto& text : borrow(*computedText)) {
         if (text.textSource == AccessibilityTextSource::Alternative || text.textSource == AccessibilityTextSource::Heading) {
             returnText.append(text.text);
             break;
@@ -2001,7 +2011,7 @@ String AXCoreObject::title(Vector<AccessibilityText>* computedText) const
 
     if (elementName() == ElementName::HTML_area && isLink()) {
         String summaryText;
-        for (auto& text : *computedText) {
+        for (auto& text : borrow(*computedText)) {
             if (text.textSource == AccessibilityTextSource::TitleTag)
                 return text.text;
             if (text.textSource == AccessibilityTextSource::Summary)
@@ -2086,11 +2096,14 @@ AXCoreObject::AccessibilityChildrenVector AXCoreObject::linkedObjects() const
 
 void AXCoreObject::appendRadioButtonDescendants(AXCoreObject& parent, AccessibilityChildrenVector& linkedUIElements) const
 {
-    for (const auto& child : parent.unignoredChildren()) {
+    auto childrenCopy = parent.unignoredChildren();
+    for (const auto& child : borrow(childrenCopy)) {
         if (child->isRadioButton())
             linkedUIElements.append(child);
-        else
+        else if (child->role() != AccessibilityRole::RadioGroup) {
+            // The radios of a nested radiogroup belong to that group, not this one.
             appendRadioButtonDescendants(child.get(), linkedUIElements);
+        }
     }
 }
 
@@ -2099,18 +2112,25 @@ void AXCoreObject::appendRadioButtonGroupMembers(AccessibilityChildrenVector& li
     if (!isRadioButton())
         return;
 
+    AccessibilityChildrenVector radioSiblings;
     if (isRadioInput()) {
-        for (auto& radioSibling : radioButtonGroup())
-            linkedUIElements.append(radioSibling);
-    } else {
-        // If we didn't find any radio button siblings with the traditional naming, lets search for a radio group role and find its children.
-        for (RefPtr parent = parentObject(); parent; parent = parent->parentObject()) {
-            if (parent->role() == AccessibilityRole::RadioGroup) {
-                appendRadioButtonDescendants(*parent, linkedUIElements);
-                break;
-            }
+        radioSiblings = radioButtonGroup();
+        // If we got multiple elements in the radio group, return them. If not, fall back on searching for other children of a radio group role, even for native radio inputs.
+        if (radioSiblings.size() > 1) {
+            linkedUIElements.appendVector(WTF::move(radioSiblings));
+            return;
         }
     }
+
+    // If we didn't find any radio button siblings with the traditional naming, lets search for a radio group role and find its children.
+    for (RefPtr parent = parentObject(); parent; parent = parent->parentObject()) {
+        if (parent->role() == AccessibilityRole::RadioGroup) {
+            appendRadioButtonDescendants(*parent, linkedUIElements);
+            return;
+        }
+    }
+
+    linkedUIElements.appendVector(WTF::move(radioSiblings));
 }
 
 AXCoreObject* AXCoreObject::roleSpecificUnignoredParent() const

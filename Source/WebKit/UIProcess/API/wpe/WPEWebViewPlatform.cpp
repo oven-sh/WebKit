@@ -582,6 +582,12 @@ void ViewPlatform::handleGesture(WPEEvent* event)
             if (phase == WebWheelEvent::Phase::Ended)
                 dx = dy = 0;
 
+#if ENABLE(COORDINATED_TOUCH_EVENTS)
+            auto panPhase = phase == WebWheelEvent::Phase::Began ? TouchActionPanFilter::Phase::Begin : phase == WebWheelEvent::Phase::Ended ? TouchActionPanFilter::Phase::End : TouchActionPanFilter::Phase::Update;
+            if (!m_touchActionPanFilter.filter(page().touchActionsForCurrentTouches(), panPhase, dx, dy))
+                return;
+#endif
+
             GRefPtr<WPEEvent> simulatedScrollEvent = adoptGRef(wpe_event_scroll_new(
                 m_wpeView.get(), WPE_INPUT_SOURCE_TOUCHSCREEN, wpe_event_get_time(event), static_cast<WPEModifiers>(0), dx, dy, TRUE, FALSE, x, y
             ));
@@ -751,18 +757,18 @@ void ViewPlatform::setCursor(const WebCore::Cursor& cursor)
 
     auto platformImage = nativeImage->platformImage();
 
-    auto cursorScale = cursor.imageScaleFactor();
+    WebCore::FloatSize imageSize { nativeImage->size() };
+    auto cursorScale = std::max(imageSize.width() / cursor.size().width(), imageSize.height() / cursor.size().height());
     WebCore::IntPoint hotspot = cursor.hotSpot();
-    if (cursorScale != 1) {
+    if (cursor.size() != imageSize) {
         auto* viewClass = WPE_VIEW_GET_CLASS(m_wpeView.get());
         // If the view supports cursors but not scale, re-scale the cursor and set scale = 1.
         if (viewClass->set_cursor_from_bytes && !viewClass->set_cursor_from_bytes_with_scale) {
-            auto scaledSize = expandedIntSize(WebCore::FloatSize(nativeImage->size()).scaled(1 / cursorScale));
-            platformImage = WebCore::SkiaUtilities::scaleImagePixels(platformImage, scaledSize);
+            platformImage = WebCore::SkiaUtilities::scaleImagePixels(platformImage, expandedIntSize(cursor.size()));
             if (!platformImage)
                 return;
 
-            hotspot.scale(1 / cursorScale);
+            hotspot.scale(cursor.size().width() / imageSize.width(), cursor.size().height() / imageSize.height());
             cursorScale = 1.;
         }
     }

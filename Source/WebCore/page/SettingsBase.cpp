@@ -33,6 +33,7 @@
 #include "DocumentResourceLoader.h"
 #include "DocumentView.h"
 #include "FontCache.h"
+#include "FontCascadeCache.h"
 #include "FrameTree.h"
 #include "LocalFrame.h"
 #include "LocalFrameView.h"
@@ -65,7 +66,7 @@ static void invalidateAfterGenericFamilyChange(Page* page)
 {
     // No need to invalidate FontCascadeCaches in worker threads, since workers
     // do not respond to changes in Settings values.
-    FontCascadeCache::forCurrentThread().invalidate();
+    protect(FontCascadeCache::forCurrentThread())->invalidate();
     SystemFontDatabase::singleton().invalidate();
 
     if (page)
@@ -231,11 +232,13 @@ void SettingsBase::setMinimumDOMTimerInterval(Seconds interval)
 void SettingsBase::setMediaContentTypesRequiringHardwareSupport(const String& contentTypes)
 {
     m_mediaContentTypesRequiringHardwareSupport.shrink(0);
-    for (auto type : StringView(contentTypes).split(':'))
-        m_mediaContentTypesRequiringHardwareSupport.append(ContentType { type.toString() });
+    for (auto type : StringView(contentTypes).split(':')) {
+        if (auto mimeType = MIMEType::parse(type))
+            m_mediaContentTypesRequiringHardwareSupport.append(WTF::move(*mimeType));
+    }
 }
 
-void SettingsBase::setMediaContentTypesRequiringHardwareSupport(const Vector<ContentType>& contentTypes)
+void SettingsBase::setMediaContentTypesRequiringHardwareSupport(const Vector<MIMEType>& contentTypes)
 {
     m_mediaContentTypesRequiringHardwareSupport = contentTypes;
 }
@@ -472,6 +475,13 @@ void SettingsBase::layerBasedSVGEngineEnabledChanged()
     }
 }
 
+void SettingsBase::renderTreeSettingChanged()
+{
+    // RenderTreeUpdater transfers the RenderTreePageSettings to RenderView.
+    if (RefPtr page = m_page)
+        page->updateRenderViewStateInAllFrames();
+}
+
 void SettingsBase::userStyleSheetLocationChanged()
 {
     if (m_page)
@@ -499,12 +509,13 @@ void SettingsBase::backgroundShouldExtendBeyondPageChanged()
     if (!page)
         return;
 
-    RefPtr localMainFrame = page->localMainFrame();
-    if (!localMainFrame)
-        return;
+    if (RefPtr localMainFrame = page->localMainFrame()) {
+        if (RefPtr view = localMainFrame->view())
+            view->updateExtendBackgroundIfNecessary();
+    }
 
-    if (RefPtr view = localMainFrame->view())
-        view->updateExtendBackgroundIfNecessary();
+    // The main frame may be remote while a provisional main frame in this process already has a render tree.
+    renderTreeSettingChanged();
 }
 
 void SettingsBase::scrollingPerformanceTestingEnabledChanged()

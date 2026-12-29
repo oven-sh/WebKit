@@ -35,6 +35,7 @@ WI.SourceMapResource = class SourceMapResource extends WI.Resource
         this._sourceMap = sourceMap;
         this._inlineContent = inlineContent || null;
         this._ignored = ignored || false;
+        this._statementBoundaryPositions = null;
 
         var inheritedMIMEType = this._sourceMap.originalSourceCode instanceof WI.Resource ? this._sourceMap.originalSourceCode.syntheticMIMEType : null;
 
@@ -174,7 +175,10 @@ WI.SourceMapResource = class SourceMapResource extends WI.Resource
     createSourceCodeLocation(lineNumber, columnNumber)
     {
         // SourceCodeLocations are always constructed with raw resources and raw locations. Lookup the raw location.
-        let [generatedLine, generatedColumn] = this._sourceMap.findGeneratedPosition(this.url, lineNumber, columnNumber);
+        let generatedPosition = this._sourceMap.findGeneratedPosition(this.url, lineNumber, columnNumber);
+        if (!generatedPosition)
+            return null;
+        let [generatedLine, generatedColumn] = generatedPosition;
 
         // Keep in sync with `WI.SourceCodeLocation.prototype.resolveMappedLocation`.
         var originalSourceCode = this._sourceMap.originalSourceCode;
@@ -196,6 +200,74 @@ WI.SourceMapResource = class SourceMapResource extends WI.Resource
         // However, we can provide the most accurate mapped locations in construction.
         var startSourceCodeLocation = this.createSourceCodeLocation(textRange.startLine, textRange.startColumn);
         var endSourceCodeLocation = this.createSourceCodeLocation(textRange.endLine, textRange.endColumn);
+        // An end past the last mapping has no generated location, so use the other end.
+        startSourceCodeLocation ??= this.createSourceCodeLocation(textRange.endLine, textRange.endColumn);
+        endSourceCodeLocation ??= this.createSourceCodeLocation(textRange.startLine, textRange.startColumn);
+        if (!startSourceCodeLocation || !endSourceCodeLocation)
+            return null;
         return new WI.SourceCodeTextRange(this._sourceMap.originalSourceCode, startSourceCodeLocation, endSourceCodeLocation);
+    }
+
+    get statementBoundaryPositions()
+    {
+        return this._statementBoundaryPositions;
+    }
+
+    updateStatementBoundaryPositionsIfNeeded()
+    {
+        if (this._statementBoundaryPositions)
+            return;
+
+        this._statementBoundaryPositions = [];
+
+        let fileExtensionForMIMEType = WI.fileExtensionForMIMEType(this.mimeTypeComponents.type);
+        if (!this.isScript && fileExtensionForMIMEType !== "js" && fileExtensionForMIMEType !== "jsx")
+            return;
+
+        this.requestScriptSyntaxTree((syntaxTree) => {
+            if (!syntaxTree?.parsedSuccessfully)
+                return;
+
+            let boundaries = [];
+            function addBoundary(position) {
+                if (!position)
+                    return;
+
+                let index = insertionIndexForObjectInListSortedByFunction(position, boundaries, WI.SourceCodePosition.compare);
+                if (index >= boundaries.length || !position.equals(boundaries[index]))
+                    boundaries.splice(index, 0, position);
+            }
+
+            syntaxTree.forEachNode((node) => {
+                if (WI.ScriptSyntaxTree.BoundaryNodeTypes.has(node.type))
+                    addBoundary(node.startPosition);
+
+                if (node.type === WI.ScriptSyntaxTree.NodeType.VariableDeclaration) {
+                    for (let declaration of node.declarations.slice(1))
+                        addBoundary(declaration.startPosition);
+                } else if (node.type === WI.ScriptSyntaxTree.NodeType.DoWhileStatement)
+                    addBoundary(node.test.startPosition);
+
+                if (node.type === WI.ScriptSyntaxTree.NodeType.FunctionDeclaration || node.type === WI.ScriptSyntaxTree.NodeType.FunctionExpression || node.type === WI.ScriptSyntaxTree.NodeType.ArrowFunctionExpression) {
+                    if (node.body?.type === WI.ScriptSyntaxTree.NodeType.BlockStatement) {
+                        if (node.body.endPosition.columnNumber)
+                            addBoundary(node.body.endPosition.offsetColumn(-1));
+                        else
+                            addBoundary(node.body.endPosition);
+                    }
+                }
+            });
+            this._statementBoundaryPositions = boundaries;
+        });
+    }
+
+    // Protected
+
+    sourceTypeForScriptSyntaxTree()
+    {
+        // Most tools that produce source maps almost always use modules,
+        // which are (mostly) a superset of classic-script parsing,
+        // so maximize the chance the original content parses successfully.
+        return WI.Script.SourceType.Module;
     }
 };

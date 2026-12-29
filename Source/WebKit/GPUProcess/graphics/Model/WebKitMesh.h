@@ -70,31 +70,37 @@ public:
     ~WebMesh();
 
     NODELETE bool isValid() const;
-    NODELETE void render(uint32_t textureIndex, Function<void(bool)>&&) const;
+    void render(uint32_t textureIndex, Function<void(bool)>&&) const;
     void updateMesh(WebCore::NodeIdentifier, Vector<WebModel::UpdateMeshDescriptor>&&);
     void removeNode(WebCore::NodeIdentifier);
-    NODELETE void updateTexture(Vector<WebModel::UpdateTextureDescriptor>&&);
+    void updateTexture(Vector<WebModel::UpdateTextureDescriptor>&&);
 #if ENABLE(SPATIAL_PORTAL)
     bool updatePortalContentTexture(const WebModel::TypedResourceId&, IOSurfaceRef, bool isOpaque, uint64_t bufferIdentifier);
     void removePortalContentTexture(uint64_t bufferIdentifier);
     void clearPortalContentTextures();
     void setPortalContentOrder(Vector<WebModel::TypedResourceId>&&);
+    void setSelectedPortalContentTextures(Vector<WebModel::TypedResourceId>&&);
+    void updateSelectionOcclusionMaskBuffers(const WebModel::ResizeMeshDescriptor&);
 #endif
-    NODELETE void updateMaterial(Vector<WebModel::UpdateMaterialDescriptor>&&);
-    NODELETE void setTransform(const simd_float4x4&);
+    void updateMaterial(Vector<WebModel::UpdateMaterialDescriptor>&&);
+    void setTransform(const simd_float4x4&);
     void setTransform(WebCore::NodeIdentifier, const simd_float4x4&);
-    NODELETE void setFOV(float);
-    NODELETE void setEnvironmentMap(WebModel::UpdateTextureDescriptor&&);
-    NODELETE void setDefaultEnvironmentMap();
-    NODELETE void removeEnvironmentMap();
-    NODELETE void play(bool);
-    NODELETE void updateRenderBuffers(const WebModel::ResizeMeshDescriptor&);
+    void setFOV(float);
+    void setEnvironmentMap(WebModel::UpdateTextureDescriptor&&);
+    void setDefaultEnvironmentMap();
+    void removeEnvironmentMap();
+    void play(bool);
+    void updateRenderBuffers(const WebModel::ResizeMeshDescriptor&);
     void processRemovals(Vector<WebModel::TypedResourceId>&& meshRemovals, Vector<WebModel::TypedResourceId>&& materialRemovals, Vector<WebModel::TypedResourceId>&& textureRemovals, CompletionHandler<void(bool)>&&);
 
 private:
     WebMesh(const WebModelCreateMeshDescriptor&);
 
     RetainPtr<NSMutableArray> m_textures;
+#if ENABLE(SPATIAL_PORTAL)
+    RetainPtr<NSMutableArray> m_selectionMaskTextures;
+    bool m_hasSelectedPortalContentTextures { false };
+#endif
     const bool m_standardDynamicRange { false };
 
 #if ENABLE(GPU_PROCESS_MODEL)

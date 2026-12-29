@@ -29,12 +29,12 @@
 #include "AXObjectCacheInlines.h"
 #include "AccessibilityObject.h"
 #include "CharacterData.h"
+#include "CommonAtomStrings.h"
 #include "ContainerNodeInlines.h"
 #include "DocumentView.h"
 #include "EditingInlines.h"
 #include "ElementAncestorIteratorInlines.h"
 #include "ElementRareData.h"
-#include "EventLoop.h"
 #include "FontCascadeInlines.h"
 #include "FrameDestructionObserverInlines.h"
 #include "HTMLBRElement.h"
@@ -53,6 +53,7 @@
 #include "ScriptDisallowedScope.h"
 #include "ShadowRoot.h"
 #include "StyleComputedStyle+GettersInlines.h"
+#include "TaskSource.h"
 #include "Text.h"
 #include "TextIterator.h"
 #include "TextManipulationItem.h"
@@ -119,9 +120,8 @@ public:
 
     std::optional<Type> typeForElement(Element& element)
     {
-        auto it = m_cache.find(element);
-        if (it != m_cache.end())
-            return it->value;
+        if (auto type = m_cache.getOptional(element))
+            return *type;
 
         for (auto& rule : borrow(m_rules)) {
             if (rule.match(element))
@@ -409,9 +409,8 @@ bool TextManipulationController::shouldExcludeNodeBasedOnStyle(const Node& node)
     if (familyName.isEmpty())
         return false;
 
-    auto iter = m_cachedFontFamilyExclusionResults.find(familyName);
-    if (iter != m_cachedFontFamilyExclusionResults.end())
-        return iter->value;
+    if (auto cachedResult = m_cachedFontFamilyExclusionResults.getOptional(familyName))
+        return *cachedResult;
 
     // FIXME: We should reconsider whether a node should be excluded if the primary font
     // used to render the node changes, since this "icon font" heuristic may return a
@@ -479,8 +478,8 @@ void TextManipulationController::addItemIfPossible(Vector<ManipulationUnit>&& un
         return;
 
     ASSERT(end);
-    auto startPosition = firstPositionInOrBeforeNode(units[index].node.ptr());
-    auto endPosition = positionAfterNode(units[end - 1].node);
+    auto startPosition = firstPositionInOrBeforeNode(protect(units[index].node).ptr());
+    auto endPosition = positionAfterNode(protect(units[end - 1].node));
     Vector<TextManipulationToken> tokens;
     for (; index < end; ++index)
         tokens.appendVector(WTF::move(units[index].tokens));
@@ -617,7 +616,7 @@ void TextManipulationController::scheduleObservationUpdate()
 
     m_didScheduleObservationUpdate = true;
 
-    protect(protect(m_document)->eventLoop())->queueTask(TaskSource::InternalAsyncTask, [weakThis = WeakPtr { *this }] {
+    protect(m_document)->queueTask(TaskSource::InternalAsyncTask, [weakThis = WeakPtr { *this }] {
         CheckedPtr controller = weakThis.get();
         if (!controller)
             return;
@@ -734,17 +733,13 @@ TextManipulationController::ManipulationResult TextManipulationController::compl
             continue;
         }
 
-        auto itemDataIterator = m_items.find(*itemID);
-        if (itemDataIterator == m_items.end()) {
+        auto itemData = m_items.takeOptional(*itemID);
+        if (!itemData) {
             failures.append(ManipulationFailure { *frameID, itemID, i, ManipulationFailure::Type::InvalidItem });
             continue;
         }
 
-        ManipulationItemData itemData;
-        std::exchange(itemData, itemDataIterator->value);
-        m_items.remove(itemDataIterator);
-
-        if (auto failureOrNullopt = replace(itemData, itemToComplete.tokens, containersWithoutVisualOverflowBeforeReplacement)) {
+        if (auto failureOrNullopt = replace(*itemData, itemToComplete.tokens, containersWithoutVisualOverflowBeforeReplacement)) {
             failures.append(ManipulationFailure { *frameID, itemID, i, *failureOrNullopt });
             continue;
         }
@@ -844,7 +839,7 @@ static void updateEnclosingBlockDirectionAfterReplacement(Node& replacedContentC
     if (!renderer || renderer->writingMode().bidiDirection() == *newDirection)
         return;
 
-    block->setAttribute(HTMLNames::dirAttr, *newDirection == TextDirection::RTL ? "rtl"_s : "ltr"_s);
+    block->setAttribute(HTMLNames::dirAttr, *newDirection == TextDirection::RTL ? rtlAtom() : ltrAtom());
 }
 
 auto TextManipulationController::replace(const ManipulationItemData& item, const Vector<TextManipulationToken>& replacementTokens, NodeSet& containersWithoutVisualOverflowBeforeReplacement) -> std::optional<ManipulationFailure::Type>
@@ -974,8 +969,9 @@ auto TextManipulationController::replace(const ManipulationItemData& item, const
     Borrow borrowedReplacementTokens = replacementTokens;
     for (size_t index = 0; index < replacementTokens.size(); ++index) {
         auto& replacementToken = borrowedReplacementTokens[index];
-        auto it = tokenExchangeMap.find(replacementToken.identifier);
-        if (it == tokenExchangeMap.end())
+        Borrow borrowedTokenExchangeMap { tokenExchangeMap };
+        auto it = borrowedTokenExchangeMap->find(replacementToken.identifier);
+        if (it == borrowedTokenExchangeMap->end())
             return ManipulationFailure::Type::InvalidToken;
 
         auto& exchangeData = it->value;

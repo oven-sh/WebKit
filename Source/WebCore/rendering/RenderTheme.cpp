@@ -547,25 +547,11 @@ static void updateApplePayButtonPartForRenderer(ApplePayButtonPart& applePayButt
 
 static void updateMeterPartForRenderer(MeterPart& meterPart, const RenderMeter& renderMeter)
 {
-    Ref element = *renderMeter.meterElement();
-    MeterPart::GaugeRegion gaugeRegion;
-
-    switch (element->gaugeRegion()) {
-    case HTMLMeterElement::GaugeRegion::Optimum:
-        gaugeRegion = MeterPart::GaugeRegion::Optimum;
-        break;
-    case HTMLMeterElement::GaugeRegion::Suboptimal:
-        gaugeRegion = MeterPart::GaugeRegion::Suboptimal;
-        break;
-    case HTMLMeterElement::GaugeRegion::EvenLessGood:
-        gaugeRegion = MeterPart::GaugeRegion::EvenLessGood;
-        break;
-    }
-
-    meterPart.setGaugeRegion(gaugeRegion);
-    meterPart.setValue(element->value());
-    meterPart.setMinimum(element->min());
-    meterPart.setMaximum(element->max());
+    auto& values = renderMeter.values();
+    meterPart.setGaugeRegion(values.gaugeRegion);
+    meterPart.setValue(values.value);
+    meterPart.setMinimum(values.minimum);
+    meterPart.setMaximum(values.maximum);
 }
 
 NODELETE static void updateProgressBarPartForRenderer(ProgressBarPart& progressBarPart, const RenderProgress& renderProgress)
@@ -862,7 +848,7 @@ ControlStyle RenderTheme::extractControlStyleForRenderer(const RenderElement& re
         style->usedZoom(),
         style->usedAccentColor(renderObject.styleColorOptions(StyleColorOptionsPurpose::Rendering)),
         style->visitedDependentColorApplyingColorFilter(),
-        Style::evaluate<FloatBoxExtent>(Style::effectiveBorderWidths(style.get()).to<Style::LineWidthBox>(), style->usedZoomForLength(), renderer->document().deviceScaleFactor())
+        Style::evaluate<FloatBoxExtent>(Style::effectiveBorderWidths(style.get()).to<Style::LineWidthBox>(), style->usedZoomForLength(), renderer->documentState().deviceScaleFactor)
     };
 }
 
@@ -882,7 +868,7 @@ bool RenderTheme::paint(const RenderBox& box, ControlPart& part, const PaintInfo
 
     updateControlPartForRenderer(part, box);
 
-    float deviceScaleFactor = box.document().deviceScaleFactor();
+    float deviceScaleFactor = box.documentState().deviceScaleFactor;
     auto zoomedRect = snapRectToDevicePixels(rect, deviceScaleFactor);
     auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(box.usedStyle(), LayoutRect(zoomedRect));
     auto controlStyle = extractControlStyleForRenderer(box);
@@ -910,7 +896,7 @@ bool RenderTheme::paint(const RenderBox& box, const PaintInfo& paintInfo, const 
     if (!canPaint(paintInfo, protect(box.settings()), appearance)) [[unlikely]]
         return false;
 
-    float deviceScaleFactor = box.document().deviceScaleFactor();
+    float deviceScaleFactor = box.documentState().deviceScaleFactor;
     FloatRect devicePixelSnappedRect = snapRectToDevicePixels(rect, deviceScaleFactor);
 
     switch (appearance) {
@@ -1029,7 +1015,7 @@ void RenderTheme::paintDecorations(const RenderBox& box, const PaintInfo& paintI
     if (paintInfo.context().paintingDisabled())
         return;
 
-    FloatRect devicePixelSnappedRect = snapRectToDevicePixels(rect, box.document().deviceScaleFactor());
+    FloatRect devicePixelSnappedRect = snapRectToDevicePixels(rect, box.documentState().deviceScaleFactor);
 
     // Call the appropriate paint method based off the appearance value.
     switch (box.style().usedAppearance()) {
@@ -1666,7 +1652,7 @@ void RenderTheme::paintSliderTicks(const RenderElement& renderer, const PaintInf
 void RenderTheme::paintPlatformResizer(const RenderLayerModelObject& renderer, GraphicsContext& context, const LayoutRect& resizerCornerRect)
 {
     RefPtr<NativeImage> resizeCornerImage;
-    auto deviceScaleFactor = renderer.document().deviceScaleFactor();
+    auto deviceScaleFactor = renderer.documentState().deviceScaleFactor;
     if (deviceScaleFactor >= 2) {
         static NeverDestroyed<RefPtr<NativeImage>> resizeCornerImageHiRes = NativeImage::createFromPlatformResource("textAreaResizeCorner@2x"_s);
         resizeCornerImage = resizeCornerImageHiRes.get();

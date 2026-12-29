@@ -20,6 +20,20 @@
 // Is transformed into:
 // x += mat2(float(y), float(y), float(y), float(y))
 //
+// Also,
+// ivec2 x;
+// int y;
+// x << y;
+// Is transformed into:
+// x << uvec2(uint(y))
+//
+// Also,
+// vec3 x;
+// float y;
+// clamp(x, y, 1.0);
+// Is transformed into:
+// clamp(x, vec3(y), vec3(1.0))
+//
 
 #ifndef COMPILER_TRANSLATOR_TREEOPS_WGSL_REWRITEMIXEDTYPEMATHEXPRS_H_
 #define COMPILER_TRANSLATOR_TREEOPS_WGSL_REWRITEMIXEDTYPEMATHEXPRS_H_

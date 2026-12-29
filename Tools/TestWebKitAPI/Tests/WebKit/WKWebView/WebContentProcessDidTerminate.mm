@@ -35,12 +35,17 @@
 #import "Helpers/cocoa/TestWKWebView.h"
 #import <WebKit/WKNavigationDelegatePrivate.h>
 #import <WebKit/WKNavigationPrivate.h>
+#import <WebKit/WKPage.h>
 #import <WebKit/WKProcessPoolPrivate.h>
 #import <WebKit/WKWebView.h>
 #import <WebKit/WKWebViewConfigurationPrivate.h>
 #import <WebKit/WKWebViewPrivate.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/Vector.h>
+
+@interface WKWebView (WebContentProcessDidTerminateDetails)
+- (WKPageRef)_pageForTesting;
+@end
 
 static bool didCrash;
 static _WKProcessTerminationReason expectedCrashReason;
@@ -243,16 +248,30 @@ static std::pair<RetainPtr<TestWKWebView>, RetainPtr<BasicNavigationDelegateWith
     return { WTF::move(webView), WTF::move(delegate) };
 }
 
+static void killWebContentProcessAndWaitForTermination(TestWKWebView *webView)
+{
+    __block bool terminated = false;
+    WKProcessPool *processPool = webView.configuration.processPool;
+    pid_t webProcessIdentifier = [webView _webProcessIdentifier];
+    [processPool _setWebProcessTerminationHandlerForTesting:^(pid_t terminatedProcessIdentifier, NSString *) {
+        if (terminatedProcessIdentifier == webProcessIdentifier)
+            terminated = true;
+    }];
+    [webView _killWebContentProcess];
+    TestWebKitAPI::Util::run(&terminated);
+    [processPool _setWebProcessTerminationHandlerForTesting:nil];
+    TestWebKitAPI::runFunctionsDispatchedToMainRunLoop();
+}
+
 static void runAutomaticHiddenViewDelayedReloadAfterWebProcessCrashTest(SiteIsolation siteIsolation)
 {
     auto [webView, delegate] = hiddenWebViewWithoutCrashHandler(siteIsolation);
 
     // Simulate crash.
-    [webView _killWebContentProcess];
-
-    TestWebKitAPI::Util::runFor(0.5_s);
+    killWebContentProcessAndWaitForTermination(webView.get());
 
     // WebKit should not have attempted a reload since the view is not visible.
+    EXPECT_FALSE([webView isLoading]);
     EXPECT_FALSE(startedLoad);
     EXPECT_FALSE(finishedLoad);
 
@@ -308,13 +327,14 @@ TEST(WKNavigation, HiddenViewHiddenAgainBeforeCrashReloadReloadsWhenVisible)
 {
     auto [webView, delegate] = hiddenWebViewWithoutCrashHandler(SiteIsolation::Disabled);
 
-    [webView _killWebContentProcess];
-    TestWebKitAPI::Util::runFor(0.1_s);
+    killWebContentProcessAndWaitForTermination(webView.get());
+    EXPECT_FALSE([webView isLoading]);
     EXPECT_FALSE(startedLoad);
 
     [webView addToTestWindow];
     [webView removeFromSuperview];
-    TestWebKitAPI::Util::runFor(0.5_s);
+    TestWebKitAPI::runFunctionsDispatchedToMainRunLoop();
+    EXPECT_FALSE([webView isLoading]);
     EXPECT_FALSE(startedLoad);
 
     [webView addToTestWindow];
@@ -325,8 +345,8 @@ TEST(WKNavigation, CrashWhileHiddenThenNavigateDoesNotReloadWhenVisible)
 {
     auto [webView, delegate] = hiddenWebViewWithoutCrashHandler(SiteIsolation::Disabled);
 
-    [webView _killWebContentProcess];
-    TestWebKitAPI::Util::runFor(0.1_s);
+    killWebContentProcessAndWaitForTermination(webView.get());
+    EXPECT_FALSE([webView isLoading]);
     EXPECT_FALSE(startedLoad);
 
     [webView loadRequest:[NSURLRequest requestWithURL:[NSBundle.test_resourcesBundle URLForResource:@"simple" withExtension:@"html"]]];
@@ -336,7 +356,8 @@ TEST(WKNavigation, CrashWhileHiddenThenNavigateDoesNotReloadWhenVisible)
     startedLoad = false;
     finishedLoad = false;
     [webView addToTestWindow];
-    TestWebKitAPI::Util::runFor(0.5_s);
+    TestWebKitAPI::runFunctionsDispatchedToMainRunLoop();
+    EXPECT_FALSE([webView isLoading]);
     EXPECT_FALSE(startedLoad);
     EXPECT_WK_STREQ([webView URL].lastPathComponent, "simple.html");
 }
@@ -483,6 +504,35 @@ TEST(WKNavigation, ReloadRelatedViewsInProcessDidTerminate)
     EXPECT_TRUE(!!pidAfter);
     for (auto& webView : webViews)
         EXPECT_EQ(pidAfter, [webView _webProcessIdentifier]);
+}
+
+TEST(WKNavigation, KilledWebContentProcessReportsItsProcessIdentifierToNavigationClient)
+{
+    RetainPtr webView = adoptNS([[TestWKWebView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)]);
+    [webView synchronouslyLoadHTMLString:@"<!DOCTYPE html>"];
+
+    pid_t webProcessIdentifier = [webView _webProcessIdentifier];
+    EXPECT_NE(0, webProcessIdentifier);
+
+    struct TerminationReport {
+        bool reported { false };
+        WKProcessID processIdentifier { 0 };
+    } terminationReport;
+
+    WKPageNavigationClientV4 navigationClient { };
+    navigationClient.base = { 4, &terminationReport };
+    navigationClient.webProcessDidTerminateWithProcessID = [](WKPageRef, WKProcessID processIdentifier, WKProcessTerminationReason, const void* clientInfo) {
+        auto& report = *static_cast<TerminationReport*>(const_cast<void*>(clientInfo));
+        report.processIdentifier = processIdentifier;
+        report.reported = true;
+    };
+    WKPageSetPageNavigationClient([webView _pageForTesting], &navigationClient.base);
+
+    [webView _killWebContentProcess];
+    TestWebKitAPI::Util::run(&terminationReport.reported);
+    EXPECT_EQ(webProcessIdentifier, terminationReport.processIdentifier);
+
+    WKPageSetPageNavigationClient([webView _pageForTesting], nullptr);
 }
 
 TEST(WKNavigation, WebViewURLInProcessDidTerminate)

@@ -41,7 +41,7 @@
 #include <WebCore/ResourceError.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/ResourceResponse.h>
-#include <pal/text/TextEncoding.h>
+#include <wtf/URLEscapeSequences.h>
 #include <wtf/Vector.h>
 
 #if USE(CURL)
@@ -119,7 +119,7 @@ String NetworkDataTaskDataURL::suggestedFilename() const
     if (!suggestedFilename.isEmpty())
         return suggestedFilename;
 
-    return PAL::decodeURLEscapeSequences(m_response.url().lastPathComponent());
+    return decodeURLEscapeSequences(m_response.url().lastPathComponent());
 }
 
 void NetworkDataTaskDataURL::didDecodeDataURL(std::optional<WebCore::DataURLDecoder::Result>&& result)
@@ -159,7 +159,7 @@ void NetworkDataTaskDataURL::didDecodeDataURL(std::optional<WebCore::DataURLDeco
 
 void NetworkDataTaskDataURL::downloadDecodedData(Vector<uint8_t>&& data)
 {
-    auto downloadDestinationFile = FileSystem::openFile(m_pendingDownloadLocation, FileSystem::FileOpenMode::Truncate, FileSystem::FileAccessPermission::All, { }, !m_allowOverwriteDownload);
+    auto downloadDestinationFile = FileSystem::openFile(m_pendingDownloadLocation.impl(), FileSystem::FileOpenMode::Truncate, FileSystem::FileAccessPermission::All, { }, !m_allowOverwriteDownload);
     if (!downloadDestinationFile) {
 #if USE(CURL)
         ResourceError error(CURLE_WRITE_ERROR, m_response.url());
@@ -179,7 +179,7 @@ void NetworkDataTaskDataURL::downloadDecodedData(Vector<uint8_t>&& data)
 
     if (!downloadDestinationFile.write(data.span())) {
         downloadDestinationFile = { };
-        FileSystem::deleteFile(m_pendingDownloadLocation);
+        FileSystem::deleteFile(m_pendingDownloadLocation.impl());
 #if USE(CURL)
         ResourceError error(CURLE_WRITE_ERROR, m_response.url());
 #elif USE(SOUP)

@@ -36,11 +36,12 @@ public:
     RenderSVGGradientStop(SVGStopElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderSVGGradientStop();
 
+    // The gradient builds its stops from the styles of the stop renderers.
+    void invalidateGradient();
+
     inline SVGStopElement& element() const;
 
 private:
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
-
     void layout() override;
 
     // These overrides are needed to prevent ASSERTs on <svg><stop /></svg>

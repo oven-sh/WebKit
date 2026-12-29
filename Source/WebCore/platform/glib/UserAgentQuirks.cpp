@@ -69,10 +69,12 @@ static bool urlRequiresChromeBrowser(StringView domain, StringView baseDomain)
     if (domain == "www.apple.com"_s)
         return true;
 
-#if ENABLE(THUNDER)
     if (baseDomain == "primevideo.com"_s)
         return true;
-#endif
+
+    // Additional quirk related with PrimeVideo, use Chrome UA for unagi.amazon.*.
+    if (domain.startsWith("unagi."_s) && PublicSuffixStore::singleton().domainWithoutPublicSuffix(baseDomain) == "amazon"_s)
+        return true;
 
     if (domain == "play.xbox.com"_s || baseDomain == "xboxlive.com"_s)
         return true;
@@ -83,6 +85,11 @@ static bool urlRequiresChromeBrowser(StringView domain, StringView baseDomain)
 
     // DRM playback fails on tv.orange.fr with WebKitGTK's standard user agent.
     if (domain == "tv.orange.fr"_s)
+        return true;
+
+    // MSE playback stops and doesn't resume, the UA sets the MediaSource ready state to
+    // HaveCurrentData after a couple seconds of playback, which suspends the player.
+    if (baseDomain == "rts.ch"_s)
         return true;
 
     return false;

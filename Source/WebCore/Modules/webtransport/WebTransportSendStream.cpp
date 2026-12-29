@@ -53,7 +53,7 @@ ExceptionOr<Ref<WebTransportSendStream>> WebTransportSendStream::create(WebTrans
         return result.releaseException();
 
     Ref sendStream = adoptRef(*new WebTransportSendStream(identifier, transport, result.releaseReturnValue()));
-    if (auto sendGroupResult = sendStream->setSendGroup(options.sendGroup.get()); sendGroupResult.hasException())
+    if (auto sendGroupResult = sendStream->setSendGroup(protect(options.sendGroup).get()); sendGroupResult.hasException())
         return sendGroupResult.releaseException();
     sendStream->setSendOrder(options.sendOrder);
     return sendStream;
@@ -71,8 +71,9 @@ ExceptionOr<Ref<WebTransportWriter>> WebTransportSendStream::getWriter(JSDOMGlob
     return WebTransportWriter::create(globalObject, *this);
 }
 
-void WebTransportSendStream::getStats(ScriptExecutionContext& context, Ref<DeferredPromise>&& promise)
+void WebTransportSendStream::getStats(ScriptExecutionContext& context, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr transport = m_transport.get();
     if (!transport)
         return promise->reject(ExceptionCode::InvalidStateError);

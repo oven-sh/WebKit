@@ -30,6 +30,7 @@
 #include "ContentSecurityPolicyResponseHeaders.h"
 #include "CrossOriginEmbedderPolicy.h"
 #include "Logging.h"
+#include "ResourceResponseBase.h"
 #include "SQLiteDatabase.h"
 #include "SQLiteFileSystem.h"
 #include "SQLiteStatement.h"
@@ -80,9 +81,20 @@ static constexpr std::array<ASCIILiteral, 4> swRegistrationUpdatesV2 {
     "DROP TABLE RecordsOld"_s,
 };
 
-#define RECORDS_TABLE_SCHEMA_SUFFIX RECORDS_TABLE_SCHEMA_SUFFIX_V2
+#define RECORDS_TABLE_SCHEMA_SUFFIX_V3 \
+    RECORDS_TABLE_SCHEMA_SUFFIX_V2 \
+    ", ipAddressSpace BLOB NOT NULL ON CONFLICT FAIL"
 
-static constexpr int currentSWRegistrationVersion = 2;
+static constexpr std::array<ASCIILiteral, 4> swRegistrationUpdatesV3 {
+    "ALTER TABLE Records RENAME TO RecordsOld"_s,
+    "CREATE TABLE Records(" RECORDS_TABLE_SCHEMA_SUFFIX_V3 ")"_s,
+    "INSERT INTO Records SELECT key, origin, scopeURL, topOrigin, lastUpdateCheckTime, updateViaCache, scriptURL, workerType, contentSecurityPolicy, crossOriginEmbedderPolicy, referrerPolicy, scriptResourceMap, certificateInfo, preloadState, routes, X'' FROM RecordsOld"_s,
+    "DROP TABLE RecordsOld"_s,
+};
+
+#define RECORDS_TABLE_SCHEMA_SUFFIX RECORDS_TABLE_SCHEMA_SUFFIX_V3
+
+static constexpr int currentSWRegistrationVersion = 3;
 
 String SWRegistrationDatabase::databaseFilePath(const String& directory)
 {
@@ -187,7 +199,7 @@ ASCIILiteral SWRegistrationDatabase::statementString(StatementType type) const
     case StatementType::CountAllRecords:
         return "SELECT COUNT(*) FROM Records;"_s;
     case StatementType::InsertRecord:
-        return "INSERT INTO Records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"_s;
+        return "INSERT INTO Records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"_s;
     case StatementType::DeleteRecord:
         return "DELETE FROM Records WHERE key = ?"_s;
     case StatementType::Invalid:
@@ -252,12 +264,12 @@ bool SWRegistrationDatabase::prepareDatabase(ShouldCreateIfNotExists shouldCreat
         return false;
 
     auto databasePath = databaseFilePath(m_directory);
-    bool databaseExists = FileSystem::fileExists(databasePath);
+    bool databaseExists = FileSystem::fileExists(databasePath.impl());
     if (shouldCreateIfNotExists == ShouldCreateIfNotExists::No && !databaseExists)
         return true;
 
     m_database = makeUnique<SQLiteDatabase>();
-    FileSystem::makeAllDirectories(m_directory);
+    FileSystem::makeAllDirectories(m_directory.impl());
     auto openResult  = protect(m_database)->open(databasePath, SQLiteDatabase::OpenMode::ReadWriteCreate, SQLiteDatabase::OpenOptions::CanSuspendWhileLocked);
     if (!openResult) {
         auto lastError = protect(m_database)->lastError();
@@ -269,7 +281,7 @@ bool SWRegistrationDatabase::prepareDatabase(ShouldCreateIfNotExists shouldCreat
     }
 
     if (!openResult) {
-        RELEASE_LOG_ERROR(ServiceWorker, "SWRegistrationDatabase::prepareDatabase failed to open database at '%s'", makeUTF8CString(m_directory));
+        RELEASE_LOG_ERROR(ServiceWorker, "SWRegistrationDatabase::prepareDatabase failed to open database at '%s'", m_directory);
         m_database = nullptr;
         return false;
     }
@@ -284,7 +296,7 @@ bool SWRegistrationDatabase::prepareDatabase(ShouldCreateIfNotExists shouldCreat
     }
 
     if (version < 0 || version > currentSWRegistrationVersion) {
-        RELEASE_LOG_ERROR(ServiceWorker, "Found unexpected SWRegistrationDatabase version: %d (expected: %d) at path: %s", version, currentSWRegistrationVersion, makeUTF8CString(databasePath));
+        RELEASE_LOG_ERROR(ServiceWorker, "Found unexpected SWRegistrationDatabase version: %d (expected: %d) at path: %s", version, currentSWRegistrationVersion, databasePath);
         m_database = nullptr;
         return false;
     }
@@ -294,12 +306,19 @@ bool SWRegistrationDatabase::prepareDatabase(ShouldCreateIfNotExists shouldCreat
         transaction.begin();
 
         if (databaseExists) {
-            for (auto statement : swRegistrationUpdatesV2) {
-                if (!protect(m_database)->executeCommand(statement)) {
-                    RELEASE_LOG_ERROR(ServiceWorker, "Error executing SWRegistrationDatabase statement update: %d", m_database->lastError());
-                    return false;
+            auto executeUpdates = [&](auto& statements) {
+                for (auto statement : statements) {
+                    if (!protect(m_database)->executeCommand(statement)) {
+                        RELEASE_LOG_ERROR(ServiceWorker, "Error executing SWRegistrationDatabase statement update: %d", m_database->lastError());
+                        return false;
+                    }
                 }
-            }
+                return true;
+            };
+            if (version < 2 && !executeUpdates(swRegistrationUpdatesV2))
+                return false;
+            if (!executeUpdates(swRegistrationUpdatesV3))
+                return false;
         }
 
         if (!protect(m_database)->executeCommandSlow(makeString("PRAGMA user_version = "_s, currentSWRegistrationVersion)))
@@ -419,13 +438,13 @@ Vector<ServiceWorkerContextData> SWRegistrationDatabase::collectRegistrationsFro
             continue;
         }
 
-        auto originURL = URL { statement.columnText(1) };
+        auto originURL = URL { statement.columnText(1).impl() };
         auto scopePath = statement.columnText(2);
-        auto scopeURL = URL { originURL, scopePath };
+        auto scopeURL = URL { originURL, scopePath.impl() };
         auto topOrigin = SecurityOriginData::fromDatabaseIdentifier(statement.columnText(3));
         auto lastUpdateCheckTime = WallTime::fromRawSeconds(statement.columnDouble(4));
         auto updateViaCache = convertStringToUpdateViaCache(statement.columnText(5));
-        auto scriptURL = URL { statement.columnText(6) };
+        auto scriptURL = URL { statement.columnText(6).impl() };
         auto workerType = convertStringToWorkerType(statement.columnText(7));
 
         std::optional<ContentSecurityPolicyResponseHeaders> contentSecurityPolicy;
@@ -498,6 +517,19 @@ Vector<ServiceWorkerContextData> SWRegistrationDatabase::collectRegistrationsFro
         } else
             routes = Vector<ServiceWorkerRoute> { };
 
+        auto ipAddressSpaceDataSpan = statement.columnBlobAsSpan(15);
+        std::optional<IPAddressSpace> ipAddressSpace;
+
+        if (ipAddressSpaceDataSpan.size()) {
+            WTF::Persistence::Decoder ipAddressSpaceDecoder(ipAddressSpaceDataSpan);
+            ipAddressSpaceDecoder >> ipAddressSpace;
+            if (!ipAddressSpace) {
+                RELEASE_LOG_ERROR(ServiceWorker, "SWRegistrationDatabase::importRegistrations failed to decode ipAddressSpace");
+                continue;
+            }
+        } else
+            ipAddressSpace = IPAddressSpace::Public;
+
         // Validate the input for this registration.
         // If any part of this input is invalid, let's skip this registration.
         // FIXME: Should we return an error skipping *all* registrations?
@@ -514,7 +546,7 @@ Vector<ServiceWorkerContextData> SWRegistrationDatabase::collectRegistrationsFro
         auto registrationIdentifier = ServiceWorkerRegistrationIdentifier::generate();
         auto serviceWorkerData = ServiceWorkerData { workerIdentifier, registrationIdentifier, scriptURL, ServiceWorkerState::Activated, *workerType };
         auto registration = ServiceWorkerRegistrationData { WTF::move(*key), registrationIdentifier, WTF::move(scopeURL), *updateViaCache, lastUpdateCheckTime, std::nullopt, std::nullopt, WTF::move(serviceWorkerData) };
-        auto contextData = ServiceWorkerContextData { std::nullopt, WTF::move(registration), workerIdentifier, ScriptBuffer(), WTF::move(*certificateInfo), WTF::move(*contentSecurityPolicy), WTF::move(*coep), WTF::move(referrerPolicy), WTF::move(scriptURL), *workerType, true, LastNavigationWasAppInitiated::Yes, WTF::move(scriptResourceMap), std::nullopt, WTF::move(*navigationPreloadState), WTF::move(*routes), std::nullopt };
+        auto contextData = ServiceWorkerContextData { std::nullopt, WTF::move(registration), workerIdentifier, ScriptBuffer(), WTF::move(*certificateInfo), WTF::move(*contentSecurityPolicy), WTF::move(*coep), *ipAddressSpace, WTF::move(referrerPolicy), WTF::move(scriptURL), *workerType, true, LastNavigationWasAppInitiated::Yes, WTF::move(scriptResourceMap), std::nullopt, WTF::move(*navigationPreloadState), WTF::move(*routes), std::nullopt };
 
         registrations.append(WTF::move(contextData));
     }
@@ -559,7 +591,7 @@ std::optional<HashSet<ClientOrigin>> SWRegistrationDatabase::importOriginsImpl()
         auto topOrigin = SecurityOriginData::fromDatabaseIdentifier(statement->columnText(0));
         if (!topOrigin)
             continue;
-        auto clientOrigin = SecurityOriginData::fromURL(URL { statement->columnText(1) });
+        auto clientOrigin = SecurityOriginData::fromURL(URL { statement->columnText(1).impl() });
         origins.add(ClientOrigin { WTF::move(*topOrigin), WTF::move(clientOrigin) });
     }
 
@@ -628,6 +660,9 @@ std::optional<Vector<ServiceWorkerScripts>> SWRegistrationDatabase::updateRegist
         WTF::Persistence::Encoder routesEncoder;
         routesEncoder << data.routes;
 
+        WTF::Persistence::Encoder ipAddressSpaceEncoder;
+        ipAddressSpaceEncoder << data.ipAddressSpace;
+
         if (statement->bindText(1, data.registration.key.toDatabaseKey()) != SQLITE_OK
             || statement->bindText(2, data.registration.scopeURL.protocolHostAndPort()) != SQLITE_OK
             || statement->bindText(3, data.registration.scopeURL.path().toString()) != SQLITE_OK
@@ -643,6 +678,7 @@ std::optional<Vector<ServiceWorkerScripts>> SWRegistrationDatabase::updateRegist
             || statement->bindBlob(13, certificateInfoEncoder.span()) != SQLITE_OK
             || statement->bindBlob(14, navigationPreloadStateEncoder.span()) != SQLITE_OK
             || statement->bindBlob(15, routesEncoder.span()) != SQLITE_OK
+            || statement->bindBlob(16, ipAddressSpaceEncoder.span()) != SQLITE_OK
             || statement->step() != SQLITE_DONE) {
             RELEASE_LOG_ERROR(ServiceWorker, "SWRegistrationDatabase::updateRegistrations failed to insert record (%i) - %s", m_database->lastError(), m_database->lastErrorMsg());
             return std::nullopt;
@@ -697,8 +733,8 @@ void SWRegistrationDatabase::deleteAllFiles()
 {
     close();
     SQLiteFileSystem::deleteDatabaseFile(databaseFilePath(m_directory));
-    FileSystem::deleteNonEmptyDirectory(scriptDirectoryPath(m_directory));
-    FileSystem::deleteEmptyDirectory(m_directory);
+    FileSystem::deleteNonEmptyDirectory(scriptDirectoryPath(m_directory).impl());
+    FileSystem::deleteEmptyDirectory(m_directory.impl());
 }
 
 std::optional<ServiceWorkerScripts> SWRegistrationDatabase::retrieveWorkerScripts(ServiceWorkerIdentifier identifier, const ServiceWorkerRegistrationKey& registrationKey, const URL& mainScriptURL, const Vector<URL>& importedScriptURLs)

@@ -59,6 +59,7 @@
 #import <wtf/Lock.h>
 #import <wtf/MachSendRight.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
 
 #if PLATFORM(IOS_FAMILY)
@@ -206,6 +207,15 @@ NODELETE static NSString *toCAFilterType(PlatformCALayer::FilterType type)
     }
 }
 
+void PlatformCALayerCocoa::configurePortalLayer(CAPortalLayer *portalLayer)
+{
+    // The portal draws the source at the source's position on screen, and the source is not drawn in place.
+    portalLayer.hidesSourceLayer = YES;
+    portalLayer.matchesPosition = YES;
+    portalLayer.matchesTransform = YES;
+    portalLayer.matchesOpacity = YES;
+}
+
 PlatformCALayer::LayerType PlatformCALayerCocoa::layerTypeForPlatformLayer(PlatformLayer* layer)
 {
     if (PAL::isAVFoundationFrameworkAvailable() && [layer isKindOfClass:PAL::getAVPlayerLayerClassSingleton()])
@@ -279,6 +289,9 @@ PlatformCALayerCocoa::PlatformCALayerCocoa(LayerType layerType, PlatformCALayerC
         layerClass = [CAShapeLayer class];
         // fillColor defaults to opaque black.
         break;
+    case LayerType::LayerTypePortalLayer:
+        layerClass = [CAPortalLayer class];
+        break;
     case LayerType::LayerTypeCustom:
         break;
     }
@@ -294,6 +307,9 @@ PlatformCALayerCocoa::PlatformCALayerCocoa(LayerType layerType, PlatformCALayerC
     if (isBackdropLayer)
         [(CABackdropLayer *)m_layer.get() setWindowServerAware:NO];
 #endif
+
+    if (layerType == LayerType::LayerTypePortalLayer)
+        configurePortalLayer((CAPortalLayer *)m_layer.get());
 
     commonInit();
 }
@@ -326,9 +342,7 @@ void PlatformCALayerCocoa::commonInit()
 
     if (usesTiledBackingLayer()) {
         RetainPtr tiledBackingLayer = static_cast<WebTiledBackingLayer*>(m_layer.get());
-        CheckedPtr tileController = [tiledBackingLayer.get() createTileController:this];
-
-        lazyInitialize(m_customSublayers, makeUnique<PlatformCALayerList>(tileController->containerLayers()));
+        [tiledBackingLayer createTileController:this];
     }
 
     if ([m_layer respondsToSelector:@selector(setUsesWebKitBehavior:)]) {
@@ -591,8 +605,9 @@ RefPtr<PlatformCAAnimation> PlatformCALayerCocoa::animationForKey(const String& 
     return PlatformCAAnimationCocoa::create(propertyAnimation.get());
 }
 
-void PlatformCALayerCocoa::setMaskLayer(RefPtr<WebCore::PlatformCALayer>&& layer)
+void PlatformCALayerCocoa::setMaskLayer(RefPtr<WebCore::PlatformCALayer>&& layerMoveIn)
 {
+    RefPtr layer = WTF::move(layerMoveIn);
     RetainPtr caLayer = layer ? layer->platformLayer() : nil;
     PlatformCALayer::setMaskLayer(WTF::move(layer));
 
@@ -1030,6 +1045,15 @@ void PlatformCALayerCocoa::setHidesFromScreenCapture(bool hides)
     END_BLOCK_OBJC_EXCEPTIONS
 }
 
+void PlatformCALayerCocoa::setPortalSourceLayer(PlatformCALayer* sourceLayer)
+{
+    ASSERT(m_layerType == LayerType::LayerTypePortalLayer);
+    BEGIN_BLOCK_OBJC_EXCEPTIONS
+    RetainPtr<CALayer> sourcePlatformLayer = sourceLayer ? sourceLayer->platformLayer() : nil;
+    [(CAPortalLayer *)m_layer.get() setSourceLayer:sourcePlatformLayer.get()];
+    END_BLOCK_OBJC_EXCEPTIONS
+}
+
 void PlatformCALayerCocoa::setAntialiasesEdges(bool antialiases)
 {
     BEGIN_BLOCK_OBJC_EXCEPTIONS
@@ -1218,6 +1242,18 @@ void PlatformCALayerCocoa::updateContentsFormat()
 #endif
         END_BLOCK_OBJC_EXCEPTIONS
     }
+}
+
+// The tile controller swaps its grids, so read its container layers on every call.
+const PlatformCALayerList* PlatformCALayerCocoa::customSublayers() const
+{
+    if (!usesTiledBackingLayer())
+        return nullptr;
+
+    RetainPtr tiledBackingLayer { checked_objc_cast<WebTiledBackingLayer>(m_layer.get()) };
+    CheckedPtr tiledBacking { [tiledBackingLayer tiledBacking] };
+    m_customSublayers = tiledBacking->containerLayers();
+    return &m_customSublayers;
 }
 
 TiledBacking* PlatformCALayerCocoa::tiledBacking()

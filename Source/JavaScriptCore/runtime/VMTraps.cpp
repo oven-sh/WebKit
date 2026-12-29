@@ -328,7 +328,7 @@ private:
         }
 
         if (vm.traps().hasTrapBit(NeedTermination))
-            vm.syncWaiter()->notifyOfTerminationRequest();
+            vm.syncWaiter()->notify();
 
         {
             Locker locker { *m_lock };
@@ -353,11 +353,7 @@ private:
 
 WorkQueue& VMTraps::queue()
 {
-    static LazyNeverDestroyed<Ref<WorkQueue>> workQueue;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
-        workQueue.construct(WorkQueue::create("JSC VMTraps Signal Sender"_s));
-    });
+    static NeverDestroyed<Ref<WorkQueue>> workQueue(WorkQueue::create("JSC VMTraps Signal Sender"_s));
     return workQueue.get();
 }
 
@@ -416,11 +412,6 @@ CONCURRENT_SAFE void VMTraps::requestThreadStopIfNeeded(Locker<Lock>& locker)
     m_threadStopRequested = true;
 }
 
-CONCURRENT_SAFE void VMTraps::notifySyncWaiterOfTermination()
-{
-    vm().syncWaiter()->notifyOfTerminationRequest();
-}
-
 #if ENABLE(AOT)
 static std::atomic<VM*> vmOfStaticCode;
 static uintptr_t* staticStackLimit;
@@ -458,6 +449,11 @@ CONCURRENT_SAFE void VMTraps::updateThreadStopRequestIfNeeded()
         requestThreadStopIfNeeded(locker);
     else
         cancelThreadStopIfNeeded();
+}
+
+CONCURRENT_SAFE void VMTraps::notifySyncWaiterForTermination()
+{
+    vm().syncWaiter()->notify();
 }
 
 bool VMTraps::handleTraps(VMTraps::BitField mask)

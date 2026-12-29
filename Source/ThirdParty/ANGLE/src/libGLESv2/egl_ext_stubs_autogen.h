@@ -28,6 +28,7 @@ class Device;
 class Display;
 class ThreadSafeDisplay;
 class Image;
+class LabeledObject;
 class Stream;
 class Surface;
 class Sync;
@@ -40,7 +41,7 @@ EGLint ClientWaitSyncKHR(Thread *thread,
                          EGLint flags,
                          EGLTimeKHR timeout);
 EGLImageKHR CreateImageKHR(Thread *thread,
-                           egl::Display *dpyPacked,
+                           egl::ThreadSafeDisplay *dpyPacked,
                            gl::Context *ctxPacked,
                            EGLenum target,
                            EGLClientBuffer buffer,
@@ -58,7 +59,7 @@ EGLSurface CreatePlatformWindowSurfaceEXT(Thread *thread,
                                           void *native_window,
                                           const AttributeMap &attrib_listPacked);
 EGLStreamKHR CreateStreamKHR(Thread *thread,
-                             egl::Display *dpyPacked,
+                             egl::ThreadSafeDisplay *dpyPacked,
                              const AttributeMap &attrib_listPacked);
 EGLSyncKHR CreateSyncKHR(Thread *thread,
                          egl::ThreadSafeDisplay *dpyPacked,
@@ -67,8 +68,12 @@ EGLSyncKHR CreateSyncKHR(Thread *thread,
 EGLint DebugMessageControlKHR(Thread *thread,
                               EGLDEBUGPROCKHR callback,
                               const AttributeMap &attrib_listPacked);
-EGLBoolean DestroyImageKHR(Thread *thread, egl::Display *dpyPacked, ImageID imagePacked);
-EGLBoolean DestroyStreamKHR(Thread *thread, egl::Display *dpyPacked, egl::Stream *streamPacked);
+EGLBoolean DestroyImageKHR(Thread *thread,
+                           egl::ThreadSafeDisplay *dpyPacked,
+                           egl::Image *imagePacked);
+EGLBoolean DestroyStreamKHR(Thread *thread,
+                            egl::ThreadSafeDisplay *dpyPacked,
+                            egl::Stream *streamPacked);
 EGLBoolean DestroySyncKHR(Thread *thread, egl::ThreadSafeDisplay *dpyPacked, egl::Sync *syncPacked);
 EGLint DupNativeFenceFDANDROID(Thread *thread,
                                egl::ThreadSafeDisplay *dpyPacked,
@@ -89,9 +94,9 @@ EGLBoolean GetSyncAttribKHR(Thread *thread,
                             EGLint attribute,
                             EGLint *value);
 EGLint LabelObjectKHR(Thread *thread,
-                      egl::Display *displayPacked,
+                      egl::ThreadSafeDisplay *displayPacked,
                       ObjectType objectTypePacked,
-                      EGLObjectKHR object,
+                      egl::LabeledObject *labeledObject,
                       EGLLabelKHR label);
 EGLBoolean LockSurfaceKHR(Thread *thread,
                           egl::ThreadSafeDisplay *dpyPacked,
@@ -140,33 +145,33 @@ EGLBoolean QueryDeviceAttribEXT(Thread *thread,
                                 EGLAttrib *value);
 const char *QueryDeviceStringEXT(Thread *thread, egl::Device *devicePacked, EGLint name);
 EGLBoolean QueryDisplayAttribEXT(Thread *thread,
-                                 egl::Display *dpyPacked,
+                                 egl::ThreadSafeDisplay *dpyPacked,
                                  EGLint attribute,
                                  EGLAttrib *value);
 EGLBoolean QueryDmaBufFormatsEXT(Thread *thread,
-                                 egl::Display *dpyPacked,
+                                 egl::ThreadSafeDisplay *dpyPacked,
                                  EGLint max_formats,
                                  EGLint *formats,
                                  EGLint *num_formats);
 EGLBoolean QueryDmaBufModifiersEXT(Thread *thread,
-                                   egl::Display *dpyPacked,
+                                   egl::ThreadSafeDisplay *dpyPacked,
                                    EGLint format,
                                    EGLint max_modifiers,
                                    EGLuint64KHR *modifiers,
                                    EGLBoolean *external_only,
                                    EGLint *num_modifiers);
 EGLBoolean QueryStreamKHR(Thread *thread,
-                          egl::Display *dpyPacked,
+                          egl::ThreadSafeDisplay *dpyPacked,
                           egl::Stream *streamPacked,
                           EGLenum attribute,
                           EGLint *value);
 EGLBoolean QueryStreamu64KHR(Thread *thread,
-                             egl::Display *dpyPacked,
+                             egl::ThreadSafeDisplay *dpyPacked,
                              egl::Stream *streamPacked,
                              EGLenum attribute,
                              EGLuint64KHR *value);
 EGLBoolean QuerySupportedCompressionRatesEXT(Thread *thread,
-                                             egl::Display *dpyPacked,
+                                             egl::ThreadSafeDisplay *dpyPacked,
                                              egl::Config *configPacked,
                                              const EGLAttrib *attrib_list,
                                              EGLint *rates,
@@ -196,22 +201,22 @@ EGLBoolean SignalSyncKHR(Thread *thread,
                          egl::Sync *syncPacked,
                          EGLenum mode);
 EGLBoolean StreamAttribKHR(Thread *thread,
-                           egl::Display *dpyPacked,
+                           egl::ThreadSafeDisplay *dpyPacked,
                            egl::Stream *streamPacked,
                            EGLenum attribute,
                            EGLint value);
 EGLBoolean StreamConsumerAcquireKHR(Thread *thread,
-                                    egl::Display *dpyPacked,
+                                    egl::ThreadSafeDisplay *dpyPacked,
                                     egl::Stream *streamPacked);
 EGLBoolean StreamConsumerGLTextureExternalKHR(Thread *thread,
-                                              egl::Display *dpyPacked,
+                                              egl::ThreadSafeDisplay *dpyPacked,
                                               egl::Stream *streamPacked);
 EGLBoolean StreamConsumerGLTextureExternalAttribsNV(Thread *thread,
-                                                    egl::Display *dpyPacked,
+                                                    egl::ThreadSafeDisplay *dpyPacked,
                                                     egl::Stream *streamPacked,
                                                     const AttributeMap &attrib_listPacked);
 EGLBoolean StreamConsumerReleaseKHR(Thread *thread,
-                                    egl::Display *dpyPacked,
+                                    egl::ThreadSafeDisplay *dpyPacked,
                                     egl::Stream *streamPacked);
 EGLBoolean SwapBuffersWithDamageKHR(Thread *thread,
                                     egl::ThreadSafeDisplay *dpyPacked,
@@ -231,11 +236,11 @@ EGLDeviceEXT CreateDeviceANGLE(Thread *thread,
                                const EGLAttrib *attrib_list);
 EGLBoolean ReleaseDeviceANGLE(Thread *thread, egl::Device *devicePacked);
 EGLBoolean CreateStreamProducerD3DTextureANGLE(Thread *thread,
-                                               egl::Display *dpyPacked,
+                                               egl::ThreadSafeDisplay *dpyPacked,
                                                egl::Stream *streamPacked,
                                                const AttributeMap &attrib_listPacked);
 EGLBoolean StreamPostD3DTextureANGLE(Thread *thread,
-                                     egl::Display *dpyPacked,
+                                     egl::ThreadSafeDisplay *dpyPacked,
                                      egl::Stream *streamPacked,
                                      void *texture,
                                      const AttributeMap &attrib_listPacked);
@@ -245,22 +250,30 @@ EGLBoolean GetSyncValuesCHROMIUM(Thread *thread,
                                  EGLuint64KHR *ust,
                                  EGLuint64KHR *msc,
                                  EGLuint64KHR *sbc);
-EGLint ProgramCacheGetAttribANGLE(Thread *thread, egl::Display *dpyPacked, EGLenum attrib);
+EGLint ProgramCacheGetAttribANGLE(Thread *thread,
+                                  egl::ThreadSafeDisplay *dpyPacked,
+                                  EGLenum attrib);
 void ProgramCacheQueryANGLE(Thread *thread,
-                            egl::Display *dpyPacked,
+                            egl::ThreadSafeDisplay *dpyPacked,
                             EGLint index,
                             void *key,
                             EGLint *keysize,
                             void *binary,
                             EGLint *binarysize);
 void ProgramCachePopulateANGLE(Thread *thread,
-                               egl::Display *dpyPacked,
+                               egl::ThreadSafeDisplay *dpyPacked,
                                const void *key,
                                EGLint keysize,
                                const void *binary,
                                EGLint binarysize);
-EGLint ProgramCacheResizeANGLE(Thread *thread, egl::Display *dpyPacked, EGLint limit, EGLint mode);
-const char *QueryStringiANGLE(Thread *thread, egl::Display *dpyPacked, EGLint name, EGLint index);
+EGLint ProgramCacheResizeANGLE(Thread *thread,
+                               egl::ThreadSafeDisplay *dpyPacked,
+                               EGLint limit,
+                               EGLint mode);
+const char *QueryStringiANGLE(Thread *thread,
+                              egl::ThreadSafeDisplay *dpyPacked,
+                              EGLint name,
+                              EGLint index);
 void AcquireExternalContextANGLE(Thread *thread,
                                  egl::ThreadSafeDisplay *dpyPacked,
                                  egl::Surface *drawAndReadPacked);
@@ -270,26 +283,30 @@ void UnlockVulkanQueueANGLE(Thread *thread, egl::Display *dpyPacked);
 EGLBoolean PrepareSwapBuffersANGLE(Thread *thread,
                                    egl::ThreadSafeDisplay *dpyPacked,
                                    egl::Surface *surfacePacked);
-void ReleaseHighPowerGPUANGLE(Thread *thread, egl::Display *dpyPacked, gl::Context *ctxPacked);
-void ReacquireHighPowerGPUANGLE(Thread *thread, egl::Display *dpyPacked, gl::Context *ctxPacked);
-void HandleGPUSwitchANGLE(Thread *thread, egl::Display *dpyPacked);
+void ReleaseHighPowerGPUANGLE(Thread *thread,
+                              egl::ThreadSafeDisplay *dpyPacked,
+                              gl::Context *ctxPacked);
+void ReacquireHighPowerGPUANGLE(Thread *thread,
+                                egl::ThreadSafeDisplay *dpyPacked,
+                                gl::Context *ctxPacked);
+void HandleGPUSwitchANGLE(Thread *thread, egl::ThreadSafeDisplay *dpyPacked);
 void ForceGPUSwitchANGLE(Thread *thread,
-                         egl::Display *dpyPacked,
+                         egl::ThreadSafeDisplay *dpyPacked,
                          EGLint gpuIDHigh,
                          EGLint gpuIDLow);
 EGLBoolean QueryDisplayAttribANGLE(Thread *thread,
-                                   egl::Display *dpyPacked,
+                                   egl::ThreadSafeDisplay *dpyPacked,
                                    EGLint attribute,
                                    EGLAttrib *value);
 EGLBoolean ExportVkImageANGLE(Thread *thread,
-                              egl::Display *dpyPacked,
-                              ImageID imagePacked,
+                              egl::ThreadSafeDisplay *dpyPacked,
+                              egl::Image *imagePacked,
                               void *vk_image,
                               void *vk_image_create_info);
 void *CopyMetalSharedEventANGLE(Thread *thread,
                                 egl::ThreadSafeDisplay *dpyPacked,
                                 egl::Sync *syncPacked);
-void WaitUntilWorkScheduledANGLE(Thread *thread, egl::Display *dpyPacked);
+void WaitUntilWorkScheduledANGLE(Thread *thread, egl::ThreadSafeDisplay *dpyPacked);
 void SetValidationEnabledANGLE(Thread *thread, EGLBoolean validationState);
 EGLBoolean LoseDeviceANGLE(Thread *thread, egl::Display *dpyPacked);
 }  // namespace egl

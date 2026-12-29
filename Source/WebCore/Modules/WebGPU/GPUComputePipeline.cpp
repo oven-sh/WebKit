@@ -26,6 +26,8 @@
 #include "config.h"
 #include "GPUComputePipeline.h"
 
+#if ENABLE(WEBGPU)
+
 #include "GPUBindGroupLayout.h"
 #include "GPUDevice.h"
 #include "InspectorInstrumentation.h"
@@ -142,7 +144,7 @@ void GPUComputePipeline::updateShader(const String& source, CompletionHandler<vo
 
     auto descriptor = m_descriptor;
     descriptor.compute.module = *shaderModule;
-    WebCore::createComputePipelineWithPipelineLayoutFromPipelineAsync(device->backing(), descriptor, m_backing, [weakThis = WeakPtr { *this }, descriptor, shaderModuleDescriptor = WTF::move(shaderModuleDescriptor), completionHandler = WTF::move(completionHandler)](std::expected<Ref<WebGPU::ComputePipeline>, ::WebGPU::PipelineError>&& pipeline) mutable {
+    WebCore::createComputePipelineWithPipelineLayoutFromPipelineAsync(device->backing(), descriptor, protect(m_backing), [weakThis = WeakPtr { *this }, descriptor, shaderModuleDescriptor = WTF::move(shaderModuleDescriptor), completionHandler = WTF::move(completionHandler)](std::expected<Ref<WebGPU::ComputePipeline>, ::WebGPU::PipelineError>&& pipeline) mutable {
         RefPtr protectedThis { weakThis };
         if (!protectedThis) {
             completionHandler(false);
@@ -158,3 +160,5 @@ void GPUComputePipeline::updateShader(const String& source, CompletionHandler<vo
 }
 
 } // namespace WebCore
+
+#endif // ENABLE(WEBGPU)

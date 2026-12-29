@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "LibWebRTCCodecs.h"
+#include <wtf/Borrow.h>
 
 #if USE(LIBWEBRTC) && PLATFORM(COCOA) && ENABLE(GPU_PROCESS)
 
@@ -263,9 +264,6 @@ void LibWebRTCCodecs::ensureGPUProcessConnectionOnMainThreadWithLock()
     m_connection = connection.copyRef();
     m_videoFrameObjectHeapProxy = gpuConnection->videoFrameObjectHeapProxy();
     connection->addWorkQueueMessageReceiver(Messages::LibWebRTCCodecs::messageReceiverName(), m_queue, *this);
-
-    if (m_loggingLevel)
-        connection->send(Messages::LibWebRTCCodecsProxy::SetRTCLoggingLevel { *m_loggingLevel }, 0);
 }
 
 // May be called on any thread.
@@ -365,7 +363,7 @@ LibWebRTCCodecs::Decoder* LibWebRTCCodecs::createDecoderInternal(WebCore::VideoC
 
                 Ref codecs = WebProcess::singleton().libWebRTCCodecs();
                 assertIsCurrent(codecs->workQueue());
-                callback(codecs->m_decoders.get(identifier));
+                callback(borrow(codecs->m_decoders)->get(identifier));
             });
 
             setDecoderConnection(*decoder, m_connection.get());
@@ -541,8 +539,9 @@ void LibWebRTCCodecs::setDecoderFormatDescription(Decoder& decoder, std::span<co
     }
 }
 
-void LibWebRTCCodecs::updateDecoderVideoInfo(Decoder& decoder, Ref<WebCore::VideoInfo>&& videoInfo)
+void LibWebRTCCodecs::updateDecoderVideoInfo(Decoder& decoder, Ref<WebCore::VideoInfo>&& videoInfoMoveIn)
 {
+    Ref videoInfo = WTF::move(videoInfoMoveIn);
     if (RefPtr currentVideoInfo = decoder.videoInfo; currentVideoInfo && *currentVideoInfo == videoInfo)
         return;
 
@@ -568,7 +567,8 @@ void LibWebRTCCodecs::sendDecoderVideoInfo(Decoder& decoder)
         if (!result)
             return;
 
-        auto* decoder = protectedThis->m_decoders.get(identifier);
+        Borrow decoders { protectedThis->m_decoders };
+        auto* decoder = decoders->get(identifier);
         if (!decoder)
             return;
 
@@ -645,14 +645,12 @@ void LibWebRTCCodecs::settlePendingDecoderTasks(Decoder& decoder, std::optional<
 
 void LibWebRTCCodecs::createSoftwareDecoder(VideoDecoderIdentifier identifier, const String& codec, const WebCore::VideoDecoder::Config& config)
 {
-    WebCore::VideoDecoder::createLocalDecoder(codec, config, [protectedThis = Ref { *this }, identifier](auto&& result) {
-        protectedThis->workQueue().dispatch([protectedThis, identifier, result = WTF::move(result)] mutable {
-            protectedThis->softwareDecoderCreated(identifier, WTF::move(result));
-        });
-    }, [protectedThis = Ref { *this }, identifier](auto&& result) {
+    WebCore::VideoDecoder::createSoftwareDecoder(codec, config, [protectedThis = Ref { *this }, identifier](auto&& result) {
         protectedThis->workQueue().dispatch([protectedThis, identifier, result = WTF::move(result)] mutable {
             protectedThis->softwareDecoderOutput(identifier, WTF::move(result));
         });
+    })->whenSettled(workQueue(), [protectedThis = Ref { *this }, identifier](auto&& result) mutable {
+        protectedThis->softwareDecoderCreated(identifier, WTF::move(result));
     });
 }
 
@@ -660,7 +658,8 @@ void LibWebRTCCodecs::softwareDecoderCreated(VideoDecoderIdentifier identifier, 
 {
     assertIsCurrent(workQueue());
 
-    auto* decoder = m_decoders.get(identifier);
+    Borrow decoders { m_decoders };
+    auto* decoder = decoders->get(identifier);
     if (!decoder) {
         if (result)
             protect(*result)->close();
@@ -693,7 +692,8 @@ void LibWebRTCCodecs::softwareDecoderFlushed(VideoDecoderIdentifier identifier, 
 {
     assertIsCurrent(workQueue());
 
-    auto* decoder = m_decoders.get(identifier);
+    Borrow decoders { m_decoders };
+    auto* decoder = decoders->get(identifier);
     if (!decoder)
         return;
 
@@ -716,7 +716,8 @@ void LibWebRTCCodecs::softwareDecoderOutput(VideoDecoderIdentifier identifier, s
 {
     assertIsCurrent(workQueue());
 
-    auto* decoder = m_decoders.get(identifier);
+    Borrow decoders { m_decoders };
+    auto* decoder = decoders->get(identifier);
     if (!decoder)
         return;
 
@@ -821,7 +822,7 @@ RefPtr<LibWebRTCCodecs::FramePromise> LibWebRTCCodecs::decodeFrameInternal(Decod
             return promise;
     }
 
-    FramePromise::AutoRejectProducer producer;
+    FramePromise::AutoRejectProducer producer("Decoding task did not complete"_s);
     auto promise = producer.promise();
 
     decoder.pendingTasks.append(Decoder::EncodedFrame { timeStamp, frameDataBuffer(std::forward<Data>(data)), width, height, WTF::move(producer) });
@@ -849,7 +850,8 @@ void LibWebRTCCodecs::failedDecoding(VideoDecoderIdentifier decoderIdentifier)
 {
     assertIsCurrent(workQueue());
 
-    if (auto* decoder = m_decoders.get(decoderIdentifier)) {
+    Borrow decoders { m_decoders };
+    if (auto* decoder = decoders->get(decoderIdentifier)) {
         {
             Locker locker { m_connectionLock };
             decoder->hasError = true;
@@ -873,7 +875,8 @@ void LibWebRTCCodecs::completedDecoding(IPC::Connection& connection, VideoDecode
         return RemoteVideoFrameProxy::create(connection, *protect(m_videoFrameObjectHeapProxy), reference, WTF::move(properties));
     }();
     // FIXME: Do error logging.
-    auto* decoder = m_decoders.get(decoderIdentifier);
+    Borrow decoders { m_decoders };
+    auto* decoder = decoders->get(decoderIdentifier);
     if (!decoder)
         return;
     if (!decoder->decodedImageCallbackLock.tryLock())
@@ -899,7 +902,8 @@ void LibWebRTCCodecs::completedDecodingCV(VideoDecoderIdentifier decoderIdentifi
     assertIsCurrent(workQueue());
 
     // FIXME: Do error logging.
-    auto* decoder = m_decoders.get(decoderIdentifier);
+    Borrow decoders { m_decoders };
+    auto* decoder = decoders->get(decoderIdentifier);
     if (!decoder)
         return;
     if (!decoder->decodedImageCallbackLock.tryLock())
@@ -1001,7 +1005,7 @@ LibWebRTCCodecs::Encoder* LibWebRTCCodecs::createEncoderInternal(WebCore::VideoC
 
                 Ref codecs = WebProcess::singleton().libWebRTCCodecs();
                 assertIsCurrent(codecs->workQueue());
-                callback(codecs->m_encoders.get(identifier));
+                callback(borrow(codecs->m_encoders)->get(identifier));
             });
             setEncoderConnection(*encoder, connection.copyRef());
         }
@@ -1232,7 +1236,8 @@ void LibWebRTCCodecs::completedEncoding(VideoEncoderIdentifier identifier, std::
     assertIsCurrent(workQueue());
 
     // FIXME: Do error logging.
-    auto* encoder = m_encoders.get(identifier);
+    Borrow encoders { m_encoders };
+    auto* encoder = encoders->get(identifier);
     if (!encoder)
         return;
 
@@ -1260,7 +1265,8 @@ void LibWebRTCCodecs::setEncodingConfiguration(WebKit::VideoEncoderIdentifier id
     assertIsCurrent(workQueue());
 
     // FIXME: Do error logging.
-    auto* encoder = m_encoders.get(identifier);
+    Borrow encoders { m_encoders };
+    auto* encoder = encoders->get(identifier);
     if (!encoder)
         return;
 
@@ -1312,31 +1318,22 @@ void LibWebRTCCodecs::clearConnection()
         assertIsCurrent(workQueue());
         {
             Locker locker { m_connectionLock };
-            for (auto& decoder : m_decoders.values()) {
+            for (auto& decoder : borrow(m_decoders).values()) {
                 createRemoteDecoder(*decoder, *connection, m_useRemoteFrames, m_enableAdditionalLogging, decoder->colorSpaceOverride, [](auto) { });
                 setDecoderConnection(*decoder, connection.get());
             }
         }
 
         // In case we are waiting for GPUProcess, let's end the wait to not deadlock.
-        for (auto& encoder : m_encoders.values())
+        for (auto& encoder : borrow(m_encoders).values())
             encoder->sharedVideoFrameWriter.disable();
 
         Locker locker { m_encodersConnectionLock };
-        for (auto& encoder : m_encoders.values()) {
+        for (auto& encoder : borrow(m_encoders).values()) {
             createRemoteEncoder(*encoder, *connection, encoder->parameters, [](bool) { });
             setEncoderConnection(*encoder, *connection);
         }
     });
-}
-
-void LibWebRTCCodecs::setLoggingLevel(WTFLogLevel level)
-{
-    m_loggingLevel = level;
-
-    Locker locker { m_connectionLock };
-    if (RefPtr connection = m_connection)
-        connection->send(Messages::LibWebRTCCodecsProxy::SetRTCLoggingLevel(level), 0);
 }
 
 IPC::Connection* LibWebRTCCodecs::encoderConnection(Encoder& encoder)

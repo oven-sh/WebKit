@@ -28,20 +28,13 @@
 
 #if ENABLE(OFFSCREEN_CANVAS)
 
-#include "Chrome.h"
-#include "ChromeClient.h"
 #include "ContextDestructionObserverInlines.h"
-#include "Document.h"
-#include "DocumentPage.h"
+#include "GraphicsClient.h"
 #include "GraphicsLayer.h"
 #include "GraphicsLayerContentsDisplayDelegate.h"
 #include "HTMLCanvasElement.h"
 #include "NativeImage.h"
-#include "NodeDocument.h"
 #include "OffscreenCanvas.h"
-#include "Page.h"
-#include <wtf/HashMap.h>
-#include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 
 #if USE(COORDINATED_GRAPHICS)
@@ -125,16 +118,6 @@ void PlaceholderLayerContents::setRecommitHandler(Function<void()>&& handler)
     m_recommitHandler = WTF::move(handler);
 }
 
-void PlaceholderLayerContents::setFrameForNextDisplay(ImageBuffer& imageBuffer, bool opaque, PlaceholderFrameIdentifier frame)
-{
-    assertIsMainThread();
-    Locker locker { m_lock };
-    if (!m_delegate || frame <= m_frame)
-        return;
-    protect(m_delegate)->setContentsForNextDisplay(imageBuffer, opaque, frame);
-    m_frame = frame;
-}
-
 std::optional<PlatformLayerIdentifier> PlaceholderLayerContents::attach(GraphicsLayer& layer, ImageBuffer* buffer, bool opaque, PlaceholderFrameIdentifier frame)
 {
     assertIsMainThread();
@@ -152,21 +135,22 @@ std::optional<PlatformLayerIdentifier> PlaceholderLayerContents::attach(Graphics
     return protect(m_delegate)->destinationLayerID();
 }
 
-WTF_MAKE_TZONE_ALLOCATED_IMPL(LocalPlaceholderRenderingContextSource);
+WTF_MAKE_TZONE_ALLOCATED_IMPL(PlaceholderRenderingContextSource);
 
-Ref<LocalPlaceholderRenderingContextSource> LocalPlaceholderRenderingContextSource::create(PlaceholderRenderingContext& context)
+Ref<PlaceholderRenderingContextSource> PlaceholderRenderingContextSource::create(PlaceholderRenderingContext& context)
 {
-    return adoptRef(*new LocalPlaceholderRenderingContextSource(context));
+    return adoptRef(*new PlaceholderRenderingContextSource(context));
 }
 
-LocalPlaceholderRenderingContextSource::LocalPlaceholderRenderingContextSource(PlaceholderRenderingContext& placeholder)
-    : PlaceholderRenderingContextSource({ placeholder.identifier(), Process::identifier() })
-    , m_placeholder(placeholder)
+PlaceholderRenderingContextSource::PlaceholderRenderingContextSource(PlaceholderRenderingContext& placeholder)
+    : m_placeholder(placeholder)
     , m_layerContents(placeholder.layerContents())
 {
 }
 
-void LocalPlaceholderRenderingContextSource::setPlaceholderBuffer(ImageBuffer& imageBuffer, bool originClean, bool opaque, const std::optional<IntRect>& dirtyRect)
+PlaceholderRenderingContextSource::~PlaceholderRenderingContextSource() = default;
+
+void PlaceholderRenderingContextSource::setPlaceholderBuffer(ImageBuffer& imageBuffer, bool originClean, bool opaque, const std::optional<IntRect>& dirtyRect)
 {
     auto frame = m_lastFrame.increment();
     m_layerContents->copyFrame(imageBuffer, opaque, frame, dirtyRect);
@@ -200,7 +184,7 @@ void LocalPlaceholderRenderingContextSource::setPlaceholderBuffer(ImageBuffer& i
 }
 
 #if PLATFORM(COCOA)
-bool LocalPlaceholderRenderingContextSource::setPlaceholderSurface(const MachSendRight& surface, ContentsFormat contentsFormat, const IntSize& size, bool originClean, bool opaque)
+bool PlaceholderRenderingContextSource::setPlaceholderSurface(const MachSendRight& surface, ContentsFormat contentsFormat, const IntSize& size, bool originClean, bool opaque)
 {
     if (m_layerContents->needsFrameBuffers())
         return false;
@@ -211,17 +195,17 @@ bool LocalPlaceholderRenderingContextSource::setPlaceholderSurface(const MachSen
     return true;
 }
 #elif USE(COORDINATED_GRAPHICS)
-void LocalPlaceholderRenderingContextSource::prepareContentsDisplayDelegate(GraphicsLayerContentsDisplayDelegate& delegate)
+void PlaceholderRenderingContextSource::prepareContentsDisplayDelegate(GraphicsLayerContentsDisplayDelegate& delegate)
 {
     m_layerContents->prepareContentsDisplayDelegate(delegate);
 }
 
-bool LocalPlaceholderRenderingContextSource::acceptsDisplayBuffer() const
+bool PlaceholderRenderingContextSource::acceptsDisplayBuffer() const
 {
     return !m_layerContents->needsFrameBuffers();
 }
 
-bool LocalPlaceholderRenderingContextSource::setPlaceholderDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer, const IntSize& size, bool originClean, bool opaque, const std::optional<IntRect>& dirtyRect)
+bool PlaceholderRenderingContextSource::setPlaceholderDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer, const IntSize& size, bool originClean, bool opaque, const std::optional<IntRect>& dirtyRect)
 {
     auto frame = m_lastFrame.increment();
     if (!m_layerContents->displayBuffer(WTF::move(buffer), frame, dirtyRect))
@@ -231,12 +215,12 @@ bool LocalPlaceholderRenderingContextSource::setPlaceholderDisplayBuffer(std::un
 }
 #endif
 
-void LocalPlaceholderRenderingContextSource::setRecommitHandler(Function<void()>&& handler)
+void PlaceholderRenderingContextSource::setRecommitHandler(Function<void()>&& handler)
 {
     m_layerContents->setRecommitHandler(WTF::move(handler));
 }
 
-void LocalPlaceholderRenderingContextSource::setPlaceholderFrameWithoutBuffer(const IntSize& size, PlaceholderFrameIdentifier frame, bool originClean, bool opaque)
+void PlaceholderRenderingContextSource::setPlaceholderFrameWithoutBuffer(const IntSize& size, PlaceholderFrameIdentifier frame, bool originClean, bool opaque)
 {
 #if USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
     // The frame is already on the layer, so the placeholder only needs to hear about state changes, or for observers.
@@ -254,28 +238,6 @@ void LocalPlaceholderRenderingContextSource::setPlaceholderFrameWithoutBuffer(co
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(PlaceholderRenderingContext);
 
-NODELETE static HashMap<PlaceholderRenderingContextIdentifier, WeakPtr<PlaceholderRenderingContext>>& placeholderRenderingContexts()
-{
-    assertIsMainThread();
-    static NeverDestroyed<HashMap<PlaceholderRenderingContextIdentifier, WeakPtr<PlaceholderRenderingContext>>> contexts;
-    return contexts;
-}
-
-static PlaceholderRenderingContextSource::PlaceholderLifetimeHandler placeholderCreatedHandler;
-static PlaceholderRenderingContextSource::PlaceholderLifetimeHandler placeholderDestroyedHandler;
-
-void PlaceholderRenderingContextSource::setPlaceholderLifetimeHandlers(PlaceholderLifetimeHandler created, PlaceholderLifetimeHandler destroyed)
-{
-    assertIsMainThread();
-    placeholderCreatedHandler = created;
-    placeholderDestroyedHandler = destroyed;
-}
-
-PlaceholderRenderingContext* PlaceholderRenderingContext::fromIdentifier(PlaceholderRenderingContextIdentifier identifier)
-{
-    return placeholderRenderingContexts().get(identifier);
-}
-
 std::unique_ptr<PlaceholderRenderingContext> PlaceholderRenderingContext::create(HTMLCanvasElement& element)
 {
     return std::unique_ptr<PlaceholderRenderingContext> { new PlaceholderRenderingContext(element) };
@@ -283,12 +245,8 @@ std::unique_ptr<PlaceholderRenderingContext> PlaceholderRenderingContext::create
 
 PlaceholderRenderingContext::PlaceholderRenderingContext(HTMLCanvasElement& canvas)
     : CanvasRenderingContext(canvas, Type::Placeholder)
-    , m_identifier(WTF::UUID::createVersion4())
     , m_layerContents(PlaceholderLayerContents::create())
 {
-    placeholderRenderingContexts().add(m_identifier, *this);
-    if (placeholderCreatedHandler)
-        placeholderCreatedHandler(m_identifier);
     updateNeedsFrameNotifications();
 }
 
@@ -298,12 +256,7 @@ void PlaceholderRenderingContext::updateNeedsFrameNotifications()
     m_layerContents->setNeedsFrameNotifications(canvas->hasObservers() || canvas->hasDisplayBufferObservers());
 }
 
-PlaceholderRenderingContext::~PlaceholderRenderingContext()
-{
-    placeholderRenderingContexts().remove(m_identifier);
-    if (placeholderDestroyedHandler)
-        placeholderDestroyedHandler(m_identifier);
-}
+PlaceholderRenderingContext::~PlaceholderRenderingContext() = default;
 
 HTMLCanvasElement& PlaceholderRenderingContext::canvas() const
 {
@@ -317,41 +270,20 @@ IntSize PlaceholderRenderingContext::size() const
 
 void PlaceholderRenderingContext::setContentsToLayer(GraphicsLayer& layer)
 {
-    auto layerID = m_layerContents->attach(layer, m_bufferIsStale ? nullptr : m_buffer.get(), m_opaque, m_frame);
-    if (m_reportedLayerID.asOptional() == layerID)
+    auto layerID = m_layerContents->attach(layer, m_bufferIsStale ? nullptr : protect(m_buffer).get(), m_opaque, m_frame);
+    if (m_layerID.asOptional() == layerID)
         return;
     // With the Skia compositor, attach() already asks the OffscreenCanvas to commit the frame again for the new layer.
 #if !USE(COORDINATED_GRAPHICS) || USE(TEXTURE_MAPPER)
     if (m_bufferIsStale)
         m_layerContents->requestFrameBuffers();
 #endif
-    m_reportedLayerID = layerID;
-    // Lets a frame committed from another process be applied to the layer on the way here.
-    if (RefPtr page = canvas().document().page())
-        page->chrome().client().offscreenCanvasPlaceholderLayerChanged(m_identifier, layerID);
+    m_layerID = layerID;
 }
 
-bool PlaceholderRenderingContextSource::commitFrameFromAnotherProcess(PlaceholderRenderingContextIdentifier identifier, const ImageBufferTransferHandle& transferHandle, PlaceholderFrameIdentifier frame, bool originClean, bool opaque)
+void PlaceholderRenderingContext::setPlaceholderBuffer(Ref<ImageBuffer>&& newBufferMoveIn, PlaceholderFrameIdentifier frame, bool originClean, bool opaque)
 {
-    assertIsMainThread();
-    RefPtr placeholder = PlaceholderRenderingContext::fromIdentifier(identifier);
-    if (!placeholder)
-        return false;
-    RefPtr imageBuffer = ImageBuffer::createFromTransferHandle(transferHandle, protect(placeholder->canvas().document())->graphicsClient());
-    if (!imageBuffer)
-        return false;
-    placeholder->setPlaceholderBufferFromAnotherProcess(imageBuffer.releaseNonNull(), frame, originClean, opaque);
-    return true;
-}
-
-void PlaceholderRenderingContext::setPlaceholderBufferFromAnotherProcess(Ref<ImageBuffer>&& imageBuffer, PlaceholderFrameIdentifier frame, bool originClean, bool opaque)
-{
-    m_layerContents->setFrameForNextDisplay(imageBuffer, opaque, frame);
-    setPlaceholderBuffer(WTF::move(imageBuffer), frame, originClean, opaque);
-}
-
-void PlaceholderRenderingContext::setPlaceholderBuffer(Ref<ImageBuffer>&& newBuffer, PlaceholderFrameIdentifier frame, bool originClean, bool opaque)
-{
+    Ref newBuffer = WTF::move(newBufferMoveIn);
     if (frame <= m_frame)
         return;
     m_frame = frame;
@@ -372,6 +304,9 @@ void PlaceholderRenderingContext::setPlaceholderFrameWithoutBuffer(const IntSize
     m_frame = frame;
     protect(canvas())->willUpdateContents(FloatRect { { }, size }, ShouldApplyPostProcessingToDirtyRect::No);
     m_opaque = opaque;
+    updateMemoryCost(0);
+    m_buffer = nullptr;
+    m_bufferNativeImage = nullptr;
     m_bufferIsStale = true;
     updateCanvasForFrame(size, originClean);
 }
@@ -406,19 +341,23 @@ RefPtr<ImageBuffer> PlaceholderRenderingContext::surfaceBufferToImageBuffer(Surf
         // Transparent black bitmaps are not cached.
         return protect(canvas())->createTransparentBlackImageBuffer();
     }
+    ASSERT(!m_bufferIsStale);
     return m_buffer;
 }
 
 RefPtr<NativeImage> PlaceholderRenderingContext::surfaceBufferToNativeImage(SurfaceBuffer)
 {
     requestFrameBuffersIfStale();
-    if (m_bufferNativeImage)
+    if (m_bufferNativeImage) {
+        ASSERT(!m_bufferIsStale);
         return m_bufferNativeImage;
+    }
     RefPtr buffer = m_buffer;
     if (!buffer) {
         // No frame has been committed yet, so the placeholder reads as transparent black.
         return ImageBuffer::sinkIntoNativeImage(protect(canvas())->createTransparentBlackImageBuffer());
     }
+    ASSERT(!m_bufferIsStale);
     m_bufferNativeImage = buffer->copyNativeImage();
     return m_bufferNativeImage;
 }

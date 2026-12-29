@@ -61,7 +61,6 @@ public:
         AuthenticationChallenge,
         AuthenticationDecisionListener,
         CaptionUserPreferencesTestingModeToken,
-        CertificateInfo,
         ContextMenuItem,
         Credential,
         Data,
@@ -71,8 +70,6 @@ public:
         Image,
         PageHandle,
         ProtectionSpace,
-        RenderLayer,
-        RenderObject,
         ResourceLoadInfo,
         SecurityOrigin,
         SessionState,
@@ -107,8 +104,6 @@ public:
         AutomationSession,
         BackForwardList,
         BackForwardListItem,
-        CacheManager,
-        ColorPickerResultListener,
         ContentRuleList,
         ContentRuleListAction,
         ContentRuleListStore,
@@ -132,7 +127,6 @@ public:
         FrameInfo,
         FramePolicyListener,
         FrameTreeNode,
-        FullScreenManager,
         GeolocationManager,
         GeolocationPermissionRequest,
         HTTPCookieStore,
@@ -146,8 +140,6 @@ public:
 #if ENABLE(INSPECTOR_EXTENSIONS)
         InspectorExtension,
 #endif
-        KeyValueStorageManager,
-        MediaCacheManager,
         MessageListener,
         Navigation,
         NavigationAction,
@@ -157,17 +149,13 @@ public:
         NotificationManager,
         NotificationPermissionRequest,
         OpenPanelParameters,
-        OpenPanelResultListener,
-        OriginDataManager,
         Page,
         PageConfiguration,
         PageGroup,
         ProcessPool,
         ProcessPoolConfiguration,
-        PluginSiteDataManager,
         Preferences,
         RequestStorageAccessConfirmResultListener,
-        ResourceLoadStatisticsStore,
         ResourceLoadStatisticsFirstParty,
         ResourceLoadStatisticsThirdParty,
         RunBeforeUnloadConfirmPanelResultListener,
@@ -198,7 +186,6 @@ public:
         WebExtensionSidebar,
 #endif
 #endif
-        WebResourceLoadStatisticsManager,
         WebPushDaemonConnection,
         WebPushMessage,
         WebPushSubscriptionData,
@@ -219,8 +206,6 @@ public:
 
         // Bundle types
         Bundle,
-        BundleBackForwardList,
-        BundleBackForwardListItem,
         BundleCSSStyleDeclarationHandle,
         BundleDOMWindowExtension,
         BundleFrame,
@@ -235,10 +220,6 @@ public:
         // Platform specific
         EditCommandProxy,
         View,
-#if USE(SOUP)
-        SoupRequestManager,
-        SoupCustomProtocolRequestManager,
-#endif
     };
 
     virtual ~Object() = default;
@@ -254,7 +235,7 @@ public:
         new (&wrapper._apiObject) T(std::forward<Args>(args)...);
     }
 
-    id wrapper() const { return (__bridge id)m_wrapper; }
+    id CLANG_POINTER_CONVERSION wrapper() const { return (__bridge id)m_wrapper; }
 #endif
 
     void ref() const;
@@ -275,21 +256,146 @@ protected:
     Object();
 
 #if DELEGATE_REF_COUNTING_TO_COCOA
+    // Each wrapper class is allocated by the directory that implements it.
+    enum class WrapperOwner : uint8_t { Shared, UIProcess, WebProcess };
+    static constexpr WrapperOwner wrapperOwner(Type);
+
     static void* newObject(size_t, Type);
+    static void* newUIProcessObject(size_t, Type);
+    static void* newWebProcessObject(size_t, Type);
 
 private:
+#ifdef __OBJC__
+    static CFTypeRef allocateWrapper(Class);
+    static CFTypeRef allocateWKObject(Class, size_t);
+#endif
+    static void* registerWrapperUnderConstruction(CFTypeRef);
+
     static HashMap<Object*, CFTypeRef>& apiObjectsUnderConstruction();
 
-    // Derived classes must override operator new and call newObject().
+    // Derived classes must override operator new and call the allocator that wrapperOwner() picks.
     void* operator new(size_t) = delete;
 
-    CFTypeRef m_wrapper;
+    const CFTypeRef m_wrapper;
 #endif // DELEGATE_REF_COUNTING_TO_COCOA
 #if ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS) && DELEGATE_REF_COUNTING_TO_COCOA
 } SWIFT_SHARED_REFERENCE(.ref, .deref) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;
 #else
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refObject, derefObject);
 #endif
+
+#if DELEGATE_REF_COUNTING_TO_COCOA
+constexpr Object::WrapperOwner Object::wrapperOwner(Type type)
+{
+    switch (type) {
+#if ENABLE(APPLICATION_MANIFEST)
+    case Type::ApplicationManifest:
+#endif
+#if ENABLE(ATTACHMENT_ELEMENT)
+    case Type::Attachment:
+#endif
+    case Type::AuthenticationChallenge:
+    case Type::AutomationSession:
+    case Type::BackForwardList:
+    case Type::BackForwardListItem:
+    case Type::DebuggableInfo:
+    case Type::Preferences:
+    case Type::ProcessPool:
+    case Type::ProcessPoolConfiguration:
+    case Type::PageConfiguration:
+    case Type::DataTask:
+    case Type::Download:
+    case Type::Feature:
+    case Type::FrameInfo:
+    case Type::FrameTreeNode:
+#if PLATFORM(IOS_FAMILY)
+    case Type::GeolocationPosition:
+#endif
+    case Type::HTTPCookieStore:
+#if PLATFORM(MAC) || HAVE(UIKIT_WITH_MOUSE_SUPPORT)
+    case Type::HitTestResult:
+#endif
+    case Type::Inspector:
+    case Type::InspectorConfiguration:
+#if ENABLE(INSPECTOR_EXTENSIONS)
+    case Type::InspectorExtension:
+#endif
+    case Type::Navigation:
+    case Type::NavigationAction:
+    case Type::NavigationData:
+    case Type::NavigationResponse:
+    case Type::OpenPanelParameters:
+    case Type::URLSchemeTask:
+    case Type::UserContentController:
+    case Type::ContentRuleList:
+    case Type::ContentRuleListAction:
+    case Type::ContentRuleListStore:
+#if PLATFORM(IOS_FAMILY)
+    case Type::ContextMenuElementInfo:
+#endif
+#if PLATFORM(MAC)
+    case Type::ContextMenuElementInfoMac:
+#endif
+    case Type::CustomHeaderFields:
+    case Type::ResourceLoadInfo:
+    case Type::ResourceLoadStatisticsFirstParty:
+    case Type::ResourceLoadStatisticsThirdParty:
+    case Type::ContentWorld:
+    case Type::ContentWorldConfiguration:
+    case Type::TargetedElementInfo:
+    case Type::TargetedElementRequest:
+    case Type::TextRun:
+    case Type::UserInitiatedAction:
+    case Type::UserScript:
+    case Type::UserStyleSheet:
+    case Type::VisitedLinkStore:
+#if ENABLE(WK_WEB_EXTENSIONS)
+    case Type::WebExtension:
+    case Type::WebExtensionContext:
+    case Type::WebExtensionAction:
+    case Type::WebExtensionCommand:
+    case Type::WebExtensionController:
+    case Type::WebExtensionControllerConfiguration:
+    case Type::WebExtensionDataRecord:
+    case Type::WebExtensionMatchPattern:
+    case Type::WebExtensionMessagePort:
+#if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
+    case Type::WebExtensionSidebar:
+#endif
+#endif
+    case Type::WebPushDaemonConnection:
+    case Type::WebPushMessage:
+    case Type::WebPushSubscriptionData:
+    case Type::WebsiteDataRecord:
+    case Type::WebsiteDataStore:
+    case Type::WebsiteDataStoreConfiguration:
+    case Type::WebsitePolicies:
+    case Type::WindowFeatures:
+#if ENABLE(WEB_AUTHN)
+    case Type::WebAuthenticationPanel:
+    case Type::WebAuthenticationAssertionResponse:
+#endif
+    case Type::ScriptMessage:
+    case Type::SerializedNode:
+    case Type::JSHandle:
+    case Type::FormInfo:
+        return WrapperOwner::UIProcess;
+
+    case Type::Bundle:
+    case Type::BundlePage:
+    case Type::BundleFrame:
+    case Type::BundleHitTestResult:
+    case Type::BundleCSSStyleDeclarationHandle:
+    case Type::BundleNodeHandle:
+    case Type::BundleRangeHandle:
+    case Type::BundleScriptWorld:
+        return WrapperOwner::WebProcess;
+
+    default:
+        return WrapperOwner::Shared;
+    }
+}
+#endif // DELEGATE_REF_COUNTING_TO_COCOA
 
 template <Object::Type ArgumentType>
 class ObjectImpl : public Object {
@@ -304,7 +410,15 @@ protected:
     Type type() const override { return APIType; }
 
 #if DELEGATE_REF_COUNTING_TO_COCOA
-    void* operator new(size_t size) { return newObject(size, APIType); }
+    void* operator new(size_t size)
+    {
+        if constexpr (wrapperOwner(APIType) == WrapperOwner::UIProcess)
+            return newUIProcessObject(size, APIType);
+        else if constexpr (wrapperOwner(APIType) == WrapperOwner::WebProcess)
+            return newWebProcessObject(size, APIType);
+        else
+            return newObject(size, APIType);
+    }
     void* operator new(size_t, void* value) { return value; }
 #endif
 };

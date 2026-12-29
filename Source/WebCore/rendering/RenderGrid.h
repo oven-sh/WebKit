@@ -49,6 +49,7 @@ class GridLanesLayout;
 class GridLanesResult;
 class GridSpan;
 class LayoutRange;
+class StyleContentAlignmentData;
 
 // The result of a grid lanes placement only exists for the duration of a single layout (or intrinsic
 // width computation) of a grid lanes container, so it is threaded through the layout call chain as a
@@ -78,13 +79,13 @@ private:
 class RenderGrid final : public RenderBlock {
     WTF_MAKE_TZONE_ALLOCATED(RenderGrid);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderGrid);
+    friend class StyleChangeInvalidation;
 public:
     RenderGrid(Element&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderGrid();
 
     Element& element() const { return downcast<Element>(nodeForNonAnonymous()); }
 
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
     void layoutBlock(RelayoutChildren, LayoutUnit pageLogicalHeight = 0_lu) override;
 
     bool canDropAnonymousBlockChild() const override { return false; }
@@ -98,6 +99,12 @@ public:
     bool shouldInvalidateContentWidths() const final;
 
     void setNeedsItemPlacement(SubgridDidChange descendantSubgridsNeedItemPlacement = SubgridDidChange::No);
+    bool selfAlignmentChangedToStretch(LogicalBoxAxis containingAxis, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle, const RenderBox& gridItem) const;
+    bool selfAlignmentChangedFromStretch(LogicalBoxAxis containingAxis, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle, const RenderBox& gridItem) const;
+    NODELETE SubgridDidChange subgridDidChange(const Style::ComputedStyle& oldStyle) const;
+    NODELETE bool explicitGridDidResize(const Style::ComputedStyle&) const;
+    bool namedGridLinesDefinitionDidChange(const Style::ComputedStyle&) const;
+    bool implicitGridLinesDefinitionDidChange(const Style::ComputedStyle&) const;
     NODELETE const Vector<LayoutUnit>& trackSizesForComputedStyle(Style::GridTrackSizingDirection) const LIFETIME_BOUND;
 
     const Vector<LayoutUnit>& columnPositions() const LIFETIME_BOUND { return m_columnPositions; }
@@ -197,14 +204,6 @@ private:
     ASCIILiteral renderName() const override;
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidths() const override;
 
-    bool selfAlignmentChangedToStretch(LogicalBoxAxis containingAxis, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle, const RenderBox& gridItem) const;
-    bool selfAlignmentChangedFromStretch(LogicalBoxAxis containingAxis, const Style::ComputedStyle& oldStyle, const Style::ComputedStyle& newStyle, const RenderBox& gridItem) const;
-
-    NODELETE SubgridDidChange subgridDidChange(const Style::ComputedStyle& oldStyle) const;
-    NODELETE bool explicitGridDidResize(const Style::ComputedStyle&) const;
-    bool namedGridLinesDefinitionDidChange(const Style::ComputedStyle&) const;
-    bool implicitGridLinesDefinitionDidChange(const Style::ComputedStyle&) const;
-
     unsigned computeAutoRepeatTracksCount(Style::GridTrackSizingDirection, std::optional<LayoutUnit> availableSize) const;
 
     NODELETE unsigned clampAutoRepeatTracks(Style::GridTrackSizingDirection, unsigned autoRepeatTracks) const;
@@ -227,19 +226,12 @@ private:
     NODELETE Style::GridTrackSizingDirection autoPlacementMajorAxisDirection() const;
     NODELETE Style::GridTrackSizingDirection autoPlacementMinorAxisDirection() const;
 
-    static bool itemGridAreaIsWithinImplicitGrid(const GridArea& area, unsigned gridAxisLinesCount, Style::GridTrackSizingDirection gridAxisDirection)
-    {
-        auto itemSpan = area.span(gridAxisDirection);
-        return itemSpan.startLine() < gridAxisLinesCount && itemSpan.endLine() < gridAxisLinesCount;
-    }
-
     bool canPerformSimplifiedLayout() const final;
     void prepareGridItemForPositionedLayout(RenderBox&);
     NODELETE bool hasStaticPositionForGridItem(const RenderBox&, Style::GridTrackSizingDirection) const;
 
     void computeTrackSizesForDefiniteSize(Style::GridTrackSizingDirection, LayoutUnit availableSpace, RenderGridLayoutState&);
     std::pair<LayoutUnit, LayoutUnit> computeTrackSizesForIndefiniteSize(GridTrackSizingAlgorithm&, Style::GridTrackSizingDirection, RenderGridLayoutState&) const;
-    LayoutUnit computeTrackBasedLogicalHeight() const;
 
     void repeatTracksSizingIfNeeded(LayoutUnit availableSpaceForColumns, LayoutUnit availableSpaceForRows, RenderGridLayoutState&);
 
@@ -346,6 +338,7 @@ private:
         Vector<LayoutUnit>& sizes(Style::GridTrackSizingDirection direction) LIFETIME_BOUND { return direction == Style::GridTrackSizingDirection::Columns ? columnSizes : rowSizes; }
     } m_resolvedTrackList;
 
+    void clearIntrinsicLogicalHeightsForRowSizingFirstPass() { m_intrinsicLogicalHeightsForRowSizingFirstPass.reset(); }
     mutable std::optional<GridItemSizeCache> m_intrinsicLogicalHeightsForRowSizingFirstPass;
 
     bool layoutUsingGridFormattingContext();

@@ -147,7 +147,7 @@ void ApplicationManifestParser::logManifestPropertyInvalidURL(const String& prop
 void ApplicationManifestParser::logDeveloperWarning(const String& message)
 {
     if (m_document)
-        m_document->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(JSC::MessageSource::Other, JSC::MessageType::Log, JSC::MessageLevel::Warning, makeString("Parsing application manifest "_s, m_manifestURL.string(), ": "_s, message)));
+        m_document->addConsoleMessage(makeUnique<Inspector::ConsoleMessage>(JSC::MessageSource::Other, JSC::MessageType::Log, JSC::MessageLevel::Warning, makeString("Parsing application manifest "_s, protect(m_manifestURL.string()), ": "_s, message)));
 }
 
 URL ApplicationManifestParser::parseStartURL(const JSON::Object& manifest, const URL& documentURL)
@@ -156,7 +156,7 @@ URL ApplicationManifestParser::parseStartURL(const JSON::Object& manifest, const
     if (!value)
         return documentURL;
 
-    auto stringValue = value->asString();
+    String stringValue = value->asString();
     if (!stringValue) {
         logManifestPropertyNotAString("start_url"_s);
         return documentURL;
@@ -165,7 +165,7 @@ URL ApplicationManifestParser::parseStartURL(const JSON::Object& manifest, const
     if (stringValue.isEmpty())
         return documentURL;
 
-    URL startURL(m_manifestURL, stringValue);
+    URL startURL(m_manifestURL, stringValue.impl());
     if (!startURL.isValid()) {
         logManifestPropertyInvalidURL("start_url"_s);
         return documentURL;
@@ -189,7 +189,7 @@ ApplicationManifest::Direction ApplicationManifestParser::parseDir(const JSON::O
     if (!value)
         return Auto;
 
-    auto stringValue = value->asString();
+    String stringValue = value->asString();
     if (!stringValue) {
         logManifestPropertyNotAString("dir"_s);
         return Auto;
@@ -214,7 +214,7 @@ ApplicationManifest::Display ApplicationManifestParser::parseDisplay(const JSON:
     if (!value)
         return ApplicationManifest::Display::Browser;
 
-    auto stringValue = value->asString();
+    String stringValue = value->asString();
     if (!stringValue) {
         logManifestPropertyNotAString("display"_s);
         return ApplicationManifest::Display::Browser;
@@ -240,7 +240,7 @@ const std::optional<ScreenOrientationLockType> ApplicationManifestParser::parseO
     if (!value)
         return std::nullopt;
 
-    auto stringValue = value->asString();
+    String stringValue = value->asString();
     if (!stringValue) {
         logManifestPropertyNotAString("orientation"_s);
         return std::nullopt;
@@ -308,7 +308,7 @@ Vector<String> ApplicationManifestParser::parseCategories(const JSON::Object& ma
     }
 
     for (const auto& categoryValue : *manifestCategoriesArray) {
-        auto categoryObject = categoryValue->asString();
+        String categoryObject = categoryValue->asString();
         if (!categoryObject)
             continue;
 
@@ -332,7 +332,7 @@ Vector<ApplicationManifest::Icon> ApplicationManifestParser::parseIcons(const JS
         return imageResources;
     }
 
-    for (const auto& iconValue : *manifestIconsArray) {
+    for (Ref iconValue : *manifestIconsArray) {
         ApplicationManifest::Icon currentIcon;
         RefPtr iconJSON = iconValue->asObject();
         if (!iconJSON)
@@ -341,12 +341,12 @@ Vector<ApplicationManifest::Icon> ApplicationManifestParser::parseIcons(const JS
         auto srcValue = iconJSON->getValue("src"_s);
         if (!srcValue)
             continue;
-        auto srcStringValue = srcValue->asString();
+        String srcStringValue = srcValue->asString();
         if (!srcStringValue) {
             logManifestPropertyNotAString("src"_s);
             continue;
         }
-        URL srcURL(m_manifestURL, srcStringValue);
+        URL srcURL(m_manifestURL, srcStringValue.impl());
         if (srcURL.isEmpty())
             continue;
         if (!srcURL.isValid()) {
@@ -364,7 +364,7 @@ Vector<ApplicationManifest::Icon> ApplicationManifestParser::parseIcons(const JS
 
         if (!purposeValue)
             purposes.add(ApplicationManifest::Icon::Purpose::Any);
-        else if (auto purposeStringValue = purposeValue->asString(); !purposeStringValue) {
+        else if (String purposeStringValue = purposeValue->asString(); !purposeStringValue) {
             logManifestPropertyNotAString("purpose"_s);
             purposes.add(ApplicationManifest::Icon::Purpose::Any);
         } else {
@@ -405,7 +405,7 @@ Vector<ApplicationManifest::Shortcut> ApplicationManifestParser::parseShortcuts(
         return shortcutResources;
     }
 
-    for (const auto& shortcutValue : *manifestShortcutsArray) {
+    for (Ref shortcutValue : *manifestShortcutsArray) {
         ApplicationManifest::Shortcut currentShortcut;
         RefPtr shortcutJSON = shortcutValue->asObject();
         if (!shortcutJSON)
@@ -414,13 +414,13 @@ Vector<ApplicationManifest::Shortcut> ApplicationManifestParser::parseShortcuts(
         auto urlValue = shortcutJSON->getValue("url"_s);
         if (!urlValue)
             continue;
-        auto urlStringValue = urlValue->asString();
+        String urlStringValue = urlValue->asString();
         if (!urlStringValue) {
             logManifestPropertyNotAString("url"_s);
             continue;
         }
 
-        URL shortcutURL(m_manifestURL, urlStringValue);
+        URL shortcutURL(m_manifestURL, urlStringValue.impl());
         if (shortcutURL.isEmpty())
             continue;
         if (!shortcutURL.isValid()) {
@@ -467,7 +467,7 @@ URL ApplicationManifestParser::parseId(const JSON::Object& manifest, const URL& 
     if (!idValue)
         return startURL;
 
-    auto idStringValue = idValue->asString();
+    String idStringValue = idValue->asString();
     if (!idStringValue) {
         logManifestPropertyNotAString("id"_s);
         return startURL;
@@ -478,7 +478,7 @@ URL ApplicationManifestParser::parseId(const JSON::Object& manifest, const URL& 
 
     auto baseOrigin = SecurityOrigin::create(startURL);
 
-    URL idURL(baseOrigin->toURL(), idStringValue);
+    URL idURL(baseOrigin->toURL(), idStringValue.impl());
 
     if (!idURL.isValid()) {
         logManifestPropertyInvalidURL("id"_s);
@@ -499,7 +499,7 @@ std::optional<URL> ApplicationManifestParser::parseScope(const JSON::Object& man
     if (!value)
         return std::nullopt;
 
-    auto stringValue = value->asString();
+    String stringValue = value->asString();
     if (!stringValue) {
         logManifestPropertyNotAString("scope"_s);
         return std::nullopt;
@@ -508,7 +508,7 @@ std::optional<URL> ApplicationManifestParser::parseScope(const JSON::Object& man
     if (stringValue.isEmpty())
         return std::nullopt;
 
-    URL scopeURL(m_manifestURL, stringValue);
+    URL scopeURL(m_manifestURL, stringValue.impl());
     if (!scopeURL.isValid()) {
         logManifestPropertyInvalidURL("scope"_s);
         return std::nullopt;
@@ -542,7 +542,7 @@ String ApplicationManifestParser::parseGenericString(const JSON::Object& manifes
     if (!value)
         return { };
 
-    auto stringValue = value->asString();
+    String stringValue = value->asString();
     if (!stringValue) {
         logManifestPropertyNotAString(propertyName);
         return { };

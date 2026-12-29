@@ -58,6 +58,8 @@
 #include "RenderMathMLBlock.h"
 #include "RenderMenuList.h"
 #include "RenderModel.h"
+#include "RenderMultiColumnFlow.h"
+#include "RenderMultiColumnSet.h"
 #include "RenderObjectInlines.h"
 #include "RenderSVGRoot.h"
 #include "RenderSlider.h"
@@ -132,7 +134,7 @@ Layout::BoxGeometry::HorizontalEdges BoxGeometryUpdater::horizontalLogicalMargin
 {
     auto usedStyle = renderer.usedStyle();
     auto reference = availableWidth.value_or(0_lu);
-    return { usedStyle.marginStart(writingMode, reference).value_or(0_lu), usedStyle.marginEnd(writingMode, reference).value_or(0_lu) };
+    return { usedStyle.marginStart(writingMode, reference).valueOrZero(), usedStyle.marginEnd(writingMode, reference).valueOrZero() };
 }
 
 Layout::BoxGeometry::VerticalEdges BoxGeometryUpdater::verticalLogicalMargin(const RenderBoxModelObject& renderer, std::optional<LayoutUnit> availableWidth, WritingMode writingMode)
@@ -141,10 +143,10 @@ Layout::BoxGeometry::VerticalEdges BoxGeometryUpdater::verticalLogicalMargin(con
     auto usedStyle = renderer.usedStyle();
     auto reference = availableWidth.value_or(0_lu);
     if (writingMode.isHorizontal())
-        return { usedStyle.marginTop(reference).value_or(0_lu), usedStyle.marginBottom(reference).value_or(0_lu) };
+        return { usedStyle.marginTop(reference).valueOrZero(), usedStyle.marginBottom(reference).valueOrZero() };
     if (writingMode.isLineOverLeft())
-        return { usedStyle.marginLeft(reference).value_or(0_lu), usedStyle.marginRight(reference).value_or(0_lu) };
-    return { usedStyle.marginRight(reference).value_or(0_lu), usedStyle.marginLeft(reference).value_or(0_lu) };
+        return { usedStyle.marginLeft(reference).valueOrZero(), usedStyle.marginRight(reference).valueOrZero() };
+    return { usedStyle.marginRight(reference).valueOrZero(), usedStyle.marginLeft(reference).valueOrZero() };
 }
 
 // Floats are placed in the block flow direction, so their block-axis margins are flow-relative (block-start, block-end), unlike
@@ -154,12 +156,12 @@ static Layout::BoxGeometry::VerticalEdges blockAxisMarginForFloat(const RenderBo
     auto usedStyle = floatBox.usedStyle();
     auto reference = availableWidth.value_or(0_lu);
     if (writingMode.isHorizontal()) {
-        auto top = usedStyle.marginTop(reference).value_or(0_lu);
-        auto bottom = usedStyle.marginBottom(reference).value_or(0_lu);
+        auto top = usedStyle.marginTop(reference).valueOrZero();
+        auto bottom = usedStyle.marginBottom(reference).valueOrZero();
         return writingMode.isBlockTopToBottom() ? Layout::BoxGeometry::VerticalEdges { top, bottom } : Layout::BoxGeometry::VerticalEdges { bottom, top };
     }
-    auto left = usedStyle.marginLeft(reference).value_or(0_lu);
-    auto right = usedStyle.marginRight(reference).value_or(0_lu);
+    auto left = usedStyle.marginLeft(reference).valueOrZero();
+    auto right = usedStyle.marginRight(reference).valueOrZero();
     return writingMode.isBlockLeftToRight() ? Layout::BoxGeometry::VerticalEdges { left, right } : Layout::BoxGeometry::VerticalEdges { right, left };
 }
 
@@ -229,6 +231,8 @@ static bool usesLegacyScrollContainerBaseline(const RenderBlockFlow& blockFlow)
     // "However, for legacy reasons if its baseline-source is auto (the initial value) a block-level or inline-level block container
     // that is a block-axis scroll container always has a last baseline set, whose baselines all correspond to its block-end margin edge."
     // https://drafts.csswg.org/css-align-3/#baseline-export
+    if (!isScrollableOverflow(blockFlow.effectiveOverflowBlockDirection()))
+        return false;
     return blockFlow.style().baselineSource() == BaselineSource::Auto;
 }
 
@@ -275,8 +279,15 @@ static std::optional<LayoutUnit> lastInflowBoxBaseline(const RenderBlock& blockC
     for (CheckedPtr inflowBox = lastInFlowChild; inflowBox; inflowBox = inflowBox->previousInFlowSiblingBox()) {
 
         auto isBaselineCanididate = [&](auto& inflowChildBox) {
-            if (inflowChildBox.isWritingModeRoot() || inflowChildBox.shouldApplyLayoutContainment() || is<RenderTable>(inflowChildBox))
+            // Invisible boxes are not taken into account (see RenderBlock::lastLineBaseline).
+            if (inflowChildBox.isWritingModeRoot() || inflowChildBox.shouldApplyLayoutContainment() || is<RenderTable>(inflowChildBox) || inflowChildBox.isForceHiddenByLineClamp())
                 return false;
+
+            // The baselines of a multi-column container come from its column sets and spanners, not from its multi-column flow.
+            if (is<RenderMultiColumnFlow>(inflowChildBox))
+                return false;
+            if (is<RenderMultiColumnSet>(inflowChildBox))
+                return true;
 
             if (CheckedPtr scrollableArea = inflowChildBox.layer() ? inflowChildBox.layer()->scrollableArea() : nullptr) {
                 if (scrollableArea->marquee())
@@ -297,7 +308,7 @@ static std::optional<LayoutUnit> lastInflowBoxBaseline(const RenderBlock& blockC
             continue;
         }
 
-        if (isAnyOf<RenderFlexibleBox, RenderGrid, RenderBlockFlow, RenderTextControlInnerContainer, RenderMenuList>(*inflowBox)) {
+        if (isAnyOf<RenderFlexibleBox, RenderGrid, RenderBlockFlow, RenderTextControlInnerContainer>(*inflowBox)) {
             if (auto baseline = baselineForBox(*inflowBox)) {
                 auto baselineValue = inflowBox->logicalTop() + *baseline;
                 return baselineValue;
@@ -367,10 +378,15 @@ static std::optional<LayoutUnit> baselineForBox(const RenderBox& renderBox)
     }
 #endif
 
-    if (is<RenderButton>(renderBox)) {
-        // We cannot rely on RenderFlexibleBox::baselinePosition() because of flexboxes have some special behavior
-        // regarding baselines that shouldn't apply to buttons.
-        return renderBox.lastLineBaseline();
+    if (CheckedPtr button = dynamicDowncast<RenderButton>(renderBox)) {
+        // The empty line of an empty <input type=button> doesn't give it a baseline.
+        if (!button->firstChild())
+            return { };
+        // Unlike other scroll containers, a scrollable button keeps the baseline of its content (clamped like below).
+        auto baseline = button->lastLineBaseline();
+        if (baseline && (button->isScrollContainerX() || button->isScrollContainerY()))
+            baseline = std::clamp(*baseline, LayoutUnit { }, button->logicalHeight());
+        return baseline;
     }
 
     if (CheckedPtr textControl = dynamicDowncast<RenderTextControlSingleLine>(renderBox)) {
@@ -408,8 +424,14 @@ static std::optional<LayoutUnit> baselineForBox(const RenderBox& renderBox)
     if (is<RenderTable>(renderBox))
         return renderBox.firstLineBaseline();
 
-    if (isAnyOf<RenderMenuList, RenderTextControlInnerContainer>(renderBox)) {
-        // Both menu list and inner container are types of flex box but they behave slightly differently so always check them before checking for flex.
+    if (is<RenderMultiColumnSet>(renderBox))
+        return renderBox.lastLineBaseline();
+
+    if (is<RenderMenuList>(renderBox))
+        return lastInflowBoxBaseline(downcast<RenderBlock>(renderBox));
+
+    if (is<RenderTextControlInnerContainer>(renderBox)) {
+        // The inner container is a flex box that behaves slightly differently, so check it before checking for flex.
         return lastInflowBoxBaseline(downcast<RenderBlock>(renderBox));
     }
 
@@ -427,7 +449,7 @@ static std::optional<LayoutUnit> baselineForBox(const RenderBox& renderBox)
         return { };
     }
 
-    if (renderBox.element() && renderBox.element()->isFormControlElement()) {
+    if (renderBox.isFormControlElementRenderer()) {
         // For "leaf" theme objects like checkbox, let the theme decide what the baseline position is.
         if (renderBox.style().hasUsedAppearance() && !renderBox.theme().isControlContainer(renderBox.style().usedAppearance()))
             return renderBox.theme().baselinePosition(renderBox);

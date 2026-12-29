@@ -12,6 +12,7 @@
 #include <TargetConditionals.h>
 
 #include <algorithm>
+#include <cstdint>
 
 #include "common/debug.h"
 #include "common/span.h"
@@ -907,6 +908,26 @@ angle::Result Texture::resize(ContextMtl *context, uint32_t width, uint32_t heig
     return angle::Result::Continue;
 }
 
+// static
+MTLPixelFormat Texture::LinearColorViewFormat(MTLPixelFormat format)
+{
+    switch (format)
+    {
+        case MTLPixelFormatRGBA8Unorm_sRGB:
+            return MTLPixelFormatRGBA8Unorm;
+        case MTLPixelFormatBGRA8Unorm_sRGB:
+            return MTLPixelFormatBGRA8Unorm;
+#if TARGET_OS_IPHONE || (TARGET_OS_OSX && (__MAC_OS_X_VERSION_MAX_ALLOWED >= 110000))
+        case MTLPixelFormatR8Unorm_sRGB:
+            return MTLPixelFormatR8Unorm;
+        case MTLPixelFormatRG8Unorm_sRGB:
+            return MTLPixelFormatRG8Unorm;
+#endif
+        default:
+            return MTLPixelFormatInvalid;
+    }
+}
+
 TextureRef Texture::getLinearColorView()
 {
     if (mLinearColorView)
@@ -914,18 +935,16 @@ TextureRef Texture::getLinearColorView()
         return mLinearColorView;
     }
 
-    switch (pixelFormat())
+    // A view that only changes the sRGB encoding of the format doesn't need
+    // MTLTextureUsagePixelFormatView.
+    const MTLPixelFormat linearFormat = LinearColorViewFormat(pixelFormat());
+    if (linearFormat == MTLPixelFormatInvalid)
     {
-        case MTLPixelFormatRGBA8Unorm_sRGB:
-            mLinearColorView = createViewWithCompatibleFormat(MTLPixelFormatRGBA8Unorm);
-            break;
-        case MTLPixelFormatBGRA8Unorm_sRGB:
-            mLinearColorView = createViewWithCompatibleFormat(MTLPixelFormatBGRA8Unorm);
-            break;
-        default:
-            // NOTE(hqle): Not all sRGB formats are supported yet.
-            UNREACHABLE();
+        // NOTE(hqle): Not all sRGB formats are supported yet.
+        UNREACHABLE();
+        return mLinearColorView;
     }
+    mLinearColorView = createViewWithCompatibleFormat(linearFormat);
 
     return mLinearColorView;
 }
@@ -933,8 +952,7 @@ TextureRef Texture::getLinearColorView()
 TextureRef Texture::getReadableCopy(ContextMtl *context,
                                     mtl::BlitCommandEncoder *encoder,
                                     const uint32_t levelToCopy,
-                                    const uint32_t sliceToCopy,
-                                    const MTLRegion &areaToCopy)
+                                    const uint32_t sliceToCopy)
 {
     gl::Extents firstLevelSize = size(kZeroNativeMipLevel);
     if (!mReadCopy || mReadCopy->get().width < static_cast<size_t>(firstLevelSize.width) ||
@@ -1040,6 +1058,24 @@ uint32_t Texture::parentRelativeSlice()
     return static_cast<uint32_t>(get().parentRelativeSlice);
 }
 
+std::tuple<TextureRef, MipmapNativeLevel, uint32_t> Texture::getRootParentAndRelativeLevelSlice(
+    MipmapNativeLevel level,
+    uint32_t slice)
+{
+    TextureRef root             = shared_from_this();
+    MipmapNativeLevel rootLevel = level;
+    uint32_t rootSlice          = slice;
+
+    while (root && root->parentTexture())
+    {
+        rootLevel = rootLevel + root->parentRelativeLevel().get();
+        rootSlice = rootSlice + root->parentRelativeSlice();
+        root      = root->parentTexture();
+    }
+
+    return {root, rootLevel, rootSlice};
+}
+
 void Texture::set(id<MTLTexture> metalTexture)
 {
     ParentClass::set(metalTexture);
@@ -1134,7 +1170,9 @@ angle::Result Buffer::reset(ContextMtl *context, MTLStorageMode storageMode, siz
     auto options = resourceOptionsForStorageMode(storageMode);
     set([&]() -> angle::ObjCPtr<id<MTLBuffer>> {
         const mtl::ContextDevice &metalDevice = context->getMetalDevice();
-        if (size > [metalDevice maxBufferLength])
+        const uint64_t maxBufferLength =
+            std::min<uint64_t>([metalDevice maxBufferLength], kMaxBufferLength);
+        if (size > maxBufferLength)
         {
             return nullptr;
         }

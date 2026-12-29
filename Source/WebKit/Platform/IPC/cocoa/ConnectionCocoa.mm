@@ -242,7 +242,7 @@ auto Connection::platformCreateOutgoingMessages(UniqueRef<Encoder>&& encoder) ->
     auto messageName = encoder->messageName();
     auto messages = MachMessage::createMessages(WTF::move(encoder));
     if (messages.isEmpty())
-        RELEASE_LOG_ERROR(IPC, "platformCreateOutgoingMessages: Dropping message '%" PUBLIC_LOG_STRING "' that could not be encoded as a mach message", description(messageName).characters());
+        RELEASE_LOG_ERROR(IPC, "platformCreateOutgoingMessages: Dropping message '%" PUBLIC_LOG_STRING "' that could not be encoded as a mach message", description(messageName));
     return messages;
 }
 
@@ -341,7 +341,7 @@ void Connection::receiveSourceEventHandler()
     auto received = MachMessage::receiveDecoder(m_receivePort, m_receivedPendingAttachments);
     if (!received) {
         if (received.error() == MachMessage::ReceiveResult::NoSenders)
-            connectionDidClose();
+            close();
         // For PendingAttachments, wait for the message that the attachments belong to.
         return;
     }
@@ -352,14 +352,14 @@ void Connection::receiveSourceEventHandler()
         if (m_isConnected) {
             // The sender sent an invalid message deliberately, close immediately.
             ASSERT_IS_TESTING_IPC();
-            connectionDidClose();
+            close();
             return;
         }
         auto sendRight = decoder->decode<MachSendRight>();
         if (!sendRight) {
             // The sender sent an invalid message deliberately, close immediately.
             ASSERT_IS_TESTING_IPC();
-            connectionDidClose();
+            close();
             return;
         }
 
@@ -378,7 +378,7 @@ void Connection::receiveSourceEventHandler()
     }
 
     if (shouldLogIncomingMessageHandling()) [[unlikely]]
-        RELEASE_LOG(IPCMessages, "Connection::processIncomingMessage(%p) received %" PUBLIC_LOG_STRING " from port 0x%08x", this, description(decoder->messageName()).characters(), m_receivePort);
+        RELEASE_LOG(IPCMessages, "Connection::processIncomingMessage(%p) received %" PUBLIC_LOG_STRING " from port 0x%08x", this, description(decoder->messageName()), m_receivePort);
 
     processIncomingMessage(WTF::move(decoder));
 }

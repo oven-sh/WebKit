@@ -41,7 +41,6 @@
 #include "DocumentPage.h"
 #include "Event.h"
 #include "EventHandler.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FormState.h"
 #include "FormSubmission.h"
@@ -65,6 +64,7 @@
 #include "ResourceLoadInfo.h"
 #include "SecurityPolicy.h"
 #include "Settings.h"
+#include "TaskSource.h"
 #include "ThreadableBlobRegistry.h"
 #include "URLKeepingBlobAlive.h"
 #include "UserContentProvider.h"
@@ -106,7 +106,7 @@ static bool shouldExecuteJavaScriptURLSynchronously(const URL& url)
 {
     // FIXME: Some sites rely on the javascript:'' loading synchronously, which is why we have this special case.
     // Blink has the same workaround (https://bugs.chromium.org/p/chromium/issues/detail?id=923585).
-    return url == "javascript:''"_s || url == "javascript:\"\""_s;
+    return equal(url.string(), "javascript:''"_s) || equal(url.string(), "javascript:\"\""_s);
 }
 
 PolicyChecker::PolicyChecker(LocalFrame& frame)
@@ -318,7 +318,7 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
         if (shouldExecuteJavaScriptURLSynchronously(request.url()))
             return decisionHandler(PolicyAction::Use);
 
-        protect(document->eventLoop())->queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }, decisionHandler = WTF::move(decisionHandler), identifier = m_javaScriptURLPolicyCheckIdentifier] () mutable {
+        document->queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }, decisionHandler = WTF::move(decisionHandler), identifier = m_javaScriptURLPolicyCheckIdentifier] mutable {
             if (!weakThis)
                 return decisionHandler(PolicyAction::Ignore);
             // Don't proceed if PolicyChecker::stopCheck has been called between the call to queueTask and now.
@@ -355,7 +355,7 @@ void PolicyChecker::checkNavigationPolicy(ResourceRequest&& request, const Resou
         // We ignore the response from the client for initial empty document loads and proceed with the load synchronously.
         frameLoader->client().dispatchDecidePolicyForNavigationAction(action, request, redirectResponse, formState.get(), clientRedirectSourceForHistory, navigationID, hitTestResult(action), hasOpener, frameLoader->navigationUpgradeToHTTPSBehavior(), sandboxFlags, policyDecisionMode, [](PolicyAction) { });
         decisionHandler(PolicyAction::Use);
-    } else if (action.policyAlreadyDecided() == PolicyAlreadyDecided::Yes) {
+    } else if (action.policyAlreadyDecided() == PolicyAlreadyDecided::Yes && redirectResponse.isNull()) {
         // UIProcess already made the policy decision, skip IPC.
         // We still run local security checks (CSP, etc.) above, but skip the IPC roundtrip.
         POLICYCHECKER_RELEASE_LOG("checkNavigationPolicy: skipping UIProcess IPC (already decided)");

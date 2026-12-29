@@ -23,7 +23,7 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-WI.CPUInstrument = class CPUInstrument extends WI.Instrument
+WI.CPUInstrument = class CPUInstrument extends WI.ProcessSampleInstrument
 {
     // Protected
 
@@ -32,33 +32,13 @@ WI.CPUInstrument = class CPUInstrument extends WI.Instrument
         return WI.TimelineRecord.Type.CPU;
     }
 
-    startInstrumentation(initiatingTarget)
+    get trackingDomain()
     {
-        let target = WI.assumingMainTarget();
-        if (target === initiatingTarget)
-            return;
+        return "CPUProfiler";
+    }
 
-        WI.timelineManager.willStartTrackingForTarget(target, "CPUProfiler");
+    startTrackingForTarget(target)
+    {
         target.CPUProfilerAgent.startTracking();
-    }
-
-    startInstrumentationForTarget(target)
-    {
-        // Nothing to do, a page target that replaces the main target is instrumented once it leads its process.
-    }
-
-    startInstrumentationForProcessLeader(target)
-    {
-        // Only the main target is instrumented.
-        if (target !== WI.mainTarget || WI.timelineManager.isTrackingDomainForTarget(target, "CPUProfiler"))
-            return;
-
-        WI.timelineManager.willStartTrackingForTarget(target, "CPUProfiler");
-        target.CPUProfilerAgent.startTracking();
-    }
-
-    stopInstrumentation()
-    {
-        // Nothing to do, TimelineManager stops every domain that is tracking.
     }
 };

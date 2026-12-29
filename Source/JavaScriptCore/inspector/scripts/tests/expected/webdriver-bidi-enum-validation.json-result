@@ -274,9 +274,10 @@ CommandDomainBackendDispatcher::CommandDomainBackendDispatcher(BackendDispatcher
     m_backendDispatcher->registerDispatcherForDomain("CommandDomain"_s, this);
 }
 
-void CommandDomainBackendDispatcher::dispatch(long protocol_requestId, const String& protocol_method, Ref<JSON::Object>&& protocol_message)
+void CommandDomainBackendDispatcher::dispatch(long protocol_requestId, const String& protocol_method, Ref<JSON::Object>&& protocol_messageMoveIn)
 {
     Ref<CommandDomainBackendDispatcher> protect(*this);
+    const auto protocol_message = WTF::move(protocol_messageMoveIn);
 
     auto protocol_parameters = protocol_message->getObject("params"_s);
 
@@ -288,8 +289,9 @@ void CommandDomainBackendDispatcher::dispatch(long protocol_requestId, const Str
     m_backendDispatcher->reportProtocolError(BackendDispatcher::MethodNotFound, makeString("'CommandDomain."_s, protocol_method, "' was not found"_s));
 }
 
-void CommandDomainBackendDispatcher::command(long protocol_requestId, RefPtr<JSON::Object>&& protocol_parameters)
+void CommandDomainBackendDispatcher::command(long protocol_requestId, RefPtr<JSON::Object>&& protocol_parametersMoveIn)
 {
+    const auto protocol_parameters = WTF::move(protocol_parametersMoveIn);
     auto in_enumRequired_json = m_backendDispatcher->getString(protocol_parameters.get(), "enumRequired"_s, true);
     auto in_opt_enumOptional_json = m_backendDispatcher->getString(protocol_parameters.get(), "enumOptional"_s, false);
     auto in_parameterRequired = m_backendDispatcher->getString(protocol_parameters.get(), "parameterRequired"_s, true);
@@ -328,12 +330,12 @@ void CommandDomainBackendDispatcher::command(long protocol_requestId, RefPtr<JSO
     auto [out_enumRequired, out_opt_enumOptional, out_returnRequired, out_opt_returnOptional] = WTF::move(result.value());
 
     auto protocol_jsonMessage = JSON::Object::create();
-    protocol_jsonMessage->setString("enumRequired"_s, Protocol::TestHelpers::getEnumConstantValue(out_enumRequired));
+    protocol_jsonMessage->setString("enumRequired"_s, Protocol::TestHelpers::getEnumConstantValue(out_enumRequired).releaseImpl());
     if (!!out_opt_enumOptional)
-        protocol_jsonMessage->setString("enumOptional"_s, Protocol::TestHelpers::getEnumConstantValue(*out_opt_enumOptional));
-    protocol_jsonMessage->setString("returnRequired"_s, out_returnRequired);
+        protocol_jsonMessage->setString("enumOptional"_s, Protocol::TestHelpers::getEnumConstantValue(*out_opt_enumOptional).releaseImpl());
+    protocol_jsonMessage->setString("returnRequired"_s, out_returnRequired.impl());
     if (!!out_opt_returnOptional)
-        protocol_jsonMessage->setString("returnOptional"_s, out_opt_returnOptional);
+        protocol_jsonMessage->setString("returnOptional"_s, out_opt_returnOptional.impl());
     m_backendDispatcher->sendResponse(protocol_requestId, WTF::move(protocol_jsonMessage), false);
 }
 
@@ -712,12 +714,12 @@ void ObjCInspectorCommandDomainBackendDispatcher::command(long protocol_requestI
         auto protocol_jsonMessage = JSON::Object::create();
         THROW_EXCEPTION_FOR_REQUIRED_PARAMETER(out_returnRequired, @"returnRequired");
         THROW_EXCEPTION_FOR_BAD_OPTIONAL_PARAMETER(out_opt_returnOptional, @"returnOptional");
-        protocol_jsonMessage->setString("enumRequired"_s, toProtocolString(out_enumRequired).createNSString().get());
+        protocol_jsonMessage->setString("enumRequired"_s, toProtocolString(out_enumRequired).releaseImpl());
         if (!!out_opt_enumOptional)
-            protocol_jsonMessage->setString("enumOptional"_s, toProtocolString(*out_opt_enumOptional).createNSString().get());
-        protocol_jsonMessage->setString("returnRequired"_s, out_returnRequired);
+            protocol_jsonMessage->setString("enumOptional"_s, toProtocolString(*out_opt_enumOptional).releaseImpl());
+        protocol_jsonMessage->setString("returnRequired"_s, StringImpl::create(out_returnRequired));
         if (!!out_opt_returnOptional)
-            protocol_jsonMessage->setString("returnOptional"_s, *out_opt_returnOptional);
+            protocol_jsonMessage->setString("returnOptional"_s, StringImpl::create(*out_opt_returnOptional));
         backendDispatcher()->sendResponse(protocol_requestId, WTF::move(protocol_jsonMessage), false);
     };
 

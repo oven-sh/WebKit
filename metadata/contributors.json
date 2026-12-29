@@ -139,6 +139,14 @@
    },
    {
       "emails" : [
+         "lickel@apple.com",
+         "adam@lickel.com"
+      ],
+      "github" : "lickel",
+      "name" : "Adam Lickel"
+   },
+   {
+      "emails" : [
          "aroben@webkit.org",
          "aroben@apple.com"
       ],
@@ -1959,7 +1967,8 @@
       "name" : "Christian Biesinger",
       "nicks" : [
          "cbiesinger"
-      ]
+      ],
+      "status" : "committer"
    },
    {
       "emails" : [
@@ -2274,6 +2283,17 @@
       "name" : "Dave Tharp",
       "nicks" : [
          "dtharp"
+      ]
+   },
+   {
+      "emails" : [
+         "david.burns@theautomatedtester.co.uk"
+      ],
+      "expertise" : "WebDriver",
+      "github" : "AutomatedTester",
+      "name" : "David Burns",
+      "nicks" : [
+         "AutomatedTester"
       ]
    },
    {
@@ -4572,7 +4592,7 @@
          "jopan",
          "J0pan"
       ],
-      "status" : "committer"
+      "status" : "reviewer"
    },
    {
       "emails" : [
@@ -7742,7 +7762,8 @@
          "samuel.adisu@gmail.com"
       ],
       "github" : "samuelengida",
-      "name" : "Samuel Engida"
+      "name" : "Samuel Engida",
+      "status" : "committer"
    },
    {
       "emails" : [
@@ -7998,6 +8019,13 @@
       "nicks" : [
          "tronical"
       ]
+   },
+   {
+      "emails" : [
+         "s_hosie@apple.com"
+      ],
+      "github" : "shosie-work",
+      "name" : "Simon Hosie"
    },
    {
       "emails" : [

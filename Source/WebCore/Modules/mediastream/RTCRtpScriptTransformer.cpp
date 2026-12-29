@@ -30,11 +30,11 @@
 
 #include "ContextDestructionObserverInlines.h"
 #include "DedicatedWorkerGlobalScope.h"
-#include "EventLoop.h"
 #include "JSDOMPromiseDeferred.h"
 #include "MessageWithMessagePorts.h"
 #include "RTCEncodedStreamProducer.h"
 #include "ScriptExecutionContextInlines.h"
+#include "TaskSource.h"
 #include "WorkerThread.h"
 #include <JavaScriptCore/HeapCellInlines.h>
 
@@ -80,8 +80,9 @@ WritableStream& RTCRtpScriptTransformer::writable()
     return m_streamProducer->writable();
 }
 
-void RTCRtpScriptTransformer::start(Ref<RTCRtpTransformBackend>&& backend)
+void RTCRtpScriptTransformer::start(Ref<RTCRtpTransformBackend>&& backendMoveIn)
 {
+    Ref backend = WTF::move(backendMoveIn);
     m_isSender = backend->side() == RTCRtpTransformBackend::Side::Sender;
     m_streamProducer->start(WTF::move(backend), backend->mediaType() == RTCRtpTransformBackend::MediaType::Video, this);
 }
@@ -113,8 +114,9 @@ static std::optional<Exception> validateRid(const String& rid)
     return { };
 }
 
-void RTCRtpScriptTransformer::generateKeyFrame(const String& rid, Ref<DeferredPromise>&& promise)
+void RTCRtpScriptTransformer::generateKeyFrame(const String& rid, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr context = scriptExecutionContext();
     if (!context || !m_streamProducer->isVideo() || !m_isSender) {
         promise->reject(Exception { ExceptionCode::InvalidStateError, "Not attached to a valid video sender"_s });
@@ -129,8 +131,9 @@ void RTCRtpScriptTransformer::generateKeyFrame(const String& rid, Ref<DeferredPr
     m_streamProducer->generateKeyFrame(*context, rid, WTF::move(promise));
 }
 
-void RTCRtpScriptTransformer::sendKeyFrameRequest(Ref<DeferredPromise>&& promise)
+void RTCRtpScriptTransformer::sendKeyFrameRequest(Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr context = scriptExecutionContext();
     if (!context || !m_streamProducer->isVideo() || m_isSender) {
         promise->reject(Exception { ExceptionCode::InvalidStateError, "Not attached to a valid video receiver"_s });
@@ -140,7 +143,7 @@ void RTCRtpScriptTransformer::sendKeyFrameRequest(Ref<DeferredPromise>&& promise
     m_streamProducer->sendKeyFrameRequest();
 
     // FIXME: We should be able to know when the FIR request is sent to resolve the promise at this exact time.
-    protect(context->eventLoop())->queueTask(TaskSource::Networking, [promise = WTF::move(promise)]() mutable {
+    context->queueTask(TaskSource::Networking, [promise = WTF::move(promise)] mutable {
         promise->resolve();
     });
 }

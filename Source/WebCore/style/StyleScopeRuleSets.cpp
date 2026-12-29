@@ -248,7 +248,8 @@ std::optional<DynamicMediaQueryEvaluationChanges> ScopeRuleSets::evaluateDynamic
 {
     std::optional<DynamicMediaQueryEvaluationChanges> evaluationChanges;
 
-    auto evaluate = [&](RefPtr<RuleSet>&& ruleSet) {
+    auto evaluate = [&](RefPtr<RuleSet>&& ruleSetMoveIn) {
+        const RefPtr ruleSet = WTF::move(ruleSetMoveIn);
         if (!ruleSet)
             return;
         if (auto changes = ruleSet->evaluateDynamicMediaQueryRules(evaluator)) {
@@ -272,7 +273,7 @@ void ScopeRuleSets::appendAuthorStyleSheets(std::span<const Ref<CSSStyleSheet>> 
     RuleSetBuilder builder(protect(*m_authorStyle), *mediaQueryEvaluator, protect(m_styleResolver).ptr(), RuleSetBuilder::ShrinkToFit::Enable);
 
     RefPtr<CSSStyleSheet> previous;
-    for (auto& cssSheet : styleSheets) {
+    for (Ref cssSheet : styleSheets) {
         ASSERT(!cssSheet->disabled());
         // In some cases, we have many identical <style> tags. To avoid pathological behavior, we check the one-previous <style> and skip adding a new one when
         // the content is exact same to the previous one.
@@ -410,7 +411,7 @@ static Vector<InvalidationRuleSet> buildInvalidationRuleSets(const RuleFeatureVe
             return RuleSet::create();
         }).iterator->value;
 
-        ruleSet->addRule(protect(*feature.styleRule), feature.selectorIndex, feature.selectorListIndex);
+        protect(ruleSet)->addRule(protect(*feature.styleRule), feature.selectorIndex, feature.selectorListIndex);
     }
 
     return WTF::map(ruleSetMap, [](auto& entry) {
@@ -480,7 +481,8 @@ const HashSet<AtomString>& ScopeRuleSets::customPropertyNamesInStyleContainerQue
     if (!m_customPropertyNamesInStyleContainerQueries) {
         HashSet<AtomString> propertyNames;
 
-        auto collectPropertyNames = [&](RefPtr<RuleSet>&& ruleSet) {
+        auto collectPropertyNames = [&](RefPtr<RuleSet>&& ruleSetMoveIn) {
+            const RefPtr ruleSet = WTF::move(ruleSetMoveIn);
             if (!ruleSet)
                 return;
             for (auto rule : ruleSet->containerQueryRules()) {

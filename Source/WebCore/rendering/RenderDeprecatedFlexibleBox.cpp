@@ -208,21 +208,6 @@ static void setOverridingMainAxisExtent(RenderBox* child, bool isVerticalBox, La
         child->setOverridingBorderBoxLogicalWidth(extent);
 }
 
-void RenderDeprecatedFlexibleBox::styleWillChange(Style::Difference diff, const Style::ComputedStyle& newStyle)
-{
-    auto shouldClearLineClamp = [&] {
-        auto* oldStyle = hasInitializedStyle() ? &style() : nullptr;
-        if (!oldStyle || !oldStyle->hasLegacyLineClamp())
-            return false;
-        if (!newStyle.hasLegacyLineClamp())
-            return true;
-        return newStyle.boxOrient() == BoxOrient::Horizontal;
-    };
-    if (shouldClearLineClamp())
-        clearLineClamp();
-    RenderBlock::styleWillChange(diff, newStyle);
-}
-
 std::pair<LayoutUnit, LayoutUnit> RenderDeprecatedFlexibleBox::computeIntrinsicLogicalWidths() const
 {
     auto minLogicalWidth = LayoutUnit { };

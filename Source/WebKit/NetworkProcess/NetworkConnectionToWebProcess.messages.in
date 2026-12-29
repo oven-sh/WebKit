@@ -142,6 +142,9 @@ messages -> NetworkConnectionToWebProcess WantsDispatchMessage {
     CheckInWebProcess(struct WebKit::CoreIPCAuditToken auditToken)
 #endif
 #endif
+#if HAVE(IMAGEIO_CODEC_COMPARISON_TELEMETRY_HANDLER)
+    SendImageIOCodecComparisonTelemetry(String eventName, Vector<KeyValuePair<String, Variant<bool, int64_t, double, String>>> payload)
+#endif
     SetResourceLoadSchedulingMode(WebCore::PageIdentifier webPageID, enum:uint8_t WebCore::LoadSchedulingMode mode)
     PrioritizeResourceLoads(Vector<WebCore::ResourceLoaderIdentifier> loadIdentifiers)
 
@@ -174,12 +177,19 @@ messages -> NetworkConnectionToWebProcess WantsDispatchMessage {
     ShouldOffloadIFrameForHost(String host) -> (bool wasGranted)
 #endif
 
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    ProfileScriptSources(Vector<WebKit::ProfiledScriptSource> sources)
+#endif
+
 #if ENABLE(IPC_TESTING_API)
     TakeInvalidMessageStringForTesting() -> (String error) Synchronous
-    AddSyntheticParkedLoaderForTesting(WebKit::NetworkResourceLoadIdentifier identifier, WebCore::ProcessIdentifier destination) -> (bool added) Synchronous
-    RemoveSyntheticParkedLoaderForTesting(WebKit::NetworkResourceLoadIdentifier identifier) -> () Synchronous
+    [EnabledBy=AllowTestOnlyIPC] AddSyntheticParkedLoaderForTesting(WebKit::NetworkResourceLoadIdentifier identifier, WebCore::ProcessIdentifier destination) -> (bool added) Synchronous
+    [EnabledBy=AllowTestOnlyIPC] RemoveSyntheticParkedLoaderForTesting(WebKit::NetworkResourceLoadIdentifier identifier) -> () Synchronous
 #if PLATFORM(COCOA)
-    WebProcessAuditTokenForTesting() -> (Vector<uint32_t> auditTokenValues) Synchronous
+    [EnabledBy=AllowTestOnlyIPC] WebProcessAuditTokenForTesting() -> (Vector<uint32_t> auditTokenValues) Synchronous
+#endif
+#if ENABLE(SCRIPT_SOURCE_PROFILING)
+    [EnabledBy=AllowTestOnlyIPC] ProfiledScriptSourcesForTesting() -> (String recordsJSON) Synchronous
 #endif
 #endif
 }

@@ -36,8 +36,19 @@
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WKWebViewConfigurationPrivate.h>
 #import <WebKit/WKWebViewPrivateForTesting.h>
+#import <wtf/BlockPtr.h>
 #import <wtf/RetainPtr.h>
 #import <wtf/Vector.h>
+
+@interface MirrorLayerTreeFlippedView : NSView
+@end
+
+@implementation MirrorLayerTreeFlippedView
+- (BOOL)isFlipped
+{
+    return YES;
+}
+@end
 
 namespace TestWebKitAPI {
 
@@ -60,7 +71,10 @@ public:
         : m_webView(webView)
         , m_window(adoptNS([[NSWindow alloc] initWithContentRect:webView.bounds styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO]))
     {
-        [m_window contentView].wantsLayer = YES;
+        // Like TabCaptureWindow, the mirror is parented to a flipped view.
+        RetainPtr contentView = adoptNS([[MirrorLayerTreeFlippedView alloc] init]);
+        [contentView setWantsLayer:YES];
+        [m_window setContentView:contentView];
         enable();
     }
 
@@ -242,7 +256,7 @@ TEST(MirrorLayerTree, UpdatesAfterAttaching)
     mirror.expectMatchesPrimaryTree();
 }
 
-TEST(MirrorLayerTree, FlippedSuperlayer)
+TEST(MirrorLayerTree, IgnoresWebViewAncestorsFlipping)
 {
     RetainPtr webView = createMirrorWebView();
     [webView synchronouslyLoadHTMLString:staticContent];
@@ -250,17 +264,23 @@ TEST(MirrorLayerTree, FlippedSuperlayer)
 
     LayerTreeMirror mirror(webView);
     ASSERT_NOT_NULL(mirror.layer());
+    EXPECT_TRUE([mirror.layer() contentsAreFlipped]);
 
-    // Like the layer of a flipped view, a flipped superlayer must not flip the mirror again.
-    RetainPtr flippedLayer = adoptNS([[CALayer alloc] init]);
-    [flippedLayer setGeometryFlipped:YES];
-    [[mirror.layer() superlayer] addSublayer:flippedLayer.get()];
-    [flippedLayer addSublayer:mirror.layer()];
+    // The web view layer ancestors may change their flipping, for instance when Safari moves a background tab web view out of its window.
+    // The primary tree is still laid out with a top-left origin, so the mirror must keep a top-left origin.
+    RetainPtr webViewLayer = [webView layer];
+    bool wasWebViewLayerContentsFlipped = [webViewLayer contentsAreFlipped];
+    bool wasWebViewLayerGeometryFlipped = [webViewLayer isGeometryFlipped];
+    [webViewLayer setGeometryFlipped:!wasWebViewLayerGeometryFlipped];
+    EXPECT_NE([webViewLayer contentsAreFlipped], wasWebViewLayerContentsFlipped);
 
     // The mirror layer geometry is updated with the next commit.
     [webView objectByEvaluatingJavaScript:@"document.getElementById('solid').style.background = 'red'; 1"];
     mirror.expectMatchesPrimaryTree();
-    EXPECT_EQ([mirror.layer() contentsAreFlipped], [[webView layer] contentsAreFlipped]);
+    EXPECT_TRUE([mirror.layer() contentsAreFlipped]);
+    EXPECT_FALSE([mirror.layer() isGeometryFlipped]);
+
+    [webViewLayer setGeometryFlipped:wasWebViewLayerGeometryFlipped];
 }
 
 static NSString *const animationContent = @""
@@ -344,6 +364,49 @@ TEST(MirrorLayerTree, CoreAnimationAnimations)
     mirror.expectMatchesPrimaryTree();
 }
 
+TEST(MirrorLayerTree, Scrolling)
+{
+    RetainPtr webView = createMirrorWebView();
+    [webView synchronouslyLoadHTMLString:staticContent];
+    [webView waitForNextPresentationUpdate];
+
+    LayerTreeMirror mirror(webView);
+    ASSERT_NOT_NULL(mirror.layer());
+
+    // The scrolling tree moves the scrolled, fixed and overflow scrolled layers in the UI process.
+    [webView objectByEvaluatingJavaScript:@"window.scrollTo(0, 500); 1"];
+    mirror.expectMatchesPrimaryTree();
+
+    [webView objectByEvaluatingJavaScript:@"document.getElementById('scroller').scrollTop = 300; 1"];
+    mirror.expectMatchesPrimaryTree();
+
+    [webView objectByEvaluatingJavaScript:@"window.scrollTo(0, 0); 1"];
+    mirror.expectMatchesPrimaryTree();
+}
+
+TEST(MirrorLayerTree, WheelScrolling)
+{
+    RetainPtr webView = createMirrorWebView();
+    [webView synchronouslyLoadHTMLString:staticContent];
+    [webView waitForNextPresentationUpdate];
+
+    LayerTreeMirror mirror(webView);
+    ASSERT_NOT_NULL(mirror.layer());
+
+    // Wheel events scroll in the UI process, where the scrolling tree moves the scrolled, fixed and overflow scrolled layers on top of the committed geometry.
+    [webView wheelEventAtPoint:[webView convertPoint:CGPointMake(300, 280) toView:nil] wheelDelta:CGSizeMake(0, -100)];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[webView objectByEvaluatingJavaScript:@"document.getElementById('scroller').scrollTop"] intValue] > 0;
+    }));
+    mirror.expectMatchesPrimaryTree();
+
+    [webView wheelEventAtPoint:[webView convertPoint:CGPointMake(600, 400) toView:nil] wheelDelta:CGSizeMake(0, -100)];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[webView objectByEvaluatingJavaScript:@"window.scrollY"] intValue] > 0;
+    }));
+    mirror.expectMatchesPrimaryTree();
+}
+
 struct Pixel {
     uint8_t red;
     uint8_t green;
@@ -419,6 +482,63 @@ TEST(MirrorLayerTree, WebGL)
 
     [webView objectByEvaluatingJavaScript:@"draw(0, 0, 1); 1"];
     mirror.expectMatchesPrimaryTree();
+}
+
+TEST(MirrorLayerTree, OffscreenCanvasInWorkerShouldUpdateMirror)
+{
+    HTTPServer server({
+        { "/"_s, { "<style>body { margin: 0; } canvas { display: block; width: 100vw; height: 100vh; }</style>"
+            "<canvas width='100' height='100'></canvas>"
+            "<script>"
+            "const worker = new Worker('worker.js');"
+            "const offscreen = document.querySelector('canvas').transferControlToOffscreen();"
+            "worker.postMessage({ canvas: offscreen, color: 'rgb(255, 0, 0)' }, [offscreen]);"
+            "function drawWhileBlockingMainThread(color) {"
+            "    worker.postMessage({ color });"
+            "    const end = performance.now() + 3000;"
+            "    while (performance.now() < end) { }"
+            "    return 1;"
+            "}"
+            "</script>"_s } },
+        { "/worker.js"_s, { { { "Content-Type"_s, "text/javascript"_s } },
+            "let context;"
+            "onmessage = event => {"
+            "    if (event.data.canvas)"
+            "        context = event.data.canvas.getContext('2d');"
+            "    context.fillStyle = event.data.color;"
+            "    context.fillRect(0, 0, 100, 100);"
+            "};"_s } },
+    });
+
+    RetainPtr webView = createMirrorWebView();
+    [webView synchronouslyLoadRequest:server.request()];
+
+    // Wait for the first frame to reach the layer of the placeholder canvas.
+    RetainPtr<NSString> primaryTreeBefore;
+    EXPECT_TRUE(Util::waitFor([&] {
+        [webView waitForNextPresentationUpdate];
+        RetainPtr tree = [webView _caLayerTreeAsTextWithOptions:mirrorComparisonOptions];
+        return [tree containsString:@"layer contents"] && [std::exchange(primaryTreeBefore, tree) isEqualToString:tree];
+    }));
+
+    LayerTreeMirror mirror(webView);
+    ASSERT_NOT_NULL(mirror.layer());
+    mirror.expectMatchesPrimaryTree();
+
+    // While the main thread is blocked, the next frame of the worker reaches the layer without a layer
+    // tree transaction.
+    bool finishedBlocking = false;
+    [webView evaluateJavaScript:@"drawWhileBlockingMainThread('rgb(0, 255, 0)')" completionHandler:makeBlockPtr([&](id, NSError *) {
+        finishedBlocking = true;
+    }).get()];
+    primaryTreeBefore = mirror.primaryTreeAsText();
+    EXPECT_TRUE(Util::waitFor([&] {
+        return finishedBlocking || ![mirror.primaryTreeAsText() isEqualToString:primaryTreeBefore.get()];
+    }));
+    EXPECT_FALSE(finishedBlocking);
+    EXPECT_WK_STREQ(mirror.primaryTreeAsText(), mirror.mirrorTreeAsText());
+
+    Util::run(&finishedBlocking);
 }
 
 TEST(MirrorLayerTree, Video)

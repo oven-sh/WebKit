@@ -61,7 +61,7 @@ void appendPlatformProperties(AXPropertyVector& properties, OptionSet<AXProperty
 
     setProperty(AXProperty::HasApplePDFAnnotationAttribute, object->hasApplePDFAnnotationAttribute());
     setProperty(AXProperty::SpeakAs, object->speakAs());
-    setProperty(AXProperty::SelectedOptionCheckmark, object->selectedOptionCheckmark().isolatedCopy());
+    setProperty(AXProperty::SelectedOptionCheckmark, object->selectedOptionCheckmark());
     if (object->isStaticText()) {
         auto style = object->stylesForAttributedString();
         // Font and TextColor are handled in initializeBasePlatformProperties, since ignored objects could be "containers" where those styles are set.
@@ -77,7 +77,7 @@ void appendPlatformProperties(AXPropertyVector& properties, OptionSet<AXProperty
     }
 
     if (object->shouldCacheStringValue())
-        setProperty(AXProperty::StringValue, object->stringValue().isolatedCopy());
+        setProperty(AXProperty::StringValue, object->stringValue());
 
     setProperty(AXProperty::RemoteFramePlatformElement, object->remoteFramePlatformElement());
     setProperty(AXProperty::RemoteFrameProcessIdentifier, object->remoteFramePID());
@@ -237,9 +237,8 @@ std::optional<NSRange> AXIsolatedObject::visibleCharacterRange() const
     NSRange finalRange = NSMakeRange(0, 0);
 
     while (currentRuns) {
-        auto iterator = mostRecentlyPaintedText.find(current->objectID());
-        if (iterator != mostRecentlyPaintedText.end()) {
-            const LineRange& range = iterator->value;
+        if (auto paintedRange = mostRecentlyPaintedText.getOptional(current->objectID())) {
+            const LineRange& range = *paintedRange;
 
             if (!markerPriorToPaintedText) {
                 // This specifically only counts rendered characters (and collapsed whitespace), excluding "emitted"
@@ -489,7 +488,7 @@ String AXIsolatedObject::computedRoleString() const
 
     return Accessibility::retrieveValueFromMainThreadWithTimeoutAndDefault([context = mainThreadContext()] -> String {
         if (RefPtr object = context.axObjectOnMainThread())
-            return object->computedRoleString().isolatedCopy();
+            return object->computedRoleString();
         return { };
     }, Accessibility::GeneralPropertyTimeout, const_cast<AXIsolatedObject*>(this)->rolePlatformString());
 }

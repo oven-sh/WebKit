@@ -237,6 +237,7 @@ public:
     bool isMathMLUnknownElement() const { return isMathMLElement() && isUnknownElement(); }
 
     bool isFormControlElement() const { return isElementNode() && hasTypeFlag(TypeFlag::IsShadowRootOrFormControlElement); }
+    bool isElementOrShadowRoot() const { return isElementNode() || hasTypeFlag(TypeFlag::IsShadowRootOrFormControlElement); }
 
     bool isPseudoElement() const { return isElementNode() && hasTypeFlag(TypeFlag::IsPseudoElementOrSpecialInternalNode); }
     inline bool isBeforePseudoElement() const;
@@ -266,8 +267,8 @@ public:
     bool hasShadowRootContainingSlots() const { return hasEventTargetFlag(EventTargetFlag::HasShadowRootContainingSlots); }
     void setHasShadowRootContainingSlots(bool flag) { setEventTargetFlag(EventTargetFlag::HasShadowRootContainingSlots, flag); }
 
-    bool needsSVGRendererUpdate() const { return hasStateFlag(StateFlag::NeedsSVGRendererUpdate); }
-    void setNeedsSVGRendererUpdate(bool flag) { setStateFlag(StateFlag::NeedsSVGRendererUpdate, flag); }
+    bool needsRendererStateUpdate() const { return hasStateFlag(StateFlag::NeedsRendererStateUpdate); }
+    void setNeedsRendererStateUpdate(bool flag) { setStateFlag(StateFlag::NeedsRendererStateUpdate, flag); }
 
     // If this node is in a shadow tree, returns its shadow host. Otherwise, returns null.
     NODELETE WEBCORE_EXPORT Element* shadowHost() const;
@@ -549,7 +550,7 @@ public:
         bool didInsertIntoNewTreeScope { false };
     };
     // https://dom.spec.whatwg.org/#concept-node-move-ext
-    virtual void movingSteps(MovingType, ContainerNode& oldParent);
+    virtual void movingSteps(MovingType, ContainerNode& oldParent, Node& subtreeRoot);
 
     NODELETE void updateShadowIncludingRootForSubtree();
 
@@ -640,6 +641,7 @@ public:
     static auto flagIsText() { return std::to_underlying(TypeFlag::IsText); }
     static auto flagIsContainer() { return std::to_underlying(TypeFlag::IsContainerNode); }
     static auto flagIsElement() { return std::to_underlying(TypeFlag::IsElement); }
+    static auto flagIsShadowRootOrFormControlElement() { return std::to_underlying(TypeFlag::IsShadowRootOrFormControlElement); }
     static auto flagIsHTML() { return std::to_underlying(TypeFlag::IsHTMLElement); }
     static auto flagIsLink() { return std::to_underlying(StateFlag::IsLink); }
     static auto flagIsParsingChildren() { return std::to_underlying(StateFlag::IsParsingChildren); }
@@ -694,7 +696,7 @@ protected:
         IsInCustomElementReactionQueue = 1 << 13,
         UsesEffectiveTextDirection = 1 << 14,
         EffectiveTextDirectionIsRTL = 1 << 15,
-        NeedsSVGRendererUpdate = 1 << 16,
+        NeedsRendererStateUpdate = 1 << 16,
         NeedsUpdateQueryContainerDependentStyle = 1 << 17,
         EverHadSmoothScroll = 1 << 18,
 #if ENABLE(FULLSCREEN_API)
@@ -708,7 +710,10 @@ protected:
         DirectChildNeedsStyleResolution = 1 << 25,
         IsInSelectOrDataListSubtree = 1 << 26, // Only used on Element.
         KeepsCustomElementRegistryNull = 1 << 27, // Only used on Element.
-        // 4 bits free.
+        StyleUsesViewportUnits = 1 << 28, // Only used on Element.
+        StyleHasExplicitlyInheritedProperties = 1 << 29, // Only used on Element.
+        StyleDisallowsFastPathInheritance = 1 << 30, // Only used on Element.
+        // 1 bit free.
     };
 
     enum class TabIndexState : uint8_t {
@@ -827,7 +832,6 @@ protected:
 
     // FIXME: Replace all uses of convertNodesOrStringsIntoNode by convertNodesOrStringsIntoNodeVector.
     ExceptionOr<RefPtr<Node>> convertNodesOrStringsIntoNode(FixedVector<NodeOrString>&&);
-    ExceptionOr<NodeVector> convertNodesOrStringsIntoNodeVector(FixedVector<NodeOrString>&&);
 
 private:
     NODELETE Node(ClangVTableWorkaroundTag, Document&);

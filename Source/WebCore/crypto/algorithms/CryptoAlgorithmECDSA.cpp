@@ -84,7 +84,7 @@ void CryptoAlgorithmECDSA::generateKey(const CryptoAlgorithmParameters& paramete
 {
     const auto& ecParameters = downcast<CryptoAlgorithmEcKeyParams>(parameters);
 
-    if (usages & (CryptoKeyUsageEncrypt | CryptoKeyUsageDecrypt | CryptoKeyUsageDeriveKey | CryptoKeyUsageDeriveBits | CryptoKeyUsageWrapKey | CryptoKeyUsageUnwrapKey)) {
+    if (usages & ~(CryptoKeyUsageSign | CryptoKeyUsageVerify)) {
         exceptionCallback(ExceptionCode::SyntaxError);
         return;
     }
@@ -163,10 +163,10 @@ void CryptoAlgorithmECDSA::importKey(CryptoKeyFormat format, KeyData&& data, con
     callback(*result);
 }
 
-void CryptoAlgorithmECDSA::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& key, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
+void CryptoAlgorithmECDSA::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& keyMoveIn, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
 {
-    const auto& ecKey = downcast<CryptoKeyEC>(key.get());
-    if (!ecKey.keySizeInBits()) {
+    const Ref ecKey = downcast<CryptoKeyEC>(WTF::move(keyMoveIn));
+    if (!ecKey->keySizeInBits()) {
         exceptionCallback(ExceptionCode::OperationError);
         return;
     }
@@ -174,7 +174,7 @@ void CryptoAlgorithmECDSA::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& ke
     KeyData result;
     switch (format) {
     case CryptoKeyFormat::Jwk: {
-        auto jwk = ecKey.exportJwk();
+        auto jwk = ecKey->exportJwk();
         if (jwk.hasException()) {
             exceptionCallback(jwk.releaseException().code());
             return;
@@ -183,7 +183,7 @@ void CryptoAlgorithmECDSA::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& ke
         break;
     }
     case CryptoKeyFormat::Raw: {
-        auto raw = ecKey.exportRaw();
+        auto raw = ecKey->exportRaw();
         if (raw.hasException()) {
             exceptionCallback(raw.releaseException().code());
             return;
@@ -192,7 +192,7 @@ void CryptoAlgorithmECDSA::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& ke
         break;
     }
     case CryptoKeyFormat::Spki: {
-        auto spki = ecKey.exportSpki();
+        auto spki = ecKey->exportSpki();
         if (spki.hasException()) {
             exceptionCallback(spki.releaseException().code());
             return;
@@ -201,7 +201,7 @@ void CryptoAlgorithmECDSA::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& ke
         break;
     }
     case CryptoKeyFormat::Pkcs8: {
-        auto pkcs8 = ecKey.exportPkcs8();
+        auto pkcs8 = ecKey->exportPkcs8();
         if (pkcs8.hasException()) {
             exceptionCallback(pkcs8.releaseException().code());
             return;

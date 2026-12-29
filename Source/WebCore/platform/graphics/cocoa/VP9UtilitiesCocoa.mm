@@ -236,7 +236,7 @@ bool vp9HardwareDecoderAvailable()
     // If the GPUP hasn't delivered VP9 hardware decoder capability yet,
     // ensure it's initialized and re-check.
     if (!isVP9HardwareDecoderAvailabilityKnown() && hasPlatformStrategies()) {
-        RELEASE_LOG_ERROR(Media, "SourceBufferParserWebM::isContentTypeSupported: VP9 availability unknown, ensuring codecs support is initialized");
+        RELEASE_LOG_ERROR(Media, "SourceBufferParserWebM::isMIMETypeSupported: VP9 availability unknown, ensuring codecs support is initialized");
         platformStrategies()->mediaStrategy()->ensureCodecsSupportChecksInitialized();
     }
 
@@ -262,15 +262,6 @@ static bool isVP9CodecConfigurationRecordSupported(const VPCodecConfigurationRec
     if (!isVP9DecoderAvailable())
         return false;
 
-    // HW & SW VP9 Decoders support Profile 0 & 2:
-    if (codecConfiguration.profile && codecConfiguration.profile != 2)
-        return false;
-
-    // HW & SW VP9 Decoders support only 420 chroma subsampling:
-    if (codecConfiguration.chromaSubsampling > VPConfigurationChromaSubsampling::Subsampling_420_Colocated)
-        return false;
-
-    // HW & SW VP9 Decoders support 8 or 10 bit color:
     if (codecConfiguration.bitDepth > 10)
         return false;
 
@@ -286,6 +277,7 @@ static bool isVP9CodecConfigurationRecordSupported(const VPCodecConfigurationRec
     if (!systemHasBattery())
         return true;
 
+#if PLATFORM(MAC)
     // For battery-powered devices, always report VP9 as supported when running on AC power,
     // but only on battery when there is an attached screen whose resolution is large enough
     // to support 4K video.
@@ -307,6 +299,10 @@ static bool isVP9CodecConfigurationRecordSupported(const VPCodecConfigurationRec
     }
 
     return has4kScreen;
+#else
+    // Only reached when software VP9 decoders are forced on.
+    return true;
+#endif
 }
 
 static bool isVP8CodecConfigurationRecordSupported(const VPCodecConfigurationRecord& codecConfiguration)
@@ -360,7 +356,7 @@ std::optional<PlatformMediaCapabilitiesInfo> validateVPParameters(const VPCodecC
         if (*videoConfiguration.colorGamut == PlatformMediaCapabilitiesColorGamut::Rec2020 && codecConfiguration.colorPrimaries != 9)
             return std::nullopt;
     }
-    return computeVPParameters(videoConfiguration, vp9HardwareDecoderAvailable());
+    return computeVPParameters(videoConfiguration, vp9HardwareDecoderAvailable(), codecConfiguration.chromaSubsampling);
 }
 
 bool isVPSoftwareDecoderSmooth(const PlatformMediaCapabilitiesVideoConfiguration& videoConfiguration)
@@ -374,11 +370,18 @@ bool isVPSoftwareDecoderSmooth(const PlatformMediaCapabilitiesVideoConfiguration
     return true;
 }
 
-std::optional<PlatformMediaCapabilitiesInfo> computeVPParameters(const PlatformMediaCapabilitiesVideoConfiguration& videoConfiguration, bool vp9HardwareDecoderAvailable)
+std::optional<PlatformMediaCapabilitiesInfo> computeVPParameters(const PlatformMediaCapabilitiesVideoConfiguration& videoConfiguration, bool vp9HardwareDecoderAvailable, uint8_t chromaSubsampling)
 {
     PlatformMediaCapabilitiesInfo info;
 
     if (vp9HardwareDecoderAvailable) {
+        // The hardware decoders only decode 4:2:0; other subsamplings are decoded in software.
+        if (chromaSubsampling > VPConfigurationChromaSubsampling::Subsampling_420_Colocated) {
+            info.supported = true;
+            info.smooth = isVPSoftwareDecoderSmooth(videoConfiguration);
+            return info;
+        }
+
         // HW VP9 Decoder does not support alpha channel:
         if (videoConfiguration.alphaChannel && *videoConfiguration.alphaChannel)
             return std::nullopt;
@@ -417,6 +420,7 @@ std::optional<PlatformMediaCapabilitiesInfo> computeVPParameters(const PlatformM
         return info;
     }
 
+#if PLATFORM(MAC)
     // For battery-powered devices, always report VP9 as supported when running on AC power,
     // but only on battery when there is an attached screen whose resolution is large enough
     // to support 4K video.
@@ -442,6 +446,7 @@ std::optional<PlatformMediaCapabilitiesInfo> computeVPParameters(const PlatformM
 
     if (!has4kScreen)
         return std::nullopt;
+#endif
 
     info.supported = true;
     return info;

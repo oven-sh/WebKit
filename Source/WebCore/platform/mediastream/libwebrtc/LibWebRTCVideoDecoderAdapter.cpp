@@ -51,8 +51,9 @@ namespace WebCore {
 
 static constexpr size_t maxPendingFramesWhileCreatingDecoder = 30;
 
-static webrtc::scoped_refptr<webrtc::VideoFrameBuffer> createWebRTCVideoFrameBuffer(Ref<VideoFrame>&& videoFrame)
+static webrtc::scoped_refptr<webrtc::VideoFrameBuffer> createWebRTCVideoFrameBuffer(Ref<VideoFrame>&& videoFrameMoveIn)
 {
+    Ref videoFrame = WTF::move(videoFrameMoveIn);
     if (RefPtr webrtcFrame = dynamicDowncast<VideoFrameLibWebRTC>(videoFrame))
         return webrtcFrame->buffer();
 
@@ -65,15 +66,10 @@ static webrtc::scoped_refptr<webrtc::VideoFrameBuffer> createWebRTCVideoFrameBuf
 
 static Ref<VideoDecoder::CreatePromise> createVideoDecoder(const String& codec, const VideoDecoder::Config& config, VideoDecoder::OutputCallback&& outputCallback)
 {
-    if (config.decoding == VideoDecoder::HardwareAcceleration::Yes)
-        return VideoDecoder::create(codec, config, WTF::move(outputCallback));
+    if (config.decoding != VideoDecoder::HardwareAcceleration::Yes)
+        return VideoDecoder::createSoftwareDecoder(codec, config, WTF::move(outputCallback));
 
-    VideoDecoder::CreatePromise::Producer producer;
-    Ref promise = producer.promise();
-    VideoDecoder::createLocalDecoder(codec, config, [producer = WTF::move(producer)](auto&& result) mutable {
-        producer.settle(WTF::move(result));
-    }, WTF::move(outputCallback));
-    return promise;
+    return VideoDecoder::create(codec, config, WTF::move(outputCallback));
 }
 
 class LibWebRTCVideoDecoderAdapterBackend final : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<LibWebRTCVideoDecoderAdapterBackend> {
@@ -368,7 +364,7 @@ void LibWebRTCVideoDecoderAdapterBackend::decoderOutput(std::expected<VideoDecod
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LibWebRTCVideoDecoderAdapter);
 
 LibWebRTCVideoDecoderAdapter::LibWebRTCVideoDecoderAdapter(Description&& description)
-    : m_description(WTF::move(description).isolatedCopy())
+    : m_description(WTF::move(description))
     , m_hardwareAcceleration(m_description.hardwareAcceleration)
     , m_backend(LibWebRTCVideoDecoderAdapterBackend::create(String { m_description.codec }))
 {

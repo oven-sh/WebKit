@@ -26,7 +26,8 @@
 // https://gpuweb.github.io/gpuweb/#gpupipelineerror
 
 [
-    Exposed=(Window),
+    Conditional=WEBGPU,
+    Exposed=(Window,Worker),
     SecureContext,
     Serializable,
     EnabledBySetting=WebGPUEnabled

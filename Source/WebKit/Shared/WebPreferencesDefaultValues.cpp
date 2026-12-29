@@ -26,6 +26,7 @@
 #include "config.h"
 #include "WebPreferencesDefaultValues.h"
 
+#include "AuxiliaryProcess.h"
 #include <WebCore/SettingsBase.h>
 #include <wtf/text/WTFString.h>
 
@@ -44,8 +45,7 @@
 #endif
 #endif
 
-#if ENABLE(MEDIA_SESSION_COORDINATOR) || HAVE(DIGITAL_CREDENTIALS_UI)
-#import "WebProcess.h"
+#if ENABLE(MEDIA_SESSION_COORDINATOR)
 #import <wtf/cocoa/Entitlements.h>
 #endif
 
@@ -190,7 +190,7 @@ bool defaultMediaSessionCoordinatorEnabled()
 {
     static bool enabled = [] {
         if (isInWebProcess())
-            return WebProcess::singleton().parentProcessHasEntitlement("com.apple.developer.group-session.urlactivity"_s);
+            return AuxiliaryProcess::singleton().parentProcessHasEntitlement("com.apple.developer.group-session.urlactivity"_s);
         return WTF::processHasEntitlement("com.apple.developer.group-session.urlactivity"_s);
     }();
     return enabled;
@@ -271,15 +271,7 @@ bool defaultGamepadVibrationActuatorEnabled()
 SUPPRESS_NODELETE bool defaultDigitalCredentialsEnabled()
 {
 #if HAVE(DIGITAL_CREDENTIALS_UI)
-    static bool enabled = [] {
-        auto entitlementChecker = [inWebProcess = isInWebProcess()](auto entitlement) {
-            if (inWebProcess)
-                return WebProcess::singleton().parentProcessHasEntitlement(entitlement);
-            return WTF::processHasEntitlement(entitlement);
-        };
-        return entitlementChecker("com.apple.developer.web-browser"_s) || entitlementChecker("com.apple.developer.identity-document-services.web-presentment-controller"_s);
-    }();
-    return enabled;
+    return uiProcessMayPresentDigitalCredentials();
 #else
     return false;
 #endif
@@ -600,6 +592,15 @@ bool defaultWebTransportEnabled()
         && canLoad_Network_nw_connection_abort_writes()
         && canLoad_Network_nw_http_fields_access_value_by_name();
     return hasEverythingNeeded;
+#else
+    return false;
+#endif
+}
+
+bool defaultExemptAllowlistedCookiesFromItp()
+{
+#if ENABLE(EXEMPT_ALLOWLISTED_STORAGE_FROM_ITP)
+    return true;
 #else
     return false;
 #endif

@@ -38,7 +38,6 @@
 #include "DigitalCredentialsSession.h"
 #include "Document.h"
 #include "DocumentSecurityOrigin.h"
-#include "EventLoop.h"
 #include "ExceptionData.h"
 #include "ExceptionOr.h"
 #include "FrameDestructionObserverInlines.h"
@@ -131,8 +130,7 @@ void CredentialRequestCoordinator::prepareCredentialRequests(const Document& doc
     if (m_interactionState != InteractionState::Idle) {
         // The spec queues this on the *requesting* document's global, which is not the
         // in-flight request's, so it cannot go through the active session.
-        CheckedRef eventLoop = context->eventLoop();
-        eventLoop->queueTask(TaskSource::DOMManipulation, [promise = makeUnique<CredentialPromise>(WTF::move(promise))]() mutable {
+        context->queueTask(TaskSource::DOMManipulation, [promise = makeUnique<CredentialPromise>(WTF::move(promise))] mutable {
             promise->reject(ExceptionCode::NotAllowedError, "A credential request is already in progress."_s);
         });
         return;
@@ -243,7 +241,15 @@ void CredentialRequestCoordinator::processCredentialChooserResponse(std::expecte
             return;
         }
 
-        auto parsedObject = protectedThis->parseDigitalCredentialsResponseData(responseDataJSON);
+        // The promise lives in the realm of the document that called get(), which may be a subframe.
+        auto* promiseObject = promise.promise().getObject();
+        if (!promiseObject) {
+            promise.reject(Exception { ExceptionCode::AbortError, "No JavaScript global object available."_s });
+            return;
+        }
+
+        JSC::JSLockHolder lock(promiseObject->vm());
+        auto parsedObject = protectedThis->parseDigitalCredentialsResponseData(*promiseObject->realm(), responseDataJSON);
         if (parsedObject.hasException())
             promise.reject(parsedObject.releaseException());
         else if (!parsedObject.returnValue())
@@ -256,24 +262,12 @@ void CredentialRequestCoordinator::processCredentialChooserResponse(std::expecte
     });
 }
 
-ExceptionOr<JSC::JSObject*> CredentialRequestCoordinator::parseDigitalCredentialsResponseData(const String& responseDataJSON) const
+ExceptionOr<JSC::JSObject*> CredentialRequestCoordinator::parseDigitalCredentialsResponseData(JSC::JSGlobalObject& globalObject, const String& responseDataJSON) const
 {
-    RefPtr page = m_page.get();
-    if (!page)
-        return Exception { ExceptionCode::AbortError, "Page was destroyed."_s };
-
-    RefPtr document = page->localTopDocument();
-    if (!document)
-        return Exception { ExceptionCode::AbortError, "No Document."_s };
-
-    auto* globalObject = document->globalObject();
-    if (!globalObject)
-        return Exception { ExceptionCode::AbortError, "No JavaScript global object available."_s };
-
-    JSC::VM& vm = globalObject->vm();
+    JSC::VM& vm = globalObject.vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    JSC::JSLockHolder lock(globalObject);
-    auto parsedJSON = JSC::JSONParse(globalObject, responseDataJSON);
+    JSC::JSLockHolder lock(&globalObject);
+    auto parsedJSON = JSC::JSONParse(&globalObject, responseDataJSON);
 
     if (!parsedJSON)
         return Exception { ExceptionCode::SyntaxError, "Failed to parse response JSON data."_s };

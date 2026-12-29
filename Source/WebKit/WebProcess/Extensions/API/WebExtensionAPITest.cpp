@@ -165,6 +165,11 @@ bool WebExtensionAPITest::isProcessingUserGesture()
     return WebCore::UserGestureIndicator::processingUserGesture();
 }
 
+bool WebExtensionAPITest::isUserGestureActive()
+{
+    return isProcessingUserGesture();
+}
+
 String WebExtensionAPITest::debugString(JSContextRef contextRef, JSValueRef valueRef)
 {
     if (isRegularExpression(contextRef, valueRef) || isFunction(contextRef, valueRef))
@@ -444,7 +449,7 @@ void WebExtensionContextProxy::dispatchTestMessageEvent(const String& message, c
 {
     if (contentWorldType == WebExtensionContentWorldType::WebPage) {
         enumerateFramesAndWebPageNamespaceObjects([&](auto&, auto& namespaceObject) {
-            namespaceObject.test().onMessage().invokeListenersWithJSONArgument(message, argumentJSON);
+            protect(protect(namespaceObject.test())->onMessage())->invokeListenersWithJSONArgument(message, argumentJSON);
         });
 
         return;
@@ -459,7 +464,7 @@ void WebExtensionContextProxy::dispatchTestStartedEvent(const String& argumentJS
 {
     if (contentWorldType == WebExtensionContentWorldType::WebPage) {
         enumerateFramesAndWebPageNamespaceObjects([&](auto&, auto& namespaceObject) {
-            namespaceObject.test().onTestStarted().invokeListenersWithJSONArgument(argumentJSON);
+            protect(protect(namespaceObject.test())->onTestStarted())->invokeListenersWithJSONArgument(argumentJSON);
         });
 
         return;
@@ -474,7 +479,7 @@ void WebExtensionContextProxy::dispatchTestFinishedEvent(const String& argumentJ
 {
     if (contentWorldType == WebExtensionContentWorldType::WebPage) {
         enumerateFramesAndWebPageNamespaceObjects([&](auto&, auto& namespaceObject) {
-            namespaceObject.test().onTestFinished().invokeListenersWithJSONArgument(argumentJSON);
+            protect(protect(namespaceObject.test())->onTestFinished())->invokeListenersWithJSONArgument(argumentJSON);
         });
 
         return;

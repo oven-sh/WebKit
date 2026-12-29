@@ -205,6 +205,8 @@ void FixedTableLayout::applyContentLogicalWidthQuirks(LayoutUnit& minWidth, Layo
         // A stretch() takes its margins off, resolved against zero as the contributions resolve them.
         if (tableLogicalWidth.isStretchFunction())
             tableFixedWidth = m_table->adjustBorderBoxLogicalWidthForBoxSizing(tableLogicalWidth, tableFixedWidth, 0_lu);
+        else
+            tableFixedWidth += m_table->borderAndPaddingLogicalWidthForContentBoxSizing();
         minWidth = maxWidth = std::max(minWidth, tableFixedWidth - m_table->bordersPaddingAndSpacingInRowDirection());
     }
 
@@ -349,7 +351,7 @@ void FixedTableLayout::layout()
     if (!m_table->collapseBorders())
         return;
 
-    float deviceScaleFactor = m_table->document().deviceScaleFactor();
+    float deviceScaleFactor = m_table->documentState().deviceScaleFactor;
     bool isInlineFlipped = m_table->writingMode().isInlineFlipped();
     LayoutUnit endPosition { pos };
     for (unsigned i = 1; i < nEffCols; i++) {

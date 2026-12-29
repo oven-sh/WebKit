@@ -193,6 +193,12 @@
 /* Allow button title in user media prompt */
 "Allow (usermedia)" = "Allow";
 
+/* Action authorizing a webpage to access only the user’s approximate location. */
+"Allow Approximate Location" = "Allow Approximate Location";
+
+/* Action authorizing a webpage to access the user’s precise location. */
+"Allow Precise Location" = "Allow Precise Location";
+
 /* Message for requesting cross-site cookie and website data access. */
 "Allow related %@ websites to share cookies and website data?" = "Allow related %@ websites to share cookies and website data?";
 
@@ -366,6 +372,12 @@
 
 /* Title for file button used in HTML forms for media files */
 "Choose Media (Single)" = "Choose Media (Single)";
+
+/* Title of the banner shown while the tab capture picker is shown */
+"Choose a Tab to Share" = "Choose a Tab to Share";
+
+/* Message asking the person to choose between approximate and precise location for a website */
+"Choose how precisely this website can use your location." = "Choose how precisely this website can use your location.";
 
 /* menu item in Recent Searches menu that empties menu's contents */
 "Clear Recent Searches" = "Clear Recent Searches";
@@ -1414,6 +1426,9 @@
 /* Title for Share action button */
 "Share…" = "Share…";
 
+/* Tooltip of the button of the tab capture picker banner that shows all the application windows */
+"Show All Windows" = "Show All Windows";
+
 /* Show colors context menu item */
 "Show Colors" = "Show Colors";
 
@@ -1626,6 +1641,9 @@
 
 /* This is the %s subtitle style (Caption User Preferences) */
 "This is the %s subtitle style" = "This is the %s subtitle style";
+
+/* Message explaining that a website asked only for approximate location */
+"This website asked for your approximate location." = "This website asked for your approximate location.";
 
 /* Not Secure Connection warning text */
 "This website does not support connecting securely over HTTPS. The information you see and enter on this website, including credit cards, phone numbers, and passwords, can be read and altered by other people." = "This website does not support connecting securely over HTTPS. The information you see and enter on this website, including credit cards, phone numbers, and passwords, can be read and altered by other people.";
@@ -1921,9 +1939,6 @@
 /* An ARIA accessibility group that acts as an alert. */
 "alert" = "alert";
 
-/* An ARIA accessibility group that acts as a status update. */
-"application status" = "application status";
-
 /* An ARIA accessibility group that acts as an article. */
 "article" = "article";
 
@@ -2146,9 +2161,6 @@
 /* Inspector Grid Item CSS order property label */
 "order: %d" = "order: %d";
 
-/* accessibility role description for an output element */
-"output" = "output";
-
 /* Label for the AutoFill credentials button inside a text field. */
 "password AutoFill" = "password AutoFill";
 
@@ -2163,6 +2175,9 @@
 
 /* Verb stating the action that will occur when a button is pressed, as used by accessibility */
 "press" = "press";
+
+/* accessibility role description for a progress indicator */
+"progress indicator" = "progress indicator";
 
 /* Validation message for input form controls with value higher than allowed maximum */
 "range overflow" = "range overflow";
@@ -2220,6 +2235,9 @@
 
 /* accessibility label for movie status */
 "status" = "status";
+
+/* An accessibility group that acts as a status update. */
+"status (accessibility role description)" = "status";
 
 /* accessibility help text for hide closed captions button */
 "stop displaying closed captions" = "stop displaying closed captions";

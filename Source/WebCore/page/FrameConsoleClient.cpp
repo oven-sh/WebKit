@@ -37,6 +37,7 @@
 #include "Document.h"
 #include "DocumentPage.h"
 #include "DocumentView.h"
+#include "DrawableImage.h"
 #include "ElementChildIteratorInlines.h"
 #include "Frame.h"
 #include "FrameSnapshotting.h"
@@ -57,7 +58,6 @@
 #include "JSDOMGlobalObject.h"
 #include "JSDOMRectReadOnly.h"
 #include "JSExecState.h"
-#include "JSGPUDevice.h"
 #include "JSHTMLCanvasElement.h"
 #include "JSImageBitmap.h"
 #include "JSImageBitmapRenderingContext.h"
@@ -97,6 +97,10 @@
 
 #if ENABLE(WEBDRIVER_BIDI)
 #include "AutomationInstrumentation.h"
+#endif
+
+#if ENABLE(WEBGPU)
+#include "JSGPUDevice.h"
 #endif
 
 namespace WebCore {
@@ -211,8 +215,9 @@ void FrameConsoleClient::addMessage(MessageSource source, MessageLevel level, co
     addMessage(WTF::move(message));
 }
 
-void FrameConsoleClient::messageWithTypeAndLevel(MessageType type, MessageLevel level, JSC::JSGlobalObject* lexicalGlobalObject, Ref<Inspector::ScriptArguments>&& arguments)
+void FrameConsoleClient::messageWithTypeAndLevel(MessageType type, MessageLevel level, JSC::JSGlobalObject* lexicalGlobalObject, Ref<Inspector::ScriptArguments>&& argumentsMoveIn)
 {
+    Ref arguments = WTF::move(argumentsMoveIn);
     String messageText;
     bool messageIsFirstArgument = arguments->getFirstArgumentAsString(messageText);
 
@@ -348,8 +353,10 @@ void FrameConsoleClient::record(JSC::JSGlobalObject* lexicalGlobalObject, Ref<Sc
         JSC::VM& vm = lexicalGlobalObject->vm();
         if (RefPtr context = canvasRenderingContext(vm, target))
             InspectorInstrumentation::consoleStartRecordingCanvas(*context, *lexicalGlobalObject, objectArgumentAt(arguments, 1));
+#if ENABLE(WEBGPU)
         else if (RefPtr device = JSGPUDevice::toWrapped(vm, target))
             InspectorInstrumentation::consoleStartRecordingCanvas(*device, *lexicalGlobalObject, objectArgumentAt(arguments, 1));
+#endif
     }
 }
 
@@ -362,8 +369,10 @@ void FrameConsoleClient::recordEnd(JSC::JSGlobalObject* lexicalGlobalObject, Ref
         JSC::VM& vm = lexicalGlobalObject->vm();
         if (RefPtr context = canvasRenderingContext(vm, target))
             InspectorInstrumentation::consoleStopRecordingCanvas(*context);
+#if ENABLE(WEBGPU)
         else if (RefPtr device = JSGPUDevice::toWrapped(vm, target))
             InspectorInstrumentation::consoleStopRecordingCanvas(*device);
+#endif
     }
 }
 
@@ -391,17 +400,16 @@ void FrameConsoleClient::screenshot(JSC::JSGlobalObject* lexicalGlobalObject, Re
                 // Only try to do something special for subclasses of Node if they're detached from the DOM tree.
                 if (!node->document().contains(*node)) {
                     auto snapshotImageElement = [&snapshot] (HTMLImageElement& imageElement) {
-                        if (RefPtr cachedImage = imageElement.cachedImage()) {
-                            if (RefPtr image = cachedImage->image(); image && image->hasSomethingToDraw()) {
-                                auto concreteObjectSize = DefaultSizing { }.resolve(image->naturalDimensions());
-                                if (concreteObjectSize.size().isEmpty())
-                                    return;
-                                snapshot = ImageBuffer::create(concreteObjectSize.size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, /* scale */ 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
-                                if (!snapshot)
-                                    return;
-                                image->draw(snapshot->context(), ImageDrawDescriptor { concreteObjectSize });
-                            }
-                        }
+                        auto drawableImage = imageElement.drawableImageForSourceImage(DefaultSizing { });
+                        if (!drawableImage || !protect(drawableImage->image)->hasSomethingToDraw())
+                            return;
+                        auto size = drawableImage->descriptor.concreteObjectSize.size();
+                        if (size.isEmpty())
+                            return;
+                        snapshot = ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, /* scale */ 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
+                        if (!snapshot)
+                            return;
+                        protect(drawableImage->image)->draw(snapshot->context(), drawableImage->descriptor);
                     };
 
                     if (RefPtr imgElement = dynamicDowncast<HTMLImageElement>(node))
@@ -466,8 +474,8 @@ void FrameConsoleClient::screenshot(JSC::JSGlobalObject* lexicalGlobalObject, Re
                     dataURL = encodeDataURL(WTF::move(snapshot), "image/png"_s);
             }
         } else {
-            String base64;
-            if (possibleTarget.getString(lexicalGlobalObject, base64) && base64.length() > 5 && startsWithLettersIgnoringASCIICase(base64, "data:"_s)) {
+            String base64 = possibleTarget.getString(lexicalGlobalObject);
+            if (!base64.isNull() && base64.length() > 5 && startsWithLettersIgnoringASCIICase(base64, "data:"_s)) {
                 target = possibleTarget;
                 dataURL = WTF::move(base64);
             }

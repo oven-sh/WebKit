@@ -88,7 +88,7 @@ static Color adjustColorForVisibilityOnBackground(const Color& textColor, const 
 static Color adjustColorForPunchedOutBackground(const Color& textColor, const RenderText& renderer, const Style::ComputedStyle& lineStyle)
 {
     Ref document = renderer.document();
-    if (!document->settings().punchOutWhiteBackgroundsInDarkMode()) [[likely]]
+    if (!renderer.pageSettings().punchOutWhiteBackgroundsInDarkMode) [[likely]]
         return textColor;
 
     // Only content that brought its own color can be stranded; anything inheriting from the editable
@@ -170,11 +170,11 @@ TextStyle computeTextStyle(const RenderText& renderer, const Style::ComputedStyl
     paintStyle.fillColor = adjustColorForPunchedOutBackground(paintStyle.fillColor, renderer, lineStyle);
 
     bool forceBackgroundToWhite = false;
-    if (frame->document() && frame->document()->printing()) {
+    if (renderer.documentState().printing) {
         if (lineStyle.printColorAdjust() == PrintColorAdjust::Economy)
             forceBackgroundToWhite = true;
 
-        if (frame->settings().shouldPrintBackgrounds())
+        if (renderer.pageSettings().shouldPrintBackgrounds)
             forceBackgroundToWhite = false;
 
         if (forceBackgroundToWhite) {

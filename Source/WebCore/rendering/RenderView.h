@@ -37,6 +37,7 @@ class ImageQualityController;
 class RenderImage;
 class RenderLayerCompositor;
 class RenderLayoutState;
+class RenderTreeUpdater;
 class RenderCounter;
 
 namespace Layout {
@@ -47,8 +48,9 @@ class LayoutState;
 class RenderView final : public RenderBlockFlow {
     WTF_MAKE_TZONE_ALLOCATED(RenderView);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderView);
+    friend class RenderTreeUpdater;
 public:
-    RenderView(Document&, UniqueRef<Style::ComputedStyle>&&);
+    RenderView(Document&, UniqueRef<Style::ComputedStyle>&&, const RenderTreeDocumentState&, const RenderTreePageSettings&);
     virtual ~RenderView();
 
     ASCIILiteral renderName() const override { return "RenderView"_s; }
@@ -78,7 +80,9 @@ public:
     Layout::InitialContainingBlock& initialContainingBlock() LIFETIME_BOUND { return m_initialContainingBlock.get(); }
     const Layout::InitialContainingBlock& initialContainingBlock() const LIFETIME_BOUND { return m_initialContainingBlock.get(); }
     Layout::LayoutState& layoutState() LIFETIME_BOUND { return m_layoutState; }
-    void updateQuirksMode();
+
+    const RenderTreeDocumentState& documentState() const LIFETIME_BOUND { return m_documentState; }
+    const RenderTreePageSettings& pageSettings() const LIFETIME_BOUND { return m_pageSettings; }
 
     bool needsRepaintHackAfterCompositingLayerUpdateForDebugOverlaysOnly() const { return m_needsRepaintHackAfterCompositingLayerUpdateForDebugOverlaysOnly; };
     void setNeedsRepaintHackAfterCompositingLayerUpdateForDebugOverlaysOnly(bool value = true) { m_needsRepaintHackAfterCompositingLayerUpdateForDebugOverlaysOnly = value; }
@@ -101,9 +105,7 @@ public:
 
 #if ENABLE(ADAPTIVE_DARK_MODE)
     void adjustAXCustomColorModeAfterLayout();
-#endif
 
-#if ENABLE(SMART_IMAGE_RESIZER)
     DidInvalidateStyle updateForSmartImageResizer();
     void setSmartImageResizerNeedsUpdate();
 
@@ -113,11 +115,10 @@ public:
 #endif
 
     // Return the renderer whose background style is used to paint the root background.
-    RenderElement* rendererForRootBackground() const;
+    CheckedPtr<RenderElement> rendererForRootBackground() const;
 
     RenderSelection& selection() LIFETIME_BOUND { return m_selection; }
 
-    NODELETE bool printing() const;
 
     Vector<FloatRect> localBorderBoxRects() const final;
     void absoluteQuads(Vector<FloatQuad>&, bool* wasFixed) const override;
@@ -174,9 +175,6 @@ public:
     bool hasCounterTreeNeedingUpdate() const { return m_hasCounterTreeNeedingUpdate; }
     void setHasCounterTreeNeedingUpdate(bool hasCounterTreeNeedingUpdate) { m_hasCounterTreeNeedingUpdate = hasCounterTreeNeedingUpdate; }
 
-    void incrementRendersWithOutline() { ++m_renderersWithOutlineCount; }
-    void decrementRendersWithOutline() { ASSERT(m_renderersWithOutlineCount > 0); --m_renderersWithOutlineCount; }
-    bool hasRenderersWithOutline() const { return m_renderersWithOutlineCount; }
     void incrementRenderersWithPixelMovingFilter() { ++m_renderersWithPixelMovingFilterCount; }
     void decrementRenderersWithPixelMovingFilter() { ASSERT(m_renderersWithPixelMovingFilterCount > 0); --m_renderersWithPixelMovingFilterCount; }
     bool hasRenderersWithPixelMovingFilter() const { return m_renderersWithPixelMovingFilterCount; }
@@ -225,6 +223,7 @@ public:
     void registerAnchor(const RenderBoxModelObject&);
     void unregisterAnchor(const RenderBoxModelObject&);
     const SingleThreadWeakHashSet<const RenderBoxModelObject>& anchors() const LIFETIME_BOUND { return m_anchors; }
+    SingleThreadWeakHashSet<const RenderBoxModelObject> takeNewlyRegisteredAnchors();
 
     void registerPositionTryBox(const RenderBox&);
     void unregisterPositionTryBox(const RenderBox&);
@@ -241,10 +240,11 @@ protected:
     void willBeDestroyed() override;
 
 private:
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
+    void setDocumentState(const RenderTreeDocumentState&);
+    void setPageSettings(const RenderTreePageSettings&);
 
     void mapLocalToContainer(const RenderLayerModelObject* repaintContainer, TransformState&, OptionSet<MapCoordinatesMode>, bool* wasFixed) const override;
-    const RenderElement* pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap&) const override;
+    CheckedPtr<const RenderElement> pushMappingToContainer(const RenderLayerModelObject* ancestorToStopAt, RenderGeometryMap&) const override;
     void mapAbsoluteToLocalPoint(OptionSet<MapCoordinatesMode>, TransformState&) const override;
     bool requiresFragmentedFlow() const override;
 
@@ -255,8 +255,6 @@ private:
     // Returns true if we determine that the accumulated dirty rect makes up a significant fraction of viewRect.
     bool accumulateRepaintRect(IntRect dirtyRect, IntRect viewRect);
     void flushAccumulatedRepaintRegion() const;
-
-    void layoutContent(const RenderLayoutState&);
 
     bool isScrollableOrRubberbandableBox() const override;
 
@@ -288,10 +286,11 @@ private:
     SingleThreadWeakHashSet<RenderCounter> m_countersNeedingUpdate;
     SingleThreadWeakHashSet<RenderElement> m_renderersNeedingCounterNodes;
     bool m_hasCounterTreeNeedingUpdate { false };
-    unsigned m_renderersWithOutlineCount { 0 };
     unsigned m_renderersWithPixelMovingFilterCount { 0 };
     unsigned m_renderersWithCounterNodesCount { 0 };
     bool m_needsRepaintHackAfterCompositingLayerUpdateForDebugOverlaysOnly { false };
+    RenderTreeDocumentState m_documentState;
+    RenderTreePageSettings m_pageSettings;
     bool m_needsEventRegionUpdateForNonCompositedFrame { false };
 
     TextAutosizingState m_textAutosizingState { TextAutosizingState::Normal };
@@ -304,6 +303,7 @@ private:
     SingleThreadWeakHashSet<const RenderBox> m_containerQueryBoxes;
     SingleThreadWeakHashSet<const RenderBox> m_scrollStateQueryBoxes;
     SingleThreadWeakHashSet<const RenderBoxModelObject> m_anchors;
+    SingleThreadWeakHashSet<const RenderBoxModelObject> m_newlyRegisteredAnchors;
     SingleThreadWeakHashSet<const RenderBox> m_positionTryBoxes;
 
     SingleThreadWeakPtr<RenderBlockFlow> m_viewTransitionContainingBlock;

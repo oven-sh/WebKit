@@ -21,7 +21,7 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-#if HAVE_APPKIT_GESTURES_SUPPORT
+#if HAVE_APPKIT_GESTURES_SUPPORT && canImport(Recap)
 
 import Foundation
 import struct Foundation.URL
@@ -666,9 +666,11 @@ extension MacTouchSupportTests.Basic {
 
     @Test
     func touchAndHoldThatOpensContextMenuCancelsPointer() async throws {
+        // A press that became a drag would get the drag's menu, not the long press's.
         let html = """
             <a id="link" href="https://webkit.org" style="font-size: 30px; display: block;">WebKit Link</a>
             <script>
+            document.addEventListener("dragstart", event => event.preventDefault());
             window.eventLog = [];
             for (const type of ["pointerdown", "pointerup", "pointercancel"])
                 document.getElementById("link").addEventListener(type, event => window.eventLog.push(`${event.type}:${event.button}`));
@@ -1053,6 +1055,53 @@ extension MacTouchSupportTests.Basic {
         )
 
         #expect(firstRangeEditorState.postLayoutData != nil)
+    }
+
+    @Test
+    func tapAndDragTextSelectionReleasesTheMouseButton() async throws {
+        try await loadHTML()
+
+        try await page.callJavaScript {
+            """
+            window.mouseButtonEvents = [];
+            for (const type of ["mousedown", "mouseup"])
+                document.addEventListener(type, event => window.mouseButtonEvents.push(type), true);
+            """
+        }
+
+        let toBounds = try await screenBoundsOfText("to")
+        let crazyBounds = try await screenBoundsOfText("crazy")
+
+        await recap.play { composer in
+            composer.humanTap(at: toBounds.center, for: .seconds(0.1))
+            composer.advanceTime(0.1)
+            composer.drag(withStart: toBounds.center, end: crazyBounds.center, duration: .seconds(1))
+            composer.advanceTime(0.5)
+        }
+
+        await page.waitForPendingMouseEvents()
+        await page.waitForNextPresentationUpdate()
+
+        let events = try await page.callJavaScript(returning: [String].self) { "return window.mouseButtonEvents;" }
+
+        #expect(try await selectedText() == "to the crazy")
+        #expect(events.filter { $0 == "mousedown" }.count == events.filter { $0 == "mouseup" }.count, "\(events)")
+        #expect(events.last == "mouseup", "\(events)")
+
+        try await page.callJavaScript { "window.mouseButtonEvents = [];" }
+
+        let onesBounds = try await screenBoundsOfText("ones")
+
+        await recap.play { composer in
+            composer.humanTap(at: onesBounds.center, for: .seconds(0.1))
+            composer.advanceTime(0.5)
+        }
+
+        await page.waitForPendingMouseEvents()
+        await page.waitForNextPresentationUpdate()
+
+        let eventsForNextTap = try await page.callJavaScript(returning: [String].self) { "return window.mouseButtonEvents;" }
+        #expect(eventsForNextTap == ["mousedown", "mouseup"])
     }
 
     @Test(
@@ -1612,8 +1661,12 @@ extension MacTouchSupportTests.Basic {
 
     @Test
     func touchAndHoldOnLinkOpensContextMenuBeforeLifting() async throws {
+        // A press that became a drag would get the drag's menu, not the long press's.
         let html = """
             <a id="link" href="https://webkit.org" style="font-size: 30px; display: block;">WebKit Link</a>
+            <script>
+            document.addEventListener("dragstart", event => event.preventDefault());
+            </script>
             """
         try await page.load(html: html).wait()
 
@@ -1811,9 +1864,11 @@ extension MacTouchSupportTests.Basic {
         let imageURL = try #require(Bundle.testResources.url(forResource: "400x400-green", withExtension: "png"))
         try await page.load(imageURL).wait()
 
+        // A press that became a drag would get the drag's menu, not the long press's.
         try await page.callJavaScript {
             """
             document.images[0].id = "image";
+            document.addEventListener("dragstart", event => event.preventDefault());
             """
         }
 
@@ -1836,8 +1891,12 @@ extension MacTouchSupportTests.Basic {
         let image = #"<img id="image" src="400x400-green.png" style="display: block">"#
         let content = insideLink ? #"<a href="https://webkit.org">\#(image)</a>"# : image
 
+        // A press that became a drag would get the drag's menu, not the long press's.
         let html = """
             <div style="-webkit-user-select: none; user-select: none">\(content)</div>
+            <script>
+            document.addEventListener("dragstart", event => event.preventDefault());
+            </script>
             """
         try await page.load(html: html, baseURL: baseURL).wait()
 
@@ -4733,6 +4792,17 @@ extension MacTouchSupportTests.Basic {
             #expect(textAreaSizeBefore == textAreaSizeAfter)
         }
     }
+
+    @Test(
+        .bug("https://webkit.org/b/334676", "Magnification gesture origin jumps when one of its two fingers lifts before the other")
+    )
+    func liftingOneFingerBeforeTheOtherDoesNotMoveTheMagnifiedPage() async throws {
+        let liftedTogether = try await magnificationAnchorAfterPinchOut(staggeredLift: false)
+        let liftedOneAfterTheOther = try await magnificationAnchorAfterPinchOut(staggeredLift: true)
+
+        #expect(abs(liftedOneAfterTheOther.x - liftedTogether.x) < 5)
+        #expect(abs(liftedOneAfterTheOther.y - liftedTogether.y) < 5)
+    }
 }
 
 private let coalescedFlickEventFrequency = 20
@@ -5341,6 +5411,42 @@ extension MacTouchSupportTests.Basic {
         return CGRect(x: rulerBounds.minX, y: fieldBounds.minY, width: rulerBounds.width, height: fieldBounds.height)
     }
 
+    private func magnificationAnchorAfterPinchOut(staggeredLift: Bool) async throws -> CGPoint {
+        try await loadScrollableGrid()
+        page.magnification = 1
+        try await page.callJavaScript { "window.scrollTo(0, 0);" }
+        await page.waitForNextPresentationUpdate()
+
+        let center = screenBounds(ofPointInWindowCoordinates: window.frame.center)
+        await recap.play { composer in
+            composer.pinchOpen(
+                withStart: CGPoint(x: center.x - 50, y: center.y),
+                end: CGPoint(x: center.x + 50, y: center.y),
+                spreadBy: 60,
+                duration: .seconds(0.5)
+            )
+            if staggeredLift {
+                composer.advanceTime(0.05)
+                composer.liftUpActivePoints(byIndex: [1])
+                composer.advanceTime(0.1)
+            }
+            composer.liftUpAtAllActivePoints()
+        }
+        try await waitForCondition("the magnification to be committed") {
+            try await page.callJavaScript(returning: Bool.self) { "return visualViewport.scale > 1;" }
+        }
+
+        let anchor = try await page.callJavaScript(returning: [Double].self) {
+            """
+            const scale = visualViewport.scale;
+            return [scale, visualViewport.pageLeft * scale / (scale - 1), visualViewport.pageTop * scale / (scale - 1)];
+            """
+        }
+        try #require(anchor.count == 3)
+        try #require(anchor[0] > 1.2)
+        return CGPoint(x: anchor[1], y: anchor[2])
+    }
+
     private func loadScrollableGrid() async throws {
         let html = """
             <body style="margin: 0; width: 5000px; height: 20000px;
@@ -5643,6 +5749,202 @@ extension MacTouchSupportTests.Basic {
     private func viewRect(ofElementWithID id: String) async throws -> CGRect {
         let viewportRect = try await page.callJavaScript(JavaScriptMessages.BoundingClientRect(elementID: id))
         return CGRect(viewportRect).offsetBy(dx: 0, dy: Self.topInset)
+    }
+}
+
+extension MacTouchSupportTests.Basic {
+    @Test(
+        .bug("https://webkit.org/b/334766", "strava.com: Single finger swipe on map zooms instead of pan"),
+        arguments: GrabSurfaceLayout.dragCases
+    )
+    func dragOverGrabbableContent(layout: GrabSurfaceLayout, cursor: String, reachesContent: Bool) async throws {
+        try await page.load(html: layout.html(cursor: cursor)).wait()
+        await page.waitForNextPresentationUpdate()
+
+        let bounds = try await screenBounds(ofElementWithID: "surface")
+        let start = CGPoint(x: bounds.midX, y: bounds.maxY - 60)
+        let end = CGPoint(x: bounds.midX, y: bounds.minY + 60)
+
+        await recap.play { composer in
+            composer.drag(withStart: start, end: end, duration: .seconds(1))
+        }
+
+        await page.waitForPendingMouseEvents()
+        await page.waitForNextPresentationUpdate()
+
+        let values = try await page.callJavaScript(returning: [Double].self) {
+            """
+            const events = window.surfaceEvents;
+            const scroller = document.getElementById("scroller");
+            return [events.down, events.move, events.up, events.wheel, events.dy, window.scrollY + (scroller ? scroller.scrollTop : 0)];
+            """
+        }
+        let (down, move, up, wheel, dy, scrolled) = (values[0], values[1], values[2], values[3], values[4], values[5])
+
+        if reachesContent {
+            #expect(down == 1)
+            #expect(move > 0)
+            #expect(up == 1)
+            #expect(dy < -100)
+            #expect(wheel == 0)
+            #expect(scrolled == 0)
+        } else {
+            #expect(down == 0)
+            #expect(wheel > 0)
+            if layout.canScroll {
+                #expect(scrolled > 0)
+            }
+        }
+    }
+
+    @Test(
+        .bug("https://webkit.org/b/334766", "strava.com: Single finger swipe on map zooms instead of pan")
+    )
+    func dragsFromTheSamePointAccumulateForContentThatPressesAtTheLastMouseMove() async throws {
+        // Certain web content (such as web apps built with SDL and Emscripten) report a press at the
+        // last position it saw in a mousemove. In this case, if a touch press arrives without a mousemove
+        // at that location, new drags will always start from where the earlier drag ended.
+
+        let html = """
+            <body style="margin: 0; height: 100vh;">
+                <div id="surface" style="width: 100%; height: 100%; touch-action: none;"></div>
+                <script>
+                    const surface = document.getElementById("surface");
+                    window.offset = 0;
+                    window.moveBeforeEachPress = [];
+                    let lastMove = null;
+                    let dragStart = null;
+                    let offsetAtDragStart = 0;
+                    document.addEventListener("mousemove", event => {
+                        lastMove = { x: event.clientX, y: event.clientY, buttons: event.buttons };
+                        if (dragStart)
+                            window.offset = offsetAtDragStart + event.clientY - dragStart.y;
+                    });
+                    surface.addEventListener("mousedown", event => {
+                        window.moveBeforeEachPress.push(!!lastMove && !lastMove.buttons && lastMove.x === event.clientX && lastMove.y === event.clientY);
+                        dragStart = lastMove ?? { x: event.clientX, y: event.clientY };
+                        offsetAtDragStart = window.offset;
+                    });
+                    document.addEventListener("mouseup", () => { dragStart = null; });
+                </script>
+            </body>
+            """
+
+        try await page.load(html: html).wait()
+        await page.waitForNextPresentationUpdate()
+
+        let bounds = try await screenBounds(ofElementWithID: "surface")
+        let start = CGPoint(x: bounds.midX, y: bounds.midY + 150)
+        let end = CGPoint(x: bounds.midX, y: bounds.midY - 50)
+
+        for _ in 0..<2 {
+            await recap.play { composer in
+                composer.drag(withStart: start, end: end, duration: .seconds(0.5))
+            }
+            await page.waitForPendingMouseEvents()
+            await page.waitForNextPresentationUpdate()
+        }
+
+        let moveBeforeEachPress = try await page.callJavaScript(returning: [Bool].self) { "return window.moveBeforeEachPress;" }
+        let offset = try await page.callJavaScript(returning: Double.self) { "return window.offset;" }
+
+        #expect(moveBeforeEachPress == [true, true])
+        #expect(offset < -300)
+    }
+
+    enum GrabSurfaceLayout: Sendable, CustomTestStringConvertible {
+        /// The surface covers a page that cannot scroll.
+        case fillsViewport
+
+        /// The surface sits next to a scroller in a page that cannot scroll, so no scroller contains it.
+        case besideScroller
+
+        /// The surface is part of a page that can scroll.
+        case inScrollingPage
+
+        /// The surface is inside a scroller that can scroll, in a page that cannot.
+        case inScroller
+
+        /// The layout, the surface's `cursor`, and whether a drag over the surface reaches it.
+        static let dragCases: [(Self, String, Bool)] = [
+            (.fillsViewport, "grab", true),
+            (.fillsViewport, "grabbing", true),
+            (.fillsViewport, "move", true),
+            (.fillsViewport, "all-scroll", true),
+            (.fillsViewport, "auto", false),
+            (.besideScroller, "grab", true),
+            (.inScrollingPage, "grab", false),
+            (.inScroller, "grab", false),
+        ]
+
+        var canScroll: Bool {
+            switch self {
+            case .fillsViewport, .besideScroller: false
+            case .inScrollingPage, .inScroller: true
+            }
+        }
+
+        var testDescription: String {
+            switch self {
+            case .fillsViewport: "fills viewport"
+            case .besideScroller: "beside scroller"
+            case .inScrollingPage: "in scrolling page"
+            case .inScroller: "in scroller"
+            }
+        }
+
+        func html(cursor: String) -> String {
+            let surface = #"<div id="surface" style="cursor: \#(cursor); background: linear-gradient(red, blue);"#
+            let tallContent = #"<div style="height: 3000px; background: repeating-linear-gradient(white 0 50px, gray 50px 100px);"></div>"#
+
+            let body =
+                switch self {
+                case .fillsViewport:
+                    #"<body style="margin: 0; height: 100vh;">\#(surface) width: 100%; height: 100%;"></div></body>"#
+                case .besideScroller:
+                    #"""
+                    <body style="margin: 0; height: 100vh; display: flex;">
+                        \#(surface) width: 500px; height: 100%;"></div>
+                        <div id="sidebar" style="flex: 1; overflow: auto;">\#(tallContent)</div>
+                    </body>
+                    """#
+                case .inScrollingPage:
+                    #"<body style="margin: 0;">\#(surface) margin: 100px; width: 400px; height: 300px;"></div>\#(tallContent)</body>"#
+                case .inScroller:
+                    #"""
+                    <body style="margin: 0; height: 100vh;">
+                        <div id="scroller" style="width: 600px; height: 500px; overflow: auto;">
+                            \#(surface) width: 400px; height: 300px;"></div>
+                            \#(tallContent)
+                        </div>
+                    </body>
+                    """#
+                }
+
+            return body + """
+                <script>
+                    const surface = document.getElementById("surface");
+                    window.surfaceEvents = { down: 0, move: 0, up: 0, wheel: 0, dy: 0 };
+                    let startY = null;
+                    surface.addEventListener("mousedown", event => {
+                        window.surfaceEvents.down++;
+                        startY = event.clientY;
+                    });
+                    document.addEventListener("mousemove", event => {
+                        if (startY === null || !event.buttons)
+                            return;
+                        window.surfaceEvents.move++;
+                        window.surfaceEvents.dy = event.clientY - startY;
+                    });
+                    document.addEventListener("mouseup", () => {
+                        if (startY !== null)
+                            window.surfaceEvents.up++;
+                        startY = null;
+                    });
+                    surface.addEventListener("wheel", () => window.surfaceEvents.wheel++, { passive: false });
+                </script>
+                """
+        }
     }
 }
 

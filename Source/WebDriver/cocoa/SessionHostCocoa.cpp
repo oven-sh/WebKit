@@ -94,7 +94,7 @@ static std::optional<String> buildDirectory()
     std::array<char, PATH_MAX> resolvedPath;
     if (!realpath(executablePath.data(), resolvedPath.data()))
         return std::nullopt;
-    return FileSystem::parentPath(String::fromUTF8(unsafeSpan(resolvedPath.data())));
+    return FileSystem::parentPath(String::fromUTF8(unsafeSpan(resolvedPath.data())).impl());
 }
 
 static void terminateProcess(pid_t processID)
@@ -135,7 +135,7 @@ SessionHost::~SessionHost()
     terminateBrowser();
 
     if (!m_defaultDownloadsDirectory.isNull())
-        FileSystem::deleteNonEmptyDirectory(m_defaultDownloadsDirectory);
+        FileSystem::deleteNonEmptyDirectory(m_defaultDownloadsDirectory.impl());
 }
 
 bool SessionHost::isConnected() const
@@ -390,7 +390,7 @@ void SessionHost::sendEvent(const JSON::Object& event)
 void SessionHost::didReceiveEvent(const JSON::Object& event)
 {
     auto name = event.getString("event"_s);
-    auto message = event.getString("message"_s);
+    String message = event.getString("message"_s);
     auto connectionID = event.getInteger("connectionID"_s);
 
     if (name == "StartAutomationSession_Return"_s) {
@@ -414,7 +414,7 @@ void SessionHost::didReceiveEvent(const JSON::Object& event)
         return;
     }
 
-    RELEASE_LOG_ERROR(SessionHost, "Received an unknown event from the browser: %s", makeUTF8CString(name));
+    RELEASE_LOG_ERROR(SessionHost, "Received an unknown event from the browser: %s", name);
 }
 
 void SessionHost::didReceiveStartAutomationSessionReturn(const String& message)
@@ -425,14 +425,14 @@ void SessionHost::didReceiveStartAutomationSessionReturn(const String& message)
         return;
 
     // Match the requested browser name and version against the browser's, and report the browser's.
-    auto browserName = browserInfo->getString("browserName"_s);
+    String browserName = browserInfo->getString("browserName"_s);
     if (!browserName.isEmpty()) {
         if (m_capabilities.browserName && !equalIgnoringASCIICase(*m_capabilities.browserName, browserName))
             m_browserMatchesCapabilities = false;
         m_capabilities.browserName = browserName;
     }
 
-    auto browserVersion = browserInfo->getString("browserVersion"_s);
+    String browserVersion = browserInfo->getString("browserVersion"_s);
     if (!browserVersion.isEmpty()) {
         if (m_capabilities.browserVersion && !WebDriverService::platformCompareBrowserVersions(*m_capabilities.browserVersion, browserVersion))
             m_browserMatchesCapabilities = false;
@@ -502,12 +502,12 @@ void SessionHost::startAutomationSession(Function<void(bool, std::optional<Strin
     capabilitiesObject->setBoolean("acceptInsecureCerts"_s, m_capabilities.acceptInsecureCerts.value_or(false));
 
     auto messageObject = JSON::Object::create();
-    messageObject->setString("sessionID"_s, m_sessionID);
+    messageObject->setString("sessionID"_s, m_sessionID.impl());
     messageObject->setObject("capabilities"_s, WTF::move(capabilitiesObject));
 
     auto startEvent = JSON::Object::create();
     startEvent->setString("event"_s, "StartAutomationSession"_s);
-    startEvent->setString("message"_s, messageObject->toJSONString());
+    startEvent->setString("message"_s, messageObject->toJSONString().releaseImpl());
     sendEvent(startEvent);
 
     RunLoop::mainSingleton().dispatchAfter(startAutomationSessionTimeout, [weakThis = WeakPtr { *this }] {
@@ -525,7 +525,7 @@ void SessionHost::sendMessageToBackend(const String& message)
     messageEvent->setString("event"_s, "SendMessageToBackend"_s);
     messageEvent->setInteger("connectionID"_s, m_connectionID);
     messageEvent->setInteger("targetID"_s, m_target.id);
-    messageEvent->setString("message"_s, message);
+    messageEvent->setString("message"_s, message.impl());
     sendEvent(messageEvent);
 }
 

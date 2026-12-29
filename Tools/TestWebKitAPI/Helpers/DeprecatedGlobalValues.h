@@ -35,11 +35,8 @@
 extern bool receivedScriptMessage;
 extern bool isDone;
 extern bool done;
-extern bool didEnterPiP;
-extern bool didExitPiP;
 extern bool readyToContinue;
 extern bool didFinishLoad;
-extern bool wasPrompted;
 extern bool didFinishNavigationBoolean;
 extern bool didCreateWebView;
 

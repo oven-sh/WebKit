@@ -26,17 +26,21 @@
 #pragma once
 
 #include "DisplayVBlankMonitorThreaded.h"
+#include <chrono>
 
 namespace WebKit {
 
 class DisplayVBlankMonitorTimer final : public DisplayVBlankMonitorThreaded {
 public:
-    static std::unique_ptr<DisplayVBlankMonitor> create();
-    explicit DisplayVBlankMonitorTimer();
+    static std::unique_ptr<DisplayVBlankMonitor> create(PlatformDisplayID);
+    explicit DisplayVBlankMonitorTimer(unsigned);
 
 private:
     Type type() const override { return Type::Timer; }
     bool waitForVBlank() const override;
+
+    // Only used from the monitor thread.
+    mutable std::chrono::steady_clock::time_point m_nextVBlank;
 };
 
 } // namespace WebKit

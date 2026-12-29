@@ -76,13 +76,36 @@ void GeoNotifier::runSuccessCallback(GeolocationPosition* position)
     if (!m_geolocation->isAllowed())
         CRASH();
 
+    // The one point where every position reaches JavaScript. Either the request or the grant being approximate is enough,
+    // so a page that asked for precise still gets coarse coordinates when the user granted approximate.
+    if (position && (m_options.accuracyMode == AccuracyMode::Approximate || m_geolocation->grantedAccuracyMode() == AccuracyMode::Approximate)) {
+        RefPtr coarsenedCoordinates = position->coords().coarsenedCopy();
+        if (!coarsenedCoordinates) {
+            Ref error = GeolocationPositionError::create(GeolocationPositionError::POSITION_UNAVAILABLE, "Unable to determine position"_s);
+            runErrorCallback(error);
+            return;
+        }
+        CoarsenedLocation location { coarsenedCoordinates->latitude(), coarsenedCoordinates->longitude(), coarsenedCoordinates->accuracy() };
+        // Skips a repeat of the last location this notifier delivered. A page that polls getCurrentPosition still sees every
+        // update through the cached position and its exact timestamp; that is tracked in webkit.org/b/335968.
+        if (m_lastCoarsenedLocation == location)
+            return;
+        m_lastCoarsenedLocation = location;
+        Ref coarsened = GeolocationPosition::create(coarsenedCoordinates.releaseNonNull(), position->timestamp());
+        m_successCallback->invoke(coarsened.ptr());
+        return;
+    }
+
     m_successCallback->invoke(position);
 }
 
 void GeoNotifier::runErrorCallback(GeolocationPositionError& error)
 {
-    if (m_errorCallback)
-        m_errorCallback->invoke(error);
+    if (!m_errorCallback)
+        return;
+    // The page saw an error, so its next position is news even when the cell is unchanged.
+    m_lastCoarsenedLocation = std::nullopt;
+    m_errorCallback->invoke(error);
 }
 
 void GeoNotifier::startTimerIfNeeded()
@@ -118,7 +141,7 @@ void GeoNotifier::timerFired()
 
     if (m_errorCallback) {
         auto error = GeolocationPositionError::create(GeolocationPositionError::TIMEOUT, "Timeout expired"_s);
-        m_errorCallback->invoke(error);
+        runErrorCallback(error);
     }
     m_geolocation->requestTimedOut(*this);
 }

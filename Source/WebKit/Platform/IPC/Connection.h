@@ -478,7 +478,11 @@ public:
     bool open(Client&, SerialFunctionDispatcher& = RunLoop::currentSingleton());
     // Ensures that messages sent prior to the call are not affected by invalidate() or crash done after the call returns.
     Error flushSentMessages(Timeout);
+    // Marks connection invalid, no client references after returns.
     void invalidate();
+    // Closes the connection as if the peer had closed it. Marks it invalid,
+    // delivers Client::didClose(). No client references after Client::didClose() returns.
+    void close();
 
     template<typename PC, typename BasePromise>
     struct ConvertedPromise {
@@ -744,14 +748,19 @@ private:
     // Drops the outgoing messages, and the messages sent from now on, because the receiver is gone.
     void markReceiverGone() WTF_REQUIRES_LOCK(m_sendLock);
     void clearOutgoingMessages() WTF_EXCLUDES_LOCK(m_sendLock);
+    // The part of close() done on the connection queue.
     void connectionDidClose();
+
+    enum class MessageIdentifierType { };
+    using MessageIdentifier = AtomicObjectIdentifier<MessageIdentifierType>;
 
     // Called on the connection run loop.
     void dispatchSyncStateMessages();
     void dispatchOneIncomingMessage();
     void dispatchIncomingMessages();
-    void dispatchMessage(UniqueRef<Decoder>);
+    void dispatchMessage(UniqueRef<Decoder>, std::optional<MessageIdentifier> syncStateIdentifier = std::nullopt);
     void dispatchMessage(Decoder&);
+    void dispatchWaitedForMessageBefore(const Decoder&, std::optional<MessageIdentifier> syncStateIdentifier);
     void dispatchSyncMessage(Decoder&);
     void didFailToSendSyncMessage(Error);
 
@@ -791,9 +800,6 @@ private:
 
     static constexpr size_t largeOutgoingMessageQueueCountThreshold { 128 };
 
-    enum class MessageIdentifierType { };
-    using MessageIdentifier = AtomicObjectIdentifier<MessageIdentifierType>;
-
     // Represents a sync request for which we're waiting on a reply.
     struct PendingSyncReply {
         PendingSyncReply();
@@ -830,6 +836,7 @@ private:
 
     unsigned m_inSendSyncCount { 0 };
     unsigned m_inDispatchSyncMessageCount { 0 };
+    bool m_isWaitingForMessage { false };
     unsigned m_inDispatchMessageMarkedDispatchWhenWaitingForSyncReplyCount { 0 };
     unsigned m_inDispatchMessageMarkedToUseFullySynchronousModeForTesting { 0 };
     bool m_fullySynchronousModeIsAllowedForTesting { false };
@@ -884,7 +891,10 @@ private:
         uint64_t destinationID;
         OptionSet<WaitForOption> waitForOptions;
         bool messageWaitingInterrupted = false;
+        bool wasDispatched = false;
         std::unique_ptr<Decoder> decoder;
+        // Orders `decoder` against messages queued in SyncMessageState, which carry identifiers from the same sequence.
+        std::optional<MessageIdentifier> decoderIdentifier;
     };
 
     WaitForMessageState* m_waitingForMessage WTF_GUARDED_BY_LOCK(m_waitForMessageLock) { nullptr }; // NOLINT

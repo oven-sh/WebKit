@@ -205,7 +205,7 @@ void WebExtensionContextProxy::addFrameWithExtensionContent(WebFrame& frame)
 
 bool WebExtensionContextProxy::isURLForThisExtension(const URL& url) const
 {
-    return url.isValid() && url.string().startsWith(m_baseURL.string());
+    return url.isValid() && startsWith(url.string(), m_baseURL.string());
 }
 
 std::optional<WebExtensionTabIdentifier> WebExtensionContextProxy::tabIdentifier(WebPage& page) const
@@ -365,8 +365,9 @@ void WebExtensionContextProxy::setContentScriptWorld(WebCore::DOMWrapperWorld& w
     world.setAllowsJSHandleCreation();
 }
 
-void WebExtensionContextProxy::enumerateFramesAndNamespaceObjects(NOESCAPE const Function<void(WebFrame&, WebExtensionAPINamespace&)>& function, Ref<DOMWrapperWorld>&& world)
+void WebExtensionContextProxy::enumerateFramesAndNamespaceObjects(NOESCAPE const Function<void(WebFrame&, WebExtensionAPINamespace&)>& function, Ref<DOMWrapperWorld>&& worldMoveIn)
 {
+    const Ref world = WTF::move(worldMoveIn);
     m_extensionContentFrames.forEach([&](auto& frame) {
         RefPtr page = frame.page() ? frame.page()->corePage() : nullptr;
         if (!page)
@@ -377,6 +378,8 @@ void WebExtensionContextProxy::enumerateFramesAndNamespaceObjects(NOESCAPE const
             return;
 
         auto context = page->isServiceWorkerPage() ? frame.jsContextForServiceWorkerWorld(world) : frame.jsContextForWorld(world);
+        if (!context)
+            return;
         auto globalObject = JSContextGetGlobalObject(context);
 
         RefPtr<WebExtensionAPINamespace> namespaceObjectImpl;
@@ -401,6 +404,8 @@ void WebExtensionContextProxy::enumerateFramesAndWebPageNamespaceObjects(NOESCAP
 {
     m_extensionContentFrames.forEach([&](auto& frame) {
         auto context = frame.jsContextForWorld(mainWorldSingleton());
+        if (!context)
+            return;
         auto globalObject = JSContextGetGlobalObject(context);
 
         RefPtr<WebExtensionAPIWebPageNamespace> namespaceObjectImpl;

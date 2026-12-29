@@ -36,6 +36,7 @@
 #include "Chrome.h"
 #include "ChromeClient.h"
 #include "ClassChangeInvalidation.h"
+#include "CommonAtomStrings.h"
 #include "ComposedTreeAncestorIterator.h"
 #include "ComposedTreeIterator.h"
 #include "ComputedStylePropertyMapReadOnly.h"
@@ -97,6 +98,7 @@
 #include "JSCustomElementRegistry.h"
 #include "JSDOMPromiseDeferred.h"
 #include "JSLazyEventListener.h"
+#include "JSNodeCustom.h"
 #include "KeyboardEvent.h"
 #include "KeyframeAnimationOptions.h"
 #include "KeyframeEffect.h"
@@ -219,13 +221,19 @@ static_assert(sizeof(Element) == sizeof(SameSizeAsElement), "Element should stay
 using namespace HTMLNames;
 using namespace XMLNames;
 
-NODELETE static HashMap<WeakRef<Element, WeakPtrImplWithEventTargetData>, Vector<Ref<Attr>>>& attrNodeListMap()
+struct AttrNodeList {
+    Vector<Ref<Attr>> nodes;
+    // Attributes below this index were created in the element's realm, before it was adopted into another realm.
+    unsigned attributeCountInElementRealm { 0 };
+};
+
+NODELETE static HashMap<WeakRef<Element, WeakPtrImplWithEventTargetData>, AttrNodeList>& attrNodeListMap()
 {
-    static NeverDestroyed<HashMap<WeakRef<Element, WeakPtrImplWithEventTargetData>, Vector<Ref<Attr>>>> map;
+    static NeverDestroyed<HashMap<WeakRef<Element, WeakPtrImplWithEventTargetData>, AttrNodeList>> map;
     return map;
 }
 
-NODELETE static Vector<Ref<Attr>>* attrNodeListForElement(Element& element)
+NODELETE static AttrNodeList* attrNodeListForElement(Element& element)
 {
     if (!element.hasSyntheticAttrChildNodes())
         return nullptr;
@@ -233,7 +241,7 @@ NODELETE static Vector<Ref<Attr>>* attrNodeListForElement(Element& element)
     return &attrNodeListMap().find(element)->value;
 }
 
-static Vector<Ref<Attr>>& ensureAttrNodeListForElement(Element& element)
+static AttrNodeList& ensureAttrNodeListForElement(Element& element)
 {
     if (element.hasSyntheticAttrChildNodes()) {
         ASSERT(attrNodeListMap().contains(element));
@@ -241,7 +249,7 @@ static Vector<Ref<Attr>>& ensureAttrNodeListForElement(Element& element)
     }
     ASSERT(!attrNodeListMap().contains(element));
     element.setHasSyntheticAttrChildNodes(true);
-    return attrNodeListMap().add(element, Vector<Ref<Attr>>()).iterator->value;
+    return attrNodeListMap().add(element, AttrNodeList { }).iterator->value;
 }
 
 static void removeAttrNodeListForElement(Element& element)
@@ -252,6 +260,12 @@ static void removeAttrNodeListForElement(Element& element)
     element.setHasSyntheticAttrChildNodes(false);
 }
 
+static void removeAttrNodeListForElementIfEmpty(Element& element, AttrNodeList& attrNodeList)
+{
+    if (attrNodeList.nodes.isEmpty() && !attrNodeList.attributeCountInElementRealm)
+        removeAttrNodeListForElement(element);
+}
+
 NODELETE static Attr* findAttrNodeInList(Vector<Ref<Attr>>& attrNodeList, const QualifiedName& name)
 {
     for (auto& node : attrNodeList) {
@@ -259,6 +273,14 @@ NODELETE static Attr* findAttrNodeInList(Vector<Ref<Attr>>& attrNodeList, const 
             return node.ptr();
     }
     return nullptr;
+}
+
+static Ref<Attr> createDetachedAttr(Element& element, unsigned attributeIndex, const QualifiedName& name, const AtomString& value)
+{
+    Ref attr = Attr::create(protect(element.document()), name, value);
+    if (auto* attrNodeList = attrNodeListForElement(element); attrNodeList && attributeIndex < attrNodeList->attributeCountInElementRealm)
+        createAttrWrapperInElementRealmSlowCase(attr, element);
+    return attr;
 }
 
 // Insertion steps from https://html.spec.whatwg.org/multipage/interaction.html#the-autofocus-attribute
@@ -773,7 +795,7 @@ void Element::cloneShadowTreeIfPossible(Element& newHost, ShouldCloneChild shoul
     }();
     newHost.addShadowRoot(clonedShadowRoot.copyRef());
     if (shouldCloneChild)
-        oldShadowRoot->cloneChildNodes(protect(newHost.document()), nullptr, clonedShadowRoot, shouldCloneChild);
+        oldShadowRoot->cloneChildNodes(protect(newHost.document()), clonedShadowRoot, shouldCloneChild);
     else
         oldShadowRoot->cloneChildNodes(protect(newHost.document()), nullptr, clonedShadowRoot);
 }
@@ -827,7 +849,7 @@ Ref<Attr> Element::detachAttribute(unsigned index)
     if (attrNode)
         detachAttrNodeFromElementWithValue(attrNode.get(), attribute.value());
     else
-        attrNode = Attr::create(protect(document()), attribute.name(), attribute.value());
+        attrNode = createDetachedAttr(*this, index, attribute.name(), attribute.value());
 
     removeAttributeInternal(index, InSynchronizationOfLazyAttribute::No);
     return attrNode.releaseNonNull();
@@ -1043,16 +1065,23 @@ bool Element::isFocusable() const
 
 bool Element::isInsideDrawableCanvas() const
 {
-    RefPtr canvasElement = ancestorsOfType<HTMLCanvasElement>(*this).first();
-    if (!canvasElement)
-        return false;
-
-    return canvasElement->hasDrawableContent();
+    if (RefPtr canvasAncestor = ancestorsOfType<HTMLCanvasElement>(*this).first())
+        return canvasAncestor->hasDrawableContent();
+    return false;
 }
 
 bool Element::isCanvasDrawable() const
 {
     return isDrawable() && isInsideDrawableCanvas();
+}
+
+bool Element::isCanvasDrawableIntoCanvas(const HTMLCanvasElement& canvasElement) const
+{
+    if (!isDrawable())
+        return false;
+    if (RefPtr canvasAncestor = ancestorsOfType<HTMLCanvasElement>(*this).first())
+        return canvasAncestor == &canvasElement && canvasAncestor->hasDrawableContent();
+    return false;
 }
 
 bool Element::isUserActionElementInActiveChain() const
@@ -1736,6 +1765,8 @@ int Element::clientLeft()
     protect(document())->updateLayoutIfDimensionsOutOfDate(*this, DimensionsCheck::Left, { LayoutOptions::TreatContentVisibilityHiddenAsVisible, LayoutOptions::TreatContentVisibilityAutoAsVisible, LayoutOptions::IgnorePendingStylesheets });
 
     if (CheckedPtr renderer = renderBox()) {
+        if (renderer->isRenderTable())
+            return 0;
         auto clientLeft = LayoutUnit { roundToInt(renderer->borderLeft()) };
         return convertToNonSubpixelValue(Style::unapplyingZoom<LayoutUnit>(clientLeft, *renderer).toDouble());
     }
@@ -1747,6 +1778,8 @@ int Element::clientTop()
     protect(document())->updateLayoutIfDimensionsOutOfDate(*this, DimensionsCheck::Top, { LayoutOptions::TreatContentVisibilityHiddenAsVisible, LayoutOptions::TreatContentVisibilityAutoAsVisible, LayoutOptions::IgnorePendingStylesheets });
 
     if (CheckedPtr renderer = renderBox()) {
+        if (renderer->isRenderTable())
+            return 0;
         auto clientTop = LayoutUnit { roundToInt(renderer->borderTop()) };
         return convertToNonSubpixelValue(Style::unapplyingZoom<LayoutUnit>(clientTop, *renderer).toDouble());
     }
@@ -1781,11 +1814,8 @@ int Element::clientWidth()
         // Currently, WebKit doesn't have table wrapper box, and we are supposed to
         // retrieve clientWidth/Height from table wrapper box, not table grid box. So
         // when we retrieve clientWidth/Height, it includes table's border size.
-        if (renderer->isRenderTable()) {
-            if (renderer->style().boxSizing() == BoxSizing::ContentBox)
-                clientWidth += renderer->paddingLeft() + renderer->paddingRight();
+        if (renderer->isRenderTable())
             clientWidth += renderer->borderLeft() + renderer->borderRight();
-        }
         return convertToNonSubpixelValue(Style::unapplyingZoom<LayoutUnit>(clientWidth, *renderer).toDouble());
     }
     return 0;
@@ -1818,11 +1848,8 @@ int Element::clientHeight()
         // Currently, WebKit doesn't have table wrapper box, and we are supposed to
         // retrieve clientWidth/Height from table wrapper box, not table grid box. So
         // when we retrieve clientWidth/Height, it includes table's border size.
-        if (renderer->isRenderTable()) {
-            if (renderer->style().boxSizing() == BoxSizing::ContentBox)
-                clientHeight += renderer->paddingTop() + renderer->paddingBottom();
+        if (renderer->isRenderTable())
             clientHeight += renderer->borderTop() + renderer->borderBottom();
-        }
         return convertToNonSubpixelValue(Style::unapplyingZoom<LayoutUnit>(clientHeight, *renderer).toDouble());
     }
     return 0;
@@ -1943,6 +1970,24 @@ void Element::setScrollTop(int newTop)
     }
 }
 
+// The table wrapper box has no border, so its scrollable overflow is the union of the table's border box and its overflow.
+static int tableWrapperBoxScrollWidth(const RenderBox& table)
+{
+    if (table.hasPotentiallyScrollableOverflow() && table.layer())
+        return table.scrollWidth();
+    auto overflowRect = table.layoutOverflowRect();
+    if (table.writingMode().isLogicalLeftInlineStart())
+        return roundToInt(std::max(table.borderBoxWidth(), overflowRect.maxX()));
+    return roundToInt(table.borderBoxWidth() - std::min(LayoutUnit { }, overflowRect.x()));
+}
+
+static int tableWrapperBoxScrollHeight(const RenderBox& table)
+{
+    if (table.hasPotentiallyScrollableOverflow() && table.layer())
+        return table.scrollHeight();
+    return roundToInt(std::max(table.borderBoxHeight(), table.layoutOverflowRect().maxY()));
+}
+
 int Element::scrollWidth()
 {
     Ref document = this->document();
@@ -1957,7 +2002,7 @@ int Element::scrollWidth()
     }
 
     if (CheckedPtr renderer = renderBox()) {
-        auto scrollWidth = LayoutUnit { renderer->scrollWidth() };
+        auto scrollWidth = LayoutUnit { renderer->isRenderTable() ? tableWrapperBoxScrollWidth(*renderer) : renderer->scrollWidth() };
         return convertToNonSubpixelValue(Style::unapplyingZoom<LayoutUnit>(scrollWidth, *renderer).toDouble());
     }
     return 0;
@@ -1977,7 +2022,7 @@ int Element::scrollHeight()
     }
 
     if (CheckedPtr renderer = renderBox()) {
-        auto scrollHeight = LayoutUnit { renderer->scrollHeight() };
+        auto scrollHeight = LayoutUnit { renderer->isRenderTable() ? tableWrapperBoxScrollHeight(*renderer) : renderer->scrollHeight() };
         return convertToNonSubpixelValue(Style::unapplyingZoom<LayoutUnit>(scrollHeight, *renderer).toDouble());
     }
     return 0;
@@ -2117,7 +2162,7 @@ static bool layoutOverflowRectContainsAllDescendants(const RenderBox& renderBox)
     }
 
     // This renderer may have positioned descendants whose containing block is some ancestor.
-    if (auto* containingBlock = RenderObject::containingBlockForPositionType(PositionType::Absolute, renderBox)) {
+    if (auto* containingBlock = RenderObject::containingBlockForPositionType(Style::PositionType::Absolute, renderBox)) {
         if (auto* outOfFlowBoxes = containingBlock->outOfFlowBoxes()) {
             for (auto& outOfFlowBox : *outOfFlowBoxes) {
                 if (&outOfFlowBox == &renderBox)
@@ -2396,7 +2441,7 @@ ExceptionOr<void> Element::setAttribute(const AtomString& qualifiedName, const T
     else {
         AttributeTypeAndSink type;
         if (protect(document().contextDocument())->requiresTrustedTypes())
-            type = trustedTypeForAttribute(nodeName(), name.localName().convertToASCIILowercase(), this->namespaceURI(), name.namespaceURI());
+            type = trustedTypeForAttribute(nodeName(), name.localName(), this->namespaceURI(), name.namespaceURI());
         auto compliantValue = trustedTypesCompliantAttributeValue(protect(document().contextDocument()), type.attributeType, value, type.sink);
 
         if (compliantValue.hasException())
@@ -2745,12 +2790,13 @@ void Element::setElementAttribute(const QualifiedName& attributeName, Element* e
         return;
     }
 
+    AtomString oldValue = getAttribute(attributeName);
     setAttribute(attributeName, emptyAtom());
 
     explicitlySetAttrElementsMap().set(attributeName, Vector<WeakPtr<Element, WeakPtrImplWithEventTargetData>> { element });
-    
+
     if (CheckedPtr cache = document().existingAXObjectCache())
-        cache->updateRelations(*this, attributeName);
+        cache->handleReflectedElementAttributeChange(*this, attributeName, oldValue);
 }
 
 std::optional<Vector<Ref<Element>>> Element::elementsArrayForAttributeInternal(const QualifiedName& attributeName) const
@@ -2828,17 +2874,14 @@ void Element::setElementsArrayAttribute(const QualifiedName& attributeName, std:
         return;
     }
 
+    AtomString oldValue = getAttribute(attributeName);
     setAttribute(attributeName, emptyAtom());
 
     auto newElements = copyToVectorOf<WeakPtr<Element, WeakPtrImplWithEventTargetData>>(*elements);
     explicitlySetAttrElementsMap().set(attributeName, WTF::move(newElements));
 
-    if (CheckedPtr cache = document().existingAXObjectCache()) {
-        for (auto element : elements.value()) {
-            // FIXME: Should this pass `element` instead of `*this`?
-            cache->updateRelations(*this, attributeName);
-        }
-    }
+    if (CheckedPtr cache = document().existingAXObjectCache())
+        cache->handleReflectedElementAttributeChange(*this, attributeName, oldValue);
 }
 
 void Element::classAttributeChanged(const AtomString& newClassString, AttributeModificationReason reason)
@@ -3125,6 +3168,11 @@ void Element::didMoveToNewDocument(Document& oldDocument, Document& newDocument)
             notifyAttributeChanged(idAttr, nullAtom(), getIdAttribute());
         if (hasClass())
             notifyAttributeChanged(classAttr, nullAtom(), getAttribute(classAttr));
+    }
+
+    if (isUserActionElement()) [[unlikely]] {
+        oldDocument.userActionElements().clearAllForElement(*this);
+        setUserActionElement(false);
     }
 
     if (isDefinedCustomElement()) [[unlikely]]
@@ -3513,6 +3561,7 @@ void Element::removingSteps(RemovalType removalType, ContainerNode& oldParentOfR
     Styleable::fromElement(*this).elementWasRemoved();
 
     document().userActionElements().clearAllForElement(*this);
+    setUserActionElement(false);
 
     if (usesEffectiveTextDirection()) [[unlikely]] {
         if (!hasValidTextDirectionState()) {
@@ -3522,9 +3571,9 @@ void Element::removingSteps(RemovalType removalType, ContainerNode& oldParentOfR
     }
 }
 
-void Element::movingSteps(MovingType movingType, ContainerNode& oldParent)
+void Element::movingSteps(MovingType movingType, ContainerNode& oldParent, Node& subtreeRoot)
 {
-    ContainerNode::movingSteps(movingType, oldParent);
+    ContainerNode::movingSteps(movingType, oldParent, subtreeRoot);
 
     RefPtr htmlDocument = dynamicDowncast<HTMLDocument>(document());
     if (movingType.didRemoveFromOldTreeScope) {
@@ -4075,7 +4124,7 @@ String Element::debugDescription() const
 const Vector<Ref<Attr>>& Element::attrNodeList()
 {
     ASSERT(hasSyntheticAttrChildNodes());
-    return *attrNodeListForElement(*this);
+    return attrNodeListForElement(*this)->nodes;
 }
 
 void Element::attachAttributeNodeIfNeeded(Attr& attrNode)
@@ -4087,7 +4136,7 @@ void Element::attachAttributeNodeIfNeeded(Attr& attrNode)
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
     attrNode.attachToElement(*this);
-    ensureAttrNodeListForElement(*this).append(attrNode);
+    ensureAttrNodeListForElement(*this).nodes.append(attrNode);
 }
 
 ExceptionOr<RefPtr<Attr>> Element::setAttributeNode(Attr& attrNode)
@@ -4098,7 +4147,7 @@ ExceptionOr<RefPtr<Attr>> Element::setAttributeNode(Attr& attrNode)
 
     if (protect(document().contextDocument())->requiresTrustedTypes()) {
         auto& name = attrNode.qualifiedName();
-        auto type = trustedTypeForAttribute(nodeName(), name.localName().convertToASCIILowercase(), this->namespaceURI(), name.namespaceURI());
+        auto type = trustedTypeForAttribute(nodeName(), name.localName(), this->namespaceURI(), name.namespaceURI());
         auto compliantValue = trustedTypesCompliantAttributeValue(protect(document().contextDocument()), type.attributeType, attrNodeValue, type.sink);
 
         if (compliantValue.hasException())
@@ -4132,7 +4181,7 @@ ExceptionOr<RefPtr<Attr>> Element::setAttributeNode(Attr& attrNode)
         if (oldAttrNode)
             detachAttrNodeFromElementWithValue(oldAttrNode.get(), attribute.value());
         else
-            oldAttrNode = Attr::create(protect(document()), attrNode.qualifiedName(), attribute.value());
+            oldAttrNode = createDetachedAttr(*this, existingAttributeIndex, attrNode.qualifiedName(), attribute.value());
 
         attachAttributeNodeIfNeeded(attrNode);
 
@@ -4188,7 +4237,7 @@ ExceptionOr<RefPtr<Attr>> Element::setAttributeNodeNS(Attr& attrNode)
             if (oldAttrNode)
                 detachAttrNodeFromElementWithValue(oldAttrNode.get(), elementData->attributeAt(index).value());
             else
-                oldAttrNode = Attr::create(protect(document()), attrNode.qualifiedName(), elementData->attributeAt(index).value());
+                oldAttrNode = createDetachedAttr(*this, index, attrNode.qualifiedName(), elementData->attributeAt(index).value());
         }
     }
 
@@ -4263,6 +4312,11 @@ void Element::removeAttributeInternal(unsigned index, InSynchronizationOfLazyAtt
 
     if (RefPtr attrNode = attrIfExists(name))
         detachAttrNodeFromElementWithValue(attrNode.get(), elementData->attributeAt(index).value());
+
+    if (auto* attrNodeList = attrNodeListForElement(*this); attrNodeList && index < attrNodeList->attributeCountInElementRealm) {
+        --attrNodeList->attributeCountInElementRealm;
+        removeAttrNodeListForElementIfEmpty(*this, *attrNodeList);
+    }
 
     if (inSynchronizationOfLazyAttribute == InSynchronizationOfLazyAttribute::Yes) {
         elementData->removeAttributeAt(index);
@@ -4977,6 +5031,13 @@ const Style::ComputedStyle* Element::existingComputedStyle() const
     return renderOrDisplayContentsStyle();
 }
 
+const Style::ComputedStyle* Element::renderOrDisplayContentsOrNoneStyle() const
+{
+    if (auto* style = renderStyle())
+        return style;
+    return hasRareData() ? elementRareData()->displayContentsOrNoneStyle() : nullptr;
+}
+
 const Style::ComputedStyle* Element::renderOrDisplayContentsStyle() const
 {
     return renderOrDisplayContentsStyle({ });
@@ -5063,7 +5124,7 @@ const Style::ComputedStyle* Element::resolveComputedStyle(ResolveComputedStyleMo
     SUPPRESS_UNCHECKED_LOCAL auto* computedStyle = ancestorWithValidStyle ? ancestorWithValidStyle->existingComputedStyle() : nullptr;
 
     // On iOS request delegates called during styleForElement may result in re-entering WebKit and killing the style resolver.
-    Style::PostResolutionCallbackDisabler disabler(document, Style::PostResolutionCallbackDisabler::DrainCallbacks::No);
+    Style::PostResolutionCallbackDisabler disabler(document);
 
     // Resolve and cache styles starting from the most distant ancestor.
     // FIXME: This is not as efficient as it could be. For example if an ancestor has a non-inherited style change but
@@ -5105,7 +5166,7 @@ const Style::ComputedStyle& Element::resolvePseudoElementStyle(const Style::Pseu
     ASSERT(!parentStyle->pseudoElementStyle(pseudoElementIdentifier));
 
     Ref document = this->document();
-    Style::PostResolutionCallbackDisabler disabler(document, Style::PostResolutionCallbackDisabler::DrainCallbacks::No);
+    Style::PostResolutionCallbackDisabler disabler(document);
 
     auto style = document->styleForElementIgnoringPendingStylesheets(*this, parentStyle.get(), pseudoElementIdentifier);
     if (!style) {
@@ -5228,7 +5289,7 @@ void Element::normalizeAttributes()
     // Copy the Attr Vector because Node::normalize() can fire synchronous JS
     // events (e.g. DOMSubtreeModified) and a JS listener could add / remove
     // attributes while we are iterating.
-    auto copyOfAttrNodeList = *attrNodeList;
+    auto copyOfAttrNodeList = attrNodeList->nodes;
     for (auto& attrNode : copyOfAttrNodeList)
         attrNode->normalize();
 }
@@ -5443,8 +5504,9 @@ void Element::webkitRequestFullscreen()
 }
 
 // FIXME: Only KeyboardLock option is currently considered.
-void Element::requestFullscreen(FullscreenOptions&& options, RefPtr<DeferredPromise>&& promise)
+void Element::requestFullscreen(FullscreenOptions&& options, RefPtr<DeferredPromise>&& promiseMoveIn)
 {
+    RefPtr promise = WTF::move(promiseMoveIn);
 #if PLATFORM(IOS_FAMILY)
     bool optionsEnabled = document().settings().fullScreenKeyboardLock() && PAL::currentUserInterfaceIdiomIsDesktop();
 #else
@@ -5484,12 +5546,19 @@ void Element::requestFullscreen(FullscreenOptions&& options, RefPtr<DeferredProm
         }
     }
 
-    protect(protect(document())->fullscreen())->requestFullscreen(*this, DocumentFullscreen::FullscreenCheckType::EnforceIFrameAllowFullscreenRequirement, [promise = WTF::move(promise)](auto result) {
-        if (!promise)
+    protect(protect(document())->fullscreen())->requestFullscreen(*this, DocumentFullscreen::FullscreenCheckType::EnforceIFrameAllowFullscreenRequirement, [weakDocument = WeakPtr { document() }, promise = WTF::move(promise)](auto result) {
+        if (result.hasException()) {
+            // A rejected request never starts a session, so its keyboard lock mode must not outlive it.
+            if (RefPtr document = weakDocument.get())
+                protect(document->fullscreen())->setKeyboardLockMode(FullscreenOptions::KeyboardLock::None);
+
+            if (promise)
+                promise->reject(result.releaseException());
             return;
-        if (result.hasException())
-            return promise->reject(result.releaseException());
-        return promise->resolve();
+        }
+
+        if (promise)
+            promise->resolve();
     });
 }
 
@@ -5527,8 +5596,9 @@ bool Element::hasPointerCapture(int32_t pointerId)
 
 #if ENABLE(POINTER_LOCK)
 
-void Element::requestPointerLock(PointerLockOptions&& options, Ref<DeferredPromise>&& promise)
+void Element::requestPointerLock(PointerLockOptions&& options, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     RefPtr page = document().page();
     if (!page) {
         promise->resolve();
@@ -5716,6 +5786,23 @@ void Element::setHasPropertiesOverridenAfterAnimation(const std::optional<Style:
     }
     if (value)
         ensureAnimationRareData(pseudoElementIdentifier).setHasPropertiesOverridenAfterAnimation(true);
+}
+
+bool Element::hasDisplayAffectedByAnimations(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier) const
+{
+    if (auto* animationData = animationRareData(pseudoElementIdentifier))
+        return animationData->hasDisplayAffectedByAnimations();
+    return false;
+}
+
+void Element::setHasDisplayAffectedByAnimations(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, bool value)
+{
+    if (auto* animationData = animationRareData(pseudoElementIdentifier)) {
+        animationData->setHasDisplayAffectedByAnimations(value);
+        return;
+    }
+    if (value)
+        ensureAnimationRareData(pseudoElementIdentifier).setHasDisplayAffectedByAnimations(true);
 }
 
 void Element::cssAnimationsDidUpdate(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier)
@@ -6162,20 +6249,39 @@ void Element::setSavedLayerScrollPositionSlow(const ScrollPosition& position)
 RefPtr<Attr> Element::attrIfExists(const QualifiedName& name)
 {
     if (auto* attrNodeList = attrNodeListForElement(*this))
-        return findAttrNodeInList(*attrNodeList, name);
+        return findAttrNodeInList(attrNodeList->nodes, name);
     return nullptr;
 }
 
 Ref<Attr> Element::ensureAttr(const QualifiedName& name)
 {
     auto& attrNodeList = ensureAttrNodeListForElement(*this);
-    if (auto* attrNode = findAttrNodeInList(attrNodeList, name))
+    if (auto* attrNode = findAttrNodeInList(attrNodeList.nodes, name))
         return *attrNode;
 
     Ref attrNode = Attr::create(*this, name);
     attrNode->setTreeScopeRecursively(protect(treeScope()));
-    attrNodeList.append(attrNode);
+    attrNodeList.nodes.append(attrNode);
+    if (attrNodeList.attributeCountInElementRealm && elementData()->findAttributeIndexByName(name) < attrNodeList.attributeCountInElementRealm)
+        createAttrWrapperInElementRealmSlowCase(attrNode, *this);
     return attrNode;
+}
+
+void Element::willMoveToAnotherRealm()
+{
+    if (!hasAttributes())
+        return;
+
+    unsigned attributeCount = this->attributeCount();
+    if (isNodeInDocumentRealm(*this, document())) {
+        ensureAttrNodeListForElement(*this).attributeCountInElementRealm = attributeCount;
+        return;
+    }
+
+    // Attributes from this index on were created in this document's realm. Moving the tree wraps their Attr nodes in it.
+    auto* attrNodeList = attrNodeListForElement(*this);
+    for (unsigned index = attrNodeList ? attrNodeList->attributeCountInElementRealm : 0; index < attributeCount; ++index)
+        ensureAttr(attributeAt(index).name());
 }
 
 void Element::detachAttrNodeFromElementWithValue(Attr* attrNode, const AtomString& value)
@@ -6184,12 +6290,11 @@ void Element::detachAttrNodeFromElementWithValue(Attr* attrNode, const AtomStrin
     attrNode->detachFromElementWithValue(value);
 
     auto& attrNodeList = *attrNodeListForElement(*this);
-    bool found = attrNodeList.removeFirstMatching([attrNode](auto& attribute) {
+    bool found = attrNodeList.nodes.removeFirstMatching([attrNode](auto& attribute) {
         return attribute->qualifiedName() == attrNode->qualifiedName();
     });
     ASSERT_UNUSED(found, found);
-    if (attrNodeList.isEmpty())
-        removeAttrNodeListForElement(*this);
+    removeAttrNodeListForElementIfEmpty(*this, attrNodeList);
 }
 
 void Element::detachAllAttrNodesFromElement()
@@ -6198,7 +6303,7 @@ void Element::detachAllAttrNodesFromElement()
     ASSERT(attrNodeList);
 
     for (auto& attribute : attributes()) {
-        if (RefPtr<Attr> attrNode = findAttrNodeInList(*attrNodeList, attribute.name()))
+        if (RefPtr attrNode = findAttrNodeInList(attrNodeList->nodes, attribute.name()))
             attrNode->detachFromElementWithValue(attribute.value());
     }
 
@@ -6210,21 +6315,14 @@ void Element::resetComputedStyle()
     if (!hasRareData() || !elementRareData()->computedStyle())
         return;
 
-    auto reset = [](Element& element) {
-        // FIXME: This fires whenever computed style is cleared, even if the new
-        // style ends up identical, so observers may do redundant work.
-        if (element.hasCustomStyleResolveCallbacks() && !element.renderer())
-            element.willResetComputedStyle();
-        element.elementRareData()->setComputedStyle(nullptr);
-    };
-    reset(*this);
+    elementRareData()->setComputedStyle(nullptr);
     for (Ref descendant : composedTreeDescendants(*this)) {
         RefPtr child = dynamicDowncast<Element>(descendant.get());
         if (!child)
             continue;
         if (!child->hasRareData() || !child->elementRareData()->computedStyle() || child->hasDisplayContents() || child->hasDisplayNone())
             continue;
-        reset(*child);
+        child->elementRareData()->setComputedStyle(nullptr);
     }
 }
 
@@ -6235,33 +6333,11 @@ void Element::resetStyleRelations()
     elementRareData()->setChildIndex(0);
 }
 
-void Element::resetChildStyleRelations()
+void Element::resetStyleResolutionFlags()
 {
-    clearStyleFlags({
-        NodeStyleFlag::ChildrenAffectedByFirstChildRules,
-        NodeStyleFlag::ChildrenAffectedByLastChildRules,
-        NodeStyleFlag::ChildrenAffectedByForwardPositionalRules,
-        NodeStyleFlag::ChildrenAffectedByBackwardPositionalRules
-    });
-}
-
-void Element::resetAllDescendantStyleRelations()
-{
-    resetChildStyleRelations();
-
-    clearStyleFlags({
-        NodeStyleFlag::DescendantsAffectedByForwardPositionalRules,
-        NodeStyleFlag::DescendantsAffectedByBackwardPositionalRules
-    });
-}
-
-void Element::resetHasSiblingFlags()
-{
-    clearStyleFlags({
-        NodeStyleFlag::AffectedByHasWithBackwardSiblingRelationship,
-        NodeStyleFlag::AffectedByHasWithForwardSiblingRelationship,
-        NodeStyleFlag::AffectedByHasWithAdjacentSiblingRelationship,
-    });
+    clearStateFlag(StateFlag::StyleUsesViewportUnits);
+    clearStateFlag(StateFlag::StyleHasExplicitlyInheritedProperties);
+    clearStateFlag(StateFlag::StyleDisallowsFastPathInheritance);
 }
 
 void Element::clearHoverAndActiveStatusBeforeDetachingRenderer()
@@ -6286,9 +6362,11 @@ void Element::didRecalcStyle(OptionSet<Style::Change>)
     ASSERT(hasCustomStyleResolveCallbacks());
 }
 
-void Element::willResetComputedStyle()
+void Element::invalidateRendererState()
 {
-    ASSERT(hasCustomStyleResolveCallbacks());
+    if (!renderer())
+        return;
+    protect(document())->updateRendererState(*this);
 }
 
 void Element::willAttachRenderers()
@@ -6404,7 +6482,7 @@ String Element::resolveURLStringIfNeeded(const String& urlString, ResolveURLs re
         return urlString;
 
     static MainThreadNeverDestroyed<const AtomString> maskedURLStringForBindings(document().maskedURLStringForBindings());
-    URL completeURL = base.isNull() ? protect(document())->encodingParseURL(urlString) : URL(base, urlString);
+    URL completeURL = base.isNull() ? protect(document())->encodingParseURL(urlString) : URL(base, urlString.impl());
 
     switch (resolveURLs) {
     case ResolveURLs::Yes:
@@ -6972,16 +7050,13 @@ const AtomString& Element::ariaAtomic() const
     const AtomString& value = getAttribute(aria_atomicAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -6995,10 +7070,9 @@ const AtomString& Element::ariaAutoComplete() const
         static MainThreadNeverDestroyed<const AtomString> inlineValue("inline"_s);
         static MainThreadNeverDestroyed<const AtomString> listValue("list"_s);
         static MainThreadNeverDestroyed<const AtomString> bothValue("both"_s);
-        static MainThreadNeverDestroyed<const AtomString> noneValue("none"_s);
 
         if (value.isNull())
-            return noneValue.get();
+            return noneAtom();
         if (equalLettersIgnoringASCIICase(value, "inline"_s))
             return inlineValue.get();
         if (equalLettersIgnoringASCIICase(value, "list"_s))
@@ -7006,8 +7080,8 @@ const AtomString& Element::ariaAutoComplete() const
         if (equalLettersIgnoringASCIICase(value, "both"_s))
             return bothValue.get();
         if (equalLettersIgnoringASCIICase(value, "none"_s))
-            return noneValue.get();
-        return noneValue.get();
+            return noneAtom();
+        return noneAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7018,16 +7092,13 @@ const AtomString& Element::ariaBusy() const
     const AtomString& value = getAttribute(aria_busyAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7038,18 +7109,14 @@ const AtomString& Element::ariaChecked() const
     const AtomString& value = getAttribute(aria_checkedAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-        static MainThreadNeverDestroyed<const AtomString> mixedValue("mixed"_s);
-
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "mixed"_s))
-            return mixedValue.get();
+            return mixedAtom();
         return nullAtom();
     }
 
@@ -7064,13 +7131,9 @@ const AtomString& Element::ariaCurrent() const
         static MainThreadNeverDestroyed<const AtomString> pageValue("page"_s);
         static MainThreadNeverDestroyed<const AtomString> stepValue("step"_s);
         static MainThreadNeverDestroyed<const AtomString> locationValue("location"_s);
-        static MainThreadNeverDestroyed<const AtomString> dateValue("date"_s);
-        static MainThreadNeverDestroyed<const AtomString> timeValue("time"_s);
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
 
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "page"_s))
             return pageValue.get();
         if (equalLettersIgnoringASCIICase(value, "step"_s))
@@ -7078,14 +7141,14 @@ const AtomString& Element::ariaCurrent() const
         if (equalLettersIgnoringASCIICase(value, "location"_s))
             return locationValue.get();
         if (equalLettersIgnoringASCIICase(value, "date"_s))
-            return dateValue.get();
+            return dateAtom();
         if (equalLettersIgnoringASCIICase(value, "time"_s))
-            return timeValue.get();
+            return timeAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s) || value.isEmpty())
-            return falseValue.get();
-        return trueValue.get();
+            return falseAtom();
+        return trueAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7096,16 +7159,13 @@ const AtomString& Element::ariaDisabled() const
     const AtomString& value = getAttribute(aria_disabledAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7116,15 +7176,12 @@ const AtomString& Element::ariaExpanded() const
     const AtomString& value = getAttribute(aria_expandedAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
+            return falseAtom();
         return nullAtom();
     }
 
@@ -7136,8 +7193,6 @@ const AtomString& Element::ariaHasPopup() const
     const AtomString& value = getAttribute(aria_haspopupAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
         static MainThreadNeverDestroyed<const AtomString> menuValue("menu"_s);
         static MainThreadNeverDestroyed<const AtomString> dialogValue("dialog"_s);
         static MainThreadNeverDestroyed<const AtomString> listboxValue("listbox"_s);
@@ -7147,9 +7202,9 @@ const AtomString& Element::ariaHasPopup() const
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "menu"_s))
             return menuValue.get();
         if (equalLettersIgnoringASCIICase(value, "dialog"_s))
@@ -7160,7 +7215,7 @@ const AtomString& Element::ariaHasPopup() const
             return treeValue.get();
         if (equalLettersIgnoringASCIICase(value, "grid"_s))
             return gridValue.get();
-        return falseValue.get();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7171,16 +7226,13 @@ const AtomString& Element::ariaHidden() const
     const AtomString& value = getAttribute(aria_hiddenAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7193,20 +7245,18 @@ const AtomString& Element::ariaInvalid() const
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
         static MainThreadNeverDestroyed<const AtomString> grammarValue("grammar"_s);
         static MainThreadNeverDestroyed<const AtomString> spellingValue("spelling"_s);
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
 
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "grammar"_s))
             return grammarValue.get();
         if (equalLettersIgnoringASCIICase(value, "spelling"_s))
             return spellingValue.get();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s) || value.isEmpty())
-            return falseValue.get();
-        return trueValue.get();
+            return falseAtom();
+        return trueAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7219,17 +7269,16 @@ const AtomString& Element::ariaLive() const
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
         static MainThreadNeverDestroyed<const AtomString> politeValue("polite"_s);
         static MainThreadNeverDestroyed<const AtomString> assertiveValue("assertive"_s);
-        static MainThreadNeverDestroyed<const AtomString> offValue("off"_s);
 
         if (value.isNull())
-            return offValue.get();
+            return offAtom();
         if (equalLettersIgnoringASCIICase(value, "polite"_s))
             return politeValue.get();
         if (equalLettersIgnoringASCIICase(value, "assertive"_s))
             return assertiveValue.get();
         if (equalLettersIgnoringASCIICase(value, "off"_s))
-            return offValue.get();
-        return offValue.get();
+            return offAtom();
+        return offAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7240,16 +7289,13 @@ const AtomString& Element::ariaModal() const
     const AtomString& value = getAttribute(aria_modalAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7260,16 +7306,13 @@ const AtomString& Element::ariaMultiLine() const
     const AtomString& value = getAttribute(aria_multilineAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7280,16 +7323,13 @@ const AtomString& Element::ariaMultiSelectable() const
     const AtomString& value = getAttribute(aria_multiselectableAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7320,18 +7360,14 @@ const AtomString& Element::ariaPressed() const
     const AtomString& value = getAttribute(aria_pressedAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-        static MainThreadNeverDestroyed<const AtomString> mixedValue("mixed"_s);
-
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "mixed"_s))
-            return mixedValue.get();
+            return mixedAtom();
         return nullAtom();
     }
 
@@ -7343,16 +7379,13 @@ const AtomString& Element::ariaReadOnly() const
     const AtomString& value = getAttribute(aria_readonlyAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7363,16 +7396,13 @@ const AtomString& Element::ariaRequired() const
     const AtomString& value = getAttribute(aria_requiredAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
-            return falseValue.get();
+            return falseAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
-        return falseValue.get();
+            return falseAtom();
+        return falseAtom();
     }
 
     return value.isNull() ? nullAtom() : value;
@@ -7383,15 +7413,12 @@ const AtomString& Element::ariaSelected() const
     const AtomString& value = getAttribute(aria_selectedAttr);
 
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
-        static MainThreadNeverDestroyed<const AtomString> trueValue("true"_s);
-        static MainThreadNeverDestroyed<const AtomString> falseValue("false"_s);
-
         if (value.isNull())
             return nullAtom();
         if (equalLettersIgnoringASCIICase(value, "true"_s))
-            return trueValue.get();
+            return trueAtom();
         if (equalLettersIgnoringASCIICase(value, "false"_s))
-            return falseValue.get();
+            return falseAtom();
         return nullAtom();
     }
 
@@ -7405,20 +7432,18 @@ const AtomString& Element::ariaSort() const
     if (document().settings().enumeratedARIAAttributeReflectionEnabled()) {
         static MainThreadNeverDestroyed<const AtomString> ascendingValue("ascending"_s);
         static MainThreadNeverDestroyed<const AtomString> descendingValue("descending"_s);
-        static MainThreadNeverDestroyed<const AtomString> otherValue("other"_s);
-        static MainThreadNeverDestroyed<const AtomString> noneValue("none"_s);
 
         if (value.isNull())
-            return noneValue.get();
+            return noneAtom();
         if (equalLettersIgnoringASCIICase(value, "ascending"_s))
             return ascendingValue.get();
         if (equalLettersIgnoringASCIICase(value, "descending"_s))
             return descendingValue.get();
         if (equalLettersIgnoringASCIICase(value, "other"_s))
-            return otherValue.get();
+            return otherAtom();
         if (equalLettersIgnoringASCIICase(value, "none"_s))
-            return noneValue.get();
-        return noneValue.get();
+            return noneAtom();
+        return noneAtom();
     }
 
     return value.isNull() ? nullAtom() : value;

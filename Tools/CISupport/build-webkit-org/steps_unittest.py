@@ -711,6 +711,116 @@ class TestShowIdentifier(BuildStepMixinAdditions, unittest.TestCase):
         self.expect_outcome(result=FAILURE, state_string='Failed to find identifier')
         return self.run_step()
 
+    @defer.inlineCallbacks
+    def test_branch_identifier(self):
+        self.setup_step(ShowIdentifier())
+        self.setProperty('got_revision', 'd3f2b739b65eda1eeb651991a3554dfaeebdfe0b')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=600,
+                        log_environ=False,
+                        command=['python3', 'Tools/Scripts/git-webkit', 'find', 'd3f2b739b65eda1eeb651991a3554dfaeebdfe0b'])
+            .log('stdio', stdout='Identifier: 305877.1210@webkitglib/2.52\r\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Identifier: 305877.1210@webkitglib/2.52')
+        rc = yield self.run_step()
+        self.expect_property('archive_revision', '305877.1210@webkitglib/2.52')
+        defer.returnValue(rc)
+
+    @defer.inlineCallbacks
+    def test_invalid_identifier(self):
+        self.setup_step(ShowIdentifier())
+        self.setProperty('got_revision', 'd3f2b739b65eda1eeb651991a3554dfaeebdfe0b')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=600,
+                        log_environ=False,
+                        command=['python3', 'Tools/Scripts/git-webkit', 'find', 'd3f2b739b65eda1eeb651991a3554dfaeebdfe0b'])
+            .log('stdio', stdout='Identifier: v (29012)/rce\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='Invalid identifier')
+        rc = yield self.run_step()
+        self.expect_property('archive_revision', 'd3f2b739b65eda1eeb651991a3554dfaeebdfe0b')
+        defer.returnValue(rc)
+
+    def test_invalid_identifier_and_revision(self):
+        self.setup_step(ShowIdentifier())
+        self.setProperty('got_revision', '../../passwords.json')
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        timeout=600,
+                        log_environ=False,
+                        command=['python3', 'Tools/Scripts/git-webkit', 'find', '../../passwords.json'])
+            .log('stdio', stdout='Identifier: 1@main/../..\n')
+            .exit(0),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Failed to find identifier')
+        return self.run_step()
+
+
+class TestArchiveRevisionValidation(unittest.TestCase):
+    def test_valid(self):
+        for revision in ('233939@main', '305877.1210@webkitglib/2.52', '290000.12@safari-7621-branch', 'd3f2b739b65eda1eeb651991a3554dfaeebdfe0b', 'd3f2b73'):
+            self.assertTrue(is_valid_revision(revision), revision)
+
+    def test_invalid(self):
+        for revision in (None, '', 'v', 'v (29012)/rce', '1@main/../..', '1@..', '1@./main', '1@main/', '1@/main', '1@main//x', '../escaped', '1@main\n', 'D3F2B739'):
+            self.assertFalse(is_valid_revision(revision), repr(revision))
+
+
+class TestIsInsideResultsRoot(unittest.TestCase):
+    def setUp(self):
+        self._temp_directory = tempfile.mkdtemp()
+        os.chdir(self._temp_directory)
+        os.makedirs(os.path.join(RESULTS_ROOT, 'builder', 'v (1)'))
+        os.makedirs('outside')
+        os.symlink(os.path.abspath('outside'), os.path.join(RESULTS_ROOT, 'builder', 'v (1)', 'rce (2)'))
+        os.symlink(os.path.abspath(os.path.join(RESULTS_ROOT, 'builder')), os.path.join(RESULTS_ROOT, 'builder', 'v (1)', 'inside (3)'))
+
+    def tearDown(self):
+        os.chdir(tempfile.gettempdir())
+        shutil.rmtree(self._temp_directory)
+
+    def test_inside(self):
+        self.assertTrue(is_inside_results_root(f'{RESULTS_ROOT}/builder/v (1)'))
+        self.assertTrue(is_inside_results_root(f'{RESULTS_ROOT}/builder/233939@main (5)'))
+        self.assertTrue(is_inside_results_root(f'{RESULTS_ROOT}/builder/305877.1210@webkitglib/2.52 (160)'))
+
+    def test_outside(self):
+        self.assertFalse(is_inside_results_root(''))
+        self.assertFalse(is_inside_results_root(RESULTS_ROOT))
+        self.assertFalse(is_inside_results_root(f'{RESULTS_ROOT}/../passwords.json'))
+        self.assertFalse(is_inside_results_root(f'{RESULTS_ROOT}/builder/v (1)/rce (2)'))
+        self.assertFalse(is_inside_results_root(f'{RESULTS_ROOT}/builder/v (1)/rce (2)/file'))
+
+    def test_symlink_inside(self):
+        # The final component being a symlink is always refused, since chmod and unzip -d would follow it.
+        self.assertFalse(is_inside_results_root(f'{RESULTS_ROOT}/builder/v (1)/inside (3)'))
+        self.assertTrue(is_inside_results_root(f'{RESULTS_ROOT}/builder/v (1)/inside (3)/x (4)'))
+
+
+class TestExtractTestResults(BuildStepMixinAdditions, unittest.TestCase):
+    def setUp(self):
+        self.longMessage = True
+        return self.setup_test_build_step()
+
+    def tearDown(self):
+        return self.tear_down_test_build_step()
+
+    def test_refuses_symlinked_directory(self):
+        os.makedirs(os.path.join(RESULTS_ROOT, 'builder', 'v (1)'))
+        os.makedirs('outside')
+        os.symlink(os.path.abspath('outside'), os.path.join(RESULTS_ROOT, 'builder', 'v (1)', 'rce (2)'))
+
+        self.setup_step(ExtractTestResults())
+        self.setProperty('buildername', 'builder')
+        self.setProperty('buildnumber', '2')
+        self.setProperty('archive_revision', 'v (1)/rce')
+        self.expect_outcome(result=FAILURE, state_string='Extracted test results (failure)')
+        return self.run_step()
+
 
 class TestRunWebKitPerlTests(BuildStepMixinAdditions, unittest.TestCase):
     def setUp(self):
@@ -998,7 +1108,28 @@ class TestRunWebKitTests(BuildStepMixinAdditions, unittest.TestCase):
                               imported/blink/storage/indexeddb/blob-valid-before-commit.html [ Timeout Pass ]
                               storage/indexeddb/modern/deleteindex-2.html [ Timeout Pass ]'''),
         )
-        self.expect_outcome(result=WARNINGS, state_string='2 flakes')
+        self.expect_outcome(result=WARNINGS, state_string='Layout Tests: 2 flakes')
+        return self.run_step()
+
+    def test_single_flake_and_new_pass(self):
+        self.configureStep()
+        self.setProperty('fullPlatform', 'ios-simulator')
+        self.setProperty('configuration', 'release')
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=10800,
+                log_environ=False,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c',
+                         f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --builder-name iOS-14-Simulator-WK2-Tests-EWS --build-number 101 --buildbot-worker ews100 --buildbot-master {CURRENT_HOSTNAME} --exit-after-n-crashes-or-timeouts 50 --exit-after-n-failures 500 --release --report {RESULTS_WEBKIT_URL} --results-directory layout-test-results --debug-rwt-logging 2>&1 | python3 Tools/Scripts/filter-test-logs layout'],
+                env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
+            ).exit(0)
+            .log('stdio', stdout='''Unexpected flakiness: timeouts (1)
+                              storage/indexeddb/modern/deleteindex-2.html [ Timeout Pass ]
+Expected to fail, but passed: (1)
+  fast/dom/foo.html'''),
+        )
+        self.expect_outcome(result=WARNINGS, state_string='Layout Tests: 1 flake 1 new pass')
         return self.run_step()
 
     def test_failure(self):
@@ -1053,7 +1184,7 @@ Regressions: Unexpected image and text failures (1)
 Failed to upload test results to https://results.webkit.org (1 failed), exiting with status -1.
 '''),
         )
-        self.expect_outcome(result=FAILURE, state_string='1 flakes 2 failures results upload failed')
+        self.expect_outcome(result=FAILURE, state_string='Layout Tests: 1 flake 2 failures results upload failed')
         return self.run_step()
 
     def test_passing_with_failed_results_upload(self):
@@ -1079,7 +1210,7 @@ Failed to upload test results to https://results.webkit.org (1 failed), exiting 
 Failed to upload test results to https://results.webkit.org (1 failed), exiting with status -1.
 '''),
         )
-        self.expect_outcome(result=FAILURE, state_string='results upload failed')
+        self.expect_outcome(result=FAILURE, state_string='Layout Tests: results upload failed')
         return self.run_step()
 
     def test_unexpected_error(self):
@@ -1182,6 +1313,28 @@ Failed to upload test results to https://results.webkit.org (1 failed), exiting 
         self.expect_outcome(result=SUCCESS, state_string='layout-tests')
         return self.run_step()
 
+    def test_wpe_skia_gpu_parameters(self):
+        self.configureStep()
+        self.setProperty('fullPlatform', 'wpe')
+        self.setProperty('platform', 'wpe')
+        self.setProperty('configuration', 'release')
+        self.setProperty('buildername', 'WPE-Linux-64-bit-Release-Tests-Skia-GPU')
+        self.setProperty('buildnumber', '103')
+        self.setProperty('workername', 'wpe103')
+        self.setProperty('additionalArguments', ['--gl-rendering-backend=gpu', '--skia-rendering-backend=gpu'])
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=10800,
+                log_environ=False,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c',
+                         f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --builder-name WPE-Linux-64-bit-Release-Tests-Skia-GPU --build-number 103 --buildbot-worker wpe103 --buildbot-master {CURRENT_HOSTNAME} --exit-after-n-crashes-or-timeouts 50 --exit-after-n-failures 500 --release --wpe --report {RESULTS_WEBKIT_URL} --results-directory layout-test-results --debug-rwt-logging --enable-core-dumps-nolimit --gl-rendering-backend=gpu --skia-rendering-backend=gpu 2>&1 | python3 Tools/Scripts/filter-test-logs layout'],
+                env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
+            ).exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='layout-tests')
+        return self.run_step()
+
     def test_site_isolation_timeout(self):
         self.configureStep()
         self.setProperty('fullPlatform', 'mac-highsierra')
@@ -1251,6 +1404,25 @@ class TestRunDashboardTests(BuildStepMixinAdditions, unittest.TestCase):
             .exit(2),
         )
         self.expect_outcome(result=FAILURE, state_string='dashboard-tests (failure)')
+        return self.run_step()
+
+    def test_unexpected_failures(self):
+        self.configureStep()
+        self.setProperty('fullPlatform', 'gtk')
+        self.setProperty('configuration', 'release')
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                log_environ=False,
+                timeout=10800,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c',
+                         f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --builder-name Apple-Sequoia-Release-WK2-Tests --build-number 101 --buildbot-worker bot100 --buildbot-master {CURRENT_HOSTNAME} --exit-after-n-crashes-or-timeouts 50 --exit-after-n-failures 500 --release --no-http-servers --layout-tests-directory Tools/CISupport/build-webkit-org/public_html/dashboard/Scripts/tests --results-directory layout-test-results/dashboard-layout-test-results --debug-rwt-logging 2>&1 | python3 Tools/Scripts/filter-test-logs layout'],
+                env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
+            ).log('stdio', stdout='''Regressions: Unexpected text-only failures (1)
+  dashboard/foo.html [ Failure ]''')
+            .exit(1),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Dashboard Tests: 1 failure')
         return self.run_step()
 
 
@@ -1545,37 +1717,6 @@ class TestRunAPITests(BuildStepMixinAdditions, unittest.TestCase):
         generated_stderr_output = f'Failed: {expected_command}\nRan 91 tests of 123 with 89 successful (1 expected failures)'
         expected_state_string = '1 api test failed or timed out'
         return self.failureTest('mac', 'mac-highsierra', 'release', expected_command, generated_stderr_output, expected_state_string)
-
-
-class TestSetPermissions(BuildStepMixinAdditions, unittest.TestCase):
-    def setUp(self):
-        self.longMessage = True
-        return self.setup_test_build_step()
-
-    def tearDown(self):
-        return self.tear_down_test_build_step()
-
-    @expectedFailure
-    def test_success(self):
-        self.setup_step(SetPermissions())
-        self.setProperty('result_directory', 'public_html/results/Apple-Sonoma-Release-WK2-Tests/r277034 (2346)')
-        self.expectLocalCommands(
-            ExpectMasterShellCommand(command=['chmod', 'a+rx', 'public_html/results/Apple-Sonoma-Release-WK2-Tests/r277034 (2346)'])
-            .exit(0),
-        )
-        self.expect_outcome(result=SUCCESS, state_string='Ran')
-        return self.run_step()
-
-    @expectedFailure
-    def test_failure(self):
-        self.setup_step(SetPermissions())
-        self.setProperty('result_directory', 'testdir')
-        self.expectLocalCommands(
-            ExpectMasterShellCommand(command=['chmod', 'a+rx', 'testdir'])
-            .exit(1),
-        )
-        self.expect_outcome(result=FAILURE, state_string='failed (1) (failure)')
-        return self.run_step()
 
 
 class TestCleanUpGitIndexLock(BuildStepMixinAdditions, unittest.TestCase):
@@ -2232,7 +2373,7 @@ class TestRunWebDriverTests(BuildStepMixinAdditions, unittest.TestCase):
         self.setup_step(RunWebDriverTests())
         self.setProperty('buildername', 'GTK-Linux-64-bit-Release-WebDriver-Tests')
         self.setProperty('buildnumber', '101')
-        self.setProperty('workername', 'gtk-linux-bot-14')
+        self.setProperty('workername', 'igalia-bot109')
 
     def test_success(self):
         self.configureStep()
@@ -2243,7 +2384,7 @@ class TestRunWebDriverTests(BuildStepMixinAdditions, unittest.TestCase):
                 workdir='wkdir',
                 log_environ=False,
                 logfiles={'json': self.jsonFileName},
-                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webdriver-tests --verbose --json-output=webdriver_tests.json --release --buildbot-master {CURRENT_HOSTNAME} --builder-name GTK-Linux-64-bit-Release-WebDriver-Tests --build-number 101 --buildbot-worker gtk-linux-bot-14 --report {RESULTS_WEBKIT_URL} 2>&1 | python3 Tools/Scripts/filter-test-logs webdriver'],
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webdriver-tests --verbose --json-output=webdriver_tests.json --release --buildbot-master {CURRENT_HOSTNAME} --builder-name GTK-Linux-64-bit-Release-WebDriver-Tests --build-number 101 --buildbot-worker igalia-bot109 --report {RESULTS_WEBKIT_URL} 2>&1 | python3 Tools/Scripts/filter-test-logs webdriver'],
                 timeout=5400,
                 max_time=10800,
                 env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
@@ -2263,7 +2404,7 @@ class TestRunWebDriverTests(BuildStepMixinAdditions, unittest.TestCase):
                 workdir='wkdir',
                 log_environ=False,
                 logfiles={'json': self.jsonFileName},
-                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webdriver-tests --verbose --json-output=webdriver_tests.json --release --buildbot-master {CURRENT_HOSTNAME} --builder-name GTK-Linux-64-bit-Release-WebDriver-Tests --build-number 101 --buildbot-worker gtk-linux-bot-14 --report {RESULTS_WEBKIT_URL} 2>&1 | python3 Tools/Scripts/filter-test-logs webdriver'],
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webdriver-tests --verbose --json-output=webdriver_tests.json --release --buildbot-master {CURRENT_HOSTNAME} --builder-name GTK-Linux-64-bit-Release-WebDriver-Tests --build-number 101 --buildbot-worker igalia-bot109 --report {RESULTS_WEBKIT_URL} 2>&1 | python3 Tools/Scripts/filter-test-logs webdriver'],
                 timeout=5400,
                 max_time=10800,
                 env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
@@ -2291,7 +2432,7 @@ class TestRunWebDriverTests(BuildStepMixinAdditions, unittest.TestCase):
                 workdir='wkdir',
                 log_environ=False,
                 logfiles={'json': self.jsonFileName},
-                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webdriver-tests --verbose --json-output=webdriver_tests.json --release --buildbot-master {CURRENT_HOSTNAME} --builder-name GTK-Linux-64-bit-Release-WebDriver-Tests --build-number 101 --buildbot-worker gtk-linux-bot-14 --report {RESULTS_WEBKIT_URL} 2>&1 | python3 Tools/Scripts/filter-test-logs webdriver'],
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webdriver-tests --verbose --json-output=webdriver_tests.json --release --buildbot-master {CURRENT_HOSTNAME} --builder-name GTK-Linux-64-bit-Release-WebDriver-Tests --build-number 101 --buildbot-worker igalia-bot109 --report {RESULTS_WEBKIT_URL} 2>&1 | python3 Tools/Scripts/filter-test-logs webdriver'],
                 timeout=5400,
                 max_time=10800,
                 env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
@@ -2306,7 +2447,7 @@ class TestRunWebDriverTests(BuildStepMixinAdditions, unittest.TestCase):
         def verify_no_build_summary(_):
             step = self.get_nth_step(0)
             summary = step.getResultSummary()
-            self.assertIn('build', summary)
+            self.assertEqual(summary.get('build'), 'WebDriver Tests: 554 failures')
 
         return d
 
@@ -2319,7 +2460,7 @@ class TestRunWebDriverTests(BuildStepMixinAdditions, unittest.TestCase):
                 workdir='wkdir',
                 log_environ=False,
                 logfiles={'json': self.jsonFileName},
-                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webdriver-tests --verbose --json-output=webdriver_tests.json --release --buildbot-master {CURRENT_HOSTNAME} --builder-name GTK-Linux-64-bit-Release-WebDriver-Tests --build-number 101 --buildbot-worker gtk-linux-bot-14 --report {RESULTS_WEBKIT_URL} 2>&1 | python3 Tools/Scripts/filter-test-logs webdriver'],
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webdriver-tests --verbose --json-output=webdriver_tests.json --release --buildbot-master {CURRENT_HOSTNAME} --builder-name GTK-Linux-64-bit-Release-WebDriver-Tests --build-number 101 --buildbot-worker igalia-bot109 --report {RESULTS_WEBKIT_URL} 2>&1 | python3 Tools/Scripts/filter-test-logs webdriver'],
                 timeout=5400,
                 max_time=10800,
                 env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
@@ -2347,7 +2488,7 @@ class TestRunWebDriverTests(BuildStepMixinAdditions, unittest.TestCase):
                 workdir='wkdir',
                 log_environ=False,
                 logfiles={'json': self.jsonFileName},
-                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webdriver-tests --verbose --json-output=webdriver_tests.json --release --buildbot-master {CURRENT_HOSTNAME} --builder-name GTK-Linux-64-bit-Release-WebDriver-Tests --build-number 101 --buildbot-worker gtk-linux-bot-14 --report {RESULTS_WEBKIT_URL} 2>&1 | python3 Tools/Scripts/filter-test-logs webdriver'],
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'python3 Tools/Scripts/run-webdriver-tests --verbose --json-output=webdriver_tests.json --release --buildbot-master {CURRENT_HOSTNAME} --builder-name GTK-Linux-64-bit-Release-WebDriver-Tests --build-number 101 --buildbot-worker igalia-bot109 --report {RESULTS_WEBKIT_URL} 2>&1 | python3 Tools/Scripts/filter-test-logs webdriver'],
                 timeout=5400,
                 max_time=10800,
                 env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
@@ -2377,7 +2518,7 @@ webkitpy.webdriver_tests.webdriver_test_runner: [INFO]   imported/w3c/webdriver/
         def verify_build_summary(_):
             step = self.get_nth_step(0)
             summary = step.getResultSummary()
-            self.assertIn('build', summary)
+            self.assertEqual(summary.get('build'), 'WebDriver Tests: 42 failures, 7 timeouts and 92 new passes')
 
         return d
 
@@ -2572,7 +2713,7 @@ exit 1''')
                         )
             .exit(255),
         )
-        self.expect_outcome(result=WARNINGS, state_string='Failed to upload WebKitBuild/minified-release.zip to S3 (attempt 1 of 3), retrying')
+        self.expect_outcome(result=WARNINGS, state_string='Failed to upload WebKitBuild/minified-release.zip (compile-webkit) to S3 (attempt 1 of 3), retrying')
         with current_hostname(BUILD_WEBKIT_HOSTNAMES[0]):
             yield self.run_step()
 

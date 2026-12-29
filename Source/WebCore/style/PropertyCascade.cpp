@@ -70,7 +70,7 @@ PropertyCascade::IncludedProperties PropertyCascade::rollbackProperties(const Pr
 }
 
 PropertyCascade::PropertyCascade(const PropertyCascade& parent, Origin maximumOrigin, std::optional<ScopeOrdinal> rollbackScope, std::optional<CascadeLayerPriority> maximumCascadeLayerPriorityForRollback)
-    : m_matchResult(parent.m_matchResult)
+    : m_matchResult(parent.m_matchResult.copyRef())
     , m_includedProperties(rollbackProperties(parent)) // Include all properties to the rollback cascade, lower prority layers may not get included otherwise.
     , m_maximumOrigin(maximumOrigin)
     , m_rollbackScope(rollbackScope)
@@ -83,7 +83,7 @@ PropertyCascade::PropertyCascade(const PropertyCascade& parent, Origin maximumOr
 
 // Constructs a cascade where all properties in the parent cascade have been reverted.
 PropertyCascade::PropertyCascade(const PropertyCascade& parent, RevertRuleTag)
-    : m_matchResult(parent.m_matchResult)
+    : m_matchResult(parent.m_matchResult.copyRef())
     , m_includedProperties(rollbackProperties(parent))
     , m_maximumOrigin(parent.m_maximumOrigin)
     , m_rollbackScope(parent.m_rollbackScope)
@@ -231,14 +231,7 @@ void PropertyCascade::setDelayingForRuleRollback(CSSPropertyID propertyID, CSSVa
         return;
 
     auto last = delayedValues.takeLast();
-    SUPPRESS_UNCOUNTED_ARG set(propertyID, last.value, last.properties, last.origin);
-}
-
-bool PropertyCascade::hasProperty(CSSPropertyID propertyID, const CSSValue& value)
-{
-    if (propertyID == CSSPropertyID::Custom)
-        return hasCustomProperty(downcast<CSSCustomPropertyValue>(value).name());
-    return propertyID < firstLogicalGroupProperty ? hasNormalProperty(propertyID) : hasLogicalGroupProperty(propertyID);
+    set(propertyID, last.value.get(), last.properties, last.origin);
 }
 
 bool PropertyCascade::mayOverrideExistingProperty(CSSPropertyID propertyID, const CSSValue& value)
@@ -450,7 +443,7 @@ void PropertyCascade::addPositionTryFallbackProperties()
     addMatch(*m_positionTryFallbackProperties, Origin::PositionFallback, IsImportant::No);
 }
 
-NODELETE static auto& declarationsForOrigin(const MatchResult& matchResult, PropertyCascade::Origin origin)
+NODELETE static auto& declarationsForOrigin(const MatchResult& matchResult LIFETIME_BOUND, PropertyCascade::Origin origin)
 {
     switch (origin) {
     case PropertyCascade::Origin::UserAgent: return matchResult.userAgentDeclarations;
@@ -466,7 +459,7 @@ NODELETE static auto& declarationsForOrigin(const MatchResult& matchResult, Prop
 bool PropertyCascade::addNormalMatches(Origin origin)
 {
     bool hasImportant = false;
-    for (auto& matchedDeclarations : declarationsForOrigin(m_matchResult, origin))
+    for (auto& matchedDeclarations : declarationsForOrigin(m_matchResult.get(), origin))
         hasImportant |= addMatch(matchedDeclarations, origin, IsImportant::No);
 
     return hasImportant;
@@ -492,7 +485,7 @@ void PropertyCascade::addImportantMatches(Origin origin)
     Vector<ImportantMatch> importantMatches;
     bool hasMatchesFromOtherScopesOrLayers = false;
 
-    auto& matchedDeclarations = declarationsForOrigin(m_matchResult, origin);
+    auto& matchedDeclarations = declarationsForOrigin(m_matchResult.get(), origin);
 
     for (unsigned i = 0; i < matchedDeclarations.size(); ++i) {
         const MatchedProperties& matchedProperties = matchedDeclarations[i];

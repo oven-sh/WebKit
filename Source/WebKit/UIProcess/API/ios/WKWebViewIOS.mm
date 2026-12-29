@@ -40,6 +40,7 @@
 #import "PointerTouchCompatibilitySimulator.h"
 #import "RemoteLayerTreeCommitBundle.h"
 #import "RemoteLayerTreeDrawingAreaProxy.h"
+#import "RemoteLayerTreeDrawingAreaProxyIOS.h"
 #import "RemoteLayerTreeScrollingPerformanceData.h"
 #import "RemoteLayerTreeViews.h"
 #import "RemoteScrollingCoordinatorProxyIOS.h"
@@ -88,6 +89,7 @@
 #import <WebCore/UserInterfaceLayoutDirection.h>
 #import <WebCore/VelocityData.h>
 #import <notify.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
 #import <pal/spi/ios/GraphicsServicesSPI.h>
 #import <ranges>
@@ -144,6 +146,7 @@
 static const Seconds delayBeforeNoVisibleContentsRectsLogging = 1_s;
 static const Seconds delayBeforeNoCommitsLogging = 5_s;
 static constexpr Seconds delayBeforeUpdatingVisibleContentRectsWhenChangingObscuredInsetsInteractively = 100_ms;
+static constexpr Seconds animatedResizeRemoteFramePresentationTimeout = 500_ms;
 #if ENABLE(APP_HIGHLIGHTS)
 static const unsigned highlightMargin = 5;
 #endif
@@ -321,7 +324,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     [center addObserver:self selector:@selector(_keyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
     [center addObserver:self selector:@selector(_keyboardDidShow:) name:UIKeyboardDidShowNotification object:nil];
     [center addObserver:self selector:@selector(_keyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
-    [center addObserver:self selector:@selector(_windowDidRotate:) name:UIWindowDidRotateNotification object:nil];
+    [center addObserver:self selector:@selector(_windowDidRotate:) name:PAL::UIWindowDidRotateNotification object:nil];
     [center addObserver:self selector:@selector(_contentSizeCategoryDidChange:) name:UIContentSizeCategoryDidChangeNotification object:nil];
 
     [center addObserver:self selector:@selector(_accessibilitySettingsDidChange:) name:UIAccessibilityGrayscaleStatusDidChangeNotification object:nil];
@@ -329,7 +332,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     [center addObserver:self selector:@selector(_accessibilitySettingsDidChange:) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
 
 #if HAVE(UIKIT_RESIZABLE_WINDOWS)
-    [center addObserver:self selector:@selector(_enhancedWindowingToggled:) name:_UIWindowSceneEnhancedWindowingModeChanged object:nil];
+    [center addObserver:self selector:@selector(_enhancedWindowingToggled:) name:PAL::_UIWindowSceneEnhancedWindowingModeChanged object:nil];
 #endif
 
 #if HAVE(SUPPORT_HDR_DISPLAY_APIS)
@@ -1043,9 +1046,9 @@ static UIRectEdge edgesWithinSafeArea(const WebCore::ViewportFitEdges& edges)
 #endif
 
 #if ENABLE(PAGE_LOAD_OBSERVER)
-    URL url { _page->currentURL() };
+    URL url { _page->currentURL().impl() };
     if (url.isValid() && url.protocolIsInHTTPFamily()) {
-        _pendingPageLoadObserverHost = url.hostAndPort().createNSString();
+        _pendingPageLoadObserverHost = createNSString(url.hostAndPort());
         [self _updatePageLoadObserverState];
     }
 #endif
@@ -1083,11 +1086,33 @@ static void changeContentOffsetBoundedInValidRange(UIScrollView *scrollView, Web
     return bounds;
 }
 
+- (BOOL)_isWaitingForCommitAfterAnimatedResize:(WebKit::DynamicViewportSizeUpdateID)updateID
+{
+    return _perProcessState.dynamicViewportUpdateMode != WebKit::DynamicViewportUpdateMode::NotResizing
+        && _perProcessState.waitingForCommitAfterAnimatedResize
+        && _currentDynamicViewportSizeUpdateID == updateID;
+}
+
+- (void)_didFinishWaitingForCommitAfterAnimatedResize:(WebKit::DynamicViewportSizeUpdateID)updateID
+{
+    if (![self _isWaitingForCommitAfterAnimatedResize:updateID])
+        return;
+
+    _perProcessState.animatedResizeRemoteFramePresentationTimeoutTimer = nullptr;
+
+    // If we've already passed endAnimatedResize, immediately complete
+    // the resize when we have an up-to-date layer tree. Otherwise,
+    // we will defer completion until endAnimatedResize.
+    _perProcessState.waitingForCommitAfterAnimatedResize = NO;
+    if (!_perProcessState.waitingForEndAnimatedResize)
+        [self _didCompleteAnimatedResize];
+}
+
 - (void)_didCommitLayerTreeDuringAnimatedResize:(const WebKit::RemoteLayerTreeTransaction&)layerTreeTransaction mainFrameData:(const WebKit::MainFrameData&)mainFrameData
 {
-    auto updateID = mainFrameData.dynamicViewportSizeUpdateID;
-    if (updateID != _currentDynamicViewportSizeUpdateID)
+    if (!mainFrameData.dynamicViewportSizeUpdateID || *mainFrameData.dynamicViewportSizeUpdateID != _currentDynamicViewportSizeUpdateID)
         return;
+    auto updateID = *mainFrameData.dynamicViewportSizeUpdateID;
 
     double pageScale = mainFrameData.pageScaleFactor;
     auto scrollOffset = WebCore::ScrollableArea::scrollOffsetFromPosition(layerTreeTransaction.scrollPosition(), layerTreeTransaction.scrollOrigin());
@@ -1105,12 +1130,30 @@ static void changeContentOffsetBoundedInValidRange(UIScrollView *scrollView, Web
 
     [_resizeAnimationView layer].sublayerTransform = _resizeAnimationTransformAdjustments;
 
-    // If we've already passed endAnimatedResize, immediately complete
-    // the resize when we have an up-to-date layer tree. Otherwise,
-    // we will defer completion until endAnimatedResize.
-    _perProcessState.waitingForCommitAfterAnimatedResize = NO;
-    if (!_perProcessState.waitingForEndAnimatedResize)
-        [self _didCompleteAnimatedResize];
+    // Remote iframe processes lay out at their new size only after the UI process relays their parent frame's
+    // updated geometry, which happens before the parent commits. Wait wave-by-wave across cross-process frame
+    // depths before revealing the resized view so cross-site and nested iframes don't briefly show their old layout.
+    _page->callAfterRemoteFrameProcessesPresentForAnimatedResize([weakSelf = WeakObjCPtr<WKWebView>(self), updateID] {
+        RetainPtr strongSelf = weakSelf.get();
+        return strongSelf && [strongSelf _isWaitingForCommitAfterAnimatedResize:updateID];
+    }, [weakSelf = WeakObjCPtr<WKWebView>(self), updateID] {
+        RetainPtr strongSelf = weakSelf.get();
+        if (!strongSelf)
+            return;
+        [strongSelf _didFinishWaitingForCommitAfterAnimatedResize:updateID];
+    });
+
+    if ([self _isWaitingForCommitAfterAnimatedResize:updateID]) {
+        _perProcessState.animatedResizeRemoteFramePresentationTimeoutTimer = makeUnique<RunLoop::Timer>(RunLoop::mainSingleton(), "WKWebView::AnimatedResizeRemoteFramePresentationTimeoutTimer"_s, [weakSelf = WeakObjCPtr<WKWebView>(self), updateID] {
+            RetainPtr strongSelf = weakSelf.get();
+            if (!strongSelf || ![strongSelf _isWaitingForCommitAfterAnimatedResize:updateID])
+                return;
+            auto timer = std::exchange(strongSelf->_perProcessState.animatedResizeRemoteFramePresentationTimeoutTimer, nullptr);
+            WKWEBVIEW_RELEASE_LOG("%p (pageProxyID=%llu) -[WKWebView _didCommitLayerTreeDuringAnimatedResize:mainFrameData:] - timed out waiting for remote frame processes to present", strongSelf.get(), strongSelf->_page->identifier().toUInt64());
+            [strongSelf _didFinishWaitingForCommitAfterAnimatedResize:updateID];
+        });
+        _perProcessState.animatedResizeRemoteFramePresentationTimeoutTimer->startOneShot(animatedResizeRemoteFramePresentationTimeout);
+    }
 }
 
 - (void)_trackTransactionCommit:(const WebKit::TransactionID&)transactionID
@@ -1644,9 +1687,12 @@ static WebCore::FloatPoint constrainContentOffset(WebCore::FloatPoint contentOff
     CGPoint scrollViewContentOffset = [_scrollView contentOffset];
 
     if (!CGPointEqualToPoint(contentOffsetInScrollViewCoordinates, scrollViewContentOffset)) {
-        if (didInterruptAnimation || animated)
+        if (didInterruptAnimation || animated) {
+            // A running animation is replaced, not stopped, so that scrollend fires only once the new one has finished.
+            _isReplacingScrollAnimation = animated && [_scrollView _wk_isScrollAnimating];
             [_scrollView setContentOffset:contentOffsetInScrollViewCoordinates animated:animated];
-        else
+            _isReplacingScrollAnimation = NO;
+        } else
             [_scrollView setContentOffset:contentOffsetInScrollViewCoordinates];
 
         if (!animated)
@@ -2612,6 +2658,10 @@ static WebCore::FloatPoint constrainContentOffset(WebCore::FloatPoint contentOff
 
 - (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView
 {
+    // Replacing a running scroll animation ends it, but scrolling goes on with the new animation.
+    if (_isReplacingScrollAnimation)
+        return;
+
     [self _didFinishScrolling:scrollView];
 }
 
@@ -3375,6 +3425,11 @@ static bool scrollViewCanScroll(UIScrollView *scrollView)
     return _perProcessState.liveResizeParameters || _perProcessState.dynamicViewportUpdateMode != WebKit::DynamicViewportUpdateMode::NotResizing || _perProcessState.isAnimatingFullScreenExit;
 }
 
+- (BOOL)_isChangingPageScale
+{
+    return [_scrollView isZooming] || [_scrollView isZoomBouncing] || [_scrollView _wk_isZoomAnimating];
+}
+
 - (std::optional<WebKit::VisibleContentRectUpdateInfo>)_createVisibleContentRectUpdate
 {
     RefPtr drawingArea = _page->drawingArea();
@@ -3517,6 +3572,7 @@ static bool scrollViewCanScroll(UIScrollView *scrollView)
     _perProcessState.didDeferUpdateVisibleContentRectsForAnyReason = NO;
 
     [_contentView didUpdateVisibleRect:*visibleContentRectUpdateInfo sendEvenIfUnchanged:_alwaysSendNextVisibleContentRectUpdate];
+    [self _drawingAreaVisibleRectDidChange];
 
     while (!_visibleContentRectUpdateCallbacks.isEmpty()) {
         auto callback = _visibleContentRectUpdateCallbacks.takeLast();
@@ -3545,6 +3601,7 @@ static bool scrollViewCanScroll(UIScrollView *scrollView)
         auto layoutViewport = _page->unconstrainedLayoutViewportRect();
         _page->adjustLayersForLayoutViewport(_page->unobscuredContentRect().location(), layoutViewport, _page->displayedContentScale());
         [_contentView updateFixedClippingView:layoutViewport];
+        [self _drawingAreaVisibleRectDidChange];
     }
 }
 
@@ -3609,6 +3666,8 @@ static WebCore::IntDegrees activeOrientation(WKWebView *webView)
 {
     WKWEBVIEW_RELEASE_LOG("%p (pageProxyID=%llu) -[WKWebView _cancelAnimatedResize] dynamicViewportUpdateMode %d", self, _page->identifier().toUInt64(), std::to_underlying(_perProcessState.dynamicViewportUpdateMode));
 
+    _perProcessState.animatedResizeRemoteFramePresentationTimeoutTimer = nullptr;
+
     if (_perProcessState.dynamicViewportUpdateMode == WebKit::DynamicViewportUpdateMode::NotResizing)
         return;
 
@@ -3621,6 +3680,9 @@ static WebCore::IntDegrees activeOrientation(WKWebView *webView)
 
     _perProcessState.dynamicViewportUpdateMode = WebKit::DynamicViewportUpdateMode::NotResizing;
     _perProcessState.animatedResizeOldBounds = { };
+    _perProcessState.waitingForCommitAfterAnimatedResize = NO;
+    _perProcessState.waitingForEndAnimatedResize = NO;
+    ++_currentDynamicViewportSizeUpdateID;
     [self _scheduleVisibleContentRectUpdate];
 }
 
@@ -3936,6 +3998,11 @@ static WebCore::IntDegrees activeOrientation(WKWebView *webView)
 
 - (void)_showPasswordViewWithDocumentName:(NSString *)documentName passwordHandler:(void (^)(NSString *))passwordHandler
 {
+    if (_quickLookPasswordForTesting) {
+        passwordHandler(_quickLookPasswordForTesting);
+        [self _didRequestPasswordForDocument];
+        return;
+    }
     ASSERT(!_passwordView);
     _passwordView = adoptNS([[WKPasswordView alloc] initWithFrame:self.bounds documentName:documentName]);
     [_passwordView setUserDidEnterPassword:passwordHandler];
@@ -4103,6 +4170,12 @@ static WebCore::UserInterfaceLayoutDirection toUserInterfaceLayoutDirection(UISe
     return [_contentView _shouldAvoidSecurityHeuristicScoreUpdates];
 }
 
+- (void)_drawingAreaVisibleRectDidChange
+{
+    if (RefPtr drawingArea = dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxyIOS>(_page->drawingArea()))
+        drawingArea->visibleRectDidChange();
+}
+
 #if HAVE(UI_WINDOW_SCENE_LIVE_RESIZE)
 
 - (void)_beginLiveResize
@@ -4251,6 +4324,24 @@ static WebCore::UserInterfaceLayoutDirection toUserInterfaceLayoutDirection(UISe
     return animation;
 }
 
+- (void)_fadeInLayerForFindOverlay:(CALayer *)layer
+{
+    if (layer != [self _layerForFindOverlay])
+        return;
+
+    RetainPtr animation { [self _animationForFindOverlay:YES] };
+
+    [layer addAnimation:animation forKey:@"findOverlayFadeIn"];
+
+    [self _updateFindOverlaysOutsideContentView:^(UIView *view) {
+        RetainPtr overlayLayer { [view layer] };
+        [overlayLayer addAnimation:animation forKey:@"findOverlayFadeIn"];
+        [overlayLayer setOpacity:1];
+    }];
+
+    layer.opacity = 1;
+}
+
 - (void)_updateFindOverlayPosition
 {
     if (!_findOverlaysOutsideContentView)
@@ -4305,6 +4396,9 @@ static WebCore::UserInterfaceLayoutDirection toUserInterfaceLayoutDirection(UISe
     [self _updateFindOverlayPosition];
 
     if (CALayer *contentViewFindOverlayLayer = [self _layerForFindOverlay]) {
+        if (RefPtr drawingArea = dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxyIOS>(_page->drawingArea()))
+            drawingArea->layerForFindOverlayWillShow();
+
         [self _updateFindOverlaysOutsideContentView:^(UIView *view) {
             [[view layer] removeAllAnimations];
             [view setAlpha:1];
@@ -4330,6 +4424,9 @@ static WebCore::UserInterfaceLayoutDirection toUserInterfaceLayoutDirection(UISe
 
     if ([findOverlayLayer animationForKey:@"findOverlayFadeOut"])
         return;
+
+    if (RefPtr drawingArea = _page ? dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxyIOS>(_page->drawingArea()) : nullptr)
+        drawingArea->layerForFindOverlayWillHide();
 
     [contentViewFindOverlayLayer removeAllAnimations];
     [self _updateFindOverlaysOutsideContentView:^(UIView *view) {
@@ -4538,17 +4635,17 @@ static bool isLockdownModeWarningNeeded()
     _page->findClient().didAddLayerForFindOverlay(_page.get(), layer);
 
 #if HAVE(UIFINDINTERACTION)
-    CABasicAnimation *animation = [self _animationForFindOverlay:YES];
+    // The find client can remove the layer.
+    if (!_perProcessState.committedFindLayerID)
+        return;
 
-    [layer addAnimation:animation forKey:@"findOverlayFadeIn"];
+    RefPtr drawingArea { dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxyIOS>(_page->drawingArea()) };
+    if (!drawingArea)
+        return;
 
-    [self _updateFindOverlaysOutsideContentView:^(UIView *view) {
-        CALayer *overlayLayer = [view layer];
-        [overlayLayer addAnimation:animation forKey:@"findOverlayFadeIn"];
-        overlayLayer.opacity = 1;
-    }];
-
-    layer.opacity = 1;
+    drawingArea->didAddLayerForFindOverlay(*_perProcessState.committedFindLayerID, [weakSelf = WeakObjCPtr<WKWebView>(self), layer = RetainPtr { layer }] {
+        [weakSelf.get() _fadeInLayerForFindOverlay:layer];
+    });
 #endif
 }
 
@@ -4696,7 +4793,7 @@ static bool isLockdownModeWarningNeeded()
     if (!attribution)
         return nil;
 
-    URL destinationURL { makeString("https://"_s, attribution->destinationDomain) };
+    URL destinationURL { makeString("https://"_s, attribution->destinationDomain).releaseImpl() };
     return adoptNS([[UIEventAttribution alloc] initWithSourceIdentifier:attribution->sourceID destinationURL:destinationURL.createNSURL().get() sourceDescription:attribution->sourceDescription.createNSString().get() purchaser:attribution->purchaser.createNSString().get()]).autorelease();
 #else
     return nil;
@@ -5128,6 +5225,8 @@ static _WKViewportFitEdge wkViewportFitEdge(WebCore::ViewportFitEdge edge)
         if (!CGRectIsEmpty(newBounds))
             [self _cancelAnimatedResize];
         else {
+            _perProcessState.animatedResizeRemoteFramePresentationTimeoutTimer = nullptr;
+            ++_currentDynamicViewportSizeUpdateID;
             _perProcessState.animatedResizeOldBounds = oldBounds;
             _animatedResizeOldMinimumEffectiveDeviceWidth = oldMinimumEffectiveDeviceWidth;
             _animatedResizeOldOrientation = oldOrientation;
@@ -5222,6 +5321,8 @@ static _WKViewportFitEdge wkViewportFitEdge(WebCore::ViewportFitEdge edge)
     _perProcessState.lastSentDeviceOrientation = newOrientation;
     _perProcessState.lastSentMinimumEffectiveDeviceWidth = newMinimumEffectiveDeviceWidth;
 
+    _perProcessState.animatedResizeRemoteFramePresentationTimeoutTimer = nullptr;
+
     _page->dynamicViewportSizeUpdate({ newViewLayoutSize, [self _sizeResizedByInteractiveWidget:WebCore::FloatSize(newMinimumUnobscuredSize)], [self _sizeResizedByInteractiveWidget:WebCore::FloatSize(newMaximumUnobscuredSize)], visibleRectInContentCoordinates, unobscuredRectInContentCoordinates, futureUnobscuredRectInSelfCoordinates, unobscuredSafeAreaInsetsExtent, targetScale, newOrientation, newMinimumEffectiveDeviceWidth, ++_currentDynamicViewportSizeUpdateID });
 
     if (RefPtr drawingArea = _page->drawingArea())
@@ -5288,35 +5389,40 @@ static _WKViewportFitEdge wkViewportFitEdge(WebCore::ViewportFitEdge edge)
     CGSize imageSize = CGSizeMake(imageWidth, imageHeight);
 
 #if HAVE(CORE_ANIMATION_RENDER_SERVER)
-    // If we are parented and not hidden, and thus won't incur a significant penalty from paging in tiles, snapshot the view hierarchy directly.
-    NSString *displayName = self.window.screen.displayConfiguration.name;
+    // If we are hosted in a render server context and not hidden, and thus won't incur a significant penalty from paging in tiles, snapshot the view hierarchy directly.
+    RetainPtr<NSString> displayName = self.window.screen.displayConfiguration.name;
     if (displayName && !self.window.hidden) {
-        TraceScope snapshotScope(RenderServerSnapshotStart, RenderServerSnapshotEnd);
-        auto surface = WebCore::IOSurface::create(nullptr, WebCore::expandedIntSize(WebCore::FloatSize(imageSize)), WebCore::ColorSpace::SRGB(), WebCore::IOSurface::Name::Snapshot);
-        if (!surface) {
-            completionHandler(nullptr);
-            return;
-        }
-        if (afterScreenUpdates)
-            [CATransaction synchronize];
-        CGFloat imageScaleInViewCoordinates = imageWidth / rectInViewCoordinates.size.width;
-        CATransform3D transform = CATransform3DMakeScale(imageScaleInViewCoordinates, imageScaleInViewCoordinates, 1);
-        transform = CATransform3DTranslate(transform, -rectInViewCoordinates.origin.x, -rectInViewCoordinates.origin.y, 0);
+        if (uint32_t contextID = self.layer.context.contextId) {
+            TraceScope snapshotScope(RenderServerSnapshotStart, RenderServerSnapshotEnd);
+            auto surface = WebCore::IOSurface::create(nullptr, WebCore::expandedIntSize(WebCore::FloatSize(imageSize)), WebCore::ColorSpace::SRGB(), WebCore::IOSurface::Name::Snapshot);
+            if (!surface) {
+                completionHandler(nullptr);
+                return;
+            }
+            if (afterScreenUpdates)
+                [CATransaction synchronize];
+            CGFloat imageScaleInViewCoordinates = imageWidth / rectInViewCoordinates.size.width;
+            CATransform3D transform = CATransform3DMakeScale(imageScaleInViewCoordinates, imageScaleInViewCoordinates, 1);
+            transform = CATransform3DTranslate(transform, -rectInViewCoordinates.origin.x, -rectInViewCoordinates.origin.y, 0);
 
-        CARenderServerSnapshot(MACH_PORT_NULL, @{
-            kCASnapshotMode: kCASnapshotModeLayer,
-            kCASnapshotDisplayName: displayName,
-            kCASnapshotContextId: @(self.layer.context.contextId),
-            kCASnapshotLayerId: @(reinterpret_cast<uint64_t>(self.layer)),
-            kCASnapshotDestination: (__bridge id)surface->surface(),
-            kCASnapshotOriginX: @(0),
-            kCASnapshotOriginY: @(0),
-            kCASnapshotTransform: @(transform),
-            kCASnapshotTimeOffset: @(0),
-        });
+            if (CARenderServerSnapshot(MACH_PORT_NULL, @{
+                kCASnapshotMode: kCASnapshotModeLayer,
+                kCASnapshotDisplayName: displayName.get(),
+                kCASnapshotContextId: @(contextID),
+                kCASnapshotLayerId: @(reinterpret_cast<uint64_t>(self.layer)),
+                kCASnapshotDestination: (__bridge id)surface->surface(),
+                kCASnapshotOriginX: @(0),
+                kCASnapshotOriginY: @(0),
+                kCASnapshotTransform: @(transform),
+                kCASnapshotTimeOffset: @(0),
+            })) {
+                completionHandler(WebCore::IOSurface::sinkIntoImage(WTF::move(surface)).get());
+                return;
+            }
 
-        completionHandler(WebCore::IOSurface::sinkIntoImage(WTF::move(surface)).get());
-        return;
+            WKWEBVIEW_RELEASE_LOG("%p (pageProxyID=%llu) -[WKWebView _snapshotRectAfterScreenUpdates:rectInViewCoordinates:intoImageOfWidth:completionHandler:] - CARenderServerSnapshot failed (contextID=%u), falling back", self, _page->identifier().toUInt64(), contextID);
+        } else
+            WKWEBVIEW_RELEASE_LOG("%p (pageProxyID=%llu) -[WKWebView _snapshotRectAfterScreenUpdates:rectInViewCoordinates:intoImageOfWidth:completionHandler:] - skipping render server snapshot because contextID is 0, falling back", self, _page->identifier().toUInt64());
     }
 #endif
 
@@ -5407,7 +5513,7 @@ static std::optional<WebCore::ViewportArguments> viewportArgumentsFromDictionary
         String keyString = key;
         String valueString = value;
         WebCore::setViewportFeature(viewportArguments, keyString, valueString, metaViewportInteractiveWidgetEnabled, perEdgeViewportFitEnabled, [](WebCore::ViewportErrorCode, const String& errorMessage) {
-            SAFE_WTFLOGALWAYS("-[WKWebView _overrideViewportWithArguments:]: Error parsing viewport argument: %s", makeUTF8CString(errorMessage));
+            SAFE_WTFLOGALWAYS("-[WKWebView _overrideViewportWithArguments:]: Error parsing viewport argument: %s", errorMessage);
         });
     }).get()];
 
@@ -5693,7 +5799,12 @@ ALLOW_DEPRECATED_IMPLEMENTATIONS_END
     _perProcessState.pendingFindLayerID = std::nullopt;
     _perProcessState.committedFindLayerID = std::nullopt;
 
-    _page->removeLayerForFindOverlay([weakSelf = WeakObjCPtr<WKWebView>(self)] {
+    // A reply after a main frame process swap must not detach the find overlay of the new drawing area.
+    WeakPtr drawingArea { dynamicDowncast<WebKit::RemoteLayerTreeDrawingAreaProxyIOS>(_page->drawingArea()) };
+    _page->removeLayerForFindOverlay([weakSelf = WeakObjCPtr<WKWebView>(self), drawingArea = WTF::move(drawingArea)] {
+        if (RefPtr protectedDrawingArea = drawingArea)
+            protectedDrawingArea->didRemoveLayerForFindOverlay();
+
         auto strongSelf = weakSelf.get();
         if (!strongSelf)
             return;

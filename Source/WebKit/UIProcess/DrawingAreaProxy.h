@@ -86,6 +86,9 @@ public:
     virtual void deviceScaleFactorDidChange(CompletionHandler<void()>&&) = 0;
     virtual void colorSpaceDidChange() { }
     virtual void windowScreenDidChange(WebCore::PlatformDisplayID) { }
+#if PLATFORM(MAC)
+    virtual void displayNominalFramesPerSecondDidChange() { }
+#endif
     virtual std::optional<WebCore::FramesPerSecond> displayNominalFramesPerSecond() { return std::nullopt; }
 
     // FIXME: These should be pure virtual.
@@ -97,6 +100,7 @@ public:
     virtual void minimumSizeForAutoLayoutDidChange() { }
     virtual void sizeToContentAutoSizeMaximumSizeDidChange() { }
 
+    virtual void willAdjustTransientZoomForGesture() { }
     virtual void adjustTransientZoom(double, WebCore::FloatPoint /* originInLayerForPageScale */, WebCore::FloatPoint /* originInVisibleRect */) { }
     // A zoom that picks its own destination up front, rather than tracking a gesture, passes it as
     // `targetScrollPosition` in unscaled content coordinates. Ports that apply the page scale in the UI process
@@ -108,6 +112,12 @@ public:
 
     virtual void viewIsBecomingVisible() { }
     virtual void viewIsBecomingInvisible() { }
+
+    virtual bool usesUIProcessFindOverlay() const { return false; }
+    virtual void showFindOverlay() { }
+    virtual void hideFindOverlay() { }
+    virtual void clearFindOverlayMatchRectsInProcess(WebCore::ProcessIdentifier) { }
+    virtual void clearFindControllerTextIndicator() { }
 
 #if PLATFORM(MAC)
     virtual void didChangeViewExposedRect();

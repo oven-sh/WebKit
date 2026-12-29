@@ -26,12 +26,14 @@
 #include "config.h"
 #include "GPUBuffer.h"
 
-#include "EventLoop.h"
+#if ENABLE(WEBGPU)
+
 #include "GPUDevice.h"
 #include "JSDOMConvertNull.h"
 #include "JSDOMPromiseDeferred.h"
 #include "JSGPUBufferMapState.h"
 #include "ScriptExecutionContext.h"
+#include "TaskSource.h"
 #include <wtf/Borrow.h>
 
 namespace WebCore {
@@ -93,14 +95,15 @@ void GPUBuffer::mapAsync(ScriptExecutionContext& scriptExecutionContext, GPUMapM
         device->addBufferToUnmap(*this);
 
     m_pendingMapPromise = makeUnique<MapAsyncPromise>(promise);
+    std::optional<GPUSize64> effectiveSize = size ? size : (offset <= m_bufferSize ? std::optional<GPUSize64>(m_bufferSize - offset) : std::nullopt);
     // FIXME: Should this capture a weak pointer to |this| instead?
     // The buffer stays pending until the task that settles the promise, where the specification runs
     // the map success and map failure steps.
-    m_backing->mapAsync(convertMapModeFlagsToBacking(mode), offset, size, [weakContext = WeakPtr { scriptExecutionContext }, promise = WTF::move(promise), protectedThis = protect(*this), offset, size](bool success) mutable {
+    m_backing->mapAsync(convertMapModeFlagsToBacking(mode), offset, effectiveSize, [weakContext = WeakPtr { scriptExecutionContext }, promise = WTF::move(promise), protectedThis = protect(*this), offset, size](bool success) mutable {
         RefPtr context = weakContext;
         if (!context)
             return;
-        protect(context->eventLoop())->queueTask(TaskSource::WebGPU, [promise = WTF::move(promise), protectedThis = WTF::move(protectedThis), offset, size, success] mutable {
+        context->queueTask(TaskSource::WebGPU, [promise = WTF::move(promise), protectedThis = WTF::move(protectedThis), offset, size, success] mutable {
             if (!protectedThis->m_pendingMapPromise) {
                 if (protectedThis->m_destroyed)
                     promise.reject(Exception { ExceptionCode::OperationError, "buffer destroyed during mapAsync"_s });
@@ -122,7 +125,10 @@ void GPUBuffer::mapAsync(ScriptExecutionContext& scriptExecutionContext, GPUMapM
                         device->removeBufferToUnmap(protectedThis.get());
                 }
 
-                promise.reject(Exception { ExceptionCode::OperationError, "map async was not successful"_s });
+                if (RefPtr device = protectedThis->m_device; device && device->m_isDestroyed)
+                    promise.reject(Exception { ExceptionCode::AbortError, "Device is destroyed"_s });
+                else
+                    promise.reject(Exception { ExceptionCode::OperationError, "map async was not successful"_s });
             }
         });
     });
@@ -207,6 +213,18 @@ ExceptionOr<Ref<JSC::ArrayBuffer>> GPUBuffer::getMappedRange(GPUSize64 offset, s
         m_mappedRanges.compact();
     }
 
+    if (m_mappedAtCreation) {
+        auto arrayBuffer = JSC::ArrayBuffer::tryCreate(size, 1);
+        if (!arrayBuffer)
+            return Exception { ExceptionCode::RangeError, "Out of memory"_s };
+
+        m_arrayBuffers.append({ arrayBuffer, static_cast<size_t>(offset) });
+        arrayBuffer->pin();
+        if (RefPtr protectedDevice = m_device)
+            protectedDevice->addBufferToUnmap(*this);
+        return arrayBuffer.releaseNonNull();
+    }
+
     RefPtr<JSC::ArrayBuffer> result;
     m_backing->getMappedRange(offset, size, [&] (auto mappedRange) {
         if (!mappedRange.data()) {
@@ -248,7 +266,7 @@ void GPUBuffer::internalUnmap(ScriptExecutionContext& scriptExecutionContext)
     m_mapState = GPUBufferMapState::Unmapped;
 
     for (auto& arrayBufferAndOffset : borrow(m_arrayBuffers)) {
-        auto& arrayBuffer = arrayBufferAndOffset.buffer;
+        RefPtr arrayBuffer = arrayBufferAndOffset.buffer;
         if (arrayBuffer && arrayBuffer->data() && arrayBuffer->byteLength()) {
             m_backing->copyFrom(arrayBuffer->span(), arrayBufferAndOffset.offset);
             JSC::ArrayBufferContents emptyBuffer;
@@ -278,3 +296,5 @@ void GPUBuffer::destroy(ScriptExecutionContext& scriptExecutionContext)
 }
 
 }
+
+#endif // ENABLE(WEBGPU)

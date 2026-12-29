@@ -92,16 +92,16 @@ public:
     // Loading.
     virtual void load(NodeIdentifier, Model&, LayoutSize, bool) = 0;
     virtual void unload(NodeIdentifier);
-    NODELETE virtual void reload(NodeIdentifier, Model&, LayoutSize, ModelPlayerAnimationState&, std::unique_ptr<ModelPlayerTransformState>&&);
+    virtual void reload(NodeIdentifier, Model&, LayoutSize, ModelPlayerAnimationState&, std::unique_ptr<ModelPlayerTransformState>&&);
 
     // Graphics.
     virtual void configureGraphicsLayer(GraphicsLayer&, ModelPlayerGraphicsLayerConfiguration&&) = 0;
-    NODELETE virtual void adoptContentsDisplayDelegateFrom(ModelPlayer&);
+    virtual void adoptContentsDisplayDelegateFrom(ModelPlayer&);
 
     virtual RefPtr<ImageBuffer> snapshotCurrentFrame(const FloatSize& deviceSize, const ColorSpace&);
 
     // State changes.
-    NODELETE virtual void visibilityStateDidChange();
+    virtual void visibilityStateDidChange();
     virtual void sizeDidChange(LayoutSize) = 0;
 
     // State accessors.
@@ -174,14 +174,16 @@ public:
 #endif
 
 #if ENABLE(SPATIAL_PORTAL)
+    virtual void configurePortalSelectionLayers(GraphicsLayer* selectionLayer, GraphicsLayer* selectionMaskLayer);
+    virtual void setSelectedPortalPromotedChild(std::optional<NodeIdentifier>);
+    virtual void setPortalHostedLayerSelections(Vector<PortalHostedLayerSelection>&&);
     virtual void setPortalTransform(const UsedPortalTransform&);
     virtual void setPortalAction(PortalActionKind);
+    virtual std::optional<FloatPoint> portalOrbitRotation() const;
+    virtual void setPortalOrbitRotation(FloatPoint);
     virtual void setAnchor(NodeIdentifier, std::optional<NodeIdentifier> anchorNode, const String& placement);
     virtual void setPortalPromotedChildren(const Vector<PortalPromotedChild>&);
     virtual void portalPromotedChildDidPaint();
-#if ENABLE(INTERACTION_REGIONS_IN_EVENT_REGION)
-    virtual void portalPromotedChildEventRegionDidChange();
-#endif
     virtual bool hostsPortalPromotedChild(NodeIdentifier) const;
     virtual void setPromotedChildAnchor(NodeIdentifier rootNodeID, std::optional<NodeIdentifier> anchorNode, const String& placement);
     virtual std::optional<TransformationMatrix> anchoredPromotedChildTransform(NodeIdentifier rootNodeID) const;
@@ -209,6 +211,7 @@ public:
 
 #if ENABLE(MODEL_PROCESS)
     virtual void sceneGraphAsTextForTesting(std::optional<NodeIdentifier> rootNode, Vector<std::pair<NodeIdentifier, String>>&& modelLabels, const ModelSceneGraphAsTextOptions&, CompletionHandler<void(String&&)>&&);
+    virtual void layerTreeAsTextForTesting(uint64_t options, CompletionHandler<void(String&&)>&&);
 #endif
 };
 

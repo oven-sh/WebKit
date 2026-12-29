@@ -52,8 +52,80 @@ private func createEditable(for editable: WKTextExtractionEditable?) -> Intellig
     return makeEditable(editable.label, editable.placeholder, nil, editable.isSecure, editable.isFocused)
 }
 
-private func createElementContent(for item: WKTextExtractionItem) -> IntelligenceElement.Content {
+#if canImport(UIIntelligenceSupport, _version: 9052)
+private func createButton(movingTitleAndImageOutOf subelements: inout [IntelligenceElement]) -> IntelligenceElement.Button {
+    func removeFirstSubelement(where matches: (IntelligenceElement.Content) -> Bool) -> IntelligenceElement? {
+        guard let index = subelements.firstIndex(where: { matches($0.content) }) else {
+            return nil
+        }
+        return subelements.remove(at: index)
+    }
+
+    let title = removeFirstSubelement {
+        if case .text = $0 { true } else { false }
+    }
+    let image = removeFirstSubelement {
+        if case .image = $0 { true } else { false }
+    }
+    return IntelligenceElement.Button(title: title, image: image, role: .normal, enablement: .unknown)
+}
+#endif
+
+#if canImport(UIIntelligenceSupport, _version: 8429)
+private func createScrollable(for item: WKTextExtractionScrollableItem) -> IntelligenceElement.Scrollable {
+    var scrollableAxes: IntelligenceElement.Axis = []
+    if item.canScrollHorizontally {
+        scrollableAxes.insert(.horizontal)
+    }
+    if item.canScrollVertically {
+        scrollableAxes.insert(.vertical)
+    }
+    return IntelligenceElement.Scrollable(
+        boundsSize: item.visibleSize,
+        contentSize: item.contentSize,
+        contentOffset: item.contentOffset,
+        contentInsets: .zero,
+        scrollableAxes: scrollableAxes
+    )
+}
+#endif
+
+#if canImport(UIIntelligenceSupport.Radar193651939)
+private func createToggleTitle(for checkbox: WKTextExtractionTextFormControlItem) -> IntelligenceElement? {
+    guard !checkbox.label.isEmpty else {
+        return nil
+    }
+    let text = IntelligenceElement.Text(attributedText: AttributedString(checkbox.label), editable: nil)
+    return IntelligenceElement(boundingBox: checkbox.rectInWebView, content: .text(text))
+}
+
+private func createToggle(for checkbox: WKTextExtractionTextFormControlItem) -> IntelligenceElement.Toggle {
+    let state: IntelligenceElement.Toggle.State =
+        if checkbox.isIndeterminate { .mixed } else if checkbox.isChecked { .on } else { .off }
+    return IntelligenceElement.Toggle(
+        title: createToggleTitle(for: checkbox),
+        image: nil,
+        state: state,
+        style: checkbox.isSwitch ? .switch : .checkbox,
+        enablement: checkbox.isDisabled ? .disabled : .enabled
+    )
+}
+#endif
+
+private func createElementContent(for item: WKTextExtractionItem, subelements: inout [IntelligenceElement]) -> IntelligenceElement.Content {
     switch item {
+    #if canImport(UIIntelligenceSupport, _version: 9052)
+    case let container as WKTextExtractionContainerItem where container.container == .button:
+        return .button(createButton(movingTitleAndImageOutOf: &subelements))
+    #endif
+    #if canImport(UIIntelligenceSupport, _version: 8429)
+    case let scrollable as WKTextExtractionScrollableItem where scrollable.canScrollHorizontally || scrollable.canScrollVertically:
+        return .scrollable(createScrollable(for: scrollable))
+    #endif
+    #if canImport(UIIntelligenceSupport.Radar193651939)
+    case let checkbox as WKTextExtractionTextFormControlItem where checkbox.controlType == "checkbox":
+        return .toggle(createToggle(for: checkbox))
+    #endif
     case let text as WKTextExtractionTextItem:
         var content = AttributedString(text.content)
         if text.selectedRange.location != NSNotFound {
@@ -88,16 +160,18 @@ private struct ContextMenuSource {
 }
 
 private func createIntelligenceElement(item: WKTextExtractionItem, contextMenuSource: ContextMenuSource?) -> IntelligenceElement {
-    var element = IntelligenceElement(boundingBox: item.rectInWebView, content: createElementContent(for: item))
+    var subelements = item.children.map { child in
+        createIntelligenceElement(item: child, contextMenuSource: contextMenuSource)
+    }
+    let content = createElementContent(for: item, subelements: &subelements)
+    var element = IntelligenceElement(boundingBox: item.rectInWebView, content: content)
     if let contextMenuSource, item.nodeIdentifier == contextMenuSource.nodeIdentifier {
         #if canImport(UIIntelligenceSupport.Radar165004762)
         element.isContextMenuSource = true
         #endif
         contextMenuSource.applyExportableData(to: &element)
     }
-    element.subelements = item.children.map { child in
-        createIntelligenceElement(item: child, contextMenuSource: contextMenuSource)
-    }
+    element.subelements = subelements
     return element
 }
 
@@ -118,6 +192,20 @@ extension WKWebView {
         collector.collect(.remote(context))
     }
 
+    #if canImport(UIIntelligenceSupport.Radar194851838)
+    static func origin(of url: URL) -> IntelligenceElement.WebContent.Origin? {
+        let defaultPorts = ["http": 80, "https": 443, "ws": 80, "wss": 443]
+        guard let scheme = url.scheme?.lowercased(), let defaultPort = defaultPorts[scheme],
+            let host = url.host(percentEncoded: true)?.lowercased(), !host.isEmpty
+        else {
+            return nil
+        }
+        let nonDefaultPort = url.port.flatMap { $0 == defaultPort ? nil : UInt16(exactly: $0) }
+        let bracketedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        return IntelligenceElement.WebContent.Origin(scheme: scheme, host: bracketedHost, port: nonDefaultPort)
+    }
+    #endif
+
     // swift-format-ignore: NoLeadingUnderscores
     open override func _intelligenceCollectRemoteContent(
         in visibleRect: CGRect,
@@ -127,27 +215,117 @@ extension WKWebView {
             let coordinator = IntelligenceCollectionCoordinator.shared
             let collector = coordinator.createCollector(remoteContextWrapper: remoteContextWrapper)
 
-            let configuration = _WKTextExtractionConfiguration()
-            configuration.targetRect = visibleRect
-            configuration.mergeParagraphs = true
-            configuration.skipNearlyTransparentContent = true
-            configuration.nodeIdentifierInclusion = .none
-            configuration.eventListenerCategories = []
-            configuration.includeAccessibilityAttributes = false
-            configuration.filterOptions = []
             let contextMenuSource = _activeContextMenuTargetNodeIdentifier.map {
                 ContextMenuSource(nodeIdentifier: $0, remoteContextWrapper: remoteContextWrapper)
             }
-            if let rootItem = await _requestTextExtraction(configuration) {
-                let rootElement = createIntelligenceElement(
-                    item: rootItem,
-                    contextMenuSource: contextMenuSource
-                )
-                collector.collect(rootElement)
+            var elements: [IntelligenceElement] = []
+            if let rootElement = await extractIntelligenceElement(in: visibleRect, contextMenuSource: contextMenuSource) {
+                elements.append(rootElement)
             }
+
+            #if canImport(UIIntelligenceSupport.Radar194851838)
+            let committedURL: URL? = _committedURL
+            var webContent = IntelligenceElement.WebContent(origin: committedURL.flatMap(Self.origin(of:)))
+            #if canImport(UIIntelligenceSupport.Radar194851729)
+            if remoteContextWrapper.remoteContext.request.includeCustomTextRepresentations {
+                let customTextRepresentation = await customTextRepresentation(in: visibleRect)
+                let committedURLAfterExtraction: URL? = _committedURL
+                if committedURLAfterExtraction.flatMap(Self.origin(of:)) == webContent.origin {
+                    webContent.customTextRepresentation = customTextRepresentation
+                }
+            }
+            #endif
+            collector.collect(
+                IntelligenceElement(
+                    boundingBox: CGRect(origin: .zero, size: bounds.size),
+                    content: .webContent(webContent),
+                    subelements: elements
+                )
+            )
+            #else
+            for element in elements {
+                collector.collect(element)
+            }
+            #endif
 
             coordinator.finishCollection(collector)
         }
+    }
+}
+
+extension WKWebView {
+    fileprivate func extractIntelligenceElement(
+        in visibleRect: CGRect,
+        contextMenuSource: ContextMenuSource?
+    ) async -> IntelligenceElement? {
+        let configuration = _WKTextExtractionConfiguration()
+        configuration.targetRect = visibleRect
+        configuration.mergeParagraphs = true
+        configuration.skipNearlyTransparentContent = true
+        configuration.nodeIdentifierInclusion = .none
+        configuration.eventListenerCategories = []
+        configuration.includeAccessibilityAttributes = false
+        configuration.filterOptions = []
+        guard let rootItem = await _requestTextExtraction(configuration) else {
+            return nil
+        }
+        return createIntelligenceElement(item: rootItem, contextMenuSource: contextMenuSource)
+    }
+
+    // swift-format-ignore: AllPublicDeclarationsHaveDocumentation
+    @_spi(Testing)
+    public func intelligenceElementForTesting() async -> IntelligenceElement? {
+        await extractIntelligenceElement(in: bounds, contextMenuSource: nil)
+    }
+}
+
+#if canImport(UIIntelligenceSupport.Radar194851729)
+
+extension WKWebView {
+    func customTextRepresentation(in visibleRect: CGRect) async -> IntelligenceElement.CustomTextRepresentation? {
+        let configuration = _WKTextExtractionConfiguration()
+        configuration.targetRect = visibleRect
+        configuration.includeRects = false
+        configuration.includeSelectOptions = false
+        configuration.maxWordsPerParagraph = 10
+        configuration.filterOptions = []
+        configuration.includeClippedContent = false
+        configuration.shortenURLs = true
+        let revision = _textExtractionRevision
+        guard let result = await _extractDebugText(with: configuration) else {
+            return nil
+        }
+
+        return IntelligenceElement.CustomTextRepresentation(
+            text: result.textContent,
+            revision: revision
+        )
+    }
+}
+
+#endif // canImport(UIIntelligenceSupport.Radar194851729)
+
+@_spi(Testing)
+extension WKWebView {
+    /// Whether this build of WebKit was compiled against a UIIntelligenceSupport that has custom text representations.
+    nonisolated public static var supportsCustomTextRepresentationsForTesting: Bool {
+        #if canImport(UIIntelligenceSupport.Radar194851729)
+        true
+        #else
+        false
+        #endif
+    }
+
+    /// The custom text representation of the whole view, with its revision, or `nil` if it is unsupported.
+    public func customTextRepresentationForTesting() async -> (text: Swift.String, revision: UInt64)? {
+        #if canImport(UIIntelligenceSupport.Radar194851729)
+        guard let representation = await customTextRepresentation(in: bounds) else {
+            return nil
+        }
+        return (representation.text, representation.revision)
+        #else
+        nil
+        #endif
     }
 }
 

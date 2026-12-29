@@ -46,6 +46,7 @@
 #include <pal/SessionID.h>
 #include <wtf/NativePromise.h>
 #include <wtf/OptionSet.h>
+#include <wtf/RefCounter.h>
 #include <wtf/TZoneMalloc.h>
 
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
@@ -110,6 +111,9 @@ public:
     ~GPUProcessProxy();
 
     void createGPUProcessConnection(WebProcessProxy&, IPC::Connection::Handle&&, GPUProcessConnectionParameters&&);
+#if ENABLE(MODEL_PROCESS)
+    void createGPUConnectionToModelProcess(WebCore::ProcessIdentifier, IPC::Connection::Handle&&);
+#endif
 
     void sharedPreferencesForWebProcessDidChange(WebProcessProxy&, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
     void securityFlagsDidChange(const SecurityFlags::Storage&);
@@ -175,6 +179,10 @@ public:
     void terminateForTesting();
     void webProcessConnectionCountForTesting(CompletionHandler<void(uint64_t)>&&);
     void runDisplayListDataTestsForTesting(Vector<Ref<WebCore::SharedBuffer>>&& webFonts, CompletionHandler<void(std::optional<Vector<String>>&&)>&&);
+
+    enum ShutdownPreventingScopeType { };
+    using ShutdownPreventingScopeCounter = RefCounter<ShutdownPreventingScopeType>;
+    ShutdownPreventingScopeCounter::Token shutdownPreventingScope() { return m_shutdownPreventingScopeCounter.count(); }
 
 #if PLATFORM(COCOA)
     static void setEnableMetalDebugDeviceInNewGPUProcessesForTesting(bool enable) { s_enableMetalDebugDeviceInNewGPUProcessesForTesting = enable; }
@@ -260,7 +268,12 @@ private:
     void didBecomeUnresponsive() final;
 
     void terminateWebProcess(WebCore::ProcessIdentifier, IPC::MessageName);
+#if ENABLE(MODEL_PROCESS)
+    void terminateModelProcess(IPC::MessageName);
+#endif
     void processIsReadyToExit();
+    void shutdownPreventingScopeCountDidChange(RefCounterEvent);
+    void terminateIdleProcess();
 
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
     void didCreateContextForVisibilityPropagation(WebPageProxyIdentifier, WebCore::PageIdentifier, LayerHostingContextID);
@@ -293,6 +306,8 @@ private:
 #endif
 
     RefPtr<ProcessThrottler::Activity> m_activityFromWebProcesses;
+    ShutdownPreventingScopeCounter m_shutdownPreventingScopeCounter;
+    bool m_needsIdleExitCheck { false };
 #if ENABLE(MEDIA_STREAM)
     bool m_useMockCaptureDevices { false };
     WebCore::IntDegrees m_orientation { 0 };
@@ -333,6 +348,10 @@ private:
 
 #if ENABLE(VIDEO) || ENABLE(WEB_AUDIO)
     std::optional<WebCore::QualifiedPageIdentifier> m_nowPlayingOwnerPage;
+#endif
+
+#if HAVE(SCREEN_CAPTURE_KIT)
+    HashMap<TabCaptureWindowConsumerIdentifier, TabCaptureWindowIdentifier> m_tabCaptures;
 #endif
 };
 

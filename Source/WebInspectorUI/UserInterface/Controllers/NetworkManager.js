@@ -32,6 +32,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         super();
 
         this._frameIdentifierMap = new Map;
+        this._parentFrameIdentifierForAttachedFrameMap = new Map;
         this._mainFrame = null;
         this._resourceRequestIdentifierMap = new Map;
         this._lastFailedResource = null;
@@ -41,7 +42,10 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         this._waitingForMainFrameResourceTreePayload = true;
         this._transitioningPageTarget = false;
         this._needsAggregatedResourceTreeMerge = false;
+        this._aggregatedResourceTreeRequestGeneration = 0;
         this._networkEventsDuringPageTargetTransition = new Multimap;
+        this._networkEventsForProvisionalPage = new Multimap;
+        this._requestIdentifiersOfDiscardedProvisionalPage = new Set;
 
         this._sourceMapURLMap = new Map;
         this._downloadingSourceMaps = new Set;
@@ -70,6 +74,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         WI.targetManager.addEventListener(WI.TargetManager.Event.TargetRemoved, this._handleTargetRemoved, this);
 
         WI.settings.resourceCachingDisabled.addEventListener(WI.Setting.Event.Changed, this._handleResourceCachingDisabledSettingChanged, this);
+        WI.settings.clearNetworkOnNavigate.addEventListener(WI.Setting.Event.Changed, this._handleClearNetworkOnNavigateSettingChanged, this);
 
         if (NetworkManager.supportsOverridingResponses()) {
             WI.Resource.addEventListener(WI.SourceCode.Event.ContentDidChange, this._handleResourceContentChangedForLocalResourceOverride, this);
@@ -288,6 +293,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             WI.layerTreeManager?.initializeBackendTargetForSiteIsolation(WI.backendTarget);
             WI.deviceSettingsManager?.initializeBackendTargetForSiteIsolation(WI.backendTarget);
             WI.cssManager?.initializeBackendTargetForSiteIsolation(WI.backendTarget);
+            WI.initializeBackendTargetForSiteIsolation?.(WI.backendTarget);
         }
     }
 
@@ -295,7 +301,13 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     {
         this._transitioningPageTarget = true;
         this._waitingForMainFrameResourceTreePayload = true;
-        this._networkEventsDuringPageTargetTransition = new Multimap;
+        this._networkEventsDuringPageTargetTransition = this._networkEventsForProvisionalPage;
+        this._networkEventsForProvisionalPage = new Multimap;
+        this._requestIdentifiersOfDiscardedProvisionalPage.clear();
+
+        // Under Site Isolation, the new page target describes frames in other processes only as placeholders, so merge the
+        // aggregated tree after the bootstrap.
+        this._needsAggregatedResourceTreeMerge = true;
 
         let pageTarget = WI.pageTarget;
         console.assert(pageTarget && !pageTarget.isProvisional, pageTarget);
@@ -346,7 +358,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
         this._interceptionEnabled = enabled;
 
-        for (let target of this._interceptionTargets()) {
+        for (let target of this._networkTargets()) {
             // COMPATIBILITY (iOS 13.0): Network.setInterceptionEnabled did not exist.
             if (target.hasCommand("Network.setInterceptionEnabled"))
                 target.NetworkAgent.setInterceptionEnabled(this._interceptionEnabled);
@@ -423,10 +435,11 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         if (!WI.settings.sourceMapsEnabled.value)
             return;
 
-        // The baseURL could have come from a "//# sourceURL". Attempt to get a
-        // reasonable absolute URL for the base by using the main resource's URL.
-        if (WI.networkManager.mainFrame)
-            baseURL = absoluteURL(baseURL, WI.networkManager.mainFrame.url);
+        // The baseURL could have come from a "//# sourceURL". Attempt to get a reasonable absolute
+        // URL for the base by using the document URL of the frame that owns the source code.
+        let frame = originalSourceCode.parentFrame || originalSourceCode.resource?.parentFrame || this._mainFrame;
+        if (frame)
+            baseURL = absoluteURL(baseURL, frame.documentURL);
 
         if (sourceMapURL.startsWith("data:")) {
             this._loadAndParseSourceMap(sourceMapURL, baseURL, originalSourceCode);
@@ -663,6 +676,18 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     // PageObserver
 
+    frameDidNavigateWithinDocument(frameIdentifier, url, baseURL)
+    {
+        if (this._waitingForMainFrameResourceTreePayload)
+            return;
+
+        let frame = this.frameForIdentifier(frameIdentifier);
+        if (!frame)
+            return;
+
+        frame.navigatedWithinDocument(url, baseURL);
+    }
+
     frameDidNavigate(framePayload)
     {
         // Ignore this while waiting for the whole frame/resource tree.
@@ -725,6 +750,26 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
         if (frameWasLoadedInstantly)
             frame.mainResource.markAsFinished();
+
+        // Under Site Isolation, a document restored from the back/forward cache brings back subframes that no event describes,
+        // and initialize() above detached them.
+        if (!framePayload.parentId)
+            this._requestAggregatedResourceTree();
+    }
+
+    frameDidAttach(frameIdentifier, parentFrameIdentifier)
+    {
+        if (this._waitingForMainFrameResourceTreePayload)
+            return;
+
+        if (!parentFrameIdentifier)
+            return;
+
+        this._parentFrameIdentifierForAttachedFrameMap.set(frameIdentifier, parentFrameIdentifier);
+
+        let frame = this.frameForIdentifier(frameIdentifier);
+        if (frame)
+            this._addFrameToAttachedParentFrame(frame);
     }
 
     frameDidDetach(frameId)
@@ -732,6 +777,8 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         // Ignore this while waiting for the whole frame/resource tree.
         if (this._waitingForMainFrameResourceTreePayload)
             return;
+
+        this._parentFrameIdentifierForAttachedFrameMap.delete(frameId);
 
         var frame = this.frameForIdentifier(frameId);
         if (!frame)
@@ -761,14 +808,12 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     resourceRequestWillBeSent(requestIdentifier, frameIdentifier, loaderIdentifier, request, type, redirectResponse, timestamp, walltime, initiator, targetId)
     {
-        // Ignore this while waiting for the whole frame/resource tree.
-        if (this._waitingForMainFrameResourceTreePayload) {
-            const isFirst = true;
-            this._deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, (args) => {
-                this.resourceRequestWillBeSent(args.requestIdentifier, args.frameIdentifier, args.loaderIdentifier, args.request, args.type, args.redirectResponse, args.timestamp, args.walltime, args.initiator, args.targetId);
-            }, {frameIdentifier, loaderIdentifier, request, type, redirectResponse, timestamp, walltime, initiator, targetId});
+        const isFirst = true;
+        let deferred = this._deferNetworkEventIfNeeded(requestIdentifier, isFirst, (args) => {
+            this.resourceRequestWillBeSent(args.requestIdentifier, args.frameIdentifier, args.loaderIdentifier, args.request, args.type, args.redirectResponse, args.timestamp, args.walltime, args.initiator, args.targetId);
+        }, {frameIdentifier, loaderIdentifier, request, type, redirectResponse, timestamp, walltime, initiator, targetId});
+        if (deferred)
             return;
-        }
 
         var elapsedTime = WI.timelineManager.computeElapsedTime(timestamp);
         let resource = this._resourceRequestIdentifierMap.get(requestIdentifier);
@@ -945,14 +990,12 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     resourceRequestDidReceiveResponse(requestIdentifier, frameIdentifier, loaderIdentifier, type, response, timestamp)
     {
-        // Ignore this while waiting for the whole frame/resource tree.
-        if (this._waitingForMainFrameResourceTreePayload) {
-            const isFirst = false;
-            this._deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, (args) => {
-                this.resourceRequestDidReceiveResponse(args.requestIdentifier, args.frameIdentifier, args.loaderIdentifier, args.type, args.response, args.timestamp);
-            }, {frameIdentifier, loaderIdentifier, type, response, timestamp});
+        const isFirst = false;
+        let deferred = this._deferNetworkEventIfNeeded(requestIdentifier, isFirst, (args) => {
+            this.resourceRequestDidReceiveResponse(args.requestIdentifier, args.frameIdentifier, args.loaderIdentifier, args.type, args.response, args.timestamp);
+        }, {frameIdentifier, loaderIdentifier, type, response, timestamp});
+        if (deferred)
             return;
-        }
 
         var elapsedTime = WI.timelineManager.computeElapsedTime(timestamp);
         let resource = this._resourceRequestIdentifierMap.get(requestIdentifier);
@@ -994,14 +1037,12 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     resourceRequestDidReceiveData(requestIdentifier, dataLength, encodedDataLength, timestamp)
     {
-        // Ignore this while waiting for the whole frame/resource tree.
-        if (this._waitingForMainFrameResourceTreePayload) {
-            const isFirst = false;
-            this._deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, (args) => {
-                this.resourceRequestDidReceiveData(args.requestIdentifier, args.dataLength, args.encodedDataLength, args.timestamp);
-            }, {dataLength, encodedDataLength, timestamp});
+        const isFirst = false;
+        let deferred = this._deferNetworkEventIfNeeded(requestIdentifier, isFirst, (args) => {
+            this.resourceRequestDidReceiveData(args.requestIdentifier, args.dataLength, args.encodedDataLength, args.timestamp);
+        }, {dataLength, encodedDataLength, timestamp});
+        if (deferred)
             return;
-        }
 
         let resource = this._resourceRequestIdentifierMap.get(requestIdentifier);
         var elapsedTime = WI.timelineManager.computeElapsedTime(timestamp);
@@ -1020,14 +1061,12 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     resourceRequestDidFinishLoading(requestIdentifier, timestamp, sourceMapURL, metrics)
     {
-        // Ignore this while waiting for the whole frame/resource tree.
-        if (this._waitingForMainFrameResourceTreePayload) {
-            const isFirst = false;
-            this._deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, (args) => {
-                this.resourceRequestDidFinishLoading(args.requestIdentifier, args.timestamp, args.sourceMapURL, args.metrics);
-            }, {timestamp, sourceMapURL, metrics});
+        const isFirst = false;
+        let deferred = this._deferNetworkEventIfNeeded(requestIdentifier, isFirst, (args) => {
+            this.resourceRequestDidFinishLoading(args.requestIdentifier, args.timestamp, args.sourceMapURL, args.metrics);
+        }, {timestamp, sourceMapURL, metrics});
+        if (deferred)
             return;
-        }
 
         // By now we should always have the Resource. Either it was fetched when the inspector first opened with
         // Page.getResourceTree, or it was a currently loading resource that we learned about in resourceRequestDidReceiveResponse.
@@ -1050,14 +1089,12 @@ WI.NetworkManager = class NetworkManager extends WI.Object
 
     resourceRequestDidFailLoading(requestIdentifier, canceled, timestamp, errorText)
     {
-        // Ignore this while waiting for the whole frame/resource tree.
-        if (this._waitingForMainFrameResourceTreePayload) {
-            const isFirst = false;
-            this._deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, (args) => {
-                this.resourceRequestDidFailLoading(args.requestIdentifier, args.canceled, args.timestamp, args.errorText);
-            }, {canceled, timestamp, errorText});
+        const isFirst = false;
+        let deferred = this._deferNetworkEventIfNeeded(requestIdentifier, isFirst, (args) => {
+            this.resourceRequestDidFailLoading(args.requestIdentifier, args.canceled, args.timestamp, args.errorText);
+        }, {canceled, timestamp, errorText});
+        if (deferred)
             return;
-        }
 
         // By now we should always have the Resource. Either it was fetched when the inspector first opened with
         // Page.getResourceTree, or it was a currently loading resource that we learned about in resourceRequestDidReceiveResponse.
@@ -1269,19 +1306,36 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             frame.addExecutionContext(executionContext);
     }
 
+    executionContextDestroyed(target, executionContextId)
+    {
+        // Match by target and identifier, not by object: re-enabling Runtime announces each context again
+        // as a new object. Remove it from its frame first, so a listener of either removal that picks a
+        // replacement context cannot pick this one.
+        for (let frame of this._frameIdentifierMap.values()) {
+            if (frame.removeExecutionContextWithIdentifier(target, executionContextId))
+                break;
+        }
+
+        if (target instanceof WI.FrameTarget)
+            target.removeExecutionContextWithIdentifier(executionContextId);
+    }
+
     // Private
 
     _handleResourceCachingDisabledSettingChanged(event)
     {
-        let targets = new Set(WI.targets);
-
-        // Under Site Isolation, cross-origin frames are reached only through the multiplexing target.
-        if (this._enabledNetworkForSiteIsolation && WI.backendTarget)
-            targets.add(WI.backendTarget);
-
-        for (let target of targets) {
+        for (let target of this._networkTargets()) {
             if (target.hasCommand("Network.setResourceCachingDisabled"))
                 target.NetworkAgent.setResourceCachingDisabled(WI.settings.resourceCachingDisabled.value);
+        }
+    }
+
+    _handleClearNetworkOnNavigateSettingChanged(event)
+    {
+        for (let target of this._networkTargets()) {
+            // COMPATIBILITY (macOS 26.4, iOS 26.4): Network.setClearResourceDataOnNavigate did not exist yet.
+            if (target.hasCommand("Network.setClearResourceDataOnNavigate"))
+                target.NetworkAgent.setClearResourceDataOnNavigate(WI.settings.clearNetworkOnNavigate.value);
         }
     }
 
@@ -1313,6 +1367,19 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         frame.clearExecutionContexts();
         for (let context of survivors)
             frame.addExecutionContext(context);
+    }
+
+    _addFrameToAttachedParentFrame(frame)
+    {
+        let parentFrameIdentifier = this._parentFrameIdentifierForAttachedFrameMap.get(frame.id);
+        if (!parentFrameIdentifier)
+            return;
+
+        let parentFrame = this.frameForIdentifier(parentFrameIdentifier);
+        if (!parentFrame || parentFrame === frame || frame.parentFrame === parentFrame)
+            return;
+
+        parentFrame.addChildFrame(frame);
     }
 
     _createPlaceholderFrame(frameIdentifier, loaderIdentifier, frameOptions = {})
@@ -1377,6 +1444,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             frame = new WI.Frame(frameIdentifier, frameOptions.name, frameOptions.securityOrigin, resourceOptions.loaderIdentifier, resource);
             this._frameIdentifierMap.set(frame.id, frame);
             this._associateTargetExecutionContextsWithFrame(frame);
+            this._addFrameToAttachedParentFrame(frame);
 
             // If we don't have a main frame, assume this is it. This can change later in
             // frameDidNavigate when the parent frame is known.
@@ -1548,6 +1616,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         this._resourceRequestIdentifierMap = new Map;
         this._lastFailedResource = null;
         this._frameIdentifierMap = new Map;
+        this._parentFrameIdentifierForAttachedFrameMap = new Map;
 
         var oldMainFrame = this._mainFrame;
 
@@ -1562,7 +1631,10 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         // but they don't listen for main frame changes.
         if (this._transitioningPageTarget) {
             this._transitioningPageTarget = false;
-            this._mainFrame._dispatchMainResourceDidChangeEvent(oldMainFrame.mainResource);
+
+            // Every target of the previous page is gone by now, so these are the new page's targets, including the main frame's
+            // (created before the page target commits). They may have reported their state before this emulated change.
+            this._mainFrame._dispatchMainResourceDidChangeEvent(oldMainFrame.mainResource, {newPageTargets: new Set(WI.targets)});
         }
 
         if (this._needsAggregatedResourceTreeMerge) {
@@ -1574,10 +1646,59 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     // Only served once ProxyingPageAgent is live, which the first Frame target signals; see initializeTarget.
     _requestAggregatedResourceTree()
     {
+        if (!this._enabledPageForSiteIsolation)
+            return;
+
         if (!WI.backendTarget || !WI.backendTarget.hasDomain("Page"))
             return;
 
-        WI.backendTarget.PageAgent.getResourceTree(this._mergeAggregatedResourceTreePayload.bind(this));
+        // A main frame commit requests the tree again, and ProxyingPageAgent gathers replies from several processes, so an
+        // older request can reply after a newer commit. Only the latest request describes the current document.
+        let generation = ++this._aggregatedResourceTreeRequestGeneration;
+        WI.backendTarget.PageAgent.getResourceTree((error, mainFramePayload) => {
+            if (generation !== this._aggregatedResourceTreeRequestGeneration)
+                return;
+            this._mergeAggregatedResourceTreePayload(error, mainFramePayload);
+        });
+    }
+
+    // Returns true if the event is deferred, or dropped, until the page target transitions.
+    _deferNetworkEventIfNeeded(requestIdentifier, isFirst, callback, args)
+    {
+        if (this._requestIdentifiersOfDiscardedProvisionalPage.has(requestIdentifier))
+            return true;
+
+        if (this._waitingForMainFrameResourceTreePayload) {
+            this._deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, callback, args);
+            return true;
+        }
+
+        if (!this._isNetworkEventForProvisionalPage(requestIdentifier, isFirst, args))
+            return false;
+
+        this._networkEventsForProvisionalPage.add(requestIdentifier, {isFirst, callback, args});
+        return true;
+    }
+
+    // Under Site Isolation, Network events come through the backend target, which doesn't hold them until the
+    // provisional page target commits, so the request of the new main document arrives before the transition.
+    _isNetworkEventForProvisionalPage(requestIdentifier, isFirst, args)
+    {
+        if (this._networkEventsForProvisionalPage.has(requestIdentifier))
+            return true;
+
+        if (!this._enabledNetworkForSiteIsolation)
+            return false;
+
+        if (!isFirst || args.type !== InspectorBackend.Enum.Page.ResourceType.Document)
+            return false;
+
+        // A request for a known or attached frame isn't for the new main frame. Protocol frame identifiers include the
+        // hosting process, so the new main frame is unknown here even when the new process keeps the main frame.
+        if (this.frameForIdentifier(args.frameIdentifier) || this._parentFrameIdentifierForAttachedFrameMap.has(args.frameIdentifier))
+            return false;
+
+        return WI.targetManager.targets.some((target) => target.type === WI.TargetType.Page && target.isProvisional);
     }
 
     _deferNetworkEventDuringPageTargetTransition(requestIdentifier, isFirst, callback, args)
@@ -1774,20 +1895,35 @@ WI.NetworkManager = class NetworkManager extends WI.Object
             if (!parentFrame)
                 return;
 
+            // A frame with no committed document yet, e.g. an iframe of a document that just committed, has nothing to
+            // describe. Live events add it when its document commits.
+            if (!framePayload.url)
+                return;
+
             frame = this._createFrame(framePayload);
             parentFrame.addChildFrame(frame);
-        } else if (this._canUpdateMainResourceFromPayload(frame, framePayload)) {
-            frame.updateInitialPlaceholderMainResource(framePayload.url, {
-                mimeType: framePayload.mimeType,
-                loaderIdentifier: framePayload.loaderId,
-                name: framePayload.name,
-                securityOrigin: framePayload.securityOrigin,
-            });
+        } else {
+            // A frame restored from the back/forward cache with its parent's document is still known, but the parent's
+            // navigation removed it from the frame tree. Attach the same frame again, which keeps the resources it has.
+            if (parentFrame && !frame.parentFrame && frame !== this._mainFrame)
+                parentFrame.addChildFrame(frame);
+
+            // The page target describes the main frame itself. After a back/forward cache restore, the snapshot can even
+            // describe the document it replaced.
+            if (parentFrame && this._canUpdateMainResourceFromPayload(frame, framePayload)) {
+                frame.updateInitialPlaceholderMainResource(framePayload.url, {
+                    mimeType: framePayload.mimeType,
+                    loaderIdentifier: framePayload.loaderId,
+                    name: framePayload.name,
+                    securityOrigin: framePayload.securityOrigin,
+                });
+            }
         }
 
         for (let resourcePayload of payload.resources || []) {
-            // The main resource is included as a resource. Skip it, since the frame already has one.
-            if (resourcePayload.type === "Document" && resourcePayload.url === framePayload.url)
+            // The main resource is included as a resource. Skip it, since the frame already has one. Compare with the model's
+            // main resource too, since the snapshot's URL for the main frame can be older (see above).
+            if (resourcePayload.type === "Document" && (resourcePayload.url === framePayload.url || resourcePayload.url === frame.mainResource.url))
                 continue;
 
             // Never replace: a resource the frontend watched load carries request, timing and size data this
@@ -1821,6 +1957,10 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     // place rather than being treated as a navigation.
     _canUpdateMainResourceFromPayload(frame, framePayload)
     {
+        // No URL means the frame has not committed a document yet.
+        if (!framePayload.url)
+            return false;
+
         // Nothing to learn: the model already describes this document.
         if (frame.mainResource.url === framePayload.url)
             return false;
@@ -1861,11 +2001,11 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         };
     }
 
-    _interceptionTargets()
+    _networkTargets()
     {
-        // Under Site Isolation, the Network domain (and with it interception) lives on the
-        // multiplexing backend target, which WI.targets leaves out. Frame targets have no Network
-        // domain; the backend target intercepts the loads of every frame of the page.
+        // Under Site Isolation, the Network domain lives on the multiplexing backend target, which
+        // WI.targets leaves out. Frame targets have no Network domain; the backend target handles
+        // the loads of every frame of the page.
         let targets = WI.targets;
         if (this._enabledNetworkForSiteIsolation && WI.backendTarget && !targets.includes(WI.backendTarget))
             targets = [WI.backendTarget, ...targets];
@@ -1877,7 +2017,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         console.assert(localResourceOverride instanceof WI.LocalResourceOverride, localResourceOverride);
         console.assert(!localResourceOverride.disabled, localResourceOverride);
 
-        let targets = specificTarget ? [specificTarget] : this._interceptionTargets();
+        let targets = specificTarget ? [specificTarget] : this._networkTargets();
         for (let target of targets) {
             // COMPATIBILITY (iOS 13.0): Network.addInterception did not exist yet.
             if (!target.hasCommand("Network.addInterception"))
@@ -1891,7 +2031,7 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     {
         console.assert(localResourceOverride instanceof WI.LocalResourceOverride, localResourceOverride);
 
-        let targets = specificTarget ? [specificTarget] : this._interceptionTargets();
+        let targets = specificTarget ? [specificTarget] : this._networkTargets();
         for (let target of targets) {
             // COMPATIBILITY (iOS 13.0): Network.removeInterception did not exist yet.
             if (!target.hasCommand("Network.removeInterception"))
@@ -2002,9 +2142,30 @@ WI.NetworkManager = class NetworkManager extends WI.Object
         };
 
         if (sourceMapURL.startsWith("data:")) {
-            let {mimeType, base64, data} = parseDataURL(sourceMapURL);
-            let content = base64 ? atob(data) : data;
-            sourceMapLoaded(null, content, mimeType, 0);
+            let parsedDataURL = parseDataURL(sourceMapURL);
+            if (!parsedDataURL) {
+                this._sourceMapLoadFailed(sourceMapURL);
+                return;
+            }
+
+            // Source maps are UTF-8, but `atob` yields one character per byte.
+            let content = null;
+            try {
+                if (parsedDataURL.base64) {
+                    let decoded = atob(parsedDataURL.data);
+                    let bytes = new Uint8Array(decoded.length);
+                    for (let i = 0; i < decoded.length; ++i)
+                        bytes[i] = decoded.charCodeAt(i);
+                    content = new TextDecoder("utf-8").decode(bytes);
+                } else
+                    content = parsedDataURL.data;
+            } catch { }
+            if (typeof content !== "string") {
+                this._sourceMapLoadFailed(sourceMapURL);
+                return;
+            }
+
+            sourceMapLoaded(null, content, parsedDataURL.mimeType, 0);
             return;
         }
 
@@ -2167,6 +2328,15 @@ WI.NetworkManager = class NetworkManager extends WI.Object
     _handleTargetRemoved(event)
     {
         let {target} = event.data;
+        if (target.type === WI.TargetType.Page && target.isProvisional) {
+            // No main frame takes the held requests, and none is listed already, since protocol request identifiers
+            // include the process. Their process can still report them later if it hosts other frames of this page.
+            for (let requestIdentifier of this._networkEventsForProvisionalPage.keys())
+                this._requestIdentifiersOfDiscardedProvisionalPage.add(requestIdentifier);
+            this._networkEventsForProvisionalPage.clear();
+            return;
+        }
+
         if (!(target instanceof WI.FrameTarget))
             return;
 

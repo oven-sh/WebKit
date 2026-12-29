@@ -33,6 +33,7 @@
 #include "HTTPParsers.h"
 #include "ScriptExecutionContext.h"
 #include <JavaScriptCore/ConsoleTypes.h>
+#include <wtf/Borrow.h>
 #include <wtf/text/MakeString.h>
 
 namespace WebCore::DOMCacheEngine {
@@ -119,7 +120,7 @@ bool queryCacheMatch(const ResourceRequest& request, const URL& url, bool hasVar
     if (hasVaryStar)
         return false;
 
-    for (const auto& pair : varyHeaders) {
+    for (const auto& pair : borrow(varyHeaders)) {
         if (pair.value != request.httpHeaderField(pair.key))
             return false;
     }
@@ -160,7 +161,7 @@ CrossThreadRecord toCrossThreadRecord(Record&& record)
         record.updateResponseCounter,
         record.requestHeadersGuard,
         WTF::move(record.request).isolatedCopy(),
-        WTF::move(record.options).isolatedCopy(),
+        WTF::move(record.options),
         WTF::move(record.referrer).isolatedCopy(),
         record.responseHeadersGuard,
         record.response.crossThreadData(),
@@ -192,7 +193,7 @@ CrossThreadRecord CrossThreadRecord::isolatedCopy() &&
         updateResponseCounter,
         requestHeadersGuard,
         WTF::move(request).isolatedCopy(),
-        WTF::move(options).isolatedCopy(),
+        WTF::move(options),
         WTF::move(referrer).isolatedCopy(),
         responseHeadersGuard,
         WTF::move(response).isolatedCopy(),

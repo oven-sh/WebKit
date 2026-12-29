@@ -68,7 +68,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(HTMLOptionElement);
 using namespace HTMLNames;
 
 HTMLOptionElement::HTMLOptionElement(const QualifiedName& tagName, Document& document)
-    : HTMLElement(tagName, document, TypeFlag::HasCustomStyleResolveCallbacks)
+    : HTMLElement(tagName, document)
 {
     ASSERT(hasTagName(optionTag));
 }
@@ -193,8 +193,7 @@ auto HTMLOptionElement::insertionSteps(InsertionType insertionType, ContainerNod
         if (m_shadowTreeNeedsUpdate)
             protect(document())->addElementWithPendingUserAgentShadowTreeUpdate(*this);
         if (newOwnerSelect) {
-            if (!newOwnerSelect->multiple())
-                newOwnerSelect->queueSelectedContentUpdate(*this);
+            newOwnerSelect->queueSelectedContentUpdate(*this);
             result = NeedsPostConnectionSteps::Yes;
         }
     }
@@ -208,12 +207,9 @@ void HTMLOptionElement::postConnectionSteps()
     if (!select || !select->hasSelectedContentDescendants())
         return;
 
-    if (select->multiple()) {
-        // The select clones its options once it finishes parsing them.
-        if (select->isFinishedParsingChildren())
-            select->queueSelectedContentUpdate(*this);
+    // Inserting options one by one would otherwise clone all of them each time.
+    if (select->shouldCloneOptionsToSelectedContent())
         return;
-    }
 
     if (!select->isFinishedParsingChildren()) {
         if (selectedWithoutUpdate())
@@ -248,9 +244,9 @@ void HTMLOptionElement::removingSteps(RemovalType removalType, ContainerNode& ol
     }
 }
 
-void HTMLOptionElement::movingSteps(MovingType movingType, ContainerNode& oldParent)
+void HTMLOptionElement::movingSteps(MovingType movingType, ContainerNode& oldParent, Node& subtreeRoot)
 {
-    HTMLElement::movingSteps(movingType, oldParent);
+    HTMLElement::movingSteps(movingType, oldParent, subtreeRoot);
 
     RefPtr oldSelect = m_ownerSelect;
     RefPtr newSelect = HTMLSelectElement::findOwnerSelect(parentNode(), HTMLSelectElement::ExcludeOptGroup::No);
@@ -258,7 +254,7 @@ void HTMLOptionElement::movingSteps(MovingType movingType, ContainerNode& oldPar
         if (newSelect) {
             newSelect->setRecalcListItems();
             newSelect->invalidateButtonText();
-            if (newSelect->multiple()) {
+            if (newSelect->shouldCloneOptionsToSelectedContent()) {
                 if (oldParent.isInclusiveDescendantOf(*newSelect))
                     newSelect->queueSelectedContentUpdate(*this);
             } else if (selectedWithoutUpdate() && oldParent.isInclusiveDescendantOf(*newSelect))
@@ -298,7 +294,7 @@ void HTMLOptionElement::finishParsingChildren()
         return;
 
     RefPtr select = m_ownerSelect;
-    if (!select || select->multiple())
+    if (!select || select->shouldCloneOptionsToSelectedContent())
         return;
 
     // When the owning <select> is still being parsed, use selectedWithoutUpdate()
@@ -484,6 +480,8 @@ void HTMLOptionElement::attributeChanged(const QualifiedName& name, const AtomSt
         break;
     }
     case AttributeNames::valueAttr:
+        if (RefPtr select = ownerSelectElement())
+            select->updateValidity();
         for (Ref dataList : ancestorsOfType<HTMLDataListElement>(*this))
             dataList->optionElementChildrenChanged();
         break;
@@ -506,8 +504,10 @@ void HTMLOptionElement::parseDisabledAttribute(const AtomString& value)
         m_disabled = newDisabled;
     }
 
-    if (select)
+    if (select) {
         select->resetSelectedness(oldSelectedOption.get());
+        select->invalidateListBoxRendererState();
+    }
 }
 
 String HTMLOptionElement::value() const
@@ -581,6 +581,12 @@ void HTMLOptionElement::setSelectedState(bool selected, AllowStyleInvalidation a
 
     m_isSelected = selected;
 
+    // Without style invalidation the select's list items are being recalculated, which invalidates the select.
+    if (allowStyleInvalidation == AllowStyleInvalidation::Yes) {
+        if (RefPtr select = ownerSelectElement())
+            select->invalidateListBoxRendererState();
+    }
+
     if (CheckedPtr cache = protect(document())->existingAXObjectCache())
         cache->onSelectedOptionChanged(*this);
 }
@@ -589,14 +595,6 @@ void HTMLOptionElement::descendantsChanged()
 {
     if (RefPtr select = ownerSelectElement())
         select->optionElementChildrenChanged();
-}
-
-void HTMLOptionElement::willResetComputedStyle()
-{
-    if (RefPtr select = ownerSelectElement()) {
-        if (CheckedPtr selectRenderer = select->renderer())
-            selectRenderer->repaint();
-    }
 }
 
 HTMLSelectElement* HTMLOptionElement::ownerSelectElement() const

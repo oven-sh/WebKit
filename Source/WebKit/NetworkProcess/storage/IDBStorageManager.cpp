@@ -44,16 +44,16 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(IDBStorageManager);
 
 static bool migrateOriginDataImpl(const String& oldOriginDirectory, const String& newOriginDirectory, NOESCAPE const Function<String(const String&)>& createFileNameFunction)
 {
-    if (oldOriginDirectory.isEmpty() || !FileSystem::fileExists(oldOriginDirectory))
+    if (oldOriginDirectory.isEmpty() || !FileSystem::fileExists(oldOriginDirectory.impl()))
         return true;
 
-    const auto fileNames = FileSystem::listDirectory(oldOriginDirectory);
+    const auto fileNames = FileSystem::listDirectory(oldOriginDirectory.impl());
     if (fileNames.isEmpty()) {
-        FileSystem::deleteEmptyDirectory(oldOriginDirectory);
+        FileSystem::deleteEmptyDirectory(oldOriginDirectory.impl());
         return true;
     }
 
-    FileSystem::makeAllDirectories(newOriginDirectory);
+    FileSystem::makeAllDirectories(newOriginDirectory.impl());
     bool allMoved = true;
     for (auto& name : fileNames) {
         // This is an origin directory for third-party data.
@@ -61,15 +61,15 @@ static bool migrateOriginDataImpl(const String& oldOriginDirectory, const String
             continue;
 
         // Do not overwrite existing files.
-        auto newPath = FileSystem::pathByAppendingComponent(newOriginDirectory, createFileNameFunction(name));
-        if (FileSystem::fileExists(newPath))
+        String newPath = FileSystem::pathByAppendingComponent(newOriginDirectory, createFileNameFunction(name.get()));
+        if (FileSystem::fileExists(newPath.impl()))
             continue;
 
         auto oldPath = FileSystem::pathByAppendingComponent(oldOriginDirectory, name);
-        allMoved &= FileSystem::moveFile(oldPath, newPath);
+        allMoved &= FileSystem::moveFile(oldPath, newPath.impl());
     }
 
-    FileSystem::deleteEmptyDirectory(oldOriginDirectory);
+    FileSystem::deleteEmptyDirectory(oldOriginDirectory.impl());
     return allMoved;
 }
 
@@ -80,13 +80,13 @@ void IDBStorageManager::createVersionDirectoryIfNeeded(const String& rootDirecto
 
     bool oldVersionDirectoryExists = false;
     Vector<String> oldVersionNames;
-    const auto fileNames = FileSystem::listDirectory(rootDirectory);
+    const auto fileNames = FileSystem::listDirectory(rootDirectory.impl());
     for (auto& name : fileNames) {
         if (name == "v0"_s)
             oldVersionDirectoryExists = true;
         if (name != "v0"_s && name != "v1"_s) {
             if (auto origin = WebCore::SecurityOriginData::fromDatabaseIdentifier(name))
-                oldVersionNames.append(name);
+                oldVersionNames.append(name.get());
         }
     }
 
@@ -153,7 +153,7 @@ uint64_t IDBStorageManager::idbStorageSize(const String& originDirectory)
 
 static void getOriginsForVersion(const String& versionPath, HashSet<WebCore::ClientOrigin>& origins)
 {
-    for (auto& topDatabaseIdentifier : FileSystem::listDirectory(versionPath)) {
+    for (auto& topDatabaseIdentifier : FileSystem::listDirectory(versionPath.impl())) {
         auto topOrigin = WebCore::SecurityOriginData::fromDatabaseIdentifier(topDatabaseIdentifier);
         if (!topOrigin)
             continue;
@@ -210,7 +210,7 @@ IDBStorageManager::IDBStorageManager(WorkQueue& queue, const String& path, IDBSt
 IDBStorageManager::~IDBStorageManager()
 {
     m_isClosing = true;
-    for (auto& database : m_databases.values())
+    for (auto& database : borrow(m_databases).values())
         database->immediateClose();
 }
 
@@ -221,14 +221,14 @@ bool IDBStorageManager::isActive() const
 
 bool IDBStorageManager::hasDataInMemory() const
 {
-    return std::ranges::any_of(m_databases.values(), [&](auto& database) {
+    return std::ranges::any_of(borrow(m_databases).values(), [&](auto& database) {
         return database->hasDataInMemory();
     });
 }
 
 void IDBStorageManager::closeDatabasesForDeletion()
 {
-    for (auto& database : m_databases.values())
+    for (auto& database : borrow(m_databases).values())
         database->immediateClose();
 
     m_databases.clear();
@@ -239,7 +239,7 @@ void IDBStorageManager::stopDatabaseActivitiesForSuspend()
     if (m_path.isEmpty())
         return;
 
-    for (auto& database : m_databases.values()) {
+    for (auto& database : borrow(m_databases).values()) {
         // Only stop databases with non-ephemeral backing store that can hold database file lock.
         if (!database->identifier().isTransient())
             database->abortActiveTransactions();
@@ -248,11 +248,9 @@ void IDBStorageManager::stopDatabaseActivitiesForSuspend()
 
 WebCore::IDBServer::UniqueIDBDatabase& IDBStorageManager::getOrCreateUniqueIDBDatabase(const WebCore::IDBDatabaseIdentifier& identifier) LIFETIME_BOUND
 {
-    auto addResult = m_databases.add(identifier, nullptr);
-    if (addResult.isNewEntry)
-        addResult.iterator->value = makeUnique<WebCore::IDBServer::UniqueIDBDatabase>(m_queue, *this, identifier);
-
-    return *addResult.iterator->value;
+    return *m_databases.ensure(identifier, [&] {
+        return makeUnique<WebCore::IDBServer::UniqueIDBDatabase>(m_queue, *this, identifier);
+    }).iterator->value;
 }
 
 void IDBStorageManager::openDatabase(WebCore::IDBServer::IDBConnectionToClient& connectionToClient, const WebCore::IDBOpenRequestData& requestData)
@@ -280,7 +278,7 @@ Vector<WebCore::IDBDatabaseNameAndVersion> IDBStorageManager::getAllDatabaseName
 {
     Vector<WebCore::IDBDatabaseNameAndVersion> result;
     HashSet<String> visitedDatabasePaths;
-    for (auto& database : m_databases.values()) {
+    for (auto& database : borrow(m_databases).values()) {
         auto path = database->filePath();
         if (!path.isEmpty())
             visitedDatabasePaths.add(path);
@@ -289,9 +287,9 @@ Vector<WebCore::IDBDatabaseNameAndVersion> IDBStorageManager::getAllDatabaseName
             result.append(WTF::move(*nameAndVersion));
     }
 
-    auto databaseIdentifiers = FileSystem::listDirectory(m_path);
+    auto databaseIdentifiers = FileSystem::listDirectory(m_path.impl());
     for (auto identifier : databaseIdentifiers) {
-        auto databaseDirectory = FileSystem::pathByAppendingComponent(m_path, identifier);
+        String databaseDirectory = FileSystem::pathByAppendingComponent(m_path, identifier);
         auto databasePath = WebCore::IDBServer::SQLiteIDBBackingStore::fullDatabasePathForDirectory(databaseDirectory);
         if (visitedDatabasePaths.contains(databasePath))
             continue;
@@ -362,7 +360,7 @@ void IDBStorageManager::requestSpace(const WebCore::ClientOrigin&, uint64_t size
 
 void IDBStorageManager::handleLowMemoryWarning()
 {
-    for (auto& database : m_databases.values())
+    for (auto& database : borrow(m_databases).values())
         database->handleLowMemoryWarning();
 }
 

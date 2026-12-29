@@ -32,7 +32,6 @@
 #include "DocumentLoader.h"
 #include "DocumentPage.h"
 #include "DocumentQuirks.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "HTMLMediaElement.h"
 #include "JSDOMPromiseDeferred.h"
@@ -49,6 +48,7 @@
 #include "PageGroup.h"
 #include "PlatformMediaSessionManager.h"
 #include "Settings.h"
+#include "TaskSource.h"
 #include "UserMediaController.h"
 #include <wtf/Borrow.h>
 #include <wtf/CryptographicallyRandomNumber.h>
@@ -255,13 +255,14 @@ void MediaSession::setReadyState(MediaSessionReadyState state)
 #endif
 
 #if ENABLE(MEDIA_SESSION_PLAYLIST)
-ExceptionOr<void> MediaSession::setPlaylist(ScriptExecutionContext& context, Vector<Ref<MediaMetadata>>&& playlist)
+ExceptionOr<void> MediaSession::setPlaylist(ScriptExecutionContext& context, Vector<Ref<MediaMetadata>>&& playlistMoveIn)
 {
+    const auto playlist = WTF::move(playlistMoveIn);
     ALWAYS_LOG(LOGIDENTIFIER);
 
     Vector<Ref<MediaMetadata>> resolvedPlaylist(ReserveCapacityTag { }, playlist.size());
 
-    for (auto& entry : borrow(playlist)) {
+    for (auto& entry : playlist) {
         auto resolvedEntry = MediaMetadata::create(context, { entry->metadata() });
         if (resolvedEntry.hasException())
             return resolvedEntry.releaseException();
@@ -407,14 +408,14 @@ bool MediaSession::callActionHandler(const MediaSessionActionDetails& actionDeta
     MediaSessionActionDetails effectiveActionDetails = actionDetails;
     {
         Locker lock { m_actionHandlersLock };
-        handler = m_actionHandlers.get(actionDetails.action);
+        handler = copy(m_actionHandlers.get(actionDetails.action));
         if (!handler) {
             if (actionDetails.action == MediaSessionAction::Nexttrack) {
-                handler = m_actionHandlers.get(MediaSessionAction::Nextslide);
+                handler = copy(m_actionHandlers.get(MediaSessionAction::Nextslide));
                 if (handler)
                     effectiveActionDetails.action = MediaSessionAction::Nextslide;
             } else if (actionDetails.action == MediaSessionAction::Previoustrack) {
-                handler = m_actionHandlers.get(MediaSessionAction::Previousslide);
+                handler = copy(m_actionHandlers.get(MediaSessionAction::Previousslide));
                 if (handler)
                     effectiveActionDetails.action = MediaSessionAction::Previousslide;
             }
@@ -567,7 +568,21 @@ RefPtr<HTMLMediaElement> MediaSession::activeMediaElement() const
     if (!page)
         return nullptr;
 
-    return page->bestMediaElementForRemoteControls(MediaElementSession::PlaybackControlsPurpose::MediaSession, document.get());
+    // Each Now Playing eligibility check during one remote controls selection asks for this, and the answer cannot change
+    // until the selection ends, so search the page once per selection instead of once per media element.
+    RefPtr manager = page->mediaSessionManagerIfExists();
+    auto selectionIdentifier = manager ? manager->remoteControlsSelectionIdentifier() : 0;
+    if (selectionIdentifier && selectionIdentifier == m_activeMediaElementSelectionIdentifier)
+        return m_activeMediaElementForSelection.get();
+
+    if (manager)
+        manager->didSearchPageForActiveMediaElement();
+    RefPtr element = page->bestMediaElementForRemoteControls(MediaElementSession::PlaybackControlsPurpose::MediaSession, document.get());
+    if (selectionIdentifier) {
+        m_activeMediaElementSelectionIdentifier = selectionIdentifier;
+        m_activeMediaElementForSelection = element.get();
+    }
+    return element;
 }
 
 void MediaSession::updateReportedPosition()
@@ -635,7 +650,7 @@ void MediaSession::updateNowPlayingInfo(NowPlayingInfo& info)
         info.metadata.artwork = { {
             .src = metadataWithImage->artworkSrc(),
             .mimeType = image->mimeType(),
-            .image = image->nativeImage(ImageDrawDescriptor { artworkImage.concreteObjectSize }),
+            .image = image->nativeImage(artworkImage.descriptor),
         } };
     }
     if (m_metadata) {
@@ -674,7 +689,7 @@ void MediaSession::updateCaptureState(bool isActive, DOMPromiseDeferred<void>&& 
         RefPtr document = weakDocument;
         if (!document)
             return;
-        protect(document->eventLoop())->queueTask(TaskSource::MediaElement, [promise = WTF::move(promise), exception = WTF::move(exception)] () mutable {
+        document->queueTask(TaskSource::MediaElement, [promise = WTF::move(promise), exception = WTF::move(exception)] mutable {
             if (exception) {
                 promise.reject(WTF::move(*exception));
                 return;
@@ -695,7 +710,7 @@ void MediaSession::notifyReadyStateObservers()
 }
 #endif
 
-String MediaPositionState::toJSONString() const
+RefPtr<StringImpl> MediaPositionState::toJSONString() const
 {
     auto object = JSON::Object::create();
 
@@ -703,7 +718,7 @@ String MediaPositionState::toJSONString() const
     object->setDouble("playbackRate"_s, playbackRate);
     object->setDouble("position"_s, position);
 
-    return object->toJSONString();
+    return object->toJSONString().releaseImpl();
 }
 
 void MediaSession::mayResumePlayback(bool shouldResume)

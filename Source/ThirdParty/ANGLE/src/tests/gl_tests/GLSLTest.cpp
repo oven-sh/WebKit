@@ -4,14 +4,17 @@
 // found in the LICENSE file.
 //
 
-#ifdef UNSAFE_BUFFERS_BUILD
-#    pragma allow_unsafe_buffers
-#endif
-
 #include "test_utils/ANGLETest.h"
 
 #include <array>
+#include <atomic>
+#include <locale>
+#include <thread>
+#include <vector>
 
+#include "GLSLANG/ShaderLang.h"
+#include "common/debug.h"
+#include "common/span.h"
 #include "test_utils/angle_test_configs.h"
 #include "test_utils/gl_raii.h"
 #include "util/shader_utils.h"
@@ -367,80 +370,80 @@ class GLSLTest : public ANGLETest<>
         }
     }
 
+    std::string GenerateShaderWithUniformsAndSamplers(GLint uniformCount,
+                                                      GLint samplersCount,
+                                                      const char *prefix,
+                                                      const char *outputVar,
+                                                      const char *defaultOutputValue)
+    {
+        std::stringstream shader;
+
+        // Pack all but 4 uniform vectors into an array to avoid generating thousands of separate
+        // struct members in the default uniform block and thousands of separate additions in main()
+        // when GL_MAX_*_UNIFORM_VECTORS is large (e.g. 4096 on Vulkan and D3D11).
+        constexpr GLint kMaxStandaloneUniforms = 4;
+        const GLint arrayUniformCount =
+            (uniformCount > kMaxStandaloneUniforms) ? (uniformCount - kMaxStandaloneUniforms) : 0;
+        const GLint standaloneUniformCount = uniformCount - arrayUniformCount;
+
+        shader << "precision mediump float;\n";
+
+        if (arrayUniformCount > 0)
+        {
+            shader << "uniform vec4 " << prefix << "vArr[" << arrayUniformCount << "];\n";
+        }
+
+        for (int i = 0; i < standaloneUniformCount; i++)
+        {
+            shader << "uniform vec4 " << prefix << "v" << i << ";\n";
+        }
+
+        for (int i = 0; i < samplersCount; i++)
+        {
+            shader << "uniform sampler2D " << prefix << "s" << i << ";\n";
+        }
+
+        shader << "void main()\n{\n";
+
+        if (arrayUniformCount > 0)
+        {
+            shader << "    " << outputVar << " += " << prefix << "vArr[0] + " << prefix << "vArr["
+                   << (arrayUniformCount - 1) << "];\n";
+        }
+
+        for (int i = 0; i < standaloneUniformCount; i++)
+        {
+            shader << "    " << outputVar << " += " << prefix << "v" << i << ";\n";
+        }
+
+        for (int i = 0; i < samplersCount; i++)
+        {
+            shader << "    " << outputVar << " += texture2D(" << prefix << "s" << i
+                   << ", vec2(0.0, 0.0));\n";
+        }
+
+        if (uniformCount == 0 && samplersCount == 0)
+        {
+            shader << "    " << outputVar << " = " << defaultOutputValue << ";\n";
+        }
+
+        shader << "}\n";
+        return shader.str();
+    }
+
     void CompileGLSLWithUniformsAndSamplers(GLint vertexUniformCount,
                                             GLint fragmentUniformCount,
                                             GLint vertexSamplersCount,
                                             GLint fragmentSamplersCount,
                                             bool expectSuccess)
     {
-        std::stringstream vertexShader;
-        std::stringstream fragmentShader;
+        const std::string vertexShader = GenerateShaderWithUniformsAndSamplers(
+            vertexUniformCount, vertexSamplersCount, "vs_", "gl_Position", "vec4(0.0)");
+        const std::string fragmentShader = GenerateShaderWithUniformsAndSamplers(
+            fragmentUniformCount, fragmentSamplersCount, "fs_", "gl_FragColor",
+            "vec4(0.0, 1.0, 0.0, 1.0)");
 
-        // Generate the vertex shader
-        vertexShader << "precision mediump float;\n";
-
-        for (int i = 0; i < vertexUniformCount; i++)
-        {
-            vertexShader << "uniform vec4 v" << i << ";\n";
-        }
-
-        for (int i = 0; i < vertexSamplersCount; i++)
-        {
-            vertexShader << "uniform sampler2D s" << i << ";\n";
-        }
-
-        vertexShader << "void main()\n{\n";
-
-        for (int i = 0; i < vertexUniformCount; i++)
-        {
-            vertexShader << "    gl_Position +=  v" << i << ";\n";
-        }
-
-        for (int i = 0; i < vertexSamplersCount; i++)
-        {
-            vertexShader << "    gl_Position +=  texture2D(s" << i << ", vec2(0.0, 0.0));\n";
-        }
-
-        if (vertexUniformCount == 0 && vertexSamplersCount == 0)
-        {
-            vertexShader << "   gl_Position = vec4(0.0);\n";
-        }
-
-        vertexShader << "}\n";
-
-        // Generate the fragment shader
-        fragmentShader << "precision mediump float;\n";
-
-        for (int i = 0; i < fragmentUniformCount; i++)
-        {
-            fragmentShader << "uniform vec4 v" << i << ";\n";
-        }
-
-        for (int i = 0; i < fragmentSamplersCount; i++)
-        {
-            fragmentShader << "uniform sampler2D s" << i << ";\n";
-        }
-
-        fragmentShader << "void main()\n{\n";
-
-        for (int i = 0; i < fragmentUniformCount; i++)
-        {
-            fragmentShader << "    gl_FragColor +=  v" << i << ";\n";
-        }
-
-        for (int i = 0; i < fragmentSamplersCount; i++)
-        {
-            fragmentShader << "    gl_FragColor +=  texture2D(s" << i << ", vec2(0.0, 0.0));\n";
-        }
-
-        if (fragmentUniformCount == 0 && fragmentSamplersCount == 0)
-        {
-            fragmentShader << "    gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);\n";
-        }
-
-        fragmentShader << "}\n";
-
-        GLuint program = CompileProgram(vertexShader.str().c_str(), fragmentShader.str().c_str());
+        GLuint program = CompileProgram(vertexShader.c_str(), fragmentShader.c_str());
 
         if (expectSuccess)
         {
@@ -450,6 +453,7 @@ class GLSLTest : public ANGLETest<>
         {
             EXPECT_EQ(0u, program);
         }
+        glDeleteProgram(program);
     }
 
     std::string QueryErrorMessage(GLuint program)
@@ -505,10 +509,9 @@ class GLSLTest : public ANGLETest<>
                                  GLColor color)
     {
         glReadBuffer(GL_COLOR_ATTACHMENT0 + index);
-        ASSERT_GL_NO_ERROR();
-
         EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2, getWindowHeight() / 2, color)
             << "index " << index;
+        ASSERT_GL_NO_ERROR();
     }
 
     std::string ExpectedExtensionMacros(std::vector<std::string> expected)
@@ -533,6 +536,36 @@ class GLSLTest : public ANGLETest<>
         }
         return shader;
     }
+
+    void drawMaskedDualSourceQuad(GLuint program, const std::string &positionAttrib)
+    {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_SRC1_COLOR_EXT);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        drawQuad(program, positionAttrib, 0.5f, 1.0f, true);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDisable(GL_BLEND);
+        ASSERT_GL_NO_ERROR();
+    }
+
+    void verifyDualSourceBlendQuad(GLuint program,
+                                   float clearR,
+                                   float clearG,
+                                   float clearB,
+                                   float clearA,
+                                   const GLColor &expectedColor)
+    {
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDisable(GL_BLEND);
+        glClearColor(clearR, clearG, clearB, clearA);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_SRC1_COLOR_EXT);
+        drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+        glDisable(GL_BLEND);
+        EXPECT_PIXEL_COLOR_NEAR(0, 0, expectedColor, 2);
+        ASSERT_GL_NO_ERROR();
+    }
 };
 
 class GLSLTestNoValidation : public GLSLTest
@@ -545,6 +578,74 @@ class GLSLTest_ClampPointSize : public GLSLTest
 {};
 
 class GLSLTest_ES3 : public GLSLTest
+{
+  protected:
+    // Draws with a fragment shader that runs |statements|, which set the bool ok, and checks that
+    // it outputs green, which it does if ok is true. For the tests of the shift operators with the
+    // operand types that GLSL ES 3.00 section 5.9 allows: the shift amount can be signed or
+    // unsigned, whatever the signedness of the shifted value, and a scalar when the shifted value
+    // is a vector.
+    void testShiftStatements(const char *statements)
+    {
+        std::stringstream fs;
+        fs << R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform int i;
+uniform int amount;
+uniform uint u;
+uniform ivec4 iv;
+uniform uvec4 uv;
+uniform ivec4 amounts;
+out vec4 color;
+void main()
+{
+    bool ok = true;
+)" << statements
+           << R"(
+    color = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+        ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), fs.str().c_str());
+        glUseProgram(program);
+        glUniform1i(glGetUniformLocation(program, "i"), 3);
+        glUniform1i(glGetUniformLocation(program, "amount"), 2);
+        glUniform1ui(glGetUniformLocation(program, "u"), 0x80000001u);
+        glUniform4i(glGetUniformLocation(program, "iv"), -8, -1, 3, 4);
+        glUniform4ui(glGetUniformLocation(program, "uv"), 1u, 2u, 0x80000000u, 3u);
+        glUniform4i(glGetUniformLocation(program, "amounts"), 0, 1, 3, 31);
+        drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green) << statements;
+    }
+
+    // Draws with a fragment shader that runs |statements|, which set the bool ok, and checks that
+    // it outputs green, which it does if ok is true. The uniform one is 1, so that the expressions
+    // that use it are not constant folded.
+    void testIntMinimumStatements(const char *statements)
+    {
+        std::stringstream fs;
+        fs << R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform int one;
+out vec4 color;
+void main()
+{
+    bool ok = true;
+)" << statements
+           << R"(
+    color = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+        ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), fs.str().c_str());
+        glUseProgram(program);
+        glUniform1i(glGetUniformLocation(program, "one"), 1);
+        drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green) << statements;
+    }
+};
+
+class GLSLTest_TexelFetchOffset : public GLSLTest
 {};
 
 // Tests that screen-space derivatives are correct along the edge that two triangles of one draw
@@ -554,9 +655,9 @@ class GLSLTest_ES3 : public GLSLTest
 // [[barycentric_coord]] read (useBarycentricCoordinatesForHelperInvocations).
 //
 // The test draws a quad with a different projective q at each corner, so derivatives change along
-// the shared edge, once as one triangle strip and once as two draws of one triangle each. Helper
-// invocations cannot cross draws, so the two-draw image is correct, and the one-draw image must be
-// identical to it. The texture's mip levels have distinct colors.
+// the shared edge, once as one draw of two triangles and once as two draws of one triangle each.
+// Helper invocations cannot cross draws, so the two-draw image is correct, and the one-draw image
+// must be identical to it. The texture's mip levels have distinct colors.
 //
 // Metal Shader Validation (MTL_SHADER_VALIDATION=1, set by the test runner unless
 // --disable-debug-layers is passed) hides the driver bug, so without the workarounds the test only
@@ -569,44 +670,59 @@ class GLSLHelperInvocationDerivativesTest_ES3 : public GLSLTest
 
     static std::string VertexShaderSource(bool essl3)
     {
-        std::stringstream source;
-        source << (essl3 ? "#version 300 es\nin vec2 a_corner;\nin float a_q;\nout vec3 v_stq;\n"
-                         : "attribute vec2 a_corner;\nattribute float a_q;\nvarying vec3 v_stq;\n")
-               << "void main()\n{\n"
-               << "    v_stq = vec3(a_corner * 6.0 * a_q, a_q);\n"
-               << "    gl_Position = vec4(a_corner * 2.0 - 1.0, 0.0, 1.0);\n}\n";
-        return source.str();
+        constexpr char kESSL3Header[] = R"(#version 300 es
+in vec2 a_corner;
+in float a_q;
+out vec3 v_stq;
+)";
+        constexpr char kESSL1Header[] = R"(attribute vec2 a_corner;
+attribute float a_q;
+varying vec3 v_stq;
+)";
+        constexpr char kMain[]        = R"(void main()
+{
+    v_stq = vec3(a_corner * 6.0 * a_q, a_q);
+    gl_Position = vec4(a_corner * 2.0 - 1.0, 0.0, 1.0);
+})";
+        return std::string(essl3 ? kESSL3Header : kESSL1Header) + kMain;
     }
 
     // |colorExpression| computes the color from v_stq, uv = v_stq.xy / v_stq.z and the sampler tex.
     // derivativeColor(d) maps a derivative to one of 16 levels.
     static std::string FragmentShaderSource(bool essl3, const char *colorExpression)
     {
-        std::stringstream source;
-        if (essl3)
-        {
-            source
-                << "#version 300 es\nprecision highp float;\nin vec3 v_stq;\nout vec4 fragColor;\n";
-        }
-        else
-        {
-            source << "precision highp float;\nvarying vec3 v_stq;\n";
-        }
-        source << "uniform sampler2D tex;\n"
-               << "float derivativeColor(float d)\n{\n"
-               << "    return clamp(floor(log2(max(abs(d) * " << kTextureSize
-               << ".0, 1e-8))) + 4.0, 0.0, 15.0) / 15.0;\n}\n"
-               << "void main()\n{\n    vec2 uv = v_stq.xy / v_stq.z;\n"
-               << (essl3 ? "    fragColor = " : "    gl_FragColor = ") << colorExpression
-               << ";\n}\n";
-        return source.str();
+        constexpr char kESSL3Header[] = R"(#version 300 es
+precision highp float;
+in vec3 v_stq;
+out vec4 fragColor;
+)";
+        constexpr char kESSL1Header[] = R"(precision highp float;
+varying vec3 v_stq;
+#define fragColor gl_FragColor
+)";
+        // derivativeColor() scales the derivative by the texture size.
+        static_assert(kTextureSize == 256);
+        constexpr char kMain[] = R"(uniform sampler2D tex;
+float derivativeColor(float d)
+{
+    return clamp(floor(log2(max(abs(d) * 256.0, 1e-8))) + 4.0, 0.0, 15.0) / 15.0;
+}
+void main()
+{
+    vec2 uv = v_stq.xy / v_stq.z;
+    fragColor = )";
+        return std::string(essl3 ? kESSL3Header : kESSL1Header) + kMain + colorExpression + R"(;
+})";
     }
 
     void drawProjectedQuad(GLuint program, const std::array<GLfloat, 4> &q, bool oneTrianglePerDraw)
     {
-        // Corners in triangle strip order: (0, 0), (1, 0), (0, 1), (1, 1). The shared edge runs
-        // from (1, 0) to (0, 1).
-        const std::array<GLfloat, 12> vertices = {0, 0, q[0], 1, 0, q[1], 0, 1, q[2], 1, 1, q[3]};
+        // Two CCW triangles sharing the diagonal from (1, 0) to (0, 1). Using GL_TRIANGLES with
+        // explicit vertex ordering ensures both triangles have identical vertex order and winding
+        // whether drawn in one draw call or two.
+        const std::array<GLfloat, 18> vertices = {
+            0, 0, q[0], 1, 0, q[1], 0, 1, q[2], 0, 1, q[2], 1, 0, q[1], 1, 1, q[3],
+        };
         GLBuffer buffer;
         glBindBuffer(GL_ARRAY_BUFFER, buffer);
         glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices.data(), GL_STATIC_DRAW);
@@ -624,12 +740,12 @@ class GLSLHelperInvocationDerivativesTest_ES3 : public GLSLTest
         glClear(GL_COLOR_BUFFER_BIT);
         if (oneTrianglePerDraw)
         {
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 3);
-            glDrawArrays(GL_TRIANGLE_STRIP, 1, 3);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glDrawArrays(GL_TRIANGLES, 3, 3);
         }
         else
         {
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
         }
         glDisableVertexAttribArray(cornerLocation);
         glDisableVertexAttribArray(qLocation);
@@ -738,41 +854,47 @@ class GLSLMaxVaryingDerivativesTest_ES3 : public GLSLTest
 
     static std::string VertexShaderSource(GLint vec4Count)
     {
-        std::stringstream source;
-        source << "#version 300 es\nin vec4 " << essl3_shaders::PositionAttrib() << ";\n";
+        std::stringstream declarations;
+        std::stringstream assignments;
         for (GLint i = 0; i < vec4Count; ++i)
         {
-            source << "out vec4 v" << i << ";\n";
+            declarations << "out vec4 v" << i << ";\n";
+            assignments << "    v" << i << " = " << VaryingValue(i) << ";\n";
         }
-        source << "void main()\n{\n    gl_Position = " << essl3_shaders::PositionAttrib()
-               << ";\n";
-        for (GLint i = 0; i < vec4Count; ++i)
-        {
-            source << "    v" << i << " = " << VaryingValue(i) << ";\n";
-        }
-        source << "}\n";
-        return source.str();
+        return R"(#version 300 es
+in vec4 a_position;
+)" + declarations.str() +
+               R"(void main()
+{
+    gl_Position = a_position;
+)" + assignments.str() +
+               R"(})";
     }
 
     // The fragment shader outputs |colorExpression| if every varying has its expected value, and
     // red otherwise. The texture coordinate v0.xy - vec2(4.5, 5.5) is (0.5, 0.5).
     static std::string FragmentShaderSource(GLint vec4Count, const char *colorExpression)
     {
-        std::stringstream source;
-        source << "#version 300 es\nprecision highp float;\nuniform sampler2D tex;\n";
+        std::stringstream declarations;
+        std::stringstream checks;
         for (GLint i = 0; i < vec4Count; ++i)
         {
-            source << "in vec4 v" << i << ";\n";
-        }
-        source << "out vec4 fragColor;\nvoid main()\n{\n    bool varyingsCorrect = true;\n";
-        for (GLint i = 0; i < vec4Count; ++i)
-        {
-            source << "    varyingsCorrect = varyingsCorrect && all(lessThan(abs(v" << i << " - "
+            declarations << "in vec4 v" << i << ";\n";
+            checks << "    varyingsCorrect = varyingsCorrect && all(lessThan(abs(v" << i << " - "
                    << VaryingValue(i) << "), vec4(0.01)));\n";
         }
-        source << "    vec4 color = " << colorExpression << ";\n"
-               << "    fragColor = varyingsCorrect ? color : vec4(1.0, 0.0, 0.0, 1.0);\n}\n";
-        return source.str();
+        return R"(#version 300 es
+precision highp float;
+uniform sampler2D tex;
+)" + declarations.str() +
+               R"(out vec4 fragColor;
+void main()
+{
+    bool varyingsCorrect = true;
+)" + checks.str() +
+               "    vec4 color = " + colorExpression + R"(;
+    fragColor = varyingsCorrect ? color : vec4(1.0, 0.0, 0.0, 1.0);
+})";
     }
 
     // Checks that a program with one varying vector over the limit does not link, then draws with
@@ -831,6 +953,12 @@ class GLSLMaxVaryingDerivativesTest_ES3 : public GLSLTest
 class GLSLPrecisionTest_ES3 : public GLSLTest
 {};
 
+// Tests the forceHighpPrecision workaround, which outputs every precision qualifier as highp.
+class GLSLTest_ForceHighpPrecision : public GLSLTest
+{};
+class GLSLTest_ES3_ForceHighpPrecision : public GLSLTest
+{};
+
 class GLSLTest_ES31 : public GLSLTest
 {
   protected:
@@ -838,11 +966,217 @@ class GLSLTest_ES31 : public GLSLTest
     void testTessellationTextureBufferAccess(const APIExtensionVersion usedExtension);
 };
 
+class GLSLTest_R32fImages : public GLSLTest_ES31
+{
+  protected:
+    struct ImageCase
+    {
+        GLenum target;
+        const char *suffix;
+        const char *coord;
+        const char *sizeCheck;
+        GLsizei depth;
+        const char *precision;
+    };
+
+    void testLoadStoreAtomicExchange(const ImageCase &imageCase);
+};
+
+class GLSLTest_DepthRange : public GLSLTest_ES31
+{};
+
 // Tests the "init output variables" ANGLE shader translator option.
+class GLSLTest_InitFragmentOutputVariables : public GLSLTest
+{
+  protected:
+    bool isPrimaryDualSourceOutputInitActive() const
+    {
+        return getEGLWindow()->isFeatureEnabled(Feature::InitFragmentOutputVariables) ||
+               getEGLWindow()->isFeatureEnabled(Feature::ForceInitShaderVariables);
+    }
+
+    bool leavesMissingPrimaryOutputUnchanged() const
+    {
+        // Vulkan (via GL_ANGLE_robust_fragment_shader_output) and D3D11 disable writes to draw
+        // buffers whose primary fragment output is absent from shader reflection
+        // (activeOutputVariablesMask), leaving the framebuffer contents unchanged.
+        return IsGLExtensionEnabled("GL_ANGLE_robust_fragment_shader_output") || IsD3D11();
+    }
+
+    // Verifies that an unmasked dual-source draw with a secondary-only shader (writing
+    // vec4(0.0, 1.0, 0.0, 1.0) to index 1) produces deterministic results when fragment output
+    // initialization is active: src0 == vec4(0.0) on backends that write attachment 0 (and on all
+    // backends when `primaryStaticallyUsed` is true), or the unchanged clear color on backends
+    // that disable writes for missing primary outputs.
+    void verifyZeroInitializedPrimaryDualSourceQuad(GLuint program,
+                                                    bool primaryStaticallyUsed = false)
+    {
+        if (!isPrimaryDualSourceOutputInitActive())
+        {
+            return;
+        }
+        // Clear color is (0.8, 0.4, 0.6, 0.5) -> (204, 102, 153, 128).
+        // src0 * 1 + dst * src1 = (0, 0, 0, 0) + (0.8 * 0, 0.4 * 1, 0.6 * 0, 0.5 * 1)
+        //                       = (0.0, 0.4, 0.0, 0.5) -> (0, 102, 0, 128).
+        const GLColor kExpected = (!primaryStaticallyUsed && leavesMissingPrimaryOutputUnchanged())
+                                      ? GLColor(204, 102, 153, 128)
+                                      : GLColor(0, 102, 0, 128);
+        verifyDualSourceBlendQuad(program, 0.8f, 0.4f, 0.6f, 0.5f, kExpected);
+    }
+};
 class GLSLTest_ES3_InitShaderVariables : public GLSLTest
 {};
 class GLSLTest_ES31_InitShaderVariables : public GLSLTest
 {};
+
+// Check texelFetchOffset results and argument evaluation for all overloads.
+TEST_P(GLSLTest_TexelFetchOffset, OffsetsAndArgumentEvaluation)
+{
+    struct TextureCase
+    {
+        GLenum target;
+        const char *samplerSuffix;
+        const char *coordType;
+        const char *offset;
+    };
+    constexpr TextureCase kTextures[] = {
+        {GL_TEXTURE_2D, "2D", "ivec2", "ivec2(1, -1)"},
+        {GL_TEXTURE_3D, "3D", "ivec3", "ivec3(1, -1, 1)"},
+        {GL_TEXTURE_2D_ARRAY, "2DArray", "ivec3", "ivec2(1, -1)"},
+    };
+    struct FormatCase
+    {
+        const char *samplerPrefix;
+        GLenum internalFormat;
+        GLenum format;
+        GLenum type;
+    };
+    constexpr FormatCase kFormats[] = {
+        {"", GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE},
+        {"i", GL_RGBA8I, GL_RGBA_INTEGER, GL_BYTE},
+        {"u", GL_RGBA8UI, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE},
+    };
+
+    for (const TextureCase &textureCase : kTextures)
+    {
+        for (const FormatCase &formatCase : kFormats)
+        {
+            SCOPED_TRACE(std::string(formatCase.samplerPrefix) + "sampler" +
+                         textureCase.samplerSuffix);
+            const std::string fs =
+                std::string("#version 300 es\n#define COORD ") + textureCase.coordType +
+                "\n#define OFFSET " + textureCase.offset + "\nuniform highp " +
+                formatCase.samplerPrefix + "sampler" + textureCase.samplerSuffix + R"( tex;
+precision highp float;
+precision highp int;
+uniform ivec3 uCoord;
+uniform ivec3 uNegativeCoord;
+uniform int uLod;
+uniform vec4 uPositive;
+uniform vec4 uNegative;
+uniform vec4 uZero;
+uniform vec4 uFromNegativeCoord;
+out vec4 color;
+int coordCalls = 0;
+int lodCalls = 0;
+COORD getCoord(ivec3 coord)
+{
+    ++coordCalls;
+    return COORD(coord);
+}
+int getLod()
+{
+    ++lodCalls;
+    return uLod;
+}
+void main()
+{
+    vec4 positive = vec4(texelFetchOffset(tex, getCoord(uCoord), getLod(), OFFSET));
+    vec4 negative = vec4(texelFetchOffset(tex, getCoord(uCoord), getLod(), -OFFSET));
+    vec4 zero = vec4(texelFetchOffset(tex, getCoord(uCoord), getLod(), OFFSET - OFFSET));
+    vec4 fromNegativeCoord =
+        vec4(texelFetchOffset(tex, getCoord(uNegativeCoord), getLod(), abs(OFFSET)));
+    bool ok = all(lessThan(abs(positive - uPositive), vec4(0.00001))) &&
+              all(lessThan(abs(negative - uNegative), vec4(0.00001))) &&
+              all(lessThan(abs(zero - uZero), vec4(0.00001))) &&
+              all(lessThan(abs(fromNegativeCoord - uFromNegativeCoord), vec4(0.00001))) &&
+              coordCalls == 4 && lodCalls == 4;
+    color = ok ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+            ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), fs.c_str());
+
+            GLTexture texture;
+            const GLenum target = textureCase.target;
+            glBindTexture(target, texture);
+            glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+            glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            if (target == GL_TEXTURE_2D)
+            {
+                glTexStorage2D(target, 2, formatCase.internalFormat, 8, 8);
+            }
+            else
+            {
+                glTexStorage3D(target, 2, formatCase.internalFormat, 8, 8,
+                               target == GL_TEXTURE_3D ? 8 : 3);
+            }
+
+            // Mip 0 is a sentinel; mip 1 encodes coordinates.
+            for (int level = 0; level < 2; ++level)
+            {
+                const int size = 8 >> level;
+                const int depth =
+                    target == GL_TEXTURE_2D ? 1 : (target == GL_TEXTURE_3D ? size : 3);
+                std::vector<GLColor> pixels;
+                for (int z = 0; z < depth; ++z)
+                {
+                    for (int y = 0; y < size; ++y)
+                    {
+                        for (int x = 0; x < size; ++x)
+                        {
+                            pixels.push_back(level == 0 ? GLColor::transparentBlack
+                                                        : GLColor(128 + x, 128 + y, 128 + z, 255));
+                        }
+                    }
+                }
+                if (target == GL_TEXTURE_2D)
+                {
+                    glTexSubImage2D(target, level, 0, 0, size, size, formatCase.format,
+                                    formatCase.type, pixels.data());
+                }
+                else
+                {
+                    glTexSubImage3D(target, level, 0, 0, 0, size, size, depth, formatCase.format,
+                                    formatCase.type, pixels.data());
+                }
+            }
+
+            glUseProgram(program);
+            glUniform1i(glGetUniformLocation(program, "tex"), 0);
+            glUniform3i(glGetUniformLocation(program, "uCoord"), 1, 1, 1);
+            // Cover the Intel bug that rejects negative coordinates before applying the offset.
+            glUniform3i(glGetUniformLocation(program, "uNegativeCoord"), -1, -1,
+                        target == GL_TEXTURE_3D ? -1 : 1);
+            glUniform1i(glGetUniformLocation(program, "uLod"), 1);
+            const auto setExpected = [&](const char *name, int x, int y, int z) {
+                const float bias  = formatCase.type == GL_BYTE ? -128.0f : 128.0f;
+                const float alpha = formatCase.type == GL_BYTE ? -1.0f : 255.0f;
+                const float scale = formatCase.format == GL_RGBA ? 1.0f / 255.0f : 1.0f;
+                glUniform4f(glGetUniformLocation(program, name), (bias + x) * scale,
+                            (bias + y) * scale, (bias + z) * scale, alpha * scale);
+            };
+            const int layer = target == GL_TEXTURE_2D ? 0 : 1;
+            setExpected("uPositive", 2, 0, target == GL_TEXTURE_3D ? 2 : layer);
+            setExpected("uNegative", 0, 2, target == GL_TEXTURE_3D ? 0 : layer);
+            setExpected("uZero", 1, 1, layer);
+            setExpected("uFromNegativeCoord", 0, 0, target == GL_TEXTURE_3D ? 0 : layer);
+            ASSERT_GL_NO_ERROR();
+
+            drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+            EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+            ASSERT_GL_NO_ERROR();
+        }
+    }
+}
 
 // Selecting a field of a vector that's the result of dynamic indexing a constant array should work.
 TEST_P(GLSLTest_ES3, ShaderSelectingFieldOfVectorIndexedFromArray)
@@ -1087,8 +1421,8 @@ TEST_P(GLSLTest, SwizzledChainedAssignIncrement)
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(75, 75, 38, 38));
+    ASSERT_GL_NO_ERROR();
 }
 
 // This shader uses chained assign-equals ops with swizzle, often reusing the same variable
@@ -1133,8 +1467,8 @@ TEST_P(GLSLTest, SwizzledChainedAssign)
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(37, 37, 25, 25));
+    ASSERT_GL_NO_ERROR();
 }
 
 // Increments, decrements and compound assignments of global array elements, used as values of
@@ -1623,6 +1957,54 @@ void main()
     ASSERT_GL_NO_ERROR();
 }
 
+// Test name resolution when a loop and an if inside it have no braces.
+TEST_P(GLSLTest_ES3, LoopAndIfNoBracesNameLookup)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 color;
+void main()
+{
+    float v = 0.5;
+    float t = 0.0;
+    for (float v = 0.0; v < 1.0; v += 1.0)
+        if (v < 0.5) t += 0.2;
+    v = 0.6; // Immediately after the semicolon, reference v.  This is a regression test for a bug
+             // with the parser's one-token look ahead.  In this case, the parser needs to decide if
+             // an |else| will follow, so will look ahead to find |v| before the loop's scope (which
+             // declares a shadow |v|) is closed.
+    color = vec4(v, t, 0, 1);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(153, 51, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test name resolution when a loop and an if inside it have no braces.
+TEST_P(GLSLTest_ES3, LoopAndIfNoBracesStructNameLookup)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 color;
+void main()
+{
+    float v = 0.5;
+    float t = 0.0;
+    for (struct v { float f; } f = v(0.0); f.f < 1.0; f.f += 1.0)
+        if (f.f < 0.5) t += 0.2;
+    v = 0.6; // Immediately after the semicolon, reference v.  See LoopAndIfNoBracesNameLookup for
+             // details.
+    color = vec4(v, t, 0, 1);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(153, 51, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
 TEST_P(GLSLTest, ScopedStructsOrderBug)
 {
     constexpr char kFS[] = R"(precision mediump float;
@@ -2014,6 +2396,7 @@ else
         ANGLE_GL_PROGRAM(program, vs.str().c_str(), fs.str().c_str());
         drawQuad(program, "position", 0.5f);
         EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(63, 127, 191, 255), 1);
+        ASSERT_GL_NO_ERROR();
     }
 }
 
@@ -2235,6 +2618,233 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 }
 
+// Test constant folding of an array field of struct
+TEST_P(GLSLTest_ES3, StructFieldConstantFolding)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+struct S { vec4 v; float a[2]; };
+const S s = S(vec4(0.1, 0.2, 0.3, 0.4), float[2](1.0, 2.0));
+uniform float u;
+out vec4 c;
+void main() {
+    float a[2] = s.a;
+    a[1] = u;
+    c = vec4(a[0], a[1], u, 1);
+}
+)";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test constant folding of nested array field of struct
+TEST_P(GLSLTest_ES3, StructFieldConstantFolding2)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+struct S { vec4 v; float a[2]; };
+struct S2 { S s; };
+const S2 s2 = S2(S(vec4(0.1, 0.2, 0.3, 0.4), float[2](1.0, 2.0)));
+uniform float u;
+out vec4 c;
+void main() {
+    float a[2] = s2.s.a;
+    a[1] = u;
+    c = vec4(a[0], a[1], u, 1);
+}
+)";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test constant folding of a large field of struct
+TEST_P(GLSLTest_ES3, StructFieldConstantFolding3)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+struct S { vec4 v0; vec4 v1; vec4 v2; vec4 v3; vec4 v4; };
+struct S2 { S s; };
+const S2 s2 = S2(S(vec4(0.1), vec4(0.2, 0.5, 0.8, 1.0), vec4(0.3), vec4(0.4), vec4(0.5)));
+uniform float u;
+out vec4 c;
+void main() {
+    S s = s2.s;
+    s.v1.y = 0.6;
+    c = s.v1;
+}
+)";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(51, 153, 204, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test constant folding of an array field of struct.  Using all zeros creates a different kind of
+// constant in SPIR-V.
+TEST_P(GLSLTest_ES3, StructFieldConstantFolding4)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+struct S { vec4 v; float a[2]; };
+const S s = S(vec4(0.0), float[2](0.0, 0.0));
+uniform float u;
+out vec4 c;
+void main() {
+    float a[2] = s.a;
+    a[1] = u;
+    c = vec4(a[0], a[1], u + 1.0, 1);
+}
+)";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test constant folding of an array field of struct
+TEST_P(GLSLTest_ES3, StructFieldConstantFoldingLocal)
+{
+    // http://anglebug.com/590034067
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::UseIr) &&
+        getEGLWindow()->isFeatureEnabled(Feature::AvoidComplexExpressionsInStructConstructor));
+
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform float u;
+out vec4 c;
+void main() {
+    struct S { vec4 v; float a[2]; };
+    const S s = S(vec4(0.1, 0.2, 0.3, 0.4), float[2](1.0, 2.0));
+    float a[2] = s.a;
+    a[1] = u;
+    c = vec4(a[0], a[1], u, 1);
+}
+)";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test constant folding of nested array field of struct
+TEST_P(GLSLTest_ES3, StructFieldConstantFoldingLocal2)
+{
+    // http://anglebug.com/590034067
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::UseIr) &&
+        getEGLWindow()->isFeatureEnabled(Feature::AvoidComplexExpressionsInStructConstructor));
+
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform float u;
+out vec4 c;
+void main() {
+    struct S { vec4 v; float a[2]; };
+    struct S2 { S s; };
+    const S2 s2 = S2(S(vec4(0.1, 0.2, 0.3, 0.4), float[2](1.0, 2.0)));
+    float a[2] = s2.s.a;
+    a[1] = u;
+    c = vec4(a[0], a[1], u, 1);
+}
+)";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test constant folding of a large field of struct
+TEST_P(GLSLTest_ES3, StructFieldConstantFoldingLocal3)
+{
+    // http://anglebug.com/590034067
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::UseIr) &&
+        getEGLWindow()->isFeatureEnabled(Feature::AvoidComplexExpressionsInStructConstructor));
+
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform float u;
+out vec4 c;
+void main() {
+    struct S { vec4 v0; vec4 v1; vec4 v2; vec4 v3; vec4 v4; };
+    struct S2 { S s; };
+    const S2 s2 = S2(S(vec4(0.1), vec4(0.2, 0.5, 0.8, 1.0), vec4(0.3), vec4(0.4), vec4(0.5)));
+    S s = s2.s;
+    s.v1.y = 0.6;
+    c = s.v1;
+}
+)";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(51, 153, 204, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test constant folding of a indexing an array of array.
+TEST_P(GLSLTest_ES31, ArrayOfArrayConstantFolding)
+{
+    constexpr char kFS[] = R"(#version 310 es
+precision highp float;
+precision highp int;
+const float f[2][3] = float[2][3](float[3](0.1, 0.2, 0.3), float[3](1.0, 2.0, 3.0));
+uniform float u;
+out vec4 c;
+void main() {
+    float a[3] = f[1];
+    a[1] = u;
+    a[2] = 0.5;
+    c = vec4(a[0], a[1], a[2], 1);
+}
+)";
+
+    ANGLE_GL_PROGRAM(program, essl31_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(255, 0, 127, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test constant folding of a indexing an array of array.
+TEST_P(GLSLTest_ES31, ArrayOfArrayConstantFoldingLocal)
+{
+    constexpr char kFS[] = R"(#version 310 es
+precision highp float;
+precision highp int;
+uniform float u;
+out vec4 c;
+void main() {
+    const float f[2][3] = float[2][3](float[3](0.1, 0.2, 0.3), float[3](1.0, 2.0, 3.0));
+    float a[3] = f[1];
+    a[1] = u;
+    a[2] = 0.5;
+    c = vec4(a[0], a[1], a[2], 1);
+}
+)";
+
+    ANGLE_GL_PROGRAM(program, essl31_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(255, 0, 127, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
 TEST_P(GLSLTest, ScopedStructsBug)
 {
     constexpr char kFS[] = R"(precision mediump float;
@@ -2317,6 +2927,7 @@ void main() {
         EXPECT_PIXEL_COLOR_EQ(static_cast<int>(pointCenterX + pointOffsetX),
                               static_cast<int>(pointCenterY), GLColor::red);
     }
+    ASSERT_GL_NO_ERROR();
 }
 
 GLint GetFirstIntPixelRedValue()
@@ -2436,7 +3047,7 @@ TEST_P(GLSLTest_ES3, GLVertexIDIntegerTextureDrawElementsU8)
     EXPECT_GL_NO_ERROR();
 }
 
-void GLVertexIDIntegerTextureDrawElementsU8Line_Helper(size_t first, const GLubyte *indices)
+void GLVertexIDIntegerTextureDrawElementsU8Line_Helper(size_t first, Span<const GLubyte> indices)
 {
     glDrawElements(GL_LINES, 2, GL_UNSIGNED_BYTE, reinterpret_cast<const void *>(first));
 
@@ -2502,10 +3113,10 @@ TEST_P(GLSLTest_ES3, GLVertexIDIntegerTextureDrawElementsU8Line)
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indexData), indexData.data(), GL_STATIC_DRAW);
 
-    GLVertexIDIntegerTextureDrawElementsU8Line_Helper(0, indexData.data());
-    GLVertexIDIntegerTextureDrawElementsU8Line_Helper(1, indexData.data());
-    GLVertexIDIntegerTextureDrawElementsU8Line_Helper(2, indexData.data());
-    GLVertexIDIntegerTextureDrawElementsU8Line_Helper(4, indexData.data());
+    GLVertexIDIntegerTextureDrawElementsU8Line_Helper(0, indexData);
+    GLVertexIDIntegerTextureDrawElementsU8Line_Helper(1, indexData);
+    GLVertexIDIntegerTextureDrawElementsU8Line_Helper(2, indexData);
+    GLVertexIDIntegerTextureDrawElementsU8Line_Helper(4, indexData);
 
     EXPECT_GL_NO_ERROR();
 }
@@ -2705,6 +3316,7 @@ void main() {
         EXPECT_PIXEL_COLOR_EQ(static_cast<int>(pointCenterX + pointOffsetX),
                               static_cast<int>(pointCenterY), GLColor::red);
     }
+    ASSERT_GL_NO_ERROR();
 }
 
 TEST_P(GLSLTest, ElseIfRewriting)
@@ -2742,26 +3354,24 @@ TEST_P(GLSLTest, ElseIfRewriting)
 
 TEST_P(GLSLTest, TwoElseIfRewriting)
 {
-    constexpr char kVS[] =
-        "attribute vec4 a_position;\n"
-        "varying float v;\n"
-        "void main() {\n"
-        "  gl_Position = a_position;\n"
-        "  if (a_position.x == 0.0) {\n"
-        "    v = 1.0;\n"
-        "  } else if (a_position.x > 0.5) {\n"
-        "    v = 0.0;\n"
-        "  } else if (a_position.x > 0.75) {\n"
-        "    v = 0.5;\n"
-        "  }\n"
-        "}\n";
+    constexpr char kVS[] = R"(attribute vec4 a_position;
+varying float v;
+void main() {
+  gl_Position = a_position;
+  if (a_position.x == 0.0) {
+    v = 1.0;
+  } else if (a_position.x > 0.5) {
+    v = 0.0;
+  } else if (a_position.x > 0.75) {
+    v = 0.5;
+  }
+})";
 
-    constexpr char kFS[] =
-        "precision highp float;\n"
-        "varying float v;\n"
-        "void main() {\n"
-        "  gl_FragColor = vec4(v, 0.0, 0.0, 1.0);\n"
-        "}\n";
+    constexpr char kFS[] = R"(precision highp float;
+varying float v;
+void main() {
+  gl_FragColor = vec4(v, 0.0, 0.0, 1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 }
@@ -2835,15 +3445,13 @@ TEST_P(GLSLTest_ES3, VersionMismatch)
 // Verify that declaring varying as invariant only in vertex shader fails in ESSL 1.00.
 TEST_P(GLSLTest, InvariantVaryingOut)
 {
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "varying float v_varying;\n"
-        "void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(precision mediump float;
+varying float v_varying;
+void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "attribute vec4 a_position;\n"
-        "invariant varying float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(attribute vec4 a_position;
+invariant varying float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_EQ(0u, program);
@@ -2856,18 +3464,16 @@ TEST_P(GLSLTest_ES3, InvariantVaryingOut)
     // for varyings which are invariant in vertex shader (http://anglebug.com/40096344)
     ANGLE_SKIP_TEST_IF(IsDesktopOpenGL());
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "in float v_varying;\n"
-        "out vec4 my_FragColor;\n"
-        "void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+in float v_varying;
+out vec4 my_FragColor;
+void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "in vec4 a_position;\n"
-        "invariant out float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 a_position;
+invariant out float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_NE(0u, program);
@@ -2876,15 +3482,13 @@ TEST_P(GLSLTest_ES3, InvariantVaryingOut)
 // Verify that declaring varying as invariant only in fragment shader fails in ESSL 1.00.
 TEST_P(GLSLTest, InvariantVaryingIn)
 {
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "invariant varying float v_varying;\n"
-        "void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(precision mediump float;
+invariant varying float v_varying;
+void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "attribute vec4 a_position;\n"
-        "varying float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(attribute vec4 a_position;
+varying float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_EQ(0u, program);
@@ -2893,18 +3497,16 @@ TEST_P(GLSLTest, InvariantVaryingIn)
 // Verify that declaring varying as invariant only in fragment shader fails in ESSL 3.00.
 TEST_P(GLSLTest_ES3, InvariantVaryingIn)
 {
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "invariant in float v_varying;\n"
-        "out vec4 my_FragColor;\n"
-        "void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+invariant in float v_varying;
+out vec4 my_FragColor;
+void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "in vec4 a_position;\n"
-        "out float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 a_position;
+out float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_EQ(0u, program);
@@ -2913,15 +3515,13 @@ TEST_P(GLSLTest_ES3, InvariantVaryingIn)
 // Verify that declaring varying as invariant in both shaders succeeds in ESSL 1.00.
 TEST_P(GLSLTest, InvariantVaryingBoth)
 {
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "invariant varying float v_varying;\n"
-        "void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(precision mediump float;
+invariant varying float v_varying;
+void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "attribute vec4 a_position;\n"
-        "invariant varying float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(attribute vec4 a_position;
+invariant varying float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_NE(0u, program);
@@ -2930,18 +3530,16 @@ TEST_P(GLSLTest, InvariantVaryingBoth)
 // Verify that declaring varying as invariant in both shaders fails in ESSL 3.00.
 TEST_P(GLSLTest_ES3, InvariantVaryingBoth)
 {
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "invariant in float v_varying;\n"
-        "out vec4 my_FragColor;\n"
-        "void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+invariant in float v_varying;
+out vec4 my_FragColor;
+void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "in vec4 a_position;\n"
-        "invariant out float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 a_position;
+invariant out float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_EQ(0u, program);
@@ -2950,16 +3548,14 @@ TEST_P(GLSLTest_ES3, InvariantVaryingBoth)
 // Verify that declaring gl_Position as invariant succeeds in ESSL 1.00.
 TEST_P(GLSLTest, InvariantGLPosition)
 {
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "varying float v_varying;\n"
-        "void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(precision mediump float;
+varying float v_varying;
+void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "attribute vec4 a_position;\n"
-        "invariant gl_Position;\n"
-        "varying float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(attribute vec4 a_position;
+invariant gl_Position;
+varying float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_NE(0u, program);
@@ -2968,19 +3564,17 @@ TEST_P(GLSLTest, InvariantGLPosition)
 // Verify that declaring gl_Position as invariant succeeds in ESSL 3.00.
 TEST_P(GLSLTest_ES3, InvariantGLPosition)
 {
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "in float v_varying;\n"
-        "out vec4 my_FragColor;\n"
-        "void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+in float v_varying;
+out vec4 my_FragColor;
+void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "in vec4 a_position;\n"
-        "invariant gl_Position;\n"
-        "out float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 a_position;
+invariant gl_Position;
+out float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_NE(0u, program);
@@ -2989,17 +3583,15 @@ TEST_P(GLSLTest_ES3, InvariantGLPosition)
 // Verify that using invariant(all) in both shaders fails in ESSL 1.00.
 TEST_P(GLSLTest, InvariantAllBoth)
 {
-    constexpr char kFS[] =
-        "#pragma STDGL invariant(all)\n"
-        "precision mediump float;\n"
-        "varying float v_varying;\n"
-        "void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(#pragma STDGL invariant(all)
+precision mediump float;
+varying float v_varying;
+void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "#pragma STDGL invariant(all)\n"
-        "attribute vec4 a_position;\n"
-        "varying float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(#pragma STDGL invariant(all)
+attribute vec4 a_position;
+varying float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_EQ(0u, program);
@@ -3008,20 +3600,18 @@ TEST_P(GLSLTest, InvariantAllBoth)
 // Verify that using invariant(all) in both shaders fails in ESSL 3.00.
 TEST_P(GLSLTest_ES3, InvariantAllBoth)
 {
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "#pragma STDGL invariant(all)\n"
-        "precision mediump float;\n"
-        "in float v_varying;\n"
-        "out vec4 my_FragColor;\n"
-        "void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(#version 300 es
+#pragma STDGL invariant(all)
+precision mediump float;
+in float v_varying;
+out vec4 my_FragColor;
+void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "#pragma STDGL invariant(all)\n"
-        "in vec4 a_position;\n"
-        "out float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(#version 300 es
+#pragma STDGL invariant(all)
+in vec4 a_position;
+out float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_EQ(0u, program);
@@ -3030,16 +3620,14 @@ TEST_P(GLSLTest_ES3, InvariantAllBoth)
 // Verify that using invariant(all) only in fragment shader succeeds in ESSL 1.00.
 TEST_P(GLSLTest, InvariantAllIn)
 {
-    constexpr char kFS[] =
-        "#pragma STDGL invariant(all)\n"
-        "precision mediump float;\n"
-        "varying float v_varying;\n"
-        "void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(#pragma STDGL invariant(all)
+precision mediump float;
+varying float v_varying;
+void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "attribute vec4 a_position;\n"
-        "varying float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(attribute vec4 a_position;
+varying float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_NE(0u, program);
@@ -3048,19 +3636,17 @@ TEST_P(GLSLTest, InvariantAllIn)
 // Verify that using invariant(all) only in fragment shader fails in ESSL 3.00.
 TEST_P(GLSLTest_ES3, InvariantAllIn)
 {
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "#pragma STDGL invariant(all)\n"
-        "precision mediump float;\n"
-        "in float v_varying;\n"
-        "out vec4 my_FragColor;\n"
-        "void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(#version 300 es
+#pragma STDGL invariant(all)
+precision mediump float;
+in float v_varying;
+out vec4 my_FragColor;
+void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "in vec4 a_position;\n"
-        "out float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 a_position;
+out float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_EQ(0u, program);
@@ -3069,16 +3655,14 @@ TEST_P(GLSLTest_ES3, InvariantAllIn)
 // Verify that using invariant(all) only in vertex shader fails in ESSL 1.00.
 TEST_P(GLSLTest, InvariantAllOut)
 {
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "varying float v_varying;\n"
-        "void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(precision mediump float;
+varying float v_varying;
+void main() { gl_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "#pragma STDGL invariant(all)\n"
-        "attribute vec4 a_position;\n"
-        "varying float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(#pragma STDGL invariant(all)
+attribute vec4 a_position;
+varying float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_EQ(0u, program);
@@ -3092,19 +3676,17 @@ TEST_P(GLSLTest_ES3, InvariantAllOut)
     // because of invariant(all) being used in vertex shader (http://anglebug.com/40096344)
     ANGLE_SKIP_TEST_IF(IsDesktopOpenGL());
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "in float v_varying;\n"
-        "out vec4 my_FragColor;\n"
-        "void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); }\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+in float v_varying;
+out vec4 my_FragColor;
+void main() { my_FragColor = vec4(v_varying, 0, 0, 1.0); })";
 
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "#pragma STDGL invariant(all)\n"
-        "in vec4 a_position;\n"
-        "out float v_varying;\n"
-        "void main() { v_varying = a_position.x; gl_Position = a_position; }\n";
+    constexpr char kVS[] = R"(#version 300 es
+#pragma STDGL invariant(all)
+in vec4 a_position;
+out float v_varying;
+void main() { v_varying = a_position.x; gl_Position = a_position; })";
 
     GLuint program = CompileProgram(kVS, kFS);
     EXPECT_NE(0u, program);
@@ -3449,9 +4031,8 @@ TEST_P(GLSLTest_ES3, MaxVaryingWithFeedbackAndGLline)
     glDrawArrays(GL_LINES, 0, 2);
     glEndTransformFeedback();
 
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(testValue, testValue, testValue, testValue));
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that structs declaration followed directly by an initialization is translated correctly.
@@ -3474,7 +4055,7 @@ void main()
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that structs without initializer, followed by a uniform usage works as expected.
@@ -3497,7 +4078,7 @@ void main()
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::transparentBlack);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that structs declaration followed directly by an initialization in a uniform.
@@ -3522,7 +4103,66 @@ void main()
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test an inverted depth range (near > far), which GLES allows but WebGPU viewports do not.  The
+// window-space depth is output as color through gl_FragCoord.z (red = z, blue = 1 - z), and is
+// also checked against the depth test.
+TEST_P(GLSLTest, InvertedDepthRange)
+{
+    constexpr char kFS[] = R"(precision mediump float;
+void main()
+{
+    gl_FragColor = vec4(gl_FragCoord.z, 0.0, 1.0 - gl_FragCoord.z, 1.0);
+})";
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+    GLTexture color;
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, getWindowWidth(), getWindowHeight(), 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+
+    GLRenderbuffer depth;
+    glBindRenderbuffer(GL_RENDERBUFFER, depth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, getWindowWidth(),
+                          getWindowHeight());
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Passthrough(), kFS);
+
+    const int x = getWindowWidth() / 2;
+    const int y = getWindowHeight() / 2;
+
+    // Window depth = near + (far - near) * (z_ndc + 1) / 2.
+    glDepthRangef(0.75f, 0.25f);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearDepthf(0.5f);
+
+    // NDC z = -0.5 -> window depth 0.625.
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    drawQuad(program, essl1_shaders::PositionAttrib(), -0.5f);
     EXPECT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_NEAR(x, y, GLColor(159, 0, 96, 255), 2);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+
+    // NDC z = 0.5 -> window depth 0.375 < 0.5 -> passes the depth test.
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(x, y, GLColor(96, 0, 159, 255), 2);
+    ASSERT_GL_NO_ERROR();
+
+    // NDC z = -0.5 -> window depth 0.625 > 0.5 -> fails the depth test.
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    drawQuad(program, essl1_shaders::PositionAttrib(), -0.5f);
+    EXPECT_PIXEL_COLOR_EQ(x, y, GLColor::black);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that gl_DepthRange is not stored as a uniform location. Since uniforms
@@ -3540,14 +4180,307 @@ void main()
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
 
-    // We need to bypass validation for this call.
-    GLint nearIndex = glGetUniformLocation(program, "gl_DepthRange.near");
-    EXPECT_EQ(-1, nearIndex);
+    // We need to bypass validation for these calls.
+    EXPECT_EQ(-1, glGetUniformLocation(program, "gl_DepthRange.near"));
+    EXPECT_EQ(-1, glGetUniformLocation(program, "gl_DepthRange.far"));
+    EXPECT_EQ(-1, glGetUniformLocation(program, "gl_DepthRange.diff"));
 
     // Test drawing does not throw an exception.
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
 
     EXPECT_GL_NO_ERROR();
+}
+
+// Test that gl_DepthRange works in both vertex and fragment shaders and updates with glDepthRangef.
+// The left half outputs the vertex shader's gl_DepthRange and the right half outputs the fragment
+// shader's, encoding diff as diff * 0.5 + 0.5 so negative diff values are distinguishable from 0.
+TEST_P(GLSLTest, DepthRangeInShader)
+{
+    constexpr char kVS[] = R"(attribute vec4 a_position;
+varying vec4 v_depthRange;
+varying float v_posX;
+void main()
+{
+    v_depthRange = vec4(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff * 0.5 + 0.5, 1.0);
+    v_posX = a_position.x;
+    gl_Position = a_position;
+})";
+    constexpr char kFS[] = R"(precision mediump float;
+varying vec4 v_depthRange;
+varying float v_posX;
+void main()
+{
+    if (v_posX < 0.0)
+    {
+        gl_FragColor = v_depthRange;
+    }
+    else
+    {
+        gl_FragColor =
+            vec4(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff * 0.5 + 0.5, 1.0);
+    }
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+
+    const int leftX  = getWindowWidth() / 4;
+    const int rightX = 3 * getWindowWidth() / 4;
+    const int midY   = getWindowHeight() / 2;
+
+    glDepthRangef(0.0f, 1.0f);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(leftX, midY, GLColor(0, 255, 255, 255));
+    EXPECT_PIXEL_COLOR_EQ(rightX, midY, GLColor(0, 255, 255, 255));
+    ASSERT_GL_NO_ERROR();
+
+    glDepthRangef(0.25f, 0.75f);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(leftX, midY, GLColor(64, 191, 191, 255), 2);
+    EXPECT_PIXEL_COLOR_NEAR(rightX, midY, GLColor(64, 191, 191, 255), 2);
+    ASSERT_GL_NO_ERROR();
+
+    // Use endpoints whose sum is not 1 to check that near and far are read independently.
+    glDepthRangef(0.125f, 0.625f);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(leftX, midY, GLColor(32, 159, 191, 255), 2);
+    EXPECT_PIXEL_COLOR_NEAR(rightX, midY, GLColor(32, 159, 191, 255), 2);
+    ASSERT_GL_NO_ERROR();
+
+    // Inverted depth range: diff = -0.5 encodes to 0.25 (~64).
+    glDepthRangef(0.75f, 0.25f);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(leftX, midY, GLColor(191, 64, 64, 255), 2);
+    EXPECT_PIXEL_COLOR_NEAR(rightX, midY, GLColor(191, 64, 64, 255), 2);
+    ASSERT_GL_NO_ERROR();
+
+    // Equal endpoints produce a zero diff, encoded as 0.5.
+    glDepthRangef(0.5f, 0.5f);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(leftX, midY, GLColor(128, 128, 128, 255), 2);
+    EXPECT_PIXEL_COLOR_NEAR(rightX, midY, GLColor(128, 128, 128, 255), 2);
+    ASSERT_GL_NO_ERROR();
+
+    // Shader values must reflect the clamped depth range.
+    glDepthRangef(-1.0f, 2.0f);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(leftX, midY, GLColor(0, 255, 255, 255));
+    EXPECT_PIXEL_COLOR_EQ(rightX, midY, GLColor(0, 255, 255, 255));
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that user-defined DepthRange and DepthRangeParameters names do not collide with the
+// gl_DepthRange replacement in vertex and fragment shaders.
+TEST_P(GLSLTest, DepthRangeNameCollision)
+{
+    constexpr char kVS[] = R"(attribute vec4 a_position;
+uniform mediump vec3 u_value;
+varying vec4 v_color;
+varying float v_posX;
+struct DepthRangeParameters
+{
+    vec3 value;
+};
+DepthRangeParameters DepthRange;
+
+void main()
+{
+    DepthRange.value = u_value;
+    vec3 range = vec3(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff);
+    v_color = vec4((range + DepthRange.value) * 0.5, 1.0);
+    v_posX = a_position.x;
+    gl_Position = a_position;
+})";
+    constexpr char kFS[] = R"(precision mediump float;
+uniform mediump vec3 u_value;
+varying vec4 v_color;
+varying float v_posX;
+struct DepthRangeParameters
+{
+    vec3 value;
+};
+DepthRangeParameters DepthRange;
+
+void main()
+{
+    DepthRange.value = u_value;
+    vec3 range = vec3(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff);
+    gl_FragColor = v_posX < 0.0 ? v_color : vec4((range + DepthRange.value) * 0.5, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+    GLint valueLocation = glGetUniformLocation(program, "u_value");
+    ASSERT_NE(-1, valueLocation);
+    glUniform3f(valueLocation, 0.5f, 0.25f, 0.75f);
+
+    glDepthRangef(0.25f, 0.75f);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    const GLColor expected(96, 128, 159, 255);
+    EXPECT_PIXEL_COLOR_NEAR(getWindowWidth() / 4, getWindowHeight() / 2, expected, 2);
+    EXPECT_PIXEL_COLOR_NEAR(3 * getWindowWidth() / 4, getWindowHeight() / 2, expected, 2);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test gl_DepthRange reads through function calls in global initializers.
+TEST_P(GLSLTest, DepthRangeInGlobalInitializers)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_shader_non_constant_global_initializers"));
+
+    constexpr char kVS[] = R"(#extension GL_EXT_shader_non_constant_global_initializers : require
+attribute vec4 a_position;
+varying vec4 v_depthRange;
+varying float v_posX;
+vec4 getRange()
+{
+    return vec4(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff * 0.5 + 0.5, 1.0);
+}
+
+vec4 initialRange = getRange();
+
+void main()
+{
+    v_depthRange = initialRange;
+    v_posX = a_position.x;
+    gl_Position = a_position;
+})";
+    constexpr char kFS[] = R"(#extension GL_EXT_shader_non_constant_global_initializers : require
+precision mediump float;
+varying vec4 v_depthRange;
+varying float v_posX;
+
+vec4 getRange()
+{
+    return vec4(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff * 0.5 + 0.5, 1.0);
+}
+
+vec4 copyRange(vec4 value)
+{
+    return value;
+}
+
+vec4 initialRange = copyRange(getRange());
+
+void main()
+{
+    gl_FragColor = v_posX < 0.0 ? v_depthRange : initialRange;
+    if (initialRange != getRange())
+    {
+        gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+    }
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    for (bool inverted : {false, true})
+    {
+        glDepthRangef(inverted ? 0.75f : 0.25f, inverted ? 0.25f : 0.75f);
+        drawQuad(program, "a_position", 0.5f);
+        EXPECT_GL_NO_ERROR();
+        const GLColor expected = inverted ? GLColor(191, 64, 64, 255) : GLColor(64, 191, 191, 255);
+        EXPECT_PIXEL_COLOR_NEAR(getWindowWidth() / 4, getWindowHeight() / 2, expected, 2);
+        EXPECT_PIXEL_COLOR_NEAR(3 * getWindowWidth() / 4, getWindowHeight() / 2, expected, 2);
+    }
+}
+
+// Test that the depth range is also available in geometry shaders.
+TEST_P(GLSLTest_DepthRange, GeometryShader)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_geometry_shader"));
+
+    constexpr char kGS[] = R"(#version 310 es
+#extension GL_EXT_geometry_shader : require
+layout(triangles) in;
+layout(triangle_strip, max_vertices = 3) out;
+out highp vec4 v_depthRange;
+void main()
+{
+    for (int i = 0; i < 3; ++i)
+    {
+        v_depthRange = vec4(gl_DepthRange.near, gl_DepthRange.far,
+                           gl_DepthRange.diff * 0.5 + 0.5, 1.0);
+        gl_Position = gl_in[i].gl_Position;
+        EmitVertex();
+    }
+    EndPrimitive();
+})";
+    constexpr char kFS[] = R"(#version 310 es
+precision highp float;
+in vec4 v_depthRange;
+out vec4 color;
+void main()
+{
+    color = v_depthRange;
+})";
+
+    ANGLE_GL_PROGRAM_WITH_GS(program, essl31_shaders::vs::Simple(), kGS, kFS);
+    for (bool inverted : {false, true})
+    {
+        glDepthRangef(inverted ? 0.75f : 0.25f, inverted ? 0.25f : 0.75f);
+        drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
+        EXPECT_GL_NO_ERROR();
+        const GLColor expected = inverted ? GLColor(191, 64, 64, 255) : GLColor(64, 191, 191, 255);
+        EXPECT_PIXEL_COLOR_NEAR(getWindowWidth() / 2, getWindowHeight() / 2, expected, 2);
+    }
+}
+
+// Test the depth range in both tessellation stages, displaying each stage on half of the viewport.
+TEST_P(GLSLTest_DepthRange, TessellationShaders)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_tessellation_shader"));
+
+    constexpr char kTC[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout(vertices = 3) out;
+out highp vec4 controlRange[];
+void main()
+{
+    controlRange[gl_InvocationID] = vec4(gl_DepthRange.near, gl_DepthRange.far,
+                                       gl_DepthRange.diff * 0.5 + 0.5, 1.0);
+    gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;
+    gl_TessLevelInner[0] = 1.0;
+    gl_TessLevelOuter[0] = 1.0;
+    gl_TessLevelOuter[1] = 1.0;
+    gl_TessLevelOuter[2] = 1.0;
+})";
+    constexpr char kTE[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout(triangles, equal_spacing, ccw) in;
+in highp vec4 controlRange[];
+out highp vec4 v_controlRange;
+out highp vec4 v_evaluationRange;
+out highp float v_posX;
+void main()
+{
+    v_controlRange = controlRange[0];
+    v_evaluationRange = vec4(gl_DepthRange.near, gl_DepthRange.far,
+                            gl_DepthRange.diff * 0.5 + 0.5, 1.0);
+    gl_Position = gl_TessCoord.x * gl_in[0].gl_Position +
+                  gl_TessCoord.y * gl_in[1].gl_Position +
+                  gl_TessCoord.z * gl_in[2].gl_Position;
+    v_posX = gl_Position.x;
+})";
+    constexpr char kFS[] = R"(#version 310 es
+precision highp float;
+in vec4 v_controlRange;
+in vec4 v_evaluationRange;
+in float v_posX;
+out vec4 color;
+void main()
+{
+    color = v_posX < 0.0 ? v_controlRange : v_evaluationRange;
+})";
+
+    ANGLE_GL_PROGRAM_WITH_TESS(program, essl31_shaders::vs::Simple(), kTC, kTE, kFS);
+    glPatchParameteriEXT(GL_PATCH_VERTICES, 3);
+    for (bool inverted : {false, true})
+    {
+        glDepthRangef(inverted ? 0.75f : 0.25f, inverted ? 0.25f : 0.75f);
+        drawPatches(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+        EXPECT_GL_NO_ERROR();
+        const GLColor expected = inverted ? GLColor(191, 64, 64, 255) : GLColor(64, 191, 191, 255);
+        EXPECT_PIXEL_COLOR_NEAR(getWindowWidth() / 4, getWindowHeight() / 2, expected, 2);
+        EXPECT_PIXEL_COLOR_NEAR(3 * getWindowWidth() / 4, getWindowHeight() / 2, expected, 2);
+    }
 }
 
 std::string GenerateSmallPowShader(double base, double exponent)
@@ -3613,7 +4546,7 @@ TEST_P(GLSLTest, PowOfSmallConstant)
         drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
 
         EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
-        EXPECT_GL_NO_ERROR();
+        ASSERT_GL_NO_ERROR();
     }
 }
 
@@ -3673,9 +4606,6 @@ TEST_P(GLSLTest, VerifyMaxVertexUniformVectors)
 TEST_P(GLSLTest, VerifyMaxVertexUniformVectorsWithSamplers)
 {
     ANGLE_SKIP_TEST_IF(IsOpenGL() || IsOpenGLES());
-
-    // Times out on D3D11 on test infra. http://anglebug.com/42263645
-    ANGLE_SKIP_TEST_IF(IsD3D11() && IsIntel());
 
     int maxUniforms = 10000;
     glGetIntegerv(GL_MAX_VERTEX_UNIFORM_VECTORS, &maxUniforms);
@@ -3849,6 +4779,7 @@ void main()
     drawQuad(program, "position", 0.0f);
 
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that array of structs containing array of samplers work as expected.
@@ -3868,8 +4799,8 @@ void main() {
     glUseProgram(program);
     std::array<GLTexture, 4> textures;
     GLColor expected = MakeGLColor(32, 64, 96, 255);
-    GLubyte data[8]  = {};  // 4 bytes of padding, so that texture can be initialized with 4 bytes
-    memcpy(data, expected.data(), sizeof(expected));
+    // 4 bytes of padding, so that texture can be initialized with 4 bytes
+    std::array<GLubyte, 8> data = {expected.R, expected.G, expected.B, expected.A, 0, 0, 0, 0};
     for (int i = 0; i < 4; i++)
     {
         int outerIdx = i % 2;
@@ -3877,7 +4808,8 @@ void main() {
         glActiveTexture(GL_TEXTURE0 + i);
         glBindTexture(GL_TEXTURE_2D, textures[i]);
         // Each element provides two components.
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, data + i);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     Span(data).subspan(i, 4).data());
         std::stringstream uniformName;
         uniformName << "test[" << innerIdx << "].data[" << outerIdx << "]";
         // Then send it as a uniform
@@ -3889,6 +4821,7 @@ void main() {
     }
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, expected);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that constructing matrices from non-float types works.
@@ -3930,9 +4863,8 @@ void main()
     glUniform1ui(bloc, 1);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that constructing vectors from non-float types works.
@@ -3972,9 +4904,8 @@ void main()
     glUniform2ui(bloc, 1, 0);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that constructing non-float vectors from matrix types works.
@@ -4008,9 +4939,8 @@ void main()
     glUniform1f(floc, 123);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that == and != for vector and matrix types work.
@@ -4064,9 +4994,8 @@ void main()
     glUniform1ui(uloc, 456);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that textureLod in a discontinuous loop does not generate HLSL loop unrolling errors.
@@ -4162,6 +5091,7 @@ void main()
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that == and != for structs and array types work.
@@ -4242,9 +5172,8 @@ void main()
     glUniform1ui(uloc, 456);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that constant global matrix array with an initializer compiles.
@@ -4265,6 +5194,32 @@ TEST_P(GLSLTest_ES3, InitConstantMatrixArray)
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that constant global matrix array with an initializer compiles.  Using all zeros creates a
+// different kind of constant in SPIR-V (OpConstantNull).
+TEST_P(GLSLTest_ES3, InitConstantMatrixArray2)
+{
+    constexpr char kFS[] = R"(#version 300 es
+        precision highp float;
+        uniform int index;
+
+        const mat4 matrix = mat4(0.0);
+        const mat4 array[1] = mat4[1](matrix);
+        out vec4 my_FragColor;
+        void main() {
+            my_FragColor = vec4(array[index][1].rgb, 1.0);
+        })";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+
+    glClearColor(1, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Sequence operator evaluates operands from left to right (ESSL 3.00 section 5.9).
@@ -4292,8 +5247,8 @@ void main() {
     ASSERT_NE(0u, program);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Sequence operator evaluates operands from left to right (ESSL 3.00 section 5.9).
@@ -4314,8 +5269,8 @@ void main() {
     ASSERT_NE(0u, program);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Sequence operator evaluates operands from left to right (ESSL 3.00 section 5.9).
@@ -4342,8 +5297,8 @@ void main() {
     ASSERT_NE(0u, program);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that using gl_PointCoord with GL_TRIANGLES doesn't produce a link error.
@@ -4366,6 +5321,7 @@ void main()
     ANGLE_GL_PROGRAM(prog, kVS, kFS);
     drawQuad(prog, "aPosition", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Convers a bug with the integer pow statement workaround.
@@ -4389,6 +5345,7 @@ void main()
     ANGLE_GL_PROGRAM(prog, essl1_shaders::vs::Simple(), kFS);
     drawQuad(prog, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test covers a crash seen in an application during SPIR-V compilation
@@ -4460,6 +5417,7 @@ void main()
 
     // Don't crash
     drawQuad(prog, "position", 0.5f);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that -float calculation is correct.
@@ -4477,6 +5435,7 @@ void main() {
     ANGLE_GL_PROGRAM(prog, essl3_shaders::vs::Simple(), kFS);
     drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that atan(vec2, vec2) calculation is correct.
@@ -4495,6 +5454,7 @@ void main() {
     ANGLE_GL_PROGRAM(prog, essl3_shaders::vs::Simple(), kFS);
     drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Convers a bug with the unary minus operator on signed integer workaround.
@@ -4540,6 +5500,7 @@ void main() {
 
     drawQuad(prog, "position", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Convers a bug with the unary minus operator on unsigned integer workaround.
@@ -4585,6 +5546,7 @@ void main() {
 
     drawQuad(prog, "position", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test ternaries with a void type.  This is not allowed in WebGL2 (tested in
@@ -4611,6 +5573,7 @@ void main() {
     ANGLE_GL_PROGRAM(prog, essl3_shaders::vs::Simple(), kFS);
     drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test a nested sequence operator with a ternary operator inside. The ternary operator is
@@ -4632,6 +5595,7 @@ void main() {
     ANGLE_GL_PROGRAM(prog, essl1_shaders::vs::Simple(), kFS);
     drawQuad(prog, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that function arguments are evaluated left to right.
@@ -4662,6 +5626,7 @@ void main()
     ANGLE_GL_PROGRAM(prog, essl1_shaders::vs::Simple(), kFS);
     drawQuad(prog, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Same as FunctionArgumentEvalOrder, but with f as an overloaded function.
@@ -4697,6 +5662,7 @@ void main()
     ANGLE_GL_PROGRAM(prog, essl1_shaders::vs::Simple(), kFS);
     drawQuad(prog, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that function arguments are evaluated left to right.
@@ -4726,6 +5692,7 @@ void main()
     ANGLE_GL_PROGRAM(prog, essl1_shaders::vs::Simple(), kFS);
     drawQuad(prog, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that function arguments are evaluated left to right, specifically when one argument is a
@@ -4755,6 +5722,7 @@ void main()
     ANGLE_GL_PROGRAM(prog, essl1_shaders::vs::Simple(), kFS);
     drawQuad(prog, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that short circuit doesn't evaluate out of bounds expressions.
@@ -4838,9 +5806,10 @@ void main()
     glFinish();
 
     std::array<uint32_t, 12> readback = {};
-    void *mapped =
-        glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, sizeof(kInitialData), GL_MAP_READ_BIT);
-    memcpy(readback.data(), mapped, sizeof(kInitialData));
+    const Span<const uint32_t> mapped = MapBufferRange<const uint32_t>(
+        GL_SHADER_STORAGE_BUFFER, 0, sizeof(kInitialData), GL_MAP_READ_BIT);
+    ASSERT_FALSE(mapped.empty());
+    Span(readback).copy_from(mapped);
     glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
     ASSERT_GL_NO_ERROR();
 
@@ -4931,6 +5900,7 @@ void main()
     ANGLE_GL_PROGRAM(prog, essl1_shaders::vs::Simple(), kFS);
     drawQuad(prog, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that nesting ternary and short-circuitting operators work, but using function calls
@@ -4978,6 +5948,7 @@ void main()
     ANGLE_GL_PROGRAM(prog, essl1_shaders::vs::Simple(), kFS);
     drawQuad(prog, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that uniform bvecN passed to functions work.
@@ -5006,6 +5977,7 @@ void main() {
 
     drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that bvecN in storage buffer passed to functions work.
@@ -5058,13 +6030,14 @@ void main() {
 
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
-    const GLuint *ptr = reinterpret_cast<const GLuint *>(
-        glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, sizeof(kOutputInitData), GL_MAP_READ_BIT));
-    EXPECT_FALSE(ptr[0]);
-    EXPECT_TRUE(ptr[1]);
-    EXPECT_FALSE(ptr[2]);
-    EXPECT_TRUE(ptr[3]);
-    EXPECT_TRUE(ptr[4]);
+    const Span<const GLuint> mapped = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, sizeof(kOutputInitData), GL_MAP_READ_BIT);
+    ASSERT_FALSE(mapped.empty());
+    EXPECT_FALSE(mapped[0]);
+    EXPECT_TRUE(mapped[1]);
+    EXPECT_FALSE(mapped[2]);
+    EXPECT_TRUE(mapped[3]);
+    EXPECT_TRUE(mapped[4]);
     glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
 }
 
@@ -5168,22 +6141,20 @@ void main() {
 // Test that using a varying matrix is supported.
 TEST_P(GLSLTest, VaryingMatrix)
 {
-    constexpr char kVS[] =
-        "uniform vec2 u_a1;\n"
-        "attribute vec4 a_position;\n"
-        "varying mat2 v_mat;\n"
-        "void main() {\n"
-        "    v_mat = mat2(u_a1, 0.0, 0.0);\n"
-        "    gl_Position = a_position;\n"
-        "}";
+    constexpr char kVS[] = R"(uniform vec2 u_a1;
+attribute vec4 a_position;
+varying mat2 v_mat;
+void main() {
+    v_mat = mat2(u_a1, 0.0, 0.0);
+    gl_Position = a_position;
+})";
 
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "varying mat2 v_mat;\n"
-        "void main(void)\n"
-        "{\n"
-        "    gl_FragColor = vec4(v_mat[0].x, v_mat[0].y, v_mat[0].x, 1.0);\n"
-        "}";
+    constexpr char kFS[] = R"(precision mediump float;
+varying mat2 v_mat;
+void main(void)
+{
+    gl_FragColor = vec4(v_mat[0].x, v_mat[0].y, v_mat[0].x, 1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 
@@ -5194,29 +6165,28 @@ TEST_P(GLSLTest, VaryingMatrix)
 
     drawQuad(program, "a_position", 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(63, 128, 63, 255), 1.0);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that using a varying matrix array is supported.
 TEST_P(GLSLTest, VaryingMatrixArray)
 {
-    constexpr char kVS[] =
-        "uniform vec2 u_a1;\n"
-        "uniform vec2 u_a2;\n"
-        "attribute vec4 a_position;\n"
-        "varying mat2 v_mat[2];\n"
-        "void main() {\n"
-        "    v_mat[0] = mat2(u_a1, u_a2);\n"
-        "    v_mat[1] = mat2(1.0 - u_a2, 1.0 - u_a1);\n"
-        "    gl_Position = a_position;\n"
-        "}";
+    constexpr char kVS[] = R"(uniform vec2 u_a1;
+uniform vec2 u_a2;
+attribute vec4 a_position;
+varying mat2 v_mat[2];
+void main() {
+    v_mat[0] = mat2(u_a1, u_a2);
+    v_mat[1] = mat2(1.0 - u_a2, 1.0 - u_a1);
+    gl_Position = a_position;
+})";
 
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "varying mat2 v_mat[2];\n"
-        "void main(void)\n"
-        "{\n"
-        "    gl_FragColor = vec4(v_mat[0][0].x, v_mat[0][0].y, v_mat[1][0].x, 1.0);\n"
-        "}";
+    constexpr char kFS[] = R"(precision mediump float;
+varying mat2 v_mat[2];
+void main(void)
+{
+    gl_FragColor = vec4(v_mat[0][0].x, v_mat[0][0].y, v_mat[1][0].x, 1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 
@@ -5230,32 +6200,31 @@ TEST_P(GLSLTest, VaryingMatrixArray)
 
     drawQuad(program, "a_position", 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(255, 127, 255 - 63, 255), 1.0);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that using a centroid varying matrix array is supported.
 TEST_P(GLSLTest_ES3, CentroidVaryingMatrixArray)
 {
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "uniform vec2 u_a1;\n"
-        "uniform vec2 u_a2;\n"
-        "in vec4 a_position;\n"
-        "centroid out mat3x2 v_mat[2];\n"
-        "void main() {\n"
-        "    v_mat[0] = mat3x2(u_a1, u_a2, vec2(0.0));\n"
-        "    v_mat[1] = mat3x2(vec2(0.0), 1.0 - u_a2, 1.0 - u_a1);\n"
-        "    gl_Position = a_position;\n"
-        "}";
+    constexpr char kVS[] = R"(#version 300 es
+uniform vec2 u_a1;
+uniform vec2 u_a2;
+in vec4 a_position;
+centroid out mat3x2 v_mat[2];
+void main() {
+    v_mat[0] = mat3x2(u_a1, u_a2, vec2(0.0));
+    v_mat[1] = mat3x2(vec2(0.0), 1.0 - u_a2, 1.0 - u_a1);
+    gl_Position = a_position;
+})";
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "centroid in mat3x2 v_mat[2];\n"
-        "layout(location = 0) out vec4 out_color;\n"
-        "void main(void)\n"
-        "{\n"
-        "    out_color = vec4(v_mat[0][0].x, v_mat[0][0].y, v_mat[1][1].x, 1.0);\n"
-        "}";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+centroid in mat3x2 v_mat[2];
+layout(location = 0) out vec4 out_color;
+void main(void)
+{
+    out_color = vec4(v_mat[0][0].x, v_mat[0][0].y, v_mat[1][1].x, 1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 
@@ -5269,32 +6238,31 @@ TEST_P(GLSLTest_ES3, CentroidVaryingMatrixArray)
 
     drawQuad(program, "a_position", 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(255, 127, 255 - 63, 255), 1.0);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that using a flat varying matrix array is supported.
 TEST_P(GLSLTest_ES3, FlatVaryingMatrixArray)
 {
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "uniform vec2 u_a1;\n"
-        "uniform vec2 u_a2;\n"
-        "in vec4 a_position;\n"
-        "flat out mat2 v_mat[2];\n"
-        "void main() {\n"
-        "    v_mat[0] = mat2(u_a1, u_a2);\n"
-        "    v_mat[1] = mat2(u_a2, u_a1);\n"
-        "    gl_Position = a_position;\n"
-        "}";
+    constexpr char kVS[] = R"(#version 300 es
+uniform vec2 u_a1;
+uniform vec2 u_a2;
+in vec4 a_position;
+flat out mat2 v_mat[2];
+void main() {
+    v_mat[0] = mat2(u_a1, u_a2);
+    v_mat[1] = mat2(u_a2, u_a1);
+    gl_Position = a_position;
+})";
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "flat in mat2 v_mat[2];\n"
-        "layout(location = 0) out vec4 out_color;\n"
-        "void main(void)\n"
-        "{\n"
-        "    out_color = vec4(v_mat[0][0].x, v_mat[0][0].y, v_mat[1][0].x, 1.0);\n"
-        "}";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+flat in mat2 v_mat[2];
+layout(location = 0) out vec4 out_color;
+void main(void)
+{
+    out_color = vec4(v_mat[0][0].x, v_mat[0][0].y, v_mat[1][0].x, 1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 
@@ -5308,6 +6276,7 @@ TEST_P(GLSLTest_ES3, FlatVaryingMatrixArray)
 
     drawQuad(program, "a_position", 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(255, 127, 63, 255), 1.0);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that using a varying matrix array works with a particular input names scheme.
@@ -5355,48 +6324,188 @@ void main(void) {
     glUniformMatrix2fv(r1, 1, false, r1v);
     drawQuad(program, "a_position", 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(255, 255, 255, 255), 1.0);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that literal infinity can be written out from the shader translator.
 // A similar test can't be made for NaNs, since ESSL 3.00.6 requirements for NaNs are very loose.
 TEST_P(GLSLTest_ES3, LiteralInfinityOutput)
 {
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision highp float;\n"
-        "out vec4 out_color;\n"
-        "uniform float u;\n"
-        "void main()\n"
-        "{\n"
-        "   float infVar = 1.0e40 - u;\n"
-        "   bool correct = isinf(infVar) && infVar > 0.0;\n"
-        "   out_color = correct ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 out_color;
+uniform float u;
+void main()
+{
+   float infVar = 1.0e40 - u;
+   bool correct = isinf(infVar) && infVar > 0.0;
+   out_color = correct ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that literal negative infinity can be written out from the shader translator.
 // A similar test can't be made for NaNs, since ESSL 3.00.6 requirements for NaNs are very loose.
 TEST_P(GLSLTest_ES3, LiteralNegativeInfinityOutput)
 {
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision highp float;\n"
-        "out vec4 out_color;\n"
-        "uniform float u;\n"
-        "void main()\n"
-        "{\n"
-        "   float infVar = -1.0e40 + u;\n"
-        "   bool correct = isinf(infVar) && infVar < 0.0;\n"
-        "   out_color = correct ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 out_color;
+uniform float u;
+void main()
+{
+   float infVar = -1.0e40 + u;
+   bool correct = isinf(infVar) && infVar < 0.0;
+   out_color = correct ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that literal infinities can be used in global and local variable initializers, and that
+// isinf and isnan work on vectors.  Each channel of the output is one check.
+TEST_P(GLSLTest_ES3, LiteralInfinityInGlobalInitializer)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 out_color;
+
+// Always 0.  Adding it to a constant gives a runtime value, so the checks below are not constant
+// folded.
+uniform float u;
+
+// Too large for a float, so this is +infinity.
+const float kInf = 1.0e40;
+
+// A global initializer containing +infinity, -infinity and a finite value.
+vec3 gInf = vec3(kInf, -kInf, 1.0);
+
+void main()
+{
+    vec3 globalInf = gInf + u;
+    bvec3 isInf = isinf(globalInf);
+    bvec3 isNan = isnan(globalInf);
+
+    // A local variable initialized with an infinite constant.
+    float localInf = kInf;
+    localInf += u;
+
+    // +infinity from the global initializer.
+    out_color.r = float(isInf.x && globalInf.x > 0.0);
+    // -infinity from the global initializer.
+    out_color.g = float(isInf.y && globalInf.y < 0.0);
+    // The finite component is not infinite, and no component is NaN.
+    out_color.b = float(!isInf.z && !any(isNan));
+    // +infinity from the local initializer.
+    out_color.a = float(isinf(localInf) && localInf > 0.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that literal +/-FLT_MAX is translated exactly, both in a global variable initializer and
+// when used directly in an expression.  Each channel of the output is one check.
+TEST_P(GLSLTest_ES3, LiteralFloatMax)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 out_color;
+
+// Always 0.  Adding it to a constant gives a runtime value, so the checks below are not constant
+// folded.
+uniform float u;
+
+// FLT_MAX, the largest finite float.  Its bits are 0x7f7fffff.
+const float kMax = 3.402823466e38;
+
+// A global initializer containing +FLT_MAX and -FLT_MAX.
+vec2 gMax = vec2(kMax, -kMax);
+
+void main()
+{
+    vec2 globalMax = gMax + u;
+    float localMax = kMax + u;
+    float localMin = -kMax + u;
+
+    // The values must be exactly +/-FLT_MAX, and not rounded to infinity.
+    // +FLT_MAX from the global initializer.
+    out_color.r = float(floatBitsToUint(globalMax.x) == 0x7f7fffffu);
+    // -FLT_MAX from the global initializer.
+    out_color.g = float(floatBitsToUint(globalMax.y) == 0xff7fffffu);
+    // +FLT_MAX used directly in an expression.
+    out_color.b = float(floatBitsToUint(localMax) == 0x7f7fffffu);
+    // -FLT_MAX used directly in an expression.
+    out_color.a = float(floatBitsToUint(localMin) == 0xff7fffffu);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that NaN constants can be used in global and local variable initializers, and that isnan
+// returns true for NaN (both constant-folded and runtime bitcast) while isinf returns false.
+// Each channel of the output is one check.
+TEST_P(GLSLTest_ES3, NaNAndIsnan)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 out_color;
+
+// Always 0.  Used in a non-constant condition so the checks below are not constant folded.
+uniform float u;
+
+// Constant-folded NaN.
+const float kNan = 0.0 / 0.0;
+
+// A global initializer containing NaN and a finite value.
+vec2 gNan = vec2(kNan, 1.0);
+
+void main()
+{
+    vec2 globalNan = gNan;
+    if (u != 0.0)
+    {
+        globalNan = vec2(0.0);
+    }
+    bvec2 isNan = isnan(globalNan);
+    bvec2 isInf = isinf(globalNan);
+
+    // A local variable initialized with a NaN constant.
+    float localNan = kNan;
+    if (u != 0.0)
+    {
+        localNan = 0.0;
+    }
+
+    // A runtime NaN constructed via uintBitsToFloat (negative quiet NaN with payload bits).
+    float runtimeNan = uintBitsToFloat(u != 0.0 ? 0u : 0xffc00001u);
+
+    // NaN from the global initializer is NaN and not infinite.
+    out_color.r = float(isNan.x && !isInf.x);
+    // The finite component is neither NaN nor infinite.
+    out_color.g = float(!isNan.y && !isInf.y);
+    // NaN from the local initializer.
+    out_color.b = float(isnan(localNan));
+    // Runtime NaN from uintBitsToFloat.
+    out_color.a = float(isnan(runtimeNan));
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // The following MultipleDeclaration* tests are testing TranslatorHLSL specific simplification
@@ -5514,6 +6623,7 @@ void main() {
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(127, 63, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that dynamic indexing of a matrix inside a dynamic indexing of a vector in an l-value works
@@ -5534,6 +6644,7 @@ void main() {
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 class WebGLGLSLTest : public GLSLTest
@@ -5618,25 +6729,25 @@ TEST_P(GLSLTest_ES31, FindMSBAndFindLSBCornerCases)
     // Failing on N5X Oreo http://anglebug.com/42261013
     ANGLE_SKIP_TEST_IF(IsAndroid() && IsAdreno() && IsOpenGLES());
 
-    constexpr char kFS[] =
-        "#version 310 es\n"
-        "precision mediump float;\n"
-        "out vec4 my_FragColor;\n"
-        "uniform int u_zero;\n"
-        "void main() {\n"
-        "    if (findLSB(u_zero) == -1 && findMSB(u_zero) == -1 && findMSB(u_zero - 1) == -1)\n"
-        "    {\n"
-        "        my_FragColor = vec4(0.0, 1.0, 0.0, 1.0);\n"
-        "    }\n"
-        "    else\n"
-        "    {\n"
-        "        my_FragColor = vec4(1.0, 0.0, 0.0, 1.0);\n"
-        "    }\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 310 es
+precision mediump float;
+out vec4 my_FragColor;
+uniform int u_zero;
+void main() {
+    if (findLSB(u_zero) == -1 && findMSB(u_zero) == -1 && findMSB(u_zero - 1) == -1)
+    {
+        my_FragColor = vec4(0.0, 1.0, 0.0, 1.0);
+    }
+    else
+    {
+        my_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+    }
+})";
 
     ANGLE_GL_PROGRAM(program, essl31_shaders::vs::Simple(), kFS);
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a comma expression does not add any redundant statements
@@ -5666,6 +6777,7 @@ void main() {
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that reading from a swizzled vector that is dynamically indexed succeeds.
@@ -5690,6 +6802,58 @@ void main() {
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
 
     EXPECT_PIXEL_NEAR(0, 0, 153, 0, 0, 255, 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that reading from a swizzled lvalue vector that is dynamically indexed in the ternary
+// selection succeeds
+TEST_P(GLSLTest_ES3, ReadFromDynamicIndexingOfSwizzledVectorInTernaryOperands)
+{
+    constexpr char kVS[] = R"(#version 300 es
+in vec2 position;
+void main() {
+gl_Position = vec4(position, 0.0, 1.0);
+})";
+
+    constexpr char kFSFalseBranch[] = R"(#version 300 es
+precision highp float;
+uniform vec4 u_v;
+uniform int u_i;
+uniform float u_a;
+out vec4 outColor;
+void main() {
+    float x = (u_a > 1.0) ? u_a : u_v.zyxw[u_i];
+    outColor = vec4(x, 0.0, 0.0, 1.0);
+})";
+
+    constexpr char kFSTrueBranch[] = R"(#version 300 es
+precision highp float;
+uniform vec4 u_v;
+uniform int u_i;
+uniform float u_a;
+out vec4 outColor;
+void main() {
+    float x = (u_a <= 1.0) ? u_v.wzyx[u_i] : u_a;
+    outColor = vec4(x, 0.0, 0.0, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(programDynamicIndexInFalseBranch, kVS, kFSFalseBranch);
+    glUseProgram(programDynamicIndexInFalseBranch);
+    glUniform4f(glGetUniformLocation(programDynamicIndexInFalseBranch, "u_v"), 0.1, 0.2, 0.3, 0.4);
+    glUniform1i(glGetUniformLocation(programDynamicIndexInFalseBranch, "u_i"), 1);
+    glUniform1f(glGetUniformLocation(programDynamicIndexInFalseBranch, "u_a"), 0.5);
+    drawQuad(programDynamicIndexInFalseBranch, "position", 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(51, 0, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
+
+    ANGLE_GL_PROGRAM(programDynamicIndexInTrueBranch, kVS, kFSTrueBranch);
+    glUseProgram(programDynamicIndexInTrueBranch);
+    glUniform4f(glGetUniformLocation(programDynamicIndexInTrueBranch, "u_v"), 0.1, 0.2, 0.3, 0.4);
+    glUniform1i(glGetUniformLocation(programDynamicIndexInTrueBranch, "u_i"), 1);
+    glUniform1f(glGetUniformLocation(programDynamicIndexInTrueBranch, "u_a"), 0.5);
+    drawQuad(programDynamicIndexInTrueBranch, "position", 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(76, 0, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that writing into a swizzled vector that is dynamically indexed succeeds.
@@ -5701,22 +6865,21 @@ TEST_P(GLSLTest_ES3, WriteIntoDynamicIndexingOfSwizzledVector)
     // The shader first assigns v.x to v.z (1.0)
     // Then v.y to v.y (2.0)
     // Then v.z to v.x (1.0)
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision highp float;\n"
-        "out vec4 my_FragColor;\n"
-        "void main() {\n"
-        "    vec3 v = vec3(1.0, 2.0, 3.0);\n"
-        "    for (int i = 0; i < 3; i++) {\n"
-        "        v.zyx[i] = v[i];\n"
-        "    }\n"
-        "    my_FragColor = distance(v, vec3(1.0, 2.0, 1.0)) < 0.01 ? vec4(0, 1, 0, 1) : vec4(1, "
-        "0, 0, 1);\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 my_FragColor;
+void main() {
+    vec3 v = vec3(1.0, 2.0, 3.0);
+    for (int i = 0; i < 3; i++) {
+        v.zyx[i] = v[i];
+    }
+    my_FragColor = distance(v, vec3(1.0, 2.0, 1.0)) < 0.01 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
 
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test including Ternary using a uniform block is correctly
@@ -5998,6 +7161,7 @@ void main() {
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that array indices for arrays of arrays of basic types work as expected
@@ -6030,7 +7194,7 @@ void main() {
     GLint uboDataSize;
     glGetProgramResourceiv(program, GL_UNIFORM_BLOCK, uboBlockIndex, 1, &uboDataSizeProp, 1,
                            nullptr, &uboDataSize);
-    std::unique_ptr<char[]> uboData(new char[uboDataSize]);
+    std::vector<char> uboData(static_cast<size_t>(uboDataSize));
     for (int i = 0; i < 2; i++)
     {
         std::stringstream resourceName;
@@ -6056,13 +7220,14 @@ void main() {
     }
     GLBuffer ubo;
     glBindBuffer(GL_UNIFORM_BUFFER, ubo);
-    glBufferData(GL_UNIFORM_BUFFER, uboDataSize, &uboData[0], GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, uboDataSize, uboData.data(), GL_STATIC_DRAW);
     GLuint ubo_index = glGetUniformBlockIndex(program, "UBO");
     ASSERT_NE(ubo_index, GL_INVALID_INDEX);
     glUniformBlockBinding(program, ubo_index, 5);
     glBindBufferBase(GL_UNIFORM_BUFFER, 5, ubo);
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that arrays of arrays of samplers work as expected.
@@ -6111,6 +7276,7 @@ void main() {
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that arrays of arrays of images work as expected.
@@ -6185,9 +7351,10 @@ TEST_P(GLSLTest_ES31, ArraysOfArraysImage)
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
     // read back
-    const GLuint *ptr = reinterpret_cast<const GLuint *>(
-        glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, sizeof(outputInitData), GL_MAP_READ_BIT));
-    memcpy(outputInitData, ptr, sizeof(outputInitData));
+    const Span<const GLuint> mapped = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, sizeof(outputInitData), GL_MAP_READ_BIT);
+    ASSERT_FALSE(mapped.empty());
+    Span(outputInitData).copy_from(mapped);
     EXPECT_EQ(outputInitData[0], imageData * 1 * 2 * 3);
     glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
 }
@@ -6325,7 +7492,7 @@ TEST_P(GLSLTest_ES31, ConsecutiveArraysOfArraysImage)
 }
 
 // Test that arrays of arrays of images of r32f format work when passed to functions.
-TEST_P(GLSLTest_ES31, ArraysOfArraysOfR32fImages)
+TEST_P(GLSLTest_R32fImages, ArraysOfArraysOfR32fImages)
 {
     // Skip if GL_OES_shader_image_atomic is not enabled.
     ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_shader_image_atomic"));
@@ -6474,22 +7641,313 @@ void main(void)
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
     // Verify
-    const GLfloat *ptr = reinterpret_cast<const GLfloat *>(
-        glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, sizeof(kOutputInitData), GL_MAP_READ_BIT));
+    const Span<const GLfloat> mapped = MapBufferRange<const GLfloat>(
+        GL_SHADER_STORAGE_BUFFER, 0, sizeof(kOutputInitData), GL_MAP_READ_BIT);
+    ASSERT_FALSE(mapped.empty());
 
-    EXPECT_EQ(ptr[0], kImage2Data[0]);
-    EXPECT_EQ(ptr[1], kImage2Data[1]);
-    EXPECT_NEAR(ptr[2], 135.0f, 0.0001f);
-    EXPECT_EQ(ptr[3], kImage2Data[3]);
+    EXPECT_EQ(mapped[0], kImage2Data[0]);
+    EXPECT_EQ(mapped[1], kImage2Data[1]);
+    EXPECT_NEAR(mapped[2], 135.0f, 0.0001f);
+    EXPECT_EQ(mapped[3], kImage2Data[3]);
 
-    EXPECT_NEAR(ptr[4], 1234.5f, 0.0001f);
-    EXPECT_NEAR(ptr[5], kImage2Data[0], 0.0001f);
-    EXPECT_NEAR(ptr[6], kImage2Size, 0.0001f);
-    EXPECT_NEAR(ptr[7], 678.0f, 0.0001f);
-    EXPECT_NEAR(ptr[8], kImage2Data[2], 0.0001f);
-    EXPECT_NEAR(ptr[9], kImage2Data[3], 0.0001f);
+    EXPECT_NEAR(mapped[4], 1234.5f, 0.0001f);
+    EXPECT_NEAR(mapped[5], kImage2Data[0], 0.0001f);
+    EXPECT_NEAR(mapped[6], kImage2Size, 0.0001f);
+    EXPECT_NEAR(mapped[7], 678.0f, 0.0001f);
+    EXPECT_NEAR(mapped[8], kImage2Data[2], 0.0001f);
+    EXPECT_NEAR(mapped[9], kImage2Data[3], 0.0001f);
 
     glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+}
+
+// Check reflection and readonly/writeonly access for r32f image arrays.
+// Use only four image uniforms to fit the ES3.1 minimum compute image uniform limit.
+TEST_P(GLSLTest_R32fImages, ReflectionAndAccessQualifiers)
+{
+    constexpr char kShader[] = R"(#version 310 es
+layout(local_size_x = 1) in;
+layout(binding = 0, r32f) readonly uniform highp image2D sourceImage[2];
+layout(binding = 2, r32f) writeonly uniform highp image2D destinationImage[2];
+void main()
+{
+    imageStore(destinationImage[1], ivec2(0), imageLoad(sourceImage[0], ivec2(0)) +
+                                            imageLoad(sourceImage[1], ivec2(0)));
+})";
+    ANGLE_GL_COMPUTE_PROGRAM(program, kShader);
+
+    GLint uniformCount = 0;
+    glGetProgramInterfaceiv(program, GL_UNIFORM, GL_ACTIVE_RESOURCES, &uniformCount);
+    EXPECT_EQ(2, uniformCount);
+    struct ImageUniform
+    {
+        const char *name;
+        GLint arraySize;
+        GLint binding;
+    };
+    constexpr ImageUniform kUniforms[] = {{"sourceImage", 2, 0}, {"destinationImage", 2, 2}};
+    constexpr GLsizei kPropCount       = 3;
+    constexpr std::array<GLenum, kPropCount> kProps = {GL_TYPE, GL_ARRAY_SIZE,
+                                                       GL_REFERENCED_BY_COMPUTE_SHADER};
+    for (const ImageUniform &uniform : kUniforms)
+    {
+        SCOPED_TRACE(uniform.name);
+        std::string resourceName = uniform.name;
+        if (uniform.arraySize > 1)
+        {
+            resourceName += "[0]";
+        }
+        GLuint index = glGetProgramResourceIndex(program, GL_UNIFORM, resourceName.c_str());
+        ASSERT_NE(GL_INVALID_INDEX, index);
+        std::array<GLint, kPropCount> values = {};
+        glGetProgramResourceiv(program, GL_UNIFORM, index, kPropCount, kProps.data(), kPropCount,
+                               nullptr, values.data());
+        EXPECT_EQ(GL_IMAGE_2D, values[0]);
+        EXPECT_EQ(uniform.arraySize, values[1]);
+        EXPECT_EQ(GL_TRUE, values[2]);
+        for (GLint element = 0; element < uniform.arraySize; ++element)
+        {
+            std::string name = uniform.name;
+            if (uniform.arraySize > 1)
+            {
+                name += "[" + std::to_string(element) + "]";
+            }
+            GLint location = glGetUniformLocation(program, name.c_str());
+            ASSERT_NE(-1, location);
+            GLint binding = -1;
+            glGetUniformiv(program, location, &binding);
+            EXPECT_EQ(uniform.binding + element, binding);
+        }
+    }
+    ASSERT_GL_NO_ERROR();
+
+    // Exercise readonly/writeonly access with the declared image formats, then verify the
+    // stored float through a sampler.
+    std::array<GLTexture, 4> textures;
+    constexpr std::array<GLfloat, 4> kRedValues = {-2.5f, 4.0f, 0.0f, 0.0f};
+    for (GLuint unit = 0; unit < textures.size(); ++unit)
+    {
+        glBindTexture(GL_TEXTURE_2D, textures[unit]);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32F, 1, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RED, GL_FLOAT, &kRedValues[unit]);
+        glBindImageTexture(unit, textures[unit], 0, GL_FALSE, 0,
+                           unit < 2 ? GL_READ_ONLY : GL_WRITE_ONLY, GL_R32F);
+    }
+    glUseProgram(program);
+    glDispatchCompute(1, 1, 1);
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+    ASSERT_GL_NO_ERROR();
+
+    constexpr char kVerifyShader[] = R"(#version 310 es
+layout(local_size_x = 1) in;
+layout(binding = 0) uniform highp sampler2D destinationTexture;
+layout(binding = 0, std430) buffer Output {
+    highp vec4 value;
+} result;
+void main()
+{
+    result.value = texelFetch(destinationTexture, ivec2(0), 0);
+})";
+    ANGLE_GL_COMPUTE_PROGRAM(verifyProgram, kVerifyShader);
+    glUseProgram(verifyProgram);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, textures[3]);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    GLBuffer output;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
+    constexpr std::array<GLfloat, 4> kExpected = {1.5f, 0.0f, 0.0f, 1.0f};
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(kExpected), nullptr, GL_STATIC_READ);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, output);
+    glDispatchCompute(1, 1, 1);
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    const Span<const GLfloat> mapped = MapBufferRange<const GLfloat>(
+        GL_SHADER_STORAGE_BUFFER, 0, sizeof(kExpected), GL_MAP_READ_BIT);
+    ASSERT_EQ(kExpected.size(), mapped.size());
+    for (size_t i = 0; i < kExpected.size(); ++i)
+    {
+        EXPECT_EQ(kExpected[i], mapped[i]) << i;
+    }
+    glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Image operations must preserve size, float bits and default channels. A float image with a
+// different format must remain unchanged.
+void GLSLTest_R32fImages::testLoadStoreAtomicExchange(const ImageCase &imageCase)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_OES_shader_image_atomic"));
+    SCOPED_TRACE(std::string(imageCase.suffix) + " " + imageCase.precision);
+    std::ostringstream cs;
+    cs << "#version 310 es\n#extension GL_OES_shader_image_atomic : require\n";
+    switch (imageCase.target)
+    {
+        case GL_TEXTURE_2D:
+        case GL_TEXTURE_CUBE_MAP:
+        case GL_TEXTURE_3D:
+        case GL_TEXTURE_2D_ARRAY:
+            break;
+        case GL_TEXTURE_CUBE_MAP_ARRAY:
+            cs << "#extension GL_EXT_texture_cube_map_array : require\n";
+            break;
+        case GL_TEXTURE_BUFFER:
+            cs << "#extension GL_EXT_texture_buffer : require\n";
+            break;
+        default:
+            UNREACHABLE();
+            break;
+    }
+    cs << "#define IMAGE image" << imageCase.suffix << "\n#define POSITION " << imageCase.coord
+       << "\n#define SIZE_OK(s) (" << imageCase.sizeCheck << ")\n"
+       << "#define PRECISION " << imageCase.precision << R"(
+precision highp float;
+precision highp int;
+layout(local_size_x = 1) in;
+layout(binding = 0, r32f) coherent uniform PRECISION IMAGE img;
+layout(binding = 1, rgba32f) readonly uniform highp IMAGE other;
+uniform uvec2 dataBits;
+layout(binding = 0, std430) buffer Output {
+    uvec4 loaded[3];
+    uvec4 exchangeAndSize;
+    vec4 unchanged;
+} result;
+void main()
+{
+    result.loaded[0] = floatBitsToUint(imageLoad(img, POSITION));
+    imageStore(img, POSITION, vec4(uintBitsToFloat(dataBits.x)));
+    memoryBarrierImage();
+    result.loaded[1] = floatBitsToUint(imageLoad(img, POSITION));
+    result.exchangeAndSize = uvec4(
+        floatBitsToUint(imageAtomicExchange(img, POSITION, uintBitsToFloat(dataBits.y))),
+        uint(SIZE_OK(imageSize(img))), 0u, 0u);
+    memoryBarrierImage();
+    result.loaded[2] = floatBitsToUint(imageLoad(img, POSITION));
+    result.unchanged = imageLoad(other, POSITION);
+})";
+    ANGLE_GL_COMPUTE_PROGRAM(program, cs.str().c_str());
+    glUseProgram(program);
+    // Store -0.0, then exchange it with -7.25.  Numeric conversions would not preserve
+    // their bit patterns.
+    glUniform2ui(glGetUniformLocation(program, "dataBits"), 0x80000000u, 0xc0e80000u);
+
+    std::array<GLTexture, 2> textures;
+    std::array<GLBuffer, 2> buffers;
+    for (GLuint unit = 0; unit < 2; ++unit)
+    {
+        const GLenum internalFormat = unit == 0 ? GL_R32F : GL_RGBA32F;
+        const GLenum format         = unit == 0 ? GL_RED : GL_RGBA;
+        const size_t components     = unit == 0 ? 1 : 4;
+        std::vector<GLfloat> data(4 * imageCase.depth * components, unit == 0 ? -2.5f : 0.25f);
+        glBindTexture(imageCase.target, textures[unit]);
+        GLboolean layered = GL_TRUE;
+        switch (imageCase.target)
+        {
+            case GL_TEXTURE_BUFFER:
+                glBindBuffer(GL_TEXTURE_BUFFER, buffers[unit]);
+                glBufferData(GL_TEXTURE_BUFFER, data.size() * sizeof(GLfloat), data.data(),
+                             GL_STATIC_DRAW);
+                glTexBufferEXT(GL_TEXTURE_BUFFER, internalFormat, buffers[unit]);
+                layered = GL_FALSE;
+                break;
+            case GL_TEXTURE_2D:
+                glTexStorage2D(imageCase.target, 1, internalFormat, 2, 2);
+                glTexSubImage2D(imageCase.target, 0, 0, 0, 2, 2, format, GL_FLOAT, data.data());
+                layered = GL_FALSE;
+                break;
+            case GL_TEXTURE_CUBE_MAP:
+                glTexStorage2D(imageCase.target, 1, internalFormat, 2, 2);
+                for (GLsizei face = 0; face < imageCase.depth; ++face)
+                {
+                    glTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, 0, 0, 2, 2, format,
+                                    GL_FLOAT, data.data());
+                }
+                break;
+            case GL_TEXTURE_3D:
+            case GL_TEXTURE_2D_ARRAY:
+            case GL_TEXTURE_CUBE_MAP_ARRAY:
+                glTexStorage3D(imageCase.target, 1, internalFormat, 2, 2, imageCase.depth);
+                glTexSubImage3D(imageCase.target, 0, 0, 0, 0, 2, 2, imageCase.depth, format,
+                                GL_FLOAT, data.data());
+                break;
+            default:
+                UNREACHABLE();
+                break;
+        }
+        glBindImageTexture(unit, textures[unit], 0, layered, 0,
+                           unit == 0 ? GL_READ_WRITE : GL_READ_ONLY, internalFormat);
+    }
+
+    using ResultVector                              = std::array<GLuint, 4>;
+    constexpr std::array<ResultVector, 5> kExpected = {{
+        {0xc0200000u, 0, 0, 0x3f800000u},                      // Initial (-2.5, 0, 0, 1)
+        {0x80000000u, 0, 0, 0x3f800000u},                      // Stored (-0.0, 0, 0, 1)
+        {0xc0e80000u, 0, 0, 0x3f800000u},                      // After exchange (-7.25, 0, 0, 1)
+        {0x80000000u, 1, 0, 0},                                // Previous value and size check
+        {0x3e800000u, 0x3e800000u, 0x3e800000u, 0x3e800000u},  // Unchanged rgba32f
+    }};
+    GLBuffer output;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, output);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(kExpected), nullptr, GL_STATIC_READ);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, output);
+    ASSERT_GL_NO_ERROR();
+
+    glDispatchCompute(1, 1, 1);
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    const Span<const ResultVector> mapped = MapBufferRange<const ResultVector>(
+        GL_SHADER_STORAGE_BUFFER, 0, sizeof(kExpected), GL_MAP_READ_BIT);
+    ASSERT_EQ(kExpected.size(), mapped.size());
+    for (size_t i = 0; i < kExpected.size(); ++i)
+    {
+        EXPECT_EQ(kExpected[i], mapped[i]) << i;
+    }
+    glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test r32f image operations and float bit preservation for 2D images.
+TEST_P(GLSLTest_R32fImages, LoadStoreAtomicExchange2D)
+{
+    testLoadStoreAtomicExchange({GL_TEXTURE_2D, "2D", "ivec2(1)", "s == ivec2(2)", 1, "highp"});
+}
+
+// Test that mediump r32f images preserve float bit patterns during image operations.
+TEST_P(GLSLTest_R32fImages, LoadStoreAtomicExchange2DMediump)
+{
+    testLoadStoreAtomicExchange({GL_TEXTURE_2D, "2D", "ivec2(1)", "s == ivec2(2)", 1, "mediump"});
+}
+
+// Test r32f image operations and size queries for 3D images.
+TEST_P(GLSLTest_R32fImages, LoadStoreAtomicExchange3D)
+{
+    testLoadStoreAtomicExchange({GL_TEXTURE_3D, "3D", "ivec3(1)", "s == ivec3(2)", 2, "highp"});
+}
+
+// Test r32f image operations on a nonzero layer of a 2D array image.
+TEST_P(GLSLTest_R32fImages, LoadStoreAtomicExchange2DArray)
+{
+    testLoadStoreAtomicExchange(
+        {GL_TEXTURE_2D_ARRAY, "2DArray", "ivec3(1)", "s == ivec3(2)", 2, "highp"});
+}
+
+// Test r32f image operations on the last face of a cube map.
+TEST_P(GLSLTest_R32fImages, LoadStoreAtomicExchangeCube)
+{
+    testLoadStoreAtomicExchange(
+        {GL_TEXTURE_CUBE_MAP, "Cube", "ivec3(1, 1, 5)", "s == ivec2(2)", 6, "highp"});
+}
+
+// Test r32f image operations on a face in the second cube of a cube map array.
+TEST_P(GLSLTest_R32fImages, LoadStoreAtomicExchangeCubeArray)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_texture_cube_map_array"));
+    testLoadStoreAtomicExchange(
+        {GL_TEXTURE_CUBE_MAP_ARRAY, "CubeArray", "ivec3(1, 1, 7)", "s == ivec3(2)", 12, "highp"});
+}
+
+// Test r32f image operations and size queries for a buffer texture.
+TEST_P(GLSLTest_R32fImages, LoadStoreAtomicExchangeBuffer)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_texture_buffer"));
+    testLoadStoreAtomicExchange({GL_TEXTURE_BUFFER, "Buffer", "1", "s == 4", 1, "highp"});
 }
 
 // Check that imageLoad gives the correct color after clearing the texture -- anglebug.com/42265826
@@ -6757,14 +8215,15 @@ void main() {
     glUseProgram(program);
     std::array<GLTexture, 2> textures;
     GLColor expected = MakeGLColor(32, 64, 96, 255);
-    GLubyte data[6]  = {};  // Two bytes of padding, so that texture can be initialized with 4 bytes
-    memcpy(data, expected.data(), sizeof(expected));
+    // Two bytes of padding, so that texture can be initialized with 4 bytes
+    std::array<GLubyte, 6> data = {expected.R, expected.G, expected.B, expected.A, 0, 0};
     for (int i = 0; i < 2; i++)
     {
         glActiveTexture(GL_TEXTURE0 + i);
         glBindTexture(GL_TEXTURE_2D, textures[i]);
         // Each element provides two components.
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, data + 2 * i);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     Span(data).subspan(2 * i, 4).data());
         std::stringstream uniformName;
         uniformName << "test.data[" << i << "]";
         // Then send it as a uniform
@@ -6775,6 +8234,7 @@ void main() {
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, expected);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that structs containing arrays of samplers work as expected if the index has side effect
@@ -6813,14 +8273,15 @@ void main() {
     glUseProgram(program);
     std::array<GLTexture, 2> textures;
     GLColor expected = MakeGLColor(32, 64, 96, 255);
-    GLubyte data[6]  = {};  // Two bytes of padding, so that texture can be initialized with 4 bytes
-    memcpy(data, expected.data(), sizeof(expected));
+    // Two bytes of padding, so that texture can be initialized with 4 bytes
+    std::array<GLubyte, 6> data = {expected.R, expected.G, expected.B, expected.A, 0, 0};
     for (int i = 0; i < 2; i++)
     {
         glActiveTexture(GL_TEXTURE0 + i);
         glBindTexture(GL_TEXTURE_2D, textures[i]);
         // Each element provides two components.
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, data + 2 * i);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     Span(data).subspan(2 * i, 4).data());
         std::stringstream uniformName;
         uniformName << "test[" << i << "].data";
         // Then send it as a uniform
@@ -6831,6 +8292,7 @@ void main() {
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_NEAR(0, 0, 127, 255, 0, 255, 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that arrays of arrays of samplers inside structs work as expected.
@@ -6880,6 +8342,7 @@ void main() {
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that an array of structs with arrays of arrays of samplers works.
@@ -6947,6 +8410,7 @@ void main() {
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a complex chain of structs and arrays of samplers works as expected.
@@ -6998,17 +8462,13 @@ void main() {
     {
         for (int j = 0; j < 3; j++)
         {
-            std::array<GLTexture *, 2> arrays  = {&textures[i][j].data1[0],
-                                                  &textures[i][j].data2[0]};
-            std::array<size_t, 2> arrayLengths = {2, 3};
-            std::array<size_t, 2> arrayOffsets = {0, 2};
-            size_t totalArrayLength = 5;
+            std::array<Span<GLTexture>, 2> arrays = {textures[i][j].data1, textures[i][j].data2};
+            const size_t totalArrayLength         = arrays[0].size() + arrays[1].size();
+            size_t arrayOffset                    = 0;
             for (int k = 0; k < 2; k++)
             {
-                GLTexture *array   = arrays[k];
-                size_t arrayLength = arrayLengths[k];
-                size_t arrayOffset = arrayOffsets[k];
-                for (int l = 0; l < static_cast<int>(arrayLength); l++)
+                Span<GLTexture> array = arrays[k];
+                for (int l = 0; l < static_cast<int>(array.size()); l++)
                 {
                     // First generate the texture
                     int textureUnit = arrayOffset + l + totalArrayLength * (j + 3 * i);
@@ -7028,11 +8488,13 @@ void main() {
                     EXPECT_NE(uniformLocation, -1);
                     glUniform1i(uniformLocation, textureUnit);
                 }
+                arrayOffset += array.size();
             }
         }
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 TEST_P(GLSLTest_ES31, ArraysOfArraysStructDifferentTypesSampler)
@@ -7105,6 +8567,7 @@ void main() {
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that arrays of arrays of samplers as parameters works as expected.
@@ -7164,6 +8627,7 @@ void main() {
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that structs with arrays of arrays of samplers as parameters works as expected.
@@ -7223,6 +8687,7 @@ void main() {
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that arrays of arrays of structs with arrays of arrays of samplers
@@ -7299,6 +8764,7 @@ void main() {
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that 3D arrays with sub-arrays passed as parameters works as expected.
@@ -7393,6 +8859,7 @@ void main() {
     }
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that names do not collide when translating arrays of arrays of samplers.
@@ -7433,6 +8900,7 @@ void main() {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, 1, 1, 0, GL_RED, GL_UNSIGNED_BYTE, &zero);
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that regular arrays are unmodified.
@@ -7461,6 +8929,7 @@ void main() {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RED, 1, 1, 0, GL_RED, GL_UNSIGNED_BYTE, &zero);
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test covers a bug (and associated workaround) with nested sampling operations in the HLSL
@@ -7550,6 +9019,7 @@ void main ()
     EXPECT_PIXEL_COLOR_EQ_VEC2(ur, simpleColors[1]);
     EXPECT_PIXEL_COLOR_EQ_VEC2(ll, simpleColors[2]);
     EXPECT_PIXEL_COLOR_EQ_VEC2(lr, simpleColors[3]);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that side effect in for loop expressions are retained even if loop body is empty.
@@ -7587,6 +9057,94 @@ TEST_P(GLSLTest, EmptyForLoopWithSideEffect)
     ANGLE_GL_PROGRAM(program3, essl1_shaders::vs::Simple(), kFS3);
     drawQuad(program3, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(0, 0, 127, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that side effects in while and for loop conditions that fold to constant false are still
+// evaluated once before the loop exits.
+TEST_P(GLSLTest, ConstantFalseLoopConditionSideEffects)
+{
+    constexpr char kFS[] = R"(precision mediump float;
+void main()
+{
+    float r = 0.0;
+    while ((r = 1.0, false)) {}
+
+    float g = 0.0;
+    for (int i = 1; (g = float(i), false); i++) {}
+
+    float b = 0.0;
+    while ((b = 1.0, 2) < 1) {}
+
+    float a = 0.0;
+    while (bool v = (a = 1.0, false))
+    {
+        if (v)
+        {
+            a = 0.0;
+        }
+    }
+    while (false)
+    {
+        a = 0.0;
+    }
+
+    gl_FragColor = vec4(r, g, b, a);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that control-flow expressions with side effects inside constant-false loop conditions
+// execute properly and do not corrupt subsequent statements in the enclosing block.
+TEST_P(GLSLTest, ConstantFalseLoopConditionControlFlowSideEffects)
+{
+    constexpr char kFS[] = R"(precision mediump float;
+uniform int u_cond;
+float g = 0.0;
+
+bool setGreen()
+{
+    g = 0.5;
+    return true;
+}
+
+void main()
+{
+    float r = 0.0;
+    while (((u_cond == 1 ? (r = 0.5) : (r = 0.0)), false)) {}
+    r *= 2.0;
+
+    g = 0.0;
+    while ((((u_cond == 1) && setGreen()), false)) {}
+    g *= 2.0;
+
+    float b = 0.0;
+    for (int i = 0; (false || (b = 0.5, false)); i++) {}
+    for (int j = 0; j < 1; j++)
+    {
+        b *= 2.0;
+    }
+
+    gl_FragColor = vec4(r, g, b, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    GLint condLoc = glGetUniformLocation(program, "u_cond");
+    ASSERT_NE(-1, condLoc);
+
+    glUniform1i(condLoc, 1);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+
+    glUniform1i(condLoc, 0);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test a for loop whose index is declared without an initializer and is used in a comma operator
@@ -7652,6 +9210,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS1);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(191, 0, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that uninitialized local variables are initialized to 0.
@@ -7692,6 +9251,7 @@ void main()
     // but no buffer is bound to that attribute.
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that uninitialized structs containing arrays of structs are initialized to 0. This
@@ -7728,6 +9288,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Verify that two shaders with the same uniform name and members but different structure names will
@@ -7799,6 +9360,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that uninitialized global variables are initialized to 0.
@@ -7826,6 +9388,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that an uninitialized nameless struct in the global scope works.
@@ -7845,6 +9408,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that uninitialized output arguments are initialized to 0.
@@ -7890,6 +9454,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_NEAR(0, 0, 255, 127, 0, 255, 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that sub-4-component fragment outputs zero-initialize missing channels (or keep cleared
@@ -8013,6 +9578,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Verify that functions without return statements return zero-initialized struct
@@ -8045,6 +9611,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests nameless struct uniforms.
@@ -8069,6 +9636,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests nameless struct uniform arrays.
@@ -8093,13 +9661,17 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that samplers in structs can be used on the right-hand side of a comma, where the expression
 // has side effect.
-TEST_P(GLSLTest_ES3, SamplerInStructRHSOfCommaWithSideEffect)
+TEST_P(GLSLTest_ES31, SamplerInStructRHSOfCommaWithSideEffect)
 {
-    constexpr char kFS[] = R"(#version 300 es
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_gpu_shader5"));
+
+    constexpr char kFS[] = R"(#version 310 es
+#extension GL_EXT_gpu_shader5 : require
 precision mediump float;
 uniform struct {
     sampler2D n;
@@ -8125,19 +9697,23 @@ void main()
                  c11 == 11 && c22 == 22 && c43 == 43) * allOnes;
 })";
 
-    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
-    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    ANGLE_GL_PROGRAM(program, essl31_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that samplers in structs can be used on the right-hand side of a comma, where the expression
 // has side effect, and that the struct field can be selected on the comma expression.
-TEST_P(GLSLTest_ES3, SamplerInStructRHSOfCommaWithSideEffectWithSelectField)
+TEST_P(GLSLTest_ES31, SamplerInStructRHSOfCommaWithSideEffectWithSelectField)
 {
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_gpu_shader5"));
+
     // Only correctly handled by the IR.
     ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr));
 
-    constexpr char kFS[] = R"(#version 300 es
+    constexpr char kFS[] = R"(#version 310 es
+#extension GL_EXT_gpu_shader5 : require
 precision mediump float;
 uniform struct {
     sampler2D n;
@@ -8153,9 +9729,10 @@ void main()
     color = vec4(i == 7, 0, 0, 1) - zero - zero2;
 })";
 
-    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
-    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    ANGLE_GL_PROGRAM(program, essl31_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that structs with only samplers can be used on the right-hand side of a comma, where the
@@ -8187,16 +9764,13 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that structs with only samplers can be used on the right-hand side of a comma, where the
 // expression has side effect, and the result is passed to a function
 TEST_P(GLSLTest_ES3, StructWithOnlySamplersRHSOfCommaWithSideEffectAsFuncArg)
 {
-    // Only correctly handled by the IR.  Skipped on all backends except GL, which does not use
-    // RewriteStructSamplers.
-    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr) && !IsOpenGL());
-
     constexpr char kFS[] = R"(#version 300 es
 precision mediump float;
 uniform struct S {
@@ -8219,7 +9793,102 @@ void main()
 
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+
+    // Only correctly handled by the IR.  The test is run this far to make sure compilation itself
+    // doesn't crash with AST.
+    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr));
+
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that structs with samplers can be used on the right-hand side of a comma, where the
+// expression has side effect, and the whole thing is indexed
+TEST_P(GLSLTest_ES31, StructWithSamplerRHSOfCommaWithSideEffectAndIndexed)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_gpu_shader5"));
+
+    constexpr char kFS[] = R"(#version 310 es
+#extension GL_EXT_gpu_shader5 : require
+precision mediump float;
+uniform struct {
+    sampler2D n;
+    vec2 c;
+} s[4];
+out vec4 color;
+void main()
+{
+    int i = 0;
+    color.xy = (s[++i].n, s)[0].c;
+    color.z = (s[i += 2].c, s)[1].c.x;
+    color.w = float(i == 3);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl31_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+
+    glUniform2f(glGetUniformLocation(program, "s[0].c"), 0.1, 0.2);
+    glUniform2f(glGetUniformLocation(program, "s[1].c"), 0.3, 0.4);
+    glUniform2f(glGetUniformLocation(program, "s[2].c"), 0.5, 0.6);
+    glUniform2f(glGetUniformLocation(program, "s[3].c"), 0.7, 0.8);
+
+    drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
+
+    // Only correctly handled by the IR.  The test is run this far to make sure compilation itself
+    // doesn't crash with AST.
+    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr));
+
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(25, 51, 76, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test standalone expression selecting a struct field that is itself a struct with only samplers,
+// and where the index of this expression has a side effect.
+TEST_P(GLSLTest_ES31, StructWithSamplerOnlyFieldVsSideEffectInArrayIndex)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_gpu_shader5"));
+
+    constexpr char kFS[] = R"(#version 310 es
+#extension GL_EXT_gpu_shader5 : require
+precision mediump float;
+struct S { sampler2D s; };
+struct SF {
+    float f;
+    bool b;
+    S s;
+    S s2[2];
+};
+uniform SF u[2];
+out vec4 color;
+void main()
+{
+    vec4 result = vec4(0, 0, 0, 1);
+
+    // Expression in a block
+    u[(result.x += 0.2, 0)].s;
+    // Expression in a for loop init and continue expressions
+    for (u[(result.y += 0.3, 0)].s2[(result.z += 0.4, 0)];
+         u[(result.x += 0.5, 0)].b;
+         (u[(result.y += 0.6, 0)].s2[(result.z += 0.1, 0)], u[(result.y += 0.1, 0)].s2)) {}
+    // Make sure a non-sampler-only-struct field is ok
+    if (u[(result.x += 0.1, 0)].b) { result = vec4(1, 0, 0, 1); }
+    while (u[(result.x += 0.1, 0)].b) { result = vec4(0, 1, 0, 1); }
+
+    // Keep the samplers alive, but the following is not what's under test.  Textures read back
+    // black.
+    result += texture(u[0].s.s, vec2(0)) + texture(u[1].s2[1].s, vec2(0));
+    color = result;
+})";
+
+    ANGLE_GL_PROGRAM(program, essl31_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
+
+    // Only correctly handled by the IR.  The test is run this far to make sure compilation itself
+    // doesn't crash with AST.
+    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr));
+
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(229, 76, 102, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that samplers in structs can be extracted if the first reference to the struct does not
@@ -8319,6 +9988,7 @@ void main()
     ASSERT_GL_NO_ERROR();
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that nameless structs with samplers work
@@ -8515,6 +10185,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a loop condition that has an initializer declares a variable.
@@ -8545,6 +10216,164 @@ void main()
     ASSERT_GL_NO_ERROR();
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test `while` loop condition variable declarations whose initializers contain short-circuit `&&`,
+// `||`, and `?:` operators, including shadowing across sequential loops.
+TEST_P(GLSLTest, WhileConditionDeclarationWithShortCircuit)
+{
+    ANGLE_SKIP_TEST_IF(IsWebGPU() && !getEGLWindow()->isFeatureEnabled(Feature::UseIr));
+
+    constexpr char kFS[] = R"(precision mediump float;
+uniform bool u_a;
+uniform bool u_b;
+void main()
+{
+    int andSum = 0;
+    int i = 0;
+    while (bool v = (u_a && u_b && i < 2))
+    {
+        if (v)
+        {
+            andSum += 40;
+        }
+        i += 1;
+    }
+
+    int orSum = 0;
+    int j = 0;
+    while (bool v = ((!u_a && j < 1) || (u_b && j < 3)))
+    {
+        if (v)
+        {
+            orSum += 50;
+        }
+        j += 1;
+    }
+
+    int ternarySum = 0;
+    int k = 0;
+    while (bool v = (u_a ? (u_b && k < 4) : (k < 2)))
+    {
+        if (v)
+        {
+            ternarySum += 50;
+        }
+        k += 1;
+    }
+
+    gl_FragColor = vec4(float(andSum), float(orSum), float(ternarySum), 255.0) / 255.0;
+})";
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+
+    const GLint locA = glGetUniformLocation(program, "u_a");
+    const GLint locB = glGetUniformLocation(program, "u_b");
+    ASSERT_NE(locA, -1);
+    ASSERT_NE(locB, -1);
+
+    constexpr GLubyte kAndStep     = 40;
+    constexpr GLubyte kOrStep      = 50;
+    constexpr GLubyte kTernaryStep = 50;
+    constexpr GLubyte kFullAlpha   = 255;
+
+    // (u_a = true, u_b = true): loops run 2, 3, and 4 iterations respectively.
+    glUniform1i(locA, 1);
+    glUniform1i(locB, 1);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(2 * kAndStep, 3 * kOrStep, 4 * kTernaryStep, kFullAlpha),
+                            1);
+
+    // (u_a = true, u_b = false): all three loop conditions evaluate to false on iteration 0.
+    glUniform1i(locA, 1);
+    glUniform1i(locB, 0);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(0, 0, 0, kFullAlpha), 1);
+
+    // (u_a = false, u_b = false): `&&` short-circuits to 0; `||` and `?:` take false-u_a arms (1
+    // and 2 iterations).
+    glUniform1i(locA, 0);
+    glUniform1i(locB, 0);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(0, 1 * kOrStep, 2 * kTernaryStep, kFullAlpha), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test `for` loop condition variable declarations with short-circuit initializers where the
+// condition variable is referenced in both the loop body and the `for` continue expression,
+// including across `continue` statements.
+TEST_P(GLSLTest, ForConditionDeclarationWithShortCircuit)
+{
+    ANGLE_SKIP_TEST_IF(IsWebGPU() && !getEGLWindow()->isFeatureEnabled(Feature::UseIr));
+
+    constexpr char kFS[] = R"(precision mediump float;
+uniform bool u_a;
+uniform bool u_b;
+void main()
+{
+    int bodySum = 0;
+    int stepSum = 0;
+    for (int i = 0; bool v = (u_a && (u_b || i < 1) && i < 4);
+         stepSum += (v ? 30 : 5), i += (v ? 1 : 2))
+    {
+        if (i == 1)
+        {
+            continue;
+        }
+        if (v)
+        {
+            bodySum += 40;
+        }
+    }
+
+    int ternarySum = 0;
+    for (int j = 0; bool v = (u_a ? (j < 3) : (u_b && j < 2)); j += (v ? 1 : 2))
+    {
+        if (v)
+        {
+            ternarySum += 60;
+        }
+    }
+
+    gl_FragColor = vec4(float(bodySum), float(stepSum), float(ternarySum), 255.0) / 255.0;
+})";
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+
+    const GLint locA = glGetUniformLocation(program, "u_a");
+    const GLint locB = glGetUniformLocation(program, "u_b");
+    ASSERT_NE(locA, -1);
+    ASSERT_NE(locB, -1);
+
+    constexpr GLubyte kBodyStep    = 40;
+    constexpr GLubyte kContinueInc = 30;
+    constexpr GLubyte kTernaryStep = 60;
+    constexpr GLubyte kFullAlpha   = 255;
+
+    // (u_a = true, u_b = true): first loop runs i = 0..3 (skipping body at i == 1 via `continue`
+    // while still executing step); second loop runs j = 0..2.
+    glUniform1i(locA, 1);
+    glUniform1i(locB, 1);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_NEAR(
+        0, 0, GLColor(3 * kBodyStep, 4 * kContinueInc, 3 * kTernaryStep, kFullAlpha), 1);
+
+    // (u_a = true, u_b = false): first loop runs only i = 0; second loop runs j = 0..2.
+    glUniform1i(locA, 1);
+    glUniform1i(locB, 0);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_NEAR(
+        0, 0, GLColor(1 * kBodyStep, 1 * kContinueInc, 3 * kTernaryStep, kFullAlpha), 1);
+
+    // (u_a = false, u_b = true): first loop exits immediately; second loop runs j = 0..1.
+    glUniform1i(locA, 0);
+    glUniform1i(locB, 1);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(0, 0, 2 * kTernaryStep, kFullAlpha), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a variable hides a user-defined function with the same name after its initializer.
@@ -8552,67 +10381,65 @@ void main()
 // initializer if present, otherwise immediately following the identifier"
 TEST_P(GLSLTest, VariableHidesUserDefinedFunctionAfterInitializer)
 {
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "uniform vec4 u;\n"
-        "vec4 foo()\n"
-        "{\n"
-        "    return u;\n"
-        "}\n"
-        "void main()\n"
-        "{\n"
-        "    vec4 foo = foo();\n"
-        "    gl_FragColor = foo + vec4(0, 1, 0, 1);\n"
-        "}\n";
+    constexpr char kFS[] = R"(precision mediump float;
+uniform vec4 u;
+vec4 foo()
+{
+    return u;
+}
+void main()
+{
+    vec4 foo = foo();
+    gl_FragColor = foo + vec4(0, 1, 0, 1);
+})";
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that structs with identical members are not ambiguous as function arguments.
 TEST_P(GLSLTest, StructsWithSameMembersDisambiguatedByName)
 {
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "uniform float u_zero;\n"
-        "struct S { float foo; };\n"
-        "struct S2 { float foo; };\n"
-        "float get(S s) { return s.foo + u_zero; }\n"
-        "float get(S2 s2) { return 0.25 + s2.foo + u_zero; }\n"
-        "void main()\n"
-        "{\n"
-        "    S s;\n"
-        "    s.foo = 0.5;\n"
-        "    S2 s2;\n"
-        "    s2.foo = 0.25;\n"
-        "    gl_FragColor = vec4(0.0, get(s) + get(s2), 0.0, 1.0);\n"
-        "}\n";
+    constexpr char kFS[] = R"(precision mediump float;
+uniform float u_zero;
+struct S { float foo; };
+struct S2 { float foo; };
+float get(S s) { return s.foo + u_zero; }
+float get(S2 s2) { return 0.25 + s2.foo + u_zero; }
+void main()
+{
+    S s;
+    s.foo = 0.5;
+    S2 s2;
+    s2.foo = 0.25;
+    gl_FragColor = vec4(0.0, get(s) + get(s2), 0.0, 1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that an inactive varying in vertex shader but used in fragment shader can be linked
 // successfully.
 TEST_P(GLSLTest, InactiveVaryingInVertexActiveInFragment)
 {
-    constexpr char kVS[] =
-        "attribute vec4 inputAttribute;\n"
-        "varying vec4 varColor;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = inputAttribute;\n"
-        "}\n";
+    constexpr char kVS[] = R"(attribute vec4 inputAttribute;
+varying vec4 varColor;
+void main()
+{
+    gl_Position = inputAttribute;
+})";
 
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "varying vec4 varColor;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_FragColor = varColor;\n"
-        "}\n";
+    constexpr char kFS[] = R"(precision mediump float;
+varying vec4 varColor;
+void main()
+{
+    gl_FragColor = varColor;
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f);
@@ -8643,8 +10470,8 @@ void main()
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that derivative works in a loop that ends in continue or break.
@@ -8671,8 +10498,8 @@ void main()
 
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a derivative applied to another derivative compiles. A derivative that is the direct
@@ -8726,30 +10553,28 @@ void main()
 // GLSL ES 3.00.6 section 4.3.10.
 TEST_P(GLSLTest_ES3, VaryingStructNotStaticallyUsedInFragmentShader)
 {
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "struct S {\n"
-        "    vec4 field;\n"
-        "};\n"
-        "out S varStruct;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = vec4(1.0);\n"
-        "    varStruct.field = vec4(0.0, 0.5, 0.0, 0.0);\n"
-        "}\n";
+    constexpr char kVS[] = R"(#version 300 es
+struct S {
+    vec4 field;
+};
+out S varStruct;
+void main()
+{
+    gl_Position = vec4(1.0);
+    varStruct.field = vec4(0.0, 0.5, 0.0, 0.0);
+})";
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "struct S {\n"
-        "    vec4 field;\n"
-        "};\n"
-        "in S varStruct;\n"
-        "out vec4 col;\n"
-        "void main()\n"
-        "{\n"
-        "    col = vec4(1.0);\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+struct S {
+    vec4 field;
+};
+in S varStruct;
+out vec4 col;
+void main()
+{
+    col = vec4(1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 }
@@ -8793,9 +10618,8 @@ TEST_P(GLSLTest_ES31, InactiveVaryingIOBlock)
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a shader IO block varying that's not declared in the fragment shader links
@@ -8831,9 +10655,8 @@ TEST_P(GLSLTest_ES31, VaryingIOBlockNotDeclaredInFragmentShader)
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a shader IO block varying that's not declared in the vertex shader links
@@ -8869,9 +10692,8 @@ TEST_P(GLSLTest_ES31, VaryingIOBlockNotDeclaredInVertexShader)
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a shader with sample in / sample out can be linked successfully.
@@ -8987,6 +10809,7 @@ TEST_P(GLSLTest_ES31, ValidateGetProgramivNoTessellationShader)
 
     glGetProgramiv(program, GL_TESS_GEN_SPACING, &params);
     EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that GetProgramiv with tessellation parameters generates an INVALID_OPERATION error when
@@ -9006,12 +10829,11 @@ TEST_P(GLSLTest_ES31, ValidateGetProgramivNoTessellationControlShader)
             gl_Position = inputAttribute;
         })";
 
-    static const char kTES[] =
-        "#version 310 es\n"
-        "#extension GL_EXT_tessellation_shader : require\n"
-        "layout(triangles, fractional_even_spacing, cw, point_mode) in;\n"
-        "void main(void)\n"
-        "{}";
+    static const char kTES[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout(triangles, fractional_even_spacing, cw, point_mode) in;
+void main(void)
+{})";
 
     constexpr char kFS[] =
         R"(#version 310 es
@@ -9072,12 +10894,11 @@ TEST_P(GLSLTest_ES31, ValidateGetProgramivNoTessellationEvaluationShader)
             gl_Position = inputAttribute;
         })";
 
-    static const char kTCS[] =
-        "#version 310 es\n"
-        "#extension GL_EXT_tessellation_shader : require\n"
-        "layout(vertices = 3) out;\n"
-        "void main(void)\n"
-        "{}";
+    static const char kTCS[] = R"(#version 310 es
+#extension GL_EXT_tessellation_shader : require
+layout(vertices = 3) out;
+void main(void)
+{})";
 
     constexpr char kFS[] =
         R"(#version 310 es
@@ -9301,9 +11122,8 @@ TEST_P(GLSLTest_ES3, InterpolantArrayReferencedWithoutIndex)
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a shader with sample in / sample out can be used successfully when the varying
@@ -9341,9 +11161,8 @@ TEST_P(GLSLTest_ES31, VaryingSampleInAndOutDifferentPrecision)
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f, 1.0f, GL_FALSE);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(getWindowWidth() - 1, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a shader IO block varying whose block name is declared multiple(in/out) time links
@@ -9552,26 +11371,24 @@ TEST_P(GLSLTest_ES31, TessellationTextureBufferAccessOES)
 // GLSL ES 3.00.6 section 4.3.10.
 TEST_P(GLSLTest_ES3, VaryingStructNotDeclaredInFragmentShader)
 {
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "struct S {\n"
-        "    vec4 field;\n"
-        "};\n"
-        "out S varStruct;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = vec4(1.0);\n"
-        "    varStruct.field = vec4(0.0, 0.5, 0.0, 0.0);\n"
-        "}\n";
+    constexpr char kVS[] = R"(#version 300 es
+struct S {
+    vec4 field;
+};
+out S varStruct;
+void main()
+{
+    gl_Position = vec4(1.0);
+    varStruct.field = vec4(0.0, 0.5, 0.0, 0.0);
+})";
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "out vec4 col;\n"
-        "void main()\n"
-        "{\n"
-        "    col = vec4(1.0);\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 col;
+void main()
+{
+    col = vec4(1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 }
@@ -9590,25 +11407,23 @@ TEST_P(GLSLTest_ES3, VaryingStructNotDeclaredInVertexShader)
     // http://anglebug.com/42262078
     ANGLE_SKIP_TEST_IF(IsOpenGLES() && IsNVIDIA());
 
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = vec4(1.0);\n"
-        "}\n";
+    constexpr char kVS[] = R"(#version 300 es
+void main()
+{
+    gl_Position = vec4(1.0);
+})";
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "out vec4 col;\n"
-        "struct S {\n"
-        "    vec4 field;\n"
-        "};\n"
-        "in S varStruct;\n"
-        "void main()\n"
-        "{\n"
-        "    col = vec4(1.0);\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 col;
+struct S {
+    vec4 field;
+};
+in S varStruct;
+void main()
+{
+    col = vec4(1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 }
@@ -9628,29 +11443,27 @@ TEST_P(WebGL2GLSLTest, VaryingStructNotInitializedInVertexShader)
     // http://anglebug.com/42262078
     ANGLE_SKIP_TEST_IF(IsDesktopOpenGL() && IsWindows() && !IsNVIDIA());
 
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "struct S {\n"
-        "    vec4 field;\n"
-        "};\n"
-        "out S varStruct;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = vec4(1.0);\n"
-        "}\n";
+    constexpr char kVS[] = R"(#version 300 es
+struct S {
+    vec4 field;
+};
+out S varStruct;
+void main()
+{
+    gl_Position = vec4(1.0);
+})";
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "out vec4 col;\n"
-        "struct S {\n"
-        "    vec4 field;\n"
-        "};\n"
-        "in S varStruct;\n"
-        "void main()\n"
-        "{\n"
-        "    col = varStruct.field;\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 col;
+struct S {
+    vec4 field;
+};
+in S varStruct;
+void main()
+{
+    col = varStruct.field;
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 }
@@ -9658,63 +11471,60 @@ TEST_P(WebGL2GLSLTest, VaryingStructNotInitializedInVertexShader)
 // Test that a varying struct that gets used in the fragment shader works.
 TEST_P(GLSLTest_ES3, VaryingStructUsedInFragmentShader)
 {
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "in vec4 inputAttribute;\n"
-        "struct S {\n"
-        "    vec4 field;\n"
-        "};\n"
-        "out S varStruct;\n"
-        "out S varStruct2;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = inputAttribute;\n"
-        "    varStruct.field = vec4(0.0, 0.5, 0.0, 1.0);\n"
-        "    varStruct2.field = vec4(0.0, 0.5, 0.0, 1.0);\n"
-        "}\n";
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 inputAttribute;
+struct S {
+    vec4 field;
+};
+out S varStruct;
+out S varStruct2;
+void main()
+{
+    gl_Position = inputAttribute;
+    varStruct.field = vec4(0.0, 0.5, 0.0, 1.0);
+    varStruct2.field = vec4(0.0, 0.5, 0.0, 1.0);
+})";
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "out vec4 col;\n"
-        "struct S {\n"
-        "    vec4 field;\n"
-        "};\n"
-        "in S varStruct;\n"
-        "in S varStruct2;\n"
-        "void main()\n"
-        "{\n"
-        "    col = varStruct.field + varStruct2.field;\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 col;
+struct S {
+    vec4 field;
+};
+in S varStruct;
+in S varStruct2;
+void main()
+{
+    col = varStruct.field + varStruct2.field;
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This is a regression test to make sure a red quad is rendered without issues
 // when a passthrough function with a vec3 input parameter is used in the fragment shader.
 TEST_P(GLSLTest_ES31, SamplerPassthroughFailedLink)
 {
-    constexpr char kVS[] =
-        "precision mediump float;\n"
-        "attribute vec4 inputAttribute;\n"
-        "varying mediump vec2 texCoord;\n"
-        "void main() {\n"
-        "    texCoord = inputAttribute.xy;\n"
-        "    gl_Position = vec4(inputAttribute.x, inputAttribute.y, 0.0, 1.0);\n"
-        "}\n";
+    constexpr char kVS[] = R"(precision mediump float;
+attribute vec4 inputAttribute;
+varying mediump vec2 texCoord;
+void main() {
+    texCoord = inputAttribute.xy;
+    gl_Position = vec4(inputAttribute.x, inputAttribute.y, 0.0, 1.0);
+})";
 
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "varying mediump vec2 texCoord;\n"
-        "uniform sampler2D testSampler;\n"
-        "vec3 passthrough(vec3 c) {\n"
-        "    return c;\n"
-        "}\n"
-        "void main() {\n"
-        "    gl_FragColor = vec4(passthrough(texture2D(testSampler, texCoord).rgb), 1.0);\n"
-        "}\n";
+    constexpr char kFS[] = R"(precision mediump float;
+varying mediump vec2 texCoord;
+uniform sampler2D testSampler;
+vec3 passthrough(vec3 c) {
+    return c;
+}
+void main() {
+    gl_FragColor = vec4(passthrough(texture2D(testSampler, texCoord).rgb), 1.0);
+})";
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 
     // Initialize basic red texture.
@@ -9727,33 +11537,31 @@ TEST_P(GLSLTest_ES31, SamplerPassthroughFailedLink)
     ASSERT_GL_NO_ERROR();
 
     drawQuad(program, "inputAttribute", 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This is a regression test to make sure a red quad is rendered without issues
 // when a passthrough function with a vec4 input parameter is used in the fragment shader.
 TEST_P(GLSLTest_ES31, SamplerPassthroughIncorrectColor)
 {
-    constexpr char kVS[] =
-        "precision mediump float;\n"
-        "attribute vec4 inputAttribute;\n"
-        "varying mediump vec2 texCoord;\n"
-        "void main() {\n"
-        "    texCoord = inputAttribute.xy;\n"
-        "    gl_Position = vec4(inputAttribute.x, inputAttribute.y, 0.0, 1.0);\n"
-        "}\n";
+    constexpr char kVS[] = R"(precision mediump float;
+attribute vec4 inputAttribute;
+varying mediump vec2 texCoord;
+void main() {
+    texCoord = inputAttribute.xy;
+    gl_Position = vec4(inputAttribute.x, inputAttribute.y, 0.0, 1.0);
+})";
 
-    constexpr char kFS[] =
-        "precision mediump float;\n"
-        "varying mediump vec2 texCoord;\n"
-        "uniform sampler2D testSampler;\n"
-        "vec4 passthrough(vec4 c) {\n"
-        "    return c;\n"
-        "}\n"
-        "void main() {\n"
-        "    gl_FragColor = vec4(passthrough(texture2D(testSampler, texCoord)));\n"
-        "}\n";
+    constexpr char kFS[] = R"(precision mediump float;
+varying mediump vec2 texCoord;
+uniform sampler2D testSampler;
+vec4 passthrough(vec4 c) {
+    return c;
+}
+void main() {
+    gl_FragColor = vec4(passthrough(texture2D(testSampler, texCoord)));
+})";
     ANGLE_GL_PROGRAM(program, kVS, kFS);
 
     // Initialize basic red texture.
@@ -9766,8 +11574,8 @@ TEST_P(GLSLTest_ES31, SamplerPassthroughIncorrectColor)
     ASSERT_GL_NO_ERROR();
 
     drawQuad(program, "inputAttribute", 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that multiple multi-field varying structs that get used in the fragment shader work.
@@ -9780,148 +11588,144 @@ TEST_P(GLSLTest_ES3, ComplexVaryingStructsUsedInFragmentShader)
     // http://anglebug.com/42261898
     ANGLE_SKIP_TEST_IF(IsVulkan() && IsAndroid());
 
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "in vec4 inputAttribute;\n"
-        "struct S {\n"
-        "    vec4 field1;\n"
-        "    vec4 field2;\n"
-        "};\n"
-        "out S varStruct;\n"
-        "out S varStruct2;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = inputAttribute;\n"
-        "    varStruct.field1 = vec4(0.0, 0.5, 0.0, 1.0);\n"
-        "    varStruct.field2 = vec4(0.0, 0.5, 0.0, 1.0);\n"
-        "    varStruct2.field1 = vec4(0.0, 0.5, 0.0, 1.0);\n"
-        "    varStruct2.field2 = vec4(0.0, 0.5, 0.0, 1.0);\n"
-        "}\n";
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 inputAttribute;
+struct S {
+    vec4 field1;
+    vec4 field2;
+};
+out S varStruct;
+out S varStruct2;
+void main()
+{
+    gl_Position = inputAttribute;
+    varStruct.field1 = vec4(0.0, 0.5, 0.0, 1.0);
+    varStruct.field2 = vec4(0.0, 0.5, 0.0, 1.0);
+    varStruct2.field1 = vec4(0.0, 0.5, 0.0, 1.0);
+    varStruct2.field2 = vec4(0.0, 0.5, 0.0, 1.0);
+})";
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "out vec4 col;\n"
-        "struct S {\n"
-        "    vec4 field1;\n"
-        "    vec4 field2;\n"
-        "};\n"
-        "in S varStruct;\n"
-        "in S varStruct2;\n"
-        "void main()\n"
-        "{\n"
-        "    col = varStruct.field1 + varStruct2.field2;\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 col;
+struct S {
+    vec4 field1;
+    vec4 field2;
+};
+in S varStruct;
+in S varStruct2;
+void main()
+{
+    col = varStruct.field1 + varStruct2.field2;
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that an inactive varying array that doesn't get used in the fragment shader works.
 TEST_P(GLSLTest_ES3, InactiveVaryingArrayUnusedInFragmentShader)
 {
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "in vec4 inputAttribute;\n"
-        "out vec4 varArray[4];\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = inputAttribute;\n"
-        "    varArray[0] = vec4(1.0, 0.0, 0.0, 1.0);\n"
-        "    varArray[1] = vec4(0.0, 1.0, 0.0, 1.0);\n"
-        "    varArray[2] = vec4(0.0, 0.0, 1.0, 1.0);\n"
-        "    varArray[3] = vec4(1.0, 1.0, 0.0, 1.0);\n"
-        "}\n";
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 inputAttribute;
+out vec4 varArray[4];
+void main()
+{
+    gl_Position = inputAttribute;
+    varArray[0] = vec4(1.0, 0.0, 0.0, 1.0);
+    varArray[1] = vec4(0.0, 1.0, 0.0, 1.0);
+    varArray[2] = vec4(0.0, 0.0, 1.0, 1.0);
+    varArray[3] = vec4(1.0, 1.0, 0.0, 1.0);
+})";
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "out vec4 col;\n"
-        "void main()\n"
-        "{\n"
-        "    col = vec4(0.0, 0.0, 0.0, 1.0);\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 col;
+void main()
+{
+    col = vec4(0.0, 0.0, 0.0, 1.0);
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::black);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that an inactive varying struct that doesn't get used in the fragment shader works.
 TEST_P(GLSLTest_ES3, InactiveVaryingStructUnusedInFragmentShader)
 {
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "in vec4 inputAttribute;\n"
-        "struct S {\n"
-        "    vec4 field;\n"
-        "};\n"
-        "out S varStruct;\n"
-        "out S varStruct2;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = inputAttribute;\n"
-        "    varStruct.field = vec4(0.0, 1.0, 0.0, 1.0);\n"
-        "    varStruct2.field = vec4(0.0, 1.0, 0.0, 1.0);\n"
-        "}\n";
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 inputAttribute;
+struct S {
+    vec4 field;
+};
+out S varStruct;
+out S varStruct2;
+void main()
+{
+    gl_Position = inputAttribute;
+    varStruct.field = vec4(0.0, 1.0, 0.0, 1.0);
+    varStruct2.field = vec4(0.0, 1.0, 0.0, 1.0);
+})";
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "out vec4 col;\n"
-        "struct S {\n"
-        "    vec4 field;\n"
-        "};\n"
-        "in S varStruct;\n"
-        "in S varStruct2;\n"
-        "void main()\n"
-        "{\n"
-        "    col = varStruct.field;\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 col;
+struct S {
+    vec4 field;
+};
+in S varStruct;
+in S varStruct2;
+void main()
+{
+    col = varStruct.field;
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that multiple varying matrices that get used in the fragment shader work.
 TEST_P(GLSLTest_ES3, VaryingMatrices)
 {
-    constexpr char kVS[] =
-        "#version 300 es\n"
-        "in vec4 inputAttribute;\n"
-        "out mat2x2 varMat;\n"
-        "out mat2x2 varMat2;\n"
-        "out mat4x3 varMat3;\n"
-        "void main()\n"
-        "{\n"
-        "    gl_Position = inputAttribute;\n"
-        "    varMat[0] = vec2(1, 1);\n"
-        "    varMat[1] = vec2(1, 1);\n"
-        "    varMat2[0] = vec2(0.5, 0.5);\n"
-        "    varMat2[1] = vec2(0.5, 0.5);\n"
-        "    varMat3[0] = vec3(0.75, 0.75, 0.75);\n"
-        "    varMat3[1] = vec3(0.75, 0.75, 0.75);\n"
-        "    varMat3[2] = vec3(0.75, 0.75, 0.75);\n"
-        "    varMat3[3] = vec3(0.75, 0.75, 0.75);\n"
-        "}\n";
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 inputAttribute;
+out mat2x2 varMat;
+out mat2x2 varMat2;
+out mat4x3 varMat3;
+void main()
+{
+    gl_Position = inputAttribute;
+    varMat[0] = vec2(1, 1);
+    varMat[1] = vec2(1, 1);
+    varMat2[0] = vec2(0.5, 0.5);
+    varMat2[1] = vec2(0.5, 0.5);
+    varMat3[0] = vec3(0.75, 0.75, 0.75);
+    varMat3[1] = vec3(0.75, 0.75, 0.75);
+    varMat3[2] = vec3(0.75, 0.75, 0.75);
+    varMat3[3] = vec3(0.75, 0.75, 0.75);
+})";
 
-    constexpr char kFS[] =
-        "#version 300 es\n"
-        "precision mediump float;\n"
-        "out vec4 col;\n"
-        "in mat2x2 varMat;\n"
-        "in mat2x2 varMat2;\n"
-        "in mat4x3 varMat3;\n"
-        "void main()\n"
-        "{\n"
-        "    col = vec4(varMat[0].x, varMat2[1].y, varMat3[2].z, 1);\n"
-        "}\n";
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 col;
+in mat2x2 varMat;
+in mat2x2 varMat2;
+in mat4x3 varMat3;
+void main()
+{
+    col = vec4(varMat[0].x, varMat2[1].y, varMat3[2].z, 1);
+})";
 
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(255, 127, 191, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test passing a sampler in a struct to a function
@@ -9962,9 +11766,8 @@ void main()
     glUniform2f(texCoordLoc, 0.5f, 0.5f);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test passing a sampler in a struct to a void function
@@ -10005,9 +11808,8 @@ void main()
     glUniform2f(texCoordLoc, 0.5f, 0.5f);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test covers passing a struct containing a sampler as a function argument.
@@ -10048,9 +11850,8 @@ void main()
     glUniform2f(texCoordLoc, 0.5f, 0.5f);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test covers passing a struct containing a sampler as a function argument.
@@ -10095,9 +11896,8 @@ void main()
     glUniform2f(texCoordLoc, 0.5f, 0.5f);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test covers passing a struct containing a sampler as a function argument with an unnamed
@@ -10143,9 +11943,8 @@ void main()
     glUniform2f(texCoordLoc, 0.5f, 0.5f);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test covers passing a struct containing a sampler as a function argument, where the function
@@ -10197,9 +11996,8 @@ void main()
     glUniform2f(texCoordLoc, 0.5f, 0.5f);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test covers passing an array of structs containing samplers as a function argument.
@@ -10244,9 +12042,8 @@ void main()
     glUniform2f(texCoordLoc, 0.5f, 0.5f);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test covers passing a struct containing an array of samplers as a function argument.
@@ -10291,9 +12088,8 @@ void main()
     glUniform2f(texCoordLoc, 0.5f, 0.5f);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test covers passing nested structs containing a sampler as a function argument.
@@ -10339,9 +12135,8 @@ void main()
     glUniform2f(texCoordLoc, 0.5f, 0.5f);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test covers passing a compound structs containing a sampler as a function argument.
@@ -10388,9 +12183,8 @@ void main()
     glUniform1i(bLoc, 1);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test covers passing nested compound structs containing a sampler as a function argument.
@@ -10450,9 +12244,8 @@ void main()
     glUniform1i(nestbLoc, 1);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Same as the prior test but with reordered struct members.
@@ -10512,18 +12305,13 @@ void main()
     glUniform1i(nestbLoc, 1);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test corner case involving comma and passing struct with sampler to function
 TEST_P(GLSLTest_ES3, SamplerInStructAsFunctionArgInCommaCornerCase)
 {
-    // The monomorphization AST pass run by multiple backends does not correctly handle comma
-    // expressions.
-    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr));
-
     const char kFragmentShader[] = R"(#version 300 es
 precision mediump float;
 struct S
@@ -10551,7 +12339,85 @@ void main() {
 
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFragmentShader);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+
+    // The monomorphization AST pass run by multiple backends does not correctly handle comma
+    // expressions.
+    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr));
+
     EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test corner case involving comma and passing struct with sampler to function
+TEST_P(GLSLTest_ES3, SamplerInStructAsFunctionArgInCommaCornerCase2)
+{
+    const char kFragmentShader[] = R"(#version 300 es
+precision mediump float;
+struct S
+{
+    sampler2D s;
+    int f;
+};
+uniform S u;
+int global = 0;
+
+out vec4 color;
+
+float sampleTex(S s) { ++global; return texture(s.s, vec2(0)).x; }
+float forwardToSample(S s) { return sampleTex(s); }
+
+void broken(S unused, S s) { sampleTex((forwardToSample(s), u)); }
+void forward(S s) { broken(u, s); }
+void main() {
+    forward(u);
+    color = vec4(float(global) / 2.0, 0, 0, 1);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFragmentShader);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+
+    // The monomorphization AST pass run by multiple backends does not correctly handle comma
+    // expressions.
+    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr));
+
+    EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test corner case involving comma and passing struct with sampler to function
+TEST_P(GLSLTest_ES3, SamplerInStructAsFunctionArgInCommaCornerCase3)
+{
+    const char kFragmentShader[] = R"(#version 300 es
+precision mediump float;
+struct S
+{
+    sampler2D s;
+    int f;
+};
+uniform S u;
+int global = 0;
+
+out vec4 color;
+
+float sampleTex(S s) { ++global; return texture(s.s, vec2(0)).x; }
+float forwardToSample(S s) { return sampleTex(s); }
+
+void broken(S unused, S s, S unused2) { sampleTex((forwardToSample(s), u)); }
+void forward(S s) { broken(u, s, u); }
+void main() {
+    forward(u);
+    color = vec4(float(global) / 2.0, 0, 0, 1);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFragmentShader);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+
+    // The monomorphization AST pass run by multiple backends does not correctly handle comma
+    // expressions.
+    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr));
+
+    EXPECT_PIXEL_COLOR_EQ(1, 1, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test calling a function with a uniform struct containing a sampler from within another function
@@ -10585,8 +12451,8 @@ void main() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glUniform1i(glGetUniformLocation(program, "u.s"), 0);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, kTextureColor);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a global variable declared after main() works. This is a regression test for an issue
@@ -10614,6 +12480,7 @@ int getFoo()
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test calling array length() with a "this" expression having side effects inside a loop condition.
@@ -10649,6 +12516,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test calling array length() with a "this" expression having side effects that interact with side
@@ -10683,6 +12551,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test calling array length() with a "this" expression that also contains a call of array length().
@@ -10716,6 +12585,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test calling array length() with a "this" expression having side effects inside an if condition.
@@ -10756,6 +12626,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test calling array length() with a "this" expression having side effects in a statement where the
@@ -10793,6 +12664,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that array length inside vector constructor works.
@@ -10841,6 +12713,7 @@ void main()
     glUseProgram(program);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that array length inside vector constructor works in complex expression.
@@ -10889,6 +12762,7 @@ void main()
     glUseProgram(program);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that array length inside matrix constructor works.
@@ -10937,6 +12811,7 @@ void main()
     glUseProgram(program);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that array length inside vector constructor inside matrix constructor works.
@@ -10985,6 +12860,7 @@ void main()
     glUseProgram(program);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that statements inside switch() get translated to correct HLSL.
@@ -11039,6 +12915,82 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test switch fall-through through grouped empty cases, a default in the middle, a loop with a
+// break, a variable declared in a nested block, a nested switch that falls through, and a return.
+TEST_P(GLSLTest_ES3, SwitchFallThroughComplex)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 my_FragColor;
+uniform int u_zero;
+
+int f(int x)
+{
+    int r = 0;
+    switch (x)
+    {
+        case 0:
+        case 1:
+            r += 1;
+        default:
+            for (int k = 0; k < 4; ++k)
+            {
+                if (k == 2)
+                {
+                    break;
+                }
+                r += 10;
+            }
+            if (x != 3)
+            {
+                int t = r * 2;
+                r = t;
+            }
+        case 5:
+        case 6:
+            switch (x)
+            {
+                case 0:
+                    r += 1000;
+                case 1:
+                    r += 2000;
+                    break;
+                default:
+                    r += 4000;
+            }
+            if (x == 6)
+            {
+                return r;
+            }
+        case 7:
+            r += 10000;
+            break;
+    }
+    return r;
+}
+
+void main()
+{
+    int errors = 0;
+    errors |= f(u_zero + 0) == 13042 ? 0 : 1;
+    errors |= f(u_zero + 1) == 12042 ? 0 : 2;
+    errors |= f(u_zero + 2) == 14040 ? 0 : 4;
+    errors |= f(u_zero + 3) == 14020 ? 0 : 8;
+    errors |= f(u_zero + 5) == 14000 ? 0 : 16;
+    errors |= f(u_zero + 6) == 4000 ? 0 : 32;
+    errors |= f(u_zero + 7) == 10000 ? 0 : 64;
+
+    // Green on success, otherwise the failing inputs are encoded in the blue channel.
+    my_FragColor = errors == 0 ? vec4(0, 1, 0, 1) : vec4(1, 0, float(errors) / 255.0, 1);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test switch/case where default is last.
@@ -11066,6 +13018,51 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test switch/case without default, both when a case matches and when none does.
+TEST_P(GLSLTest_ES3, SwitchWithoutDefault)
+{
+    constexpr char kFS[] = R"(#version 300 es
+
+precision highp float;
+out vec4 my_FragColor;
+
+uniform int u_value;
+
+void main()
+{
+    my_FragColor = vec4(0, 0, 1, 1);
+    switch (u_value)
+    {
+        case 0:
+            my_FragColor = vec4(1, 0, 0, 1);
+            break;
+        case 1:
+            my_FragColor = vec4(0, 1, 0, 1);
+            break;
+    }
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    GLint valueLocation = glGetUniformLocation(program, "u_value");
+    ASSERT_NE(-1, valueLocation);
+
+    glUniform1i(valueLocation, 0);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+
+    glUniform1i(valueLocation, 1);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+
+    // No case matches, so the color written before the switch remains.
+    glUniform1i(valueLocation, 2);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a switch statement with an empty block inside as a final statement compiles.
@@ -11147,6 +13144,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test switch/case where a variable is declared inside one of the cases and is accessed by a
@@ -11176,6 +13174,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test nested switch/case where a variable is declared inside one of the cases and is accessed by a
@@ -11214,6 +13213,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test switch/case where a variable is declared inside one of the cases and is accessed by a
@@ -11245,6 +13245,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test switch/case where a variable is declared inside one of the cases after branch and is
@@ -11277,6 +13278,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test indexing a large array in a loop continue statement, where the array is shadowed by a small
@@ -11371,6 +13373,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that an switch over a constant with mismatching cases works.
@@ -11418,6 +13421,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Basic test that loops are not mistakenly considered infinite loops.
@@ -11511,6 +13515,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_NEAR(0, 0, 178, 255, 204, 255, 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that while(global) loops are not rejected if global is modified in a function call whose
@@ -11550,6 +13555,7 @@ void resetGlobal()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_NEAR(0, 0, 127, 255, 0, 255, 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that while(true) loops with break or return are not rejected
@@ -11595,6 +13601,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_NEAR(0, 0, 127, 76, 0, 255, 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a constant struct inside an expression is handled correctly.
@@ -11631,6 +13638,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a varying struct that's defined as a part of the declaration is handled correctly.
@@ -11673,6 +13681,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that multi variables struct should not crash in separated struct expressions.
@@ -11710,6 +13719,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program.get(), "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a varying anonymous struct that is defined as a part of the declaration is handled
@@ -11748,6 +13758,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program.get(), "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a varying anonymous structs that are defined as a part of the declaration is handled
@@ -11785,6 +13796,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program.get(), "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a varying anonymous structs that are defined as a part of the declaration is handled
@@ -11836,6 +13848,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program.get(), "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a varying anonymous structs can be compared for equality.
@@ -11886,6 +13899,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program.get(), "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a varying anonymous structs can be assigned to another with the same type.
@@ -11927,6 +13941,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program.get(), "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a varying anonymous structs can be used in ternary.
@@ -11969,6 +13984,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program.get(), "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test mismatched precision in varying is handled correctly.
@@ -12021,6 +14037,7 @@ void main()
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test mismatched precision in varying is handled correctly.
@@ -12076,6 +14093,7 @@ void main()
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test mismatched precision in varying is handled correctly.
@@ -12131,6 +14149,7 @@ void main()
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test mismatched precision in varying is handled correctly.
@@ -12183,6 +14202,7 @@ void main()
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test vector/scalar arithmetic (in this case multiplication and addition).
@@ -12207,6 +14227,7 @@ void main() {
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test vector/scalar arithmetic (in this case compound division and addition).
@@ -12232,6 +14253,7 @@ void main() {
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a varying with a flat qualifier that is used as an operand of a folded ternary operator
@@ -12265,6 +14287,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "inputAttribute", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Verify that the link error message from last link failure is cleared when the new link is
@@ -12385,6 +14408,7 @@ TEST_P(GLSLTest, DrawAfterShaderLinkError)
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Validate error messages when the link mismatch occurs on the type of a non-struct varying.
@@ -12677,6 +14701,7 @@ void main() {
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "position", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test nesting floor() calls with a large multiplier inside.
@@ -12706,6 +14731,7 @@ void main()
     EXPECT_PIXEL_COLOR_EQ(getWindowWidth() - 1, getWindowHeight() - 1, GLColor::green);
     EXPECT_PIXEL_COLOR_EQ(getWindowWidth() - 1, 0, GLColor::green);
     EXPECT_PIXEL_COLOR_EQ(0, getWindowHeight() - 1, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Verify that a link error is generated when the sum of the number of active image uniforms and
@@ -12856,6 +14882,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Similar to AssignToSwizzled, but uses other assignment operators than `=`.
@@ -12886,6 +14913,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_NEAR(0, 0, 63, 127, 255, 255, 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that swizzled vector to bool cast works correctly.
@@ -12908,6 +14936,7 @@ void main()
     glUniform2f(uloc, 0, 1);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that modf(u, v.x) works correctly.
@@ -12977,6 +15006,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "a_position", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that if-else blocks whose contents get pruned due to compile-time constant conditions work.
@@ -13018,6 +15048,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that PointCoord behaves the same betweeen a user FBO and the back buffer.
@@ -13136,6 +15167,7 @@ void main()
     EXPECT_PIXEL_COLOR_NEAR(0, h - 1, kExpected, 1);
     EXPECT_PIXEL_COLOR_NEAR(w - 1, h - 1, kExpected, 1);
     EXPECT_PIXEL_COLOR_NEAR(w / 2, h / 2, kExpected, 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 bool SubrectEquals(const std::vector<GLColor> &bigArray,
@@ -13267,6 +15299,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "position", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Validate the defined operator is evaluated when the macro is called, not when defined.
@@ -13300,6 +15333,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "position", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Validate the defined operator is evaluated when the macro is called, not when defined.
@@ -13332,6 +15366,7 @@ void main()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "position", 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test generating "defined" by concatenation when a macro is called. This is not allowed.
@@ -13483,6 +15518,7 @@ void main()
     EXPECT_GL_NO_ERROR();
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that clamp applied on non-literal indices is correct on es 300 shaders.
@@ -13511,6 +15547,7 @@ void main()
     EXPECT_GL_NO_ERROR();
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests constant folding of non-square 'matrixCompMult'.
@@ -13541,6 +15578,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test initializing an array with the same name of previously declared array
@@ -13562,6 +15600,7 @@ TEST_P(GLSLTest_ES3, InitSameNameArray)
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests using gl_FragData[0] instead of gl_FragColor.
@@ -13572,6 +15611,7 @@ TEST_P(GLSLTest, FragData)
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests passing gl_FragData to function.
@@ -13596,6 +15636,7 @@ void main()
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests passing gl_FragData to function without EXT_draw_buffers.
@@ -13615,6 +15656,7 @@ void main()
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests passing gl_FragData to function as out parameter.
@@ -13667,7 +15709,7 @@ void main()
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
     glReadBuffer(GL_COLOR_ATTACHMENT3);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests passing gl_FragData to function as out parameter without EXT_draw_buffers.
@@ -13684,8 +15726,8 @@ void main()
 })";
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests using gl_FragData[0] instead of gl_FragColor with GL_SAMPLE_ALPHA_TO_COVERAGE
@@ -13696,8 +15738,8 @@ TEST_P(GLSLTest, FragData_AlphaToCoverage)
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that inactive samplers in structs don't cause any errors.
@@ -13945,15 +15987,16 @@ void CreateOutputBuffer(GLBuffer *buffer, uint32_t binding)
 
 // Fill provided buffer with matrices based on the given dimensions.  The buffer should be large
 // enough to accomodate the data.
-uint32_t FillBuffer(const std::pair<uint32_t, uint32_t> matrixDims[],
-                    const bool matrixIsColMajor[],
-                    size_t matrixCount,
-                    float data[],
+uint32_t FillBuffer(Span<const std::pair<uint32_t, uint32_t>> matrixDims,
+                    Span<const bool> matrixIsColMajor,
+                    Span<float> data,
                     bool isStd430,
                     bool isTransposed)
 {
+    EXPECT_EQ(matrixDims.size(), matrixIsColMajor.size());
+
     size_t offset = 0;
-    for (size_t m = 0; m < matrixCount; ++m)
+    for (size_t m = 0; m < matrixDims.size(); ++m)
     {
         uint32_t cols   = matrixDims[m].first;
         uint32_t rows   = matrixDims[m].second;
@@ -14008,18 +16051,20 @@ void InitBuffer(GLuint program,
 
 // Verify that buffer data is written by the shader as expected.
 template <typename T>
-bool VerifyBuffer(GLuint buffer, const T data[], uint32_t dataSize)
+bool VerifyBuffer(GLuint buffer, Span<T> data)
 {
-    uint32_t sizeInBytes = dataSize * sizeof(*data);
-
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
 
-    const T *ptr = reinterpret_cast<const T *>(
-        glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, sizeInBytes, GL_MAP_READ_BIT));
+    const Span<const T> mapped =
+        MapBufferRange<const T>(GL_SHADER_STORAGE_BUFFER, 0, data.size_bytes(), GL_MAP_READ_BIT);
+    if (mapped.empty())
+    {
+        return false;
+    }
 
-    bool isCorrect = memcmp(ptr, data, sizeInBytes) == 0;
+    bool isCorrect = as_bytes(mapped) == as_bytes(data);
     glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
 
     return isCorrect;
@@ -14029,7 +16074,7 @@ bool VerifyBuffer(GLuint buffer, const T data[], uint32_t dataSize)
 bool VerifySuccess(GLuint buffer)
 {
     uint32_t success = 1;
-    return VerifyBuffer(buffer, reinterpret_cast<const float *>(&success), 1);
+    return VerifyBuffer(buffer, span_from_ref(success));
 }
 
 // Test reading from UBOs and SSBOs and writing to SSBOs with mixed row- and colum-major layouts in
@@ -14291,13 +16336,13 @@ void main()
     float dataZeros[kMatrixCount * 4 * 4]          = {};
 
     const uint32_t sizeStd140ColMajor =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, dataStd140ColMajor, false, false);
+        FillBuffer(kMatrixDims, kMatrixIsColMajor, dataStd140ColMajor, false, false);
     const uint32_t sizeStd140RowMajor =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, dataStd140RowMajor, false, true);
+        FillBuffer(kMatrixDims, kMatrixIsColMajor, dataStd140RowMajor, false, true);
     const uint32_t sizeStd430ColMajor =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, dataStd430ColMajor, true, false);
+        FillBuffer(kMatrixDims, kMatrixIsColMajor, dataStd430ColMajor, true, false);
     const uint32_t sizeStd430RowMajor =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, dataStd430RowMajor, true, true);
+        FillBuffer(kMatrixDims, kMatrixIsColMajor, dataStd430RowMajor, true, true);
 
     GLBuffer uboStd140ColMajor, uboStd140RowMajor;
     GLBuffer ssboStd140ColMajor, ssboStd140RowMajor;
@@ -14335,10 +16380,14 @@ void main()
     EXPECT_GL_NO_ERROR();
     EXPECT_TRUE(VerifySuccess(outputBuffer));
 
-    EXPECT_TRUE(VerifyBuffer(ssboStd140ColMajorOut, dataStd140ColMajor, sizeStd140ColMajor));
-    EXPECT_TRUE(VerifyBuffer(ssboStd140RowMajorOut, dataStd140RowMajor, sizeStd140RowMajor));
-    EXPECT_TRUE(VerifyBuffer(ssboStd430ColMajorOut, dataStd430ColMajor, sizeStd430ColMajor));
-    EXPECT_TRUE(VerifyBuffer(ssboStd430RowMajorOut, dataStd430RowMajor, sizeStd430RowMajor));
+    EXPECT_TRUE(
+        VerifyBuffer(ssboStd140ColMajorOut, Span(dataStd140ColMajor).first(sizeStd140ColMajor)));
+    EXPECT_TRUE(
+        VerifyBuffer(ssboStd140RowMajorOut, Span(dataStd140RowMajor).first(sizeStd140RowMajor)));
+    EXPECT_TRUE(
+        VerifyBuffer(ssboStd430ColMajorOut, Span(dataStd430ColMajor).first(sizeStd430ColMajor)));
+    EXPECT_TRUE(
+        VerifyBuffer(ssboStd430RowMajorOut, Span(dataStd430RowMajor).first(sizeStd430RowMajor)));
 }
 
 // Test that array UBOs are transformed correctly.
@@ -14371,8 +16420,7 @@ void main()
 
     float data[kMatrixCount * 4 * 4] = {};
 
-    const uint32_t size =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, data, false, false);
+    const uint32_t size = FillBuffer(kMatrixDims, kMatrixIsColMajor, data, false, false);
 
     GLBuffer ubos;
 
@@ -14382,6 +16430,7 @@ void main()
 
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_NEAR(0, 0, 12, 13, 14, 15, 0);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that array UBOs are transformed correctly.
@@ -14414,8 +16463,7 @@ void main()
 
     float data[kMatrixCount * 3 * 4] = {};
 
-    const uint32_t size =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, data, false, false);
+    const uint32_t size = FillBuffer(kMatrixDims, kMatrixIsColMajor, data, false, false);
 
     GLBuffer ubos;
 
@@ -14425,6 +16473,7 @@ void main()
 
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_NEAR(0, 0, 4, 5, 6, 0, 0);
+    ASSERT_GL_NO_ERROR();
 }
 
 TEST_P(GLSLTest_ES3, RowMajorMatrix_ReadMat3x2Test)
@@ -14456,8 +16505,7 @@ void main()
 
     float data[kMatrixCount * 2 * 4] = {};
 
-    const uint32_t size =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, data, false, false);
+    const uint32_t size = FillBuffer(kMatrixDims, kMatrixIsColMajor, data, false, false);
 
     GLBuffer ubos;
 
@@ -14467,6 +16515,7 @@ void main()
 
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_NEAR(0, 0, 8, 9, 0, 0, 0);
+    ASSERT_GL_NO_ERROR();
 }
 
 TEST_P(GLSLTest_ES3, RowMajorMatrix_NestedExpression)
@@ -14546,6 +16595,7 @@ void main() {
 
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_NEAR(0, 0, 8, 9, 10, 11, 0);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that array UBOs are transformed correctly.
@@ -14615,8 +16665,7 @@ void main()
 
     float data[kMatrixCount * 4 * 4] = {};
 
-    const uint32_t size =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, data, false, false);
+    const uint32_t size = FillBuffer(kMatrixDims, kMatrixIsColMajor, data, false, false);
 
     GLBuffer ubos[3];
 
@@ -14628,6 +16677,7 @@ void main()
 
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that side effects when transforming read operations are preserved.
@@ -14711,8 +16761,7 @@ void main()
 
     float data[kMatrixCount * 4 * 4] = {};
 
-    const uint32_t size =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, data, false, false);
+    const uint32_t size = FillBuffer(kMatrixDims, kMatrixIsColMajor, data, false, false);
 
     GLBuffer ubo;
     InitBuffer(program, "Ubo", ubo, 0, data, size, true);
@@ -14721,6 +16770,7 @@ void main()
 
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that side effects respect the order of logical expression operands.
@@ -14769,8 +16819,7 @@ void main()
 
     float data[kMatrixCount * 4 * 4] = {};
 
-    const uint32_t size =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, data, false, false);
+    const uint32_t size = FillBuffer(kMatrixDims, kMatrixIsColMajor, data, false, false);
 
     GLBuffer ubo;
     InitBuffer(program, "Ubo", ubo, 0, data, size, true);
@@ -14779,6 +16828,7 @@ void main()
 
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 TEST_P(GLSLTest_ES3, MixedRowAndColumnMajorMatrices_ReadSideEffectOrderSurroundedByLoop)
@@ -14822,8 +16872,7 @@ void main()
 
     float data[kMatrixCount * 4 * 4] = {};
 
-    const uint32_t size =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, data, false, false);
+    const uint32_t size = FillBuffer(kMatrixDims, kMatrixIsColMajor, data, false, false);
 
     GLBuffer ubo;
     InitBuffer(program, "Ubo", ubo, 0, data, size, true);
@@ -14832,6 +16881,7 @@ void main()
 
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 TEST_P(GLSLTest_ES3, MixedRowAndColumnMajorMatrices_ReadSideEffectOrderInALoop)
@@ -14873,8 +16923,7 @@ void main()
 
     float data[kMatrixCount * 4 * 4] = {};
 
-    const uint32_t size =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, data, false, false);
+    const uint32_t size = FillBuffer(kMatrixDims, kMatrixIsColMajor, data, false, false);
 
     GLBuffer ubo;
     InitBuffer(program, "Ubo", ubo, 0, data, size, true);
@@ -14883,6 +16932,7 @@ void main()
 
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that side effects respect short-circuit.
@@ -14934,8 +16984,7 @@ void main()
 
     float data[kMatrixCount * 4 * 4] = {};
 
-    const uint32_t size =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, data, false, false);
+    const uint32_t size = FillBuffer(kMatrixDims, kMatrixIsColMajor, data, false, false);
 
     GLBuffer ubo;
     InitBuffer(program, "Ubo", ubo, 0, data, size, true);
@@ -14944,6 +16993,7 @@ void main()
 
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that indexing l-value swizzles work
@@ -15027,6 +17077,7 @@ void main() {
     EXPECT_GL_NO_ERROR();
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Another test for dynamic indexing of swizzled l-values.
@@ -15057,6 +17108,224 @@ void main()
     EXPECT_GL_NO_ERROR();
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that a dynamically indexed component of a swizzle can be passed as an out argument.
+TEST_P(GLSLTest_ES3, OutArgumentThatIsDynamicallyIndexedComponentOfSwizzle)
+{
+    // The WGSL translator does not support this yet, see bug 335124.
+    ANGLE_SKIP_TEST_IF(IsWebGPU());
+
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+uniform int zero;
+uniform int one;
+uniform uint uzero;
+uniform uint uone;
+out vec4 color;
+
+struct S
+{
+    vec3 v;
+};
+
+void set(out float x, float value)
+{
+    x = value;
+}
+
+void setI(out int x, int value)
+{
+    x = value;
+}
+
+void set2(out float x, out float y, float value)
+{
+    x = value;
+    y = value + 1.0;
+}
+
+bool test()
+{
+    bool ok = true;
+
+    vec2 v2 = vec2(-1.0);
+    set(v2.xy[one], 1.0);
+    ok = ok && v2 == vec2(-1.0, 1.0);
+
+    vec3 v3 = vec3(-1.0);
+    set(v3.yx[one], 2.0);
+    ok = ok && v3 == vec3(2.0, -1.0, -1.0);
+
+    vec4 v4 = vec4(-1.0);
+    set(v4.wzyx.yx[zero], 3.0);
+    ok = ok && v4 == vec4(-1.0, -1.0, 3.0, -1.0);
+
+    vec3 a[2] = vec3[2](vec3(-1.0), vec3(-1.0));
+    set(a[one].zx[one], 4.0);
+    ok = ok && a[0] == vec3(-1.0) && a[1] == vec3(4.0, -1.0, -1.0);
+
+    mat3 m = mat3(-1.0);
+    set(m[one].zy[zero], 5.0);
+    ok = ok && m[0] == vec3(-1.0, 0.0, 0.0) && m[1] == vec3(0.0, -1.0, 5.0) &&
+         m[2] == vec3(0.0, 0.0, -1.0);
+
+    S s = S(vec3(-1.0));
+    set(s.v.zx[zero], 6.0);
+    ok = ok && s.v == vec3(-1.0, -1.0, 6.0);
+
+    vec4 u4 = vec4(-1.0);
+    set(u4.zw[uone], 7.0);
+    set(u4.yx[uzero], 8.0);
+    ok = ok && u4 == vec4(-1.0, 8.0, -1.0, 7.0);
+
+    ivec3 i3 = ivec3(-1);
+    setI(i3.zy[one], 9);
+    ok = ok && i3 == ivec3(-1, 9, -1);
+
+    vec3 both = vec3(-1.0);
+    set2(both.zx[zero], both.zx[one], 10.0);
+    ok = ok && both == vec3(11.0, -1.0, 10.0);
+
+    vec3 e3 = vec3(-1.0);
+    int k = zero;
+    set(e3.zyx[k++], 12.0);
+    set(e3.zyx[k++], 13.0);
+    ok = ok && k == 2 && e3 == vec3(-1.0, 13.0, 12.0);
+
+    vec3 ea[2] = vec3[2](vec3(-1.0), vec3(-1.0));
+    int j = zero;
+    uint u = uone;
+    set(ea[j++].zx[u++], 14.0);
+    ok = ok && j == 1 && u == 2u && ea[0] == vec3(14.0, -1.0, -1.0) && ea[1] == vec3(-1.0);
+
+    return ok;
+}
+
+void main()
+{
+    color = test() ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "zero"), 0);
+    glUniform1i(glGetUniformLocation(program, "one"), 1);
+    glUniform1ui(glGetUniformLocation(program, "uzero"), 0u);
+    glUniform1ui(glGetUniformLocation(program, "uone"), 1u);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+}
+
+// Test that a dynamically indexed component of a swizzle can be passed as an inout argument.
+TEST_P(GLSLTest_ES3, InOutArgumentThatIsDynamicallyIndexedComponentOfSwizzle)
+{
+    // The WGSL translator does not support this yet, see bug 335124.
+    ANGLE_SKIP_TEST_IF(IsWebGPU());
+
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+uniform int zero;
+uniform int one;
+uniform uint uzero;
+uniform uint uone;
+out vec4 color;
+
+struct S
+{
+    vec3 v;
+};
+
+void add(inout float x, float value)
+{
+    x += value;
+}
+
+void addI(inout int x, int value)
+{
+    x += value;
+}
+
+void add2(inout float x, inout float y, float value)
+{
+    x += value;
+    y += value * 2.0;
+}
+
+bool test()
+{
+    bool ok = true;
+
+    vec2 v2 = vec2(1.0, 2.0);
+    add(v2.xy[one], 10.0);
+    ok = ok && v2 == vec2(1.0, 12.0);
+
+    vec3 v3 = vec3(1.0, 2.0, 3.0);
+    add(v3.yx[one], 10.0);
+    ok = ok && v3 == vec3(11.0, 2.0, 3.0);
+
+    vec4 v4 = vec4(1.0, 2.0, 3.0, 4.0);
+    add(v4.wzyx.yx[zero], 10.0);
+    ok = ok && v4 == vec4(1.0, 2.0, 13.0, 4.0);
+
+    vec3 a[2] = vec3[2](vec3(1.0, 2.0, 3.0), vec3(4.0, 5.0, 6.0));
+    add(a[one].zx[one], 10.0);
+    ok = ok && a[0] == vec3(1.0, 2.0, 3.0) && a[1] == vec3(14.0, 5.0, 6.0);
+
+    mat3 m = mat3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);
+    add(m[one].zy[zero], 10.0);
+    ok = ok && m[0] == vec3(1.0, 2.0, 3.0) && m[1] == vec3(4.0, 5.0, 16.0) &&
+         m[2] == vec3(7.0, 8.0, 9.0);
+
+    S s = S(vec3(1.0, 2.0, 3.0));
+    add(s.v.zx[zero], 10.0);
+    ok = ok && s.v == vec3(1.0, 2.0, 13.0);
+
+    vec4 u4 = vec4(1.0, 2.0, 3.0, 4.0);
+    add(u4.zw[uone], 10.0);
+    add(u4.yx[uzero], 20.0);
+    ok = ok && u4 == vec4(1.0, 22.0, 3.0, 14.0);
+
+    ivec3 i3 = ivec3(1, 2, 3);
+    addI(i3.zy[one], 10);
+    ok = ok && i3 == ivec3(1, 12, 3);
+
+    vec3 both = vec3(1.0, 2.0, 3.0);
+    add2(both.zx[zero], both.zx[one], 10.0);
+    ok = ok && both == vec3(21.0, 2.0, 13.0);
+
+    vec3 e3 = vec3(1.0, 2.0, 3.0);
+    int k = zero;
+    add(e3.zyx[k++], 10.0);
+    add(e3.zyx[k++], 20.0);
+    ok = ok && k == 2 && e3 == vec3(1.0, 22.0, 13.0);
+
+    vec3 ea[2] = vec3[2](vec3(1.0, 2.0, 3.0), vec3(4.0, 5.0, 6.0));
+    int j = zero;
+    uint u = uone;
+    add(ea[j++].zx[u++], 10.0);
+    ok = ok && j == 1 && u == 2u && ea[0] == vec3(11.0, 2.0, 3.0) &&
+         ea[1] == vec3(4.0, 5.0, 6.0);
+
+    return ok;
+}
+
+void main()
+{
+    color = test() ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "zero"), 0);
+    glUniform1i(glGetUniformLocation(program, "one"), 1);
+    glUniform1ui(glGetUniformLocation(program, "uzero"), 0u);
+    glUniform1ui(glGetUniformLocation(program, "uone"), 1u);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
 }
 
 // Test that dead code after discard, return, continue and branch are pruned.
@@ -15157,9 +17426,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test nested dead code with `if`
@@ -15215,9 +17483,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(127, 127, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that dead code elimination can handle ternary
@@ -15311,9 +17578,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test dead code after constant folded control flow structures
@@ -15435,9 +17701,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(51, 153, 179, 51), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that blocks with only variable declarations inside are handled correctly
@@ -15521,9 +17786,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(255, 127, 127, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test shader with all resources (default uniform, UBO, SSBO, image, sampler and atomic counter) to
@@ -15617,13 +17881,14 @@ void main(void)
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
     // read back
-    const GLuint *ptr = reinterpret_cast<const GLuint *>(
-        glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, sizeof(outputInitData), GL_MAP_READ_BIT));
-    EXPECT_EQ(ptr[0], inputData);
-    EXPECT_EQ(ptr[1], uniformData);
-    EXPECT_NEAR(ptr[2], textureData.R, 1.0);
-    EXPECT_EQ(ptr[3], acData);
-    EXPECT_EQ(ptr[4], imageData);
+    const Span<const GLuint> mapped = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, sizeof(outputInitData), GL_MAP_READ_BIT);
+    ASSERT_FALSE(mapped.empty());
+    EXPECT_EQ(mapped[0], inputData);
+    EXPECT_EQ(mapped[1], uniformData);
+    EXPECT_NEAR(mapped[2], textureData.R, 1.0);
+    EXPECT_EQ(mapped[3], acData);
+    EXPECT_EQ(mapped[4], imageData);
 
     glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
 }
@@ -16017,7 +18282,7 @@ TEST_P(GLSLTest, ArrayOfArrayOfSamplerVsComma)
     int maxTextureImageUnits = 0;
     glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &maxTextureImageUnits);
 
-    ANGLE_SKIP_TEST_IF(maxTextureImageUnits < 6);
+    ANGLE_SKIP_TEST_IF(maxTextureImageUnits < 8);
 
     constexpr char kVS[] = R"(uniform struct {
   sampler2D s1, s2[3];
@@ -16029,6 +18294,100 @@ void main()
 })";
     ANGLE_GL_PROGRAM(program, kVS, essl1_shaders::fs::Red());
     EXPECT_GL_NO_ERROR();
+}
+
+// Test that array of array of samplers is handled correctly with the comma operator.
+TEST_P(GLSLTest, ArrayOfArrayOfSamplerVsComma2)
+{
+    int maxTextureImageUnits = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxTextureImageUnits);
+
+    ANGLE_SKIP_TEST_IF(maxTextureImageUnits < 6);
+
+    constexpr char kFS[] = R"(struct S {
+  sampler2D s;
+};
+struct S2 {
+    S s[2];
+};
+uniform struct {
+    S2 s2;
+} s[3];
+
+int global = 1;
+mediump vec4 f()
+{
+    return texture2D((global += 2, s[0].s2.s[0].s), vec2(0));
+}
+
+void main()
+{
+    gl_FragColor = f();
+    if (global != 3)
+    {
+        gl_FragColor.z = 1.0;
+    }
+})";
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &GLColor::green);
+
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+
+    // Only correctly handled by the IR.  The test is run this far to make sure compilation itself
+    // doesn't crash with AST.
+    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr));
+
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that array of array of samplers is handled correctly with the comma operator.
+TEST_P(GLSLTest_ES31, ArrayOfArrayOfSamplerVsComma3)
+{
+    int maxTextureImageUnits = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxTextureImageUnits);
+
+    ANGLE_SKIP_TEST_IF(maxTextureImageUnits < 6);
+
+    constexpr char kFS[] = R"(#version 310 es
+precision mediump float;
+
+uniform sampler2D s;
+uniform sampler2D s2[2][3];
+
+out vec4 color;
+
+int global = 1;
+mediump vec4 f()
+{
+    return texture((global += 2, s), vec2(0)) + texture((global += 4, s2[0][0]), vec2(0));
+}
+
+void main()
+{
+    color = f();
+    if (global != 7)
+    {
+        color.z = 1.0;
+    }
+})";
+    ANGLE_GL_PROGRAM(program, essl31_shaders::vs::Simple(), kFS);
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &GLColor::green);
+
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+
+    // Only correctly handled by the IR.  The test is run this far to make sure compilation itself
+    // doesn't crash with AST.
+    ANGLE_SKIP_TEST_IF(!getEGLWindow()->isFeatureEnabled(Feature::UseIr));
+
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that array of array of samplers can be indexed correctly with dynamic indices.  Uses
@@ -16402,8 +18761,7 @@ void main()
     float data[kMatrixCount * 4 * 4]  = {};
     float zeros[kMatrixCount * 4 * 4] = {};
 
-    const uint32_t size =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, data, false, false);
+    const uint32_t size = FillBuffer(kMatrixDims, kMatrixIsColMajor, data, false, false);
 
     GLBuffer ubo, ssbo;
 
@@ -16419,7 +18777,7 @@ void main()
     EXPECT_GL_NO_ERROR();
     EXPECT_TRUE(VerifySuccess(outputBuffer));
 
-    EXPECT_TRUE(VerifyBuffer(ssbo, data, size));
+    EXPECT_TRUE(VerifyBuffer(ssbo, Span(data).first(size)));
 }
 
 // Test that assignments to array of array of matrices are handled correctly.
@@ -16488,8 +18846,7 @@ void main()
     float data[kMatrixCount * 4 * 4]  = {};
     float zeros[kMatrixCount * 4 * 4] = {};
 
-    const uint32_t size =
-        FillBuffer(kMatrixDims, kMatrixIsColMajor, kMatrixCount, data, false, false);
+    const uint32_t size = FillBuffer(kMatrixDims, kMatrixIsColMajor, data, false, false);
 
     GLBuffer ubo, ssbo;
 
@@ -16505,7 +18862,7 @@ void main()
     EXPECT_GL_NO_ERROR();
     EXPECT_TRUE(VerifySuccess(outputBuffer));
 
-    EXPECT_TRUE(VerifyBuffer(ssbo, data, size));
+    EXPECT_TRUE(VerifyBuffer(ssbo, Span(data).first(size)));
 }
 
 // Verify that types used differently (in different block storages, differently qualified etc) work
@@ -16839,10 +19196,8 @@ void main(){
     glDispatchCompute(1, 1, 1);
     EXPECT_GL_NO_ERROR();
 
-    EXPECT_TRUE(VerifyBuffer(ssboStd140ColMajor, ssbo140cExpect.data(),
-                             static_cast<uint32_t>(ssbo140cExpect.size())));
-    EXPECT_TRUE(VerifyBuffer(ssboStd430RowMajor, ssbo430rExpect.data(),
-                             static_cast<uint32_t>(ssbo430rExpect.size())));
+    EXPECT_TRUE(VerifyBuffer(ssboStd140ColMajor, Span(ssbo140cExpect)));
+    EXPECT_TRUE(VerifyBuffer(ssboStd430RowMajor, Span(ssbo430rExpect)));
 }
 
 // Verify that bool in interface blocks work.
@@ -17111,10 +19466,8 @@ void main(){
     glDispatchCompute(1, 1, 1);
     EXPECT_GL_NO_ERROR();
 
-    EXPECT_TRUE(VerifyBuffer(ssboStd140, ssbo140Expect.data(),
-                             static_cast<uint32_t>(ssbo140Expect.size())));
-    EXPECT_TRUE(VerifyBuffer(ssboStd430, ssbo430Expect.data(),
-                             static_cast<uint32_t>(ssbo430Expect.size())));
+    EXPECT_TRUE(VerifyBuffer(ssboStd140, Span(ssbo140Expect)));
+    EXPECT_TRUE(VerifyBuffer(ssboStd430, Span(ssbo430Expect)));
 }
 
 // Verify that ternary operator works when the operands are matrices used in different block
@@ -17211,8 +19564,7 @@ void main(){
     glDispatchCompute(1, 1, 1);
     EXPECT_GL_NO_ERROR();
 
-    EXPECT_TRUE(VerifyBuffer(ssboStd430RowMajor, ssbo430rExpect.data(),
-                             static_cast<uint32_t>(ssbo430rExpect.size())));
+    EXPECT_TRUE(VerifyBuffer(ssboStd430RowMajor, Span(ssbo430rExpect)));
 }
 
 // Verify that ternary operator works when the operands are structs used in different block
@@ -17326,8 +19678,7 @@ void main(){
     glDispatchCompute(1, 1, 1);
     EXPECT_GL_NO_ERROR();
 
-    EXPECT_TRUE(VerifyBuffer(ssboStd430RowMajor, ssbo430rExpect.data(),
-                             static_cast<uint32_t>(ssbo430rExpect.size())));
+    EXPECT_TRUE(VerifyBuffer(ssboStd430RowMajor, Span(ssbo430rExpect)));
 }
 
 // Verify that uint in interface block cast to bool works.
@@ -17383,9 +19734,8 @@ void main()
     glClear(GL_COLOR_BUFFER_BIT);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that the precise keyword is not reserved before ES3.1.
@@ -17840,6 +20190,7 @@ void main()
     drawQuad(program, "position", 0);
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Verify I/O block array locations
@@ -17934,6 +20285,7 @@ void main()
     drawQuad(program, "position", 0);
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Verify I/O block locations match when one shader has implicit locations and another has explicit
@@ -18016,6 +20368,7 @@ void main()
     drawQuad(program, "position", 0);
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test using builtins that can only be redefined with gl_PerVertex
@@ -18132,6 +20485,7 @@ void main()
     drawQuad(program, "position", 0);
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test varying packing in presence of multiple I/O blocks
@@ -18213,6 +20567,7 @@ void main()
     drawQuad(program, "position", 0);
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test varying packing in presence of I/O block arrays
@@ -18292,6 +20647,7 @@ void main()
     drawQuad(program, "position", 0);
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Validate that link fails with I/O block member name mismatches.
@@ -18672,6 +21028,7 @@ void main()
     glUniform4f(u, 0, 1, 0, 0);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that separable program with multiple shaders with mismatching shader interface works.
@@ -18753,9 +21110,8 @@ void main()
     glUniform2f(uloc, 0.5, 0.8);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(227, 204, 127, 204), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that constructing vector and matrix inside multiple declarations preserves the correct order
@@ -18779,9 +21135,8 @@ void main()
     glUniform2f(uloc, -0.5, 1.0);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(127, 255, 255, 0), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that constructing vectors inside multiple declarations preserves the correct order
@@ -18805,9 +21160,8 @@ void main()
     glUniform2f(uloc, 0.5, 0.8);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(127, 127, 166, 166), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test complex constructor usage.
@@ -18873,9 +21227,8 @@ void main()
     glUniform2f(vloc, -0.2, 1.0);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that scalar(nonScalar) constructors work.
@@ -18901,9 +21254,8 @@ void main()
     glUniform4f(uloc, 1.0, 0.4, 0.2, 0.7);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test when a constant constructor is nested inside a constructor of a different type, where the
@@ -18988,9 +21340,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that initializing global variables with complex constants work when the constant is
@@ -19070,9 +21421,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that built-ins with out parameters work
@@ -19159,9 +21509,56 @@ void main()
     glUniform4ui(u2loc, 0xECA86420u, 0x12345678u, 0x12345678u, 0xECA86420u);
 
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Tests the pointer operand of modf, including when it aliases a struct field, is an array element
+// indexed by a variable modified in the first argument, or receives a negative input.  Each
+// failing check sets one bit of the red channel.
+TEST_P(GLSLTest_ES3, ModfOutArgument)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+uniform bool u;
+out vec4 my_FragColor;
+
+struct S
+{
+    float f;
+    vec2 v;
+};
+
+void main()
+{
+    float base = u ? 1.25 : 3.75;
+    int fails = 0;
+
+    float ip;
+    float fr = modf(base, ip);
+    if (fr != 0.75 || ip != 3.0) fails += 1;
+
+    // The value operand is read before the pointer operand is written.
+    S s = S(base, vec2(base + 1.0, base));
+    vec2 fr2 = modf(s.v, s.v);
+    if (fr2 != vec2(0.75) || s.v != vec2(4.0, 3.0) || s.f != base) fails += 2;
+
+    float arr[3] = float[3](0.0, 0.0, 0.0);
+    int i = u ? 0 : 1;
+    float fr3 = modf(base + float(i++), arr[i]);
+    if (fr3 != 0.75 || arr[0] != 0.0 || arr[1] != 0.0 || arr[2] != 4.0 || i != 2) fails += 4;
+
+    // Negative input truncates toward zero (both fractional and whole parts are negative).
+    float negWhole = 1.0;
+    float negFr = modf(u ? 1.25 : -1.25, negWhole);
+    if (negFr != -0.25 || negWhole != -1.0) fails += 8;
+
+    my_FragColor = vec4(float(fails) / 255.0, fails == 0 ? 1.0 : 0.0, 0.0, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(prog, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(prog, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
 }
 
 // Test that case fallthrough after diverging control flow works.
@@ -19212,9 +21609,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test simple switch constant folding
@@ -19287,9 +21683,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test switch constant folding with variable definition in unreachable cases.
@@ -19347,9 +21742,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test complex situations with switch constant folding
@@ -19404,11 +21798,78 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
+// Test WGSL operator precedence for shift and unsigned-negation expressions, and verify that
+// out-of-range constant shift counts in dynamically unreached branches compile cleanly without
+// triggering WGSL constant-evaluation errors.
+TEST_P(GLSLTest_ES3, BitwiseShiftAndPrecedence)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+out vec4 fragColor;
+uniform int uZero;
+uniform uint uS1;
+uniform uint uS2;
+uniform int uIS1;
+uniform int uIS2;
+uniform uvec2 uUVec;
+uniform uvec2 uVecA;
+uniform uvec2 uVecB;
+uniform uint uUint;
+uniform ivec4 uIVec4;
+void main()
+{
+    uint p1 = (uS1 + uS2) << (uS1 | uS2);
+    uint p2 = 64u >> (uIS1 + uIS2);
+    uvec2 p3 = uUVec << (ivec2(uIS1, uIS2) + ivec2(1, 1));
+    bool shiftPrecOk = (p1 == 24u && p2 == 8u && p3 == uvec2(4u, 16u));
+
+    uvec2 negVecAnd = -(uVecA & uVecB);
+    uvec2 negVecAdd = -(uVecA + uVecB);
+    bool negPrecOk = (negVecAnd == uvec2(0u - 3u, 0u - 8u)) &&
+                     (negVecAdd == uvec2(0u - 10u, 0u - 22u));
+
+    bool unreachedOk = true;
+    if (uZero == 1)
+    {
+        uint s1 = uUint << 32u;
+        uint s2 = uUint >> 32;
+        ivec4 s3 = uIVec4 << -1;
+        ivec4 s4 = uIVec4 >> -1;
+        ivec4 s5 = uIVec4 << ivec4(32, 33, 34, 35);
+        if ((int(s1 ^ s2) ^ s3.x ^ s4.x ^ s5.x) == 999999)
+        {
+            unreachedOk = false;
+        }
+    }
+
+    fragColor = vec4(shiftPrecOk ? 0.0 : 1.0,
+                     negPrecOk ? 1.0 : 0.0,
+                     unreachedOk ? 0.0 : 1.0,
+                     1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "uZero"), 0);
+    glUniform1ui(glGetUniformLocation(program, "uS1"), 1u);
+    glUniform1ui(glGetUniformLocation(program, "uS2"), 2u);
+    glUniform1i(glGetUniformLocation(program, "uIS1"), 1);
+    glUniform1i(glGetUniformLocation(program, "uIS2"), 2);
+    glUniform2ui(glGetUniformLocation(program, "uUVec"), 1u, 2u);
+    glUniform2ui(glGetUniformLocation(program, "uVecA"), 7u, 12u);
+    glUniform2ui(glGetUniformLocation(program, "uVecB"), 3u, 10u);
+    glUniform1ui(glGetUniformLocation(program, "uUint"), 5u);
+    glUniform4i(glGetUniformLocation(program, "uIVec4"), 1, 2, 3, 4);
+
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
 class GLSLTestLoops : public GLSLTest
 {
   protected:
@@ -19417,13 +21878,15 @@ class GLSLTestLoops : public GLSLTest
         ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), fs);
 
         drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-        EXPECT_GL_NO_ERROR();
-
         EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+        ASSERT_GL_NO_ERROR();
     }
 };
 
 class GLSLTestLoops_ES31 : public GLSLTest_ES31
+{};
+
+class EmitWhileAsForWithLatchTest : public GLSLTestLoops
 {};
 
 // Test basic for loops
@@ -20205,6 +22668,394 @@ void main()
     runTest(kFS);
 }
 
+// Test basic while loop execution with uniform-driven iteration count.
+TEST_P(EmitWhileAsForWithLatchTest, BasicWhileLoop)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+uniform int u;
+out vec4 color;
+
+void main()
+{
+    int k = u;
+    int acc = 0;
+    while (k > 0)
+    {
+        acc += k;
+        --k;
+    }
+
+    // 4 + 3 + 2 + 1 = 10
+    color = acc == 10 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    GLint uLoc = glGetUniformLocation(program, "u");
+    ASSERT_NE(-1, uLoc);
+    glUniform1i(uLoc, 4);
+
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test while loop inside switch with multiple continue paths and a vector accumulator.
+TEST_P(EmitWhileAsForWithLatchTest, WhileWithMultipleContinuesAndVectorAccumulator)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 color;
+
+void main()
+{
+    vec4 acc = vec4(0.0);
+    int mode = 0;
+    switch (mode)
+    {
+        case 0:
+        {
+            int k = 3;
+            while (k >= 0)
+            {
+                vec4 prev = acc;
+                acc = vec4(4.0, 2.0, 1.0, 1.0);
+                if (k == 2)
+                {
+                    --k;
+                    continue;
+                }
+                if (k == 1)
+                {
+                    acc = prev + vec4(1.0, 3.0, 2.0, 0.0);
+                    --k;
+                    continue;
+                }
+                acc = prev + acc * 0.5;
+                --k;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+
+    // Iterations:
+    // k=3: prev=(0,0,0,0) -> acc=(2,1,0.5,0.5)
+    // k=2: acc=(4,2,1,1), continue
+    // k=1: prev=(4,2,1,1) -> acc=(5,5,3,1), continue
+    // k=0: prev=(5,5,3,1) -> acc=(7,6,3.5,1.5)
+    bool ok = abs(acc.x - 7.0) < 0.01 && abs(acc.y - 6.0) < 0.01 &&
+              abs(acc.z - 3.5) < 0.01 && abs(acc.w - 1.5) < 0.01;
+    color = ok ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+
+    runTest(kFS);
+}
+
+// Test nested while loops with continue and break statements.
+TEST_P(EmitWhileAsForWithLatchTest, NestedWhileLoopsWithContinues)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 color;
+
+void main()
+{
+    int i = 0;
+    int total = 0;
+    while (i < 4)
+    {
+        ++i;
+        if (i == 2)
+        {
+            continue;
+        }
+        int j = 0;
+        while (j < 5)
+        {
+            ++j;
+            if (j == 2)
+            {
+                continue;
+            }
+            if (j == 4)
+            {
+                break;
+            }
+            total += i * 10 + j;
+        }
+    }
+
+    // Active i values: 1, 3, 4; active j values per i: 1, 3.
+    // i=1: 11 + 13 = 24; i=3: 31 + 33 = 64; i=4: 41 + 43 = 84; sum = 172.
+    color = total == 172 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+
+    runTest(kFS);
+}
+
+// Test while loop with a condition variable initializer.
+TEST_P(EmitWhileAsForWithLatchTest, WhileConditionInitializer)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 color;
+
+void main()
+{
+    int k = 4;
+    int sum = 0;
+    while (bool keepGoing = k > 0)
+    {
+        if (keepGoing)
+        {
+            sum += k;
+        }
+        --k;
+    }
+
+    color = sum == 10 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+
+    runTest(kFS);
+}
+
+// Test a multi-declaration for loop that SimplifyLoopConditions lowers via an intermediate while
+// loop.
+TEST_P(EmitWhileAsForWithLatchTest, ForMultiDeclarationLoweredViaWhile)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 color;
+
+void main()
+{
+    int sum = 0;
+    for (int i = 0, limit = 5; i < limit; ++i)
+    {
+        if (i == 2)
+        {
+            continue;
+        }
+        sum += i;
+    }
+
+    // 0 + 1 + 3 + 4 = 8
+    color = sum == 8 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+
+    runTest(kFS);
+}
+
+// Test do-while and empty-update for loops alongside a while loop.
+TEST_P(EmitWhileAsForWithLatchTest, DoWhileAndEmptyUpdateForLoops)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 color;
+
+void main()
+{
+    int w = 0;
+    int sumW = 0;
+    while (w < 3)
+    {
+        sumW += w;
+        ++w;
+    }
+
+    int d = 4;
+    int sumD = 0;
+    do
+    {
+        --d;
+        if (d == 2)
+        {
+            continue;
+        }
+        sumD += d;
+    } while (d > 0);
+
+    int sumF = 0;
+    for (int f = 0; f < 4; )
+    {
+        sumF += f;
+        f = f + 1;
+    }
+
+    // sumW = 0+1+2 = 3; sumD = 3+1+0 = 4; sumF = 0+1+2+3 = 6; total = 13.
+    color = (sumW + sumD + sumF) == 13 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+
+    runTest(kFS);
+}
+
+// Test while loop execution in a vertex shader.
+TEST_P(EmitWhileAsForWithLatchTest, VertexShaderWhileLoop)
+{
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 a_position;
+uniform int u;
+out vec4 v_color;
+
+void main()
+{
+    int k = u;
+    int sum = 0;
+    while (k > 0)
+    {
+        if (k == 3)
+        {
+            --k;
+            continue;
+        }
+        sum += k;
+        --k;
+    }
+    gl_Position = a_position;
+    // For u = 4: 4 + 2 + 1 = 7
+    v_color = sum == 7 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+in vec4 v_color;
+out vec4 color;
+
+void main()
+{
+    color = v_color;
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+    GLint uLoc = glGetUniformLocation(program, "u");
+    ASSERT_NE(-1, uLoc);
+    glUniform1i(uLoc, 4);
+
+    drawQuad(program, "a_position", 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test while loop execution in an ESSL 1.00 mediump fragment shader.
+TEST_P(EmitWhileAsForWithLatchTest, ESSL100WhileLoop)
+{
+    constexpr char kFS[] = R"(precision mediump float;
+uniform int u;
+
+void main()
+{
+    int k = u;
+    int sum = 0;
+    while (k > 0)
+    {
+        sum += k;
+        --k;
+    }
+
+    // For u = 3: 3 + 2 + 1 = 6
+    gl_FragColor = sum == 6 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    GLint uLoc = glGetUniformLocation(program, "u");
+    ASSERT_NE(-1, uLoc);
+    glUniform1i(uLoc, 3);
+
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test nested for/switch/while control flow with multiple continue paths writing a vector output.
+TEST_P(EmitWhileAsForWithLatchTest, NestedForSwitchWhileContinueVectorOut)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+layout(location = 0) out vec4 color;
+uniform vec2 uSwitch;
+uniform vec2 uScale;
+
+vec2 computePattern(in vec2 x)
+{
+    for (int j = -1; j <= int(uSwitch.y); )
+    {
+        for (int i = -1; i <= int(uSwitch.y); )
+        {
+            switch (int(uSwitch.x))
+            {
+                case 0:
+                    if (uSwitch.x > 1.0)
+                    {
+                        continue;
+                    }
+                    {
+                        if (uSwitch.x > 2.0)
+                        {
+                            continue;
+                        }
+                        int k = 1;
+                        while (k >= 0)
+                        {
+                            if (uSwitch.x > 3.0)
+                            {
+                                break;
+                            }
+                            {
+                                vec4 prevColor = vec4(0.0);
+                                color = vec4(0.0, 1.0, 0.0, 1.0);
+                                if (gl_FragCoord.x < 0.0)
+                                {
+                                    continue;
+                                }
+                                if (gl_FragCoord.y < 0.0)
+                                {
+                                    if (gl_FragCoord.y < -1.0)
+                                    {
+                                        continue;
+                                    }
+                                    color = prevColor;
+                                }
+                            }
+                            if (uSwitch.x > 4.0)
+                            {
+                                discard;
+                            }
+                            k--;
+                        }
+                        if (gl_FragCoord.y < 0.0)
+                        {
+                            continue;
+                        }
+                    }
+                    return vec2(1.0);
+            }
+        }
+    }
+    return vec2(0.0);
+}
+
+void main()
+{
+    color = vec4(0.0);
+    vec2 uv = gl_FragCoord.xy / max(uScale.y, 1.0);
+    for (int i = 0; i < 50; i++)
+    {
+    }
+    if (uSwitch.x > 5.0)
+    {
+        return;
+    }
+    vec2 c = computePattern(15.2 * uv);
+})";
+
+    runTest(kFS);
+}
+
 // Test for loops where the continue block is never executed
 TEST_P(GLSLTestLoops_ES31, ForLoopWithDeadContinue)
 {
@@ -20280,9 +23131,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 
     // `u1` and `u2` can be inactive, which is only detected by the IR
     if (getEGLWindow()->isFeatureEnabled(Feature::UseIr))
@@ -20410,14 +23260,90 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 
     // Even though `u5` is never really accessed, the compiler wouldn't know that.
     // I.e. the `a += u5 + 64` code cannot be dead-code-eliminated
     GLuint index = glGetProgramResourceIndex(program, GL_UNIFORM, "u5");
     EXPECT_NE(index, GL_INVALID_INDEX);
+}
+
+// Tests direct composite access (struct fields, array elements, matrix columns/elements, and
+// vector components/swizzles/dynamic indices) on out/inout parameters, including passing
+// composite sub-objects of pointer parameters to another function as in and inout arguments.
+TEST_P(GLSLTest, PointerParamCompositeAccess)
+{
+    constexpr char kFS[] = R"(precision highp float;
+uniform vec4 u;
+
+struct Inner
+{
+    float g;
+};
+
+struct Pair
+{
+    float f;
+    vec2 v;
+    Inner n;
+};
+
+void addTo(inout float dst, in float src)
+{
+    dst += src;
+}
+
+void editComposites(inout Pair s, inout vec4 v, out float a[2], out mat2 m, int idx)
+{
+    // Direct composite reads and writes on pointer parameters.
+    s.f += 1.0;
+    s.v.x += 2.0;
+    s.v[idx] += 3.0;
+    addTo(s.f, s.v.x);
+    s.n.g += s.f;
+
+    v.xy = v.yx;
+    v.z += v[idx];
+    v[idx] = 9.0;
+
+    a[0] = 5.0;
+    a[idx] = 6.0;
+    addTo(a[idx], v[idx]);
+
+    m[0] = vec2(1.0, 2.0);
+    m[idx][0] = 3.0;
+    m[idx][idx] = 4.0;
+}
+
+void main()
+{
+    int idx = int(u.x);  // 1
+    Pair s = Pair(u.y, vec2(u.z, u.w), Inner(u.x));  // Pair(2.0, vec2(3.0, 4.0), Inner(1.0))
+    vec4 v = vec4(10.0, 20.0, 30.0, 40.0);
+    float a[2];
+    mat2 m;
+
+    editComposites(s, v, a, m, idx);
+
+    // s = Pair(8.0, vec2(5.0, 7.0), Inner(9.0)).
+    // v: (20, 10, 30, 40) -> z += v[1] (40) -> v[1] = 9 -> (20, 9, 40, 40).
+    // a: (5.0, 6.0 + 9.0 = 15.0).
+    int fails = 0;
+    if (s.f != 8.0 || s.v != vec2(5.0, 7.0) || s.n.g != 9.0) fails += 1;
+    if (v != vec4(20.0, 9.0, 40.0, 40.0)) fails += 2;
+    if (a[0] != 5.0 || a[1] != 15.0) fails += 4;
+    if (m[0] != vec2(1.0, 2.0) || m[1] != vec2(3.0, 4.0)) fails += 8;
+
+    gl_FragColor = vec4(float(fails) / 255.0, fails == 0 ? 1.0 : 0.0, 0.0, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    glUniform4f(glGetUniformLocation(program, "u"), 1.0f, 2.0f, 3.0f, 4.0f);
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
 }
 
 // Test that precision is retained for constants (which are constant folded).  Adapted from a WebGL
@@ -20447,9 +23373,8 @@ void main() {
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that precision is derived for constants in various expressions.  Note that constants don't
@@ -20625,7 +23550,7 @@ void main() {
         EXPECT_PIXEL_NEAR(x, getWindowHeight() - compareHeight, pixelValue[0], pixelValue[1],
                           pixelValue[2], pixelValue[3], tolerance);
     }
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests initializing a shader IO block using the shader translator option.
@@ -20664,8 +23589,8 @@ void main()
 
     ANGLE_GL_PROGRAM(testProgram, kVS, kFS);
     drawQuad(testProgram, "position", 0.5f, 1.0f, true);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests initializing a nameless shader IO block using the shader translator option.
@@ -20704,8 +23629,8 @@ void main()
 
     ANGLE_GL_PROGRAM(testProgram, kVS, kFS);
     drawQuad(testProgram, "position", 0.5f, 1.0f, true);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests initializing a shader IO block with an array using the shader translator option.
@@ -20745,8 +23670,8 @@ void main()
 
     ANGLE_GL_PROGRAM(testProgram, kVS, kFS);
     drawQuad(testProgram, "position", 0.5f, 1.0f, true);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests initializing a shader IO block array using the shader translator option.
@@ -20786,8 +23711,8 @@ void main()
 
     ANGLE_GL_PROGRAM(testProgram, kVS, kFS);
     drawQuad(testProgram, "position", 0.5f, 1.0f, true);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests initializing a shader IO block with a struct using the shader translator option.
@@ -20835,8 +23760,8 @@ void main()
 
     ANGLE_GL_PROGRAM(testProgram, kVS, kFS);
     drawQuad(testProgram, "position", 0.5f, 1.0f, true);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests initializing an IO block with a complicated set of types, using the shader translator.
@@ -20891,8 +23816,8 @@ void main()
 
     ANGLE_GL_PROGRAM(testProgram, kVS, kFS);
     drawQuad(testProgram, "position", 0.5f, 1.0f, true);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests an unsuccessful re-link using glBindAttribLocation.
@@ -21650,38 +24575,34 @@ void main()
 // Tests transforming a function that will be monomorphized.
 TEST_P(GLSLTest_ES3, MonomorphizeForAndContinue)
 {
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+out vec4 fragOut;
+struct aParam
+{
+    sampler2D sampler;
+};
+uniform aParam theParam;
 
-    constexpr char kFS[] =
-        R"(#version 300 es
-
-        precision mediump float;
-        out vec4 fragOut;
-        struct aParam
+float monomorphizedFunction(aParam a)
+{
+    int i = 0;
+    vec4 j = vec4(0);
+    for(;;)
+    {
+        if(i++ < 10)
         {
-            sampler2D sampler;
-        };
-        uniform aParam theParam;
-
-        float monomorphizedFunction(aParam a)
-        {
-            int i = 0;
-            vec4 j = vec4(0);
-            for(;;)
-            {
-                if(i++ < 10)
-                {
-                    j += texture(a.sampler, vec2(0.0f,0.0f));
-                    continue;
-                }
-                break;
-            }
-            return j.a;
+            j += texture(a.sampler, vec2(0.0f,0.0f));
+            continue;
         }
-        void main()
-        {
-            fragOut.a = monomorphizedFunction(theParam);
-        }
-)";
+        break;
+    }
+    return j.a;
+}
+void main()
+{
+    fragOut.a = monomorphizedFunction(theParam);
+})";
     CompileShader(GL_FRAGMENT_SHADER, kFS);
     ASSERT_GL_NO_ERROR();
 }
@@ -21734,6 +24655,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(127, 127, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that gl_SampleID can be used before gl_SampleMaskIn.
@@ -21755,6 +24677,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(127, 127, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that gl_FragCoord can be used after gl_SampleID.
@@ -21788,6 +24711,7 @@ void main()
     EXPECT_PIXEL_RECT_EQ(w2 + 1, 0, w - (w2 + 1), h2 - 1, GLColor::red);
     EXPECT_PIXEL_RECT_EQ(0, h2 + 1, w2 - 1, h - (h2 + 1), GLColor::green);
     EXPECT_PIXEL_RECT_EQ(w2 + 1, h2 + 1, w - (w2 + 1), h - (h2 + 1), GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains uniforms across compute shader compilations.
@@ -21830,8 +24754,8 @@ void main() {
     constexpr std::array<GLuint, 6> kOutputInitData = {0, 0, 0, 0, 0, 0};
     GLBuffer outputBuffer;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, outputBuffer);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(GLuint) * kOutputInitData.size(),
-                 kOutputInitData.data(), GL_STATIC_READ);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(kOutputInitData), kOutputInitData.data(),
+                 GL_STATIC_READ);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, outputBuffer);
 
     glDispatchCompute(1, 1, 1);
@@ -21839,12 +24763,9 @@ void main() {
     ASSERT_GL_NO_ERROR();
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
 
-    auto outputData = static_cast<const GLuint *>(glMapBufferRange(
-        GL_SHADER_STORAGE_BUFFER, 0, sizeof(GLuint) * kOutputInitData.size(), GL_MAP_READ_BIT));
-    for (int i = 0; i < static_cast<int>(kInputUniform.size()); ++i)
-    {
-        EXPECT_EQ(kInputUniform[i], outputData[i]);
-    }
+    const Span<const GLuint> outputData = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, sizeof(kOutputInitData), GL_MAP_READ_BIT);
+    EXPECT_EQ(Span(kInputUniform), outputData);
 }
 
 // Test that shader caching maintains uniform blocks across shader compilations.
@@ -21909,8 +24830,8 @@ void main() {
     constexpr std::array<GLuint, 6> kOutputInitData = {0, 0, 0, 0, 0, 0};
     GLBuffer outputBuffer;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, outputBuffer);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(GLuint) * kOutputInitData.size(),
-                 kOutputInitData.data(), GL_STATIC_READ);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(kOutputInitData), kOutputInitData.data(),
+                 GL_STATIC_READ);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, outputBuffer);
     ASSERT_GL_NO_ERROR();
 
@@ -21919,14 +24840,11 @@ void main() {
     glDeleteProgram(program);
     ASSERT_GL_NO_ERROR();
 
-    auto outputData                       = static_cast<const GLuint *>(glMapBufferRange(
-        GL_SHADER_STORAGE_BUFFER, 0, sizeof(GLuint) * kOutputInitData.size(), GL_MAP_READ_BIT));
+    const Span<const GLuint> outputData = MapBufferRange<const GLuint>(
+        GL_SHADER_STORAGE_BUFFER, 0, sizeof(kOutputInitData), GL_MAP_READ_BIT);
     constexpr std::array<GLuint, 6> kWant = {kInput1Data, kInput1Data, kInput1Data,
                                              kInput2Data, kInput2Data, kInput2Data};
-    for (int i = 0; i < static_cast<int>(kWant.size()); ++i)
-    {
-        EXPECT_EQ(kWant[i], outputData[i]);
-    }
+    EXPECT_EQ(Span(kWant), outputData);
 }
 
 // Test that shader caching maintains uniforms across vertex shader compilations.
@@ -21976,6 +24894,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains uniform blocks across vertex shader compilations.
@@ -22032,6 +24951,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains SSBOs across vertex shader compilations.
@@ -22091,6 +25011,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains uniforms across vertex shader compilations.
@@ -22125,6 +25046,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains uniform blocks across vertex shader compilations.
@@ -22166,6 +25088,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains SSBOs across vertex shader compilations.
@@ -22205,6 +25128,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains whether GL_ARB_sample_shading is enabled across shader
@@ -22240,6 +25164,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains which advanced blending equations (provided by
@@ -22273,6 +25198,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains uniforms in geometry shaders across shader compilations.
@@ -22336,6 +25262,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains uniform blocks in geometry shaders across shader compilations.
@@ -22406,6 +25333,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains SSBO in geometry shaders across shader compilations.
@@ -22477,6 +25405,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains the number of invocations in geometry shaders across shader
@@ -22539,6 +25468,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains uniforms in tessellation control shaders across shader
@@ -22617,9 +25547,8 @@ void main()
     ASSERT_GL_NO_ERROR();
 
     drawPatches(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, GL_FALSE);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains uniform blocks in tessellation control shaders across shader
@@ -22705,9 +25634,8 @@ void main()
     ASSERT_GL_NO_ERROR();
 
     drawPatches(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, GL_FALSE);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains SSBOs in tessellation control shaders across shader
@@ -22795,9 +25723,8 @@ void main()
     ASSERT_GL_NO_ERROR();
 
     drawPatches(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, GL_FALSE);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains uniforms in tessellation evaluation shaders across shader
@@ -22870,9 +25797,8 @@ void main()
     ASSERT_GL_NO_ERROR();
 
     drawPatches(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, GL_FALSE);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains uniform blocks in tessellation evaluation shaders across
@@ -22952,9 +25878,8 @@ void main()
     ASSERT_GL_NO_ERROR();
 
     drawPatches(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, GL_FALSE);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that shader caching maintains SSBOs in tessellation evaluation shaders across shader
@@ -23036,9 +25961,8 @@ void main()
     ASSERT_GL_NO_ERROR();
 
     drawPatches(program, essl31_shaders::PositionAttrib(), 0.5f, 1.0f, GL_FALSE);
-    ASSERT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that only macros for ESSL 1.0 compatible extensions are defined
@@ -23128,8 +26052,6 @@ TEST_P(GLSLTest_ES3, ESSL3ExtensionMacros)
         "GL_OES_texture_3D",
         "GL_OES_sample_variables",
         "GL_OES_shader_multisample_interpolation",
-        // Enabled on ESSL 3+ because ANGLE can support multisample textures with ES 3.0 contexts.
-        "GL_OES_texture_storage_multisample_2d_array",
         "GL_OVR_multiview",
         "GL_OVR_multiview2",
     });
@@ -23153,6 +26075,7 @@ TEST_P(GLSLTest_ES3, ESSL3ExtensionMacros)
         "GL_OES_standard_derivatives",
         "GL_OES_texture_buffer",
         "GL_OES_texture_cube_map_array",
+        "GL_OES_texture_storage_multisample_2d_array",
     });
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), fs.c_str());
     ASSERT_GL_NO_ERROR();
@@ -23230,6 +26153,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Make sure webgl_FragColor works.
@@ -23245,6 +26169,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that the ScalarizeVecAndMatConstructorArgs workaround works correctly with constructors that
@@ -23262,6 +26187,7 @@ void main() {
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that Metal compiler doesn't inline non-const globals
@@ -23594,6 +26520,7 @@ void main()
     glVertexAttribPointer(vertexIn0Location, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Similar to PrecisionAdjustmentInTessellationControlShader test, except that the tessellation
@@ -23712,6 +26639,7 @@ void main()
     glVertexAttribPointer(vertexIn0Location, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests struct in function return type.
@@ -23745,6 +26673,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests struct definition in function return type.
@@ -23773,6 +26702,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test struct definition in forward declaration of function return type.
@@ -23803,6 +26733,7 @@ Foo foo()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that struct declarations are introduced into the correct scope.
@@ -23839,6 +26770,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a struct used without any variables instantiated out of it works.
@@ -23866,6 +26798,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(127, 255, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that struct declarations are introduced into the correct scope.
@@ -23896,6 +26829,7 @@ Foo foo(float bar)
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that vec equality works.
@@ -23923,6 +26857,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that mat equality works.
@@ -23949,6 +26884,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that struct equality works.
@@ -23979,6 +26915,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that nested struct equality works.
@@ -24012,6 +26949,7 @@ void main()
 
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that mat inequality works.
@@ -24255,6 +27193,7 @@ void f(out float r, out float)
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(255, 0, 127, 127), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Same as UnnamedOutParamInPrototype, but with nested calls.
@@ -24283,6 +27222,7 @@ void f(out float r, out float)
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(127, 0, 191, 191), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Same as UnnamedOutParamInPrototype, but with a non-void function.
@@ -24307,6 +27247,59 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(191, 0, 63, 127), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Make sure `out` parameters and local variables are still zero-initialized in functions that are
+// monomorphized (such as functions taking pixel local storage arguments).
+TEST_P(GLSLTest_ES3_InitShaderVariables, OutParamAndLocalInMonomorphizedFunction)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_ANGLE_shader_pixel_local_storage"));
+
+    constexpr char kFS[] = R"(#version 300 es
+#extension GL_ANGLE_shader_pixel_local_storage : require
+precision highp float;
+uniform int zero;
+layout(binding=0, rgba8) uniform highp pixelLocalANGLE pls;
+out vec4 color;
+void f(highp pixelLocalANGLE p, out float r, out float g)
+{
+    r += 0.25;
+    float x;
+    x += 0.25;
+    g = x;
+    pixelLocalStoreANGLE(p, vec4(0.0));
+}
+void main()
+{
+    color = vec4(0.5);
+    for (int i = 0; i < 3 + zero; ++i)
+    {
+        f(pls, color.r, color.g);
+    }
+}
+)";
+
+    GLTexture colorTexture;
+    glBindTexture(GL_TEXTURE_2D, colorTexture);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, getWindowWidth(), getWindowHeight());
+
+    GLFramebuffer fbo;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTexture, 0);
+    glFramebufferMemorylessPixelLocalStorageANGLE(0, GL_RGBA8, GL_NONE);
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+
+    glDisable(GL_DITHER);
+    const GLenum loadOp  = GL_LOAD_OP_ZERO_ANGLE;
+    const GLenum storeOp = GL_DONT_CARE;
+    glBeginPixelLocalStorageANGLE(1, &loadOp);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    glEndPixelLocalStorageANGLE(1, &storeOp);
+
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(64, 64, 128, 128), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Variable declared in switch case that is never executed should be initialized
@@ -24351,6 +27344,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(77, 178, 0, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Variable declared in switch case that has an initializer (that is executed) should be initialized
@@ -24361,6 +27355,7 @@ precision highp float;
 out vec4 color;
 uniform int zero;
 float var = 0.1;
+int global = 0;
 void main()
 {
     float var = 0.3;
@@ -24370,7 +27365,8 @@ void main()
     case 1:
         break;
     case 0:
-        float var = 0.2;
+        // Test side effect in initializer as well.
+        float var = (++global, 0.2);
         result = var;
         switch (zero + 1)
         {
@@ -24387,13 +27383,14 @@ void main()
         return;
     }
 
-    color = vec4(var, result, 0, 1);
+    color = vec4(var, result, global == 1, 1);
 }
 )";
 
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(77, 127, 0, 255), 1);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(77, 127, 255, 255), 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests for constant switch statement folding (https://crbug.com/548066294).
@@ -24472,6 +27469,50 @@ void main()
     ASSERT_GL_NO_ERROR();
 }
 
+// Test nested constant switch statements, with an outer loop, and a continue in the inner switch.
+// The continue branch is after another loop whose body is a constant switch that folds to nothing.
+// Regression test for a bug where the switch that folds to nothing messed up the target of the
+// continue branch.
+TEST_P(GLSLTest_ES3, NestedConstantSwitchWithContinue)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 color;
+void main()
+{
+    int result = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+        switch (0)
+        {
+        case 0:
+            result += i;
+            // For loop with a switch that gets removed
+            for (int j = 0; j < 1; ++j)
+            {
+                switch (2)
+                {
+                case 3: result += 1000; break;
+                }
+            }
+            // Continue should target the outermost for loop.  It should be inside a constant folded
+            // switch itself.
+            switch (3)
+            {
+            case 3:
+                continue;
+            }
+            break;
+        }
+    }
+    color = (result == 6) ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
 // Test nested constant switch statements (the pattern from https://crbug.com/548066294).
 // The selector is length() in this test.
 TEST_P(GLSLTest_ES3, NestedConstantSwitchWithLength)
@@ -25315,6 +28356,97 @@ void main()
     ASSERT_GL_NO_ERROR();
 }
 
+// Test switch with expression that is ultimately constant, but includes side effects at source.
+TEST_P(GLSLTest_ES3, SwitchWithSideEffectInExpressionButEvaluatesToConstant)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 color;
+int global = 0;
+float[4] f(int increment)
+{
+    global += increment;
+    return float[4](0., 0., 0., 0.);
+}
+void main()
+{
+    // const variable that is not immediately evaluated in the parser
+    const int len = f(1).length();
+    switch (len)
+    {
+    case 4:
+        global += 2;
+        break;
+    default:
+        global += 1000;
+        break;
+    }
+
+    // Comma operator with constant in RHS
+    switch ((f(4), 3))
+    {
+    case 3:
+        global += 8;
+        break;
+    default:
+        global += 2000;
+        break;
+    }
+
+    color = global == 15 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test switch with expression that is ultimately constant, but includes side effects at source.
+TEST_P(GLSLTest_ES3, SwitchWithSideEffectInExpressionButEvaluatesToConstant2)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 color;
+int global = 0;
+float[4] f(int increment)
+{
+    global += increment;
+    return float[4](0., 0., 0., 0.);
+}
+void main()
+{
+    // Constant folding due to index
+    switch (int[2](int(f(1)[0]), 2)[1])
+    {
+    case 2:
+        global += 2;
+        break;
+    default:
+        global += 4000;
+        break;
+    }
+
+    // Combined indexing and comma
+    switch (int[2](int(f(4)[0]), (f(8), 13))[1])
+    {
+    case 13:
+        global += 16;
+        break;
+    default:
+        global += 8000;
+        break;
+    }
+
+    color = global == 31 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
 // Test that lowp and mediump varyings can be correctly matched between VS and FS.
 TEST_P(GLSLTest, LowpMediumpVarying)
 {
@@ -25335,6 +28467,7 @@ void main ()
     ANGLE_GL_PROGRAM(program, kVS, kFS);
     drawQuad(program, "position", 0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a mismatched varying that is unused in fragshader compiles.
@@ -25400,6 +28533,7 @@ TEST_P(GLSLTest_ES3, DenormFloatsToIntValues)
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test output initialization vs. fragment output arrays
@@ -25421,6 +28555,7 @@ void main() {
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f, 1.0f, true);
 
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::transparentBlack);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that outparams work when used with globals.
@@ -25440,8 +28575,8 @@ TEST_P(GLSLTest, OutparamWorksGlobal)
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that outparams work when used with temporary arrays.
@@ -25467,8 +28602,8 @@ TEST_P(GLSLTest, OutparamWorksTempArray)
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(127u, 255u, 127u, 255u));
+    ASSERT_GL_NO_ERROR();
 }
 
 // Checks (add-)assigning to a multielement-swizzle where both the LHS and RHS have side effects.
@@ -25492,8 +28627,8 @@ TEST_P(GLSLTest, ComplicatedMultielementSwizzle1)
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(1, 1, 2, 1));
+    ASSERT_GL_NO_ERROR();
 }
 
 // Checks (add-)assigning to a multielement-swizzle where both the LHS and RHS have side effects.
@@ -25524,8 +28659,8 @@ TEST_P(GLSLTest, ComplicatedMultielementSwizzle2)
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(1, 2, 1, 1));
+    ASSERT_GL_NO_ERROR();
 }
 
 // Checks that ternaries work with params.
@@ -25550,8 +28685,8 @@ void main()
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Checks that ternaries work with params and the return value is passed to an outparam.
@@ -25577,8 +28712,8 @@ void main()
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Checks that ternaries work with params where one is an inout param. The inout param is read from
@@ -25604,8 +28739,8 @@ void main()
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that calling a function with an in parameter as an inout argument works.
@@ -25640,8 +28775,8 @@ void negate (inout float x) { x = -x; }
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that calling a function with inout parameters as in, out, and inout arguments works.
@@ -25676,8 +28811,8 @@ TEST_P(GLSLTest, NestedInoutVars2)
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    ASSERT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that calling a function with out parameters as out arguments works.
@@ -26756,6 +29891,167 @@ void main() {
     ASSERT_GL_NO_ERROR();
 }
 
+// Test shifts of int and uint by int amounts.
+TEST_P(GLSLTest_ES3, ScalarBySignedAmount)
+{
+    testShiftStatements(R"(
+    ok = ok && (i << amount) == 12;
+    ok = ok && (iv.x >> amount) == -2;
+    ok = ok && (u << amount) == 4u;
+    ok = ok && (u >> amount) == 0x20000000u;
+    ok = ok && (u >> i) == 0x10000000u;)");
+}
+
+// Test shifts of ivec and uvec by int and uint amounts.
+TEST_P(GLSLTest_ES3, VectorByScalarAmount)
+{
+    testShiftStatements(R"(
+    ok = ok && (iv << amount) == ivec4(-32, -4, 12, 16);
+    ok = ok && (uv >> amount) == uvec4(0u, 0u, 0x20000000u, 0u);
+    ok = ok && (iv >> uint(amount)) == ivec4(-2, -1, 0, 1);
+    ok = ok && (uv << uint(i - amount)) == uvec4(2u, 4u, 0u, 6u);)");
+}
+
+// Test shifts of ivec and uvec by ivec and uvec amounts.
+TEST_P(GLSLTest_ES3, VectorByVectorAmount)
+{
+    testShiftStatements(R"(
+    ok = ok && (uv << amounts) == uvec4(1u, 4u, 0u, 0x80000000u);
+    ok = ok && (iv >> amounts) == ivec4(-8, -1, 0, 0);
+    ok = ok && (iv << uvec4(amounts.xyz, 0)) == ivec4(-8, -2, 24, 4);)");
+}
+
+// Test the shift assignments by signed amounts, as statements and in expressions.
+TEST_P(GLSLTest_ES3, AssignBySignedAmount)
+{
+    testShiftStatements(R"(
+    int r0 = i;
+    r0 <<= amount;
+    ok = ok && r0 == 12;
+    ivec4 r1 = iv;
+    r1 >>= amount;
+    ok = ok && r1 == ivec4(-2, -1, 0, 1);
+    uvec4 r2 = uv;
+    r2 <<= amounts;
+    ok = ok && r2 == uvec4(1u, 4u, 0u, 0x80000000u);
+    uint r3 = u;
+    r3 >>= amount;
+    ok = ok && r3 == 0x20000000u;
+    int r4 = i;
+    int s4 = (r4 <<= amount) + 1;
+    ok = ok && r4 == 12 && s4 == 13;
+    uvec4 r5 = uv;
+    uvec4 s5 = (r5 >>= amount) + 1u;
+    ok = ok && r5 == uvec4(0u, 0u, 0x20000000u, 0u) && s5 == uvec4(1u, 1u, 0x20000001u, 1u);)");
+}
+
+// Test shifts by constant signed amounts.
+TEST_P(GLSLTest_ES3, ConstantSignedAmount)
+{
+    testShiftStatements(R"(
+    ok = ok && (i << 2) == 12;
+    ok = ok && (u >> 1) == 0x40000000u;
+    ok = ok && (iv >> ivec4(0, 1, 2, 3)) == ivec4(-8, -1, 0, 0);
+    ok = ok && (uv << 1) == uvec4(2u, 4u, 0u, 6u);
+    int r0 = i;
+    r0 <<= 1;
+    ok = ok && r0 == 6;)");
+}
+
+// Test shifts by constant amounts that are out of range. The results are undefined, so this only
+// tests that the shader compiles and runs.
+TEST_P(GLSLTest_ES3, ConstantAmountOutOfRange)
+{
+    testShiftStatements(R"(
+    int r0 = i << 32;
+    uint r1 = u >> 33u;
+    ivec4 r2 = iv << ivec4(0, 1, 32, -1);
+    uvec4 r3 = uv;
+    r3 >>= -1;
+    ok = ok || (r0 + int(r1) + r2.x + int(r3.x)) == 0;)");
+}
+
+// Test the int constant -2147483648 as an operand. It is a 32-bit int, so the operations that use
+// it wrap.
+TEST_P(GLSLTest_ES3, IntMinimumInExpression)
+{
+    testIntMinimumStatements(R"(
+    ok = ok && (int(0x80000000u) - one) == 2147483647;
+    ok = ok && (-2147483648 - one) > 0;
+    ok = ok && ((-2147483647 - 1) << one) == 0;
+    ok = ok && (int(0x80000000u) * (one + 1)) == 0;
+    ok = ok && ((one - 1 + int(0x80000000u)) >> 31) == -1;
+    ok = ok && uint(one - 1 + int(0x80000000u)) == 0x80000000u;)");
+}
+
+// Test the int constant -2147483648 as a function argument.
+TEST_P(GLSLTest_ES3, IntMinimumFunctionArgument)
+{
+    testIntMinimumStatements(R"(
+    ok = ok && max(one, int(0x80000000u)) == 1;
+    ok = ok && min(one, -2147483648) == int(0x80000000u);
+    ok = ok && clamp(int(0x80000000u), one - 1, one) == 0;)");
+}
+
+// Test the int constant -2147483648 as an operand of the ternary operator.
+TEST_P(GLSLTest_ES3, IntMinimumTernary)
+{
+    testIntMinimumStatements(R"(
+    ok = ok && ((one == 1 ? int(0x80000000u) : one) - one) == 2147483647;
+    ok = ok && ((one != 1 ? one : -2147483648) << one) == 0;)");
+}
+
+// Test a const variable with the value -2147483648.
+TEST_P(GLSLTest_ES3, IntMinimumConstVariable)
+{
+    testIntMinimumStatements(R"(
+    const int kMinimum = int(0x80000000u);
+    ok = ok && (kMinimum - one) == 2147483647;
+    ok = ok && max(one, kMinimum) == 1;)");
+}
+
+// Test vectors with the element -2147483648.
+TEST_P(GLSLTest_ES3, IntMinimumVectorElement)
+{
+    testIntMinimumStatements(R"(
+    const ivec2 kMinimumAndOne = ivec2(int(0x80000000u), 1);
+    ok = ok && (kMinimumAndOne.x - one) == 2147483647;
+    ok = ok && max(one, kMinimumAndOne.x) == 1;
+    ok = ok && (kMinimumAndOne[one - 1] - one) == 2147483647;
+    ok = ok && (ivec2(-2147483648, one).x - one) == 2147483647;
+    ok = ok && max(ivec2(one), kMinimumAndOne) == ivec2(1);)");
+}
+
+// Test -2147483648 as a case label.
+TEST_P(GLSLTest_ES3, IntMinimumCaseLabel)
+{
+    testIntMinimumStatements(R"(
+    int r = 0;
+    switch (one - 1 + int(0x80000000u))
+    {
+        case int(0x80000000u):
+            r = 1;
+            break;
+        case 0:
+            r = 2;
+            break;
+        default:
+            r = 3;
+            break;
+    }
+    ok = ok && r == 1;
+    switch (one + 2147483647)
+    {
+        case -2147483648:
+            r = 4;
+            break;
+        default:
+            r = 5;
+            break;
+    }
+    ok = ok && r == 4;)");
+}
+
 // Test that inactive fragment inout variable compiles fine, with inout locations start from
 // non-zero
 TEST_P(GLSLTest_ES31, InactiveFragmentInout)
@@ -26861,6 +30157,7 @@ TEST_P(GLSLTest_ES31, testInactiveInoutPreservesAttachmentContent)
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
     glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture2, 0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests pack/unpack emulation in the shader translator.
@@ -26900,7 +30197,7 @@ void GLSLTest_ES3_PackUnpackEmulation::testFloat(GLuint program, float r, float 
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_32F_NEAR(0, 0, r, g, b, a, 1e-6);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Verify correct emulation of packSnorm2x16
@@ -27102,7 +30399,7 @@ void main()
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test variable declaration in switch case after dead code, but used in the next case.
@@ -27126,7 +30423,7 @@ void main(){
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test variable declaration in switch case after dead code, but used in the next case.
@@ -27157,7 +30454,7 @@ void main(){
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test variable declaration in switch case after dead code, but used in the next case.
@@ -27192,7 +30489,7 @@ void main(){
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test variable declaration in switch case after dead code, but nested inside a block.
@@ -27224,7 +30521,7 @@ void main(){
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test variable declaration in switch case after dead code, but nested inside a block.
@@ -27256,7 +30553,7 @@ void main(){
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test variable declaration in switch case after dead code, but used in the next case.
@@ -27281,7 +30578,7 @@ void main(){
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test variable declaration in switch case after dead code, but used in the next case.
@@ -27309,7 +30606,7 @@ void main(){
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test variable declaration in switch case after dead code, but used in the next case.
@@ -27339,7 +30636,7 @@ void main(){
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a for loop initializer can be a variable with a struct declaration.
@@ -27360,7 +30657,7 @@ void main()
     glUseProgram(program);
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a for loop initializer can be a struct declaration.
@@ -27382,7 +30679,7 @@ void main()
     glUseProgram(program);
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.0);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
-    EXPECT_GL_NO_ERROR();
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that texture derivatives and gl_HelperInvocation after `discard` work.  This is not actually
@@ -27858,6 +31155,7 @@ void main() {
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that clamping a lowp value from the VS and subtracting from it the lower limit of the clamp
@@ -27903,6 +31201,7 @@ void main() {
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that clamping a lowp uniform and subtracting from it the lower limit of the clamp does not
@@ -27933,6 +31232,7 @@ void main() {
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that clamping a lowp uniform and subtracting from it the lower limit of the clamp and
@@ -27965,6 +31265,7 @@ void main() {
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that clamping a highp value from the VS and subtracting from it the lower limit of the
@@ -28008,6 +31309,7 @@ void main() {
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that clamping a highp value from the VS and subtracting from it the lower limit of the
@@ -28053,6 +31355,7 @@ void main() {
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that clamping a highp uniform and subtracting from it the lower limit of the clamp does not
@@ -28083,6 +31386,7 @@ void main() {
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that clamping a highp uniform and subtracting from it the lower limit of the clamp and
@@ -28115,6 +31419,7 @@ void main() {
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that subtracting a lowp value from the VS by its value becomes 0.
@@ -28157,6 +31462,7 @@ void main() {
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that subtracting a lowp uniform by its value becomes 0.
@@ -28186,6 +31492,7 @@ void main() {
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that subtracting a highp value from the VS by its value becomes 0.
@@ -28228,6 +31535,7 @@ void main() {
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Tests that subtracting a highp uniform by its value becomes 0.
@@ -28257,6 +31565,435 @@ void main() {
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that a program mixing lowp, mediump and highp in uniforms, struct fields, samplers,
+// varyings, functions and loops works when every precision qualifier is output as highp.  This
+// includes precisions implied by default precisions, such as the predeclared mediump int and lowp
+// sampler2D in fragment shaders.
+TEST_P(GLSLTest_ForceHighpPrecision, MixedPrecision)
+{
+    constexpr char kVS[] = R"(attribute highp vec4 position;
+uniform mediump float u_scale;
+varying lowp vec4 v_color;
+void main()
+{
+    v_color = vec4(u_scale, 0.0, 1.0, 1.0);
+    gl_Position = position;
+})";
+
+    constexpr char kFS[] = R"(precision mediump float;
+struct S
+{
+    lowp vec4 color;
+    float values[4];
+};
+uniform S u_s;
+uniform mediump int u_index;
+uniform sampler2D u_tex;
+varying lowp vec4 v_color;
+mediump float pick(lowp float a, mediump float b)
+{
+    return a * b;
+}
+void main()
+{
+    lowp vec4 t = texture2D(u_tex, vec2(0.5));
+    float sum = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        sum += u_s.values[i];
+    }
+    gl_FragColor = vec4(pick(v_color.r, u_s.values[u_index]), u_s.color.g, t.b, sum - 0.75);
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &GLColor::blue);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    constexpr GLfloat kValues[4] = {0.0f, 0.25f, 0.5f, 1.0f};
+    glUniform1i(glGetUniformLocation(program, "u_tex"), 0);
+    glUniform1f(glGetUniformLocation(program, "u_scale"), 1.0f);
+    glUniform1i(glGetUniformLocation(program, "u_index"), 2);
+    glUniform4f(glGetUniformLocation(program, "u_s.color"), 0.0f, 1.0f, 0.0f, 1.0f);
+    glUniform1fv(glGetUniformLocation(program, "u_s.values"), 4, kValues);
+    ASSERT_GL_NO_ERROR();
+
+    // red = 1.0 * values[2], green = color.g, blue = texture.b, alpha = sum(values) - 0.75
+    drawQuad(program, "position", 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(getWindowWidth() / 2, getWindowHeight() / 2,
+                            GLColor(128, 255, 255, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that ESSL 3.00 uniform block members, shader inputs and outputs, integer and unsigned
+// integer types and samplers without a default precision work when every precision qualifier is
+// output as highp.
+TEST_P(GLSLTest_ES3_ForceHighpPrecision, ESSL300)
+{
+    constexpr char kVS[] = R"(#version 300 es
+in mediump vec4 position;
+uniform mediump mat4 u_transform;
+out mediump vec3 v_uvw;
+flat out lowp uint v_index;
+void main()
+{
+    v_uvw = vec3(0.5, 0.5, 1.0);
+    v_index = 3u;
+    gl_Position = u_transform * position;
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+precision lowp int;
+uniform mediump sampler2DArray u_array;
+uniform lowp usampler2D u_utex;
+layout(std140) uniform Block
+{
+    mediump vec4 u_scale;
+    lowp ivec2 u_offset;
+};
+in mediump vec3 v_uvw;
+flat in lowp uint v_index;
+out lowp vec4 color;
+void main()
+{
+    mediump vec4 t = texture(u_array, v_uvw);
+    uvec4 u = texture(u_utex, v_uvw.xy);
+    int k = u_offset.x + int(v_index);
+    color = vec4(float(u.r) / 255.0, t.g * u_scale.g, float(k) * 0.5, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+
+    // Layer 1 of the array texture is green.
+    const std::array<GLColor, 2> kArrayData = {GLColor::red, GLColor::green};
+    GLTexture arrayTexture;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, arrayTexture);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 1, 1, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 kArrayData.data());
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    constexpr GLubyte kUintData[4] = {255, 0, 0, 0};
+    GLTexture uintTexture;
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, uintTexture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8UI, 1, 1, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE,
+                 kUintData);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    // std140 layout: u_scale at offset 0, u_offset at offset 16.
+    struct BlockData
+    {
+        GLfloat scale[4];
+        GLint offset[4];
+    };
+    constexpr BlockData kBlockData = {{1.0f, 1.0f, 1.0f, 1.0f}, {-2, 0, 0, 0}};
+    GLBuffer uniformBuffer;
+    glBindBuffer(GL_UNIFORM_BUFFER, uniformBuffer);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(kBlockData), &kBlockData, GL_STATIC_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, uniformBuffer);
+    glUniformBlockBinding(program, glGetUniformBlockIndex(program, "Block"), 0);
+
+    constexpr GLfloat kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    glUniformMatrix4fv(glGetUniformLocation(program, "u_transform"), 1, GL_FALSE, kIdentity);
+    glUniform1i(glGetUniformLocation(program, "u_array"), 0);
+    glUniform1i(glGetUniformLocation(program, "u_utex"), 1);
+    ASSERT_GL_NO_ERROR();
+
+    // red = uint texture / 255, green = array layer 1 * scale, blue = (offset + index) * 0.5
+    drawQuad(program, "position", 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(getWindowWidth() / 2, getWindowHeight() / 2,
+                            GLColor(255, 255, 128, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that variables introduced by the translator work when every precision qualifier is output
+// as highp, using the mediump loop latch that the emitWhileAsForWithLatch workaround adds to while
+// loops in the AST path.
+TEST_P(GLSLTest_ES3_ForceHighpPrecision, TranslatorGeneratedVariables)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+uniform mediump int u_count;
+out mediump vec4 color;
+void main()
+{
+    mediump float sum = 0.0;
+    int i = 0;
+    while (i < u_count)
+    {
+        sum += 0.25;
+        ++i;
+    }
+    color = vec4(sum, 1.0 - sum, 0.0, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "u_count"), 2);
+    ASSERT_GL_NO_ERROR();
+
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(getWindowWidth() / 2, getWindowHeight() / 2, GLColor(128, 128, 0, 255),
+                            1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that only the translated shader is affected; the front-end still rejects statically used
+// uniforms with mismatching precisions between stages.
+TEST_P(GLSLTest_ForceHighpPrecision, UniformPrecisionMismatchFailsToLink)
+{
+    constexpr char kVS[] = R"(attribute vec4 position;
+uniform highp vec4 u;
+void main()
+{
+    gl_Position = position + u;
+})";
+
+    constexpr char kFS[] = R"(precision mediump float;
+uniform mediump vec4 u;
+void main()
+{
+    gl_FragColor = u;
+})";
+
+    GLuint program = CompileProgram(kVS, kFS);
+    EXPECT_EQ(0u, program);
+}
+
+// Test that comparing uniform arrays with different precisions in the vertex shader works when
+// every precision qualifier is output as highp.  The shaders are based on crbug.com/587377038.
+TEST_P(GLSLTest_ES3_ForceHighpPrecision, MixedPrecisionUniformArrayComparison)
+{
+    constexpr char kVS[] = R"(#version 300 es
+
+uniform lowp vec2 u5[2];
+uniform vec2 u7[2];
+in vec4 a_pos;
+out vec4 v_color;
+
+void main() {
+gl_Position = a_pos;
+v_color = (u7 == u5) ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+
+struct St0 {
+  vec4 f1;
+};
+struct St1 {
+  St0 f4;
+  ivec3 f5;
+};
+uniform St1 us4;
+in vec4 v_color;
+out vec4 color;
+
+void main() {
+gl_FragDepth = us4.f4.f1[0];
+color = v_color;
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+
+    const GLfloat kMatching[4]  = {0.5f, 0.25f, -0.5f, 0.75f};
+    const GLfloat kDifferent[4] = {0.5f, 0.25f, 0.25f, 0.75f};
+    GLint u5Loc                 = glGetUniformLocation(program, "u5");
+    GLint u7Loc                 = glGetUniformLocation(program, "u7");
+    ASSERT_NE(-1, u5Loc);
+    ASSERT_NE(-1, u7Loc);
+
+    glUniform2fv(u5Loc, 2, kMatching);
+    glUniform2fv(u7Loc, 2, kMatching);
+    drawQuad(program, "a_pos", 0.5f);
+    ASSERT_GL_NO_ERROR();
+    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2, getWindowHeight() / 2, GLColor::green);
+
+    glUniform2fv(u7Loc, 2, kDifferent);
+    drawQuad(program, "a_pos", 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(getWindowWidth() / 2, getWindowHeight() / 2, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that copying a lowp fragment shader input array to a highp local array works when every
+// precision qualifier is output as highp.  The shaders are based on crbug.com/587572772.
+TEST_P(GLSLTest_ES3_ForceHighpPrecision, MixedPrecisionFragmentInputArrayCopy)
+{
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 a_pos;
+out lowp vec4 v0[5];
+
+void main() {
+gl_Position = a_pos;
+v0[0] = a_pos;
+v0[1] = a_pos;
+v0[2] = a_pos;
+v0[3] = a_pos;
+v0[4] = a_pos;
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+in lowp vec4 v0[5];
+layout(location = 0) out vec4 o;
+
+void main() {
+float acc = 0.0;
+highp vec4 t[5] = v0;
+acc += float(t[0].x);
+o = vec4(acc);
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+
+    drawQuad(program, "a_pos", 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(getWindowWidth() - 1, getWindowHeight() / 2, GLColor::white, 8);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Verify that passing the mediump gl_FragData built-in to functions whose array parameters are
+// promoted to highp works.  The fragment outputs are initialized when forceHighpPrecision is
+// enabled, as PowerVR miscompiles this otherwise.
+TEST_P(GLSLTest_ForceHighpPrecision, FragDataPassedToFunction)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_draw_buffers"));
+
+    constexpr char kVS[] = R"(attribute vec4 position;
+void main()
+{
+    gl_Position = position;
+})";
+
+    constexpr char kFS[] = R"(#extension GL_EXT_draw_buffers : require
+precision mediump float;
+vec4 readFragData(in vec4 colors[gl_MaxDrawBuffers])
+{
+    return colors[0];
+}
+void writeFragData(out vec4 colors[gl_MaxDrawBuffers], vec4 value)
+{
+    colors[0] = value;
+}
+void main()
+{
+    writeFragData(gl_FragData, vec4(0.0, 1.0, 0.0, 1.0));
+    gl_FragData[0] = readFragData(gl_FragData) + vec4(1.0, 0.0, 0.0, 0.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+
+    drawQuad(program, "position", 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Verify that comparing uniform arrays with different precision qualifiers links and executes
+// correctly (regression test for PowerVR heap overflow in crbug.com/587377038).
+TEST_P(GLSLTest_ES3, MixedPrecisionUniformArrayComparison)
+{
+    constexpr char kVS[] = R"(#version 300 es
+uniform lowp vec2 uLow[2];
+uniform highp vec2 uHigh[2];
+in vec4 position;
+out vec4 vColor;
+
+void main()
+{
+    gl_Position = position;
+    vColor = (uHigh == uLow && !(uHigh != uLow)) ? vec4(0.0, 1.0, 0.0, 1.0)
+                                                 : vec4(0.0, 0.0, 1.0, 1.0);
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+in vec4 vColor;
+out vec4 my_FragColor;
+
+void main()
+{
+    my_FragColor = vColor;
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+
+    const GLfloat matching[4]  = {0.5f, 0.25f, -0.5f, 0.75f};
+    const GLfloat different[4] = {0.5f, 0.25f, 0.25f, 0.75f};
+    GLint lowLoc               = glGetUniformLocation(program, "uLow");
+    GLint highLoc              = glGetUniformLocation(program, "uHigh");
+    ASSERT_NE(-1, lowLoc);
+    ASSERT_NE(-1, highLoc);
+
+    glUniform2fv(lowLoc, 2, matching);
+    glUniform2fv(highLoc, 2, matching);
+    drawQuad(program, "position", 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+
+    glUniform2fv(highLoc, 2, different);
+    drawQuad(program, "position", 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Verify that copying a lowp fragment input array into a highp local array compiles, links, and
+// executes correctly (regression test for PowerVR heap overflow in crbug.com/587572772).  The
+// input array is only read through the copy, as also reading it directly hides the bug.
+TEST_P(GLSLTest_ES3, MixedPrecisionFragmentInputArrayCopy)
+{
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 position;
+out lowp vec4 v0[5];
+
+void main()
+{
+    gl_Position = position;
+    v0[0] = vec4(0.25, 0.5, 0.75, 1.0);
+    v0[1] = vec4(0.5, 0.25, 0.0, 1.0);
+    v0[2] = vec4(0.75, 0.5, 0.25, 1.0);
+    v0[3] = vec4(1.0, 0.75, 0.5, 1.0);
+    v0[4] = vec4(0.0, 1.0, 0.5, 1.0);
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+in lowp vec4 v0[5];
+out vec4 my_FragColor;
+
+bool approxEqual(vec4 a, vec4 b)
+{
+    return all(lessThan(abs(a - b), vec4(0.01)));
+}
+
+void main()
+{
+    highp vec4 t[5] = v0;
+    bool ok = approxEqual(t[0], vec4(0.25, 0.5, 0.75, 1.0)) &&
+              approxEqual(t[1], vec4(0.5, 0.25, 0.0, 1.0)) &&
+              approxEqual(t[2], vec4(0.75, 0.5, 0.25, 1.0)) &&
+              approxEqual(t[3], vec4(1.0, 0.75, 0.5, 1.0)) &&
+              approxEqual(t[4], vec4(0.0, 1.0, 0.5, 1.0));
+    my_FragColor = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    drawQuad(program, "position", 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // This test recreates a bug seen on some platforms regarding static
@@ -28333,6 +32070,7 @@ TEST_P(GLSLTest_ES3, DynamicWriteStaticReadVaryingArray)
     // We use GLColor::white to verify it hit 1.0 across all channels.
     // (Note: 565 with no alpha, glReadPixels will pad alpha to 255).
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Make sure gl_FragColor can be marked invariant in presence of GL_EXT_draw_buffers.
@@ -28776,6 +32514,68 @@ void main()
     }
 }
 
+// Test struct as member of interface block.  Regression test for a bug that triggered when:
+//
+// * An |out| variable (V) had a struct declaration
+// * An interface block (I) included a member of a struct type (M)
+// * The expression that accessed I.M, included a reference to V.
+//
+TEST_P(GLSLTest_ES3, StructInInterfaceBlock)
+{
+    constexpr char kVS[] = R"(#version 300 es
+precision mediump float;
+precision highp int;
+struct S { vec4 a; vec4 b; };
+layout(std140) uniform B { S first[2]; float second; };
+flat out struct { int x; } v1, v2;
+out vec4 color;
+void main() {
+    v1.x = 0;
+    v2.x = 1;
+    mat4 m = mat4(first[v1.x].a, first[v2.x].a,
+                  first[v1.x].b, first[v2.x].b);
+    color = m[0] * 0.5 + m[1] * 2.0 + m[2] + m[3] * 0.9;
+
+    gl_Position.x = ((gl_VertexID & 1) == 0 ? -1.0 : 1.0);
+    gl_Position.y = ((gl_VertexID & 2) == 0 ? -1.0 : 1.0);
+    gl_Position.zw = vec2(0, 1);
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision mediump float;
+precision highp int;
+flat in struct { int x; } v1, v2;
+in vec4 color;
+out vec4 colorOut;
+void main()
+{
+    if (v1.x != 0)
+    {
+        colorOut = vec4(1, 0, 0, 1);
+    }
+    else if (v2.x != 1)
+    {
+        colorOut = vec4(0, 1, 0, 1);
+    }
+    else
+    {
+        colorOut = color;
+    }
+})";
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    constexpr std::array<float, 17> kData = {0.1,  0.2,  0.3,  0.4, 0.01, 0.02, 0.03, 0.04, 0.05,
+                                             0.06, 0.07, 0.08, 0.7, 0.5,  0.3,  0.1,  0.88};
+    GLBuffer ubo;
+    glBindBuffer(GL_UNIFORM_BUFFER, ubo);
+    glBufferData(GL_UNIFORM_BUFFER, kData.size() * sizeof(kData[0]), kData.data(), GL_STATIC_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, ubo);
+
+    glUseProgram(program);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(201, 176, 150, 125), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
 class GLSLTestPassthrough : public GLSLTest
 {};
 
@@ -28845,6 +32645,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that struct constructor arguments are not evaluated if they are in a short-circuited
@@ -28874,6 +32675,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test struct constructor with complex expression with mixed function and struct declarations.
@@ -28902,6 +32704,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test struct constructor with complex expression with local struct declarations.
@@ -28926,6 +32729,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test struct constructor with complex expression with struct declaration in function return value.
@@ -28949,6 +32753,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test nested struct constructor s with complex expression work.
@@ -28976,6 +32781,7 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that uninitialized local struct containing arrays compiles when both
@@ -29124,8 +32930,8 @@ void main() {
     ASSERT_NE(-1, u1Loc);
     glUniform1i(u1Loc, 2);  // v[3] || v[2] -> false || true -> true
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::white);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that rewriting else blocks in a function that returns a struct doesn't use the struct name
@@ -29166,13 +32972,13 @@ void main() {
     ASSERT_NE(-1, bLoc);
     glUniform1i(bLoc, 1);
     drawQuad(program, "a_position", 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(127, 0, 0, 255), 2);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Regression test for RemoveDynamicIndexing transformation producing invalid AST, based on fuzzer
 // test.
-TEST_P(GLSLTest, RemoveDynamicingIndexIndexPrecisionBug)
+TEST_P(GLSLTest, RemoveDynamicIndexingIndexPrecisionBug)
 {
     constexpr char kVS[] = R"(void main()
 {
@@ -29183,6 +32989,65 @@ TEST_P(GLSLTest, RemoveDynamicingIndexIndexPrecisionBug)
 })";
     ANGLE_GL_PROGRAM(program, kVS, essl1_shaders::fs::Red());
     EXPECT_GL_NO_ERROR();
+}
+
+// Test that dynamic indexing in RHS of assignment inside a loop condition works.  Indexes a vector.
+TEST_P(GLSLTest_ES3, RemoveDynamicIndexingInLoopConditionVec)
+{
+    // Mistranslation in AST when removing dynamic indexing of swizzled vectors.
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::UseIr) &&
+        getEGLWindow()->isFeatureEnabled(Feature::RemoveDynamicIndexingOfSwizzledVector));
+
+    constexpr char kVS[] = R"(#version 300 es
+precision mediump float;
+uniform int index;
+uniform int component;
+out vec4 color;
+void main()
+{
+    vec4 a[2] = vec4[2](vec4(0, 1, 0, 1), vec4(1, 0, 1, 1));
+    for (vec4 a[4] = vec4[4](vec4(0), vec4(0), vec4(0), vec4(0)); (a[index].zx[component] += 0.1) == 0.0;)
+    {
+        color = vec4(0, 0, 0, 0);
+    }
+    color = a[0];
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kVS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that dynamic indexing in RHS of assignment inside a loop condition works.  Indexes a matrix.
+TEST_P(GLSLTest_ES3, RemoveDynamicIndexingInLoopConditionMat)
+{
+    // Mistranslation in AST when removing dynamic indexing of swizzled vectors.
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::UseIr) &&
+        getEGLWindow()->isFeatureEnabled(Feature::RemoveDynamicIndexingOfSwizzledVector));
+
+    constexpr char kVS[] = R"(#version 300 es
+precision mediump float;
+uniform int index;
+uniform int column;
+uniform int component;
+out vec4 color;
+void main()
+{
+    mat2 a[2] = mat2[2](mat2(1, 0, 0, 1), mat2(1, 0, 1, 1));
+    for (mat2 a[4] = mat2[4](mat2(0), mat2(0), mat2(0), mat2(0)); (a[index][column].yx[component] += 0.1) == 0.0;)
+    {
+        color = vec4(0, 0, 0, 0);
+    }
+    color = vec4(a[0]);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kVS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that having an array constructor as a statement doesn't trigger an assert in compiler
@@ -29200,8 +33065,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that having an array constructor as a statement doesn't trigger an assert in compiler
@@ -29219,8 +33084,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(0, 255, 0, 255));
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test an array of arrays constructor as a statement.
@@ -29237,8 +33102,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl31_shaders::vs::Simple(), kFS);
     glUseProgram(program);
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(0, 255, 0, 255));
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test dynamic indexing of a vector. This makes sure that helper functions added for dynamic
@@ -29260,8 +33125,8 @@ void main()
     ASSERT_NE(-1, iLoc);
     glUniform1i(iLoc, 1);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(0, 127, 0, 255), 2);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test returning an array from a user-defined function. This makes sure that function symbols are
@@ -29287,8 +33152,8 @@ void main()
     ASSERT_NE(-1, uLoc);
     glUniform1f(uLoc, 0.25f);
     drawQuad(program, essl31_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(64, 191, 0, 255));
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that writing parameters without a name doesn't assert.
@@ -29310,8 +33175,8 @@ void main()
     ASSERT_NE(-1, vLoc);
     glUniform4f(vLoc, 0.0f, 1.0f, 0.0f, 1.0f);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that array dimensions are written out correctly.
@@ -29336,8 +33201,8 @@ void main()
     ASSERT_NE(-1, ufLoc);
     glUniform1f(ufLoc, 1.0f);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(127, 0, 0, 255), 2);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that initializing array with previously declared array will not be overwritten
@@ -29357,8 +33222,8 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     glUseProgram(program);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(0, 127, 0, 255), 2);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that passing a non-struct member of a std140 structure to a function won't trigger the
@@ -29397,8 +33262,8 @@ TEST_P(GLSLTest_ES3, NonStructMemberAsFunctionArgument)
     glUniformBlockBinding(program, blockIndex, 0);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a uniform block with a structure containing a mat3 (unsupported for StructuredBuffer
@@ -29443,34 +33308,32 @@ void main() {
     glUniform1i(indexLoc, 49);
 
     // S size in std140 is 16 (for vec4 a) + 48 (for mat3 b, 3 * vec4 aligned columns) = 64 bytes
-    constexpr size_t kElementStride = 64;
-    std::vector<uint8_t> bufferData(50 * kElementStride, 0);
+    ANGLE_ENABLE_STRUCT_PADDING_WARNINGS
+    struct S
+    {
+        std::array<float, 4> a                = {};
+        std::array<std::array<float, 4>, 3> b = {};
+    };
+    ANGLE_DISABLE_STRUCT_PADDING_WARNINGS
+    std::array<S, 50> bufferData = {};
     for (int i = 0; i < 50; ++i)
     {
         // buf[i].a is at offset 0
-        float *aPtr = reinterpret_cast<float *>(&bufferData[i * kElementStride]);
-        aPtr[0]     = 0.01f * i;
-        aPtr[1]     = 0.0f;
-        aPtr[2]     = 0.0f;
-        aPtr[3]     = 1.0f;
+        bufferData[i].a = {0.01f * i, 0.0f, 0.0f, 1.0f};
 
         // buf[i].b[0] (column 0 of mat3) is at offset 16
-        float *b0Ptr = reinterpret_cast<float *>(&bufferData[i * kElementStride + 16]);
-        b0Ptr[0]     = 0.0f;
-        b0Ptr[1]     = 0.01f * i;
-        b0Ptr[2]     = 0.0f;
+        bufferData[i].b[0] = {0.0f, 0.01f * i, 0.0f, 0.0f};
     }
 
     GLBuffer ubo;
     glBindBuffer(GL_UNIFORM_BUFFER, ubo);
-    glBufferData(GL_UNIFORM_BUFFER, bufferData.size(), bufferData.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(bufferData), bufferData.data(), GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, ubo);
     glUniformBlockBinding(program, blockIndex, 0);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(125, 125, 0, 255), 2);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a uniform block with only supported field types in its structure is translated and
@@ -29502,35 +33365,83 @@ void main() {
     glUniform1i(indexLoc, 49);
 
     // S size in std140 is 16 (for vec4 a) + 64 (for mat4 b, 4 * vec4 aligned columns) = 80 bytes
-    constexpr size_t kElementStride = 80;
-    std::vector<uint8_t> bufferData(50 * kElementStride, 0);
+    ANGLE_ENABLE_STRUCT_PADDING_WARNINGS
+    struct S
+    {
+        std::array<float, 4> a                = {};
+        std::array<std::array<float, 4>, 4> b = {};
+    };
+    ANGLE_DISABLE_STRUCT_PADDING_WARNINGS
+    std::array<S, 50> bufferData = {};
     for (int i = 0; i < 50; ++i)
     {
         // buf[i].a is at offset 0
-        float *aPtr = reinterpret_cast<float *>(&bufferData[i * kElementStride]);
-        aPtr[0]     = 0.01f * i;
-        aPtr[1]     = 0.0f;
-        aPtr[2]     = 0.0f;
-        aPtr[3]     = 1.0f;
+        bufferData[i].a = {0.01f * i, 0.0f, 0.0f, 1.0f};
 
         // buf[i].b[0] (column 0 of mat4) is at offset 16
-        float *b0Ptr = reinterpret_cast<float *>(&bufferData[i * kElementStride + 16]);
-        b0Ptr[0]     = 0.0f;
-        b0Ptr[1]     = 0.01f * i;
-        b0Ptr[2]     = 0.0f;
-        b0Ptr[3]     = 0.0f;
+        bufferData[i].b[0] = {0.0f, 0.01f * i, 0.0f, 0.0f};
     }
 
     GLBuffer ubo;
     glBindBuffer(GL_UNIFORM_BUFFER, ubo);
-    glBufferData(GL_UNIFORM_BUFFER, bufferData.size(), bufferData.data(), GL_STATIC_DRAW);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(bufferData), bufferData.data(), GL_STATIC_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, ubo);
     glUniformBlockBinding(program, blockIndex, 0);
 
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
-
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(125, 125, 0, 255), 2);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that `in` function parameters can be written to in the function body, and that doing so
+// does not modify the caller's arguments.
+TEST_P(GLSLTest, ModifyFunctionParameters)
+{
+    constexpr char kFS[] = R"(precision mediump float;
+uniform float u_value;
+uniform float u_increment;
+
+// Writes to the parameter directly.
+float addIncrement(float value)
+{
+    value += u_increment;
+    return value;
+}
+
+// Writes to a component of the parameter, inside nested control flow.
+vec2 addIncrementToY(vec2 value)
+{
+    if (u_increment > 0.0)
+    {
+        value.y += u_increment;
+    }
+    return value;
+}
+
+void main()
+{
+    float scalar = u_value;
+    vec2 vector = vec2(u_value);
+    float scalarResult = addIncrement(scalar);
+    vec2 vectorResult = addIncrementToY(vector);
+    // Red: `scalar` after the call, which must still be u_value.
+    // Green: the modified copy of `scalar`, u_value + u_increment.
+    // Blue: how much `vectorResult.y` differs from `vector.y` after the call, u_increment.
+    gl_FragColor = vec4(scalar, scalarResult, vectorResult.y - vector.y, 1.0);
+})";
+
+    constexpr GLfloat kValue     = 0.25f;
+    constexpr GLfloat kIncrement = 0.5f;
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    glUniform1f(glGetUniformLocation(program, "u_value"), kValue);
+    glUniform1f(glGetUniformLocation(program, "u_increment"), kIncrement);
+
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    const GLColor kExpected(angle::Vector4(kValue, kValue + kIncrement, kIncrement, 1.0f));
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, kExpected, 1);
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that computed lvalue index expression is evaluated before the rhs comma expression mutates
@@ -29557,9 +33468,9 @@ void main()
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(1, 9, 2, 3)) << "v[0]";
     EXPECT_PIXEL_COLOR_EQ(getWindowWidth() - 1, 0, GLColor(4, 5, 6, 7)) << "v[1]";
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a computed lvalue index expression is evaluated before an rhs comma expression with an
@@ -29591,9 +33502,9 @@ void main()
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(1, 9, 2, 3)) << "v[0]";
     EXPECT_PIXEL_COLOR_EQ(getWindowWidth() - 1, 0, GLColor(4, 5, 6, 7)) << "v[1]";
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that a computed lvalue index expression is evaluated before an rhs comma expression with an
@@ -29620,9 +33531,9 @@ void main()
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(1, 9, 2, 3)) << "v[0]";
     EXPECT_PIXEL_COLOR_EQ(getWindowWidth() - 1, 0, GLColor(4, 5, 6, 7)) << "v[1]";
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test that local variable declarations in dead code outside a switch statement do not crash.
@@ -29646,8 +33557,149 @@ void main()
 
     ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
     drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+struct [[nodiscard]] ScopedShInit : angle::NonCopyable
+{
+    bool initialized = false;
+    bool init()
+    {
+        initialized = sh::Initialize();
+        return initialized;
+    }
+    bool finalize()
+    {
+        if (!initialized)
+        {
+            return true;
+        }
+        initialized = false;
+        return sh::Finalize();
+    }
+    ~ScopedShInit() { finalize(); }
+};
+
+bool CompileSimpleShader()
+{
+    ShBuiltInResources resources;
+    sh::InitBuiltInResources(&resources);
+    const ShHandle compiler =
+        sh::ConstructCompiler(GL_VERTEX_SHADER, SH_GLES2_SPEC, SH_NULL_OUTPUT, &resources);
+    if (compiler == nullptr)
+    {
+        return false;
+    }
+    const char *const vertexShader = essl1_shaders::vs::Zero();
+    const ShCompileOptions options = {};
+    const bool compiled            = sh::Compile(compiler, &vertexShader, 1, options);
+    sh::Destruct(compiler);
+    return compiled;
+}
+
+// Verify that sh::Initialize() and sh::Finalize() are reference-counted and thread-safe so that
+// one caller finalizing the translator does not clear PoolIndex TLS while another caller still
+// holds an active initialization reference.
+TEST_P(GLSLTest, NestedInitializeFinalize)
+{
+    // Calling sh::Finalize() when no references are active must be a safe no-op and must not
+    // underflow the reference count.
+    EXPECT_TRUE(sh::Finalize());
+
+    // Acquire two nested initialization references and release only the inner one.
+    {
+        ScopedShInit outerInit;
+        ASSERT_TRUE(outerInit.init());
+        {
+            ScopedShInit innerInit;
+            ASSERT_TRUE(innerInit.init());
+            EXPECT_TRUE(innerInit.finalize());
+        }
+
+        // The outer reference must keep PoolIndex TLS alive for translator operations and GL
+        // rendering.
+        EXPECT_TRUE(CompileSimpleShader());
+
+        {
+            ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
+            drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+            EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+            ASSERT_GL_NO_ERROR();
+        }
+
+        // Destroy the GL program first (releasing Shader::mBoundCompiler) and then release ANGLE's
+        // shader compiler (triggering gl::Compiler::onDestroy -> sh::Finalize) while outerInit is
+        // still active; translator compilation must continue to work.
+        glReleaseShaderCompiler();
+        EXPECT_GL_NO_ERROR();
+        EXPECT_TRUE(CompileSimpleShader());
+
+        EXPECT_TRUE(outerInit.finalize());
+    }
+
+    // Verify the reverse direction: activating ANGLE's gl::Compiler and running a balanced
+    // direct sh::Initialize()/sh::Finalize() pair must not clear PoolIndex TLS while ANGLE's
+    // compiler is still alive for subsequent shader compilations.
+    {
+        ANGLE_GL_PROGRAM(firstProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
+        drawQuad(firstProgram, essl1_shaders::PositionAttrib(), 0.5f);
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+        ASSERT_GL_NO_ERROR();
+
+        {
+            ScopedShInit directInit;
+            ASSERT_TRUE(directInit.init());
+            EXPECT_TRUE(CompileSimpleShader());
+            EXPECT_TRUE(directInit.finalize());
+        }
+
+        ANGLE_GL_PROGRAM(secondProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Blue());
+        drawQuad(secondProgram, essl1_shaders::PositionAttrib(), 0.5f);
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+        ASSERT_GL_NO_ERROR();
+    }
+    glReleaseShaderCompiler();
+    EXPECT_GL_NO_ERROR();
+
+    // With both ANGLE's shader compiler and outerInit released, an extra unmatched sh::Finalize()
+    // must remain a safe no-op.
+    EXPECT_TRUE(sh::Finalize());
+
+    // Re-initializing after the reference count returns to zero must also succeed.
+    {
+        ScopedShInit reInit;
+        ASSERT_TRUE(reInit.init());
+        EXPECT_TRUE(CompileSimpleShader());
+        EXPECT_TRUE(reInit.finalize());
+    }
+
+    // Concurrent balanced Initialize/Finalize calls across threads must not race or free TLS
+    // while another thread is compiling.
+    constexpr int kThreadCount = 4;
+    constexpr int kIterations  = 10;
+    std::atomic<bool> allSucceeded(true);
+    std::vector<std::thread> threads;
+    threads.reserve(kThreadCount);
+    for (int t = 0; t < kThreadCount; ++t)
+    {
+        threads.emplace_back([&allSucceeded]() {
+            for (int i = 0; i < kIterations; ++i)
+            {
+                ScopedShInit threadInit;
+                if (!threadInit.init() || !CompileSimpleShader() || !threadInit.finalize())
+                {
+                    allSucceeded.store(false, std::memory_order_relaxed);
+                    break;
+                }
+            }
+        });
+    }
+    for (std::thread &thread : threads)
+    {
+        thread.join();
+    }
+    EXPECT_TRUE(allSucceeded.load());
 }
 
 // Tests mat2 arr[2] multi-index access chain where sub-index is preserved across mutating comma
@@ -29678,9 +33730,9 @@ void main()
 
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
-    EXPECT_GL_NO_ERROR();
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor(1, 10, 2, 3)) << "arr[0]";
     EXPECT_PIXEL_COLOR_EQ(getWindowWidth() - 1, 0, GLColor(4, 5, 6, 7)) << "arr[1]";
+    ASSERT_GL_NO_ERROR();
 }
 
 // Test indexing a uniform vector with a non-constant index
@@ -29880,6 +33932,404 @@ void main()
     ASSERT_GL_NO_ERROR();
 }
 
+// Test that a dead-looking branch producing +inf under fast-math does not cause the shader
+// compiler to eliminate bounds clamping on a subsequent uniform array read.
+TEST_P(WebGL2GLSLTest, UniformArrayOutOfBoundsClampWithInfBranch)
+{
+    constexpr int kWidth  = 256;
+    constexpr int kHeight = 64;
+
+    GLTexture tex;
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32UI, kWidth, kHeight);
+    ASSERT_GL_NO_ERROR();
+
+    GLFramebuffer fb;
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glViewport(0, 0, kWidth, kHeight);
+
+    std::array<GLuint, 16> arrayData;
+    for (size_t k = 0; k < arrayData.size(); ++k)
+    {
+        arrayData[k] = 0xA0000000u | static_cast<GLuint>(k >> 2);
+    }
+    const GLColor32UI kExpectedClamped(0xA0000003u, 0xA0000003u, 0xA0000003u, 0xA0000003u);
+
+    for (bool useUBO : {false, true})
+    {
+        const std::string decl = useUBO
+                                     ? "layout(std140) uniform UniformBlock { uvec4 u_array[4]; };"
+                                     : "uniform uvec4 u_array[4];";
+        const std::string fs   = R"(#version 300 es
+precision highp float;
+precision highp int;
+)" + decl + R"(
+// u_params = (nonzeroScalar, baseOutOfBoundsIndex, zeroMask, unused)
+uniform uvec4 u_params;
+out uvec4 outColor;
+void main()
+{
+    uint scratch[8];
+    for (int k = 0; k < 8; k++)
+    {
+        scratch[k] = u_params.z;
+    }
+    uint index       = u_params.y + uint(gl_FragCoord.x) + uint(gl_FragCoord.y) * 256u;
+    float runtimeZero = float(u_params.x & 0u);
+    float floatParam  = float(u_params.x);
+    if (index > 3u)
+    {
+        scratch[(dot(vec2(1.0 / runtimeZero, floatParam), vec2(floatParam, floatParam)) > 0.0) ? 7u : 0u] = 0u;
+    }
+    outColor = u_array[index] + uvec4(scratch[u_params.z & 7u] & u_params.z);
+})";
+
+        ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), fs.c_str());
+        glUseProgram(program);
+
+        GLBuffer ubo;
+        if (useUBO)
+        {
+            glBindBuffer(GL_UNIFORM_BUFFER, ubo);
+            glBufferData(GL_UNIFORM_BUFFER, sizeof(arrayData), arrayData.data(), GL_STATIC_DRAW);
+            glUniformBlockBinding(program, glGetUniformBlockIndex(program, "UniformBlock"), 0);
+            glBindBufferBase(GL_UNIFORM_BUFFER, 0, ubo);
+        }
+        else
+        {
+            glUniform4uiv(glGetUniformLocation(program, "u_array"), 4, arrayData.data());
+        }
+        glUniform4ui(glGetUniformLocation(program, "u_params"), 5, 4, 0, 0);
+
+        drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+        ASSERT_GL_NO_ERROR();
+
+        EXPECT_PIXEL_RECT32UI_EQ(0, 0, kWidth, kHeight, kExpectedClamped);
+        ASSERT_GL_NO_ERROR();
+    }
+}
+
+// Test that an out-of-range lod passed to textureSize() in a dominating branch does not cause
+// the shader compiler to eliminate bounds clamping on a subsequent uniform array read.
+TEST_P(WebGL2GLSLTest, UniformArrayOutOfBoundsClampWithTextureSizeBranch)
+{
+    constexpr int kWidth  = 256;
+    constexpr int kHeight = 64;
+
+    GLTexture renderTex;
+    glBindTexture(GL_TEXTURE_2D, renderTex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32UI, kWidth, kHeight);
+    ASSERT_GL_NO_ERROR();
+
+    GLFramebuffer fb;
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, renderTex, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    GLTexture sampledTex;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, sampledTex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 4, 4);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    ASSERT_GL_NO_ERROR();
+
+    glViewport(0, 0, kWidth, kHeight);
+
+    std::array<GLuint, 16> arrayData;
+    for (size_t k = 0; k < arrayData.size(); ++k)
+    {
+        arrayData[k] = 0xA0000000u | static_cast<GLuint>(k >> 2);
+    }
+    const GLColor32UI kExpectedClamped(0xA0000003u, 0xA0000003u, 0xA0000003u, 0xA0000003u);
+
+    // Back the UBO with a larger buffer containing canary values past the 64-byte uniform block.
+    std::vector<GLuint> uboData(256 * 64 * 4 + 16, 0xDEADBEEFu);
+    std::copy(arrayData.begin(), arrayData.end(), uboData.begin());
+
+    for (bool useUBO : {false, true})
+    {
+        const std::string decl = useUBO
+                                     ? "layout(std140) uniform UniformBlock { uvec4 u_array[4]; };"
+                                     : "uniform uvec4 u_array[4];";
+        // The compiler might assume `if (index > 3u)` is unreachable due to UB from
+        // textureSize(u_tex, 32), conclude `index` is within range (`<= 3u`), and remove the
+        // bounds clamp on u_array[index].
+        const std::string fs = R"(#version 300 es
+precision highp float;
+precision highp int;
+)" + decl + R"(
+uniform sampler2D u_tex;
+// u_params = (unused, baseOutOfBoundsIndex, zeroMask, unused)
+uniform uvec4 u_params;
+out uvec4 outColor;
+void main()
+{
+    uint scratch[8];
+    for (int k = 0; k < 8; k++)
+    {
+        scratch[k] = u_params.z;
+    }
+    uint index = u_params.y + uint(gl_FragCoord.x) + uint(gl_FragCoord.y) * 256u;
+    if (index > 3u)
+    {
+        ivec2 sz = textureSize(u_tex, 32);
+        scratch[(sz.x > 0) ? 7u : 0u] = 0u;
+    }
+    outColor = u_array[index] + uvec4(scratch[u_params.z & 7u] & u_params.z);
+})";
+
+        ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), fs.c_str());
+        glUseProgram(program);
+
+        GLBuffer ubo;
+        if (useUBO)
+        {
+            glBindBuffer(GL_UNIFORM_BUFFER, ubo);
+            glBufferData(GL_UNIFORM_BUFFER, uboData.size() * sizeof(GLuint), uboData.data(),
+                         GL_STATIC_DRAW);
+            glUniformBlockBinding(program, glGetUniformBlockIndex(program, "UniformBlock"), 0);
+            glBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo, 0, sizeof(arrayData));
+        }
+        else
+        {
+            glUniform4uiv(glGetUniformLocation(program, "u_array"), 4, arrayData.data());
+        }
+        glUniform1i(glGetUniformLocation(program, "u_tex"), 0);
+        glUniform4ui(glGetUniformLocation(program, "u_params"), 5, 4, 0, 0);
+
+        drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+        ASSERT_GL_NO_ERROR();
+
+        EXPECT_PIXEL_RECT32UI_EQ(0, 0, kWidth, kHeight, kExpectedClamped);
+        ASSERT_GL_NO_ERROR();
+    }
+}
+
+// Test that an out-of-range lod passed to textureSize() in a dominating branch does not cause
+// the shader compiler to eliminate bounds clamping on dynamic gl_ClipDistance / gl_CullDistance
+// accesses.
+TEST_P(WebGL2GLSLTest, ClipCullDistanceOutOfBoundsClampWithTextureSizeBranch)
+{
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_ANGLE_clip_cull_distance"));
+
+    GLint maxClipDistances = 0;
+    glGetIntegerv(GL_MAX_CLIP_DISTANCES_EXT, &maxClipDistances);
+    ANGLE_SKIP_TEST_IF(maxClipDistances < 4);
+
+    GLint maxCullDistances = 0;
+    glGetIntegerv(GL_MAX_CULL_DISTANCES_EXT, &maxCullDistances);
+
+    GLTexture sampledTex;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, sampledTex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 4, 4);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    ASSERT_GL_NO_ERROR();
+
+    std::vector<std::string> builtins = {"gl_ClipDistance"};
+    if (maxCullDistances >= 4)
+    {
+        builtins.push_back("gl_CullDistance");
+    }
+
+    for (const std::string &builtin : builtins)
+    {
+        // The compiler might assume `if (index > 3u)` is unreachable due to UB from
+        // textureSize(u_tex, 32), conclude `index` is within range (`<= 3u`), and remove the
+        // bounds clamp on gl_ClipDistance[index] / gl_CullDistance[index].
+        const std::string vs = R"(#version 300 es
+#extension GL_ANGLE_clip_cull_distance : require
+precision highp float;
+precision highp int;
+in vec4 position;
+uniform sampler2D u_tex;
+uniform uvec4 u_params;
+out float )" + builtin + R"([4];
+flat out uvec4 v_result;
+void main()
+{
+    gl_Position = position;
+    uint scratch[8];
+    for (int k = 0; k < 8; k++)
+    {
+        scratch[k] = u_params.z;
+    }
+    uint index = u_params.y + uint(gl_VertexID & 1);
+    if (index > 3u)
+    {
+        ivec2 sz = textureSize(u_tex, 32);
+        scratch[(sz.x > 0) ? 7u : 0u] = 0u;
+    }
+    )" + builtin + R"([0] = 1.0;
+    )" + builtin + R"([1] = 2.0;
+    )" + builtin + R"([2] = 3.0;
+    )" + builtin + R"([3] = 4.0;
+    // Out-of-bounds write must clamp to index 3, overwriting 4.0 with 10.0.
+    )" + builtin + R"([index] = 10.0;
+    // Out-of-bounds read must also clamp to index 3, reading 10.0.
+    float readVal = )" + builtin +
+                               R"([index];
+    uint s = scratch[u_params.z & 7u] & u_params.z;
+    v_result = uvec4(uint()" + builtin +
+                               R"([3]) + s, uint(readVal), uint()" + builtin + R"([0]), uint()" +
+                               builtin + R"([2]));
+})";
+
+        constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+flat in uvec4 v_result;
+out vec4 outColor;
+void main()
+{
+    bool ok = (v_result.x == 10u) && (v_result.y == 10u) && (v_result.z == 1u) &&
+              (v_result.w == 3u);
+    outColor = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+        ANGLE_GL_PROGRAM(program, vs.c_str(), kFS);
+        glUseProgram(program);
+
+        glUniform1i(glGetUniformLocation(program, "u_tex"), 0);
+        glUniform4ui(glGetUniformLocation(program, "u_params"), 5, 4, 0, 0);
+
+        drawQuad(program, "position", 0.5f, 1.0f, true);
+        ASSERT_GL_NO_ERROR();
+
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green) << "Failed for " << builtin;
+        ASSERT_GL_NO_ERROR();
+    }
+}
+
+// Test that out-of-bounds loop indexing into WebGL1 sampler arrays, structs containing samplers,
+// and gl_FragData is properly clamped.
+TEST_P(WebGLGLSLTest, SamplerAndFragDataLoopOutOfBoundsClamp)
+{
+    // Out-of-bounds loop indexing into sampler arrays and structs containing samplers must clamp
+    // to the last element (index 1).
+    GLTexture tex0;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex0);
+    GLColor color0(0, 0, 0, 255);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &color0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    GLTexture tex1;
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, tex1);
+    GLColor color1(0, 80, 0, 255);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &color1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    ASSERT_GL_NO_ERROR();
+
+    // i = 0 -> tex0 (g=0), i = 1 -> tex1 (g=80), i = 2 -> clamped to tex1 (g=80),
+    // i = 3 -> clamped to tex1 (g=80). Total g = 240.
+    constexpr char kSamplerLoopFS[] = R"(precision mediump float;
+uniform sampler2D u_s[2];
+void main()
+{
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < 4; ++i)
+    {
+        sum += texture2D(u_s[i], vec2(0.5));
+    }
+    gl_FragColor = vec4(sum.rgb, 1.0);
+})";
+
+    {
+        ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kSamplerLoopFS);
+        glUseProgram(program);
+        glUniform1i(glGetUniformLocation(program, "u_s[0]"), 0);
+        glUniform1i(glGetUniformLocation(program, "u_s[1]"), 1);
+        drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+        EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(0, 240, 0, 255), 3);
+        ASSERT_GL_NO_ERROR();
+        glUseProgram(0);
+    }
+
+    constexpr char kStructSamplerLoopFS[] = R"(precision mediump float;
+struct S
+{
+    sampler2D t;
+};
+uniform S u_s[2];
+void main()
+{
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < 4; ++i)
+    {
+        sum += texture2D(u_s[i].t, vec2(0.5));
+    }
+    gl_FragColor = vec4(sum.rgb, 1.0);
+})";
+
+    {
+        ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kStructSamplerLoopFS);
+        glUseProgram(program);
+        glUniform1i(glGetUniformLocation(program, "u_s[0].t"), 0);
+        glUniform1i(glGetUniformLocation(program, "u_s[1].t"), 1);
+        drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+        EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(0, 240, 0, 255), 3);
+        ASSERT_GL_NO_ERROR();
+        glUseProgram(0);
+    }
+
+    // Out-of-bounds loop indexing into gl_FragData (with EXT_draw_buffers) must clamp to the last
+    // valid draw buffer slot.
+    if (EnsureGLExtensionEnabled("GL_EXT_draw_buffers"))
+    {
+        GLint maxDrawBuffers = 0;
+        glGetIntegerv(GL_MAX_DRAW_BUFFERS_EXT, &maxDrawBuffers);
+        if (maxDrawBuffers >= 2)
+        {
+            std::string fragDataLoopFS = R"(#extension GL_EXT_draw_buffers : require
+precision mediump float;
+void main()
+{
+    gl_FragData[0] = vec4(0.0, 1.0, 0.0, 1.0);
+    for (int i = 1; i < )" + std::to_string(maxDrawBuffers + 2) +
+                                         R"(; ++i)
+    {
+        gl_FragData[i] = vec4(0.0, 0.0, 1.0, 1.0);
+    }
+})";
+
+            GLTexture rt0, rt1;
+            glBindTexture(GL_TEXTURE_2D, rt0);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glBindTexture(GL_TEXTURE_2D, rt1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+            GLFramebuffer fb;
+            glBindFramebuffer(GL_FRAMEBUFFER, fb);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt0, 0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, rt1, 0);
+            const GLenum bufs[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+            glDrawBuffersEXT(2, bufs);
+            ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+            ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), fragDataLoopFS.c_str());
+            drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+            ASSERT_GL_NO_ERROR();
+
+            // Verify attachment 0 was not clobbered by OOB gl_FragData writes.
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt0, 0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, 0, 0);
+            EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt1, 0);
+            EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::blue);
+            ASSERT_GL_NO_ERROR();
+        }
+    }
+}
+
 // Test `bool_var ? bvec4(true) : bvec4(false)`
 TEST_P(GLSLTest_ES3, BoolSelectorBVecConstantValues)
 {
@@ -29896,6 +34346,103 @@ void main()
     ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
     drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
     EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that a / b is correct when b is 1.0 in some pixels and 1 ulp larger in others, and the
+// derivative of the quotient is used.
+TEST_P(GLSLTest_ES3, DivideByNearOneWithDerivative)
+{
+    constexpr char kVS[] = R"(#version 300 es
+in vec4 a_position;
+out highp float a;
+out highp float b;
+void main()
+{
+    gl_Position = a_position;
+    a = 5.0 * a_position.x + 3.0 * a_position.y;
+    b = uintBitsToFloat(0x3F800000u + uint(gl_VertexID & 1));
+})";
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+in float a;
+in float b;
+out vec4 color;
+void main()
+{
+    float q = a / b;
+    bool ok = abs(q - a) < 0.01 && abs(dFdx(q)) < 1.0;
+    color = ok ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+})";
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    drawQuad(program, "a_position", 0.0f);
+    EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test dynamic indexing with comma operators and side effects in both the base and index
+// expressions, including chained and nested array accesses.
+TEST_P(GLSLTest_ES3, DynamicIndexingWithCommaAndSideEffects)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+precision highp int;
+
+struct S
+{
+    int member[4];
+};
+uniform S u_struct[3];
+uniform int u_idx0;
+uniform int u_idx1;
+uniform int u_idx2;
+
+out vec4 color;
+void main()
+{
+    int scratch[8] = int[8](10, 20, 30, 40, 50, 60, 70, 80);
+    int a = 0;
+
+    // Index has comma: a: 0 -> 1, reads scratch[1] == 20.
+    int v1 = scratch[(a++, u_idx1)];
+
+    // Array has comma: a: 1 -> 2, reads scratch[2] == 30.
+    int v2 = (a++, scratch)[u_idx2];
+
+    // Index has side effect (read): a: 2 -> 4, reads scratch[4] == 50.
+    int v3 = scratch[a += 2];
+
+    // Index has side effect (compound assignment lvalue): a: 4 -> 6, scratch[6] == 77.
+    scratch[a += 2] += 7;
+    int v4 = scratch[6];
+
+    // Multiple chained arrays with comma operators: a: 6 -> 9, reads u_struct[1].member[2] == 120.
+    int v5 = u_struct[(a++, u_idx1)].member[(a += 2, u_idx2)];
+
+    // Nested index-in-index with comma: a: 9 -> 10, u_struct[0].member[1] == 2 -> scratch[2] == 30.
+    int v6 = scratch[u_struct[(a++, u_idx0)].member[u_idx1]];
+
+    // Vector dynamic indexing (lvalue and rvalue) with comma operators: a: 10 -> 12, v7 == 13.0.
+    vec4 vec = vec4(1.0, 2.0, 3.0, 4.0);
+    vec[(a++, u_idx2)] += 10.0;
+    float v7 = (a++, vec)[u_idx2];
+
+    bool ok = (v1 == 20) && (v2 == 30) && (v3 == 50) && (v4 == 77) && (v5 == 120) && (v6 == 30) &&
+              (v7 == 13.0) && (a == 12);
+    color = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+
+    glUniform1i(glGetUniformLocation(program, "u_idx0"), 0);
+    glUniform1i(glGetUniformLocation(program, "u_idx1"), 1);
+    glUniform1i(glGetUniformLocation(program, "u_idx2"), 2);
+    glUniform1i(glGetUniformLocation(program, "u_struct[0].member[1]"), 2);
+    glUniform1i(glGetUniformLocation(program, "u_struct[1].member[2]"), 120);
+
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
     ASSERT_GL_NO_ERROR();
 }
 
@@ -29967,6 +34514,2433 @@ void main() {
     EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(153, 153, 153, 255), 1);
     ASSERT_GL_NO_ERROR();
 }
+
+// Test small constant array and structs scattered around the shader.
+TEST_P(GLSLTest_ES3, SmallConstantsAndArrays)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+struct A { float x; };
+struct B { A a; };
+struct C { B b; };
+
+float getC(C c) { return c.b.a.x; }
+float getC2(C c[2]) { return getC(c[0]) + getC(c[1]); }
+
+const C global[2] = C[2](C(B(A(0.1))), C(B(A(0.2))));
+float getConstant() { return getC2(global) + getC2(global); }
+
+struct S { C c0, c1; };
+float getS(S s) { return getC(s.c0) + getC(s.c1); }
+
+out vec4 color;
+void main()
+{
+    const S s = S(C(B(A(0.05))), C(B(A(0.03))));
+    color = vec4(getConstant(), getS(s), getS(s), 1);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(153, 20, 20, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test array initializer in for loop init declaration
+TEST_P(GLSLTest_ES3, ArrayInitializerInForLoopInit)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 color;
+float[4] g() { return float[4](1., 0., 1., 1.); }
+vec4 h() {
+    for (float[4] a = g(); true;)
+    {
+        return vec4(a[0], a[1], a[2], a[3]);
+    }
+}
+void main()
+{
+    color = h();
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::magenta);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test a corner case with nested loops.  Regression test for a bug where the outer loop's continue
+// expression (the third expression in the for loop) was replicated before the inner loop's
+// |continue| branch.
+TEST_P(GLSLTest_ES3, NestedLoopsContinueBug)
+{
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+out vec4 color;
+void main() {
+    float counter = 0.0;
+    int k = 0;
+    for (int i = 0, j = 0; i < 1; k = 0)
+    {
+        // Loop a few times, end in continue
+        for (; k < 4; ++k)
+        {
+            counter += 1.0;
+            continue;
+        }
+        color = vec4(counter / 8.0, float(j), 0.0, 1.0);
+
+        // End in break, the loop only runs once and `k = 0` is never executed.
+        break;
+    }
+
+    color.z = float(k) / 16.;
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), kFS);
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(127, 0, 63, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that structs with samplers in unused uniforms work.
+TEST_P(GLSLTest_ES3, StructWithSamplerAfterDeadStructWithSampler)
+{
+    std::ostringstream fs;
+    fs << R"(#version 300 es
+precision highp float;
+struct Dead { samplerCube s; };
+uniform Dead dead;
+struct A { sampler2D unused1; sampler2D s; sampler2D unused2; };
+uniform A a;
+struct Dead2 { samplerCube s; };
+uniform Dead2 dead2;
+struct Dead3 { samplerCube s; };
+uniform Dead3 dead3;
+struct B { sampler2D unused1; sampler2D s; sampler2D unused2; };
+uniform B b;
+
+out vec4 color;
+void main(){
+    color = texture(a.s, vec2(0.5)) + texture(b.s, vec2(0.5));
+})";
+
+    ANGLE_GL_PROGRAM(program, essl3_shaders::vs::Simple(), fs.str().c_str());
+    glUseProgram(program);
+
+    GLTexture tex;
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &GLColor::green);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    // Every uniform is 0, including a.s, and so will use |tex|.  Bind a different texture to b.s.
+    glActiveTexture(GL_TEXTURE1);
+    GLTexture tex2;
+    glBindTexture(GL_TEXTURE_2D, tex2);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &GLColor::red);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glUniform1i(glGetUniformLocation(program, "b.s"), 1);
+
+    drawQuad(program, essl3_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Binds a 1x1 texture of the given color to the given texture unit.
+void BindColorTexture(GLenum textureUnit, GLuint texture, const GLColor &color)
+{
+    glActiveTexture(textureUnit);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &color);
+}
+
+class ThousandsSeparator : public std::numpunct<char>
+{
+  protected:
+    char do_thousands_sep() const override { return ','; }
+    std::string do_grouping() const override { return "\3"; }
+};
+
+class [[nodiscard]] ScopedLocale : angle::NonCopyable
+{
+  public:
+    explicit ScopedLocale(const std::locale &locale) : mPreviousLocale(std::locale::global(locale))
+    {}
+    ~ScopedLocale() { std::locale::global(mPreviousLocale); }
+
+  private:
+    std::locale mPreviousLocale;
+};
+
+class GLSLTest_StructSamplerNames : public GLSLTest
+{
+  protected:
+    GLSLTest_StructSamplerNames()
+    {
+        // Ensure the locale test cannot reuse shaders translated under a different locale.
+        forceNewDisplay();
+    }
+
+    void testSamplerPaths(const std::string &declarations,
+                          const std::string &firstPath,
+                          const std::string &secondPath)
+    {
+        GLTexture texBlack;
+        GLTexture texRed;
+        GLTexture texGreen;
+        BindColorTexture(GL_TEXTURE0, texBlack, GLColor::black);
+        BindColorTexture(GL_TEXTURE1, texRed, GLColor::red);
+        BindColorTexture(GL_TEXTURE2, texGreen, GLColor::green);
+
+        const std::string fs = "precision mediump float;\n" + declarations +
+                               "\nvoid main()\n{\n"
+                               "    gl_FragColor = vec4(texture2D(" +
+                               firstPath + ", vec2(0.5)).r, texture2D(" + secondPath +
+                               ", vec2(0.5)).g, 0.0, 1.0);\n}\n";
+        ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), fs.c_str());
+        glUseProgram(program);
+
+        GLint firstLocation  = glGetUniformLocation(program, firstPath.c_str());
+        GLint secondLocation = glGetUniformLocation(program, secondPath.c_str());
+        ASSERT_NE(-1, firstLocation);
+        ASSERT_NE(-1, secondLocation);
+        ASSERT_NE(firstLocation, secondLocation);
+        glUniform1i(firstLocation, 1);
+        glUniform1i(secondLocation, 2);
+
+        drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::yellow);
+        ASSERT_GL_NO_ERROR();
+    }
+};
+
+// Test that direct and nested sampler paths resolve to their respective textures after extraction.
+TEST_P(GLSLTest_StructSamplerNames, NestedPaths)
+{
+    constexpr char kDeclarations[] = R"(
+struct Inner { sampler2D s; };
+struct Outer { sampler2D s; Inner inner; };
+uniform Outer u;
+)";
+    testSamplerPaths(kDeclarations, "u.s", "u.inner.s");
+}
+
+// Test that paths with the same characters but different field boundaries remain distinct.
+TEST_P(GLSLTest_StructSamplerNames, PathsWithSameCharacters)
+{
+    constexpr char kDeclarations[] = R"(
+struct First { sampler2D c; };
+struct Second { sampler2D bc; };
+uniform First ab;
+uniform Second a;
+)";
+    testSamplerPaths(kDeclarations, "ab.c", "a.bc");
+}
+
+// Test that long sampler paths remain usable and distinct across different uniforms.
+TEST_P(GLSLTest_StructSamplerNames, LongPaths)
+{
+    const std::string field(1009, 'a');
+    const std::string declarations =
+        "struct S { sampler2D " + field + "; };\nuniform S u;\nuniform S v;\n";
+    testSamplerPaths(declarations, "u." + field, "v." + field);
+}
+
+// Test that sampler extraction and uniform lookup agree under a locale with digit grouping.
+TEST_P(GLSLTest_StructSamplerNames, IndependentOfGlobalLocale)
+{
+    ScopedLocale locale(std::locale(std::locale::classic(), new ThousandsSeparator));
+
+    constexpr char kDeclarations[] = R"(
+struct Inner { sampler2D s; };
+struct Outer { sampler2D s; Inner inner; };
+uniform Outer u;
+)";
+    testSamplerPaths(kDeclarations, "u.s", "u.inner.s");
+}
+
+// Test that unused samplers in structs (including in arrays, nested structs and uniforms only
+// referenced by an uncalled function) declared before used samplers in structs don't affect the
+// used samplers.  PowerVR drivers crash at draw time on this shader if the samplers are left in the
+// structs.  https://crbug.com/587142703
+TEST_P(GLSLTest, UnusedStructSamplersBeforeUsedStructSamplers)
+{
+    GLTexture texRed;
+    GLTexture texGreen;
+    GLTexture texBlue;
+    BindColorTexture(GL_TEXTURE0, texRed, GLColor::red);
+    BindColorTexture(GL_TEXTURE1, texGreen, GLColor::green);
+    BindColorTexture(GL_TEXTURE2, texBlue, GLColor::blue);
+
+    constexpr char kFS[] = R"(precision mediump float;
+struct S
+{
+    sampler2D s;
+};
+struct Nested
+{
+    S inner;
+};
+uniform S u0;
+uniform S u1;
+uniform S u_arr[4];
+uniform Nested u_nested0;
+uniform Nested u_nested1;
+uniform S u_uncalled;
+uniform S c0;
+uniform S c1;
+vec4 uncalled()
+{
+    return texture2D(u_uncalled.s, vec2(0.5));
+}
+void main()
+{
+    vec4 s0 = texture2D(c0.s, vec2(0.5));
+    vec4 s1 = texture2D(c1.s, vec2(0.5));
+    gl_FragColor = vec4(s0.r + s1.r, s0.g, s1.b, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    GLint c0Loc = glGetUniformLocation(program, "c0.s");
+    GLint c1Loc = glGetUniformLocation(program, "c1.s");
+    ASSERT_NE(-1, c0Loc);
+    ASSERT_NE(-1, c1Loc);
+    glUniform1i(c0Loc, 1);
+    glUniform1i(c1Loc, 2);
+
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::cyan);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that two unused samplers in structs declared before two used samplers in structs don't
+// affect the used samplers.  PowerVR drivers sample from the wrong texture unit on this shader if
+// the samplers are left in the structs.  https://crbug.com/587142703
+TEST_P(GLSLTest, TwoUnusedStructSamplersBeforeTwoUsedStructSamplers)
+{
+    GLTexture texRed;
+    GLTexture texGreen;
+    GLTexture texBlue;
+    BindColorTexture(GL_TEXTURE0, texRed, GLColor::red);
+    BindColorTexture(GL_TEXTURE1, texGreen, GLColor::green);
+    BindColorTexture(GL_TEXTURE2, texBlue, GLColor::blue);
+
+    constexpr char kFS[] = R"(precision mediump float;
+struct S
+{
+    sampler2D s;
+};
+uniform S u0;
+uniform S u1;
+uniform S c0;
+uniform S c1;
+void main()
+{
+    vec4 s0 = texture2D(c0.s, vec2(0.5));
+    vec4 s1 = texture2D(c1.s, vec2(0.5));
+    gl_FragColor = vec4(s0.r + s1.r, s0.g, s1.b, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    GLint c0Loc = glGetUniformLocation(program, "c0.s");
+    GLint c1Loc = glGetUniformLocation(program, "c1.s");
+    ASSERT_NE(-1, c0Loc);
+    ASSERT_NE(-1, c1Loc);
+    glUniform1i(c0Loc, 1);
+    glUniform1i(c1Loc, 2);
+
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::cyan);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test samplers in structs where the vertex and fragment shaders declare some of the same uniforms
+// (in a different order) and some different uniforms.  Each uniform must map to the same sampler in
+// both shader stages.
+TEST_P(GLSLTest, StructSamplersInVertexAndFragmentShaders)
+{
+    GLint maxVertexTextureImageUnits = 0;
+    glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &maxVertexTextureImageUnits);
+    ANGLE_SKIP_TEST_IF(maxVertexTextureImageUnits < 2);
+
+    GLTexture texBlack;
+    GLTexture texGreen;
+    GLTexture texBlue;
+    GLTexture texRed;
+    BindColorTexture(GL_TEXTURE0, texBlack, GLColor::black);
+    BindColorTexture(GL_TEXTURE1, texGreen, GLColor::green);
+    BindColorTexture(GL_TEXTURE2, texBlue, GLColor::blue);
+    BindColorTexture(GL_TEXTURE3, texRed, GLColor::red);
+
+    constexpr char kVS[] = R"(precision mediump float;
+attribute vec4 position;
+struct S
+{
+    sampler2D s;
+};
+uniform S u_vs;
+uniform S u_shared;
+varying vec4 v_color;
+void main()
+{
+    v_color = vec4(0.0, texture2D(u_vs.s, vec2(0.5)).g * 0.5,
+                   texture2D(u_shared.s, vec2(0.5)).b * 0.5, 1.0);
+    gl_Position = position;
+})";
+
+    constexpr char kFS[] = R"(precision mediump float;
+struct S
+{
+    sampler2D s;
+};
+uniform S u_shared;
+uniform S u_fs;
+varying vec4 v_color;
+void main()
+{
+    gl_FragColor = vec4(texture2D(u_fs.s, vec2(0.5)).r, v_color.g,
+                        v_color.b + texture2D(u_shared.s, vec2(0.5)).b * 0.25, 1.0);
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+    GLint sharedLoc = glGetUniformLocation(program, "u_shared.s");
+    GLint vsLoc     = glGetUniformLocation(program, "u_vs.s");
+    GLint fsLoc     = glGetUniformLocation(program, "u_fs.s");
+    ASSERT_NE(-1, sharedLoc);
+    ASSERT_NE(-1, vsLoc);
+    ASSERT_NE(-1, fsLoc);
+    glUniform1i(vsLoc, 1);
+    glUniform1i(sharedLoc, 2);
+    glUniform1i(fsLoc, 3);
+
+    drawQuad(program, "position", 0.5f);
+    EXPECT_PIXEL_COLOR_NEAR(0, 0, GLColor(255, 128, 191, 255), 1);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test samplers in structs where the path to the sampler is longer than the maximum length of an
+// identifier.  The extracted sampler is named after a hash of the path, which is short.
+TEST_P(GLSLTest, StructSamplerWithLongPath)
+{
+    GLTexture texRed;
+    GLTexture texGreen;
+    BindColorTexture(GL_TEXTURE0, texRed, GLColor::red);
+    BindColorTexture(GL_TEXTURE1, texGreen, GLColor::green);
+
+    const std::string uniformName(400, 'u');
+    const std::string fieldName(400, 'f');
+    const std::string samplerName(400, 's');
+    const std::string path = uniformName + "." + fieldName + "." + samplerName;
+
+    std::stringstream fs;
+    fs << "precision mediump float;\n"
+       << "struct Inner { sampler2D " << samplerName << "; };\n"
+       << "struct Outer { Inner " << fieldName << "; };\n"
+       << "uniform Outer " << uniformName << ";\n"
+       << "void main()\n"
+       << "{\n"
+       << "    gl_FragColor = texture2D(" << path << ", vec2(0.5));\n"
+       << "}\n";
+    const std::string fsSource = fs.str();
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), fsSource.c_str());
+    glUseProgram(program);
+    GLint location = glGetUniformLocation(program, path.c_str());
+    ASSERT_NE(-1, location);
+    glUniform1i(location, 1);
+
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that samplers in structs work with the shader passthrough feature, in which case they are
+// not extracted from the structs.
+TEST_P(GLSLTestPassthrough, StructWithSampler)
+{
+    GLTexture texRed;
+    GLTexture texGreen;
+    BindColorTexture(GL_TEXTURE0, texRed, GLColor::red);
+    BindColorTexture(GL_TEXTURE1, texGreen, GLColor::green);
+
+    constexpr char kFS[] = R"(precision mediump float;
+struct S
+{
+    sampler2D s;
+};
+uniform S u;
+void main()
+{
+    gl_FragColor = texture2D(u.s, vec2(0.5));
+})";
+
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+    GLint location = glGetUniformLocation(program, "u.s");
+    ASSERT_NE(-1, location);
+    glUniform1i(location, 1);
+
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+class GLSLTest_LimitVertexAttributes : public GLSLTest
+{};
+
+class GLSLTest_ES3_LimitVertexAttributes : public GLSLTest_ES3
+{};
+
+// Verify that when LimitVertexAttributesAtCompileTime is enabled, an ESSL 1.00 shader declaring 32
+// attributes (16 active + 16 inactive) compiles, links, and renders properly. crbug.com/589469016
+TEST_P(GLSLTest_LimitVertexAttributes, InactiveESSL100AttributesRender)
+{
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::LimitVertexAttributesAtCompileTime));
+
+    GLint maxAttribs = 0;
+    glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttribs);
+    ANGLE_SKIP_TEST_IF(maxAttribs < 16);
+
+    std::ostringstream vsSource;
+    vsSource << "#version 100\n"
+                "attribute highp vec4 position;\n";
+    for (int i = 1; i < 16; ++i)
+    {
+        vsSource << "attribute highp float a" << i << ";\n";
+    }
+    for (int i = 0; i < 16; ++i)
+    {
+        vsSource << "attribute highp float b" << i << ";\n";
+    }
+    vsSource << "varying mediump vec4 v_color;\n"
+                "void main() {\n"
+                "    gl_Position = position;\n"
+                "    highp float sum = 0.0;\n";
+    for (int i = 1; i < 16; ++i)
+    {
+        vsSource << "    sum += a" << i << ";\n";
+    }
+    vsSource << "    if (0 != 0) {\n";
+    for (int i = 0; i < 16; ++i)
+    {
+        vsSource << "        sum += b" << i << ";\n";
+    }
+    vsSource << "    }\n"
+                "    v_color = (abs(sum - 15.0) < 0.01)\n"
+                "                  ? vec4(0.0, 1.0, 0.0, 1.0)\n"
+                "                  : vec4(1.0, 0.0, 0.0, 1.0);\n"
+                "}\n";
+
+    constexpr char kFS[] = R"(#version 100
+varying mediump vec4 v_color;
+void main() {
+    gl_FragColor = v_color;
+})";
+
+    ANGLE_GL_PROGRAM(program, vsSource.str().c_str(), kFS);
+    glUseProgram(program);
+
+    for (int i = 1; i < 16; ++i)
+    {
+        std::string activeName = "a" + std::to_string(i);
+        GLint loc              = glGetAttribLocation(program, activeName.c_str());
+        ASSERT_NE(-1, loc);
+        glDisableVertexAttribArray(loc);
+        glVertexAttrib1f(loc, 1.0f);
+    }
+
+    glClear(GL_COLOR_BUFFER_BIT);
+    drawQuad(program, "position", 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Verify ESSL 3.00 rendering with vector, matrix, and built-in vertex inputs, and link-time
+// failure preservation for MAX_VERTEX_ATTRIBS + 1 inputs when LimitVertexAttributesAtCompileTime
+// is enabled.
+TEST_P(GLSLTest_ES3_LimitVertexAttributes, RenderValidInputsAndPreserveLinkTimeCheck)
+{
+    ANGLE_SKIP_TEST_IF(
+        !getEGLWindow()->isFeatureEnabled(Feature::LimitVertexAttributesAtCompileTime));
+
+    constexpr char kVS[] = R"(#version 300 es
+layout(location = 0) in highp vec4 a_position;
+layout(location = 1) in highp vec4 a_color;
+layout(location = 2) in highp mat2 a_scale;
+out highp vec4 v_color;
+void main() {
+    highp float validId = (gl_VertexID >= 0) ? 1.0 : 0.0;
+    v_color = vec4(a_scale * a_color.xy * validId, a_color.zw);
+    gl_Position = a_position;
+})";
+
+    constexpr char kFS[] = R"(#version 300 es
+precision highp float;
+in highp vec4 v_color;
+out highp vec4 outColor;
+void main() {
+    outColor = v_color;
+})";
+
+    ANGLE_GL_PROGRAM(program, kVS, kFS);
+    glUseProgram(program);
+    glVertexAttrib4f(1, 0.0f, 0.5f, 0.0f, 1.0f);
+    // Column 0 = (1.0, 0.0), Column 1 = (0.0, 2.0) -> scales y from 0.5 to 1.0 (green).
+    glVertexAttrib2f(2, 1.0f, 0.0f);
+    glVertexAttrib2f(3, 0.0f, 2.0f);
+    drawQuad(program, "a_position", 0.5f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+
+    // Verify MAX_VERTEX_ATTRIBS + 1 still fails at link time.
+    GLint maxAttribs = 0;
+    glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttribs);
+    ASSERT_LE(maxAttribs + 1, 32);
+
+    std::ostringstream vsLinkFail;
+    vsLinkFail << "#version 300 es\n";
+    for (int i = 0; i < maxAttribs + 1; ++i)
+    {
+        vsLinkFail << "in highp float a" << i << ";\n";
+    }
+    vsLinkFail << "out highp vec4 v_color;\nvoid main() {\n    highp float sum = 0.0;\n";
+    for (int i = 0; i < maxAttribs + 1; ++i)
+    {
+        vsLinkFail << "    sum += a" << i << ";\n";
+    }
+    vsLinkFail << "    v_color = vec4(sum);\n    gl_Position = vec4(sum, 0.0, 0.0, 1.0);\n}\n";
+
+    GLuint linkFailProgram = CompileProgram(vsLinkFail.str().c_str(), kFS);
+    EXPECT_EQ(0u, linkFailProgram);
+    ASSERT_GL_NO_ERROR();
+}
+
+constexpr int kDefaultTestAttribCount = 8;
+
+void SwapFragmentShaderAndRelink(GLuint program, GLuint *currentFS, const char *newFSSource)
+{
+    GLuint newFS = CompileShader(GL_FRAGMENT_SHADER, newFSSource);
+    ASSERT_NE(0u, newFS);
+    glDetachShader(program, *currentFS);
+    glAttachShader(program, newFS);
+    glDeleteShader(newFS);
+    *currentFS = newFS;
+    ASSERT_TRUE(LinkAttachedProgram(program));
+}
+
+GLint GetMaxVertexAttribs()
+{
+    GLint maxAttribs = kDefaultTestAttribCount;
+    glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttribs);
+    return maxAttribs;
+}
+
+// Builds a vertex shader with `count` long-named float attributes and exercises driver program-link
+// state reuse before linking a fresh secondary-only fragment shader (https://crbug.com/585790240).
+std::string MakeLongAttribVertexShader(const char *prefix, int count)
+{
+    constexpr size_t kLongAttribPaddingLength = 91;
+
+    std::string decl;
+    std::string sum;
+    for (int i = 0; i < count; ++i)
+    {
+        std::string name = std::string(prefix) + static_cast<char>('a' + i) +
+                           std::string(kLongAttribPaddingLength, 'A');
+        decl += "attribute float " + name + ";\n";
+        sum += "+" + name;
+    }
+    return decl + "void main() { gl_Position = vec4(0.0" + sum + "); }\n";
+}
+
+void LinkAndDeleteProgramsWithLongAttribs(int maxAttribs)
+{
+    constexpr int kMaxLinkAttribCount = 16;
+    constexpr size_t kProgramCount    = 20;
+
+    const int attribCount = std::min(kMaxLinkAttribCount, maxAttribs);
+    std::string fillVsSrc = MakeLongAttribVertexShader("s", attribCount);
+    const char *fillFsSrc = "void main() { gl_FragColor = vec4(1.0); }";
+
+    GLuint fillVs = CompileShader(GL_VERTEX_SHADER, fillVsSrc.c_str());
+    ASSERT_NE(0u, fillVs);
+    GLuint fillFs = CompileShader(GL_FRAGMENT_SHADER, fillFsSrc);
+    ASSERT_NE(0u, fillFs);
+
+    // Keep all programs alive simultaneously before deleting them together.
+    std::array<GLuint, kProgramCount> programs = {};
+    for (GLuint &prog : programs)
+    {
+        prog = glCreateProgram();
+        glAttachShader(prog, fillVs);
+        glAttachShader(prog, fillFs);
+        ASSERT_TRUE(LinkAttachedProgram(prog));
+    }
+    for (GLuint prog : programs)
+    {
+        glDeleteProgram(prog);
+    }
+    glDeleteShader(fillVs);
+    glDeleteShader(fillFs);
+}
+
+void DrawMaskedDualSourceTriangles(GLuint program)
+{
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_SRC1_COLOR_EXT);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glUseProgram(program);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glUseProgram(0);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDisable(GL_BLEND);
+    ASSERT_GL_NO_ERROR();
+}
+
+void RunInitialLinkMaskedDualSourceDraw(const char *prefix, const char *fsSrc)
+{
+    const GLint maxAttribs = GetMaxVertexAttribs();
+    ASSERT_NO_FATAL_FAILURE(LinkAndDeleteProgramsWithLongAttribs(maxAttribs));
+    std::string vsSrc =
+        MakeLongAttribVertexShader(prefix, std::min(kDefaultTestAttribCount, maxAttribs));
+    ANGLE_GL_PROGRAM(program, vsSrc.c_str(), fsSrc);
+    ASSERT_NO_FATAL_FAILURE(DrawMaskedDualSourceTriangles(program));
+}
+
+// Test ESSL 1.00 shaders that write gl_SecondaryFragColorEXT without gl_FragColor, on both initial
+// link and relink from primary+secondary to secondary-only, empty, and back to primary+secondary.
+// https://crbug.com/585790240
+TEST_P(GLSLTest_InitFragmentOutputVariables, SecondaryFragColorOnlyFirstLinkAndRelink)
+{
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_EXT_blend_func_extended"));
+
+    constexpr char kBothFS[] = R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void main()
+{
+    gl_FragColor = vec4(0.25, 0.5, 0.25, 1.0);
+    gl_SecondaryFragColorEXT = vec4(0.5, 0.5, 0.5, 1.0);
+})";
+
+    constexpr char kSecondaryOnlyFS[] = R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void main()
+{
+    gl_SecondaryFragColorEXT = vec4(0.0, 1.0, 0.0, 1.0);
+})";
+
+    constexpr char kEmptyFS[] = R"(precision mediump float;
+void main()
+{
+})";
+
+    constexpr char kSecondaryHelperFS[] = R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void writeSecondary()
+{
+    gl_SecondaryFragColorEXT = vec4(0.0, 1.0, 0.0, 1.0);
+}
+void main()
+{
+    writeSecondary();
+})";
+
+    constexpr char kDeadPrimaryFS[] = R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void main()
+{
+    if (false)
+    {
+        gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+    }
+    gl_SecondaryFragColorEXT = vec4(0.0, 1.0, 0.0, 1.0);
+})";
+
+    constexpr char kUnusedFuncPrimaryFS[] = R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void unusedWritePrimary()
+{
+    gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+}
+void main()
+{
+    gl_SecondaryFragColorEXT = vec4(0.0, 1.0, 0.0, 1.0);
+})";
+
+    constexpr char kUnreachablePrimaryAfterReturnFS[] =
+        R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void main()
+{
+    gl_SecondaryFragColorEXT = vec4(0.0, 1.0, 0.0, 1.0);
+    return;
+    gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    // 1. Initial link of secondary-only variants (masked draw plus unmasked src0 == 0 check).
+    struct FirstLinkShaderCase
+    {
+        const char *source;
+        bool primaryStaticallyUsed;
+    };
+    const std::array<FirstLinkShaderCase, 5> kFirstLinkShaders = {{
+        {kSecondaryOnlyFS, false},
+        {kSecondaryHelperFS, false},
+        {kDeadPrimaryFS, true},
+        {kUnusedFuncPrimaryFS, true},
+        {kUnreachablePrimaryAfterReturnFS, true},
+    }};
+    for (size_t i = 0; i < std::size(kFirstLinkShaders); ++i)
+    {
+        char prefix[2] = {static_cast<char>('p' + i), '\0'};
+        ASSERT_NO_FATAL_FAILURE(
+            RunInitialLinkMaskedDualSourceDraw(prefix, kFirstLinkShaders[i].source));
+
+        ANGLE_GL_PROGRAM(quadProgram, essl1_shaders::vs::Simple(), kFirstLinkShaders[i].source);
+        ASSERT_NO_FATAL_FAILURE(verifyZeroInitializedPrimaryDualSourceQuad(
+            quadProgram, kFirstLinkShaders[i].primaryStaticallyUsed));
+    }
+
+    // 2. Relink from primary+secondary -> secondary-only -> empty -> back to primary+secondary
+    //    and verify rendered dual-source blending color.
+    {
+        GLuint program = CompileProgram(essl1_shaders::vs::Simple(), kBothFS, [](GLuint p) {
+            glBindAttribLocation(p, 0, essl1_shaders::PositionAttrib());
+        });
+        ASSERT_NE(0u, program);
+        GLuint currentFS = GetProgramShader(program, GL_FRAGMENT_SHADER);
+        ASSERT_NE(0u, currentFS);
+
+        ASSERT_NO_FATAL_FAILURE(SwapFragmentShaderAndRelink(program, &currentFS, kSecondaryOnlyFS));
+        ASSERT_NO_FATAL_FAILURE(drawMaskedDualSourceQuad(program, essl1_shaders::PositionAttrib()));
+        ASSERT_NO_FATAL_FAILURE(verifyZeroInitializedPrimaryDualSourceQuad(program));
+
+        // Relink to empty fragment shader.
+        ASSERT_NO_FATAL_FAILURE(SwapFragmentShaderAndRelink(program, &currentFS, kEmptyFS));
+        ASSERT_NO_FATAL_FAILURE(drawMaskedDualSourceQuad(program, essl1_shaders::PositionAttrib()));
+
+        // Relink back to dual outputs and verify dual-source blending output.
+        // src0 * 1 + dst * src1 = (0.25 + 0.1, 0.5 + 0.2, 0.25 + 0.3, 1.0) = (0.35, 0.70, 0.55, 1)
+        ASSERT_NO_FATAL_FAILURE(SwapFragmentShaderAndRelink(program, &currentFS, kBothFS));
+        ASSERT_NO_FATAL_FAILURE(
+            verifyDualSourceBlendQuad(program, 0.2f, 0.4f, 0.6f, 1.0f, GLColor(89, 179, 140, 255)));
+
+        glDeleteProgram(program);
+    }
+}
+
+// Test ESSL 1.00 secondary-only fragment shaders combined with conditional and unconditional
+// discard and early return statements. https://crbug.com/585790240
+TEST_P(GLSLTest_InitFragmentOutputVariables, SecondaryFragColorOnlyWithDiscard)
+{
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_EXT_blend_func_extended"));
+
+    constexpr char kConditionalDiscardFS[] = R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+uniform int u_flag;
+void main()
+{
+    if (u_flag > 0)
+    {
+        discard;
+    }
+    gl_SecondaryFragColorEXT = vec4(0.0, 1.0, 0.0, 1.0);
+})";
+
+    constexpr char kEarlyReturnFS[] = R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+uniform int u_flag;
+void main()
+{
+    if (u_flag == 0)
+    {
+        return;
+    }
+    gl_SecondaryFragColorEXT = vec4(0.0, 1.0, 0.0, 1.0);
+})";
+
+    constexpr char kUnconditionalDiscardAfterFS[] =
+        R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void main()
+{
+    gl_SecondaryFragColorEXT = vec4(0.0, 1.0, 0.0, 1.0);
+    discard;
+})";
+
+    constexpr char kUnconditionalDiscardBeforeFS[] =
+        R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void main()
+{
+    discard;
+    gl_SecondaryFragColorEXT = vec4(0.0, 1.0, 0.0, 1.0);
+})";
+
+    const std::array<const char *, 4> kShaders = {kConditionalDiscardFS, kEarlyReturnFS,
+                                                  kUnconditionalDiscardAfterFS,
+                                                  kUnconditionalDiscardBeforeFS};
+    for (size_t i = 0; i < std::size(kShaders); ++i)
+    {
+        char prefix[2] = {static_cast<char>('d' + i), '\0'};
+        ASSERT_NO_FATAL_FAILURE(RunInitialLinkMaskedDualSourceDraw(prefix, kShaders[i]));
+    }
+
+    // With default u_flag == 0, kConditionalDiscardFS does not discard and must still see src0 ==
+    // 0.
+    {
+        ANGLE_GL_PROGRAM(quadProgram, essl1_shaders::vs::Simple(), kConditionalDiscardFS);
+        ASSERT_NO_FATAL_FAILURE(verifyZeroInitializedPrimaryDualSourceQuad(quadProgram));
+    }
+
+    // Exercise kEarlyReturnFS on both the early-return path (u_flag == 0, both outputs zero-init)
+    // and the non-returning path (u_flag == 1, src0 == 0 and src1 == vec4(0, 1, 0, 1)).
+    {
+        ANGLE_GL_PROGRAM(quadProgram, essl1_shaders::vs::Simple(), kEarlyReturnFS);
+        const GLint flagLoc = glGetUniformLocation(quadProgram, "u_flag");
+
+        if (isPrimaryDualSourceOutputInitActive())
+        {
+            ASSERT_NE(-1, flagLoc);
+            glUseProgram(quadProgram);
+            glUniform1i(flagLoc, 0);
+            glUseProgram(0);
+            const GLColor kExpected = leavesMissingPrimaryOutputUnchanged()
+                                          ? GLColor(204, 102, 153, 128)
+                                          : GLColor(0, 0, 0, 0);
+            ASSERT_NO_FATAL_FAILURE(
+                verifyDualSourceBlendQuad(quadProgram, 0.8f, 0.4f, 0.6f, 0.5f, kExpected));
+        }
+
+        if (flagLoc != -1)
+        {
+            glUseProgram(quadProgram);
+            glUniform1i(flagLoc, 1);
+            glUseProgram(0);
+        }
+        ASSERT_NO_FATAL_FAILURE(
+            drawMaskedDualSourceQuad(quadProgram, essl1_shaders::PositionAttrib()));
+        ASSERT_NO_FATAL_FAILURE(verifyZeroInitializedPrimaryDualSourceQuad(quadProgram));
+    }
+}
+
+// Test ESSL 1.00 shaders that write gl_SecondaryFragDataEXT[0] without gl_FragData[0].
+// https://crbug.com/585790240
+TEST_P(GLSLTest_InitFragmentOutputVariables, SecondaryFragDataOnlyFirstLinkAndRelink)
+{
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_EXT_blend_func_extended"));
+
+    constexpr char kBothFS[] = R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void main()
+{
+    gl_FragData[0] = vec4(0.25, 0.5, 0.25, 1.0);
+    gl_SecondaryFragDataEXT[0] = vec4(0.5, 0.5, 0.5, 1.0);
+})";
+
+    constexpr char kSecondaryOnlyFS[] = R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void main()
+{
+    gl_SecondaryFragDataEXT[0] = vec4(0.0, 1.0, 0.0, 1.0);
+})";
+
+    // 1. Initial link.
+    ASSERT_NO_FATAL_FAILURE(RunInitialLinkMaskedDualSourceDraw("f", kSecondaryOnlyFS));
+    {
+        ANGLE_GL_PROGRAM(quadProgram, essl1_shaders::vs::Simple(), kSecondaryOnlyFS);
+        ASSERT_NO_FATAL_FAILURE(verifyZeroInitializedPrimaryDualSourceQuad(quadProgram));
+    }
+
+    // 2. Relink from primary+secondary -> secondary-only -> back to primary+secondary.
+    {
+        GLuint program = CompileProgram(essl1_shaders::vs::Simple(), kBothFS, [](GLuint p) {
+            glBindAttribLocation(p, 0, essl1_shaders::PositionAttrib());
+        });
+        ASSERT_NE(0u, program);
+        GLuint currentFS = GetProgramShader(program, GL_FRAGMENT_SHADER);
+        ASSERT_NE(0u, currentFS);
+
+        ASSERT_NO_FATAL_FAILURE(SwapFragmentShaderAndRelink(program, &currentFS, kSecondaryOnlyFS));
+        ASSERT_NO_FATAL_FAILURE(drawMaskedDualSourceQuad(program, essl1_shaders::PositionAttrib()));
+        ASSERT_NO_FATAL_FAILURE(verifyZeroInitializedPrimaryDualSourceQuad(program));
+
+        ASSERT_NO_FATAL_FAILURE(SwapFragmentShaderAndRelink(program, &currentFS, kBothFS));
+        ASSERT_NO_FATAL_FAILURE(
+            verifyDualSourceBlendQuad(program, 0.2f, 0.4f, 0.6f, 1.0f, GLColor(89, 179, 140, 255)));
+
+        glDeleteProgram(program);
+    }
+}
+
+// Test ESSL 1.00 secondary-only fragment shader when GL_EXT_draw_buffers is also enabled
+// (exercising EmulateGLFragColorBroadcast rewriting to gl_SecondaryFragDataEXT).
+// https://crbug.com/585790240
+TEST_P(GLSLTest_InitFragmentOutputVariables, SecondaryFragColorOnlyWithDrawBuffersExtension)
+{
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_EXT_blend_func_extended"));
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_EXT_draw_buffers"));
+
+    constexpr char kSecondaryOnlyDrawBuffersFS[] =
+        R"(#extension GL_EXT_blend_func_extended : require
+#extension GL_EXT_draw_buffers : require
+precision mediump float;
+void main()
+{
+    gl_SecondaryFragColorEXT = vec4(0.0, 1.0, 0.0, 1.0);
+})";
+
+    ASSERT_NO_FATAL_FAILURE(RunInitialLinkMaskedDualSourceDraw("b", kSecondaryOnlyDrawBuffersFS));
+    {
+        ANGLE_GL_PROGRAM(quadProgram, essl1_shaders::vs::Simple(), kSecondaryOnlyDrawBuffersFS);
+        ASSERT_NO_FATAL_FAILURE(verifyZeroInitializedPrimaryDualSourceQuad(quadProgram));
+    }
+}
+
+// Test WebGL 1 compatibility: secondary-only fragment shader must still fail WebGL validation when
+// color channels are unmasked, and succeed safely without crashing when all color channels are
+// masked, on both initial link and relink. https://crbug.com/585790240
+TEST_P(WebGLGLSLTest, SecondaryFragColorOnlyFirstLinkAndRelink)
+{
+    ANGLE_SKIP_TEST_IF(!EnsureGLExtensionEnabled("GL_EXT_blend_func_extended"));
+
+    constexpr char kBothFS[] = R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void main()
+{
+    gl_FragColor = vec4(0.25, 0.5, 0.25, 1.0);
+    gl_SecondaryFragColorEXT = vec4(0.5, 0.5, 0.5, 1.0);
+})";
+
+    constexpr char kSecondaryOnlyFS[] = R"(#extension GL_EXT_blend_func_extended : require
+precision mediump float;
+void main()
+{
+    gl_SecondaryFragColorEXT = vec4(0.0, 1.0, 0.0, 1.0);
+})";
+
+    // 1. Initial link with secondary-only output.
+    {
+        const GLint maxAttribs = GetMaxVertexAttribs();
+        ASSERT_NO_FATAL_FAILURE(LinkAndDeleteProgramsWithLongAttribs(maxAttribs));
+        std::string vsSrc =
+            MakeLongAttribVertexShader("w", std::min(kDefaultTestAttribCount, maxAttribs));
+        ANGLE_GL_PROGRAM(program, vsSrc.c_str(), kSecondaryOnlyFS);
+
+        // Unmasked draw must still be rejected by WebGL validation (ANGLE reflection must not
+        // report gl_FragColor as statically written by the user shader).
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_SRC1_COLOR_EXT);
+        glUseProgram(program);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        glUseProgram(0);
+        glDisable(GL_BLEND);
+
+        // Masked draw reaches the native driver and must not crash.
+        ASSERT_NO_FATAL_FAILURE(DrawMaskedDualSourceTriangles(program));
+    }
+
+    // 2. Relink from primary+secondary -> secondary-only -> back to primary+secondary.
+    {
+        GLuint program = CompileProgram(essl1_shaders::vs::Simple(), kBothFS, [](GLuint p) {
+            glBindAttribLocation(p, 0, essl1_shaders::PositionAttrib());
+        });
+        ASSERT_NE(0u, program);
+        GLuint currentFS = GetProgramShader(program, GL_FRAGMENT_SHADER);
+        ASSERT_NE(0u, currentFS);
+
+        ASSERT_NO_FATAL_FAILURE(SwapFragmentShaderAndRelink(program, &currentFS, kSecondaryOnlyFS));
+
+        // Unmasked draw after relinking to secondary-only must still fail WebGL validation.
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_SRC1_COLOR_EXT);
+        drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f, 1.0f, true);
+        EXPECT_GL_ERROR(GL_INVALID_OPERATION);
+        glDisable(GL_BLEND);
+
+        // All-masked draw after relinking reaches the native driver and must not crash.
+        ASSERT_NO_FATAL_FAILURE(drawMaskedDualSourceQuad(program, essl1_shaders::PositionAttrib()));
+
+        // Relink back to dual outputs and verify normal dual-source blending.
+        ASSERT_NO_FATAL_FAILURE(SwapFragmentShaderAndRelink(program, &currentFS, kBothFS));
+        ASSERT_NO_FATAL_FAILURE(
+            verifyDualSourceBlendQuad(program, 0.2f, 0.4f, 0.6f, 1.0f, GLColor(89, 179, 140, 255)));
+
+        glDeleteProgram(program);
+    }
+}
+
+// Tests of the GLSL built-in functions and operators that WGSL lacks or defines differently. Each
+// test draws with fragment shaders that run statements, which set the bool ok, and checks that they
+// output green, which they do if ok is true. The statements read the uniforms one, ione and uone,
+// which are 1, so that the shader compiler can't fold the expressions that use them.
+class GLSLBuiltInTest : public ANGLETest<>
+{
+  protected:
+    GLSLBuiltInTest()
+    {
+        setWindowWidth(16);
+        setWindowHeight(16);
+        setConfigRedBits(8);
+        setConfigGreenBits(8);
+        setConfigBlueBits(8);
+        setConfigAlphaBits(8);
+    }
+
+    // Tests |statements| in an ESSL 1.00 shader, and also in an ESSL 3.00 shader on ES 3.0
+    // contexts. |declarations| are global declarations of the shaders.
+    void testStatements(const char *statements, const char *declarations = "")
+    {
+        testESSL1Statements(statements, declarations);
+        if (getClientMajorVersion() >= 3)
+        {
+            testESSL3Statements(statements, declarations);
+        }
+    }
+
+    void testESSL1Statements(const char *statements, const char *declarations = "")
+    {
+        std::stringstream fs;
+        fs << R"(precision highp float;
+uniform float one;
+uniform int ione;
+)" << kNearFunctions
+           << declarations << R"(
+void main()
+{
+    bool ok = true;
+)" << statements
+           << R"(
+    gl_FragColor = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+        testShaders(essl1_shaders::vs::Simple(), fs.str(), essl1_shaders::PositionAttrib(),
+                    statements);
+    }
+
+    void testESSL3Statements(const char *statements, const char *declarations = "")
+    {
+        testESSL3xStatements("300", statements, declarations);
+    }
+
+    void testESSL31Statements(const char *statements, const char *declarations = "")
+    {
+        testESSL3xStatements("310", statements, declarations);
+    }
+
+  private:
+    void testESSL3xStatements(const char *version, const char *statements, const char *declarations)
+    {
+        std::stringstream fs;
+        fs << "#version " << version << R"( es
+precision highp float;
+precision highp int;
+uniform float one;
+uniform int ione;
+uniform uint uone;
+out vec4 color;
+)" << kNearFunctions
+           << declarations << R"(
+void main()
+{
+    bool ok = true;
+)" << statements
+           << R"(
+    color = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+        const bool isESSL31 = strcmp(version, "310") == 0;
+        testShaders(isESSL31 ? essl31_shaders::vs::Simple() : essl3_shaders::vs::Simple(), fs.str(),
+                    isESSL31 ? essl31_shaders::PositionAttrib() : essl3_shaders::PositionAttrib(),
+                    statements);
+    }
+
+    // near() compares floats and vectors with an absolute tolerance.
+    static constexpr char kNearFunctions[] = R"(
+bool near(float a, float b) { return abs(a - b) <= 0.001; }
+bool near(vec2 a, vec2 b) { return all(lessThanEqual(abs(a - b), vec2(0.001))); }
+bool near(vec3 a, vec3 b) { return all(lessThanEqual(abs(a - b), vec3(0.001))); }
+bool near(vec4 a, vec4 b) { return all(lessThanEqual(abs(a - b), vec4(0.001))); }
+)";
+
+    void testShaders(const char *vs,
+                     const std::string &fs,
+                     const char *positionAttrib,
+                     const char *statements)
+    {
+        ANGLE_GL_PROGRAM(program, vs, fs.c_str());
+        glUseProgram(program);
+        glUniform1f(glGetUniformLocation(program, "one"), 1.0f);
+        glUniform1i(glGetUniformLocation(program, "ione"), 1);
+        if (getClientMajorVersion() >= 3)
+        {
+            glUniform1ui(glGetUniformLocation(program, "uone"), 1u);
+        }
+        drawQuad(program, positionAttrib, 0.5f);
+        EXPECT_GL_NO_ERROR();
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green) << statements;
+    }
+};
+
+class GLSLBuiltInTest_ES3 : public GLSLBuiltInTest
+{};
+
+// Test that mod(x, y) of floats is x - y * floor(x / y), whose sign is the sign of y, for all the
+// signs of x and y.
+TEST_P(GLSLBuiltInTest, ModFloat)
+{
+    testStatements(R"(
+    float x = 7.5 * one;
+    ok = ok && near(mod(x, 2.0), 1.5);
+    ok = ok && near(mod(-x, 2.0), 0.5);
+    ok = ok && near(mod(x, -2.0), -0.5);
+    ok = ok && near(mod(-x, -2.0), -1.5);
+    ok = ok && near(mod(x, 2.5 * one), 0.0);
+    ok = ok && near(mod(-2.0 * one, x), 5.5);)");
+}
+
+// Test mod(x, y) of vectors by a float, for all the signs of x and y.
+TEST_P(GLSLBuiltInTest, ModVectorByFloat)
+{
+    testStatements(R"(
+    float y = 2.0 * one;
+    ok = ok && near(mod(vec2(7.5, -7.5) * one, y), vec2(1.5, 0.5));
+    ok = ok && near(mod(vec2(7.5, -7.5) * one, -y), vec2(-0.5, -1.5));
+    ok = ok && near(mod(vec3(7.5, -7.5, -0.25) * one, y), vec3(1.5, 0.5, 1.75));
+    ok = ok && near(mod(vec3(7.5, -7.5, -0.25) * one, -y), vec3(-0.5, -1.5, -0.25));
+    ok = ok && near(mod(vec4(7.5, -7.5, -0.25, 4.0) * one, y), vec4(1.5, 0.5, 1.75, 0.0));
+    ok = ok && near(mod(vec4(7.5, -7.5, -0.25, 4.0) * one, -y), vec4(-0.5, -1.5, -0.25, 0.0));)");
+}
+
+// Test mod(x, y) of vectors by vectors, for all the signs of x and y.
+TEST_P(GLSLBuiltInTest, ModVectorByVector)
+{
+    testStatements(R"(
+    ok = ok && near(mod(vec2(7.5, -7.5) * one, vec2(2.0, -2.0)), vec2(1.5, -1.5));
+    ok = ok && near(mod(vec3(7.5, -7.5, 7.5) * one, vec3(-2.0, 2.0, 3.0)), vec3(-0.5, 0.5, 1.5));
+    ok = ok && near(mod(vec4(7.5, -7.5, 7.5, -7.5) * one, vec4(2.0, 2.0, -2.0, -2.0)),
+                    vec4(1.5, 0.5, -0.5, -1.5));)");
+}
+
+// Test that modf() returns the fractional part and sets the out argument to the whole part, both
+// of the sign of x, for floats and vectors.
+TEST_P(GLSLBuiltInTest_ES3, Modf)
+{
+    testESSL3Statements(R"(
+    float i;
+    ok = ok && near(modf(2.75 * one, i), 0.75) && i == 2.0;
+    ok = ok && near(modf(-2.75 * one, i), -0.75) && i == -2.0;
+    vec2 i2;
+    ok = ok && near(modf(vec2(1.5, -0.25) * one, i2), vec2(0.5, -0.25)) && i2 == vec2(1, 0);
+    vec3 i3;
+    ok = ok && near(modf(vec3(3.0, -3.5, 0.125) * one, i3), vec3(0, -0.5, 0.125)) &&
+         i3 == vec3(3, -3, 0);
+    vec4 i4;
+    ok = ok && near(modf(vec4(4.25, -4.25, 7.0, -0.5) * one, i4), vec4(0.25, -0.25, 0, -0.5)) &&
+         i4 == vec4(4, -4, 7, 0);)");
+}
+
+// Test modf() with out arguments that are globals, vector components, array elements and struct
+// fields, and in expressions.
+TEST_P(GLSLBuiltInTest_ES3, ModfOutArguments)
+{
+    testESSL3Statements(R"(
+    ok = ok && near(modf(2.75 * one, g), 0.75) && g == 2.0;
+    vec4 v = vec4(0);
+    ok = ok && near(modf(5.5 * one, v.y), 0.5) && v == vec4(0, 5, 0, 0);
+    ok = ok && near(modf(vec2(1.25, 2.5) * one, v.wx), vec2(0.25, 0.5)) && v == vec4(2, 5, 0, 1);
+    float a[3] = float[3](0.0, 0.0, 0.0);
+    int index = 2 * ione;
+    ok = ok && near(modf(-1.5 * one, a[index]), -0.5) && a[2] == -1.0 && a[0] == 0.0;
+    S s;
+    ok = ok && near(modf(vec3(1.5, 2.5, 3.5) * one, s.v), vec3(0.5)) && s.v == vec3(1, 2, 3);
+    float w;
+    float sum = modf(1.25 * one, w) + modf(2.5 * one, w) * 2.0;
+    ok = ok && near(sum, 1.25) && w == 2.0;
+    ok = ok && near(modf(modf(3.75 * one, w) * 4.0, g), 0.0) && w == 3.0 && g == 3.0;)",
+                        R"(
+float g;
+struct S
+{
+    vec3 v;
+};)");
+}
+
+// Test the out and inout arguments that are components of vectors, of locals and of globals.
+TEST_P(GLSLBuiltInTest, OutArgumentsThatAreVectorComponents)
+{
+    testStatements(R"(
+    vec4 v = vec4(1, 2, 3, 4) * one;
+    setToTwice(v.y, 5.0);
+    ok = ok && v == vec4(1, 10, 3, 4);
+    setToTwice(v[3], 1.5);
+    ok = ok && v == vec4(1, 10, 3, 3);
+    doubleIt(v.z);
+    ok = ok && v == vec4(1, 10, 6, 3);
+    doubleIt(v[0]);
+    ok = ok && v == vec4(2, 10, 6, 3);
+    setToTwice(g.x, 2.0);
+    doubleIt(g.x);
+    ok = ok && g == vec2(8, 0);
+    swap(v.xw, g);
+    ok = ok && v == vec4(8, 10, 6, 0) && g == vec2(2, 3);)",
+                   R"(
+vec2 g = vec2(0);
+void setToTwice(out float x, float y) { x = 2.0 * y; }
+void doubleIt(inout float x) { x *= 2.0; }
+void swap(inout vec2 a, inout vec2 b) { vec2 t = a; a = b; b = t; }
+)");
+}
+
+// Test the out and inout arguments that are components of vectors indexed dynamically, whose
+// indices are evaluated once.
+TEST_P(GLSLBuiltInTest_ES3, OutArgumentsThatAreDynamicallyIndexedVectorComponents)
+{
+    testESSL3Statements(R"(
+    vec4 v = vec4(1, 2, 3, 4) * one;
+    int i = ione;
+    setToTwice(v[i], 5.0);
+    ok = ok && v == vec4(1, 10, 3, 4);
+    doubleIt(v[i++]);
+    ok = ok && v == vec4(1, 20, 3, 4) && i == 2;
+    vec3 a[2] = vec3[2](vec3(1), vec3(2) * one);
+    doubleIt(a[ione][i--]);
+    ok = ok && a[1] == vec3(2, 2, 4) && a[0] == vec3(1) && i == 1;)",
+                        R"(
+void setToTwice(out float x, float y) { x = 2.0 * y; }
+void doubleIt(inout float x) { x *= 2.0; }
+)");
+}
+
+// Test the out and inout arguments that are components of swizzles of vectors selected with
+// constant indices, of vectors that are locals, globals, elements of arrays, columns of matrices
+// and members of structs.
+TEST_P(GLSLBuiltInTest, OutArgumentsThatAreConstantlyIndexedComponentsOfSwizzles)
+{
+    testStatements(R"(
+    vec4 v = vec4(1, 2, 3, 4) * one;
+    setToTwice(v.zyx[1], 5.0);
+    ok = ok && v == vec4(1, 10, 3, 4);
+    doubleIt(v.xw[1]);
+    ok = ok && v == vec4(1, 10, 3, 8);
+    doubleIt(v.wzyx.yx[0]);
+    ok = ok && v == vec4(1, 10, 6, 8);
+    swap(v.wzyx.xz, g);
+    ok = ok && v == vec4(1, 7, 6, 5) && g == vec2(8, 10);
+    setToTwice(g.yx[0], 1.5);
+    ok = ok && g == vec2(8, 3);
+    vec3 a[2];
+    a[0] = vec3(1) * one;
+    a[1] = vec3(2) * one;
+    setToTwice(a[1].zx[1], 1.5);
+    ok = ok && a[1] == vec3(3, 2, 2) && a[0] == vec3(1);
+    mat2 m = mat2(1, 2, 3, 4) * one;
+    doubleIt(m[1].yx[0]);
+    ok = ok && m == mat2(1, 2, 3, 8);
+    S s = S(one, vec3(1, 2, 3) * one);
+    setToTwice(s.v.zx[1], 2.0);
+    ok = ok && s.v == vec3(4, 2, 3) && s.f == 1.0;)",
+                   R"(
+vec2 g = vec2(5, 7);
+struct S { float f; vec3 v; };
+void setToTwice(out float x, float y) { x = 2.0 * y; }
+void doubleIt(inout float x) { x *= 2.0; }
+void swap(inout vec2 a, inout vec2 b) { vec2 t = a; a = b; b = t; }
+)");
+}
+
+// Test the out and inout arguments that are components of swizzles of vectors selected with
+// dynamic indices, whose indices are evaluated once, of vectors that are locals, elements of
+// arrays, columns of matrices and members of structs.
+TEST_P(GLSLBuiltInTest_ES3, OutArgumentsThatAreDynamicallyIndexedComponentsOfSwizzles)
+{
+    // TODO: The Metal backend generates MSL that fails to compile for the dynamic indices into
+    // swizzles, ANGLE_elem_ref(ANGLE_swizzle_ref(v, 0u, 1u), i).
+    ANGLE_SKIP_TEST_IF(IsMetal());
+    testESSL3Statements(R"(
+    vec4 v = vec4(1, 2, 3, 4) * one;
+    int i = ione;
+    setToTwice(v.xy[i], 5.0);
+    ok = ok && v == vec4(1, 10, 3, 4);
+    doubleIt(v.yx[i]);
+    ok = ok && v == vec4(2, 10, 3, 4);
+    doubleIt(v.wzyx.yx[i - 1]);
+    ok = ok && v == vec4(2, 10, 6, 4);
+    doubleIt(v.zw[uone]);
+    ok = ok && v == vec4(2, 10, 6, 8);
+    doubleIt(v.wzx[i++]);
+    ok = ok && v == vec4(2, 10, 12, 8) && i == 2;
+    setToTwice(v.yzw[i--], 0.5);
+    ok = ok && v == vec4(2, 10, 12, 1) && i == 1;
+    setToTwice(g.yx[i], 1.5);
+    ok = ok && g == vec2(3, 7);
+    vec3 a[2] = vec3[2](vec3(1), vec3(2) * one);
+    int j = 0;
+    setToTwice(a[ione].zx[i], 1.5);
+    ok = ok && a[1] == vec3(3, 2, 2) && a[0] == vec3(1);
+    doubleIt(a[j++].zyx[i + 1]);
+    ok = ok && a[0] == vec3(2, 1, 1) && a[1] == vec3(3, 2, 2) && j == 1;
+    mat3 m = mat3(1, 2, 3, 4, 5, 6, 7, 8, 9) * one;
+    doubleIt(m[ione].zy[i]);
+    ok = ok && m == mat3(1, 2, 3, 4, 10, 6, 7, 8, 9);
+    S s = S(one, vec3(1, 2, 3) * one);
+    setToTwice(s.v.zx[i], 2.0);
+    ok = ok && s.v == vec3(4, 2, 3) && s.f == 1.0;)",
+                        R"(
+vec2 g = vec2(5, 7);
+struct S { float f; vec3 v; };
+void setToTwice(out float x, float y) { x = 2.0 * y; }
+void doubleIt(inout float x) { x *= 2.0; }
+)");
+}
+
+// Test the texture functions of EXT_shader_texture_lod, which sample the level of detail that they
+// specify or that their derivatives select, of 2D textures and cube maps whose level 0 is red and
+// level 1 green.
+TEST_P(GLSLBuiltInTest, ShaderTextureLodEXT)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_shader_texture_lod"));
+
+    constexpr char kFS[] = R"(#extension GL_EXT_shader_texture_lod : require
+precision highp float;
+uniform sampler2D s;
+uniform samplerCube c;
+bool isRed(vec4 color) { return color == vec4(1.0, 0.0, 0.0, 1.0); }
+bool isGreen(vec4 color) { return color == vec4(0.0, 1.0, 0.0, 1.0); }
+void main()
+{
+    vec2 uv = vec2(0.375, 0.625);
+    vec3 direction = vec3(1.0, 0.25, -0.25);
+    bool ok = isRed(texture2DLodEXT(s, uv, 0.0)) && isGreen(texture2DLodEXT(s, uv, 1.0));
+    ok = ok && isGreen(texture2DProjLodEXT(s, vec3(uv * 2.0, 2.0), 1.0));
+    ok = ok && isGreen(texture2DProjLodEXT(s, vec4(uv * 4.0, 0.0, 4.0), 1.0));
+    ok = ok && isRed(textureCubeLodEXT(c, direction, 0.0));
+    ok = ok && isGreen(textureCubeLodEXT(c, direction, 1.0));
+    // The derivatives of 1/64 and 1/2 are a quarter and two texels of level 0 per pixel.
+    vec2 small = vec2(1.0 / 64.0, 0.0);
+    vec2 large = vec2(0.5, 0.0);
+    ok = ok && isRed(texture2DGradEXT(s, uv, small, small.yx));
+    ok = ok && isGreen(texture2DGradEXT(s, uv, large, large.yx));
+    ok = ok && isRed(texture2DProjGradEXT(s, vec3(uv * 2.0, 2.0), small, small.yx));
+    ok = ok && isGreen(texture2DProjGradEXT(s, vec4(uv * 2.0, 0.0, 2.0), large, large.yx));
+    ok = ok && isRed(textureCubeGradEXT(c, direction, small.yyx, small.yxy));
+    ok = ok && isGreen(textureCubeGradEXT(c, direction, large.yyx * 2.0, large.yxy * 2.0));
+    gl_FragColor = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+    ANGLE_GL_PROGRAM(program, essl1_shaders::vs::Simple(), kFS);
+    glUseProgram(program);
+
+    const std::vector<GLColor> red(16, GLColor::red);
+    const std::vector<GLColor> green(4, GLColor::green);
+
+    GLTexture texture;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, red.data());
+    glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, green.data());
+    glTexImage2D(GL_TEXTURE_2D, 2, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, green.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glUniform1i(glGetUniformLocation(program, "s"), 0);
+
+    GLTexture cubeMap;
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, cubeMap);
+    for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X; face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
+         ++face)
+    {
+        glTexImage2D(face, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, red.data());
+        glTexImage2D(face, 1, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, green.data());
+        glTexImage2D(face, 2, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, green.data());
+    }
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glUniform1i(glGetUniformLocation(program, "c"), 1);
+
+    drawQuad(program, essl1_shaders::PositionAttrib(), 0.5f);
+    EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that gl_FragDepthEXT of EXT_frag_depth is the depth of the fragment, which the depth test
+// compares instead of the depth of the primitive.
+TEST_P(GLSLBuiltInTest, FragDepthEXT)
+{
+    ANGLE_SKIP_TEST_IF(!IsGLExtensionEnabled("GL_EXT_frag_depth"));
+
+    constexpr char kFS[] = R"(#extension GL_EXT_frag_depth : require
+precision highp float;
+uniform float depth;
+void main()
+{
+    gl_FragDepthEXT = depth;
+    gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);
+})";
+    ANGLE_GL_PROGRAM(depthProgram, essl1_shaders::vs::Simple(), kFS);
+    ANGLE_GL_PROGRAM(greenProgram, essl1_shaders::vs::Simple(), essl1_shaders::fs::Green());
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, getWindowWidth(), getWindowHeight(), 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    GLRenderbuffer depthbuffer;
+    glBindRenderbuffer(GL_RENDERBUFFER, depthbuffer);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, getWindowWidth(),
+                          getWindowHeight());
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthbuffer);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    glClearDepthf(1.0f);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+
+    // The quad is at the depth 0.5, but its fragments are at the depth 0.75.
+    glUseProgram(depthProgram);
+    glUniform1f(glGetUniformLocation(depthProgram, "depth"), 0.75f);
+    drawQuad(depthProgram, essl1_shaders::PositionAttrib(), 0.0f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+
+    // The depth 0.8 fails the depth test against 0.75, and 0.7 passes it.
+    drawQuad(greenProgram, essl1_shaders::PositionAttrib(), 0.6f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::red);
+    drawQuad(greenProgram, essl1_shaders::PositionAttrib(), 0.4f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+
+    // A fragment depth of 0.9 fails the depth test against 0.7, whatever the depth of the quad.
+    glUseProgram(depthProgram);
+    glUniform1f(glGetUniformLocation(depthProgram, "depth"), 0.9f);
+    drawQuad(depthProgram, essl1_shaders::PositionAttrib(), -0.9f);
+    EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green);
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test that dFdx(), dFdy() and fwidth() are the derivatives in the window coordinates of GL, whose
+// origin is at the lower left corner, in the default framebuffer and in a framebuffer object, in
+// ESSL 1.00 shaders with OES_standard_derivatives, and in ESSL 3.00 shaders.
+TEST_P(GLSLBuiltInTest, Derivatives)
+{
+    ANGLE_SKIP_TEST_IF(getClientMajorVersion() < 3 &&
+                       !IsGLExtensionEnabled("GL_OES_standard_derivatives"));
+
+    // v increases by 1 per pixel to the right and by 2 per pixel to the top.
+    constexpr char kVS[] = R"(attribute vec4 a_position;
+varying vec2 v;
+void main()
+{
+    gl_Position = a_position;
+    v = (a_position.xy * 0.5 + 0.5) * vec2(16.0, 32.0);
+})";
+    constexpr char kFS[] = R"(#extension GL_OES_standard_derivatives : enable
+precision highp float;
+varying vec2 v;
+void main()
+{
+    bool ok = dFdx(gl_FragCoord.x) == 1.0 && dFdy(gl_FragCoord.y) == 1.0 &&
+              dFdx(gl_FragCoord.y) == 0.0 && dFdy(gl_FragCoord.x) == 0.0;
+    ok = ok && all(lessThan(abs(dFdx(v) - vec2(1.0, 0.0)), vec2(0.01)));
+    ok = ok && all(lessThan(abs(dFdy(v) - vec2(0.0, 2.0)), vec2(0.01)));
+    ok = ok && all(lessThan(abs(fwidth(v) - vec2(1.0, 2.0)), vec2(0.01)));
+    ok = ok && abs(fwidth(-v.y) - 2.0) < 0.01;
+    gl_FragColor = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+    constexpr char kESSL3VS[] = R"(#version 300 es
+in vec4 a_position;
+out vec2 v;
+void main()
+{
+    gl_Position = a_position;
+    v = (a_position.xy * 0.5 + 0.5) * vec2(16.0, 32.0);
+})";
+    constexpr char kESSL3FS[] = R"(#version 300 es
+precision highp float;
+in vec2 v;
+out vec4 color;
+void main()
+{
+    bool ok = dFdx(gl_FragCoord.x) == 1.0 && dFdy(gl_FragCoord.y) == 1.0 &&
+              dFdx(gl_FragCoord.y) == 0.0 && dFdy(gl_FragCoord.x) == 0.0;
+    ok = ok && all(lessThan(abs(dFdx(v) - vec2(1.0, 0.0)), vec2(0.01)));
+    ok = ok && all(lessThan(abs(dFdy(v) - vec2(0.0, 2.0)), vec2(0.01)));
+    ok = ok && all(lessThan(abs(fwidth(v) - vec2(1.0, 2.0)), vec2(0.01)));
+    ok = ok && abs(fwidth(-v.y) - 2.0) < 0.01;
+    color = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, getWindowWidth(), getWindowHeight(), 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    auto test = [&](const char *vs, const char *fs) {
+        SCOPED_TRACE(fs);
+        ANGLE_GL_PROGRAM(program, vs, fs);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        drawQuad(program, "a_position", 0.5f);
+        EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        drawQuad(program, "a_position", 0.5f);
+        EXPECT_PIXEL_RECT_EQ(0, 0, getWindowWidth(), getWindowHeight(), GLColor::green);
+        ASSERT_GL_NO_ERROR();
+    };
+    if (IsGLExtensionEnabled("GL_OES_standard_derivatives"))
+    {
+        test(kVS, kFS);
+    }
+    if (getClientMajorVersion() >= 3)
+    {
+        test(kESSL3VS, kESSL3FS);
+    }
+}
+
+// Test that gl_FragCoord holds the window coordinates of the center of the pixel, whose origin is
+// at the lower left corner, the depth of the fragment and 1/w of its clip coordinates (GLSL ES 1.00
+// and 3.00 section 7.2, OpenGL ES 3.0 section 3.9.2), in ESSL 1.00 and ESSL 3.00 shaders, in the
+// default framebuffer and in a framebuffer object of another size, with viewports that start at
+// the origin and elsewhere, and at several depths and w.
+TEST_P(GLSLBuiltInTest, FragCoord)
+{
+    // gl_Position is (x * w, y * w, z * w, w), so the depth of the fragment is z * 0.5 + 0.5 in
+    // the default depth range, and gl_FragCoord.w is 1 / w. Each pixel is
+    // (floor(gl_FragCoord.x), floor(gl_FragCoord.y), ok, 1), ok being 255 if gl_FragCoord.xy is
+    // the center of the pixel and the depth, 1/w and gl_FrontFacing are as expected.
+    constexpr char kESSL1VS[] = R"(attribute vec4 a_position;
+uniform float u_z;
+uniform float u_w;
+void main()
+{
+    gl_Position = vec4(a_position.xy, u_z, 1.0) * u_w;
+})";
+    constexpr char kESSL1FS[] = R"(precision highp float;
+uniform float u_z;
+uniform float u_w;
+void main()
+{
+    vec2 pixel = floor(gl_FragCoord.xy);
+    bool ok = gl_FragCoord.xy - pixel == vec2(0.5);
+    ok = ok && abs(gl_FragCoord.z - (u_z * 0.5 + 0.5)) < 0.001;
+    ok = ok && abs(gl_FragCoord.w - 1.0 / u_w) < 0.001;
+    ok = ok && gl_FrontFacing;
+    gl_FragColor = vec4(pixel / 255.0, ok ? 1.0 : 0.0, 1.0);
+})";
+    constexpr char kESSL3VS[] = R"(#version 300 es
+in vec4 a_position;
+uniform float u_z;
+uniform float u_w;
+void main()
+{
+    gl_Position = vec4(a_position.xy, u_z, 1.0) * u_w;
+})";
+    constexpr char kESSL3FS[] = R"(#version 300 es
+precision highp float;
+uniform float u_z;
+uniform float u_w;
+out vec4 color;
+void main()
+{
+    vec2 pixel = floor(gl_FragCoord.xy);
+    bool ok = gl_FragCoord.xy - pixel == vec2(0.5);
+    ok = ok && abs(gl_FragCoord.z - (u_z * 0.5 + 0.5)) < 0.001;
+    ok = ok && abs(gl_FragCoord.w - 1.0 / u_w) < 0.001;
+    ok = ok && gl_FrontFacing;
+    color = vec4(pixel / 255.0, ok ? 1.0 : 0.0, 1.0);
+})";
+
+    constexpr GLsizei kFramebufferWidth  = 20;
+    constexpr GLsizei kFramebufferHeight = 12;
+    GLTexture texture;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kFramebufferWidth, kFramebufferHeight, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, nullptr);
+    GLFramebuffer framebuffer;
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    ASSERT_GL_FRAMEBUFFER_COMPLETE(GL_FRAMEBUFFER);
+
+    auto test = [&](const char *vs, const char *fs) {
+        ANGLE_GL_PROGRAM(program, vs, fs);
+        glUseProgram(program);
+        for (bool useFramebufferObject : {false, true})
+        {
+            glBindFramebuffer(GL_FRAMEBUFFER, useFramebufferObject ? framebuffer : 0);
+            const GLsizei width  = useFramebufferObject ? kFramebufferWidth : getWindowWidth();
+            const GLsizei height = useFramebufferObject ? kFramebufferHeight : getWindowHeight();
+            const std::array<GLint, 4> viewports[] = {{0, 0, width, height},
+                                                      {3, 2, width - 7, height - 5}};
+            for (const std::array<GLint, 4> &viewport : viewports)
+            {
+                for (const std::array<GLfloat, 2> &zw :
+                     {std::array<GLfloat, 2>{-0.5f, 1.0f}, std::array<GLfloat, 2>{0.0f, 2.0f},
+                      std::array<GLfloat, 2>{0.5f, 4.0f}})
+                {
+                    SCOPED_TRACE(::testing::Message()
+                                 << fs << "\nframebuffer object: " << useFramebufferObject
+                                 << ", viewport: " << viewport[0] << ", " << viewport[1] << ", "
+                                 << viewport[2] << ", " << viewport[3] << ", z: " << zw[0]
+                                 << ", w: " << zw[1]);
+                    glViewport(0, 0, width, height);
+                    glClearColor(1.0f, 0.0f, 1.0f, 0.0f);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+                    glUniform1f(glGetUniformLocation(program, "u_z"), zw[0]);
+                    glUniform1f(glGetUniformLocation(program, "u_w"), zw[1]);
+                    drawQuad(program, "a_position", 0.0f);
+                    ASSERT_GL_NO_ERROR();
+
+                    std::vector<GLColor> expected(width * height, GLColor(255, 0, 255, 0));
+                    for (GLint y = viewport[1]; y < viewport[1] + viewport[3]; ++y)
+                    {
+                        for (GLint x = viewport[0]; x < viewport[0] + viewport[2]; ++x)
+                        {
+                            expected[y * width + x] =
+                                GLColor(static_cast<GLubyte>(x), static_cast<GLubyte>(y), 255, 255);
+                        }
+                    }
+                    std::vector<GLColor> actual(width * height);
+                    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, actual.data());
+                    ASSERT_GL_NO_ERROR();
+                    // Report the first pixel that differs.
+                    for (size_t i = 0; i < actual.size(); ++i)
+                    {
+                        if (actual[i] != expected[i])
+                        {
+                            ADD_FAILURE()
+                                << "Pixel (" << i % width << ", " << i / width << "): expected "
+                                << expected[i] << ", actual " << actual[i];
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, getWindowWidth(), getWindowHeight());
+    };
+    test(kESSL1VS, kESSL1FS);
+    if (getClientMajorVersion() >= 3)
+    {
+        test(kESSL3VS, kESSL3FS);
+    }
+}
+
+class GLSLBuiltInTest_ES31 : public GLSLBuiltInTest
+{};
+
+// Test bitfieldExtract() of ints and uints, scalars and vectors, including the sign extension of
+// ints, zero bits and extracting all 32 bits.
+TEST_P(GLSLBuiltInTest_ES31, BitfieldExtract)
+{
+    testESSL31Statements(R"(
+    int i = 0x7654321 * ione;
+    uint u = 0xf0000123u * uone;
+    int o = 4 * ione;
+    ok = ok && bitfieldExtract(i, o, 8) == 0x32 && bitfieldExtract(i, 0, 4) == 1;
+    ok = ok && bitfieldExtract(i, o, 4) == 2 && bitfieldExtract(-i, 0, 4) == -1;
+    ok = ok && bitfieldExtract(-1 * ione, 3, 5) == -1 && bitfieldExtract(i, 8, 0) == 0;
+    ok = ok && bitfieldExtract(i, 0, 32) == i && bitfieldExtract(u, 0, 32) == u;
+    ok = ok && bitfieldExtract(u, 28, 4) == 0xfu && bitfieldExtract(u, o, 8) == 0x12u;
+    ok = ok && bitfieldExtract(u, 0, 0) == 0u;
+    ok = ok && bitfieldExtract(ivec2(i, -i), o, 4) == ivec2(2, -3);
+    ok = ok && bitfieldExtract(ivec3(i, 0x80, 0xf0) * ione, o, 4) == ivec3(2, -8, -1);
+    ok = ok && bitfieldExtract(ivec4(i), 24, 4) == ivec4(7);
+    ok = ok && bitfieldExtract(uvec2(u, 0x80u), o, 4) == uvec2(2u, 8u);
+    ok = ok && bitfieldExtract(uvec3(u), 0, 12) == uvec3(0x123u);
+    ok = ok && bitfieldExtract(uvec4(u, 1u, 2u, 3u), 0, 1) == uvec4(1u, 1u, 0u, 1u);)");
+}
+
+// Test bitfieldInsert() of ints and uints, scalars and vectors, including zero bits and inserting
+// all 32 bits.
+TEST_P(GLSLBuiltInTest_ES31, BitfieldInsert)
+{
+    testESSL31Statements(R"(
+    int i = 0x7654321 * ione;
+    uint u = 0xf0000123u * uone;
+    int o = 4 * ione;
+    ok = ok && bitfieldInsert(i, 0xab, o, 8) == 0x7654ab1 && bitfieldInsert(i, -1, 0, 4) == 0x765432f;
+    ok = ok && bitfieldInsert(i, 0, o, 0) == i && bitfieldInsert(i, -2, 0, 32) == -2;
+    ok = ok && bitfieldInsert(u, 0xau, 28, 4) == 0xa0000123u && bitfieldInsert(u, 0u, o, 8) == 0xf0000003u;
+    ok = ok && bitfieldInsert(u, 7u, 0, 32) == 7u;
+    ok = ok && bitfieldInsert(ivec2(i, 0), ivec2(0xf), o, 4) == ivec2(0x76543f1, 0xf0);
+    ok = ok && bitfieldInsert(ivec3(0), ivec3(1, 2, 3) * ione, 30, 2) == ivec3(0x40000000, int(0x80000000u), int(0xc0000000u));
+    ok = ok && bitfieldInsert(ivec4(-1), ivec4(0), o, 8) == ivec4(int(0xfffff00fu));
+    ok = ok && bitfieldInsert(uvec2(u, 0u), uvec2(0u, 0xffu), 0, 8) == uvec2(0xf0000100u, 0xffu);
+    ok = ok && bitfieldInsert(uvec3(0u), uvec3(1u) * uone, 31, 1) == uvec3(0x80000000u);
+    ok = ok && bitfieldInsert(uvec4(u), uvec4(0u), 0, 32) == uvec4(0u);)");
+}
+
+// Test bitfieldReverse() and bitCount() of ints and uints, scalars and vectors.
+TEST_P(GLSLBuiltInTest_ES31, BitfieldReverseAndBitCount)
+{
+    testESSL31Statements(R"(
+    int i = 0x7654321 * ione;
+    uint u = 0xf0000123u * uone;
+    ok = ok && bitfieldReverse(1 * ione) == int(0x80000000u) && bitfieldReverse(-1 * ione) == -1;
+    ok = ok && bitfieldReverse(u) == 0xc480000fu && bitfieldReverse(0u * uone) == 0u;
+    ok = ok && bitfieldReverse(ivec2(i, 0)) == ivec2(int(0x84c2a6e0u), 0);
+    ok = ok && bitfieldReverse(uvec3(1u, 2u, 3u) * uone) == uvec3(0x80000000u, 0x40000000u, 0xc0000000u);
+    ok = ok && bitfieldReverse(ivec4(2) * ione) == ivec4(0x40000000);
+    ok = ok && bitCount(i) == 12 && bitCount(-1 * ione) == 32 && bitCount(0 * ione) == 0;
+    ok = ok && bitCount(u) == 8 && bitCount(0xffffffffu * uone) == 32;
+    ok = ok && bitCount(ivec2(i, -i)) == ivec2(12, 21) && bitCount(uvec2(u, 0u)) == ivec2(8, 0);
+    ok = ok && bitCount(ivec3(1, 3, 7) * ione) == ivec3(1, 2, 3) && bitCount(uvec3(u)) == ivec3(8);
+    ok = ok && bitCount(ivec4(0, 1, 3, -1) * ione) == ivec4(0, 1, 2, 32);
+    ok = ok && bitCount(uvec4(0u, 1u, 3u, 0xffffffffu) * uone) == ivec4(0, 1, 2, 32);)");
+}
+
+// Test findLSB() and findMSB() of ints and uints, scalars and vectors, including zero, which is -1,
+// and the negative ints, for which findMSB() is the most significant zero bit.
+TEST_P(GLSLBuiltInTest_ES31, FindLSBAndFindMSB)
+{
+    testESSL31Statements(R"(
+    int i = 0x7654320 * ione;
+    uint u = 0xf0000120u * uone;
+    ok = ok && findLSB(i) == 5 && findLSB(0 * ione) == -1 && findLSB(-1 * ione) == 0;
+    ok = ok && findLSB(u) == 5 && findLSB(0u * uone) == -1 && findLSB(0x80000000u * uone) == 31;
+    ok = ok && findMSB(i) == 26 && findMSB(0 * ione) == -1 && findMSB(-1 * ione) == -1;
+    ok = ok && findMSB(-2 * ione) == 0 && findMSB(int(0x80000000u) * ione) == 30;
+    ok = ok && findMSB(-i) == 26 && findMSB(1 * ione) == 0;
+    ok = ok && findMSB(u) == 31 && findMSB(0u * uone) == -1 && findMSB(1u * uone) == 0;
+    ok = ok && findLSB(ivec2(i, 0)) == ivec2(5, -1) && findLSB(uvec2(u, 0u)) == ivec2(5, -1);
+    ok = ok && findLSB(ivec3(1, 2, 4) * ione) == ivec3(0, 1, 2);
+    ok = ok && findLSB(uvec4(1u, 2u, 0u, 8u) * uone) == ivec4(0, 1, -1, 3);
+    ok = ok && findMSB(ivec2(i, -i)) == ivec2(26, 26) && findMSB(uvec2(u, 0u)) == ivec2(31, -1);
+    ok = ok && findMSB(ivec3(-1, -2, 3) * ione) == ivec3(-1, 0, 1);
+    ok = ok && findMSB(uvec4(1u, 2u, 0u, 0xffu) * uone) == ivec4(0, 1, -1, 7);)");
+}
+
+
+// Test the int constant -2147483648, the minimum of highp ints, which is the result of constant
+// expressions as it has no literal.
+TEST_P(GLSLBuiltInTest_ES3, MinimumIntConstant)
+{
+    testESSL3Statements(R"(
+    int m = int(0x80000000u);
+    ivec2 v = ivec2(-2147483647 - 1, 1);
+    ok = ok && m < -2147483647 * ione && m + 1 == -2147483647 * ione && v.x == m * ione;
+    ok = ok && uint(m) * uone == 0x80000000u && (m ^ ione) == -2147483647;)");
+}
+
+// Test expression statements that are not assignments or calls of the functions of the shader:
+// operators, constructors, calls of built-in functions, comparisons, variables, swizzles, indexing
+// and ternaries.
+TEST_P(GLSLBuiltInTest, ExpressionStatements)
+{
+    testStatements(R"(
+    float x = one;
+    vec4 v = vec4(x);
+    float a[2];
+    a[0] = x;
+    x + 1.0;
+    vec4(x);
+    vec3(v.xy, x);
+    S(x);
+    sin(x);
+    dot(v, v);
+    x == 1.0;
+    x;
+    v.zy;
+    a[0];
+    ione > 0 ? x : 2.0;
+    -x;
+    !(x > 0.0);
+    f(x) + 1.0;
+    ok = ok && x == 1.0 && v == vec4(1.0) && a[0] == 1.0 && g == 1.0;)",
+                   R"(
+struct S
+{
+    float f;
+};
+float g = 0.0;
+float f(float x)
+{
+    g += x;
+    return x;
+}
+)");
+}
+
+// Test expression statements of ESSL 3.00 types and in the init and the update expressions of for
+// loops.
+TEST_P(GLSLBuiltInTest_ES3, ExpressionStatements)
+{
+    testESSL3Statements(R"(
+    uint u = uone;
+    int i = 0;
+    float a[2] = float[2](one, 2.0);
+    u + 1u;
+    uvec2(u);
+    float[2](one, 2.0);
+    a;
+    a.length();
+    bitCountOf(u) + 1;
+    for (i + 1; i < 3; i++)
+    {
+        u + 2u;
+    }
+    for (int j = 0; j < 3; j + 1, j++)
+    {
+        u++;
+    }
+    ok = ok && i == 3 && u == 4u && a[1] == 2.0;)",
+                        R"(
+int bitCountOf(uint x)
+{
+    return int(x);
+}
+)");
+}
+
+// Test the built-ins of vectors whose other arguments are floats: min(), max() and clamp() with
+// float bounds, step() with a float edge and smoothstep() with float edges.
+TEST_P(GLSLBuiltInTest, VectorFunctionsWithFloatArguments)
+{
+    testStatements(R"(
+    float h = 0.5 * one;
+    vec2 v2 = vec2(-1.0, 2.0) * one;
+    vec3 v3 = vec3(-1.0, 0.25, 2.0) * one;
+    vec4 v4 = vec4(-1.0, 0.25, 0.75, 2.0) * one;
+    ok = ok && min(v2, h) == vec2(-1.0, 0.5) && max(v2, h) == vec2(0.5, 2.0);
+    ok = ok && min(v3, 0.5) == vec3(-1.0, 0.25, 0.5) && max(v3, h) == vec3(0.5, 0.5, 2.0);
+    ok = ok && min(v4, h) == vec4(-1.0, 0.25, 0.5, 0.5) && max(v4, 0.5) == vec4(0.5, 0.5, 0.75, 2.0);
+    ok = ok && clamp(v2, 0.0, h) == vec2(0.0, 0.5) && clamp(v3, h, 1.0) == vec3(0.5, 0.5, 1.0);
+    ok = ok && clamp(v4, 0.0, 1.0) == vec4(0.0, 0.25, 0.75, 1.0);
+    ok = ok && step(h, v2) == vec2(0.0, 1.0) && step(0.25, v3) == vec3(0.0, 1.0, 1.0);
+    ok = ok && step(h, v4) == vec4(0.0, 0.0, 1.0, 1.0);
+    ok = ok && near(smoothstep(0.0, 1.0, v2), vec2(0.0, 1.0));
+    ok = ok && near(smoothstep(0.0, h, v3), vec3(0.0, 0.5, 1.0));
+    ok = ok && near(smoothstep(0.0, 1.0, v4), vec4(0.0, 0.15625, 0.84375, 1.0));)");
+}
+
+// Test min(), max() and clamp() of ivecs and uvecs with int and uint bounds.
+TEST_P(GLSLBuiltInTest_ES3, IntegerVectorFunctionsWithScalarArguments)
+{
+    testESSL3Statements(R"(
+    int i = 2 * ione;
+    uint u = 2u * uone;
+    ivec2 i2 = ivec2(-1, 3) * ione;
+    ivec3 i3 = ivec3(-1, 2, 3) * ione;
+    ivec4 i4 = ivec4(-1, 1, 2, 3) * ione;
+    uvec2 u2 = uvec2(1u, 3u) * uone;
+    uvec3 u3 = uvec3(1u, 2u, 3u) * uone;
+    uvec4 u4 = uvec4(0u, 1u, 2u, 3u) * uone;
+    ok = ok && min(i2, i) == ivec2(-1, 2) && max(i3, i) == ivec3(2, 2, 3);
+    ok = ok && clamp(i4, 0, i) == ivec4(0, 1, 2, 2) && clamp(i2, -i, 1) == ivec2(-1, 1);
+    ok = ok && min(u2, u) == uvec2(1u, 2u) && max(u3, 2u) == uvec3(2u, 2u, 3u);
+    ok = ok && clamp(u4, 1u, u) == uvec4(1u, 1u, 2u, 2u) && clamp(u3, u, 2u) == uvec3(2u);)");
+}
+
+// Test that mix(x, y, a) with a bool or a bvec a selects the components of y where a is true and
+// those of x where it is false.
+TEST_P(GLSLBuiltInTest_ES3, MixWithBoolSelector)
+{
+    testESSL3Statements(R"(
+    bool t = ione == 1;
+    bool f = ione == 0;
+    ok = ok && mix(1.0 * one, 2.0, t) == 2.0 && mix(1.0 * one, 2.0, f) == 1.0;
+    ok = ok && mix(vec2(1, 2) * one, vec2(3, 4), bvec2(t, f)) == vec2(3, 2);
+    ok = ok && mix(vec3(1, 2, 3) * one, vec3(4, 5, 6), bvec3(f, t, f)) == vec3(1, 5, 3);
+    ok = ok && mix(vec4(1, 2, 3, 4) * one, vec4(5, 6, 7, 8), bvec4(t, f, f, t)) == vec4(5, 2, 3, 8);
+    ok = ok && mix(vec4(1, 2, 3, 4) * one, vec4(5, 6, 7, 8), bvec4(f)) == vec4(1, 2, 3, 4);)");
+}
+
+// Test that inverse() inverts mat2, mat3 and mat4.
+TEST_P(GLSLBuiltInTest_ES3, Inverse)
+{
+    testESSL3Statements(R"(
+    mat2 m2 = inverse(mat2(4, 2, 7, 6) * one);
+    ok = ok && near(m2[0], vec2(0.6, -0.2)) && near(m2[1], vec2(-0.7, 0.4));
+    mat3 a3 = mat3(2, 1, 0, 1, 3, 1, 0, 2, 4) * one;
+    mat3 m3 = inverse(a3);
+    ok = ok && near(m3[0], vec3(10, -4, 1) / 16.0) && near(m3[1], vec3(-4, 8, -2) / 16.0) &&
+         near(m3[2], vec3(2, -4, 5) / 16.0);
+    mat3 i3 = m3 * a3;
+    ok = ok && near(i3[0], vec3(1, 0, 0)) && near(i3[1], vec3(0, 1, 0)) &&
+         near(i3[2], vec3(0, 0, 1));
+    mat4 a4 = mat4(2, 1, 0, 2, 1, 3, 1, 0, 0, 2, 4, 1, 3, 0, 1, 5) * one;
+    mat4 i4 = inverse(a4) * a4;
+    ok = ok && near(i4[0], vec4(1, 0, 0, 0)) && near(i4[1], vec4(0, 1, 0, 0)) &&
+         near(i4[2], vec4(0, 0, 1, 0)) && near(i4[3], vec4(0, 0, 0, 1));
+    i4 = a4 * inverse(a4);
+    ok = ok && near(i4[0], vec4(1, 0, 0, 0)) && near(i4[1], vec4(0, 1, 0, 0)) &&
+         near(i4[2], vec4(0, 0, 1, 0)) && near(i4[3], vec4(0, 0, 0, 1));
+    ok = ok && near(inverse(mat4(2.0 * one))[3], vec4(0, 0, 0, 0.5));)");
+}
+
+// Test that outerProduct(c, r) is the matrix whose column i is c * r[i], for all the sizes of c and
+// r.
+TEST_P(GLSLBuiltInTest_ES3, OuterProduct)
+{
+    testESSL3Statements(R"(
+    ok = ok && outerProduct(vec2(1, 2) * one, vec2(5, 6)) ==
+               mat2x2(5, 10, 6, 12);
+    ok = ok && outerProduct(vec2(1, 2) * one, vec3(5, 6, 7)) ==
+               mat3x2(5, 10, 6, 12, 7, 14);
+    ok = ok && outerProduct(vec2(1, 2) * one, vec4(5, 6, 7, 8)) ==
+               mat4x2(5, 10, 6, 12, 7, 14, 8, 16);
+    ok = ok && outerProduct(vec3(1, 2, 3) * one, vec2(5, 6)) ==
+               mat2x3(5, 10, 15, 6, 12, 18);
+    ok = ok && outerProduct(vec3(1, 2, 3) * one, vec3(5, 6, 7)) ==
+               mat3x3(5, 10, 15, 6, 12, 18, 7, 14, 21);
+    ok = ok && outerProduct(vec3(1, 2, 3) * one, vec4(5, 6, 7, 8)) ==
+               mat4x3(5, 10, 15, 6, 12, 18, 7, 14, 21, 8, 16, 24);
+    ok = ok && outerProduct(vec4(1, 2, 3, 4) * one, vec2(5, 6)) ==
+               mat2x4(5, 10, 15, 20, 6, 12, 18, 24);
+    ok = ok && outerProduct(vec4(1, 2, 3, 4) * one, vec3(5, 6, 7)) ==
+               mat3x4(5, 10, 15, 20, 6, 12, 18, 24, 7, 14, 21, 28);
+    ok = ok && outerProduct(vec4(1, 2, 3, 4) * one, vec4(5, 6, 7, 8)) ==
+               mat4x4(5, 10, 15, 20, 6, 12, 18, 24, 7, 14, 21, 28, 8, 16, 24, 32);)");
+}
+
+// Test that matrixCompMult() multiplies the components of square matrices.
+TEST_P(GLSLBuiltInTest, MatrixCompMult)
+{
+    testStatements(R"(
+    mat2 a2 = mat2(1, 2, 3, 4) * one;
+    ok = ok && matrixCompMult(a2, a2) == mat2(1, 4, 9, 16);
+    mat3 a3 = mat3(1, 2, 3, 4, 5, 6, 7, 8, 9) * one;
+    ok = ok && matrixCompMult(a3, a3) == mat3(1, 4, 9, 16, 25, 36, 49, 64, 81);
+    mat4 a4 = mat4(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16) * one;
+    ok = ok && matrixCompMult(a4, a4) == mat4(1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144, 169,
+                                              196, 225, 256);)");
+}
+
+// Test that matrixCompMult() multiplies the components of non-square matrices.
+TEST_P(GLSLBuiltInTest_ES3, MatrixCompMultNonSquare)
+{
+    testESSL3Statements(R"(
+    mat2x3 a2_3 = mat2x3(1, 2, 3, 4, 5, 6) * one;
+    ok = ok && matrixCompMult(a2_3, a2_3) == mat2x3(1, 4, 9, 16, 25, 36);
+    mat3x2 a3_2 = mat3x2(1, 2, 3, 4, 5, 6) * one;
+    ok = ok && matrixCompMult(a3_2, a3_2) == mat3x2(1, 4, 9, 16, 25, 36);
+    mat2x4 a2_4 = mat2x4(1, 2, 3, 4, 5, 6, 7, 8) * one;
+    ok = ok && matrixCompMult(a2_4, a2_4) == mat2x4(1, 4, 9, 16, 25, 36, 49, 64);
+    mat4x2 a4_2 = mat4x2(1, 2, 3, 4, 5, 6, 7, 8) * one;
+    ok = ok && matrixCompMult(a4_2, a4_2) == mat4x2(1, 4, 9, 16, 25, 36, 49, 64);
+    mat3x4 a3_4 = mat3x4(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) * one;
+    ok = ok && matrixCompMult(a3_4, a3_4) == mat3x4(1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144);
+    mat4x3 a4_3 = mat4x3(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) * one;
+    ok = ok && matrixCompMult(a4_3, a4_3) == mat4x3(1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144);)");
+}
+
+
+// Test that == and != of vectors compare the whole vectors: the vectors differ if any of their
+// components do.
+TEST_P(GLSLBuiltInTest, VectorEquality)
+{
+    testStatements(R"(
+    vec2 f2 = vec2(1.0, 2.0) * one;
+    vec3 f3 = vec3(1.0, 2.0, 3.0) * one;
+    vec4 f4 = vec4(1.0, 2.0, 3.0, 4.0) * one;
+    ivec2 i2 = ivec2(1, 2) * ione;
+    ivec3 i3 = ivec3(1, 2, 3) * ione;
+    ivec4 i4 = ivec4(1, 2, 3, 4) * ione;
+    bvec2 b2 = bvec2(ione == 1, ione == 2);
+    bvec3 b3 = bvec3(ione == 1, ione == 2, ione == 1);
+    bvec4 b4 = bvec4(ione == 1, ione == 2, ione == 1, ione == 2);
+    ok = ok && f2 == vec2(1.0, 2.0) && f2 != vec2(1.0, 0.0) && !(f2 != vec2(1.0, 2.0));
+    ok = ok && f3 == vec3(1.0, 2.0, 3.0) && f3 != vec3(1.0, 2.0, 0.0) && !(f3 == vec3(0.0));
+    ok = ok && f4 == vec4(1.0, 2.0, 3.0, 4.0) && f4 != vec4(0.0, 2.0, 3.0, 4.0);
+    ok = ok && i2 == ivec2(1, 2) && i2 != ivec2(1, 0) && !(i2 != ivec2(1, 2));
+    ok = ok && i3 == ivec3(1, 2, 3) && i3 != ivec3(1, 2, 0) && !(i3 == ivec3(0));
+    ok = ok && i4 == ivec4(1, 2, 3, 4) && i4 != ivec4(0, 2, 3, 4);
+    ok = ok && b2 == bvec2(true, false) && b2 != bvec2(true, true) && !(b2 != bvec2(true, false));
+    ok = ok && b3 == bvec3(true, false, true) && b3 != bvec3(true, false, false);
+    ok = ok && b4 == bvec4(true, false, true, false) && b4 != bvec4(false, false, true, false);)");
+}
+
+
+// Test that == and != of uvecs compare the whole vectors.
+TEST_P(GLSLBuiltInTest_ES3, UnsignedVectorEquality)
+{
+    testESSL3Statements(R"(
+    uvec2 u2 = uvec2(1u, 2u) * uone;
+    uvec3 u3 = uvec3(1u, 2u, 3u) * uone;
+    uvec4 u4 = uvec4(1u, 2u, 3u, 4u) * uone;
+    ok = ok && u2 == uvec2(1u, 2u) && u2 != uvec2(1u, 0u) && !(u2 != uvec2(1u, 2u));
+    ok = ok && u3 == uvec3(1u, 2u, 3u) && u3 != uvec3(1u, 2u, 0u) && !(u3 == uvec3(0u));
+    ok = ok && u4 == uvec4(1u, 2u, 3u, 4u) && u4 != uvec4(0u, 2u, 3u, 4u);)");
+}
+
+// Test that == and != of arrays compare all of their elements, for arrays of all the types of
+// elements (GLSL ES 3.00 section 5.7).
+TEST_P(GLSLBuiltInTest_ES3, ArrayEquality)
+{
+    testESSL3Statements(R"(
+    float f[3] = float[3](1.0, 2.0, 3.0 * one);
+    vec2 f2[2] = vec2[2](vec2(1.0), vec2(2.0 * one));
+    vec3 f3[2] = vec3[2](vec3(1.0), vec3(2.0 * one));
+    vec4 f4[2] = vec4[2](vec4(1.0), vec4(2.0 * one));
+    int i[2] = int[2](1, 2 * ione);
+    ivec4 i4[2] = ivec4[2](ivec4(1), ivec4(2 * ione));
+    uint u[2] = uint[2](1u, 2u * uone);
+    uvec3 u3[2] = uvec3[2](uvec3(1u), uvec3(2u * uone));
+    bool b[2] = bool[2](true, ione == 2);
+    bvec2 b2[2] = bvec2[2](bvec2(true), bvec2(ione == 1, false));
+    mat2 m2[2] = mat2[2](mat2(1.0), mat2(2.0 * one));
+    mat3x2 m32[2] = mat3x2[2](mat3x2(1.0), mat3x2(2.0 * one));
+    ok = ok && f == float[3](1.0, 2.0, 3.0) && f != float[3](1.0, 2.0, 0.0);
+    ok = ok && !(f != float[3](1.0, 2.0, 3.0)) && !(f == float[3](0.0, 2.0, 3.0));
+    ok = ok && f2 == vec2[2](vec2(1.0), vec2(2.0)) && f2 != vec2[2](vec2(1.0), vec2(2.0, 0.0));
+    ok = ok && f3 == vec3[2](vec3(1.0), vec3(2.0)) && f3 != vec3[2](vec3(0.0), vec3(2.0));
+    ok = ok && f4 == vec4[2](vec4(1.0), vec4(2.0)) && f4 != vec4[2](vec4(1.0), vec4(0.0));
+    ok = ok && i == int[2](1, 2) && i != int[2](1, 0);
+    ok = ok && i4 == ivec4[2](ivec4(1), ivec4(2)) && i4 != ivec4[2](ivec4(1), ivec4(2, 2, 2, 0));
+    ok = ok && u == uint[2](1u, 2u) && u != uint[2](0u, 2u);
+    ok = ok && u3 == uvec3[2](uvec3(1u), uvec3(2u)) && u3 != uvec3[2](uvec3(1u), uvec3(0u));
+    ok = ok && b == bool[2](true, false) && b != bool[2](true, true);
+    ok = ok && b2 == bvec2[2](bvec2(true), bvec2(true, false));
+    ok = ok && b2 != bvec2[2](bvec2(true), bvec2(true, true));
+    ok = ok && m2 == mat2[2](mat2(1.0), mat2(2.0)) && m2 != mat2[2](mat2(1.0), mat2(0.0));
+    ok = ok && m32 == mat3x2[2](mat3x2(1.0), mat3x2(2.0));
+    ok = ok && m32 != mat3x2[2](mat3x2(1.0), mat3x2(2.0, 0.0, 0.0, 2.0, 0.0, 1.0));)");
+}
+
+// Test that == and != of arrays of structs and of structs that contain arrays compare all of the
+// elements and fields.
+TEST_P(GLSLBuiltInTest_ES3, StructAndArrayEquality)
+{
+    testESSL3Statements(R"(
+    S s = S(1.0 * one, int[2](1, 2), vec2[2](vec2(1.0), vec2(2.0)));
+    S t = s;
+    ok = ok && s == t && !(s != t);
+    t.i[1] = 0;
+    ok = ok && s != t && !(s == t);
+    t = s;
+    t.v[0].y = 0.0;
+    ok = ok && s != t;
+    S a[2] = S[2](s, s);
+    ok = ok && a == S[2](s, s) && !(a != S[2](s, s));
+    ok = ok && a != S[2](s, t) && !(a == S[2](t, s));
+    T n = T(a, 3u * uone);
+    ok = ok && n == T(S[2](s, s), 3u) && n != T(S[2](s, s), 0u) && n != T(S[2](t, s), 3u);)",
+                        R"(
+struct S
+{
+    float f;
+    int i[2];
+    vec2 v[2];
+};
+struct T
+{
+    S s[2];
+    uint u;
+};)");
+}
+// Test faceforward(), reflect() and refract() of floats, including the total internal reflection
+// of refract().
+TEST_P(GLSLBuiltInTest, GeometricFunctionsOfFloats)
+{
+    testStatements(R"(
+    ok = ok && near(faceforward(2.0 * one, 3.0, -1.0), 2.0);
+    ok = ok && near(faceforward(2.0 * one, 3.0, 1.0), -2.0);
+    ok = ok && near(faceforward(2.0 * one, -3.0 * one, 1.0), 2.0);
+    ok = ok && near(reflect(3.0 * one, 1.0), -3.0);
+    ok = ok && near(reflect(3.0 * one, 0.5 * one), 1.5);
+    ok = ok && near(refract(0.6 * one, 1.0, 0.5), -0.916515);
+    ok = ok && near(refract(0.6 * one, 1.0, 2.0 * one), 0.0);)");
+}
+
+// Test faceforward(), reflect() and refract() of vectors.
+TEST_P(GLSLBuiltInTest, GeometricFunctionsOfVectors)
+{
+    testStatements(R"(
+    ok = ok && near(faceforward(vec2(1.0, 2.0) * one, vec2(1.0, 0.0), vec2(-1.0, 0.0)),
+                    vec2(1.0, 2.0));
+    ok = ok && near(faceforward(vec3(1.0, 2.0, 3.0) * one, vec3(1.0, 0.0, 0.0), vec3(1.0)),
+                    vec3(-1.0, -2.0, -3.0));
+    ok = ok && near(reflect(vec2(1.0, -1.0) * one, vec2(0.0, 1.0)), vec2(1.0, 1.0));
+    ok = ok && near(reflect(vec3(1.0, -1.0, 0.0) * one, vec3(0.0, 1.0, 0.0)), vec3(1.0, 1.0, 0.0));
+    ok = ok && near(reflect(vec4(1.0, -1.0, 2.0, 0.0) * one, vec4(0.0, 1.0, 0.0, 0.0)),
+                    vec4(1.0, 1.0, 2.0, 0.0));
+    ok = ok && near(refract(vec2(0.0, -1.0) * one, vec2(0.0, 1.0), 0.5), vec2(0.0, -1.0));
+    ok = ok && near(refract(vec3(0.8, -0.6, 0.0) * one, vec3(0.0, 1.0, 0.0), 2.0), vec3(0.0));
+    ok = ok && near(refract(vec4(0.0, -1.0, 0.0, 0.0) * one, vec4(0.0, 1.0, 0.0, 0.0), 0.5),
+                    vec4(0.0, -1.0, 0.0, 0.0));)");
+}
+
+// Test the texture functions of the elements of arrays of samplers, indexed with constant
+// expressions, and with loop indices in ESSL 1.00, next to samplers that are not arrays, in ESSL
+// 1.00 and ESSL 3.00 shaders.
+TEST_P(GLSLBuiltInTest, SamplerArrays)
+{
+    constexpr char kESSL1FS[] = R"(precision highp float;
+uniform sampler2D a[3];
+uniform sampler2D b;
+uniform samplerCube c[2];
+bool near(vec4 x, vec4 y) { return all(lessThan(abs(x - y), vec4(0.01))); }
+vec4 color(float unit) { return vec4(unit * 0.125, 1.0 - unit * 0.125, 0.5, 1.0); }
+void main()
+{
+    const int kLast = 2;
+    vec3 direction = vec3(0.0, 0.0, 1.0);
+    bool ok = near(texture2D(a[0], vec2(0.5)), color(0.0));
+    ok = ok && near(texture2D(a[1], vec2(0.5)), color(1.0));
+    ok = ok && near(texture2D(a[kLast], vec2(0.5)), color(2.0));
+    ok = ok && near(texture2D(b, vec2(0.5)), color(3.0));
+    ok = ok && near(textureCube(c[0], direction), color(4.0));
+    ok = ok && near(textureCube(c[kLast - 1], direction), color(5.0));
+    // Loop indices are constant-index-expressions in ESSL 1.00.
+    for (int i = 0; i < 3; ++i)
+    {
+        ok = ok && near(texture2D(a[i], vec2(0.5)), color(float(i)));
+        ok = ok && near(texture2D(a[kLast - i], vec2(0.5)), color(float(kLast - i)));
+    }
+    for (int i = 1; i >= 0; --i)
+    {
+        ok = ok && near(textureCube(c[i], direction), color(float(i + 4)));
+    }
+    gl_FragColor = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+    constexpr char kESSL3FS[] = R"(#version 300 es
+precision highp float;
+uniform sampler2D a[3];
+uniform sampler2D b;
+uniform samplerCube c[2];
+out vec4 fragColor;
+bool near(vec4 x, vec4 y) { return all(lessThan(abs(x - y), vec4(0.01))); }
+vec4 color(float unit) { return vec4(unit * 0.125, 1.0 - unit * 0.125, 0.5, 1.0); }
+void main()
+{
+    const int kLast = 2;
+    vec3 direction = vec3(0.0, 0.0, 1.0);
+    bool ok = near(texture(a[0], vec2(0.5)), color(0.0));
+    ok = ok && near(texture(a[1u], vec2(0.5)), color(1.0));
+    ok = ok && near(texture(a[kLast], vec2(0.5)), color(2.0));
+    ok = ok && near(texture(b, vec2(0.5)), color(3.0));
+    ok = ok && near(texture(c[0], direction), color(4.0));
+    ok = ok && near(textureLod(c[kLast - 1], direction, 0.0), color(5.0));
+    fragColor = ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
+})";
+
+    // The texture of the unit k is 1x1 of color(k).
+    GLTexture textures[6];
+    for (GLuint unit = 0; unit < 6; ++unit)
+    {
+        const GLColor color(static_cast<GLubyte>(unit * 32), static_cast<GLubyte>(255 - unit * 32),
+                            128, 255);
+        const GLenum target = unit < 4 ? GL_TEXTURE_2D : GL_TEXTURE_CUBE_MAP;
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(target, textures[unit]);
+        if (target == GL_TEXTURE_2D)
+        {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &color);
+        }
+        else
+        {
+            for (GLenum face = GL_TEXTURE_CUBE_MAP_POSITIVE_X;
+                 face <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z; ++face)
+            {
+                glTexImage2D(face, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &color);
+            }
+        }
+        glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+
+    auto test = [&](const char *vs, const char *fs, const char *positionAttrib) {
+        ANGLE_GL_PROGRAM(program, vs, fs);
+        glUseProgram(program);
+        const GLint aUnits[3] = {0, 1, 2};
+        const GLint cUnits[2] = {4, 5};
+        glUniform1iv(glGetUniformLocation(program, "a"), 3, aUnits);
+        glUniform1i(glGetUniformLocation(program, "b"), 3);
+        glUniform1iv(glGetUniformLocation(program, "c"), 2, cUnits);
+        drawQuad(program, positionAttrib, 0.5f);
+        EXPECT_PIXEL_COLOR_EQ(0, 0, GLColor::green) << fs;
+    };
+    test(essl1_shaders::vs::Simple(), kESSL1FS, essl1_shaders::PositionAttrib());
+    if (getClientMajorVersion() >= 3)
+    {
+        test(essl3_shaders::vs::Simple(), kESSL3FS, essl3_shaders::PositionAttrib());
+    }
+    ASSERT_GL_NO_ERROR();
+}
+
+// Test the constructors of vectors whose arguments have other component types than the vector,
+// which converts each component to its component type (GLSL ES 1.00 and 3.00 section 5.4.1 and
+// 5.4.2): a number is true if it is not 0, and true and false are 1 and 0.
+TEST_P(GLSLBuiltInTest, VectorConstructorsWithMixedTypes)
+{
+    testStatements(R"(
+    bool t = one > 0.0;
+    bool f = one < 0.0;
+    float h = 2.5 * one;
+    int two = 2 * ione;
+    vec2 v2 = vec2(0.0, h);
+    ivec2 i2 = ivec2(-ione, two);
+    bvec2 b2 = bvec2(t, f);
+    // Vectors of float.
+    ok = ok && vec2(i2) == vec2(-1.0, 2.0) && vec2(b2) == vec2(1.0, 0.0);
+    ok = ok && vec2(ione) == vec2(1.0) && vec3(t) == vec3(1.0) && vec4(f) == vec4(0.0);
+    ok = ok && vec3(i2, one) == vec3(-1.0, 2.0, 1.0) && vec3(h, b2) == vec3(2.5, 1.0, 0.0);
+    ok = ok && vec4(i2, b2) == vec4(-1.0, 2.0, 1.0, 0.0);
+    ok = ok && vec4(ione, t, h, two) == vec4(1.0, 1.0, 2.5, 2.0);
+    ok = ok && vec4(b2, v2) == vec4(1.0, 0.0, 0.0, 2.5);
+    ok = ok && vec4(ivec3(i2, ione), f) == vec4(-1.0, 2.0, 1.0, 0.0);
+    // Vectors of int.
+    ok = ok && ivec2(v2) == ivec2(0, 2) && ivec2(b2) == ivec2(1, 0);
+    ok = ok && ivec2(h) == ivec2(2) && ivec3(t) == ivec3(1) && ivec4(-h) == ivec4(-2);
+    ok = ok && ivec3(v2, ione) == ivec3(0, 2, 1) && ivec3(t, v2) == ivec3(1, 0, 2);
+    ok = ok && ivec4(v2, b2) == ivec4(0, 2, 1, 0) && ivec4(h, f, two, -h) == ivec4(2, 0, 2, -2);
+    ok = ok && ivec4(i2, v2) == ivec4(-1, 2, 0, 2);
+    // Vectors of bool.
+    ok = ok && bvec2(v2) == bvec2(false, true) && bvec2(i2) == bvec2(true, true);
+    ok = ok && bvec2(h) == bvec2(true) && bvec3(ione - 1) == bvec3(false);
+    ok = ok && bvec3(v2, ione) == bvec3(false, true, true);
+    ok = ok && bvec4(i2 * 0, h, t) == bvec4(false, false, true, true);
+    ok = ok && bvec4(f, 0.0 * one, two, b2.x) == bvec4(false, false, true, true);
+    // The last argument can have more components than the vector needs.
+    ok = ok && vec2(ivec3(i2, two)) == vec2(-1.0, 2.0) && vec3(h, ivec4(two)) == vec3(2.5, 2.0, 2.0);
+    ok = ok && ivec3(i2, vec2(h)) == ivec3(-1, 2, 2) && bvec2(vec3(v2, h)) == bvec2(false, true);
+    ok = ok && vec3(bvec4(t)) == vec3(1.0) && ivec2(one, bvec3(f)) == ivec2(1, 0);)");
+}
+
+// Test the constructors of scalars from vectors and matrices, which take the first component, and
+// convert it to the type of the scalar.
+TEST_P(GLSLBuiltInTest, ScalarConstructorsFromVectors)
+{
+    testStatements(R"(
+    float h = 2.5 * one;
+    ok = ok && float(ivec2(2 * ione, 3)) == 2.0 && float(bvec3(one > 0.0)) == 1.0;
+    ok = ok && float(vec4(h)) == 2.5 && float(mat2(h)) == 2.5;
+    ok = ok && int(vec2(h, one)) == 2 && int(bvec2(one < 0.0, true)) == 0;
+    ok = ok && int(ivec3(-ione)) == -1 && int(mat3(-h)) == -2;
+    ok = ok && bool(vec2(0.0 * one, one)) == false && bool(ivec4(ione)) == true;
+    ok = ok && bool(bvec2(one > 0.0, false)) && bool(mat2(one));
+    ok = ok && float(ione) == 1.0 && int(h) == 2 && bool(h) && !bool(ione - 1);
+    ok = ok && float(one > 0.0) == 1.0 && int(one < 0.0) == 0;)");
+}
+
+// Test the constructors of matrices whose arguments are vectors and scalars of other component
+// types than float, which are converted to float, and whose columns don't start at the arguments.
+TEST_P(GLSLBuiltInTest, MatrixConstructorsWithMixedTypes)
+{
+    testStatements(R"(
+    bool t = one > 0.0;
+    ivec2 i2 = ivec2(ione, 2 * ione);
+    ivec3 i3 = ivec3(i2, 3);
+    bvec2 b2 = bvec2(t, !t);
+    ok = ok && mat2(ione) == mat2(1.0) && mat2(t) == mat2(1.0) && mat3(2 * ione) == mat3(2.0);
+    ok = ok && mat2(i2, b2) == mat2(1.0, 2.0, 1.0, 0.0);
+    ok = ok && mat2(ione, t, 3.0 * one, 4) == mat2(1.0, 1.0, 3.0, 4.0);
+    ok = ok && mat2(i3, b2.x) == mat2(1.0, 2.0, 3.0, 1.0);
+    ok = ok && mat2(one, i3) == mat2(1.0, 1.0, 2.0, 3.0);
+    ok = ok && mat3(i3, b2, i2, one, ivec2(4)) == mat3(1.0, 2.0, 3.0, 1.0, 0.0, 1.0, 2.0, 1.0, 4.0);
+    ok = ok && mat3(bvec3(t), vec3(0.5), i3) == mat3(1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 1.0, 2.0, 3.0);
+    ok = ok && mat2(ivec4(i2, i2)) == mat2(1.0, 2.0, 1.0, 2.0);
+    ok = ok && mat2(i2, ivec3(3, 4, 5)) == mat2(1.0, 2.0, 3.0, 4.0);
+    // Vectors from matrices.
+    ok = ok && ivec4(mat2(2.5 * one)) == ivec4(2, 0, 0, 2);
+    ok = ok && bvec4(mat2(one)) == bvec4(true, false, false, true);
+    ok = ok && ivec3(mat2(one)) == ivec3(1, 0, 0) && vec3(ione, mat2(one)) == vec3(1.0, 1.0, 0.0);)");
+}
+
+// Test the constructors of vectors, scalars and matrices, of which ESSL 3.00 has non-square ones,
+// whose arguments have other component types, with unsigned integers, which ESSL 3.00 adds. The
+// conversions between int and uint preserve the bits (GLSL ES 3.00 section 5.4.1).
+TEST_P(GLSLBuiltInTest_ES3, ConstructorsWithMixedTypes)
+{
+    testESSL3Statements(R"(
+    bool t = one > 0.0;
+    vec2 v2 = vec2(0.0, 2.5) * one;
+    ivec2 i2 = ivec2(-ione, 2);
+    uvec2 u2 = uvec2(uone, 2u * uone);
+    ok = ok && vec3(u2, ione) == vec3(1.0, 2.0, 1.0) && vec4(u2, t, i2.x) == vec4(1.0, 2.0, 1.0, -1.0);
+    ok = ok && vec2(uone) == vec2(1.0) && vec2(u2) == vec2(1.0, 2.0);
+    ok = ok && ivec3(u2, t) == ivec3(1, 2, 1) && ivec2(uvec2(0xFFFFFFFFu) * uone) == ivec2(-1);
+    ok = ok && ivec4(u2, v2) == ivec4(1, 2, 0, 2) && ivec2(uone) == ivec2(1);
+    ok = ok && uvec3(v2, t) == uvec3(0u, 2u, 1u) && uvec3(i2 * -1, ione) == uvec3(1u, 0xFFFFFFFEu, 1u);
+    ok = ok && uvec4(t, ione, one, u2.y) == uvec4(1u, 1u, 1u, 2u) && uvec2(i2) == uvec2(0xFFFFFFFFu, 2u);
+    ok = ok && uvec2(2.5 * one) == uvec2(2u) && uvec3(t) == uvec3(1u) && uvec4(ione) == uvec4(1u);
+    ok = ok && uvec2(bvec2(t, !t)) == uvec2(1u, 0u) && uvec2(ivec3(ione)) == uvec2(1u);
+    ok = ok && bvec3(u2 - uone, uone) == bvec3(false, true, true) && bvec2(uone - 1u) == bvec2(false);
+    ok = ok && uint(vec2(2.5 * one)) == 2u && uint(ivec2(-ione)) == 0xFFFFFFFFu;
+    ok = ok && int(uvec2(uone)) == 1 && float(uvec3(3u * uone)) == 3.0 && !bool(uvec2(0u) * uone);
+    ok = ok && uint(one > 0.0) == 1u && uint(mat2(2.5 * one)) == 2u;
+    ok = ok && uvec4(mat2(2.0 * one)) == uvec4(2u, 0u, 0u, 2u);
+    ok = ok && mat2x3(u2, i2, t, uone) == mat2x3(1.0, 2.0, -1.0, 2.0, 1.0, 1.0);
+    ok = ok && mat3x2(uvec3(uone), bvec3(t)) == mat3x2(1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+    ok = ok && mat2x4(uone) == mat2x4(1.0) && mat4x3(t) == mat4x3(1.0);
+    ok = ok && mat4x2(ivec4(i2, i2), uvec4(u2, u2)) == mat4x2(-1.0, 2.0, -1.0, 2.0, 1.0, 2.0, 1.0, 2.0);
+    ok = ok && mat3x2(i2, uvec3(u2, 3u), one) == mat3x2(-1.0, 2.0, 1.0, 2.0, 3.0, 1.0);)");
+}
+
+// Test constants that are infinities and NaNs, in expressions, in constants and in the initializers
+// of variables. ESSL 1.00 doesn't require infinities, so this only tests that the shaders compile
+// and run.
+TEST_P(GLSLBuiltInTest, NonFiniteConstants)
+{
+    testStatements(R"(
+    const float localInf = 1e40;
+    const vec2 localNaN = vec2(0.0 / 0.0, 1.0);
+    float x = 1.0 / 0.0 * one + localInf + localNaN.x + kInf + kNegInf + kNaN + kVec.x + gInf;
+    ok = ok || x == 0.0;)",
+                   R"(
+const float kInf = 1e40;
+const float kNegInf = -1.0 / 0.0;
+const float kNaN = 0.0 / 0.0;
+const vec2 kVec = vec2(1e40, 2.0);
+float gInf = -1e40;
+)");
+}
+
+// Test the values of the literals and the constant expressions that are infinities, which ESSL 3.00
+// requires (GLSL ES 3.00 sections 4.1.4 and 4.5.1), in expressions.
+TEST_P(GLSLBuiltInTest_ES3, InfinityInExpressions)
+{
+    testESSL3Statements(R"(
+    float x = -1.0 / 0.0;
+    ok = ok && x < -3.0e38 * one && 1e40 * one > 3.0e38 && -1e40 * one < -3.0e38;
+    ok = ok && vec2(1e40, 1.0).x * one > 3.0e38;)");
+}
+
+// Test the values of the constants that are infinities, global and local, of which some are indexed
+// dynamically.
+TEST_P(GLSLBuiltInTest_ES3, InfinityConstants)
+{
+    testESSL3Statements(R"(
+    const float localInf = 2e40;
+    const float localValues[2] = float[2](1.0, -1e40);
+    ok = ok && kInf > 3.0e38 * one && kNegInf < -3.0e38 * one && localInf > 3.0e38 * one;
+    ok = ok && localValues[ione] < -3.0e38 && localValues[ione - 1] == 1.0;
+    ok = ok && kValues[ione] > 3.0e38 && kValues[2 * ione] < -3.0e38 && kValues[0] == 1.0;
+    ok = ok && kVec.x > 3.0e38 * one && kVec.y == 2.0 * one;)",
+                        R"(
+const float kInf = 1e40;
+const float kNegInf = -1.0 / 0.0;
+const float kValues[3] = float[3](1.0, 1e40, -1e40);
+const vec2 kVec = vec2(1e40, 2.0);
+)");
+}
+
+// Test the values of the global variables that are initialized with infinities.
+TEST_P(GLSLBuiltInTest_ES3, InfinityGlobalInitializers)
+{
+    testESSL3Statements(R"(
+    ok = ok && gInf > 3.0e38 * one && gValues[ione] < -3.0e38 && gValues[0] == 1.0 * one;)",
+                        R"(
+float gInf = 1e40;
+float gValues[2] = float[2](1.0, -1e40);
+)");
+}
 }  // anonymous namespace
 
 ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND_ES31_AND_ES32(
@@ -29996,6 +36970,25 @@ ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND_ES31_AND_ES32(
 
 ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(GLSLTestNoValidation);
 
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_StructSamplerNames);
+ANGLE_INSTANTIATE_TEST(GLSLTest_StructSamplerNames,
+                       ES2_OPENGL(),
+                       ES3_OPENGL(),
+                       ES2_OPENGL().disable(Feature::UseIr),
+                       ES3_OPENGL().disable(Feature::UseIr),
+                       ES2_OPENGLES().disable(Feature::UseIr),
+                       ES3_OPENGLES().disable(Feature::UseIr),
+                       ES2_OPENGLES(),
+                       ES3_OPENGLES());
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_TexelFetchOffset);
+ANGLE_INSTANTIATE_TEST(
+    GLSLTest_TexelFetchOffset,
+    ES3_D3D11().enable(Feature::PreAddTexelFetchOffsets),
+    ES3_OPENGL().enable(Feature::PreAddTexelFetchOffsets),
+    ES3_D3D11().enable(Feature::PreAddTexelFetchOffsets).disable(Feature::UseIr),
+    ES3_OPENGL().enable(Feature::PreAddTexelFetchOffsets).disable(Feature::UseIr));
+
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_ES3);
 ANGLE_INSTANTIATE_TEST_ES3_AND(
     GLSLTest_ES3,
@@ -30022,6 +37015,14 @@ ANGLE_INSTANTIATE_TEST_ES3_AND(
     ES3_VULKAN().enable(Feature::EmulatedPrerotation180),
     ES3_VULKAN().enable(Feature::EmulatedPrerotation270));
 
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3(GLSLBuiltInTest);
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLBuiltInTest_ES3);
+ANGLE_INSTANTIATE_TEST_ES3(GLSLBuiltInTest_ES3);
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLBuiltInTest_ES31);
+ANGLE_INSTANTIATE_TEST_ES31_AND(GLSLBuiltInTest_ES31, ES31_WEBGPU());
+
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLMaxVaryingDerivativesTest_ES3);
 ANGLE_INSTANTIATE_TEST_ES3_AND(
     GLSLMaxVaryingDerivativesTest_ES3,
@@ -30040,11 +37041,30 @@ ANGLE_INSTANTIATE_TEST_ES3_AND(
     ES3_OPENGLES().enable(Feature::ScalarizeVecAndMatConstructorArgs),
     ES3_OPENGL().enable(Feature::RetainShaderDebugInfo),
     ES3_OPENGLES().enable(Feature::RetainShaderDebugInfo),
+    ES3_OPENGLES().enable(Feature::ForceHighpPrecision),
     ES3_D3D11().enable(Feature::RetainShaderDebugInfo),
     ES3_METAL().enable(Feature::RetainShaderDebugInfo),
     ES3_VULKAN().enable(Feature::AvoidOpSelectWithMismatchingRelaxedPrecision),
     ES3_VULKAN().enable(Feature::ForceInitShaderVariables),
     ES3_VULKAN().disable(Feature::SupportsSPIRV14));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_ForceHighpPrecision);
+ANGLE_INSTANTIATE_TEST(GLSLTest_ForceHighpPrecision,
+                       ES2_OPENGL().enable(Feature::ForceHighpPrecision),
+                       ES2_OPENGLES().enable(Feature::ForceHighpPrecision),
+                       ES3_OPENGL().enable(Feature::ForceHighpPrecision),
+                       ES3_OPENGLES().enable(Feature::ForceHighpPrecision),
+                       ES3_OPENGLES().enable(Feature::ForceHighpPrecision).disable(Feature::UseIr));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_ES3_ForceHighpPrecision);
+ANGLE_INSTANTIATE_TEST(GLSLTest_ES3_ForceHighpPrecision,
+                       ES3_OPENGL().enable(Feature::ForceHighpPrecision),
+                       ES3_OPENGLES().enable(Feature::ForceHighpPrecision),
+                       ES3_OPENGLES().enable(Feature::ForceHighpPrecision).disable(Feature::UseIr),
+                       ES3_OPENGLES()
+                           .enable(Feature::ForceHighpPrecision)
+                           .enable(Feature::EmitWhileAsForWithLatch)
+                           .disable(Feature::UseIr));
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTestLoops);
 ANGLE_INSTANTIATE_TEST_ES3_AND(GLSLTestLoops,
@@ -30052,6 +37072,18 @@ ANGLE_INSTANTIATE_TEST_ES3_AND(GLSLTestLoops,
                                ES3_OPENGLES().enable(Feature::RetainShaderDebugInfo),
                                ES3_D3D11().enable(Feature::RetainShaderDebugInfo),
                                ES3_METAL().enable(Feature::RetainShaderDebugInfo));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(EmitWhileAsForWithLatchTest);
+ANGLE_INSTANTIATE_TEST_ES3_AND(
+    EmitWhileAsForWithLatchTest,
+    ES3_OPENGL().enable(Feature::EmitWhileAsForWithLatch),
+    ES3_OPENGLES().enable(Feature::EmitWhileAsForWithLatch),
+    ES3_OPENGL().enable(Feature::EmitWhileAsForWithLatch).enable(Feature::RetainShaderDebugInfo),
+    ES3_OPENGLES().enable(Feature::EmitWhileAsForWithLatch).enable(Feature::RetainShaderDebugInfo),
+    ES3_OPENGL().enable(Feature::RetainShaderDebugInfo),
+    ES3_OPENGLES().enable(Feature::RetainShaderDebugInfo),
+    ES3_D3D11().enable(Feature::RetainShaderDebugInfo),
+    ES3_METAL().enable(Feature::RetainShaderDebugInfo));
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTestLoops_ES31);
 ANGLE_INSTANTIATE_TEST_ES31_AND(GLSLTestLoops_ES31,
@@ -30089,6 +37121,29 @@ ANGLE_INSTANTIATE_TEST_ES31_AND(
     ES31_VULKAN().enable(Feature::VaryingsRequireMatchingPrecisionInSpirv),
     ES31_VULKAN().disable(Feature::SupportsSPIRV14));
 
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_R32fImages);
+ANGLE_INSTANTIATE_TEST_ES31_AND(GLSLTest_R32fImages,
+                                ES31_VULKAN().enable(Feature::EmulateR32fImageAtomicExchange));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_DepthRange);
+ANGLE_INSTANTIATE_TEST_ES31(GLSLTest_DepthRange);
+
+ANGLE_INSTANTIATE_TEST_ES2_AND_ES3_AND(GLSLTest_InitFragmentOutputVariables,
+                                       ES2_OPENGL().enable(Feature::InitFragmentOutputVariables),
+                                       ES2_OPENGLES().enable(Feature::InitFragmentOutputVariables),
+                                       ES2_D3D11().enable(Feature::ForceInitShaderVariables),
+                                       ES2_OPENGL().enable(Feature::ForceInitShaderVariables),
+                                       ES2_OPENGLES().enable(Feature::ForceInitShaderVariables),
+                                       ES2_METAL().enable(Feature::ForceInitShaderVariables),
+                                       ES2_VULKAN().enable(Feature::ForceInitShaderVariables),
+                                       ES3_OPENGL().enable(Feature::InitFragmentOutputVariables),
+                                       ES3_OPENGLES().enable(Feature::InitFragmentOutputVariables),
+                                       ES3_D3D11().enable(Feature::ForceInitShaderVariables),
+                                       ES3_OPENGL().enable(Feature::ForceInitShaderVariables),
+                                       ES3_OPENGLES().enable(Feature::ForceInitShaderVariables),
+                                       ES3_METAL().enable(Feature::ForceInitShaderVariables),
+                                       ES3_VULKAN().enable(Feature::ForceInitShaderVariables));
+
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_ES3_InitShaderVariables);
 ANGLE_INSTANTIATE_TEST(
     GLSLTest_ES3_InitShaderVariables,
@@ -30116,6 +37171,7 @@ ANGLE_INSTANTIATE_TEST(GLSLTest_ES3_PackUnpackEmulation,
                        ES3_OPENGL().enable(Feature::EmitMaxGlsl400ForTesting),
                        ES3_OPENGLES(),
                        ES3_METAL(),
+                       ES3_WEBGPU(),
                        ES3_VULKAN(),
                        ES3_OPENGL().enable(Feature::RetainShaderDebugInfo),
                        ES3_OPENGLES().enable(Feature::RetainShaderDebugInfo),
@@ -30124,3 +37180,13 @@ ANGLE_INSTANTIATE_TEST(GLSLTest_ES3_PackUnpackEmulation,
 
 ANGLE_INSTANTIATE_TEST_ES2_AND(GLSLTestPassthrough,
                                ES2_OPENGLES().enable(Feature::ForcePassthroughShaders));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_LimitVertexAttributes);
+ANGLE_INSTANTIATE_TEST(GLSLTest_LimitVertexAttributes,
+                       ES2_OPENGL().enable(Feature::LimitVertexAttributesAtCompileTime),
+                       ES2_OPENGLES().enable(Feature::LimitVertexAttributesAtCompileTime));
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(GLSLTest_ES3_LimitVertexAttributes);
+ANGLE_INSTANTIATE_TEST(GLSLTest_ES3_LimitVertexAttributes,
+                       ES3_OPENGL().enable(Feature::LimitVertexAttributesAtCompileTime),
+                       ES3_OPENGLES().enable(Feature::LimitVertexAttributesAtCompileTime));

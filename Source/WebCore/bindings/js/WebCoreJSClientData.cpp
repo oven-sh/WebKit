@@ -37,7 +37,6 @@
 #include "JSDOMWindow.h"
 #include "JSDOMWindowProperties.h"
 #include "JSDedicatedWorkerGlobalScope.h"
-#include "JSGPUPipelineError.h"
 #include "JSIDBSerializationGlobalObject.h"
 #include "JSObservableArray.h"
 #include "JSPaintWorkletGlobalScope.h"
@@ -51,6 +50,7 @@
 #include <JavaScriptCore/CodeBlock.h>
 #include <JavaScriptCore/FastMallocAlignedMemoryAllocator.h>
 #include <JavaScriptCore/HeapInlines.h>
+#include <JavaScriptCore/IdentifierInlines.h>
 #include <JavaScriptCore/IsoHeapCellType.h>
 #include <JavaScriptCore/JSDestructibleObjectHeapCellType.h>
 #include <JavaScriptCore/MarkingConstraint.h>
@@ -69,6 +69,10 @@
 
 #if ENABLE(MEDIA_STREAM)
 #include "JSOverconstrainedError.h"
+#endif
+
+#if ENABLE(WEBGPU)
+#include "JSGPUPipelineError.h"
 #endif
 
 #if ENABLE(WEB_AUTHN)
@@ -111,7 +115,9 @@ JSHeapData::JSHeapData(Heap& heap)
 #if ENABLE(MEDIA_STREAM)
     , m_heapCellTypeForJSOverconstrainedError(JSC::IsoHeapCellType::Args<JSOverconstrainedError>())
 #endif
+#if ENABLE(WEBGPU)
     , m_heapCellTypeForJSGPUPipelineError(JSC::IsoHeapCellType::Args<JSGPUPipelineError>())
+#endif
     , m_heapCellTypeForJSWebTransportError(JSC::IsoHeapCellType::Args<JSWebTransportError>())
 #if ENABLE(WEB_AUTHN)
     , m_heapCellTypeForJSWebAuthnOperationException(JSC::IsoHeapCellType::Args<JSWebAuthnOperationException>())
@@ -148,9 +154,28 @@ void JSHeapData::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope collecti
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(JSVMClientData);
 
+// FIXME: Remove the __attribute__((nodebug)) when <rdar://68246686> is fixed.
+#if COMPILER(CLANG)
+__attribute__((nodebug))
+#endif
+WebCoreBuiltinNames::WebCoreBuiltinNames()
+{
+    m_privateNameSet.reserveInitialCapacity(1024);
+    auto& jscBuiltinNames = JSC::BuiltinNames::singleton();
+#define EXPORT_NAME(name) jscBuiltinNames.appendExternalName(m_privateNameSet, name##PublicName(), name##PrivateName());
+    WEBCORE_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(EXPORT_NAME)
+#undef EXPORT_NAME
+    JSBuiltinFunctions::exportNames(jscBuiltinNames, m_privateNameSet);
+}
+
+const WebCoreBuiltinNames& WebCoreBuiltinNames::singleton()
+{
+    static NeverDestroyed<WebCoreBuiltinNames> names;
+    return names;
+}
+
 JSVMClientData::JSVMClientData(VM& vm)
     : m_builtinFunctions(vm)
-    , m_builtinNames(vm)
     , m_heapData(makeUniqueRef<JSHeapData>(vm.heap))
     , CLIENT_ISO_SUBSPACE_INIT(m_domBuiltinConstructorSpace)
     , CLIENT_ISO_SUBSPACE_INIT(m_domConstructorSpace)
@@ -168,6 +193,7 @@ JSVMClientData::JSVMClientData(VM& vm)
     , m_clientSubspaces(makeUniqueRef<ExtendedDOMClientIsoSubspaces>())
     , m_jsHandleGlobalObjects(vm)
 {
+    vm.setExternalPrivateNameSet(WebCoreBuiltinNames::singleton().privateNameSet());
 }
 
 #undef CLIENT_ISO_SUBSPACE_INIT
@@ -260,7 +286,7 @@ String JSVMClientData::overrideSourceURL(const JSC::StackFrame& frame, const Str
     if (!document)
         return nullString();
 
-    return document->maskedURLForBindingsIfNeeded(URL(originalSourceURL)).string();
+    return document->maskedURLForBindingsIfNeeded(URL(originalSourceURL.impl())).string();
 }
 
 } // namespace WebCore

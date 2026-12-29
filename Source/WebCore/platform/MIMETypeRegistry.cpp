@@ -27,10 +27,11 @@
 #include "config.h"
 #include "MIMETypeRegistry.h"
 
+#include "CommonAtomStrings.h"
 #include "DeprecatedGlobalSettings.h"
 #include "HTTPParsers.h"
+#include "MIMEType.h"
 #include "MediaPlayer.h"
-#include "ThreadGlobalData.h"
 #include <ranges>
 #include <wtf/FileSystem.h>
 #include <wtf/FixedVector.h>
@@ -40,6 +41,7 @@
 #include <wtf/SortedArrayMap.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/URL.h>
 #include <wtf/Vector.h>
 #include <wtf/text/MakeString.h>
 
@@ -56,7 +58,6 @@
 #endif
 
 #if HAVE(AVASSETREADER)
-#include "ContentType.h"
 #include "ImageDecoderAVFObjC.h"
 #endif
 
@@ -69,8 +70,6 @@
 #endif
 
 namespace WebCore {
-
-WTF_MAKE_TZONE_ALLOCATED_IMPL(MIMETypeRegistryThreadGlobalData);
 
 static String normalizedImageMIMEType(const String&);
 
@@ -417,6 +416,17 @@ String MIMETypeRegistry::mediaMIMETypeForExtension(StringView extension)
     return mimeTypeForExtension(extension);
 }
 
+std::optional<MIMEType> MIMETypeRegistry::mediaMIMETypeForURL(const URL& url)
+{
+    RELEASE_ASSERT(isMainThread());
+
+    auto lastPathComponent = url.lastPathComponent();
+    size_t position = lastPathComponent.reverseFind('.');
+    if (position == notFound)
+        return std::nullopt;
+    return MIMEType::parse(mediaMIMETypeForExtension(lastPathComponent.substring(position + 1)));
+}
+
 String MIMETypeRegistry::mimeTypeForPath(StringView path)
 {
     if (auto extension = FileSystem::pathExtension(path); !extension.isEmpty()) {
@@ -466,46 +476,56 @@ bool MIMETypeRegistry::isSupportedImageVideoOrSVGMIMEType(const String& mimeType
     return false;
 }
 
-std::unique_ptr<MIMETypeRegistryThreadGlobalData> MIMETypeRegistry::createMIMETypeRegistryThreadGlobalData()
+static const HashSet<String, ASCIICaseInsensitiveHash>& supportedImageMIMETypesForEncoding()
 {
+    static NeverDestroyed types = [] {
 #if PLATFORM(COCOA)
-    RetainPtr<CFArrayRef> supportedTypes = adoptCF(CGImageDestinationCopyTypeIdentifiers());
-    HashSet<String, ASCIICaseInsensitiveHash> supportedImageMIMETypesForEncoding;
-    CFIndex count = CFArrayGetCount(supportedTypes.get());
-    for (CFIndex i = 0; i < count; i++) {
-        RetainPtr supportedType = checked_cf_cast<CFStringRef>(CFArrayGetValueAtIndex(supportedTypes.get(), i));
-        if (!isSupportedImageType(supportedType.get()))
-            continue;
-        String mimeType = MIMETypeForImageType(supportedType.get());
-        if (mimeType.isEmpty())
-            continue;
-        supportedImageMIMETypesForEncoding.add(WTF::move(mimeType));
-    }
+        RetainPtr<CFArrayRef> supportedTypes = adoptCF(CGImageDestinationCopyTypeIdentifiers());
+        HashSet<String, ASCIICaseInsensitiveHash> mimeTypes;
+        CFIndex count = CFArrayGetCount(supportedTypes.get());
+        for (CFIndex i = 0; i < count; i++) {
+            RetainPtr supportedType = checked_cf_cast<CFStringRef>(CFArrayGetValueAtIndex(supportedTypes.get(), i));
+            if (!isSupportedImageType(supportedType.get()))
+                continue;
+            String mimeType = MIMETypeForImageType(supportedType.get());
+            if (mimeType.isEmpty())
+                continue;
+            mimeTypes.add(WTF::move(mimeType));
+        }
 #else
-    HashSet<String, ASCIICaseInsensitiveHash> supportedImageMIMETypesForEncoding = std::initializer_list<String> {
+        HashSet<String, ASCIICaseInsensitiveHash> mimeTypes = std::initializer_list<String> {
 #if USE(CG)
-        // FIXME: Add Windows support for all the supported UTI's when a way to convert from MIMEType to UTI reliably is found.
-        // For now, only support PNG, JPEG and GIF. See <rdar://problem/6095286>.
-        "image/png"_s,
-        "image/jpeg"_s,
-        "image/gif"_s,
+            // FIXME: Add Windows support for all the supported UTI's when a way to convert from MIMEType to UTI reliably is found.
+            // For now, only support PNG, JPEG and GIF. See <rdar://problem/6095286>.
+            "image/png"_s,
+            "image/jpeg"_s,
+            "image/gif"_s,
 #elif USE(CAIRO)
-        "image/png"_s,
+            "image/png"_s,
 #elif USE(SKIA)
-        "image/png"_s,
-        "image/jpeg"_s,
-        "image/webp"_s,
+            "image/png"_s,
+            "image/jpeg"_s,
+            "image/webp"_s,
 #endif
-    };
+        };
 #endif
-    return makeUnique<MIMETypeRegistryThreadGlobalData>(WTF::move(supportedImageMIMETypesForEncoding));
+        return mimeTypes;
+    }();
+    return types;
 }
 
 bool MIMETypeRegistry::isSupportedImageMIMETypeForEncoding(const String& mimeType)
 {
     if (mimeType.isEmpty())
         return false;
-    return threadGlobalDataSingleton().mimeTypeRegistryThreadGlobalData().supportedImageMIMETypesForEncoding().contains(mimeType);
+    return supportedImageMIMETypesForEncoding().contains(mimeType);
+}
+
+String MIMETypeRegistry::imageMIMETypeForEncoding(const String& requestedMIMEType)
+{
+    if (!isSupportedImageMIMETypeForEncoding(requestedMIMEType))
+        return "image/png"_s;
+    return requestedMIMEType.convertToASCIILowercase();
 }
 
 bool MIMETypeRegistry::isSupportedJavaScriptMIMEType(StringView mimeType)
@@ -648,8 +668,7 @@ bool MIMETypeRegistry::canShowMIMEType(const String& mimeType)
 
 const String& defaultMIMEType()
 {
-    static NeverDestroyed<const String> defaultMIMEType(MAKE_STATIC_STRING_IMPL("application/octet-stream"));
-    return defaultMIMEType;
+    return applicationOctetStreamAtom().string();
 }
 
 constexpr SortedArraySet usdMIMETypeSet { WTF::toArray<ComparableLettersLiteral>({

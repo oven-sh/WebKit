@@ -79,7 +79,7 @@ IsolatedSitePersistence::~IsolatedSitePersistence()
 
 void IsolatedSitePersistence::reportSQLError(ASCIILiteral method, ASCIILiteral action)
 {
-    RELEASE_LOG_ERROR(SiteIsolation, "IsolatedSitePersistence::%" PUBLIC_LOG_STRING ": Failed to %" PUBLIC_LOG_STRING " (%d) - %" PUBLIC_LOG_STRING, method.characters(), action.characters(), protect(m_sqliteDB)->lastError(), protect(m_sqliteDB)->lastErrorMsg());
+    RELEASE_LOG_ERROR(SiteIsolation, "IsolatedSitePersistence::%" PUBLIC_LOG_STRING ": Failed to %" PUBLIC_LOG_STRING " (%d) - %" PUBLIC_LOG_STRING, method, action, protect(m_sqliteDB)->lastError(), protect(m_sqliteDB)->lastErrorMsg());
 }
 
 IsolatedSitePersistence::OpenResult IsolatedSitePersistence::reportSQLErrorAndClassify(ASCIILiteral method, ASCIILiteral action)
@@ -106,7 +106,7 @@ IsolatedSitePersistence::OpenResult IsolatedSitePersistence::openDatabase(const 
     assertIsCurrent(m_ownerQueue);
     ASSERT(!directoryPath.isEmpty());
 
-    FileSystem::makeAllDirectories(directoryPath);
+    FileSystem::makeAllDirectories(directoryPath.impl());
 
     auto path = isolatedSitesDatabasePath(directoryPath);
     auto result = openDatabaseAtPath(path);
