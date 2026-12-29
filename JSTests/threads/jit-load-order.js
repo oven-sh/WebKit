@@ -265,3 +265,27 @@ atEachNode("a store to an object whose prototype gets a setter before it loses t
     change(o) { Object.defineProperty(inherited, "x", { set(_) { } }); delete o.x; },
     check: (_, o) => !Object.hasOwn(o, "x"),
 });
+
+// A tail call that has become a jump enters a closure that has just been made, while the code takes its function or its scope for the only one.
+var makeSteps, steps, strangers;
+for (const closuresInScope of [1, 2]) {
+    atEachNode(`a recursive tail call with ${closuresInScope} closures in a scope`, {
+        prepare(place) {
+            makeSteps = new Function("name", `"use strict"; // ${place}
+                let calls = 0;
+                const all = [];
+                for (var i = 0; i < ${closuresInScope}; ++i)
+                    all.push((link, isLast) => { if (isLast) return ++calls && name; const next = link.called = link.next; return next(link, true); });
+                return all;`);
+            steps = makeSteps("first");
+            noInline(steps[0]);
+            strangers = closuresInScope === 1 ? [0, 1].map(i => () => i) : steps;
+            for (let i = 0; i < 4000; ++i)
+                steps[0]({ next: i & 2 ? steps[0] : strangers[i & 1], called: null }, false);
+        },
+        make: () => [{ next: steps[0], called: null }],
+        use(link) { return [steps[0](link, false), link.called]; },
+        change(link) { link.next = makeSteps("second")[0]; },
+        check: ([name, called]) => name === (called === steps[0] ? "first" : "second"),
+    });
+}

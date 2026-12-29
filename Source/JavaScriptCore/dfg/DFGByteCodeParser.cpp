@@ -2207,6 +2207,10 @@ bool ByteCodeParser::handleRecursiveTailCall(Node* callTargetNode, CallVariant c
                 return false;
         }
 
+        // The jump passes by the invalidation point at the entry, and the target may be a second closure that another thread has just made.
+        if (m_graph.usesThreads() && !stackEntry->m_inlineCallFrame)
+            m_graph.watchpoints().didFold();
+
         // We must add some check that the profiling information was correct and the target of this call is what we thought.
         emitFunctionCheckIfNeeded();
         // We flush everything, as if we were in the backedge of a loop (see treatment of op_jmp in parseBlock).
