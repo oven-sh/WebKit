@@ -104,9 +104,10 @@ public:
     bool isStillValid() const { return m_isStillValid; }
 
     // For threads, where no thread writes into code that another may run. Each invalidation point tests this.
-    bool tryRequestExit() { return !m_shouldExit.exchange(true, std::memory_order_release); }
-    bool shouldExit() const { return m_shouldExit.load(std::memory_order_relaxed); }
-    const void* addressOfShouldExit() const LIFETIME_BOUND { return &m_shouldExit; }
+    bool tryRequestExit() { return !flagOfExit().exchange(true, std::memory_order_release); }
+    bool shouldExit() const { return flagOfExit().load(std::memory_order_relaxed); }
+    // For the compiler, before anyone can request an exit.
+    MacroAssembler::Jump branchIfShouldExit(MacroAssembler&);
 
     CatchEntrypointData* catchOSREntryDataForBytecodeIndex(BytecodeIndex bytecodeIndex)
     {
@@ -163,10 +164,15 @@ public:
     unsigned requiredRegisterCountForExit { std::numeric_limits<unsigned>::max() };
 
 private:
+    std::atomic<bool>& flagOfExit() const;
+
     bool m_isUnlinked { false };
     bool m_isStillValid { true };
     bool m_hasVMTrapsBreakpointsInstalled { false };
-    std::atomic<bool> m_shouldExit { false };
+    // Only without one of the DenseFlags.
+    mutable std::atomic<bool> m_shouldExit { false };
+    bool m_hasTestOfFlag { false };
+    uint16_t m_indexOfDenseFlag { 0 };
 };
 
 CodeBlock* codeBlockForVMTrapPC(void* pc);

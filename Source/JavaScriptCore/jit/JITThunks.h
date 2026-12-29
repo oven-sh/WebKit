@@ -131,6 +131,7 @@ class NativeExecutable;
     macro(BeginSharedWrite, beginSharedWriteThunk) \
     macro(EndWrite, endWriteThunk) \
     macro(EndWriteWithBarrier, endWriteWithBarrierThunk) \
+    macro(LoadMegamorphicPropertyWithThreads, loadMegamorphicPropertyWithThreadsThunk) \
     macro(GetByValIndexedInt32LoadHandler, getByValIndexedInt32LoadHandler) \
     macro(GetByValIndexedDoubleLoadHandler, getByValIndexedDoubleLoadHandler) \
     macro(GetByValIndexedContiguousLoadHandler, getByValIndexedContiguousLoadHandler) \

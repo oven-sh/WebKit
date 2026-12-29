@@ -679,8 +679,10 @@ bool GetByStatus::makesCalls() const
     case ProxyObject:
     case MakesCalls:
     case ObservedSlowPathAndMakesCalls:
-    case Megamorphic:
         return true;
+    // With threads, a site that has called a getter does not get this state.
+    case Megamorphic:
+        return !threadsEnabled();
     }
     RELEASE_ASSERT_NOT_REACHED();
 
