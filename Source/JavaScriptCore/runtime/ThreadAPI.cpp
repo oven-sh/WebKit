@@ -1095,7 +1095,8 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
     }
 
     const bool locks = stores ? !entry->plainStores || !entry->plainStores->isStillValid() : !isInlineOffset(entry->offset);
-    CellLocker locker { locks ? object : nullptr };
+    CellLocker locker { locks && stores ? object : nullptr };
+    SharedCellLocker sharedLocker { locks && !stores ? object : nullptr };
     if (object->structureID() != structureID)
         return { };
     WTF::loadLoadFence();
