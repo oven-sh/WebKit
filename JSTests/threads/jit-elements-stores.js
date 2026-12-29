@@ -101,6 +101,15 @@ atEachNodeOf("a miss behind a change of the prototype", () => {
     return [get.bind(null, array, 2), () => (realm.Array.prototype[2] = "x", array.pop()), "x"];
 });
 
+for (const [body, value] of [["return a.includes(v);", 2], ["return a.includes(v);", "v"], ["return Object.hasOwn(a.slice(), 1);", 2]]) {
+    atEachNodeOf(`${body} behind a change of the prototype`, () => {
+        const realm = createGlobalObject();
+        const array = realm.JSON.parse(JSON.stringify([1, value, 1]));
+        const func = compileIn(realm, "a, v", body, func => func(array, value));
+        return [func.bind(null, array, value), () => (realm.Array.prototype[1] = value, delete array[1]), true];
+    });
+}
+
 class List extends Array { }
 atEachNode("a loop over an instance of a subclass", {
     make: () => [List.of("a", "a", "a"), { end: 3 }, "b"],
