@@ -219,11 +219,15 @@ JSValue JSModuleRecord::readFunctionDeclarationSlot(VM& vm, JSModuleEnvironment*
     if (threadsEnabled()) [[unlikely]] {
         // Another thread can assign to the binding at any time.
         auto* slot = std::bit_cast<EncodedJSValue*>(&environment->variableAt(offset));
-        if (JSValue assigned = JSValue::decode(WTF::atomicCompareExchangeStrong(slot, JSValue::encode(JSValue()), JSValue::encode(function))))
-            value = assigned;
-        vm.writeBarrier(environment, function);
+        auto store = [&] {
+            if (JSValue assigned = JSValue::decode(WTF::atomicCompareExchangeStrong(slot, JSValue::encode(JSValue()), JSValue::encode(function))))
+                value = assigned;
+            vm.writeBarrier(environment, function);
+        };
         if (watchpointSet)
-            VariableWriteFireDetail::touch(vm, watchpointSet, environment, unlinkedExecutable->name());
+            watchpointSet->storeAndTouch(vm, VariableWriteFireDetail(environment, unlinkedExecutable->name()), store);
+        else
+            store();
     } else
         symbolTablePutTouchWatchpointSet(vm, environment, unlinkedExecutable->name(), function, &environment->variableAt(offset), watchpointSet);
 

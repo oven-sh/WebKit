@@ -47,6 +47,7 @@
 #include <wtf/CompactPointerTuple.h>
 #include <wtf/CompactPtr.h>
 #include <wtf/CompactRefPtr.h>
+#include <wtf/CompilationThread.h>
 
 namespace WTF {
 
@@ -887,7 +888,8 @@ public:
     // With threads a transition takes EngineLock::Watchpoints only once this has been called. So it comes before the test of the set.
     void prepareToWatchTransitions() const
     {
-        if (threadsEnabled() && transitionWatchpointSetIsStillValid()) [[unlikely]]
+        // For a compiler thread this is done when its watchpoints are added.
+        if (threadsEnabled() && transitionWatchpointSetIsStillValid() && !isCompilationThread()) [[unlikely]]
             m_transitionWatchpointSet.inflate();
     }
 
@@ -900,6 +902,13 @@ public:
     inline void addTransitionWatchpoint(Watchpoint* watchpoint) const; // Defined in StructureInlinesLight.h
     
     NODELETE void didTransitionFromThisStructureWithoutFiringWatchpoint() const;
+    // For another thread that uses the new transition before the one that made it has told all who depend on the old structure.
+    ALWAYS_INLINE void waitUntilTransitionHasFired() const
+    {
+        if (m_transitionWatchpointSet.state() == IsBeingFired) [[unlikely]] {
+            EngineLocker locker { EngineLock::Watchpoints };
+        }
+    }
     void fireStructureTransitionWatchpoint(DeferredStructureTransitionWatchpointFire*) const;
 
     InlineWatchpointSet& transitionWatchpointSet() const LIFETIME_BOUND
@@ -913,6 +922,7 @@ public:
     WatchpointSet* propertyReplacementWatchpointSet(PropertyOffset);
     WatchpointSet* firePropertyReplacementWatchpointSet(VM&, PropertyOffset, const char* reason);
 
+    // Comes before the store, so that no thread sees the new value while optimized code still has the old one.
     void didReplaceProperty(PropertyOffset offset)
     {
         if (!isWatchingReplacement()) [[likely]]

@@ -226,7 +226,7 @@ public:
     
     bool isWatchable() const
     {
-        return (bits() & KindBitsMask) == ScopeKindBits && usesJITForJavaScript();
+        return (bits() & KindBitsMask) == ScopeKindBits && mayCompileJavaScript();
     }
     
     // Asserts if the offset is anything but a scope offset. This structures the assertions

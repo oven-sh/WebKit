@@ -2084,6 +2084,9 @@ void VM::dumpRegExpTrace()
 
 WatchpointSet* VM::ensureWatchpointSetForImpureProperty(UniquedStringImpl* propertyName)
 {
+    if (threadsEnabled() && this != &rootVM())
+        return rootVM().ensureWatchpointSetForImpureProperty(propertyName);
+    EngineLocker locker { EngineLock::Watchpoints };
     auto result = m_impurePropertyWatchpointSets.add(propertyName, nullptr);
     if (result.isNewEntry)
         result.iterator->value = WatchpointSet::create(IsWatched);
@@ -2100,6 +2103,17 @@ WatchpointSet& VM::ensureDetachingWatchpointSet(JSArrayBufferView* view)
 
 void VM::didDetach(JSArrayBufferView* view)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        // Each thread's code watches a set of its own. No thread compiles code now.
+        RELEASE_ASSERT(!group()->hasThreads() || group()->currentThreadHasStoppedOthers());
+        for (VM* vm : group()->vms()) {
+            if (!vm->m_detachingWatchpointSets)
+                continue;
+            if (RefPtr<WatchpointSet> watchpointSet = vm->m_detachingWatchpointSets->take(view))
+                watchpointSet->fireAll(*this, "Array buffer was detached");
+        }
+        return;
+    }
     if (!m_detachingWatchpointSets) [[likely]]
         return;
     if (RefPtr<WatchpointSet> watchpointSet = m_detachingWatchpointSets->take(view))
@@ -2108,6 +2122,13 @@ void VM::didDetach(JSArrayBufferView* view)
 
 void VM::addImpureProperty(UniquedStringImpl* propertyName)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        // It stays in the table: another thread can have the pointer and not yet have added its watchpoint.
+        EngineLocker locker { EngineLock::Watchpoints };
+        if (RefPtr<WatchpointSet> watchpointSet = rootVM().m_impurePropertyWatchpointSets.get(propertyName))
+            watchpointSet->fireAll(*this, "Impure property added");
+        return;
+    }
     if (RefPtr<WatchpointSet> watchpointSet = m_impurePropertyWatchpointSets.take(propertyName))
         watchpointSet->fireAll(*this, "Impure property added");
 }

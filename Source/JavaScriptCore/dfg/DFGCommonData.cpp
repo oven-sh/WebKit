@@ -169,6 +169,7 @@ void CommonData::finalizeCatchEntrypoints(Vector<CatchEntrypointData>&& catchEnt
 
 void CommonData::clearWatchpoints()
 {
+    EngineLocker locker { EngineLock::Watchpoints };
     m_watchpoints = FixedVector<CodeBlockJettisoningWatchpoint>();
     m_adaptiveStructureWatchpoints = FixedVector<AdaptiveStructureWatchpoint>();
     m_adaptiveInferredPropertyValueWatchpoints = FixedVector<AdaptiveInferredPropertyValueWatchpoint>();

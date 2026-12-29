@@ -4907,8 +4907,8 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
                     PropertyOffset offset = object->getDirectOffset(vm, prop, attributes);
                     // The reviver was handed this holder and may have made its properties immutable, or laid it above other objects: only the checked path may write then.
                     if (offset != invalidOffset && attributes == static_cast<unsigned>(PropertyAttribute::None) && !object->structure()->mayHaveImmutableProperties() && !(object->structure()->mayBePrototype() && vm.hasCompiledCode())) [[likely]] {
-                        object->putDirectOffset(vm, offset, filteredValue);
                         object->structure()->didReplaceProperty(offset);
+                        object->putDirectOffset(vm, offset, filteredValue);
                     } else {
                         bool shouldThrow = false;
                         object->createDataProperty(m_globalObject, prop, filteredValue, shouldThrow);

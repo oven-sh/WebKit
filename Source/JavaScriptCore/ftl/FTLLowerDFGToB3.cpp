@@ -45,6 +45,7 @@
 #include "CPUInlines.h"
 #include "CallFrameShuffler.h"
 #include "ClonedArguments.h"
+#include "CodeInvalidation.h"
 #include "DFGAbstractInterpreterInlines.h"
 #include "DFGCFAPhase.h"
 #include "DFGCapabilities.h"
@@ -17152,6 +17153,17 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->setGenerator(
             [=] (CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
                 JIT_COMMENT(jit, "InvalidationPoint");
+                if (threadsEnabled()) {
+                    AllowMacroScratchRegisterUsage allowScratch(jit);
+                    if (!CodeInvalidation::fencesOtherThreads())
+                        jit.loadFence();
+                    auto shouldExit = jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::AbsoluteAddress(state->jitCode->common.addressOfShouldExit()));
+                    params.addLatePath([=](CCallHelpers& jit) {
+                        shouldExit.link(&jit);
+                        descriptor->emitOSRExit(*state, UncountableInvalidation, origin, jit, params, nodeIndex, 0);
+                    });
+                    return;
+                }
                 // The MacroAssembler knows more about this than B3 does. The watchpointLabel() method
                 // will ensure that this is followed by a nop shadow but only when this is actually
                 // necessary.
@@ -29497,7 +29509,18 @@ IGNORE_CLANG_WARNINGS_END
 
     void nukeStructureAndSetButterfly(LValue butterfly, LValue object)
     {
-        if (isX86() || threadsEnabled()) {
+        if (threadsEnabled()) {
+            // See JSObject::nukeStructureAndSetButterfly(). An object that is not locked is one that no other thread can reach.
+            LValue isLocked = m_out.testNonZero32(m_out.load8ZeroExt32(object, m_heaps.JSCell_indexingTypeAndMisc), m_out.constInt32(IndexingTypeLockIsHeld));
+            LValue nukedBit = m_out.select(isLocked, m_out.int32Zero, m_out.constInt32(StructureID::nukedStructureIDBit));
+            m_out.store32(m_out.bitOr(m_out.load32(object, m_heaps.JSCell_structureID), nukedBit), object, m_heaps.JSCell_structureID);
+            m_out.fence(&m_heaps.root, nullptr);
+            m_out.storePtr(butterfly, object, m_heaps.JSObject_butterfly);
+            m_out.fence(&m_heaps.root, nullptr);
+            return;
+        }
+
+        if (isX86()) {
             m_out.store32(
                 m_out.bitOr(
                     m_out.load32(object, m_heaps.JSCell_structureID),

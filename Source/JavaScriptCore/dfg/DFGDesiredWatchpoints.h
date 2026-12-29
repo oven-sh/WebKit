@@ -119,6 +119,11 @@ struct SetPointerAdaptor {
     static bool add(CodeBlock* codeBlock, T set, WatchpointCollector& collector)
     {
         return collector.addWatchpoint([&](CodeBlockJettisoningWatchpoint& watchpoint) {
+            if constexpr (requires { set->inflate(); }) {
+                // See InlineWatchpointSet::tryInvalidateWithoutLock().
+                if (threadsEnabled())
+                    set->inflate();
+            }
             if (hasBeenInvalidated(set, collector.concurrency()))
                 return false;
 
