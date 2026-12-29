@@ -12,6 +12,7 @@
 
 load("./tiers.js", "caller relative");
 load("./random-interleavings.js", "caller relative");
+load("./invalidations.js", "caller relative");
 
 var { searchInterleavings, spacesOfInterleavings } = (() => {
     // A line starts with the length of the longest functions that are enumerated with it.
@@ -304,6 +305,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
     });
 
     Object.assign(spaces, makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings, callInRace }));
+    spaces["random invalidations"] = makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, takeGapsLeft: () => Atomics.exchange(words, countdown, 0) });
 
     const withHelper = text => text.replace(/\bp\.([A-Z]|length)\b/g, 'p["$1"]').replace(/^p\[(.*)\] = (.*)/, "set(p, $1, $2)")
         .replace(/^delete p\[(.*)\]/, "remove(p, $1)").replace(/^(\S+) in p/, "has(p, $1)").replace(/^p\[(.*)\]/, "get(p, $1)");
