@@ -2319,6 +2319,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionSetGlobalConstRedeclarationShouldNotThr
 static JSC_DECLARE_HOST_FUNCTION(functionFindTypeForExpression);
 static JSC_DECLARE_HOST_FUNCTION(functionReturnTypeFor);
 static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
+static JSC_DECLARE_HOST_FUNCTION(functionMakeStructureUnwatchable);
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
 static JSC_DECLARE_HOST_FUNCTION(functionOwnsNewObjects);
 #if OS(LINUX) && CPU(X86_64)
@@ -4551,6 +4552,16 @@ JSC_DEFINE_HOST_FUNCTION(functionReturnTypeFor, (JSGlobalObject* globalObject, C
     unsigned offset = executable->functionStart();
     String jsonString = vm.typeProfiler()->typeInformationForExpressionAtOffset(TypeProfilerSearchDescriptorFunctionReturn, offset, executable->sourceID(), vm);
     return JSValue::encode(JSONParse(globalObject, jsonString));
+}
+
+// As if another object had left the structure of this one.
+// Usage: $vm.makeStructureUnwatchable(object)
+JSC_DEFINE_HOST_FUNCTION(functionMakeStructureUnwatchable, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    if (JSObject* object = callFrame->argument(0).getObject())
+        object->structure()->transitionWatchpointSet().fireAll(globalObject->vm(), "$vm.makeStructureUnwatchable()");
+    return encodedJSUndefined();
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionFlattenDictionaryObject, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -7035,6 +7046,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "returnTypeFor"_s, functionReturnTypeFor, 1);
 
     addFunction(vm, allowIfNotFuzz, "flattenDictionaryObject"_s, functionFlattenDictionaryObject, 1);
+    addFunction(vm, allowIfNotFuzz, "makeStructureUnwatchable"_s, functionMakeStructureUnwatchable, 1);
     addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
     addFunction(vm, allowIfNotFuzz, "ownsNewObjects"_s, functionOwnsNewObjects, 0);
 #if OS(LINUX) && CPU(X86_64)
