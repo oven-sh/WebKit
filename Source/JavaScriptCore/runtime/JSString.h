@@ -178,6 +178,8 @@ private:
     JSString(VM& vm, Ref<StringImpl>&& value)
         : JSCell(CreatingWellDefinedBuiltinCell, vm.stringStructure.get()->id(), typeInfoBlobForAtomness(value->isAtom()))
     {
+        // Caches tell keys apart by this pointer alone. See withoutSymbol().
+        ASSERT(!threadsEnabled() || !value->isSymbol());
         new (&uninitializedValueInternal()) RefPtr<StringImpl>(WTF::move(value));
     }
 

@@ -3812,7 +3812,8 @@ JSString* BytecodeGenerator::addStringConstant(UniquedStringImpl* uid)
 {
     JSString*& stringInMap = m_stringMap.add(uid, nullptr).iterator->value;
     if (!stringInMap) {
-        stringInMap = jsString(vm(), *uid);
+        // A TDZ check can be for a variable with a private name.
+        stringInMap = uid->isSymbol() ? jsString(vm(), withoutSymbol(uid).releaseImpl()) : jsString(vm(), *uid);
         addConstantValue(stringInMap);
     }
     return stringInMap;

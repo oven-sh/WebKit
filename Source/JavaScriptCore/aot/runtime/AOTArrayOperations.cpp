@@ -340,7 +340,7 @@ static ALWAYS_INLINE typename Adaptor::Type nativeFromNumber(double number)
         constexpr double limit = 0x1p63;
         if (number > -limit && number < limit) [[likely]]
             return static_cast<typename Adaptor::Type>(static_cast<int64_t>(number));
-        return Adaptor::toNativeFromDouble(number);
+        return Adaptor::toNativeFromDouble(loadedOnceFor<Adaptor>(number));
     }
 }
 

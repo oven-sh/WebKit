@@ -22,6 +22,7 @@
 #include "Identifier.h"
 
 #include "IdentifierInlines.h"
+#include "JSCInlines.h"
 #include "NumericStrings.h"
 #include <wtf/Assertions.h>
 
@@ -53,6 +54,18 @@ Identifier Identifier::from(VM& vm, int value)
 Identifier Identifier::from(VM& vm, double value)
 {
     return Identifier(vm.numericStrings.add(value));
+}
+
+NEVER_INLINE String withoutSymbol(String&& name)
+{
+    if (!threadsEnabled() || name.isNull() || !name.impl()->isSymbol())
+        return WTF::move(name);
+    return StringImpl::createSubstringSharingImpl(*name.impl(), 0, name.length());
+}
+
+NEVER_INLINE JSValue jsStringOfPrivateName(VM& vm, const Identifier& name)
+{
+    return jsString(vm, withoutSymbol(name.impl()).releaseImpl());
 }
 
 void Identifier::dump(PrintStream& out) const
