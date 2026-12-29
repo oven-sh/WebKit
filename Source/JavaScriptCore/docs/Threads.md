@@ -324,7 +324,7 @@ deletions, which set the held bit, so it does not test the owner. An order word 
 cached only after each object has been listed again under its own lock.
 
 Other holders of the shared lock can add integer keys, by filling holes, and so can JIT code if the object is `SharedRead`. So a reader that has passed a hole counts the elements again (`recountElementsWithThreads()`),
-and starts over if there are more. `assign()` cannot take back its stores, so it looks for such holes first, and lists the keys if there are any.
+and starts over if there are more. `assign()` cannot take back its stores, so it looks for such holes first, and collects the elements or lists the keys if there are any.
 
 The stubs of compiled code that copy an object hold it likewise, or are in a section. A filled slot can be overwritten meanwhile, so they and the
 plans of `AOTObjectAssign.cpp` load each once. A stub that gives up lets go of its source, so it first puts back the fields of the copy that it has overwritten.
@@ -645,8 +645,8 @@ An object, an array, a collection, an iterator over one, a promise or a coroutin
   A section has no poll, waits for nothing, and ends where an operation is called. `concat()` and `push(...list)` use two cells, and name each before they test it.
 - **Readers** that take no lock change no tag, and test it only to list keys. They do not see a section, so it stores a value before the length, the order word or the
   structure that tells of it, and moves nothing. Conversions to and from doubles, `shift()`, `splice()` and deletions of properties still set the held bit.
-- **Lockers** first take the tag off, fence the other threads, and wait until they have seen each of them once outside a section that names the cell. So code that holds a lock needs to know
-  nothing of tags. A lock bit is set only by a compare-and-swap of the four bytes that include the tag, or by the owner in a section.
+- **Lockers** first take the tag off, fence the other threads, and wait until they have seen each of them once outside a section that names the cell. So code that holds the exclusive lock needs to know
+  nothing of tags. A shared locker leaves `SharedRead` on, and others then overwrite elements and holes even while it is the only holder. A lock bit is set only by a compare-and-swap of the four bytes that include the tag, or by the owner in a section.
   A waiter that is handed the lock takes an owner's tag off then. A shared tag is gone before its last section is, and until then only the held bit tells.
 - **Watchpoints** are data, since nothing can be compiled again: the words that headers are compared with. Each VM has one for its own cells, and
   one is for the two shared tags. When the fences have used up their share of the time, the words are changed so that no cell matches. The threads

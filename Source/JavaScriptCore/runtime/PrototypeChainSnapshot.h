@@ -27,6 +27,14 @@ ALWAYS_INLINE StructureID loadStructureIDWithoutLock(JSCell* cell)
     return std::bit_cast<StructureID>(WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<uint32_t*>(cell)));
 }
 
+ALWAYS_INLINE JSValue tryLoadPropertyOfStructure(JSCell* object, StructureID structureID, PropertyOffset offset)
+{
+    JSValue value = loadPropertyWithoutLock(object, offset);
+    if ((ThreadLocks::wordOf(object).load(std::memory_order_acquire) & ThreadLocks::heldBit) || loadStructureIDWithoutLock(object) != structureID)
+        return { };
+    return value;
+}
+
 ALWAYS_INLINE JSCell* loadPrototypeWithoutLock(JSCell* object, StructureID structureID)
 {
     Structure* structure = structureID.decode();

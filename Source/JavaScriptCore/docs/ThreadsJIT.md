@@ -361,7 +361,8 @@ A loaded value without a watchpoint (`addLoadedProperty()`) is tested in the sam
 Only the thread of a `CodeBlock` changes its caches, and **no case rests on a watchpoint.** A case names the structure of each prototype on its way, and its code compares them at each use.
 
 - `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads. All tiers use handlers. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
-- A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of poly proto objects belong to a VM.
+- A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters, of custom values and of poly proto objects belong to a VM.
+- A custom setter may rely on the lock of its receiver. So the slow operation calls that of a custom accessor, and its case only saves the lookup. Of the custom values only the `ErrorSettings` are cached, and need no lock.
 - A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
   It drops the cases of changed prototypes when it adds one.
 - A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
@@ -508,6 +509,12 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
 
+Known bugs, to be fixed before step 5. In each, optimized code sees a part of what should be one step:
+
+- When `Object.defineProperty()` changes a value together with its attributes, it can see the new value first. So a `compareExchange()` that fails can return a read-only value without throwing, in Baseline code too.
+- When `splice()` shrinks the storage of an array with a hole while `Array.prototype` has an element, it can see a moved element and then the old length.
+- When `push()`, `unshift()` or `splice()` adds several values to an array that has never had one, or `push()` adds values of several types, it can see a length in between.
+
 ## Testing
 
 ```
@@ -529,7 +536,7 @@ as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTie
 | `jit-properties.js`, `jit-assumptions.js`, `jit-elements.js`, `jit-library.js` | Compile a loop around one access, and have another thread change what it rests on. See `resources/hot-races.js` |
 | `jit-one-carrier.js` | The same, with the change made on the reader's VM |
 | `jit-between-instructions.js` | Makes the change behind each instruction of an access in turn, by single-stepping. `hotRaceOptions = { places: 500 }` does that for the other tables. Linux on x86-64 only |
-| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving. `resources/random-interleavings.js` draws the objects, the warm-up and the changes at random. `resources/invalidations.js` invalidates the code of random statements between their nodes, and compares their effects |
+| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving. `resources/random-interleavings.js` draws the objects, the warm-up and the changes at random. `resources/invalidations.js` invalidates the code of random statements between their nodes, and compares their effects. It also draws changes that matter to an expression, which has to show them behind a flag |
 | `jit-memory-order.js` | Stop flags, older values, publication, `Lock` and `Atomics`, for each kind of place |
 | `jit-fuzz-races.js` | The race fuzzer with compiled operations |
 

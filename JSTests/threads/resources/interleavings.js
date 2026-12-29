@@ -305,7 +305,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
     });
 
     Object.assign(spaces, makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings, callInRace }));
-    spaces["random invalidations"] = makeSpaceOfInvalidations({ setAwake, withMeetings, callWithMeetings, takeGapsLeft: () => Atomics.exchange(words, countdown, 0) });
+    Object.assign(spaces, makeSpacesOfInvalidations({ setAwake, withMeetings, callWithMeetings, takeGapsLeft: () => Atomics.exchange(words, countdown, 0) }));
 
     const withHelper = text => text.replace(/\bp\.([A-Z]|length)\b/g, 'p["$1"]').replace(/^p\[(.*)\] = (.*)/, "set(p, $1, $2)")
         .replace(/^delete p\[(.*)\]/, "remove(p, $1)").replace(/^(\S+) in p/, "has(p, $1)").replace(/^p\[(.*)\]/, "get(p, $1)");

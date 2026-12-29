@@ -33,6 +33,7 @@
 #include "InlineCacheCompiler.h"
 #include "Repatch.h"
 #include "RepatchWithThreads.h"
+#include "VMGroup.h"
 
 namespace JSC {
 
@@ -271,7 +272,11 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
     })(accessCase.releaseNonNull());
     if (threadsEnabled()) [[unlikely]] {
         // If the pool is full, the next case may still find its code there.
-        tookSlowPath |= result.gaveUp();
+        if (result.gaveUp()) {
+            tookSlowPath = true;
+            constexpr unsigned handlersPerAttempt = 64;
+            vm.groupMember()->handlersNotToCompile = handlersPerAttempt;
+        }
         if (result.generatedSomeCode())
             isFullWithThreads = result.generatedFinalCode() || (result.generatedMegamorphicCode() && accessType == AccessType::InstanceOf);
         if (isMegamorphicWithThreads && result.generatedSomeCode() && !result.generatedMegamorphicCode()) {
