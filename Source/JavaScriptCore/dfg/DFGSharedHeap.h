@@ -9,8 +9,9 @@
 
 #include "DFGAbstractHeap.h"
 #include "DFGEdge.h"
+#include "DFGNodeFlags.h"
+#include "Options.h"
 #include "PropertyOffset.h"
-#include <wtf/Function.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/Vector.h>
@@ -35,7 +36,6 @@ struct StorageAccessData;
 namespace SharedHeap {
 
 constexpr int32_t turnsOfStrip = 1024;
-constexpr bool ownReadsKeepProofs = true;
 
 struct Hold {
     unsigned slot { 0 };
@@ -43,9 +43,6 @@ struct Hold {
 };
 
 struct State {
-    // A read whose answer can change is only folded where it can have an invalidation point. CSE removes that unless a load lies in front.
-    Function<bool()> tryAddInvalidationPoint;
-
     // Fixup leaves them in bounds, whatever exits other threads have taken since they were parsed.
     HashSet<Node*> readsThatMayBeRepeated;
     HashSet<Node*> readsOfNewArrays;
@@ -59,10 +56,14 @@ bool tryFoldLoad(Graph&, InPlaceAbstractState&, InsertionSet&, unsigned index, N
 
 // Whoever lets a proof stand for a node's look at an operand's header puts a RetestStructure in its place.
 bool needsRetest(Graph&, Node*, Edge);
+inline NodeFlags flagsOfTestForElements() { return Options::keepProofsOfElementsWithThreads() ? NodeNeedsNoRetest : 0; }
 Node* createRetest(Graph&, NodeOrigin, Node* object, const RegisteredStructureSet&, UseKind);
 
+// What never changes, or only while the other threads are stopped.
+inline AbstractHeap fixedMiscFields() { return AbstractHeap(MiscFields, static_cast<int64_t>(0)); }
+
 // If the node stays in the code, no older value of these may be used behind it.
-using Heaps = Vector<AbstractHeap, 24>;
+using Heaps = Vector<AbstractHeap, 32>;
 Heaps heapsObservedBy(Graph&, Node*);
 
 // An object that has been loaded before can be used again, with all that is known of it, if a second load finds the same.

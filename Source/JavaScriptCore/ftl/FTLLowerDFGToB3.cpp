@@ -780,7 +780,7 @@ private:
             }
         }
 
-        if (SharedHeap::meetsBefore(m_graph, m_node) && !m_isInWrite) [[unlikely]] {
+        if (m_graph.usesThreads() && SharedHeap::meetsBefore(m_graph, m_node) && !m_isInWrite) [[unlikely]] {
             PatchpointValue* patchpoint = m_out.patchpoint(Void);
             patchpoint->effects = Effects::none();
             patchpoint->effects.writesLocalState = true;
@@ -26845,7 +26845,7 @@ IGNORE_CLANG_WARNINGS_END
 
         if (kind == Gigacage::Primitive && !Gigacage::disablingPrimitiveGigacageIsForbidden()) {
             if (vm().primitiveGigacageEnabled().isStillValid())
-                m_graph.watchpoints().addLazily(vm().primitiveGigacageEnabled());
+                m_graph.watchpoints().addLazily(vm().primitiveGigacageEnabled(), NeedsPoint::No);
             else
                 return ptr;
             SharedCodeScope::keepToOneVM();
