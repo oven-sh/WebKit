@@ -48,12 +48,19 @@ function test(name, loop, check, { rowOf = viewOf, change = o => changeAll(o, ro
 // No place is read older behind newer.
 const neverGoesBack = log => log.every((value, i) => value && !(value < log[i - 1]));
 const readInTurn = (a, b, more = "") => `for (let i = 0; i < n; ++i) { log[2 * i] = ${a}; ${more} log[2 * i + 1] = ${b}; } log[2 * n] = ${a};`;
-for (const [a, b] of [["o.x", "p.x"], ["o.x", "o.alias.x"], ["variable", "globalThis.variable"]])
+function shareRowsOnlyInMeeting([o], isForMeeting)
+{
+    // A loop exits at a short array that it cannot hold.
+    while (o.rows.length < 40)
+        o.rows.push(o.rows[1]);
+    o.alias = { rows: isForMeeting ? o.rows : o.rows.slice() };
+}
+for (const [a, b] of [["o.x", "p.x"], ["o.x", "o.alias.x"], ["o.x", "(i & 1 ? o : p).x"], ["variable", "globalThis.variable"]])
     test("alias", readInTurn(a, b), neverGoesBack);
 for (const rowOf of [viewOf, listOf]) {
     for (const b of ["p.rows[0][i]", "o.rows[k][i]", "o.rows[i >> 4][i]"])
         test("row", readInTurn("o.rows[0][0]", b), neverGoesBack, { rowOf });
-    test("row of another array so far", readInTurn("o.rows[0][0]", "p.rows[i >> 4][i]"), neverGoesBack, { rowOf, setUp([o], isForMeeting) { if (!isForMeeting) o.alias = makeState(rowOf)[0]; } });
+    test("row of another array so far", readInTurn("o.rows[0][0]", "p.rows[i >> 4][i]"), neverGoesBack, { rowOf, setUp: shareRowsOnlyInMeeting });
     test("rows of each turn", `for (let i = 0; i < n; ++i) { const j = i >> 4; log[2 * n] = o.rows[j][0]; log[2 * i] = p.rows[j + k][0]; log[2 * i + 1] = o.rows[j][0]; } log[2 * n] = 2;`, neverGoesBack, { rowOf });
 }
 test("element", readInTurn("values[0]", "values[i >> 4]"), neverGoesBack, { change(o) { o.values[0] = 1.5; } });
@@ -90,10 +97,10 @@ for (const data of ["o.x", "o.rows[0][i]"]) {
         setUp([o], isForMeeting) { o.values = listOf(0.5); if (isForMeeting) delete o.values[turns - 1]; },
         change(o) { changeAll(o, viewOf); o.values[turns - 1] = 0.5; },
     });
-    test("read right behind the last of the loop", `let up = 0, i = 0, sum = 0; do { up = flags[i]; sum += ${data} + o.x; } while (++i < n); if (up) log[0] = o.x; log[1] = sum;`, hasNoOld, { others: [allUp] });
-    test("fold behind the loop", `let up = 0, i = 0; do { values[i] = readConstant() + ${data}; up = flags[i]; } while (++i < n); log[0] = up * readConstant();`, hasNoOld);
     test("read behind the loop", `let up = 0; for (var i = 0; i < n; ++i) { values[i] = ${data}; up = flags[i]; } i = 0; log[0] = up * ${data};`, hasNoOld);
 }
+test("read right behind the last of the loop", "let up = 0, i = 0, sum = 0; do { up = flags[i]; sum += variable; } while ((i = i + 1 & 7) !== n); log[0] = up * variable; log[1] = sum;", hasNoOld);
+test("fold behind the loop", "let up = 0, i = 0; do { log[1] = 2 + (folded === 'old'); up = flags[i]; } while ((i = i + 1 & 7) !== n); log[0] = up * (1.5 - (folded === 'old'));", hasNoOld);
 
 // Storage and lengths are the current ones: no store is lost, and no read finds what has never been there.
 const copy = "for (let i = 0; i < n; ++i) { log[i] = o.rows[0][i]; o.rows[0][i] = 2.5; }", isOldOrGone = log => log.slice(0, turns).every(value => value === 0.5 || isNaN(value));

@@ -31,6 +31,15 @@ for (const fraction of [0, 0.5]) {
     }
 }
 
+// Another way to the array finds a new butterfly, so the held one must not be read behind that.
+atEachNode("an array that grows, and an alias", {
+    prepare() { },
+    make() { const a = []; while (a.length < length) a.push(0.5); return [a, new Float64Array(6), [a, a, a]]; },
+    use(a, log, aliases) { for (let i = 0; 2 * i < log.length; ++i) { log[2 * i] = aliases[i][0]; log[2 * i + 1] = a[0]; } },
+    change(a) { a.push(...new Array(200).fill(0.5)); a[0] = 1.5; },
+    check: (result, _, log) => !result && log.every((value, i) => value && !(value < log[i - 1])),
+});
+
 // Readers do not keep a writer out, and two that hold each other's arrays both go on.
 function sum(a, b, end)
 {
@@ -43,9 +52,15 @@ function sum(a, b, end)
 }
 noInline(sum);
 const lists = [0, 1].map(() => Array.from({ length: 2000 }, () => 0.5));
+const warm = new Int32Array(1);
 inParallel(2, id => {
     const read = () => sum(lists[id], lists[1 - id], 2000);
-    shouldReachTier("sum", read);
+    try {
+        shouldReachTier("sum", read);
+    } finally {
+        Atomics.add(warm, 0, 1);
+    }
+    while (Atomics.load(warm, 0) < 2) { }
     for (let i = 0; i < 300; ++i) {
         read();
         lists[id].push(0.5, 0.5);
