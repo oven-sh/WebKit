@@ -59,7 +59,6 @@
 #include "InterpreterInlines.h"
 #include "JITSizeStatistics.h"
 #include "JSArray.h"
-#include "JSArrayBuffer.h"
 #include "JSAsyncGenerator.h"
 #include "JSCInlines.h"
 #include "JSGenerator.h"
@@ -2316,7 +2315,6 @@ static JSC_DECLARE_HOST_FUNCTION(functionGetHiddenValue);
 static JSC_DECLARE_HOST_FUNCTION(functionSetHiddenValue);
 static JSC_DECLARE_HOST_FUNCTION(functionShadowChickenFunctionsOnStack);
 static JSC_DECLARE_HOST_FUNCTION(functionSetGlobalConstRedeclarationShouldNotThrow);
-static JSC_DECLARE_HOST_FUNCTION(functionSetPinnedForThreads);
 static JSC_DECLARE_HOST_FUNCTION(functionFindTypeForExpression);
 static JSC_DECLARE_HOST_FUNCTION(functionReturnTypeFor);
 static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
@@ -4542,17 +4540,6 @@ JSC_DEFINE_HOST_FUNCTION(functionSetGlobalConstRedeclarationShouldNotThrow, (JSG
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
     vm.setGlobalConstRedeclarationShouldThrow(false);
-    return JSValue::encode(jsUndefined());
-}
-
-// Only for the main thread.
-// Usage: $vm.setPinnedForThreads(arrayBuffer, true)
-JSC_DEFINE_HOST_FUNCTION(functionSetPinnedForThreads, (JSGlobalObject* globalObject, CallFrame* callFrame))
-{
-    DollarVMAssertScope assertScope;
-    RELEASE_ASSERT(!globalObject->vm().isThreadVM());
-    if (auto* buffer = dynamicDowncast<JSArrayBuffer>(callFrame->argument(0)))
-        buffer->impl()->setPinnedForThreads(callFrame->argument(1).isTrue());
     return JSValue::encode(jsUndefined());
 }
 
@@ -7094,7 +7081,6 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, allowIfNotFuzz, "shadowChickenFunctionsOnStack"_s, functionShadowChickenFunctionsOnStack, 0);
     addFunction(vm, allowIfNotFuzz, "setGlobalConstRedeclarationShouldNotThrow"_s, functionSetGlobalConstRedeclarationShouldNotThrow, 0);
-    addFunction(vm, allowIfNotFuzz, "setPinnedForThreads"_s, functionSetPinnedForThreads, 2);
 
     addFunction(vm, allowIfNotFuzz, "findTypeForExpression"_s, functionFindTypeForExpression, 2);
     addFunction(vm, allowIfNotFuzz, "returnTypeFor"_s, functionReturnTypeFor, 1);

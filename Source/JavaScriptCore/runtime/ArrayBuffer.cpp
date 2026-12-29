@@ -630,63 +630,17 @@ ALWAYS_INLINE auto ArrayBuffer::changeData(VM& vm, NOESCAPE const Function& func
     std::optional<decltype(function())> result;
     whileNoThreadAccessesData(vm, [&] {
         shareBytesWithUsers(vm);
-        bool pins = m_isPinnedForThreads && vm.isThreadVM();
-        if (pins)
-            pin();
         result.emplace(function());
-        if (pins)
-            unpin();
     });
     return WTF::move(*result);
-}
-
-static NEVER_INLINE bool tryCopyResizableContents(const ArrayBufferContents& source, ArrayBufferContents& result)
-{
-    auto bytes = source.span();
-    size_t maxByteLength = *source.maxByteLength();
-    auto handle = tryAllocateResizableMemory(nullptr, bytes.size(), maxByteLength);
-    if (!handle)
-        return false;
-    void* memory = memcpy(handle->memory(), bytes.data(), bytes.size());
-    result = ArrayBufferContents(memory, bytes.size(), maxByteLength, handle.releaseNonNull());
-    return true;
-}
-
-NEVER_INLINE bool ArrayBuffer::transferResizableWithThreads(VM& vm, ArrayBufferContents& result)
-{
-    auto attempt = [&] {
-        // Another thread can pin it at any time, which must not change what kind of buffer this gives.
-        if (isPinned() && !isDetached() && !isWasmMemory())
-            return tryCopyResizableContents(m_contents, result);
-        return transferToImpl(vm, result);
-    };
-    if (changeData(vm, attempt))
-        return true;
-    if (isDetached())
-        return false;
-    if (!vm.group()->currentThreadHasStoppedOthers()) {
-        vm.heap.collectSync(CollectionScope::Full);
-        if (changeData(vm, attempt))
-            return true;
-    }
-    // The copy has a fixed length then, as it does without threads.
-    return transferBytesTo(vm, result);
 }
 
 bool ArrayBuffer::transferTo(VM& vm, ArrayBufferContents& result)
 {
     Ref<ArrayBuffer> protect(*this);
-    if (isShared() || !threadsEnabled())
-        return transferToImpl(vm, result);
-    return isResizableNonShared() ? transferResizableWithThreads(vm, result) : transferBytesTo(vm, result);
-}
-
-bool ArrayBuffer::transferBytesTo(VM& vm, ArrayBufferContents& result)
-{
-    Ref<ArrayBuffer> protect(*this);
     if (isShared())
         return transferToImpl(vm, result);
-    return changeData(vm, [&] ALWAYS_INLINE_LAMBDA {
+    return changeData(vm, [&] {
         return transferToImpl(vm, result);
     });
 }

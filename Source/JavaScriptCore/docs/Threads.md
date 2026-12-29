@@ -521,8 +521,6 @@ buffer can change at any time, and code that makes two passes over them works on
 - A view's vector never moves. The `ArrayBuffer` of a small typed array adopts the vector where it is, in the collected heap.
 - Detaching and resizing stop the other threads at polls. A vector and a length are good until the next poll, call to
   JavaScript or `BlockingScope`. A pinned buffer is not detached, and its pages are not taken away when it shrinks.
-  The root can pin one for the other threads only (`setPinnedForThreads()`), as Bun does during a call to an addon. That pin does not nest, and only counts while the buffer has a wrapper or a view.
-  No pin keeps WebAssembly memory from moving when it grows.
 - Making a view does not write to the buffer. Each heap lists its new views, and they are added to their buffers when
   marking ends or something is detached. Until then a marking constraint keeps the data of a listed view that is in the collected heap.
 
