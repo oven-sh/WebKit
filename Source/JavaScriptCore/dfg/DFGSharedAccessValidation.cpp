@@ -99,8 +99,10 @@ private:
         case CompareGreaterEq:
         case CompareLess:
         case CompareLessEq:
+        case CallNumberConstructor:
         case CallObjectConstructor:
         case CallStringConstructor:
+        case ParseInt:
         case ToNumber:
         case ToNumeric:
         case ToObject:
