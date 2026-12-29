@@ -626,7 +626,7 @@ PropertyTable* Structure::materializePropertyTable(VM& vm, bool setPropertyTable
         }
         case TransitionKind::PropertyAttributeChange: {
             if (threadsEnabled()) [[unlikely]]
-                table->moveIfMeaningChanges(vm, transition.propertyName, transition.attributes, m_inlineCapacity);
+                table->moveIfKindChanges(vm, transition.propertyName, transition.attributes, m_inlineCapacity);
             PropertyOffset offset = table->updateAttributeIfExists(transition.propertyName, transition.attributes);
             ASSERT_UNUSED(offset, offset == transition.offset);
             break;
@@ -1946,7 +1946,7 @@ PropertyOffset Structure::willChangeAttributesWithThreads(VM& vm, PropertyTable&
 {
     if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
         setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == Identifiers::underscoreProtoAtom());
-    if (!table.moveIfMeaningChanges(vm, propertyName.uid(), attributes, m_inlineCapacity))
+    if (!table.moveIfKindChanges(vm, propertyName.uid(), attributes, m_inlineCapacity))
         return maxOffset();
     setIsQuickPropertyAccessAllowedForEnumeration(false);
     return std::max(maxOffset(), std::get<0>(table.get(propertyName.uid())));
