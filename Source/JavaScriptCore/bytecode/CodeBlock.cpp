@@ -2238,7 +2238,7 @@ NEVER_INLINE void CodeBlock::reconcileLLIntMetadataAtGCEnd()
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=166418
         // We need to add optimizations for op_resolve_scope_for_hoisting_func_decl_in_eval to do link time scope resolution.
 
-        auto clearIfNeeded = [&] (GetByIdModeMetadata& modeMetadata, ASCIILiteral opName) {
+        auto clearIfNeededInline = [&] (GetByIdModeMetadata& modeMetadata, ASCIILiteral opName) ALWAYS_INLINE_LAMBDA {
             if (modeMetadata.mode != GetByIdMode::Default)
                 return;
             StructureID oldStructureID = modeMetadata.defaultMode.structureID;
@@ -2249,6 +2249,9 @@ NEVER_INLINE void CodeBlock::reconcileLLIntMetadataAtGCEnd()
                 return;
             dataLogLnIf(Options::verboseOSR(), "Clearing ", opName, " LLInt property access.");
             LLIntPrototypeLoadAdaptiveStructureWatchpoint::clearLLIntGetByIdCache(modeMetadata);
+        };
+        auto clearIfNeeded = [&] (GetByIdModeMetadata& modeMetadata, ASCIILiteral opName) {
+            clearIfNeededInline(modeMetadata, opName);
         };
 
         m_metadata->forEach<OpIteratorOpen>([&] (auto& metadata) {
@@ -2270,7 +2273,7 @@ NEVER_INLINE void CodeBlock::reconcileLLIntMetadataAtGCEnd()
         });
 
         m_metadata->forEach<OpGetById>([&] (auto& metadata) {
-            clearIfNeeded(metadata.m_modeMetadata, "get by id"_s);
+            clearIfNeededInline(metadata.m_modeMetadata, "get by id"_s);
         });
 
         m_metadata->forEach<OpGetLength>([&] (auto& metadata) {

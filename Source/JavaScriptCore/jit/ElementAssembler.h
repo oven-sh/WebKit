@@ -28,6 +28,9 @@ using RegisterID = MacroAssembler::RegisterID;
 // For an object that the thread has seen to have the shape, which can also be UndecidedShape. The butterfly can be read as that shape for good.
 [[nodiscard]] JumpList loadButterflyOfTestedShape(MacroAssembler&, IndexingType shape, RegisterID object, RegisterID result);
 
+// A change of several elements may be under way.
+[[nodiscard]] MacroAssembler::Jump branchIfHeld(MacroAssembler&, RegisterID object);
+
 // Of any of those shapes, or UndecidedShape. It does not test for an array.
 [[nodiscard]] JumpList loadLength(MacroAssembler&, RegisterID object, RegisterID result, RegisterID scratch);
 

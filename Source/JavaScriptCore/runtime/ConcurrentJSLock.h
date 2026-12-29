@@ -99,18 +99,29 @@ public:
     
     void unlockEarly() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     {
-        if (auto* heldLock = std::exchange(m_heldLock, nullptr)) {
-            TSAN_ANNOTATE_HAPPENS_BEFORE(heldLock);
-            heldLock->unlock();
-        }
+        if (auto* heldLock = std::exchange(m_heldLock, nullptr))
+            release(*heldLock);
     }
 
 private:
+    friend class InlineConcurrentJSLocker;
+
+    static ALWAYS_INLINE void acquire(ConcurrentJSLock& lockable)
+    {
+        lockable.lock();
+        TSAN_ANNOTATE_HAPPENS_AFTER(&lockable);
+    }
+
+    static ALWAYS_INLINE void release(ConcurrentJSLock& lockable)
+    {
+        TSAN_ANNOTATE_HAPPENS_BEFORE(&lockable);
+        lockable.unlock();
+    }
+
     void lock(ConcurrentJSLock& lockable) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     {
         m_heldLock = &lockable;
-        lockable.lock();
-        TSAN_ANNOTATE_HAPPENS_AFTER(&lockable);
+        acquire(lockable);
     }
 
     ConcurrentJSLock* m_heldLock { nullptr };
@@ -174,6 +185,28 @@ public:
 #if !defined(NDEBUG)
 private:
     std::optional<AssertNoGC> m_assertNoGC;
+#endif
+};
+
+// For a hot function that knows threadsEnabled(). A ConcurrentJSLocker is inlined too late for its tests to fold, or not at all.
+class InlineConcurrentJSLocker : public AbstractLocker {
+    WTF_MAKE_NONCOPYABLE(InlineConcurrentJSLocker);
+public:
+    ALWAYS_INLINE explicit InlineConcurrentJSLocker(ConcurrentJSLock& lock)
+        : m_lock(lock)
+    {
+        ConcurrentJSLockerBase::acquire(m_lock);
+    }
+
+    ALWAYS_INLINE ~InlineConcurrentJSLocker()
+    {
+        ConcurrentJSLockerBase::release(m_lock);
+    }
+
+private:
+    ConcurrentJSLock& m_lock;
+#if !defined(NDEBUG)
+    AssertNoGC m_assertNoGC;
 #endif
 };
 

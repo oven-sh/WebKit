@@ -123,6 +123,7 @@ AbstractInterpreter<AbstractStateType>::AbstractInterpreter(Graph& graph, Abstra
     , m_graph(graph)
     , m_vm(m_graph.m_vm)
     , m_state(state)
+    , m_executeEdges(graph.usesThreads() ? filterEdgesWithThreads : filterEdges)
 {
     if (m_graph.m_form == SSA)
         m_phiChildren = makeUniqueWithoutFastMallocCheck<PhiChildren>(m_graph);
@@ -182,16 +183,20 @@ NEVER_INLINE void AbstractInterpreter<AbstractStateType>::forgetStructuresThatAr
 }
 
 template<typename AbstractStateType>
-void AbstractInterpreter<AbstractStateType>::executeEdges(Node* node)
+NEVER_INLINE void AbstractInterpreter<AbstractStateType>::filterEdges(AbstractInterpreter& self, Node* node)
 {
-    if (m_graph.usesThreads()) [[unlikely]]
-        forgetStructuresThatAreReadAgain(node);
-
-    m_graph.doToChildren(
+    self.m_graph.doToChildren(
         node,
         [&](Edge& edge) {
-            filterEdgeByUse(edge);
+            self.filterEdgeByUse(edge);
         });
+}
+
+template<typename AbstractStateType>
+void AbstractInterpreter<AbstractStateType>::filterEdgesWithThreads(AbstractInterpreter& self, Node* node)
+{
+    self.forgetStructuresThatAreReadAgain(node);
+    filterEdges(self, node);
 }
 
 template<typename AbstractStateType>
