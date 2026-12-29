@@ -129,14 +129,26 @@ Threads, started or not, none is left where only one carrier can run it, unless 
 A private carrier is replaced at once, unless its last wait was in `Lock.prototype.hold()` and another carrier of the pool is running. The next Thread would probably join that queue, so then the pool
 only grows for overdue Threads, and for stranded ones until there is a carrier per core behind a `Lock`. The time for which that keeps Threads from starting is added up, and forgotten at a tenth of the speed while no carrier is behind a `Lock`. At 200 ms the pool grows freely until all is forgotten.
 
-With the JIT a VM also has to warm up, which is put at 50 µs for each function that the fullest one has copied, up to 50 time slices (100 ms). If that is over 5 and no core is free, an overdue Thread gets a new carrier only when the head of a queue has not moved for that long, and one in that time (`tryTakeTurnToGrow()`).
-That is the rate at which the pool grows anyway while Threads keep ending. Not paced are all other reasons to grow, Threads on offer, the first carrier after ten times as long, the next after one whose Thread waits,
-and all once no Thread has ended for five times as long. So in a large program, a new Thread behind busy ones can wait about 100 ms for itself and for each that is ahead of it.
-
 A carrier costs about 0.4 MB and 0.6 ms, and never ends. Once the last of the list has had no Thread for 50 ms, the empty extra ones at its end are left out of surveys (`carriersInUse()`).
 Threads that came to share one while there were more go on doing so. An heir shares the VM of the Thread that it stands for.
 The default is lower where memory, descriptors or native threads are scarce (`numberOfAffordableCarriers()`). It is off under a limit on memory, and for good
 once a carrier could not be made or as many have been terminated. A long native call is still a straggler for whoever stops the threads.
+
+### Backlogs
+
+With the JIT, a queue of Threads that compute and end is fastest on one VM per core. Each further one has to warm up, and each Thread that has started keeps its data alive.
+There is a *backlog* while more Threads are unstarted than there are cores, some VM has copied 50 functions, and only one carrier is starting Threads: if that changes twice in 300 ms, there is none for as long.
+That holds whether or not Threads are kept apart.
+
+- **Credit.** Any other carrier *works off* the backlog while it runs and has credit. Each function that it copies in a Thread's first second adds a time slice, up to 100 ms. Taking the next Thread, after one has ended
+  or as the backlog begins, sets it to a slice for each copy of the fullest VM, up to 300 ms. A Thread that spins until another has started earns none.
+- Such a carrier is neither stuck for running long nor engrossed. While there is one for each core and nothing is on offer, no Thread is overdue. One that blocks is replaced as ever.
+- What is queued on a carrier that neither is the starter nor works off the backlog is *left behind*. Thieves prefer it, and it still becomes overdue.
+- A *stranger* is a Thread whose function no carrier is running. If it is among the last 256 of its queue, it starts at once on a further carrier, provided that one can be had. Two run at a time, not counting stuck ones.
+  All closures of a function count as one, and so do all bound functions.
+
+Any other Thread waits for all that are ahead of it, also if their common function only calls different tasks. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
+Threads that each take longer than that still get a VM each, and so may those of several starters.
 
 ### What Threads of one carrier still share
 
