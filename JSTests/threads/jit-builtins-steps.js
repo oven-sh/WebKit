@@ -29,6 +29,7 @@ for (const make of [
     () => (function () { "use strict"; return arguments[Symbol.iterator](); })(...numbers),
     () => Array.prototype.values.call({ ...numbers, length: 64 }),
     () => Array.prototype.values.call(Object.create({ ...numbers, length: "64" })),
+    () => Array.prototype.values.call(Object.create(new Proxy(numbers, { }))),
 ]) {
     const rounds = [], box = { };
     const begin = () => rounds.push(box.round = { iterator: make(), seen: new Int32Array(64) });
