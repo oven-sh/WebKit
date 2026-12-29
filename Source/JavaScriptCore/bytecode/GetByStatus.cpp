@@ -485,6 +485,9 @@ GetByStatus GetByStatus::computeFor(
                 // Merge with baseline result, which also happens to contain exit data for both
                 // inlined and not-inlined.
                 GetByStatus baselineResult = computeFor(profiledBlock, baselineMap, didExit, callExitSiteData, codeOrigin);
+                // A merge would bring back the speculation that has failed.
+                if (baselineResult.isMegamorphicWithThreads() && didExit)
+                    return baselineResult;
                 baselineResult.merge(result);
                 return baselineResult;
             }
@@ -689,6 +692,9 @@ bool GetByStatus::makesCalls() const
 
 GetByStatus GetByStatus::slowVersion() const
 {
+    // That speculates on nothing, and has a cache behind it.
+    if (isMegamorphicWithThreads())
+        return *this;
     if (observedPropertyInlineCacheSlowPath())
         return GetByStatus(makesCalls() ? ObservedSlowPathAndMakesCalls : ObservedTakesSlowPath, wasSeenInJIT());
     return GetByStatus(makesCalls() ? MakesCalls : LikelyTakesSlowPath, wasSeenInJIT());
@@ -700,7 +706,9 @@ void GetByStatus::merge(const GetByStatus& other)
         return;
     
     auto mergeSlow = [&] () {
-        if (observedPropertyInlineCacheSlowPath() || other.observedPropertyInlineCacheSlowPath())
+        if (other.isMegamorphicWithThreads() || (isMegamorphicWithThreads() && !other.makesCalls()))
+            *this = GetByStatus(Megamorphic, /* wasSeenInJIT */ true);
+        else if (observedPropertyInlineCacheSlowPath() || other.observedPropertyInlineCacheSlowPath())
             *this = GetByStatus((makesCalls() || other.makesCalls()) ? ObservedSlowPathAndMakesCalls : ObservedTakesSlowPath);
         else
             *this = GetByStatus((makesCalls() || other.makesCalls()) ? MakesCalls : LikelyTakesSlowPath);

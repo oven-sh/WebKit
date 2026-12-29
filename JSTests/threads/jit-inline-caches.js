@@ -70,6 +70,9 @@ function testOthers() {
     }
     check("k.use(new k) + k.use(o)", { base: () => ({ }), key: Private, before: 4 });
 
+    for (const [change, after] of [[o => o.push(1), 3], [o => o.length = 2 ** 32 - 1, 2 ** 32 - 1], [o => Thread.restrict(o), "ConcurrentAccessError"]])
+        check("o.length", { base: () => [1, 2], crowd: [() => "text", () => ({ length: 1 }), () => [0.5]], before: 2, change, after });
+
     const makePolyProto = () => {
         class PolyProto { }
         PolyProto.prototype.x = 1;
