@@ -1583,6 +1583,9 @@ public:
         functor(TypeofType::Undefined, true);
     }
     
+    // Right behind emitFunctionPrologue(). After a trap the call begins again, so the code behind this does not see a poll.
+    void emitStackCheckAndPoll(VM&, unsigned frameSize);
+
     void emitVirtualCall(VM&, CallLinkInfo*);
     void emitVirtualCallWithoutMovingGlobalObject(VM&, GPRReg callLinkInfoGPR, CallMode);
     

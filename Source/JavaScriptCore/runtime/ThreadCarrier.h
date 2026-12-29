@@ -500,6 +500,7 @@ private:
     bool lookAtHost();
     template<typename Function> void setThreadAside(bool hostHasState, const Function&);
     void setRareStateAside(const ScopedLambda<void()>&);
+    void setStateOfJITAside(const ScopedLambda<void()>&); // And the rare state.
     // Without a fiber they are dropped.
     void setRegExpStaticsAside(ThreadFiber*);
     void takeBackRegExpStatics(ThreadFiber&);

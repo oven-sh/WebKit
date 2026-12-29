@@ -88,6 +88,7 @@ public:
     }
 
     void** addressOfSoftStackLimit() { return &m_softStackLimit; }
+    void* addressOfTrapAwareSoftStackLimit() { return &m_trapAwareSoftStackLimit; }
 
 #if ENABLE(C_LOOP)
     void* cloopStackLimit() { return m_cloopStackLimit; }
