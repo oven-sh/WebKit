@@ -6157,6 +6157,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
     }
     
+    ASSERT(!m_graph.usesThreads() || !node->hasResult() || node->isTuple() || !forNode(node).m_value || SharedHeap::mayHaveKnownValue(m_graph, node));
     return m_state.isValid();
 }
 
