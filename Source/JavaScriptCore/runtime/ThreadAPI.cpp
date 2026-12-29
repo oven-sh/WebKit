@@ -28,6 +28,7 @@
 #include "ObjectConstructor.h"
 #include "ProxyObject.h"
 #include "RegExpGlobalDataInlines.h"
+#include "StableSlots.h"
 #include "ThreadCarrierInlines.h"
 #include "ThreadRestriction.h"
 #include "ThreadSynchronization.h"
@@ -591,6 +592,8 @@ public:
 #endif
         if (isValidOffset(m_offset)) {
             m_object->structure()->didReplaceProperty(m_offset);
+            if (threadsUseJIT() && isInlineOffset(m_offset))
+                return tryExchange(*m_object->locationForOffset(m_offset), loaded, value);
             m_object->putDirectOffset(m_vm, m_offset, value);
             return true;
         }
@@ -600,12 +603,10 @@ public:
             m_object->methodTable()->putByIndex(m_object, m_globalObject, *m_index, value, shouldThrow);
             return true;
         }
-        if (WriteBarrierBase<Unknown>* variable = globalVariableToWrite()) {
-            if (WTF::atomicCompareExchangeStrong(std::bit_cast<EncodedJSValue*>(variable->slot()), JSValue::encode(loaded), JSValue::encode(value)) != JSValue::encode(loaded))
-                return false;
-            m_vm.writeBarrier(m_object, value);
-            return true;
-        }
+        if (WriteBarrierBase<Unknown>* variable = globalVariableToWrite())
+            return tryExchange(*variable, loaded, value);
+        if (PlainStores::ruleOut(m_vm, m_object, m_name))
+            return false;
         PutPropertySlot slot(m_object, shouldThrow);
         m_object->methodTable()->put(m_object, m_globalObject, m_name, value, slot);
         return true;
@@ -647,6 +648,14 @@ public:
     }
 
 private:
+    bool tryExchange(WriteBarrierBase<Unknown>& place, JSValue loaded, JSValue value)
+    {
+        if (WTF::atomicCompareExchangeStrong(std::bit_cast<EncodedJSValue*>(place.slot()), JSValue::encode(loaded), JSValue::encode(value)) != JSValue::encode(loaded))
+            return false;
+        m_vm.writeBarrier(m_object, value);
+        return true;
+    }
+
     // Such as process.env. Even a definition on it may convert the value or call an inherited setter.
     bool hasPutOfHost() const
     {

@@ -50,6 +50,8 @@ class LICMPhase : public Phase {
 
     struct LoopData {
         ClobberSet writes;
+    // With threads. What two nodes observe counts as written.
+    ClobberSet observed;
         ClobberSet arrayifyWrites;
         HashSet<Node*> arrayifiedCells;
         BasicBlock* preHeader { nullptr };
@@ -108,6 +110,8 @@ public:
                 }
 
                 addWrites(m_graph, node, data.writes);
+                if (m_graph.usesThreads()) [[unlikely]]
+                    addObservations(node, loop);
             }
         }
         
@@ -284,6 +288,20 @@ private:
             result &= m_graph.watchpoints().isWatched(structure->transitionWatchpointSet());
         });
         return result;
+    }
+
+    void addObservations(Node* node, const NaturalLoop* innermostLoop)
+    {
+        auto heaps = SharedHeap::heapsObservedBy(m_graph, node);
+        for (auto* loop = innermostLoop; loop; loop = m_graph.m_ssaNaturalLoops->innerMostOuterLoop(*loop)) {
+            LoopData& data = m_data[loop->index()];
+            for (AbstractHeap heap : heaps) {
+                if (data.observed.overlaps(heap))
+                    data.writes.add(heap);
+            }
+            for (AbstractHeap heap : heaps)
+                data.observed.add(heap);
+        }
     }
 
     bool attemptHoist(BasicBlock* fromBlock, Node*& nodeRef, const NaturalLoop* loop)

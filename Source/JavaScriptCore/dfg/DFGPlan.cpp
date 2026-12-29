@@ -330,6 +330,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performTierUpCheckInjection);
 
+        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+            m_finalizer = makeUnique<FailedFinalizer>(*this);
+            return FailPath;
+        }
         RUN_PHASE(performFastStoreBarrierInsertion);
         RUN_PHASE(performStoreBarrierClustering);
         RUN_PHASE(performCleanUp);
@@ -380,6 +384,11 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             SetForScope fixAvailabilityScope(dfg.m_shouldFixAvailability, true);
             RUN_PHASE(performLoopUnrolling);
             RUN_PHASE(performCriticalEdgeBreaking);
+        }
+        if (usesThreads()) {
+            RUN_PHASE(performStripMining);
+            RUN_PHASE(performCriticalEdgeBreaking);
+            RUN_PHASE(performCPSRethreading);
         }
         RUN_PHASE(performSSAConversion);
         RUN_PHASE(performSSALowering);
@@ -466,6 +475,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
+        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+            m_finalizer = makeUnique<FailedFinalizer>(*this);
+            return FailPath;
+        }
         RUN_PHASE(performGlobalStoreBarrierInsertion);
         RUN_PHASE(performStoreBarrierClustering);
 

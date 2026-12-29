@@ -774,6 +774,11 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case Throw:
     case ThrowStaticError:
     case CountExecution:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case BeginStrip:
+    case StripGoesOn:
     case SuperSamplerBegin:
     case SuperSamplerEnd:
     case ForceOSRExit:

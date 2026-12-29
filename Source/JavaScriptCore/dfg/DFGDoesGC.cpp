@@ -156,6 +156,11 @@ bool doesGC(Graph& graph, Node* node)
     case Branch:
     case EntrySwitch:
     case CountExecution:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case BeginStrip:
+    case StripGoesOn:
     case SuperSamplerBegin:
     case SuperSamplerEnd:
     case CPUIntrinsic:

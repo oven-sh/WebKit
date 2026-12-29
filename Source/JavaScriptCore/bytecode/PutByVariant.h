@@ -113,6 +113,7 @@ public:
 
     NODELETE bool writesStructures() const;
     NODELETE bool reallocatesStorage() const;
+    bool mayCopyElements() const;
     NODELETE bool makesCalls() const;
     
     const ObjectPropertyConditionSet& conditionSet() const LIFETIME_BOUND { return m_conditionSet; }

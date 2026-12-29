@@ -86,6 +86,11 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case GetEvalScope:
     case PhantomLocal:
     case CountExecution:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case BeginStrip:
+    case StripGoesOn:
     case SuperSamplerBegin:
     case SuperSamplerEnd:
     case Jump:

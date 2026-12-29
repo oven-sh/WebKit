@@ -802,6 +802,13 @@ private:
         if (m_procedure.policy().validation.ignoresWritesBetweenLoadsAndUsers) [[unlikely]]
             return false;
 
+        if (m_procedure.mayRace(value)) [[unlikely]] {
+            for (unsigned i = m_index; m_block->at(--i) != value;) {
+                if (m_procedure.mayRace(m_block->at(i)))
+                    return true;
+            }
+        }
+
         if (m_blockWithNextInterference == m_block) {
             bool result = m_nextInterference[value] < m_index;
             if (shouldValidateIRAtEachPhase(m_procedure)) [[unlikely]]

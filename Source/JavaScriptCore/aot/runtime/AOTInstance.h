@@ -25,6 +25,7 @@
 #include "JSCJSValue.h"
 #include "JSGlobalObject.h"
 #include "LinkTimeConstant.h"
+#include "OwnershipWords.h"
 #include "RememberedSlot.h"
 #include "StackManager.h"
 #include "TypedArrayType.h"
@@ -372,40 +373,6 @@ struct AtomicField {
     JSCell* key;
     uint32_t structureID;
     uint32_t offset;
-};
-
-struct OwnershipWords {
-    // The cell that the thread is using without its lock.
-    JSCell* section;
-    // What the second half of a header is compared with. No cell matches once the watchpoint has fired, or while the collector marks.
-    uint32_t owned;
-    uint32_t ownedInt32;
-    uint32_t ownedDouble;
-    uint32_t ownedContiguous;
-    uint32_t sharedRead;
-    uint32_t sharedWrite;
-    uint32_t tag;
-    int32_t locksUntilReview;
-    uint32_t random;
-    uint32_t processorHasLSE;
-    uint64_t bitsOfBirth;
-    uintptr_t cellAndUseToReview;
-    LoopHolds* loopHolds;
-    int32_t turnsLeftInBurst;
-    uint32_t pausesOfBurst;
-    // Where a stub keeps operands that it has no register for, as long as it has its cell. The collector does not look here.
-    uint64_t operandsSetAside[16];
-    int32_t substringHitsUntilOneIsResolved;
-    // Other threads have taken too many of its promises or frames, so those get no more tags.
-    uint32_t handsOverPromises;
-    AtomicField* atomicFields;
-    // By tag, a byte that is set while no cell with that tag can be in a section. That of BeingTaken is never set.
-    static constexpr unsigned shiftOfQuietOwners = 7;
-    const void* quietOwners;
-    // By the low byte of the shape word. Set with the other threads stopped, and for good. See AOTSharedFields.h.
-    std::array<uint8_t, 256> fieldsLeaveSlotsUnderLock;
-    // Stale unless the section has Ownership::sectionHasSecondCell.
-    JSCell* secondCellOfSection;
 };
 
 struct Instance : InstanceHeader {

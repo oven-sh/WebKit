@@ -1719,6 +1719,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/Options.h
     runtime/OptionsList.h
     runtime/OwedOutOfMemoryError.h
+    runtime/OwnershipWords.h
     runtime/PageCount.h
     runtime/ParseInt.h
     runtime/PinballCompletion.h

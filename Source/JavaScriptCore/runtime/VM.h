@@ -48,6 +48,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <JavaScriptCore/NativeFunction.h>
 #include <JavaScriptCore/NonLatin1SingleCharacterStringCache.h>
 #include <JavaScriptCore/NumericStrings.h>
+#include <JavaScriptCore/OwnershipWords.h>
 #include <JavaScriptCore/PropertyRun.h>
 #include <JavaScriptCore/SmallStrings.h>
 #include <JavaScriptCore/StringReplaceCache.h>
@@ -307,6 +308,9 @@ public:
     void createCellsThatThreadsShare();
     void didMoveToCurrentThread() { m_slotOfMachineCode = ThreadLocks::slotOfMachineCode(); }
     static constexpr ptrdiff_t offsetOfSlotOfMachineCode() { return OBJECT_OFFSETOF(VM, m_slotOfMachineCode); }
+    // Only with threadsUseJIT().
+    AOT::OwnershipWords& ownership() { return m_ownership; }
+    static constexpr ptrdiff_t offsetOfOwnership() { return OBJECT_OFFSETOF(VM, m_ownership); }
 
     Watchdog* watchdog() { return m_watchdog.getIfExists(); }
     Watchdog& ensureWatchdog() { return m_watchdog.get(*this); }
@@ -506,6 +510,7 @@ private:
     VMGroup* const m_group;
     // That of the thread which has the API lock.
     ThreadLocks::Slot* m_slotOfMachineCode { nullptr };
+    AOT::OwnershipWords m_ownership { };
 
     bool hasEntryScopeServiceRequest(EntryScopeService service)
     {

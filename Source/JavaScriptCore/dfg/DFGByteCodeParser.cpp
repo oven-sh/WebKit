@@ -7603,7 +7603,7 @@ ObjectPropertyCondition ByteCodeParser::presenceConditionIfConsistent(JSObject* 
 void ByteCodeParser::checkReplacement(
     Node* base, UniquedStringImpl* uid, PropertyOffset offset, const StructureSet& set)
 {
-    if (JSObject* knownBase = base->dynamicCastConstant<JSObject*>()) {
+    if (JSObject* knownBase = base->dynamicCastConstant<JSObject*>(); knownBase && !m_graph.usesThreads()) {
         auto condition = presenceConditionIfConsistent(knownBase, uid, offset, set);
         if (condition) {
             auto replacementCondition = condition.attemptToMakeReplacementWithoutBarrier();
@@ -7725,7 +7725,9 @@ Node* ByteCodeParser::replace(Node* base, unsigned identifier, const PutByVarian
     RELEASE_ASSERT(variant.kind() == PutByVariant::Replace);
 
     checkReplacement(base, m_graph.identifiers()[identifier], variant.offset(), variant.structure());
-    return handlePutByOffset(base, identifier, variant.offset(), value);
+    Node* store = handlePutByOffset(base, identifier, variant.offset(), value);
+    SharedHeap::describeStore(m_graph, store->storageAccessData(), variant);
+    return store;
 }
 
 void ByteCodeParser::simplifyGetByStatus(Node* base, GetByStatus& getByStatus)
@@ -8358,6 +8360,7 @@ void ByteCodeParser::handlePutById(
         StorageAccessData* data = m_graph.m_storageAccessData.add();
         data->offset = variant.offset();
         data->identifierNumber = identifierNumber;
+        SharedHeap::describeStore(m_graph, *data, variant);
         
         // NOTE: We could GC at this point because someone could insert an operation that GCs.
         // That's fine because:
@@ -8534,6 +8537,7 @@ void ByteCodeParser::handlePutPrivateNameById(
         StorageAccessData* data = m_graph.m_storageAccessData.add();
         data->offset = variant.offset();
         data->identifierNumber = identifierNumber;
+        SharedHeap::describeStore(m_graph, *data, variant);
         
         // NOTE: We could GC at this point because someone could insert an operation that GCs.
         // That's fine because:

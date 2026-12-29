@@ -428,10 +428,17 @@ JSC_DEFINE_JIT_OPERATION(operationCreateThis, JSCell*, (JSGlobalObject* globalOb
             scope.releaseAssertNoException();
             ObjectAllocationProfileWithPrototype* allocationProfile = rareData->objectAllocationProfile();
             Structure* structure = allocationProfile->structure();
+            JSObject* prototype = allocationProfile->prototype();
+            while (threadsEnabled() && (!structure || !prototype)) [[unlikely]] {
+                CellLocker threadLocker { constructor };
+                uncheckedDowncast<JSFunction>(constructor)->ensureRareDataAndObjectAllocationProfile(globalObject, inlineCapacity);
+                scope.releaseAssertNoException();
+                structure = allocationProfile->structure();
+                prototype = allocationProfile->prototype();
+            }
             result = constructEmptyObject(vm, structure);
             if (structure->hasPolyProto()) {
-                JSObject* prototype = allocationProfile->prototype();
-                ASSERT(prototype == uncheckedDowncast<JSFunction>(constructor)->prototypeForConstruction(vm, globalObject));
+                ASSERT(threadsEnabled() || prototype == uncheckedDowncast<JSFunction>(constructor)->prototypeForConstruction(vm, globalObject));
                 result->putDirectOffset(vm, knownPolyProtoOffset, prototype);
                 prototype->didBecomePrototype(vm);
                 ASSERT_WITH_MESSAGE(!hasIndexedProperties(result->indexingType()), "We rely on JSFinalObject not starting out with an indexing type otherwise we would potentially need to convert to slow put storage");

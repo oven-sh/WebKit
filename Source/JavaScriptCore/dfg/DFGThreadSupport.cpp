@@ -292,6 +292,13 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(PutGetterByVal, Refused)
     ENTRY(PutSetterByVal, Refused)
 
+    // Only with threads
+    ENTRY(BeginWrite, HasForm)
+    ENTRY(EndWrite, HasForm)
+    ENTRY(PublicationFence, HasForm)
+    ENTRY(BeginStrip, HasForm)
+    ENTRY(StripGoesOn, HasForm)
+
     // Inline caches
     ENTRY(GetById, Refused)
     ENTRY(GetByIdFlush, Refused)
@@ -633,7 +640,7 @@ static void logRefusal(Graph& graph, Node* node)
 
 bool isRefusedForThreads(Graph& graph)
 {
-    if (graph.m_planStage < PlanStage::AfterFixup || Options::ignoreDFGRefusalsForThreads())
+    if (graph.m_planStage < PlanStage::AfterFixup)
         return false;
 
     bool isRefused = false;
@@ -641,13 +648,12 @@ bool isRefusedForThreads(Graph& graph)
         for (Node* node : *block) {
             if (threadSupportOf(graph, node) != ThreadSupport::Refused) [[likely]]
                 continue;
-            if (!Options::logDFGRefusalsForThreads())
-                return true;
-            logRefusal(graph, node);
+            if (Options::logDFGRefusalsForThreads())
+                logRefusal(graph, node);
             isRefused = true;
         }
     }
-    return isRefused;
+    return isRefused && !Options::ignoreDFGRefusalsForThreads();
 }
 
 } // namespace JSC::DFG

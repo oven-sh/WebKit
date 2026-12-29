@@ -632,6 +632,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case CheckTierUpInLoop:
     case CheckTierUpAtReturn:
     case CheckTierUpAndOSREnter:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case BeginStrip:
+    case StripGoesOn:
     case LoopHint:
     case ProfileType:
     case ProfileControlFlow:
@@ -658,14 +663,14 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
 
     case CheckTraps:
+        // Other Threads run here, or stop this one for any change, and a loop has to see what they write.
+        if (graph.usesThreads()) [[unlikely]] {
+            read(Heap);
+            write(Heap);
+            return;
+        }
         read(InternalState);
         write(InternalState);
-        if (graph.usesThreads()) [[unlikely]] {
-            // Other threads detach and resize buffers here, and a loop has to see what they write.
-            write(MiscFields);
-            write(TypedArrayProperties);
-            write(Watchpoint_fire);
-        }
         return;
 
     case InvalidationPoint:
