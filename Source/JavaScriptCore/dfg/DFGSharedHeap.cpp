@@ -84,6 +84,12 @@ bool needsRetest(Graph& graph, Node* node, Edge edge)
     case PutPrivateNameById:
     case MultiPutByOffset:
         return edge.node() == node->child1().node();
+    // The folds of a definition go by no structure but that of its descriptor.
+    case ObjectDefineProperty:
+        return edge.node() == node->child3().node();
+    case ObjectDefinePropertyFromFields:
+    case DefineDataProperty:
+        return false;
     default:
         return !(node->flags() & NodeNeedsNoRetest) && mayConcludeFromHeader(graph, node);
     }
