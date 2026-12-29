@@ -475,6 +475,8 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
 - **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless a sticky `test()` goes on in it, and no match is folded.
+  That exception keeps lexers fast, and is a limit: in the FTL, while a `/y` `test()` runs from a `lastIndex` above 0, its thread is a straggler ("Stopping threads" in `Threads.md`).
+  So nothing is collected until it ends, and threads that allocate are slowed down while the heap grows. In every tier the same holds after 32 searches in one 16 KB region of a subject.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
   One that threads keep overwriting is striped as in a compiled program, and operations store to it.
@@ -486,7 +488,6 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is changed in a [write](#writes), by a compare-and-swap.
   It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`. A change under the lock ends with a fence.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
-- **A restricted object gets its first new prototype with the other threads stopped.** So every tier can test for the restriction and then load the prototype, as `getPrototypeOf()` and `instanceof` do.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
 - **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.
