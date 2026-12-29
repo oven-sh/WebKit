@@ -233,10 +233,26 @@ JumpList storeElement(MacroAssembler& jit, IndexingType shape, Bound bound, Regi
 {
     JumpList done;
     JumpList failed;
+    if (bound == Bound::Length || isPrivate == IsPrivate::No) {
+        // This length only picks the kind of write. Threads that overwrite in exclusive ones would never get to share the object.
+        JumpList isUnknown;
+        if (bound == Bound::Vector) {
+            isUnknown = loadButterflyOfTestedShape(jit, shape, object, butterfly);
+            failed.append(jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(butterfly)));
+        }
+        // JSObject::tryOverwriteElement()
+        auto overwrite = jit.label();
+        changeInWrite(jit, isPrivate, ThreadsAccess::WriteMode::Shared, shape, object, butterfly, scratch, done, failed, [&](JumpList& givesUp) {
+            givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(butterfly)));
+            Ordering::storeRelease64(jit, bits, slotOf(butterfly, index));
+        });
+        if (!isUnknown.empty()) {
+            isUnknown.link(&jit);
+            jit.branchTest8(MacroAssembler::NonZero, headerOf(object), CellLockAssembler::bothBits).linkTo(overwrite, &jit);
+        }
+    }
     if (bound == Bound::Vector) {
-        Jump isUsedByOthers;
-        if (isPrivate == IsPrivate::No)
-            isUsedByOthers = jit.branchTest8(MacroAssembler::NonZero, headerOf(object), CellLockAssembler::bothBits);
+        std::exchange(failed, { }).link(&jit);
         changeInWrite(jit, isPrivate, ThreadsAccess::WriteMode::Exclusive, shape, object, butterfly, scratch, done, failed, [&](JumpList& givesUp) {
             givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, vectorLengthOf(butterfly)));
             Ordering::storeRelease64(jit, bits, slotOf(butterfly, index));
@@ -245,16 +261,7 @@ JumpList storeElement(MacroAssembler& jit, IndexingType shape, Bound bound, Regi
             Ordering::storeRelease32(jit, scratch, lengthOf(butterfly));
             isBelowLength.link(&jit);
         });
-        if (isPrivate == IsPrivate::Yes)
-            return failed;
-        isUsedByOthers.link(&jit);
     }
-
-    // JSObject::tryOverwriteElement()
-    changeInWrite(jit, isPrivate, ThreadsAccess::WriteMode::Shared, shape, object, butterfly, scratch, done, failed, [&](JumpList& givesUp) {
-        givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(butterfly)));
-        Ordering::storeRelease64(jit, bits, slotOf(butterfly, index));
-    });
     done.link(&jit);
     return failed;
 }
