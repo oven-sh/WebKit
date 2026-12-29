@@ -249,6 +249,9 @@ a loop whose only shared access is one load sees a write as late as a [burst](Th
 The estimates below were too low. They had overwrites in the cell as plain stores, loads out of order, and the ordinary inline caches and runtime. As built, with flags at the invalidation points and before B3 had its fences,
 one Thread took 1.82 times the ordinary JIT's time on 19 programs of JetStream 2. Leaving out one cost after another gave 1.70 (a `nop` for each flag), 1.65 (plain stores), 1.35 (no order), 1.26 (no writes) and 1.19 (no polls or points).
 
+The last column is the worst whole program. A single loop can lose far more, because whatever depends on a field stays in it: `out[i] = i * Math.cos(o.angle)` takes about 20 times as long,
+and `o.a[i] += o.b[i] * 2` on `Float64Array`s about 6 times. Reading the field into a variable in front of the loop avoids that.
+
 The ordinary FTL was made to pay each cost, on Linux x86-64. The times are after warming up. The first two columns are good to about 2%, and the mean of 18 programs of JetStream 2 to 1%.
 
 | | Prettier | tsc | Mean | Worst |
