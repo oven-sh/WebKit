@@ -966,7 +966,7 @@ void VMGroup::actAsEachVM(const ScopedLambda<void(VM&)>& function)
         if (!hadAccess)
             vm.heap.setHasAccessInGroup(false);
         member->m_hasRunSinceLastCollection = true;
-        member->m_codeMayHaveBeenPatched = true;
+        member->m_codeMayHaveBeenPatched = Options::useJIT(); // WebAssembly relies on it too.
     }
 }
 
@@ -1504,7 +1504,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
         member->m_shouldCollect = false;
         member->m_needsEpilogue = true;
         member->m_hasRunSinceLastCollection = false;
-        member->m_codeMayHaveBeenPatched = true;
+        member->m_codeMayHaveBeenPatched = Options::useJIT(); // WebAssembly relies on it too.
         if (mayHaveGarbage && !member->m_hasGarbage.exchange(true))
             withNewGarbage.append(member);
     }

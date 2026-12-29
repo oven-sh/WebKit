@@ -808,6 +808,9 @@ bool Plan::isKnownToBeLiveDuringGC(AbstractSlotVisitor& visitor)
         return false;
     if (!!m_profiledDFGCodeBlock && !visitor.isMarked(m_profiledDFGCodeBlock))
         return false;
+    // The thread that has to install this can sleep for long. Until then the code holds what it refers to as weakly as afterwards.
+    if (threadsEnabled() && stage() == JITPlanStage::Ready && !m_weakReferences.areMarked(visitor)) [[unlikely]]
+        return false;
     return true;
 }
 
@@ -821,6 +824,8 @@ bool Plan::isKnownToBeLiveAfterGC()
     if (!m_vm->heap.isMarked(m_codeBlock->alternative()))
         return false;
     if (!!m_profiledDFGCodeBlock && !m_vm->heap.isMarked(m_profiledDFGCodeBlock))
+        return false;
+    if (threadsEnabled() && stage() == JITPlanStage::Ready && !m_weakReferences.areMarkedAfterGC(m_vm->heap)) [[unlikely]]
         return false;
     return true;
 }

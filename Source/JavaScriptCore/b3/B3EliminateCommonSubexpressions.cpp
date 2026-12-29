@@ -77,6 +77,8 @@ public:
 
     void add(MemoryValue* memory)
     {
+        if (memory->fenceRange() == MemoryValue::fenceOfCompiler()) [[unlikely]]
+            return;
         Matches& matches = m_map.add(memory->lastChild(), Matches()).iterator->value;
         if (matches.contains(memory))
             return;
@@ -428,6 +430,8 @@ private:
     void clobber(ImpureBlockData& data, HeapRange writes)
     {
         data.writes.add(writes);
+        if (writes == MemoryValue::fenceOfCompiler()) [[unlikely]]
+            return;
 
         data.memoryValuesAtTail.removeIf(
             [&](MemoryValue* memory) {
