@@ -896,7 +896,8 @@ protected:
     ArrayStorage* convertInt32ToArrayStorage(VM&, TransitionKind);
     ArrayStorage* convertInt32ToArrayStorage(VM&);
 
-    ContiguousJSValues convertDoubleToContiguous(VM&);
+    enum class IsBeingInitialized : bool { No, Yes };
+    ContiguousJSValues convertDoubleToContiguous(VM&, IsBeingInitialized = IsBeingInitialized::No);
     ArrayStorage* convertDoubleToArrayStorage(VM&, TransitionKind);
     ArrayStorage* convertDoubleToArrayStorage(VM&);
         
@@ -986,6 +987,7 @@ private:
     JS_EXPORT_PRIVATE void setIndexQuicklyToUndecided(VM&, unsigned index, JSValue);
     JS_EXPORT_PRIVATE void convertInt32ToDoubleOrContiguousWhilePerformingSetIndex(VM&, unsigned index, JSValue);
     JS_EXPORT_PRIVATE void convertDoubleToContiguousWhilePerformingSetIndex(VM&, unsigned index, JSValue);
+    JS_EXPORT_PRIVATE void convertDoubleToContiguousWhileInitializingIndex(VM&, unsigned index, JSValue);
         
     bool ensureLengthSlow(VM&, unsigned length);
         

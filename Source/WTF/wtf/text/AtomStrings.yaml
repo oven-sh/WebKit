@@ -813,6 +813,8 @@
 - appendToDisposableStack
 - tryClaimDisposableStack
 - useJSThreads
+- arrayIteratorNextUnderLock
+- tryAdvanceArrayIterator
 - claimGenerator
 - releaseGenerator
 - beginHold
@@ -822,6 +824,7 @@
 - addDisposableResource
 - apply
 - arrayIteratorNextHelper
+- arrayIteratorNextWithThreads
 - at
 - builtinMapIterable
 - builtinSetIterable

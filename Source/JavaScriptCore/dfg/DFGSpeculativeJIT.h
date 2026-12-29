@@ -1345,6 +1345,7 @@ public:
     void compileGetButterfly(Node*);
     void compileGetValidatedButterfly(Node*);
     void compileCheckButterfly(Node*);
+    void speculateElementsAreWritable(Node*, GPRReg object, GPRReg butterfly);
     void compileAccessSharedElements(Node*);
     void compileCallDOMGetter(Node*);
     void compileCallDOM(Node*);

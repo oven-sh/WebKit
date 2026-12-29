@@ -11,6 +11,8 @@
 #include "DFGEdge.h"
 #include "PropertyOffset.h"
 #include <wtf/Function.h>
+#include <wtf/HashMap.h>
+#include <wtf/HashSet.h>
 #include <wtf/Vector.h>
 
 namespace JSC {
@@ -30,6 +32,11 @@ namespace SharedHeap {
 
 constexpr int32_t turnsOfStrip = 1024;
 
+struct Hold {
+    unsigned slot { 0 };
+    bool butterflyMayVary { false };
+};
+
 struct State {
     // A node that is executed finds the heap as it is, and not as the abstract interpreter knows it. So that concludes from what
     // may be stale only for constant folding, which takes the conclusion back unless it replaces the node.
@@ -43,6 +50,10 @@ struct State {
 
     // A read whose answer can change is only folded where it can have an invalidation point. CSE removes that unless a load lies in front.
     Function<bool()> tryAddInvalidationPoint;
+
+    // Fixup leaves them in bounds, whatever exits other threads have taken since they were parsed.
+    HashSet<Node*> readsThatMayBeRepeated;
+    HashMap<Node*, Hold> holdsOfStores;
 };
 
 void forgetStructureIfReadAgain(Graph&, Node*, Edge, AbstractValue&);

@@ -35,6 +35,7 @@
 #include "DFGDominators.h"
 #include "DFGGraph.h"
 #include "DFGPhase.h"
+#include "DFGSharedElements.h"
 #include <wtf/IndexMap.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -593,7 +594,7 @@ private:
                             break;
                         }
 
-                        if (!!heap && m_maps.findReplacement(heap))
+                        if (!!heap && m_maps.findReplacement(heap) && !overwritesElement(m_graph, m_node))
                             m_node->setOp(PutByValDirectResolved);
                     }
 

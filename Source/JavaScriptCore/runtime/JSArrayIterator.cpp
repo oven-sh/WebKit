@@ -69,6 +69,21 @@ void JSArrayIterator::finishCreation(VM& vm)
         Base::internalField(index).set(vm, this, values[index]);
 }
 
+bool JSArrayIterator::tryAdvance(int64_t index, int64_t newIndex)
+{
+    CellLocker threadLocker { this };
+    if (this->index() != index)
+        return false;
+    // The caller's length can be older than its index.
+    if (newIndex == doneIndex && index != doneIndex) {
+        JSObject* iterated = iteratedObject();
+        if (static_cast<uint64_t>(index) < (isTypedView(iterated->type()) ? uncheckedDowncast<JSArrayBufferView>(iterated)->length() : iterated->getArrayLength()))
+            return false;
+    }
+    setIndex(newIndex);
+    return true;
+}
+
 bool JSArrayIterator::nextOfArrayLike(JSGlobalObject* globalObject, JSValue& value)
 {
     VM& vm = globalObject->vm();

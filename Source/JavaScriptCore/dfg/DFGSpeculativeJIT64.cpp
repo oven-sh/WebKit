@@ -6052,6 +6052,7 @@ void SpeculativeJIT::compile(Node* node)
         noResult(node);
         break;
 
+    case ReleaseHolds:
     case BeginStrip:
     case StripGoesOn:
         DFG_CRASH(m_graph, node, "Unexpected node"_s);

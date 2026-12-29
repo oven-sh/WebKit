@@ -787,6 +787,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case BeginWrite:
     case EndWrite:
     case PublicationFence:
+    case ReleaseHolds:
     case BeginStrip:
     case StripGoesOn:
     case SuperSamplerBegin:

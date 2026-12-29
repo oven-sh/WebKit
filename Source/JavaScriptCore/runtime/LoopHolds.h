@@ -61,6 +61,10 @@ public:
     // For a thread that has set heldBit and taken the tag off which told of that.
     static void tellHoldersThatListMayHaveGrown(JSCell*);
 
+    // For a strip of the FTL, which finds out at its next store that it has lost a HeldVector. So these let go of any others as they need.
+    static bool tryHoldVector(VM&, JSCell*, unsigned slot);
+    static void releaseVectors(VM&);
+
     // In between, this thread may lock, and other threads can take the lists away. False if one has.
     void lend();
     bool takeBack();

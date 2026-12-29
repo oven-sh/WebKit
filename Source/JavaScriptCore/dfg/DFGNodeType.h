@@ -618,6 +618,7 @@ namespace JSC::DFG {
     macro(PublicationFence, NodeMustGenerate) \
     macro(BeginStrip, NodeMustGenerate) \
     macro(StripGoesOn, NodeResultBoolean | NodeMustGenerate) \
+    macro(ReleaseHolds, NodeMustGenerate) \
     \
     /* Must generate because of Proxies on the prototype chain */ \
     macro(HasIndexedProperty, NodeMustGenerate | NodeResultBoolean | NodeHasVarArgs) \

@@ -1,3 +1,4 @@
+//@ slow!
 //@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--jsThreadCarriers=1", "--jsThreadSpareCarriers=0", "--jsThreadTimeSlice=50", "--jsThreadsPreemptAtPolls=1000")
 
 // The change is made on the reader's own VM, while the reader is switched out at a poll or is parked.

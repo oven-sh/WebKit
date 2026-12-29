@@ -103,6 +103,8 @@ public:
     }
     
     DFG::CommonData common;
+    // How many HeldVectors an exit has to release.
+    uint8_t numberOfHolds { 0 };
     OSRExitStream m_osrExits;
     DFG::OSRExitStubs m_osrExitStubs;
     RegisterAtOffsetList m_calleeSaveRegisters;

@@ -1176,6 +1176,8 @@ private:
         case PutByValDirectResolved:
         case PutByValDirect:
             compilePutByVal();
+            if (hasWeakMemoryOrder && m_graph.usesThreads() && endsInitializationOfArray(nodeIndex)) [[unlikely]]
+                mutatorFence();
             break;
         case MultiPutByVal:
             compileMultiPutByVal();
@@ -1865,6 +1867,9 @@ private:
             break;
         case PublicationFence:
             m_out.fence(&m_heaps.root, nullptr);
+            break;
+        case ReleaseHolds:
+            compileReleaseHolds();
             break;
         case BeginStrip:
             setTurnsLeftInStrip(m_out.constInt32(SharedHeap::turnsOfStrip));
@@ -7343,6 +7348,9 @@ IGNORE_CLANG_WARNINGS_END
 
     void compilePutByVal()
     {
+        if (overwritesElement(m_graph, m_node)) [[unlikely]]
+            return compileOverwriteElement();
+
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
         Edge child1 = m_graph.varArgChild(m_node, 0);
         Edge child2 = m_graph.varArgChild(m_node, 1);
@@ -9128,6 +9136,14 @@ IGNORE_CLANG_WARNINGS_END
     }
 
 
+    static RegisterSet registersLiveUpToExit(const StackmapGenerationParams& params, unsigned firstExitArgument)
+    {
+        RegisterSet live = params.unavailableRegisters();
+        for (unsigned i = firstExitArgument; i < params.size(); ++i)
+            params[i].addUsedRegistersTo(false, live);
+        return live;
+    }
+
     void compileGetValidatedButterfly()
     {
         LValue object = lowCell(m_node->child1());
@@ -9152,15 +9168,109 @@ IGNORE_CLANG_WARNINGS_END
             params.addLatePath([=](CCallHelpers& jit) {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
                 failed.link(&jit);
-                RegisterSet live = params.unavailableRegisters();
-                for (unsigned i = 2; i < params.size(); ++i)
-                    params[i].addUsedRegistersTo(false, live);
-                callOperation(state->vm(), live, jit, nullptr, operationGetValidatedButterfly, resultGPR, objectGPR, CCallHelpers::TrustedImm32(shape));
+                callOperation(state->vm(), registersLiveUpToExit(params, 2), jit, nullptr, operationGetValidatedButterfly, resultGPR, objectGPR, CCallHelpers::TrustedImm32(shape));
                 jit.branchTestPtr(CCallHelpers::NonZero, resultGPR).linkTo(done, &jit);
                 descriptor->emitOSRExit(*state, UnstableButterfly, origin, jit, params, nodeIndex, 2);
             });
         });
         setStorage(patchpoint);
+    }
+
+    bool endsInitializationOfArray(unsigned nodeIndex)
+    {
+        if (!initializesNewArray(m_highBlock->at(nodeIndex)))
+            return false;
+        while (m_highBlock->at(++nodeIndex)->isConstant()) { }
+        return !initializesNewArray(m_highBlock->at(nodeIndex));
+    }
+
+    void compileOverwriteElement()
+    {
+        DFG_NODE_DO_TO_CHILDREN(m_graph, m_node, speculate);
+        IndexingType shape = toIndexingShape(m_node->arrayMode().type());
+        LValue object = lowCell(m_graph.child(m_node, 0));
+        LValue index = lowInt32(m_graph.child(m_node, 1));
+        LValue value = shape == DoubleShape ? lowDouble(m_graph.child(m_node, 2)) : lowJSValue(m_graph.child(m_node, 2), ManualOperandSpeculation);
+        LValue butterfly = lowStorage(m_graph.child(m_node, 3));
+        LValue extendedIndex = m_out.zeroExtPtr(index);
+        IndexedAbstractHeap& heap = m_heaps.forArrayType(m_node->arrayMode().type());
+
+        auto hold = m_graph.m_sharedHeap.holdsOfStores.getOptional(m_node);
+        if (!hold) {
+            if (m_isInWrite) {
+                speculate(UnstableButterfly, noValue(), nullptr, m_out.testNonZero32(m_out.load32(object, m_heaps.JSCell_usefulBytes), m_out.constInt32(ElementAssembler::bitsAgainstOverwriting(shape))));
+                speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(m_out.loadPtr(object, m_heaps.JSObject_butterfly), butterfly));
+            }
+            speculate(OutOfBounds, noValue(), nullptr, m_out.aboveOrEqual(index, m_out.load32(butterfly, m_heaps.Butterfly_publicLength)));
+            m_out.store(value, m_out.baseIndex(heap, butterfly, extendedIndex));
+            return;
+        }
+
+        m_ftlState.jitCode->numberOfHolds = std::max<uint8_t>(m_ftlState.jitCode->numberOfHolds, hold->slot + 1);
+        OSRExitDescriptor* descriptor = appendOSRExitDescriptor(noValue(), nullptr);
+        auto exitArguments = buildExitArguments(descriptor, m_origin.forExit, noValue());
+        constexpr unsigned firstExitArgument = 5;
+
+        PatchpointValue* patchpoint = m_out.patchpoint(Void);
+        for (LValue operand : { m_vmValue, object, butterfly, extendedIndex, value })
+            patchpoint->appendSomeRegister(operand);
+        patchpoint->appendVectorWithRep(exitArguments, ValueRep::LateColdAny);
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->numGPScratchRegisters = 1;
+        patchpoint->effects = Effects::forCheck();
+        m_heaps.decoratePatchpointWrite(&heap.atAnyIndex(), patchpoint);
+        patchpoint->setGenerator([hold = *hold, shape, descriptor, state = &m_ftlState, origin = m_origin, nodeIndex = m_nodeIndexInGraph](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            GPRReg vmGPR = params[0].gpr();
+            GPRReg arrayGPR = params[1].gpr();
+            GPRReg butterflyGPR = params[2].gpr();
+            GPRReg indexGPR = params[3].gpr();
+            GPRReg scratchGPR = params.gpScratch(0);
+
+            CCallHelpers::JumpList isNotHeld;
+            if (hold.butterflyMayVary)
+                isNotHeld.append(ElementAssembler::branchIfOtherVectorIsHeld(jit, hold.slot, vmGPR, butterflyGPR));
+            isNotHeld.append(ElementAssembler::branchIfIndexIsNotHeld(jit, hold.slot, vmGPR, indexGPR));
+            auto isHeld = jit.label();
+            CCallHelpers::BaseIndex element(butterflyGPR, indexGPR, CCallHelpers::TimesEight);
+            if (shape == DoubleShape)
+                jit.storeDouble(params[4].fpr(), element);
+            else
+                jit.store64(params[4].gpr(), element);
+            auto done = jit.label();
+
+            params.addLatePath([=](CCallHelpers& jit) {
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+                isNotHeld.link(&jit);
+                auto failed = ElementAssembler::holdVector(jit, hold.slot, shape, vmGPR, arrayGPR, butterflyGPR, scratchGPR);
+                failed.append(ElementAssembler::branchIfIndexIsNotHeld(jit, hold.slot, vmGPR, indexGPR));
+                jit.jump().linkTo(isHeld, &jit);
+
+                failed.link(&jit);
+                if (shape == DoubleShape)
+                    jit.moveDoubleTo64(params[4].fpr(), scratchGPR);
+                else
+                    jit.move(params[4].gpr(), scratchGPR);
+                callOperation(state->vm(), registersLiveUpToExit(params, firstExitArgument), jit, nullptr, operationHoldAndOverwriteElement, scratchGPR, vmGPR, arrayGPR, butterflyGPR, indexGPR, scratchGPR, CCallHelpers::TrustedImm32(hold.slot << 8 | shape));
+                jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(ExitKindUnset)).linkTo(done, &jit);
+                auto isOutOfBounds = jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(OutOfBounds));
+                descriptor->emitOSRExit(*state, UnstableButterfly, origin, jit, params, nodeIndex, firstExitArgument);
+                isOutOfBounds.link(&jit);
+                descriptor->emitOSRExit(*state, OutOfBounds, origin, jit, params, nodeIndex, firstExitArgument);
+            });
+        });
+    }
+
+    void compileReleaseHolds()
+    {
+        PatchpointValue* patchpoint = m_out.patchpoint(Void);
+        patchpoint->appendSomeRegister(m_vmValue);
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->numGPScratchRegisters = 1;
+        patchpoint->setGenerator([count = m_node->numberOfHolds()](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            ElementAssembler::releaseVectors(jit, count, params[0].gpr(), params.gpScratch(0));
+        });
     }
 
     void compileCheckButterfly()
@@ -9189,10 +9299,10 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->numGPScratchRegisters = 2;
         patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
-        patchpoint->setGenerator([access, vm = &vm()](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        patchpoint->setGenerator([access, globalObject = m_graph.globalObjectFor(m_origin.semantic)](CCallHelpers& jit, const StackmapGenerationParams& params) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             GPRReg resultGPR = params[0].gpr();
-            auto failed = access.emit(jit, *vm, params[1].gpr(), params[2].gpr(), params[3].gpr(), resultGPR, params.gpScratch(0), params.gpScratch(1));
+            auto failed = access.emit(jit, globalObject, params[1].gpr(), params[2].gpr(), params[3].gpr(), resultGPR, params.gpScratch(0), params.gpScratch(1));
             auto done = jit.label();
             params.addLatePath([=](CCallHelpers& jit) {
                 failed.link(&jit);
