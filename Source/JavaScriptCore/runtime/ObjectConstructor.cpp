@@ -1477,6 +1477,7 @@ static NEVER_INLINE bool isFoundFrozen(VM& vm, JSObject* object)
 static NEVER_INLINE JSGlobalObject* globalObjectToFreeze(JSGlobalObject* globalObject, JSObject* object)
 {
     VM& vm = globalObject->vm();
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     while (object->type() == ProxyObjectType) {
         auto* proxy = uncheckedDowncast<ProxyObject>(object);
         auto* handler = dynamicDowncast<JSFinalObject>(proxy->handler());
@@ -1484,7 +1485,9 @@ static NEVER_INLINE JSGlobalObject* globalObjectToFreeze(JSGlobalObject* globalO
             return nullptr;
         for (const Identifier* trap : { &Identifiers::preventExtensionsAtom(), &Identifiers::ownKeysAtom(), &Identifiers::getOwnPropertyDescriptorAtom(), &Identifiers::definePropertyAtom() }) {
             PropertySlot slot(handler, PropertySlot::InternalMethodType::VMInquiry, &vm);
-            if (handler->getPropertySlot(globalObject, *trap, slot) || slot.isTaintedByOpaqueObject())
+            bool hasTrap = handler->getPropertySlot(globalObject, *trap, slot);
+            scope.assertNoException();
+            if (hasTrap || slot.isTaintedByOpaqueObject())
                 return nullptr;
         }
         object = proxy->target();
