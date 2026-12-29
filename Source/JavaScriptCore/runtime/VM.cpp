@@ -2106,9 +2106,10 @@ WatchpointSet& VM::ensureDetachingWatchpointSet(JSArrayBufferView* view)
 
 void VM::didDetach(JSArrayBufferView* view)
 {
-    if (threadsEnabled()) [[unlikely]] {
+    // A VM that shuts down detaches the buffers that only it has left.
+    if (threadsEnabled() && !heap.isShuttingDown()) [[unlikely]] {
         // Each thread's code watches a set of its own. No thread compiles code now.
-        RELEASE_ASSERT(!group()->hasThreads() || group()->currentThreadHasStoppedOthers() || heap.isShuttingDown());
+        RELEASE_ASSERT(!group()->hasThreads() || group()->currentThreadHasStoppedOthers());
         for (VM* vm : group()->vms()) {
             if (!vm->m_detachingWatchpointSets)
                 continue;
