@@ -1204,7 +1204,7 @@ static ALWAYS_INLINE JSValue performLLIntGetByIDImpl(BytecodeIndex bytecodeIndex
         JSCell* baseCell = baseValue.asCell();
         Structure* structure = baseCell->structure();
         if (slot.isValue() && slot.slotBase() == baseValue) {
-            ConcurrentJSLocker locker(codeBlock->m_lock);
+            InlineConcurrentJSLocker locker(codeBlock->m_lock);
             // Start out by clearing out the old cache.
 #if ENABLE(AOT)
             bool cacheHadStructure = hasCompiledCode && metadata.mode == GetByIdMode::Default && metadata.defaultMode.structureID;
@@ -1242,6 +1242,7 @@ static ALWAYS_INLINE JSValue performLLIntGetByIDImpl(BytecodeIndex bytecodeIndex
 #if ENABLE(AOT)
 static NEVER_INLINE JSValue performLLIntGetByIDWithCompiledCode(BytecodeIndex bytecodeIndex, CodeBlock* codeBlock, JSGlobalObject* globalObject, JSValue baseValue, const Identifier& ident, GetByIdModeMetadata& metadata, bool handlerReadsTable = false, bool isAbsentFromTable = false)
 {
+    assumeThreadsEnabledIs<false>();
     return performLLIntGetByIDImpl<true>(bytecodeIndex, codeBlock, globalObject, baseValue, ident, metadata, handlerReadsTable, isAbsentFromTable);
 }
 #endif
@@ -1658,7 +1659,7 @@ LLINT_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_put_by_id)
                                 LLINT_END();
                         }
 
-                        ConcurrentJSLocker locker(codeBlock->m_lock);
+                        InlineConcurrentJSLocker locker(codeBlock->m_lock);
                         metadata.m_oldStructureID = oldStructure->id();
                         metadata.m_offset = slot.cachedOffset();
                         metadata.m_newStructureID = newStructure->id();
@@ -1683,14 +1684,14 @@ LLINT_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_put_by_id)
                 // fold loads of it. Many properties are stored only once, so wait for a second store, as the baseline IC does.
                 if (!metadata.m_sawReplace && !newStructure->propertyReplacementWatchpointSet(slot.cachedOffset())) {
                     {
-                        ConcurrentJSLocker locker(codeBlock->m_lock);
+                        InlineConcurrentJSLocker locker(codeBlock->m_lock);
                         metadata.m_sawReplace = true;
                     }
                     LLINT_END();
                 }
                 newStructure->didCachePropertyReplacement(vm, slot.cachedOffset());
                 {
-                    ConcurrentJSLocker locker(codeBlock->m_lock);
+                    InlineConcurrentJSLocker locker(codeBlock->m_lock);
                     metadata.m_oldStructureID = newStructure->id();
                     metadata.m_offset = slot.cachedOffset();
 #if ENABLE(AOT)

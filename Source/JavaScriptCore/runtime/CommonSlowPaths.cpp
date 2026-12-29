@@ -179,8 +179,10 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_this)
         CHECK_EXCEPTION();
         Structure* structure = allocationProfile->structure();
         JSObject* prototype = allocationProfile->prototype();
-        CommonSlowPaths::waitForAllocationProfile(globalObject, constructor, inlineCapacity, *allocationProfile, structure, prototype);
-        CHECK_EXCEPTION();
+        if (threadsEnabled()) [[unlikely]] {
+            CommonSlowPaths::waitForAllocationProfile(globalObject, constructor, inlineCapacity, *allocationProfile, structure, prototype);
+            CHECK_EXCEPTION();
+        }
         result = constructEmptyObject(vm, structure);
         if (structure->hasPolyProto()) {
             ASSERT(threadsEnabled() || prototype == constructor->prototypeForConstruction(vm, globalObject));
