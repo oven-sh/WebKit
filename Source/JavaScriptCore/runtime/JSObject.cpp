@@ -3837,7 +3837,7 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         {
             // While this waits for the lock, others may read the object and watch the value. Then nobody can before the store.
             std::optional<EngineLocker> watchpointsLocker;
-            if (structure->isWatchingReplacement() || !structure->haveTransitionWatchpointsFired())
+            if (structure->isWatchingReplacement() || (!structure->haveTransitionWatchpointsFired() && !structure->transitionWatchpointSet().tryInvalidateWithoutLock()))
                 watchpointsLocker.emplace(EngineLock::Watchpoints);
             structure->didReplaceProperty(offset);
             willTransition(vm, newStructure);

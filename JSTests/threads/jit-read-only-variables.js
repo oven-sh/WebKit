@@ -8,13 +8,19 @@ const ways = {
     "a value and writable": realm => realm.Object.defineProperty(realm, "variable", { value: -1, writable: false }),
     "writable": realm => Object.defineProperty(realm, "variable", { writable: false }),
     "freeze()": realm => realm.Object.freeze(realm),
+    "immutable": realm => assert($vm.makePropertiesImmutable(realm)),
+    // Stores without a lock have ended already.
+    "the second one": realm => {
+        Object.defineProperty(realm, "first", { writable: false });
+        Object.defineProperty(realm, "variable", { value: -1, writable: false });
+    },
 };
 
 let optimized = 0;
 for (const [way, makeReadOnly] of Object.entries(ways)) {
     for (let round = 0; round < 20; round++) {
         const realm = createGlobalObject();
-        realm.loadString("var variable = 0;");
+        realm.loadString("var variable = 0, first = 0;");
         const store = realm.loadString(`(function (value) { "use strict"; for (let i = 0; i < 50; i++) variable = value + i; })`);
         noInline(store);
         const progress = { warm: 0 };
@@ -37,7 +43,7 @@ for (const [way, makeReadOnly] of Object.entries(ways)) {
             Atomics.wait(progress, "warm", 0, 0.1);
         makeReadOnly(realm);
         const value = realm.variable;
-        if (way === "a value and writable")
+        if (way === "a value and writable" || way === "the second one")
             shouldBe(value, -1);
         for (let i = 0; i < 2000; i++)
             shouldBe(realm.variable, value);
@@ -48,7 +54,7 @@ for (const [way, makeReadOnly] of Object.entries(ways)) {
 }
 assert(optimized, "no thread ran optimized code");
 
-// A definition that is refused, or changes nothing, leaves the others alone, and one that declares the variable meanwhile does not get past the test.
+// A definition that is refused changes nothing.
 {
     const realm = createGlobalObject();
     realm.loadString("var variable = 0;");
@@ -57,6 +63,7 @@ assert(optimized, "no thread ran optimized code");
     realm.variable = 5;
     shouldBe(realm.variable, 5);
 }
+// The variable is declared while another thread is about to make it read-only.
 for (let round = 0; round < 200; round++) {
     const realm = createGlobalObject();
     const names = Array.from({ length: 100 }, (_, i) => `p${i}`).join();

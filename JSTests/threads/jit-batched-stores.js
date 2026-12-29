@@ -6,9 +6,9 @@ let optimized = 0;
 const rounds = 200;
 for (let round = 0; round < rounds; round++) {
     const { target, read } = loadString(`
-        const target${round} = { u: 0, x: 1 };
+        const target${round} = { u${round}: 0, x: 1 };
         // Another object gets a property first, so nobody watches the structure.
-        ({ u: 0, x: 1 }).other${round} = 1;
+        ({ u${round}: 0, x: 1 }).other${round} = 1;
         ({
             target: target${round},
             read(object) {
