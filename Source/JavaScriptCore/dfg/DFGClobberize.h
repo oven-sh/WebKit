@@ -2811,6 +2811,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
     }
 
+    case SelectValue:
     case ExtractValueFromWeakMapGet:
         def(PureValue(node));
         return;

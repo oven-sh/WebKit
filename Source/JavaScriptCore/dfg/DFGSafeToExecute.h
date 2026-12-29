@@ -341,6 +341,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case MapIteratorValue:
     case StringIteratorNext:
     case StringIteratorNextWithUndefined:
+    case SelectValue:
     case ExtractValueFromWeakMapGet:
     case WeakMapGet:
     case AtomicsIsLockFree:

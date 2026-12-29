@@ -547,6 +547,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(WeakSetAdd, Generic)
     ENTRY(WeakMapSet, Generic)
     ENTRY(ExtractValueFromWeakMapGet, Safe)
+    ENTRY(SelectValue, Safe)
 
     // Promises, generators and iterators
     ENTRY(CreatePromise, Safe)
