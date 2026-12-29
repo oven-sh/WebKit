@@ -33,6 +33,9 @@
 #include "ThreadsAccessAssembler.h"
 #include "VMGroup.h"
 #include "WeakMapImplInlines.h"
+#include "WeakMapPrototype.h"
+#include "WeakSetPrototype.h"
+#include "WebAssemblyFunction.h"
 #include <wtf/Scope.h>
 
 IGNORE_WARNINGS_BEGIN("frame-address")
@@ -294,6 +297,15 @@ bool mayInline(Intrinsic intrinsic)
     default:
         return false;
     }
+}
+
+bool prefersCallCache([[maybe_unused]] JSFunction* function)
+{
+#if ENABLE(WEBASSEMBLY)
+    return threadsEnabled() && function && function->inherits<WebAssemblyFunction>();
+#else
+    return false;
+#endif
 }
 
 bool mayInitializeField(Node* node)
@@ -581,7 +593,7 @@ static Address recentLastIndex(GPRReg entry)
     return Address(entry, OwnLastIndices::offsetOfRecent() + OBJECT_OFFSETOF(OwnLastIndices::Recent, value));
 }
 
-JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg result, GPRReg scratch)
+static JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg result, GPRReg scratch)
 {
     Jump isNotShared = branchIfNotSharedByThreads(jit, object, scratch);
     Jump isNotRecent = branchIfNoRecentLastIndex(jit, vm, object, scratch, result);
@@ -594,6 +606,17 @@ JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg re
     jit.load64(Ordering::behind(jit, scratch, Address(object, RegExpObject::offsetOfLastIndex())), result);
     done.link(&jit);
     return mayBeInMap;
+}
+
+JumpList loadLastIndexForSearch(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg isGlobalOrSticky, GPRReg result, GPRReg scratch)
+{
+    jit.load64(Address(object, RegExpObject::offsetOfLastIndex()), result);
+    Jump done = jit.branchTest32(CCallHelpers::Zero, isGlobalOrSticky);
+    JumpList slowCases = branchIfNotSharedByThreads(jit, object, scratch);
+    slowCases.append(branchIfNoRecentLastIndex(jit, vm, object, scratch, result));
+    jit.load64(recentLastIndex(result), result);
+    done.link(&jit);
+    return slowCases;
 }
 
 JumpList storeLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg value, GPRReg scratch, GPRReg entry)
@@ -884,7 +907,12 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
         jit.or64(TrustedImm64(JSValue::NumberTag), scratch2);
     }
     jit.move(result, scratch1);
-    tryCompareAndSwap(jit, scratch1, scratch2, Address(place)).linkTo(retry, &jit);
+    JumpList hasChanged = tryCompareAndSwap(jit, scratch1, scratch2, Address(place));
+    // The operation backs off.
+    if (op == AtomicsCompareExchange)
+        hasChanged.linkTo(retry, &jit);
+    else
+        slowCases.append(hasChanged);
     if (op == AtomicsStore)
         jit.move(operand, result);
     done.link(&jit);
@@ -1040,10 +1068,10 @@ static ALWAYS_INLINE VM& runningVM(JSGlobalObject* globalObject)
     return globalObject->vm();
 }
 
-#if ENABLE(AOT)
 // What the thunk of a write does, for a cell that C++ is about to lock.
-static NEVER_INLINE void considerAdopting(VM& vm, JSCell* cell)
+static NEVER_INLINE void considerAdopting([[maybe_unused]] VM& vm, [[maybe_unused]] JSCell* cell)
 {
+#if ENABLE(AOT)
     using namespace AOT::Ownership;
     AOT::OwnershipWords& words = vm.ownership();
     auto& header = headerOf(ThreadLocks::wordOf(cell));
@@ -1055,8 +1083,8 @@ static NEVER_INLINE void considerAdopting(VM& vm, JSCell* cell)
         header.compare_exchange_strong(found, (found & ~tagMask) | (owned & tagMask));
     else if (--words.locksUntilReview < 0)
         reviewWrite(vm, cell, false);
-}
 #endif
+}
 
 // False if it takes the lock or another storage.
 template<typename Collection>
@@ -1345,6 +1373,28 @@ JSC_DEFINE_JIT_OPERATION(operationMapSetWithThreads, void, (JSGlobalObject* glob
     auto* map = uncheckedDowncast<JSMap>(table);
     if (!tryAddAsOwner(vm, globalObject, map, JSValue::decode(key), JSValue::decode(value), hash))
         map->addNormalized(globalObject, JSValue::decode(key), JSValue::decode(value), hash);
+    OPERATION_RETURN(scope);
+}
+
+JSC_DEFINE_JIT_OPERATION(operationWeakSetAddWithThreads, void, (JSGlobalObject* globalObject, JSCell* table, JSCell* key, int32_t hash))
+{
+    BEGIN_OPERATION();
+    considerAdopting(vm, table);
+    if (canBeHeldWeakly(key)) [[likely]]
+        uncheckedDowncast<JSWeakSet>(table)->add(vm, key, JSValue(), hash);
+    else
+        throwTypeError(globalObject, scope, WeakSetInvalidValueError);
+    OPERATION_RETURN(scope);
+}
+
+JSC_DEFINE_JIT_OPERATION(operationWeakMapSetWithThreads, void, (JSGlobalObject* globalObject, JSCell* table, JSCell* key, EncodedJSValue value, int32_t hash))
+{
+    BEGIN_OPERATION();
+    considerAdopting(vm, table);
+    if (canBeHeldWeakly(key)) [[likely]]
+        uncheckedDowncast<JSWeakMap>(table)->add(vm, key, JSValue::decode(value), hash);
+    else
+        throwTypeError(globalObject, scope, WeakMapInvalidKeyError);
     OPERATION_RETURN(scope);
 }
 

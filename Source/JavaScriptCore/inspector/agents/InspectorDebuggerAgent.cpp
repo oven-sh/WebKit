@@ -1714,6 +1714,10 @@ void InspectorDebuggerAgent::didCreateNativeExecutable(JSC::NativeExecutable& na
     if (!JSC::Options::useJIT())
         return;
 
+    // The thunk would look for the exceptions of all threads in this VM.
+    if (JSC::threadsEnabled() && !JSC::threadsUseJIT())
+        return;
+
     if (m_symbolicBreakpoints.isEmpty())
         return;
 

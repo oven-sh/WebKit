@@ -1099,8 +1099,11 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
     if (object->structureID() != structureID)
         return { };
     WTF::loadLoadFence();
-    auto& slot = *std::bit_cast<std::atomic<EncodedJSValue>*>(object->locationForOffset(entry->offset));
-    for (EncodedJSValue word = slot.load();;) {
+    // Without the lock this rests on StableSlots.h, and on there being no poll from the two tests above to the end.
+    ASSERT(threadsUseJIT() && (locks || isInlineOffset(entry->offset)));
+    auto& slot = *std::bit_cast<std::atomic<EncodedJSValue>*>(locks ? object->locationForOffset(entry->offset) : &unsafeMakeSpan(object->inlineStorageUnsafe(), firstOutOfLineOffset)[entry->offset]);
+    for (unsigned pause = 32;; pause = std::min(2 * pause, 512u)) {
+        EncodedJSValue word = slot.load();
         const JSValue current = JSValue::decode(word);
         if (!stores || !current)
             return current;
@@ -1111,6 +1114,9 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
             vm.writeBarrier(object, next);
             return operation == PropertyAtomic::Store ? next : current;
         }
+        // The winner keeps the cache line for a while.
+        if (operation != PropertyAtomic::CompareExchange && !locks)
+            spinLoopPause(pause);
     }
 }
 

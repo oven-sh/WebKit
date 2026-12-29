@@ -18705,7 +18705,7 @@ IGNORE_CLANG_WARNINGS_END
             key = lowCell(m_node->child2());
         LValue hash = lowInt32(m_node->child3());
 
-        vmCall(Void, operationWeakSetAdd, weakPointer(globalObject), set, key, hash);
+        vmCall(Void, OR_WITH_THREADS(operationWeakSetAdd), weakPointer(globalObject), set, key, hash);
     }
 
     void compileWeakMapSet()
@@ -18721,7 +18721,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue value = lowJSValue(m_graph.varArgChild(m_node, 2));
         LValue hash = lowInt32(m_graph.varArgChild(m_node, 3));
 
-        vmCall(Void, operationWeakMapSet, weakPointer(globalObject), map, key, value, hash);
+        vmCall(Void, OR_WITH_THREADS(operationWeakMapSet), weakPointer(globalObject), map, key, value, hash);
     }
 
     void compileTypeOfIsObject()
@@ -21645,7 +21645,21 @@ IGNORE_CLANG_WARNINGS_END
             emitFirstCharacterGuardStringCheck(argument, argumentEdge, isCellCase, isStringCase, checkMinimumSize, operationCase);
         LValue regExp = loadRegExpForMatching(base, operationCase);
         LValue globalOrSticky = m_out.testNonZero32(m_out.load16ZeroExt32(regExp, m_heaps.RegExp_flags), m_out.constInt32(RegExp::globalOrStickyFlagsMask));
-        LValue lastIndexValue = m_out.load64(base, m_heaps.RegExpObject_lastIndex);
+        LValue lastIndexValue = !m_graph.usesThreads() ? m_out.load64(base, m_heaps.RegExpObject_lastIndex)
+            : emitSharedCode(Int64, { base, globalOrSticky }, operationCase, { 1, /* writes */ false, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
+                return SharedBuiltins::loadLastIndexForSearch(jit, r.runningVM, r[1], r[2], r[0], r[3]);
+            } });
+        auto loadIsNotWritable = [&] {
+            return m_graph.usesThreads() ? m_out.booleanFalse : m_out.testNonZeroPtr(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags), m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag));
+        };
+        // It is the first effect, so the operation can still start over.
+        auto storeLastIndex = [&](LValue value) {
+            if (!m_graph.usesThreads())
+                return m_out.store64(value, base, m_heaps.RegExpObject_lastIndex);
+            emitSharedCode(Void, { base, value }, operationCase, { 2, /* writes */ true, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
+                return SharedBuiltins::storeLastIndex(jit, r.runningVM, r[0], r[1], r[2], r[3]);
+            } });
+        };
         m_out.branch(isNotInt32(lastIndexValue), rarely(operationCase), usually(checkMinimumSize));
 
         m_out.appendTo(checkMinimumSize, checkCode);
@@ -21661,7 +21675,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(hasCodeCase, filterCase);
         auto [characters, length] = load8BitStringCharactersAndLength(argument, argumentEdge, unsupportedCase);
-        LValue lastIndexIsNotWritable = m_out.testNonZeroPtr(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags), m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag));
+        LValue lastIndexIsNotWritable = loadIsNotWritable();
         LValue start = m_out.select(globalOrSticky, unboxInt32(lastIndexValue), m_out.int32Zero);
         m_out.branch(m_out.bitOr(m_out.bitAnd(globalOrSticky, lastIndexIsNotWritable), m_out.above(start, length)), rarely(operationCase), usually(filterCase));
 
@@ -21676,7 +21690,11 @@ IGNORE_CLANG_WARNINGS_END
             m_out.jump(callCase);
 
         m_out.appendTo(callCase, matchedCase);
-        checkMaySearch(globalObject, length, operationCase);
+        if (m_graph.usesThreads()) {
+            // The searches of a lexer are dense, so the operation would not let others collect either.
+            LValue isSticky = m_out.testNonZero32(m_out.load16ZeroExt32(regExp, m_heaps.RegExp_flags), m_out.constInt32(std::to_underlying(Yarr::Flags::Sticky)));
+            checkMaySearch(globalObject, m_out.select(m_out.bitAnd(isSticky, m_out.notZero32(start)), m_out.int32Zero, m_out.sub(length, start)), operationCase);
+        }
         auto [matchStart, matchEnd] = callRegExpMatchOnly8BitJITCode(regExp, code, characters, length, m_out.zeroExt(start, Int64));
         m_out.branch(m_out.lessThan(matchStart, m_out.int64Zero), unsure(checkNoMatch), unsure(matchedCase));
 
@@ -21684,7 +21702,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(globalOrSticky, unsure(updateLastIndexOnMatch), unsure(recordMatch));
 
         m_out.appendTo(updateLastIndexOnMatch, recordMatch);
-        m_out.store64(boxInt32(m_out.castToInt32(matchEnd)), base, m_heaps.RegExpObject_lastIndex);
+        storeLastIndex(boxInt32(m_out.castToInt32(matchEnd)));
         m_out.jump(recordMatch);
 
         m_out.appendTo(recordMatch, checkNoMatch);
@@ -21701,10 +21719,10 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(resetLastIndexOnNoMatch, storeZeroLastIndex ? storeZeroLastIndex : unsupportedCase);
         if (storeZeroLastIndex) {
-            m_out.branch(m_out.testNonZeroPtr(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags), m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag)), rarely(operationCase), usually(storeZeroLastIndex));
+            m_out.branch(loadIsNotWritable(), rarely(operationCase), usually(storeZeroLastIndex));
             m_out.appendTo(storeZeroLastIndex, unsupportedCase);
         }
-        m_out.store64(m_out.constInt64(JSValue::encode(jsNumber(0))), base, m_heaps.RegExpObject_lastIndex);
+        storeLastIndex(m_out.constInt64(JSValue::encode(jsNumber(0))));
         ValueFromBlock falseResultWithLastIndex = m_out.anchor(m_out.int32Zero);
         m_out.jump(continuation);
 
@@ -25823,7 +25841,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.store32(m_out.constInt32(structure->id().bits()), object, m_heaps.JSCell_structureID);
         JSType type = structure->typeInfo().type();
         m_out.store32(
-            withTagAtBirthIf(type == FinalObjectType || type == ArrayType, m_out.constInt32(structure->typeInfoBlob())),
+            withTagAtBirthIf(type == FinalObjectType || type == ArrayType || type == JSMapType || type == JSSetType || type == JSMapIteratorType || type == JSSetIteratorType, m_out.constInt32(structure->typeInfoBlob())),
             object, m_heaps.JSCell_usefulBytes);
     }
 
