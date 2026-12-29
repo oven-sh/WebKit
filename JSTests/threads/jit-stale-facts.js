@@ -177,10 +177,11 @@ for (const asks of ["Object.hasOwn(p, 'late')", "Object.keys(p).length > 1", "'l
 
 for (const names of [["a", "x"], [...ten, "x"]]) {
     atEachNode("what the owner of a restricted object stores", {
-        make: () => [objectWith(...names)],
+        make: () => [objectWith(...names), preciseTime()],
         use(p) { return [p.a, p.x]; },
         change(p) { Thread.restrict(p); p.x = "secret"; },
-        check: result => result instanceof Error || String(result) === "a,x",
+        // meet() in DFGSharedHeap.cpp can give up after a millisecond. Then a read in the runtime can be under way during restrict(), and may finish later.
+        check: (result, p, start) => result instanceof Error || String(result) === "a,x" || (String(result) === "a,secret" && preciseTime() - start >= 0.001),
     });
 }
 

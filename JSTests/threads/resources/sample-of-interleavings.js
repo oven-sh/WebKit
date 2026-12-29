@@ -2,7 +2,7 @@ load("./interleavings.js", "caller relative");
 
 // All of the sample would take too long for one test. Each part has a jit-interleavings-<part>.js, and jit-interleavings.js has the rest.
 // A space is in the first part that matches its name.
-const partsOfSample = { "pinned-other-kinds": /^pinned of other kinds/, "pinned": /^pinned/, "facts": /facts/, "random": /^random/, "private": /^private/ };
+const partsOfSample = { "pinned-other-kinds": /^pinned of other kinds/, "restricted": /restricted/, "pinned": /^pinned/, "facts": /facts/, "random": /^random/, "private": /^private/ };
 const partOfSpace = name => Object.keys(partsOfSample).find(part => partsOfSample[part].test(name)) ?? "rest";
 
 function sampleInterleavings(part)
