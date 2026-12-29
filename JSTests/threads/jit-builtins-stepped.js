@@ -17,6 +17,27 @@ raceHotCode(requiredTier < 2 ? { } : {
             x.delete(1)
             x.clear()`,
     },
+    "prototype of a restricted object": {
+        subjects: ["{ a: 1 }"],
+        reads: lines`
+            Object.getPrototypeOf(x) === Math
+            Reflect.getPrototypeOf(x) === Math`,
+        changes: ["new Thread(() => void Object.setPrototypeOf(Thread.restrict(x), Math)).join()"],
+    },
+    "megamorphic instanceof of a restricted object": {
+        script: `class Late { }
+            function isLate(object) { return object instanceof Late; }
+            for (let i = 0; i < 3000; ++i) isLate({ ["p" + i % 50]: 0 })`,
+        isRepeatable: true,
+        subjects: ["{ a: 1 }"],
+        reads: ["isLate(x)"],
+        changes: ["new Thread(() => void Object.setPrototypeOf(Thread.restrict(x), Late.prototype)).join()"],
+    },
+    "published literal": {
+        subjects: ["{ regExp: /a/, changed: null, asked: 0, text: 'ab' }"],
+        reads: ["(regExp => (x.regExp = regExp, +(x.changed === regExp) <= (regExp.exec(x.text), x.asked)))(/b/)"],
+        changes: ["x.changed = Object.assign(x.regExp, { lastIndex: { valueOf: () => x.asked = 1 } })"],
+    },
     atomics: {
         subjects: ["{ a: 1, b: 2 }"],
         reads: lines`
