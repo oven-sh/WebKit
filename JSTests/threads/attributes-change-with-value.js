@@ -45,7 +45,10 @@ const reads = {
     "Atomics.load()": object => Atomics.load(object, "y"),
 };
 
-function check(name, read, test, needsNewValue) {
+const makeObject = () => ({ x: 1, y: 0 });
+const hideAndFix = object => Object.defineProperty(object, "y", { value: -1, writable: false, enumerable: false, configurable: false });
+
+function check(name, read, test, needsNewValue, make = makeObject, change = hideAndFix) {
     const shared = { object: null, tested: 0, isOver: 0 };
     // It looks right behind the read, also while nothing has changed, so that the old answer is in every cache.
     const isWrong = needsNewValue ? object => read(object) === -1 && test(object) : object => {
@@ -72,11 +75,11 @@ function check(name, read, test, needsNewValue) {
         // The readers may not have a core yet.
         if (i >= 3000)
             Atomics.wait(shared, "isOver", 0, 1);
-        const object = { x: 1, y: 0 };
+        const object = make();
         shared.object = object;
         for (let spins = i & 31; spins--;)
             Atomics.load(shared, "isOver");
-        Object.defineProperty(object, "y", { value: -1, writable: false, enumerable: false, configurable: false });
+        change(object);
     }
     Atomics.store(shared, "isOver", 1);
     shouldBe(`${name}: ${readers.map(reader => reader.join()).join()}`, `${name}: 0,0`);
@@ -88,3 +91,16 @@ for (const [way, read] of Object.entries(reads)) {
 }
 for (const [name, test] of Object.entries(changes))
     check(name, reads["object.y"], test, true);
+
+// A class field makes the property enumerable again.
+{
+    const Returns = class {
+        constructor(object) { return object; }
+    };
+    const Defines = class extends Returns {
+        y = -1;
+    };
+    const makeHidden = () => Object.defineProperty({ x: 1, y: 0 }, "y", { enumerable: false });
+    for (const [way, read] of Object.entries(reads))
+        check(`class field, ${way}`, read, object => Object.keys(object).length === 1, false, makeHidden, object => new Defines(object));
+}
