@@ -1801,9 +1801,6 @@ void CodeBlock::visitChildren(Visitor& visitor)
         if (m_rareData) {
             visitor.append(m_rareData->m_copiesOfThreads);
             visitor.append(m_rareData->m_originalOfCopy);
-            visitor.append(m_rareData->m_compiledVersion);
-            for (auto& offer : m_rareData->m_offersOfOptimizedCode)
-                visitor.append(offer.code);
         }
 
         stronglyVisitStrongReferences(locker, visitor);
@@ -1811,6 +1808,11 @@ void CodeBlock::visitChildren(Visitor& visitor)
     }
 
     // Update profiles during concurrent marking so less is left for the end phase, which runs with the world stopped.
+    if (threadsEnabled() && m_rareData && !JSC::JITCode::isOptimizingJIT(jitType())) [[unlikely]] {
+        if (!tryProveOptimizedCodeLive(visitor) && std::is_same_v<Visitor, SlotVisitor>)
+            m_vm->groupMember()->codeToJettison.addUnproven(this);
+    }
+
     if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
         if (visitor.isFirstVisit() && JITCode::isBaselineCode(jitType()))
             updatePredictionsConcurrently(Options::useLazyValueProfilePredictions() ? ValueProfileSamples::Keep : ValueProfileSamples::Record);
@@ -1844,6 +1846,41 @@ bool CodeBlock::shouldVisitStrongly(const ConcurrentJSLocker& locker, Visitor& v
 
 template bool CodeBlock::shouldVisitStrongly(const ConcurrentJSLocker&, AbstractSlotVisitor&);
 template bool CodeBlock::shouldVisitStrongly(const ConcurrentJSLocker&, SlotVisitor&);
+
+template<typename Visitor>
+NEVER_INLINE bool CodeBlock::tryProveOptimizedCodeLive(Visitor& visitor)
+{
+    Vector<CodeBlock*, 4> codeBlocks { m_rareData->m_compiledVersion.get() };
+    {
+        ConcurrentJSLocker locker(m_lock);
+        for (auto& offer : m_rareData->m_offersOfOptimizedCode)
+            codeBlocks.append(offer.code.get());
+    }
+    bool allAreLive = true;
+    for (CodeBlock* codeBlock : codeBlocks) {
+        if (!codeBlock || codeBlock == this || visitor.isMarked(codeBlock))
+            continue;
+        {
+            ConcurrentJSLocker locker(codeBlock->m_lock);
+            codeBlock->propagateTransitions(locker, visitor);
+            codeBlock->determineLiveness(locker, visitor);
+        }
+        allAreLive &= visitor.isMarked(codeBlock);
+    }
+    return allAreLive;
+}
+
+template bool CodeBlock::tryProveOptimizedCodeLive(AbstractSlotVisitor&);
+template bool CodeBlock::tryProveOptimizedCodeLive(SlotVisitor&);
+
+void CodeBlock::withdrawDeadOffersAtGCEnd(Heap& heap)
+{
+    ConcurrentJSLocker locker(m_lock);
+    for (auto& offer : m_rareData->m_offersOfOptimizedCode) {
+        if (offer.code && !heap.isMarked(offer.code.get()))
+            offer.code.clear();
+    }
+}
 
 bool CodeBlock::shouldJettisonDueToWeakReference(VM& vm)
 {
