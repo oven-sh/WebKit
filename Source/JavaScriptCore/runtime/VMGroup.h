@@ -530,7 +530,8 @@ public:
     // Cheaper than the scope, which has to copy the stack. Neither runs a destructor of a cell.
     JS_EXPORT_PRIVATE static void run(WhileBlocked, const ScopedLambda<void()>&);
     // For a callback from the code that blocks. The function may use the heap.
-    JS_EXPORT_PRIVATE static void interrupt(const ScopedLambda<void()>&);
+    // `afterwards` is read when it has returned, and replaces what run() was given.
+    JS_EXPORT_PRIVATE static void interrupt(const ScopedLambda<void()>&, const WhileBlocked* afterwards = nullptr);
 
     JS_EXPORT_PRIVATE static VM* enter();
     JS_EXPORT_PRIVATE static void leave(VM&);

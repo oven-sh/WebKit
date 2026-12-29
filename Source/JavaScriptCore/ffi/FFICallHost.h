@@ -28,6 +28,7 @@
 #if USE(BUN_JSC_ADDITIONS)
 
 
+#include "FFIType.h"
 #include "JSCJSValue.h"
 #include "OperationResult.h"
 #include <wtf/ScopedLambda.h>
@@ -44,8 +45,15 @@ JSC_DECLARE_HOST_FUNCTION(ffiHostCall);
 // For an embedder that has converted the arguments itself. The native function gets no JSValue.
 JS_EXPORT_PRIVATE void callWithThreads(CallFrame*, const ScopedLambda<void()>& invoke);
 
-// Other threads can collect during a native call. This keeps what a callback has returned to it alive, until the next one returns.
-void runCallbackOfBlockedCall(const ScopedLambda<JSValue()>& callback);
+struct CallbackResult {
+    JSValue value;
+    Type type;
+    uint64_t& slot;
+};
+
+// Other threads can collect, detach and resize during a native call. What a callback has returned to it stays alive until the next one
+// returns, and pinned until the next one begins. The address of a buffer is written to the slot again once it is pinned.
+void runCallbackOfBlockedCall(const ScopedLambda<CallbackResult()>& callback);
 
 } // namespace FFI
 

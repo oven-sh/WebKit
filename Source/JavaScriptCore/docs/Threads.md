@@ -93,6 +93,7 @@ Outside of this section and the one above, "thread" means a carrier.
   gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`). A call that takes or returns a `JSValue` needs the VM,
   so the carrier makes it, with its own `errno` and thread-local variables. While a Thread that is alone on its carrier is in a native call, `requestThread()` waits for that to return.
   A call keeps the carrier if it is given WebAssembly memory that moves when it grows, which is any that is neither shared nor a fast memory.
+  A callback's result counts too ("Buffers"), unless the memory is the caller's own. Only in the shell can another Thread of the carrier grow that, which is not prevented.
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
@@ -533,6 +534,10 @@ throws gives its frame a callee of any thread, which is sound because WebAssembl
 The buffer of an unshared memory points to that memory, so the embedder can finish a read into it on any thread after it has grown (`willBeUsedByAnotherThread()`).
 
 An FFI call pins its arguments and counts as blocked. A callback runs on the thread that the native code calls it on.
+A buffer that a callback returns as a pointer is treated as an argument **until the next callback of that call begins**, or the call returns. That is as long as nothing
+can happen to it without threads. A longer pin would show: the next callback may transfer the buffer, or hand it to a thread that does. So a call holds one result at a time,
+and if native code uses earlier ones, the program has to keep them alive and leave them in place. The same goes for the result of a callback outside any FFI call, where nothing
+would end the pin, and for one in a call that has hooks or takes or returns a `JSValue`. Such a call is not blocked, so the result is good until the next poll.
 
 ## Array built-ins
 
