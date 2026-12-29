@@ -50,11 +50,11 @@ inline bool structureTellsWherePropertiesAre(Structure* structure)
         && !structure->isProxy() && !structure->isCompiledStructure() && !isCompiledCalleeType(structure->typeInfo().type());
 }
 
-inline bool structureTellsWhatIsAbsent(Structure* structure)
+inline bool structureTellsWhatIsAbsent(Structure* structure, bool acceptsGlobalObject = false)
 {
     JSType type = structure->typeInfo().type();
     return !structure->isDictionary() && structure->propertyAccessesAreCacheableForAbsence() && !structure->typeInfo().overridesGetPrototype()
-        && (type < FirstScopeType || type > LastScopeType);
+        && (type < FirstScopeType || type > LastScopeType || (acceptsGlobalObject && type == GlobalObjectType));
 }
 
 inline bool tryFlattenForCaching(VM& vm, JSCell* object)
@@ -79,8 +79,8 @@ public:
         unsigned polyProtoChanges;
     };
 
-    // Empty for null.
-    ALWAYS_INLINE explicit PrototypeChainSnapshot(JSCell* object)
+    // Empty for null. A global object has variables besides, so only a lookup that has got past them may accept one.
+    ALWAYS_INLINE explicit PrototypeChainSnapshot(JSCell* object, bool acceptsGlobalObject = false)
         : m_obstacle(object)
     {
         while (m_obstacle && m_links.size() <= maxDepth) {
@@ -88,7 +88,7 @@ public:
             if (!structureTellsWherePropertiesAre(structure))
                 break;
             m_links.append({ m_obstacle, structure, structure->hasPolyProto() ? VMGroup::polyProtoChanges(m_obstacle).load() : 0 });
-            if (!structureTellsWhatIsAbsent(structure))
+            if (!structureTellsWhatIsAbsent(structure, acceptsGlobalObject))
                 break;
             m_obstacle = loadPrototypeWithoutLock(m_obstacle, structure->id());
         }

@@ -592,10 +592,11 @@ GPRReg InlineCacheCompiler::CaseWithThreads::findHolder(GPRReg holder, GPRReg te
         checkPrototypes(holder, temporary);
         return depthOf(m_case) ? holder : m_base;
     }
-    RELEASE_ASSERT(!depthOf(m_case));
+    RELEASE_ASSERT(!m_case.usesPolyProto());
     m_jit.loadPtr(Address(m_base, JSGlobalProxy::targetOffset()), holder);
     m_jit.load32(structureIDOf(holder), m_scratch);
     m_mismatch.append(m_isShared ? m_jit.branch32(CCallHelpers::NotEqual, m_scratch, inHandler(InlineCacheHandler::offsetOfStructureID())) : m_jit.branch32(CCallHelpers::NotEqual, m_scratch, immediate(m_case.structureID())));
+    checkPrototypes(holder, temporary);
     return holder;
 }
 
@@ -1060,9 +1061,8 @@ void InlineCacheCompiler::CaseWithThreads::generate()
     case AccessCase::InstanceOfMiss:
     case AccessCase::DeleteMiss:
     case AccessCase::DeleteNonConfigurable: {
-        RELEASE_ASSERT(!m_case.viaGlobalProxy());
         auto registers = takeRegisters(m_case.usesPolyProto() ? 2 : !!depthOf(m_case));
-        checkPrototypes(m_case.usesPolyProto() ? registers[1] : m_scratch, registers[0]);
+        findHolder(m_case.usesPolyProto() ? registers[1] : m_scratch, registers[0]);
         continueAsUsual(m_scratch);
         break;
     }
