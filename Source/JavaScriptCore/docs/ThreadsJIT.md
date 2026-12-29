@@ -185,7 +185,7 @@ On ARM64 each read depends on a load of the structure, and each store that needs
 
 The like rule is that **a butterfly which has been read as one shape can be read as that shape for good.** One that has been replaced does not change again.
 
-- Double to Contiguous makes a new butterfly. So does whatever first sets `elementsMayMove()`, and arrays with that bit or an `ArrayStorage` are only read in a write. A new butterfly can have a shorter vector, so a length only bounds the butterfly that it is from.
+- Double to Contiguous makes a new butterfly. So does whatever first sets `elementsMayMove()`, and arrays with that bit or an `ArrayStorage` are only read in a write. (Whether `Array.prototype` has a sparse map is tested without one, since a `SlowPutArrayStorage` never moves its header.) A new butterfly can have a shorter vector, so a length only bounds the butterfly that it is from.
 - Int32 is still converted in place. Its reader tests for an int32 where it tests for a hole today, and no double or cell passes that.
 - Under the lock an element only ever holds its old value, its new value or a hole.
 - Behind the load of the butterfly, one look at the header shows the same shape, no held bit and no `elementsMayMove()`. The held bit is ordinary, so that case waits and does not exit.
@@ -296,7 +296,7 @@ watchpoint is limited instead, so that this does no harm.
 | | Example | How the change is made |
 | --- | --- | --- |
 | *Fold* | The value of a variable, of a method or of a lookup that misses, the one closure of a function, the structure of an object | Under any lock, with no wait |
-| *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`). No object masquerades as `undefined`. No variable is read-only. An `export const` is not replaced (`overrideExportValue()`) | With the other threads stopped, as today |
+| *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`). No object masquerades as `undefined`. No variable is read-only. No `export const` can be replaced (`prepareToOverrideExports()`) | With the other threads stopped, as today |
 | *Test* | An object has had a certain structure, shape, butterfly or length | There is no watchpoint. See [The heap](#the-heap) |
 
 - **A fold may be wrong for a moment, but not harmful.** It counts as read at the last invalidation point, which tests a flag. Whatever B has learnt from a call, a lock or a poll comes before such a point.
@@ -443,7 +443,7 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
   A late phase adds `CheckButterfly`. If these keep exiting, the site stands alone.
   A store tests the current length. Unless its array has not escaped, it is in a shared write or behind a [hold](#holds), and tests the shape and the butterfly there.
 - Any other becomes an `AccessSharedElements`, which stands alone. It takes from `CheckArray` and its like only that it has an object, or an array, which has had the shape.
-  A miss that gives `undefined` or `false` is confirmed in a shared write, or by the header if the shape is undecided. An `ArrayStorage` is read and overwritten in such a write too, and elements that may move are read in one. Anything else goes to an operation, which locks.
+  A miss that gives `undefined` or `false` is confirmed in a shared write, or by the header if the shape is undecided. An `ArrayStorage` is read and overwritten in such a write too, and elements that may move are read in one. A hole in its vector is filled in an exclusive write, which in a bad time also looks at the prototypes. Anything else goes to an operation, which locks.
   It needs no write if its array has not escaped. A store to a negative index exits, since a setter could publish the array.
 - Behind its load, a read compares the index with the length again, [as the interpreter does](Threads.md#elements).
 - On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
