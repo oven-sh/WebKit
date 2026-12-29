@@ -267,6 +267,7 @@ atEachNode("a store to an object whose prototype gets a setter before it loses t
 });
 
 // A tail call that has become a jump enters a closure that has just been made, while the code takes its function or its scope for the only one.
+// For the scope, the point behind the poll of the next turn would do as well.
 var makeSteps, steps, strangers;
 for (const closuresInScope of [1, 2]) {
     atEachNode(`a recursive tail call with ${closuresInScope} closures in a scope`, {
@@ -289,3 +290,29 @@ for (const closuresInScope of [1, 2]) {
         check: ([name, called]) => name === (called === steps[0] ? "first" : "second"),
     });
 }
+
+atEachNode("the first object of a realm that masquerades as undefined", {
+    prepare() {
+        realm = createGlobalObject();
+        readInRealm = new realm.Function("holder", "const value = holder.seen = holder.value; return !value;");
+    },
+    make: () => [{ value: Map, seen: null }],
+    use(holder) { return readInRealm(holder); },
+    change(holder) { holder.value = realm.makeMasquerader(); },
+    check: (isFalsy, holder) => isFalsy === (holder.seen !== Map),
+});
+
+var constants, nameOfConstant;
+import("./resources/constants.mjs").then(namespace => { constants = namespace; });
+drainMicrotasks();
+atEachNode("an exported constant that is replaced, behind a flag", {
+    prepare(place) {
+        nameOfConstant = "c" + place;
+        shouldBe(constants[nameOfConstant], "old");
+        readInRealm = new Function("flag", "namespace", `return [flag.isUp, namespace.${nameOfConstant}];`);
+    },
+    make: () => [{ isUp: false }, constants],
+    use(flag, namespace) { return readInRealm(flag, namespace); },
+    change(flag) { $vm.overrideExportValue(constants, nameOfConstant, "new"); flag.isUp = true; },
+    check: isNot("true,old"),
+});
