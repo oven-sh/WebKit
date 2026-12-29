@@ -505,7 +505,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Object.defineProperty()`** reads a descriptor in one step. So only a literal that has not escaped is taken apart.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
 - **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless that has found the searches of a `test()` dense there, and no match is folded.
-  That exception keeps lexers fast, and is a limit: in every tier, after 32 searches in one 16 KB region of a subject, a thread that searches there is a straggler ("Stopping threads" in `Threads.md`).
+  That exception keeps lexers fast, and is a limit: in every tier, after 32 searches in one 16 KB region of a subject, a thread that searches there, or further back with a sticky pattern, is a straggler ("Stopping threads" in `Threads.md`).
   So nothing is collected until it ends, and threads that allocate are slowed down while the heap grows.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
