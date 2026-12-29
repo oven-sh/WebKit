@@ -1249,6 +1249,7 @@ void Heap::willEndMarkingInGroup()
     if (threadHasSleptThroughEden())
         return;
     // Nothing fills these in a pause, where no cell is allocated.
+    vm().groupMember()->recentKeys = nullptr;
     if (!vm().isThreadVM() || !ThreadMemory::stringCachesAreReleased(vm())) {
         vm().keyAtomStringCache.clear();
         vm().nonLatin1SingleCharacterStringCache.clear();

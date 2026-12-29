@@ -12516,7 +12516,7 @@ IGNORE_CLANG_WARNINGS_END
 
         switch (numberOfStrings) {
         case 1:
-            setJSValue(vmCall(pointerType(), operationMakeAtomString1, weakPointer(globalObject), strings[0]));
+            setJSValue(vmCall(pointerType(), OR_WITH_THREADS(operationMakeAtomString1), weakPointer(globalObject), strings[0]));
             break;
         case 2: {
             const ConcatKeyAtomStringCache* cache = nullptr;
@@ -12561,7 +12561,7 @@ IGNORE_CLANG_WARNINGS_END
                 m_out.appendTo(continuation, lastNext);
                 setJSValue(m_out.phi(pointerType(), fastResult0, fastResult1, genericResult));
             } else
-                setJSValue(vmCall(pointerType(), operationMakeAtomString2, weakPointer(globalObject), strings[0], strings[1]));
+                setJSValue(vmCall(pointerType(), OR_WITH_THREADS(operationMakeAtomString2), weakPointer(globalObject), strings[0], strings[1]));
             break;
         }
         case 3: {
@@ -12614,7 +12614,7 @@ IGNORE_CLANG_WARNINGS_END
                 m_out.appendTo(continuation, lastNext);
                 setJSValue(m_out.phi(pointerType(), fastResult0, fastResult1, genericResult));
             } else
-                setJSValue(vmCall(pointerType(), operationMakeAtomString3, weakPointer(globalObject), strings[0], strings[1], strings[2]));
+                setJSValue(vmCall(pointerType(), OR_WITH_THREADS(operationMakeAtomString3), weakPointer(globalObject), strings[0], strings[1], strings[2]));
             break;
         }
         default:

@@ -89,6 +89,9 @@ JSC_DECLARE_JIT_OPERATION(operationNewFulfilledPromise, JSCell*, (JSGlobalObject
 #define OR_WITH_THREADS(operation) (threadsEnabled() ? operation##WithThreads : operation)
 JSC_DECLARE_JIT_OPERATION(operationArrayPushWithThreads, EncodedJSValue, (JSGlobalObject*, EncodedJSValue, JSArray*));
 JSC_DECLARE_JIT_OPERATION(operationArrayPushMultipleSlowWithThreads, EncodedJSValue, (JSGlobalObject*, JSArray*, EncodedJSValue* buffer, int32_t elementCount));
+JSC_DECLARE_JIT_OPERATION(operationMakeAtomString1WithThreads, JSString*, (JSGlobalObject*, JSString*));
+JSC_DECLARE_JIT_OPERATION(operationMakeAtomString2WithThreads, JSString*, (JSGlobalObject*, JSString*, JSString*));
+JSC_DECLARE_JIT_OPERATION(operationMakeAtomString3WithThreads, JSString*, (JSGlobalObject*, JSString*, JSString*, JSString*));
 JSC_DECLARE_JIT_OPERATION(operationGetByValObjectStringWithThreads, EncodedJSValue, (JSGlobalObject*, JSCell*, JSCell* string));
 JSC_DECLARE_JIT_OPERATION(operationPutByValCellStringStrictWithThreads, void, (JSGlobalObject*, JSCell*, JSCell* string, EncodedJSValue encodedValue));
 JSC_DECLARE_JIT_OPERATION(operationPutByValCellStringSloppyWithThreads, void, (JSGlobalObject*, JSCell*, JSCell* string, EncodedJSValue encodedValue));

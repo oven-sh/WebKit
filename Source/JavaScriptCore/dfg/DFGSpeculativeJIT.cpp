@@ -18336,7 +18336,7 @@ void SpeculativeJIT::compileMakeAtomString(Node* node)
     GPRReg resultGPR = result.gpr();
     switch (numOpGPRs) {
     case 1:
-        callOperation(operationMakeAtomString1, resultGPR, LinkableConstant::globalObject(*this, node), opGPRs[0]);
+        callOperation(OR_WITH_THREADS(operationMakeAtomString1), resultGPR, LinkableConstant::globalObject(*this, node), opGPRs[0]);
         break;
     case 2: {
         const ConcatKeyAtomStringCache* cache = nullptr;
@@ -18365,7 +18365,7 @@ void SpeculativeJIT::compileMakeAtomString(Node* node)
             callOperation(operationMakeAtomString2WithCache, resultGPR, LinkableConstant::globalObject(*this, node), opGPRs[0], opGPRs[1], cachePtrGPR);
             doneCases.link(this);
         } else
-            callOperation(operationMakeAtomString2, resultGPR, LinkableConstant::globalObject(*this, node), opGPRs[0], opGPRs[1]);
+            callOperation(OR_WITH_THREADS(operationMakeAtomString2), resultGPR, LinkableConstant::globalObject(*this, node), opGPRs[0], opGPRs[1]);
         break;
     }
     case 3: {
@@ -18402,7 +18402,7 @@ void SpeculativeJIT::compileMakeAtomString(Node* node)
             callOperation(operationMakeAtomString3WithCache, resultGPR, LinkableConstant::globalObject(*this, node), opGPRs[0], opGPRs[1], opGPRs[2], cachePtrGPR);
             doneCases.link(this);
         } else
-            callOperation(operationMakeAtomString3, resultGPR, LinkableConstant::globalObject(*this, node), opGPRs[0], opGPRs[1], opGPRs[2]);
+            callOperation(OR_WITH_THREADS(operationMakeAtomString3), resultGPR, LinkableConstant::globalObject(*this, node), opGPRs[0], opGPRs[1], opGPRs[2]);
         break;
     }
     default:
