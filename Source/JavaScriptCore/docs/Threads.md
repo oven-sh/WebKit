@@ -535,7 +535,7 @@ A buffer that a callback returns as a pointer is not pinned, because native code
 until the next callback of that call begins**, or the call returns. That is as long as nothing can happen to them without threads.
 If an argument of that callback points into the result's buffer or at its end, they stay until it has returned. The call only lists the buffer (`BufferInUse`).
 A thread that detaches or resizes a listed buffer makes the call a joint owner of the bytes, wherever they go from there.
-An embedder can become one too, with `shareBytes()` in `Client::willDetachOrResize()`. The program has to see to the rest:
+The program has to see to the rest:
 
 - Bytes that an embedder's destructor frees when it is run. That is not put off, because native code may be waiting for it. One that frees them with its last reference is covered.
   If the call has that reference, the thread that made the call drops it, with access to the heap.

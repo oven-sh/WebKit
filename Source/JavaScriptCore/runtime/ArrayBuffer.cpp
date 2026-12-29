@@ -32,7 +32,6 @@
 #include "JSCellInlines.h"
 #include "JSWebAssemblyInstance.h"
 #include "ResourceExhaustion.h"
-#include "ThreadScheduler.h"
 #include "VMGroup.h"
 #include "WaiterListManager.h"
 #include "WeakInlines.h"
@@ -612,7 +611,6 @@ NEVER_INLINE void ArrayBuffer::shareBytesWithUsers(VM& vm)
 {
     if (isDetached() || vm.heap.isShuttingDown())
         return;
-    vm.group()->scheduler().client().willDetachOrResize(vm, *this);
     auto refersToThis = [&](JSCell* cell) {
         if (auto* view = dynamicDowncast<JSArrayBufferView>(cell))
             return view->hasArrayBuffer() && view->possiblySharedBuffer() == this;
