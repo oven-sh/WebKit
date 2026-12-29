@@ -109,7 +109,7 @@ What is generated in a `SharedCodeScope` can run on any VM of the group. That is
   Nothing finds such a constant for you, except for an allocator (`emitLoadAllocator()`) or a part of the `VMGroupMember`. The reverse holds too: shared code cannot name a field of the root VM.
 - `loadCurrentVM()` reads a thread-local word (`CurrentVMSlot`): a variable of the initial-exec model with ELF, a key of pthreads on Darwin and Android, and one of the first 64 slots on Windows.
   A mark is read back through the thread register at the start. If that fails the JIT stays off, as it does with `useExceptionFuzz`.
-- **No cache or call in it is patched.** An arithmetic operation gets its whole snippet at once, in Baseline code behind the usual fast path. An addition that has run without seeing a number gets only the call.
+- **It is never patched.** An arithmetic operation gets its whole snippet at once, in Baseline code behind the usual fast path. An addition that has run without seeing a number gets only the call.
 - **The compiler thread publishes Baseline code,** because the thread that asked for it may be waiting by then. Other plans for the function take that code.
 - **A thread has an instruction barrier** between getting hold of shared code and running it (`willRunSharedCode()`). The thunks of executables are older than any Thread.
 - A host function has its intrinsic and its DOMJIT signature, but a thunk of its own only if that is in `intrinsicsWithThunkForThreads`.
@@ -128,7 +128,7 @@ Any other function, and code at the top level, gets code for its own VM, with co
 - **One VM compiles, from its own profiles.** The first to get to the threshold claims the function and tier, and the others stay in the tier below until they can take the code. A claim runs out,
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
-- **Nothing patches it,** except for [patched invalidation points](#invalidation). An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
+- **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 
 `--useSharedOptimizedCode=0` turns it off. `--forceSharedOptimizedCode=1` makes this kind of code with one VM too, so that any test covers it.
@@ -320,12 +320,8 @@ A, under `EngineLock::Watchpoints` and the lock that guards the value:
 B, at an invalidation point: loads the flag, and leaves for the Baseline code if it is set. If B has seen the change, or anything that came after it, the flag's load comes later in the program. On x86-64 loads stay in order.
 On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a load that saw step 5 was made after that fence, and so are all loads behind it. If the system refuses that fence, the point has a load fence in front.
 
-- **The flag is data.** No thread writes code that another may be running, so nothing here depends on instruction caches or on who may write to the code's pages.
-- **With `--usePatchedInvalidationPoints` a point is one instruction that does nothing,** and A turns it into a jump in step 2 (`nopForJump()`). On ARM64 that is a `nop`, which the architecture lets A replace by a branch. On x86-64 it is a
-  `test eax, imm32` that has the displacement of the jump for its immediate, so A changes one byte. Intel documents no such change as safe without a stop, but other virtual machines rely on it. Step 3 then fences the instructions of all threads, on x86-64
-  too (`fenceInstructionsOfAllThreads()`). Linux, Android and FreeBSD have `membarrier()` with `SYNC_CORE` for that, and macOS on ARM64 interrupts each thread. On Windows, on macOS for x86-64 and where the call is refused, the code tests the flag. So does a point inside of a write, whose exit has to end that.
-  One patch reaches all VMs that share the code. An instance that leaves by itself, for its exits or its age, patches nothing.
-  **It is not sound under QEMU's user mode,** where `jit-assumptions.js` sees old values behind the fence, for both processors. No real ARM64 processor has run it.
+- **The flag is data.** No thread writes code that another may be running, so nothing here depends on instruction caches or on who may write to the code's pages. A patched instruction would save a load and a branch. It would need a
+  fence on B's thread on x86-64 too, and an instruction of its own to replace, because B can be in the middle of what `replaceWithJump()` overwrites today. That comes later, if the flag shows up in a profile.
 - **Points.** Besides those of today, which are behind each call and whatever else can fire a watchpoint, there is one at each entry of the function, since B's callers go on calling it until B has unlinked them, and one behind each poll.
 - **The rest is left to B.** A only sets the flag and posts the `CodeBlock` to B's VM. B does what `jettison()` does beyond that: it unlinks calls, installs the Baseline code and counts the reoptimization. It does so at its next poll, and before
   it compiles, links or enters optimized code. Until then each entry of the old code exits at once. B may be parked or in a long call, so the list may wait for long. The collector drops what dies in it.

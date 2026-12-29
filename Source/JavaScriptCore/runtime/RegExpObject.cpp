@@ -105,25 +105,41 @@ void OwnLastIndices::clear()
     m_others.clear();
 }
 
-auto OwnLastIndices::setAside() -> SetAside
+OwnLastIndices::~OwnLastIndices()
 {
-    SetAside entries { { }, std::exchange(m_others, { }), m_mayHoldCells };
+    // Threads that were terminated.
+    while (SetAside* entries = m_setAside.removeHead())
+        delete entries;
+}
+
+auto OwnLastIndices::setAside() -> SetAside*
+{
+    if (!m_numberOfUsedIndices && m_others.isEmpty())
+        return nullptr;
+    auto* entries = new SetAside;
+    entries->others = std::exchange(m_others, { });
+    entries->mayHoldCells = m_mayHoldCells;
     for (uint8_t index : usedIndices()) {
         if (m_recent[index].regExp())
-            entries.recent.append(m_recent[index]);
+            entries->recent.append(m_recent[index]);
     }
     clear();
+    m_setAside.append(entries);
     return entries;
 }
 
-void OwnLastIndices::takeBack(SetAside&& entries)
+void OwnLastIndices::takeBack(SetAside* entries)
 {
     clear();
-    m_others = WTF::move(entries.others);
+    if (!entries)
+        return;
+    m_setAside.remove(entries);
+    m_others = WTF::move(entries->others);
     m_mayHaveOthers = !m_others.isEmpty();
-    m_mayHoldCells = entries.mayHoldCells;
-    for (auto& place : entries.recent)
+    m_mayHoldCells = entries->mayHoldCells;
+    for (auto& place : entries->recent)
         setRecent(place.regExp(), JSValue::decode(place.value));
+    delete entries;
 }
 
 // The stamp is also a sequence lock.
@@ -274,7 +290,7 @@ void StripedLastIndices::settle()
 
 bool RegExpObject::mustStopOthersToFixLastIndex(VM& vm) const
 {
-    return lastIndexIsStoredWithoutLock(vm, *this) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
+    return lastIndexIsWritable() && lastIndexIsStoredWithoutLock(vm, *this) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
 }
 
 bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)

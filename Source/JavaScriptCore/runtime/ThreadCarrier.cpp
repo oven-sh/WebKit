@@ -1026,13 +1026,7 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         auto weakRefTargets = std::exchange(m_member->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion()), { });
         for (JSCell* target : weakRefTargets)
             keep(target);
-        auto lastIndices = m_member->ownLastIndices->setAside();
-        for (auto& place : lastIndices.recent)
-            keep(place.regExp());
-        for (auto& [regExp, value] : lastIndices.others) {
-            keep(regExp);
-            keep(JSValue::decode(value));
-        }
+        auto* lastIndices = m_member->ownLastIndices->setAside();
         for (auto* each = vm.m_synchronousModuleQueue; each; each = each->prev) {
             for (auto& task : each->tasks) {
                 for (JSValue argument : { task.arg0, task.arg1, task.arg2, task.arg3 })
@@ -1127,7 +1121,7 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         words.putBack(fieldsOfVM());
         takeBackRegExpStatics(fiber);
         vm.apiLock().m_lockCount = lockCount;
-        m_member->ownLastIndices->takeBack(WTF::move(lastIndices));
+        m_member->ownLastIndices->takeBack(lastIndices);
         if (changesQueueing)
             vm.setHasOwnLastIndices(hadOwnLastIndices);
         m_member->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion()) = WTF::move(weakRefTargets);

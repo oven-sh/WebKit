@@ -35,7 +35,10 @@
 #include "PropertyNameArray.h"
 #include "ProxyObject.h"
 #include "ReflectObject.h"
+#include "RegExpObject.h"
+#include "StableSlots.h"
 #include "Symbol.h"
+#include "VMGroup.h"
 
 #if ENABLE(AOT)
 #include "AOTClassPrototype.h"
@@ -1429,9 +1432,33 @@ bool testIntegrityLevel(JSGlobalObject* globalObject, VM& vm, JSObject* object)
     return true;
 }
 
+// setIntegrityLevel() is one step for other threads. So whatever has to stop them, and lets go of the lock for that, comes first.
+// For a Proxy whose traps then refuse this is too much, but to find that out can run JavaScript.
+template<IntegrityLevel level>
+static NEVER_INLINE void prepareForIntegrityLevel(VM& vm, JSObject* target)
+{
+    for (bool didNotify = false;;) {
+        if (auto* global = dynamicDowncast<JSGlobalObject>(target); level == IntegrityLevel::Frozen && global && global->storesToVariablesWithoutLock() && global->hasWritableVariable()) {
+            global->endStoresToVariablesWithoutLock();
+            continue;
+        }
+        const bool hasElements = hasIndexedProperties(target->indexingType()) && !target->structure()->hasImmutableIndexedProperties() && !target->hasFrozenCopyOnWriteButterfly();
+        if (!didNotify && target->mayBePrototype() && (hasElements || TypeInfo::isArgumentsType(target->type()))) {
+            didNotify = true;
+            if (hasElements)
+                target->enterDictionaryIndexingMode(vm);
+            target->notifyPresenceOfIndexedAccessors(vm);
+            continue;
+        }
+        if (!PlainStores::ruleOut(vm, target))
+            return;
+    }
+}
+
 JSObject* objectConstructorSeal(JSGlobalObject* globalObject, JSObject* object)
 {
-    CellLocker threadLocker { targetToLock(object) };
+    JSObject* target = targetToLock(object);
+    CellLocker threadLocker { target };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1453,6 +1480,8 @@ JSObject* objectConstructorSeal(JSGlobalObject* globalObject, JSObject* object)
     }
 #endif
 
+    if (threadsEnabled()) [[unlikely]]
+        prepareForIntegrityLevel<IntegrityLevel::Sealed>(vm, target);
     bool success = setIntegrityLevel<IntegrityLevel::Sealed>(globalObject, vm, object);
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (!success) [[unlikely]] {
@@ -1497,13 +1526,6 @@ JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object
         return object;
     JSObject* target = targetToLock(object);
     CellLocker threadLocker { target };
-    if (threadsEnabled() && target->isGlobalObject()) [[unlikely]] {
-        // That lets go of the lock. It is too much for a Proxy whose traps then refuse, but to find that out can run JavaScript.
-        if (auto* global = uncheckedDowncast<JSGlobalObject>(target); global->storesToVariablesWithoutLock() && global->hasWritableVariable()) {
-            global->endStoresToVariablesWithoutLock();
-            return objectConstructorFreeze(globalObject, object);
-        }
-    }
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1539,6 +1561,16 @@ JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object
     if (object->type() == ArrayType && vm.arrayStoragePolicy() == ArrayStoragePolicy::KeepsDenseArraysDense && object->tryFreezeArrayInPlace(vm))
         return object;
 
+    if (threadsEnabled()) [[unlikely]] {
+        // A RegExp runs no JavaScript. Behind a Proxy the threads stop in the middle.
+        if (auto* regExp = dynamicDowncast<RegExpObject>(object); regExp && regExp->mustStopOthersToFixLastIndex(vm)) {
+            JSObject* result = nullptr;
+            scope.release();
+            vm.group()->runWithOtherThreadsStopped(vm, [&] { result = objectConstructorFreeze(globalObject, object); });
+            return result;
+        }
+        prepareForIntegrityLevel<IntegrityLevel::Frozen>(vm, target);
+    }
     bool success = setIntegrityLevel<IntegrityLevel::Frozen>(globalObject, vm, object);
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (!success) [[unlikely]] {
