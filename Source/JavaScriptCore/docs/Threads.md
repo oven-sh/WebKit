@@ -359,6 +359,8 @@ one of those may wait for as long as that object is being written. It takes no l
 primitive values. It tests the lock, the structure and the order word before and after, with the loads kept in order, and takes back what it has written if one has changed. The general path reads a field in the same way.
 The fast path does lock an object that another thread owns if a slot is filled that those keys do not list.
 
+A read of all properties takes the lock exclusively while a static table has some left to create (`AllPropertiesLocker`). It is not one step if the host creates one in another way, or by running JavaScript.
+
 A proxy has no state to lock but its handler, which is read once since it can be revoked. Code that takes several steps on one locks the object
 behind it (`targetToLock()`). Otherwise a store, which asks for the property and then defines only its value, would bring back a
 deleted property as read-only and permanent. A `defineProperty` or `getOwnPropertyDescriptor` trap lets other threads in between those steps.
@@ -377,7 +379,8 @@ thread stays right because of these rules:
 - No string has a `SymbolImpl` as its value (`withoutSymbol()`), so that pointer tells a key that is a string from one that is a symbol.
 - An 8-bit string stays 8-bit, and a flat string keeps its width. So a string whose atom has the other width does not get it as
   its `StringImpl`: use what `toAtomString()` returns.
-- `RetainedStrings` keeps a replaced `StringImpl`, and an atom of the other width, for as long as the `JSString` lives.
+- `RetainedStrings` keeps a replaced `StringImpl`, and an atom of the other width, for as long as the `JSString` lives. Each thread
+  finds such an atom again by the address of the `JSString` (`AtomsOfOtherWidth`).
 - The fibers of a rope that has been resolved are good until the next point at which a collection can happen. A substring that is on a
   stack keeps its base alive even then.
 
@@ -921,7 +924,7 @@ so a collection ends however fast the threads dirty their tables. No other pause
 On fewer than four cores, `SpaceTimeMutatorScheduler` stops the program every other millisecond while the collector marks. A group with threads is
 spared that until it has allocated a quarter of what survived the last full collection (at least 8 MB), or used half of the headroom.
 
-A compiled program marks with `SoloMarker` in every phase. While threads run, it blackens a batch of cells, fences once, and only then reads
+`SoloMarker` marks in every phase. While threads run, it blackens a batch of cells, fences once, and only then reads
 them, their `StructureID`s included. It sets marks atomically unless `Collector::marksAloneBesideMutators()`, which it asks again whenever it has donated.
 
 Where `numberOfGCMarkers` defaults to eight (not on Apple silicon), it is raised to half of the
