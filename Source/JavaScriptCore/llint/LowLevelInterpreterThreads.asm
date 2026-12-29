@@ -7,7 +7,7 @@
 # lock, or leaves it to the slow path. The metadata is this thread's own. See docs/Threads.md.
 #
 # The execution counters and the profiles of arithmetic are in the UnlinkedCodeBlock, which threads share, so no handler that
-# writes them may run.
+# keeps writing them may run. Profiles are only kept where a JIT takes over, by the handlers of llint_threads_jit_entry.
 
 const VMCellSpace = constexpr (OBJECT_OFFSETOF(VM, heap) + OBJECT_OFFSETOF(Heap, cellSpace))
 
@@ -33,6 +33,38 @@ end
 
 macro threadsOp(opcodeName, opcodeStruct, fn)
     aotOpAtLabel(llint_threads_%opcodeName%, opcodeName, opcodeStruct, fn)
+end
+
+macro threadsJITOp(opcodeName, opcodeStruct, fn)
+    aotOpAtLabel(llint_threads_%opcodeName%_for_jit, opcodeName, opcodeStruct, fn)
+end
+
+# Makes both handlers. The one for the JIT runs profileOperands first, and profiles what it returns.
+macro threadsOpWithProfiles(opcodeName, opcodeStruct, profileOperands, fn)
+    threadsOp(opcodeName, opcodeStruct, fn)
+    threadsJITOp(opcodeName, opcodeStruct, macro (size, get, dispatch, metadata, return)
+        profileOperands(size, opcodeStruct, get, metadata)
+        fn(size, get, dispatch, metadata, macro (value)
+            move value, t0
+            jmp .profileResult
+        end)
+
+    .profileResult:
+        valueProfile(size, opcodeStruct, m_valueProfile, t0, t1)
+        return(t0)
+    end)
+end
+
+macro profileNoOperand(size, opcodeStruct, get, metadata)
+end
+
+# Leaves the base in t0.
+macro profileBase(size, opcodeStruct, get, metadata)
+    get(m_base, t1)
+    loadConstantOrVariableCell(size, t1, t0, .notCell)
+    metadata(t2, t1)
+    arrayProfile(%opcodeStruct%::Metadata::m_arrayProfile, t0, t2, t1)
+.notCell:
 end
 
 # The byte has to be what is in t0, without the lock's bits. That stays there for unlockCell().
@@ -147,6 +179,14 @@ macro performGetByIDWithThreads(opcodeStruct, modeMetadataName, otherStructure, 
 .haveHolder:
     loadPropertyOfStructure(t3, t5, t1, t0, slow)
     return(t0)
+end
+
+# In place of performGetByIDHelper().
+macro performGetByIDWithThreadsAndProfile(opcodeStruct, modeMetadataName, valueProfileName, slow, size, return)
+    performGetByIDWithThreads(opcodeStruct, modeMetadataName, slow, slow, macro (value)
+        valueProfile(size, opcodeStruct, valueProfileName, value, t2)
+        return(value)
+    end)
 end
 
 macro checkIndexingType(cell, indexingType, scratch, slow)
@@ -450,6 +490,15 @@ threadsOp(op_construct, OpConstruct, macro (size, get, dispatch, metadata, retur
     aotRegularCall(threads_op_construct, OpConstruct, size, get, macro () return(r0) end)
 end)
 
+# The ordinary handler, but for its execution counter.
+threadsJITOp(op_tail_call, OpTailCall, macro (size, get, dispatch, metadata, return)
+    metadata(t5, t0)
+    callHelper(threads_jit_op_tail_call, OpTailCall, dispatchAfterTailCall, m_valueProfile, m_dst, prepareForTailCall, invokeForTailCall, prepareForSlowTailCall, prepareCallSiteForTailCall, size, dispatch, metadata,
+        macro (dst) get(m_callee, dst) end,
+        macro (dst) getu(size, OpTailCall, m_argv, dst) end,
+        macro (dst) getu(size, OpTailCall, m_argc, dst) end)
+end)
+
 threadsOp(op_tail_call_varargs, OpTailCallVarargs, macro (size, get, dispatch, metadata, return)
     doCallVarargs(threads_op_tail_call_varargs, size, get, OpTailCallVarargs, m_valueProfile, m_dst, dispatch, metadata, _llint_slow_path_size_frame_for_varargs, _llint_slow_path_tail_call_varargs, prepareForTailCall, invokeForTailCall, prepareForSlowTailCall, dispatchAfterTailCall)
 end)
@@ -567,6 +616,143 @@ unaryNumberOpWithThreads(negate, OpNegate, macro (return, slow)
     return(t0)
 end)
 
+# Threads share the profile, so it is written only if it lacks one of the bits. Changes t2, t3 and t5.
+macro addToArithProfile(size, opcodeStruct, offsetOfStorage, offsetOfBits, bits)
+    getu(size, opcodeStruct, m_profileIndex, t5)
+    loadp CodeBlock[cfr], t2
+    loadp CodeBlock::m_unlinkedCode[t2], t2
+    loadp offsetOfStorage[t2], t2
+    leap [t2, t5, 2], t2
+    loadh offsetOfBits[t2], t5
+    move bits, t3
+    ori t5, t3
+    bieq t3, t5, .hasBits
+    storeh t3, offsetOfBits[t2]
+.hasBits:
+end
+
+macro addToUnaryArithProfile(size, opcodeStruct, bits)
+    addToArithProfile(size, opcodeStruct, UnlinkedCodeBlock::m_unaryArithProfiles + UnaryArithProfileFixedVector::m_storage, (constexpr (UnaryArithProfileFixedVector::Storage::offsetOfData())) + UnaryArithProfile::m_bits, bits)
+end
+
+macro addToBinaryArithProfile(size, opcodeStruct, bits)
+    addToArithProfile(size, opcodeStruct, UnlinkedCodeBlock::m_binaryArithProfiles + BinaryArithProfileFixedVector::m_storage, (constexpr (BinaryArithProfileFixedVector::Storage::offsetOfData())) + BinaryArithProfile::m_bits, bits)
+end
+
+# For the operands in t0 and t1, if they are numbers of which one is no int32.
+macro loadBitsOfMixedOperands(bits)
+    move ArithProfileIntNumber, bits
+    bqaeq t0, numberTag, .haveBits
+    move ArithProfileNumberInt, bits
+    bqaeq t1, numberTag, .haveBits
+    move ArithProfileNumberNumber, bits
+.haveBits:
+end
+
+# Like the ordinary handlers, these leave it to the slow path to profile a result, and so all that overflows.
+macro binaryNumberOpForJIT(opcodeName, opcodeStruct, int32Operation, doubleOperation)
+    threadsJITOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return)
+        loadOperands(size, get)
+        bqb t0, numberTag, .notInt32
+        bqb t1, numberTag, .notInt32
+        int32Operation(.slow)
+        orq numberTag, t0
+        move ArithProfileIntInt, t3
+    .profile:
+        addToBinaryArithProfile(size, opcodeStruct, t3)
+        return(t0)
+
+    .notInt32:
+        loadBitsOfMixedOperands(t3)
+        convertOperandsToDoubles(.slow)
+        doubleOperation()
+        fd2q ft0, t0
+        subq numberTag, t0
+        jmp .profile
+
+    .slow:
+        callSlowPath(_slow_path_%opcodeName%)
+        dispatch()
+    end)
+end
+
+binaryNumberOpForJIT(add, OpAdd, macro (slow) baddio t1, t0, slow end, macro () addd ft1, ft0 end)
+binaryNumberOpForJIT(sub, OpSub, macro (slow) bsubio t1, t0, slow end, macro () subd ft1, ft0 end)
+binaryNumberOpForJIT(mul, OpMul, macro (slow)
+    move t0, t2
+    ori t1, t2
+    bmulio t1, t0, slow
+    btinz t0, .isNoNegativeZero
+    bilt t2, 0, slow
+.isNoNegativeZero:
+end, macro () muld ft1, ft0 end)
+
+if X86_64
+    binaryNumberOpForJIT(div, OpDiv, macro (slow) jmp slow end, macro () divd ft1, ft0 end)
+end
+
+macro bitOpForJIT(opcodeName, opcodeStruct)
+    threadsJITOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return)
+        loadOperands(size, get)
+        bqb t0, numberTag, .notInt32
+        bqb t1, numberTag, .notInt32
+    .operate:
+        jumpToOrdinaryHandler(size, aot_op_%opcodeName%)
+
+    .notInt32:
+        btqz t0, numberTag, .operate
+        btqz t1, numberTag, .operate
+        loadBitsOfMixedOperands(t3)
+        addToBinaryArithProfile(size, opcodeStruct, t3)
+        jmp .operate
+    end)
+end
+
+bitOpForJIT(bitand, OpBitand)
+bitOpForJIT(bitor, OpBitor)
+bitOpForJIT(bitxor, OpBitxor)
+bitOpForJIT(lshift, OpLshift)
+bitOpForJIT(rshift, OpRshift)
+
+macro preOpForJIT(opcodeName, opcodeStruct, int32Operation)
+    threadsJITOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return)
+        get(m_srcDst, t0)
+        loadq [cfr, t0, 8], t1
+        bqb t1, numberTag, .slow
+        int32Operation(.slow)
+        orq numberTag, t1
+        storeq t1, [cfr, t0, 8]
+        addToUnaryArithProfile(size, opcodeStruct, ArithProfileInt)
+        dispatch()
+
+    .slow:
+        callSlowPath(_slow_path_%opcodeName%)
+        dispatch()
+    end)
+end
+
+preOpForJIT(inc, OpInc, macro (slow) baddio 1, t1, slow end)
+preOpForJIT(dec, OpDec, macro (slow) bsubio 1, t1, slow end)
+
+macro unaryNumberOpForJIT(opcodeName, opcodeStruct, bitsOfInt32)
+    threadsJITOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return)
+        get(m_operand, t1)
+        loadConstantOrVariable(size, t1, t0)
+        move bitsOfInt32, t3
+        bqaeq t0, numberTag, .profile
+        btqz t0, numberTag, .operate
+        move ArithProfileNumber, t3
+    .profile:
+        addToUnaryArithProfile(size, opcodeStruct, t3)
+    .operate:
+        jumpToOrdinaryHandler(size, threads_op_%opcodeName%)
+    end)
+end
+
+unaryNumberOpForJIT(to_number, OpToNumber, 0)
+unaryNumberOpForJIT(to_numeric, OpToNumeric, 0)
+unaryNumberOpForJIT(negate, OpNegate, ArithProfileInt)
+
 # VM::mutatorFence(). C++ counts on it when it stores a value where threads read without a lock.
 macro fenceAfterAllocationWithThreads(scratch)
     threadsStoreFence()
@@ -620,6 +806,19 @@ threadsOp(op_create_this, OpCreateThis, macro (size, get, dispatch, metadata, re
     dispatch()
 end)
 
+threadsJITOp(op_create_this, OpCreateThis, macro (size, get, dispatch, metadata, return)
+    metadata(t2, t0)
+    loadp OpCreateThis::Metadata::m_cachedCallee[t2], t2
+    loadVariable(get, m_callee, t0)
+    bpeq t0, t2, .isProfiled
+    bpeq t2, SeenMultipleCalleeObjects, .isProfiled
+    callSlowPath(_slow_path_create_this)
+    dispatch()
+
+.isProfiled:
+    jumpToOrdinaryHandler(size, threads_op_create_this)
+end)
+
 threadsOp(op_create_lexical_environment, OpCreateLexicalEnvironment, macro (size, get, dispatch, metadata, return)
     createLexicalEnvironment(size, get, return, fenceAfterAllocationWithThreads, macro (space, hasNone)
         loadCurrentVM(space)
@@ -627,7 +826,7 @@ threadsOp(op_create_lexical_environment, OpCreateLexicalEnvironment, macro (size
     end)
 end)
 
-threadsOp(op_get_by_id, OpGetById, macro (size, get, dispatch, metadata, return)
+threadsOpWithProfiles(op_get_by_id, OpGetById, profileNoOperand, macro (size, get, dispatch, metadata, return)
     get(m_base, t0)
     loadOperandInRegister(size, t0, t3, .baseIsConstant)
 .haveBase:
@@ -659,7 +858,15 @@ threadsOp(op_get_by_id, OpGetById, macro (size, get, dispatch, metadata, return)
     dispatch()
 end)
 
-threadsOp(op_get_length, OpGetLength, macro (size, get, dispatch, metadata, return)
+threadsJITOp(op_get_by_id_with_this, OpGetByIdWithThis, macro (size, get, dispatch, metadata, return)
+    callSlowPath(_llint_slow_path_get_by_id_with_this)
+    branchIfException(_llint_throw_from_slow_path_trampoline)
+    loadVariable(get, m_dst, t0)
+    valueProfile(size, OpGetByIdWithThis, m_valueProfile, t0, t1)
+    dispatch()
+end)
+
+threadsOpWithProfiles(op_get_length, OpGetLength, profileBase, macro (size, get, dispatch, metadata, return)
     get(m_base, t1)
     loadOperandInRegister(size, t1, t0, .slow)
     btqnz t0, notCellMask, .slow
@@ -710,8 +917,14 @@ threadsOp(op_instanceof, OpInstanceof, macro (size, get, dispatch, metadata, ret
     instanceofImpl(size, get, dispatch, metadata, getWithoutProfile, macro (store) end)
 end)
 
+threadsJITOp(op_instanceof, OpInstanceof, macro (size, get, dispatch, metadata, return)
+    instanceofImpl(size, get, dispatch, metadata, performGetByIDWithThreadsAndProfile, macro (store)
+        defineReturnLabel(llint_threads_jit_op_instanceof, size)
+    end)
+end)
+
 macro getOwnPropertyOpWithThreads(opcodeName, opcodeStruct, checkKey)
-    threadsOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return)
+    threadsOpWithProfiles(op_%opcodeName%, opcodeStruct, profileNoOperand, macro (size, get, dispatch, metadata, return)
         metadata(t2, t0)
         checkKey(size, get, .slow)
         get(m_base, t0)
@@ -838,7 +1051,7 @@ storeOpWithThreads(set_private_brand, OpSetPrivateBrand, macro (size, get, dispa
     bpneq t1, OpSetPrivateBrand::Metadata::m_brand[t5], slow
 end, macro (size, get) end)
 
-threadsOp(op_get_by_val, OpGetByVal, macro (size, get, dispatch, metadata, return)
+threadsOpWithProfiles(op_get_by_val, OpGetByVal, profileBase, macro (size, get, dispatch, metadata, return)
     get(m_base, t2)
     loadOperandInRegister(size, t2, t0, .baseIsConstant)
 .haveBase:
@@ -984,7 +1197,48 @@ putByValOpWithThreads(put_by_val_direct, OpPutByValDirect, macro (size, get, dis
     jmp slow
 end)
 
-threadsOp(op_get_from_scope, OpGetFromScope, macro (size, get, dispatch, metadata, return)
+# For readMovingButterfly(). Leaves the ArrayProfileFlag of a store to the index in t1.
+macro loadFlagOfStore(none)
+    biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.vectorLength[t3], .outOfBounds
+    biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], .hole
+    bibeq t5, ContiguousShape - Int32Shape, none
+    btqnz ArrayStorage::m_vector[t3, t1, 8], none
+.hole:
+    move constexpr ArrayProfileFlag::MayStoreHole, t3
+    jmp .haveFlag
+.outOfBounds:
+    move constexpr ArrayProfileFlag::OutOfBounds, t3
+.haveFlag:
+end
+
+macro putByValOpForJIT(opcodeName, opcodeStruct)
+    threadsJITOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return)
+        profileBase(size, opcodeStruct, get, metadata)
+        btqnz t0, notCellMask, .store
+        get(m_property, t3)
+        loadConstantOrVariableInt32(size, t3, t1, .store)
+        sxi2q t1, t1
+        btbnz JSCell::m_indexingTypeAndMisc[t0], CopyOnWrite, .store
+        loadButterflyWithThreads(Int32Shape, .mayMove)
+        loadFlagOfStore(.store)
+    .addFlag:
+        metadata(t5, t0)
+        loadi %opcodeStruct%::Metadata::m_arrayProfile.m_arrayProfileFlags[t5], t0
+        ori t3, t0
+        storei t0, %opcodeStruct%::Metadata::m_arrayProfile.m_arrayProfileFlags[t5]
+    .store:
+        jumpToOrdinaryHandler(size, threads_op_%opcodeName%)
+
+    .mayMove:
+        readMovingButterfly(.store, loadFlagOfStore)
+        jmp .addFlag
+    end)
+end
+
+putByValOpForJIT(put_by_val, OpPutByVal)
+putByValOpForJIT(put_by_val_direct, OpPutByValDirect)
+
+threadsOpWithProfiles(op_get_from_scope, OpGetFromScope, profileNoOperand, macro (size, get, dispatch, metadata, return)
     metadata(t5, t0)
     loadb OpGetFromScope::Metadata::m_getPutInfo + GetPutInfo::m_operand[t5], t0
     loadp OpGetFromScope::Metadata::m_operand[t5], t1
@@ -1072,7 +1326,16 @@ threadsOp(op_put_to_arguments, OpPutToArguments, macro (size, get, dispatch, met
     storeInFixedSlot(size, get, dispatch, DirectArguments_storage)
 end)
 
-threadsOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata, return)
+threadsJITOp(op_iterator_open, OpIteratorOpen, macro (size, get, dispatch, metadata, return)
+    iteratorOpenImpl(size, get, dispatch, metadata, threads_jit_op_iterator_open, performGetByIDWithThreadsAndProfile)
+end)
+
+threadsJITOp(op_async_iterator_open, OpAsyncIteratorOpen, macro (size, get, dispatch, metadata, return)
+    asyncIteratorOpenImpl(size, get, dispatch, metadata, threads_jit_op_async_iterator_open, performGetByIDWithThreadsAndProfile)
+end)
+
+# Falls through for what is no fast array, so the ordinary code's load of an element is never reached. profileElement finds that in t3, and keeps t1.
+macro stepFastArray(size, get, dispatch, profileElement)
     loadVariable(get, m_next, t1)
     btqz t1, notCellMask, .notFastArray
     loadVariable(get, m_iterator, t0)
@@ -1085,6 +1348,7 @@ threadsOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata
     zxi2q t1, t1
     loadElementWithThreads(.mayMove)
 .haveElement:
+    profileElement()
     storeVariable(get, m_value, t3, t0)
     move ValueFalse, t3
     storeVariable(get, m_done, t3, t0)
@@ -1102,10 +1366,33 @@ threadsOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata
     dispatch()
 
 .notFastArray:
+end
+
+threadsOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata, return)
+    stepFastArray(size, get, dispatch, macro () end)
     jumpToOrdinaryHandler(size, op_iterator_next)
 end)
 
-threadsOp(op_enumerator_get_by_val, OpEnumeratorGetByVal, macro (size, get, dispatch, metadata, return)
+threadsJITOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata, return)
+    stepFastArray(size, get, dispatch, macro ()
+        metadata(t5, t0)
+        loadVariable(get, m_iterable, t2)
+        arrayProfile(OpIteratorNext::Metadata::m_iterableProfile, t2, t5, t0)
+        orh constexpr IterationMode::FastArray, OpIteratorNext::Metadata::m_iterationMetadata + IterationModeMetadata::seenModes[t5]
+        valueProfile(size, OpIteratorNext, m_valueValueProfile, t3, t0)
+    end)
+    iteratorNextImpl(size, get, dispatch, metadata, threads_jit_op_iterator_next, performGetByIDWithThreadsAndProfile)
+end)
+
+macro profileEnumeratorMode(size, opcodeStruct, get, metadata)
+    metadata(t5, t0)
+    loadVariable(get, m_mode, t0)
+    loadb %opcodeStruct%::Metadata::m_enumeratorMetadata[t5], t1
+    ori t0, t1
+    storeb t1, %opcodeStruct%::Metadata::m_enumeratorMetadata[t5]
+end
+
+threadsOpWithProfiles(op_enumerator_get_by_val, OpEnumeratorGetByVal, profileEnumeratorMode, macro (size, get, dispatch, metadata, return)
     loadVariable(get, m_mode, t0)
     bbneq t0, constexpr JSPropertyNameEnumerator::OwnStructureMode, .slow
     get(m_base, t1)
@@ -1306,7 +1593,60 @@ entry(llint_threads_jit, macro ()
         setEntryAddressWide32(constexpr %opcodeName%, _llint_%origin%_%opcodeName%_wide32)
     end
 
+    macro useHandlerForJIT(opcodeName)
+        setEntryAddress(constexpr %opcodeName%, _llint_threads_%opcodeName%_for_jit)
+        setEntryAddressWide16(constexpr %opcodeName%, _llint_threads_%opcodeName%_for_jit_wide16)
+        setEntryAddressWide32(constexpr %opcodeName%, _llint_threads_%opcodeName%_for_jit_wide32)
+    end
+
+    macro useOrdinaryHandler(opcodeName)
+        setEntryAddress(constexpr %opcodeName%, _llint_%opcodeName%)
+        setEntryAddressWide16(constexpr %opcodeName%, _llint_%opcodeName%_wide16)
+        setEntryAddressWide32(constexpr %opcodeName%, _llint_%opcodeName%_wide32)
+    end
+
     useHandler(threads, op_loop_hint)
+
+    useHandlerForJIT(op_add)
+    useHandlerForJIT(op_async_iterator_open)
+    useHandlerForJIT(op_bitand)
+    useHandlerForJIT(op_bitor)
+    useHandlerForJIT(op_bitxor)
+    useHandlerForJIT(op_create_this)
+    useHandlerForJIT(op_dec)
+    useHandlerForJIT(op_enumerator_get_by_val)
+    useHandlerForJIT(op_get_by_id)
+    useHandlerForJIT(op_get_by_id_direct)
+    useHandlerForJIT(op_get_by_id_with_this)
+    useHandlerForJIT(op_get_by_val)
+    useHandlerForJIT(op_get_from_scope)
+    useHandlerForJIT(op_get_length)
+    useHandlerForJIT(op_get_private_name)
+    useHandlerForJIT(op_inc)
+    useHandlerForJIT(op_instanceof)
+    useHandlerForJIT(op_iterator_next)
+    useHandlerForJIT(op_iterator_open)
+    useHandlerForJIT(op_lshift)
+    useHandlerForJIT(op_mul)
+    useHandlerForJIT(op_negate)
+    useHandlerForJIT(op_put_by_val)
+    useHandlerForJIT(op_put_by_val_direct)
+    useHandlerForJIT(op_rshift)
+    useHandlerForJIT(op_sub)
+    useHandlerForJIT(op_tail_call)
+    useHandlerForJIT(op_to_number)
+    useHandlerForJIT(op_to_numeric)
+    if X86_64
+        useHandlerForJIT(op_div)
+    else
+        useOrdinaryHandler(op_div)
+    end
+
+    useOrdinaryHandler(op_call)
+    useOrdinaryHandler(op_call_ignore_result)
+    useOrdinaryHandler(op_construct)
+    useOrdinaryHandler(op_to_this)
+    useOrdinaryHandler(op_unsigned)
 
     setEntryAddress(constexpr llint_program_prologue, _llint_threads_jit_prologue)
     setEntryAddress(constexpr llint_module_program_prologue, _llint_threads_jit_prologue)

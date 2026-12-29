@@ -15070,6 +15070,12 @@ bool ByteCodeParser::parse()
     parseCodeBlock();
     linkBlocks(inlineStackEntry.m_unlinkedBlocks, inlineStackEntry.m_blockLinkingTargets);
 
+    // With threads a megamorphic site says that it takes the slow path too, and needs its cache.
+    if (threadsEnabled()) {
+        m_graph.m_slowGetByVal.clear();
+        m_graph.m_slowPutByVal.clear();
+    }
+
     m_graph.determineReachability();
 
     // We insert catch variable preservation here to show all bytecode

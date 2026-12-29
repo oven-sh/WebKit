@@ -2656,6 +2656,9 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
 
     accessCase.checkConsistency(m_propertyCache);
 
+    if (threadsEnabled() && tryGenerateWithThreads(index, accessCase, &fallThrough)) [[unlikely]]
+        return;
+
     CCallHelpers& jit = *m_jit;
     JIT_COMMENT(jit, "Begin generateWithGuard");
     VM& vm = m_vm;
@@ -3566,6 +3569,8 @@ void InlineCacheCompiler::generateWithoutGuard(unsigned index, AccessCase& acces
 {
     RELEASE_ASSERT(hasConstantIdentifier(m_propertyCache.accessType));
     accessCase.checkConsistency(m_propertyCache);
+    if (threadsEnabled() && tryGenerateWithThreads(index, accessCase, nullptr)) [[unlikely]]
+        return;
     generateWithConditionChecks(index, accessCase);
 }
 
@@ -3826,7 +3831,9 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
     case AccessCase::Setter:
     case AccessCase::LoadMegamorphicGetter:
     case AccessCase::IntrinsicGetter: {
-        if (accessCase.m_type == AccessCase::LoadMegamorphicGetter) {
+        if (threadsEnabled()) [[unlikely]] {
+            // CaseWithThreads has left the GetterSetter in scratchGPR.
+        } else if (accessCase.m_type == AccessCase::LoadMegamorphicGetter) {
             // Resolve the GetterSetter cell from the getter cache into scratchGPR, then fall through
             // to the shared getter-call sequence. A cache miss takes the stub's slow path call.
             ASSERT(!accessCase.viaGlobalProxy());
@@ -5041,6 +5048,10 @@ static Vector<WatchpointSet*, 3> collectAdditionalWatchpoints(VM& vm, AccessCase
     // because most AccessCases have no extra watchpoints anyway.
 
     Vector<WatchpointSet*, 3> result;
+    // No case that needs one is made. That of poly proto only makes room in the cache.
+    if (threadsEnabled()) [[unlikely]]
+        return result;
+
     Structure* structure = accessCase.structure();
 
     if (accessCase.identifier()) {
@@ -5066,6 +5077,8 @@ static Vector<WatchpointSet*, 3> collectAdditionalWatchpoints(VM& vm, AccessCase
 
 static Variant<StructureTransitionPropertyInlineCacheClearingWatchpoint, AdaptiveValuePropertyInlineCacheClearingWatchpoint>& addWatchpoint(PolymorphicAccessJITStubRoutine* owner, const ObjectPropertyCondition& key)
 {
+    // Any thread could fire it, and only one may change a cache.
+    RELEASE_ASSERT(!threadsEnabled());
     auto& watchpoints = owner->watchpoints();
     auto& watchpointSet = owner->watchpointSet();
 
@@ -8866,7 +8879,14 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
     // At this point we're convinced that 'cases' contains cases that we want to JIT now and we won't change that set anymore.
 
     std::optional<SharedJITStubSet::StatelessCacheKey> statelessType;
-    if (isStateless(accessCase.m_type)) {
+    bool hasFormForThreads = threadsEnabled() && accessCaseWithThreads(accessCase.m_type) == AccessCaseWithThreads::HasOwnForm;
+    uint64_t shapeWithThreads = hasFormForThreads ? shapeOfHandlerWithThreads(accessCase) : 0;
+    std::optional<SharedCodeScope> sharedCode;
+    if (shapeWithThreads) [[unlikely]] {
+        if (auto code = vm.rootVM().m_sharedJITStubs->getCodeWithThreads(shapeWithThreads))
+            return finishPreCompiledCodeGeneration(WTF::move(code), { }, { }, cacheTypeWithThreads(accessCase));
+        sharedCode.emplace(vm);
+    } else if (isStateless(accessCase.m_type)) {
         if (auto thunkID = commonJITThunkIDForStatelessHandler(m_propertyCache.accessType, accessCase.m_type)) {
             ASSERT(accessCase.conditionSet().isEmpty());
             auto code = vm.getCTIStub(thunkID.value()).retagged<JITStubRoutinePtrTag>();
@@ -8878,7 +8898,7 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
             return finishPreCompiledCodeGeneration(WTF::move(code), { }, WTF::move(additionalWatchpointSets));
         }
     } else {
-        if (!accessCase.usesPolyProto()) {
+        if (!accessCase.usesPolyProto() && !hasFormForThreads) {
             Vector<ObjectPropertyCondition, 64> watchedConditions;
             Vector<ObjectPropertyCondition, 64> checkingConditions;
             switch (m_propertyCache.accessType) {
@@ -9652,6 +9672,14 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
     dataLogLnIf(InlineCacheCompilerInternal::verbose, FullCodeOrigin(codeBlock, m_propertyCache.codeOrigin), ": Generating polymorphic access stub handler for ", listDump(keys));
 
     MacroAssemblerCodeRef<JITStubRoutinePtrTag> code = FINALIZE_CODE_FOR(codeBlock, linkBuffer, JITStubRoutinePtrTag, categoryName(m_propertyCache.accessType), "%s", toUTF8CString("Access stub handler for ", *codeBlock, " ", m_propertyCache.codeOrigin, ": ", listDump(keys)));
+
+    if (shapeWithThreads) [[unlikely]] {
+        sharedCode.reset();
+        // Another thread may have been first, and only the set keeps the code alive.
+        auto& stubs = *vm.rootVM().m_sharedJITStubs;
+        stubs.addCodeWithThreads(shapeWithThreads, WTF::move(code));
+        return finishPreCompiledCodeGeneration(stubs.getCodeWithThreads(shapeWithThreads), { }, { }, cacheTypeWithThreads(accessCase));
+    }
 
     if (statelessType) {
         dataLogLnIf(InlineCacheCompilerInternal::verbose, "Installing ", m_propertyCache.accessType, " / ", accessCase.m_type);

@@ -32,6 +32,17 @@ An entry also answers for the operations that its node calls.
 
 **A poll can switch Threads.** Another Thread of the carrier can run any code there, so a poll has to allow for invalidation, and nothing may live in the VM across it.
 
+## The opcodes of the Baseline JIT
+
+`opcodeWithThreads()` in `jit/JITThreads.h` has an entry for each opcode. Only `op_profile_type` is refused. Most emit what they do without threads, because they load a word once, as the interpreter does, or call the same C++.
+Apart from calls, profiles, inline caches and [allocation](#allocation), these differ:
+
+- **A global property, and `object[key]` in a `for`-`in`,** are read and written with `ThreadsAccess`. The operations for variables hold the scope's lock until they have cached its structure.
+- **A cell that goes into a variable,** an `arguments` object or an internal field has a store fence in front on ARM64.
+- **A string is an atom if the `StringImpl` that was loaded says so.** Another thread can replace that one and set the per-cell bit between the two loads. `ArrayIndexOf` and `ArrayIncludes` test the bit first, which needs a load fence on ARM64.
+- **`apply()` copies an array in C++.** Only the list that a spread has made is copied in line.
+- **`for`-`of` and `array[index]`** load an element in line with `ElementAssembler`. So on ARM64 reads of different elements can pass each other, as in optimized code.
+
 ## The table of nodes
 
 `threadSupportOf()` in `dfg/DFGThreadSupport.cpp` has a line for each node, in groups by subject. An entry is an expression, so it can ask for use kinds, the array mode or the tier.
@@ -46,6 +57,20 @@ An entry also answers for the operations that its node calls.
 - `--logDFGRefusalsForThreads=1` prints each refused node with its use kinds and array mode. `--ignoreDFGRefusalsForThreads=1` compiles them all the same, to test one node while
   its neighbours are still refused. That option is temporary.
 
+## Profiles
+
+The interpreter keeps the profiles that it keeps without threads, by the handlers that `llint_threads_jit_entry` installs. Where no JIT takes over, the handlers without profiles stay.
+`$vm.profilesFor()` lists those of a function.
+
+- **Values, arrays, callees and the modes of iteration** are in the metadata of the thread's own `CodeBlock`. Once one thread has asked for Baseline code, the predictions for values and arrays are also merged
+  through the `UnlinkedCodeBlock`, by an atomic operation that writes only what is new.
+- **A sample is not traced**, and can be a cell of another thread. Those of dead cells are dropped in all heaps before any is swept. Of a value only the header is read, or for a string the word
+  that tells of a rope. A profile of allocation reads the vector length of its last array without the lock. That is only a hint, and is clamped.
+- **The profiles of arithmetic** are in the `UnlinkedCodeBlock`, which threads share. Every tier tests the bits before it stores them, so the cache line stays shared. Of two stores that meet, one can be lost.
+  That costs an exit at most.
+- **The sites that `PropertyCacheOfThread` refills** change without the lock of the `CodeBlock`. So a compiler takes only the structures from them, and checks that they belong together. The caches of scopes still need that lock.
+- **An exit** into the interpreter returns into the ordinary handlers. Those of `instanceof` and of the iterators go on to read a property, so they test the option there. That one step of an iterator is not profiled.
+
 ## Tiers and calls
 
 - **An executable keeps its first `CodeBlock` and the entry points of the interpreter.** Those find the current VM's copy and jump to its machine code, if it has any (`emitJumpToCodeOfThread()`).
@@ -58,7 +83,7 @@ An entry also answers for the operations that its node calls.
 
 ## Shared code
 
-What is generated in a `SharedCodeScope` can run on any VM of the group. That is Baseline code and all that comes from `getCTIStub()`.
+What is generated in a `SharedCodeScope` can run on any VM of the group. That is Baseline code, most handlers of [inline caches](#inline-caches) and all that comes from `getCTIStub()`.
 
 - **The assembler does the work.** A `TrustedImmPtr` or `AbsoluteAddress` that points into the VM, which includes its heap, becomes `loadCurrentVM()` and an offset. So does one into
   the few objects that `VMRelativeAddress::of()` lists. That changes no other register and no flag. An integer is never taken for an address, and neither is a constant of B3.
@@ -66,7 +91,7 @@ What is generated in a `SharedCodeScope` can run on any VM of the group. That is
   Nothing finds such a constant for you, except for an allocator or a part of the `VMGroupMember`. The reverse holds too: shared code cannot name a field of the root VM.
 - `loadCurrentVM()` reads a thread-local word (`CurrentVMSlot`): a variable of the initial-exec model with ELF, a key of pthreads on Darwin and Android, and one of the first 64 slots on Windows.
   A mark is read back through the thread register at the start. If that fails the JIT stays off, as it does with `useExceptionFuzz`.
-- **It is never patched.** An arithmetic operation gets its whole snippet at once.
+- **It is never patched.** An arithmetic operation gets its whole snippet at once. An addition that has run without seeing a number gets only the call.
 - **The compiler thread publishes Baseline code,** because the thread that asked for it may be waiting by then. Other plans for the function take that code.
 - **A thread has an instruction barrier** between getting hold of shared code and running it (`willRunSharedCode()`). The thunks of executables are older than any Thread.
 - A host function has its intrinsic and its DOMJIT signature, but a thunk of its own only if that is in `intrinsicsWithThunkForThreads`.
@@ -145,7 +170,7 @@ That goes for every heap that threads share but the elements of views, so a new 
 - An access whose test of the structure has been removed gets it back, if another access of the compilation admits a structure that the object may get later, and that has the name elsewhere.
 - A load of a name or variable that the same compilation has also folded has an invalidation point behind it. No other folded read needs one in front, but for the entry of an inlined call whose callee is not a constant.
 
-With `loadsKeepProgramOrder` it counts as a store to all of them. `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
+With `loadsKeepProgramOrder` it counts as a store to all of them, and every load of a property, or of a variable of a scope, has that point. Other reads have none yet: elements, lengths, `arguments`, collections, internal fields and what a structure alone answers. `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
 
 ### Writes
 
@@ -253,11 +278,6 @@ Compiled code stores by itself only once the set is `IsInvalidated`, so `NotifyW
 **A transition is the exception.** It fires behind the new structure, since an adaptive watchpoint looks there for whether its fact still holds. So a thread that finds a new property without any synchronization may miss it
 once more in folded code, until A has fired. It cannot miss it behind whatever A does next.
 
-### Inline caches
-
-Only B changes its caches. A handler that rests on a watchpoint has a flag of its own, which its code tests first and A sets. The slow path then drops the handler. That covers a value, a miss and a setter that is called.
-A property that is loaded from a prototype needs the test of the holder as well: its structure and its lock, as in the interpreter.
-
 ### Installing a plan
 
 A compiler thread reads objects that threads are changing, so whatever it has read is a guess until B installs the code:
@@ -268,6 +288,17 @@ A compiler thread reads objects that threads are changing, so whatever it has re
 3. From here on A finds the flag. So it does not matter that B installs the code later, or whether A fires in between: the point at the entry sees it.
 
 A loaded value without a watchpoint (`addLoadedProperty()`) is tested in the same step and not before it.
+
+## Inline caches
+
+Only the thread of a `CodeBlock` changes its caches, and **no case rests on a watchpoint.** A case names the structure of each prototype on its way, and its code compares them at each use.
+
+- `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads, for handlers and for the stubs of the FTL. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
+- A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of poly proto objects belong to a VM.
+- A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
+  It drops the cases of changed prototypes when it adds one.
+- A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
+- `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too.
 
 ## Compiling for several VMs
 

@@ -6,7 +6,6 @@
 #include "config.h"
 #include "VMRelativeAddress.h"
 
-#include "MegamorphicCache.h"
 #include "MicrotaskCall.h"
 #include "ShadowChicken.h"
 #include "ThreadsEnabled.h"
@@ -43,7 +42,6 @@ std::optional<VMRelativeAddress> VMRelativeAddress::of(VM& vm, const void* point
             result = { static_cast<int32_t>(distance(&vm, std::addressof(field))), static_cast<int32_t>(distance(object, pointer)) };
     };
     // A VM has made these before it runs code that uses them.
-    lookIn(vm.m_megamorphicCache, vm.megamorphicCache(), sizeof(MegamorphicCache));
     lookIn(vm.m_syncResumeCallCache, &vm.syncResumeCallCache(), sizeof(MicrotaskCallCache));
     lookIn(vm.m_shadowChicken, vm.shadowChicken(), sizeof(ShadowChicken));
     lookIn(vm.m_scratchBufferOfSharedCode, vm.m_scratchBufferOfSharedCode, ScratchBuffer::allocationSize(VM::sizeOfScratchBufferOfSharedCode));

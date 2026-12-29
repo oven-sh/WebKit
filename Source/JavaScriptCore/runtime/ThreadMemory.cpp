@@ -16,6 +16,7 @@
 #include "LLIntThreads.h"
 #include "MarkedBlockInlines.h"
 #include "MarkedSpaceInlines.h"
+#include "MegamorphicCacheWithThreads.h"
 #include "StringSplitCache.h"
 #include "ThreadPlatform.h"
 #include "ThreadScheduler.h"
@@ -150,6 +151,8 @@ static void releaseCachesOfIdleThread(VM& vm)
     vm.numericStrings.clear();
     if (auto& cache = vm.groupMember()->propertyCacheOfInterpreter)
         *cache = { };
+    if (auto& cache = vm.groupMember()->megamorphicCache)
+        cache->releaseMemory();
 
     // These members share pages, and there are only caches in between.
     constexpr size_t begin = OBJECT_OFFSETOF(VM, numericStrings);

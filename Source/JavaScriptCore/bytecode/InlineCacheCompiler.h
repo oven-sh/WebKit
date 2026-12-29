@@ -186,6 +186,16 @@ NODELETE inline bool canUseMegamorphicPutFastPath(Structure* structure)
 
 NODELETE bool canBeViaGlobalProxy(AccessCase::AccessType);
 
+enum class AccessCaseWithThreads : uint8_t {
+    Safe,
+    HasOwnForm,
+    // It is never added to a cache.
+    Generic,
+};
+AccessCaseWithThreads accessCaseWithThreads(AccessCase::AccessType);
+// Null if such a case does not use the MegamorphicCacheWithThreads.
+void* megamorphicTableWithThreads(VM&, AccessCase::AccessType);
+
 inline AccessGenerationResult::AccessGenerationResult(Kind kind, Ref<InlineCacheHandler>&& handler)
     : m_kind(kind)
     , m_handler(WTF::move(handler))
@@ -308,6 +318,14 @@ private:
     void emitIntrinsicGetter(IntrinsicGetterAccessCase&);
 
     void generateWithConditionChecks(unsigned index, AccessCase&);
+
+    class CaseWithThreads;
+    // False if the ordinary code will do. Without the list, m_scratchGPR has the base's structure ID, which is that of the case.
+    bool tryGenerateWithThreads(unsigned index, AccessCase&, MacroAssembler::JumpList* failedGuard);
+    // Handlers of one shape share their code. Zero if the case needs code of its own.
+    uint64_t shapeOfHandlerWithThreads(const AccessCase&) const;
+    static CacheType cacheTypeWithThreads(const AccessCase&);
+
     void generateAccessCase(unsigned index, AccessCase&);
 
     MacroAssemblerCodeRef<JITStubRoutinePtrTag> compileGetByDOMJITHandler(CodeBlock*, const DOMJIT::GetterSetter*, std::optional<bool> isSymbol);

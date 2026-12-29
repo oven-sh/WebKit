@@ -1,0 +1,61 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include "PolyProtoAccessChain.h"
+#include <wtf/TZoneMalloc.h>
+
+namespace JSC {
+
+// MegamorphicCache has an epoch that every change of a prototype moves, and threads would all have to share that. An entry of this
+// cache names the structures of the prototypes instead, and they are compared at each use. Only the thread of its VM uses it.
+class MegamorphicCacheWithThreads {
+    WTF_MAKE_TZONE_ALLOCATED(MegamorphicCacheWithThreads);
+    WTF_MAKE_NONCOPYABLE(MegamorphicCacheWithThreads);
+public:
+    using Prototype = PolyProtoAccessChain::Prototype;
+
+    struct Entry {
+        RefPtr<UniquedStringImpl> uid;
+        StructureID structureID;
+        // indexRelativeToBase(), or zero if the property is absent.
+        int32_t encodedOffset { 0 };
+        // Null, or a list that ends with a null object. The one before that is the holder of a load.
+        const Prototype* prototypes { nullptr };
+        // For a store that adds the property.
+        StructureID newStructureID;
+        bool isAccessor { false };
+    };
+
+    // Each key has two places, side by side.
+    static constexpr unsigned hashBits = 10;
+    static constexpr uint32_t hashMultiplier = 0x9e3779b1;
+    using Places = std::array<Entry, 2>;
+    using Table = std::array<Places, 1 << hashBits>;
+
+    MegamorphicCacheWithThreads() = default;
+    static MegamorphicCacheWithThreads& of(VM&);
+
+    Table& loads() LIFETIME_BOUND { return m_loads; }
+    Table& stores() LIFETIME_BOUND { return m_stores; }
+
+    void add(Table&, Entry&&, std::span<const Prototype>);
+    // Code has the addresses of the tables, so they stay.
+    void releaseMemory();
+    void reconcileWeakReferencesAtGCEnd(VM&);
+
+private:
+    void forEachPlaces(NOESCAPE const Invocable<void(Places&)> auto&);
+
+    Table m_loads;
+    Table m_stores;
+    // Entries point into it, so they are all dropped when it is full.
+    Vector<Prototype> m_prototypes;
+    // Where entries were added since the last collection. Full if that is not known.
+    Vector<Places*, 256> m_recentPlaces;
+};
+
+} // namespace JSC

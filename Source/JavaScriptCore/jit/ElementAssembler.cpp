@@ -119,6 +119,24 @@ JumpList loadElement(MacroAssembler& jit, IndexingType shape, RegisterID object,
     return failed;
 }
 
+JumpList loadBoxedElement(MacroAssembler& jit, RegisterID object, RegisterID index, RegisterID result, RegisterID header)
+{
+    static_assert(hasOneBitSet(ContiguousShape - Int32Shape) && !(ContiguousShape & Int32Shape));
+    jit.load32(headerOf(object), header);
+    jit.and32(TrustedImm32(bitsTestedByReaders), header, result);
+    jit.sub32(TrustedImm32(Int32Shape), result);
+    JumpList failed = jit.branchTest32(MacroAssembler::NonZero, result, TrustedImm32(~(ContiguousShape - Int32Shape)));
+    jit.loadPtr(Ordering::behind32(jit, header, butterflyOf(object)), result);
+    failed.append(jit.branch32(MacroAssembler::NotEqual, header, Ordering::behind(jit, result, headerOf(object))));
+    failed.append(jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(result)));
+    jit.load64(slotOf(result, index), result);
+    failed.append(boxUnlessHole(jit, ContiguousShape, result));
+    Jump isContiguous = jit.branchTest32(MacroAssembler::NonZero, header, TrustedImm32(ContiguousShape));
+    failed.append(boxUnlessHole(jit, Int32Shape, result));
+    isContiguous.link(&jit);
+    return failed;
+}
+
 JumpList storeElement(MacroAssembler& jit, IndexingType shape, Bound bound, RegisterID object, RegisterID index, RegisterID bits, RegisterID butterfly, RegisterID scratch)
 {
     JumpList done;

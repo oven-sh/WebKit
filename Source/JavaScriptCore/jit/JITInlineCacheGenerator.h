@@ -164,6 +164,8 @@ protected:
 
     GPRReg m_base { InvalidGPRReg };
     GPRReg m_value { InvalidGPRReg };
+    // Emitted in front of the slow path, into which it falls.
+    RefPtr<SharedTask<void()>> m_linkFailuresOfWrite;
 
 public:
     CCallHelpers::Jump m_slowPathJump;
