@@ -127,7 +127,11 @@ private:
     unsigned threadsForCurrentLoad() const;
     unsigned planLoad(JITPlan&);
 
-    unsigned limitOfTier(unsigned tier) const { return m_maximumNumberOfConcurrentCompilationsPerTier[tier] + m_numberOfOtherBusyCarriers; }
+    unsigned limitOfTier(unsigned tier) const
+    {
+        unsigned limit = m_maximumNumberOfConcurrentCompilationsPerTier[tier];
+        return limit ? limit + m_numberOfOtherBusyCarriers : 0;
+    }
     bool canDequeueFromTier(unsigned tier) const;
     bool hasDequeueablePlan() const;
     bool dequeuePlan(const AbstractLocker&, JITWorkerSlot&);

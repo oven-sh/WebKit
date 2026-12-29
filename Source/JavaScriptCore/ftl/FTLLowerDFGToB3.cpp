@@ -26811,6 +26811,7 @@ IGNORE_CLANG_WARNINGS_END
                 m_graph.watchpoints().addLazily(vm().primitiveGigacageEnabled(), NeedsPoint::No);
             else
                 return ptr;
+            SharedCodeScope::keepToOneVM();
         }
 
         LValue basePtr = m_out.constIntPtr(Gigacage::basePtr(kind));

@@ -100,16 +100,18 @@ What is generated in a `SharedCodeScope` can run on any VM of the group. That is
 ## Shared optimized code
 
 A function that has a copy on another VM is optimized once for all (`DFG::SharedCode`). Each VM runs that `JITCode` through an optimized `CodeBlock` of its own, an *instance*. The one that was compiled is the *original*.
-Any other function, and code at the top level, gets code for its own VM, with constant addresses and patched calls.
+Any other function, and code at the top level, gets code for its own VM, with constant addresses and patched calls. That is a few percent faster.
 
 - **An instance has all that changes,** in its `JITData`: inline caches, call links, counters, the state of entry at loops, and the ramps of exits. So with threads the FTL's caches call handlers too, and direct calls go through data.
   The compiler emits the address of a model, which the assembler turns into a load from the `JITData`.
 - **The original has the watchpoints and the weak references,** and the instances keep it alive. A change of a fact posts each instance to its VM.
-- **An instance that exits too much leaves alone.** The code is no longer offered, but the VMs that it suits keep it. A VM that has had to leave three times compiles that function for itself.
+- **An instance that exits too much leaves alone.** None of the function's code is offered any more, but the VMs that it suits keep it, unless a frame of the one that has left goes on long enough for the FTL. A VM that has had to leave three times compiles that function for itself.
+- **A VM that has made the same classes again compiles for itself.** It finds that out before it takes the code, from the structures in its inline caches (`isForOtherClassesThan()`).
+  That misses classes with private fields and objects from `Object.create()`, which exit first. Over the budget, the VM takes the code all the same.
 - **One VM compiles, from its own profiles.** The first to get to the threshold claims the function and tier, and the others stay in the tier below until they can take the code. A claim runs out,
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
-- **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
+- **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest. Over the budget a ramp is kept only from its second use, and in a pool that is nearly full not at all.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 
 `--useSharedOptimizedCode=0` turns it off. `--forceSharedOptimizedCode=1` makes this kind of code with one VM too, so that any test covers it.

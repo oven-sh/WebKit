@@ -49,8 +49,10 @@ public:
     void didCompile(CodeBlock& original);
     void setOriginal(CodeBlock&, CommonData&);
     void didFinalize(CodeBlock& original, CompilationResult);
-    // No further VM takes it.
-    void withdraw();
+    // No further VM takes it. False if it was not on offer.
+    bool withdraw();
+    // For all VMs.
+    static void invalidate(CodeBlock& instance, Profiler::JettisonReason, ReoptimizationMode);
     void willJettison(CodeBlock& instance, Profiler::JettisonReason, ReoptimizationMode);
     void willDestroy(CodeBlock& instance);
 
@@ -69,6 +71,7 @@ private:
     };
     void addSlot(Kind, void*);
     bool tryTake(CodeBlock& replacement);
+    bool isForOtherClassesThan(CodeBlock& baseline) const;
 
     Vector<Slot> m_slots;
     HashMap<const void*, unsigned> m_indicesOfSlots;

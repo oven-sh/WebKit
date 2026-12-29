@@ -433,6 +433,7 @@ public:
         bool isForOneVM { false };
     };
     OfferOfOptimizedCode& offerOfOptimizedCode(const ConcurrentJSLocker&, unsigned key) LIFETIME_BOUND;
+    void withdrawOffersOfOptimizedCode();
     // How often code that this copy had taken has exited too much.
     uint8_t& numberOfMisfits() LIFETIME_BOUND { return m_rareData->m_numberOfMisfits; }
 #if ENABLE(DFG_JIT)
