@@ -29,6 +29,7 @@
 
 #include "DFGRegisteredStructureSet.h"
 #include "DumpContext.h"
+#include "ExitKind.h"
 #include "StructureSet.h"
 
 namespace JSC::DFG {
@@ -146,6 +147,7 @@ private:
 
 struct MultiGetByOffsetData {
     unsigned identifierNumber;
+    ExitKind exitKind { BadCache };
     Vector<MultiGetByOffsetCase, 2> cases;
 };
 

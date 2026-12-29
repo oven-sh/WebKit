@@ -165,6 +165,7 @@ Two facts of different times have no intersection, and a node that is executed f
   It gets no watched value either. That is the same in every phase, so what it knows is only ever about the nodes as they are.
 - **Whoever lets a proof stand for a look at a header leaves a `RetestStructure`.** Constant folding does so for each operand of each node that it replaces, and LICM for a test that it hoists. The last phase drops it if the object is new,
   in a write, or was tested by the last shared access, or if the structures are watched and an invalidation point lies behind that access. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly. Nor does the test for an element of a typed array, which only asks for its class.
+  Such a test exits as `UnstableStructure`, and then that function no longer folds the node. The exits of FTL code for a loop's entry are never tallied, so a fold that only the FTL makes can keep failing there.
 
 Memory safety never rests on a structure being the current one. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
 **An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
