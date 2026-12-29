@@ -2578,8 +2578,9 @@ public:
     void convertRetestToCheckStructure()
     {
         ASSERT(op() == RetestStructure);
+        NodeFlags keptFlags = flags() & NodeIsTestOfCondition;
         setOpAndDefaultFlags(CheckStructure);
-        mergeFlags(NodeIsExitOfThreads);
+        mergeFlags(keptFlags | NodeIsExitOfThreads);
         child1() = Edge(child1().node(), static_cast<UseKind>(m_opInfo2.as<uint32_t>()));
     }
 
