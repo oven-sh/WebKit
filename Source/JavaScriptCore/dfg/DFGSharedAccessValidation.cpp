@@ -398,7 +398,7 @@ private:
             }
             // It has its test in it, of a structure that has stayed since the write began.
             case MultiPutByOffset:
-                if (!isAllocation(node->child1().node()) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
+                if (node->multiPutByOffsetData().writesStructures() && !isAllocation(node->child1().node()) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
                     require(hasPointInWrite, node, "A store selects a fold behind its invalidation point"_s);
                 break;
             case InvalidationPoint:
