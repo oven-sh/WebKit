@@ -36,6 +36,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "DFGSlowPathGenerator.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
+#include "FFIICStub.h"
 #include "FFISignature.h"
 #include "FFIType.h"
 #include "JSArrayBufferView.h"
@@ -82,20 +83,26 @@ void SpeculativeJIT::compileCallFFI(Node* node)
     DFG_ASSERT(m_graph, node, m_graph.m_parameterSlots * sizeof(Register) >= signature.slotBufferBytes(), m_graph.m_parameterSlots, signature.slotCount());
 
     FrozenValue* frozenGlobalObject = m_graph.freeze(globalObject);
+    FrozenValue* frozenFunction = node->cellOperand();
 
     auto slotAddressFor = [&](unsigned slotIndex) -> Address {
         return Address(stackPointerRegister, static_cast<int32_t>(slotIndex * FFI::slotSize));
     };
 
+    const bool isStrict = function->isStrict();
     bool needsArenaBracket = false;
     for (unsigned i = 0; i < nativeArgumentCount; ++i) {
         FFI::Type type = signature.argumentType(i);
         Edge edge = m_graph.varArgChild(node, 2 + i);
         if (edge.useKind() == UntypedUse && ffiUntypedConversionMayUseStringArena(type))
             needsArenaBracket = true;
+        if (isStrict && type == FFI::Type::Pointer && (m_state.forNode(edge).m_type & SpecString))
+            needsArenaBracket = true;
     }
 
-    if (needsArenaBracket) {
+    if (needsArenaBracket && isStrict)
+        add32(TrustedImm32(1), AbsoluteAddress(ffiContext->arena().addressOfDepth()));
+    else if (needsArenaBracket) {
         flushRegisters();
         setupArguments<decltype(operationFFIArenaEnter)>(TrustedImmPtr(frozenGlobalObject));
         appendCall(operationFFIArenaEnter);
@@ -216,7 +223,10 @@ void SpeculativeJIT::compileCallFFI(Node* node)
                 store64(scratchGPR, slotAddress);
             };
 
-            switch (type) {
+            if (isStrict) {
+                GPRTemporary scratch2(this);
+                FFI::emitStrictArgumentConversion(*this, type, valueGPR, scratchGPR, scratch2.gpr(), scratchFPR, slotAddress, slowCases);
+            } else switch (type) {
             case FFI::Type::Char:
             case FFI::Type::Int8:
             case FFI::Type::Uint8:
@@ -330,8 +340,13 @@ void SpeculativeJIT::compileCallFFI(Node* node)
                 addSlowPathGeneratorLambda([=, this, savePlans = WTF::move(savePlans), slowCases = WTF::move(slowCases)]() mutable {
                     slowCases.link(this);
                     silentSpill(savePlans);
-                    setupArguments<decltype(operationFFIWriteSlot)>(TrustedImmPtr(frozenGlobalObject), TrustedImmPtr(ffiContext), TrustedImm32(static_cast<int32_t>(typeTag)), valueGPR, slotAddressGPR);
-                    appendCall(operationFFIWriteSlot);
+                    if (isStrict) {
+                        setupArguments<decltype(operationFFIWriteStrictSlot)>(TrustedImmPtr(frozenFunction), TrustedImm32(static_cast<int32_t>(i)), valueGPR, slotAddressGPR);
+                        appendCall(operationFFIWriteStrictSlot);
+                    } else {
+                        setupArguments<decltype(operationFFIWriteSlot)>(TrustedImmPtr(frozenGlobalObject), TrustedImmPtr(ffiContext), TrustedImm32(static_cast<int32_t>(typeTag)), valueGPR, slotAddressGPR);
+                        appendCall(operationFFIWriteSlot);
+                    }
                     if (exitArenaOnException)
                         emitArenaExitIfExceptionPending();
                     std::optional<GPRReg> exceptionReg = tryHandleOrGetExceptionUnderSilentSpill<decltype(operationFFIWriteSlot)>(savePlans, NoResult);
@@ -359,7 +374,15 @@ void SpeculativeJIT::compileCallFFI(Node* node)
     move(TrustedImmPtr(invokeThunk.taggedPtr()), GPRInfo::nonArgGPR0);
     call(GPRInfo::nonArgGPR0, OperationPtrTag);
 
-    if (needsArenaBracket && signature.returnType() != FFI::Type::CString) {
+    if (needsArenaBracket && isStrict) {
+        Jump hasChunks = branchTest32(NonZero, AbsoluteAddress(ffiContext->arena().addressOfUsedChunks()));
+        sub32(TrustedImm32(1), AbsoluteAddress(ffiContext->arena().addressOfDepth()));
+        Jump done = jump();
+        hasChunks.link(this);
+        setupArguments<decltype(operationFFIArenaExit)>(TrustedImmPtr(frozenGlobalObject));
+        appendCall(operationFFIArenaExit);
+        done.link(this);
+    } else if (needsArenaBracket && signature.returnType() != FFI::Type::CString) {
         setupArguments<decltype(operationFFIArenaExit)>(TrustedImmPtr(frozenGlobalObject));
         appendCall(operationFFIArenaExit);
     } else if (needsArenaBracket)

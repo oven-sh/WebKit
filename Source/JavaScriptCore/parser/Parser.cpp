@@ -46,7 +46,7 @@
 
 #define propagateError() do { if (hasError()) [[unlikely]] return 0; } while (0)
 #define internalFailWithMessage(shouldPrintToken, ...) do { updateErrorMessage(shouldPrintToken, __VA_ARGS__); return 0; } while (0)
-#define handleErrorToken() do { if (m_token.m_type == EOFTOK || m_token.m_type & CanBeErrorTokenFlag) { failDueToUnexpectedToken(); } } while (0)
+#define handleErrorToken() do { if ((m_token.m_type == EOFTOK && !usesV8ErrorMessages()) || m_token.m_type & CanBeErrorTokenFlag) { failDueToUnexpectedToken(); } } while (0)
 #define failWithMessage(...) do { { handleErrorToken(); updateErrorMessage(true, __VA_ARGS__); } return 0; } while (0)
 #define failWithStackOverflow() do { updateErrorMessage(false, "Stack exhausted"); m_hasStackOverflow = true; return 0; } while (0)
 #define failIfFalse(cond, ...) do { if (!(cond)) [[unlikely]] { handleErrorToken(); internalFailWithMessage(true, __VA_ARGS__); } } while (0)
@@ -1432,7 +1432,13 @@ template <class TreeBuilder> TreeDestructuringPattern Parser<LexerType>::parseDe
                     if (kind == DestructuringKind::DestructureToExpressions) {
                         bool isEvalOrArguments = Identifiers::evalAtom().impl() == propertyName || Identifiers::argumentsAtom().impl() == propertyName;
                         failIfTrueIfStrict(isEvalOrArguments, "Cannot modify '", propertyName, "' in strict mode");
-                        currentScope()->useVariable(propertyName, Identifiers::evalAtom().impl() == propertyName);
+
+                        // Anything else is no pattern: the name of a method, or `get`, `set` or `async` in front of one.
+                        if (match(COMMA) || match(CLOSEBRACE) || match(EQUAL)) {
+                            currentScope()->useVariable(propertyName, Identifiers::evalAtom().impl() == propertyName);
+                            if (Identifiers::argumentsAtom().impl() == propertyName)
+                                context.propagateArgumentsUse();
+                        }
                     }
                     innerPattern = createBindingPattern(context, kind, exportType, propertyName, identifierToken, bindingContext, duplicateIdentifier);
                 }
@@ -5559,7 +5565,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parsePrimaryExpre
         TreeExpression re = context.createRegExp(location, pattern, flags, start, skipSyntaxCheck);
         if (!re) [[unlikely]] {
             Yarr::ErrorCode errorCode = Yarr::checkSyntax(StringView { pattern }, StringView { flags });
-            regexFail(String::fromLatin1(Yarr::errorMessage(errorCode)));
+            regexFail(usesV8ErrorMessages() ? v8RegExpErrorMessage(Yarr::errorMessage(errorCode), StringView { pattern }, StringView { flags }) : String::fromLatin1(Yarr::errorMessage(errorCode)));
         }
         return re;
     }

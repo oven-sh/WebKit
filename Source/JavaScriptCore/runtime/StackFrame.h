@@ -53,6 +53,10 @@ struct JSFrameData {
     WriteBarrier<CodeBlock> codeBlock;
     BytecodeIndex bytecodeIndex;
     bool m_isAsyncFrame { false };
+#if USE(BUN_JSC_ADDITIONS)
+    // Held like the callee. Empty for an inlined frame.
+    WriteBarrier<Unknown> thisValue { };
+#endif
 };
 
 struct WasmFrameData {
@@ -149,6 +153,15 @@ public:
 #endif
         return false;
     }
+
+    JSValue thisValue() const
+    {
+        if (auto* jsFrame = std::get_if<JSFrameData>(&m_frameData))
+            return jsFrame->thisValue.get();
+        return { };
+    }
+
+    JS_EXPORT_PRIVATE void setThisValue(VM&, JSCell* owner, JSValue);
 #endif
 
     bool isAsyncFrameWithoutCodeBlock() const
@@ -183,6 +196,10 @@ private:
 
     FrameData m_frameData { JSFrameData {} };
 };
+#if USE(BUN_JSC_ADDITIONS)
+static_assert(sizeof(StackFrame) == 40);
+#else
 static_assert(sizeof(StackFrame) == 32);
+#endif
 
 } // namespace JSC

@@ -440,6 +440,8 @@ namespace JSC {
         RegisterID* generatorRegister() { return m_generatorRegister; }
 
         RegisterID* promiseRegister() { return m_promiseRegister; }
+        // The name V8 gives the value that the next object pattern destructures. Null inside a pattern, empty for an argument.
+        void setDestructuredValueName(String&& name) { m_destructuredValueName = WTF::move(name); }
 
         Ref<Label> newLabel();
         Ref<Label> newEmittedLabel();
@@ -837,7 +839,7 @@ namespace JSC {
         void emitTDZCheckIfNecessary(const Variable&, RegisterID* target, RegisterID* scope);
         void liftTDZCheckIfPossible(const Variable&);
         RegisterID* emitNewObject(RegisterID* dst);
-        RegisterID* emitNewPromise(RegisterID* dst);
+        RegisterID* emitNewPromise(RegisterID* dst, bool onlyForHooks = false);
         RegisterID* emitNewArray(RegisterID* dst, ElementNode*, unsigned length, IndexingType recommendedIndexingType); // stops at first elision
         RegisterID* emitNewArrayByReversingArguments(RegisterID* dst, CallArguments&);
         RegisterID* emitNewArrayBuffer(RegisterID* dst, JSCellButterfly*, IndexingType recommendedIndexingType);
@@ -1517,6 +1519,7 @@ namespace JSC {
         HashMap<LinkTimeConstant, RegisterID*, WTF::IntHash<LinkTimeConstant>> m_linkTimeConstantRegisters;
         RegisterID* m_arrowFunctionContextLexicalEnvironmentRegister { nullptr };
         RegisterID* m_promiseRegister { nullptr };
+        String m_destructuredValueName;
 
         FinallyContext* m_currentFinallyContext { nullptr };
 

@@ -1558,9 +1558,13 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
         computeStackCheckSize(needsOverflowCheck, checkSize);
         ASSERT(checkSize || !needsOverflowCheck);
 
+        // Code for an image has no poll: a probe holds addresses of this process.
+        bool pollsForVMTraps = needsOverflowCheck && !m_context.codeForImage && m_compilationMode != CompilationMode::OMGForOSREntryMode;
+        bool pollIsOverflowCheck = pollsForVMTraps && static_cast<unsigned>(checkSize) <= Options::reservedZoneSize();
+
         // This allows leaf functions to not do stack checks if their frame size is within
         // certain limits since their caller would have already done the check.
-        if (needsOverflowCheck) {
+        if (needsOverflowCheck && !pollIsOverflowCheck) {
             // As in FTL, check before writing anything below FP.
             auto failure = jit.checkWasmStackOverflow(GPRInfo::wasmContextInstancePointer, CCallHelpers::TrustedImm32(checkSize), GPRInfo::callFrameRegister);
             auto thunkGenerator = m_compilationMode == CompilationMode::OMGForOSREntryMode ? crashDueToOMGStackOverflowGenerator : throwStackOverflowFromWasmPrologueThunkGenerator;
@@ -1573,9 +1577,29 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
             });
         }
 
-        if (code.frameSize())
-            jit.subPtr(CCallHelpers::TrustedImm32(code.frameSize()), MacroAssembler::stackPointerRegister);
-        jit.emitSave(code.calleeSaveRegisterAtOffsetList());
+        auto allocateFrame = [&code](CCallHelpers& jit) {
+            if (code.frameSize())
+                jit.subPtr(CCallHelpers::TrustedImm32(code.frameSize()), MacroAssembler::stackPointerRegister);
+            jit.emitSave(code.calleeSaveRegisterAtOffsetList());
+        };
+        if (!pollsForVMTraps) {
+            allocateFrame(jit);
+            return;
+        }
+
+        jit.addPtr(CCallHelpers::TrustedImm32(-checkSize), GPRInfo::callFrameRegister, GPRInfo::nonPreservedNonArgumentGPR0);
+        auto overflowOrTrap = jit.branchPtr(CCallHelpers::Below, GPRInfo::nonPreservedNonArgumentGPR0, CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfTrapAwareSoftStackLimit()));
+        allocateFrame(jit);
+        generationContext.addLatePath(Origin(), [=, this, trapResume = jit.label()](CCallHelpers& jit) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            overflowOrTrap.link(&jit);
+            jit.checkWasmStackOverflow(GPRInfo::wasmContextInstancePointer, CCallHelpers::TrustedImm32(checkSize), GPRInfo::callFrameRegister).linkThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(throwStackOverflowFromWasmPrologueThunkGenerator).code()), &jit);
+            // Unwinding for a termination reads the callee saves from the frame.
+            allocateFrame(jit);
+            emitHandleVMTraps(jit, VMTraps::WasmEntryEvents);
+            jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::nonPreservedNonArgumentGPR0).linkTo(trapResume, &jit);
+            emitExceptionCheck(jit, Origin(), ExceptionType::Termination);
+        });
     }));
     if (m_context.codeForImage && m_context.codeForImage->passedGlobal && emitsShrinkWrappedFrame()) {
         m_passedGlobal = m_proc.addVariable(Int32);
@@ -5782,6 +5806,45 @@ auto OMGIRGenerator::addLoop(BlockSignature&& signature, std::span<TypedExpressi
     }
 
     m_currentBlock = body;
+
+    // As compileCheckTraps() of the FTL: only the rare block has a patchpoint, so that the loop has no clobbers. fp stands in for sp, which B3 has no value for.
+    // Code for an image has no poll: a probe holds addresses of this process.
+    if (!m_context.codeForImage && (Options::useWasmLoopPolling() || m_info.m_hasGCObjectTypes)) {
+        BasicBlock* slowPath = m_proc.addBlock();
+        BasicBlock* continuation = m_proc.addBlock();
+
+        MemoryValue* limit = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), instanceValue(), safeCast<int32_t>(JSWebAssemblyInstance::offsetOfTrapAwareSoftStackLimit()));
+        m_heaps.decorateMemory(&m_heaps.JSWebAssemblyInstance_trapAwareSoftStackLimit, limit);
+        m_currentBlock->appendNew<Value>(m_proc, B3::Branch, origin(), m_currentBlock->appendNew<Value>(m_proc, Above, origin(), limit, framePointer()));
+        m_currentBlock->setSuccessors(FrequentedBlock(slowPath, FrequencyClass::Rare), FrequentedBlock(continuation));
+        slowPath->addPredecessor(m_currentBlock);
+        continuation->addPredecessor(m_currentBlock);
+
+        m_currentBlock = slowPath;
+        B3::PatchpointValue* handle = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, B3::Void, origin());
+        Effects effects = Effects::none();
+        effects.reads = B3::HeapRange::top();
+        effects.exitsSideways = true;
+        handle->effects = effects;
+        // Keeps the load in the loop.
+        m_heaps.decoratePatchpointWrite(&m_heaps.JSWebAssemblyInstance_trapAwareSoftStackLimit, handle);
+        RegisterSet clobbers = RegisterSet::macroClobberedGPRs();
+        clobbers.add(GPRInfo::nonPreservedNonArgumentGPR0, IgnoreVectors);
+        handle->clobber(clobbers);
+        handle->append(instanceValue(), ValueRep::reg(GPRInfo::wasmContextInstancePointer));
+        handle->setGenerator([this, origin = this->origin()](CCallHelpers& jit, const B3::StackmapGenerationParams&) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            emitHandleVMTraps(jit, VMTraps::WasmLoopEvents);
+            CCallHelpers::Jump resume = jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::nonPreservedNonArgumentGPR0);
+            this->emitExceptionCheck(jit, origin, ExceptionType::Termination);
+            resume.link(&jit);
+        });
+        m_currentBlock->appendNew<Value>(m_proc, Jump, origin());
+        m_currentBlock->setSuccessors(continuation);
+        continuation->addPredecessor(m_currentBlock);
+
+        m_currentBlock = continuation;
+    }
 
     return { };
 }

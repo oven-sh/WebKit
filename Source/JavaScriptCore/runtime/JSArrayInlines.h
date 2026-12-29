@@ -30,6 +30,7 @@
 #include "ScopedArguments.h"
 #include "Structure.h"
 #include "StructureArrayStorageInlines.h"
+#include "V8ErrorMessages.h"
 #include <JavaScriptCore/ResourceExhaustion.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -252,13 +253,13 @@ ALWAYS_INLINE void JSArray::pushInline(JSGlobalObject* globalObject, JSValue val
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (hasFrozenCopyOnWriteButterfly()) [[unlikely]] {
-        throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+        rejectProperty(globalObject, scope, true, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, length());
         return;
     }
 
     if (isCopyOnWrite(indexingMode())) {
         if (structure()->hasImmutableProperties()) [[unlikely]] {
-            throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+            rejectProperty(globalObject, scope, true, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, length());
             return;
         }
         convertFromCopyOnWrite(vm, /* additionalLength */ 1);
@@ -270,7 +271,7 @@ ALWAYS_INLINE void JSArray::pushInline(JSGlobalObject* globalObject, JSValue val
     case ArrayClass: {
         // (Elsewhere such an array has copy-on-write storage, refused above, or dictionary indexing, which putByIndex() refuses.)
         if (structure()->hasImmutableIndexedProperties()) [[unlikely]] {
-            throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+            rejectProperty(globalObject, scope, true, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, length());
             return;
         }
         createInitialUndecided(vm, 0);
@@ -373,7 +374,7 @@ ALWAYS_INLINE void JSArray::pushInline(JSGlobalObject* globalObject, JSValue val
     case ArrayWithSlowPutArrayStorage: {
         // (A put with such an array as its own receiver fails before the prototype chain is asked for a setter.)
         if (structure()->hasImmutableIndexedProperties()) [[unlikely]] {
-            throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+            rejectProperty(globalObject, scope, true, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, length());
             return;
         }
         unsigned oldLength = length();

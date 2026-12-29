@@ -37,6 +37,9 @@ public:
     void setWrappedObjectForCell(JSCell*, void*) final;
     void setLabelForCell(JSCell*, const String&) final;
 
+    // Numbers in properties and elements get nodes, as with V8's NumericsMode::kExposeNumericValues.
+    void setExposesNumericValues(bool value) { m_exposesNumericValues = value; }
+
     // V8 snapshot generation
     void buildSnapshot();
     String json();
@@ -59,6 +62,7 @@ private:
     Vector<uint8_t> generateV8HeapSnapshotBytes();
     unsigned analyzeNodeInternal(JSCell*);
     void appendSyntheticRootEdges();
+    void appendNumericValues();
 
     // One of these exists per heap cell, so keep it small: a 100M-cell heap
     // allocates 100M of them.
@@ -119,6 +123,7 @@ private:
     SegmentedVector<Node, 1024> m_nodes;
     Vector<Edge> m_edges;
     std::atomic<bool> m_overflowed { false };
+    bool m_exposesNumericValues { false };
     Lock m_cellToNodeIdMutex;
     HashMap<JSCell*, unsigned> m_cellToNodeId;
     Vector<unsigned> m_globalObjectNodeIndices;

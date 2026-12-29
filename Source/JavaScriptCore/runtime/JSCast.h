@@ -190,10 +190,11 @@ template<typename To, typename From>
 inline bool inheritsJSTypeImpl(From* from, JSTypeRange range)
 {
     static_assert(std::derived_from<To, JSCell> && std::derived_from<std::remove_pointer_t<From>, JSCell>, "JS casting expects that the types you are casting to/from are subclasses of JSCell");
-    bool canCast = range.contains(from->type());
     // Do not use inherits<To>() since inherits<T> depends on this function.
-    ASSERT(canCast == from->JSCell::inheritsSlow(To::info()));
-    return canCast;
+    // The call comes first: a bool kept across it can overwrite the low byte of a pointer in a register that the callee
+    // pushes, and the conservative scan then marks a neighboring cell.
+    ASSERT(from->JSCell::inheritsSlow(To::info()) == range.contains(from->type()));
+    return range.contains(from->type());
 }
 
 // C++ has bad syntax so we need to use this struct because C++ doesn't have a

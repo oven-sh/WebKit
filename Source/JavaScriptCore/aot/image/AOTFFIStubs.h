@@ -13,6 +13,7 @@
 
 namespace JSC { namespace AOT {
 
+class BuiltinTable;
 struct CompileOptions;
 
 struct FFIStubs {
@@ -23,7 +24,7 @@ struct FFIStubs {
     Vector<uint8_t> directory;
 };
 
-bool mayUseFFI(const Typed::Facts&, const CompileOptions&);
+bool mayUseFFI(const BuiltinTable&, const Typed::Facts&, const CompileOptions&);
 JS_EXPORT_PRIVATE FFIStubs generateFFIStubs(BuildContext&);
 
 } } // namespace JSC::AOT

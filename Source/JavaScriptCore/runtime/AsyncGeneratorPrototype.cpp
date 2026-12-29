@@ -60,7 +60,9 @@ const ClassInfo AsyncGeneratorPrototype::s_info = { "AsyncGenerator"_s, &Base::s
 JSValue asyncGeneratorNext(JSGlobalObject* globalObject, JSAsyncGenerator* generator, JSValue argument, MicrotaskCallCache* microtaskCallCache)
 {
     VM& vm = globalObject->vm();
-    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return { };
 
     // 5. Let state be gen.[[AsyncGeneratorState]].
     int32_t state = generator->state();
@@ -100,7 +102,7 @@ JSC_DEFINE_HOST_FUNCTION(asyncGeneratorPrototypeNext, (JSGlobalObject* globalObj
     // 4. IfAbruptRejectPromise(result, promiseCapability).
     auto* generator = dynamicDowncast<JSAsyncGenerator>(callFrame->thisValue());
     if (!generator) [[unlikely]] {
-        auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+        auto* promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
         promise->reject(vm, createTypeError(globalObject, "|this| should be an async generator"_s));
         return JSValue::encode(promise);
     }
@@ -112,7 +114,9 @@ JSC_DEFINE_HOST_FUNCTION(asyncGeneratorPrototypeNext, (JSGlobalObject* globalObj
 JSC_DEFINE_HOST_FUNCTION(asyncGeneratorPrototypeReturn, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
-    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return { };
 
     // 3. Let result be Completion(AsyncGeneratorValidate(gen, empty)).
     // 4. IfAbruptRejectPromise(result, promiseCapability).
@@ -152,7 +156,9 @@ JSC_DEFINE_HOST_FUNCTION(asyncGeneratorPrototypeReturn, (JSGlobalObject* globalO
 JSC_DEFINE_HOST_FUNCTION(asyncGeneratorPrototypeThrow, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
-    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return { };
 
     // 3. Let result be Completion(AsyncGeneratorValidate(gen, empty)).
     // 4. IfAbruptRejectPromise(result, promiseCapability).

@@ -50,6 +50,9 @@ enum class ModuleLoadFlag : uint8_t {
     Evaluate = 1 << 0,
     Dynamic = 1 << 1,
     UseImportMap = 1 << 2,
+    // JSModuleLoader::loadModuleSync(): the load keeps no async context. What it runs inside the call runs in the
+    // context of the caller.
+    Synchronous = 1 << 3,
 };
 
 enum class ModuleVisit : uint8_t;
@@ -105,7 +108,19 @@ public:
     // (the default): whatever is current when a module is executed.
     JSValue asyncContext() const { return m_asyncContext.get(); }
     void setAsyncContext(VM& vm, JSValue asyncContext) { m_asyncContext.set(vm, this, asyncContext); }
+
+    // What a load that begins here keeps of the async context of its caller: what is current, less what the host's
+    // filter takes away (VM::moduleLoadAsyncContextFilter).
+    JS_EXPORT_PRIVATE static JSValue asyncContextForLoad(VM&, JSGlobalObject*);
+    // For CyclicModuleRecord::executeAsync(): the async context of the job that runs the modules that wait for a
+    // top-level await. See ModuleEvaluationAsyncContextScope. Empty where there is no such scope.
+    static JSValue asyncContextForAsyncParentModules(VM&, JSGlobalObject*);
 #endif
+
+    // The async context of the load that a payload stands for: what was current where import() was called. A load
+    // keeps it in its cells (ModuleLoadingContext, ModuleLoaderPayload, ModuleGraphLoadingState), and every request
+    // that the load makes takes it from there, not from what is current where the request is made.
+    static JSValue moduleLoadAsyncContext(JSCell* payload);
 
     DECLARE_INFO;
 
@@ -113,7 +128,8 @@ public:
 
     // APIs to control the module loader.
     void provideFetch(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, SourceCode&&);
-    void provideFetch(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, JSValue);
+    // asyncContext: of the load that the module is provided for. See ModuleRegistryEntry::ensureModulePromise().
+    void provideFetch(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, JSValue, JSValue asyncContext = { });
     JSPromise* loadModule(JSGlobalObject*, const Identifier& moduleName, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, OptionSet<ModuleLoadFlag>, int64_t referrerAsyncOrder = -1, const String& referrer = { }, AbstractModuleRecord* providedRecord = nullptr, ModulePhase = ModulePhase::Evaluation);
     JSPromise* linkAndEvaluateModule(JSGlobalObject*, const Identifier& moduleKey, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>);
     JSPromise* requestImportModule(JSGlobalObject*, const Identifier& moduleName, const Identifier& referrer, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, ModulePhase = ModulePhase::Evaluation, int64_t referrerAsyncOrder = -1);
@@ -187,7 +203,7 @@ public:
     JSPromise* loadModule(JSGlobalObject*, const ModuleReferrer&, const ModuleRequest&, JSCell* payload, RefPtr<ScriptFetcher>, OptionSet<ModuleLoadFlag>);
     void continueModuleLoading(JSGlobalObject*, ModuleGraphLoadingState*, ModulePhase, ModuleCompletion result);
     void continueDynamicImport(JSGlobalObject*, ModuleLoaderPayload*, ModulePhase, ModuleCompletion, RefPtr<ScriptFetcher>);
-    JSPromise* loadRequestedModules(JSGlobalObject*, AbstractModuleRecord*, RefPtr<ScriptFetcher>, ModuleGraphLoadingState* parentState = nullptr);
+    JSPromise* loadRequestedModules(JSGlobalObject*, AbstractModuleRecord*, RefPtr<ScriptFetcher>, ModuleGraphLoadingState* parentState = nullptr, JSValue asyncContext = { });
 
     // If moduleData is a JSSourceCode, then it's a JavaScript/WebAssembly/JSON/text source code,
     // and JSC is responsible for turning it into a usable module. Otherwise, the host has already

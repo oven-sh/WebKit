@@ -222,7 +222,9 @@ uint32_t LoadsWithoutCells::addLoad(ModuleID module, uint32_t graph)
 
 bool LoadsWithoutCells::tryLoadRequests(ModuleID module, ModuleRecord* record, ModuleGraphLoadingState& state)
 {
-    if (m_isAskingLoader || m_isLeftToLoader || !mayLoadWithoutCells() || !isLoadedWithoutCells(module)) {
+    // Only the loader's cells and jobs carry the async context of an import().
+    bool hasAsyncContext = state.asyncContext() && !state.asyncContext().isUndefined();
+    if (m_isAskingLoader || m_isLeftToLoader || hasAsyncContext || !mayLoadWithoutCells() || !isLoadedWithoutCells(module)) {
         if (!hasRequests(module))
             return false;
         Requests requests = requestsOf(module);

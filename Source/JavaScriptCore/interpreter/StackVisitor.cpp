@@ -412,7 +412,7 @@ void StackVisitor::readFrame(CallFrame* callFrame)
 #endif // !ENABLE(DFG_JIT)
 }
 
-void StackVisitor::readNonInlinedFrame(CallFrame* callFrame, CodeOrigin* codeOrigin)
+ALWAYS_INLINE void StackVisitor::readNonInlinedFrame(CallFrame* callFrame, CodeOrigin* codeOrigin)
 {
     m_frame.m_callFrame = updatePreviousReturnPCIfNecessary(callFrame);
     m_frame.m_returnPC = m_previousReturnPC;

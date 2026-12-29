@@ -32,6 +32,7 @@
 #include "PropertySlot.h"
 #include "StructureCreateInlines.h"
 #include "TypeError.h"
+#include "V8ErrorMessages.h"
 
 namespace JSC {
 
@@ -107,7 +108,7 @@ bool SparseArrayValueMap::putEntry(JSGlobalObject* globalObject, JSObject* array
     // extensible, this is not the right thing to have done - so remove again.
     if (result.isNewEntry && !array->isStructureExtensible()) {
         remove(static_cast<const_iterator>(result.iterator));
-        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+        return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, array, i);
     }
 
     RELEASE_AND_RETURN(scope, entry.put(globalObject, array, this, value, shouldThrow));
@@ -129,11 +130,11 @@ bool SparseArrayValueMap::putDirect(JSGlobalObject* globalObject, JSObject* arra
     // extensible, this is not the right thing to have done - so remove again.
     if (mode != PutDirectIndexLikePutDirect && result.isNewEntry && !array->isStructureExtensible()) {
         remove(static_cast<const_iterator>(result.iterator));
-        return typeError(globalObject, scope, shouldThrow, NonExtensibleObjectPropertyDefineError);
+        return rejectProperty(globalObject, scope, shouldThrow, NonExtensibleObjectPropertyDefineError, RejectedPropertyOperation::Define, array, i);
     }
 
     if (entry.attributes() & PropertyAttribute::ReadOnly)
-        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+        return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Define, array, i);
 
     entry.forceSet(vm, this, value, attributes);
     return true;
@@ -254,7 +255,7 @@ bool SparseArrayEntry::put(JSGlobalObject* globalObject, JSValue thisValue, Spar
 
     if (!(m_attributes & PropertyAttribute::Accessor)) {
         if (m_attributes & PropertyAttribute::ReadOnly)
-            return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+            return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, thisValue, index());
 
         m_value.set(vm, map, value);
         return true;

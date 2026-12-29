@@ -294,6 +294,14 @@ macro ipintLoopTail()
     advancePCAndDispatch(2)
 end
 
+# VMTraps::requestStop() sets m_trapAwareSoftStackLimit to UINTPTR_MAX. sp comes first: ARM64 cannot encode it as Rm in SUBS.
+macro ipintLoopCheckTrapsAndTail()
+    bpaeq sp, JSWebAssemblyInstance::m_stackMirror + StackManager::Mirror::m_trapAwareSoftStackLimit[wasmInstance], .noTraps
+    jmp _ipint_op_loop_handle_traps
+.noTraps:
+    ipintLoopTail()
+end
+
 ipintOp(_loop, macro()
     # loop
 if WEBASSEMBLY_BBQJIT
@@ -305,7 +313,7 @@ if WEBASSEMBLY_BBQJIT
     jmp _ipint_op_loop_tier_up
 .continue:
 end
-    ipintLoopTail()
+    ipintLoopCheckTrapsAndTail()
 end)
 
 ipintOp(_if, macro()
@@ -10703,6 +10711,13 @@ _ipint_struct_set_slow_path:
 
 _ipint_op_loop_tier_up:
     ipintLoopOSRTierUp()
+    ipintLoopCheckTrapsAndTail()
+
+_ipint_op_loop_handle_traps:
+    operationCallMayThrow(macro()
+        move cfr, a1
+        cCall2(_ipint_extern_handle_vm_traps_at_loop)
+    end)
     ipintLoopTail()
 
 # In both multi-byte forms, what follows the first block type byte is one complete LEB.

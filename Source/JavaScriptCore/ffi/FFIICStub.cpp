@@ -43,6 +43,7 @@
 #include "JSBigInt.h"
 #include "JSCJSValueInlines.h"
 #include "JSCPtrTag.h"
+#include "JSFFIFunction.h"
 #include "JSGlobalObject.h"
 #include "JSType.h"
 #include "LinkBuffer.h"
@@ -324,7 +325,114 @@ void emitBoxReturnValue(CCallHelpers& jit, VM& vm, JSGlobalObject* globalObject,
 
 } // anonymous namespace
 
-RefPtr<JITCode> generateICStubCode(VM& vm, JSGlobalObject* globalObject, Signature& signature, void* target)
+void emitStrictArgumentConversion(CCallHelpers& jit, Type type, GPRReg value, GPRReg scratch, GPRReg scratch2, FPRReg scratchFPR, CCallHelpers::Address slot, CCallHelpers::JumpList& slowPath)
+{
+    CCallHelpers::JumpList converted;
+
+    auto convertBigInt = [&] {
+        slowPath.append(jit.branch32(CCallHelpers::Above, CCallHelpers::Address(value, JSBigInt::offsetOfLength()), CCallHelpers::TrustedImm32(1)));
+        auto isNegative = jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(value, JSCell::typeInfoFlagsOffset()), CCallHelpers::TrustedImm32(TypeInfoPerCellBit));
+        jit.toBigInt64(value, scratch);
+        if (!isSigned(type)) {
+            slowPath.append(isNegative);
+            return;
+        }
+        slowPath.append(jit.branch64(CCallHelpers::LessThan, scratch, CCallHelpers::TrustedImm32(0)));
+        converted.append(jit.jump());
+        isNegative.link(&jit);
+        jit.toBigInt64(value, scratch);
+        slowPath.append(jit.branch64(CCallHelpers::GreaterThanOrEqual, scratch, CCallHelpers::TrustedImm32(0)));
+    };
+
+    switch (type) {
+    case Type::Int8:
+    case Type::Uint8:
+    case Type::Int16:
+    case Type::Uint16:
+        slowPath.append(jit.branchIfNotInt32(value));
+        if (type == Type::Int8)
+            jit.signExtend8To32(value, scratch);
+        else if (type == Type::Uint8)
+            jit.zeroExtend8To32(value, scratch);
+        else if (type == Type::Int16)
+            jit.signExtend16To32(value, scratch);
+        else
+            jit.zeroExtend16To32(value, scratch);
+        slowPath.append(jit.branch32(CCallHelpers::NotEqual, value, scratch));
+        jit.signExtend32ToPtr(scratch, scratch);
+        break;
+
+    case Type::Int32:
+    case Type::Uint32:
+        slowPath.append(jit.branchIfNotInt32(value));
+        if (type == Type::Uint32)
+            slowPath.append(jit.branch32(CCallHelpers::LessThan, value, CCallHelpers::TrustedImm32(0)));
+        jit.signExtend32ToPtr(value, scratch);
+        break;
+
+    case Type::Int64:
+    case Type::Uint64: {
+        auto notInt32 = jit.branchIfNotInt32(value);
+        if (type == Type::Uint64)
+            slowPath.append(jit.branch32(CCallHelpers::LessThan, value, CCallHelpers::TrustedImm32(0)));
+        jit.signExtend32ToPtr(value, scratch);
+        converted.append(jit.jump());
+        notInt32.link(&jit);
+        slowPath.append(jit.branchIfNotCell(value));
+        slowPath.append(jit.branchIfNotHeapBigInt(value));
+        convertBigInt();
+        break;
+    }
+
+    case Type::Double:
+    case Type::Float: {
+        slowPath.append(jit.branchIfNotNumber(value));
+        auto isInt32 = jit.branchIfInt32(value);
+        jit.unboxDouble(value, scratch, scratchFPR);
+        auto haveDouble = jit.jump();
+        isInt32.link(&jit);
+        jit.convertInt32ToDouble(value, scratchFPR);
+        haveDouble.link(&jit);
+        if (type == Type::Float) {
+            jit.convertDoubleToFloat(scratchFPR, scratchFPR);
+            jit.moveFloatTo32(scratchFPR, scratch);
+        } else
+            jit.moveDoubleTo64(scratchFPR, scratch);
+        break;
+    }
+
+    case Type::Pointer: {
+        auto isCell = jit.branchIfCell(value);
+        slowPath.append(jit.branchIfNotOther(value, scratch));
+        jit.move(CCallHelpers::TrustedImm32(0), scratch);
+        converted.append(jit.jump());
+
+        isCell.link(&jit);
+        auto notBigInt = jit.branchIfNotHeapBigInt(value);
+        convertBigInt();
+        converted.append(jit.jump());
+
+        notBigInt.link(&jit);
+        slowPath.append(jit.branchIfNotType(value, JSTypeRange { static_cast<JSType>(FirstTypedArrayType), static_cast<JSType>(LastTypedArrayType) }));
+        jit.load8(CCallHelpers::Address(value, JSArrayBufferView::offsetOfMode()), scratch);
+        jit.and32(CCallHelpers::TrustedImm32(isHavingArrayBufferMode | isResizableOrGrowableSharedMode), scratch);
+        slowPath.append(jit.branch32(CCallHelpers::NotEqual, scratch, CCallHelpers::TrustedImm32(isHavingArrayBufferMode)));
+        slowPath.append(jit.branchTest64(CCallHelpers::Zero, CCallHelpers::Address(value, JSArrayBufferView::offsetOfLength())));
+        jit.loadPtr(CCallHelpers::Address(value, JSArrayBufferView::offsetOfVector()), scratch);
+        slowPath.append(jit.branchTestPtr(CCallHelpers::Zero, scratch));
+        jit.cageConditionally(Gigacage::Primitive, scratch, InvalidGPRReg, scratch2);
+        break;
+    }
+
+    default:
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+
+    converted.link(&jit);
+    jit.store64(scratch, slot);
+}
+
+RefPtr<JITCode> generateICStubCode(VM& vm, JSGlobalObject* globalObject, Signature& signature, void* target, bool isStrict)
 {
     ASSERT(!isCompilationThread());
 
@@ -367,7 +475,12 @@ RefPtr<JITCode> generateICStubCode(VM& vm, JSGlobalObject* globalObject, Signatu
 
     jit.storePtr(GPRInfo::callFrameRegister, &vm.topCallFrame);
 
-    if (argumentCount) {
+    if (isStrict) {
+        JIT_COMMENT(jit, "closed and arity checks");
+        jit.loadPtr(CCallHelpers::addressFor(CallFrameSlot::callee), scratchGPR);
+        slowPath.append(jit.branchTestPtr(CCallHelpers::Zero, CCallHelpers::Address(scratchGPR, JSFFIFunction::offsetOfTarget())));
+        slowPath.append(jit.branch32(CCallHelpers::NotEqual, CCallHelpers::lowWordFor(CallFrameSlot::argumentCountIncludingThis), CCallHelpers::TrustedImm32(argumentCount + 1)));
+    } else if (argumentCount) {
         JIT_COMMENT(jit, "arity check");
         slowPath.append(jit.branch32(CCallHelpers::Below, CCallHelpers::lowWordFor(CallFrameSlot::argumentCountIncludingThis), CCallHelpers::TrustedImm32(argumentCount + 1)));
     }
@@ -376,7 +489,11 @@ RefPtr<JITCode> generateICStubCode(VM& vm, JSGlobalObject* globalObject, Signatu
         Type type = signature.argumentType(i);
         JIT_COMMENT(jit, "argument ", i, " : ", name(type));
         CCallHelpers::Address argument = CCallHelpers::addressFor(virtualRegisterForArgumentIncludingThis(static_cast<int>(i) + 1));
-        emitConvertArgument(jit, type, argument, slotAddress(i), slowPath);
+        if (isStrict) {
+            jit.load64(argument, valueGPR);
+            emitStrictArgumentConversion(jit, type, valueGPR, scratchGPR, scratch2GPR, valueFPR, slotAddress(i), slowPath);
+        } else
+            emitConvertArgument(jit, type, argument, slotAddress(i), slowPath);
     }
 
     JIT_COMMENT(jit, "call invoke thunk");

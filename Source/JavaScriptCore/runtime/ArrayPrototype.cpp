@@ -631,8 +631,10 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncReverse, (JSGlobalObject* globalObject, C
 
     if (thisObject->hasFrozenCopyOnWriteButterfly() || !thisObject->tryMakeWritable(vm)) [[unlikely]] {
         // What the generic path below does for such an array: nothing if there is nothing to exchange, else the first Set fails.
-        if (length > 1)
-            return throwVMTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+        if (length > 1) {
+            rejectProperty(globalObject, scope, true, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, thisObject, 0u);
+            return { };
+        }
         return JSValue::encode(thisObject);
     }
 

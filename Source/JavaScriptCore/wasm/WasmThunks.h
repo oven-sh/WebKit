@@ -48,6 +48,11 @@ void emitThrowExceptionFromWasm(CCallHelpers&);
 void emitThrowStackOverflowFromWasmPrologue(CCallHelpers&);
 void emitCatchInWasm(CCallHelpers&);
 
+#if ENABLE(WEBASSEMBLY_BBQJIT)
+// The slow path of a poll. Leaves in GPRInfo::nonPreservedNonArgumentGPR0 whether execution ends, and keeps the other registers.
+void emitHandleVMTraps(CCallHelpers&, uint32_t events);
+#endif
+
 MacroAssemblerCodeRef<JITThunkPtrTag> throwExceptionFromWasmThunkGenerator(const AbstractLocker&);
 MacroAssemblerCodeRef<JITThunkPtrTag> throwStackOverflowFromWasmPrologueThunkGenerator(const AbstractLocker&);
 MacroAssemblerCodeRef<JITThunkPtrTag> throwExceptionFromOMGThunkGenerator(const AbstractLocker&);

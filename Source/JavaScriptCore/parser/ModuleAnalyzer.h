@@ -52,6 +52,15 @@ public:
 
     void appendRequestedModule(const Identifier&, RefPtr<ScriptFetchParameters>&&, ModulePhase = ModulePhase::Evaluation);
 
+    Identifier computeRequestName(ModuleNameNode&, ImportAttributesListNode*, RefPtr<ScriptFetchParameters>&);
+
+#if USE(BUN_JSC_ADDITIONS)
+    // Keeps requests that differ in any attribute distinct: the attributes are appended to the specifier in the name of the request, and stored in its parameters.
+    void includeAttributesInRequestNames() { m_includesAttributesInRequestNames = true; }
+    // The specifier as written in the source, given a request name that includes attributes.
+    JS_EXPORT_PRIVATE static String specifierFromRequestName(const Identifier& name);
+#endif
+
     void fail(std::tuple<ErrorType, String>&& errorMessage) { m_errorMessage = errorMessage; }
 
 private:
@@ -61,6 +70,9 @@ private:
     JSModuleRecord* m_moduleRecord;
     EnumeratedArray<ModulePhase, HashSet<ModuleMapKey, ModuleMapHash>, ModulePhase::Source> m_requestedModules;
     std::tuple<ErrorType, String> m_errorMessage;
+#if USE(BUN_JSC_ADDITIONS)
+    bool m_includesAttributesInRequestNames { false };
+#endif
 };
 
 } // namespace JSC

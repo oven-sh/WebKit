@@ -31,10 +31,12 @@
 
 #include "AOTErrorMessages.h"
 #include "ErrorHandlingScope.h"
+#include "ErrorInstanceInlines.h"
 #include "Exception.h"
 #include "JSCInlines.h"
 #include "RuntimeType.h"
 #include "TopExceptionScope.h"
+#include "V8ErrorMessages.h"
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/StringView.h>
@@ -299,6 +301,8 @@ JSObject* createError(JSGlobalObject* globalObject, JSValue value, StringView me
         return createOutOfMemoryError(globalObject);
     }
     scope.assertNoException();
+    if (usesV8ErrorMessages()) [[unlikely]]
+        return rewordAsV8(globalObject, ErrorInstance::create(vm, globalObject->errorStructure(ErrorType::TypeError), errorMessage, JSValue(), appender, runtimeTypeForValue(value), ErrorType::TypeError, true), StringView(errorMessage).left(errorMessage->length() - message.length() - 1));
     JSObject* exception = createTypeError(globalObject, errorMessage, appender, runtimeTypeForValue(value));
     ASSERT(exception->isErrorInstance());
     return exception;

@@ -135,6 +135,10 @@ public:
     }
     unsigned depth() const { return m_depth; }
 
+    // For generated code: enter() adds one to the depth, and without used chunks exit() only takes it off again.
+    unsigned* addressOfDepth() { return &m_depth; }
+    unsigned* addressOfUsedChunks() { return &m_position.usedChunks; }
+
     JS_EXPORT_PRIVATE std::span<char> allocate(size_t bytes);
     void shrinkWhenIdle()
     {

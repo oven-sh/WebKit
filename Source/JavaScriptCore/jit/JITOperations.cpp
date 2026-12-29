@@ -90,6 +90,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "SuperSampler.h"
 #include "ThunkGenerators.h"
 #include "TypeProfilerLog.h"
+#include "V8ErrorMessages.h"
 #include "VMEntryScopeInlines.h"
 #include "VMInlines.h"
 #include "VMTrapsInlines.h"
@@ -1723,8 +1724,10 @@ static ALWAYS_INLINE void putByVal(JSGlobalObject* globalObject, JSValue baseVal
         }
     }
 
-    baseValue.requireObjectCoercible(globalObject);
-    RETURN_IF_EXCEPTION(scope, void());
+    if (baseValue.isUndefinedOrNull()) [[unlikely]] {
+        throwException(globalObject, scope, createNullishAccessError(globalObject, baseValue, NullishAccess::Write, subscript));
+        return;
+    }
 
     GCOwnedDataScope<AtomStringImpl*> propertyName;
     Identifier propertyKey;
@@ -3648,7 +3651,7 @@ ALWAYS_INLINE static JSValue getByVal(JSGlobalObject* globalObject, CallFrame* c
         }
     }
 
-    baseValue.requireObjectCoercible(globalObject);
+    baseValue.requireObjectCoercibleForRead(globalObject, subscript);
     RETURN_IF_EXCEPTION(scope, JSValue());
     auto propertyKey = subscript.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());
@@ -3791,7 +3794,7 @@ ALWAYS_INLINE static JSValue getByValWithThis(JSGlobalObject* globalObject, Call
         }
     }
 
-    baseValue.requireObjectCoercible(globalObject);
+    baseValue.requireObjectCoercibleForRead(globalObject, subscript);
     RETURN_IF_EXCEPTION(scope, { });
     auto propertyKey = subscript.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
@@ -4040,7 +4043,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValWithThisGeneric, EncodedJSValue, (JSGl
         }
     }
 
-    baseValue.requireObjectCoercible(globalObject);
+    baseValue.requireObjectCoercibleForRead(globalObject, property);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     auto propertyName = property.toPropertyKey(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
@@ -4310,7 +4313,7 @@ static bool deleteById(JSGlobalObject* globalObject, VM& vm, DeletePropertySlot&
     bool couldDelete = baseObj->methodTable()->deleteProperty(baseObj, globalObject, propertyName, slot);
     RETURN_IF_EXCEPTION(scope, false);
     if (!couldDelete && ecmaMode.isStrict())
-        throwTypeError(globalObject, scope, UnableToDeletePropertyError);
+        rejectProperty(globalObject, scope, true, UnableToDeletePropertyError, RejectedPropertyOperation::Delete, baseObj, propertyName);
     return couldDelete;
 }
 
@@ -4435,7 +4438,7 @@ static bool deleteByVal(JSGlobalObject* globalObject, VM& vm, DeletePropertySlot
     }
     RETURN_IF_EXCEPTION(scope, false);
     if (!couldDelete && ecmaMode.isStrict())
-        throwTypeError(globalObject, scope, UnableToDeletePropertyError);
+        throwException(globalObject, scope, createRejectedPropertyError(globalObject, UnableToDeletePropertyError, RejectedPropertyOperation::Delete, baseObj, key));
     return couldDelete;
 }
 

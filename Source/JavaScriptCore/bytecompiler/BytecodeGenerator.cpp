@@ -39,6 +39,7 @@
 #include "BytecodeGraph.h"
 #include "BytecodeOptimizer.h"
 #include "BytecodeUseDef.h"
+#include "CodeCache.h"
 #include "DefinePropertyAttributes.h"
 #include "Interpreter.h"
 #include "JSAsyncGenerator.h"
@@ -312,7 +313,7 @@ ParserError BytecodeGenerator::generate(unsigned& size)
         ASSERT(info.catchStartLabel && info.thrownValue);
         emitLabel(*protect(info.catchStartLabel));
         JSTextPosition divot(m_scopeNode->startOffset());
-        if (promiseRegister()) {
+        if (!m_scopeNode->isAsyncFunctionWithoutAwait()) {
             RefPtr<RegisterID> rejectPromise = moveLinkTimeConstant(nullptr, LinkTimeConstant::rejectPromiseWithFirstResolvingFunctionCallCheck);
             CallArguments args(*this, nullptr, 2);
             emitLoad(args.thisRegister(), jsUndefined());
@@ -324,7 +325,7 @@ ParserError BytecodeGenerator::generate(unsigned& size)
             // If we are not creating a promise yet, we can just do `return @newRejectedPromise(thrownValue)`.
             RefPtr<RegisterID> newRejectedPromise = moveLinkTimeConstant(nullptr, LinkTimeConstant::newRejectedPromise);
             CallArguments args(*this, nullptr, 1);
-            emitLoad(args.thisRegister(), jsUndefined());
+            move(args.thisRegister(), promiseRegister());
             move(args.argumentRegister(0), protect(info.thrownValue).get());
             RefPtr<RegisterID> result = newTemporary();
             emitCall(result.get(), newRejectedPromise.get(), NoExpectedFunction, args, divot, divot, divot, DebuggableCall::No);
@@ -480,7 +481,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
     // Generator, async function, and async generator bodies hold no tail positions at all
     // (IsInTailPosition steps 4 to 7): their "return" is not a plain return. An async generator
     // awaits the returned value, and a tail call would jump over that await.
-    , m_allowTailCallOptimization(Options::useTailCalls() && !isConstructor() && constructorKind() == ConstructorKind::None && functionNode->isStrictMode() && !isGeneratorOrAsyncFunctionBodyParseMode(parseMode()))
+    , m_allowTailCallOptimization((Options::useTailCalls() || !vm.codeCache()->generatesForThisProcess() || (m_isBuiltinFunction && !functionNode->source().provider()->sourceURL())) && !isConstructor() && constructorKind() == ConstructorKind::None && functionNode->isStrictMode() && !isGeneratorOrAsyncFunctionBodyParseMode(parseMode()))
     , m_allowCallIgnoreResultOptimization(m_defaultAllowCallIgnoreResultOptimization)
     , m_needsToUpdateArrowFunctionContext(functionNode->usesArrowFunction() || functionNode->usesEval())
     , m_ecmaMode(ECMAMode::fromBool(functionNode->isStrictMode()))
@@ -901,10 +902,9 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
         bool isAsyncFunctionWithoutAwait = m_scopeNode->isAsyncFunctionWithoutAwait();
         // Check if this async function body doesn't use await.
         // If so, we can skip generator creation entirely.
-        if (!isAsyncFunctionWithoutAwait) {
+        if (!isAsyncFunctionWithoutAwait)
             m_generatorRegister = addVar();
-            m_promiseRegister = addVar();
-        }
+        m_promiseRegister = addVar();
 
         bool willEmitToThis = false;
         if (parseMode != SourceParseMode::AsyncArrowFunctionMode) {
@@ -918,8 +918,8 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
         if (willEmitToThis)
             emitToThis();
 
-        if (!isAsyncFunctionWithoutAwait)
-            emitNewPromise(promiseRegister());
+        // An init hook sees the promise of a function before the promises that its body makes.
+        emitNewPromise(promiseRegister(), isAsyncFunctionWithoutAwait);
         break;
     }
 
@@ -1367,6 +1367,8 @@ void BytecodeGenerator::initializeDefaultParameterValuesAndSetupFunctionScopeSta
                 emitLabel(skipDefaultParameterBecauseNotUndefined.get());
             }
 
+            if (!parameter.first->isBindingNode())
+                m_destructuredValueName = emptyString();
             parameter.first->bindValue(*this, temp.get());
         }
 
@@ -3457,9 +3459,9 @@ RegisterID* BytecodeGenerator::emitCreatePromise(RegisterID* dst, RegisterID* ne
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitNewPromise(RegisterID* dst)
+RegisterID* BytecodeGenerator::emitNewPromise(RegisterID* dst, bool onlyForHooks)
 {
-    OpNewPromise::emit(this, dst);
+    OpNewPromise::emit(this, dst, onlyForHooks);
     return dst;
 }
 
@@ -6160,7 +6162,20 @@ void BytecodeGenerator::emitRequireObjectCoercibleForDestructuring(RegisterID* v
     Ref<Label> target = newLabel();
     OpJnundefinedOrNull::emit(this, value, target->bind(m_writer));
 
-    if (propertyName) {
+    if (String name = std::exchange(m_destructuredValueName, String()); Options::useV8ErrorMessages() && m_vm.codeCache()->generatesForThisProcess()) [[unlikely]] {
+        auto emitThrow = [&](ASCIILiteral type, ASCIILiteral argumentName) {
+            StringView property = propertyName ? StringView { propertyName } : StringView { };
+            String message = name.isNull()
+                ? tryMakeString("Cannot read properties of "_s, type, propertyName ? " (reading '"_s : ""_s, property, propertyName ? "')"_s : ""_s)
+                : tryMakeString("Cannot destructure "_s, propertyName ? "property '"_s : ""_s, property, propertyName ? "' of '"_s : "'"_s, name.isEmpty() ? StringView { argumentName } : StringView { name }, "' as it is "_s, type, '.');
+            emitThrowTypeError(message.isNull() ? String { "Cannot destructure null or undefined value"_s } : message);
+        };
+        Ref<Label> isNull = newLabel();
+        emitJumpIfFalse(emitIsUndefined(newTemporary(), value), isNull.get());
+        emitThrow("undefined"_s, "undefined"_s);
+        emitLabel(isNull.get());
+        emitThrow("null"_s, "object null"_s);
+    } else if (propertyName) {
         auto errorMessageStr = tryMakeString("Cannot destructure property '"_s, StringView { propertyName }, "' from null or undefined value"_s);
         if (!errorMessageStr) [[unlikely]]
             emitThrowTypeError("Cannot destructure null or undefined value"_s);
@@ -6243,6 +6258,10 @@ RegisterID* BytecodeGenerator::emitAwait(RegisterID* dst, RegisterID* src, const
 {
     emitDebugHook(WillAwait, position, generatorRegister());
 
+#if USE(BUN_JSC_ADDITIONS)
+    if (Options::useV8StackTraces() && m_vm.codeCache()->generatesForThisProcess()) [[unlikely]]
+        emitExpressionInfo(position, position, position);
+#endif
     emitYieldPoint(src, JSAsyncGenerator::AsyncGeneratorSuspendReason::Await);
 
     Ref<Label> normalLabel = newLabel();

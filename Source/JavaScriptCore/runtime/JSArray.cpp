@@ -35,6 +35,7 @@
 #include "StringRecursionChecker.h"
 #include "TopExceptionScope.h"
 #include "TypeError.h"
+#include "V8ErrorMessages.h"
 #include "VMInlines.h"
 #include <wtf/Assertions.h>
 
@@ -258,25 +259,25 @@ bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, 
         // 4. If current.[[Configurable]] is false, then
         // 4.a. If Desc.[[Configurable]] is present and its value is true, return false.
         if (descriptor.configurablePresent() && descriptor.configurable())
-            return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeConfigurabilityError);
+            return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeConfigurabilityError, RejectedPropertyOperation::Define, array, propertyName);
         // 4.b. If Desc.[[Enumerable]] is present and SameValue(Desc.[[Enumerable]], current.[[Enumerable]]) is false, return false.
         if (descriptor.enumerablePresent() && descriptor.enumerable())
-            return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeEnumerabilityError);
+            return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeEnumerabilityError, RejectedPropertyOperation::Define, array, propertyName);
         // 6. Else if SameValue(IsDataDescriptor(current), IsDataDescriptor(Desc)) is false, then
         // 6.a. If current.[[Configurable]] is false, return false.
         if (descriptor.isAccessorDescriptor())
-            return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeAccessMechanismError);
+            return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeAccessMechanismError, RejectedPropertyOperation::Define, array, propertyName);
         // 7. Else if IsDataDescriptor(current) and IsDataDescriptor(Desc) are both true, then
         // 7.a. If current.[[Configurable]] is false and current.[[Writable]] is false, then
         if (!array->isLengthWritable()) {
             // 7.a.i. If Desc.[[Writable]] is present and Desc.[[Writable]] is true, return false.
             // This check is unaffected by steps 13-14 of ArraySetLength as they change non-writable descriptors only.
             if (descriptor.writablePresent() && descriptor.writable())
-                return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeWritabilityError);
+                return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeWritabilityError, RejectedPropertyOperation::Define, array, propertyName);
             // 7.a.ii. If Desc.[[Value]] is present and SameValue(Desc.[[Value]], current.[[Value]]) is false, return false.
             // This check also covers step 12 of ArraySetLength, which is only reachable if newLen < oldLen.
             if (newLength != array->length())
-                return typeError(globalObject, scope, throwException, ReadonlyPropertyChangeError);
+                return rejectProperty(globalObject, scope, throwException, ReadonlyPropertyChangeError, RejectedPropertyOperation::Define, array, propertyName);
         }
 
         // setLength() clears indices >= newLength and sets correct "length" value if [[Delete]] fails (step 17.b.i)
@@ -521,7 +522,7 @@ bool JSArray::setLengthWithArrayStorage(JSGlobalObject* globalObject, unsigned n
     if (SparseArrayValueMap* map = storage->m_sparseMap.get()) {
         // Fail if the length is not writable.
         if (map->lengthIsReadOnly())
-            return typeError(globalObject, scope, throwException, ReadonlyPropertyWriteError);
+            return rejectProperty(globalObject, scope, throwException, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, Identifiers::lengthAtom());
 
         if (newLength < length) {
             // Copy any keys we might be interested in into a vector.
@@ -545,7 +546,7 @@ bool JSArray::setLengthWithArrayStorage(JSGlobalObject* globalObject, unsigned n
                     ASSERT(it != map->notFound());
                     if (it->attributes() & PropertyAttribute::DontDelete) {
                         storage->setLength(index + 1);
-                        return typeError(globalObject, scope, throwException, UnableToDeletePropertyError);
+                        return rejectProperty(globalObject, scope, throwException, UnableToDeletePropertyError, RejectedPropertyOperation::Delete, this, index);
                     }
                     map->remove(it);
                 }
@@ -1424,7 +1425,7 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
         // (An array with immutable properties has no element storage, copy-on-write storage or array storage: a put of length
         // fails for it in those three cases, the length it has included.)
         if (structure()->isImmutableProperty(Identifiers::lengthAtom().impl())) [[unlikely]]
-            return typeError(globalObject, scope, throwException, ReadonlyPropertyWriteError);
+            return rejectProperty(globalObject, scope, throwException, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, Identifiers::lengthAtom());
         if (!newLength)
             return true;
         if (newLength >= MIN_SPARSE_ARRAY_INDEX) {
@@ -1439,9 +1440,9 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
     case CopyOnWriteArrayWithDouble:
     case CopyOnWriteArrayWithContiguous:
         if (hasFrozenCopyOnWriteButterfly()) [[unlikely]]
-            return typeError(globalObject, scope, throwException, ReadonlyPropertyWriteError);
+            return rejectProperty(globalObject, scope, throwException, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, Identifiers::lengthAtom());
         if (structure()->hasImmutableProperties()) [[unlikely]]
-            return typeError(globalObject, scope, throwException, ReadonlyPropertyWriteError);
+            return rejectProperty(globalObject, scope, throwException, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, Identifiers::lengthAtom());
         if (newLength == butterfly->publicLength())
             return true;
         convertFromCopyOnWrite(vm, /* additionalLength */ 0);
@@ -1493,7 +1494,7 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
     case ArrayWithArrayStorage:
     case ArrayWithSlowPutArrayStorage:
         if (structure()->isImmutableProperty(Identifiers::lengthAtom().impl())) [[unlikely]]
-            return typeError(globalObject, scope, throwException, ReadonlyPropertyWriteError);
+            return rejectProperty(globalObject, scope, throwException, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, Identifiers::lengthAtom());
         RELEASE_AND_RETURN(scope, setLengthWithArrayStorage(globalObject, newLength, throwException, arrayStorage()));
         
     default:
@@ -1511,12 +1512,15 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
         moveFrozenElementsToSparseMap(vm);
 
     if (hasFrozenCopyOnWriteButterfly()) [[unlikely]] {
-        throwTypeError(globalObject, scope, length() ? UnableToDeletePropertyError : ReadonlyPropertyWriteError);
+        if (unsigned count = length())
+            rejectProperty(globalObject, scope, true, UnableToDeletePropertyError, RejectedPropertyOperation::Delete, this, count - 1);
+        else
+            rejectProperty(globalObject, scope, true, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, Identifiers::lengthAtom());
         return jsUndefined();
     }
 
     if (!tryMakeWritable(vm)) [[unlikely]] {
-        throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+        rejectProperty(globalObject, scope, true, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, Identifiers::lengthAtom());
         return jsUndefined();
     }
 
@@ -1526,7 +1530,7 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
     case ArrayClass:
         // (pop() ends with a put of length, which fails for such an array even when there is nothing to remove.)
         if (structure()->isImmutableProperty(Identifiers::lengthAtom().impl())) [[unlikely]]
-            throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+            rejectProperty(globalObject, scope, true, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, Identifiers::lengthAtom());
         return jsUndefined();
         
     case ArrayWithUndecided:
@@ -1574,7 +1578,7 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
         unsigned length = storage->length();
         if (!length) {
             if (!isLengthWritable() || structure()->isImmutableProperty(Identifiers::lengthAtom().impl()))
-                throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+                rejectProperty(globalObject, scope, true, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, Identifiers::lengthAtom());
             return jsUndefined();
         }
 
@@ -1607,7 +1611,7 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
     bool success = deletePropertyByIndex(this, globalObject, index);
     RETURN_IF_EXCEPTION(scope, JSValue());
     if (!success) {
-        throwTypeError(globalObject, scope, UnableToDeletePropertyError);
+        rejectProperty(globalObject, scope, true, UnableToDeletePropertyError, RejectedPropertyOperation::Delete, this, index);
         return jsUndefined();
     }
     // Call the [[Put]] internal method of O with arguments "length", indx, and true.

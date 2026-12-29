@@ -39,6 +39,7 @@
 #include "NumberObject.h"
 #include "ObjectConstructorInlines.h"
 #include "PropertyNameArray.h"
+#include "V8ErrorMessages.h"
 #include "VMEntryScopeInlines.h"
 #include "VMInlines.h"
 #include <wtf/MathExtras.h>
@@ -76,6 +77,13 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
+
+static NEVER_INLINE JSObject* createJSONSyntaxError(JSGlobalObject* globalObject, auto& jsonParser, StringView source)
+{
+    if (String message = usesV8ErrorMessages() ? v8JSONSyntaxErrorMessage(source) : String(); !message.isNull())
+        return createErrorWithV8Message(globalObject, ErrorType::SyntaxError, message);
+    return createSyntaxError(globalObject, jsonParser.getErrorMessage().impl());
+}
 
 STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(JSONObject);
 
@@ -4488,7 +4496,7 @@ private:
     const JSONRanges* m_sourceRanges;
 };
 
-enum WalkerState { StateUnknown, ArrayStartState, ArrayStartVisitMember, ArrayEndVisitMember, 
+enum JSONWalkerState { StateUnknown, ArrayStartState, ArrayStartVisitMember, ArrayEndVisitMember, 
                                  ObjectStartState, ObjectStartVisitMember, ObjectEndVisitMember };
 NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
 {
@@ -4501,8 +4509,8 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
     Vector<const JSONRanges::Entry*, 16> entryStack;
     Vector<unsigned, 16, UnsafeVectorOverflow> arrayLengthStack;
     
-    Vector<WalkerState, 16, UnsafeVectorOverflow> stateStack;
-    WalkerState state = StateUnknown;
+    Vector<JSONWalkerState, 16, UnsafeVectorOverflow> stateStack;
+    JSONWalkerState state = StateUnknown;
     JSValue inValue = unfiltered;
     const JSONRanges::Entry* inValueRange = m_sourceRanges ? &m_sourceRanges->root() : nullptr;
     const JSONRanges::Entry* outValueRange = m_sourceRanges ? &m_sourceRanges->root() : nullptr;
@@ -4728,7 +4736,7 @@ static NEVER_INLINE JSValue jsonParseSlow(JSGlobalObject* globalObject, JSString
         EXCEPTION_ASSERT(!scope.exception() || !unfiltered);
         if (!unfiltered) {
             RETURN_IF_EXCEPTION(scope, { });
-            throwSyntaxError(globalObject, scope, jsonParser.getErrorMessage().impl());
+            throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view));
             return { };
         }
     } else {
@@ -4737,7 +4745,7 @@ static NEVER_INLINE JSValue jsonParseSlow(JSGlobalObject* globalObject, JSString
         EXCEPTION_ASSERT(!scope.exception() || !unfiltered);
         if (!unfiltered) {
             RETURN_IF_EXCEPTION(scope, { });
-            throwSyntaxError(globalObject, scope, jsonParser.getErrorMessage().impl());
+            throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view));
             return { };
         }
     }
@@ -4777,7 +4785,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
         EXCEPTION_ASSERT(!scope.exception() || !unfiltered);
         if (!unfiltered) {
             RETURN_IF_EXCEPTION(scope, { });
-            return throwVMError(globalObject, scope, createSyntaxError(globalObject, jsonParser.getErrorMessage().impl()));
+            return throwVMError(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view.data));
         }
         return JSValue::encode(unfiltered);
     }
@@ -4787,7 +4795,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
     EXCEPTION_ASSERT(!scope.exception() || !unfiltered);
     if (!unfiltered) {
         RETURN_IF_EXCEPTION(scope, { });
-        return throwVMError(globalObject, scope, createSyntaxError(globalObject, jsonParser.getErrorMessage().impl()));
+        return throwVMError(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view.data));
     }
     return JSValue::encode(unfiltered);
 }
@@ -4856,7 +4864,7 @@ JSValue JSONParseWithException(JSGlobalObject* globalObject, StringView json)
         JSValue result = jsonParser.tryLiteralParse();
         RETURN_IF_EXCEPTION(scope, { });
         if (!result)
-            throwSyntaxError(globalObject, scope, jsonParser.getErrorMessage().impl());
+            throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, json));
         return result;
     }
 
@@ -4864,7 +4872,7 @@ JSValue JSONParseWithException(JSGlobalObject* globalObject, StringView json)
     JSValue result = jsonParser.tryLiteralParse();
     RETURN_IF_EXCEPTION(scope, { });
     if (!result)
-        throwSyntaxError(globalObject, scope, jsonParser.getErrorMessage().impl());
+        throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, json));
     return result;
 }
 
@@ -4924,7 +4932,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncRawJSON, (JSGlobalObject* globalObject, Ca
             result = jsonParser.tryLiteralParsePrimitiveValue();
             RETURN_IF_EXCEPTION(scope, { });
             if (!result) [[unlikely]] {
-                throwSyntaxError(globalObject, scope, jsonParser.getErrorMessage().impl());
+                throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view.data));
                 return { };
             }
         } else {
@@ -4932,7 +4940,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncRawJSON, (JSGlobalObject* globalObject, Ca
             result = jsonParser.tryLiteralParsePrimitiveValue();
             RETURN_IF_EXCEPTION(scope, { });
             if (!result) [[unlikely]] {
-                throwSyntaxError(globalObject, scope, jsonParser.getErrorMessage().impl());
+                throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view.data));
                 return { };
             }
         }

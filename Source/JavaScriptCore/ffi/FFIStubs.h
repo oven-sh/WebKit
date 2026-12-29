@@ -152,6 +152,8 @@ JS_EXPORT_PRIVATE uint64_t normalizeSlot(Type, uint64_t rawBits);
 
 JS_EXPORT_PRIVATE void invokeThroughStub(InvokeStubFunction, const Signature&, void* target, uint64_t* slots);
 
+JS_EXPORT_PRIVATE void invokeWithoutGeneratedCode(const Signature&, void* target, uint64_t* slots);
+
 } // namespace FFI
 
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(ffiCallbackEnter, void, (uint32_t entryInBlock, FFI::CallbackRegisters*, const void* frame, std::atomic<JSFFICallback*>* callbacksOfBlock));
