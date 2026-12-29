@@ -300,6 +300,15 @@ struct BufferFromStaticDataTranslator {
 
     static void translate(AtomStringTable::StringEntry* location, const Buffer& buf, unsigned hash)
     {
+#if USE(BUN_JSC_ADDITIONS)
+        // See mayBecomeAtom().
+        if constexpr (std::is_same_v<CharType, char16_t>) {
+            if (charactersAreAllLatin1(buf.characters)) [[unlikely]] {
+                UTF16BufferTranslator::translate(location, buf, hash);
+                return;
+            }
+        }
+#endif
         Ref stringImpl = StringImpl::createWithoutCopying(buf.characters);
         stringImpl->initializeHashAndIsAtom(hash);
         std::construct_at(location, &stringImpl.leakRef());
@@ -505,8 +514,15 @@ struct CopyOfStringTranslator {
     }
 };
 
-// The atom of the text of a string that may not become the atom itself (AtomStringImpl::ownsCharacters()). The string
-// stays as it is.
+// The atom of a Latin-1 text is 8-bit, whichever string it is first made of. It is that name for every VM of the process,
+// maybe for good, and a 16-bit one would keep all of them off the paths for 8-bit names, such as JSON.stringify()'s.
+// Whoever keeps such a string to use it as a name again and again does better with an 8-bit one: each add() is a lookup.
+static ALWAYS_INLINE bool mayBecomeAtom(const StringImpl& string)
+{
+    return AtomStringImpl::ownsCharacters(string) && (string.is8Bit() || !string.containsOnlyLatin1());
+}
+
+// The atom of the text of a string that may not become the atom itself. The string stays as it is.
 static Ref<AtomStringImpl> addCopyOfCharacters(StringImpl& string)
 {
     return addToStringTable<const StringImpl*, CopyOfStringTranslator>(&string);
@@ -524,9 +540,10 @@ static ALWAYS_INLINE bool canBecomeAtom(const StringImpl& string)
     if (atomsAreShared.load(std::memory_order_relaxed) && string.bufferOwnership() == StringImpl::BufferInternal) [[unlikely]] {
         size_t headerSize = string.is8Bit() ? StringImpl::headerSize<Latin1Character>() : StringImpl::headerSize<char16_t>();
         auto characters = string.is8Bit() ? std::bit_cast<uintptr_t>(string.span8().data()) : std::bit_cast<uintptr_t>(string.span16().data());
-        return characters == std::bit_cast<uintptr_t>(&string) + headerSize;
+        if (characters != std::bit_cast<uintptr_t>(&string) + headerSize)
+            return false;
     }
-    return AtomStringImpl::ownsCharacters(string);
+    return mayBecomeAtom(string);
 }
 #endif
 
