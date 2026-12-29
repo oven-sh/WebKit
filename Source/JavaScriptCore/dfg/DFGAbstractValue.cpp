@@ -600,7 +600,12 @@ bool AbstractValue::validateTypeAcceptingBoxedInt52(JSValue value) const
             return true;
     }
 
-    if (mergeSpeculations(m_type, speculationFromValue(value)) != m_type)
+    SpeculatedType type = speculationFromValue(value);
+    // Another thread may set the prototype of an array at any time, and no proof rests on that.
+    constexpr SpeculatedType arrays = SpecArray | SpecDerivedArray;
+    if (threadsEnabled() && (type & arrays) && (m_type & arrays)) [[unlikely]]
+        return true;
+    if (mergeSpeculations(m_type, type) != m_type)
         return false;
 
     return true;
