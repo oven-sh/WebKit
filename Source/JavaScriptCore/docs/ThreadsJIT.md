@@ -130,6 +130,7 @@ Any other function, and code at the top level, gets code for its own VM, with co
 - **One VM compiles, from its own profiles.** The first to get to the threshold claims the function and tier, and the others stay in the tier below until they can take the code. A claim runs out,
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
+- **A VM that takes code early has holes in its profiles**, and may inline the function from them later. An exit in front of an instruction fills the hole. The one behind a call that has never returned does not, so it is planted only once.
 - **Predictions are shared, and caches are not.** So the FTL exits at a call that only other VMs have made, and one that makes it often compiles again. Not over the budget.
   A property access, a tail call or a call whose result is ignored gets an inline cache instead, for good.
 - **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
@@ -239,6 +240,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
   For a shared write that is `SharedRead`, which lets all threads make such writes in sections.
 - **Handing over** costs nothing if the consumer only reads. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
   Unlike compiled code, it locks only to the end of a batch, if the pauses between batches have been long compared with a fence.
+  If that happens again at once, its new objects get no tag for 60 to 500 ms, and its others keep theirs (`reviewBirths()`).
 
 ### Polls and loops
 
@@ -483,7 +485,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **Strings.** A rope can be resolved between two loads of its first word. So code tests the word that it goes on to use, and does not take the per-cell bit as proof that a `StringImpl` which it has loaded before is an atom.
   A flat string stays flat and keeps its width, and the other words of a rope never change, so all else is as without threads.
 - **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete. `MapGet` gives its value, which is compared with the deleted mark.
-  A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `next()` uses it too, except for entries. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
+  A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `next()` uses it too. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
   A contended table is [striped](Threads.md#striped-tables), but not while code from before the first Thread can run. It then has a storage that is obsolete and its own successor, so machine code calls the operation.
   The last word of that storage has the stripes. Settling makes an ordinary storage its successor, and clears that word last.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
@@ -500,6 +502,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
 - **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is changed in a [write](#writes), by a compare-and-swap.
   It is read with no lock, also by a `compareExchange()` that fails, behind a fence that keeps the test of the structure from passing earlier stores. Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. If the object is locked, an operation finds out from `numberOfPropertiesBecomingReadOnly` whether a thread is between those two stores, and waits only then. Any other change takes the lock. A change under the lock ends with a fence.
+  An object without elements at whose lock arithmetic keeps meeting other threads becomes `SharedWrite`. Any thread then makes that swap in a section. Every locker closes it first, also a shared one, and so does a write: no slot changes under a lock.
 - **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, in every tier. A read without the lock can have given the new value of a property
   whose attributes another thread is changing. So nothing is folded from a structure that has been proven.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.

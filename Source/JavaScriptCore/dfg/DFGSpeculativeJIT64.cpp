@@ -5690,6 +5690,16 @@ void SpeculativeJIT::compile(Node* node)
         compileMapIterationEntryValue(node);
         break;
 
+    case SelectValue: {
+        JSValueOperand condition(this, node->child1());
+        JSValueOperand ifTrue(this, node->child2());
+        JSValueOperand otherwise(this, node->child3());
+        GPRTemporary result(this);
+        moveConditionally64(Equal, condition.gpr(), TrustedImm32(JSValue::ValueTrue), ifTrue.gpr(), otherwise.gpr(), result.gpr());
+        jsValueResult(result.gpr(), node);
+        break;
+    }
+
     case ExtractValueFromWeakMapGet:
         compileExtractValueFromWeakMapGet(node);
         break;

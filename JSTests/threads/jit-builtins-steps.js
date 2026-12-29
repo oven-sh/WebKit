@@ -21,12 +21,27 @@ const copy = (func, tag) => (0, eval)(`(${func}) // ${tag}`);
     });
 }
 
+// One site for every kind, up to the end.
+for (const table of [new Map([[1, "a"]]), new Set([1])]) {
+    const next = copy(iterator => (globalThis.last = iterator.next(), currentTier()), table.constructor.name);
+    noInline(next);
+    raceOptimized(2000, i => {
+        const kind = ["keys", "values", "entries"][i % 3], iterator = table[kind]();
+        next(iterator);
+        shouldBe(JSON.stringify(last), JSON.stringify({ value: [...table[kind]()][0], done: false }));
+        const tier = next(iterator);
+        assert(last.done && last.value === undefined);
+        return tier >= requiredTier;
+    });
+}
+
 // Threads that share an iterator get each element once.
 const numbers = Array.from({ length: 64 }, (_, i) => i);
 for (const make of [
     () => new Map(numbers.map(i => [i, -1])).keys(),
     () => new Map(numbers.map(i => [~i, i])).values(),
     () => new Set(numbers).values(),
+    () => new Map(numbers.entries()).entries(),
     () => String.fromCodePoint(...numbers.map(i => i & 1 ? 0x10000 + i : i))[Symbol.iterator](),
     () => (function () { return arguments[Symbol.iterator](); })(...numbers),
     () => (function () { "use strict"; return arguments[Symbol.iterator](); })(...numbers),
@@ -40,7 +55,7 @@ for (const make of [
     const take = copy((box, begin) => (i, thread) => {
         const { iterator, seen } = box.round, { value, done } = iterator.next();
         if (!done)
-            shouldBe(Atomics.add(seen, typeof value === "string" ? value.codePointAt(0) & 63 : value, 1), 0);
+            shouldBe(Atomics.add(seen, typeof value === "string" ? value.codePointAt(0) & 63 : typeof value === "object" ? value[1] : value, 1), 0);
         else if (!thread)
             begin();
         return currentTier() >= requiredTier;

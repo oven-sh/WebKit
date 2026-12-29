@@ -1950,6 +1950,9 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, 
     // A linked call to JS functions with an empty result profile has only ever thrown: exit only if it returns
     // so throwing calls do not exit-loop, while host callees stay behind a pre-call exit before intrinsics run.
     SpeculatedType prediction = getPredictionWithoutOSRExit();
+    // That exit fills no profile. Nor does any later call, if this VM runs the function in code that another VM has compiled.
+    if (prediction == SpecNone && threadsEnabled() && m_inlineStackTop->m_exitProfile.hasExitSite(osrExitIndex, InadequateCoverage)) [[unlikely]]
+        prediction = SpecBytecodeTop;
     bool forceOSRExitAfterCall = false;
     if (prediction == SpecNone) {
         bool onlyCallsJSFunctions = callLinkStatus.size();
@@ -5287,9 +5290,6 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
             // Pass true so endSpecialCase skips emitArgumentPhantoms; we emit our own
             // intra-continuation-block Phantoms below.
-            if (m_graph.usesThreads() && m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue))
-                return CallOptimizationResult::DidNothing;
-
             insertChecks(true);
 
             VirtualRegister iteratorOperand = virtualRegisterForArgumentIncludingThis(0, registerOffset);
@@ -5298,18 +5298,30 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(iteratorStructure)), iterator);
             addToGraph(Check, Edge(iterator, iteratorUseKind));
 
-            // Nothing may exit behind the step, so there is no branch either. An iterator of entries would need one.
+            // Nothing may exit behind the step, so there is no branch either. A site that has seen entries makes a pair at every step.
             if (m_graph.usesThreads()) [[unlikely]] {
                 Node* undefined = jsConstant(jsUndefined());
                 Node* iterable = iterator->op() == NewInternalFieldObject && isUnpublished(iterator, 1) ? undefined : iterator;
                 Node* kind = addToGraph(GetInternalField, OpInfo(kindFieldIndex), OpInfo(SpecInt32Only), iterator);
-                addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(jsBoolean(false))), addToGraph(CompareStrictEq, kind, jsConstant(jsNumber(std::to_underlying(IterationKind::Entries)))));
+                Node* givesEntries = addToGraph(CompareStrictEq, kind, jsConstant(jsNumber(std::to_underlying(IterationKind::Entries))));
+                bool hasSeenEntries = m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue);
+                if (!hasSeenEntries)
+                    addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(jsBoolean(false))), givesEntries);
                 Node* resultObject = addToGraph(NewObject, OpInfo(m_graph.registerStructure(iteratorResultStructure)));
                 Node* step = addToGraph(MapIteratorStep, OpInfo(), OpInfo(SpecBytecodeTop), Edge(iterator, iteratorUseKind), Edge(iterable), Edge(undefined));
                 Node* value = addToGraph(ExtractFromTuple, OpInfo(0), step);
                 value->setResult(NodeResultJS);
                 Node* done = addToGraph(ExtractFromTuple, OpInfo(2), step);
                 done->setResult(NodeResultBoolean);
+                if (hasSeenEntries) {
+                    Node* second = addToGraph(ExtractFromTuple, OpInfo(1), step);
+                    second->setResult(NodeResultJS);
+                    addVarArgChild(value);
+                    addVarArgChild(second);
+                    Node* pair = addToGraph(Node::VarArg, NewArray, OpInfo(ArrayWithContiguous), OpInfo(2u));
+                    value = addToGraph(SelectValue, OpInfo(), OpInfo(SpecBytecodeTop), givesEntries, pair, value);
+                    value = addToGraph(SelectValue, OpInfo(), OpInfo(SpecBytecodeTop), done, undefined, value);
+                }
                 handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::valueAtom().impl()), iteratorResultObjectValuePropertyOffset, value);
                 handlePutByOffset(resultObject, m_graph.identifiers().ensure(Identifiers::doneAtom().impl()), iteratorResultObjectDonePropertyOffset, done);
                 setResult(resultObject);
