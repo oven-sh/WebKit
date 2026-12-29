@@ -51,6 +51,7 @@ using RegisterID = MacroAssembler::RegisterID;
 // An object that has not escaped needs no write.
 enum class IsPrivate : bool { No, Yes };
 
+// The object has been seen to have the shape.
 enum class Bound : bool { Length, Vector };
 [[nodiscard]] JumpList storeElement(MacroAssembler&, IndexingType shape, Bound, RegisterID object, RegisterID index, RegisterID bits, RegisterID scratch1, RegisterID scratch2, IsPrivate = IsPrivate::No);
 
