@@ -26,6 +26,7 @@
 #include "config.h"
 #include "SparseArrayValueMap.h"
 
+#include "CellWatch.h"
 #include "GetterSetter.h"
 #include "JSCJSValueInlines.h"
 #include "JSObjectInlines.h"
@@ -132,8 +133,12 @@ bool SparseArrayValueMap::putDirect(JSGlobalObject* globalObject, JSObject* arra
         return typeError(globalObject, scope, shouldThrow, NonExtensibleObjectPropertyDefineError);
     }
 
-    if (entry.attributes() & PropertyAttribute::ReadOnly)
-        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+    if (entry.attributes() & (PropertyAttribute::ReadOnly | PropertyAttribute::Accessor)) [[unlikely]] {
+        if (entry.attributes() & PropertyAttribute::ReadOnly)
+            return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+        if (threadsEnabled())
+            CellWatch::note(CellWatch::Change::Redefinition, array, i);
+    }
 
     entry.forceSet(vm, this, value, attributes);
     return true;

@@ -303,7 +303,8 @@ inline bool ProxyObject::forwardsOwnPropertyDefinitionToTarget()
 
 JSObject* objectBehindProxies(JSObject*);
 
-// For a locker around several internal methods of an object. They are then one step on a proxy too, unless it has a trap for them.
+// For a locker around several internal methods of an object. Other threads still get in between them wherever that lock is let go:
+// for a trap or other JavaScript, a stop or a back-off.
 ALWAYS_INLINE JSObject* targetToLock(JSObject* object)
 {
     if (threadsEnabled() && object->isProxy()) [[unlikely]]

@@ -21,6 +21,7 @@
 #include "config.h"
 #include "RegExpObject.h"
 
+#include "CellWatch.h"
 #include "OwnLastIndices.h"
 #include "RegExpObjectInlines.h"
 #include "StampClock.h"
@@ -339,7 +340,7 @@ void StripedLastIndices::settle()
 
 bool RegExpObject::mustStopOthersToFixLastIndex(VM& vm) const
 {
-    return lastIndexIsStoredWithoutLock(vm, *this) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
+    return lastIndexIsWritable() && lastIndexIsStoredWithoutLock(vm, *this) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
 }
 
 bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)
@@ -401,6 +402,7 @@ JSValue RegExpObject::lastIndexOfCurrentThread() const
 void RegExpObject::setLastIndexIsNotWritableWithThreads()
 {
     CellLocker threadLocker { this };
+    CellWatch::note(CellWatch::Change::Redefinition, this, Identifiers::lastIndexAtom());
     if (isSharedByThreads())
         m_lastIndex.set(vm(), this, lastIndexOfCurrentThread());
     publicationFence();

@@ -1282,6 +1282,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/CallData.h
     runtime/CellLockValidation.h
     runtime/CellSize.h
+    runtime/CellWatch.h
     runtime/DateTimeWriter.h
     runtime/ImmutablePropertyNames.h
     runtime/JSObjectVisitInlines.h

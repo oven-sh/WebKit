@@ -202,6 +202,8 @@ void runCallbackOfBlockedCall(JSFFICallback& cell, const uint64_t* slots, const 
         if (isPending && cell.endThreadsafeInvocation())
             cell.unroot();
         VM& vm = *VMGroup::currentVM();
+        // A native function would not poll. With an exception pending, the callback is not called.
+        BlockingScope::didCall(vm);
         if (call)
             call->releaseResultUnlessPassed(unsafeMakeSpan(slots, cell.signature().argumentCount()));
         if (call && &cell.vm() == &vm)
@@ -226,6 +228,7 @@ void callWithThreads(CallFrame* callFrame, const ScopedLambda<void()>& invoke, c
     for (unsigned i = 0; callFrame && i < callFrame->argumentCount(); ++i)
         call.willPass(Type::Pointer, callFrame->uncheckedArgument(i));
     call.run(Type::Void, invoke);
+    BlockingScope::didCall(*VMGroup::currentVM());
     if (didReturn)
         (*didReturn)();
 }
@@ -296,6 +299,8 @@ static ALWAYS_INLINE EncodedJSValue ffiCall(JSGlobalObject* globalObject, CallFr
         }
     } else
         call.run(signature.returnType(), invoke);
+    if constexpr (std::is_same_v<Call, CallWithThreads>)
+        BlockingScope::didCall(vm);
     RETURN_IF_EXCEPTION(scope, { });
 
     RELEASE_AND_RETURN(scope, JSValue::encode(jsValueFromSlot(globalObject, context, signature.returnType(), slots[argumentCount])));

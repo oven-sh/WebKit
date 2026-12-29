@@ -23,6 +23,7 @@
 #include "AOTRuntimeReporter.h"
 #include "AOTSlotAccess.h"
 #include "AOTState.h"
+#include "CellWatch.h"
 #include "CustomGetterSetter.h"
 #include "DeferTermination.h"
 #include "GetterSetter.h"
@@ -197,6 +198,8 @@ void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingP
         }));
         return;
     }
+    if (threadsEnabled() && reason == SlotExitReason::Redefinition && isInSlot(field) && leaving.attributes != attributesOf(field)) [[unlikely]]
+        CellWatch::note(CellWatch::Change::Redefinition, this, propertyNameOf(vm, *this, field));
     if (threadsEnabled() && reason == SlotExitReason::StoreOfOtherType && field.mayLeaveSlotUnderLock()) [[unlikely]]
         countStopForStoreOfOtherType(vm, state(), static_cast<uint8_t>(shapeWord()));
     if ((field.getterIsProven || field.setterIsProven) && !vm.aotState().nativeTestChangesObjectsUnseen) [[unlikely]] {
@@ -654,6 +657,24 @@ static bool defineExtraProperty(Object* object, JSGlobalObject* globalObject, Pr
     RELEASE_AND_RETURN(scope, extra->methodTable()->defineOwnProperty(extra, globalObject, name, descriptor, shouldThrow));
 }
 
+// Under the object's lock. Nothing, unless another thread has deleted the property or changed its kind.
+static JSC_THREADS_CALL std::optional<bool> defineIfOutOfDate(Object* object, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
+{
+    VM& vm = globalObject->vm();
+    if (!descriptor.sealsOrFreezes() || !CellWatch::hasSeenChange(vm, name))
+        return std::nullopt;
+
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    PropertySlot slot(object, PropertySlot::InternalMethodType::GetOwnProperty);
+    bool isPresent = object->methodTable()->getOwnPropertySlot(object, globalObject, name, slot);
+    RETURN_IF_EXCEPTION(scope, false);
+    if (!isPresent && CellWatch::explainsAbsence(vm, name))
+        return true;
+    if (!isPresent || !descriptor.freezesOtherKind(slot.isAccessor() || slot.attributes() & PropertyAttribute::CustomAccessor))
+        return std::nullopt;
+    RELEASE_AND_RETURN(scope, object->methodTable()->defineOwnProperty(object, globalObject, name, descriptor.forOtherKind(), shouldThrow));
+}
+
 static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, const FieldData& field, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
     VM& vm = globalObject->vm();
@@ -709,7 +730,10 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
     }
     auto startOver = [&] ALWAYS_INLINE_LAMBDA {
         return object->startOverWithOtherThreadsStopped(vm, field, scopedLambda<bool()>([=, &field, &descriptor] {
-            return defineFieldProperty(object, globalObject, field, name, descriptor, shouldThrow);
+            auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+            std::optional<bool> isDefined = defineIfOutOfDate(object, globalObject, name, descriptor, shouldThrow);
+            RETURN_IF_EXCEPTION(scope, false);
+            RELEASE_AND_RETURN(scope, isDefined ? *isDefined : defineFieldProperty(object, globalObject, field, name, descriptor, shouldThrow));
         }));
     };
     bool replacesAccessor = descriptor.isAccessorDescriptor() || (field.isAccessor() && descriptor.isDataDescriptor());
@@ -816,6 +840,12 @@ bool Object::defineOwnProperty(JSObject* cell, JSGlobalObject* globalObject, Pro
     if (name.isSymbol()) [[unlikely]] {
         prepareForLookup(globalObject, object, name.uid());
         RETURN_IF_EXCEPTION(scope, false);
+    }
+    if (threadsEnabled() && descriptor.sealsOrFreezes()) [[unlikely]] {
+        std::optional<bool> isDefined = defineIfOutOfDate(object, globalObject, name, descriptor, shouldThrow);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (isDefined)
+            return *isDefined;
     }
     if (threadsEnabled() && object->mayBePrototype()) [[unlikely]] {
         std::optional<bool> isDefined = tryDefineOnPrototypeWithThreads(globalObject, *object, name, descriptor, shouldThrow);
@@ -1281,6 +1311,8 @@ void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
         vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([=, this] { setIntegrity(globalObject, integrity); }));
         return;
     }
+    if (threadsEnabled() && integrity != Integrity::NotExtensible) [[unlikely]]
+        CellWatch::noteSealing(this);
     if (!admitsMutation(vm, *this, ObjectMutation::ChangeIntegrity))
         return;
     bool interceptedIndexedAccesses = interceptsIndexedAccesses(*this);
@@ -1882,6 +1914,8 @@ bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Property
                 return deleteProperty(cell, globalObject, name, slot);
             })));
         }
+        if (threadsEnabled()) [[unlikely]]
+            CellWatch::note(CellWatch::Change::Deletion, object, name);
         if (current.isInSlot) {
             if (!field->isAccessor()) {
                 object->deleteField(vm, *field);

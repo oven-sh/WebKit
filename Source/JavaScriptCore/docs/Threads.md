@@ -158,16 +158,15 @@ How Threads are started would not tell: a bundler starts one whenever it has rea
 Any other Thread waits for all that are ahead of it, so a rare request does too if it starts more than 16, or if others start 16 while it awaits something. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
 Threads that each take longer than that still get a VM each, and so may those of several starters.
 
-What loses by it is a rare request to an overloaded process. With Fastify on four cores, a short request every 300 ms, and long ones that run Prettier:
+What loses by it is a rare request to an overloaded process, and a Thread behind others that never end. The first row and the last have to be fixed before the JIT is the default.
 
-| Long requests | Short request | Without backlogs | With |
-| --- | --- | --- | --- |
-| 8 at a time, a Thread each | One Thread: the slowest of the first 5 s | 86 ms | 208 ms |
-| 32 at a time, a Thread each | The same | 325 ms | 537 ms |
-| 2 at a time, 64 Threads each | 64 Threads: the slowest of the first 5 s | 667 ms | 1,739 ms |
-| The same | 64 Threads: the median after that | 60 ms | 482 ms |
+| What waits | Without backlogs | With |
+| --- | --- | --- |
+| A rare Fastify request that starts 20 Threads behind 256 jobs: the median, and the slowest | 27 ms, 1.2 s | 1,190 ms, 4.6 s |
+| A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
+| The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 6.7 s, 1.8 s |
 
-The first two are level after that. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
+Beside 32 long requests the second takes up to 1.2 s. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
 A build during steady input is as slow as without backlogs. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.
 
 ### What Threads of one carrier still share
@@ -382,11 +381,45 @@ A read of all properties takes the lock exclusively while a static table has som
 
 A proxy has no state to lock but its handler, which is read once since it can be revoked. Code that takes several steps on one locks the object
 behind it (`targetToLock()`). Otherwise a store, which asks for the property and then defines only its value, would bring back a
-deleted property as read-only and permanent. A `defineProperty` or `getOwnPropertyDescriptor` trap lets other threads in between those steps.
+deleted property as read-only and permanent. Other threads still get in between those steps wherever that lock is let go: for a trap, for JavaScript that
+the lookup of a trap runs, for a stop or for a back-off.
 A stub reads a trap as it does any shared property. It tests the target after the call and without the lock: what binds a trap's answer is never
 undone, so a target that shows none of it had none when the trap returned. `Reflect.set()` is a store under the lock of the target if its receiver is
 that, or a proxy of it whose handler lacks those two traps by its structure. `new Map(pairs)` copies the keys and values first, and fills its table with no lock.
 
+## Freezing and sealing
+
+A plain object, a compiled object and most arrays are frozen or sealed at once. Anything else takes the steps of the specification under the lock of `targetToLock()`: one read and
+one definition for each key. Unless the object is a proxy, the stops that can be foreseen come first (`prepareForIntegrityLevel()`). That does not make it one step. The lock is also let go for a trap,
+the getter of a custom value, the hook of an `Error` and a back-off, and it does not cover the object to which a context of `node:vm` or a live namespace passes definitions.
+So another thread can delete a key that has been listed, or change the kind of a property that has been read. The definition would then throw, destroy an accessor, or leave a value writable.
+
+The specification asks for just that if the thread's own trap has made the change, or has lied. So the object does not tell what to do, and a `CellWatch` notes the keys that other Threads
+delete, or give another kind, or restrict for good. Other changes of attributes may be noted. A read is not, and neither is a store to a value or a definition of only the value.
+
+- **Whoever deletes a property of a shared object, or changes its attributes, calls `CellWatch::note()`** or one of its siblings.
+  Freezing an object that is still extensible needs no note, since whoever takes the steps has prevented extensions first. Machine code does only that, in the stub of `Object.freeze()`.
+- The two descriptors are marked (`PropertyDescriptor::sealsOrFreezes()`). For a noted key they are fitted to the property where they are applied, under its lock:
+  a key that another Thread has deleted is skipped, an accessor stays one, and a value becomes read-only. **A `defineOwnProperty()` that has configurable properties of its own has to do that behind the last place
+  where it lets go of the lock.**
+- For a noted key it is no error that `ownKeys` lists it although it is gone, or that `getOwnPropertyDescriptor` describes it as it may have been before. That answer is given the target's kind and attributes,
+  also for a proxy in front, so nothing has to be fitted to a permanent property such as `length`. The other invariants hold, and so do all for a call that a trap makes itself, or once a `defineProperty` trap has had the key.
+- An object that passes definitions on calls `CellWatch::extend()` when it lists its keys. The definitions are then fitted to the kind of the other's properties, but no key is skipped.
+
+A watch costs an allocation and an entry in a table that all threads share. That shows for an object without keys: four threads that only freeze new `Map`s take half as long again.
+
+Any definition first reads the value of a custom property. `defineOwnNonIndexProperty()` watches the object meanwhile, and starts over if another Thread has changed or replaced that property.
+
+These races remain:
+
+- A `defineProperty` trap gets an ordinary object, which has no mark. Its definition can turn another thread's new accessor into `undefined`, leave its new value writable, or fail for a key that is gone.
+- Other traps can still throw where their proxy is in front of another with traps, or next to an object that passes definitions on.
+  So can `getOwnPropertyDescriptor` if another thread's freeze was already waiting for a stop, or its definition of a read-only `length` has to convert the value or is given `-0`.
+- Native code that puts an accessor in the place of an element, as Bun's `spyOn()` does on an arguments object, is not noted. Behind a trap that accessor can become `undefined`.
+- Behind such an object, another thread's deletion can be undone or cause an exception, and an accessor that it defines is only sure to stay if it took the place of a value.
+- While the getter of a custom value runs for a definition, another thread's store is missed if a native setter takes it and leaves the property as it is.
+- `ordinarySetWithOwnDescriptor()` does not watch its own read of a custom value, so its store can undo another thread's deletion or redefinition.
+  So can a store through a proxy or to a receiver that has to stop the other threads for an element of a prototype, or back off for one of a global object.
 
 ## Strings and symbols
 
@@ -591,6 +624,18 @@ The program has to see to the rest:
 A callback can be closed while it runs, and its thunk goes on after the thread counts as blocked again. So the call keeps the cell alive, from before it waits for the heap until
 its next callback has returned. A VM that is blocked outside any FFI call keeps the code of its last one, and a call keeps no more than that of a callback of another `VMGroup`. Nothing covers the instructions ahead of `runCallbackOfBlockedCall()`: to close a callback
 that native code may be about to call remains the program's error.
+
+### Freeing buffers at an exit
+
+A terminated Thread goes on from a blocking call to its next poll, and can use any buffer on the way. An embedder that frees the bytes of buffers cannot wait for the Threads to end,
+because its cleanup may be what ends their calls. So the root calls `VMGroup::endScriptAfterCalls()` first.
+
+- No Thread starts from then on, and a wait ends by termination even if it has been notified.
+- A blocking call leaves the termination pending (`BlockingScope::didCall()`), so **native code has to expect that exception behind a `BlockingScope`**. It still runs until it checks.
+  A wait of the engine's own after which nothing may be thrown uses `BlockingScopeInOperation`.
+- The callback of a blocked FFI call is not called, and gives zero.
+
+It waits for nothing. A Thread that is running, or in a system call without a `BlockingScope`, still goes on to its next poll. A native lock that script would have released behind the call stays held.
 
 ## Array built-ins
 

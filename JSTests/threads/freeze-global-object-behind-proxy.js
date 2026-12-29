@@ -1,7 +1,8 @@
 //@ requireOptions("--useJSThreads=1")
 load("./resources/harness.js", "caller relative");
 
-// Object.freeze() is one step for other threads, also where it first has to stop them, and behind a Proxy that has no trap for it.
+// Object.freeze() is one step for other threads, also where it first has to stop them. Behind a Proxy it is one step for each property,
+// and keeps what they change in between.
 const ways = {
     "the object": realm => realm,
     "a proxy": realm => new Proxy(realm, { }),
@@ -21,19 +22,22 @@ for (const [name, wrap] of Object.entries(ways)) {
         const shared = { started: 0 };
         const thread = new Thread(() => {
             Atomics.store(shared, "started", 1);
-            // If the object refuses a new property, then everything else is frozen too.
+            // Without a Proxy: if the object refuses a new property, then everything else is frozen too.
             for (let i = 0; ; i++) {
                 if (!Reflect.defineProperty(realm, `new${i & 7}`, { value: i, configurable: true, writable: true }))
                     break;
                 delete realm[`new${i & 7}`];
             }
-            return Reflect.deleteProperty(realm, "before49") || Reflect.set(realm, "before48", -1) || Reflect.set(realm, "variable", -1);
+            return [Reflect.deleteProperty(realm, "before49"), Reflect.set(realm, "before48", -1), Reflect.set(realm, "variable", -1)];
         });
         while (!Atomics.load(shared, "started")) { }
         for (let spins = round * 4; spins--;)
             Atomics.load(shared, "started");
         Object.freeze(wrap(realm));
-        assert(!thread.join(), `${name}: changed in the middle of Object.freeze()`);
-        shouldBe([realm.before48, realm.before49, realm.variable].join(), "48,49,0");
+        const [didDelete, didStore, didStoreToVariable] = thread.join();
+        if (name === "the object")
+            assert(!didDelete && !didStore && !didStoreToVariable, `${name}: changed in the middle of Object.freeze()`);
+        shouldBe([name, realm.before48, Object.hasOwn(realm, "before49") && realm.before49, realm.variable].join(), [name, didStore ? -1 : 48, !didDelete && 49, didStoreToVariable ? -1 : 0].join());
+        assert(Object.isFrozen(realm), `${name}: not frozen`);
     }
 }
