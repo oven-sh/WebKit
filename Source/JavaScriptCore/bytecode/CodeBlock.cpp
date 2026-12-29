@@ -4216,13 +4216,21 @@ void CodeBlock::tallyFrequentExitSites()
     ASSERT(JITCode::isBaselineCode(alternative()->jitType()));
     
     CodeBlock* profiledBlock = alternative();
+
+    // Another VM has compiled this for its own functions and structures. The sites are shared, so they would make the code of all generic.
+    // That is what is wanted once there is no room for code for each.
+    bool isTaken = sharedOptimizedCode() && sharedOptimizedCode()->original() != this && !ExecutableAllocator::underMemoryPressure();
+    auto tally = [&](auto&& exit) {
+        if (!isTaken || !DFG::SharedCode::mayBeDueToCachesOfOtherVM(exit.m_kind))
+            exit.considerAddingAsFrequentExitSite(profiledBlock);
+    };
     
     switch (jitType()) {
     case JITType::DFGJIT: {
         auto* jitCode = m_jitCode->dfg();
         if (auto* jitData = dfgJITData()) {
             for (auto& stub : jitData->exitStubs())
-                jitCode->m_osrExits.at(stub.exitIndex).considerAddingAsFrequentExitSite(profiledBlock);
+                tally(jitCode->m_osrExits.at(stub.exitIndex));
         }
         break;
     }
@@ -4231,7 +4239,7 @@ void CodeBlock::tallyFrequentExitSites()
     case JITType::FTLJIT: {
         auto* jitCode = m_jitCode->ftl();
         for (auto& stub : jitCode->osrExitStubsOf(this))
-            jitCode->osrExit(stub.exitIndex).considerAddingAsFrequentExitSite(profiledBlock);
+            tally(jitCode->osrExit(stub.exitIndex));
         break;
     }
 #endif
