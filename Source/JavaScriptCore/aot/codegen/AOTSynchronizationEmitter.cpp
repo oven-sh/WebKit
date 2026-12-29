@@ -355,7 +355,12 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
     LBasicBlock hasLostRace = calculates || operation == CompareExchange ? newBlock() : nullptr;
     m_out.jump(attempt);
     m_out.appendTo(attempt);
-    LValue bits = atomicLoad(object, slot.offset, slot.width());
+    // An operation that only loads must not pass this thread's earlier stores either.
+    auto loadBehindFence = [&] {
+        sequence({ }, nullptr, 0, [](CCallHelpers& jit, const Machine::PatchParameters&, CCallHelpers::JumpList&) { jit.memoryFence(); });
+        return atomicLoad(object, slot.offset, slot.width());
+    };
+    LValue bits = operation == Load ? loadBehindFence() : atomicLoad(object, slot.offset, slot.width());
     static_assert(!bitsBeforeCreation(SlotRepresentation::JSValue) && !bitsBeforeCreation(SlotRepresentation::OptionalBoolean));
     if (!calculates)
         branchUnless(isNotEmpty(Boxed(bits)), callsFunction);
@@ -378,6 +383,7 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
         Boxed current(bits);
         branch(Condition(m_out.equal(current.value(), operand->value())), { normalEdge(isExpected), unlikelyEdge(differs) });
         m_out.appendTo(differs);
+        branchUnless(Condition(m_out.equal(loadBehindFence(), bits)), callsFunction);
         LBasicBlock asksForType = newBlock();
         branch(logicalAnd(isInt32(current), isInt32(*operand)), { normalEdge(isDone), normalEdge(asksForType) });
         m_out.appendTo(asksForType);

@@ -64,12 +64,45 @@ assert(optimized, "no thread ran optimized code");
     shouldBe(realm.variable, 5);
 }
 // The variable is declared while another thread is about to make it read-only.
-for (let round = 0; round < 200; round++) {
+for (let round = 0; round < 400; round++) {
     const realm = createGlobalObject();
     const names = Array.from({ length: 100 }, (_, i) => `p${i}`).join();
-    const thread = new Thread(() => realm.loadString(`"use strict"; var ${names}, x; try { for (let i = 0; i < 1e5; i++) x = i; } catch { }`));
-    while (!Reflect.getOwnPropertyDescriptor(realm, "x")) { }
+    const progress = { started: 0 };
+    const thread = new Thread(() => {
+        Atomics.store(progress, "started", 1);
+        try {
+            realm.loadString(`"use strict"; var ${names}, x; try { for (let i = 0; i < 2e4; i++) x = i; } catch { }`);
+        } catch { }
+    });
+    while (!Atomics.load(progress, "started")) { }
+    for (let spins = round * 8; spins--;)
+        Atomics.load(progress, "started");
     Object.defineProperty(realm, "x", { value: -1, writable: false });
     thread.join();
     shouldBe(realm.x, -1);
+}
+
+// The value and the attributes change in one step.
+for (let round = 0; round < 40; round++) {
+    const realm = createGlobalObject();
+    const names = Array.from({ length: 400 }, (_, i) => `v${i}`);
+    realm.loadString(`var ${names.join(" = 0, ")} = 0;`);
+    const progress = { index: 0, started: 0 };
+    const readers = Array.from({ length: 3 }, () => new Thread(() => {
+        Atomics.add(progress, "started", 1);
+        for (let i; (i = Atomics.load(progress, "index")) < names.length;) {
+            const { value, writable } = Object.getOwnPropertyDescriptor(realm, names[i]);
+            shouldBe(writable, value === 0);
+        }
+    }));
+    while (Atomics.load(progress, "started") < readers.length) { }
+    for (let i = 0; i < names.length; i++) {
+        Atomics.store(progress, "index", i);
+        for (let spins = i & 31; spins--;)
+            Atomics.load(progress, "index");
+        Object.defineProperty(realm, names[i], { value: -1, writable: false });
+    }
+    Atomics.store(progress, "index", names.length);
+    for (const reader of readers)
+        reader.join();
 }
