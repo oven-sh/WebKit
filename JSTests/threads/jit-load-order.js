@@ -302,17 +302,18 @@ atEachNode("the first object of a realm that masquerades as undefined", {
     check: (isFalsy, holder) => isFalsy === (holder.seen !== Map),
 });
 
-var constants, nameOfConstant;
-import("./resources/constants.mjs").then(namespace => { constants = namespace; });
-drainMicrotasks();
-atEachNode("an exported constant that is replaced, behind a flag", {
-    prepare(place) {
-        nameOfConstant = "c" + place;
-        shouldBe(constants[nameOfConstant], "old");
-        readInRealm = new Function("flag", "namespace", `return [flag.isUp, namespace.${nameOfConstant}];`);
-    },
-    make: () => [{ isUp: false }, constants],
-    use(flag, namespace) { return readInRealm(flag, namespace); },
-    change(flag) { $vm.overrideExportValue(constants, nameOfConstant, "new"); flag.isUp = true; },
-    check: isNot("true,old"),
-});
+for (const name of ["first", "second"]) {
+    atEachNode(`the ${name} exported constant of a realm that is replaced, behind a flag`, {
+        prepare() {
+            realm = createGlobalObject();
+            realm.load("./resources/import-constants.js", "caller relative");
+            if (name === "second")
+                $vm.overrideExportValue(realm.constants, "first", "new");
+            readInRealm = new Function("flag", "namespace", `const before = namespace.${name}, isUp = flag.isUp; return isUp + namespace.${name};`);
+        },
+        make: () => [{ isUp: "down " }, realm.constants],
+        use(flag, namespace) { return readInRealm(flag, namespace); },
+        change(flag, namespace) { $vm.overrideExportValue(namespace, name, "new"); flag.isUp = "up "; },
+        check: isNot("up old"),
+    });
+}
