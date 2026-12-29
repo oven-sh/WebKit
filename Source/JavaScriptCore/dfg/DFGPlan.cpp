@@ -189,8 +189,30 @@ void Plan::cancel()
     m_callback = nullptr;
 }
 
+void Plan::compileForAllVMs()
+{
+    m_sharedCode = makeUnique<SharedCode>(m_mode, m_osrEntryBytecodeIndex);
+}
+
+void Plan::setCodeWithThreads(JSC::JITCode& code)
+{
+    if (m_sharedCode)
+        m_sharedCode->setOriginal(*m_codeBlock, *code.dfgCommon());
+    code.dfgCommon()->shared = WTF::move(m_sharedCode);
+    m_codeBlock->setJITCode(code);
+    m_codeBlock->setDFGJITData(JITData::createWithThreads(*m_codeBlock));
+}
+
 Plan::CompilationPath Plan::compileInThreadImpl()
 {
+    std::optional<SharedCodeScope> sharedCodeScope;
+    if (m_sharedCode) [[unlikely]]
+        sharedCodeScope.emplace(*m_vm, m_sharedCode.get());
+    auto shortenClaim = makeScopeExit([&] {
+        if (m_sharedCode && stage() != JITPlanStage::Canceled) [[unlikely]]
+            m_sharedCode->didCompile(*m_codeBlock);
+    });
+
     {
         CompilerTimingScope timingScope("DFG"_s, "initialize"_s);
         m_recordedStatuses = makeUnique<RecordedStatuses>();
@@ -624,6 +646,7 @@ CompilationResult Plan::finalize()
     // GC is deferred when this function is called.
     ASSERT(m_vm->heap.isDeferred());
 
+    SharedCode* sharedCode = m_sharedCode.get();
     ReoptimizationMode reoptimizationMode = CountReoptimization;
     CompilationResult result = [&] {
         if (m_finalizer->isFailed()) {
@@ -698,6 +721,9 @@ CompilationResult Plan::finalize()
 
     // We will establish new references from the code block to things. So, we need a barrier.
     m_vm->writeBarrier(m_codeBlock);
+
+    if (sharedCode) [[unlikely]]
+        sharedCode->didFinalize(*m_codeBlock, result);
 
     m_callback->compilationDidComplete(m_codeBlock, m_profiledDFGCodeBlock, result, reoptimizationMode);
 

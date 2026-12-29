@@ -224,6 +224,7 @@ public:
     ~ThreadCarrier();
 
     static ThreadCarrier& of(VM& vm) { return *vm.groupMember()->carrier; }
+    unsigned numberOfOtherBusyCarriers() const;
     void attachRoot(VM&, VMGroupMember&);
 
     uint64_t takeThreadID();

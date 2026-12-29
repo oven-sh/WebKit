@@ -6844,7 +6844,7 @@ static void triggerFTLReplacementCompile(VM& vm, CodeBlock* codeBlock, JITCode* 
         return;
     }
 
-    if (!hasRoomToOptimize(vm)) [[unlikely]] {
+    if (SharedCode::adviceFor(*codeBlock->alternative(), JITCompilationMode::FTL, { }) == SharedCode::Advice::Wait) [[unlikely]] {
         jitCode->optimizeAfterWarmUp(codeBlock);
         return;
     }
@@ -6876,6 +6876,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerTierUpNow, void, (VM* vmPointe
     }
     
     JITCode* jitCode = codeBlock->jitCode()->dfg();
+    OSREntryState& entryState = jitCode->entryStateOf(codeBlock);
     
     dataLogLnIf(Options::verboseOSR(), *codeBlock, ": Entered triggerTierUpNow with executeCounter = ", codeBlock->dfgJITData()->tierUpCounter());
 
@@ -6883,14 +6884,14 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerTierUpNow, void, (VM* vmPointe
         triggerFTLReplacementCompile(vm, codeBlock, jitCode);
 
     if (codeBlock->hasOptimizedReplacement()) {
-        if (jitCode->tierUpEntryTriggers.isEmpty()) {
+        if (entryState.tierUpEntryTriggers.isEmpty()) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("replacement in place, delaying indefinitely"));
             // There is nothing more we can do, the only way this will be entered
             // is through the function entry point.
             jitCode->dontOptimizeAnytimeSoon(codeBlock);
             return;
         }
-        if (jitCode->osrEntryBlock() && jitCode->tierUpEntryTriggers.size() == 1) {
+        if (entryState.osrEntryBlock.get() && entryState.tierUpEntryTriggers.size() == 1) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("trigger in place, delaying indefinitely"));
             // There is only one outer loop and its trigger must have been set
             // when the plan completed.
@@ -6911,10 +6912,11 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
         vm, JITCompilationKey(vm, codeBlock->baselineVersion(), JITCompilationMode::FTLForOSREntry));
 
     JITCode* jitCode = codeBlock->jitCode()->dfg();
+    OSREntryState& entryState = jitCode->entryStateOf(codeBlock);
     
     bool triggeredSlowPathToStartCompilation = false;
-    auto tierUpEntryTriggers = jitCode->tierUpEntryTriggers.find(originBytecodeIndex);
-    if (tierUpEntryTriggers != jitCode->tierUpEntryTriggers.end()) {
+    auto tierUpEntryTriggers = entryState.tierUpEntryTriggers.find(originBytecodeIndex);
+    if (tierUpEntryTriggers != entryState.tierUpEntryTriggers.end()) {
         switch (tierUpEntryTriggers->value) {
         case JITCode::TriggerReason::DontTrigger:
             // The trigger isn't set, we entered because the counter reached its
@@ -6943,18 +6945,16 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
     }
 
     auto failedOSREntry = [&] (JITCode* jitCode) {
-        CodeBlock* entryBlock = jitCode->osrEntryBlock();
+        CodeBlock* entryBlock = entryState.osrEntryBlock.get();
         if (!entryBlock) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("OSR entry code is already invalidated"));
             codeBlock->baselineVersion()->countReoptimization();
             // clearOSREntryBlockAndResetThresholds is already called in FTL::prepareOSREntry and because of that,
-            // jitCode->osrEntryBlock() is nullptr.
+            // entryState.osrEntryBlock.get() is nullptr.
             return nullptr;
         }
 
-        FTL::ForOSREntryJITCode* entryCode = entryBlock->jitCode()->ftlForOSREntry();
-        entryCode->countEntryFailure();
-        if (entryCode->entryFailureCount() <
+        if (++entryState.entryFailureCount <
             Options::ftlOSREntryFailureCountForReoptimization()) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("OSR entry failed"));
             jitCode->setOptimizationThresholdBasedOnCompilationResult(
@@ -6973,7 +6973,7 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
         auto iter = jitCode->bytecodeIndexToStreamIndex.find(originBytecodeIndex);
         if (iter != jitCode->bytecodeIndexToStreamIndex.end()) {
             unsigned streamIndex = iter->value;
-            if (CodeBlock* entryBlock = jitCode->osrEntryBlock()) {
+            if (CodeBlock* entryBlock = entryState.osrEntryBlock.get()) {
                 dataLogLnIf(Options::verboseOSR(), "OSR entry: From ", RawPointer(jitCode), " got entry block ", RawPointer(entryBlock));
                 // If FTL::prepareOSREntry returns address, we must perform OSR entry since it already set up environment for FTL.
                 ASSERT(canOSREnterHere);
@@ -7007,18 +7007,18 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
         if (!codeBlock->hasOptimizedReplacement())
             return nullptr;
 
-        if (jitCode->osrEntryRetry < Options::ftlOSREntryRetryThreshold()) {
+        if (entryState.osrEntryRetry < Options::ftlOSREntryRetryThreshold()) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("avoiding OSR entry compile"));
-            jitCode->osrEntryRetry++;
+            entryState.osrEntryRetry++;
             return nullptr;
         }
     } else
         CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("avoiding replacement compile"));
 
-    if (jitCode->osrEntryBlock()) {
-        if (jitCode->osrEntryRetry < Options::ftlOSREntryRetryThreshold()) {
+    if (entryState.osrEntryBlock.get()) {
+        if (entryState.osrEntryRetry < Options::ftlOSREntryRetryThreshold()) {
             CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("OSR entry failed, OSR entry threshold not met"));
-            jitCode->osrEntryRetry++;
+            entryState.osrEntryRetry++;
             jitCode->setOptimizationThresholdBasedOnCompilationResult(
                 codeBlock, CompilationResult::CompilationDeferred);
             return nullptr;
@@ -7052,7 +7052,7 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
             for (auto iter = tierUpHierarchyEntry->value.rbegin(), end = tierUpHierarchyEntry->value.rend(); iter != end; ++iter) {
                 BytecodeIndex osrEntryCandidate = *iter;
 
-                if (jitCode->tierUpEntryTriggers.get(osrEntryCandidate) == JITCode::TriggerReason::StartCompilation) {
+                if (entryState.tierUpEntryTriggers.get(osrEntryCandidate) == JITCode::TriggerReason::StartCompilation) {
                     // This means that we already asked this loop to compile. If we've reached here, it
                     // means program control has not yet reached that loop. So it's taking too long to compile.
                     // So we move on to asking the inner loop of this loop to compile itself.
@@ -7062,7 +7062,7 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
                 // This is where we ask the outer to loop to immediately compile itself if program
                 // control reaches it.
                 dataLogLnIf(Options::verboseOSR(), "Inner-loop ", originBytecodeIndex, " in ", *codeBlock, " setting parent loop ", osrEntryCandidate, "'s trigger and backing off.");
-                jitCode->tierUpEntryTriggers.set(osrEntryCandidate, JITCode::TriggerReason::StartCompilation);
+                entryState.tierUpEntryTriggers.set(osrEntryCandidate, JITCode::TriggerReason::StartCompilation);
                 return true;
             }
 
@@ -7083,8 +7083,8 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
     // We aren't compiling and haven't compiled anything for OSR entry. So, try to compile
     // something.
 
-    auto triggerIterator = jitCode->tierUpEntryTriggers.find(originBytecodeIndex);
-    if (triggerIterator == jitCode->tierUpEntryTriggers.end() || !hasRoomToOptimize(vm)) {
+    auto triggerIterator = entryState.tierUpEntryTriggers.find(originBytecodeIndex);
+    if (triggerIterator == entryState.tierUpEntryTriggers.end() || SharedCode::adviceFor(*codeBlock->alternative(), JITCompilationMode::FTLForOSREntry, originBytecodeIndex) == SharedCode::Advice::Wait) {
         jitCode->setOptimizationThresholdBasedOnCompilationResult(codeBlock, CompilationResult::CompilationDeferred);
         return nullptr;
     }
@@ -7111,15 +7111,15 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
         return nullptr;
     }
     
-    CODEBLOCK_LOG_EVENT(jitCode->osrEntryBlock(), "osrEntry", ("at ", originBytecodeIndex));
+    CODEBLOCK_LOG_EVENT(entryState.osrEntryBlock.get(), "osrEntry", ("at ", originBytecodeIndex));
     // It's possible that the for-entry compile already succeeded. In that case OSR
     // entry will succeed unless we ran out of stack. It's not clear what we should do.
     // We signal to try again after a while if that happens.
-    dataLogLnIf(Options::verboseOSR(), "Immediate OSR entry: From ", RawPointer(jitCode), " got entry block ", RawPointer(jitCode->osrEntryBlock()));
+    dataLogLnIf(Options::verboseOSR(), "Immediate OSR entry: From ", RawPointer(jitCode), " got entry block ", RawPointer(entryState.osrEntryBlock.get()));
 
     // If FTL::prepareOSREntry returns address, we must perform OSR entry since it already set up environment for FTL.
     ASSERT(canOSREnterHere);
-    void* address = FTL::prepareOSREntry(vm, callFrame, codeBlock, jitCode->osrEntryBlock(), originBytecodeIndex, streamIndex);
+    void* address = FTL::prepareOSREntry(vm, callFrame, codeBlock, entryState.osrEntryBlock.get(), originBytecodeIndex, streamIndex);
     if (!address)
         return failedOSREntry(jitCode);
     return tagCodePtrWithStackPointerForJITCall(untagCodePtr<char*, JSEntryPtrTag>(address), callFrame);

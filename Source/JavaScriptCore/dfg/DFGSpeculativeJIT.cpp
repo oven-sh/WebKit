@@ -139,7 +139,7 @@ static void emitStackOverflowCheck(JITCompiler& jit, MacroAssembler::JumpList& s
 {
     int frameTopOffset = virtualRegisterForLocal(jit.graph().requiredRegisterCountForExecutionAndExit() - 1).offset() * sizeof(Register);
     if (jit.graph().pollsInPrologue())
-        return jit.emitStackCheckAndPoll(jit.vm(), -frameTopOffset);
+        return jit.emitStackCheckAndPoll(jit.vm(), -frameTopOffset, jit.jitCode()->common.behindPollInPrologue);
 
     jit.addPtr(MacroAssembler::TrustedImm32(frameTopOffset), GPRInfo::callFrameRegister, GPRInfo::regT1);
     stackOverflow.append(jit.branchPtr(MacroAssembler::GreaterThan, MacroAssembler::AbsoluteAddress(jit.vm().addressOfSoftStackLimit()), GPRInfo::regT1));
