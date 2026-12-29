@@ -99,8 +99,10 @@ private:
         case CompareGreaterEq:
         case CompareLess:
         case CompareLessEq:
+        case CallNumberConstructor:
         case CallObjectConstructor:
         case CallStringConstructor:
+        case ParseInt:
         case ToNumber:
         case ToNumeric:
         case ToObject:
@@ -369,6 +371,11 @@ private:
             if (usesFold && !m_state.begun.contains(node->origin.semantic) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
                 require(hasPointFor(node), node, "A fold has no invalidation point behind the last shared access"_s);
 
+            if (Node* last = m_state.lastAccess; last && (node->op() == MultiGetByOffset || node->op() == MultiPutByOffset || node->op() == MatchStructure)) {
+                bool isOfPrototype = last->op() == CheckStructure && last->origin == node->origin && last->child1()->hasConstant() && !isSame(last->child1().node(), node->child1().node());
+                require(!isOfPrototype || isAllocation(node->child1().node()), node, "A prototype is tested before the structure that selects it"_s);
+            }
+
             if (node->flags() & NodeIsExitOfThreads)
                 require(node->origin.exitOK && !m_state.withEffect.contains(node->origin.forExit), node, "A new exit would repeat an effect"_s);
 
@@ -381,7 +388,7 @@ private:
             }
             // It has its test in it, of a structure that has stayed since the write began.
             case MultiPutByOffset:
-                if (!isAllocation(node->child1().node()) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
+                if (node->multiPutByOffsetData().writesStructures() && !isAllocation(node->child1().node()) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
                     require(hasPointInWrite, node, "A store selects a fold behind its invalidation point"_s);
                 break;
             case InvalidationPoint:

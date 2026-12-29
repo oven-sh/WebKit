@@ -3833,7 +3833,7 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         {
             // While this waits for the lock, others may read the object and watch the value. Then nobody can before the store.
             std::optional<EngineLocker> watchpointsLocker;
-            if (structure->isWatchingReplacement() || (!structure->haveTransitionWatchpointsFired() && !structure->transitionWatchpointSet().tryInvalidateWithoutLock()))
+            if (structure->isWatchingReplacement(offset) || (!structure->haveTransitionWatchpointsFired() && !structure->transitionWatchpointSet().tryInvalidateWithoutLock()))
                 watchpointsLocker.emplace(EngineLock::Watchpoints);
             structure->didReplaceProperty(offset);
             willTransition(vm, newStructure);
@@ -5514,6 +5514,7 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
     unsigned i = 0;
     Structure* structure = this->structure();
     bool replacesAny = false;
+    bool goesOnInNextBatch = false;
     bool canBatch = !(structure->isCompiledStructure() || structure->isDictionary() || (structure->transitionCountEstimate() + size) > maxTransitionLength || !structure->canPerformFastPropertyEnumerationCommon());
 #if ENABLE(AOT)
     // Each store has to follow its own willPutToPrototypeWithThreads() at once.
@@ -5533,8 +5534,15 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
             unsigned currentAttributes;
             offset = structure->get(vm, propertyName, currentAttributes);
             if (offset != invalidOffset) {
+                if (threadsEnabled()) [[unlikely]] {
+                    // Nobody sees what has been added before the structure, so a value that comes after that has to wait.
+                    if (structure != this->structure()) {
+                        goesOnInNextBatch = true;
+                        return std::nullopt;
+                    }
+                    replacesAny = true;
+                }
                 structure->didReplaceProperty(offset);
-                replacesAny = true;
                 return offset;
             }
 
@@ -5561,11 +5569,11 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 
         Butterfly* newButterfly = this->butterfly();
         auto* oldStructure = this->structure();
-        if (threadsEnabled() && replacesAny && oldStructure->isWatchingReplacement()) [[unlikely]] {
-            // The values that optimized code has folded are those of the structure that the object still has.
+        // While this waited for a lock, others could read the object and watch a value.
+        if (replacesAny && std::ranges::any_of(offsets, [&](PropertyOffset offset) { return oldStructure->isWatchingReplacement(offset); })) [[unlikely]] {
             EngineLocker watchpointsLocker { EngineLock::Watchpoints };
             for (PropertyOffset offset : offsets) {
-                if (oldStructure->isValidOffset(offset))
+                if (oldStructure->isWatchingReplacement(offset))
                     oldStructure->didReplaceProperty(offset);
             }
         }
@@ -5584,6 +5592,9 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 
         if (mayBePrototype())
             vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Add, this, std::span<UniquedStringImpl* const> { properties, i });
+
+        if (goesOnInNextBatch) [[unlikely]]
+            return putOwnDataPropertyBatching(vm, properties + i, values + i, size - i);
     }
 
     for (; i < size; ++i) {

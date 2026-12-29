@@ -2160,6 +2160,16 @@ void Structure::startWatchingPropertyForReplacements(VM& vm, PropertyName proper
     startWatchingPropertyForReplacements(vm, get(vm, propertyName));
 }
 
+bool Structure::isWatchingReplacement(PropertyOffset offset)
+{
+    if (!isWatchingReplacement()) [[likely]]
+        return false;
+    SharedStateReadLocker threadLocker { m_lock.forThreads() };
+    StructureRareData* rareData = tryRareData();
+    WatchpointSet* set = rareData ? rareData->m_replacementWatchpointSets.get(offset) : nullptr;
+    return set && isWatchedOrBeingFired(set->state());
+}
+
 void Structure::didReplacePropertySlow(PropertyOffset offset)
 {
     firePropertyReplacementWatchpointSet(vm(), offset, "Property did get replaced");
