@@ -206,7 +206,13 @@ atEachNode("the length of a new butterfly, behind a flag", {
     check: ([, isOn, length]) => !isOn || length === 100,
 });
 
-const withoutPrototype = (...names) => Object.assign(Object.create(null), objectWith(...names));
+function withoutPrototype(...names)
+{
+    const object = Object.create(null);
+    for (const name of names)
+        object[name] = name;
+    return object;
+}
 var storeByKey;
 for (const [first, change] of [[["a"], p => { p.y = "theirs"; }], [six.slice(0, 5), Object.preventExtensions]]) {
     atEachNode("a store whose key turns out to be constant", {
