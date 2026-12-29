@@ -4567,14 +4567,17 @@ JSC_DEFINE_HOST_FUNCTION(functionFlattenDictionaryObject, (JSGlobalObject* globa
 }
 
 // Code that the DFG and the FTL compile for this thread from now on counts down words[0] in front of each node. When that gets to zero,
-// it sets words[1] to 1, and waits a moment for another thread to change that. The caller keeps the array alive.
-// Usage: $vm.meetBetweenNodes(words = new Int32Array(new SharedArrayBuffer(8)))
+// it sets words[1] to 1, and waits up to words[2] milliseconds (20 if that is zero) for another thread to change that. The caller keeps the array alive.
+// Usage: $vm.meetBetweenNodes(words = new Int32Array(new SharedArrayBuffer(12)))
 JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenNodes, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
     auto* words = dynamicDowncast<JSArrayBufferView>(callFrame->argument(0));
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    if (words && words->byteLength() < 3 * sizeof(int32_t))
+        return throwVMTypeError(globalObject, scope, "A meeting needs three words"_s);
     if (auto* member = globalObject->vm().groupMember())
-        member->wordsOfMeeting = words && words->byteLength() >= 2 * sizeof(int32_t) ? static_cast<std::atomic<int32_t>*>(words->vector()) : nullptr;
+        member->wordsOfMeeting = words ? static_cast<std::atomic<int32_t>*>(words->vector()) : nullptr;
     return JSValue::encode(jsUndefined());
 }
 
@@ -4637,7 +4640,7 @@ static void didStep(int, siginfo_t* info, void* context)
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 // Like meetBetweenNodes(), but words[0] counts the instructions of JIT code that run from here on, or those of any code.
-// The other thread stores any other number in words[1] when it begins, and zero when it is done.
+// The other thread stores any other number in words[1] when it begins, and zero when it is done. The wait does not depend on words[2].
 // Stepping ends at the meeting, at a system call, or at a call without words. Only for the main thread.
 // With goesOn it passes the usual system calls, and also the meeting if the other thread has set words[0] again.
 // Usage: $vm.meetBetweenInstructions(words, countsAllCode, goesOn)

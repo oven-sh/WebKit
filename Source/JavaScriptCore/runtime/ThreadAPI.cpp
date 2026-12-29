@@ -1120,6 +1120,15 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
             spinLoopPause(1);
         }
     }
+    if (operation == PropertyAtomic::CompareExchange && !isInlineOffset(offset)) {
+        SharedCellLocker locker { object };
+        if (object->structureID() != structureID)
+            return { };
+        const JSValue current = JSValue::decode(std::bit_cast<std::atomic<EncodedJSValue>*>(object->locationForOffset(offset))->load());
+        const JSValue next = current ? valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3)) : current;
+        if (!next || next == current)
+            return next;
+    }
     const bool locks = stores || !isInlineOffset(offset);
     CellLocker locker { stores ? object : nullptr };
     SharedCellLocker sharedLocker { locks && !stores ? object : nullptr };

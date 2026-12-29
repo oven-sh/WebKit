@@ -849,6 +849,9 @@ void AssemblyHelpers::emitLoadStructure(RegisterID source, RegisterID dest)
 auto AssemblyHelpers::emitLoadStructureOrBranchIfLocked(RegisterID cell, RegisterID dest, RegisterID scratch) -> Jump
 {
     static_assert(!JSCell::structureIDOffset() && ThreadLocks::offsetOfWordInCell == sizeof(StructureID));
+    // Behind the load that may have given the new value.
+    if constexpr (hasWeakMemoryOrder)
+        loadFence();
     load64(Address(cell), dest);
     urshift64(dest, TrustedImm32(32), scratch);
     Jump isLocked = branchTest32(NonZero, scratch, TrustedImm32(ThreadLocks::heldBit));
