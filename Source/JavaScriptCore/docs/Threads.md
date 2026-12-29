@@ -357,6 +357,8 @@ one of those may wait for as long as that object is being written. It takes no l
 primitive values. It tests the lock, the structure and the order word before and after, with the loads kept in order, and takes back what it has written if one has changed. The general path reads a field in the same way.
 The fast path does lock an object that another thread owns if a slot is filled that those keys do not list.
 
+A read of all properties takes the lock exclusively while a static table has some left to create (`AllPropertiesLocker`). It is not one step if the host creates one in another way, or by running JavaScript.
+
 A proxy has no state to lock but its handler, which is read once since it can be revoked. Code that takes several steps on one locks the object
 behind it (`targetToLock()`). Otherwise a store, which asks for the property and then defines only its value, would bring back a
 deleted property as read-only and permanent. A `defineProperty` or `getOwnPropertyDescriptor` trap lets other threads in between those steps.
