@@ -20,6 +20,7 @@
 #include "AOTIRParser.h"
 #include "AOTIRProgram.h"
 #include "AOTImageFormat.h"
+#include "AOTLoadedProgramTestSupport.h"
 #include "AOTOptionWords.h"
 #include "AOTProgramFile.h"
 #include "AOTShellProcess.h"
@@ -369,6 +370,14 @@ static void testShellWithoutStubs()
     AOT_TEST_CHECK(runInShell(*compileOpenProgram(), firstUses) == "returned 42\na callback was opened\n"_s);
 }
 
+static void testImageThatComesLaterGivesStubs()
+{
+    AOT_TEST_CHECK(!FFI::Stubs::current() && FFI::codeSource() != FFI::CodeSource::Stubs);
+    runWithLoadedProgram("ffi-stubs/image-that-comes-later-gives-stubs"_s, evaluatesText, [](LoadedProgram&) {
+        AOT_TEST_CHECK(FFI::Stubs::current() && FFI::codeSource() == FFI::CodeSource::Stubs);
+    }, { noCodeFromDiskWord });
+}
+
 std::span<const NativeTest> ffiStubTests()
 {
     static constexpr NativeTest tests[] = {
@@ -381,6 +390,7 @@ std::span<const NativeTest> ffiStubTests()
         { "ffi-stubs/directory-is-not-executable"_s, testDirectoryIsNotExecutable },
         { "ffi-stubs/shell-calls-and-callbacks"_s, testShellCallsAndCallbacks },
         { "ffi-stubs/shell-without-stubs"_s, testShellWithoutStubs },
+        { "ffi-stubs/image-that-comes-later-gives-stubs"_s, testImageThatComesLaterGivesStubs },
     };
     return tests;
 }
