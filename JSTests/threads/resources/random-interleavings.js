@@ -731,7 +731,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         for (let pass = 0, lateInARow = 0; pass < (isUsedUp ? 1 : steps.length) * passes; ++pass) {
             for (let gap = 1 + below(isUsedUp ? 8 : 1); gap < 400;) {
                 const isFresh = !code || isUsedUp, distances = steps.map((_, i) => !i ? gap : percent(isUsedUp ? 15 : pass && 50) ? 1 + below(percent(70) ? 4 : 16) : 0);
-                const meeting = trial((func, operands, makeSteps) => callWithMeetings(func, operands, gap, makeSteps), distances);
+                const meeting = trial((func, operands, makeSteps) => callWithMeetings(func, operands, gap, makeSteps, lateInARow), distances);
                 if (!meeting)
                     return verdict;
                 lateInARow = meeting.wasLate ? lateInARow + 1 : 0;
@@ -739,7 +739,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
                     code = undefined;
                 else if (!meeting.didMeet)
                     break;
-                else if (lateInARow > 100)
+                else if (lateInARow > 15)
                     return ["cold", `and the other thread is never in time at gap ${gap}`];
                 else if (!meeting.wasLate)
                     gap += 1 + below(isUsedUp ? 2 + (gap >> 3) : 1 + (gap >> 5));

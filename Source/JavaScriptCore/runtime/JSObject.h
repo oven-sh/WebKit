@@ -752,6 +752,10 @@ public:
     JS_EXPORT_PRIVATE void moveFrozenElementsToSparseMap(VM&);
     JS_EXPORT_PRIVATE void ensureOwnStructureOfFrozenArray(VM&);
     JS_EXPORT_PRIVATE bool tryFreezeArrayInPlace(VM&);
+    // With threads, the first in a realm stops the others, and so lets go of the lock.
+    void notifyPresenceOfIndexedAccessors(VM&);
+    // In its own storage.
+    bool hasElement();
 
     static constexpr size_t offsetOfInlineStorage();
 
@@ -923,8 +927,6 @@ protected:
     NODELETE void deallocateSparseIndexMap();
     bool defineOwnIndexedProperty(JSGlobalObject*, unsigned, const PropertyDescriptor&, bool throwException);
     SparseArrayValueMap* allocateSparseIndexMap(VM&);
-        
-    void notifyPresenceOfIndexedAccessors(VM&);
         
     bool attemptToInterceptPutByIndexOnHole(JSGlobalObject*, unsigned index, JSValue, bool shouldThrow, bool& putResult);
         

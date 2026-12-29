@@ -6,7 +6,6 @@
 #include "config.h"
 #include "ThreadPlatform.h"
 
-#include "CPU.h"
 #include <algorithm>
 #include <cerrno>
 #include <wtf/InlineASM.h>
@@ -16,6 +15,7 @@
 #include <wtf/Vector.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringToIntegerConversion.h>
+#include <wtf/threads/BinarySemaphore.h>
 
 #if OS(WINDOWS)
 #include <windows.h>
@@ -719,14 +719,29 @@ static kern_return_t interrupt(thread_t thread)
 // Two threads must not wait for each other to stop.
 static constinit Lock s_lockOfInterrupts;
 
+// A sandbox can refuse for good, and fenceAllThreads() tries until it succeeds.
 bool mayFenceAllThreads()
 {
-    return true;
+    static const bool result = [] {
+        // The calling thread may be the only one, and is not asked.
+        BinarySemaphore mayEnd;
+        Ref<Thread> thread = Thread::create("Fence probe"_s, [&] { mayEnd.wait(); });
+        bool hasFenced = false;
+        for (unsigned attemptsLeft = 10; !hasFenced && attemptsLeft; --attemptsLeft) {
+            hasFenced = tryFenceAllThreads();
+            if (!hasFenced)
+                Thread::yield();
+        }
+        mayEnd.signal();
+        thread->waitForCompletion();
+        return hasFenced;
+    }();
+    return result;
 }
 
 bool tryPrepareToFenceAllThreads()
 {
-    return true;
+    return mayFenceAllThreads();
 }
 
 bool tryFenceThread(Thread& thread)
@@ -766,17 +781,6 @@ void fenceAllThreads()
         Thread::yield();
 }
 
-// On ARM64 the return from the kernel does that, which Thread::barrierInstructionCache() relies on too. SYSRET and Rosetta promise nothing.
-bool tryPrepareToFenceInstructions()
-{
-    return isARM64();
-}
-
-void fenceInstructionsOfAllThreads()
-{
-    fenceAllThreads();
-}
-
 #else // OS(DARWIN)
 
 #if OS(WINDOWS)
@@ -797,17 +801,6 @@ bool tryFenceAllThreads()
     FlushProcessWriteBuffers();
     std::atomic_thread_fence(std::memory_order_seq_cst);
     return true;
-}
-
-// It is not documented whether FlushProcessWriteBuffers() does that.
-bool tryPrepareToFenceInstructions()
-{
-    return false;
-}
-
-void fenceInstructionsOfAllThreads()
-{
-    RELEASE_ASSERT_NOT_REACHED();
 }
 
 #else
@@ -846,25 +839,6 @@ bool tryPrepareToFenceAllThreads()
 bool tryFenceAllThreads()
 {
     return !callMembarrier(privateExpeditedMembarrier) || (tryPrepareToFenceAllThreads() && !callMembarrier(privateExpeditedMembarrier));
-}
-
-static constexpr int privateExpeditedSyncCoreMembarrier = 1 << 5;
-
-bool tryPrepareToFenceInstructions()
-{
-    constexpr int query = 0;
-    constexpr int registerPrivateExpeditedSyncCore = 1 << 6;
-    long commands = callMembarrier(query);
-    return commands > 0 && (commands & privateExpeditedSyncCoreMembarrier) && !callMembarrier(registerPrivateExpeditedSyncCore);
-}
-
-// Also does what fenceAllThreads() does.
-void fenceInstructionsOfAllThreads()
-{
-    while (callMembarrier(privateExpeditedSyncCoreMembarrier) && (!tryPrepareToFenceInstructions() || callMembarrier(privateExpeditedSyncCoreMembarrier))) {
-        RELEASE_ASSERT(errno == ENOMEM || errno == EAGAIN);
-        Thread::yield();
-    }
 }
 
 #endif
