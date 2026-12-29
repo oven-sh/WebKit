@@ -6,9 +6,10 @@ let optimized = 0;
 const rounds = 200;
 for (let round = 0; round < rounds; round++) {
     const { target, read } = loadString(`
-        const target${round} = { u${round}: 0, x: 1 };
+        const make${round} = () => ({ u${round}: 0, x: 1 });
+        const target${round} = make${round}();
         // Another object gets a property first, so nobody watches the structure.
-        ({ u${round}: 0, x: 1 }).other${round} = 1;
+        make${round}().other${round} = 1;
         ({
             target: target${round},
             read(object) {
@@ -39,3 +40,28 @@ for (let round = 0; round < rounds; round++) {
     optimized += reader.join();
 }
 assert(optimized > rounds / 2, `only ${optimized} of ${rounds} ran optimized code`);
+
+// What it adds is there as soon as a value that it replaces afterwards.
+{
+    const read = loadString("(function (state) { const done = state.done, result = state.result; return done && result === undefined; })");
+    noInline(read);
+    const shared = { state: { done: false }, isOver: 0 };
+    const readers = Array.from({ length: 3 }, () => new Thread(() => {
+        let wrong = 0;
+        while (!Atomics.load(shared, "isOver")) {
+            const { state } = shared;
+            for (let i = 0; i < 20; i++)
+                wrong += read(state);
+        }
+        return wrong;
+    }));
+    const source = { result: 42, done: true };
+    for (let i = 0; i < 1e5; i++) {
+        const state = shared.state = { done: false };
+        for (let spins = i & 15; spins--;)
+            Atomics.load(shared, "isOver");
+        Object.assign(state, source);
+    }
+    Atomics.store(shared, "isOver", 1);
+    shouldBe(readers.map(reader => reader.join()).join(), "0,0,0");
+}

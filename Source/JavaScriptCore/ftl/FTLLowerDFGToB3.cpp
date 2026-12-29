@@ -9377,9 +9377,29 @@ IGNORE_CLANG_WARNINGS_END
         });
     }
 
-    void compileCheckButterfly()
+    COMPILE_FOR_SIZE void compileCheckButterfly()
     {
-        LValue current = m_out.loadPtr(lowCell(m_node->child1()), m_heaps.JSObject_butterfly);
+        LValue object = lowCell(m_node->child1());
+        if (m_node->waitsForChange()) {
+            PatchpointValue* patchpoint = m_out.patchpoint(Void);
+            patchpoint->appendSomeRegister(object);
+            patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+            patchpoint->effects = Effects::none();
+            patchpoint->effects.controlDependent = true;
+            m_heaps.decoratePatchpointWrite(&m_heaps.JSObject_butterfly, patchpoint);
+            patchpoint->setGenerator([state = &m_ftlState](CCallHelpers& jit, const StackmapGenerationParams& params) COMPILE_FOR_SIZE {
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+                auto isHeld = ElementAssembler::branchIfHeld(jit, params[0].gpr());
+                auto done = jit.label();
+                params.addLatePath([=](CCallHelpers& jit) COMPILE_FOR_SIZE {
+                    AllowMacroScratchRegisterUsage allowScratch(jit);
+                    isHeld.link(&jit);
+                    callOperation(state->vm(), params.unavailableRegisters(), jit, nullptr, operationWaitForChangeOfElements, InvalidGPRReg, params[0].gpr());
+                    jit.jump().linkTo(done, &jit);
+                });
+            });
+        }
+        LValue current = m_out.loadPtr(object, m_heaps.JSObject_butterfly);
         speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
     }
 
@@ -17417,6 +17437,7 @@ IGNORE_CLANG_WARNINGS_END
         NodeOrigin origin = m_origin;
         patchpoint->appendColdAnys(buildExitArguments(descriptor, origin.forExit, noValue()));
         const bool testsFlag = m_graph.usesThreads();
+        const bool isInWrite = m_isInWrite;
         if (testsFlag)
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
@@ -17433,6 +17454,8 @@ IGNORE_CLANG_WARNINGS_END
                     auto shouldExit = jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::AbsoluteAddress(state->jitCode->common.addressOfShouldExit()));
                     params.addLatePath([=](CCallHelpers& jit) {
                         shouldExit.link(&jit);
+                        if (isInWrite)
+                            ThreadsAccess::endWriteOnRarePath(jit);
                         descriptor->emitOSRExit(*state, UncountableInvalidation, origin, jit, params, nodeIndex, 0);
                     });
                     return;
@@ -27653,7 +27676,11 @@ IGNORE_CLANG_WARNINGS_END
                 rarely(slowPath), usually(continuation));
 
             LBasicBlock lastNext = m_out.appendTo(slowPath, continuation);
-            ValueFromBlock slowResult = m_out.anchor(m_out.castToInt32(m_out.callWithoutSideEffects(Int64, operationToInt32SensibleSlow, doubleValue)));
+            LValue slowCall = m_out.callWithoutSideEffects(Int64, operationToInt32SensibleSlow, doubleValue);
+            // Not to be hoisted out of a loop: the operation is only for what the conversion above has failed for.
+            if (m_graph.usesThreads())
+                slowCall->as<B3::CCallValue>()->effects.controlDependent = true;
+            ValueFromBlock slowResult = m_out.anchor(m_out.castToInt32(slowCall));
             m_out.jump(continuation);
 
             m_out.appendTo(continuation, lastNext);

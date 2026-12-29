@@ -2443,9 +2443,17 @@ static ALWAYS_INLINE std::optional<uint32_t> findBigInt(Instance* instance, Comp
     return table ? table->find(instance->globalObject, key) : std::nullopt;
 }
 
+// With && the compiler would test both for every key.
+static ALWAYS_INLINE bool isBigIntWithoutThreads(JSValue key)
+{
+    if (key.isHeapBigInt()) [[unlikely]]
+        return !threadsEnabled();
+    return false;
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTMapGet, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey))
 {
-    if (JSValue key = JSValue::decode(lookupKey); key.isHeapBigInt() && !threadsEnabled()) {
+    if (JSValue key = JSValue::decode(lookupKey); isBigIntWithoutThreads(key)) {
         CompactTable* table = CompactTable::tableOf(asObject(map));
         std::optional<uint32_t> found = findBigInt(instance, table, key);
         return { JSValue::encode(found ? table->valueAt(*found) : jsUndefined()), nullptr };
@@ -2464,7 +2472,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTMapGet, EncodedJSValue, (Instance* instance
 
 JSC_DEFINE_JIT_OPERATION(operationAOTMapHas, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey))
 {
-    if (JSValue key = JSValue::decode(lookupKey); key.isHeapBigInt() && !threadsEnabled())
+    if (JSValue key = JSValue::decode(lookupKey); isBigIntWithoutThreads(key))
         return { JSValue::encode(jsBoolean(findBigInt(instance, CompactTable::tableOf(asObject(map)), key).has_value())), nullptr };
     JSValue value;
     if (auto lookup = tryFindSubstringQuickly(asObject(map), JSValue::decode(lookupKey), true, value); lookup != CompactTable::QuickLookup::Unknown)

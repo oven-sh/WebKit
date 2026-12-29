@@ -2160,6 +2160,16 @@ void Structure::startWatchingPropertyForReplacements(VM& vm, PropertyName proper
     startWatchingPropertyForReplacements(vm, get(vm, propertyName));
 }
 
+bool Structure::isWatchingReplacement(PropertyOffset offset)
+{
+    if (!isWatchingReplacement()) [[likely]]
+        return false;
+    SharedStateReadLocker threadLocker { m_lock.forThreads() };
+    StructureRareData* rareData = tryRareData();
+    WatchpointSet* set = rareData ? rareData->m_replacementWatchpointSets.get(offset) : nullptr;
+    return set && isWatchedOrBeingFired(set->state());
+}
+
 void Structure::didReplacePropertySlow(PropertyOffset offset)
 {
     firePropertyReplacementWatchpointSet(vm(), offset, "Property did get replaced");
@@ -2460,9 +2470,9 @@ void Structure::fireTransitionWatchpoints(VM& vm, JSObject* object, Structure* n
     m_transitionWatchpointSet.fireAll(vm, StructureFireDetail(this));
 }
 
-Structure* Structure::ofObjectInTransition(JSObject* object)
+Structure* Structure::ofObjectInTransitionWithThreads(JSCell* object)
 {
-    if (threadsEnabled() && object == s_objectInTransition) [[unlikely]]
+    if (object == s_objectInTransition) [[unlikely]]
         return s_nextStructure;
     return object->structure();
 }

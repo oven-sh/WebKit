@@ -497,7 +497,6 @@ static bool isBrief(Graph& graph, Node* node)
     case GetGlobalVar:
     case GetGlobalLexicalVariable:
     case GetArrayLength:
-    case CheckButterfly:
         return true;
     case GetByVal:
         return node->arrayMode().usesButterfly();
@@ -909,6 +908,7 @@ private:
         switch (node->op()) {
         // Their operations release the holds.
         case GetValidatedButterfly:
+        case CheckButterfly:
         case AccessSharedElements:
         case PutByOffset:
         case PutStructure:
@@ -1044,7 +1044,6 @@ private:
 
             bool hasPoint = std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()); });
             Node* lastPoint = nullptr;
-            bool isInStore = false;
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
@@ -1052,14 +1051,10 @@ private:
                 bool isAccess = isSharedAccess(node);
                 m_newObjects.execute(m_graph, node);
                 hasPoint = node->op() == InvalidationPoint || (hasPoint && !isAccess);
-                if (isPlace || clobbersExitState(m_graph, node)) {
+                if (isPlace || clobbersExitState(m_graph, node))
                     lastPoint = nullptr;
-                    isInStore = false;
-                }
-                // The test of a store's structure belongs to its write, which has no point in it.
-                isInStore |= node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls();
 
-                if (!hasPoint && (isPlace || (isAccess && !isInStore && isTest(node))) && watchpoints.hasFoldAt(node->origin.semantic)) {
+                if (!hasPoint && (isPlace || (isAccess && isTest(node))) && watchpoints.hasFoldAt(node->origin.semantic)) {
                     if (lastPoint && lastPoint->origin == node->origin)
                         lastPoint->removeWithoutChecks();
                     lastPoint = m_insertionSet.insertNode(index + 1, SpecNone, InvalidationPoint, node->origin);
@@ -1106,10 +1101,23 @@ private:
         m_node->convertRetestToCheckStructure();
     }
 
+    void handleCheckOfButterfly()
+    {
+        Node* object = m_node->child1().node();
+        if (object == m_objectOfWrite)
+            m_indexBehindLastWrite = m_index + 1;
+        else if (!m_newObjects.contains(object)) {
+            endWrite();
+            m_node->setWaitsForChange();
+        }
+    }
+
     void handleNode()
     {
         if (overwritesElement(m_graph, m_node))
             return handleStoreOfElement();
+        if (m_node->op() == CheckButterfly)
+            return handleCheckOfButterfly();
         if (m_writeIsShared && !isBrief(m_graph, m_node))
             endWrite();
         if (m_node->op() == GetByVal && m_newObjects.contains(m_graph.child(m_node, 0).node()))
@@ -1260,6 +1268,7 @@ private:
 
     void ensureWrite(Node* base, RegisteredStructureSet* structures)
     {
+        bool hasPoint = false;
         if (!m_objectOfWrite) {
             // The store's own test can be the one in the write.
             unsigned index = m_index;
@@ -1271,7 +1280,9 @@ private:
                     m_structuresInWrite = &node->structureSet();
                     break;
                 }
-                if (node->op() != GetButterfly && node->op() != ValueRep && node->op() != Check)
+                if (node->op() == InvalidationPoint)
+                    hasPoint = true;
+                else if (node->op() != GetButterfly && node->op() != ValueRep && node->op() != Check)
                     break;
             }
             NodeOrigin origin = m_block->at(index)->origin;
@@ -1285,6 +1296,13 @@ private:
                 return fail();
             m_insertionSet.insertNode(m_index, SpecNone, CheckStructure, m_node->origin, OpInfo(structures), Edge(base, KnownCellUse))->mergeFlags(NodeIsExitOfThreads);
             m_structuresInWrite = structures;
+            hasPoint = false;
+        }
+        // The structure says which prototypes have been taken to have no setter, and only in the write is it sure to stay.
+        if (!hasPoint && m_graph.watchpoints().hasFoldAt(m_node->origin.semantic)) {
+            if (!m_node->origin.exitOK)
+                return fail();
+            m_insertionSet.insertNode(m_index, SpecNone, InvalidationPoint, m_node->origin)->mergeFlags(NodeIsExitOfThreads);
         }
         m_indexBehindLastWrite = m_index + 1;
     }
@@ -1294,9 +1312,9 @@ private:
         m_writeIsShared = false;
         if (!std::exchange(m_objectOfWrite, nullptr))
             return;
-        // It is a store, or what is left of a retest.
+        // It is a store, a test of the butterfly, or what is left of a retest.
         Node* last = m_block->at(m_indexBehindLastWrite - 1);
-        m_insertionSet.insertNode(m_indexBehindLastWrite, SpecNone, EndWrite, last->op() == Check ? last->origin : last->origin.withInvalidExit());
+        m_insertionSet.insertNode(m_indexBehindLastWrite, SpecNone, EndWrite, last->op() == Check || last->op() == CheckButterfly ? last->origin : last->origin.withInvalidExit());
     }
 
     InsertionSet m_insertionSet;

@@ -914,7 +914,13 @@ public:
     // Whoever finds a transition without calling that must not apply it before this is true.
     ALWAYS_INLINE bool haveTransitionWatchpointsFired() const { return !threadsEnabled() || m_transitionWatchpointSet.state() == IsInvalidated; }
     // The structure that an adaptive watchpoint goes by: while those of a structure fire, the one that the object is about to get.
-    JS_EXPORT_PRIVATE static Structure* ofObjectInTransition(JSObject*);
+    static ALWAYS_INLINE Structure* ofObjectInTransition(JSCell* object)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return ofObjectInTransitionWithThreads(object);
+        return object->structure();
+    }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL static Structure* ofObjectInTransitionWithThreads(JSCell*);
 
     void fireStructureTransitionWatchpoint(DeferredStructureTransitionWatchpointFire*) const;
 
@@ -937,6 +943,8 @@ public:
         didReplacePropertySlow(offset);
     }
     void didCachePropertyReplacement(VM&, PropertyOffset);
+    // With threads: whether didReplaceProperty() has a set to fire.
+    bool isWatchingReplacement(PropertyOffset);
     
     inline void startWatchingInternalPropertiesIfNecessary(VM& vm); // Defined in StructureInlines.h
     
