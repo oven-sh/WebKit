@@ -196,8 +196,10 @@ public:
     {
         validatePolls();
         validateOrderOfTests(m_graph, false);
-        if (m_graph.m_form == SSA)
+        if (m_graph.m_form == SSA) {
             findPublishedArrays();
+            findGuesses();
+        }
 
         Vector<std::optional<State>> atHead(m_graph.numBlocks());
         Vector<BasicBlock*> worklist;
@@ -280,6 +282,17 @@ private:
         })) { }
         if (!blocks.isEmpty())
             DFG_CRASH(m_graph, blocks[0]->terminal(), "A cycle has no poll"_s);
+    }
+
+    // Those have been hoisted. The program's own read is the reload.
+    void findGuesses()
+    {
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (Node* node : *block) {
+                if (node->op() == CheckReload && node->child2()->origin.semantic == node->origin.semantic && node->child2()->origin.forExit != node->origin.forExit)
+                    m_guesses.add(node->child2().node());
+            }
+        }
     }
 
     void findPublishedArrays()
@@ -486,7 +499,7 @@ private:
             case GetByOffset:
             case GetGetterSetterByOffset:
             case PutByOffset:
-                require(hasTest(node->child2().node()) || (node->child2()->hasConstant() && m_graph.watchpoints().hasFoldAt(node->origin.semantic)), node, "A structure is used behind another shared access"_s);
+                require(m_guesses.contains(node) || hasTest(node->child2().node()) || (node->child2()->hasConstant() && m_graph.watchpoints().hasFoldAt(node->origin.semantic)), node, "A structure is used behind another shared access"_s);
                 break;
             case GetByVal:
             case GetArrayLength:
@@ -510,6 +523,7 @@ private:
     State m_state;
     std::optional<PhiChildren> m_phiChildren;
     HashSet<Node*> m_published;
+    HashSet<Node*> m_guesses;
 };
 
 } // namespace SharedAccessValidation
