@@ -339,6 +339,7 @@ public:
     bool isFullWithThreads : 1 { false };
     bool isMegamorphicWithThreads : 1 { false };
     bool hasMegamorphicGetterWithThreads : 1 { false };
+    bool hasMegamorphicPolyProtoWithThreads : 1 { false };
     const PropertyInlineCacheType m_icType : 1;
 };
 

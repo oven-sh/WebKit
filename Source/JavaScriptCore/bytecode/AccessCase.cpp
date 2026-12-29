@@ -1163,7 +1163,7 @@ bool AccessCase::couldStillSucceed() const
 {
     if (threadsEnabled()) [[unlikely]] {
         return !m_polyProtoAccessChain || std::ranges::all_of(m_polyProtoAccessChain->knownPrototypes(), [](auto& prototype) {
-            return prototype.object->structureID() == prototype.structureID;
+            return !prototype.object || prototype.object->structureID() == prototype.structureID;
         });
     }
 

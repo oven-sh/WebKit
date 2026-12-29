@@ -73,6 +73,7 @@ private:
     using Link = PrototypeChainSnapshot::Link;
     using Links = std::span<const Link>;
     using Entry = MegamorphicCacheWithThreads::Entry;
+    using Kind = MegamorphicCacheWithThreads::Kind;
 
     // The code of a case compares the chain. The conditions say the same to the DFG.
     struct Prototypes {
@@ -107,6 +108,7 @@ private:
     std::optional<Prototypes> describeLookup(Structure* base, Links prototypes, UniquedStringImpl*, JSObject* holder, const void* customFunction = nullptr);
     void addCase(RefPtr<AccessCase>&&, RefPtr<PolyProtoAccessChain>&& = nullptr);
     void addEntry(bool isStore, Structure* base, Links prototypes, CacheableIdentifier, PropertyOffset, Entry&& = { });
+    void addEntriesOfLookup(Links, CacheableIdentifier, PropertyOffset, Kind);
 
     bool lookUp(JSValue base, CacheableIdentifier, PropertySlot&, bool learns);
     bool tryLearnSpecialProperty(JSCell*, CacheableIdentifier, const PropertySlot&);
@@ -154,7 +156,7 @@ ALWAYS_INLINE CacheableIdentifier AccessWithThreads::nameOf(JSValue key)
 }
 
 // A site never stops trying for good. Its cool-down makes that rare, and it is how the cases of changed prototypes get dropped.
-// Those of poly proto objects name no prototype, and stay until their structures die.
+// A case does not name the prototype of a poly proto object. If that changes, the case stays until its old structure dies.
 ALWAYS_INLINE bool AccessWithThreads::shouldLearn(JSValue base, CacheableIdentifier name)
 {
     // The code raises the countdown if it has found an entry that it cannot use.
@@ -278,11 +280,11 @@ static bool leadsThroughPolyProto(Structure* structure, std::span<const Prototyp
     });
 }
 
-static Vector<PolyProtoAccessChain::Prototype, PrototypeChainSnapshot::maxDepth + 1> prototypesToCompare(std::span<const PrototypeChainSnapshot::Link> links)
+static Vector<PolyProtoAccessChain::Prototype, PrototypeChainSnapshot::maxDepth + 1> prototypesToCompare(Structure* structure, std::span<const PrototypeChainSnapshot::Link> links)
 {
     Vector<PolyProtoAccessChain::Prototype, PrototypeChainSnapshot::maxDepth + 1> prototypes;
     for (auto& link : links)
-        prototypes.append({ link.object, link.structure->id() });
+        prototypes.append({ std::exchange(structure, link.structure)->hasPolyProto() ? nullptr : link.object, link.structure->id() });
     return prototypes;
 }
 
@@ -291,9 +293,8 @@ auto AccessWithThreads::describe(Structure* base, Links prototypes, NOESCAPE con
     if (prototypes.empty())
         return Prototypes { };
 
-    bool usesPolyProto = leadsThroughPolyProto(base, prototypes);
-    Prototypes result { { }, PolyProtoAccessChain::createWithThreads(prototypesToCompare(prototypes).span(), usesPolyProto) };
-    if (usesPolyProto)
+    Prototypes result { { }, PolyProtoAccessChain::createWithThreads(prototypesToCompare(base, prototypes).span()) };
+    if (result.chain->usesPolyProto())
         return result;
 
     Vector<ObjectPropertyCondition, 8> conditions;
@@ -374,10 +375,22 @@ void AccessWithThreads::addEntry(bool isStore, Structure* base, Links prototypes
         m_cache.repatchCount -= std::min<uint8_t>(m_cache.repatchCount, 2);
     entry.uid = m_keyOfOtherWidth ? m_keyOfOtherWidth : name.uid();
     entry.structureID = base->id();
-    entry.isDirect = isDirectPut();
     entry.encodedOffset = isValidOffset(offset) ? indexRelativeToBase(offset) : 0;
     auto& cache = MegamorphicCacheWithThreads::of(m_vm);
-    cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(prototypes).span());
+    cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(base, prototypes).span());
+}
+
+void AccessWithThreads::addEntriesOfLookup(Links links, CacheableIdentifier name, PropertyOffset offset, Kind kind)
+{
+    size_t first = 0;
+    for (size_t last = 0; last + 1 < links.size(); ++last) {
+        if (!links[last].structure->hasPolyProto())
+            continue;
+        m_cache.hasMegamorphicPolyProtoWithThreads = true;
+        addEntry(false, links[first].structure, links.subspan(first + 1, last - first), name, knownPolyProtoOffset, { .kind = Kind::PolyProto });
+        first = last + 1;
+    }
+    addEntry(false, links[first].structure, links.subspan(first + 1), name, offset, { .kind = kind });
 }
 
 NEVER_INLINE void AccessWithThreads::learnProxy(CacheableIdentifier name)
@@ -465,9 +478,12 @@ void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell*
     PropertyOffset offset = found && !isCustom ? slot.cachedOffset() : invalidOffset;
     bool isAccessor = found && slot.isAccessor();
     // A string uses the entries of its prototype, which has another length.
-    bool fitsEntry = !isCustom && !viaGlobalProxy && (base->isObject() || base->isString()) && name != Identifiers::lengthAtom() && !leadsThroughPolyProto(structure, prototypes);
+    bool fitsEntry = !isCustom && !viaGlobalProxy && (base->isObject() || base->isString()) && name != Identifiers::lengthAtom();
+    // A typed array ends the search for such a name, so nothing is known of its prototypes.
+    if (!found && leadsThroughPolyProto(structure, prototypes) && isCanonicalNumericIndexString(name.uid()))
+        fitsEntry = false;
     if (fitsEntry && tryUseEntries(isAccessor && !isQuery()))
-        return addEntry(false, chain[0].structure, links.subspan(1), name, offset, { .isAccessor = isAccessor });
+        return addEntriesOfLookup(links, name, offset, isAccessor ? Kind::Accessor : Kind::Plain);
     if (!mayAddCase())
         return;
     if (viaGlobalProxy && (depth || !found || isQuery()))
@@ -780,9 +796,13 @@ void AccessWithThreads::learnStore(const PrototypeChainSnapshot& chain, Structur
     bool usesPolyProto = leadsThroughPolyProto(structure, prototypes);
     if (mayBeIntercepted && usesPolyProto)
         return cannotCache();
-    if (isPlain && !mayBeIntercepted && !usesPolyProto && !needsOperation && tryUseEntries()) {
+    bool hasPolyProtoAbove = usesPolyProto && leadsThroughPolyProto(prototypes[0].structure, prototypes.subspan(1));
+    if (isPlain && !mayBeIntercepted && !hasPolyProtoAbove && !needsOperation && tryUseEntries()) {
         RELEASE_ASSERT(!newCapacity || newCapacity == std::max(structure->outOfLineCapacity() * outOfLineGrowthFactor, initialOutOfLineCapacity));
-        return addEntry(true, structure, prototypes, name, offset, { .newStructureID = newStructure->id(), .newCapacity = static_cast<uint8_t>(newCapacity) });
+        if (usesPolyProto)
+            addEntry(true, prototypes[0].structure, prototypes.subspan(1), name, invalidOffset, { .kind = Kind::PassesStore });
+        Kind kind = isDirectPut() ? Kind::Direct : usesPolyProto ? Kind::PolyProto : Kind::Plain;
+        return addEntry(true, structure, usesPolyProto ? Links() : prototypes, name, offset, { .newStructureID = newStructure->id(), .newCapacity = static_cast<uint8_t>(newCapacity), .kind = kind });
     }
     if (!mayAddCase())
         return;

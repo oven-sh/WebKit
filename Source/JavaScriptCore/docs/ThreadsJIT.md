@@ -360,13 +360,14 @@ A loaded value without a watchpoint (`addLoadedProperty()`) is tested in the sam
 Only the thread of a `CodeBlock` changes its caches, and **no case rests on a watchpoint.** A case names the structure of each prototype on its way, and its code compares them at each use.
 
 - `accessCaseWithThreads()` is the table of cases. `InlineCacheCompiler::CaseWithThreads` emits those that have a form for threads. All tiers use handlers. They get at objects through `ThreadsAccess` and `ElementAssembler`, and take no lock by themselves.
-- A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters, of custom values and of poly proto objects belong to a VM.
+- A handler's code depends only on `shapeOfHandlerWithThreads()`, and is [shared](#shared-code). Those of custom and intrinsic getters and of custom values belong to a VM.
 - A custom setter may rely on the lock of its receiver. So the slow operation calls that of a custom accessor, and its case only saves the lookup. Of the custom values only the `ErrorSettings` are cached, and need no lock.
 - A site has one slow operation for good, in `RepatchWithThreads.cpp`. That notes the structures of the chain before the access (`PrototypeChainSnapshot`), and makes a case only if they are the same afterwards.
   It drops the cases of changed prototypes when it adds one.
 - A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
 - `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too. `instanceof` needs neither.
   A megamorphic `GetById` looks at the table in line, and its cache fills it.
+  No two prototypes have one structure, so each copy of a poly proto class needs a case of its own. In the table, the entry of such an object leads on to that of its prototype.
   A site becomes megamorphic whatever its other cases are. What no entry can stand for gets a case behind the megamorphic handler.
   A key never takes an atom of the other width for its own, so it makes its site megamorphic, and has entries under its own characters.
 

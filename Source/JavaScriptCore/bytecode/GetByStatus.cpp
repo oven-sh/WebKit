@@ -261,7 +261,7 @@ GetByStatus GetByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(co
 {
     PropertyInlineCacheSummary summary = PropertyInlineCache::summary(locker, profiledBlock->vm(), propertyCache);
     if (!isInlineable(summary)) {
-        if (threadsEnabled() && propertyCache && propertyCache->canBeMegamorphic && !propertyCache->hasMegamorphicGetterWithThreads)
+        if (threadsEnabled() && propertyCache && propertyCache->canBeMegamorphic && !propertyCache->hasMegamorphicGetterWithThreads && !propertyCache->hasMegamorphicPolyProtoWithThreads)
             return GetByStatus(Megamorphic, /* wasSeenInJIT */ true);
         return GetByStatus(summary, propertyCache);
     }
