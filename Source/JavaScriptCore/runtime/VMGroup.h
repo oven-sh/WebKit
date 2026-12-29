@@ -336,6 +336,9 @@ public:
     size_t bytesAllocatedThisCycle() const { return m_bytesAllocated.load(std::memory_order_relaxed); }
     bool collectorWaitsForStragglers() const { return m_collectorWaitsForStragglers.load(); }
 
+    // Of the CodeBlocks that the latest full collection has found old, those that it has not dropped, and at how many it stops looking.
+    std::atomic<size_t> numberOfOldCopies { 0 };
+    size_t limitOfOldCopies { 0 };
     // A function keeps its bytecode, so that has the debugger's hooks from the moment a debugger could attach.
     std::atomic<bool> generatesCodeForDebugger { false };
     // How many threads have stored the last value of a property and not yet the structure that makes it read-only. See JSObject::replaceValueAndAttributesAtomically().
