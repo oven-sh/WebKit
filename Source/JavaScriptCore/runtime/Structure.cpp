@@ -1211,7 +1211,7 @@ Structure* Structure::attributeChangeTransition(VM& vm, Structure* structure, Pr
         return existingTransition;
     }
 
-    if (structure->shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange()) {
+    if (structure->shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange(/* isAttributeChange */ true)) {
         ASSERT(!isCopyOnWrite(structure->indexingMode()));
         Structure* transition = toUncacheableDictionaryTransition(vm, structure, deferred);
         ASSERT(structure != transition);

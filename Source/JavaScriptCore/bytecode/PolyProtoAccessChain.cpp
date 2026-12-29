@@ -97,13 +97,13 @@ RefPtr<PolyProtoAccessChain> PolyProtoAccessChain::tryCreate(JSGlobalObject* glo
     return adoptRef(*new PolyProtoAccessChain(WTF::move(chain)));
 }
 
-Ref<PolyProtoAccessChain> PolyProtoAccessChain::createWithThreads(std::span<const Prototype> prototypes, bool usesPolyProto)
+Ref<PolyProtoAccessChain> PolyProtoAccessChain::createWithThreads(std::span<const Prototype> prototypes)
 {
     Ref result = adoptRef(*new PolyProtoAccessChain(WTF::map(prototypes, [](auto& prototype) {
         return prototype.structureID;
     })));
-    if (!usesPolyProto)
-        result->m_knownPrototypes = FixedVector<Prototype>(prototypes.begin(), prototypes.end());
+    result->m_usesPolyProto = !std::ranges::all_of(prototypes, &Prototype::object);
+    result->m_knownPrototypes = FixedVector<Prototype>(prototypes.begin(), prototypes.end());
     return result;
 }
 

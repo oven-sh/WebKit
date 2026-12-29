@@ -10979,13 +10979,15 @@ IGNORE_CLANG_WARNINGS_END
         LValue rareData = m_out.sub(rareDataTags, m_out.constIntPtr(JSFunction::rareDataTag));
         LValue allocator = m_out.loadPtr(rareData, m_heaps.FunctionRareData_allocator);
         LValue structure = m_out.loadPtr(rareData, m_heaps.FunctionRareData_structure);
+        LValue prototype = nullptr;
         if (threadsEnabled()) {
             LBasicBlock hasStructure = m_out.newBlock();
-            LBasicBlock hasMonoProto = m_out.newBlock();
+            LBasicBlock hasPrototype = m_out.newBlock();
             m_out.branch(m_out.notNull(structure), usually(hasStructure), rarely(slowPath));
-            m_out.appendTo(hasStructure, hasMonoProto);
-            m_out.branch(m_out.notZero64(m_out.load64(structure, m_heaps.Structure_prototype)), usually(hasMonoProto), rarely(slowPath));
-            m_out.appendTo(hasMonoProto, polyProtoCase);
+            m_out.appendTo(hasStructure, hasPrototype);
+            prototype = m_out.loadPtr(rareData, m_heaps.FunctionRareData_prototype);
+            m_out.branch(m_out.notNull(prototype), usually(hasPrototype), rarely(slowPath));
+            m_out.appendTo(hasPrototype, polyProtoCase);
             allocator = loadAllocatorOfFinalObject(structure);
         }
         LValue butterfly = m_out.constIntPtr(0);
@@ -10994,7 +10996,8 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(m_out.isZero64(m_out.load64(structure, m_heaps.Structure_prototype)), rarely(polyProtoCase), usually(continuation));
 
         m_out.appendTo(polyProtoCase, slowPath);
-        LValue prototype = m_out.loadPtr(rareData, m_heaps.FunctionRareData_prototype);
+        if (!prototype)
+            prototype = m_out.loadPtr(rareData, m_heaps.FunctionRareData_prototype);
         m_out.store64(prototype, m_out.address(m_heaps.properties.atAnyNumber(), fastObject, offsetRelativeToBase(knownPolyProtoOffset)));
         ValueFromBlock polyProtoResult = m_out.anchor(fastObject);
         m_out.jump(continuation);
@@ -12516,7 +12519,7 @@ IGNORE_CLANG_WARNINGS_END
 
         switch (numberOfStrings) {
         case 1:
-            setJSValue(vmCall(pointerType(), operationMakeAtomString1, weakPointer(globalObject), strings[0]));
+            setJSValue(vmCall(pointerType(), OR_WITH_THREADS(operationMakeAtomString1), weakPointer(globalObject), strings[0]));
             break;
         case 2: {
             const ConcatKeyAtomStringCache* cache = nullptr;
@@ -12561,7 +12564,7 @@ IGNORE_CLANG_WARNINGS_END
                 m_out.appendTo(continuation, lastNext);
                 setJSValue(m_out.phi(pointerType(), fastResult0, fastResult1, genericResult));
             } else
-                setJSValue(vmCall(pointerType(), operationMakeAtomString2, weakPointer(globalObject), strings[0], strings[1]));
+                setJSValue(vmCall(pointerType(), OR_WITH_THREADS(operationMakeAtomString2), weakPointer(globalObject), strings[0], strings[1]));
             break;
         }
         case 3: {
@@ -12614,7 +12617,7 @@ IGNORE_CLANG_WARNINGS_END
                 m_out.appendTo(continuation, lastNext);
                 setJSValue(m_out.phi(pointerType(), fastResult0, fastResult1, genericResult));
             } else
-                setJSValue(vmCall(pointerType(), operationMakeAtomString3, weakPointer(globalObject), strings[0], strings[1], strings[2]));
+                setJSValue(vmCall(pointerType(), OR_WITH_THREADS(operationMakeAtomString3), weakPointer(globalObject), strings[0], strings[1], strings[2]));
             break;
         }
         default:
@@ -23205,14 +23208,32 @@ IGNORE_CLANG_WARNINGS_END
         return patchpoint;
     }
 
-    NEVER_INLINE LValue getByIdWithThreads(const HandlerCacheAccess& access)
+    // These two give the empty value if an inline cache has to take over.
+    LValue tryLoadArrayLengthWithThreads(LValue cell)
     {
-        if (!m_node->hasGetByIdData() || m_node->getByIdData().m_cacheType != CacheType::MegamorphicWithThreads)
-            return callHandlerCache(access);
+        PatchpointValue* patchpoint = m_out.patchpoint(Int64);
+        patchpoint->appendSomeRegister(cell);
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->numGPScratchRegisters = 1;
+        patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
+        patchpoint->setGenerator([](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            GPRReg result = params[0].gpr();
+            GPRReg base = params[1].gpr();
+            CCallHelpers::JumpList failed = jit.branchTest8(CCallHelpers::Zero, CCallHelpers::Address(base, JSCell::indexingTypeAndMiscOffset()), CCallHelpers::TrustedImm32(IsArray));
+            failed.append(ElementAssembler::loadLength(jit, base, result, params.gpScratch(0)));
+            jit.boxInt32(result, result, DoNotHaveTagRegisters);
+            params.addLatePath([=, done = jit.label()](CCallHelpers& jit) {
+                failed.link(&jit);
+                jit.moveTrustedValue(JSValue(), result);
+                jit.jump().linkTo(done, &jit);
+            });
+        });
+        return patchpoint;
+    }
 
-        LBasicBlock slowPath = m_out.newBlock();
-        LBasicBlock continuation = m_out.newBlock();
-
+    LValue tryLoadMegamorphicWithThreads(const HandlerCacheAccess& access)
+    {
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->append(access.base, ValueRep::reg(MegamorphicLoad::baseGPR));
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
@@ -23226,6 +23247,19 @@ IGNORE_CLANG_WARNINGS_END
             AllowMacroScratchRegisterUsage allowScratch(jit);
             MegamorphicLoad::emitCall(jit, uid);
         });
+        return patchpoint;
+    }
+
+    NEVER_INLINE LValue getByIdWithThreads(const HandlerCacheAccess& access)
+    {
+        bool isLength = access.identifier == Identifiers::lengthAtom();
+        if (!isLength && (!m_node->hasGetByIdData() || m_node->getByIdData().m_cacheType != CacheType::MegamorphicWithThreads))
+            return callHandlerCache(access);
+
+        LBasicBlock slowPath = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        LValue patchpoint = isLength ? tryLoadArrayLengthWithThreads(access.base) : tryLoadMegamorphicWithThreads(access);
         ValueFromBlock fastResult = m_out.anchor(patchpoint);
         m_out.branch(m_out.isZero64(patchpoint), rarely(slowPath), usually(continuation));
 

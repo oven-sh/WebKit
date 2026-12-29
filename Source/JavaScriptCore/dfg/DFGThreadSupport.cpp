@@ -511,7 +511,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(NewSymbol, Safe)
     ENTRY(NewStringObject, Safe)
     ENTRY(MakeRope, HasForm)
-    ENTRY(MakeAtomString, Refused) // Not made.
+    ENTRY(MakeAtomString, Generic)
     ENTRY(StringValueOf, Safe)
     ENTRY(StringSlice, Safe)
     ENTRY(StringSubstring, Safe)

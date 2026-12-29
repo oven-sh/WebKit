@@ -1515,6 +1515,7 @@ void JIT::emit_op_create_this(const JSInstruction* currentInstruction)
     RegisterID structureReg = regT2;
     RegisterID cachedFunctionReg = regT4;
     RegisterID scratchReg = regT3;
+    RegisterID prototypeReg = threadsEnabled() ? regT5 : scratchReg;
 
     emitGetVirtualRegister(callee, calleeReg);
     addSlowCase(branchIfNotFunction(calleeReg));
@@ -1523,8 +1524,10 @@ void JIT::emit_op_create_this(const JSInstruction* currentInstruction)
     loadPtr(Address(rareDataReg, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfAllocator() - JSFunction::rareDataTag), allocatorReg);
     loadPtr(Address(rareDataReg, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfStructure() - JSFunction::rareDataTag), structureReg);
     if (threadsEnabled()) {
+        // See waitForAllocationProfile().
+        loadPtr(Address(rareDataReg, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfPrototype() - JSFunction::rareDataTag), prototypeReg);
         addSlowCase(branchTestPtr(Zero, structureReg));
-        addSlowCase(branchTest64(Zero, Address(structureReg, Structure::prototypeOffset())));
+        addSlowCase(branchTestPtr(Zero, prototypeReg));
         emitLoadAllocatorOfFinalObject(vm(), structureReg, allocatorReg, scratchReg);
     }
 
@@ -1539,10 +1542,12 @@ void JIT::emit_op_create_this(const JSInstruction* currentInstruction)
     load8(Address(structureReg, Structure::inlineCapacityOffset()), scratchReg);
     emitInitializeInlineStorage(resultReg, scratchReg);
     Jump hasMonoProto = branchTest64(NonZero, Address(structureReg, Structure::prototypeOffset()));
-    emitGetVirtualRegister(callee, scratchReg);
-    loadPtr(Address(scratchReg, JSFunction::offsetOfExecutableOrRareData()), scratchReg);
-    loadPtr(Address(scratchReg, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfPrototype() - JSFunction::rareDataTag), scratchReg);
-    store64(scratchReg, Address(resultReg, offsetRelativeToBase(knownPolyProtoOffset)));
+    if (!threadsEnabled()) {
+        emitGetVirtualRegister(callee, scratchReg);
+        loadPtr(Address(scratchReg, JSFunction::offsetOfExecutableOrRareData()), scratchReg);
+        loadPtr(Address(scratchReg, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfPrototype() - JSFunction::rareDataTag), prototypeReg);
+    }
+    store64(prototypeReg, Address(resultReg, offsetRelativeToBase(knownPolyProtoOffset)));
     hasMonoProto.link(this);
     mutatorFence(*m_vm);
     addSlowCase(slowCases);
