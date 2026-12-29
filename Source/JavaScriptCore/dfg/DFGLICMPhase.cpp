@@ -52,6 +52,8 @@ class LICMPhase : public Phase {
         ClobberSet writes;
     // With threads. What two nodes observe counts as written.
     ClobberSet observed;
+    // Of those that have been looked at so far.
+    bool hasLoadThatStays { false };
         ClobberSet arrayifyWrites;
         HashSet<Node*> arrayifiedCells;
         BasicBlock* preHeader { nullptr };
@@ -242,6 +244,8 @@ public:
 
                     changed |= attemptHoist(block, nodeRef, loopStack[stackIndex]);
                 }
+                if (m_graph.usesThreads() && nodeRef->op() != GetArrayLength && (nodeRef->op() == GetByVal || !SharedHeap::heapsObservedBy(m_graph, nodeRef).isEmpty())) [[unlikely]]
+                    m_data[loop->index()].hasLoadThatStays = true;
             }
         }
 
@@ -486,6 +490,11 @@ private:
             return tryHoistChecks();
         }
         
+        if (data.hasLoadThatStays && !isControlEquivalent && !SharedHeap::heapsObservedBy(m_graph, node).isEmpty()) [[unlikely]] {
+            dataLogLnIf(verbose, "    Not hoisting ", node, " because it may be behind the test of a flag that another thread sets.");
+            return tryHoistChecks();
+        }
+
         if (addsBlindSpeculation && !canSpeculateBlindly) {
             dataLogLnIf(verbose,
                 "    Not hoisting ", node, " because it may exit and the pre-header (",

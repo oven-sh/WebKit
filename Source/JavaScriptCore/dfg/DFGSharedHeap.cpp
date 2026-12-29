@@ -370,27 +370,30 @@ public:
     }
 
 private:
-    static bool isAccess(Node* node)
+    // Its time can grow with the size of an operand.
+    bool mayTakeLong(Node* node)
     {
         switch (node->op()) {
-        case InvalidationPoint:
-        case GetButterfly:
-        case GetValidatedButterfly:
-        case AccessSharedElements:
-        case GetIndexedPropertyStorage:
-        case GetArrayLength:
-        case GetUndetachedTypeArrayLength:
-        case GetByVal:
-        case PutByVal:
-        case PutByValDirectResolved:
-        case PutByOffset:
-        case PutStructure:
-        case PutClosureVar:
-        case PutGlobalVariable:
-        case StringCharCodeAt:
+        case ArrayIncludes:
+        case ArrayIndexOf:
+        case ArrayShift:
+        case TypedArraySet:
             return true;
-        default:
+        case AccessSharedElements:
+        case AllocatePropertyStorage:
+        case CreateActivation:
+        case GetByVal:
+        case MakeRope:
+        case NewArray:
+        case NewFunction:
+        case NewObject:
+        case PutByVal:
+        case ResolveRope:
+        case StringCharAt:
+        case StringCharCodeAt:
             return false;
+        default:
+            return doesGC(m_graph, node);
         }
     }
 
@@ -410,7 +413,7 @@ private:
                 else if (clobbersHeap(m_graph, node))
                     return;
                 else
-                    turnMayBeLong |= !isBrief(m_graph, node) && !isAccess(node);
+                    turnMayBeLong |= mayTakeLong(node);
             }
         }
         if (!poll || !origin.exitOK)
@@ -425,41 +428,46 @@ private:
             else if (predecessor->index() > lastLatch->index())
                 lastLatch = predecessor;
         }
-        BasicBlock* start = m_insertionSet.insertBefore(header, timesEntered);
-        BasicBlock* latch = m_insertionSet.insert(lastLatch->index() + 1, header->executionCount);
-        BasicBlock* pause = m_insertionSet.insert(lastLatch->index() + 1, 0);
-        for (BasicBlock* predecessor : header->predecessors) {
-            for (unsigned index = predecessor->numSuccessors(); index--;) {
-                if (predecessor->successor(index) == header)
-                    predecessor->successor(index) = loops.belongsTo(predecessor, loop) ? latch : start;
-            }
-        }
-
-        // Threading the graph again would lose variables of unrolled loops.
-        for (BasicBlock* block : { start, latch, pause }) {
+        auto newBlock = [&](BlockIndex indexOfBlock, float executionCount) {
+            BasicBlock* block = m_insertionSet.insert(indexOfBlock, executionCount);
+            // Threading the graph again would lose variables of unrolled loops.
             for (unsigned index = header->variablesAtHead.size(); index--;) {
                 if (Node* node = header->variablesAtHead[index]) {
                     block->phis.append(m_graph.addNode(Phi, node->origin, OpInfo(node->variableAccessData())));
                     block->variablesAtHead[index] = block->variablesAtTail[index] = block->phis.last();
                 }
             }
-        }
+            return block;
+        };
 
+        BasicBlock* start = newBlock(header->index(), timesEntered);
         start->appendNode(m_graph, SpecNone, InvalidationPoint, origin);
         start->appendNode(m_graph, SpecNone, BeginStrip, origin);
         start->appendNode(m_graph, SpecNone, Jump, origin, OpInfo(header));
 
-        BranchData* targets = m_graph.m_branchData.add();
-        targets->taken = BranchTarget(header);
-        targets->taken.count = header->executionCount;
-        targets->notTaken = BranchTarget(pause);
-        targets->notTaken.count = 0;
-        Node* goesOn = latch->appendNode(m_graph, SpecBoolean, StripGoesOn, origin, OpInfo(turnMayBeLong));
-        latch->appendNode(m_graph, SpecNone, Branch, origin, OpInfo(targets), Edge(goesOn, KnownBooleanUse));
-
+        BasicBlock* pause = newBlock(lastLatch->index() + 1, 0);
         pause->appendNode(m_graph, SpecNone, CheckTraps, origin);
         pause->appendNode(m_graph, SpecNone, ExitOK, origin);
         pause->appendNode(m_graph, SpecNone, Jump, origin, OpInfo(start));
+
+        BasicBlock* latch = header;
+        for (unsigned endsAtTrap = 0; endsAtTrap <= turnMayBeLong; ++endsAtTrap) {
+            BranchData* targets = m_graph.m_branchData.add();
+            targets->taken = BranchTarget(latch);
+            targets->taken.count = header->executionCount;
+            targets->notTaken = BranchTarget(pause);
+            targets->notTaken.count = 0;
+            latch = newBlock(lastLatch->index() + 1, header->executionCount);
+            Node* goesOn = latch->appendNode(m_graph, SpecBoolean, StripGoesOn, origin, OpInfo(endsAtTrap));
+            latch->appendNode(m_graph, SpecNone, Branch, origin, OpInfo(targets), Edge(goesOn, KnownBooleanUse));
+        }
+
+        for (BasicBlock* predecessor : header->predecessors) {
+            for (unsigned index = predecessor->numSuccessors(); index--;) {
+                if (predecessor->successor(index) == header)
+                    predecessor->successor(index) = loops.belongsTo(predecessor, loop) ? latch : start;
+            }
+        }
     }
 
     BlockInsertionSet m_insertionSet;

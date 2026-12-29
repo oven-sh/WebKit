@@ -142,6 +142,23 @@ atEachNode("what a flag announces", {
     check: isOneOf("new"),
 });
 
+for (const List of [Array, Int8Array]) {
+    atEachNode("what a flag announces in a loop", {
+        make: () => [List.of(0, 0), { table: "old" }],
+        others: [() => [List.of(0, 1), { table: "new" }]],
+        use(isLoaded, holder) {
+            let table = "new";
+            for (let i = 0; i < isLoaded.length; ++i) {
+                if (isLoaded[i])
+                    table = holder.table;
+            }
+            return table;
+        },
+        change(isLoaded, holder) { holder.table = "new"; isLoaded[1] = 1; },
+        check: isOneOf("new"),
+    });
+}
+
 atEachNode("a named property of an array that is shifted", {
     make: () => [Object.assign(new Array(1500).fill(7), { first: "", x: "x" })],
     use(p) { return p.first + p.x; },

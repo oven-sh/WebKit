@@ -1621,6 +1621,10 @@ public:
     JS_EXPORT_PRIVATE void emitLoadAllocatorOfFinalObject(VM&, GPRReg structureGPR, GPRReg allocatorGPR, GPRReg scratchGPR);
     void emitAllocate(GPRReg resultGPR, const JITAllocator&, GPRReg allocatorGPR, GPRReg scratchGPR, JumpList& slowPath, SlowAllocationResult = SlowAllocationResult::ClearToNull);
     
+    // With threads, arrays and plain objects are born with their VM's tag.
+    static constexpr ptrdiff_t offsetOfTagAtBirth = VM::offsetOfOwnership() + OBJECT_OFFSETOF(AOT::OwnershipWords, bitsOfBirth) + JSCell::indexingTypeAndMiscOffset();
+    void emitTagNewObject(GPRReg object, GPRReg scratch);
+
     template<typename StructureType>
     void emitAllocateJSCell(GPRReg resultGPR, const JITAllocator& allocator, GPRReg allocatorGPR, StructureType structure, GPRReg scratchGPR, JumpList& slowPath, SlowAllocationResult slowAllocationResult = SlowAllocationResult::ClearToNull)
     {
@@ -1633,6 +1637,7 @@ public:
     {
         emitAllocateJSCell(resultGPR, allocator, allocatorGPR, structure, scratchGPR, slowPath, slowAllocationResult);
         storePtr(storage, Address(resultGPR, JSObject::butterflyOffset()));
+        emitTagNewObject(resultGPR, scratchGPR);
     }
     
     template<typename ClassType, typename StructureType, typename StorageType>
@@ -1641,7 +1646,10 @@ public:
         GPRReg scratchGPR2, JumpList& slowPath, size_t size, SlowAllocationResult slowAllocationResult = SlowAllocationResult::ClearToNull)
     {
         Allocator allocator = allocatorForConcurrently<ClassType>(vm, size, AllocatorForMode::AllocatorIfExists);
-        emitAllocateJSObject(resultGPR, JITAllocator::constant(allocator), scratchGPR1, structure, storage, scratchGPR2, slowPath, slowAllocationResult);
+        emitAllocateJSCell(resultGPR, JITAllocator::constant(allocator), scratchGPR1, structure, scratchGPR2, slowPath, slowAllocationResult);
+        storePtr(storage, Address(resultGPR, JSObject::butterflyOffset()));
+        if constexpr (std::is_same_v<ClassType, JSArray>)
+            emitTagNewObject(resultGPR, scratchGPR2);
     }
     
     template<typename ClassType, typename StructureType, typename StorageType>

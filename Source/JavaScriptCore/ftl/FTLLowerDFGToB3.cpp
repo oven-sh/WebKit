@@ -13218,16 +13218,13 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileStripGoesOn()
     {
-        LValue turns = m_out.sub(m_out.m_block->appendNew<VariableValue>(m_proc, B3::Get, m_out.origin(), m_turnsLeftInStrip), m_out.int32One);
-        setTurnsLeftInStrip(turns);
-        LValue limit = m_out.int32Zero;
         if (m_node->stripEndsAtTrap()) {
             ptrdiff_t offset = std::bit_cast<intptr_t>(vm().traps().trapBitsAddress()) - std::bit_cast<intptr_t>(&vm());
-            LValue traps = m_out.bitAnd(m_out.load32(m_out.address(m_heaps.root, m_vmValue, offset)), m_out.constInt32(VMTraps::AsyncEvents));
-            static_assert(static_cast<uint64_t>(VMTraps::AsyncEvents) * SharedHeap::turnsOfStrip <= INT32_MAX);
-            limit = m_out.mul(traps, m_out.constInt32(SharedHeap::turnsOfStrip));
+            return setBoolean(m_out.testIsZero32(m_out.load32(m_out.address(m_heaps.root, m_vmValue, offset)), m_out.constInt32(VMTraps::AsyncEvents)));
         }
-        setBoolean(m_out.greaterThan(turns, limit));
+        LValue turns = m_out.sub(m_out.m_block->appendNew<VariableValue>(m_proc, B3::Get, m_out.origin(), m_turnsLeftInStrip), m_out.int32One);
+        setTurnsLeftInStrip(turns);
+        setBoolean(m_out.notZero32(turns));
     }
 
     void describeRaces()
@@ -25729,9 +25726,18 @@ IGNORE_CLANG_WARNINGS_END
     void storeStructure(LValue object, Structure* structure)
     {
         m_out.store32(m_out.constInt32(structure->id().bits()), object, m_heaps.JSCell_structureID);
+        JSType type = structure->typeInfo().type();
         m_out.store32(
-            m_out.constInt32(structure->typeInfoBlob()),
+            withTagAtBirthIf(type == FinalObjectType || type == ArrayType, m_out.constInt32(structure->typeInfoBlob())),
             object, m_heaps.JSCell_usefulBytes);
+    }
+
+    // See AssemblyHelpers::emitTagNewObject().
+    LValue withTagAtBirthIf(bool condition, LValue blob)
+    {
+        if (!m_graph.usesThreads() || !condition)
+            return blob;
+        return m_out.bitXor(blob, m_out.load32(m_out.address(m_heaps.VM_heapState, m_vmValue, AssemblyHelpers::offsetOfTagAtBirth)));
     }
 
     LValue encodeStructureID(LValue structure)
@@ -25750,7 +25756,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.store32(id, object, m_heaps.JSCell_structureID);
 
         LValue blob = m_out.load32(structure, m_heaps.Structure_indexingModeIncludingHistory);
-        m_out.store32(blob, object, m_heaps.JSCell_usefulBytes);
+        m_out.store32(withTagAtBirthIf(m_node->op() == CreateThis || isArraySpeculation(m_node->prediction()), blob), object, m_heaps.JSCell_usefulBytes);
     }
 
     template <typename StructureType>
