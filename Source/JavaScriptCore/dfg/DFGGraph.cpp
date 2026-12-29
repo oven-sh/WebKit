@@ -711,6 +711,8 @@ void Graph::deleteNode(Node* node)
         }
     }
 
+    if (usesThreads()) [[unlikely]]
+        m_sharedHeap.replacedLoads.remove(node);
     m_nodes.remove(node);
 }
 
@@ -1987,6 +1989,11 @@ ControlEquivalenceAnalysis& Graph::ensureControlEquivalenceAnalysis()
 MethodOfGettingAValueProfile Graph::methodOfGettingAValueProfileFor(Node* currentNode, Node* operandNode)
 {
     // This represents IR like `CurrentNode(@operandNode)`. For example: `GetByVal(..., Int32:@GetLocal)`.
+
+    if (operandNode && usesThreads()) [[unlikely]] {
+        if (CodeOrigin origin = SharedHeap::originOfReplacedLoad(*this, currentNode, operandNode))
+            return MethodOfGettingAValueProfile::bytecodeValueProfile(origin);
+    }
 
     for (Node* node = operandNode; node;) {
         if (node->accessesStack(*this)) {

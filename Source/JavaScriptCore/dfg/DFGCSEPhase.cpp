@@ -674,6 +674,8 @@ private:
             if (value.isNode() && value.asNode() == m_node) {
                 match.ensureIsNode(m_insertionSet, m_block, 0)->owner = m_block;
                 ASSERT(match.isNode());
+                if (m_graph.usesThreads()) [[unlikely]]
+                    SharedHeap::didReplaceLoad(m_graph, m_node, match.asNode());
                 m_node->replaceWith(m_graph, match.asNode());
                 m_changed = true;
             }
@@ -1008,6 +1010,8 @@ public:
                     result.iterator->value.append(match.asNode());
             }
             ASSERT(match.asNode());
+            if (m_graph.usesThreads()) [[unlikely]]
+                SharedHeap::didReplaceLoad(m_graph, m_node, match.asNode());
             m_node->replaceWith(m_graph, match.asNode());
             m_changed = true;
         }
