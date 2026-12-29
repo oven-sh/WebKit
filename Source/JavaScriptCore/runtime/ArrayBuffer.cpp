@@ -32,6 +32,7 @@
 #include "JSCellInlines.h"
 #include "JSWebAssemblyInstance.h"
 #include "ResourceExhaustion.h"
+#include "ThreadScheduler.h"
 #include "VMGroup.h"
 #include "WaiterListManager.h"
 #include "WeakInlines.h"
@@ -597,10 +598,21 @@ void ArrayBuffer::whileNoThreadAccessesData(VM& vm, const ScopedLambda<void()>& 
     });
 }
 
+ArrayBuffer::Owners ArrayBuffer::shareBytes()
+{
+    // From now on they go with the last reference to the destructor. An embedder's is not put off, since a program can count on when it runs.
+    if (std::exchange(m_contents.m_usesPrimitiveGigacageDestructor, false) || m_contents.m_destructor == primitiveGigacageDestructor().ptr()) {
+        ArrayBufferContents bytes(data(), byteLength(), ArrayBufferContents::PrimitiveGigacageTag::Tag);
+        m_contents.m_destructor = createSharedTask<void(void*)>([bytes = WTF::move(bytes)](void*) { });
+    }
+    return { m_contents.m_destructor, m_contents.m_memoryHandle };
+}
+
 NEVER_INLINE void ArrayBuffer::shareBytesWithUsers(VM& vm)
 {
-    if (isDetached() || vm.heap.isShuttingDown() || !vm.group()->currentThreadHasStoppedOthers())
+    if (isDetached() || vm.heap.isShuttingDown())
         return;
+    vm.group()->scheduler().client().willDetachOrResize(vm, *this);
     auto refersToThis = [&](JSCell* cell) {
         if (auto* view = dynamicDowncast<JSArrayBufferView>(cell))
             return view->hasArrayBuffer() && view->possiblySharedBuffer() == this;
@@ -608,14 +620,8 @@ NEVER_INLINE void ArrayBuffer::shareBytesWithUsers(VM& vm)
     };
     vm.group()->forEachVMWithOthersStopped([&](VM& each) {
         for (BufferInUse* use : each.groupMember()->buffersInUse) {
-            if (!refersToThis(use->cell))
-                continue;
-            // From now on they go with the last reference to the destructor. An embedder's is not put off, since a program can count on when it runs.
-            if (std::exchange(m_contents.m_usesPrimitiveGigacageDestructor, false) || m_contents.m_destructor == primitiveGigacageDestructor().ptr()) {
-                ArrayBufferContents bytes(data(), byteLength(), ArrayBufferContents::PrimitiveGigacageTag::Tag);
-                m_contents.m_destructor = createSharedTask<void(void*)>([bytes = WTF::move(bytes)](void*) { });
-            }
-            use->owners = { m_contents.m_destructor, m_contents.m_memoryHandle };
+            if (refersToThis(use->cell))
+                use->owners = shareBytes();
         }
     });
 }
@@ -731,7 +737,7 @@ std::expected<int64_t, GrowFailReason> ArrayBuffer::resizeImpl(VM& vm, size_t ne
     RELEASE_ASSERT(!isWasmMemory());
 
     auto memoryHandle = m_contents.m_memoryHandle;
-    // That of the contents and this one. Any other is from a BufferInUse, which only keeps the pages.
+    // That of the contents and this one. Any other is from shareBytes(), and only keeps the pages.
     constexpr unsigned ownReferencesToHandle = 2;
     if (!memoryHandle || m_contents.m_shared) [[unlikely]]
         return makeUnexpected(GrowFailReason::GrowSharedUnavailable);

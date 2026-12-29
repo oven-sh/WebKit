@@ -43,12 +43,11 @@ namespace FFI {
 JSC_DECLARE_HOST_FUNCTION(ffiHostCall);
 
 // For an embedder that has converted the arguments itself. The native function gets no JSValue.
-JS_EXPORT_PRIVATE void callWithThreads(CallFrame*, const ScopedLambda<void()>& invoke);
+// didReturn runs with heap access, also if an exception is pending. The arguments are still pinned, and the bytes of the last callback's result are good until it polls.
+JS_EXPORT_PRIVATE void callWithThreads(CallFrame*, const ScopedLambda<void()>& invoke, const ScopedLambda<void()>* didReturn = nullptr);
 
-// Other threads can collect, detach and resize during a native call. What a callback has returned to it stays alive until the next one
-// returns. The bytes of a buffer stay mapped until the next one begins. See "Buffers" in docs/Threads.md.
-// The cell, which owns the code that this returns to, stays alive as long as the result even if it is closed. Outside a call only the code does.
-void runCallbackOfBlockedCall(JSFFICallback&, const ScopedLambda<JSValue()>& callback);
+// Other threads can collect, detach and resize during a native call. "Buffers" in docs/Threads.md says what this keeps, and for how long.
+void runCallbackOfBlockedCall(JSFFICallback&, const uint64_t* slots, const ScopedLambda<JSValue()>& callback);
 
 } // namespace FFI
 

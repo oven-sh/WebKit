@@ -461,7 +461,7 @@ JSC_DEFINE_JIT_OPERATION(ffiCallbackDispatch, EncodedJSValue, (JSFFICallback* ca
         if (VM* vm = VMGroup::currentVM(); vm ? !vm->group()->isRunning(*vm) : FFI::CallsOfThread::isOnHelper()) {
             OperationReturnType<EncodedJSValue> result;
             bool overflows = !vm && isStackOfFFIHelperFull();
-            FFI::runCallbackOfBlockedCall(*callback, [&] {
+            FFI::runCallbackOfBlockedCall(*callback, slots, [&] {
                 if (overflows)
                     throwStackOverflowOfFFIHelper(callback->globalObject());
                 result = ffiCallbackDispatch(callback, slots);

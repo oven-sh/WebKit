@@ -110,25 +110,49 @@ public:
     // The collector may be scanning this frame.
     void willRunCallback(JSFFICallback& cell) { m_latestCallback.store(&cell, std::memory_order_relaxed); }
 
-    void runCallback(const ScopedLambda<JSValue()>& callback)
+    void releaseResultUnlessPassed(std::span<const uint64_t> arguments)
+    {
+        auto pointsIntoResult = [&](uint64_t slot) {
+            return slot - std::bit_cast<uintptr_t>(m_addressOfResult) <= m_capacityOfResult;
+        };
+        if (!m_resultInUse.cell || std::ranges::any_of(arguments, pointsIntoResult))
+            return;
+        unlistResult();
+        m_resultInUse.owners = { };
+    }
+
+    // There must be no poll since the conversion of the result.
+    void didRunCallback(JSFFICallback* callback, JSValue result)
     {
         unlistResult();
-        // There is no poll between the conversion of the result, with which this ends, and listing it.
-        m_result = callback();
-        m_callbackOfResult = m_latestCallback.load(std::memory_order_relaxed);
+        // An embedder's code can run when these go, so that comes last.
+        auto ownersOfLastResult = std::exchange(m_resultInUse.owners, { });
+        m_callbackOfResult = callback;
+        m_result = result;
         m_addressOfResult = nullptr;
-        // Not earlier, since an argument of this callback can point into the last result.
-        m_resultInUse.owners = { };
-        if (Type type = m_callbackOfResult->signature().returnType(); type != Type::Pointer && type != Type::CString && type != Type::Function)
+        Type type = callback ? callback->signature().returnType() : Type::Void;
+        if (type != Type::Pointer && type != Type::CString && type != Type::Function)
             return;
-        if (auto* view = dynamicDowncast<JSArrayBufferView>(m_result))
+        auto* view = dynamicDowncast<JSArrayBufferView>(result);
+        auto* wrapper = dynamicDowncast<JSArrayBuffer>(result);
+        if (view && !view->hasArrayBuffer()) {
             m_addressOfResult = view->vector();
-        else if (auto* wrapper = dynamicDowncast<JSArrayBuffer>(m_result))
-            m_addressOfResult = wrapper->impl()->data();
+            m_capacityOfResult = view->byteLength();
+        } else if (view || wrapper) {
+            ArrayBuffer* buffer = view ? view->possiblySharedBuffer() : wrapper->impl();
+            m_addressOfResult = buffer->data();
+            m_capacityOfResult = buffer->maxByteLength().value_or(buffer->byteLength());
+        }
         if (!m_addressOfResult)
             return;
         m_resultInUse.cell = m_result.asCell();
         VMGroup::currentVM()->groupMember()->buffersInUse.append(&m_resultInUse);
+    }
+
+    void didRunCallbackOfOtherGroup(RefPtr<ExecutableMemoryHandle>&& thunk)
+    {
+        m_thunkOfOtherGroup = WTF::move(thunk);
+        didRunCallback(nullptr, { });
     }
 
 private:
@@ -147,14 +171,16 @@ private:
     JSValue m_result;
     // For bytes in the collected heap, which a detached view lets go of.
     void* m_addressOfResult { nullptr };
+    size_t m_capacityOfResult { 0 };
     BufferInUse m_resultInUse;
+    RefPtr<ExecutableMemoryHandle> m_thunkOfOtherGroup;
     WhileBlocked m_whileBlocked { WhileBlocked::ChangeAnything };
     bool m_usesHeap { false };
 };
 
 } // namespace
 
-void runCallbackOfBlockedCall(JSFFICallback& cell, const ScopedLambda<JSValue()>& callback)
+void runCallbackOfBlockedCall(JSFFICallback& cell, const uint64_t* slots, const ScopedLambda<JSValue()>& callback)
 {
     // Other Threads of the VM can make calls meanwhile, which need not return in order.
     CallWithThreads* call = std::exchange(CallWithThreads::s_blocked, nullptr);
@@ -166,10 +192,17 @@ void runCallbackOfBlockedCall(JSFFICallback& cell, const ScopedLambda<JSValue()>
     auto run = [&] {
         if (isPending && cell.endThreadsafeInvocation())
             cell.unroot();
+        VM& vm = *VMGroup::currentVM();
         if (call)
-            return call->runCallback(callback);
+            call->releaseResultUnlessPassed(unsafeMakeSpan(slots, cell.signature().argumentCount()));
+        if (call && &cell.vm() == &vm)
+            return call->didRunCallback(&cell, callback());
+        // No frame keeps the cell or its result alive. Those of another group can be gone as soon as the callback has returned.
+        RefPtr thunk = cell.memoryOfThunk();
         callback();
-        VMGroup::currentVM()->groupMember()->thunkOfLastCallbackOutsideFFICall = cell.memoryOfThunk();
+        if (call)
+            return call->didRunCallbackOfOtherGroup(WTF::move(thunk));
+        vm.groupMember()->thunkOfLastCallbackOutsideFFICall = WTF::move(thunk);
     };
     if (isOnHelper)
         CallsOfThread::callBackOnThread(run);
@@ -178,12 +211,14 @@ void runCallbackOfBlockedCall(JSFFICallback& cell, const ScopedLambda<JSValue()>
     CallWithThreads::s_blocked = call;
 }
 
-void callWithThreads(CallFrame* callFrame, const ScopedLambda<void()>& invoke)
+void callWithThreads(CallFrame* callFrame, const ScopedLambda<void()>& invoke, const ScopedLambda<void()>* didReturn)
 {
     CallWithThreads call;
     for (unsigned i = 0; i < callFrame->argumentCount(); ++i)
         call.willPass(Type::Pointer, callFrame->uncheckedArgument(i));
     call.run(Type::Void, invoke);
+    if (didReturn)
+        (*didReturn)();
 }
 
 template<typename Call>

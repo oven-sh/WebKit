@@ -365,6 +365,12 @@ uint32_t ffi_repeat_cb_then_wait(uint32_t* (*cb)(void), uint32_t* p, uint32_t co
     return result ? *result : 0;
 }
 
+uint32_t ffi_wait_between_cbs(uint32_t* (*first)(void), uint32_t* p, uint32_t (*second)(void*), void* argument)
+{
+    ffi_call_cb_then_wait(first, p);
+    return second(argument);
+}
+
 uint32_t ffi_call_cb_then_read_u32(uint32_t (*cb)(void), uint32_t* p)
 {
     cb();
@@ -800,6 +806,7 @@ std::span<const FFIFixtureEntry> ffiTestFixtures()
         FFI_FIXTURE(ffi_call_cb_then_read_u32),
         FFI_FIXTURE(ffi_call_cb_then_wait),
         FFI_FIXTURE(ffi_repeat_cb_then_wait),
+        FFI_FIXTURE(ffi_wait_between_cbs),
         FFI_FIXTURE(ffi_canary_call),
         FFI_FIXTURE(ffi_sum_i32_x10),
         FFI_FIXTURE(ffi_call_cb_from_thread),

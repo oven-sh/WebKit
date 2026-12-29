@@ -18,6 +18,7 @@
 
 namespace JSC {
 
+class ArrayBuffer;
 class Exception;
 class JSPromise;
 class StackFrame;
@@ -272,6 +273,8 @@ public:
         virtual void didJoinRejectedPromise(VM&, JSPromise*) { }
         // Whether the client drops the work of a ticket that the current thread has taken in this async context.
         virtual bool dropsWorkOf(JSGlobalObject*, JSValue /* asyncContext */) { return false; }
+        // On the thread that tries to, with any others stopped and all views among the buffer's incoming references. It can call shareBytes().
+        virtual void willDetachOrResize(VM&, ArrayBuffer&) { }
     };
 
     explicit ThreadScheduler(VMGroup&);

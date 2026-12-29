@@ -59,6 +59,7 @@
 #include "InterpreterInlines.h"
 #include "JITSizeStatistics.h"
 #include "JSArray.h"
+#include "JSArrayBuffer.h"
 #include "JSAsyncGenerator.h"
 #include "JSCInlines.h"
 #include "JSGenerator.h"
@@ -2315,6 +2316,8 @@ static JSC_DECLARE_HOST_FUNCTION(functionGetHiddenValue);
 static JSC_DECLARE_HOST_FUNCTION(functionSetHiddenValue);
 static JSC_DECLARE_HOST_FUNCTION(functionShadowChickenFunctionsOnStack);
 static JSC_DECLARE_HOST_FUNCTION(functionSetGlobalConstRedeclarationShouldNotThrow);
+static JSC_DECLARE_HOST_FUNCTION(functionCreateCountedBuffer);
+static JSC_DECLARE_HOST_FUNCTION(functionNumberOfCountedBuffers);
 static JSC_DECLARE_HOST_FUNCTION(functionFindTypeForExpression);
 static JSC_DECLARE_HOST_FUNCTION(functionReturnTypeFor);
 static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
@@ -4541,6 +4544,42 @@ JSC_DEFINE_HOST_FUNCTION(functionSetGlobalConstRedeclarationShouldNotThrow, (JSG
     VM& vm = globalObject->vm();
     vm.setGlobalConstRedeclarationShouldThrow(false);
     return JSValue::encode(jsUndefined());
+}
+
+static std::atomic<unsigned> s_numberOfCountedBuffers;
+
+// An embedder's buffer of 16 bytes, which are freed with the last reference to its destructor.
+// Usage: $vm.createCountedBuffer()
+JSC_DEFINE_HOST_FUNCTION(functionCreateCountedBuffer, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    struct Destructor final : SharedTask<void(void*)> {
+        Destructor()
+        {
+            DollarVMAssertScope assertScope;
+            ++s_numberOfCountedBuffers;
+        }
+
+        ~Destructor() final
+        {
+            DollarVMAssertScope assertScope;
+            --s_numberOfCountedBuffers;
+        }
+
+        void run(void*) final { }
+        const Ref<ArrayBuffer> bytes { ArrayBuffer::create(16, 1) };
+    };
+    Ref destructor = adoptRef(*new Destructor);
+    Ref buffer = ArrayBuffer::createFromBytesInPlace(destructor->bytes->span(), destructor.copyRef());
+    return JSValue::encode(JSArrayBuffer::create(globalObject->vm(), globalObject->arrayBufferStructure(ArrayBufferSharingMode::Default), WTF::move(buffer)));
+}
+
+// Those whose bytes have not been freed.
+// Usage: $vm.numberOfCountedBuffers()
+JSC_DEFINE_HOST_FUNCTION(functionNumberOfCountedBuffers, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(s_numberOfCountedBuffers.load()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionFindTypeForExpression, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -7081,6 +7120,8 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, allowIfNotFuzz, "shadowChickenFunctionsOnStack"_s, functionShadowChickenFunctionsOnStack, 0);
     addFunction(vm, allowIfNotFuzz, "setGlobalConstRedeclarationShouldNotThrow"_s, functionSetGlobalConstRedeclarationShouldNotThrow, 0);
+    addFunction(vm, allowIfNotFuzz, "createCountedBuffer"_s, functionCreateCountedBuffer, 0);
+    addFunction(vm, allowIfNotFuzz, "numberOfCountedBuffers"_s, functionNumberOfCountedBuffers, 0);
 
     addFunction(vm, allowIfNotFuzz, "findTypeForExpression"_s, functionFindTypeForExpression, 2);
     addFunction(vm, allowIfNotFuzz, "returnTypeFor"_s, functionReturnTypeFor, 1);
