@@ -39,7 +39,6 @@
 #include "ReflectObject.h"
 #include "RegExpObject.h"
 #include "ScopedArguments.h"
-#include "StableSlots.h"
 #include "Symbol.h"
 #include "VMGroup.h"
 
@@ -1499,8 +1498,7 @@ static NEVER_INLINE void prepareForIntegrityLevel(VM& vm, JSObject* object, JSOb
                 continue;
             }
         }
-        if (!PlainStores::ruleOut(vm, target))
-            return;
+        return;
     }
 }
 

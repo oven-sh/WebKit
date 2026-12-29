@@ -34,6 +34,7 @@
 #include "JSModuleEnvironment.h"
 #include "JSModuleRecord.h"
 #include "ModuleThreads.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "SyntheticModuleRecord.h"
@@ -399,9 +400,7 @@ bool JSModuleNamespaceObject::put(JSCell* cell, JSGlobalObject* globalObject, Pr
 
 #if USE(BUN_JSC_ADDITIONS)
     auto* thisObject = uncheckedDowncast<JSModuleNamespaceObject>(cell);
-    if (thisObject->m_isOverridingValue) {
-        return true;
-    } else if (propertyName == Identifiers::__esModuleAtom() && !thisObject->m_exports.contains(propertyName.uid())) [[unlikely]] {
+    if (propertyName == Identifiers::__esModuleAtom() && !thisObject->m_exports.contains(propertyName.uid())) [[unlikely]] {
         RELEASE_AND_RETURN(scope, Base::put(thisObject, globalObject, propertyName, value, slot));
     }
     if (JSObject* source = thisObject->liveExportsSource()) [[unlikely]] {
@@ -567,9 +566,7 @@ bool JSModuleNamespaceObject::defineOwnProperty(JSObject* cell, JSGlobalObject* 
     RETURN_IF_EXCEPTION(scope, false);
 
 #if USE(BUN_JSC_ADDITIONS)
-    if (thisObject->m_isOverridingValue) {
-        return true;
-    } else if (propertyName == Identifiers::__esModuleAtom() && !thisObject->m_exports.contains(propertyName.uid())) {
+    if (propertyName == Identifiers::__esModuleAtom() && !thisObject->m_exports.contains(propertyName.uid())) {
         RELEASE_AND_RETURN(scope, Base::defineOwnProperty(thisObject, globalObject, propertyName, descriptor, shouldThrow));
     }
 #endif
@@ -655,25 +652,46 @@ void JSModuleNamespaceObject::overrideExports(JSGlobalObject* globalObject, cons
             }
             // DFG and FTL drop the TDZ check once a binding is initialized, so it must never go back to empty.
             RELEASE_ASSERT(value);
-            auto* moduleNamespaceObject = pair.value.moduleRecord->getModuleNamespace(globalObject);
+            pair.value.moduleRecord->getModuleNamespace(globalObject);
             RETURN_IF_EXCEPTION(scope, void());
             bool putResult = false;
-            moduleNamespaceObject->m_isOverridingValue = true;
             if (JSModuleEnvironment* moduleEnvironment = pair.value.moduleRecord->moduleEnvironmentMayBeNull()) {
                 symbolTablePutTouchWatchpointSet(moduleEnvironment, globalObject, name, value, false, true, putResult);
             }
-            JSC::PutPropertySlot putter = JSC::PutPropertySlot(moduleNamespaceObject, false);
-            moduleNamespaceObject->put(moduleNamespaceObject, globalObject, name, value, putter);
-            moduleNamespaceObject->m_isOverridingValue = false;
         }
     }
 }
 
+// Optimized code folds a constant without an invalidation point, so its first replacement stops the other threads.
+static NEVER_INLINE void stopFoldingConstantExport(JSGlobalObject* globalObject, AbstractModuleRecord* record, PropertyName name)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    InlineWatchpointSet* set = nullptr;
+    {
+        ModuleLocker moduleLocker;
+        auto resolution = record->resolveExport(globalObject, Identifier::fromUid(vm, name.uid()));
+        RETURN_IF_EXCEPTION(scope, void());
+        if (resolution.type != AbstractModuleRecord::Resolution::Type::Resolved || !resolution.moduleRecord->moduleEnvironmentMayBeNull())
+            return;
+        SymbolTable* table = resolution.moduleRecord->moduleEnvironmentMayBeNull()->symbolTable();
+        GCSafeConcurrentJSLocker locker(table->m_lock, vm);
+        if (auto entry = table->find(locker, resolution.localName.impl()); entry != table->end(locker) && entry->value.isReadOnly())
+            set = entry->value.watchpointSet();
+    }
+    if (set && set->isStillValid())
+        vm.group()->runWithOtherThreadsStopped(vm, [&] { set->invalidate(vm, StringFireDetail("A constant export is replaced")); });
+}
+
 bool JSModuleNamespaceObject::overrideExportValue(JSGlobalObject* globalObject, PropertyName name, JSValue value)
 {
-    ModuleLocker moduleLocker;
     auto& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (threadsUseJIT() && vm.group()->hasThreads()) [[unlikely]] {
+        stopFoldingConstantExport(globalObject, moduleRecord(), name);
+        RETURN_IF_EXCEPTION(scope, false);
+    }
+    ModuleLocker moduleLocker;
     JSC::Identifier identifier = Identifier::fromUid(vm, name.uid());
     auto resolution = moduleRecord()->resolveExport(globalObject, identifier);
     RETURN_IF_EXCEPTION(scope, false);
@@ -710,20 +728,15 @@ bool JSModuleNamespaceObject::overrideExportValue(JSGlobalObject* globalObject, 
     }
     // DFG and FTL drop the TDZ check once a binding is initialized, so it must never go back to empty.
     RELEASE_ASSERT(value);
-    auto* moduleNamespaceObject = record->getModuleNamespace(globalObject);
+    record->getModuleNamespace(globalObject);
     RETURN_IF_EXCEPTION(scope, false);
 
     bool putResult = false;
-    moduleNamespaceObject->m_isOverridingValue = true;
     if (JSModuleEnvironment* moduleEnvironment = record->moduleEnvironmentMayBeNull()) {
         symbolTablePutTouchWatchpointSet(moduleEnvironment, globalObject, resolution.localName, value, false, true, putResult);
         RETURN_IF_EXCEPTION(scope, {});
     }
-    JSC::PutPropertySlot putter = JSC::PutPropertySlot(moduleNamespaceObject, false);
-    putResult = moduleNamespaceObject->put(moduleNamespaceObject, globalObject, name, value, putter);
-    RETURN_IF_EXCEPTION(scope, {});
-    moduleNamespaceObject->m_isOverridingValue = false;
-    return putResult;
+    return true;
 }
 
 #endif

@@ -39,6 +39,7 @@ JSC_DEFINE_HOST_FUNCTION(customSetterFunctionCall, (JSGlobalObject* globalObject
 {
     auto customSetterFunction = uncheckedDowncast<JSCustomSetterFunction>(callFrame->jsCallee());
     auto setter = customSetterFunction->setter();
+    publicationFence();
     setter(globalObject, JSValue::encode(callFrame->thisValue()), JSValue::encode(callFrame->argument(0)), customSetterFunction->propertyName());
     return JSValue::encode(jsUndefined());
 }

@@ -1,8 +1,8 @@
-//@ requireOptions("--useJSThreads=1", "--usePlainStoresWithThreads=1")
+//@ requireOptions("--useJSThreads=1")
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 
-// A property that optimized code overwrites without a lock stays as it is once it is read-only, and loses no store to a definition.
+// A property that optimized code overwrites stays as it is once it is read-only, and loses no store to a definition.
 let serial = 0;
 function whileOverwriting(change) {
     const name = "count" + serial++;

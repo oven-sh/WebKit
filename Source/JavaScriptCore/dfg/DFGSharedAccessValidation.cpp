@@ -13,6 +13,7 @@
 #include "DFGGraph.h"
 #include "DFGInsertionSet.h"
 #include "DFGPhase.h"
+#include "DFGPhiChildren.h"
 #include "JSCInlines.h"
 #include "JSLexicalEnvironment.h"
 
@@ -64,6 +65,29 @@ struct Access {
     Node* object { nullptr };
 };
 
+static bool isSame(Node* a, Node* b) { return a == b || (a && b && a->hasConstant() && b->hasConstant() && a->constant() == b->constant()); }
+
+// Later on, the receiver's first CheckStructure may have been dropped.
+static void validateOrderOfTests(Graph& graph, bool isAsParsed)
+{
+    for (BasicBlock* block : graph.blocksInNaturalOrder()) {
+        Node* testOfCondition = nullptr;
+        bool hasOtherTest = false;
+        for (Node* node : *block) {
+            bool selects = node->op() == MatchStructure || node->op() == MultiGetByOffset || node->op() == MultiPutByOffset;
+            if (node->flags() & NodeIsPlaceOfPoint) {
+                testOfCondition = nullptr;
+                hasOtherTest = false;
+            } else if (node->flags() & NodeIsTestOfCondition)
+                testOfCondition = node;
+            else if (selects || (isAsParsed && node->op() == CheckStructure && !std::exchange(hasOtherTest, true))) {
+                if (testOfCondition && testOfCondition->origin == node->origin && !isSame(testOfCondition->child1().node(), node->child1().node()))
+                    DFG_CRASH(graph, node, "A prototype is tested before the structure that selects it"_s);
+            }
+        }
+    }
+}
+
 class MarkingPhase : public Phase {
 public:
     MarkingPhase(Graph& graph)
@@ -99,8 +123,10 @@ private:
         case CompareGreaterEq:
         case CompareLess:
         case CompareLessEq:
+        case CallNumberConstructor:
         case CallObjectConstructor:
         case CallStringConstructor:
+        case ParseInt:
         case ToNumber:
         case ToNumeric:
         case ToObject:
@@ -129,6 +155,8 @@ private:
             return true;
         case CheckStructure:
         case CheckStructureOrEmpty:
+            if (node->flags() & NodeNeedsNoRetest && isTypedArrayType(node->structureSet().at(0)->typeInfo().type()))
+                return true;
             return node->structureSet().isEmpty() || !node->structureSet().at(0)->isObject();
         default:
             return false;
@@ -166,6 +194,11 @@ public:
 
     bool run()
     {
+        validatePolls();
+        validateOrderOfTests(m_graph, false);
+        if (m_graph.m_form == SSA)
+            findPublishedArrays();
+
         Vector<std::optional<State>> atHead(m_graph.numBlocks());
         Vector<BasicBlock*> worklist;
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
@@ -231,15 +264,53 @@ private:
         Vector<CodeOrigin> withEffect;
     };
 
-    // Whether it has escaped is not checked.
+    // Without the blocks that poll, or that count towards a poll, the graph has no cycle.
+    void validatePolls()
+    {
+        Vector<BasicBlock*> blocks;
+        BitVector isLeft;
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            if (std::ranges::none_of(*block, [](Node* node) { return node->op() == CheckTraps || node->op() == StripGoesOn || node->flags() & NodeEndsOneOfFewTurns; })) {
+                blocks.append(block);
+                isLeft.set(block->index());
+            }
+        }
+        while (blocks.removeAllMatching([&](BasicBlock* block) {
+            return !block->predecessors.containsIf([&](BasicBlock* predecessor) { return isLeft.get(predecessor->index()); }) && isLeft.clear(block->index());
+        })) { }
+        if (!blocks.isEmpty())
+            DFG_CRASH(m_graph, blocks[0]->terminal(), "A cycle has no poll"_s);
+    }
+
+    void findPublishedArrays()
+    {
+        m_phiChildren.emplace(m_graph);
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (Node* node : *block) {
+                if (node->op() == PutHint || node->op() == Check || node->op() == CheckVarargs)
+                    continue;
+                bool onlyUses = node->op() != PutStack && !writesOverlap(m_graph, node, HeapObjectCount);
+                m_graph.doToChildren(node, [&](Edge edge) {
+                    if (!std::exchange(onlyUses, false))
+                        m_phiChildren->forAllTransitiveIncomingValues(edge.node(), [&](Node* value) { m_published.add(value); });
+                });
+            }
+        }
+    }
+
+    // Whether it has escaped is only checked for a Phi.
     bool isAllocation(Node* node)
     {
         if (!node || node->op() == GetLazyClosureVar || node->op() == ToThis)
             return false;
+        // One array literal that has been sunk into several branches.
+        if (node->op() == Phi) {
+            bool isSunk = true;
+            m_phiChildren->forAllTransitiveIncomingValues(node, [&](Node* value) { isSunk &= value->op() == MaterializeNewArrayWithButterfly && !m_published.contains(value); });
+            return isSunk;
+        }
         return node->op() == CreateThis || node->op() == ObjectCreate || node->op() == Spread || (writesOverlap(m_graph, node, HeapObjectCount) && !clobbersHeap(m_graph, node));
     }
-
-    static bool isSame(Node* a, Node* b) { return a == b || (a && b && a->hasConstant() && b->hasConstant() && a->constant() == b->constant()); }
 
     Node* butterflyOf(Node* node)
     {
@@ -253,7 +324,8 @@ private:
         return result;
     }
 
-    bool hasPointFor(Node* node) { return m_state.hasPoint || m_state.loadsBehindPoint == node->origin.semantic; }
+    static CodeOrigin bytecodeOf(Node* node) { return CodeOrigin(BytecodeIndex(node->origin.semantic.bytecodeIndex().offset()), node->origin.semantic.inlineCallFrame()); }
+    bool hasPointFor(Node* node) { return m_state.hasPoint || m_state.loadsBehindPoint == bytecodeOf(node); }
 
     bool changesSomething(Node* node)
     {
@@ -278,6 +350,9 @@ private:
     {
         if (node->flags() & NodeIsPlaceOfPoint || node->op() == LoopHint || node->op() == StripGoesOn)
             m_state.loadsBehindPoint = { };
+        // As behind the hint for the callee of a polymorphic call.
+        if (node->op() == ExitOK && !m_state.withEffect.contains(node->origin.semantic) && !m_state.begun.containsIf([&](auto& origin) { return origin.inlineDepth() > node->origin.semantic.inlineDepth(); }))
+            m_state.begun.removeAll(node->origin.semantic);
         if (changesSomething(node) || node->op() == LoopHint || node->op() == StripGoesOn) {
             m_state.begun = node->origin.semantic.inlineStack();
             for (const CodeOrigin& origin : node->origin.semantic.inlineStack()) {
@@ -289,8 +364,8 @@ private:
                 m_state.withEffect = m_state.begun;
         }
         if (Access access(m_graph, node); access.isShared && (access.isGeneric() || !isAllocation(access.object))) {
-            bool isPlainLoad = !access.header && (!node->hasArrayMode() || node->op() == GetArrayLength) && !clobbersExitState(m_graph, node);
-            m_state.loadsBehindPoint = isPlainLoad && hasPointFor(node) ? node->origin.semantic : CodeOrigin();
+            bool isPlainLoad = !access.header && (!node->hasArrayMode() || node->op() == GetArrayLength || writesOverlap(m_graph, node, MiscFields)) && !hasVisibleEffect(node);
+            m_state.loadsBehindPoint = isPlainLoad && hasPointFor(node) ? bytecodeOf(node) : CodeOrigin();
             m_state.lastAccess = node;
             m_state.hasPoint = false;
             m_state.butterflies.clear();
@@ -332,8 +407,7 @@ private:
             if (!entry || entry->isReadOnly())
                 return true;
         }
-        SpeculatedType type = mark->child1()->hasConstant() ? speculationFromValue(mark->child1()->asJSValue()) : mark->child1()->prediction();
-        if (!!header && type && !(type & SpecObject))
+        if (!!header && mark->child1()->hasConstant() && !mark->child1()->asJSValue().isObject())
             return true;
         return hasPointFor(mark) && header != JSCell_structureID && (mark->child1()->hasConstant() || m_graph.watchpoints().hasFoldAt(mark->origin.semantic));
     }
@@ -344,6 +418,7 @@ private:
         // The end of a write is as good as a test.
         Node* objectOfWrite = nullptr;
         bool isInWrite = false;
+        Node* watchedObject = nullptr;
         bool hasPointInWrite = false;
         for (Node* node : *block) {
             if (node->op() == ForceOSRExit || node->op() == Unreachable)
@@ -353,8 +428,15 @@ private:
                     DFG_CRASH(m_graph, culprit, message);
             };
             auto hasTest = [&](Node* object) {
-                return isAllocation(object) || isSame(object, objectOfWrite) || (m_state.lastAccess && !clobbersHeap(m_graph, m_state.lastAccess) && accesses(m_state.lastAccess, object, JSCell_structureID));
+                return isAllocation(object) || isSame(object, objectOfWrite) || (m_state.hasPoint && isSame(object, watchedObject)) || (m_state.lastAccess && !clobbersHeap(m_graph, m_state.lastAccess) && accesses(m_state.lastAccess, object, JSCell_structureID));
             };
+
+            if (auto [object, structures] = m_graph.m_sharedHeap.watchedRetests.get(node); object) {
+                for (RegisteredStructure structure : *structures)
+                    require(m_state.hasPoint && m_graph.isWatched(structure.get()), node, "A structure is neither tested nor watched"_s);
+                watchedObject = object;
+                marks.removeAllMatching([&](Node* mark) { return !!heapsOf(mark).first && isSame(mark->child1().node(), object); });
+            }
 
             bool isEffect = node->isTerminal() || clobbersExitState(m_graph, node);
             marks.removeAllMatching([&](Node* mark) {
@@ -381,7 +463,7 @@ private:
             }
             // It has its test in it, of a structure that has stayed since the write began.
             case MultiPutByOffset:
-                if (!isAllocation(node->child1().node()) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
+                if (node->multiPutByOffsetData().writesStructures() && !isAllocation(node->child1().node()) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
                     require(hasPointInWrite, node, "A store selects a fold behind its invalidation point"_s);
                 break;
             case InvalidationPoint:
@@ -426,9 +508,25 @@ private:
     }
 
     State m_state;
+    std::optional<PhiChildren> m_phiChildren;
+    HashSet<Node*> m_published;
 };
 
 } // namespace SharedAccessValidation
+
+void validateThatProofIsForgotten(Graph& graph, const AbstractValue& value)
+{
+    if (!graph.usesThreads() || !Options::validateSharedAccesses() || !(value.m_type & SpecObject))
+        return;
+    ArrayModes modesOfType = value.m_type & SpecCell & ~SpecArray ? ALL_ARRAY_MODES : ALL_ARRAY_ARRAY_MODES;
+    if (!value.m_structure.isTop() || modesOfType & ~value.m_arrayModes)
+        DFG_CRASH(graph, nullptr, "Two facts of different times are intersected"_s);
+}
+
+void validateOrderOfParsedTests(Graph& graph)
+{
+    SharedAccessValidation::validateOrderOfTests(graph, true);
+}
 
 bool performSharedAccessMarking(Graph& graph)
 {
