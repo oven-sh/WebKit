@@ -52,6 +52,7 @@ for (const [symbol, text] of [[Symbol.iterator, "Symbol.iterator"], [Symbol.for(
 const builtin = body => $vm.createBuiltin(`(function (f) { "use strict"; ${body} })`);
 const method = () => builtin("return { @iteratedObject() { } }.@iteratedObject;")();
 const named = () => builtin("return function @iteratedObject() { };")();
+shouldBe(`${method().name}, ${method().bind().name}`, "iteratedObject, bound iteratedObject");
 const sources = {
     "description": () => Symbol.for("registered").description,
     "name": () => method().name,
