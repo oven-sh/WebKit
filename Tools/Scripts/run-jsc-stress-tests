@@ -1732,7 +1732,7 @@ THREADS_JIT_MODES = {
 def threadsJITModes
     THREADS_JIT_MODES.select { | _, (tier) | $jitTests and (tier < 3 or $isFTLPlatform) }.map {
         | kind, (tier, *options) |
-        [kind, tier, ["--useJSThreadsJIT=true", "--fireNoThreadsWatchpointAtStart=true", *options, "-e", "globalThis.requiredTier=#{tier}"]]
+        [kind, tier, ["--useJSThreadsJIT=true", "--fireNoThreadsWatchpointAtStart=true", "--jsThreadsAnswerRequests=false", *options, "-e", "globalThis.requiredTier=#{tier}"]]
     }
 end
 

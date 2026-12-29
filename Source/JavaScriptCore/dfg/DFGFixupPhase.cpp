@@ -3962,6 +3962,7 @@ private:
         case FilterDeleteByStatus:
         case RetestStructure:
         case ExpectAccess:
+        case CheckReload:
         case FilterCheckPrivateBrandStatus:
         case FilterSetPrivateBrandStatus:
         case InvalidationPoint:
@@ -4897,6 +4898,10 @@ private:
                 break;
             }
         }
+
+        // No hole has been seen. With threads it would take an invalidation point to allow for one.
+        if (m_graph.usesThreads() && saneChainSpeculation == Array::InBoundsSaneChain && !m_graph.hasExitSite(node, LoadFromHole)) [[unlikely]]
+            return;
 
         if (saneChainSpeculation)
             setSaneChainIfPossible(node, *saneChainSpeculation);

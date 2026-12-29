@@ -89,6 +89,38 @@ bool needsRetest(Graph& graph, Node* node, Edge edge)
     }
 }
 
+bool mayCompareWithOlderValue(Graph& graph, Node* node)
+{
+    switch (node->op()) {
+    case GetByVal:
+        if (node->arrayMode().type() != Array::Contiguous || !node->arrayMode().isInBounds())
+            return false;
+        break;
+    case GetByOffset:
+    case GetClosureVar:
+    case GetGlobalVar:
+    case GetGlobalLexicalVariable:
+        break;
+    default:
+        return false;
+    }
+    // The exits of code for a loop's entry are never tallied.
+    if (node->flags() & NodeIsReload || !node->origin.exitOK || graph.hasExitSite(node, BadConstantValue) || graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+        return false;
+    return node->hasDoubleResult() || (node->hasJSResult() && node->prediction() & SpecCell && isCellOrOtherSpeculation(node->prediction() & ~SpecEmpty));
+}
+
+void insertReload(Graph& graph, InsertionSet& insertionSet, unsigned index, NodeOrigin origin, Node* load, Node* olderValue)
+{
+    Node* reload = graph.cloneAndAdd(*load);
+    if (load->flags() & NodeHasVarArgs)
+        reload->children = graph.copyVarargChildren(load);
+    reload->origin = origin;
+    reload->mergeFlags(NodeIsReload);
+    insertionSet.insert(index, reload);
+    insertionSet.insertNode(index, SpecNone, CheckReload, origin, reload->defaultEdge(), olderValue->defaultEdge());
+}
+
 Node* createRetest(Graph& graph, NodeOrigin origin, Node* object, const RegisteredStructureSet& structures, UseKind useKind)
 {
     return graph.addNode(RetestStructure, origin, OpInfo(graph.addStructureSet(structures)), OpInfo(static_cast<uint32_t>(useKind)), Edge(object));
@@ -416,6 +448,7 @@ static bool isBrief(Graph& graph, Node* node)
     case CheckStructure:
     case RetestStructure:
     case ExpectAccess:
+    case CheckReload:
     case CheckStructureOrEmpty:
     case CheckArray:
     case CheckInBounds:
@@ -755,6 +788,7 @@ private:
         case CheckStructure:
         case RetestStructure:
         case ExpectAccess:
+        case CheckReload:
         case CheckStructureOrEmpty:
         case CheckPrivateBrand:
         case MatchStructure:
