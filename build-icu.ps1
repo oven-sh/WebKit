@@ -260,7 +260,15 @@ if ((Test-Path $icupkg) -and $datFile) {
         Where-Object { $_ -notmatch '^rbnf/(root|res_index|ja|zh|zh_Hant)\.res$' } |
         Set-Content $rmList -Encoding ascii
     $filtered = Join-Path $datFile.DirectoryName "icudt_filtered.dat"
-    & $icupkg --auto_toc_prefix -r $rmList $datFile.FullName $filtered
+    if ($icu.zoneinfo64.forICU -ne $ICU_VERSION) { throw "Recheck the time zone override for ICU $ICU_VERSION" }
+    $zoneinfo = Join-Path $OutputDir "zoneinfo64.res"
+    if (!(Test-Path $zoneinfo) -or (Get-FileHash $zoneinfo -Algorithm SHA256).Hash -ne $icu.zoneinfo64.sha256) {
+        Invoke-WebRequest -Uri $icu.zoneinfo64.url -OutFile $zoneinfo
+        if ((Get-FileHash $zoneinfo -Algorithm SHA256).Hash -ne $icu.zoneinfo64.sha256) {
+            throw "Unexpected SHA256 for zoneinfo64.res"
+        }
+    }
+    & $icupkg --auto_toc_prefix -s $OutputDir -a zoneinfo64.res -r $rmList $datFile.FullName $filtered
     if ($LASTEXITCODE -ne 0) { throw "icupkg -r failed with exit code $LASTEXITCODE" }
     Move-Item -Force $filtered $datFile.FullName
     # Force makedata to repackage from the filtered .dat.
