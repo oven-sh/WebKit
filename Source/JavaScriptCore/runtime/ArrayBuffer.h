@@ -345,6 +345,9 @@ public:
     // API user fetched m_contents directly from a TypedArray object, the buffer is backed by a
     // WebAssembly.Memory, or is a SharedArrayBuffer.
     inline void pinAndLock();
+    // A pin that the root VM does not see. Only its thread uses these, and only while it has heap access.
+    bool isPinnedForThreads() const { return m_isPinnedForThreads; }
+    void setPinnedForThreads(bool value) { m_isPinnedForThreads = value; }
 
     NODELETE void makeWasmMemory();
     inline bool isWasmMemory();
@@ -414,6 +417,8 @@ private:
     Checked<unsigned> m_pinCount { 0 };
     bool m_isWasmMemory { false };
     bool m_dataIsInHeap { false };
+    // Wide enough to fill the padding, so that the constructor clears all of these with one store.
+    uint16_t m_isPinnedForThreads { false };
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(.ref, .deref);
 
 void* ArrayBuffer::data() LIFETIME_BOUND

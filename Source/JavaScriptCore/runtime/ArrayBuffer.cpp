@@ -605,9 +605,26 @@ ALWAYS_INLINE auto ArrayBuffer::changeData(VM& vm, NOESCAPE const Function& func
     Ref protectedThis { *this };
     std::optional<decltype(function())> result;
     whileNoThreadAccessesData(vm, [&] {
+        bool pins = m_isPinnedForThreads && vm.isThreadVM();
+        if (pins)
+            pin();
         result.emplace(function());
+        if (pins)
+            unpin();
     });
     return WTF::move(*result);
+}
+
+static NEVER_INLINE bool tryCopyResizableContents(const ArrayBufferContents& source, ArrayBufferContents& result)
+{
+    auto bytes = source.span();
+    size_t maxByteLength = *source.maxByteLength();
+    auto handle = tryAllocateResizableMemory(nullptr, bytes.size(), maxByteLength);
+    if (!handle)
+        return false;
+    void* memory = memcpy(handle->memory(), bytes.data(), bytes.size());
+    result = ArrayBufferContents(memory, bytes.size(), maxByteLength, handle.releaseNonNull());
+    return true;
 }
 
 bool ArrayBuffer::transferTo(VM& vm, ArrayBufferContents& result)
@@ -615,7 +632,10 @@ bool ArrayBuffer::transferTo(VM& vm, ArrayBufferContents& result)
     Ref<ArrayBuffer> protect(*this);
     if (isShared())
         return transferToImpl(vm, result);
-    return changeData(vm, [&] {
+    return changeData(vm, [&] ALWAYS_INLINE_LAMBDA {
+        // Another thread can pin it at any time, which must not change what kind of buffer this gives.
+        if (threadsEnabled() && isPinned() && isResizableNonShared() && !isDetached() && !isWasmMemory()) [[unlikely]]
+            return tryCopyResizableContents(m_contents, result);
         return transferToImpl(vm, result);
     });
 }
