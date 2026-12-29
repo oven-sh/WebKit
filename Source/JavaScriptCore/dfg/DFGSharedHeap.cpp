@@ -1025,7 +1025,7 @@ private:
     // It exits if it finds something else, and changes nothing. So the code can exit right behind it too.
     bool isTest(Node* node)
     {
-        return node->origin.exitOK && (node->hasArrayMode() || readsHeader(m_graph, node)) && !clobbersExitState(m_graph, node) && mayExit(m_graph, node) == Exits;
+        return node->origin.exitOK && !node->isTerminal() && (node->hasArrayMode() || readsHeader(m_graph, node)) && !clobbersExitState(m_graph, node) && mayExit(m_graph, node) == Exits;
     }
 
     // A fold counts as read at the last point. Its bytecode has one where the parser has left a place, and one behind each test, which may select the fold.

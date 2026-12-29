@@ -101,7 +101,6 @@ private:
         case CompareLessEq:
         case CallObjectConstructor:
         case CallStringConstructor:
-        case NewArrayWithSpread:
         case ToNumber:
         case ToNumeric:
         case ToObject:
@@ -110,6 +109,10 @@ private:
         case ToPropertyKeyOrNumber:
         case ToString:
         case UnwrapGlobalProxy:
+        // These read the copy that a Spread has made.
+        case LoadVarargsWithSpread:
+        case NewArrayWithSpread:
+        case VarargsLengthWithSpread:
         // The access has a butterfly of that shape, which is checked.
         case CheckArray:
         case CheckArrayOrEmpty:
@@ -277,7 +280,7 @@ private:
                 m_state.withEffect = m_state.begun;
         }
         if (Access access(m_graph, node); access.isShared && (access.isGeneric() || !isAllocation(access.object))) {
-            bool isPlainLoad = !access.header && !node->hasArrayMode() && !clobbersExitState(m_graph, node);
+            bool isPlainLoad = !access.header && (!node->hasArrayMode() || node->op() == GetArrayLength) && !clobbersExitState(m_graph, node);
             m_state.loadsBehindPoint = isPlainLoad && hasPointFor(node) ? node->origin.semantic : CodeOrigin();
             m_state.lastAccess = node;
             m_state.hasPoint = false;
