@@ -919,7 +919,7 @@ so a collection ends however fast the threads dirty their tables. No other pause
 On fewer than four cores, `SpaceTimeMutatorScheduler` stops the program every other millisecond while the collector marks. A group with threads is
 spared that until it has allocated a quarter of what survived the last full collection (at least 8 MB), or used half of the headroom.
 
-A compiled program marks with `SoloMarker` in every phase. While threads run, it blackens a batch of cells, fences once, and only then reads
+`SoloMarker` marks in every phase. While threads run, it blackens a batch of cells, fences once, and only then reads
 them, their `StructureID`s included. It sets marks atomically unless `Collector::marksAloneBesideMutators()`, which it asks again whenever it has donated.
 
 Where `numberOfGCMarkers` defaults to eight (not on Apple silicon), it is raised to half of the
