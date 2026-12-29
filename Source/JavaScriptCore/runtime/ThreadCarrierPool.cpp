@@ -1214,10 +1214,9 @@ void ThreadCarrierPool::runMonitor()
                 found.stranded->m_sightingOfOldest.forget();
             }
         }
-        if (isBacklogWorkedOff && !found.numberOfOffers) {
-            m_numberOfOverdueStarts = 1;
+        if (isBacklogWorkedOff && !found.numberOfOffers)
             m_timeOfLastOverdueStart = now;
-        } else
+        else
             startOverdueThreads(found, now);
         deactivateIfNoThreadIsLeft();
         if (!isBusy && !isAnyStuckOutsideLoop)

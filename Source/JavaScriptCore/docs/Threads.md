@@ -144,7 +144,7 @@ There is a *backlog* while more Threads are unstarted than there are cores, some
 That holds whether or not Threads are kept apart.
 
 Waiting in that queue is bad for a request, so a process that may answer requests has no backlog (`Client::mayAnswerRequests()`). In Bun that holds for good once it has opened any socket or named pipe,
-even for `fetch()`, or streams a pipe or terminal such as its standard input. Reads through `node:fs` do not count.
+even for `fetch()`, or streams a pipe or terminal such as its standard input. Reads through `node:fs` do not count, nor does the output of a child process, also in a `Bun.Terminal`.
 How Threads are started would not tell: a bundler starts one whenever it has read a file, as a server does for each request.
 
 - **Credit.** Any other carrier *works off* the backlog while it runs and has credit. Each function that it copies in a Thread's first second adds a time slice, up to 100 ms. Taking the next Thread, after one has ended
