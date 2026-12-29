@@ -691,6 +691,9 @@ bool GetByStatus::makesCalls() const
 
 GetByStatus GetByStatus::slowVersion() const
 {
+    // Its code does not exit.
+    if (isMegamorphicWithThreads())
+        return *this;
     if (observedPropertyInlineCacheSlowPath())
         return GetByStatus(makesCalls() ? ObservedSlowPathAndMakesCalls : ObservedTakesSlowPath, wasSeenInJIT());
     return GetByStatus(makesCalls() ? MakesCalls : LikelyTakesSlowPath, wasSeenInJIT());

@@ -8001,9 +8001,7 @@ void ByteCodeParser::handleGetById(
         }
     }
     if (type == AccessType::GetById) {
-        // The table is faster than a chain of handlers. Those of the DFG are also a profile.
-        bool prefersTable = threadsEnabled() && m_graph.m_plan.isFTL() && getByStatus.isSlowWithoutCalls();
-        if ((prefersTable || getByStatus.isMegamorphicWithThreads()) && identifier != Identifiers::lengthAtom()) {
+        if (getByStatus.isMegamorphicWithThreads() && identifier != Identifiers::lengthAtom()) {
             data->m_cacheType = CacheType::MegamorphicWithThreads;
             set(destination, addToGraph(GetById, OpInfo(data), OpInfo(prediction), base));
             return;

@@ -380,7 +380,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 - What `globalThis` lacks or inherits goes by the structure of the global object. So that becomes a dictionary before it gets another variable.
 - A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
 - `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too. `instanceof` needs neither.
-  A megamorphic `GetById` looks at the table through one thunk, and its cache fills it. In the FTL so does each other one that stays generic and has called no getter.
+  A megamorphic `GetById` looks at the table through one thunk, and its cache fills it. An exit neither gives a site that state nor takes it away.
   No two prototypes have one structure, so each copy of a poly proto class needs a case of its own. In the table, the entry of such an object leads on to that of its prototype.
   A site becomes megamorphic whatever its other cases are. What no entry can stand for gets a case behind the megamorphic handler.
   A flat 16-bit key of a Latin-1 text never takes its 8-bit atom for its own, so it makes its site megamorphic, and has entries under its own characters.
