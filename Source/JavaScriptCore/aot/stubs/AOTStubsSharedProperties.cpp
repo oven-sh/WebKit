@@ -1422,12 +1422,16 @@ void generateTryAtomicOnField(StubAssembler& jit)
         const Address word(slot);
         auto failIfMarker = [&](GPRReg integer) { failed.append(jit.branch32(CCallHelpers::LessThan, integer, TrustedImm32(minInlineInt32))); };
         jit.addPtr(object, slot);
-        if (operation == AtomicOnField::Load) {
+        auto loadBehindFence = [&](GPRReg result) {
+            jit.memoryFence();
 #if CPU(X86_64)
-            isNarrow ? jit.load32(word, current) : jit.load64(word, current);
+            isNarrow ? jit.load32(word, result) : jit.load64(word, result);
 #else
-            isNarrow ? jit.loadAcq32(word, current) : jit.loadAcq64(word, current);
+            isNarrow ? jit.loadAcq32(word, result) : jit.loadAcq64(word, result);
 #endif
+        };
+        if (operation == AtomicOnField::Load) {
+            loadBehindFence(current);
             if (isNarrow)
                 failIfMarker(current);
         } else {
@@ -1442,9 +1446,13 @@ void generateTryAtomicOnField(StubAssembler& jit)
             isNarrow ? failIfMarker(current) : failed.append(jit.branchIfNotInt32(current));
             CCallHelpers::JumpList isDone;
             GPRReg next = jit.operand(numberOfArguments - 1);
-            if (operation == AtomicOnField::CompareExchange)
-                isDone.append(jit.branch32(CCallHelpers::NotEqual, current, jit.operand(2)));
-            else if (operation == AtomicOnField::Add || operation == AtomicOnField::Sub) {
+            if (operation == AtomicOnField::CompareExchange) {
+                CCallHelpers::Jump matches = jit.branch32(CCallHelpers::Equal, current, jit.operand(2));
+                loadBehindFence(scratch);
+                isDone.append(jit.branch64(CCallHelpers::Equal, scratch, current));
+                failed.append(jit.jump());
+                matches.link(&jit);
+            } else if (operation == AtomicOnField::Add || operation == AtomicOnField::Sub) {
                 jit.move(current, scratch);
                 failed.append(operation == AtomicOnField::Add ? jit.branchAdd32(CCallHelpers::Overflow, next, scratch) : jit.branchSub32(CCallHelpers::Overflow, next, scratch));
                 if (!isNarrow)

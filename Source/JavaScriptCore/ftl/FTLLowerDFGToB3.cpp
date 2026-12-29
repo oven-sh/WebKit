@@ -17443,7 +17443,8 @@ IGNORE_CLANG_WARNINGS_END
         NodeOrigin origin = m_origin;
         patchpoint->appendColdAnys(buildExitArguments(descriptor, origin.forExit, noValue()));
         const bool usesThreads = m_graph.usesThreads();
-        const bool testsFlag = usesThreads && !CodeInvalidation::patchesCode();
+        const bool isInWrite = m_isInWrite;
+        const bool testsFlag = usesThreads && (isInWrite || !CodeInvalidation::patchesCode());
         if (testsFlag)
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
@@ -17460,6 +17461,8 @@ IGNORE_CLANG_WARNINGS_END
                     auto shouldExit = jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::AbsoluteAddress(state->jitCode->common.addressOfShouldExit()));
                     params.addLatePath([=](CCallHelpers& jit) {
                         shouldExit.link(&jit);
+                        if (isInWrite)
+                            ThreadsAccess::endWriteOnRarePath(jit);
                         descriptor->emitOSRExit(*state, UncountableInvalidation, origin, jit, params, nodeIndex, 0);
                     });
                     return;
@@ -27682,7 +27685,11 @@ IGNORE_CLANG_WARNINGS_END
                 rarely(slowPath), usually(continuation));
 
             LBasicBlock lastNext = m_out.appendTo(slowPath, continuation);
-            ValueFromBlock slowResult = m_out.anchor(m_out.castToInt32(m_out.callWithoutSideEffects(Int64, operationToInt32SensibleSlow, doubleValue)));
+            LValue slowCall = m_out.callWithoutSideEffects(Int64, operationToInt32SensibleSlow, doubleValue);
+            // Not to be hoisted out of a loop: the operation is only for what the conversion above has failed for.
+            if (m_graph.usesThreads())
+                slowCall->as<B3::CCallValue>()->effects.controlDependent = true;
+            ValueFromBlock slowResult = m_out.anchor(m_out.castToInt32(slowCall));
             m_out.jump(continuation);
 
             m_out.appendTo(continuation, lastNext);

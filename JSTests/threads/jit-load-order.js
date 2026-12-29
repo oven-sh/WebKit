@@ -224,3 +224,17 @@ atEachNode("a fold behind a join at which an object is materialized", {
     change(_, box) { inherited.v = "new"; box.on = true; },
     check: ({ on, v }) => !on || v === "new",
 });
+
+const withSetter = { set x(_) { } };
+for (const names of [["a"], ["a", "b"]]) {
+    const create = name => Object.defineProperty(Object.create(withSetter), name, { value: 1 });
+    const relinked = name => [Object.setPrototypeOf(create(name), inherited)];
+    atEachNode(`a store to one of ${names.length} structures that always inherits a setter`, {
+        prepare(place) { inherited = { ["unique" + names + place]: 1 }; },
+        make: meets => meets ? [create("a")] : relinked("a"),
+        others: names.map(name => () => relinked(name)),
+        use(o) { o.x = 1; },
+        change(o) { Object.defineProperty(inherited, "x", { set(_) { } }); Object.setPrototypeOf(o, inherited); },
+        check: (_, o) => !Object.hasOwn(o, "x"),
+    });
+}

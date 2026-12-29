@@ -101,21 +101,6 @@ void DesiredWeakReferences::reallyAdd(VM& vm, CommonData* common)
     }
 }
 
-bool DesiredWeakReferences::areMarked(AbstractSlotVisitor& visitor) const
-{
-    for (StructureID structureID : m_structures) {
-        if (!structureID.decode()->markIfCheap(visitor))
-            return false;
-    }
-    return std::ranges::all_of(m_cells, [&](JSCell* cell) { return visitor.isMarked(cell); });
-}
-
-bool DesiredWeakReferences::areMarkedAfterGC(JSC::Heap& heap) const
-{
-    return std::ranges::all_of(m_structures, [&](StructureID structureID) { return heap.isMarked(structureID.decode()); })
-        && std::ranges::all_of(m_cells, [&](JSCell* cell) { return heap.isMarked(cell); });
-}
-
 template<typename Visitor>
 void DesiredWeakReferences::visitChildren(Visitor& visitor)
 {

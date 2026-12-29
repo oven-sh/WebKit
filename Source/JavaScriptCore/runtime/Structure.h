@@ -943,6 +943,8 @@ public:
         didReplacePropertySlow(offset);
     }
     void didCachePropertyReplacement(VM&, PropertyOffset);
+    // With threads: whether didReplaceProperty() has a set to fire.
+    bool isWatchingReplacement(PropertyOffset);
     
     inline void startWatchingInternalPropertiesIfNecessary(VM& vm); // Defined in StructureInlines.h
     
