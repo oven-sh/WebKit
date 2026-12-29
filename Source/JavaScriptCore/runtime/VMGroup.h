@@ -54,6 +54,29 @@ enum class WhileBlocked : uint8_t {
     ChangeAnything,
 };
 
+// What CodeBlock::versionFor() has found for calls that are not linked. LLInt::emitJumpToCodeOfThread() fills it.
+struct RecentVersions {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(RecentVersions);
+    struct Entry {
+        CodeBlock* key; // The first copy, or that of this VM.
+        CodeBlock* version;
+        void* entry;
+        void* entryWithArityCheck;
+    };
+    static constexpr unsigned size = 1024;
+    static constexpr unsigned shift = 7;
+
+    void forget(CodeBlock* key) { entries[(std::bit_cast<uintptr_t>(key) >> shift) % size].key = nullptr; }
+    void clear()
+    {
+        if (std::exchange(isUsed, false))
+            entries = { };
+    }
+
+    std::array<Entry, size> entries { };
+    bool isUsed { false };
+};
+
 // What a VM has for being in a VMGroup.
 class VMGroupMember {
     WTF_MAKE_NONCOPYABLE(VMGroupMember);
@@ -75,6 +98,8 @@ public:
     ThreadCarrier* carrier { nullptr };
     // With the JIT: its copies of CodeBlocks that have not been destroyed.
     std::atomic<unsigned> numberOfCopies { 0 };
+    // From when it first has machine code.
+    std::unique_ptr<RecentVersions> recentVersions;
 #if ENABLE(DFG_JIT)
     // See DFG::tryKeepExitStubWithThreads().
     RefPtr<ExecutableMemoryHandle> rampOfLastExit;

@@ -88,12 +88,13 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
 
 - **An executable keeps its first `CodeBlock` and the entry points of the interpreter.** Those find the current VM's copy and jump to its machine code, if it has any (`emitJumpToCodeOfThread()`).
   Virtual and bound calls and calls from C++ go that way. A call that is linked goes straight to the version of its own VM, so a list of incoming calls has one writer.
+  Each VM keeps what it has looked up in a table of 32 KB (`RecentVersions`), which the thunk of virtual calls reads itself. Installing code removes its entry, and a collection all of them.
 - `CodeBlock::versionFor()` is what a VM runs, in any tier. `installCode()` ends in `installForThread()`, which changes only that VM's copy. The interpreter counts in the copy too.
 - **The poll at the entry of optimized code is its stack check,** made against the limit that a trap raises. Behind the trap it goes on, or the call begins again if the VM runs other code by then.
   So the compiler sees no poll there, unless a tail call has made a loop of the function.
 - **The budget.** The VMs of Threads make no more code for themselves alone while over half of the pool is in use, or over an eighth of a region's jump islands. They ask again later.
   What is compiled at its first use cannot fail. So over the budget the ramp of an exit is kept only from its second use, and with two thirds of the pool in use not at all: the second use gets the code thrown away instead.
-  Each VM then has one more ramp, that of its last exit. This goes for all code and for the root, except on a VM with a debugger. Room cannot be reserved up front, because the ramps of a function can be hundreds of times its size.
+  Each VM then has one more ramp, that of its last exit, until it polls. This goes for all code and for the root. Room cannot be reserved up front, because the ramps of a function can be hundreds of times its size.
   The VMs of Threads compile the FTL's lazy slow paths with the rest, which makes code that allocates much about 30% larger.
 - **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has.
 - **A switch of Threads** sets the side state of checkpoints and the active scratch buffers aside with the fiber. Frames come back to the same address, and a fiber with a `CachedCall` is pinned.
@@ -387,8 +388,12 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
   until the fiber has run again. Otherwise old code would be thrown away under it.
 - **Optimized code is held weakly** by the Baseline code of its VM. If something that it refers to dies, it is jettisoned in the last pause (`jettisonUnproven()`), while its thread is stopped outside of it.
   An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
+<<<<<<< Updated upstream
 - **Optimized code ages** by the rules for one thread (`shouldJettisonDueToOldAge()`), each instance by its own counter and its own VM's heap. A carrier that has run a Thread since the last collection counts as active, even if it has not allocated.
   An instance that ages out invalidates nothing. The original stays as long as any instance does. The offers of a function age together, since a new VM gets to the FTL's through the DFG's.
+=======
+- Each VM has profiles and inline caches for all that it has run. With over 2,000 copies in all, the markers reconcile them a heap at a time, because longer pauses also make eden larger.
+>>>>>>> Stashed changes
 - Other dead code is unlinked by its own thread. `forceCodeBlockLiveness` stays until a VM can let go of its copy, which other threads' copies do not need.
 - The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
 
