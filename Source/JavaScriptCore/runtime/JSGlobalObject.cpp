@@ -2623,10 +2623,17 @@ bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyNam
 
 bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
-    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* thisObject = uncheckedDowncast<JSGlobalObject>(object);
+    // Every tier stores into a variable without a lock, and tests the watchpoint set before. No thread stops between the two.
+    std::optional<StopOtherThreadsScope> stopOtherThreads;
+    if (threadsEnabled() && descriptor.writablePresent() && !descriptor.writable()) [[unlikely]] {
+        SymbolTableEntry::Fast variable = thisObject->symbolTable()->get(propertyName.uid());
+        if (!variable.isNull() && !variable.isReadOnly())
+            stopOtherThreads.emplace(vm);
+    }
+    CellLocker threadLocker { object };
+    auto scope = DECLARE_THROW_SCOPE(vm);
 
     SymbolTableEntry::Fast entry;
     PropertyDescriptor currentDescriptor;

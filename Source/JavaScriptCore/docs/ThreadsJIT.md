@@ -329,8 +329,10 @@ On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a
 **The change comes last.** For a variable and for `InferredValue` both are one step under the lock (`storeAndTouch()`): the first store and then `IsWatched`, or else the firing and then the store.
 Compiled code stores by itself only once the set is `IsInvalidated`, so `NotifyWrite` comes before the store. `didReplaceProperty()` comes before it too, under the object's lock, which `DesiredWatchpoints` takes to look at the value.
 
-**A transition is the exception.** It fires behind the new structure, since an adaptive watchpoint looks there for whether its fact still holds. So a thread that finds a new property without any synchronization may miss it
-once more in folded code, until A has fired. It cannot miss it behind whatever A does next.
+**A variable becomes read-only while the other threads are stopped.** A store that has tested `varReadOnlyWatchpointSet()` cannot be called back, but no thread stops between that test and the store.
+
+**So does a transition.** Before a thread changes anything of an object that gets another structure, the watchpoints of the old structure have fired (`JSObject::willTransition()`). Adaptive ones go by the structure that the
+object is about to get (`Structure::ofObjectInTransition()`), and stay if their fact holds there. Whoever finds a transition that another thread has just made sees to the same, so nobody waits in the middle of a change.
 
 ### Installing a plan
 
@@ -370,7 +372,9 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 - **An eden collection skips the roots of a VM that has not run. One with a plan counts as having run.** A compiler thread picks up young cells of other threads, and may be the last to refer to them.
 - Each heap keeps its own `CodeBlock`s and stub routines, and finds them on its own stacks, since no other thread runs them. **Parked frames are scanned only once.** So what they run is recorded with the fiber, and counts as executing in each collection
   until the fiber has run again. Otherwise old code would be thrown away under it.
-- Dead code is unlinked by its own thread. `forceCodeBlockLiveness` stays until a VM can let go of its copy, which other threads' copies do not need.
+- **Optimized code is held weakly** by the Baseline code of its VM. If something that it refers to dies, it is jettisoned in the last pause (`jettisonUnproven()`), while its thread is stopped outside of it.
+  An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
+- Other dead code is unlinked by its own thread. `forceCodeBlockLiveness` stays until a VM can let go of its copy, which other threads' copies do not need.
 - The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
 
 ## Allocation

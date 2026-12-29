@@ -1038,13 +1038,16 @@ Structure* Structure::removePropertyTransitionFromExistingStructureImpl(Structur
 Structure* Structure::removePropertyTransitionFromExistingStructure(Structure* structure, PropertyName propertyName, PropertyOffset& offset)
 {
     ASSERT(!isCompilationThread());
-    return removePropertyTransitionFromExistingStructureImpl(structure, propertyName, offset);
+    Structure* existingTransition = removePropertyTransitionFromExistingStructureImpl(structure, propertyName, offset);
+    if (existingTransition)
+        structure->ensureTransitionWatchpointsHaveFired();
+    return existingTransition;
 }
 
 Structure* Structure::removePropertyTransitionFromExistingStructureConcurrently(Structure* structure, PropertyName propertyName, PropertyOffset& offset)
 {
     ConcurrentJSLocker locker(structure->m_lock);
-    return removePropertyTransitionFromExistingStructureImpl(structure, propertyName, offset);
+    return structure->haveTransitionWatchpointsFired() ? removePropertyTransitionFromExistingStructureImpl(structure, propertyName, offset) : nullptr;
 }
 
 Structure* Structure::removeNewPropertyTransition(VM& vm, Structure* structure, PropertyName propertyName, PropertyOffset& offset, DeferredStructureTransitionWatchpointFire* deferred)
@@ -1113,6 +1116,7 @@ Structure* Structure::changePrototypeTransition(VM& vm, Structure* structure, JS
         if (Structure* existingTransition = structure->m_transitionTable.get(key, 0, TransitionKind::ChangePrototype)) {
             ASSERT(!existingTransition->hasPolyProto());
             existingTransition->checkOffsetConsistency();
+            structure->ensureTransitionWatchpointsHaveFired();
             return existingTransition;
         }
     }
@@ -1175,13 +1179,16 @@ Structure* Structure::attributeChangeTransitionToExistingStructureImpl(Structure
 Structure* Structure::attributeChangeTransitionToExistingStructure(Structure* structure, PropertyName propertyName, unsigned attributes, PropertyOffset& offset)
 {
     ASSERT(!isCompilationThread());
-    return attributeChangeTransitionToExistingStructureImpl(structure, propertyName, attributes, offset);
+    Structure* existingTransition = attributeChangeTransitionToExistingStructureImpl(structure, propertyName, attributes, offset);
+    if (existingTransition)
+        structure->ensureTransitionWatchpointsHaveFired();
+    return existingTransition;
 }
 
 Structure* Structure::attributeChangeTransitionToExistingStructureConcurrently(Structure* structure, PropertyName propertyName, unsigned attributes, PropertyOffset& offset)
 {
     ConcurrentJSLocker locker(structure->m_lock);
-    return attributeChangeTransitionToExistingStructureImpl(structure, propertyName, attributes, offset);
+    return structure->haveTransitionWatchpointsFired() ? attributeChangeTransitionToExistingStructureImpl(structure, propertyName, attributes, offset) : nullptr;
 }
 
 Structure* Structure::attributeChangeTransition(VM& vm, Structure* structure, PropertyName propertyName, unsigned attributes, DeferredStructureTransitionWatchpointFire* deferred)
@@ -1398,6 +1405,7 @@ Structure* Structure::nonPropertyTransitionSlow(VM& vm, Structure* structure, Tr
         if (Structure* existingTransition = structure->m_transitionTable.get(nullptr, 0, transitionKind)) {
             ASSERT(existingTransition->transitionKind() == transitionKind);
             ASSERT(existingTransition->indexingModeIncludingHistory() == indexingModeIncludingHistory);
+            structure->ensureTransitionWatchpointsHaveFired();
             return existingTransition;
         }
     }
@@ -1561,7 +1569,10 @@ Structure* Structure::addPropertyRunTransitionToExistingStructure(Structure* str
     ASSERT(!isCompilationThread());
     if (structure->isDictionary() || structure->hasBeenDictionary())
         return nullptr;
-    return structure->m_transitionTable.get(run.transitionKey(), 0, TransitionKind::PropertyRunAddition);
+    Structure* existingTransition = structure->m_transitionTable.get(run.transitionKey(), 0, TransitionKind::PropertyRunAddition);
+    if (existingTransition)
+        structure->ensureTransitionWatchpointsHaveFired();
+    return existingTransition;
 }
 
 static bool canAddProperties(Structure* structure, size_t numberOfProperties)
@@ -2420,13 +2431,40 @@ void Structure::didTransitionFromThisStructureWithoutFiringWatchpoint() const
 
 void Structure::fireStructureTransitionWatchpoint(DeferredStructureTransitionWatchpointFire* deferred) const
 {
-    if (threadsEnabled() && m_transitionWatchpointSet.tryInvalidateWithoutLock()) [[unlikely]]
+    if (threadsEnabled()) [[unlikely]] {
+        if (deferred)
+            deferred->willFire(); // By JSObject::willTransition(), once the new structure is complete.
+        else
+            fireTransitionWatchpoints(vm());
         return;
+    }
     if (deferred) {
         ASSERT(deferred->structure() == this);
         m_transitionWatchpointSet.fireAll(vm(), deferred);
     } else
         m_transitionWatchpointSet.fireAll(vm(), StructureFireDetail(this));
+}
+
+static constinit thread_local JSObject* s_objectInTransition;
+static constinit thread_local Structure* s_nextStructure;
+
+void Structure::fireTransitionWatchpoints(VM& vm, JSObject* object, Structure* next) const
+{
+    ASSERT(threadsEnabled() && !isCompilationThread());
+    // An uncacheable dictionary stays the same.
+    if (next == this || m_transitionWatchpointSet.state() == IsInvalidated || m_transitionWatchpointSet.tryInvalidateWithoutLock())
+        return;
+    EngineLocker locker { EngineLock::Watchpoints };
+    SetForScope objectScope(s_objectInTransition, object);
+    SetForScope structureScope(s_nextStructure, next);
+    m_transitionWatchpointSet.fireAll(vm, StructureFireDetail(this));
+}
+
+Structure* Structure::ofObjectInTransition(JSObject* object)
+{
+    if (threadsEnabled() && object == s_objectInTransition) [[unlikely]]
+        return s_nextStructure;
+    return object->structure();
 }
 
 void Structure::didTransitionFromThisStructure(DeferredStructureTransitionWatchpointFire* deferred) const
@@ -2714,14 +2752,16 @@ Structure* Structure::setBrandTransitionFromExistingStructureImpl(Structure* str
 Structure* Structure::setBrandTransitionFromExistingStructureConcurrently(Structure* structure, UniquedStringImpl* brandID)
 {
     ConcurrentJSLocker locker(threadsEnabled() ? nullptr : &structure->m_lock);
-    return setBrandTransitionFromExistingStructureImpl(structure, brandID);
+    return structure->haveTransitionWatchpointsFired() ? setBrandTransitionFromExistingStructureImpl(structure, brandID) : nullptr;
 }
 
 Structure* Structure::setBrandTransition(VM& vm, Structure* structure, Symbol* brand, DeferredStructureTransitionWatchpointFire* deferred)
 {
     Structure* existingTransition = setBrandTransitionFromExistingStructureImpl(structure, &brand->uid());
-    if (existingTransition) 
+    if (existingTransition) {
+        structure->ensureTransitionWatchpointsHaveFired();
         return existingTransition;
+    }
 
     Structure* transition = BrandedStructure::create(vm, structure, &brand->uid(), deferred);
     transition->setTransitionKind(TransitionKind::SetBrand);
@@ -2750,9 +2790,11 @@ Structure* Structure::setBrandTransition(VM& vm, Structure* structure, Symbol* b
 
 void DeferredStructureTransitionWatchpointFire::fireAllSlow()
 {
+    // With threads the object has seen to it.
+    if (threadsEnabled())
+        return m_structure->fireTransitionWatchpoints(m_vm);
     StructureFireDetail detail(m_structure);
     watchpointsToFire().fireAll(m_vm, detail);
-    didFire();
 }
 
 void Structure::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope collectionScope)

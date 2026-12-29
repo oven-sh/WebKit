@@ -587,13 +587,18 @@ ALWAYS_INLINE Structure* Structure::addPropertyTransitionToExistingStructureImpl
 ALWAYS_INLINE Structure* Structure::addPropertyTransitionToExistingStructure(Structure* structure, PropertyName propertyName, unsigned attributes, PropertyOffset& offset)
 {
     ASSERT(!isCompilationThread());
-    return addPropertyTransitionToExistingStructureImpl(structure, propertyName.uid(), attributes, offset);
+    Structure* existingTransition = addPropertyTransitionToExistingStructureImpl(structure, propertyName.uid(), attributes, offset);
+    if (existingTransition)
+        structure->ensureTransitionWatchpointsHaveFired();
+    return existingTransition;
 }
 
 ALWAYS_INLINE Structure* Structure::addPropertyTransitionToExistingStructureConcurrently(Structure* structure, UniquedStringImpl* uid, unsigned attributes, PropertyOffset& offset)
 {
     ConcurrentJSLocker locker(structure->m_lock);
     Structure* result = addPropertyTransitionToExistingStructureImpl(structure, uid, attributes, offset);
+    if (!structure->haveTransitionWatchpointsFired()) [[unlikely]]
+        return nullptr;
     if (result && structure->vm().mayHaveUncacheableTransitions() && !(result->previousID() == structure && result->hasSameCellFlagsAs(*structure)))
         return nullptr;
     return result;

@@ -157,6 +157,7 @@ private:
     // The rest belongs to the thread while it runs, and to the collector in a pause.
     bool m_hasRunSinceLastCollection { true };
     bool m_needsEpilogue { false };
+    bool m_codeMayHaveBeenPatched { false };
     bool m_sweepIsDue { false };
     bool m_wasAheadOfShare { false };
     bool m_shouldCollect { false };
