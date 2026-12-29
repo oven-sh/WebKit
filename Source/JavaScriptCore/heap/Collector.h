@@ -439,8 +439,6 @@ private:
     UTF8CString m_signpostMessage;
     uint64_t m_signpostVersion { 0 };
 
-    Seconds m_longestPauseOfCollection;
-
     // Only where a compiled program without threads has the Collector to itself.
     std::unique_ptr<CollectionPacer> m_pacer;
 };
