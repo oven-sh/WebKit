@@ -127,6 +127,9 @@ for (const length of [20, 3000, 70000]) {
     const object = { [key]: true };
     assert(!is8BitString(Object.keys(object)[0]));
     for (const make of [() => "<" + text, () => narrow("<" + text), () => narrow("<" + text + ">").slice(0, -1)]) {
+        // The DFG would fold the string into the atom.
+        noDFG(make);
+        noInline(make);
         for (const use of [string => object[string], string => string in object]) {
             const string = make();
             assert(use(string) && use(string));
