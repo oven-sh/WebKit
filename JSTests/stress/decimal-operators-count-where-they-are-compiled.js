@@ -1,4 +1,4 @@
-//@ requireOptions("--useDecimal=1", "--useDecimalOperators=1", "--useConcurrentJIT=0", "--maximumOptimizationCandidateBytecodeCost=1000", "--maximumFTLCandidateBytecodeCost=300", "--thresholdForFTLOptimizeAfterWarmUp=1000")
+//@ requireOptions("--useDecimal=1", "--useDecimalOperators=1", "--useConcurrentJIT=0", "--maximumOptimizationCandidateBytecodeCost=1000", "--maximumFTLCandidateBytecodeCost=300", "--maximumInliningCallerBytecodeCost=150", "--thresholdForFTLOptimizeAfterWarmUp=1000")
 //@ runDefault
 // The limits of size are for what the compilers have to look at.
 
@@ -25,7 +25,22 @@ function isInlined(tier, ...operands) {
     return run(caller, operands);
 }
 
+function inlines(terms, ...operands) {
+    const callee = Function(`return $vm.dfgTrue(); // ${numberOfFunctions++}`);
+    noDFG(callee);
+    const caller = Function("callee", `return a => { const sum = ${"a + ".repeat(terms)}a; return [$vm.dfgTrue(), callee()]; }; // ${numberOfFunctions++}`)(callee);
+    noFTL(caller);
+    const [isOptimized, hasInlined] = run(caller, operands);
+    if (!isOptimized)
+        throw new Error("caller not optimized");
+    return hasInlined;
+}
+// A caller counts a part of it only.
+if ($vm.useDFGJIT() && !inlines(3, 1, new Decimal(1)))
+    throw new Error("counts too much");
+
 for (const [isOn, check] of [
+    [$vm.useDFGJIT(), inlines.bind(null, 8)],
     [$vm.useDFGJIT(), isOptimized],
     [$vm.useDFGJIT(), isInlined.bind(null, "dfg")],
     [$vm.useFTLJIT(), reachesLastTier],
@@ -50,15 +65,20 @@ if ($vm.useDFGJIT() && (!isInlinedCold(1) || isInlinedCold(new Decimal(1))))
 
 // What meets Decimals between two tiers is compiled for what it met before.
 if ($vm.useFTLJIT()) {
-    const f = Function("o", `const a = o.a, sum = ${"a + ".repeat(10)}a; return [sum, $vm.dfgTrue(), $vm.ftlTrue()];`);
+    const callee = () => $vm.ftlTrue();
+    noDFG(callee);
+    const f = Function("callee", `return o => { const a = o.a, sum = ${"a + ".repeat(6)}a; return [sum, $vm.dfgTrue(), $vm.ftlTrue(), callee()]; };`)(callee);
     noInline(f);
     while (!f({ a: 1 })[1]) { }
     const decimal = { a: new Decimal(1) };
     f(decimal);
-    if (!run(f, [{ a: 1 }])[2])
+    const [, , hasReachedLastTier, hasInlined] = run(f, [{ a: 1 }]);
+    if (!hasReachedLastTier)
         throw new Error("not in the last tier");
+    if (!hasInlined)
+        throw new Error("counts what it has left out");
     const [sum, , isInLastTier] = f(decimal);
-    if (isInLastTier || sum != new Decimal(11))
+    if (isInLastTier || sum != new Decimal(7))
         throw new Error("compiled for Decimals");
     if (run(f, [decimal, { a: 1 }])[2] || numberOfDFGCompiles(f) > 2)
         throw new Error("not settled");

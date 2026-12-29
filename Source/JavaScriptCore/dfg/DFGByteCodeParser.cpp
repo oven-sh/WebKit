@@ -214,6 +214,16 @@ private:
 
 #pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 
+// With a third of its half for Decimals, an operator counts as much as the call of a method. The FTL leaves out halves that are too large for it.
+static bool isTooLargeToInlineCodeIntoWithDecimalOperators(Graph& graph)
+{
+    unsigned cost = graph.m_profiledBlock->bytecodeCost();
+    unsigned costOfHalves = graph.m_profiledBlock->costOfDecimalOperators();
+    if (!costOfHalves || (graph.m_plan.isFTL() && cost + costOfHalves > Options::maximumFTLCandidateBytecodeCost()))
+        return false;
+    return cost + costOfHalves / 3 > Options::maximumInliningCallerBytecodeCost();
+}
+
 static bool hasDecimalOperations(CodeBlock* baselineCodeBlock)
 {
     if (CodeBlock* replacement = baselineCodeBlock->replacement(); replacement && replacement->learnsFromExitSitesAlone())
@@ -485,6 +495,7 @@ public:
         , m_inlineStackTop(nullptr)
         , m_currentInstruction(nullptr)
         , m_hasDebuggerEnabled(graph.hasDebuggerEnabled())
+        , m_isTooLargeWithDecimalOperators(isTooLargeToInlineCodeIntoWithDecimalOperators(graph))
     {
         ASSERT(m_profiledBlock);
     }
@@ -1883,6 +1894,7 @@ private:
 
     const JSInstruction* m_currentInstruction;
     const bool m_hasDebuggerEnabled;
+    const bool m_isTooLargeWithDecimalOperators;
     bool m_hasAnyForceOSRExits { false };
     Vector<std::pair<VariableAccessData*, SpeculatedType>> m_predictionsAtCatches;
     bool m_mayGuessWhichHalfOfOperatorRuns { true };
@@ -2463,7 +2475,7 @@ std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant c
         return { UINT_MAX, InlineAttribute::None };
     }
 
-    if (!isSmallEnoughToInlineCodeInto(m_codeBlock)) {
+    if (!isSmallEnoughToInlineCodeInto(m_codeBlock) || m_isTooLargeWithDecimalOperators) {
         VERBOSE_LOG("    Failing because the caller is too large.\n");
         return { UINT_MAX, InlineAttribute::None };
     }
@@ -15528,7 +15540,7 @@ void ByteCodeParser::planInlining()
     if (!Options::useGlobalInliningPlanner())
         return;
     // Unlinked DFG cannot inline at all, so there is nothing to plan.
-    if (m_graph.m_plan.isUnlinked())
+    if (m_graph.m_plan.isUnlinked() || m_isTooLargeWithDecimalOperators)
         return;
     m_inliningPlan.build(m_profiledBlock, m_graph.m_plan.jitType());
 }
