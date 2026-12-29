@@ -1474,12 +1474,12 @@ ALWAYS_INLINE void JSObject::initializeIndex(ObjectInitializationScope& scope, u
         ASSERT(i < butterfly->publicLength());
         ASSERT(i < butterfly->vectorLength());
         if (!v.isNumber()) {
-            convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
+            convertDoubleToContiguousWhileInitializingIndex(vm, i, v);
             return;
         }
         double value = v.asNumber();
         if (value != value) {
-            convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
+            convertDoubleToContiguousWhileInitializingIndex(vm, i, v);
             return;
         }
         butterfly->contiguousDouble().at(this, i) = value;

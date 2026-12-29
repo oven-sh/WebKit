@@ -32,6 +32,7 @@
 #include "BytecodeStructs.h"
 #include "CheckpointOSRExitSideState.h"
 #include "DFGOSRExitCompilerCommon.h"
+#include "ElementAssembler.h"
 #include "FTLJITCode.h"
 #include "FTLLocation.h"
 #include "FTLOSRExit.h"
@@ -40,6 +41,7 @@
 #include "FTLState.h"
 #include "JSCJSValueInlines.h"
 #include "LinkBuffer.h"
+#include "LoopHolds.h"
 #include "MaxFrameExtentForSlowPathCall.h"
 #include "OperandsInlines.h"
 #include "ProbeContext.h"
@@ -214,6 +216,11 @@ static MacroAssemblerCodeRef<OSRExitPtrTag> compileStub(VM& vm, unsigned exitID,
     // Note that the stack is as B3 left it except for the slot that we made above for saveAllRegisters().
 
     saveAllRegisters(jit, registerScratch);
+
+    if (jitCode->numberOfHolds) [[unlikely]] {
+        jit.loadCurrentVM(GPRInfo::regT0);
+        ElementAssembler::releaseVectors(jit, jitCode->numberOfHolds, GPRInfo::regT0, GPRInfo::regT1);
+    }
     
     if constexpr (validateDFGDoesGC) {
         if (Options::validateDoesGC()) {
@@ -656,6 +663,8 @@ static MacroAssemblerCodeRef<OSRExitPtrTag> compileStub(VM& vm, unsigned exitID,
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame* callFrame, void* returnPC))
 {
     VM& vm = callFrame->deprecatedVM();
+    if (threadsUseJIT()) [[unlikely]]
+        LoopHolds::releaseVectors(vm);
     // Don't need an ActiveScratchBufferScope here because we DeferGCForAWhile below.
 
     if constexpr (validateDFGDoesGC) {

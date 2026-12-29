@@ -260,6 +260,8 @@ namespace JSC {
     macro(resizeAsyncFunctionGenerator) \
     macro(appendToDisposableStack) \
     macro(tryClaimDisposableStack) \
+    macro(arrayIteratorNextUnderLock) \
+    macro(tryAdvanceArrayIterator) \
     macro(claimGenerator) \
     macro(releaseGenerator) \
     macro(beginHold) \

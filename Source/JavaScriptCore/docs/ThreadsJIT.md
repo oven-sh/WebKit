@@ -109,7 +109,7 @@ So readers need no owner, no right and no watchpoint, and do not write to the ob
 | Overwrite a property in the cell, or a variable | As without threads |
 | Any store to an object that has not escaped | As without threads |
 | Add a property, overwrite one in the butterfly, store an element, `push()` | In a [write](#writes): no atomic operation for the owner, and the lock for others |
-| Overwrite elements in a loop that calls nothing | As without threads, behind a [hold](#polls-and-loops) |
+| Overwrite elements in a loop that calls nothing | As without threads, behind a [hold](#holds) |
 
 Ownership only makes the fifth row cheaper. No fact rests on it, so a tag may vanish at any time, and a failed test of one is never an exit.
 
@@ -160,7 +160,7 @@ The like rule is that **a butterfly which has been read as one shape can be read
 - Behind the load of the butterfly, one look at the header shows the same shape, no held bit and no `elementsMayMove()`. The held bit is ordinary, so that case waits and does not exit.
 - Butterfly, length and elements are then kept as today. A length that is too long finds a hole. **A miss is not answered from what was kept:** a hole or an index beyond the length exits, or stands alone.
 - The collector does not visit a replaced butterfly, and an alias may have found the new one. So a late phase compares a kept butterfly with the object's before it is used again, if a node that can collect,
-  a write or the load of another butterfly lies in between. That needs no fence, since it is a second load of one word.
+  a write, the load of another butterfly or any shared load that is not from this one lies in between. That needs no fence, since it is a second load of one word.
 
 ### No older value after a newer one
 
@@ -195,7 +195,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 **`CheckTraps` clobbers the world,** like a call. That covers a switch of Threads, a detached buffer and `while (!ctl.stop)`. An inlined function has none at its entry.
 
 In the FTL an innermost loop that calls nothing runs in *strips* of up to 1024 turns. The inner loop only counts, and the poll is in a loop around it. So whatever is hoisted is loaded and tested again for each strip, and
-a loop sees a write as late as a [burst](Threads.md#bursts) does. A strip that neither allocates nor locks can *hold* the arrays that it overwrites, as a burst does (`LoopHolds`), by the thread's tag or by the shared bit, which outlasts a collection.
+a loop sees a write as late as a [burst](Threads.md#bursts) does. A strip can [hold](#holds) the arrays that it overwrites, as a burst does (`LoopHolds`), by the thread's tag or by the shared bit, which outlasts a collection.
 
 ### Why this one
 
@@ -369,16 +369,31 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 
 `ElementAssembler` has the accesses for all tiers. Right behind Fixup, each node that uses a butterfly's elements or length gets one of two forms.
 
-- A length, and a read that expects to find its element, keep their node. Their storage is a `GetValidatedButterfly`, and a length is only merged with one from the same such node.
+- A length, and a read or a store that expects to be in bounds, keep their node. Their storage is a `GetValidatedButterfly`, and a length is only merged with one from the same such node.
   A late phase adds `CheckButterfly`. If these keep exiting, the site stands alone.
+  A store tests the current length. Unless its array has not escaped, it is in a shared write or behind a [hold](#holds), and tests the shape and the butterfly there.
 - Any other becomes an `AccessSharedElements`, which stands alone. It takes from `CheckArray` and its like only that it has an object, or an array.
-  A lock that is held, a hole, an `ArrayStorage` and elements that may move go to an operation, which locks.
+  A miss that gives `undefined` is confirmed in a shared write. A lock that is held, any other miss, an `ArrayStorage` and elements that may move go to an operation, which locks.
+- A read whose length is from before a `pop()` can find the element of a `push()` that has not stored its length yet.
 - On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
 - The other functions of `Array.prototype` stay calls. Spread and `apply()` use the interpreter's C++.
-- A step of an array iterator object is an operation too. `for`-`of` over an array makes no such object.
+- A step of an array iterator object replaces the index if that is still the one which it has read. To end the iterator it reads the length again, under the lock. Allocation sinking takes either for a plain store. If it keeps failing, the whole step is an operation.
+  With the DFG, `next()` is a function of `ThreadOperations.js` that does the same. `for`-`of` over an array makes no such object.
 
 Views have their ordinary code. A poll counts as changing every view's vector, length and elements. Those of a constant view are folded until its realm first detaches one.
 `Atomics` count as changing everything. In line they exit if the thread has a `lastIndex` of its own to give up.
+
+### Holds
+
+In a strip, each array that is overwritten and likely to be the same in each turn gets one of eight slots. While the thread has the array in that slot of its `LoopHolds`, the VM has its butterfly and length (`HeldVector`).
+
+    store:  if (index >= vm.held[slot].length) hold the array;  butterfly[index] = value
+
+If the butterfly was not hoisted, that is compared too. The write barrier stays.
+
+- **A hold is only a cache.** Each store asks for it, so any code may release all holds, and must before it waits for another thread. The operations of reads and writes do. So does a `ReleaseHolds`
+  on each way out of the strip and in each block that may allocate or lock in another way, and so does an OSR exit. If every turn gets to such a block, the stores are writes.
+- An array is held in line by the thread's tag, or by the shared bit if the thread need not fence. Otherwise an operation adopts it or sets that bit. If `LoopHolds` refuses, it makes that one store under the lock.
 
 ## Built-in objects
 

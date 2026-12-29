@@ -610,6 +610,21 @@ static bool tryTagForJIT(VM& vm, JSCell* cell, bool isShared)
     return tag != BeingTaken && tryChangeTag(cell, tag, opens ? static_cast<uint32_t>(SharedRead) : words.tag);
 }
 
+void adoptForLoop(VM& vm, JSCell* array)
+{
+    OwnershipWords& words = vm.ownership();
+    auto& word = headerOf(ThreadLocks::wordOf(array));
+    uint32_t header = word.load();
+    uint32_t owned = WTF::atomicLoad<MemoryOrder::Relaxed>(&words.owned);
+    int tag = tagIn(header);
+    if (header & lockBits || (header & tagMask) == owned)
+        return;
+    if (tag > 0 && tag < Unowned && owned >> tagShift != NoTag && &array->owningVM() == &vm && word.compare_exchange_strong(header, (header & ~tagMask) | owned))
+        return;
+    LoopHolds::releaseVectors(vm);
+    tryTagForJIT(vm, array, false);
+}
+
 void reviewWrite(VM& vm, JSCell* cell, bool isShared)
 {
     OwnershipWords& words = vm.ownership();

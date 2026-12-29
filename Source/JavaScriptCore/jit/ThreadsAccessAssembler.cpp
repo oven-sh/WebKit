@@ -10,9 +10,11 @@
 
 #include "AOTOwnership.h"
 #include "CCallHelpers.h"
+#include "ElementAssembler.h"
 #include "InlineCacheCompiler.h"
 #include "JSCInlines.h"
 #include "LinkBuffer.h"
+#include "LoopHolds.h"
 #include "ScratchRegisterAllocator.h"
 
 namespace JSC::ThreadsAccess {
@@ -72,6 +74,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationBeginWrite, void, (VM* vm, uintptr_t 
 {
     ASSERT(!ThreadLocks::holdsAny());
     auto* cell = std::bit_cast<JSCell*>(cellBits);
+    LoopHolds::releaseVectors(*vm);
     if (vm->ownership().locksUntilReview < 0)
         Ownership::reviewWrite(*vm, cell, isShared);
     if (isShared)
@@ -156,7 +159,7 @@ public:
 
         JumpList keepsState;
         urshift32(headerGPR, TrustedImm32(Ownership::tagShift), scratchGPR);
-        keepsState.append(branch32(Equal, scratchGPR, OWNERSHIP_WORD(vmGPR, tag)));
+        Jump hasOwnTag = branch32(Equal, scratchGPR, OWNERSHIP_WORD(vmGPR, tag));
         callsOperation.append(branch32(Above, scratchGPR, TrustedImm32(mode == WriteMode::Shared ? Ownership::SharedRead : Ownership::Closed)));
         keepsState.append(branchTest32(Zero, scratchGPR));
         keepsState.append(branch32(AboveOrEqual, scratchGPR, TrustedImm32(Ownership::Unowned)));
@@ -172,6 +175,9 @@ public:
         xor32(headerGPR, scratchGPR);
         Jump adopts = jump();
 
+        // A strip may hold the cell by that tag. The plain unlock could wipe out the bit of LoopHolds::keepHoldWithoutTag().
+        hasOwnTag.link(this);
+        ElementAssembler::releaseVectors(*this, HeldVector::count, vmGPR, scratchGPR);
         keepsState.link(this);
         move(headerGPR, scratchGPR);
         adopts.link(this);

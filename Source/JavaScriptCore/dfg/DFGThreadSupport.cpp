@@ -9,6 +9,7 @@
 #if ENABLE(DFG_JIT)
 
 #include "DFGGraph.h"
+#include "DFGSharedElements.h"
 #include "JSCJSValueInlines.h"
 #include <wtf/CommaPrinter.h>
 #include <wtf/StringPrintStream.h>
@@ -19,6 +20,8 @@ namespace JSC::DFG {
 static ThreadSupport byArrayMode(Node* node, ThreadSupport ifGeneric)
 {
     switch (node->arrayMode().type()) {
+    case Array::DirectArguments:
+    case Array::ScopedArguments:
     case Array::ForceExit:
     case Array::String:
         return ThreadSupport::Safe;
@@ -28,7 +31,7 @@ static ThreadSupport byArrayMode(Node* node, ThreadSupport ifGeneric)
     case Array::Int32:
     case Array::Double:
     case Array::Contiguous:
-        return node->op() == GetArrayLength || (node->op() == GetByVal && node->arrayMode().speculation() == Array::InBounds) ? ThreadSupport::HasForm : ThreadSupport::Refused;
+        return node->op() == GetArrayLength || ((node->op() == GetByVal || node->op() == PutByVal || node->op() == PutByValDirect) && node->arrayMode().speculation() == Array::InBounds) ? ThreadSupport::HasForm : ThreadSupport::Refused;
     default:
         return node->arrayMode().isSomeTypedArrayView() ? ThreadSupport::Safe : ThreadSupport::Refused;
     }
@@ -295,6 +298,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(PublicationFence, HasForm)
     ENTRY(BeginStrip, HasForm)
     ENTRY(StripGoesOn, HasForm)
+    ENTRY(ReleaseHolds, HasForm)
 
     // Inline caches
     ENTRY(GetById, HasForm)
@@ -337,7 +341,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(MultiGetByVal, node->arrayModes() & ~ALL_TYPED_ARRAY_MODES ? Refused : Safe)
     ENTRY(PutByVal, byArrayMode(node, Generic))
     ENTRY(PutByValDirect, byArrayMode(node, Generic))
-    ENTRY(PutByValDirectResolved, byArrayMode(node, Refused))
+    ENTRY(PutByValDirectResolved, initializesNewArray(node) ? HasForm : byArrayMode(node, Refused))
     ENTRY(MultiPutByVal, node->arrayModes() & ~ALL_TYPED_ARRAY_MODES ? Refused : Safe)
     ENTRY(HasIndexedProperty, byArrayMode(node, Generic))
     ENTRY(CheckArray, Safe)

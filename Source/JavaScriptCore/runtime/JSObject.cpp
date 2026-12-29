@@ -1640,7 +1640,7 @@ ArrayStorage* JSObject::convertInt32ToArrayStorage(VM& vm)
     return convertInt32ToArrayStorage(vm, suggestedArrayStorageTransition());
 }
 
-ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm)
+ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm, IsBeingInitialized isBeingInitialized)
 {
     ASSERT(hasDouble(indexingType()));
     ASSERT(!isCopyOnWrite(indexingMode()));
@@ -1651,8 +1651,9 @@ ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm)
     Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred);
 
     auto* butterfly = this->butterfly();
-    // Optimized code of another thread may go on reading the old butterfly as doubles. An array that is not locked is still being made.
-    bool convertsCopy = threadsUseJIT() && ThreadLocks::holds(ThreadLocks::wordOf(this)) && !oldStructure->hasElementsStartOffset();
+    // Optimized code of another thread may go on reading the old butterfly as doubles. It keeps none whose elements may move.
+    bool convertsCopy = threadsUseJIT() && isBeingInitialized == IsBeingInitialized::No && !oldStructure->hasElementsStartOffset();
+    ASSERT(!threadsUseJIT() || !oldStructure->hasElementsStartOffset() || elementsMayMove());
     if (convertsCopy) [[unlikely]]
         butterfly = butterfly->resizeArray(vm, this, oldStructure, 0, butterfly->vectorLength() * sizeof(double));
     for (unsigned i = butterfly->vectorLength(); i--;) {
@@ -1984,6 +1985,12 @@ void JSObject::convertDoubleToContiguousWhilePerformingSetIndex(VM& vm, unsigned
 {
     ASSERT(!value.isNumber() || value.asNumber() != value.asNumber());
     convertDoubleToContiguous(vm);
+    setIndexQuickly(vm, index, value);
+}
+
+void JSObject::convertDoubleToContiguousWhileInitializingIndex(VM& vm, unsigned index, JSValue value)
+{
+    convertDoubleToContiguous(vm, IsBeingInitialized::Yes);
     setIndexQuickly(vm, index, value);
 }
 

@@ -88,3 +88,34 @@ function hold(callback)
     @endHold(this);
     return result;
 }
+
+// It has one result object, for the same reason as the next() of ArrayIteratorPrototype.js.
+@alwaysInline
+@overriddenName="next"
+function arrayIteratorNextWithThreads()
+{
+    "use strict";
+
+    if (!@isArrayIterator(this))
+        @throwTypeError("%ArrayIteratorPrototype%.next requires that |this| be an Array Iterator instance");
+
+    var done = true;
+    var value;
+
+    var index = @getArrayIteratorInternalField(this, @arrayIteratorFieldIndex);
+    if (index !== -1) {
+        var array = @getArrayIteratorInternalField(this, @arrayIteratorFieldIteratedObject);
+        // The length of anything else can be a getter, which must not run again if another thread takes the index.
+        var length = @isTypedArrayView(array) ? @typedArrayLength(array) : @isJSArray(array) ? array.length : -1;
+        if (index < length && @tryAdvanceArrayIterator(this, index, index + 1)) {
+            done = false;
+            var kind = @getArrayIteratorInternalField(this, @arrayIteratorFieldKind);
+            value = kind === @iterationKindKey ? index : array[index];
+            if (kind === @iterationKindEntries)
+                value = [index, value];
+        } else if (length < 0 || !@tryAdvanceArrayIterator(this, index, -1))
+            ({ value, done } = @arrayIteratorNextUnderLock.@call(this));
+    }
+
+    return { value, done };
+}

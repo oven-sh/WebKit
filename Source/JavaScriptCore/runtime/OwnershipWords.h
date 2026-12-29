@@ -11,6 +11,7 @@
 namespace JSC {
 
 class JSCell;
+class Butterfly;
 class LoopHolds;
 class VM;
 
@@ -57,5 +58,13 @@ struct OwnershipWords {
 };
 
 } // namespace AOT
+
+// What a strip of the FTL may overwrite, since it has the array in the same slot of its LoopHolds. The length is 0 if it has none.
+struct HeldVector {
+    static constexpr unsigned count = 8;
+
+    Butterfly* butterfly;
+    uint32_t length;
+};
 
 } // namespace JSC

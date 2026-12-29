@@ -3194,6 +3194,12 @@ public:
         return child2()->transition()->previous->outOfLineCapacity();
     }
 
+    unsigned numberOfHolds()
+    {
+        ASSERT(op() == ReleaseHolds);
+        return m_opInfo.as<unsigned>();
+    }
+
     bool stripEndsAtTrap()
     {
         ASSERT(op() == StripGoesOn);

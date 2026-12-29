@@ -5794,6 +5794,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case BeginWrite:
     case EndWrite:
     case PublicationFence:
+    case ReleaseHolds:
     case BeginStrip:
     case LogShadowChickenPrologue:
     case LogShadowChickenTail:

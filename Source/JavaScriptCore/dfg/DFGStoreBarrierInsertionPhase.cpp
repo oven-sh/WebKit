@@ -177,6 +177,9 @@ private:
         }
         
         m_currentEpoch = Epoch::first();
+        // The block before may have been left in a write, at a node that always exits.
+        m_objectOfWrite = nullptr;
+        m_writeNeedsBarrier = false;
         
         if (mode == PhaseMode::Global) {
             if (!block->cfaHasVisited)

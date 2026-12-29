@@ -311,6 +311,8 @@ public:
     // Only with threadsUseJIT().
     AOT::OwnershipWords& ownership() { return m_ownership; }
     static constexpr ptrdiff_t offsetOfOwnership() { return OBJECT_OFFSETOF(VM, m_ownership); }
+    std::span<HeldVector> heldVectors() LIFETIME_BOUND { return m_heldVectors; }
+    static constexpr ptrdiff_t offsetOfHeldVector(unsigned slot) { return OBJECT_OFFSETOF(VM, m_heldVectors) + slot * sizeof(HeldVector); }
 
     Watchdog* watchdog() { return m_watchdog.getIfExists(); }
     Watchdog& ensureWatchdog() { return m_watchdog.get(*this); }
@@ -511,6 +513,7 @@ private:
     // That of the thread which has the API lock.
     ThreadLocks::Slot* m_slotOfMachineCode { nullptr };
     AOT::OwnershipWords m_ownership { };
+    std::array<HeldVector, HeldVector::count> m_heldVectors { };
 
     bool hasEntryScopeServiceRequest(EntryScopeService service)
     {

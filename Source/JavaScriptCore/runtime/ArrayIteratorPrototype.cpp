@@ -34,7 +34,11 @@ namespace JSC {
 
 const ClassInfo ArrayIteratorPrototype::s_info = { "Array Iterator"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(ArrayIteratorPrototype) };
 
-static JSC_DECLARE_HOST_FUNCTION(arrayIteratorProtoFuncNextWithThreads);
+JSC_DEFINE_HOST_FUNCTION(arrayIteratorPrivateFuncTryAdvance, (JSGlobalObject*, CallFrame* callFrame))
+{
+    auto* iterator = uncheckedDowncast<JSArrayIterator>(callFrame->uncheckedArgument(0));
+    return JSValue::encode(jsBoolean(iterator->tryAdvance(callFrame->uncheckedArgument(1).asAnyInt(), callFrame->uncheckedArgument(2).asAnyInt())));
+}
 
 JSC_DEFINE_HOST_FUNCTION(arrayIteratorProtoFuncNextWithThreads, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -64,7 +68,9 @@ void ArrayIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
     // A compiled image has its own code for the built-in, which only the realms that run the program get.
-    if (threadsEnabled() && !hasCompiledBuiltins(globalObject)) [[unlikely]]
+    if (threadsUseJIT() && Options::useDFGJIT()) [[unlikely]]
+        JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(Identifiers::nextAtom(), threadOperationsArrayIteratorNextWithThreadsCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    else if (threadsEnabled() && !hasCompiledBuiltins(globalObject)) [[unlikely]]
         JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifiers::nextAtom(), arrayIteratorProtoFuncNextWithThreads, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public);
     else
         JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(Identifiers::nextAtom(), arrayIteratorPrototypeNextCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));

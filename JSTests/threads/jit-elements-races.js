@@ -52,6 +52,22 @@ race(rounds, () => ({ iterator: new Array(10 * size).keys(), theirs: 0, mine: 0 
     state => state.mine += drain(state.iterator),
     state => shouldBe(state.mine + state.theirs, 5 * size * (10 * size - 1)));
 
+const indices = Array.from({ length: 10 * size }, (_, index) => index);
+const view = new Int32Array(indices);
+for (const [iterate, loop] of [
+    [() => indices.keys(), "for (const index of iterator)"],
+    [() => indices.values(), "for (const index of iterator)"],
+    [() => indices.entries(), "for (const [, index] of iterator)"],
+    [() => view.values(), "for (const index of iterator)"],
+    [() => indices.values(), "for (let index; (index = iterator.next().value) !== undefined;)"],
+]) {
+    const drain = optimized("iterator", `let sum = 0; ${loop} sum += index; return sum;`, func => func(iterate()));
+    race(rounds, () => ({ iterator: iterate(), theirs: 0, mine: 0 }),
+        state => state.theirs = drain(state.iterator),
+        state => state.mine += drain(state.iterator),
+        state => shouldBe(state.mine + state.theirs, 5 * size * (10 * size - 1)));
+}
+
 // A restricted array shows no other thread its length or its elements.
 const restricted = new Thread(() => Thread.restrict(Array.of(1, 2, 3))).join();
 for (const expression of ["a.length", "a[0]", "a[0] = 1", "a.push(1)", "a.pop()"]) {
