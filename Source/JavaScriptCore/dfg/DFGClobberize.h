@@ -1705,6 +1705,10 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         write(SideState);
         return;
 
+    case CheckReload:
+        def(PureValue(node));
+        return;
+
     case CheckButterfly:
         read(JSObject_butterfly);
         return;
