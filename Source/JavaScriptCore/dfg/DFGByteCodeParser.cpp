@@ -1148,8 +1148,19 @@ private:
         return data;
     }
     
+    NEVER_INLINE void addInvalidationPointForFold(Node* next)
+    {
+        if (!m_exitOK || next->op() == ExitOK)
+            return;
+        m_graph.m_sharedHeap.didFoldMutableValue = false;
+        m_currentBlock->append(m_graph.addNode(InvalidationPoint, currentNodeOrigin()));
+    }
+
     Node* addToGraph(Node* node)
     {
+        if (m_graph.m_sharedHeap.didFoldMutableValue) [[unlikely]]
+            addInvalidationPointForFold(node);
+
         VERBOSE_LOG("        appended ", node, " ", Graph::opName(node->op()), "\n");
 
         m_hasAnyForceOSRExits |= (node->op() == ForceOSRExit);
@@ -11071,6 +11082,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             GetPutInfo getPutInfo(0);
             Structure* structure = nullptr;
             InlineWatchpointSet* watchpoints = nullptr;
+            bool isReadOnly = false;
             uintptr_t operand;
             {
                 ConcurrentJSLocker locker(m_inlineStackTop->m_profiledBlock->m_lock);
@@ -11087,8 +11099,10 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 SymbolTable* symbolTable = (resolveType == GlobalVar || resolveType == GlobalVarWithVarInjectionChecks) ? globalObject->symbolTable() : globalObject->globalLexicalEnvironment()->symbolTable();
                 ConcurrentJSLocker locker(symbolTable->m_lock);
                 auto iter = symbolTable->find(locker, uid);
-                if (iter != symbolTable->end(locker))
+                if (iter != symbolTable->end(locker)) {
                     watchpoints = iter->value.watchpointSet();
+                    isReadOnly = iter->value.isReadOnly();
+                }
             }
 
             if (needsDynamicLookup(resolveType, op_get_from_scope)) {
@@ -11182,6 +11196,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     JSValue value = pointer->get();
                     if (value) {
                         m_graph.watchpoints().addLazily(*watchpoints);
+                        m_graph.m_sharedHeap.didFoldMutableValue |= m_graph.usesThreads() && !isReadOnly;
                         set(bytecode.m_dst, weakJSConstant(value));
                         break;
                     }

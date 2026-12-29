@@ -97,10 +97,8 @@ void forgetStructureIfReadAgain(Graph& graph, Node* node, Edge edge, AbstractVal
     default:
         if (!readsHeader(graph, node))
             return;
-        if (graph.m_sharedHeap.mayConclude) {
-            graph.m_sharedHeap.didConclude = true;
+        if (graph.m_sharedHeap.tryConclude())
             return;
-        }
         // The back ends assert that an array mode has been checked.
         if (node->hasArrayMode() && node->arrayMode().isSpecific() && node->op() != Arrayify && node->op() != ArrayifyToStructure)
             return;
@@ -114,10 +112,8 @@ void forgetValueIfLoaded(Graph& graph, Node* node, AbstractValue& value)
 {
     if (node->hasConstant() || (heapsObservedBy(graph, node).isEmpty() && !reads(graph, node, NamedProperties)))
         return;
-    if (graph.m_sharedHeap.mayConclude) {
-        graph.m_sharedHeap.didConclude = true;
+    if (graph.m_sharedHeap.tryConclude())
         return;
-    }
     switch (node->result()) {
     case NodeResultBoolean:
         return value.setNonCellType(SpecBoolean);
@@ -204,21 +200,23 @@ Heaps heapsObservedBy(Graph& graph, Node* node)
         FOR_EACH_SHARED_HEAP(APPEND)
 #undef APPEND
     }
+    if (!heaps.isEmpty())
+        heaps.append(Watchpoint_fire);
     return heaps;
 }
 
 bool tryFoldProperty(Graph& graph, Structure* structure, PropertyOffset offset)
 {
-    UniquedStringImpl* name = nullptr;
-    structure->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
-        if (entry.offset() == offset)
-            name = entry.key();
-        return !name;
-    });
-    if (!name || !PlainStores::tryRuleOut(graph.m_vm, structure, name, offset))
-        return false;
-    graph.m_sharedHeap.foldedNames.add(name);
-    return true;
+    bool mayFold = !isInlineOffset(offset);
+    if (!mayFold) {
+        structure->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
+            if (entry.offset() == offset)
+                mayFold = PlainStores::tryRuleOut(graph.m_vm, structure, entry.key(), offset);
+            return entry.offset() != offset;
+        });
+    }
+    graph.m_sharedHeap.didFoldMutableValue |= mayFold;
+    return mayFold;
 }
 
 void describeStore(Graph& graph, StorageAccessData& data, const PutByVariant& variant)
@@ -712,20 +710,10 @@ private:
         case FilterPutByStatus:
             return testAgainIfAliasMayDisagree();
 
-        case MultiGetByOffset:
-            if (isFolded(m_node->multiGetByOffsetData().identifierNumber) && std::ranges::any_of(m_node->multiGetByOffsetData().cases, [](auto& getCase) { return getCase.method().kind() != GetByOffsetMethod::Constant; }))
-                invalidateBehindLoad();
-            return;
         case GetByOffset:
         case GetGetterSetterByOffset:
-            if (isFolded(m_node->storageAccessData().identifierNumber))
-                invalidateBehindLoad();
             if (!isInlineOffset(m_node->storageAccessData().offset))
                 loadButterflyAgain(m_node->child1(), m_node->child2());
-            return;
-        case GetClosureVar:
-            if (!m_node->child1()->hasConstant() && m_graph.m_sharedHeap.foldedScopeOffsets.get(m_node->scopeOffset().offset()))
-                invalidateBehindLoad();
             return;
         case GetButterfly:
             return;
@@ -819,18 +807,6 @@ private:
     {
         if (!m_newObjects.contains(base.node()))
             storage.setNode(m_insertionSet.insertNode(m_index, SpecNone, GetButterfly, m_node->origin, Edge(base.node(), KnownCellUse)));
-    }
-
-    bool isFolded(unsigned identifierNumber) { return m_graph.m_sharedHeap.foldedNames.contains(m_graph.identifiers()[identifierNumber]); }
-
-    void invalidateBehindLoad()
-    {
-        endWrite();
-        unsigned index = m_index + 1;
-        while (index < m_block->size() && !m_block->at(index)->origin.exitOK)
-            ++index;
-        if (index < m_block->size())
-            m_insertionSet.insertNode(index, SpecNone, InvalidationPoint, m_block->at(index)->origin);
     }
 
     void ensureWrite(Node* base, RegisteredStructureSet* structures)

@@ -144,6 +144,8 @@ private:
     NEVER_INLINE void finishNodeWithThreads(unsigned indexInBlock, Node* node, NodeType originalOp)
     {
         m_graph.m_sharedHeap.mayConclude = false;
+        if (std::exchange(m_graph.m_sharedHeap.didFoldMutableValue, false) && node->op() != originalOp && node->origin.exitOK)
+            m_insertionSet.insertNode(indexInBlock, SpecNone, InvalidationPoint, node->origin);
         if (std::exchange(m_graph.m_sharedHeap.didConclude, false) && node->op() == originalOp && m_state.isValid())
             m_interpreter.execute(indexInBlock);
         // The site is left with the structures that it has been folded for.
