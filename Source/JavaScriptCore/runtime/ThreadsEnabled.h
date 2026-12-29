@@ -97,7 +97,7 @@ ALWAYS_INLINE bool mayCompileJavaScript()
     return Options::useJIT() && (!threadsEnabled() || Options::useJSThreadsJIT());
 }
 
-// Whether executables are entered through generated thunks. They have the address of one VM in them.
+// False with threads even if useJSThreadsJIT is on. What tests this then does as the interpreter does.
 ALWAYS_INLINE bool usesJITForJavaScript()
 {
     return Options::useJIT() && !threadsEnabled();

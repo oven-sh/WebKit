@@ -1247,6 +1247,8 @@ protected:
     // If so, only move() can emit it. A number is never taken for an address.
     ALWAYS_INLINE bool isRelativeToVM(TrustedImm64 imm)
     {
+        // This finds an address that has been cast to an integer.
+        ASSERT(imm.m_provenance == ImmediateProvenance::Pointer || !m_vmOfSharedCode || !VMRelativeAddress::exists(*m_vmOfSharedCode, std::bit_cast<const void*>(imm.m_value)));
         if (imm.m_provenance != ImmediateProvenance::Pointer || !m_vmOfSharedCode) [[likely]]
             return false;
         return VMRelativeAddress::exists(*m_vmOfSharedCode, std::bit_cast<const void*>(imm.m_value));

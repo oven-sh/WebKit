@@ -205,7 +205,7 @@ private:
     bool m_isLinked : 1;
     bool m_is32Bit : 1;
     bool m_isBackedBySteps : 1 { false };
-    TriState m_didOptimize : 2 { TriState::Indeterminate };
+    TriState m_didOptimize { TriState::Indeterminate }; // In its own byte, since any thread sets it without a lock.
     unsigned m_numValueProfiles { 0 };
     unsigned m_stepsCount { 0 };
     const uint32_t* m_steps { nullptr };

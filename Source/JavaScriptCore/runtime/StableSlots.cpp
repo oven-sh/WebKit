@@ -8,6 +8,7 @@
 
 #include "JSCInlines.h"
 #include "VMGroup.h"
+#include "VMRelativeAddress.h"
 #include <wtf/TZoneMallocInlines.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -122,7 +123,7 @@ WatchpointSet* PlainStores::tryAllow(VM& vm, Structure* structure, UniquedString
     Users& users = stores.m_users.ensure(key, [&] { return Users { WatchpointSet::create(IsWatched), &vm }; }).iterator->value;
     if (users.isClosed)
         return nullptr;
-    if (users.onlyVM != &vm)
+    if (users.onlyVM != &vm || SharedCodeScope::vm())
         users.onlyVM = nullptr;
     return users.set.get();
 }

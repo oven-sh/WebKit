@@ -1365,6 +1365,10 @@ private:
         case StringReplace:
         case StringReplaceAll:
         case StringReplaceRegExp: {
+            // No match is folded with threads.
+            if (m_graph.usesThreads())
+                break;
+
             Node* stringNode = m_node->child1().node();
             String string = stringNode->tryGetString();
             if (!string)

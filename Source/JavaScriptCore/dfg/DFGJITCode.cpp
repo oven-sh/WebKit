@@ -92,6 +92,37 @@ static bool attemptToWatch(CodeBlock* codeBlock, WatchpointSet& set, CodeBlockJe
     return true;
 }
 
+std::unique_ptr<JITData> JITData::createWithThreads(CodeBlock& codeBlock)
+{
+    RefPtr code = codeBlock.jitCode();
+    std::span<const UnlinkedPropertyInlineCache> caches;
+    if (code->jitType() == JITType::DFGJIT)
+        caches = code->dfg()->m_unlinkedPropertyInlineCaches.span();
+#if ENABLE(FTL_JIT)
+    else
+        caches = code->ftl()->m_unlinkedPropertyInlineCaches.span();
+#endif
+    SharedCode* shared = code->dfgCommon()->shared.get();
+
+    std::unique_ptr<JITData> data { createImpl(caches.size(), shared ? shared->numberOfSlots() : 0) };
+    data->m_globalObject = codeBlock.globalObject();
+    data->m_stackOffset = codeBlock.stackPointerOffset() * sizeof(Register);
+    for (unsigned index = 0; index < caches.size(); ++index)
+        data->propertyCache(index).initializeFromDFGUnlinkedPropertyInlineCache(&codeBlock, caches[index]);
+    if (shared)
+        shared->instantiate(codeBlock, *data);
+    return data;
+}
+
+void* JITData::findExitStub(unsigned exitIndex) const
+{
+    for (auto& stub : m_exitStubs) {
+        if (stub.exitIndex == exitIndex)
+            return stub.code.code().taggedPtr();
+    }
+    return nullptr;
+}
+
 bool JITData::tryInitialize(VM& vm, CodeBlock* codeBlock, const JITCode& jitCode)
 {
     m_globalObject = codeBlock->globalObject();
@@ -402,23 +433,33 @@ void JITCode::setOptimizationThresholdBasedOnCompilationResult(
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-void JITCode::setOSREntryBlock(VM& vm, const JSCell* owner, CodeBlock* osrEntryBlock)
+OSREntryState& JITCode::entryStateOf(CodeBlock* codeBlock)
+{
+    auto* data = codeBlock->dfgJITData();
+    return data && data->instanceData() ? data->instanceData()->entryState : m_entryState;
+}
+
+void JITCode::setOSREntryBlock(VM& vm, CodeBlock* owner, CodeBlock* osrEntryBlock)
 {
     if (Options::verboseOSR()) {
         dataLogLn(RawPointer(this), ": Setting OSR entry block to ", RawPointer(osrEntryBlock));
         dataLogLn("OSR entries will go to ", osrEntryBlock->jitCode()->ftlForOSREntry()->addressForCall(ArityCheckMode::ArityCheckNotRequired));
     }
-    m_osrEntryBlock.set(vm, owner, osrEntryBlock);
+    entryStateOf(owner).entryFailureCount = 0;
+    entryStateOf(owner).osrEntryBlock.set(vm, owner, osrEntryBlock);
 }
 
 void JITCode::clearOSREntryBlockAndResetThresholds(CodeBlock *dfgCodeBlock)
 { 
-    ASSERT(m_osrEntryBlock);
+    OSREntryState& state = entryStateOf(dfgCodeBlock);
+    ASSERT(state.osrEntryBlock);
+    if (auto& shared = state.osrEntryBlock->jitCode()->dfgCommon()->shared)
+        shared->withdraw();
 
-    BytecodeIndex osrEntryBytecode = m_osrEntryBlock->jitCode()->ftlForOSREntry()->bytecodeIndex();
-    m_osrEntryBlock.clear();
-    osrEntryRetry = 0;
-    tierUpEntryTriggers.set(osrEntryBytecode, JITCode::TriggerReason::DontTrigger);
+    BytecodeIndex osrEntryBytecode = state.osrEntryBlock->jitCode()->ftlForOSREntry()->bytecodeIndex();
+    state.osrEntryBlock.clear();
+    state.osrEntryRetry = 0;
+    state.tierUpEntryTriggers.set(osrEntryBytecode, JITCode::TriggerReason::DontTrigger);
     setOptimizationThresholdBasedOnCompilationResult(dfgCodeBlock, CompilationResult::CompilationDeferred);
 }
 #endif // ENABLE(FTL_JIT)

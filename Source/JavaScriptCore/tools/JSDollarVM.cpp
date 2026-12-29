@@ -2217,6 +2217,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionLLintTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionBaselineJITTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionCurrentTier);
 static JSC_DECLARE_HOST_FUNCTION(functionMissesOfInlineCaches);
+static JSC_DECLARE_HOST_FUNCTION(functionRunsTakenCode);
 static JSC_DECLARE_HOST_FUNCTION(functionNoInline);
 static JSC_DECLARE_HOST_FUNCTION(functionSetStartupJITDeferralScale);
 static JSC_DECLARE_HOST_FUNCTION(functionTriggerMemoryPressure);
@@ -2873,6 +2874,21 @@ JSC_DEFINE_HOST_FUNCTION(functionBaselineJITTrue, (JSGlobalObject* globalObject,
     CallerFrameJITTypeFunctor functor;
     StackVisitor::visit(callFrame, vm, functor);
     return JSValue::encode(jsBoolean(functor.jitType() == JITType::BaselineJIT));
+}
+
+// Returns whether a call of the function on this VM runs optimized code that another VM has compiled.
+// Usage: isTaken = $vm.runsTakenCode(func)
+JSC_DEFINE_HOST_FUNCTION(functionRunsTakenCode, ([[maybe_unused]] JSGlobalObject* globalObject, [[maybe_unused]] CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(DFG_JIT)
+    auto* function = dynamicDowncast<JSFunction>(callFrame->argument(0));
+    if (CodeBlock* first = threadsUseJIT() && function && !function->isHostFunction() ? function->jsExecutable()->codeBlockForCall() : nullptr) {
+        if (CodeBlock* version = first->versionFor(globalObject->vm()))
+            return JSValue::encode(jsBoolean(version->hasTakenItsCode()));
+    }
+#endif
+    return JSValue::encode(jsBoolean(false));
 }
 
 // Returns the tier of the machine code that calls it: 0 for the LLInt, 1 for the baseline JIT, 2 for the DFG and 3 for the FTL.
@@ -6825,6 +6841,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "baselineJITTrue"_s, functionBaselineJITTrue, 0);
     addFunction(vm, alwaysAllow, "currentTier"_s, functionCurrentTier, 0);
     addFunction(vm, allowIfNotFuzz, "missesOfInlineCaches"_s, functionMissesOfInlineCaches, 0);
+    addFunction(vm, alwaysAllow, "runsTakenCode"_s, functionRunsTakenCode, 1);
 
     addFunction(vm, alwaysAllow, "noInline"_s, functionNoInline, 1);
     addFunction(vm, alwaysAllow, "setStartupJITDeferralScale"_s, functionSetStartupJITDeferralScale, 1);

@@ -1589,8 +1589,8 @@ public:
         functor(TypeofType::Undefined, true);
     }
     
-    // Right behind emitFunctionPrologue(). After a trap the call begins again, so the code behind this does not see a poll.
-    void emitStackCheckAndPoll(VM&, unsigned frameSize);
+    // Right behind emitFunctionPrologue(). The code behind this does not see a poll.
+    void emitStackCheckAndPoll(VM&, unsigned frameSize, CodePtr<JSEntryPtrTag>& behindPoll);
 
     void emitVirtualCall(VM&, CallLinkInfo*);
     void emitVirtualCallWithoutMovingGlobalObject(VM&, GPRReg callLinkInfoGPR, CallMode);
@@ -1625,6 +1625,8 @@ public:
     
     // The allocator in the profile of a constructor is another thread's, if that was the first to call it. The structure must not be null.
     JS_EXPORT_PRIVATE void emitLoadAllocatorOfFinalObject(VM&, GPRReg structureGPR, GPRReg allocatorGPR, GPRReg scratchGPR);
+    // True if that can be null: in shared code, on a VM that has not made its own yet.
+    bool emitLoadAllocator(LocalAllocator*, GPRReg);
     void emitAllocate(GPRReg resultGPR, const JITAllocator&, GPRReg allocatorGPR, GPRReg scratchGPR, JumpList& slowPath, SlowAllocationResult = SlowAllocationResult::ClearToNull);
     
     // With threads, arrays and plain objects are born with their VM's tag.

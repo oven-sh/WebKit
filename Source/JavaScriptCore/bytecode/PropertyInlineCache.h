@@ -267,6 +267,7 @@ public:
     };
 
     Registers registers() const;
+    static Registers registersOfHandlers(AccessType);
 
     GPRReg baseGPR() const { return registers().baseGPR; }
     GPRReg valueGPR() const { return registers().valueGPR; }

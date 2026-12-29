@@ -503,6 +503,7 @@ dfg/DFGRegisteredStructureSet.cpp
 dfg/DFGSSAConversionPhase.cpp
 dfg/DFGSSALoweringPhase.cpp
 dfg/DFGSharedBuiltins.cpp
+dfg/DFGSharedCode.cpp
 dfg/DFGSharedElements.cpp
 dfg/DFGSharedHeap.cpp
 dfg/DFGSnippetParams.cpp

@@ -334,11 +334,13 @@ void ftlThunkAwareRepatchCall(CodeBlock* codeBlock, CodeLocationCall<JSInternalP
 #if ENABLE(FTL_JIT)
     if (codeBlock->jitType() == JITType::FTLJIT) {
         VM& vm = codeBlock->vm();
-        FTL::Thunks& thunks = *vm.ftlThunks;
+        FTL::Thunks& thunks = *vm.rootVM().ftlThunks;
         CodePtr<JITThunkPtrTag> slowPathThunk = MacroAssembler::readCallTarget<JITThunkPtrTag>(call);
         FTL::SlowPathCallKey key = thunks.keyForSlowPathCallThunk(slowPathThunk);
         key = key.withCallTarget(newCalleeFunction);
         MacroAssembler::repatchCall(call, thunks.getSlowPathCallThunk(vm, key).code());
+        if (threadsEnabled()) [[unlikely]]
+            SharedCodeScope::willRunSharedCode();
         return;
     }
 #else // ENABLE(FTL_JIT)

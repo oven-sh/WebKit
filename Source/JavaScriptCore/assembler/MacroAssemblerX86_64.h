@@ -2840,9 +2840,11 @@ public:
     NEVER_INLINE void moveRelativeToVM(TrustedImm64 imm, RegisterID dest)
     {
         auto address = *VMRelativeAddress::of(*m_vmOfSharedCode, std::bit_cast<const void*>(imm.m_value));
-        loadCurrentVM(dest);
-        if (address.field)
-            m_assembler.movq_mr(*address.field, dest, dest);
+        auto base = static_cast<RegisterID>(address.base.value_or(dest));
+        if (!address.base)
+            loadCurrentVM(dest);
+        for (int32_t field : address.fields)
+            m_assembler.movq_mr(field, std::exchange(base, dest), dest);
         if (address.offset)
             m_assembler.leaq_mr(address.offset, dest, dest);
     }
