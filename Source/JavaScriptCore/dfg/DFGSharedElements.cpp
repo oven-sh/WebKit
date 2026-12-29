@@ -300,6 +300,13 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationGetValidatedButterfly, Butterfly*, (J
     return (object->indexingType() & IndexingShapeMask) == shape && !object->elementsMayMove() ? object->butterfly() : nullptr;
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWaitForChangeOfElements, void, (JSObject* object))
+{
+    assumeThreadsEnabledIs<true>();
+    LoopHolds::releaseVectors(object->vm());
+    SharedCellLocker locker { object };
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationHoldAndOverwriteElement, size_t, (VM* vm, JSObject* array, Butterfly* butterfly, uint32_t index, int64_t bits, uint32_t slotAndShape))
 {
     assumeThreadsEnabledIs<true>();
@@ -380,6 +387,8 @@ void SpeculativeJIT::compileCheckButterfly(Node* node)
     GPRReg objectGPR = object.gpr();
     GPRReg butterflyGPR = butterfly.gpr();
 
+    if (node->waitsForChange())
+        addSlowPathGenerator(slowPathCall(ElementAssembler::branchIfHeld(*this, objectGPR), this, operationWaitForChangeOfElements, NeedToSpill, ExceptionCheckRequirement::CheckNotNeeded, NoResult, objectGPR));
     speculationCheck(UnstableButterfly, JSValueSource(), nullptr, branchPtr(NotEqual, Address(objectGPR, JSObject::butterflyOffset()), butterflyGPR));
     noResult(node);
 }
@@ -628,6 +637,12 @@ bool performLiteralLengthFolding(Graph& graph)
     return runPhase<LiteralLengthFoldingPhase>(graph);
 }
 
+// The two nodes make up one read of an element.
+static bool isBoundOf(Graph& graph, Node* length, Node* read)
+{
+    return length && length->op() == GetArrayLength && read->op() == GetByVal && length->origin.semantic == read->origin.semantic && storageOf(graph, length).node() == storageOf(graph, read).node();
+}
+
 class ButterflyCheckInsertionPhase : public Phase {
 public:
     ButterflyCheckInsertionPhase(Graph& graph)
@@ -639,7 +654,6 @@ public:
 
     bool run()
     {
-        m_graph.initializeNodeOwners();
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             for (Node* node : *block) {
                 Node* butterfly = butterflyReadBy(node);
@@ -649,8 +663,6 @@ public:
                 m_all.set(number);
                 if (node->op() == GetByVal && node->arrayMode().type() == Array::Contiguous)
                     m_givesCells.set(number);
-                if (butterfly->owner != block)
-                    m_isUsedInOtherBlock.set(number);
             }
         }
         if (m_numbers.isEmpty())
@@ -684,43 +696,31 @@ private:
     BitVector walk(BasicBlock* block, bool insertsChecks)
     {
         BitVector stale = m_staleAtHead[block];
-        Vector<Node*, 4> loadsForOtherBlocks;
-        auto refresh = [&](unsigned index, NodeOrigin origin, Node* object, Node* butterfly) {
-            if (stale.clear(m_numbers.get(butterfly)) && insertsChecks)
-                m_insertionSet.insertNode(index, SpecNone, CheckButterfly, origin, Edge(object, KnownCellUse), Edge(butterfly, KnownStorageUse));
-        };
-
+        Node* lastRead = nullptr;
         for (unsigned index = 0; index < block->size(); ++index) {
             Node* node = block->at(index);
             if (Node* butterfly = butterflyReadBy(node)) {
-                refresh(index, node->origin, m_graph.child(node, 0).node(), butterfly);
-                if (mayShowLaterState(node)) {
-                    stale = m_all;
-                    stale.clear(m_numbers.get(butterfly));
-                }
+                if (insertsChecks && stale.get(m_numbers.get(butterfly)) && !isBoundOf(m_graph, lastRead, node))
+                    m_insertionSet.insertNode(index, SpecNone, CheckButterfly, node->origin, Edge(m_graph.child(node, 0).node(), KnownCellUse), Edge(butterfly, KnownStorageUse));
+                stale = m_all;
+                lastRead = node;
             } else if (overwritesElement(m_graph, node)) {
                 stale = m_all;
+                lastRead = nullptr;
                 // The store compares its butterfly itself.
                 if (auto number = m_numbers.getOptional(storageOf(m_graph, node).node()))
                     stale.clear(*number);
-            } else if (node->op() == GetValidatedButterfly || findsOwnButterfly(node) || mayShowLaterState(node))
+            } else if (node->op() == GetValidatedButterfly || findsOwnButterfly(node) || mayShowLaterState(node)) {
                 stale = m_all;
-            else if (doesGC(m_graph, node))
+                lastRead = nullptr;
+            } else if (doesGC(m_graph, node)) {
                 stale.merge(m_givesCells);
-
-            if (auto number = m_numbers.getOptional(node)) {
-                // Allocation sinking leaves other nodes in place of a load.
-                bool isLoad = node->op() == GetValidatedButterfly;
-                stale.set(*number, !isLoad);
-                if (isLoad && m_isUsedInOtherBlock.get(*number))
-                    loadsForOtherBlocks.append(node);
+                lastRead = nullptr;
             }
 
-            // Those that were hoisted together are compared once, and not in each turn of their loop.
-            if (node->op() == Jump && node->origin.exitOK) {
-                for (Node* load : loadsForOtherBlocks)
-                    refresh(index, node->origin.withSemantic(load->origin.semantic), load->child1().node(), load);
-            }
+            // Allocation sinking leaves other nodes in place of a load.
+            if (auto number = m_numbers.getOptional(node))
+                stale.set(*number, node->op() != GetValidatedButterfly);
         }
         return stale;
     }
@@ -740,7 +740,6 @@ private:
     HashMap<Node*, unsigned> m_numbers;
     BitVector m_all;
     BitVector m_givesCells;
-    BitVector m_isUsedInOtherBlock;
     IndexMap<BasicBlock*, BitVector> m_staleAtHead;
 };
 

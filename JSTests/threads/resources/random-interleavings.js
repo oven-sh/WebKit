@@ -257,7 +257,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
             if (/get: getter|setPrototypeOf/.test(text) && /\bo\.(\w+\(|size)/.test(text))
                 continue;
             // To read from a prototype is two accesses, so it may be one that no longer counts.
-            if (/setPrototypeOf.*\bbase\.|(?:\bo\.|")([XYZM])\b.*[bB]ase\.\1/.test(steps.map(({ text }) => text)))
+            if (/setPrototypeOf.*\bbase\.|restrict.*[bB]ase\.|(?:\bo\.|")([XYZM])\b.*[bB]ase\.\1/.test(steps.map(({ text }) => text)))
                 continue;
             // A link that has become a number can keep the function from being optimized.
             if (cells.length > 2 && steps.some(({ cell, text }) => cell === "c" && /get:|setPrototypeOf/.test(text)))

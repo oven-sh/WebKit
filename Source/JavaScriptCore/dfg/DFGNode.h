@@ -2563,6 +2563,18 @@ public:
         return { m_opInfo.as<uint64_t>(), m_opInfo2.as<uint64_t>() };
     }
 
+    bool waitsForChange()
+    {
+        ASSERT(op() == CheckButterfly);
+        return m_opInfo.as<bool>();
+    }
+
+    void setWaitsForChange()
+    {
+        ASSERT(op() == CheckButterfly);
+        m_opInfo = true;
+    }
+
     void convertRetestToCheckStructure()
     {
         ASSERT(op() == RetestStructure);
