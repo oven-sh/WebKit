@@ -82,7 +82,7 @@ struct SharedElementAccess {
     // Of a store: any index within the vector is a place, and a negative one exits.
     bool appends : 1 { false };
     bool isPrivate : 1 { false };
-    // Of either kind. It has no shape then, and its code is a shared write that finds only elements of the vector.
+    // Of either kind. It has no shape then, and its code is a write that looks only at the vector.
     bool isOfArrayStorage : 1 { false };
     // Of a Get that gives undefined.
     bool isOfUndecided : 1 { false };
