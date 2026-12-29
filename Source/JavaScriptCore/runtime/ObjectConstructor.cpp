@@ -34,7 +34,6 @@
 #include "PropertyDescriptor.h"
 #include "PropertyNameArray.h"
 #include "ProxyObject.h"
-#include "TopExceptionScope.h"
 #include "ReflectObject.h"
 #include "Symbol.h"
 
@@ -1492,38 +1491,15 @@ static NEVER_INLINE bool isFoundFrozen(VM& vm, JSObject* object)
     return object->hasFrozenElementsInPlace() || (!object->structure()->hasImmutableProperties() && object->isFrozen(vm));
 }
 
-// The global object, if any, whose properties Object.freeze() of this object defines without running JavaScript.
-static NEVER_INLINE JSGlobalObject* globalObjectToFreeze(JSGlobalObject* globalObject, JSObject* object)
-{
-    VM& vm = globalObject->vm();
-    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    while (object->type() == ProxyObjectType) {
-        auto* proxy = uncheckedDowncast<ProxyObject>(object);
-        auto* handler = dynamicDowncast<JSFinalObject>(proxy->handler());
-        if (!handler)
-            return nullptr;
-        for (const Identifier* trap : { &Identifiers::preventExtensionsAtom(), &Identifiers::ownKeysAtom(), &Identifiers::getOwnPropertyDescriptorAtom(), &Identifiers::definePropertyAtom() }) {
-            PropertySlot slot(handler, PropertySlot::InternalMethodType::VMInquiry, &vm);
-            bool hasTrap = handler->getPropertySlot(globalObject, *trap, slot);
-            scope.assertNoException();
-            if (hasTrap || slot.isTaintedByOpaqueObject())
-                return nullptr;
-        }
-        object = proxy->target();
-    }
-    if (object->type() == GlobalProxyType)
-        object = uncheckedDowncast<JSGlobalProxy>(object)->target();
-    return dynamicDowncast<JSGlobalObject>(object);
-}
-
 JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object)
 {
     if (threadsEnabled() && isFoundFrozen(globalObject->vm(), object)) [[unlikely]]
         return object;
-    CellLocker threadLocker { targetToLock(object) };
-    if (threadsEnabled() && (object->isGlobalObject() || object->type() == GlobalProxyType || object->type() == ProxyObjectType)) [[unlikely]] {
-        // That lets go of the lock.
-        if (auto* global = globalObjectToFreeze(globalObject, object); global && global->storesToVariablesWithoutLock() && global->hasWritableVariable()) {
+    JSObject* target = targetToLock(object);
+    CellLocker threadLocker { target };
+    if (threadsEnabled() && target->isGlobalObject()) [[unlikely]] {
+        // That lets go of the lock. It is too much for a Proxy whose traps then refuse, but to find that out can run JavaScript.
+        if (auto* global = uncheckedDowncast<JSGlobalObject>(target); global->storesToVariablesWithoutLock() && global->hasWritableVariable()) {
             global->endStoresToVariablesWithoutLock();
             return objectConstructorFreeze(globalObject, object);
         }

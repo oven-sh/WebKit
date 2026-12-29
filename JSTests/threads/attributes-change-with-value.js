@@ -38,23 +38,25 @@ const findsOldAttributes = {
 };
 
 for (const [name, test] of Object.entries(findsOldAttributes)) {
-    const shared = { object: null, isOver: 0 };
+    const shared = { object: null, tested: 0, isOver: 0 };
     const readers = Array.from({ length: 2 }, () => new Thread(() => {
         let wrong = 0;
-        let tested = 0;
         let last = null;
         while (!Atomics.load(shared, "isOver")) {
             const { object } = shared;
             if (object === last || object.y !== -1)
                 continue;
             last = object;
-            tested++;
+            Atomics.add(shared, "tested", 1);
             if (test(object))
                 wrong++;
         }
-        return { wrong, tested };
+        return wrong;
     }));
-    for (let i = 0; i < 4000; i++) {
+    for (let i = 0; i < 4000 || Atomics.load(shared, "tested") < 100; i++) {
+        // The readers may not have a core yet.
+        if (i >= 4000)
+            Atomics.wait(shared, "isOver", 0, 1);
         const object = { x: 1, y: 0 };
         shared.object = object;
         for (let spins = i & 31; spins--;)
@@ -62,7 +64,5 @@ for (const [name, test] of Object.entries(findsOldAttributes)) {
         Object.defineProperty(object, "y", { value: -1, writable: false, enumerable: false, configurable: false });
     }
     Atomics.store(shared, "isOver", 1);
-    const results = readers.map(reader => reader.join());
-    shouldBe(`${name}: ${results.map(({ wrong }) => wrong).join()}`, `${name}: 0,0`);
-    assert(results.some(({ tested }) => tested), `${name}: nobody saw a new value`);
+    shouldBe(`${name}: ${readers.map(reader => reader.join()).join()}`, `${name}: 0,0`);
 }

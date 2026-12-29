@@ -78,6 +78,13 @@ ExitKind SharedElementAccess::exitKind() const
     return miss == Miss::GivesUndefined ? NegativeIndex : LoadFromHole;
 }
 
+static JSValue resultForAbsence(SharedElementAccess access)
+{
+    if (access.kind == SharedElementAccess::Kind::Has)
+        return jsBoolean(false);
+    return access.givesDouble ? jsNaN() : jsUndefined();
+}
+
 BEGIN_COMPILE_FOR_SIZE
 
 void SharedElementAccess::dump(PrintStream& out) const
@@ -87,16 +94,22 @@ void SharedElementAccess::dump(PrintStream& out) const
 
 MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGlobalObject* globalObject, GPRReg object, GPRReg index, GPRReg bits, GPRReg result, GPRReg scratch1, GPRReg scratch2) const
 {
-    if (shape == NoIndexingShape && !isOfArrayStorage && kind != Kind::Length && kind != Kind::Advance)
+    if (shape == NoIndexingShape && !isOfArrayStorage && !isOfUndecided && kind != Kind::Length && kind != Kind::Advance)
         return jit.jump();
 
     auto privacy = static_cast<ElementAssembler::IsPrivate>(isPrivate);
     auto load = [&] {
-        if (kind == Kind::Length)
-            return isOfArrayStorage ? ElementAssembler::loadMovingLength(jit, object, result, scratch1) : ElementAssembler::loadLength(jit, object, result, scratch1);
-        if (isOfArrayStorage)
-            return ElementAssembler::loadMovingElement(jit, ArrayStorageShape, object, index, result, scratch1);
-        return ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result, scratch1);
+        MacroAssembler::JumpList done;
+        if (!isOfArrayStorage) {
+            auto failed = kind == Kind::Length ? ElementAssembler::loadLength(jit, object, result, scratch1) : ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result, scratch1);
+            if (!expectsMovingElements)
+                return failed;
+            done.append(jit.jump());
+            failed.link(&jit);
+        }
+        auto failed = kind == Kind::Length ? ElementAssembler::loadMovingLength(jit, object, result, scratch1) : ElementAssembler::loadMovingElement(jit, isOfArrayStorage ? ArrayStorageShape : shape, object, index, result, scratch1);
+        done.link(&jit);
+        return failed;
     };
     MacroAssembler::JumpList failed;
     switch (kind) {
@@ -106,24 +119,33 @@ MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGloba
         jit.or64(MacroAssembler::TrustedImm64(JSValue::NumberTag), result);
         return failed;
     case Kind::Get:
-        failed = load();
-        if (miss == Miss::GivesUndefined) {
-            MacroAssembler::JumpList done = jit.jump();
+    case Kind::Has: {
+        auto originalStructure = [&](IndexingType mode) { return globalObject->originalArrayStructureForIndexingType(IsArray | mode)->id(); };
+        MacroAssembler::JumpList done;
+        if (isOfUndecided) {
+            failed.append(jit.branchTest32(MacroAssembler::Signed, index));
+            // An earlier read may have found an element by either half of the header.
+            failed.append(jit.branchTest8(MacroAssembler::NonZero, MacroAssembler::Address(object, JSCell::indexingTypeAndMiscOffset()), MacroAssembler::TrustedImm32(ThreadLocks::heldBit | (IndexingShapeMask & ~UndecidedShape))));
+            failed.append(jit.branch32(MacroAssembler::NotEqual, MacroAssembler::Address(object, JSCell::structureIDOffset()), MacroAssembler::TrustedImm32(originalStructure(UndecidedShape).bits())));
+        } else {
+            failed = load();
+            if (kind == Kind::Has)
+                jit.move(MacroAssembler::TrustedImm32(JSValue::ValueTrue), result);
+            if (miss != Miss::GivesUndefined)
+                return failed;
+            done.append(jit.jump());
             failed.link(&jit);
-            auto originalStructure = [&](IndexingType mode) { return globalObject->originalArrayStructureForIndexingType(IsArray | mode)->id(); };
             failed = ElementAssembler::testForAbsence(jit, shape, originalStructure(shape), originalStructure(shape | CopyOnWrite), object, index, scratch1, scratch2, privacy);
-            jit.move(MacroAssembler::TrustedImm64(JSValue::encode(givesDouble ? jsNaN() : jsUndefined())), result);
-            // The miss is newer than the last invalidation point.
-            done.append(jit.branchIfInlineWatchpointSetIsStillValid(globalObject->arrayPrototypeChainIsSaneWatchpointSet(), scratch1));
-            failed.append(jit.jump());
-            done.link(&jit);
         }
+        jit.move(MacroAssembler::TrustedImm64(JSValue::encode(resultForAbsence(*this))), result);
+        // The miss is newer than the last invalidation point.
+        done.append(jit.branchIfInlineWatchpointSetIsStillValid(globalObject->arrayPrototypeChainIsSaneWatchpointSet(), scratch1));
+        failed.append(jit.jump());
+        done.link(&jit);
         return failed;
+    }
     case Kind::Pop:
         return ElementAssembler::pop(jit, shape, object, result, scratch1, scratch2, privacy);
-    case Kind::Has:
-        failed = load();
-        break;
     case Kind::Put:
     case Kind::PutDirect:
         if (isOfArrayStorage)
@@ -153,11 +175,14 @@ static JSValue getSharedElementWithoutEffects(JSGlobalObject* globalObject, JSOb
     SharedCellLocker locker { object };
     if (access.shape != NoIndexingShape && (object->indexingType() & IndexingShapeMask) != access.shape)
         return { };
-    if (JSValue element = object->tryGetIndexQuickly(static_cast<unsigned>(index)))
+    if (JSValue element = object->tryGetIndexQuickly(static_cast<unsigned>(index))) {
+        if (access.kind == SharedElementAccess::Kind::Has)
+            return jsBoolean(true);
         return access.shape == DoubleShape ? jsDoubleNumber(element.asNumber()) : element;
+    }
     if (access.miss == SharedElementAccess::Miss::Exits || hasAnyArrayStorage(object->indexingType()) || !globalObject->isOriginalArrayStructure(object->structure()) || !globalObject->arrayPrototypeChainIsSane())
         return { };
-    return access.givesDouble ? jsNaN() : jsUndefined();
+    return resultForAbsence(access);
 }
 
 static bool tryStoreWithinVector(VM& vm, JSObject* object, unsigned index, JSValue value, IndexingType shape)
@@ -263,7 +288,7 @@ static JSValue accessSharedElements(JSGlobalObject* globalObject, VM& vm, JSObje
         return index < 0 ? object->get(globalObject, name()) : object->get(globalObject, static_cast<unsigned>(index));
     case Has:
         if (!access.doesAnything())
-            return getSharedElementWithoutEffects(globalObject, object, index, access) ? jsBoolean(true) : JSValue();
+            return getSharedElementWithoutEffects(globalObject, object, index, access);
         return jsBoolean(index < 0 ? object->hasProperty(globalObject, name()) : object->hasProperty(globalObject, static_cast<unsigned>(index)));
     case Put:
     case PutDirect:
@@ -702,6 +727,9 @@ private:
                 miss = Miss::GivesUndefined;
             return convert(node, Kind::Get, miss, child(0), child(1));
         case HasIndexedProperty:
+            if (!mode.isInBounds() && mode.isJSArrayWithOriginalStructure() && !hasAnyArrayStorage(toIndexingShape(mode.type())) && !m_graph.hasExitSite(node, NegativeIndex)
+                && m_graph.globalObjectFor(node->origin.semantic)->arrayPrototypeChainIsSaneWatchpointSet().isStillValid())
+                miss = Miss::GivesUndefined;
             return convert(node, Kind::Has, miss, child(0), child(1));
         case PutByVal:
         case PutByValDirect: {
@@ -741,7 +769,9 @@ private:
             .givesDouble = node->hasDoubleResult(),
             .appends = appends,
             .isOfArrayStorage = hasAnyArrayStorage(shape) && kind <= Kind::PutDirect && miss != Miss::GivesUndefined,
+            .isOfUndecided = shape == UndecidedShape && miss == Miss::GivesUndefined,
         };
+        access.expectsMovingElements = access.shape != NoIndexingShape && kind <= Kind::Has && (node->arrayMode().arrayClass() == Array::Array || node->arrayMode().arrayClass() == Array::PossiblyArray);
         if (Edge storage = storageOf(m_graph, node))
             storage->remove(m_graph);
         node->convertToAccessSharedElements(access.asWord(), object, child2, child3);

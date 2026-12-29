@@ -6,6 +6,11 @@ const ways = {
     "the object": realm => realm,
     "a proxy": realm => new Proxy(realm, { }),
     "two proxies": realm => new Proxy(new Proxy(realm, { get: Reflect.get }), { }),
+    "a trap that is undefined": realm => new Proxy(realm, { ownKeys: undefined }),
+    "an instance of a class": realm => new Proxy(realm, new class extends Map { }),
+    "an array": realm => new Proxy(realm, []),
+    "a proxy as the handler": realm => new Proxy(realm, new Proxy({ }, { })),
+    "a restricted handler": realm => new Proxy(realm, Thread.restrict({ })),
 };
 for (const [name, wrap] of Object.entries(ways)) {
     for (let round = 0; round < 30; round++) {
