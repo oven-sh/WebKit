@@ -780,12 +780,8 @@ private:
             }
         }
 
-        if (m_graph.usesThreads() && SharedHeap::meetsBefore(m_graph, m_node) && !m_isInWrite) [[unlikely]] {
-            PatchpointValue* patchpoint = m_out.patchpoint(Void);
-            patchpoint->effects = Effects::none();
-            patchpoint->effects.writesLocalState = true;
-            patchpoint->setGenerator([](CCallHelpers& jit, const StackmapGenerationParams&) { SharedHeap::emitMeeting(jit); });
-        }
+        if (m_graph.usesThreads()) [[unlikely]]
+            compileTestsOfThreads();
 
         CodeGenerationResult codeGenerationResult = CodeGenerationResult::Generated;
         switch (m_node->op()) {
@@ -13469,14 +13465,30 @@ IGNORE_CLANG_WARNINGS_END
 
     void describeRaces()
     {
-        Vector<HeapRange> ranges;
-        for (const B3::AbstractHeap* heap : std::initializer_list<const B3::AbstractHeap*> {
-            &m_heaps.variables.atAnyIndex(), &m_heaps.VM_heapState, &m_heaps.VM_exception,
-            &m_heaps.JSArrayBufferView_vector, &m_heaps.JSArrayBufferView_length,
-            &m_heaps.characters8.atAnyIndex(), &m_heaps.characters16.atAnyIndex(), &m_heaps.singleCharacterStrings.atAnyIndex(),
-            &m_heaps.JSCallee_scope, &m_heaps.JSFunction_executableOrRareData, &m_heaps.FunctionRareData_executable })
-            ranges.append(heap->range());
-        m_proc.setRacesOutside(WTF::move(ranges));
+        for (Value* value : m_proc.values()) {
+            // These can have accesses in them, such as that of a Float16.
+            Effects* effects = value->opcode() == Patchpoint ? &value->as<PatchpointValue>()->effects : value->opcode() == CCall ? &value->as<CCallValue>()->effects : nullptr;
+            if (effects && (effects->reads || effects->writes)) {
+                effects->fence = true;
+                if (!effects->writes)
+                    effects->writes = MemoryValue::fenceOfCompiler();
+            }
+
+            auto* memory = value->as<MemoryValue>();
+            if (!memory || memory->isExotic())
+                continue;
+            auto isIn = [&](std::initializer_list<const B3::AbstractHeap*> heaps) {
+                return std::ranges::any_of(heaps, [&](auto* heap) { return heap->range().begin() <= memory->range().begin() && memory->range().end() <= heap->range().end(); });
+            };
+            if (isIn({ &m_heaps.variables.atAnyIndex(), &m_heaps.VM_heapState, &m_heaps.VM_exception }))
+                continue;
+            if (memory->isLoad() && (memory->readsMutability() == Mutability::Immutable || isIn({
+                &m_heaps.JSArrayBufferView_vector, &m_heaps.JSArrayBufferView_length,
+                &m_heaps.characters8.atAnyIndex(), &m_heaps.characters16.atAnyIndex(), &m_heaps.singleCharacterStrings.atAnyIndex(),
+                &m_heaps.JSCallee_scope, &m_heaps.JSFunction_executableOrRareData, &m_heaps.FunctionRareData_executable })))
+                continue;
+            memory->setFenceRange(MemoryValue::fenceOfCompiler());
+        }
     }
 
     void compileGetByOffset()
@@ -21127,6 +21139,22 @@ IGNORE_CLANG_WARNINGS_END
             break;
         default:
             DFG_CRASH(m_graph, m_node, "Bad structure"_s);
+        }
+    }
+
+    NEVER_INLINE void compileTestsOfThreads()
+    {
+        if (SharedHeap::meetsBefore(m_graph, m_node) && !m_isInWrite) {
+            PatchpointValue* patchpoint = m_out.patchpoint(Void);
+            patchpoint->effects = Effects::none();
+            patchpoint->effects.writesLocalState = true;
+            patchpoint->setGenerator([](CCallHelpers& jit, const StackmapGenerationParams&) { SharedHeap::emitMeeting(jit); });
+        }
+        if (uint32_t limit = SharedHeap::limitOfExitBefore(m_node)) {
+            TypedPointer counter = m_out.absolute(&SharedHeap::counterOfExits);
+            LValue count = m_out.add(m_out.load32(counter), m_out.constInt32(SharedHeap::stepOfExits));
+            m_out.store32(count, counter);
+            speculate(UncountableInvalidation, noValue(), nullptr, m_out.belowOrEqual(count, m_out.constInt32(limit)));
         }
     }
 

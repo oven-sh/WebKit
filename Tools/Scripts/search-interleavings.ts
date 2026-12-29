@@ -21,7 +21,7 @@ if (!jsc || !tier || !(+flags.jobs >= 1 && +flags.minutes > 0 && +flags.from >= 
 // As in the modes *-warm-no-cjit of run-jsc-stress-tests, with what jit-interleavings.js requires.
 const options = `--validateOptions=1 --useJSThreads=1 --useJSThreadsJIT=1 --useDollarVM=1 --useConcurrentJIT=0 --useFTLJIT=${tier > 2} --numberOfGCMarkers=1 --scribbleFreeCells=1
     --thresholdForJITAfterWarmUp=10 --thresholdForJITSoon=10 --thresholdForOptimizeSoon=400 --thresholdForOptimizeAfterWarmUp=400
-    --thresholdForFTLOptimizeSoon=400 --thresholdForFTLOptimizeAfterWarmUp=400 --repatchBufferingCountdown=0
+    --thresholdForFTLOptimizeSoon=400 --thresholdForFTLOptimizeAfterWarmUp=400 --repatchBufferingCountdown=0 --validateDoesGC=0
     --maximumFunctionForCallInlineCandidateBytecodeCostForDFG=500 --maximumFunctionForCallInlineCandidateBytecodeCostForFTL=500`.split(/\s+/);
 const command = [...options, ...extraOptions, "-e", `requiredTier=${tier}`, join(import.meta.dirname, "../../JSTests/threads/resources/interleavings.js"), "-e"];
 
@@ -41,7 +41,7 @@ if (listing.status)
     throw new Error(`${jsc}: ${listing.status} ${listing.output}`);
 const spaces = Object.entries<number>(JSON.parse(listing.output.trim().split("\n").at(-1)!)).filter(([name]) => name.match(flags.spaces))
     .map(([name, size]) => {
-        const batch = name.includes("unfired") ? 20 : 500, next = Math.floor(size * +flags.from);
+        const batch = name.includes("unfired") ? 20 : /random|racing/.test(name) ? 100 : 500, next = Math.floor(size * +flags.from);
         return { name, size, batch, next, end: Math.min(Math.floor(size * +flags.to), flags.quick ? next + 4 * batch : size), counts: { } as Record<string, number> };
     });
 const furthestBehind = () => spaces.filter(space => space.next < space.end).sort((a, b) => a.next / a.size - b.next / b.size)[0];
@@ -67,11 +67,13 @@ async function searchBatch(space: typeof spaces[0]) {
         }
         const { status, output } = await run(`searchInterleavings("${space.name}", { first: ${first}, count: ${end - first}, verbose: true })`);
         const [log, failures] = output.split("these programs failed:");
-        const programs = log.split(RegExp(`^(?=${space.name} #)`, "m")).filter(text => text.startsWith(space.name));
+        const programs = log.split(RegExp(`^(?=${space.name} #\\d+$)`, "m")).filter(text => text.startsWith(space.name));
         if (!programs.length)
             throw new Error(`${jsc}: ${status} ${output}`);
         for (const text of programs) {
-            const [description, ...rest] = text.split("\n"), [, verdict, detail] = /^  (right|exits|retired|cold|wrong) (.*)/m.exec(text) ?? [];
+            // The number comes first, and then again with the program.
+            const lines = text.split("\n"), [description, ...rest] = lines.slice(lines[1]?.startsWith(lines[0]) ? 1 : 0);
+            const [, verdict, detail] = /^  (right|exits|retired|cold|wrong) (.*)/m.exec(text) ?? [];
             // An exception makes jsc exit with 3.
             if (!verdict || (text === programs.at(-1) && status && !(status === 3 && failures)))
                 record("crash", description, `${status} ${(failures?.split(description)[1] ?? rest.join(" ")).replace(/\s+/g, " ").slice(0, 200)}`);
@@ -88,10 +90,14 @@ await Promise.all(Array.from({ length: +flags.jobs }, async () => {
         await searchBatch(furthestBehind());
 }));
 
-for (const { name, size, batch, counts } of spaces) {
-    const onlyExits = !counts.right && counts.exits >= Math.min(size, batch);
+for (const { name, size, counts } of spaces) {
+    const onlyExits = !counts.right && counts.exits >= Math.min(size, 20);
     hasFailed ||= onlyExits;
     console.log(`${name}, of ${size}: ${Object.entries(counts).sort().map(([verdict, count]) => `${count} ${verdict}`).join(", ")}${onlyExits ? ". NONE RAN TO ITS END IN THE TIER" : ""}`);
+}
+if (!spaces.some(({ counts }) => counts.right)) {
+    hasFailed = true;
+    console.log("No program was right.");
 }
 if (hasFailed)
     console.log(`To run one again: ${jsc} ${command.join(" ")} 'searchInterleavings("<space>", { first: <number>, count: 1 })'`);

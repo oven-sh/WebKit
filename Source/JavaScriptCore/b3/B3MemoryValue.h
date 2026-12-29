@@ -78,6 +78,9 @@ public:
     bool isLoad() const { return B3::isLoad(opcode()); }
 
     bool hasFence() const { return !!fenceRange(); }
+    // With this fence an access is made once, in its order among the others that have one, by an ordinary instruction.
+    static HeapRange fenceOfCompiler() { return HeapRange(std::numeric_limits<HeapRange::Type>::max() - 1); }
+    bool hasFenceOfProcessor() const { return hasFence() && fenceRange() != fenceOfCompiler(); }
     bool isExotic() const { return hasFence() || isAtom(opcode()); }
 
     NODELETE Type accessType() const;

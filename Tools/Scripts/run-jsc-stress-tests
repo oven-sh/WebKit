@@ -1720,10 +1720,10 @@ THREADS_JIT_MODES = {
     "baseline-eager-no-cjit" => [1, "--useDFGJIT=false", *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
     "baseline-eager-small-heap" => [1, "--useDFGJIT=false", "--gcMaxHeapSize=2000000", "--scribbleFreeCells=true", *EAGER_OPTIONS],
     "dfg-eager" => [2, *EAGER_OPTIONS],
-    "dfg-eager-no-cjit" => [2, *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
+    "dfg-eager-no-cjit" => [2, "--validateSharedAccesses=true", *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
     "dfg-warm-no-cjit" => [2, *NO_CJIT_OPTIONS, *WARM_OPTIONS],
     "ftl-eager" => [3, *FTL_OPTIONS, *EAGER_OPTIONS],
-    "ftl-eager-no-cjit" => [3, *FTL_OPTIONS, *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
+    "ftl-eager-no-cjit" => [3, "--validateSharedAccesses=true", *FTL_OPTIONS, *NO_CJIT_OPTIONS, *EAGER_OPTIONS],
     "ftl-warm-no-cjit" => [3, *FTL_OPTIONS, *NO_CJIT_OPTIONS, *WARM_OPTIONS],
     # With assertions validateDoesGC is on, and its stores between nodes keep B3 from hoisting and fusing loads.
     "ftl-warm-no-does-gc" => [3, *FTL_OPTIONS, *WARM_OPTIONS, "--validateDoesGC=false"],
