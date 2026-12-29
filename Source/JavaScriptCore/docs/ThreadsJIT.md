@@ -183,7 +183,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
     end:    vm.section = null;  if (vm.hasLocked) call a thunk, which unlocks and runs the write barrier
 
 - Beginning cannot fail, changes no register and is no safepoint. A tagged cell needs no barrier, so the last test takes the place of the barrier's. No constant names the VM.
-- A write has no allocation, call or poll in it. An OSR exit ends it first. Nothing is nuked. Readers do not see a section, so its stores keep their order.
+- A write has no allocation or poll in it, and calls nothing that could lock. An OSR exit ends it first. Nothing is nuked. Readers do not see a section, so its stores keep their order.
 - A *shared* write shares the lock where it has to lock. That is for overwriting an element, and for reading what moves.
 - `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped.
 - An array or plain object that JIT code makes is born with the tag. Any other cell gets it from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
@@ -372,10 +372,14 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 - A length, and a read or a store that expects to be in bounds, keep their node. Their storage is a `GetValidatedButterfly`, and a length is only merged with one from the same such node.
   A late phase adds `CheckButterfly`. If these keep exiting, the site stands alone.
   A store tests the current length. Unless its array has not escaped, it is in a shared write or behind a [hold](#holds), and tests the shape and the butterfly there.
-- Any other becomes an `AccessSharedElements`, which stands alone. It takes from `CheckArray` and its like only that it has an object, or an array.
+- Any other becomes an `AccessSharedElements`, which stands alone. It takes from `CheckArray` and its like only that it has an object, or an array, which has had the shape.
   A miss that gives `undefined` is confirmed in a shared write. A lock that is held, any other miss, an `ArrayStorage` and elements that may move go to an operation, which locks.
 - A read whose length is from before a `pop()` can find the element of a `push()` that has not stored its length yet.
 - On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
+  It needs no write if its array has not escaped. A store to a negative index exits, since a setter could publish the array.
+- In the FTL, each case of a polymorphic access has the code of such a node for a shared array.
+- `indexOf()` and `includes()` have their ordinary code in a shared write, if they search numbers, or for an object or a symbol. Otherwise an operation searches, with no lock if the array is an unchanged literal.
+- `slice()` in the FTL allocates by a validated length, and copies in a shared write if the structure, the butterfly and the length are still the same.
 - The other functions of `Array.prototype` stay calls. Spread and `apply()` use the interpreter's C++.
 - A step of an array iterator object replaces the index if that is still the one which it has read. To end the iterator it reads the length again, under the lock. Allocation sinking takes either for a plain store. If it keeps failing, the whole step is an operation.
   With the DFG, `next()` is a function of `ThreadOperations.js` that does the same. `for`-`of` over an array makes no such object.
@@ -405,7 +409,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
-- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, and no match is folded.
+- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless a sticky `test()` goes on in it, and no match is folded.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
   A literal that is only the argument of `replace()` or `match()` has an ordinary `lastIndex`.
@@ -415,7 +419,10 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
 - **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is read with no lock. It is changed by a compare-and-swap alone
   while its key is [*plain*](#overwriting-in-the-cell), which the entry has claimed and each use tests. A change under the lock ends with a fence.
+  A late one lands in a retired slot and counts as made before the deletion. A freeze or a definition revokes the claim, a slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
+- **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
+- **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
 - **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.
 
 ## Order
@@ -427,9 +434,6 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 3. Invalidation across threads, and the optimizations that rest on it and on ownership.
 4. No node that real programs use is refused. Warm-up and memory: optimized code is shared too.
 5. On by default with threads.
-   With it, `InspectorDebuggerAgent::didCreateNativeExecutable()` has to return unless `mayCompileJavaScript()`. Where thunks are not shared, a symbolic
-   breakpoint on a native function installs one that looks for exceptions in the first VM, so other threads run past what the function throws.
-   The test, in Bun: after `Debugger.addSymbolicBreakpoint` for `parse`, a Thread catches what `JSON.parse("{")` throws, with and without the JIT.
 
 ## Testing
 

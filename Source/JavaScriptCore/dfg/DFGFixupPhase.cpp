@@ -4981,7 +4981,7 @@ private:
 
         // NonArray IndexingMode includes various subtle array-like objects, including DirectArguments, String, etc.
         // We do not support them in Multi-ByVal ops.
-        if (~supportedArrays & arrayModes || (m_graph.usesThreads() && arrayModes & ~ALL_TYPED_ARRAY_MODES))
+        if (~supportedArrays & arrayModes || !threadsAllowMultiAccess(node, arrayModes))
             return { };
 
         // Unify CoW ArrayModes into non-CoW ones.
@@ -5020,7 +5020,14 @@ private:
         return std::tuple { arrayModes, flags };
     }
 
-    NODELETE std::optional<ArrayModes> refineArrayModesForMultiPutByVal(Node*, ArrayModes arrayModes)
+    bool threadsAllowMultiAccess(Node* node, ArrayModes arrayModes)
+    {
+        if (!m_graph.usesThreads() || !(arrayModes & ~ALL_TYPED_ARRAY_MODES))
+            return true;
+        return m_graph.m_plan.isFTL() && !m_graph.hasExitSite(node, LoadFromHole) && !m_graph.hasExitSite(node, NegativeIndex);
+    }
+
+    std::optional<ArrayModes> refineArrayModesForMultiPutByVal(Node* node, ArrayModes arrayModes)
     {
         constexpr ArrayModes supportedArrays = 0
             | asArrayModesIgnoringTypedArrays(ArrayWithInt32)
@@ -5048,7 +5055,7 @@ private:
 
         // NonArray IndexingMode includes various subtle array-like objects, including DirectArguments, String, etc.
         // We do not support them in Multi-ByVal ops.
-        if (~supportedArrays & arrayModes || (m_graph.usesThreads() && arrayModes & ~ALL_TYPED_ARRAY_MODES))
+        if (~supportedArrays & arrayModes || !threadsAllowMultiAccess(node, arrayModes))
             return std::nullopt;
 
         unsigned count = std::popcount(arrayModes);
@@ -5647,6 +5654,9 @@ private:
         switch (node->arrayMode().type()) {
         case Array::Double:
         case Array::Int32: {
+            // Another thread may have converted the array since it was tested.
+            if (m_graph.usesThreads())
+                break;
             Node* searchElementNode = searchElement.node();
 
             if (searchElement->shouldSpeculateCell()) {

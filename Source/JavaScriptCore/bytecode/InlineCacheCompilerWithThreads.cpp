@@ -32,6 +32,13 @@ namespace JSC {
 AccessCaseWithThreads accessCaseWithThreads(AccessCase::AccessType type)
 {
     switch (type) {
+    // These call a builtin. Thread.restrict() gives a proxy another handler.
+    case AccessCase::ProxyObjectIn:
+    case AccessCase::ProxyObjectLoad:
+    case AccessCase::ProxyObjectStore:
+    case AccessCase::IndexedProxyObjectIn:
+    case AccessCase::IndexedProxyObjectLoad:
+    case AccessCase::IndexedProxyObjectStore:
     // A vector and a length are good until the next poll.
     case CASES_OF_TYPED_ARRAY(Int8):
     case CASES_OF_TYPED_ARRAY(Uint8):
@@ -103,13 +110,6 @@ AccessCaseWithThreads accessCaseWithThreads(AccessCase::AccessType type)
     case AccessCase::IndexedArrayStorageInHit:
     case AccessCase::IndexedScopedArgumentsLoad:
     case AccessCase::IndexedScopedArgumentsInHit:
-    // See targetToLock().
-    case AccessCase::ProxyObjectIn:
-    case AccessCase::ProxyObjectLoad:
-    case AccessCase::ProxyObjectStore:
-    case AccessCase::IndexedProxyObjectIn:
-    case AccessCase::IndexedProxyObjectLoad:
-    case AccessCase::IndexedProxyObjectStore:
     // The current value may be in a stripe.
     case AccessCase::RegExpLastIndexLoad:
     case AccessCase::RegExpLastIndexStore:

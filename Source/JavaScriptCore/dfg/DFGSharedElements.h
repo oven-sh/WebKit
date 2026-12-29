@@ -7,12 +7,14 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "DFGArrayMode.h"
 #include "ExitKind.h"
 #include "GPRInfo.h"
 #include "IndexingType.h"
 #include "JITOperations.h"
 #include "MacroAssembler.h"
 #include "SpeculatedType.h"
+#include "StructureSet.h"
 
 namespace JSC {
 class AssemblyHelpers;
@@ -24,7 +26,7 @@ class Graph;
 struct Node;
 
 // What an AccessSharedElements node does. Its children are the object, then the index and the value as far as it has those.
-// It rests on nothing that has been checked of the object's structure or storage ("Arrays and views" in docs/ThreadsJIT.md).
+// It rests only on a test that the object has had its shape, if it names one ("Arrays and views" in docs/ThreadsJIT.md).
 struct SharedElementAccess {
     enum class Kind : uint8_t {
         Length,
@@ -32,6 +34,9 @@ struct SharedElementAccess {
         Has,
         Put,
         PutDirect,
+        // Of the value, from the index on, in an array of ContiguousShape with an original structure.
+        IndexOf,
+        Includes,
         // JSArrayIterator::tryAdvance(), from the index to the value.
         Advance,
         Push,
@@ -54,6 +59,8 @@ struct SharedElementAccess {
     bool hasIndex() const { return kind >= Kind::Get && kind <= Kind::Advance; }
     bool hasValue() const { return kind >= Kind::Put && kind <= Kind::Push; }
     bool doesAnything() const { return miss == Miss::DoesAnything; }
+    // No prototype of an object with one of these shapes intercepts an index.
+    bool mayRunJavaScript() const { return doesAnything() && (shape == NoIndexingShape || !(appends || kind == Kind::Push || kind == Kind::Pop)); }
     SpeculatedType resultType() const;
     ExitKind exitKind() const;
     void dump(PrintStream&) const;
@@ -68,7 +75,10 @@ struct SharedElementAccess {
     bool isStrict : 1 { false };
     // The JSValue is encoded as a double, and is NaN for undefined.
     bool givesDouble : 1 { false };
-    uint8_t unused : 6 { 0 };
+    // Of a store: any index within the vector is a place, and a negative one exits.
+    bool appends : 1 { false };
+    bool isPrivate : 1 { false };
+    uint8_t unused : 4 { 0 };
 };
 
 // Gives the empty value if it has done nothing and the node has to exit.
@@ -83,6 +93,8 @@ JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationHoldAndOverwriteElement, size_t, (VM
 // Whether the node is a store of the program into a butterfly that was kept. It tests the current length itself.
 bool overwritesElement(Graph&, Node*);
 
+StructureSet originalStructuresOf(JSGlobalObject*, ArrayMode);
+
 // Whether the node is one of the stores that follow the allocation of an array, before anything else has seen that.
 bool initializesNewArray(Node*);
 
@@ -96,6 +108,9 @@ bool performSharedElementsLowering(Graph&);
 // Puts a CheckButterfly in front of a read from a butterfly that another thread may have replaced, where that could show: the thread may have
 // seen the new one, or a collection may have freed the cells of the old. No node may be moved or merged afterwards.
 bool performButterflyCheckInsertion(Graph&);
+
+// Folds the length of each literal that is only read and overwritten. CSE cannot, since it knows a length by its butterfly.
+bool performLiteralLengthFolding(Graph&);
 
 } // namespace JSC::DFG
 

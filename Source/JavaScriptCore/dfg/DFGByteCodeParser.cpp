@@ -2877,7 +2877,7 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleInlining(
                 && callee.executable()
                 && (callOp == Call || callOp == TailCall || callOp == Construct)) {
                 auto* executable = callee.executable();
-                if (executable->intrinsic() == WasmFunctionIntrinsic && !Options::forceICFailure())
+                if ((executable->intrinsic() == WasmFunctionIntrinsic || SharedBuiltins::prefersCallCache(callee.function())) && !Options::forceICFailure())
                     return inliningResult;
 
 #if ENABLE(FFI)
@@ -3215,11 +3215,8 @@ static bool intrinsicOnElementsStaysCallWithThreads(Intrinsic intrinsic, int arg
     case ArrayPushIntrinsic:
         return argumentCountIncludingThis != 2;
     case ArrayConcatIntrinsic:
-    case ArrayIncludesIntrinsic:
-    case ArrayIndexOfIntrinsic:
     case ArrayJoinIntrinsic:
     case ArrayShiftIntrinsic:
-    case ArraySliceIntrinsic:
     case ArraySortIntrinsic:
     case ArraySpliceIntrinsic:
     case ArrayUnshiftIntrinsic:
@@ -3532,6 +3529,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             if (!arrayMode.isJSArrayWithOriginalStructure())
                 return CallOptimizationResult::DidNothing;
 
+            if (m_graph.usesThreads() && (!m_graph.m_plan.isFTL() || arrayMode.doesConversion() || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, UnstableButterfly))) [[unlikely]]
+                return CallOptimizationResult::DidNothing;
+
             switch (arrayMode.type()) {
             case Array::Double:
             case Array::Int32:
@@ -3571,6 +3571,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
                     structureSet.add(globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithInt32));
                     structureSet.add(globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithContiguous));
                     structureSet.add(globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithDouble));
+                    if (m_graph.usesThreads()) [[unlikely]]
+                        structureSet = originalStructuresOf(globalObject, arrayMode);
                     addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(structureSet)), array);
 
                     addVarArgChild(array);
@@ -3580,7 +3582,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
                         addVarArgChild(get(virtualRegisterForArgumentIncludingThis(2, registerOffset))); // End index.
                     addVarArgChild(Edge(addToGraph(GetButterfly, array), KnownStorageUse));
 
-                    Node* arraySlice = addToGraph(Node::VarArg, ArraySlice, OpInfo(), OpInfo());
+                    Node* arraySlice = addToGraph(Node::VarArg, ArraySlice, OpInfo(toIndexingShape(arrayMode.type())), OpInfo());
                     setResult(arraySlice);
                     return CallOptimizationResult::Inlined;
                 }
@@ -3696,7 +3698,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
                 return CallOptimizationResult::DidNothing;
 
             if (!arrayMode.isJSArrayWithOriginalStructure()) {
-                if (arrayMode.type() != Array::Contiguous)
+                if (arrayMode.type() != Array::Contiguous || m_graph.usesThreads())
                     return CallOptimizationResult::DidNothing;
                 if (!profiledArrayMayBeRegExpMatchesArray())
                     return CallOptimizationResult::DidNothing;
@@ -6481,7 +6483,11 @@ bool ByteCodeParser::handleThreadFunction(Operand result, JSFunction* function, 
         node = addToGraph(GetThreadLocal, OpInfo(), OpInfo(prediction), instanceOf(JSThreadLocal::info(), 0));
     else if (begin(threadLocalProtoSetterValue, 1))
         node = addToGraph(PutThreadLocal, instanceOf(JSThreadLocal::info(), 0), Edge(argument(1)));
-    else
+    else if (function->intrinsic() == JSMapSizeIntrinsic || function->intrinsic() == JSSetSizeIntrinsic) {
+        // An inline cache calls these like any getter.
+        insertChecks();
+        node = addToGraph(MapOrSetSize, Edge(argument(0), function->intrinsic() == JSMapSizeIntrinsic ? MapObjectUse : SetObjectUse));
+    } else
         return false;
 
     if (result.isValid())

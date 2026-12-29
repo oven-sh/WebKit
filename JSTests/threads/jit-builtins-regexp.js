@@ -135,3 +135,17 @@ load("./resources/optimized.js", "caller relative");
         return currentTier() >= requiredTier;
     });
 }
+
+// Threads go through texts of their own with one RegExp, by test() alone.
+for (const source of ["/[a-z]+ /y", "/[a-z]+ /g"]) {
+    const texts = [["a ", 20], ["bb ", 20], ["ccc ", 5000]].map(([word, count]) => Array(count).fill(word).join(""));
+    const scan = new Function("regExp", "texts", `return (i, thread) => {
+        const text = texts[thread], step = thread + 2;
+        let position = regExp.lastIndex = i & 1 ? 0 : text.length - 10 * step;
+        for (let left = 30; left-- && position < text.length; position += step)
+            assert(regExp.test(text) && regExp.lastIndex === position + step && RegExp.lastMatch.length === step);
+        assert(position < text.length || (!regExp.test(text) && regExp.lastIndex === 0));
+        return currentTier() >= requiredTier;
+    } // ${source}`)(eval(source), texts);
+    raceOptimized(2000, scan, scan, scan);
+}

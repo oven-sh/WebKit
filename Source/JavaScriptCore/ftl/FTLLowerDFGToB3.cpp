@@ -6987,6 +6987,12 @@ IGNORE_CLANG_WARNINGS_END
             LValue maskedIndexingType = m_out.bitAnd(indexingMode, m_out.constInt32(IndexingTypeMask));
 
             auto tryLoadJSArray = [&](IndexingType expectedType, LBasicBlock continuation) {
+                if (m_graph.usesThreads()) [[unlikely]] {
+                    results.append(m_out.anchor(getSharedElement(expectedType & IndexingShapeMask, base, index)));
+                    m_out.jump(continuation);
+                    return;
+                }
+
                 LValue butterfly = m_out.loadPtr(base, m_heaps.JSObject_butterfly);
                 LValue length = m_out.load32(butterfly, m_heaps.Butterfly_publicLength);
                 auto& heap = ([&] -> IndexedAbstractHeap& {
@@ -7812,6 +7818,19 @@ IGNORE_CLANG_WARNINGS_END
             LValue maskedIndexingMode = m_out.bitAnd(indexingMode, m_out.constInt32(IndexingModeMask));
 
             auto tryStoreJSArray = [&](IndexingType expectedMode, LBasicBlock continuation) {
+                if (m_graph.usesThreads()) [[unlikely]] {
+                    SharedElementAccess access {
+                        .kind = SharedElementAccess::Kind::Put,
+                        .miss = arrayMode.isOutOfBounds() ? SharedElementAccess::Miss::DoesAnything : SharedElementAccess::Miss::Exits,
+                        .shape = static_cast<IndexingType>(expectedMode & IndexingShapeMask),
+                        .isStrict = m_node->ecmaMode().isStrict(),
+                        .appends = !arrayMode.isInBounds(),
+                    };
+                    accessSharedElements(access, base, index, hasDouble(expectedMode) ? m_out.bitCast(m_out.intToDouble(unboxInt32(value)), Int64) : value);
+                    m_out.jump(continuation);
+                    return;
+                }
+
                 LValue butterfly = m_out.loadPtr(base, m_heaps.JSObject_butterfly);
                 LValue length = m_out.load32(butterfly, m_heaps.Butterfly_publicLength);
                 auto& heap = ([&] -> IndexedAbstractHeap& {
@@ -8511,7 +8530,7 @@ IGNORE_CLANG_WARNINGS_END
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
         LValue sourceArray = lowCell(m_graph.varArgChild(m_node, 0));
-        LValue sourceStorage = lowStorage(m_graph.varArgChild(m_node, m_node->numChildren() - 1));
+        LValue sourceStorage = m_graph.usesThreads() ? validatedButterfly(sourceArray, m_node->shapeOfSlice()) : lowStorage(m_graph.varArgChild(m_node, m_node->numChildren() - 1));
         LValue inputLength = m_out.load32(sourceStorage, m_heaps.Butterfly_publicLength);
 
         LValue startIndex = nullptr;
@@ -8536,7 +8555,7 @@ IGNORE_CLANG_WARNINGS_END
 
         ArrayValues arrayResult;
         {
-            LValue indexingType = m_out.load8ZeroExt32(sourceArray, m_heaps.JSCell_indexingTypeAndMisc);
+            LValue indexingType = m_graph.usesThreads() ? m_out.constInt32(IsArray | m_node->shapeOfSlice()) : m_out.load8ZeroExt32(sourceArray, m_heaps.JSCell_indexingTypeAndMisc);
             // We can ignore the writability of the cell since we won't write to the source.
             indexingType = m_out.bitAnd(indexingType, m_out.constInt32(AllWritableArrayTypesAndHistory));
             // When we emit an ArraySlice, we dominate the use of the array by a CheckStructure
@@ -8553,6 +8572,24 @@ IGNORE_CLANG_WARNINGS_END
 
         // Keep the sourceArray alive at least until after anything that can GC.
         ensureStillAliveHere(sourceArray);
+
+        if (m_graph.usesThreads()) [[unlikely]] {
+            beginWrite(sourceArray, ThreadsAccess::WriteMode::Shared);
+            // After an exit the collector may still find the new array.
+            m_out.store32(m_out.int32Zero, arrayResult.butterfly, m_heaps.Butterfly_publicLength);
+            LValue vectorLength = m_out.load32(arrayResult.butterfly, m_heaps.Butterfly_vectorLength);
+            m_out.store32(m_out.int32Zero, arrayResult.butterfly, m_heaps.Butterfly_vectorLength);
+            LValue structureID = m_out.load32(sourceArray, m_heaps.JSCell_structureID);
+            auto isNot = [&](IndexingType bits) {
+                return m_out.notEqual(structureID, weakStructureID(m_graph.registerStructure(globalObject->originalArrayStructureForIndexingType(bits | m_node->shapeOfSlice()))));
+            };
+            LValue hasOtherStructure = isNot(IsArray);
+            speculate(UnstableButterfly, noValue(), nullptr, m_out.bitAnd(hasOtherStructure, isNot(IsArray | CopyOnWrite)));
+            speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(m_out.loadPtr(sourceArray, m_heaps.JSObject_butterfly), sourceStorage));
+            speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(m_out.load32(sourceStorage, m_heaps.Butterfly_publicLength), inputLength));
+            m_out.store32(vectorLength, arrayResult.butterfly, m_heaps.Butterfly_vectorLength);
+            m_out.store32(resultLength, arrayResult.butterfly, m_heaps.Butterfly_publicLength);
+        }
 
         LBasicBlock loop = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
@@ -8577,6 +8614,11 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(continuation, lastNext);
 
+        if (m_graph.usesThreads()) [[unlikely]] {
+            endWrite(ThreadsAccess::RunsBarrier::No);
+            // A hole that it has copied can be newer than an element of a prototype.
+            compileInvalidationPoint();
+        }
         mutatorFence();
         setJSValue(arrayResult.array);
     }
@@ -9146,7 +9188,11 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileGetValidatedButterfly()
     {
-        LValue object = lowCell(m_node->child1());
+        setStorage(validatedButterfly(lowCell(m_node->child1()), toIndexingShape(m_node->arrayMode().type())));
+    }
+
+    LValue validatedButterfly(LValue object, IndexingType shape)
+    {
         OSRExitDescriptor* descriptor = appendOSRExitDescriptor(noValue(), nullptr);
         auto exitArguments = buildExitArguments(descriptor, m_origin.forExit, noValue());
 
@@ -9159,7 +9205,7 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->effects.controlDependent = true;
         // Or a CheckButterfly behind this would reuse the load of one in front.
         m_heaps.decoratePatchpointWrite(&m_heaps.JSObject_butterfly, patchpoint);
-        patchpoint->setGenerator([shape = toIndexingShape(m_node->arrayMode().type()), descriptor, state = &m_ftlState, origin = m_origin, nodeIndex = m_nodeIndexInGraph](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        patchpoint->setGenerator([shape, descriptor, state = &m_ftlState, origin = m_origin, nodeIndex = m_nodeIndexInGraph](CCallHelpers& jit, const StackmapGenerationParams& params) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             GPRReg resultGPR = params[0].gpr();
             GPRReg objectGPR = params[1].gpr();
@@ -9173,7 +9219,7 @@ IGNORE_CLANG_WARNINGS_END
                 descriptor->emitOSRExit(*state, UnstableButterfly, origin, jit, params, nodeIndex, 2);
             });
         });
-        setStorage(patchpoint);
+        return patchpoint;
     }
 
     bool endsInitializationOfArray(unsigned nodeIndex)
@@ -9290,6 +9336,31 @@ IGNORE_CLANG_WARNINGS_END
             Edge value = access.hasIndex() ? m_node->child3() : m_node->child2();
             bits = access.shape == DoubleShape ? m_out.bitCast(lowDouble(value), Int64) : lowJSValue(value, ManualOperandSpeculation);
         }
+        LValue result = accessSharedElements(access, object, index, bits);
+        if (access.givesDouble)
+            setDouble(unboxDouble(result));
+        else if (m_node->hasResult())
+            setJSValue(result);
+    }
+
+    // For one case of a MultiGetByVal.
+    LValue getSharedElement(IndexingType shape, LValue array, LValue index)
+    {
+        using enum SharedElementAccess::Miss;
+        ArrayMode mode = m_node->arrayMode();
+        auto miss = mode.isInBoundsSaneChain() || mode.isOutOfBoundsSaneChain() ? GivesUndefined : mode.isInBounds() ? Exits : DoesAnything;
+        LValue element = accessSharedElements({ .kind = SharedElementAccess::Kind::Get, .miss = miss, .shape = shape, .givesDouble = m_node->hasDoubleResult() }, array, index, m_out.int64Zero);
+        if (m_node->hasDoubleResult())
+            return unboxDouble(element);
+        if (m_node->hasInt52Result())
+            return shape == DoubleShape ? doubleToStrictInt52(Int52Overflow, m_node, unboxDouble(element), bytecodeCanIgnoreNegativeZero(m_node->arithNodeFlags())) : m_out.signExt32To64(unboxInt32(element));
+        if (m_node->hasInt32Result())
+            return shape == DoubleShape ? doubleToInt32(unboxDouble(element)) : unboxInt32(element);
+        return element;
+    }
+
+    LValue accessSharedElements(SharedElementAccess access, LValue object, LValue index, LValue bits)
+    {
         LValue extendedIndex = m_out.zeroExtPtr(index);
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
@@ -9323,11 +9394,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
-        result = m_out.phi(Int64, fastResult, slowResult);
-        if (access.givesDouble)
-            setDouble(unboxDouble(result));
-        else if (m_node->hasResult())
-            setJSValue(result);
+        return m_out.phi(Int64, fastResult, slowResult);
     }
 
     void compileArrayPop()
@@ -18638,7 +18705,7 @@ IGNORE_CLANG_WARNINGS_END
             key = lowCell(m_node->child2());
         LValue hash = lowInt32(m_node->child3());
 
-        vmCall(Void, operationWeakSetAdd, weakPointer(globalObject), set, key, hash);
+        vmCall(Void, OR_WITH_THREADS(operationWeakSetAdd), weakPointer(globalObject), set, key, hash);
     }
 
     void compileWeakMapSet()
@@ -18654,7 +18721,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue value = lowJSValue(m_graph.varArgChild(m_node, 2));
         LValue hash = lowInt32(m_graph.varArgChild(m_node, 3));
 
-        vmCall(Void, operationWeakMapSet, weakPointer(globalObject), map, key, value, hash);
+        vmCall(Void, OR_WITH_THREADS(operationWeakMapSet), weakPointer(globalObject), map, key, value, hash);
     }
 
     void compileTypeOfIsObject()
@@ -21578,7 +21645,21 @@ IGNORE_CLANG_WARNINGS_END
             emitFirstCharacterGuardStringCheck(argument, argumentEdge, isCellCase, isStringCase, checkMinimumSize, operationCase);
         LValue regExp = loadRegExpForMatching(base, operationCase);
         LValue globalOrSticky = m_out.testNonZero32(m_out.load16ZeroExt32(regExp, m_heaps.RegExp_flags), m_out.constInt32(RegExp::globalOrStickyFlagsMask));
-        LValue lastIndexValue = m_out.load64(base, m_heaps.RegExpObject_lastIndex);
+        LValue lastIndexValue = !m_graph.usesThreads() ? m_out.load64(base, m_heaps.RegExpObject_lastIndex)
+            : emitSharedCode(Int64, { base, globalOrSticky }, operationCase, { 1, /* writes */ false, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
+                return SharedBuiltins::loadLastIndexForSearch(jit, r.runningVM, r[1], r[2], r[0], r[3]);
+            } });
+        auto loadIsNotWritable = [&] {
+            return m_graph.usesThreads() ? m_out.booleanFalse : m_out.testNonZeroPtr(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags), m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag));
+        };
+        // It is the first effect, so the operation can still start over.
+        auto storeLastIndex = [&](LValue value) {
+            if (!m_graph.usesThreads())
+                return m_out.store64(value, base, m_heaps.RegExpObject_lastIndex);
+            emitSharedCode(Void, { base, value }, operationCase, { 2, /* writes */ true, [](CCallHelpers& jit, const SharedBuiltins::Context& r) {
+                return SharedBuiltins::storeLastIndex(jit, r.runningVM, r[0], r[1], r[2], r[3]);
+            } });
+        };
         m_out.branch(isNotInt32(lastIndexValue), rarely(operationCase), usually(checkMinimumSize));
 
         m_out.appendTo(checkMinimumSize, checkCode);
@@ -21594,7 +21675,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(hasCodeCase, filterCase);
         auto [characters, length] = load8BitStringCharactersAndLength(argument, argumentEdge, unsupportedCase);
-        LValue lastIndexIsNotWritable = m_out.testNonZeroPtr(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags), m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag));
+        LValue lastIndexIsNotWritable = loadIsNotWritable();
         LValue start = m_out.select(globalOrSticky, unboxInt32(lastIndexValue), m_out.int32Zero);
         m_out.branch(m_out.bitOr(m_out.bitAnd(globalOrSticky, lastIndexIsNotWritable), m_out.above(start, length)), rarely(operationCase), usually(filterCase));
 
@@ -21609,7 +21690,11 @@ IGNORE_CLANG_WARNINGS_END
             m_out.jump(callCase);
 
         m_out.appendTo(callCase, matchedCase);
-        checkMaySearch(globalObject, length, operationCase);
+        if (m_graph.usesThreads()) {
+            // The searches of a lexer are dense, so the operation would not let others collect either.
+            LValue isSticky = m_out.testNonZero32(m_out.load16ZeroExt32(regExp, m_heaps.RegExp_flags), m_out.constInt32(std::to_underlying(Yarr::Flags::Sticky)));
+            checkMaySearch(globalObject, m_out.select(m_out.bitAnd(isSticky, m_out.notZero32(start)), m_out.int32Zero, m_out.sub(length, start)), operationCase);
+        }
         auto [matchStart, matchEnd] = callRegExpMatchOnly8BitJITCode(regExp, code, characters, length, m_out.zeroExt(start, Int64));
         m_out.branch(m_out.lessThan(matchStart, m_out.int64Zero), unsure(checkNoMatch), unsure(matchedCase));
 
@@ -21617,7 +21702,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(globalOrSticky, unsure(updateLastIndexOnMatch), unsure(recordMatch));
 
         m_out.appendTo(updateLastIndexOnMatch, recordMatch);
-        m_out.store64(boxInt32(m_out.castToInt32(matchEnd)), base, m_heaps.RegExpObject_lastIndex);
+        storeLastIndex(boxInt32(m_out.castToInt32(matchEnd)));
         m_out.jump(recordMatch);
 
         m_out.appendTo(recordMatch, checkNoMatch);
@@ -21634,10 +21719,10 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(resetLastIndexOnNoMatch, storeZeroLastIndex ? storeZeroLastIndex : unsupportedCase);
         if (storeZeroLastIndex) {
-            m_out.branch(m_out.testNonZeroPtr(m_out.loadPtr(base, m_heaps.RegExpObject_regExpAndFlags), m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag)), rarely(operationCase), usually(storeZeroLastIndex));
+            m_out.branch(loadIsNotWritable(), rarely(operationCase), usually(storeZeroLastIndex));
             m_out.appendTo(storeZeroLastIndex, unsupportedCase);
         }
-        m_out.store64(m_out.constInt64(JSValue::encode(jsNumber(0))), base, m_heaps.RegExpObject_lastIndex);
+        storeLastIndex(m_out.constInt64(JSValue::encode(jsNumber(0))));
         ValueFromBlock falseResultWithLastIndex = m_out.anchor(m_out.int32Zero);
         m_out.jump(continuation);
 
@@ -25756,7 +25841,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.store32(m_out.constInt32(structure->id().bits()), object, m_heaps.JSCell_structureID);
         JSType type = structure->typeInfo().type();
         m_out.store32(
-            withTagAtBirthIf(type == FinalObjectType || type == ArrayType, m_out.constInt32(structure->typeInfoBlob())),
+            withTagAtBirthIf(type == FinalObjectType || type == ArrayType || type == JSMapType || type == JSSetType || type == JSMapIteratorType || type == JSSetIteratorType, m_out.constInt32(structure->typeInfoBlob())),
             object, m_heaps.JSCell_usefulBytes);
     }
 
