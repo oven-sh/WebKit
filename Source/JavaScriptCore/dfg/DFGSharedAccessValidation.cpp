@@ -253,6 +253,10 @@ private:
     {
         if (changesSomething(node) || node->op() == LoopHint || node->op() == StripGoesOn) {
             m_state.begun = node->origin.semantic.inlineStack();
+            for (const CodeOrigin& origin : node->origin.semantic.inlineStack()) {
+                for (unsigned checkpoint = origin.bytecodeIndex().checkpoint(); checkpoint--;)
+                    m_state.begun.append(CodeOrigin(BytecodeIndex(origin.bytecodeIndex().offset(), checkpoint), origin.inlineCallFrame()));
+            }
             m_state.withEffect.removeAllMatching([&](auto& origin) { return !m_state.begun.contains(origin); });
             if (hasVisibleEffect(node))
                 m_state.withEffect = m_state.begun;
@@ -311,7 +315,6 @@ private:
         Node* objectOfWrite = nullptr;
         bool isInWrite = false;
         CodeOrigin originOfStore;
-        CodeOrigin originWithPointAtLastExit;
         for (Node* node : *block) {
             if (node->op() == ForceOSRExit || node->op() == Unreachable)
                 return;
@@ -336,9 +339,7 @@ private:
             bool beginsStore = node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls();
             bool usesFold = beginsStore || ((changesSomething(node) || node->op() == Branch) && node->origin.semantic != originOfStore);
             if (usesFold && !m_state.begun.contains(node->origin.semantic) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
-                require(m_state.hasPoint || (!node->origin.exitOK && node->origin.semantic == originWithPointAtLastExit), node, "A fold has no invalidation point behind the last shared access"_s);
-            if (node->origin.exitOK)
-                originWithPointAtLastExit = node->op() == InvalidationPoint || (m_state.hasPoint && (isEffect || !Access(m_graph, node).isShared)) ? node->origin.semantic : CodeOrigin();
+                require(m_state.hasPoint, node, "A fold has no invalidation point behind the last shared access"_s);
             if (beginsStore)
                 originOfStore = node->origin.semantic;
 

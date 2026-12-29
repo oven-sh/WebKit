@@ -1055,9 +1055,10 @@ private:
     {
         return commits.containsIf([&](Node* commit) {
             const CodeOrigin* current = &commit->origin.semantic;
-            while (current->inlineCallFrame() && *current != origin)
+            while (current->inlineCallFrame() && current->inlineCallFrame() != origin.inlineCallFrame())
                 current = &current->inlineCallFrame()->directCaller;
-            return *current == origin;
+            return current->inlineCallFrame() == origin.inlineCallFrame() && current->bytecodeIndex().offset() == origin.bytecodeIndex().offset()
+                && current->bytecodeIndex().checkpoint() >= origin.bytecodeIndex().checkpoint();
         });
     }
 
@@ -1071,17 +1072,11 @@ private:
             bool hasLoaded = !std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()); });
             Commits& commits = commitsAtHead[block->index()];
             NodeOrigin originOfStore;
-            // An effect that has been optimized away can leave loads behind the last place to exit.
-            CodeOrigin originWithPlace;
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             for (unsigned index = 0; index < block->size(); ++index) {
                 m_node = block->at(index);
                 NodeOrigin origin = m_node->origin;
                 auto insertPointIfNeeded = [&](unsigned indexOfPoint) {
-                    if (origin.exitOK)
-                        originWithPlace = origin.semantic;
-                    else if (origin.semantic == originWithPlace)
-                        return;
                     if (!hasLoaded || origin == originOfStore || !m_graph.watchpoints().hasFoldAt(origin.semantic) || isCommitted(commits, origin.semantic))
                         return;
                     if (origin.exitOK && !isCommitted(commits, origin.forExit)) {

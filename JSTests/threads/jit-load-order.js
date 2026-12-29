@@ -171,16 +171,17 @@ atEachNode("a store that a flag announces and another replaces", {
     check: (_, o) => o.seen !== "1,0",
 });
 
+const halves = new Float16Array(1), words = new Int32Array(1);
 atEachNode("a Float16 in a loop", {
-    make: () => [new Float16Array(1), new Int32Array(1), 3],
-    use(data, flag, turns) {
+    make: () => { halves[0] = words[0] = 0; return [3]; },
+    use(turns) {
         let ahead = 0, isUp = 0;
         do {
-            ahead = Math.max(ahead, isUp - data[0]);
-            isUp = flag[0];
-        } while (--turns);
+            ahead |= isUp > halves[0];
+            isUp = words[0];
+        } while (turns = turns - 1 | 0);
         return ahead;
     },
-    change(data, flag) { data[0] = 1; flag[0] = 1; },
+    change() { halves[0] = 1; words[0] = 1; },
     check: ahead => !ahead,
 });
