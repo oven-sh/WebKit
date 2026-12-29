@@ -2289,9 +2289,13 @@ static ALWAYS_INLINE void willBecomePrototypeOfLockedObject(VM& vm, JSValue prot
         asObject(prototype)->didBecomePrototype(vm);
 }
 
-// A thread that sees a chain which intercepts indexed accesses takes it that the objects below it have been converted.
 static bool mustStopOtherThreadsToSetPrototype(VM& vm, JSObject* object, JSValue prototype)
 {
+    // One of them may have found the object unrestricted, and be about to load its prototype. No poll lies between the two.
+    if (isRestrictedToThread(object) && vm.group()->hasThreads()) [[unlikely]]
+        return !vm.group()->currentThreadHasStoppedOthers();
+
+    // A thread that sees a chain which intercepts indexed accesses takes it that the objects below it have been converted.
     return object->mayBePrototype() && prototype.isObject() && asObject(prototype)->anyObjectInChainMayInterceptIndexedAccesses()
         && !object->needsSlowPutIndexing() && !vm.group()->currentThreadHasStoppedOthers();
 }
@@ -2436,7 +2440,7 @@ bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, 
     }
 
     // Stopping them lets go of the locks, so the checks are made again.
-    if (chainsLocker && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
+    if (threadsEnabled() && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
         bool didSet = false;
         vm.group()->runWithOtherThreadsStopped(vm, [&] {
             didSet = setPrototypeWithCycleCheck(vm, globalObject, prototype, false);
