@@ -2930,10 +2930,6 @@ private:
         if (status.numVariants() > 1 && !m_graph.m_plan.isFTL())
             return;
 
-        // The prototypes would be tested before the structure that selects them.
-        if (m_graph.usesThreads() && status.numVariants() > 1 && status.variants().containsIf([](auto& variant) { return !variant.conditionSet().isEmpty(); }))
-            return;
-
         changed = true;
 
         RegisteredStructureSet newSet;
@@ -2941,8 +2937,15 @@ private:
         for (const PutByVariant& variant : status.variants()) {
             if (variant.kind() == PutByVariant::Transition) {
                 for (const ObjectPropertyCondition& condition : variant.conditionSet()) {
-                    if (m_graph.watchCondition(condition))
+                    m_graph.setReplacesFoldedLoads(true);
+                    bool isWatched = m_graph.watchCondition(condition);
+                    m_graph.setReplacesFoldedLoads(false);
+                    if (isWatched)
                         continue;
+
+                    // The prototype would be tested before the structure that selects it.
+                    if (m_graph.usesThreads() && status.numVariants() > 1)
+                        return;
 
                     Structure* structure = condition.object()->structure();
                     if (!condition.structureEnsuresValidity(Concurrency::ConcurrentThread, structure))
