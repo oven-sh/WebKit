@@ -203,9 +203,9 @@ private:
         {
             if (other.lastAccess != lastAccess)
                 other.lastAccess = nullptr;
+            if (!hasPoint && other.loadsBehindPoint != loadsBehindPoint)
+                other.loadsBehindPoint = other.hasPoint ? loadsBehindPoint : CodeOrigin();
             other.hasPoint &= hasPoint;
-            if (other.loadsBehindPoint != loadsBehindPoint)
-                other.loadsBehindPoint = { };
             other.begun.removeAllMatching([&](auto& origin) { return !begun.contains(origin); });
             for (auto& origin : withEffect)
                 other.withEffect.appendIfNotContains(origin);
