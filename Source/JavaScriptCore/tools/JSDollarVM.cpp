@@ -2314,6 +2314,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionFindTypeForExpression);
 static JSC_DECLARE_HOST_FUNCTION(functionReturnTypeFor);
 static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
+static JSC_DECLARE_HOST_FUNCTION(functionOwnsNewObjects);
 #if OS(LINUX) && CPU(X86_64)
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenInstructions);
 static JSC_DECLARE_HOST_FUNCTION(functionAppendSlowly);
@@ -4556,6 +4557,13 @@ JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenNodes, (JSGlobalObject* globalObject
     if (auto* member = globalObject->vm().groupMember())
         member->wordsOfMeeting = words && words->byteLength() >= 2 * sizeof(int32_t) ? static_cast<std::atomic<int32_t>*>(words->vector()) : nullptr;
     return JSValue::encode(jsUndefined());
+}
+
+// Whether JIT code of this thread gives new objects its tag, which it stops doing while it has to lock them.
+JSC_DEFINE_HOST_FUNCTION(functionOwnsNewObjects, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsBoolean(WTF::atomicLoad<MemoryOrder::Relaxed>(&globalObject->vm().ownership().bitsOfBirth)));
 }
 
 #if OS(LINUX) && CPU(X86_64)
@@ -6995,6 +7003,7 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, allowIfNotFuzz, "flattenDictionaryObject"_s, functionFlattenDictionaryObject, 1);
     addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
+    addFunction(vm, allowIfNotFuzz, "ownsNewObjects"_s, functionOwnsNewObjects, 0);
 #if OS(LINUX) && CPU(X86_64)
     addFunction(vm, allowIfNotFuzz, "meetBetweenInstructions"_s, functionMeetBetweenInstructions, 2);
     addFunction(vm, allowIfNotFuzz, "appendSlowly"_s, functionAppendSlowly, 3);

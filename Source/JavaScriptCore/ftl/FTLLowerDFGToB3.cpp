@@ -46,6 +46,7 @@
 #include "CallFrameShuffler.h"
 #include "ClonedArguments.h"
 #include "CodeInvalidation.h"
+#include "CompileForSize.h"
 #include "DFGAbstractInterpreterInlines.h"
 #include "DFGCFAPhase.h"
 #include "DFGCapabilities.h"
@@ -9236,7 +9237,7 @@ IGNORE_CLANG_WARNINGS_END
         setStorage(validatedButterfly(lowCell(m_node->child1()), toIndexingShape(m_node->arrayMode().type())));
     }
 
-    LValue validatedButterfly(LValue object, IndexingType shape)
+    COMPILE_FOR_SIZE LValue validatedButterfly(LValue object, IndexingType shape)
     {
         OSRExitDescriptor* descriptor = appendOSRExitDescriptor(noValue(), nullptr);
         auto exitArguments = buildExitArguments(descriptor, m_origin.forExit, noValue());
@@ -9250,13 +9251,13 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->effects.controlDependent = true;
         // Or a CheckButterfly behind this would reuse the load of one in front.
         m_heaps.decoratePatchpointWrite(&m_heaps.JSObject_butterfly, patchpoint);
-        patchpoint->setGenerator([shape, descriptor, state = &m_ftlState, origin = m_origin, nodeIndex = m_nodeIndexInGraph](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        patchpoint->setGenerator([shape, descriptor, state = &m_ftlState, origin = m_origin, nodeIndex = m_nodeIndexInGraph](CCallHelpers& jit, const StackmapGenerationParams& params) COMPILE_FOR_SIZE {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             GPRReg resultGPR = params[0].gpr();
             GPRReg objectGPR = params[1].gpr();
             auto failed = ElementAssembler::loadButterflyOfTestedShape(jit, shape, objectGPR, resultGPR);
             auto done = jit.label();
-            params.addLatePath([=](CCallHelpers& jit) {
+            params.addLatePath([=](CCallHelpers& jit) COMPILE_FOR_SIZE {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
                 failed.link(&jit);
                 callOperation(state->vm(), registersLiveUpToExit(params, 2), jit, nullptr, operationGetValidatedButterfly, resultGPR, objectGPR, CCallHelpers::TrustedImm32(shape));
@@ -9284,7 +9285,7 @@ IGNORE_CLANG_WARNINGS_END
         speculate(OutOfBounds, noValue(), nullptr, m_out.aboveOrEqual(index, m_out.load32(butterfly, m_heaps.Butterfly_publicLength)));
     }
 
-    void compileOverwriteElement()
+    COMPILE_FOR_SIZE void compileOverwriteElement()
     {
         DFG_NODE_DO_TO_CHILDREN(m_graph, m_node, speculate);
         IndexingType shape = toIndexingShape(m_node->arrayMode().type());
@@ -9319,7 +9320,7 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->numGPScratchRegisters = 1;
         patchpoint->effects = Effects::forCheck();
         m_heaps.decoratePatchpointWrite(&heap.atAnyIndex(), patchpoint);
-        patchpoint->setGenerator([hold = *hold, shape, descriptor, state = &m_ftlState, origin = m_origin, nodeIndex = m_nodeIndexInGraph](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        patchpoint->setGenerator([hold = *hold, shape, descriptor, state = &m_ftlState, origin = m_origin, nodeIndex = m_nodeIndexInGraph](CCallHelpers& jit, const StackmapGenerationParams& params) COMPILE_FOR_SIZE {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             GPRReg vmGPR = params[0].gpr();
             GPRReg arrayGPR = params[1].gpr();
@@ -9339,7 +9340,7 @@ IGNORE_CLANG_WARNINGS_END
                 jit.store64(params[4].gpr(), element);
             auto done = jit.label();
 
-            params.addLatePath([=](CCallHelpers& jit) {
+            params.addLatePath([=](CCallHelpers& jit) COMPILE_FOR_SIZE {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
                 isNotHeld.link(&jit);
                 auto failed = ElementAssembler::holdVector(jit, hold.slot, shape, vmGPR, arrayGPR, butterflyGPR, scratchGPR);
@@ -9379,7 +9380,7 @@ IGNORE_CLANG_WARNINGS_END
         speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
     }
 
-    void compileAccessSharedElements()
+    COMPILE_FOR_SIZE void compileAccessSharedElements()
     {
         auto access = SharedElementAccess::of(m_node);
         DFG_NODE_DO_TO_CHILDREN(m_graph, m_node, speculate);
@@ -9398,7 +9399,7 @@ IGNORE_CLANG_WARNINGS_END
     }
 
     // For one case of a MultiGetByVal.
-    LValue getSharedElement(IndexingType shape, LValue array, LValue index)
+    COMPILE_FOR_SIZE LValue getSharedElement(IndexingType shape, LValue array, LValue index)
     {
         using enum SharedElementAccess::Miss;
         ArrayMode mode = m_node->arrayMode();
@@ -9413,7 +9414,7 @@ IGNORE_CLANG_WARNINGS_END
         return element;
     }
 
-    LValue accessSharedElements(SharedElementAccess access, LValue object, LValue index, LValue bits)
+    COMPILE_FOR_SIZE LValue accessSharedElements(SharedElementAccess access, LValue object, LValue index, LValue bits)
     {
         LValue extendedIndex = m_out.zeroExtPtr(index);
 
@@ -9424,12 +9425,12 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->numGPScratchRegisters = 2;
         patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
-        patchpoint->setGenerator([access, globalObject = m_graph.globalObjectFor(m_origin.semantic)](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        patchpoint->setGenerator([access, globalObject = m_graph.globalObjectFor(m_origin.semantic)](CCallHelpers& jit, const StackmapGenerationParams& params) COMPILE_FOR_SIZE {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             GPRReg resultGPR = params[0].gpr();
             auto failed = access.emit(jit, globalObject, params[1].gpr(), params[2].gpr(), params[3].gpr(), resultGPR, params.gpScratch(0), params.gpScratch(1));
             auto done = jit.label();
-            params.addLatePath([=](CCallHelpers& jit) {
+            params.addLatePath([=](CCallHelpers& jit) COMPILE_FOR_SIZE {
                 failed.link(&jit);
                 jit.move(CCallHelpers::TrustedImm32(JSValue::ValueEmpty), resultGPR);
                 jit.jump().linkTo(done, &jit);
@@ -13398,14 +13399,14 @@ IGNORE_CLANG_WARNINGS_END
     }
 
     // An OSR exit between these two ends the write.
-    void beginWrite(LValue cell, ThreadsAccess::WriteMode mode = ThreadsAccess::WriteMode::Exclusive)
+    COMPILE_FOR_SIZE void beginWrite(LValue cell, ThreadsAccess::WriteMode mode = ThreadsAccess::WriteMode::Exclusive)
     {
         PatchpointValue* patchpoint = m_out.patchpoint(Void);
         patchpoint->appendSomeRegister(m_vmValue);
         patchpoint->appendSomeRegister(cell);
         patchpoint->numGPScratchRegisters = 1;
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
-        patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) COMPILE_FOR_SIZE {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             addLatePath(params, ThreadsAccess::beginWrite(jit, params[0].gpr(), params[1].gpr(), params.gpScratch(0), mode));
         });
@@ -18187,7 +18188,7 @@ IGNORE_CLANG_WARNINGS_END
     }
 
     // With a slow path it ends the block, so B3 does not move it.
-    NEVER_INLINE LValue emitSharedCode(LType type, const Vector<LValue, 4>& operands, LBasicBlock slowPath, SharedBuiltins::Form form)
+    COMPILE_FOR_SIZE LValue emitSharedCode(LType type, const Vector<LValue, 4>& operands, LBasicBlock slowPath, SharedBuiltins::Form form)
     {
         PatchpointValue* patchpoint = m_out.patchpoint(type);
         for (LValue operand : operands)
@@ -18203,7 +18204,7 @@ IGNORE_CLANG_WARNINGS_END
         patchpoint->effects.reads = HeapRange::top();
         if (form.writes)
             patchpoint->effects.writes = HeapRange::top();
-        patchpoint->setGenerator([=, vm = &vm()](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        patchpoint->setGenerator([=, vm = &vm()](CCallHelpers& jit, const StackmapGenerationParams& params) COMPILE_FOR_SIZE {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             const unsigned indexOfVM = params.size() - 1;
             SharedBuiltins::Context context { *vm, params[indexOfVM].gpr(), form.variant };
@@ -18215,7 +18216,7 @@ IGNORE_CLANG_WARNINGS_END
             CCallHelpers::JumpList done;
             if (!params.fallsThroughToSuccessor(0))
                 done.append(jit.jump());
-            params.addLatePath([=, labels = params.successorLabels()](CCallHelpers& jit) {
+            params.addLatePath([=, labels = params.successorLabels()](CCallHelpers& jit) COMPILE_FOR_SIZE {
                 done.linkTo(*labels[0], &jit);
                 slowCases.linkTo(*labels[1], &jit);
             });
@@ -18229,7 +18230,7 @@ IGNORE_CLANG_WARNINGS_END
         return patchpoint;
     }
 
-    NEVER_INLINE void compileBuiltinWithThreads()
+    COMPILE_FOR_SIZE void compileBuiltinWithThreads()
     {
         const NodeType op = m_node->op();
         const LType type = op == MapIteratorStep ? toOperationType(Int64) : Int64;
@@ -23010,7 +23011,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue value { nullptr };
     };
 
-    NEVER_INLINE LValue callHandlerCache(const HandlerCacheAccess& access)
+    COMPILE_FOR_SIZE LValue callHandlerCache(const HandlerCacheAccess& access)
     {
         DFG::UnlinkedPropertyInlineCache cache;
         cache.accessType = access.type;
@@ -23042,7 +23043,7 @@ IGNORE_CLANG_WARNINGS_END
             patchpoint->resultConstraints = { ValueRep::reg(registers.valueGPR) };
 
         State* state = &m_ftlState;
-        patchpoint->setGenerator([=, baseIsCell = access.baseIsCell](CCallHelpers& jit, const StackmapGenerationParams& params) {
+        patchpoint->setGenerator([=, baseIsCell = access.baseIsCell](CCallHelpers& jit, const StackmapGenerationParams& params) COMPILE_FOR_SIZE {
             JIT_COMMENT(jit, "HandlerCache");
             AllowMacroScratchRegisterUsage allowScratch(jit);
             auto& caches = state->jitCode->m_unlinkedPropertyInlineCaches;
@@ -23066,7 +23067,7 @@ IGNORE_CLANG_WARNINGS_END
             jit.call(CCallHelpers::Address(GPRInfo::handlerGPR, InlineCacheHandler::offsetOfCallTarget()), JITStubRoutinePtrTag);
             CCallHelpers::Label done = jit.label();
 
-            params.addLatePath([=](CCallHelpers& jit) {
+            params.addLatePath([=](CCallHelpers& jit) COMPILE_FOR_SIZE {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
                 if (!slowCases.empty()) {
                     slowCases.link(&jit);

@@ -11,6 +11,7 @@
 #include "AOTOwnership.h"
 #include "AtomicSlots.h"
 #include "CellLockAssembler.h"
+#include "CompileForSize.h"
 #include "DFGSlowPathGenerator.h"
 #include "DFGSpeculativeJIT.h"
 #include "ForEachCursor.h"
@@ -42,8 +43,7 @@ IGNORE_WARNINGS_BEGIN("frame-address")
 
 namespace JSC::DFG {
 
-// These run only to compile.
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+BEGIN_COMPILE_FOR_SIZE
 
 namespace SharedBuiltins {
 
@@ -1074,7 +1074,7 @@ void SpeculativeJIT::compileBuiltinWithThreads(Node* node)
         noResult(node);
 }
 
-#pragma clang attribute pop
+END_COMPILE_FOR_SIZE
 
 // JSGlobalObject::vm() without its call.
 static ALWAYS_INLINE VM& runningVM(JSGlobalObject* globalObject)

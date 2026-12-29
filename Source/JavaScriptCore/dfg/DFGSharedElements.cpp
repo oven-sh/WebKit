@@ -9,6 +9,7 @@
 #if ENABLE(DFG_JIT)
 
 #include "CommonSlowPaths.h"
+#include "CompileForSize.h"
 #include "DFGClobberize.h"
 #include "DFGDoesGC.h"
 #include "DFGGraph.h"
@@ -73,6 +74,8 @@ ExitKind SharedElementAccess::exitKind() const
     return miss == Miss::GivesUndefined ? NegativeIndex : LoadFromHole;
 }
 
+BEGIN_COMPILE_FOR_SIZE
+
 void SharedElementAccess::dump(PrintStream& out) const
 {
     out.print(kind, "+"_s, IndexingTypeDump(shape), "+"_s, miss);
@@ -125,6 +128,8 @@ MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGloba
     jit.move(MacroAssembler::TrustedImm32(JSValue::ValueTrue), result);
     return failed;
 }
+
+END_COMPILE_FOR_SIZE
 
 static JSValue getSharedElementWithoutEffects(JSGlobalObject* globalObject, JSObject* object, int32_t index, SharedElementAccess access)
 {
@@ -345,6 +350,8 @@ bool mayFindConvertedElement(Graph& graph, Node* node)
     return graph.usesThreads() && node->arrayMode().type() == Array::Int32;
 }
 
+BEGIN_COMPILE_FOR_SIZE
+
 void SpeculativeJIT::compileGetValidatedButterfly(Node* node)
 {
     SpeculateCellOperand object(this, node->child1());
@@ -418,6 +425,8 @@ void SpeculativeJIT::compileAccessSharedElements(Node* node)
     } else
         jsValueResult(resultGPR, node, access.resultType() == SpecInt32Only ? DataFormatJSInt32 : DataFormatJS);
 }
+
+END_COMPILE_FOR_SIZE
 
 static Edge storageOf(Graph& graph, Node* node)
 {

@@ -36,6 +36,14 @@ for (const withLength of [read => ({ get length() { return read(); } }), read =>
     });
 }
 
+// The FTL makes no pair for an entry that is taken apart, and no result for a step.
+for (const loop of ["for (const [index, x] of array.entries()) sum += index & x;", "for (const index of Array.prototype.keys.call({ length: array.length })) sum += index & 1;"]) {
+    const sum = optimized("array", `let sum = 0; ${loop} return sum;`, func => func(filled(20, 1)));
+    const array = filled(20000, 1), before = $vm.heapTotalBytesAllocated();
+    shouldBe(sum(array), array.length / 2);
+    assert(requiredTier < 3 || $vm.heapTotalBytesAllocated() - before < 8 * array.length, `${loop} allocates`);
+}
+
 // An iterator ends only where its array does, even if that has got another butterfly meanwhile.
 atEachNode("the end of an iterator", {
     make() {
@@ -52,7 +60,8 @@ atEachNode("the end of an iterator", {
         array.push(...filled(100, 1));
         other.count = [1, 2, 3].filter(() => !iterator.next().done).length;
     },
-    check: (count, iterator, array, other) => other.count ? count + other.count + [...iterator].length === 102 : count === 2,
+    // The loop may end in front of the push(), or take all that it has added.
+    check: (count, iterator, array, other) => other.count ? count + other.count + [...iterator].length === 102 : count === 2 || count === 102,
 });
 
 // A parameter and its element of `arguments` are one place, for any thread.
