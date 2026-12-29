@@ -610,6 +610,11 @@ static ALWAYS_INLINE JITReservation initializeJITPageReservation()
 #if ENABLE(LIBPAS_JIT_HEAP)
     if (reservation.size < minimumPoolSizeForSegregatedHeap)
         jit_heap_runtime_config.max_segregated_object_size = 0;
+    // Or each of hundreds of threads would hold a page for each size, which bytesAllocated() does not count.
+    if (Options::useJSThreads()) {
+        jit_heap_runtime_config.directory_size_bound_for_baseline_allocators = UINT_MAX;
+        jit_heap_runtime_config.directory_size_bound_for_no_view_cache = UINT_MAX;
+    }
 #endif
 
     auto tryCreatePageReservation = [] (size_t reservationSize, void* hintAddress) {
@@ -863,6 +868,18 @@ public:
         });
         return result;
 #endif
+    }
+
+    // Each exit of code that is far from the thunks takes an island. That cannot fail, and searches through those in use.
+    bool usesMoreJumpIslandsThan([[maybe_unused]] double part)
+    {
+#if ENABLE(JUMP_ISLANDS)
+        for (RegionAllocator& allocator : m_allocators) {
+            if (allocator.numberOfIslands() > allocator.maxIslandsInThisRegion() * part)
+                return true;
+        }
+#endif
+        return false;
     }
 
     NODELETE size_t bytesReserved() const
@@ -1224,6 +1241,7 @@ private:
         NODELETE uintptr_t end() { return reinterpret_cast<uintptr_t>(m_end); }
 
         NODELETE size_t maxIslandsInThisRegion() { return (end() - islandBegin()) / islandSizeInBytes; }
+        NODELETE size_t numberOfIslands() const { return m_numberOfIslands.load(std::memory_order_relaxed); }
 
         NODELETE uintptr_t allocatorSize()
         {
@@ -1255,6 +1273,7 @@ private:
                 if (resultBit == islandBits.size())
                     return nullptr;
                 islandBits[resultBit] = true;
+                m_numberOfIslands.store(numberOfIslands() + 1, std::memory_order_relaxed);
                 uintptr_t result = end - ((resultBit + 1) * islandSizeInBytes); 
                 return std::bit_cast<void*>(result);
             };
@@ -1299,6 +1318,7 @@ private:
             size_t bit = islandBit(island).value();
             RELEASE_ASSERT(!!islandBits[bit]);
             islandBits[bit] = false;
+            m_numberOfIslands.store(numberOfIslands() - 1, std::memory_order_relaxed);
         }
 
         NODELETE bool isInAllocatedMemory(const AbstractLocker& locker, void* address)
@@ -1321,6 +1341,7 @@ private:
         void* REGION_ALLOCATOR_CODEPTR(m_islandBegin);
         void* REGION_ALLOCATOR_CODEPTR(m_end);
         FastBitVector islandBits;
+        std::atomic<size_t> m_numberOfIslands { 0 }; // Changed under the lock.
     };
 #endif // ENABLE(JUMP_ISLANDS)
 
@@ -1402,7 +1423,7 @@ bool ExecutableAllocator::underMemoryPressure()
     FixedVMPoolExecutableAllocator* allocator = g_jscConfig.fixedVMPoolExecutableAllocator;
     if (!allocator)
         return Base::underMemoryPressure();
-    return allocator->bytesAllocated() > allocator->bytesReserved() / 2;
+    return allocator->bytesAllocated() > allocator->bytesReserved() / 2 || allocator->usesMoreJumpIslandsThan(0.125);
 }
 
 double ExecutableAllocator::memoryPressureMultiplier(size_t addedMemoryUsage)
@@ -1455,6 +1476,8 @@ RefPtr<ExecutableMemoryHandle> ExecutableAllocator::allocate(size_t sizeInBytes,
             dataLogLnIf(Options::logExecutableAllocation(), "Allocation failed because bytes allocated ", bytesAllocated,  " > ", bytesAvailable, " bytes available.");
             return nullptr;
         }
+        if (Options::useJSThreads() && allocator->usesMoreJumpIslandsThan(0.5)) [[unlikely]]
+            return nullptr;
     }
 
     RefPtr<ExecutableMemoryHandle> result = allocator->allocate(sizeInBytes);

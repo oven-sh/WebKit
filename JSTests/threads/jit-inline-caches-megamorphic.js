@@ -31,6 +31,9 @@ new Thread(() => {
     // The cache of the DFG is one by name here, and the FTL has to compile the access with what that reports.
     check("((o, k) => o[k])(o, 'x')", { base: () => ({ x: 1 }), crowd: crowdOf(o => o), before: 1, isCached: false });
 
+    for (const crowd of [null, crowdOf(o => o)])
+        check("o.__proto__ === k", { base: () => () => { }, key: Function.prototype, crowd, before: true, change: o => Object.setPrototypeOf(o, { }), after: false });
+
     // Values and getters at one site.
     {
         const get = () => 2, crowd = crowdOf(o => define(o, "x", Object.values(o)[0] % 2 ? { get } : { value: 1 }));

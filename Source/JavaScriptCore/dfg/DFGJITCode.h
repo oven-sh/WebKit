@@ -196,7 +196,6 @@ public:
     OSRExitStubs& exitStubs() LIFETIME_BOUND { return m_exitStubs; }
     // Shared code is not patched to go to them.
     void* findExitStub(unsigned exitIndex) const;
-    void addExitStubOfSharedCode(VM&, unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag>);
 
     bool isInvalidated() const { return !!m_isInvalidated; }
 
@@ -258,6 +257,9 @@ private:
     uint8_t m_isInvalidated { 0 };
     uint8_t m_neverExecutedEntry { 1 };
 };
+
+// The exit is recorded either way. Code that is not kept lives until the VM's next such exit, so nothing may be patched to go to it.
+bool tryKeepExitStubWithThreads(VM&, CodeBlock&, OSRExitStubs&, unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag>);
 
 class JITCode final : public DirectJITCode {
 public:

@@ -173,7 +173,7 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
         // This stands in for the watchpoints.
         if (!std::ranges::all_of(listedAccessCases(locker), &AccessCase::couldStillSucceed))
             reset(locker, codeBlock);
-        if (isFullWithThreads || accessCaseWithThreads(accessCase->type()) == AccessCaseWithThreads::Generic) {
+        if ((isFullWithThreads && !megamorphicTableWithThreads(vm, accessCase->type())) || accessCaseWithThreads(accessCase->type()) == AccessCaseWithThreads::Generic) {
             tookSlowPath = true;
             return AccessGenerationResult::MadeNoChanges;
         }
@@ -270,9 +270,13 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
         return result;
     })(accessCase.releaseNonNull());
     if (threadsEnabled()) [[unlikely]] {
-        isFullWithThreads = result.shouldGiveUpNow() || (result.generatedMegamorphicCode() && accessType == AccessType::InstanceOf);
-        if (isMegamorphicWithThreads && result.generatedSomeCode()) {
-            // The megamorphic handler stays first.
+        // If the pool is full, the next case may still find its code there.
+        tookSlowPath |= result.gaveUp();
+        if (result.generatedSomeCode())
+            isFullWithThreads = result.generatedFinalCode() || (result.generatedMegamorphicCode() && accessType == AccessType::InstanceOf);
+        if (isMegamorphicWithThreads && result.generatedSomeCode() && !result.generatedMegamorphicCode()) {
+            // The megamorphic handler stays first, and does not count as a case.
+            isFullWithThreads = listedAccessCases(locker).size() >= Options::maxAccessVariantListSize();
             result.handler()->setNext(m_handler->next());
             m_handler->setNext(result.handler());
             result.handler()->addOwner(codeBlock);

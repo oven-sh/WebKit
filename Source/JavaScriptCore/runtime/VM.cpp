@@ -1591,8 +1591,14 @@ void VM::deleteAllCodeToGenerateItAgain(DeleteAllCodeEffort effort)
 {
     whenIdle([=, this] () {
         // Other threads may be running it, and the VMs of those that have ended still point to it.
-        if (m_group && m_group->hasThreads()) [[unlikely]]
+        if (m_group && m_group->hasThreads()) [[unlikely]] {
+            // Optimized code skips debugger statements. What was compiled for a debugger is never shared.
+            heap.forEachCodeBlock([](CodeBlock* codeBlock) {
+                if (JITCode::isOptimizingJIT(codeBlock->jitType()) && codeBlock->wasCompiledWithDebuggingOpcodes())
+                    codeBlock->jettison(Profiler::JettisonDueToDebuggerBreakpoint);
+            });
             return;
+        }
         SetForScope generatingAgain(m_isDeletingAllCodeToGenerateItAgain, true);
         deleteAllCode(effort); // runs now: the VM is idle
     });

@@ -12,18 +12,14 @@
 
 namespace JSC {
 
-class WatchpointSet;
-
 // The properties that a VM has used Atomics on since the last collection. See "Built-in objects" in docs/ThreadsJIT.md.
 struct AtomicSlots {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(AtomicSlots);
 
     struct Entry {
         const void* name { nullptr };
-        // From PlainStores::tryAllow(). Null if a store needs the lock.
-        WatchpointSet* plainStores { nullptr };
         StructureID structureID;
-        PropertyOffset offset { 0 };
+        uint16_t offset { 0 };
         bool hasAskedToStore { false };
     };
     static constexpr unsigned size = 64;

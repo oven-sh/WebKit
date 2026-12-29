@@ -115,19 +115,28 @@ std::unique_ptr<JITData> JITData::createWithThreads(CodeBlock& codeBlock)
     return data;
 }
 
-void JITData::addExitStubOfSharedCode(VM& vm, unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag> code)
+bool tryKeepExitStubWithThreads(VM& vm, CodeBlock& codeBlock, OSRExitStubs& stubs, unsigned exitIndex, MacroAssemblerCodeRef<OSRExitPtrTag> code)
 {
-    auto stub = std::ranges::find(m_exitStubs, exitIndex, &OSRExitStub::exitIndex);
-    bool isRepeated = stub != m_exitStubs.end();
-    // An exit cannot fail, and hundreds of VMs could fill the pool with theirs. No JavaScript runs before this one is over.
+    auto stub = std::ranges::find(stubs, exitIndex, &OSRExitStub::exitIndex);
+    bool isRepeated = stub != stubs.end();
+    ASSERT(!isRepeated || !stub->code);
+
+    // An exit cannot fail, and hundreds of VMs could fill the pool with theirs.
     double pressure = ExecutableAllocator::memoryPressureMultiplier(0); // That is 1 again when nothing is left.
     bool hasAnEighthLeft = pressure > 1 && pressure <= 8;
-    if (ExecutableAllocator::underMemoryPressure() && !(isRepeated && hasAnEighthLeft))
+    // Only a debugger runs JavaScript before a ramp is over, if that throws for lack of memory.
+    bool isKept = !ExecutableAllocator::underMemoryPressure() || (isRepeated && hasAnEighthLeft) || vm.hasDebuggers();
+    if (!isKept) {
         vm.groupMember()->rampOfLastExit = std::exchange(code, { }).executableMemory();
+        // Baseline code is faster than compiling it again and again, and exits to a catch are not even counted.
+        if (isRepeated && !codeBlock.isJettisoned())
+            CodeToJettison::post(codeBlock, Profiler::JettisonDueToOSRExit, CountReoptimization);
+    }
     if (isRepeated)
         stub->code = WTF::move(code);
     else
-        appendExitStub(exitIndex, WTF::move(code));
+        stubs.append({ exitIndex, WTF::move(code) });
+    return isKept;
 }
 
 void* JITData::findExitStub(unsigned exitIndex) const

@@ -65,17 +65,22 @@ void CodeInvalidation::requestExit([[maybe_unused]] CodeBlock& codeBlock, [[mayb
     for (CodeBlock* instance : shared ? shared->instances() : std::span<CodeBlock* const> { singleElementSpan(only) }) {
         if (instance != &codeBlock && instance->isPendingDestruction())
             continue;
-        VM& vm = instance->vmThatRunsIt();
-        didSetFlagOf(vm);
-        CodeToJettison& posted = vm.groupMember()->codeToJettison;
-        {
-            Locker locker { posted.m_lock };
-            posted.m_entries.append({ instance, reason, mode });
-            posted.m_isEmpty.store(false, std::memory_order_relaxed);
-        }
-        vm.traps().fireTrap(VMTraps::NeedSafepoint);
+        didSetFlagOf(instance->vmThatRunsIt());
+        CodeToJettison::post(*instance, reason, mode);
     }
 #endif
+}
+
+void CodeToJettison::post(CodeBlock& codeBlock, Profiler::JettisonReason reason, ReoptimizationMode mode)
+{
+    VM& vm = codeBlock.vmThatRunsIt();
+    CodeToJettison& posted = vm.groupMember()->codeToJettison;
+    {
+        Locker locker { posted.m_lock };
+        posted.m_entries.append({ &codeBlock, reason, mode });
+        posted.m_isEmpty.store(false, std::memory_order_relaxed);
+    }
+    vm.traps().fireTrap(VMTraps::NeedSafepoint);
 }
 
 NEVER_INLINE void CodeToJettison::jettisonSlow(VM& vm)

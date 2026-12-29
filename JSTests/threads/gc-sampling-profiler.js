@@ -9,6 +9,8 @@ if (platformSupportsSamplingProfiler()) {
             last = { i };
         return last;
     }).join();
+    // Samples of code that the FTL has inlined go to the caller.
+    noInline(spin);
     const state = { stop: false };
     const others = [0, 1].map(() => new Thread(() => {
         while (!Atomics.load(state, "stop"))
