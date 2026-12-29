@@ -248,6 +248,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case SkipScope:
     case GetGlobalObject:
     case GetGlobalThis:
+    case GetAsyncContextOfThread:
     case UnwrapGlobalProxy:
     case GetClosureVar:
     case GetGlobalVar:

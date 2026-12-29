@@ -11160,6 +11160,14 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 if (!m_graph.watchGlobalProperty(globalObject, identifierNumber))
                     addToGraph(ForceOSRExit);
 
+#if USE(BUN_JSC_ADDITIONS)
+                if (threadsEnabled() && uid == Identifiers::asyncContextPrivateName().impl()) [[unlikely]] {
+                    addToGraph(Phantom, get(bytecode.m_scope));
+                    set(bytecode.m_dst, addToGraph(GetAsyncContextOfThread, weakJSConstant(globalObject->m_asyncContextData.get())));
+                    break;
+                }
+#endif
+
                 SpeculatedType prediction = getPrediction();
 
                 CacheableIdentifier identifier = CacheableIdentifier::createFromIdentifierOwnedByCodeBlock(m_inlineStackTop->m_profiledBlock, uid);

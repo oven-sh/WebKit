@@ -323,6 +323,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case ReleaseGenerator:
     case BeginHold:
     case EndHold:
+    case GetAsyncContextOfThread:
     case GetThreadLocal:
     case PutThreadLocal:
     case MapIteratorStep:

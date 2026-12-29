@@ -167,12 +167,15 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_this)
     JSObject* result;
     JSObject* constructorAsObject = asObject(GET(bytecode.m_callee).jsValue());
     JSFunction* constructor = dynamicDowncast<JSFunction>(constructorAsObject);
-    if (constructor && constructor->canUseAllocationProfiles()) {
+    auto profileCallee = [&] ALWAYS_INLINE_LAMBDA {
         WriteBarrier<JSCell>& cachedCallee = bytecode.metadata(codeBlock).m_cachedCallee;
         if (!cachedCallee)
             cachedCallee.set(vm, codeBlock, constructor);
         else if (cachedCallee.unvalidatedGet() != JSCell::seenMultipleCalleeObjects() && cachedCallee.get() != constructor)
             cachedCallee.setWithoutWriteBarrier(JSCell::seenMultipleCalleeObjects());
+    };
+    if (constructor && constructor->canUseAllocationProfiles()) {
+        profileCallee();
 
         size_t inlineCapacity = bytecode.m_inlineCapacity;
         ObjectAllocationProfileWithPrototype* allocationProfile = constructor->ensureRareDataAndObjectAllocationProfile(globalObject, inlineCapacity)->objectAllocationProfile();
@@ -190,6 +193,12 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_this)
             publicationFence();
         }
     } else {
+        if (threadsEnabled()) [[unlikely]] {
+            if (Structure* structure = constructor ? constructor->tryGetAllocationStructureOfBuiltin(vm, bytecode.m_inlineCapacity) : nullptr) {
+                profileCallee();
+                RETURN(constructEmptyObject(vm, structure));
+            }
+        }
         // https://tc39.es/ecma262/#sec-getprototypefromconstructor
         JSValue proto = constructorAsObject->get(globalObject, Identifiers::prototypeAtom());
         CHECK_EXCEPTION();
