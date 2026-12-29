@@ -710,7 +710,7 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                 // one next cell while accessing the current cell to make memory fetching in flight while handling
                 // the current cell.
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
-                if (Options::runsCompiledImage()) {
+                if (Options::runsCompiledImage() || threadsEnabled()) {
                     if (SoloMarker::canDrain(*this)) {
                         constexpr size_t bytesBetweenDonations = 32 * KB;
                         SoloMarker::drain(*this, stack, Options::numberOfGCMarkers() > 1 ? bytesBetweenDonations : SIZE_MAX, timeout);
@@ -820,7 +820,7 @@ size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)
                 m_isFirstVisit = (&stack == &m_collectorStack);
 
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
-                if (Options::runsCompiledImage()) {
+                if (Options::runsCompiledImage() || threadsEnabled()) {
                     if (SoloMarker::canDrain(*this)) {
                         cellBytesVisited += SoloMarker::drain(*this, stack, bytesRequested - bytesVisited(), MonotonicTime::infinity());
                         return IterationStatus::Done;
