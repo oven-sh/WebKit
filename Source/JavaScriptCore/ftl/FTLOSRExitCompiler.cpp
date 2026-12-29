@@ -719,7 +719,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
 
     if (!vm.groupMember()) [[likely]]
         jitCode->m_osrExitStubs.append({ exitID, WTF::move(stub) });
-    else if (!DFG::tryKeepExitStubWithThreads(vm, jitCode->osrExitStubsOf(codeBlock), exitID, exit.m_kind, WTF::move(stub)) || jitCode->common.shared)
+    else if (!DFG::tryKeepExitStubWithThreads(vm, *codeBlock, jitCode->osrExitStubsOf(codeBlock), exitID, WTF::move(stub)) || jitCode->common.shared)
         return code.taggedPtr();
 
     MacroAssembler::replaceWithJump(jitCode->osrExitEntrance(exit), CodeLocationLabel<OSRExitPtrTag>(code));
