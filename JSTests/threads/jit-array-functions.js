@@ -1,0 +1,114 @@
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1")
+load("./resources/rounds.js", "caller relative");
+load("./resources/meetings.js", "caller relative");
+
+const rounds = Math.max(10, testLoopCount / 500 | 0);
+const object = { }, otherObject = { };
+const rope = text => text.slice(0, 20) + text.slice(20);
+const long = "a string that is long enough to be made as a rope";
+let count = 0;
+const unique = source => String(source).replace("{", `{ /* ${++count} */`);
+
+for (const [filler, wanted] of [[1, 2], [1.5, 2.5], ["a", "b"], [object, otherObject], ["a", 2]]) {
+    const make = length => Object.assign(filled(length, filler), { 1: wanted });
+
+    // A search or a slice sees the array before or after a change.
+    for (const change of [a => a.unshift(0.5), a => a.unshift("text"), a => a.unshift(...filled(100, filler)), a => a[1e7] = 0]) {
+        atEachNode(`indexOf(${wanted}) with ${change}`, {
+            make: () => [make(3), wanted],
+            use: unique("use(a, v) { return a.indexOf(v); }"),
+            change,
+            check: (index, a) => index === 1 || a[index] === wanted,
+        });
+        atEachNode(`slice() of ${wanted} with ${change}`, {
+            make: () => [make(3)],
+            use: unique("use(a) { return a.slice(0, 200); }"),
+            change,
+            check: (copy, a) => [make(3), a].some(state => copy.length === Math.min(200, state.length) && copy.every((x, i) => x === state[i])),
+        });
+    }
+
+    // Each is one step, so it never misses or doubles an element that moves.
+    const findsOnce = optimized("a, v", "const copy = a.slice(); return a.includes(v) && copy.includes(v) && copy.indexOf(v, copy.indexOf(v) + 1) < 0 && copy[copy.length - 1] !== undefined;", func => func(make(20), wanted));
+    race(rounds, () => make(200), (array, round) => {
+        for (let turn = 0; turn < 200; ++turn) {
+            array.reverse();
+            if (round >= rounds / 2)
+                array.push(filler), array.pop();
+        }
+    }, array => assert(findsOnce(array, wanted)));
+}
+
+// The search that may resolve a rope, in a literal and in an array that can change.
+for (const name of ["indexOf", "includes"]) {
+    const arrays = [["a", 1, 0.5, null, "a string that is long enough to be made as a rope"], [rope(long), , NaN, -0, 2n ** 70n, object, undefined, long]];
+    const values = [long, "a", "b", 1, 0, 0.5, NaN, null, undefined, 2n ** 70n, object, otherObject];
+    for (const array of arrays) {
+        const compare = (func, turn) => {
+            const value = values[turn % values.length], start = [0, 1, -1, -100, 100][turn % 5];
+            shouldBe(func(array, value === long ? rope(long) : value, start), Array.prototype[name].call(new Proxy(array, { }), value, start));
+        };
+        const search = optimized("a, v, start", `return a.${name}(v, start);`, compare);
+        for (let turn = 0; turn < 60; ++turn)
+            compare(search, turn);
+    }
+}
+
+// A hole counts as undefined, and so does what another thread fills it with.
+const hasUndefined = optimized("a", "return a.includes(undefined);", func => func(filled(20, "x")));
+race(rounds, () => filled(2000, "x").fill(undefined, 3, 4), array => {
+    for (let turn = 0; turn < 500; ++turn) {
+        delete array[3];
+        array[3] = undefined;
+    }
+}, array => assert(hasUndefined(array)));
+
+// The first change of a literal.
+const literal = new Function(`return [${'"x", '.repeat(199)}"wanted"];`);
+const hasWanted = optimized("a, v", "return a.includes(v);", func => func(literal(), "wanted"));
+race(10 * rounds, literal, array => array.reverse(), array => assert(hasWanted(array, "wanted")));
+
+// An exit for the type of an operand still has the callee.
+optimized("a, v, start", "return a.indexOf(v, start) + 1;", func => shouldBe(func([otherObject, object], object, undefined), 2));
+
+// One site that reads and stores arrays of several shapes, and views.
+for (const change of [a => a[2] = 0.5, a => a[2] = "text", a => a.push(...filled(100, 1)), a => a[1e7] = 0]) {
+    atEachNode(`a polymorphic access with ${change}`, {
+        make: () => [filled(3, 1)],
+        others: [() => [Int32Array.of(1, 1, 1)], () => [Object.assign(filled(3, 0.5), [1, 1])]],
+        use: unique("use(a) { a[0] = a[1] + 1 | 0; return a[0]; }"),
+        change,
+        check: (result, a) => result === 2 && a[0] === 2,
+    });
+}
+
+// An append is seen by the next length, and survives a change.
+for (const change of [a => a[0] = 0.5, a => a[0] = "text", a => a.length = 0, a => a.name = 1]) {
+    atEachNode(`an append with ${change}`, {
+        make: () => [Object.assign(filled(4, 1), { length: 2 }), { }],
+        use: unique("use(a) { const before = a.length; a[2] = 7; return a.length; }"),
+        change: (a, seen) => (seen.hadIt = a[2] === 7, change(a)),
+        check: (length, a, seen) => seen.hadIt && !a.length || (length === 3 && a[2] === 7),
+    });
+}
+
+// A new array needs no write, until a setter could have handed it to another thread.
+const pushes = 10 * testLoopCount;
+const shared = { array: null, thread: null };
+Object.defineProperty(Array.prototype, -1, {
+    set() {
+        shared.thread = new Thread(() => {
+            shared.array = this;
+            for (let i = 0; i < pushes; ++i)
+                this.push(1);
+        });
+        while (Atomics.load(shared, "array") !== this) { }
+    },
+});
+const build = optimized("index, n", "const a = [n]; a[index] = 1; for (let i = 0; i < n; ++i) a.push(1); return a;", (func, turn) => func(turn % 40, 3));
+const built = build(-1, pushes);
+shared.thread.join();
+shouldBe(built.length, 2 * pushes + 1);
+
+// The length of a literal is folded only if nothing can change it.
+optimized("x", "const a = [x, x], b = [x, x], c = [x]; b[2] = x; c[0] = a; c[0].pop(); return a.length + 10 * b.length + 100 * c.length;", (func, turn) => shouldBe(func([turn]), 131));

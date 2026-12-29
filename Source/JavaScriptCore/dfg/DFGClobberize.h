@@ -803,6 +803,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
             if (access.hasValue())
                 write(elements);
         }
+        if (access.appends)
+            write(Butterfly_publicLength);
         // A read stays in its loop, to see what other threads write.
         write(SideState);
         return;

@@ -396,6 +396,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         }
         RUN_PHASE(performSSAConversion);
         RUN_PHASE(performSSALowering);
+        if (usesThreads()) [[unlikely]]
+            RUN_PHASE(performLiteralLengthFolding);
         
         // Ideally, these would be run to fixpoint with the object allocation sinking phase.
         bool ranPutStackSinking = false;

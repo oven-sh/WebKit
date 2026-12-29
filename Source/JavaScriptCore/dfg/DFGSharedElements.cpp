@@ -39,8 +39,10 @@ SpeculatedType SharedElementAccess::resultType() const
 {
     switch (kind) {
     case Kind::Length:
+    case Kind::IndexOf:
         return SpecInt32Only;
     case Kind::Has:
+    case Kind::Includes:
     case Kind::Advance:
         return SpecBoolean;
     case Kind::Put:
@@ -64,6 +66,8 @@ SpeculatedType SharedElementAccess::resultType() const
 // Whatever went wrong, these make the next compilation choose a more general form.
 ExitKind SharedElementAccess::exitKind() const
 {
+    if (kind == Kind::IndexOf || kind == Kind::Includes)
+        return BadCache;
     if (!hasIndex() || kind == Kind::Advance)
         return ExoticObjectMode;
     return miss == Miss::GivesUndefined ? NegativeIndex : LoadFromHole;
@@ -79,20 +83,21 @@ MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGloba
     if (shape == NoIndexingShape && kind != Kind::Length && kind != Kind::Advance)
         return jit.jump();
 
+    auto privacy = static_cast<ElementAssembler::IsPrivate>(isPrivate);
     MacroAssembler::JumpList failed;
     switch (kind) {
     case Kind::Length:
     case Kind::Push:
-        failed = kind == Kind::Length ? ElementAssembler::loadLength(jit, object, result, scratch1) : ElementAssembler::push(jit, shape, object, bits, result, scratch1);
+        failed = kind == Kind::Length ? ElementAssembler::loadLength(jit, object, result, scratch1) : ElementAssembler::push(jit, shape, object, bits, result, scratch1, privacy);
         jit.or64(MacroAssembler::TrustedImm64(JSValue::NumberTag), result);
         return failed;
     case Kind::Get:
-        failed = ElementAssembler::loadElement(jit, shape, object, index, result, scratch1, scratch2);
+        failed = ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result);
         if (miss == Miss::GivesUndefined) {
             MacroAssembler::JumpList done = jit.jump();
             failed.link(&jit);
             auto originalStructure = [&](IndexingType mode) { return globalObject->originalArrayStructureForIndexingType(IsArray | mode)->id(); };
-            failed = ElementAssembler::testForAbsence(jit, shape, originalStructure(shape), originalStructure(shape | CopyOnWrite), object, index, scratch1, scratch2);
+            failed = ElementAssembler::testForAbsence(jit, shape, originalStructure(shape), originalStructure(shape | CopyOnWrite), object, index, scratch1, scratch2, privacy);
             jit.move(MacroAssembler::TrustedImm64(JSValue::encode(givesDouble ? jsNaN() : jsUndefined())), result);
             // The miss is newer than the last invalidation point.
             done.append(jit.branchIfInlineWatchpointSetIsStillValid(globalObject->arrayPrototypeChainIsSaneWatchpointSet(), scratch1));
@@ -101,17 +106,19 @@ MacroAssembler::JumpList SharedElementAccess::emit(AssemblyHelpers& jit, JSGloba
         }
         return failed;
     case Kind::Pop:
-        return ElementAssembler::pop(jit, shape, object, result, scratch1, scratch2);
+        return ElementAssembler::pop(jit, shape, object, result, scratch1, scratch2, privacy);
     case Kind::Has:
-        failed = ElementAssembler::loadElement(jit, shape, object, index, result, scratch1, scratch2);
+        failed = ElementAssembler::loadElementOfTestedShape(jit, shape, object, index, result);
         break;
     case Kind::Put:
     case Kind::PutDirect:
-        failed = ElementAssembler::storeElement(jit, shape, doesAnything() ? ElementAssembler::Bound::Vector : ElementAssembler::Bound::Length, object, index, bits, scratch1, scratch2);
+        failed = ElementAssembler::storeElement(jit, shape, doesAnything() || appends ? ElementAssembler::Bound::Vector : ElementAssembler::Bound::Length, object, index, bits, scratch1, scratch2, privacy);
         break;
     case Kind::Advance:
         failed = ElementAssembler::advanceIterator(jit, object, index, bits, scratch1, scratch2);
         break;
+    case Kind::IndexOf:
+    case Kind::Includes:
     case Kind::Next:
         RELEASE_ASSERT_NOT_REACHED();
     }
@@ -131,6 +138,73 @@ static JSValue getSharedElementWithoutEffects(JSGlobalObject* globalObject, JSOb
     if (access.miss == SharedElementAccess::Miss::Exits || hasAnyArrayStorage(object->indexingType()) || !globalObject->isOriginalArrayStructure(object->structure()) || !globalObject->arrayPrototypeChainIsSane())
         return { };
     return access.givesDouble ? jsNaN() : jsUndefined();
+}
+
+static bool tryStoreWithinVector(VM& vm, JSObject* object, unsigned index, JSValue value, IndexingType shape)
+{
+    CellLocker locker { object };
+    if ((object->indexingMode() & (IndexingShapeMask | CopyOnWrite)) != shape || index >= object->butterfly()->vectorLength())
+        return false;
+    object->setIndexQuickly(vm, index, value);
+    return true;
+}
+
+static bool tryAppend(JSGlobalObject* globalObject, JSObject* object, unsigned index, JSValue value, IndexingType shape)
+{
+    CellLocker locker { object };
+    if (object->indexingType() != (IsArray | shape) || isCopyOnWrite(object->indexingMode()) || index != object->butterfly()->publicLength())
+        return false;
+    uncheckedDowncast<JSArray>(object)->pushInline(globalObject, value);
+    return true;
+}
+
+static ALWAYS_INLINE JSValue findElement(VM& vm, Butterfly* butterfly, int32_t start, bool isIncludes, NOESCAPE const Invocable<bool(JSValue)> auto& matches)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto elements = unsafeMakeSpan(butterfly->indexingPayload<EncodedJSValue>(), butterfly->publicLength());
+    int32_t length = elements.size();
+    for (int32_t index = start < 0 ? std::max(0, length + start) : start; index < length; ++index) {
+        bool isMatch = matches(JSValue::decode(WTF::atomicLoad<MemoryOrder::Acquire>(&elements[index])));
+        RETURN_IF_EXCEPTION(scope, { });
+        if (isMatch)
+            return isIncludes ? jsBoolean(true) : jsNumber(index);
+    }
+    return isIncludes ? jsBoolean(false) : jsNumber(-1);
+}
+
+// Those never change, and have no holes.
+static JSCellButterfly* tryGetElementsOfLiteral(JSGlobalObject* globalObject, JSObject* array)
+{
+    if (array->structure() != globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithContiguous))
+        return nullptr;
+    WTF::loadLoadFence();
+    Butterfly* butterfly = array->butterflyWithoutLock();
+    WTF::loadLoadFence();
+    if (ThreadLocks::wordOf(array).load() & ThreadLocks::heldBit || array->structure() != globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithContiguous))
+        return nullptr;
+    return JSCellButterfly::fromButterfly(butterfly);
+}
+
+static NEVER_INLINE JSValue searchSharedElements(JSGlobalObject* globalObject, VM& vm, JSObject* array, int32_t start, JSValue wanted, bool isIncludes)
+{
+    JSCellButterfly* literal = tryGetElementsOfLiteral(globalObject, array);
+    EnsureStillAliveScope keepsLiteral(literal);
+    std::optional<SharedCellLocker> locker;
+    if (!literal) {
+        locker.emplace(array);
+        if (!hasContiguous(array->indexingType()) || !globalObject->isOriginalArrayStructure(array->structure()) || !globalObject->arrayPrototypeChainIsSane())
+            return { };
+    }
+    Butterfly* butterfly = literal ? literal->toButterfly() : array->butterfly();
+
+    if (wanted.isString()) {
+        return findElement(vm, butterfly, start, isIncludes, [&, length = asString(wanted)->length()](JSValue element) {
+            return element == wanted || (element && element.isString() && asString(element)->length() == length && asString(element)->equalInline(globalObject, asString(wanted)));
+        });
+    }
+    return findElement(vm, butterfly, start, isIncludes, [&](JSValue element) {
+        return isIncludes ? sameValueZero(globalObject, wanted, element ? element : jsUndefined()) : element && JSValue::strictEqual(globalObject, wanted, element);
+    });
 }
 
 static JSValue accessSharedElements(JSGlobalObject* globalObject, VM& vm, JSObject* object, int32_t index, int64_t bits, SharedElementAccess access)
@@ -154,8 +228,12 @@ static JSValue accessSharedElements(JSGlobalObject* globalObject, VM& vm, JSObje
         return jsBoolean(index < 0 ? object->hasProperty(globalObject, name()) : object->hasProperty(globalObject, static_cast<unsigned>(index)));
     case Put:
     case PutDirect:
+        if (index < 0 && (access.appends || !access.doesAnything()))
+            return { };
         if (!access.doesAnything())
-            return index >= 0 && object->tryOverwriteElement(vm, index, value()) ? jsUndefined() : JSValue();
+            return object->tryOverwriteElement(vm, index, value()) || (access.appends && tryStoreWithinVector(vm, object, index, value(), access.shape)) ? jsUndefined() : JSValue();
+        if (access.appends && tryAppend(globalObject, object, index, value(), access.shape))
+            return jsUndefined();
         if (index < 0) {
             PutPropertySlot slot(object, access.isStrict);
             if (access.kind == PutDirect)
@@ -178,6 +256,9 @@ static JSValue accessSharedElements(JSGlobalObject* globalObject, VM& vm, JSObje
         array->pushInline(globalObject, value());
         return jsNumber(array->length());
     }
+    case IndexOf:
+    case Includes:
+        return searchSharedElements(globalObject, vm, object, index, value(), access.kind == Includes);
     case Advance:
         return uncheckedDowncast<JSArrayIterator>(object)->tryAdvance(index, value().asInt32()) ? jsBoolean(true) : JSValue();
     case Next: {
@@ -234,6 +315,14 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationHoldAndOverwriteElement, size_t, (VM*
 bool overwritesElement(Graph& graph, Node* node)
 {
     return graph.usesThreads() && (node->op() == PutByVal || node->op() == PutByValDirect) && node->arrayMode().usesButterfly();
+}
+
+StructureSet originalStructuresOf(JSGlobalObject* globalObject, ArrayMode mode)
+{
+    IndexingType type = IsArray | toIndexingShape(mode.type());
+    StructureSet structures(globalObject->originalArrayStructureForIndexingType(type));
+    structures.add(globalObject->originalArrayStructureForIndexingType(type | CopyOnWrite));
+    return structures;
 }
 
 bool initializesNewArray(Node* node)
@@ -319,6 +408,8 @@ void SpeculativeJIT::compileAccessSharedElements(Node* node)
 
 static Edge storageOf(Graph& graph, Node* node)
 {
+    if (node->op() == ArrayIndexOf || node->op() == ArrayIncludes)
+        return graph.child(node, node->numChildren() - 1);
     return node->flags() & NodeHasVarArgs ? graph.child(node, node->storageChildIndex()) : node->child2();
 }
 
@@ -340,7 +431,7 @@ public:
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
                 if (node->hasArrayMode() && node->arrayMode().usesButterfly() && !tryKeep(index, node))
-                    lower(node);
+                    lower(index, node);
             }
             m_insertionSet.execute(block);
         }
@@ -389,7 +480,7 @@ private:
         return true;
     }
 
-    void lower(Node* node)
+    void lower(unsigned index, Node* node)
     {
         ArrayMode mode = node->arrayMode();
         auto child = [&](unsigned i) { return m_graph.child(node, i); };
@@ -407,9 +498,20 @@ private:
         case HasIndexedProperty:
             return convert(node, Kind::Has, miss, child(0), child(1));
         case PutByVal:
-            return convert(node, Kind::Put, miss, child(0), child(1), child(2));
-        case PutByValDirect:
-            return convert(node, Kind::PutDirect, miss, child(0), child(1), child(2));
+        case PutByValDirect: {
+            bool appends = !mode.isInBounds() && !hasAnyArrayStorage(toIndexingShape(mode.type())) && !m_graph.hasExitSite(node, LoadFromHole);
+            if (appends && !mode.isOutOfBounds())
+                miss = Miss::Exits;
+            return convert(node, node->op() == PutByVal ? Kind::Put : Kind::PutDirect, miss, child(0), child(1), child(2), appends);
+        }
+        case ArrayIndexOf:
+        case ArrayIncludes: {
+            // These resolve no rope and make one pass, so they can be in a shared write.
+            if (mode.type() != Array::Contiguous || child(1).useKind() == ObjectUse || child(1).useKind() == SymbolUse)
+                return;
+            Edge start = node->numChildren() == 4 ? child(2) : m_insertionSet.insertConstantForUse(index, node->origin, jsNumber(0), Int32Use);
+            return convert(node, node->op() == ArrayIndexOf ? Kind::IndexOf : Kind::Includes, Miss::DoesAnything, child(0), start, child(1));
+        }
         case ArrayPush:
             DFG_ASSERT(m_graph, node, node->numChildren() == 3);
             return convert(node, Kind::Push, Miss::DoesAnything, child(1), child(2));
@@ -420,15 +522,16 @@ private:
         }
     }
 
-    void convert(Node* node, Kind kind, Miss miss, Edge object, Edge child2 = Edge(), Edge child3 = Edge())
+    void convert(Node* node, Kind kind, Miss miss, Edge object, Edge child2 = Edge(), Edge child3 = Edge(), bool appends = false)
     {
         IndexingType shape = toIndexingShape(node->arrayMode().type());
         SharedElementAccess access {
             .kind = kind,
             .miss = miss,
-            .shape = shape >= Int32Shape && shape <= ContiguousShape ? shape : NoIndexingShape,
+            .shape = shape >= Int32Shape && shape <= ContiguousShape && kind != Kind::IndexOf && kind != Kind::Includes ? shape : NoIndexingShape,
             .isStrict = node->hasECMAMode() && node->ecmaMode().isStrict(),
             .givesDouble = node->hasDoubleResult(),
+            .appends = appends,
         };
         if (Edge storage = storageOf(m_graph, node))
             storage->remove(m_graph);
@@ -443,6 +546,62 @@ private:
 bool performSharedElementsLowering(Graph& graph)
 {
     return runPhase<SharedElementsLoweringPhase>(graph);
+}
+
+class LiteralLengthFoldingPhase : public Phase {
+public:
+    LiteralLengthFoldingPhase(Graph& graph)
+        : Phase(graph, "literal length folding"_s)
+    {
+    }
+
+    bool run()
+    {
+        Vector<Node*> lengths;
+        HashSet<Node*> mayChange;
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (Node* node : *block) {
+                if (node->op() == GetArrayLength && node->child1()->op() == NewArray)
+                    lengths.append(node);
+                unsigned indexOfChild = 0;
+                m_graph.doToAllChildren(node, [&](Edge edge) {
+                    if ((indexOfChild++ || !leavesLength(node)) && edge && edge->op() == NewArray)
+                        mayChange.add(edge.node());
+                });
+            }
+        }
+        lengths.removeAllMatching([&](Node* length) { return mayChange.contains(length->child1().node()); });
+        for (Node* length : lengths)
+            m_graph.convertToConstant(length, jsNumber(length->child1()->numChildren()));
+        return !lengths.isEmpty();
+    }
+
+private:
+    static bool leavesLength(Node* node)
+    {
+        switch (node->op()) {
+        case MovHint:
+        case Check:
+        case CheckVarargs:
+        case CheckStructure:
+        case CheckArray:
+        case ArrayifyToStructure:
+        case FilterGetByStatus:
+        case GetValidatedButterfly:
+        case GetArrayLength:
+            return true;
+        case GetByVal:
+        case PutByVal:
+            return node->arrayMode().usesButterfly();
+        default:
+            return false;
+        }
+    }
+};
+
+bool performLiteralLengthFolding(Graph& graph)
+{
+    return runPhase<LiteralLengthFoldingPhase>(graph);
 }
 
 class ButterflyCheckInsertionPhase : public Phase {
