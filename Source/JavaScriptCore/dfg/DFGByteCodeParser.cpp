@@ -657,12 +657,19 @@ private:
     NODELETE BytecodeIndex nextOpcodeIndex() const { return BytecodeIndex(m_currentIndex.offset() + m_currentInstruction->size()); }
     NODELETE BytecodeIndex nextCheckpoint() const { return m_currentIndex.withCheckpoint(m_currentIndex.checkpoint() + 1); }
 
+    void addPlaceOfPoint()
+    {
+        if (m_graph.usesThreads()) [[unlikely]]
+            addToGraph(ExitOK)->mergeFlags(NodeIsPlaceOfPoint);
+    }
+
     BytecodeIndex progressToNextCheckpoint()
     {
         m_currentIndex = nextCheckpoint();
         // At this point, it's again OK to OSR exit.
         m_exitOK = true;
         processSetLocalQueue();
+        addPlaceOfPoint();
         return m_currentIndex;
     }
 
@@ -1664,6 +1671,7 @@ private:
     CodeOrigin m_currentExitOrigin;
     // True if it's OK to OSR exit right now.
     bool m_exitOK { false };
+    const bool m_marksBytecodes { m_graph.compilation() || m_graph.usesThreads() };
 
     FrozenValue* const m_constantUndefined;
     FrozenValue* const m_constantNull;
@@ -8827,9 +8835,13 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
         VERBOSE_LOG("    parsing ", currentCodeOrigin(), ": ", opcodeID, "\n");
         
-        if (m_graph.compilation()) [[unlikely]] {
-            addToGraph(CountExecution, OpInfo(m_graph.compilation()->executionCounterFor(
-                Profiler::OriginStack(*m_vm->m_perBytecodeProfiler, m_codeBlock, currentCodeOrigin()))));
+        if (m_marksBytecodes) [[unlikely]] {
+            if (m_graph.compilation()) {
+                addToGraph(CountExecution, OpInfo(m_graph.compilation()->executionCounterFor(
+                    Profiler::OriginStack(*m_vm->m_perBytecodeProfiler, m_codeBlock, currentCodeOrigin()))));
+            }
+            if (SharedHeap::hasPlaceOfPoint(opcodeID))
+                addPlaceOfPoint();
         }
         
         switch (opcodeID) {
@@ -15126,13 +15138,7 @@ void ByteCodeParser::planInlining()
 
 bool ByteCodeParser::parse()
 {
-    auto originOfFold = [this] {
-        // The bytecode may leave no other node that says where its invalidation point belongs.
-        NodeOrigin origin = currentNodeOrigin();
-        if (m_graph.usesThreads() && m_exitOK && m_currentBlock && !m_currentBlock->terminal() && (m_currentBlock->isEmpty() || m_currentBlock->last()->op() != ExitOK || m_currentBlock->last()->origin != origin))
-            addToGraph(ExitOK);
-        return origin.semantic;
-    };
+    auto originOfFold = [this] { return currentCodeOrigin(); };
     DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
     // Set during construction.

@@ -203,3 +203,24 @@ for (const [source, change] of [
         check: ([isUp, value]) => !isUp || value === "new",
     });
 }
+
+atEachNode("a fold behind a join at which an object is materialized", {
+    prepare() { inherited = Object.assign(Object.create({ }), { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, v: "old" }); },
+    make: () => [1, { on: false, kept: null }, Object.create(inherited)],
+    others: [0, 2].map(path => () => [path, { on: false, kept: null }, Object.create(inherited)]),
+    use(path, box, p) {
+        const o = { a: 1 };
+        if (path > 1)
+            return null;
+        let on;
+        if (path) {
+            box.kept = o;
+            on = box.on;
+        } else
+            on = false;
+        const v = p.v;
+        return { on, v, o };
+    },
+    change(_, box) { inherited.v = "new"; box.on = true; },
+    check: ({ on, v }) => !on || v === "new",
+});

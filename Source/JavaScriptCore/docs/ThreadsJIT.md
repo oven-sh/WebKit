@@ -206,8 +206,9 @@ A kept value is only wrong if the thread has seen something newer by another way
 Every heap is shared unless `isShared()` lists it. That goes for each node that touches one, or a structure, by `clobberize()`. In B3 each of those loads and stores has a fence that needs no instruction (`MemoryValue::fenceOfCompiler()`), so no phase drops, moves or repeats it.
 So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsKeepProgramOrder` a load would only count as a store to its own heap.
 
-- **A bytecode that rests on a watchpoint has an invalidation point** behind its loads and in front of its first effect, unless there has been no shared access since the last one. `DesiredWatchpoints::addLazily()` notes the bytecode, and the last phase
-  inserts the point. It trusts no `exitOK` behind an effect, and the compilation fails if there is none in front. If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
+- **A bytecode that rests on a watchpoint has an invalidation point** at its start and behind each of its tests. No phase works out where an exit is legal: the parser leaves a place at the start of each bytecode and checkpoint (`NodeIsPlaceOfPoint`),
+  and a test exits itself. `DesiredWatchpoints::addLazily()` notes the bytecode. The last phase leaves out a point with no shared access in front of it, or with no effect before the next.
+  If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
 - There are four exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor), `keepProofsOfElementsWithThreads`,
   `keepBoundsWithThreads` (an element can be read behind a shorter length) and `compareReloadsWithThreads`.
 
@@ -219,7 +220,7 @@ So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsK
 
 - Each is answered by an access to that heap of that object, in its own bytecode or as the last shared access. For a constant object an invalidation point will do, but not in place of a test.
 - The last shared access in front of a `GetByOffset` or `PutByOffset` is a test of its object, and in front of an element it is the load of the length. A butterfly has been loaded or compared since.
-- A bytecode that rests on a watchpoint has a point with no shared access between that and its first effect.
+- A bytecode that rests on a watchpoint has a point with no shared access between that and its first effect, other than its own plain loads.
 - No exit that only threads have (`NodeIsExitOfThreads`) is behind an effect of the bytecode that it exits to. `--takeEveryNthExitOfThreads=n` takes those exits, so any test covers them without a race.
 
 It takes `clobberize()` and the inside of a node on trust, tells no two indices apart, and takes any allocation for unescaped. Of the parser's folds it knows only those that were noted, and a few by their shape.

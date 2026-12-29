@@ -146,7 +146,7 @@ private:
     {
         Node* node = block->at(indexInBlock);
         NodeType originalOp = node->op();
-        auto originOfFold = [&] { return SharedHeap::markFold(m_insertionSet, block, indexInBlock); };
+        auto originOfFold = [node] { return node->origin.semantic; };
         DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
         // What cannot be a cell has no structure to leave a retest for.
