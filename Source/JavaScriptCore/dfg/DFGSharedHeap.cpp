@@ -1167,8 +1167,11 @@ private:
     void endWrite()
     {
         m_writeIsShared = false;
-        if (std::exchange(m_objectOfWrite, nullptr))
-            m_insertionSet.insertNode(m_indexBehindLastWrite, SpecNone, EndWrite, m_block->at(m_indexBehindLastWrite - 1)->origin.withInvalidExit());
+        if (!std::exchange(m_objectOfWrite, nullptr))
+            return;
+        // It is a store, or what is left of a retest.
+        Node* last = m_block->at(m_indexBehindLastWrite - 1);
+        m_insertionSet.insertNode(m_indexBehindLastWrite, SpecNone, EndWrite, last->op() == Check ? last->origin : last->origin.withInvalidExit());
     }
 
     InsertionSet m_insertionSet;
