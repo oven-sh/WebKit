@@ -724,9 +724,10 @@ bool mayFenceAllThreads()
     return true;
 }
 
+// fenceAllThreads() tries until it succeeds. A sandbox can refuse for good.
 bool tryPrepareToFenceAllThreads()
 {
-    return true;
+    return tryFenceAllThreads();
 }
 
 bool tryFenceThread(Thread& thread)
@@ -769,7 +770,7 @@ void fenceAllThreads()
 // On ARM64 the return from the kernel does that, which Thread::barrierInstructionCache() relies on too. SYSRET and Rosetta promise nothing.
 bool tryPrepareToFenceInstructions()
 {
-    return isARM64();
+    return isARM64() && tryFenceAllThreads();
 }
 
 void fenceInstructionsOfAllThreads()
