@@ -563,6 +563,8 @@ public:
             checkProxiesOfContexts(intent);
             RETURN_IF_EXCEPTION(scope, { });
         }
+        // The read must not pass this thread's earlier stores. An owner's lock is no fence, and not every store takes the lock.
+        WTF::storeLoadFence();
         RELEASE_AND_RETURN(scope, read(intent));
     }
 
@@ -1097,8 +1099,12 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
 
     const PropertyOffset offset = entry->offset;
     // One that fails is a load. Threads that retry it would keep the lock from the one that can succeed.
-    if (operation == PropertyAtomic::CompareExchange) {
-        const JSValue current = tryAtomicOnKnownSlot(vm, arguments, PropertyAtomic::Load);
+    if (operation == PropertyAtomic::CompareExchange && isInlineOffset(offset)) {
+        WTF::storeLoadFence();
+        if (object->structureID() != structureID)
+            return { };
+        WTF::loadLoadFence();
+        const JSValue current = JSValue::decode(std::bit_cast<std::atomic<EncodedJSValue>*>(&unsafeMakeSpan(object->inlineStorageUnsafe(), firstOutOfLineOffset)[offset])->load());
         if (JSValue next = current ? valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3)) : current; !next || next == current)
             return next;
     }
@@ -1255,17 +1261,6 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
         RETURN_IF_EXCEPTION(scope, { });
         break;
     case PropertyAtomic::CompareExchange:
-        // Those that fail can share the lock, where a second look cannot be observed.
-        if (object->type() == FinalObjectType || object->type() == ArrayType) {
-            SharedCellLocker locker { object };
-            JSValue current = property.load(AtomicProperty::Intent::Write);
-            RETURN_IF_EXCEPTION(scope, { });
-            bool matches = isSameValueZeroForAtomics(globalObject, current, operand);
-            RETURN_IF_EXCEPTION(scope, { });
-            if (!matches)
-                return JSValue::encode(current);
-        }
-        break;
     case PropertyAtomic::Exchange:
     case PropertyAtomic::Store:
         break;
