@@ -35,7 +35,6 @@
 #include "GeometryUtilities.h"
 #include "GraphicsContext.h"
 #include "HTMLNames.h"
-#include "HTMLSelectElement.h"
 #include "InlineIteratorBoxInlines.h"
 #include "InlineIteratorInlineBox.h"
 #include "InlineIteratorLineBox.h"
@@ -69,7 +68,7 @@ OutlinePainter::OutlinePainter(const PaintInfo& paintInfo)
 
 static float deviceScaleFactor(const RenderElement& renderer)
 {
-    return renderer.document().deviceScaleFactor();
+    return renderer.documentState().deviceScaleFactor;
 }
 
 static Color outlineColor(const RenderElement& renderer, const Style::ComputedStyle& style)
@@ -82,9 +81,15 @@ static Color outlineColor(const RenderElement& renderer, const Style::ComputedSt
 #endif
 }
 
+struct FocusRingRect {
+    LayoutRect rect;
+    CheckedPtr<const RenderBox> box; // The box whose border box this is, if any, so that the ring can follow its border-radius or border-shape.
+};
+
 void OutlinePainter::paintOutline(const RenderElement& renderer, const LayoutRect& paintRect) const
 {
-    ASSERT(renderer.hasOutline());
+    if (m_paintInfo.context().paintingDisabled() || !renderer.hasOutline())
+        return;
 
     CheckedRef styleToUse = renderer.style();
     auto hasThemedFocusRing = renderer.theme().supportsFocusRing(renderer, styleToUse.get());
@@ -95,7 +100,7 @@ void OutlinePainter::paintOutline(const RenderElement& renderer, const LayoutRec
         if (CheckedPtr box = dynamicDowncast<RenderBox>(renderer))
             paintRectToUse = renderer.theme().adjustedPaintRect(*box, paintRectToUse);
         CheckedPtr paintContainer = m_paintInfo.paintContainer;
-        auto focusRingRects = collectFocusRingRects(renderer, paintRectToUse.location(), paintContainer.get());
+        auto focusRingRects = collectFocusRingRectsAndBoxes(renderer, paintRectToUse.location(), paintContainer.get());
 
         paintFocusRing(renderer, focusRingRects);
         return;
@@ -147,7 +152,7 @@ void OutlinePainter::paintOutline(const RenderBoxModelObject& renderer, const La
 
     if (styleToUse->outlineStyle() == OutlineStyle::Auto) {
         CheckedPtr paintContainer = m_paintInfo.paintContainer;
-        auto focusRingRects = collectFocusRingRects(renderer, paintOffset, paintContainer.get());
+        auto focusRingRects = collectFocusRingRectsAndBoxes(renderer, paintOffset, paintContainer.get());
 
         paintFocusRing(renderer, focusRingRects);
         return;
@@ -284,8 +289,12 @@ static void drawFocusRing(GraphicsContext& context, Vector<FloatRect> rects, con
     context.drawFocusRing(rects, usedStyle.outlineWidth<float>(), color, usedStyle.computedStyle().usedZoom());
 }
 
-void OutlinePainter::paintFocusRing(const RenderElement& renderer, const Vector<LayoutRect>& focusRingRects) const
+void OutlinePainter::paintFocusRing(const RenderElement& renderer, const Vector<FocusRingRect>& focusRingRectsAndBoxes) const
 {
+    auto focusRingRects = focusRingRectsAndBoxes.map([](auto& entry) {
+        return entry.rect;
+    });
+
     CheckedRef style = renderer.style();
 
     ASSERT(style->outlineStyle() == OutlineStyle::Auto);
@@ -305,7 +314,7 @@ void OutlinePainter::paintFocusRing(const RenderElement& renderer, const Vector<
     styleOptions.add(StyleColorOptions::UseSystemAppearance);
     auto focusRingColor = usePlatformFocusRingColorForOutlineStyleAuto() ? RenderTheme::singleton().focusRingColor(styleOptions) : style->visitedDependentOutlineColorApplyingColorFilter();
 
-    if (!useShrinkWrappedFocusRingForOutlineStyleAuto() || !usedStyle.hasBorderRadius()) {
+    if (!useShrinkWrappedFocusRingForOutlineStyleAuto() || !usedStyle.hasBorderRadiusOrBorderShape()) {
         drawFocusRing(m_paintInfo.context(), pixelSnappedFocusRingRects, usedStyle, focusRingColor);
         return;
     }
@@ -325,18 +334,47 @@ void OutlinePainter::paintFocusRing(const RenderElement& renderer, const Vector<
         return true;
     }();
 
-    if (canUseBorderShape) {
-        auto borderRect = focusRingRects[0];
-        auto outlineRect = borderRect;
-        outlineRect.inflate(LayoutUnit(outlineOffset));
-        auto outlineShape = BorderShapePainter::shapeForOffsetRect(usedStyle, borderRect, outlineRect, RectEdges<LayoutUnit> { }, RectEdges<bool> { true });
-        auto path = outlineShape.pathForOuterShape(deviceScaleFactor);
-        drawFocusRing(m_paintInfo.context(), path, usedStyle, focusRingColor);
-        return;
-    }
+    auto pathForFocusRing = [&] -> Path {
+        // The first rect is the element's own rect for block elements. Follow the outline of its shape, which also gives the right
+        // rounding for border-radius, since pathWithShrinkWrappedRects resolves radii against the already-inflated rect.
+        bool followsElementShape = canUseBorderShape || (style->hasBorderShape() && is<RenderBox>(renderer) && !focusRingRects.isEmpty());
+        if (followsElementShape) {
+            auto borderRect = focusRingRects[0];
+            auto outlineRect = borderRect;
+            outlineRect.inflate(LayoutUnit(outlineOffset));
+            auto outlineShape = BorderShapePainter::shapeForOffsetRect(usedStyle, borderRect, outlineRect, RectEdges<LayoutUnit> { }, RectEdges<bool> { true });
+            auto path = outlineShape.pathForOuterShape(deviceScaleFactor);
+            if (canUseBorderShape)
+                return path;
 
-    // Multi-rect (inline spanning lines): shrink-wrap path.
-    auto path = pathWithShrinkWrappedRects(pixelSnappedFocusRingRects, style->border().radii, outlineOffset, style->writingMode(), zoom, deviceScaleFactor);
+            // Add the rects outside the element's rect, such as overflowing children, to the shape.
+            for (size_t i = 1; i < pixelSnappedFocusRingRects.size(); ++i) {
+                Path rectPath;
+                if (CheckedPtr box = focusRingRectsAndBoxes[i].box) {
+                    // Follow the border-radius or border-shape of the box.
+                    auto boxRect = focusRingRects[i];
+                    auto boxOutlineRect = boxRect;
+                    boxOutlineRect.inflate(LayoutUnit(outlineOffset));
+                    rectPath = BorderShapePainter::shapeForOffsetRect(box->usedStyle(), boxRect, boxOutlineRect, RectEdges<LayoutUnit> { }, RectEdges<bool> { true }).pathForOuterShape(deviceScaleFactor);
+                } else
+                    rectPath.addRect(pixelSnappedFocusRingRects[i]);
+                auto combinedPath = path.combinedWith(rectPath, PathBooleanOperation::Union);
+                if (!combinedPath)
+                    return { }; // FIXME: This doesn't follow the shape on platforms which can't combine paths.
+                path = WTF::move(*combinedPath);
+            }
+            return path;
+        }
+
+        // A border-shape ignores border-radius, so there are no radii to shrink-wrap with.
+        if (style->hasBorderShape())
+            return { };
+
+        // Multi-rect (inline spanning lines): shrink-wrap path.
+        return pathWithShrinkWrappedRects(pixelSnappedFocusRingRects, style->border().radii, outlineOffset, style->writingMode(), zoom, deviceScaleFactor);
+    };
+
+    auto path = pathForFocusRing();
     if (path.isEmpty()) {
         for (auto rect : pixelSnappedFocusRingRects)
             path.addRect(rect);
@@ -346,26 +384,39 @@ void OutlinePainter::paintFocusRing(const RenderElement& renderer, const Vector<
 
 Vector<LayoutRect> OutlinePainter::collectFocusRingRects(const RenderElement& renderer, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
 {
-    Vector<LayoutRect> rects;
+    return collectFocusRingRectsAndBoxes(renderer, additionalOffset, paintContainer).map([](auto& entry) {
+        return entry.rect;
+    });
+}
+
+Vector<FocusRingRect> OutlinePainter::collectFocusRingRectsAndBoxes(const RenderElement& renderer, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
+{
+    Vector<FocusRingRect> rects;
     collectFocusRingRects(renderer, rects, additionalOffset, paintContainer);
     return rects;
 }
 
-static void appendIfNotEmpty(Vector<LayoutRect>& rects, LayoutRect&& rect)
+static void appendIfNotEmpty(Vector<FocusRingRect>& rects, LayoutRect&& rect, const RenderBox* box = nullptr)
 {
     if (rect.isEmpty())
         return;
-    rects.append(rect);
+    rects.append({ rect, box });
 }
 
-void OutlinePainter::collectFocusRingRects(const RenderElement& renderer, Vector<LayoutRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
+void OutlinePainter::collectFocusRingRects(const RenderElement& renderer, Vector<FocusRingRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
 {
     if (CheckedPtr svgRenderer = dynamicDowncast<RenderSVGModelObject>(renderer)) {
-        svgRenderer->addFocusRingRects(rects, additionalOffset, paintContainer);
+        Vector<LayoutRect> svgRects;
+        svgRenderer->addFocusRingRects(svgRects, additionalOffset, paintContainer);
+        for (auto& rect : svgRects)
+            rects.append({ rect, nullptr });
         return;
     }
     if (CheckedPtr svgRenderer = dynamicDowncast<LegacyRenderSVGModelObject>(renderer)) {
-        svgRenderer->addFocusRingRects(rects, additionalOffset, paintContainer);
+        Vector<LayoutRect> svgRects;
+        svgRenderer->addFocusRingRects(svgRects, additionalOffset, paintContainer);
+        for (auto& rect : svgRects)
+            rects.append({ rect, nullptr });
         return;
     }
     if (renderer.isInlineBox()) {
@@ -381,44 +432,38 @@ void OutlinePainter::collectFocusRingRects(const RenderElement& renderer, Vector
             return;
     }
     if (CheckedPtr box = dynamicDowncast<RenderBox>(renderer))
-        appendIfNotEmpty(rects, { additionalOffset, box->borderBoxSize() });
+        appendIfNotEmpty(rects, { additionalOffset, box->borderBoxSize() }, box.get());
 }
 
-bool OutlinePainter::collectFocusRingRectsForListBox(const RenderListBox& renderer, Vector<LayoutRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject*)
+bool OutlinePainter::collectFocusRingRectsForListBox(const RenderListBox& renderer, Vector<FocusRingRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject*)
 {
-    if (!renderer.selectElement().allowsNonContiguousSelection())
+    auto& state = renderer.selectState();
+    if (!state.allowsNonContiguousSelection)
         return false;
 
-    CheckedRef selectElement = renderer.selectElement();
-
     // Focus the last selected item.
-    int selectedItem = selectElement->activeSelectionEndListIndex();
-    if (selectedItem >= 0) {
-        rects.append(snappedIntRect(renderer.itemBoundingBoxRect(additionalOffset, selectedItem)));
+    if (state.activeSelectionEndIndex >= 0) {
+        rects.append({ snappedIntRect(renderer.itemBoundingBoxRect(additionalOffset, state.activeSelectionEndIndex)), nullptr });
         return true;
     }
 
     // No selected items, find the first non-disabled item.
-    int indexOfFirstEnabledOption = 0;
-    for (RefPtr item : selectElement->listItems()) {
-        if (is<HTMLOptionElement>(item) && !item->isDisabledFormControl()) {
-            selectElement->setActiveSelectionEndIndex(indexOfFirstEnabledOption);
-            rects.append(renderer.itemBoundingBoxRect(additionalOffset, indexOfFirstEnabledOption));
-            return true;
-        }
-        indexOfFirstEnabledOption++;
-    }
+    auto firstEnabledOptionIndex = state.items.findIf([](auto& item) {
+        return item.kind == RenderListBox::Item::Kind::Option && !item.isDisabled;
+    });
+    if (firstEnabledOptionIndex != notFound)
+        rects.append({ renderer.itemBoundingBoxRect(additionalOffset, firstEnabledOptionIndex), nullptr });
     return true;
 }
 
-void OutlinePainter::collectFocusRingRectsForInline(const RenderBoxModelObject& renderer, Vector<LayoutRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
+void OutlinePainter::collectFocusRingRectsForInline(const RenderBoxModelObject& renderer, Vector<FocusRingRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
 {
     for (auto rect : renderer.localBorderBoxRects()) {
         if (rect.isEmpty())
             continue;
         auto adjustedRect = LayoutRect { rect };
         adjustedRect.moveBy(additionalOffset);
-        rects.append(adjustedRect);
+        rects.append({ adjustedRect, nullptr });
     }
 
     for (CheckedRef child : childrenOfType<RenderBoxModelObject>(renderer)) {
@@ -434,13 +479,13 @@ void OutlinePainter::collectFocusRingRectsForInline(const RenderBoxModelObject& 
     }
 }
 
-bool OutlinePainter::collectFocusRingRectsForBlock(const RenderBlock& renderer, Vector<LayoutRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
+bool OutlinePainter::collectFocusRingRectsForBlock(const RenderBlock& renderer, Vector<FocusRingRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
 {
     if (renderer.isRenderTextControl())
         return false;
 
     if (renderer.borderBoxWidth() && renderer.borderBoxHeight())
-        rects.append(LayoutRect(additionalOffset, renderer.borderBoxSize()));
+        rects.append({ LayoutRect(additionalOffset, renderer.borderBoxSize()), static_cast<const RenderBox*>(&renderer) });
 
     // Table rows share coordinate space with cells; don't recurse into cells
     // as their bounds may extend beyond the row (e.g. rowspan).
@@ -458,7 +503,7 @@ bool OutlinePainter::collectFocusRingRectsForBlock(const RenderBlock& renderer, 
     return true;
 }
 
-void OutlinePainter::collectFocusRingRectsForChildBox(const RenderBox& box, Vector<LayoutRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
+void OutlinePainter::collectFocusRingRectsForChildBox(const RenderBox& box, Vector<FocusRingRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
 {
     if (box.style().pseudoElementType() || box.isOutOfFlowPositioned())
         return;
@@ -472,7 +517,7 @@ void OutlinePainter::collectFocusRingRectsForChildBox(const RenderBox& box, Vect
     collectFocusRingRects(box, rects, flooredLayoutPoint(pos), paintContainer);
 }
 
-void OutlinePainter::collectFocusRingRectsForInlineChildren(const RenderBlockFlow& renderer, Vector<LayoutRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
+void OutlinePainter::collectFocusRingRectsForInlineChildren(const RenderBlockFlow& renderer, Vector<FocusRingRect>& rects, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer)
 {
     ASSERT(renderer.childrenInline());
 

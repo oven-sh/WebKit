@@ -30,6 +30,7 @@
 #include <WebCore/FrameTreeSyncData.h>
 #include <WebCore/PageIdentifier.h>
 #include <wtf/CheckedRef.h>
+#include <wtf/Function.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/TypeCasts.h>
 #include <wtf/UniqueRef.h>
@@ -43,6 +44,7 @@ class TextStream;
 namespace WebCore {
 
 class DOMWindow;
+class Document;
 class Event;
 class FloatSize;
 class FrameLoaderClient;
@@ -93,6 +95,8 @@ public:
     Settings& settings() const LIFETIME_BOUND { return m_settings.get(); }
     Frame& mainFrame() { return *m_mainFrame; }
     const Frame& mainFrame() const { return *m_mainFrame; }
+    Frame* mainFrameIfExists() { return m_mainFrame.get(); }
+    const Frame* mainFrameIfExists() const { return m_mainFrame.get(); }
     bool isMainFrame() const { return this == m_mainFrame.get(); }
     WEBCORE_EXPORT void disownOpener(NotifyUIProcess = NotifyUIProcess::No);
     WEBCORE_EXPORT void updateOpener(Frame&, NotifyUIProcess = NotifyUIProcess::Yes);
@@ -170,7 +174,12 @@ public:
 
     WEBCORE_EXPORT virtual void setPrinting(bool printing, FloatSize pageSize, FloatSize originalPageSize, float maximumShrinkRatio, AdjustViewSize, NotifyUIProcess = NotifyUIProcess::Yes);
 
+    void forEachDocument(NOESCAPE const Function<void(Document&)>&) const;
     NODELETE bool isPrinting() const { return m_isPrinting; }
+
+    WEBCORE_EXPORT void dispatchBeforePrintEvent();
+    WEBCORE_EXPORT void dispatchAfterPrintEvent();
+
     NODELETE WEBCORE_EXPORT RefPtr<Frame> parent() const;
 
 protected:
@@ -251,7 +260,7 @@ public:
     {
     }
 
-    FrameAncestorIterator<FrameType> begin() const { return FrameAncestorIterator<FrameType>(m_first.get()); }
+    FrameAncestorIterator<FrameType> begin() const { return FrameAncestorIterator<FrameType>(protect(m_first).get()); }
     static constexpr std::nullptr_t end() { return nullptr; }
 
 private:
@@ -277,7 +286,7 @@ public:
     FrameDescendantIterator& operator++()
     {
         RefPtr<Frame> next = m_current->tree().traverseNext(m_root.get());
-        m_current = firstOfType(next, m_root.get());
+        m_current = firstOfType(next, protect(m_root).get());
         return *this;
     }
 
@@ -310,7 +319,7 @@ public:
     {
     }
 
-    FrameDescendantIterator<FrameType> begin() const { return FrameDescendantIterator<FrameType>(m_first.get(), m_root.get()); }
+    FrameDescendantIterator<FrameType> begin() const { return FrameDescendantIterator<FrameType>(protect(m_first).get(), protect(m_root).get()); }
     static constexpr std::nullptr_t end() { return nullptr; }
 
 private:

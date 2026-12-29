@@ -33,13 +33,6 @@
 #include <WebKit/WKDeprecated.h>
 #include <WebKit/WKProcessTerminationReason.h>
 
-#if defined(WIN32) || defined(_WIN32)
-typedef int WKProcessID;
-#else
-#include <unistd.h>
-typedef pid_t WKProcessID;
-#endif
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -139,13 +132,6 @@ typedef struct WKContextClientV4 {
 } WKContextClientV4;
 
 
-// FIXME: Remove these once support for Mavericks has been dropped.
-enum {
-    kWKProcessModelSharedSecondaryProcess = 0,
-    kWKProcessModelMultipleSecondaryProcesses = 1
-};
-typedef uint32_t WKProcessModel;
-
 enum {
     kWKStatisticsOptionsWebContent = 1 << 0,
     kWKStatisticsOptionsNetworking = 1 << 1
@@ -172,9 +158,6 @@ WK_EXPORT void WKContextClearVisitedLinks(WKContextRef contextRef);
 WK_EXPORT void WKContextSetCacheModel(WKContextRef context, WKCacheModel cacheModel);
 WK_EXPORT WKCacheModel WKContextGetCacheModel(WKContextRef context);
 
-// FIXME: Move these to WKDeprecatedFunctions.cpp once support for Mavericks has been dropped.
-WK_EXPORT void WKContextSetProcessModel(WKContextRef, WKProcessModel);
-
 WK_EXPORT void WKContextSetMaximumNumberOfProcesses(WKContextRef context, unsigned numberOfProcesses) WK_C_API_DEPRECATED;
 WK_EXPORT unsigned WKContextGetMaximumNumberOfProcesses(WKContextRef context) WK_C_API_DEPRECATED;
 
@@ -188,7 +171,6 @@ WK_EXPORT WKWebsiteDataStoreRef WKContextGetWebsiteDataStore(WKContextRef contex
 
 WK_EXPORT WKGeolocationManagerRef WKContextGetGeolocationManager(WKContextRef context);
 WK_EXPORT WKIconDatabaseRef WKContextGetIconDatabase(WKContextRef context);
-WK_EXPORT WKKeyValueStorageManagerRef WKContextGetKeyValueStorageManager(WKContextRef context) WK_C_API_DEPRECATED_WITH_REPLACEMENT(WKWebsiteDataStoreGetDefaultDataStore);
 WK_EXPORT WKNotificationManagerRef WKContextGetNotificationManager(WKContextRef context);
 WK_EXPORT WKResourceCacheManagerRef WKContextGetResourceCacheManager(WKContextRef context) WK_C_API_DEPRECATED_WITH_REPLACEMENT(WKWebsiteDataStoreGetDefaultDataStore);
 

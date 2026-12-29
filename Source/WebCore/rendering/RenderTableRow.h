@@ -76,7 +76,6 @@ public:
     bool backgroundIsKnownToBeOpaqueInRect(const LayoutRect&) const override { return false; }
 
 private:
-    static RenderPtr<RenderTableRow> createTableRowWithStyle(Document&, const Style::ComputedStyle&);
 
     ASCIILiteral renderName() const override;
     bool canHaveChildren() const override { return true; }
@@ -89,7 +88,6 @@ private:
 
     bool requiresLayer() const final;
     void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
-    void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
 
     void firstChild() const = delete;
     void lastChild() const = delete;

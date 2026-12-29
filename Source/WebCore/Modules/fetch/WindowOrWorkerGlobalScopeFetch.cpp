@@ -31,7 +31,6 @@
 #include "DOMWrapperWorld.h"
 #include "DeferredFetchRegistry.h"
 #include "DocumentQuirks.h"
-#include "EventLoop.h"
 #include "FetchBody.h"
 #include "FetchLaterResult.h"
 #include "FetchResponse.h"
@@ -55,6 +54,7 @@
 #include "SecurityOrigin.h"
 #include "SecurityOriginData.h"
 #include "SecurityPolicy.h"
+#include "TaskSource.h"
 #include "UserGestureIndicator.h"
 #include "WorkerGlobalScope.h"
 #include <limits>
@@ -86,7 +86,7 @@ static void doFetch(ScriptExecutionContext& scope, FetchRequest::Info&& input, F
     }
 
     FetchResponse::fetch(scope, request.get(), [promise = WTF::move(promise), scope = Ref { scope }, userGestureToken = UserGestureIndicator::currentUserGesture()]<typename Result> (Result&& result) mutable {
-        protect(scope->eventLoop())->queueTask(TaskSource::Networking, [promise = WTF::move(promise), userGestureToken = WTF::move(userGestureToken), result = std::forward<Result>(result)] () mutable {
+        scope->queueTask(TaskSource::Networking, [promise = WTF::move(promise), userGestureToken = WTF::move(userGestureToken), result = std::forward<Result>(result)] mutable {
             if (!userGestureToken || userGestureToken->hasExpired(UserGestureToken::maximumIntervalForUserGestureForwardingForFetch()) || !userGestureToken->processingUserGesture()) {
                 promise.settle(WTF::move(result));
                 return;
@@ -97,8 +97,9 @@ static void doFetch(ScriptExecutionContext& scope, FetchRequest::Info&& input, F
     }, cachedResourceRequestInitiatorTypes().fetch);
 }
 
-void WindowOrWorkerGlobalScopeFetch::fetch(DOMWindow& window, FetchRequest::Info&& input, FetchRequest::Init&& init, Ref<DeferredPromise>&& promise)
+void WindowOrWorkerGlobalScopeFetch::fetch(DOMWindow& window, FetchRequest::Info&& input, FetchRequest::Init&& init, Ref<DeferredPromise>&& promiseMoveIn)
 {
+    Ref promise = WTF::move(promiseMoveIn);
     if (RefPtr document = window.documentIfLocal(); document && document->quirks().shouldBlockFetchWithNewlineAndLessThan()) {
         if (auto* string = std::get_if<String>(&input); string && string->contains('\n') && string->contains('<'))
             return promise->reject(ExceptionCode::InvalidStateError);
@@ -179,7 +180,7 @@ ExceptionOr<Ref<FetchLaterResult>> WindowOrWorkerGlobalScopeFetch::fetchLater(DO
     uint64_t bodyBytes = body ? body->lengthInBytes() : 0;
     URL urlWithoutFragment = resourceRequest.url();
     urlWithoutFragment.removeFragmentIdentifier();
-    CheckedUint64 checkedRequestBytes = urlWithoutFragment.string().length();
+    CheckedUint64 checkedRequestBytes = length(urlWithoutFragment.string());
     checkedRequestBytes += request->referrer().length();
     for (auto& header : resourceRequest.httpHeaderFields()) {
         checkedRequestBytes += header.key.length();
@@ -199,7 +200,7 @@ ExceptionOr<Ref<FetchLaterResult>> WindowOrWorkerGlobalScopeFetch::fetchLater(DO
         auto requestedReferrer = request->referrer();
         URL referrerURL = requestedReferrer.isNull() || requestedReferrer == "about:client"_s
             ? frame->loader().outgoingReferrerURL()
-            : URL { requestedReferrer };
+            : URL { requestedReferrer.impl() };
         auto referrer = SecurityPolicy::generateReferrerHeader(referrerPolicy, resourceRequest.url(), referrerURL, OriginAccessPatternsForWebProcess::singleton());
         if (!referrer.isEmpty())
             resourceRequest.setHTTPReferrer(referrer);

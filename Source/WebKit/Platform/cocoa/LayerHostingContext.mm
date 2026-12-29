@@ -29,6 +29,7 @@
 #import "LayerTreeContext.h"
 #import "Logging.h"
 #import <WebCore/WebCoreCALayerExtras.h>
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cg/CoreGraphicsSPI.h>
 #import <pal/spi/cocoa/QuartzCoreSPI.h>
 #import <wtf/FixedVector.h>
@@ -36,7 +37,7 @@
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/cocoa/SpanCocoa.h>
 
-#if USE(EXTENSIONKIT)
+#if USE(EXTENSIONKIT_LAYER_HOSTING)
 #import "ExtensionKitSPI.h"
 #import <BrowserEngineKit/BELayerHierarchy.h>
 #import <BrowserEngineKit/BELayerHierarchyHandle.h>
@@ -55,13 +56,13 @@ std::unique_ptr<LayerHostingContext> LayerHostingContext::create(const LayerHost
     // Use a very large display ID to ensure that the context is never put on-screen
     // without being explicitly parented. See <rdar://problem/16089267> for details.
     auto contextOptions = @{
-        kCAContextSecure: @(options.canShowWhileLocked),
+        PAL::kCAContextSecure: @(options.canShowWhileLocked),
 #if HAVE(CORE_ANIMATION_RENDER_SERVER)
-        kCAContextIgnoresHitTest : @YES,
-        kCAContextDisplayId : @10000
+        PAL::kCAContextIgnoresHitTest : @YES,
+        PAL::kCAContextDisplayId : @10000
 #endif
     };
-#if USE(EXTENSIONKIT)
+#if USE(EXTENSIONKIT_LAYER_HOSTING)
     if (options.useHostable) {
         layerHostingContext->m_hostable = [BELayerHierarchy layerHierarchyWithOptions:contextOptions error:nil];
         return layerHostingContext;
@@ -100,14 +101,14 @@ LayerHostingContext::LayerHostingContext()
 
 LayerHostingContext::~LayerHostingContext()
 {
-#if USE(EXTENSIONKIT)
+#if USE(EXTENSIONKIT_LAYER_HOSTING)
     [m_hostable invalidate];
 #endif
 }
 
 void LayerHostingContext::setRootLayer(CALayer *rootLayer)
 {
-#if USE(EXTENSIONKIT)
+#if USE(EXTENSIONKIT_LAYER_HOSTING)
     if (m_hostable) {
         [m_hostable setLayer:rootLayer];
         return;
@@ -118,7 +119,7 @@ void LayerHostingContext::setRootLayer(CALayer *rootLayer)
 
 CALayer *LayerHostingContext::rootLayer() const
 {
-#if USE(EXTENSIONKIT)
+#if USE(EXTENSIONKIT_LAYER_HOSTING)
     if (m_hostable)
         return [m_hostable layer];
 #endif
@@ -127,7 +128,7 @@ CALayer *LayerHostingContext::rootLayer() const
 
 LayerHostingContextID LayerHostingContext::contextID() const
 {
-#if USE(EXTENSIONKIT)
+#if USE(EXTENSIONKIT_LAYER_HOSTING)
 #if ENABLE(MACH_PORT_LAYER_HOSTING)
     // When layer hosting with Mach ports is enabled, we do not have access to the actual CA context ID.
     // In this case we generate an ID. This is ok, since it is only used as an identifier in the WebContent process.
@@ -158,7 +159,7 @@ CGColorSpaceRef LayerHostingContext::colorSpace() const
 
 void LayerHostingContext::setFencePort(mach_port_t fencePort)
 {
-#if USE(EXTENSIONKIT)
+#if USE(EXTENSIONKIT_LAYER_HOSTING)
     ASSERT(!m_hostable);
 #endif
     [m_context setFencePort:fencePort];
@@ -174,7 +175,7 @@ LayerHostingContextID LayerHostingContext::cachedContextID()
     return m_cachedContextID;
 }
 
-#if USE(EXTENSIONKIT)
+#if USE(EXTENSIONKIT_LAYER_HOSTING)
 #if ENABLE(MACH_PORT_LAYER_HOSTING)
 WTF::MachSendRightAnnotated LayerHostingContext::sendRightAnnotated() const
 {
@@ -248,7 +249,7 @@ RetainPtr<BELayerHierarchyHandle> LayerHostingContext::createHostingHandle(uint6
     return handle;
 }
 #endif // ENABLE(MACH_PORT_LAYER_HOSTING)
-#endif // USE(EXTENSIONKIT)
+#endif // USE(EXTENSIONKIT_LAYER_HOSTING)
 
 WebCore::HostingContext LayerHostingContext::hostingContext() const
 {

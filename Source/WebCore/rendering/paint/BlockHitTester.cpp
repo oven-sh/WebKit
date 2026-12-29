@@ -27,11 +27,13 @@
 #include "BlockHitTester.h"
 
 #include "BoxHitTester.h"
+#include "DisplayIteratorBox.h"
 #include "FormControlHitTester.h"
 #include "HitTestRequest.h"
 #include "HitTestResult.h"
 #include "LayoutIntegrationLineLayout.h"
 #include "LocalFrameViewInlines.h"
+#include "PaintContentsClip.h"
 #include "PaintDispatcher.h"
 #include "PaintOrderIterator.h"
 #include "RenderBlockFlow.h"
@@ -51,12 +53,13 @@
 namespace WebCore {
 namespace Paint {
 
-BlockHitTester::BlockHitTester(RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& accumulatedOffset, HitTestAction action)
-    : m_block(block)
+BlockHitTester::BlockHitTester(const DisplayIterator::BlockBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& origin, HitTestAction action)
+    : m_box(box)
+    , m_block(box.renderer())
     , m_request(request)
     , m_result(result)
     , m_location(location)
-    , m_accumulatedOffset(accumulatedOffset)
+    , m_origin(origin)
     , m_action(action)
 {
 }
@@ -74,75 +77,80 @@ static bool isBackgroundAction(HitTestAction action)
     return action == HitTestAction::BlockBackground || action == HitTestAction::ChildBlockBackground;
 }
 
-bool BlockHitTester::hitTest(RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& accumulatedOffset, HitTestAction action)
+bool BlockHitTester::hitTest(const RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& accumulatedOffset, HitTestAction action)
 {
-    if (is<RenderFragmentedFlow>(block)) {
+    return hitTestAtOrigin(*DisplayIterator::rootBoxFor(block), request, result, location, accumulatedOffset + toLayoutSize(block.location()), action);
+}
+
+bool BlockHitTester::hitTestAtOrigin(const DisplayIterator::BlockBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& origin, HitTestAction action)
+{
+    if (is<RenderFragmentedFlow>(box.renderer())) {
         // A fragmented flow has no DOM node. Leave the hit to an ancestor unless a descendant is hit.
         if (action == HitTestAction::BlockBackground)
             return false;
-        return hitTestBlockOrSubtree(block, request, result, location, accumulatedOffset, action) && result.innerNode();
+        return hitTestBlockOrSubtree(box, request, result, location, origin, action) && result.innerNode();
     }
-    return hitTestBlockOrSubtree(block, request, result, location, accumulatedOffset, action);
+    return hitTestBlockOrSubtree(box, request, result, location, origin, action);
 }
 
-bool BlockHitTester::hitTestBlockOrSubtree(RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& accumulatedOffset, HitTestAction action)
+bool BlockHitTester::hitTestBlockOrSubtree(const DisplayIterator::BlockBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& origin, HitTestAction action)
 {
+    CheckedRef block = box.renderer();
     if (PaintOrderIterator::canIterate(block))
-        return BlockHitTester { block, request, result, location, accumulatedOffset, action }.hitTestSubtree();
-    return hitTestBlock(block, request, result, location, accumulatedOffset, action);
+        return BlockHitTester { box, request, result, location, origin, action }.hitTestSubtree();
+    return hitTestBlock(box, request, result, location, origin, action);
 }
 
-bool BlockHitTester::isPointInOverflowControl(RenderBlock& block, HitTestResult& result, const LayoutPoint& locationInContainer, const LayoutPoint& accumulatedOffset)
+bool BlockHitTester::isPointInOverflowControl(const RenderBlock& block, HitTestResult& result, const LayoutPoint& locationInContainer, const LayoutPoint& origin)
 {
     if (CheckedPtr listBox = dynamicDowncast<RenderListBox>(block))
-        return FormControlHitTester::isPointInListBoxScrollbar(*listBox, result, locationInContainer, accumulatedOffset);
+        return FormControlHitTester::isPointInListBoxScrollbar(*listBox, result, locationInContainer, origin);
 
     if (!block.scrollsOverflow())
         return false;
     if (CheckedPtr scrollableArea = block.layer() ? block.layer()->scrollableArea() : nullptr)
-        return scrollableArea->hitTestOverflowControls(result, roundedIntPoint(locationInContainer - toLayoutSize(accumulatedOffset)));
+        return scrollableArea->hitTestOverflowControls(result, roundedIntPoint(locationInContainer - toLayoutSize(origin)));
     return false;
 }
 
-bool BlockHitTester::hitTestBlock(RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& accumulatedOffset, HitTestAction action)
+bool BlockHitTester::hitTestBlock(const DisplayIterator::BlockBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& origin, HitTestAction action)
 {
-    auto adjustedLocation = accumulatedOffset + block.location();
-    auto localOffset = toLayoutSize(adjustedLocation);
+    CheckedRef block = box.renderer();
+    auto localOffset = toLayoutSize(origin);
 
     // Check if we need to do anything at all.
-    if (!BoxHitTester::hitTestVisualOverflow(block, location, accumulatedOffset))
+    if (!BoxHitTester::hitTestVisualOverflow(box, location, origin))
         return false;
 
-    if (isBackgroundAction(action) && block.visibleToHitTesting(request) && isPointInOverflowControl(block, result, location.point(), adjustedLocation)) {
-        block.updateHitTestResult(result, location.point() - localOffset);
+    if (isBackgroundAction(action) && block->visibleToHitTesting(request) && isPointInOverflowControl(block, result, location.point(), origin)) {
+        block->updateHitTestResult(result, location.point() - localOffset);
         // FIXME: isPointInOverflowControl() doesn't handle rect-based tests yet.
-        if (result.addNodeToListBasedTestResult(protect(block.nodeForHitTest()).get(), request, location) == HitTestProgress::Stop)
+        if (result.addNodeToListBasedTestResult(protect(block->nodeForHitTest()).get(), request, location) == HitTestProgress::Stop)
             return true;
     }
 
-    if (!BoxHitTester::hitTestClipPath(block, location, accumulatedOffset))
+    if (!BoxHitTester::hitTestClipPath(box, location, origin))
         return false;
 
     if (!isSkippedContentRoot(block)) {
         // If we have clipping, then we can't have any spillout.
-        bool useClip = block.hasControlClip() || block.hasNonVisibleOverflow();
-        bool checkChildren = !useClip || (block.hasControlClip() ? location.intersects(block.controlClipRect(adjustedLocation)) : location.intersects(block.overflowClipRect(adjustedLocation, OverlayScrollbarSizeRelevancy::IncludeOverlayScrollbarSize)));
-        if (checkChildren && hitTestChildren(block, request, result, location, adjustedLocation, action))
+        bool checkChildren = !clipsContents(box, ContentsClipUse::HitTesting) || (location.intersects(contentsClipRect(box, origin, ContentsClipUse::HitTesting)) && BoxHitTester::hitTestContentsClipShape(box, location, origin));
+        if (checkChildren && hitTestChildren(block, request, result, location, origin, action))
             return true;
 
-        if (!checkChildren && hitTestExcludedChildrenInBorder(block, request, result, location, adjustedLocation, action))
+        if (!checkChildren && hitTestExcludedChildrenInBorder(block, request, result, location, origin, action))
             return true;
     }
 
-    if (!BoxHitTester::hitTestBorderRadius(block, location, accumulatedOffset))
+    if (!BoxHitTester::hitTestBorderContour(box, location, origin))
         return false;
 
     // Now hit test our background
     if (isBackgroundAction(action)) {
-        LayoutRect boundsRect(adjustedLocation, block.borderBoxSize());
-        if (block.visibleToHitTesting(request) && location.intersects(boundsRect)) {
-            block.updateHitTestResult(result, block.physicalToBlockStartRelative(location.point() - localOffset));
-            if (result.addNodeToListBasedTestResult(protect(block.nodeForHitTest()).get(), request, location, boundsRect) == HitTestProgress::Stop)
+        auto boundsRect = BoxHitTester::hitTestableBorderBounds(box, LayoutRect(origin, box.borderBoxSize()));
+        if (block->visibleToHitTesting(request) && location.intersects(boundsRect)) {
+            block->updateHitTestResult(result, block->physicalToBlockStartRelative(location.point() - localOffset));
+            if (result.addNodeToListBasedTestResult(protect(block->nodeForHitTest()).get(), request, location, boundsRect) == HitTestProgress::Stop)
                 return true;
         }
     }
@@ -150,7 +158,7 @@ bool BlockHitTester::hitTestBlock(RenderBlock& block, const HitTestRequest& requ
     return false;
 }
 
-bool BlockHitTester::hitTestChildren(RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& adjustedLocation, HitTestAction action)
+bool BlockHitTester::hitTestChildren(const RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& adjustedLocation, HitTestAction action)
 {
     ASSERT(!isSkippedContentRoot(block));
     // Grids hit test with PaintOrderIterator.
@@ -170,7 +178,7 @@ bool BlockHitTester::hitTestChildren(RenderBlock& block, const HitTestRequest& r
     return false;
 }
 
-bool BlockHitTester::hitTestContents(RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& scrolledOffset, HitTestAction action)
+bool BlockHitTester::hitTestContents(const RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& scrolledOffset, HitTestAction action)
 {
     if (block.childrenInline() && !block.isRenderTable()) {
         if (block.style().isSkippedRootOrSkippedContent())
@@ -178,19 +186,19 @@ bool BlockHitTester::hitTestContents(RenderBlock& block, const HitTestRequest& r
         return hitTestInlineChildren(block, request, result, location, scrolledOffset, action);
     }
 
-    for (CheckedPtr child = block.lastChildBox(); child; child = child->previousSiblingBox()) {
-        if (hitTestChild(block, *child, request, result, location, block.blockStartRelativeToPhysicalForChild(*child, scrolledOffset), action, HitTestBlockType::Block))
+    for (auto child = DisplayIterator::lastChildFor(block); child; child.traversePreviousSibling()) {
+        if (hitTestChild(block, *child, request, result, location, scrolledOffset + child->offsetInParent(), action, HitTestBlockType::Block))
             return true;
     }
     return false;
 }
 
-bool BlockHitTester::hitTestInlineChildren(RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& scrolledOffset, HitTestAction action)
+bool BlockHitTester::hitTestInlineChildren(const RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& scrolledOffset, HitTestAction action)
 {
     ASSERT(block.childrenInline());
 
     if (CheckedPtr svgText = dynamicDowncast<RenderSVGText>(block))
-        return svgText->hitTestInlineChildren(request, result, location, scrolledOffset, action);
+        return protect(mutableSVGRenderer(*svgText))->hitTestInlineChildren(request, result, location, scrolledOffset, action);
 
     CheckedPtr blockFlow = dynamicDowncast<RenderBlockFlow>(block);
     CheckedPtr inlineLayout = blockFlow ? blockFlow->inlineLayout() : nullptr;
@@ -202,8 +210,9 @@ bool BlockHitTester::hitTestInlineChildren(RenderBlock& block, const HitTestRequ
         for (auto& child : inlineLayout->floatsAndBlockLevelBoxesInTreeOrder() | std::views::reverse) {
             if (child->hasSelfPaintingLayer())
                 continue;
-            auto childPoint = block.blockStartRelativeToPhysicalForChild(child, scrolledOffset);
-            if (child->isFloating() ? hitTestFloat(block, child, request, result, location, childPoint) : Paint::hitTest(child.get(), request, result, location, childPoint, action))
+            auto childBox = DisplayIterator::boxInFormattingContextFor(*blockFlow, child);
+            auto origin = scrolledOffset + childBox->offsetInParent();
+            if (child->isFloating() ? hitTestFloat(block, *childBox, request, result, location, origin) : Paint::hitTest(*childBox, request, result, location, origin, action))
                 return true;
         }
         return false;
@@ -212,40 +221,42 @@ bool BlockHitTester::hitTestInlineChildren(RenderBlock& block, const HitTestRequ
     return inlineLayout->hitTest(request, result, location, scrolledOffset, action);
 }
 
-bool BlockHitTester::hitTestChild(RenderBlock& block, RenderBox& child, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& childPoint, HitTestAction action, HitTestBlockType hitTestType)
+bool BlockHitTester::hitTestChild(const RenderBlock& block, const DisplayIterator::UnfragmentedBox& child, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& origin, HitTestAction action, HitTestBlockType hitTestType)
 {
-    if (child.hasSelfPaintingLayer())
+    CheckedRef renderer = child.renderer();
+    if (renderer->hasSelfPaintingLayer())
         return false;
     // A stacking container is hit tested all actions at once, in the foreground action of its container.
     if (hitTestType == HitTestBlockType::StackingContainer)
-        return action == HitTestAction::Foreground && child.hitTest(request, result, location, childPoint);
-    if (child.isFloating()) {
+        return action == HitTestAction::Foreground && hitTestAllActions(child, request, result, location, origin);
+    if (renderer->isFloating()) {
         // Only a RenderBlockFlow places floats.
-        return action == HitTestAction::Float && is<RenderBlockFlow>(block) && hitTestFloat(block, child, request, result, location, childPoint);
+        return action == HitTestAction::Float && is<RenderBlockFlow>(block) && hitTestFloat(block, child, request, result, location, origin);
     }
-    return Paint::hitTest(child, request, result, location, childPoint, actionForChildren(action));
+    return Paint::hitTest(child, request, result, location, origin, actionForChildren(action));
 }
 
-bool BlockHitTester::hitTestFloat(RenderBlock& block, RenderBox& floatBox, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& floatBoxLocation)
+bool BlockHitTester::hitTestFloat(const RenderBlock& block, const DisplayIterator::UnfragmentedBox& floatDisplayBox, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& origin)
 {
-    ASSERT(floatBox.isFloating() && !floatBox.hasSelfPaintingLayer());
+    CheckedRef floatBox = floatDisplayBox.renderer();
+    ASSERT(floatBox->isFloating() && !floatBox->hasSelfPaintingLayer());
 
     // Layout skips the floats that line-clamp hides after the clamp point.
-    if (floatBox.isForceHiddenByLineClamp())
+    if (floatBox->isForceHiddenByLineClamp())
         return false;
 
-    auto adjustedFloatBoxLocation = floatBoxLocation;
+    auto adjustedOrigin = origin;
     if (CheckedPtr renderView = dynamicDowncast<RenderView>(block))
-        adjustedFloatBoxLocation += toLayoutSize(protect(renderView->frameView())->scrollPosition());
+        adjustedOrigin += toLayoutSize(protect(renderView->frameView())->scrollPosition());
 
     // A float is hit tested all actions at once.
-    if (!floatBox.hitTest(request, result, location, adjustedFloatBoxLocation))
+    if (!hitTestAllActions(floatDisplayBox, request, result, location, adjustedOrigin))
         return false;
-    block.updateHitTestResult(result, location.point() - toLayoutSize(adjustedFloatBoxLocation));
+    block.updateHitTestResult(result, location.point() - toLayoutSize(adjustedOrigin) + toLayoutSize(floatBox->location()));
     return true;
 }
 
-bool BlockHitTester::hitTestExcludedChildrenInBorder(RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& adjustedLocation, HitTestAction action)
+bool BlockHitTester::hitTestExcludedChildrenInBorder(const RenderBlock& block, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& location, const LayoutPoint& adjustedLocation, HitTestAction action)
 {
     if (!block.isFieldset())
         return false;
@@ -254,11 +265,12 @@ bool BlockHitTester::hitTestExcludedChildrenInBorder(RenderBlock& block, const H
     if (!legend || !legend->isExcludedFromNormalLayout() || legend->hasSelfPaintingLayer())
         return false;
 
-    return Paint::hitTest(*legend, request, result, location, block.blockStartRelativeToPhysicalForChild(*legend, adjustedLocation), actionForChildren(action));
+    auto legendBox = DisplayIterator::boxFor(*legend);
+    return Paint::hitTest(*legendBox, request, result, location, adjustedLocation + legendBox->offsetInParent(), actionForChildren(action));
 }
 
 // A fieldset's legend is not a grid or flex item. It paints beneath them, so it is hit tested after them.
-bool BlockHitTester::hitTestLegendAfterItems(RenderBlock& container, HitTestAction action, const LayoutPoint& adjustedLocation)
+bool BlockHitTester::hitTestLegendAfterItems(const RenderBlock& container, HitTestAction action, const LayoutPoint& adjustedLocation)
 {
     if (is<RenderGrid>(container))
         return hitTestExcludedChildrenInBorder(container, m_request, m_result, m_location, adjustedLocation, action);
@@ -272,7 +284,8 @@ bool BlockHitTester::hitTestLegendAfterItems(RenderBlock& container, HitTestActi
     if (!legend || !legend->isExcludedFromNormalLayout() || legend->hasSelfPaintingLayer())
         return false;
     auto scrolledOffset = container.hasNonVisibleOverflow() ? adjustedLocation - toLayoutSize(container.scrollPosition()) : adjustedLocation;
-    if (!legend->hitTest(m_request, m_result, m_location, container.blockStartRelativeToPhysicalForChild(*legend, scrolledOffset)))
+    auto legendBox = DisplayIterator::boxFor(*legend);
+    if (!hitTestAllActions(*legendBox, m_request, m_result, m_location, scrolledOffset + legendBox->offsetInParent()))
         return false;
     container.updateHitTestResult(m_result, container.physicalToBlockStartRelative(toLayoutPoint(m_location.point() - adjustedLocation)));
     return true;
@@ -280,21 +293,21 @@ bool BlockHitTester::hitTestLegendAfterItems(RenderBlock& container, HitTestActi
 
 // The outside marker of a list item is excluded from its normal flow and from its visual overflow. It is hit tested
 // after the list item, with the same action, also when the list item itself is skipped.
-bool BlockHitTester::hitTestOutsideListMarker(RenderBlock& block, HitTestAction action, const LayoutPoint& adjustedLocation)
+bool BlockHitTester::hitTestOutsideListMarker(const RenderBlock& block, HitTestAction action, const LayoutPoint& adjustedLocation)
 {
     CheckedPtr listItem = dynamicDowncast<RenderListItem>(block);
     CheckedPtr marker = listItem ? listItem->outsideMarker() : nullptr;
     if (!marker || marker->hasSelfPaintingLayer())
         return false;
-    CheckedRef<RenderBox> markerBox = *marker;
-    return Paint::hitTest(markerBox.get(), m_request, m_result, m_location, listItem->blockStartRelativeToPhysicalForChild(*marker, adjustedLocation), action);
+    auto markerBox = DisplayIterator::boxFor(*marker);
+    return Paint::hitTest(*markerBox, m_request, m_result, m_location, adjustedLocation + markerBox->offsetInParent(), action);
 }
 
 bool BlockHitTester::hitTestSubtree()
 {
     using Event = PaintOrderIterator::Event;
 
-    auto iterator = PaintOrderIterator { m_block, m_accumulatedOffset, PaintOrderIterator::Direction::Reverse };
+    auto iterator = PaintOrderIterator { m_box, m_origin, PaintOrderIterator::Direction::Reverse };
 
     // On a hit, each block whose contents contain it updates the result, innermost first,
     // like the recursive code does while unwinding.
@@ -316,7 +329,6 @@ bool BlockHitTester::hitTestSubtree()
         ASSERT(m_parentStack.size() == iterator.depth() - (iterator.event() == Event::EnterBlock ? 1 : 0));
         CheckedRef block = iterator.block();
         auto adjustedLocation = iterator.paintOffset();
-        auto accumulatedOffset = adjustedLocation - toLayoutSize(block->location());
         auto localOffset = toLayoutSize(adjustedLocation);
         auto depth = iterator.depth();
 
@@ -351,7 +363,7 @@ bool BlockHitTester::hitTestSubtree()
                 return hitTestOutsideListMarker(block, action, adjustedLocation);
             };
 
-            if (!BoxHitTester::hitTestVisualOverflow(block, m_location, accumulatedOffset)) {
+            if (!BoxHitTester::hitTestVisualOverflow(iterator.blockBox(), m_location, adjustedLocation)) {
                 if (skipBlock()) {
                     updateEnclosingBlocks(depth - 1);
                     return true;
@@ -368,7 +380,7 @@ bool BlockHitTester::hitTestSubtree()
                 }
             }
 
-            if (!BoxHitTester::hitTestClipPath(block, m_location, accumulatedOffset)) {
+            if (!BoxHitTester::hitTestClipPath(iterator.blockBox(), m_location, adjustedLocation)) {
                 if (skipBlock()) {
                     updateEnclosingBlocks(depth - 1);
                     return true;
@@ -378,8 +390,7 @@ bool BlockHitTester::hitTestSubtree()
 
             bool shouldHitTestContent = !isSkippedContentRoot(block);
             // If we have clipping, then we can't have any spillout.
-            bool useClip = block->hasControlClip() || block->hasNonVisibleOverflow();
-            bool checkChildren = !useClip || (block->hasControlClip() ? m_location.intersects(block->controlClipRect(adjustedLocation)) : m_location.intersects(block->overflowClipRect(adjustedLocation, OverlayScrollbarSizeRelevancy::IncludeOverlayScrollbarSize)));
+            bool checkChildren = !clipsContents(iterator.blockBox(), ContentsClipUse::HitTesting) || (m_location.intersects(contentsClipRect(iterator.blockBox(), adjustedLocation, ContentsClipUse::HitTesting)) && BoxHitTester::hitTestContentsClipShape(iterator.blockBox(), m_location, adjustedLocation));
             pushParent({ action, shouldHitTestContent, checkChildren });
             break;
         }
@@ -400,7 +411,7 @@ bool BlockHitTester::hitTestSubtree()
             break;
         case Event::Child: {
             auto hitTestType = is<RenderBlockFlow>(block) ? HitTestBlockType::Block : HitTestBlockType::StackingContainer;
-            if (hitTestChild(block, protect(iterator.child()), m_request, m_result, m_location, iterator.childPaintOffset(), parent().action, hitTestType)) {
+            if (hitTestChild(block, iterator.childBox(), m_request, m_result, m_location, iterator.childOrigin(), parent().action, hitTestType)) {
                 updateEnclosingBlocks(depth);
                 return true;
             }
@@ -417,10 +428,12 @@ bool BlockHitTester::hitTestSubtree()
                 updateEnclosingBlocks(depth - 1);
                 return true;
             }
-            if (!BoxHitTester::hitTestBorderRadius(block, m_location, accumulatedOffset))
+
+            if (!BoxHitTester::hitTestBorderContour(iterator.blockBox(), m_location, adjustedLocation))
                 break;
+
             if (isBackgroundAction(entered.action)) {
-                LayoutRect boundsRect(adjustedLocation, block->borderBoxSize());
+                auto boundsRect = BoxHitTester::hitTestableBorderBounds(iterator.blockBox(), LayoutRect(adjustedLocation, iterator.blockBox().borderBoxSize()));
                 if (block->visibleToHitTesting(m_request) && m_location.intersects(boundsRect)) {
                     block->updateHitTestResult(m_result, block->physicalToBlockStartRelative(m_location.point() - localOffset));
                     if (m_result.addNodeToListBasedTestResult(protect(block->nodeForHitTest()).get(), m_request, m_location, boundsRect) == HitTestProgress::Stop) {

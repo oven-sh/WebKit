@@ -38,7 +38,6 @@
 #include "ContentSecurityPolicy.h"
 #include "ContextDestructionObserverInlines.h"
 #include "Document.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "ExceptionOr.h"
 #include "HTTPStatusCodes.h"
@@ -51,6 +50,7 @@
 #include "ScriptExecutionContextInlines.h"
 #include "SecurityOrigin.h"
 #include "SharedBuffer.h"
+#include "TaskSource.h"
 #include "TextResourceDecoder.h"
 #include "ThreadableLoader.h"
 #include <JavaScriptCore/ConsoleTypes.h>
@@ -166,7 +166,7 @@ void EventSource::scheduleInitialConnect()
     ASSERT(m_state == CONNECTING);
     ASSERT(!m_requestInFlight);
 
-    m_connectTimer = protect(protect(scriptExecutionContext())->eventLoop())->scheduleTask(0_s, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+    m_connectTimer = protect(scriptExecutionContext())->scheduleTask(0_s, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->connect();
     });
@@ -176,7 +176,7 @@ void EventSource::scheduleReconnect()
 {
     RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(!m_isSuspendedForBackForwardCache);
     m_state = CONNECTING;
-    m_connectTimer = protect(protect(scriptExecutionContext())->eventLoop())->scheduleTask(1_ms * m_reconnectDelay, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
+    m_connectTimer = protect(scriptExecutionContext())->scheduleTask(1_ms * m_reconnectDelay, TaskSource::DOMManipulation, [weakThis = WeakPtr { *this }] {
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->connect();
     });
@@ -207,7 +207,7 @@ bool EventSource::responseIsValid(const ResourceResponse& response) const
     if (response.httpStatusCode() != httpStatus200OK)
         return false;
 
-    if (!equalLettersIgnoringASCIICase(response.mimeType(), "text/event-stream"_s)) {
+    if (response.mimeType() != "text/event-stream"_s) {
         auto message = makeString("EventSource's response has a MIME type (\""_s, response.mimeType(), "\") that is not \"text/event-stream\". Aborting the connection."_s);
         // FIXME: Console message would be better with a source code location; where would we get that?
         protect(scriptExecutionContext())->addConsoleMessage(MessageSource::Network, MessageLevel::Error, WTF::move(message));

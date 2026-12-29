@@ -40,7 +40,6 @@
 #include "Logging.h"
 #include "MediaSession.h"
 #include "Navigator.h"
-#include "NavigatorAudioSession.h"
 #include "NavigatorMediaSession.h"
 #include "NowPlayingInfo.h"
 #include "PageInlines.h"
@@ -263,7 +262,7 @@ void AudioContext::close(DOMPromiseDeferred<void>&& promise)
     protect(destination())->close([activity = makePendingActivity(*this)] {
         activity->object().setState(State::Closed);
         activity->object().uninitialize();
-        activity->object().m_mediaSession->setActive(false);
+        protect(activity->object().m_mediaSession)->setActive(false);
     });
 }
 
@@ -594,7 +593,7 @@ void AudioContext::rejectSinkChangePromise(SinkChangeIdentifier identifier, Exce
 void AudioContext::rejectPendingSinkChangePromises()
 {
     auto pending = std::exchange(m_pendingSinkChangePromises, { });
-    for (auto& promise : pending.values())
+    for (auto& promise : borrow(pending).values())
         promise->reject(Exception { ExceptionCode::InvalidStateError, "Context is closed"_s });
 }
 
@@ -898,14 +897,8 @@ std::optional<MediaSessionGroupIdentifier> AudioContext::mediaSessionGroupIdenti
 static bool hasPlayBackAudioSession(Document* document)
 {
 #if ENABLE(DOM_AUDIO_SESSION)
-    RefPtr window = document ? document->window() : nullptr;
-
-    RefPtr navigator = window ? window->optionalNavigator() : nullptr;
-    if (!navigator)
-        return false;
-
-    Ref audioSession = NavigatorAudioSession::audioSession(*navigator);
-    return audioSession->type() == DOMAudioSessionType::Playback || audioSession->type() == DOMAudioSessionType::PlayAndRecord;
+    auto type = DOMAudioSession::typeForDocument(document);
+    return type == DOMAudioSessionType::Playback || type == DOMAudioSessionType::PlayAndRecord;
 #else
     UNUSED_PARAM(document);
     return false;

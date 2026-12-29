@@ -133,6 +133,7 @@ public:
     NODELETE uint32_t mipLevelCount() const final { return m_mipLevelCount; }
     NODELETE uint32_t sampleCount() const final { return m_sampleCount; }
     NODELETE WebGPU::TextureDimension dimension() const final;
+    NODELETE WebGPU::TextureViewDimension viewDimension() const;
     // Invalid textures may have no format. format() then reports an arbitrary one, which only the
     // validation that rejects the texture sees.
     NODELETE WebGPU::TextureFormat format() const;
@@ -145,6 +146,10 @@ public:
     void setPreviouslyCleared();
     bool previouslyCleared(uint32_t mipLevel, uint32_t slice) const;
     void setPreviouslyCleared(uint32_t mipLevel, uint32_t slice, bool = true);
+    static constexpr uint64_t provisionalClearKey(uint32_t mipLevel, uint32_t slice)
+    {
+        return (static_cast<uint64_t>(mipLevel) << 32) | slice;
+    }
     void setProvisionallyCleared(uint32_t mipLevel, uint32_t slice, const CommandEncoder&);
     void setProvisionallyCleared(const CommandEncoder&);
     void promoteProvisionalClear(uint32_t mipLevel, uint32_t slice);
@@ -166,7 +171,7 @@ public:
     bool isCanvasBacking() const { return m_canvasBacking; }
 
     bool waitForCommandBufferCompletion();
-    void recordGPUExecutionWindow(double startTime, double endTime) const;
+    NODELETE void recordGPUExecutionWindow(double startTime, double endTime) const;
     Seconds gpuFrameCost() const;
     void resetGPUFrameCost() const;
     NODELETE void updateCompletionEvent(const std::pair<id<MTLSharedEvent>, uint64_t>&);

@@ -49,6 +49,7 @@
 #include <WebCore/IsLoggedIn.h>
 #include <WebCore/LoginStatus.h>
 #include <WebCore/PermissionState.h>
+#include <WebCore/Quirks.h>
 #include <WebCore/ResourceLoadStatistics.h>
 #include <WebCore/SQLiteDatabase.h>
 #include <WebCore/SQLiteFileSystem.h>
@@ -135,7 +136,7 @@ WebResourceLoadStatisticsStore::WebResourceLoadStatisticsStore(NetworkSession& n
         return;
 
     if (!resourceLoadStatisticsDirectory.isEmpty()) {
-        postTask([resourceLoadStatisticsDirectory = resourceLoadStatisticsDirectory.isolatedCopy(), shouldIncludeLocalhost, sessionID = networkSession.sessionID()](auto& store) {
+        postTask([resourceLoadStatisticsDirectory, shouldIncludeLocalhost, sessionID = networkSession.sessionID()](auto& store) {
             Ref statisticsStore = ResourceLoadStatisticsStore::create(store, Ref { store.m_statisticsQueue }, shouldIncludeLocalhost, resourceLoadStatisticsDirectory, sessionID);
             store.m_statisticsStore = statisticsStore.copyRef();
 
@@ -242,7 +243,7 @@ void WebResourceLoadStatisticsStore::loadWebsitesWithUserInteraction(CompletionH
             // crossThreadCopy() has no WallTime specialization, and only the keys need isolating.
             isolatedDomains = HashMap<RegistrableDomain, WallTime> { };
             isolatedDomains->reserveInitialCapacity(domains->size());
-            for (auto& [domain, time] : *domains)
+            for (auto& [domain, time] : borrow(*domains))
                 isolatedDomains->set(crossThreadCopy(domain), time);
         }
 
@@ -282,7 +283,7 @@ void WebResourceLoadStatisticsStore::setPrevalentResourceForDebugMode(Registrabl
         return;
     }
 
-    postTask([domain = WTF::move(domain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setPrevalentResourceForDebugMode(domain);
         postTaskReply(WTF::move(completionHandler));
@@ -371,7 +372,7 @@ void WebResourceLoadStatisticsStore::hasStorageAccess(RegistrableDomain&& subFra
             canRequestStorageAccessWithoutUserInteraction = WebCore::canRequestStorageAccessForLoginOrCompatibilityPurposesWithoutPriorUserInteraction(subFrameDomain, topFrameDomain) ? CanRequestStorageAccessWithoutUserInteraction::Yes : CanRequestStorageAccessWithoutUserInteraction::No;
     }
 
-    postTask([subFrameDomain = WTF::move(subFrameDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), frameID, webPageProxyID, canRequestStorageAccessWithoutUserInteraction, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([subFrameDomain = WTF::move(subFrameDomain), topFrameDomain = WTF::move(topFrameDomain), frameID, webPageProxyID, canRequestStorageAccessWithoutUserInteraction, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         RefPtr statisticsStore = store.m_statisticsStore;
         if (!statisticsStore) {
             postTaskReply([completionHandler = WTF::move(completionHandler)]() mutable {
@@ -437,8 +438,13 @@ void WebResourceLoadStatisticsStore::requestStorageAccess(RegistrableDomain&& su
     }
 
     if (hasUserGestureOrNoUserGestureRequired == HasUserGestureOrNoUserGestureRequired::No) {
-        auto it = m_domainsGrantedStorageAccessPermissionInPage.find(webPageProxyID);
-        if (it == m_domainsGrantedStorageAccessPermissionInPage.end() || !it->value.contains({ topFrameDomain, subFrameDomain }))
+        bool hasPermission;
+        {
+            Borrow domainsGrantedStorageAccessPermissionInPage { m_domainsGrantedStorageAccessPermissionInPage };
+            auto it = domainsGrantedStorageAccessPermissionInPage->find(webPageProxyID);
+            hasPermission = it != domainsGrantedStorageAccessPermissionInPage->end() && it->value.contains({ topFrameDomain, subFrameDomain });
+        }
+        if (!hasPermission)
             return completionHandler({ StorageAccessWasGranted::No, StorageAccessPromptWasShown::No, scope, topFrameDomain, subFrameDomain });
     }
 
@@ -454,7 +460,7 @@ void WebResourceLoadStatisticsStore::requestStorageAccess(RegistrableDomain&& su
     if (isEphemeral())
         return requestStorageAccessEphemeral(WTF::move(subFrameDomain), WTF::move(topFrameDomain), frameID, webPageProxyID, scope, canRequestStorageAccessWithoutUserInteraction, WTF::move(storageAccessQuirk), WTF::move(completionHandler));
 
-    auto statusHandler = [this, protectedThis = Ref { *this }, subFrameDomain = subFrameDomain.isolatedCopy(), topFrameDomain = topFrameDomain.isolatedCopy(), frameID, webPageProxyID, scope, storageAccessQuirk = WTF::move(storageAccessQuirk), completionHandler = WTF::move(completionHandler)](StorageAccessStatus status) mutable {
+    auto statusHandler = [this, protectedThis = Ref { *this }, subFrameDomain, topFrameDomain, frameID, webPageProxyID, scope, storageAccessQuirk = WTF::move(storageAccessQuirk), completionHandler = WTF::move(completionHandler)](StorageAccessStatus status) mutable {
         switch (status) {
         case StorageAccessStatus::CannotRequestAccess:
             completionHandler({ StorageAccessWasGranted::No, StorageAccessPromptWasShown::No, scope, topFrameDomain, subFrameDomain });
@@ -480,7 +486,7 @@ void WebResourceLoadStatisticsStore::requestStorageAccess(RegistrableDomain&& su
         }
     };
 
-    postTask([subFrameDomain = WTF::move(subFrameDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), frameID, webPageProxyID, scope, canRequestStorageAccessWithoutUserInteraction, statusHandler = WTF::move(statusHandler)](auto& store) mutable {
+    postTask([subFrameDomain = WTF::move(subFrameDomain), topFrameDomain = WTF::move(topFrameDomain), frameID, webPageProxyID, scope, canRequestStorageAccessWithoutUserInteraction, statusHandler = WTF::move(statusHandler)](auto& store) mutable {
         RefPtr statisticsStore = store.m_statisticsStore;
         if (!statisticsStore) {
             postTaskReply([statusHandler = WTF::move(statusHandler)]() mutable {
@@ -503,13 +509,19 @@ void WebResourceLoadStatisticsStore::queryStorageAccessPermission(SubFrameDomain
 
     if (isEphemeral()) {
         if (webPageProxyID) {
-            if (auto it = m_domainsGrantedStorageAccessPermissionInPage.find(*webPageProxyID); it != m_domainsGrantedStorageAccessPermissionInPage.end())
-                return completionHandler(it->value.contains({ topFrameDomain, subFrameDomain }) ? PermissionState::Granted : PermissionState::Prompt);
+            std::optional<bool> hasPermission;
+            {
+                Borrow domainsGrantedStorageAccessPermissionInPage { m_domainsGrantedStorageAccessPermissionInPage };
+                if (auto it = domainsGrantedStorageAccessPermissionInPage->find(*webPageProxyID); it != domainsGrantedStorageAccessPermissionInPage->end())
+                    hasPermission = it->value.contains({ topFrameDomain, subFrameDomain });
+            }
+            if (hasPermission)
+                return completionHandler(*hasPermission ? PermissionState::Granted : PermissionState::Prompt);
         }
         return completionHandler(PermissionState::Prompt);
     }
 
-    postTask([subFrameDomain = WTF::move(subFrameDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([subFrameDomain = WTF::move(subFrameDomain), topFrameDomain = WTF::move(topFrameDomain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         RefPtr statisticsStore = store.m_statisticsStore;
         if (!statisticsStore) {
             return postTaskReply([completionHandler = WTF::move(completionHandler)] mutable {
@@ -534,7 +546,8 @@ void WebResourceLoadStatisticsStore::startListeningForStorageAccessPermissionCha
 
 void WebResourceLoadStatisticsStore::stopListeningForStorageAccessPermissionChanges(StorageAccessPermissionChangeObserver& observer, TopFrameDomain&& topFrameDomain, SubFrameDomain&& subFrameDomain)
 {
-    if (auto it = m_storageAccessPermissionChangeObservers.find({ WTF::move(topFrameDomain), WTF::move(subFrameDomain) }); it != m_storageAccessPermissionChangeObservers.end())
+    Borrow observers { m_storageAccessPermissionChangeObservers };
+    if (auto it = observers->find({ WTF::move(topFrameDomain), WTF::move(subFrameDomain) }); it != observers->end())
         it->value.remove(observer);
 }
 
@@ -565,8 +578,8 @@ void WebResourceLoadStatisticsStore::isLoggedIn(RegistrableDomain&& domain, Comp
 {
     RELEASE_ASSERT(RunLoop::isMain());
 
-    auto it = m_loginStatus.find(domain);
-    completionHandler(it != m_loginStatus.end() && it->value.first == IsLoggedIn::LoggedIn);
+    auto loginStatus = m_loginStatus.getOptional(domain);
+    completionHandler(loginStatus && loginStatus->first == IsLoggedIn::LoggedIn);
 }
 
 void WebResourceLoadStatisticsStore::requestStorageAccessEphemeral(const RegistrableDomain& subFrameDomain, const RegistrableDomain& topFrameDomain, FrameIdentifier frameID, WebPageProxyIdentifier webPageProxyID, StorageAccessScope scope, CanRequestStorageAccessWithoutUserInteraction canRequestStorageAccessWithoutUserInteraction, std::optional<OrganizationStorageAccessPromptQuirk>&& storageAccessPromptQuirk, CompletionHandler<void(RequestStorageAccessResult)>&& completionHandler)
@@ -628,17 +641,17 @@ void WebResourceLoadStatisticsStore::grantStorageAccess(RegistrableDomain&& subF
     if (promptWasShown == StorageAccessPromptWasShown::Yes)
         wasGrantedStorageAccessPermissionInPage(webPageProxyID, topFrameDomain, subFrameDomain);
 
-    postTask([subFrameDomain = WTF::move(subFrameDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), frameID, webPageProxyID, promptWasShown, scope, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([subFrameDomain = WTF::move(subFrameDomain), topFrameDomain = WTF::move(topFrameDomain), frameID, webPageProxyID, promptWasShown, scope, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         RefPtr statisticsStore = store.m_statisticsStore;
         if (!statisticsStore) {
-            postTaskReply([subFrameDomain = WTF::move(subFrameDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), promptWasShown, scope, completionHandler = WTF::move(completionHandler)]() mutable {
+            postTaskReply([subFrameDomain = WTF::move(subFrameDomain), topFrameDomain = WTF::move(topFrameDomain), promptWasShown, scope, completionHandler = WTF::move(completionHandler)] mutable {
                 completionHandler({ StorageAccessWasGranted::No, promptWasShown, scope, topFrameDomain, subFrameDomain });
             });
             return;
         }
 
-        statisticsStore->grantStorageAccess(WTF::move(subFrameDomain), WTF::move(topFrameDomain), frameID, webPageProxyID, promptWasShown, scope, [weakStore = ThreadSafeWeakPtr { store }, frameID, subFrameDomain = subFrameDomain.isolatedCopy(), topFrameDomain = topFrameDomain.isolatedCopy(), promptWasShown, scope, completionHandler = WTF::move(completionHandler)](StorageAccessWasGranted wasGrantedAccess) mutable {
-            postTaskReply([weakStore = WTF::move(weakStore), frameID, subFrameDomain = WTF::move(subFrameDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), wasGrantedAccess, promptWasShown, scope, completionHandler = WTF::move(completionHandler)]() mutable {
+        statisticsStore->grantStorageAccess(WTF::move(subFrameDomain), WTF::move(topFrameDomain), frameID, webPageProxyID, promptWasShown, scope, [weakStore = ThreadSafeWeakPtr { store }, frameID, subFrameDomain, topFrameDomain, promptWasShown, scope, completionHandler = WTF::move(completionHandler)](StorageAccessWasGranted wasGrantedAccess) mutable {
+            postTaskReply([weakStore = WTF::move(weakStore), frameID, subFrameDomain = WTF::move(subFrameDomain), topFrameDomain = WTF::move(topFrameDomain), wasGrantedAccess, promptWasShown, scope, completionHandler = WTF::move(completionHandler)] mutable {
                 RefPtr store { weakStore.get() };
                 if (store && wasGrantedAccess == StorageAccessWasGranted::Yes) {
                     completionHandler({ store->storageAccessWasGrantedValueForFrame(frameID, subFrameDomain), promptWasShown, scope, topFrameDomain, subFrameDomain });
@@ -772,6 +785,24 @@ void WebResourceLoadStatisticsStore::setFirstPartyWebsiteDataRemovalMode(FirstPa
     });
 }
 
+void WebResourceLoadStatisticsStore::setScriptWrittenStorageRemovalEnabled(bool enabled, CompletionHandler<void()>&& completionHandler)
+{
+    ASSERT(RunLoop::isMain());
+
+    if (isEphemeral()) {
+        completionHandler();
+        return;
+    }
+
+    postTask([enabled, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+        if (RefPtr statisticsStore = store.m_statisticsStore)
+            statisticsStore->setScriptWrittenStorageRemovalEnabled(enabled);
+        postTaskReply([completionHandler = WTF::move(completionHandler)] mutable {
+            completionHandler();
+        });
+    });
+}
+
 void WebResourceLoadStatisticsStore::setPersistedDomains(const HashSet<RegistrableDomain>& domains)
 {
     ASSERT(RunLoop::isMain());
@@ -796,7 +827,7 @@ void WebResourceLoadStatisticsStore::setStandaloneApplicationDomain(const Regist
 
     RELEASE_LOG(ResourceLoadStatistics, "WebResourceLoadStatisticsStore::setStandaloneApplicationDomain() called with non-empty domain.");
 
-    postTask([domain = domain.isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = RegistrableDomain { domain }, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setStandaloneApplicationDomain(WTF::move(domain));
         postTaskReply([completionHandler = WTF::move(completionHandler)]() mutable {
@@ -902,7 +933,7 @@ void WebResourceLoadStatisticsStore::logFrameNavigation(RegistrableDomain&& targ
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([targetDomain = WTF::move(targetDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), sourceDomain = WTF::move(sourceDomain).isolatedCopy(), isRedirect, isMainFrame, delayAfterMainFrameDocumentLoad, wasPotentiallyInitiatedByUser](auto& store) {
+    postTask([targetDomain = WTF::move(targetDomain), topFrameDomain = WTF::move(topFrameDomain), sourceDomain = WTF::move(sourceDomain), isRedirect, isMainFrame, delayAfterMainFrameDocumentLoad, wasPotentiallyInitiatedByUser](auto& store) {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->logFrameNavigation(targetDomain, topFrameDomain, sourceDomain, isRedirect, isMainFrame, delayAfterMainFrameDocumentLoad, wasPotentiallyInitiatedByUser);
     });
@@ -916,7 +947,7 @@ void WebResourceLoadStatisticsStore::logUserInteraction(RegistrableDomain&& doma
     if (isEphemeral())
         return logUserInteractionEphemeral(WTF::move(domain), WTF::move(completionHandler));
 
-    postTask([domain = WTF::move(domain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         auto innerCompletionHandler = [completionHandler = WTF::move(completionHandler)]() mutable {
             postTaskReply(WTF::move(completionHandler));
         };
@@ -941,7 +972,7 @@ void WebResourceLoadStatisticsStore::logCrossSiteLoadWithLinkDecoration(Registra
     ASSERT(RunLoop::isMain());
     ASSERT(fromDomain != toDomain);
     
-    postTask([fromDomain = WTF::move(fromDomain).isolatedCopy(), toDomain = WTF::move(toDomain).isolatedCopy(), didFilterKnownLinkDecoration, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([fromDomain = WTF::move(fromDomain), toDomain = WTF::move(toDomain), didFilterKnownLinkDecoration, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->logCrossSiteLoadWithLinkDecoration(fromDomain, toDomain, didFilterKnownLinkDecoration);
         postTaskReply(WTF::move(completionHandler));
@@ -955,7 +986,7 @@ void WebResourceLoadStatisticsStore::clearUserInteraction(RegistrableDomain&& do
     if (isEphemeral())
         return clearUserInteractionEphemeral(domain, WTF::move(completionHandler));
 
-    postTask([domain = WTF::move(domain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         auto innerCompletionHandler = [completionHandler = WTF::move(completionHandler)]() mutable {
             postTaskReply(WTF::move(completionHandler));
         };
@@ -992,7 +1023,7 @@ void WebResourceLoadStatisticsStore::hasHadUserInteraction(RegistrableDomain&& d
     if (isEphemeral())
         return hasHadUserInteractionEphemeral(domain, WTF::move(completionHandler));
 
-    postTask([domain = WTF::move(domain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         bool hadUserInteraction = store.m_statisticsStore ? RefPtr { store.m_statisticsStore }->hasHadUserInteraction(domain, OperatingDatesWindow::Long) : false;
         postTaskReply([hadUserInteraction, completionHandler = WTF::move(completionHandler)]() mutable {
             completionHandler(hadUserInteraction);
@@ -1011,7 +1042,7 @@ void WebResourceLoadStatisticsStore::setLastSeen(RegistrableDomain&& domain, Sec
 {
     ASSERT(RunLoop::isMain());
     
-    postTask([domain = WTF::move(domain).isolatedCopy(), seconds, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), seconds, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setLastSeen(domain, seconds);
         postTaskReply(WTF::move(completionHandler));
@@ -1022,7 +1053,7 @@ void WebResourceLoadStatisticsStore::mergeStatisticForTesting(RegistrableDomain&
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([domain = WTF::move(domain).isolatedCopy(), topFrameDomain1 = WTF::move(topFrameDomain1).isolatedCopy(), topFrameDomain2 = WTF::move(topFrameDomain2).isolatedCopy(), lastSeen, hadUserInteraction, mostRecentUserInteraction, isGrandfathered, isPrevalent, isVeryPrevalent, dataRecordsRemoved, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), topFrameDomain1 = WTF::move(topFrameDomain1), topFrameDomain2 = WTF::move(topFrameDomain2), lastSeen, hadUserInteraction, mostRecentUserInteraction, isGrandfathered, isPrevalent, isVeryPrevalent, dataRecordsRemoved, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore) {
             ResourceLoadStatistics statistic(domain);
             statistic.lastSeen = WallTime::fromRawSeconds(lastSeen.seconds());
@@ -1053,7 +1084,7 @@ void WebResourceLoadStatisticsStore::isRelationshipOnlyInDatabaseOnce(Registrabl
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([subDomain = WTF::move(subDomain).isolatedCopy(), topDomain = WTF::move(topDomain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([subDomain = WTF::move(subDomain), topDomain = WTF::move(topDomain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         RefPtr statisticsStore = store.m_statisticsStore;
         if (!statisticsStore) {
             completionHandler(false);
@@ -1072,7 +1103,7 @@ void WebResourceLoadStatisticsStore::setPrevalentResource(RegistrableDomain&& do
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([domain = WTF::move(domain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setPrevalentResource(domain);
         postTaskReply(WTF::move(completionHandler));
@@ -1083,7 +1114,7 @@ void WebResourceLoadStatisticsStore::setVeryPrevalentResource(RegistrableDomain&
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([domain = WTF::move(domain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setVeryPrevalentResource(domain);
         postTaskReply(WTF::move(completionHandler));
@@ -1094,7 +1125,7 @@ void WebResourceLoadStatisticsStore::setMostRecentWebPushInteractionTime(Registr
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([completionHandler = WTF::move(completionHandler), domain = WTF::move(domain).isolatedCopy()](auto& store) mutable {
+    postTask([completionHandler = WTF::move(completionHandler), domain = WTF::move(domain)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setMostRecentWebPushInteractionTime(domain);
         postTaskReply(WTF::move(completionHandler));
@@ -1107,7 +1138,7 @@ void WebResourceLoadStatisticsStore::dumpResourceLoadStatistics(CompletionHandle
 
     postTask([completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         auto innerCompletionHandler = [completionHandler = WTF::move(completionHandler)](const String& result) mutable {
-            postTaskReply([result = result.isolatedCopy(), completionHandler = WTF::move(completionHandler)]() mutable {
+            postTaskReply([result = String { result }, completionHandler = WTF::move(completionHandler)] mutable {
                 completionHandler(WTF::move(result));
             });
         };
@@ -1127,7 +1158,7 @@ void WebResourceLoadStatisticsStore::isPrevalentResource(RegistrableDomain&& dom
         return;
     }
 
-    postTask([domain = WTF::move(domain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         bool isPrevalentResource = store.m_statisticsStore && RefPtr { store.m_statisticsStore }->isPrevalentResource(domain);
         postTaskReply([isPrevalentResource, completionHandler = WTF::move(completionHandler)]() mutable {
             completionHandler(isPrevalentResource);
@@ -1139,7 +1170,7 @@ void WebResourceLoadStatisticsStore::isVeryPrevalentResource(RegistrableDomain&&
 {
     ASSERT(RunLoop::isMain());
     
-    postTask([domain = WTF::move(domain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         bool isVeryPrevalentResource = store.m_statisticsStore && RefPtr { store.m_statisticsStore }->isVeryPrevalentResource(domain);
         postTaskReply([isVeryPrevalentResource, completionHandler = WTF::move(completionHandler)]() mutable {
             completionHandler(isVeryPrevalentResource);
@@ -1151,7 +1182,7 @@ void WebResourceLoadStatisticsStore::isRegisteredAsSubresourceUnder(RegistrableD
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([subresourceDomain = WTF::move(subresourceDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([subresourceDomain = WTF::move(subresourceDomain), topFrameDomain = WTF::move(topFrameDomain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         bool isRegisteredAsSubresourceUnder = store.m_statisticsStore && RefPtr { store.m_statisticsStore }->isRegisteredAsSubresourceUnder(subresourceDomain, topFrameDomain);
         postTaskReply([isRegisteredAsSubresourceUnder, completionHandler = WTF::move(completionHandler)]() mutable {
             completionHandler(isRegisteredAsSubresourceUnder);
@@ -1163,7 +1194,7 @@ void WebResourceLoadStatisticsStore::isRegisteredAsSubFrameUnder(RegistrableDoma
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([subFrameDomain = WTF::move(subFrameDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([subFrameDomain = WTF::move(subFrameDomain), topFrameDomain = WTF::move(topFrameDomain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         bool isRegisteredAsSubFrameUnder = store.m_statisticsStore && RefPtr { store.m_statisticsStore }->isRegisteredAsSubFrameUnder(subFrameDomain, topFrameDomain);
         postTaskReply([isRegisteredAsSubFrameUnder, completionHandler = WTF::move(completionHandler)]() mutable {
             completionHandler(isRegisteredAsSubFrameUnder);
@@ -1175,7 +1206,7 @@ void WebResourceLoadStatisticsStore::isRegisteredAsRedirectingTo(RegistrableDoma
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([domainRedirectedFrom = WTF::move(domainRedirectedFrom).isolatedCopy(), domainRedirectedTo = WTF::move(domainRedirectedTo).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domainRedirectedFrom = WTF::move(domainRedirectedFrom), domainRedirectedTo = WTF::move(domainRedirectedTo), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         bool isRegisteredAsRedirectingTo = store.m_statisticsStore && RefPtr { store.m_statisticsStore }->isRegisteredAsRedirectingTo(domainRedirectedFrom, domainRedirectedTo);
         postTaskReply([isRegisteredAsRedirectingTo, completionHandler = WTF::move(completionHandler)]() mutable {
             completionHandler(isRegisteredAsRedirectingTo);
@@ -1187,7 +1218,7 @@ void WebResourceLoadStatisticsStore::clearPrevalentResource(RegistrableDomain&& 
 {
     ASSERT(RunLoop::isMain());
     
-    postTask([domain = WTF::move(domain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->clearPrevalentResource(domain);
         postTaskReply(WTF::move(completionHandler));
@@ -1198,7 +1229,7 @@ void WebResourceLoadStatisticsStore::setGrandfathered(RegistrableDomain&& domain
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([domain = WTF::move(domain).isolatedCopy(), value, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), value, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setGrandfathered(domain, value);
         postTaskReply(WTF::move(completionHandler));
@@ -1209,7 +1240,7 @@ void WebResourceLoadStatisticsStore::isGrandfathered(RegistrableDomain&& domain,
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([completionHandler = WTF::move(completionHandler), domain = WTF::move(domain).isolatedCopy()](auto& store) mutable {
+    postTask([completionHandler = WTF::move(completionHandler), domain = WTF::move(domain)](auto& store) mutable {
         bool isGrandFathered = store.m_statisticsStore && RefPtr { store.m_statisticsStore }->isGrandfathered(domain);
         postTaskReply([isGrandFathered, completionHandler = WTF::move(completionHandler)]() mutable {
             completionHandler(isGrandFathered);
@@ -1221,7 +1252,7 @@ void WebResourceLoadStatisticsStore::setSubframeUnderTopFrameDomain(RegistrableD
 {
     ASSERT(RunLoop::isMain());
     
-    postTask([completionHandler = WTF::move(completionHandler), subFrameDomain = WTF::move(subFrameDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy()](auto& store) mutable {
+    postTask([completionHandler = WTF::move(completionHandler), subFrameDomain = WTF::move(subFrameDomain), topFrameDomain = WTF::move(topFrameDomain)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setSubframeUnderTopFrameDomain(subFrameDomain, topFrameDomain);
         postTaskReply(WTF::move(completionHandler));
@@ -1232,7 +1263,7 @@ void WebResourceLoadStatisticsStore::setSubresourceUnderTopFrameDomain(Registrab
 {
     ASSERT(RunLoop::isMain());
     
-    postTask([completionHandler = WTF::move(completionHandler), subresourceDomain = WTF::move(subresourceDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy()](auto& store) mutable {
+    postTask([completionHandler = WTF::move(completionHandler), subresourceDomain = WTF::move(subresourceDomain), topFrameDomain = WTF::move(topFrameDomain)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setSubresourceUnderTopFrameDomain(subresourceDomain, topFrameDomain);
         postTaskReply(WTF::move(completionHandler));
@@ -1243,7 +1274,7 @@ void WebResourceLoadStatisticsStore::setSubresourceUniqueRedirectTo(RegistrableD
 {
     ASSERT(RunLoop::isMain());
     
-    postTask([completionHandler = WTF::move(completionHandler), subresourceDomain = WTF::move(subresourceDomain).isolatedCopy(), domainRedirectedTo = WTF::move(domainRedirectedTo).isolatedCopy()](auto& store) mutable {
+    postTask([completionHandler = WTF::move(completionHandler), subresourceDomain = WTF::move(subresourceDomain), domainRedirectedTo = WTF::move(domainRedirectedTo)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setSubresourceUniqueRedirectTo(subresourceDomain, domainRedirectedTo);
         postTaskReply(WTF::move(completionHandler));
@@ -1254,7 +1285,7 @@ void WebResourceLoadStatisticsStore::setSubresourceUniqueRedirectFrom(Registrabl
 {
     ASSERT(RunLoop::isMain());
     
-    postTask([completionHandler = WTF::move(completionHandler), subresourceDomain = WTF::move(subresourceDomain).isolatedCopy(), domainRedirectedFrom = WTF::move(domainRedirectedFrom).isolatedCopy()](auto& store) mutable {
+    postTask([completionHandler = WTF::move(completionHandler), subresourceDomain = WTF::move(subresourceDomain), domainRedirectedFrom = WTF::move(domainRedirectedFrom)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setSubresourceUniqueRedirectFrom(subresourceDomain, domainRedirectedFrom);
         postTaskReply(WTF::move(completionHandler));
@@ -1265,7 +1296,7 @@ void WebResourceLoadStatisticsStore::setTopFrameUniqueRedirectTo(RegistrableDoma
 {
     ASSERT(RunLoop::isMain());
     
-    postTask([completionHandler = WTF::move(completionHandler), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), domainRedirectedTo = WTF::move(domainRedirectedTo).isolatedCopy()](auto& store) mutable {
+    postTask([completionHandler = WTF::move(completionHandler), topFrameDomain = WTF::move(topFrameDomain), domainRedirectedTo = WTF::move(domainRedirectedTo)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setTopFrameUniqueRedirectTo(topFrameDomain, domainRedirectedTo);
         postTaskReply(WTF::move(completionHandler));
@@ -1276,7 +1307,7 @@ void WebResourceLoadStatisticsStore::setTopFrameUniqueRedirectFrom(RegistrableDo
 {
     ASSERT(RunLoop::isMain());
     
-    postTask([completionHandler = WTF::move(completionHandler), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), domainRedirectedFrom = WTF::move(domainRedirectedFrom).isolatedCopy()](auto& store) mutable {
+    postTask([completionHandler = WTF::move(completionHandler), topFrameDomain = WTF::move(topFrameDomain), domainRedirectedFrom = WTF::move(domainRedirectedFrom)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->setTopFrameUniqueRedirectFrom(topFrameDomain, domainRedirectedFrom);
         postTaskReply(WTF::move(completionHandler));
@@ -1418,18 +1449,6 @@ void WebResourceLoadStatisticsStore::setCacheMaxAgeCap(Seconds seconds, Completi
     completionHandler();
 }
 
-bool WebResourceLoadStatisticsStore::needsUserInteractionQuirk(const RegistrableDomain& domain) const
-{
-    static NeverDestroyed<HashSet<RegistrableDomain>> quirks = [] {
-        HashSet<RegistrableDomain> set;
-        set.add(RegistrableDomain::uncheckedCreateFromRegistrableDomainString("kinja.com"_s));
-        set.add(RegistrableDomain::uncheckedCreateFromRegistrableDomainString("youtube.com"_s));
-        return set;
-    }();
-
-    return quirks.get().contains(domain);
-}
-
 void WebResourceLoadStatisticsStore::callUpdatePrevalentDomainsToBlockCookiesForHandler(const RegistrableDomainsToBlockCookiesFor& domainsToBlock, CompletionHandler<void()>&& completionHandler)
 {
     RELEASE_ASSERT(RunLoop::isMain());
@@ -1442,8 +1461,9 @@ void WebResourceLoadStatisticsStore::callUpdatePrevalentDomainsToBlockCookiesFor
         }
 
         HashSet<RegistrableDomain> domainsWithUserInteractionQuirk;
+        const auto& quirkDomains = WebCore::Quirks::domainsWhoseUserInteractionEnablesAQuirk();
         for (auto& domain : borrow(domainsToBlock.domainsWithUserInteractionAsFirstParty)) {
-            if (needsUserInteractionQuirk(domain))
+            if (quirkDomains.contains(domain))
                 domainsWithUserInteractionQuirk.add(domain);
         }
 
@@ -1453,7 +1473,7 @@ void WebResourceLoadStatisticsStore::callUpdatePrevalentDomainsToBlockCookiesFor
         }
 
         HashMap<TopFrameDomain, Vector<SubResourceDomain>> domainsWithStorageAccessQuirk;
-        for (auto& [firstPartyDomain, requestingDomains] : domainsToBlock.domainsWithStorageAccess) {
+        for (auto& [firstPartyDomain, requestingDomains] : borrow(domainsToBlock.domainsWithStorageAccess)) {
             for (auto& requestingDomain : borrow(requestingDomains)) {
                 if (WebCore::loginDomainMatchesRequestingDomain(firstPartyDomain, requestingDomain))
                     domainsWithStorageAccessQuirk.add(firstPartyDomain, Vector<SubResourceDomain> { }).iterator->value.append(requestingDomain);
@@ -1551,8 +1571,8 @@ void WebResourceLoadStatisticsStore::removeDataForDomain(RegistrableDomain domai
 {
     RELEASE_ASSERT(RunLoop::isMain());
 
-    for (auto it = m_domainsGrantedStorageAccessPermissionInPage.begin(); it != m_domainsGrantedStorageAccessPermissionInPage.end(); ++it) {
-        it->value.removeIf([&domain](const auto& pair) {
+    for (auto& domainsGranted : borrow(m_domainsGrantedStorageAccessPermissionInPage).values()) {
+        domainsGranted.removeIf([&domain](const auto& pair) {
             return pair.first == domain;
         });
     }
@@ -1680,7 +1700,7 @@ void WebResourceLoadStatisticsStore::insertExpiredStatisticForTesting(Registrabl
 {
     ASSERT(RunLoop::isMain());
 
-    postTask([domain = WTF::move(domain).isolatedCopy(), numberOfOperatingDaysPassed, hadUserInteraction, isScheduledForAllButCookieDataRemoval, isPrevalent, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([domain = WTF::move(domain), numberOfOperatingDaysPassed, hadUserInteraction, isScheduledForAllButCookieDataRemoval, isPrevalent, completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         if (RefPtr statisticsStore = store.m_statisticsStore)
             statisticsStore->insertExpiredStatisticForTesting(WTF::move(domain), numberOfOperatingDaysPassed, hadUserInteraction, isScheduledForAllButCookieDataRemoval, isPrevalent);
         postTaskReply(WTF::move(completionHandler));
@@ -1715,8 +1735,9 @@ void WebResourceLoadStatisticsStore::clearFrameLoadRecordsForStorageAccess(WebPa
 StorageAccessWasGranted WebResourceLoadStatisticsStore::storageAccessWasGrantedValueForFrame(WebCore::FrameIdentifier frameID, const WebCore::RegistrableDomain& domain)
 {
     StorageAccessRequestRecordKey key { frameID, domain };
-    auto iter = m_storageAccessRequestRecords.find(key);
-    if (iter == m_storageAccessRequestRecords.end())
+    Borrow storageAccessRequestRecords { m_storageAccessRequestRecords };
+    auto iter = storageAccessRequestRecords->find(key);
+    if (iter == storageAccessRequestRecords->end())
         return StorageAccessWasGranted::Yes;
 
     auto& value = iter->value;
@@ -1738,7 +1759,7 @@ void WebResourceLoadStatisticsStore::setStorageAccessPermissionForTesting(bool g
     if (isEphemeral())
         return completionHandler();
 
-    postTask([granted, subFrameDomain = WTF::move(subFrameDomain).isolatedCopy(), topFrameDomain = WTF::move(topFrameDomain).isolatedCopy(), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
+    postTask([granted, subFrameDomain = WTF::move(subFrameDomain), topFrameDomain = WTF::move(topFrameDomain), completionHandler = WTF::move(completionHandler)](auto& store) mutable {
         RefPtr statisticsStore = store.m_statisticsStore;
         if (!statisticsStore)
             return postTaskReply(WTF::move(completionHandler));
@@ -1764,7 +1785,8 @@ void WebResourceLoadStatisticsStore::wasGrantedStorageAccessPermissionInPage(Web
     }).iterator->value.add({ topFrameDomain, subFrameDomain });
 
     if (result.isNewEntry) {
-        if (auto it = m_storageAccessPermissionChangeObservers.find({ topFrameDomain, subFrameDomain }); it != m_storageAccessPermissionChangeObservers.end()) {
+        Borrow observers { m_storageAccessPermissionChangeObservers };
+        if (auto it = observers->find({ topFrameDomain, subFrameDomain }); it != observers->end()) {
             for (Ref observer : it->value)
                 observer->storageAccessPermissionChanged(topFrameDomain, subFrameDomain);
         }

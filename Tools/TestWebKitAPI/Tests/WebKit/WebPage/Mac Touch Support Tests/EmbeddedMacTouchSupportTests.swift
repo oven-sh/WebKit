@@ -21,7 +21,7 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-#if HAVE_APPKIT_GESTURES_SUPPORT
+#if HAVE_APPKIT_GESTURES_SUPPORT && canImport(Recap)
 
 import Foundation
 import struct Foundation.URL
@@ -33,7 +33,6 @@ private import struct TestWebKitAPILibrary.DOMRect
 import Testing
 @_spi(WebKitAdditions_Testing) private import TestWebKitAPILibrary
 private import Recap
-private import AppKit_Private.NSMenu_Private
 
 extension MacTouchSupportTests {
     @MainActor
@@ -87,6 +86,15 @@ extension MacTouchSupportTests {
 }
 
 extension MacTouchSupportTests.Embedded {
+    @Test
+    func movingFingersDuringPinchOverWebViewInsideEnclosingScrollViewDoesNotScrollIt() async throws {
+        let initialContentOffset = contentOffset.value
+        try await pinchAndMoveFingersOverNonScrollablePage()
+
+        // The pinch zooms the web view, so moving the fingers moves the zoom with them rather than scrolling the enclosing view.
+        #expect(contentOffset.value == initialContentOffset)
+    }
+
     @Test
     func scrollOverNonScrollableWebViewPropagatesToEnclosingScrollView() async throws {
         let html = """
@@ -318,4 +326,87 @@ extension MacTouchSupportTests.Embedded {
     }
 }
 
-#endif // HAVE_APPKIT_GESTURES_SUPPORT
+// Spreads two fingers apart over the middle of the window, then moves them up together, over a page that can't scroll.
+extension MacTouchSupportTestSuite {
+    fileprivate func pinchAndMoveFingersOverNonScrollablePage() async throws {
+        let html = """
+            <body style='margin:0; background: repeating-linear-gradient(to bottom, blue 0 50px, white 50px 100px);'>
+                <p>not scrollable</p>
+            </body>
+            """
+        try await page.load(html: html).wait()
+        await page.waitForNextPresentationUpdate()
+
+        let windowSize = window.contentLayoutRect.size
+        let cgScreenOrigin = screenBounds(ofPointInWindowCoordinates: .init(x: 0, y: windowSize.height))
+        let center = CGRect(origin: cgScreenOrigin, size: windowSize).center
+
+        await recap.play { composer in
+            composer.pinchOpen(
+                withStart: CGPoint(x: center.x - 50, y: center.y),
+                end: CGPoint(x: center.x + 50, y: center.y),
+                spreadBy: 60,
+                duration: .seconds(0.5),
+                followedByTranslationOf: CGSize(width: 0, height: -80)
+            )
+            composer.liftUpAtAllActivePoints()
+        }
+        try await Task.sleep(for: .seconds(1))
+    }
+}
+
+extension MacTouchSupportTests {
+    @MainActor
+    @Suite(.serialized, .timeLimit(.minutes(1)))
+    final class EmbeddedWithoutMagnification: MacTouchSupportTestSuite {
+        @MainActor
+        private final class ContentOffsetStorage {
+            var value = CGPoint.zero
+        }
+
+        static let text = "Here's to the crazy ones."
+
+        let recap = Recap.shared
+
+        let page = WebPage()
+
+        let windowHost: TestWindowHost
+
+        private let windowSize = NSSize(width: 800, height: 600)
+        private let contentHeight: CGFloat = 2000
+
+        private var contentOffset = ContentOffsetStorage()
+
+        init() async throws {
+            self.windowHost = TestWindowHost(size: windowSize) { [windowSize, contentHeight, contentOffset, page] in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        WebView(page)
+                            .frame(width: windowSize.width, height: windowSize.height)
+                            .webViewMagnificationGestures(.disabled)
+                        Color.clear
+                            .frame(height: contentHeight - windowSize.height)
+                    }
+                }
+                .onScrollGeometryChange(for: CGPoint.self) { geometry in
+                    geometry.contentOffset
+                } action: { _, newContentOffset in
+                    contentOffset.value = newContentOffset
+                }
+            }
+
+            await NSApp.waitForActivation()
+        }
+
+        @Test
+        func movingFingersDuringPinchOverWebViewThatDoesNotZoomScrollsEnclosingScrollView() async throws {
+            let initialContentOffset = contentOffset.value
+            try await pinchAndMoveFingersOverNonScrollablePage()
+
+            // The pinch doesn't zoom this web view, so the enclosing scroll view takes the fingers' movement as it always has.
+            #expect(contentOffset.value != initialContentOffset)
+        }
+    }
+}
+
+#endif // HAVE_APPKIT_GESTURES_SUPPORT && canImport(Recap)

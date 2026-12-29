@@ -2513,6 +2513,12 @@ class CppStyleTest(CppStyleTestBase):
         self.assert_lint('    str [strLength] = \'\\0\';', 'Extra space before [.  [whitespace/brackets] [5]')
         self.assert_lint('define FOO [[noreturn]];', '')
         self.assert_lint('define FOO [[return]];', 'Extra space before [.  [whitespace/brackets] [5]')
+        self.assert_lint('#define WTF_VIEW_TYPE [[gsl::Pointer]]', '')
+        self.assert_lint('#define LIFETIME_BOUND [[clang::lifetimebound]]', '')
+        self.assert_lint('#define LIFETIME_BOUND [[lifetimebound]]', '')
+        self.assert_lint('#define LEGACY_NODELETE [[clang::annotate_type("webkit.nodelete")]]', '')
+        self.assert_lint('int value [[maybe_unused]] = 0;', '')
+        self.assert_lint('define FOO [[nodiscard("reason")]];', '')
 
     def test_cpp_lambda_functions(self):
         self.assert_lint('        [&](Type argument) {', '')
@@ -7243,35 +7249,65 @@ class WebKitStyleTest(CppStyleTestBase):
     def test_log_string_conversions(self):
         self.assert_lint(
             'RELEASE_LOG(Network, "Loading %s", makeUTF8CString(url.string()).legacyCStringPointer());',
-            "Pass the typed string instead of calling legacyCStringPointer(). 'RELEASE_LOG()' converts typed strings itself."
+            "Pass the string instead of calling legacyCStringPointer(). 'RELEASE_LOG()' converts strings itself."
             "  [runtime/log_string_conversion] [4]",
             'foo.cpp')
 
         self.assert_lint(
             'WEBPAGEPROXY_RELEASE_LOG(Loading, "Loading %s", makeUTF8CString(url.string()).legacyCStringPointer());',
-            "Pass the typed string instead of calling legacyCStringPointer(). 'WEBPAGEPROXY_RELEASE_LOG()' converts typed strings itself."
+            "Pass the string instead of calling legacyCStringPointer(). 'WEBPAGEPROXY_RELEASE_LOG()' converts strings itself."
             "  [runtime/log_string_conversion] [4]",
             'foo.cpp')
 
         self.assert_lint(
-            'LOG(Network, "Loading %s", makeLossyASCIICString(url.string()).data());',
-            "Pass 'makeUTF8CString(string)' instead of 'makeLossyASCIICString(string).data()' to 'LOG()'. It converts typed strings itself, and ASCII conversion loses non-ASCII characters."
+            'LOG(Network, "Loading %s", makeASCIICString(url.string()).data());',
+            "Pass the string instead of 'makeASCIICString(string).data()' to 'LOG()'. It converts strings itself."
             "  [runtime/log_string_conversion] [4]",
             'foo.cpp')
 
         self.assert_lint(
-            'SAFE_PRINTF("Loading %s", url.string().latin1().data());',
-            "Pass 'makeUTF8CString(string)' instead of 'string.latin1().data()' to 'SAFE_PRINTF()'. It converts typed strings itself, and a Latin-1 pointer loses non-ASCII characters."
+            'SAFE_PRINTF("Loading %s", makeLatin1CString(url.string()).data());',
+            "Pass the string instead of 'makeLatin1CString(string).data()' to 'SAFE_PRINTF()'. It converts strings to UTF-8 itself, and a Latin-1 pointer loses non-ASCII characters."
             "  [runtime/log_string_conversion] [4]",
             'foo.cpp')
 
         self.assert_lint(
             'RELEASE_LOG(Network, "Loading %s", makeUTF8CString(url.string()));',
+            "Pass the string instead of 'makeUTF8CString(string)' to 'RELEASE_LOG()'. It converts strings itself."
+            "  [runtime/log_string_conversion] [4]",
+            'foo.cpp')
+
+        self.assert_lint(
+            'RELEASE_LOG(Network, "Loading %s", url);',
             '',
             'foo.cpp')
 
         self.assert_lint(
-            'RELEASE_LOG(Network, "Loading %s", makeLossyASCIICString(url.string()));',
+            'LOG(Network, "Loading %s", makeUTF8CString(url.string(), ConversionMode::Strict));',
+            '',
+            'foo.cpp')
+
+        # The macros convert strings, not spans, so a span still needs makeUTF8CString().
+        self.assert_lint(
+            'LOG(Network, "Loading %s", makeUTF8CString(characterSpan));',
+            '',
+            'foo.cpp')
+
+        # Pointer arithmetic or another use of the result is not something the macro can do.
+        self.assert_lint(
+            'SAFE_DATALOGF("%s", makeUTF8CString(string) + startOffset);',
+            '',
+            'foo.cpp')
+
+        # Logging macros that take a message name instead of a format, such as HTMLMEDIAELEMENT_RELEASE_LOG(), declare
+        # the type of each parameter, here UTF8CStringView, so they still need the conversion.
+        self.assert_lint(
+            'HTMLMEDIAELEMENT_RELEASE_LOG(CanPlayType, makeUTF8CString(mimeType), canPlay);',
+            '',
+            'foo.cpp')
+
+        self.assert_lint(
+            'RELEASE_LOG(Network, "Loading %s", makeASCIICString(url.string()));',
             '',
             'foo.cpp')
 
@@ -7410,7 +7446,7 @@ class WebKitStyleTest(CppStyleTestBase):
             'foo.mm')
 
         self.assert_lint(
-            'SAFE_WTFLOG(&channel, "%s", makeUTF8CString(message));',
+            'SAFE_WTFLOG(&channel, "%s", message);',
             '',
             'foo.cpp')
 
@@ -7453,7 +7489,7 @@ class WebKitStyleTest(CppStyleTestBase):
 
         self.assert_lint(
             'SAFE_OS_LOG(log, "%{public}s", message.legacyCStringPointer());',
-            "Pass the typed string instead of calling legacyCStringPointer(). 'SAFE_OS_LOG()' converts typed strings itself."
+            "Pass the string instead of calling legacyCStringPointer(). 'SAFE_OS_LOG()' converts strings itself."
             "  [runtime/log_string_conversion] [4]",
             'foo.mm')
 
@@ -7787,16 +7823,6 @@ class WebKitStyleTest(CppStyleTestBase):
 
     def test_safer_cpp(self):
         self.assert_lint(
-            'template<> struct IsDeprecatedWeakRefSmartPointerException<WebCore::TimerAlignment> : std::true_type { };',
-            'Do not add IsDeprecatedWeakRefSmartPointerException.  [safercpp/weak_ref_exception] [4]',
-            'foo.cpp')
-
-        self.assert_lint(
-            'IsDeprecatedWeakRefSmartPointerException should be removed',
-            '',
-            'foo.cpp')
-
-        self.assert_lint(
             'template<> struct IsDeprecatedTimerSmartPointerException<WebCore::TimerAlignment> : std::true_type { };',
             'Do not add IsDeprecatedTimerSmartPointerException.  [safercpp/timer_exception] [4]',
             'foo.cpp')
@@ -7887,7 +7913,7 @@ class WebKitStyleTest(CppStyleTestBase):
             'foo.cpp')
 
         self.assert_lint(
-            'SAFE_DATALOGF("%s", makeUTF8CString(s));',
+            'SAFE_DATALOGF("%s", s);',
             '',
             'foo.cpp')
 
@@ -8109,6 +8135,59 @@ class WebKitStyleTest(CppStyleTestBase):
         self.assert_lint('if (RefPtr document = viewportDocumentForFrame(protectedMainFrame()))', '', 'foo.cpp')
         self.assert_lint('if (RefPtr foo = someFunction(checkedBar()))', '', 'foo.cpp')
 
+    def test_raw_js_cell_member(self):
+        error_message = ('Do not store a JSValue or a raw pointer to a JS cell in a C++ object, the garbage collector does not see it. '
+                         'Use JSC::Weak or JSValueInWrappedObject instead.  [safercpp/raw_js_cell_member] [4]')
+
+        self.assert_lint('    JSReadableStreamDefaultController* m_jsController;', error_message, 'Source/WebCore/foo.h')
+        self.assert_lint('    JSC::JSObject* m_wrapper;', error_message, 'Source/WebCore/foo.h')
+        self.assert_lint('    mutable JSC::JSGlobalObject* m_globalObject = nullptr;', error_message, 'Source/WebKit/foo.cpp')
+        self.assert_lint('    const JSC::JSCell* m_cell;', error_message, 'Source/WebKitLegacy/foo.mm')
+        self.assert_lint('    JSC::JSValue m_value;', error_message, 'Source/WebCore/foo.h')
+        self.assert_lint('    JSValue m_value = { };', error_message, 'Source/WebCore/foo.cpp')
+        self.assert_lint('    JSC::EncodedJSValue m_encodedValue;', error_message, 'Source/WebKit/foo.h')
+
+        # Smart pointers and non-member declarations are fine.
+        self.assert_lint('    JSC::Weak<JSC::JSObject> m_wrapper;', '', 'Source/WebCore/foo.h')
+        self.assert_lint('    JSC::Strong<JSC::JSObject> m_wrapper;', '', 'Source/WebCore/foo.h')
+        self.assert_lint('    JSValueInWrappedObject m_value;', '', 'Source/WebCore/foo.h')
+        self.assert_lint('    JSC::JSValue value;', '', 'Source/WebCore/foo.cpp')
+        self.assert_lint('    JSC::JSValue value() const;', '', 'Source/WebCore/foo.h')
+        self.assert_lint('    JSC::JSObject* wrapper = nullptr;', '', 'Source/WebCore/foo.cpp')
+        self.assert_lint('    JSC::JSObject* wrapper() const;', '', 'Source/WebCore/foo.h')
+
+        # Classes with a JS prefix that are not JS cells are fine.
+        self.assert_lint('    JSCallbackData* m_data;', '', 'Source/WebCore/foo.h')
+
+        # JavaScriptCore manages its own cells.
+        self.assert_lint('    JSObject* m_object;', '', 'Source/JavaScriptCore/foo.h')
+        self.assert_lint('    JSValue m_value;', '', 'Source/JavaScriptCore/foo.h')
+
+        # NOLINT opts out, e.g. for classes that only live on the stack.
+        self.assert_lint('    JSC::JSObject* m_wrapper { nullptr }; // NOLINT', '', 'Source/WebCore/foo.h')
+        self.assert_lint('    JSC::JSValue m_nonCell { }; // NOLINT', '', 'Source/WebCore/foo.h')
+
+    def test_naked_ptr(self):
+        error_message = ('NakedPtr neither keeps the object alive nor gets cleared when the object is destroyed. '
+                         'Use WeakPtr or CheckedPtr for data members, and raw pointers for parameters and return values.  [safercpp/naked_ptr] [4]')
+
+        self.assert_lint('    NakedPtr<WebCore::LocalFrame> m_frame;', error_message, 'Source/WebCore/foo.h')
+        self.assert_lint('- (NakedPtr<WebKit::WebPageProxy>)_page;', error_message, 'Source/WebKit/foo.h')
+        self.assert_lint('- (void)setElement:(NakedPtr<const WebCore::Element>)element;', error_message, 'Source/WebKitLegacy/foo.mm')
+        self.assert_lint('void foo(NakedPtr<Node>, NakedPtr<Element>);', error_message, 'Tools/foo.cpp')
+
+        # JavaScriptCore's API reports exceptions through a NakedPtr<JSC::Exception>& out-parameter.
+        self.assert_lint('    NakedPtr<JSC::Exception> returnedException;', '', 'Source/WebCore/foo.cpp')
+        self.assert_lint('    NakedPtr<Exception> exception;', '', 'Source/WebCore/foo.cpp')
+
+        # JavaScriptCore and NakedPtr's own definition are fine.
+        self.assert_lint('    NakedPtr<JSObject> m_object;', '', 'Source/JavaScriptCore/foo.h')
+        self.assert_lint('    NakedPtr<T>& operator=(const NakedPtr&);', '', 'Source/WTF/wtf/NakedPtr.h')
+        self.assert_lint('    NakedPtr<Node> m_node;', error_message, 'Source/WTF/wtf/foo.h')
+
+        # Comments and strings are ignored.
+        self.assert_lint('    // NakedPtr<Node> is not safe.', '', 'Source/WebCore/foo.cpp')
+
     def test_ctype_fucntion(self):
         self.assert_lint(
             'int i = isascii(8);',
@@ -8319,6 +8398,8 @@ class WebKitStyleTest(CppStyleTestBase):
         # Ignore compiler attributes.
         self.assert_lint('static StringView substringIgnoringQueryAndFragments(const URL& url LIFETIME_BOUND)', '')
         self.assert_lint('VectorType& m_vector WTF_GUARDED_BY_LOCK(m_lock);', '')
+        self.assert_lint('PostResumeCallback JSC_CONFIG_METHOD(wasmDebuggerOnResume);', '', 'Source/JavaScriptCore/runtime/JSCConfig.h')
+        self.assert_lint('ProfilerHandler SOURCE_PROFILER_CONFIG_METHOD(handler);', '', 'Source/JavaScriptCore/tools/SourceProfilerTypes.h')
         self.assert_lint('void* m_currentRingBuffer WTF_GUARDED_BY_CAPABILITY(queueSingleton()) { nullptr }', '')
 
         # Bitfields.

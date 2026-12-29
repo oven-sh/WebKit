@@ -32,15 +32,17 @@
 #include <WebCore/DashArray.h>
 #include <WebCore/FloatRect.h>
 #include <WebCore/FloatSegment.h>
-#include <WebCore/FontCascade.h>
+#include <WebCore/GlyphBufferMembers.h>
 #include <WebCore/GraphicsContextState.h>
 #include <WebCore/ImageBufferFormat.h>
 #include <WebCore/ImageTypes.h>
 #include <WebCore/IntRect.h>
+#include <WebCore/Path.h>
 #include <WebCore/Pattern.h>
 #include <WebCore/PlatformGraphicsContext.h>
 #include <WebCore/RasterDrawingOptions.h>
 #include <WebCore/RenderingMode.h>
+#include <WebCore/TextFlags.h>
 #include <wtf/Function.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
@@ -51,14 +53,15 @@ class AffineTransform;
 class Filter;
 class FilterResults;
 class FloatRoundedRect;
+class Font;
+class FontBase;
 class FreeformGradient;
+class GlyphBuffer;
 class Gradient;
 class ImageBuffer;
 class MeshGradient;
-class Path;
 class SourceImage;
 class SystemImage;
-class TextRun;
 class VideoFrame;
 
 enum class RequiresClipToRect : bool { No, Yes };
@@ -98,7 +101,7 @@ public:
     // Context State
 
     const SourceBrush& fillBrush() const LIFETIME_BOUND { return m_state.fillBrush(); }
-    const Color& fillColor() const { return fillBrush().color(); }
+    const Color& fillColor() const LIFETIME_BOUND { return fillBrush().color(); }
     const Gradient* fillGradient() const { return fillBrush().gradient(); }
     const AffineTransform& fillGradientSpaceTransform() const { return fillBrush().gradientSpaceTransform(); }
     const Pattern* fillPattern() const { return fillBrush().pattern(); }
@@ -111,7 +114,7 @@ public:
     void setFillRule(WindRule fillRule) { m_state.setFillRule(fillRule); didUpdateState(m_state); }
 
     const SourceBrush& strokeBrush() const LIFETIME_BOUND { return m_state.strokeBrush(); }
-    const Color& strokeColor() const { return strokeBrush().color(); }
+    const Color& strokeColor() const LIFETIME_BOUND { return strokeBrush().color(); }
     const Gradient* strokeGradient() const { return strokeBrush().gradient(); }
     const AffineTransform& strokeGradientSpaceTransform() const { return strokeBrush().gradientSpaceTransform(); }
     const Pattern* strokePattern() const { return strokeBrush().pattern(); }
@@ -310,9 +313,8 @@ public:
 
     // Text
 
-    WEBCORE_EXPORT virtual FloatSize drawText(const FontCascade&, const TextRun&, const FloatPoint&, unsigned from = 0, std::optional<unsigned> to = std::nullopt);
-    WEBCORE_EXPORT virtual void drawEmphasisMarks(const FontCascade&, const TextRun&, const AtomString& mark, const FloatPoint&, unsigned from = 0, std::optional<unsigned> to = std::nullopt);
-    WEBCORE_EXPORT virtual void drawBidiText(const FontCascade&, const TextRun&, const FloatPoint&, FontCascade::CustomFontNotReadyAction = FontCascade::CustomFontNotReadyAction::DoNotPaintIfFontNotReady);
+    virtual bool drawsText() const { return !paintingDisabled(); }
+    virtual void willDrawGlyphsForText(StringView, const GlyphBuffer&, unsigned /* from */, unsigned /* to */, bool /* usesFallbackForFontsNotReady */) { }
 
     WEBCORE_EXPORT virtual void drawGlyphs(const Font&, std::span<const GlyphBufferGlyph>, std::span<const GlyphBufferAdvance>, const FloatPoint&, FontSmoothingMode);
     // Currently needed in the base class because CoreText DrawGlyphsRecorder must use GraphicsContext instead of a DisplayList::Recorder.
@@ -375,10 +377,6 @@ public:
     virtual void addDestinationAtPoint(const String&, const FloatPoint&) { }
 
     virtual bool supportsInternalLinks() const { return false; }
-
-    // Splits the run at its bidi level boundaries and returns the pieces in visual (left to right) order, each in its resolved direction,
-    // which is how drawBidiText paints it.
-    static Vector<TextRun> visuallyOrderedSubruns(const TextRun&);
 
     // Contentful Paint Detection
 

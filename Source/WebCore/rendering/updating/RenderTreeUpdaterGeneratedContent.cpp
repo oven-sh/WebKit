@@ -632,6 +632,12 @@ static RenderPtr<RenderObject> createContentRenderer(const Style::Content::Glyph
 
 void RenderTreeUpdater::GeneratedContent::createContentRenderers(RenderTreeBuilder& builder, RenderElement& pseudoRenderer, const Style::ComputedStyle& style, PseudoElementType pseudoElementType)
 {
+    // If the renderer is the image, there is no content to generate inside it.
+    if (is<RenderImage>(pseudoRenderer)) {
+        ASSERT_NOT_REACHED();
+        return;
+    }
+
     if (auto* contentData = style.content().tryData()) {
         Ref document = pseudoRenderer.document();
         for (auto& contentItem : contentData->visible) {
@@ -741,10 +747,12 @@ void RenderTreeUpdater::GeneratedContent::updateBeforeOrAfterPseudoElement(Eleme
     if (!pseudoElementRenderer)
         return;
 
-    if (styleChanges.contains(Style::Change::Renderer))
-        createContentRenderers(m_updater.m_builder, *pseudoElementRenderer, *updateStyle, pseudoElementType);
-    else
-        updateStyleForContentRenderers(*pseudoElementRenderer, *updateStyle);
+    if (!is<RenderImage>(*pseudoElementRenderer)) {
+        if (styleChanges.contains(Style::Change::Renderer))
+            createContentRenderers(m_updater.m_builder, *pseudoElementRenderer, *updateStyle, pseudoElementType);
+        else
+            updateStyleForContentRenderers(*pseudoElementRenderer, *updateStyle);
+    }
 
     if (m_updater.renderView().hasQuotesNeedingUpdate()) {
         for (CheckedRef textRenderer : descendantsOfType<RenderText>(*pseudoElementRenderer)) {
@@ -779,7 +787,7 @@ void RenderTreeUpdater::GeneratedContent::updateBackdropRenderer(RenderElement& 
     if (CheckedPtr backdropRenderer = renderer.pseudoElementRenderer(PseudoElementType::Backdrop).get())
         backdropRenderer->setStyle(WTF::move(newStyle), minimalStyleDifference);
     else {
-        auto newBackdropRenderer = WebCore::createRenderer<RenderBlockFlow>(RenderObject::Type::BlockFlow, m_updater.m_document.get(), WTF::move(newStyle));
+        auto newBackdropRenderer = WebCore::createRenderer<RenderBlockFlow>(RenderObject::Type::BlockFlow, protect(m_updater.m_document).get(), WTF::move(newStyle));
         newBackdropRenderer->initializeStyle();
         renderer.setPseudoElementRenderer(PseudoElementType::Backdrop, *newBackdropRenderer.get());
         m_updater.m_builder.attach(protect(renderer.view()), WTF::move(newBackdropRenderer));
@@ -822,7 +830,7 @@ void RenderTreeUpdater::GeneratedContent::updateWritingSuggestionsRenderer(Rende
         if (!renderer.element())
             return;
 
-        Ref editor = m_updater.m_document->editor();
+        Ref editor = protect(m_updater.m_document)->editor();
 
         if (WeakPtr writingSuggestionsRenderer = editor->writingSuggestionRenderer())
             // The renderer is destroyed by this call, so it cannot be protected.
@@ -835,7 +843,7 @@ void RenderTreeUpdater::GeneratedContent::updateWritingSuggestionsRenderer(Rende
     if (!renderer.element())
         return;
 
-    Ref editor = m_updater.m_document->editor();
+    Ref editor = protect(m_updater.m_document)->editor();
     RefPtr nodeBeforeWritingSuggestions = editor->nodeBeforeWritingSuggestions();
     if (!nodeBeforeWritingSuggestions)
         return;
@@ -909,12 +917,12 @@ void RenderTreeUpdater::GeneratedContent::updateWritingSuggestionsRenderer(Rende
             return;
         }
     } else {
-        auto newWritingSuggestionsRenderer = WebCore::createRenderer<RenderBoxModelObject>(RenderObject::Type::Inline, m_updater.m_document.get(), WTF::move(newStyle));
+        auto newWritingSuggestionsRenderer = WebCore::createRenderer<RenderBoxModelObject>(RenderObject::Type::Inline, protect(m_updater.m_document).get(), WTF::move(newStyle));
         newWritingSuggestionsRenderer->initializeStyle();
 
         WeakPtr rendererAfterWritingSuggestions = nodeBeforeWritingSuggestionsTextRenderer->nextSibling();
 
-        auto writingSuggestionsText = WebCore::createRenderer<RenderText>(RenderObject::Type::Text, m_updater.m_document.get(), writingSuggestionData->content());
+        auto writingSuggestionsText = WebCore::createRenderer<RenderText>(RenderObject::Type::Text, protect(m_updater.m_document).get(), writingSuggestionData->content());
         m_updater.m_builder.attach(*newWritingSuggestionsRenderer, WTF::move(writingSuggestionsText));
 
         editor->setWritingSuggestionRenderer(*newWritingSuggestionsRenderer.get());

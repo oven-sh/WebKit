@@ -106,11 +106,12 @@ private:
         webkitWebViewHandleAuthenticationChallenge(m_webView, &authenticationChallenge);
     }
 
-    bool processDidTerminate(WebPageProxy&, ProcessTerminationReason reason) override
+    bool processDidTerminate(WebPageProxy&, ProcessID, ProcessTerminationReason reason) override
     {
         switch (reason) {
         case ProcessTerminationReason::Crash:
         case ProcessTerminationReason::NonMainFrameWebContentProcessCrash:
+        case ProcessTerminationReason::InvalidMessageToUIProcess:
             webkitWebViewWebProcessTerminated(m_webView, WEBKIT_WEB_PROCESS_CRASHED);
             return true;
         case ProcessTerminationReason::ExceededMemoryLimit:

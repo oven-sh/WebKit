@@ -31,13 +31,13 @@
 #include "ANGLEInstancedArrays.h"
 #include "BufferSource.h"
 #include "CachedImage.h"
-#include "CanvasDrawImageSizing.h"
 #include "Chrome.h"
 #include "ContextDestructionObserverInlines.h"
 #include "ContainerNodeInlines.h"
 #include "DiagnosticLoggingClient.h"
 #include "DiagnosticLoggingKeys.h"
 #include "Document.h"
+#include "DrawableImage.h"
 #include "EXTBlendMinMax.h"
 #include "EXTClipControl.h"
 #include "EXTColorBufferFloat.h"
@@ -57,7 +57,6 @@
 #include "EXTTextureMirrorClampToEdge.h"
 #include "EXTTextureNorm16.h"
 #include "EXTsRGB.h"
-#include "EventLoop.h"
 #include "EventNames.h"
 #include "FrameLoader.h"
 #include "GraphicsContext.h"
@@ -101,8 +100,8 @@
 #include "PermissionsPolicy.h"
 #include "RenderBox.h"
 #include "Settings.h"
-#include "SizedImage.h"
 #include "ScriptExecutionContextInlines.h"
+#include "TaskSource.h"
 #include "WebCodecsVideoFrame.h"
 #include "WebCoreOpaqueRootInlines.h"
 #include "WebGL2RenderingContext.h"
@@ -139,6 +138,7 @@
 #include "WebGLShader.h"
 #include "WebGLShaderPrecisionFormat.h"
 #include "WebGLStencilTexturing.h"
+#include "WebGLTexImageSourceSizing.h"
 #include "WebGLTexture.h"
 #include "WebGLTransformFeedback.h"
 #include "WebGLUniformLocation.h"
@@ -822,6 +822,12 @@ static RefPtr<ImageBuffer> createImageBufferForWebGLContextReads(IntSize size, S
     return ImageBuffer::create(size, RenderingMode::Accelerated, RenderingPurpose::Canvas, 1, ColorSpace::SRGB(), PixelFormat::BGRA8, scriptExecutionContext.graphicsClient());
 }
 
+static void fillLostContextContents(ImageBuffer& buffer, const WebGLContextAttributes& attributes)
+{
+    if (!attributes.alpha)
+        buffer.context().fillRect({ { }, buffer.logicalSize() }, Color::black);
+}
+
 void WebGLRenderingContextBase::ReadSurfaceBuffer::clear()
 {
     image = nullptr;
@@ -858,9 +864,12 @@ RefPtr<NativeImage> WebGLRenderingContextBase::surfaceBufferToNativeImage(Surfac
         }
         readBuffer.image = protect(graphicsContextGL())->copyNativeImage(toGCGLSurfaceBuffer(sourceBuffer));
     }
-    // A lost context or a failed read is transparent black.
-    if (!readBuffer.image)
-        readBuffer.image = ImageBuffer::sinkIntoNativeImage(ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8));
+    if (!readBuffer.image) {
+        RefPtr buffer = ImageBuffer::create(size, RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
+        if (buffer)
+            fillLostContextContents(*buffer, m_attributes);
+        readBuffer.image = ImageBuffer::sinkIntoNativeImage(WTF::move(buffer));
+    }
     if (readBuffer.image)
         updateMemoryCost();
     return readBuffer.image;
@@ -884,9 +893,10 @@ RefPtr<ImageBuffer> WebGLRenderingContextBase::surfaceBufferToImageBuffer(Surfac
     RefPtr buffer = readBuffer.buffer;
     if (!buffer)
         return nullptr;
-    // A lost context or a failed read is a transparent black buffer.
-    if (!image)
+    if (!image) {
+        fillLostContextContents(*buffer, m_attributes);
         return buffer;
+    }
     // FIXME: Remote ImageBuffers do not flush the buffers that are drawn to a buffer.
     // Avoid leaking the WebGL content in the cases where a WebGL canvas element is drawn to a Context2D
     // canvas element repeatedly.
@@ -912,6 +922,11 @@ RefPtr<ByteArrayPixelBuffer> WebGLRenderingContextBase::drawingBufferToPixelBuff
     // without touching the destination, and a partial read leaves the rest of it untouched.
     // This function will be replaced with NativeImage read in the future.
     pixelBuffer->zeroFill();
+    if (!m_attributes.alpha) {
+        auto bytes = pixelBuffer->bytes();
+        for (size_t alphaIndex = 3; alphaIndex < bytes.size(); alphaIndex += 4)
+            bytes[alphaIndex] = 255;
+    }
     clearIfComposited(CallerTypeOther);
     m_defaultFramebuffer->resolveColorIntoResult();
 
@@ -978,6 +993,8 @@ RefPtr<ImageBuffer> WebGLRenderingContextBase::transferToImageBuffer()
     RefPtr image = protect(graphicsContextGL())->copyNativeImage(GraphicsContextGL::SurfaceBuffer::DisplayBuffer);
     if (image)
         GraphicsContextGL::paintToCanvas(*image, buffer->backendSize(), buffer->context());
+    else
+        fillLostContextContents(*buffer, m_attributes);
     // Any draw or read sees cleared drawing buffer.
     m_defaultFramebuffer->markAllBuffersDirty();
     // Next transfer uses the cleared drawing buffer.
@@ -1042,6 +1059,11 @@ int WebGLRenderingContextBase::drawingBufferHeight() const
 
 void WebGLRenderingContextBase::setDrawingBufferColorSpace(PredefinedColorSpace colorSpace)
 {
+    // WebGL does not support the Rec. 2100 color spaces, and ignores them, as the setter of an attribute of
+    // enumeration type ignores a value which does not exist.
+    if (isRec2100ColorSpace(colorSpace))
+        return;
+
     if (m_drawingBufferColorSpace == colorSpace)
         return;
 
@@ -3374,16 +3396,19 @@ struct TexImageSourceImage {
 // Obtains the image contents to upload. The decoded frame of an image may hold different values than
 // the ones the upload needs, e.g. the alpha may be premultiplied or the color profile may be applied.
 // In such cases decode the encoded data again with the properties the upload needs.
-static TexImageSourceImage nativeImageForTexImageSource(Image& image, ConcreteObjectSize concreteObjectSize, bool premultiplyAlpha, bool ignoreGammaAndColorProfile)
+static TexImageSourceImage nativeImageForTexImageSource(const DrawableImage& drawableImage, bool premultiplyAlpha, bool ignoreGammaAndColorProfile)
 {
+    Ref image = drawableImage.image;
+    auto& descriptor = drawableImage.descriptor;
+
     // Images without encoded data are backed by image buffers, which hold premultiplied alpha.
-    RefPtr data = image.data();
+    RefPtr data = image->data();
     if (!data)
-        return { image.currentNativeImage(ImageDrawDescriptor { concreteObjectSize }), AlphaPremultiplication::Premultiplied };
-    bool hasAlpha = !image.currentFrameKnownToBeOpaque();
+        return { image->currentNativeImage(descriptor), AlphaPremultiplication::Premultiplied };
+    bool hasAlpha = !image->currentFrameKnownToBeOpaque();
     if (ignoreGammaAndColorProfile || (hasAlpha && !premultiplyAlpha))
         return { NativeImage::create(*data, premultiplyAlpha ? AlphaOption::Premultiplied : AlphaOption::NotPremultiplied, ignoreGammaAndColorProfile ? GammaAndColorProfileOption::Ignored : GammaAndColorProfileOption::Applied), std::nullopt };
-    return { image.currentNativeImage(ImageDrawDescriptor { concreteObjectSize }), std::nullopt };
+    return { image->currentNativeImage(descriptor), std::nullopt };
 }
 
 ExceptionOr<void> WebGLRenderingContextBase::texImageSourceHelper(TexImageFunctionID functionID, GCGLenum target, GCGLint level, GCGLint internalformat, GCGLint border, GCGLenum format, GCGLenum type, GCGLint xoffset, GCGLint yoffset, GCGLint zoffset, const IntRect& inputSourceImageRect, GCGLsizei depth, GCGLint unpackImageHeight, TexImageSource&& source)
@@ -3512,21 +3537,17 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
     if (!validationResult.returnValue())
         return { };
 
-    RefPtr imageForRender = source.sourceImage();
-    if (!imageForRender)
+    auto drawableImage = source.drawableImageForSourceImage(WebGLTexImageSourceSizing { FloatSize(source.width(), source.height()) });
+    if (!drawableImage)
         return { };
-
-    // WebGL does not define a sizing algorithm of its own, so this matches CanvasRenderingContext2D's drawImage() rules, with
-    // the upload buffer as the output bitmap.
-    auto bufferSize = FloatSize(source.width(), source.height());
-    auto concreteObjectSize = CanvasDrawImageSizing { bufferSize }.resolve(imageForRender->naturalDimensions(imageForRender->orientation()));
+    Ref imageForRender = drawableImage->image;
 
     TexImageSourceImage sourceImage;
     if (imageForRender->isSVGImage() || imageForRender->orientation() != ImageOrientation::Orientation::None || imageForRender->hasDensityCorrectedSize()) {
         // Drawing to an image buffer produces premultiplied alpha.
-        sourceImage = { drawImageIntoBuffer({ *imageForRender, concreteObjectSize }, source.width(), source.height(), 1, functionName), AlphaPremultiplication::Premultiplied };
+        sourceImage = { drawImageIntoBuffer(*drawableImage, source.width(), source.height(), 1, functionName), AlphaPremultiplication::Premultiplied };
     } else
-        sourceImage = nativeImageForTexImageSource(*imageForRender, concreteObjectSize, m_unpackPremultiplyAlpha, m_unpackColorspaceConversion == GraphicsContextGL::NONE);
+        sourceImage = nativeImageForTexImageSource(*drawableImage, m_unpackPremultiplyAlpha, m_unpackColorspaceConversion == GraphicsContextGL::NONE);
 
     RefPtr image = sourceImage.image;
     if (!image) {
@@ -3754,7 +3775,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
         return { };
     }
 
-    RefPtr internalFrame = source.internalFrameForRendering(*protect(scriptExecutionContext()));
+    RefPtr internalFrame = source.internalFrame();
 
     // The texture has the size of the frame once rotated.
     auto frameSize = internalFrame->rotatedSize();
@@ -3782,8 +3803,9 @@ ExceptionOr<void> WebGLRenderingContextBase::texImageSource(TexImageFunctionID f
 }
 #endif
 
-void WebGLRenderingContextBase::texImageArrayBufferViewHelper(TexImageFunctionID functionID, GCGLenum target, GCGLint level, GCGLint internalformat, GCGLsizei width, GCGLsizei height, GCGLsizei depth, GCGLint border, GCGLenum format, GCGLenum type, GCGLint xoffset, GCGLint yoffset, GCGLint zoffset, RefPtr<ArrayBufferView>&& pixels, NullDisposition nullDisposition, uint64_t srcOffset)
+void WebGLRenderingContextBase::texImageArrayBufferViewHelper(TexImageFunctionID functionID, GCGLenum target, GCGLint level, GCGLint internalformat, GCGLsizei width, GCGLsizei height, GCGLsizei depth, GCGLint border, GCGLenum format, GCGLenum type, GCGLint xoffset, GCGLint yoffset, GCGLint zoffset, RefPtr<ArrayBufferView>&& pixelsMoveIn, NullDisposition nullDisposition, uint64_t srcOffset)
 {
+    const RefPtr pixels = WTF::move(pixelsMoveIn);
     if (isContextLost())
         return;
 
@@ -4167,7 +4189,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texElementSnapshot2D(GCGLenum targe
         auto scale = dstSize / normalizedSrcRect.size();
         context.translate(-toFloatSize(normalizedSrcRect.location()) * scale);
         context.scale(scale);
-        context.drawDisplayList(snapshot.displayList);
+        context.drawDisplayList(protect(snapshot.displayList));
     }
 
     RefPtr image = buffer->createNativeImageReference();
@@ -4187,21 +4209,27 @@ ExceptionOr<void> WebGLRenderingContextBase::texElementSubImage2D(GCGLenum targe
         return { };
 
     if (!source) {
-        synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "source is null"_s);
+        synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "source is null."_s);
         return { };
     }
 
     return WTF::switchOn(*source,
         [&](Ref<Element>& element) -> ExceptionOr<void> {
-            if (RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase())) {
-                if (auto snapshot = canvasElement->canvasDrawableSnapshot(element))
-                    return texElementSnapshot2D(target, level, xoffset, yoffset, *snapshot, config);
+            RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase());
+            if (!canvasElement) {
+                synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "texElementSubImage2D"_s, "canvas is disconnected."_s);
+                return { };
             }
-            synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "texElementSubImage2D"_s, "element is not a direct child of the drawable canvas"_s);
+            if (auto snapshot = canvasElement->canvasDrawableSnapshot(element))
+                return texElementSnapshot2D(target, level, xoffset, yoffset, *snapshot, config);
+            synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "texElementSubImage2D"_s, "element is not canvas drawable."_s);
             return { };
         },
         [&](Ref<CanvasElementImage>& elementImage) -> ExceptionOr<void> {
-            return texElementSnapshot2D(target, level, xoffset, yoffset, elementImage->snapshot(), config);
+            if (auto snapshot = elementImage->snapshot())
+                return texElementSnapshot2D(target, level, xoffset, yoffset, *snapshot, config);
+            synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, "texElementSubImage2D"_s, "elementImage is closed."_s);
+            return { };
         }
     );
 }
@@ -4602,7 +4630,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texImage2D(GCGLenum target, GCGLint
     return texImageSourceHelper(TexImageFunctionID::TexImage2D, target, level, internalformat, 0, format, type, 0, 0, 0, sentinelEmptyRect(), 1, 0, WTF::move(*source));
 }
 
-RefPtr<NativeImage> WebGLRenderingContextBase::drawImageIntoBuffer(const SizedImage& sizedImage, int width, int height, int deviceScaleFactor, ASCIILiteral functionName)
+RefPtr<NativeImage> WebGLRenderingContextBase::drawImageIntoBuffer(const DrawableImage& drawableImage, int width, int height, int deviceScaleFactor, ASCIILiteral functionName)
 {
     IntSize size(width, height);
     size.scale(deviceScaleFactor);
@@ -4612,9 +4640,9 @@ RefPtr<NativeImage> WebGLRenderingContextBase::drawImageIntoBuffer(const SizedIm
         return nullptr;
     }
 
-    FloatRect srcRect(FloatPoint(), sizedImage.concreteObjectSize.size());
+    FloatRect srcRect(FloatPoint(), drawableImage.descriptor.concreteObjectSize.size());
     FloatRect destRect(FloatPoint(), size);
-    protect(sizedImage.image)->draw(buf->context(), ImageDrawDescriptor { sizedImage.concreteObjectSize }, destRect, srcRect);
+    protect(drawableImage.image)->draw(buf->context(), drawableImage.descriptor, destRect, srcRect);
     // FIXME: createNativeImageReference() does not make sense for GPUP.
     // Instead, should fix by GPUP side upload.
     return buf->createNativeImageReference();
@@ -5618,13 +5646,19 @@ ExceptionOr<bool> WebGLRenderingContextBase::validateHTMLCanvasElement(HTMLCanva
 }
 
 #if ENABLE(VIDEO)
+bool WebGLRenderingContextBase::isProjectionRendererUpload(const HTMLVideoElement& video) const
+{
+    RefPtr canvasElement = dynamicDowncast<HTMLCanvasElement>(canvasBase());
+    return canvasElement && canvasElement->isInUserAgentShadowTree() && canvasElement->shadowHost() == &video && video.isSpatialVideoRendererActive();
+}
+
 ExceptionOr<bool> WebGLRenderingContextBase::validateHTMLVideoElement(ASCIILiteral functionName, HTMLVideoElement& video)
 {
     if (!video.videoWidth() || !video.videoHeight()) {
         synthesizeGLError(GraphicsContextGL::INVALID_VALUE, functionName, "no video"_s);
         return false;
     }
-    if (taintsOrigin(&video))
+    if (taintsOrigin(&video) && !isProjectionRendererUpload(video))
         return Exception { ExceptionCode::SecurityError };
     return true;
 }
@@ -5739,7 +5773,7 @@ void WebGLRenderingContextBase::maybeRestoreContextSoon(Seconds timeout)
     if (!scriptExecutionContext)
         return;
 
-    m_restoreTimer = protect(scriptExecutionContext->eventLoop())->scheduleTask(timeout, TaskSource::WebGL, [weakThis = WeakPtr { *this }] {
+    m_restoreTimer = scriptExecutionContext->scheduleTask(timeout, TaskSource::WebGL, [weakThis = WeakPtr { *this }] {
         if (RefPtr protectedThis = weakThis.get()) {
             protectedThis->m_restoreTimer = nullptr;
             protectedThis->maybeRestoreContext();

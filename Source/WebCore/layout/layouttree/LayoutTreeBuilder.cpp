@@ -124,12 +124,6 @@ static void outputLayoutBox(TextStream& stream, const Box& layoutBox, const BoxG
 
     if (is<InitialContainingBlock>(layoutBox))
         stream << "Initial containing block";
-    else if (layoutBox.isDocumentBox())
-        stream << "HTML";
-    else if (layoutBox.isBodyBox())
-        stream << "BODY";
-    else if (layoutBox.isTableWrapperBox())
-        stream << "TABLE wrapper box";
     else if (layoutBox.isTableBox())
         stream << "TABLE";
     else if (layoutBox.isTableCaption())
@@ -226,7 +220,7 @@ String layoutTreeAsText(const InitialContainingBlock& initialContainingBlock, co
 void showLayoutTree(const InitialContainingBlock& initialContainingBlock, const LayoutState* layoutState)
 {
     auto treeAsText = layoutTreeAsText(initialContainingBlock, layoutState);
-    SAFE_WTFLOGALWAYS("%s", makeUTF8CString(treeAsText));
+    SAFE_WTFLOGALWAYS("%s", treeAsText);
 }
 
 void showLayoutTree(const InitialContainingBlock& initialContainingBlock)

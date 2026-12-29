@@ -87,7 +87,7 @@ JSC::Structure* JSTestSerializablePrototype::createStructure(JSC::VM& vm, JSC::J
 void JSTestSerializablePrototype::finishCreation(VM& vm)
 {
     Base::finishCreation(vm);
-    WebCore::putDirectWithoutTransition(this, vm, vm.propertyNames->toStringTagSymbol, jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);
+    WebCore::putDirectWithoutTransition(this, vm, JSC::Identifiers::toStringTagSymbol(), jsNontrivialString(vm, info()->className), JSC::PropertyAttribute::DontEnum | JSC::PropertyAttribute::ReadOnly);
 }
 
 const ClassInfo JSTestSerializable::s_info = { "TestSerializable"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSTestSerializable) };
@@ -150,7 +150,7 @@ void JSTestSerializable::analyzeHeap(JSCell* cell, HeapAnalyzer& analyzer)
     auto* thisObject = uncheckedDowncast<JSTestSerializable>(cell);
     analyzer.setWrappedObjectForCell(cell, &thisObject->wrapped());
     if (RefPtr context = thisObject->scriptExecutionContext())
-        analyzer.setLabelForCell(cell, makeString("url "_s, context->url().string()));
+        analyzer.setLabelForCell(cell, makeString("url "_s, StringView { context->url().string() }));
     Base::analyzeHeap(cell, analyzer);
 }
 
@@ -199,8 +199,9 @@ static inline void verifyVTable(TestSerializable* ptr)
 }
 #endif
 
-JSC::JSValue toJSNewlyCreated(JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* globalObject, Ref<TestSerializable>&& impl)
+JSC::JSValue toJSNewlyCreated(JSC::JSGlobalObject* lexicalGlobalObject, JSDOMGlobalObject* globalObject, Ref<TestSerializable>&& implMoveIn)
 {
+    auto impl = WTF::move(implMoveIn);
     UNUSED_PARAM(lexicalGlobalObject);
 #if ENABLE(BINDING_INTEGRITY)
     verifyVTable<TestSerializable>(impl.ptr());

@@ -101,8 +101,9 @@ ExceptionOr<void> FetchEvent::respondWith(Ref<DOMPromise>&& promise)
     return { };
 }
 
-void FetchEvent::processRespondWithPromise(Ref<DOMPromise>&& promise)
+void FetchEvent::processRespondWithPromise(Ref<DOMPromise>&& promiseMoveIn)
 {
+    const Ref promise = WTF::move(promiseMoveIn);
     ASSERT(!m_respondWithEntered);
     m_respondPromise = promise.copyRef();
     addExtendLifetimePromise(promise.get());
@@ -145,7 +146,7 @@ void FetchEvent::promiseIsSettled()
 {
     Ref respondPromise = *m_respondPromise;
     if (respondPromise->status() == DOMPromise::Status::Rejected) {
-        auto reason = respondPromise->result().toWTFString(respondPromise->globalObject());
+        String reason = respondPromise->result().toWTFString(respondPromise->globalObject());
         respondWithError(createResponseError(m_request->url(), reason, ResourceError::IsSanitized::Yes));
         return;
     }

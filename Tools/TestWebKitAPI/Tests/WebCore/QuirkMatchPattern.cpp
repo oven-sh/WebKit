@@ -27,6 +27,10 @@
 
 #include <WebCore/QuirkMatchPattern.h>
 #include <array>
+#include <wtf/MonotonicTime.h>
+#include <wtf/Seconds.h>
+#include <wtf/text/MakeString.h>
+#include <wtf/text/StringBuilder.h>
 #include <wtf/text/WTFString.h>
 
 namespace TestWebKitAPI {
@@ -129,6 +133,63 @@ TEST(QuirkMatchPatternTest, PathIsAGlobOverThePathAndQuery)
     EXPECT_FALSE(matchesURL(specificQuery, "https://example.com/page?other=1"_s));
 }
 
+TEST(QuirkMatchPatternTest, TrailingWildcardMatchesTheRestOfThePathAndQuery)
+{
+    auto prefix = parsePattern("*://example.com/foo*"_s);
+    EXPECT_TRUE(matchesURL(prefix, "https://example.com/foo"_s));
+    EXPECT_TRUE(matchesURL(prefix, "https://example.com/foobar"_s));
+    EXPECT_TRUE(matchesURL(prefix, "https://example.com/foo/bar?baz=1"_s));
+    EXPECT_FALSE(matchesURL(prefix, "https://example.com/fo"_s));
+    EXPECT_FALSE(matchesURL(prefix, "https://example.com/bar/foo"_s));
+
+    auto inner = parsePattern("*://example.com/a*b*"_s);
+    EXPECT_TRUE(matchesURL(inner, "https://example.com/ab"_s));
+    EXPECT_TRUE(matchesURL(inner, "https://example.com/a1b22"_s));
+    EXPECT_TRUE(matchesURL(inner, "https://example.com/aXbXbX"_s));
+    EXPECT_FALSE(matchesURL(inner, "https://example.com/a1c"_s));
+    EXPECT_FALSE(matchesURL(inner, "https://example.com/b1a"_s));
+
+    auto doubled = parsePattern("*://example.com/foo**"_s);
+    EXPECT_TRUE(matchesURL(doubled, "https://example.com/foo"_s));
+    EXPECT_TRUE(matchesURL(doubled, "https://example.com/foo/anything"_s));
+    EXPECT_FALSE(matchesURL(doubled, "https://example.com/fo"_s));
+}
+
+static String makeLongPathAndQuery(size_t length)
+{
+    StringBuilder builder;
+    builder.append("/path?q="_s);
+    for (size_t i = 0; i < length; ++i)
+        builder.append('x');
+    return builder.toString();
+}
+
+TEST(QuirkMatchPatternTest, VeryLongURLsAreMatchedQuickly)
+{
+    constexpr size_t length = 2 * 1024 * 1024;
+    constexpr Seconds timeBound = 2_s;
+    auto pathAndQuery = makeLongPathAndQuery(length);
+    auto otherHostString = makeString("https://example.com"_s, pathAndQuery);
+    URL otherHostURL { otherHostString.impl() };
+    auto googleString = makeString("https://www.google.com"_s, pathAndQuery);
+    URL googleURL { googleString.impl() };
+    ASSERT_TRUE(otherHostURL.isValid());
+    ASSERT_TRUE(googleURL.isValid());
+
+    auto publicSuffix = parsePattern("*://*.google.*/*"_s);
+    auto prefix = parsePattern("*://example.com/path*"_s);
+    auto contains = parsePattern("*://example.com/*notpresent*"_s);
+
+    auto start = MonotonicTime::now();
+    EXPECT_FALSE(publicSuffix.matches(URLMatchContext { otherHostURL }));
+    EXPECT_TRUE(publicSuffix.matches(URLMatchContext { googleURL }));
+    EXPECT_TRUE(prefix.matches(URLMatchContext { otherHostURL }));
+    EXPECT_FALSE(contains.matches(URLMatchContext { otherHostURL }));
+    auto elapsed = MonotonicTime::now() - start;
+
+    EXPECT_LT(elapsed.seconds(), timeBound.seconds()) << "Matching took " << elapsed.seconds() << "s";
+}
+
 TEST(QuirkMatchPatternTest, FragmentInPatternNeverMatches)
 {
     // The fragment is removed from the URL before matching, so a "#" in the pattern parses but cannot match.
@@ -166,6 +227,24 @@ TEST(QuirkMatchPatternTest, AnyPublicSuffixWithSubdomainWildcard)
     EXPECT_FALSE(matchesURL(pattern, "ftp://www.amazon.com/"_s));
 }
 
+TEST(QuirkMatchPatternTest, AnyPublicSuffixWithMultiLabelHost)
+{
+    auto pattern = parsePattern("*://www.amazon.*/*"_s);
+
+    EXPECT_TRUE(matchesURL(pattern, "https://www.amazon.com/"_s));
+    EXPECT_TRUE(matchesURL(pattern, "https://WWW.amazon.co.uk/"_s));
+
+    EXPECT_FALSE(matchesURL(pattern, "https://amazon.com/"_s));
+    EXPECT_FALSE(matchesURL(pattern, "https://smile.amazon.com/"_s));
+    EXPECT_FALSE(matchesURL(pattern, "https://notwww.amazon.com/"_s));
+    EXPECT_FALSE(matchesURL(pattern, "https://www.amazon.example.com/"_s));
+
+    auto subdomainPattern = parsePattern("*://*.www.amazon.*/*"_s);
+    EXPECT_TRUE(matchesURL(subdomainPattern, "https://www.amazon.com/"_s));
+    EXPECT_TRUE(matchesURL(subdomainPattern, "https://eu.www.amazon.de/"_s));
+    EXPECT_FALSE(matchesURL(subdomainPattern, "https://amazon.com/"_s));
+}
+
 TEST(QuirkMatchPatternTest, AnyPublicSuffixRespectsPath)
 {
     auto pattern = parsePattern("*://*.apple.*/*/retail*"_s);
@@ -201,7 +280,6 @@ TEST(QuirkMatchPatternTest, RejectsInvalidPatterns)
 
     EXPECT_FALSE(QuirkMatchPattern::parse("*://.*/*"_s));
     EXPECT_FALSE(QuirkMatchPattern::parse("*://*.*/*"_s));
-    EXPECT_FALSE(QuirkMatchPattern::parse("*://www.amazon.*/*"_s));
     EXPECT_FALSE(QuirkMatchPattern::parse("*://*.*.amazon.*/*"_s));
     EXPECT_FALSE(QuirkMatchPattern::parse("*://amazon:80.*/*"_s));
 }

@@ -128,6 +128,7 @@ set(WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/css/values/primitives"
     "${WEBCORE_DIR}/css/values/shapes"
     "${WEBCORE_DIR}/css/values/sizing"
+    "${WEBCORE_DIR}/css/values/spatial"
     "${WEBCORE_DIR}/css/values/text-decoration"
     "${WEBCORE_DIR}/cssjit"
     "${WEBCORE_DIR}/dom"
@@ -209,12 +210,14 @@ set(WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/platform/xr"
     "${WEBCORE_DIR}/plugins"
     "${WEBCORE_DIR}/rendering"
+    "${WEBCORE_DIR}/rendering/display"
     "${WEBCORE_DIR}/rendering/mathml"
     "${WEBCORE_DIR}/rendering/paint"
     "${WEBCORE_DIR}/rendering/shapes"
     "${WEBCORE_DIR}/rendering/style"
     "${WEBCORE_DIR}/rendering/svg"
     "${WEBCORE_DIR}/rendering/svg/legacy"
+    "${WEBCORE_DIR}/rendering/text"
     "${WEBCORE_DIR}/rendering/updating"
     "${WEBCORE_DIR}/replay"
     "${WEBCORE_DIR}/storage"
@@ -225,6 +228,7 @@ set(WebCore_PRIVATE_INCLUDE_DIRECTORIES
     "${WEBCORE_DIR}/style/values"
     "${WEBCORE_DIR}/style/values/align"
     "${WEBCORE_DIR}/style/values/anchor-position"
+    "${WEBCORE_DIR}/style/values/animation-triggers"
     "${WEBCORE_DIR}/style/values/animations"
     "${WEBCORE_DIR}/style/values/backgrounds"
     "${WEBCORE_DIR}/style/values/borders"
@@ -458,6 +462,7 @@ set(WebCore_NON_SVG_IDL_FILES
     Modules/filesystem/FileSystemSyncAccessHandle.idl
     Modules/filesystem/FileSystemWritableFileStream.idl
 
+    Modules/geolocation/AccuracyMode.idl
     Modules/geolocation/Geolocation.idl
     Modules/geolocation/GeolocationCoordinates.idl
     Modules/geolocation/GeolocationPosition.idl
@@ -972,8 +977,7 @@ set(WebCore_NON_SVG_IDL_FILES
     animation/AnimationPlaybackEventInit.idl
     animation/AnimationTimeline.idl
     animation/AnimationTrigger.idl
-    animation/AnimationTriggerBehavior.idl
-    animation/AnimationTriggerOptions.idl
+    animation/AnimationTriggerAction.idl
     animation/CSSAnimation.idl
     animation/CSSAnimationEvent.idl
     animation/CSSTransition.idl
@@ -999,6 +1003,9 @@ set(WebCore_NON_SVG_IDL_FILES
     animation/ScrollTimeline.idl
     animation/ScrollTimelineOptions.idl
     animation/TimelineRangeOffset.idl
+    animation/TimelineTrigger.idl
+    animation/TimelineTriggerRange.idl
+    animation/TimelineTriggerRangeInit.idl
     animation/ViewTimeline.idl
     animation/ViewTimelineOptions.idl
     animation/WebAnimation.idl
@@ -1299,6 +1306,7 @@ set(WebCore_NON_SVG_IDL_FILES
     fileapi/FileReader.idl
     fileapi/FileReaderSync.idl
 
+    html/CameraMovedEvent.idl
     html/CaptionDisplaySettingsOptions.idl
     html/DOMFormData.idl
     html/DOMTokenList.idl
@@ -3130,7 +3138,7 @@ add_custom_command(
        ${WebCore_DERIVED_SOURCES_DIR}/InternalSettingsGenerated.idl
     MAIN_DEPENDENCY ${WEBCORE_DIR}/page/Settings.yaml
     DEPENDS ${WEBCORE_DIR}/Scripts/GenerateSettings.rb ${SETTINGS_TEMPLATES} WTF_CopyPreferences ${WTF_WEB_PREFERENCES} ${WEBKITADDITIONS_HEADERS_DEPENDENCIES}
-    COMMAND ${Ruby_EXECUTABLE} ${WEBCORE_DIR}/Scripts/GenerateSettings.rb --outputDir ${WebCore_DERIVED_SOURCES_DIR} --template "$<JOIN:${SETTINGS_TEMPLATES},;--template;>" ${WTF_WEB_PREFERENCES} ${WEBCORE_DIR}/page/Settings.yaml
+    COMMAND ${Ruby_EXECUTABLE} ${WEBCORE_DIR}/Scripts/GenerateSettings.rb --write-if-changed --outputDir ${WebCore_DERIVED_SOURCES_DIR} --template "$<JOIN:${SETTINGS_TEMPLATES},;--template;>" ${WTF_WEB_PREFERENCES} ${WEBCORE_DIR}/page/Settings.yaml
     COMMAND_EXPAND_LISTS
     VERBATIM)
 list(APPEND WebCore_SOURCES ${WebCore_DERIVED_SOURCES_DIR}/Settings.h)
@@ -3335,6 +3343,15 @@ list(APPEND WebCore_SOURCES ${WebCore_DERIVED_SOURCES_DIR}/NodeName.cpp)
 GENERATE_DOM_NAME_ENUM(Namespace)
 list(APPEND WebCore_SOURCES ${WebCore_DERIVED_SOURCES_DIR}/Namespace.cpp)
 
+if (SWIFT_REQUIRED AND APPLE)
+    # C++ sources that include WebCoreSwift-Generated.h. They build in WebCore_SwiftInterop, so keep them out of WebCore's own sources.
+    set(WebCore_SWIFT_INTEROP_SOURCES SwiftStubInterop.cpp platform/graphics/cocoa/VideoTargetCocoa.mm)
+    foreach (_f IN LISTS WebCore_SWIFT_INTEROP_SOURCES)
+        cmake_path(GET _f FILENAME _fn)
+        list(APPEND WebCore_UNIFIED_SOURCE_EXCLUDES "(^|[/\\\\])${_fn}( |$)")
+    endforeach ()
+endif ()
+
 WEBKIT_COMPUTE_SOURCES(WebCore)
 
 WEBKIT_DEFINE_SUBTARGET_WITH_PREFIX(WebCore WebCoreJSBindings
@@ -3415,14 +3432,16 @@ endif ()
 
 if (SWIFT_REQUIRED AND APPLE)
     # FIXME: Remove SwiftStub.swift once WebCore has real Swift sources.
-    target_sources(WebCore PRIVATE ${WEBCORE_DIR}/SwiftStub.swift)
+    target_sources(WebCore PRIVATE
+        ${WEBCORE_DIR}/SwiftStub.swift
+        ${WEBCORE_DIR}/platform/graphics/cocoa/MediaTargetWrapper.swift
+    )
 
     webkit_target_add_swift_options(WebCore
         "-library-level spi"
+        # WTF's Swift module, which shadows the wtf Clang module.
+        "-I$<TARGET_PROPERTY:WTF,BINARY_DIR>"
     )
-
-    # C++ sources that include WebCoreSwift-Generated.h.
-    set(WebCore_SWIFT_INTEROP_SOURCES SwiftStubInterop.cpp)
 
     WEBKIT_SETUP_SWIFT_AND_GENERATE_SWIFT_CPP_INTEROP_HEADER(WebCore WebCore
         "${WebCore_PRIVATE_HEADERS_DIR}"

@@ -29,6 +29,8 @@
 #include "LayoutRange.h"
 #include "RenderBox.h"
 #include "StyleSelfAlignmentData.h"
+#include "UsedInsetEdge.h"
+#include "UsedMarginEdge.h"
 
 namespace WebCore {
 
@@ -72,14 +74,15 @@ public:
     // Before = logical top or left wrt containing block (i.e. the lower-coordinate side).
     // After = logical bottom or right wrt containing block (i.e. the higher-coordinate side).
     LayoutUnit bordersPlusPadding() const { return m_bordersPlusPadding; }
-    LayoutUnit marginBeforeValue() const { return m_marginBefore.value_or(0_lu); }
-    LayoutUnit marginAfterValue() const { return m_marginAfter.value_or(0_lu); }
-    LayoutUnit insetBeforeValue() const { return m_insetBefore.value_or(0_lu); }
-    LayoutUnit insetAfterValue() const { return m_insetAfter.value_or(0_lu); }
+    LayoutUnit marginBeforeValue() const { return m_marginBefore.valueOrZero(); }
+    LayoutUnit marginAfterValue() const { return m_marginAfter.valueOrZero(); }
+    LayoutUnit insetBeforeValue() const { return m_insetBefore.valueOrZero(); }
+    LayoutUnit insetAfterValue() const { return m_insetAfter.valueOrZero(); }
     bool insetFitsContent() const; // One or both insets are auto for sizing purposes.
 
     LayoutUnit insetModifiedContainingSize() const { return m_insetModifiedContainingRange.size(); }
     LayoutRange insetModifiedContainingRange() const { return m_insetModifiedContainingRange; }
+    bool insetModifiedContainingRangeWasNegative() const { return m_insetModifiedContainingRangeWasNegative; }
     LayoutUnit availableContentSpace() const { return std::max(0_lu, insetModifiedContainingSize() - marginBeforeValue() - bordersPlusPadding() - marginAfterValue()); }
 
     void resolvePosition(RenderBox::LogicalExtentComputedValues&) const;
@@ -129,12 +132,12 @@ private:
     LayoutUnit m_containingInlineSize;
 
     LayoutUnit m_bordersPlusPadding;
-    // Used values. std::nullopt is auto.
-    std::optional<LayoutUnit> m_marginBefore;
-    std::optional<LayoutUnit> m_marginAfter;
-    std::optional<LayoutUnit> m_insetBefore;
-    std::optional<LayoutUnit> m_insetAfter;
+    UsedMarginEdge m_marginBefore;
+    UsedMarginEdge m_marginAfter;
+    UsedInsetEdge m_insetBefore;
+    UsedInsetEdge m_insetAfter;
     bool m_useStaticPosition { false };
+    bool m_insetModifiedContainingRangeWasNegative { false };
 #if ASSERT_ENABLED
     mutable bool m_isEligibleForStaticRangeAlignment { false };
 #endif

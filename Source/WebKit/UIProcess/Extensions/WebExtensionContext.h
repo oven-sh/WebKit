@@ -458,6 +458,14 @@ public:
     const PermissionMatchPatternsMap& deniedPermissionMatchPatterns() LIFETIME_BOUND;
     void setDeniedPermissionMatchPatterns(PermissionMatchPatternsMap&&, EqualityOnly = EqualityOnly::Yes);
 
+    // Revoked host patterns expanded to match-pattern strings for injected-content block lists, skipping
+    // "all hosts" revocations since a granted specific host wins over those. limitToPattern narrows the result.
+    HashSet<String> deniedHostMatchPatternStrings(const WebExtensionMatchPattern* limitToPattern = nullptr);
+
+    // Granted host patterns expanded to match-pattern strings for injected-content allow lists, including the
+    // extension's own origin and, when a tab is given, its activeTab grant.
+    HashSet<String> grantedHostMatchPatternStrings(WebExtensionTab* = nullptr);
+
     bool requestedOptionalAccessToAllHosts() const { return m_requestedOptionalAccessToAllHosts; }
     void setRequestedOptionalAccessToAllHosts(bool requested) { m_requestedOptionalAccessToAllHosts = requested; }
 
@@ -891,6 +899,8 @@ private:
     void removeInjectedContent(WebExtensionMatchPattern&);
     void removeInjectedContent(WebExtensionTab&);
     void removeInjectedContent(const UserScriptVector&, const UserStyleSheetVector&);
+    UserScriptVector allInjectedUserScripts() const;
+    UserStyleSheetVector allInjectedUserStyleSheets() const;
 
     // DeclarativeNetRequest methods.
     // Loading/unloading static rules
@@ -933,6 +943,18 @@ private:
     Ref<WebExtensionStorageSQLiteStore> localStorageStore();
     Ref<WebExtensionStorageSQLiteStore> sessionStorageStore();
     Ref<WebExtensionStorageSQLiteStore> syncStorageStore();
+
+    // Storage operations on one area run one at a time, in the order the extension called them.
+    using StorageOperation = Function<void(CompletionHandler<void()>&& operationFinished)>;
+
+    struct StorageOperationQueue {
+        Deque<StorageOperation> pendingOperations;
+        bool isRunning { false };
+    };
+
+    StorageOperationQueue& storageOperationQueue(WebExtensionDataType);
+    void runStorageOperation(WebExtensionDataType, StorageOperation&&);
+    void startNextStorageOperation(WebExtensionDataType);
 
     void fetchCookies(WebsiteDataStore&, const URL&, const WebExtensionCookieFilterParameters&, CompletionHandler<void(std::expected<Vector<WebExtensionCookieParameters>, WebExtensionError>&&)>&&);
 
@@ -1001,8 +1023,10 @@ private:
     void declarativeNetRequestToggleRulesets(const Vector<String>& rulesetIdentifiers, bool newValue, NSMutableDictionary *rulesetIdentifiersToEnabledState);
     void declarativeNetRequestGetMatchedRules(std::optional<WebExtensionTabIdentifier>, std::optional<WallTime> minTimeStamp, CompletionHandler<void(std::expected<Vector<WebExtensionMatchedRuleParameters>, WebExtensionError>&&)>&&);
     void declarativeNetRequestGetDynamicRules(Vector<double>&& filter, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    void declarativeNetRequestGetDynamicRuleIDs(CompletionHandler<void(Vector<double>&&)>&&);
     void declarativeNetRequestUpdateDynamicRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDelete, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
     void declarativeNetRequestGetSessionRules(Vector<double>&& filter, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&&);
+    void declarativeNetRequestGetSessionRuleIDs(CompletionHandler<void(Vector<double>&&)>&&);
     void declarativeNetRequestUpdateSessionRules(String&& rulesToAddJSON, Vector<double>&& ruleIDsToDelete, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&&);
 
 #if ENABLE(INSPECTOR_EXTENSIONS)
@@ -1019,6 +1043,9 @@ private:
 
     // Extension APIs
     void extensionIsAllowedIncognitoAccess(CompletionHandler<void(bool)>&&);
+
+    // Localization APIs
+    void localizationGetAvailableLanguages(CompletionHandler<void(Vector<String>&&)>&&);
 
     // Runtime Error Reporting
     void didEncounterScriptError(const String& message, const String& sourceURL, uint32_t lineNumber, uint32_t columnNumber, WebExtensionContentWorldType);
@@ -1344,6 +1371,10 @@ private:
     RefPtr<WebExtensionStorageSQLiteStore> m_sessionStorageStore;
     RefPtr<WebExtensionStorageSQLiteStore> m_syncStorageStore;
 
+    StorageOperationQueue m_localStorageOperations;
+    StorageOperationQueue m_sessionStorageOperations;
+    StorageOperationQueue m_syncStorageOperations;
+
 #if USE(APPLE_INTERNAL_SDK) && __has_include(<WebKitAdditions/WebExtensionContextAdditions.h>)
 #include <WebKitAdditions/WebExtensionContextAdditions.h>
 #endif
@@ -1372,7 +1403,7 @@ void WebExtensionContext::sendToProcesses(const WebProcessProxySet& processes, c
     if (!isLoaded())
         return;
 
-    for (auto& process : processes)
+    for (Ref process : processes)
         process->send(T(message), identifier());
 }
 

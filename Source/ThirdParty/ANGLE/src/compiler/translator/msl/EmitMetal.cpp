@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <limits>
 #include <map>
 
 #include "common/system_utils.h"
@@ -206,8 +207,9 @@ class GenMetalTraverser : public TIntermTraverser
     size_t mMainUniformBufferIndex         = 0;
     size_t mDriverUniformsBindingIndex     = 0;
     size_t mUBOArgumentBufferBindingIndex  = 0;
-    bool mRasterOrderGroupsSupported       = false;
-    bool mWriteHelperSampleMask            = false;
+    bool mRasterOrderGroupsSupported            = false;
+    bool mWriteHelperSampleMask                 = false;
+    bool mObscureIndirectIndicesWithExtractBits = false;
 };
 }  // anonymous namespace
 
@@ -237,7 +239,8 @@ GenMetalTraverser::GenMetalTraverser(const TCompiler &compiler,
       mUBOArgumentBufferBindingIndex(compileOptions.metal.UBOArgumentBufferBindingIndex),
       mRasterOrderGroupsSupported(compileOptions.pls.fragmentSyncType ==
                                   ShFragmentSynchronizationType::RasterOrderGroups_Metal),
-      mWriteHelperSampleMask(ppc.writeHelperSampleMask)
+      mWriteHelperSampleMask(ppc.writeHelperSampleMask),
+      mObscureIndirectIndicesWithExtractBits(ppc.obscureIndirectIndicesWithExtractBits)
 {}
 
 void GenMetalTraverser::emitIndentation()
@@ -899,8 +902,7 @@ void GenMetalTraverser::emitPostQualifier(const EmitVariableDeclarationConfig &e
         case TQualifier::EvqBaryCoordInternal:
             if (evdConfig.isMainParameter)
             {
-                mOut << " [[barycentric_coord, function_constant("
-                     << sh::mtl::kUseBarycentricCoordinatesForHelperInvocationsConstName << ")]]";
+                mOut << " [[barycentric_coord]]";
             }
             break;
 
@@ -1341,8 +1343,7 @@ void GenMetalTraverser::emitFieldDeclaration(const TField &field,
                 }
                 else
                 {
-                    mOut << " [[sample_mask, function_constant("
-                         << sh::mtl::kSampleMaskWriteEnabledConstName << ")]]";
+                    mOut << " [[sample_mask, function_constant(ANGLESampleMaskWriteEnabled)]]";
                 }
             }
             break;
@@ -1673,7 +1674,18 @@ void GenMetalTraverser::emitSingleConstant(const TConstantUnion *const constUnio
 
         case TBasicType::EbtInt:
         {
-            mOut << constUnion->getIConst();
+            const int value = constUnion->getIConst();
+            if (value == std::numeric_limits<int>::min())
+            {
+                // MSL follows the C++ integer literal rules: the minus sign is a unary operator,
+                // and the literal 2147483648 does not fit in int, so -2147483648 is a long.
+                // (-2147483647 - 1) is an int.
+                mOut << "(-2147483647 - 1)";
+            }
+            else
+            {
+                mOut << value;
+            }
         }
         break;
 
@@ -1847,8 +1859,18 @@ bool GenMetalTraverser::visitBinary(Visit, TIntermBinary *binaryNode)
             }
             else
             {
+                const bool obscureWithExtractBits =
+                    mObscureIndirectIndicesWithExtractBits && NeedsObscureIndirectIndex(leftType);
                 mOut << "ANGLE_int_clamp(";
+                if (obscureWithExtractBits)
+                {
+                    mOut << "metal::extract_bits(";
+                }
                 groupedTraverse(rightNode);
+                if (obscureWithExtractBits)
+                {
+                    mOut << ", 0u, 32u)";
+                }
                 mOut << ", 0, ";
                 if (leftType.isUnsizedArray())
                 {

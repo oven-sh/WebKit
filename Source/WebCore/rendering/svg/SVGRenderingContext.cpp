@@ -27,6 +27,7 @@
 #include "config.h"
 #include "SVGRenderingContext.h"
 
+#include "DisplayIteratorBox.h"
 #include "DocumentPage.h"
 #include "LegacyRenderSVGImage.h"
 #include "LegacyRenderSVGResourceClipper.h"
@@ -64,7 +65,8 @@ SVGRenderingContext::SVGRenderingContext(SVGRenderingContext&& other)
     : m_renderer { other.m_renderer }
     , m_paintInfo { other.m_paintInfo }
     , m_savedContext { other.m_savedContext }
-    , m_filter { other.m_filter }
+    , m_filter { WTF::move(other.m_filter) }
+    , m_filterSourceImage { WTF::move(other.m_filterSourceImage) }
     , m_savedPaintRect { other.m_savedPaintRect }
     , m_renderingFlags { std::exchange(other.m_renderingFlags, 0) }
     , m_pathClippingIsEntirelyWithinRendererContents { other.m_pathClippingIsEntirelyWithinRendererContents }
@@ -80,11 +82,16 @@ SVGRenderingContext::~SVGRenderingContext()
     ASSERT(m_renderer && m_paintInfo);
 
     if (m_renderingFlags & EndFilterLayer) {
-        ASSERT(m_filter);
-        GraphicsContext* contextPtr = &m_paintInfo->context();
-        protect(m_filter)->postApplyResource(*protect(m_renderer), contextPtr, { }, nullptr, nullptr);
+        // The filter's renderer may have been destroyed by a layout triggered while painting its
+        // source image (e.g. an external SVG filter laid out by a nested SVGImage paint). If so,
+        // skip postApplyResource() but still restore the paint context and release the source image.
+        if (CheckedPtr filter = m_filter) {
+            GraphicsContext* contextPtr = &m_paintInfo->context();
+            filter->postApplyResource(*protect(m_renderer), contextPtr, { }, nullptr, nullptr);
+        }
         m_paintInfo->setContext(*m_savedContext);
         m_paintInfo->rect = m_savedPaintRect;
+        m_filterSourceImage = nullptr;
     }
 
     if (m_renderingFlags & EndOpacityLayer)
@@ -127,7 +134,7 @@ void SVGRenderingContext::prepareToRenderSVGContent(RenderElement& renderer, Pai
             isolateMaskForBlending = graphicsElement->shouldIsolateBlending();
     }
 
-    if (!(renderer.document().settings().layerBasedSVGEngineEnabled() && is<RenderSVGText>(renderer))) {
+    if (!(renderer.pageSettings().layerBasedSVGEngineEnabled && is<RenderSVGText>(renderer))) {
         if (opacity < 1 || hasBlendMode || isolateMaskForBlending || hasIsolation) {
             FloatRect repaintRect = renderer.repaintRectInLocalCoordinates();
             m_paintInfo->context().clip(repaintRect);
@@ -150,7 +157,7 @@ void SVGRenderingContext::prepareToRenderSVGContent(RenderElement& renderer, Pai
 
     // FIXME: Text painting under LBSE reaches this code path, since all text painting code is shared between legacy / LBSE.
     SVGResources* resources = nullptr;
-    if (!renderer.document().settings().layerBasedSVGEngineEnabled())
+    if (!renderer.pageSettings().layerBasedSVGEngineEnabled)
         resources = SVGResourcesCache::cachedResourcesForRenderer(renderer);
 
     if (!resources) {
@@ -181,7 +188,7 @@ void SVGRenderingContext::prepareToRenderSVGContent(RenderElement& renderer, Pai
 
     if (!isRenderingMask) {
         CheckedPtr filter = resources->filter();
-        m_filter = filter;
+        m_filter = filter.get();
         if (filter && !filter->isIdentity()) {
             m_savedContext = &m_paintInfo->context();
             m_savedPaintRect = m_paintInfo->rect;
@@ -190,6 +197,7 @@ void SVGRenderingContext::prepareToRenderSVGContent(RenderElement& renderer, Pai
             m_renderingFlags |= EndFilterLayer;
             GraphicsContext* contextPtr = &m_paintInfo->context();
             auto result = filter->applyResource(renderer, style, contextPtr, { });
+            m_filterSourceImage = filter->sourceImage(renderer);
             m_paintInfo->setContext(*contextPtr);
             if (!resourceWasApplied(result))
                 return;
@@ -221,7 +229,7 @@ AffineTransform SVGRenderingContext::calculateTransformationToOutermostCoordinat
 {
     AffineTransform absoluteTransform = currentContentTransformation();
 
-    float deviceScaleFactor = renderer.document().deviceScaleFactor();
+    float deviceScaleFactor = renderer.documentState().deviceScaleFactor;
     // Walk up the render tree, accumulating SVG transforms.
     CheckedPtr<const RenderObject> ancestor = &renderer;
     while (ancestor) {
@@ -259,7 +267,10 @@ void SVGRenderingContext::renderSubtreeToContext(GraphicsContext& context, Rende
     contentTransformation = subtreeContentTransformation * contentTransformation;
 
     ASSERT(!item.needsLayout());
-    Paint::paint(item, info, { });
+    if (CheckedPtr box = dynamicDowncast<RenderBox>(item); box && Paint::isBoxTreeBox(*box))
+        Paint::paint(*DisplayIterator::rootBoxFor(*box), info, box->location());
+    else
+        Paint::paintSVG(item, info, { });
 
     contentTransformation = savedContentTransformation;
 }

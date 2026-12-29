@@ -34,6 +34,7 @@
 #include "CaptionUserPreferences.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
+#include "CommonAtomStrings.h"
 #include "ContextMenu.h"
 #include "ContextMenuController.h"
 #include "ContextMenuItem.h"
@@ -48,6 +49,7 @@
 #include "EventTarget.h"
 #include "FloatRect.h"
 #include "FrameDestructionObserverInlines.h"
+#include "HTMLCanvasElement.h"
 #include "HTMLElement.h"
 #include "HTMLMediaElement.h"
 #include "HTMLVideoElement.h"
@@ -82,6 +84,7 @@
 #include <wtf/Borrow.h>
 #include <wtf/Function.h>
 #include <wtf/JSONValues.h>
+#include <wtf/MathExtras.h>
 #include <wtf/Scope.h>
 #include <wtf/UUID.h>
 #include <wtf/text/TextStream.h>
@@ -103,12 +106,6 @@ const AtomString& MediaControlsHost::forcedOnlyKeyword()
 static const AtomString& alwaysOnKeyword()
 {
     static MainThreadNeverDestroyed<const AtomString> alwaysOn("always-on"_s);
-    return alwaysOn;
-}
-
-static const AtomString& manualKeyword()
-{
-    static MainThreadNeverDestroyed<const AtomString> alwaysOn("manual"_s);
     return alwaysOn;
 }
 
@@ -222,7 +219,7 @@ AtomString MediaControlsHost::captionDisplayMode() const
     case CaptionUserPreferences::CaptionDisplayMode::AlwaysOn:
         return alwaysOnKeyword();
     case CaptionUserPreferences::CaptionDisplayMode::Manual:
-        return manualKeyword();
+        return manualAtom();
     default:
         ASSERT_NOT_REACHED();
         return emptyAtom();
@@ -417,6 +414,32 @@ void MediaControlsHost::setSpatialVideoRendererActive(bool active)
         videoElement->setSpatialVideoRendererActive(active);
 }
 
+void MediaControlsHost::projectionFrameDidRender(HTMLCanvasElement& canvas)
+{
+    RefPtr videoElement = dynamicDowncast<HTMLVideoElement>(m_mediaElement);
+    if (!videoElement)
+        return;
+    videoElement->projectionFrameDidRender(canvas);
+}
+
+void MediaControlsHost::projectionRendererDidStop()
+{
+    if (RefPtr videoElement = dynamicDowncast<HTMLVideoElement>(m_mediaElement))
+        videoElement->projectionRendererDidStop();
+}
+
+int MediaControlsHost::projectionViewportWidth() const
+{
+    RefPtr videoElement = dynamicDowncast<HTMLVideoElement>(m_mediaElement);
+    return videoElement ? clampTo<int>(videoElement->projectionViewportSize().width()) : 0;
+}
+
+int MediaControlsHost::projectionViewportHeight() const
+{
+    RefPtr videoElement = dynamicDowncast<HTMLVideoElement>(m_mediaElement);
+    return videoElement ? clampTo<int>(videoElement->projectionViewportSize().height()) : 0;
+}
+
 bool MediaControlsHost::isAVExperienceControllerFullscreenEnabled() const
 {
 #if HAVE(AVEXPERIENCECONTROLLER)
@@ -585,7 +608,7 @@ public:
         if (!page)
             return;
 
-        page->contextMenuController().showContextMenu(event, m_contextMenuProvider);
+        protect(page->contextMenuController())->showContextMenu(event, m_contextMenuProvider);
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
@@ -885,7 +908,7 @@ bool MediaControlsHost::showMediaControlsContextMenu(HTMLElement& target, String
             },
 #endif // ENABLE(VIDEO_PRESENTATION_MODE)
             [&] (Ref<AudioTrack>& selectedAudioTrack) {
-                for (auto& track : idMap.values()) {
+                for (auto& track : borrow(idMap).values()) {
                     if (auto* audioTrack = std::get_if<Ref<AudioTrack>>(&track))
                         (*audioTrack)->setEnabled(*audioTrack == selectedAudioTrack);
                 }
@@ -894,7 +917,7 @@ bool MediaControlsHost::showMediaControlsContextMenu(HTMLElement& target, String
                 protectedThis->savePreviouslySelectedTextTrackIfNecessary();
                 if (selectedTextTrack.ptr() != &TextTrack::captionMenuOnItemSingleton()
                     && selectedTextTrack.ptr() != &TextTrack::captionMenuOffItemSingleton()) {
-                    for (auto& track : idMap.values()) {
+                    for (auto& track : borrow(idMap).values()) {
                         if (auto* textTrack = std::get_if<Ref<TextTrack>>(&track))
                             (*textTrack)->setMode(TextTrack::Mode::Disabled);
                     }
@@ -945,7 +968,7 @@ bool MediaControlsHost::showMediaControlsContextMenu(HTMLElement& target, String
     page->chrome().client().showMediaControlsContextMenu(contextMenuAnchorRect(target), WTF::move(items), mediaElement.get(), WTF::move(handleItemSelected));
 #elif ENABLE(CONTEXT_MENUS) && USE(ACCESSIBILITY_CONTEXT_MENUS)
     target.addEventListener(eventNames().contextmenuEvent, MediaControlsContextMenuEventListener::create(MediaControlsContextMenuProvider::create(mediaElement->identifier(), WTF::move(items), WTF::move(handleItemSelected))), { { /*capture */ true }, /* passive */ std::nullopt, /* once */ true, nullptr, false });
-    page->contextMenuController().showContextMenuAt(*protect(target.document().frame()), target.boundsInRootViewSpace().center());
+    protect(page->contextMenuController())->showContextMenuAt(*protect(target.document().frame()), target.boundsInRootViewSpace().center());
 #endif
 
     return true;

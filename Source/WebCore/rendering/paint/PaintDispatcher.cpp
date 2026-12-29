@@ -29,6 +29,7 @@
 #include "BlockHitTester.h"
 #include "BlockPainter.h"
 #include "BoxHitTester.h"
+#include "DisplayIteratorBox.h"
 #include "FormControlHitTester.h"
 #include "FrameSetPainter.h"
 #include "LegacyRenderSVGForeignObject.h"
@@ -42,6 +43,9 @@
 #include "RenderMathMLMenclose.h"
 #include "RenderMathMLOperator.h"
 #include "RenderMathMLRoot.h"
+#include "RenderMultiColumnSet.h"
+#include "RenderMultiColumnSpannerPlaceholder.h"
+#include "RenderObjectTypeSwitch.h"
 #include "RenderReplaced.h"
 #include "RenderReplica.h"
 #include "RenderSVGForeignObject.h"
@@ -49,6 +53,8 @@
 #include "RenderSVGRoot.h"
 #include "RenderSVGText.h"
 #include "RenderTable.h"
+#include "RenderTableCell.h"
+#include "RenderTableCol.h"
 #include "RenderTableRow.h"
 #include "RenderTableSection.h"
 #include "RenderTextControlMultiLine.h"
@@ -56,313 +62,280 @@
 #include "ReplacedHitTester.h"
 #include "ReplacedPainter.h"
 #include "ReplicaPainter.h"
+#include "StyleComputedStyle+GettersInlines.h"
 #include "TableHitTester.h"
 #include "TablePainter.h"
 
 namespace WebCore {
 namespace Paint {
 
-void paint(RenderElement& renderer, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+// The core dispatch takes the box's border box origin. The painters that still add the box's location themselves get
+// the parent's offset.
+static void paintAtOrigin(const DisplayIterator::UnfragmentedBox& box, PaintInfo& paintInfo, const LayoutPoint& origin)
 {
-    switch (renderer.type()) {
-    case RenderObject::Type::BlockFlow:
-    case RenderObject::Type::Button:
-    case RenderObject::Type::DeprecatedFlexibleBox:
-    case RenderObject::Type::FileUploadControl:
-    case RenderObject::Type::FlexibleBox:
-    case RenderObject::Type::Grid:
-    case RenderObject::Type::ListBox:
-    case RenderObject::Type::ListItem:
-    case RenderObject::Type::MenuList:
-    case RenderObject::Type::Meter:
-    case RenderObject::Type::MultiColumnFlow:
-    case RenderObject::Type::Progress:
-    case RenderObject::Type::ScrollbarPart:
-    case RenderObject::Type::SearchField:
-    case RenderObject::Type::Slider:
-    case RenderObject::Type::SliderContainer:
-    case RenderObject::Type::TableCaption:
-    case RenderObject::Type::TextControlInnerBlock:
-    case RenderObject::Type::TextControlInnerContainer:
-    case RenderObject::Type::TextControlMultiLine:
-    case RenderObject::Type::TextControlSingleLine:
-    case RenderObject::Type::VTTCue:
-    case RenderObject::Type::View:
+    CheckedRef renderer = box.renderer();
+    auto paintOffset = origin - toLayoutSize(renderer->location());
+    switchOnType(renderer.get(),
+        [&](const RenderTableCell&) {
+            ASSERT(paintInfo.phase != PaintPhase::CollapsedTableBorders);
+            BlockPainter::paintAtOrigin(downcast<DisplayIterator::BlockBox>(box), paintInfo, origin);
+        },
+        [&](const RenderTable&) {
+            TablePainter::paintTable(downcast<DisplayIterator::TableBox>(box), paintInfo, origin);
+        },
+        [&](const RenderTableSection&) {
+            TablePainter::paintSection(downcast<DisplayIterator::TableSectionBox>(box), paintInfo, origin);
+        },
+        [&](const RenderTableRow&) {
+            TablePainter::paintRow(downcast<DisplayIterator::TableRowBox>(box), paintInfo, origin);
+        },
+        [](const RenderMultiColumnSet&) { },
 #if ENABLE(MATHML)
-    case RenderObject::Type::MathMLBlock:
-    case RenderObject::Type::MathMLFenced:
-    case RenderObject::Type::MathMLMath:
-    case RenderObject::Type::MathMLPadded:
-    case RenderObject::Type::MathMLRow:
-    case RenderObject::Type::MathMLScripts:
-    case RenderObject::Type::MathMLSpace:
-    case RenderObject::Type::MathMLUnderOver:
+        [&](const RenderMathMLOperator&) {
+            MathMLPainter::paintOperator(box, paintInfo, origin);
+        },
+        [&](const RenderMathMLToken&) {
+            MathMLPainter::paintToken(box, paintInfo, origin);
+        },
+        [&](const RenderMathMLFraction&) {
+            MathMLPainter::paintFraction(box, paintInfo, origin);
+        },
+        [&](const RenderMathMLMenclose&) {
+            MathMLPainter::paintMenclose(box, paintInfo, origin);
+        },
+        [&](const RenderMathMLRoot&) {
+            MathMLPainter::paintRoot(box, paintInfo, origin);
+        },
 #endif
-        BlockPainter::paint(downcast<RenderBlock>(renderer), paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::TableCell:
-        ASSERT(paintInfo.phase != PaintPhase::CollapsedTableBorders);
-        BlockPainter::paint(downcast<RenderBlock>(renderer), paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::Table:
-#if ENABLE(MATHML)
-    case RenderObject::Type::MathMLTable:
-#endif
-        TablePainter::paint(downcast<RenderTable>(renderer), paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::TableSection:
-        TablePainter::paint(downcast<RenderTableSection>(renderer), paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::TableRow:
-        TablePainter::paint(downcast<RenderTableRow>(renderer), paintInfo, paintOffset);
-        return;
-#if ENABLE(ATTACHMENT_ELEMENT)
-    case RenderObject::Type::Attachment:
-#endif
-#if ENABLE(MODEL_ELEMENT)
-    case RenderObject::Type::Model:
-#endif
-    case RenderObject::Type::EmbeddedObject:
-    case RenderObject::Type::Frame:
-    case RenderObject::Type::HTMLCanvas:
-    case RenderObject::Type::IFrame:
-    case RenderObject::Type::Image:
-    case RenderObject::Type::Media:
-    case RenderObject::Type::Video:
-    case RenderObject::Type::ViewTransitionCapture:
-    case RenderObject::Type::LegacySVGRoot:
-        ReplacedPainter::paint(downcast<RenderReplaced>(renderer), paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::FrameSet:
-        FrameSetPainter::paint(downcast<RenderFrameSet>(renderer), paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::LineBreak:
-    case RenderObject::Type::MultiColumnSet:
-    case RenderObject::Type::MultiColumnSpannerPlaceholder:
-    case RenderObject::Type::TableCol:
-        return;
-    case RenderObject::Type::Inline:
-    case RenderObject::Type::Counter:
-    case RenderObject::Type::Text:
-    case RenderObject::Type::TextFragment:
-    case RenderObject::Type::SVGInlineText:
-        ASSERT_NOT_REACHED();
-        return;
-#if ENABLE(MATHML)
-    case RenderObject::Type::MathMLFencedOperator:
-    case RenderObject::Type::MathMLOperator:
-        MathMLPainter::paintOperator(downcast<RenderMathMLOperator>(renderer), paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::MathMLFraction:
-        MathMLPainter::paintFraction(downcast<RenderMathMLFraction>(renderer), paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::MathMLMenclose:
-        MathMLPainter::paintMenclose(downcast<RenderMathMLMenclose>(renderer), paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::MathMLRoot:
-        MathMLPainter::paintRoot(downcast<RenderMathMLRoot>(renderer), paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::MathMLToken:
-        MathMLPainter::paintToken(downcast<RenderMathMLToken>(renderer), paintInfo, paintOffset);
-        return;
-#endif
-    case RenderObject::Type::Replica:
-        ReplicaPainter::paint(downcast<RenderReplica>(renderer), paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::SVGEllipse:
-    case RenderObject::Type::SVGHiddenContainer:
-    case RenderObject::Type::SVGImage:
-    case RenderObject::Type::SVGPath:
-    case RenderObject::Type::SVGRect:
-    case RenderObject::Type::SVGResourceClipper:
-    case RenderObject::Type::SVGResourceFEImage:
-    case RenderObject::Type::SVGResourceFilter:
-    case RenderObject::Type::SVGResourceFilterPrimitive:
-    case RenderObject::Type::SVGResourceLinearGradient:
-    case RenderObject::Type::SVGResourceMarker:
-    case RenderObject::Type::SVGResourceMasker:
-    case RenderObject::Type::SVGResourcePattern:
-    case RenderObject::Type::SVGResourceRadialGradient:
-    case RenderObject::Type::SVGTransformableContainer:
-    case RenderObject::Type::SVGViewportContainer:
-        downcast<RenderSVGModelObject>(renderer).paint(paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::LegacySVGEllipse:
-    case RenderObject::Type::LegacySVGHiddenContainer:
-    case RenderObject::Type::LegacySVGImage:
-    case RenderObject::Type::LegacySVGPath:
-    case RenderObject::Type::LegacySVGRect:
-    case RenderObject::Type::LegacySVGResourceClipper:
-    case RenderObject::Type::LegacySVGResourceFEImage:
-    case RenderObject::Type::LegacySVGResourceFilter:
-    case RenderObject::Type::LegacySVGResourceFilterPrimitive:
-    case RenderObject::Type::LegacySVGResourceLinearGradient:
-    case RenderObject::Type::LegacySVGResourceMarker:
-    case RenderObject::Type::LegacySVGResourceMasker:
-    case RenderObject::Type::LegacySVGResourcePattern:
-    case RenderObject::Type::LegacySVGResourceRadialGradient:
-    case RenderObject::Type::LegacySVGTransformableContainer:
-    case RenderObject::Type::LegacySVGViewportContainer:
-        downcast<LegacyRenderSVGModelObject>(renderer).paint(paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::SVGRoot:
-        downcast<RenderSVGRoot>(renderer).paint(paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::SVGText:
-        downcast<RenderSVGText>(renderer).paint(paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::SVGForeignObject:
-        downcast<RenderSVGForeignObject>(renderer).paint(paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::LegacySVGForeignObject:
-        downcast<LegacyRenderSVGForeignObject>(renderer).paint(paintInfo, paintOffset);
-        return;
-    case RenderObject::Type::SVGGradientStop:
-    case RenderObject::Type::SVGInline:
-    case RenderObject::Type::SVGTextPath:
-        return;
-    }
-    ASSERT_NOT_REACHED();
+        [&](const RenderSVGText& text) {
+            // SVG text is normally below an SVG root but an SVG text document element gets a renderer.
+            paintSVG(protect(mutableSVGRenderer(text)), paintInfo, paintOffset);
+        },
+        [](const RenderSVGForeignObject&) {
+            // Painted by paintSVG() from its SVG root.
+            ASSERT_NOT_REACHED();
+            return;
+        },
+        [](const LegacyRenderSVGForeignObject&) {
+            // Painted by paintSVG() from its SVG root.
+            ASSERT_NOT_REACHED();
+            return;
+        },
+        [&](const RenderBlock&) {
+            BlockPainter::paintAtOrigin(downcast<DisplayIterator::BlockBox>(box), paintInfo, origin);
+        },
+        [&](const RenderSVGRoot& root) {
+            protect(mutableSVGRenderer(root))->paint(paintInfo, paintOffset);
+        },
+        [&](const RenderReplaced&) {
+            ReplacedPainter::paint(downcast<DisplayIterator::ReplacedBox>(box), paintInfo, origin);
+        },
+        [&](const RenderFrameSet&) {
+            FrameSetPainter::paint(box, paintInfo, origin);
+        },
+        [&](const RenderReplica&) {
+            ReplicaPainter::paint(box, paintInfo, origin);
+        },
+        [](const RenderMultiColumnSpannerPlaceholder&) { },
+        [](const RenderTableCol&) { }
+    );
 }
 
-bool hitTest(RenderObject& renderer, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
+bool isBoxTreeBox(const RenderObject& renderer)
 {
-    switch (renderer.type()) {
-    case RenderObject::Type::BlockFlow:
-    case RenderObject::Type::Button:
-    case RenderObject::Type::DeprecatedFlexibleBox:
-    case RenderObject::Type::FileUploadControl:
-    case RenderObject::Type::FlexibleBox:
-    case RenderObject::Type::Grid:
-    case RenderObject::Type::ListItem:
-    case RenderObject::Type::MenuList:
-    case RenderObject::Type::Meter:
-    case RenderObject::Type::MultiColumnFlow:
-    case RenderObject::Type::MultiColumnSet:
-    case RenderObject::Type::Progress:
-    case RenderObject::Type::ScrollbarPart:
-    case RenderObject::Type::Slider:
-    case RenderObject::Type::SliderContainer:
-    case RenderObject::Type::TableCaption:
-    case RenderObject::Type::TextControlInnerBlock:
-    case RenderObject::Type::TextControlInnerContainer:
-    case RenderObject::Type::VTTCue:
-    case RenderObject::Type::View:
-    case RenderObject::Type::TableCell:
-#if ENABLE(MATHML)
-    case RenderObject::Type::MathMLBlock:
-    case RenderObject::Type::MathMLFenced:
-    case RenderObject::Type::MathMLMath:
-    case RenderObject::Type::MathMLPadded:
-    case RenderObject::Type::MathMLRow:
-    case RenderObject::Type::MathMLScripts:
-    case RenderObject::Type::MathMLSpace:
-    case RenderObject::Type::MathMLUnderOver:
-    case RenderObject::Type::MathMLFencedOperator:
-    case RenderObject::Type::MathMLFraction:
-    case RenderObject::Type::MathMLMenclose:
-    case RenderObject::Type::MathMLOperator:
-    case RenderObject::Type::MathMLRoot:
-    case RenderObject::Type::MathMLToken:
-#endif
-        return BlockHitTester::hitTest(downcast<RenderBlock>(renderer), request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::Table:
-#if ENABLE(MATHML)
-    case RenderObject::Type::MathMLTable:
-#endif
-        return TableHitTester::hitTest(downcast<RenderTable>(renderer), request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::TableSection:
-        return TableHitTester::hitTest(downcast<RenderTableSection>(renderer), request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::TableRow:
-        return TableHitTester::hitTest(downcast<RenderTableRow>(renderer), request, result, locationInContainer, accumulatedOffset, action);
-#if ENABLE(ATTACHMENT_ELEMENT)
-    case RenderObject::Type::Attachment:
-#endif
-#if ENABLE(MODEL_ELEMENT)
-    case RenderObject::Type::Model:
-#endif
-    case RenderObject::Type::EmbeddedObject:
-    case RenderObject::Type::Frame:
-    case RenderObject::Type::HTMLCanvas:
-    case RenderObject::Type::IFrame:
-    case RenderObject::Type::Image:
-    case RenderObject::Type::Media:
-    case RenderObject::Type::Video:
-    case RenderObject::Type::ViewTransitionCapture:
-        return ReplacedHitTester::hitTest(downcast<RenderReplaced>(renderer), request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::Counter:
-    case RenderObject::Type::Text:
-    case RenderObject::Type::TextFragment:
-    case RenderObject::Type::SVGInlineText:
-        ASSERT_NOT_REACHED();
-        return false;
-    case RenderObject::Type::ListBox:
-        return FormControlHitTester::hitTestListBox(downcast<RenderListBox>(renderer), request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::TextControlMultiLine:
-        return FormControlHitTester::hitTestTextControlMultiLine(downcast<RenderTextControlMultiLine>(renderer), request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::SearchField:
-    case RenderObject::Type::TextControlSingleLine:
-        return FormControlHitTester::hitTestTextControlSingleLine(downcast<RenderTextControlSingleLine>(renderer), request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::FrameSet:
-    case RenderObject::Type::MultiColumnSpannerPlaceholder:
-    case RenderObject::Type::Replica:
-    case RenderObject::Type::TableCol:
-        return BoxHitTester::hitTest(downcast<RenderBox>(renderer), request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::Inline:
-    case RenderObject::Type::LineBreak:
-        return false;
-    case RenderObject::Type::SVGEllipse:
-    case RenderObject::Type::SVGHiddenContainer:
-    case RenderObject::Type::SVGImage:
-    case RenderObject::Type::SVGPath:
-    case RenderObject::Type::SVGRect:
-    case RenderObject::Type::SVGResourceClipper:
-    case RenderObject::Type::SVGResourceFEImage:
-    case RenderObject::Type::SVGResourceFilter:
-    case RenderObject::Type::SVGResourceFilterPrimitive:
-    case RenderObject::Type::SVGResourceLinearGradient:
-    case RenderObject::Type::SVGResourceMarker:
-    case RenderObject::Type::SVGResourceMasker:
-    case RenderObject::Type::SVGResourcePattern:
-    case RenderObject::Type::SVGResourceRadialGradient:
-    case RenderObject::Type::SVGTransformableContainer:
-    case RenderObject::Type::SVGViewportContainer:
-        return downcast<RenderSVGModelObject>(renderer).nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::SVGRoot:
-        return downcast<RenderSVGRoot>(renderer).nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::SVGText:
-        return downcast<RenderSVGText>(renderer).nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::LegacySVGRoot:
-        return downcast<LegacyRenderSVGRoot>(renderer).nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::SVGForeignObject:
-    case RenderObject::Type::LegacySVGForeignObject:
-        return BlockHitTester::hitTest(downcast<RenderBlock>(renderer), request, result, locationInContainer, accumulatedOffset, action);
-    case RenderObject::Type::SVGGradientStop:
-    case RenderObject::Type::SVGInline:
-    case RenderObject::Type::SVGTextPath:
-        return false;
-    // Legacy SVG hit tests its content through nodeAtFloatPoint().
-    case RenderObject::Type::LegacySVGEllipse:
-    case RenderObject::Type::LegacySVGHiddenContainer:
-    case RenderObject::Type::LegacySVGImage:
-    case RenderObject::Type::LegacySVGPath:
-    case RenderObject::Type::LegacySVGRect:
-    case RenderObject::Type::LegacySVGResourceClipper:
-    case RenderObject::Type::LegacySVGResourceFEImage:
-    case RenderObject::Type::LegacySVGResourceFilter:
-    case RenderObject::Type::LegacySVGResourceFilterPrimitive:
-    case RenderObject::Type::LegacySVGResourceLinearGradient:
-    case RenderObject::Type::LegacySVGResourceMarker:
-    case RenderObject::Type::LegacySVGResourceMasker:
-    case RenderObject::Type::LegacySVGResourcePattern:
-    case RenderObject::Type::LegacySVGResourceRadialGradient:
-    case RenderObject::Type::LegacySVGTransformableContainer:
-    case RenderObject::Type::LegacySVGViewportContainer:
-        ASSERT_NOT_REACHED();
-        return false;
+    return is<RenderBox>(renderer) && !renderer.isRenderSVGBlock();
+}
+
+void paint(RenderLayerModelObject& renderer, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+{
+    if (isBoxTreeBox(renderer)) {
+        CheckedRef box = downcast<RenderBox>(renderer);
+        paintAtOrigin(*DisplayIterator::rootBoxFor(box), paintInfo, paintOffset + toLayoutSize(box->location()));
+        return;
     }
-    ASSERT_NOT_REACHED();
-    return false;
+    paintSVG(renderer, paintInfo, paintOffset);
+}
+
+void paintSVG(RenderElement& renderer, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+{
+    ASSERT(renderer.isSVGRenderer() || renderer.isRenderSVGGradientStop());
+    ASSERT(!renderer.isRenderOrLegacyRenderSVGRoot());
+
+    switchOnType(renderer,
+        [&](RenderSVGModelObject& modelObject) {
+            modelObject.paint(paintInfo, paintOffset);
+        },
+        [&](LegacyRenderSVGModelObject& modelObject) {
+            modelObject.paint(paintInfo, paintOffset);
+        },
+        [&](RenderSVGText& text) {
+            text.paint(paintInfo, paintOffset);
+        },
+        [&](RenderSVGForeignObject& foreignObject) {
+            foreignObject.paint(paintInfo, paintOffset);
+        },
+        [&](LegacyRenderSVGForeignObject& foreignObject) {
+            foreignObject.paint(paintInfo, paintOffset);
+        },
+        [](RenderElement&) {
+            // Gradient stops, SVG inlines and text paths paint nothing here.
+        }
+    );
+}
+
+static inline void paintPhase(const DisplayIterator::UnfragmentedBox& box, PaintPhase phase, PaintInfo& paintInfo, const LayoutPoint& origin)
+{
+    paintInfo.phase = phase;
+    paintAtOrigin(box, paintInfo, origin);
+}
+
+static void paintAsStackingContainerAtOrigin(const DisplayIterator::UnfragmentedBox& box, PaintInfo& paintInfo, const LayoutPoint& origin)
+{
+    // Paint all phases atomically, as though the element established its own stacking context.
+    // (See Appendix E.2, section 6.4 on inline block/table/replaced elements in the CSS2.1 specification.)
+    // This is also used by other elements (e.g. flex items and grid items).
+    PaintPhase paintPhaseToUse = box.renderer().isExcludedAndPlacedInBorder() ? paintInfo.phase : PaintPhase::Foreground;
+    bool paintsAllPhasesAtomically = paintInfo.phase == PaintPhase::Selection
+        || paintInfo.phase == PaintPhase::TextClip
+        || paintInfo.phase == PaintPhase::EventRegion
+        || paintInfo.phase == PaintPhase::Accessibility;
+#if ENABLE(ADAPTIVE_DARK_MODE)
+    paintsAllPhasesAtomically = paintsAllPhasesAtomically
+        || paintInfo.phase == PaintPhase::AXCustomColorComputeBackdrops
+        || paintInfo.phase == PaintPhase::AXCustomColorCollectBackgrounds;
+#endif
+    if (paintsAllPhasesAtomically)
+        paintAtOrigin(box, paintInfo, origin);
+    else if (paintInfo.phase == paintPhaseToUse) {
+        paintPhase(box, PaintPhase::BlockBackground, paintInfo, origin);
+        paintPhase(box, PaintPhase::ChildBlockBackgrounds, paintInfo, origin);
+        paintPhase(box, PaintPhase::Float, paintInfo, origin);
+        paintPhase(box, PaintPhase::Foreground, paintInfo, origin);
+        paintPhase(box, PaintPhase::Outline, paintInfo, origin);
+
+        // Reset |paintInfo| to the original phase.
+        paintInfo.phase = paintPhaseToUse;
+    }
+}
+
+static bool hitTestAtOrigin(const DisplayIterator::UnfragmentedBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction action)
+{
+    CheckedRef renderer = box.renderer();
+    auto accumulatedOffset = origin - toLayoutSize(renderer->location());
+    return switchOnType(renderer.get(),
+        [&](const RenderTable&) {
+            return TableHitTester::hitTestTable(downcast<DisplayIterator::TableBox>(box), request, result, locationInContainer, origin, action);
+        },
+        [&](const RenderTableSection&) {
+            return TableHitTester::hitTestSection(downcast<DisplayIterator::TableSectionBox>(box), request, result, locationInContainer, origin, action);
+        },
+        [&](const RenderTableRow&) {
+            return TableHitTester::hitTestRow(downcast<DisplayIterator::TableRowBox>(box), request, result, locationInContainer, origin, action);
+        },
+        [&](const RenderListBox&) {
+            return FormControlHitTester::hitTestListBox(box, request, result, locationInContainer, origin, action);
+        },
+        [&](const RenderTextControlMultiLine&) {
+            return FormControlHitTester::hitTestTextControlMultiLine(box, request, result, locationInContainer, origin, action);
+        },
+        [&](const RenderTextControlSingleLine&) {
+            return FormControlHitTester::hitTestTextControlSingleLine(box, request, result, locationInContainer, origin, action);
+        },
+        [&](const RenderSVGText& text) {
+            // SVG text is normally below an SVG root but an SVG text document element gets a renderer.
+            return hitTestSVG(protect(mutableSVGRenderer(text)), request, result, locationInContainer, accumulatedOffset, action);
+        },
+        [](const RenderSVGForeignObject&) {
+            // Hit tested by hitTestSVG() from its SVG root.
+            ASSERT_NOT_REACHED();
+            return false;
+        },
+        [](const LegacyRenderSVGForeignObject&) {
+            // Hit tested by hitTestSVG() from its SVG root.
+            ASSERT_NOT_REACHED();
+            return false;
+        },
+        [&](const RenderBlock&) {
+            return BlockHitTester::hitTestAtOrigin(downcast<DisplayIterator::BlockBox>(box), request, result, locationInContainer, origin, action);
+        },
+        [&](const RenderSVGRoot& root) {
+            return protect(mutableSVGRenderer(root))->nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
+        },
+        [&](const LegacyRenderSVGRoot& root) {
+            return protect(mutableSVGRenderer(root))->nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
+        },
+        [&](const RenderReplaced&) {
+            return ReplacedHitTester::hitTest(downcast<DisplayIterator::ReplacedBox>(box), request, result, locationInContainer, origin, action);
+        },
+        [&](const RenderFrameSet&) {
+            return BoxHitTester::hitTest(box, request, result, locationInContainer, origin, action);
+        },
+        [&](const RenderMultiColumnSpannerPlaceholder&) {
+            return BoxHitTester::hitTest(box, request, result, locationInContainer, origin, action);
+        },
+        [&](const RenderReplica&) {
+            return BoxHitTester::hitTest(box, request, result, locationInContainer, origin, action);
+        },
+        [&](const RenderTableCol&) {
+            return BoxHitTester::hitTest(box, request, result, locationInContainer, origin, action);
+        }
+    );
+}
+
+
+bool hitTestSVG(RenderElement& renderer, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
+{
+    ASSERT(renderer.isSVGRenderer() || renderer.isRenderSVGGradientStop());
+    ASSERT(!renderer.isRenderOrLegacyRenderSVGRoot());
+
+    return switchOnType(renderer,
+        [&](RenderSVGModelObject& modelObject) {
+            return modelObject.nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
+        },
+        [&](RenderSVGText& text) {
+            return text.nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
+        },
+        [&](RenderBlock& block) {
+            // Both engines' foreignObject.
+            return BlockHitTester::hitTest(block, request, result, locationInContainer, accumulatedOffset, action);
+        },
+        [](LegacyRenderSVGModelObject&) {
+            // Legacy SVG hit tests its content through nodeAtFloatPoint().
+            ASSERT_NOT_REACHED();
+            return false;
+        },
+        [](RenderElement&) {
+            // Gradient stops, SVG inlines and text paths aren't hit here.
+            return false;
+        }
+    );
+}
+
+static bool hitTestAllActionsAtOrigin(const DisplayIterator::UnfragmentedBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestFilter hitTestFilter)
+{
+    return hitTestInActionOrder(hitTestFilter, [&](HitTestAction action) {
+        return hitTestAtOrigin(box, request, result, locationInContainer, origin, action);
+    });
+}
+
+void paint(const DisplayIterator::UnfragmentedBox& box, PaintInfo& paintInfo, const LayoutPoint& origin)
+{
+    paintAtOrigin(box, paintInfo, origin);
+}
+
+void paintAsStackingContainer(const DisplayIterator::UnfragmentedBox& box, PaintInfo& paintInfo, const LayoutPoint& origin)
+{
+    paintAsStackingContainerAtOrigin(box, paintInfo, origin);
+}
+
+bool hitTest(const DisplayIterator::UnfragmentedBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestAction action)
+{
+    return hitTestAtOrigin(box, request, result, locationInContainer, origin, action);
+}
+
+bool hitTestAllActions(const DisplayIterator::UnfragmentedBox& box, const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& origin, HitTestFilter hitTestFilter)
+{
+    return hitTestAllActionsAtOrigin(box, request, result, locationInContainer, origin, hitTestFilter);
 }
 
 } // namespace Paint

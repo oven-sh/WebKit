@@ -57,7 +57,6 @@ class RootObject;
 namespace WebCore {
 
 class CachedScriptFetcher;
-class HTMLDocument;
 class Node;
 class HTMLPlugInElement;
 class LoadableModuleScript;
@@ -96,7 +95,8 @@ public:
 
     JSDOMGlobalObject* globalObject(DOMWrapperWorld& world)
     {
-        return jsWindowProxy(world).window();
+        auto* proxy = jsWindowProxy(world);
+        return proxy ? proxy->window() : nullptr;
     }
 
     static void getAllWorlds(Vector<Ref<DOMWrapperWorld>>&);
@@ -150,9 +150,6 @@ public:
     // after the prototype may already have been created, and removes any that are no longer enabled.
     void reevaluateQuirkDependentProperties();
 
-    void namedItemAdded(HTMLDocument*, const AtomString&) { }
-    void namedItemRemoved(HTMLDocument*, const AtomString&) { }
-
     void clearScriptObjects();
     WEBCORE_EXPORT void cleanupScriptObjectsForPlugin(void*);
 
@@ -192,7 +189,7 @@ private:
     void disconnectPlatformScriptObjects();
 
     NODELETE WEBCORE_EXPORT WindowProxy& windowProxy();
-    WEBCORE_EXPORT JSWindowProxy& jsWindowProxy(DOMWrapperWorld&);
+    WEBCORE_EXPORT JSWindowProxy* jsWindowProxy(DOMWrapperWorld&);
 
     WeakRef<LocalFrame> m_frame;
     const URL* m_sourceURL { nullptr };

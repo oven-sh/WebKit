@@ -48,6 +48,7 @@ class BidiPermissionsAgent;
 class BidiScriptAgent;
 class BidiSessionAgent;
 class BidiStorageAgent;
+class BidiWebExtensionAgent;
 class WebAutomationSession;
 class WebPageProxy;
 
@@ -83,6 +84,7 @@ public:
     Inspector::BidiBrowsingContextFrontendDispatcher& browsingContextDomainNotifier() const LIFETIME_BOUND { return m_browsingContextDomainNotifier; }
     Inspector::BidiInputFrontendDispatcher& inputDomainNotifier() const LIFETIME_BOUND { return m_inputDomainNotifier; }
     Inspector::BidiLogFrontendDispatcher& logDomainNotifier() const LIFETIME_BOUND { return m_logDomainNotifier; }
+    Inspector::BidiNetworkFrontendDispatcher& networkDomainNotifier() const LIFETIME_BOUND { return m_networkDomainNotifier; }
     Inspector::BidiScriptFrontendDispatcher& scriptDomainNotifier() const LIFETIME_BOUND { return m_scriptDomainNotifier; }
 
     bool eventIsEnabled(const String& eventName, const HashSet<String>& contexts);
@@ -111,9 +113,11 @@ private:
     const UniqueRef<BidiScriptAgent> m_scriptAgent;
     const UniqueRef<BidiSessionAgent> m_sessionAgent;
     const UniqueRef<BidiStorageAgent> m_storageAgent;
+    const UniqueRef<BidiWebExtensionAgent> m_webExtensionAgent;
     const UniqueRef<Inspector::BidiBrowsingContextFrontendDispatcher> m_browsingContextDomainNotifier;
     const UniqueRef<Inspector::BidiInputFrontendDispatcher> m_inputDomainNotifier;
     const UniqueRef<Inspector::BidiLogFrontendDispatcher> m_logDomainNotifier;
+    const UniqueRef<Inspector::BidiNetworkFrontendDispatcher> m_networkDomainNotifier;
     const UniqueRef<Inspector::BidiScriptFrontendDispatcher> m_scriptDomainNotifier;
 };
 

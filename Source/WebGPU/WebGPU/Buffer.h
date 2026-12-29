@@ -72,9 +72,9 @@ public:
         size_t endOffset; // Exclusive
     };
 
-    static Ref<Buffer> create(id<MTLBuffer> buffer, uint64_t initialSize, OptionSet<WebGPU::BufferUsage> usage, State initialState, MappingRange initialMappingRange, Device& device)
+    static Ref<Buffer> create(id<MTLBuffer> buffer, uint64_t initialSize, uint64_t allocatedSize, OptionSet<WebGPU::BufferUsage> usage, State initialState, MappingRange initialMappingRange, Device& device)
     {
-        return adoptRef(*new Buffer(buffer, initialSize, usage, initialState, initialMappingRange, device));
+        return adoptRef(*new Buffer(buffer, initialSize, allocatedSize, usage, initialState, initialMappingRange, device));
     }
     static Ref<Buffer> createInvalid(Device& device)
     {
@@ -154,9 +154,11 @@ public:
     void takeSlowIndexValidationPath(CommandBuffer&, uint32_t firstIndex, uint32_t indexCount, MTLIndexType, uint32_t primitiveOffset, uint32_t vertexCount);
     void takeSlowBundleIndirectDrawValidationPath(CommandBuffer&, const ReusedIndirectIndexedDraw&);
     bool needsIndexValidation(uint32_t, uint16_t);
+    bool mayBeInUseByGPU() const { return m_mayBeInUseByGPU; }
+    void markMayBeInUseByGPU() const { m_mayBeInUseByGPU = true; }
 
 private:
-    Buffer(id<MTLBuffer>, uint64_t initialSize, OptionSet<WebGPU::BufferUsage>, State initialState, MappingRange initialMappingRange, Device&);
+    Buffer(id<MTLBuffer>, uint64_t initialSize, uint64_t allocatedSize, OptionSet<WebGPU::BufferUsage>, State initialState, MappingRange initialMappingRange, Device&);
     Buffer(Device&);
 
     bool validateGetMappedRange(size_t offset, size_t rangeSize) const;
@@ -172,12 +174,14 @@ private:
     bool hasPendingRecordedIndexWrite() const;
     id<MTLBuffer> _Nullable snapshotRangeBeforeClear(Queue&, NSUInteger offset, NSUInteger size);
     void restoreSnapshotAfterCommit(CommandBuffer&, Queue&, id<MTLBuffer> _Nullable snapshot, NSUInteger offset);
+    void invalidateDrawIndexedCache(CommandEncoder* = nullptr);
 
     id<MTLBuffer> m_buffer { nil };
 
     // https://gpuweb.github.io/gpuweb/#buffer-interface
 
     const uint64_t m_initialSize { 0 };
+    uint64_t m_allocatedSize { 0 };
     const OptionSet<WebGPU::BufferUsage> m_usage;
     State m_state { State::Unmapped };
     // [[mapping]] is unnecessary; we can just use m_device.contents.
@@ -199,6 +203,7 @@ private:
     HashSet<uint64_t> m_skippedValidationCommandEncoders;
     mutable HashSet<uint64_t> m_pendingIndexWriteCommandEncoders; // NOLINT
     bool m_mustTakeSlowIndexValidationPath { false };
+    mutable bool m_mayBeInUseByGPU { false };
     // Identity of the command buffer this buffer was last cleared for, so that several failed validations
     // sharing one command buffer do not each capture a "prior" copy and queue a restore of it.
     uintptr_t m_clearedForCommandBuffer { 0 }; // NOLINT

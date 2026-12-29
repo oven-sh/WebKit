@@ -59,7 +59,7 @@ static inline NSDictionary *toWebAPI(const WebExtensionBookmarkParameters& bookm
         result[parentIdKey] = bookmark.parentIdentifier->createNSString().get();
 
     if (bookmark.url && !bookmark.url->isEmpty()) {
-        result[urlKey] = bookmark.url->string().createNSString().get();
+        result[urlKey] = createNSString(bookmark.url->string()).get();
         result[typeKey] = bookmarkKey;
         result[dateAddedKey] = @(bookmark.dateAdded.secondsSinceEpoch().milliseconds());
     } else
@@ -131,7 +131,7 @@ void WebExtensionAPIBookmarks::createBookmark(NSDictionary *bookmark, Ref<WebExt
         parameters.title = String(title);
 
     if (auto *urlString = objectForKey<NSString>(bookmark, urlKey); urlString.length) {
-        URL url { String(urlString) };
+        URL url { StringImpl::create(urlString) };
         if (!url.isValid()) {
             *outExceptionString = toErrorString(nullString(), urlKey, @"it must be a valid URL").createNSString().autorelease();
             return;
@@ -401,7 +401,7 @@ void WebExtensionAPIBookmarks::update(NSString *bookmarkIdentifier, NSDictionary
         parameters.title = String(title);
 
     if (auto *urlString = objectForKey<NSString>(changes, urlKey); urlString.length) {
-        URL url { String(urlString) };
+        URL url { StringImpl::create(urlString) };
         if (!url.isValid()) {
             *outExceptionString = toErrorString(nullString(), urlKey, @"it must be a valid URL").createNSString().autorelease();
             return;

@@ -104,7 +104,6 @@
 #include "Range.h"
 #include "RenderBlockFlowInlines.h"
 #include "RenderBox.h"
-#include "RenderButton.h"
 #include "RenderElementInlines.h"
 #include "RenderElementStyleInlines.h"
 #include "RenderFileUploadControl.h"
@@ -629,6 +628,47 @@ void AccessibilityRenderObject::offsetBoundingBoxForRemoteSVGElement(LayoutRect&
     }
 }
 
+// Whether a box containing |renderText| clips it to at most one CSS pixel, which is how the common "visually hidden"
+// CSS idioms work (e.g. `position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(1px, 1px, 1px, 1px)`).
+static bool isClippedToAtMostOnePixel(const RenderText& renderText)
+{
+    auto isAtMostOnePixel = [](const LayoutRect& rect) {
+        return rect.width() <= 1_lu && rect.height() <= 1_lu;
+    };
+
+    for (CheckedPtr ancestor = renderText.parent(); ancestor; ancestor = ancestor->parent()) {
+        if (CheckedPtr box = dynamicDowncast<RenderBox>(*ancestor)) {
+            if (box->hasClip() && isAtMostOnePixel(box->clipRect({ })))
+                return true;
+            if (box->hasNonVisibleOverflow() && isAtMostOnePixel(box->overflowClipRect({ })))
+                return true;
+        }
+        // Clips from boxes above an out-of-flow positioned box don't necessarily apply to it, so stop here.
+        if (ancestor->isOutOfFlowPositioned())
+            break;
+    }
+    return false;
+}
+
+// Visually hidden text has a layout box (and path) that may be nowhere near anything painted. When that text is the
+// only content of its parent, e.g. the name of a link or heading drawn as a logo, the parent's box is a better
+// representation of where the text "is". This matters most on iOS, where such text, not its parent, is the element
+// that assistive technologies navigate to and outline.
+static RefPtr<AccessibilityObject> parentOfVisuallyHiddenOnlyChildText(const AccessibilityRenderObject& object, const RenderText& renderText)
+{
+    if (!isClippedToAtMostOnePixel(renderText))
+        return nullptr;
+
+    RefPtr parent = object.parentObjectUnignored();
+    if (!parent)
+        return nullptr;
+
+    const auto& siblings = parent->unignoredChildren();
+    if (siblings.size() != 1 || siblings[0].ptr() != static_cast<const AXCoreObject*>(&object))
+        return nullptr;
+    return parent;
+}
+
 LayoutRect AccessibilityRenderObject::boundingBoxRect() const
 {
     CheckedPtr renderer = this->renderer();
@@ -650,9 +690,11 @@ LayoutRect AccessibilityRenderObject::boundingBoxRect() const
 
     if (CheckedPtr renderText = dynamicDowncast<RenderText>(*renderer)) {
         std::optional stitchGroup = stitchGroupIfRepresentative();
-        if (!stitchGroup)
+        if (!stitchGroup) {
+            if (RefPtr parent = parentOfVisuallyHiddenOnlyChildText(*this, *renderText))
+                return parent->elementRect();
             quads = renderText->absoluteQuadsClippedToEllipsis();
-        else {
+        } else {
             // |this| is a stitching of multiple objects, so we need to combine all of their bounding boxes.
 
             CheckedPtr cache = axObjectCache();
@@ -762,6 +804,14 @@ static Path computePathForMultiLineInlineBox(const RenderBoxModelObject& inlineB
     return PathUtilities::pathWithShrinkWrappedRects(pixelSnappedRects, 0);
 }
 
+bool AccessibilityRenderObject::supportsPath() const
+{
+    // boundingBoxRect() uses the parent's rect for visually hidden text that is its only child, so the text has no path.
+    if (CheckedPtr renderText = dynamicDowncast<RenderText>(m_renderer); renderText && !stitchGroupIfRepresentative() && parentOfVisuallyHiddenOnlyChildText(*this, *renderText))
+        return false;
+    return AccessibilityNodeObject::supportsPath();
+}
+
 Path AccessibilityRenderObject::elementPath() const
 {
     if (!m_renderer)
@@ -780,8 +830,12 @@ Path AccessibilityRenderObject::elementPath() const
                     }
                 }
             }
-        } else
+        } else {
+            // boundingBoxRect() uses the parent's rect for this text, so there's no path.
+            if (parentOfVisuallyHiddenOnlyChildText(*this, *renderText))
+                return { };
             renderText->boundingRects(rects, flooredLayoutPoint(renderText->localToAbsolute()));
+        }
 
         // If only 1 rect, don't compute path since the bounding rect will be good enough.
         if (rects.size() < 2)
@@ -1010,6 +1064,17 @@ static bool webAreaIsPresentational(RenderObject* renderer)
     return ownerElement && hasPresentationRole(*ownerElement);
 }
 
+static bool hasContentChildNode(const Node& node)
+{
+    for (RefPtr child = node.firstChild(); child; child = child->nextSibling()) {
+        if (is<Element>(*child))
+            return true;
+        if (RefPtr text = dynamicDowncast<Text>(*child); text && !text->containsOnlyASCIIWhitespace())
+            return true;
+    }
+    return false;
+}
+
 bool AccessibilityRenderObject::computeIsIgnored() const
 {
 #if ASSERT_ENABLED
@@ -1214,6 +1279,9 @@ bool AccessibilityRenderObject::computeIsIgnored() const
         break;
     }
 
+    if (RefPtr node = this->node(); node && role() == AccessibilityRole::Blockquote && hasContentChildNode(*node))
+        return false;
+
     if (isImage()) {
         // If the image can take focus, it should not be ignored, lest the user not be able to interact with something important.
         if (canSetFocusAttribute())
@@ -1309,6 +1377,10 @@ bool AccessibilityRenderObject::computeIsIgnored() const
     if (isMathElement())
         return false;
 #endif
+
+    // An li whose list container was given a non-list role is a generic wrapper that adds nothing.
+    if (RefPtr element = this->element(); element && isListItemInNonListContainer(*element) && !canSetFocusAttribute())
+        return true;
 
     // This logic, originally added in:
     // https://github.com/WebKit/WebKit/commit/ddeb923489b58fd890527bf0e432ebe6a477d2ef
@@ -1524,7 +1596,7 @@ AXTextRuns AccessibilityRenderObject::textRuns()
         return AXTextRuns(
             box ? static_cast<void*>(renderLineBreak->containingBlock()) : renderLineBreak.get(),
             { AXTextRun(box ? box->lineIndex() : 0, /* startIndex */ 0, /* endIndex */ 1, { lengthOneDomOffsets }, { 0 }, 0, 0) },
-            makeString('\n').isolatedCopy()
+            makeString('\n')
         );
     }
 
@@ -1592,20 +1664,19 @@ AXTextRuns AccessibilityRenderObject::textRuns()
 
     bool isHorizontal = fontOrientation() == FontOrientation::Horizontal;
 
-    bool didComputeBoundsOffsets = false;
+    // These offsets are properties of the renderer, not of any one text box, so compute them once, and do so
+    // before creating any InlineIterator below. elementRect() runs a lot of accessibility and rendering code,
+    // and if any of it rebuilds the inline content, earlier iterators would point at a destroyed InlineContent.
+    // Renderers with no text boxes don't need them at all.
     float containingBlockOffset = 0;
     LayoutUnit elementRectOffset;
-    auto computeBoundsOffsetsIfNeeded = [&] {
-        if (didComputeBoundsOffsets)
-            return;
-        didComputeBoundsOffsets = true;
-
+    if (InlineIterator::lineLeftmostTextBoxFor(*renderText)) {
         if (CheckedPtr containingBlock = renderText->containingBlock())
             containingBlockOffset = isHorizontal ? containingBlock->absoluteBoundingBoxRect().x() : containingBlock->absoluteBoundingBoxRect().y();
 
         LayoutRect rect = elementRect();
         elementRectOffset = isHorizontal ? rect.x() : rect.y();
-    };
+    }
 
     // Appends text to the current lineString, collapsing whitespace as necessary (similar to how TextIterator::handleTextRun() does).
     auto appendToLineString = [&](const InlineIterator::TextBoxIterator& textBox) {
@@ -1636,7 +1707,6 @@ AXTextRuns AccessibilityRenderObject::textRuns()
         // non-zero value indicates it was already set by an earlier text box.
         if (!didComputeDistanceFromBounds) {
             didComputeDistanceFromBounds = true;
-            computeBoundsOffsetsIfNeeded();
             distanceFromBoundsInDirection = isHorizontal ? textRun.xPos() + lineBox.contentLogicalLeft() + containingBlockOffset - elementRectOffset : -textRun.xPos() + containingBlockOffset - elementRectOffset;
         }
 
@@ -1644,7 +1714,7 @@ AXTextRuns AccessibilityRenderObject::textRuns()
         auto& fontCascade = textBox->fontCascade();
         GlyphBuffer glyphBuffer;
         if (fontCascade.codePath(textRun) == FontCascade::CodePath::Complex) {
-            ComplexTextController complexTextController(fontCascade, textRun, true, nil);
+            ComplexTextController complexTextController(fontCascade, textRun, true);
             complexTextController.advance(text.length(), &glyphBuffer);
         } else {
             WidthIterator simpleIterator(fontCascade, textRun);
@@ -1756,7 +1826,7 @@ AXTextRuns AccessibilityRenderObject::textRuns()
 
         fullString.append(lineString.toString());
     }
-    return { renderText->containingBlock(), WTF::move(runs), fullString.toString().isolatedCopy(), containsOnlyASCII };
+    return { renderText->containingBlock(), WTF::move(runs), String { fullString.toString() }, containsOnlyASCII };
 }
 
 String AccessibilityRenderObject::listMarkerText() const
@@ -2281,14 +2351,15 @@ IntRect AccessibilityRenderObject::doAXBoundsForRangeUsingCharacterOffset(const 
     return { };
 }
 
-AccessibilityObject* AccessibilityRenderObject::accessibilityImageMapHitTest(HTMLAreaElement& area, const IntPoint& point) const
+RefPtr<AccessibilityObject> AccessibilityRenderObject::accessibilityImageMapHitTest(HTMLAreaElement& area, const IntPoint& point) const
 {
     RefPtr mapAncestor = ancestorsOfType<HTMLMapElement>(area).first();
     RefPtr associatedImage = mapAncestor ? associatedImageObject(*mapAncestor) : nullptr;
     if (!associatedImage)
         return nullptr;
 
-    for (const auto& child : associatedImage->unignoredChildren()) {
+    const auto childrenCopy = associatedImage->unignoredChildren();
+    for (const auto& child : childrenCopy) {
         if (child->elementRect().contains(point))
             return dynamicDowncast<AccessibilityObject>(child.get());
     }
@@ -2509,8 +2580,11 @@ AccessibilityRole AccessibilityRenderObject::determineAccessibilityRole()
         // The details / summary disclosure triangle is implemented using RenderListItem
         // but we want to return `AccessibilityRole::Summary` there, so skip them here.
         RefPtr summary = dynamicDowncast<HTMLSummaryElement>(node);
-        if (!summary || !summary->isActiveSummary())
-            return AccessibilityRole::ListItem;
+        if (!summary || !summary->isActiveSummary()) {
+            RefPtr element = dynamicDowncast<Element>(node);
+            if (!element || !isListItemInNonListContainer(*element))
+                return AccessibilityRole::ListItem;
+        }
     }
 
     if (m_renderer->isListMarkerBox())
@@ -2649,7 +2723,8 @@ std::optional<AXCoreObject::AccessibilityChildrenVector> AccessibilityRenderObje
     if (!element)
         return std::nullopt;
 
-    page->chrome().client().requestTextRecognition(*element, { }, [](RefPtr<Element>&& imageOverlayHost) {
+    page->chrome().client().requestTextRecognition(*element, { }, [](RefPtr<Element>&& imageOverlayHostMoveIn) {
+        const RefPtr imageOverlayHost = WTF::move(imageOverlayHostMoveIn);
         if (!imageOverlayHost)
             return;
 
@@ -2715,7 +2790,8 @@ void AccessibilityRenderObject::addImageMapChildren()
     if (!renderImage)
         return;
 
-    RefPtr map = renderImage->imageMap();
+    RefPtr imageElement = dynamicDowncast<HTMLImageElement>(renderImage->element());
+    RefPtr map = imageElement ? imageElement->associatedMapElement() : nullptr;
     if (!map)
         return;
 
@@ -2799,6 +2875,9 @@ RefPtr<AccessibilitySVGObject> AccessibilityRenderObject::remoteSVGRootElement(C
 
 void AccessibilityRenderObject::addRemoteSVGChildren()
 {
+    if (role() != AccessibilityRole::SVGRoot)
+        return;
+
     RefPtr<AccessibilitySVGObject> root = remoteSVGRootElement(CreateIfNecessary::Yes);
     if (!root)
         return;
@@ -2921,7 +3000,7 @@ void AccessibilityRenderObject::updateAttachmentViewParents()
 {
     // updateChildrenIfNeeded == false because this is called right after we've added children, so we know
     // they're clean and don't need updating.
-    for (const auto& child : children(/* updateChildrenIfNeeded */ false))
+    for (Ref child : children(/* updateChildrenIfNeeded */ false))
         downcast<AccessibilityObject>(child).overrideAttachmentParent(this);
 }
 #endif // PLATFORM(MAC)
@@ -3286,6 +3365,22 @@ FloatRect AccessibilityRenderObject::localRect() const
 
     CheckedPtr renderText = dynamicDowncast<RenderText>(renderer.get());
     return renderText ? renderText->linesBoundingBox() : FloatRect();
+}
+
+FloatRect AccessibilityRenderObject::initialRelativeFrame() const
+{
+    CheckedPtr renderer = this->renderer();
+    if (!renderer)
+        return { };
+
+    // Unlike boundingBoxRect(), only map this renderer's own boxes (not absoluteFocusRingQuads), so we don't walk its descendants.
+    Vector<FloatQuad> quads;
+    renderer->absoluteQuads(quads);
+    auto rect = boundingBoxForQuads(renderer.get(), quads);
+#if !ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+    rect.moveBy(remoteFrameOffset());
+#endif
+    return convertFrameToSpace(rect, AccessibilityConversionSpace::Page);
 }
 
 #if ENABLE(MATHML)

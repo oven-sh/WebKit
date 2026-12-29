@@ -82,7 +82,8 @@ class BlitGL : angle::NonCopyable
                                             const gl::Rectangle &sourceArea,
                                             const gl::Rectangle &destArea,
                                             GLenum filter,
-                                            bool writeAlpha);
+                                            bool writeAlpha,
+                                            bool finishBeforeDraw);
 
     angle::Result blitColorBufferWithShader(const gl::Context *context,
                                             const gl::Framebuffer *source,
@@ -152,11 +153,20 @@ class BlitGL : angle::NonCopyable
                                     RenderbufferGL *source,
                                     GLenum sizedInternalFormat);
 
+    // Clear uninitialized attachments of |source| specified by |colorAttachments|, |depthClear|,
+    // and |stencilClear|. If |forceClear| is true, clear all specified attachments regardless of
+    // their initialization state.
     angle::Result clearFramebuffer(const gl::Context *context,
                                    const gl::DrawBufferMask &colorAttachments,
                                    bool depthClear,
                                    bool stencilClear,
                                    FramebufferGL *source);
+    angle::Result clearFramebuffer(const gl::Context *context,
+                                   const gl::DrawBufferMask &colorAttachments,
+                                   bool depthClear,
+                                   bool stencilClear,
+                                   FramebufferGL *source,
+                                   bool forceClear);
 
     angle::Result clearRenderableTextureAlphaToOne(const gl::Context *context,
                                                    GLuint texture,
@@ -178,6 +188,7 @@ class BlitGL : angle::NonCopyable
     angle::Result initializeResources(const gl::Context *context);
 
   private:
+    void bindScratchFramebuffer();
     angle::Result orphanScratchTextures(const gl::Context *context);
     angle::Result setScratchTextureParameter(const gl::Context *context,
                                              GLenum param,

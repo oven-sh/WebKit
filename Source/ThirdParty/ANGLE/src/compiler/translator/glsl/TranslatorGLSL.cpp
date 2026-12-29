@@ -17,9 +17,13 @@
 #include "compiler/translator/tree_ops/PreTransformTextureCubeGradDerivatives.h"
 #include "compiler/translator/tree_ops/RemoveDynamicIndexing.h"
 #include "compiler/translator/tree_ops/RemoveInvariantDeclaration.h"
+#include "compiler/translator/tree_ops/RewriteArrayOfArrayOfOpaqueUniforms.h"
+#include "compiler/translator/tree_ops/RewriteStructSamplers.h"
 #include "compiler/translator/tree_ops/RewriteTexelFetchOffset.h"
+#include "compiler/translator/tree_ops/glsl/EmitWhileAsForWithLatch.h"
 #include "compiler/translator/tree_ops/glsl/WrapStructConstructors.h"
 #include "compiler/translator/tree_ops/glsl/apple/RewriteRowMajorMatrices.h"
+#include "compiler/translator/util.h"
 
 namespace sh
 {
@@ -112,22 +116,46 @@ bool TranslatorGLSL::translate(TIntermBlock *root,
             }
         }
 
+        // RewriteStructSamplers and RewriteArrayOfArrayOfOpaqueUniforms require that structs
+        // containing samplers, arrays of arrays of opaque uniforms and atomic counters are not
+        // passed to functions.
+        UnsupportedFunctionArgsBitSet monomorphizeFlags{
+            UnsupportedFunctionArgs::StructContainingSamplers,
+            UnsupportedFunctionArgs::ArrayOfArrayOfSamplerOrImage,
+            UnsupportedFunctionArgs::AtomicCounter};
         // anglebug.com/42265954: The ESSL spec has a bug with images as function arguments. The
         // recommended workaround is to inline functions that accept image arguments.
-        if (getShaderVersion() >= 310 &&
-            !MonomorphizeUnsupportedFunctions(
-                this, root, &getSymbolTable(),
-                UnsupportedFunctionArgsBitSet{UnsupportedFunctionArgs::Image}))
+        if (getShaderVersion() >= 310)
+        {
+            monomorphizeFlags.set(UnsupportedFunctionArgs::Image);
+        }
+        if (!MonomorphizeUnsupportedFunctions(this, root, &getSymbolTable(), monomorphizeFlags))
         {
             return false;
         }
-    }
 
-    if (compileOptions.rewriteTexelFetchOffsetToTexelFetch)
-    {
-        if (!sh::RewriteTexelFetchOffset(this, root, getSymbolTable(), getShaderVersion()))
+        // Extract samplers out of structs to avoid driver bugs with samplers in structs.  The
+        // extracted samplers are named after a hash of their path, so that the same uniform has
+        // the same name in every shader stage.
+        if (!RewriteStructSamplers(this, root, &getSymbolTable(), ExtractedSamplerNaming::Path))
         {
             return false;
+        }
+
+        // Flatten the arrays of arrays of opaque uniforms, which may have been produced by
+        // RewriteStructSamplers for samplers in arrays of structs and are not supported by every
+        // GLSL version.
+        if (!RewriteArrayOfArrayOfOpaqueUniforms(this, root, &getSymbolTable()))
+        {
+            return false;
+        }
+
+        if (compileOptions.rewriteTexelFetchOffsetToTexelFetch)
+        {
+            if (!sh::RewriteTexelFetchOffset(this, root, getSymbolTable(), getShaderVersion()))
+            {
+                return false;
+            }
         }
     }
 
@@ -142,6 +170,14 @@ bool TranslatorGLSL::translate(TIntermBlock *root,
     if (compileOptions.removeDynamicIndexingOfSwizzledVector)
     {
         if (!sh::RemoveDynamicIndexingOfSwizzledVector(this, root, &getSymbolTable(), nullptr))
+        {
+            return false;
+        }
+    }
+
+    if (compileOptions.emitWhileAsForWithLatch)
+    {
+        if (!EmitWhileAsForWithLatch(this, root))
         {
             return false;
         }
@@ -256,6 +292,7 @@ bool TranslatorGLSL::translate(TIntermBlock *root,
     TOutputGLSL outputGLSL(this, sink, compileOptions);
 
     root->traverse(&outputGLSL);
+    outputGLSL.finalize();
 
     return true;
 }
@@ -312,7 +349,7 @@ void TranslatorGLSL::writeExtensionBehavior(TIntermNode *root,
                  << "\n";
         }
 
-        if (getOutputType() != SH_ESSL_OUTPUT &&
+        if (!IsOutputESSL(getOutputType()) &&
             (iter.first == TExtension::EXT_clip_cull_distance ||
              (iter.first == TExtension::ANGLE_clip_cull_distance &&
               getResources().MaxCullDistances > 0)) &&
@@ -321,7 +358,7 @@ void TranslatorGLSL::writeExtensionBehavior(TIntermNode *root,
             sink << "#extension GL_ARB_cull_distance : " << GetBehaviorString(iter.second) << "\n";
         }
 
-        if (getOutputType() != SH_ESSL_OUTPUT && iter.first == TExtension::EXT_conservative_depth &&
+        if (!IsOutputESSL(getOutputType()) && iter.first == TExtension::EXT_conservative_depth &&
             getOutputType() < SH_GLSL_420_CORE_OUTPUT)
         {
             sink << "#extension GL_ARB_conservative_depth : " << GetBehaviorString(iter.second)
@@ -392,7 +429,7 @@ void TranslatorGLSL::writeExtensionBehavior(TIntermNode *root,
             sink << "#extension GL_OES_gpu_shader5 : enable\n";
             sink << "#extension GL_EXT_gpu_shader5 : enable\n";
         }
-        else if (getOutputType() == SH_ESSL_OUTPUT && getShaderVersion() < 320)
+        else if (IsOutputESSL(getOutputType()) && getShaderVersion() < 320)
         {
             sink << "#extension GL_OES_gpu_shader5 : enable\n";
             sink << "#extension GL_EXT_gpu_shader5 : enable\n";
@@ -405,7 +442,7 @@ void TranslatorGLSL::writeExtensionBehavior(TIntermNode *root,
         {
             sink << "#extension GL_ARB_texture_cube_map_array : enable\n";
         }
-        else if (getOutputType() == SH_ESSL_OUTPUT && getShaderVersion() < 320)
+        else if (IsOutputESSL(getOutputType()) && getShaderVersion() < 320)
         {
             sink << "#extension GL_OES_texture_cube_map_array : enable\n";
             sink << "#extension GL_EXT_texture_cube_map_array : enable\n";
@@ -418,7 +455,7 @@ void TranslatorGLSL::writeExtensionBehavior(TIntermNode *root,
         {
             sink << "#extension GL_ARB_texture_buffer_objects : enable\n";
         }
-        else if (getOutputType() == SH_ESSL_OUTPUT && getShaderVersion() < 320)
+        else if (IsOutputESSL(getOutputType()) && getShaderVersion() < 320)
         {
             sink << "#extension GL_OES_texture_buffer : enable\n";
             sink << "#extension GL_EXT_texture_buffer : enable\n";

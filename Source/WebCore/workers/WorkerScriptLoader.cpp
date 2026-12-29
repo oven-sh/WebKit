@@ -45,6 +45,7 @@
 #include "WorkerScriptLoaderClient.h"
 #include "WorkerThreadableLoader.h"
 #include <WebCore/HTTPStatusCodes.h>
+#include <wtf/Borrow.h>
 #include <wtf/Ref.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
@@ -88,10 +89,10 @@ std::optional<Exception> WorkerScriptLoader::loadSynchronously(ScriptExecutionCo
 
     RefPtr serviceWorkerGlobalScope = dynamicDowncast<ServiceWorkerGlobalScope>(workerGlobalScope);
     if (serviceWorkerGlobalScope) {
-        if (auto* scriptResource = serviceWorkerGlobalScope->scriptResource(url)) {
-            m_script = scriptResource->script;
-            m_responseURL = scriptResource->responseURL;
-            m_responseMIMEType = scriptResource->mimeType;
+        if (auto scriptResource = serviceWorkerGlobalScope->scriptResource(url)) {
+            m_script = WTF::move(scriptResource->script);
+            m_responseURL = WTF::move(scriptResource->responseURL);
+            m_responseMIMEType = WTF::move(scriptResource->mimeType);
             return std::nullopt;
         }
         auto state = serviceWorkerGlobalScope->serviceWorker().state();
@@ -141,6 +142,7 @@ void WorkerScriptLoader::loadAsynchronously(ScriptExecutionContext& scriptExecut
     m_isCOEPEnabled = scriptExecutionContext.settingsValues().crossOriginEmbedderPolicyEnabled;
     m_credentiallessSupport = credentiallessSupport(scriptExecutionContext.settingsValues());
     m_isSecureContext = scriptExecutionContext.isSecureContext() ? IsSecureContext::Yes : IsSecureContext::No;
+    m_ipAddressSpace = scriptExecutionContext.ipAddressSpace();
     m_clientIdentifier = clientIdentifier;
     m_advancedPrivacyProtections = scriptExecutionContext.advancedPrivacyProtections();
     m_globalPrivacyControlEnabled = scriptExecutionContext.settingsValues().globalPrivacyControlEnabled;
@@ -262,6 +264,8 @@ void WorkerScriptLoader::didReceiveResponse(ScriptExecutionContextIdentifier mai
     m_contentSecurityPolicy = ContentSecurityPolicyResponseHeaders { response };
     if (m_isCOEPEnabled)
         m_crossOriginEmbedderPolicy = obtainCrossOriginEmbedderPolicy(response, m_isSecureContext, m_credentiallessSupport, nullptr);
+    if (auto ipAddressSpace = response.ipAddressSpace(); ipAddressSpace != IPAddressSpace::Unknown)
+        m_ipAddressSpace = ipAddressSpace;
     m_referrerPolicy = response.httpHeaderField(HTTPHeaderName::ReferrerPolicy);
 
     if (m_topOriginForServiceWorkerRegistration && response.source() == ResourceResponse::Source::MemoryCache && m_context) {
@@ -364,7 +368,7 @@ WorkerFetchResult WorkerScriptLoader::fetchResult() const
 {
     if (m_failed)
         return workerFetchError(error());
-    return { script(), responseURL(), certificateInfo(), contentSecurityPolicy(), crossOriginEmbedderPolicy(), referrerPolicy(), { } };
+    return { script(), responseURL(), certificateInfo(), contentSecurityPolicy(), crossOriginEmbedderPolicy(), ipAddressSpace(), referrerPolicy(), { } };
 }
 
 std::optional<ServiceWorkerData> WorkerScriptLoader::takeServiceWorkerData()
@@ -378,7 +382,7 @@ RefPtr<WorkerScriptLoader::ServiceWorkerDataManager> WorkerScriptLoader::service
 {
     RefPtr<ServiceWorkerDataManager> result;
     accessWorkerScriptLoaderMap([identifier, &result](auto& map) {
-        result = map.get(identifier);
+        result = borrow(map)->get(identifier);
     });
     return result;
 }
@@ -399,7 +403,7 @@ WorkerScriptLoader::ServiceWorkerDataManager::~ServiceWorkerDataManager()
 void WorkerScriptLoader::ServiceWorkerDataManager::setData(ServiceWorkerData&& data)
 {
     Locker lock(m_activeServiceWorkerDataLock);
-    m_activeServiceWorkerData = WTF::move(data).isolatedCopy();
+    m_activeServiceWorkerData = WTF::move(data);
 }
 
 std::optional<ServiceWorkerData> WorkerScriptLoader::ServiceWorkerDataManager::takeData()

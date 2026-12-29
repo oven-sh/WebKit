@@ -213,7 +213,7 @@ ExceptionOr<void> History::updateAndCheckStateObjectQuota(const URL& fullURL, Se
     static Seconds stateObjectTimeSpan { 10_s };
     static unsigned perStateObjectTimeSpanLimit = 100;
 
-    Checked<unsigned> urlSize = fullURL.string().length();
+    Checked<unsigned> urlSize = WTF::length(fullURL.string());
     urlSize *= 2;
 
     Checked<uint64_t> payloadSize = urlSize;
@@ -258,8 +258,9 @@ ExceptionOr<void> History::updateAndCheckStateObjectQuota(const URL& fullURL, Se
 }
 
 // https://html.spec.whatwg.org/#shared-history-push/replace-state-steps
-ExceptionOr<void> History::stateObjectAdded(RefPtr<SerializedScriptValue>&& data, const String& urlString, NavigationHistoryBehavior historyBehavior)
+ExceptionOr<void> History::stateObjectAdded(RefPtr<SerializedScriptValue>&& dataMoveIn, const String& urlString, NavigationHistoryBehavior historyBehavior)
 {
+    RefPtr data = WTF::move(dataMoveIn);
     m_cachedState.clear();
 
     RefPtr frame = this->frame();
@@ -282,27 +283,24 @@ ExceptionOr<void> History::stateObjectAdded(RefPtr<SerializedScriptValue>&& data
         if (!fullURL.isValid())
             return createBlockedURLSecurityErrorWithMessageSuffix("URL is invalid"_s);
 
-        // The checks below are loosely implementing https://html.spec.whatwg.org/#can-have-its-url-rewritten
-        if (!protocolHostAndPortAreEqual(fullURL, documentURL) || fullURL.user() != documentURL.user() || fullURL.password() != documentURL.password())
-            return createBlockedURLSecurityErrorWithMessageSuffix("Protocols, domains, ports, usernames, and passwords must match."_s);
-
-        if (fullURL.protocolIsFile()
+        if (auto restriction = Navigation::urlRewritingRestriction(*document, fullURL)) {
+            switch (*restriction) {
+            case URLRewritingRestriction::SchemeUsernamePasswordHostOrPort:
+                return createBlockedURLSecurityErrorWithMessageSuffix("Protocols, domains, ports, usernames, and passwords must match."_s);
+            case URLRewritingRestriction::Path: {
+                bool hasPathRestriction = !document->quirks().shouldDisablePushStateFilePathRestrictions();
 #if PLATFORM(COCOA)
-            && linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::PushStateFilePathRestriction)
+                hasPathRestriction = hasPathRestriction && linkedOnOrAfterSDKWithBehavior(SDKAlignedBehavior::PushStateFilePathRestriction);
 #endif
-            && !document->quirks().shouldDisablePushStateFilePathRestrictions()
-            && fullURL.fileSystemPath() != documentURL.fileSystemPath()) {
-            return createBlockedURLSecurityErrorWithMessageSuffix("Only differences in query and fragment are allowed for file: URLs."_s);
+                // Without the restriction, a file: document can still only move to a path its origin can request.
+                if (hasPathRestriction || !protect(document->securityOrigin())->canRequest(fullURL, OriginAccessPatternsForWebProcess::singleton()))
+                    return createBlockedURLSecurityErrorWithMessageSuffix("Only differences in query and fragment are allowed for file: URLs."_s);
+                break;
+            }
+            case URLRewritingRestriction::PathOrQuery:
+                return createBlockedURLSecurityErrorWithMessageSuffix("Only differences in fragment are allowed for this URL scheme."_s);
+            }
         }
-
-        Ref documentSecurityOrigin = document->securityOrigin();
-        // We allow sandboxed documents, 'data:'/'file:' URLs, etc. to use 'pushState'/'replaceState' to modify the URL query and fragments.
-        // See https://bugs.webkit.org/show_bug.cgi?id=183028 for the compatibility concerns.
-        bool allowSandboxException = (documentSecurityOrigin->isLocal() || documentSecurityOrigin->isOpaque())
-            && documentURL.viewWithoutQueryOrFragmentIdentifier() == fullURL.viewWithoutQueryOrFragmentIdentifier();
-
-        if (!allowSandboxException && !documentSecurityOrigin->canRequest(fullURL, OriginAccessPatternsForWebProcess::singleton()) && (fullURL.path() != documentURL.path() || fullURL.query() != documentURL.query()))
-            return createBlockedURLSecurityErrorWithMessageSuffix("Paths and fragments must match for a sandboxed document."_s);
     }
 
     if (auto result = updateAndCheckStateObjectQuota(fullURL, data.get(), historyBehavior); result.hasException())

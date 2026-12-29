@@ -26,7 +26,7 @@
 #include "config.h"
 #include "RemoteCompositorIntegration.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "GPUConnectionToWebProcess.h"
 #include "Logging.h"
@@ -77,12 +77,12 @@ void RemoteCompositorIntegration::copyNativeImage(uint32_t bufferIndex, RemoteNa
 }
 
 #if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
-void RemoteCompositorIntegration::copyVideoFrame(uint32_t bufferIndex, RemoteVideoFrameReference reference, CompletionHandler<void(std::optional<RemoteVideoFrameProxy::Properties>&&)>&& completionHandler)
+void RemoteCompositorIntegration::copyVideoFrame(uint32_t bufferIndex, RemoteVideoFrameReference reference, CompletionHandler<void(std::optional<RemoteVideoFrameProxyProperties>&&)>&& completionHandler)
 {
-    std::optional<RemoteVideoFrameProxy::Properties> result;
+    std::optional<RemoteVideoFrameProxyProperties> result;
     if (RefPtr gpuConnectionToWebProcess = protect(m_gpu.get())->gpuConnectionToWebProcess()) {
         if (RefPtr videoFrame = protect(m_backing)->copyVideoFrame(bufferIndex)) {
-            result = RemoteVideoFrameProxy::properties(*videoFrame);
+            result = remoteVideoFrameProxyProperties(*videoFrame);
             protect(gpuConnectionToWebProcess->videoFrameObjectHeap())->add(reference, videoFrame.releaseNonNull());
         }
     }
@@ -122,4 +122,4 @@ void RemoteCompositorIntegration::updateContentsHeadroom(float headroom)
 #undef MESSAGE_CHECK
 #undef MESSAGE_CHECK_COMPLETION
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

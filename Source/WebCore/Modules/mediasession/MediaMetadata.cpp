@@ -165,11 +165,12 @@ void MediaMetadata::setAlbum(const String& album)
     metadataUpdated();
 }
 
-ExceptionOr<void> MediaMetadata::setArtwork(ScriptExecutionContext& context, Vector<MediaImage>&& artwork)
+ExceptionOr<void> MediaMetadata::setArtwork(ScriptExecutionContext& context, Vector<MediaImage>&& artworkMoveIn)
 {
+    const auto artwork = WTF::move(artworkMoveIn);
     ASSERT(!m_defaultImages.size());
     Vector<MediaImage> resolvedArtwork(ReserveCapacityTag { }, artwork.size());
-    for (auto& image : borrow(artwork)) {
+    for (auto& image : artwork) {
         auto resolvedSrc = context.parseURL(image.src);
         if (!resolvedSrc.isValid())
             return Exception { ExceptionCode::TypeError };
@@ -269,8 +270,10 @@ void MediaMetadata::tryNextArtworkImage(uint32_t index, Vector<Pair>&& artworks)
         return;
 
     String artworkImageSrc = artworks[index].src;
+    auto rendition = ImageRenditionOptions::forDocument(*document);
+    rendition.setImageURL(*document, document->parseURL(artworkImageSrc));
 
-    m_artworkLoader = ArtworkImageLoader::create(*document, artworkImageSrc, [weakThis = WeakPtr { *this }, index, artworkImageSrc, artworks = WTF::move(artworks)](Image* image) mutable {
+    m_artworkLoader = ArtworkImageLoader::create(*document, artworkImageSrc, [weakThis = WeakPtr { *this }, index, artworkImageSrc, rendition = WTF::move(rendition), artworks = WTF::move(artworks)](Image* image) mutable {
         RefPtr strongThis = weakThis;
         if (!strongThis)
             return;
@@ -279,10 +282,10 @@ void MediaMetadata::tryNextArtworkImage(uint32_t index, Vector<Pair>&& artworks)
             auto size = flooredIntSize(concreteObjectSize.size());
             float imageScore = imageDimensionsScore(size);
             auto& currentArtwork = strongThis->m_artworkImage;
-            auto artworkSize = currentArtwork ? currentArtwork->concreteObjectSize.size() : FloatSize { };
+            auto artworkSize = currentArtwork ? currentArtwork->descriptor.concreteObjectSize.size() : FloatSize { };
             if (!index || (currentArtwork && (imageDimensionsScore(flooredIntSize(artworkSize)) < imageScore))) {
                 strongThis->m_artworkImageSrc = artworkImageSrc;
-                strongThis->setArtworkImage(SizedImage { Ref { *image }, concreteObjectSize });
+                strongThis->setArtworkImage(DrawableImage { Ref { *image }, ImageDrawDescriptor { concreteObjectSize, rendition } });
                 strongThis->metadataUpdated();
             }
             // If selection from `sizes` attribute yielded a valid image, or we have downloaded an image bigger than the ideal size we stop.
@@ -296,7 +299,7 @@ void MediaMetadata::tryNextArtworkImage(uint32_t index, Vector<Pair>&& artworks)
     protect(m_artworkLoader)->requestImageResource();
 }
 
-void MediaMetadata::setArtworkImage(std::optional<SizedImage>&& image)
+void MediaMetadata::setArtworkImage(std::optional<DrawableImage>&& image)
 {
     m_artworkImage = WTF::move(image);
 }

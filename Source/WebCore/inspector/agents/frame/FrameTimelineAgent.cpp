@@ -61,6 +61,25 @@ Inspector::Protocol::ErrorStringOr<void> FrameTimelineAgent::setAutoCaptureEnabl
     return makeUnexpected("Not supported"_s);
 }
 
+bool FrameTimelineAgent::enabled() const
+{
+    return protect(m_instrumentingAgents)->enabledFrameTimelineAgent() == this && InspectorTimelineAgent::enabled();
+}
+
+void FrameTimelineAgent::internalEnable()
+{
+    protect(m_instrumentingAgents)->setEnabledFrameTimelineAgent(this);
+
+    InspectorTimelineAgent::internalEnable();
+}
+
+void FrameTimelineAgent::internalDisable()
+{
+    protect(m_instrumentingAgents)->setEnabledFrameTimelineAgent(nullptr);
+
+    InspectorTimelineAgent::internalDisable();
+}
+
 bool FrameTimelineAgent::tracking() const
 {
     return protect(m_instrumentingAgents)->trackingFrameTimelineAgent() == this && InspectorTimelineAgent::tracking();
@@ -85,11 +104,11 @@ void FrameTimelineAgent::internalStop()
 bool FrameTimelineAgent::shouldToggleInstrument(Inspector::Protocol::Timeline::Instrument instrument) const
 {
     // CPU and Memory stay off: their data covers the whole process, so the frontend picks which target in a
-    // process tracks them. Animation tracking stays on the page target, so the getters of that instrument would
-    // reach the page's agents.
+    // process tracks them.
     return instrument == Inspector::Protocol::Timeline::Instrument::Timeline
         || instrument == Inspector::Protocol::Timeline::Instrument::ScriptProfiler
-        || instrument == Inspector::Protocol::Timeline::Instrument::Heap;
+        || instrument == Inspector::Protocol::Timeline::Instrument::Heap
+        || instrument == Inspector::Protocol::Timeline::Instrument::Animation;
 }
 
 void FrameTimelineAgent::willInvalidateLayout(const RenderObject& renderer)
@@ -136,10 +155,10 @@ void FrameTimelineAgent::didLayout(const RenderElement& layoutRoot, const Vector
     ASSERT(entry->type == TimelineRecordType::Layout);
 
     if (!layoutAreas.isEmpty())
-        TimelineRecordFactory::appendLayoutRoot(entry->data.get(), layoutAreas[0]);
+        TimelineRecordFactory::appendLayoutRoot(protect(entry->data).get(), layoutAreas[0]);
 
     if (nodeId)
-        TimelineRecordFactory::appendNodeId(entry->data.get(), nodeId);
+        TimelineRecordFactory::appendNodeId(protect(entry->data).get(), nodeId);
 
     didCompleteCurrentRecord(TimelineRecordType::Layout);
 }
@@ -171,7 +190,7 @@ void FrameTimelineAgent::didRecalculateStyle(Document& document)
     ASSERT(entry->type == TimelineRecordType::RecalculateStyles);
 
     if (nodeId)
-        TimelineRecordFactory::appendNodeId(entry->data.get(), nodeId);
+        TimelineRecordFactory::appendNodeId(protect(entry->data).get(), nodeId);
 
     didCompleteCurrentRecord(TimelineRecordType::RecalculateStyles);
 }
@@ -198,7 +217,7 @@ void FrameTimelineAgent::didPaint(RenderObject& renderer, const LayoutRect& clip
     entry->data = TimelineRecordFactory::createPaintData(clipQuadInRootView);
 
     if (nodeId)
-        TimelineRecordFactory::appendNodeId(entry->data.get(), nodeId);
+        TimelineRecordFactory::appendNodeId(protect(entry->data).get(), nodeId);
 
     didCompleteCurrentRecord(TimelineRecordType::Paint);
 }
@@ -211,6 +230,21 @@ void FrameTimelineAgent::didEnqueueFirstContentfulPaint()
 void FrameTimelineAgent::didEnqueueLargestContentfulPaint(Element* element, unsigned area)
 {
     appendRecord(TimelineRecordFactory::createLargestContentfulPaintData(nodeIdForNode(element), area), TimelineRecordType::LargestContentfulPaint, false);
+}
+
+void FrameTimelineAgent::pageStartedAutoCapture()
+{
+    if (tracking())
+        return;
+
+    if (!instruments().contains(Inspector::Protocol::Timeline::Instrument::Timeline))
+        return;
+
+    // Like the page's agent, turn off breakpoints, which the frontend turns back on.
+    if (CheckedPtr webDebuggerAgent = debuggerAgentForProgrammaticCapture())
+        std::ignore = webDebuggerAgent->setBreakpointsActive(false);
+
+    startAutoCapture();
 }
 
 WebDebuggerAgent* FrameTimelineAgent::debuggerAgentForProgrammaticCapture() const

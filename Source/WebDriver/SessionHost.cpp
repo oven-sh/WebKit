@@ -67,8 +67,9 @@ void SessionHost::inspectorDisconnected()
 #endif
 }
 
-long SessionHost::sendCommandToBackend(const String& command, RefPtr<JSON::Object>&& parameters, Function<void (CommandResponse&&)>&& responseHandler)
+long SessionHost::sendCommandToBackend(const String& command, RefPtr<JSON::Object>&& parametersMoveIn, Function<void (CommandResponse&&)>&& responseHandler)
 {
+    const RefPtr parameters = WTF::move(parametersMoveIn);
     if (!isConnected()) {
         responseHandler({ nullptr, true });
         return 0;
@@ -82,7 +83,7 @@ long SessionHost::sendCommandToBackend(const String& command, RefPtr<JSON::Objec
     if (parameters)
         messageBuilder.append(",\"params\":"_s, parameters->toJSONString());
     messageBuilder.append('}');
-    RELEASE_LOG_INFO(SessionHost, "    SEND inspector #%04ld: Automation.%s (%u bytes)", sequenceID, makeUTF8CString(command), messageBuilder.length());
+    RELEASE_LOG_INFO(SessionHost, "    SEND inspector #%04ld: Automation.%s (%u bytes)", sequenceID, command, messageBuilder.length());
     sendMessageToBackend(messageBuilder.toString());
 
     return sequenceID;
@@ -109,7 +110,7 @@ void SessionHost::dispatchMessage(const String& message)
             return;
         dispatchBidiMessage(WTF::move(messageObject));
 #else
-        RELEASE_LOG_ERROR(SessionHost, "Received from browser message without id: %s", makeUTF8CString(message));
+        RELEASE_LOG_ERROR(SessionHost, "Received from browser message without id: %s", message);
 #endif
         return;
     }
@@ -151,13 +152,14 @@ void SessionHost::removeBrowserTerminatedObserver(const BrowserTerminatedObserve
     browserTerminatedObservers().remove(observer);
 }
 
-void SessionHost::dispatchBidiMessage(RefPtr<JSON::Object>&& event)
+void SessionHost::dispatchBidiMessage(RefPtr<JSON::Object>&& eventMoveIn)
 {
+    RefPtr event = WTF::move(eventMoveIn);
     LOG_WITH_STREAM(WebDriverBiDi, stream << "SessionHost::dispatchBidiMessage: "_s << event->toJSONString());
     if (m_bidiHandler)
         m_bidiHandler->dispatchBidiMessage(WTF::move(event));
     else
-        RELEASE_LOG(SessionHost, "No bidi message handler to dispatch message %s", makeUTF8CString(event->toJSONString()));
+        RELEASE_LOG(SessionHost, "No bidi message handler to dispatch message %s", event->toJSONString());
 }
 #endif
 

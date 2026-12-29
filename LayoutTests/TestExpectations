@@ -92,6 +92,9 @@ http/tests/site-isolation/magnify-gesture-over-cross-origin-pdf-iframe.html [ Sk
 # internal SDK builds. Re-enabled alongside the test above in the internal mac-wk2
 # expectations.
 http/tests/site-isolation/magnify-gesture-coordinates.html [ Skip ]
+# Wheel scrolling over a PDF in single page mode; enabled only on macOS (see platform/mac-wk2/TestExpectations).
+http/tests/site-isolation/scrolling/wheel-over-discrete-pdf-in-cross-origin-iframe.html [ Skip ]
+http/tests/site-isolation/scrolling/wheel-over-discrete-pdf-in-nested-same-origin-iframe.html [ Skip ]
 fast/viewport/ios [ Skip ]
 fast/quirks/ios [ Skip ]
 fast/visual-viewport/ios/ [ Skip ]
@@ -130,8 +133,12 @@ media/media-source/media-source-inband-cea608-track.html [ Skip ]
 media/modern-media-controls/ios-inline-media-controls/touch [ Skip ]
 media/modern-media-controls/overflow-support [ Skip ]
 media/modern-media-controls/visionos-inline-media-controls [ Skip ]
+# GStreamer only: H.264 in an MPEG-TS file as a plain media source, not through MSE or HLS.
+http/tests/media/video-load-mpegts-h264.html [ Skip ]
 media/wireless-route-monitoring.html [ Skip ]
 http/tests/media/modern-media-controls/overflow-support [ Skip ]
+# GStreamer only: an MPEG-TS file as a plain media source, not through MSE or HLS.
+http/tests/media/media-load-mpegts-teletext.html [ Skip ]
 media/modern-media-controls/tracks-support [ Skip ]
 fast/text-autosizing [ Skip ]
 fast/css/variables/env/ios [ Skip ]
@@ -163,7 +170,6 @@ ipc/glib [ Skip ]
 http/tests/ipc/cocoa [ Skip ]
 ipc/ios [ Skip ]
 ipc/mac [ Skip ]
-ipc/restrictedendpoints/mac [ Skip ]
 webanimations/threaded-animations [ Skip ]
 tiled-drawing/mac [ Skip ]
 
@@ -285,6 +291,7 @@ http/tests/security/clipboard/drag-drop-html-cross-origin-iframe-in-same-origin.
 fast/shapes/shape-outside-floats/shape-outside-imagedata-overflow.html [ Skip ]
 
 [ Debug ] fast/files/blob-stream-chunks.html [ Skip ]
+[ Debug ] imported/w3c/web-platform-tests/FileAPI/blob/Blob-constructor-large-part.tentative.window.html [ Skip ]
 [ Debug ] security/decode-buffer-size.html [ Skip ]
 [ Debug ] security/text-decode-long-strings.html [ Skip ]
 
@@ -322,6 +329,7 @@ fast/speechrecognition/permission-error.html [ Skip ]
 fast/speechrecognition/start-recognition-then-stop.html [ Skip ]
 fast/speechrecognition/start-second-recognition.html [ Skip ]
 fast/speechrecognition/ios/ [ Skip ]
+fast/mediastream/ios/ [ Skip ]
 imported/w3c/web-platform-tests/permissions/ [ Skip ]
 http/tests/notifications/permission/ [ Skip ]
 http/tests/permissions/ [ Skip ]
@@ -353,6 +361,9 @@ imported/w3c/web-platform-tests/html/cross-origin-opener-policy/reporting/docume
 fast/frames/frame-append-body-child-crash.html [ Slow ]
 [ Debug ] fast/frames/lots-of-objects.html [ Slow ]
 [ Debug ] fast/frames/lots-of-iframes.html [ Slow ]
+
+# Creates a WebGL context for each of its 192 subtests, which is slow in debug builds.
+[ Debug ] fast/webcodecs/videoframe-copyto-webgl.html [ Slow ]
 
 # Builds a 10000 link aria-labelledby chain, which has to be long enough to overflow the stack on
 # release builds, so it is unavoidably slow to walk in a debug build.
@@ -513,9 +524,9 @@ imported/w3c/web-platform-tests/editing/crashtests/insertparagraph-in-listitem-i
 imported/w3c/web-platform-tests/selection/anonymous/details-ancestor.html [ Pass Failure ]
 imported/w3c/web-platform-tests/selection/caret/move-around-contenteditable-false.html [ Pass Failure ]
 
-# This crash test is a timeout.
 # These crash tests time out.
 imported/w3c/web-platform-tests/selection/crashtests/selectall-and-find-svg-text-on-selectstart.html [ Timeout ]
+imported/w3c/web-platform-tests/editing/crashtests/designMode-on-when-textarea-gets-focus.html [ Timeout ]
 webanimations/asan-crash-under-web-animation-remove.html [ Timeout ]
 
 imported/w3c/web-platform-tests/selection/shadow-dom/cross-shadow-boundary-1.html [ ImageOnlyFailure ]
@@ -523,11 +534,22 @@ imported/w3c/web-platform-tests/selection/shadow-dom/cross-shadow-boundary-selec
 
 imported/w3c/web-platform-tests/selection/fire-selectionchange-event-on-pressing-backspace.html [ Pass Failure ]
 
+imported/w3c/web-platform-tests/selection/selection-range-painting-after-splitText.html?splitAt=1 [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/selection/selection-range-painting-after-splitText.html?splitAt=2 [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/selection/selection-range-painting-after-splitText.html?splitAt=3 [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/selection/selection-range-painting-after-splitText.html?splitAt=6 [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/selection/visible-selection-form-controls.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/selection/bidi/textarea-bidi-navigation.tentative.html [ Skip ]
+webkit.org/b/336941 imported/w3c/web-platform-tests/selection/bidi/caret-multiline-plaintext.tentative.html?blank-line [ Skip ]
+
 # This test hits a debug assertion in WebKit
 webkit.org/b/266465 imported/w3c/web-platform-tests/editing/run/delete.html?6001-7000 [ Skip ]
 
 # This test's output is not stable from run to run.
 imported/w3c/web-platform-tests/editing/run/undo-redo.html [ Skip ]
+
+# EditContext API is not implemented.
+webkit.org/b/269922 imported/w3c/web-platform-tests/editing/edit-context [ Skip ]
 
 # Failing as we disable setting kAUVoiceIOProperty_MuteOutput
 http/wpt/mediasession/voiceActivityDetection.html [ Failure ]
@@ -560,8 +582,8 @@ imported/w3c/web-platform-tests/service-workers/service-worker/clients-matchall-
 # Skip html/webappapis that are timing out.
 imported/w3c/web-platform-tests/html/webappapis/dynamic-markup-insertion/opening-the-input-stream/bailout-exception-vs-return-xml.window.html [ Skip ]
 imported/w3c/web-platform-tests/html/webappapis/dynamic-markup-insertion/opening-the-input-stream/ignore-opens-during-unload.window.html [ Skip ]
-imported/w3c/web-platform-tests/html/webappapis/scripting/event-loops/fully_active_document.window.html [ Skip ]
 webkit.org/b/323750 imported/w3c/web-platform-tests/html/webappapis/dynamic-markup-insertion/html-unsafe-methods/setHTMLUnsafe-runScripts.html [ Skip ]
+webkit.org/b/336912 imported/w3c/web-platform-tests/html/webappapis/dynamic-markup-insertion/opening-the-input-stream/open-with-defer-script-during-initial-about-blank-load.html [ Skip ]
 
 # Skip WPT webaudio tests that are timing out.
 imported/w3c/web-platform-tests/webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/setSinkId-with-MediaElementAudioSourceNode.https.html [ Skip ]
@@ -684,6 +706,7 @@ imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-mode
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/line_0_is_top.html [ Pass ]
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/line_1_wrapped_cue_grow_downwards.html [ Pass ]
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/line_50_percent.html [ Pass ]
+imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/line_negative_snap_to_lines_false.html [ Pass ]
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/navigate_cue_position.html [ Pass ]
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/one_line_cue_plus_wrapped_cue.html [ Pass ]
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/size_50.html [ Pass ]
@@ -696,6 +719,7 @@ imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-mode
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/selectors/cue_function/color_hex.html [ Pass ]
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/selectors/cue_function/color_hsla.html [ Pass ]
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/selectors/cue_function/id_color.html [ Pass ]
+imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/selectors/cue_function/id_outline_nested_objects.html [ Pass ]
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/selectors/cue_function/italic_object/italic_background_properties.html [ Pass ]
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/selectors/cue_function/italic_object/italic_background_shorthand.html [ Pass ]
 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/selectors/cue_function/italic_object/italic_namespace.html [ Pass ]
@@ -1048,15 +1072,9 @@ webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/navigat
 webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/navigate-to-sameorigin.html [ Skip ]
 webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/navigate-to-sameorigin-redirect.html [ Skip ]
 webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/navigate-with-coop-group-switch.https.html [ Skip ]
-webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/navigation-api-entry-points.html?go-zero [ Skip ]
 webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/navigation-api-entry-points.html?navigate [ Skip ]
-webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/navigation-api-entry-points.html?reload [ Skip ]
 webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/navigation-api-entry-points.html?traverse [ Skip ]
 webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/navigation-api-entry-points.html?traverse-to [ Skip ]
-webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/reload-of-crossorigin-initiated-entry.html?history-go-zero [ Skip ]
-webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/reload-of-crossorigin-initiated-entry.html?location-reload [ Skip ]
-webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/reload-of-crossorigin-redirected-entry.html [ Skip ]
-webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/reload-sameorigin.html [ Skip ]
 webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/replace-sameorigin.html [ Skip ]
 webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/traverse-carry-over-before-pageshow.https.html?no-store [ Skip ]
 webkit.org/b/313716 imported/w3c/web-platform-tests/html/user-activation/traverse-carry-over-before-pageshow.https.html?store [ Skip ]
@@ -1068,8 +1086,7 @@ imported/w3c/web-platform-tests/html/webappapis/scripting/processing-model-2/unh
 imported/w3c/web-platform-tests/html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/disallow-crossorigin.html [ Skip ]
 imported/w3c/web-platform-tests/html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.html [ Skip ]
 imported/w3c/web-platform-tests/html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-iframe.html [ Skip ]
-imported/w3c/web-platform-tests/html/webappapis/user-prompts/cannot-show-simple-dialogs/confirm-different-origin-frame.sub.html [ Skip ]
-imported/w3c/web-platform-tests/html/webappapis/user-prompts/cannot-show-simple-dialogs/prompt-different-origin-frame.sub.html [ Skip ]
+webkit.org/b/336912 imported/w3c/web-platform-tests/html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-resolution-order.html [ Skip ]
 imported/w3c/web-platform-tests/workers/WorkerLocation-origin.sub.window.html [ Skip ]
 imported/w3c/web-platform-tests/html/infrastructure/urls/resolving-urls/query-encoding/utf-16be.html [ Skip ]
 imported/w3c/web-platform-tests/html/infrastructure/urls/resolving-urls/query-encoding/utf-16le.html [ Skip ]
@@ -1094,9 +1111,6 @@ imported/w3c/web-platform-tests/workers/interfaces/WorkerGlobalScope/onerror/mes
 
 # Cookie tests that are flaky since their import because they fail and and out some kind of unique id.
 imported/w3c/web-platform-tests/cookies/prefix/document-cookie.non-secure.html [ Pass Failure ]
-
-# These tests have generated UUIDs in their output.
-imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/document-write/ [ Pass Failure ]
 
 # Timing out tests
 imported/w3c/web-platform-tests/workers/modules/dedicated-worker-import-data-url.any.html [ Skip ]
@@ -1136,9 +1150,6 @@ imported/w3c/web-platform-tests/html/rendering/non-replaced-elements/the-page/bo
 imported/w3c/web-platform-tests/html/rendering/non-replaced-elements/the-page/body-margin-2l.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/rendering/replaced-elements/embedded-content/change-src-while-not-displayed.html [ ImageOnlyFailure Pass ]
 imported/w3c/web-platform-tests/html/rendering/replaced-elements/images/input-image-content.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/html/rendering/widgets/button-layout/anonymous-button-content-box.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/html/rendering/widgets/button-layout/display-none-or-contents.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/html/rendering/widgets/button-layout/input-type-button-clip.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/rendering/widgets/the-select-element/option-checked-styling.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/rendering/widgets/input-checkbox-zero-size.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/rendering/widgets/input-number-text-size.tentative.html [ ImageOnlyFailure ]
@@ -1147,7 +1158,6 @@ imported/w3c/web-platform-tests/html/rendering/non-replaced-elements/the-fieldse
 imported/w3c/web-platform-tests/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/input-image-inline-alt.html [ ImageOnlyFailure ]
 webkit.org/b/252594 imported/w3c/web-platform-tests/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/video-inline-size-containment-no-crash.html [ Skip ]
 imported/w3c/web-platform-tests/html/rendering/replaced-elements/embedded-content/cross-domain-iframe.sub.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/adopt-from-image-document.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/image-loading-lazy-slow-aspect-ratio.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/range-tick-marks-02.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/rendering/non-replaced-elements/phrasing-content-0/font-element-text-decoration-color/001-x.xhtml [ ImageOnlyFailure ]
@@ -1173,9 +1183,6 @@ imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/credentialless
 # Document-Isolation-Policy requires site isolation.
 webkit.org/b/325516 imported/w3c/web-platform-tests/html/document-isolation-policy [ Skip ]
 webkit.org/b/325516 http/tests/document-isolation-policy [ Skip ]
-
-# Times out.
-webkit.org/b/214155 imported/w3c/web-platform-tests/html/cross-origin-embedder-policy/blob.https.html [ Skip ]
 
 # Newly imported WPT tests that are flaky.
 webkit.org/b/227649 imported/w3c/web-platform-tests/beacon/beacon-basic.https.window.html [ Failure Pass ]
@@ -1236,6 +1243,8 @@ imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/page-l
 imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/page-load/img-src-loading-lazy.tentative.html [ Failure Pass ]
 imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/page-load/link-rel-alternate-stylesheet.tentative.html [ Failure Pass ]
 imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/page-load/link-rel-stylesheet-nomatch-media.tentative.html [ Failure Pass ]
+imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/document-write/link-rel-alternate-stylesheet.tentative.sub.html [ Failure ]
+imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/document-write/link-rel-stylesheet-nomatch-media.tentative.sub.html [ Failure ]
 imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/page-load/math-font-script-src.tentative.html [ Failure Pass ]
 imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/page-load/math-script-src.tentative.html [ Failure Pass ]
 imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/page-load/meta-csp-img-src-none.tentative.html [ Failure Pass ]
@@ -1244,6 +1253,7 @@ imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/page-l
 imported/w3c/web-platform-tests/html/syntax/speculative-parsing/generated/page-load/svg-script-src.tentative.html [ Failure Pass ]
 imported/w3c/web-platform-tests/html/browsers/windows/targeting-cross-origin-nested-browsing-contexts.html [ Failure Pass ]
 imported/w3c/web-platform-tests/html/webappapis/update-rendering/child-document-raf-order.html [ Failure Pass ]
+imported/w3c/web-platform-tests/html/webappapis/animation-frames/spurious-frame-callbacks-optimization.html [ Skip ] # Does not generate proper output
 imported/w3c/web-platform-tests/html/rendering/replaced-elements/attributes-for-embedded-content-and-images/img-aspect-ratio-lazy.html [ Failure Pass ]
 imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/muted-errors.sub.html [ Failure Pass ]
 imported/w3c/web-platform-tests/html/semantics/scripting-1/the-script-element/microtasks/evaluation-order-1-nothrow-static-import.any.worker.html [ Skip ] # Does not generate proper output
@@ -1280,6 +1290,7 @@ imported/w3c/web-platform-tests/html/dom/elements/global-attributes/dir-shadow-3
 
 # csp tests which fail stress test mode.
 imported/w3c/web-platform-tests/content-security-policy/font-src/font-match-allowed.sub.html [ Failure Pass ]
+imported/w3c/web-platform-tests/content-security-policy/font-src/shared-stylesheet-font-cache-bypass-strict-first.html [ Failure Pass ]
 
 [ Debug ] imported/w3c/web-platform-tests/service-workers/service-worker/getregistrations.https.html [ Slow ]
 [ Debug ] imported/w3c/web-platform-tests/service-workers/service-worker/multiple-update.https.html [ Slow ]
@@ -1389,11 +1400,10 @@ imported/w3c/web-platform-tests/content-security-policy/reporting-api/dedicated-
 # Skip Content Security Policy tests that time out
 imported/w3c/web-platform-tests/content-security-policy/sandbox/autoplay-disabled-by-csp.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-trusted_types_eval_DedicatedWorker.html [ Skip ]
-imported/w3c/web-platform-tests/content-security-policy/script-src/tentative/script-url-blocked-report-contains-hash-dedicated-worker.https.html [ Skip ]
-imported/w3c/web-platform-tests/content-security-policy/script-src/tentative/script-url-blocked-report-contains-hash-service-worker.https.html [ Skip ]
-imported/w3c/web-platform-tests/content-security-policy/script-src/tentative/script-url-blocked-report-contains-hash-shared-worker.https.html [ Skip ]
-imported/w3c/web-platform-tests/content-security-policy/script-src/tentative/script-url-blocked-report-contains-hash.https.html [ Skip ]
+imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-trusted_types_eval_report_only_policies.window.html [ Skip ]
+imported/w3c/web-platform-tests/content-security-policy/script-src/script-src-trusted_types_eval_report_only_policies_without_default_policy.window.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/child-src/child-src-cross-origin-load.sub.html [ Skip ]
+imported/w3c/web-platform-tests/content-security-policy/connect-src/connect-src-json-import-in-worker-and-worklet-blocked.https.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/connect-src/connect-src-webtransport-allowed.sub.https.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/connect-src/connect-src-webtransport-hashes.sub.https.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/frame-ancestors/frame-ancestors-nested-cross-in-cross-none-block.html [ Skip ]
@@ -1452,10 +1462,12 @@ imported/w3c/web-platform-tests/content-security-policy/navigation/to-javascript
 imported/w3c/web-platform-tests/content-security-policy/resource-hints/prefetch-ignores-prefetch-src.sub.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/img-src-redirect-upgrade-reporting.https.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/inside-dedicated-worker.html [ Skip ]
+imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/inside-nested-dedicated-worker.html [ Skip ]
 webkit.org/b/246442 imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/inside-service-worker.https.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/script-sample-no-opt-in.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/securitypolicyviolation-block-cross-origin-image-from-script.sub.html [ Skip ]
-imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/targeting.html [ Skip ]
+imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/targeting-for-inline-handler-in-markup-then-disconnected.html [ Skip ]
+imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/targeting-for-inline-handler-in-markup.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/securitypolicyviolation/upgrade-insecure-requests-reporting.https.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/reporting/post-redirect-stacktrace.https.html [ Skip ]
 imported/w3c/web-platform-tests/content-security-policy/reporting/report-original-url.sub.html [ Skip ]
@@ -1548,8 +1560,6 @@ webkit.org/b/309872 imported/w3c/web-platform-tests/permissions-policy/reporting
 webkit.org/b/309872 imported/w3c/web-platform-tests/permissions-policy/reporting/screen-wake-lock-reporting.https.html [ Skip ]
 webkit.org/b/309872 imported/w3c/web-platform-tests/permissions-policy/reporting/sync-xhr-report-only.html [ Skip ]
 
-webkit.org/b/182292 imported/w3c/web-platform-tests/css/cssom-view/scrollingElement-quirks-dynamic-001.html [ ImageOnlyFailure ]
-webkit.org/b/182292 imported/w3c/web-platform-tests/css/cssom-view/scrollingElement-quirks-dynamic-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/eventsource/dedicated-worker/eventsource-constructor-non-same-origin.htm [ Skip ]
 imported/w3c/web-platform-tests/mediacapture-fromelement/capture.html [ Failure ]
 imported/w3c/web-platform-tests/mediacapture-fromelement/ended.html [ Failure ]
@@ -1991,7 +2001,6 @@ imported/w3c/web-platform-tests/css/css-grid/abspos/orthogonal-positioned-grid-d
 imported/w3c/web-platform-tests/css/css-grid/abspos/orthogonal-positioned-grid-descendants-013.html [ Pass Failure ]
 imported/w3c/web-platform-tests/css/css-grid/abspos/orthogonal-positioned-grid-descendants-015.html [ Pass Failure ]
 
-webkit.org/b/216146 imported/w3c/web-platform-tests/css/css-grid/alignment/grid-baseline-align-001.html [ ImageOnlyFailure ]
 webkit.org/b/216146 imported/w3c/web-platform-tests/css/css-grid/alignment/grid-baseline-justify-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/alignment/grid-content-distribution-029.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/alignment/self-baseline/grid-self-baseline-002-b.html [ ImageOnlyFailure ]
@@ -2032,11 +2041,7 @@ imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-fill-rever
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-fill-reverse-align-self-001.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-fill-reverse-justify-content-001.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-001a.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-002a.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-002b.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-003a.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-003c.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-006c.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-008.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-item-baseline-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-item-baseline-002.html [ ImageOnlyFailure ]
@@ -2046,7 +2051,7 @@ imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lan
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-item-baseline-005.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-item-baseline-synthesized-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-item-baseline-synthesized-002.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-content-baseline-001.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-lanes-grid-item-content-baseline-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002a.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/grid-lanes-grid-item-self-baseline-002b.html [ ImageOnlyFailure ]
@@ -2066,23 +2071,10 @@ imported/w3c/web-platform-tests/css/css-grid/grid-lanes/intrinsic-sizing/grid-la
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-003-mix2.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-004-mix1.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-004-mix2.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-multi-span-001.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-multi-span-002.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-multi-span-003.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-multi-span-004.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-multi-span-006.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-multi-span-007.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-multi-span-008.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-multi-span-009.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-multi-span-010.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-multi-span-011.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-multi-span-012.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-fill-reverse-dense-packing-definite-size-001.tentative.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/row-dense-packing-multi-span-001.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/row-dense-packing-multi-span-002.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/row-dense-packing-multi-span-003.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/row-dense-packing-multi-span-004.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/row-dense-packing-multi-span-005.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/row-fill-reverse-dense-packing-definite-size-001.tentative.html [ ImageOnlyFailure ]
 # Grid lanes does not use the limited min-content contribution for items spanning flexible tracks under a min-content constraint.
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/items/column-flex-spanning-items.html [ ImageOnlyFailure ]
@@ -2351,11 +2343,8 @@ imported/w3c/web-platform-tests/css/css-grid/grid-lanes/abspos/row-grid-lanes-oo
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/abspos/row-grid-lanes-oof-track-reverse-003.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/abspos/row-grid-lanes-oof-track-reverse-rtl-001.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/column-dense-packing-align-items-002.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/column-dense-packing-align-items-multi-span-001.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/column-dense-packing-align-items-multi-span-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/column-dense-packing-align-items-multi-span-003.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/column-dense-packing-align-self-002.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/column-dense-packing-align-self-multi-span-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/column-dense-packing-align-self-multi-span-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/column-fill-reverse-align-items-multi-span-indefinite-size-001.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/column-fill-reverse-align-items-stretch-indefinite-size-001.tentative.html [ ImageOnlyFailure ]
@@ -2372,16 +2361,13 @@ imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-dense-pack
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-dense-packing-justify-items-multi-span-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-dense-packing-justify-items-multi-span-003.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-dense-packing-justify-self-002.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-dense-packing-justify-self-multi-span-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-dense-packing-justify-self-multi-span-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-fill-reverse-dense-packing-justify-items-multi-span-001.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-track-reverse-dense-packing-justify-items-multi-span-001.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/alignment/row-track-reverse-dense-packing-justify-self-multi-span-001.tentative.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-dense-packing-fit-tolerance-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-fill-reverse-dense-packing-fit-tolerance-001.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-track-reverse-dense-packing-fit-tolerance-001.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/column-track-reverse-dense-packing-fit-tolerance-002.tentative.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/row-dense-packing-fit-tolerance-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/row-track-reverse-dense-packing-fit-tolerance-001.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/item-placement/dense-packing/row-track-reverse-dense-packing-fit-tolerance-002.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-grid/grid-lanes/overflow/grid-lanes-overflow-reverse-001.tentative.html [ ImageOnlyFailure ]
@@ -2436,6 +2422,10 @@ webkit.org/b/185859 imported/w3c/web-platform-tests/css/selectors/focus-visible-
 webkit.org/b/185859 imported/w3c/web-platform-tests/css/selectors/focus-visible-003.html [ Skip ]
 webkit.org/b/185859 imported/w3c/web-platform-tests/css/selectors/focus-visible-004.html [ Skip ]
 webkit.org/b/217904 imported/w3c/web-platform-tests/css/selectors/is-where-visited.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/selectors/focus-within-shadow-007.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/selectors/focus-within-shadow-008.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/selectors/crashtests/chrome-bug-565742178.html [ Skip ]
+webkit.org/b/336937 imported/w3c/web-platform-tests/css/selectors/invalidation/input-in-range-with-disabled.html [ Skip ]
 
 # This test is bit heavy for debug
 [ Debug ] imported/w3c/web-platform-tests/css/selectors/invalidation/has-complexity.html [ Skip ]
@@ -2623,7 +2613,6 @@ webkit.org/b/186045 imported/w3c/web-platform-tests/html/semantics/embedded-cont
 webkit.org/b/186045 imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/track/track-element/track-cue-rendering-transformed-video.html [ Skip ]
 webkit.org/b/186045 imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/track/track-element/track-webvtt-non-snap-to-lines.html [ Skip ]
 webkit.org/b/186045 imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/track/track-element/track-webvtt-two-cue-layout-after-first-end.html [ Skip ]
-webkit.org/b/186045 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/available-images.html [ Skip ]
 webkit.org/b/186045 imported/w3c/web-platform-tests/apng/animated-png-timeout.html [ Skip ]
 webkit.org/b/186045 imported/w3c/web-platform-tests/css/css-font-loading/fontface-descriptor-updates.html [ Skip ]
 webkit.org/b/186045 imported/w3c/web-platform-tests/css/css-fonts/font-display/font-display-change.html [ Skip ]
@@ -2654,7 +2643,6 @@ imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/t
 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-iframe-element/cross_origin_parentage.sub.html [ Skip ]
 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-iframe-element/src-repeated-in-ancestor.html [ Skip ]
 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/decode/image-decode-iframe.html [ Skip ]
-imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/invalid-src.html [ Skip ]
 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/srcset/srcset-w-reselect-on-resize.html [ Skip ]
 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-object-element/object-events.html [ Skip ]
 
@@ -2757,37 +2745,21 @@ imported/w3c/web-platform-tests/svg/render/reftests/blending-001.svg [ ImageOnly
 imported/w3c/web-platform-tests/svg/render/reftests/blending-svg-root-contain-paint.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/svg/render/reftests/blending-svg-root-flex-item-z-index.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/svg/render/reftests/blending-svg-will-change-opacity.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/svg/render/reftests/svg-stacking-context-contains-descendant-z-index.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/svg/layout/svg-foreign-relayout-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/svg/layout/svg-foreign-relayout-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/svg/text/reftests/text-clipped-offscreen-move-onscreen.html [ Skip ]
 imported/w3c/web-platform-tests/svg/text/reftests/first-letter.svg [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/svg/text/reftests/text-context-fill.svg [ ImageOnlyFailure ]
 
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/css-linked-parameters-precedence-1.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/css-linked-parameters-precedence-2.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/img-with-custom-property-dynamic.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/img-with-linked-parameters-1.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/img-with-linked-parameters-2.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/img-with-url-fragment-identifiers-1.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/img-with-url-fragment-identifiers-2.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/img-with-url-function-1.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/img-with-url-function-2.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-background-image.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-basic.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-currentcolor-typed.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-currentcolor-untyped.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-duplicate-name.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-dynamic.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-fallback.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-geometry.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-invalid-typed-value.html [ ImageOnlyFailure ]
-webkit.org/b/333007 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-per-container.html [ ImageOnlyFailure ]
+webkit.org/b/336711 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-color.html [ ImageOnlyFailure ]
+webkit.org/b/336711 imported/w3c/web-platform-tests/svg/styling/css-linked-parameters/link-parameters-color-value.html [ ImageOnlyFailure ]
+
 imported/w3c/web-platform-tests/svg/animations/slider-switch.html [ Skip ]
 imported/w3c/web-platform-tests/svg/animations/cyclic-syncbase-2.html [ Skip ]
 imported/w3c/web-platform-tests/svg/animations/eventbase-non-svg-element.html [ Skip ]
 imported/w3c/web-platform-tests/svg/animations/cyclic-syncbase-events.html [ Skip ]
 imported/w3c/web-platform-tests/svg/painting/marker-orient-001.svg [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/svg/painting/mask-containing-image-with-clip-path.svg [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/svg/painting/reftests/gradient-external-reference.svg [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/svg/painting/reftests/non-scaling-stroke-003.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/svg/painting/reftests/paint-context-004.svg [ ImageOnlyFailure ]
@@ -2873,6 +2845,7 @@ fast/webgpu/queued-render-work.html [ Slow ]
 
 # Regression tests
 
+fast/webgpu/regression/draw-indexed-cache-size-cap-eviction.html [ Slow ]
 fast/webgpu/regression/repro_275108.html [ Pass Failure Timeout ]
 [ Debug ] fast/webgpu/regression/repro_275624.html [ Skip ]
 fast/webgpu/regression/webkit.svg [ Skip ]
@@ -2930,7 +2903,6 @@ imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/
 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/empty-src-no-current-request.html [ Pass Failure ]
 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/relevant-mutations-lazy.html [ Pass Failure ]
 
-webkit.org/b/314302 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/update-the-image-data/lazy-out-of-band-load.html [ Pass Failure ]
 
 # Imported Mozilla SVG tests
 webkit.org/b/32177 imported/mozilla/svg/as-image/background-image-rect-1png.html [ ImageOnlyFailure ]
@@ -3235,7 +3207,6 @@ imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-clip-3.html [ Im
 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-clip-4.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-clip-5.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-clip-6.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-clip-7.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-composite-2d.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-image-cors-001.sub.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-image-svg-gradient-zoomed.html [ ImageOnlyFailure ]
@@ -3266,7 +3237,6 @@ webkit.org/b/229370 imported/w3c/web-platform-tests/css/css-masking/clip/clip-fi
 webkit.org/b/233543 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-image-ib-split.html [ ImageOnlyFailure ]
 webkit.org/b/233543 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-image-ib-split-2.html [ ImageOnlyFailure ]
 
-imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-clip-1.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-clip-2.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-composite-2c.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-clip-8.html [ ImageOnlyFailure ]
@@ -3555,6 +3525,10 @@ imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/
 webkit.org/b/168066 performance-api/performance-now-api.html [ Pass Failure ]
 webkit.org/b/168005 performance-api/performance-now-time-origin-in-worker.html [ Pass Failure ]
 
+imported/w3c/web-platform-tests/css/css-typed-om/cycle-in-unparsed-value-crash.html [ Crash ]
+imported/w3c/web-platform-tests/css/css-typed-om/background-image-gradient.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-typed-om/the-stylepropertymap/invalidation.html [ Skip ]
+
 # text-spacing: These tests generate a bunch of render tree dumps
 imported/w3c/web-platform-tests/css/css-text/text-spacing-trim [ Skip ]
 
@@ -3764,9 +3738,6 @@ webkit.org/b/257049 imported/w3c/web-platform-tests/css/css-text/white-space/tra
 webkit.org/b/257049 imported/w3c/web-platform-tests/css/css-text/white-space/trailing-ideographic-space-break-spaces-005.html [ ImageOnlyFailure ]
 webkit.org/b/257049 imported/w3c/web-platform-tests/css/css-text/white-space/trailing-ideographic-space-break-spaces-006.html [ ImageOnlyFailure ]
 webkit.org/b/257049 imported/w3c/web-platform-tests/css/css-text/white-space/trailing-ideographic-space-break-spaces-007.html [ ImageOnlyFailure ]
-webkit.org/b/257049 imported/w3c/web-platform-tests/css/css-text/white-space/trailing-ogham-001.html [ ImageOnlyFailure ]
-webkit.org/b/257049 imported/w3c/web-platform-tests/css/css-text/white-space/trailing-ogham-002.html [ ImageOnlyFailure ]
-webkit.org/b/257049 imported/w3c/web-platform-tests/css/css-text/white-space/trailing-ogham-003.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-text/white-space/tab-stop-with-float-001.html?class=rtl [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-text/white-space/trailing-ideographic-space-026.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-text/white-space/trailing-ideographic-space-027.html [ ImageOnlyFailure ]
@@ -4256,15 +4227,9 @@ webkit.org/b/324326 imported/w3c/web-platform-tests/css/css-overflow/scroll-axis
 # Tests that failed on the 2026-02-02 import of css-overflow
 imported/w3c/web-platform-tests/css/css-overflow/clip-008.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/column-style-change-triggers-relayout.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/block-ellipsis-030.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/discard/discard-multicol-001.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/discard/discard-multicol-002.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/discard/discard-multicol-003.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/discard/discard-multicol-004.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-019.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-auto-with-ruby-005.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/line-clamp/webkit-line-clamp-024.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/webkit-line-clamp-036.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/line-clamp/webkit-line-clamp-040.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/line-clamp/webkit-line-clamp-045.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/line-clamp/webkit-line-clamp-048.html [ ImageOnlyFailure ]
@@ -4274,21 +4239,16 @@ imported/w3c/web-platform-tests/css/css-overflow/line-clamp/webkit-line-clamp-05
 imported/w3c/web-platform-tests/css/css-overflow/line-clamp/webkit-line-clamp-053.html [ ImageOnlyFailure ]
 
 # Tests that failed on the 2026-10-15 import of css-overflow/line-clamp
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-auto-063.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/line-clamp/webkit-line-clamp-035.html [ ImageOnlyFailure ]
 
-# Tests that failed on the 2026-11-23 import of css-overflow/line-clamp
-# Removing characters when no soft wrap opportunity fits the block ellipsis (https://github.com/w3c/csswg-drafts/issues/14448).
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/block-ellipsis-043.tentative.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/block-ellipsis-044.tentative.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/block-ellipsis-045.tentative.html [ ImageOnlyFailure ]
+# These ::first-letter and ::first-line tests expect the whole line to be displaced by the block ellipsis, which since https://github.com/w3c/csswg-drafts/issues/14448
+# instead removes characters off the end of the line. Updating them depends on whether the whole line is displaced when not even one character fits.
+imported/w3c/web-platform-tests/css/css-overflow/line-clamp/block-ellipsis-019.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-overflow/line-clamp/block-ellipsis-020.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-overflow/line-clamp/block-ellipsis-021.html [ ImageOnlyFailure ]
+
 # line-clamp on form controls.
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-form-button-001.tentative.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-form-fieldset-001.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-form-select-001.tentative.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-form-textarea-001.tentative.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-form-textarea-002.tentative.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/line-clamp/line-clamp-form-textarea-003.tentative.html [ ImageOnlyFailure ]
 
 imported/w3c/web-platform-tests/css/css-overflow/overflow-clip-margin-013.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/overflow-clip-margin-014.html [ ImageOnlyFailure ]
@@ -4300,7 +4260,6 @@ imported/w3c/web-platform-tests/css/css-overflow/overflow-clip-margin-019.html [
 imported/w3c/web-platform-tests/css/css-overflow/overflow-clip-margin-020.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/overflow-clipped-transparent-border-clip.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/single-axis-overflow-clip-rtl.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overflow/single-axis-overflow-scroll-to-clip.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/text-overflow-ellipsis-editable-div-with-caret.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/text-overflow-string-024.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-overflow/text-overflow-string-025.tentative.html [ ImageOnlyFailure ]
@@ -4636,6 +4595,8 @@ imported/w3c/web-platform-tests/css/css-images/radial-gradient-line-height-relat
 webkit.org/b/225407 imported/w3c/web-platform-tests/css/css-animations/nested-scale-animations.html [ ImageOnlyFailure ]
 webkit.org/b/225407 imported/w3c/web-platform-tests/css/css-animations/transform-animation-under-large-scale.html [ ImageOnlyFailure ]
 webkit.org/b/324039 imported/w3c/web-platform-tests/css/css-animations/keyframes-tree-scoped-property-with-var.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-animations/inherited-animation-opacity.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-animations/inherited-animation-transform.html [ ImageOnlyFailure ]
 webkit.org/b/203356 imported/w3c/web-platform-tests/css/css-transitions/properties-value-003.html [ Failure Pass Timeout ]
 imported/w3c/web-platform-tests/css/css-transitions/transitioncancel-003.html [ Failure Pass ]
 webkit.org/b/324038 imported/w3c/web-platform-tests/css/css-transitions/crashtests/transition-shape-outside-crash.html [ Skip ]
@@ -4644,12 +4605,10 @@ webkit.org/b/324038 imported/w3c/web-platform-tests/css/css-transitions/crashtes
 # The "Shared between elements within a property - shorthand" subtest compares two random() draws in
 # a margin shorthand for inequality and does not always get distinct ones.
 imported/w3c/web-platform-tests/css/css-values/random-computed.tentative.html [ Failure Pass ]
-webkit.org/b/259025 imported/w3c/web-platform-tests/css/css-values/ic-unit-015.html [ ImageOnlyFailure ]
 webkit.org/b/277995 imported/w3c/web-platform-tests/css/css-values/viewport-units-scrollbars-auto-vhw-001.html [ ImageOnlyFailure ]
 webkit.org/b/277995 imported/w3c/web-platform-tests/css/css-values/viewport-units-scrollbars-scroll-vhw-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-values/calc-min-height-block-1.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-values/calc-min-width-block-intrinsic-1.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-values/ch-unit-019.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-values/resolution-with-percentage-without-context.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-values/viewport-units-scrollbars-scroll-vw-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-values/vh-update-and-transition-in-subframe.html [ Skip ]
@@ -4672,6 +4631,7 @@ imported/w3c/web-platform-tests/css/css-sizing/fit-content-max-inline-size.tenta
 imported/w3c/web-platform-tests/css/css-sizing/fit-content-min-inline-size.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/intrinsic-percent-replaced-023.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/intrinsic-percent-replaced-030.tentative.html [ ImageOnlyFailure ]
+webkit.org/b/335788 imported/w3c/web-platform-tests/css/css-sizing/intrinsic-percent-replaced-037.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/replaced-max-height-min-content.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/replaced-min-height-min-content.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/aspect-ratio/replaced-element-047.tentative.html [ ImageOnlyFailure ]
@@ -4681,7 +4641,6 @@ imported/w3c/web-platform-tests/css/css-sizing/stretch/cache-miss-001.html [ Ima
 imported/w3c/web-platform-tests/css/css-sizing/replaced-max-width-with-height-fit-content.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/replaced-max-width-with-height-max-content.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/replaced-max-width-with-height-min-content.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-cross-origin.sub.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-meta-after-head.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-meta-dynamic-append-to-doc.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-meta-dynamic-append.html [ ImageOnlyFailure ]
@@ -4690,7 +4649,23 @@ imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-ifra
 imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-meta-dynamic-write.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-request-resize.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-navigation.html [ Skip ]
+# Responsive iframes are not implemented. These wait for a resize that never happens and time out.
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-cross-origin.sub.html [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html?container=subdomain,origin=cross,allow=wildcard,expect=400 [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html?container=subdomain,origin=same,allow=wildcard,expect=400 [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html?origin=cross,allow=parent,expect=400 [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html?origin=cross,allow=star,expect=400 [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html?origin=same,allow=http,expect=400 [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html?origin=same,allow=multiple,expect=400 [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html?origin=same,allow=parent,expect=400 [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html?origin=same,allow=self,expect=400 [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html?origin=same,allow=star,expect=400 [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html?origin=subdomain,allow=parent,expect=400 [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html?origin=subdomain,allow=star,expect=400 [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-navigation.html?origin=cross [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-navigation.html?origin=same [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-navigation-unsized.html?origin=cross [ Skip ]
+imported/w3c/web-platform-tests/css/css-sizing/responsive-iframe/responsive-iframe-navigation-unsized.html?origin=same [ Skip ]
 
 # wpt css-text-decor failures
 webkit.org/b/230041 imported/w3c/web-platform-tests/css/css-text-decor/text-decoration-color-selection-pseudo-01.html [ ImageOnlyFailure ]
@@ -4910,7 +4885,10 @@ webkit.org/b/206881 imported/w3c/web-platform-tests/css/css-fonts/font-family-na
 webkit.org/b/206881 imported/w3c/web-platform-tests/css/css-fonts/font-family-name-024.xht [ ImageOnlyFailure ]
 webkit.org/b/206881 imported/w3c/web-platform-tests/css/css-fonts/font-family-name-025.html [ ImageOnlyFailure ]
 webkit.org/b/206881 imported/w3c/web-platform-tests/css/css-fonts/font-kerning-04.html [ ImageOnlyFailure ]
-webkit.org/b/206882 imported/w3c/web-platform-tests/css/css-fonts/variations/at-font-face-font-matching.html [ Failure ]
+imported/w3c/web-platform-tests/css/css-fonts/metrics-override-small-lineheight.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-fonts/small-caps-letter-spacing-001.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-fonts/small-caps-letter-spacing-002.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-fonts/variations/ital-variable.html [ ImageOnlyFailure ]
 webkit.org/b/214300 imported/w3c/web-platform-tests/css/css-fonts/font-language-override-01.html [ ImageOnlyFailure ]
 webkit.org/b/214300 imported/w3c/web-platform-tests/css/css-fonts/test-synthetic-italic-2.html [ ImageOnlyFailure ]
 webkit.org/b/214300 imported/w3c/web-platform-tests/css/css-fonts/test-synthetic-italic-3.html [ ImageOnlyFailure ]
@@ -4994,6 +4972,10 @@ webkit.org/b/320901 webgl/2.0.y/conformance/glsl/misc/shader-with-double-undersc
 webkit.org/b/320901 webgl/2.0.y/conformance/textures/misc/tex-image-svg-image-no-natural-width-and-height.html [ Failure ]
 webkit.org/b/320901 webgl/2.0.y/conformance2/rendering/blitframebuffer-test.html [ Failure ]
 
+# The 16384x16384 DEPTH24_STENCIL8 drawing buffer exceeds ANGLE's texture size limit since ANGLE 1bddff36fb, and the context is lost.
+webkit.org/b/336146 webgl/1.0.x/conformance/rendering/rendering-stencil-large-viewport.html [ Failure ]
+webkit.org/b/336146 webgl/2.0.y/conformance/rendering/rendering-stencil-large-viewport.html [ Failure ]
+
 # pre-wrap progression. Other rendering engines agree with the result.
 webkit.org/b/206168 [ Debug ] fast/dom/insert-span-into-long-text-bug-28245.html [ Skip ]
 
@@ -5048,9 +5030,11 @@ webkit.org/b/279023 imported/w3c/web-platform-tests/css/css-transforms/transform
 webkit.org/b/279023 imported/w3c/web-platform-tests/css/css-transforms/transform-box/svgbox-stroke-box-003.html [ ImageOnlyFailure ]
 webkit.org/b/279023 imported/w3c/web-platform-tests/css/css-transforms/transform-box/svgbox-stroke-box-004.html [ ImageOnlyFailure ]
 webkit.org/b/279023 imported/w3c/web-platform-tests/css/css-transforms/transform-box/svgbox-stroke-box-005.html [ ImageOnlyFailure ]
-webkit.org/b/279023 imported/w3c/web-platform-tests/css/css-transforms/transform-iframe-scroll-position.html [ ImageOnlyFailure ]
 webkit.org/b/279023 imported/w3c/web-platform-tests/css/css-transforms/transforms-skewY.html [ ImageOnlyFailure ]
 webkit.org/b/279023 imported/w3c/web-platform-tests/css/css-transforms/fractional-scale-gradient-bg-obscure-red-bg.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-transforms/backface-visibility-hidden-background-blend-mode.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-transforms/perspective-svg-child-001.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-transforms/perspective-svg-child-002.html [ ImageOnlyFailure ]
 
 webkit.org/b/208396 http/tests/misc/object-embedding-svg-delayed-size-negotiation-2.htm [ Pass Failure ]
 
@@ -5062,9 +5046,6 @@ webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/availa
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/available-size-013.html [ ImageOnlyFailure ]
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/available-size-014.html [ ImageOnlyFailure ]
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/available-size-017.html [ ImageOnlyFailure ]
-webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/background-position-vrl-018.xht [ ImageOnlyFailure ]
-webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/background-position-vrl-020.xht [ ImageOnlyFailure ]
-webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/background-position-vrl-022.xht [ ImageOnlyFailure ]
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/ch-units-vrl-001.html [ ImageOnlyFailure ]
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/ch-units-vrl-002.html [ ImageOnlyFailure ]
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/ch-units-vrl-005.html [ ImageOnlyFailure ]
@@ -5072,12 +5053,7 @@ webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/ch-uni
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/ch-units-vrl-007.html [ ImageOnlyFailure ]
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/ch-units-vrl-008.html [ ImageOnlyFailure ]
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/mongolian-orientation-001.html [ ImageOnlyFailure ]
-webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/normal-flow-overconstrained-vrl-002.xht [ ImageOnlyFailure ]
-webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/normal-flow-overconstrained-vrl-004.xht [ ImageOnlyFailure ]
-webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/overconstrained-rel-pos-ltr-left-right-vrl-004.xht [ ImageOnlyFailure ]
-webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/overconstrained-rel-pos-ltr-top-bottom-vrl-002.xht [ ImageOnlyFailure ]
-webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/overconstrained-rel-pos-rtl-left-right-vlr-009.xht [ ImageOnlyFailure ]
-webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/overconstrained-rel-pos-rtl-left-right-vrl-008.xht [ ImageOnlyFailure ]
+webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/orthogonal-cell-rowspan-003.html [ ImageOnlyFailure ]
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/overconstrained-rel-pos-rtl-top-bottom-vlr-007.xht [ ImageOnlyFailure ]
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/overconstrained-rel-pos-rtl-top-bottom-vrl-006.xht [ ImageOnlyFailure ]
 webkit.org/b/209080 imported/w3c/web-platform-tests/css/css-writing-modes/sizing-orthog-prct-vrl-in-htb-001.xht [ ImageOnlyFailure ]
@@ -5126,7 +5102,6 @@ imported/w3c/web-platform-tests/css/css-flexbox/inline-flexbox-vertical-rl-image
 
 # text-combine-upright bugs
 webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-layout-rules-001.html [ ImageOnlyFailure ]
-webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-value-all-001.html [ ImageOnlyFailure ]
 webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-value-all-002.html [ ImageOnlyFailure ]
 webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-value-all-003.html [ ImageOnlyFailure ]
 webkit.org/b/234706 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-value-digits2-001.html [ ImageOnlyFailure ]
@@ -5139,7 +5114,6 @@ webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-c
 webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-compression-002.html [ ImageOnlyFailure ]
 webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-compression-003.html [ ImageOnlyFailure ]
 webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-compression-004.html [ ImageOnlyFailure ]
-webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-compression-005a.html [ ImageOnlyFailure ]
 webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-compression-006.html [ ImageOnlyFailure ]
 webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-compression-006a.html [ ImageOnlyFailure ]
 webkit.org/b/234704 imported/w3c/web-platform-tests/css/css-writing-modes/text-combine-upright-compression-007.html [ ImageOnlyFailure ]
@@ -5222,14 +5196,14 @@ imported/w3c/web-platform-tests/html/canvas/offscreen/fill-and-stroke-styles/2d.
 imported/w3c/web-platform-tests/html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.hueInterpolationMethod.w.html [ ImageOnlyFailure ]
 
 webkit.org/b/209460 imported/w3c/web-platform-tests/css/css-grid/abspos/descendant-static-position-002.html [ ImageOnlyFailure ]
-webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-grid/alignment/grid-item-content-baseline-001.html [ ImageOnlyFailure ]
-webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-grid/alignment/grid-item-content-baseline-002.html [ ImageOnlyFailure ]
-webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-grid/alignment/grid-item-content-baseline-003.html [ ImageOnlyFailure ]
-webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-grid/alignment/grid-item-content-baseline-004.html [ ImageOnlyFailure ]
-webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-grid/alignment/grid-item-mixed-baseline-001.html [ ImageOnlyFailure ]
-webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-grid/alignment/grid-item-mixed-baseline-002.html [ ImageOnlyFailure ]
-webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-grid/alignment/grid-item-mixed-baseline-003.html [ ImageOnlyFailure ]
-webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-grid/alignment/grid-item-mixed-baseline-004.html [ ImageOnlyFailure ]
+webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-item-content-baseline-001.html [ ImageOnlyFailure ]
+webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-item-content-baseline-002.html [ ImageOnlyFailure ]
+webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-item-content-baseline-003.html [ ImageOnlyFailure ]
+webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-item-content-baseline-004.html [ ImageOnlyFailure ]
+webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-item-mixed-baseline-001.html [ ImageOnlyFailure ]
+webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-item-mixed-baseline-002.html [ ImageOnlyFailure ]
+webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-item-mixed-baseline-003.html [ ImageOnlyFailure ]
+webkit.org/b/212246 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-item-mixed-baseline-004.html [ ImageOnlyFailure ]
 
 # Only Cocoa ports support the -apple-system font keywords
 fast/text/text-styles/-apple-system [ ImageOnlyFailure ]
@@ -5307,6 +5281,15 @@ webkit.org/b/214387 imported/w3c/web-platform-tests/svg/animations/seeking-event
 webkit.org/b/214453 imported/w3c/web-platform-tests/css/css-align/baseline-rules/grid-item-input-type-number.html [ ImageOnlyFailure ]
 webkit.org/b/214453 imported/w3c/web-platform-tests/css/css-align/baseline-rules/grid-item-input-type-text.html [ ImageOnlyFailure ]
 webkit.org/b/214453 imported/w3c/web-platform-tests/css/css-align/baseline-rules/synthesized-baseline-table-cell-001.html [ ImageOnlyFailure ]
+
+# align-content: baseline is not supported (and not parsed) until it is properly implemented.
+webkit.org/b/316213 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline [ Failure Missing ]
+webkit.org/b/316213 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/align-content-block-001.html [ ImageOnlyFailure ]
+webkit.org/b/316213 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/align-content-block-012.html [ ImageOnlyFailure ]
+webkit.org/b/316213 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-baseline-align-001.html [ ImageOnlyFailure ]
+webkit.org/b/316213 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-baseline-justify-001.html [ ImageOnlyFailure ]
+# Passes vacuously: the cyclic-dependency fallback for baseline alignment is `start`, same as an unsupported value.
+webkit.org/b/316213 imported/w3c/web-platform-tests/css/css-align/content-distribution/baseline/grid-baseline-align-cycles-001.html [ Pass ]
 
 webkit.org/b/245347 imported/w3c/web-platform-tests/css/css-color/at-color-profile-001.html [ ImageOnlyFailure ]
 webkit.org/b/245347 imported/w3c/web-platform-tests/css/css-color/currentcolor-003.html [ ImageOnlyFailure ]
@@ -5561,6 +5544,22 @@ imported/w3c/web-platform-tests/css/css-multicol/column-height-028.html [ ImageO
 imported/w3c/web-platform-tests/css/css-multicol/column-height-029.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-multicol/column-wrap-no-constraints-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-multicol/multicol-on-broken-image-alt-text.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/ancestor-toggle-spanner-002.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/column-height-030.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/max-height-stretch-relayout.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/multicol-fill-auto-005.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/multicol-fill-balance-032.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/multicol-fill-balance-034.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/multicol-fill-balance-035.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/multicol-fill-balance-036.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/multicol-fill-balance-038.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/multicol-fill-balance-039.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/multicol-fill-balance-040.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/multicol-fill-balance-041.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/spanner-in-inline-filter-001.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/spanner-in-inline-filter-002.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/spanner-in-inline-filter-004.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-multicol/spanner-in-inline-filter-005.html [ ImageOnlyFailure ]
 
 # Crashes
 webkit.org/b/279421 [ Debug ] imported/w3c/web-platform-tests/css/css-multicol/crashtests/inline-float-parallel-flow.html [ Skip ]
@@ -5599,8 +5598,6 @@ webkit.org/b/214462 imported/w3c/web-platform-tests/css/css-shadow/host-context-
 
 webkit.org/b/214464 imported/w3c/web-platform-tests/css/css-text-decor/text-decoration-thickness-ink-skip-dilation.html [ ImageOnlyFailure ]
 
-webkit.org/b/214465 imported/w3c/web-platform-tests/css/mediaqueries/prefers-color-scheme-svg-image.html [ ImageOnlyFailure ]
-webkit.org/b/214465 imported/w3c/web-platform-tests/css/mediaqueries/prefers-color-scheme-svg-image-normal-with-meta-dark.html [ ImageOnlyFailure ]
 
 webkit.org/b/214466 imported/w3c/web-platform-tests/css/css-shapes/shape-outside/formatting-context/shape-outside-formatting-context.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-shapes/shape-outside/shape-image/shape-image-029.html [ ImageOnlyFailure ]
@@ -5744,6 +5741,7 @@ imported/w3c/web-platform-tests/css/css-contain/content-visibility/content-visib
 imported/w3c/web-platform-tests/css/css-contain/counter-scoping-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-contain/counter-scoping-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-contain/counter-scoping-004.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-contain/counter-scoping-005.html [ ImageOnlyFailure ]
 
 # Flaky css-contain test
 imported/w3c/web-platform-tests/css/css-contain/content-visibility/animation-display-lock.html [ Failure Pass ]
@@ -5842,6 +5840,11 @@ imported/w3c/web-platform-tests/html/canvas/element/wide-gamut-canvas/2d.color.s
 imported/w3c/web-platform-tests/html/canvas/element/wide-gamut-canvas/2d.color.space.p3.strokeText.html [ Failure ]
 storage/indexeddb/structured-clone-image-data-display-p3.html [ Failure ]
 imported/w3c/web-platform-tests/html/canvas/offscreen/manual/wide-gamut-canvas/2d.color.space.p3.convertToBlobp3.canvas.html [ Failure ]
+
+# rec2100-* canvas color spaces are Cocoa only for now.
+fast/canvas/canvas-color-space-rec2100.html [ Failure ]
+inspector/canvas/context-attributes-color-space.html [ Skip ]
+storage/indexeddb/structured-clone-image-data-rec2100.html [ Failure ]
 
 imported/w3c/web-platform-tests/webcodecs/videoDecoder-codec-specific.https.any.html?av1 [ Pass Failure ]
 imported/w3c/web-platform-tests/webcodecs/videoDecoder-codec-specific.https.any.worker.html?av1 [ Pass Failure ]
@@ -5982,10 +5985,8 @@ imported/w3c/web-platform-tests/css/filter-effects/svg-visibility-hidden-element
 imported/w3c/web-platform-tests/css/filter-effects/visibility-hidden-element-with-filter-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/filter-effects/backdrop-filter-backdrop-root-animation-in-effect.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/filter-effects/backdrop-filter-backdrop-root-mask.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-overscroll-behavior/overscroll-behavior-single-axis.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-masking/mask-image/mask-image-multi-layer-while-loading.tentative.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-masking/mask-image/backdrop-filter-mask-image-multi-layer-while-loading.tentative.html [ Skip ]
-imported/w3c/web-platform-tests/css/css-borders/border-image-color-scheme.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-masking/clip-path/clip-path-path-with-zoom-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-masking/clip-path/clip-path-with-transform-and-zoom.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/filter-effects/animation/css-backdrop-filters-animation-displacement.html [ ImageOnlyFailure ]
@@ -6075,6 +6076,9 @@ webkit.org/b/281223 imported/w3c/web-platform-tests/dom/nodes/moveBefore/moveBef
 # Flaky.
 imported/w3c/web-platform-tests/dom/nodes/insertion-removing-steps/Node-appendChild-script-and-default-style-meta-from-fragment.html [ Skip ]
 
+# Crashes on multiple ports on EWS
+webkit.org/b/336051 imported/w3c/web-platform-tests/custom-elements/form-associated/upgrade-pseudo-class-invalidation.html [ Skip ]
+
 # uncategorized dialog element failures
 webkit.org/b/286022 imported/w3c/web-platform-tests/html/semantics/interactive-elements/the-dialog-element/dialog-close-via-attribute.tentative.html [ Skip ]
 
@@ -6139,7 +6143,6 @@ webkit.org/b/310409 imported/w3c/web-platform-tests/css/css-scroll-anchoring/ign
 
 fast/repaint/absolute-position-changed.html [ Pass ImageOnlyFailure ]
 
-webkit.org/b/332330 fast/repaint/border-shape-change-repaint.html [ ImageOnlyFailure ]
 
 webkit.org/b/307272 fast/events/no-scroll-on-input-text-selection.html [ Failure ]
 webkit.org/b/307519 imported/w3c/web-platform-tests/css/css-anchor-position/position-area-scrolling-004.tentative.html [ ImageOnlyFailure ]
@@ -6396,6 +6399,150 @@ imported/w3c/web-platform-tests/css/css-counter-styles/japanese-formal/counter-j
 imported/w3c/web-platform-tests/css/css-counter-styles/korean-hanja-formal/counter-korean-hanja-formal-extended.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-counter-styles/korean-hangul-formal/counter-korean-hangul-formal-extended.html [ ImageOnlyFailure ]
 
+imported/w3c/web-platform-tests/css/css-counter-styles/counter-style-at-rule/disclosure-styles.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/japanese-formal/css3-counter-styles-049.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/japanese-informal/css3-counter-styles-044.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/korean-hangul-formal/css3-counter-styles-054.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/korean-hanja-formal/css3-counter-styles-064.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/korean-hanja-informal/css3-counter-styles-059.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/simp-chinese-formal/css3-counter-styles-078.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/simp-chinese-informal/css3-counter-styles-073.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/trad-chinese-formal/css3-counter-styles-088.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/trad-chinese-informal/css3-counter-styles-083.html [ ImageOnlyFailure ]
+
+imported/w3c/web-platform-tests/css/css-counter-styles/counter-style-at-rule/system-extends-symbolic-glyph.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/japanese/counter-japanese.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/korean-hangul/counter-korean-hangul.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/korean-hanja/counter-korean-hanja.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/nko-ordinal/counter-nko-ordinal.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-adlam.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-afar.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-agaw.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-ancient-tamil.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-arabic-abjad.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-ari.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-balinese.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-bamum.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-bangla.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-blin.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-bodo.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-circled-decimal.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-circled-ideograph.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-circled-katakana.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-circled-korean-consonant.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-circled-korean-syllable.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-circled-lower-latin.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-circled-upper-latin.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-cjk-stem-branch.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-cjk-tally-mark.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-dizi.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-dogri.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-dotted-decimal.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-double-circled-decimal.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-ethiopic-halehame-am.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-ethiopic-halehame.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-filled-circled-decimal.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-fullwidth-decimal.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-fullwidth-lower-alpha.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-fullwidth-lower-roman.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-fullwidth-upper-alpha.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-fullwidth-upper-roman.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-gedeo.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-greek-lower-ancient.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-greek-lower-modern.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-greek-upper-ancient.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-greek-upper-modern.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-gujarati-alpha.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-gumuz.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-hadiyya.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-hanifi-rohingya.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-harari.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-hindi.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-javanese.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-kaffa.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-kannada-alpha.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-kashmiri.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-kayah-li.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-kebena.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-kembata.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-khmer-consonant.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-konkani.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-konso.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-korean-consonant.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-korean-syllable.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-kunama.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lanna-hora.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lanna-tham.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lepcha.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-limbu.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lower-alpha-symbolic.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lower-belorussian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lower-bulgarian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lower-macedonian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lower-oromo-qubee.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lower-russian-full.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lower-russian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lower-serbian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lower-ukrainian-full.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-lower-ukrainian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-maghrebi-abjad.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-maithili.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-malayalam-alpha.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-manipuri.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-marathi.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-meen.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-meetei.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-mro.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-nag-mundari.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-new-base-60.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-newa.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-nko-cardinal.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-odia.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-ol-chiki.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-oromo.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-parenthesized-decimal.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-parenthesized-hangul-consonant.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-parenthesized-hangul-syllable.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-parenthesized-ideograph.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-parenthesized-lower-latin.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-persian-abjad.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-persian-alphabetic.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-punjabi.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-saho.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-sanskrit.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-santali.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-shan.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-sidama.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-silti.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-simple-lower-roman.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-simple-upper-roman.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-sindhi.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-sundanese.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-super-decimal.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-tai-lue.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-tally-mark.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-telugu-alpha.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-thai-alpha.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-tigre.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-upper-alpha-symbolic.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-upper-belorussian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-upper-bulgarian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-upper-macedonian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-upper-oromo-qubee.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-upper-russian-full.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-upper-russian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-upper-serbian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-upper-ukrainian-full.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-upper-ukrainian.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-urdu-abjad.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-urdu-alphabetic.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-warang-citi.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-wolaita.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-yemsa.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/ready-made/counter-zhuyin.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/simp-chinese/counter-simp-chinese.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-counter-styles/trad-chinese/counter-trad-chinese.html [ ImageOnlyFailure ]
+
 # Newly imported ruby WPTs
 imported/w3c/web-platform-tests/css/css-ruby/block-ruby-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-ruby/block-ruby-002.html [ ImageOnlyFailure ]
@@ -6520,37 +6667,11 @@ webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-backgrounds/backgrou
 webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-backgrounds/background-attachment-local-inline-002.html [ ImageOnlyFailure ]
 webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-text-animated-text.html [ ImageOnlyFailure ]
 webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-backgrounds/background-gradient-interpolation-003.html [ ImageOnlyFailure ]
-webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-borders/border-radius-greater-than-width.html [ ImageOnlyFailure ]
 webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-borders/tentative/border-radius-side-shorthands/border-radius-side-shorthands-001.html [ ImageOnlyFailure ]
 webkit.org/b/255101 imported/w3c/web-platform-tests/css/css-borders/tentative/border-radius-side-shorthands/border-radius-side-shorthands-002.html [ ImageOnlyFailure ]
 
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-shadow-transparent.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-two-shapes-shadow.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-double.html [ ImageOnlyFailure ]
 webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/corner-shape/corner-shape-backdrop-filter-video-overflow.html [ ImageOnlyFailure Pass ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-collapsed-shape-clips-background.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-geometry-box.html [ ImageOnlyFailure ]
-webkit.org/b/331532 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-overflow-child-clip.html [ ImageOnlyFailure ]
-webkit.org/b/331532 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-overflow-replaced-canvas.html [ ImageOnlyFailure ]
-webkit.org/b/331532 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-overflow-replaced-iframe.html [ ImageOnlyFailure ]
-webkit.org/b/331532 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-overflow-replaced-img.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-inset-shadow.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-auto-forms.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-auto-with-border.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-auto.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-double-path.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-double-shape.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-offset.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-with-border-double-ellipse.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-with-border-ellipse.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-with-border.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-overflow-solid-background.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/corner-shape/corner-shape-img-border.html [ ImageOnlyFailure ]
 webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/corner-shape/corner-shape-overflow-clip-margin.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/corner-shape/corner-shape-svg-border.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/corner-shape/corner-shape-video-border.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/corner-shape/corner-shape-iframe-border.html [ ImageOnlyFailure ]
 webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/corner-shape/render-corner-shape.html?border-radius=40&corner-shape=-1.5&shadow-spread=10 [ ImageOnlyFailure ]
 webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/corner-shape/render-corner-shape.html?border-radius=5&corner-top-left-shape=0.5&corner-bottom-right-shape=-0.5&shadow-spread=10 [ ImageOnlyFailure ]
 webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/corner-shape/render-corner-shape.html?corner-top-left-shape=2.5&border-radius=20%&border-width=10 [ ImageOnlyFailure ]
@@ -6563,8 +6684,17 @@ webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-borders/corner-shape
 webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-border-area-border-shape-overflow.html [ ImageOnlyFailure ]
 webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-border-area-border-shape.html [ ImageOnlyFailure ]
 
-webkit.org/b/332330 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-polygon-miter-limit.html [ Pass ImageOnlyFailure ]
-webkit.org/b/332330 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-stroke-from-border.html [ Pass ImageOnlyFailure ]
+webkit.org/b/336854 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-backdrop-filter.html [ ImageOnlyFailure ]
+webkit.org/b/336854 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-background-clip.html [ ImageOnlyFailure ]
+webkit.org/b/336854 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-border-style.html [ ImageOnlyFailure ]
+webkit.org/b/336854 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-filter-drop-shadow.html [ ImageOnlyFailure ]
+webkit.org/b/336854 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-dashed.html [ ImageOnlyFailure ]
+webkit.org/b/336854 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-dotted.html [ ImageOnlyFailure ]
+webkit.org/b/336854 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-double-path.html [ ImageOnlyFailure ]
+webkit.org/b/336854 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-groove.html [ ImageOnlyFailure ]
+webkit.org/b/336854 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-inset.html [ ImageOnlyFailure ]
+webkit.org/b/336854 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-outset.html [ ImageOnlyFailure ]
+webkit.org/b/336854 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-outline-ridge.html [ ImageOnlyFailure ]
 
 webkit.org/b/316474 imported/w3c/web-platform-tests/css/css-borders/border-width-rounding.tentative.html [ Pass Failure ]
 
@@ -6572,7 +6702,6 @@ imported/w3c/web-platform-tests/css/css-borders/border-image-repeat-round-003.ht
 imported/w3c/web-platform-tests/css/css-borders/border-image-repeat-round-stretch-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-borders/border-image-repeat-stretch-round-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-borders/border-radius-012.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-borders/border-radius-clip-002.htm [ ImageOnlyFailure ]
 
 webkit.org/b/279222 imported/w3c/web-platform-tests/css/css-backgrounds/background-image-cors-no-reload.html [ Pass Failure ]
 
@@ -6581,7 +6710,6 @@ webkit.org/b/206753 imported/w3c/web-platform-tests/css/css-backgrounds/backgrou
 
 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-border-area-complex-color.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-border-area-corner-shape.html [ ImageOnlyFailure ]
-webkit.org/b/277912 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-border-area-border-shape-background-position.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-border-shape-table-part-background.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-text-background-table-cell.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-text-blend-mode.html [ ImageOnlyFailure ]
@@ -6631,6 +6759,8 @@ imported/w3c/web-platform-tests/css/css-scrollbars/scrollbar-color-dynamic-6.htm
 imported/w3c/web-platform-tests/css/css-scrollbars/scrollbar-color-dynamic-7.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-scrollbars/scrollbar-color-dynamic-8.html [ Skip ]
 
+imported/w3c/web-platform-tests/css/css-scrollbars/scrollbar-after-remove-resize.html [ ImageOnlyFailure ]
+
 # Imported WPT /css/css-tables which are crashing or fails.
 imported/w3c/web-platform-tests/css/css-tables/col-definite-max-size-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-tables/col-definite-size-001.html [ ImageOnlyFailure ]
@@ -6641,7 +6771,6 @@ imported/w3c/web-platform-tests/css/css-tables/fixup-dynamic-anonymous-inline-ta
 imported/w3c/web-platform-tests/css/css-tables/fixup-dynamic-anonymous-inline-table-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-tables/fixup-dynamic-anonymous-inline-table-003.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-tables/fixup-dynamic-anonymous-table-001.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-tables/min-max-size-table-content-box.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-tables/rules-groups.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-tables/tentative/paint/background-image-column-collapsed.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-tables/tentative/paint/background-image-column.html [ ImageOnlyFailure ]
@@ -6653,7 +6782,6 @@ imported/w3c/web-platform-tests/css/css-tables/visibility-collapse-colspan-003.h
 imported/w3c/web-platform-tests/css/css-tables/visibility-collapse-rowspan-005.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-tables/whitespace-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-tables/html5-table-formatting-fixed-layout-1.html [ Pass Failure ]
-webkit.org/b/285971 imported/w3c/web-platform-tests/css/css-tables/collapsed-border-remove-row-group.html [ ImageOnlyFailure ]
 webkit.org/b/285971 imported/w3c/web-platform-tests/css/css-tables/table-as-item-cell-percentage-001.html [ ImageOnlyFailure ]
 webkit.org/b/285971 imported/w3c/web-platform-tests/css/css-tables/table-as-item-cell-percentage-003.html [ ImageOnlyFailure ]
 webkit.org/b/285971 imported/w3c/web-platform-tests/css/css-tables/table-as-item-cell-percentage-004.html [ ImageOnlyFailure ]
@@ -6765,6 +6893,8 @@ imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.blur-from-ou
 imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.clip-inside-and-outside.ctx-filter.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.clip-inside.layer-filter.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.clip-outside.ctx-filter.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.clip-inside-and-outside.layer-filter.tentative.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.clip-outside.layer-filter.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.css-filters.blur-and-shadow.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.css-filters.blur.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.css-filters.shadow.tentative.html [ ImageOnlyFailure ]
@@ -6791,6 +6921,10 @@ imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.shadow-from-
 imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.shadow-from-outside-canvas.short-distance.layer-filter.tentative.html [ ImageOnlyFailure ]
 
 # Canvas offscreen layers: filter/blending/compositing reftests still failing
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/manual/filter/offscreencanvas.filter.html [ Failure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/manual/image-smoothing/image.smoothing.html [ Failure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/manual/image-smoothing/image.smoothing.worker.html [ Failure ]
+
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.anisotropic-blur.isotropic.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.anisotropic-blur.isotropic.tentative.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.anisotropic-blur.mostly-x.tentative.html [ ImageOnlyFailure ]
@@ -6801,18 +6935,25 @@ webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.anisotropic-blur.x-only.tentative.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.anisotropic-blur.y-only.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.anisotropic-blur.y-only.tentative.w.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.blur-from-outside-canvas.with-clipping.ctx-filter.html
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.blur-from-outside-canvas.no-clipping.ctx-filter.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.blur-from-outside-canvas.no-clipping.ctx-filter.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.blur-from-outside-canvas.no-clipping.layer-filter.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.blur-from-outside-canvas.no-clipping.layer-filter.tentative.w.html [ ImageOnlyFailure ]
-webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.blur-from-outside-canvas.with-clipping.ctx-filter.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.blur-from-outside-canvas.with-clipping.ctx-filter.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.blur-from-outside-canvas.with-clipping.layer-filter.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.blur-from-outside-canvas.with-clipping.layer-filter.tentative.w.html [ ImageOnlyFailure ]
-webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-inside.ctx-filter.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-inside.ctx-filter.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-inside.layer-filter.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-inside.layer-filter.tentative.w.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-inside-and-outside.ctx-filter.w.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-inside-and-outside.layer-filter.tentative.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-inside-and-outside.layer-filter.tentative.w.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-outside.ctx-filter.w.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-outside.layer-filter.tentative.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-outside.layer-filter.tentative.w.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-inside-and-outside.ctx-filter.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.clip-outside.ctx-filter.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.css-filters.blur-and-shadow.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.css-filters.blur-and-shadow.tentative.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.css-filters.blur.tentative.html [ ImageOnlyFailure ]
@@ -6831,7 +6972,6 @@ webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.ctm.shadow-in-transformed-layer.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.draw-in-filter.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.draw-in-filter.w.html [ ImageOnlyFailure ]
-webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.drawImage.ctx-filter.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.drawImage.ctx-filter.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.drawImage.layer-filter.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.drawImage.layer-filter.tentative.w.html [ ImageOnlyFailure ]
@@ -6847,7 +6987,8 @@ webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.global-states.filter.no-cxt-filter.rotation.tentative.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.global-states.no-cxt-filter.rotation.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.global-states.no-cxt-filter.rotation.w.html [ ImageOnlyFailure ]
-webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.nested-ctx-filter.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.global-states.ctx-filter.no-transform.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.global-states.ctx-filter.no-transform.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.nested-ctx-filter.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.nested-filters.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.nested-filters.tentative.w.html [ ImageOnlyFailure ]
@@ -6873,15 +7014,14 @@ webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.long-distance.ctx-filter.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.long-distance.layer-filter.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.long-distance.layer-filter.tentative.w.html [ ImageOnlyFailure ]
-webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.short-distance-with-clipping.ctx-filter.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.short-distance-with-clipping.ctx-filter.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.short-distance-with-clipping.layer-filter.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.short-distance-with-clipping.layer-filter.tentative.w.html [ ImageOnlyFailure ]
-webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.short-distance.ctx-filter.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.short-distance.ctx-filter.w.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.short-distance.layer-filter.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.short-distance.layer-filter.tentative.w.html [ ImageOnlyFailure ]
-
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.short-distance-with-clipping.ctx-filter.html [ ImageOnlyFailure ]
+webkit.org/b/312226 imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.short-distance.ctx-filter.html [ ImageOnlyFailure ]
 
 # Some of Canvas Filter API features are not supported yet.
 
@@ -7087,7 +7227,6 @@ imported/w3c/web-platform-tests/css/css-inline/baseline-source/baseline-source-f
 imported/w3c/web-platform-tests/css/css-inline/baseline-source/baseline-source-first-003.html [ Pass Failure ]
 imported/w3c/web-platform-tests/css/css-inline/baseline-source/baseline-source-last-002.html [ Pass Failure ]
 imported/w3c/web-platform-tests/css/css-inline/baseline-source/baseline-source-last-003.html [ Pass Failure ]
-imported/w3c/web-platform-tests/css/css-inline/text-box-trim/new-fc-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-inline/text-box-trim/out-of-flow-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-inline/text-box-trim/text-box-trim-end-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-inline/text-box-trim/text-box-trim-half-leading-block-box-003.html [ ImageOnlyFailure ]
@@ -7366,6 +7505,18 @@ imported/w3c/web-platform-tests/css/css-view-transitions/scoped/ [ Skip ]
 # waitUntil() method.
 imported/w3c/web-platform-tests/css/css-view-transitions/view-transition-waituntil-animation-manipulation.html [ ImageOnlyFailure ]
 
+imported/w3c/web-platform-tests/css/css-view-transitions/backdrop-filter-in-root-old-snapshot.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-view-transitions/iframe-cross-origin-svg-filter.tentative.sub.https.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-view-transitions/object-view-box-new-image.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-view-transitions/object-view-box-old-image.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-view-transitions/paint-holding-in-iframe-ancestor-opacity.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-view-transitions/paint-holding-in-iframe-scrolled-into-view.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-view-transitions/paint-holding-in-iframe-transformed.html [ ImageOnlyFailure ]
+imported/w3c/web-platform-tests/css/css-view-transitions/paint-holding-in-iframe-transparent.html [ ImageOnlyFailure ]
+
+webkit.org/b/334508 imported/w3c/web-platform-tests/css/css-view-transitions/caret-position-from-point-pseudo-element.html [ Skip ]
+imported/w3c/web-platform-tests/css/css-view-transitions/move-element-on-skip-during-start.html [ Skip ]
+
 # -- END: View transitions -- #
 
 # web-platform-tests/css/css-break failures
@@ -7469,8 +7620,6 @@ webkit.org/b/299857 imported/w3c/web-platform-tests/css/css-break/overflow-clip-
 imported/w3c/web-platform-tests/css/css-break/overflow-clip-017.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-break/overflowed-block-with-no-room-after-000.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-break/overflowed-block-with-no-room-after-001.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-break/parallel-flow-trailing-margin-001.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-break/parallel-flow-trailing-margin-002.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-break/relpos-inline.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-break/rounded-clipped-border.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-break/ruby-002.html [ ImageOnlyFailure ]
@@ -7990,7 +8139,6 @@ webkit.org/b/282024 fast/text/text-box-edge-with-margin-padding-border-simple.ht
 
 imported/w3c/web-platform-tests/css/css-anchor-position/anchor-scroll-position-try-012.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-anchor-position/transform-006.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/css-anchor-position/anchor-position-inline-004.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-anchor-position/anchor-position-multicol-015.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-anchor-position/anchor-position-multicol-016.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/css-anchor-position/anchor-position-multicol-nested-001.html [ ImageOnlyFailure ]
@@ -8047,6 +8195,7 @@ webkit.org/b/294638 imported/w3c/web-platform-tests/css/selectors/focus-visible-
 
 # Cocoa-only test.
 webkit.org/b/286318 http/tests/iframe-monitor [ Skip ]
+webkit.org/b/286318 http/tests/site-isolation/iframe-monitor [ Skip ]
 
 # Currently only supported on WK2 Cocoa ports.
 fast/page-color-sampling [ Skip ]
@@ -8349,6 +8498,7 @@ imported/w3c/web-platform-tests/css/CSS2/linebox/vertical-align-baseline-003.xht
 imported/w3c/web-platform-tests/css/CSS2/linebox/vertical-align-baseline-009.xht [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/CSS2/linebox/vertical-align-sub-001.xht [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/CSS2/linebox/vertical-align-super-001.xht [ ImageOnlyFailure ]
+webkit.org/b/335751 imported/w3c/web-platform-tests/css/CSS2/linebox/vertical-align-middle-001.html [ Pass ImageOnlyFailure ]
 
 imported/w3c/web-platform-tests/css/CSS2/box-display/block-in-inline-relpos-002.xht [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/CSS2/box-display/root-box-003.xht [ ImageOnlyFailure ]
@@ -8356,7 +8506,6 @@ imported/w3c/web-platform-tests/css/CSS2/box-display/root-box-003.xht [ ImageOnl
 imported/w3c/web-platform-tests/css/CSS2/normal-flow/block-in-inline-float-between-001.xht [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/CSS2/normal-flow/block-in-inline-float-in-layer-001.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/CSS2/normal-flow/cross-domain-iframe-paint-order.sub.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/css/CSS2/normal-flow/max-height-separates-margin.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/CSS2/normal-flow/max-width-applies-to-005.xht [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/CSS2/normal-flow/max-width-applies-to-006.xht [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/CSS2/normal-flow/max-width-applies-to-013.xht [ ImageOnlyFailure ]
@@ -8384,6 +8533,7 @@ webkit.org/b/303807 imported/w3c/web-platform-tests/digital-credentials/create.d
 webkit.org/b/303807 imported/w3c/web-platform-tests/digital-credentials/create-enabled-on-self-origin-by-permissions-policy.https.sub.html [ Skip ]
 webkit.org/b/303807 imported/w3c/web-platform-tests/digital-credentials/allow-attribute-with-create.https.html [ Skip ]
 webkit.org/b/303807 imported/w3c/web-platform-tests/digital-credentials/webdriver/create.https.html [ Skip ]
+webkit.org/b/334545 imported/w3c/web-platform-tests/digital-credentials/bfcache-pending-request.https.html [ Skip ]
 webkit.org/b/306292 http/wpt/identity/formats/ISO18013/origin-binding.https.html [ Skip ]
 
 # Hits assert in debug, tracked by https://bugs.webkit.org/show_bug.cgi?id=303414
@@ -8413,6 +8563,7 @@ imported/w3c/web-platform-tests/editing/other/insertparagraph-in-child-of-head.t
 
 imported/w3c/web-platform-tests/editing/other/exec-command-with-text-editor.tentative.html?type=password [ Pass Failure ]
 imported/w3c/web-platform-tests/editing/other/fire-selection-change-on-deleting-empty-element.html [ Failure ]
+imported/w3c/web-platform-tests/editing/plaintext-only/backspace-end-of-plaintext-only-pre.html [ ImageOnlyFailure ]
 
 webkit.org/b/288546 imported/w3c/web-platform-tests/fullscreen/api/element-ready-allowed.html [ Pass Failure ]
 
@@ -8427,8 +8578,6 @@ imported/w3c/web-platform-tests/xml/xslt/encoding-single-chunk.html [ ImageOnlyF
 # Crash inside libxslt/libxml2 on all ports (type confusion in xsltCheckExtPrefix; double free in xmlFreeDoc).
 imported/w3c/web-platform-tests/xml/xslt/xslt-attribute-double-free-crash.html [ Skip ]
 imported/w3c/web-platform-tests/xml/xslt/xslt-type-confusion-crash.html [ Skip ]
-
-webkit.org/b/307614 imported/w3c/web-platform-tests/css/css-highlight-api/painting/custom-highlight-painting-display-types.html [ ImageOnlyFailure ]
 
 webkit.org/b/307602 imported/w3c/web-platform-tests/svg/text/reftests/rtl-text-path.html [ ImageOnlyFailure ]
 
@@ -8463,7 +8612,6 @@ imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-eleme
 imported/w3c/web-platform-tests/html/semantics/document-metadata/the-style-element/tentative/style-element-csp-blocked.html [ Skip ] # timeout - two subtests pass
 
 imported/w3c/web-platform-tests/html/semantics/forms/customizable-combobox/customizable-combobox-appearance.html [ ImageOnlyFailure ]
-imported/w3c/web-platform-tests/html/semantics/forms/the-datalist-element/input-text-datalist-removal.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/semantics/forms/the-input-element/input-text-overflow-ellipsis-scroll.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/semantics/forms/the-select-element/filterable-select/filterable-select-appearance.tentative.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/semantics/forms/form-submission-target/form-target-blank-useractivation-multi-globals.html [ Skip ] # timeout
@@ -8546,10 +8694,6 @@ webkit.org/b/318779 fast/css/has-lang-jit-crash.html [ Failure Pass ]
 
 webkit.org/b/315806 imported/w3c/web-platform-tests/gpc/sec-gpc.https.html [ Failure Pass ]
 
-# webkit.org/b/319643 http/tests/inspector/target/pause-on-inline-debugger-statement.html (layout-tests) is a flaky timeout/crash.
-[ Release arm64 ] http/tests/inspector/target/pause-on-inline-debugger-statement.html [ Pass Timeout ]
-[ Debug arm64 ] http/tests/inspector/target/pause-on-inline-debugger-statement.html [ Pass Crash ]
-
 # HTML-in-Canvas tests that time out or need unimplemented features.
 webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/animated-gif-pinned-to-element-image.tentative.html [ Skip ]
 webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/hit-test/low-dpi-hit-test.tentative.html [ Skip ]
@@ -8566,8 +8710,10 @@ webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/d
 webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/onpaint-post-tree-order.tentative.html [ Skip ]
 webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/onpaint-remove-drawable-element.tentative.html [ Skip ]
 webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/onpaint-remove-non-drawable-element.tentative.html [ Skip ]
+webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/box-reflect-images-ignored.tentative.https.sub.html [ Skip ]
 webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/iframes-ignored.tentative.https.sub.html [ Skip ]
 webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/nested-tainted-html-in-canvas-ignored.tentative.https.sub.html [ Skip ]
+webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-after-images-moved-ignored.tentative.https.sub.html [ Skip ]
 webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/before-background-image-iframe-modified-ignored.tentative.https.sub.html [ Skip ]
 webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/pseudos/details-content-after-image-ignored.tentative.https.sub.html [ Skip ]
 webkit.org/b/329535 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/selection-colors-default.tentative.html [ Skip ]
@@ -8602,7 +8748,6 @@ webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/d
 webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-backdrop-filter-with-blend-mode-over-content.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-backdrop-filter-with-sibling.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-backdrop-filter.tentative.html [ ImageOnlyFailure ]
-webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-filter-image.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-object-fit-nested-canvas.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-transform-on-div.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/dialog-paints-in-top-layer.tentative.html [ ImageOnlyFailure ]
@@ -8619,7 +8764,6 @@ webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/d
 webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/shadow-basic.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/shadow-non-opaque-element.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/top-layer-not-painted-in-canvas.tentative.html [ ImageOnlyFailure ]
-webkit.org/b/329524 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/fullscreen-canvas.tentative.html [ ImageOnlyFailure ]
 
 # HTML-in-Canvas exposes WebGL2RenderingContext.texElementSubImage2D.
 webkit.org/b/329533 webgl/2.0.y/conformance2/offscreencanvas/methods-2-worker.html [ Failure ]
@@ -8655,6 +8799,8 @@ http/tests/media/media-controls-context-menu-anchor-in-iframe.html [ Skip ]
 accessibility/line-clamp-text.html [ Skip ]
 accessibility/isolated-tree/line-clamp-text.html [ Skip ]
 
+imported/w3c/web-platform-tests/editing/other/paste-as-plaintext-data.tentative.https.html [ Skip ] # timeout
+
 webkit.org/b/327137 imported/w3c/web-platform-tests/resource-timing/resource-timing-failed-fetch.html [ Failure Pass ]
 
 # IPC testing is disabled in Release builds
@@ -8682,11 +8828,54 @@ webkit.org/b/329236 webkit.org/b/329240 webgl/video-formats/upload-path-vp9-alph
 webkit.org/b/329236 webgl/video-formats/upload-path-vp9-p0-420-bt709-videorange-mse.html [ Failure ]
 webkit.org/b/329235 webgl/video-formats/upload-path-vp9-p2-420-10bit-pq-videorange-mse.html [ Failure ]
 
+# The expected results of the copyTo() tests of VideoFrames record the correct output. The tests are
+# split into pages so that each known cause of failure fails its own pages.
+# SMPTE 240M colours.
+webkit.org/b/329237 fast/webcodecs/videoframe-copyto-video-decoder-smpte240m.html [ Failure ]
+webkit.org/b/329237 fast/webcodecs/videoframe-copyto-video-element-smpte240m.html [ Failure ]
+# HEVC with alpha through VideoDecoder and MediaSource.
+webkit.org/b/329241 fast/webcodecs/videoframe-copyto-video-decoder-hevc-alpha.html [ Failure ]
+webkit.org/b/329241 fast/webcodecs/videoframe-copyto-video-element-hevc-alpha-mediasource.html [ Failure ]
+# copyTo() to RGBA or BGRA of the I420A frame of hevcvt-alpha-bt709-videorange.mov played from the file
+# fails with "Unable to copy data".
+webkit.org/b/333748 fast/webcodecs/videoframe-copyto-video-element-hevc-alpha-file.html [ Failure ]
+# copyTo() to RGBA or BGRA of a GPU process frame without a VideoFrame format, such as 12-bit, 8-bit
+# 4:2:2 or ProRes, is black.
+webkit.org/b/333747 fast/webcodecs/videoframe-copyto-video-element-format-null.html [ Failure ]
+# copyTo() without a format converts a frame of an RGB format to the colorSpace of the options.
+webkit.org/b/333746 fast/webcodecs/videoframe-copyto-video-element-raw-bgra.html [ Failure ]
+webkit.org/b/333746 fast/webcodecs/videoframe-copyto-videoframe-rgb-default-format.html [ Failure ]
+webkit.org/b/333746 fast/webcodecs/videoframe-copyto-imagebitmap-srgb-default-format.html [ Failure ]
+webkit.org/b/333746 fast/webcodecs/videoframe-copyto-2dcontext-offscreen-srgb-default-format.html [ Failure ]
+# The VideoFrame of a Display P3 ImageBitmap or OffscreenCanvas is converted to sRGB.
+webkit.org/b/333751 fast/webcodecs/videoframe-copyto-imagebitmap-display-p3-rgb-format.html [ Failure ]
+webkit.org/b/333751 fast/webcodecs/videoframe-copyto-2dcontext-offscreen-display-p3-rgb-format.html [ Failure ]
+webkit.org/b/333746 webkit.org/b/333751 fast/webcodecs/videoframe-copyto-imagebitmap-display-p3-default-format.html [ Failure ]
+webkit.org/b/333746 webkit.org/b/333751 fast/webcodecs/videoframe-copyto-2dcontext-offscreen-display-p3-default-format.html [ Failure ]
+# The VideoFrame of a 2D canvas element has no color space. Once it has one, copyTo() without a format
+# also fails because of webkit.org/b/333746.
+webkit.org/b/333750 fast/webcodecs/videoframe-copyto-2dcontext-element-rgb-format.html [ Failure ]
+webkit.org/b/333750 webkit.org/b/333746 fast/webcodecs/videoframe-copyto-2dcontext-element-default-format.html [ Failure ]
+# The VideoFrames of the mock camera have no primaries or transfer function, so their copies to
+# "display-p3" are not converted.
+webkit.org/b/333749 fast/webcodecs/videoframe-copyto-media-stream-track-display-p3-rgb-format.html [ Failure ]
+# VideoDecoder.isConfigSupported() rejects H.264 High 4:2:2 (avc1.7A000C) and High 4:4:4 Predictive
+# (avc1.F4000C), which the video element plays.
+webkit.org/b/334119 fast/webcodecs/videoframe-copyto-video-decoder-h264-422-444.html [ Failure ]
+# The fragmented MP4 of HEVC with alpha does not show a frame when played from the file.
+webkit.org/b/334120 fast/webcodecs/videoframe-copyto-video-element-hevc-alpha-fragmented-file.html [ Failure ]
+# Decoding 12-bit HEVC with VideoDecoder crashes the GPU process.
+webkit.org/b/329242 fast/webcodecs/videoframe-copyto-video-decoder-hevc-12bit.html [ Skip ]
+
 [ Debug ] ipc/restrictedendpoints/deny-oversized-writeBufferWithCopy.html [ Skip ]
 
 # Debug assertion in RenderLayer::recursiveUpdateLayerPositions (repaintRects mismatch on the RenderSVGRoot).
 webkit.org/b/328364 imported/w3c/web-platform-tests/svg/as-image/external-resource-data-url-import.sub.html [ Pass Crash ]
 webkit.org/b/328364 imported/w3c/web-platform-tests/svg/as-image/external-resource-data-url-sheet.sub.html [ Pass Crash ]
+
+[ Debug ] svg/as-image/svg-image-leak-loader.html [ Pass Crash ] # rdar://178675467
+
+webkit.org/b/335732 [ Debug ] webaudio/audioworklet-exception-handling.html [ Pass Crash Timeout ]
 
 imported/w3c/web-platform-tests/css/CSS2/floats-clear/floats-143.xht [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/css/CSS2/floats-clear/margin-collapse-134.xht [ ImageOnlyFailure ]

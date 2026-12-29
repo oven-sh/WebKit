@@ -31,6 +31,7 @@
 #include "AXIsolatedTree.h"
 #include "AXObjectCacheInlines.h"
 #include "AnimationTimelinesController.h"
+#include "AnimationTriggersController.h"
 #include "ApplicationManifest.h"
 #include "AriaNotifyOptions.h"
 #include "AsyncNodeDeletionQueueInlines.h"
@@ -166,6 +167,8 @@
 #include "HashChangeEvent.h"
 #include "HighlightRegistry.h"
 #include "History.h"
+#include "HistoryController.h"
+#include "HistoryItem.h"
 #include "HitTestResult.h"
 #include "IDBConnectionProxy.h"
 #include "IDBOpenDBRequest.h"
@@ -312,6 +315,9 @@
 #include "Site.h"
 #include "SleepDisabler.h"
 #include "SocketProvider.h"
+#if ENABLE(SPATIAL_PORTAL)
+#include "SpatialPortalController.h"
+#endif
 #include "SpeculationRules.h"
 #include "SpeculationRulesMatcher.h"
 #include "SpeechRecognition.h"
@@ -607,7 +613,7 @@ static bool canAccessAncestor(const SecurityOrigin& activeSecurityOrigin, Frame*
 static void printNavigationErrorMessage(Document& document, Frame& frame, const URL& activeURL, ASCIILiteral reason)
 {
     auto documentURL = frame.urlForConsoleLog();
-    protect(document.window())->printErrorMessage(makeString("Unsafe JavaScript attempt to initiate navigation for frame with URL '"_s, documentURL.string(), "' from frame with URL '"_s, activeURL.string(), "'. "_s, reason, '\n'), MessageSource::Security);
+    protect(document.window())->printErrorMessage(makeString("Unsafe JavaScript attempt to initiate navigation for frame with URL '"_s, protect(documentURL.string()), "' from frame with URL '"_s, protect(activeURL.string()), "'. "_s, reason, '\n'), MessageSource::Security);
 }
 
 uint64_t Document::s_globalTreeVersion = 0;
@@ -785,8 +791,6 @@ Document::Document(LocalFrame* frame, Document* contextDocument, RefPtr<Security
 
     if (!settings.mutationEventsEnabled())
         m_shouldNotFireMutationEvents = true;
-
-    updateDeviceScaleFactor();
 }
 
 void Document::populateDocumentSyncDataForNewlyConstructedDocument(DocumentSyncDataType dataType)
@@ -803,15 +807,23 @@ void Document::populateDocumentSyncDataForNewlyConstructedDocument(DocumentSyncD
         m_syncData->audioSessionState = DOMAudioSession::State::Inactive;
         break;
 #endif
+    case DocumentSyncDataType::LastNavigationWasAppInitiated:
+        if (RefPtr frame = m_frame) {
+            if (RefPtr documentLoader = frame->loader().documentLoader())
+                m_syncData->lastNavigationWasAppInitiated = documentLoader->lastNavigationWasAppInitiated();
+        }
+        break;
     // The following either have default values that match a newly constructed document
     // or are populated other ways even on newly constructed documents.
     case DocumentSyncDataType::DocumentSecurityOrigin:
     case DocumentSyncDataType::DocumentURL:
     case DocumentSyncDataType::HasHadUserInteraction:
     case DocumentSyncDataType::HasInjectedUserScript:
+    case DocumentSyncDataType::InitialScaleIgnoringContentSize:
     case DocumentSyncDataType::IsClosing:
     case DocumentSyncDataType::IsAutofocusProcessed:
     case DocumentSyncDataType::UserDidInteractWithPage:
+    case DocumentSyncDataType::ViewportScaleLimits:
         break;
     }
 }
@@ -947,6 +959,8 @@ Document::~Document()
     WTFEndSignpost(this, NavigationAndPaintTiming);
 
     RELEASE_ASSERT(!m_referencingNodeCount);
+
+    markInDestructor();
 }
 
 void Document::removedLastRef()
@@ -1041,6 +1055,7 @@ void Document::commonTeardown()
         svgExtensions->pauseAnimations();
 
     clearScriptedAnimationController();
+    stopCanvasRecordingsForPrinting();
 
     m_documentFragmentForInnerOuterHTML = nullptr;
     m_frameMemoryMonitor = nullptr;
@@ -1133,9 +1148,12 @@ bool Document::recordInjectedUserScript(const DOMWrapperWorld& world, const User
         m_injectedUserScripts = makeUnique<SingleThreadWeakHashMap<DOMWrapperWorld, HashSet<std::pair<String, String>>>>();
 
     // The URL alone is not enough, since clients can give several scripts the same one (e.g. about:blank).
+    // A client can pass a null source, and a null String can't be hashed.
+    auto source = script.source().isNull() ? emptyString() : script.source();
+
     return m_injectedUserScripts->ensure(world, [] {
         return HashSet<std::pair<String, String>> { };
-    }).iterator->value.add({ script.url().string(), script.source() }).isNewEntry;
+    }).iterator->value.add({ script.url().string(), WTF::move(source) }).isNewEntry;
 }
 
 ExtensionStyleSheets& Document::ensureExtensionStyleSheets()
@@ -1537,8 +1555,9 @@ void Document::setCompatibilityMode(DocumentCompatibilityMode mode)
         styleScope().didChangeStyleSheetEnvironment();
     }
 
-    if (CheckedPtr view = renderView())
-        view->updateQuirksMode();
+    // RenderTreeUpdater transfers the mode to RenderView.
+    if (renderTreeState() == RenderTreeState::Built)
+        protect(ensurePendingRenderTreeUpdate())->addRenderViewStateUpdate();
 
     invalidateCachedCSSParserContext();
 }
@@ -2389,7 +2408,7 @@ void Document::updateTitle(const StringWithDirection& title)
     m_title.direction = title.direction;
 
     if (!m_updateTitleTaskScheduled) {
-        eventLoop().queueTask(TaskSource::DOMManipulation, [protectedThis = Ref { *this }, this]() mutable {
+        queueTask(TaskSource::DOMManipulation, [protectedThis = Ref { *this }, this] mutable {
             m_updateTitleTaskScheduled = false;
             if (RefPtr documentLoader = loader())
                 documentLoader->setTitle(m_title);
@@ -2751,8 +2770,6 @@ void Document::resolveStyle(ResolveStyleType type)
 {
     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
 
-    ASSERT(m_deviceScaleFactor == (page() ? page()->deviceScaleFactor() : 1));
-
     ASSERT_WITH_SECURITY_IMPLICATION(!view() || !view()->isPainting());
 
     // NOTE: XSL code seems to be the only client stumbling in here without a RenderView.
@@ -2876,6 +2893,9 @@ void Document::resolveStyle(ResolveStyleType type)
     if (CheckedPtr styleOriginatedTimelinesController = this->styleOriginatedTimelinesController())
         styleOriginatedTimelinesController->documentDidResolveStyle();
 
+    if (CheckedPtr animationTriggersController = this->animationTriggersController())
+        animationTriggersController->documentDidResolveStyle();
+
     // Re-evaluate speculation rules after DOM changes that trigger style recalculation.
     // That helps ensure CSS selector matching works correctly.
     considerSpeculationRules();
@@ -2899,7 +2919,7 @@ void Document::updateSVGRenderer(SVGElement& element, Style::SVGRendererUpdateTy
     if (kind == Style::SVGRendererUpdateType::TransformAttributeOnly) {
         if (CheckedPtr layerRenderer = dynamicDowncast<RenderLayerModelObject>(element.renderer())) {
             // A transform attribute crossing the identity boundary flips requiresLayer() for a
-            // transformable container, and layers are only created or destroyed in styleDidChange, so
+            // transformable container, and layers are only created or destroyed on a style change, so
             // route the crossing through a style recalc, but only when really necessary.
             if (layerRenderer->svgTransformAttributeChangeInducesLayerComposition()) {
                 element.invalidateStyleAndLayerComposition();
@@ -2911,7 +2931,15 @@ void Document::updateSVGRenderer(SVGElement& element, Style::SVGRendererUpdateTy
         return;
     }
 
-    protect(ensurePendingRenderTreeUpdate())->addSVGRendererUpdate(element);
+    updateRendererState(element);
+}
+
+void Document::updateRendererState(Element& element)
+{
+    if (renderTreeState() != RenderTreeState::Built)
+        return;
+
+    protect(ensurePendingRenderTreeUpdate())->addRendererStateUpdate(element);
 }
 
 Style::Update& Document::ensurePendingRenderTreeUpdate()
@@ -2986,6 +3014,9 @@ bool Document::updateStyleIfNeeded()
     }
 
     resolveStyle();
+
+    updateRenderTreesForDescendantFrames();
+
     return true;
 }
 
@@ -3024,6 +3055,18 @@ static CheckedPtr<RenderElement> rootForSkippedLayout(RenderElement& rootCandida
     };
     return skippedSubtreeRoot(rootCandidate);
 }
+
+#if ASSERT_ENABLED
+static bool renderViewStateIsCurrent(const Document& document)
+{
+    // Code that changes the state the render tree copies must schedule a render tree update with updateRenderViewState().
+    CheckedPtr renderView = document.renderView();
+    if (!renderView || document.needsStyleRecalc() || document.renderTreeState() != Document::RenderTreeState::Built || document.backForwardCacheState() != Document::NotInBackForwardCache)
+        return true;
+    return renderView->documentState() == RenderTreeUpdater::documentState(document)
+        && renderView->pageSettings() == RenderTreeUpdater::pageSettings(document);
+}
+#endif
 
 auto Document::updateLayout(OptionSet<LayoutOptions> layoutOptions, const Element* context) -> UpdateLayoutResult
 {
@@ -3066,6 +3109,9 @@ auto Document::updateLayout(OptionSet<LayoutOptions> layoutOptions, const Elemen
 
         if (updateStyleIfNeeded())
             result = UpdateLayoutResult::ChangesDone;
+
+        // FIXME: This settings().siteIsolationEnabled() indicates a bug when laying out with site isolation.
+        ASSERT(isInStyleInterleavedLayoutForSelfOrAncestor() || renderViewStateIsCurrent(*this) || settings().siteIsolationEnabled());
 
         // LBSE: drain queued transform-attribute updates after style recalc so updateLayerTransform
         // sees post-style geometry and re-enqueues from style callbacks land in this pass.
@@ -3178,7 +3224,7 @@ std::unique_ptr<Style::ComputedStyle> Document::styleForElementIgnoringPendingSt
     }
 
     if (elementStyle.relations)
-        Style::commitRelations(WTF::move(elementStyle.relations), nullptr);
+        Style::commitRelations(WTF::move(elementStyle.relations));
 
     return WTF::move(elementStyle.style);
 }
@@ -3447,6 +3493,64 @@ bool Document::isInStyleInterleavedLayoutForSelfOrAncestor() const
     return false;
 }
 
+bool Document::ownerElementGeneratesBox() const
+{
+    CheckedPtr ownerElement = this->ownerElement();
+    if (!ownerElement) {
+        ASSERT_NOT_REACHED();
+        return false;
+    }
+
+    if (ownerElement->renderer())
+        return true;
+
+    if (ownerElement->needsStyleRecalc())
+        return true;
+
+    Ref ownerElementDocument = ownerElement->document();
+
+    if (ownerElementDocument->renderTreeState() != RenderTreeState::Built)
+        return !ownerElementDocument->ownerElement() || ownerElementDocument->ownerElementGeneratesBox();
+
+    return false;
+}
+
+void Document::updateRenderTreeForOwnerElementBox()
+{
+    if (!ownerElement())
+        return;
+
+    auto needsRenderTree = ownerElementGeneratesBox() || printing() || isPluginDocument();
+    if (needsRenderTree && renderTreeState() == RenderTreeState::NotBuilt) {
+        createRenderTree();
+        return;
+    }
+
+    if (!needsRenderTree && renderTreeState() == RenderTreeState::Built)
+        destroyRenderTree(DocumentIsGoingAway::No);
+}
+
+void Document::updateRenderTreesForDescendantFrames()
+{
+    RefPtr frame = m_frame;
+    if (!frame) {
+        ASSERT_NOT_REACHED();
+        return;
+    }
+
+    Vector<Ref<Document>> contentDocuments;
+    for (RefPtr descendant = frame->tree().firstChild(); descendant; descendant = descendant->tree().traverseNext(frame.get())) {
+        RefPtr localFrame = dynamicDowncast<LocalFrame>(descendant);
+        if (RefPtr contentDocument = localFrame ? localFrame->document() : nullptr)
+            contentDocuments.append(contentDocument.releaseNonNull());
+    }
+
+    for (auto& contentDocument : contentDocuments) {
+        if (contentDocument->frame() && contentDocument->frame()->document() == contentDocument.ptr())
+            contentDocument->updateRenderTreeForOwnerElementBox();
+    }
+}
+
 void Document::createRenderTree()
 {
     ASSERT(!renderView());
@@ -3455,9 +3559,13 @@ void Document::createRenderTree()
     if (m_isNonRenderedPlaceholder)
         return;
 
+    auto needsRenderTree = !ownerElement() || ownerElementGeneratesBox() || printing() || isPluginDocument();
+    if (!needsRenderTree)
+        return;
+
     // FIXME: It would be better if we could pass the resolved document style directly here.
     auto style = Style::ComputedStyle::create();
-    m_renderView = createRenderer<RenderView>(*this, WTF::move(style));
+    m_renderView = createRenderer<RenderView>(*this, WTF::move(style), RenderTreeUpdater::documentState(*this), RenderTreeUpdater::pageSettings(*this));
     m_renderTreeState = RenderTreeState::Built;
     CheckedPtr renderView = m_renderView;
     Node::setRenderer(renderView);
@@ -3474,6 +3582,12 @@ void Document::createRenderTree()
 
 void Document::didBecomeCurrentDocumentInFrame()
 {
+    // FIXME: Set these when the document is created.
+    if (!isTopDocument())
+        setCrossOriginOpenerPolicy(crossOriginOpenerPolicy());
+    if (!m_permissionsPolicy)
+        m_permissionsPolicy.emplace(*this);
+
     protect(frame()->script())->updateDocument();
 
     // Many of these functions have event handlers which can detach the frame synchronously, so we must check repeatedly in this function.
@@ -3542,7 +3656,6 @@ void Document::frameDestroyed()
 void Document::willDetachPage()
 {
     FrameDestructionObserver::willDetachPage();
-    m_deviceScaleFactor = 1;
 #if ENABLE(CONTENT_CHANGE_OBSERVER)
     contentChangeObserver().willDetachPage();
 #endif
@@ -3557,7 +3670,7 @@ void Document::attachToCachedFrame(CachedFrameBase& cachedFrame)
     ASSERT(m_backForwardCacheState == Document::InBackForwardCache);
     if (CheckedPtr localFrameView = dynamicDowncast<LocalFrameView>(cachedFrame.view()))
         observeFrame(protect(localFrameView->frame()).ptr());
-    updateDeviceScaleFactor();
+    updateRenderViewState();
 }
 
 void Document::detachFromCachedFrame(CachedFrameBase& cachedFrame)
@@ -3571,20 +3684,29 @@ void Document::detachFromCachedFrame(CachedFrameBase& cachedFrame)
 
 void Document::destroyRenderTree()
 {
-    ASSERT(renderTreeState() == RenderTreeState::Built);
     ASSERT(frame());
     ASSERT(frame()->document() == this);
     ASSERT(page());
+
+    destroyRenderTree(DocumentIsGoingAway::Yes);
+}
+
+void Document::destroyRenderTree(DocumentIsGoingAway documentIsGoingAway)
+{
+    ASSERT(renderTreeState() == RenderTreeState::Built);
 
     // Prevent Widget tree changes from committing until the RenderView is dead and gone.
     WidgetHierarchyUpdatesSuspensionScope suspendWidgetHierarchyUpdates;
 
     auto scope = SetForScope { m_renderTreeState, RenderTreeState::BeingDestroyed, RenderTreeState::NotBuilt };
 
-    if (isTopDocument())
-        clearAXObjectCache();
+    if (documentIsGoingAway == DocumentIsGoingAway::Yes) {
+        if (isTopDocument())
+            clearAXObjectCache();
 
-    documentWillBecomeInactive();
+        documentWillBecomeInactive();
+    } else
+        CheckedRef { *m_renderView }->setIsInWindow(false);
 
     if (RefPtr view = this->view())
         view->willDestroyRenderTree();
@@ -3592,8 +3714,12 @@ void Document::destroyRenderTree()
     m_pendingRenderTreeUpdate = { };
     m_initialContainingBlockStyle = { };
 
-    if (RefPtr documentElement = m_documentElement)
-        RenderTreeUpdater::tearDownRenderers(*documentElement);
+    if (RefPtr documentElement = m_documentElement) {
+        if (documentIsGoingAway == DocumentIsGoingAway::Yes)
+            RenderTreeUpdater::tearDownRenderers(*documentElement);
+        else
+            RenderTreeUpdater::tearDownRenderersForDisplayNoneFrame(*documentElement);
+    }
 
     clearChildNeedsStyleRecalc();
 
@@ -3736,7 +3862,7 @@ void Document::willBeRemovedFromFrame()
         editor->clear();
     detachFromFrame();
 
-    for (auto& scope : m_paintWorkletGlobalScopes.values())
+    for (Ref scope : m_paintWorkletGlobalScopes.values())
         scope->prepareForDestruction();
     m_paintWorkletGlobalScopes.clear();
 
@@ -3832,6 +3958,9 @@ void Document::resumeActiveDOMObjects(ReasonForSuspension why)
         m_documentTaskGroup->resume();
     ScriptExecutionContext::resumeActiveDOMObjects(why);
     resumeDeviceMotionAndOrientationUpdates();
+    // Idle callbacks don't stay pending while suspended, so the idle timer may have stopped.
+    if (hasPendingIdleCallback())
+        protect(windowEventLoop())->scheduleIdlePeriod();
     // FIXME: For iOS, do we need to add content change observers that were removed in Document::suspendActiveDOMObjects()?
 }
 
@@ -3987,14 +4116,15 @@ AppHighlightStorage& Document::appHighlightStorage()
 void Document::collectHighlightRangesFromRegister(Vector<WeakPtr<HighlightRange>>& highlightRanges, const HighlightRegistry& highlightRegistry)
 {
     for (auto& highlight : highlightRegistry.map()) {
-        for (auto& highlightRange : highlight.value->highlightRanges()) {
-            if (highlightRange->startPosition().isNotNull() && highlightRange->endPosition().isNotNull() && !highlightRange->range().isLiveRange())
+        for (Ref highlightRange : highlight.value->highlightRanges()) {
+            Ref range = highlightRange->range();
+            if (highlightRange->startPosition().isNotNull() && highlightRange->endPosition().isNotNull() && !range->isLiveRange())
                 continue;
 
             if (auto* liveRange = dynamicDowncast<Range>(highlightRange->range()); liveRange && !liveRange->didChangeForHighlight() && !highlightRange->needsPositionUpdate())
                 continue;
 
-            auto simpleRange = makeSimpleRange(highlightRange->range());
+            auto simpleRange = makeSimpleRange(range);
             if (&simpleRange.startContainer().treeScope() != &simpleRange.endContainer().treeScope())
                 continue;
             highlightRanges.append(highlightRange.get());
@@ -4070,7 +4200,7 @@ void Document::restoreUnrestoredAppHighlights(MonotonicTime renderingUpdateTime)
         return;
 
     if (appHighlightStorage->shouldRestoreHighlights(renderingUpdateTime)) {
-        eventLoop().queueTask(TaskSource::InternalAsyncTask, [weakDocument = WeakPtr { *this }] {
+        queueTask(TaskSource::InternalAsyncTask, [weakDocument = WeakPtr { *this }] {
             RefPtr document { weakDocument.get() };
             if (!document)
                 return;
@@ -4149,8 +4279,14 @@ ExceptionOr<void> Document::open(Document* entryDocument)
 
     if (entryDocument && isFullyActive()) {
         auto newURL = entryDocument->url();
-        if (entryDocument != this)
+        if (entryDocument != this) {
             newURL.removeFragmentIdentifier();
+            // The URL and history update steps also give the session history entry the new URL. Otherwise, traversing
+            // back to this entry within the document would set the document's URL back to its old one, e.g. about:blank.
+            RefPtr frame = this->frame();
+            if (RefPtr currentItem = frame ? frame->loader().history().currentItem() : nullptr; currentItem && currentItem->url() != newURL)
+                currentItem->setURLString(newURL.string());
+        }
         setURL(WTF::move(newURL));
         auto newCookieURL = entryDocument->cookieURL();
         if (entryDocument != this)
@@ -4303,8 +4439,9 @@ HTMLElement* Document::bodyOrFrameset() const
     return nullptr;
 }
 
-ExceptionOr<void> Document::setBodyOrFrameset(RefPtr<HTMLElement>&& newBody)
+ExceptionOr<void> Document::setBodyOrFrameset(RefPtr<HTMLElement>&& newBodyMoveIn)
 {
+    const RefPtr newBody = WTF::move(newBodyMoveIn);
     if (!is<HTMLBodyElement>(newBody) && !is<HTMLFrameSetElement>(newBody))
         return Exception { ExceptionCode::HierarchyRequestError };
 
@@ -4386,6 +4523,7 @@ void Document::implicitClose()
 
     RefPtr parser = scriptableDocumentParser();
     m_wellFormed = parser && parser->wellFormed();
+    auto wasOpenedByScript = parser && parser->wasCreatedByScript() ? DocumentWasOpenedByScript::Yes : DocumentWasOpenedByScript::No;
 
     // We have to clear the parser, in case someone document.write()s from the
     // onLoad event handler, as in Radar 3206524.
@@ -4426,7 +4564,7 @@ void Document::implicitClose()
         m_whenWindowLoadEventOrDestroyed();
 
     if (frame)
-        frame->loader().dispatchOnloadEvents();
+        frame->loader().dispatchOnloadEvents(wasOpenedByScript);
 
     // An event handler may have removed the frame
     frame = this->frame();
@@ -4541,6 +4679,9 @@ void Document::enqueuePaintTimingEntryIfNeeded()
     RefPtr window = this->window();
     RefPtr view = this->view();
     if (!window || !view)
+        return;
+
+    if (renderTreeState() != RenderTreeState::Built)
         return;
 
     // To make sure we don't report paint while the layer tree is still frozen.
@@ -4743,7 +4884,7 @@ String Document::documentURI() const
 {
     return switchOn(m_documentURI,
         [](const String& string) { return string; },
-        [](const URL& url) { return url.string(); }
+        [](const URL& url) -> String { return url.string(); }
     );
 }
 
@@ -4769,7 +4910,8 @@ void Document::setURL(URL&& url)
         frame->documentURLOrOriginDidChange();
 
     m_documentURI = m_url.url();
-    m_adjustedURL = adjustedURL();
+    // Computed on first use: the document loader, and so the navigation source, isn't available until the frame adopts this document.
+    m_adjustedURL = std::nullopt;
     m_consistentQueryParameterFilteringLevelForBindings = std::nullopt;
     updateBaseURL();
 
@@ -4793,6 +4935,31 @@ static bool areSameSiteIgnoringPublicSuffix(StringView domain, StringView otherD
     return !firstSubstring.isEmpty() && firstSubstring == substringToSeparator(otherDomainString);
 }
 
+URL Document::navigationSourceURL() const
+{
+    RefPtr documentLoader = loader();
+    if (!documentLoader)
+        return { };
+
+    URL referrer { documentLoader->originalRequest().httpReferrer().impl() };
+
+    // These loads record the frame's current document as their requester, including across a process swap, but that
+    // document didn't navigate to this one, so only the referrer can identify the source:
+    // - A load from the client (such as a typed URL) or from user input (such as a drop or a reload).
+    // - A load of a history item, where the requester is the page being navigated away from. The referrer comes from the
+    //   history item, so it's the page that originally navigated here. This includes resubmitting a history item's form
+    //   data, which isn't a NavigationType::BackForward load.
+    if (documentLoader->isRequestFromClientOrUserInput() || documentLoader->triggeringAction().targetBackForwardItemIdentifier())
+        return referrer;
+
+    // Otherwise, prefer the requester over the referrer, which may be stripped by referrer policy.
+    if (auto& requester = documentLoader->crossSiteRequester())
+        return requester->url;
+    if (auto& requester = documentLoader->triggeringAction().requester())
+        return requester->url;
+    return referrer;
+}
+
 ConsistentQueryParameterFilteringLevel Document::consistentQueryParameterFilteringLevelForBindings()
 {
     if (m_consistentQueryParameterFilteringLevelForBindings)
@@ -4803,14 +4970,7 @@ ConsistentQueryParameterFilteringLevel Document::consistentQueryParameterFilteri
         if (!documentLoader)
             return ConsistentQueryParameterFilteringLevel::Disabled;
 
-        auto navigationSourceURL = [&] -> URL {
-            // Prefer the requester over the referrer, which may be stripped by referrer policy.
-            if (auto& requester = documentLoader->crossSiteRequester())
-                return requester->url;
-            if (auto& requester = documentLoader->triggeringAction().requester())
-                return requester->url;
-            return URL { documentLoader->originalRequest().httpReferrer() };
-        }();
+        auto navigationSourceURL = this->navigationSourceURL();
 
         // Only apply following a cross-site navigation.
         if (navigationSourceURL.isEmpty()
@@ -4825,103 +4985,166 @@ ConsistentQueryParameterFilteringLevel Document::consistentQueryParameterFilteri
     return level;
 }
 
+// Whether a script at sourceURL counts as cross-site to `site` for document URL mutation.
+// A call stack with no source URL counts as cross-site.
+static bool isCrossSiteSourceURLForDocumentURLMutation(const URL& sourceURL, const SecurityOriginData& site)
+{
+    if (sourceURL.isEmpty())
+        return true;
+
+    if (RegistrableDomain { sourceURL }.matches(site))
+        return false;
+
+    return !areSameSiteIgnoringPublicSuffix(sourceURL.host(), site.host());
+}
+
+bool Document::isCrossSiteScript()
+{
+    if (!m_hasLoadedThirdPartyScript)
+        return false;
+
+    if (!isCrossSiteSourceURLForDocumentURLMutation(currentSourceURL(), securityOrigin().data()))
+        return false;
+
+    addConsoleMessage(MessageSource::Security, MessageLevel::Info, makeLogMessage(m_url, ScriptTrackingPrivacyCategory::QueryParameters));
+    return true;
+}
+
+bool Document::isKnownTrackingScript()
+{
+    if (requiresScriptTrackingPrivacyProtection(ScriptTrackingPrivacyCategory::QueryParameters))
+        return true;
+
+    // Scripts are only tainted at load time when script tracking privacy protections are enabled,
+    // so also check the calling script against the known tracking scripts directly.
+    RefPtr page = this->page();
+    auto sourceURL = currentSourceURL();
+    return page && !sourceURL.isEmpty() && page->chrome().client().requiresScriptTrackingPrivacyProtections(sourceURL, protect(topOrigin()));
+}
+
+// The page-level conditions under which this document hides its URL from some scripts.
+struct DocumentURLMutationPolicy {
+    ConsistentQueryParameterFilteringLevel level { ConsistentQueryParameterFilteringLevel::Disabled };
+    bool appliesBaselineProtections { false };
+    bool appliesScriptTrackingPrivacy { false };
+};
+
+DocumentURLMutationPolicy Document::documentURLMutationPolicy()
+{
+    if (m_url.url().isEmpty() || !loader() || !isTopDocument() || !frame())
+        return { };
+
+    RefPtr documentLoader = loader();
+    if (!documentLoader)
+        return { };
+
+    DocumentURLMutationPolicy policy;
+    policy.level = consistentQueryParameterFilteringLevelForBindings();
+
+    auto navigationalProtections = documentLoader->navigationalAdvancedPrivacyProtections();
+    if (navigationalProtections.isEmpty())
+        return policy;
+
+    // Only apply navigational protections following a cross-origin navigation.
+    auto preNavigationURL = URL { documentLoader->originalRequest().httpReferrer().impl() };
+    if (preNavigationURL.isEmpty() || RegistrableDomain { preNavigationURL }.matches(securityOrigin().data()))
+        return policy;
+
+    policy.appliesBaselineProtections = navigationalProtections.contains(AdvancedPrivacyProtections::BaselineProtections)
+        && !areSameSiteIgnoringPublicSuffix(preNavigationURL.host(), securityOrigin().data().host());
+    policy.appliesScriptTrackingPrivacy = navigationalProtections.contains(AdvancedPrivacyProtections::ScriptTrackingPrivacy);
+    return policy;
+}
+
+OptionSet<DocumentURLMutationAudience> Document::documentURLMutationAudience()
+{
+    auto policy = documentURLMutationPolicy();
+
+    OptionSet<DocumentURLMutationAudience> audience;
+    switch (policy.level) {
+    case ConsistentQueryParameterFilteringLevel::Disabled:
+        break;
+    case ConsistentQueryParameterFilteringLevel::Low:
+        audience.add(DocumentURLMutationAudience::KnownTrackingScripts);
+        break;
+    case ConsistentQueryParameterFilteringLevel::Medium:
+        audience.add({ DocumentURLMutationAudience::CrossSiteScripts, DocumentURLMutationAudience::KnownTrackingScripts });
+        break;
+    case ConsistentQueryParameterFilteringLevel::High:
+        audience.add(DocumentURLMutationAudience::AllScripts);
+        break;
+    }
+
+    if (policy.appliesBaselineProtections)
+        audience.add(DocumentURLMutationAudience::CrossSiteScripts);
+    if (policy.appliesScriptTrackingPrivacy)
+        audience.add(DocumentURLMutationAudience::TaintedScripts);
+    return audience;
+}
+
+bool Document::shouldAdjustURLForBindings()
+{
+    Ref protectedThis { *this };
+    auto policy = documentURLMutationPolicy();
+
+    switch (policy.level) {
+    case ConsistentQueryParameterFilteringLevel::Disabled:
+        break;
+    case ConsistentQueryParameterFilteringLevel::Low:
+        if (isKnownTrackingScript())
+            return true;
+        break;
+    case ConsistentQueryParameterFilteringLevel::Medium:
+        if (isCrossSiteScript() || isKnownTrackingScript())
+            return true;
+        break;
+    case ConsistentQueryParameterFilteringLevel::High:
+        return true;
+    }
+
+    if (policy.appliesBaselineProtections && isCrossSiteScript())
+        return true;
+
+    return policy.appliesScriptTrackingPrivacy && requiresScriptTrackingPrivacyProtection(ScriptTrackingPrivacyCategory::QueryParameters);
+}
+
+bool Document::shouldAdjustOriginForBindings()
+{
+    // Compare hosts first: only a subdomain rule changes the host.
+    if (adjustedURLForBindings().host() == m_url.url().host() || securityOrigin().isOpaque())
+        return false;
+
+    return shouldAdjustURLForBindings();
+}
+
 const URL& Document::urlForBindings()
 {
-    auto shouldAdjustURL = [this] {
-        if (m_url.url().isEmpty() || !loader() || !isTopDocument() || !frame())
-            return false;
-
-        Ref protectedThis { *this };
-        RefPtr documentLoader = loader();
-        if (!documentLoader)
-            return false;
-
-        auto currentHost = securityOrigin().data().host();
-
-        auto isCrossSiteScript = [&] {
-            if (!m_hasLoadedThirdPartyScript)
-                return false;
-
-            if (auto sourceURL = currentSourceURL(); !sourceURL.isEmpty()) {
-                if (RegistrableDomain { sourceURL }.matches(securityOrigin().data()))
-                    return false;
-
-                if (areSameSiteIgnoringPublicSuffix(sourceURL.host(), currentHost))
-                    return false;
-            }
-            addConsoleMessage(MessageSource::Security, MessageLevel::Info, makeLogMessage(m_url, ScriptTrackingPrivacyCategory::QueryParameters));
-
-            return true;
-        };
-
-        auto isKnownTrackingScript = [&] {
-            if (requiresScriptTrackingPrivacyProtection(ScriptTrackingPrivacyCategory::QueryParameters))
-                return true;
-
-            // Scripts are only tainted at load time when script tracking privacy protections are enabled,
-            // so also check the calling script against the known tracking scripts directly.
-            RefPtr page = this->page();
-            auto sourceURL = currentSourceURL();
-            return page && !sourceURL.isEmpty() && page->chrome().client().requiresScriptTrackingPrivacyProtections(sourceURL, protect(topOrigin()));
-        };
-
-        switch (consistentQueryParameterFilteringLevelForBindings()) {
-        case ConsistentQueryParameterFilteringLevel::Disabled:
-            break;
-        case ConsistentQueryParameterFilteringLevel::Low:
-            if (isKnownTrackingScript())
-                return true;
-            break;
-        case ConsistentQueryParameterFilteringLevel::Medium:
-            if (isCrossSiteScript() || isKnownTrackingScript())
-                return true;
-            break;
-        case ConsistentQueryParameterFilteringLevel::High:
-            return true;
-        }
-
-        auto navigationalProtections = documentLoader->navigationalAdvancedPrivacyProtections();
-        if (navigationalProtections.isEmpty())
-            return false;
-
-        auto preNavigationURL = URL { documentLoader->originalRequest().httpReferrer() };
-        if (preNavigationURL.isEmpty() || RegistrableDomain { preNavigationURL }.matches(securityOrigin().data())) {
-            // Only apply the protections below following a cross-origin navigation.
-            return false;
-        }
-
-        auto shouldApplyBaselineProtections = [&] {
-            if (!navigationalProtections.contains(AdvancedPrivacyProtections::BaselineProtections))
-                return false;
-
-            if (areSameSiteIgnoringPublicSuffix(preNavigationURL.host(), currentHost))
-                return false;
-
-            return isCrossSiteScript();
-        };
-
-        auto shouldApplyEnhancedProtections = [&] {
-            if (!navigationalProtections.contains(AdvancedPrivacyProtections::ScriptTrackingPrivacy))
-                return false;
-
-            if (!requiresScriptTrackingPrivacyProtection(ScriptTrackingPrivacyCategory::QueryParameters))
-                return false;
-
-            return true;
-        };
-
-        return shouldApplyBaselineProtections() || shouldApplyEnhancedProtections();
-    }();
-
-    if (shouldAdjustURL)
-        return m_adjustedURL;
+    if (shouldAdjustURLForBindings())
+        return adjustedURLForBindings();
 
     return m_url.url().isEmpty() ? aboutBlankURL() : m_url.url();
 }
 
+String Document::originForBindings()
+{
+    if (shouldAdjustOriginForBindings())
+        return SecurityOrigin::create(adjustedURLForBindings())->toString();
+
+    return protect(securityOrigin())->toString();
+}
+
+const URL& Document::adjustedURLForBindings()
+{
+    // Computed on first use rather than in setURL(): the navigation source comes from the document loader, which isn't
+    // available until the frame adopts this document.
+    if (!m_adjustedURL)
+        m_adjustedURL = adjustedURL();
+    return *m_adjustedURL;
+}
+
 URL Document::adjustedURL() const
 {
-    return page() ? page()->chrome().client().allowedQueryParametersForAdvancedPrivacyProtections(m_url.url()) : m_url.url();
+    return page() ? page()->chrome().client().adjustedLinkComponentsParametersForAdvancedPrivacyProtections(m_url.url(), navigationSourceURL()) : m_url.url();
 }
 
 // https://html.spec.whatwg.org/#fallback-base-url
@@ -4931,7 +5154,7 @@ URL Document::fallbackBaseURL() const
     // this fallback behavior. We use a null base URL, since the documentURI attribute is an arbitrary string
     // and DOM 3 Core does not specify how it should be resolved.
     auto documentURL = switchOn(m_documentURI,
-        [](const String& string) { return URL({ }, string); },
+        [](const String& string) { return URL({ }, string.impl()); },
         [](const URL& url) { return url; }
     );
 
@@ -4978,7 +5201,7 @@ void Document::considerSpeculationRules()
     // 3. Set document's consider speculative loads microtask queued to true.
     m_speculationRulesConsiderationScheduled = true;
     // 4. Queue a microtask given document to run the following steps:
-    eventLoop().queueMicrotask(vm(), [weakThis = WeakPtr<Document, WeakPtrImplWithEventTargetData> { *this }] {
+    queueMicrotask([weakThis = WeakPtr<Document, WeakPtrImplWithEventTargetData> { *this }] {
         RefPtr protectedThis = weakThis.get();
         if (!protectedThis)
             return;
@@ -5381,7 +5604,7 @@ bool Document::isNavigationBlockedByThirdPartyIFrameRedirectBlocking(const Navig
 
     // Only prevent navigations by third-party iframes or untrusted first-party iframes.
     bool isUntrustedIframe = requester.hasLoadedThirdPartyScript && requester.hasLoadedThirdPartyFrame;
-    if (canAccessAncestor(requester.securityOrigin, frameWithTargetDocument.ptr()) && !isUntrustedIframe)
+    if (canAccessAncestor(protect(requester.securityOrigin), frameWithTargetDocument.ptr()) && !isUntrustedIframe)
         return false;
 
     // Only prevent cross-site navigations.
@@ -5402,7 +5625,7 @@ void Document::didRemoveAllPendingStylesheet()
 
     if (m_gotoAnchorNeededAfterStylesheetsLoad && view()) {
         // https://html.spec.whatwg.org/multipage/browsing-the-web.html#try-to-scroll-to-the-fragment
-        eventLoop().queueTask(TaskSource::Networking, [protectedThis = Ref { *this }, this] {
+        queueTask(TaskSource::Networking, [protectedThis = Ref { *this }, this] {
             RefPtr frameView = view();
             if (!frameView)
                 return;
@@ -6041,7 +6264,7 @@ ClonedDocumentType Document::clonedDocumentType() const
     return ClonedDocumentType::Document;
 }
 
-Ref<Node> Document::cloneNodeInternal(Document&, CloningOperation type, CustomElementRegistry* registry) const
+Ref<Node> Document::cloneNodeInternal(Document&, CloningOperation type, CustomElementRegistry*) const
 {
     Ref clone = createCloned(clonedDocumentType(), url(), baseURL(), m_aboutBaseURL, m_documentURI, m_compatibilityMode, m_parserContentPolicy, protect(contextDocument()), protect(securityOriginPolicy()), contentType(), protect(decoder()));
     switch (type) {
@@ -6049,7 +6272,7 @@ Ref<Node> Document::cloneNodeInternal(Document&, CloningOperation type, CustomEl
     case CloningOperation::SelfWithTemplateContent:
         break;
     case CloningOperation::Everything:
-        cloneChildNodes(clone, registry, clone);
+        cloneChildNodes(clone, nullptr, clone);
         break;
     }
     return clone;
@@ -6390,7 +6613,7 @@ bool Document::isCapturing() const
 MediaProducerMediaStateFlags Document::computeCaptureState() const
 {
     MediaProducerMediaStateFlags state;
-    for (auto& source : m_captureSources)
+    for (Ref source : m_captureSources)
         state.add(MediaStreamTrack::captureState(source.get()));
     return state;
 }
@@ -6481,7 +6704,7 @@ void Document::processCaptureStateDidChange(Function<bool(const Page&)>&& isPage
         return;
 
     bool isPageMuted = isPageMutedCallback(*page);
-    eventLoop().queueTask(TaskSource::MediaElement, [weakDocument = WeakPtr { *this }, weakSession = WeakPtr { *mediaSession }, isPageMuted, filterSource = WTF::move(filterSource), isPageMutedCallback = WTF::move(isPageMutedCallback), action] {
+    queueTask(TaskSource::MediaElement, [weakDocument = WeakPtr { *this }, weakSession = WeakPtr { *mediaSession }, isPageMuted, filterSource = WTF::move(filterSource), isPageMutedCallback = WTF::move(isPageMutedCallback), action] {
         RefPtr protecteDocument = weakDocument.get();
         if (!protecteDocument)
             return;
@@ -6552,7 +6775,7 @@ void Document::voiceActivityDetected()
     if (!mediaSession)
         return;
 
-    eventLoop().queueTask(TaskSource::MediaElement, [weakDocument = WeakPtr { *this }, weakSession = WeakPtr { *mediaSession }] {
+    queueTask(TaskSource::MediaElement, [weakDocument = WeakPtr { *this }, weakSession = WeakPtr { *mediaSession }] {
         RefPtr protecteDocument = weakDocument.get();
         if (!protecteDocument || !protecteDocument->hasMutedAudioCaptureDevice())
             return;
@@ -6604,8 +6827,9 @@ static void updateCaptureSourceToPageMutedState(Document& document, Page& page, 
     }
 }
 
-void Document::addCaptureSource(Ref<RealtimeMediaSource>&& source)
+void Document::addCaptureSource(Ref<RealtimeMediaSource>&& sourceMoveIn)
 {
+    Ref source = WTF::move(sourceMoveIn);
     ASSERT(!source->isEnded());
 
     RefPtr page = this->page();
@@ -6634,7 +6858,7 @@ void Document::updateCaptureAccordingToMutedState()
         return;
 
     m_isUpdatingCaptureAccordingToMutedState = true;
-    for (auto& source : m_captureSources)
+    for (Ref source : m_captureSources)
         updateCaptureSourceToPageMutedState(*this, *page, source.get());
     m_isUpdatingCaptureAccordingToMutedState = false;
 
@@ -6804,7 +7028,7 @@ void Document::scheduleDeferredAXObjectCacheUpdate()
         return;
 
     m_scheduledDeferredAXObjectCacheUpdate = true;
-    eventLoop().queueTask(TaskSource::InternalAsyncTask, [weakThis = WeakPtr { *this }] {
+    queueTask(TaskSource::InternalAsyncTask, [weakThis = WeakPtr { *this }] {
         if (RefPtr protectedThis = weakThis.get())
             protectedThis->flushDeferredAXObjectCacheUpdate();
     });
@@ -7493,7 +7717,7 @@ void Document::whenWindowLoadEventOrDestroyed(CompletionHandler<void()>&& comple
 void Document::queueTaskToDispatchEventOnWindow(LocalDOMWindow& window, TaskSource source, Ref<Event>&& event)
 {
     // GCReachableRef is not needed here as JSDOMWindow is kept alive as long as the environment exists.
-    eventLoop().queueTask(source, [protectedWindow = Ref { window }, event = WTF::move(event)] {
+    queueTask(source, [protectedWindow = Ref { window }, event = WTF::move(event)] {
         protectedWindow->dispatchEvent(event);
     });
 }
@@ -7771,7 +7995,7 @@ String Document::referrer()
     if (DeprecatedGlobalSettings::trackingPreventionEnabled() && frame()) {
         auto referrerStr = protect(frame()->loader())->referrer();
         if (!referrerStr.isEmpty()) {
-            URL referrerURL { referrerStr };
+            URL referrerURL { referrerStr.impl() };
             RegistrableDomain referrerRegistrableDomain { referrerURL };
             if (!referrerRegistrableDomain.matches(securityOrigin().data())) {
                 m_referrerOverride = URL { referrerURL.protocolHostAndPort() }.string();
@@ -7788,7 +8012,7 @@ String Document::referrerForBindings()
 {
     bool shouldHideFromBindings = [&] {
         RefPtr loader = this->loader();
-        if (!loader || RegistrableDomain { URL { protect(frame()->loader())->referrer() } }.matches(securityOrigin().data()))
+        if (!loader || RegistrableDomain { URL { protect(frame()->loader())->referrer().impl() } }.matches(securityOrigin().data()))
             return false;
 
         auto policies = loader->navigationalAdvancedPrivacyProtections();
@@ -7807,13 +8031,81 @@ String Document::referrerForBindings()
         return false;
     }();
 
-    return shouldHideFromBindings ? emptyString() : referrer();
+    if (shouldHideFromBindings)
+        return emptyString();
+
+    auto result = referrer();
+    if (result.isEmpty())
+        return result;
+
+    RefPtr loader = this->loader();
+    if (!loader)
+        return result;
+
+    // Prefer the requester over the referrer, which may be stripped by referrer policy.
+    auto& requester = loader->crossSiteRequester() ? loader->crossSiteRequester() : loader->triggeringAction().requester();
+    if (!requester || requester->adjustedURL.isEmpty())
+        return result;
+
+    // Only adjust a referrer that came from the requesting document.
+    Ref requesterOrigin = SecurityOrigin::create(requester->url);
+    if (!SecurityOrigin::create(URL { result.impl() })->isSameOriginAs(requesterOrigin))
+        return result;
+
+    if (!shouldAdjustReferrerForBindings(*requester))
+        return result;
+
+    // Trim the adjusted URL the way the real referrer was trimmed.
+    auto requesterOriginString = requesterOrigin->toString();
+    if (result == makeString(requesterOriginString, '/'))
+        return makeString(SecurityOrigin::create(requester->adjustedURL)->toString(), '/');
+
+    return requester->adjustedURL.strippedForUseAsReferrer().string;
+}
+
+// Whether the calling script would have seen the requesting document's adjusted URL as its document.URL.
+bool Document::shouldAdjustReferrerForBindings(const NavigationRequester& requester)
+{
+    auto audience = requester.documentURLMutationAudience;
+    if (audience.contains(DocumentURLMutationAudience::AllScripts))
+        return true;
+
+    if (audience.contains(DocumentURLMutationAudience::CrossSiteScripts)) {
+        // From the requesting document's point of view, every script in a cross-site frame is a cross-site script.
+        // Compare origins rather than URLs, so that about:blank and srcdoc documents count as same-site with their creator.
+        auto& origin = securityOrigin().data();
+        if (!RegistrableDomain { requester.url }.matches(origin) && !areSameSiteIgnoringPublicSuffix(requester.url.host(), origin.host()))
+            return true;
+
+        if (requester.hasLoadedThirdPartyScript && isCrossSiteSourceURLForDocumentURLMutation(currentSourceURL(), requester.securityOrigin->data()))
+            return true;
+    }
+
+    if (audience.contains(DocumentURLMutationAudience::KnownTrackingScripts) && isKnownTrackingScript())
+        return true;
+
+    return audience.contains(DocumentURLMutationAudience::TaintedScripts) && requiresScriptTrackingPrivacyProtection(ScriptTrackingPrivacyCategory::QueryParameters);
 }
 
 // https://html.spec.whatwg.org/multipage/origin.html#dom-document-domain
 String Document::domain() const
 {
     return securityOrigin().domain();
+}
+
+String Document::domainForBindings()
+{
+    // Subdomain hiding replaces the whole host with the registrable domain, and document.domain can't be relaxed
+    // below the registrable domain. So the adjusted host is never more specific than domain(), even after relaxation.
+    if (shouldAdjustOriginForBindings())
+        return adjustedURLForBindings().host().toString();
+
+    return domain();
+}
+
+ExceptionOr<void> Document::setDomainForBindings(const String& newDomain)
+{
+    return setDomain(newDomain);
 }
 
 ExceptionOr<void> Document::setDomain(const String& newDomain)
@@ -7930,8 +8222,8 @@ URL Document::encodingParseURL(const String& url, const URL& baseURLOverride) co
     // Same logic as openFunc() in XMLDocumentParserLibxml2.cpp. Keep them in sync.
     RefPtr decoder = m_decoder;
     if (!decoder)
-        return URL(baseURL, url);
-    return URL(baseURL, url, decoder->encodingForURLParsing());
+        return URL(baseURL, url.impl());
+    return URL(baseURL, url.impl(), decoder->encodingForURLParsing());
 }
 
 // https://html.spec.whatwg.org/multipage/webappapis.html#encoding-parsing-a-url
@@ -7945,7 +8237,7 @@ URL Document::parseURL(const String& url) const
 {
     if (url.isNull())
         return URL();
-    return URL(baseURLForComplete(m_baseURL), url);
+    return URL(baseURLForComplete(m_baseURL), url.impl());
 }
 
 bool Document::shouldMaskURLForBindingsInternal(const URL& urlToMask) const
@@ -7975,8 +8267,8 @@ const URL& Document::maskedURLForBindings()
 {
     // This function can be called from GC heap thread, thus we need to use StaticStringImpl as a source of URL.
     // StaticStringImpl is never converted to AtomString, and it is safe to be used in any threads.
-    static NeverDestroyed<URL> url { maskedURLStringForBindings() };
-    ASSERT(url->string().impl() == &static_cast<StringImpl&>(maskedURLStringForBindings()));
+    static NeverDestroyed<URL> url { &static_cast<StringImpl&>(maskedURLStringForBindings()) };
+    ASSERT(url->string() == &static_cast<StringImpl&>(maskedURLStringForBindings()));
     return url;
 }
 
@@ -8050,6 +8342,13 @@ void Document::suspend(ReasonForSuspension reason)
     for (Ref element : m_documentSuspensionCallbackElements)
         element->prepareForDocumentSuspension();
 
+#if ENABLE(SPATIAL_PORTAL)
+    for (auto controller : copyToVectorOf<WeakPtr<SpatialPortalController>>(m_spatialPortalControllers)) {
+        if (CheckedPtr checkedController = controller.get())
+            checkedController->prepareForDocumentSuspension();
+    }
+#endif
+
     if (auto viewTransition = m_activeViewTransition)
         viewTransition->skipTransition();
 
@@ -8068,6 +8367,12 @@ void Document::suspend(ReasonForSuspension reason)
 
     if (settings().serviceWorkersEnabled() && reason == ReasonForSuspension::BackForwardCache)
         setServiceWorkerConnection(nullptr);
+
+    // A cached document is outside the frame tree, so afterprint would never reach it.
+    if (reason == ReasonForSuspension::BackForwardCache) {
+        stopCanvasRecordingsForPrinting();
+        m_isInPrintEventCycle = false;
+    }
 
     suspendScheduledTasks(reason);
 
@@ -8089,6 +8394,13 @@ void Document::resume(ReasonForSuspension reason)
 
     for (auto element : copyToVectorOf<Ref<Element>>(m_documentSuspensionCallbackElements))
         element->resumeFromDocumentSuspension();
+
+#if ENABLE(SPATIAL_PORTAL)
+    for (auto controller : copyToVectorOf<WeakPtr<SpatialPortalController>>(m_spatialPortalControllers)) {
+        if (CheckedPtr checkedController = controller.get())
+            checkedController->resumeFromDocumentSuspension();
+    }
+#endif
 
     if (CheckedPtr view = renderView())
         view->setIsInWindow(true);
@@ -8130,6 +8442,18 @@ void Document::unregisterForDocumentSuspensionCallbacks(Element& element)
 {
     m_documentSuspensionCallbackElements.remove(element);
 }
+
+#if ENABLE(SPATIAL_PORTAL)
+void Document::registerSpatialPortalController(SpatialPortalController& controller)
+{
+    m_spatialPortalControllers.add(controller);
+}
+
+void Document::unregisterSpatialPortalController(SpatialPortalController& controller)
+{
+    m_spatialPortalControllers.remove(controller);
+}
+#endif
 
 bool Document::requiresUserGestureForAudioPlayback() const
 {
@@ -8467,6 +8791,14 @@ Document* Document::mainFrameDocument() const
     return document;
 }
 
+bool Document::isTopLevelMediaDocument() const
+{
+    if (!frame())
+        return false;
+
+    return isMediaDocument() && frame()->isMainFrame();
+}
+
 RefPtr<Document> Document::sameOriginTopLevelTraversable() const
 {
     if (!m_frame)
@@ -8559,7 +8891,7 @@ void Document::setHasHDRContent()
     m_hasHDRContent = true;
 
     if (RefPtr ownerElement = this->ownerElement())
-        ownerElement->scheduleInvalidateStyleAndLayerComposition();
+        ownerElement->contentFrameCompositingChanged();
 }
 
 bool Document::drawsHDRContent() const
@@ -8649,7 +8981,7 @@ void Document::queueCompressionDictionaryLoad(Function<void()>&& load)
         m_pendingCompressionDictionaryLoads.append(WTF::move(load));
         return;
     }
-    eventLoop().queueTask(TaskSource::Networking, WTF::move(load));
+    queueTask(TaskSource::Networking, WTF::move(load));
 }
 
 // Dictionary fetches must not compete with the page's critical-path loads, so they are held back
@@ -8672,7 +9004,7 @@ void Document::flushPendingCompressionDictionaryLoads()
     }
 
     for (auto& load : std::exchange(m_pendingCompressionDictionaryLoads, { }))
-        eventLoop().queueTask(TaskSource::Networking, WTF::move(load));
+        queueTask(TaskSource::Networking, WTF::move(load));
 }
 
 void Document::finishedParsing()
@@ -8702,7 +9034,7 @@ void Document::finishedParsing()
     RefPtr documentLoader = loader();
     bool isInMiddleOfInitializingIframe = documentLoader && documentLoader->isInFinishedLoadingOfEmptyDocument();
     if (hasBrowsingContext() && !isInMiddleOfInitializingIframe)
-        eventLoop().performMicrotaskCheckpoint(vm());
+        performMicrotaskCheckpoint();
 
     dispatchEvent(Event::create(eventNames().DOMContentLoadedEvent, Event::CanBubble::Yes, Event::IsCancelable::No));
 
@@ -8941,9 +9273,17 @@ void Document::initContentSecurityPolicy()
     if (!m_frame)
         return;
     ASSERT(m_frame->document() != this);
-    RefPtr parentFrame = dynamicDowncast<LocalFrame>(m_frame->tree().parent());
+    RefPtr parentOrProvisionalParent = m_frame->tree().parent();
+    if (!parentOrProvisionalParent)
+        parentOrProvisionalParent = protect(m_frame->loader().client())->provisionalParentFrame();
+    RefPtr parentFrame = dynamicDowncast<LocalFrame>(parentOrProvisionalParent);
     if (parentFrame)
         protect(contentSecurityPolicy())->copyUpgradeInsecureRequestStateFrom(*protect(parentFrame->document()->contentSecurityPolicy()));
+    else if (parentOrProvisionalParent) {
+        Ref syncData = parentOrProvisionalParent->frameTreeSyncData();
+        bool parentUpgradesInsecureRequests = syncData->frameDocumentSecurityPolicy && syncData->frameDocumentSecurityPolicy->hasUpgradeInsecureRequests;
+        protect(contentSecurityPolicy())->inheritUpgradeInsecureRequestStateFromParent(parentUpgradesInsecureRequests, syncData->frameInsecureNavigationRequestsToUpgrade);
+    }
 
     // FIXME: Remove this special plugin document logic. We are stricter than the CSP 3 spec. with regards to plugins: we prefer to
     // inherit the full policy unless the plugin document is opened in a new window. The CSP 3 spec. implies that only plugin documents
@@ -9132,8 +9472,11 @@ std::optional<RenderingContext> Document::getCSSCanvasContext(const String& type
     if (RefPtr renderingContext = dynamicDowncast<ImageBitmapRenderingContext>(*context))
         return RenderingContext { renderingContext.releaseNonNull() };
 
+#if ENABLE(WEBGPU)
     if (RefPtr renderingContext = dynamicDowncast<GPUCanvasContext>(*context))
         return RenderingContext { renderingContext.releaseNonNull() };
+#endif
+
 
     return RenderingContext { downcast<CanvasRenderingContext2D>(*context) };
 }
@@ -9452,7 +9795,7 @@ void Document::reveal()
         inboundTransition->activateViewTransition();
 
         // FIXME: Clean up after running script given document.
-        eventLoop().performMicrotaskCheckpoint(vm());
+        performMicrotaskCheckpoint();
     }
 }
 
@@ -10435,19 +10778,19 @@ void Document::updateHoverActiveState(const HitTestRequest& request, Element* in
         if (elements.isEmpty())
             return;
 
-        Style::PseudoClassChangeInvalidation styleInvalidation { elements.last(), pseudoClass, value, Style::InvalidationScope::Descendants };
+        Style::PseudoClassChangeInvalidation styleInvalidation { protect(elements.last()), pseudoClass, value, Style::InvalidationScope::Descendants };
 
         // Style is resolved per tree scope, and the composed chain can cross scopes where a host's
         // children are slotted into its shadow tree. styleInvalidation covers the chain's topmost scope;
         // root one more at the top of each lower scope it crosses so a slotted subtree is invalidated in
         // the scope whose stylesheet has the rule.
         Vector<Style::PseudoClassChangeInvalidation> descendantStyleInvalidations;
-        for (auto& element : elements) {
+        for (auto& element : borrow(elements)) {
             if (hasShadowRootParent(element) || element->assignedSlot())
-                descendantStyleInvalidations.append({ element, pseudoClass, value, Style::InvalidationScope::Descendants });
+                descendantStyleInvalidations.append({ protect(element), pseudoClass, value, Style::InvalidationScope::Descendants });
         }
 
-        for (auto& element : elements)
+        for (Ref element : elements)
             setter(element.get());
     };
 
@@ -10474,7 +10817,7 @@ Locale& Document::getCachedLocale(const AtomString& locale)
 {
     AtomString localeKey = locale;
     if (locale.isEmpty() || !settings().langAttributeAwareFormControlUIEnabled())
-        localeKey = AtomString { defaultLanguage() };
+        localeKey = AtomString { defaultLanguage().get() };
     LocaleIdentifierToLocaleMap::AddResult result = m_localeCache.add(localeKey, nullptr);
     if (result.isNewEntry)
         result.iterator->value = Locale::create(localeKey);
@@ -10516,10 +10859,17 @@ EditingBehavior Document::editingBehavior() const
     return EditingBehavior { settings().editingBehaviorType() };
 }
 
-void Document::updateDeviceScaleFactor()
+float Document::deviceScaleFactor() const
 {
-    RefPtr page = this->page();
-    m_deviceScaleFactor = page ? page->deviceScaleFactor() : 1;
+    auto* page = this->page();
+    return page ? page->deviceScaleFactor() : 1;
+}
+
+void Document::updateRenderViewState()
+{
+    // RenderTreeUpdater transfers document-level state, like the scale factors and printing, to RenderView.
+    if (renderTreeState() == RenderTreeState::Built)
+        protect(ensurePendingRenderTreeUpdate())->addRenderViewStateUpdate();
 }
 
 float Document::pixelSnappingScaleFactor() const
@@ -11321,7 +11671,7 @@ void Document::updateVideoCaptureStateForMicrophoneInterruption(bool isMicrophon
         Ref protectedDocument = document.get();
         if (page.get() != document->page())
             continue;
-        for (auto& captureSource : document->m_captureSources) {
+        for (Ref captureSource : document->m_captureSources) {
             if (!captureSource->isEnded() && captureSource->deviceType() == CaptureDevice::DeviceType::Camera)
                 captureSource->setMuted(isMicrophoneInterrupted);
         }
@@ -11497,7 +11847,7 @@ void Document::wasLoadedWithDataTransferFromPrevalentResource()
 
 void Document::downgradeReferrerToRegistrableDomain()
 {
-    URL referrerURL { referrer() };
+    URL referrerURL { referrer().impl() };
     if (referrerURL.isEmpty())
         return;
 
@@ -11515,7 +11865,7 @@ AnimationTimelinesController& Document::ensureTimelinesController()
 {
     if (!m_timelinesController)
         lazyInitialize(m_timelinesController, makeUnique<AnimationTimelinesController>(*this));
-    return *m_timelinesController.get();
+    return *m_timelinesController;
 }
 
 bool Document::hasProgressBasedScrollDrivenAnimation() const
@@ -11528,6 +11878,13 @@ StyleOriginatedTimelinesController& Document::ensureStyleOriginatedTimelinesCont
     if (!m_styleOriginatedTimelinesController)
         lazyInitialize(m_styleOriginatedTimelinesController, makeUnique<StyleOriginatedTimelinesController>());
     return *m_styleOriginatedTimelinesController.get();
+}
+
+AnimationTriggersController& Document::ensureAnimationTriggersController()
+{
+    if (!m_animationTriggersController)
+        lazyInitialize(m_animationTriggersController, makeUnique<AnimationTriggersController>(*this));
+    return *m_animationTriggersController;
 }
 
 void Document::updateAnimationsAndSendEvents()
@@ -12083,7 +12440,7 @@ void Document::didLogMessage(const WTFLogChannel& channel, WTFLogLevel level, st
     if (messageSource == MessageSource::Other)
         return;
 
-    eventLoop().queueTask(TaskSource::InternalAsyncTask, [weakThis = WeakPtr<Document, WeakPtrImplWithEventTargetData> { *this }, level, messageSource, logMessages = WTF::move(logMessages)]() mutable {
+    queueTask(TaskSource::InternalAsyncTask, [weakThis = WeakPtr<Document, WeakPtrImplWithEventTargetData> { *this }, level, messageSource, logMessages = WTF::move(logMessages)] mutable {
         RefPtr document = weakThis.get();
         if (!document || !document->page())
             return;
@@ -12127,14 +12484,14 @@ void Document::navigateFromServiceWorker(const URL& url, CompletionHandler<void(
         callback(ScheduleLocationChangeResult::Stopped);
         return;
     }
-    eventLoop().queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr<Document, WeakPtrImplWithEventTargetData> { *this }, url, callback = WTF::move(callback)]() mutable {
+    queueTask(TaskSource::DOMManipulation, [weakThis = WeakPtr<Document, WeakPtrImplWithEventTargetData> { *this }, url, callback = WTF::move(callback)] mutable {
         RefPtr document = weakThis;
         RefPtr frame = document ? document->frame() : nullptr;
         if (!frame) {
             callback(ScheduleLocationChangeResult::Stopped);
             return;
         }
-        protect(frame->navigationScheduler())->scheduleLocationChange(*document, protect(document->securityOrigin()), url, frame->loader().outgoingReferrer(), LockHistory::Yes, LockBackForwardList::No, NavigationHistoryBehavior::Auto, ReplaceIfNotCompletelyLoaded::No, [callback = WTF::move(callback)](auto result) mutable {
+        protect(frame->navigationScheduler())->scheduleLocationChange(*document, protect(document->securityOrigin()), url, frame->loader().outgoingReferrer(), LockHistory::Yes, LockBackForwardList::No, NavigationHistoryBehavior::Auto, ReplaceIfNotCompletelyLoaded::No, DelayOwnerDocumentLoadEvent::No, [callback = WTF::move(callback)](auto result) mutable {
             callback(result);
         });
     });
@@ -12203,6 +12560,8 @@ const CSSParserContext& Document::cssParserContext() const
 void Document::invalidateCachedCSSParserContext()
 {
     m_cachedCSSParserContext = { };
+    if (CheckedPtr svgExtensions = svgExtensionsIfExists())
+        svgExtensions->clearPresentationalHintValueCache();
 }
 
 const FixedVector<CSSPropertyID>& Document::exposedComputedCSSPropertyIDs()
@@ -12225,7 +12584,7 @@ const FixedVector<CSSPropertyID>& Document::exposedComputedCSSPropertyIDs()
 void Document::detachFromFrame()
 {
     observeFrame(nullptr);
-    updateDeviceScaleFactor();
+    updateRenderViewState();
 }
 
 void Document::willBeDisconnectedFromFrame(Document& parentDocument)
@@ -12242,7 +12601,7 @@ bool Document::hitTest(const HitTestRequest& request, const HitTestLocation& loc
 {
     Ref protectedThis { *this };
 
-    if (!renderView())
+    if (renderTreeState() != RenderTreeState::Built)
         return false;
 
     Ref frameView = renderView()->frameView();
@@ -12253,6 +12612,9 @@ bool Document::hitTest(const HitTestRequest& request, const HitTestLocation& loc
         frameView->updateLayoutAndStyleIfNeededRecursive();
     else
         updateLayout();
+
+    if (renderTreeState() != RenderTreeState::Built)
+        return false;
 
 #if ASSERT_ENABLED
     SetForScope hitTestRestorer { m_inHitTesting, true };
@@ -12462,6 +12824,43 @@ void Document::removeCanvasNeedingPreparationForDisplayOrFlush(CanvasRenderingCo
     context.canvasBase().clearPendingEntireContentsUpdate();
 }
 
+void Document::addCanvasRecordingForPrinting(CanvasRenderingContext& context)
+{
+    m_canvasesRecordingForPrinting.add(context);
+}
+
+void Document::dispatchBeforePrintEvent()
+{
+    if (m_isInPrintEventCycle)
+        return;
+    m_isInPrintEventCycle = true;
+
+    if (RefPtr window = this->window())
+        window->dispatchEvent(Event::create(eventNames().beforeprintEvent, Event::CanBubble::No, Event::IsCancelable::No), protect(window->document()).get());
+}
+
+void Document::dispatchAfterPrintEvent()
+{
+    stopCanvasRecordingsForPrinting();
+
+    if (!m_isInPrintEventCycle)
+        return;
+    m_isInPrintEventCycle = false;
+
+    RefPtr window = this->window();
+    if (!window)
+        return;
+    queueTask(TaskSource::DOMManipulation, [window = WTF::move(window)] {
+        window->dispatchEvent(Event::create(eventNames().afterprintEvent, Event::CanBubble::No, Event::IsCancelable::No), protect(window->document()).get());
+    });
+}
+
+void Document::stopCanvasRecordingsForPrinting()
+{
+    for (Ref context : std::exchange(m_canvasesRecordingForPrinting, { }))
+        context->stopRecordingForPrinting();
+}
+
 void Document::serviceCanvasPaintEvents()
 {
     auto canvases = std::exchange(m_canvasesNeedingPaintEvent, { });
@@ -12622,10 +13021,10 @@ void Document::sendReportToEndpoints(const URL& baseURL, std::span<const String>
 {
     RefPtr frame = this->frame();
     for (auto& url : endpointURIs)
-        PingLoader::sendViolationReport(*frame, URL { baseURL, url }, report.copyRef(), reportType);
+        PingLoader::sendViolationReport(*frame, URL { baseURL, url.impl() }, report.copyRef(), reportType);
     for (auto& token : endpointTokens) {
         if (auto url = endpointURIForToken(token); !url.isEmpty())
-            PingLoader::sendViolationReport(*frame, URL { baseURL, url }, report.copyRef(), reportType);
+            PingLoader::sendViolationReport(*frame, URL { baseURL, url.impl() }, report.copyRef(), reportType);
     }
 }
 
@@ -12855,11 +13254,8 @@ String Document::mediaKeysStorageDirectory()
 
 PermissionsPolicy Document::permissionsPolicy() const
 {
-    // We create PermissionsPolicy on demand instead of at Document creation time,
-    // because Document may not be set on Frame yet, and it would affect the computation
-    // of PermissionsPolicy.
     if (!m_permissionsPolicy)
-        m_permissionsPolicy = makeUnique<PermissionsPolicy>(*this);
+        return PermissionsPolicy { PermissionsPolicy::InheritedPolicy { } };
 
     return *m_permissionsPolicy;
 }
@@ -12868,7 +13264,8 @@ void Document::securityOriginDidChange()
 {
     ASSERT(!m_eventLoop || !isInWebProcess()); // Frame::setOpenerForWebKitLegacy violates this condition.
     m_syncData->documentSecurityOrigin = SecurityContext::securityOrigin();
-    m_permissionsPolicy = nullptr;
+    // A top-level document's permissions policy doesn't depend on its origin.
+    ASSERT(!m_permissionsPolicy || (m_frame && m_frame->isMainFrame()));
     if (m_hasUnpartitionedStorageAccess) {
         if (RefPtr origin = SecurityContext::securityOrigin(); !origin || origin->isOpaque()) {
             m_hasUnpartitionedStorageAccess = false;
@@ -12983,13 +13380,13 @@ void Document::processSpeculationRulesHeader(const String& headerValue, const UR
             continue;
 
         // 3.2. Let url be the result of URL parsing item with document's document base URL.
-        URL speculationRulesURL(baseURL, *urlString);
+        URL speculationRulesURL(baseURL, urlString->impl());
         // 3.3. If url is failure, then continue.
         if (!speculationRulesURL.isValid())
             continue;
 
         // 3.4.2. Queue a global task on the speculation rules task source given document's relevant global object to perform the following steps
-        eventLoop().queueTask(TaskSource::SpeculationRules, [protectedThis = Ref { *this }, speculationRulesURL] {
+        queueTask(TaskSource::SpeculationRules, [protectedThis = Ref { *this }, speculationRulesURL] {
             auto loadableSpeculationRules = LoadableSpeculationRules::create(protectedThis.get(), speculationRulesURL);
             if (loadableSpeculationRules->load(protectedThis.get(), speculationRulesURL))
                 protectedThis->m_loadableSpeculationRules.append(WTF::move(loadableSpeculationRules));

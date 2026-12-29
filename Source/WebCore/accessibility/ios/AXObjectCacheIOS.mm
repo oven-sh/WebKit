@@ -40,6 +40,7 @@
 #import "WebAccessibilityObjectWrapperIOS.h"
 #import <wtf/RetainPtr.h>
 #import <wtf/cocoa/VectorCocoa.h>
+#import <wtf/text/MakeString.h>
 
 namespace WebCore {
 
@@ -113,8 +114,48 @@ void AXObjectCache::relayNotification(String&& notificationName, RetainPtr<NSDat
         page->chrome().relayAccessibilityNotification(WTF::move(notificationName), WTF::move(notificationData));
 }
 
+static bool isNameChangeNotification(AXNotification notification)
+{
+    switch (notification) {
+    case AXNotification::LabelChanged:
+    case AXNotification::TextChanged:
+    case AXNotification::TextUnderElementChanged:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void AXObjectCache::announceFocusedElementNameChangeIfNeeded(AccessibilityObject& object)
+{
+    RefPtr focusedObject = focusedObjectForLocalFrame();
+    if (!focusedObject || (focusedObject != &object && !object.isDescendantOfObject(*focusedObject)))
+        return;
+
+    String name = [protect(focusedObject->wrapper()) accessibilityLabel];
+    if (m_focusedObjectIDForNameChanges != focusedObject->objectID()) {
+        m_focusedObjectIDForNameChanges = focusedObject->objectID();
+        m_focusedObjectName = WTF::move(name);
+        return;
+    }
+
+    if (name.isEmpty() || name == m_focusedObjectName)
+        return;
+
+    m_focusedObjectName = name;
+    postPlatformAnnouncementNotification(name);
+}
+
 void AXObjectCache::postPlatformNotification(AccessibilityObject& object, AXNotification notification)
 {
+    if (notification == AXNotification::FocusedUIElementChanged) {
+        if (RefPtr focusedObject = focusedObjectForLocalFrame()) {
+            m_focusedObjectIDForNameChanges = focusedObject->objectID();
+            m_focusedObjectName = [protect(focusedObject->wrapper()) accessibilityLabel];
+        }
+    } else if (isNameChangeNotification(notification))
+        announceFocusedElementNameChangeIfNeeded(object);
+
     auto stringNotification = notificationPlatformName(notification);
     if (stringNotification.isEmpty())
         return;
@@ -176,6 +217,14 @@ void AXObjectCache::postCaptionsDisplayedNotification(const Vector<String>& capt
             [protect(root->wrapper()) accessibilityPostedNotification:@"AXCaptionsDisplayed" userInfo:@{ @"AXCaptionsDisplayedTextRuns": textRuns.get() }];
         }
     }
+}
+
+void AXObjectCache::onValidationMessageShown(Element& element, const String& message)
+{
+    // The validation bubble is hidden from VoiceOver, so announce which field the message is about.
+    RefPtr object = getOrCreate(element);
+    String label = object ? object->computedLabel() : String();
+    announce(label.isEmpty() ? message : makeString(label, ", "_s, message));
 }
 
 // These are re-defined here for testing purposes. They are not in a header to prevent colliding with the SDK constants.

@@ -28,8 +28,6 @@
 
 #include "RenderBlockFlow.h"
 #include "RenderBoxInlines.h"
-#include "RenderFlexibleBox.h"
-#include "RenderGrid.h"
 
 namespace WebCore {
 namespace Paint {
@@ -56,12 +54,13 @@ bool PaintOrderIterator::canIterate(const RenderBlock& block)
     return isIterableBlockType(block);
 }
 
-PaintOrderIterator::PaintOrderIterator(RenderBlock& root, const LayoutPoint& paintOffset, Direction direction, FloatOrder floatOrder)
+PaintOrderIterator::PaintOrderIterator(const DisplayIterator::BlockBox& root, const LayoutPoint& origin, Direction direction, FloatOrder floatOrder)
     : m_direction(direction)
     , m_floatOrder(floatOrder)
 {
-    ASSERT(canIterate(root));
-    m_parentStack.append({ root, paintOffset + root.location() });
+    CheckedRef block = root.renderer();
+    ASSERT(canIterate(block));
+    m_parentStack.append({ root, block, origin });
 }
 
 LayoutPoint PaintOrderIterator::scrolledOffset() const
@@ -72,24 +71,23 @@ LayoutPoint PaintOrderIterator::scrolledOffset() const
     return offset;
 }
 
-RenderBlock* PaintOrderIterator::enclosingBlock() const
+const RenderBlock* PaintOrderIterator::enclosingBlock() const
 {
     if (m_parentStack.size() < 2)
         return nullptr;
     return m_parentStack[m_parentStack.size() - 2].block.ptr();
 }
 
-RenderBox& PaintOrderIterator::child() const
+const DisplayIterator::UnfragmentedBox& PaintOrderIterator::childBox() const
 {
     ASSERT(event() == Event::Child);
     return *parent().child;
 }
 
-LayoutPoint PaintOrderIterator::childPaintOffset() const
+LayoutPoint PaintOrderIterator::childOrigin() const
 {
     ASSERT(event() == Event::Child);
-    CheckedRef block = parent().block;
-    return block->blockStartRelativeToPhysicalForChild(*parent().child, scrolledOffset());
+    return scrolledOffset() + parent().child->offsetInParent();
 }
 
 void PaintOrderIterator::skipBlock()
@@ -123,43 +121,45 @@ void PaintOrderIterator::beginContents()
         parent().event = Event::InlineContent;
         return;
     }
-    if (!is<RenderBlockFlow>(block)) {
-        advanceToGridOrFlexItem();
-        return;
-    }
     // Forward, the floats come in the second pass, in reverse in the first.
     parent().isFloatsPass = m_floatOrder == FloatOrder::AfterOtherChildren && m_direction == Direction::Reverse;
-    advanceToChild(firstChild(block));
+    parent().child = firstChild(block);
+    advanceToChild();
 }
 
-RenderBox* PaintOrderIterator::firstChild(const RenderBlock& block) const
+DisplayIterator::UnfragmentedBoxIterator PaintOrderIterator::firstChild(const RenderBlock& block) const
 {
-    return m_direction == Direction::Forward ? block.firstChildBox() : block.lastChildBox();
+    return m_direction == Direction::Forward ? DisplayIterator::firstChildFor(block) : DisplayIterator::lastChildFor(block);
 }
 
-RenderBox* PaintOrderIterator::nextChild(const RenderBox& child) const
+void PaintOrderIterator::traverseToNextChild(DisplayIterator::UnfragmentedBoxIterator& child) const
 {
-    return m_direction == Direction::Forward ? child.nextSiblingBox() : child.previousSiblingBox();
+    if (m_direction == Direction::Forward)
+        child.traverseNextSibling();
+    else
+        child.traversePreviousSibling();
 }
 
 bool PaintOrderIterator::isInCurrentPass(const RenderBox& child) const
 {
-    if (m_floatOrder == FloatOrder::TreeOrder)
+    // Grid and flex items don't float.
+    if (m_floatOrder == FloatOrder::TreeOrder || !is<RenderBlockFlow>(parent().block))
         return true;
     return child.isFloating() == parent().isFloatsPass;
 }
 
-void PaintOrderIterator::advanceToChild(CheckedPtr<RenderBox> candidate)
+void PaintOrderIterator::advanceToChild()
 {
-    for (CheckedPtr child = WTF::move(candidate); child; child = nextChild(*child)) {
-        if (child->hasSelfPaintingLayer())
+    for (auto& child = parent().child; child; traverseToNextChild(child)) {
+        CheckedRef renderer = child->renderer();
+        if (renderer->hasSelfPaintingLayer())
             continue;
-        if (!isInCurrentPass(*child)) {
+        if (!isInCurrentPass(renderer)) {
             parent().hasChildForOtherPass = true;
             continue;
         }
 
-        visitChild(*child);
+        visitChild();
         return;
     }
     if (m_floatOrder == FloatOrder::AfterOtherChildren) {
@@ -168,75 +168,38 @@ void PaintOrderIterator::advanceToChild(CheckedPtr<RenderBox> candidate)
         if (parent().isFloatsPass == firstPassWasFloats && parent().hasChildForOtherPass) {
             parent().isFloatsPass = !firstPassWasFloats;
             CheckedRef block = parent().block;
-            advanceToChild(firstChild(block));
+            parent().child = firstChild(block);
+            advanceToChild();
             return;
         }
     }
-    parent().child = nullptr;
+    parent().child = { };
     parent().event = lastSelfEvent();
 }
 
-// Grid and flex items in their containers' order, which can differ from the tree order.
-static size_t gridOrFlexItemCount(const RenderBlock& container)
+void PaintOrderIterator::visitChild()
 {
-    if (CheckedPtr grid = dynamicDowncast<RenderGrid>(container)) {
-        ASSERT(!grid->currentGrid().needsItemsPlacement());
-        return std::ranges::size(grid->currentGrid().orderIterator().gridItems());
-    }
-    return downcast<RenderFlexibleBox>(container).flexLayout().flexItems().size();
-}
-
-static RenderBox* gridOrFlexItemAt(const RenderBlock& container, size_t index)
-{
-    if (CheckedPtr grid = dynamicDowncast<RenderGrid>(container))
-        return &grid->currentGrid().orderIterator().gridItems()[index];
-    return downcast<RenderFlexibleBox>(container).flexLayout().flexItems()[index].get();
-}
-
-void PaintOrderIterator::advanceToGridOrFlexItem()
-{
-    CheckedRef container = parent().block;
-    auto count = gridOrFlexItemCount(container);
-    while (parent().gridOrFlexItemPosition < count) {
-        auto position = parent().gridOrFlexItemPosition++;
-        CheckedPtr item = gridOrFlexItemAt(container, m_direction == Direction::Forward ? position : count - 1 - position);
-        if (!item || item->hasSelfPaintingLayer())
-            continue;
-        visitChild(*item);
-        return;
-    }
-    parent().child = nullptr;
-    parent().event = lastSelfEvent();
-}
-
-void PaintOrderIterator::visitChild(RenderBox& child)
-{
-    parent().child = &child;
-
-    CheckedPtr childBlock = dynamicDowncast<RenderBlock>(child);
+    auto& child = parent().child;
+    CheckedRef renderer = child->renderer();
+    CheckedPtr childBlock = dynamicDowncast<RenderBlock>(renderer);
     if (!childBlock || !isIterableBlockType(*childBlock)) {
         parent().event = Event::Child;
         return;
     }
 
-    CheckedRef block = parent().block;
-    auto childPaintOffset = block->blockStartRelativeToPhysicalForChild(child, scrolledOffset()) + toLayoutSize(child.location());
+    auto childPaintOffset = scrolledOffset() + child->offsetInParent();
     // Floats and grid and flex items paint all their phases at once.
-    bool isStackingContainer = child.isFloating() || !is<RenderBlockFlow>(block);
+    bool isStackingContainer = renderer->isFloating() || !is<RenderBlockFlow>(parent().block);
     // May reallocate the parent stack.
-    m_parentStack.append({ *childBlock, childPaintOffset });
+    m_parentStack.append({ *child, *childBlock, childPaintOffset });
     parent().isStackingContainer = isStackingContainer;
 }
 
 void PaintOrderIterator::continueAfterChild()
 {
-    if (!is<RenderBlockFlow>(parent().block)) {
-        advanceToGridOrFlexItem();
-        return;
-    }
     // The current child was either entered as a parent or reported as an opaque item.
-    CheckedPtr child = parent().child;
-    advanceToChild(child ? nextChild(*child) : nullptr);
+    traverseToNextChild(parent().child);
+    advanceToChild();
 }
 
 void PaintOrderIterator::popParent()
@@ -290,7 +253,7 @@ PaintOrderIterator& PaintOrderIterator::traverseNext()
     case Event::LeaveBlock:
         if (parent().skip == Skip::Reenter) {
             auto& reentered = parent();
-            reentered = { reentered.block, reentered.paintOffset };
+            reentered = { reentered.box, reentered.block, reentered.paintOffset };
             reentered.isStackingContainer = true;
             break;
         }

@@ -33,6 +33,7 @@
 #import "Logging.h"
 #import "MediaPlayerPrivateRemoteMessages.h"
 #import "RemoteVideoFrameObjectHeap.h"
+#import "RemoteVideoFrameProxyProperties.h"
 #import <QuartzCore/QuartzCore.h>
 #import <WebCore/ColorSpace.h>
 #import <WebCore/FloatRect.h>
@@ -42,7 +43,7 @@
 #import <WebCore/VideoFrameMetadata.h>
 #import <wtf/MachSendRightAnnotated.h>
 
-#if USE(EXTENSIONKIT)
+#if USE(EXTENSIONKIT_LAYER_HOSTING)
 #import <BrowserEngineKit/BELayerHierarchy.h>
 #import <BrowserEngineKit/BELayerHierarchyHandle.h>
 #import <BrowserEngineKit/BELayerHierarchyHostingTransactionCoordinator.h>
@@ -105,7 +106,7 @@ void RemoteMediaPlayerProxy::setVideoLayerSizeFenced(const WebCore::FloatSize& s
 void RemoteMediaPlayerProxy::mediaPlayerOnNewVideoFrameMetadata(WebCore::VideoFrameMetadata&& metadata, RetainPtr<CVPixelBufferRef>&& buffer)
 {
     Ref videoFrame = WebCore::VideoFrameCV::create({ }, false, WebCore::VideoFrame::Rotation::None, WTF::move(buffer));
-    auto properties = RemoteVideoFrameProxy::properties(videoFrame);
+    auto properties = remoteVideoFrameProxyProperties(videoFrame);
     auto reference = protect(m_videoFrameObjectHeap)->add(WTF::move(videoFrame));
     protect(m_webProcessConnection)->send(Messages::MediaPlayerPrivateRemote::PushVideoFrameMetadata(metadata, reference, properties), m_id);
 }

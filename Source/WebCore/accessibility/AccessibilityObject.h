@@ -570,7 +570,6 @@ public:
     inline LocalFrame* frame() const;
     RefPtr<LocalFrame> localMainFrame() const;
     Document* topDocument() const;
-    RenderView* topRenderer() const;
     virtual ScrollView* scrollView() const { return nullptr; }
     unsigned ariaLevel() const final;
     unsigned computedHeadingLevel() const final;
@@ -587,6 +586,7 @@ public:
     bool setValue(const String&) override { return false; }
     void setValueIgnoringResult(const String& value) final { setValue(value); }
     bool replaceTextInRange(const String&, const CharacterRange&) final;
+    bool replaceTextInRange(const String&, const SimpleRange&);
     bool insertText(const String&) final;
 
     bool setValue(float) override { return false; }
@@ -649,6 +649,7 @@ public:
     void setSelectedChildren(const AccessibilityChildrenVector&) override { }
     AccessibilityChildrenVector visibleChildren() override { return { }; }
     bool shouldFocusActiveDescendant() const;
+    bool exposesInteractiveDescendants() const;
 
     WEBCORE_EXPORT static AccessibilityRole ariaRoleToWebCoreRole(const String&);
     static AccessibilityRole ariaRoleToWebCoreRole(const String&, NOESCAPE const Function<bool(const AccessibilityRole&)>&);
@@ -769,6 +770,7 @@ public:
     bool isMathUnderOver() const override { return false; }
     bool isMathRoot() const override { return false; }
     bool isMathSquareRoot() const override { return false; }
+    virtual bool isMathEmpty() const { return false; }
     virtual bool isMathText() const { return false; }
     virtual bool isMathNumber() const { return false; }
     virtual bool isMathOperator() const { return false; }
@@ -803,6 +805,7 @@ public:
     // Fenced components.
     String mathFencedOpenString() const override { return String(); }
     String mathFencedCloseString() const override { return String(); }
+    String mathEncloseNotation() const override { return String(); }
     int mathLineThickness() const override { return 0; }
     bool isAnonymousMathOperator() const override { return false; }
 
@@ -892,6 +895,7 @@ public:
 #endif // PLATFORM(IOS_FAMILY)
 
     virtual FloatRect localRect() const { return { }; }
+    virtual FloatRect initialRelativeFrame() const { return { }; }
     virtual bool isNonLayerSVGObject() const { return false; }
 
     class iterator;

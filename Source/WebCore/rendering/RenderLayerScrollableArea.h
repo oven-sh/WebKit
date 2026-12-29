@@ -68,7 +68,7 @@ public:
     void decrementCheckedPtrCount() const final { CanMakeCheckedPtr::decrementCheckedPtrCount(); }
     void setDidBeginCheckedPtrDeletion() final { CanMakeCheckedPtr::setDidBeginCheckedPtrDeletion(); }
 
-    RenderLayer& layer() LIFETIME_BOUND { return m_layer; }
+    RenderLayer& layer() LIFETIME_BOUND { return *m_layer; }
 
     void clear();
 
@@ -266,6 +266,8 @@ public:
 
     void updateAnchorPositionedAfterScroll() final;
 
+    void updateAnimationTriggersAfterScroll() final;
+
     void createScrollbarsController() final;
 
     NODELETE std::optional<FrameIdentifier> rootFrameID() const final;
@@ -286,6 +288,8 @@ private:
 
     void computeScrollDimensions();
     void computeScrollOrigin();
+
+    bool isLockedToScrollOrigin(ScrollEventAxis) const;
 
     void updateScrollableAreaSet(bool hasOverflow);
     void setNeedsLayoutForScrollbarsChange();
@@ -325,7 +329,7 @@ private:
     int m_scrollWidth { 0 };
     int m_scrollHeight { 0 };
 
-    RenderLayer& m_layer;
+    InlineWeakPtr<RenderLayer> m_layer;
     ScrollPosition m_scrollPosition;
     std::optional<ScrollPosition> m_postLayoutScrollPosition;
 

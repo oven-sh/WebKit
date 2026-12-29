@@ -29,14 +29,13 @@
  */
 
 #include "config.h"
-#include "FontCascade.h"
+#include "Font.h"
 
 #if USE(CAIRO)
 
 #include "AffineTransform.h"
 #include "CairoOperations.h"
 #include "CairoUtilities.h"
-#include "Font.h"
 #include "GlyphBuffer.h"
 #include "Gradient.h"
 #include "GraphicsContext.h"
@@ -45,15 +44,14 @@
 #include "Pattern.h"
 #include "RefPtrCairo.h"
 #include "ShadowBlur.h"
-#include <unicode/uchar.h>
 
 namespace WebCore {
 
-void FontCascade::drawGlyphs(GraphicsContext& context, const FontBase& font, std::span<const GlyphBufferGlyph> glyphs,
+void FontBase::drawGlyphs(GraphicsContext& context, std::span<const GlyphBufferGlyph> glyphs,
     std::span<const GlyphBufferAdvance> advances, const FloatPoint& point,
-    FontSmoothingMode fontSmoothingMode)
+    FontSmoothingMode fontSmoothingMode) const
 {
-    if (!font.platformData().size())
+    if (!platformData().size())
         return;
 
     auto xOffset = point.x();
@@ -73,10 +71,10 @@ void FontCascade::drawGlyphs(GraphicsContext& context, const FontBase& font, std
         }
     }
 
-    cairo_scaled_font_t* scaledFont = font.platformData().scaledFont();
-    double syntheticBoldOffset = font.syntheticBoldOffset();
+    cairo_scaled_font_t* scaledFont = platformData().scaledFont();
+    double syntheticBoldOffset = this->syntheticBoldOffset();
 
-    if (!font.allowsAntialiasing())
+    if (!allowsAntialiasing())
         fontSmoothingMode = FontSmoothingMode::None;
 
     ASSERT(context.hasPlatformContext());
@@ -117,6 +115,13 @@ FloatRect Font::platformBoundsForGlyph(Glyph glyph) const
     return FloatRect();
 }
 
+Vector<FloatRect, Font::inlineGlyphRunCapacity> Font::platformBoundsForGlyphs(const Vector<Glyph, inlineGlyphRunCapacity>& glyphs) const
+{
+    return Vector<FloatRect, inlineGlyphRunCapacity>(glyphs.size(), [&](size_t i) {
+        return platformBoundsForGlyph(glyphs[i]);
+    });
+}
+
 float Font::platformWidthForGlyph(Glyph glyph) const
 {
     if (!m_platformData.size())
@@ -130,22 +135,6 @@ float Font::platformWidthForGlyph(Glyph glyph) const
     cairo_scaled_font_glyph_extents(m_platformData.scaledFont(), &cairoGlyph, 1, &extents);
     float width = platformData().orientation() == FontOrientation::Horizontal ? extents.x_advance : -extents.y_advance;
     return width ? width : m_spaceWidth;
-}
-
-ResolvedEmojiPolicy FontCascade::resolveEmojiPolicy(FontVariantEmoji fontVariantEmoji, char32_t)
-{
-    // FIXME: https://bugs.webkit.org/show_bug.cgi?id=259205 We can't return RequireText or RequireEmoji
-    // unless we have a way of knowing whether a font/glyph is color or not.
-    switch (fontVariantEmoji) {
-    case FontVariantEmoji::Normal:
-    case FontVariantEmoji::Unicode:
-        return ResolvedEmojiPolicy::NoPreference;
-    case FontVariantEmoji::Text:
-        return ResolvedEmojiPolicy::RequireText;
-    case FontVariantEmoji::Emoji:
-        return ResolvedEmojiPolicy::RequireEmoji;
-    }
-    return ResolvedEmojiPolicy::NoPreference;
 }
 
 } // namespace WebCore

@@ -75,8 +75,10 @@ bool RTCDataChannelRemoteManager::connectToRemoteSource(WebCore::RTCDataChannelI
     if (!handler)
         return false;
 
-    auto iterator = m_sources.add(remoteIdentifier.object(), WebCore::RTCDataChannelRemoteSource::create(localIdentifier, remoteIdentifier, makeUniqueRefFromNonNullUniquePtr(WTF::move(handler)), remoteSourceConnection()));
-    return iterator.isNewEntry;
+    Ref source = WebCore::RTCDataChannelRemoteSource::create(localIdentifier, remoteIdentifier, makeUniqueRefFromNonNullUniquePtr(WTF::move(handler)), remoteSourceConnection());
+
+    Locker locker { m_mapsLock };
+    return m_sources.add(remoteIdentifier.object(), WTF::move(source)).isNewEntry;
 }
 
 WebCore::RTCDataChannelRemoteHandlerConnection& RTCDataChannelRemoteManager::remoteHandlerConnection() LIFETIME_BOUND
@@ -99,23 +101,27 @@ void RTCDataChannelRemoteManager::postTaskToHandler(WebCore::RTCDataChannelIdent
     if (WebCore::Process::identifier() != handlerIdentifier.processIdentifier())
         return;
 
-    auto iterator = m_handlers.find(handlerIdentifier.object());
-    if (iterator == m_handlers.end())
+    std::optional<RemoteHandler> remoteHandler;
+    {
+        Locker locker { m_mapsLock };
+        remoteHandler = m_handlers.getOptional(handlerIdentifier.object());
+    }
+    if (!remoteHandler || !remoteHandler->contextIdentifier)
         return;
-    auto& remoteHandler = iterator->value;
 
-    WebCore::ScriptExecutionContext::postTaskTo(*remoteHandler.contextIdentifier, [weakHandler = remoteHandler.handler, function = WTF::move(function)](auto&) mutable {
+    WebCore::ScriptExecutionContext::postTaskTo(*remoteHandler->contextIdentifier, [weakHandler = WTF::move(remoteHandler->handler), function = WTF::move(function)](auto&) mutable {
         if (CheckedPtr handler = weakHandler)
             function(*handler);
     });
 }
 
-WebCore::RTCDataChannelRemoteSource* RTCDataChannelRemoteManager::sourceFromIdentifier(WebCore::RTCDataChannelIdentifier sourceIdentifier)
+RefPtr<WebCore::RTCDataChannelRemoteSource> RTCDataChannelRemoteManager::sourceFromIdentifier(WebCore::RTCDataChannelIdentifier sourceIdentifier)
 {
     ASSERT(WebCore::Process::identifier() == sourceIdentifier.processIdentifier());
     if (WebCore::Process::identifier() != sourceIdentifier.processIdentifier())
         return nullptr;
 
+    Locker locker { m_mapsLock };
     return m_sources.get(sourceIdentifier.object());
 }
 
@@ -151,7 +157,7 @@ void RTCDataChannelRemoteManager::receiveData(WebCore::RTCDataChannelIdentifier 
     else
         text = String::fromUTF8(data);
 
-    postTaskToHandler(handlerIdentifier, [isRaw, text = WTF::move(text).isolatedCopy(), buffer = WTF::move(buffer)](auto& handler) mutable {
+    postTaskToHandler(handlerIdentifier, [isRaw, text = WTF::move(text), buffer = WTF::move(buffer)](auto& handler) mutable {
         if (isRaw)
             handler.didReceiveRawData(borrow(buffer)->span());
         else
@@ -187,7 +193,9 @@ RTCDataChannelRemoteManager::RemoteHandlerConnection::RemoteHandlerConnection(Re
 void RTCDataChannelRemoteManager::RemoteHandlerConnection::connectToSource(WebCore::RTCDataChannelRemoteHandler& handler, std::optional<WebCore::ScriptExecutionContextIdentifier> contextIdentifier, WebCore::RTCDataChannelIdentifier localIdentifier, WebCore::RTCDataChannelIdentifier remoteIdentifier)
 {
     m_queue->dispatch([handler = WeakPtr { handler }, contextIdentifier, localIdentifier]() mutable {
-        RTCDataChannelRemoteManager::singleton().m_handlers.add(localIdentifier.object(), RemoteHandler { WTF::move(handler), *contextIdentifier });
+        auto& manager = RTCDataChannelRemoteManager::singleton();
+        Locker locker { manager.m_mapsLock };
+        manager.m_handlers.add(localIdentifier.object(), RemoteHandler { WTF::move(handler), *contextIdentifier });
     });
     m_connection->sendWithAsyncReply(Messages::NetworkConnectionToWebProcess::ConnectToRTCDataChannelRemoteSource { localIdentifier, remoteIdentifier }, [localIdentifier](auto&& result) {
         RTCDataChannelRemoteManager::singleton().postTaskToHandler(localIdentifier, [result](auto& handler) {

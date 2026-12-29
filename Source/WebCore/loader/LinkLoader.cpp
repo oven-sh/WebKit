@@ -137,7 +137,7 @@ void LinkLoader::loadLinksFromHeader(const String& headerValue, const URL& baseU
         }
 
         LinkRelAttribute relAttribute(document, header.rel());
-        URL url(baseURL, header.url());
+        URL url(baseURL, header.url().impl());
         // Sanity check to avoid re-entrancy here.
         if (equalIgnoringFragmentIdentifier(url, baseURL))
             continue;
@@ -164,7 +164,7 @@ void LinkLoader::loadCompressionDictionariesFromHeader(const String& headerValue
         if (!relAttribute.isCompressionDictionary)
             continue;
 
-        URL url(baseURL, header.url());
+        URL url(baseURL, header.url().impl());
         // Sanity check to avoid re-entrancy here.
         if (equalIgnoringFragmentIdentifier(url, baseURL))
             continue;
@@ -286,6 +286,7 @@ static RefPtr<LinkPreloadResourceClient> createLinkPreloadResourceClient(CachedR
     case CachedResource::Type::RawResource:
         return LinkPreloadRawResourceClient::create(loader, downcast<CachedRawResource>(resource));
     case CachedResource::Type::MainResource:
+    case CachedResource::Type::MainResourcePrefetch:
     case CachedResource::Type::Icon:
     case CachedResource::Type::SVGFontResource:
     case CachedResource::Type::SVGDocumentResource:
@@ -374,9 +375,9 @@ void LinkLoader::preconnectIfNeeded(const LinkLoadParameters& params, Document& 
             return;
 
         if (!error.isNull())
-            document->addConsoleMessage(MessageSource::Network, MessageLevel::Error, makeString("Failed to preconnect to "_s, href.string(), ". Error: "_s, error.localizedDescription()));
+            document->addConsoleMessage(MessageSource::Network, MessageLevel::Error, makeString("Failed to preconnect to "_s, protect(href.string()), ". Error: "_s, error.localizedDescription()));
         else
-            document->addConsoleMessage(MessageSource::Network, MessageLevel::Info, makeString("Successfully preconnected to "_s, href.string()));
+            document->addConsoleMessage(MessageSource::Network, MessageLevel::Info, makeString("Successfully preconnected to "_s, protect(href.string())));
     });
 }
 
@@ -407,7 +408,7 @@ RefPtr<LinkPreloadResourceClient> LinkLoader::preloadIfNeeded(const LinkLoadPara
     if (type == CachedResource::Type::ImageResource && !params.imageSrcSet.isEmpty()) {
         auto sourceSize = SizesAttributeParser(params.imageSizes, document).effectiveSize();
         auto candidate = bestFitSourceForImageAttributes(document.deviceScaleFactor(), params.href.string(), params.imageSrcSet, sourceSize);
-        url = document.encodingParseURL(URL({ }, candidate.string.toString()).string());
+        url = document.encodingParseURL(URL({ }, candidate.string.toString().impl()).string());
     } else
         url = document.encodingParseURL(params.href.string());
 

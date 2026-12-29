@@ -218,15 +218,21 @@ LineBoxVerticalAligner::LineBoxAlignmentContent LineBoxVerticalAligner::computeL
     } else
         inlineLevelBoxAbsoluteTopAndBottomMap.add(&rootInlineBox, AbsoluteTopAndBottom { });
 
-    Vector<InlineLevelBox*> lineBoxRelativeInlineLevelBoxes;
-    for (auto& inlineLevelBox : lineBox.nonRootInlineLevelBoxes()) {
+    Vector<size_t> lineBoxRelativeInlineLevelBoxes;
+    auto& nonRootInlineLevelBoxes = lineBox.nonRootInlineLevelBoxes();
+    for (size_t index = 0; index < nonRootInlineLevelBoxes.size(); ++index) {
+        auto& inlineLevelBox = nonRootInlineLevelBoxes[index];
         contentHasTextEmphasis = contentHasTextEmphasis || inlineLevelBox.hasTextEmphasis();
 
         if (inlineLevelBox.hasLineBoxRelativeAlignment()) {
-            lineBoxRelativeInlineLevelBoxes.append(&inlineLevelBox);
+            lineBoxRelativeInlineLevelBoxes.append(index);
             continue;
         }
         auto& parentInlineBox = lineBox.parentInlineBox(inlineLevelBox);
+        if (!inlineLevelBoxAbsoluteTopAndBottomMap.contains(&parentInlineBox)) {
+            // A parent without an entry is either a top/bottom aligned box or it is inside one.
+            continue;
+        }
         auto inlineBoxTopOffsetFromParentBaseline = logicalTopOffsetFromParentBaseline(inlineLevelBox, parentInlineBox);
         // Logical top is relative to the parent inline box's layout bounds.
         // Note that this logical top is not the final logical top of the inline level box.
@@ -248,16 +254,21 @@ LineBoxVerticalAligner::LineBoxAlignmentContent LineBoxVerticalAligner::computeL
     auto nonLineBoxRelativeAlignedBoxesMaximumHeight = valueOrDefault(maximumLogicalBottom) - valueOrDefault(minimumLogicalTop);
     auto topAlignedBoxesMaximumHeight = std::optional<InlineLayoutUnit> { };
     auto bottomAlignedBoxesMaximumHeight = std::optional<InlineLayoutUnit> { };
-    for (auto* lineBoxRelativeInlineLevelBox : lineBoxRelativeInlineLevelBoxes) {
-        if (!formattingUtils.inlineLevelBoxAffectsLineBox(*lineBoxRelativeInlineLevelBox, lineBox))
+    for (auto index : lineBoxRelativeInlineLevelBoxes) {
+        auto& lineBoxRelativeInlineLevelBox = nonRootInlineLevelBoxes[index];
+        auto layoutBounds = formattingUtils.inlineLevelBoxAffectsLineBox(lineBoxRelativeInlineLevelBox, lineBox) ? std::make_optional(lineBoxRelativeInlineLevelBox.layoutBounds()) : std::nullopt;
+        // The box stretches the line box with its aligned subtree.
+        if (auto descendantsEnclosingGeometry = lineBoxRelativeInlineLevelBox.isInlineBox() ? layoutBoundsForInlineBoxSubtree(lineBox, index) : std::nullopt)
+            layoutBounds = layoutBounds ? InlineLevelBox::AscentAndDescent { std::max(layoutBounds->ascent, descendantsEnclosingGeometry->ascent), std::max(layoutBounds->descent, descendantsEnclosingGeometry->descent) } : *descendantsEnclosingGeometry;
+        if (!layoutBounds)
             continue;
         // This line box relative aligned inline level box stretches the line box.
-        auto inlineLevelBoxHeight = lineBoxRelativeInlineLevelBox->layoutBounds().height();
-        if (WTF::holdsAlternative<CSS::Keyword::Top>(lineBoxRelativeInlineLevelBox->verticalAlign())) {
+        auto inlineLevelBoxHeight = layoutBounds->height();
+        if (WTF::holdsAlternative<CSS::Keyword::Top>(lineBoxRelativeInlineLevelBox.verticalAlign())) {
             topAlignedBoxesMaximumHeight = std::max(inlineLevelBoxHeight, topAlignedBoxesMaximumHeight.value_or(0.f));
             continue;
         }
-        if (WTF::holdsAlternative<CSS::Keyword::Bottom>(lineBoxRelativeInlineLevelBox->verticalAlign())) {
+        if (WTF::holdsAlternative<CSS::Keyword::Bottom>(lineBoxRelativeInlineLevelBox.verticalAlign())) {
             bottomAlignedBoxesMaximumHeight = std::max(inlineLevelBoxHeight, bottomAlignedBoxesMaximumHeight.value_or(0.f));
             continue;
         }
@@ -287,17 +298,15 @@ void LineBoxVerticalAligner::computeRootInlineBoxVerticalPosition(LineBox& lineB
         auto layoutBounds = inlineLevelBox.layoutBounds();
 
         if (inlineLevelBox.hasLineBoxRelativeAlignment()) {
-            auto& verticalAlign = inlineLevelBox.verticalAlign();
-            if (WTF::holdsAlternative<CSS::Keyword::Top>(verticalAlign)) {
+            if (WTF::holdsAlternative<CSS::Keyword::Top>(inlineLevelBox.verticalAlign()))
                 hasTopAlignedInlineLevelBox = hasTopAlignedInlineLevelBox || affectsRootInlineBoxVerticalPosition(inlineLevelBox);
-                inlineLevelBoxAbsoluteBaselineOffsetMap.add(&inlineLevelBox, rootInlineBox.layoutBounds().ascent - layoutBounds.ascent);
-            } else if (WTF::holdsAlternative<CSS::Keyword::Bottom>(verticalAlign))
-                inlineLevelBoxAbsoluteBaselineOffsetMap.add(&inlineLevelBox, layoutBounds.descent - rootInlineBox.layoutBounds().descent);
-            else
-                ASSERT_NOT_REACHED();
             continue;
         }
         auto& parentInlineBox = lineBox.parentInlineBox(inlineLevelBox);
+        if (!inlineLevelBoxAbsoluteBaselineOffsetMap.contains(&parentInlineBox)) {
+            // A parent without an offset is either a top/bottom aligned box or it is inside one. Aligned subtree content doesn't move the root inline box's baseline.
+            continue;
+        }
         auto inlineBoxTopOffsetFromParentBaseline = logicalTopOffsetFromParentBaseline(inlineLevelBox, parentInlineBox);
         auto baselineOffsetFromParentBaseline = inlineBoxTopOffsetFromParentBaseline - layoutBounds.ascent;
         auto absoluteBaselineOffset = inlineLevelBoxAbsoluteBaselineOffsetMap.get(&parentInlineBox) + baselineOffsetFromParentBaseline;
@@ -359,17 +368,30 @@ std::optional<InlineLevelBox::AscentAndDescent> LineBoxVerticalAligner::layoutBo
     auto maximumDescent = std::optional<InlineLayoutUnit> { };
     auto& inlineBox = nonRootInlineLevelBoxes[inlineBoxIndex];
     CheckedRef inlineBoxLayoutBox = inlineBox.layoutBox();
+    // Baseline offsets from the inline box's baseline (positive is up), since each descendant is aligned relative to its own parent.
+    HashMap<const InlineLevelBox*, InlineLayoutUnit> baselineOffsetMap;
+    baselineOffsetMap.add(&inlineBox, 0.f);
     for (size_t index = inlineBoxIndex + 1; index < nonRootInlineLevelBoxes.size(); ++index) {
         auto& descendantInlineLevelBox = nonRootInlineLevelBoxes[index];
         CheckedRef descendantLayoutBox = descendantInlineLevelBox.layoutBox();
         if (!descendantLayoutBox->isDescendantOfWithinFormattingContext(inlineBoxLayoutBox))
             break;
-        if (!formattingUtils.inlineLevelBoxAffectsLineBox(descendantInlineLevelBox, lineBox) || descendantInlineLevelBox.hasLineBoxRelativeAlignment())
+        if (descendantInlineLevelBox.hasLineBoxRelativeAlignment())
             continue;
+        auto& parentInlineBox = lineBox.parentInlineBox(descendantInlineLevelBox);
+        auto parentBaselineOffset = baselineOffsetMap.find(&parentInlineBox);
+        if (parentBaselineOffset == baselineOffsetMap.end()) {
+            // A parent without an entry is either a nested top/bottom aligned box or it is inside one.
+            continue;
+        }
 
         // ascent/descent here really mean enclosing geometry adjusted by vertical alignemnt, which is in case of baseline alignment is simply layout bounds but
         // e.g. with middle alignment, "ascent and descent" are inline level box height / 2.
-        auto ascent = logicalTopOffsetFromParentBaseline(descendantInlineLevelBox, inlineBox);
+        auto ascent = parentBaselineOffset->value + logicalTopOffsetFromParentBaseline(descendantInlineLevelBox, parentInlineBox);
+        if (descendantInlineLevelBox.isInlineBox())
+            baselineOffsetMap.add(&descendantInlineLevelBox, ascent - descendantInlineLevelBox.layoutBounds().ascent);
+        if (!formattingUtils.inlineLevelBoxAffectsLineBox(descendantInlineLevelBox, lineBox))
+            continue;
         auto descent = descendantInlineLevelBox.layoutBounds().height() - ascent;
         maximumAscent = std::max(ascent, maximumAscent.value_or(ascent));
         maximumDescent = std::max(descent, maximumDescent.value_or(descent));

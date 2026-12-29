@@ -109,6 +109,9 @@ enum class WebCore::UserInterfaceLayoutDirection : bool;
     Vector<String> mimeTypesWithCustomContentProviders;
 
     bool controlledByAutomation;
+#if ENABLE(WEBDRIVER_BIDI)
+    WebKit::BidiPreloadScripts bidiPreloadScripts;
+#endif
     Inspector::NetworkInterception networkInterception;
     bool resourceCachingDisabledByAutomation;
     bool isProcessSwap;
@@ -122,6 +125,7 @@ enum class WebCore::UserInterfaceLayoutDirection : bool;
 #if PLATFORM(MAC)
     std::optional<WebCore::ColorSpace> colorSpace;
     bool useFormSemanticContext;
+    bool wantsSelectionGeometryUpdates;
     int headerBannerHeight;
     int footerBannerHeight;
     std::optional<WebKit::ViewWindowCoordinates> viewWindowCoordinates;
@@ -266,6 +270,7 @@ enum class WebCore::UserInterfaceLayoutDirection : bool;
 #if ENABLE(ADVANCED_PRIVACY_PROTECTIONS)
     Vector<WebCore::LinkDecorationFilteringData> linkDecorationFilteringData;
     Vector<WebCore::LinkDecorationFilteringData> allowedQueryParametersForAdvancedPrivacyProtections;
+    Vector<WebCore::DocumentURLMutationData> documentURLMutationData;
 #endif
 
 #if HAVE(MACH_BOOTSTRAP_EXTENSION)
@@ -308,7 +313,7 @@ enum class WebCore::UserInterfaceLayoutDirection : bool;
     bool isPopup;
 
     WebCore::AccessibilityMode accessibilityMode;
-    bool shouldForceSiteIsolationAlwaysOnForTesting;
+    std::optional<bool> defaultSiteIsolationEnabledOverrideForTesting;
     bool shouldEnableNetworkInstrumentation;
     bool shouldEnablePageInstrumentation;
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
@@ -323,4 +328,5 @@ enum class WebCore::UserInterfaceLayoutDirection : bool;
     std::optional<WebKit::WebsitePoliciesData> websitePoliciesData;
     Ref<WebCore::DocumentSyncData> topDocumentSyncData;
     double pageScaleFactor;
+    bool textSearchOperationIsActive;
 }

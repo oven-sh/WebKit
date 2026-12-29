@@ -87,7 +87,7 @@ void RenderTreeUpdater::ViewTransition::updatePseudoElementTree(RenderElement* d
     WeakPtr viewTransitionContainingBlock = documentElementRenderer->view().viewTransitionContainingBlock();
     if (!viewTransitionContainingBlock) {
         auto containingBlockStyle = Style::ComputedStyle::createAnonymousStyleWithDisplay(protect(documentElementRenderer->view().style()), Style::DisplayType::BlockFlow);
-        containingBlockStyle->setPosition(PositionType::Fixed);
+        containingBlockStyle->setPosition(Style::PositionType::Fixed);
         containingBlockStyle->setPointerEvents(PointerEvents::None);
 
         auto containingBlockRect = activeViewTransition->containingBlockRect();
@@ -155,7 +155,8 @@ static RenderPtr<RenderBox> createRendererIfNeeded(RenderElement& documentElemen
     Ref document = documentElementRenderer.document();
     RenderPtr<RenderBox> renderer;
     if (pseudoElementType == PseudoElementType::ViewTransitionOld || pseudoElementType == PseudoElementType::ViewTransitionNew) {
-        const auto* capturedElement = document->activeViewTransition()->namedElements().find(name);
+        RefPtr activeViewTransition = document->activeViewTransition();
+        const auto* capturedElement = activeViewTransition->namedElements().get(name);
         ASSERT(capturedElement);
         if (pseudoElementType == PseudoElementType::ViewTransitionOld && !capturedElement->oldImage)
             return nullptr;

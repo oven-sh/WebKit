@@ -263,6 +263,19 @@ id<MTLIndirectRenderCommand> RenderBundleEncoder::currentRenderCommand()
     return m_currentCommand;
 }
 
+static bool isResourceDestroyed(const BindGroupEntryUsageData::Resource& resource)
+{
+    return WTF::switchOn(resource, [](const RefPtr<Buffer>& buffer) {
+        return buffer && buffer->isDestroyed();
+    }, [](const RefPtr<const Texture>& texture) {
+        return texture && texture->isDestroyed() && !texture->isCanvasBacking();
+    }, [](const RefPtr<const TextureView>& textureView) {
+        return textureView && textureView->isDestroyed() && !textureView->apiParentTexture().isCanvasBacking();
+    }, [](const RefPtr<const ExternalTexture>& externalTexture) {
+        return externalTexture && externalTexture->isDestroyed();
+    });
+}
+
 bool RenderBundleEncoder::addResource(RenderBundle::ResourcesContainer* resources, id<MTLResource> mtlResource, ResourceUsageAndRenderStage *resource)
 {
     RefPtr renderPassEncoder = m_renderPassEncoder.get();
@@ -275,11 +288,17 @@ bool RenderBundleEncoder::addResource(RenderBundle::ResourcesContainer* resource
         return renderPassEncoder->renderCommandEncoder();
     }
 
+    if (isResourceDestroyed(resource.resource)) {
+        m_makeSubmitInvalid = true;
+        return true;
+    }
+
     if (ResourceUsageAndRenderStage *existingResource = [resources objectForKey:mtlResource]) {
         existingResource.usage |= resource.usage;
         existingResource.renderStages |= resource.renderStages;
         existingResource.entryUsage |= resource.entryUsage;
         existingResource.binding = resource.binding;
+        [existingResource addAdditionalResource:BindGroupEntryUsageData { .usage = resource.entryUsage, .binding = resource.binding, .resource = resource.resource }];
     } else
         [resources setObject:resource forKey:mtlResource];
 
@@ -346,6 +365,24 @@ bool RenderBundleEncoder::executePreDrawCommands(bool needsValidationLayerWorkar
     }
 
     Ref pipelineLayout = pipeline->pipelineLayout();
+    auto requiredImmediateSlots = pipeline->requiredImmediateSlots();
+    if ((m_setImmediateSlots & requiredImmediateSlots) != requiredImmediateSlots) {
+        makeInvalid(@"Missing required immediate data slots prior to draw");
+        return false;
+    }
+
+    uint64_t currentImmediateOffset = m_immediateBufferOffset;
+    if (pipeline->usesVertexImmediates() || pipeline->usesFragmentImmediates()) {
+        // Metal requires 256-byte offset alignment when binding a constant address space buffer slice.
+        static constexpr uint64_t immediateBufferOffsetAlignment = 256;
+        auto immediateOffsetSum = checkedSum<uint64_t>(m_immediateBufferOffset, immediateBufferOffsetAlignment);
+        if (immediateOffsetSum.hasOverflowed()) {
+            makeInvalid(@"Invalid immediateBufferOffset");
+            return false;
+        }
+        m_immediateBufferOffset = immediateOffsetSum.value();
+    }
+
     auto vertexDynamicOffsetSum = checkedSum<uint64_t>(m_vertexDynamicOffset, sizeof(uint32_t) * pipelineLayout->sizeOfVertexDynamicOffsets());
     if (vertexDynamicOffsetSum.hasOverflowed()) {
         makeInvalid(@"Invalid vertexDynamicOffset");
@@ -354,13 +391,14 @@ bool RenderBundleEncoder::executePreDrawCommands(bool needsValidationLayerWorkar
     m_vertexDynamicOffset = vertexDynamicOffsetSum.value();
 
     auto fragmentDynamicOffsetCount = pipelineLayout->sizeOfFragmentDynamicOffsets();
-    auto fragmentDynamicOffsetSum = checkedSum<uint64_t>(m_fragmentDynamicOffset, fragmentDynamicOffsetCount ? sizeof(uint32_t) * (RenderBundleEncoder::startIndexForFragmentDynamicOffsets + fragmentDynamicOffsetCount) : 0);
+    bool needsFragmentDynamicOffsetsSlice = fragmentDynamicOffsetCount || pipeline->sampleMask() != defaultSampleMask;
+    auto fragmentDynamicOffsetSum = checkedSum<uint64_t>(m_fragmentDynamicOffset, needsFragmentDynamicOffsetsSlice ? sizeof(uint32_t) * (RenderBundleEncoder::startIndexForFragmentDynamicOffsets + fragmentDynamicOffsetCount) : 0);
     if (fragmentDynamicOffsetSum.hasOverflowed()) {
         makeInvalid(@"Invalid fragmentDynamicOffset");
         return false;
     }
     m_fragmentDynamicOffset = fragmentDynamicOffsetSum.value();
-    if (!fragmentDynamicOffsetCount)
+    if (!needsFragmentDynamicOffsetsSlice)
         fragmentDynamicOffset = 0;
 
     if (needsValidationLayerWorkaround) {
@@ -446,7 +484,7 @@ bool RenderBundleEncoder::executePreDrawCommands(bool needsValidationLayerWorkar
             [icbCommand setFragmentBuffer:m_fragmentBuffers[i].buffer offset:m_fragmentBuffers[i].offset atIndex:i];
     }
 
-    if (m_dynamicOffsetsFragmentBuffer && fragmentDynamicOffsetCount) {
+    if (m_dynamicOffsetsFragmentBuffer && needsFragmentDynamicOffsetsSlice) {
         initializeFragmentDynamicOffsetsHeader(m_dynamicOffsetsFragmentBuffer, fragmentDynamicOffset / sizeof(uint32_t), m_minDepth, m_maxDepth, m_sampleMask);
         // updateMinMaxDepths always patches offset 0, and replaying into a pass never hands this list to an ICB to be cleared.
         if (fragmentDynamicOffset && !renderPassEncoder)
@@ -471,7 +509,7 @@ bool RenderBundleEncoder::executePreDrawCommands(bool needsValidationLayerWorkar
                 }
             }
 
-            if (m_dynamicOffsetsFragmentBuffer) {
+            if (m_dynamicOffsetsFragmentBuffer && fragmentDynamicOffsetCount) {
                 auto dynamicOffsetsFragmentBuffer = makeSpanFromBuffer<uint32_t>(m_dynamicOffsetsFragmentBuffer);
                 auto fragmentBufferContents = dynamicOffsetsFragmentBuffer.subspan(fragmentDynamicOffsetInElements + RenderBundleEncoder::startIndexForFragmentDynamicOffsets);
                 if (!pipelineLayout->updateFragmentOffsets(bindGroupIndex, kvp.value, fragmentBufferContents)) {
@@ -489,9 +527,7 @@ bool RenderBundleEncoder::executePreDrawCommands(bool needsValidationLayerWorkar
         RELEASE_ASSERT(m_fragmentBuffers.size());
         auto fragmentDynamicOffsetsBufferIndex = m_fragmentBuffers.size() - 1;
         if (renderPassEncoder) {
-            // A replayed draw copies what it reads rather than binding the buffer, which is written again after the draw:
-            // setPipeline() rewrites the sample mask in the header at offset 0, which every draw without fragment dynamic
-            // offsets shares and the first draw with them owns.
+            // A replayed draw copies what it reads rather than binding the buffer, which is written again after the draw.
             std::array<uint32_t, startIndexForFragmentDynamicOffsets> header { std::bit_cast<uint32_t>(m_minDepth), std::bit_cast<uint32_t>(m_maxDepth), m_sampleMask };
             std::span<const uint8_t> bytes = fragmentDynamicOffsetCount
                 ? makeSpanFromBuffer<uint8_t>(m_dynamicOffsetsFragmentBuffer).subspan(fragmentDynamicOffset, sizeof(uint32_t) * (startIndexForFragmentDynamicOffsets + fragmentDynamicOffsetCount))
@@ -499,6 +535,25 @@ bool RenderBundleEncoder::executePreDrawCommands(bool needsValidationLayerWorkar
             [renderPassEncoder->renderCommandEncoder() setFragmentBytes:bytes.data() length:bytes.size() atIndex:fragmentDynamicOffsetsBufferIndex];
         } else
             [icbCommand setFragmentBuffer:m_dynamicOffsetsFragmentBuffer offset:fragmentDynamicOffset atIndex:fragmentDynamicOffsetsBufferIndex];
+    }
+
+    if (pipeline->usesVertexImmediates() || pipeline->usesFragmentImmediates()) {
+        if (renderPassEncoder) {
+            if (pipeline->usesVertexImmediates())
+                [renderPassEncoder->renderCommandEncoder() setVertexBytes:m_immediateData.data() length:m_immediateData.size() atIndex:m_device->maxBuffersPlusVertexBuffersForVertexStage() + 1];
+            if (pipeline->usesFragmentImmediates())
+                [renderPassEncoder->renderCommandEncoder() setFragmentBytes:m_immediateData.data() length:m_immediateData.size() atIndex:m_device->maxBuffersForFragmentStage() + 1];
+        } else if (m_immediatesBuffer && currentImmediateOffset + m_immediateData.size() <= m_immediatesBuffer.length) {
+            memcpySpan(makeSpanFromBuffer<uint8_t>(m_immediatesBuffer).subspan(currentImmediateOffset, m_immediateData.size()), std::span<const uint8_t> { m_immediateData });
+            if (pipeline->usesVertexImmediates())
+                [icbCommand setVertexBuffer:m_immediatesBuffer offset:currentImmediateOffset atIndex:m_device->maxBuffersPlusVertexBuffersForVertexStage() + 1];
+            if (pipeline->usesFragmentImmediates())
+                [icbCommand setFragmentBuffer:m_immediatesBuffer offset:currentImmediateOffset atIndex:m_device->maxBuffersForFragmentStage() + 1];
+        } else {
+            ASSERT_NOT_REACHED();
+            makeInvalid(@"Immediate data buffer out of bounds");
+            return false;
+        }
     }
 
     return true;
@@ -532,6 +587,30 @@ void RenderBundleEncoder::setVertexBuffer(uint32_t slot, WebGPU::Buffer* buffer,
 void RenderBundleEncoder::setBindGroup(uint32_t groupIndex, const WebGPU::BindGroup* group, std::optional<std::span<const uint32_t>> dynamicOffsets)
 {
     setBindGroup(groupIndex, downcast<BindGroup>(group), dynamicOffsets);
+}
+
+void RenderBundleEncoder::setImmediates(uint32_t rangeOffset, std::span<const uint8_t> data)
+{
+    RETURN_IF_FINISHED();
+
+    auto endOffset = checkedSum<uint64_t>(rangeOffset, data.size());
+    if ((rangeOffset % 4) || (data.size() % 4) || endOffset.hasOverflowed() || endOffset.value() > m_device->limits().maxImmediateSize) {
+        makeInvalid(@"GPURenderBundleEncoder.setImmediates: invalid rangeOffset or contentSize");
+        return;
+    }
+
+    if (data.size()) {
+        memcpySpan(std::span { m_immediateData }.subspan(rangeOffset, data.size()), data);
+        for (size_t slot = rangeOffset / 4, endSlot = endOffset.value() / 4; slot < endSlot; ++slot)
+            m_setImmediateSlots |= (1ull << slot);
+    }
+
+    if (!replayingCommands()) {
+        recordCommand([rangeOffset, ownedData = Vector<uint8_t> { data }, protectedThis = protect(*this)] {
+            protectedThis->setImmediates(rangeOffset, borrow(ownedData)->span());
+            return false;
+        });
+    }
 }
 
 RenderBundleEncoder::FinalizeRenderCommand RenderBundleEncoder::encodeDraw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance)
@@ -801,7 +880,7 @@ RenderBundleEncoder::FinalizeRenderCommand RenderBundleEncoder::encodeDrawIndexe
     bool passWasSplit = false;
     if (renderPassEncoder) {
         auto [minVertexCount, minInstanceCount] = computeMininumVertexInstanceCount(needsValidationLayerWorkaround);
-        auto result = RenderPassEncoder::clampIndexBufferToValidValues(indexCount, instanceCount, baseVertex, firstInstance, m_indexType, indexBufferOffsetInBytes, m_indexBuffer.get(), minVertexCount, minInstanceCount, *renderPassEncoder, m_device.get(), m_sampleCount, m_primitiveType);
+        auto result = RenderPassEncoder::clampIndexBufferToValidValues(indexCount, instanceCount, baseVertex, firstInstance, m_indexType, indexBufferOffsetInBytes, protect(m_indexBuffer).get(), minVertexCount, minInstanceCount, *renderPassEncoder, m_device.get(), m_sampleCount, m_primitiveType);
         useIndirectCall = result.result;
         indirectBuffer = result.buffer;
         indirectBufferOffset = result.offset;
@@ -871,7 +950,7 @@ RenderBundleEncoder::FinalizeRenderCommand RenderBundleEncoder::encodeDrawIndexe
     bool needsValidationLayerWorkaround = false;
     if (renderPassEncoder) {
         auto [minVertexCount, minInstanceCount] = computeMininumVertexInstanceCount(needsValidationLayerWorkaround);
-        auto result = RenderPassEncoder::clampIndirectIndexBufferToValidValues(m_indexBuffer.get(), indirectBuffer, m_indexType, m_indexBufferOffset, indirectOffset, minVertexCount, minInstanceCount, m_primitiveType, m_device.get(), m_sampleCount, *renderPassEncoder.get(), splitPass);
+        auto result = RenderPassEncoder::clampIndirectIndexBufferToValidValues(protect(m_indexBuffer).get(), indirectBuffer, m_indexType, m_indexBufferOffset, indirectOffset, minVertexCount, minInstanceCount, m_primitiveType, m_device.get(), m_sampleCount, *renderPassEncoder.get(), splitPass);
         if (splitPass)
             splitPass = renderPassEncoder->splitRenderPass();
         mtlIndirectBuffer = result.first;
@@ -1058,8 +1137,8 @@ void RenderBundleEncoder::endCurrentICB()
 
     Ref device = m_device;
 
-    m_icbDescriptor.maxVertexBufferBindCount = device->maxBuffersPlusVertexBuffersForVertexStage() + 1;
-    m_icbDescriptor.maxFragmentBufferBindCount = device->maxBuffersForFragmentStage() + 1;
+    m_icbDescriptor.maxVertexBufferBindCount = device->maxBuffersPlusVertexBuffersForVertexStage() + 2;
+    m_icbDescriptor.maxFragmentBufferBindCount = device->maxBuffersForFragmentStage() + 2;
     if (m_vertexDynamicOffset && !m_dynamicOffsetsVertexBuffer) {
         m_dynamicOffsetsVertexBuffer = device->safeCreateBuffer(m_vertexDynamicOffset);
         if (!addResource(m_resources, m_dynamicOffsetsVertexBuffer, MTLRenderStageVertex))
@@ -1067,14 +1146,23 @@ void RenderBundleEncoder::endCurrentICB()
     }
     m_vertexDynamicOffset = 0;
 
+    if (m_immediateBufferOffset && !m_renderPassEncoder.get() && !m_immediatesBuffer) {
+        m_immediatesBuffer = device->safeCreateBuffer(m_immediateBufferOffset);
+        if (!addResource(m_resources, m_immediatesBuffer, MTLRenderStageVertex | MTLRenderStageFragment))
+            return;
+    }
+    m_immediateBufferOffset = 0;
+    m_immediateData.fill(0);
+    m_setImmediateSlots = 0;
+
     if (!m_dynamicOffsetsFragmentBuffer) {
-        m_dynamicOffsetsFragmentBuffer = device->safeCreateBuffer(std::max<uint64_t>(m_fragmentDynamicOffset, RenderBundleEncoder::startIndexForFragmentDynamicOffsets * sizeof(float)));
+        m_dynamicOffsetsFragmentBuffer = device->safeCreateBuffer(std::max<uint64_t>(m_fragmentDynamicOffset, initialFragmentDynamicOffset));
         RELEASE_ASSERT(makeSpanFromBuffer<float>(m_dynamicOffsetsFragmentBuffer).size());
-        initializeFragmentDynamicOffsetsHeader(m_dynamicOffsetsFragmentBuffer, 0, m_minDepth, m_maxDepth, m_sampleMask);
+        initializeFragmentDynamicOffsetsHeader(m_dynamicOffsetsFragmentBuffer, 0, m_minDepth, m_maxDepth, defaultSampleMask);
         if (!addResource(m_resources, m_dynamicOffsetsFragmentBuffer, MTLRenderStageFragment))
             return;
     }
-    m_fragmentDynamicOffset = 0;
+    m_fragmentDynamicOffset = initialFragmentDynamicOffset;
 
     if (commandCount > m_commandIndexAtLastICBSplit)
         m_icbCommandCounts.append(commandCount - m_commandIndexAtLastICBSplit);
@@ -1102,6 +1190,9 @@ void RenderBundleEncoder::endCurrentICB()
     m_indirectCommandBuffer = nil;
     m_dynamicOffsetsFragmentBuffer = nil;
     m_dynamicOffsetsVertexBuffer = nil;
+    m_immediatesBuffer = nil;
+    m_immediateData.fill(0);
+    m_setImmediateSlots = 0;
 }
 
 bool RenderBundleEncoder::validToEncodeCommand() const
@@ -1141,6 +1232,10 @@ static Vector<WebGPU::Metal::BindableResources> makeBindableResources(RenderBund
             continue;
         stageResources[usageAndStage.renderStages - 1][usageAndStage.usage - 1].append(r);
         stageResourceUsages[usageAndStage.renderStages - 1][usageAndStage.usage - 1].append(BindGroupEntryUsageData { .usage = usageAndStage.entryUsage, .binding = usageAndStage.binding, .resource = usageAndStage.resource });
+        for (const auto& additional : [usageAndStage additionalResources]) {
+            stageResources[usageAndStage.renderStages - 1][usageAndStage.usage - 1].append(r);
+            stageResourceUsages[usageAndStage.renderStages - 1][usageAndStage.usage - 1].append(additional);
+        }
     }
 
     for (size_t stage = 0; stage < maxStageValue; ++stage) {
@@ -1212,7 +1307,18 @@ void RenderBundleEncoder::releaseDestroyedResources()
     Vector<id<MTLResource>> destroyedResources;
     for (id<MTLResource> mtlResource : m_resources) {
         ResourceUsageAndRenderStage *usageAndStage = [m_resources objectForKey:mtlResource];
-        if (usageAndStage && placeholderForDestroyedResource(usageAndStage.resource))
+        if (!usageAndStage)
+            continue;
+        bool hasDestroyed = !!placeholderForDestroyedResource(usageAndStage.resource);
+        if (!hasDestroyed) {
+            for (const auto& additional : [usageAndStage additionalResources]) {
+                if (placeholderForDestroyedResource(additional.resource)) {
+                    hasDestroyed = true;
+                    break;
+                }
+            }
+        }
+        if (hasDestroyed)
             destroyedResources.append(mtlResource);
     }
 
@@ -1383,12 +1489,12 @@ void RenderBundleEncoder::setBindGroupWithOwnedDynamicOffsets(uint32_t groupInde
     if (auto vertexBindGroupBufferIndex = m_device->vertexBufferIndexForBindGroup(groupIndex); group.vertexArgumentBuffer() && m_vertexBuffers.size() > vertexBindGroupBufferIndex) {
         if (!addResource(m_resources, group.vertexArgumentBuffer(), MTLRenderStageVertex))
             return;
-        m_vertexBuffers[vertexBindGroupBufferIndex] = { .buffer = group.vertexArgumentBuffer(), .offset = 0, .dynamicOffsetCount = dynamicOffsetCount, .dynamicOffsets = dynamicOffsets->span().data(), .size = group.vertexArgumentBuffer().length };
+        m_vertexBuffers[vertexBindGroupBufferIndex] = { .buffer = group.vertexArgumentBuffer(), .offset = group.vertexArgumentBufferOffset(), .dynamicOffsetCount = dynamicOffsetCount, .dynamicOffsets = dynamicOffsets->span().data(), .size = group.vertexArgumentBufferLength() };
     }
     if (group.fragmentArgumentBuffer() && m_fragmentBuffers.size() > groupIndex) {
         if (!addResource(m_resources, group.fragmentArgumentBuffer(), MTLRenderStageFragment))
             return;
-        m_fragmentBuffers[groupIndex] = { .buffer = group.fragmentArgumentBuffer(), .offset = 0, .dynamicOffsetCount = dynamicOffsetCount, .dynamicOffsets = dynamicOffsets->span().data(), .size = group.fragmentArgumentBuffer().length };
+        m_fragmentBuffers[groupIndex] = { .buffer = group.fragmentArgumentBuffer(), .offset = group.fragmentArgumentBufferOffset(), .dynamicOffsetCount = dynamicOffsetCount, .dynamicOffsets = dynamicOffsets->span().data(), .size = group.fragmentArgumentBufferLength() };
     }
 }
 
@@ -1446,9 +1552,6 @@ bool RenderBundleEncoder::icbNeedsToBeSplit(const RenderPipeline& a, const Rende
     if (&a == &b)
         return false;
 
-    if (a.sampleMask() != b.sampleMask())
-        return true;
-
     if (a.cullMode() != b.cullMode())
         return true;
 
@@ -1487,6 +1590,15 @@ void RenderBundleEncoder::recordCommand(WTF::Function<bool(void)>&& function)
 
 void RenderBundleEncoder::splitICB(bool needsPipelineReset)
 {
+    // Command replay (on Tier 1 devices or Tier 2 fallbacks such as non-default sample masks)
+    // does not allocate or encode into an MTLIndirectCommandBuffer.
+    if (m_requiresCommandReplay || m_renderPassEncoder.get()) {
+        ASSERT(!m_indirectCommandBuffer);
+        m_currentCommandIndex = 0;
+        cleanup(needsPipelineReset);
+        return;
+    }
+
     Ref device = m_device;
     if (m_indirectCommandBuffer.size > m_currentCommandIndex) {
         if (m_currentCommandIndex) {
@@ -1508,7 +1620,7 @@ void RenderBundleEncoder::splitICB(bool needsPipelineReset)
     m_currentCommandIndex = 0;
 
     if (m_indirectCommandBuffer.size)
-        [m_icbArray addObject:makeRenderBundleICBWithResources(m_indirectCommandBuffer, m_currentPipelineState, m_depthStencilState, m_cullMode, m_frontFace, m_depthClipMode, m_depthBias, m_depthBiasSlopeScale, m_depthBiasClamp, m_dynamicOffsetsFragmentBuffer, m_pipeline.get(), device.get(), m_minVertexCountForDrawCommand, m_indirectDrawsForSlot, m_fragmentDynamicOffsetsHeaderOffsets)];
+        [m_icbArray addObject:makeRenderBundleICBWithResources(m_indirectCommandBuffer, m_currentPipelineState, m_depthStencilState, m_cullMode, m_frontFace, m_depthClipMode, m_depthBias, m_depthBiasSlopeScale, m_depthBiasClamp, m_dynamicOffsetsFragmentBuffer, protect(m_pipeline).get(), device.get(), m_minVertexCountForDrawCommand, m_indirectDrawsForSlot, m_fragmentDynamicOffsetsHeaderOffsets)];
 
     m_indirectCommandBuffer = m_previousCommandCount ? makeICB(nextICBCommandCount()) : nil;
     cleanup(needsPipelineReset);
@@ -1557,8 +1669,6 @@ void RenderBundleEncoder::setPipeline(const RenderPipeline& pipeline, std::optio
         m_depthBiasSlopeScale = pipeline.depthBiasSlopeScale();
         m_depthBiasClamp = pipeline.depthBiasClamp();
         m_sampleMask = pipeline.sampleMask();
-        auto fragmentBufferIntSpan = makeSpanFromBuffer<uint32_t>(m_dynamicOffsetsFragmentBuffer);
-        fragmentBufferIntSpan[2] = m_sampleMask;
 
         RefPtr renderPassEncoder = m_renderPassEncoder.get();
         if (renderPassEncoder) {
@@ -1592,10 +1702,6 @@ void RenderBundleEncoder::setPipeline(const RenderPipeline& pipeline, std::optio
             makeInvalid(@"setPipeline: validation failed");
             return;
         }
-
-        // FIXME: Remove after https://bugs.webkit.org/show_bug.cgi?id=26499 is implemented
-        if (pipeline.sampleMask() != defaultSampleMask)
-            m_requiresCommandReplay = true;
 
         // Replaying this setPipeline() splits the ICB at the same point.
         std::optional<size_t> recordedICBSplitIndex;

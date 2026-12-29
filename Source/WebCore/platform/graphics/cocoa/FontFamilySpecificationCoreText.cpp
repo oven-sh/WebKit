@@ -28,8 +28,7 @@
 
 #include "FontCache.h"
 #include "FontFamilySpecificationCoreTextCache.h"
-#include "FontSelector.h"
-#include "StyleFontSizeFunctions.h"
+#include "FontRanges.h"
 #include "UnrealizedCoreTextFont.h"
 #include <pal/spi/cf/CoreTextSPI.h>
 #include <wtf/HashFunctions.h>
@@ -39,8 +38,8 @@
 
 namespace WebCore {
 
-FontFamilySpecificationCoreText::FontFamilySpecificationCoreText(CTFontDescriptorRef fontDescriptor)
-    : m_fontDescriptor(fontDescriptor)
+FontFamilySpecificationCoreText::FontFamilySpecificationCoreText(RetainPtr<CTFontDescriptorRef>&& fontDescriptor)
+    : m_fontDescriptor(WTF::move(fontDescriptor))
 {
 }
 

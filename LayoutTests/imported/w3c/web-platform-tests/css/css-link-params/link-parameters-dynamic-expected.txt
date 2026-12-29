@@ -1,0 +1,3 @@
+
+PASS link-parameters updates when a referenced custom property changes
+

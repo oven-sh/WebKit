@@ -140,6 +140,7 @@ List of files:
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/navigation-redirect-resolution.https.html
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/navigation-redirect-to-http.https.html
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/navigation-redirect.https.html
+/LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/navigation-referrer.https.html
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/navigation-sets-cookie.https.html
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/navigation-timing-extended.https.html
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/navigation-timing-sizes.https.html
@@ -219,6 +220,7 @@ List of files:
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/static-router-multiple-router-registrations.https.html
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/static-router-mutiple-conditions.https.html
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/static-router-no-fetch-handler.https.html
+/LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/static-router-race-network-and-fetch-handler-no-response.https.html
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/static-router-race-network-and-fetch-handler.https.html
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/static-router-request-destination.https.html
 /LayoutTests/imported/w3c/web-platform-tests/service-workers/service-worker/static-router-request-method.https.html

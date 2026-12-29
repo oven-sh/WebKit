@@ -226,7 +226,7 @@ void Coder<WebCore::ResourceRequest>::encodeForPersistence(Encoder& encoder, con
     ASSERT(!instance.platformRequestUpdated());
     encoder << instance.url();
     encoder << instance.timeoutInterval();
-    encoder << instance.firstPartyForCookies().string();
+    encoder << String { instance.firstPartyForCookies().string() };
     encoder << instance.httpMethod();
     encoder << instance.httpHeaderFields();
     encoder << instance.responseContentDispositionEncodingFallbackArray();
@@ -309,7 +309,7 @@ std::optional<WebCore::ResourceRequest> Coder<WebCore::ResourceRequest>::decodeF
     WebCore::ResourceRequest request;
     request.setURL(WTF::move(*url));
     request.setTimeoutInterval(WTF::move(*timeoutInterval));
-    request.setFirstPartyForCookies(URL({ }, *firstPartyForCookies));
+    request.setFirstPartyForCookies(URL({ }, firstPartyForCookies->impl()));
     request.setHTTPMethod(WTF::move(*httpMethod));
     request.setHTTPHeaderFields(WTF::move(*fields));
     request.setResponseContentDispositionEncodingFallbackArray(WTF::move(*array));

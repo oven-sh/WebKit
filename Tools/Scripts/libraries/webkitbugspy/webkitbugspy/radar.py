@@ -146,6 +146,7 @@ class Tracker(GenericTracker):
         self.library = self.radarclient()
 
         self._authentication = authentication
+        self._authentication_failed = False
         self._client: Any = None
 
     @property
@@ -161,7 +162,7 @@ class Tracker(GenericTracker):
         return self._client
 
     def authentication(self) -> Any:
-        if self._authentication:
+        if self._authentication or self._authentication_failed:
             return self._authentication
 
         if not self.library:
@@ -186,6 +187,7 @@ class Tracker(GenericTracker):
             else:
                 self._authentication = self.library.AuthenticationStrategyAppleConnect()
         except Exception:
+            self._authentication_failed = True
             sys.stderr.write('No valid authentication session for Radar\n')
         return self._authentication
 
@@ -304,7 +306,7 @@ class Tracker(GenericTracker):
         issue._related_links = []  # We don't yet have a defined idiom for "related links" in radar
         if member == 'attachments':
             issue._attachments = []
-        if (not self.client or not self.library) and member:
+        if member and (not self.client or not self.library):
             sys.stderr.write('radarclient inaccessible on this machine\n')
             return issue
 
@@ -440,13 +442,15 @@ class Tracker(GenericTracker):
         self, issue: Issue, assignee: User | None = None, opened: bool | None = None, why: str | None = None,
         project: str | None = None, component: str | None = None, version: str | None = None, original: Issue | None = None,
         keywords: list[str] | None = None, source_changes: list[str] | None = None, state: str | None = None, substate: str | None = None,
-        resolution: str | None = None, see_also: list[str] | None = None, **properties: Any,
+        resolution: str | None = None, see_also: list[str] | None = None, title: str | None = None, **properties: Any,
     ) -> Issue | Issue.Comment | None:
         if not self.client or not self.library:
             sys.stderr.write('radarclient inaccessible on this machine\n')
             return None
         if properties:
             raise TypeError("'{}' is an invalid property".format(list(properties.keys())[0]))
+        if title is not None and not title:
+            raise ValueError('Title cannot be empty')
 
         additional_fields = []
         if source_changes:
@@ -457,6 +461,11 @@ class Tracker(GenericTracker):
             return None
 
         did_change = False
+
+        if title is not None:
+            radar.title = title
+            issue._title = title
+            did_change = True
 
         if assignee:
             if not isinstance(assignee, User):
@@ -741,6 +750,9 @@ class Tracker(GenericTracker):
     @webkitcorepy.decorators.Memoize()
     @handle_access_exception
     def projects(self) -> dict[str, dict[str, Any]]:
+        if not self.client or not self.library:
+            sys.stderr.write('radarclient inaccessible on this machine\n')
+            return {}
         result: dict[str, dict[str, Any]] = dict()
         for project in self._projects:
             result[project] = dict(
@@ -770,6 +782,9 @@ class Tracker(GenericTracker):
         classification: str | None = None, reproducible: str | None = None,
         assign: bool = True, keywords: list[str] | None = None,
     ) -> Issue | None:
+        if not self.client or not self.library:
+            sys.stderr.write('radarclient inaccessible on this machine\n')
+            return None
         if not title:
             raise ValueError('Must define title to create bug')
         if not description:

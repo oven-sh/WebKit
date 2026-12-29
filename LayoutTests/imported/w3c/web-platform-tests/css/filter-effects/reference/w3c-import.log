@@ -62,6 +62,15 @@ List of files:
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/feconvolve-region-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/feconvolvematrix-order-removal-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/fedisplacementmap-non-uniform-transform-001-ref.html
+/LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/feturbulence-seed-clamped-boundary-ref.html
+/LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/feturbulence-seed-clamped-ref.html
+/LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/feturbulence-seed-differs-ref.html
+/LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/feturbulence-seed-fraction-toward-zero-ref.html
+/LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/feturbulence-seed-initial-value-ref.html
+/LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/feturbulence-seed-negative-ref.html
+/LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/feturbulence-seed-truncate-negative-ref.html
+/LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/feturbulence-seed-truncate-positive-ref.html
+/LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/feturbulence-seed-zero-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/filter-effect-remove-unattached-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/filter-overflow-transformed-child-001-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/filter-region-negative-positioned-child-001-ref.html
@@ -80,6 +89,7 @@ List of files:
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/green-blue-stripe-100x100.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/kernel-unit-length-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/lighting-region-ref.html
+/LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/lime-100x100.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/limiting-cone-angle-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/reference-filter-update-on-attribute-change-001-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/remove-filter-repaint-ref.html
@@ -94,3 +104,4 @@ List of files:
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/svg-relative-urls-001-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/svg-relative-urls-002-ref.html
 /LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/tainting-css-dropshadow-currentcolor-ref.html
+/LayoutTests/imported/w3c/web-platform-tests/css/filter-effects/reference/white-100x100-gray-frame.html

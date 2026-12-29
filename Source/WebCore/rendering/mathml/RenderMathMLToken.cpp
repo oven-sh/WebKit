@@ -73,7 +73,6 @@ MathMLTokenElement& RenderMathMLToken::element()
 
 void RenderMathMLToken::updateTokenContent()
 {
-    RenderMathMLBlock::updateFromElement();
     setMathVariantGlyphDirty();
 }
 
@@ -81,7 +80,7 @@ std::pair<LayoutUnit, LayoutUnit> RenderMathMLToken::computeIntrinsicLogicalWidt
 {
     ASSERT(hasInvalidContentLogicalWidths());
 
-    if (document().settings().coreMathMLDeprecateLegacyMathvariant())
+    if (pageSettings().coreMathMLDeprecateLegacyMathvariant)
         return RenderMathMLBlock::computeIntrinsicLogicalWidthContributions();
 
     if (m_mathVariantGlyphDirty)
@@ -133,18 +132,6 @@ void RenderMathMLToken::setMathVariantGlyphDirty()
     setNeedsLayoutAndInvalidateContentLogicalWidths();
 }
 
-void RenderMathMLToken::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
-{
-    RenderMathMLBlock::styleDidChange(diff, oldStyle);
-    setMathVariantGlyphDirty();
-}
-
-void RenderMathMLToken::updateFromElement()
-{
-    RenderMathMLBlock::updateFromElement();
-    setMathVariantGlyphDirty();
-}
-
 std::optional<LayoutUnit> RenderMathMLToken::firstLineBaseline() const
 {
     if (m_mathVariantCodePoint) {
@@ -168,6 +155,8 @@ void RenderMathMLToken::layoutBlock(RelayoutChildren relayoutChildren, LayoutUni
 
     layoutFloatingChildren();
 
+    auto previousSize = borderBoxSize();
+
     GlyphData mathVariantGlyph;
     if (m_mathVariantCodePoint)
         mathVariantGlyph = style().fontCascade().glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
@@ -187,7 +176,7 @@ void RenderMathMLToken::layoutBlock(RelayoutChildren relayoutChildren, LayoutUni
 
     updateLogicalHeight();
 
-    layoutOutOfFlowBoxes(relayoutChildren);
+    layoutOutOfFlowBoxes(borderBoxSize() != previousSize ? RelayoutChildren::Yes : relayoutChildren);
 }
 
 bool RenderMathMLToken::hasMathVariantGlyph() const

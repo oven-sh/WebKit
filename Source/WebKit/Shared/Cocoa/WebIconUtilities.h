@@ -28,7 +28,12 @@
 #if PLATFORM(COCOA)
 
 #import "CocoaImage.h"
+#import <wtf/Forward.h>
 #import <wtf/RetainPtr.h>
+
+namespace WebCore {
+class FloatSize;
+}
 
 namespace WebKit {
 
@@ -36,6 +41,11 @@ RetainPtr<CocoaImage> fallbackIconForFile(NSURL *file);
 RetainPtr<CocoaImage> iconForImageFile(NSURL *file);
 RetainPtr<CocoaImage> iconForVideoFile(NSURL *file);
 RetainPtr<CocoaImage> iconForFiles(const Vector<String>& filenames);
+
+#if ENABLE(ATTACHMENT_ELEMENT)
+enum class IncludeDownloadVariant : bool { No, Yes };
+void iconForAttachment(const String& fileExtension, const String& attachmentType, const String& title, const WebCore::FloatSize&, float scale, IncludeDownloadVariant, CompletionHandler<void(RetainPtr<CGImageRef>&& icon, RetainPtr<CGImageRef>&& downloadIcon)>&&);
+#endif
 
 }
 

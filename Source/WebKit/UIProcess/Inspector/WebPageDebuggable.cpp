@@ -65,7 +65,7 @@ String WebPageDebuggable::name() const
         RefPtr page = m_page.get();
         if (!page || !page->mainFrame())
             return;
-        name = page->mainFrame()->title().isolatedCopy();
+        name = page->mainFrame()->title();
     });
     return name;
 }
@@ -77,13 +77,13 @@ String WebPageDebuggable::url() const
     callOnMainRunLoopAndWait([this, protectedThis = Ref { *this }, &url] {
         RefPtr page = m_page.get();
         if (!page || !page->mainFrame()) {
-            url = aboutBlankURL().string().isolatedCopy();
+            url = isolatedCopy(aboutBlankURL().string());
             return;
         }
 
-        url = page->mainFrame()->url().string().isolatedCopy();
+        url = isolatedCopy(page->mainFrame()->url().string());
         if (url.isEmpty())
-            url = aboutBlankURL().string().isolatedCopy();
+            url = isolatedCopy(aboutBlankURL().string());
     });
     return url;
 }
@@ -116,7 +116,7 @@ void WebPageDebuggable::disconnect(FrontendChannel& channel)
 
 void WebPageDebuggable::dispatchMessageFromRemote(String&& message)
 {
-    callOnMainRunLoopAndWait([this, protectedThis = Ref { *this }, message = WTF::move(message).isolatedCopy()]() mutable {
+    callOnMainRunLoopAndWait([this, protectedThis = Ref { *this }, message = WTF::move(message)] mutable {
         if (RefPtr page = m_page.get())
             page->inspectorController().dispatchMessageFromFrontend(WTF::move(message));
     });

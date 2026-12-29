@@ -188,7 +188,7 @@
 
 - (NSURL *)securityOrigin
 {
-    return URL { _coreData.originString }.createNSURL().autorelease();
+    return URL { _coreData.originString.impl() }.createNSURL().autorelease();
 }
 
 - (void)setServiceWorkerRegistrationURL:(NSURL *)serviceWorkerRegistrationURL
@@ -203,7 +203,7 @@
 
 - (NSString *)identifier
 {
-    return _coreData.notificationID.toString().createNSString().autorelease();
+    return createNSString(_coreData.notificationID.toString()).autorelease();
 }
 
 - (void)setUuid:(NSUUID *)uuid

@@ -522,6 +522,13 @@ class ContextMtl : public ContextImpl, public mtl::Context
     void updateScissor(const gl::State &glState);
     void updateCullMode(const gl::State &glState);
     void updateFrontFace(const gl::State &glState);
+    // The mask of the samples that GL_SAMPLE_COVERAGE and GL_SAMPLE_MASK keep, for rendering with
+    // sampleCount samples.
+    uint32_t getCoverageMask(uint32_t sampleCount) const;
+    // Whether the fragment shader has to apply the coverage mask, because GL_SAMPLE_COVERAGE,
+    // GL_SAMPLE_MASK or emulated GL_SAMPLE_ALPHA_TO_COVERAGE may clear samples.
+    bool isCoverageMaskEnabled(uint32_t sampleCount) const;
+    void invalidateRenderPipelineIfCoverageMaskEnabledChanged();
     void updateDrawFrameBufferBinding(const gl::Context *context);
     void updateProgramExecutable(const gl::Context *context);
     void updateVertexArray(const gl::Context *context);
@@ -589,7 +596,8 @@ class ContextMtl : public ContextImpl, public mtl::Context
         int32_t xfbBufferOffsets[4];
         int32_t xfbVerticesPerInstance;
         uint32_t coverageMask;  // Metal specific
-        uint32_t unused2[2];
+        uint32_t opaqueZero;    // Always 0; prevents Metal/LLVM from eliding index clamps
+        uint32_t unused2;
     };
     static_assert(sizeof(DriverUniforms) % (sizeof(uint32_t) * 4) == 0,
                   "DriverUniforms should be 16 bytes aligned");
@@ -631,11 +639,11 @@ class ContextMtl : public ContextImpl, public mtl::Context
     uint32_t mClearStencil    = 0;
     uint32_t mStencilRefFront = 0;
     uint32_t mStencilRefBack  = 0;
-    MTLViewport mViewport;
-    MTLScissorRect mScissorRect;
-    MTLWinding mWinding;
-    MTLCullMode mCullMode;
-    bool mCullAllPolygons = false;
+    MTLViewport mViewport{};
+    MTLScissorRect mScissorRect{};
+    MTLWinding mWinding{MTLWindingCounterClockwise};
+    MTLCullMode mCullMode{MTLCullModeNone};
+    bool mCullAllPolygons{false};
 
     // Cached state to handle attachments incompatible with the current program
     bool mForceResyncDrawFramebuffer = false;
@@ -667,8 +675,6 @@ class ContextMtl : public ContextImpl, public mtl::Context
     id<MTLTexture> mRasterizationRateMapTexture;
 
     mtl::ContextDevice mContextDevice;
-
-    bool mContextLost = false;
 
     mtl::BufferRef mOcclusionQueryResultBuffer;
     bool mOcclusionQueryIsEnabledInRenderPass{false};

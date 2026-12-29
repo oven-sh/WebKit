@@ -14,6 +14,7 @@ StylePropertyShorthand allShorthand()
         CSSPropertyID::TestHighPriority,
         CSSPropertyID::TestMediumPriority,
         CSSPropertyID::BackgroundCoordinatedValueListPropertyTestDiscrete,
+        CSSPropertyID::BackgroundCoordinatedValueListPropertyTestSettingsFlag,
         CSSPropertyID::BackgroundCoordinatedValueListPropertyTestTwo,
         CSSPropertyID::TestAnimationWrapper,
         CSSPropertyID::TestAnimationWrapperAccelerationAlways,
@@ -38,6 +39,8 @@ StylePropertyShorthand allShorthand()
         CSSPropertyID::TestColorAllowsTypesAbsolute,
         CSSPropertyID::TestColorPropertyWithVisitedLinkSupport,
         CSSPropertyID::TestCustomExtractor,
+        CSSPropertyID::TestFontProperty,
+        CSSPropertyID::TestFontPropertyGetterNodeleteFalse,
         CSSPropertyID::TestFunctionBoundedParameters,
         CSSPropertyID::TestFunctionFixedParameters,
         CSSPropertyID::TestFunctionNoParameters,
@@ -104,6 +107,7 @@ StylePropertyShorthand allShorthand()
         CSSPropertyID::TestRenderStyleStorageOneLevelEnum,
         CSSPropertyID::TestRenderStyleStorageOneLevelRaw,
         CSSPropertyID::TestRenderStyleStorageOneLevelReference,
+        CSSPropertyID::TestRenderStyleStorageOneLevelSettingsFlag,
         CSSPropertyID::TestRenderStyleStorageOneLevelValue,
         CSSPropertyID::TestRenderStyleStorageTwoLevelEnum,
         CSSPropertyID::TestRenderStyleStorageTwoLevelRaw,
@@ -190,6 +194,7 @@ StylePropertyShorthandVector matchingShorthandsForLonghand(CSSPropertyID id)
         return StylePropertyShorthandVector{allShorthand(), testShorthandTwoShorthand()};
     case CSSPropertyID::WebkitTestPrefixedValues:
     case CSSPropertyID::BackgroundCoordinatedValueListPropertyTestDiscrete:
+    case CSSPropertyID::BackgroundCoordinatedValueListPropertyTestSettingsFlag:
     case CSSPropertyID::BackgroundCoordinatedValueListPropertyTestTwo:
     case CSSPropertyID::TestAnimationWrapper:
     case CSSPropertyID::TestAnimationWrapperAccelerationAlways:
@@ -214,6 +219,8 @@ StylePropertyShorthandVector matchingShorthandsForLonghand(CSSPropertyID id)
     case CSSPropertyID::TestColorAllowsTypesAbsolute:
     case CSSPropertyID::TestColorPropertyWithVisitedLinkSupport:
     case CSSPropertyID::TestCustomExtractor:
+    case CSSPropertyID::TestFontProperty:
+    case CSSPropertyID::TestFontPropertyGetterNodeleteFalse:
     case CSSPropertyID::TestFunctionBoundedParameters:
     case CSSPropertyID::TestFunctionFixedParameters:
     case CSSPropertyID::TestFunctionNoParameters:
@@ -281,6 +288,7 @@ StylePropertyShorthandVector matchingShorthandsForLonghand(CSSPropertyID id)
     case CSSPropertyID::TestRenderStyleStorageOneLevelEnum:
     case CSSPropertyID::TestRenderStyleStorageOneLevelRaw:
     case CSSPropertyID::TestRenderStyleStorageOneLevelReference:
+    case CSSPropertyID::TestRenderStyleStorageOneLevelSettingsFlag:
     case CSSPropertyID::TestRenderStyleStorageOneLevelValue:
     case CSSPropertyID::TestRenderStyleStorageTwoLevelEnum:
     case CSSPropertyID::TestRenderStyleStorageTwoLevelRaw:

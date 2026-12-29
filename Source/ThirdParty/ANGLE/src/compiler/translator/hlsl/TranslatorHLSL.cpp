@@ -19,7 +19,6 @@
 #include "compiler/translator/tree_ops/hlsl/BreakVariableAliasingInInnerLoops.h"
 #include "compiler/translator/tree_ops/hlsl/ExpandIntegerPowExpressions.h"
 #include "compiler/translator/tree_ops/hlsl/RecordUniformBlocksWithLargeArrayMember.h"
-#include "compiler/translator/tree_ops/hlsl/RewriteElseBlocks.h"
 #include "compiler/translator/tree_ops/hlsl/RewriteUnaryMinusOperatorInt.h"
 #include "compiler/translator/tree_ops/hlsl/SeparateArrayConstructorStatements.h"
 #include "compiler/translator/tree_ops/hlsl/SeparateArrayInitialization.h"
@@ -147,6 +146,14 @@ bool TranslatorHLSL::translate(TIntermBlock *root,
         {
             return false;
         }
+
+        if (compileOptions.rewriteTexelFetchOffsetToTexelFetch)
+        {
+            if (!sh::RewriteTexelFetchOffset(this, root, getSymbolTable(), getShaderVersion()))
+            {
+                return false;
+            }
+        }
     }
 
     // The HLSL generator prefers every struct to have a name, and is not bound by GLSL's
@@ -163,7 +170,8 @@ bool TranslatorHLSL::translate(TIntermBlock *root,
             this, root,
             IntermNodePatternMatcher::kExpressionReturningArray |
                 IntermNodePatternMatcher::kUnfoldedShortCircuitExpression |
-                IntermNodePatternMatcher::kDynamicIndexingOfVectorOrMatrixInLValue,
+                IntermNodePatternMatcher::kDynamicIndexingOfVectorOrMatrixInLValue |
+                IntermNodePatternMatcher::kArrayDeclaration,
             &getSymbolTable()))
     {
         return false;
@@ -244,14 +252,6 @@ bool TranslatorHLSL::translate(TIntermBlock *root,
         }
     }
 
-    if (compileOptions.rewriteTexelFetchOffsetToTexelFetch)
-    {
-        if (!sh::RewriteTexelFetchOffset(this, root, getSymbolTable(), getShaderVersion()))
-        {
-            return false;
-        }
-    }
-
     if (compileOptions.rewriteIntegerUnaryMinusOperator && getShaderType() == GL_VERTEX_SHADER)
     {
         if (!sh::RewriteUnaryMinusOperatorInt(this, root))
@@ -282,7 +282,8 @@ bool TranslatorHLSL::translate(TIntermBlock *root,
                 return false;
             }
 
-            if (!RewriteStructSamplers(this, root, &getSymbolTable()))
+            if (!RewriteStructSamplers(this, root, &getSymbolTable(),
+                                       ExtractedSamplerNaming::Index))
             {
                 return false;
             }

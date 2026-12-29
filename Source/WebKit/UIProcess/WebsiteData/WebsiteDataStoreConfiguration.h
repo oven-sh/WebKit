@@ -288,8 +288,11 @@ public:
     const String& isolatedSitesDirectory() const LIFETIME_BOUND { return m_directories.isolatedSitesDirectory; }
     void setIsolatedSitesDirectory(String&& directory) { m_directories.isolatedSitesDirectory = WTF::move(directory); }
 
-    std::optional<unsigned> overridePersistentNotificationMinimumLifetimeForTesting() const { return m_overrideServiceWorkerRegistrationCountTestingValue; }
-    void setOverridePersistentNotificationMinimumLifetimeForTesting(unsigned count) { m_overrideServiceWorkerRegistrationCountTestingValue = count; }
+    bool isolatedSiteStoreUserSignalsEnabled() const { return m_isolatedSiteStoreUserSignalsEnabled; }
+    void setIsolatedSiteStoreUserSignalsEnabled(bool enabled) { m_isolatedSiteStoreUserSignalsEnabled = enabled; }
+
+    std::optional<unsigned> overridePersistentNotificationMinimumLifetimeForTesting() const { return m_overridePersistentNotificationMinimumLifetimeForTesting; }
+    void setOverridePersistentNotificationMinimumLifetimeForTesting(unsigned lifetime) { m_overridePersistentNotificationMinimumLifetimeForTesting = lifetime; }
 
     struct Directories {
         String alternativeServicesDirectory;
@@ -316,8 +319,6 @@ public:
         String resourceMonitorThrottlerDirectory;
 #endif
         String enhancedSecurityDirectory;
-        Directories isolatedCopy() const&;
-        Directories isolatedCopy() &&;
     };
     const Directories& directories() const LIFETIME_BOUND { return m_directories; }
 
@@ -373,6 +374,7 @@ private:
     bool m_requiresSecureHTTPSProxyConnection { false };
     bool m_shouldRunServiceWorkersOnMainThreadForTesting { false };
     std::optional<unsigned> m_overrideServiceWorkerRegistrationCountTestingValue;
+    std::optional<unsigned> m_overridePersistentNotificationMinimumLifetimeForTesting;
     unsigned m_testSpeedMultiplier { 1 };
     URL m_standaloneApplicationURL;
     bool m_enableInAppBrowserPrivacyForTesting { false };
@@ -397,6 +399,7 @@ private:
     String m_webContentRestrictionsConfigurationFile;
 #endif
     String m_additionalDomainsWithUserInteractionForTesting;
+    bool m_isolatedSiteStoreUserSignalsEnabled { false };
 };
 
 }
@@ -404,3 +407,5 @@ private:
 SPECIALIZE_TYPE_TRAITS_BEGIN(WebKit::WebsiteDataStoreConfiguration)
 static bool isType(const API::Object& object) { return object.type() == API::Object::Type::WebsiteDataStoreConfiguration; }
 SPECIALIZE_TYPE_TRAITS_END()
+
+template<> inline constexpr bool WTF::isCrossThreadShareable<WebKit::WebsiteDataStoreConfiguration::Directories> = true;

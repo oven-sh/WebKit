@@ -45,15 +45,27 @@ namespace WebKit {
 static constexpr CGFloat scrollViewVisibilityMarginRatio = 0.5;
 #endif
 
+// 480 points-per-second means 4 points-per-frame when updating at 120Hz
+// which is what we use on ProMotion devices as the high frame rate display
+// link update cadence.
+static constexpr double fastAnimationSpeedThreshold = 480;
+
+// Animations changing values in discrete steps warrant a high frame rate if they change values more
+// often than the display update cadence at a lower frame rate so that all steps are visible.
+static constexpr double maximumStepsPerSecondAtLowFrameRate = 60;
+
+static constexpr Seconds speedUpdateInterval = 50_ms;
+static constexpr Seconds fastAnimationHysteresis = 250_ms;
+
 auto RemoteAnimationVisibility::update(CALayer *rootLayer, const Vector<AnimatedLayer>& animatedLayers, NOESCAPE const AnimationStackForNode& animationStackForNode) -> Vector<AnimatedLayer>
 {
     m_needsUpdate = false;
 
     VisibilityCache visibilityCache;
     HashSet<WebCore::PlatformLayerIdentifier> layerIDsThatMayBeVisible;
+    HashMap<WebCore::PlatformLayerIdentifier, ScreenGeometry> screenGeometries;
     Vector<AnimatedLayer> animatedLayersThatBecameVisible;
     bool hasVisibleMonotonicAnimations = false;
-    bool hasHighImpactMonotonicAnimationsThatMayBeVisible = false;
 
     for (auto& animatedLayer : borrow(animatedLayers)) {
         RefPtr node = animatedLayer.node;
@@ -61,8 +73,6 @@ auto RemoteAnimationVisibility::update(CALayer *rootLayer, const Vector<Animated
             continue;
 
         layerIDsThatMayBeVisible.add(animatedLayer.layerID);
-        if (node && node->hasHighImpactMonotonicAnimations())
-            hasHighImpactMonotonicAnimationsThatMayBeVisible = true;
 
         if (!animatedLayer.animationStack->hasTimeBasedAnimations())
             continue;
@@ -70,19 +80,132 @@ auto RemoteAnimationVisibility::update(CALayer *rootLayer, const Vector<Animated
         hasVisibleMonotonicAnimations = true;
         if (!m_layerIDsThatMayBeVisible.contains(animatedLayer.layerID))
             animatedLayersThatBecameVisible.append(animatedLayer);
+
+        if (node && animatedLayer.animationStack->hasTimeBasedTransformAnimations())
+            screenGeometries.set(animatedLayer.layerID, computeScreenGeometry(*node, rootLayer, animationStackForNode));
+    }
+
+    bool animatedLayersThatMayBeVisibleChanged = screenGeometries.size() != m_screenGeometries.size();
+    for (auto layerID : screenGeometries.keys()) {
+        if (animatedLayersThatMayBeVisibleChanged)
+            break;
+        animatedLayersThatMayBeVisibleChanged = !m_screenGeometries.contains(layerID);
     }
 
     m_layerIDsThatMayBeVisible = WTF::move(layerIDsThatMayBeVisible);
+    m_screenGeometries = WTF::move(screenGeometries);
     m_hasVisibleMonotonicAnimations = hasVisibleMonotonicAnimations;
-    m_hasHighImpactMonotonicAnimationsThatMayBeVisible = hasHighImpactMonotonicAnimationsThatMayBeVisible;
+
+    // Speeds are determined again right away as layers with time-based transform animations come into view.
+    auto now = MonotonicTime::now();
+    auto forceUpdate = animatedLayersThatMayBeVisibleChanged ? ForceUpdate::Yes : ForceUpdate::No;
+    if (shouldUpdateSpeeds(now, forceUpdate)) {
+        HashMap<WebCore::PlatformLayerIdentifier, Ref<const RemoteAnimationStack>> animationStacks;
+        for (auto& animatedLayer : borrow(animatedLayers))
+            animationStacks.add(animatedLayer.layerID, animatedLayer.animationStack);
+        updateHighImpactMonotonicAnimations(now, [&](WebCore::PlatformLayerIdentifier layerID) -> RefPtr<const RemoteAnimationStack> {
+            auto iterator = animationStacks.find(layerID);
+            if (iterator == animationStacks.end())
+                return nullptr;
+            return iterator->value.ptr();
+        }, ForceUpdate::Yes);
+    }
+
     return animatedLayersThatBecameVisible;
+}
+
+auto RemoteAnimationVisibility::computeScreenGeometry(const RemoteLayerTreeNode& node, CALayer *rootLayer, NOESCAPE const AnimationStackForNode& animationStackForNode) -> ScreenGeometry
+{
+    ScreenGeometry geometry;
+
+    RetainPtr layer = node.layer();
+    auto bounds = [layer bounds];
+    auto anchorPoint = [layer anchorPoint];
+    geometry.anchorPoint = { static_cast<float>(anchorPoint.x * bounds.size.width), static_cast<float>(anchorPoint.y * bounds.size.height) };
+
+    RetainPtr<CALayer> superlayer = [layer superlayer];
+    if (!superlayer || !rootLayer)
+        return geometry;
+
+    auto origin = [superlayer convertPoint:CGPointZero toLayer:rootLayer];
+    auto mappedX = [superlayer convertPoint:CGPointMake(1, 0) toLayer:rootLayer];
+    auto mappedY = [superlayer convertPoint:CGPointMake(0, 1) toLayer:rootLayer];
+    auto scaleX = std::hypot(mappedX.x - origin.x, mappedX.y - origin.y);
+    auto scaleY = std::hypot(mappedY.x - origin.x, mappedY.y - origin.y);
+    auto scale = std::max(scaleX, scaleY);
+    if (std::isfinite(scale))
+        geometry.scale = scale;
+
+    for (RetainPtr<CALayer> ancestor = superlayer; ancestor && ancestor.get() != rootLayer; ancestor = [ancestor superlayer]) {
+        RefPtr ancestorNode = RemoteLayerTreeNode::forCALayer(ancestor.get());
+        if (!ancestorNode)
+            continue;
+        RefPtr animationStack = animationStackForNode(*ancestorNode);
+        if (animationStack && animationStack->hasTimeBasedTransformAnimations())
+            geometry.animatedAncestors.append(ancestorNode->layerID());
+    }
+
+    return geometry;
+}
+
+bool RemoteAnimationVisibility::shouldUpdateSpeeds(MonotonicTime now, ForceUpdate forceUpdate) const
+{
+    return forceUpdate == ForceUpdate::Yes || !m_lastSpeedUpdateTime || now - m_lastSpeedUpdateTime >= speedUpdateInterval;
+}
+
+bool RemoteAnimationVisibility::updateHighImpactMonotonicAnimations(MonotonicTime now, NOESCAPE const AnimationStackForLayerID& animationStackForLayerID, ForceUpdate forceUpdate)
+{
+    if (!shouldUpdateSpeeds(now, forceUpdate))
+        return false;
+    m_lastSpeedUpdateTime = now;
+
+    // First, determine how fast each animated layer moves on screen due to its own animations.
+    HashMap<WebCore::PlatformLayerIdentifier, double> screenSpeeds;
+    double maximumStepsPerSecond = 0;
+    for (auto& [layerID, geometry] : m_screenGeometries) {
+        RefPtr animationStack = animationStackForLayerID(layerID);
+        if (!animationStack)
+            continue;
+        auto motion = animationStack->timeBasedTransformMotion(geometry.anchorPoint);
+        if (!motion)
+            continue;
+        if (std::isfinite(motion->speed))
+            screenSpeeds.set(layerID, motion->speed * geometry.scale);
+        if (std::isfinite(motion->stepsPerSecond))
+            maximumStepsPerSecond = std::max(maximumStepsPerSecond, motion->stepsPerSecond);
+    }
+
+    // Now, account for animated ancestors moving the layer as well.
+    double maximumScreenSpeed = 0;
+    for (auto& [layerID, screenSpeed] : screenSpeeds) {
+        auto totalScreenSpeed = screenSpeed;
+        if (auto iterator = m_screenGeometries.find(layerID); iterator != m_screenGeometries.end()) {
+            for (auto ancestorLayerID : iterator->value.animatedAncestors)
+                totalScreenSpeed += screenSpeeds.get(ancestorLayerID);
+        }
+        maximumScreenSpeed = std::max(maximumScreenSpeed, totalScreenSpeed);
+    }
+
+    if (maximumScreenSpeed >= fastAnimationSpeedThreshold || maximumStepsPerSecond > maximumStepsPerSecondAtLowFrameRate)
+        m_lastFastAnimationTime = now;
+    else if (m_screenGeometries.isEmpty()) {
+        // Animations slowing down keep warranting a high frame rate for a little while, but not once
+        // no layer with time-based transform animations may be visible anymore.
+        m_lastFastAnimationTime = { };
+    }
+
+    bool hasHighImpactMonotonicAnimationsThatMayBeVisible = m_lastFastAnimationTime && now - m_lastFastAnimationTime < fastAnimationHysteresis;
+    if (hasHighImpactMonotonicAnimationsThatMayBeVisible == m_hasHighImpactMonotonicAnimationsThatMayBeVisible)
+        return false;
+
+    m_hasHighImpactMonotonicAnimationsThatMayBeVisible = hasHighImpactMonotonicAnimationsThatMayBeVisible;
+    return true;
 }
 
 bool RemoteAnimationVisibility::animatedContentMayBeVisible(const RemoteLayerTreeNode& node, CALayer *rootLayer, VisibilityCache& visibilityCache, NOESCAPE const AnimationStackForNode& animationStackForNode)
 {
-    auto iterator = visibilityCache.find(node.layerID());
-    if (iterator != visibilityCache.end())
-        return iterator->value;
+    if (auto cachedMayBeVisible = visibilityCache.getOptional(node.layerID()))
+        return *cachedMayBeVisible;
 
     auto mayBeVisible = computeAnimatedContentMayBeVisible(node, rootLayer, visibilityCache, animationStackForNode);
     visibilityCache.set(node.layerID(), mayBeVisible);

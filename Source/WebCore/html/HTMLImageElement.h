@@ -47,6 +47,7 @@ class HTMLImageLoader;
 class HTMLMapElement;
 class Image;
 class ImageAnimationTimeline;
+class ImageSizingContext;
 class LayoutSize;
 class SecurityOrigin;
 
@@ -54,8 +55,10 @@ class SecurityOrigin;
 template<typename IDLType> class DOMPromiseDeferred;
 #endif
 
+struct DrawableImage;
 struct ImageCandidate;
 struct ImageOrientation;
+struct ImageRenditionOptions;
 
 enum class ImageAnimationOverride : uint8_t;
 enum class ImageRequestState : uint8_t;
@@ -88,6 +91,7 @@ public:
     USING_CAN_MAKE_WEAKPTR(HTMLElement);
 
     void formOwnerRemovedFromTree(const Node& formRoot);
+    void resetFormOwner(FallbackToCurrentForm) final;
 
     WEBCORE_EXPORT unsigned width();
     WEBCORE_EXPORT unsigned height();
@@ -96,7 +100,7 @@ public:
     WEBCORE_EXPORT unsigned naturalHeight() const;
 
     const URL& currentURL() const LIFETIME_BOUND { return m_currentURL; }
-    WEBCORE_EXPORT const AtomString& currentSrc();
+    WEBCORE_EXPORT const AtomString& currentSrc() LIFETIME_BOUND;
 
     NODELETE bool isServerMap() const;
 
@@ -111,6 +115,8 @@ public:
     float currentPixelDensity() const { return m_currentPixelDensity; }
 
     ImageOrientation orientationForSourceImage();
+    ImageRenditionOptions renditionOptionsForSourceImage();
+    WEBCORE_EXPORT std::optional<DrawableImage> drawableImageForSourceImage(const ImageSizingContext&);
 
     RefPtr<Image> sourceImage() const;
 
@@ -183,6 +189,11 @@ public:
     bool isDroppedImagePlaceholder() const { return m_isDroppedImagePlaceholder; }
     void setIsDroppedImagePlaceholder() { m_isDroppedImagePlaceholder = true; }
 
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+    bool prefersSpatialSceneLayer() const { return m_prefersSpatialSceneLayer; }
+    void setPrefersSpatialSceneLayer(bool);
+#endif
+
     NODELETE void setIsUserAgentShadowRootResource();
 
     void evaluateDynamicMediaQueryDependencies();
@@ -214,7 +225,6 @@ protected:
     void didMoveToNewDocument(Document& oldDocument, Document& newDocument) override;
 
 private:
-    void resetFormOwner() final;
     void refFormAssociatedElement() const final { HTMLElement::ref(); }
     void derefFormAssociatedElement() const final { HTMLElement::deref(); }
     void setFormInternal(RefPtr<HTMLFormElement>&&) final;
@@ -262,7 +272,7 @@ private:
 
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) override;
     void removingSteps(RemovalType, ContainerNode&) override;
-    void movingSteps(MovingType, ContainerNode&) override;
+    void movingSteps(MovingType, ContainerNode&, Node&) override;
 
     NODELETE bool isFormListedElement() const final { return false; }
     NODELETE FormAssociatedElement* asFormAssociatedElement() final { return this; }
@@ -315,6 +325,9 @@ private:
 #endif
     bool m_hadNameBeforeAttributeChanged { false }; // FIXME: We only need this because parseAttribute() can't see the old value.
     bool m_isDroppedImagePlaceholder { false };
+#if ENABLE(SPATIAL_SCENE_SELECTION)
+    bool m_prefersSpatialSceneLayer { false };
+#endif
 
     WeakPtr<HTMLPictureElement, WeakPtrImplWithEventTargetData> m_pictureElement;
     // The source element that was selected to provide the source URL.

@@ -40,6 +40,7 @@ class Document;
 class GamepadButton;
 class GamepadHapticActuator;
 class PlatformGamepad;
+class WeakPtrImplWithEventTargetData;
 
 class Gamepad: public RefCountedAndCanMakeWeakPtr<Gamepad> {
 public:
@@ -54,9 +55,9 @@ public:
     const String& mapping() const LIFETIME_BOUND { return m_mapping; }
 
     bool connected() const { return m_connected; }
-    double timestamp() const { return m_timestamp.secondsSinceEpoch().seconds(); }
-    NODELETE const Vector<double>& axes() const;
-    NODELETE const Vector<Ref<GamepadButton>>& buttons() const;
+    double timestamp() const;
+    NODELETE const Vector<double>& axes() const LIFETIME_BOUND;
+    NODELETE const Vector<Ref<GamepadButton>>& buttons() const LIFETIME_BOUND;
     const GamepadHapticEffectTypeSet& supportedEffectTypes() const LIFETIME_BOUND { return m_supportedEffectTypes; }
 
     void updateFromPlatformGamepad(const PlatformGamepad&);
@@ -70,6 +71,7 @@ private:
     unsigned m_index;
     bool m_connected;
     MonotonicTime m_timestamp;
+    const WeakPtr<Document, WeakPtrImplWithEventTargetData> m_document;
     String m_mapping;
     GamepadHapticEffectTypeSet m_supportedEffectTypes;
 

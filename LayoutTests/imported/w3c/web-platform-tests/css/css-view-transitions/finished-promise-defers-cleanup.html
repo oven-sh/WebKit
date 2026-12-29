@@ -3,6 +3,7 @@
 <title>View Transition: cleanup is deferred after finished promise resolves</title>
 <link rel="help" href="https://drafts.csswg.org/css-view-transitions-1/">
 <link rel="author" href="mailto:vmpstr@chromium.org">
+<link rel="author" title="Tim Nguyen" href="https://github.com/nt1m">
 
 <script src="/resources/testharness.js"></script>
 <script src="/resources/testharnessreport.js"></script>
@@ -22,6 +23,7 @@
 </style>
 
 <div id=target></div>
+<details id=probe></details>
 
 <script>
 promise_test(async t => {
@@ -35,16 +37,19 @@ promise_test(async t => {
   const transition = document.startViewTransition(() => {});
 
   // When we're ready, we request a new animation frame (in which the vt should be finished),
-  // and we post a task to run right after the update the rendering to verify that the view
-  // transition pseudos are still there. Wait until that happens.
+  // and queue a task to run right after the update the rendering to verify that the view
+  // transition pseudos are still there. Toggling <details> queues that task on the DOM
+  // manipulation task source, ahead of the one queued by the handle transition frame steps
+  // later in this frame. Wait until that happens.
   await transition.ready.then(async () => {
     await new Promise(resolve => {
       requestAnimationFrame(() => {
-        t.step_timeout(() => {
+        probe.addEventListener("toggle", t.step_func(() => {
           assert_equals(document.activeViewTransition, transition);
           assert_not_equals(getComputedStyle(document.documentElement, "::view-transition").width, "auto");
           resolve();
-        }, 0);
+        }), { once: true });
+        probe.open = true;
       });
     });
   });

@@ -26,7 +26,7 @@
 #include "config.h"
 #include "RemoteRenderPassEncoderProxy.h"
 
-#if ENABLE(GPU_PROCESS)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)
 
 #include "RemoteRenderPassEncoderMessages.h"
 #include "WebGPUProxyIdentifiers.h"
@@ -118,6 +118,15 @@ void RemoteRenderPassEncoderProxy::setBindGroup(uint32_t index, const ::WebGPU::
         convertedBindGroup = identifier(*bindGroup);
 
     auto sendResult = send(Messages::RemoteRenderPassEncoder::SetBindGroup(index, convertedBindGroup, dynamicOffsets ? std::optional { Vector<uint32_t>(*dynamicOffsets) } : std::nullopt));
+    UNUSED_VARIABLE(sendResult);
+}
+
+void RemoteRenderPassEncoderProxy::setImmediates(uint32_t rangeOffset, std::span<const uint8_t> data)
+{
+    Vector<uint32_t> words(data.size() / sizeof(uint32_t));
+    if (!data.empty())
+        memcpySpan(asMutableByteSpan(words.mutableSpan()), data);
+    auto sendResult = send(Messages::RemoteRenderPassEncoder::SetImmediates(rangeOffset, WTF::move(words)));
     UNUSED_VARIABLE(sendResult);
 }
 
@@ -214,4 +223,4 @@ bool RemoteRenderPassEncoderProxy::isValid() const
 
 } // namespace WebKit::WebGPU
 
-#endif // ENABLE(GPU_PROCESS)
+#endif // ENABLE(GPU_PROCESS) && ENABLE(WEBGPU)

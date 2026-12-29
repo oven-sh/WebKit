@@ -32,6 +32,7 @@
 #include <wtf/CrossThreadCopier.h>
 
 #if PLATFORM(COCOA)
+#import <pal/cocoa/SPIConstants.h>
 #import <pal/spi/cf/CFNetworkSPI.h>
 #endif
 
@@ -45,7 +46,7 @@ namespace WebKit {
 String WebsiteDataRecord::displayNameForCookieHostName(const String& hostName)
 {
 #if PLATFORM(COCOA)
-    if (hostName == String(kCFHTTPCookieLocalFileDomain))
+    if (hostName == String(PAL::kCFHTTPCookieLocalFileDomain))
         return displayNameForLocalFiles();
 #else
     if (hostName == "localhost"_s)
@@ -146,34 +147,6 @@ String WebsiteDataRecord::topPrivatelyControlledDomain()
         return publicSuffixStore.topPrivatelyControlledDomain(origins.takeAny().securityOrigin().get().host());
     
     return emptyString();
-}
-
-WebsiteDataRecord WebsiteDataRecord::isolatedCopy() const &
-{
-    return WebsiteDataRecord {
-        crossThreadCopy(displayName),
-        types,
-        size,
-        crossThreadCopy(origins),
-        crossThreadCopy(cookieHostNames),
-        crossThreadCopy(HSTSCacheHostNames),
-        crossThreadCopy(alternativeServicesHostNames),
-        crossThreadCopy(resourceLoadStatisticsRegistrableDomains),
-    };
-}
-
-WebsiteDataRecord WebsiteDataRecord::isolatedCopy() &&
-{
-    return WebsiteDataRecord {
-        crossThreadCopy(WTF::move(displayName)),
-        types,
-        size,
-        crossThreadCopy(WTF::move(origins)),
-        crossThreadCopy(WTF::move(cookieHostNames)),
-        crossThreadCopy(WTF::move(HSTSCacheHostNames)),
-        crossThreadCopy(WTF::move(alternativeServicesHostNames)),
-        crossThreadCopy(WTF::move(resourceLoadStatisticsRegistrableDomains)),
-    };
 }
 
 }

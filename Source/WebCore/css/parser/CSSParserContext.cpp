@@ -56,6 +56,7 @@ NODELETE static void applyUASheetBehaviorsToContext(CSSParserContext& context)
     context.propertySettings.cssInputSecurityEnabled = true;
     context.propertySettings.supportHDRDisplayEnabled = true;
     context.propertySettings.cssFieldSizingEnabled = true;
+    context.propertySettings.cssDisplayVisibilityEnabled = true;
     context.cssMathDepthEnabled = true;
     context.propertySettings.cssMathDepthEnabled = true;
 #if HAVE(CORE_MATERIAL)
@@ -63,6 +64,7 @@ NODELETE static void applyUASheetBehaviorsToContext(CSSParserContext& context)
 #endif
     context.cssInternalAutoBaseParsingEnabled = true;
     context.htmlEnhancedSelectEnabled = true;
+    context.propertySettings.scopedViewTransitionsEnabled = true;
     context.openPseudoClassEnabled = true;
 }
 
@@ -109,7 +111,6 @@ CSSParserContext::CSSParserContext(const Settings& settings)
     , cssAppearanceBaseEnabled { settings.cssAppearanceBaseEnabled() }
     , cssClassPrefixSelectorEnabled { settings.cssClassPrefixSelectorEnabled() }
     , cssPaintingAPIEnabled { settings.cssPaintingAPIEnabled() }
-    , cssTextDecorationLineErrorValues { settings.cssTextDecorationLineErrorValues() }
     , cssFlexWrapBalanceEnabled { settings.cssFlexWrapBalanceEnabled() }
     , cssWordBreakAutoPhraseEnabled { settings.cssWordBreakAutoPhraseEnabled() }
     , popoverAttributeEnabled { settings.popoverAttributeEnabled() }
@@ -118,6 +119,7 @@ CSSParserContext::CSSParserContext(const Settings& settings)
     , imageControlsEnabled { settings.imageControlsEnabled() }
 #endif
     , colorLayersEnabled { settings.cssColorLayersEnabled() }
+    , cssRec2100ColorSpacesEnabled { settings.cssRec2100ColorSpacesEnabled() }
     , cssPickerPseudoElementEnabled { settings.cssPickerPseudoElementEnabled() }
     , targetTextPseudoElementEnabled { settings.targetTextPseudoElementEnabled() }
     , htmlEnhancedSelectEnabled { settings.htmlEnhancedSelectEnabled() }
@@ -148,6 +150,7 @@ CSSParserContext::CSSParserContext(const Settings& settings)
     , cssMeshGradientsEnabled { settings.cssMeshGradientsEnabled() }
     , cssFreeformGradientsEnabled { settings.cssFreeformGradientsEnabled() }
     , viewportSegmentsAPIEnabled { settings.viewportSegmentsAPIEnabled() }
+    , cssSingleAxisScrollContainersEnabled { settings.cssSingleAxisScrollContainersEnabled() }
     , propertySettings { CSSPropertySettings { settings } }
 {
     StaticCSSValuePool::init();
@@ -187,6 +190,7 @@ void add(Hasher& hasher, const CSSParserContext& context)
         context.imageControlsEnabled,
 #endif
         context.colorLayersEnabled,
+        context.cssRec2100ColorSpacesEnabled,
         context.cssPickerPseudoElementEnabled,
         context.targetTextPseudoElementEnabled,
         context.htmlEnhancedSelectEnabled,
@@ -202,7 +206,6 @@ void add(Hasher& hasher, const CSSParserContext& context)
         context.cssAxisRelativePositionKeywordsEnabled,
         context.cssDynamicRangeLimitMixEnabled,
         context.cssConstrainedDynamicRangeLimitEnabled,
-        context.cssTextDecorationLineErrorValues,
         context.cssFlexWrapBalanceEnabled,
         context.cssTextTransformMathAutoEnabled,
         context.cssFontSynthesisStyleObliqueOnlyEnabled,
@@ -220,7 +223,8 @@ void add(Hasher& hasher, const CSSParserContext& context)
         context.cssMeshGradientsEnabled,
         context.cssFreeformGradientsEnabled,
         context.legacyFontFaceAttributeMode,
-        context.viewportSegmentsAPIEnabled
+        context.viewportSegmentsAPIEnabled,
+        context.cssSingleAxisScrollContainersEnabled
     );
     add(hasher, context.baseURL, context.charset, context.referrerPolicy, context.propertySettings, context.mode, context.enclosingRuleType, bits);
 }

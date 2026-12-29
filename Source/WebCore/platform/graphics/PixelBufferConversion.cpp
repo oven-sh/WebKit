@@ -35,10 +35,12 @@
 #include <array>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/Vector.h>
 #include <wtf/text/ParsingUtilities.h>
 #include <wtf/text/TextStream.h>
 
 #if USE(ACCELERATE) && USE(CG)
+#include "ColorSpaceCG.h"
 #include <Accelerate/Accelerate.h>
 #if CPU(ARM64)
 #include <arm_neon.h>
@@ -176,9 +178,19 @@ static bool convertImagePixelsAcceleratedAnyToAny(const ConstPixelBufferConversi
     auto destinationCGImageFormat = makeVImageCGImageFormat(destination.format);
 
     vImage_Error converterCreateError = kvImageNoError;
-    RetainPtr converter = adoptCF(vImageConverter_CreateWithCGImageFormat(&sourceCGImageFormat, &destinationCGImageFormat, nullptr, kvImageNoFlags, &converterCreateError));
+    RetainPtr<vImageConverterRef> converter;
+    // Let CoreGraphics build the color transform when there is one: it handles color spaces vImage's own transform
+    // does not (such as the ITU-R 2100 HLG and PQ ones), and it is much cheaper to create. CoreGraphics returns null
+    // when no color transform is needed, in which case vImage only converts the pixel format.
+    RetainPtr<CGColorConversionInfoRef> colorConversionInfo;
+    if (source.format.colorSpace != destination.format.colorSpace)
+        colorConversionInfo = adoptCF(CGColorConversionInfoCreate(protect(sourceCGImageFormat.colorSpace).get(), protect(destinationCGImageFormat.colorSpace).get()));
+    if (colorConversionInfo)
+        converter = adoptCF(vImageConverter_CreateWithCGColorConversionInfo(colorConversionInfo.get(), &sourceCGImageFormat, &destinationCGImageFormat, nullptr, kvImageNoFlags, &converterCreateError));
+    else
+        converter = adoptCF(vImageConverter_CreateWithCGImageFormat(&sourceCGImageFormat, &destinationCGImageFormat, nullptr, kvImageNoFlags, &converterCreateError));
     if (converterCreateError != kvImageNoError) {
-        RELEASE_LOG_ERROR(Images, "%s: vImageConverter_CreateWithCGImageFormat() failed with error: %zd", __FUNCTION__, converterCreateError);
+        RELEASE_LOG_ERROR(Images, "%s: creating the vImage converter failed with error: %zd", __FUNCTION__, converterCreateError);
         return false;
     }
 
@@ -324,11 +336,49 @@ static bool convertImagePixelsAcceleratedMatchingSize(const ConstPixelBufferConv
     return true;
 }
 
+#if ENABLE(PIXEL_FORMAT_RGBA16F) && ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+
+// vImageConvert_AnyToAny() converts a float16 buffer to an 8-bit one wrongly when the ITU-R 2100 PQ color space
+// is the source or the destination of the color conversion: every pixel comes out as the same gray. It converts
+// between float16 buffers correctly, and between 8-bit ones, so such a conversion goes through a float16 buffer
+// in the destination color space.
+static bool needsFloat16IntermediateConversion(const ConstPixelBufferConversionView& source, const PixelBufferConversionView& destination)
+{
+    if (source.format.pixelFormat != PixelFormat::RGBA16F || destination.format.pixelFormat == PixelFormat::RGBA16F)
+        return false;
+    return source.format.colorSpace != destination.format.colorSpace
+        && (source.format.colorSpace == ColorSpace::Rec2100PQ() || destination.format.colorSpace == ColorSpace::Rec2100PQ());
+}
+
+static bool convertImagePixelsAcceleratedThroughFloat16(const ConstPixelBufferConversionView& source, const PixelBufferConversionView& destination, const IntSize& destinationSize)
+{
+    CheckedSize intermediateBytesPerRow = CheckedSize { static_cast<size_t>(destinationSize.width()) } * PixelBuffer::bytesPerPixel(PixelFormat::RGBA16F);
+    CheckedSize intermediateByteCount = intermediateBytesPerRow * static_cast<size_t>(destinationSize.height());
+    if (intermediateByteCount.hasOverflowed() || intermediateBytesPerRow.value() > std::numeric_limits<unsigned>::max())
+        return false;
+
+    Vector<uint8_t> intermediate(intermediateByteCount.value());
+    PixelBufferFormat intermediateFormat { destination.format.alphaFormat, PixelFormat::RGBA16F, destination.format.colorSpace };
+    PixelBufferConversionView intermediateDestination { intermediateFormat, static_cast<unsigned>(intermediateBytesPerRow.value()), intermediate.mutableSpan() };
+    if (!convertImagePixelsAcceleratedAnyToAny(source, intermediateDestination, destinationSize))
+        return false;
+
+    ConstPixelBufferConversionView intermediateSource { intermediateFormat, intermediateDestination.bytesPerRow, intermediate.span() };
+    return convertImagePixelsAcceleratedAnyToAny(intermediateSource, destination, destinationSize);
+}
+
+#endif
+
 static bool platformConvertImagePixels(const ConstPixelBufferConversionView& source, const PixelBufferConversionView& destination, const IntSize& destinationSize)
 {
     if (source.format.colorSpace == destination.format.colorSpace
         && PixelBuffer::bytesPerPixelComponent(source.format.pixelFormat) == PixelBuffer::bytesPerPixelComponent(destination.format.pixelFormat))
         return convertImagePixelsAcceleratedMatchingSize(source, destination, destinationSize);
+
+#if ENABLE(PIXEL_FORMAT_RGBA16F) && ENABLE(PREDEFINED_COLOR_SPACE_REC2100)
+    if (needsFloat16IntermediateConversion(source, destination))
+        return convertImagePixelsAcceleratedThroughFloat16(source, destination, destinationSize);
+#endif
 
     return convertImagePixelsAcceleratedAnyToAny(source, destination, destinationSize);
 }

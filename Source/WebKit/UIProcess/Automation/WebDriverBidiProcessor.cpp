@@ -42,6 +42,7 @@
 #include "BidiScriptAgent.h"
 #include "BidiSessionAgent.h"
 #include "BidiStorageAgent.h"
+#include "BidiWebExtensionAgent.h"
 #include "Logging.h"
 #include "WebAutomationSession.h"
 #include <JavaScriptCore/InspectorBackendDispatcher.h>
@@ -72,9 +73,11 @@ WebDriverBidiProcessor::WebDriverBidiProcessor(WebAutomationSession& session)
     , m_scriptAgent(makeUniqueRef<BidiScriptAgent>(session, m_backendDispatcher))
     , m_sessionAgent(makeUniqueRef<BidiSessionAgent>(session, m_backendDispatcher))
     , m_storageAgent(makeUniqueRef<BidiStorageAgent>(session, m_backendDispatcher))
+    , m_webExtensionAgent(makeUniqueRef<BidiWebExtensionAgent>(session, m_backendDispatcher))
     , m_browsingContextDomainNotifier(makeUniqueRef<BidiBrowsingContextFrontendDispatcher>(m_frontendRouter))
     , m_inputDomainNotifier(makeUniqueRef<BidiInputFrontendDispatcher>(m_frontendRouter))
     , m_logDomainNotifier(makeUniqueRef<BidiLogFrontendDispatcher>(m_frontendRouter))
+    , m_networkDomainNotifier(makeUniqueRef<BidiNetworkFrontendDispatcher>(m_frontendRouter))
     , m_scriptDomainNotifier(makeUniqueRef<BidiScriptFrontendDispatcher>(m_frontendRouter))
 {
     m_frontendRouter->connectFrontend(*this);
@@ -89,6 +92,7 @@ void WebDriverBidiProcessor::sessionWillEnd()
 {
     // https://w3c.github.io/webdriver-bidi/#cleanup-the-session
     m_networkAgent->sessionWillEnd();
+    m_webExtensionAgent->sessionWillEnd();
 }
 
 void WebDriverBidiProcessor::processBidiMessage(const String& message)
@@ -119,14 +123,15 @@ std::optional<double> WebDriverBidiProcessor::integerValue(const JSON::Value& va
 
 std::optional<WebDriverBidiProcessor::RemoteReference> WebDriverBidiProcessor::parseRemoteReference(const JSON::Object& object)
 {
-    RemoteReference remoteReference;
-    if (auto sharedId = object.getValue("sharedId"_s); sharedId && !sharedId->asString(remoteReference.sharedId))
+    RefPtr<StringImpl> sharedId;
+    if (auto sharedIdValue = object.getValue("sharedId"_s); sharedIdValue && !sharedIdValue->asString(sharedId))
         return std::nullopt;
-    if (auto handle = object.getValue("handle"_s); handle && !handle->asString(remoteReference.handle))
+    RefPtr<StringImpl> handle;
+    if (auto handleValue = object.getValue("handle"_s); handleValue && !handleValue->asString(handle))
         return std::nullopt;
-    if (remoteReference.sharedId.isNull() && remoteReference.handle.isNull())
+    if (!sharedId && !handle)
         return std::nullopt;
-    return remoteReference;
+    return RemoteReference { WTF::move(sharedId), WTF::move(handle) };
 }
 
 Inspector::CommandResult<void> WebDriverBidiProcessor::validateSerializationOptions(const JSON::Object& serializationOptions)
@@ -138,7 +143,7 @@ Inspector::CommandResult<void> WebDriverBidiProcessor::validateSerializationOpti
 
     RefPtr<JSON::Value> includeShadowTreeValue;
     if (serializationOptions.getValue("includeShadowTree"_s, includeShadowTreeValue)) {
-        String includeShadowTree;
+        RefPtr<StringImpl> includeShadowTree;
         if (!includeShadowTreeValue->asString(includeShadowTree) || (includeShadowTree != "none"_s && includeShadowTree != "open"_s && includeShadowTree != "all"_s))
             return makeUnexpected("serializationOptions.includeShadowTree must be none, open, or all"_s);
     }
@@ -206,10 +211,11 @@ static String toBidiErrorCode(int errorCode, const String& inspectorInternalMsg)
         return "unexpected alert open"_s;
     case Inspector::Protocol::Automation::ErrorMessage::TargetOutOfBounds:
         return "move target out of bounds"_s;
+    case Inspector::Protocol::Automation::ErrorMessage::InvalidWebExtension:
     case Inspector::Protocol::Automation::ErrorMessage::UnableToLoadExtension:
-        return "unable to load extension"_s;
+        return "invalid web extension"_s;
     case Inspector::Protocol::Automation::ErrorMessage::UnableToUnloadExtension:
-        return "unable to unload extension"_s;
+        return "unknown error"_s;
     case Inspector::Protocol::Automation::ErrorMessage::NoSuchExtension:
         return "no such web extension"_s;
     case Inspector::Protocol::Automation::ErrorMessage::NoSuchUserContext:
@@ -264,7 +270,7 @@ void WebDriverBidiProcessor::sendBidiMessage(const String& message)
 
     auto msgValue = JSON::Object::parseJSON(message);
     if (!msgValue) {
-        RELEASE_LOG_ERROR(Automation, "[s:%s] sendBidiMessage failed to parse message as JSON: %s", makeUTF8CString(session->sessionIdentifier()), makeUTF8CString(message));
+        RELEASE_LOG_ERROR(Automation, "[s:%s] sendBidiMessage failed to parse message as JSON: %s", session->sessionIdentifier(), message);
 
         // The JSON parser limits nesting depth, and the serializer that produced the message doesn't.
         // Answer the command so that the client isn't left waiting.
@@ -280,28 +286,28 @@ void WebDriverBidiProcessor::sendBidiMessage(const String& message)
     }
     auto msgObj = msgValue->asObject();
     if (!msgObj) {
-        RELEASE_LOG_ERROR(Automation, "[s:%s] sendBidiMessage failed to parse message as JSON object: %s", makeUTF8CString(session->sessionIdentifier()), makeUTF8CString(message));
+        RELEASE_LOG_ERROR(Automation, "[s:%s] sendBidiMessage failed to parse message as JSON object: %s", session->sessionIdentifier(), message);
         return;
     }
 
     if (auto internalErrorObj = msgObj->getObject("error"_s)) {
         if (auto codeField = internalErrorObj->getInteger("code"_s)) {
-            RELEASE_LOG(Automation, "[s:%s] sendBidiMessage converting internal error into BiDi error: %s", makeUTF8CString(session->sessionIdentifier()), makeUTF8CString(message));
+            RELEASE_LOG(Automation, "[s:%s] sendBidiMessage converting internal error into BiDi error: %s", session->sessionIdentifier(), message);
 
             auto bidiErrorObj = JSON::Object::create();
             bidiErrorObj->setString("type"_s, "error"_s);
-            auto internalMsg = internalErrorObj->getString("message"_s);
+            String internalMsg = internalErrorObj->getString("message"_s);
             auto divot = internalMsg.find(';');
             if (divot != notFound) {
                 auto errorName = internalMsg.substring(0, divot);
                 auto errorDetail = internalMsg.substring(divot + 1);
                 if (errorDetail.isEmpty())
                     errorDetail = "An error occurred."_s;
-                bidiErrorObj->setString("message"_s, errorDetail);
-                bidiErrorObj->setString("error"_s, toBidiErrorCode(*codeField, errorName));
+                bidiErrorObj->setString("message"_s, errorDetail.impl());
+                bidiErrorObj->setString("error"_s, toBidiErrorCode(*codeField, errorName).impl());
             } else {
-                bidiErrorObj->setString("message"_s, internalMsg);
-                bidiErrorObj->setString("error"_s, toBidiErrorCode(*codeField, internalMsg));
+                bidiErrorObj->setString("message"_s, internalMsg.impl());
+                bidiErrorObj->setString("error"_s, toBidiErrorCode(*codeField, internalMsg).impl());
             }
             if (auto commandId = msgObj->getInteger("id"_s))
                 bidiErrorObj->setInteger("id"_s, *commandId);
@@ -310,7 +316,7 @@ void WebDriverBidiProcessor::sendBidiMessage(const String& message)
             return;
         }
         // FIXME should we forward some unknown error?
-        RELEASE_LOG_ERROR(Automation, "[s:%s] sendBidiMessage failed to parse error code: %s", makeUTF8CString(session->sessionIdentifier()), makeUTF8CString(message));
+        RELEASE_LOG_ERROR(Automation, "[s:%s] sendBidiMessage failed to parse error code: %s", session->sessionIdentifier(), message);
     } else if (msgObj->getInteger("id"_s))
         msgObj->setString("type"_s, "success"_s);
     else

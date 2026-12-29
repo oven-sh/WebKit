@@ -40,7 +40,7 @@ static constexpr auto ALG256 = "A256KW"_s;
 
 NODELETE static inline bool usagesAreInvalidForCryptoAlgorithmAESKW(CryptoKeyUsageBitmap usages)
 {
-    return usages & (CryptoKeyUsageSign | CryptoKeyUsageVerify | CryptoKeyUsageDeriveKey | CryptoKeyUsageDeriveBits | CryptoKeyUsageEncrypt | CryptoKeyUsageDecrypt);
+    return usages & ~(CryptoKeyUsageWrapKey | CryptoKeyUsageUnwrapKey);
 }
 
 Ref<CryptoAlgorithm> CryptoAlgorithmAESKW::create()
@@ -109,12 +109,12 @@ void CryptoAlgorithmAESKW::importKey(CryptoKeyFormat format, KeyData&& data, con
     callback(*result);
 }
 
-void CryptoAlgorithmAESKW::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& key, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
+void CryptoAlgorithmAESKW::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& keyMoveIn, KeyDataCallback&& callback, ExceptionCallback&& exceptionCallback)
 {
     using namespace CryptoAlgorithmAESKWInternal;
-    const auto& aesKey = downcast<CryptoKeyAES>(key.get());
+    const Ref aesKey = downcast<CryptoKeyAES>(WTF::move(keyMoveIn));
 
-    if (aesKey.key().isEmpty()) {
+    if (aesKey->key().isEmpty()) {
         exceptionCallback(ExceptionCode::OperationError);
         return;
     }
@@ -122,11 +122,11 @@ void CryptoAlgorithmAESKW::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& ke
     KeyData result;
     switch (format) {
     case CryptoKeyFormat::Raw:
-        result = Vector<uint8_t>(aesKey.key());
+        result = Vector<uint8_t>(aesKey->key());
         break;
     case CryptoKeyFormat::Jwk: {
-        JsonWebKey jwk = aesKey.exportJwk();
-        switch (aesKey.key().size() * 8) {
+        JsonWebKey jwk = aesKey->exportJwk();
+        switch (aesKey->key().size() * 8) {
         case CryptoKeyAES::s_length128:
             jwk.alg = String(ALG128);
             break;
@@ -150,8 +150,9 @@ void CryptoAlgorithmAESKW::exportKey(CryptoKeyFormat format, Ref<CryptoKey>&& ke
     callback(format, WTF::move(result));
 }
 
-void CryptoAlgorithmAESKW::wrapKey(Ref<CryptoKey>&& key, Vector<uint8_t>&& data, VectorCallback&& callback, ExceptionCallback&& exceptionCallback)
+void CryptoAlgorithmAESKW::wrapKey(Ref<CryptoKey>&& keyMoveIn, Vector<uint8_t>&& data, VectorCallback&& callback, ExceptionCallback&& exceptionCallback)
 {
+    const Ref key = WTF::move(keyMoveIn);
     if (data.size() % 8) {
         exceptionCallback(ExceptionCode::OperationError);
         return;
@@ -165,8 +166,9 @@ void CryptoAlgorithmAESKW::wrapKey(Ref<CryptoKey>&& key, Vector<uint8_t>&& data,
     callback(result.releaseReturnValue());
 }
 
-void CryptoAlgorithmAESKW::unwrapKey(Ref<CryptoKey>&& key, Vector<uint8_t>&& data, VectorCallback&& callback, ExceptionCallback&& exceptionCallback)
+void CryptoAlgorithmAESKW::unwrapKey(Ref<CryptoKey>&& keyMoveIn, Vector<uint8_t>&& data, VectorCallback&& callback, ExceptionCallback&& exceptionCallback)
 {
+    const Ref key = WTF::move(keyMoveIn);
     auto result = platformUnwrapKey(downcast<CryptoKeyAES>(key.get()), WTF::move(data));
     if (result.hasException()) {
         exceptionCallback(result.releaseException().code());

@@ -73,15 +73,6 @@ public:
     bool supportsControlTints() const override { return true; }
 #endif
 
-    struct IconAndSize {
-#if PLATFORM(IOS_FAMILY)
-        RetainPtr<UIImage> icon;
-#else
-        RetainPtr<NSImage> icon;
-#endif
-        FloatSize size;
-    };
-
 #if ENABLE(VIDEO)
     Vector<String, 4> mediaControlsStyleSheets(const HTMLMediaElement&) final;
     String mediaControlsBase64StringForIconNameAndType(const String&, const String&) final;
@@ -94,7 +85,7 @@ public:
 
 #if ENABLE(FORM_CONTROL_REFRESH)
     Color submitButtonTextColor(const RenderText&) const final;
-    float adjustedMaximumLogicalWidthForControl(const Style::ComputedStyle&, const Element&, float) const final;
+    float adjustedMaximumLogicalWidthForControl(const RenderTextControl&, float) const final;
 #endif
 
     void purgeCaches() final;

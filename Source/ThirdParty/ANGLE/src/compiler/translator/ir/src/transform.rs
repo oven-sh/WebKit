@@ -23,26 +23,45 @@ pub mod rewrite_pixel_local_storage;
 pub mod rewrite_struct_samplers;
 pub mod scalarize_vec_and_mat_constructor_args;
 pub mod sort_uniforms;
+pub mod stage_call_out_arguments;
+
+#[cfg(any(angle_enable_msl, angle_enable_wgsl))]
+pub mod move_non_finite_global_initializers_to_main;
+#[cfg(any(angle_enable_hlsl, angle_enable_wgsl))]
+pub mod remove_switch_fall_through;
+#[cfg(any(angle_enable_glsl, angle_enable_hlsl))]
+pub mod rewrite_texel_fetch_offset;
 
 // Transformations that only a single code generator uses.
 #[cfg(angle_enable_essl)]
 pub mod essl {}
 #[cfg(angle_enable_glsl)]
-pub mod glsl {}
+pub mod glsl {
+    pub mod pass1;
+}
 #[cfg(any(angle_enable_essl, angle_enable_glsl))]
 pub mod glsl_common {}
 #[cfg(angle_enable_hlsl)]
-pub mod hlsl {}
+pub mod hlsl {
+    pub mod pass1;
+}
 #[cfg(angle_enable_msl)]
 pub mod msl {}
 #[cfg(angle_enable_spirv)]
 pub mod spirv {
-    pub mod pass1;
+    pub mod rewrite_depth_range;
+    pub mod rewrite_r32f_images;
     mod vertex_instance_id;
+    pub mod vertex_pass1;
 }
 #[cfg(angle_enable_wgsl)]
 pub mod wgsl {
+    pub mod apply_driver_uniforms;
+    pub mod emulate_mutable_function_parameters;
+    pub mod flatten_shader_io;
+    pub mod rewrite_sampler_arrays;
     pub mod rewrite_uniform_layouts;
+    pub mod rewrite_unsupported_operations;
 }
 
 // Helper macro to run a transformation and automatically validate the IR afterwards

@@ -263,8 +263,9 @@ void StyleSheetContents::clearRules()
     m_childRules.clear();
 }
 
-bool StyleSheetContents::wrapperInsertRule(Ref<StyleRuleBase>&& rule, unsigned index)
+bool StyleSheetContents::wrapperInsertRule(Ref<StyleRuleBase>&& ruleMoveIn, unsigned index)
 {
+    Ref rule = WTF::move(ruleMoveIn);
     ASSERT(m_isMutable);
     ASSERT_WITH_SECURITY_IMPLICATION(index <= ruleCount());
     // Parser::parseRule doesn't currently allow @charset so we don't need to deal with it.
@@ -375,7 +376,7 @@ bool StyleSheetContents::wrapperDeleteRule(unsigned index)
 
     if (childVectorIndex < m_namespaceRules.size()) {
         // Deleting @namespace rule when list contains anything other than @import or @namespace rules is not allowed.
-        if (!m_childRules.isEmpty())
+        if (!m_childRules.isEmpty() || !m_layerRulesBeforeImportRules.isEmpty())
             return false;
         m_namespaceRules.removeAt(childVectorIndex);
         return true;
@@ -512,7 +513,7 @@ Document* StyleSheetContents::singleOwnerDocument() const
 
 static bool traverseRulesInVector(const Vector<Ref<StyleRuleBase>>& rules, NOESCAPE const Function<bool(const StyleRuleBase&)>& handler)
 {
-    for (auto& rule : rules) {
+    for (Ref rule : rules) {
         if (handler(rule))
             return true;
         if (RefPtr styleRuleWithNesting = dynamicDowncast<StyleRuleWithNesting>(rule.ptr())) {
@@ -530,7 +531,7 @@ static bool traverseRulesInVector(const Vector<Ref<StyleRuleBase>>& rules, NOESC
 
 bool StyleSheetContents::traverseRules(NOESCAPE const Function<bool(const StyleRuleBase&)>& handler) const
 {
-    for (auto& importRule : m_importRules) {
+    for (Ref importRule : m_importRules) {
         if (handler(importRule))
             return true;
         RefPtr importedStyleSheet = importRule->styleSheet();

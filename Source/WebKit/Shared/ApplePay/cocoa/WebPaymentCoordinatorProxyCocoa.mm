@@ -43,6 +43,7 @@
 #import "WebProcessProxy.h"
 #import <WebCore/ApplePayCouponCodeUpdate.h>
 #import <WebCore/ApplePayPaymentMethodUpdate.h>
+#import <WebCore/ApplePayReferenceRequest.h>
 #import <WebCore/ApplePayShippingContactUpdate.h>
 #import <WebCore/ApplePayShippingMethod.h>
 #import <WebCore/ApplePayShippingMethodUpdate.h>
@@ -88,7 +89,7 @@ void WebPaymentCoordinatorProxy::platformCanMakePaymentsWithActiveCard(const Str
 
     PKCanMakePaymentsWithMerchantIdentifierDomainAndSourceApplication(merchantIdentifier.createNSString().get(), domainName.createNSString().get(), protect(m_client)->paymentCoordinatorSourceApplicationSecondaryIdentifier(*this).createNSString().get(), makeBlockPtr([completionHandler = WTF::move(completionHandler)](BOOL canMakePayments, NSError *error) mutable {
         if (error)
-            LOG_ERROR("PKCanMakePaymentsWithMerchantIdentifierAndDomain error %@", error);
+            LOG_ERROR("PKCanMakePaymentsWithMerchantIdentifierDomainAndSourceApplication error %@", error);
 
         RunLoop::mainSingleton().dispatch([completionHandler = WTF::move(completionHandler), canMakePayments] {
             completionHandler(canMakePayments);
@@ -420,6 +421,24 @@ void WebPaymentCoordinatorProxy::platformSetPaymentRequestUserAgent(PKPaymentReq
 #endif // HAVE(PKPAYMENTREQUEST_USERAGENT)
 }
 
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+// Used for both regular and disbursement payment requests. Returns false when the request uses
+// delegate validation but PassKit can't use a delegate session. The caller then fails the request,
+// so the page gets a cancel event instead of a payment sheet that waits for merchant validation.
+bool WebPaymentCoordinatorProxy::platformSetUsesDelegateSession(PKPaymentRequest *paymentRequest, const WebCore::ApplePaySessionPaymentRequest& request)
+{
+    if (!request.usesDelegateValidation())
+        return true;
+
+    // FIXME: <rdar://193748128> (Remove delegated web checkout staging code from WebKit)
+    if (![paymentRequest respondsToSelector:@selector(setUsesDelegateSession:)])
+        return false;
+
+    [paymentRequest setUsesDelegateSession:YES];
+    return true;
+}
+#endif
+
 void WebPaymentCoordinatorProxy::platformCompletePaymentSession(WebCore::ApplePayPaymentAuthorizationResult&& result)
 {
     protect(m_authorizationPresenter)->completePaymentSession(WTF::move(result));
@@ -429,6 +448,13 @@ void WebPaymentCoordinatorProxy::platformCompleteMerchantValidation(const WebCor
 {
     protect(m_authorizationPresenter)->completeMerchantValidation(paymentMerchantSession);
 }
+
+#if ENABLE(APPLE_PAY_DELEGATED_WEB_CHECKOUT)
+void WebPaymentCoordinatorProxy::platformCompleteDelegateValidation(const std::optional<String>& delegateSession)
+{
+    protect(m_authorizationPresenter)->completeDelegateValidation(delegateSession);
+}
+#endif
 
 void WebPaymentCoordinatorProxy::platformCompleteShippingMethodSelection(std::optional<WebCore::ApplePayShippingMethodUpdate>&& update)
 {
@@ -567,6 +593,30 @@ void WebPaymentCoordinatorProxy::platformEndApplePaySetup()
 }
 
 #endif // ENABLE(APPLE_PAY_SETUP)
+
+#if ENABLE(APPLE_PAY_REFERENCE_SESSION)
+
+void WebPaymentCoordinatorProxy::platformPrepareReferenceSession(const WebCore::ApplePayReferenceRequest& request, bool shouldDiscloseCapability, CompletionHandler<void(std::optional<String>&&)>&& completionHandler)
+{
+#if HAVE(PASSKIT_PAYMENT_REFERENCE_SESSION)
+    RetainPtr session = adoptNS([PAL::allocPKPaymentReferenceSessionInstance() initWithClientIdentifier:request.clientIdentifier.createNSString()]);
+    [session setCapabilityDisclosureEnabled:shouldDiscloseCapability];
+    [session prepareWithCompletion:makeBlockPtr([session, completionHandler = WTF::move(completionHandler)](NSString *capabilityToken, NSError *error) mutable {
+        if (error)
+            LOG_ERROR("PKPaymentReferenceSession error %@", error);
+
+        RunLoop::mainSingleton().dispatch([completionHandler = WTF::move(completionHandler), capabilityToken = retainPtr(capabilityToken)] mutable {
+            if (!capabilityToken)
+                return completionHandler(std::nullopt);
+            completionHandler(capabilityToken.get());
+        });
+    }).get()];
+#else
+    completionHandler(std::nullopt);
+#endif
+}
+
+#endif // ENABLE(APPLE_PAY_REFERENCE_SESSION)
 
 } // namespace WebKit
 
