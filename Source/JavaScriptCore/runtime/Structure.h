@@ -906,11 +906,7 @@ public:
     // while optimized code still has what was before it. Without an object, whatever depends on this structure is taken to end.
     JS_EXPORT_PRIVATE JSC_THREADS_CALL void fireTransitionWatchpoints(VM&, JSObject* = nullptr, Structure* next = nullptr) const;
     // For a transition that has been found: the thread that made it may not have got that far.
-    ALWAYS_INLINE void ensureTransitionWatchpointsHaveFired() const
-    {
-        if (threadsEnabled() && m_transitionWatchpointSet.state() != IsInvalidated) [[unlikely]]
-            fireTransitionWatchpoints(vm());
-    }
+    inline void ensureTransitionWatchpointsHaveFired() const; // Defined in StructureInlines.h
     // Whoever finds a transition without calling that must not apply it before this is true.
     ALWAYS_INLINE bool haveTransitionWatchpointsFired() const { return !threadsEnabled() || m_transitionWatchpointSet.state() == IsInvalidated; }
     // The structure that an adaptive watchpoint goes by: while those of a structure fire, the one that the object is about to get.
