@@ -5113,6 +5113,10 @@ static void ensureReferenceAndAddWatchpoint(VM&, WatchpointSet& additionalWatchp
 template<typename Container>
 RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBlock, const Container& cases)
 {
+    // See AccessWithThreads::tryUseEntries().
+    if (threadsEnabled() && m_propertyCache.accessType != AccessType::InstanceOf) [[unlikely]]
+        return nullptr;
+
     // Accidentally, it already includes megamorphic case. Then we just return it.
     for (auto accessCase : cases) {
         if (isMegamorphic(accessCase->m_type))

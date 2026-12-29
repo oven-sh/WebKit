@@ -195,6 +195,7 @@ public:
 private:
     bool m_isLengthAccess;
     CacheType m_cacheType;
+    UniquedStringImpl* m_uid;
 };
 
 class JITGetByIdWithThisGenerator final : public JITByIdGenerator {
