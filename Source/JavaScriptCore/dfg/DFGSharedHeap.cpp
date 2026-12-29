@@ -991,6 +991,8 @@ private:
             return handleStoreOfElement();
         if (m_writeIsShared && !isBrief(m_graph, m_node))
             endWrite();
+        if (m_node->op() == GetByVal && m_newObjects.contains(m_graph.child(m_node, 0).node()))
+            m_graph.m_sharedHeap.readsOfNewArrays.add(m_node);
 
         switch (m_node->op()) {
         case GetByOffset:
@@ -1083,13 +1085,13 @@ private:
     {
         endWrite();
         Edge array(m_graph.child(m_node, 0).node(), KnownCellUse);
-        if (m_newObjects.contains(array.node()))
-            return;
-        m_insertionSet.insertNode(m_index, SpecNone, BeginWrite, m_node->origin, OpInfo(true), array);
-        m_insertionSet.insertNode(m_index, SpecNone, CheckStructure, m_node->origin, OpInfo(m_graph.addStructureSet(originalStructuresOf(m_graph.globalObjectFor(m_node->origin.semantic), m_node->arrayMode()))), array);
-        loadButterflyAgain(m_graph.child(m_node, m_node->numChildren() - 1), array);
-        m_insertionSet.insertNode(m_index + 1, SpecNone, EndWrite, m_node->origin);
-        // A hole that it has seen can be newer than an element of a prototype.
+        if (!m_newObjects.contains(array.node())) {
+            m_insertionSet.insertNode(m_index, SpecNone, BeginWrite, m_node->origin, OpInfo(true), array);
+            m_insertionSet.insertNode(m_index, SpecNone, CheckStructure, m_node->origin, OpInfo(m_graph.addStructureSet(originalStructuresOf(m_graph.globalObjectFor(m_node->origin.semantic), m_node->arrayMode()))), array);
+            loadButterflyAgain(m_graph.child(m_node, m_node->numChildren() - 1), array);
+            m_insertionSet.insertNode(m_index + 1, SpecNone, EndWrite, m_node->origin);
+        }
+        // A hole is a read of the prototypes, which has been folded.
         m_insertionSet.insertNode(m_index + 1, SpecNone, InvalidationPoint, m_node->origin);
         m_indexBehindLastWrite = m_index + 1;
     }

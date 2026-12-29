@@ -110,6 +110,13 @@ for (const [body, value] of [["return a.includes(v);", 2], ["return a.includes(v
     });
 }
 
+atEachNodeOf("a search of a new array behind a change of the prototype", () => {
+    const realm = createGlobalObject();
+    const box = { value: 1 };
+    const func = compileIn(realm, "box, n", "const a = new Array(3); a[0] = n; return a.includes(box.value);", func => func(box, 1));
+    return [func.bind(null, box, 1), () => box.value = realm.Array.prototype[1] = 7, true];
+});
+
 class List extends Array { }
 atEachNode("a loop over an instance of a subclass", {
     make: () => [List.of("a", "a", "a"), { end: 3 }, "b"],

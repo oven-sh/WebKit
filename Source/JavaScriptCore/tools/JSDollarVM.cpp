@@ -2315,6 +2315,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
 #if OS(LINUX) && CPU(X86_64)
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenInstructions);
+static JSC_DECLARE_HOST_FUNCTION(functionAppendSlowly);
 #endif
 static JSC_DECLARE_HOST_FUNCTION(functionDumpBasicBlockExecutionRanges);
 static JSC_DECLARE_HOST_FUNCTION(functionHasBasicBlockExecuted);
@@ -4599,6 +4600,36 @@ JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenInstructions, (JSGlobalObject*, Call
     s_stepping.countsAllCode = callFrame->argument(1).isTrue();
     WTF::compilerFence();
     __builtin_ia32_writeeflags_u64(__builtin_ia32_readeflags_u64() | trapFlag);
+    return JSValue::encode(jsUndefined());
+}
+
+// A push() to a dense array that has room, which answers a request of meetBetweenInstructions() between the element and the length.
+// It then waits for words[2] to be set, and sets it itself after a while, since the other thread may be waiting for the lock.
+// Usage: $vm.appendSlowly(array, int32, words)
+JSC_DEFINE_HOST_FUNCTION(functionAppendSlowly, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    auto* array = dynamicDowncast<JSArray>(callFrame->argument(0));
+    JSValue value = callFrame->argument(1);
+    auto* view = dynamicDowncast<JSInt32Array>(callFrame->argument(2));
+    if (!array || !value.isInt32() || !view || view->length() < 3)
+        return throwVMTypeError(globalObject, scope, "Expected an array, an int32 and three words"_s);
+    auto words = view->typedSpan();
+    CellLocker locker { array };
+    Butterfly* butterfly = array->butterfly();
+    IndexingType mode = array->indexingMode();
+    if ((mode != ArrayWithInt32 && mode != ArrayWithDouble && mode != ArrayWithContiguous) || butterfly->publicLength() == butterfly->vectorLength()) {
+        locker.unlockEarly();
+        return throwVMTypeError(globalObject, scope, "Expected a dense array with room"_s);
+    }
+    unsigned length = butterfly->publicLength();
+    unsafeMakeSpan(butterfly->indexingPayload<int64_t>(), butterfly->vectorLength())[length] = hasDouble(array->indexingType()) ? std::bit_cast<int64_t>(value.asNumber()) : JSValue::encode(value);
+    WTF::atomicStore(&words[1], 0);
+    for (auto deadline = MonotonicTime::now() + 1_ms; !WTF::atomicLoad(&words[2]) && MonotonicTime::now() < deadline;)
+        Thread::yield();
+    WTF::atomicStore(&words[2], 1);
+    butterfly->setPublicLength(length + 1);
     return JSValue::encode(jsUndefined());
 }
 #endif
@@ -6947,6 +6978,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
 #if OS(LINUX) && CPU(X86_64)
     addFunction(vm, allowIfNotFuzz, "meetBetweenInstructions"_s, functionMeetBetweenInstructions, 2);
+    addFunction(vm, allowIfNotFuzz, "appendSlowly"_s, functionAppendSlowly, 3);
 #endif
 
     addFunction(vm, allowIfNotFuzz, "dumpBasicBlockExecutionRanges"_s, functionDumpBasicBlockExecutionRanges , 0);

@@ -48,6 +48,7 @@ struct State {
 
     // Fixup leaves them in bounds, whatever exits other threads have taken since they were parsed.
     HashSet<Node*> readsThatMayBeRepeated;
+    HashSet<Node*> readsOfNewArrays;
     HashMap<Node*, Hold> holdsOfStores;
 };
 
