@@ -1384,6 +1384,32 @@ threadsJITOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metad
     iteratorNextImpl(size, get, dispatch, metadata, threads_jit_op_iterator_next, performGetByIDWithThreadsAndProfile)
 end)
 
+threadsOp(op_get_property_enumerator, OpGetPropertyEnumerator, macro (size, get, dispatch, metadata, return)
+    get(m_base, t1)
+    loadConstantOrVariableCell(size, t1, t0, .slow)
+
+    # Both at one moment: while another thread changes a property's attributes, the old structure is there and the object is locked.
+    loadq JSCell::m_structureID[t0], t1
+    move t1, t2
+    urshiftq 32, t2
+    andi IndexingTypeMask | CellIsLocked, t2
+    bia t2, ArrayWithUndecided, .slow
+
+    zxi2q t1, t1
+    structureIDToStructureWithScratch(t1, t2)
+    loadp Structure::m_previousOrRareData[t1], t1
+    btpz t1, .slow
+    bbeq JSCell::m_type[t1], StructureType, .slow
+    loadp StructureRareData::m_cachedPropertyNameEnumeratorAndFlag[t1], t1
+    btpz t1, .slow
+    btpnz t1, (constexpr StructureRareData::cachedPropertyNameEnumeratorIsValidatedViaTraversingFlag), .slow
+    return(t1)
+
+.slow:
+    callSlowPath(_slow_path_get_property_enumerator)
+    dispatch()
+end)
+
 macro profileEnumeratorMode(size, opcodeStruct, get, metadata)
     metadata(t5, t0)
     loadVariable(get, m_mode, t0)
@@ -1522,6 +1548,7 @@ entry(llint_threads, macro ()
     useHandler(threads, op_get_from_scope)
     useHandler(threads, op_get_length)
     useHandler(threads, op_get_private_name)
+    useHandler(threads, op_get_property_enumerator)
     useHandler(threads, op_instanceof)
     useHandler(threads, op_iterator_next)
     useHandler(threads, op_negate)

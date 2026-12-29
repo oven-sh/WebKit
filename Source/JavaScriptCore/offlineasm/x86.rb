@@ -563,6 +563,7 @@ class Instruction
     end
     
     def handleX86Shift(opcode, kind)
+        raise "Expected 2 operands, but got #{operands.size} at #{codeOriginString}" unless operands.size == 2
         if operands[0].is_a? Immediate or operands[0].x86GPR == "ecx"
             $asm.puts "#{opcode} #{orderOperands(operands[0].x86Operand(:byte), operands[1].x86Operand(kind))}"
         else
