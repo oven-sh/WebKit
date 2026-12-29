@@ -302,11 +302,18 @@ AtomStringImpl* JSString::atomizeWithThreads(VM& vm, bool onlyIfExisting) const
 {
     if (SUPPRESS_UNCOUNTED_LOCAL AtomStringImpl* atom = vm.retainedStrings().atomOfOtherWidth(this))
         return atom;
-    RefPtr atom = onlyIfExisting ? AtomStringImpl::lookUp(tryGetValueImpl()) : AtomStringImpl::add(tryGetValueImpl());
+    SUPPRESS_UNCOUNTED_LOCAL StringImpl* impl = tryGetValueImpl();
+    // The lookup hashes it, unless it is empty.
+    bool isFirstUse = !impl->hasHash() && impl->length();
+    RefPtr atom = onlyIfExisting ? AtomStringImpl::lookUp(impl) : AtomStringImpl::add(impl);
     if (!atom)
         return nullptr;
+    if (impl->is8Bit() != atom->is8Bit() && isFirstUse) {
+        ASSERT(impl->hasHash());
+        return vm.retainedStrings().addAtomOfOtherWidthAtFirstUse(this, atom.releaseNonNull());
+    }
     adoptAtomWithThreads(vm, *atom);
-    if (SUPPRESS_UNCOUNTED_LOCAL StringImpl* impl = tryGetValueImpl(); impl == atom.get()) [[likely]]
+    if (impl = tryGetValueImpl(); impl == atom.get()) [[likely]]
         return static_cast<AtomStringImpl*>(impl);
     return vm.retainedStrings().atomOfOtherWidth(this);
 }

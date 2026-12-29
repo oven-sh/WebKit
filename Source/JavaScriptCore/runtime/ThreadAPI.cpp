@@ -30,6 +30,7 @@
 #include "ObjectConstructor.h"
 #include "ProxyObject.h"
 #include "RegExpGlobalDataInlines.h"
+#include "RetainedStrings.h"
 #include "ThreadCarrierInlines.h"
 #include "ThreadRestriction.h"
 #include "ThreadSynchronization.h"
@@ -1073,13 +1074,20 @@ static NEVER_INLINE AtomicSlots::Entry* rememberAtomicSlot(VM& vm, Structure* st
     return &(slots->find(structure->id(), name) = { name, structure->id(), static_cast<uint16_t>(offset), stores });
 }
 
+static ALWAYS_INLINE UniquedStringImpl* knownNameOf(JSValue key)
+{
+    if (key.isString())
+        return RetainedStrings::knownAtom(asString(key));
+    return key.isSymbol() ? &asSymbol(key)->uid() : nullptr;
+}
+
 // It does nothing if it returns the empty value. Optimized code has the same for a slot in the cell.
 static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAtomic operation)
 {
     JSObject* object = asObject(arguments.at(0));
     JSValue key = arguments.at(1);
-    const StringImpl* name = key.isString() ? asString(key)->tryGetValueImpl() : key.isSymbol() ? &asSymbol(key)->uid() : nullptr;
-    if (object->type() != FinalObjectType || !name || (key.isString() && !name->isAtom()) || operation == PropertyAtomic::Notify || operation == PropertyAtomic::WaitAsync)
+    UniquedStringImpl* name = knownNameOf(key);
+    if (object->type() != FinalObjectType || !name || operation == PropertyAtomic::Notify || operation == PropertyAtomic::WaitAsync)
         return { };
 
     const bool stores = operation != PropertyAtomic::Load;
@@ -1087,7 +1095,7 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
     AtomicSlots* slots = vm.groupMember()->atomicSlots.get();
     AtomicSlots::Entry* entry = slots ? &slots->find(structureID, name) : nullptr;
     if (!entry || !entry->name || (stores && !entry->hasAskedToStore)) [[unlikely]] {
-        entry = rememberAtomicSlot(vm, structureID.decode(), static_cast<UniquedStringImpl*>(const_cast<StringImpl*>(name)), stores);
+        entry = rememberAtomicSlot(vm, structureID.decode(), name, stores);
         if (!entry)
             return { };
     }
@@ -1186,11 +1194,11 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
 {
     AOT::Object* object = AOT::compiledObjectOrNull(callFrame->uncheckedArgument(0));
     JSValue key = callFrame->argument(1);
-    const StringImpl* name = key.isString() ? asString(key)->tryGetValueImpl() : key.isSymbol() ? &asSymbol(key)->uid() : nullptr;
-    if (!object || !name || (key.isString() && !name->isAtom()))
+    UniquedStringImpl* name = knownNameOf(key);
+    if (!object || !name)
         return { };
     AOT::State& state = object->state();
-    const AOT::FieldData* field = object->fieldNamed(state, static_cast<UniquedStringImpl*>(const_cast<StringImpl*>(name)));
+    const AOT::FieldData* field = object->fieldNamed(state, name);
     if (!field || field->isAccessor() || field->isOutOfLine() || field->holdsRawValueFromBirth || !object->mayBeShared() || object->movesUnderLock(*field))
         return { };
     if (operation != PropertyAtomic::Load && (!object->layout().hasSharedStoresInCode || object->attributesOf(*field) & PropertyAttribute::ReadOnly))
