@@ -1715,7 +1715,6 @@ void CodeBlock::visitChildren(Visitor& visitor)
         if (m_rareData) {
             visitor.append(m_rareData->m_copiesOfThreads);
             visitor.append(m_rareData->m_originalOfCopy);
-            visitor.append(m_rareData->m_compiledVersion);
         }
 
         stronglyVisitStrongReferences(locker, visitor);
@@ -1723,6 +1722,11 @@ void CodeBlock::visitChildren(Visitor& visitor)
     }
 
     // Update profiles during concurrent marking so less is left for the end phase, which runs with the world stopped.
+    if (m_rareData && m_rareData->m_compiledVersion) [[unlikely]] {
+        if (!tryProveCompiledVersionLive(visitor) && std::is_same_v<Visitor, SlotVisitor>)
+            m_vm->groupMember()->codeToJettison.addUnproven(this);
+    }
+
     if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
         if (visitor.isFirstVisit() && JITCode::isBaselineCode(jitType()))
             updatePredictionsConcurrently(Options::useLazyValueProfilePredictions() ? ValueProfileSamples::Keep : ValueProfileSamples::Record);
@@ -1756,6 +1760,21 @@ bool CodeBlock::shouldVisitStrongly(const ConcurrentJSLocker& locker, Visitor& v
 
 template bool CodeBlock::shouldVisitStrongly(const ConcurrentJSLocker&, AbstractSlotVisitor&);
 template bool CodeBlock::shouldVisitStrongly(const ConcurrentJSLocker&, SlotVisitor&);
+
+template<typename Visitor>
+NEVER_INLINE bool CodeBlock::tryProveCompiledVersionLive(Visitor& visitor)
+{
+    CodeBlock* compiled = m_rareData->m_compiledVersion.get();
+    if (!compiled || compiled == this || visitor.isMarked(compiled))
+        return true;
+    ConcurrentJSLocker locker(compiled->m_lock);
+    compiled->propagateTransitions(locker, visitor);
+    compiled->determineLiveness(locker, visitor);
+    return visitor.isMarked(compiled);
+}
+
+template bool CodeBlock::tryProveCompiledVersionLive(AbstractSlotVisitor&);
+template bool CodeBlock::tryProveCompiledVersionLive(SlotVisitor&);
 
 bool CodeBlock::shouldJettisonDueToWeakReference(VM& vm)
 {

@@ -418,6 +418,8 @@ public:
     CodeBlock* ensureVersionFor(VM&, JSScope*);
     // Makes this what its VM runs. The executable stays as it is.
     void installForThread();
+    // Optimized code lives only while all that it refers to weakly does, as behind the edge of an executable.
+    template<typename Visitor> bool tryProveCompiledVersionLive(Visitor&);
     CodeBlock* originalOfCopy() const { return m_rareData ? m_rareData->m_originalOfCopy.get() : nullptr; }
 
     VirtualRegister thisRegister() const { return m_unlinkedCode->thisRegister(); }

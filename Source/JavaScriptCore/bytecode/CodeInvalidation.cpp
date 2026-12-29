@@ -95,6 +95,41 @@ void CodeToJettison::forget(CodeBlock* codeBlock)
     });
 }
 
+void CodeToJettison::addUnproven(CodeBlock* baseline)
+{
+    Locker locker { m_lock };
+    m_unproven.append(baseline);
+}
+
+template<typename Visitor>
+void CodeToJettison::visitUnproven(Visitor& visitor)
+{
+    Locker locker { m_lock };
+    for (CodeBlock* baseline : m_unproven) {
+        if (visitor.isMarked(baseline))
+            baseline->tryProveCompiledVersionLive(visitor);
+    }
+}
+
+template void CodeToJettison::visitUnproven(AbstractSlotVisitor&);
+template void CodeToJettison::visitUnproven(SlotVisitor&);
+
+void CodeToJettison::jettisonUnproven(Heap& heap)
+{
+    Vector<CodeBlock*> unproven;
+    {
+        Locker locker { m_lock };
+        unproven = std::exchange(m_unproven, { });
+    }
+    for (CodeBlock* baseline : unproven) {
+        if (CodeBlock* optimized = baseline->replacement(); !heap.isMarked(optimized)) {
+            bool counts = baseline->reoptimizationRetryCounter() < Options::weakReferenceJettisonReoptimizationLimit();
+            optimized->jettison(Profiler::JettisonDueToWeakReference, counts ? CountReoptimization : DontCountReoptimization);
+            RELEASE_ASSERT(baseline->replacement() == baseline);
+        }
+    }
+}
+
 void CodeToJettison::removeDead(Heap& heap)
 {
     Locker locker { m_lock };

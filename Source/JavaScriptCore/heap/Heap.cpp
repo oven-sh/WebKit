@@ -975,6 +975,9 @@ void Heap::destroyRetainedStringsInParallel()
 // need to be identified or read.
 void Heap::reconcileWeakReferencesAtGCEnd()
 {
+    if (auto* member = vm().groupMember()) [[unlikely]]
+        member->codeToJettison.jettisonUnproven(*this);
+
     CollectionScope collectionScope = this->collectionScope().value_or(CollectionScope::Full);
 
 #if ENABLE(AOT)
@@ -4101,6 +4104,8 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
                     add(m_evalExecutableSpace->outputConstraintsSet);
                 if (m_moduleProgramExecutableSpace)
                     add(m_moduleProgramExecutableSpace->outputConstraintsSet);
+                if (auto* member = vm().groupMember()) [[unlikely]]
+                    member->codeToJettison.visitUnproven(visitor);
             }
             if (m_weakMapSpace) {
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::WeakMapSpace);
