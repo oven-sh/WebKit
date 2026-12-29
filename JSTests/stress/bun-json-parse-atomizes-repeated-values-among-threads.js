@@ -35,9 +35,11 @@ function parse(name, values) {
 const manyValues = JSON.stringify(Array.from({ length: 1000 }, (_, i) => "<" + (1000 + i) + ">"));
 const atomizesAtOnce = () => $vm.isAtomString(JSON.parse(quoted(newValue(16))));
 
+const deadline = Date.now() + 240000;
+
 // Waits for a moment at which both threads run. The decision stands for a batch, so it cannot change twice in a few values.
 function parseAmongThreads(name, makeValues) {
-    for (let deadline = Date.now() + 120000; Date.now() < deadline;) {
+    while (Date.now() < deadline) {
         JSON.parse(manyValues);
         if (atomizesAtOnce())
             continue;
