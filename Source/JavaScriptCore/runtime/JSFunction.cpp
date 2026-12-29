@@ -290,9 +290,9 @@ String JSFunction::name(VM& vm)
         return executable->name();
     }
     const Identifier identifier = jsExecutable()->name();
-    if (identifier.isSymbol()) [[unlikely]]
-        return identifier == Identifiers::starDefaultPrivateName() ? emptyString() : withoutSymbol(identifier.impl());
-    return identifier.string();
+    if (identifier == Identifiers::starDefaultPrivateName())
+        return emptyString();
+    return withoutSymbol(identifier.impl());
 }
 
 String JSFunction::nameWithoutGC(VM& vm)
@@ -309,9 +309,9 @@ String JSFunction::nameWithoutGC(VM& vm)
         return executable->name();
     }
     String name = jsExecutable()->nameWithoutGC();
-    if (name.impl() && name.impl()->isSymbol()) [[unlikely]]
-        return name.impl() == Identifiers::starDefaultPrivateName().impl() ? emptyString() : withoutSymbol(WTF::move(name));
-    return name;
+    if (name.impl() == Identifiers::starDefaultPrivateName().impl())
+        return emptyString();
+    return withoutSymbol(WTF::move(name));
 }
 
 String JSFunction::displayName(VM& vm)
@@ -696,10 +696,10 @@ JSFunction::PropertyStatus JSFunction::reifyName(VM& vm, JSGlobalObject* globalO
     // https://tc39.github.io/ecma262/#sec-exports-runtime-semantics-evaluation
     // When the ident is "*default*", we need to set "default" for the ecma name.
     // This "*default*" name is never shown to users.
-    if (ecmaName.isSymbol()) [[unlikely]]
-        name = withoutSymbol((ecmaName == Identifiers::starDefaultPrivateName() ? Identifiers::defaultAtom() : ecmaName).impl());
+    if (ecmaName == Identifiers::starDefaultPrivateName())
+        name = Identifiers::defaultAtom().string();
     else
-        name = ecmaName.string();
+        name = withoutSymbol(ecmaName.impl());
     return reifyName(vm, globalObject, name);
 }
 
