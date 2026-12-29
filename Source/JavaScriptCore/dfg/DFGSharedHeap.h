@@ -50,9 +50,15 @@ struct State {
     HashSet<Node*> readsThatMayBeRepeated;
     HashSet<Node*> readsOfNewArrays;
     HashMap<Node*, Hold> holdsOfStores;
+    // The loads that CSE has replaced by a node, with what their profiles said.
+    HashMap<Node*, Vector<std::pair<CodeOrigin, SpeculatedType>>> replacedLoads;
     // For validation: the object and structures of each retest that a point stands for.
     HashMap<Node*, std::pair<Node*, const RegisteredStructureSet*>> watchedRetests;
 };
+
+// A check goes by the profile of the load that it was made for, so its exit has to tell that profile even if the load is gone.
+void didReplaceLoad(Graph&, Node* load, Node* replacement);
+CodeOrigin originOfReplacedLoad(Graph&, Node* check, Node* operand);
 
 // Only the common ones are listed.
 constexpr bool concludesNothingFromHeader(NodeType op)

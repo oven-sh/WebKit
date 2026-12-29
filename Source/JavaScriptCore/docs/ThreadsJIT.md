@@ -69,6 +69,7 @@ The interpreter keeps the profiles that it keeps without threads, by the handler
 - **The profiles of arithmetic** are in the `UnlinkedCodeBlock`, which threads share. Every tier tests the bits before it stores them, so the cache line stays shared. Of two stores that meet, one can be lost.
   That costs an exit at most.
 - **The sites that `PropertyCacheOfThread` refills** change without the lock of the `CodeBlock`. So a compiler takes only the structures from them, and checks that they belong together. The caches of scopes still need that lock.
+- **A load that CSE has replaced** still learns from the exit of a check that went by its profile (`SharedHeap::didReplaceLoad()`).
 - **An exit** into the interpreter returns into the ordinary handlers. Those of `instanceof` and of the iterators go on to read a property, so they test the option there. That one step of an iterator is not profiled.
 
 ## Before the first Thread

@@ -121,6 +121,37 @@ void insertReload(Graph& graph, InsertionSet& insertionSet, unsigned index, Node
     insertionSet.insertNode(index, SpecNone, CheckReload, origin, reload->defaultEdge(), olderValue->defaultEdge());
 }
 
+void didReplaceLoad(Graph& graph, Node* load, Node* replacement)
+{
+    auto& replacedLoads = graph.m_sharedHeap.replacedLoads;
+    auto loads = replacedLoads.take(load);
+    if (load->hasHeapPrediction() && load->prediction() && !isSubtypeSpeculation(replacement->prediction(), load->prediction()))
+        loads.append({ load->origin.semantic, load->prediction() });
+    if (!loads.isEmpty())
+        replacedLoads.add(replacement, decltype(loads)()).iterator->value.appendVector(loads);
+}
+
+CodeOrigin originOfReplacedLoad(Graph& graph, Node* check, Node* operand)
+{
+    auto& replacedLoads = graph.m_sharedHeap.replacedLoads;
+    auto found = check ? replacedLoads.find(operand) : replacedLoads.end();
+    if (found == replacedLoads.end())
+        return { };
+
+    SpeculatedType expected = SpecFullTop;
+    graph.doToChildren(check, [&](Edge edge) {
+        if (edge.node() == operand)
+            expected &= typeFilterFor(edge.useKind());
+    });
+    if (isSubtypeSpeculation(operand->prediction(), expected))
+        return { };
+    for (auto& [origin, prediction] : found->value) {
+        if (isSubtypeSpeculation(prediction, expected) && graph.baselineCodeBlockFor(origin)->tryGetValueProfileForBytecodeIndex(origin.bytecodeIndex()))
+            return origin;
+    }
+    return { };
+}
+
 Node* createRetest(Graph& graph, NodeOrigin origin, Node* object, const RegisteredStructureSet& structures, UseKind useKind)
 {
     return graph.addNode(RetestStructure, origin, OpInfo(graph.addStructureSet(structures)), OpInfo(static_cast<uint32_t>(useKind)), Edge(object));
