@@ -139,6 +139,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #include <sys/auxv.h>
 #endif
 
+#if OS(LINUX) && CPU(X86_64)
+#include <sys/syscall.h>
+#endif
+
 #if ENABLE(WEBASSEMBLY)
 #include "JSWebAssemblyHelpers.h"
 #include "JSWebAssemblyInstance.h"
@@ -4583,6 +4587,8 @@ static constexpr greg_t trapFlag = 0x100;
 static struct {
     std::atomic<int32_t>* words;
     bool countsAllCode;
+    bool goesOn;
+    unsigned stepsSinceMeeting;
     struct sigaction previousAction;
 } s_stepping;
 
@@ -4599,13 +4605,25 @@ static void didStep(int, siginfo_t* info, void* context)
     auto* pc = std::bit_cast<uint8_t*>(registers[REG_RIP]);
     auto* words = s_stepping.words;
     // A system call may block the signal, or hand the flag to a new thread.
-    if (!words || (pc[0] == 0x0f && pc[1] == 0x05)) {
+    auto isHarmless = [](greg_t call) {
+        return call == SYS_futex || call == SYS_membarrier || call == SYS_sched_yield || call == SYS_mmap || call == SYS_mprotect || call == SYS_madvise || call == SYS_clock_gettime;
+    };
+    if (!words || (pc[0] == 0x0f && pc[1] == 0x05 && !(s_stepping.goesOn && isHarmless(registers[REG_RAX])))) {
+        registers[REG_EFL] &= ~trapFlag;
+        return;
+    }
+    // The other thread has not finished the last meeting, and may be stopped for long.
+    if (s_stepping.goesOn && words[1] && ++s_stepping.stepsSinceMeeting < 10000)
+        return;
+    if (s_stepping.goesOn && (words[1] || words[0] <= 0)) {
         registers[REG_EFL] &= ~trapFlag;
         return;
     }
     if (!(s_stepping.countsAllCode || isJITPC(pc)) || --words[0])
         return;
-    registers[REG_EFL] &= ~trapFlag;
+    s_stepping.stepsSinceMeeting = 0;
+    if (!s_stepping.goesOn)
+        registers[REG_EFL] &= ~trapFlag;
     words[1] = 1;
     // The other thread may be stopped until this one is. Once it has begun, it may need a lock that this one has.
     for (MonotonicTime deadline = MonotonicTime::now() + 50_ms; words[1] == 1 && MonotonicTime::now() < deadline;)
@@ -4618,7 +4636,8 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 // Like meetBetweenNodes(), but words[0] counts the instructions of JIT code that run from here on, or those of any code.
 // The other thread stores any other number in words[1] when it begins, and zero when it is done.
 // Stepping ends at the meeting, at a system call, or at a call without words. Only for the main thread.
-// Usage: $vm.meetBetweenInstructions(words, countsAllCode)
+// With goesOn it passes the usual system calls, and also the meeting if the other thread has set words[0] again.
+// Usage: $vm.meetBetweenInstructions(words, countsAllCode, goesOn)
 JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenInstructions, (JSGlobalObject*, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
@@ -4636,6 +4655,7 @@ JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenInstructions, (JSGlobalObject*, Call
     });
     s_stepping.words = static_cast<std::atomic<int32_t>*>(words->vector());
     s_stepping.countsAllCode = callFrame->argument(1).isTrue();
+    s_stepping.goesOn = callFrame->argument(2).isTrue();
     WTF::compilerFence();
     __builtin_ia32_writeeflags_u64(__builtin_ia32_readeflags_u64() | trapFlag);
     return JSValue::encode(jsUndefined());

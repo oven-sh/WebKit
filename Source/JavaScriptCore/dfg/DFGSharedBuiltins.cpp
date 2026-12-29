@@ -933,9 +933,15 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
     // One that fails is a load. Threads that retry it would keep the lock from the one that can succeed.
     if (op == AtomicsCompareExchange) {
         Jump mayMatch = jit.branch64(CCallHelpers::Equal, Address(place), operand);
+        jit.move(result, scratch1);
         jit.memoryFence();
-        slowCases.append(branchIfStructureHasChanged());
         slowCases.append(load());
+        // Whoever holds the lock may have stored the last value of a property that becomes read-only. The operation can tell.
+        static_assert(!JSCell::structureIDOffset() && ThreadLocks::offsetOfWordInCell == sizeof(StructureID));
+        jit.load64(Address(object), scratch2);
+        slowCases.append(jit.branch32(CCallHelpers::NotEqual, scratch2, scratch1));
+        jit.urshift64(TrustedImm32(32), scratch2);
+        slowCases.append(jit.branchTest32(CCallHelpers::NonZero, scratch2, TrustedImm32(ThreadLocks::heldBit)));
         slowCases.append(jit.branch64(CCallHelpers::Equal, result, operand));
         Jump isNumber = jit.branchIfNumber(result, DoNotHaveTagRegisters);
         done.append(jit.branchIfNotCell(result, DoNotHaveTagRegisters));
