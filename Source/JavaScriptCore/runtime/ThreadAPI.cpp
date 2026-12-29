@@ -585,7 +585,6 @@ public:
     // Empty unless it is a writable property or a dense element of a plain object or an array.
     JSValue tryLoadWithoutLock()
     {
-        // This outlasts the wake of a thread that has been handed the lock. Spinning threads that queued there would keep each other asleep.
         for (unsigned attempt = 0, waits = 0; attempt < 4 && m_receiver == m_object; ++attempt) {
             Structure* structure = WTF::opaque(m_object->structure());
             EnsureStillAliveScope keepStructure(structure);
@@ -597,8 +596,8 @@ public:
             const PropertyOffset offset = m_index ? 0 : structure->get(m_vm, m_name, attributes);
             if (!isValidOffset(offset) || attributes & (PropertyAttribute::ReadOnly | PropertyAttribute::AccessorOrCustomAccessorOrValue))
                 return { };
-            for (; waits < 400 && isLockedForAtomics(m_object); ++waits)
-                waits < 100 ? spinLoopPause(4) : Thread::yield();
+            for (; waits < 32 && isLockedForAtomics(m_object); ++waits)
+                spinLoopPause(4);
             if (m_index)
                 WTF::storeLoadFence();
             const JSValue value = m_index ? m_object->tryGetElementWithoutLock(*m_index).value_or(JSValue()) : tryLoadKnownSlot(m_object, structure->id(), offset);
