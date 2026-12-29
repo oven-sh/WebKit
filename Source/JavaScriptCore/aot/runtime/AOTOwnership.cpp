@@ -57,11 +57,30 @@ struct DataWatchpoint {
         timeWhenPaid = std::min(std::max(timeWhenPaid.load(), now - credit) + (now - start) * timePerCost, now + 50_ms);
     }
 
+    // These two are called under the lock. The fences that are paid for this way take a sixteenth of one thread's time at most, over all owners.
+    void didFire(MonotonicTime startOfFence, unsigned numberOfCarriers)
+    {
+        Seconds price = (MonotonicTime::now() - startOfFence) * 16 * numberOfCarriers;
+        timeEarned = std::max(std::min(timeEarned + (startOfFence - timeWhenSet), price * 8) - price, 0_s);
+        reviewsSinceTake = 0;
+    }
+    void setAgain()
+    {
+        timeWhenSet = MonotonicTime::now();
+        isQuiet = false;
+        hasFired = false;
+    }
+
     Lock lock;
     std::atomic<bool> hasFired { false };
     // And no section that began before that is left.
     std::atomic<bool> isQuiet { false };
     std::atomic<MonotonicTime> timeWhenPaid { };
+
+    MonotonicTime timeWhenSet;
+    // By staying set, less the price of each firing.
+    Seconds timeEarned;
+    std::atomic<unsigned> reviewsSinceTake { 0 };
 };
 
 struct alignas(128) Carrier {
@@ -77,6 +96,7 @@ struct alignas(128) Carrier {
 
 static constinit Lock s_lock;
 static constinit std::array<Carrier, LastOwner + 1> s_carriers { };
+static constinit std::atomic<unsigned> s_numberOfCarriers { 0 };
 alignas(128) static constinit DataWatchpoint s_openCellsStayOpen { };
 static constinit OwnershipWords s_wordsOfNoThread = [] {
     OwnershipWords words { };
@@ -214,6 +234,8 @@ static void waitUntilSeen(DataWatchpoint& watchpoint, std::span<Carrier> carrier
             }
             fenceThreadsOf(carriers);
             watchpoint.charge(start);
+            if (watchpoint.hasFired)
+                watchpoint.didFire(start, s_numberOfCarriers);
         }
         if (watchpoint.hasFired && fromFirstThatMatches(carriers, [](OwnershipWords& words) { return !!sectionOf(words); }).empty()) {
             fenceBehindSections(watchpoint, carriers);
@@ -243,8 +265,7 @@ static void setAgainIfPaid(DataWatchpoint& watchpoint)
     if (!watchpoint.hasFired || !watchpoint.maySetAgain())
         return;
     Locker locker { watchpoint.lock };
-    watchpoint.isQuiet = false;
-    watchpoint.hasFired = false;
+    watchpoint.setAgain();
 }
 
 static void catchUpWithWatchpoints(OwnershipWords& words)
@@ -306,6 +327,8 @@ uint32_t takeFromOtherOwner(JSCell* cell)
         if (!tryChangeTag(cell, tag, BeingTaken))
             continue;
         countForLog(s_numberOfCellsTaken);
+        if (owner.ownersAreAlone.reviewsSinceTake)
+            owner.ownersAreAlone.reviewsSinceTake = 0;
         if (!owner.isMarking)
             waitUntilSeen(owner.ownersAreAlone, singleElementSpan(owner), cell);
         owner.loopHolds.load()->keepHoldWithoutTag(cell);
@@ -512,6 +535,7 @@ static void enroll(OwnershipWords& words, VM* vm, Instance* instance)
         carrier.vm = vm;
         carrier.loopHolds = words.loopHolds;
         carrier.isMarking = true;
+        ++s_numberOfCarriers;
         return;
     }
 }
@@ -527,6 +551,7 @@ static void withdraw(OwnershipWords& words)
     s_carriers[words.tag].vm = nullptr;
     s_carriers[words.tag].words = nullptr;
     s_carriers[words.tag].instance = nullptr;
+    --s_numberOfCarriers;
 }
 
 static void setIsMarking(OwnershipWords& words, bool isMarking)
@@ -576,6 +601,17 @@ void useWordsOf(VM& vm)
 {
     if (OwnershipWords& words = vm.ownership(); words.tag && words.tag != NoTag)
         s_wordsOfThread = &words;
+}
+
+// Otherwise a thread whose results are taken in batches would lock all the time.
+static void setAgainBetweenBatches(DataWatchpoint& watchpoint)
+{
+    constexpr unsigned reviewsThatEndBatch = 4;
+    if (++watchpoint.reviewsSinceTake != reviewsThatEndBatch)
+        return;
+    Locker locker { watchpoint.lock };
+    if (watchpoint.hasFired && watchpoint.timeEarned > 0_s)
+        watchpoint.setAgain();
 }
 
 static bool tryTagForJIT(VM& vm, JSCell* cell, bool isShared)
@@ -628,6 +664,10 @@ void adoptForLoop(VM& vm, JSCell* array)
 void reviewWrite(VM& vm, JSCell* cell, bool isShared)
 {
     OwnershipWords& words = vm.ownership();
+    if (words.tag != NoTag && s_carriers[words.tag].ownersAreAlone.hasFired && !vm.heap.mutatorShouldBeFenced()) {
+        if (int tag = tagOf(cell); tag == static_cast<int>(words.tag) || (tag < Unowned && &cell->owningVM() == &vm))
+            setAgainBetweenBatches(s_carriers[words.tag].ownersAreAlone);
+    }
     words.random = words.random * 1664525 + 1013904223;
     words.locksUntilReview = 1 + (words.random >> (tryTagForJIT(vm, cell, isShared) ? 26 : 23));
     countForLog(s_numberOfLocksOfStubs, words.locksUntilReview);
