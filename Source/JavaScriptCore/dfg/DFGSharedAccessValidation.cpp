@@ -546,7 +546,7 @@ private:
                 break;
             case GetByVal:
             case GetArrayLength:
-                if (Node* butterfly = butterflyOf(node); butterfly && !isAllocation(m_graph.child(node, 0).node())) {
+                if (Node* butterfly = butterflyOf(node); butterfly && !isAllocation(m_graph.child(node, 0).node()) && !m_graph.m_sharedHeap.slotsOfHeldReads.contains(node)) {
                     Node* last = m_state.lastAccess;
                     bool isBehindLength = node->op() == GetByVal && last && last->op() == GetArrayLength && butterflyOf(last) == butterfly;
                     require(m_state.butterflies.contains(butterfly) || (isBehindLength && last->origin.semantic == node->origin.semantic), node, "A butterfly is used behind another shared access"_s);
