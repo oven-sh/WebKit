@@ -44,6 +44,9 @@ enum class Bound : bool { Length, Vector };
 // Gives the new length.
 [[nodiscard]] JumpList push(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID bits, RegisterID result, RegisterID scratch, IsPrivate = IsPrivate::No);
 
+// `loadBits` is generated once and runs for each index below the count, which is not zero. It loads into `bits`. This one runs the write barrier.
+[[nodiscard]] JumpList pushSeveral(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID count, RegisterID result, RegisterID index, RegisterID bits, RegisterID scratch, const ScopedLambda<void()>& loadBits);
+
 [[nodiscard]] JumpList pop(MacroAssembler&, IndexingType shape, RegisterID array, RegisterID result, RegisterID scratch1, RegisterID scratch2, IsPrivate = IsPrivate::No);
 
 // Falls through if the array has one of the structures, which are of that shape, and no such element.
