@@ -54,6 +54,7 @@ namespace FFI {
 namespace {
 
 struct CallWithoutThreads {
+    StringArena& arena(FFIContext& context) { return context.stringArena(); }
     void willPass(Type, JSValue) { }
     ALWAYS_INLINE void run(Type, NOESCAPE const auto& invoke) { invoke(); }
 };
@@ -67,6 +68,13 @@ public:
     {
         for (ArrayBuffer* buffer : m_pinnedBuffers)
             buffer->unpin();
+    }
+
+    StringArena& arena(FFIContext& context)
+    {
+        if (!m_arena)
+            m_arena = m_calls ? &m_calls->arena() : &context.stringArena();
+        return *m_arena;
     }
 
     void willPass(Type type, JSValue value)
@@ -101,8 +109,7 @@ public:
             SetForScope blocked { s_blocked, this };
             invoke();
         };
-        auto* calls = CallsOfThread::current();
-        if (!calls || !calls->tryCallOnHelper(m_whileBlocked, call))
+        if (!m_calls || !m_calls->tryCallOnHelper(m_whileBlocked, call))
             BlockingScope::run(m_whileBlocked, call);
         unlistResult();
     }
@@ -176,6 +183,8 @@ private:
     RefPtr<ExecutableMemoryHandle> m_thunkOfOtherGroup;
     WhileBlocked m_whileBlocked { WhileBlocked::ChangeAnything };
     bool m_usesHeap { false };
+    CallsOfThread* const m_calls { CallsOfThread::current() };
+    StringArena* m_arena { nullptr };
 };
 
 } // namespace
@@ -230,17 +239,17 @@ static ALWAYS_INLINE EncodedJSValue ffiCall(JSGlobalObject* globalObject, CallFr
     auto* function = uncheckedDowncast<JSFFIFunction>(callFrame->jsCallee());
     Signature& signature = function->signature();
     FFIContext& context = globalObject->ffiContext();
-    StringArena::Scope arenaScope(context);
+    Call call;
+    StringArena::Scope arenaScope(call.arena(context));
 
     unsigned argumentCount = signature.argumentCount();
     ASSERT(argumentCount <= Signature::maxArguments);
-    Call call;
     uint64_t slots[Signature::maxArguments + 1];
 
     for (unsigned i = 0; i < argumentCount; ++i) {
         Type type = signature.argumentType(i);
         call.willPass(type, callFrame->argument(i));
-        writeSlotFromJSValue(globalObject, context, type, callFrame->argument(i), slots[i], &context.stringArena());
+        writeSlotFromJSValue(globalObject, context, type, callFrame->argument(i), slots[i], &call.arena(context));
         RETURN_IF_EXCEPTION(scope, { });
     }
     slots[argumentCount] = 0;
