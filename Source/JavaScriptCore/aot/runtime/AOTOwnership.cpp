@@ -178,7 +178,7 @@ static void fenceThreadsOf(std::span<Carrier> carriers)
 {
     countForLog(s_numberOfFences);
     if (!ThreadPlatform::fencesThreadsOneByOne) {
-        RELEASE_ASSERT(ThreadPlatform::tryFenceAllThreads());
+        ThreadPlatform::fenceAllThreads();
         return;
     }
     Locker locker { s_lock };

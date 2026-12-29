@@ -722,7 +722,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternalImpl(VM& vm, PropertyName 
             // https://bugs.webkit.org/show_bug.cgi?id=214342
             if ((mode != PutModePut) && (newAttributes != attributes || (newAttributes & PropertyAttribute::AccessorOrCustomAccessorOrValue))) {
                 DeferredStructureTransitionWatchpointFire deferred(vm, structure);
-                setStructure(vm, Structure::attributeChangeTransition(vm, structure, propertyName, newAttributes, &deferred));
+                changeStructure(vm, Structure::attributeChangeTransition(vm, structure, propertyName, newAttributes, &deferred));
                 if (mayBePrototype()) [[unlikely]]
                     vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
             } else {
@@ -790,7 +790,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternalImpl(VM& vm, PropertyName 
             // We want the structure transition watchpoint to fire after this object has switched structure.
             // This allows adaptive watchpoints to observe if the new structure is the one we want.
             DeferredStructureTransitionWatchpointFire deferredWatchpointFire(vm, structure);
-            setStructure(vm, Structure::attributeChangeTransition(vm, structure, propertyName, newAttributes, &deferredWatchpointFire));
+            changeStructure(vm, Structure::attributeChangeTransition(vm, structure, propertyName, newAttributes, &deferredWatchpointFire));
             if (mayBePrototype()) [[unlikely]]
                 vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
         } else {
@@ -820,6 +820,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternalImpl(VM& vm, PropertyName 
     // This allows adaptive watchpoints to observe if the new structure is the one we want.
     DeferredStructureTransitionWatchpointFire deferredWatchpointFire(vm, structure);
     Structure* newStructure = Structure::addNewPropertyTransition(vm, structure, propertyName, newAttributes, offset, slot.context(), &deferredWatchpointFire, this);
+    willTransition(vm, newStructure);
     
     validateOffset(offset);
     ASSERT(newStructure->isValidOffset(offset));
@@ -1338,6 +1339,7 @@ inline void JSObject::setPrivateBrand(JSGlobalObject* globalObject, JSValue bran
     DeferredStructureTransitionWatchpointFire deferredWatchpointFire(vm, structure);
 
     Structure* newStructure = Structure::setBrandTransition(vm, structure, asSymbol(brand), &deferredWatchpointFire);
+    willTransition(vm, newStructure);
     ASSERT(newStructure->isBrandedStructure());
     ASSERT(newStructure->outOfLineCapacity() || !this->structure()->outOfLineCapacity());
     this->setStructure(vm, newStructure);

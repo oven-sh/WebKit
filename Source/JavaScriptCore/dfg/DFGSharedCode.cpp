@@ -332,6 +332,8 @@ void SharedCode::willDestroy(CodeBlock& instance)
 {
     EngineLocker locker { EngineLock::Watchpoints };
     m_instances.removeFirst(&instance);
+    // A change may have posted it after it had died.
+    instance.vmThatRunsIt().groupMember()->codeToJettison.forget(&instance);
 }
 
 } // namespace JSC::DFG

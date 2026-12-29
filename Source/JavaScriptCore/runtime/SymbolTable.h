@@ -278,9 +278,11 @@ public:
         return bits() & DontEnumFlag;
     }
     
+    bool needsToPrepareToWatch() const { return !isFat() && isWatchable(); }
+
     void prepareToWatch()
     {
-        if (!isFat() && isWatchable())
+        if (needsToPrepareToWatch())
             inflate();
     }
     

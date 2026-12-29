@@ -65,7 +65,7 @@ void LLIntPrototypeLoadAdaptiveStructureWatchpoint::install(VM&)
 {
     RELEASE_ASSERT(m_key.isWatchable(PropertyCondition::MakeNoChanges));
 
-    m_key.object()->structure()->addTransitionWatchpoint(this);
+    Structure::ofObjectInTransition(m_key.object())->addTransitionWatchpoint(this);
 }
 
 void LLIntPrototypeLoadAdaptiveStructureWatchpoint::fireInternal(VM& vm, const FireDetail&)

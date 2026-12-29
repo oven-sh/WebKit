@@ -34,10 +34,15 @@ public:
             jettisonSlow(vm);
     }
 
-    // For code that has not been installed.
+    // For code that has not been installed, or dies.
     void forget(CodeBlock*);
 
+    // While marking: Baseline code whose optimized version is not known to be live yet.
+    void addUnproven(CodeBlock*);
+    template<typename Visitor> void visitUnproven(Visitor&);
+
     // In the last pause of a collection.
+    void jettisonUnproven(Heap&);
     void removeDead(Heap&);
 
 private:
@@ -54,6 +59,7 @@ private:
     std::atomic<bool> m_isEmpty { true };
     Lock m_lock;
     Vector<Entry> m_entries WTF_GUARDED_BY_LOCK(m_lock);
+    Vector<CodeBlock*> m_unproven WTF_GUARDED_BY_LOCK(m_lock);
 };
 
 class CodeInvalidation {

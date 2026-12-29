@@ -263,7 +263,7 @@ bool PropertyCondition::isStillValidAssumingImpurePropertyWatchpoint(
         Locker<JSCellLock> cellLocker { NoLockingNecessary };
         if (concurrency != Concurrency::MainThread && base && !threadsEnabled())
             cellLocker = Locker { base->cellLock() };
-        if (!base || base->structure() != structure) {
+        if (!base || Structure::ofObjectInTransition(base) != structure) {
             // Conservatively return false, since we cannot verify this one without having the
             // object.
             dataLogLnIf(PropertyConditionInternal::verbose,
@@ -282,6 +282,10 @@ bool PropertyCondition::isStillValidAssumingImpurePropertyWatchpoint(
                 RawPointer(base));
             return false;
         }
+
+        // It gets this structure only later, and the value may move to another slot then.
+        if (threadsEnabled() && base->structure() != structure && base->structure()->get(structure->vm(), concurrency, uid()) != currentOffset) [[unlikely]]
+            return false;
 
         JSValue currentValue = base->getDirect(cellLocker, concurrency, structure, currentOffset);
         if (currentValue != requiredValue() || !currentValue) {
