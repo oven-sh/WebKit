@@ -2418,14 +2418,17 @@ void Heap::stopThePeriphery()
     m_objectSpace.stopAllocating();
 }
 
-void Heap::resumeThePeriphery()
+void Heap::resumeThePeriphery(bool vmIsRunning)
 {
     // Calling resumeAllocating does the Right Thing depending on whether this is the end of a
     // collection cycle or this is just a concurrent phase within a collection cycle:
     // - At end of collection cycle: it's a no-op because prepareForAllocation already cleared the
     //   last active block.
     // - During collection cycle: it reinstates the last active block.
-    m_objectSpace.resumeAllocating();
+    if (vmIsRunning)
+        m_objectSpace.resumeAllocating();
+    else
+        m_objectSpace.resumeAllocatingWhenVMRuns();
 
     m_barriersExecuted = 0;
 

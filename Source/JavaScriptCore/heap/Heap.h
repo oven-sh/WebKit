@@ -883,7 +883,7 @@ private:
     void collectInMutatorThreadUntilDone();
     
     void stopThePeriphery() WTF_REQUIRES_CAPABILITY(conductorRole);
-    void resumeThePeriphery() WTF_REQUIRES_CAPABILITY(conductorRole);
+    void resumeThePeriphery(bool vmIsRunning = true) WTF_REQUIRES_CAPABILITY(conductorRole);
     
     // Returns true if the mutator is stopped, false if the mutator has the conn now.
     bool stopTheMutator();

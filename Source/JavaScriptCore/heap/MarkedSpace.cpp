@@ -254,6 +254,7 @@ void MarkedSpace::lastChanceToFinalize()
 {
     // Must call stopAllocatingForGood first.
     ASSERT(!isIterating());
+    vmWillRun();
 #if ASAN_ENABLED
     if (Options::runsCompiledImage()) {
         forEachBlock([&](MarkedBlock::Handle* handle) {
@@ -359,6 +360,7 @@ void MarkedSpace::prepareForAllocation()
 {
     ASSERT(heap().isInPhase(CollectorPhase::End));
     if (!heap().isEdenCollectionWithEmptyEden()) {
+        m_resumesWhenVMRuns = false;
         for (Subspace* subspace : m_subspaces)
             subspace->prepareForAllocation();
     }
@@ -395,7 +397,7 @@ void MarkedSpace::reapWeakSets()
 void MarkedSpace::stopAllocating()
 {
     ASSERT(!isIterating());
-    if (!heap().m_hasAllocatedSinceLastCollection)
+    if (!heap().m_hasAllocatedSinceLastCollection || m_resumesWhenVMRuns)
         return;
     forEachDirectory(
         [&] (BlockDirectory& directory) -> IterationStatus {
@@ -470,7 +472,7 @@ void MarkedSpace::adoptStateOf(const MarkedSpace& other)
 void MarkedSpace::resumeAllocating()
 {
     m_conservativeScanIsPrepared = false;
-    if (!heap().m_hasAllocatedSinceLastCollection)
+    if (!heap().m_hasAllocatedSinceLastCollection || m_resumesWhenVMRuns)
         return;
     forEachDirectory(
         [&] (BlockDirectory& directory) -> IterationStatus {
@@ -478,6 +480,12 @@ void MarkedSpace::resumeAllocating()
             return IterationStatus::Continue;
         });
     // Nothing to do for PreciseAllocations.
+}
+
+void MarkedSpace::resumeAllocatingWhenVMRuns()
+{
+    m_conservativeScanIsPrepared = false;
+    m_resumesWhenVMRuns = heap().m_hasAllocatedSinceLastCollection;
 }
 
 // FIXME: rdar://139998916
