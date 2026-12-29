@@ -2079,6 +2079,9 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::arrayIteratorNextUnderLock)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 1, "next"_s, arrayIteratorPrivateFuncNextUnderLock, ImplementationVisibility::Private));
     });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::advanceArrayIteratorBehindGetter)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 2, "next"_s, arrayIteratorPrivateFuncAdvanceBehindGetter, ImplementationVisibility::Private));
+    });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::tryAdvanceArrayIterator)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 3, "tryAdvanceArrayIterator"_s, arrayIteratorPrivateFuncTryAdvance, ImplementationVisibility::Private));
     });
@@ -2714,6 +2717,15 @@ void JSGlobalObject::endStoresToVariablesWithoutLock()
     // No thread stops between its test of the set and its store.
     StopOtherThreadsScope stopOtherThreads { vm };
     m_varReadOnlyWatchpointSet->fireAll(vm, "A variable is about to become read-only");
+}
+
+void JSGlobalObject::prepareToOverrideExports()
+{
+    if (!threadsUseJIT() || m_constantExportsWatchpointSet.hasBeenInvalidated())
+        return;
+    VM& vm = this->vm();
+    StopOtherThreadsScope stopOtherThreads { vm };
+    m_constantExportsWatchpointSet.fireAll(vm, "An export may be replaced");
 }
 
 // https://tc39.es/ecma262/#sec-candeclareglobalfunction

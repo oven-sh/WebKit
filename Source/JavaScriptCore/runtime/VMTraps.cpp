@@ -202,7 +202,7 @@ void VMTraps::invalidateCodeBlocksOnStack(Locker<Lock>&, CallFrame* topCallFrame
     }
 }
 
-// With threads, only code from before the first Thread has no polls. Nobody else needs it to stop, so a safepoint can wait.
+// With threads, only code from before the first Thread lacks polls, and only where it allocates nothing. There a safepoint can wait.
 static bool needsSignal(VM& vm)
 {
     if (!threadsEnabled())

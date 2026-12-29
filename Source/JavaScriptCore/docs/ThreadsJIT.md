@@ -76,9 +76,10 @@ The interpreter keeps the profiles that it keeps without threads, by the handler
 A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`). A plan that is made while it holds watches it, and has `usesThreads()` false. Its code accesses the heap as without threads.
 
 - **It fires** in `tryPrepareForFirstThread()`, which every way to a second Thread passes on the root's thread, and in `Thread.restrict()`. Plans in flight are cancelled, or dropped later if they are emitting code, and all such code is jettisoned.
-  Neither counts as a reoptimization, and the profiles stay. A frame exits at the invalidation point behind its call.
+  Neither counts as a reoptimization, and the profiles stay. A frame exits at the invalidation point behind its call. No node may use the heap between the two, or the function is refused.
 - **No flags.** This code is never offered to other VMs. Only one thread runs it, so any watchpoint patches its invalidation points at once. The rest of the jettison is posted as usual.
-- **No polls,** unless `usePollingTraps` is on. A termination or the debugger gets there by a signal. `NeedSafepoint` sends none, so to the collector a loop that neither allocates nor calls is like native code.
+- **Polls only where it may allocate,** unless `usePollingTraps` is on. An allocation under a lock leaves its collection to the next poll, so such a loop or function gets one, behind all optimizations.
+  A termination or the debugger gets into any other loop by a signal. `NeedSafepoint` sends none, so to the collector that loop is like native code.
 - **The heap is left as threads expect it.** Conversions, deletions, promises, weak tables and the cursor of `forEach()` use what they use with threads. New cells get their tags and marks, and a generator is claimed, by a plain store.
   No `OwnLastIndices` has an entry yet, so `lastIndex` is the word in the object.
 - **Operations and inline caches are those for threads,** since the first Thread can start inside one. The table of nodes is asked once, and `isSafeBeforeFirstThread()` lists what it then admits as well.
@@ -123,11 +124,14 @@ Any other function, and code at the top level, gets code for its own VM, with co
   The compiler emits the address of a model, which the assembler turns into a load from the `JITData`.
 - **The original has the watchpoints and the weak references,** and the instances keep it alive. A change of a fact posts each instance to its VM.
 - **An instance that exits too much leaves alone.** None of the function's code is offered any more, but the VMs that it suits keep it, unless a frame of the one that has left goes on long enough for the FTL. A VM that has had to leave three times compiles that function for itself.
+  Exit sites are shared, so only the VM that compiled the code records those of checks for functions, structures and keys. Otherwise a closure of each Thread would keep all from inlining it. Over the budget, any VM records them.
 - **A VM that has made the same classes again compiles for itself.** It finds that out before it takes the code, from the structures in its inline caches (`isForOtherClassesThan()`).
   That misses classes with private fields and objects from `Object.create()`, which exit first. Over the budget, the VM takes the code all the same.
 - **One VM compiles, from its own profiles.** The first to get to the threshold claims the function and tier, and the others stay in the tier below until they can take the code. A claim runs out,
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
+- **Predictions are shared, and caches are not.** So the FTL exits at a call that only other VMs have made, and one that makes it often compiles again. Not over the budget.
+  A property access, a tail call or a call whose result is ignored gets an inline cache instead, for good.
 - **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 
@@ -293,7 +297,7 @@ watchpoint is limited instead, so that this does no harm.
 | | Example | How the change is made |
 | --- | --- | --- |
 | *Fold* | The value of a variable, of a method or of a lookup that misses, the one closure of a function, the structure of an object | Under any lock, with no wait |
-| *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`). No object masquerades as `undefined`. No variable is read-only. An `export const` is not replaced (`overrideExportValue()`) | With the other threads stopped, as today |
+| *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`). No object masquerades as `undefined`. No variable is read-only. No `export const` can be replaced (`prepareToOverrideExports()`) | With the other threads stopped, as today |
 | *Test* | An object has had a certain structure, shape, butterfly or length | There is no watchpoint. See [The heap](#the-heap) |
 
 - **A fold may be wrong for a moment, but not harmful.** It counts as read at the last invalidation point, which tests a flag. Whatever B has learnt from a call, a lock or a poll comes before such a point.
@@ -477,22 +481,24 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 
 - **Strings.** A rope can be resolved between two loads of its first word. So code tests the word that it goes on to use, and does not take the per-cell bit as proof that a `StringImpl` which it has loaded before is an atom.
   A flat string stays flat and keeps its width, and the other words of a rope never change, so all else is as without threads.
-- **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
-  A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
+- **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete. `MapGet` gives its value, which is compared with the deleted mark.
+  A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `next()` uses it too, except for entries. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
+  A contended table is [striped](Threads.md#striped-tables), but not while code from before the first Thread can run. It then has a storage that is obsolete and its own successor, so machine code calls the operation.
+  The last word of that storage has the stripes. Settling makes an ordinary storage its successor, and clears that word last.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
-- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless a sticky `test()` goes on in it, and no match is folded.
-  That exception keeps lexers fast, and is a limit: in the FTL, while a `/y` `test()` runs from a `lastIndex` above 0, its thread is a straggler ("Stopping threads" in `Threads.md`).
-  So nothing is collected until it ends, and threads that allocate are slowed down while the heap grows. In every tier the same holds after 32 searches in one 16 KB region of a subject.
+- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless that has found the searches of a `test()` dense there, and no match is folded.
+  That exception keeps lexers fast, and is a limit: in every tier, after 32 searches in one 16 KB region of a subject, a thread that searches there is a straggler ("Stopping threads" in `Threads.md`).
+  So nothing is collected until it ends, and threads that allocate are slowed down while the heap grows.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
   One that threads keep overwriting is striped as in a compiled program, and operations store to it.
-  A literal that is only the argument of `replace()` or `match()` has an ordinary `lastIndex`.
+  A literal that is only the argument of `replace()` or `match()`, or the receiver of `test()` or `exec()`, has an ordinary `lastIndex`.
 - **`for`-`in`** validates the read of an own property as the interpreter does. A store is an ordinary `PutByVal`, and the operation finds the next element.
 - **Generators.** With the DFG, `next()` is a function of `ThreadOperations.js`, so the body can be inlined. It takes the same claim as the native `return()` and `throw()`. `for await` awaits a promise (`AsyncIteratorNext`).
 - **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM
   whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
 - **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is changed in a [write](#writes), by a compare-and-swap.
-  It is read with no lock, also by a `compareExchange()` that fails, behind a fence that keeps the test of the structure from passing earlier stores. Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. If the object is locked, an operation finds out from `numberOfPropertiesBecomingReadOnly` whether a thread is between those two stores, and waits only then. A slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`. A change under the lock ends with a fence.
+  It is read with no lock, also by a `compareExchange()` that fails, behind a fence that keeps the test of the structure from passing earlier stores. Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. If the object is locked, an operation finds out from `numberOfPropertiesBecomingReadOnly` whether a thread is between those two stores, and waits only then. Any other change takes the lock. A change under the lock ends with a fence.
 - **`Object.keys()` and `for`-`in`** take the list that the structure has cached only if the object is unlocked at the same moment, in every tier. A read without the lock can have given the new value of a property
   whose attributes another thread is changing. So nothing is folded from a structure that has been proven.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.

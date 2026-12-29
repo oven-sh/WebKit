@@ -377,6 +377,8 @@ public:
     }
 
     RefPtr<JSC::JITCode> jitCode() { return m_jitCode; }
+    // For the thread that runs it. Threads share code, so they would contend for its reference count.
+    JSC::JITCode* borrowJITCode() LIFETIME_BOUND { return m_jitCode.get(); }
     static constexpr ptrdiff_t jitCodeOffset() { return OBJECT_OFFSETOF(CodeBlock, m_jitCode); }
     // The last marking visit found this block past its TTL with no observed execution.
     bool agedOut() const { return m_visitChildrenSkippedDueToOldAge; }

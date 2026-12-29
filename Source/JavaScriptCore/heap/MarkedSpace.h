@@ -130,6 +130,7 @@ public:
     void resumeAllocating(); // If we just stopped allocation but we didn't do a collection, we need to resume allocation.
     // In place of resumeAllocating() if the VM does not run: it stays stopped, through any number of pauses, until vmWillRun().
     void resumeAllocatingWhenVMRuns();
+    bool resumesWhenVMRuns() const { return m_resumesWhenVMRuns; }
     ALWAYS_INLINE void vmWillRun()
     {
         if (std::exchange(m_resumesWhenVMRuns, false))
