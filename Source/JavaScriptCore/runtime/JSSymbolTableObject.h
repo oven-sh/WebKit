@@ -111,6 +111,10 @@ inline bool symbolTableGet(
 template<typename SymbolTableObjectType>
 ALWAYS_INLINE void symbolTablePutTouchWatchpointSet(VM& vm, SymbolTableObjectType* object, PropertyName propertyName, JSValue value, WriteBarrierBase<Unknown>* reg, InlineWatchpointSet* set)
 {
+    if (threadsEnabled() && set) [[unlikely]] {
+        set->storeAndTouch(vm, VariableWriteFireDetail(object, propertyName), [&] { reg->set(vm, object, value); });
+        return;
+    }
     reg->set(vm, object, value);
     if (set)
         VariableWriteFireDetail::touch(vm, set, object, propertyName);
@@ -119,6 +123,11 @@ ALWAYS_INLINE void symbolTablePutTouchWatchpointSet(VM& vm, SymbolTableObjectTyp
 template<typename SymbolTableObjectType>
 ALWAYS_INLINE void symbolTablePutInvalidateWatchpointSet(VM& vm, SymbolTableObjectType* object, PropertyName propertyName, JSValue value, WriteBarrierBase<Unknown>* reg, InlineWatchpointSet* set)
 {
+    if (threadsEnabled() && set) [[unlikely]] {
+        set->invalidate(vm, VariableWriteFireDetail(object, propertyName));
+        reg->set(vm, object, value);
+        return;
+    }
     reg->set(vm, object, value);
     if (set)
         set->invalidate(vm, VariableWriteFireDetail(object, propertyName)); // Don't mess around - if we had found this statically, we would have invalidated it.

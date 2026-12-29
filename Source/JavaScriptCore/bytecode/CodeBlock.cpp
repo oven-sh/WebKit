@@ -3203,7 +3203,11 @@ NEVER_INLINE void CodeBlock::jettison(Profiler::JettisonReason reason, Reoptimiz
 #if ENABLE(DFG_JIT)
     if (JSC::JITCode::isOptimizingJIT(jitType()))
         jitCode()->dfgCommon()->clearWatchpoints();
-    
+
+    // There is nothing to replace in its code.
+    if (threadsEnabled() && JSC::JITCode::isOptimizingJIT(jitType()))
+        jitCode()->dfgCommon()->tryRequestExit();
+
     if (reason != Profiler::JettisonDueToOldAge) {
         Profiler::Compilation* compilation = jitCode()->dfgCommon()->compilation.get();
         if (compilation) [[unlikely]]

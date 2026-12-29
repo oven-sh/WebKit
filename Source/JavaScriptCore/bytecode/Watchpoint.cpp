@@ -29,6 +29,7 @@
 #include "AdaptiveInferredPropertyValueWatchpointBase.h"
 #include "CachedSpecialPropertyAdaptiveStructureWatchpoint.h"
 #include "ChainedWatchpoint.h"
+#include "CodeInvalidation.h"
 #include "CodeBlockJettisoningWatchpoint.h"
 #include "DFGAdaptiveStructureWatchpoint.h"
 #include "FunctionRareData.h"
@@ -139,10 +140,12 @@ ALWAYS_INLINE void WatchpointSet::fireAllSlowImpl(VM& vm, const FireDetail& deta
         return;
     ASSERT(state() == IsWatched);
     
-    m_state.storeWithStoreFence(IsInvalidated); // Do this first. Needed for adaptive watchpoints.
+    m_state.storeWithStoreFence(threadsEnabled() ? IsBeingFired : IsInvalidated); // Do this first. Needed for adaptive watchpoints.
     fireAllWatchpoints(vm, detail);
-    // A thread that sees the change which follows has to see what the watchpoints have cleared.
-    publicationFence();
+    // A thread that sees the change which follows has to see what the watchpoints have done.
+    CodeInvalidation::publishFlags();
+    if (threadsEnabled()) [[unlikely]]
+        m_state.storeWithStoreFence(IsInvalidated);
 }
 
 void WatchpointSet::fireAllSlow(VM& vm, const FireDetail& detail)
@@ -158,7 +161,7 @@ void WatchpointSet::fireAllSlow(VM&, DeferredWatchpointFire* deferredWatchpoints
     ASSERT(state() == IsWatched);
 
     deferredWatchpoints->takeWatchpointsToFire(this);
-    m_state.storeWithStoreFence(IsInvalidated); // Do after moving watchpoints to deferredWatchpoints so deferredWatchpoints gets our current state.
+    m_state.storeWithStoreFence(threadsEnabled() ? IsBeingFired : IsInvalidated); // Do after moving watchpoints to deferredWatchpoints so deferredWatchpoints gets our current state.
 }
 
 void WatchpointSet::fireAllSlow(VM& vm, const char* reason)
@@ -200,6 +203,32 @@ void WatchpointSet::fireAllWatchpoints(VM& vm, const FireDetail& detail)
         // After we fire the watchpoint, the watchpoint pointer may be a dangling pointer. That's
         // fine, because we have no use for the pointer anymore.
     }
+}
+
+template<typename Set>
+static void storeAndTouchImpl(Set& set, VM& vm, const FireDetail& detail, const ScopedLambda<void()>& store)
+{
+    ASSERT(threadsEnabled());
+    if (set.state() == IsInvalidated)
+        return store();
+    EngineLocker locker { EngineLock::Watchpoints };
+    if (set.state() == ClearWatchpoint) {
+        store();
+        set.startWatching();
+        return;
+    }
+    set.touch(vm, detail);
+    store();
+}
+
+void WatchpointSet::storeAndTouch(VM& vm, const FireDetail& detail, const ScopedLambda<void()>& store)
+{
+    storeAndTouchImpl(*this, vm, detail, store);
+}
+
+void InlineWatchpointSet::storeAndTouch(VM& vm, const FireDetail& detail, const ScopedLambda<void()>& store)
+{
+    storeAndTouchImpl(*this, vm, detail, store);
 }
 
 void WatchpointSet::take(WatchpointSet* other)
@@ -259,6 +288,17 @@ void DeferredWatchpointFire::takeWatchpointsToFire(WatchpointSet* watchpointsToF
     ASSERT(m_watchpointsToFire.state() == ClearWatchpoint);
     ASSERT(watchpointsToFire->state() == IsWatched);
     m_watchpointsToFire.take(watchpointsToFire);
+    if (threadsEnabled()) [[unlikely]] {
+        m_setBeingFired = watchpointsToFire;
+        m_locker.emplace(EngineLock::Watchpoints);
+    }
+}
+
+void DeferredWatchpointFire::didFireWithThreads()
+{
+    if (RefPtr set = std::exchange(m_setBeingFired, nullptr))
+        set->m_state.storeWithStoreFence(IsInvalidated);
+    m_locker.reset();
 }
 
 } // namespace JSC
@@ -276,6 +316,9 @@ void printInternal(PrintStream& out, JSC::WatchpointState state)
         return;
     case JSC::IsInvalidated:
         out.print("IsInvalidated");
+        return;
+    case JSC::IsBeingFired:
+        out.print("IsBeingFired");
         return;
     }
     RELEASE_ASSERT_NOT_REACHED();

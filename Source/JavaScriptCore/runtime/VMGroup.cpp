@@ -526,6 +526,7 @@ bool VMGroup::stopAtPoll(VM& vm)
     if (isHeld(member.m_state.load() | stopped))
         stopWhileWanted(vm, stopped);
     stopForCollectionIfNecessary(vm);
+    member.codeToJettison.jettison(vm);
     return vm.didSynchronizeWithOtherThreads() && !(member.m_state.load() & wantedBits) && !ThreadCarrier::shouldTrapAgain(vm);
 }
 

@@ -36,6 +36,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "BytecodeOperandsForCheckpoint.h"
 #include "CacheableIdentifierInlines.h"
 #include "CodeBlockInlines.h"
+#include "CodeInvalidation.h"
 #include "CommonSlowPathsInlines.h"
 #include "DFGDriver.h"
 #include "DFGOSREntry.h"
@@ -3336,6 +3337,7 @@ JSC_DEFINE_JIT_OPERATION(operationTryOSREnterAtCatchAndValueProfile, UGPRPair, (
     auto scope = DECLARE_THROW_SCOPE(vm);
     BytecodeIndex bytecodeIndex = BytecodeIndex::fromBits(bytecodeIndexBits);
 
+    CodeInvalidation::finish(vm);
     CodeBlock* codeBlock = callFrame->codeBlock();
     CodeBlock* optimizedReplacement = codeBlock->replacement();
     if (!optimizedReplacement) [[unlikely]]
@@ -4957,8 +4959,13 @@ JSC_DEFINE_JIT_OPERATION(operationPutToScope, void, (JSGlobalObject* globalObjec
 
     if (getPutInfo.resolveType() == ResolvedClosureVar) {
         JSLexicalEnvironment* environment = uncheckedDowncast<JSLexicalEnvironment>(jsScope);
+        InlineWatchpointSet* set = metadata.m_watchpointSet;
+        if (threadsEnabled() && set) [[unlikely]] {
+            set->storeAndTouch(vm, StringFireDetail("Executed op_put_scope<ResolvedClosureVar>"), [&] { environment->variableAt(ScopeOffset(metadata.m_operand)).set(vm, environment, value); });
+            OPERATION_RETURN(scope);
+        }
         environment->variableAt(ScopeOffset(metadata.m_operand)).set(vm, environment, value);
-        if (InlineWatchpointSet* set = metadata.m_watchpointSet)
+        if (set)
             set->touch(vm, "Executed op_put_scope<ResolvedClosureVar>");
         OPERATION_RETURN(scope);
     }

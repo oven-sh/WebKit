@@ -197,15 +197,15 @@ watchpoint is limited instead, so that this does no harm.
 
 | | Example | How the change is made |
 | --- | --- | --- |
-| *Fold* | The value of a variable, of a method or of a lookup that misses, the one closure of a function, the structure that a constructor gives | Under any lock, with no wait |
+| *Fold* | The value of a variable, of a method or of a lookup that misses, the one closure of a function, the structure of an object | Under any lock, with no wait |
 | *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`) | With the other threads stopped, as today |
-| *Test* | An object has a certain structure, shape, butterfly or length | There is no watchpoint. Each access tests it |
+| *Test* | An object has had a certain structure, shape, butterfly or length | There is no watchpoint. See [The heap](#the-heap) |
 
-- **A fold may be wrong for a moment, but not harmful.** Each read that has been folded has an invalidation point in front of it, which tests a flag. So it is a read that happened at that point. Whatever
-  B has seen before, it has seen before the test.
-- **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two. So with threads the compiler never
-  proves an object's structure by `transitionWatchpointSet()`, not even a constant's, and `Presence` conditions make nothing `isSafeToLoad()`. They may say where to look, and the access tests the header as any other does.
-  What a cell can never lose counts as proven: its `JSType`, and the `ClassInfo` that goes with it.
+- **A fold may be wrong for a moment, but not harmful.** It counts as read at the last invalidation point, which tests a flag. Whatever B has learnt from a call, a lock or a poll comes before such a point.
+- **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two.
+- **Nothing is proven about a load that stays in the code.** It can return a newer value than the one that is watched, and whatever uses it would have left out its check. So the parser folds, because it replaces the load,
+  and the abstract interpreter does not (`Graph::mayFoldLoads()`). It is the same for an object that a constructor makes: the code asks for the allocation profile again.
+- **What runs no JavaScript is never a fold,** if something would go wrong should it run some after all: an unobservable `toString()`, or a plain store to an object whose prototype has no setter.
 - **A store never rests on a fold alone.** B could store after the change has been seen. So a store to a variable that could become read-only, to a `lastIndex`, or of a new property tests again under the lock that
   the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost.
 - **A new kind of fact is a *stop* if its change can be foreseen before any lock is taken.** "No other thread has written to an object of this structure" is one: the thread that is about to be the first stops
@@ -215,28 +215,29 @@ watchpoint is limited instead, so that this does no harm.
 
 A, under `EngineLock::Watchpoints` and the lock that guards the value:
 
-1. Makes the set `IsInvalidated`.
-2. Sets the flag of each `CodeBlock` that watches it, of any VM. Adaptive watchpoints are moved to the new structure first, where the fact still holds. A can do that for B, because B's watchpoints change only under this lock.
-3. Has a store fence. On ARM64 it also fences the other threads, once for the whole set, if one of the flags belongs to another VM.
-4. Makes the change visible: by storing the value, or by letting go of the object's lock if readers test that.
+1. Makes the set `IsBeingFired`. Nobody relies on such a set any more, and whoever is about to make the same kind of change waits for the lock.
+2. Sets the flag of each `CodeBlock` that watches it, of any VM, posts the `CodeBlock` to its VM and fires that VM's trap (`CodeInvalidation::invalidate()`). Adaptive watchpoints are moved to the new structure first, where the fact still holds.
+   A can do that for B, because B's watchpoints change only under this lock.
+3. On ARM64, has a store fence. It also fences the other threads, once for the whole set, if one of the flags belongs to another VM.
+4. Makes the set `IsInvalidated`.
+5. Stores the new value.
 
 B, at an invalidation point: loads the flag, and leaves for the Baseline code if it is set. If B has seen the change, or anything that came after it, the flag's load comes later in the program. On x86-64 loads stay in order.
-On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a load that saw step 4 was made after that fence, and so are all loads behind it. If the system refuses that fence, the point has a load fence in front.
+On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a load that saw step 5 was made after that fence, and so are all loads behind it. If the system refuses that fence, the point has a load fence in front.
 
 - **The flag is data.** No thread writes code that another may be running, so nothing here depends on instruction caches or on who may write to the code's pages. A patched instruction would save a load and a branch. It would need a
   fence on B's thread on x86-64 too, and an instruction of its own to replace, because B can be in the middle of what `replaceWithJump()` overwrites today. That comes later, if the flag shows up in a profile.
-- **Points.** Besides those of today there is one at each entry of the function, since B's callers go on calling it until B has unlinked them, and one behind each poll, each operation that can wait for a lock,
-  block or synchronize, and in front of each folded read. One is redundant only if nothing in between can have loaded what another thread wrote.
-  A fact that is not a read of one place, such as an unchanged iteration protocol, counts as read at the last point. So a thread that has seen a racy store to `Array.prototype` may still iterate
-  in the old way, until its next call, lock or poll.
+- **Points.** Besides those of today, which are behind each call and whatever else can fire a watchpoint, there is one at each entry of the function, since B's callers go on calling it until B has unlinked them, and one behind each poll.
 - **The rest is left to B.** A only sets the flag and posts the `CodeBlock` to B's VM. B does what `jettison()` does beyond that: it unlinks calls, installs the Baseline code and counts the reoptimization. It does so at its next poll, and before
   it compiles, links or enters optimized code. Until then each entry of the old code exits at once. B may be parked or in a long call, so the list may wait for long. The collector drops what dies in it.
 - **Where B can be.** Running the code: it gets to a point, because every loop has a poll. Waiting for A's lock, in an operation or in native code: A does not wait, and the operation has a point behind it if it could have seen anything.
   Parked: at a poll or in a call, which have a point behind them.
 
-**Changes that are visible before they fire have to be turned around.** A store to a variable comes before the `touch()` today, so that nobody folds the value from before the first store.
-With threads the operation does both under `EngineLock::Watchpoints`: the first store and then `IsWatched`, or else the firing and then the store. Compiled code stores by itself only once the set is `IsInvalidated`, so `NotifyWrite` becomes part of the store.
-A transition fires behind the new structure, but the object is locked until that is over.
+**The change comes last.** For a variable and for `InferredValue` both are one step under the lock (`storeAndTouch()`): the first store and then `IsWatched`, or else the firing and then the store.
+Compiled code stores by itself only once the set is `IsInvalidated`, so `NotifyWrite` comes before the store. `didReplaceProperty()` comes before it too, under the object's lock, which `DesiredWatchpoints` takes to look at the value.
+
+**A transition is the exception.** It fires behind the new structure, since an adaptive watchpoint looks there for whether its fact still holds. So a thread that finds a new property without any synchronization may miss it
+once more in folded code, until A has fired. It cannot miss it behind whatever A does next.
 
 ### Inline caches
 

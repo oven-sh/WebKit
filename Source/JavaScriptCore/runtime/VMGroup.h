@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/CodeInvalidation.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/RecentThreadLocals.h>
 #include <JavaScriptCore/ThreadLocks.h>
@@ -100,6 +101,8 @@ public:
         uintptr_t m_weakRefVersion { 0 };
     };
     KeptWeakRefTargets keptWeakRefTargets;
+
+    CodeToJettison codeToJettison;
 
     const std::unique_ptr<OwnLastIndices> ownLastIndices;
     RecentThreadLocals recentThreadLocals;

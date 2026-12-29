@@ -93,6 +93,8 @@ bool AdaptiveStructureWatchpointAdaptor::add(CodeBlock* codeBlock, const ObjectP
     switch (key.kind()) {
     case PropertyCondition::Equivalence: {
         return collector.addAdaptiveInferredPropertyValueWatchpoint([&](AdaptiveInferredPropertyValueWatchpoint& watchpoint) {
+            SharedCellLocker threadLocker { key.object() };
+            key.object()->structure()->prepareToWatchTransitions();
             if (hasBeenInvalidated(key, collector.concurrency()))
                 return false;
 
@@ -103,6 +105,8 @@ bool AdaptiveStructureWatchpointAdaptor::add(CodeBlock* codeBlock, const ObjectP
     }
     default: {
         return collector.addAdaptiveStructureWatchpoint([&](AdaptiveStructureWatchpoint& watchpoint) {
+            SharedCellLocker threadLocker { key.object() };
+            key.object()->structure()->prepareToWatchTransitions();
             if (hasBeenInvalidated(key, collector.concurrency()))
                 return false;
 
@@ -180,6 +184,11 @@ void DesiredWatchpoints::countWatchpoints(CodeBlock* codeBlock, CommonData* comm
 
 bool DesiredWatchpoints::reallyAdd(CodeBlock* codeBlock, CommonData* commonData)
 {
+    // Whoever changes one of these facts from now on finds the watchpoint.
+    EngineLocker locker { EngineLock::Watchpoints };
+    if (threadsEnabled() && !areStillValidOnMainThread(codeBlock->vm(), codeBlock))
+        return false;
+
     WatchpointCollector collector(*commonData);
     collector.materialize();
 
@@ -212,6 +221,7 @@ bool DesiredWatchpoints::reallyAdd(CodeBlock* codeBlock, CommonData* commonData)
 bool DesiredWatchpoints::areStillValidOnMainThread(VM& vm, CodeBlock* codeBlock)
 {
     for (auto [object, structure, offset, value] : m_loadedProperties) {
+        SharedCellLocker threadLocker { object };
         // If the structure changed, a structure check or a watchpoint covers the load.
         if (object->structure() != structure)
             continue;

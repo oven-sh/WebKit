@@ -295,6 +295,7 @@ bytecode/CheckPrivateBrandVariant.cpp
 bytecode/CodeBlock.cpp
 bytecode/CodeBlockHash.cpp
 bytecode/CodeBlockJettisoningWatchpoint.cpp
+bytecode/CodeInvalidation.cpp
 bytecode/CodeOrigin.cpp
 bytecode/CodeType.cpp
 bytecode/ComplexGetStatus.cpp

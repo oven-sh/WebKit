@@ -11277,9 +11277,12 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     m_graph.watchpoints().addLazily(globalObject->varReadOnlyWatchpointSet());
 
                 JSSegmentedVariableObject* scopeObject = uncheckedDowncast<JSSegmentedVariableObject>(JSScope::constantScopeForCodeBlock(resolveType, m_inlineStackTop->m_codeBlock));
+                Node* scopeNode = weakJSConstant(scopeObject);
                 Node* valueNode = get(bytecode.m_value);
-                addToGraph(PutGlobalVariable, OpInfo(operand), weakJSConstant(scopeObject), valueNode);
-                if (watchpoints && watchpoints->state() != IsInvalidated) {
+                if (threadsEnabled() && watchpoints && watchpoints->state() != IsInvalidated)
+                    addToGraph(NotifyWrite, OpInfo(watchpoints));
+                addToGraph(PutGlobalVariable, OpInfo(operand), scopeNode, valueNode);
+                if (!threadsEnabled() && watchpoints && watchpoints->state() != IsInvalidated) {
                     // Must happen after the store. See comment for GetGlobalVar.
                     addToGraph(NotifyWrite, OpInfo(watchpoints));
                 }
@@ -11293,9 +11296,11 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 Node* scopeNode = get(bytecode.m_scope);
                 Node* valueNode = get(bytecode.m_value);
 
+                if (threadsEnabled() && watchpoints && watchpoints->state() != IsInvalidated)
+                    addToGraph(NotifyWrite, OpInfo(watchpoints));
                 addToGraph(PutClosureVar, OpInfo(operand), scopeNode, valueNode);
 
-                if (watchpoints && watchpoints->state() != IsInvalidated) {
+                if (!threadsEnabled() && watchpoints && watchpoints->state() != IsInvalidated) {
                     // Must happen after the store. See comment for GetGlobalVar.
                     addToGraph(NotifyWrite, OpInfo(watchpoints));
                 }
@@ -14969,7 +14974,10 @@ bool ByteCodeParser::parse()
 
 bool parse(Graph& graph)
 {
-    return ByteCodeParser(graph).parse();
+    graph.setReplacesFoldedLoads(true);
+    bool result = ByteCodeParser(graph).parse();
+    graph.setReplacesFoldedLoads(false);
+    return result;
 }
 
 } // namespace JSC::DFG

@@ -172,8 +172,15 @@ private:
 enum WatchpointState : uint8_t {
     ClearWatchpoint = 0,
     IsWatched = 1,
-    IsInvalidated = 2
+    IsInvalidated = 2,
+    // Only with threads, under EngineLock::Watchpoints: the thread that holds it has not yet told all that depend on the set.
+    // It is invalidated for whoever wants to rely on it. Whoever is about to make such a change too has to wait for the lock.
+    IsBeingFired = 3,
 };
+
+constexpr bool isInvalidatedOrBeingFired(WatchpointState state) { return state & 2; }
+// Whether somebody who fires the set has anything to do, or to wait for.
+constexpr bool isWatchedOrBeingFired(WatchpointState state) { return state & 1; }
 
 class InlineWatchpointSet;
 class DeferredWatchpointFire;
@@ -216,7 +223,7 @@ public:
     // issuing a load-load fence prior to querying the state.
     bool isStillValid() const
     {
-        return state() != IsInvalidated;
+        return !isInvalidatedOrBeingFired(state());
     }
     // Like isStillValid(), may be called from another thread.
     bool hasBeenInvalidated() const { return !isStillValid(); }
@@ -237,7 +244,7 @@ public:
         if (state() == IsWatched)
             return;
         EngineLocker locker { EngineLock::Watchpoints };
-        if (threadsEnabled() && state() == IsInvalidated) [[unlikely]]
+        if (threadsEnabled() && state() != ClearWatchpoint) [[unlikely]]
             return;
         m_state.storeWithStoreFence(IsWatched);
     }
@@ -245,7 +252,7 @@ public:
     template <typename T>
     void fireAll(VM& vm, T& fireDetails)
     {
-        if (state() != IsWatched) [[likely]]
+        if (!isWatchedOrBeingFired(state())) [[likely]]
             return;
         fireAllSlow(vm, fireDetails);
     }
@@ -270,7 +277,7 @@ public:
         EngineLocker locker { EngineLock::Watchpoints };
         if (state() == IsWatched)
             fireAll(vm, detail);
-        else if (state() != IsInvalidated)
+        else if (state() == ClearWatchpoint)
             m_state.storeWithStoreFence(IsInvalidated);
     }
     
@@ -278,6 +285,10 @@ public:
     {
         invalidate(vm, StringFireDetail(reason));
     }
+
+    // With threads, touch() together with the store that it belongs to. The first one comes before the set is watched, so that
+    // nobody takes the value before it for a constant. Any other comes after the set has fired.
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL void storeAndTouch(VM&, const FireDetail&, const ScopedLambda<void()>& store);
     
     bool isBeingWatched() const
     {
@@ -356,7 +367,7 @@ public:
     // only in the case of races, and should be rare.
     bool hasBeenInvalidated() const
     {
-        return state() == IsInvalidated;
+        return isInvalidatedOrBeingFired(state());
     }
     
     // Like hasBeenInvalidated(), may be called from another thread.
@@ -372,7 +383,7 @@ public:
         if (threadsEnabled() && state() != ClearWatchpoint) [[unlikely]]
             return;
         EngineLocker locker { EngineLock::Watchpoints };
-        if (threadsEnabled() && state() == IsInvalidated) [[unlikely]]
+        if (threadsEnabled() && state() != ClearWatchpoint) [[unlikely]]
             return;
         uintptr_t data = m_data.loadRelaxed();
         if (isFat(data)) {
@@ -380,7 +391,8 @@ public:
             return;
         }
         ASSERT(decodeState(data) != IsInvalidated);
-        m_data.storeRelaxed(encodeState(IsWatched));
+        // Whoever sees this takes what has been stored before it for a constant.
+        m_data.storeWithStoreFence(encodeState(IsWatched));
     }
 
     template <typename T>
@@ -401,7 +413,7 @@ public:
             WatchpointState state = fat(data)->state();
             if (state == IsWatched)
                 protect(fat(data))->fireAll(vm, detail);
-            else if (state != IsInvalidated)
+            else if (state == ClearWatchpoint)
                 fat(data)->m_state.storeWithStoreFence(IsInvalidated);
             return;
         }
@@ -419,7 +431,7 @@ public:
         uintptr_t data = m_data.loadRelaxed();
         if (isFat(data)) {
             WatchpointState state = fat(data)->state();
-            if (state == IsInvalidated)
+            if (isInvalidatedOrBeingFired(state))
                 return;
             if (state == ClearWatchpoint)
                 fat(data)->startWatching();
@@ -439,6 +451,9 @@ public:
     {
         touch(vm, StringFireDetail(reason));
     }
+
+    // See WatchpointSet.
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL void storeAndTouch(VM&, const FireDetail&, const ScopedLambda<void()>& store);
 
     // Note that for any watchpoint that is visible from the DFG, it would be incorrect to write code like:
     //
@@ -533,7 +548,7 @@ private:
     template<typename T>
     NEVER_INLINE void fireAllWithThreads(VM& vm, T& fireDetails)
     {
-        if (state() != IsWatched)
+        if (!isWatchedOrBeingFired(state()))
             return;
         EngineLocker locker { EngineLock::Watchpoints };
         fireAllImpl(vm, fireDetails);
@@ -587,11 +602,22 @@ public:
 
     NODELETE JS_EXPORT_PRIVATE void takeWatchpointsToFire(WatchpointSet*);
 
+    // With threads the set is being fired until then, and the lock of the watchpoints is held.
+    void didFire()
+    {
+        if (threadsEnabled()) [[unlikely]]
+            didFireWithThreads();
+    }
+
 protected:
     WatchpointSet& watchpointsToFire() LIFETIME_BOUND { return m_watchpointsToFire; }
 
 private:
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL void didFireWithThreads();
+
     WatchpointSet m_watchpointsToFire;
+    RefPtr<WatchpointSet> m_setBeingFired;
+    std::optional<EngineLocker> m_locker;
 };
 
 } // namespace JSC

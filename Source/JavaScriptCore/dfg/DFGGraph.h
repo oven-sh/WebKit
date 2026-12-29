@@ -1253,6 +1253,11 @@ public:
     DesiredIdentifiers& identifiers() LIFETIME_BOUND { return m_plan.identifiers(); }
     DesiredWatchpoints& watchpoints() LIFETIME_BOUND { return m_plan.watchpoints(); }
 
+    // With threads, whether a load may be replaced by the value that a watchpoint guards. Whoever sets this replaces the node. To prove
+    // something about a load that stays is not enough: the load can return a newer value than the one that has been watched.
+    bool mayFoldLoads() const { return !usesThreads() || m_replacesFoldedLoads; }
+    void setReplacesFoldedLoads(bool value) { m_replacesFoldedLoads = value; }
+
     const WTF::BitSet<256>* tryGetConstantRegExpFirstCharacterBitmap(Node*, FirstCharacterFilterPosition);
     const WTF::BitSet<256>* regExpFirstCharacterBitmap(RegExp*, FirstCharacterFilterPosition);
     RegExpTestFilter regExpTestFilter(Node* regExpObject);
@@ -1711,6 +1716,7 @@ private:
         return DontSpeculateInt32;
     }
 
+    bool m_replacesFoldedLoads { false };
     B3::SparseCollection<Node> m_nodes;
     SegmentedVector<RegisteredStructureSet, 16> m_structureSets;
     Prefix m_prefix;
