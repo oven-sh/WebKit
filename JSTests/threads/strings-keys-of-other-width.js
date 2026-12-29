@@ -38,3 +38,11 @@ for (let round = 0; round < 4; ++round) {
         shouldBe(object[key], count - 1);
     }
 }
+
+// A short part of a 16-bit text becomes 8-bit if it can.
+for (const [word, isNarrow] of [["international", true], ["\xff".repeat(16), true], ["\xff".repeat(15) + "\u0100", false]]) {
+    const part = ["\u2014", word, "."].join(" ").slice(2, -2);
+    new Set([part]);
+    shouldBe(is8BitString(part), isNarrow);
+    shouldBe(part, word);
+}

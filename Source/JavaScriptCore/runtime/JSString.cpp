@@ -352,8 +352,14 @@ static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstringImpl(const JSRopeSt
     UNUSED_PARAM(string);
 #endif
     // Threads that cut up one text would all be writing to its reference count. A longer copy would have to be reported to the heap.
-    if (threadsEnabled() && length <= (base.is8Bit() ? 256 : 128)) [[unlikely]]
-        return base.is8Bit() ? StringImpl::create(base.span8().subspan(offset, length)) : StringImpl::create(base.span16().subspan(offset, length));
+    if (threadsEnabled() && length <= (base.is8Bit() ? 256 : 128)) [[unlikely]] {
+        if (base.is8Bit())
+            return StringImpl::create(base.span8().subspan(offset, length));
+        // This is the last chance of a word to get the width of its atom. Longer strings of different widths are slow to compare.
+        constexpr unsigned maxLengthOfWord = 16;
+        auto characters = base.span16().subspan(offset, length);
+        return length <= maxLengthOfWord && WTF::charactersAreAllLatin1(characters) ? StringImpl::create8BitUnconditionally(characters) : StringImpl::create(characters);
+    }
     return StringImpl::createSubstringSharingImpl(base, offset, length);
 }
 
