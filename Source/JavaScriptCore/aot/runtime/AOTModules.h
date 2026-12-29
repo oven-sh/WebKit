@@ -2199,6 +2199,18 @@ public:
     JSValue resolveDynamic(JSValue specifier, ModuleID referrer, ResolvedSpecifierForm);
 
     JSPromise* import(ModuleID, ModuleID referrer, JSValue options = jsUndefined());
+    // Around a step of an import that makes promises of its own. See JSPromise::isOfImportStatement().
+    template<typename Function> JSPromise* importFor(bool isStatement, const Function& start)
+    {
+        SetForScope isImportOfStatement(m_isImportOfStatement, isStatement);
+        JSPromise* promise = start();
+        if (isStatement && promise) [[unlikely]]
+            promise->markAsOfImportStatement();
+        return promise;
+    }
+    [[nodiscard]] SetForScope<bool> resumeImportOf(JSValue promise) { return SetForScope<bool>(m_isImportOfStatement, uncheckedDowncast<JSPromise>(promise)->isOfImportStatement()); }
+    JSPromise* createPromiseOfImport();
+    bool m_isImportOfStatement { false };
     void resumeDelayedImport(JSArray* deferredCall);
     bool m_isResumingDelayedImport { false };
     bool m_wasHeldForBody { false };

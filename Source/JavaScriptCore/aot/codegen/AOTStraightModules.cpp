@@ -30,9 +30,11 @@ static StraightArgument moduleIndexArgument(ModuleID module)
     return StraightArgument::word(module.index());
 }
 
-static StraightArgument operandOrUndefinedInStraightModule(ValueID operand)
+static StraightArgument optionsOfImportInStraightModule(const BodyValue& value)
 {
-    return operand ? StraightArgument(operand) : StraightArgument::boxed(jsUndefined());
+    if (value.isOfStatement())
+        return StraightArgument::boxed(JSValue());
+    return value.optionsOperand() ? StraightArgument(value.optionsOperand()) : StraightArgument::boxed(jsUndefined());
 }
 
 static StraightArgument stringNumberInStraightModule(StraightEmitter& emitter, StringID string)
@@ -192,7 +194,7 @@ void StraightEmitter::generateModule(const BodyValue& value)
         define(value);
         return;
     case Opcode::ImportModule:
-        callOperation(value, RuntimeOperation::ImportModule, { moduleIndexArgument(value.module()), operandOrUndefinedInStraightModule(value.optionsOperand()), moduleIndexArgument(value.referrer()) });
+        callOperation(value, RuntimeOperation::ImportModule, { moduleIndexArgument(value.module()), optionsOfImportInStraightModule(value), moduleIndexArgument(value.referrer()) });
         define(value);
         return;
     case Opcode::RequireModule:
@@ -268,7 +270,7 @@ void StraightEmitter::generateModule(const BodyValue& value)
         callOperation(value, RuntimeOperation::ThrowModuleFailure, { StraightArgument::word(value.failure().index()), StraightArgument::word(value.isForRequire()) }, { .neverReturns = true });
         return;
     case Opcode::ImportDynamic:
-        callOperation(value, RuntimeOperation::ImportDynamic, { value.specifierOperand(), operandOrUndefinedInStraightModule(value.optionsOperand()), moduleIndexArgument(value.referrer()) });
+        callOperation(value, RuntimeOperation::ImportDynamic, { value.specifierOperand(), optionsOfImportInStraightModule(value), moduleIndexArgument(value.referrer()) });
         define(value);
         return;
     case Opcode::RequireDynamic:

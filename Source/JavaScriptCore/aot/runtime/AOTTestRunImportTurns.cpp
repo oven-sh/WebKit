@@ -397,6 +397,7 @@ void Modules::makeCallAgain(BatchedFetch& text)
     SetForScope callSequenceNumber(m_resumingCallSequenceNumber, text.callSequenceNumber);
     didRefetchFile(text.file);
     bool wasHeldBeforeWalk = holdsLinksOfLoadThatMayFail(text.module);
+    auto isImportOfStatement = resumeImportOf(promise);
     JSPromise* loaded = startImport(text.module, text.referrerAsyncOrder, text.caller, ImportSourceState::Arrived, promise);
     bool walkFiledLinks = !wasHeldBeforeWalk && holdsLinksOfLoadThatMayFail(text.module);
     if (scope.exception()) [[unlikely]] {

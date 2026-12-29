@@ -1009,17 +1009,23 @@ void JSPromise::resolvePromise(JSGlobalObject* globalObject, VM& vm, JSValue res
     auto* resolutionObject = asObject(resolution);
     if (resolutionObject->inherits<JSPromise>()) {
         auto* promise = uncheckedDowncast<JSPromise>(resolutionObject);
-        if (promise->isThenFastAndNonObservable()) {
 #if USE(BUN_JSC_ADDITIONS)
+        passMarkOfImportStatementTo(promise);
+        if (promise->isThenFastAndNonObservable() || isOfImportStatement())
             return promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolutionObject, this, AsyncContextSwapScope::current(vm, globalObject));
 #else
+        if (promise->isThenFastAndNonObservable())
             return promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolutionObject, this, jsUndefined());
 #endif
-        }
     }
 
     if (isDefinitelyNonThenable(resolutionObject, globalObject))
         return fulfillPromise(vm, resolution);
+
+#if USE(BUN_JSC_ADDITIONS)
+    if (isOfImportStatement()) [[unlikely]]
+        return fulfillPromise(vm, resolution);
+#endif
 
     JSValue then;
     JSValue error;
@@ -1344,6 +1350,10 @@ void JSPromise::resolveWithInternalMicrotaskForAsyncAwait(JSGlobalObject* global
         auto* promise = uncheckedDowncast<JSPromise>(resolution);
         if (promise->realm() == globalObject && promiseSpeciesWatchpointIsValid(vm, promise)) [[likely]]
             return promise->performPromiseThenWithInternalMicrotask(vm, task, nullptr, context BUN_ASYNC_CONTEXT);
+#if USE(BUN_JSC_ADDITIONS)
+        if (promise->isOfImportStatement())
+            return promise->performPromiseThenWithInternalMicrotask(vm, task, nullptr, context, asyncContext);
+#endif
 
         JSValue constructor;
         JSValue error;
