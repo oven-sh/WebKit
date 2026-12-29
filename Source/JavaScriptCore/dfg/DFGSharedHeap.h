@@ -10,9 +10,11 @@
 #include "DFGAbstractHeap.h"
 #include "DFGEdge.h"
 #include "DFGNodeFlags.h"
+#include "DFGNodeType.h"
 #include "Opcode.h"
 #include "Options.h"
 #include "PropertyOffset.h"
+#include <wtf/BitVector.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/Vector.h>
@@ -48,11 +50,64 @@ struct State {
     HashSet<Node*> readsThatMayBeRepeated;
     HashSet<Node*> readsOfNewArrays;
     HashMap<Node*, Hold> holdsOfStores;
+    // For validation: the object and structures of each retest that a point stands for.
+    HashMap<Node*, std::pair<Node*, const RegisteredStructureSet*>> watchedRetests;
 };
+
+// Only the common ones are listed.
+constexpr bool concludesNothingFromHeader(NodeType op)
+{
+    switch (op) {
+    case AssertNotEmpty:
+    case Branch:
+    case Call:
+    case Check:
+    case CheckIsConstant:
+    case Construct:
+    case DirectCall:
+    case DirectConstruct:
+    case DirectTailCallInlinedCaller:
+    case ExitOK:
+    case FencedStoreBarrier:
+    case FilterCallLinkStatus:
+    case FilterGetByStatus:
+    case FilterPutByStatus:
+    case Flush:
+    case GetButterfly:
+    case GetByOffset:
+    case GetClosureVar:
+    case GetExecutable:
+    case GetLocal:
+    case GetScope:
+    case InvalidationPoint:
+    case JSConstant:
+    case Jump:
+    case KillStack:
+    case MovHint:
+    case Phantom:
+    case PhantomLocal:
+    case PutByOffset:
+    case PutClosureVar:
+    case PutHint:
+    case PutStack:
+    case PutStructure:
+    case RetestStructure:
+    case Return:
+    case SetLocal:
+    case SkipScope:
+    case TailCallInlinedCaller:
+    case Upsilon:
+    case ZombieHint:
+        return true;
+    default:
+        return false;
+    }
+}
 
 // A node that is executed finds the heap as it is. So the abstract interpreter concludes nothing about it from what may be stale.
 void forgetStructureIfReadAgain(Graph&, Node*, Edge, AbstractValue&);
 void forgetValueIfLoaded(Graph&, Node*, AbstractValue&);
+bool mayHaveKnownValue(Graph&, Node*);
 bool tryFoldLoad(Graph&, InPlaceAbstractState&, InsertionSet&, unsigned index, Node*);
 // False for a few common bytecodes that fold nothing.
 bool hasPlaceOfPoint(OpcodeID);
@@ -69,11 +124,6 @@ inline AbstractHeap fixedMiscFields() { return AbstractHeap(MiscFields, static_c
 using Heaps = Vector<AbstractHeap, 32>;
 Heaps heapsObservedBy(Graph&, Node*);
 
-// An object that has been loaded before can be used again, with all that is known of it, if a second load finds the same.
-bool mayCompareWithOlderValue(Graph&, Node*);
-void insertReload(Graph&, InsertionSet&, unsigned index, NodeOrigin, Node* load, Node* olderValue);
-
-bool tryFoldProperty(Graph&, Structure*, PropertyOffset);
 void describeStore(Graph&, StorageAccessData&, const PutByVariant&);
 
 // See $vm.meetBetweenNodes().
@@ -89,6 +139,12 @@ uint32_t limitOfExitBefore(Node*);
 
 // Takes the poll out of each innermost loop that calls nothing, into a new loop around it.
 bool performStripMining(Graph&);
+
+// The blocks with a CheckTraps, and the first if the prologue polls.
+BitVector blocksWithPoll(Graph&);
+
+// Behind the last phase that changes loops. Each cycle polls or counts towards a poll, and no count begins before a first poll.
+bool pollsOnEveryPath(Graph&);
 
 // Behind all phases that move or remove accesses. False if the graph has a store that cannot be made safe.
 [[nodiscard]] bool tryLowerSharedAccesses(Graph&);

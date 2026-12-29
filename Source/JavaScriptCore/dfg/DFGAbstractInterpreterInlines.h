@@ -26,6 +26,7 @@
 #pragma once
 
 #include "DFGSharedElements.h"
+#include "DFGSharedAccessValidation.h"
 #include "DFGSharedHeap.h"
 #include "dfg/DFGNodeType.h"
 #if ENABLE(DFG_JIT)
@@ -176,6 +177,8 @@ void AbstractInterpreter<AbstractStateType>::startExecuting()
 template<typename AbstractStateType>
 NEVER_INLINE void AbstractInterpreter<AbstractStateType>::forgetStructuresThatAreReadAgain(Node* node)
 {
+    if (SharedHeap::concludesNothingFromHeader(node->op()))
+        return;
     m_graph.doToChildren(node, [&](Edge edge) {
         if (!edge->isTuple() && (forNode(edge).m_type & SpecObject))
             SharedHeap::forgetStructureIfReadAgain(m_graph, node, edge, forNode(edge));
@@ -463,6 +466,11 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     verifyEdges(node);
     
     m_state.createValueForNode(node);
+
+#if ASSERT_ENABLED
+    if (node->op() == MatchStructure || node->op() == MultiGetByOffset || node->op() == MultiPutByOffset || node->op() == MultiDeleteByOffset)
+        validateThatProofIsForgotten(m_graph, forNode(node->child1()));
+#endif
     
     switch (node->op()) {
     case JSConstant:
@@ -5825,7 +5833,6 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case FilterDeleteByStatus:
     case RetestStructure:
     case ExpectAccess:
-    case CheckReload:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case ClearCatchLocals:
@@ -6158,6 +6165,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
     }
     
+    ASSERT(!m_graph.usesThreads() || !node->hasResult() || node->isTuple() || !forNode(node).m_value || SharedHeap::mayHaveKnownValue(m_graph, node));
     return m_state.isValid();
 }
 
@@ -6406,6 +6414,10 @@ template<typename AbstractStateType>
 FiltrationResult AbstractInterpreter<AbstractStateType>::filter(
     AbstractValue& value, const RegisteredStructureSet& set, SpeculatedType admittedTypes)
 {
+#if ASSERT_ENABLED
+    if (!value.m_structure.isSubsetOf(set))
+        validateThatProofIsForgotten(m_graph, value);
+#endif
     if (value.filter(m_graph, set, admittedTypes) == FiltrationOK)
         return FiltrationOK;
     m_state.setIsValid(false);
@@ -6416,6 +6428,10 @@ template<typename AbstractStateType>
 FiltrationResult AbstractInterpreter<AbstractStateType>::filterArrayModes(
     AbstractValue& value, ArrayModes arrayModes, SpeculatedType admittedTypes)
 {
+#if ASSERT_ENABLED
+    if (value.m_arrayModes & ~arrayModes)
+        validateThatProofIsForgotten(m_graph, value);
+#endif
     if (value.filterArrayModes(arrayModes, admittedTypes) == FiltrationOK)
         return FiltrationOK;
     m_state.setIsValid(false);

@@ -104,7 +104,6 @@ private:
     WriteBarrier<AbstractModuleRecord> m_moduleRecord;
     const bool m_isDeferred;
 #if USE(BUN_JSC_ADDITIONS)
-    bool m_isOverridingValue = false;
     // m_isDeferred, or the record or one it re-exports from has live exports. A record has them from the time it is created.
     // Where upstream tests m_isDeferred, this is tested instead. So any other namespace object does no more work than upstream's.
     bool m_isDeferredOrLive;

@@ -198,8 +198,6 @@ private:
                 OpInfo(m_node->arrayMode().asWord()), Edge(base.node(), KnownCellUse), storage);
             if (m_node->arrayMode().mayBeResizableOrGrowableSharedTypedArray())
                 m_insertionSet.insertNode(m_nodeIndex, SpecNone, ExitOK, m_node->origin.withExitOK(true));
-            if (Options::keepBoundsWithThreads() && m_node->op() == GetByVal && m_node->arrayMode().usesButterfly())
-                length->mergeFlags(NodeNeedsNoRetest);
             checkInBounds = m_insertionSet.insertNode(m_nodeIndex, SpecInt32Only, CheckInBounds, m_node->origin, index, Edge(length, KnownInt32Use));
         }
 

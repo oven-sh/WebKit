@@ -286,6 +286,9 @@ change sees the caches cleared. Whoever adds a watchpoint holds `EngineLock::Wat
 object's lock too. The test inflates the structure's set, and only a transition from such a structure takes that lock. Changing the
 prototype of a prototype takes it as well, so two threads cannot close a cycle.
 
+The getter and the setter of a custom accessor take their own locks. Their caller may hold the receiver's, but a cache or the function of a descriptor
+need not, so the receiver may have changed since the lookup. A store fence precedes the setter, which can publish the value with a plain store.
+
 The callback of a lazy static property runs under the object's lock. If it lets go of it, by running JavaScript for instance,
 another thread can run it too. The first value that is stored stands, and every thread gets that one.
 

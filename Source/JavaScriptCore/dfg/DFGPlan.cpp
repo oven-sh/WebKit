@@ -210,6 +210,13 @@ void Plan::setCodeWithThreads(JSC::JITCode& code)
     m_codeBlock->setDFGJITData(JITData::createWithThreads(*m_codeBlock));
 }
 
+// tryLowerSharedAccesses() looks once more.
+static consteval bool mayMakeRefusedNode(std::string_view phase)
+{
+    return phase == "performFixup" || phase == "performStrengthReduction" || phase == "performConstantFolding"
+        || phase == "performVarargsForwarding" || phase == "performArgumentsElimination" || phase == "performObjectAllocationSinking";
+}
+
 Plan::CompilationPath Plan::compileInThreadImpl()
 {
     std::optional<SharedCodeScope> sharedCodeScope;
@@ -252,7 +259,9 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         }                                                        \
         dfg.nextPhase();                                         \
         changed |= phase(dfg);                                   \
-        if (usesThreads() && isRefusedForThreads(dfg)) {         \
+        if ((ASSERT_ENABLED || mayMakeRefusedNode(#phase))       \
+            && usesThreads() && isRefusedForThreads(dfg)) {      \
+            ASSERT(mayMakeRefusedNode(#phase));                  \
             m_finalizer = makeUnique<FailedFinalizer>(*this);    \
             return FailPath;                                     \
         }                                                        \
@@ -292,6 +301,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         validate(dfg);
     
     RUN_PHASE(performPredictionPropagation);
+#if ASSERT_ENABLED
+    if (usesThreads() && Options::validateSharedAccesses())
+        validateOrderOfParsedTests(dfg);
+#endif
     RUN_PHASE(performFixup);
     RUN_PHASE(performInvalidationPointInjection);
     if (threadsEnabled() && !usesThreads() && usesHeapBeforeInvalidationPoint(dfg)) [[unlikely]] {
@@ -433,6 +446,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         if (usesThreads()) {
             SetForScope fixAvailabilityScope(dfg.m_shouldFixAvailability, true);
             RUN_PHASE(performStripMining);
+            if (!pollsOnEveryPath(dfg)) {
+                m_finalizer = makeUnique<FailedFinalizer>(*this);
+                return FailPath;
+            }
             RUN_PHASE(performCriticalEdgeBreaking);
         }
         RUN_PHASE(performSSAConversion);
@@ -483,8 +500,6 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             RUN_PHASE(performValueRepReduction);
             RUN_PHASE(performStrengthReduction);
         }
-        if (usesThreads() && (Options::compareReloadsWithThreads() || Options::keepBoundsWithThreads())) [[unlikely]]
-            RUN_PHASE(performGlobalCSEWithReloads);
         if (changed) {
             // State-at-tail and state-at-head will be invalid if we did strength reduction since
             // it might increase live ranges.

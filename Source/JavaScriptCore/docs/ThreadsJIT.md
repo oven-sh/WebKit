@@ -142,7 +142,7 @@ So readers need no owner, no right and no watchpoint, and do not write to the ob
 
 | Access | Code, for any thread |
 | --- | --- |
-| Read a named property or a variable | As without threads |
+| Read a named property or a variable | As without threads, but [in order](#no-older-value-after-a-newer-one) and with a test of its own |
 | Read an element or a length | A look at the held bit and at the butterfly, and then as without threads |
 | Overwrite a variable | As without threads |
 | Any store to an object that has not escaped | As without threads |
@@ -159,7 +159,7 @@ Two facts of different times have no intersection, and a node that is executed f
   and a node with an array mode of its own, which has to test what it needs.
   It gets no watched value either. That is the same in every phase, so what it knows is only ever about the nodes as they are.
 - **Whoever lets a proof stand for a look at a header leaves a `RetestStructure`.** Constant folding does so for each operand of each node that it replaces, and LICM for a test that it hoists. The last phase drops it if the object is new,
-  in a write, or was tested by the last shared access. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly.
+  in a write, or was tested by the last shared access, or if the structures are watched and an invalidation point lies behind that access. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly. Nor does the test for an element of a typed array, which only asks for its class.
 
 Memory safety never rests on a structure being the current one. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
 **An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
@@ -178,20 +178,6 @@ With `threadsUseJIT()`, **a slot has one name and one kind for as long as its ob
 
 So a `GetByOffset` is safe behind a test of any age. The butterfly is loaded anew for each named access. Inline caches keep their second look at the header.
 On ARM64 each read depends on a load of the structure, and each store that needs a write barrier has a store fence in front (`PublicationFence`). The table below does not have those costs.
-
-### Overwriting in the cell
-
-Only optimized code with `usePlainStoresWithThreads` does this outside of a write, and that is off: the processor can test the structure before an earlier store is visible,
-so `o.x = 10; o.y = 11` against `delete o.y; o.x = 1` could end with the first store and without the second.
-
-A late store is safe: it lands in the property's slot, or in a retired one, and then counts as made before the deletion. But it must not land in a property that has become read-only, whose value has been folded,
-or that `Object.defineProperty()` reads and writes back. So the group has two bits for each hash of a name, an offset and an inline capacity. They go from *unclaimed* to *plain* or *guarded*, by a compare-and-swap.
-
-- The compiler claims *plain* for an overwrite, and watches that. If the key is guarded, the store is a write.
-- Whoever folds a value in a cell claims *guarded*. If the key is plain, there is no fold.
-- A freeze, such a definition and `Thread.restrict()` claim *guarded* under the object's lock, before they read it. If the key is plain, they invalidate its code, make it guarded and look at the object again.
-  That happens once for a key, and stops the other threads only if one of them has compiled such a store. Their other claims are needed only while they have the lock, so a collection drops them when there are many.
-- `Atomics` change such a slot by a compare-and-swap, and C++ loads it once and whole, both as for a compiled object. The interpreter and the inline caches make no plain stores.
 
 ### Elements
 
@@ -213,12 +199,12 @@ A kept value is only wrong if the thread has seen something newer by another way
 Every heap is shared unless `isShared()` lists it. That goes for each node that touches one, or a structure, by `clobberize()`. In B3 each of those loads and stores has a fence that needs no instruction (`MemoryValue::fenceOfCompiler()`), so no phase drops, moves or repeats it.
 So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsKeepProgramOrder` a load would only count as a store to its own heap.
 
+- A prototype that cannot be watched is only tested behind the receiver. An access that would test it first stays generic.
 - **A bytecode that rests on a watchpoint has an invalidation point** at its start and behind each of its tests. No phase works out where an exit is legal: the parser leaves a place at the start of each bytecode and checkpoint (`NodeIsPlaceOfPoint`),
   and a test exits itself. A store has one in its write. A few common bytecodes have no place (`hasPlaceOfPoint()`), and a fold in one of them fails the compilation.
   `DesiredWatchpoints::addLazily()` notes the bytecode. The last phase leaves out a point with no shared access in front of it, or with no effect before the next.
   If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
-- There are four exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor), `keepProofsOfElementsWithThreads`,
-  `keepBoundsWithThreads` (an element can be read behind a shorter length) and `compareReloadsWithThreads`.
+- There are two exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor) and `keepProofsOfElementsWithThreads`.
 
 `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
 
@@ -241,6 +227,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
             test the structure, or the shape and the butterfly, again;  store
     end:    vm.section = null;  if (vm.hasLocked) call a thunk, which unlocks and runs the write barrier
 
+- Overwriting in the cell needs one too. Otherwise the processor could test the structure before an earlier store is visible, and `o.x = 10; o.y = 11` against `delete o.y; o.x = 1` could end with only the first.
 - Beginning cannot fail, changes no register and is no safepoint. A tagged cell needs no barrier, so the last test takes the place of the barrier's. No constant names the VM.
 - A write has no allocation or poll in it, and calls nothing that could lock. An OSR exit ends it first. Nothing is nuked. Readers do not see a section, so its stores keep their order.
 - A *shared* write shares the lock where it has to lock. That is for overwriting an element, and for reading what moves.
@@ -253,11 +240,18 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 ### Polls and loops
 
 **`CheckTraps` clobbers the world,** like a call. That covers a switch of Threads, a detached buffer and `while (!ctl.stop)`. An inlined function has none at its entry.
+The entry of a catch has one, since a throw is no edge. The FTL refuses a graph with a cycle, or with a way from an entry to a strip, that has none (`pollsOnEveryPath()`).
 
 In the FTL an innermost loop that calls nothing runs in *strips* of up to 1024 turns, or of one with `jsThreadsPreemptAtPolls`. The inner loop only counts, and the poll is in a loop around it. So whatever is hoisted is loaded and tested again for each strip, and
 a loop whose only shared access is one load sees a write as late as a [burst](Threads.md#bursts) does. A strip can [hold](#holds) the arrays that it overwrites, as a burst does (`LoopHolds`), by the thread's tag or by the shared bit, which outlasts a collection.
 
 ### Why this one
+
+The estimates below were too low. They had overwrites in the cell as plain stores, loads out of order, and the ordinary inline caches and runtime. As built, with flags at the invalidation points and before B3 had its fences,
+one Thread took 1.82 times the ordinary JIT's time on 19 programs of JetStream 2. Leaving out one cost after another gave 1.70 (a `nop` for each flag), 1.65 (plain stores), 1.35 (no order), 1.26 (no writes) and 1.19 (no polls or points).
+
+The last column is the worst whole program. A single loop can lose far more, because whatever depends on a field stays in it: `out[i] = i * Math.cos(o.angle)` takes about 20 times as long,
+and `o.a[i] += o.b[i] * 2` on `Float64Array`s about 6 times. Reading the field into a variable in front of the loop avoids that.
 
 The ordinary FTL was made to pay each cost, on Linux x86-64. The times are after warming up. The first two columns are good to about 2%, and the mean of 18 programs of JetStream 2 to 1%.
 
@@ -300,7 +294,7 @@ watchpoint is limited instead, so that this does no harm.
 | | Example | How the change is made |
 | --- | --- | --- |
 | *Fold* | The value of a variable, of a method or of a lookup that misses, the one closure of a function, the structure of an object | Under any lock, with no wait |
-| *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`) | With the other threads stopped, as today |
+| *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`). No object masquerades as `undefined`. No variable is read-only. An `export const` is not replaced (`overrideExportValue()`) | With the other threads stopped, as today |
 | *Test* | An object has had a certain structure, shape, butterfly or length | There is no watchpoint. See [The heap](#the-heap) |
 
 - **A fold may be wrong for a moment, but not harmful.** It counts as read at the last invalidation point, which tests a flag. Whatever B has learnt from a call, a lock or a poll comes before such a point.
@@ -309,7 +303,7 @@ watchpoint is limited instead, so that this does no harm.
   and the abstract interpreter does not (`Graph::mayFoldLoads()`). It is the same for an object that a constructor makes: the code asks for the allocation profile again.
 - **What runs no JavaScript is never a fold,** if something would go wrong should it run some after all: an unobservable `toString()`, or a plain store to an object whose prototype has no setter.
 - **A store never rests on a fold alone.** B could store after the change has been seen. So a store to a `lastIndex`, or of a new property, tests again under the lock that
-  the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost. So are [overwriting in the cell](#overwriting-in-the-cell) and a store to a variable that could become read-only, which rest on a stop.
+  the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost. So is a store to a variable that could become read-only, which rests on a stop.
 - **A new kind of fact is a *stop* if its change can be foreseen before any lock is taken.** "No other thread has written to an object of this structure" is one: the thread that is about to be the first stops
   the threads that depend on it, and then starts its operation over. It needs a limit, as `DataWatchpoint` has one: after a few such stops nothing more is compiled from that kind of fact.
 

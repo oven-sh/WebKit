@@ -699,6 +699,7 @@ private:
 
         Edge storage = storageOf(m_graph, node);
         storage->setOp(GetValidatedButterfly);
+        storage->mergeFlags(NodeIsExitOfThreads);
         storage->setArrayMode(mode);
         m_changed = true;
         if (!readsElement)

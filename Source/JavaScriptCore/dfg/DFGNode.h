@@ -102,7 +102,6 @@ struct StorageAccessData {
     unsigned identifierNumber;
     // For a store with threads, unless its object is new: the structures that it is right for.
     RegisteredStructureSet* structures { nullptr };
-    bool overwrites { false };
     // It closes a cycle of objects that have just been materialized.
     bool initializes { false };
 };
@@ -2588,8 +2587,9 @@ public:
     void convertRetestToCheckStructure()
     {
         ASSERT(op() == RetestStructure);
+        NodeFlags keptFlags = flags() & NodeIsTestOfCondition;
         setOpAndDefaultFlags(CheckStructure);
-        mergeFlags(NodeIsExitOfThreads);
+        mergeFlags(keptFlags | NodeIsExitOfThreads);
         child1() = Edge(child1().node(), static_cast<UseKind>(m_opInfo2.as<uint32_t>()));
     }
 

@@ -215,7 +215,6 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     }
 
     CellLocker locker { this };
-    PlainStores::ruleOut(vm, this);
     if (isRestrictedToThread(this)) {
         if (!ThreadRestriction::isOnOwningThread(vm, this))
             ThreadRestriction::throwAccessError(globalObject, scope);

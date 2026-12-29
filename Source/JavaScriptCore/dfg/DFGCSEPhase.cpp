@@ -209,6 +209,13 @@ public:
 #endif
     }
 
+    // With threads each access clobbers, which takes time for each entry. Those of fields that never change would pile up.
+    void limitHeapEntries()
+    {
+        if (m_heapMap.size() > 32)
+            clobber(Heap, true);
+    }
+
     void clear()
     {
         m_abstractHeapStackMap.clear();
@@ -371,6 +378,8 @@ private:
             m_impureLength = 0;
         }
     
+        void limitHeapEntries() { }
+
         NODELETE void write(AbstractHeap heap)
         {
             if (heap.kind() == SideState)
@@ -439,6 +448,8 @@ private:
             m_impureMap.clear();
         }
     
+        void limitHeapEntries() { m_impureMap.limitHeapEntries(); }
+
         void write(AbstractHeap heap)
         {
             bool clobberConservatively = false;
@@ -484,6 +495,8 @@ private:
             m_pureMap.clear();
             m_impureMap.clear();
         }
+
+        void limitHeapEntries() { }
 
         void write(AbstractHeap heap)
         {
@@ -670,6 +683,8 @@ private:
         NEVER_INLINE void forgetOlderValues()
         {
             auto heaps = SharedHeap::heapsObservedBy(m_graph, m_node);
+            if (!heaps.isEmpty())
+                m_maps.limitHeapEntries();
             for (AbstractHeap heap : heaps)
                 m_maps.write(heap);
             if (!heaps.isEmpty() && m_lastDefinition.second)
@@ -696,11 +711,10 @@ private:
 
 class GlobalCSEPhase : public Phase {
 public:
-    GlobalCSEPhase(Graph& graph, bool leavesReloads)
+    GlobalCSEPhase(Graph& graph)
         : Phase(graph, "global common subexpression elimination"_s)
         , m_impureDataMap(graph.numBlocks())
         , m_insertionSet(graph)
-        , m_leavesReloads(leavesReloads)
     {
     }
     
@@ -723,7 +737,7 @@ public:
             m_impureData = &m_impureDataMap[m_block];
             for (unsigned nodeIndex = m_block->size(); nodeIndex--;)
                 addWrites(m_graph, m_block->at(nodeIndex), m_impureData->writes);
-            if (m_graph.usesThreads() && !m_leavesReloads) [[unlikely]] {
+            if (m_graph.usesThreads()) [[unlikely]] {
                 for (Node* node : *m_block) {
                     for (AbstractHeap heap : SharedHeap::heapsObservedBy(m_graph, node))
                         m_impureData->writes.add(heap);
@@ -759,7 +773,7 @@ public:
             
             dataLogLnIf(DFGCSEPhaseInternal::verbose, "Processing block ", *m_block, ":");
 
-            const bool forgetsOlderValues = m_graph.usesThreads() && !m_leavesReloads;
+            const bool forgetsOlderValues = m_graph.usesThreads();
             for (unsigned nodeIndex = 0; nodeIndex < m_block->size(); ++nodeIndex) {
                 m_nodeIndex = nodeIndex;
                 m_node = m_block->at(nodeIndex);
@@ -965,12 +979,6 @@ public:
         }
 
         if (value.isNode() && value.asNode() == m_node) {
-            if (m_leavesReloads && m_node->op() != GetValidatedButterfly) [[unlikely]] {
-                if (!match.isNode() || !SharedHeap::mayCompareWithOlderValue(m_graph, m_node))
-                    return;
-                SharedHeap::insertReload(m_graph, m_insertionSet, m_nodeIndex, m_node->origin, m_node, match.asNode());
-            }
-
             if (!match.isNode()) {
                 // We need to properly record the constant in order to use an existing one if applicable.
                 // This ensures that re-running GCSE will not find new optimizations.
@@ -1001,6 +1009,8 @@ public:
     NEVER_INLINE void forgetOlderValues()
     {
         auto heaps = SharedHeap::heapsObservedBy(m_graph, m_node);
+        if (!heaps.isEmpty())
+            m_impureData->availableAtTail.limitHeapEntries();
         for (AbstractHeap heap : heaps)
             write(heap);
         if (!heaps.isEmpty() && m_lastDefinition.second)
@@ -1031,7 +1041,6 @@ public:
     ImpureBlockData* m_impureData;
     ClobberSet m_writesSoFar;
     InsertionSet m_insertionSet;
-    const bool m_leavesReloads;
     
     bool m_changed;
 };
@@ -1045,12 +1054,7 @@ bool performLocalCSE(Graph& graph)
 
 bool performGlobalCSE(Graph& graph)
 {
-    return runPhase<GlobalCSEPhase>(graph, false);
-}
-
-bool performGlobalCSEWithReloads(Graph& graph)
-{
-    return runPhase<GlobalCSEPhase>(graph, true);
+    return runPhase<GlobalCSEPhase>(graph);
 }
 
 } // namespace JSC::DFG
