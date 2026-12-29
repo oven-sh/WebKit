@@ -7777,8 +7777,11 @@ Node* ByteCodeParser::load(
         }
     }
 
-    if (needStructureCheck)
-        addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.structureSet())), unwrapped);
+    if (needStructureCheck) {
+        Node* check = addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.structureSet())), unwrapped);
+        if (SharedHeap::ownReadsKeepProofs && !variant.isPropertyUnset() && variant.conditionSet().isEmpty() && !variant.callLinkStatus() && variant.intrinsic() == NoIntrinsic)
+            check->mergeFlags(NodeNeedsNoRetest);
+    }
 
     if (variant.isPropertyUnset()) {
         if (m_graph.watchConditions(variant.conditionSet()))
@@ -15115,7 +15118,7 @@ bool ByteCodeParser::parse()
 {
     m_graph.m_sharedHeap.tryAddInvalidationPoint = [this] {
         if (m_exitOK && (m_currentBlock->isEmpty() || m_currentBlock->last()->op() != InvalidationPoint))
-            addToGraph(InvalidationPoint);
+            addToGraph(InvalidationPoint)->mergeFlags(NodeGuardsFold);
         return m_exitOK;
     };
 

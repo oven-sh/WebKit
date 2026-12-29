@@ -529,7 +529,7 @@ public:
     void convertCheckStructureOrEmptyToCheckStructure()
     {
         ASSERT(op() == CheckStructureOrEmpty);
-        setOpAndDefaultFlags(CheckStructure);
+        setOp(CheckStructure);
     }
 
     void convertToCheckStructureImmediate(Node* structure)
@@ -2557,12 +2557,20 @@ public:
         return m_opInfo.as<Transition*>();
     }
     
+    void convertRetestToCheckStructure()
+    {
+        ASSERT(op() == RetestStructure);
+        setOpAndDefaultFlags(CheckStructure);
+        child1() = Edge(child1().node(), static_cast<UseKind>(m_opInfo2.as<uint32_t>()));
+    }
+
     bool hasStructureSet()
     {
         switch (op()) {
         case CheckStructure:
         case CheckStructureOrEmpty:
         case CheckStructureImmediate:
+        case RetestStructure:
         case MaterializeNewObject:
             return true;
         default:

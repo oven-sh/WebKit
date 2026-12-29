@@ -1581,6 +1581,7 @@ private:
         case FilterPutByStatus:
         case FilterInByStatus:
         case FilterDeleteByStatus:
+        case RetestStructure:
         case FilterCheckPrivateBrandStatus:
         case FilterSetPrivateBrandStatus:
             break;
@@ -3180,6 +3181,7 @@ escapeChildren:
                 case FilterPutByStatus:
                 case FilterInByStatus:
                 case FilterDeleteByStatus:
+                case RetestStructure:
                 case FilterCheckPrivateBrandStatus:
                 case FilterSetPrivateBrandStatus:
                     if (node->child1()->isPhantomAllocation())

@@ -1258,7 +1258,7 @@ Structure* Structure::toDictionaryTransition(VM& vm, Structure* structure, Dicti
     transition->pin(Locker { transition->m_lock }, vm, table);
     transition->setMaxOffset(vm, structure->maxOffset());
     transition->setDictionaryKind(kind);
-    if (kind == UncachedDictionaryKind)
+    if (threadsEnabled() && kind == UncachedDictionaryKind) [[unlikely]]
         table->reuseOffsetsAfter(structure->maxOffset());
     transition->setHasBeenDictionary(true);
     WTF::storeStoreFence();
@@ -1929,6 +1929,16 @@ unsigned Structure::numberOfRetiredOffsets()
 {
     PropertyTable* table = ensurePropertyTableIfNotEmpty(vm());
     return table ? table->numberOfRetiredOffsets() : 0;
+}
+
+PropertyOffset Structure::willChangeAttributesWithThreads(VM& vm, PropertyTable& table, PropertyName propertyName, unsigned attributes)
+{
+    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
+        setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == Identifiers::underscoreProtoAtom());
+    if (!table.moveIfKindChanges(vm, propertyName.uid(), attributes, m_inlineCapacity))
+        return maxOffset();
+    setIsQuickPropertyAccessAllowedForEnumeration(false);
+    return std::max(maxOffset(), std::get<0>(table.get(propertyName.uid())));
 }
 
 bool Structure::retires(PropertyOffset offset)

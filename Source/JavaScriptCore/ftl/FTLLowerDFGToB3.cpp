@@ -1226,6 +1226,9 @@ private:
         case GetValidatedButterfly:
             compileGetValidatedButterfly();
             break;
+        case CheckReload:
+            speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(lowJSValue(m_node->child1()), lowJSValue(m_node->child2())));
+            break;
         case CheckButterfly:
             compileCheckButterfly();
             break;
@@ -13401,10 +13404,8 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileStripGoesOn()
     {
-        if (m_node->stripEndsAtTrap()) {
-            ptrdiff_t offset = std::bit_cast<intptr_t>(vm().traps().trapBitsAddress()) - std::bit_cast<intptr_t>(&vm());
-            return setBoolean(m_out.testIsZero32(m_out.load32(m_out.address(m_heaps.root, m_vmValue, offset)), m_out.constInt32(VMTraps::AsyncEvents)));
-        }
+        if (m_node->stripEndsAtTrap())
+            return setBoolean(m_out.testIsZero32(loadTrapBits(), m_out.constInt32(VMTraps::AsyncEvents)));
         LValue turns = m_out.sub(m_out.m_block->appendNew<VariableValue>(m_proc, B3::Get, m_out.origin(), m_turnsLeftInStrip), m_out.int32One);
         setTurnsLeftInStrip(turns);
         setBoolean(m_out.notZero32(turns));
@@ -21037,13 +21038,19 @@ IGNORE_CLANG_WARNINGS_END
         }
     }
 
+    LValue loadTrapBits()
+    {
+        void* address = vm().traps().trapBitsAddress();
+        return m_out.load32(TypedPointer(m_heaps.absolute[address], m_out.addPtr(m_vmValue, std::bit_cast<intptr_t>(address) - std::bit_cast<intptr_t>(&vm()))));
+    }
+
     void compileCheckTraps()
     {
         ASSERT(Options::usePollingTraps());
         LBasicBlock needTrapHandling = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
-        LValue trapBits = m_out.load32(m_out.absolute(vm().traps().trapBitsAddress()));
+        LValue trapBits = loadTrapBits();
         m_out.branch(m_out.testIsZero32(trapBits, m_out.constInt32(VMTraps::AsyncEvents)),
             usually(continuation), rarely(needTrapHandling));
 

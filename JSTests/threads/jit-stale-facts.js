@@ -140,3 +140,84 @@ atEachNode("a named property of an array that is shifted", {
     change(p) { p.shift(); p.shift(); },
     check: isOneOf("x"),
 });
+
+const getSeven = () => 7;
+const toGetter = object => Object.defineProperty(object, "x", { get: getSeven, configurable: true });
+var readTwo;
+atEachNode("a value is not taken for an accessor", {
+    prepare(place) {
+        readTwo = new Function("p", "q", "skips", `if (!skips) return [p.x, q.x]; // ${place}`);
+        for (let i = 0; i < 300; ++i)
+            readTwo({ x: 0x1234 }, toGetter({ x: 0 }), false);
+    },
+    make: meets => [{ x: 0x1234 }, !meets],
+    use(p, skips) { return readTwo(p, p, skips); },
+    change: toGetter,
+    check: isOneOf("4660,4660", "4660,7", "7,7"),
+});
+
+atEachNode("a read behind 'in'", {
+    make: () => [objectWith("a")],
+    others: [() => [objectWith("a", "x")]],
+    use(p) { return [p.x, "x" in p, p.x]; },
+    change(p) { p.x = "x"; },
+    check: isOneOf(",false,", ",false,x", ",true,x", "x,true,x"),
+});
+
+for (const asks of ["Object.hasOwn(p, 'late')", "Object.keys(p).length > 1", "'late' in p", "p.late === 'late'"]) {
+    atEachNode(`${asks} behind a read by an alias`, {
+        make: () => twice(objectWith("a")),
+        others: [() => [objectWith("a"), objectWith("a", "late")]],
+        use: `use(p, q) { return [p.a, q.late, ${asks}]; }`,
+        change(p) { p.late = "late"; },
+        check: isOneOf("a,,false", "a,,true", "a,late,true"),
+    });
+}
+
+for (const names of [["a", "x"], [...ten, "x"]]) {
+    atEachNode("what the owner of a restricted object stores", {
+        make: () => [objectWith(...names)],
+        use(p) { return [p.a, p.x]; },
+        change(p) { Thread.restrict(p); p.x = "secret"; },
+        check: result => result instanceof Error || String(result) === "a,x",
+    });
+}
+
+atEachNode("a store behind a flag", {
+    make: () => [objectWith("a", "stored"), { isOn: false }],
+    use(p, flag) { const a = p.a, isOn = flag.isOn; p.stored = "mine"; return a && isOn; },
+    change(p, flag) { delete p.stored; p.stored = "new"; flag.isOn = true; },
+    check: (isOn, p) => !isOn || p.stored === "mine",
+});
+
+const withInherited = { inherited: "old" };
+atEachNode("a property that shadows, behind a flag", {
+    make: () => [Object.assign(Object.create(withInherited), { a: 1 }), { isOn: false }],
+    use(p, flag) { return [p.a, flag.isOn, p.inherited]; },
+    change(p, flag) { p.inherited = "new"; flag.isOn = true; },
+    check: isOneOf("1,false,old", "1,false,new", "1,true,new"),
+});
+
+atEachNode("the length of a new butterfly, behind a flag", {
+    make: () => [Array.of(1), { isOn: false }],
+    use(list, flag) { return [list.length, flag.isOn, list.length]; },
+    change(list, flag) { list.push(...new Array(99).fill(1)); flag.isOn = true; },
+    check: ([, isOn, length]) => !isOn || length === 100,
+});
+
+const withoutPrototype = (...names) => Object.assign(Object.create(null), objectWith(...names));
+var storeByKey;
+for (const [first, change] of [[["a"], p => { p.y = "theirs"; }], [six.slice(0, 5), Object.preventExtensions]]) {
+    atEachNode("a store whose key turns out to be constant", {
+        prepare(place) {
+            storeByKey = new Function("object", "key", "value", `object[key] = value; // ${first} ${place}`);
+            for (let i = 0; i < 300; ++i)
+                storeByKey(withoutPrototype("a"), i & 1 ? "k" : "l", i);
+        },
+        make: () => [withoutPrototype(...first, "m")],
+        others: [() => [withoutPrototype(...first, "n")]],
+        use(p) { const a = p.a; storeByKey(p, "x", "mine"); return a && p.x; },
+        change,
+        check: (result, p) => result === p.x,
+    });
+}
