@@ -2312,6 +2312,9 @@ static JSC_DECLARE_HOST_FUNCTION(functionFindTypeForExpression);
 static JSC_DECLARE_HOST_FUNCTION(functionReturnTypeFor);
 static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
 static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
+#if OS(LINUX) && CPU(X86_64)
+static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenInstructions);
+#endif
 static JSC_DECLARE_HOST_FUNCTION(functionDumpBasicBlockExecutionRanges);
 static JSC_DECLARE_HOST_FUNCTION(functionHasBasicBlockExecuted);
 static JSC_DECLARE_HOST_FUNCTION(functionBasicBlockExecutionCount);
@@ -4519,6 +4522,70 @@ JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenNodes, (JSGlobalObject* globalObject
         member->wordsOfMeeting = words && words->byteLength() >= 2 * sizeof(int32_t) ? static_cast<std::atomic<int32_t>*>(words->vector()) : nullptr;
     return JSValue::encode(jsUndefined());
 }
+
+#if OS(LINUX) && CPU(X86_64)
+static constexpr greg_t trapFlag = 0x100;
+static struct {
+    std::atomic<int32_t>* words;
+    bool countsAllCode;
+    struct sigaction previousAction;
+} s_stepping;
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+static void didStep(int, siginfo_t* info, void* context)
+{
+    DollarVMAssertScope assertScope;
+    if (info->si_code != TRAP_TRACE) {
+        sigaction(SIGTRAP, &s_stepping.previousAction, nullptr);
+        raise(SIGTRAP);
+        return;
+    }
+    auto& registers = static_cast<ucontext_t*>(context)->uc_mcontext.gregs;
+    auto* pc = std::bit_cast<uint8_t*>(registers[REG_RIP]);
+    auto* words = s_stepping.words;
+    // A system call may block the signal, or hand the flag to a new thread.
+    if (!words || (pc[0] == 0x0f && pc[1] == 0x05)) {
+        registers[REG_EFL] &= ~trapFlag;
+        return;
+    }
+    if (!(s_stepping.countsAllCode || isJITPC(pc)) || --words[0])
+        return;
+    registers[REG_EFL] &= ~trapFlag;
+    words[1] = 1;
+    // The other thread may be stopped until this one is. Once it has begun, it may need a lock that this one has.
+    for (MonotonicTime deadline = MonotonicTime::now() + 50_ms; words[1] == 1 && MonotonicTime::now() < deadline;)
+        sched_yield();
+    for (MonotonicTime deadline = MonotonicTime::now() + 1_ms; words[1] && MonotonicTime::now() < deadline;)
+        sched_yield();
+}
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+
+// Like meetBetweenNodes(), but words[0] counts the instructions of JIT code that run from here on, or those of any code.
+// The other thread stores any other number in words[1] when it begins, and zero when it is done.
+// Stepping ends at the meeting, at a system call, or at a call without words. Only for the main thread.
+// Usage: $vm.meetBetweenInstructions(words, countsAllCode)
+JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenInstructions, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    s_stepping.words = nullptr;
+    auto* words = dynamicDowncast<JSArrayBufferView>(callFrame->argument(0));
+    if (!words || words->byteLength() < 2 * sizeof(int32_t))
+        return JSValue::encode(jsUndefined());
+    static std::once_flag once;
+    std::call_once(once, [] {
+        DollarVMAssertScope assertScope;
+        struct sigaction action { };
+        action.sa_sigaction = didStep;
+        action.sa_flags = SA_SIGINFO;
+        sigaction(SIGTRAP, &action, &s_stepping.previousAction);
+    });
+    s_stepping.words = static_cast<std::atomic<int32_t>*>(words->vector());
+    s_stepping.countsAllCode = callFrame->argument(1).isTrue();
+    WTF::compilerFence();
+    __builtin_ia32_writeeflags_u64(__builtin_ia32_readeflags_u64() | trapFlag);
+    return JSValue::encode(jsUndefined());
+}
+#endif
 
 JSC_DEFINE_HOST_FUNCTION(functionDumpBasicBlockExecutionRanges, (JSGlobalObject* globalObject, CallFrame*))
 {
@@ -6861,6 +6928,9 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, allowIfNotFuzz, "flattenDictionaryObject"_s, functionFlattenDictionaryObject, 1);
     addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
+#if OS(LINUX) && CPU(X86_64)
+    addFunction(vm, allowIfNotFuzz, "meetBetweenInstructions"_s, functionMeetBetweenInstructions, 2);
+#endif
 
     addFunction(vm, allowIfNotFuzz, "dumpBasicBlockExecutionRanges"_s, functionDumpBasicBlockExecutionRanges , 0);
     addFunction(vm, allowIfNotFuzz, "hasBasicBlockExecuted"_s, functionHasBasicBlockExecuted, 2);
