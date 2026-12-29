@@ -311,6 +311,7 @@ private:
         Node* objectOfWrite = nullptr;
         bool isInWrite = false;
         CodeOrigin originOfStore;
+        CodeOrigin originWithPointAtLastExit;
         for (Node* node : *block) {
             if (node->op() == ForceOSRExit || node->op() == Unreachable)
                 return;
@@ -335,7 +336,9 @@ private:
             bool beginsStore = node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls();
             bool usesFold = beginsStore || ((changesSomething(node) || node->op() == Branch) && node->origin.semantic != originOfStore);
             if (usesFold && !m_state.begun.contains(node->origin.semantic) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
-                require(m_state.hasPoint, node, "A fold has no invalidation point behind the last shared access"_s);
+                require(m_state.hasPoint || (!node->origin.exitOK && node->origin.semantic == originWithPointAtLastExit), node, "A fold has no invalidation point behind the last shared access"_s);
+            if (node->origin.exitOK)
+                originWithPointAtLastExit = node->op() == InvalidationPoint || (m_state.hasPoint && (isEffect || !Access(m_graph, node).isShared)) ? node->origin.semantic : CodeOrigin();
             if (beginsStore)
                 originOfStore = node->origin.semantic;
 

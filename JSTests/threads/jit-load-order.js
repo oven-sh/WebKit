@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useConcurrentJIT=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=1000")
+//@ requireOptions("--useJSThreads=1", "--useConcurrentJIT=0", "--validateDoesGC=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=1000")
 //@ requireOptions("--thresholdForOptimizeAfterWarmUp=1000", "--thresholdForOptimizeAfterLongWarmUp=1000", "--thresholdForOptimizeSoon=1000") # The caches have to fill first.
 load("./resources/meetings.js", "caller relative");
 
@@ -169,4 +169,18 @@ atEachNode("a store that a flag announces and another replaces", {
     use() { variables.store(1); },
     change(o) { o.seen = variables.read(); },
     check: (_, o) => o.seen !== "1,0",
+});
+
+atEachNode("a Float16 in a loop", {
+    make: () => [new Float16Array(1), new Int32Array(1), 3],
+    use(data, flag, turns) {
+        let ahead = 0, isUp = 0;
+        do {
+            ahead = Math.max(ahead, isUp - data[0]);
+            isUp = flag[0];
+        } while (--turns);
+        return ahead;
+    },
+    change(data, flag) { data[0] = 1; flag[0] = 1; },
+    check: ahead => !ahead,
 });

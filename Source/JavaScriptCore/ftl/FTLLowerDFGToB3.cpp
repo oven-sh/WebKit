@@ -13466,6 +13466,14 @@ IGNORE_CLANG_WARNINGS_END
     void describeRaces()
     {
         for (Value* value : m_proc.values()) {
+            // These can have accesses in them, such as that of a Float16.
+            Effects* effects = value->opcode() == Patchpoint ? &value->as<PatchpointValue>()->effects : value->opcode() == CCall ? &value->as<CCallValue>()->effects : nullptr;
+            if (effects && (effects->reads || effects->writes)) {
+                effects->fence = true;
+                if (!effects->writes)
+                    effects->writes = MemoryValue::fenceOfCompiler();
+            }
+
             auto* memory = value->as<MemoryValue>();
             if (!memory || memory->isExotic())
                 continue;
