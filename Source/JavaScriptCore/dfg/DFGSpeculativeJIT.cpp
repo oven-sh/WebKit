@@ -621,8 +621,7 @@ void SpeculativeJIT::compileInvalidationPoint(Node* node)
         return;
     }
 
-    bool isPatched = m_graph.usesThreads() && !m_isInWrite && CodeInvalidation::patchesCode();
-    if (m_graph.usesThreads() && !isPatched) {
+    if (m_graph.usesThreads()) {
         if (!CodeInvalidation::fencesOtherThreads())
             loadFence();
         auto exitJump = branchTest8(NonZero, AbsoluteAddress(jitCode()->common.addressOfShouldExit()));
@@ -635,11 +634,7 @@ void SpeculativeJIT::compileInvalidationPoint(Node* node)
     appendOSRExit(OSRExit(
         UncountableInvalidation, JSValueSource(), MethodOfGettingAValueProfile(),
         this, m_stream.size()));
-#if CPU(X86_64) || CPU(ARM64)
-    info.m_replacementSource = isPatched ? nopForJump() : watchpointLabel();
-#else
     info.m_replacementSource = watchpointLabel();
-#endif
     RELEASE_ASSERT(info.m_replacementSource.isSet());
     noResult(node);
 }
