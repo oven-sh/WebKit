@@ -1432,10 +1432,6 @@ private:
             break;
         }
 
-        case GetAsyncContextOfThread:
-            setPrediction(SpecCellOther);
-            break;
-
         case GetGlobalThis:
             setPrediction(SpecGlobalProxy);
             break;
