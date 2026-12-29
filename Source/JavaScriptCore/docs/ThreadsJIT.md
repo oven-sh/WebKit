@@ -526,7 +526,8 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **A built-in constructor** can have a configurable `prototype`, which another thread could turn into an accessor. So `canUseAllocationProfiles()` is false for it, and only `op_create_this` fills its profile, from a data property and under its lock.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
-- **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.
+- **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call goes through its host function, unless it only passes and returns numbers.
+  Then `CallFFI` converts them in line, and an operation blocks as the host function does. A pointer is checked not to be a cell, since nothing would pin its buffer.
 
 ## Order
 

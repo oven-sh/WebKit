@@ -135,6 +135,7 @@
 #include "YarrJITRegisters.h"
 #include "YarrMatchingContextHolder.h"
 #if USE(BUN_JSC_ADDITIONS)
+#include "FFICallHost.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
 #include "FFISignature.h"
@@ -16652,6 +16653,9 @@ IGNORE_CLANG_WARNINGS_END
                 exceptionCheckWithArenaExit(nullptr);
             else
                 operationExceptionCheck<void>(nullptr);
+        } else if (threadsEnabled()) {
+            DFG_ASSERT(m_graph, node, !needsArena);
+            vmCall(Void, operationFFICallWithThreads, m_vmValue, weakPointer(ffiFunction), slots);
         } else if (needsArena) {
             callPreflight();
             m_out.storePtr(m_callFrame, m_out.absolute(&vm().topCallFrame));
@@ -16728,7 +16732,7 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileCallFFI()
     {
-        bool directCall = Options::useFFIDirectCall();
+        bool directCall = Options::useFFIDirectCall() && !threadsEnabled();
 #if OS(WINDOWS)
         directCall = false;
 #elif CPU(ARM64) && OS(DARWIN)
