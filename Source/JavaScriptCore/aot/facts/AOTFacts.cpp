@@ -1315,11 +1315,6 @@ static void fillTablesOfFieldsForFacts(Program& program, const OwnedLooksAtBodie
         },
         [&] { linked.functionsCalledByValueInLoops = functionsCalledByValueInLoopsIn(program, summaries, linked, linked.functionsInElements); },
         [&] {
-            linked.holdsInt32PromiseOutsideLibrary = std::ranges::any_of(std::views::iota(size_t { 0 }, linked.functions.size()), [&](size_t index) {
-                return linked.functions[index].isReached && linked.functions[index].holdsInt32Promise && !isLibraryCode(program, program.at(FunctionID(static_cast<uint32_t>(index))));
-            });
-        },
-        [&] {
             FunctionsDoneInIterations iterations = findFunctionsFinishedInIterations(program, summaries, linked, held);
             linked.functionsDoneInIterations = WTF::move(iterations.functions);
             linked.functionsFinishedInNestedIterations = WTF::move(iterations.inNestedIterations);

@@ -30,7 +30,7 @@ inline void WriterOfLink::writeCatches()
         LinkType seen = arrived;
         seen.hasUnknownObjects = false;
         seen.holdsLostBuiltins = false;
-        if (TypeID caught = withoutLostBuiltinsInLink(arrived).isAnything() ? TypeID() : unlessRestOfUnknownValue(typeIDOf(seen), arrived))
+        if (TypeID caught = withoutLostBuiltinsInLink(arrived).isAnything() ? TypeID() : unlessRestOfUnknownValue(m_tables, typeIDOf(seen), arrived))
             m_tables.catches.append(LinkedCatch { handler.function, handler.handler, caught });
     }
 }

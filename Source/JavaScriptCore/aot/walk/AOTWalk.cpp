@@ -1005,7 +1005,7 @@ bool slowBodyMayConstructUnseenClasses(const Program& program, const Facts& fact
     const Function& function = program.at(id);
     if (function.kind != FunctionKind::BaseConstructor || constructsNamesDefinedAbove(program, function))
         return false;
-    // Wherever the guard or this slow body narrows a parameter, int32 promises are judged by the written types: a new error, or a new warning in a dependency. The library's must hold as written.
+    // Wherever the guard or this slow body narrows a parameter, checkInt32Promise() goes by the written types and may refuse the program, or warn of a dependency. The library's promises must hold as written.
     if (facts.linked().holdsInt32PromiseOutsideLibrary)
         return false;
     const BodyIndex* body = facts.bodies().find(id);

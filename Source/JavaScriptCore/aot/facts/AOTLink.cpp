@@ -3899,7 +3899,7 @@ TypeID WriterOfLink::typeIDOf(const LinkType& type)
     }
     if (seen.isNever())
         return { };
-    return unlessRestOfUnknownValue(typesTurned().turnUnlessAnything(m_flow, typesAtHand(), seen), type);
+    return unlessRestOfUnknownValue(m_tables, typesTurned().turnUnlessAnything(m_flow, typesAtHand(), seen), type);
 }
 
 TypeID WriterOfLink::typeIDOfCapture(FunctionID id, uint32_t capture)
@@ -4490,7 +4490,7 @@ ALWAYS_INLINE void WriterOfLink::writeParameters(FunctionID id, const LinkedFunc
             seen.counts = LinkType::Counts::Unknown;
             if (FlowNodeID heirs = function.entryParameterKind(index) == EntryParameter::This ? m_flow.findHeirsThatRun(id) : FlowNodeID(); heirs && !m_flow.typeAt(heirs).isNever())
                 seen = m_flow.typeAt(heirs);
-            TypeID seenToArrive = unlessRestOfUnknownValue(typeIDOf(seen), held);
+            TypeID seenToArrive = unlessRestOfUnknownValue(m_tables, typeIDOf(seen), held);
             parameter.written = written;
             parameter.seenToArrive = typesAtHand().isUninformative(seenToArrive) ? TypeID() : seenToArrive;
             parameter.nothingArrives = !isThis && index != restParameter && held.isNever();
@@ -5776,6 +5776,16 @@ static void stopWhereNameIsLaidThatTablesDeny(const LinkFlow& flow, const LinkTa
     });
 }
 
+static bool reachesInt32PromiseOutsideLibrary(const LinkFlow& flow)
+{
+    for (size_t index : flow.reached) {
+        FunctionID id(static_cast<uint32_t>(index));
+        if (flow.summaries.at(id).has(SummaryTrait::HoldsInt32Promise) && !isLibraryCode(flow.program, flow.program.at(id)))
+            return true;
+    }
+    return false;
+}
+
 static void writeTablesOfProvingReading(Program&, Mechanisms, std::unique_ptr<LinkFlow>&, TurnsOfReadings*, LinkTables&);
 static LinkTables writeTablesOfProvingReading(Program& program, Mechanisms mechanisms, std::unique_ptr<LinkFlow>& flow)
 {
@@ -6067,6 +6077,7 @@ LinkTables link(std::unique_ptr<LinkFlow>&& flowAtStart, TurnsOfReadings* turns)
     std::unique_ptr<LinkFlow::ViewOfHeldReading> view = flow.makeViewOfHeldReading();
     SizeOfLinkFlow sizeOfFlow = flow.size();
     bool unseenCodeCanRun = flow.builtinsInReach().unseenCodeCanRun();
+    bool holdsInt32PromiseOutsideLibrary = reachesInt32PromiseOutsideLibrary(flow);
     LinkTables tables;
     steps.didFinish("Link: the view of the held reading"_s);
     runLanes(flow.loops, 2, [&](unsigned lane, const ParallelLoops& loopsOfLane) {
@@ -6079,6 +6090,7 @@ LinkTables link(std::unique_ptr<LinkFlow>&& flowAtStart, TurnsOfReadings* turns)
             turns->held = conservativeLinkTables(program, loopsOfLane);
             turns->held.sizeOfFlow = sizeOfFlow;
             turns->held.unseenCodeCanRun = unseenCodeCanRun;
+            turns->held.holdsInt32PromiseOutsideLibrary = holdsInt32PromiseOutsideLibrary;
             LinkTables& expected = turns->held;
             if (!mechanisms.containsAny({ Mechanism::DirectCalls, Mechanism::TypedOperations })) {
                 for (size_t index = 0; index < expected.functions.size(); ++index)
@@ -6127,6 +6139,7 @@ static void writeTablesOfProvingReading(Program& program, Mechanisms mechanisms,
     tables.modulesWhoseRecordIsHandedOutFrozen = flow.modulesWhoseRecordIsHandedOutFrozen;
     tables.modulesWhoseRecordIsHandedOutFrozen.filter(flow.modulesWhoseValueStaysInSight);
     tables.unseenCodeCanRun = flow.builtinsInReach().unseenCodeCanRun();
+    tables.holdsInt32PromiseOutsideLibrary = reachesInt32PromiseOutsideLibrary(flow);
     tables.modulesBegunInSightAlone = findModulesBegunInSightAlone(flow);
     tables.importsOfBuiltins = flow.importsOfBuiltins;
     flow.takeOverCallsWhoseRowsLinkTells();

@@ -5144,7 +5144,7 @@ TypeID WriterOfLinkLayouts::claimedTypeAt(FlowNodeID node, Numbers numbers)
         }
     }
     TypeID claimed = type.isNever() ? TypeID() : typesTurned().turnUnlessAnything(m_flow, types(), type);
-    return readsAnything ? claimed : unlessRestOfUnknownValue(claimed, m_flow.typeAt(node));
+    return readsAnything ? claimed : unlessRestOfUnknownValue(m_tables, claimed, m_flow.typeAt(node));
 }
 
 bool WriterOfLinkLayouts::claimLeavesOutWhatArrivesAt(FlowNodeID node) const

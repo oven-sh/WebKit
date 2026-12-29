@@ -662,8 +662,11 @@ inline bool holdsSeveralKindsOfPrimitives(TypeID type)
 }
 
 // `seen` is what `arriving` holds beside its unknown objects. What a test like `!== null` has left of an unknown value says nothing of what to expect.
-inline TypeID unlessRestOfUnknownValue(TypeID seen, const LinkType& arriving)
+// A program with an int32 promise keeps `seen`: a guess by the value's uses would narrow the parameters of callees, and checkInt32Promise() would refuse their promises.
+inline TypeID unlessRestOfUnknownValue(const LinkTables& tables, TypeID seen, const LinkType& arriving)
 {
+    if (tables.holdsInt32PromiseOutsideLibrary)
+        return seen;
     return arriving.hasUnknownObjects && holdsSeveralKindsOfPrimitives(seen) ? TypeID() : seen;
 }
 
