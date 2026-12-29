@@ -20,16 +20,28 @@ function produce() {
 noInline(produce);
 shouldReachTier("the producer", produce);
 
+// They take turns, so that each object is taken on one core too.
+const turn = new Int32Array(new SharedArrayBuffer(4));
+function pass(to) {
+    Atomics.store(turn, 0, to);
+    Atomics.notify(turn, 0);
+}
+function waitFor(own) {
+    while (Atomics.wait(turn, 0, 1 - own) !== "not-equal") { }
+}
+
 const consumer = new Thread(() => {
-    for (let object; object = box.object;)
-        Atomics.store(object, "isDone", 1);
+    for (; waitFor(1), box.object; pass(0))
+        Atomics.store(box.object, "isDone", 1);
 });
 try {
-    for (let seen = 0, deadline = preciseTime() + 60; seen < 100; produce()) {
+    for (let seen = 0, deadline = preciseTime() + 60; seen < 100; pass(1), waitFor(0)) {
+        produce();
         seen = !$vm.ownsNewObjects() && $vm.isUsedWithoutLock(own) === "owned" ? seen + 1 : 0;
         assert(preciseTime() < deadline, "it locks all or nothing");
     }
 } finally {
     box.object = null;
+    pass(1);
     consumer.join();
 }

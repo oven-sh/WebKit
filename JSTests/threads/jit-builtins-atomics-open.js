@@ -55,8 +55,13 @@ for (const [name, change] of Object.entries(changes)) {
         }));
         let last;
         try {
-            for (const deadline = preciseTime() + 60; $vm.isUsedWithoutLock(object) !== "open"; Atomics.wait(stop, 0, 0, 0.2))
+            for (let turn = 1, deadline = preciseTime() + 60; $vm.isUsedWithoutLock(object) !== "open"; ++turn) {
                 assert(preciseTime() < deadline, "it was not opened");
+                // On one core they do not meet each other at the lock. This sleeps with it.
+                if (!(turn % 8))
+                    $vm.lockAroundEngineLock([], object, { }, new Int32Array(new SharedArrayBuffer(4)));
+                Atomics.wait(stop, 0, 0, 0.2);
+            }
             last = change(object);
         } finally {
             stop[0] = 1;
