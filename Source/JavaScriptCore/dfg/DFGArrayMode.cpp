@@ -272,6 +272,10 @@ ArrayMode ArrayMode::refine(
     if (isInBounds() && graph.hasExitSite(node->origin.semantic, LoadFromHole))
         return withSpeculation(Array::OutOfBounds).refine(graph, node, base, index, value);
 
+    // The profile does not learn of a length that was too short only for a moment.
+    if (graph.usesThreads() && usesButterfly() && isInBounds() && graph.hasExitSite(node->origin.semantic, OutOfBounds)) [[unlikely]]
+        return withSpeculation(Array::OutOfBounds).refine(graph, node, base, index, value);
+
     // Note: our profiling currently doesn't give us good information in case we have
     // an unlikely control flow path that sets the base to a non-cell value. Value
     // profiling and prediction propagation will probably tell us that the value is

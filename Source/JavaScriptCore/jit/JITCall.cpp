@@ -572,10 +572,9 @@ void JIT::emit_op_iterator_next(const JSInstruction* instruction)
     emitGetVirtualRegister(bytecode.m_iterable, arrayGPR);
     slowCases.append(branchIfNotCell(arrayGPR));
     if (threadsEnabled()) {
-        static_assert(noOverlap(arrayGPR, indexGPR, valueGPR, scratch1GPR, scratch2GPR));
         slowCases.append(branchTest8(Zero, Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(IsArray)));
         zeroExtend32ToWord(indexGPR, indexGPR);
-        slowCases.append(ElementAssembler::loadBoxedElement(*this, arrayGPR, indexGPR, valueGPR, scratch1GPR, scratch2GPR));
+        slowCases.append(ElementAssembler::loadBoxedElement(*this, arrayGPR, indexGPR, valueGPR, scratch1GPR));
     } else {
         load8(Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), scratch1GPR);
         and32(TrustedImm32(IndexingTypeMask), scratch1GPR);

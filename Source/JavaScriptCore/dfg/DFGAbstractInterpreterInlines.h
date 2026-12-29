@@ -3336,6 +3336,9 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         setTypeForNode(node, SpecString);
         break;
             
+    case CheckButterfly:
+        break;
+
     case AccessSharedElements: {
         auto access = SharedElementAccess::of(node);
         if (access.doesAnything())
@@ -4742,6 +4745,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             didFoldClobberStructures();
         }
         break;
+    case GetValidatedButterfly:
     case GetButterfly:
     case AllocatePropertyStorage:
     case ReallocatePropertyStorage:

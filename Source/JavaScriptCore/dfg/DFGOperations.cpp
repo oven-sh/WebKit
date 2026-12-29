@@ -3062,6 +3062,8 @@ JSC_DEFINE_JIT_OPERATION(operationNewArrayBuffer, JSCell*, (VM* vmPointer, Struc
         if (auto* arrayBuffer = dynamicDowncast<JSArrayBuffer>(firstValue)) \
             isResizableOrGrowableShared = arrayBuffer->isResizableOrGrowableShared(); \
         Structure* structure = globalObject->typedArrayStructure(Type##type, isResizableOrGrowableShared); \
+        if (threadsEnabled() && isJSArray(firstValue)) [[unlikely]] \
+            OPERATION_RETURN(scope, reinterpret_cast<char*>(tryConstructGenericTypedArrayViewFromArrayWithThreads<JS##type##Array>(globalObject, structure, asArray(firstValue)))); \
         OPERATION_RETURN(scope, reinterpret_cast<char*>(operationConstructGenericTypedArrayViewWithOneArgumentImpl<JS##type##Array>(globalObject, structure, firstValue))); \
     } \
 

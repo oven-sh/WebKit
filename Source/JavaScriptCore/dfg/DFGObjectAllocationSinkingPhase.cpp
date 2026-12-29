@@ -1155,6 +1155,7 @@ private:
                 goto escapeChildren;
             break;
 
+        case GetValidatedButterfly:
         case GetButterfly: {
             Node* base = node->child1().node();
             target = m_heap.onlyLocalAllocation(base);

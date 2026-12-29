@@ -41,7 +41,7 @@ Apart from calls, profiles, inline caches and [allocation](#allocation), these d
 - **A cell that goes into a variable,** an `arguments` object or an internal field has a store fence in front on ARM64.
 - **A string is an atom if the `StringImpl` that was loaded says so.** Another thread can replace that one and set the per-cell bit between the two loads. `ArrayIndexOf` and `ArrayIncludes` test the bit first, which needs a load fence on ARM64.
 - **`apply()` copies an array in C++.** Only the list that a spread has made is copied in line.
-- **`for`-`of` and `array[index]`** load an element in line with `ElementAssembler`.
+- **`for`-`of` and `array[index]`** load an element in line with `ElementAssembler`. So on ARM64 reads of different elements can pass each other, as in optimized code.
 
 ## The table of nodes
 
@@ -128,7 +128,7 @@ or that `Object.defineProperty()` reads and writes back. So the group has two bi
 
 The like rule is that **a butterfly which has been read as one shape can be read as that shape for good.** One that has been replaced does not change again.
 
-- Double to Contiguous makes a new butterfly. So does whatever first sets `elementsMayMove()`, and arrays with that bit or an `ArrayStorage` are only read in a write. A vector never gets shorter.
+- Double to Contiguous makes a new butterfly. So does whatever first sets `elementsMayMove()`, and arrays with that bit or an `ArrayStorage` are only read in a write. A new butterfly can have a shorter vector, so a length only bounds the butterfly that it is from.
 - Int32 is still converted in place. Its reader tests for an int32 where it tests for a hole today, and no double or cell passes that.
 - Under the lock an element only ever holds its old value, its new value or a hole.
 - Behind the load of the butterfly, one look at the header shows the same shape, no held bit and no `elementsMayMove()`. The held bit is ordinary, so that case waits and does not exit.
@@ -331,11 +331,13 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 | `usePollingTraps`, the flags and no proven structures | +8.8% | +37% |
 ## Arrays and views
 
-`ElementAssembler` has the accesses of [Elements](Threads.md#elements) for all tiers. Right behind Fixup, each node that reads or writes a butterfly's elements or length becomes an
-`AccessSharedElements`, which uses it. So no optimization sees the ordinary nodes, and one that is added upstream needs to know nothing of threads.
+`ElementAssembler` has the accesses for all tiers. Right behind Fixup, each node that uses a butterfly's elements or length gets one of two forms.
 
-- `CheckArray`, `CheckStructure` and `Arrayify` stay in front, for the profiles. The access takes from them only that it has an object, or an array.
-- A lock that is held, a hole, an `ArrayStorage` and elements that may move go to an operation, which locks. Contention is no reason to exit.
+- A length, and a read that expects to find its element, keep their node. Their storage is a `GetValidatedButterfly`, and a length is only merged with one from the same such node.
+  A late phase adds `CheckButterfly`. If these keep exiting, the site stands alone.
+- Any other becomes an `AccessSharedElements`, which stands alone. It takes from `CheckArray` and its like only that it has an object, or an array.
+  A lock that is held, a hole, an `ArrayStorage` and elements that may move go to an operation, which locks.
+- On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
 - The other functions of `Array.prototype` stay calls. Spread and `apply()` use the interpreter's C++.
 - A step of an array iterator object is an operation too. `for`-`of` over an array makes no such object.
 

@@ -57,6 +57,7 @@
 #include "DFGSharedBuiltins.h"
 #include "DFGSharedElements.h"
 #include "DirectArguments.h"
+#include "ElementAssembler.h"
 #include "FTLExceptionTarget.h"
 #include "FTLForOSREntryJITCode.h"
 #include "FTLFormattedValue.h"
@@ -1205,6 +1206,12 @@ private:
             break;
         case ArrayPush:
             compileArrayPush();
+            break;
+        case GetValidatedButterfly:
+            compileGetValidatedButterfly();
+            break;
+        case CheckButterfly:
+            compileCheckButterfly();
             break;
         case AccessSharedElements:
             compileAccessSharedElements();
@@ -5389,7 +5396,7 @@ private:
 
         // VM::didReachSynchronizationPoint() is left to the native function.
         if (m_graph.usesThreads()) [[unlikely]]
-            speculate(BadCache, noValue(), nullptr, m_out.load8ZeroExt32(m_out.absolute(vm().addressOfHasOwnLastIndices())));
+            speculate(BadCache, noValue(), nullptr, m_out.load8ZeroExt32(m_out.address(m_heaps.root, m_vmValue, VM::offsetOfHasOwnLastIndices())));
 
         LValue index = lowInt32(indexEdge);
         LValue args[2];
@@ -6419,7 +6426,7 @@ IGNORE_CLANG_WARNINGS_END
 
             if (arrayMode.isInBounds()) {
                 LValue result = m_out.load64(baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1)));
-                LValue isHole = m_out.isZero64(result);
+                LValue isHole = mayFindConvertedElement(m_graph, m_node) ? isNotInt32(result) : m_out.isZero64(result);
                 if (arrayMode.isInBoundsSaneChain()) {
                     DFG_ASSERT(
                         m_graph, m_node, arrayMode.type() == Array::Contiguous, arrayMode.type());
@@ -9088,6 +9095,47 @@ IGNORE_CLANG_WARNINGS_END
         }
     }
 
+
+    void compileGetValidatedButterfly()
+    {
+        LValue object = lowCell(m_node->child1());
+        OSRExitDescriptor* descriptor = appendOSRExitDescriptor(noValue(), nullptr);
+        auto exitArguments = buildExitArguments(descriptor, m_origin.forExit, noValue());
+
+        PatchpointValue* patchpoint = m_out.patchpoint(pointerType());
+        patchpoint->appendSomeRegister(object);
+        patchpoint->appendVectorWithRep(exitArguments, ValueRep::LateColdAny);
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
+        patchpoint->effects = Effects::forCheck();
+        patchpoint->effects.controlDependent = true;
+        // Or a CheckButterfly behind this would reuse the load of one in front.
+        m_heaps.decoratePatchpointWrite(&m_heaps.JSObject_butterfly, patchpoint);
+        patchpoint->setGenerator([shape = toIndexingShape(m_node->arrayMode().type()), descriptor, state = &m_ftlState, origin = m_origin, nodeIndex = m_nodeIndexInGraph](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            GPRReg resultGPR = params[0].gpr();
+            GPRReg objectGPR = params[1].gpr();
+            auto failed = ElementAssembler::loadButterflyOfTestedShape(jit, shape, objectGPR, resultGPR);
+            auto done = jit.label();
+            params.addLatePath([=](CCallHelpers& jit) {
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+                failed.link(&jit);
+                RegisterSet live = params.unavailableRegisters();
+                for (unsigned i = 2; i < params.size(); ++i)
+                    params[i].addUsedRegistersTo(false, live);
+                callOperation(state->vm(), live, jit, nullptr, operationGetValidatedButterfly, resultGPR, objectGPR, CCallHelpers::TrustedImm32(shape));
+                jit.branchTestPtr(CCallHelpers::NonZero, resultGPR).linkTo(done, &jit);
+                descriptor->emitOSRExit(*state, UnstableButterfly, origin, jit, params, nodeIndex, 2);
+            });
+        });
+        setStorage(patchpoint);
+    }
+
+    void compileCheckButterfly()
+    {
+        LValue current = m_out.loadPtr(lowCell(m_node->child1()), m_heaps.JSObject_butterfly);
+        speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
+    }
 
     void compileAccessSharedElements()
     {

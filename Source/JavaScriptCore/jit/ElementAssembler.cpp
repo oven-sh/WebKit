@@ -27,33 +27,38 @@ static Address lengthOf(RegisterID butterfly) { return Address(butterfly, Butter
 static Address vectorLengthOf(RegisterID butterfly) { return Address(butterfly, Butterfly::offsetOfVectorLength()); }
 static MacroAssembler::BaseIndex slotOf(RegisterID butterfly, RegisterID index) { return { butterfly, index, MacroAssembler::TimesEight }; }
 
-enum class ShapesBetween : bool { No, Yes };
+static constexpr int32_t elementsMayMoveBit = TypeInfoPerCellBit << 8 * (JSCell::typeInfoFlagsOffset() - JSCell::indexingTypeAndMiscOffset());
+static constexpr int32_t bitsTestedByReaders = IndexingShapeMask | ThreadLocks::heldBit | elementsMayMoveBit;
 
-// Loads through the butterfly come after the second look at the header.
-static JumpList loadButterfly(MacroAssembler& jit, IndexingType firstShape, IndexingType lastShape, ShapesBetween shapesBetween, RegisterID object, RegisterID header, RegisterID butterfly)
+// A shape only gets greater, unless elementsMayMoveBit is set. So a later one has a bit that this one lacks.
+static Jump branchIfNoLongerReadable(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID butterfly)
 {
-    constexpr int32_t elementsMayMove = TypeInfoPerCellBit << 8 * (JSCell::typeInfoFlagsOffset() - JSCell::indexingTypeAndMiscOffset());
-    JumpList failed;
-    jit.load32(headerOf(object), header);
-    jit.and32(TrustedImm32(IndexingShapeMask | ThreadLocks::heldBit | elementsMayMove), header, butterfly);
-    if (firstShape == lastShape)
-        failed.append(jit.branch32(MacroAssembler::NotEqual, butterfly, TrustedImm32(firstShape)));
-    else {
-        jit.sub32(TrustedImm32(firstShape), butterfly);
-        if (shapesBetween == ShapesBetween::Yes)
-            failed.append(jit.branch32(MacroAssembler::Above, butterfly, TrustedImm32(lastShape - firstShape)));
-        else {
-            ASSERT(hasOneBitSet(lastShape - firstShape));
-            failed.append(jit.branchTest32(MacroAssembler::NonZero, butterfly, TrustedImm32(~(lastShape - firstShape))));
-        }
-    }
-    jit.loadPtr(Ordering::behind32(jit, header, butterflyOf(object)), butterfly);
-    failed.append(Ordering::branch32AndMakeDependent(jit, MacroAssembler::NotEqual, header, Ordering::behind(jit, butterfly, headerOf(object)), butterfly));
+    return jit.branchTest32(MacroAssembler::NonZero, Ordering::behind(jit, butterfly, headerOf(object)), TrustedImm32(bitsTestedByReaders & ~shape));
+}
+
+static JumpList loadButterfly(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID butterfly)
+{
+    jit.load32(headerOf(object), butterfly);
+    jit.and32(TrustedImm32(bitsTestedByReaders), butterfly);
+    JumpList failed = jit.branch32(MacroAssembler::NotEqual, butterfly, TrustedImm32(shape));
+    jit.loadPtr(Ordering::behind32(jit, butterfly, butterflyOf(object)), butterfly);
+    failed.append(branchIfNoLongerReadable(jit, shape, object, butterfly));
     return failed;
+}
+
+JumpList loadButterflyOfTestedShape(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID butterfly)
+{
+    if (hasWeakMemoryOrder)
+        return loadButterfly(jit, shape, object, butterfly);
+    jit.loadPtr(butterflyOf(object), butterfly);
+    return branchIfNoLongerReadable(jit, shape, object, butterfly);
 }
 
 static Jump boxUnlessHole(MacroAssembler& jit, IndexingType shape, RegisterID bits)
 {
+    // The butterfly may have been converted since.
+    if (shape == Int32Shape)
+        return jit.branch64(MacroAssembler::Below, bits, TrustedImm64(JSValue::NumberTag));
     if (shape != DoubleShape)
         return jit.branchTest64(MacroAssembler::Zero, bits);
     // With the sign as the lowest bit, only a NaN is above the infinities.
@@ -86,32 +91,43 @@ static void changeUnderLock(MacroAssembler& jit, IndexingType shape, RegisterID 
     notLocked.link(&jit);
 }
 
-JumpList loadLength(MacroAssembler& jit, RegisterID object, RegisterID result, RegisterID scratch)
+JumpList loadLength(MacroAssembler& jit, RegisterID object, RegisterID result, RegisterID header)
 {
-    JumpList failed = loadButterfly(jit, UndecidedShape, ContiguousShape, ShapesBetween::Yes, object, scratch, result);
+    jit.load32(headerOf(object), header);
+    jit.and32(TrustedImm32(bitsTestedByReaders), header, result);
+    jit.sub32(TrustedImm32(UndecidedShape), result);
+    JumpList failed = jit.branch32(MacroAssembler::Above, result, TrustedImm32(ContiguousShape - UndecidedShape));
+    jit.loadPtr(Ordering::behind32(jit, header, butterflyOf(object)), result);
+    failed.append(jit.branch32(MacroAssembler::NotEqual, header, Ordering::behind(jit, result, headerOf(object))));
     jit.load32(lengthOf(result), result);
     return failed;
 }
 
-static JumpList loadElementOfEitherShape(MacroAssembler& jit, IndexingType shape, IndexingType otherShape, RegisterID object, RegisterID index, RegisterID result, RegisterID header, RegisterID butterfly)
+JumpList loadElement(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID, RegisterID)
 {
-    JumpList failed = loadButterfly(jit, shape, otherShape, ShapesBetween::No, object, header, butterfly);
-    failed.append(Ordering::branch32AndMakeDependent(jit, MacroAssembler::AboveOrEqual, index, lengthOf(butterfly), butterfly));
-    jit.load64(slotOf(butterfly, index), result);
-    failed.append(Ordering::branch32AndMakeDependent(jit, MacroAssembler::NotEqual, header, Ordering::behind(jit, result, headerOf(object)), butterfly));
-    failed.append(Ordering::branch32AndMakeDependent(jit, MacroAssembler::AboveOrEqual, index, lengthOf(butterfly), result));
+    JumpList failed = loadButterfly(jit, shape, object, result);
+    failed.append(jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(result)));
+    jit.load64(slotOf(result, index), result);
     failed.append(boxUnlessHole(jit, shape, result));
     return failed;
 }
 
-JumpList loadElement(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID header, RegisterID butterfly)
+JumpList loadBoxedElement(MacroAssembler& jit, RegisterID object, RegisterID index, RegisterID result, RegisterID header)
 {
-    return loadElementOfEitherShape(jit, shape, shape, object, index, result, header, butterfly);
-}
-
-JumpList loadBoxedElement(MacroAssembler& jit, RegisterID object, RegisterID index, RegisterID result, RegisterID header, RegisterID butterfly)
-{
-    return loadElementOfEitherShape(jit, Int32Shape, ContiguousShape, object, index, result, header, butterfly);
+    static_assert(hasOneBitSet(ContiguousShape - Int32Shape) && !(ContiguousShape & Int32Shape));
+    jit.load32(headerOf(object), header);
+    jit.and32(TrustedImm32(bitsTestedByReaders), header, result);
+    jit.sub32(TrustedImm32(Int32Shape), result);
+    JumpList failed = jit.branchTest32(MacroAssembler::NonZero, result, TrustedImm32(~(ContiguousShape - Int32Shape)));
+    jit.loadPtr(Ordering::behind32(jit, header, butterflyOf(object)), result);
+    failed.append(jit.branch32(MacroAssembler::NotEqual, header, Ordering::behind(jit, result, headerOf(object))));
+    failed.append(jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(result)));
+    jit.load64(slotOf(result, index), result);
+    failed.append(boxUnlessHole(jit, ContiguousShape, result));
+    Jump isContiguous = jit.branchTest32(MacroAssembler::NonZero, header, TrustedImm32(ContiguousShape));
+    failed.append(boxUnlessHole(jit, Int32Shape, result));
+    isContiguous.link(&jit);
+    return failed;
 }
 
 JumpList storeElement(MacroAssembler& jit, IndexingType shape, Bound bound, RegisterID object, RegisterID index, RegisterID bits, RegisterID butterfly, RegisterID scratch, const ScopedLambda<void(RegisterID)>& loadVM)
