@@ -184,15 +184,34 @@ NEVER_INLINE void StringImpl::destroy(StringImpl* stringImpl)
 // and each copy of a name writes its count: eight threads in Object.entries() spend their time moving that cache line.
 // So a name whose count threads keep meeting at becomes immortal. It is not counted from then on, and it is never freed.
 //
-// That is for short names, and up to a number of bytes for the process. Any other stays counted, which is slower and as
-// correct.
-static constexpr unsigned maxLengthOfImmortalName = 64;
-static constinit std::atomic<int> bytesLeftForImmortalNames { 4 * 1024 * 1024 };
+// Short names come from an allowance. Threads that work on the same data use that up on keys that they soon forget, so
+// there is a reserve for the names that are contended after that, and for long names. The longer a name is and the more
+// of the reserve is gone, the more meetings it takes. So keys that come and go stop getting in, and a name that stays
+// contended still does. Any other stays counted, which is slower and as correct.
+static constexpr unsigned maxLengthOfShortName = 64;
+static constexpr unsigned maxLengthOfImmortalName = 4096;
+static constexpr size_t allowanceForShortNames = 4 * MB;
+static constexpr size_t reserveUsePerDoublingOfPrice = 256 * KB;
+static constexpr size_t reserveForImmortalNames = 24 * reserveUsePerDoublingOfPrice;
+static constinit std::atomic<size_t> bytesTakenFromAllowance { 0 };
+static constinit std::atomic<size_t> bytesTakenFromReserve { 0 };
+
+size_t StringImpl::sizeOfImmortalNames()
+{
+    return bytesTakenFromAllowance.load(std::memory_order_relaxed) + bytesTakenFromReserve.load(std::memory_order_relaxed);
+}
+
+std::pair<size_t, size_t> StringImpl::exchangeSizeOfImmortalNamesForTesting(size_t fromAllowance, size_t fromReserve)
+{
+    return { bytesTakenFromAllowance.exchange(fromAllowance), bytesTakenFromReserve.exchange(fromReserve) };
+}
 
 // A thread looks at one in so many of its meetings: a prime, so that a loop over a few names comes to each of them.
 static constexpr uint8_t contentionSamplingPeriod = 13;
 // Zero on a thread without a VM. The collector and the compilers drop names too, but not over and over.
 static constinit thread_local uint8_t contentionsUntilSample { 0 };
+// Starts apart on each thread, so that threads which each run briefly do not all draw the same lots.
+static constinit thread_local uint64_t lotOfSample { 0 };
 constinit std::atomic<size_t> StringImpl::s_numberOfThreadsThatCreatedVM { 0 };
 
 void StringImpl::didCreateVMOnThisThread()
@@ -200,7 +219,7 @@ void StringImpl::didCreateVMOnThisThread()
     if (contentionsUntilSample)
         return;
     contentionsUntilSample = contentionSamplingPeriod;
-    s_numberOfThreadsThatCreatedVM.fetch_add(1, std::memory_order_relaxed);
+    lotOfSample = static_cast<uint64_t>(s_numberOfThreadsThatCreatedVM.fetch_add(1, std::memory_order_relaxed)) << 32;
 }
 
 NEVER_INLINE void StringImpl::didContendForRefCount()
@@ -208,7 +227,7 @@ NEVER_INLINE void StringImpl::didContendForRefCount()
     if (!contentionsUntilSample || --contentionsUntilSample)
         return;
     contentionsUntilSample = contentionSamplingPeriod;
-    if (!haveSeveralThreadsCreatedVM() || bytesLeftForImmortalNames.load(std::memory_order_relaxed) <= 0)
+    if (!haveSeveralThreadsCreatedVM())
         return;
 
     // Any other symbol is of one VM.
@@ -219,9 +238,22 @@ NEVER_INLINE void StringImpl::didContendForRefCount()
     if (holder->bufferOwnership() != BufferInternal || holder->length() > maxLengthOfImmortalName)
         return;
 
-    // Threads also meet by chance, at a key of the data that they were all given. The first sample is only noted.
+    size_t size = (holder != this ? sizeof(RegisteredSymbolImpl) : 0) + holder->sizeInBytes();
+    bool needsReserve = holder->length() > maxLengthOfShortName || bytesTakenFromAllowance.load(std::memory_order_relaxed) >= allowanceForShortNames;
+    if (needsReserve) {
+        size_t taken = bytesTakenFromReserve.load(std::memory_order_relaxed);
+        if (taken >= reserveForImmortalNames)
+            return;
+        // One in this many samples counts.
+        uint64_t price = static_cast<uint64_t>(size / sizeof(StringImpl)) << (taken / reserveUsePerDoublingOfPrice);
+        if (intHash(++lotOfSample) % price)
+            return;
+    }
+
+    // Threads also meet by chance, at a key of the data that they were all given. The first sample is only noted, by the
+    // text: the next key is likely to get the address of this one.
     static constinit std::array<std::atomic<unsigned>, 4096> sampledNames { };
-    unsigned sample = PtrHash<StringImpl*>::hash(this);
+    unsigned sample = existingHash();
     if (sampledNames[sample % sampledNames.size()].exchange(sample, std::memory_order_relaxed) != sample)
         return;
 
@@ -229,8 +261,7 @@ NEVER_INLINE void StringImpl::didContendForRefCount()
     // that has not seen it yet may still write the count, but cannot take the string for dead.
     if (State::fromBits(m_state.exchangeOr<MemoryOrder::Relaxed>(State { s_refCountFlagIsStaticString, 0 }.bits())).isStatic())
         return;
-    size_t size = (holder != this ? sizeof(RegisteredSymbolImpl) : 0) + sizeof(StringImpl) + (holder->length() << !holder->is8Bit());
-    bytesLeftForImmortalNames.fetch_sub(static_cast<int>(size), std::memory_order_relaxed);
+    (needsReserve ? bytesTakenFromReserve : bytesTakenFromAllowance).fetch_add(size, std::memory_order_relaxed);
 
 #if ASAN_ENABLED
     // LeakSanitizer cannot read the packed pointers of the tables.

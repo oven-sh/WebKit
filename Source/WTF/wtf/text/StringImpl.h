@@ -555,6 +555,9 @@ public:
     // Once two threads have called this, an atom or a registered symbol whose count they contend for may become immortal.
     WTF_EXPORT_PRIVATE static void didCreateVMOnThisThread();
     static bool haveSeveralThreadsCreatedVM() { return s_numberOfThreadsThatCreatedVM.load(std::memory_order_relaxed) > 1; }
+    // The bytes of the names that have become immortal that way.
+    WTF_EXPORT_PRIVATE static size_t sizeOfImmortalNames();
+    WTF_EXPORT_PRIVATE static std::pair<size_t, size_t> exchangeSizeOfImmortalNamesForTesting(size_t fromAllowance, size_t fromReserve);
 #endif
 
 private:
