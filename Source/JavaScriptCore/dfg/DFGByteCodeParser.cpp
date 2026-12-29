@@ -1672,6 +1672,14 @@ private:
     // True if it's OK to OSR exit right now.
     bool m_exitOK { false };
     const bool m_marksBytecodes { m_graph.compilation() || m_graph.usesThreads() };
+    // Another thread can change a prototype and then make it the receiver's. So a test of one only counts behind that of the receiver.
+    bool m_hasTestedReceiver { false };
+    bool mayTestPrototype() const { return m_hasTestedReceiver || !m_graph.usesThreads(); }
+    bool checkBehindReceiver(const ObjectPropertyConditionSet& conditionSet)
+    {
+        SetForScope receiverScope(m_hasTestedReceiver, true);
+        return check(conditionSet);
+    }
 
     FrozenValue* const m_constantUndefined;
     FrozenValue* const m_constantNull;
@@ -7473,7 +7481,7 @@ bool ByteCodeParser::check(const ObjectPropertyCondition& condition)
     if (m_graph.watchCondition(condition))
         return true;
 
-    if (condition.kind() == PropertyCondition::Equivalence)
+    if (condition.kind() == PropertyCondition::Equivalence || !mayTestPrototype())
         return false;
     
     Structure* structure = condition.object()->structure();
@@ -7610,6 +7618,9 @@ GetByOffsetMethod ByteCodeParser::planLoad(const ObjectPropertyCondition& condit
     if (m_graph.watchCondition(condition))
         return m_graph.promoteToConstant(GetByOffsetMethod::loadFromPrototype(base, condition.offset()));
     
+    if (!mayTestPrototype())
+        return GetByOffsetMethod();
+
     // We can't watch anything but we know that the current structure satisfies the condition. So,
     // check for that structure and then emit the load.
     addToGraph(
@@ -7817,9 +7828,10 @@ Node* ByteCodeParser::load(
     }
     
     Node* loadedValue;
-    if (!variant.conditionSet().isEmpty())
+    if (!variant.conditionSet().isEmpty()) {
+        SetForScope receiverScope(m_hasTestedReceiver, true);
         loadedValue = load(loadPrediction, variant.conditionSet(), loadOp);
-    else {
+    } else {
         if (needStructureCheck && unwrapped->hasConstant()) {
             // We did emit a structure check. That means that we have an opportunity to do constant folding
             // here, since we didn't do it above.
@@ -8452,7 +8464,7 @@ void ByteCodeParser::handlePutById(
         addToGraph(FilterPutByStatus, OpInfo(m_graph.m_plan.recordedStatuses().addPutByStatus(currentCodeOrigin(), putByStatus)), base);
 
         addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.oldStructure())), unwrapped);
-        if (!check(variant.conditionSet())) {
+        if (!checkBehindReceiver(variant.conditionSet())) {
             emitPutById(base, identifier, value, putByStatus, isDirect, ecmaMode);
             return;
         }
@@ -8630,7 +8642,7 @@ void ByteCodeParser::handlePutPrivateNameById(
         addToGraph(FilterPutByStatus, OpInfo(m_graph.m_plan.recordedStatuses().addPutByStatus(currentCodeOrigin(), putByStatus)), base);
     
         addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.oldStructure())), base);
-        if (!check(variant.conditionSet())) {
+        if (!checkBehindReceiver(variant.conditionSet())) {
             addToGraph(PutPrivateNameById, OpInfo(identifier), OpInfo(privateFieldPutKind), base, value);
             return;
         }

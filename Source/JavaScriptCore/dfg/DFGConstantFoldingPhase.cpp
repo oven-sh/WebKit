@@ -2928,6 +2928,10 @@ private:
         if (status.numVariants() > 1 && !m_graph.m_plan.isFTL())
             return;
 
+        // The prototypes would be tested before the structure that selects them.
+        if (m_graph.usesThreads() && status.numVariants() > 1 && status.variants().containsIf([](auto& variant) { return !variant.conditionSet().isEmpty(); }))
+            return;
+
         changed = true;
 
         RegisteredStructureSet newSet;
