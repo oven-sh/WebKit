@@ -17,6 +17,7 @@
 #include "AOTPendingStars.h"
 #include "AOTPropertyCaches.h"
 #include "AOTPropertyCachesKeys.h"
+#include "AOTRedefinition.h"
 #include "AOTRuntimeFunctions.h"
 #include "AOTRuntimeHooks.h"
 #include "AOTRuntimeReporter.h"
@@ -729,6 +730,13 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
     object->moveFieldToExtraProperties(vm, field, redefinedProperty(globalObject, currentDescriptor, descriptor), SlotExitReason::Redefinition);
     RETURN_IF_EXCEPTION(scope, false);
     return true;
+}
+
+bool replacingAccessorStopsOtherThreads(VM& vm, JSObject* cell, PropertyName name)
+{
+    Object* object = compiledObjectOrNull(cell);
+    const FieldData* field = object ? object->fieldNamed(object->state(), name) : nullptr;
+    return field && field->isAccessor() && !(object->attributesOf(*field) & PropertyAttribute::DontDelete) && emptyingSlotStopsOtherThreads(vm, *object, *field);
 }
 
 // The caches of other threads load the extra properties of a prototype without a test. See ChainReliance.

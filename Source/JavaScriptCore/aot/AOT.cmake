@@ -104,6 +104,7 @@ set(JavaScriptCore_AOT_EXPORTED_HEADERS
     aot/object/AOTPropertyWalk.h
     aot/object/AOTPropertyWalkInlines.h
     aot/object/AOTRecordTypes.h
+    aot/object/AOTRedefinition.h
     aot/object/AOTRuntimeType.h
     aot/object/AOTSlimClosure.h
     aot/object/AOTSlotAccess.h
