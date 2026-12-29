@@ -14,9 +14,6 @@ namespace JSC {
 // What a PropertyInlineCache calls with threads, in all of its states. The ordinary operations assume that there are none.
 CodePtr<CFunctionPtrTag> slowOperationWithThreads(AccessType);
 
-// The same, given the operation that a cache otherwise starts with. Any other function is returned as it is.
-CodePtr<CFunctionPtrTag> replaceSlowOperationWithThreads(CodePtr<CFunctionPtrTag>);
-
 // Generic accesses, from JITOperations.cpp. The profile may be null.
 JSValue getByValWithThreads(JSGlobalObject*, JSValue base, JSValue receiver, JSValue key, ArrayProfile*);
 void putByValWithThreads(JSGlobalObject*, JSValue base, JSValue key, JSValue, ArrayProfile*, ECMAMode, bool isDirect);
