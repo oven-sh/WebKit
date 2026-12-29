@@ -8749,6 +8749,10 @@ void ByteCodeParser::parseBlock(unsigned limit)
             // only be re-initializing the locals and resetting the scope register
             emitExitOK();
 
+            // Another thread may have just made this closure, in a second instance of a scope that is folded.
+            if (m_graph.usesThreads() && inlineCallFrame() && inlineCallFrame()->isClosureCall)
+                addToGraph(InvalidationPoint, OpInfo(true));
+
             handleCheckTraps();
             if (inlineCallFrame() ? threadsEnabled() : m_graph.pollsInPrologue())
                 m_inlineStackTop->m_redundantPoll = m_currentBlock->last();
