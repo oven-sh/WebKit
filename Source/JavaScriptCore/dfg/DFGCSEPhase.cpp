@@ -532,6 +532,7 @@ private:
             m_changed = false;
             m_block = block;
         
+            const bool forgetsOlderValues = m_graph.usesThreads();
             for (unsigned nodeIndex = 0; nodeIndex < block->size(); ++nodeIndex) {
                 m_node = block->at(nodeIndex);
                 m_graph.performSubstitution(m_node);
@@ -598,9 +599,8 @@ private:
                             m_node->setOp(PutByValDirectResolved);
                     }
 
-                    m_lastDefinition.second = LazyNode();
                     clobberize(m_graph, m_node, *this);
-                    if (m_graph.usesThreads()) [[unlikely]]
+                    if (forgetsOlderValues) [[unlikely]]
                         forgetOlderValues();
                 }
             }
@@ -634,7 +634,8 @@ private:
             dataLogLnIf(DFGCSEPhaseInternal::verbose, "\tDef to ", location, " of value ", value, " at node ", m_node);
             LazyNode match = m_maps.addImpure(location, value);
             if (!match) {
-                m_lastDefinition = { location, value };
+                if (m_graph.usesThreads()) [[unlikely]]
+                    m_lastDefinition = { location, value };
                 return;
             }
         
@@ -673,6 +674,7 @@ private:
                 m_maps.write(heap);
             if (!heaps.isEmpty() && m_lastDefinition.second)
                 m_maps.addImpure(m_lastDefinition.first, m_lastDefinition.second);
+            m_lastDefinition.second = LazyNode();
         }
 
         std::pair<HeapLocation, LazyNode> m_lastDefinition;
@@ -757,6 +759,7 @@ public:
             
             dataLogLnIf(DFGCSEPhaseInternal::verbose, "Processing block ", *m_block, ":");
 
+            const bool forgetsOlderValues = m_graph.usesThreads() && !m_leavesReloads;
             for (unsigned nodeIndex = 0; nodeIndex < m_block->size(); ++nodeIndex) {
                 m_nodeIndex = nodeIndex;
                 m_node = m_block->at(nodeIndex);
@@ -768,9 +771,8 @@ public:
                     m_node->replaceWith(m_graph, m_node->child1().node());
                     m_changed = true;
                 } else {
-                    m_lastDefinition.second = LazyNode();
                     clobberize(m_graph, m_node, *this);
-                    if (m_graph.usesThreads() && !m_leavesReloads) [[unlikely]]
+                    if (forgetsOlderValues) [[unlikely]]
                         forgetOlderValues();
                 }
             }
@@ -957,7 +959,8 @@ public:
             dataLogLnIf(DFGCSEPhaseInternal::verbose, "      Adding at-tail mapping: ", location, " -> ", value);
             auto result = m_impureData->availableAtTail.add(location, value);
             ASSERT_UNUSED(result, !result);
-            m_lastDefinition = { location, value };
+            if (m_graph.usesThreads()) [[unlikely]]
+                m_lastDefinition = { location, value };
             return;
         }
 
@@ -1002,6 +1005,7 @@ public:
             write(heap);
         if (!heaps.isEmpty() && m_lastDefinition.second)
             m_impureData->availableAtTail.add(m_lastDefinition.first, m_lastDefinition.second);
+        m_lastDefinition.second = LazyNode();
     }
 
     struct ImpureBlockData {

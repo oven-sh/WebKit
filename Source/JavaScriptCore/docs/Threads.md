@@ -1267,6 +1267,9 @@ one test the others fold away. On a hot path:
   Measure it: a helper that was inlined for having one caller now has two.
 - Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.
 - Capture by value in a lambda that only threads reach. `[&]` keeps the variables in memory on every path.
+- What is inlined only by LTO keeps its tests, even below `assumeThreadsEnabledIs()`. Hence `InlineConcurrentJSLocker`.
+- The DFG's loops over nodes are hot paths too. What threads need at every node goes into `forgetStructuresThatAreReadAgain()`
+  or `foldNodeWithThreads()`, where it needs no test of its own.
 
 Bun takes the larger functions that only threads reach out of a compiled program without threads, with or without `--trim`. They are listed by name under
 `feature Threads` in its `src/trim/features/engine.def`. A call of one of them without the option crashes there, and nowhere else.
