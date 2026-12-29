@@ -238,7 +238,13 @@ public:
         }
         return nullptr;
     }
-    ALWAYS_INLINE static constexpr void setNextTable(VM& vm, Storage& storage, Storage* next) { setWithWriteBarrier(vm, storage, aliveEntryCountIndex(), next); }
+    ALWAYS_INLINE static void setNextTable(VM& vm, Storage& storage, Storage* next)
+    {
+        setWithWriteBarrier(vm, storage, aliveEntryCountIndex(), next);
+        // NextTable is the only cell still needed, so the collector visits nothing after it. Otherwise a dead table in the old
+        // generation keeps its former entries, and those of all its successors, until a full collection.
+        storage.toButterfly()->setPublicLength(aliveEntryCountIndex() + 1);
+    }
 
     ALWAYS_INLINE static constexpr TableIndex deletedEntriesStartIndex() { return capacityIndex(); }
 
