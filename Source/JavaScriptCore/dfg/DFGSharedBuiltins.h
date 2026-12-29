@@ -66,6 +66,7 @@ JumpList loadEnumeratedProperty(CCallHelpers&, GPRReg base, GPRReg enumerator, G
 JumpList loadLastIndexForSearch(CCallHelpers&, RunningVM, GPRReg object, GPRReg isGlobalOrSticky, GPRReg result, GPRReg scratch);
 // For code that uses the word in the object. With the forms for threads it also jumps for one that threads can share.
 CCallHelpers::Jump branchIfLastIndexCannotBeStored(CCallHelpers&, Graph&, GPRReg object);
+JumpList branchIfSearchMayTakeLong(CCallHelpers&, RunningVM, GPRReg length, GPRReg start, GPRReg scratch1, GPRReg scratch2);
 JumpList storeLastIndex(CCallHelpers&, RunningVM, GPRReg object, GPRReg value, GPRReg scratch1, GPRReg scratch2);
 // RegExp::forCurrentThread(), in place.
 JumpList replaceByCopyOfThread(CCallHelpers&, RunningVM, GPRReg regExp, GPRReg scratch1, GPRReg scratch2);

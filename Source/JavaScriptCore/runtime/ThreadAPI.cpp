@@ -486,6 +486,13 @@ static JSObject* objectBehindContext(JSObject* context)
 
 namespace {
 
+// Threads that spin on a property would otherwise all take the lock, and the one that they wait for would sleep at it.
+static ALWAYS_INLINE void waitBrieflyUntilUnlocked(JSObject* object, unsigned firstPause = 1)
+{
+    for (unsigned pause = firstPause; pause <= 512 && (ThreadLocks::wordOf(object).load(std::memory_order_relaxed) & ThreadLocks::heldBit); pause *= 2)
+        spinLoopPause(pause);
+}
+
 // Takes no reference to the name, whose count every thread that uses it would be writing to. The string or symbol has one.
 class AtomicProperty {
 public:
@@ -554,6 +561,25 @@ public:
 
     // The contexts and the object are locked for these. No code of the program runs from the read to the last store: it would let go of the locks.
     enum class Intent : bool { Read, Write };
+    // As a plain read does it, which mostly takes no lock. Empty unless it is a writable property of a plain object or an array.
+    JSValue tryLoadQuickly()
+    {
+        if (m_object->classInfo() != JSFinalObject::info() && m_object->classInfo() != JSArray::info())
+            return { };
+        WTF::storeLoadFence();
+        unsigned attributes = 0;
+        JSValue value;
+        for (unsigned attempt = 0; attempt < 2 && !value; ++attempt) {
+            waitBrieflyUntilUnlocked(m_object);
+            value = m_index ? m_object->tryGetElementWithoutLock(*m_index).value_or(JSValue()) : m_object->getDirect(m_vm, m_name, attributes);
+        }
+        // None of these is ever undone.
+        Structure* structure = m_object->structure();
+        if (isRestrictedToThread(m_object) || structure->mayHaveImmutableProperties() || (m_index && !structure->isStructureExtensible()))
+            return { };
+        return attributes & (PropertyAttribute::ReadOnly | PropertyAttribute::AccessorOrCustomAccessorOrValue) ? JSValue() : value;
+    }
+
     JSValue load(Intent intent)
     {
         auto scope = DECLARE_THROW_SCOPE(m_vm);
@@ -1102,22 +1128,33 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
         if (JSValue next = current ? valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3)) : current; !next || next == current)
             return next;
     }
-    const bool locks = stores || !isInlineOffset(offset);
-    CellLocker locker { stores ? object : nullptr };
-    SharedCellLocker sharedLocker { locks && !stores ? object : nullptr };
-    // The test must not pass this thread's earlier stores.
-    if (!locks)
+    if (!stores) {
+        // The test of the structure must not pass this thread's earlier stores.
         WTF::storeLoadFence();
+        if (!isInlineOffset(offset))
+            waitBrieflyUntilUnlocked(object);
+        if (object->structureID() != structureID)
+            return { };
+        WTF::loadLoadFence();
+        auto load = [](WriteBarrierBase<Unknown>& slot) { return JSValue::decode(std::bit_cast<std::atomic<EncodedJSValue>*>(&slot)->load()); };
+        // This rests on StableSlots.h, and on there being no poll since that test.
+        if (isInlineOffset(offset))
+            return load(unsafeMakeSpan(object->inlineStorageUnsafe(), firstOutOfLineOffset)[offset]);
+        JSValue value = load(*std::next(object->butterflyWithoutLock()->propertyStorage(), offsetInOutOfLineStorage(offset)));
+        return (ThreadLocks::wordOf(object).load() & ThreadLocks::heldBit) || object->structureID() != structureID ? JSValue() : value;
+    }
+
+    // The winner keeps the cache line for a while.
+    if (operation != PropertyAtomic::CompareExchange)
+        waitBrieflyUntilUnlocked(object, 128);
+    CellLocker locker { object };
     if (object->structureID() != structureID)
         return { };
-    WTF::loadLoadFence();
-    // Without the lock this rests on StableSlots.h, and on there being no poll from the test above to the end.
-    ASSERT(threadsUseJIT() && (locks || isInlineOffset(offset)));
-    auto& slot = *std::bit_cast<std::atomic<EncodedJSValue>*>(locks ? object->locationForOffset(offset) : &unsafeMakeSpan(object->inlineStorageUnsafe(), firstOutOfLineOffset)[offset]);
+    auto& slot = *std::bit_cast<std::atomic<EncodedJSValue>*>(object->locationForOffset(offset));
     for (;;) {
         EncodedJSValue word = slot.load();
         const JSValue current = JSValue::decode(word);
-        if (!stores || !current)
+        if (!current)
             return current;
         const JSValue next = valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3));
         if (!next || (operation == PropertyAtomic::CompareExchange && next == current))
@@ -1227,6 +1264,8 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
 
     switch (operation) {
     case PropertyAtomic::Load: {
+        if (JSValue current = property.tryLoadQuickly())
+            return JSValue::encode(current);
         auto contextLockers = property.lockContexts<SharedCellLocker>();
         SharedCellLocker locker { object };
         RELEASE_AND_RETURN(scope, JSValue::encode(property.load(AtomicProperty::Intent::Read)));
@@ -1255,11 +1294,14 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
         RETURN_IF_EXCEPTION(scope, { });
         break;
     case PropertyAtomic::CompareExchange:
-        // Those that fail can share the lock, where a second look cannot be observed.
+        // One that fails only loads, where a second look cannot be observed.
         if (object->type() == FinalObjectType || object->type() == ArrayType) {
-            SharedCellLocker locker { object };
-            JSValue current = property.load(AtomicProperty::Intent::Write);
-            RETURN_IF_EXCEPTION(scope, { });
+            JSValue current = property.tryLoadQuickly();
+            if (!current) {
+                SharedCellLocker locker { object };
+                current = property.load(AtomicProperty::Intent::Write);
+                RETURN_IF_EXCEPTION(scope, { });
+            }
             bool matches = isSameValueZeroForAtomics(globalObject, current, operand);
             RETURN_IF_EXCEPTION(scope, { });
             if (!matches)
