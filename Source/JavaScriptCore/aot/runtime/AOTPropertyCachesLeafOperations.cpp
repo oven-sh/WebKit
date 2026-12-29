@@ -1207,7 +1207,7 @@ std::optional<RefPtr<UniquedStringImpl>> findNameEqualToLongString(JSValue base,
     if (!isEqualToName(string, *nameWithSameLength))
         return nullptr;
     if (string->isRope()) {
-        if (string->is8Bit() == nameWithSameLength->is8Bit())
+        if (!string->is8Bit() || nameWithSameLength->is8Bit())
             static_cast<const JSRopeString*>(string)->resolveBySharing(*nameWithSameLength);
         return nameWithSameLength;
     }
