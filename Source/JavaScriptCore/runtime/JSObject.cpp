@@ -5514,6 +5514,7 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
     unsigned i = 0;
     Structure* structure = this->structure();
     bool replacesAny = false;
+    bool goesOnInNextBatch = false;
     bool canBatch = !(structure->isCompiledStructure() || structure->isDictionary() || (structure->transitionCountEstimate() + size) > maxTransitionLength || !structure->canPerformFastPropertyEnumerationCommon());
 #if ENABLE(AOT)
     // Each store has to follow its own willPutToPrototypeWithThreads() at once.
@@ -5533,8 +5534,15 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
             unsigned currentAttributes;
             offset = structure->get(vm, propertyName, currentAttributes);
             if (offset != invalidOffset) {
+                if (threadsEnabled()) [[unlikely]] {
+                    // Nobody sees what has been added before the structure, so a value that comes after that has to wait.
+                    if (structure != this->structure()) {
+                        goesOnInNextBatch = true;
+                        return std::nullopt;
+                    }
+                    replacesAny = true;
+                }
                 structure->didReplaceProperty(offset);
-                replacesAny = true;
                 return offset;
             }
 
@@ -5584,6 +5592,9 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 
         if (mayBePrototype())
             vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Add, this, std::span<UniquedStringImpl* const> { properties, i });
+
+        if (goesOnInNextBatch) [[unlikely]]
+            return putOwnDataPropertyBatching(vm, properties + i, values + i, size - i);
     }
 
     for (; i < size; ++i) {
