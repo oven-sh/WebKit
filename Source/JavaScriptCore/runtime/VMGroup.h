@@ -77,7 +77,7 @@ public:
     std::atomic<unsigned> numberOfCopies { 0 };
 #if ENABLE(DFG_JIT)
     // See DFG::tryKeepExitStubWithThreads().
-    Vector<RefPtr<ExecutableMemoryHandle>> rampsOverBudget;
+    RefPtr<ExecutableMemoryHandle> rampOfLastExit;
 #endif
     unsigned numberOfMovableCalls { 0 };
     // Null in the root VM.

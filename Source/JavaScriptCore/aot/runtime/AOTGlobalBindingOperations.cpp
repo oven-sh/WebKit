@@ -415,6 +415,9 @@ static bool tryFileRead(const BindingAccess& access, const PropertySlot& slot, J
         SymbolTableEntry::Fast entry = globalObject->symbolTable()->get(access.uid());
         if (entry.isNull())
             return false;
+        // Another thread may have stored into it since, and then made it read-only.
+        if (threadsEnabled()) [[unlikely]]
+            value = globalVariableAt(globalObject, entry).get();
         if (filesConstants && isConstantVariable(entry, access.name))
             return access.bindings.fileConstant(access.vm, access.number, nullptr, value);
         location = locationOfVariable(globalObject, entry);

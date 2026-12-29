@@ -92,7 +92,9 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
 - **The poll at the entry of optimized code is its stack check,** made against the limit that a trap raises. Behind the trap it goes on, or the call begins again if the VM runs other code by then.
   So the compiler sees no poll there, unless a tail call has made a loop of the function.
 - **The budget.** The VMs of Threads make no more code for themselves alone while over half of the pool is in use, or over an eighth of a region's jump islands. They ask again later.
-  What is compiled at its first use cannot fail. So over the budget, they keep the ramp of an exit from any code only from its second use, and in a pool that is nearly full only a few that lead to a `catch`; the others are compiled again at each use. They compile the FTL's lazy slow paths with the rest.
+  What is compiled at its first use cannot fail. So over the budget the ramp of an exit is kept only from its second use, and with two thirds of the pool in use not at all: the second use gets the code thrown away instead.
+  Each VM then has one more ramp, that of its last exit. This goes for all code and for the root, except on a VM with a debugger. Room cannot be reserved up front, because the ramps of a function can be hundreds of times its size.
+  The VMs of Threads compile the FTL's lazy slow paths with the rest, which makes code that allocates much about 30% larger.
 - **The compilers.** The limit of each tier grows by one for each further carrier that is busy, up to the slots that the worklist has.
 - **A switch of Threads** sets the side state of checkpoints and the active scratch buffers aside with the fiber. Frames come back to the same address, and a fiber with a `CachedCall` is pinned.
 
@@ -301,8 +303,8 @@ watchpoint is limited instead, so that this does no harm.
 - **Nothing is proven about a load that stays in the code.** It can return a newer value than the one that is watched, and whatever uses it would have left out its check. So the parser and `SharedHeap::tryFoldLoad()` fold, because they replace the load,
   and the abstract interpreter does not (`Graph::mayFoldLoads()`). It is the same for an object that a constructor makes: the code asks for the allocation profile again.
 - **What runs no JavaScript is never a fold,** if something would go wrong should it run some after all: an unobservable `toString()`, or a plain store to an object whose prototype has no setter.
-- **A store never rests on a fold alone.** B could store after the change has been seen. So a store to a variable that could become read-only, to a `lastIndex`, or of a new property tests again under the lock that
-  the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost. So is [overwriting in the cell](#overwriting-in-the-cell), which rests on a stop.
+- **A store never rests on a fold alone.** B could store after the change has been seen. So a store to a `lastIndex`, or of a new property, tests again under the lock that
+  the change is made under, or by the structure that it compares there. The chain of prototypes is an exception, as it is in the interpreter: a store may follow one that the object has just lost. So are [overwriting in the cell](#overwriting-in-the-cell) and a store to a variable that could become read-only, which rest on a stop.
 - **A new kind of fact is a *stop* if its change can be foreseen before any lock is taken.** "No other thread has written to an object of this structure" is one: the thread that is about to be the first stops
   the threads that depend on it, and then starts its operation over. It needs a limit, as `DataWatchpoint` has one: after a few such stops nothing more is compiled from that kind of fact.
 
@@ -331,10 +333,12 @@ On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a
 **The change comes last.** For a variable and for `InferredValue` both are one step under the lock (`storeAndTouch()`): the first store and then `IsWatched`, or else the firing and then the store.
 Compiled code stores by itself only once the set is `IsInvalidated`, so `NotifyWrite` comes before the store. `didReplaceProperty()` comes before it too, under the object's lock, which `DesiredWatchpoints` takes to look at the value.
 
-**A variable becomes read-only while the other threads are stopped.** A store that has tested `varReadOnlyWatchpointSet()` cannot be called back, but no thread stops between that test and the store.
-
 **So does a transition.** Before a thread changes anything of an object that gets another structure, the watchpoints of the old structure have fired (`JSObject::willTransition()`). Adaptive ones go by the structure that the
 object is about to get (`Structure::ofObjectInTransition()`), and stay if their fact holds there. Whoever finds a transition that another thread has just made sees to the same, so nobody waits in the middle of a change.
+A value that is replaced in the same step, or by a batch, is told of first, for the structure that the object still has. If that can wait for the lock, the lock is kept until both sets have fired: the object is readable while its holder waits, and someone could begin to watch the value.
+
+**The first variable of a realm that becomes read-only stops the other threads.** A store that has tested `varReadOnlyWatchpointSet()` cannot be called back, but no thread stops between that test and the store.
+From then on every store to a variable of that realm is made under the lock of the global object, so there is no second stop (`endStoresToVariablesWithoutLock()`).
 
 ### Installing a plan
 
@@ -375,7 +379,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 - Each heap keeps its own `CodeBlock`s and stub routines, and finds them on its own stacks, since no other thread runs them. **Parked frames are scanned only once.** So what they run is recorded with the fiber, and counts as executing in each collection
   until the fiber has run again. Otherwise old code would be thrown away under it.
 - **Optimized code is held weakly** by the Baseline code of its VM. If something that it refers to dies, it is jettisoned in the last pause (`jettisonUnproven()`), while its thread is stopped outside of it.
-  An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
+  An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. So is a finished plan that its thread has not installed yet, which can be for long if that sleeps. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
 - Other dead code is unlinked by its own thread. `forceCodeBlockLiveness` stays until a VM can let go of its copy, which other threads' copies do not need.
 - The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
 
@@ -518,7 +522,7 @@ as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTie
 | `jit-properties.js`, `jit-assumptions.js`, `jit-elements.js`, `jit-library.js` | Compile a loop around one access, and have another thread change what it rests on. See `resources/hot-races.js` |
 | `jit-one-carrier.js` | The same, with the change made on the reader's VM |
 | `jit-between-instructions.js` | Makes the change behind each instruction of an access in turn, by single-stepping. `hotRaceOptions = { places: 500 }` does that for the other tables. Linux on x86-64 only |
-| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving. `resources/random-interleavings.js` draws the objects, the warm-up and the changes at random |
+| `jit-interleavings.js` | A sample of `resources/interleavings.js`, which enumerates short functions, makes each change between each two nodes, and compares the outcome with every interleaving. `resources/random-interleavings.js` draws the objects, the warm-up and the changes at random. `resources/invalidations.js` invalidates the code of random statements between their nodes, and compares their effects |
 | `jit-memory-order.js` | Stop flags, older values, publication, `Lock` and `Atomics`, for each kind of place |
 | `jit-fuzz-races.js` | The race fuzzer with compiled operations |
 
