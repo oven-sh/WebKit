@@ -329,6 +329,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case MapIteratorNext:
     case MapIteratorKey:
     case MapIteratorValue:
+    case SelectValue:
     case ExtractValueFromWeakMapGet:
     case SetAdd:
     case MapSet:

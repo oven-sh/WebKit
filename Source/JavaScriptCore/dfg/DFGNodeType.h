@@ -657,6 +657,8 @@ namespace JSC::DFG {
     macro(WeakSetAdd, NodeMustGenerate) \
     macro(WeakMapSet, NodeMustGenerate | NodeHasVarArgs) \
     macro(ExtractValueFromWeakMapGet, NodeResultJS) \
+    /* The second child if the first is true, and otherwise the third. For where nothing may exit. */\
+    macro(SelectValue, NodeResultJS) \
     \
     macro(StringValueOf, NodeMustGenerate | NodeResultJS) \
     macro(StringSlice, NodeResultJS) \

@@ -8,7 +8,11 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "DFGClobberize.h"
+#include "DFGDoesGC.h"
 #include "DFGGraph.h"
+#include "DFGInsertionSet.h"
+#include "DFGNaturalLoops.h"
 #include "DFGSharedElements.h"
 #include "JSCJSValueInlines.h"
 #include <wtf/CommaPrinter.h>
@@ -543,6 +547,7 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(WeakSetAdd, Generic)
     ENTRY(WeakMapSet, Generic)
     ENTRY(ExtractValueFromWeakMapGet, Safe)
+    ENTRY(SelectValue, Safe)
 
     // Promises, generators and iterators
     ENTRY(CreatePromise, Safe)
@@ -698,6 +703,81 @@ bool isRefusedForThreads(Graph& graph)
         }
     }
     return isRefused && !Options::ignoreDFGRefusalsForThreads();
+}
+
+// The first Thread can start in a call, and the frame exits only behind that bytecode.
+bool usesHeapBeforeInvalidationPoint(Graph& graph)
+{
+    for (BasicBlock* block : graph.blocksInNaturalOrder()) {
+        bool mayHaveThreads = false;
+        for (Node* node : *block) {
+            if (node->op() == InvalidationPoint)
+                mayHaveThreads = false;
+            else if (!mayHaveThreads)
+                mayHaveThreads = node->op() != ToObject && clobbersHeap(graph, node);
+            else if (accessesOverlap(graph, node, Heap)) {
+                if (Options::logDFGRefusalsForThreads())
+                    logRefusal(graph, node);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool mayAllocate(Graph& graph, Node* node)
+{
+    return node->op() != CheckTierUpInLoop && node->op() != CheckTierUpAndOSREnter && node->op() != CheckTierUpAtReturn && doesGC(graph, node);
+}
+
+// What a thread may not do under a lock, such as to collect, it leaves to its next poll. So a loop or a function that may allocate needs one.
+template<typename Loops>
+static void insertPolls(Graph& graph, const Loops& loops)
+{
+    bool functionAllocates = false;
+    BitVector loopsThatAllocate;
+    for (BasicBlock* block : graph.blocksInNaturalOrder()) {
+        if (std::ranges::none_of(*block, [&](Node* node) { return mayAllocate(graph, node); }))
+            continue;
+        functionAllocates = true;
+        for (auto* loop = loops.innerMostLoopOf(block); loop; loop = loops.innerMostOuterLoop(*loop))
+            loopsThatAllocate.set(loop->index());
+    }
+    if (!functionAllocates)
+        return;
+
+    InsertionSet insertionSet(graph);
+    for (BasicBlock* block : graph.blocksInNaturalOrder()) {
+        auto* loop = loops.innerMostLoopOf(block);
+        for (unsigned index = 0; index < block->size(); ++index) {
+            Node* node = block->at(index);
+            if (node->op() != InvalidationPoint || !node->isVMTrapsBreakpointSite())
+                continue;
+            const bool isEntry = !node->origin.semantic.bytecodeIndex().offset();
+            const bool isInlined = node->origin.semantic.inlineCallFrame();
+            // A recursive tail call makes a loop of an entry.
+            const bool beginsTurn = !isEntry || loops.headerOf(block);
+            if ((isEntry && !isInlined) || (beginsTurn && (!loop || loopsThatAllocate.get(loop->index())))) {
+                insertionSet.insertNode(index, SpecNone, CheckTraps, node->origin);
+                insertionSet.insertNode(index, SpecNone, ExitOK, node->origin);
+                insertionSet.execute(block);
+                break;
+            }
+        }
+    }
+}
+
+bool tryFinishCodeBeforeFirstThread(Graph& graph)
+{
+    if (isRefusedForThreads(graph))
+        return false;
+    if (Options::usePollingTraps() || graph.m_plan.isUnlinked())
+        return true;
+    if (graph.m_form == SSA)
+        insertPolls(graph, graph.ensureSSANaturalLoops());
+    else
+        insertPolls(graph, graph.ensureCPSNaturalLoops());
+    return true;
 }
 
 } // namespace JSC::DFG

@@ -388,7 +388,12 @@ LValue BufferBuiltinEmitter::emitAtomicAccess(AtomicsOperation operation, std::s
 #else
     access->numGPScratchRegisters = isStore;
 #endif
-    access->setGenerator(AtomicAccessGenerator { operation, width, m_program.usesThreads });
+    // As in the other tiers, a load does not pass this thread's earlier stores.
+    access->setGenerator([generate = AtomicAccessGenerator { operation, width, m_program.usesThreads }, isFenced = isLoad && m_program.usesThreads](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        if (isFenced)
+            jit.memoryFence();
+        generate(jit, params);
+    });
     return isStore ? nullptr : access;
 }
 

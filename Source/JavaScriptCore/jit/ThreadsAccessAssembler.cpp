@@ -178,6 +178,7 @@ public:
         keepsState.append(branch32(AboveOrEqual, scratchGPR, TrustedImm32(Ownership::Unowned)));
         static_assert(static_cast<int8_t>(Ownership::NoTag) < 0);
         keepsState.append(branch32(LessThan, OWNERSHIP_WORD(vmGPR, owned), TrustedImm32(0)));
+        keepsState.append(branchTest64(Zero, OWNERSHIP_WORD(vmGPR, bitsOfBirth)));
         keepsState.append(branchTestPtr(NonZero, cellGPR, TrustedImm32(PreciseAllocation::halfAlignment)));
         move(cellGPR, scratchGPR);
         andPtr(TrustedImm32(static_cast<int32_t>(MarkedBlock::blockMask)), scratchGPR);

@@ -3945,6 +3945,7 @@ private:
         case PutByValWithThis:
         case CompareEqPtr:
         case GetGlobalThis:
+        case SelectValue:
         case ExtractValueFromWeakMapGet:
         case CPUIntrinsic:
         case FilterCallLinkStatus:
@@ -5167,6 +5168,10 @@ private:
         // we do an expensive compile.
 
         if (m_graph.hasExitSite(m_currentNode->origin.semantic, BadType))
+            return;
+
+        // The check would go in front of the step.
+        if (value->op() == ExtractFromTuple && value->child1()->op() == MapIteratorStep && !m_currentNode->origin.exitOK) [[unlikely]]
             return;
 
         if (value->shouldSpeculateInt32()) {

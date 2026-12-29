@@ -26,7 +26,7 @@
 // With threads and the DFG these take the place of native functions, so that what they call can be inlined.
 
 @linkTimeConstant
-function generatorStepWithThreads(generator, value)
+function generatorStepWithThreads(generator, value, resumeMode)
 {
     "use strict";
 
@@ -36,11 +36,12 @@ function generatorStepWithThreads(generator, value)
         @throwTypeError("Generator is executing");
 
     var done = true;
-    if (state === @GeneratorStateCompleted)
-        value = @undefined;
-    else {
+    if (state === @GeneratorStateCompleted) {
+        if (resumeMode === @GeneratorResumeModeNormal)
+            value = @undefined;
+    } else {
         try {
-            value = body.@call(@getGeneratorInternalField(generator, @generatorFieldThis), generator, state, value, @GeneratorResumeModeNormal);
+            value = body.@call(@getGeneratorInternalField(generator, @generatorFieldThis), generator, state, value, resumeMode);
         } catch (error) {
             @putGeneratorInternalField(generator, @generatorFieldState, @GeneratorStateExecuting);
             @releaseGenerator(generator, body);
@@ -59,7 +60,18 @@ function generatorNextWithThreads(value)
     if (!@isGenerator(this))
         @throwTypeError("|this| should be a generator");
 
-    return @generatorStepWithThreads(this, value);
+    return @generatorStepWithThreads(this, value, @GeneratorResumeModeNormal);
+}
+
+@overriddenName="return"
+function generatorReturnWithThreads(value)
+{
+    "use strict";
+
+    if (!@isGenerator(this))
+        @throwTypeError("|this| should be a generator");
+
+    return @generatorStepWithThreads(this, value, @GeneratorResumeModeReturn);
 }
 
 @overriddenName="next"
@@ -70,7 +82,7 @@ function iteratorHelperNextWithThreads()
     if (!@isIteratorHelper(this))
         @throwTypeError("|this| should be an iterator helper");
 
-    return @generatorStepWithThreads(@getIteratorHelperInternalField(this, @iteratorHelperFieldGenerator), @undefined);
+    return @generatorStepWithThreads(@getIteratorHelperInternalField(this, @iteratorHelperFieldGenerator), @undefined, @GeneratorResumeModeNormal);
 }
 
 @alwaysInline
@@ -81,11 +93,9 @@ function hold(callback)
     @beginHold(this, callback);
     try {
         var result = callback();
-    } catch (error) {
+    } finally {
         @endHold(this);
-        throw error;
     }
-    @endHold(this);
     return result;
 }
 
@@ -105,15 +115,18 @@ function arrayIteratorNextWithThreads()
     var index = @getArrayIteratorInternalField(this, @arrayIteratorFieldIndex);
     if (index !== -1) {
         var array = @getArrayIteratorInternalField(this, @arrayIteratorFieldIteratedObject);
-        // The length of anything else can be a getter, which must not run again if another thread takes the index.
-        var length = @isTypedArrayView(array) ? @typedArrayLength(array) : @isJSArray(array) ? array.length : -1;
-        if (index < length && @tryAdvanceArrayIterator(this, index, index + 1)) {
+        var isArrayLike = !@isTypedArrayView(array) && !@isJSArray(array);
+        var length = isArrayLike ? @toLength(array.length) : @isTypedArrayView(array) ? @typedArrayLength(array) : array.length;
+        var nextIndex = index < length ? index + 1 : -1;
+        var isTaken = !isArrayLike || @getArrayIteratorInternalField(this, @arrayIteratorFieldIndex) === index;
+        isTaken = isTaken && @tryAdvanceArrayIterator(this, index, nextIndex) || isArrayLike && @advanceArrayIteratorBehindGetter(this, nextIndex);
+        if (isTaken && index < length) {
             done = false;
             var kind = @getArrayIteratorInternalField(this, @arrayIteratorFieldKind);
             value = kind === @iterationKindKey ? index : array[index];
             if (kind === @iterationKindEntries)
                 value = [index, value];
-        } else if (length < 0 || !@tryAdvanceArrayIterator(this, index, -1)) {
+        } else if (!isTaken) {
             var next = @arrayIteratorNextUnderLock(this);
             if (next !== @orderedHashTableSentinel) {
                 done = false;

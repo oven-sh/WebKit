@@ -1739,6 +1739,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case MapIteratorKey:
     case MapIteratorValue:
     case LoadMapValue:
+    case SelectValue:
     case ExtractValueFromWeakMapGet:
         makeHeapTopForNode(node);
         break;

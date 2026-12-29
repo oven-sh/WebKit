@@ -584,6 +584,12 @@ ALWAYS_INLINE Structure* Structure::addPropertyTransitionToExistingStructureImpl
     return nullptr;
 }
 
+ALWAYS_INLINE void Structure::ensureTransitionWatchpointsHaveFired() const
+{
+    if (threadsEnabled() && m_transitionWatchpointSet.state() != IsInvalidated) [[unlikely]]
+        fireTransitionWatchpoints(vm());
+}
+
 ALWAYS_INLINE Structure* Structure::addPropertyTransitionToExistingStructure(Structure* structure, PropertyName propertyName, unsigned attributes, PropertyOffset& offset)
 {
     ASSERT(!isCompilationThread());

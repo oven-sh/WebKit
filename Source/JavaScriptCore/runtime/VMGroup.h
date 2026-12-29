@@ -154,6 +154,9 @@ public:
     const std::unique_ptr<OwnLastIndices> ownLastIndices;
     RecentThreadLocals recentThreadLocals;
     std::unique_ptr<AtomicSlots> atomicSlots;
+    // See searchMayTakeLong().
+    uint32_t regionOfLastSearch { UINT32_MAX };
+    uint32_t longSearchesLeftInRegion { 0 };
 
     // For Symbol.for, by the hash of the key.
     std::array<RefPtr<WTF::SymbolImpl>, 64> recentRegisteredSymbols;
@@ -333,7 +336,7 @@ public:
     size_t bytesAllocatedThisCycle() const { return m_bytesAllocated.load(std::memory_order_relaxed); }
     bool collectorWaitsForStragglers() const { return m_collectorWaitsForStragglers.load(); }
 
-    // A function keeps its code, so that has the debugger's hooks from the moment a debugger could attach.
+    // A function keeps its bytecode, so that has the debugger's hooks from the moment a debugger could attach.
     std::atomic<bool> generatesCodeForDebugger { false };
     // How many threads have stored the last value of a property and not yet the structure that makes it read-only. See JSObject::replaceValueAndAttributesAtomically().
     std::atomic<unsigned> numberOfPropertiesBecomingReadOnly { 0 };

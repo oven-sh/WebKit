@@ -650,7 +650,7 @@ const RegisterAtOffsetList* StackVisitor::Frame::calleeSaveRegistersForUnwinding
     }
 
     if (CodeBlock* codeBlock = this->codeBlock())
-        return codeBlock->jitCode()->calleeSaveRegisters();
+        return codeBlock->borrowJITCode()->calleeSaveRegisters();
 
     return nullptr;
 }

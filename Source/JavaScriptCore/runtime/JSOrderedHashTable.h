@@ -89,14 +89,15 @@ public:
     ALWAYS_INLINE JSValue* getKeySlot(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
     {
         if (m_storage)
-            return threadsEnabled() ? findKeySlotWithThreads(globalObject, key, hash) : Helper::find(globalObject, storageRef(), key, hash).entryKeySlot;
+            return threadsEnabled() ? *findKeySlotWithThreads(globalObject, key, hash) : Helper::find(globalObject, storageRef(), key, hash).entryKeySlot;
         return nullptr;
     }
 
     // Empty if the key is not there. Otherwise, in a map, its value.
     JS_EXPORT_PRIVATE JSValue findWithThreads(JSGlobalObject*, JSValue key);
-    // Only for an ordinary storage. The entry can be deleted at any time.
-    JSValue* findKeySlotWithThreads(JSGlobalObject*, JSValue normalizedKey, uint32_t hash);
+    // These two are only for an ordinary storage. The entry can be deleted at any time, and a striped table has none.
+    JSValue findNormalizedWithThreads(JSGlobalObject*, JSValue normalizedKey, uint32_t hash);
+    std::optional<JSValue*> findKeySlotWithThreads(JSGlobalObject*, JSValue normalizedKey, uint32_t hash);
     JS_EXPORT_PRIVATE void addWithThreads(JSGlobalObject*, JSValue key, JSValue value);
     JS_EXPORT_PRIVATE bool removeWithThreads(JSGlobalObject*, JSValue key);
     JS_EXPORT_PRIVATE JSValue findOrAddWithThreads(JSGlobalObject*, JSValue key, JSValue value);

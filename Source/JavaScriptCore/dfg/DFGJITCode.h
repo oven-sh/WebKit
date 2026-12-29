@@ -183,6 +183,8 @@ public:
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(InstanceData);
         Bag<DirectCallLinkInfo> directCallLinkInfos;
         OSREntryState entryState;
+        // The FTL has to search for the exit that a return address belongs to.
+        HashMap<void*, void*> rampsByReturnPC;
     };
     InstanceData* instanceData() LIFETIME_BOUND { return m_instanceData.get(); }
     InstanceData& createInstanceData() LIFETIME_BOUND { return *(m_instanceData = makeUnique<InstanceData>()); }
