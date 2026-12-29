@@ -31,6 +31,34 @@
 
 namespace JSC {
 
+#if USE(BUN_JSC_ADDITIONS)
+// Values that are not in the cache are counted in batches, which are numbered for the whole process. A gap in the numbers
+// tells that another VM was parsing such values meanwhile.
+void JSONCache::didFinishBatchOfValues()
+{
+    // At a lower rate, a contended table costs this thread about 1% of its time, or less.
+    static constexpr Seconds maxDurationOfContendedBatch = 10_ms;
+    // The other thread is several times slower while it still atomizes, and it pauses to sweep.
+    static constexpr uint16_t contendedBatchesAfterGap = 16;
+    // A cache line of its own.
+    static constinit struct alignas(128) {
+        std::atomic<unsigned> count { 0 };
+    } batches;
+
+    unsigned number = batches.count.fetch_add(1, std::memory_order_relaxed) + 1;
+    auto now = MonotonicTime::now();
+    if (now - m_endOfLastBatch > maxDurationOfContendedBatch)
+        m_contendedBatchesLeft = 0;
+    else if (number != m_numberOfLastBatch + 1)
+        m_contendedBatchesLeft = contendedBatchesAfterGap;
+    else if (m_contendedBatchesLeft)
+        --m_contendedBatchesLeft;
+    m_numberOfLastBatch = number;
+    m_endOfLastBatch = now;
+    m_valuesInBatch = 0;
+}
+#endif
+
 std::span<const Latin1Character> JSONCache::recordableName(Structure* from, Structure* to, PropertyOffset offset)
 {
     ASSERT_UNUSED(from, !from->isDictionary());

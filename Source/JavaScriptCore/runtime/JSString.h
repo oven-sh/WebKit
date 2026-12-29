@@ -380,6 +380,9 @@ private:
     friend JSString* jsOwnedString(VM&, StringImpl*);
     friend JSString* jsOwnedStringKeepingImpl(VM&, StringImpl&);
     friend class DecoderStringTable;
+#if USE(BUN_JSC_ADDITIONS)
+    friend class JSONCache;
+#endif
     friend JSString* jsAtomString(JSGlobalObject*, VM&, JSString*);
     friend JSString* jsAtomString(JSGlobalObject*, VM&, JSString*, JSString*);
     friend JSString* jsAtomString(JSGlobalObject*, VM&, JSString*, JSString*, JSString*);

@@ -31,6 +31,7 @@
 #include <array>
 #include <optional>
 #include <span>
+#include <wtf/MonotonicTime.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/TZoneMalloc.h>
@@ -221,6 +222,10 @@ public:
         m_strings.m_entries.fill({ });
         m_longStrings.fill({ });
         m_secondaryLongStrings.fill({ });
+#if USE(BUN_JSC_ADDITIONS)
+        if (std::exchange(m_hasSeenValues, false))
+            m_seenValues.fill({ });
+#endif
     }
 
     template<typename Visitor> void visitAggregate(Visitor&);
@@ -269,6 +274,12 @@ private:
     template<typename CharacterType> Ref<AtomStringImpl> makeIdentifierSlow(uint64_t key, std::span<const CharacterType>);
     template<typename CharacterType> AtomStringImpl* existingIdentifierSlow(uint64_t key, std::span<const CharacterType>);
     template<typename CharacterType> JSString* makeJSStringSlow(VM&, uint64_t key, std::span<const CharacterType>);
+#if USE(BUN_JSC_ADDITIONS)
+    template<typename CharacterType> JSString* makeJSStringAtomizingOnRepeat(VM&, uint64_t key, std::span<const CharacterType>);
+    JS_EXPORT_PRIVATE void didFinishBatchOfValues();
+    static constexpr unsigned valuesPerBatch = 256;
+    static constexpr unsigned seenValueEntrySize = 4096;
+#endif
 
     template<typename CharacterType>
     JSString* tryMakeLongJSString(VM&, std::span<const CharacterType> characters, bool isSourceText);
@@ -355,6 +366,15 @@ private:
     std::array<StringEntry, longStringEntrySize> m_longStrings { };
     std::array<StringEntry, secondaryLongStringEntrySize> m_secondaryLongStrings { };
     bool m_isParsing { false };
+#if USE(BUN_JSC_ADDITIONS)
+    bool m_hasSeenValues { false };
+    uint16_t m_contendedBatchesLeft { 0 };
+    unsigned m_valuesInBatch { 0 };
+    unsigned m_numberOfLastBatch { 0 };
+    MonotonicTime m_endOfLastBatch;
+    // 2-way, indexed by the low bits of a value's hash. The key of an entry is the high bits of that hash, not a length.
+    std::array<StringEntry, seenValueEntrySize> m_seenValues { };
+#endif
 };
 
 } // namespace JSC

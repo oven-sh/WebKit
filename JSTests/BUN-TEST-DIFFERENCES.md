@@ -363,6 +363,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/with-binding-deleted-by-unscopables-getter.js` | a binding of `with` that its `@@unscopables` getter deletes reads as undefined in sloppy code |
 | `stress/with-binding-deleted-by-unscopables-getter-loljit.js` | the same with `--useLOLJIT=1` |
 | `stress/string-replace-remove-dense-character.js` | `replace()` removes every occurrence of one character (`appendRangesBetweenOccurrences()` in `runtime/StringPrototypeInlines.h`), in Latin-1 and UTF-16 texts, however close the occurrences are |
+| `stress/bun-json-parse-atomizes-repeated-values-among-threads.js` | while another thread parses such values too (`JSONCache::didFinishBatchOfValues()`), a short string value of `JSON.parse()` becomes an atom at its second occurrence, not at its first (`JSONCache::makeJSStringAtomizingOnRepeat()`) |
 | `stress/eval-in-parameter-expression-declares-in-function.js` | a sloppy `eval()` in a parameter expression declares its variables in the function, outside of the parameters and the body |
 | `stress/eval-that-declares-nothing-beside-parameter-expressions.js` | behind a sloppy `eval()` in the body, a parameter beside parameter expressions is looked up when it is read: it is found, whatever has the same name outside of the function |
 | `stress/super-property-checks-this-first.js` | a `super` property that is written or deleted in front of `super()` throws before its key and its value are evaluated |
