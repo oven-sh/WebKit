@@ -3837,8 +3837,16 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         }
         if (newStructure->maxOffset() != structure->maxOffset())
             newOffset = newStructure->maxOffset();
+        // See tryAtomicOnKnownSlot(). Nobody else reads the new slot yet.
+        const bool isAnnounced = threadsUseJIT() && newOffset == offset;
+        if (isAnnounced) {
+            vm.group()->numberOfAttributeChanges.fetch_add(1);
+            WTF::storeStoreFence();
+        }
         store(newStructure->maxOffset());
         setStructure(vm, newStructure);
+        if (isAnnounced)
+            vm.group()->numberOfAttributeChanges.fetch_sub(1);
     }
     if (newOffset != offset)
         RetiredSlots::add(vm, this, offset);
@@ -5491,18 +5499,6 @@ TransitionKind JSObject::suggestedArrayStorageTransition() const
     return TransitionKind::AllocateArrayStorage;
 }
 
-void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
-{
-    if (threadsEnabled()) [[unlikely]]
-        return putOwnDataPropertyBatchingWithThreads(vm, properties, values, size);
-    putOwnDataPropertyBatchingImpl<false>(vm, properties, values, size);
-}
-
-NEVER_INLINE void JSObject::putOwnDataPropertyBatchingWithThreads(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
-{
-    putOwnDataPropertyBatchingImpl<true>(vm, properties, values, size);
-}
-
 template<bool withThreads>
 ALWAYS_INLINE void JSObject::putOwnDataPropertyBatchingImpl(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
 {
@@ -5579,7 +5575,7 @@ ALWAYS_INLINE void JSObject::putOwnDataPropertyBatchingImpl(VM& vm, UniquedStrin
             std::optional<PropertyOffset> offset = addOrReplace(index);
             if (!offset)
                 break;
-            offsets.append(*offset);
+            offsets.unsafeAppendWithoutCapacityCheck(*offset);
         }
 
         // Flush batching here. Note that it is possible that offsets.size() is not equal to size, if we stop batching due to transition-watchpoint-firing.
@@ -5618,6 +5614,18 @@ ALWAYS_INLINE void JSObject::putOwnDataPropertyBatchingImpl(VM& vm, UniquedStrin
         PutPropertySlot putPropertySlot(this, true, context);
         putOwnDataProperty(vm, properties[i], JSValue::decode(values[i]), putPropertySlot);
     }
+}
+
+void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return putOwnDataPropertyBatchingWithThreads(vm, properties, values, size);
+    putOwnDataPropertyBatchingImpl<false>(vm, properties, values, size);
+}
+
+NEVER_INLINE void JSObject::putOwnDataPropertyBatchingWithThreads(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
+{
+    putOwnDataPropertyBatchingImpl<true>(vm, properties, values, size);
 }
 
 ASCIILiteral JSObject::putDirectToDictionaryWithoutExtensibility(VM& vm, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
