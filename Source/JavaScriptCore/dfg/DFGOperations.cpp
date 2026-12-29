@@ -1284,13 +1284,15 @@ JSC_DEFINE_JIT_OPERATION(operationPutByValDirectBeyondArrayBoundsSaneChainSloppy
 
 JSC_DEFINE_JIT_OPERATION(operationArrayPush, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue encodedValue, JSArray* array))
 {
-    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     
-    array->pushInline(globalObject, JSValue::decode(encodedValue));
+    if (threadsEnabled()) [[unlikely]]
+        array->push(globalObject, JSValue::decode(encodedValue));
+    else
+        array->pushInline(globalObject, JSValue::decode(encodedValue));
     OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
 }
 
@@ -1301,7 +1303,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayPushDouble, EncodedJSValue, (JSGlobalObje
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     
-    array->pushInline(globalObject, JSValue(JSValue::EncodeAsDouble, value));
+    array->push(globalObject, JSValue(JSValue::EncodeAsDouble, value));
     OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
 }
 
@@ -1325,7 +1327,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayPushMultiple, EncodedJSValue, (JSGlobalOb
     RELEASE_ASSERT(!shouldUseSlowPut(array->indexingType()));
 
     for (int32_t i = 0; i < elementCount; ++i) {
-        array->pushInline(globalObject, JSValue::decode(buffer[i]));
+        array->push(globalObject, JSValue::decode(buffer[i]));
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
     OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
@@ -1346,7 +1348,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayPushDoubleMultiple, EncodedJSValue, (JSGl
     ASSERT(array->indexingType() == ArrayWithDouble);
 
     for (int32_t i = 0; i < elementCount; ++i) {
-        array->pushInline(globalObject, JSValue(JSValue::EncodeAsDouble, buffer[i]));
+        array->push(globalObject, JSValue(JSValue::EncodeAsDouble, buffer[i]));
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
     OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
@@ -1354,7 +1356,6 @@ JSC_DEFINE_JIT_OPERATION(operationArrayPushDoubleMultiple, EncodedJSValue, (JSGl
 
 JSC_DEFINE_JIT_OPERATION(operationArrayPushMultipleSlow, EncodedJSValue, (JSGlobalObject* globalObject, JSArray* array, EncodedJSValue* buffer, int32_t elementCount))
 {
-    assumeThreadsEnabledIs<false>();
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
@@ -1374,7 +1375,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayPushMultipleSlow, EncodedJSValue, (JSGlob
     }
 
     for (int32_t i = 0; i < elementCount; ++i) {
-        array->pushInline(globalObject, arguments.at(i));
+        array->push(globalObject, arguments.at(i));
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
 
@@ -5660,7 +5661,7 @@ JSC_DEFINE_JIT_OPERATION(operationCopyOnWriteArrayIndexOfString, UCPUStrictInt32
         OPERATION_RETURN_IF_EXCEPTION(scope, 0);
 
         UCPUStrictInt32 result = toUCPUStrictInt32(-1);
-        bool mayContainSearch = (search.data->length() == 1 && search.data->at(0) <= maxSingleCharacterString) || vm.atomStringToJSStringMap.contains(search.data);
+        bool mayContainSearch = (search.data->length() == 1 && search.data->at(0) <= maxSingleCharacterString) || threadsEnabled() || vm.atomStringToJSStringMap.contains(search.data);
         if (mayContainSearch) {
             int32_t length = butterfly->publicLength();
             auto data = butterfly->contiguous().data();

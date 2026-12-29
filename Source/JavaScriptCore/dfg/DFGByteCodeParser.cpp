@@ -3245,7 +3245,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
     }
 
-    if (m_graph.usesThreads() && !simulates(ExposureSimulation::ArrayIntrinsics) && intrinsicOnElementsStaysCallWithThreads(intrinsic, argumentCountIncludingThis)) [[unlikely]]
+    if (m_graph.usesThreads() && (!simulates(ExposureSimulation::ArrayIntrinsics) || intrinsic == ArrayJoinIntrinsic) && intrinsicOnElementsStaysCallWithThreads(intrinsic, argumentCountIncludingThis)) [[unlikely]]
         return CallOptimizationResult::DidNothing;
 
     // Natives from every realm share one executable, so the callee may come from a realm other than the calling code's.

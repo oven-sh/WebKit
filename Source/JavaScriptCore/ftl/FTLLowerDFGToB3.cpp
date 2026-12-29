@@ -1177,7 +1177,7 @@ private:
         case PutByValDirectResolved:
         case PutByValDirect:
             compilePutByVal();
-            if (hasWeakMemoryOrder && m_graph.usesThreads() && endsInitializationOfArray(nodeIndex)) [[unlikely]]
+            if (hasWeakMemoryOrder && m_graph.mayRace() && endsInitializationOfArray(nodeIndex)) [[unlikely]]
                 mutatorFence();
             break;
         case MultiPutByVal:
@@ -13432,7 +13432,7 @@ IGNORE_CLANG_WARNINGS_END
     // Loads through the result come after any load of the structure in front of it.
     LValue behindStructure(LValue object)
     {
-        if (!hasWeakMemoryOrder || !m_graph.usesThreads())
+        if (!hasWeakMemoryOrder || !m_graph.mayRace())
             return object;
         LValue zero = m_out.m_block->appendNew<Value>(m_proc, Depend, m_out.origin(), m_out.load32(object, m_heaps.JSCell_structureID));
         return m_out.add(object, m_out.zeroExtPtr(zero));
@@ -14087,7 +14087,7 @@ IGNORE_CLANG_WARNINGS_END
 
         LValue value = lowJSValue(m_node->child2());
         jitAssertGeneratorFrameSlotInBounds(base, index);
-        const bool fences = !isX86() && m_graph.usesThreads();
+        const bool fences = !isX86() && m_graph.mayRace();
         if (fences && (provenType(m_node->child2()) & SpecCell))
             m_out.fence(&m_heaps.root, nullptr);
         m_out.store64(value, base, m_heaps.JSInternalFieldObjectImpl_internalFields[index]);
@@ -17409,7 +17409,7 @@ IGNORE_CLANG_WARNINGS_END
                 // necessary.
                 CCallHelpers::Label label = jit.watchpointLabel();
                 if (simulates(ExposureSimulation::PatchesInvalidationPoints))
-                    jit.emitNops(5);
+                    jit.emitNops(CCallHelpers::maxJumpReplacementSize());
 
                 RefPtr<OSRExitHandle> handle = descriptor->emitOSRExitLater(
                     *state, UncountableInvalidation, origin, params, nodeIndex, 0);
@@ -29780,7 +29780,7 @@ IGNORE_CLANG_WARNINGS_END
 
     void mutatorFence()
     {
-        if (isX86() || threadsEnabled()) {
+        if (isX86() || m_graph.mayRace()) {
             m_out.fence(&m_heaps.root, nullptr);
             return;
         }

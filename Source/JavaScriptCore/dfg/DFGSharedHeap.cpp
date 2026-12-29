@@ -248,7 +248,7 @@ Heaps heapsObservedBy(Graph& graph, Node* node)
 {
     Heaps heaps;
     // It finds nothing new, or exits.
-    if (node->flags() & NodeIsReload)
+    if (node->flags() & NodeIsReload || simulates(ExposureSimulation::LoadsInAnyOrder))
         return heaps;
     if (!node->hasResult() && !node->isTuple() && node->op() != CheckStructure && node->op() != CheckStructureOrEmpty) {
         // That the store was in bounds tells of the current length.
@@ -611,7 +611,7 @@ private:
 // The objects that no other thread can have yet.
 class NewObjects {
 public:
-    bool contains(Node* node) const { return find(node) != notFound; }
+    bool contains(Node* node) const { return simulates(ExposureSimulation::PlainWrites) || find(node) != notFound; }
 
     // True if it has changed.
     bool meet(const NewObjects& other)

@@ -742,7 +742,7 @@ private:
 
         if (m_graph.usesThreads()) [[unlikely]] {
             // What the cell has been given comes before the pointer to it, and a value before its structure.
-            if (hasWeakMemoryOrder && !clobbersHeap(m_graph, m_node))
+            if (hasWeakMemoryOrder && m_graph.mayRace() && !clobbersHeap(m_graph, m_node))
                 m_insertionSet.insertNode(m_nodeIndex, SpecNone, PublicationFence, m_node->origin);
             if (base.node() == m_objectOfWrite) {
                 m_writeNeedsBarrier = true;

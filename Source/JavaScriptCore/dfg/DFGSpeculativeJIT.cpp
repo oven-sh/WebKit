@@ -636,7 +636,7 @@ void SpeculativeJIT::compileInvalidationPoint(Node* node)
         this, m_stream.size()));
     info.m_replacementSource = watchpointLabel();
     if (simulates(ExposureSimulation::PatchesInvalidationPoints))
-        emitNops(5);
+        emitNops(maxJumpReplacementSize());
     RELEASE_ASSERT(info.m_replacementSource.isSet());
     noResult(node);
 }
@@ -11111,7 +11111,7 @@ void SpeculativeJIT::compileEndWrite(Node* node)
 
 void SpeculativeJIT::orderBehindStructure(GPRReg object)
 {
-    if (hasWeakMemoryOrder && m_graph.usesThreads())
+    if (hasWeakMemoryOrder && m_graph.mayRace())
         Ordering::makeDependent32(*this, object, Address(object, JSCell::structureIDOffset()));
 }
 
