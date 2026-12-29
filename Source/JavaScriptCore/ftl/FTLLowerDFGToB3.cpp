@@ -9306,8 +9306,8 @@ IGNORE_CLANG_WARNINGS_END
         auto hold = m_graph.m_sharedHeap.holdsOfStores.getOptional(m_node);
         if (!hold) {
             if (m_isInWrite) {
-                speculate(UnstableButterfly, noValue(), nullptr, m_out.testNonZero32(m_out.load32(object, m_heaps.JSCell_usefulBytes), m_out.constInt32(ElementAssembler::bitsAgainstOverwriting(shape))));
-                speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(m_out.loadPtr(object, m_heaps.JSObject_butterfly), butterfly));
+                speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.testNonZero32(m_out.load32(object, m_heaps.JSCell_usefulBytes), m_out.constInt32(ElementAssembler::bitsAgainstOverwriting(shape))));
+                speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.notEqual(m_out.loadPtr(object, m_heaps.JSObject_butterfly), butterfly));
             }
             speculate(OutOfBounds, noValue(), nullptr, m_out.aboveOrEqual(index, m_out.load32(butterfly, m_heaps.Butterfly_publicLength)));
             m_out.store(value, m_out.baseIndex(heap, butterfly, extendedIndex));
@@ -9362,7 +9362,7 @@ IGNORE_CLANG_WARNINGS_END
                 callOperation(state->vm(), registersLiveUpToExit(params, firstExitArgument), jit, nullptr, operationHoldAndOverwriteElement, scratchGPR, vmGPR, arrayGPR, butterflyGPR, indexGPR, scratchGPR, CCallHelpers::TrustedImm32(hold.slot << 8 | shape));
                 jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(ExitKindUnset)).linkTo(done, &jit);
                 auto isOutOfBounds = jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(OutOfBounds));
-                descriptor->emitOSRExit(*state, UnstableButterfly, origin, jit, params, nodeIndex, firstExitArgument);
+                descriptor->emitOSRExit(*state, state->graph.m_sharedHeap.exitForOtherButterfly, origin, jit, params, nodeIndex, firstExitArgument);
                 isOutOfBounds.link(&jit);
                 descriptor->emitOSRExit(*state, OutOfBounds, origin, jit, params, nodeIndex, firstExitArgument);
             });
@@ -9406,7 +9406,7 @@ IGNORE_CLANG_WARNINGS_END
             });
         }
         LValue current = m_out.loadPtr(object, m_heaps.JSObject_butterfly);
-        speculate(UnstableButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
+        speculate(m_graph.m_sharedHeap.exitForOtherButterfly, noValue(), nullptr, m_out.notEqual(current, lowStorage(m_node->child2())));
     }
 
     COMPILE_FOR_SIZE void compileAccessSharedElements()

@@ -221,6 +221,7 @@ So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsK
   If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
 - In the FTL a load of a cell that would have been merged is made again and compared with the older value (`CheckReload`). So what depends only on that value is merged. Typed arrays, and doubles in a loop with a function of `Math`, are hoisted in that way too.
   Values tend to be replaced together, so a `FailedReload` exit ends all reloads of the function that was compiled.
+  In code that has merged a butterfly in that way, finding another butterfly is such an exit too.
 - There are two exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor) and `keepProofsOfElementsWithThreads`.
 
 `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.

@@ -25,3 +25,5 @@ const ones = () => new Float64Array(2).fill(1.5);
 const readA = o => o.a, readB = o => o.b, readC = o => o.c;
 for (const reads of [["o.a", "o.b", "o.c"], ["readA(o)", "readB(o)", "readC(o)"]])
     test(reads.map(read => `${read}[0] + ${read}[1]`).join(" + "), () => ({ a: ones(), b: ones(), c: ones() }), o => { o.a = o.b = o.c = ones(); });
+
+test("o.items[0] + o.items[1] + o.items[2] + o.items[3] + o.items[4]", () => ({ items: Array.of(1, 1, 1, 1, 1) }), ({ items }) => { items.push(...new Array(50).fill(1)); });

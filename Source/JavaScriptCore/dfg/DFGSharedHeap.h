@@ -11,6 +11,7 @@
 #include "DFGEdge.h"
 #include "DFGNodeFlags.h"
 #include "DFGNodeType.h"
+#include "ExitKind.h"
 #include "Opcode.h"
 #include "Options.h"
 #include "PropertyOffset.h"
@@ -54,6 +55,8 @@ struct State {
     HashMap<Node*, Vector<std::pair<CodeOrigin, SpeculatedType>>> replacedLoads;
     // For validation: the object and structures of each retest that a point stands for.
     HashMap<Node*, std::pair<Node*, const RegisteredStructureSet*>> watchedRetests;
+    // A butterfly that is only kept because of a reload says nothing against the site that finds another.
+    ExitKind exitForOtherButterfly { UnstableButterfly };
 };
 
 // A check goes by the profile of the load that it was made for, so its exit has to tell that profile even if the load is gone.
