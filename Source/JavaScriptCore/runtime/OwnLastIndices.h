@@ -8,6 +8,7 @@
 #include "JSCJSValue.h"
 #include "StripedLastIndices.h"
 #include "ThreadsEnabled.h"
+#include <wtf/DoublyLinkedList.h>
 #include <wtf/HashMap.h>
 #include <wtf/Vector.h>
 
@@ -21,6 +22,7 @@ public:
         : striped(WTF::move(ofGroup))
     {
     }
+    ~OwnLastIndices();
 
     const Ref<StripedLastIndices> striped;
     StripedLastIndices::Contention contention;
@@ -82,26 +84,42 @@ public:
                 m_recent[index].key = Recent::removed;
         }
         m_others.removeIf([&](auto& entry) { return predicate(entry.key); });
+        for (SetAside* entries = m_setAside.head(); entries; entries = entries->next()) {
+            entries->recent.removeAllMatching([&](auto& place) { return predicate(place.regExp()); });
+            entries->others.removeIf([&](auto& entry) { return predicate(entry.key); });
+        }
     }
 
     void clear();
 
     template<typename Visitor> void visitValues(Visitor& visitor)
     {
-        if (!m_mayHoldCells)
-            return;
-        for (EncodedJSValue value : m_others.values())
-            visitor.appendUnbarriered(JSValue::decode(value));
+        auto visit = [&](auto& others) {
+            for (EncodedJSValue value : others.values())
+                visitor.appendUnbarriered(JSValue::decode(value));
+        };
+        if (m_mayHoldCells)
+            visit(m_others);
+        for (SetAside* entries = m_setAside.head(); entries; entries = entries->next()) {
+            if (entries->mayHoldCells)
+                visit(entries->others);
+        }
     }
 
-    // The entries of a Thread that is not running.
-    struct SetAside {
+    // The entries of a Thread that is not running. They are in a list of this object, so that a collection finds them.
+    struct SetAside : public DoublyLinkedListNode<SetAside> {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(SetAside);
+
         Vector<Recent> recent;
         HashMap<const JSCell*, EncodedJSValue> others;
-        bool mayHoldCells;
+        bool mayHoldCells { false };
+        SetAside* m_prev { nullptr };
+        SetAside* m_next { nullptr };
     };
-    SetAside setAside();
-    void takeBack(SetAside&&);
+    // Null if there are none.
+    SetAside* setAside();
+    void takeBack(SetAside*);
+    bool hasSetAside() const { return !m_setAside.isEmpty(); }
 
 private:
     static unsigned indexOf(const JSCell* regExp) { return (std::bit_cast<uintptr_t>(regExp) >> shiftOfAddress & maskOfOffset) / sizeof(Recent); }
@@ -121,6 +139,7 @@ private:
     unsigned m_numberOfUsedIndices { 0 };
     static_assert(numberOfRecent <= 256);
     std::array<uint8_t, numberOfRecent> m_usedIndices;
+    DoublyLinkedList<SetAside> m_setAside;
 };
 
 } // namespace JSC

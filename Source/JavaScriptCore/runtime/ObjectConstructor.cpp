@@ -23,6 +23,8 @@
 
 #include "AOTOwnership.h"
 #include "BuiltinNames.h"
+#include "DirectArguments.h"
+#include "ErrorInstance.h"
 #include "ExceptionHelpers.h"
 #include "GetterSetter.h"
 #include "JSArray.h"
@@ -35,7 +37,11 @@
 #include "PropertyNameArray.h"
 #include "ProxyObject.h"
 #include "ReflectObject.h"
+#include "RegExpObject.h"
+#include "ScopedArguments.h"
+#include "StableSlots.h"
 #include "Symbol.h"
+#include "VMGroup.h"
 
 #if ENABLE(AOT)
 #include "AOTClassPrototype.h"
@@ -1429,9 +1435,79 @@ bool testIntegrityLevel(JSGlobalObject* globalObject, VM& vm, JSObject* object)
     return true;
 }
 
+static bool mayHavePreventExtensionsTrap(VM& vm, JSObject* handler)
+{
+    for (JSObject* object = handler; object; object = object->getPrototypeDirect().getObject()) {
+        SharedCellLocker locker { object };
+        if (object->type() == ProxyObjectType || object->structure()->isCompiledStructure())
+            return false;
+        if (JSValue trap = object->getDirect(vm, Identifiers::preventExtensionsAtom()))
+            return !trap.isUndefinedOrNull();
+    }
+    return false;
+}
+
+// Whether setIntegrityLevel() can be refused before it changes anything, or no other thread can see what it changes.
+static bool needsNoPreparationForIntegrityLevel(VM& vm, JSObject* object)
+{
+    while (auto* proxy = dynamicDowncast<ProxyObject>(object)) {
+        JSObject* handler = proxy->handler().getObject();
+        if (!handler || isRestrictedToOtherThread(vm, handler) || mayHavePreventExtensionsTrap(vm, handler))
+            return true;
+        object = proxy->target();
+    }
+    return isRestrictedToThread(object);
+}
+
+template<typename Arguments>
+static bool hasMappedArgument(Arguments& arguments)
+{
+    for (unsigned i = 0; i < arguments.internalLength(); ++i) {
+        if (arguments.isMappedArgument(i))
+            return true;
+    }
+    return false;
+}
+
+// setIntegrityLevel() is one step for other threads. So whatever has to stop them, and lets go of the lock for that, comes first.
+// Most of it has a lasting cost, so it is only done where the steps themselves would do it.
+template<IntegrityLevel level>
+static NEVER_INLINE void prepareForIntegrityLevel(VM& vm, JSObject* object, JSObject* target)
+{
+    if (needsNoPreparationForIntegrityLevel(vm, object))
+        return;
+    // This can run JavaScript.
+    if (auto* error = dynamicDowncast<ErrorInstance>(target)) {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        error->materializeErrorInfoIfNeeded(vm);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    for (bool didNotify = false;;) {
+        if (auto* global = dynamicDowncast<JSGlobalObject>(target); level == IntegrityLevel::Frozen && global && global->storesToVariablesWithoutLock() && global->hasWritableVariable()) {
+            global->endStoresToVariablesWithoutLock();
+            continue;
+        }
+        if (!didNotify && target->mayBePrototype() && !target->structure()->hasImmutableIndexedProperties() && !target->hasFrozenCopyOnWriteButterfly()) {
+            const bool hasElement = target->hasElement();
+            auto* direct = dynamicDowncast<DirectArguments>(target);
+            auto* scoped = dynamicDowncast<ScopedArguments>(target);
+            if (hasElement || (direct && hasMappedArgument(*direct)) || (scoped && hasMappedArgument(*scoped))) {
+                didNotify = true;
+                if (hasElement)
+                    target->enterDictionaryIndexingMode(vm);
+                target->notifyPresenceOfIndexedAccessors(vm);
+                continue;
+            }
+        }
+        if (!PlainStores::ruleOut(vm, target))
+            return;
+    }
+}
+
 JSObject* objectConstructorSeal(JSGlobalObject* globalObject, JSObject* object)
 {
-    CellLocker threadLocker { targetToLock(object) };
+    JSObject* target = targetToLock(object);
+    CellLocker threadLocker { target };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1453,6 +1529,10 @@ JSObject* objectConstructorSeal(JSGlobalObject* globalObject, JSObject* object)
     }
 #endif
 
+    if (threadsEnabled()) [[unlikely]] {
+        prepareForIntegrityLevel<IntegrityLevel::Sealed>(vm, object, target);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+    }
     bool success = setIntegrityLevel<IntegrityLevel::Sealed>(globalObject, vm, object);
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (!success) [[unlikely]] {
@@ -1497,13 +1577,6 @@ JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object
         return object;
     JSObject* target = targetToLock(object);
     CellLocker threadLocker { target };
-    if (threadsEnabled() && target->isGlobalObject()) [[unlikely]] {
-        // That lets go of the lock. It is too much for a Proxy whose traps then refuse, but to find that out can run JavaScript.
-        if (auto* global = uncheckedDowncast<JSGlobalObject>(target); global->storesToVariablesWithoutLock() && global->hasWritableVariable()) {
-            global->endStoresToVariablesWithoutLock();
-            return objectConstructorFreeze(globalObject, object);
-        }
-    }
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1539,6 +1612,17 @@ JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object
     if (object->type() == ArrayType && vm.arrayStoragePolicy() == ArrayStoragePolicy::KeepsDenseArraysDense && object->tryFreezeArrayInPlace(vm))
         return object;
 
+    if (threadsEnabled()) [[unlikely]] {
+        prepareForIntegrityLevel<IntegrityLevel::Frozen>(vm, object, target);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        // After that, which can let go of the lock. A RegExp runs no JavaScript. Behind a Proxy the threads stop in the middle.
+        if (auto* regExp = dynamicDowncast<RegExpObject>(object); regExp && !isRestrictedToThread(regExp) && regExp->mustStopOthersToFixLastIndex(vm)) {
+            JSObject* result = nullptr;
+            scope.release();
+            vm.group()->runWithOtherThreadsStopped(vm, [&] { result = objectConstructorFreeze(globalObject, object); });
+            return result;
+        }
+    }
     bool success = setIntegrityLevel<IntegrityLevel::Frozen>(globalObject, vm, object);
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (!success) [[unlikely]] {
@@ -1689,7 +1773,11 @@ static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, 
 #endif
 
     // We attempt to look up own property keys cache in Object.keys / Object.getOwnPropertyNames cases.
-    if (!globalObject->isHavingABadTime()) [[likely]] {
+    // While another thread changes the attributes of a property, the object is locked and may have the new value already.
+    if (threadsEnabled()) [[unlikely]]
+        WTF::loadLoadFence();
+    const bool isLocked = threadsEnabled() && ThreadLocks::wordOf(object).load(std::memory_order_acquire) & ThreadLocks::heldBit;
+    if (!globalObject->isHavingABadTime() && !isLocked) [[likely]] {
         if (auto* immutableButterfly = object->structure()->cachedPropertyNames(kind)) {
             Structure* arrayStructure = globalObject->originalArrayStructureForIndexingType(immutableButterfly->indexingMode());
             return JSArray::createWithButterfly(vm, nullptr, arrayStructure, immutableButterfly->toButterfly());

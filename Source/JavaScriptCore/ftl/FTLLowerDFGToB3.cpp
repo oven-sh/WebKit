@@ -10280,11 +10280,12 @@ IGNORE_CLANG_WARNINGS_END
                 LBasicBlock continuation = m_out.newBlock();
 
                 LValue object = lowObject(m_node->child1());
-                LValue structure = loadStructure(object);
+                LBasicBlock lastNext = m_out.insertNewBlocksBefore(notNullCase);
+                LValue structure = m_graph.usesThreads() ? loadStructureOrBranchIfLocked(object, slowCase, notNullCase) : loadStructure(object);
                 LValue previousOrRareData = m_out.loadPtr(structure, m_heaps.Structure_previousOrRareData);
                 m_out.branch(m_out.notNull(previousOrRareData), unsure(notNullCase), unsure(slowCase));
 
-                LBasicBlock lastNext = m_out.appendTo(notNullCase, rareDataCase);
+                m_out.appendTo(notNullCase, rareDataCase);
                 m_out.branch(
                     isCellWithType(previousOrRareData, StructureType, std::nullopt),
                     unsure(slowCase), unsure(rareDataCase));
@@ -17444,9 +17445,8 @@ IGNORE_CLANG_WARNINGS_END
         OSRExitDescriptor* descriptor = appendOSRExitDescriptor(noValue(), nullptr);
         NodeOrigin origin = m_origin;
         patchpoint->appendColdAnys(buildExitArguments(descriptor, origin.forExit, noValue()));
-        const bool usesThreads = m_graph.usesThreads();
+        const bool testsFlag = m_graph.usesThreads();
         const bool isInWrite = m_isInWrite;
-        const bool testsFlag = usesThreads && (isInWrite || !CodeInvalidation::patchesCode());
         if (testsFlag)
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
@@ -17472,7 +17472,7 @@ IGNORE_CLANG_WARNINGS_END
                 // The MacroAssembler knows more about this than B3 does. The watchpointLabel() method
                 // will ensure that this is followed by a nop shadow but only when this is actually
                 // necessary.
-                CCallHelpers::Label label = usesThreads ? jit.nopForJump() : jit.watchpointLabel();
+                CCallHelpers::Label label = jit.watchpointLabel();
 
                 RefPtr<OSRExitHandle> handle = descriptor->emitOSRExitLater(
                     *state, UncountableInvalidation, origin, params, nodeIndex, 0);
@@ -17484,8 +17484,6 @@ IGNORE_CLANG_WARNINGS_END
                         JumpReplacement jumpReplacement(
                             linkBuffer.locationOf<JSInternalPtrTag>(label),
                             linkBuffer.locationOf<OSRExitPtrTag>(handle->label));
-                        if (usesThreads) [[unlikely]]
-                            jumpReplacement.prepareForThreads();
                         state->jumpReplacements.append(jumpReplacement);
                     });
             });
@@ -19967,7 +19965,7 @@ IGNORE_CLANG_WARNINGS_END
                 if (!hasIndexing)
                     skipIndexingMaskCheck = true;
                 onlyStructure = baseValue.m_structure.onlyStructure();
-                if (onlyStructure)
+                if (onlyStructure && !m_graph.usesThreads())
                     rareData = onlyStructure->tryRareData();
             }
 
@@ -19988,7 +19986,9 @@ IGNORE_CLANG_WARNINGS_END
                 previousOrRareData = weakPointer(rareData);
             else {
                 LValue structure = nullptr;
-                if (onlyStructure)
+                if (m_graph.usesThreads())
+                    structure = loadStructureOrBranchIfLocked(base, genericCase, notNullCase);
+                else if (onlyStructure)
                     structure = weakStructure(onlyStructure);
                 else
                     structure = loadStructure(base);
@@ -30666,6 +30666,18 @@ IGNORE_CLANG_WARNINGS_END
     {
         LValue structureID = m_out.load32(value, m_heaps.JSCell_structureID);
         return decodeNonNullStructure(structureID);
+    }
+
+    // See AssemblyHelpers::emitLoadStructureOrBranchIfLocked(). It goes on in a new block.
+    LValue loadStructureOrBranchIfLocked(LValue cell, LBasicBlock slowCase, LBasicBlock nextBlock)
+    {
+        LBasicBlock isUnlocked = m_out.newBlock();
+        if constexpr (hasWeakMemoryOrder)
+            m_out.fence(nullptr, &m_heaps.root);
+        LValue header = m_out.load64(TypedPointer(m_heaps.root, cell));
+        m_out.branch(m_out.testNonZero64(header, m_out.constInt64(static_cast<uint64_t>(ThreadLocks::heldBit) << 32)), rarely(slowCase), usually(isUnlocked));
+        m_out.appendTo(isUnlocked, nextBlock);
+        return decodeNonNullStructure(m_out.castToInt32(header));
     }
 
     LValue weakPointer(JSCell* pointer)

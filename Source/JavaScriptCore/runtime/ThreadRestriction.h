@@ -10,6 +10,7 @@
 namespace JSC {
 
 class JSCell;
+class VM;
 struct ClassInfo;
 
 // Thread.restrict() gives an object a subclass of its class, whose method table checks the thread, and the structure flags of
@@ -24,5 +25,8 @@ ALWAYS_INLINE bool isRestrictedToThread(const JSCell* cell)
         return isRestrictedToThreadSlow(cell);
     return false;
 }
+
+// True for any restricted object of a compiled class.
+bool isRestrictedToOtherThread(VM&, JSCell*);
 
 } // namespace JSC

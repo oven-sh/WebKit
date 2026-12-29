@@ -85,15 +85,6 @@ bool CommonData::invalidateLinkedCode(Profiler::JettisonReason reason)
     return true;
 }
 
-bool CommonData::tryRequestExit()
-{
-    if (m_shouldExit.exchange(true, std::memory_order_release))
-        return false;
-    for (auto& nop : m_nopsForJumps)
-        nop.fireForThreads();
-    return true;
-}
-
 CommonData::~CommonData()
 {
     if (m_isUnlinked)

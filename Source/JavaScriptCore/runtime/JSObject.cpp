@@ -3190,21 +3190,30 @@ void JSObject::getPropertyNames(JSGlobalObject* globalObject, PropertyNameArrayB
     }
 }
 
-// Listing the names creates the lazy properties. That would let go of a shared lock, between the indices and the names.
+// Creating a lazy property lets go of a shared lock, and makes it exclusive. So that is done first, and not between the indices and the names.
 static NEVER_INLINE void getOwnPropertyNamesOfLazyObjectWithThreads(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    CellLocker locker { object };
-    // An error can run JavaScript for them, and a compiled closure can stop the other threads. Both let go of any lock.
-    if (object->type() != JSFunctionType && object->type() != ClonedArgumentsType) {
-        PropertyNameArrayBuilder ignored(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
-        object->methodTable()->getOwnSpecialPropertyNames(object, globalObject, ignored, mode);
+    SharedCellLocker locker { object };
+    Structure* structure = object->structure();
+    PropertyNameArrayBuilder specialNames(vm, propertyNames.propertyNameMode(), propertyNames.privateSymbolMode());
+    object->methodTable()->getOwnSpecialPropertyNames(object, globalObject, specialNames, mode);
+    RETURN_IF_EXCEPTION(scope, void());
+    // The caller may go on to read each property under the same lock.
+    if (object->type() == JSFunctionType && mode == DontEnumPropertiesMode::Include && propertyNames.includeStringProperties() && uncheckedDowncast<JSFunction>(object)->mayHaveNonReifiedPrototype()) {
+        object->hasOwnProperty(globalObject, Identifiers::prototypeAtom());
         RETURN_IF_EXCEPTION(scope, void());
     }
+
     scope.release();
     object->getOwnIndexedPropertyNames(globalObject, propertyNames, mode);
-    object->getOwnNonIndexPropertyNames(globalObject, propertyNames, mode);
+    if (object->structure() != structure || structure->isDictionary())
+        return object->getOwnNonIndexPropertyNames(globalObject, propertyNames, mode);
+    for (auto& name : specialNames)
+        propertyNames.add(name);
+    object->getNonReifiedStaticPropertyNames(vm, propertyNames, mode);
+    structure->getPropertyNamesFromStructure(vm, propertyNames, mode);
 }
 
 void JSObject::getOwnPropertyNames(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
@@ -3861,15 +3870,15 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         if (newStructure->maxOffset() != structure->maxOffset())
             newOffset = newStructure->maxOffset();
         // See tryAtomicOnKnownSlot(). Nobody else reads the new slot yet.
-        const bool isAnnounced = threadsUseJIT() && newOffset == offset;
+        const bool isAnnounced = threadsUseJIT() && newOffset == offset && attributes & PropertyAttribute::ReadOnly && getDirect(offset) != value;
         if (isAnnounced) {
-            vm.group()->numberOfAttributeChanges.fetch_add(1);
+            vm.group()->numberOfPropertiesBecomingReadOnly.fetch_add(1);
             WTF::storeStoreFence();
         }
         store(newStructure->maxOffset());
         setStructure(vm, newStructure);
         if (isAnnounced)
-            vm.group()->numberOfAttributeChanges.fetch_sub(1);
+            vm.group()->numberOfPropertiesBecomingReadOnly.fetch_sub(1);
     }
     if (newOffset != offset)
         RetiredSlots::add(vm, this, offset);
@@ -4859,6 +4868,29 @@ unsigned JSObject::countElements()
     default:
         CRASH();
         return 0;
+    }
+}
+
+bool JSObject::hasElement()
+{
+    auto isValue = [](const auto& value) { return !!value; };
+    switch (indexingType()) {
+    case ALL_BLANK_INDEXING_TYPES:
+    case ALL_UNDECIDED_INDEXING_TYPES:
+        return false;
+    case ALL_INT32_INDEXING_TYPES:
+    case ALL_CONTIGUOUS_INDEXING_TYPES:
+        return std::ranges::any_of(unsafeMakeSpan(butterfly()->contiguous().data(), butterfly()->publicLength()), isValue);
+    case ALL_DOUBLE_INDEXING_TYPES:
+        return std::ranges::any_of(unsafeMakeSpan(butterfly()->contiguousDouble().data(), butterfly()->publicLength()), [](double value) { return value == value; });
+    case ALL_ARRAY_STORAGE_INDEXING_TYPES: {
+        ArrayStorage* storage = arrayStorage();
+        if (auto* map = storage->m_sparseMap.get(); map && !map->isEmpty())
+            return true;
+        return std::ranges::any_of(unsafeMakeSpan(storage->m_vector, std::min(storage->vectorLength(), storage->length())), isValue);
+    }
+    default:
+        return true;
     }
 }
 
