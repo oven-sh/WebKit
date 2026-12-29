@@ -92,8 +92,10 @@ private:
             Node* node = block->at(nodeIndex);
             if (node->op() == SetArgumentDefinitely || node->op() == SetArgumentMaybe || !node->origin.exitOK)
                 continue;
-            // At a catch entrypoint this is the node from which on there may be an exit.
-            insertInvalidationCheck(node->op() == ExitOK ? nodeIndex + 1 : nodeIndex, node);
+            // Only an exception may exit to op_catch.
+            if (block->isCatchEntrypoint && node->origin.forExit == block->at(0)->origin.forExit)
+                continue;
+            insertInvalidationCheck(nodeIndex, node);
             m_insertionSet.execute(block);
             return;
         }
