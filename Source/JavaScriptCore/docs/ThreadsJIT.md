@@ -32,6 +32,17 @@ An entry also answers for the operations that its node calls.
 
 **A poll can switch Threads.** Another Thread of the carrier can run any code there, so a poll has to allow for invalidation, and nothing may live in the VM across it.
 
+## The opcodes of the Baseline JIT
+
+`opcodeWithThreads()` in `jit/JITThreads.h` has an entry for each opcode. Only `op_profile_type` is refused. Most emit what they do without threads, because they load a word once, as the interpreter does, or call the same C++.
+Apart from calls, profiles, inline caches and [allocation](#allocation), these differ:
+
+- **A global property, and `object[key]` in a `for`-`in`,** are read and written with `ThreadsAccess`. The operations for variables hold the scope's lock until they have cached its structure.
+- **A cell that goes into a variable,** an `arguments` object or an internal field has a store fence in front on ARM64.
+- **A string is an atom if the `StringImpl` that was loaded says so.** Another thread can replace that one and set the per-cell bit between the two loads. `ArrayIndexOf` and `ArrayIncludes` test the bit first, which needs a load fence on ARM64.
+- **`apply()` copies an array in C++.** Only the list that a spread has made is copied in line.
+- **`for`-`of` and `array[index]`** load an element in line with `ElementAssembler`. So on ARM64 reads of different elements can pass each other, as in optimized code.
+
 ## The table of nodes
 
 `threadSupportOf()` in `dfg/DFGThreadSupport.cpp` has a line for each node, in groups by subject. An entry is an expression, so it can ask for use kinds, the array mode or the tier.
