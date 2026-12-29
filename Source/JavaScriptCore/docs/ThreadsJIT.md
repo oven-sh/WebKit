@@ -127,6 +127,7 @@ Any other function, and code at the top level, gets code for its own VM, with co
 - **One VM compiles, from its own profiles.** The first to get to the threshold claims the function and tier, and the others stay in the tier below until they can take the code. A claim runs out,
   because only its own thread can finalize the plan, and that may be waiting.
 - **An exit goes on in the copies of the VM that takes it.** So a VM that takes code makes a copy of each inlined function. It may have no closure of that, so its variables are resolved as those of the first copy are.
+- **A VM that takes code early has holes in its profiles**, and may inline the function from them later. An exit in front of an instruction fills the hole. The one behind a call that has never returned does not, so it is planted only once.
 - **Nothing patches it.** An exit looks up its ramp each time, and the FTL's lazy slow paths are compiled with the rest.
 - **A node that needs something of one VM calls `SharedCodeScope::keepToOneVM()`.** Then each VM compiles that function for itself. Direct `eval` is one.
 
