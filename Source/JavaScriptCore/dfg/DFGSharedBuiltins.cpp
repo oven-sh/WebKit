@@ -957,7 +957,15 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
     }
 
     loadVM(jit, r.runningVM, scratch1);
+#if ENABLE(AOT)
+    const Address tag { object, JSCell::cellStateOffset() };
+    Jump mayBeOpen = jit.branch8(CCallHelpers::Equal, tag, TrustedImm32(AOT::Ownership::SharedWrite));
+    // The operation may open it.
+    slowCases.append(jit.branchTest8(CCallHelpers::NonZero, CellLockAssembler::addressOfLock(object), CellLockAssembler::heldBit));
+#endif
+    [[maybe_unused]] CCallHelpers::Label beginsWrite = jit.label();
     auto begin = ThreadsAccess::beginWrite(jit, scratch1, object, scratch2);
+    [[maybe_unused]] CCallHelpers::Label hasBegun = jit.label();
     JumpList givesUp = branchIfStructureHasChanged();
     givesUp.append(load());
     if (op == AtomicsCompareExchange)
@@ -977,17 +985,31 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
         jit.or64(TrustedImm64(JSValue::NumberTag), scratch2);
     }
     jit.move(result, scratch1);
-    givesUp.append(tryCompareAndSwap(jit, scratch1, scratch2, Address(place)));
+    JumpList hasLostRace = tryCompareAndSwap(jit, scratch1, scratch2, Address(place));
     if (op == AtomicsStore)
         jit.move(operand, result);
     loadVM(jit, r.runningVM, scratch1);
     auto end = ThreadsAccess::endWrite(jit, scratch1, ThreadsAccess::RunsBarrier::No);
     done.append(jit.jump());
 
+    hasLostRace.link(&jit);
+    loadGroupMember(jit, r.runningVM, scratch1);
+    jit.loadPtr(Address(scratch1, OBJECT_OFFSETOF(VMGroupMember, atomicSlots)), scratch1);
+    jit.store8(TrustedImm32(true), Address(scratch1, OBJECT_OFFSETOF(AtomicSlots, hasLostRace)));
     givesUp.link(&jit);
     loadVM(jit, r.runningVM, scratch1);
     auto endWithoutChange = ThreadsAccess::endWrite(jit, scratch1, ThreadsAccess::RunsBarrier::No);
     slowCases.append(jit.jump());
+#if ENABLE(AOT)
+    // Ownership::tryBeginSectionOfAtomics()
+    mayBeOpen.link(&jit);
+    jit.storePtr(object, Address(scratch1, VM::offsetOfOwnership() + OBJECT_OFFSETOF(AOT::OwnershipWords, section)));
+    jit.load8(tag, scratch2);
+    jit.lshift32(TrustedImm32(AOT::Ownership::tagShift), scratch2);
+    Ordering::fenceLoads(jit);
+    jit.branch32(CCallHelpers::Equal, scratch2, Address(scratch1, VM::offsetOfOwnership() + OBJECT_OFFSETOF(AOT::OwnershipWords, sharedWrite))).linkTo(hasBegun, &jit);
+    jit.jump().linkTo(beginsWrite, &jit);
+#endif
     for (auto& slowPath : { begin, end, endWithoutChange })
         slowPath.generate(jit);
     done.link(&jit);

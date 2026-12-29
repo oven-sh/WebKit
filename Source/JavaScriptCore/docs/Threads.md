@@ -28,8 +28,8 @@ right by default, and so that the places which do have to know can be found by a
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
   No operation's read passes the thread's earlier stores: it has a fence in front of it, unless it is part of a swap or under a lock that every store takes. A compiled `load()` of a typed array has one too.
-  A `load()`, and a `compareExchange()` that fails, read a writable property or a dense element of a plain object or an array with no lock, unless that stays held. That `compareExchange()` locks exclusively for
-  any other element or object, such as a dictionary, `globalThis` or a function, so threads that spin there hand over slowly. For a compiled object it does if it finds a string or a BigInt, if the slots move under the lock, or if no code stores to it as a shared one.
+  A `load()`, and a `compareExchange()` that fails, read a writable property or a dense element of a plain object or an array with no lock, unless that stays held. For a dictionary or a sparse element they share the lock, and spin long at it (`setSpinsLong()`).
+  That `compareExchange()` locks exclusively for any other object, such as `globalThis` or a function. For a compiled object it does if it finds a string or a BigInt, if the slots move under the lock, or if no code stores to it as a shared one.
   Compiled code uses such a slot in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
   to a race. Otherwise a stub finds the slot in a table of the thread (`OwnershipWords::atomicFields`).
   They refuse a proxy. On a global object that has a `contextifiedObject()` they lock both, in that order, and use the property and the waiters
@@ -423,6 +423,7 @@ those points order the accesses cannot tell. A value for each thread would not d
   Settling a promise shows a thread nothing new, so that counts where the settlement is seen: in the job, or in the embedder's `peek()`.
 - Nothing else is one: no lock of the engine, collection, module load or step of a generator. Nor is what the engine cannot see, such as an atomic of
   WebAssembly or a pipe. A thread that hands a RegExp over and takes it back by such means alone still reads its own value.
+  So a generator with a `/g` RegExp of its own repeats matches if threads resume it in turn with no `Lock` or `Atomics` between the turns. If its steps were points, generators that share a RegExp would lose their places.
 - A thread that has stored nothing reads the object. So a loop that assumes that it starts at 0 still races. Preventing that would take holding stores
   back until the next release, and a release that the engine does not see would then lose them.
 - The keys of the table are weak and its values strong. Making the property read-only fixes it for all threads, at what the thread that does so sees.
@@ -663,7 +664,7 @@ An object, an array, a collection, an iterator over one, a promise or a coroutin
 | --- | --- |
 | That of a VM | Its thread does what the stubs otherwise lock for. Compiled code makes cells with it |
 | `SharedRead` | Any thread does what the stubs otherwise share the lock for, such as finding a key in a `Map` |
-| `SharedWrite` | Any thread reads and overwrites the elements of an array, and appends within its vector by a compare-and-swap |
+| `SharedWrite` | Any thread reads and overwrites the elements of an array, and appends within its vector by a compare-and-swap. With the JITs: any thread uses `Atomics` on the slots in the cell of a plain object |
 
 - **Sections.** The thread stores the cell in a word of its `Instance`, with no fence, compares the header with another word there, does its work and
   clears the first word. A tagged cell is not black, so that one comparison stands for the tag, the lock, the shape and the write barrier.
@@ -920,7 +921,7 @@ so a collection ends however fast the threads dirty their tables. No other pause
 On fewer than four cores, `SpaceTimeMutatorScheduler` stops the program every other millisecond while the collector marks. A group with threads is
 spared that until it has allocated a quarter of what survived the last full collection (at least 8 MB), or used half of the headroom.
 
-A compiled program marks with `SoloMarker` in every phase. While threads run, it blackens a batch of cells, fences once, and only then reads
+`SoloMarker` marks in every phase. While threads run, it blackens a batch of cells, fences once, and only then reads
 them, their `StructureID`s included. It sets marks atomically unless `Collector::marksAloneBesideMutators()`, which it asks again whenever it has donated.
 
 Where `numberOfGCMarkers` defaults to eight (not on Apple silicon), it is raised to half of the

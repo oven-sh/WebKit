@@ -179,6 +179,7 @@ bool doesGC(Graph& graph, Node* node)
     case MapIterationEntry:
     case MapIterationEntryKey:
     case MapIterationEntryValue:
+    case SelectValue:
     case ExtractValueFromWeakMapGet:
     case Unreachable:
     case ExtractOSREntryLocal:

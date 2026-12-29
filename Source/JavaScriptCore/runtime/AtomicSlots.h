@@ -38,6 +38,8 @@ struct AtomicSlots {
 
     std::array<Entry, size> entries;
     unsigned count { 0 };
+    // Why optimized code is calling the operation.
+    bool hasLostRace { false };
 };
 
 } // namespace JSC

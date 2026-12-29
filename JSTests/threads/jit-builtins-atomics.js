@@ -175,6 +175,8 @@ for (const [make, key] of [
     [() => [0, 0.5], 0],
     [() => [0, { }], 0],
     [() => ({ 0: 0 }), 0],
+    [() => ({ 1e8: 0 }), 1e8],
+    [() => $vm.toUncacheableDictionary({ turn: 0 }), "turn"],
 ]) {
     const object = make(), guarded = { count: 0 }, counts = new Int32Array(3);
     const takeTurn = (i, thread) => {

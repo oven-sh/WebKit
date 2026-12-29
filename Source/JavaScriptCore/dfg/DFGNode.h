@@ -2289,6 +2289,7 @@ public:
         case AtomicsSub:
         case AtomicsXor:
         case GetDynamicVar:
+        case SelectValue:
         case ExtractValueFromWeakMapGet:
         case ToThis:
         case DataViewGetInt:

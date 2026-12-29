@@ -3945,6 +3945,7 @@ private:
         case PutByValWithThis:
         case CompareEqPtr:
         case GetGlobalThis:
+        case SelectValue:
         case ExtractValueFromWeakMapGet:
         case CPUIntrinsic:
         case FilterCallLinkStatus:
