@@ -1586,6 +1586,15 @@ JSCell* ThreadLocks::innermostCell()
     return entry.isOfCell ? ThreadLocksInternal::cellOf(*entry.word) : nullptr;
 }
 
+JSCell* ThreadLocks::nextExclusiveCell(size_t& position)
+{
+    for (auto entries = ThreadLocksInternal::activeEntries(); position < entries.size();) {
+        if (auto& entry = entries[position++]; entry.isOfCell && entry.kind == Kind::Cell)
+            return ThreadLocksInternal::cellOf(*entry.word);
+    }
+    return nullptr;
+}
+
 NEVER_INLINE bool ThreadLocks::holds(Word& word)
 {
     return outermostEntryOf(ThreadLocksInternal::activeEntries(), word);

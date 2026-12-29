@@ -24,6 +24,7 @@
 #include "JSArray.h"
 
 #include "ArrayPrototypeInlines.h"
+#include "CellWatch.h"
 #include "GCDeferralContextInlines.h"
 #include "IndexingTypeInlines.h"
 #include "JSArrayInlines.h"
@@ -219,6 +220,11 @@ void JSArray::setLengthWritable(JSGlobalObject* globalObject, bool writable)
         globalObject->vm().invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this);
 }
 
+static JSC_THREADS_CALL bool isSureToMakeLengthReadOnly(const PropertyDescriptor& descriptor)
+{
+    return descriptor.writablePresent() && !descriptor.writable() && !descriptor.configurable() && !descriptor.enumerable() && (!descriptor.value() || descriptor.value().isUInt32AsAnyInt());
+}
+
 bool otherThreadsMayTakeForPristineArray(VM& vm, JSObject* object)
 {
     // Its flag does not tell. A harmless change may have cleared it a moment ago.
@@ -238,10 +244,11 @@ bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, 
     }
 
     CellLocker threadLocker { object };
+    JSArray* array = uncheckedDowncast<JSArray>(object);
+    if (threadsEnabled() && propertyName == Identifiers::lengthAtom() && array->isLengthWritable() && isSureToMakeLengthReadOnly(descriptor)) [[unlikely]]
+        CellWatch::note(CellWatch::Change::Redefinition, array, propertyName);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-
-    JSArray* array = uncheckedDowncast<JSArray>(object);
 
     if (array->structure()->hasFrozenElementsInPlace()) [[unlikely]]
         array->moveFrozenElementsToSparseMap(vm);
@@ -313,8 +320,11 @@ bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, 
         // b. Reject if index >= oldLen and oldLenDesc.[[Writable]] is false.
         uint32_t index = optionalIndex.value();
         // FIXME: Nothing prevents this from being called on a RuntimeArray, and the length function will always return 0 in that case.
-        if (index >= array->length() && !array->isLengthWritable())
+        if (index >= array->length() && !array->isLengthWritable()) {
+            if (threadsEnabled() && descriptor.sealsOrFreezes() && CellWatch::explainsAbsence(vm, index)) [[unlikely]]
+                return true;
             return typeError(globalObject, scope, throwException, "Attempting to define numeric property on array with non-writable length property."_s);
+        }
         // c. Let succeeded be the result of calling the default [[DefineOwnProperty]] internal method (8.12.9) on A passing P, Desc, and false as arguments.
         // d. Reject if succeeded is false.
         // e. If index >= oldLen
@@ -1534,9 +1544,29 @@ static bool mayBeSizedForThreadsToFill(unsigned oldLength, unsigned newLength)
     return threadsEnabled() && !oldLength && newLength <= maximumLength;
 }
 
+// Notes the elements that setLengthWithArrayStorage() will delete: those behind the last permanent one.
+static JSC_THREADS_CALL void willSetLengthWithThreads(JSArray* array, unsigned newLength)
+{
+    if (!array->inSparseIndexingMode() || newLength >= array->length() || !CellWatch::isWatched(array))
+        return;
+    SparseArrayValueMap& map = *array->butterfly()->arrayStorage()->m_sparseMap.get();
+    if (map.lengthIsReadOnly())
+        return;
+    for (auto& entry : map) {
+        if (entry.attributes() & PropertyAttribute::DontDelete)
+            newLength = std::max<unsigned>(newLength, entry.index() + 1);
+    }
+    for (auto& entry : map) {
+        if (entry.index() >= newLength)
+            CellWatch::note(CellWatch::Change::Deletion, array, entry.index());
+    }
+}
+
 bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool throwException)
 {
     CellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]]
+        willSetLengthWithThreads(this, newLength);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

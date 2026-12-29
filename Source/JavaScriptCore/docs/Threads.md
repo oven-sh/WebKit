@@ -349,11 +349,43 @@ A read of all properties takes the lock exclusively while a static table has som
 
 A proxy has no state to lock but its handler, which is read once since it can be revoked. Code that takes several steps on one locks the object
 behind it (`targetToLock()`). Otherwise a store, which asks for the property and then defines only its value, would bring back a
-deleted property as read-only and permanent. A `defineProperty` or `getOwnPropertyDescriptor` trap lets other threads in between those steps.
+deleted property as read-only and permanent. Other threads still get in between those steps wherever that lock is let go: for a trap, for JavaScript that
+the lookup of a trap runs, for a stop or for a back-off.
 A stub reads a trap as it does any shared property. It tests the target after the call and without the lock: what binds a trap's answer is never
 undone, so a target that shows none of it had none when the trap returned. `Reflect.set()` is a store under the lock of the target if its receiver is
 that, or a proxy of it whose handler lacks those two traps by its structure. `new Map(pairs)` copies the keys and values first, and fills its table with no lock.
 
+## Freezing and sealing
+
+A plain object, a compiled object and most arrays are frozen or sealed at once. Anything else takes the steps of the specification under the lock of `targetToLock()`: one read and
+one definition for each key. Unless the object is a proxy, the stops that can be foreseen come first (`prepareForIntegrityLevel()`). That does not make it one step. The lock is also let go for a trap,
+the getter of a custom value, the hook of an `Error` and a back-off, and it does not cover the object to which a context of `node:vm` or a live namespace passes definitions.
+So another thread can delete a key that has been listed, or change the kind of a property that has been read. The definition would then throw, destroy an accessor, or leave a value writable.
+
+The specification asks for just that if the thread's own trap has made the change, or has lied. So the object does not tell what to do, and a `CellWatch` notes the keys that other Threads
+delete, or give another kind, or restrict for good. Other changes of attributes may be noted. A read is not, and neither is a store to a value or a definition of only the value.
+
+- **Whoever deletes a property of a shared object, or changes its attributes, calls `CellWatch::note()`** or one of its siblings. No machine code does either.
+- The two descriptors are marked (`PropertyDescriptor::sealsOrFreezes()`). For a noted key they are fitted to the property where they are applied, under its lock:
+  a key that another Thread has deleted is skipped, an accessor stays one, and a value becomes read-only. **A `defineOwnProperty()` that has configurable properties of its own has to do that behind the last place
+  where it lets go of the lock.**
+- For a noted key it is no error that `ownKeys` lists it although it is gone, or that `getOwnPropertyDescriptor` describes it as it may have been before. That answer is given the target's kind and attributes,
+  also for a proxy in front, so nothing has to be fitted to a permanent property such as `length`. The other invariants hold, and so do all for a call that a trap makes itself, or once a `defineProperty` trap has had the key.
+- An object that passes definitions on calls `CellWatch::extend()` when it lists its keys. The definitions are then fitted to the kind of the other's properties, but no key is skipped.
+
+A watch costs an allocation and an entry in a table that all threads share. That shows for an object without keys: four threads that only freeze new `Map`s take half as long again.
+
+Any definition first reads the value of a custom property. `defineOwnNonIndexProperty()` watches the object meanwhile, and starts over if another Thread has changed or replaced that property.
+
+These races remain:
+
+- A `defineProperty` trap gets an ordinary object, which has no mark. Its definition can turn another thread's new accessor into `undefined`, leave its new value writable, or fail for a key that is gone.
+- Other traps can still throw where their proxy is in front of another with traps, or next to an object that passes definitions on.
+  So can `getOwnPropertyDescriptor` if another thread's freeze was already waiting for a stop, or its definition of a read-only `length` has to convert the value.
+- Behind such an object, another thread's deletion can be undone or cause an exception, and an accessor that it defines is only sure to stay if it took the place of a value.
+- While the getter of a custom value runs for a definition, another thread's store is missed if a native setter takes it and leaves the property as it is.
+- `ordinarySetWithOwnDescriptor()` does not watch its own read of a custom value, so its store can undo another thread's deletion or redefinition.
+  So can a store through a proxy or to a receiver that has to stop the other threads for an element of a prototype, or back off for one of a global object.
 
 ## Strings and symbols
 

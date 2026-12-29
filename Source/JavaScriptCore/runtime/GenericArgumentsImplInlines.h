@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "CellWatch.h"
 #include "DeferTermination.h"
 #include "GenericArgumentsImpl.h"
 #include "JSCInlines.h"
@@ -193,11 +194,13 @@ template<typename Type>
 bool GenericArgumentsImpl<Type>::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index)
 {
     CellLocker threadLocker { cell };
+    Type* thisObject = uncheckedDowncast<Type>(cell);
+    // Base notes the others.
+    if (threadsEnabled() && thisObject->isMappedArgument(index) && !thisObject->isModifiedArgumentDescriptor(index)) [[unlikely]]
+        CellWatch::note(CellWatch::Change::Deletion, thisObject, index);
     VM& vm = globalObject->vm();
     DeferTerminationForAWhile deferTermination(vm);
     auto scope = DECLARE_THROW_SCOPE(vm);
-
-    Type* thisObject = uncheckedDowncast<Type>(cell);
 
     bool propertyMightBeInJSObjectStorage = thisObject->isModifiedArgumentDescriptor(index) || !thisObject->isMappedArgument(index);
     bool deletedProperty = true;
@@ -236,9 +239,14 @@ bool GenericArgumentsImpl<Type>::defineOwnProperty(JSObject* object, JSGlobalObj
         RETURN_IF_EXCEPTION(scope, false);
     } else if (std::optional<uint32_t> optionalIndex = parseIndex(ident)) {
         DeferTerminationForAWhile deferTermination(vm);
-        // Before anything is read, because other threads get at a prototype until they are stopped for a bad time.
-        if (threadsEnabled() && thisObject->mayBePrototype() && descriptor.attributes() & (PropertyAttribute::ReadOnly | PropertyAttribute::Accessor)) [[unlikely]]
-            thisObject->notifyPresenceOfIndexedAccessors(vm);
+        if (threadsEnabled()) [[unlikely]] {
+            // Before anything is read, because other threads get at a prototype until they are stopped for a bad time.
+            if (thisObject->mayBePrototype() && descriptor.attributes() & (PropertyAttribute::ReadOnly | PropertyAttribute::Accessor))
+                thisObject->notifyPresenceOfIndexedAccessors(vm);
+            // A trap has called the argument an accessor. defineOwnIndexedProperty() would make it read-only, and it would stay mapped.
+            if (descriptor.freezesOtherKind(false) && thisObject->isMappedArgument(*optionalIndex) && CellWatch::hasSeenChange(vm, *optionalIndex))
+                RELEASE_AND_RETURN(scope, defineOwnProperty(object, globalObject, Identifier::from(vm, *optionalIndex), descriptor.forOtherKind(), shouldThrow));
+        }
         uint32_t index = optionalIndex.value();
         bool isMapped = thisObject->isMappedArgument(index);
         PropertyDescriptor newDescriptor = descriptor;
