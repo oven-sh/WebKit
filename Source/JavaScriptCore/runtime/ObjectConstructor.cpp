@@ -21,6 +21,7 @@
 #include "config.h"
 #include "ObjectConstructor.h"
 
+#include "AOTOwnership.h"
 #include "BuiltinNames.h"
 #include "ExceptionHelpers.h"
 #include "GetterSetter.h"
@@ -547,8 +548,8 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorAssign, (JSGlobalObject* globalObject,
 
 NEVER_INLINE unsigned recountElementsWithThreads(JSObject* object, unsigned count)
 {
-    // Without that bit the caller is the only holder of the lock.
-    if (!(ThreadLocks::wordOf(object).load() & ThreadLocks::sharedBit))
+    // Without that bit the caller is the only holder of the lock. With that tag, the others need none.
+    if (!(ThreadLocks::wordOf(object).load() & ThreadLocks::sharedBit) && AOT::Ownership::tagOf(object) != AOT::Ownership::SharedRead)
         return count;
     WTF::loadLoadFence();
     IndexingType type = object->indexingType();
