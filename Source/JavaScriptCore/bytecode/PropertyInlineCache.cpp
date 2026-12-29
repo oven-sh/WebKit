@@ -715,7 +715,11 @@ PropertyInlineCache::Registers PropertyInlineCache::registers() const
 {
     if (auto* repatching = dynamicDowncast<RepatchingPropertyInlineCache>(*this))
         return repatching->m_registers;
+    return registersOfHandlers(accessType);
+}
 
+PropertyInlineCache::Registers PropertyInlineCache::registersOfHandlers(AccessType accessType)
+{
     Registers registers;
     switch (accessType) {
     case AccessType::DeleteByValStrict:

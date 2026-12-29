@@ -65,3 +65,20 @@ atEachNode("a property that a flag announces", {
     change(flag, holder) { holder.added = "new"; flag.isReady = true; },
     check: isNew,
 });
+
+for (const read of ["holder.row", "rows[0]"]) {
+    atEachNode(`an object that ${read} gives again`, {
+        prepare() { },
+        make: () => [Array.of(0, 0), { row: { name: "old" } }, Array.of({ name: "old" })],
+        use: `use(flags, holder, rows) {
+            let name = ${read}.name, isUp = 0;
+            for (let i = 0; i < flags.length; ++i) {
+                isUp = flags[i];
+                name = ${read}.name;
+            }
+            return isUp ? name : "new";
+        }`,
+        change(flags, holder, rows) { holder.row = rows[0] = { name: "new" }; flags[1] = 1; },
+        check: isNew,
+    });
+}

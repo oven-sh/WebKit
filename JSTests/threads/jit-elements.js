@@ -79,6 +79,7 @@ raceHotCode({
         reads: lines`
             x.push(n) - n
             x[x.length] = n, x.length - n
+            x.push(n), x.length -= 1, x.length
             x.push(n, n), x.pop() + x.pop() - 2 * n
             n & 1 ? x.pop() - n : x.push(n + 1) * 0`,
         changes: lines`

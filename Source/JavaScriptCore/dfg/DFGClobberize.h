@@ -649,6 +649,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case FilterPutByStatus:
     case FilterInByStatus:
     case FilterDeleteByStatus:
+    case RetestStructure:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
         write(SideState);
@@ -667,6 +668,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case CheckTraps:
         // Other Threads run here, or stop this one for any change, and a loop has to see what they write.
         if (graph.usesThreads()) [[unlikely]] {
+            if (Options::validateDFGClobberize())
+                clobberTopFunctor();
             read(Heap);
             write(Heap);
             return;
@@ -1697,6 +1700,10 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         def(HeapLocation(ButterflyLoc, JSObject_butterfly, node->child1()), LazyNode(node->child2().node()));
         return;
         
+    case CheckReload:
+        def(PureValue(node));
+        return;
+
     case CheckButterfly:
         read(JSObject_butterfly);
         return;
@@ -1902,6 +1909,9 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         // that the constructor with an extra state should be used only after LICM
         // since it might affect performance.
         auto location = node->hasDoubleResult() ? NamedPropertyDoubleLoc : NamedPropertyLoc;
+        // Another thread can change the kind of a property between two tests.
+        if (node->op() == GetGetterSetterByOffset)
+            location = NamedAccessorLoc;
         if (graph.m_planStage >= PlanStage::LICMAndLater)
             def(HeapLocation(location, heap, node->child2(), &node->storageAccessData()), LazyNode(node));
         else

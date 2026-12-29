@@ -283,6 +283,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileOSRExit, void, (CallFrame* cal
 
     JITCode* jitCode = codeBlock->jitCode()->dfg();
     uint32_t exitIndex = jitCode->isUnlinked() ? vm.osrExitIndex : jitCode->osrExitIndexForReturnPC(vm.osrExitReturnPC);
+    if (jitCode->common.shared && (vm.osrExitJumpDestination = codeBlock->dfgJITData()->findExitStub(exitIndex))) [[unlikely]]
+        return;
     OSRExit exit = jitCode->m_osrExits.at(exitIndex);
 
     ASSERT(!vm.callFrameForCatch || exit.m_kind == GenericUnwind);
@@ -337,7 +339,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileOSRExit, void, (CallFrame* cal
 
     if (jitCode->isUnlinked())
         codeBlock->dfgJITData()->setExitJumpTableEntry(exitIndex, exitCode.code());
-    else
+    else if (!jitCode->common.shared)
         MacroAssembler::replaceWithJump(jitCode->osrExitEntrance(exitIndex), CodeLocationLabel<OSRExitPtrTag>(exitCode.code()));
 
     vm.osrExitJumpDestination = exitCode.code().taggedPtr();

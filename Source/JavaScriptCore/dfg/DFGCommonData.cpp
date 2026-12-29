@@ -175,6 +175,23 @@ void CommonData::clearWatchpoints()
     m_adaptiveInferredPropertyValueWatchpoints = FixedVector<AdaptiveInferredPropertyValueWatchpoint>();
 }
 
+OptimizingCallLinkInfo* CommonData::addCallLinkInfo(CodeOrigin codeOrigin, CodeBlock* owner)
+{
+    auto* info = m_callLinkInfos.add(codeOrigin, owner);
+    if (auto* code = threadsEnabled() ? SharedCodeScope::optimizedCode() : nullptr)
+        code->add(info);
+    return info;
+}
+
+DirectCallLinkInfo* CommonData::addDirectCallLinkInfo(CodeOrigin codeOrigin, CodeBlock* owner, ExecutableBase* executable)
+{
+    auto* code = threadsEnabled() ? SharedCodeScope::optimizedCode() : nullptr;
+    auto* info = m_directCallLinkInfos.add(codeOrigin, code ? CallLinkInfo::UseDataIC::Yes : CallLinkInfo::UseDataIC::No, owner, executable);
+    if (code)
+        code->add(info);
+    return info;
+}
+
 void CommonData::clearDirectCallLinkInfos()
 {
     for (auto* callLinkInfo : m_directCallLinkInfos) {

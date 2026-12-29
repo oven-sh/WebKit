@@ -8,6 +8,7 @@
 
 #include "JSCInlines.h"
 #include "VMGroup.h"
+#include "VMRelativeAddress.h"
 #include <wtf/TZoneMallocInlines.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -29,7 +30,8 @@ static WriteBarrierBase<Unknown>& retiredSlotOf(JSObject* object, PropertyOffset
 void RetiredSlots::add(VM& vm, JSObject* object, PropertyOffset offset)
 {
     auto& slot = retiredSlotOf(object, offset);
-    if (!slot.get().isCell())
+    // A late store can still put a cell into the object itself.
+    if (!slot.get().isCell() && !isInlineOffset(offset))
         return;
     if (!vm.group()->hasThreads())
         return slot.setUndefined();
@@ -90,6 +92,14 @@ auto PlainStores::claim(unsigned key, Claim wanted) -> Claim
     return wanted;
 }
 
+void PlainStores::willDestroyAllVMs()
+{
+    auto users = [&] {
+        Locker locker { m_lock };
+        return std::exchange(m_users, { });
+    }();
+}
+
 void PlainStores::dropPassingClaimsIfMany()
 {
     if (m_numberOfPassingClaims < numberOfKeys / 16)
@@ -113,7 +123,7 @@ WatchpointSet* PlainStores::tryAllow(VM& vm, Structure* structure, UniquedString
     Users& users = stores.m_users.ensure(key, [&] { return Users { WatchpointSet::create(IsWatched), &vm }; }).iterator->value;
     if (users.isClosed)
         return nullptr;
-    if (users.onlyVM != &vm)
+    if (users.onlyVM != &vm || SharedCodeScope::vm())
         users.onlyVM = nullptr;
     return users.set.get();
 }

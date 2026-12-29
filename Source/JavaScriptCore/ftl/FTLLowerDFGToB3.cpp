@@ -73,6 +73,7 @@
 #include "FTLThunks.h"
 #include "FTLWeightedTarget.h"
 #include "HasOwnPropertyCache.h"
+#include "InlineCacheCompiler.h"
 #include "IntlObject.h"
 #include "IteratorOperations.h"
 #include "JITAddGenerator.h"
@@ -259,7 +260,7 @@ public:
             }
 
             const unsigned exitFrameSize = m_graph.requiredRegisterCountForExit() * sizeof(Register);
-            const bool pollsInPrologue = m_graph.pollsInPrologue();
+            auto* behindPoll = m_graph.pollsInPrologue() ? &m_ftlState.jitCode->common.behindPollInPrologue : nullptr;
             VM* vm = &this->vm();
 
             Ref<B3::Air::PrologueGenerator> mainPrologueGenerator = createSharedTask<B3::Air::PrologueGeneratorFunction>(
@@ -277,8 +278,8 @@ public:
 
                     jit.jitAssertCodeBlockOnCallFrameWithType(scratch, JITType::FTLJIT);
 
-                    if (pollsInPrologue)
-                        jit.emitStackCheckAndPoll(*vm, maxFrameSize);
+                    if (behindPoll)
+                        jit.emitStackCheckAndPoll(*vm, maxFrameSize, *behindPoll);
                     else {
                         jit.addPtr(CCallHelpers::TrustedImm32(-maxFrameSize), GPRInfo::callFrameRegister, scratch);
                         auto stackOverflow = jit.branchPtr(CCallHelpers::GreaterThan, CCallHelpers::AbsoluteAddress(vm->addressOfSoftStackLimit()), scratch);
@@ -1225,6 +1226,9 @@ private:
             break;
         case GetValidatedButterfly:
             compileGetValidatedButterfly();
+            break;
+        case CheckReload:
+            speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(lowJSValue(m_node->child1()), lowJSValue(m_node->child2())));
             break;
         case CheckButterfly:
             compileCheckButterfly();
@@ -4790,6 +4794,9 @@ private:
         else if (abstractValue(m_node->child3()).isType(SpecSymbol))
             propertyIsSymbol = true;
 
+        if (threadsEnabled())
+            return setJSValue(callHandlerCache({ .type = AccessType::GetByValWithThis, .base = base, .baseIsCell = baseIsCell, .thisValue = thisValue, .property = property, .typeOfProperty = provenType(m_node->child3()) }));
+
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(thisValue);
@@ -4934,6 +4941,9 @@ private:
     LValue getPrivateName(LValue base, LValue property)
     {
         Node* node = m_node;
+        if (threadsEnabled())
+            return callHandlerCache({ .type = AccessType::GetPrivateName, .base = base, .baseIsCell = abstractValue(node->child1()).isType(SpecCell), .property = property });
+
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(property);
@@ -5067,6 +5077,11 @@ private:
     void compilePrivateBrandAccess(LValue base, LValue brand, AccessType accessType)
     {
         Node* node = m_node;
+        if (threadsEnabled()) {
+            callHandlerCache({ .type = accessType, .base = base, .baseIsCell = abstractValue(node->child1()).isType(SpecCell), .property = brand });
+            return;
+        }
+
         PatchpointValue* patchpoint = m_out.patchpoint(Void);
         patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(brand);
@@ -5299,6 +5314,12 @@ private:
         LValue base = lowCell(child1);
         LValue property = lowSymbol(child2);
         LValue value = lowJSValue(child3);
+
+        if (threadsEnabled()) {
+            auto type = node->privateFieldPutKind().isDefine() ? AccessType::DefinePrivateNameByVal : AccessType::SetPrivateNameByVal;
+            callHandlerCache({ .type = type, .base = base, .property = property, .typeOfProperty = SpecSymbol, .value = value });
+            return;
+        }
 
         PatchpointValue* patchpoint = m_out.patchpoint(Void);
         patchpoint->appendSomeRegister(base);
@@ -5713,6 +5734,11 @@ private:
     {
         CacheableIdentifier identifier = node->cacheableIdentifier();
         ASSERT(identifier);
+
+        if (threadsEnabled()) {
+            callHandlerCache({ .type = accessType, .base = base, .identifier = identifier, .value = value });
+            return;
+        }
 
         PatchpointValue* patchpoint = m_out.patchpoint(Void);
         patchpoint->appendSomeRegister(base);
@@ -6716,6 +6742,9 @@ IGNORE_CLANG_WARNINGS_END
             else if (abstractValue(m_graph.varArgChild(node, 1)).isType(SpecSymbol))
                 propertyIsSymbol = true;
 
+            if (threadsEnabled())
+                return callHandlerCache({ .type = AccessType::GetByVal, .base = base, .baseIsCell = baseIsCell, .property = property, .typeOfProperty = provenType(m_graph.varArgChild(node, 1)) });
+
             PatchpointValue* patchpoint = m_out.patchpoint(Int64);
             patchpoint->appendSomeRegister(base);
             patchpoint->appendSomeRegister(property);
@@ -7442,6 +7471,13 @@ IGNORE_CLANG_WARNINGS_END
             else if (abstractValue(child2).isType(SpecSymbol))
                 propertyIsSymbol = true;
 
+            if (threadsEnabled()) {
+                bool isStrict = m_node->ecmaMode().isStrict();
+                auto type = m_node->op() == PutByValDirect ? (isStrict ? AccessType::PutByValDirectStrict : AccessType::PutByValDirectSloppy) : (isStrict ? AccessType::PutByValStrict : AccessType::PutByValSloppy);
+                callHandlerCache({ .type = type, .base = base, .property = property, .typeOfProperty = provenType(child2), .value = value });
+                return;
+            }
+
             PatchpointValue* patchpoint = m_out.patchpoint(Void);
             patchpoint->appendSomeRegister(base);
             patchpoint->appendSomeRegister(property);
@@ -8059,6 +8095,13 @@ IGNORE_CLANG_WARNINGS_END
     template<DelByKind kind, typename SubscriptKind>
     void compileDelBy(LValue base, SubscriptKind subscriptValue)
     {
+        if (threadsEnabled()) {
+            if constexpr (kind == DelByKind::ByIdStrict || kind == DelByKind::ByIdSloppy)
+                return setBoolean(m_out.notZero64(callHandlerCache({ .type = kind == DelByKind::ByIdStrict ? AccessType::DeleteByIdStrict : AccessType::DeleteByIdSloppy, .base = base, .baseIsCell = false, .identifier = subscriptValue })));
+            else
+                return setBoolean(m_out.notZero64(callHandlerCache({ .type = kind == DelByKind::ByValStrict ? AccessType::DeleteByValStrict : AccessType::DeleteByValSloppy, .base = base, .baseIsCell = false, .property = subscriptValue })));
+        }
+
         PatchpointValue* patchpoint;
         if constexpr (kind == DelByKind::ByIdStrict || kind == DelByKind::ByIdSloppy) {
             patchpoint = m_out.patchpoint(Int64);
@@ -13401,10 +13444,8 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileStripGoesOn()
     {
-        if (m_node->stripEndsAtTrap()) {
-            ptrdiff_t offset = std::bit_cast<intptr_t>(vm().traps().trapBitsAddress()) - std::bit_cast<intptr_t>(&vm());
-            return setBoolean(m_out.testIsZero32(m_out.load32(m_out.address(m_heaps.root, m_vmValue, offset)), m_out.constInt32(VMTraps::AsyncEvents)));
-        }
+        if (m_node->stripEndsAtTrap())
+            return setBoolean(m_out.testIsZero32(loadTrapBits(), m_out.constInt32(VMTraps::AsyncEvents)));
         LValue turns = m_out.sub(m_out.m_block->appendNew<VariableValue>(m_proc, B3::Get, m_out.origin(), m_turnsLeftInStrip), m_out.int32One);
         setTurnsLeftInStrip(turns);
         setBoolean(m_out.notZero32(turns));
@@ -14749,6 +14790,8 @@ IGNORE_CLANG_WARNINGS_END
             appendTagRegisters(patchpoint);
         }
 
+        if (m_graph.m_plan.sharedCode())
+            patchpoint->clobber(RegisterSet { BaselineJITRegisters::Call::callLinkInfoGPR });
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
         patchpoint->clobber(RegisterSet::macroClobberedFPRs());
         if (!isTail) {
@@ -14829,10 +14872,12 @@ IGNORE_CLANG_WARNINGS_END
                         shuffleData.args.append(ValueRecovery::constant(jsUndefined()));
                     shuffleData.numPassedArgs = numPassedArgs;
                     shuffleData.numParameters = jit.codeBlock()->numParameters();
+                    if (jit.emitsSharedCode())
+                        shuffleData.registers[BaselineJITRegisters::Call::callLinkInfoGPR] = ValueRecovery::inGPR(BaselineJITRegisters::Call::callLinkInfoGPR, DataFormatJS);
                     shuffleData.setupCalleeSaveRegisters(state->jitCode->calleeSaveRegisters());
 
 
-                    auto* callLinkInfo = state->jitCode->common.m_directCallLinkInfos.add(semanticNodeOrigin, CallLinkInfo::UseDataIC::No, state->graph.m_codeBlock, executable);
+                    auto* callLinkInfo = state->jitCode->common.addDirectCallLinkInfo(semanticNodeOrigin, state->graph.m_codeBlock, executable);
                     callLinkInfo->setCallType(CallLinkInfo::DirectTailCall);
                     callLinkInfo->setMaxArgumentCountIncludingThis(numAllocatedArgs);
 
@@ -14840,13 +14885,14 @@ IGNORE_CLANG_WARNINGS_END
                     jit.store32(
                         CCallHelpers::TrustedImm32(callSiteIndex.bits()),
                         CCallHelpers::highWordFor(CallFrameSlot::argumentCountIncludingThis));
-                    callLinkInfo->emitDirectTailCallFastPath(jit, [&] {
+                    auto isUnlinked = callLinkInfo->emitDirectTailCallFastPath(jit, [&] {
                         CallFrameShuffler(jit, shuffleData).prepareForTailCall();
                     });
 
                     jit.abortWithReason(JITDidReturnFromTailCall);
 
                     CCallHelpers::Label slowPath = jit.label();
+                    isUnlinked.link(&jit);
                     callOperation(
                         *state, toSave, jit,
                         semanticNodeOrigin, exceptions.get(), operationLinkDirectCall,
@@ -14876,7 +14922,7 @@ IGNORE_CLANG_WARNINGS_END
                     return;
                 }
 
-                auto* callLinkInfo = state->jitCode->common.m_directCallLinkInfos.add(semanticNodeOrigin, CallLinkInfo::UseDataIC::No, state->graph.m_codeBlock, executable);
+                auto* callLinkInfo = state->jitCode->common.addDirectCallLinkInfo(semanticNodeOrigin, state->graph.m_codeBlock, executable);
                 callLinkInfo->setCallType(isConstruct ? CallLinkInfo::DirectConstruct : CallLinkInfo::DirectCall);
                 callLinkInfo->setMaxArgumentCountIncludingThis(numAllocatedArgs);
 
@@ -14884,7 +14930,7 @@ IGNORE_CLANG_WARNINGS_END
                 jit.store32(
                     CCallHelpers::TrustedImm32(callSiteIndex.bits()),
                     CCallHelpers::highWordFor(CallFrameSlot::argumentCountIncludingThis));
-                callLinkInfo->emitDirectFastPath(jit);
+                auto isUnlinked = callLinkInfo->emitDirectFastPath(jit);
                 jit.addPtr(
                     CCallHelpers::TrustedImm32(-params.proc().frameSize()),
                     GPRInfo::callFrameRegister, CCallHelpers::stackPointerRegister);
@@ -14894,7 +14940,8 @@ IGNORE_CLANG_WARNINGS_END
                         AllowMacroScratchRegisterUsage allowScratch(jit);
 
                         CCallHelpers::Label slowPath = jit.label();
-                        if (isX86())
+                        isUnlinked.link(&jit);
+                        if (isX86() && !callLinkInfo->isDataIC())
                             jit.pop(CCallHelpers::selectScratchGPR(calleeGPR));
 
                         callOperation(
@@ -15950,6 +15997,7 @@ IGNORE_CLANG_WARNINGS_END
                 unsigned requiredBytes = sizeof(CallerFrameAndPC) + sizeof(CallFrame*) * 2;
                 requiredBytes = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(requiredBytes);
                 jit.subPtr(CCallHelpers::TrustedImm32(requiredBytes), CCallHelpers::stackPointerRegister);
+                SharedCodeScope::keepToOneVM();
                 jit.setupArguments<decltype(operationCallDirectEvalSloppy)>(GPRInfo::regT1, GPRInfo::regT2, GPRInfo::regT3, CCallHelpers::TrustedImmPtr(baselineCodeBlock), CCallHelpers::TrustedImm32(semanticNodeOrigin.bytecodeIndex().asBits()));
                 jit.prepareCallOperation(vm);
                 jit.move(CCallHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(selectCallDirectEvalOperation(lexicallyScopedFeatures))), GPRInfo::nonPreservedNonArgumentGPR0);
@@ -18858,6 +18906,13 @@ IGNORE_CLANG_WARNINGS_END
     void compileInBy(LValue base, SubscriptKind subscriptValue)
     {
         static_assert(type == AccessType::InById || type == AccessType::InByVal || type == AccessType::HasPrivateName || type == AccessType::HasPrivateBrand);
+        if (threadsEnabled()) {
+            if constexpr (type == AccessType::InById)
+                return setJSValue(callHandlerCache({ .type = type, .base = base, .identifier = subscriptValue }));
+            else
+                return setJSValue(callHandlerCache({ .type = type, .base = base, .property = subscriptValue }));
+        }
+
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
         if constexpr (type != AccessType::InById)
@@ -19459,6 +19514,9 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         bool prototypeIsObject = abstractValue(m_node->child2()).isType(SpecObject | ~SpecCell);
+
+        if (threadsEnabled())
+            return setJSValue(callHandlerCache({ .type = AccessType::InstanceOf, .base = value, .baseIsCell = valueIsCell, .property = prototype }));
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(value);
@@ -20412,9 +20470,28 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(genericICBlock);
 
+        cachedEnumeratorPutByVal(base, lowJSValue(propertyNameEdge), value);
+        m_out.jump(continuation);
+
+        if (indexedAndOwnStructureMode) {
+            m_out.appendTo(genericOrRecover);
+            vmCall(Void, operationEnumeratorRecoverNameAndPutByVal, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), base, value, m_out.constInt32(m_node->ecmaMode().isStrict()), index, enumerator);
+            m_out.jump(continuation);
+        }
+
+        m_out.appendTo(continuation);
+    }
+
+    void cachedEnumeratorPutByVal(LValue base, LValue property, LValue value)
+    {
+        if (threadsEnabled()) {
+            callHandlerCache({ .type = m_node->ecmaMode().isStrict() ? AccessType::PutByValStrict : AccessType::PutByValSloppy, .base = base, .baseIsCell = false, .property = property, .value = value });
+            return;
+        }
+
         PatchpointValue* patchpoint = m_out.patchpoint(Void);
         patchpoint->appendSomeRegister(base);
-        patchpoint->appendSomeRegister(lowJSValue(propertyNameEdge));
+        patchpoint->appendSomeRegister(property);
         patchpoint->appendSomeRegister(value);
         appendTagRegistersLate(patchpoint);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
@@ -20472,15 +20549,6 @@ IGNORE_CLANG_WARNINGS_END
                 });
             });
         });
-        m_out.jump(continuation);
-
-        if (indexedAndOwnStructureMode) {
-            m_out.appendTo(genericOrRecover);
-            vmCall(Void, operationEnumeratorRecoverNameAndPutByVal, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), base, value, m_out.constInt32(ecmaMode.isStrict()), index, enumerator);
-            m_out.jump(continuation);
-        }
-
-        m_out.appendTo(continuation);
     }
 
     void compileCheckStructureImmediate()
@@ -21037,13 +21105,19 @@ IGNORE_CLANG_WARNINGS_END
         }
     }
 
+    LValue loadTrapBits()
+    {
+        void* address = vm().traps().trapBitsAddress();
+        return m_out.load32(TypedPointer(m_heaps.absolute[address], m_out.addPtr(m_vmValue, std::bit_cast<intptr_t>(address) - std::bit_cast<intptr_t>(&vm()))));
+    }
+
     void compileCheckTraps()
     {
         ASSERT(Options::usePollingTraps());
         LBasicBlock needTrapHandling = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
-        LValue trapBits = m_out.load32(m_out.absolute(vm().traps().trapBitsAddress()));
+        LValue trapBits = loadTrapBits();
         m_out.branch(m_out.testIsZero32(trapBits, m_out.constInt32(VMTraps::AsyncEvents)),
             usually(continuation), rarely(needTrapHandling));
 
@@ -22908,11 +22982,98 @@ IGNORE_CLANG_WARNINGS_END
         return m_out.phi(pointerType(), fastButterfly, slowButterfly);
     }
 
+    // With threads no cache patches the code. Each is in the JITData and calls handlers, as in the DFG.
+    struct HandlerCacheAccess {
+        AccessType type;
+        LValue base;
+        bool baseIsCell { true };
+        CacheableIdentifier identifier { };
+        LValue thisValue { nullptr };
+        LValue property { nullptr };
+        SpeculatedType typeOfProperty { SpecFullTop };
+        LValue value { nullptr };
+    };
+
+    NEVER_INLINE LValue callHandlerCache(const HandlerCacheAccess& access)
+    {
+        DFG::UnlinkedPropertyInlineCache cache;
+        cache.accessType = access.type;
+        cache.m_identifier = access.identifier;
+        cache.codeOrigin = m_node->origin.semantic;
+        cache.propertyIsString = isSubtypeSpeculation(access.typeOfProperty, SpecString);
+        cache.propertyIsInt32 = !cache.propertyIsString && isSubtypeSpeculation(access.typeOfProperty, SpecInt32Only);
+        cache.propertyIsSymbol = !cache.propertyIsString && isSubtypeSpeculation(access.typeOfProperty, SpecSymbol);
+        cache.throwsIfAbsent = m_node->hasGetByIdData() && m_node->getByIdData().m_throwsIfAbsent;
+        auto registers = PropertyInlineCache::registersOfHandlers(access.type);
+        bool hasResult = !access.value && registers.valueGPR != InvalidGPRReg;
+
+        PatchpointValue* patchpoint = m_out.patchpoint(hasResult ? Int64 : Void);
+        patchpoint->append(access.base, ValueRep::reg(registers.baseGPR));
+        if (access.thisValue)
+            patchpoint->append(access.thisValue, ValueRep::reg(registers.extraGPR));
+        if (access.property)
+            patchpoint->append(access.property, ValueRep::reg(access.thisValue ? registers.extra2GPR : registers.extraGPR));
+        if (access.value)
+            patchpoint->append(access.value, ValueRep::reg(registers.valueGPR));
+        RefPtr<PatchpointExceptionHandle> exceptionHandle = preparePatchpointForExceptions(patchpoint);
+        appendTagRegisters(patchpoint);
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->clobber(RegisterSet::macroClobberedFPRs());
+        patchpoint->clobber(RegisterSet { GPRInfo::jitDataRegister });
+        patchpoint->clobberLate(RegisterSet::registersToSaveForJSCall(RegisterSet::allScalarRegisters()));
+        if (hasResult)
+            patchpoint->resultConstraints = { ValueRep::reg(registers.valueGPR) };
+
+        State* state = &m_ftlState;
+        patchpoint->setGenerator([=, baseIsCell = access.baseIsCell](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            JIT_COMMENT(jit, "HandlerCache");
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            auto& caches = state->jitCode->m_unlinkedPropertyInlineCaches;
+            caches.append(cache);
+            caches.last().callSiteIndex = state->jitCode->common.codeOrigins->addUniqueCallSiteIndex(cache.codeOrigin);
+            exceptionHandle->scheduleExitCreationForUnwind(params, caches.last().callSiteIndex);
+
+            jit.emitGetFromCallFrameHeaderPtr(CallFrameSlot::codeBlock, GPRInfo::jitDataRegister);
+            jit.loadPtr(CCallHelpers::Address(GPRInfo::jitDataRegister, CodeBlock::offsetOfJITData()), GPRInfo::jitDataRegister);
+            jit.subPtr(GPRInfo::jitDataRegister, CCallHelpers::TrustedImm32(caches.size() * sizeof(HandlerPropertyInlineCache)), registers.propertyCacheGPR);
+            if (registers.arrayProfileGPR != InvalidGPRReg)
+                jit.addPtr(CCallHelpers::TrustedImm32(DFG::JITData::offsetOfDummyArrayProfile()), GPRInfo::jitDataRegister, registers.arrayProfileGPR);
+
+            CCallHelpers::JumpList slowCases;
+            CCallHelpers::JumpList isNoInstance;
+            if (!baseIsCell)
+                (cache.accessType == AccessType::InstanceOf ? isNoInstance : slowCases).append(jit.branchIfNotCell(registers.baseGPR));
+            if (cache.accessType == AccessType::InstanceOf || cache.accessType == AccessType::DeleteByValStrict || cache.accessType == AccessType::DeleteByValSloppy)
+                slowCases.append(jit.branchIfNotCell(registers.extraGPR));
+            jit.loadPtr(CCallHelpers::Address(registers.propertyCacheGPR, PropertyInlineCache::offsetOfHandler()), GPRInfo::handlerGPR);
+            jit.call(CCallHelpers::Address(GPRInfo::handlerGPR, InlineCacheHandler::offsetOfCallTarget()), JITStubRoutinePtrTag);
+            CCallHelpers::Label done = jit.label();
+
+            params.addLatePath([=](CCallHelpers& jit) {
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+                if (!slowCases.empty()) {
+                    slowCases.link(&jit);
+                    jit.nearCallThunk(CodeLocationLabel { InlineCacheCompiler::generateSlowPathCode(state->vm(), cache.accessType).retaggedCode<NoPtrTag>() });
+                    jit.jump().linkTo(done, &jit);
+                }
+                if (!isNoInstance.empty()) {
+                    isNoInstance.link(&jit);
+                    jit.boxBoolean(false, registers.valueGPR);
+                    jit.jump().linkTo(done, &jit);
+                }
+            });
+        });
+        return patchpoint;
+    }
+
     LValue getById(LValue base, AccessType type)
     {
         Node* node = m_node;
         CacheableIdentifier identifier = node->cacheableIdentifier();
         bool throwsIfAbsent = node->hasGetByIdData() && node->getByIdData().m_throwsIfAbsent;
+
+        if (threadsEnabled())
+            return callHandlerCache({ .type = type, .base = base, .identifier = identifier });
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
@@ -22990,6 +23151,9 @@ IGNORE_CLANG_WARNINGS_END
     {
         Node* node = m_node;
         CacheableIdentifier identifier = node->cacheableIdentifier();
+
+        if (threadsEnabled())
+            return callHandlerCache({ .type = AccessType::GetByIdWithThis, .base = base, .identifier = identifier, .thisValue = thisValue });
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
@@ -25752,8 +25916,8 @@ IGNORE_CLANG_WARNINGS_END
     LValue allocateHeapCell(LValue allocator, LBasicBlock slowPath)
     {
         JITAllocator actualAllocator;
-        if (allocator->hasIntPtr())
-            actualAllocator = JITAllocator::constant(Allocator(std::bit_cast<LocalAllocator*>(allocator->asIntPtr())));
+        if (auto pointer = m_out.knownPointer(allocator))
+            actualAllocator = JITAllocator::constant(Allocator(std::bit_cast<LocalAllocator*>(*pointer)));
         else
             actualAllocator = JITAllocator::variable();
 
@@ -25932,8 +26096,8 @@ IGNORE_CLANG_WARNINGS_END
         static_assert(!(MarkedSpace::sizeStep & (MarkedSpace::sizeStep - 1)), "MarkedSpace::sizeStep must be a power of two.");
 
         // Try to do some constant-folding here.
-        if (subspace->hasIntPtr() && size->hasIntPtr()) {
-            CompleteSubspace* actualSubspace = std::bit_cast<CompleteSubspace*>(subspace->asIntPtr());
+        if (auto pointer = m_out.knownPointer(subspace); pointer && size->hasIntPtr()) {
+            CompleteSubspace* actualSubspace = std::bit_cast<CompleteSubspace*>(*pointer);
             size_t actualSize = size->asIntPtr();
 
             Allocator actualAllocator = actualSubspace->allocatorFor(actualSize, AllocatorForMode::AllocatorIfExists);
@@ -27567,6 +27731,23 @@ IGNORE_CLANG_WARNINGS_END
 
                 // FIXME: As part of handling exceptions, we need to create a concrete OSRExit here.
                 // Doing so should automagically register late paths that emit exit thunks.
+
+                // Shared code cannot be patched later.
+                if (jit.emitsSharedCode()) {
+                    Box<CCallHelpers::JumpList> exceptions = exceptionTarget->jumps(jit);
+                    params.addLatePath([=](CCallHelpers& jit) {
+                        AllowMacroScratchRegisterUsage allowScratch(jit);
+                        patchableJump.m_jump.link(&jit);
+                        LazySlowPath path;
+                        path.initialize({ }, { }, { }, usedRegisters, state->jitCode->common.codeOrigins->addUniqueCallSiteIndex(origin), generator);
+                        LazySlowPath::GenerationParams generation;
+                        generation.exceptionJumps = exceptions.get();
+                        generation.lazySlowPath = &path;
+                        generator->run(jit, generation);
+                        generation.doneJumps.linkTo(done, &jit);
+                    });
+                    return;
+                }
 
                 params.addLatePath(
                     [=] (CCallHelpers& jit) {

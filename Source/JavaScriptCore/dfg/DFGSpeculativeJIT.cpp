@@ -139,7 +139,7 @@ static void emitStackOverflowCheck(JITCompiler& jit, MacroAssembler::JumpList& s
 {
     int frameTopOffset = virtualRegisterForLocal(jit.graph().requiredRegisterCountForExecutionAndExit() - 1).offset() * sizeof(Register);
     if (jit.graph().pollsInPrologue())
-        return jit.emitStackCheckAndPoll(jit.vm(), -frameTopOffset);
+        return jit.emitStackCheckAndPoll(jit.vm(), -frameTopOffset, jit.jitCode()->common.behindPollInPrologue);
 
     jit.addPtr(MacroAssembler::TrustedImm32(frameTopOffset), GPRInfo::callFrameRegister, GPRInfo::regT1);
     stackOverflow.append(jit.branchPtr(MacroAssembler::GreaterThan, MacroAssembler::AbsoluteAddress(jit.vm().addressOfSoftStackLimit()), GPRInfo::regT1));
@@ -10990,7 +10990,7 @@ void SpeculativeJIT::compileAllocatePropertyStorage(Node* node)
 
     Allocator allocator = vm().auxiliarySpace().allocatorFor(size, AllocatorForMode::AllocatorIfExists);
 
-    if (!allocator || node->transition()->previous->couldHaveIndexingHeader()) {
+    if ((!allocator && !m_graph.usesThreads()) || node->transition()->previous->couldHaveIndexingHeader()) {
         SpeculateCellOperand base(this, node->child1());
         
         GPRReg baseGPR = base.gpr();
@@ -11038,7 +11038,7 @@ void SpeculativeJIT::compileReallocatePropertyStorage(Node* node)
 
     Allocator allocator = vm().auxiliarySpace().allocatorFor(newSize, AllocatorForMode::AllocatorIfExists);
 
-    if (!allocator || node->transition()->previous->couldHaveIndexingHeader()) {
+    if ((!allocator && !m_graph.usesThreads()) || node->transition()->previous->couldHaveIndexingHeader()) {
         SpeculateCellOperand base(this, node->child1());
         
         GPRReg baseGPR = base.gpr();

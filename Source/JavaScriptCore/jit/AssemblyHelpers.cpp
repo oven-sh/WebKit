@@ -978,6 +978,24 @@ void AssemblyHelpers::emitRandomThunk(Address weakRandom, GPRReg scratch0, GPRRe
     emitRandomThunkImpl(*this, scratch0, scratch1, scratch2, result, loadFromHigh, storeToHigh, loadFromLow, storeToLow);
 }
 
+bool AssemblyHelpers::emitLoadAllocator(LocalAllocator* allocator, GPRReg dest)
+{
+    if (emitsSharedCode() && !isRelativeToVM(allocator)) [[unlikely]] {
+        const void* field = m_vmOfSharedCode->clientHeap.fieldFor(allocator);
+        if (Subspace* subspace = allocator->directory().subspace(); subspace->kind() == SubspaceKind::CompleteSubspace)
+            field = &static_cast<CompleteSubspace*>(subspace)->allocatorsForSizeSteps()[MarkedSpace::sizeClassToIndex(allocator->cellSize())];
+        if (isRelativeToVM(field)) {
+            loadCurrentVM(dest);
+            int32_t offset = VMRelativeAddress::of(*m_vmOfSharedCode, field)->offset;
+            loadPtr(Address(dest, offset), dest);
+            return true;
+        }
+        SharedCodeScope::keepToOneVM();
+    }
+    move(TrustedImmPtr(allocator), dest);
+    return false;
+}
+
 void AssemblyHelpers::emitAllocateWithNonNullAllocator(GPRReg resultGPR, const JITAllocator& allocator, GPRReg allocatorGPR, GPRReg scratchGPR, JumpList& slowPath, SlowAllocationResult slowAllocationResult)
 {
     if (Options::forceGCSlowPaths()) {
@@ -994,11 +1012,9 @@ void AssemblyHelpers::emitAllocateWithNonNullAllocator(GPRReg resultGPR, const J
     Jump zeroPath;
     Jump done;
 
-    if (allocator.isConstant()) {
-        // Those of the subspaces that every heap has are inside the VM.
-        RELEASE_ASSERT(!emitsSharedCode() || isRelativeToVM(allocator.allocator().localAllocator()));
-        move(TrustedImmPtr(allocator.allocator().localAllocator()), allocatorGPR);
-    }
+    Jump noAllocator;
+    if (allocator.isConstant() && emitLoadAllocator(allocator.allocator().localAllocator(), allocatorGPR))
+        noAllocator = branchTestPtr(Zero, allocatorGPR);
 
 #if CPU(ARM64)
     auto dataTempRegister = getCachedDataTempRegisterIDAndInvalidate();
@@ -1096,12 +1112,15 @@ void AssemblyHelpers::emitAllocateWithNonNullAllocator(GPRReg resultGPR, const J
     jump(bumpLabel);
 #endif
 
+    JumpList failures { zeroPath };
+    if (noAllocator.isSet())
+        failures.append(noAllocator);
     if (slowAllocationResult == SlowAllocationResult::ClearToNull) {
-        zeroPath.link(this);
+        failures.link(this);
         move(TrustedImm32(0), resultGPR);
         slowPath.append(jump());
     } else
-        slowPath.append(zeroPath);
+        slowPath.append(failures);
 
     done.link(this);
 }
@@ -1402,11 +1421,14 @@ void AssemblyHelpers::restoreCalleeSavesFromVMEntryFrameCalleeSavesBufferImpl(GP
 }
 
 #if ENABLE(JIT)
-void AssemblyHelpers::emitStackCheckAndPoll(VM& vm, unsigned frameSize)
+void AssemblyHelpers::emitStackCheckAndPoll(VM& vm, unsigned frameSize, CodePtr<JSEntryPtrTag>& behindPoll)
 {
     addPtr(TrustedImm32(-frameSize), GPRInfo::callFrameRegister, GPRInfo::regT1);
     branchPtr(Above, AbsoluteAddress(vm.traps().addressOfTrapAwareSoftStackLimit()), GPRInfo::regT1)
         .linkThunk(CodeLocationLabel(vm.getCTIStub(pollInPrologueGenerator).retaggedCode<NoPtrTag>()), this);
+    addLinkTask([&behindPoll, behind = label()](LinkBuffer& linkBuffer) {
+        behindPoll = linkBuffer.locationOf<JSEntryPtrTag>(behind);
+    });
 }
 #endif
 

@@ -60,7 +60,10 @@ bool JITFinalizer::finalize()
 
     CodeBlock* codeBlock = m_plan.codeBlock();
     m_jitCode->setSize(m_codeSize);
-    codeBlock->setJITCode(*m_jitCode);
+    if (threadsEnabled()) [[unlikely]]
+        m_plan.setCodeWithThreads(*m_jitCode);
+    else
+        codeBlock->setJITCode(*m_jitCode);
 
     if (Options::dumpFTLCodeSize()) [[unlikely]] {
         auto* baselineCodeBlock = codeBlock->baselineAlternative();

@@ -256,8 +256,11 @@ MacroAssemblerCodeRef<JITThunkPtrTag> pollInPrologueGenerator(VM& vm)
     jit.prepareCallOperation(vm);
     jit.callOperation<OperationPtrTag>(operationPollInPrologue);
     auto throws = jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::returnValueGPR);
+    jit.move(GPRInfo::callFrameRegister, CCallHelpers::stackPointerRegister);
+    auto keepsFrame = jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR2);
     jit.emitFunctionEpilogue();
     jit.untagReturnAddress();
+    keepsFrame.link(&jit);
     jit.farJump(GPRInfo::returnValueGPR, JSEntryPtrTag);
 
     throws.link(&jit);
