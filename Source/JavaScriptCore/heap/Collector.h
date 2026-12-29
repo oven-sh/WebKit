@@ -288,6 +288,7 @@ private:
     }
     void recallHelpersSlow() WTF_REQUIRES_LOCK(m_markingMutex);
     void endCollectionInEachHeap(GCConductor) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    bool tryReconcileCodeBlocksOfThreadsInParallel() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 
     void stopThePeriphery(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
     void resumeThePeriphery(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);

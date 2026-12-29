@@ -390,6 +390,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
   An offer of shared code is weak too: it keeps the code only while all that the code refers to lives. A thread that resumes after a collection fences its instructions, since the collector may have patched a call of its code.
 - **Optimized code ages** by the rules for one thread (`shouldJettisonDueToOldAge()`), each instance by its own counter and its own VM's heap. A carrier that has run a Thread since the last collection counts as active, even if it has not allocated.
   An instance that ages out invalidates nothing. The original stays as long as any instance does. The offers of a function age together, since a new VM gets to the FTL's through the DFG's.
+- Each VM has profiles and inline caches for all that it has run. With over 2,000 copies in all, the markers reconcile them a heap at a time, because longer pauses also make eden larger.
 - Other dead code is unlinked by its own thread. `forceCodeBlockLiveness` stays until a VM can let go of its copy, which other threads' copies do not need.
 - The exits, calls and caches of a posted `CodeBlock` stay valid until B has dealt with it.
 
