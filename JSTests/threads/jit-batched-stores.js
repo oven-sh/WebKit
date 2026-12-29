@@ -1,4 +1,5 @@
 //@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useFTLJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--thresholdForJITAfterWarmUp=20", "--thresholdForOptimizeAfterWarmUp=60", "--thresholdForOptimizeAfterLongWarmUp=60", "--thresholdForFTLOptimizeAfterWarmUp=200")
+//@ requireOptions("-e", "globalThis.hasWeakMemoryOrder=true") if $architecture != "x86_64"
 load("./resources/harness.js", "caller relative");
 
 // Object.assign() gives an object many properties at once. Who has seen a value that it has replaced does not get the old one out of optimized code.
@@ -43,7 +44,7 @@ assert(optimized > rounds / 2, `only ${optimized} of ${rounds} ran optimized cod
 
 // What it adds is there as soon as a value that it replaces afterwards.
 {
-    const read = loadString("(function (state) { const done = state.done, result = state.result; return done && result === undefined; })");
+    const read = loadString(`(function (state) { const done = ${hasWeakMemoryOrder ? "Atomics.load(state, 'done')" : "state.done"}, result = state.result; return done && result === undefined; })`);
     noInline(read);
     const shared = { state: { done: false }, isOver: 0 };
     const readers = Array.from({ length: 3 }, () => new Thread(() => {

@@ -612,6 +612,11 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
     m_parallelMarkersShouldExit = false;
 
     m_hasStartedHelpers.store(false, std::memory_order_relaxed);
+    auto expectedBytes = [&] {
+        return m_group->bytesMarkedByLastEden() + (scope == CollectionScope::Full ? m_rootHeapOfGroup->m_sizeAfterLastFullCollect : 0);
+    };
+    auto manyThreadsDoNotHelp = [&] { return m_heaps.size() >= m_helpingThreads->size() + 32; };
+    auto hasLittleToMark = [&] { return m_group->heapIsSmall() && expectedBytes() < m_helpingThreads->size() * 2 * MB; };
     if (startsHelpersLazily()) {
         if (unsigned maxHelpers = Options::numberOfGCMarkers() - 1) {
             size_t allocated = totalBytesAllocatedThisCycle();
@@ -629,18 +634,18 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
                 helpers = std::max<size_t>(7, helpers / 8);
             std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(helpers, 1, maxHelpers));
             if (m_group) {
-                size_t expectedBytes = m_group->bytesMarkedByLastEden() + (scope == CollectionScope::Full ? m_rootHeapOfGroup->m_sizeAfterLastFullCollect : 0);
-                size_t helpingThreads = m_helpingThreads->size();
                 // They have the cores of the stopped threads that do not help, and the roots of each to visit.
-                if (m_heaps.size() >= helpingThreads + 32)
+                if (manyThreadsDoNotHelp())
                     startHelpers();
-                else if (m_group->heapIsSmall() && expectedBytes < helpingThreads * 2 * MB)
+                else if (hasLittleToMark())
                     m_helpingThreads->markAlone();
-                else if ((!m_group->heapIsSmall() || expectedBytes >= MB / 2) && m_group->numberOfThreadsThatWereRunning() >= helpingThreads + 4)
+                else if ((!m_group->heapIsSmall() || expectedBytes() >= MB / 2) && m_group->numberOfThreadsThatWereRunning() >= m_helpingThreads->size() + 4)
                     startHelpers();
             }
         }
-    } else
+    } else if (m_group && threadsUseJIT() && !manyThreadsDoNotHelp() && hasLittleToMark())
+        m_helpingThreads->markAlone();
+    else
         startHelpers();
 
     m_constraintSet->didStartMarking();

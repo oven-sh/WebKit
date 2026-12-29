@@ -8,6 +8,7 @@
 
 #if ENABLE(FFI)
 
+#include "AOTImage.h"
 #include "CPU.h"
 #include "FFICallbackEntryPool.h"
 #include "FFICallbackThunk.h"
@@ -18,7 +19,6 @@
 #include <wtf/PageBlock.h>
 
 #if ENABLE(AOT)
-#include "AOTImage.h"
 #include "AOTImageLoading.h"
 #endif
 
@@ -61,11 +61,32 @@ Stubs::Stubs(InvokeStubFunction invoke, CodeOfCallbackEntries&& code)
 {
 }
 
+// Nothing remembers that there is none, since an image can be published later.
+static const AOT::Image* imageWithStubs()
+{
+#if ENABLE(AOT) && FFI_STUBS_SUPPORTED
+    if (!AOT::Image::isRegistered())
+        return nullptr;
+    const AOT::Image* image = AOT::Image::current();
+    if (!image) {
+        AOT::Image::forEachPublishedImage([&](const AOT::Image& published) {
+            image = &published;
+            return published.ffiCode().empty() ? IterationStatus::Continue : IterationStatus::Done;
+        });
+    }
+    return image && !image->ffiCode().empty() ? image : nullptr;
+#else
+    return nullptr;
+#endif
+}
+
 const Stubs* Stubs::current()
 {
     // The stubs serve the whole process. Of several images, the first that is asked and has them gives them.
     if (const Stubs* stubs = s_currentStubs.load(std::memory_order_acquire)) [[likely]]
         return stubs;
+    if (!imageWithStubs())
+        return nullptr;
     static Lock lock;
     Locker locker { lock };
     if (!s_currentStubs.load(std::memory_order_acquire))
@@ -155,18 +176,10 @@ std::optional<Stubs::BlockOfCallbackEntries> Stubs::tryMapCallbackEntries() cons
 std::unique_ptr<const Stubs> Stubs::tryCreateFromImage()
 {
 #if ENABLE(AOT) && FFI_STUBS_SUPPORTED
-    const AOT::Image* image = AOT::Image::current();
-    if (!image) {
-        AOT::Image::forEachPublishedImage([&](const AOT::Image& published) {
-            image = &published;
-            return published.ffiCode().empty() ? IterationStatus::Continue : IterationStatus::Done;
-        });
-    }
+    const AOT::Image* image = imageWithStubs();
     if (!image)
         return nullptr;
     std::span<const uint8_t> code = image->ffiCode();
-    if (code.empty())
-        return nullptr;
 
     std::span<const uint8_t> directoryBytes = image->ffiDirectory();
     RELEASE_ASSERT(directoryBytes.size() >= sizeof(StubDirectory));

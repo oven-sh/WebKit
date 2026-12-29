@@ -1,4 +1,5 @@
 //@ requireOptions("--useJSThreads=1", "--useDollarVM=1")
+//@ requireOptions("-e", "globalThis.hasWeakMemoryOrder=true") if $architecture != "x86_64"
 load("./resources/rounds.js", "caller relative");
 
 const size = 200;
@@ -53,12 +54,15 @@ for (const valueOf of [index => index, String]) {
 }
 
 // Two tests of one array can find different shapes.
-optimized("a, flags", "const first = a[0]; flags[0] = first; while (!flags[1]) { } return a[0];", func => race(1,
+optimized("a, flags", `const first = a[0]; flags[0] = first; while (!${hasWeakMemoryOrder ? "Atomics.load(flags, 1)" : "flags[1]"}) { } return a[0];`, func => race(1,
     () => ({ array: Object.assign(Array.of(1, 2), { name: 1 }), flags: new Int32Array(2) }),
     ({ array, flags }) => {
         while (!flags[0]) { }
         array[0] = "text";
-        flags[1] = 1;
+        if (hasWeakMemoryOrder)
+            Atomics.store(flags, 1, 1);
+        else
+            flags[1] = 1;
     },
     ({ array, flags }, turn) => turn || shouldBe(func(array, flags), "text")));
 

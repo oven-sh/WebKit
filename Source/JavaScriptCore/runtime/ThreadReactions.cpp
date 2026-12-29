@@ -7,6 +7,7 @@
 #include "ThreadReactions.h"
 
 #include "GlobalObjectMethodTable.h"
+#include "JITWorklist.h"
 #include "JSCInlines.h"
 #include "JSPromisePrototype.h"
 #include "JSPromiseReaction.h"
@@ -584,6 +585,13 @@ COLD void ThreadCarrierPool::reportIfIdleRootIsInDeadlock(VM& vm)
         return pool.m_wasStuckAtLastLook.store(false);
     // An idle collection could still make a FinalizationRegistry call back.
     if (!pool.m_wasStuckAtLastLook.load()) {
+#if ENABLE(JIT)
+        // Until a compilation is installed, it keeps cells alive.
+        if (mayCompileJavaScript()) {
+            JITWorklist::ensureGlobalWorklist().waitUntilAllPlansOfGroupAreReady(*vm.group(), 1_s);
+            JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
+        }
+#endif
         vm.heap.collectNow(Sync, CollectionScope::Full);
         return pool.m_wasStuckAtLastLook.store(isStuck());
     }
