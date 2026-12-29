@@ -3209,11 +3209,11 @@ static bool intrinsicSupportsCalleeFromAnyRealm(Intrinsic intrinsic)
 }
 
 // The native function is one step under the lock of its array. The node is not.
-static bool intrinsicOnElementsStaysCallWithThreads(Intrinsic intrinsic, int argumentCountIncludingThis)
+static bool intrinsicOnElementsStaysCallWithThreads(Graph& graph, Intrinsic intrinsic, int argumentCountIncludingThis)
 {
     switch (intrinsic) {
     case ArrayPushIntrinsic:
-        return argumentCountIncludingThis != 2;
+        return graph.usesThreads() && argumentCountIncludingThis != 2;
     case ArrayConcatIntrinsic:
     case ArrayJoinIntrinsic:
     case ArrayShiftIntrinsic:
@@ -3233,7 +3233,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
     UNUSED_PARAM(callOp);
     UNUSED_PARAM(specializationKind);
 
-    if (threadsEnabled() && !SharedBuiltins::mayInline(intrinsic))
+    if (threadsEnabled() && !SharedBuiltins::mayInline(m_graph, intrinsic))
         return CallOptimizationResult::DidNothing;
 
     if (!isOpcodeShape<OpCallShape>(m_currentInstruction)) {
@@ -3245,7 +3245,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
     }
 
-    if (m_graph.usesThreads() && intrinsicOnElementsStaysCallWithThreads(intrinsic, argumentCountIncludingThis)) [[unlikely]]
+    if (threadsEnabled() && intrinsicOnElementsStaysCallWithThreads(m_graph, intrinsic, argumentCountIncludingThis)) [[unlikely]]
         return CallOptimizationResult::DidNothing;
 
     // Natives from every realm share one executable, so the callee may come from a realm other than the calling code's.
@@ -6468,7 +6468,10 @@ bool ByteCodeParser::handleThreadFunction(Operand result, JSFunction* function, 
 
     Node* node = nullptr;
     if (!m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, ExoticObjectMode) && begin(arrayIteratorPrivateFuncTryAdvance, 3)) {
-        advanceSharedArrayIterator(argument(1), argument(2), argument(3));
+        if (m_graph.usesThreads())
+            advanceSharedArrayIterator(argument(1), argument(2), argument(3));
+        else
+            addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSArrayIterator::Field::Index)), argument(1), argument(3));
         node = jsConstant(jsBoolean(true));
     } else if (begin(generatorPrivateFuncClaim, 2))
         node = addToGraph(ClaimGenerator, Edge(argument(1), CellUse), Edge(argument(2)));
@@ -6517,7 +6520,7 @@ bool ByteCodeParser::handleDOMJITCall(Node* callTarget, Operand result, const DO
 template<typename ChecksFunctor>
 bool ByteCodeParser::handleIntrinsicGetter(Operand result, SpeculatedType prediction, const GetByVariant& variant, Node* thisNode, Node* unwrapped, NOESCAPE const ChecksFunctor& insertChecks)
 {
-    if (threadsEnabled() && !SharedBuiltins::mayInline(variant.intrinsic()))
+    if (threadsEnabled() && !SharedBuiltins::mayInline(m_graph, variant.intrinsic()))
         return false;
 
     if (thisNode != unwrapped)
@@ -8312,8 +8315,14 @@ void ByteCodeParser::handleGetScope(VirtualRegister destination)
 
 void ByteCodeParser::handleCheckTraps()
 {
-    if (Options::usePollingTraps() || m_graph.m_plan.isUnlinked()) {
+    if (Options::usePollingTraps() || m_graph.m_plan.isUnlinked() || m_graph.usesThreads()) {
         addToGraph(CheckTraps);
+        // The first Thread can start at a poll.
+        if (threadsEnabled() && !m_graph.usesThreads()) [[unlikely]] {
+            m_exitOK = true;
+            addToGraph(ExitOK);
+            addToGraph(InvalidationPoint, OpInfo(true));
+        }
         return;
     }
     // With signal-based traps this InvalidationPoint is also where VMTraps::tryInstallTrapBreakpoints()
@@ -8851,7 +8860,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             emitExitOK();
 
             handleCheckTraps();
-            if (inlineCallFrame() ? threadsEnabled() : m_graph.pollsInPrologue())
+            if (m_graph.usesThreads() && (inlineCallFrame() || m_graph.pollsInPrologue()))
                 m_inlineStackTop->m_redundantPoll = m_currentBlock->last();
 
             NEXT_OPCODE(op_enter);
@@ -12010,7 +12019,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
             // FIXME: Checking for a BadConstantValue causes us to always use the Generic variant if we switched from IndexedMode -> IndexedMode + OwnStructureMode even though that might be fine.
             PutByStatus putByStatus = PutByStatus::computeFor(m_inlineStackTop->m_profiledBlock, m_inlineStackTop->m_baselineMap, m_icContextStack, currentCodeOrigin());
-            if (putByStatus.isMegamorphic() || m_graph.usesThreads()) {
+            if (putByStatus.isMegamorphic() || threadsEnabled()) {
                 addVarArgChild(base);
                 addVarArgChild(propertyName);
                 addVarArgChild(value);

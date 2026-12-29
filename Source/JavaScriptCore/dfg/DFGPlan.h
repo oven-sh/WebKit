@@ -78,7 +78,7 @@ public:
     bool checkLivenessAndVisitChildren(AbstractSlotVisitor&) final;
 
 
-    // Whether other threads may use the heap while the code runs. For how a cell is laid out, ask threadsEnabled().
+    // Whether other threads may use the heap while the code runs. For how a cell is laid out, and what an operation assumes, ask threadsEnabled().
     bool usesThreads() const { return m_usesThreads; }
 
     void compileForAllVMs();
@@ -131,7 +131,7 @@ private:
     std::unique_ptr<SharedCode> m_sharedCode;
 
     bool m_willTryToTierUp { false };
-    const bool m_usesThreads { threadsEnabled() };
+    bool m_usesThreads { threadsEnabled() };
 
     const BytecodeIndex m_osrEntryBytecodeIndex;
 

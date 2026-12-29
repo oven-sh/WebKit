@@ -414,7 +414,7 @@ changes only under its lock. A compiled match that does not use the value only t
 that the word in the object is a number, so in a race it may skip a `valueOf()`. While the table has entries `awaitMustSuspend` is set, so the next job starts in C++.
 
 A store of the value that the object has does not write to it, so `replace()` scales. Any other store does, and threads that step one RegExp would pass its cache line around.
-So in a compiled program, a thread that keeps finding another's store in place of its own *stripes* the property (`StripedLastIndices`). The options of striped tables apply. With a clock that is slow, or as coarse as that of Windows, it stays contended.
+So in a compiled program, and with the DFG, a thread that keeps finding another's store in place of its own *stripes* the property (`StripedLastIndices`). The options of striped tables apply. With a clock that is slow, or as coarse as that of Windows, it stays contended.
 
 - Each VM then stores to a stripe of its own, with the monotonic clock as a stamp and a sequence lock. A thread without an entry reads all stripes and takes the newest, so it still sees the last store, on x86 even one
   that only a plain flag has told it of. The word in the object is one more stripe, for values that are not numbers and for VMs that have none.

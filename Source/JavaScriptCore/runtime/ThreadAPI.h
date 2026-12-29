@@ -11,6 +11,7 @@
 
 namespace JSC {
 
+class ArgList;
 class CallFrame;
 class ErrorSettings;
 class Exception;

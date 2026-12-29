@@ -1038,7 +1038,7 @@ private:
 
             auto foldToConstant = [&] {
                 // RecordRegExpCachedResult writes to the realm.
-                if (m_graph.usesThreads())
+                if (threadsEnabled())
                     return false;
 
                 Node* stringNode = nullptr;
@@ -1366,7 +1366,7 @@ private:
         case StringReplaceAll:
         case StringReplaceRegExp: {
             // No match is folded with threads.
-            if (m_graph.usesThreads())
+            if (threadsEnabled())
                 break;
 
             Node* stringNode = m_node->child1().node();
@@ -1766,7 +1766,7 @@ private:
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
             if ((baseEdge.useKind() == ObjectUse || (m_node->op() == GetByValMegamorphic && baseEdge.useKind() == CellUse)) && m_node->arrayMode().type() == Array::Generic) {
-                if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
+                if (keyEdge->op() == MakeRope && !threadsEnabled()) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
                 }
@@ -1783,7 +1783,7 @@ private:
             switch (m_node->arrayMode().modeForPut().type()) {
             case Array::Generic: {
                 if (baseEdge.useKind() == CellUse || baseEdge.useKind() == KnownCellUse) {
-                    if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
+                    if (keyEdge->op() == MakeRope && !threadsEnabled()) {
                         keyEdge->setOp(MakeAtomString);
                         m_changed = true;
                     }
@@ -1864,7 +1864,7 @@ private:
             Edge& baseEdge = m_graph.child(m_node, 0);
             Edge& keyEdge = m_graph.child(m_node, 1);
             if (baseEdge.useKind() == CellUse) {
-                if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
+                if (keyEdge->op() == MakeRope && !threadsEnabled()) {
                     keyEdge->setOp(MakeAtomString);
                     m_changed = true;
                 }
@@ -1874,7 +1874,7 @@ private:
 
         case HasOwnProperty: {
             Edge& keyEdge = m_graph.child(m_node, 1);
-            if (keyEdge->op() == MakeRope && !m_graph.usesThreads()) {
+            if (keyEdge->op() == MakeRope && !threadsEnabled()) {
                 keyEdge->setOp(MakeAtomString);
                 m_changed = true;
             }
