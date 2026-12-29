@@ -209,8 +209,9 @@ A kept value is only wrong if the thread has seen something newer by another way
 Every heap is shared unless `isShared()` lists it. That goes for each node that touches one, or a structure, by `clobberize()`. In B3 each of those loads and stores has a fence that needs no instruction (`MemoryValue::fenceOfCompiler()`), so no phase drops, moves or repeats it.
 So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsKeepProgramOrder` a load would only count as a store to its own heap.
 
-- **A bytecode that rests on a watchpoint has an invalidation point** behind its loads and in front of its first effect, unless there has been no shared access since the last one. `DesiredWatchpoints::addLazily()` notes the bytecode, and the last phase
-  inserts the point. It trusts no `exitOK` behind an effect, and the compilation fails if there is none in front. If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
+- **A bytecode that rests on a watchpoint has an invalidation point** at its start and behind each of its tests. No phase works out where an exit is legal: the parser leaves a place at the start of each bytecode and checkpoint (`NodeIsPlaceOfPoint`),
+  and a test exits itself. `DesiredWatchpoints::addLazily()` notes the bytecode. The last phase leaves out a point with no shared access in front of it, or with no effect before the next.
+  If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
 - There are four exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor), `keepProofsOfElementsWithThreads`,
   `keepBoundsWithThreads` (an element can be read behind a shorter length) and `compareReloadsWithThreads`.
 
@@ -222,7 +223,7 @@ So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsK
 
 - Each is answered by an access to that heap of that object, in its own bytecode or as the last shared access. For a constant object an invalidation point will do, but not in place of a test.
 - The last shared access in front of a `GetByOffset` or `PutByOffset` is a test of its object, and in front of an element it is the load of the length. A butterfly has been loaded or compared since.
-- A bytecode that rests on a watchpoint has a point with no shared access between that and its first effect.
+- A bytecode that rests on a watchpoint has a point with no shared access between that and its first effect, other than its own plain loads.
 - No exit that only threads have (`NodeIsExitOfThreads`) is behind an effect of the bytecode that it exits to. `--takeEveryNthExitOfThreads=n` takes those exits, so any test covers them without a race.
 
 It takes `clobberize()` and the inside of a node on trust, tells no two indices apart, and takes any allocation for unescaped. Of the parser's folds it knows only those that were noted, and a few by their shape.
@@ -474,6 +475,8 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
 - **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless a sticky `test()` goes on in it, and no match is folded.
+  That exception keeps lexers fast, and is a limit: in the FTL, while a `/y` `test()` runs from a `lastIndex` above 0, its thread is a straggler ("Stopping threads" in `Threads.md`).
+  So nothing is collected until it ends, and threads that allocate are slowed down while the heap grows. In every tier the same holds after 32 searches in one 16 KB region of a subject.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
   One that threads keep overwriting is striped as in a compiled program, and operations store to it.
@@ -485,7 +488,6 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is changed in a [write](#writes), by a compare-and-swap.
   It is read with no lock, behind a fence that keeps the test of the structure from passing earlier stores. A slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`. A change under the lock ends with a fence.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
-- **A restricted object gets its first new prototype with the other threads stopped.** So every tier can test for the restriction and then load the prototype, as `getPrototypeOf()` and `instanceof` do.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
 - **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.

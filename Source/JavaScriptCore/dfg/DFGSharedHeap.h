@@ -10,6 +10,7 @@
 #include "DFGAbstractHeap.h"
 #include "DFGEdge.h"
 #include "DFGNodeFlags.h"
+#include "Opcode.h"
 #include "Options.h"
 #include "PropertyOffset.h"
 #include <wtf/HashMap.h>
@@ -18,14 +19,12 @@
 
 namespace JSC {
 
-class CodeOrigin;
 class MacroAssembler;
 class PutByVariant;
 class Structure;
 
 namespace DFG {
 
-class BasicBlock;
 class Graph;
 class InPlaceAbstractState;
 class InsertionSet;
@@ -55,8 +54,8 @@ struct State {
 void forgetStructureIfReadAgain(Graph&, Node*, Edge, AbstractValue&);
 void forgetValueIfLoaded(Graph&, Node*, AbstractValue&);
 bool tryFoldLoad(Graph&, InPlaceAbstractState&, InsertionSet&, unsigned index, Node*);
-// For an OriginScope. It leaves a place for the invalidation point, whatever becomes of the node.
-CodeOrigin markFold(InsertionSet&, BasicBlock*, unsigned index);
+// False for a few common bytecodes that fold nothing.
+bool hasPlaceOfPoint(OpcodeID);
 
 // Whoever lets a proof stand for a node's look at an operand's header puts a RetestStructure in its place.
 bool needsRetest(Graph&, Node*, Edge);
