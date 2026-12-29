@@ -753,6 +753,7 @@ static inline int32_t waitImpl(VM& vm, ValueType* pointer, ValueType expectedVal
         timeout = Seconds::fromNanoseconds(timeoutInNanoseconds);
     mayStopForCollection(vm);
     auto result = WaiterListManager::singleton().waitSync(vm, pointer, expectedValue, timeout);
+    vm.didSynchronizeWithOtherThreads();
     switch (result) {
     case WaiterListManager::WaitSyncResult::OK:
     case WaiterListManager::WaitSyncResult::NotEqual:
@@ -832,7 +833,9 @@ inline int32_t memoryAtomicNotify(JSWebAssemblyInstance* instance, uint64_t base
     if (countValue >= 0)
         count = static_cast<unsigned>(countValue);
 
-    return static_cast<int32_t>(WaiterListManager::singleton().notifyWaiter(pointer, count));
+    unsigned numberOfWoken = WaiterListManager::singleton().notifyWaiter(pointer, count);
+    instance->vm().didSynchronizeWithOtherThreads();
+    return static_cast<int32_t>(numberOfWoken);
 }
 
 inline void* throwWasmToJSException(CallFrame* callFrame, Wasm::ExceptionType type, JSWebAssemblyInstance* instance)
