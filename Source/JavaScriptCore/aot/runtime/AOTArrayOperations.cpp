@@ -125,8 +125,6 @@ static ALWAYS_INLINE bool tryFillEmptyTarget(VM& vm, JSArray* target, unsigned l
         Structure* oldStructure = oldStructureID.decode();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = hasContiguous(targetType) ? oldStructure : Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred);
-        if (newStructure != oldStructure)
-            target->willTransition(vm, newStructure);
         DeferGC deferGC(vm);
         if (void* storage = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)), nullptr, AllocationFailureMode::ReturnNull)) {
             Butterfly* butterfly = Butterfly::fromBase(storage, 0, 0);
@@ -137,6 +135,7 @@ static ALWAYS_INLINE bool tryFillEmptyTarget(VM& vm, JSArray* target, unsigned l
             if (newStructure == oldStructure)
                 target->setButterfly(vm, butterfly);
             else {
+                target->willTransition(vm, newStructure);
                 target->nukeStructureAndSetButterfly(vm, oldStructureID, butterfly);
                 target->setStructure(vm, newStructure);
             }

@@ -1047,7 +1047,7 @@ Structure* Structure::removePropertyTransitionFromExistingStructure(Structure* s
 Structure* Structure::removePropertyTransitionFromExistingStructureConcurrently(Structure* structure, PropertyName propertyName, PropertyOffset& offset)
 {
     ConcurrentJSLocker locker(structure->m_lock);
-    return removePropertyTransitionFromExistingStructureImpl(structure, propertyName, offset);
+    return structure->haveTransitionWatchpointsFired() ? removePropertyTransitionFromExistingStructureImpl(structure, propertyName, offset) : nullptr;
 }
 
 Structure* Structure::removeNewPropertyTransition(VM& vm, Structure* structure, PropertyName propertyName, PropertyOffset& offset, DeferredStructureTransitionWatchpointFire* deferred)
@@ -1188,7 +1188,7 @@ Structure* Structure::attributeChangeTransitionToExistingStructure(Structure* st
 Structure* Structure::attributeChangeTransitionToExistingStructureConcurrently(Structure* structure, PropertyName propertyName, unsigned attributes, PropertyOffset& offset)
 {
     ConcurrentJSLocker locker(structure->m_lock);
-    return attributeChangeTransitionToExistingStructureImpl(structure, propertyName, attributes, offset);
+    return structure->haveTransitionWatchpointsFired() ? attributeChangeTransitionToExistingStructureImpl(structure, propertyName, attributes, offset) : nullptr;
 }
 
 Structure* Structure::attributeChangeTransition(VM& vm, Structure* structure, PropertyName propertyName, unsigned attributes, DeferredStructureTransitionWatchpointFire* deferred)
@@ -2751,7 +2751,7 @@ Structure* Structure::setBrandTransitionFromExistingStructureImpl(Structure* str
 Structure* Structure::setBrandTransitionFromExistingStructureConcurrently(Structure* structure, UniquedStringImpl* brandID)
 {
     ConcurrentJSLocker locker(threadsEnabled() ? nullptr : &structure->m_lock);
-    return setBrandTransitionFromExistingStructureImpl(structure, brandID);
+    return structure->haveTransitionWatchpointsFired() ? setBrandTransitionFromExistingStructureImpl(structure, brandID) : nullptr;
 }
 
 Structure* Structure::setBrandTransition(VM& vm, Structure* structure, Symbol* brand, DeferredStructureTransitionWatchpointFire* deferred)

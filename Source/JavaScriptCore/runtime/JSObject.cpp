@@ -4400,9 +4400,9 @@ bool JSObject::tryConvertArrayStorageToContiguous(VM& vm)
 
     DeferredStructureTransitionWatchpointFire deferred(vm, structure);
     Structure* newStructure = Structure::nonPropertyTransition(vm, structure, TransitionKind::AllocateContiguous, &deferred);
-    willTransition(vm, newStructure);
     if (vm.heap.objectSpace().isMarking())
         return false;
+    willTransition(vm, newStructure);
     {
         Locker locker { cellLock() };
         willMoveElements();

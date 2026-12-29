@@ -791,7 +791,7 @@ static LeafAnswer putToFinalObject(Instance* instance, JSObject* object, Uniqued
     if (structure->mayBePrototype() || structure->mayHaveImmutableProperties() || !object->canPerformFastPutInlineExcludingProto())
         return LeafAnswer::TakeSlowPath;
     PutPropertySlot slot(object, true);
-    if (Structure* next = structure->trySingleTransition(); next && next->transitionPropertyName() == uid && next->transitionKind() == TransitionKind::PropertyAddition && !next->transitionPropertyAttributes() && next->outOfLineCapacity() == structure->outOfLineCapacity()) {
+    if (Structure* next = structure->trySingleTransition(); next && next->transitionPropertyName() == uid && next->transitionKind() == TransitionKind::PropertyAddition && !next->transitionPropertyAttributes() && next->outOfLineCapacity() == structure->outOfLineCapacity() && structure->haveTransitionWatchpointsFired()) {
         object->putDirectOffset(vm, next->transitionOffset(), value);
         object->setStructure(vm, next);
         slot.setNewProperty(object, next->transitionOffset());

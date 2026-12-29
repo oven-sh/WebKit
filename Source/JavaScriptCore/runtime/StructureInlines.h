@@ -597,6 +597,8 @@ ALWAYS_INLINE Structure* Structure::addPropertyTransitionToExistingStructureConc
 {
     ConcurrentJSLocker locker(structure->m_lock);
     Structure* result = addPropertyTransitionToExistingStructureImpl(structure, uid, attributes, offset);
+    if (!structure->haveTransitionWatchpointsFired()) [[unlikely]]
+        return nullptr;
     if (result && structure->vm().mayHaveUncacheableTransitions() && !(result->previousID() == structure && result->hasSameCellFlagsAs(*structure)))
         return nullptr;
     return result;

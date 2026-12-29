@@ -911,6 +911,8 @@ public:
         if (threadsEnabled() && m_transitionWatchpointSet.state() != IsInvalidated) [[unlikely]]
             fireTransitionWatchpoints(vm());
     }
+    // Whoever finds a transition without calling that must not apply it before this is true.
+    ALWAYS_INLINE bool haveTransitionWatchpointsFired() const { return !threadsEnabled() || m_transitionWatchpointSet.state() == IsInvalidated; }
     // The structure that an adaptive watchpoint goes by: while those of a structure fire, the one that the object is about to get.
     static Structure* ofObjectInTransition(JSObject*);
 
