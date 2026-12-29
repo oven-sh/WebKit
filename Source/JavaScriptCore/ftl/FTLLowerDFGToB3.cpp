@@ -4230,7 +4230,7 @@ private:
         if (m_node->child1()->hasConstant())
             exitKind = BadConstantCache;
         else
-            exitKind = BadCache;
+            exitKind = m_node->flags() & NodeIsExitOfThreads ? UnstableStructure : BadCache;
 
         switch (m_node->child1().useKind()) {
         case CellUse:
@@ -13661,7 +13661,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(exit, continuation);
         if (!structuresChecked)
-            speculate(BadCache, noValue(), nullptr, m_out.booleanTrue);
+            speculate(data.exitKind, noValue(), nullptr, m_out.booleanTrue);
         m_out.unreachable();
 
         m_out.appendTo(continuation, lastNext);
@@ -13775,7 +13775,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(exit, continuation);
         if (!structuresChecked)
-            speculate(BadCache, noValue(), nullptr, m_out.booleanTrue);
+            speculate(data.exitKind, noValue(), nullptr, m_out.booleanTrue);
         m_out.unreachable();
 
         m_out.appendTo(continuation, lastNext);

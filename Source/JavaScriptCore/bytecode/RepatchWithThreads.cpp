@@ -376,9 +376,9 @@ void AccessWithThreads::addEntry(bool isStore, Structure* base, Links prototypes
     entry.structureID = base->id();
     entry.encodedOffset = isValidOffset(offset) ? indexRelativeToBase(offset) : 0;
     auto& cache = MegamorphicCacheWithThreads::of(m_vm);
-    bool hadRoom = cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(base, prototypes).span());
+    cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(base, prototypes).span());
     // This pays for two attempts. A key that is no atom may never come again, and the entry of a poly proto object is added for each of its prototypes.
-    if (hadRoom && !m_keyOfOtherWidth && !leadsOn)
+    if (!m_keyOfOtherWidth && !leadsOn)
         m_cache.repatchCount -= std::min<uint8_t>(m_cache.repatchCount, 2);
 }
 
