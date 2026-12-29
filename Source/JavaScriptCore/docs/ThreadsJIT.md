@@ -208,6 +208,7 @@ So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsK
   and a test exits itself. A store has one in its write. A few common bytecodes have no place (`hasPlaceOfPoint()`), and a fold in one of them fails the compilation.
   `DesiredWatchpoints::addLazily()` notes the bytecode. The last phase leaves out a point with no shared access in front of it, or with no effect before the next.
   If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late for a point, so it is told that the watchpoint has fired unless the bytecode has one.
+- In the FTL a load of a cell that would have been merged is made again and compared with the older value (`CheckReload`). So what depends only on that value is merged. Typed arrays, and doubles in a loop with a function of `Math`, are hoisted in that way too.
 - There are two exceptions, which are off and only for testing: `keepProofsOfOwnReadsWithThreads` (a deleted property can be read behind a store to its successor) and `keepProofsOfElementsWithThreads`.
 
 `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
@@ -255,8 +256,8 @@ a loop whose only shared access is one load sees a write as late as a [burst](Th
 The estimates below were too low. They had overwrites in the cell as plain stores, loads out of order, and the ordinary inline caches and runtime. As built, with flags at the invalidation points and before B3 had its fences,
 one Thread took 1.82 times the ordinary JIT's time on 19 programs of JetStream 2. Leaving out one cost after another gave 1.70 (a `nop` for each flag), 1.65 (plain stores), 1.35 (no order), 1.26 (no writes) and 1.19 (no polls or points).
 
-The last column is the worst whole program. A single loop can lose far more, because whatever depends on a field stays in it: `out[i] = i * Math.cos(o.angle)` takes about 20 times as long,
-and `o.a[i] += o.b[i] * 2` on `Float64Array`s about 6 times. Reading the field into a variable in front of the loop avoids that.
+The last column is the worst of those programs. A numeric loop can lose far more, because each field and element on the way to a value is loaded for each use: `o.a[i] += o.b[i] * 2` on `Float64Array`s takes about 4 times as long,
+and the decompositions of ml-matrix, whose `get()` is `this.data[i][j]`, about 7 times. Reading the arrays into variables in front of the loop avoids most of that.
 
 The ordinary FTL was made to pay each cost, on Linux x86-64. The times are after warming up. The first two columns are good to about 2%, and the mean of 18 programs of JetStream 2 to 1%.
 
@@ -366,7 +367,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
   It drops the cases of changed prototypes when it adds one.
 - A case also has the usual `ObjectPropertyConditionSet`. That is for the `*Status` classes, and nothing has watched it.
 - `MegamorphicCacheWithThreads` has the structures of the prototypes in its entries, in place of an epoch. There is no `MegamorphicCache`, so a megamorphic site tells the DFG that it takes the slow path, and gets a cache there too. `instanceof` needs neither.
-  A megamorphic `GetById` looks at the table in line, and its cache fills it.
+  A megamorphic `GetById` looks at the table through one thunk, and its cache fills it. In the FTL so does each other one that stays generic and has called no getter.
   A site becomes megamorphic whatever its other cases are. What no entry can stand for gets a case behind the megamorphic handler.
   A key never takes an atom of the other width for its own, so it makes its site megamorphic, and has entries under its own characters.
 
@@ -524,7 +525,6 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 Known bugs, to be fixed before step 5. In each, optimized code sees a part of what should be one step:
 
 - When `splice()` shrinks the storage of an array with a hole while `Array.prototype` has an element, it can see a moved element and then the old length.
-- When `unshift()` or `splice()` adds several values to an array that ends in a hole while a prototype has an element, it can see a length in between.
 
 ## Testing
 
