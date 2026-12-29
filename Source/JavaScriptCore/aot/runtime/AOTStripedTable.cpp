@@ -455,6 +455,14 @@ static ALWAYS_INLINE auto withStringKey(StripedTable& table, JSString* key, Stri
     });
 }
 
+template<typename Functor>
+static ALWAYS_INLINE auto withOtherKey(JSValue key, const Functor& functor)
+{
+    return functor(StripedTable::Key::ofStored(key, false), [key](JSValue stored) {
+        return stored == key || (key.isHeapBigInt() && stored && stored.isHeapBigInt() && JSBigInt::equals(key.asHeapBigInt(), stored.asHeapBigInt()));
+    });
+}
+
 // Calls the functor with the key and a test of stored keys, if that cannot throw. Otherwise gives no answer.
 template<typename Result, typename Functor>
 static ALWAYS_INLINE Result withSimpleKey(StripedTable& table, JSValue key, const Functor& functor)
@@ -478,12 +486,8 @@ template<typename Result, typename Functor>
 static ALWAYS_INLINE Result withAnyKey(JSGlobalObject* globalObject, StripedTable& table, JSValue key, const Functor& functor)
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-    if (!key.isString()) {
-        key = normalizeMapKey(key);
-        RELEASE_AND_RETURN(scope, functor(StripedTable::Key::ofStored(key, false), [key](JSValue stored) {
-            return stored == key || (key.isHeapBigInt() && stored && stored.isHeapBigInt() && JSBigInt::equals(key.asHeapBigInt(), stored.asHeapBigInt()));
-        }));
-    }
+    if (!key.isString())
+        RELEASE_AND_RETURN(scope, withOtherKey(normalizeMapKey(key), functor));
     auto view = asString(key)->view(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
     RELEASE_AND_RETURN(scope, withStringKey(table, asString(key), view, functor));
@@ -609,8 +613,9 @@ ALWAYS_INLINE std::optional<bool> StripedTable::remove(const Key& key, const Mat
 class StripedTable::Reserve {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Reserve);
 public:
-    Reserve(VM& vm, bool hasValues)
+    Reserve(VM& vm, bool hasValues, bool isCompact)
         : m_valueWidth(hasValues ? Width::Wide : Width::None)
+        , m_isCompact(isCompact)
         , m_memory(vm.heap)
     {
     }
@@ -627,7 +632,7 @@ public:
         if (slots <= m_capacity.load())
             return true;
         const uint64_t capacity = std::max<uint64_t>(roundUpToMultipleOf<2>(slots + slots / 2), smallest);
-        if (m_isUsed || capacity > CompactTable::maxCapacity || !m_memory.tryGrow(vm.heap, sizeFor(capacity)))
+        if (m_isUsed || capacity > (m_isCompact ? CompactTable::maxCapacity : mostOrdinaryEntries) || !m_memory.tryGrow(vm.heap, sizeFor(capacity)))
             return false;
         m_capacity.store(capacity);
         return true;
@@ -636,12 +641,7 @@ public:
     // With wide columns, and too large to need an allocator or a sweep. Only its header is initialized.
     CompactTable* createTable(VM& vm, uint32_t count)
     {
-        {
-            Locker locker { m_lock };
-            m_isUsed = true;
-        }
-        RELEASE_ASSERT(count <= m_capacity.load());
-        const uint32_t capacity = std::clamp<uint32_t>(roundUpToMultipleOf<2>(count + count / 8), smallest, m_capacity.load());
+        const uint32_t capacity = takeCapacityFor(count);
         auto* table = new (NotNull, m_memory.allocate([&] { return allocateCell<CompactTable>(vm, sizeFor(capacity)); })) CompactTable(vm, CompactTable::structureOf(vm));
         table->m_capacity = capacity;
         table->m_indexBits = CompactTable::markedIndexBits(CompactTable::indexBitsFor(capacity));
@@ -651,15 +651,43 @@ public:
         return table;
     }
 
+    // It has its counts, and is otherwise empty.
+    JSCellButterfly& createOrdinaryStorage(VM& vm, uint32_t count)
+    {
+        const uint32_t buckets = bucketsFor(takeCapacityFor(count));
+        auto& storage = *static_cast<JSCellButterfly*>(m_memory.allocate([&] { return JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, lengthFor(buckets)); }));
+        Ordinary::set(storage, Ordinary::aliveEntryCountIndex(), count);
+        Ordinary::set(storage, Ordinary::deletedEntryCountIndex(), 0u);
+        Ordinary::set(storage, Ordinary::capacityIndex(), buckets);
+        return storage;
+    }
+
 private:
     using Width = CompactTable::Width;
     static constexpr uint32_t smallest = MarkedBlock::blockSize / 2 / sizeof(EncodedJSValue);
     static_assert(smallest * sizeof(EncodedJSValue) > MarkedSpace::largeCutoff);
-    size_t sizeFor(uint32_t capacity) const { return CompactTable::allocationSize(capacity, Width::Wide, m_valueWidth); }
+    static constexpr uint32_t mostOrdinaryEntries = Ordinary::dataCapacity(IndexingHeader::maximumLength / 4);
+
+    uint32_t takeCapacityFor(uint32_t count)
+    {
+        Locker locker { m_lock };
+        m_isUsed = true;
+        RELEASE_ASSERT(count <= m_capacity.load());
+        return std::clamp<uint32_t>(roundUpToMultipleOf<2>(count + count / 8), smallest, m_capacity.load());
+    }
+
+    static uint32_t bucketsFor(uint32_t capacity)
+    {
+        const uint32_t buckets = std::bit_ceil(capacity);
+        return Ordinary::dataCapacity(buckets) < capacity ? 2 * buckets : buckets;
+    }
+    uint32_t lengthFor(uint32_t buckets) const { return m_valueWidth == Width::None ? JSSet::Helper::tableSize(buckets) : JSMap::Helper::tableSize(buckets); }
+    size_t sizeFor(uint32_t capacity) const { return m_isCompact ? CompactTable::allocationSize(capacity, Width::Wide, m_valueWidth) : JSCellButterfly::allocationSize(lengthFor(bucketsFor(capacity))).value(); }
 
     std::atomic<uint32_t> m_numberOfSegments { 0 };
     std::atomic<uint32_t> m_capacity { 0 };
     const Width m_valueWidth;
+    const bool m_isCompact;
     Lock m_lock;
     bool m_isUsed { false };
     LargeCellReserve m_memory;
@@ -751,8 +779,8 @@ bool StripedTable::tryGrowDirectory(VM& vm)
         return false;
     {
         Locker locker { m_base->cellLock() };
-        if (m_base->status() == CompactTable::Status::Striped)
-            m_base->placeOfStripes().store(larger);
+        if (!isSettled())
+            (compactBase() ? compactBase()->placeOfStripes() : placeInOrdinaryBase(m_base)).store(larger);
     }
     vm.writeBarrier(m_base);
     return true;
@@ -761,25 +789,42 @@ bool StripedTable::tryGrowDirectory(VM& vm)
 bool StripedTable::tryStripe(VM& vm, JSCell* owner)
 {
     CellLocker locker { owner };
-    if (!static_cast<JSOrderedHashTable<MapTraits>*>(owner)->hasCompactStorage())
+    auto* collection = static_cast<JSOrderedHashTable<MapTraits>*>(owner);
+    if (!collection->storage())
         return false;
-    CompactTable* base = CompactTable::tableOf(asObject(owner));
-    if (base->isInImage())
+    CompactTable* compact = collection->hasCompactStorage() ? CompactTable::tableOf(collection) : nullptr;
+    // Code from before the first Thread takes a table's storage to be live.
+    if (compact ? compact->isInImage() : vm.hasCompiledCode() || vm.group()->noThreadsWatchpointIsValid())
         return false;
 
+    JSCellButterfly* ordinary = compact ? nullptr : &collection->storageRef();
+    const bool hasValues = owner->type() == JSMapType;
+    const uint32_t size = compact ? compact->size() : Ordinary::aliveEntryCount(*ordinary);
+    const uint32_t used = compact ? compact->used() : Ordinary::usedCapacity(*ordinary);
+    const JSValue* entries = compact ? nullptr : Ordinary::slot(*ordinary, Ordinary::dataTableStartIndex(Ordinary::capacity(*ordinary)));
+    const size_t entrySize = hasValues ? MapTraits::EntrySize : SetTraits::EntrySize;
+    auto keyAt = [&](uint32_t entry) {
+        if (compact)
+            return compact->uncheckedKeyAt(entry);
+        return Ordinary::isDeleted(vm, entries[entry * entrySize]) ? JSValue() : entries[entry * entrySize];
+    };
+    auto valueAt = [&](uint32_t entry) {
+        return compact ? compact->valueAt(entry) : entries[entry * entrySize + 1];
+    };
+
     auto structureFor = [&](const ClassInfo* info) { return Structure::create(vm, nullptr, jsNull(), TypeInfo(CellType, StructureFlags), info); };
-    const unsigned bits = std::bit_width(std::max(base->size() / (Segment::capacity * 7 / 8), StripedTableInternal::numberOfParts - 1));
+    const unsigned bits = std::bit_width(std::max(size / (Segment::capacity * 7 / 8), StripedTableInternal::numberOfParts - 1));
     Structure* structureOfSegments = structureFor(Segment::info());
     bool hasTexts = false;
-    for (uint32_t entry = base->used(), seen = 0; entry-- && seen < 8;) {
-        JSValue key = base->uncheckedKeyAt(entry);
+    for (uint32_t entry = used, seen = 0; entry-- && seen < 8;) {
+        JSValue key = keyAt(entry);
         hasTexts |= key && key.isString();
         seen += !!key;
     }
-    StripedTable* table = tryCreate(vm, structureFor(info()), owner, base->size(), bits, hasTexts);
+    StripedTable* table = tryCreate(vm, structureFor(info()), owner, size, bits, hasTexts);
     if (!table)
         return false;
-    auto reserve = makeUnique<Reserve>(vm, base->hasValues());
+    auto reserve = makeUnique<Reserve>(vm, hasValues, !!compact);
     if (!reserve->tryAddSegments(vm, 1u << bits))
         return false;
     table->m_reserve = reserve.get();
@@ -796,17 +841,17 @@ bool StripedTable::tryStripe(VM& vm, JSCell* owner)
 
     // No collection begins under the lock, so the marker finds these cells only when they are complete.
     table->m_isGrowing.store(true);
-    for (uint32_t entry = 0, stamp = 0; entry < base->used(); ++entry) {
-        if (JSValue later = entry + 8 < base->used() ? base->uncheckedKeyAt(entry + 8) : JSValue())
+    for (uint32_t entry = 0, stamp = 0; entry < used; ++entry) {
+        if (JSValue later = entry + 8 < used ? keyAt(entry + 8) : JSValue())
             StripedTableInternal::prefetchForWriting(&table->directory()[Key::ofStored(later, hasTexts).position >> table->m_shift].load()->body());
-        JSValue stored = base->uncheckedKeyAt(entry);
+        JSValue stored = keyAt(entry);
         if (!stored)
             continue;
         Key key = Key::ofStored(stored, hasTexts);
         for (;;) {
             Place place = table->find(key, [](JSValue) { return false; });
             if (uint64_t free = place.segment->body().freeSlots()) {
-                place.segment->body().fill(place.segment->body().slotFor(key.tag, free), key.tag, JSValue::encode(stored), key.text, JSValue::encode(base->hasValues() ? base->valueAt(entry) : jsUndefined()), stamp++);
+                place.segment->body().fill(place.segment->body().slotFor(key.tag, free), key.tag, JSValue::encode(stored), key.text, JSValue::encode(hasValues ? valueAt(entry) : jsUndefined()), stamp++);
                 break;
             }
             const uint32_t range = place.segment->body().lastPosition.load() - place.segment->body().firstPosition;
@@ -816,8 +861,27 @@ bool StripedTable::tryStripe(VM& vm, JSCell* owner)
     }
     table->m_isGrowing.store(false);
     vm.heap.addFinalizer(table, [reserve = WTF::move(reserve)](JSCell*) { });
-    base->becomeStriped(vm, asObject(owner), table);
-    return of(owner);
+    if (compact) {
+        compact->becomeStriped(vm, collection, table);
+        return of(owner);
+    }
+
+    // It passes for an obsolete storage. It has room to list every entry as deleted, and for a reader that takes the first of them for the capacity.
+    JSCellButterfly* base = Ordinary::tryCreate(vm, Ordinary::hashTableStartIndex() + size + 2);
+    if (!base)
+        return false;
+    Ordinary::set(*base, Ordinary::capacityIndex(), 0u);
+    Ordinary::setNextTable(vm, *base, base);
+    placeInOrdinaryBase(base).store(table);
+    table->m_base = base;
+    for (uint32_t entry = 0, index = Ordinary::deletedEntriesStartIndex(); entry < used; ++entry) {
+        if (!keyAt(entry))
+            Ordinary::set(*ordinary, index++, entry);
+    }
+    Ordinary::setNextTable(vm, *ordinary, base);
+    WTF::storeStoreFence();
+    collection->m_storage.set(vm, owner, base);
+    return true;
 }
 
 NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner, unsigned writes, bool isHeld)
@@ -911,21 +975,21 @@ public:
     void run(VM& vm)
     {
         retireAndCount();
+        if (!m_stripes.compactBase())
+            return makeOrdinaryStorage(vm);
         m_table = m_stripes.m_reserve->createTable(vm, m_count);
         m_index = m_table->at<uint8_t>(CompactTable::offsetOfIndex());
         m_keys = m_table->at<EncodedJSValue>(m_table->offsetOfKeys());
         m_values = m_table->hasValues() ? m_keys + m_table->m_capacity : nullptr;
         {
             HugePagesScope hugePages({ m_index, m_table->at<uint8_t>(sizeOfTable()) });
-            if (!trySortByBins())
-                sortWithoutMemory();
-            noteStamp(StripedTableInternal::firstNewStamp);
+            sort();
             fillIndex();
         }
         narrowColumns(vm);
         m_table->m_used = m_table->m_alive = m_count;
         vm.writeBarrier(m_table);
-        m_stripes.m_base->replaceStripes(vm, asObject(m_stripes.m_owner), m_table, m_numberDeleted);
+        m_stripes.compactBase()->replaceStripes(vm, asObject(m_stripes.m_owner), m_table, m_numberDeleted);
     }
 
 private:
@@ -1038,8 +1102,12 @@ private:
     void noteStamp(uint64_t stamp)
     {
         for (; m_nextOfBase <= stamp && m_nextOfBase < m_stripes.m_usedOfBase; ++m_nextOfBase) {
-            if (m_nextOfBase != stamp)
-                m_stripes.m_base->entriesDeletedFromStripes()[m_numberDeleted++] = m_nextOfBase;
+            if (m_nextOfBase == stamp)
+                continue;
+            if (CompactTable* base = m_stripes.compactBase())
+                base->entriesDeletedFromStripes()[m_numberDeleted++] = m_nextOfBase;
+            else
+                Ordinary::set(Ordinary::ordinary(*m_stripes.m_base), Ordinary::deletedEntriesStartIndex() + m_numberDeleted++, m_nextOfBase);
         }
     }
 
@@ -1177,6 +1245,59 @@ private:
         }
     }
 
+    NEVER_INLINE void sort()
+    {
+        if (!trySortByBins())
+            sortWithoutMemory();
+        noteStamp(StripedTableInternal::firstNewStamp);
+    }
+
+    // The two columns are sorted where the entries will be. The values wait in the buckets while the entries are spread out.
+    void makeOrdinaryStorage(VM& vm)
+    {
+        auto* owner = static_cast<JSOrderedHashTable<MapTraits>*>(m_stripes.m_owner);
+        JSCellButterfly& storage = m_stripes.m_reserve->createOrdinaryStorage(vm, m_count);
+        const uint32_t capacity = Ordinary::capacity(storage);
+        auto* buckets = std::bit_cast<EncodedJSValue*>(Ordinary::slot(storage, Ordinary::hashTableStartIndex()));
+        m_index = std::bit_cast<uint8_t*>(buckets);
+        m_keys = buckets + capacity;
+        m_values = owner->type() == JSMapType ? m_keys + m_count : nullptr;
+        sort();
+
+        const uint32_t entrySize = m_values ? MapTraits::EntrySize : SetTraits::EntrySize;
+        if (m_values)
+            std::copy_n(m_values, m_count, buckets);
+        for (uint32_t entry = m_count; entry--;) {
+            m_keys[entry * entrySize] = m_keys[entry];
+            m_keys[entry * entrySize + 1] = std::exchange(buckets[entry], 0);
+        }
+
+        constexpr uint32_t entriesInTask = 256;
+        inParallel((m_count + entriesInTask - 1) / entriesInTask, [&](unsigned task) {
+            const uint32_t begin = task * entriesInTask * entrySize;
+            const uint32_t end = std::min(m_count, (task + 1) * entriesInTask) * entrySize;
+            auto linkAt = [&](uint32_t index) -> EncodedJSValue& { return m_keys[index + entrySize - 1]; };
+            for (uint32_t index = begin; index < end; index += entrySize) {
+                // jsMapHash(), without a VM.
+                const JSValue key = JSValue::decode(m_keys[index]);
+                const uint32_t hash = key.isString() ? asString(key)->tryGetValueImpl()->hash() : key.isHeapBigInt() ? jsMapHash(key.asHeapBigInt()) : rapidHashMix64(JSValue::encode(key));
+                linkAt(index) = Ordinary::bucketIndex(0, capacity, hash);
+                StripedTableInternal::prefetchForWriting(buckets + linkAt(index));
+            }
+            for (uint32_t index = begin; index < end; index += entrySize)
+                linkAt(index) = std::bit_cast<std::atomic<EncodedJSValue>*>(buckets + linkAt(index))->exchange(JSValue::encode(Ordinary::toJSValue(Ordinary::dataTableStartIndex(capacity) + index)), std::memory_order_relaxed);
+        });
+        vm.writeBarrier(&storage);
+
+        // Others may share the lock. They go on as soon as they find the new storage, or no stripes.
+        JSCellButterfly& base = Ordinary::ordinary(*m_stripes.m_base);
+        Ordinary::set(base, Ordinary::deletedEntryCountIndex(), m_numberDeleted);
+        Ordinary::setNextTable(vm, base, &storage);
+        WTF::storeStoreFence();
+        owner->m_storage.set(vm, owner, &storage);
+        placeInOrdinaryBase(&base).store(nullptr);
+    }
+
     void fillIndex()
     {
         constexpr uint32_t entriesInTask = 1 << 13;
@@ -1281,8 +1402,11 @@ void StripedTable::settle(JSCell* owner)
     VM& vm = owner->vm();
     DeferGCForAWhile deferGC(vm);
     Locker locker { table->m_base->cellLock() };
-    if (table->m_base->status() != CompactTable::Status::Striped)
+    if (table->isSettled())
         return;
+#if ENABLE(DFG_DOES_GC_VALIDATION)
+    SetForScope allocatesWithoutCollecting { *vm.addressOfDoesGC(), DFG::DoesGCCheck() };
+#endif
     MonotonicTime start = MonotonicTime::now();
     Settler settler(*table);
     settler.run(vm);
@@ -1349,6 +1473,17 @@ std::optional<JSValue> StripedTable::tryFind(JSGlobalObject* globalObject, JSVal
         Place place = find(hashed, matches);
         return place.segment ? std::optional { JSValue::decode(place.value) } : std::nullopt;
     });
+}
+
+std::optional<JSValue> StripedTable::tryFindNormalized(JSValue key)
+{
+    auto seek = [&](const Key& hashed, const auto& matches) ALWAYS_INLINE_LAMBDA {
+        Place place = find(hashed, matches);
+        return place.segment ? std::optional { JSValue::decode(place.value) } : std::nullopt;
+    };
+    if (key.isString())
+        return StripedTableInternal::withStringKey(*this, asString(key), *asString(key)->tryGetValueImpl(), seek);
+    return StripedTableInternal::withOtherKey(key, seek);
 }
 
 std::optional<JSValue> StripedTable::tryAdd(JSGlobalObject* globalObject, JSValue key, JSValue value, IfPresent ifPresent)

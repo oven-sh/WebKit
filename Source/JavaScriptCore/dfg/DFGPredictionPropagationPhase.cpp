@@ -1101,6 +1101,7 @@ private:
         case CallDOMGetter:
         case GetDynamicVar:
         case GetPrototypeOf:
+        case SelectValue:
         case ExtractValueFromWeakMapGet: 
         case DataViewGetInt:
         case DataViewGetFloat:

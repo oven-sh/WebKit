@@ -281,7 +281,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileOSRExit, void, (CallFrame* cal
     // really be profitable.
     DeferGCForAWhile deferGC(vm);
 
-    JITCode* jitCode = codeBlock->jitCode()->dfg();
+    JITCode* jitCode = codeBlock->borrowJITCode()->dfg();
     uint32_t exitIndex = jitCode->isUnlinked() ? vm.osrExitIndex : jitCode->osrExitIndexForReturnPC(vm.osrExitReturnPC);
     if (jitCode->common.shared && (vm.osrExitJumpDestination = codeBlock->dfgJITData()->findExitStub(exitIndex))) [[unlikely]]
         return;

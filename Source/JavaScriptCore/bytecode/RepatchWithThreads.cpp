@@ -396,6 +396,12 @@ NEVER_INLINE void AccessWithThreads::learnProxy(CacheableIdentifier name)
     addCase(AccessCase::create(m_vm, m_codeBlock, type, isById ? name : CacheableIdentifier()));
 }
 
+// Only with the DFG is it stored without the lock.
+static bool isCacheableLastIndex(JSCell* base, CacheableIdentifier name)
+{
+    return name == Identifiers::lastIndexAtom() && base->type() == RegExpObjectType && Options::useDFGJIT() && !isRestrictedToThread(base);
+}
+
 bool AccessWithThreads::tryLearnSpecialProperty(JSCell* base, CacheableIdentifier name, const PropertySlot& slot)
 {
     if (isQuery() || isRestrictedToThread(base))
@@ -404,6 +410,12 @@ bool AccessWithThreads::tryLearnSpecialProperty(JSCell* base, CacheableIdentifie
     if (auto* module = dynamicDowncast<JSModuleNamespaceObject>(base); module && !name.isSymbol() && slot.moduleNamespaceSlot()) {
         if (mayAddCase())
             addCase(ModuleNamespaceAccessCase::create(m_vm, m_codeBlock, name, module, slot.moduleNamespaceSlot()->environment, ScopeOffset(slot.moduleNamespaceSlot()->scopeOffset)));
+        return true;
+    }
+
+    if (m_cache.accessType == AccessType::GetById && isCacheableLastIndex(base, name)) {
+        if (mayAddCase())
+            addCase(AccessCase::create(m_vm, m_codeBlock, AccessCase::RegExpLastIndexLoad, name));
         return true;
     }
 
@@ -854,6 +866,8 @@ void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue valu
     locker.unlockEarly();
     if (name == Identifiers::lengthAtom() && isJSArray(base) && is(PutByIdStrict, PutByIdSloppy) && mayAddCase())
         return addCase(AccessCase::create(m_vm, m_codeBlock, AccessCase::ArrayLengthStore, name));
+    if (is(PutByIdStrict, PutByIdSloppy) && isCacheableLastIndex(base.asCell(), name) && mayAddCase())
+        return addCase(AccessCase::create(m_vm, m_codeBlock, AccessCase::RegExpLastIndexStore, name));
     learnStore(chain, newStructure, name, slot);
 }
 
