@@ -13,3 +13,7 @@ function compile(source, makeValue)
 }
 
 compile("for (let i = 0; i < n; ++i) x.added = i", i => i & 1 ? { a: 1 } : { b: 1 });
+
+// x is predicted to be an object, and proven to be an integer.
+for (const expression of ["x & 5", "x | 4", "x ^ 4", "x << 1", "x >> 1", "x >>> 1", "~x", "Number(x)", "parseInt(x)"])
+    compile(`x = x.value; if (typeof x === "number" && "ab".charCodeAt(x)) globalThis.sink = ${expression}`, i => ({ value: i & 1 ? Math.max : 1 }));
