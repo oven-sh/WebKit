@@ -36,7 +36,6 @@
 #include "ProxyObject.h"
 #include "ReflectObject.h"
 #include "RegExpObject.h"
-#include "StableSlots.h"
 #include "Symbol.h"
 #include "VMGroup.h"
 
@@ -1450,8 +1449,7 @@ static NEVER_INLINE void prepareForIntegrityLevel(VM& vm, JSObject* target)
             target->notifyPresenceOfIndexedAccessors(vm);
             continue;
         }
-        if (!PlainStores::ruleOut(vm, target))
-            return;
+        return;
     }
 }
 
