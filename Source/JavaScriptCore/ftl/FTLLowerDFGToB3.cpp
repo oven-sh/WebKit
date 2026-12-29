@@ -17437,6 +17437,7 @@ IGNORE_CLANG_WARNINGS_END
         NodeOrigin origin = m_origin;
         patchpoint->appendColdAnys(buildExitArguments(descriptor, origin.forExit, noValue()));
         const bool testsFlag = m_graph.usesThreads();
+        const bool isInWrite = m_isInWrite;
         if (testsFlag)
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
@@ -17453,6 +17454,8 @@ IGNORE_CLANG_WARNINGS_END
                     auto shouldExit = jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::AbsoluteAddress(state->jitCode->common.addressOfShouldExit()));
                     params.addLatePath([=](CCallHelpers& jit) {
                         shouldExit.link(&jit);
+                        if (isInWrite)
+                            ThreadsAccess::endWriteOnRarePath(jit);
                         descriptor->emitOSRExit(*state, UncountableInvalidation, origin, jit, params, nodeIndex, 0);
                     });
                     return;

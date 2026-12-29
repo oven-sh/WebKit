@@ -335,7 +335,7 @@ private:
         // The end of a write is as good as a test.
         Node* objectOfWrite = nullptr;
         bool isInWrite = false;
-        CodeOrigin originOfStore;
+        bool hasPointInWrite = false;
         for (Node* node : *block) {
             if (node->op() == ForceOSRExit || node->op() == Unreachable)
                 return;
@@ -356,13 +356,9 @@ private:
                 return false;
             });
 
-            // Only the test of its own object lies between a store and its point.
-            bool beginsStore = node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls();
-            bool usesFold = beginsStore || ((changesSomething(node) || node->op() == Branch) && node->origin.semantic != originOfStore);
+            bool usesFold = changesSomething(node) || node->op() == Branch;
             if (usesFold && !m_state.begun.contains(node->origin.semantic) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
                 require(hasPointFor(node), node, "A fold has no invalidation point behind the last shared access"_s);
-            if (beginsStore)
-                originOfStore = node->origin.semantic;
 
             if (node->flags() & NodeIsExitOfThreads)
                 require(node->origin.exitOK && !m_state.withEffect.contains(node->origin.forExit), node, "A new exit would repeat an effect"_s);
@@ -374,14 +370,21 @@ private:
                     marks.append(node);
                 break;
             }
+            // It has its test in it, of a structure that has stayed since the write began.
+            case MultiPutByOffset:
+                if (!isAllocation(node->child1().node()) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
+                    require(hasPointInWrite, node, "A store selects a fold behind its invalidation point"_s);
+                break;
+            case InvalidationPoint:
+                hasPointInWrite = isInWrite;
+                break;
             case BeginWrite:
                 objectOfWrite = node->child1().node();
                 isInWrite = true;
-                if (m_state.hasPoint)
-                    originOfStore = node->origin.semantic;
                 break;
             case EndWrite:
                 isInWrite = false;
+                hasPointInWrite = false;
                 break;
             case CheckButterfly:
                 if (node->waitsForChange())

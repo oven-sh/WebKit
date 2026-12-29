@@ -1044,7 +1044,6 @@ private:
 
             bool hasPoint = std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()); });
             Node* lastPoint = nullptr;
-            bool isInStore = false;
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
@@ -1052,14 +1051,10 @@ private:
                 bool isAccess = isSharedAccess(node);
                 m_newObjects.execute(m_graph, node);
                 hasPoint = node->op() == InvalidationPoint || (hasPoint && !isAccess);
-                if (isPlace || clobbersExitState(m_graph, node)) {
+                if (isPlace || clobbersExitState(m_graph, node))
                     lastPoint = nullptr;
-                    isInStore = false;
-                }
-                // The test of a store's structure belongs to its write, which has no point in it.
-                isInStore |= node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls();
 
-                if (!hasPoint && (isPlace || (isAccess && !isInStore && isTest(node))) && watchpoints.hasFoldAt(node->origin.semantic)) {
+                if (!hasPoint && (isPlace || (isAccess && isTest(node))) && watchpoints.hasFoldAt(node->origin.semantic)) {
                     if (lastPoint && lastPoint->origin == node->origin)
                         lastPoint->removeWithoutChecks();
                     lastPoint = m_insertionSet.insertNode(index + 1, SpecNone, InvalidationPoint, node->origin);
@@ -1273,6 +1268,7 @@ private:
 
     void ensureWrite(Node* base, RegisteredStructureSet* structures)
     {
+        bool hasPoint = false;
         if (!m_objectOfWrite) {
             // The store's own test can be the one in the write.
             unsigned index = m_index;
@@ -1284,7 +1280,9 @@ private:
                     m_structuresInWrite = &node->structureSet();
                     break;
                 }
-                if (node->op() != GetButterfly && node->op() != ValueRep && node->op() != Check)
+                if (node->op() == InvalidationPoint)
+                    hasPoint = true;
+                else if (node->op() != GetButterfly && node->op() != ValueRep && node->op() != Check)
                     break;
             }
             NodeOrigin origin = m_block->at(index)->origin;
@@ -1298,6 +1296,13 @@ private:
                 return fail();
             m_insertionSet.insertNode(m_index, SpecNone, CheckStructure, m_node->origin, OpInfo(structures), Edge(base, KnownCellUse))->mergeFlags(NodeIsExitOfThreads);
             m_structuresInWrite = structures;
+            hasPoint = false;
+        }
+        // The structure says which prototypes have been taken to have no setter, and only in the write is it sure to stay.
+        if (!hasPoint && m_graph.watchpoints().hasFoldAt(m_node->origin.semantic)) {
+            if (!m_node->origin.exitOK)
+                return fail();
+            m_insertionSet.insertNode(m_index, SpecNone, InvalidationPoint, m_node->origin)->mergeFlags(NodeIsExitOfThreads);
         }
         m_indexBehindLastWrite = m_index + 1;
     }
