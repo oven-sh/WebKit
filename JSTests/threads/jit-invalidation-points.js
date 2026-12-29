@@ -3,6 +3,8 @@
 //@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--useDollarVM=1", *NO_CJIT_OPTIONS, *WARM_OPTIONS)
 //@ run("dfg", "-e", "globalThis.requiredTier=2")
 //@ run("ftl", "--useFTLJIT=1", "-e", "globalThis.requiredTier=3") if $isFTLPlatform
+//@ run("dfg-patched", "--usePatchedInvalidationPoints=1", "-e", "globalThis.requiredTier=2")
+//@ run("ftl-patched", "--usePatchedInvalidationPoints=1", "--useFTLJIT=1", "-e", "globalThis.requiredTier=3") if $isFTLPlatform
 load("./resources/meetings.js", "caller relative");
 
 // As atEachNode(), for a change that can be made only once: each place has a realm of its own.

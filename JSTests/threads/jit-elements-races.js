@@ -35,6 +35,23 @@ for (const value of [7, 7.5, "seven"]) {
     }
 }
 
+for (const valueOf of [index => index, String]) {
+    const make = length => Object.assign(filled(length, valueOf(0)), Array.from({ length }, (_, index) => valueOf(length - index)));
+
+    // A spread is one step.
+    const sum = optimized("a", "let sum = 0; for (const x of [...a]) sum += +x; return sum;", func => func(make(30)));
+    race(rounds, () => make(30), array => {
+        for (let turn = 0; turn < 5000; ++turn)
+            array.reverse();
+    }, array => shouldBe(sum(array), 465));
+    for (const length of [1, 32, 33])
+        shouldBe(sum(make(length)), length * (length + 1) / 2);
+
+    // So is a shift().
+    const drain = optimized("a", "let sum = 0; for (let x; x = a.shift();) sum += +x; return sum;", func => func(make(10)));
+    race(rounds, () => ({ array: make(100), theirs: 0, mine: 0 }), state => state.theirs = drain(state.array), state => state.mine += drain(state.array), state => shouldBe(state.mine + state.theirs, 5050));
+}
+
 // Two tests of one array can find different shapes.
 optimized("a, flags", "const first = a[0]; flags[0] = first; while (!flags[1]) { } return a[0];", func => race(1,
     () => ({ array: Object.assign(Array.of(1, 2), { name: 1 }), flags: new Int32Array(2) }),

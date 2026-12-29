@@ -297,6 +297,9 @@ bool SharedCode::withdraw()
 
 void SharedCode::willJettison(CodeBlock& instance, Profiler::JettisonReason reason, ReoptimizationMode mode)
 {
+    // Other VMs may still use the code. Its offer ends when the original dies.
+    if (reason == Profiler::JettisonDueToOldAge)
+        return;
     bool isFirstToLeave = withdraw();
 
     // The code is still right, and may suit the other VMs.

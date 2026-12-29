@@ -82,7 +82,7 @@ public:
     // After setting a flag that code of this VM tests.
     ALWAYS_INLINE static void didSetFlagOf(VM& vm)
     {
-        if (hasWeakMemoryOrder && threadsEnabled())
+        if (threadsEnabled() && (hasWeakMemoryOrder || s_patchesCode))
             didSetFlagOfSlow(vm);
     }
 
@@ -90,14 +90,19 @@ public:
     ALWAYS_INLINE static void publishFlags()
     {
         publicationFence();
-        if (hasWeakMemoryOrder && threadsEnabled())
+        if (threadsEnabled() && (hasWeakMemoryOrder || s_patchesCode))
             fenceThreadsIfNeeded();
     }
 
     // If not, an invalidation point has to keep the load of its flag behind all earlier loads.
     static bool fencesOtherThreads();
+    // Whether an invalidation point is a patched instruction, and not a test of the flag.
+    static bool patchesCode();
 
 private:
+    // Set before any such code can be installed.
+    static std::atomic<bool> s_patchesCode;
+
     static void finishWithThreads(VM&);
     static void didSetFlagOfSlow(VM&);
     static void fenceThreadsIfNeeded();

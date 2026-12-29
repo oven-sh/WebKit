@@ -621,7 +621,8 @@ void SpeculativeJIT::compileInvalidationPoint(Node* node)
         return;
     }
 
-    if (m_graph.usesThreads()) {
+    bool isPatched = m_graph.usesThreads() && !m_isInWrite && CodeInvalidation::patchesCode();
+    if (m_graph.usesThreads() && !isPatched) {
         if (!CodeInvalidation::fencesOtherThreads())
             loadFence();
         auto exitJump = branchTest8(NonZero, AbsoluteAddress(jitCode()->common.addressOfShouldExit()));
@@ -634,7 +635,11 @@ void SpeculativeJIT::compileInvalidationPoint(Node* node)
     appendOSRExit(OSRExit(
         UncountableInvalidation, JSValueSource(), MethodOfGettingAValueProfile(),
         this, m_stream.size()));
+#if CPU(X86_64) || CPU(ARM64)
+    info.m_replacementSource = isPatched ? nopForJump() : watchpointLabel();
+#else
     info.m_replacementSource = watchpointLabel();
+#endif
     RELEASE_ASSERT(info.m_replacementSource.isSet());
     noResult(node);
 }
@@ -16200,6 +16205,9 @@ void SpeculativeJIT::compilePutCellButterflySlot(Node* node)
 
 void SpeculativeJIT::compileArraySortCompact(Node* node)
 {
+    if (m_graph.usesThreads()) [[unlikely]]
+        return compileArraySortWithThreads(node);
+
     SpeculateCellOperand array(this, node->child1());
     SpeculateInt32Operand length(this, node->child2());
 
@@ -16250,6 +16258,9 @@ void SpeculativeJIT::compileArraySortCompact(Node* node)
 
 void SpeculativeJIT::compileArraySortCommit(Node* node)
 {
+    if (m_graph.usesThreads()) [[unlikely]]
+        return compileArraySortWithThreads(node);
+
     SpeculateCellOperand array(this, node->child1());
     SpeculateCellOperand storage(this, node->child2());
     SpeculateInt32Operand length(this, node->child3());

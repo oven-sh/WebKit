@@ -685,7 +685,9 @@ void Collector::beginCollectionInEachHeap(GCConductor conn, CollectionScope scop
         // Accumulated across collections, so a mutator that works steadily but is collected often (each cycle small) still
         // reads as active; only a genuinely quiet stretch leaves the stamp to age.
         heap.m_bytesAllocatedSinceLastActiveCollection += heap.totalBytesAllocatedThisCycle();
-        if (heap.m_bytesAllocatedSinceLastActiveCollection > Options::optimizedCodeAgingQuietAllocationMB() * MB) {
+        // That the embedder is idle says nothing of a Thread, which may compute for long without allocating.
+        bool isBusyThread = heap.vm().isThreadVM() && VMGroup::carrierHasRunThreadSinceLastCall(heap.vm());
+        if (isBusyThread || heap.m_bytesAllocatedSinceLastActiveCollection > Options::optimizedCodeAgingQuietAllocationMB() * MB) {
             heap.m_bytesAllocatedSinceLastActiveCollection = 0;
             heap.m_lastActiveCollectionTime.store(heap.m_currentGCStartApproximateTime, std::memory_order_relaxed);
         }

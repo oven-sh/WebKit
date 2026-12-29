@@ -288,6 +288,16 @@ bool VMGroup::hasRunSinceLastCollection(const VM& vm) const
     return vm.groupMember()->m_hasRunSinceLastCollection;
 }
 
+bool VMGroup::carrierHasRunThreadSinceLastCall(const VM& vm)
+{
+    VMGroupMember& member = *vm.groupMember();
+    if (!member.carrier)
+        return false;
+    uint32_t switches = member.carrier->numberOfSwitches();
+    // One that is idle again without a switch has only swept.
+    return std::exchange(member.m_switchesAtLastCollection, switches) != switches || (member.m_hasRunSinceLastCollection && !member.carrier->isIdle());
+}
+
 bool VMGroup::currentThreadHasStoppedOthers() const
 {
     return s_stoppedGroup == this;
