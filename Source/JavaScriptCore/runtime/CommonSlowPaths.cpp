@@ -160,7 +160,7 @@ namespace JSC {
         codeBlock->valueProfileForOffset(bytecode.profileName).m_buckets[0] = JSValue::encode(value); \
     } while (false)
 
-JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_this)
+JSC_DEFINE_COMMON_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_create_this)
 {
     BEGIN();
     auto bytecode = pc->as<OpCreateThis>();
@@ -568,7 +568,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_sub)
     });
 }
 
-JSC_DEFINE_COMMON_SLOW_PATH(slow_path_div)
+JSC_DEFINE_COMMON_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_div)
 {
     BEGIN();
     auto bytecode = pc->as<OpDiv>();

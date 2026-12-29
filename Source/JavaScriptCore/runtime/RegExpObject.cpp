@@ -520,7 +520,7 @@ JSValue RegExpObject::exec(JSGlobalObject* globalObject, JSString* string)
 // Shared implementation used by test and exec.
 MatchResult RegExpObject::match(JSGlobalObject* globalObject, JSString* string)
 {
-    return matchInline(globalObject, string);
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(matchInline, globalObject, string);
 }
 
 JSValue RegExpObject::matchGlobal(JSGlobalObject* globalObject, JSString* string)
