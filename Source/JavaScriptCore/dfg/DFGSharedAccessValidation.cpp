@@ -16,6 +16,7 @@
 #include "DFGPhiChildren.h"
 #include "JSCInlines.h"
 #include "JSLexicalEnvironment.h"
+#include <wtf/GraphNodeWorklist.h>
 
 namespace JSC::DFG {
 
@@ -220,8 +221,8 @@ public:
                 auto& state = atHead[successor->index()];
                 State passed = m_state;
                 if (frontOf(block) && !frontOf(successor)) {
+                    passed.loadsBehindPoint = passed.hasPoint ? bytecodeOf(block->terminal()) : CodeOrigin();
                     passed.hasPoint = false;
-                    passed.loadsBehindPoint = { };
                 }
                 if (State met = passed.meet(state.value_or(passed)); state != met) {
                     state = met;
@@ -556,7 +557,7 @@ private:
                     bool isBehindLength = node->op() == GetByVal && last && last->op() == GetArrayLength && butterflyOf(last) == butterfly;
                     require(m_state.butterflies.contains(butterfly) || (isBehindLength && last->origin.semantic == node->origin.semantic), node, "A butterfly is used behind another shared access"_s);
                     if (node->op() == GetByVal && m_graph.m_form == SSA && node->arrayMode().permitsBoundsCheckLowering())
-                        require(isBehindLength, node, "A length is used behind another shared access"_s);
+                        require(isBehindLength || (m_guesses.contains(node) && !(node->flags() & NodeIsReload)), node, "A length is used behind another shared access"_s);
                 }
                 break;
             default:
