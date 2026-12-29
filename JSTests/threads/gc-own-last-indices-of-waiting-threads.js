@@ -3,7 +3,7 @@ load("./resources/harness.js", "caller relative");
 
 // A Thread remembers what it has stored in the lastIndex of each RegExp. That keeps none of them alive, also while it waits for another Thread's turn to end.
 // Nothing here may synchronize, because the Thread would then forget it.
-const shared = { isReady: false, isOver: false };
+const shared = { isReady: false, isOver: false, regExps: null };
 const user = new Thread(() => {
     const kept = /a/g;
     const holdsObject = /a/g;
@@ -14,6 +14,7 @@ const user = new Thread(() => {
     many.forEach((regExp, i) => regExp.lastIndex = i);
     for (let i = 0; i < 2e5; i++)
         new RegExp("a", "g").test("ab");
+    shared.regExps = [kept, holdsObject, ...many];
     shared.isReady = true;
     while (!shared.isOver) { }
     shouldBe(kept.lastIndex, 2);
@@ -24,6 +25,9 @@ const collector = new Thread(() => {
     fullGC();
     const before = gcHeapSize();
     while (!shared.isReady) { }
+    // The other Thread does not see this before it synchronizes. So what it finds afterwards comes from what it remembers.
+    for (const regExp of shared.regExps)
+        regExp.lastIndex = -1;
     for (let i = 0; i < 5; i++)
         fullGC();
     const grown = gcHeapSize() - before;

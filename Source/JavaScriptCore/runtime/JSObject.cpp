@@ -3869,15 +3869,15 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         if (newStructure->maxOffset() != structure->maxOffset())
             newOffset = newStructure->maxOffset();
         // See tryAtomicOnKnownSlot(). Nobody else reads the new slot yet.
-        const bool isAnnounced = threadsUseJIT() && newOffset == offset;
+        const bool isAnnounced = threadsUseJIT() && newOffset == offset && attributes & PropertyAttribute::ReadOnly && getDirect(offset) != value;
         if (isAnnounced) {
-            vm.group()->numberOfAttributeChanges.fetch_add(1);
+            vm.group()->numberOfPropertiesBecomingReadOnly.fetch_add(1);
             WTF::storeStoreFence();
         }
         store(newStructure->maxOffset());
         setStructure(vm, newStructure);
         if (isAnnounced)
-            vm.group()->numberOfAttributeChanges.fetch_sub(1);
+            vm.group()->numberOfPropertiesBecomingReadOnly.fetch_sub(1);
     }
     if (newOffset != offset)
         RetiredSlots::add(vm, this, offset);
@@ -4867,6 +4867,29 @@ unsigned JSObject::countElements()
     default:
         CRASH();
         return 0;
+    }
+}
+
+bool JSObject::hasElement()
+{
+    auto isValue = [](const auto& value) { return !!value; };
+    switch (indexingType()) {
+    case ALL_BLANK_INDEXING_TYPES:
+    case ALL_UNDECIDED_INDEXING_TYPES:
+        return false;
+    case ALL_INT32_INDEXING_TYPES:
+    case ALL_CONTIGUOUS_INDEXING_TYPES:
+        return std::ranges::any_of(unsafeMakeSpan(butterfly()->contiguous().data(), butterfly()->publicLength()), isValue);
+    case ALL_DOUBLE_INDEXING_TYPES:
+        return std::ranges::any_of(unsafeMakeSpan(butterfly()->contiguousDouble().data(), butterfly()->publicLength()), [](double value) { return value == value; });
+    case ALL_ARRAY_STORAGE_INDEXING_TYPES: {
+        ArrayStorage* storage = arrayStorage();
+        if (auto* map = storage->m_sparseMap.get(); map && !map->isEmpty())
+            return true;
+        return std::ranges::any_of(unsafeMakeSpan(storage->m_vector, std::min(storage->vectorLength(), storage->length())), isValue);
+    }
+    default:
+        return true;
     }
 }
 

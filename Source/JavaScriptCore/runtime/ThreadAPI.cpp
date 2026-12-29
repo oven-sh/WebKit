@@ -1161,12 +1161,12 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
                 break;
             if (!isInlineOffset(offset))
                 return next;
-            // This can be the last value of a property that becomes read-only. The count first: a change that is over has left its structure.
+            // This can be the last value of a property that becomes read-only. The structure comes last: a change that is over has left its own.
             WTF::loadLoadFence();
-            const bool mayBeChangingAttributes = vm.group()->numberOfAttributeChanges.load(std::memory_order_acquire);
+            const bool mayBecomeReadOnly = isLockedForAtomics(object) && vm.group()->numberOfPropertiesBecomingReadOnly.load(std::memory_order_acquire);
             if (object->structureID() != structureID)
                 return { };
-            if (!mayBeChangingAttributes)
+            if (!mayBecomeReadOnly)
                 return next;
             if (!attemptsLeft)
                 return { };

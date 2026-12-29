@@ -543,8 +543,8 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         };
     }
 
-    const words = new Int32Array(new SharedArrayBuffer(12));
-    const [countdown, request, isAwake] = [0, 1, 2];
+    const words = new Int32Array(new SharedArrayBuffer(16));
+    const [countdown, request, patience, isAwake] = [0, 1, 2, 3];
     const [requested, over, begun] = [1, 2, 3];
     // A job can return the number of gaps after which it wants to run again.
     let job, errorOfJob;
@@ -611,7 +611,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         }
     }
 
-    function callWithMeetings(func, operands, gap, atMeeting)
+    function callWithMeetings(func, operands, gap, atMeeting, lateInARow = 0)
     {
         let didMeet = false;
         job = () => {
@@ -619,8 +619,10 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
             return atMeeting();
         };
         Atomics.store(words, countdown, gap);
-        // A meeting gives up after 20 ms. It also ends early for a change that has to stop this thread, and then another try would do no better.
-        const start = preciseTime(), result = withMeetings(func, operands), wasInTime = didMeet && preciseTime() - start < 0.02;
+        const milliseconds = 20 << Math.min(lateInARow, 6);
+        Atomics.store(words, patience, milliseconds);
+        // A meeting gives up after that time. It also ends early for a change that has to stop this thread, and then another try would do no better.
+        const start = preciseTime(), result = withMeetings(func, operands), wasInTime = didMeet && preciseTime() - start < milliseconds / 1000;
         waitForChanger();
         Atomics.store(words, countdown, 0);
         return { result, didMeet, wasLate: didMeet && !wasInTime };
@@ -741,7 +743,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
     }
 
     // The first meeting is at the gap. While steps are left, another one follows after the distance.
-    function meetAt(code, { form, isUnfired }, gap, distance, stepsAtOnce, isMadeByChanger)
+    function meetAt(code, { form, isUnfired }, gap, distance, stepsAtOnce, isMadeByChanger, lateInARow)
     {
         const object = code.constant ?? (isMadeByChanger ? onChanger(code.make) : code.make());
         if ($vm.indexingMode(object) !== code.indexingMode)
@@ -758,7 +760,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
             change(Math.min(theirs.length + stepsAtOnce, code.steps.length));
             code.below.calls = calls;
             return theirs.length < code.steps.length ? distance : 0;
-        });
+        }, lateInARow);
         const { tier } = lastEntry, endedInTier = array[0] === true && !code.below.calls;
         if (theirs.length < code.steps.length)
             onChanger(() => change(code.steps.length));
@@ -806,7 +808,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
                 if (isFresh && !prepare())
                     return mayStayCold(program) ? [verdict[0], verdict[1] ?? "and stays cold"] : ["cold", "in the warm-up"];
                 const distance = stepsAtOnce < steps.length ? 1 + (number + gap * 3) % 8 : 0;
-                const meeting = meetAt(code, program, gap, distance, stepsAtOnce, isMadeByChanger);
+                const meeting = meetAt(code, program, gap, distance, stepsAtOnce, isMadeByChanger, lateInARow);
                 counts.meetings += meeting.didMeet;
                 if (!allows(meeting, false)) {
                     verdict = [allows(meeting, true) ? "retired" : "wrong", `${meeting.outcome} at gap ${gap}${distance ? `+${distance}` : ""}`];
@@ -816,7 +818,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
                     verdict = ["right"];
                 // A meeting only waits so long for the other thread to be scheduled.
                 lateInARow = meeting.wasLate ? lateInARow + 1 : 0;
-                if (lateInARow > 100)
+                if (lateInARow > 15)
                     return ["cold", `and the other thread is never in time at gap ${gap}`];
                 if (lateInARow) {
                     --gap;

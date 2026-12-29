@@ -2,8 +2,8 @@
 load("./harness.js", "caller relative");
 load("./tiers.js", "caller relative");
 
-const countdown = 0, request = 1;
-const wordsOfMeeting = new Int32Array(new SharedArrayBuffer(8));
+const countdown = 0, request = 1, patience = 2;
+const wordsOfMeeting = new Int32Array(new SharedArrayBuffer(12));
 $vm.meetBetweenNodes(wordsOfMeeting);
 
 // `use` gets the values that `make` returns, and so does `change`. `check` gets the result of `use` in front of them.

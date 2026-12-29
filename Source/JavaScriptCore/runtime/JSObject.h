@@ -754,6 +754,8 @@ public:
     JS_EXPORT_PRIVATE bool tryFreezeArrayInPlace(VM&);
     // With threads, the first in a realm stops the others, and so lets go of the lock.
     void notifyPresenceOfIndexedAccessors(VM&);
+    // In its own storage.
+    bool hasElement();
 
     static constexpr size_t offsetOfInlineStorage();
 
