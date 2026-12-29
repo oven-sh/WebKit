@@ -24,7 +24,7 @@ bool CodeInvalidation::fencesOtherThreads()
     return isPrepared;
 }
 
-bool CodeInvalidation::s_patchesCode;
+std::atomic<bool> CodeInvalidation::s_patchesCode;
 
 bool CodeInvalidation::patchesCode()
 {
@@ -69,7 +69,7 @@ void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason
 void CodeInvalidation::requestExit([[maybe_unused]] CodeBlock& codeBlock, [[maybe_unused]] Profiler::JettisonReason reason, [[maybe_unused]] ReoptimizationMode mode)
 {
 #if ENABLE(DFG_JIT)
-    // Code has either these or tests of the flag. Other threads may be running it, unless it is from before the first Thread.
+    // Only code from before the first Thread has any, and it tests no flag.
     for (auto& jumpReplacement : codeBlock.jitCode()->dfgCommon()->m_jumpReplacements | std::views::reverse)
         jumpReplacement.fire();
     if (!codeBlock.jitCode()->dfgCommon()->tryRequestExit())

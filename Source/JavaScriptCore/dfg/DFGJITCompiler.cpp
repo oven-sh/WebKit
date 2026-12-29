@@ -298,7 +298,7 @@ void JITCompiler::link(LinkBuffer& linkBuffer)
                     jumpReplacements.last().prepareForThreads();
             }
         }
-        m_jitCode->common.m_jumpReplacements = WTF::move(jumpReplacements);
+        (m_graph.usesThreads() ? m_jitCode->common.m_nopsForJumps : m_jitCode->common.m_jumpReplacements) = WTF::move(jumpReplacements);
         if (!m_osrExit.isEmpty()) {
             m_jitCode->m_osrExitEntrances = linkBuffer.locationOf<JSInternalPtrTag>(m_firstOSRExitEntrance);
             RELEASE_ASSERT(linkBuffer.locationOf<JSInternalPtrTag>(m_lastOSRExitEntrance).dataLocation() == m_jitCode->osrExitEntrance(m_osrExit.size() - 1).dataLocation());

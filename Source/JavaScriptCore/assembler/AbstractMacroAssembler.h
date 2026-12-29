@@ -975,7 +975,7 @@ public:
     }
     
 #if CPU(X86_64) || CPU(ARM64)
-    // An instruction that replaceWithJump() can replace while other threads execute it. Clobbers the flags.
+    // An instruction that turnNopIntoJump() can replace while other threads execute it. Clobbers the flags.
     Label nopForJump()
     {
         Label result(this);

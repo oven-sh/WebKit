@@ -82,7 +82,7 @@ public:
     // After setting a flag that code of this VM tests.
     ALWAYS_INLINE static void didSetFlagOf(VM& vm)
     {
-        if ((hasWeakMemoryOrder || s_patchesCode) && threadsEnabled())
+        if (threadsEnabled() && (hasWeakMemoryOrder || s_patchesCode))
             didSetFlagOfSlow(vm);
     }
 
@@ -90,7 +90,7 @@ public:
     ALWAYS_INLINE static void publishFlags()
     {
         publicationFence();
-        if ((hasWeakMemoryOrder || s_patchesCode) && threadsEnabled())
+        if (threadsEnabled() && (hasWeakMemoryOrder || s_patchesCode))
             fenceThreadsIfNeeded();
     }
 
@@ -101,7 +101,7 @@ public:
 
 private:
     // Set before any such code can be installed.
-    static bool s_patchesCode;
+    static std::atomic<bool> s_patchesCode;
 
     static void finishWithThreads(VM&);
     static void didSetFlagOfSlow(VM&);

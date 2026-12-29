@@ -6921,13 +6921,19 @@ public:
         replaceWithRel32Branch(OP_JMP_rel32, instructionStart, to);
     }
 
-    // Does nothing as long as it is not a jump. replaceWithJump() changes only its first byte if it has the displacement already.
+    // Does nothing as long as it is not a jump. The two differ only in their first byte, so no fetch can find a mix of them.
     void nopForJump() { testl_i32r(0, X86Registers::eax); }
 
     static void setDisplacementOfNopForJump(void* instructionStart, void* to)
     {
         int32_t displacement = static_cast<uint8_t*>(to) - (static_cast<uint8_t*>(instructionStart) + jumpReplacementSize());
         performJITMemcpy<jitMemcpyRepatch>(static_cast<uint8_t*>(instructionStart) + 1, &displacement, sizeof(displacement));
+    }
+
+    static void turnNopIntoJump(void* instructionStart, void*)
+    {
+        uint8_t opcode = OP_JMP_rel32;
+        performJITMemcpy<jitMemcpyRepatchAtomic>(instructionStart, &opcode, sizeof(opcode));
     }
 
     static void replaceWithCall(void* instructionStart, void* to)

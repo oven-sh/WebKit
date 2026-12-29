@@ -3360,7 +3360,6 @@ NEVER_INLINE void CodeBlock::jettison(Profiler::JettisonReason reason, Reoptimiz
         shared->willJettison(*this, reason, mode);
     else if (JSC::JITCode::isOptimizingJIT(jitType())) {
         jitCode()->dfgCommon()->clearWatchpoints();
-        // There is nothing to replace in its code.
         if (threadsEnabled())
             jitCode()->dfgCommon()->tryRequestExit();
     }

@@ -6,6 +6,7 @@
 #include "config.h"
 #include "ThreadPlatform.h"
 
+#include "CPU.h"
 #include <algorithm>
 #include <cerrno>
 #include <wtf/InlineASM.h>
@@ -762,10 +763,10 @@ void fenceAllThreads()
         Thread::yield();
 }
 
-// Whoever returns from the kernel has fenced its instructions.
+// On ARM64 the return from the kernel does that, which Thread::barrierInstructionCache() relies on too. SYSRET and Rosetta promise nothing.
 bool tryPrepareToFenceInstructions()
 {
-    return true;
+    return isARM64();
 }
 
 void fenceInstructionsOfAllThreads()
@@ -857,7 +858,7 @@ bool tryPrepareToFenceInstructions()
 // Also does what fenceAllThreads() does.
 void fenceInstructionsOfAllThreads()
 {
-    while (callMembarrier(privateExpeditedSyncCoreMembarrier)) {
+    while (callMembarrier(privateExpeditedSyncCoreMembarrier) && (!tryPrepareToFenceInstructions() || callMembarrier(privateExpeditedSyncCoreMembarrier))) {
         RELEASE_ASSERT(errno == ENOMEM || errno == EAGAIN);
         Thread::yield();
     }
