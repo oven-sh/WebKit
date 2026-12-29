@@ -313,6 +313,10 @@ public:
     enum class MayPatchCode : bool { No, Yes };
     JS_EXPORT_PRIVATE void actAsEachVM(const ScopedLambda<void(VM&)>&, MayPatchCode = MayPatchCode::Yes);
 
+    // For a root that is exiting, and about to free the bytes of buffers. See "Freeing buffers at an exit" in docs/Threads.md.
+    JS_EXPORT_PRIVATE void endScriptAfterCalls();
+    bool endsScriptAfterCalls() const { return m_endsScriptAfterCalls.load(); }
+
     // Whether the VM's thread, which must be the caller, has access to the heap.
     JS_EXPORT_PRIVATE bool isRunning(const VM&) const;
     // Of another thread, so it may no longer be true.
@@ -542,6 +546,7 @@ private:
     SampleOfEden m_sampleOfEden;
     double m_recentSurvivors { 1 };
     double m_recentLongLivedSurvivors { 0 };
+    std::atomic<bool> m_endsScriptAfterCalls { false };
 };
 
 // VMGroup::runWithOtherThreadsStopped() as a scope, in which collections are not deferred. Does nothing without useJSThreads.
@@ -578,11 +583,41 @@ public:
 
     // Cheaper than the scope, which has to copy the stack. Neither runs a destructor of a cell.
     JS_EXPORT_PRIVATE static void run(WhileBlocked, const ScopedLambda<void()>&);
+    // The same for the call of a host function, followed by didCall(). The scope does that too.
+    JS_EXPORT_PRIVATE static void runCall(const ScopedLambda<void()>&);
+    // Leaves the termination pending, after VMGroup::endScriptAfterCalls(). The caller need not check.
+    JS_EXPORT_PRIVATE static void didCall(VM&);
     // For a callback from the code that blocks. The function may use the heap.
     JS_EXPORT_PRIVATE static void interrupt(const ScopedLambda<void()>&);
 
     JS_EXPORT_PRIVATE static VM* enter();
     JS_EXPORT_PRIVATE static void leave(VM&);
+
+private:
+    friend class BlockingScopeInOperation;
+
+    static void resume(VM&);
+
+    SuspendLocksScope m_suspendLocks;
+    VM* m_vm { nullptr };
+};
+
+// For a wait of the engine's own, which ends by itself and after which nothing may be thrown.
+class BlockingScopeInOperation {
+    WTF_MAKE_NONCOPYABLE(BlockingScopeInOperation);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    ALWAYS_INLINE BlockingScopeInOperation()
+    {
+        if (threadsEnabled()) [[unlikely]]
+            m_vm = BlockingScope::enter();
+    }
+
+    ALWAYS_INLINE ~BlockingScopeInOperation()
+    {
+        if (m_vm) [[unlikely]]
+            BlockingScope::resume(*m_vm);
+    }
 
 private:
     SuspendLocksScope m_suspendLocks;
