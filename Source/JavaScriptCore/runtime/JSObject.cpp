@@ -3571,6 +3571,9 @@ JSCellButterfly* JSObject::tryCreateCopyOnWriteButterfly(VM& vm, JSObject* objec
 
 bool JSObject::makePropertiesImmutable(VM& vm)
 {
+    std::optional<StopOtherThreadsScope> stopOtherThreads;
+    if (type() == RegExpObjectType && uncheckedDowncast<RegExpObject>(this)->mustStopOthersToFixLastIndex(vm))
+        stopOtherThreads.emplace(vm);
     CellLocker threadLocker { this };
     PlainStores::ruleOut(vm, this);
     if (structure()->hasImmutableProperties())

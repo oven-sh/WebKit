@@ -73,7 +73,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationBeginWrite, void, (VM* vm, uintptr_t 
     ASSERT(!ThreadLocks::holdsAny());
     auto* cell = std::bit_cast<JSCell*>(cellBits);
     if (vm->ownership().locksUntilReview < 0)
-        Ownership::reviewWrite(*vm, cell);
+        Ownership::reviewWrite(*vm, cell, isShared);
     if (isShared)
         ThreadLocks::lockCellShared(ThreadLocks::wordOf(cell));
     else
@@ -137,6 +137,14 @@ public:
     {
         JumpList callsOperation;
         loadPtr(OWNERSHIP_WORD(vmGPR, section), cellGPR);
+        if (mode == WriteMode::Shared) {
+            load8(Address(cellGPR, JSCell::cellStateOffset()), scratchGPR);
+            lshift32(TrustedImm32(Ownership::tagShift), scratchGPR);
+            Ordering::fenceLoads(*this);
+            Jump isNotOpen = branch32(NotEqual, scratchGPR, OWNERSHIP_WORD(vmGPR, sharedRead));
+            leave();
+            isNotOpen.link(this);
+        }
         store64(TrustedImm32(0), OWNERSHIP_WORD(vmGPR, section));
         load32(OWNERSHIP_WORD(vmGPR, locksUntilReview), scratchGPR);
         sub32(TrustedImm32(1), scratchGPR);
@@ -149,7 +157,7 @@ public:
         JumpList keepsState;
         urshift32(headerGPR, TrustedImm32(Ownership::tagShift), scratchGPR);
         keepsState.append(branch32(Equal, scratchGPR, OWNERSHIP_WORD(vmGPR, tag)));
-        callsOperation.append(branch32(Above, scratchGPR, TrustedImm32(Ownership::Closed)));
+        callsOperation.append(branch32(Above, scratchGPR, TrustedImm32(mode == WriteMode::Shared ? Ownership::SharedRead : Ownership::Closed)));
         keepsState.append(branchTest32(Zero, scratchGPR));
         keepsState.append(branch32(AboveOrEqual, scratchGPR, TrustedImm32(Ownership::Unowned)));
         static_assert(static_cast<int8_t>(Ownership::NoTag) < 0);

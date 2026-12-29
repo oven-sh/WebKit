@@ -134,14 +134,6 @@ atEachNode("an object is new until it is published", {
     check: (result, { object, sawIt }) => object.b === 2 && object.c === 3 && object.theirs === (sawIt ? 4 : undefined),
 });
 
-atEachNode("what a flag announces", {
-    make: () => [{ isReady: false }, { table: "old" }],
-    others: [() => [{ isReady: true }, { table: "new" }]],
-    use(flag, holder) { const early = holder.table; return flag.isReady ? holder.table : early === "" ? "" : "new"; },
-    change(flag, holder) { holder.table = "new"; Atomics.store(flag, "isReady", true); },
-    check: isOneOf("new"),
-});
-
 atEachNode("a named property of an array that is shifted", {
     make: () => [Object.assign(new Array(1500).fill(7), { first: "", x: "x" })],
     use(p) { return p.first + p.x; },

@@ -8,6 +8,7 @@
 
 #include "AOTInstanceViews.h"
 #include "AOTOwnership.h"
+#include "AtomicSlots.h"
 #include "BlockDirectoryInlines.h"
 #include "CodeBlock.h"
 #include "Collector.h"

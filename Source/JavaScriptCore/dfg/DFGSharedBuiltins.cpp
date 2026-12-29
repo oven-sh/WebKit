@@ -8,29 +8,39 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "AOTOwnership.h"
+#include "AtomicSlots.h"
 #include "CellLockAssembler.h"
 #include "DFGSlowPathGenerator.h"
 #include "DFGSpeculativeJIT.h"
+#include "ForEachCursor.h"
 #include "FrameTracers.h"
 #include "JSCInlines.h"
 #include "JSGenerator.h"
 #include "JSMapIterator.h"
 #include "JSMicrotask.h"
+#include "JSPromise.h"
 #include "JSPropertyNameEnumerator.h"
 #include "JSSetIterator.h"
 #include "JSWeakMap.h"
 #include "JSWeakSet.h"
+#include "ObjectPrototype.h"
 #include "OwnLastIndices.h"
 #include "RegExpObject.h"
+#include "RepatchWithThreads.h"
 #include "ThreadAPI.h"
 #include "ThreadSynchronization.h"
 #include "ThreadsAccessAssembler.h"
 #include "VMGroup.h"
 #include "WeakMapImplInlines.h"
+#include <wtf/Scope.h>
 
 IGNORE_WARNINGS_BEGIN("frame-address")
 
 namespace JSC::DFG {
+
+// These run only to compile.
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 
 namespace SharedBuiltins {
 
@@ -286,6 +296,11 @@ bool mayInline(Intrinsic intrinsic)
     }
 }
 
+bool mayInitializeField(Node* node)
+{
+    return node->child1()->op() == NewInternalFieldObject || node->child1()->op() == MaterializeNewInternalFieldObject;
+}
+
 // All that belongs to a thread is reached from here.
 static void loadVM(CCallHelpers& jit, RunningVM vm, GPRReg result)
 {
@@ -360,7 +375,7 @@ JumpList loadFirstLink(CCallHelpers& jit, GPRReg table, GPRReg storage, GPRReg h
     return slowCases;
 }
 
-JumpList loadSize(CCallHelpers& jit, GPRReg table, GPRReg result)
+static JumpList loadSize(CCallHelpers& jit, GPRReg table, GPRReg result)
 {
     // A deletion changes the count after readers can see it, and an insertion before.
     JumpList slowCases = branchIfLocked(jit, table);
@@ -397,7 +412,7 @@ static Jump findNextEntry(CCallHelpers& jit, VM& vm, bool isMap, GPRReg storage,
     return isAtEnd;
 }
 
-JumpList stepIterator(CCallHelpers& jit, VM& vm, bool isMap, GPRReg iterator, GPRReg iterable, GPRReg key, GPRReg value, std::array<GPRReg, 3> scratch)
+static JumpList stepIterator(CCallHelpers& jit, VM& vm, bool isMap, GPRReg iterator, GPRReg iterable, GPRReg key, GPRReg value, std::array<GPRReg, 3> scratch)
 {
     using enum JSMapIterator::Field;
     static_assert(std::to_underlying(Entry) == std::to_underlying(JSSetIterator::Field::Entry) && std::to_underlying(Storage) == std::to_underlying(JSSetIterator::Field::Storage)
@@ -452,7 +467,7 @@ JumpList stepIterator(CCallHelpers& jit, VM& vm, bool isMap, GPRReg iterator, GP
     return slowCases;
 }
 
-JumpList stepCursor(CCallHelpers& jit, VM& vm, bool isMap, GPRReg cursor, GPRReg from, GPRReg result, std::array<GPRReg, 4> scratch)
+static JumpList stepCursor(CCallHelpers& jit, VM& vm, bool isMap, GPRReg cursor, GPRReg from, GPRReg result, std::array<GPRReg, 4> scratch)
 {
     using Field = ForEachCursor::Field;
     auto [storage, entry, key, value] = scratch;
@@ -481,14 +496,14 @@ JumpList stepCursor(CCallHelpers& jit, VM& vm, bool isMap, GPRReg cursor, GPRReg
     return slowCases;
 }
 
-ForEachCursor::Field fieldOfCursorReadBy(Node* node)
+static ForEachCursor::Field fieldOfCursorReadBy(Node* node)
 {
     if (node->op() == MapIterationEntry)
         return ForEachCursor::Field::Entry;
     return node->op() == MapIterationEntryKey ? ForEachCursor::Field::Key : ForEachCursor::Field::Value;
 }
 
-JumpList findInWeakTable(CCallHelpers& jit, bool isMap, GPRReg table, GPRReg key, GPRReg hash, GPRReg result, std::array<GPRReg, 4> scratch)
+static JumpList findInWeakTable(CCallHelpers& jit, bool isMap, GPRReg table, GPRReg key, GPRReg hash, GPRReg result, std::array<GPRReg, 4> scratch)
 {
     using Bucket = WeakMapBucket<WeakMapBucketDataKeyValue>;
     static_assert(JSWeakMap::offsetOfVersion() == JSWeakSet::offsetOfVersion() && sizeof(Bucket) == 16 && sizeof(WeakMapBucket<WeakMapBucketDataKey>) == 8);
@@ -540,6 +555,7 @@ JumpList loadEnumeratedProperty(CCallHelpers& jit, GPRReg base, GPRReg enumerato
 
     jit.load32(structureID, scratch);
     slowCases.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, base, scratch, result));
+    slowCases.append(jit.branchIfEmpty(result));
     return slowCases;
 }
 
@@ -665,7 +681,7 @@ static Address fieldOf(GPRReg generator, JSGenerator::Field field)
     return Address(generator, JSGenerator::offsetOfInternalField(std::to_underlying(field)));
 }
 
-JumpList tryClaimGenerator(CCallHelpers& jit, GPRReg generator, GPRReg body, GPRReg state, GPRReg scratch)
+static JumpList tryClaimGenerator(CCallHelpers& jit, GPRReg generator, GPRReg body, GPRReg state, GPRReg scratch)
 {
     jit.moveTrustedValue(jsNull(), scratch);
     JumpList slowCases = jit.branch64(CCallHelpers::Equal, body, scratch);
@@ -681,7 +697,7 @@ JumpList tryClaimGenerator(CCallHelpers& jit, GPRReg generator, GPRReg body, GPR
     return slowCases;
 }
 
-void releaseGenerator(CCallHelpers& jit, GPRReg generator, GPRReg body, GPRReg isDone, GPRReg scratch)
+static void releaseGenerator(CCallHelpers& jit, GPRReg generator, GPRReg body, GPRReg isDone, GPRReg scratch)
 {
     jit.load32(fieldOf(generator, JSGenerator::Field::State), isDone);
     jit.compare32(CCallHelpers::Equal, isDone, TrustedImm32(std::to_underlying(JSGenerator::State::Executing)), isDone);
@@ -709,7 +725,7 @@ static void moveHold(CCallHelpers& jit, GPRReg hold, Address fromList, Address t
     jit.storePtr(hold, toList);
 }
 
-JumpList beginHold(CCallHelpers& jit, RunningVM currentVM, GPRReg lock, std::array<GPRReg, 4> scratch)
+static JumpList beginHold(CCallHelpers& jit, RunningVM currentVM, GPRReg lock, std::array<GPRReg, 4> scratch)
 {
     auto [word, holder, vm, hold] = scratch;
     loadVM(jit, currentVM, vm);
@@ -727,7 +743,7 @@ JumpList beginHold(CCallHelpers& jit, RunningVM currentVM, GPRReg lock, std::arr
     return slowCases;
 }
 
-JumpList endHold(CCallHelpers& jit, RunningVM currentVM, GPRReg lock, std::array<GPRReg, 3> scratch)
+static JumpList endHold(CCallHelpers& jit, RunningVM currentVM, GPRReg lock, std::array<GPRReg, 3> scratch)
 {
     auto [word, vm, hold] = scratch;
     loadVM(jit, currentVM, vm);
@@ -762,14 +778,14 @@ static Jump findPlaceOfThreadLocal(CCallHelpers& jit, RunningVM vm, GPRReg local
     return isNotRecent;
 }
 
-JumpList loadThreadLocal(CCallHelpers& jit, RunningVM vm, GPRReg local, GPRReg result, GPRReg scratch)
+static JumpList loadThreadLocal(CCallHelpers& jit, RunningVM vm, GPRReg local, GPRReg result, GPRReg scratch)
 {
     JumpList slowCases = findPlaceOfThreadLocal(jit, vm, local, scratch, result);
     jit.load64(Address(result), result);
     return slowCases;
 }
 
-JumpList storeThreadLocal(CCallHelpers& jit, RunningVM vm, GPRReg local, GPRReg value, GPRReg member, GPRReg scratch)
+static JumpList storeThreadLocal(CCallHelpers& jit, RunningVM vm, GPRReg local, GPRReg value, GPRReg member, GPRReg scratch)
 {
     JumpList slowCases = findPlaceOfThreadLocal(jit, vm, local, member, scratch);
     jit.store64(value, Address(scratch));
@@ -784,28 +800,383 @@ JumpList storeThreadLocal(CCallHelpers& jit, RunningVM vm, GPRReg local, GPRReg 
     return slowCases;
 }
 
-template<size_t count>
-class Temporaries {
-public:
-    explicit Temporaries(SpeculativeJIT* jit)
-    {
-        for (size_t i = 0; i < count; ++i) {
-            m_temporaries[i] = GPRTemporary(jit);
-            gprs[i] = m_temporaries[i].gpr();
-        }
+// See tryAtomicOnKnownSlot().
+static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
+{
+    using Entry = AtomicSlots::Entry;
+    const auto op = static_cast<NodeType>(r.variant);
+    const unsigned last = 2 + numExtraAtomicsArgs(op);
+    const GPRReg result = r[0], object = r[1], key = r[2], operand = r[3], place = r[last + 1], scratch1 = r[last + 2], scratch2 = r[last + 3];
+
+    loadVM(jit, r.runningVM, scratch1);
+    JumpList slowCases = branchIfSynchronizingHasWork(jit, scratch1);
+    jit.loadPtr(Address(scratch1, VM::offsetOfGroupMember()), scratch1);
+    jit.loadPtr(Address(scratch1, OBJECT_OFFSETOF(VMGroupMember, atomicSlots)), scratch1);
+    slowCases.append(jit.branchTestPtr(CCallHelpers::Zero, scratch1));
+    auto field = [&](ptrdiff_t offset) {
+        return BaseIndex(scratch1, place, CCallHelpers::TimesOne, OBJECT_OFFSETOF(AtomicSlots, entries) + offset);
+    };
+
+    // The word of a rope matches no name.
+    jit.loadPtr(Address(key, JSString::offsetOfValue()), scratch2);
+    jit.load32(Address(object, JSCell::structureIDOffset()), result);
+    jit.xor32(result, scratch2, place);
+    CCallHelpers::Label search = jit.label();
+    jit.and32(TrustedImm32(AtomicSlots::maskOfOffset), place);
+    Jump isOtherName = jit.branch64(CCallHelpers::NotEqual, field(OBJECT_OFFSETOF(Entry, name)), scratch2);
+    jit.load32(field(OBJECT_OFFSETOF(Entry, structureID)), scratch2);
+    Jump found = jit.branch32(CCallHelpers::Equal, scratch2, result);
+    jit.loadPtr(Address(key, JSString::offsetOfValue()), scratch2);
+    isOtherName.link(&jit);
+    slowCases.append(jit.branchTest64(CCallHelpers::Zero, field(OBJECT_OFFSETOF(Entry, name))));
+    jit.add32(TrustedImm32(sizeof(Entry)), place);
+    jit.jump().linkTo(search, &jit);
+
+    found.link(&jit);
+    if (op != AtomicsLoad) {
+        jit.loadPtr(field(OBJECT_OFFSETOF(Entry, plainStores)), scratch2);
+        slowCases.append(jit.branchTestPtr(CCallHelpers::Zero, scratch2));
+        slowCases.append(jit.branch8(CCallHelpers::NotEqual, Address(scratch2, WatchpointSet::offsetOfState()), TrustedImm32(IsWatched)));
     }
+    // The address depends on the load of the structure.
+    jit.load32(field(OBJECT_OFFSETOF(Entry, offset)), place);
+    if (op == AtomicsLoad)
+        slowCases.append(jit.branch32(CCallHelpers::AboveOrEqual, place, TrustedImm32(firstOutOfLineOffset)));
+    jit.getEffectiveAddress(BaseIndex(object, place, CCallHelpers::TimesEight, JSObject::offsetOfInlineStorage()), place);
 
-    std::array<GPRReg, count> gprs;
+    CCallHelpers::Label retry = jit.label();
+#if CPU(ARM64)
+    jit.loadAcq64(Address(place), result);
+#else
+    jit.load64(Address(place), result);
+#endif
+    slowCases.append(jit.branchIfEmpty(result));
+    if (op == AtomicsLoad)
+        return slowCases;
 
-private:
-    std::array<GPRTemporary, count> m_temporaries;
-};
+    JumpList done;
+    auto checkAreInt32s = [&] {
+        jit.and64(result, operand, scratch2);
+        slowCases.append(jit.branchIfNotInt32(scratch2, DoNotHaveTagRegisters));
+    };
+    if (op == AtomicsCompareExchange) {
+        Jump isSame = jit.branch64(CCallHelpers::Equal, result, operand);
+        Jump isNumber = jit.branchIfNumber(result, DoNotHaveTagRegisters);
+        done.append(jit.branchIfNotCell(result, DoNotHaveTagRegisters));
+        done.append(jit.branchIfObject(result));
+        isNumber.link(&jit);
+        checkAreInt32s();
+        done.append(jit.jump());
+        isSame.link(&jit);
+    }
+    if (op == AtomicsCompareExchange || op == AtomicsExchange || op == AtomicsStore)
+        jit.move(r[last], scratch2);
+    else {
+        checkAreInt32s();
+        if (op == AtomicsAdd)
+            slowCases.append(jit.branchAdd32(CCallHelpers::Overflow, result, operand, scratch2));
+        else if (op == AtomicsSub)
+            slowCases.append(jit.branchSub32(CCallHelpers::Overflow, result, operand, scratch2));
+        else if (op == AtomicsOr)
+            jit.or32(result, operand, scratch2);
+        else if (op == AtomicsXor)
+            jit.xor32(result, operand, scratch2);
+        jit.or64(TrustedImm64(JSValue::NumberTag), scratch2);
+    }
+    jit.move(result, scratch1);
+    tryCompareAndSwap(jit, scratch1, scratch2, Address(place)).linkTo(retry, &jit);
+    if (op == AtomicsStore)
+        jit.move(operand, result);
+    done.link(&jit);
+    return slowCases;
+}
+
+Form formOf(Node* node)
+{
+#define FORM(numberOfScratch, writes, ...) \
+    return { numberOfScratch, writes, [](CCallHelpers& jit, const Context& r) -> JumpList { __VA_ARGS__; }, variant }
+
+    unsigned variant = 0;
+    switch (node->op()) {
+    case MapOrSetSize:
+        FORM(0, false, return loadSize(jit, r[1], r[0]));
+    case MapIteratorStep:
+        variant = node->child1().useKind() == MapIteratorObjectUse;
+        FORM(3, true, return stepIterator(jit, r.vm, r.variant, r[2], r[3], r[0], r[1], { r[5], r[6], r[7] }));
+    case MapIterationNext:
+        variant = node->bucketOwnerType() == BucketOwnerType::Map;
+        FORM(4, true, return stepCursor(jit, r.vm, r.variant, r[1], r[2], r[0], { r[3], r[4], r[5], r[6] }));
+    case MapIterationEntry:
+    case MapIterationEntryKey:
+    case MapIterationEntryValue:
+        variant = std::to_underlying(fieldOfCursorReadBy(node));
+        FORM(0, false, jit.load64(slotOf(r[1], r.variant), r[0]); return { });
+    case WeakMapGet:
+        variant = node->child1().useKind() == WeakMapObjectUse;
+        FORM(4, false, return findInWeakTable(jit, r.variant, r[1], r[2], r[3], r[0], { r[4], r[5], r[6], r[7] }));
+    case GetRegExpObjectLastIndex:
+        FORM(1, false, return loadLastIndex(jit, r.runningVM, r[1], r[0], r[2]));
+    case SetRegExpObjectLastIndex:
+        FORM(1, true, return storeLastIndex(jit, r.runningVM, r[1], r[2], r[0], r[3]));
+    case ClaimGenerator:
+        FORM(1, true, return tryClaimGenerator(jit, r[1], r[2], r[0], r[3]));
+    case ReleaseGenerator:
+        FORM(1, true, releaseGenerator(jit, r[1], r[2], r[0], r[3]); return { });
+    case BeginHold:
+        FORM(3, true, return beginHold(jit, r.runningVM, r[1], { r[0], r[2], r[3], r[4] }));
+    case EndHold:
+        FORM(2, true, return endHold(jit, r.runningVM, r[1], { r[0], r[2], r[3] }));
+    case GetThreadLocal:
+        FORM(1, false, return loadThreadLocal(jit, r.runningVM, r[1], r[0], r[2]));
+    case PutThreadLocal:
+        FORM(1, true, return storeThreadLocal(jit, r.runningVM, r[1], r[2], r[0], r[3]));
+    case AtomicsAdd:
+    case AtomicsAnd:
+    case AtomicsCompareExchange:
+    case AtomicsExchange:
+    case AtomicsLoad:
+    case AtomicsOr:
+    case AtomicsStore:
+    case AtomicsSub:
+    case AtomicsXor:
+        return { 3, true, performAtomicOnProperty, node->op() };
+    default:
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+#undef FORM
+}
+
+bool hasSlowCases(Node* node)
+{
+    return node->op() != MapIterationEntry && node->op() != MapIterationEntryKey && node->op() != MapIterationEntryValue && node->op() != ReleaseGenerator;
+}
 
 } // namespace SharedBuiltins
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMapOrSetSizeWithThreads, UCPUStrictInt32, (JSCell* table))
+void SpeculativeJIT::compileBuiltinWithThreads(Node* node)
 {
-    return toUCPUStrictInt32(table->type() == JSMapType ? uncheckedDowncast<JSMap>(table)->size() : uncheckedDowncast<JSSet>(table)->size());
+    const SharedBuiltins::Form form = SharedBuiltins::formOf(node);
+    SharedBuiltins::Context context { vm(), &vm(), form.variant };
+    unsigned count = 0;
+    auto addTemporaries = [&](unsigned number) {
+        while (number--)
+            context.registers[count++] = allocate();
+    };
+
+    const unsigned numberOfChildren = m_graph.numChildren(node);
+    for (unsigned i = 0; i < numberOfChildren && m_graph.child(node, i); ++i)
+        speculate(node, m_graph.child(node, i));
+    addTemporaries(node->isTuple() ? 2 : 1);
+    for (unsigned i = 0; i < numberOfChildren && m_graph.child(node, i); ++i)
+        context.registers[count++] = fillJSValue(m_graph.child(node, i));
+    auto child = [&, last = count - 1](unsigned number) { return context[std::min(number, last)]; };
+    addTemporaries(form.numberOfScratch);
+    auto unlockAll = makeScopeExit([&] {
+        while (count)
+            unlock(context[--count]);
+    });
+
+    JumpList slowCases = form.emit(*this, context);
+    const GPRReg result = context[0];
+
+    if (node->op() == MapIteratorStep) {
+        const GPRReg value = context[1];
+        const GPRReg isDone = context[5];
+        Vector<SilentRegisterSavePlan> savePlans;
+        silentSpillAllRegistersImpl(false, savePlans, result, value);
+        addSlowPathGeneratorLambda([=, this, iterator = context[2], done = label()] {
+            slowCases.link(this);
+            silentSpill(savePlans);
+            setupArguments<decltype(operationMapIteratorStep)>(iterator);
+            appendCallSetResult(operationMapIteratorStep, result, value);
+            silentFill(savePlans);
+            jump().linkTo(done, this);
+        });
+        moveFalseTo(isDone);
+        Jump found = branchIfNotEmpty(result);
+        moveTrueTo(isDone);
+        move(context[4], result);
+        move(context[4], value);
+        found.link(this);
+        useChildren(node);
+        jsValueTupleResultWithoutUsingChildren(result, node, 0);
+        jsValueTupleResultWithoutUsingChildren(value, node, 1);
+        jsValueTupleResultWithoutUsingChildren(isDone, node, 2, DataFormatJSBoolean);
+        return;
+    }
+
+    Jump isStored = node->op() == SetRegExpObjectLastIndex ? jump() : Jump();
+    if (!slowCases.empty()) {
+        addSlowPathGenerator(slowPathCall(slowCases, this, operationBuiltinWithThreads, NeedToSpill,
+            node->op() == BeginHold || node->hasArrayMode() ? ExceptionCheckRequirement::CheckNeeded : ExceptionCheckRequirement::CheckNotNeeded,
+            result, LinkableConstant::globalObject(*this, node), child(1), child(2), child(3), child(4), TrustedImm32(node->op())));
+    }
+    if (isStored.isSet()) {
+        speculationCheck(ExoticObjectMode, JSValueSource(), nullptr, branchTest32(Zero, result));
+        isStored.link(this);
+    }
+
+    if (node->op() == MapOrSetSize || node->op() == ClaimGenerator)
+        strictInt32Result(result, node);
+    else if (node->op() == ReleaseGenerator)
+        unblessedBooleanResult(result, node);
+    else if (node->hasResult())
+        jsValueResult(result, node);
+    else
+        noResult(node);
+}
+
+#pragma clang attribute pop
+
+// JSGlobalObject::vm() without its call.
+static ALWAYS_INLINE VM& runningVM(JSGlobalObject* globalObject)
+{
+#if ENABLE(AOT)
+    if (VM* vm = AOT::Ownership::s_wordsOfThread->vm) [[likely]] {
+        ASSERT(vm == &globalObject->vm());
+        return *vm;
+    }
+#endif
+    return globalObject->vm();
+}
+
+#if ENABLE(AOT)
+// What the thunk of a write does, for a cell that C++ is about to lock.
+static NEVER_INLINE void considerAdopting(VM& vm, JSCell* cell)
+{
+    using namespace AOT::Ownership;
+    AOT::OwnershipWords& words = vm.ownership();
+    auto& header = headerOf(ThreadLocks::wordOf(cell));
+    uint32_t found = header.load(std::memory_order_relaxed);
+    const uint32_t owned = WTF::atomicLoad<MemoryOrder::Relaxed>(&words.owned);
+    if (tagIn(found) == tagIn(owned))
+        return;
+    if (tagIn(found) == static_cast<int>(CellState::DefinitelyWhite) && !(found & lockBits) && tagIn(owned) >= FirstOwner && !cell->isPreciseAllocation() && &cell->owningVM() == &vm)
+        header.compare_exchange_strong(found, (found & ~tagMask) | (owned & tagMask));
+    else if (--words.locksUntilReview < 0)
+        reviewWrite(vm, cell);
+}
+#endif
+
+// False if it takes the lock or another storage.
+template<typename Collection>
+static ALWAYS_INLINE bool tryAddAsOwner([[maybe_unused]] VM& vm, [[maybe_unused]] JSGlobalObject* globalObject, [[maybe_unused]] Collection* table, [[maybe_unused]] JSValue key, [[maybe_unused]] JSValue value, [[maybe_unused]] uint32_t hash)
+{
+#if ENABLE(AOT)
+    using Helper = typename Collection::Helper;
+    if (!AOT::Ownership::tryBeginSectionAsOwner(vm.ownership(), table)) {
+        considerAdopting(vm, table);
+        return false;
+    }
+    auto* storage = table->storage() ? &Helper::ordinary(*table->storage()) : nullptr;
+    const bool isDone = storage && [&] ALWAYS_INLINE_LAMBDA {
+        const auto capacity = Helper::capacity(*storage);
+        const auto bucket = Helper::bucketIndex(capacity, hash);
+        for (JSValue link = Helper::get(*storage, bucket); link; link = Helper::get(*storage, Helper::toNumber(link) + Helper::ChainOffset)) {
+            // Keys that have been hashed are no ropes.
+            JSValue other = Helper::get(*storage, Helper::toNumber(link));
+            if (other != key && !(key.isCell() && !key.isObject() && other.isCell() && areKeysEqual(globalObject, key, other)))
+                continue;
+            publicationFence();
+            if constexpr (std::is_same_v<Collection, JSMap>)
+                Helper::set(*storage, Helper::toNumber(link) + 1, value);
+            return true;
+        }
+        const auto entry = Helper::usedCapacity(*storage);
+        if (entry >= Helper::dataCapacity(capacity))
+            return false;
+
+        // Readers see no section, so they get the held bit.
+        auto& word = ThreadLocks::wordOf(table);
+        const uint8_t bits = word.load(std::memory_order_relaxed);
+        word.store(bits | ThreadLocks::heldBit, std::memory_order_relaxed);
+        WTF::storeStoreFence();
+        const auto index = Helper::entryDataStartIndex(Helper::dataTableStartIndex(capacity), entry);
+        Helper::incrementAliveEntryCount(*storage);
+        Helper::addToChain(*storage, bucket, index);
+        Helper::set(*storage, index, key);
+        if constexpr (std::is_same_v<Collection, JSMap>)
+            Helper::set(*storage, index + 1, value);
+        word.store(bits, std::memory_order_release);
+        return true;
+    }();
+    AOT::Ownership::endSection(vm.ownership());
+    if (isDone && (key.isCell() || value.isCell()))
+        vm.writeBarrier(storage);
+    return isDone;
+#else
+    return false;
+#endif
+}
+
+#define BEGIN_OPERATION() \
+    assumeThreadsEnabledIs<true>(); \
+    VM& vm = runningVM(globalObject); \
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm); \
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame); \
+    auto scope = DECLARE_THROW_SCOPE(vm)
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationBuiltinWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* base, EncodedJSValue child2, EncodedJSValue child3, EncodedJSValue child4, int32_t nodeType))
+{
+    BEGIN_OPERATION();
+    scope.release();
+    const JSValue operand = JSValue::decode(child2);
+    auto performAtomic = [&](PropertyAtomic operation) {
+        std::array arguments { JSValue::encode(base), child2, child3, child4 };
+        return performPropertyAtomic(globalObject, ArgList(arguments.data(), arguments.size()), operation);
+    };
+    switch (static_cast<NodeType>(nodeType)) {
+    case AtomicsAdd:
+        return performAtomic(PropertyAtomic::Add);
+    case AtomicsAnd:
+        return performAtomic(PropertyAtomic::And);
+    case AtomicsCompareExchange:
+        return performAtomic(PropertyAtomic::CompareExchange);
+    case AtomicsExchange:
+        return performAtomic(PropertyAtomic::Exchange);
+    case AtomicsLoad:
+        return performAtomic(PropertyAtomic::Load);
+    case AtomicsOr:
+        return performAtomic(PropertyAtomic::Or);
+    case AtomicsStore:
+        return performAtomic(PropertyAtomic::Store);
+    case AtomicsSub:
+        return performAtomic(PropertyAtomic::Sub);
+    case AtomicsXor:
+        return performAtomic(PropertyAtomic::Xor);
+    case MapOrSetSize:
+        return base->type() == JSMapType ? uncheckedDowncast<JSMap>(base)->size() : uncheckedDowncast<JSSet>(base)->size();
+    case MapIterationNext:
+        if (ForEachCursor::get(base, ForEachCursor::Field::Table).asCell()->type() == JSMapType)
+            return ForEachCursor::advance<JSMap>(vm, base, operand);
+        return ForEachCursor::advance<JSSet>(vm, base, operand);
+    case WeakMapGet:
+        return JSValue::encode(base->type() == JSWeakMapType ? uncheckedDowncast<JSWeakMap>(base)->findWithThreads(operand.asCell()) : uncheckedDowncast<JSWeakSet>(base)->findWithThreads(operand.asCell()));
+    case GetRegExpObjectLastIndex:
+        return JSValue::encode(uncheckedDowncast<RegExpObject>(base)->getLastIndex());
+    case SetRegExpObjectLastIndex:
+        // The fast path needs an entry, also while there is no other thread.
+        if (!vm.hasOwnLastIndices())
+            vm.setHasOwnLastIndices(true);
+        return uncheckedDowncast<RegExpObject>(base)->setLastIndex(globalObject, operand, /* shouldThrow */ false);
+    case ClaimGenerator:
+        // The caller may have put the body back.
+        vm.writeBarrier(base);
+        return static_cast<uint32_t>(claimGenerator(vm, uncheckedDowncast<JSGenerator>(base), operand));
+    case BeginHold:
+        uncheckedDowncast<JSThreadLock>(base)->beginBuiltinHold(globalObject);
+        return 0;
+    case EndHold:
+        JSThreadLock::endBuiltinHold(vm);
+        return 0;
+    case GetThreadLocal:
+        return JSValue::encode(uncheckedDowncast<JSThreadLocal>(base)->value(vm));
+    case PutThreadLocal:
+        uncheckedDowncast<JSThreadLocal>(base)->setValue(vm, operand);
+        return 0;
+    default:
+        RELEASE_ASSERT_NOT_REACHED();
+    }
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMapIteratorStep, UGPRPair, (JSCell* iterator))
@@ -819,222 +1190,177 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMapIteratorStep, UGPRPair, (JSCell* i
     return makeUGPRPair(JSValue::encode(key), JSValue::encode(value));
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAdvanceForEachCursor, EncodedJSValue, (JSCell* cursor, int32_t from))
-{
-    VM& vm = cursor->vm();
-    if (ForEachCursor::get(cursor, ForEachCursor::Field::Table).asCell()->type() == JSMapType)
-        return ForEachCursor::advance<JSMap>(vm, cursor, jsNumber(from));
-    return ForEachCursor::advance<JSSet>(vm, cursor, jsNumber(from));
-}
-
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWeakMapGetWithThreads, EncodedJSValue, (JSCell* table, JSCell* key))
-{
-    return JSValue::encode(table->type() == JSWeakMapType ? uncheckedDowncast<JSWeakMap>(table)->findWithThreads(key) : uncheckedDowncast<JSWeakSet>(table)->findWithThreads(key));
-}
-
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationGetLastIndexWithThreads, EncodedJSValue, (RegExpObject* object))
-{
-    return JSValue::encode(object->getLastIndex());
-}
-
-JSC_DEFINE_JIT_OPERATION(operationTrySetLastIndexWithThreads, size_t, (JSGlobalObject* globalObject, RegExpObject* object, EncodedJSValue value))
-{
-    VM& vm = globalObject->vm();
-    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
-    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
-    auto scope = DECLARE_THROW_SCOPE(vm);
-    OPERATION_RETURN(scope, object->setLastIndex(globalObject, JSValue::decode(value), /* shouldThrow */ false));
-}
-
 JSC_DEFINE_JIT_OPERATION(operationAsyncIteratorNext, EncodedJSValue, (JSGlobalObject* globalObject, JSObject* iterator, EncodedJSValue resumeValue))
 {
-    VM& vm = globalObject->vm();
-    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
-    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
-    auto scope = DECLARE_THROW_SCOPE(vm);
+    BEGIN_OPERATION();
     // With threads it uses no driver, and gives a promise.
     OPERATION_RETURN(scope, JSValue::encode(asyncIteratorNextWithDriver(globalObject, iterator, nullptr, JSValue::decode(resumeValue), &vm.syncResumeCallCache())));
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationClaimGenerator, UCPUStrictInt32, (JSCell* generator, EncodedJSValue body))
+JSC_DEFINE_JIT_OPERATION(operationNewFulfilledPromise, JSCell*, (JSGlobalObject* globalObject, EncodedJSValue value))
 {
-    VM& vm = generator->vm();
-    // The caller may have put the body back.
-    vm.writeBarrier(generator);
-    return toUCPUStrictInt32(claimGenerator(vm, uncheckedDowncast<JSGenerator>(generator), JSValue::decode(body)));
+    BEGIN_OPERATION();
+    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    promise->fulfill(vm, JSValue::decode(value));
+    OPERATION_RETURN(scope, promise);
 }
 
-JSC_DEFINE_JIT_OPERATION(operationBeginHold, void, (JSGlobalObject* globalObject, JSCell* lock))
+JSC_DEFINE_JIT_OPERATION(operationGetByValObjectStringWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* base, JSCell* key))
 {
-    VM& vm = globalObject->vm();
-    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
-    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
-    auto scope = DECLARE_THROW_SCOPE(vm);
-    uncheckedDowncast<JSThreadLock>(lock)->beginBuiltinHold(globalObject);
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, JSValue::encode(getByValWithThreads(globalObject, base, base, key, nullptr)));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationPutByValCellStringStrictWithThreads, void, (JSGlobalObject* globalObject, JSCell* base, JSCell* key, EncodedJSValue value))
+{
+    BEGIN_OPERATION();
+    putByValWithThreads(globalObject, base, key, JSValue::decode(value), nullptr, ECMAMode::strict(), /* isDirect */ false);
     OPERATION_RETURN(scope);
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationEndHold, void, (JSCell* lock))
+JSC_DEFINE_JIT_OPERATION(operationPutByValCellStringSloppyWithThreads, void, (JSGlobalObject* globalObject, JSCell* base, JSCell* key, EncodedJSValue value))
 {
-    VM& vm = lock->vm();
-    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
-    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
-    JSThreadLock::endBuiltinHold(vm);
+    BEGIN_OPERATION();
+    putByValWithThreads(globalObject, base, key, JSValue::decode(value), nullptr, ECMAMode::sloppy(), /* isDirect */ false);
+    OPERATION_RETURN(scope);
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationGetThreadLocal, EncodedJSValue, (JSCell* local))
+// No other thread can change its lastIndex, so a search with it runs no JavaScript.
+static NEVER_INLINE RegExpObject* newRegExpObject(VM& vm, JSGlobalObject* globalObject, RegExp* regExp, JSValue lastIndex = jsNumber(0))
 {
-    VM& vm = local->vm();
-    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
-    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
-    return JSValue::encode(uncheckedDowncast<JSThreadLocal>(local)->value(vm));
+    return RegExpObject::create(vm, globalObject->regExpStructure(), regExp, lastIndex);
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPutThreadLocal, void, (JSCell* local, EncodedJSValue value))
+JSC_DEFINE_JIT_OPERATION(operationRegExpExecNonGlobalOrStickyWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, RegExp* regExp, JSString* string))
 {
-    VM& vm = local->vm();
-    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
-    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
-    uncheckedDowncast<JSThreadLocal>(local)->setValue(vm, JSValue::decode(value));
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, JSValue::encode(newRegExpObject(vm, globalObject, regExp)->exec(globalObject, string)));
 }
 
-void SpeculativeJIT::compileBuiltinWithThreads(Node* node)
+JSC_DEFINE_JIT_OPERATION(operationRegExpExecStickyKnownRegExpWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, RegExp*, RegExpObject* object, JSString* string))
 {
-    using namespace SharedBuiltins;
-    auto callIfSlow = [&](JumpList slowCases, auto operation, auto... resultAndArguments) {
-        addSlowPathGenerator(slowPathCall(slowCases, this, operation, NeedToSpill, ExceptionCheckRequirement::CheckNotNeeded, resultAndArguments...));
-    };
-    m_graph.doToChildren(node, [&](Edge edge) {
-        speculate(node, edge);
-    });
-    SpeculateCellOperand baseOperand(this, m_graph.child(node, 0));
-    const GPRReg base = baseOperand.gpr();
-    GPRTemporary resultTemporary(this);
-    const GPRReg result = resultTemporary.gpr();
-
-    switch (node->op()) {
-    case MapOrSetSize:
-        callIfSlow(loadSize(*this, base, result), operationMapOrSetSizeWithThreads, result, base);
-        return strictInt32Result(result, node);
-
-    case MapIteratorStep: {
-        JSValueOperand iterableOperand(this, node->child2());
-        JSValueOperand valueAtEndOperand(this, node->child3());
-        const GPRReg iterable = iterableOperand.gpr();
-        const GPRReg valueAtEnd = valueAtEndOperand.gpr();
-        Temporaries<4> temporaries(this);
-        auto [key, value, scratch1, scratch2] = temporaries.gprs;
-
-        JumpList slowCases = stepIterator(*this, vm(), node->child1().useKind() == MapIteratorObjectUse, base, iterable, key, value, { result, scratch1, scratch2 });
-        Vector<SilentRegisterSavePlan> savePlans;
-        silentSpillAllRegistersImpl(false, savePlans, key, value);
-        addSlowPathGeneratorLambda([=, this, done = label()] {
-            slowCases.link(this);
-            silentSpill(savePlans);
-            setupArguments<decltype(operationMapIteratorStep)>(base);
-            appendCallSetResult(operationMapIteratorStep, key, value);
-            silentFill(savePlans);
-            jump().linkTo(done, this);
-        });
-        moveFalseTo(result);
-        Jump found = branchIfNotEmpty(key);
-        moveTrueTo(result);
-        move(valueAtEnd, key);
-        move(valueAtEnd, value);
-        found.link(this);
-
-        useChildren(node);
-        jsValueTupleResultWithoutUsingChildren(key, node, 0);
-        jsValueTupleResultWithoutUsingChildren(value, node, 1);
-        jsValueTupleResultWithoutUsingChildren(result, node, 2, DataFormatJSBoolean);
-        return;
-    }
-
-    case MapIterationNext: {
-        SpeculateInt32Operand fromOperand(this, node->child2());
-        const GPRReg from = fromOperand.gpr();
-        Temporaries<4> scratch(this);
-        callIfSlow(stepCursor(*this, vm(), node->bucketOwnerType() == BucketOwnerType::Map, base, from, result, scratch.gprs), operationAdvanceForEachCursor, result, base, from);
-        return cellResult(result, node);
-    }
-
-    case MapIterationEntry:
-    case MapIterationEntryKey:
-    case MapIterationEntryValue:
-        load64(slotOf(base, std::to_underlying(fieldOfCursorReadBy(node))), result);
-        return jsValueResult(result, node);
-
-    case WeakMapGet: {
-        SpeculateCellOperand keyOperand(this, node->child2());
-        SpeculateInt32Operand hashOperand(this, node->child3());
-        const GPRReg key = keyOperand.gpr();
-        const GPRReg hash = hashOperand.gpr();
-        Temporaries<4> scratch(this);
-        callIfSlow(findInWeakTable(*this, node->child1().useKind() == WeakMapObjectUse, base, key, hash, result, scratch.gprs), operationWeakMapGetWithThreads, result, base, key);
-        return jsValueResult(result, node);
-    }
-
-    case GetRegExpObjectLastIndex: {
-        GPRTemporary scratch(this);
-        callIfSlow(loadLastIndex(*this, &vm(), base, result, scratch.gpr()), operationGetLastIndexWithThreads, result, base);
-        return jsValueResult(result, node);
-    }
-
-    case SetRegExpObjectLastIndex: {
-        JSValueOperand valueOperand(this, node->child2());
-        const GPRReg value = valueOperand.gpr();
-        GPRTemporary scratch(this);
-        JumpList slowCases = storeLastIndex(*this, &vm(), base, value, result, scratch.gpr());
-        Jump done = jump();
-        addSlowPathGenerator(slowPathCall(slowCases, this, operationTrySetLastIndexWithThreads, result, LinkableConstant::globalObject(*this, node), base, value));
-        speculationCheck(ExoticObjectMode, JSValueSource(), nullptr, branchTest32(Zero, result));
-        done.link(this);
-        return noResult(node);
-    }
-
-    case ClaimGenerator:
-    case ReleaseGenerator: {
-        JSValueOperand bodyOperand(this, node->child2());
-        const GPRReg body = bodyOperand.gpr();
-        GPRTemporary scratch(this);
-        if (node->op() == ReleaseGenerator) {
-            releaseGenerator(*this, base, body, result, scratch.gpr());
-            return unblessedBooleanResult(result, node);
-        }
-        callIfSlow(tryClaimGenerator(*this, base, body, result, scratch.gpr()), operationClaimGenerator, result, base, body);
-        return strictInt32Result(result, node);
-    }
-
-    case BeginHold: {
-        Temporaries<4> scratch(this);
-        addSlowPathGenerator(slowPathCall(beginHold(*this, &vm(), base, scratch.gprs), this, operationBeginHold, NoResult, LinkableConstant::globalObject(*this, node), base));
-        return noResult(node);
-    }
-
-    case EndHold: {
-        Temporaries<3> scratch(this);
-        callIfSlow(endHold(*this, &vm(), base, scratch.gprs), operationEndHold, NoResult, base);
-        return noResult(node);
-    }
-
-    case GetThreadLocal: {
-        GPRTemporary scratch(this);
-        callIfSlow(loadThreadLocal(*this, &vm(), base, result, scratch.gpr()), operationGetThreadLocal, result, base);
-        return jsValueResult(result, node);
-    }
-
-    case PutThreadLocal: {
-        JSValueOperand valueOperand(this, node->child2());
-        const GPRReg value = valueOperand.gpr();
-        GPRTemporary scratch(this);
-        callIfSlow(storeThreadLocal(*this, &vm(), base, value, result, scratch.gpr()), operationPutThreadLocal, NoResult, base, value);
-        return noResult(node);
-    }
-
-    default:
-        DFG_CRASH(m_graph, node, "No form for threads"_s);
-    }
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, JSValue::encode(object->exec(globalObject, string)));
 }
+
+JSC_DEFINE_JIT_OPERATION(operationRegExpMatchFastGlobalStringWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, RegExp* regExp, JSString* string))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, JSValue::encode(newRegExpObject(vm, globalObject, regExp)->matchGlobal(globalObject, string)));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationRegExpTestStringWithThreads, size_t, (JSGlobalObject* globalObject, RegExpObject* object, JSString* string))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, object->test(globalObject, string));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationNewRegExpWithLastIndexWithThreads, JSCell*, (JSGlobalObject* globalObject, JSCell* regExp, EncodedJSValue lastIndex))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, newRegExpObject(vm, globalObject, uncheckedDowncast<RegExp>(regExp), JSValue::decode(lastIndex))->markAsSharedByThreads());
+}
+
+JSC_DEFINE_JIT_OPERATION(operationStringSubstrWithThreads, JSCell*, (JSGlobalObject* globalObject, JSCell* string, int32_t from, int32_t length))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, jsSubstring(globalObject, vm, asString(string), from, length));
+}
+
+static NEVER_INLINE bool isLess(JSGlobalObject* globalObject, JSString* a, JSString* b)
+{
+    assumeThreadsEnabledIs<true>();
+    auto view = a->view(globalObject);
+    return !view->isNull() && codePointCompareLessThan(view, b->view(globalObject));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationCompareStringLessWithThreads, uintptr_t, (JSGlobalObject* globalObject, JSString* a, JSString* b))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, isLess(globalObject, a, b));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationCompareStringLessEqWithThreads, uintptr_t, (JSGlobalObject* globalObject, JSString* a, JSString* b))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, !isLess(globalObject, b, a));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationCompareStringGreaterWithThreads, uintptr_t, (JSGlobalObject* globalObject, JSString* a, JSString* b))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, isLess(globalObject, b, a));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationCompareStringGreaterEqWithThreads, uintptr_t, (JSGlobalObject* globalObject, JSString* a, JSString* b))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, !isLess(globalObject, a, b));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationHasOwnPropertyWithThreads, size_t, (JSGlobalObject* globalObject, JSObject* object, EncodedJSValue encodedKey))
+{
+    BEGIN_OPERATION();
+    JSValue key = JSValue::decode(encodedKey);
+    if (key.isString()) {
+        auto name = asString(key)->toAtomString(globalObject);
+        OPERATION_RETURN_IF_EXCEPTION(scope, false);
+        OPERATION_RETURN(scope, objectPrototypeHasOwnProperty(globalObject, object, name.data));
+    }
+    Identifier name = key.toPropertyKey(globalObject);
+    OPERATION_RETURN_IF_EXCEPTION(scope, false);
+    OPERATION_RETURN(scope, objectPrototypeHasOwnProperty(globalObject, object, name));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationMapHashWithThreads, UCPUStrictInt32, (JSGlobalObject* globalObject, EncodedJSValue key))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, toUCPUStrictInt32(jsMapHash(globalObject, vm, JSValue::decode(key))));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationMapGetWithThreads, JSValue*, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, uncheckedDowncast<JSMap>(table)->getKeySlot(globalObject, JSValue::decode(key), hash));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationSetGetWithThreads, JSValue*, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, uncheckedDowncast<JSSet>(table)->getKeySlot(globalObject, JSValue::decode(key), hash));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationSetAddWithThreads, void, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))
+{
+    BEGIN_OPERATION();
+    auto* set = uncheckedDowncast<JSSet>(table);
+    if (!tryAddAsOwner(vm, globalObject, set, JSValue::decode(key), jsUndefined(), hash))
+        set->addNormalized(globalObject, JSValue::decode(key), JSValue(), hash);
+    OPERATION_RETURN(scope);
+}
+
+JSC_DEFINE_JIT_OPERATION(operationMapSetWithThreads, void, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, EncodedJSValue value, int32_t hash))
+{
+    BEGIN_OPERATION();
+    auto* map = uncheckedDowncast<JSMap>(table);
+    if (!tryAddAsOwner(vm, globalObject, map, JSValue::decode(key), JSValue::decode(value), hash))
+        map->addNormalized(globalObject, JSValue::decode(key), JSValue::decode(value), hash);
+    OPERATION_RETURN(scope);
+}
+
+JSC_DEFINE_JIT_OPERATION(operationSetDeleteWithThreads, size_t, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, uncheckedDowncast<JSSet>(table)->removeNormalized(globalObject, JSValue::decode(key), hash));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationMapDeleteWithThreads, size_t, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))
+{
+    BEGIN_OPERATION();
+    OPERATION_RETURN(scope, uncheckedDowncast<JSMap>(table)->removeNormalized(globalObject, JSValue::decode(key), hash));
+}
+
+#undef BEGIN_OPERATION
 
 } // namespace JSC::DFG
 

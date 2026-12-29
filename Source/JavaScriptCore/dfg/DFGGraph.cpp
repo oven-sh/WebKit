@@ -1108,6 +1108,9 @@ bool Graph::watchCondition(const ObjectPropertyCondition& key)
     if (!key.isWatchable(PropertyCondition::MakeNoChanges))
         return false;
 
+    if (key.kind() != PropertyCondition::AbsenceOfSetEffect && !tryFoldMutableValue())
+        return false;
+
     DesiredWeakReferences& weakReferences = m_plan.weakReferences();
     weakReferences.addLazily(key.object());
     if (key.hasPrototype())
@@ -1116,8 +1119,6 @@ bool Graph::watchCondition(const ObjectPropertyCondition& key)
         weakReferences.addLazily(key.requiredValue());
 
     m_plan.watchpoints().addLazily(key);
-    if (usesThreads() && key.kind() == PropertyCondition::Equivalence)
-        m_sharedHeap.foldedNames.add(key.uid());
 
     if (key.kind() == PropertyCondition::Presence)
         m_safeToLoad.add(std::make_pair(key.object(), key.offset()));
@@ -1495,11 +1496,12 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
         value = activation->variableAt(offset).get();
         if (!value)
             return JSValue();
+
+        if (!entry->isReadOnly() && !tryFoldMutableValue())
+            return JSValue();
     }
     
     watchpoints().addLazily(*set);
-    if (usesThreads())
-        m_sharedHeap.foldedScopeOffsets.set(offset.offset());
     
     return value;
 }

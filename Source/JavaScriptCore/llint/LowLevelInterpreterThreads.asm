@@ -68,11 +68,19 @@ macro profileBase(size, opcodeStruct, get, metadata)
 end
 
 # The byte has to be what is in t0, without the lock's bits. That stays there for unlockCell().
-# Only C++ locks a cell whose tag is AOT::Ownership::SharedRead or above.
-macro tryLockCell(cell, scratch, slow)
+# Only C++ locks a cell whose tag is AOT::Ownership::SharedRead or above, unless that is the tag which the VM has for the JIT.
+macro tryLockCell(cell, scratch, loadVM, slow)
     if X86_64
         loadi JSCell::m_indexingTypeAndMisc[cell], scratch
-        biaeq scratch, 0x05000000, slow
+        bib scratch, 0x05000000, .mayLock
+        loadVM(scratch)
+        loadi VM::m_ownership + AOT::OwnershipWords::tag[scratch], scratch
+        btiz scratch, slow
+        lshifti 24, scratch
+        ori scratch, t0
+        loadi JSCell::m_indexingTypeAndMisc[cell], scratch
+        andi 0xffffff, scratch
+    .mayLock:
         andi ~0xff, scratch
         ori scratch, t0
         leai CellIsLocked[t0], scratch
@@ -80,8 +88,15 @@ macro tryLockCell(cell, scratch, slow)
         andi 0xff, t0
     else
         addp JSCell::m_indexingTypeAndMisc, cell, t9
+        loadb JSCell::m_cellState[cell], t10
+        bib t10, 5, .haveState
+        loadVM(t10)
+        loadi VM::m_ownership + AOT::OwnershipWords::tag[t10], t10
+    .haveState:
+        lshifti 24, t10
         loadlinkacqi [t9], scratch
-        biaeq scratch, 0x05000000, slow
+        xori scratch, t10
+        btinz t10, 0xff000000, slow
         move scratch, t10
         andi 0xff, t10
         bineq t10, t0, slow
@@ -234,7 +249,7 @@ macro readMovingButterfly(slow, read)
     btbz JSCell::m_flags[t6], constexpr TypeInfoPerCellBit, slow
 .moves:
     btinz t0, CellIsLockedOrShared, .shared
-    tryLockCell(t6, t2, slow)
+    tryLockCell(t6, t2, loadCurrentVM, slow)
     jmp .isHeld
 
 .noValue:
@@ -948,7 +963,7 @@ macro storeOpWithThreads(opcodeName, opcodeStruct, otherStructure, check, store)
 
         loadb JSCell::m_indexingTypeAndMisc[t3], t0
         btinz t0, CellIsLockedOrShared, .slow
-        tryLockCell(t3, t1, .slow)
+        tryLockCell(t3, t1, loadCurrentVM, .slow)
         loadi %opcodeStruct%::Metadata::m_oldStructureID[t5], t2
         bineq t2, JSCell::m_structureID[t3], .unlockAndSlow
         store(size, get)
@@ -1124,7 +1139,7 @@ macro putByValOpWithThreads(opcodeName, opcodeStruct, putInTypedArray)
         loadConstantOrVariable(size, t1, t2)
         encodeElement(numberTag, .slow)
         btinz t0, CellIsLockedOrShared, .shared
-        tryLockCell(t3, t1, .slow)
+        tryLockCell(t3, t1, loadCurrentVM, .slow)
         loadp JSObjectWithButterfly::m_butterfly[t3], t1
         biaeq t5, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t1], .beyondLength
         storeq t6, [t1, t5, 8]
@@ -1423,7 +1438,7 @@ _llint_threads_array_push_thunk:
     btinz t0, CellIsLockedOrShared, .threadsPushHostFunction
     encodeElement(t5, .threadsPushHostFunction)
     andq t7, t2
-    tryLockCell(t3, t1, .threadsPushHostFunction)
+    tryLockCell(t3, t1, macro (vm) jmp .threadsPushHostFunction end, .threadsPushHostFunction)
     loadp JSObjectWithButterfly::m_butterfly[t3], t7
     loadi -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t7], t1
     biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.vectorLength[t7], .threadsPushIsFull

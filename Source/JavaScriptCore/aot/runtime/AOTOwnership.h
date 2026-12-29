@@ -74,7 +74,7 @@ void didChangeBarrier(VM&);
 void useWordsOf(VM&);
 
 // For a sample of the locks that the JIT's code takes, before it takes one.
-void reviewWrite(VM&, JSCell*);
+void reviewWrite(VM&, JSCell*, bool isShared);
 
 constexpr bool mayHaveOwner(JSType type)
 {
@@ -175,7 +175,7 @@ inline void didCreateVM(VM&) { }
 inline void willDestroyVM(VM&) { }
 inline void didChangeBarrier(VM&) { }
 inline void useWordsOf(VM&) { }
-inline void reviewWrite(VM&, JSCell*) { }
+inline void reviewWrite(VM&, JSCell*, bool) { }
 inline uint32_t takeFromOtherOwner(JSCell* cell) { return headerOf(ThreadLocks::wordOf(cell)).load(); }
 inline void close(JSCell*) { }
 inline void tryCloseForLoop(JSCell*) { }

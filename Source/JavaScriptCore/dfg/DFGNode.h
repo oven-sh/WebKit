@@ -961,6 +961,9 @@ public:
         children = AdjacencyList();
     }
 
+    // A NewRegExp that only one search gets to see, so its lastIndex needs no OwnLastIndices.
+    bool isRegExpForOneSearch() { return op() == NewRegExp && m_opInfo2.as<bool>(); }
+
     void convertToNewResolvedPromise(Edge argument, bool isResolvedValueKnownNonThenable)
     {
         ASSERT(m_op == PromiseResolve);

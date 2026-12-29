@@ -90,8 +90,10 @@ private:
     {
         for (unsigned nodeIndex = 0; nodeIndex < block->size(); ++nodeIndex) {
             Node* node = block->at(nodeIndex);
-            // At a catch entrypoint, only a thrown exception may exit to the op_catch, which the ExitOK belongs to.
-            if (node->op() == SetArgumentDefinitely || node->op() == SetArgumentMaybe || node->op() == ExitOK || !node->origin.exitOK)
+            if (node->op() == SetArgumentDefinitely || node->op() == SetArgumentMaybe || !node->origin.exitOK)
+                continue;
+            // Only an exception may exit to op_catch.
+            if (block->isCatchEntrypoint && node->origin.forExit == block->at(0)->origin.forExit)
                 continue;
             insertInvalidationCheck(nodeIndex, node);
             m_insertionSet.execute(block);

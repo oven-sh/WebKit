@@ -272,6 +272,11 @@ static ALWAYS_INLINE bool lastIndexIsStoredWithoutLock(VM& vm, const RegExpObjec
     return (vm.hasCompiledCode() || Options::useDFGJIT()) && object.isSharedByThreads() && object.storedRegExp()->globalOrSticky();
 }
 
+bool RegExpObject::mustStopOthersToFixLastIndex(VM& vm) const
+{
+    return lastIndexIsStoredWithoutLock(vm, *this) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
+}
+
 bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)
 {
     assumeThreadsEnabledIs<true>();
@@ -369,7 +374,7 @@ bool RegExpObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObj
     if (propertyName == Identifiers::lastIndexAtom()) {
         RegExpObject* regExp = uncheckedDowncast<RegExpObject>(object);
         if (threadsEnabled() && descriptor.writablePresent() && !descriptor.writable()) [[unlikely]] {
-            if (lastIndexIsStoredWithoutLock(vm, *regExp) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers()) {
+            if (regExp->mustStopOthersToFixLastIndex(vm)) {
                 bool result = false;
                 scope.release();
                 vm.group()->runWithOtherThreadsStopped(vm, [&] { result = defineOwnProperty(object, globalObject, propertyName, descriptor, shouldThrow); });

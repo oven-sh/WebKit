@@ -415,6 +415,16 @@ AssemblyHelpers::Jump AssemblyHelpers::emitNonPatchableExceptionCheck(VM& vm, GP
     return emitExceptionCheck(vm, NormalExceptionCheck, NormalJumpWidth, exceptionReg);
 }
 
+void AssemblyHelpers::emitTagNewObject(GPRReg object, GPRReg scratch)
+{
+    if (!threadsUseJIT())
+        return;
+    loadCurrentVM(scratch);
+    load32(Address(scratch, offsetOfTagAtBirth), scratch);
+    xor32(Address(object, JSCell::indexingTypeAndMiscOffset()), scratch);
+    store32(scratch, Address(object, JSCell::indexingTypeAndMiscOffset()));
+}
+
 void AssemblyHelpers::emitStoreStructureWithTypeInfo(AssemblyHelpers& jit, TrustedImmPtr structure, RegisterID dest)
 {
     const Structure* structurePtr = reinterpret_cast<const Structure*>(structure.m_value);

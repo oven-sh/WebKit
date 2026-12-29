@@ -36,6 +36,7 @@
 #include "AggregateError.h"
 #include "ArgList.h"
 #include "AsyncContextSwapScope.h"
+#include "AtomicSlots.h"
 #include "BuiltinExecutables.h"
 #include "BuiltinNames.h"
 #include "BytecodeIntrinsicRegistry.h"
@@ -2844,6 +2845,8 @@ void VM::reconcileWeakReferencesAtGCEnd()
         cache->reconcileWeakReferencesAtGCEnd(*this);
     if (auto* slots = m_groupMember ? m_groupMember->retiredSlots.get() : nullptr)
         slots->removeDeadObjects(*this);
+    if (m_groupMember)
+        m_groupMember->atomicSlots = nullptr;
     if (m_retainedStrings)
         m_retainedStrings->removeDeadOwners(heap);
     if (m_hasOwnLastIndices) {

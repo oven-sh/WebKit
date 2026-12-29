@@ -15,6 +15,7 @@
 #include "AOTRemovableFeature.h"
 #include "AOTSharingCheck.h"
 #include "AOTSlotAccess.h"
+#include "AtomicSlots.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototype.h"
 #include "ErrorSettings.h"
@@ -1020,7 +1021,6 @@ static JSValue modifyPropertyAtomically(JSGlobalObject* globalObject, VM& vm, At
     }
 }
 
-#if ENABLE(AOT)
 // Empty if it takes a conversion, an allocation or a look into a cell.
 static ALWAYS_INLINE JSValue valueAfterSimpleAtomic(PropertyAtomic operation, JSValue current, JSValue operand, JSValue replacement)
 {
@@ -1057,6 +1057,64 @@ static ALWAYS_INLINE JSValue valueAfterSimpleAtomic(PropertyAtomic operation, JS
     return { };
 }
 
+static NEVER_INLINE AtomicSlots::Entry* rememberAtomicSlot(VM& vm, Structure* structure, UniquedStringImpl* name, bool stores)
+{
+    if (structure->isDictionary() || structure->classInfoForCells() != JSFinalObject::info() || structure->mayBePrototype() || structure->mayHaveImmutableProperties())
+        return nullptr;
+    unsigned attributes = 0;
+    const PropertyOffset offset = structure->get(vm, name, attributes);
+    if (!isValidOffset(offset) || attributes & (PropertyAttribute::ReadOnly | PropertyAttribute::AccessorOrCustomAccessorOrValue))
+        return nullptr;
+    WatchpointSet* plainStores = stores ? PlainStores::tryAllow(vm, structure, name, offset) : nullptr;
+    if (stores)
+        structure->didCachePropertyReplacement(vm, offset);
+
+    auto& slots = vm.groupMember()->atomicSlots;
+    if (!slots || ++slots->count > AtomicSlots::size * 3 / 4)
+        slots = makeUnique<AtomicSlots>();
+    return &(slots->find(structure->id(), name) = { name, plainStores, structure->id(), offset, stores });
+}
+
+// It does nothing if it returns the empty value. Optimized code has the same for a slot that needs no lock.
+static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAtomic operation)
+{
+    JSObject* object = asObject(arguments.at(0));
+    JSValue key = arguments.at(1);
+    const StringImpl* name = key.isString() ? asString(key)->tryGetValueImpl() : key.isSymbol() ? &asSymbol(key)->uid() : nullptr;
+    if (object->type() != FinalObjectType || !name || (key.isString() && !name->isAtom()) || operation == PropertyAtomic::Notify || operation == PropertyAtomic::WaitAsync)
+        return { };
+
+    const bool stores = operation != PropertyAtomic::Load;
+    const StructureID structureID = object->structureID().decontaminate();
+    AtomicSlots* slots = vm.groupMember()->atomicSlots.get();
+    AtomicSlots::Entry* entry = slots ? &slots->find(structureID, name) : nullptr;
+    if (!entry || !entry->name || (stores && !entry->hasAskedToStore)) [[unlikely]] {
+        entry = rememberAtomicSlot(vm, structureID.decode(), static_cast<UniquedStringImpl*>(const_cast<StringImpl*>(name)), stores);
+        if (!entry)
+            return { };
+    }
+
+    const bool locks = stores ? !entry->plainStores || !entry->plainStores->isStillValid() : !isInlineOffset(entry->offset);
+    CellLocker locker { locks ? object : nullptr };
+    if (object->structureID() != structureID)
+        return { };
+    WTF::loadLoadFence();
+    auto& slot = *std::bit_cast<std::atomic<EncodedJSValue>*>(object->locationForOffset(entry->offset));
+    for (EncodedJSValue word = slot.load();;) {
+        const JSValue current = JSValue::decode(word);
+        if (!stores || !current)
+            return current;
+        const JSValue next = valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3));
+        if (!next || (operation == PropertyAtomic::CompareExchange && next == current))
+            return next;
+        if (slot.compare_exchange_strong(word, JSValue::encode(next))) {
+            vm.writeBarrier(object, next);
+            return operation == PropertyAtomic::Store ? next : current;
+        }
+    }
+}
+
+#if ENABLE(AOT)
 // For generateTryAtomicOnField().
 static ALWAYS_INLINE void rememberAtomicField(AOT::State& state, const AOT::Object& object, JSCell* key, const AOT::FieldData& field)
 {
@@ -1208,7 +1266,18 @@ JSC_WAITING_FUNCTION EncodedJSValue JSC_HOST_CALL_ATTRIBUTES atomicsWaitOnProper
 
 EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, const ArgList& arguments, PropertyAtomic operation)
 {
-    return performPropertyAtomicUnderLock(globalObject, arguments, operation);
+    if (!threadsUseJIT())
+        return performPropertyAtomicUnderLock(globalObject, arguments, operation);
+    VM& vm = globalObject->vm();
+    if (JSValue result = tryAtomicOnKnownSlot(vm, arguments, operation)) {
+        vm.didReachSynchronizationPoint();
+        return JSValue::encode(result);
+    }
+    EncodedJSValue result = performPropertyAtomicUnderLock(globalObject, arguments, operation);
+    // The next load may take no lock.
+    if (operation != PropertyAtomic::Load)
+        WTF::storeLoadFence();
+    return result;
 }
 
 EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* callFrame, PropertyAtomic operation)
@@ -1217,7 +1286,7 @@ EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* ca
     if (JSValue result = tryAtomicOnSlotWithoutLock(callFrame, operation))
         return JSValue::encode(result);
 #endif
-    return performPropertyAtomicUnderLock(globalObject, ArgList(callFrame), operation);
+    return performPropertyAtomic(globalObject, ArgList(callFrame), operation);
 }
 
 } // namespace JSC

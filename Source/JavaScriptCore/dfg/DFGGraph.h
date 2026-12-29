@@ -1256,8 +1256,9 @@ public:
 
     // With threads, whether a load may be replaced by the value that a watchpoint guards. Whoever sets this replaces the node. To prove
     // something about a load that stays is not enough: the load can return a newer value than the one that has been watched.
-    bool mayFoldLoads() const { return !usesThreads() || m_replacesFoldedLoads; }
+    bool mayFoldLoads() { return !usesThreads() || m_replacesFoldedLoads || m_sharedHeap.tryConclude(); }
     void setReplacesFoldedLoads(bool value) { m_replacesFoldedLoads = value; }
+    bool tryFoldMutableValue() { return !usesThreads() || (m_sharedHeap.tryAddInvalidationPoint && m_sharedHeap.tryAddInvalidationPoint()); }
 
     const WTF::BitSet<256>* tryGetConstantRegExpFirstCharacterBitmap(Node*, FirstCharacterFilterPosition);
     const WTF::BitSet<256>* regExpFirstCharacterBitmap(RegExp*, FirstCharacterFilterPosition);
