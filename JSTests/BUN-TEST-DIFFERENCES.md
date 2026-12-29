@@ -385,7 +385,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/sort-scratch-double-pivot.js` | double arithmetic in the comparator of an inlined sort stores no double into an Int32 array |
 | `stress/regexp-flat-program-drops-frames-of-empty-turns.js` | the flat program of a regular expression that drops the frames of empty turns (`DropsEmptyTurnFrames` in `yarr/YarrFlatProgramBuilder.cpp`, `matchDroppingFrames` in `yarr/YarrInterpreter.cpp`) answers as the program that keeps them |
 | `stress/array-sort-inline-int32-double-comparator.js` | an earlier, smaller test for the sort fix |
-| `stress/coverage-counters*.js` (five files) | `SourceProvider::coverageCounters()`: each place is counted exactly as often as it is reached, in every tier, and the code does what it does without them |
+| `stress/coverage-counters*.js` (six files) | `SourceProvider::coverageCounters()`: each place is counted exactly as often as it is reached, in every tier, and the code does what it does without them |
 | `controlFlowProfiler/loop-headers.js` | the basic blocks in a loop header have the counts of what ran, though a loop emits its condition twice |
 | `stress/exception-in-inlined-tail-call-does-not-grow-stack.js` | the exits for exceptions that an inlined tail call catches do not add up to a stack overflow (`stopInliningTailCallIfHolesAddUp`) |
 | `stress/bun-definition-of-a-value-reaches-the-setter-of-a-custom-value.js` | a definition that gives a value and changes no attribute, and every store through a proxy that ends in one, calls the setter of a custom value with the holder and in the holder's realm, and leaves the property a custom value; a definition that changes an attribute, an accessor definition and `delete` replace it (A11) |

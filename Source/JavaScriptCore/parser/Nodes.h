@@ -2568,14 +2568,14 @@ namespace JSC {
             Element,
             RestElement
         };
-        void appendEntry(const JSTokenLocation&, UniquedStringImpl* identifier, bool wasString, DestructuringPatternNode* pattern, ExpressionNode* defaultValue, BindingType bindingType)
+        void appendEntry(const JSTokenLocation&, UniquedStringImpl* identifier, bool wasString, DestructuringPatternNode* pattern, ExpressionNode* defaultValue, BindingType bindingType, StatementNode* counters)
         {
-            m_targetPatterns.append(Entry { identifier, nullptr, wasString, pattern, defaultValue, bindingType });
+            m_targetPatterns.append(Entry { identifier, nullptr, counters, pattern, defaultValue, bindingType, wasString });
         }
 
         void appendEntry(const JSTokenLocation&, ExpressionNode* propertyExpression, DestructuringPatternNode* pattern, ExpressionNode* defaultValue, BindingType bindingType)
         {
-            m_targetPatterns.append(Entry { nullptr, propertyExpression, false, pattern, defaultValue, bindingType });
+            m_targetPatterns.append(Entry { nullptr, propertyExpression, nullptr, pattern, defaultValue, bindingType, false });
         }
         
         void setContainsRestElement(bool containsRestElement)
@@ -2595,10 +2595,11 @@ namespace JSC {
         struct Entry {
             SUPPRESS_UNCOUNTED_MEMBER UniquedStringImpl* const propertyName;
             ExpressionNode* propertyExpression;
-            bool wasString;
+            StatementNode* counters;
             DestructuringPatternNode* pattern;
             ExpressionNode* defaultValue;
             BindingType bindingType;
+            bool wasString;
         };
         bool m_containsRestElement { false };
         bool m_containsComputedProperty { false };

@@ -1061,7 +1061,7 @@ public:
 
     void appendObjectPatternEntry(ObjectPattern node, const JSTokenLocation& location, bool wasString, UniquedStringImpl* identifier, DestructuringPattern pattern, ExpressionNode* defaultValue)
     {
-        node->appendEntry(location, identifier, wasString, pattern, defaultValue, ObjectPatternNode::BindingType::Element);
+        node->appendEntry(location, identifier, wasString, pattern, defaultValue, ObjectPatternNode::BindingType::Element, countReached(static_cast<StatementNode*>(nullptr), location.startOffset));
         tryInferNameInPattern(pattern, defaultValue);
     }
 

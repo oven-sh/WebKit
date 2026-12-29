@@ -35,8 +35,9 @@ namespace JSC {
 // neither is what it does. A place is read like a token without width.
 struct CoverageCounters {
     enum class Event : uint8_t {
-        // Control gets there. Before a statement, an AssignmentExpression, the right operand of && || ??, or the token that
-        // ends a list of statements. Not before a reference or a call that is alone in parentheses or the target of a loop.
+        // Control gets there. Before a statement, an AssignmentExpression, the right operand of && || ??, a key without
+        // brackets in an object pattern, or the token that ends a list of statements. Not before a reference or a call
+        // that is alone in parentheses or the target of a loop.
         Reached,
         // At an `if` without `else`: the condition is false.
         Skipped,
