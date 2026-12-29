@@ -39,7 +39,6 @@
 #include "StructureInlines.h"
 #include "StructureRareDataInlines.h"
 #include "AOTPropertyWalk.h"
-#include "VMGroup.h"
 #include <wtf/TZoneMalloc.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -140,13 +139,6 @@ void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, V
     // Every conversion gets here if its method is of a kind that is not cached.
     if (threadsEnabled() && !slot.isUnset() && (!slot.isCacheableValue() || slot.slotBase()->structure() == ownStructure)) [[unlikely]]
         return;
-
-    // Threads would queue for the lock over structures that are used once. One that is used often soon gets its turn.
-    if (threadsEnabled() && vm.group()->hasThreads()) [[unlikely]] {
-        static thread_local unsigned misses;
-        if (misses++ % 17)
-            return;
-    }
     std::optional<EngineLocker> watchpointsLocker { std::in_place, EngineLock::Watchpoints };
     UniquedStringImpl* uid = nullptr;
     switch (key) {
