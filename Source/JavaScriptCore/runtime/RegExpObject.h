@@ -80,6 +80,9 @@ public:
             m_regExpAndFlags &= ~sharedByThreadsFlags;
     }
 
+    // Whether other threads may be storing to lastIndex without the lock.
+    bool mustStopOthersToFixLastIndex(VM&) const;
+
     bool isSharedByThreads() const
     {
         if (threadsEnabled()) [[unlikely]]

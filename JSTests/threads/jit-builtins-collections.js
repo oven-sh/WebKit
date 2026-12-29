@@ -178,3 +178,15 @@ for (const keyOf of [i => i, i => "key" + i, i => BigInt(i)]) {
         return currentTier() >= requiredTier;
     });
 }
+
+// The end of a loop over objects is no exit.
+{
+    const set = new Set([{ a: 1 }, { a: 2 }]);
+    runOptimized(() => {
+        let sum = 0;
+        for (const object of set)
+            sum += object.a;
+        assert(sum === 3);
+        return currentTier() >= requiredTier;
+    });
+}

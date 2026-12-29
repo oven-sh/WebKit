@@ -9,7 +9,6 @@
 
 #include "CCallHelpers.h"
 #include "DFGOperations.h"
-#include "ForEachCursor.h"
 #include "Intrinsic.h"
 
 namespace JSC::DFG {
@@ -27,16 +26,35 @@ using RunningVM = Variant<VM*, GPRReg>;
 // Any other stays a call.
 bool mayInline(Intrinsic);
 
+// A PutInternalField that may fill in a new object, behind the fence of its allocation.
+bool mayInitializeField(Node*);
+
+struct Context {
+    VM& vm;
+    RunningVM runningVM;
+    unsigned variant;
+    // The results, the operands and then the scratch ones.
+    std::array<GPRReg, 8> registers { };
+    GPRReg operator[](unsigned index) const { return registers[index]; }
+};
+using Emitter = JumpList (*)(CCallHelpers&, const Context&);
+
+// The whole of a node. Its children are the operands, and it gets a register for a result even if it has none.
+// Its slow cases call operationBuiltinWithThreads(). MapIteratorStep has two results and an operation of its own.
+struct Form {
+    uint8_t numberOfScratch;
+    bool writes;
+    Emitter emit;
+    // What the emitter has to know of the node, which is gone when the FTL runs it.
+    unsigned variant { 0 };
+};
+Form formOf(Node*);
+bool hasSlowCases(Node*);
+
 void loadWeakRandom(CCallHelpers&, RunningVM, JSGlobalObject*, GPRReg result);
 
 // The link to the first entry with that hash. The chain behind it can be followed with no further test.
 JumpList loadFirstLink(CCallHelpers&, GPRReg table, GPRReg storage, GPRReg hash, GPRReg link);
-JumpList loadSize(CCallHelpers&, GPRReg table, GPRReg result);
-// At the end the key is empty. The key of a Set is also its value.
-JumpList stepIterator(CCallHelpers&, VM&, bool isMap, GPRReg iterator, GPRReg iterable, GPRReg key, GPRReg value, std::array<GPRReg, 3> scratch);
-JumpList stepCursor(CCallHelpers&, VM&, bool isMap, GPRReg cursor, GPRReg from, GPRReg result, std::array<GPRReg, 4> scratch);
-ForEachCursor::Field fieldOfCursorReadBy(Node*);
-JumpList findInWeakTable(CCallHelpers&, bool isMap, GPRReg table, GPRReg key, GPRReg hash, GPRReg result, std::array<GPRReg, 4> scratch);
 
 JumpList loadEnumeratedProperty(CCallHelpers&, GPRReg base, GPRReg enumerator, GPRReg index, GPRReg result, GPRReg scratch);
 
@@ -48,28 +66,38 @@ JumpList checkCanRecordMatch(CCallHelpers&, RunningVM, GPRReg realm, GPRReg scra
 // Behind that check. The thread's RegExpGlobalData is at JSGlobalObject::regExpGlobalDataOffset() from this, which is the realm without threads.
 GPRReg baseForRecordingMatch(CCallHelpers&, RunningVM, GPRReg realm, GPRReg scratch);
 
-JumpList tryClaimGenerator(CCallHelpers&, GPRReg generator, GPRReg body, GPRReg state, GPRReg scratch);
-void releaseGenerator(CCallHelpers&, GPRReg generator, GPRReg body, GPRReg isDone, GPRReg scratch);
-
-JumpList beginHold(CCallHelpers&, RunningVM, GPRReg lock, std::array<GPRReg, 4> scratch);
-JumpList endHold(CCallHelpers&, RunningVM, GPRReg lock, std::array<GPRReg, 3> scratch);
-JumpList loadThreadLocal(CCallHelpers&, RunningVM, GPRReg local, GPRReg result, GPRReg scratch);
-JumpList storeThreadLocal(CCallHelpers&, RunningVM, GPRReg local, GPRReg value, GPRReg scratch1, GPRReg scratch2);
-
 } // namespace SharedBuiltins
 
-JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationMapOrSetSizeWithThreads, UCPUStrictInt32, (JSCell*));
+// Only BeginHold can leave an exception, in the VM.
+JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationBuiltinWithThreads, EncodedJSValue, (JSGlobalObject*, JSCell* child1, EncodedJSValue child2, int32_t nodeType));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationMapIteratorStep, UGPRPair, (JSCell*));
-JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationAdvanceForEachCursor, EncodedJSValue, (JSCell*, int32_t));
-JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationWeakMapGetWithThreads, EncodedJSValue, (JSCell*, JSCell*));
-JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationGetLastIndexWithThreads, EncodedJSValue, (RegExpObject*));
-JSC_DECLARE_JIT_OPERATION(operationTrySetLastIndexWithThreads, size_t, (JSGlobalObject*, RegExpObject*, EncodedJSValue));
 JSC_DECLARE_JIT_OPERATION(operationAsyncIteratorNext, EncodedJSValue, (JSGlobalObject*, JSObject* iterator, EncodedJSValue resumeValue));
-JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationClaimGenerator, UCPUStrictInt32, (JSCell*, EncodedJSValue));
-JSC_DECLARE_JIT_OPERATION(operationBeginHold, void, (JSGlobalObject*, JSCell*));
-JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationEndHold, void, (JSCell*));
-JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationGetThreadLocal, EncodedJSValue, (JSCell*));
-JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationPutThreadLocal, void, (JSCell*, EncodedJSValue));
+// It does not look for a `then`, which another thread may have added.
+JSC_DECLARE_JIT_OPERATION(operationNewFulfilledPromise, JSCell*, (JSGlobalObject*, EncodedJSValue));
+
+// These stand in for operations that are only for programs without threads.
+#define OR_WITH_THREADS(operation) (threadsEnabled() ? operation##WithThreads : operation)
+JSC_DECLARE_JIT_OPERATION(operationGetByValObjectStringWithThreads, EncodedJSValue, (JSGlobalObject*, JSCell*, JSCell* string));
+JSC_DECLARE_JIT_OPERATION(operationPutByValCellStringStrictWithThreads, void, (JSGlobalObject*, JSCell*, JSCell* string, EncodedJSValue encodedValue));
+JSC_DECLARE_JIT_OPERATION(operationPutByValCellStringSloppyWithThreads, void, (JSGlobalObject*, JSCell*, JSCell* string, EncodedJSValue encodedValue));
+JSC_DECLARE_JIT_OPERATION(operationRegExpExecNonGlobalOrStickyWithThreads, EncodedJSValue, (JSGlobalObject*, RegExp*, JSString*));
+JSC_DECLARE_JIT_OPERATION(operationRegExpExecStickyKnownRegExpWithThreads, EncodedJSValue, (JSGlobalObject*, RegExp*, RegExpObject*, JSString*));
+JSC_DECLARE_JIT_OPERATION(operationRegExpMatchFastGlobalStringWithThreads, EncodedJSValue, (JSGlobalObject*, RegExp*, JSString*));
+JSC_DECLARE_JIT_OPERATION(operationRegExpTestStringWithThreads, size_t, (JSGlobalObject*, RegExpObject*, JSString*));
+JSC_DECLARE_JIT_OPERATION(operationNewRegExpWithLastIndexWithThreads, JSCell*, (JSGlobalObject*, JSCell*, EncodedJSValue));
+JSC_DECLARE_JIT_OPERATION(operationStringSubstrWithThreads, JSCell*, (JSGlobalObject*, JSCell*, int32_t, int32_t));
+JSC_DECLARE_JIT_OPERATION(operationCompareStringLessWithThreads, uintptr_t, (JSGlobalObject*, JSString*, JSString*));
+JSC_DECLARE_JIT_OPERATION(operationCompareStringLessEqWithThreads, uintptr_t, (JSGlobalObject*, JSString*, JSString*));
+JSC_DECLARE_JIT_OPERATION(operationCompareStringGreaterWithThreads, uintptr_t, (JSGlobalObject*, JSString*, JSString*));
+JSC_DECLARE_JIT_OPERATION(operationCompareStringGreaterEqWithThreads, uintptr_t, (JSGlobalObject*, JSString*, JSString*));
+JSC_DECLARE_JIT_OPERATION(operationHasOwnPropertyWithThreads, size_t, (JSGlobalObject*, JSObject*, EncodedJSValue));
+JSC_DECLARE_JIT_OPERATION(operationMapHashWithThreads, UCPUStrictInt32, (JSGlobalObject*, EncodedJSValue input));
+JSC_DECLARE_JIT_OPERATION(operationMapGetWithThreads, JSValue*, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
+JSC_DECLARE_JIT_OPERATION(operationSetGetWithThreads, JSValue*, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
+JSC_DECLARE_JIT_OPERATION(operationSetAddWithThreads, void, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
+JSC_DECLARE_JIT_OPERATION(operationMapSetWithThreads, void, (JSGlobalObject*, JSCell*, EncodedJSValue, EncodedJSValue, int32_t));
+JSC_DECLARE_JIT_OPERATION(operationSetDeleteWithThreads, size_t, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
+JSC_DECLARE_JIT_OPERATION(operationMapDeleteWithThreads, size_t, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
 
 } // namespace JSC::DFG
 
