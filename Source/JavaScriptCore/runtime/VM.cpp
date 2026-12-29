@@ -170,6 +170,7 @@
 #include "VMGroup.h"
 #include "VMInlines.h"
 #include "VMManager.h"
+#include "VMRelativeAddress.h"
 #include "VMTrapsInlines.h"
 #include "VariableEnvironment.h"
 #include "WaiterListManager.h"

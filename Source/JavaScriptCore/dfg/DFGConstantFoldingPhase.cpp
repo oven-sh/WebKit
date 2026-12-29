@@ -2741,6 +2741,9 @@ private:
     bool tryFoldDefineDataPropertyToPutByIdDirect(Node* node, unsigned indexInBlock)
     {
         ASSERT(node->op() == DefineDataProperty);
+        // Another thread can define the property first.
+        if (m_graph.usesThreads())
+            return false;
 
         Edge baseEdge = m_graph.varArgChild(node, 0);
         Edge propertyEdge = m_graph.varArgChild(node, 1);

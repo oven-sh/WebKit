@@ -316,6 +316,13 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case GetRegExpFlag:
     case MapStorage:
     case MapStorageOrSentinel:
+    case ClaimGenerator:
+    case ReleaseGenerator:
+    case BeginHold:
+    case EndHold:
+    case GetThreadLocal:
+    case PutThreadLocal:
+    case MapIteratorStep:
     case MapIteratorNext:
     case MapIteratorKey:
     case MapIteratorValue:
@@ -436,6 +443,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case SetRegExpObjectLastIndex:
     case RecordRegExpCachedResult:
     case SetFunctionName:
+    case AsyncIteratorNext:
     case EnqueueAsyncGeneratorDriver:
     case LogShadowChickenPrologue:
     case LogShadowChickenTail:

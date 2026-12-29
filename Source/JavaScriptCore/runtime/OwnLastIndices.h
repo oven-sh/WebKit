@@ -39,6 +39,8 @@ public:
     static constexpr unsigned shiftOfAddress = 1;
     static constexpr unsigned maskOfOffset = (numberOfRecent - 1) * sizeof(Recent);
     Recent* recentEntries() LIFETIME_BOUND { return m_recent.data(); }
+    static constexpr ptrdiff_t offsetOfRecent() { return OBJECT_OFFSETOF(OwnLastIndices, m_recent); }
+    static constexpr ptrdiff_t offsetOfMayHaveOthers() { return OBJECT_OFFSETOF(OwnLastIndices, m_mayHaveOthers); }
 
     Recent* findRecent(const JSCell* regExp) LIFETIME_BOUND
     {
@@ -114,6 +116,7 @@ private:
 
     alignas(sizeof(Recent)) std::array<Recent, numberOfRecent> m_recent;
     HashMap<const JSCell*, EncodedJSValue> m_others;
+    bool m_mayHaveOthers { false };
     bool m_mayHoldCells { false };
     unsigned m_numberOfUsedIndices { 0 };
     static_assert(numberOfRecent <= 256);

@@ -947,18 +947,22 @@ void AssemblyHelpers::emitRandomThunk(GPRReg scratch0, GPRReg scratch1, GPRReg s
     emitLoadStructure(scratch3, scratch3);
     loadPtr(Address(scratch3, Structure::realmOffset()), scratch3);
     // Now, scratch3 holds JSGlobalObject*.
+    emitRandomThunk(Address(scratch3, JSGlobalObject::weakRandomOffset()), scratch0, scratch1, scratch2, result);
+}
 
+void AssemblyHelpers::emitRandomThunk(Address weakRandom, GPRReg scratch0, GPRReg scratch1, GPRReg scratch2, FPRReg result)
+{
     auto loadFromHigh = [&](GPRReg high) {
-        load64(Address(scratch3, JSGlobalObject::weakRandomOffset() + WeakRandom::highOffset()), high);
+        load64(weakRandom.withOffset(WeakRandom::highOffset()), high);
     };
     auto storeToHigh = [&](GPRReg high) {
-        store64(high, Address(scratch3, JSGlobalObject::weakRandomOffset() + WeakRandom::highOffset()));
+        store64(high, weakRandom.withOffset(WeakRandom::highOffset()));
     };
     auto loadFromLow = [&](GPRReg low) {
-        load64(Address(scratch3, JSGlobalObject::weakRandomOffset() + WeakRandom::lowOffset()), low);
+        load64(weakRandom.withOffset(WeakRandom::lowOffset()), low);
     };
     auto storeToLow = [&](GPRReg low) {
-        store64(low, Address(scratch3, JSGlobalObject::weakRandomOffset() + WeakRandom::lowOffset()));
+        store64(low, weakRandom.withOffset(WeakRandom::lowOffset()));
     };
 
     emitRandomThunkImpl(*this, scratch0, scratch1, scratch2, result, loadFromHigh, storeToHigh, loadFromLow, storeToLow);

@@ -1759,6 +1759,12 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         setTypeForNode(node, SpecCellOther);
         break;
 
+    case MapIteratorStep:
+        m_state.setTypeForTupleNode(node, 0, SpecHeapTop);
+        m_state.setTypeForTupleNode(node, 1, SpecHeapTop);
+        m_state.setNonCellTypeForTupleNode(node, 2, SpecBoolean);
+        clearForNode(node);
+        break;
     case MapIteratorNext:
         m_state.setTypeForTupleNode(node, 0, SpecCellOther);
         m_state.setNonCellTypeForTupleNode(node, 1, SpecInt32Only);
@@ -3418,7 +3424,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case RegExpExec:
     case RegExpExecNonGlobalOrSticky:
     case RegExpExecSticky:
-        if (node->op() == RegExpExec) {
+        if (node->op() == RegExpExec || (node->op() == RegExpExecSticky && m_graph.usesThreads())) {
             // Even if we've proven known input types as RegExpObject and String,
             // accessing lastIndex is effectful if it's a global regexp.
             clobberWorld();
@@ -3459,6 +3465,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case RegExpMatchFast:
         ASSERT(node->child2().useKind() == RegExpObjectUse);
         ASSERT(node->child3().useKind() == StringUse || node->child3().useKind() == KnownStringUse);
+        if (m_graph.usesThreads())
+            clobberWorld();
         setTypeForNode(node, SpecOther | SpecArray);
         break;
 
@@ -3483,7 +3491,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case StringReplace:
     case StringReplaceAll:
     case StringReplaceRegExp:
-        if (node->child1().useKind() == StringUse
+        if (!m_graph.usesThreads()
+            && node->child1().useKind() == StringUse
             && node->child2().useKind() == RegExpObjectUse
             && node->child3().useKind() == StringUse) {
             // This doesn't clobber the world. It just reads and writes regexp state.
@@ -5892,6 +5901,36 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         clobberWorld();
         break;
     }
+
+    case ClaimGenerator:
+        clobberWorld();
+        setNonCellTypeForNode(node, SpecInt32Only);
+        break;
+
+    case ReleaseGenerator:
+        clobberWorld();
+        setNonCellTypeForNode(node, SpecBoolean);
+        break;
+
+    case BeginHold:
+        clobberWorld();
+        break;
+
+    case EndHold:
+        clobberWorld();
+        break;
+
+    case GetThreadLocal:
+        makeHeapTopForNode(node);
+        break;
+
+    case PutThreadLocal:
+        break;
+
+    case AsyncIteratorNext:
+        clobberWorld();
+        makeHeapTopForNode(node);
+        break;
 
     case EnqueueAsyncGeneratorDriver: {
         clobberWorld();

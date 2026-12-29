@@ -307,6 +307,7 @@
 #include "TemporalZonedDateTime.h"
 #include "TemporalZonedDateTimeConstructor.h"
 #include "TemporalZonedDateTimePrototype.h"
+#include "ThreadSynchronization.h"
 #include "TopExceptionScope.h"
 #include "VMTrapsInlines.h"
 #include "WaiterListManager.h"
@@ -2074,6 +2075,18 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     });
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::tryClaimDisposableStack)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 1, "tryClaimDisposableStack"_s, disposableStackPrivateFuncTryClaim, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::claimGenerator)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 2, "claimGenerator"_s, generatorPrivateFuncClaim, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::releaseGenerator)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 2, "releaseGenerator"_s, generatorPrivateFuncRelease, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::beginHold)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 2, "beginHold"_s, threadLockPrivateFuncBeginHold, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::endHold)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 1, "endHold"_s, threadLockPrivateFuncEndHold, ImplementationVisibility::Private));
     });
 
     // Reflect.ownKeys as a private helper, i.e. the object's [[OwnPropertyKeys]] as an Array.

@@ -480,19 +480,25 @@ bool RegExp::isOfCurrentThread() const
     return &vm() == &owningVM();
 }
 
-RegExp* RegExp::forCurrentThreadSlow()
+RegExp* RegExp::existingFor(VM& vm)
 {
-    assumeThreadsEnabledIs<true>();
-    VM& vm = this->vm();
-    if (&vm == &owningVM())
+    if (!threadsEnabled() || &vm == &owningVM())
         return this;
     unsigned index = vm.groupMember()->index();
     auto* data = m_concurrentData.get();
     JSCellButterfly* copies = data ? data->copiesOfThreads.get() : nullptr;
-    if (copies && index < copies->length()) [[likely]] {
-        if (JSValue copy = copies->toButterfly()->contiguous().atUnsafe(index).get()) [[likely]]
-            return uncheckedDowncast<RegExp>(copy.asCell());
-    }
+    if (!copies || index >= copies->length()) [[unlikely]]
+        return nullptr;
+    JSValue copy = copies->toButterfly()->contiguous().atUnsafe(index).get();
+    return copy ? uncheckedDowncast<RegExp>(copy.asCell()) : nullptr;
+}
+
+RegExp* RegExp::forCurrentThreadSlow()
+{
+    assumeThreadsEnabledIs<true>();
+    VM& vm = this->vm();
+    if (RegExp* existing = existingFor(vm)) [[likely]]
+        return existing;
     // An ordinary call here would have every path save the registers.
     return [](RegExp* original, VM& vm) JSC_THREADS_CALL { return original->addCopyForThread(vm); }(this, vm);
 }

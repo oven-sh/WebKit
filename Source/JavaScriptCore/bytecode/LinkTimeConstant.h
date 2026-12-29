@@ -164,6 +164,10 @@ class JSGlobalObject;
     v(resizeAsyncFunctionGenerator, nullptr) \
     v(appendToDisposableStack, nullptr) \
     v(tryClaimDisposableStack, nullptr) \
+    v(claimGenerator, nullptr) \
+    v(releaseGenerator, nullptr) \
+    v(beginHold, nullptr) \
+    v(endHold, nullptr) \
 
 #define DECLARE_LINK_TIME_CONSTANT(name, code) name,
 enum class LinkTimeConstant : int32_t {

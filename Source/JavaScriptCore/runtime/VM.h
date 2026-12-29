@@ -1147,6 +1147,7 @@ public:
     ThreadSynchronizationState& synchronizationState() LIFETIME_BOUND { return m_synchronizationState; }
     static constexpr ptrdiff_t offsetOfSynchronizationState() { return OBJECT_OFFSETOF(VM, m_synchronizationState); }
     bool hasOwnLastIndices() const { return m_hasOwnLastIndices; }
+    static constexpr ptrdiff_t offsetOfHasOwnLastIndices() { return OBJECT_OFFSETOF(VM, m_hasOwnLastIndices); }
     const bool* addressOfHasOwnLastIndices() const { return &m_hasOwnLastIndices; }
     JS_EXPORT_PRIVATE JSC_THREADS_CALL void setHasOwnLastIndices(bool);
 

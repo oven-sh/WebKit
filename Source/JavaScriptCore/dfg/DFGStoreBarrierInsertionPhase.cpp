@@ -355,6 +355,14 @@ private:
                 break;
             }
 
+            case MapIterationNext: {
+                // The ForEachCursor gets the key and the value.
+                if (threadsEnabled())
+                    considerBarrier(m_node->child1());
+                break;
+            }
+
+            case ReleaseGenerator:
             case RegExpTestInline: {
                 considerBarrier(m_node->child1());
                 break;

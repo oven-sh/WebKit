@@ -57,6 +57,11 @@ public:
     void acquireAfterFailedAttempt(JSGlobalObject*, ThreadWait* = nullptr);
     void didReleaseWithoutFence(VM&);
     static void endCompiledHoldsBelow(VM&, const void* frame);
+
+    // For ThreadOperations.js. Optimized code may have let go of the lock already when it calls the second.
+    void beginBuiltinHold(JSGlobalObject*);
+    static void endBuiltinHold(VM&);
+    static void endBuiltinHoldsOfTopEntry(VM&);
     static constexpr ptrdiff_t offsetOfHolder() { return OBJECT_OFFSETOF(JSThreadLock, m_holder); }
     static constexpr ptrdiff_t offsetOfFlags() { return OBJECT_OFFSETOF(JSThreadLock, m_waitersAndFlags); }
     static constexpr uintptr_t mayHaveWaiters = 1;
@@ -172,6 +177,12 @@ private:
 
     WriteBarrier<Unknown> m_valueOfMainThread { UndefinedWriteBarrierTag };
 };
+
+// The DFG knows these.
+JSC_DECLARE_HOST_FUNCTION(threadLockPrivateFuncBeginHold);
+JSC_DECLARE_HOST_FUNCTION(threadLockPrivateFuncEndHold);
+JSC_DECLARE_HOST_FUNCTION(threadLocalProtoGetterValue);
+JSC_DECLARE_HOST_FUNCTION(threadLocalProtoSetterValue);
 
 // For short steps of the embedder's JavaScript. It is recursive, and many objects have the same one. So do all other values.
 // Its holder is neither preempted nor terminated, which would skip the `finally` that unlocks.
