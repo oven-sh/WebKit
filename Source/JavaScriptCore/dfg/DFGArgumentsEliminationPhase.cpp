@@ -410,7 +410,7 @@ private:
                                 && child->child1().useKind() == ArrayUse
                                 && (child->child1()->op() == CreateRest || child->child1()->op() == NewArrayBuffer)
                                 && isWatchingHavingABadTimeWatchpoint
-                                && isWatchingProtocolFor(child);
+                                && isWatchingProtocolFor(child.node());
                         } else
                             dontEscape = false;
 

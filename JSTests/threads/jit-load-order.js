@@ -1,4 +1,5 @@
-//@ requireOptions("--useJSThreads=1")
+//@ requireOptions("--useJSThreads=1", "--useConcurrentJIT=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=1000")
+//@ requireOptions("--thresholdForOptimizeAfterWarmUp=1000", "--thresholdForOptimizeAfterLongWarmUp=1000", "--thresholdForOptimizeSoon=1000") # The caches have to fill first.
 load("./resources/meetings.js", "caller relative");
 
 // Whoever sees a flag also sees what was stored before it, even if the code has read that earlier or has folded it.
@@ -84,19 +85,22 @@ for (const read of ["holder.row", "rows[0]"]) {
 }
 
 var inherited;
-for (const uncover of [object => { delete object.x; }, object => { Object.setPrototypeOf(object, inherited); delete object.x; }]) {
-    const withOwn = () => Object.assign(Object.create(inherited), { x: "own" });
+const shadowing = { x: "own" };
+for (const [create, uncover] of [
+    [() => Object.assign(Object.create(inherited), shadowing), object => { delete object.x; }],
+    [() => Object.create(shadowing), object => { Object.setPrototypeOf(object, inherited); }],
+]) {
     atEachNode(`a folded property of the prototype behind ${uncover}`, {
-        prepare() { inherited = { x: "old" }; },
-        make: () => [withOwn()],
-        others: [() => { const object = withOwn(); uncover(object); return [object]; }],
+        prepare() { inherited = Object.assign(Object.create({ }), { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, x: "old" }); },
+        make: () => [create()],
+        others: [() => { const object = create(); uncover(object); return [object]; }],
         use(object) { return object.x; },
         change(object) { inherited.x = "new"; uncover(object); },
         check: result => result !== "old",
     });
 }
 
-for (const [definition, creation] of [["function () { }", "new maker"], ["function* () { }", "maker()"]]) {
+for (const [definition, creation] of [["function () { this.own = 1; }", "new maker"], ["function* () { }", "maker()"]]) {
     const replaced = { };
     atEachNode(`the prototype of ${creation} behind a flag`, {
         prepare(place) { inherited = new Function(`return ${definition}; // ${place}`)(); },
@@ -117,7 +121,7 @@ atEachNode("the length of arguments behind a flag", {
 
 atEachNode("what the length of a growable view announces", {
     make: () => [new Int8Array(new SharedArrayBuffer(1, { maxByteLength: 2 })), { table: "old" }],
-    use(view, holder) { return [holder.table, view.length, holder.table]; },
+    use(view, holder) { return [view.length, holder.table, view.length, holder.table]; },
     change(view, holder) { holder.table = "new"; view.buffer.grow(2); },
-    check: ([, length, table]) => length === 1 || table === "new",
+    check: ([, , length, table]) => length === 1 || table === "new",
 });

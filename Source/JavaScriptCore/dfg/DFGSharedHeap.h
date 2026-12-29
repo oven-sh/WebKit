@@ -16,12 +16,9 @@
 
 namespace JSC {
 
-class CodeOrigin;
-class JSGlobalObject;
 class MacroAssembler;
 class PutByVariant;
 class Structure;
-class WatchpointSet;
 
 namespace DFG {
 
@@ -70,12 +67,11 @@ Heaps heapsObservedBy(Graph&, Node*);
 bool mayCompareWithOlderValue(Graph&, Node*);
 void insertReload(Graph&, InsertionSet&, unsigned index, NodeOrigin, Node* load, Node* olderValue);
 
-void didAskForWatchpoint(Graph&, JSGlobalObject*, WatchpointSet&, const CodeOrigin*);
 bool tryFoldProperty(Graph&, Structure*, PropertyOffset);
 void describeStore(Graph&, StorageAccessData&, const PutByVariant&);
 
 // See $vm.meetBetweenNodes().
-bool meetsBetweenNodes(Graph&);
+bool meetsBefore(Graph&, Node*);
 void emitMeeting(MacroAssembler&);
 
 } // namespace SharedHeap

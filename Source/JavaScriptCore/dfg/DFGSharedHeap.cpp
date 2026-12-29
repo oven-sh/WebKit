@@ -17,6 +17,7 @@
 #include "DFGGraph.h"
 #include "DFGInPlaceAbstractState.h"
 #include "DFGInsertionSet.h"
+#include "DFGMayExit.h"
 #include "DFGNaturalLoops.h"
 #include "DFGPhase.h"
 #include "DFGSharedElements.h"
@@ -326,14 +327,6 @@ void insertReload(Graph& graph, InsertionSet& insertionSet, unsigned index, Node
     insertionSet.insertNode(index, SpecNone, CheckReload, origin, Edge(reload), Edge(olderValue));
 }
 
-void didAskForWatchpoint(Graph& graph, JSGlobalObject* realm, WatchpointSet& set, const CodeOrigin* origin)
-{
-    // The first two fire with the other threads stopped. Only tests make an object that masquerades.
-    if (&set == &realm->havingABadTimeWatchpointSet() || &set == &realm->arrayBufferDetachWatchpointSet() || &set == &realm->masqueradesAsUndefinedWatchpointSet())
-        return;
-    graph.watchpoints().didFold(origin);
-}
-
 bool tryFoldProperty(Graph& graph, Structure* structure, PropertyOffset offset)
 {
     bool mayFold = !isInlineOffset(offset);
@@ -355,9 +348,9 @@ void describeStore(Graph& graph, StorageAccessData& data, const PutByVariant& va
     data.overwrites = variant.kind() == PutByVariant::Replace;
 }
 
-bool meetsBetweenNodes(Graph& graph)
+bool meetsBefore(Graph& graph, Node* node)
 {
-    return graph.usesThreads() && graph.m_vm.groupMember()->wordsOfMeeting;
+    return graph.m_vm.groupMember()->wordsOfMeeting && (node->isTerminal() || accessesOverlap(graph, node, Heap) || mayExit(graph, node) != DoesNotExit);
 }
 
 static void SYSV_ABI meet(Probe::Context&)

@@ -1044,8 +1044,10 @@ public:
             return false;
         }
 
-        if (usesThreads()) [[unlikely]]
-            SharedHeap::didAskForWatchpoint(*this, globalObject, set, origin);
+        // The first two fire with the other threads stopped. Only tests make an object that masquerades.
+        using enum LinkerIR::Type;
+        if (usesThreads() && type != HavingABadTimeWatchpointSet && type != ArrayBufferDetachWatchpointSet && type != MasqueradesAsUndefinedWatchpointSet) [[unlikely]]
+            watchpoints().didFold(origin);
 
         if (watchpoints().isWatched(set))
             return true;
@@ -1074,7 +1076,7 @@ public:
     {
         JSGlobalObject* globalObject = globalObjectFor(node->origin.semantic);
         WatchpointSet& set = globalObject->masqueradesAsUndefinedWatchpointSet();
-        return isWatchingGlobalObjectWatchpoint(globalObject, set, LinkerIR::Type::MasqueradesAsUndefinedWatchpointSet, &node->origin.semantic);
+        return isWatchingGlobalObjectWatchpoint(globalObject, set, LinkerIR::Type::MasqueradesAsUndefinedWatchpointSet);
     }
 
     bool isWatchingArrayBufferDetachWatchpoint(Node* node)

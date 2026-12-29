@@ -1,4 +1,5 @@
-//@ requireOptions("--useJSThreads=1")
+//@ requireOptions("--useJSThreads=1", "--useConcurrentJIT=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=1000")
+//@ requireOptions("--thresholdForOptimizeAfterWarmUp=1000", "--thresholdForOptimizeAfterLongWarmUp=1000", "--thresholdForOptimizeSoon=1000") # The caches have to fill first.
 load("./resources/meetings.js", "caller relative");
 
 // "The heap" in docs/ThreadsJIT.md.
@@ -216,8 +217,8 @@ for (const [first, change] of [[["a"], p => { p.y = "theirs"; }], [six.slice(0, 
         },
         make: () => [withoutPrototype(...first, "m")],
         others: [() => [withoutPrototype(...first, "n")]],
-        use(p) { const a = p.a; storeByKey(p, "x", "mine"); return a && p.x; },
+        use(p) { const a = p.a; storeByKey(p, "x", "mine"); return [a, p.x]; },
         change,
-        check: (result, p) => result === p.x,
+        check: ([, x], p) => x === p.x,
     });
 }
