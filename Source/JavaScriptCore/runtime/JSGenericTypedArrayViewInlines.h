@@ -258,7 +258,7 @@ bool JSGenericTypedArrayView<Adaptor>::setWithSpecificType(
         auto* destinationElements = typedVector() + offset;
         const auto* sourceElements = other->typedVector() + otherOffset;
         for (size_t i = 0; i < length; ++i)
-            destinationElements[i] = OtherAdaptor::template convertTo<Adaptor>(sourceElements[i]);
+            destinationElements[i] = OtherAdaptor::template convertTo<Adaptor>(loadedOnceFor<Adaptor>(sourceElements[i]));
         return true;
     }
 
@@ -267,7 +267,7 @@ bool JSGenericTypedArrayView<Adaptor>::setWithSpecificType(
         for (size_t i = 0; i < length; ++i) {
             setIndexQuicklyToNativeValue(
                 offset + i, OtherAdaptor::template convertTo<Adaptor>(
-                    other->getIndexQuicklyAsNativeValue(i + otherOffset)));
+                    loadedOnceFor<Adaptor>(other->getIndexQuicklyAsNativeValue(i + otherOffset))));
         }
         return true;
     }
@@ -286,7 +286,7 @@ bool JSGenericTypedArrayView<Adaptor>::setWithSpecificType(
     auto transfer = [&] (auto& buffer) {
         for (size_t i = length; i--;) {
             buffer[i] = OtherAdaptor::template convertTo<Adaptor>(
-                other->getIndexQuicklyAsNativeValue(i + otherOffset));
+                loadedOnceFor<Adaptor>(other->getIndexQuicklyAsNativeValue(i + otherOffset)));
         }
         for (size_t i = length; i--;)
             setIndexQuicklyToNativeValue(offset + i, buffer[i]);
@@ -452,7 +452,7 @@ void JSGenericTypedArrayView<Adaptor>::copyFromDoubleShapeArray(size_t offset, J
     auto* destination = typedVector() + offset;
     const auto* source = array->butterfly()->contiguousDouble().data() + objectOffset;
     for (size_t i = 0; i < length; ++i)
-        destination[i] = Adaptor::toNativeFromDouble(source[i]);
+        destination[i] = Adaptor::toNativeFromDouble(loadedOnceFor<Adaptor>(source[i]));
 }
 
 template<typename Adaptor>

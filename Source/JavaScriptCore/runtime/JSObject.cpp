@@ -3189,8 +3189,27 @@ void JSObject::getPropertyNames(JSGlobalObject* globalObject, PropertyNameArrayB
     }
 }
 
+// Listing the names creates the lazy properties. That would let go of a shared lock, between the indices and the names.
+static NEVER_INLINE void getOwnPropertyNamesOfLazyObjectWithThreads(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    CellLocker locker { object };
+    // An error can run JavaScript for them, and a compiled closure can stop the other threads. Both let go of any lock.
+    if (object->type() != JSFunctionType && object->type() != ClonedArgumentsType) {
+        PropertyNameArrayBuilder ignored(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
+        object->methodTable()->getOwnSpecialPropertyNames(object, globalObject, ignored, mode);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    scope.release();
+    object->getOwnIndexedPropertyNames(globalObject, propertyNames, mode);
+    object->getOwnNonIndexPropertyNames(globalObject, propertyNames, mode);
+}
+
 void JSObject::getOwnPropertyNames(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
 {
+    if (threadsEnabled() && (isJSFunctionType(object->type()) || object->type() == ErrorInstanceType || object->type() == ClonedArgumentsType)) [[unlikely]]
+        return getOwnPropertyNamesOfLazyObjectWithThreads(object, globalObject, propertyNames, mode);
     SharedCellLocker threadLocker { object };
     ASSERT(!object->structure()->isCompiledStructure());
     object->getOwnIndexedPropertyNames(globalObject, propertyNames, mode);
@@ -5505,18 +5524,6 @@ TransitionKind JSObject::suggestedArrayStorageTransition() const
     return TransitionKind::AllocateArrayStorage;
 }
 
-void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
-{
-    if (threadsEnabled()) [[unlikely]]
-        return putOwnDataPropertyBatchingWithThreads(vm, properties, values, size);
-    putOwnDataPropertyBatchingImpl<false>(vm, properties, values, size);
-}
-
-NEVER_INLINE void JSObject::putOwnDataPropertyBatchingWithThreads(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
-{
-    putOwnDataPropertyBatchingImpl<true>(vm, properties, values, size);
-}
-
 template<bool withThreads>
 ALWAYS_INLINE void JSObject::putOwnDataPropertyBatchingImpl(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
 {
@@ -5593,7 +5600,7 @@ ALWAYS_INLINE void JSObject::putOwnDataPropertyBatchingImpl(VM& vm, UniquedStrin
             std::optional<PropertyOffset> offset = addOrReplace(index);
             if (!offset)
                 break;
-            offsets.append(*offset);
+            offsets.unsafeAppendWithoutCapacityCheck(*offset);
         }
 
         // Flush batching here. Note that it is possible that offsets.size() is not equal to size, if we stop batching due to transition-watchpoint-firing.
@@ -5632,6 +5639,18 @@ ALWAYS_INLINE void JSObject::putOwnDataPropertyBatchingImpl(VM& vm, UniquedStrin
         PutPropertySlot putPropertySlot(this, true, context);
         putOwnDataProperty(vm, properties[i], JSValue::decode(values[i]), putPropertySlot);
     }
+}
+
+void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return putOwnDataPropertyBatchingWithThreads(vm, properties, values, size);
+    putOwnDataPropertyBatchingImpl<false>(vm, properties, values, size);
+}
+
+NEVER_INLINE void JSObject::putOwnDataPropertyBatchingWithThreads(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
+{
+    putOwnDataPropertyBatchingImpl<true>(vm, properties, values, size);
 }
 
 ASCIILiteral JSObject::putDirectToDictionaryWithoutExtensibility(VM& vm, PropertyName propertyName, JSValue value, PutPropertySlot& slot)

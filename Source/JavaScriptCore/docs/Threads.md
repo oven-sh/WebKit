@@ -357,6 +357,7 @@ Strings are read without a lock. A `JSString` goes from rope to flat and from fl
 thread stays right because of these rules:
 
 - The other words of a rope never change. `JSRopeString::fibers()` answers the rope itself if it has been resolved meanwhile.
+- No string has a `SymbolImpl` as its value (`withoutSymbol()`), so that pointer tells a key that is a string from one that is a symbol.
 - An 8-bit string stays 8-bit, and a flat string keeps its width. So a string whose atom has the other width does not get it as
   its `StringImpl`: use what `toAtomString()` returns.
 - `RetainedStrings` keeps a replaced `StringImpl`, and an atom of the other width, for as long as the `JSString` lives.

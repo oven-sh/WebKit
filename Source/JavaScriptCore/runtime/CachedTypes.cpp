@@ -3252,13 +3252,18 @@ public:
             return JSValue::decode(*this->buffer<EncodedJSValue>());
         case Kind::SymbolTable:
             return this->buffer<CachedSymbolTable>()->decode(decoder);
-        case Kind::String:
+        case Kind::String: {
             if (this->hasInlineString())
                 return jsOwnedString(decoder.vm(), this->inlineString(decoder).get());
             if (this->hasExternalString())
                 return decoder.jsStringForExternalString(this->externalStringOrdinal());
             // A constant becomes a JSString; it does not have to be an atom, so skip the atom table.
-            return jsString(decoder.vm(), this->buffer<CachedUniquedStringImpl>()->decodePlainString(decoder).releaseImpl());
+            String string = this->buffer<CachedUniquedStringImpl>()->decodePlainString(decoder);
+            // The cache may have been made without threads.
+            if (threadsEnabled()) [[unlikely]]
+                string = withoutSymbol(WTF::move(string));
+            return jsString(decoder.vm(), string.releaseImpl());
+        }
         case Kind::ImmutableButterfly:
             return this->buffer<CachedImmutableButterfly>()->decode(decoder);
         case Kind::RegExp:

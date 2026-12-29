@@ -40,6 +40,7 @@
 #include "DFGLivenessAnalysisPhase.h"
 #include "DFGOSRAvailabilityAnalysisPhase.h"
 #include "DFGPhase.h"
+#include "DFGSharedElements.h"
 #include "JSCInlines.h"
 #include <wtf/HashSet.h>
 #include <wtf/ListDump.h>
@@ -385,6 +386,15 @@ private:
                         escapeBasedOnArrayMode(node->arrayMode(), m_graph.varArgChild(node, 0), node);
                     escape(m_graph.varArgChild(node, 1), node);
                     escape(m_graph.varArgChild(node, 2), node);
+                    break;
+
+                case AccessSharedElements:
+                    if (SharedElementAccess::of(node).kind != SharedElementAccess::Kind::Get || m_graph.hasExitSite(node, NegativeIndex))
+                        escape(node->child1(), node);
+                    else
+                        escapeBasedOnArrayMode(node->formerArrayMode(), node->child1(), node);
+                    escape(node->child2(), node);
+                    escape(node->child3(), node);
                     break;
 
                 case GetArrayLength:
@@ -977,6 +987,7 @@ private:
                     break;
                 }
 
+                case AccessSharedElements:
                 case GetByVal: {
                     // FIXME: For ClonedArguments, we would have already done a separate bounds check.
                     // This code will cause us to have two bounds checks - the original one that we
@@ -985,7 +996,7 @@ private:
                     // second bounds check, but still - that's just silly.
                     // https://bugs.webkit.org/show_bug.cgi?id=143076
                     
-                    Node* candidate = m_graph.varArgChild(node, 0).node();
+                    Node* candidate = m_graph.child(node, 0).node();
                     if (!isEliminatedAllocation(candidate))
                         break;
 
@@ -994,8 +1005,8 @@ private:
                         numberOfArgumentsToSkip = candidate->numberOfArgumentsToSkip();
                     
                     Node* result = nullptr;
-                    if (m_graph.varArgChild(node, 1)->isInt32Constant()) {
-                        unsigned index = m_graph.varArgChild(node, 1)->asUInt32();
+                    if (m_graph.child(node, 1)->isInt32Constant()) {
+                        unsigned index = m_graph.child(node, 1)->asUInt32();
                         InlineCallFrame* inlineCallFrame = candidate->origin.semantic.inlineCallFrame();
                         index += numberOfArgumentsToSkip;
                         
@@ -1006,6 +1017,9 @@ private:
                             safeToGetStack &=
                                 index < static_cast<unsigned>(codeBlock()->numParameters()) - 1;
                         }
+                        // The check of the bounds would exit for each missing argument.
+                        if (node->op() == AccessSharedElements && (!inlineCallFrame || inlineCallFrame->isVarargs()))
+                            safeToGetStack = false;
                         if (safeToGetStack) {
                             StackAccessData* data;
                             VirtualRegister arg = virtualRegisterForArgumentIncludingThis(index + 1);
@@ -1017,7 +1031,7 @@ private:
                             if (!inlineCallFrame || inlineCallFrame->isVarargs()) {
                                 check = insertionSet.insertNode(
                                     nodeIndex, SpecNone, CheckInBounds, node->origin,
-                                    m_graph.varArgChild(node, 1), Edge(getArrayLength(candidate), Int32Use));
+                                    m_graph.child(node, 1), Edge(getArrayLength(candidate), Int32Use));
                             }
                             
                             result = insertionSet.insertNode(
@@ -1027,13 +1041,13 @@ private:
                     
                     if (!result) {
                         NodeType op;
-                        if (node->arrayMode().isInBounds())
+                        if ((node->op() == GetByVal ? node->arrayMode() : node->formerArrayMode()).isInBounds())
                             op = GetMyArgumentByVal;
                         else
                             op = GetMyArgumentByValOutOfBounds;
                         result = insertionSet.insertNode(
                             nodeIndex, node->prediction(), op, node->origin, OpInfo(numberOfArgumentsToSkip),
-                            m_graph.varArgChild(node, 0), m_graph.varArgChild(node, 1));
+                            m_graph.child(node, 0), m_graph.child(node, 1));
                     }
 
                     // Need to do this because we may have a data format conversion here.
