@@ -1,18 +1,23 @@
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--useConcurrentJIT=0", "--useDFGJIT=0", "--thresholdForJITAfterWarmUp=10", "--thresholdForJITSoon=10")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--useConcurrentJIT=0", "--useAccessInlining=0", "--thresholdForJITAfterWarmUp=10", "--thresholdForJITSoon=10")
 load("./resources/harness.js", "caller relative");
 
 // The object changes between a cache's test of its structure and the access.
 
+const tier = $vm.useJIT() ? globalThis.requiredTier ?? 1 : 0;
 let serial = 0;
 const fill = count => Array.from({ length: count }, (_, i) => `o.filler${i} = 0;`).join(" ");
 
 // One thread makes objects and changes each once, while another uses the latest. `others` is the number of structures that the
 // second has seen before: none for the access in line, one for a handler, and many for the megamorphic cache.
 function race({ make, change, use, check = "", others }) {
-    const [owner, user] = new Function("assert", "isInterpreted", `
+    const [owner, user] = new Function("assert", "currentTier", `
         let current, isReady, isDone; // ${++serial}
         function make() { const o = { __proto__: Object.prototype }; ${make}; return o; }
-        function use(o, k) { ${use}; }
+        function use(o, k) { ${use}; return currentTier(); }
+        noInline(use);
+        noDFG(make);
+        if (${tier} < 3)
+            (${tier} < 2 ? noDFG : noFTL)(use);
         return [() => {
             while (!isReady) { }
             const end = preciseTime() + 0.002;
@@ -32,14 +37,17 @@ function race({ make, change, use, check = "", others }) {
             }
         }, () => {
             const kept = [];
-            for (let i = 0; i < 600; ++i)
-                use(kept[i] = ${others} ? { ["other" + i % ${others}]: 0, x: 1 } : make(), "x");
+            let inTier = 0;
+            for (let i = 0; i - inTier < 10 * testLoopCount && inTier < 600; ++i)
+                inTier += use(kept[i] = ${others} ? { ["other" + i % ${others}]: 0, x: 1 } : make(), "x") >= ${tier};
             current = make();
             isReady = true;
             while (!isDone)
                 use(current, "x");
-            assert(!isInterpreted() || !$vm.useJIT(), "not compiled");
-        }];`)((condition, message) => condition || assert(false, `${message}: ${use} beside ${change}, ${others} others`), $vm.llintTrue);
+            assert(inTier === 600, "not compiled");
+        }];`)((condition, message) => condition || assert(false, `${message}: ${use} beside ${change}, ${others} others`), $vm.currentTier);
+    // The DFG would remove the loop that waits.
+    noDFG(owner);
     inParallel(2, index => (index ? user : owner)());
 }
 

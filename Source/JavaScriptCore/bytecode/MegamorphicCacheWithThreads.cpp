@@ -52,7 +52,7 @@ void MegamorphicCacheWithThreads::add(Table& table, Entry&& entry, std::span<con
     }
 
     Places& places = table[(entry.structureID.bits() + static_cast<uint32_t>(std::bit_cast<uintptr_t>(entry.uid.get()))) * hashMultiplier >> (32 - hashBits)];
-    if (places[0].structureID && (places[0].structureID != entry.structureID || places[0].uid != entry.uid))
+    if (places[0].structureID && (places[0].structureID != entry.structureID || places[0].uid.get() != entry.uid.get()))
         places[1] = WTF::move(places[0]);
     places[0] = WTF::move(entry);
     if (m_recentPlaces.size() < m_recentPlaces.capacity())
@@ -77,17 +77,18 @@ void MegamorphicCacheWithThreads::reconcileWeakReferencesAtGCEnd(VM& vm)
     auto isLive = [&](StructureID structureID) {
         return !structureID || vm.heap.isMarked(structureID.decode());
     };
+    bool isEden = vm.heap.collectionScope() == CollectionScope::Eden;
     // Each structure keeps the next prototype alive.
     auto removeDeadEntries = [&](Places& places) {
         for (Entry& entry : places) {
-            bool isEntryLive = isLive(entry.structureID) && isLive(entry.newStructureID);
+            bool isEntryLive = isLive(entry.structureID) && isLive(entry.newStructureID) && (isEden || !entry.uid || entry.uid->isAtom() || entry.uid->isSymbol());
             for (auto* prototype = entry.prototypes; prototype && prototype->object; ++prototype)
                 isEntryLive &= isLive(prototype->structureID);
             if (!isEntryLive)
                 entry = { };
         }
     };
-    if (vm.heap.collectionScope() == CollectionScope::Eden && m_recentPlaces.size() < m_recentPlaces.capacity()) {
+    if (isEden && m_recentPlaces.size() < m_recentPlaces.capacity()) {
         for (Places* places : m_recentPlaces)
             removeDeadEntries(*places);
     } else

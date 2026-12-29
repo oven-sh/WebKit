@@ -2218,6 +2218,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionBaselineJITTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionCurrentTier);
 static JSC_DECLARE_HOST_FUNCTION(functionMissesOfInlineCaches);
 static JSC_DECLARE_HOST_FUNCTION(functionRunsTakenCode);
+static JSC_DECLARE_HOST_FUNCTION(functionFillExecutablePool);
 static JSC_DECLARE_HOST_FUNCTION(functionNoInline);
 static JSC_DECLARE_HOST_FUNCTION(functionSetStartupJITDeferralScale);
 static JSC_DECLARE_HOST_FUNCTION(functionTriggerMemoryPressure);
@@ -2876,6 +2877,23 @@ JSC_DEFINE_HOST_FUNCTION(functionBaselineJITTrue, (JSGlobalObject* globalObject,
     CallerFrameJITTypeFunctor functor;
     StackVisitor::visit(callFrame, vm, functor);
     return JSValue::encode(jsBoolean(functor.jitType() == JITType::BaselineJIT));
+}
+
+// Leaks executable memory until about 4 MB of the pool are left.
+// Usage: $vm.fillExecutablePool()
+JSC_DEFINE_HOST_FUNCTION(functionFillExecutablePool, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(JIT)
+    constexpr size_t size = 512 * KB;
+    size_t total = 0;
+    while (ExecutableAllocator::singleton().allocate(size, JITCompilationCanFail).leakRef())
+        total += size;
+    // A quarter is kept for what must not fail.
+    for (size_t left = total / 3; left > 4 * MB; left -= size)
+        RELEASE_ASSERT(ExecutableAllocator::singleton().allocate(size, JITCompilationMustSucceed).leakRef());
+#endif
+    return JSValue::encode(jsUndefined());
 }
 
 // Returns whether a call of the function on this VM runs optimized code that another VM has compiled.
@@ -6881,6 +6899,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "currentTier"_s, functionCurrentTier, 0);
     addFunction(vm, allowIfNotFuzz, "missesOfInlineCaches"_s, functionMissesOfInlineCaches, 0);
     addFunction(vm, alwaysAllow, "runsTakenCode"_s, functionRunsTakenCode, 1);
+    addFunction(vm, allowIfNotFuzz, "fillExecutablePool"_s, functionFillExecutablePool, 0);
 
     addFunction(vm, alwaysAllow, "noInline"_s, functionNoInline, 1);
     addFunction(vm, alwaysAllow, "setStartupJITDeferralScale"_s, functionSetStartupJITDeferralScale, 1);

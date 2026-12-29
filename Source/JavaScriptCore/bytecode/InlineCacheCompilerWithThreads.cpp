@@ -18,6 +18,7 @@
 #include "MegamorphicCacheWithThreads.h"
 #include "PropertyInlineCache.h"
 #include "ThreadsAccessAssembler.h"
+#include "VMGroup.h"
 
 namespace JSC {
 
@@ -202,7 +203,8 @@ struct GrowthOfStorage {
 uint64_t InlineCacheCompiler::shapeOfHandlerWithThreads(const AccessCase& accessCase) const
 {
     auto type = accessCase.type();
-    if (!useHandlerIC() || accessCase.usesPolyProto() || type == AccessCase::IntrinsicGetter || type == AccessCase::CustomValueGetter || type == AccessCase::CustomAccessorGetter)
+    ASSERT(useHandlerIC());
+    if (accessCase.usesPolyProto() || type == AccessCase::IntrinsicGetter || type == AccessCase::CustomValueGetter || type == AccessCase::CustomAccessorGetter)
         return 0;
 
     GrowthOfStorage growth(accessCase);
@@ -231,6 +233,73 @@ CacheType InlineCacheCompiler::cacheTypeWithThreads(const AccessCase& accessCase
     default:
         return CacheType::Unset;
     }
+}
+
+// The table is in a register or at an address.
+[[nodiscard]] static CCallHelpers::JumpList emitFindEntry(CCallHelpers& jit, auto table, GPRReg object, GPRReg uid, GPRReg structureID, GPRReg entry)
+{
+    using Cache = MegamorphicCacheWithThreads;
+    using TrustedImm32 = CCallHelpers::TrustedImm32;
+    jit.load32(CCallHelpers::Address(object, JSCell::structureIDOffset()), structureID);
+    jit.add32(structureID, uid, entry);
+    jit.mul32(TrustedImm32(Cache::hashMultiplier), entry, entry);
+    jit.urshift32(TrustedImm32(32 - Cache::hashBits), entry);
+    static_assert(std::has_single_bit(sizeof(Cache::Places)));
+    jit.lshift32(TrustedImm32(std::countr_zero(sizeof(Cache::Places))), entry);
+    jit.addPtr(table, entry);
+
+    CCallHelpers::Address structureIDOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, structureID));
+    CCallHelpers::Address uidOfEntry(entry, OBJECT_OFFSETOF(Cache::Entry, uid));
+    auto hasOtherStructure = jit.branch32(CCallHelpers::NotEqual, structureID, structureIDOfEntry);
+    auto found = jit.branchPtr(CCallHelpers::Equal, uid, uidOfEntry);
+    hasOtherStructure.link(&jit);
+    jit.addPtr(TrustedImm32(sizeof(Cache::Entry)), entry);
+    CCallHelpers::JumpList notFound = jit.branch32(CCallHelpers::NotEqual, structureID, structureIDOfEntry);
+    notFound.append(jit.branchPtr(CCallHelpers::NotEqual, uid, uidOfEntry));
+    found.link(&jit);
+    return notFound;
+}
+
+// Leaves the last one in `holder` and `structureID`, if there is any. Those can be one register.
+[[nodiscard]] static CCallHelpers::Jump emitCheckPrototypesOfEntry(CCallHelpers& jit, GPRReg entry, GPRReg holder, GPRReg structureID, GPRReg temporary)
+{
+    using Cache = MegamorphicCacheWithThreads;
+    using Address = CCallHelpers::Address;
+    jit.loadPtr(Address(entry, OBJECT_OFFSETOF(Cache::Entry, prototypes)), temporary);
+    auto hasNone = jit.branchTestPtr(CCallHelpers::Zero, temporary);
+    auto loop = jit.label();
+    Ordering::makeDependent32(jit, temporary, structureID);
+    auto hasChanged = ThreadsAccess::checkPrototype(jit, Address(temporary), holder, structureID);
+    jit.addPtr(CCallHelpers::TrustedImm32(sizeof(Cache::Prototype)), temporary);
+    jit.branchTestPtr(CCallHelpers::NonZero, Address(temporary, OBJECT_OFFSETOF(Cache::Prototype, object))).linkTo(loop, &jit);
+    hasNone.link(&jit);
+    return hasChanged;
+}
+
+CCallHelpers::JumpList loadMegamorphicPropertyWithThreads(CCallHelpers& jit, GPRReg base, GPRReg uid, GPRReg result, GPRReg holder, GPRReg structureID)
+{
+    using Cache = MegamorphicCacheWithThreads;
+    using Address = CCallHelpers::Address;
+    ASSERT(noOverlap(base, uid, result, holder, structureID));
+    GPRReg table = holder;
+    GPRReg entry = result;
+    GPRReg offset = uid;
+    jit.loadCurrentVM(table);
+    jit.loadPtr(Address(table, VM::offsetOfGroupMember()), table);
+    jit.loadPtr(Address(table, OBJECT_OFFSETOF(VMGroupMember, megamorphicCache)), table);
+    static_assert(!Cache::offsetOfLoads());
+    CCallHelpers::JumpList failed = jit.branchTestPtr(CCallHelpers::Zero, table);
+    failed.append(emitFindEntry(jit, table, base, uid, structureID, entry));
+    failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(entry, OBJECT_OFFSETOF(Cache::Entry, isAccessor))));
+    jit.move(base, holder);
+    failed.append(emitCheckPrototypesOfEntry(jit, entry, holder, structureID, offset));
+
+    jit.load32SignedExtendTo64(Address(entry, OBJECT_OFFSETOF(Cache::Entry, encodedOffset)), offset);
+    jit.moveTrustedValue(jsUndefined(), result);
+    auto isAbsent = jit.branchTest32(CCallHelpers::Zero, offset);
+    failed.append(ThreadsAccess::loadPropertyWithEncodedOffset(jit, holder, structureID, offset, result));
+    isAbsent.link(&jit);
+    return failed;
 }
 
 // The code of one case. If the case has a shapeOfHandlerWithThreads(), that is all that the code may depend on, and it gets
@@ -291,12 +360,12 @@ private:
     void loadArrayLength();
     void storeArrayLength();
     Jump branchIfNotShape(IndexingType);
-    void withIndex(IndexingType shape, GPRReg temporary, NOESCAPE const Invocable<JumpList(GPRReg)> auto& access);
+    void withIndex(IndexingType shape, NOESCAPE const Invocable<JumpList(GPRReg)> auto& access);
     void loadElement(IndexingType shape);
     void storeElement(IndexingType shape);
 
     [[nodiscard]] JumpList findEntry(GPRReg object, GPRReg entry, GPRReg temporary);
-    void checkPrototypesOfEntry(GPRReg entry, GPRReg holder, GPRReg temporary);
+    void checkPrototypesOfEntry(GPRReg entry, GPRReg holder, GPRReg temporary) { m_mismatch.append(emitCheckPrototypesOfEntry(m_jit, entry, holder, m_scratch, temporary)); }
     void loadMegamorphic();
     void hasMegamorphic();
     void storeMegamorphic();
@@ -609,11 +678,11 @@ CCallHelpers::Jump InlineCacheCompiler::CaseWithThreads::branchIfNotShape(Indexi
     return m_jit.branch32(CCallHelpers::NotEqual, m_scratch, TrustedImm32(shape));
 }
 
-// The access succeeds or jumps. A handler needs no temporary, because its operands only have to be kept if it fails.
-void InlineCacheCompiler::CaseWithThreads::withIndex(IndexingType shape, GPRReg temporary, NOESCAPE const Invocable<JumpList(GPRReg)> auto& access)
+// The access succeeds or jumps. The operands of a handler only have to be kept if it fails.
+void InlineCacheCompiler::CaseWithThreads::withIndex(IndexingType shape, NOESCAPE const Invocable<JumpList(GPRReg)> auto& access)
 {
-    GPRReg index = m_isShared ? m_cache.propertyGPR() : temporary;
-    m_jit.zeroExtend32ToWord(m_cache.propertyGPR(), index);
+    GPRReg index = m_cache.propertyGPR();
+    m_jit.zeroExtend32ToWord(index, index);
     access(index).link(&m_jit);
 
     m_jit.boxInt32(index, index);
@@ -629,8 +698,8 @@ void InlineCacheCompiler::CaseWithThreads::loadElement(IndexingType shape)
         else
             succeedWith(m_scratch);
     };
-    auto registers = takeRegisters(m_isShared ? 2 : 3);
-    withIndex(shape, registers[2], [&](GPRReg index) {
+    auto registers = takeRegisters(2);
+    withIndex(shape, [&](GPRReg index) {
         JumpList failed;
         if (shape != ArrayStorageShape) {
             JumpList mayMove = ElementAssembler::loadElement(m_jit, shape, m_base, index, m_scratch, registers[0], registers[1]);
@@ -655,12 +724,12 @@ void InlineCacheCompiler::CaseWithThreads::storeElement(IndexingType shape)
         m_otherCase.append(m_jit.branchIfNotInt32(m_value));
 
     bool isDouble = shape == DoubleShape;
-    auto registers = takeRegisters(1 + isDouble + !m_isShared);
+    auto registers = takeRegisters(1 + isDouble);
     GPRReg bits = isDouble ? registers[1] : m_value;
     if (isDouble)
         m_mismatch.append(ElementAssembler::convertToDoubleElement(m_jit, m_value, bits, m_compiler.m_scratchFPR));
 
-    withIndex(shape, registers[1 + isDouble], [&](GPRReg index) {
+    withIndex(shape, [&](GPRReg index) {
         JumpList failed;
         auto storeBelow = [&](ElementAssembler::Bound bound) {
             failed.append(ElementAssembler::storeElement(m_jit, shape, bound, m_base, index, bits, m_scratch, registers[0]));
@@ -680,7 +749,7 @@ void InlineCacheCompiler::CaseWithThreads::storeElement(IndexingType shape)
 
 CCallHelpers::JumpList InlineCacheCompiler::CaseWithThreads::findEntry(GPRReg object, GPRReg entry, GPRReg temporary)
 {
-    // An entry holds on to its name, so no rope and no string that is not that atom has the same pointer.
+    // An entry holds on to its name, so no rope and no other text has the same pointer.
     GPRReg uid = temporary;
     if (!hasConstantIdentifier(m_cache.accessType)) {
         GPRReg key = m_cache.propertyGPR();
@@ -690,45 +759,9 @@ CCallHelpers::JumpList InlineCacheCompiler::CaseWithThreads::findEntry(GPRReg ob
         isString.link(&m_jit);
         static_assert(Symbol::offsetOfSymbolImpl() == JSString::offsetOfValue());
         m_jit.loadPtr(Address(key, JSString::offsetOfValue()), uid);
-    } else if (m_isShared)
+    } else
         m_jit.loadPtr(inHandler(InlineCacheHandler::offsetOfUid()), uid);
-    else
-        m_jit.move(TrustedImmPtr(m_cache.identifier().uid()), uid);
-
-    m_jit.load32(structureIDOf(object), m_scratch);
-    m_jit.add32(m_scratch, uid, entry);
-    m_jit.mul32(TrustedImm32(MegamorphicCacheWithThreads::hashMultiplier), entry, entry);
-    m_jit.urshift32(TrustedImm32(32 - MegamorphicCacheWithThreads::hashBits), entry);
-    static_assert(std::has_single_bit(sizeof(MegamorphicCacheWithThreads::Places)));
-    m_jit.lshift32(TrustedImm32(std::countr_zero(sizeof(MegamorphicCacheWithThreads::Places))), entry);
-    if (m_isShared)
-        m_jit.addPtr(inHandler(InlineCacheHandler::offsetOfMegamorphicTable()), entry);
-    else
-        m_jit.addPtr(TrustedImmPtr(megamorphicTableWithThreads(m_compiler.vm(), m_case.type())), entry);
-
-    Address structureIDOfEntry(entry, OBJECT_OFFSETOF(Entry, structureID));
-    Address uidOfEntry(entry, OBJECT_OFFSETOF(Entry, uid));
-    Jump hasOtherStructure = m_jit.branch32(CCallHelpers::NotEqual, m_scratch, structureIDOfEntry);
-    Jump found = m_jit.branchPtr(CCallHelpers::Equal, uid, uidOfEntry);
-    hasOtherStructure.link(&m_jit);
-    m_jit.addPtr(TrustedImm32(sizeof(Entry)), entry);
-    JumpList notFound = m_jit.branch32(CCallHelpers::NotEqual, m_scratch, structureIDOfEntry);
-    notFound.append(m_jit.branchPtr(CCallHelpers::NotEqual, uid, uidOfEntry));
-    found.link(&m_jit);
-    return notFound;
-}
-
-// Leaves the last one in `holder`, if there is any. That can be m_scratch.
-void InlineCacheCompiler::CaseWithThreads::checkPrototypesOfEntry(GPRReg entry, GPRReg holder, GPRReg temporary)
-{
-    m_jit.loadPtr(Address(entry, OBJECT_OFFSETOF(Entry, prototypes)), temporary);
-    Jump hasNone = m_jit.branchTestPtr(CCallHelpers::Zero, temporary);
-    auto loop = m_jit.label();
-    Ordering::makeDependent32(m_jit, temporary, m_scratch);
-    m_mismatch.append(ThreadsAccess::checkPrototype(m_jit, Address(temporary), holder, m_scratch));
-    m_jit.addPtr(TrustedImm32(sizeof(Prototype)), temporary);
-    m_jit.branchTestPtr(CCallHelpers::NonZero, Address(temporary, OBJECT_OFFSETOF(Prototype, object))).linkTo(loop, &m_jit);
-    hasNone.link(&m_jit);
+    return emitFindEntry(m_jit, inHandler(InlineCacheHandler::offsetOfMegamorphicTable()), object, uid, m_scratch, entry);
 }
 
 void InlineCacheCompiler::CaseWithThreads::loadMegamorphic()
@@ -756,10 +789,7 @@ void InlineCacheCompiler::CaseWithThreads::loadMegamorphic()
         // A string has the entries of its prototype, since there are none for a length or an index.
         hasNoEntry.link(&m_jit);
         m_mismatch.append(m_jit.branchIfNotString(holder));
-        if (m_isShared)
-            m_jit.loadPtr(Address(m_cache.propertyCacheGPR(), PropertyInlineCache::offsetOfGlobalObject()), holder);
-        else
-            m_jit.move(TrustedImmPtr(m_compiler.m_globalObject), holder);
+        m_jit.loadPtr(Address(m_cache.propertyCacheGPR(), PropertyInlineCache::offsetOfGlobalObject()), holder);
         m_jit.loadPtr(Address(holder, JSGlobalObject::offsetOfStringPrototype()), holder);
         m_jit.jump().linkTo(lookUp, &m_jit);
     }
@@ -772,7 +802,7 @@ void InlineCacheCompiler::CaseWithThreads::loadMegamorphic()
     }
 
     if (m_case.type() != AccessCase::LoadMegamorphicGetter) {
-        m_busy.append(isAccessor);
+        m_mismatch.append(isAccessor);
         return;
     }
     isAccessor.link(&m_jit);
@@ -799,11 +829,21 @@ void InlineCacheCompiler::CaseWithThreads::storeMegamorphic()
     GPRReg state = registers[1];
     GPRReg offset = registers[2];
     m_mismatch.append(findEntry(m_base, entry, offset));
-    checkPrototypesOfEntry(entry, m_scratch, offset);
+    switch (m_cache.accessType) {
+    case AccessType::PutByIdDirectStrict:
+    case AccessType::PutByIdDirectSloppy:
+    case AccessType::PutByValDirectStrict:
+    case AccessType::PutByValDirectSloppy:
+        // The entry can be from an ordinary store, which only does the same if it adds to a plain object.
+        m_mismatch.append(m_jit.branchIfNotType(m_base, FinalObjectType));
+        m_mismatch.append(m_jit.branchTest32(CCallHelpers::Zero, Address(entry, OBJECT_OFFSETOF(Entry, newStructureID))));
+        break;
+    default:
+        m_mismatch.append(m_jit.branchTest8(CCallHelpers::NonZero, Address(entry, OBJECT_OFFSETOF(Entry, isDirect))));
+        checkPrototypesOfEntry(entry, m_scratch, offset);
+    }
 
-    // Only shared code is worth a copy for each size.
-    unsigned maxCapacity = m_isShared ? MegamorphicCacheWithThreads::maxNewCapacity : 0;
-    for (unsigned capacity = 0; capacity <= maxCapacity; capacity = std::max(capacity * outOfLineGrowthFactor, initialOutOfLineCapacity)) {
+    for (unsigned capacity = 0; capacity <= MegamorphicCacheWithThreads::maxNewCapacity; capacity = std::max(capacity * outOfLineGrowthFactor, initialOutOfLineCapacity)) {
         Jump needsOtherStorage = m_jit.branch8(CCallHelpers::NotEqual, Address(entry, OBJECT_OFFSETOF(Entry, newCapacity)), TrustedImm32(capacity));
         GrowthOfStorage growth(capacity);
         GPRReg storage = offset;
