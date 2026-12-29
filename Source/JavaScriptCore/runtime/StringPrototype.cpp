@@ -1517,7 +1517,7 @@ JSValue stringMatchAllSlow(JSGlobalObject* globalObject, JSString* thisString, J
         RETURN_IF_EXCEPTION(scope, { });
 
         auto* iterator = JSRegExpStringIterator::createWithInitialValues(vm, globalObject->regExpStringIteratorStructure());
-        iterator->setRegExp(vm, matcher);
+        iterator->setRegExp(vm, matcher->markAsSharedByThreads());
         iterator->setString(vm, thisString);
         iterator->setFlags(true, fullUnicode);
         return iterator;
@@ -1613,7 +1613,7 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncMatchAll, (JSGlobalObject* globalObject,
                 RETURN_IF_EXCEPTION(scope, { });
 
                 auto* iterator = JSRegExpStringIterator::createWithInitialValues(vm, globalObject->regExpStringIteratorStructure());
-                iterator->setRegExp(vm, matcher);
+                iterator->setRegExp(vm, matcher->markAsSharedByThreads());
                 iterator->setString(vm, thisString);
                 iterator->setFlags(global, fullUnicode);
                 return JSValue::encode(iterator);

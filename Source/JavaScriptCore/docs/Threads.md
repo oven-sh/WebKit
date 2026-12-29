@@ -27,7 +27,9 @@ right by default, and so that the places which do have to know can be found by a
   A thread that keeps colliding with others stays away for longer each time, up to 16 microseconds (`backOff()`).
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
-  A `compareExchange()` that fails is a load, and a load that takes no lock has a fence in front of it.
+  No operation's read passes the thread's earlier stores: it has a fence in front of it, unless it is part of a swap or under a lock that every store takes. A compiled `load()` of a typed array has one too.
+  A `load()`, and a `compareExchange()` that fails, read a writable property or a dense element of a plain object or an array with no lock, unless that stays held. That `compareExchange()` locks exclusively for
+  any other element or object, such as a dictionary, `globalThis` or a function, so threads that spin there hand over slowly. For a compiled object it does if it finds a string or a BigInt, if the slots move under the lock, or if no code stores to it as a shared one.
   Compiled code uses such a slot in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
   to a race. Otherwise a stub finds the slot in a table of the thread (`OwnershipWords::atomicFields`).
   They refuse a proxy. On a global object that has a `contextifiedObject()` they lock both, in that order, and use the property and the waiters
@@ -129,14 +131,26 @@ Threads, started or not, none is left where only one carrier can run it, unless 
 A private carrier is replaced at once, unless its last wait was in `Lock.prototype.hold()` and another carrier of the pool is running. The next Thread would probably join that queue, so then the pool
 only grows for overdue Threads, and for stranded ones until there is a carrier per core behind a `Lock`. The time for which that keeps Threads from starting is added up, and forgotten at a tenth of the speed while no carrier is behind a `Lock`. At 200 ms the pool grows freely until all is forgotten.
 
-With the JIT a VM also has to warm up, which is put at 50 µs for each function that the fullest one has copied, up to 50 time slices (100 ms). If that is over 5 and no core is free, an overdue Thread gets a new carrier only when the head of a queue has not moved for that long, and one in that time (`tryTakeTurnToGrow()`).
-That is the rate at which the pool grows anyway while Threads keep ending. Not paced are all other reasons to grow, Threads on offer, the first carrier after ten times as long, the next after one whose Thread waits,
-and all once no Thread has ended for five times as long. So in a large program, a new Thread behind busy ones can wait about 100 ms for itself and for each that is ahead of it.
-
 A carrier costs about 0.4 MB and 0.6 ms, and never ends. Once the last of the list has had no Thread for 50 ms, the empty extra ones at its end are left out of surveys (`carriersInUse()`).
 Threads that came to share one while there were more go on doing so. An heir shares the VM of the Thread that it stands for.
 The default is lower where memory, descriptors or native threads are scarce (`numberOfAffordableCarriers()`). It is off under a limit on memory, and for good
 once a carrier could not be made or as many have been terminated. A long native call is still a straggler for whoever stops the threads.
+
+### Backlogs
+
+With the JIT, a queue of Threads that compute and end is fastest on one VM per core. Each further one has to warm up, and each Thread that has started keeps its data alive.
+There is a *backlog* while more Threads are unstarted than there are cores, some VM has copied 50 functions, and only one carrier is starting Threads: if that changes twice in 300 ms, there is none for as long.
+That holds whether or not Threads are kept apart.
+
+- **Credit.** Any other carrier *works off* the backlog while it runs and has credit. Each function that it copies in a Thread's first second adds a time slice, up to 100 ms. Taking the next Thread, after one has ended
+  or as the backlog begins, sets it to a slice for each copy of the fullest VM, up to 300 ms. A Thread that spins until another has started earns none.
+- Such a carrier is neither stuck for running long nor engrossed. While there is one for each core and nothing is on offer, no Thread is overdue. One that blocks is replaced as ever.
+- What is queued on a carrier that neither is the starter nor works off the backlog is *left behind*. Thieves prefer it, and it still becomes overdue.
+- A *stranger* is a Thread whose function no carrier is running. If it is among the last 256 of its queue, it starts at once on a further carrier, provided that one can be had. Two run at a time, not counting stuck ones.
+  All closures of a function count as one, and so do all bound functions.
+
+Any other Thread waits for all that are ahead of it, also if their common function only calls different tasks. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
+Threads that each take longer than that still get a VM each, and so may those of several starters.
 
 ### What Threads of one carrier still share
 
@@ -426,6 +440,7 @@ So in a compiled program, and with the DFG, a thread that keeps finding another'
   that only a plain flag has told it of. The word in the object is one more stripe, for values that are not numbers and for VMs that have none.
 - The stripes are entered in the group's table, and then the object gets its per-cell bit, under its lock. Each store tests that bit. One that found it clear began before any stamped store, and may count as
   older than those. If it lands on a stamped word, it counts as the next after that one.
+- A thread that finds after 4096 stores that it has been alone goes back to the word, until threads meet again.
 - The end of each collection puts the newest value back into the word and frees the stripes. No thread can stop while it has their address.
 
 Each thread matches with its own copy of a `RegExp` cell (`forCurrentThread()`). The stubs need that only for bytecode: they take an atom, or code of the image, from the original.
@@ -671,7 +686,7 @@ The first 92 VMs get a tag. The others lock, and so do all if the system refuses
 
 ## Striped tables
 
-In a compiled program, a `Map` or a `Set` whose writers keep meeting other threads at its lock moves its entries to a `StripedTable`. Only `get()`, `has()`, `set()`, `add()`,
+In a compiled program and [with the JITs](ThreadsJIT.md#built-in-objects), a `Map` or a `Set` whose writers keep meeting other threads at its lock moves its entries to a `StripedTable`. Only `get()`, `has()`, `set()`, `add()`,
 `delete()`, `getOrInsert()` and compiled reads of `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into an ordinary table, in
 order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took.
 

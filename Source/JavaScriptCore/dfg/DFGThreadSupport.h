@@ -25,6 +25,10 @@ ThreadSupport threadSupportOf(Graph&, Node*);
 
 bool isRefusedForThreads(Graph&);
 
+// These two are for code from before the first Thread. This one comes right behind the injection of invalidation points.
+bool usesHeapBeforeInvalidationPoint(Graph&);
+bool tryFinishCodeBeforeFirstThread(Graph&);
+
 } // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

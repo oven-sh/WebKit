@@ -129,6 +129,22 @@ JSThread* UnstartedThreads::takeSecondOldest(uint32_t limit)
     return thread;
 }
 
+// The monitor has no access to the heap, but a Thread stays alive and unchanged while it is in the locked queue.
+COLD JSThread* UnstartedThreads::findStranger(std::span<const void* const> functions, bool takes)
+{
+    JSThread* thread = nullptr;
+    lock();
+    for (uint32_t end = m_end, position = end - std::min(end - m_oldest, 256u); !thread && position != end; ++position) {
+        if (JSThread*& entry = slot(position); entry && !std::ranges::count(functions, entry->identityOfFunction()))
+            thread = takes ? std::exchange(entry, nullptr) : entry;
+    }
+    if (takes)
+        trimAndUnlock(false);
+    else
+        m_isLocked.store(false, std::memory_order_release);
+    return thread;
+}
+
 JSThread* UnstartedThreads::takeNewest()
 {
     JSThread* thread = nullptr;
@@ -1506,6 +1522,12 @@ JSThread* ThreadCarrier::stealUpTo(ThreadCarrier& victim, size_t limit, bool run
 // m_mayHaveThreads was set before the thread was taken, so either this carrier sees a termination or that sees this carrier.
 ALWAYS_INLINE bool ThreadCarrier::mayRun(JSThread* thread)
 {
+    if (threadsUseJIT()) {
+        if (const void* function = thread->identityOfFunction(); function != m_function)
+            m_function = function;
+        if (!m_runsStranger)
+            ++m_numberOfThreadsTakenInTurn;
+    }
     if (!m_member->isTerminated.load() || m_pool.isTerminating()) [[likely]]
         return true;
     m_unstarted.add(thread, m_index);
@@ -1528,6 +1550,9 @@ ALWAYS_INLINE JSThread* ThreadCarrier::acceptInvitation()
         return nullptr;
     ThreadCarrier& inviter = *m_inviter.exchange(nullptr);
     if (!m_fibers.isEmpty() && m_fibers.size() > inviter.m_fibersOfLastHelper)
+        return nullptr;
+    // These would go ahead of its own, which do not become overdue.
+    if (m_unstarted.size() && m_worksOffBacklog)
         return nullptr;
     m_isHelping = true;
     // The joiner is then woken once, and not for each Thread.
@@ -1568,6 +1593,8 @@ NEVER_INLINE bool ThreadCarrier::spinForNews()
 
 NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
 {
+    if (m_runsStranger) [[unlikely]]
+        m_runsStranger = false;
     ThreadCarrier* victim = std::exchange(m_victim, nullptr);
     if (m_current)
         lookAtHost();
@@ -1694,6 +1721,16 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
         tidy();
     if ((requests & (StartRequested | CheckTimers)) && m_requestedThreads.load())
         startRequestedThreads();
+    if ((requests & (StartStranger | StartOverdue)) == StartStranger) {
+        if (m_current)
+            lookAtHost();
+        m_mayHaveThreads = true;
+        m_isHelping = false;
+        m_runsStranger = true;
+        if (ThreadFiber* fiber = takesThreads() && !m_firstReady ? fiberForNewThread(m_pool.findStranger(this)) : nullptr)
+            return fiber;
+        m_runsStranger = false;
+    }
     if (requests & StartOverdue) {
         if (m_current)
             lookAtHost();

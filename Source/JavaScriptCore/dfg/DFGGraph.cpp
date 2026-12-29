@@ -1495,6 +1495,15 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
         isReadOnly = entry->isReadOnly();
     }
     
+    if (usesThreads() && isReadOnly && activation->type() == ModuleEnvironmentType) [[unlikely]] {
+        auto& noneIsReplaced = activation->realm()->constantExportsWatchpointSet();
+        isReadOnly = noneIsReplaced.isStillValid();
+        if (isReadOnly) {
+            freeze(activation->realm());
+            watchpoints().addLazily(noneIsReplaced, NeedsPoint::No);
+        }
+    }
+
     watchpoints().addLazily(*set, isReadOnly ? NeedsPoint::No : NeedsPoint::Yes);
     
     return value;

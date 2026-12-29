@@ -296,6 +296,7 @@ function handleX86Op(operands: Operands, opcode: string, kind: IntKind | FPKind)
 }
 
 function handleX86Shift(operands: Operands, opcode: string, kind: IntKind): void {
+  if (operands.length !== 2) throw new Error(`Expected 2 operands, but got ${operands.length}`);
   if (operands[0] instanceof Immediate || x86GPR(operands[0]).quad === "%rcx") {
     asm.puts(`${opcode} ${x86Operand(operands[0], "byte")}, ${x86Operand(operands[1], kind)}`);
   } else {

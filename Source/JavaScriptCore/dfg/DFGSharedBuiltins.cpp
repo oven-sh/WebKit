@@ -9,6 +9,7 @@
 #if ENABLE(DFG_JIT)
 
 #include "AOTOwnership.h"
+#include "AOTStripedTable.h"
 #include "AtomicSlots.h"
 #include "CellLockAssembler.h"
 #include "CompileForSize.h"
@@ -54,14 +55,9 @@ using TrustedImm32 = CCallHelpers::TrustedImm32;
 using TrustedImm64 = CCallHelpers::TrustedImm64;
 using TrustedImmPtr = CCallHelpers::TrustedImmPtr;
 
-bool mayInline(Graph& graph, Intrinsic intrinsic)
+bool mayInline(Intrinsic intrinsic)
 {
     switch (intrinsic) {
-    case JSMapIteratorNextIntrinsic:
-    case JSSetIteratorNextIntrinsic:
-    case JSStringIteratorNextIntrinsic:
-        return !graph.usesThreads();
-
     // Numbers
 #define CASE_OF_UNARY_OP(capitalizedName, lowerName) case capitalizedName##Intrinsic:
     FOR_EACH_ARITH_UNARY_OP(CASE_OF_UNARY_OP)
@@ -204,6 +200,9 @@ bool mayInline(Graph& graph, Intrinsic intrinsic)
     case RegExpUnicodeSetsIntrinsic:
     case RegExpStickyIntrinsic:
     // Collections
+    case JSStringIteratorNextIntrinsic:
+    case JSMapIteratorNextIntrinsic:
+    case JSSetIteratorNextIntrinsic:
     case JSMapGetIntrinsic:
     case JSMapHasIntrinsic:
     case JSMapSetIntrinsic:
@@ -429,6 +428,7 @@ static Jump findNextEntry(CCallHelpers& jit, VM& vm, bool isMap, GPRReg storage,
     return isAtEnd;
 }
 
+// `key` gets the value too if that is what the iterator gives.
 static JumpList stepIterator(CCallHelpers& jit, VM& vm, bool isMap, GPRReg iterator, GPRReg iterable, GPRReg key, GPRReg value, std::array<GPRReg, 3> scratch)
 {
     using enum JSMapIterator::Field;
@@ -468,6 +468,11 @@ static JumpList stepIterator(CCallHelpers& jit, VM& vm, bool isMap, GPRReg itera
     jit.load32(field(Entry), entry);
     JumpList isAtEnd = findNextEntry(jit, vm, isMap, storage, entry, key, value, index, slowCasesWithLock);
     jit.store32(entry, field(Entry));
+    if (isMap) {
+        Jump isOtherKind = jit.branch32(CCallHelpers::NotEqual, field(Kind), TrustedImm32(std::to_underlying(IterationKind::Values)));
+        jit.move(value, key);
+        isOtherKind.link(&jit);
+    }
     Jump found = jit.jump();
 
     hasNoStorage.link(&jit);
@@ -603,7 +608,7 @@ static Address recentLastIndex(GPRReg entry)
     return Address(entry, OwnLastIndices::offsetOfRecent() + OBJECT_OFFSETOF(OwnLastIndices::Recent, value));
 }
 
-static JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg result, GPRReg scratch)
+JumpList loadLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg result, GPRReg scratch)
 {
     Jump isNotShared = branchIfNotSharedByThreads(jit, object, scratch);
     Jump isNotRecent = branchIfNoRecentLastIndex(jit, vm, object, scratch, result);
@@ -624,11 +629,21 @@ JumpList loadLastIndexForSearch(CCallHelpers& jit, RunningVM vm, GPRReg object, 
     jit.load64(Address(object, RegExpObject::offsetOfLastIndex()), result);
     Jump done = jit.branchTest32(CCallHelpers::Zero, isGlobalOrSticky);
     JumpList slowCases = branchIfNotSharedByThreads(jit, object, scratch);
-    slowCases.append(branchIfMayBeStriped(jit, object));
     slowCases.append(branchIfNoRecentLastIndex(jit, vm, object, scratch, result));
     jit.load64(recentLastIndex(result), result);
     done.link(&jit);
     return slowCases;
+}
+
+Jump branchIfLastIndexCannotBeStored(CCallHelpers& jit, Graph& graph, GPRReg object)
+{
+    const Address flags { object, RegExpObject::offsetOfRegExpAndFlags() };
+    JumpList isWritable;
+    if (threadsEnabled() && !graph.usesThreads())
+        isWritable.append(jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(RegExpObject::sharedLiteralFlag)));
+    Jump result = jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag));
+    isWritable.link(&jit);
+    return result;
 }
 
 JumpList storeLastIndex(CCallHelpers& jit, RunningVM vm, GPRReg object, GPRReg value, GPRReg scratch, GPRReg entry)
@@ -681,6 +696,21 @@ JumpList replaceByCopyOfThread(CCallHelpers& jit, RunningVM vm, GPRReg regExp, G
     follow(slotOf(regExp, index, 0));
     isOwn.link(&jit);
     return slowCases;
+}
+
+// searchMayTakeLong(), which does the counting.
+JumpList branchIfSearchMayTakeLong(CCallHelpers& jit, RunningVM vm, GPRReg length, GPRReg start, GPRReg member, GPRReg scratch)
+{
+    jit.sub32(length, start, scratch);
+    Jump isShort = jit.branch32(CCallHelpers::Below, scratch, TrustedImm32(RegExp::minLengthOfLongSearch));
+    JumpList mayTakeLong = jit.branchTest32(CCallHelpers::Zero, start);
+    loadGroupMember(jit, vm, member);
+    static_assert(hasOneBitSet(RegExp::minLengthOfLongSearch));
+    jit.urshift32(start, TrustedImm32(std::countr_zero(RegExp::minLengthOfLongSearch)), scratch);
+    mayTakeLong.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(member, OBJECT_OFFSETOF(VMGroupMember, regionOfLastSearch))));
+    mayTakeLong.append(jit.branchTest32(CCallHelpers::NonZero, Address(member, OBJECT_OFFSETOF(VMGroupMember, longSearchesLeftInRegion))));
+    isShort.link(&jit);
+    return mayTakeLong;
 }
 
 JumpList checkCanRecordMatch(CCallHelpers& jit, RunningVM vm, GPRReg realm, GPRReg scratch)
@@ -1139,11 +1169,13 @@ static ALWAYS_INLINE bool tryAddAsOwner([[maybe_unused]] VM& vm, [[maybe_unused]
 #if ENABLE(AOT)
     using Helper = typename Collection::Helper;
     if (!AOT::Ownership::tryBeginSectionAsOwner(vm.ownership(), table)) {
-        considerAdopting(vm, table);
+        // That can take the lock, which would undo the stripes.
+        if (!AOT::StripedTable::of(table))
+            considerAdopting(vm, table);
         return false;
     }
     auto* storage = table->storage() ? &Helper::ordinary(*table->storage()) : nullptr;
-    const bool isDone = storage && [&] ALWAYS_INLINE_LAMBDA {
+    const bool isDone = storage && !Helper::isObsolete(*storage) && [&] ALWAYS_INLINE_LAMBDA {
         const auto capacity = Helper::capacity(*storage);
         const auto bucket = Helper::bucketIndex(capacity, hash);
         for (JSValue link = Helper::get(*storage, bucket); link; link = Helper::get(*storage, Helper::toNumber(link) + Helper::ChainOffset)) {
@@ -1219,6 +1251,10 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationBuiltinWithThreads, EncodedJSValue, (
     case AtomicsXor:
         return performAtomic(PropertyAtomic::Xor);
     case MapOrSetSize:
+#if ENABLE(AOT)
+        if (std::optional<uint32_t> size = AOT::StripedTable::trySize(base))
+            return *size;
+#endif
         return base->type() == JSMapType ? uncheckedDowncast<JSMap>(base)->size() : uncheckedDowncast<JSSet>(base)->size();
     case MapIterationNext:
         if (ForEachCursor::get(base, ForEachCursor::Field::Table).asCell()->type() == JSMapType)
@@ -1261,7 +1297,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMapIteratorStep, UGPRPair, (JSCell* i
         return makeUGPRPair(key, key);
     }
     auto [key, value] = uncheckedDowncast<JSMapIterator>(iterator)->nextWithAdvance(vm);
-    return makeUGPRPair(JSValue::encode(key), JSValue::encode(value));
+    return makeUGPRPair(JSValue::encode(key && uncheckedDowncast<JSMapIterator>(iterator)->kind() == IterationKind::Values ? value : key), JSValue::encode(value));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAsyncIteratorNext, EncodedJSValue, (JSGlobalObject* globalObject, JSObject* iterator, EncodedJSValue resumeValue))
@@ -1417,6 +1453,14 @@ JSC_DEFINE_JIT_OPERATION(operationMapHashWithThreads, UCPUStrictInt32, (JSGlobal
 {
     BEGIN_OPERATION();
     OPERATION_RETURN(scope, toUCPUStrictInt32(jsMapHash(globalObject, vm, JSValue::decode(key))));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationFindInSharedTable, JSValue*, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))
+{
+    BEGIN_OPERATION();
+    JSValue found = table->type() == JSMapType ? uncheckedDowncast<JSMap>(table)->findNormalizedWithThreads(globalObject, JSValue::decode(key), hash)
+        : uncheckedDowncast<JSSet>(table)->findNormalizedWithThreads(globalObject, JSValue::decode(key), hash);
+    OPERATION_RETURN(scope, std::bit_cast<JSValue*>(JSValue::encode(found)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationMapGetWithThreads, JSValue*, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))

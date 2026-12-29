@@ -11,6 +11,7 @@
 #include "CallLinkInfo.h"
 #include "CodeInvalidation.h"
 #include "CompilationResult.h"
+#include "ExitKind.h"
 #include "JITCompilationMode.h"
 #include "VMRelativeAddress.h"
 #include <wtf/Bag.h>
@@ -32,6 +33,7 @@ public:
 
     enum class Advice : uint8_t { CompileForOneVM, CompileForAll, Wait, Take };
     static Advice adviceFor(CodeBlock& baseline, JITCompilationMode, BytecodeIndex);
+    static bool mayBeDueToCachesOfOtherVM(ExitKind kind) { return kind == BadConstantValue || kind == BadExecutable || kind == BadCache || kind == BadIdent; }
     // The same, acted on. After CompileForAll the other VMs wait. After Take the replacement is ready to be installed.
     static Advice takeOrClaim(CodeBlock& replacement, JITCompilationMode, BytecodeIndex);
 

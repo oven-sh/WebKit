@@ -10,6 +10,7 @@
 
 #include "CacheableIdentifierInlines.h"
 #include "CompileForSize.h"
+#include "DFGSharedBuiltins.h"
 #include "ElementAssembler.h"
 #include "InlineCacheHandler.h"
 #include "InstanceOfAccessCase.h"
@@ -102,6 +103,8 @@ AccessCaseWithThreads accessCaseWithThreads(AccessCase::AccessType type)
     case CASES_OF_SHAPES(Store):
     case CASES_OF_SHAPES(InHit):
     case AccessCase::ArrayLengthStore:
+    case AccessCase::RegExpLastIndexLoad:
+    case AccessCase::RegExpLastIndexStore:
     case AccessCase::IndexedArrayStorageLoad:
     case AccessCase::IndexedArrayStorageInHit:
         return AccessCaseWithThreads::HasOwnForm;
@@ -112,9 +115,6 @@ AccessCaseWithThreads accessCaseWithThreads(AccessCase::AccessType type)
     case AccessCase::IndexedArrayStorageStore:
     case AccessCase::IndexedScopedArgumentsLoad:
     case AccessCase::IndexedScopedArgumentsInHit:
-    // The current value may be in a stripe.
-    case AccessCase::RegExpLastIndexLoad:
-    case AccessCase::RegExpLastIndexStore:
     // Nothing makes this.
     case AccessCase::GetGetter:
         return AccessCaseWithThreads::Generic;
@@ -359,6 +359,7 @@ private:
 
     void loadArrayLength();
     void storeArrayLength();
+    void accessLastIndex();
     Jump branchIfNotShape(IndexingType);
     void withIndex(IndexingType shape, NOESCAPE const Invocable<JumpList(GPRReg)> auto& access);
     void loadElement(IndexingType shape);
@@ -654,6 +655,25 @@ void InlineCacheCompiler::CaseWithThreads::loadArrayLength()
     m_jit.jump().linkTo(hasLength, &m_jit);
 }
 
+void InlineCacheCompiler::CaseWithThreads::accessLastIndex()
+{
+#if ENABLE(DFG_JIT)
+    RELEASE_ASSERT(hasConstantIdentifier(m_cache.accessType));
+    m_otherCase.append(m_jit.branchIfNotType(m_base, RegExpObjectType));
+    // It is restricted to a thread. That happens with the others stopped.
+    m_otherCase.append(m_jit.branchTest8(CCallHelpers::NonZero, Address(m_base, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+    GPRReg temporary = takeRegisters(1)[0];
+    m_jit.loadCurrentVM(temporary);
+    if (m_case.type() == AccessCase::RegExpLastIndexStore)
+        m_busy.append(DFG::SharedBuiltins::storeLastIndex(m_jit, temporary, m_base, m_value, m_scratch, temporary));
+    else {
+        m_busy.append(DFG::SharedBuiltins::loadLastIndex(m_jit, temporary, m_base, temporary, m_scratch));
+        m_jit.move(temporary, m_value);
+    }
+    succeed();
+#endif
+}
+
 void InlineCacheCompiler::CaseWithThreads::storeArrayLength()
 {
     RELEASE_ASSERT(hasConstantIdentifier(m_cache.accessType));
@@ -930,6 +950,11 @@ void InlineCacheCompiler::CaseWithThreads::generate()
 
     case AccessCase::ArrayLengthStore:
         storeArrayLength();
+        break;
+
+    case AccessCase::RegExpLastIndexLoad:
+    case AccessCase::RegExpLastIndexStore:
+        accessLastIndex();
         break;
 
     case AccessCase::IndexedArrayStorageLoad:
