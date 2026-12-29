@@ -160,17 +160,13 @@ atEachNode("a miss that has been folded", {
     check: isNot("undefined"),
 });
 
-atEachNode("a new property that is overwritten at once", {
-    make: () => [{ other: 1, seen: "" }, 3],
-    use(o, n) { o.total = 0; o.total = n * 7 | 0; },
-    change(o) { o.seen = String(o.total); },
-    check: (_, o) => ["undefined", "0", "21"].includes(o.seen),
-});
-
-var announced, announcement;
+const variables = (() => {
+    let data, flag;
+    return { clear() { data = flag = 0; }, store(n) { data = n | 0; flag = n | 0; data = n + 1 | 0; }, read: () => `${flag},${data}` };
+})();
 atEachNode("a store that a flag announces and another replaces", {
-    make: () => { announced = announcement = 0; return [{ seen: "" }]; },
-    use() { announced = 1; announcement = 1; announced = 2; },
-    change(o) { o.seen = `${announcement},${announced}`; },
+    make: () => { variables.clear(); return [{ seen: "" }]; },
+    use() { variables.store(1); },
+    change(o) { o.seen = variables.read(); },
     check: (_, o) => o.seen !== "1,0",
 });

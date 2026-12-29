@@ -149,6 +149,12 @@ private:
         auto originOfFold = [&] { return SharedHeap::markFold(m_insertionSet, block, indexInBlock); };
         DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
+        // What cannot be a cell has no structure to leave a retest for.
+        if (node->op() == CheckStructure && m_state.forNode(node->child1()).m_structure.isClear()) {
+            m_interpreter.execute(indexInBlock);
+            return false;
+        }
+
         Vector<Node*, 2> retests;
         m_graph.doToChildren(node, [&](Edge edge) {
             if (edge->isTuple())

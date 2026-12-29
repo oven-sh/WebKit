@@ -2245,8 +2245,10 @@ void SpeculativeJIT::compileCurrentBlock()
                 SharedHeap::emitMeeting(*this);
             if (uint32_t limit = SharedHeap::limitOfExitBefore(m_currentNode)) {
                 AbsoluteAddress counter(&SharedHeap::counterOfExits);
+                GPRTemporary limitRegister(this);
+                move(TrustedImm32(limit), limitRegister.gpr());
                 add32(TrustedImm32(SharedHeap::stepOfExits), counter);
-                speculationCheck(UncountableInvalidation, JSValueSource(), nullptr, branch32(BelowOrEqual, counter, TrustedImm32(limit)));
+                speculationCheck(UncountableInvalidation, JSValueSource(), nullptr, branch32(BelowOrEqual, counter, limitRegister.gpr()));
             }
         }
 
