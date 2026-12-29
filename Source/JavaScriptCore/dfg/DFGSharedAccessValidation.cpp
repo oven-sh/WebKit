@@ -168,6 +168,8 @@ public:
 
     bool run()
     {
+        validatePolls();
+
         Vector<std::optional<State>> atHead(m_graph.numBlocks());
         Vector<BasicBlock*> worklist;
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
@@ -232,6 +234,24 @@ private:
         Vector<CodeOrigin> begun;
         Vector<CodeOrigin> withEffect;
     };
+
+    // Without the blocks that poll, or that count towards a poll, the graph has no cycle.
+    void validatePolls()
+    {
+        Vector<BasicBlock*> blocks;
+        BitVector isLeft;
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            if (std::ranges::none_of(*block, [](Node* node) { return node->op() == CheckTraps || node->op() == StripGoesOn; })) {
+                blocks.append(block);
+                isLeft.set(block->index());
+            }
+        }
+        while (blocks.removeAllMatching([&](BasicBlock* block) {
+            return !block->predecessors.containsIf([&](BasicBlock* predecessor) { return isLeft.get(predecessor->index()); }) && isLeft.clear(block->index());
+        })) { }
+        if (!blocks.isEmpty())
+            DFG_CRASH(m_graph, blocks[0]->terminal(), "A cycle has no poll"_s);
+    }
 
     // Whether it has escaped is not checked.
     bool isAllocation(Node* node)

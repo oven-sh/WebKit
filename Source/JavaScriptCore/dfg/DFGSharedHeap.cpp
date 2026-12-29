@@ -10,6 +10,7 @@
 
 #include "DFGBasicBlockInlines.h"
 #include "DFGBlockInsertionSet.h"
+#include "DFGBlockWorklist.h"
 #include "DFGClobberize.h"
 #include "DFGClobbersExitState.h"
 #include "DFGDoesGC.h"
@@ -544,6 +545,12 @@ public:
     bool run()
     {
         auto& loops = m_graph.ensureCPSNaturalLoops();
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (Node* node : *block) {
+                if (node->op() == CheckTraps)
+                    m_blocksWithPoll.set(block->index());
+            }
+        }
         for (unsigned index = loops.numLoops(); index--;)
             handleLoop(loops, loops.loop(index));
         if (!m_insertionSet.execute())
@@ -578,6 +585,22 @@ private:
         default:
             return doesGC(m_graph, node);
         }
+    }
+
+    // The end of a turn is no part of the natural loop if a generator's resumption or the entry of a catch also leads there.
+    bool followsHeaderWithoutPoll(CPSNaturalLoops& loops, BasicBlock* header, BasicBlock* predecessor)
+    {
+        BlockWorklist worklist;
+        worklist.push(predecessor);
+        while (BasicBlock* block = worklist.pop()) {
+            if (block == header)
+                return true;
+            // The header of a loop keeps its poll for sure only if that lies around this one.
+            auto* other = loops.headerOf(block);
+            if (!m_blocksWithPoll.get(block->index()) || (other && !loops.belongsTo(header, *other)))
+                worklist.pushAll(block->predecessors);
+        }
+        return false;
     }
 
     void handleLoop(CPSNaturalLoops& loops, const CPSNaturalLoop& loop)
@@ -658,12 +681,13 @@ private:
         for (BasicBlock* predecessor : header->predecessors) {
             for (unsigned index = predecessor->numSuccessors(); index--;) {
                 if (predecessor->successor(index) == header)
-                    predecessor->successor(index) = loops.belongsTo(predecessor, loop) ? latch : start;
+                    predecessor->successor(index) = loops.belongsTo(predecessor, loop) ? latch : followsHeaderWithoutPoll(loops, header, predecessor) ? pause : start;
             }
         }
     }
 
     BlockInsertionSet m_insertionSet;
+    BitVector m_blocksWithPoll;
 };
 
 // The objects that no other thread can have yet.
