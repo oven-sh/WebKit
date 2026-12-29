@@ -578,7 +578,8 @@ public:
     {
         // This outlasts the wake of a thread that has been handed the lock. Spinning threads that queued there would keep each other asleep.
         for (unsigned attempt = 0, waits = 0; attempt < 4 && m_receiver == m_object; ++attempt) {
-            Structure* structure = m_object->structure();
+            Structure* structure = WTF::opaque(m_object->structure());
+            EnsureStillAliveScope keepStructure(structure);
             if ((structure->classInfoForCells() != JSFinalObject::info() && structure->classInfoForCells() != JSArray::info()) || structure->mayHaveImmutableProperties())
                 return { };
             if (m_index ? !structure->isStructureExtensible() || hasAnyArrayStorage(structure->indexingType()) : structure->isDictionary())
@@ -1134,11 +1135,14 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
         return { };
 
     const bool stores = operation != PropertyAtomic::Load;
-    const StructureID structureID = object->structureID().decontaminate();
+    // Looking the name up can collect, and the ID of a dead structure is given to another.
+    Structure* structure = WTF::opaque(object->structure());
+    EnsureStillAliveScope keepStructure(structure);
+    const StructureID structureID = structure->id();
     AtomicSlots* slots = vm.groupMember()->atomicSlots.get();
     AtomicSlots::Entry* entry = slots ? &slots->find(structureID, name) : nullptr;
     if (!entry || !entry->name || (stores && !entry->hasAskedToStore)) [[unlikely]] {
-        entry = rememberAtomicSlot(vm, structureID.decode(), static_cast<UniquedStringImpl*>(const_cast<StringImpl*>(name)), stores);
+        entry = rememberAtomicSlot(vm, structure, static_cast<UniquedStringImpl*>(const_cast<StringImpl*>(name)), stores);
         if (!entry)
             return { };
     }
