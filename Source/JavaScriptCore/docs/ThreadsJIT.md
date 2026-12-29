@@ -423,7 +423,7 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
   A late phase adds `CheckButterfly`. If these keep exiting, the site stands alone.
   A store tests the current length. Unless its array has not escaped, it is in a shared write or behind a [hold](#holds), and tests the shape and the butterfly there.
 - Any other becomes an `AccessSharedElements`, which stands alone. It takes from `CheckArray` and its like only that it has an object, or an array, which has had the shape.
-  A miss that gives `undefined` is confirmed in a shared write. A lock that is held, any other miss, an `ArrayStorage` and elements that may move go to an operation, which locks.
+  A miss that gives `undefined` is confirmed in a shared write. An `ArrayStorage` is read and overwritten in one too. A lock that is held, any other miss and elements that may move go to an operation, which locks.
   It needs no write if its array has not escaped. A store to a negative index exits, since a setter could publish the array.
 - Behind its load, a read compares the index with the length again, [as the interpreter does](Threads.md#elements).
 - On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
@@ -431,7 +431,8 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 - `indexOf()` and `includes()` have their ordinary code in a shared write, if they search numbers, or for an object or a symbol. Otherwise an operation searches, with no lock if the array is an unchanged literal.
 - `slice()` in the FTL allocates by a validated length, and copies in a shared write if the structure, the butterfly and the length are still the same.
 - A `push()` of up to eight values or a `pop()` that is not inlined goes to a thunk, which makes a write. To grow or convert the array, that calls the host function.
-- The other functions of `Array.prototype` stay calls. Spread and `apply()` use the interpreter's C++.
+- A `sort()` of up to 16 elements is inlined as usual, but one operation takes its copy in a shared write and another puts that back under the lock. If the length or the structure has changed in between, it starts again.
+- `shift()` is an operation, and the other functions of `Array.prototype` stay calls. A short array is spread in a shared write. Otherwise spread and `apply()` use the interpreter's C++.
 - A step of an array iterator object replaces the index if that is still the one which it has read. To end the iterator it reads the length again, under the lock. Allocation sinking takes either for a plain store. If it keeps failing, the whole step is an operation.
   With the DFG, `next()` is a function of `ThreadOperations.js` that does the same. `for`-`of` over an array makes no such object.
 

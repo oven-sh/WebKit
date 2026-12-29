@@ -75,16 +75,17 @@ static Jump boxUnlessHole(MacroAssembler& jit, IndexingType shape, RegisterID bi
     return isHole;
 }
 
-// From UndecidedShape to ArrayStorageShape.
+// From UndecidedShape on.
 static constexpr IndexingType anyShape = IndexingModeMask;
 
 static Jump branchIfNotWritable(MacroAssembler& jit, IndexingType shape, RegisterID indexingByte)
 {
     jit.and32(TrustedImm32(IndexingShapeMask | CopyOnWrite), indexingByte);
-    if (shape != anyShape)
+    if (shape != anyShape && shape != ArrayStorageShape)
         return jit.branch32(MacroAssembler::NotEqual, indexingByte, TrustedImm32(shape));
-    jit.sub32(TrustedImm32(UndecidedShape), indexingByte);
-    return jit.branch32(MacroAssembler::Above, indexingByte, TrustedImm32(ArrayStorageShape - UndecidedShape));
+    IndexingType first = shape == anyShape ? UndecidedShape : shape;
+    jit.sub32(TrustedImm32(first), indexingByte);
+    return jit.branch32(MacroAssembler::Above, indexingByte, TrustedImm32(SlowPutArrayStorageShape - first));
 }
 
 // Goes on behind its code only for a private object.
@@ -204,6 +205,20 @@ JumpList loadMovingElement(MacroAssembler& jit, IndexingType shape, RegisterID o
         givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, hasStorage ? vectorLengthOf(butterfly) : lengthOf(butterfly)));
         jit.load64(slotOf(butterfly, index).withOffset(hasStorage ? ArrayStorage::vectorOffset() : 0), result);
         givesUp.append(boxUnlessHole(jit, shape, result));
+    });
+    done.link(&jit);
+    return failed;
+}
+
+JumpList overwriteInArrayStorage(MacroAssembler& jit, RegisterID object, RegisterID index, RegisterID bits, RegisterID butterfly, RegisterID scratch)
+{
+    JumpList done;
+    JumpList failed;
+    changeInWrite(jit, IsPrivate::No, ThreadsAccess::WriteMode::Shared, ArrayStorageShape, object, butterfly, scratch, done, failed, [&](JumpList& givesUp) {
+        auto slot = slotOf(butterfly, index).withOffset(ArrayStorage::vectorOffset());
+        givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, vectorLengthOf(butterfly)));
+        givesUp.append(jit.branchTest64(MacroAssembler::Zero, slot));
+        Ordering::storeRelease64(jit, bits, slot);
     });
     done.link(&jit);
     return failed;

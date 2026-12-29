@@ -11554,6 +11554,8 @@ IGNORE_CLANG_WARNINGS_END
     {
         LValue array = lowCell(m_node->child1());
         LValue length = m_out.zeroExt(lowInt32(m_node->child2()), pointerType());
+        if (m_graph.usesThreads()) [[unlikely]]
+            return setJSValue(vmCall(pointerType(), operationSortCompactWithThreads, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), array, m_out.castToInt32(length), m_out.constInt32(toIndexingShape(m_node->arrayMode().type()))));
 
         IndexedAbstractHeap& sourceHeap = m_node->arrayMode().type() == Array::Int32 ? m_heaps.indexedInt32Properties : m_heaps.indexedContiguousProperties;
 
@@ -11615,6 +11617,10 @@ IGNORE_CLANG_WARNINGS_END
         LValue array = lowCell(m_node->child1());
         LValue scratch = lowCell(m_node->child2());
         LValue length = m_out.zeroExt(lowInt32(m_node->child3()), pointerType());
+        if (m_graph.usesThreads()) [[unlikely]] {
+            LValue hasStored = m_out.call(Int64, m_out.operation(operationSortCommitWithThreads), weakPointer(m_graph.globalObjectFor(m_origin.semantic)), array, scratch, m_out.castToInt32(length), m_out.constInt32(toIndexingShape(m_node->arrayMode().type())));
+            return blessSpeculation(m_out.speculate(m_out.isZero64(hasStored)), BadIndexingType, noValue(), nullptr, m_origin);
+        }
 
         IndexedAbstractHeap& targetHeap = m_node->arrayMode().type() == Array::Int32 ? m_heaps.indexedInt32Properties : m_heaps.indexedContiguousProperties;
 

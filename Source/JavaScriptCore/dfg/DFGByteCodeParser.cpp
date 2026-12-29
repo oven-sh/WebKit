@@ -3216,8 +3216,6 @@ static bool intrinsicOnElementsStaysCallWithThreads(Graph& graph, Intrinsic intr
         return graph.usesThreads() && argumentCountIncludingThis != 2;
     case ArrayConcatIntrinsic:
     case ArrayJoinIntrinsic:
-    case ArrayShiftIntrinsic:
-    case ArraySortIntrinsic:
     case ArraySpliceIntrinsic:
     case ArrayUnshiftIntrinsic:
         return true;
@@ -3842,7 +3840,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
         case ArrayShiftIntrinsic: {
             ArrayMode arrayMode = getArrayMode(Array::Write);
-            if (!arrayMode.isJSArray())
+            if (!arrayMode.isJSArray() || (m_graph.usesThreads() && m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, ExoticObjectMode)))
                 return CallOptimizationResult::DidNothing;
             switch (arrayMode.type()) {
             case Array::Int32:
@@ -14529,8 +14527,6 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
     //            and stores it into the VM cache for the next sort. ArraySortCommit is the point
     //            of committing the actual result to the input array.
 
-    UNUSED_PARAM(resultOperand);
-
     if (argumentCountIncludingThis < 2)
         return CallOptimizationResult::DidNothing;
 
@@ -14679,6 +14675,16 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         }
     }
 
+    // Other threads may have seen the sorted array and changed it, so an exit behind that must not make the call again.
+    auto finishWithThreads = [&](const auto& setResultOfCall) {
+        keepUsesOfCurrentInstructionAlive(m_currentInstruction, m_currentIndex.checkpoint());
+        setResultOfCall();
+        SetForScope nextIndex(m_currentIndex, osrExitIndex);
+        m_exitOK = true;
+        processSetLocalQueue();
+        addToGraph(Jump, OpInfo(continuation));
+    };
+
     // --- Slow path: fallback DirectCall to the generic sort ---------------------
     {
         m_currentBlock = slowBlock;
@@ -14690,8 +14696,15 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         Node* slowResult = addCallWithoutSettingResult(Call, OpInfo(), get(tmpCallee), argumentCountIncludingThis, registerOffset, OpInfo(prediction));
         if (sortExecutable)
             slowResult->convertToDirectCall(m_graph.freeze(sortExecutable));
-        emitExitOK();
-        addToGraph(Jump, OpInfo(continuation));
+        if (m_graph.usesThreads()) [[unlikely]] {
+            finishWithThreads([&] {
+                if (resultOperand.isValid())
+                    set(resultOperand, get(tmpArray));
+            });
+        } else {
+            emitExitOK();
+            addToGraph(Jump, OpInfo(continuation));
+        }
     }
 
     // --- Fast path: copy array into a 16-slot scratch via an atomic inline-JIT Compact,
@@ -14953,6 +14966,12 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
         addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(globalObject->originalArrayStructureForIndexingType(indexingType))), array);
         emitExitOK();
         addToGraph(ArraySortCommit, OpInfo(arrayMode.asWord()), array, get(tmpScratch), lengthCommit);
+        if (m_graph.usesThreads()) [[unlikely]] {
+            finishWithThreads([&] { setResult(array); });
+            m_currentBlock = continuation;
+            clearCaches();
+            return CallOptimizationResult::Inlined;
+        }
         // After Commit clobbers exit state, emit an ExitOK before the Jump so later
         // phases may place Exits-kind nodes between the clobberer and the block
         // boundary. The continuation block feeds tmpArray into setResult, so there's

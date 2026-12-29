@@ -41,6 +41,8 @@ struct SharedElementAccess {
         Advance,
         Push,
         Pop,
+        // JSArray::fastShift()
+        Shift,
         // The object is an array iterator. Gives its next value, or VM::fastArraySentinel() if it has ended.
         Next,
     };
@@ -72,7 +74,7 @@ struct SharedElementAccess {
 
     Kind kind;
     Miss miss;
-    // NoIndexingShape for any that ElementAssembler does not take.
+    // NoIndexingShape unless it is Int32Shape, DoubleShape or ContiguousShape.
     IndexingType shape { NoIndexingShape };
     bool isStrict : 1 { false };
     // The JSValue is encoded as a double, and is NaN for undefined.
@@ -80,7 +82,9 @@ struct SharedElementAccess {
     // Of a store: any index within the vector is a place, and a negative one exits.
     bool appends : 1 { false };
     bool isPrivate : 1 { false };
-    uint8_t unused : 4 { 0 };
+    // Of either kind. It has no shape then, and its code is a shared write that finds only elements of the vector.
+    bool isOfArrayStorage : 1 { false };
+    uint8_t unused : 3 { 0 };
 };
 
 // Gives the empty value if it has done nothing and the node has to exit.
@@ -91,6 +95,12 @@ JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationGetValidatedButterfly, Butterfly*, (
 
 // For a store that has found no hold. Gives ExitKindUnset if it has stored, and otherwise OutOfBounds or UnstableButterfly.
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationHoldAndOverwriteElement, size_t, (VM*, JSObject*, Butterfly*, uint32_t index, int64_t bits, uint32_t slotAndShape));
+
+JSCellButterfly* trySpreadShortArray(JSGlobalObject*, VM&, JSCell* iterable);
+
+// ArraySortCompact and ArraySortCommit, each as one step. If the array's structure or length is another, they give the sentinel and false.
+JSC_DECLARE_JIT_OPERATION(operationSortCompactWithThreads, JSCell*, (JSGlobalObject*, JSObject*, uint32_t length, uint32_t shape));
+JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationSortCommitWithThreads, size_t, (JSGlobalObject*, JSObject*, JSCell* scratch, uint32_t length, uint32_t shape));
 
 // Whether the node is a store of the program into a butterfly that was kept. It tests the current length itself.
 bool overwritesElement(Graph&, Node*);

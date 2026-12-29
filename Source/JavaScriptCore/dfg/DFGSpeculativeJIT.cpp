@@ -16191,6 +16191,9 @@ void SpeculativeJIT::compilePutCellButterflySlot(Node* node)
 
 void SpeculativeJIT::compileArraySortCompact(Node* node)
 {
+    if (m_graph.usesThreads()) [[unlikely]]
+        return compileArraySortWithThreads(node);
+
     SpeculateCellOperand array(this, node->child1());
     SpeculateInt32Operand length(this, node->child2());
 
@@ -16241,6 +16244,9 @@ void SpeculativeJIT::compileArraySortCompact(Node* node)
 
 void SpeculativeJIT::compileArraySortCommit(Node* node)
 {
+    if (m_graph.usesThreads()) [[unlikely]]
+        return compileArraySortWithThreads(node);
+
     SpeculateCellOperand array(this, node->child1());
     SpeculateCellOperand storage(this, node->child2());
     SpeculateInt32Operand length(this, node->child3());
