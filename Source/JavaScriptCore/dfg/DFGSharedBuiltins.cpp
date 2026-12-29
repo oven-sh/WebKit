@@ -28,6 +28,7 @@
 #include "RepatchWithThreads.h"
 #include "ThreadAPI.h"
 #include "ThreadSynchronization.h"
+#include "ThreadsAccessAssembler.h"
 #include "VMGroup.h"
 #include "WeakMapImplInlines.h"
 #include <wtf/Scope.h>
@@ -425,14 +426,21 @@ static JumpList stepIterator(CCallHelpers& jit, VM& vm, bool isMap, GPRReg itera
         emit();
         isOwn.link(&jit);
     };
+    auto generateInPlace = [&](ThreadsAccess::SlowPath slowPath) {
+        Jump done = jit.jump();
+        slowPath.generate(jit);
+        done.link(&jit);
+    };
     auto unlock = [&] {
-        CellLockAssembler::unlockWithoutBits(jit, iterator, index);
+        jit.loadCurrentVM(index);
+        generateInPlace(ThreadsAccess::endWrite(jit, index, ThreadsAccess::RunsBarrier::No));
     };
 
     JumpList slowCases;
     JumpList slowCasesWithLock;
     ifShared([&] {
-        slowCases.append(CellLockAssembler::tryLock(jit, iterator, storage, entry));
+        jit.loadCurrentVM(storage);
+        generateInPlace(ThreadsAccess::beginWrite(jit, storage, iterator, entry));
     });
     jit.loadPtr(field(Storage), storage);
     jit.loadPtr(field(IteratedObject), value);

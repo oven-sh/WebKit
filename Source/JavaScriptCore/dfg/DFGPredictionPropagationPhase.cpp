@@ -1944,6 +1944,11 @@ private:
             
         // These gets ignored because it doesn't do anything.
         case CountExecution:
+        case BeginWrite:
+        case EndWrite:
+        case PublicationFence:
+        case BeginStrip:
+        case StripGoesOn:
         case SuperSamplerBegin:
         case SuperSamplerEnd:
         case PhantomLocal:

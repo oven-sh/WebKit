@@ -6035,6 +6035,24 @@ void SpeculativeJIT::compile(Node* node)
         break;
     }
 
+    case BeginWrite:
+        compileBeginWrite(node);
+        break;
+
+    case EndWrite:
+        compileEndWrite(node);
+        break;
+
+    case PublicationFence:
+        storeFence();
+        noResult(node);
+        break;
+
+    case BeginStrip:
+    case StripGoesOn:
+        DFG_CRASH(m_graph, node, "Unexpected node"_s);
+        break;
+
     case SuperSamplerBegin:
         add32(TrustedImm32(1), AbsoluteAddress(std::bit_cast<void*>(&g_superSamplerCount)));
         break;

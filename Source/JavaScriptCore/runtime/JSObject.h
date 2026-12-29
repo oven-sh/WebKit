@@ -667,9 +667,16 @@ public:
     bool tryPutDirectByExistingTransition(VM&, PropertyName, JSValue, unsigned attributes);
     void growOutOfLineStorageForTransition(VM&, Structure* next);
 
+    // Under the lock, for a property that has that offset. It can get another.
+    JS_EXPORT_PRIVATE void replaceValueAndAttributesAtomically(VM&, PropertyName, PropertyOffset, JSValue, unsigned attributes);
+
     void flattenDictionaryObject(VM& vm)
     {
         CellLocker threadLocker { this };
+        // Each time, more slots can be retired.
+        constexpr unsigned mostRetiredOffsets = 1024;
+        if (threadsUseJIT() && structure()->hasBeenFlattenedBefore() && structure()->numberOfRetiredOffsets() > mostRetiredOffsets) [[unlikely]]
+            return;
         structure()->flattenDictionaryStructure(vm, this);
     }
     void shiftButterflyAfterFlattening(const ConcurrentJSLocker&, VM&, Structure*, size_t outOfLineCapacityAfter);
@@ -962,7 +969,6 @@ private:
 
     JS_EXPORT_PRIVATE NEVER_INLINE ASCIILiteral putDirectToDictionaryWithoutExtensibility(VM&, PropertyName, JSValue, PutPropertySlot&);
     JS_EXPORT_PRIVATE void willPutToPrototypeWithThreads(VM&, PropertyName, JSValue, PutMode);
-    JS_EXPORT_PRIVATE void replaceValueAndAttributesAtomically(VM&, PropertyName, PropertyOffset, JSValue, unsigned attributes);
     JS_EXPORT_PRIVATE void fillGetterPropertySlot(VM&, PropertySlot&, JSCell*, unsigned, PropertyOffset);
     void fillCustomGetterPropertySlot(PropertySlot&, CustomGetterSetter*, unsigned, PropertyOffset);
 
@@ -1146,6 +1152,11 @@ private:
     {
         auto* destination = reinterpret_cast<EncodedJSValue*>(inlineStorageUnsafe());
         auto* source = reinterpret_cast<const EncodedJSValue*>(inlineStorageSource);
+        if (threadsEnabled()) [[unlikely]] {
+            for (size_t i = 0; i < inlineCapacity; ++i)
+                destination[i] = static_cast<const volatile EncodedJSValue*>(source)[i];
+            return;
+        }
         for (size_t i = 0; i < inlineCapacity; ++i)
             destination[i] = source[i];
     }

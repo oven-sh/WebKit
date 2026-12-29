@@ -417,6 +417,7 @@ protected:
     Vector<InlineCacheWrapper<JITPrivateBrandAccessGenerator>, 4> m_privateBrandAccesses;
     Vector<JSDirectCallRecord, 4> m_jsDirectCalls;
     SegmentedVector<OSRExitCompilationInfo, 4> m_exitCompilationInfo;
+    BitVector m_nodesInWrites;
     Label m_firstOSRExitEntrance;
     Label m_lastOSRExitEntrance;
     Vector<Vector<Label>> m_exitSiteLabels;

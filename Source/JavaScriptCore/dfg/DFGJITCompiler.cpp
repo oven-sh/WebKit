@@ -41,6 +41,7 @@
 #include "LinkBuffer.h"
 #include "Options.h"
 #include "ProbeContext.h"
+#include "ThreadsAccessAssembler.h"
 #include "ThunkGenerators.h"
 #include "VM.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -89,6 +90,15 @@ void JITCompiler::linkOSRExits()
         }
     }
     
+    for (unsigned i = 0; m_graph.usesThreads() && i < m_osrExit.size(); ++i) {
+        JumpList& failureJumps = m_exitCompilationInfo[i].m_failureJumps;
+        if (failureJumps.empty() || !m_nodesInWrites.get(m_osrExit[i].m_dfgNodeIndex))
+            continue;
+        failureJumps.link(this);
+        ThreadsAccess::endWriteOnRarePath(*this);
+        failureJumps = jump();
+    }
+
     JumpList dispatchCases;
     JumpList dispatchCasesWithoutLinkedFailures;
     CodeLocationLabel<JITThunkPtrTag> osrExitThunk { vm().getCTIStub(osrExitGenerationThunkGenerator).code() };

@@ -22,6 +22,7 @@
 #include "ObjectConstructor.h"
 #include "ProxyObject.h"
 #include "RegExpObject.h"
+#include "StableSlots.h"
 #include "ThreadScheduler.h"
 #include "VMGroup.h"
 #include <wtf/NeverDestroyed.h>
@@ -201,6 +202,7 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     }
 
     CellLocker locker { this };
+    PlainStores::ruleOut(vm, this);
     if (isRestrictedToThread(this)) {
         if (!ThreadRestriction::isOnOwningThread(vm, this))
             ThreadRestriction::throwAccessError(globalObject, scope);
