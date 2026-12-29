@@ -104,6 +104,8 @@ public:
     // worklist->waitUntilAllPlansForVMAreReady(vm);
     // worklist->completeAllReadyPlansForVM(vm);
     void completeAllPlansForVM(VM&);
+    // While no thread of the group runs. Each of them still has to install its own.
+    void waitUntilAllPlansOfGroupAreReady(VMGroup&, Seconds patience);
 
     void cancelAllPlansForVM(VM&);
 
