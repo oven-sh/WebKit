@@ -747,29 +747,29 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
 
     case ToThis:
-        read(MiscFields);
+        read(SharedHeap::fixedMiscFields());
         read(HeapObjectCount);
         write(HeapObjectCount);
         return;
 
     case TypeOfIsObject:
-        read(MiscFields);
-        def(HeapLocation(TypeOfIsObjectLoc, MiscFields, node->child1(), graph.globalObjectFor(node->origin.semantic)), LazyNode(node));
+        read(SharedHeap::fixedMiscFields());
+        def(HeapLocation(TypeOfIsObjectLoc, SharedHeap::fixedMiscFields(), node->child1(), graph.globalObjectFor(node->origin.semantic)), LazyNode(node));
         return;
 
     case TypeOfIsFunction:
-        read(MiscFields);
-        def(HeapLocation(TypeOfIsFunctionLoc, MiscFields, node->child1(), graph.globalObjectFor(node->origin.semantic)), LazyNode(node));
+        read(SharedHeap::fixedMiscFields());
+        def(HeapLocation(TypeOfIsFunctionLoc, SharedHeap::fixedMiscFields(), node->child1(), graph.globalObjectFor(node->origin.semantic)), LazyNode(node));
         return;
         
     case IsCallable:
-        read(MiscFields);
-        def(HeapLocation(IsCallableLoc, MiscFields, node->child1()), LazyNode(node));
+        read(SharedHeap::fixedMiscFields());
+        def(HeapLocation(IsCallableLoc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
         return;
 
     case IsConstructor:
-        read(MiscFields);
-        def(HeapLocation(IsConstructorLoc, MiscFields, node->child1()), LazyNode(node));
+        read(SharedHeap::fixedMiscFields());
+        def(HeapLocation(IsConstructorLoc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
         return;
 
     case ArrayIsArray:
@@ -1629,7 +1629,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
 
     case CheckDetached:
-        read(MiscFields);
+        read(SharedHeap::fixedMiscFields());
         return; 
         
     case CheckTypeInfoFlags:
@@ -1823,8 +1823,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         
     case GetIndexedPropertyStorage:
         ASSERT(node->arrayMode().type() != Array::String);
-        read(MiscFields);
-        def(HeapLocation(IndexedPropertyStorageLoc, MiscFields, node->child1()), LazyNode(node));
+        read(SharedHeap::fixedMiscFields());
+        def(HeapLocation(IndexedPropertyStorageLoc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
         return;
 
     case ResolveRope:
@@ -1839,11 +1839,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
             write(SideState);
             return;
         default:
-            read(MiscFields);
+            read(node->arrayMode().mayBeResizableOrGrowableSharedTypedArray() ? AbstractHeap(MiscFields) : SharedHeap::fixedMiscFields());
             if (node->arrayMode().mayBeResizableOrGrowableSharedTypedArray())
                 write(MiscFields);
             else
-                def(HeapLocation(TypedArrayByteOffsetLoc, MiscFields, node->child1()), LazyNode(node));
+                def(HeapLocation(TypedArrayByteOffsetLoc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
             return;
         }
         return;
@@ -1857,11 +1857,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
             write(SideState);
             return;
         default:
-            read(MiscFields);
+            read(node->arrayMode().mayBeResizableOrGrowableSharedTypedArray() ? AbstractHeap(MiscFields) : SharedHeap::fixedMiscFields());
             if (node->arrayMode().mayBeResizableOrGrowableSharedTypedArray())
                 write(MiscFields);
             else
-                def(HeapLocation(TypedArrayByteOffsetInt52Loc, MiscFields, node->child1()), LazyNode(node));
+                def(HeapLocation(TypedArrayByteOffsetInt52Loc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
             return;
         }
         return;
@@ -2006,23 +2006,23 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
 
         default:
             DFG_ASSERT(graph, node, mode.isSomeTypedArrayView());
-            read(MiscFields);
+            read(mode.mayBeResizableOrGrowableSharedTypedArray() ? AbstractHeap(MiscFields) : SharedHeap::fixedMiscFields());
             if (mode.mayBeResizableOrGrowableSharedTypedArray())
                 write(MiscFields);
             else
-                def(HeapLocation(ArrayLengthLoc, MiscFields, node->child1()), LazyNode(node));
+                def(HeapLocation(ArrayLengthLoc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
             return;
         }
     }
 
     case DataViewGetByteLength:
     case DataViewGetByteLengthAsInt52: {
-        read(MiscFields);
+        read(node->mayBeResizableOrGrowableSharedArrayBuffer() ? AbstractHeap(MiscFields) : SharedHeap::fixedMiscFields());
         if (node->mayBeResizableOrGrowableSharedArrayBuffer())
             write(MiscFields);
         else {
             auto location = node->op() == DataViewGetByteLength ? DataViewByteLengthLoc : DataViewByteLengthAsInt52Loc;
-            def(HeapLocation(location, MiscFields, node->child1()), LazyNode(node));
+            def(HeapLocation(location, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
         }
         return;
     }
@@ -2044,11 +2044,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
             write(SideState);
             return;
         default:
-            read(MiscFields);
+            read(mode.mayBeResizableOrGrowableSharedTypedArray() ? AbstractHeap(MiscFields) : SharedHeap::fixedMiscFields());
             if (mode.mayBeResizableOrGrowableSharedTypedArray())
                 write(MiscFields);
             else
-                def(HeapLocation(TypedArrayLengthInt52Loc, MiscFields, node->child1()), LazyNode(node));
+                def(HeapLocation(TypedArrayLengthInt52Loc, SharedHeap::fixedMiscFields(), node->child1()), LazyNode(node));
             return;
         }
     }
@@ -2657,7 +2657,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     }
 
     case GetThreadLocal:
-        read(MiscFields);
+        read(SharedHeap::fixedMiscFields());
         return;
 
     case PutThreadLocal:

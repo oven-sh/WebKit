@@ -10,16 +10,18 @@
 #include "DFGAbstractHeap.h"
 #include "DFGEdge.h"
 #include "PropertyOffset.h"
-#include <wtf/Function.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/Vector.h>
 
 namespace JSC {
 
+class CodeOrigin;
+class JSGlobalObject;
 class MacroAssembler;
 class PutByVariant;
 class Structure;
+class WatchpointSet;
 
 namespace DFG {
 
@@ -43,9 +45,6 @@ struct Hold {
 };
 
 struct State {
-    // A read whose answer can change is only folded where it can have an invalidation point. CSE removes that unless a load lies in front.
-    Function<bool()> tryAddInvalidationPoint;
-
     // Fixup leaves them in bounds, whatever exits other threads have taken since they were parsed.
     HashSet<Node*> readsThatMayBeRepeated;
     HashMap<Node*, Hold> holdsOfStores;
@@ -60,14 +59,18 @@ bool tryFoldLoad(Graph&, InPlaceAbstractState&, InsertionSet&, unsigned index, N
 bool needsRetest(Graph&, Node*, Edge);
 Node* createRetest(Graph&, NodeOrigin, Node* object, const RegisteredStructureSet&, UseKind);
 
+// What never changes, or only while the other threads are stopped.
+inline AbstractHeap fixedMiscFields() { return AbstractHeap(MiscFields, static_cast<int64_t>(0)); }
+
 // If the node stays in the code, no older value of these may be used behind it.
-using Heaps = Vector<AbstractHeap, 24>;
+using Heaps = Vector<AbstractHeap, 32>;
 Heaps heapsObservedBy(Graph&, Node*);
 
 // An object that has been loaded before can be used again, with all that is known of it, if a second load finds the same.
 bool mayCompareWithOlderValue(Graph&, Node*);
 void insertReload(Graph&, InsertionSet&, unsigned index, NodeOrigin, Node* load, Node* olderValue);
 
+void didAskForWatchpoint(Graph&, JSGlobalObject*, WatchpointSet&, const CodeOrigin*);
 bool tryFoldProperty(Graph&, Structure*, PropertyOffset);
 void describeStore(Graph&, StorageAccessData&, const PutByVariant&);
 

@@ -167,10 +167,11 @@ The like rule is that **a butterfly which has been read as one shape can be read
 ### No older value after a newer one
 
 A kept value is only wrong if the thread has seen something newer by another way. So **a load that stays in the code counts as a store to all shared heaps**, for CSE and LICM: `p.x, p.x` is one load, and `p.x, q.y, p.x` is three.
-That goes for each node that reads such a heap, or a structure, by `clobberize()`. B3 neither merges, hoists, reorders nor repeats those loads, and keeps a store that repeats a value (`Procedure::mayRace()`).
+Every heap is shared unless `isShared()` lists it. That goes for each node that reads one, or a structure, by `clobberize()`. B3 neither merges, hoists, reorders nor repeats those loads, and keeps a store that repeats a value (`Procedure::mayRace()`).
 So on x86-64 whoever sees a flag sees what was stored before it. Without `loadsKeepProgramOrder` a load would only count as a store to its own heap.
 
-- **A folded read has an invalidation point in front,** unless it is of a `const`. Where the code cannot exit, nothing is folded (`Graph::tryFoldMutableValue()`). CSE removes the point if no load has stayed since the last one.
+- **A bytecode that rests on a watchpoint has an invalidation point** behind its loads and in front of its effects, unless nothing has been loaded since the last one. `DesiredWatchpoints::addLazily()` notes the bytecode, and the last phase
+  inserts the point. If a phase has no `OriginScope`, all bytecodes get one. `NeedsPoint::No` is for a `const`, a stop and a proof. A back end comes too late to ask for a point.
 - In the FTL an object that has been loaded before is used again, with its proofs, if a second load finds the same (`CheckReload`). Otherwise the code exits. The length for the bounds check of a read is kept without that.
 - The one exception: until the next call or poll, code that has tested an object can read the last value of a data property that has since been deleted or made an accessor.
 

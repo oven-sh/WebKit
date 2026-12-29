@@ -82,3 +82,42 @@ for (const read of ["holder.row", "rows[0]"]) {
         check: isNew,
     });
 }
+
+var inherited;
+for (const uncover of [object => { delete object.x; }, object => { Object.setPrototypeOf(object, inherited); delete object.x; }]) {
+    const withOwn = () => Object.assign(Object.create(inherited), { x: "own" });
+    atEachNode(`a folded property of the prototype behind ${uncover}`, {
+        prepare() { inherited = { x: "old" }; },
+        make: () => [withOwn()],
+        others: [() => { const object = withOwn(); uncover(object); return [object]; }],
+        use(object) { return object.x; },
+        change(object) { inherited.x = "new"; uncover(object); },
+        check: result => result !== "old",
+    });
+}
+
+for (const [definition, creation] of [["function () { }", "new maker"], ["function* () { }", "maker()"]]) {
+    const replaced = { };
+    atEachNode(`the prototype of ${creation} behind a flag`, {
+        prepare(place) { inherited = new Function(`return ${definition}; // ${place}`)(); },
+        make: () => [{ isUp: false }, inherited],
+        use: `use(flag, maker) { return [flag.isUp, ${creation}]; }`,
+        change(flag, maker) { maker.prototype = replaced; flag.isUp = true; },
+        check: ([isUp, object]) => !isUp || Object.getPrototypeOf(object) === replaced,
+    });
+}
+
+atEachNode("the length of arguments behind a flag", {
+    prepare() { },
+    make: () => [{ isUp: false }, (function () { return arguments; })(1, 2)],
+    use(flag, list) { return [list.length, flag.isUp, list.length]; },
+    change(flag, list) { list.length = 7; flag.isUp = true; },
+    check: ([, isUp, length]) => !isUp || length === 7,
+});
+
+atEachNode("what the length of a growable view announces", {
+    make: () => [new Int8Array(new SharedArrayBuffer(1, { maxByteLength: 2 })), { table: "old" }],
+    use(view, holder) { return [holder.table, view.length, holder.table]; },
+    change(view, holder) { holder.table = "new"; view.buffer.grow(2); },
+    check: ([, length, table]) => length === 1 || table === "new",
+});

@@ -122,18 +122,36 @@ bool AdaptiveStructureWatchpointAdaptor::add(CodeBlock* codeBlock, const ObjectP
 DesiredWatchpoints::DesiredWatchpoints() = default;
 DesiredWatchpoints::~DesiredWatchpoints() = default;
 
-void DesiredWatchpoints::addLazily(WatchpointSet& set)
+NEVER_INLINE void DesiredWatchpoints::didFold(const CodeOrigin* origin)
 {
+    if (origin || m_currentOrigin)
+        m_originsOfFolds.add(origin ? *origin : (*m_currentOrigin)());
+    else
+        m_hasFoldAnywhere = true;
+}
+
+void DesiredWatchpoints::addLazily(WatchpointSet& set, NeedsPoint needsPoint)
+{
+    if (threadsEnabled() && needsPoint == NeedsPoint::Yes) [[unlikely]]
+        didFold();
     m_sets.addLazily(&set);
 }
 
-void DesiredWatchpoints::addLazily(InlineWatchpointSet& set)
+void DesiredWatchpoints::addLazily(InlineWatchpointSet& set, NeedsPoint needsPoint)
 {
+    if (threadsEnabled() && needsPoint == NeedsPoint::Yes) [[unlikely]]
+        didFold();
     m_inlineSets.addLazily(&set);
 }
 
 void DesiredWatchpoints::addLazily(Graph& graph, SymbolTable* symbolTable)
 {
+    // Only a closure that was loaded behind the point at the entry can have another instance of the scope.
+    if (threadsEnabled()) [[unlikely]] {
+        InlineCallFrame* frame = m_currentOrigin ? (*m_currentOrigin)().inlineCallFrame() : nullptr;
+        if (!m_currentOrigin || (frame && frame->isClosureCall))
+            didFold();
+    }
     graph.freezeStrong(symbolTable); // Keep this strongly.
     m_symbolTables.addLazily(symbolTable);
 }
@@ -151,11 +169,15 @@ void DesiredWatchpoints::addLazily(JSArrayBufferView* view)
 
 void DesiredWatchpoints::addLazily(const ObjectPropertyCondition& key)
 {
+    if (threadsEnabled()) [[unlikely]]
+        didFold();
     m_adaptiveStructureSets.addLazily(key);
 }
 
 void DesiredWatchpoints::addLazily(DesiredGlobalProperty&& property)
 {
+    if (threadsEnabled()) [[unlikely]]
+        didFold();
     m_globalProperties.addLazily(WTF::move(property));
 }
 
