@@ -24,17 +24,6 @@ bool CodeInvalidation::fencesOtherThreads()
     return isPrepared;
 }
 
-std::atomic<bool> CodeInvalidation::s_patchesCode;
-
-bool CodeInvalidation::patchesCode()
-{
-    static std::once_flag flag;
-    std::call_once(flag, [] {
-        s_patchesCode = (isX86_64() || isARM64()) && Options::usePatchedInvalidationPoints() && ThreadPlatform::tryPrepareToFenceInstructions();
-    });
-    return s_patchesCode;
-}
-
 void CodeInvalidation::finishWithThreads(VM& vm)
 {
     vm.groupMember()->codeToJettison.jettison(vm);
@@ -48,12 +37,9 @@ void CodeInvalidation::didSetFlagOfSlow(VM& vm)
 
 void CodeInvalidation::fenceThreadsIfNeeded()
 {
-    if (!std::exchange(s_didSetFlagOfOtherVM, false))
+    if (!std::exchange(s_didSetFlagOfOtherVM, false) || !fencesOtherThreads())
         return;
-    if (s_patchesCode)
-        ThreadPlatform::fenceInstructionsOfAllThreads();
-    else if (fencesOtherThreads())
-        ThreadPlatform::fenceAllThreads();
+    ThreadPlatform::fenceAllThreads();
 }
 
 void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason reason, ReoptimizationMode mode, const FireDetail& detail)

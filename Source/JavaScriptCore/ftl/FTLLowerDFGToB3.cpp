@@ -17445,9 +17445,8 @@ IGNORE_CLANG_WARNINGS_END
         OSRExitDescriptor* descriptor = appendOSRExitDescriptor(noValue(), nullptr);
         NodeOrigin origin = m_origin;
         patchpoint->appendColdAnys(buildExitArguments(descriptor, origin.forExit, noValue()));
-        const bool usesThreads = m_graph.usesThreads();
+        const bool testsFlag = m_graph.usesThreads();
         const bool isInWrite = m_isInWrite;
-        const bool testsFlag = usesThreads && (isInWrite || !CodeInvalidation::patchesCode());
         if (testsFlag)
             patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 
@@ -17473,7 +17472,7 @@ IGNORE_CLANG_WARNINGS_END
                 // The MacroAssembler knows more about this than B3 does. The watchpointLabel() method
                 // will ensure that this is followed by a nop shadow but only when this is actually
                 // necessary.
-                CCallHelpers::Label label = usesThreads ? jit.nopForJump() : jit.watchpointLabel();
+                CCallHelpers::Label label = jit.watchpointLabel();
 
                 RefPtr<OSRExitHandle> handle = descriptor->emitOSRExitLater(
                     *state, UncountableInvalidation, origin, params, nodeIndex, 0);
@@ -17485,8 +17484,6 @@ IGNORE_CLANG_WARNINGS_END
                         JumpReplacement jumpReplacement(
                             linkBuffer.locationOf<JSInternalPtrTag>(label),
                             linkBuffer.locationOf<OSRExitPtrTag>(handle->label));
-                        if (usesThreads) [[unlikely]]
-                            jumpReplacement.prepareForThreads();
                         state->jumpReplacements.append(jumpReplacement);
                     });
             });

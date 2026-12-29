@@ -8,6 +8,11 @@ function forIn(object) {
         keys.push(key);
     return keys;
 }
+function functionWithOnlyPrototypeLazy() {
+    const func = function () { };
+    Object.keys(func);
+    return func;
+}
 function strictArguments() {
     "use strict";
     return arguments;
@@ -19,23 +24,31 @@ const cases = [
     [() => () => { }, Object.getOwnPropertyNames],
     [() => new Error, Object.getOwnPropertyNames],
     [strictArguments, Object.getOwnPropertyNames],
-    [() => function () { }, forIn],
-    [strictArguments, object => forIn(new Proxy(object, { }))],
+    [() => function () { }, forIn, { skipsDeletedKeys: true }],
+    [strictArguments, object => forIn(new Proxy(object, { })), { skipsDeletedKeys: true }],
+    [functionWithOnlyPrototypeLazy, object => Object.entries(object).map(([key]) => key)],
 ];
 
-for (const [make, list] of cases) {
+for (const [make, list, { skipsDeletedKeys } = { }] of cases) {
     const box = { object: null }, turns = new Int32Array(128);
-    const begun = 0, done = 32, delay = 96;
-    const change = new Function("object", `object[0] = 13; object.y = 2; // ${Math.random()}`);
+    const begun = 0, done = 32, isShared = 64, delay = 96;
+    const change = new Function("object", `object[0] = 13; object.y = 2; delete object.x; // ${Math.random()}`);
     const changer = new Thread(() => {
         try {
             for (let turn = 1, seen; (seen = Atomics.load(turns, begun)) >= 0;) {
                 if (seen < turn)
                     continue;
+                // A reader only lets go of a lock that has the shared bit, which it gets from many reads.
+                for (let i = turn % 2 * 400; i--;)
+                    Object.isFrozen(box.object);
+                Atomics.store(turns, isShared, turn);
+                for (let i = turn % 101; i--;)
+                    Atomics.add(turns, delay, 1);
                 change(box.object);
                 Atomics.store(turns, done, turn++);
             }
         } finally {
+            Atomics.store(turns, isShared, 0x7fffffff);
             Atomics.store(turns, done, 0x7fffffff);
         }
     });
@@ -44,11 +57,10 @@ for (const [make, list] of cases) {
             const object = box.object = make();
             object.x = 1;
             Atomics.store(turns, begun, turn);
-            for (let i = turn % 37; i--;)
-                Atomics.add(turns, delay, 1);
+            while (Atomics.load(turns, isShared) < turn) { }
             const keys = list(object);
-            if (keys.includes("y") && !keys.includes("0"))
-                throw new Error(`the keys of ${make} by ${list} have the second change without the first`);
+            if ((keys.includes("y") || (!skipsDeletedKeys && !keys.includes("x"))) && !keys.includes("0"))
+                throw new Error(`the keys of ${make} by ${list} have a later change without the first`);
             while (Atomics.load(turns, done) < turn) { }
         }
     } finally {
