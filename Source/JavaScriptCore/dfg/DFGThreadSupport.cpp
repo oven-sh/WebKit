@@ -612,7 +612,6 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(DateSetTime, Refused) // Not made.
     ENTRY(BeginHold, HasForm)
     ENTRY(EndHold, HasForm)
-    ENTRY(GetAsyncContextOfThread, HasForm)
     ENTRY(GetThreadLocal, HasForm)
     ENTRY(PutThreadLocal, HasForm)
 

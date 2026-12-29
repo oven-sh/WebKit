@@ -277,34 +277,6 @@ FunctionRareData* JSFunction::initializeRareData(JSGlobalObject* globalObject, s
     return rareData;
 }
 
-Structure* JSFunction::tryGetAllocationStructureOfBuiltin(VM& vm, unsigned inlineCapacity)
-{
-    ASSERT(threadsEnabled());
-    if (!isBuiltinFunction() || !jsExecutable()->hasPrototypeProperty())
-        return nullptr;
-    FunctionRareData* rareData = ensureRareData(vm);
-    Structure* structure = rareData->objectAllocationStructure();
-    if (!structure) {
-        // Whatever changes the property clears the profile under this lock.
-        CellLocker locker { this };
-        auto ownPrototype = [&] {
-            JSValue value = getDirect(vm, Identifiers::prototypeAtom());
-            return value ? value.getObject() : nullptr;
-        };
-        JSObject* prototype = ownPrototype();
-        if (!prototype)
-            return nullptr;
-        // Locking the prototype can let another thread change this function.
-        prototype->didBecomePrototype(vm);
-        if (prototype != ownPrototype())
-            return nullptr;
-        if (!rareData->isObjectAllocationProfileInitialized())
-            rareData->initializeObjectAllocationProfile(vm, realm(), prototype, inlineCapacity, this);
-        structure = rareData->objectAllocationStructure();
-    }
-    return structure && structure->hasMonoProto() ? structure : nullptr;
-}
-
 String JSFunction::name(VM& vm)
 {
     if (isHostFunction()) {
@@ -585,10 +557,6 @@ bool JSFunction::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Prop
     RETURN_IF_EXCEPTION(scope, false);
     if (isLazy(propertyType))
         slot.disableCaching();
-    if (threadsEnabled()) [[unlikely]] {
-        if (FunctionRareData* rareData = thisObject->rareData(); rareData && propertyName == Identifiers::prototypeAtom())
-            rareData->clear("Deletion of the prototype property of a function");
-    }
     RELEASE_AND_RETURN(scope, Base::deleteProperty(thisObject, globalObject, propertyName, slot));
 }
 
