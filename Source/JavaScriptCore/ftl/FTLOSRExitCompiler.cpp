@@ -685,10 +685,10 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
     // really be profitable.
     DeferGCForAWhile deferGC(vm);
 
-    JITCode* jitCode = codeBlock->jitCode()->ftl();
+    JITCode* jitCode = codeBlock->borrowJITCode()->ftl();
+    if (void* ramp = jitCode->common.shared ? codeBlock->dfgJITData()->instanceData()->rampsByReturnPC.get(returnPC) : nullptr) [[unlikely]]
+        return ramp;
     unsigned exitID = jitCode->osrExitIndexForReturnPC(returnPC);
-    if (void* stub = jitCode->common.shared ? codeBlock->dfgJITData()->findExitStub(exitID) : nullptr) [[unlikely]]
-        return stub;
     dataLogLnIf(shouldDumpDisassembly() || Options::verboseOSR() || Options::verboseFTLOSRExit(), "Compiling OSR exit with exitID = ", exitID);
 
     OSRExit exit = jitCode->osrExit(exitID);
@@ -719,8 +719,12 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
 
     if (!vm.groupMember()) [[likely]]
         jitCode->m_osrExitStubs.append({ exitID, WTF::move(stub) });
-    else if (!DFG::tryKeepExitStubWithThreads(vm, *codeBlock, jitCode->osrExitStubsOf(codeBlock), exitID, WTF::move(stub)) || jitCode->common.shared)
+    else if (!DFG::tryKeepExitStubWithThreads(vm, *codeBlock, jitCode->osrExitStubsOf(codeBlock), exitID, WTF::move(stub)))
         return code.taggedPtr();
+    else if (jitCode->common.shared) {
+        codeBlock->dfgJITData()->instanceData()->rampsByReturnPC.add(returnPC, code.taggedPtr());
+        return code.taggedPtr();
+    }
 
     MacroAssembler::replaceWithJump(jitCode->osrExitEntrance(exit), CodeLocationLabel<OSRExitPtrTag>(code));
 
