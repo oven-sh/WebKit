@@ -36,6 +36,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "CacheableIdentifierInlines.h"
 #include "CodeBlockInlines.h"
 #include "CommonSlowPathsInlines.h"
+#include "ConcatKeyAtomStringCacheInlines.h"
 #include "DFGDriver.h"
 #include "DFGOSREntry.h"
 #include "DFGThunks.h"
@@ -883,6 +884,11 @@ JSC_DEFINE_JIT_OPERATION(operationInByValOptimize, EncodedJSValue, (EncodedJSVal
         OPERATION_RETURN(scope, JSValue::encode(jsBoolean(baseObject->hasProperty(globalObject, i))));
     }
 
+#if USE(BUN_JSC_ADDITIONS)
+    if (ConcatKeyAtomStringCache::isAbsentKey(vm, baseValue, key))
+        OPERATION_RETURN(scope, JSValue::encode(jsBoolean(false)));
+#endif
+
     const Identifier propertyName = key.toPropertyKey(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     PropertySlot slot(baseObject, PropertySlot::InternalMethodType::HasProperty);
@@ -912,6 +918,11 @@ JSC_DEFINE_JIT_OPERATION(operationInByValGaveUp, EncodedJSValue, (EncodedJSValue
 
     propertyCache->tookSlowPath = true;
 
+#if USE(BUN_JSC_ADDITIONS)
+    if (ConcatKeyAtomStringCache::isAbsentKey(vm, JSValue::decode(base), JSValue::decode(key)))
+        OPERATION_RETURN(scope, JSValue::encode(jsBoolean(false)));
+#endif
+
     OPERATION_RETURN(scope, JSValue::encode(jsBoolean(CommonSlowPaths::opInByVal(globalObject, JSValue::decode(base), JSValue::decode(key), arrayProfile))));
 }
 
@@ -919,6 +930,11 @@ static ALWAYS_INLINE JSValue inByValMegamorphic(JSGlobalObject* globalObject, VM
 {
     constexpr bool verbose = false;
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+#if USE(BUN_JSC_ADDITIONS)
+    if (ConcatKeyAtomStringCache::isAbsentKey(vm, baseValue, subscript))
+        return jsBoolean(false);
+#endif
 
     if (!baseValue.isObject() || !CacheableIdentifier::isCacheableIdentifierCell(subscript)) [[unlikely]] {
         dataLogLnIf(verbose, " ", __LINE__);
@@ -3601,6 +3617,11 @@ ALWAYS_INLINE static JSValue getByVal(JSGlobalObject* globalObject, CallFrame* c
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (subscript.isString()) {
+#if USE(BUN_JSC_ADDITIONS)
+        if (ConcatKeyAtomStringCache::isAbsentKey(vm, baseValue, subscript))
+            return jsUndefined();
+#endif
+
         auto propertyName = asString(subscript)->toAtomString(globalObject);
         RETURN_IF_EXCEPTION(scope, JSValue());
 
@@ -3801,6 +3822,11 @@ ALWAYS_INLINE static JSValue getByValWithThis(JSGlobalObject* globalObject, Call
 static ALWAYS_INLINE JSValue getByValMegamorphic(JSGlobalObject* globalObject, VM& vm, CallFrame* callFrame, PropertyInlineCache* propertyCache, ArrayProfile* profile, JSValue baseValue, JSValue thisValue, JSValue subscript, GetByKind kind)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+#if USE(BUN_JSC_ADDITIONS)
+    if (ConcatKeyAtomStringCache::isAbsentKey(vm, baseValue, subscript))
+        return jsUndefined();
+#endif
 
     if ((!baseValue.isObject() && !baseValue.isString()) || !CacheableIdentifier::isCacheableIdentifierCell(subscript)) [[unlikely]] {
         if (propertyCache && propertyCache->considerRepatchingCacheMegamorphic(vm))

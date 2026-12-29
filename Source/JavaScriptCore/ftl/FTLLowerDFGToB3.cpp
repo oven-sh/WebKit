@@ -12071,6 +12071,14 @@ IGNORE_CLANG_WARNINGS_END
                 variable = strings[0];
             }
 
+#if USE(BUN_JSC_ADDITIONS)
+            if (m_graph.m_keysOnlyOfReads.contains(m_node)) {
+                if (!cache)
+                    variable = strings[0];
+                cache = m_graph.allowRopesInConcatKeyCache(cache);
+            }
+#endif
+
             if (cache) {
                 LBasicBlock cacheHit0Case = m_out.newBlock();
                 LBasicBlock cacheCheck1Case = m_out.newBlock();
@@ -12123,6 +12131,14 @@ IGNORE_CLANG_WARNINGS_END
                     variable = strings[0];
                 }
             }
+
+#if USE(BUN_JSC_ADDITIONS)
+            if (m_graph.m_keysOnlyOfReads.contains(m_node)) {
+                if (!cache)
+                    variable = strings[0];
+                cache = m_graph.allowRopesInConcatKeyCache(cache);
+            }
+#endif
 
             if (cache) {
                 LBasicBlock cacheHit0Case = m_out.newBlock();

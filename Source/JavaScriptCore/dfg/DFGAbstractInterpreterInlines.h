@@ -1024,6 +1024,12 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     }
 
     case MakeAtomString: {
+#if USE(BUN_JSC_ADDITIONS)
+        if (m_graph.m_keysOnlyOfReads.contains(node)) {
+            setTypeForNode(node, SpecString);
+            break;
+        }
+#endif
         setTypeForNode(node, SpecStringIdent);
         break;
     }

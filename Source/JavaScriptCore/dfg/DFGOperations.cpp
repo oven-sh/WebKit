@@ -946,6 +946,11 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValObjectString, EncodedJSValue, (JSGloba
 
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+#if USE(BUN_JSC_ADDITIONS)
+    if (ConcatKeyAtomStringCache::isAbsentKey(vm, base, string))
+        OPERATION_RETURN(scope, JSValue::encode(jsUndefined()));
+#endif
+
     auto propertyName = asString(string)->toAtomString(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
@@ -5140,7 +5145,11 @@ JSC_DEFINE_JIT_OPERATION(operationMakeAtomString2WithCache, JSString*, (JSGlobal
     if (result)
         OPERATION_RETURN(scope, result);
 
+#if USE(BUN_JSC_ADDITIONS)
+    OPERATION_RETURN(scope, cache->makeKey(globalObject, vm, a, b));
+#else
     OPERATION_RETURN(scope, jsAtomString(globalObject, vm, a, b));
+#endif
 }
 
 JSC_DEFINE_JIT_OPERATION(operationMakeAtomString3WithCache, JSString*, (JSGlobalObject* globalObject, JSString* a, JSString* b, JSString* c, ConcatKeyAtomStringCache* cache))
@@ -5157,7 +5166,11 @@ JSC_DEFINE_JIT_OPERATION(operationMakeAtomString3WithCache, JSString*, (JSGlobal
     if (result)
         OPERATION_RETURN(scope, result);
 
+#if USE(BUN_JSC_ADDITIONS)
+    OPERATION_RETURN(scope, cache->makeKey(globalObject, vm, a, b, c));
+#else
     OPERATION_RETURN(scope, jsAtomString(globalObject, vm, a, b, c));
+#endif
 }
 
 JSC_DEFINE_JIT_OPERATION(operationSwitchString, char*, (JSGlobalObject* globalObject, size_t tableIndex, const UnlinkedStringJumpTable* unlinkedTable, JSString* string))
@@ -5311,6 +5324,11 @@ JSC_DEFINE_JIT_OPERATION(operationHasOwnProperty, size_t, (JSGlobalObject* globa
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSValue key = JSValue::decode(encodedKey);
+
+#if USE(BUN_JSC_ADDITIONS)
+    if (ConcatKeyAtomStringCache::isAbsentKey(vm, thisObject, key, ConcatKeyAtomStringCache::Lookup::OwnProperties))
+        OPERATION_RETURN(scope, false);
+#endif
 
     if (key.isString()) [[likely]] {
         auto propertyName = asString(key)->toAtomString(globalObject);

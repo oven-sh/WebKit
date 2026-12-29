@@ -48,8 +48,15 @@ public:
         m_cache.fill({ });
     }
 
+#if USE(BUN_JSC_ADDITIONS)
+    unsigned missCount() const { return m_missCount; }
+#endif
+
 private:
     Cache m_cache;
+#if USE(BUN_JSC_ADDITIONS)
+    unsigned m_missCount { 0 };
+#endif
 };
 
 } // namespace JSC

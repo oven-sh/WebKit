@@ -330,6 +330,9 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         RUN_PHASE(performCleanUp);
         RUN_PHASE(performCPSRethreading);
         RUN_PHASE(performDCE);
+#if USE(BUN_JSC_ADDITIONS)
+        dfg.findKeysOnlyOfReads();
+#endif
         RUN_PHASE(performPhantomInsertion);
         RUN_PHASE(performStackLayout);
         RUN_PHASE(performVirtualRegisterAllocation);
@@ -460,6 +463,9 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         dfg.m_fixpointState = FixpointConverged;
 
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
+#if USE(BUN_JSC_ADDITIONS)
+        dfg.findKeysOnlyOfReads();
+#endif
         RUN_PHASE(performCFA);
         RUN_PHASE(performGlobalStoreBarrierInsertion);
         RUN_PHASE(performStoreBarrierClustering);

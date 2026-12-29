@@ -2327,6 +2327,67 @@ const ConcatKeyAtomStringCache* Graph::tryAddConcatKeyAtomStringCache(const Stri
     return m_concatKeyAtomStringCaches.last().get();
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+void Graph::findKeysOnlyOfReads()
+{
+    for (BasicBlock* block : blocksInNaturalOrder()) {
+        for (Node* node : *block) {
+            if (node->op() == MakeAtomString && node->child2())
+                m_keysOnlyOfReads.add(node);
+        }
+    }
+    if (m_keysOnlyOfReads.isEmpty())
+        return;
+
+    // Any other user may have been optimized for an atom by now.
+    auto takesRope = [&](Node* user, Edge& edge) {
+        switch (edge.useKind()) {
+        case UntypedUse:
+        case CellUse:
+        case KnownCellUse:
+        case StringUse:
+        case KnownStringUse:
+            break;
+        default:
+            return false;
+        }
+
+        switch (user->op()) {
+        case MovHint:
+        case Check:
+            return true;
+        case GetByVal:
+        case GetByValMegamorphic:
+        case InByVal:
+        case InByValMegamorphic:
+        case HasOwnProperty:
+            return &edge == &child(user, 1);
+        default:
+            return false;
+        }
+    };
+
+    for (BasicBlock* block : blocksInNaturalOrder()) {
+        for (Node* node : *block) {
+            doToChildren(node, [&](Edge& edge) {
+                if (edge->op() == MakeAtomString && !takesRope(node, edge))
+                    m_keysOnlyOfReads.remove(edge.node());
+            });
+        }
+    }
+}
+
+const ConcatKeyAtomStringCache* Graph::allowRopesInConcatKeyCache(const ConcatKeyAtomStringCache* cacheOrNull)
+{
+    if (!cacheOrNull)
+        m_concatKeyAtomStringCaches.append(makeUnique<ConcatKeyAtomStringCache>(m_codeBlock, ConcatKeyAtomStringCache::Mode::Megamorphic));
+    auto* cache = m_concatKeyAtomStringCaches.last().get();
+    ASSERT(!cacheOrNull || cacheOrNull == cache);
+    cache->allowRopes();
+    return cache;
+}
+#endif
+
 void Prefix::dump(PrintStream& out) const
 {
     if (!m_enabled)
