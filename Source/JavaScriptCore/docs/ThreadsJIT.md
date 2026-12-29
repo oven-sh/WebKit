@@ -513,6 +513,11 @@ Known bugs, to be fixed before step 5. In each, optimized code sees a part of wh
 - When `splice()` shrinks the storage of an array with a hole while `Array.prototype` has an element, it can see a moved element and then the old length.
 - When `push()`, `unshift()` or `splice()` adds several values to an array that has never had one, or `push()` adds values of several types, it can see a length in between.
 
+In these, optimized code of another thread goes by an old fact until its next invalidation point:
+
+- `overrideExportValue()`, which is behind Bun's `mock.module()` and `spyOn()`, can replace an `export const`. A constant is folded without a point of its own.
+- The first object that masquerades as `undefined` fires its watchpoint without a stop, so `== null` and `typeof` can take it for an ordinary one. Only the shell makes such objects.
+
 ## Testing
 
 ```
