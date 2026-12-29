@@ -337,9 +337,12 @@ private:
     static constexpr uint64_t s_refCountIncrementBits = State(s_refCountIncrement, 0).bits();
 
 #if USE(BUN_JSC_ADDITIONS)
+public:
     // The part of deref() that is not inlined: for the reference that may be the last one, and for a count that another
-    // thread has just written.
+    // thread has just written. Public for Bun's port of deref() to Rust.
     WTF_EXPORT_PRIVATE static void derefSlowCase(StringImpl*);
+
+private:
     void didContendForRefCount();
     static std::atomic<size_t> s_numberOfThreadsThatCreatedVM;
 #endif
