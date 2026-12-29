@@ -779,7 +779,7 @@ private:
             }
         }
 
-        if (SharedHeap::meetsBetweenNodes(m_graph) && !m_isInWrite) [[unlikely]] {
+        if (m_graph.usesThreads() && SharedHeap::meetsBefore(m_graph, m_node) && !m_isInWrite) [[unlikely]] {
             PatchpointValue* patchpoint = m_out.patchpoint(Void);
             patchpoint->effects = Effects::none();
             patchpoint->effects.writesLocalState = true;

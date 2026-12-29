@@ -71,6 +71,9 @@ void AbstractValue::set(Graph& graph, const FrozenValue& value, StructureClobber
     }
     
     m_type = speculationFromValue(value.value());
+    // Thread.restrict() can change the type between two phases.
+    if (m_type == SpecDerivedArray) [[unlikely]]
+        m_type = speculationFromStructure(value.structure());
     m_value = value.value();
     
     checkConsistency();
@@ -601,7 +604,7 @@ bool AbstractValue::validateTypeAcceptingBoxedInt52(JSValue value) const
     }
 
     if (mergeSpeculations(m_type, speculationFromValue(value)) != m_type)
-        return false;
+        return threadsEnabled() && value == m_value && m_type & SpecArray && speculationFromValue(value) == SpecDerivedArray; // See set().
 
     return true;
 }

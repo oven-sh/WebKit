@@ -146,6 +146,9 @@ private:
     {
         Node* node = block->at(indexInBlock);
         NodeType originalOp = node->op();
+        auto originOfFold = [node] { return node->origin.semantic; };
+        DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
+
         Vector<Node*, 2> retests;
         m_graph.doToChildren(node, [&](Edge edge) {
             if (edge->isTuple())
@@ -167,7 +170,7 @@ private:
 
         for (Node* retest : retests) {
             bool isOwnRead = node->op() == GetByOffset && node->child2().node() == retest->child1().node();
-            if ((SharedHeap::ownReadsKeepProofs && isOwnRead) || (node->op() == originalOp && SharedHeap::needsRetest(m_graph, node, retest->child1())))
+            if ((Options::keepProofsOfOwnReadsWithThreads() && isOwnRead) || (node->op() == originalOp && SharedHeap::needsRetest(m_graph, node, retest->child1())))
                 retest->removeWithoutChecks();
         }
         return changed;
@@ -2711,7 +2714,7 @@ private:
     void addStructureTransitionCheck(NodeOrigin origin, unsigned indexInBlock, JSCell* cell, Structure* structure)
     {
         {
-            if (m_graph.tryWatch(cell->structure()))
+            if (!m_graph.usesThreads() && m_graph.tryWatch(cell->structure()))
                 return;
         }
         

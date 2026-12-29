@@ -232,7 +232,7 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     if (threadsUseJIT() && vm.group()->hasThreads()) {
         Vector<std::tuple<RefPtr<UniquedStringImpl>, PropertyOffset, unsigned>, 8> properties;
         structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
-            if (entry.key() != PropertyName(ThreadRestriction::ownerName()).uid())
+            if (!PropertyName(entry.key()).isPrivateName())
                 properties.append({ entry.key(), entry.offset(), entry.attributes() });
             return true;
         });

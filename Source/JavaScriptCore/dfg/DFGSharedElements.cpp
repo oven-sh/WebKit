@@ -588,6 +588,7 @@ private:
         case Check:
         case CheckVarargs:
         case CheckStructure:
+        case RetestStructure:
         case CheckArray:
         case ArrayifyToStructure:
         case FilterGetByStatus:
@@ -679,6 +680,7 @@ private:
                     stale.clear(m_numbers.get(butterfly));
                 }
             } else if (overwritesElement(m_graph, node)) {
+                stale = m_all;
                 // The store compares its butterfly itself.
                 if (auto number = m_numbers.getOptional(storageOf(m_graph, node).node()))
                     stale.clear(*number);

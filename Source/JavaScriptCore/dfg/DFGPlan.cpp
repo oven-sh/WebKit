@@ -466,7 +466,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             RUN_PHASE(performValueRepReduction);
             RUN_PHASE(performStrengthReduction);
         }
-        if (mayRace()) [[unlikely]]
+        if (usesThreads() && (Options::compareReloadsWithThreads() || Options::keepBoundsWithThreads())) [[unlikely]]
             RUN_PHASE(performGlobalCSEWithReloads);
         if (usesThreads() && !mayRace()) [[unlikely]]
             RUN_PHASE(performExposureCheckInsertion);

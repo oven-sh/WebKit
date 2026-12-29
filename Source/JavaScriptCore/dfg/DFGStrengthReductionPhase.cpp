@@ -69,6 +69,9 @@ public:
     {
         ASSERT(m_graph.m_fixpointState == FixpointNotConverged);
         
+        auto originOfFold = [this] { return m_node->origin.semantic; };
+        DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
+
         m_changed = false;
         
         for (BlockIndex blockIndex = m_graph.numBlocks(); blockIndex--;) {
