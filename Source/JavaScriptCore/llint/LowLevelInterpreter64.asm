@@ -3977,7 +3977,8 @@ llintOpWithReturn(op_get_property_enumerator, OpGetPropertyEnumerator, macro (si
 
     # Both at one moment: while another thread changes a property's attributes, the old structure is there and the object is locked.
     loadq JSCell::m_structureID[t0], t1
-    urshiftq 32, t1, t2
+    move t1, t2
+    urshiftq 32, t2
     andi IndexingTypeMask | CellIsLocked, t2
     bia t2, ArrayWithUndecided, .slowPath
 
