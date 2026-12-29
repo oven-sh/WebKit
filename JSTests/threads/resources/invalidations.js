@@ -247,7 +247,7 @@ function makeSpacesOfInvalidations({ setAwake, withMeetings, callWithMeetings, t
     noDFG(atEnd);
     noInline(atEnd);
 
-    function run(program, gap)
+    function run(program, gap, lateInARow)
     {
         const { hot, refill, finish, invalidate } = createGlobalObject().loadString(`${sourceOf(program)} // ${++scripts}`)(atEnd);
         let lastCallInTier;
@@ -262,7 +262,7 @@ function makeSpacesOfInvalidations({ setAwake, withMeetings, callWithMeetings, t
         }
         setAwake(1);
         end = { gapsLeft: manyGaps };
-        const { result, didMeet, wasLate } = callWithMeetings(hot, [program.calls], gap, invalidate);
+        const { result, didMeet, wasLate } = callWithMeetings(hot, [program.calls], gap, invalidate, lateInARow);
         return { ...end, lastCallInTier, didMeet, wasLate, outcome: finish(result) };
     }
 
@@ -291,14 +291,14 @@ function makeSpacesOfInvalidations({ setAwake, withMeetings, callWithMeetings, t
         const stride = Math.ceil((manyGaps - alone.gapsLeft + 1) / 80);
         let verdict = "exits";
         for (let gap = 1 + program.calls % stride, lateInARow = 0; gap <= 80 * stride; gap += lateInARow ? 0 : stride) {
-            const { outcome, didMeet, wasLate, beganInTier, endedInTier } = run(program, gap);
+            const { outcome, didMeet, wasLate, beganInTier, endedInTier } = run(program, gap, lateInARow);
             if (outcome !== alone.outcome)
                 return ["wrong", `at gap ${gap}: ${firstDifference(outcome, alone.outcome)}`];
             if (!didMeet)
                 break;
             counts.meetings++;
             // The call may also be slow because it compiles, so only one that has stayed in its code is repeated.
-            lateInARow = wasLate && endedInTier && lateInARow < 10 ? lateInARow + 1 : 0;
+            lateInARow = wasLate && endedInTier && lateInARow < 5 ? lateInARow + 1 : 0;
             if (alone.endedInTier && beganInTier && !endedInTier)
                 verdict = "right";
         }
@@ -420,7 +420,7 @@ function makeSpacesOfInvalidations({ setAwake, withMeetings, callWithMeetings, t
         let verdict = "exits";
         for (let gap = 5, lateInARow = 0; gap < 400; gap += lateInARow ? 0 : 1 + (gap + calls % 32 >> 6) * 2) {
             const { hot, raiseFlag, change } = warmed(warmUps);
-            const { result, didMeet, wasLate } = callWithMeetings(hot, [calls], gap, () => void (change(), raiseFlag()));
+            const { result, didMeet, wasLate } = callWithMeetings(hot, [calls], gap, () => void (change(), raiseFlag()), lateInARow);
             if (!didMeet)
                 break;
             counts.meetings++;

@@ -4867,6 +4867,29 @@ unsigned JSObject::countElements()
     }
 }
 
+bool JSObject::hasElement()
+{
+    auto isValue = [](const auto& value) { return !!value; };
+    switch (indexingType()) {
+    case ALL_BLANK_INDEXING_TYPES:
+    case ALL_UNDECIDED_INDEXING_TYPES:
+        return false;
+    case ALL_INT32_INDEXING_TYPES:
+    case ALL_CONTIGUOUS_INDEXING_TYPES:
+        return std::ranges::any_of(unsafeMakeSpan(butterfly()->contiguous().data(), butterfly()->publicLength()), isValue);
+    case ALL_DOUBLE_INDEXING_TYPES:
+        return std::ranges::any_of(unsafeMakeSpan(butterfly()->contiguousDouble().data(), butterfly()->publicLength()), [](double value) { return value == value; });
+    case ALL_ARRAY_STORAGE_INDEXING_TYPES: {
+        ArrayStorage* storage = arrayStorage();
+        if (auto* map = storage->m_sparseMap.get(); map && !map->isEmpty())
+            return true;
+        return std::ranges::any_of(unsafeMakeSpan(storage->m_vector, std::min(storage->vectorLength(), storage->length())), isValue);
+    }
+    default:
+        return true;
+    }
+}
+
 bool JSObject::increaseVectorLength(VM& vm, unsigned newLength)
 {
     ArrayStorage* storage = arrayStorage();
