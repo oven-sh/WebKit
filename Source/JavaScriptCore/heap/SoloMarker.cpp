@@ -309,7 +309,8 @@ NEVER_INLINE void SoloMarker::visitWithoutPlans(std::span<JSCell*> cells)
     size_t limit = m_bytesVisited + bytesBetweenLooksAtClock;
     for (JSCell* cell : cells) {
         // A batch of large arrays would keep the other markers idle, and the threads stopped.
-        if (hasCompany && m_bytesVisited > limit) [[unlikely]] {
+        // Putting off a second visit while marking alone makes a collection take more rounds, and the heap grow.
+        if ((hasCompany || m_visitor.isFirstVisit()) && m_bytesVisited > limit) [[unlikely]] {
             cell->setCellState(CellState::PossiblyGrey);
             (m_visitor.isFirstVisit() ? m_visitor.collectorMarkStack() : m_visitor.mutatorMarkStack()).append(cell);
             continue;

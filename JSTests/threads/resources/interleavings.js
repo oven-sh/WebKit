@@ -174,7 +174,10 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         array | Object.assign([one, 2, 3, 4, 5, 6, 7], { length: 3 }) | o[i] = V; o.length | o.push(30); flag.on = 1
         private | new Stamp(new Point) | getPrivate(o); setPrivate(o, V) | Thread.restrict(o); getPrivate(o)
         order | new Point | flag.state; o.X; flag.state; o.X | flag.state = flag.busy; o.X = 30; o.X = 31; flag.state = flag.idle
-        order | new Point | flag.on; o.X = V; "Z" in o; flag.on | flag.on = 1; o.Z = 30`;
+        order | new Point | flag.on; o.X = V; "Z" in o; flag.on | flag.on = 1; o.Z = 30
+        object | new Point | o.X; flag.on; o.X | Thread.restrict(o); flag.on = 1
+        object | new Point | o.X; flag.on; o.X = V | Thread.restrict(o); flag.on = 1
+        array | [one, 2, 3] | o[0]; flag.on; o.length | Thread.restrict(o); flag.on = 1`;
 
     // Reads that the compiler may fold or keep, each with its change. The space "facts unfired" reads one of them on both sides of another.
     const facts = [
@@ -301,7 +304,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
 
     pinned.trim().split(/\n */).forEach((line, i) => {
         const [family, subject, operations, change, unfired] = line.split(" | ");
-        spaces[`pinned ${i + 1}${unfired ? " unfired" : ""}`] = spaceOfFamily(families[family], [subject, change, ...operations.split("; ")].map(only => [only]), !!unfired);
+        spaces[`pinned ${i + 1}${unfired ? " unfired" : ""}${/restrict/.test(change) ? " restricted" : ""}`] = spaceOfFamily(families[family], [subject, change, ...operations.split("; ")].map(only => [only]), !!unfired);
     });
 
     Object.assign(spaces, makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings, callInRace, callAtInstruction, callThroughout }));
@@ -322,7 +325,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         let statements = operations.map((text, i) => `${form === "guarded" ? `if (mask & ${1 << i}) ` : ""}r = r${i} = ${expressionOf(text, i)};`).join(" ");
         if (form === "loop")
             statements = `do { ${earlier.map((name, i) => `${name} = r${i}; r${i} = null;`).join(" ")} ${statements} } while (--turns);`;
-        if (/restrict/.test(steps) || /Atomics/.test(operations) || (/freeze|defineProperty/.test(steps) && /push|pop/.test(operations)))
+        if (/restrict/.test(steps) || /Atomics/.test(operations) || (/freeze|defineProperty/.test(steps) && /push|pop/.test(operations)) || (/generate\.prototype/.test(steps) && /= generate/.test(steps)))
             statements = `try { ${statements} } catch (error) { thrown = error.name; }`;
         // What has not run stays null.
         const names = [...earlier, ...results, "thrown"];
@@ -421,16 +424,19 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         },
     });
 
-    function outcomesOf(program, callsAgain, mayReadRetired)
+    function outcomesOf(program, callsAgain, mayReadRetired, mayOverlap)
     {
         const { operations, steps, form } = program;
         const count = operations.length * (form === "loop" ? 2 : 1);
         const outcomes = new Set;
         const placeOverwrittenBy = text => !mayReadRetired || /delete|restrict/.test([steps, operations]) ? undefined : /\b[opq](\.[XY]) = |^(setPrivate)/.exec(text)?.slice(1).join();
+        const restriction = steps.findIndex(step => /restrict/.test(step));
         let code;
 
         // A schedule has an s for a step, an o for an operation, and an r for one that reads what has been retired.
         // A u is a step that overwrites a value while our last store to it is still in the processor's buffer, which later loads pass. So ours stays.
+        // A w is an operation that was under way during Thread.restrict(), and may finish later (see Threads.md). So all before it came before that step.
+        // That takes a meeting which has given up. Code that waits between two nodes must not find what the owner stores.
         function run(schedule, object, flag)
         {
             const ours = [], theirs = [], retired = new Map;
@@ -447,6 +453,9 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
                         buffered.store(object, object);
                     else if (isSamePlace)
                         buffered = undefined;
+                } else if (letter === "w" && !hasThrown) {
+                    ours.push(onChanger(() => attempt(code.cold[ours.length % operations.length], object, object, flag, indexInRace, ours.at(-1))));
+                    hasThrown = /Error$/.test(show(ours.at(-1)));
                 } else if (!hasThrown) {
                     const site = ours.length % operations.length;
                     const view = retired.size && /\b[pq]\.[XYZM]\b/.test(operations[site]) ? viewWithRetired(object, retired, letter === "r") : object;
@@ -476,6 +485,9 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
                 extend(schedule + "o", left - 1, stepsLeft);
             if (left && mayReadRetired && stepsLeft < steps.length && /\b[pq]\.[XYZM]\b(?! =)/.test(operations[(count - left) % operations.length]))
                 extend(schedule + "r", left - 1, stepsLeft);
+            const stepsSinceRestriction = steps.length - stepsLeft - restriction;
+            if (left && mayOverlap && stepsSinceRestriction > 0 && schedule.endsWith("s".repeat(stepsSinceRestriction)))
+                extend(schedule + "w", left - 1, stepsLeft);
             if (left || stepsLeft)
                 return;
             if (!code || program.changesRealm)
@@ -622,10 +634,11 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         const milliseconds = 20 << Math.min(lateInARow, 6);
         Atomics.store(words, patience, milliseconds);
         // A meeting gives up after that time. It also ends early for a change that has to stop this thread, and then another try would do no better.
-        const start = preciseTime(), result = withMeetings(func, operands), wasInTime = didMeet && preciseTime() - start < milliseconds / 1000;
+        const start = preciseTime(), result = withMeetings(func, operands), seconds = preciseTime() - start, wasInTime = didMeet && seconds < milliseconds / 1000;
         waitForChanger();
         Atomics.store(words, countdown, 0);
-        return { result, didMeet, wasLate: didMeet && !wasInTime };
+        // In less than a millisecond meet() in DFGSharedHeap.cpp only gives up for an array that a loop of the FTL holds to overwrite it.
+        return { result, didMeet, wasLate: didMeet && !wasInTime, mayHaveGivenUp: didMeet && seconds >= 0.001 };
     }
     noDFG(withMeetings);
     noInline(withMeetings);
@@ -743,7 +756,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
     }
 
     // The first meeting is at the gap. While steps are left, another one follows after the distance.
-    function meetAt(code, { form, isUnfired }, gap, distance, stepsAtOnce, isMadeByChanger, lateInARow)
+    function meetAt(code, { form, isUnfired, operations, steps }, gap, distance, stepsAtOnce, isMadeByChanger, lateInARow)
     {
         const object = code.constant ?? (isMadeByChanger ? onChanger(code.make) : code.make());
         if ($vm.indexingMode(object) !== code.indexingMode)
@@ -755,7 +768,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
                 theirs.push(attempt(code.steps[theirs.length], flag.object, flag));
         }
         code.below.calls = 0;
-        const { result: array, didMeet, wasLate } = callWithMeetings(code.hot, operandsOfHot(object, object, flag, indexInRace, -1), gap, () => {
+        const { result: array, didMeet, wasLate, mayHaveGivenUp } = callWithMeetings(code.hot, operandsOfHot(object, object, flag, indexInRace, -1), gap, () => {
             const { calls } = code.below;
             change(Math.min(theirs.length + stepsAtOnce, code.steps.length));
             code.below.calls = calls;
@@ -770,7 +783,8 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         const callsAgain = form !== "born" && (isUnfired || !didMeet);
         if (callsAgain)
             outcome += `, then ${describeOutcome(code, object, resultsIn(callHot(code, object, object, flag, indexInRace, -1)), [])}`;
-        return { didMeet, wasLate, tier, endedInTier, callsAgain, outcome };
+        const mayOverlap = /restrict/.test(steps) && (mayHaveGivenUp || (requiredTier > 2 && form === "loop" && /\] = /.test(operations)));
+        return { didMeet, wasLate, tier, endedInTier, callsAgain, mayOverlap, outcome };
     }
 
     // A loop that makes its next index of the string it has popped need not get to the tier.
@@ -781,8 +795,8 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
     function search(program, counts)
     {
         const { number, knownOutcomes, form, steps, isUnfired } = program;
-        const allows = ({ outcome, callsAgain }, mayReadRetired) =>
-            knownOutcomes.getOrInsertComputed(`${form === "loop"} ${callsAgain} ${mayReadRetired}`, () => outcomesOf(program, callsAgain, mayReadRetired)).has(outcome);
+        const allows = ({ outcome, callsAgain, mayOverlap }, mayReadRetired) =>
+            knownOutcomes.getOrInsertComputed(`${form === "loop"} ${callsAgain} ${mayReadRetired} ${mayOverlap}`, () => outcomesOf(program, callsAgain, mayReadRetired, mayOverlap)).has(outcome);
         let code, verdict = ["exits"];
 
         function prepare()
