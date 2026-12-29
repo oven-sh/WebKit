@@ -3603,7 +3603,10 @@ JSCellButterfly* JSObject::tryCreateCopyOnWriteButterfly(VM& vm, JSObject* objec
 bool JSObject::makePropertiesImmutable(VM& vm)
 {
     std::optional<StopOtherThreadsScope> stopOtherThreads;
-    if (type() == RegExpObjectType && uncheckedDowncast<RegExpObject>(this)->mustStopOthersToFixLastIndex(vm))
+    // See JSGlobalObject::defineOwnProperty().
+    if (threadsEnabled() && type() == GlobalObjectType)
+        stopOtherThreads.emplace(vm);
+    else if (type() == RegExpObjectType && uncheckedDowncast<RegExpObject>(this)->mustStopOthersToFixLastIndex(vm))
         stopOtherThreads.emplace(vm);
     CellLocker threadLocker { this };
     PlainStores::ruleOut(vm, this);
@@ -3676,6 +3679,9 @@ bool JSObject::makePropertiesImmutable(VM& vm)
 
 bool JSObject::makePropertiesImmutable(VM& vm, ImmutablePropertyNames& requestedNames)
 {
+    std::optional<StopOtherThreadsScope> stopOtherThreads;
+    if (threadsEnabled() && type() == GlobalObjectType)
+        stopOtherThreads.emplace(vm);
     CellLocker threadLocker { this };
     PlainStores::ruleOut(vm, this);
     Structure* oldStructure = structure();

@@ -761,7 +761,7 @@ Different functions and scripts are parsed and generated at the same time, and t
 same time. `EngineLock::Code` is held for the rest: linking and installing the first `CodeBlock`, generating built-ins and direct
 evals, decoding cached bytecode, and any use of the TDZ environments and `Decoder`s, whose references are not counted atomically.
 A function keeps its code for as long as it lives, so no call is ever unlinked. The exception is a debugger that attaches before the first thread
-is started: it has all code deleted at once, while the VM is idle.
+is started: it has all code deleted at once, while the VM is idle. A later one can pause only in bytecode that was generated for a debugger, whose optimized code its VM throws away.
 
 Linking defers collections, so none sees a half-linked `CodeBlock`. It only reads the global object: a lazy property of it is made by
 the first use.

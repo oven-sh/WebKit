@@ -76,7 +76,8 @@ public:
     // With the JIT: its copies of CodeBlocks that have not been destroyed.
     std::atomic<unsigned> numberOfCopies { 0 };
 #if ENABLE(DFG_JIT)
-    RefPtr<ExecutableMemoryHandle> rampOfLastExit;
+    // See DFG::tryKeepExitStubWithThreads().
+    Vector<RefPtr<ExecutableMemoryHandle>> rampsOverBudget;
 #endif
     unsigned numberOfMovableCalls { 0 };
     // Null in the root VM.
