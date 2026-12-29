@@ -92,7 +92,7 @@ namespace JSC {
             m_failures.append(conversionFailed);
         }
         
-        void appendFailure(const Jump& failure)
+        void appendFailure(const JumpList& failure)
         {
             m_failures.append(failure);
         }

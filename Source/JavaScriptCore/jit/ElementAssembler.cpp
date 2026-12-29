@@ -73,21 +73,27 @@ static Jump boxUnlessHole(MacroAssembler& jit, IndexingType shape, RegisterID bi
     return isHole;
 }
 
+// From UndecidedShape to ArrayStorageShape.
+static constexpr IndexingType anyShape = IndexingModeMask;
+
 static Jump branchIfNotWritable(MacroAssembler& jit, IndexingType shape, RegisterID indexingByte)
 {
     jit.and32(TrustedImm32(IndexingShapeMask | CopyOnWrite), indexingByte);
-    return jit.branch32(MacroAssembler::NotEqual, indexingByte, TrustedImm32(shape));
+    if (shape != anyShape)
+        return jit.branch32(MacroAssembler::NotEqual, indexingByte, TrustedImm32(shape));
+    jit.sub32(TrustedImm32(UndecidedShape), indexingByte);
+    return jit.branch32(MacroAssembler::Above, indexingByte, TrustedImm32(ArrayStorageShape - UndecidedShape));
 }
 
 // Does not go on behind its code.
-static void emitWrite(MacroAssembler& jit, ThreadsAccess::WriteMode mode, RegisterID object, RegisterID vm, RegisterID scratch, JumpList& done, JumpList& failed, const ScopedLambda<void(JumpList&)>& body)
+static void emitWrite(MacroAssembler& jit, ThreadsAccess::WriteMode mode, RegisterID object, RegisterID vm, RegisterID scratch, JumpList& done, JumpList& failed, const ScopedLambda<void(JumpList&)>& body, ThreadsAccess::RunsBarrier runsBarrier = ThreadsAccess::RunsBarrier::No)
 {
     jit.loadCurrentVM(vm);
     auto begin = ThreadsAccess::beginWrite(jit, vm, object, scratch, mode);
     JumpList givesUp;
     body(givesUp);
     jit.loadCurrentVM(vm);
-    auto end = ThreadsAccess::endWrite(jit, vm, ThreadsAccess::RunsBarrier::No);
+    auto end = ThreadsAccess::endWrite(jit, vm, runsBarrier);
     done.append(jit.jump());
 
     givesUp.link(&jit);
@@ -100,14 +106,14 @@ static void emitWrite(MacroAssembler& jit, ThreadsAccess::WriteMode mode, Regist
 }
 
 // Readers do not see a section, so the change keeps its stores in order.
-static void changeInWrite(MacroAssembler& jit, ThreadsAccess::WriteMode mode, IndexingType shape, RegisterID object, RegisterID butterfly, RegisterID scratch, JumpList& done, JumpList& failed, const ScopedLambda<void(JumpList&)>& change)
+static void changeInWrite(MacroAssembler& jit, ThreadsAccess::WriteMode mode, IndexingType shape, RegisterID object, RegisterID butterfly, RegisterID scratch, JumpList& done, JumpList& failed, const ScopedLambda<void(JumpList&)>& change, ThreadsAccess::RunsBarrier runsBarrier = ThreadsAccess::RunsBarrier::No)
 {
     emitWrite(jit, mode, object, butterfly, scratch, done, failed, [&](JumpList& givesUp) {
         jit.load8(headerOf(object), scratch);
         givesUp.append(branchIfNotWritable(jit, shape, scratch));
         jit.loadPtr(butterflyOf(object), butterfly);
         change(givesUp);
-    });
+    }, runsBarrier);
 }
 
 JumpList loadLength(MacroAssembler& jit, RegisterID object, RegisterID result, RegisterID header)
@@ -122,30 +128,66 @@ JumpList loadLength(MacroAssembler& jit, RegisterID object, RegisterID result, R
     return failed;
 }
 
-JumpList loadElement(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID, RegisterID)
+// An append stores the element before the length. So a length from before a pop() can lead to one that is not in the array yet.
+static JumpList loadBelowLength(MacroAssembler& jit, RegisterID butterfly, RegisterID index, RegisterID result)
 {
-    JumpList failed = loadButterfly(jit, shape, object, result);
-    failed.append(jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(result)));
-    jit.load64(slotOf(result, index), result);
+    JumpList failed = jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(butterfly));
+    jit.load64(slotOf(butterfly, index), result);
+    failed.append(jit.branch32(MacroAssembler::AboveOrEqual, index, Ordering::behind(jit, result, lengthOf(butterfly))));
+    return failed;
+}
+
+JumpList loadElement(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID butterfly, RegisterID)
+{
+    JumpList failed = loadButterfly(jit, shape, object, butterfly);
+    failed.append(loadBelowLength(jit, butterfly, index, result));
     failed.append(boxUnlessHole(jit, shape, result));
     return failed;
 }
 
-JumpList loadBoxedElement(MacroAssembler& jit, RegisterID object, RegisterID index, RegisterID result, RegisterID header)
+JumpList loadBoxedElement(MacroAssembler& jit, RegisterID object, RegisterID index, RegisterID result, RegisterID header, RegisterID butterfly)
 {
     static_assert(hasOneBitSet(ContiguousShape - Int32Shape) && !(ContiguousShape & Int32Shape));
     jit.load32(headerOf(object), header);
     jit.and32(TrustedImm32(bitsTestedByReaders), header, result);
     jit.sub32(TrustedImm32(Int32Shape), result);
     JumpList failed = jit.branchTest32(MacroAssembler::NonZero, result, TrustedImm32(~(ContiguousShape - Int32Shape)));
-    jit.loadPtr(Ordering::behind32(jit, header, butterflyOf(object)), result);
-    failed.append(jit.branch32(MacroAssembler::NotEqual, header, Ordering::behind(jit, result, headerOf(object))));
-    failed.append(jit.branch32(MacroAssembler::AboveOrEqual, index, lengthOf(result)));
-    jit.load64(slotOf(result, index), result);
+    jit.loadPtr(Ordering::behind32(jit, header, butterflyOf(object)), butterfly);
+    failed.append(jit.branch32(MacroAssembler::NotEqual, header, Ordering::behind(jit, butterfly, headerOf(object))));
+    failed.append(loadBelowLength(jit, butterfly, index, result));
     failed.append(boxUnlessHole(jit, ContiguousShape, result));
     Jump isContiguous = jit.branchTest32(MacroAssembler::NonZero, header, TrustedImm32(ContiguousShape));
     failed.append(boxUnlessHole(jit, Int32Shape, result));
     isContiguous.link(&jit);
+    return failed;
+}
+
+// In these two, the branch on the result keeps its load in front of the store that ends the write.
+JumpList loadMovingLength(MacroAssembler& jit, RegisterID object, RegisterID result, RegisterID butterfly)
+{
+    JumpList done;
+    JumpList failed;
+    changeInWrite(jit, ThreadsAccess::WriteMode::Shared, anyShape, object, butterfly, result, done, failed, [&](JumpList& givesUp) {
+        // The mark of Thread.restrict(), which leaves no element in the vector.
+        givesUp.append(jit.branchTest8(MacroAssembler::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+        jit.load32(lengthOf(butterfly), result);
+        givesUp.append(jit.branch32(MacroAssembler::LessThan, result, TrustedImm32(0)));
+    });
+    done.link(&jit);
+    return failed;
+}
+
+JumpList loadMovingElement(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID index, RegisterID result, RegisterID butterfly)
+{
+    JumpList done;
+    JumpList failed;
+    bool hasStorage = shape == ArrayStorageShape;
+    changeInWrite(jit, ThreadsAccess::WriteMode::Shared, shape, object, butterfly, result, done, failed, [&](JumpList& givesUp) {
+        givesUp.append(jit.branch32(MacroAssembler::AboveOrEqual, index, hasStorage ? vectorLengthOf(butterfly) : lengthOf(butterfly)));
+        jit.load64(slotOf(butterfly, index).withOffset(hasStorage ? ArrayStorage::vectorOffset() : 0), result);
+        givesUp.append(boxUnlessHole(jit, shape, result));
+    });
+    done.link(&jit);
     return failed;
 }
 
@@ -175,7 +217,19 @@ JumpList storeElement(MacroAssembler& jit, IndexingType shape, Bound bound, Regi
     return failed;
 }
 
-JumpList push(MacroAssembler& jit, IndexingType shape, RegisterID array, RegisterID bits, RegisterID length, RegisterID butterfly)
+Jump convertToDoubleElement(AssemblyHelpers& jit, RegisterID value, RegisterID bits, FPRReg number)
+{
+    // What is no double becomes a NaN.
+    jit.unboxDoubleWithoutAssertions(value, bits, number);
+    Jump isDouble = jit.branchIfNotNaN(number);
+    Jump doesNotFit = jit.branchIfNotInt32(value);
+    jit.convertInt32ToDouble(value, number);
+    jit.moveDoubleTo64(number, bits);
+    isDouble.link(&jit);
+    return doesNotFit;
+}
+
+JumpList push(MacroAssembler& jit, IndexingType shape, RegisterID array, RegisterID bits, RegisterID length, RegisterID butterfly, ThreadsAccess::RunsBarrier runsBarrier)
 {
     JumpList done;
     JumpList failed;
@@ -185,7 +239,7 @@ JumpList push(MacroAssembler& jit, IndexingType shape, RegisterID array, Registe
         Ordering::storeRelease64(jit, bits, slotOf(butterfly, length));
         jit.add32(TrustedImm32(1), length);
         Ordering::storeRelease32(jit, length, lengthOf(butterfly));
-    });
+    }, runsBarrier);
     done.link(&jit);
     return failed;
 }
@@ -203,6 +257,31 @@ JumpList pop(MacroAssembler& jit, IndexingType shape, RegisterID array, Register
         jit.store32(length, lengthOf(butterfly));
         Ordering::fenceStores(jit);
         jit.store64(TrustedImm64(shape == DoubleShape ? PNaNAsBits : JSValue::encode(JSValue())), slotOf(butterfly, length));
+    });
+    done.link(&jit);
+    return failed;
+}
+
+JumpList shorten(MacroAssembler& jit, IndexingType shape, RegisterID array, RegisterID length, RegisterID index, RegisterID butterfly)
+{
+    // Beyond this, JSArray::setLength() may give the array a smaller butterfly.
+    constexpr int32_t maxElementsToClear = 64;
+    JumpList done;
+    JumpList failed;
+    changeInWrite(jit, ThreadsAccess::WriteMode::Exclusive, shape, array, butterfly, index, done, failed, [&](JumpList& givesUp) {
+        jit.load32(lengthOf(butterfly), index);
+        Jump isSame = jit.branch32(MacroAssembler::Equal, length, index);
+        givesUp.append(jit.branch32(MacroAssembler::Above, length, index));
+        jit.sub32(length, index);
+        givesUp.append(jit.branch32(MacroAssembler::Above, index, TrustedImm32(maxElementsToClear)));
+        jit.add32(length, index);
+        jit.store32(length, lengthOf(butterfly));
+        Ordering::fenceStores(jit);
+        auto loop = jit.label();
+        jit.sub32(TrustedImm32(1), index);
+        jit.store64(TrustedImm64(shape == DoubleShape ? PNaNAsBits : JSValue::encode(JSValue())), slotOf(butterfly, index));
+        jit.branch32(MacroAssembler::NotEqual, index, length).linkTo(loop, &jit);
+        isSame.link(&jit);
     });
     done.link(&jit);
     return failed;

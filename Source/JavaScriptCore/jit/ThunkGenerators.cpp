@@ -26,6 +26,7 @@
 #include "config.h"
 #include "ThunkGenerators.h"
 
+#include "ElementAssembler.h"
 #include "JITOperations.h"
 #include "JITThunks.h"
 #include "JSBoundFunction.h"
@@ -1882,10 +1883,47 @@ MacroAssemblerCodeRef<JITThunkPtrTag> objectIsThunkGenerator(VM& vm)
     return jit.finalize(vm.jitStubs->ctiNativeTailCall(vm), "is");
 }
 
+static MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkWithThreads(VM& vm)
+{
+    SpecializedThunkJIT jit(vm, 1);
+    GPRReg lengthGPR = GPRInfo::regT0;
+    GPRReg arrayGPR = GPRInfo::regT1;
+    GPRReg valueGPR = GPRInfo::regT2;
+    GPRReg bitsGPR = GPRInfo::regT3;
+    GPRReg scratchGPR = GPRInfo::regT4;
+
+    jit.loadCellArgument(SpecializedThunkJIT::ThisArgument, arrayGPR);
+    jit.appendFailure(jit.branchIfNotType(arrayGPR, ArrayType));
+    jit.loadJSArgument(0, valueGPR);
+    jit.load8(CCallHelpers::Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), scratchGPR);
+    jit.and32(CCallHelpers::TrustedImm32(IndexingShapeMask | CopyOnWrite), scratchGPR);
+    for (IndexingType shape : { ContiguousShape, Int32Shape, DoubleShape }) {
+        auto hasOtherShape = jit.branch32(CCallHelpers::NotEqual, scratchGPR, CCallHelpers::TrustedImm32(shape));
+        if (shape == Int32Shape)
+            jit.appendFailure(jit.branchIfNotInt32(valueGPR));
+        if (shape == DoubleShape)
+            jit.appendFailure(ElementAssembler::convertToDoubleElement(jit, valueGPR, bitsGPR, FPRInfo::fpRegT0));
+        if (shape == ContiguousShape) {
+            auto isNotCell = jit.branchIfNotCell(valueGPR);
+            jit.appendFailure(ElementAssembler::push(jit, shape, arrayGPR, valueGPR, lengthGPR, scratchGPR, ThreadsAccess::RunsBarrier::Yes));
+            jit.returnInt32(lengthGPR);
+            isNotCell.link(&jit);
+        }
+        jit.appendFailure(ElementAssembler::push(jit, shape, arrayGPR, shape == DoubleShape ? bitsGPR : valueGPR, lengthGPR, scratchGPR));
+        jit.returnInt32(lengthGPR);
+        hasOtherShape.link(&jit);
+    }
+    jit.appendFailure(jit.jump());
+    return jit.finalize(vm.jitStubs->ctiNativeTailCall(vm), "push");
+}
+
 // Covers the in-capacity case of JSArray::pushInline for a few arguments. Everything else, including a
 // store that needs a write barrier, falls back to arrayProtoFuncPush before anything is written.
 MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkGenerator(VM& vm)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return arrayPushThunkWithThreads(vm);
+
     static constexpr unsigned maxArgumentCount = 8;
 
     SpecializedThunkJIT jit(vm);

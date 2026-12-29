@@ -1205,8 +1205,6 @@ static constexpr std::array intrinsicsWithThunkForThreads {
 
 static ThunkGenerator thunkGeneratorWithThreads(Intrinsic intrinsic)
 {
-    if (intrinsic == ArrayPushIntrinsic)
-        return LLInt::arrayPushThunkWithThreads;
     return std::ranges::count(intrinsicsWithThunkForThreads, intrinsic) ? thunkGeneratorForIntrinsic(intrinsic) : nullptr;
 }
 

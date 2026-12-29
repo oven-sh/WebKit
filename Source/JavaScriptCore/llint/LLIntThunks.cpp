@@ -142,16 +142,6 @@ static void emitJumpToCodeOfThread(CCallHelpers& jit, ArityCheckMode arity)
     interpret.link(&jit);
 }
 
-// JIT code makes near calls, which only reach its own pool.
-MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkWithThreads(VM&)
-{
-#if ENABLE(AOT) && !CPU(ARM64E)
-    return generateThunkWithJumpTo<JITThunkPtrTag>(std::bit_cast<LLIntCode>(&llint_threads_array_push_thunk), "push"_s);
-#else
-    RELEASE_ASSERT_NOT_REACHED();
-#endif
-}
-
 template<PtrTag tag>
 static MacroAssemblerCodeRef<tag> generateThunkWithJumpToPrologue(OpcodeID opcodeID, ASCIILiteral thunkKind)
 {
