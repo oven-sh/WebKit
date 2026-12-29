@@ -238,3 +238,22 @@ for (const names of [["a"], ["a", "b"]]) {
         check: (_, o) => !Object.hasOwn(o, "x"),
     });
 }
+
+// The store has met too many structures for the parser, so constant folding makes it.
+var storeX;
+const withX = () => Object.assign(Object.create(inherited), { a: 1, x: 1 });
+atEachNode("a store to an object whose prototype gets a setter before it loses the property", {
+    prepare(place) {
+        inherited = { ["setter" + place]: 1 };
+        storeX = new Function("o", "value", `o.x = value; // ${place}`);
+        const caller = new Function("o", `storeX(o, 1); // ${place}`);
+        noInline(caller);
+        for (let i = 0; i < 3000; ++i)
+            caller({ ["name" + (i < 1500 ? 0 : i & 31)]: 1 });
+    },
+    make: () => [withX()],
+    others: [() => { const o = withX(); delete o.x; return [o]; }],
+    use(o) { storeX(o, o.a); },
+    change(o) { Object.defineProperty(inherited, "x", { set(_) { } }); delete o.x; },
+    check: (_, o) => !Object.hasOwn(o, "x"),
+});
