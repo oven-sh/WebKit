@@ -104,6 +104,7 @@ private:
     void learnLookup(const PrototypeChainSnapshot&, JSCell* base, CacheableIdentifier, bool found, const PropertySlot&);
     void learnOwnLookup(const PrototypeChainSnapshot&, CacheableIdentifier, bool found, PropertyOffset);
     void learnAbsentElement(JSCell*, int32_t index);
+    void learnProxy(CacheableIdentifier);
     void learnStore(const PrototypeChainSnapshot&, Structure* newStructure, CacheableIdentifier, const PutPropertySlot&);
     void learnSetter(const PrototypeChainSnapshot&, CacheableIdentifier, JSObject* holder);
     void learnInstanceOf(JSCell*, JSObject* prototype);
@@ -269,6 +270,22 @@ void AccessWithThreads::addEntry(bool isStore, Structure* base, Links prototypes
     cache.add(isStore ? cache.stores() : cache.loads(), WTF::move(entry), prototypesToCompare(prototypes).span());
 }
 
+NEVER_INLINE void AccessWithThreads::learnProxy(CacheableIdentifier name)
+{
+    const bool isById = is(GetById, GetByIdWithThis, InById, PutByIdStrict, PutByIdSloppy);
+    if (name.isPrivateName() || m_primitiveKey || m_cache.throwsIfAbsent || m_cache.isMegamorphicWithThreads || !(isById || is(GetByVal, GetByValWithThis, InByVal, PutByValStrict, PutByValSloppy)))
+        return cannotCache();
+
+    AccessCase::AccessType type = isById ? AccessCase::ProxyObjectStore : AccessCase::IndexedProxyObjectStore;
+    if (isQuery())
+        type = isById ? AccessCase::ProxyObjectIn : AccessCase::IndexedProxyObjectIn;
+    else if (is(GetById, GetByIdWithThis, GetByVal, GetByValWithThis))
+        type = isById ? AccessCase::ProxyObjectLoad : AccessCase::IndexedProxyObjectLoad;
+    if (isById)
+        name.ensureIsCell(m_vm);
+    addCase(AccessCase::create(m_vm, m_codeBlock, type, isById ? name : CacheableIdentifier()));
+}
+
 bool AccessWithThreads::tryLearnSpecialProperty(JSCell* base, CacheableIdentifier name, const PropertySlot& slot)
 {
     if (isQuery() || m_cache.isMegamorphicWithThreads || isRestrictedToThread(base))
@@ -368,6 +385,11 @@ void AccessWithThreads::learnLookup(const PrototypeChainSnapshot& chain, JSCell*
 ALWAYS_INLINE bool AccessWithThreads::lookUp(JSValue base, CacheableIdentifier name, PropertySlot& slot, bool learns)
 {
     auto scope = DECLARE_THROW_SCOPE(m_vm);
+    if (learns && base.asCell()->type() == ProxyObjectType) [[unlikely]] {
+        learnProxy(name);
+        learns = false;
+    }
+
     JSCell* first = learns ? base.asCell() : nullptr;
     if (first && !first->isObject())
         first = first->structure()->prototypeForLookup(m_globalObject).asCell();
@@ -620,6 +642,10 @@ void AccessWithThreads::put(JSValue base, CacheableIdentifier name, JSValue valu
     }
 
     bool learns = shouldLearn(base, name);
+    if (learns && base.asCell()->type() == ProxyObjectType && !isPrivatePut()) [[unlikely]] {
+        learnProxy(name);
+        learns = false;
+    }
     CellLocker locker { objectToLock(base) };
     PrototypeChainSnapshot chain(learns ? base.asCell() : nullptr);
     // Many keys at one site are a sign of a table.

@@ -2877,7 +2877,7 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleInlining(
                 && callee.executable()
                 && (callOp == Call || callOp == TailCall || callOp == Construct)) {
                 auto* executable = callee.executable();
-                if (executable->intrinsic() == WasmFunctionIntrinsic && !Options::forceICFailure())
+                if ((executable->intrinsic() == WasmFunctionIntrinsic || SharedBuiltins::prefersCallCache(callee.function())) && !Options::forceICFailure())
                     return inliningResult;
 
 #if ENABLE(FFI)
@@ -6483,7 +6483,11 @@ bool ByteCodeParser::handleThreadFunction(Operand result, JSFunction* function, 
         node = addToGraph(GetThreadLocal, OpInfo(), OpInfo(prediction), instanceOf(JSThreadLocal::info(), 0));
     else if (begin(threadLocalProtoSetterValue, 1))
         node = addToGraph(PutThreadLocal, instanceOf(JSThreadLocal::info(), 0), Edge(argument(1)));
-    else
+    else if (function->intrinsic() == JSMapSizeIntrinsic || function->intrinsic() == JSSetSizeIntrinsic) {
+        // An inline cache calls these like any getter.
+        insertChecks();
+        node = addToGraph(MapOrSetSize, Edge(argument(0), function->intrinsic() == JSMapSizeIntrinsic ? MapObjectUse : SetObjectUse));
+    } else
         return false;
 
     if (result.isValid())

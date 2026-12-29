@@ -127,3 +127,39 @@ load("./resources/optimized.js", "caller relative");
         return currentTier() >= requiredTier;
     });
 }
+
+// A proxy whose traps come and go, and one that is revoked or restricted.
+{
+    const target = { a: 1, 0: 1 }, handler = { }, proxy = new Proxy(target, handler);
+    const traps = { get: () => 2, has: () => true, set: () => true };
+    const restricted = new Thread(() => Thread.restrict(new Proxy(target, traps))).join();
+    const revocable = Proxy.revocable(target, traps);
+    revocable.revoke();
+    for (const use of ["x.a <= 2", "x[key] <= 2", "x[0] <= 2", "'a' in x", "key in x", "x.a = 1", "x[key] = 1", "x[0] = 1"]) {
+        const access = new Function("x", "key", `"use strict"; assert(${use}); return currentTier() >= requiredTier;`);
+        noInline(access);
+        raceOptimized(2000, () => access(proxy, "a"), () => access(proxy, "a"), i => {
+            const name = Object.keys(traps)[i % 3];
+            return i & 1 ? delete handler[name] : !!(handler[name] = traps[name]);
+        });
+        shouldThrow(() => access(restricted, "a"), ConcurrentAccessError);
+        shouldThrow(() => access(revocable.proxy, "a"), TypeError);
+    }
+}
+
+// Threads of one VM run the same optimized code, and only one of them may call into the instance.
+if (typeof WebAssembly !== "undefined") {
+    const module = new WebAssembly.Module(Uint8Array.fromHex("0061736d0100000001070160027f7f017f030201000707010361646400000a09010700200020016a0b"));
+    const makeCaller = () => {
+        const call = new Function("add", `return () => { assert(add(1, 2) === 3); return currentTier(); } // ${Math.random()}`)(new WebAssembly.Instance(module).exports.add);
+        noInline(call);
+        shouldReachTier("a call into WebAssembly", call);
+        inParallel(8, () => {
+            for (let i = 0; i < 100; ++i)
+                shouldThrow(call, ConcurrentAccessError);
+        });
+        call();
+    };
+    makeCaller();
+    new Thread(makeCaller).join();
+}

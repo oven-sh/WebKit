@@ -35,6 +35,7 @@
 #include "DFGInsertionSet.h"
 #include "DFGJITCode.h"
 #include "DFGPhase.h"
+#include "DFGSharedBuiltins.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "FFIDFG.h"
 #endif
@@ -1996,6 +1997,9 @@ private:
                 break;
 
 #if ENABLE(WEBASSEMBLY)
+            if (SharedBuiltins::prefersCallCache(function))
+                break;
+
             // FIXME: Support wasm IC.
             // DirectCall to wasm function has suboptimal implementation. We avoid using DirectCall if we know that function is a wasm function.
             // https://bugs.webkit.org/show_bug.cgi?id=220339

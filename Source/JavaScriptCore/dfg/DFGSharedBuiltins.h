@@ -26,6 +26,9 @@ using RunningVM = Variant<VM*, GPRReg>;
 // Any other stays a call.
 bool mayInline(Intrinsic);
 
+// With threads a WebAssembly function has no intrinsic. Its entry for call caches checks the thread, and is faster than a direct call.
+bool prefersCallCache(JSFunction*);
+
 // A PutInternalField that may fill in a new object, behind the fence of its allocation.
 bool mayInitializeField(Node*);
 
@@ -58,7 +61,8 @@ JumpList loadFirstLink(CCallHelpers&, GPRReg table, GPRReg storage, GPRReg hash,
 
 JumpList loadEnumeratedProperty(CCallHelpers&, GPRReg base, GPRReg enumerator, GPRReg index, GPRReg result, GPRReg scratch);
 
-JumpList loadLastIndex(CCallHelpers&, RunningVM, GPRReg object, GPRReg result, GPRReg scratch);
+// For a /g or /y RegExp it fails unless storeLastIndex() would work. For any other the result only tells whether it is an int32.
+JumpList loadLastIndexForSearch(CCallHelpers&, RunningVM, GPRReg object, GPRReg isGlobalOrSticky, GPRReg result, GPRReg scratch);
 JumpList storeLastIndex(CCallHelpers&, RunningVM, GPRReg object, GPRReg value, GPRReg scratch1, GPRReg scratch2);
 // RegExp::forCurrentThread(), in place.
 JumpList replaceByCopyOfThread(CCallHelpers&, RunningVM, GPRReg regExp, GPRReg scratch1, GPRReg scratch2);
@@ -96,6 +100,8 @@ JSC_DECLARE_JIT_OPERATION(operationMapGetWithThreads, JSValue*, (JSGlobalObject*
 JSC_DECLARE_JIT_OPERATION(operationSetGetWithThreads, JSValue*, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
 JSC_DECLARE_JIT_OPERATION(operationSetAddWithThreads, void, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
 JSC_DECLARE_JIT_OPERATION(operationMapSetWithThreads, void, (JSGlobalObject*, JSCell*, EncodedJSValue, EncodedJSValue, int32_t));
+JSC_DECLARE_JIT_OPERATION(operationWeakSetAddWithThreads, void, (JSGlobalObject*, JSCell*, JSCell*, int32_t));
+JSC_DECLARE_JIT_OPERATION(operationWeakMapSetWithThreads, void, (JSGlobalObject*, JSCell*, JSCell*, EncodedJSValue, int32_t));
 JSC_DECLARE_JIT_OPERATION(operationSetDeleteWithThreads, size_t, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
 JSC_DECLARE_JIT_OPERATION(operationMapDeleteWithThreads, size_t, (JSGlobalObject*, JSCell*, EncodedJSValue, int32_t));
 
