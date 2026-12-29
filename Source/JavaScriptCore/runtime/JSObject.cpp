@@ -3196,6 +3196,7 @@ static NEVER_INLINE void getOwnPropertyNamesOfLazyObjectWithThreads(JSObject* ob
     auto scope = DECLARE_THROW_SCOPE(vm);
     SharedCellLocker locker { object };
     Structure* structure = object->structure();
+    bool mayChangeInPlace = structure->isDictionary();
     PropertyNameArrayBuilder specialNames(vm, propertyNames.propertyNameMode(), propertyNames.privateSymbolMode());
     object->methodTable()->getOwnSpecialPropertyNames(object, globalObject, specialNames, mode);
     RETURN_IF_EXCEPTION(scope, void());
@@ -3207,7 +3208,7 @@ static NEVER_INLINE void getOwnPropertyNamesOfLazyObjectWithThreads(JSObject* ob
 
     scope.release();
     object->getOwnIndexedPropertyNames(globalObject, propertyNames, mode);
-    if (object->structure() != structure || structure->isDictionary())
+    if (mayChangeInPlace || object->structure() != structure)
         return object->getOwnNonIndexPropertyNames(globalObject, propertyNames, mode);
     for (auto& name : specialNames)
         propertyNames.add(name);

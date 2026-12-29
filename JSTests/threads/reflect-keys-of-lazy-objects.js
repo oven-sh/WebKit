@@ -1,5 +1,5 @@
 //@ slow!
-//@ requireOptions("--useJSThreads=1", "--useJSThreadInlineJoin=0")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadInlineJoin=0", "--useDollarVM=1")
 load("./resources/harness.js", "caller relative");
 
 function forIn(object) {
@@ -12,6 +12,11 @@ function functionWithOnlyPrototypeLazy() {
     const func = function () { };
     Object.keys(func);
     return func;
+}
+function dictionaryWithChild() {
+    const func = functionWithOnlyPrototypeLazy();
+    func.child = Object.create(func);
+    return $vm.toUncacheableDictionary(func);
 }
 function strictArguments() {
     "use strict";
@@ -27,12 +32,14 @@ const cases = [
     [() => function () { }, forIn, { skipsDeletedKeys: true }],
     [strictArguments, object => forIn(new Proxy(object, { })), { skipsDeletedKeys: true }],
     [functionWithOnlyPrototypeLazy, object => Object.entries(object).map(([key]) => key)],
+    // The read flattens the dictionary, which keeps its structure.
+    [dictionaryWithChild, Reflect.ownKeys, { deletesName: true, lastly: "object.child.prototype" }],
 ];
 
-for (const [make, list, { skipsDeletedKeys } = { }] of cases) {
+for (const [make, list, { skipsDeletedKeys, deletesName, lastly = "" } = { }] of cases) {
     const box = { object: null }, turns = new Int32Array(128);
     const begun = 0, done = 32, isShared = 64, delay = 96;
-    const change = new Function("object", `object[0] = 13; object.y = 2; delete object.x; // ${Math.random()}`);
+    const change = new Function("object", `${deletesName ? "delete object.name" : "object[0] = 13"}; object.y = 2; delete object.x; ${lastly} // ${Math.random()}`);
     const changer = new Thread(() => {
         try {
             for (let turn = 1, seen; (seen = Atomics.load(turns, begun)) >= 0;) {
@@ -59,7 +66,7 @@ for (const [make, list, { skipsDeletedKeys } = { }] of cases) {
             Atomics.store(turns, begun, turn);
             while (Atomics.load(turns, isShared) < turn) { }
             const keys = list(object);
-            if ((keys.includes("y") || (!skipsDeletedKeys && !keys.includes("x"))) && !keys.includes("0"))
+            if ((keys.includes("y") || (!skipsDeletedKeys && !keys.includes("x"))) && (deletesName ? keys.includes("name") : !keys.includes("0")))
                 throw new Error(`the keys of ${make} by ${list} have a later change without the first`);
             while (Atomics.load(turns, done) < turn) { }
         }
