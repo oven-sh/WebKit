@@ -1,10 +1,9 @@
 //@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--useGC=0")
 load("./resources/harness.js", "caller relative");
 
-// Only the first new prototype of a restricted object waits for the other threads.
+// A restricted object gets a new prototype without waiting for the other threads.
 new Thread(() => { }).join();
 const object = Thread.restrict({ a: 1 }), prototypes = [{ }, { }];
-Object.setPrototypeOf(object, prototypes[1]);
 
 const state = new Int32Array(new SharedArrayBuffer(4));
 const other = new Thread(() => $vm.waitWithoutStopping(state));

@@ -17,6 +17,7 @@
 #include "DFGGraph.h"
 #include "DFGInPlaceAbstractState.h"
 #include "DFGInsertionSet.h"
+#include "DFGMayExit.h"
 #include "DFGNaturalLoops.h"
 #include "DFGPhase.h"
 #include "DFGSharedElements.h"
@@ -174,12 +175,25 @@ void forgetValueIfLoaded(Graph& graph, Node* node, AbstractValue& value)
     }
 }
 
-CodeOrigin markFold(InsertionSet& insertionSet, BasicBlock* block, unsigned index)
+bool hasPlaceOfPoint(OpcodeID opcode)
 {
-    NodeOrigin origin = block->at(index)->origin;
-    if (insertionSet.graph().usesThreads() && origin.exitOK && (!index || block->at(index - 1)->op() != ExitOK || block->at(index - 1)->origin != origin))
-        insertionSet.insertNode(index, SpecNone, ExitOK, origin);
-    return origin.semantic;
+    switch (opcode) {
+    case op_catch:
+    case op_check_tdz:
+    case op_check_traps:
+    case op_enter:
+    case op_jfalse:
+    case op_jmp:
+    case op_jtrue:
+    case op_loop_hint:
+    case op_mov:
+    case op_nop:
+    case op_ret:
+    case op_unreachable:
+        return false;
+    default:
+        return true;
+    }
 }
 
 bool tryFoldLoad(Graph& graph, InPlaceAbstractState& state, InsertionSet& insertionSet, unsigned index, Node* node)
@@ -1008,114 +1022,68 @@ private:
         }
     }
 
-    // Behind this its bytecode cannot begin again, nor can a call that it is inlined into, whatever a later exitOK says.
-    bool commitsBytecode(Node* node)
+    // It exits if it finds something else, and changes nothing. So the code can exit right behind it too.
+    bool isTest(Node* node)
     {
-        switch (node->op()) {
-        case LoopHint:
-        case StripGoesOn:
-            return true;
-        // The others only say where a value is.
-        case KillStack:
-        case MovHint:
-        case ZombieHint:
-            return node->origin.exitOK && !node->unlinkedOperand().isTmp();
-        case PutHint:
-            return false;
-        case PutByOffset:
-            return !node->storageAccessData().initializes;
-        default:
-            return clobbersExitState(m_graph, node);
-        }
+        return node->origin.exitOK && !node->isTerminal() && (node->hasArrayMode() || readsHeader(m_graph, node)) && !clobbersExitState(m_graph, node) && mayExit(m_graph, node) == Exits;
     }
 
-    // The last nodes that did, by all paths.
-    using Commits = Vector<Node*, 2>;
-    Vector<Commits> findCommitsAtHeads()
-    {
-        Vector<Commits> atHead(m_graph.numBlocks());
-        Vector<Node*> lastOfBlock(FillWith { }, m_graph.numBlocks(), nullptr);
-        Vector<std::pair<BasicBlock*, Node*>> worklist;
-        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
-            for (unsigned index = block->size(); index-- && !lastOfBlock[block->index()];) {
-                if (commitsBytecode(block->at(index)))
-                    worklist.append({ block, lastOfBlock[block->index()] = block->at(index) });
-            }
-        }
-        while (!worklist.isEmpty()) {
-            auto [block, commit] = worklist.takeLast();
-            for (BasicBlock* successor : block->successors()) {
-                if (atHead[successor->index()].appendIfNotContains(commit) && !lastOfBlock[successor->index()])
-                    worklist.append({ successor, commit });
-            }
-        }
-        return atHead;
-    }
-
-    static bool isCommitted(const Commits& commits, const CodeOrigin& origin)
-    {
-        return commits.containsIf([&](Node* commit) {
-            const CodeOrigin* current = &commit->origin.semantic;
-            while (current->inlineCallFrame() && current->inlineCallFrame() != origin.inlineCallFrame())
-                current = &current->inlineCallFrame()->directCaller;
-            return current->inlineCallFrame() == origin.inlineCallFrame() && current->bytecodeIndex().offset() == origin.bytecodeIndex().offset()
-                && current->bytecodeIndex().checkpoint() >= origin.bytecodeIndex().checkpoint();
-        });
-    }
-
-    // A fold counts as read at the last point. So there is one behind the loads of its bytecode, and in front of the first effect.
+    // A fold counts as read at the last point. Its bytecode has one where the parser has left a place, and one behind each test, which may select the fold.
+    // One is left out if no shared access lies in front of it, or if the next comes before any effect.
     void insertPointsOfFolds()
     {
+        auto& watchpoints = m_graph.watchpoints();
+        dataLogLnIf(Options::logDFGRefusalsForThreads() && watchpoints.hasFoldAnywhere(), "A fold has no origin in ", m_graph.m_codeBlock->inferredNameWithHash());
         BitVector hasPointAtTail;
-        Vector<Commits> commitsAtHead = findCommitsAtHeads();
-        dataLogLnIf(Options::logDFGRefusalsForThreads() && m_graph.watchpoints().hasFoldAnywhere(), "A fold has no origin in ", m_graph.m_codeBlock->inferredNameWithHash());
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
-            bool hasLoaded = !std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()); });
-            Commits& commits = commitsAtHead[block->index()];
-            NodeOrigin originOfStore;
+            // The back ends ask for this.
+            for (Node* node : *block) {
+                if (node->op() == GetByVal && node->arrayMode().type() == Array::String && node->arrayMode().isOutOfBounds())
+                    m_graph.isWatchingStringPrototypeChainIsSaneWatchpoint(node);
+            }
+
+            bool hasPoint = std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()); });
+            Node* lastPoint = nullptr;
+            bool isInStore = false;
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             for (unsigned index = 0; index < block->size(); ++index) {
-                m_node = block->at(index);
-                NodeOrigin origin = m_node->origin;
-                auto insertPointIfNeeded = [&](unsigned indexOfPoint) {
-                    if (!hasLoaded || origin == originOfStore || !m_graph.watchpoints().hasFoldAt(origin.semantic) || isCommitted(commits, origin.semantic))
-                        return;
-                    if (origin.exitOK && !isCommitted(commits, origin.forExit)) {
-                        Node* point = m_insertionSet.insertNode(indexOfPoint, SpecNone, InvalidationPoint, origin);
-                        point->mergeFlags(NodeIsExitOfThreads);
-                        point->owner = block;
-                        hasLoaded = false;
-                    } else if (m_node->op() == MovHint ? m_node->child1()->op() != Phi : m_node->op() == Branch || commitsBytecode(m_node))
-                        fail("has a fold and no place for its invalidation point"_s);
-                };
-                // The back ends ask for this.
-                if (m_node->op() == GetByVal && m_node->arrayMode().type() == Array::String && m_node->arrayMode().isOutOfBounds())
-                    m_graph.isWatchingStringPrototypeChainIsSaneWatchpoint(m_node);
-                // The test of a store's structure belongs to its write, which has no point in it.
-                if (m_node->op() == FilterPutByStatus && !m_node->putByStatus()->makesCalls()) {
-                    originOfStore = { };
-                    insertPointIfNeeded(index);
-                    originOfStore = origin;
+                Node* node = block->at(index);
+                bool isPlace = node->flags() & NodeIsPlaceOfPoint;
+                bool isAccess = isSharedAccess(node);
+                m_newObjects.execute(m_graph, node);
+                hasPoint = node->op() == InvalidationPoint || (hasPoint && !isAccess);
+                if (isPlace || clobbersExitState(m_graph, node)) {
+                    lastPoint = nullptr;
+                    isInStore = false;
                 }
-                bool isEffect = m_node->isTerminal() || clobbersExitState(m_graph, m_node);
-                if (isEffect)
-                    insertPointIfNeeded(index);
-                hasLoaded = m_node->op() != InvalidationPoint && (hasLoaded || isSharedAccess(m_node));
-                m_newObjects.execute(m_graph, m_node);
-                if (m_node->isTerminal())
-                    break;
-                if (commitsBytecode(m_node))
-                    commits = { m_node };
-                if (!isEffect && block->at(index + 1)->origin != origin)
-                    insertPointIfNeeded(index + 1);
+                // The test of a store's structure belongs to its write, which has no point in it.
+                isInStore |= node->op() == FilterPutByStatus && !node->putByStatus()->makesCalls();
+
+                if (!hasPoint && (isPlace || (isAccess && !isInStore && isTest(node))) && watchpoints.hasFoldAt(node->origin.semantic)) {
+                    if (lastPoint && lastPoint->origin == node->origin)
+                        lastPoint->removeWithoutChecks();
+                    lastPoint = m_insertionSet.insertNode(index + 1, SpecNone, InvalidationPoint, node->origin);
+                    lastPoint->mergeFlags(NodeIsExitOfThreads);
+                    lastPoint->owner = block;
+                    hasPoint = true;
+                }
             }
-            hasPointAtTail.set(block->index(), !hasLoaded);
+            hasPointAtTail.set(block->index(), hasPoint);
             m_insertionSet.execute(block);
+        }
+
+        for (const CodeOrigin& origin : watchpoints.originsOfFolds()) {
+            if (!hasPlaceOfPoint(m_graph.baselineCodeBlockFor(origin)->instructions().at(origin.bytecodeIndex())->opcodeID())) {
+                dataLogLnIf(Options::logDFGRefusalsForThreads(), "Refused for threads: a fold with no place for its point, in ", m_graph.m_codeBlock->inferredNameWithHash(), " at ", origin);
+                m_hasFailed = true;
+            }
         }
     }
 
     void handleTests()
     {
+        if (m_node->op() == ArraySlice || (m_node->op() == AccessSharedElements && SharedElementAccess::of(m_node).kind == SharedElementAccess::Kind::Advance))
+            m_node->mergeFlags(NodeIsExitOfThreads);
         if (m_node->op() == RetestStructure)
             lowerRetest();
         if (isSharedAccess(m_node))
@@ -1253,12 +1221,12 @@ private:
         Edge array(m_graph.child(m_node, 0).node(), KnownCellUse);
         if (!m_newObjects.contains(array.node())) {
             m_insertionSet.insertNode(m_index, SpecNone, BeginWrite, m_node->origin, OpInfo(true), array);
-            m_insertionSet.insertNode(m_index, SpecNone, CheckStructure, m_node->origin, OpInfo(m_graph.addStructureSet(originalStructuresOf(m_graph.globalObjectFor(m_node->origin.semantic), m_node->arrayMode()))), array);
+            m_insertionSet.insertNode(m_index, SpecNone, CheckStructure, m_node->origin, OpInfo(m_graph.addStructureSet(originalStructuresOf(m_graph.globalObjectFor(m_node->origin.semantic), m_node->arrayMode()))), array)->mergeFlags(NodeIsExitOfThreads);
             loadButterflyAgain(m_graph.child(m_node, m_node->numChildren() - 1), array);
             m_insertionSet.insertNode(m_index + 1, SpecNone, EndWrite, m_node->origin);
         }
         // A hole is a read of the prototypes, which has been folded.
-        m_insertionSet.insertNode(m_index + 1, SpecNone, InvalidationPoint, m_node->origin);
+        m_insertionSet.insertNode(m_index + 1, SpecNone, InvalidationPoint, m_node->origin)->mergeFlags(NodeIsExitOfThreads);
         m_indexBehindLastWrite = m_index + 1;
     }
 
@@ -1277,9 +1245,9 @@ private:
         m_indexBehindLastWrite = m_index + 1;
     }
 
-    void fail(ASCIILiteral reason = "to an object that may be shared"_s)
+    void fail()
     {
-        dataLogLnIf(Options::logDFGRefusalsForThreads(), "Refused for threads: ", Graph::opName(m_node->op()), " ", reason, ", in ", m_graph.m_codeBlock->inferredNameWithHash(), " at ", m_node->origin.semantic);
+        dataLogLnIf(Options::logDFGRefusalsForThreads(), "Refused for threads: ", Graph::opName(m_node->op()), " to an object that may be shared, in ", m_graph.m_codeBlock->inferredNameWithHash(), " at ", m_node->origin.semantic);
         m_hasFailed = true;
     }
 

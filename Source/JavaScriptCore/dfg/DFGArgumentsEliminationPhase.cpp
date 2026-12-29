@@ -988,7 +988,6 @@ private:
                     Node* candidate = m_graph.varArgChild(node, 0).node();
                     if (!isEliminatedAllocation(candidate))
                         break;
-                    SharedHeap::markFold(insertionSet, block, nodeIndex);
 
                     unsigned numberOfArgumentsToSkip = 0;
                     if (candidate->op() == PhantomCreateRest)
