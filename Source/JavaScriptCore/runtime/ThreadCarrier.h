@@ -835,6 +835,7 @@ private:
     void wakeMonitor();
     void runMonitor();
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
+    bool tryTakeTurnToGrow(const Survey&, MonotonicTime);
     void startOverdueThreads(const Survey&, MonotonicTime);
     void terminate(ThreadCarrier&);
     void deactivateIfNoThreadIsLeft();
@@ -902,6 +903,7 @@ private:
     std::atomic<uint64_t> m_nextThreadID { 1 };
     std::atomic<unsigned> m_numberOfDedicatedCarriers { 0 };
     MonotonicTime m_timeOfLastOverdueStart;
+    MonotonicTime m_timeOfLastGrowthWhileBusy;
     MonotonicTime m_timeToTryGrowing;
     ThreadCarrier::Sighting m_sightingOfFinished;
     unsigned m_numberOfOverdueStarts { 1 };
