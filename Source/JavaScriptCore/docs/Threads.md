@@ -358,7 +358,7 @@ thread stays right because of these rules:
 
 - The other words of a rope never change. `JSRopeString::fibers()` answers the rope itself if it has been resolved meanwhile.
 - No string has a `SymbolImpl` as its value (`withoutSymbol()`), so that pointer tells a key that is a string from one that is a symbol.
-- An 8-bit string stays 8-bit, and a flat string keeps its width. So a string whose atom has the other width does not get it as
+- An 8-bit string stays 8-bit, and a flat string keeps its width. The atom of a Latin-1 text is 8-bit, so a flat 16-bit string of one does not get it as
   its `StringImpl`: use what `toAtomString()` returns.
 - `RetainedStrings` keeps a replaced `StringImpl`, and an atom of the other width, for as long as the `JSString` lives.
 - The fibers of a rope that has been resolved are good until the next point at which a collection can happen. A substring that is on a
