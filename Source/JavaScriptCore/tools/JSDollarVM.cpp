@@ -67,6 +67,7 @@
 #include "JSLexicalEnvironmentInlines.h"
 #include "JSPromise.h"
 #include "JSString.h"
+#include "LLIntPCRanges.h"
 #include "LinkBuffer.h"
 #include "MarkedSpaceInlines.h"
 #include "ModuleThreads.h"
@@ -2210,6 +2211,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionCpuPause);
 static JSC_DECLARE_HOST_FUNCTION(functionCpuClflush);
 static JSC_DECLARE_HOST_FUNCTION(functionLLintTrue);
 static JSC_DECLARE_HOST_FUNCTION(functionBaselineJITTrue);
+static JSC_DECLARE_HOST_FUNCTION(functionCurrentTier);
 static JSC_DECLARE_HOST_FUNCTION(functionNoInline);
 static JSC_DECLARE_HOST_FUNCTION(functionSetStartupJITDeferralScale);
 static JSC_DECLARE_HOST_FUNCTION(functionTriggerMemoryPressure);
@@ -2862,6 +2864,37 @@ JSC_DEFINE_HOST_FUNCTION(functionBaselineJITTrue, (JSGlobalObject* globalObject,
     CallerFrameJITTypeFunctor functor;
     StackVisitor::visit(callFrame, vm, functor);
     return JSValue::encode(jsBoolean(functor.jitType() == JITType::BaselineJIT));
+}
+
+// Returns the tier of the machine code that calls it: 0 for the LLInt, 1 for the baseline JIT, 2 for the DFG and 3 for the FTL.
+// Unlike dfgTrue() and ftlTrue(), it does not depend on the call being inlined.
+// Usage: tier = $vm.currentTier()
+JSC_DEFINE_HOST_FUNCTION(functionCurrentTier, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+#if ENABLE(JIT)
+    // A frame can stay in the LLInt after its CodeBlock has been compiled.
+    if (LLInt::isLLIntPC(callFrame->returnPCForInspection()))
+        return JSValue::encode(jsNumber(0));
+#endif
+    JITType jitType = JITType::None;
+    StackVisitor::visit(callFrame, globalObject->vm(), [&](StackVisitor& visitor) {
+        if (visitor->callFrame() == callFrame)
+            return IterationStatus::Continue;
+        if (visitor->codeBlock())
+            jitType = visitor->callFrame()->codeBlock()->jitType();
+        return IterationStatus::Done;
+    });
+    switch (jitType) {
+    case JITType::BaselineJIT:
+        return JSValue::encode(jsNumber(1));
+    case JITType::DFGJIT:
+        return JSValue::encode(jsNumber(2));
+    case JITType::FTLJIT:
+        return JSValue::encode(jsNumber(3));
+    default:
+        return JSValue::encode(jsNumber(0));
+    }
 }
 
 // Set that the argument function should not be inlined.
@@ -6605,6 +6638,7 @@ void JSDollarVM::finishCreation(VM& vm)
 
     addFunction(vm, alwaysAllow, "llintTrue"_s, functionLLintTrue, 0);
     addFunction(vm, alwaysAllow, "baselineJITTrue"_s, functionBaselineJITTrue, 0);
+    addFunction(vm, alwaysAllow, "currentTier"_s, functionCurrentTier, 0);
 
     addFunction(vm, alwaysAllow, "noInline"_s, functionNoInline, 1);
     addFunction(vm, alwaysAllow, "setStartupJITDeferralScale"_s, functionSetStartupJITDeferralScale, 1);

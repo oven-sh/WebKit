@@ -1690,6 +1690,8 @@ private:
         // Optional: a continuation block for returns to jump to. It is set by early returns if it does not exist.
         BasicBlock* m_continuationBlock;
         BasicBlock* m_entryBlockForRecursiveTailCall { nullptr };
+        // That of op_enter, unless such a call makes a loop of the function.
+        Node* m_redundantPoll { nullptr };
 
         unsigned m_numPrivateTmps { 0 };
 
@@ -2201,6 +2203,7 @@ bool ByteCodeParser::handleRecursiveTailCall(Node* callTargetNode, CallVariant c
 
         RELEASE_ASSERT(stackEntry->m_entryBlockForRecursiveTailCall);
         addJumpTo(stackEntry->m_entryBlockForRecursiveTailCall);
+        stackEntry->m_redundantPoll = nullptr;
         return true;
         // It would be unsound to jump over a non-tail call: the "tail" call is not really a tail call in that case.
     } while (stackEntry->m_inlineCallFrame && stackEntry->m_inlineCallFrame->kind == InlineCallFrame::TailCall && (stackEntry = stackEntry->m_caller));
@@ -8747,6 +8750,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
             emitExitOK();
 
             handleCheckTraps();
+            if (inlineCallFrame() ? threadsEnabled() : m_graph.pollsInPrologue())
+                m_inlineStackTop->m_redundantPoll = m_currentBlock->last();
 
             NEXT_OPCODE(op_enter);
         }
@@ -12249,6 +12254,11 @@ void ByteCodeParser::parseCodeBlock()
     // Should have reached the end of the instructions.
     ASSERT(m_currentIndex.offset() == codeBlock->instructions().size());
     
+    if (Node* poll = m_inlineStackTop->m_redundantPoll) {
+        ASSERT(poll->op() == CheckTraps);
+        poll->removeWithoutChecks();
+    }
+
     VERBOSE_LOG("Done parsing ", *codeBlock, " (fell off end)\n");
 }
 

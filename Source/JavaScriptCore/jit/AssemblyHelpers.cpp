@@ -1387,6 +1387,15 @@ void AssemblyHelpers::restoreCalleeSavesFromVMEntryFrameCalleeSavesBufferImpl(GP
 #endif // NUMBER_OF_CALLEE_SAVES_REGISTERS > 0
 }
 
+#if ENABLE(JIT)
+void AssemblyHelpers::emitStackCheckAndPoll(VM& vm, unsigned frameSize)
+{
+    addPtr(TrustedImm32(-frameSize), GPRInfo::callFrameRegister, GPRInfo::regT1);
+    branchPtr(Above, AbsoluteAddress(vm.traps().addressOfTrapAwareSoftStackLimit()), GPRInfo::regT1)
+        .linkThunk(CodeLocationLabel(vm.getCTIStub(pollInPrologueGenerator).retaggedCode<NoPtrTag>()), this);
+}
+#endif
+
 void AssemblyHelpers::emitVirtualCall(VM& vm, CallLinkInfo* info)
 {
     move(TrustedImmPtr(info), GPRInfo::regT2);
