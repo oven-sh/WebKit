@@ -97,12 +97,19 @@ bool needsRetest(Graph& graph, Node* node, Edge edge)
 
 bool usesReloads(Graph& graph)
 {
-    // The exits of code for a loop's entry are never tallied.
-    return graph.m_plan.mode() != JITCompilationMode::FTLForOSREntry && !graph.hasGlobalExitSite(CodeOrigin(BytecodeIndex(0)), FailedReload);
+    // The exits of code for a loop's entry are never tallied. So it only has reads in front, which end after a few compilations.
+    if (graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry && graph.m_sharedHeap.elementsThatSteerLoops.isEmpty())
+        return false;
+    return !graph.hasGlobalExitSite(CodeOrigin(BytecodeIndex(0)), FailedReload);
 }
 
 bool mayCompareWithOlderValue(Graph& graph, Node* node)
 {
+    if (node->flags() & NodeIsReload)
+        return false;
+    if (node->flags() & NodeIsInvariantRead)
+        return node->origin.exitOK && usesReloads(graph);
+
     switch (node->op()) {
     case GetByVal:
         if (node->arrayMode().type() != Array::Contiguous || !node->arrayMode().isInBounds())
@@ -116,7 +123,7 @@ bool mayCompareWithOlderValue(Graph& graph, Node* node)
     default:
         return false;
     }
-    if (node->flags() & NodeIsReload || !node->origin.exitOK || !usesReloads(graph))
+    if (!node->origin.exitOK || !usesReloads(graph) || graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
         return false;
     return node->hasDoubleResult() || (node->hasJSResult() && node->prediction() & SpecCell && isCellOrOtherSpeculation(node->prediction() & ~SpecEmpty));
 }
@@ -1142,7 +1149,10 @@ private:
                     m_graph.isWatchingStringPrototypeChainIsSaneWatchpoint(node);
             }
 
-            bool hasPoint = std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()); });
+            // There one point in each turn is enough, but it does not count behind the loop.
+            auto isBehindReads = [&](BasicBlock* block) { return m_graph.m_sharedHeap.blocksBehindReads.contains(block); };
+            bool keepsOrder = !isBehindReads(block);
+            bool hasPoint = std::ranges::all_of(block->predecessors, [&](BasicBlock* predecessor) { return hasPointAtTail.get(predecessor->index()) && !(keepsOrder && isBehindReads(predecessor)); });
             Node* lastPoint = nullptr;
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             for (unsigned index = 0; index < block->size(); ++index) {
@@ -1150,7 +1160,7 @@ private:
                 if (hasPoint && node->op() == RetestStructure && isSharedAccess(node) && dropRetestIfWatched(node))
                     lastPoint = nullptr;
                 bool isPlace = node->flags() & NodeIsPlaceOfPoint;
-                bool isAccess = isSharedAccess(node);
+                bool isAccess = keepsOrder && isSharedAccess(node);
                 m_newObjects.execute(m_graph, node);
                 hasPoint = node->op() == InvalidationPoint || (hasPoint && !isAccess);
                 if (isPlace || clobbersExitState(m_graph, node))

@@ -1193,6 +1193,24 @@ operations are optimized as in a program without threads, and so are shared ones
 - **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
   loop only behind a test. A promoted scope is read without the closure that leads to it, so its reads leave only the loops of functions that have the scope.
 
+## Reads in front of a strip
+
+The FTL keeps plain reads in the program's order, with one exception, which is narrower than that of [bursts](#bursts). An innermost loop that calls nothing runs in strips of up to 1024 turns, or 4096 if it is unrolled. It reads its
+fields, variables and rows (elements that are cells) once in front of each strip, if they are the same places in every turn and all of this holds:
+
+- All else that it accesses are elements of arrays and views, in bounds.
+- None of those *steers* it: no branch, index, `Math.min()` or `Math.max()` in the loop depends on one. That is decided on the code as parsed, since a speculation can remove a branch.
+- No value that is read in front is used behind the loop.
+
+So `s += flags[i] * o.data` can multiply a new flag with old data until the strip ends, and a loop can miss a value that comes and goes in between. These still hold:
+
+- **Nothing is kept across a poll, a call, `Atomics` or a lock.** A loop with one of the last three has no strips, and each poll leads through the reads again. So a flag that ends the loop is seen.
+- **A flag that is read in front comes before its data.** All is read twice there, and the code exits if a value differs. The structures are tested behind that, and each turn has an invalidation point for its folds.
+- **No place is read older behind newer.** Two reads in front that find one holder and position have to agree. The array of a row has to differ from each that the loop accesses. An exit leaves nothing but values that the program has already read.
+- **Storage and lengths are current.** An access in the loop tests them as anywhere else, and the `length` of an array is read in each turn. A view is detached only at a poll, and a loop with a resizable one keeps its order.
+
+`DFGReadsInFront.cpp` has the steps. CSE and LICM first guess the values and compare each read with its guess, which changes no order. The last step moves those comparisons in front.
+
 ## Bursts
 
 The typed copy of an innermost loop that calls nothing can be a *burst* (`aot/walk/AOTBursts.h`). It has the code that it has without threads, and no poll.
