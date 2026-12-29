@@ -72,7 +72,7 @@ bool tryFoldProperty(Graph&, Structure*, PropertyOffset);
 void describeStore(Graph&, StorageAccessData&, const PutByVariant&);
 
 // See $vm.meetBetweenNodes().
-bool meetsBetweenNodes(Graph&);
+bool meetsBefore(Graph&, Node*);
 void emitMeeting(MacroAssembler&);
 
 } // namespace SharedHeap
