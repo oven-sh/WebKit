@@ -423,6 +423,9 @@ PutByStatus PutByStatus::computeFor(JSGlobalObject* globalObject, const Structur
                 return PutByStatus(LikelyTakesSlowPath);
 
             if (isDirect && attributes) {
+                // Other threads must not see the value before the attributes, and the two stores would not hold the lock.
+                if (threadsEnabled())
+                    return PutByStatus(LikelyTakesSlowPath);
                 Structure* existingTransition = Structure::attributeChangeTransitionToExistingStructureConcurrently(structure, identifier.uid(), 0, offset);
                 if (!existingTransition)
                     return PutByStatus(LikelyTakesSlowPath);

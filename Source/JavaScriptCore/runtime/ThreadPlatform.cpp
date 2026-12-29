@@ -15,6 +15,7 @@
 #include <wtf/Vector.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringToIntegerConversion.h>
+#include <wtf/threads/BinarySemaphore.h>
 
 #if OS(WINDOWS)
 #include <windows.h>
@@ -718,14 +719,29 @@ static kern_return_t interrupt(thread_t thread)
 // Two threads must not wait for each other to stop.
 static constinit Lock s_lockOfInterrupts;
 
+// A sandbox can refuse for good, and fenceAllThreads() tries until it succeeds.
 bool mayFenceAllThreads()
 {
-    return true;
+    static const bool result = [] {
+        // The calling thread may be the only one, and is not asked.
+        BinarySemaphore mayEnd;
+        Ref<Thread> thread = Thread::create("Fence probe"_s, [&] { mayEnd.wait(); });
+        bool hasFenced = false;
+        for (unsigned attemptsLeft = 10; !hasFenced && attemptsLeft; --attemptsLeft) {
+            hasFenced = tryFenceAllThreads();
+            if (!hasFenced)
+                Thread::yield();
+        }
+        mayEnd.signal();
+        thread->waitForCompletion();
+        return hasFenced;
+    }();
+    return result;
 }
 
 bool tryPrepareToFenceAllThreads()
 {
-    return true;
+    return mayFenceAllThreads();
 }
 
 bool tryFenceThread(Thread& thread)
