@@ -2,6 +2,7 @@
 // other thread, how the compiler comes by each object, what each site has seen, the loop, and the gaps. A program that fails is reduced.
 //
 // A meeting shows neither what happens inside a node nor what B3 or the processor reorders. So the spaces "racing" let the two threads run freely.
+// The spaces "first fires" have new code and intact watchpoints in each trial, and run the function in the middle of a step.
 
 function randomFrom(seed)
 {
@@ -14,7 +15,7 @@ function randomFrom(seed)
     return { below, pick: list => list[below(list.length)], percent: chance => below(100) < chance };
 }
 
-function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings, callInRace })
+function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings, callInRace, callAtInstruction, callThroughout })
 {
     // A number in front of a choice is its weight.
     const choices = ([text]) => text.trim().split(/\s*\n\s*| +; +/).flatMap(choice => {
@@ -34,12 +35,13 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
             firstValues: { X: 1, Y: 2 },
             reads: choices`
                 20: o.K ; 4: "K" in o ; 2: Object.hasOwn(o, "K") ; 2: get(o, "K") ; has(o, "K") ; Reflect.get(o, "K") ; o instanceof Point
-                Object.getPrototypeOf(o) ; Object.keys(o).length ; Atomics.load(o, "K")`,
+                Object.getPrototypeOf(o) ; Object.keys(o).length ; Atomics.load(o, "K") ; 2: opaque(base).K ; Object.getPrototypeOf(opaque(base))`,
             overwrites: choices`6: o.K = V ; set(o, "K", V)`,
             writes: choices`5: delete o.K ; remove(o, "K") ; Atomics.exchange(o, "K", V) ; Reflect.defineProperty(o, "K", { value: V, writable: true, configurable: true })`,
             changes: choices`
                 5: o.W = V ; 2: Object.defineProperty(o, "K", { get: otherGetter, set: setter, configurable: true }) ; Object.defineProperty(o, "K", { writable: false })
-                2: Object.setPrototypeOf(o, otherBase) ; 2: base.K = V ; delete base.K ; otherBase.K = V ; o[0] = V ; $vm.toUncacheableDictionary(o) ; $vm.flattenDictionaryObject(o)`,
+                2: Object.setPrototypeOf(o, otherBase) ; 2: base.K = V ; delete base.K ; otherBase.K = V ; o[0] = V ; $vm.toUncacheableDictionary(o) ; $vm.flattenDictionaryObject(o)
+                Object.assign(o, { added: 0, K: V, m: 0, n: 0, p: 0, q: 0 }) ; Object.defineProperty(o, "K", { value: V, enumerable: false }) ; 2: delete o.K ; 2: base.__defineSetter__("K", setter) ; base.__proto__ = otherBase`,
             scans: choices`Object.values({ ...o }) ; Object.values(Object.assign({ }, o)) ; forIn(o)`,
         },
         elements: {
@@ -114,8 +116,20 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         regExp: { state: "[o.lastIndex]" },
         // There is one of each of these for a script.
         variable: { kinds: choices`{ }`, keys: choices`2: variable ; G ; globalThis.G`, firstValues: { variable: 1, G: 1 }, reads: choices`K`, overwrites: choices`K = V`, type: "integer", state: "[variable, G]" },
+        // H is declared with `var`.
+        global: {
+            kinds: choices`{ }`,
+            keys: choices`2: H ; G`,
+            reads: choices`3: K ; globalThis.K`,
+            overwrites: choices`3: K = V ; globalThis.K = V`,
+            changes: choices`
+                2: void Object.defineProperty(globalThis, "K", { value: V, writable: false }) ; void Object.defineProperty(globalThis, "K", { writable: false }) ; void Object.freeze(globalThis)
+                void Object.defineProperty(globalThis, "K", { value: V })`,
+            type: "integer",
+            state: "[H, G, variable]",
+        },
     };
-    const namesOfAspects = choices`20: named ; 12: elements ; 2: typed ; 2: private ; 2: variable ; scope ; arguments ; map ; set ; date`;
+    const namesOfAspects = choices`20: named ; 12: elements ; 2: typed ; 2: private ; 2: variable ; 2: global ; scope ; arguments ; map ; set ; date`;
     const changesOfAny = choices`3: Object.freeze(o) ; Object.seal(o) ; Object.preventExtensions(o) ; void edenGC()`;
     // The others cannot be restricted, or are used through methods, of which only the lookup is refused.
     const changesOfRestrictable = [...changesOfAny, ...choices`3: Thread.restrict(o)`];
@@ -142,7 +156,13 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         elements thing withRoom([A, B, C]) | loop: a0[0]; loop: a0.length | a.shift() | a0:0,1
         ${["reverse()", "splice(0, 1).length", "unshift(10)", "sort()", "copyWithin(0, 1)", "fill(10)"].map(call => `elements integer withRoom([C, B, A]) | loop: a0[0]; loop: a0[1]; loop: a0[2]; loop: a0.length | a.${call} | a0:0,1`).join("\n")}
         named integer new Point(A, B); named integer new Point(A, B) | delete a0.X; b0.X; delete a0.X; b0.X | b.X = 10; Atomics.exchange(a, "X", 11)
-        named integer new Point(A, B); scope integer makeScope(A) | b0.write(10); delete a0.Z | a.Z = 11; b.read()`.trim().split(/\n */);
+        named integer new Point(A, B); scope integer makeScope(A) | b0.write(10); delete a0.Z | a.Z = 11; b.read()
+        global integer { } | H = 10 | void Object.defineProperty(globalThis, "H", { value: 11, writable: false })`.trim().split(/\n */);
+    const pinnedFirstFires = `
+        constant named integer { X: A, Y: B } | a1.X; a0.X | Object.assign(a, { added: 0, X: 10, m: 0, n: 0, p: 0, q: 0 })
+        named integer new Point(A, B) | Object.getPrototypeOf(opaque(base)); a0.Z | base.__proto__ = otherBase
+        constant named integer new Point(A, B) | "X" in (a1); a0.X; a1.X | delete a.X
+        named integer new Point(A, B); named integer { X: A } | b0.X; a0.Z = 10 | base.__defineSetter__("Z", setter); b.X = 11`.trim().split(/\n */);
 
     // Only what a script names is declared in it.
     const declarations = `
@@ -163,9 +183,9 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         const Late = class extends Given { #Z = 8; static test = o => #Z in o; }, isLate = Late.test;
         const Branded = class extends Given { #M() { } static test = o => #M in o; }, isBranded = Branded.test;
         const makeScope = held => ({ read: () => held, write: value => held = value });
-        let variable = 1; globalThis.G = 1;`.trim().split(/\n */).map(text => ({ text, names: RegExp(`\\b(${text.match(/(?<=(^const|^let|,) )\w+(?= =)/g).join("|")})\\b`) }));
+        let variable = 1; globalThis.G = 1; loadString("var H = 1");`.trim().split(/\n */).map(text => ({ text, names: RegExp(`\\b(${text.match(/(?<=(^const|^let|,) )\w+(?= =)/g).join("|")})\\b`) }));
 
-    function generate(number, { below, pick, percent })
+    function generate(number, { below, pick, percent }, firesFirst)
     {
         const some = (count, make) => Array.from({ length: count }, (_, i) => make(i));
 
@@ -174,7 +194,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         for (const name of "abc".slice(0, hasLink ? 3 : pick([1, 2, 2, 2]))) {
             const aspect = name === "c" ? pick(choices`3: named ; elements ; scope`) : pick(namesOfAspects);
             const cell = { aspect, kind: pick(aspects[aspect].kinds.filter(kind => name !== "c" || (/\bA\b|named/.test(kind) && !/getter/.test(kind)))), type: name === "c" ? "link" : aspects[aspect].type ?? pick(types), hasNames: aspect !== "named" && percent(20) };
-            cells.push({ ...hasLink && name === "b" ? cells[0] : cell, name, origin: pick(choices`12: argument ; 3: constant ; born`) });
+            cells.push({ ...hasLink && name === "b" ? cells[0] : cell, name, origin: pick(firesFirst ? choices`argument ; 2: constant` : choices`12: argument ; 3: constant ; born`) });
         }
         const placeIn = (cell, aspect = cell.hasNames && percent(50) ? "named" : cell.aspect) => ({ cell, aspect, key: pick(aspects[aspect].keys ?? [""]) });
         const places = [...cells.map(cell => placeIn(cell)), ...some(pick([0, 0, 1, 1, 2]), () => placeIn(pick(cells)))];
@@ -193,7 +213,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
             return { cell: cell.name, group, key: aspect === "named" ? `"${key}"` : /elements|arguments/.test(aspect) ? key : undefined, text };
         }
 
-        const operations = [], shareOfWrites = pick([0, 25, 25, 50]), shareOfAliases = pick([0, 0, 30, 60]);
+        const operations = [], shareOfWrites = pick([0, firesFirst ? 0 : 25, 25, 50]), shareOfAliases = firesFirst ? 50 : pick([0, 0, 30, 60]);
         for (const length = pick([2, 3, 3, 3, 4, 4, 4, 5, 6]); operations.length < length;) {
             const place = pick(places);
             if (operations.length > 1 && percent(35)) {
@@ -220,7 +240,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
             steps.push(access(restored, ["overwrites"], true, firstValue));
         }
         // The watchpoints that the other steps fire are intact.
-        const stepsInWarmUp = percent(70) ? steps.length : below(steps.length);
+        const stepsInWarmUp = percent(firesFirst ? 0 : 70) ? steps.length : below(steps.length);
 
         // What a reference sees in the warm-up: objects after so many steps, some of which (') have another structure from the start.
         const histories = { };
@@ -236,20 +256,20 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         }
         return {
             number, cells, operations, steps, stepsInWarmUp, histories, turns: pick([1, 2, 2, 3]), loop: pick(choices`2: for ; do ; fixed`), index: pick([1, 1, 2, 3]),
-            inCallee: percent(50), joinsAliases: percent(60), warmsAliasesApart: percent(40), warmsVariables: percent(50), isStrict: percent(25), catches: percent(15), helpersSeeOtherKeys: percent(50),
+            firesFirst, hasSiblingThatGrows: percent(40), inCallee: percent(firesFirst ? 80 : 50), joinsAliases: percent(firesFirst ? 20 : 60), warmsAliasesApart: percent(40), warmsVariables: percent(50), isStrict: percent(25), catches: percent(15), helpersSeeOtherKeys: percent(50),
             isCompiledByChanger: percent(20), isSecondInstance: percent(10),
         };
     }
 
     // Most programs could not show a mistake. One can if it uses an object twice, and in between either sees a step that is no earlier
     // than one which matters to the second use, or writes to the object while a step does more to it than to overwrite.
-    function programAt(number)
+    function programAt(number, firesFirst = false)
     {
         const random = randomFrom(number), wanted = random.pick(choices`6: order ; 3: write ; any`);
         for (;;) {
-            const program = generate(number, random), { cells, steps } = program, trace = traceOf(program);
+            const program = generate(number, random, firesFirst), { cells, steps } = program, trace = traceOf(program);
             const isKnownAt = (cell, at) => trace.slice(0, at + 1).some(other => other.cell === cell) || trace[at].isInLoop
-                || cells.some(({ name, origin, aspect }) => name === cell && (aspect === "variable" || (program.inCallee && origin !== "argument")));
+                || cells.some(({ name, origin, aspect }) => name === cell && (/variable|global/.test(aspect) || (program.inCallee && origin !== "argument")));
             const pairs = trace.flatMap(({ cell }, second) => [second - 1, second - 2].filter(first => first >= 0 && isKnownAt(cell, first)).map(first => [first, second]))
                 .filter(pair => pair.every(i => steps.some(({ cell }) => cell === trace[i].cell)));
             // A method is looked up before it runs, and around an accessor it makes several accesses.
@@ -257,10 +277,12 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
             if (/get: getter|setPrototypeOf/.test(text) && /\bo\.(\w+\(|size)/.test(text))
                 continue;
             // To read from a prototype is two accesses, so it may be one that no longer counts.
-            if (/setPrototypeOf.*\bbase\.|restrict.*[bB]ase\.|(?:\bo\.|")([XYZM])\b.*[bB]ase\.\1/.test(steps.map(({ text }) => text)))
+            if (/setPrototypeOf.*\bbase\.|restrict.*[bB]ase\.|,base\.__proto__|__proto__.*,(?:delete )?(?:base|otherBase)\.|(?:\bo\.|")([XYZM])\b.*[bB]ase\.(\w+\(")?\1/.test(steps.map(({ text }) => text)))
                 continue;
             // A link that has become a number can keep the function from being optimized.
             if (cells.length > 2 && steps.some(({ cell, text }) => cell === "c" && /get:|setPrototypeOf/.test(text)))
+                continue;
+            if (/added/.test(text) && (/keys/.test(text) || trace.some(({ group }) => group === "scans")))
                 continue;
             // To sort objects runs JavaScript.
             if (/sort/.test(text) && (/thing|id:/.test(text) || cells.some(({ type }) => /thing|link/.test(type))))
@@ -280,7 +302,8 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         }
     }
 
-    const storesToVariable = ({ text }) => /\b(variable|G) = /.test(text);
+    const storesToVariable = ({ text }) => /\b(variable|G|H) = /.test(text);
+    const changesRealm = ({ steps }) => steps.some(({ text }) => /\(globalThis/.test(text));
     const isUnfired = ({ steps, stepsInWarmUp, warmsVariables }) => stepsInWarmUp < steps.length || (!warmsVariables && steps.some(storesToVariable));
     const on = (text, object) => text.replace(/\bo\b/g, object);
     const referencesOf = ({ operations }) => [...new Set(operations.map(({ reference }) => reference))].filter(reference => reference !== "link").sort();
@@ -366,9 +389,10 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
                 return {
                     hot, callee, makeOne, make, constants, base, otherBase, cold: [${sites}], steps: [${steps.map(({ text, cell }) => `({ ${names} }) => (${on(text, cell)})`)}],
                     allSteps({ ${names} }) { ${program.races ? `${steps.map(({ text, cell, group }, i) => `${i && (/^(reads|writes)/.test(group) || /delete/.test(text)) ? "Atomics.add(fence, 0, 1);" : ""} let r${i}; try { r${i} = (${on(text, cell)}); } catch (error) { r${i} = error.name; }`).join(" ")} return [${steps.map((_, i) => `r${i}`)}];` : ""} },
+                    isWritable: letter => !letter || Object.getOwnPropertyDescriptor(globalThis, ["G", "H"].find(name => name[0] === letter)).writable,
                     keys: [${operations.map(({ key }) => `(turn, index) => ${key}`)}], states: [${cells.map(({ aspect }) => `o => ${aspects[aspect].state ?? "[]"}`)}],
                     helpers: [${["set", "get", "has", "remove"].filter(name => operations.some(({ text }) => RegExp(`\\b${name}\\(o`).test(text)))}],
-                    reset() { ${cells.some(({ aspect }) => aspect === "variable") ? "if (variable !== 1) variable = 1; if (G !== 1) G = 1;" : ""} },
+                    reset() { ${cells.some(({ aspect }) => /variable|global/.test(aspect)) ? "if (H !== 1) H = 1; if (variable !== 1) variable = 1; if (G !== 1) G = 1;" : ""} },
                 };
             })();`;
         for (const { text, names } of declarations.toReversed())
@@ -376,7 +400,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         if (!(scripts++ % 200) || (hot && isUnfired(program)))
             realm = createGlobalObject();
         // The engine remembers for all realms how a name has been stored to, so each script gets new names.
-        return realm.eval(`() => { const isInTier = ${requiredTier > 2 ? "$vm.ftlTrue" : "$vm.dfgTrue"}, base = { id: "base", M: 4 }, otherBase = { id: "otherBase", M: 7, Z: 8 }; ${source} }`.replace(/\b[GMWXYZ]\b/g, `$&_r${scripts}`));
+        return (changesRealm(program) ? createGlobalObject() : realm).eval(`() => { const isInTier = ${requiredTier > 2 ? "$vm.ftlTrue" : "$vm.dfgTrue"}, base = { id: "base", M: 4 }, otherBase = { id: "otherBase", M: 7, Z: 8 }; ${source} }`.replace(/\b[GHMWXYZ]\b/g, `$&_r${scripts}`));
     }
 
     function keptCold(code)
@@ -425,7 +449,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
     {
         const asChanger = program.steps.some(({ text }) => /restrict/.test(text)) ? onChanger : func => func();
         const { steps, index } = program, trace = traceOf(program), instantiate = compile(program);
-        const changesScript = steps.some(({ text }) => /^(delete )?(base|otherBase)\./.test(text));
+        const changesScript = changesRealm(program) || steps.some(({ text }) => /^(delete )?(base|otherBase)\./.test(text));
         // In a real race any write can wait in the buffer, and a delete that finds nothing to delete is a read.
         const isUnfencedDelete = i => program.races && /^(delete |remove\()/.test(trace[i].text), findsNothing = [];
         const isRead = i => /reads|scans/.test(trace[i].group) || findsNothing[i], descriptorOf = (object, key) => Object(attempt(Object.getOwnPropertyDescriptor, object, key));
@@ -434,7 +458,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         function replay(ours, times, now, tracksRetired)
         {
             if (!code || changesScript)
-                code = keptCold(instantiate());
+                code = keptCold((changesRealm(program) ? compile(program) : instantiate)());
             code.reset();
             const world = code.make(), theirs = [], retired = new Map, found = [];
             const objectOf = (i, results = ours) => {
@@ -443,8 +467,8 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
             };
             const keyOf = i => code.keys[trace[i].site](trace[i].turn, index), placeOf = i => `${show(objectOf(i), world)} ${keyOf(i)}`;
             const run = (i, object) => showResult(trace[i], attempt(code.cold[trace[i].site], object, trace[i].turn, index), world);
-            const find = i => isUnfencedDelete(i) ? `${descriptorOf(objectOf(i), keyOf(i)).configurable}` : trace[i].group !== "overwrites" ? "" : keyOf(i) === undefined || descriptorOf(objectOf(i), keyOf(i)).writable ? "writable"
-                : `${Object.keys(descriptorOf(objectOf(i), keyOf(i)))} ${attempt(Object.isExtensible, objectOf(i))}`;
+            const find = i => isUnfencedDelete(i) ? `${descriptorOf(objectOf(i), keyOf(i)).configurable}` : trace[i].group !== "overwrites" ? "" : (keyOf(i) === undefined ? code.isWritable(/\b[GH]\b/.exec(trace[i].text)?.[0]) : descriptorOf(objectOf(i), keyOf(i)).writable) ? "writable"
+                : `${Object.keys(descriptorOf(objectOf(i), keyOf(i)))} ${attempt(Object.isExtensible, objectOf(i))} ${!descriptorOf(code.base, keyOf(i)).set}`;
             const makesCall = i => trace[i].form === "behind a call" || /Atomics/.test(trace[i].text);
             function advanceTo(time)
             {
@@ -502,6 +526,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
                 const i = times.length;
                 if (i === ours.length) {
                     const end = replay(ours, times, steps.length);
+                    outcome.timeOfLastRead = earliestRead;
                     return `${end.theirs}` === `${theirs}` && stateOf(code, end.world, asChanger) === state
                         && (!again || again === (isError(again) ? runAll(end).at(-1) : `${runAll(end)} / ${stateOf(code, end.world, asChanger)}`));
                 }
@@ -530,7 +555,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
                 }
                 return false;
             }
-            return extend([], 0, 0) || (!!uncaught && unknown + 1 < trace.length && allows(outcome, mayReadRetired, unknown + 1));
+            return extend([], outcome.earliest, outcome.earliest) || (!!uncaught && unknown + 1 < trace.length && allows(outcome, mayReadRetired, unknown + 1));
         }
 
         return { allows, asChanger, changesScript, resultsByTime: [...steps, 0].map((_, time) => runAll(replay([], [], time))) };
@@ -565,7 +590,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         const rehearsal = worldOf(`${program.stepsInWarmUp}`);
         steps.slice(0, program.stepsInWarmUp).forEach(({ text }, i) => {
             const prototype = code[/\b(base|otherBase)\./.exec(text)?.[1]], before = { ...prototype };
-            if (!program.warmsVariables || !(prototype || /restrict/.test(text)))
+            if (!program.warmsVariables || /Setter|__proto__/.test(text) || !(prototype || /restrict/.test(text)))
                 return;
             attempt(code.steps[i], rehearsal);
             for (const key in { ...prototype, ...before }) {
@@ -575,6 +600,9 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
                     prototype[key] = before[key];
             }
         });
+        // Then nobody watches the structures.
+        if (program.hasSiblingThatGrows)
+            Object.values(code.make()).forEach(object => object.grown = 0);
         const spare = code.make(), unused = [spare, true, turns, 1, ...references.map(reference => spare[reference[0]])];
         code.call = operands => program.races ? attempt(code.hot, ...operands) : withMeetings(code.hot, operands);
         const call = round => code.call([!inCallee, ...inCallee ? unused : operandsOf(round)]);
@@ -597,6 +625,13 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
             return reachesTier();
         }
 
+        if (program.firesFirst) {
+            // This links the steps, which would take longer than to make them.
+            code.steps.forEach(step => attempt(step));
+            code.isWarm = onChanger(warmAll);
+            return code;
+        }
+
         // The code of a function that two threads have run is shared.
         if (program.isCompiledByChanger) {
             call(0);
@@ -614,7 +649,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         const oracle = makeOracle(program), { asChanger } = oracle, verdicts = new Map;
         const catches = program.catches || oracle.resultsByTime.flat().some(isError), source = sourceOfHot(program, catches);
         const born = cells.map(({ name }) => name).filter(name => source.includes(`born_${name}`));
-        const isUsedUp = isUnfired(program) || oracle.changesScript || source.includes("constant_");
+        const isUsedUp = program.firesFirst || isUnfired(program) || oracle.changesScript || source.includes("constant_");
         let code, verdict = ["exits"];
 
         // Returns nothing if the search has to end.
@@ -638,24 +673,53 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
                         return distance;
                 }
             }
-            const { result, didMeet, wasLate } = call(code.hot, operands, program.races ? () => void resultsOfSteps.push(...code.allSteps(world)) : makeSteps);
+            const { result, results = [result], stepsBefore = [0], didMeet, wasLate, instructions } = call(code.hot, operands, program.firesFirst ? code.steps.map(step => () => resultsOfSteps.push(attempt(step, world)))
+                : program.races ? () => void resultsOfSteps.push(...code.allSteps(world)) : makeSteps);
             while (resultsOfSteps.length < steps.length)
                 onChanger(makeSteps);
             counts.meetings += didMeet;
 
-            const theirs = resultsOfSteps.map(value => show(value, world));
-            const outcome = { ...isError(result) ? { uncaught: result } : { ours: resultsIn(result) }, theirs, state: stateOf(code, world, asChanger) };
-            const second = !born.length && (isUsedUp || (!didMeet && !program.races)) && code.call(operands);
-            if (second)
-                outcome.again = isError(second) ? second : `${resultsIn(second)} / ${stateOf(code, world, asChanger)}`;
-            const text = `${outcome.ours ?? `uncaught ${result}`} / ${theirs} / ${outcome.state}${second ? `, then ${outcome.again}` : ""}`;
-            const isIncomplete = (catches && [result, second].some(isError)) || (outcome.ours?.length < trace.length && !isError(outcome.ours.at(-1)));
-            const found = isIncomplete ? "wrong" : verdicts.getOrInsertComputed(text, () => oracle.allows(outcome, false) ? "right" : oracle.allows(outcome, true) ? "retired" : "wrong");
-            if (found !== "right")
-                verdict = [found, `${text}${program.races ? "" : ` at gap ${distances.join("+")}`}${result[1] === true ? "" : ", not all in the tier"}`];
-            else if (didMeet && !wasLate && result[1] === true && verdict[0] === "exits")
-                verdict = ["right"];
-            return found === "wrong" ? undefined : { beganInTier: !!result[0], didMeet, wasLate };
+            const theirs = resultsOfSteps.map(value => show(value, world)), state = stateOf(code, world, asChanger);
+            const second = program.firesFirst ? onChanger(() => code.call(operands)) : !born.length && (isUsedUp || (!didMeet && !program.races)) && code.call(operands);
+            const again = second && (isError(second) ? second : `${resultsIn(second)} / ${stateOf(code, world, asChanger)}`);
+            let earliest = 0;
+            for (const [i, result] of results.entries()) {
+                earliest = Math.max(earliest, stepsBefore[i]);
+                const outcome = { ...isError(result) ? { uncaught: result } : { ours: resultsIn(result) }, theirs, state, again, earliest };
+                const text = `${earliest ? `behind step ${earliest}: ` : ""}${outcome.ours ?? `uncaught ${result}`} / ${theirs} / ${state}${second ? `, then ${again}` : ""}`;
+                const isIncomplete = (catches && [result, second].some(isError)) || (outcome.ours?.length < trace.length && !isError(outcome.ours.at(-1)));
+                const [found, timeOfLastRead] = isIncomplete ? ["wrong"]
+                    : verdicts.getOrInsertComputed(text, () => [oracle.allows(outcome, false) ? "right" : oracle.allows(outcome, true) ? "retired" : "wrong", outcome.timeOfLastRead]);
+                earliest = timeOfLastRead;
+                if (found !== "right")
+                    verdict = [found, `${text}${program.races ? "" : ` at gap ${distances.join("+")}`}${result[1] === true ? "" : ", not all in the tier"}`];
+                else if (didMeet && !wasLate && result[1] === true && verdict[0] === "exits")
+                    verdict = ["right"];
+                if (found === "wrong")
+                    return;
+            }
+            return { beganInTier: !!results[0][0], didMeet, wasLate, instructions };
+        }
+
+        if (program.firesFirst) {
+            // A function that only reads can be called any number of times.
+            if (trace.every(({ group }) => group === "reads")) {
+                for (let i = 0; i < 3 * passes && trial((...operands) => callThroughout(...operands, i % 3 < 2 ? 0 : 2 + below(4)), []); ++i) { }
+                return verdict;
+            }
+            for (let stepped = Math.min(program.stepsInWarmUp, steps.length - 1); $vm.meetBetweenInstructions && stepped < steps.length; ++stepped) {
+                // A trial that ends before its place has measured the step. The first ones also do what is only done once.
+                for (let places = 12 * passes, i = places, length = 100000, misses = 0; i > 0 && misses < places;) {
+                    const meeting = trial((...operands) => callAtInstruction(...operands, stepped, Math.ceil(length * (i - below(100) / 100) / places)), []);
+                    if (!meeting)
+                        return verdict;
+                    if (meeting.didMeet)
+                        --i;
+                    else
+                        [length, i, misses] = [Math.max(meeting.instructions, 1), places, misses + 1];
+                }
+            }
+            return verdict;
         }
 
         if (program.races) {
@@ -696,7 +760,7 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         yield { operations: operations.map(operation => ({ ...operation, reference: operation.cell + 0 })) };
         yield { stepsInWarmUp: steps.length };
         yield { cells: cells.map(cell => ({ ...cell, origin: "argument" })) };
-        yield* Object.keys(program).filter(key => program[key] === true && key !== "races").map(key => ({ [key]: false }));
+        yield* Object.keys(program).filter(key => program[key] === true && !/races|firesFirst/.test(key)).map(key => ({ [key]: false }));
         yield* referencesOf(program).map(reference => ({ histories: { ...histories, [reference]: ["0"] } }));
     }
 
@@ -716,17 +780,17 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         return [verdict, `reduced to ${describe(program)} | ${detail}`];
     }
 
-    function pinnedAt(number)
+    function pinnedAt(number, list = pinned)
     {
-        const [cells, operations, steps, histories = []] = pinned[(number >> 3) % pinned.length].split(" | ").map(part => part.split("; "));
+        const [cells, operations, steps, histories = []] = list[(number >> 3) % list.length].split(" | ").map(part => part.split("; "));
         function access(line)
         {
-            const [, loop, text] = /^(loop: )?(.*)/.exec(line), [reference = "a"] = /\b[abc]\d?(?=[.[,)])/.exec(text) ?? [], key = /\.([XYZM])\b/.exec(text)?.[1];
+            const [, loop, text] = /^(loop: )?(.*)/.exec(line), [reference = "a0"] = /\b[abc]\d?(?=[.[,)])/.exec(text) ?? [], key = /\.([XYZM])\b/.exec(text)?.[1];
             const group = / = |write/.test(text) ? "overwrites" : /delete|set|add|push/.test(text) ? "writes" : "reads";
             return { cell: reference[0], reference, group, key: key && `"${key}"`, isInLoop: !!loop, text: text.replace(RegExp(`\\b${reference}\\b`), "o") };
         }
         return {
-            number, operations: operations.map(access), steps: steps.map(access), turns: 2, loop: "for", index: 1, inCallee: !!(number & 1), stepsInWarmUp: number & 2 ? 0 : steps.length,
+            number, operations: operations.map(access), steps: steps.map(access), turns: 2, loop: "for", index: 1, inCallee: !!(number & 1), hasSiblingThatGrows: !!(number & 4), stepsInWarmUp: number & 2 ? 0 : steps.length,
             cells: cells.map((line, i) => {
                 const [, origin = "argument", aspect, type, kind] = /^(?:(constant) )?(\w+) (\w+) (.*)/.exec(line);
                 return { name: "abc"[i], origin, aspect, type, kind };
@@ -743,11 +807,20 @@ function makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings,
         return { ...program, races: true, steps, cells, stepsInWarmUp: steps.length, warmsVariables: true };
     }
 
+    // The oracle has the changer restrict an object, and here that thread runs the function.
+    function firingFirst(program)
+    {
+        const cells = racing(program).cells.map((cell, i) => ({ ...cell, origin: program.cells[i].origin }));
+        return { ...program, races: true, firesFirst: true, cells, steps: program.steps.map(step => ({ ...step, text: step.text.replace("Thread.restrict", "Object.preventExtensions") })) };
+    }
+
     const searchPinned = (program, counts) => searchOnce(program, counts, 3);
     return {
         "random racing": { size: 300000, programAt: number => racing(programAt(number)), describe, search },
         // A load that passes a store has shown in about one of 100,000 trials.
         "pinned racing": { size: pinned.length * 256, programAt: number => racing(pinnedAt(number)), describe, search: searchPinned },
+        "pinned first fires": { size: pinnedFirstFires.length * 8, programAt: number => firingFirst({ ...pinnedAt(number, pinnedFirstFires), stepsInWarmUp: 0 }), describe, search: (program, counts) => searchOnce(program, counts, 1) },
+        "random first fires": { size: 30000, programAt: number => firingFirst(programAt(number, true)), describe, search },
         "random": { size: 1000000, programAt, describe, search },
         "pinned of other kinds": { size: pinned.length * 8, programAt: pinnedAt, describe, search: searchPinned },
     };

@@ -491,7 +491,7 @@ static ALWAYS_INLINE bool isLockedForAtomics(JSObject* object)
     return ThreadLocks::wordOf(object).load() & ThreadLocks::heldBit;
 }
 
-// Empty if the object is locked or has another structure. It neither locks nor collects.
+// Empty if the object has another structure, or if it is locked and that could move the slot. It neither locks nor collects.
 static JSValue tryLoadKnownSlot(JSObject* object, StructureID structureID, PropertyOffset offset)
 {
     // The test of the structure must not pass this thread's earlier stores.
@@ -592,7 +592,7 @@ public:
             if (m_index)
                 WTF::storeLoadFence();
             const JSValue value = m_index ? m_object->tryGetElementWithoutLock(*m_index).value_or(JSValue()) : tryLoadKnownSlot(m_object, structure->id(), offset);
-            if (value && m_object->structure() == structure)
+            if (value && !isLockedForAtomics(m_object) && m_object->structure() == structure)
                 return value;
         }
         return { };
@@ -1144,13 +1144,30 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
     }
 
     const PropertyOffset offset = entry->offset;
-    // A compareExchange() that fails is a load. Threads that retry it would keep the lock from the one that can succeed.
-    if (!stores || operation == PropertyAtomic::CompareExchange) {
-        const JSValue current = tryLoadKnownSlot(object, structureID, offset);
-        if (!stores || !current)
-            return current;
-        if (JSValue next = valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3)); !next || next == current)
-            return next;
+    if (!stores)
+        return tryLoadKnownSlot(object, structureID, offset);
+    // One that fails is a load. Threads that retry it would keep the lock from the one that can succeed.
+    if (operation == PropertyAtomic::CompareExchange) {
+        for (unsigned attemptsLeft = 64;; --attemptsLeft) {
+            const JSValue current = tryLoadKnownSlot(object, structureID, offset);
+            const JSValue next = current ? valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3)) : current;
+            if (!next)
+                return next;
+            if (next != current)
+                break;
+            if (!isInlineOffset(offset))
+                return next;
+            // This can be the last value of a property that becomes read-only. The count first: a change that is over has left its structure.
+            WTF::loadLoadFence();
+            const bool mayBeChangingAttributes = vm.group()->numberOfAttributeChanges.load(std::memory_order_acquire);
+            if (object->structureID() != structureID)
+                return { };
+            if (!mayBeChangingAttributes)
+                return next;
+            if (!attemptsLeft)
+                return { };
+            spinLoopPause(1);
+        }
     }
 
     CellLocker locker { object };

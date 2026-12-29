@@ -5,7 +5,7 @@
 // Tools/Scripts/search-interleavings.ts runs all of it. The functions of a space are numbered in a scattered order, each with all its setups in a row.
 // So a range of numbers is a fair sample. A program gets one of these verdicts, of which the last two fail:
 //   right     Some call with a meeting ran to its end in the required tier.
-//   exits     None did. It is as right, but shows less.
+//   exits     None did. It is as right, but shows less. A program that mayStayCold, and does, is counted here too.
 //   retired   It reads a slot that has been retired, or a load passes a plain store to the same object. The strict form of the JITs does neither.
 //   cold      It did not reach the tier.
 //   wrong     No interleaving gives an outcome.
@@ -304,7 +304,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         spaces[`pinned ${i + 1}${unfired ? " unfired" : ""}`] = spaceOfFamily(families[family], [subject, change, ...operations.split("; ")].map(only => [only]), !!unfired);
     });
 
-    Object.assign(spaces, makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings, callInRace }));
+    Object.assign(spaces, makeRandomSpaces({ onChanger, setAwake, withMeetings, callWithMeetings, callInRace, callAtInstruction, callThroughout }));
     Object.assign(spaces, makeSpacesOfInvalidations({ setAwake, withMeetings, callWithMeetings, takeGapsLeft: () => Atomics.exchange(words, countdown, 0) }));
 
     const withHelper = text => text.replace(/\bp\.([A-Z]|length)\b/g, 'p["$1"]').replace(/^p\[(.*)\] = (.*)/, "set(p, $1, $2)")
@@ -545,7 +545,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
 
     const words = new Int32Array(new SharedArrayBuffer(12));
     const [countdown, request, isAwake] = [0, 1, 2];
-    const [requested, over] = [1, 2];
+    const [requested, over, begun] = [1, 2, 3];
     // A job can return the number of gaps after which it wants to run again.
     let job, errorOfJob;
 
@@ -647,6 +647,83 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         return { result, didMeet };
     }
 
+    // In these two the threads change places, since only the main one can be stepped. That needs Linux on x86-64.
+    function stepThrough(func)
+    {
+        $vm.meetBetweenInstructions?.(words, true, true);
+        try {
+            func();
+        } finally {
+            $vm.meetBetweenInstructions?.();
+        }
+    }
+    noDFG(stepThrough);
+    noInline(stepThrough);
+
+    // The call is made while this thread stands at that instruction of one of the steps, or else behind that step.
+    function callAtInstruction(func, operands, steps, stepped, place)
+    {
+        let result, left;
+        const call = () => void (result = attempt(func, ...operands));
+        steps.forEach((step, i) => {
+            if (i !== stepped)
+                return step();
+            job = () => (Atomics.store(words, request, begun), call());
+            Atomics.store(words, countdown, place);
+            stepThrough(step);
+            waitForChanger();
+            if (left = Atomics.exchange(words, countdown, 0))
+                onChanger(call);
+        });
+        return { results: [result], stepsBefore: [stepped + !!left], didMeet: !left, instructions: place - left };
+    }
+
+    // Calls are made all through the steps: after each so many instructions for up to three seconds, or without a stride in a free loop. Returns the results that differ from the one before.
+    function callThroughout(func, operands, steps, stride)
+    {
+        const results = [], stepsBefore = [], progress = new Int32Array(3), [calls, callsInTier, stepsMade] = [0, 1, 2];
+        function call()
+        {
+            const made = Atomics.load(progress, stepsMade), result = attempt(func, ...operands), last = made === stepsBefore.at(-1) ? results.at(-1) : undefined;
+            if (results.length < 100 && (typeof result === "string" ? result !== last : result.some((value, i) => !Object.is(value, last?.[i])))) {
+                results.push(result);
+                stepsBefore.push(made);
+            }
+            Atomics.add(progress, callsInTier, result[1] === true);
+            Atomics.add(progress, calls, 1);
+        }
+
+        if (stride && $vm.meetBetweenInstructions) {
+            for (const step of steps) {
+                const deadline = preciseTime() + 3;
+                job = () => (Atomics.store(words, request, begun), call(), preciseTime() < deadline ? stride : 0);
+                Atomics.store(words, countdown, stride);
+                stepThrough(step);
+                waitForChanger();
+                Atomics.add(progress, stepsMade, 1);
+            }
+            onChanger(call);
+            Atomics.store(words, countdown, 0);
+            return { results, stepsBefore, didMeet: progress[callsInTier] > 1 };
+        }
+
+        job = () => {
+            while (Atomics.load(progress, stepsMade) < steps.length)
+                call();
+        };
+        Atomics.store(words, request, requested);
+        while (Atomics.load(progress, calls) < 3 && Atomics.load(words, request)) { }
+        const before = Atomics.load(progress, callsInTier);
+        let didMeet;
+        for (const step of steps) {
+            step();
+            didMeet = Atomics.load(progress, callsInTier) > before;
+            Atomics.add(progress, stepsMade, 1);
+        }
+        waitForChanger();
+        return { results, stepsBefore, didMeet };
+    }
+
     const operandsOfHot = (p, q, flag, index, mask) => [p, q, flag, index, mask, 2, lastEntry];
     const callHot = (code, ...operands) => withMeetings(code.hot, operandsOfHot(...operands));
 
@@ -694,6 +771,10 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
         return { didMeet, wasLate, tier, endedInTier, callsAgain, outcome };
     }
 
+    // A loop that makes its next index of the string it has popped need not get to the tier.
+    const mayStayCold = ({ form, subject, operations }) => form === "loop" && subject.includes(`"three"`)
+        && operations.some((operation, i) => operation.includes("(r | 0)") && operations.at(i - 1).endsWith(".pop()"));
+
     // Returns the verdict, and what led to it.
     function search(program, counts)
     {
@@ -723,7 +804,7 @@ var { searchInterleavings, spacesOfInterleavings } = (() => {
             for (let gap = 1, lateInARow = 0; ; ++gap) {
                 const isFresh = !code || isUnfired;
                 if (isFresh && !prepare())
-                    return ["cold", "in the warm-up"];
+                    return mayStayCold(program) ? [verdict[0], verdict[1] ?? "and stays cold"] : ["cold", "in the warm-up"];
                 const distance = stepsAtOnce < steps.length ? 1 + (number + gap * 3) % 8 : 0;
                 const meeting = meetAt(code, program, gap, distance, stepsAtOnce, isMadeByChanger);
                 counts.meetings += meeting.didMeet;
