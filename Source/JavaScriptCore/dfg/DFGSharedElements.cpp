@@ -600,6 +600,7 @@ private:
         case CheckArray:
         case ArrayifyToStructure:
         case FilterGetByStatus:
+        case RetestStructure:
         case GetValidatedButterfly:
         case GetArrayLength:
             return true;
