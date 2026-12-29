@@ -209,6 +209,13 @@ public:
 #endif
     }
 
+    // With threads each access clobbers, which takes time for each entry. Those of fields that never change would pile up.
+    void limitHeapEntries()
+    {
+        if (m_heapMap.size() > 32)
+            clobber(Heap, true);
+    }
+
     void clear()
     {
         m_abstractHeapStackMap.clear();
@@ -371,6 +378,8 @@ private:
             m_impureLength = 0;
         }
     
+        void limitHeapEntries() { }
+
         NODELETE void write(AbstractHeap heap)
         {
             if (heap.kind() == SideState)
@@ -439,6 +448,8 @@ private:
             m_impureMap.clear();
         }
     
+        void limitHeapEntries() { m_impureMap.limitHeapEntries(); }
+
         void write(AbstractHeap heap)
         {
             bool clobberConservatively = false;
@@ -484,6 +495,8 @@ private:
             m_pureMap.clear();
             m_impureMap.clear();
         }
+
+        void limitHeapEntries() { }
 
         void write(AbstractHeap heap)
         {
@@ -670,6 +683,8 @@ private:
         NEVER_INLINE void forgetOlderValues()
         {
             auto heaps = SharedHeap::heapsObservedBy(m_graph, m_node);
+            if (!heaps.isEmpty())
+                m_maps.limitHeapEntries();
             for (AbstractHeap heap : heaps)
                 m_maps.write(heap);
             if (!heaps.isEmpty() && m_lastDefinition.second)
@@ -994,6 +1009,8 @@ public:
     NEVER_INLINE void forgetOlderValues()
     {
         auto heaps = SharedHeap::heapsObservedBy(m_graph, m_node);
+        if (!heaps.isEmpty())
+            m_impureData->availableAtTail.limitHeapEntries();
         for (AbstractHeap heap : heaps)
             write(heap);
         if (!heaps.isEmpty() && m_lastDefinition.second)
