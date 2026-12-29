@@ -1151,6 +1151,13 @@ void CodeBlock::installForThread()
     CodeBlock* baseline = baselineAlternative();
     CodeBlock* previous = baseline->replacement();
     m_isJettisoned = false;
+    auto& recent = m_vm->groupMember()->recentVersions;
+    if (recent) {
+        recent->forget(baseline->firstCopy());
+        recent->forget(baseline);
+    } else if (JITCode::isJIT(jitType()))
+        recent = makeUnique<RecentVersions>();
+
     RareData& data = *baseline->m_rareData;
     data.m_entry = m_jitCode->addressForCall(ArityCheckMode::ArityCheckNotRequired);
     if (codeType() == FunctionCode)
