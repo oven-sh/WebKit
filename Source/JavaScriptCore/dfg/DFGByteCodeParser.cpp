@@ -751,6 +751,9 @@ private:
         Node* pattern = get(argument);
         if (!m_graph.usesThreads() || pattern->op() != NewRegExp || !pattern->castOperand<RegExp*>()->global())
             return pattern;
+        // Otherwise the search could hand it to the program's own exec().
+        if (m_graph.globalObjectFor(pattern->origin.semantic) != m_graph.globalObjectFor(currentCodeOrigin()) || !m_graph.isWatchingRegExpPrimordialPropertiesWatchpoint(pattern))
+            return pattern;
         // One is for the register of the argument.
         unsigned numberOfHints = 0;
         for (unsigned i = m_currentBlock->size(); i--;) {
