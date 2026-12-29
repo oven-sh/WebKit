@@ -160,7 +160,7 @@ Two facts of different times have no intersection, and a node that is executed f
 - **Whoever lets a proof stand for a look at a header leaves a `RetestStructure`.** Constant folding does so for each operand of each node that it replaces, and LICM for a test that it hoists. The last phase drops it if the object is new,
   in a write, or was tested by the last shared access. Otherwise it becomes a test. A `CheckArray` leaves none, since each access compares its butterfly.
 
-Memory safety never rests on a structure being the current one. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
+Memory safety never rests on a structure being the current one, but see [Slots](#slots) for arrays. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
 **An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
 
 `$vm.meetBetweenNodes()` lets another thread make a change between any two nodes, so that a mistake shows without a race.
@@ -172,10 +172,10 @@ With `threadsUseJIT()`, **a slot has one name and one kind for as long as its ob
 - A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock. `Thread.restrict()` moves all properties but the private ones, and stops the other threads for the `lastIndex` of a RegExp.
 - **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
 - An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary, and with 1024 it is not flattened again.
-- The header of an array with named properties does not move, so its `shift()` moves the elements.
+- The header of a long array with named properties only moves once that is an uncacheable dictionary and every other thread has polled since. Until then its `shift()` moves the elements.
 - The butterfly and the value are stored before the structure, as today.
 
-So a `GetByOffset` is safe behind a test of any age. The butterfly is loaded anew for each named access. Inline caches keep their second look at the header.
+So a `GetByOffset` is safe behind a test of any age, with one exception: for an array, the test or its invalidation point has to be behind the last poll or call. The butterfly is loaded anew for each named access. Inline caches keep their second look at the header.
 On ARM64 each read depends on a load of the structure, and each store that needs a write barrier has a store fence in front (`PublicationFence`). The table below does not have those costs.
 
 ### Overwriting in the cell
@@ -303,7 +303,7 @@ watchpoint is limited instead, so that this does no harm.
 | *Test* | An object has had a certain structure, shape, butterfly or length | There is no watchpoint. See [The heap](#the-heap) |
 
 - **A fold may be wrong for a moment, but not harmful.** It counts as read at the last invalidation point, which tests a flag. Whatever B has learnt from a call, a lock or a poll comes before such a point.
-- **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two. A structure can be a fold only because [slots](#slots) keep their meaning.
+- **What memory safety rests on is never a fold.** If a wrong answer could read or write outside of an object, take a double for a pointer, or read an empty slot, it is one of the other two. A structure can be a fold only because [slots](#slots) keep their meaning. The exception is an array whose header moves, which rests on the points behind polls and calls.
 - **Nothing is proven about a load that stays in the code.** It can return a newer value than the one that is watched, and whatever uses it would have left out its check. So the parser and `SharedHeap::tryFoldLoad()` fold, because they replace the load,
   and the abstract interpreter does not (`Graph::mayFoldLoads()`). It is the same for an object that a constructor makes: the code asks for the allocation profile again.
 - **What runs no JavaScript is never a fold,** if something would go wrong should it run some after all: an unobservable `toString()`, or a plain store to an object whose prototype has no setter.

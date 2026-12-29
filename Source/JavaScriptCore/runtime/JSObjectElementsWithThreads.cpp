@@ -9,6 +9,7 @@
 #include "AOTOwnership.h"
 #include "JSCInlines.h"
 #include "PropertyNameArray.h"
+#include "StableSlots.h"
 #include "VMGroup.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -108,8 +109,8 @@ bool JSObject::tryPrepareToMoveHeaderWithThreads(VM& vm)
     if (needsConversion && (butterfly()->publicLength() < lengthAtWhichLookupsCostLessThanMovingElements || structure->isCompiledStructure()))
         return false;
 
-    // Compiled code does not look at the holder again after it has loaded an inherited value or that of a private name. Optimized code never does.
-    if (structure->mayBePrototype() || (threadsUseJIT() && Options::useDFGJIT() && vm.group()->hasThreads()))
+    // Compiled code does not look at the holder again after it has loaded an inherited value or that of a private name.
+    if (structure->mayBePrototype())
         return false;
     bool hasPrivateName = false;
     structure->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
@@ -121,7 +122,8 @@ bool JSObject::tryPrepareToMoveHeaderWithThreads(VM& vm)
 
     if (needsConversion)
         convertToUncacheableDictionary(vm);
-    return true;
+    // Optimized code never looks again, but keeps no structure beyond a poll.
+    return !threadsUseJIT() || !Options::useDFGJIT() || !vm.group()->hasThreads() || vm.groupMember()->retiredSlots->haveAllThreadsSeen(vm, this->structure());
 }
 
 unsigned JSObject::getArrayLengthWithThreads() const

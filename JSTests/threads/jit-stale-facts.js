@@ -142,6 +142,18 @@ atEachNode("a named property of an array that is shifted", {
     check: isOneOf("x"),
 });
 
+// The first shift() leaves the old butterfly as it was. Later ones do not.
+atEachNode("a named property of an array that is shifted again", {
+    make() {
+        const array = new Array(1500).fill(7);
+        array.shift();
+        return [Object.assign(array, { first: "", x: "x" })];
+    },
+    use(p) { return p.first + p.x; },
+    change(p) { p.shift(); p.shift(); },
+    check: isOneOf("x"),
+});
+
 const getSeven = () => 7;
 const toGetter = object => Object.defineProperty(object, "x", { get: getSeven, configurable: true });
 var readTwo;

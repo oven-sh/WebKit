@@ -40,6 +40,29 @@ void RetiredSlots::add(VM& vm, JSObject* object, PropertyOffset offset)
     vm.groupMember()->retiredSlots->m_entries.append({ object, offset, s_epoch.load() });
 }
 
+bool RetiredSlots::haveAllThreadsSeen(VM& vm, Structure* dictionary)
+{
+    // One that is flattened never becomes a dictionary again.
+    ASSERT(dictionary->isUncacheableDictionary());
+    uint64_t& epoch = m_epochsOfDictionaries.ensure(dictionary, [] {
+        WTF::storeLoadFence();
+        return ++s_epoch;
+    }).iterator->value;
+    if (!epoch)
+        return true;
+    bool haveAllPolled = true;
+    for (VM* other : vm.group()->vms()) {
+        if (other == &vm || VMGroup::isStoppedForAnyChange(*other->groupMember()) || other->groupMember()->retiredSlots->m_epochOfLastPoll >= epoch)
+            continue;
+        haveAllPolled = false;
+        if (!other->traps().needHandling(VMTraps::NeedSafepoint))
+            other->traps().fireTrap(VMTraps::NeedSafepoint);
+    }
+    if (haveAllPolled)
+        epoch = 0;
+    return haveAllPolled;
+}
+
 // A thread that has stopped in an allocation keeps what it knows of structures. The one that retired a slot has forgotten that.
 void RetiredSlots::releaseValues(VM& vm)
 {
@@ -49,7 +72,7 @@ void RetiredSlots::releaseValues(VM& vm)
     for (VM* other : vm.group()->vms()) {
         if (other == &vm || VMGroup::isStoppedForAnyChange(*other->groupMember()))
             continue;
-        oldestEpochInUse = std::min(oldestEpochInUse, other->groupMember()->retiredSlots->m_epochOfLastPoll);
+        oldestEpochInUse = std::min(oldestEpochInUse, other->groupMember()->retiredSlots->m_epochOfLastPoll.load());
         other->traps().fireTrap(VMTraps::NeedSafepoint);
     }
     m_entries.removeAllMatching([&](const Entry& entry) {
@@ -64,6 +87,7 @@ void RetiredSlots::removeDeadObjects(VM& vm)
 {
     m_entries.removeAllMatching([&](const Entry& entry) { return !vm.heap.isMarked(entry.object); });
     m_entries.shrinkToFit();
+    m_epochsOfDictionaries.removeIf([&](auto& entry) { return !vm.heap.isMarked(entry.key); });
 }
 
 static bool mayHavePlainStores(Structure* structure, PropertyOffset offset)

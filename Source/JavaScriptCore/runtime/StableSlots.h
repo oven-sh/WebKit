@@ -25,6 +25,10 @@ public:
     // Under the object's lock, once its structure no longer has the slot.
     static void add(VM&, JSObject*, PropertyOffset);
 
+    // Under the lock of its object. Whether no code can still go by a structure that the object had before this uncacheable dictionary.
+    // If not, it asks the other threads to poll, and is true once they have.
+    bool haveAllThreadsSeen(VM&, Structure* dictionary);
+
     void didPoll() { m_epochOfLastPoll = s_epoch.load(); }
 
     // In a pause of the collector.
@@ -40,7 +44,9 @@ private:
 
     static std::atomic<uint64_t> s_epoch;
     Vector<Entry> m_entries;
-    uint64_t m_epochOfLastPoll { 0 };
+    // Zero once all threads have polled.
+    HashMap<Structure*, uint64_t> m_epochsOfDictionaries;
+    std::atomic<uint64_t> m_epochOfLastPoll { 0 };
 };
 
 // Which properties optimized code overwrites in the cell with no lock and no section.
