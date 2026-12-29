@@ -650,7 +650,7 @@ An object, an array, a collection, an iterator over one, a promise or a coroutin
 | --- | --- |
 | That of a VM | Its thread does what the stubs otherwise lock for. Compiled code makes cells with it |
 | `SharedRead` | Any thread does what the stubs otherwise share the lock for, such as finding a key in a `Map` |
-| `SharedWrite` | Any thread reads and overwrites the elements of an array, and appends within its vector by a compare-and-swap |
+| `SharedWrite` | Any thread reads and overwrites the elements of an array, and appends within its vector by a compare-and-swap. With the JITs: any thread uses `Atomics` on the slots in the cell of a plain object |
 
 - **Sections.** The thread stores the cell in a word of its `Instance`, with no fence, compares the header with another word there, does its work and
   clears the first word. A tagged cell is not black, so that one comparison stands for the tag, the lock, the shape and the write barrier.

@@ -15,6 +15,7 @@
 #include "AOTRemovableFeature.h"
 #include "AOTSharingCheck.h"
 #include "AOTSlotAccess.h"
+#include "AOTOwnership.h"
 #include "AtomicSlots.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototype.h"
@@ -1132,6 +1133,18 @@ static NEVER_INLINE AtomicSlots::Entry* rememberAtomicSlot(VM& vm, Structure* st
     return &(slots->find(structure->id(), name) = { name, structure->id(), static_cast<uint16_t>(offset), stores });
 }
 
+// Longer than ThreadSynchronizationState::backOff(): the header is in the same cache line, so a lost race here moves that several times.
+static NEVER_INLINE void leaveCounterToWinner()
+{
+    static constinit thread_local MonotonicTime end;
+    static constinit thread_local Seconds length;
+    constexpr Seconds usefulRun = 8_us;
+    const MonotonicTime start = MonotonicTime::now();
+    length = std::clamp(start - end < usefulRun ? length * 2 : length * (usefulRun / (start - end)), 250_ns, 32_us);
+    while ((end = MonotonicTime::now()) < start + length)
+        spinLoopPause(4);
+}
+
 // It does nothing if it returns the empty value. Optimized code has the same for a slot in the cell.
 static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAtomic operation)
 {
@@ -1147,6 +1160,8 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
     EnsureStillAliveScope keepStructure(structure);
     const StructureID structureID = structure->id();
     AtomicSlots* slots = vm.groupMember()->atomicSlots.get();
+    if (slots && std::exchange(slots->hasLostRace, false) && isArithmetic(operation))
+        leaveCounterToWinner();
     AtomicSlots::Entry* entry = slots ? &slots->find(structureID, name) : nullptr;
     if (!entry || !entry->name || (stores && !entry->hasAskedToStore)) [[unlikely]] {
         entry = rememberAtomicSlot(vm, structure, static_cast<UniquedStringImpl*>(const_cast<StringImpl*>(name)), stores);
@@ -1181,23 +1196,42 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
         }
     }
 
-    CellLocker locker { object };
-    if (object->structureID() != structureID)
-        return { };
-    auto& slot = *std::bit_cast<std::atomic<EncodedJSValue>*>(object->locationForOffset(offset));
-    for (;;) {
+    // Nothing if another thread has changed the slot meanwhile.
+    JSValue next;
+    auto tryChange = [&] -> std::optional<JSValue> {
+        if (object->structureID() != structureID)
+            return JSValue();
+        auto& slot = *std::bit_cast<std::atomic<EncodedJSValue>*>(isInlineOffset(offset) ? std::next(object->inlineStorageUnsafe(), offset) : object->locationForOffset(offset));
         EncodedJSValue word = slot.load();
         const JSValue current = JSValue::decode(word);
-        if (!current)
-            return current;
-        const JSValue next = valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3));
+        next = current ? valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3)) : current;
         if (!next || (operation == PropertyAtomic::CompareExchange && next == current))
             return next;
-        if (slot.compare_exchange_strong(word, JSValue::encode(next))) {
-            vm.writeBarrier(object, next);
-            return operation == PropertyAtomic::Store ? next : current;
-        }
+        if (!slot.compare_exchange_strong(word, JSValue::encode(next)))
+            return std::nullopt;
+        return operation == PropertyAtomic::Store ? next : current;
+    };
+
+    std::optional<JSValue> result;
+#if ENABLE(AOT)
+    for (unsigned waits = 0; isInlineOffset(offset) && !result;) {
+        if (AOT::Ownership::tryBeginSectionOfAtomics(vm.ownership(), object)) {
+            result = tryChange();
+            AOT::Ownership::endSection(vm.ownership());
+            if (!result && isArithmetic(operation))
+                leaveCounterToWinner();
+        } else if (!isArithmetic(operation) || !isLockedForAtomics(object) || ++waits > 16)
+            break;
+        else if (!AOT::Ownership::tryOpenForAtomics(vm, object))
+            leaveCounterToWinner();
     }
+#endif
+    if (!result) {
+        CellLocker locker { object };
+        result = tryChange();
+    }
+    vm.writeBarrier(object, next);
+    return result.value_or(JSValue());
 }
 
 #if ENABLE(AOT)
