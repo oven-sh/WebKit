@@ -564,7 +564,7 @@ public:
     // As a plain read does it, which mostly takes no lock. Empty unless it is a writable property of a plain object or an array.
     JSValue tryLoadQuickly()
     {
-        if (m_object->classInfo() != JSFinalObject::info() && m_object->classInfo() != JSArray::info())
+        if (m_receiver != m_object || (m_object->classInfo() != JSFinalObject::info() && m_object->classInfo() != JSArray::info()))
             return { };
         WTF::storeLoadFence();
         unsigned attributes = 0;
@@ -589,6 +589,8 @@ public:
             checkProxiesOfContexts(intent);
             RETURN_IF_EXCEPTION(scope, { });
         }
+        // The read must not pass this thread's earlier stores. An owner's lock is no fence, and not every store takes the lock.
+        WTF::storeLoadFence();
         RELEASE_AND_RETURN(scope, read(intent));
     }
 
@@ -1102,6 +1104,24 @@ static NEVER_INLINE AtomicSlots::Entry* rememberAtomicSlot(VM& vm, Structure* st
     return &(slots->find(structure->id(), name) = { name, structure->id(), static_cast<uint16_t>(offset), stores });
 }
 
+// It neither locks nor collects.
+static JSValue tryLoadKnownSlot(JSObject* object, StructureID structureID, PropertyOffset offset)
+{
+    // The test of the structure must not pass this thread's earlier stores.
+    WTF::storeLoadFence();
+    if (!isInlineOffset(offset))
+        waitBrieflyUntilUnlocked(object);
+    if (object->structureID() != structureID)
+        return { };
+    WTF::loadLoadFence();
+    auto load = [](WriteBarrierBase<Unknown>& slot) { return JSValue::decode(std::bit_cast<std::atomic<EncodedJSValue>*>(&slot)->load()); };
+    // This rests on StableSlots.h, and on there being no poll since that test.
+    if (isInlineOffset(offset))
+        return load(unsafeMakeSpan(object->inlineStorageUnsafe(), firstOutOfLineOffset)[offset]);
+    JSValue value = load(*std::next(object->butterflyWithoutLock()->propertyStorage(), offsetInOutOfLineStorage(offset)));
+    return (ThreadLocks::wordOf(object).load() & ThreadLocks::heldBit) || object->structureID() != structureID ? JSValue() : value;
+}
+
 // It does nothing if it returns the empty value. Optimized code has the same for a slot in the cell.
 static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAtomic operation)
 {
@@ -1122,26 +1142,13 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
     }
 
     const PropertyOffset offset = entry->offset;
-    // One that fails is a load. Threads that retry it would keep the lock from the one that can succeed.
-    if (operation == PropertyAtomic::CompareExchange) {
-        const JSValue current = tryAtomicOnKnownSlot(vm, arguments, PropertyAtomic::Load);
-        if (JSValue next = current ? valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3)) : current; !next || next == current)
+    // A compareExchange() that fails is a load. Threads that retry it would keep the lock from the one that can succeed.
+    if (!stores || operation == PropertyAtomic::CompareExchange) {
+        const JSValue current = tryLoadKnownSlot(object, structureID, offset);
+        if (!stores || !current)
+            return current;
+        if (JSValue next = valueAfterSimpleAtomic(operation, current, arguments.at(2), arguments.at(3)); !next || next == current)
             return next;
-    }
-    if (!stores) {
-        // The test of the structure must not pass this thread's earlier stores.
-        WTF::storeLoadFence();
-        if (!isInlineOffset(offset))
-            waitBrieflyUntilUnlocked(object);
-        if (object->structureID() != structureID)
-            return { };
-        WTF::loadLoadFence();
-        auto load = [](WriteBarrierBase<Unknown>& slot) { return JSValue::decode(std::bit_cast<std::atomic<EncodedJSValue>*>(&slot)->load()); };
-        // This rests on StableSlots.h, and on there being no poll since that test.
-        if (isInlineOffset(offset))
-            return load(unsafeMakeSpan(object->inlineStorageUnsafe(), firstOutOfLineOffset)[offset]);
-        JSValue value = load(*std::next(object->butterflyWithoutLock()->propertyStorage(), offsetInOutOfLineStorage(offset)));
-        return (ThreadLocks::wordOf(object).load() & ThreadLocks::heldBit) || object->structureID() != structureID ? JSValue() : value;
     }
 
     // The winner keeps the cache line for a while.
@@ -1209,8 +1216,9 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
     VM& vm = *state.instance.vm;
     JSValue operand = callFrame->argument(2);
     JSValue replacement = callFrame->argument(3);
-    // These may only load, which must not pass this thread's earlier stores.
-    if (operation == PropertyAtomic::Load || operation == PropertyAtomic::CompareExchange)
+    // An operation that only loads must not pass this thread's earlier stores.
+    bool hasFenced = operation == PropertyAtomic::Load;
+    if (hasFenced)
         WTF::storeLoadFence();
     auto perform = [&]<typename Word>(Word, AOT::SlotRepresentation representation) ALWAYS_INLINE_LAMBDA -> JSValue {
         auto& slot = *std::bit_cast<std::atomic<Word>*>(std::bit_cast<uintptr_t>(object) + field->slot.offset);
@@ -1222,8 +1230,15 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
             if (operation == PropertyAtomic::Load || !current)
                 return current;
             JSValue next = valueAfterSimpleAtomic(operation, current, operand, replacement);
-            if (!next || (operation == PropertyAtomic::CompareExchange && next == current))
+            if (!next)
                 return next;
+            if (operation == PropertyAtomic::CompareExchange && next == current) {
+                if (std::exchange(hasFenced, true))
+                    return next;
+                WTF::storeLoadFence();
+                word = slot.load();
+                continue;
+            }
             if (!state.objects->layouts.accept(*field, next) || !AOT::tryWriteSlot(state.instance, representation, &bits, next))
                 return { };
             if (slot.compare_exchange_strong(word, static_cast<Word>(bits))) {
@@ -1294,14 +1309,8 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
         RETURN_IF_EXCEPTION(scope, { });
         break;
     case PropertyAtomic::CompareExchange:
-        // One that fails only loads, where a second look cannot be observed.
-        if (object->type() == FinalObjectType || object->type() == ArrayType) {
-            JSValue current = property.tryLoadQuickly();
-            if (!current) {
-                SharedCellLocker locker { object };
-                current = property.load(AtomicProperty::Intent::Write);
-                RETURN_IF_EXCEPTION(scope, { });
-            }
+        // One that fails only loads. The second look of one that succeeds cannot be observed.
+        if (JSValue current = property.tryLoadQuickly()) {
             bool matches = isSameValueZeroForAtomics(globalObject, current, operand);
             RETURN_IF_EXCEPTION(scope, { });
             if (!matches)

@@ -27,7 +27,9 @@ right by default, and so that the places which do have to know can be found by a
   A thread that keeps colliding with others stays away for longer each time, up to 16 microseconds (`backOff()`).
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
-  A `compareExchange()` that fails is a load. A load from a plain object or an array takes no lock where a plain read takes none, and has a fence in front of it.
+  No operation's read passes the thread's earlier stores: it has a fence in front of it, unless it is part of a swap or under a lock that every store takes. A compiled `load()` of a typed array has one too.
+  A `load()`, and a `compareExchange()` that fails, read a writable property or a dense element of a plain object or an array as a plain read does, mostly with no lock. That `compareExchange()` locks exclusively for
+  any other element or object, such as `globalThis` or a function. For a compiled object it does if it finds a string or a BigInt, if the slots move under the lock, or if no code stores to it as a shared one.
   Compiled code uses such a slot in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
   to a race. Otherwise a stub finds the slot in a table of the thread (`OwnershipWords::atomicFields`).
   They refuse a proxy. On a global object that has a `contextifiedObject()` they lock both, in that order, and use the property and the waiters
