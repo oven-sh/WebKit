@@ -192,6 +192,14 @@ public:
     inline void add(JSThread*, unsigned indexOfCarrier);
     bool tryTake(JSThread*, bool isOwner);
     JSThread* takeNewest();
+    // See "Backlogs" in Threads.md. The first is for the owner, and does nothing if there are too many.
+    void markNewestAsUrgent();
+    JSThread* takeUrgent();
+    std::optional<uint32_t> numberAheadOfUrgent();
+    // Some may have been taken in another way.
+    uint32_t numberOfUrgent() const { return m_endOfUrgent - m_firstUrgent; }
+    uint32_t numberOfUrgentTaken() const { return m_firstUrgent; }
+    static constexpr unsigned mostUrgent = 128;
     // Null once the oldest has been passed over so often.
     JSThread* takeSecondOldest(uint32_t limit);
     // Notes from which end the owner joins, given that it has to wait for this Thread.
@@ -205,6 +213,7 @@ private:
     JSThread*& slot(uint32_t position) { return m_slots[position & (m_capacity - 1)]; }
     void lock();
     void trimAndUnlock(bool isOwner);
+    void forgetUrgentThatHaveLeft();
     void grow();
 
     JSThread** m_slots { nullptr };
@@ -214,6 +223,9 @@ private:
     uint32_t m_endOfScanned { 0 };
     Published<uint32_t> m_timesEmptied;
     std::atomic<bool> m_isLocked { false };
+    Published<uint32_t> m_firstUrgent;
+    Published<uint32_t> m_endOfUrgent;
+    std::unique_ptr<std::array<uint32_t, mostUrgent>> m_positionsOfUrgent;
 };
 
 // A VM with the thread-local variables of the native thread that made it. The root's runs no Thread but its own.
@@ -445,6 +457,8 @@ private:
     bool mayParkAtOnce(ThreadFiber&) const;
     Switch beginWait(ThreadFiber&, ThreadWait&);
     uintptr_t endWait(ThreadFiber&, ThreadWait&);
+    void markAsUrgentIfAwaited();
+    JSThread* tryTakeUrgentInTurn();
     static void didCheckException(VM& vm) { std::ignore = vm.exception(); }
     static UGPRPair SYSV_ABI willWait(ThreadWait&);
     static uintptr_t SYSV_ABI didWait(ThreadWait&);
@@ -581,6 +595,10 @@ private:
     uint8_t m_failedSpins { 0 };
     uint64_t m_nextThreadID { 0 };
     uint64_t m_endOfThreadIDs { 0 };
+    uintptr_t m_turnOfLastStart { 0 };
+    uint32_t m_versionOfInput { 0 };
+    unsigned m_urgentStartsForInput { 0 };
+    unsigned m_urgentStartsForTimer { 0 };
     uint64_t m_stateOfEventLoop { 0 };
     unsigned m_numberOfOwnLoops { 0 };
     unsigned m_quotaOfFibers { 0 };
@@ -717,6 +735,8 @@ private:
     Sighting m_sightingOfIdle;
     Sighting m_sightingOfEnds;
     Sighting m_sightingOfTaken;
+    Sighting m_sightingOfUrgent;
+    std::optional<uint32_t> m_endOfStartsDuringInput;
     uint64_t m_startedAtLastLook { 0 };
     unsigned m_copiesAtLastLook { 0 };
     MonotonicTime m_endOfCredit;
@@ -847,6 +867,9 @@ private:
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
     void startOverdueThreads(const Survey&, MonotonicTime);
     bool updateBacklog(MonotonicTime now);
+    JSThread* takeUrgent();
+    // Those that run may be spinning until an old one has started.
+    JSThread* takeUrgentAsOverdue() { return m_areOnlyUrgentOverdue || m_turnOfOverdue++ % 2 ? takeUrgent() : nullptr; }
     bool isLeftBehind(const ThreadCarrier& carrier) const { return m_hasBacklog && carrier.m_index != m_indexOfLastStarter && !carrier.m_worksOffBacklog; }
     void terminate(ThreadCarrier&);
     void deactivateIfNoThreadIsLeft();
@@ -901,6 +924,8 @@ private:
 #endif
     Published<bool> m_cannotGrow;
     Published<bool> m_hasBacklog;
+    Published<bool> m_marksNoneAsUrgent;
+    Published<bool> m_takesUrgentFirst;
     Published<unsigned> m_indexOfLastStarter;
 
     // Work that is left for later needs somebody who is going to look for it.
@@ -922,6 +947,12 @@ private:
     MonotonicTime m_timeOfNewStarter;
     MonotonicTime m_earliestBacklog;
     MonotonicTime m_startOfBacklog;
+    MonotonicTime m_endOfUrgency;
+    MonotonicTime m_endOfRecentInput;
+    uint32_t m_versionOfInput { 0 };
+    bool m_hadUnstarted { false };
+    Published<bool> m_areOnlyUrgentOverdue;
+    std::atomic<unsigned> m_turnOfOverdue { 0 };
 
     alignas(64) std::atomic<uint64_t> m_timesDormancyBegan { 0 };
     std::atomic<uint64_t> m_timesDormancyEnded { 0 };
