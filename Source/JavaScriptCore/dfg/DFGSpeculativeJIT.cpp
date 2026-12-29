@@ -15873,6 +15873,11 @@ void SpeculativeJIT::compileGetPropertyEnumerator(Node* node)
     if (node->child1().useKind() == CellUse || node->child1().useKind() == CellOrOtherUse) {
         JSValueOperand base(this, node->child1(), ManualOperandSpeculation);
         GPRTemporary scratch1(this);
+        // The structure that has been proven can be the one from before a change that another thread is making.
+        const bool loadsStructure = m_graph.usesThreads();
+        std::optional<GPRTemporary> scratch2;
+        if (loadsStructure)
+            scratch2.emplace(this);
 
         speculate(node, node->child1());
 
@@ -15911,7 +15916,7 @@ void SpeculativeJIT::compileGetPropertyEnumerator(Node* node)
             if (!hasIndexing)
                 skipIndexingMaskCheck = true;
             onlyStructure = baseValue.m_structure.onlyStructure();
-            if (onlyStructure)
+            if (onlyStructure && !loadsStructure)
                 rareData = onlyStructure->tryRareData();
         }
 
@@ -15926,7 +15931,9 @@ void SpeculativeJIT::compileGetPropertyEnumerator(Node* node)
             move(TrustedImmPtr(frozenRareData), scratch1GPR);
             loadPtr(Address(scratch1GPR, StructureRareData::offsetOfCachedPropertyNameEnumeratorAndFlag()), scratch1GPR);
         } else {
-            if (onlyStructure)
+            if (loadsStructure)
+                slowCases.append(emitLoadStructureOrBranchIfLocked(baseGPR, scratch1GPR, scratch2->gpr()));
+            else if (onlyStructure)
                 move(TrustedImmPtr(onlyStructure), scratch1GPR);
             else
                 emitLoadStructure(baseGPR, scratch1GPR);
@@ -16515,7 +16522,10 @@ void SpeculativeJIT::compileOwnPropertyKeysVariant(Node* node)
             speculateObject(node->child1(), objectGPR);
 
             JumpList slowCases;
-            emitLoadStructure(objectGPR, structureGPR);
+            if (m_graph.usesThreads())
+                slowCases.append(emitLoadStructureOrBranchIfLocked(objectGPR, structureGPR, scratchGPR));
+            else
+                emitLoadStructure(objectGPR, structureGPR);
             loadPtr(Address(structureGPR, Structure::previousOrRareDataOffset()), scratchGPR);
 
             slowCases.append(branchTestPtr(Zero, scratchGPR));

@@ -4194,7 +4194,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case ReflectOwnKeys: {
         if (node->child1().useKind() == ObjectUse) {
             auto& structureSet = forNode(node->child1()).m_structure;
-            if (structureSet.isFinite() && structureSet.size() == 1) {
+            // With threads, the structure that has been proven can be the one from before a change that another thread is making.
+            if (structureSet.isFinite() && structureSet.size() == 1 && !m_graph.usesThreads()) {
                 RegisteredStructure structure = structureSet.onlyStructure();
                 if (auto* rareData = structure->rareDataConcurrently()) {
                     if (!!rareData->cachedPropertyNamesConcurrently(node->cachedPropertyNamesKind())) {

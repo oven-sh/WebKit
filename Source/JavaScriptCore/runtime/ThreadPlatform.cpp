@@ -723,9 +723,10 @@ bool mayFenceAllThreads()
     return true;
 }
 
+// fenceAllThreads() tries until it succeeds. A sandbox can refuse for good.
 bool tryPrepareToFenceAllThreads()
 {
-    return true;
+    return tryFenceAllThreads();
 }
 
 bool tryFenceThread(Thread& thread)

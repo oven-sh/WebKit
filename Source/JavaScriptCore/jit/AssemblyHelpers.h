@@ -1358,6 +1358,8 @@ public:
     }
     
     void emitLoadStructure(RegisterID cell, RegisterID dest);
+    // Both at one moment. While another thread changes the attributes of a property, the object is locked and may have the new value already.
+    Jump emitLoadStructureOrBranchIfLocked(RegisterID cell, RegisterID dest, RegisterID scratch);
     void emitNonNullDecodeZeroExtendedStructureID(RegisterID source, RegisterID dest);
     void emitLoadPrototype(GPRReg objectGPR, GPRReg resultGPR, JumpList& slowPath);
 
