@@ -33,9 +33,12 @@ static constinit std::atomic<unsigned> s_numberOfExtraCarriers;
 static constexpr unsigned maxStartingCarriers = 12;
 static constexpr Seconds timeUntilCarrierIsUnused = 50_ms;
 static constexpr Seconds timeBetweenLooksAtLongRun = 100_ms;
-static constexpr Seconds timeToWarmUpFunction = 50_us;
 static constexpr unsigned slicesUntilOverdue = 5;
 static constexpr unsigned slicesUntilOverdueIfThreadsEnd = 50;
+static constexpr unsigned mostSlicesOfCredit = 150;
+static constexpr unsigned mostSlicesOfWarmUp = 500;
+static constexpr unsigned fewestCopiesForBacklog = 50;
+static constexpr unsigned mostRunningStrangers = 2;
 
 ThreadCarrierPool::ThreadCarrierPool(VMGroup& group, ThreadScheduler& scheduler)
     : m_group(group)
@@ -72,7 +75,7 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
         }
         if (uint32_t size = carrier.m_unstarted.size()) {
             result.numberOfUnstarted += size;
-            if (!result.victim && carrier.m_sightingOfUnstarted.age(carrier.m_unstarted.timesEmptied(), now) >= stealDelay)
+            if ((!result.victim || isLeftBehind(carrier)) && carrier.m_sightingOfUnstarted.age(carrier.m_unstarted.timesEmptied(), now) >= stealDelay)
                 result.victim = &carrier;
         }
         if (unsigned offers = isIdle && !carrier.passesOffersOn() ? 0 : carrier.m_released.numberOfOffers.get()) {
@@ -87,7 +90,7 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
         }
         unsigned fibers = carrier.m_numberOfFibers;
         ++result.numberOfOpen;
-        result.numberOfRunning += !isIdle;
+        result.numberOfRunning += !isIdle && !(m_hasBacklog && carrier.m_runsStranger);
         result.numberOfEmpty += !fibers;
         result.numberOfCrowded += m_movesThreads && !m_hasSeveralRealms && !isIdle && carrier.numberOfFibers() > 1;
         if (!fibers || (isIdle && !isWanted))
@@ -892,11 +895,12 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
     bool isStuck = isBlocked && carrier.m_sightingOfBlocked.age(carrier.m_numberOfSwitches, now) >= 0.5_ms;
     // From then on the system shares its core out.
     bool runsForLong = m_keepsThreadsApart && !carrier.m_isStoppedForIdling && carrier.m_sightingOfSameThread.age(carrier.m_numberOfSwitches + carrier.m_numberOfFinishedThreads + carrier.m_numberOfEntries, now) >= 100_ms;
+    runsForLong &= !carrier.m_worksOffBacklog;
     isStuck |= runsForLong;
     if (isStuck != carrier.m_isStuck)
         carrier.m_isStuck = isStuck;
     Engrossed engrossed = Engrossed::No;
-    if (m_keepsThreadsApart && !isStuck && !carrier.m_isStoppedForIdling) {
+    if (m_keepsThreadsApart && !isStuck && !carrier.m_isStoppedForIdling && !carrier.m_worksOffBacklog) {
         Seconds slice = Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
         if (Seconds age = carrier.m_sightingOfOwnWork.age(carrier.m_timesOutOfWork + carrier.m_numberOfEntries, now); age >= slicesUntilOverdue * slice)
             engrossed = age >= slicesUntilOverdueIfThreadsEnd * slice ? Engrossed::ForLong : Engrossed::Lately;
@@ -929,41 +933,98 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
     return true;
 }
 
-// With the JIT a new VM is slow at first, which makes more Threads overdue. So the pool grows no faster than VMs warm up.
-COLD bool ThreadCarrierPool::tryTakeTurnToGrow(const Survey& survey, MonotonicTime now)
+// True if all cores work it off. A Thread that spins until another has started neither ends nor keeps getting to new functions.
+COLD bool ThreadCarrierPool::updateBacklog(MonotonicTime now)
+{
+    Seconds slice = Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
+    Seconds patience = slicesUntilOverdueIfThreadsEnd * slice;
+    auto copiesOf = [](ThreadCarrier* carrier) { return carrier->m_hasVM ? carrier->m_member->numberOfCopies.load(std::memory_order_relaxed) : 0; };
+    size_t unstarted = 0;
+    // The VM that has run a function first has no copy of it.
+    unsigned mostCopies = 0;
+    for (ThreadCarrier* carrier : carriers()) {
+        unstarted += carrier->m_unstarted.size();
+        mostCopies = std::max(mostCopies, copiesOf(carrier));
+        if (uint64_t started = carrier->m_numberOfStartedThreads; std::exchange(carrier->m_startedAtLastLook, started) != started && carrier->m_index != m_indexOfLastStarter) {
+            m_indexOfLastStarter = carrier->m_index;
+            // The Threads of several starters are taken in no order.
+            if (now - std::exchange(m_timeOfNewStarter, now) < mostSlicesOfCredit * slice)
+                m_earliestBacklog = now + mostSlicesOfCredit * slice;
+        }
+    }
+    if (!m_hasBacklog)
+        m_startOfBacklog = now;
+    if (bool hasBacklog = unstarted > width() && mostCopies >= fewestCopiesForBacklog && now >= m_earliestBacklog; hasBacklog != m_hasBacklog)
+        m_hasBacklog = hasBacklog;
+
+    unsigned working = 0;
+    bool isAnyOverdue = false;
+    for (ThreadCarrier* carrier : carriers()) {
+        MonotonicTime& end = carrier->m_endOfCredit;
+        Seconds sinceTaken = carrier->m_sightingOfTaken.age(carrier->m_numberOfThreadsTakenInTurn, now);
+        if (unsigned copies = copiesOf(carrier), before = std::exchange(carrier->m_copiesAtLastLook, copies); copies > before && sinceTaken < mostSlicesOfWarmUp * slice)
+            end = std::max(end, std::min(std::max(end, now) + (copies - before) * slice, now + patience));
+        uint64_t finished = carrier->m_numberOfFinishedThreads;
+        bool isLikelyToEnd = std::min(carrier->m_sightingOfEnds.age(finished, now), now - m_startOfBacklog) < patience;
+        if (!sinceTaken && finished && isLikelyToEnd)
+            end = std::max(end, now + std::min(mostCopies, mostSlicesOfCredit) * slice);
+
+        bool isWaiting = (carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit)) || (carrier->m_isStuck && carrier->isInBlockingCall());
+        // The starter takes its newest Thread, and may never get to the oldest.
+        bool works = m_hasBacklog && now < end && !isWaiting && !carrier->m_runsStranger && !carrier->isRoot() && carrier->m_index != m_indexOfLastStarter;
+        if (works != carrier->m_worksOffBacklog)
+            carrier->m_worksOffBacklog = works;
+        working += works;
+        if (isLeftBehind(*carrier) && carrier->m_unstarted.size())
+            isAnyOverdue |= carrier->m_sightingOfOldest.age(carrier->m_unstarted.positionOfOldest(), now) >= patience;
+    }
+    return working >= width() && !isAnyOverdue;
+}
+
+// A Thread whose function no carrier is running may have nothing to do with the backlog.
+COLD JSThread* ThreadCarrierPool::findStranger(ThreadCarrier* taker)
+{
+    Vector<const void*, 16> functions;
+    for (ThreadCarrier* carrier : carriers().subspan(1)) {
+        bool runs = !(carrier->m_inbox.load() & (ThreadCarrier::isIdleBit | ThreadCarrier::isInEventLoopBit));
+        // The next would probably queue on that Lock too.
+        if (carrier != taker && (runs || (carrier->m_isPrivate && carrier->m_lastWaitWasForLock)))
+            functions.appendIfNotContains(carrier->m_function.get());
+    }
+    for (ThreadCarrier* carrier : carriers()) {
+        if (JSThread* thread = carrier->m_unstarted.size() ? carrier->m_unstarted.findStranger(functions.span(), taker) : nullptr)
+            return thread;
+    }
+    return nullptr;
+}
+
+// False if there is one, and no carrier for it.
+COLD bool ThreadCarrierPool::tryStartStranger(const Survey& survey, MonotonicTime now)
 {
     assertIsHeld(m_lock);
-    unsigned busy = survey.numberOfRunning + survey.numberOfLongRunning + m_numberOfStartingCarriers;
-    if (!threadsUseJIT() || !m_keepsThreadsApart || busy < width() || m_numberOfCarriersInUse < m_numberOfCarriers)
-        return true;
-    // The last turn went to a Thread that is waiting, maybe for the next.
-    ThreadCarrier& newest = *carriers().back();
-    if ((newest.m_inbox.load() & ThreadCarrier::isInEventLoopBit) || ((newest.m_isPrivate ? !newest.m_lastWaitWasForLock : !!newest.m_isStuck) && newest.isInBlockingCall()))
-        return true;
-
-    unsigned functions = 0;
-    uint32_t finished = 0;
-    Seconds longestWait;
+    unsigned running = 0;
     for (ThreadCarrier* carrier : carriers()) {
-        finished += carrier->m_numberOfFinishedThreads;
-        if (carrier->m_hasVM)
-            functions = std::max(functions, carrier->m_member->numberOfCopies.load(std::memory_order_relaxed));
-        if (carrier->m_unstarted.size())
-            longestWait = std::max(longestWait, carrier->m_sightingOfOldest.age(carrier->m_unstarted.positionOfOldest(), now));
+        if (carrier->m_requests.load() & ThreadCarrier::StartStranger) {
+            if (now < m_timeToAskForStrangerAgain)
+                return true;
+            // It had taken another Thread by then.
+            carrier->m_requests.fetch_and(~static_cast<uint32_t>(ThreadCarrier::StartStranger));
+        }
+        running += carrier->m_runsStranger && !carrier->m_isStuck && !(carrier->m_inbox.load() & ThreadCarrier::isInEventLoopBit);
     }
-    Seconds slice = Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
-    Seconds warmUp = std::min(functions * timeToWarmUpFunction, slicesUntilOverdueIfThreadsEnd * slice);
-    if (warmUp <= slicesUntilOverdue * slice)
+    if (running >= mostRunningStrangers || survey.numberOfRunning < width() || m_numberOfStartingCarriers || isTerminating() || !findStranger(nullptr))
         return true;
-    // No VM becomes free, so waiting saves none.
-    if (m_sightingOfFinished.age(finished, now) >= 5 * warmUp)
+    m_timeToAskForStrangerAgain = now + slicesUntilOverdueIfThreadsEnd * Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
+    if (survey.taker && !survey.taker->m_numberOfFibers) {
+        survey.taker->request(ThreadCarrier::StartStranger);
         return true;
-    // One now and then costs little.
-    Seconds sinceLast = now - m_timeOfLastGrowthWhileBusy;
-    if (std::min(longestWait, sinceLast) < warmUp && sinceLast < 10 * warmUp)
+    }
+    if (m_cannotGrow || survey.numberOfOpen >= mostOpenCarriers() || now < m_timeToGrowForStranger)
         return false;
-    m_timeOfLastGrowthWhileBusy = now;
-    return true;
+    if (tryAddCarrier(ThreadCarrier::StartStranger))
+        return true;
+    m_timeToGrowForStranger = now + 100_ms;
+    return false;
 }
 
 // Those that are running may be spinning until one of the others has run.
@@ -1009,10 +1070,10 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     }
     if (!victim)
         return;
-    MonotonicTime timeOfPreviousStart = std::exchange(m_timeOfLastOverdueStart, now);
+    m_timeOfLastOverdueStart = now;
     m_overdueVictim.store(victim);
 
-    unsigned limit = std::max(m_targetSize + std::min(m_targetSize, Options::jsThreadSpareCarriers()), m_keepsThreadsApart ? m_mostThreadsKeptApart.get() : 0);
+    unsigned limit = mostOpenCarriers();
     unsigned waiting = victim->m_unstarted.size() + std::max<unsigned>(victim->m_released.numberOfOffers, stalledOffers);
     for (unsigned count = std::min(m_numberOfOverdueStarts, waiting); count--;) {
         auto load = [&](ThreadCarrier* carrier) -> uint64_t {
@@ -1034,11 +1095,6 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         if (load(host) && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit) {
             if (m_keepsThreadsApart && m_numberOfStartingCarriers >= maxStartingCarriers)
                 break;
-            if (!stalledOffers && !tryTakeTurnToGrow(survey, now)) {
-                if (bool hasStartedNone = count + 1 == std::min(m_numberOfOverdueStarts, waiting); hasStartedNone)
-                    m_timeOfLastOverdueStart = timeOfPreviousStart;
-                return;
-            }
             if (tryAddCarrier(ThreadCarrier::StartOverdue))
                 continue;
             stopKeepingThreadsApart();
@@ -1114,6 +1170,7 @@ void ThreadCarrierPool::runMonitor()
         MonotonicTime now = MonotonicTime::now();
         MonotonicTime next = std::min(m_scheduler.askRootToLookAtFailures(now, m_isActive.load()), m_scheduler.deferredErrors().timeToLook());
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
+        bool isBacklogWorkedOff = threadsUseJIT() && updateBacklog(now);
         bool isAnyEngrossed = false;
         bool isAnyStuckOutsideLoop = false;
         for (ThreadCarrier* carrier : carriers()) {
@@ -1199,7 +1256,11 @@ void ThreadCarrierPool::runMonitor()
                 found.stranded->m_sightingOfOldest.forget();
             }
         }
-        startOverdueThreads(found, now);
+        if (m_hasBacklog && tryStartStranger(found, now) && isBacklogWorkedOff && !found.numberOfOffers) {
+            m_numberOfOverdueStarts = 1;
+            m_timeOfLastOverdueStart = now;
+        } else
+            startOverdueThreads(found, now);
         deactivateIfNoThreadIsLeft();
         if (!isBusy && !isAnyStuckOutsideLoop)
             next = std::min(next, askRootToLookForDeadlock(now));
