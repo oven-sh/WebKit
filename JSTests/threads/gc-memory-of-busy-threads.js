@@ -1,7 +1,9 @@
-//@ requireOptions("--useJSThreads=1")
+//@ requireOptions("--useJSThreads=1", "--gcMaxHeapSize=33554432")
 load("./resources/harness.js", "caller relative");
 
 // No thread ever waits, so each frees its blocks while it allocates.
+// It rightly keeps those for its part of eden, which is ten times what could be allocated during a pause: over 200 MB in
+// optimized code. So gcMaxHeapSize holds eden at its minimum, in every tier and on every machine.
 const MB = 1024 * 1024;
 const numberOfThreads = 1;
 const progress = { built: 0, isDone: false };
@@ -17,7 +19,8 @@ function build()
     // These have finalizers, but no destructors.
     for (let i = 0; i < 4000; ++i)
         kept.push(new Uint8Array(4096));
-    return kept.length;
+    // A compilation for entry at one of these loops holds the array until it is over.
+    return kept.fill(null).length;
 }
 
 function makeGarbage()
@@ -27,10 +30,6 @@ function makeGarbage()
         sum += [i, i + 1].length + (i % 100 ? 0 : new Uint8Array(4096).length);
     return sum;
 }
-
-// The faster a thread allocates, the larger is eden, and so are the blocks that it keeps for that. In optimized code they are as large as those that it should free.
-if (globalThis.noDFG)
-    noDFG(makeGarbage);
 
 function test()
 {
