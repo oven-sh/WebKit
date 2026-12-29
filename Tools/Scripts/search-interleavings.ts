@@ -41,7 +41,7 @@ if (listing.status)
     throw new Error(`${jsc}: ${listing.status} ${listing.output}`);
 const spaces = Object.entries<number>(JSON.parse(listing.output.trim().split("\n").at(-1)!)).filter(([name]) => name.match(flags.spaces))
     .map(([name, size]) => {
-        const batch = name.includes("unfired") ? 20 : /random|racing/.test(name) ? 100 : 500, next = Math.floor(size * +flags.from);
+        const batch = /unfired|first/.test(name) ? 20 : /random|racing/.test(name) ? 100 : 500, next = Math.floor(size * +flags.from);
         return { name, size, batch, next, end: Math.min(Math.floor(size * +flags.to), flags.quick ? next + 4 * batch : size), counts: { } as Record<string, number> };
     });
 const furthestBehind = () => spaces.filter(space => space.next < space.end).sort((a, b) => a.next / a.size - b.next / b.size)[0];
