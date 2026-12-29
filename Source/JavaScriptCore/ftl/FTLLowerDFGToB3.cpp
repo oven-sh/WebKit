@@ -17471,7 +17471,7 @@ IGNORE_CLANG_WARNINGS_END
                     AllowMacroScratchRegisterUsage allowScratch(jit);
                     if (!CodeInvalidation::fencesOtherThreads())
                         jit.loadFence();
-                    auto shouldExit = jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::AbsoluteAddress(state->jitCode->common.addressOfShouldExit()));
+                    auto shouldExit = state->jitCode->common.branchIfShouldExit(jit);
                     params.addLatePath([=](CCallHelpers& jit) {
                         shouldExit.link(&jit);
                         if (isInWrite)

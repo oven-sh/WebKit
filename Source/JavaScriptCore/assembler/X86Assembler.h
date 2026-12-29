@@ -2058,6 +2058,12 @@ public:
         }
     }
     
+    void cmpb_im(int imm, uint32_t address)
+    {
+        m_formatter.oneByteOpAddr(OP_GROUP1_EbIb, GROUP1_OP_CMP, address);
+        m_formatter.immediate8(imm);
+    }
+
     void cmpb_im(int imm, int offset, RegisterID base)
     {
         m_formatter.oneByteOp(OP_GROUP1_EbIb, GROUP1_OP_CMP, base, offset);
