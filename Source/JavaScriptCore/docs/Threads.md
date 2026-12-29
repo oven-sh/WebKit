@@ -158,16 +158,15 @@ How Threads are started would not tell: a bundler starts one whenever it has rea
 Any other Thread waits for all that are ahead of it, so a rare request does too if it starts more than 16, or if others start 16 while it awaits something. Each of those that never ends takes a core's turn for its warm-up and up to 300 ms.
 Threads that each take longer than that still get a VM each, and so may those of several starters.
 
-What loses by it is a rare request to an overloaded process. With Fastify on four cores, a short request every 300 ms, and long ones that run Prettier:
+What loses by it is a rare request to an overloaded process, and a Thread behind others that never end. The first row and the last have to be fixed before the JIT is the default.
 
-| Long requests | Short request | Without backlogs | With |
-| --- | --- | --- | --- |
-| 8 at a time, a Thread each | One Thread: the slowest of the first 5 s | 86 ms | 208 ms |
-| 32 at a time, a Thread each | The same | 325 ms | 537 ms |
-| 2 at a time, 64 Threads each | 64 Threads: the slowest of the first 5 s | 667 ms | 1,739 ms |
-| The same | 64 Threads: the median after that | 60 ms | 482 ms |
+| What waits | Without backlogs | With |
+| --- | --- | --- |
+| A rare Fastify request that starts 20 Threads behind 256 jobs: the median, and the slowest | 27 ms, 1.2 s | 1,190 ms, 4.6 s |
+| A rare request beside 8 long ones, in the first 5 s of load | 82 ms | 303 ms |
+| The last of 64 busy Threads that never end, on one core, and on four | 0.5 s, 0.55 s | 6.7 s, 1.8 s |
 
-The first two are level after that. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
+Beside 32 long requests the second takes up to 1.2 s. A short Thread that neither input nor a timer has started can wait for seconds. A limit of 1 to 3 s on every wait made a build on one core twice as slow.
 A build during steady input is as slow as without backlogs. A queue that a timer refills gets further VMs until its first Threads have all started: 8 on one core, for a queue of 24.
 
 ### What Threads of one carrier still share
