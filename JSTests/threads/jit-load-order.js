@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useConcurrentJIT=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=1000")
+//@ requireOptions("--useJSThreads=1", "--useConcurrentJIT=0", "--validateDoesGC=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=1000")
 //@ requireOptions("--thresholdForOptimizeAfterWarmUp=1000", "--thresholdForOptimizeAfterLongWarmUp=1000", "--thresholdForOptimizeSoon=1000") # The caches have to fill first.
 load("./resources/meetings.js", "caller relative");
 
@@ -158,4 +158,30 @@ atEachNode("a miss that has been folded", {
     use(o) { return o.x; },
     change(o) { inherited.x = 15; delete o.x; },
     check: isNot("undefined"),
+});
+
+const variables = (() => {
+    let data, flag;
+    return { clear() { data = flag = 0; }, store(n) { data = n | 0; flag = n | 0; data = n + 1 | 0; }, read: () => `${flag},${data}` };
+})();
+atEachNode("a store that a flag announces and another replaces", {
+    make: () => { variables.clear(); return [{ seen: "" }]; },
+    use() { variables.store(1); },
+    change(o) { o.seen = variables.read(); },
+    check: (_, o) => o.seen !== "1,0",
+});
+
+const halves = new Float16Array(1), words = new Int32Array(1);
+atEachNode("a Float16 in a loop", {
+    make: () => { halves[0] = words[0] = 0; return [3]; },
+    use(turns) {
+        let ahead = 0, isUp = 0;
+        do {
+            ahead |= isUp > halves[0];
+            isUp = words[0];
+        } while (turns = turns - 1 | 0);
+        return ahead;
+    },
+    change() { halves[0] = 1; words[0] = 1; },
+    check: ahead => !ahead,
 });

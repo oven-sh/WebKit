@@ -69,7 +69,7 @@ public:
     {
         ASSERT(m_graph.m_fixpointState == FixpointNotConverged);
         
-        auto originOfFold = [this] { return m_node->origin.semantic; };
+        auto originOfFold = [this] { return SharedHeap::markFold(m_insertionSet, m_block, m_nodeIndex); };
         DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
         m_changed = false;

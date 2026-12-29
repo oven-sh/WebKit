@@ -260,16 +260,6 @@ Value* Procedure::addBoolConstant(Origin origin, TriState triState)
     return addIntConstant(origin, Int32, value);
 }
 
-bool Procedure::mayRaceSlow(const Value* value) const
-{
-    auto* memory = value->as<MemoryValue>();
-    if (!memory || (memory->isLoad() && memory->readsMutability() == Mutability::Immutable))
-        return false;
-    return std::ranges::none_of(m_rangesWithoutRaces, [&](HeapRange range) {
-        return range.begin() <= memory->range().begin() && memory->range().end() <= range.end();
-    });
-}
-
 void Procedure::resetValueOwners()
 {
     for (BasicBlock* block : *this) {
