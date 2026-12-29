@@ -559,6 +559,18 @@ A callback can be closed while it runs, and its thunk goes on after the thread c
 its next callback has returned. A VM that is blocked outside any FFI call keeps the code of its last one, and a call keeps no more than that of a callback of another `VMGroup`. Nothing covers the instructions ahead of `runCallbackOfBlockedCall()`: to close a callback
 that native code may be about to call remains the program's error.
 
+### Freeing buffers at an exit
+
+A terminated Thread goes on from a blocking call to its next poll, and can use any buffer on the way. An embedder that frees the bytes of buffers cannot wait for the Threads to end,
+because its cleanup may be what ends their calls. So the root calls `VMGroup::endScriptAfterCalls()` first.
+
+- No Thread starts from then on, and a wait ends by termination even if it has been notified.
+- A blocking call leaves the termination pending (`BlockingScope::didCall()`), so **native code has to expect that exception behind a `BlockingScope`**. It still runs until it checks.
+  A wait of the engine's own after which nothing may be thrown uses `BlockingScopeInOperation`.
+- The callback of a blocked FFI call is not called, and gives zero.
+
+It waits for nothing. A Thread that is running, or in a system call without a `BlockingScope`, still goes on to its next poll. A native lock that script would have released behind the call stays held.
+
 ## Array built-ins
 
 The native functions of `Array.prototype` lock an array for the whole call, and so do spread and `Array.from()`. One that changes
