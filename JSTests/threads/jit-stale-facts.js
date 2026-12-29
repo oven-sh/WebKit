@@ -204,3 +204,20 @@ atEachNode("the length of a new butterfly, behind a flag", {
     change(list, flag) { list.push(...new Array(99).fill(1)); flag.isOn = true; },
     check: ([, isOn, length]) => !isOn || length === 100,
 });
+
+const withoutPrototype = (...names) => Object.assign(Object.create(null), objectWith(...names));
+var storeByKey;
+for (const [first, change] of [[["a"], p => { p.y = "theirs"; }], [six.slice(0, 5), Object.preventExtensions]]) {
+    atEachNode("a store whose key turns out to be constant", {
+        prepare(place) {
+            storeByKey = new Function("object", "key", "value", `object[key] = value; // ${first} ${place}`);
+            for (let i = 0; i < 300; ++i)
+                storeByKey(withoutPrototype("a"), i & 1 ? "k" : "l", i);
+        },
+        make: () => [withoutPrototype(...first, "m")],
+        others: [() => [withoutPrototype(...first, "n")]],
+        use(p) { const a = p.a; storeByKey(p, "x", "mine"); return a && p.x; },
+        change,
+        check: (result, p) => result === p.x,
+    });
+}

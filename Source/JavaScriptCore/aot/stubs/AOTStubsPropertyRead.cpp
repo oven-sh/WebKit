@@ -688,6 +688,9 @@ static void addToDictionary(StubAssembler& jit, const ObjectLookupRegisters& r, 
     jit.loadPtr(Address(table, PropertyTable::offsetOfDeletedOffsets()), deletedOffsets);
     Jump hasNoDeletedOffsets = jit.branchTestPtr(CCallHelpers::Zero, deletedOffsets);
     cannot.append(jit.branchTest32(CCallHelpers::NonZero, Address(deletedOffsets, Vector<PropertyOffset>::sizeMemoryOffset())));
+    // See PropertyTable::DeletedOffsets.
+    if (jit.options().usesThreads)
+        cannot.append(jit.branchTestPtr(CCallHelpers::Zero, Address(deletedOffsets, Vector<PropertyOffset>::bufferMemoryOffset())));
     hasNoDeletedOffsets.link(&jit);
     jit.load32(Address(table, PropertyTable::offsetOfKeyCount()), offset);
     jit.load8(Address(structure, Structure::inlineCapacityOffset()), scratch);

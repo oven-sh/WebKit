@@ -455,6 +455,7 @@ String AbstractInterpreter<AbstractStateType>::tryGetConstantString(Node* childN
 template<typename AbstractStateType>
 bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimit, Node* node)
 {
+    auto foldScope = m_graph.keepLoads();
     verifyEdges(node);
     
     m_state.createValueForNode(node);
@@ -5816,6 +5817,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case FilterInByStatus:
     case FilterDeleteByStatus:
     case RetestStructure:
+    case CheckReload:
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case ClearCatchLocals:

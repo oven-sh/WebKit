@@ -17,6 +17,7 @@
 
 namespace JSC {
 
+class JSValue;
 class MacroAssembler;
 class PutByVariant;
 class Structure;
@@ -24,7 +25,11 @@ class Structure;
 namespace DFG {
 
 class Graph;
+class InPlaceAbstractState;
+class InsertionSet;
+class RegisteredStructureSet;
 struct AbstractValue;
+struct NodeOrigin;
 struct StorageAccessData;
 
 // What the phases do differently if Graph::usesThreads(). See "The heap" in docs/ThreadsJIT.md.
@@ -39,16 +44,6 @@ struct Hold {
 };
 
 struct State {
-    // A node that is executed finds the heap as it is, and not as the abstract interpreter knows it. So that concludes from what
-    // may be stale only for constant folding, which takes the conclusion back unless it replaces the node.
-    bool mayConclude { false };
-    bool didConclude { false };
-    bool tryConclude()
-    {
-        didConclude |= mayConclude;
-        return mayConclude;
-    }
-
     // A read whose answer can change is only folded where it can have an invalidation point. CSE removes that unless a load lies in front.
     Function<bool()> tryAddInvalidationPoint;
 
@@ -57,8 +52,11 @@ struct State {
     HashMap<Node*, Hold> holdsOfStores;
 };
 
+// A node that is executed finds the heap as it is. So the abstract interpreter concludes nothing about it from what may be stale.
 void forgetStructureIfReadAgain(Graph&, Node*, Edge, AbstractValue&);
 void forgetValueIfLoaded(Graph&, Node*, AbstractValue&);
+// For one who replaces the node with the result.
+JSValue tryFoldLoad(Graph&, Node*, InPlaceAbstractState&);
 
 // Whoever lets a proof stand for a node's look at an operand's header puts a RetestStructure in its place.
 bool needsRetest(Graph&, Node*, Edge);
@@ -67,6 +65,10 @@ Node* createRetest(Graph&, NodeOrigin, Node* object, const RegisteredStructureSe
 // If the node stays in the code, no older value of these may be used behind it.
 using Heaps = Vector<AbstractHeap, 24>;
 Heaps heapsObservedBy(Graph&, Node*);
+
+// An object that has been loaded before can be used again, with all that is known of it, if a second load finds the same.
+bool mayCompareWithOlderValue(Graph&, Node*);
+void insertReload(Graph&, InsertionSet&, unsigned index, NodeOrigin, Node* load, Node* olderValue);
 
 bool tryFoldProperty(Graph&, Structure*, PropertyOffset);
 void describeStore(Graph&, StorageAccessData&, const PutByVariant&);

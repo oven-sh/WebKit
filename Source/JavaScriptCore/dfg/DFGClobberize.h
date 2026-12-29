@@ -1698,6 +1698,10 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         def(HeapLocation(ButterflyLoc, JSObject_butterfly, node->child1()), LazyNode(node->child2().node()));
         return;
         
+    case CheckReload:
+        def(PureValue(node));
+        return;
+
     case CheckButterfly:
         read(JSObject_butterfly);
         return;

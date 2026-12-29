@@ -91,6 +91,14 @@ auto PlainStores::claim(unsigned key, Claim wanted) -> Claim
     return wanted;
 }
 
+void PlainStores::willDestroyAllVMs()
+{
+    auto users = [&] {
+        Locker locker { m_lock };
+        return std::exchange(m_users, { });
+    }();
+}
+
 void PlainStores::dropPassingClaimsIfMany()
 {
     if (m_numberOfPassingClaims < numberOfKeys / 16)

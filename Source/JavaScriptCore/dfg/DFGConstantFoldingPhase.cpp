@@ -141,9 +141,10 @@ public:
     }
 
 private:
-    NEVER_INLINE void beginNodeWithThreads(unsigned indexInBlock, Node* node)
+    // True if the node has become a constant.
+    NEVER_INLINE bool beginNodeWithThreads(unsigned indexInBlock, Node* node)
     {
-        m_graph.m_sharedHeap.mayConclude = true;
+        m_graph.setReplacesFoldedLoads(true);
         m_graph.doToChildren(node, [&](Edge edge) {
             if (edge->isTuple())
                 return;
@@ -159,20 +160,25 @@ private:
                 value.m_structure.makeTop();
         });
         if (!node->origin.exitOK || !node->hasResult() || node->hasConstant())
-            return;
+            return false;
         m_graph.m_sharedHeap.tryAddInvalidationPoint = [=, this, hasPoint = false]() mutable {
             if (!std::exchange(hasPoint, true))
-                m_insertionSet.insertNode(indexInBlock, SpecNone, InvalidationPoint, node->origin);
+                m_insertionSet.insertNode(indexInBlock, SpecNone, InvalidationPoint, node->origin)->mergeFlags(NodeGuardsFold);
             return true;
         };
+
+        JSValue value = SharedHeap::tryFoldLoad(m_graph, node, m_state);
+        if (!value || (node->hasDoubleResult() && !value.isNumber()))
+            return false;
+        m_insertionSet.insertCheck(m_graph, indexInBlock, node);
+        m_graph.convertToConstant(node, m_graph.freeze(value));
+        return true;
     }
 
-    NEVER_INLINE void finishNodeWithThreads(unsigned indexInBlock, Node* node, NodeType originalOp)
+    NEVER_INLINE void finishNodeWithThreads(Node* node, NodeType originalOp)
     {
-        m_graph.m_sharedHeap.mayConclude = false;
+        m_graph.setReplacesFoldedLoads(false);
         m_graph.m_sharedHeap.tryAddInvalidationPoint = nullptr;
-        if (std::exchange(m_graph.m_sharedHeap.didConclude, false) && node->op() == originalOp && m_state.isValid())
-            m_interpreter.execute(indexInBlock);
         while (!m_retests.isEmpty()) {
             Node* retest = m_retests.takeLast();
             bool isOwnRead = node->op() == GetByOffset && node->child2().node() == retest->child1().node();
@@ -198,13 +204,13 @@ private:
             bool alreadyHandled = false;
             bool eliminated = false;
 
-            if (m_graph.usesThreads()) [[unlikely]]
-                beginNodeWithThreads(indexInBlock, node);
-            auto takeConclusionBack = makeScopeExit([&, op = node->op()] {
+            auto finishNode = makeScopeExit([&, op = node->op()] {
                 if (m_graph.usesThreads()) [[unlikely]]
-                    finishNodeWithThreads(indexInBlock, node, op);
+                    finishNodeWithThreads(node, op);
             });
-                    
+            if (m_graph.usesThreads()) [[unlikely]]
+                changed |= beginNodeWithThreads(indexInBlock, node);
+
             switch (node->op()) {
             case BooleanToNumber: {
                 if (node->child1().useKind() == UntypedUse

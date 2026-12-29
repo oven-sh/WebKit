@@ -15112,7 +15112,7 @@ bool ByteCodeParser::parse()
 {
     m_graph.m_sharedHeap.tryAddInvalidationPoint = [this] {
         if (m_exitOK && (m_currentBlock->isEmpty() || m_currentBlock->last()->op() != InvalidationPoint))
-            addToGraph(InvalidationPoint);
+            addToGraph(InvalidationPoint)->mergeFlags(NodeGuardsFold);
         return m_exitOK;
     };
 

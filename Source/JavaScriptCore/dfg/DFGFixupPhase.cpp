@@ -3950,6 +3950,7 @@ private:
         case FilterInByStatus:
         case FilterDeleteByStatus:
         case RetestStructure:
+        case CheckReload:
         case FilterCheckPrivateBrandStatus:
         case FilterSetPrivateBrandStatus:
         case InvalidationPoint:

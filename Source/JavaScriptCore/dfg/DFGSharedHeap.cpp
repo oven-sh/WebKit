@@ -14,12 +14,11 @@
 #include "DFGDoesGC.h"
 #include "DFGDominators.h"
 #include "DFGGraph.h"
+#include "DFGInPlaceAbstractState.h"
 #include "DFGInsertionSet.h"
 #include "DFGNaturalLoops.h"
 #include "DFGPhase.h"
 #include "DFGSharedElements.h"
-#include "GetByStatus.h"
-#include "InByStatus.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
 #include "ProbeContext.h"
@@ -122,18 +121,13 @@ void forgetStructureIfReadAgain(Graph& graph, Node* node, Edge edge, AbstractVal
             return;
         break;
 
-    // Constant folding drops the cases that the proof rules out.
-    case MultiGetByOffset:
     case MultiPutByOffset:
-    case MatchStructure:
-        if (graph.m_sharedHeap.mayConclude || edge.node() != node->child1().node())
+        if (edge.node() != node->child1().node())
             return;
         break;
 
     default:
         if (!mayConcludeFromHeader(graph, node))
-            return;
-        if (graph.m_sharedHeap.tryConclude())
             return;
         // The back ends assert that an array mode has been checked.
         if (node->hasArrayMode() && node->arrayMode().isSpecific() && node->op() != Arrayify && node->op() != ArrayifyToStructure)
@@ -146,9 +140,7 @@ void forgetStructureIfReadAgain(Graph& graph, Node* node, Edge edge, AbstractVal
 
 void forgetValueIfLoaded(Graph& graph, Node* node, AbstractValue& value)
 {
-    if (node->hasConstant() || heapsObservedBy(graph, node).isEmpty())
-        return;
-    if (graph.m_sharedHeap.tryConclude())
+    if (node->hasConstant() || (heapsObservedBy(graph, node).isEmpty() && !(node->flags() & NodeIsReload)) || clobbersHeap(graph, node))
         return;
     switch (node->result()) {
     case NodeResultBoolean:
@@ -172,6 +164,29 @@ void forgetValueIfLoaded(Graph& graph, Node* node, AbstractValue& value)
         return value.makeHeapTop();
     default:
         return;
+    }
+}
+
+JSValue tryFoldLoad(Graph& graph, Node* node, InPlaceAbstractState& state)
+{
+    switch (node->op()) {
+    case GetByOffset:
+    case GetGetterSetterByOffset: {
+        JSValue value = graph.tryGetConstantProperty(state.forNode(node->child2()), node->storageAccessData().offset);
+        return value && value.isGetterSetter() == (node->op() == GetGetterSetterByOffset) ? value : JSValue();
+    }
+    case GetClosureVar:
+    case GetLazyClosureVar:
+        return graph.tryGetConstantClosureVar(state.forNode(node->child1()), node->scopeOffset());
+    case GetPrototypeOf: {
+        AbstractValue& object = state.forNode(node->child1());
+        RegisteredStructure structure = object.m_structure.onlyStructure();
+        if (object.isType(SpecObject) && structure && structure->hasMonoProto() && !structure->typeInfo().overridesGetPrototype())
+            return structure->storedPrototype();
+        return { };
+    }
+    default:
+        return { };
     }
 }
 
@@ -216,6 +231,9 @@ static bool isShared(AbstractHeapKind kind)
 Heaps heapsObservedBy(Graph& graph, Node* node)
 {
     Heaps heaps;
+    // It finds nothing new, or exits.
+    if (node->flags() & NodeIsReload)
+        return heaps;
     if (!node->hasResult() && !node->isTuple() && node->op() != CheckStructure && node->op() != CheckStructureOrEmpty) {
         // That the store was in bounds tells of the current length.
         if (overwritesElement(graph, node) || node->op() == AccessSharedElements)
@@ -252,6 +270,42 @@ Heaps heapsObservedBy(Graph& graph, Node* node)
     if (!heaps.isEmpty())
         heaps.appendList({ AbstractHeap(Watchpoint_fire), AbstractHeap(JSCell_structureID) });
     return heaps;
+}
+
+bool mayCompareWithOlderValue(Graph& graph, Node* node)
+{
+    if (node->flags() & NodeIsReload)
+        return false;
+    switch (node->op()) {
+    case GetArrayLength:
+        return node->flags() & NodeNeedsNoRetest;
+    case GetByVal:
+        if (node->arrayMode().type() != Array::Contiguous || !node->arrayMode().isInBounds())
+            return false;
+        [[fallthrough]];
+    case GetByOffset:
+    case GetClosureVar:
+    case GetGlobalVar:
+    case GetGlobalLexicalVariable:
+        return node->result() == NodeResultJS && node->prediction() & SpecCell && isCellOrOtherSpeculation(node->prediction() & ~SpecEmpty)
+            && node->origin.exitOK && !graph.hasExitSite(node, BadConstantValue);
+    default:
+        return false;
+    }
+}
+
+void insertReload(Graph& graph, InsertionSet& insertionSet, unsigned index, NodeOrigin origin, Node* load, Node* olderValue)
+{
+    // A length that is too short exits, and one that is too long finds a hole.
+    if (load->op() == GetArrayLength)
+        return;
+    Node* reload = graph.cloneAndAdd(*load);
+    if (load->flags() & NodeHasVarArgs)
+        reload->children = graph.copyVarargChildren(load);
+    reload->origin = origin;
+    reload->mergeFlags(NodeIsReload);
+    insertionSet.insert(index, reload);
+    insertionSet.insertNode(index, SpecNone, CheckReload, origin, Edge(reload), Edge(olderValue));
 }
 
 bool tryFoldProperty(Graph& graph, Structure* structure, PropertyOffset offset)
@@ -346,6 +400,7 @@ static bool isBrief(Graph& graph, Node* node)
     case BooleanToNumber:
     case CheckStructure:
     case RetestStructure:
+    case CheckReload:
     case CheckStructureOrEmpty:
     case CheckArray:
     case CheckInBounds:
@@ -454,6 +509,8 @@ private:
         BasicBlock* header = loop.header().node();
         NodeOrigin origin = header->at(0)->origin;
         Node* poll = nullptr;
+        Vector<Node*, 4> pointsOfPolls;
+        bool firesWatchpoints = false;
         bool turnMayBeLong = false;
         for (unsigned index = loop.size(); index--;) {
             BasicBlock* block = loop.at(index).node();
@@ -464,13 +521,21 @@ private:
                     poll = node;
                 else if (clobbersHeap(m_graph, node))
                     return;
-                else
+                else if (node->op() == InvalidationPoint && !(node->flags() & NodeGuardsFold))
+                    pointsOfPolls.append(node);
+                else {
+                    firesWatchpoints |= writesOverlap(m_graph, node, Watchpoint_fire);
                     turnMayBeLong |= mayTakeLong(node);
+                }
             }
         }
         if (!poll || !origin.exitOK)
             return;
         poll->removeWithoutChecks();
+        if (!firesWatchpoints) {
+            for (Node* point : pointsOfPolls)
+                point->removeWithoutChecks();
+        }
 
         float timesEntered = 0;
         BasicBlock* lastLatch = header;
@@ -610,6 +675,7 @@ private:
         case AssertNotEmpty:
         case CheckStructure:
         case RetestStructure:
+        case CheckReload:
         case CheckStructureOrEmpty:
         case CheckPrivateBrand:
         case MatchStructure:
@@ -884,7 +950,7 @@ private:
         Node* object = m_node->child1().node();
         const RegisteredStructureSet& structures = m_node->structureSet();
         if (m_newObjects.contains(object)
-            || (object == m_objectOfWrite && m_structuresInWrite && m_structuresInWrite->isSubsetOf(structures))
+            || (object == m_objectOfWrite && !m_writeIsShared && m_structuresInWrite && m_structuresInWrite->isSubsetOf(structures))
             || m_tests.containsIf([&](auto& test) { return test.first == object && test.second.isSubsetOf(structures); })) {
             m_node->removeWithoutChecks();
             // The write has to reach this far.
