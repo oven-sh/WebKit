@@ -902,13 +902,18 @@ public:
     inline void addTransitionWatchpoint(Watchpoint* watchpoint) const; // Defined in StructureInlinesLight.h
     
     NODELETE void didTransitionFromThisStructureWithoutFiringWatchpoint() const;
-    // For another thread that uses the new transition before the one that made it has told all who depend on the old structure.
-    ALWAYS_INLINE void waitUntilTransitionHasFired() const
+    // With threads this comes before an object leaves this structure, and before anything of the object changes. So no thread finds the change
+    // while optimized code still has what was before it. Without an object, whatever depends on this structure is taken to end.
+    void fireTransitionWatchpoints(VM&, JSObject* = nullptr, Structure* next = nullptr) const;
+    // For a transition that has been found: the thread that made it may not have got that far.
+    ALWAYS_INLINE void ensureTransitionWatchpointsHaveFired() const
     {
-        if (m_transitionWatchpointSet.state() == IsBeingFired) [[unlikely]] {
-            EngineLocker locker { EngineLock::Watchpoints };
-        }
+        if (threadsEnabled() && m_transitionWatchpointSet.state() != IsInvalidated) [[unlikely]]
+            fireTransitionWatchpoints(vm());
     }
+    // The structure that an adaptive watchpoint goes by: while those of a structure fire, the one that the object is about to get.
+    static Structure* ofObjectInTransition(JSObject*);
+
     void fireStructureTransitionWatchpoint(DeferredStructureTransitionWatchpointFire*) const;
 
     InlineWatchpointSet& transitionWatchpointSet() const LIFETIME_BOUND

@@ -602,22 +602,14 @@ public:
 
     NODELETE JS_EXPORT_PRIVATE void takeWatchpointsToFire(WatchpointSet*);
 
-    // With threads the set is being fired until then, and the lock of the watchpoints is held.
-    void didFire()
-    {
-        if (threadsEnabled()) [[unlikely]]
-            didFireWithThreads();
-    }
+    // With threads the watchpoints stay where they are.
+    void willFire() { m_watchpointsToFire.m_state.storeRelaxed(IsWatched); }
 
 protected:
     WatchpointSet& watchpointsToFire() LIFETIME_BOUND { return m_watchpointsToFire; }
 
 private:
-    JS_EXPORT_PRIVATE JSC_THREADS_CALL void didFireWithThreads();
-
     WatchpointSet m_watchpointsToFire;
-    RefPtr<WatchpointSet> m_setBeingFired;
-    std::optional<EngineLocker> m_locker;
 };
 
 } // namespace JSC

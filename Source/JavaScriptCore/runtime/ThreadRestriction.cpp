@@ -227,7 +227,7 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     // Compiled code tells classes apart by the type of the cell, and never asks twice.
     TypeInfo typeInfo(type() == ArrayType && !vm.hasCompiledCode() ? DerivedArrayType : type(), oldStructure->typeInfo().flags() | ThreadRestriction::structureFlags);
     DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-    setStructure(vm, Structure::restrictToThreadTransition(vm, oldStructure, subclass, typeInfo, &deferred));
+    changeStructure(vm, Structure::restrictToThreadTransition(vm, oldStructure, subclass, typeInfo, &deferred));
     if (mayBePrototype())
         vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Prototype, this);
 

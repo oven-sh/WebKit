@@ -133,7 +133,7 @@ bool closeNamesOfFunction(VM& vm, JSObject* function, PropertyName name)
     if (ImmutablePropertyNames* names = structure->listedImmutablePropertyNames())
         closed = ImmutablePropertyNames::createUnion(*names, closed);
     DeferredStructureTransitionWatchpointFire deferred(vm, structure);
-    function->setStructure(vm, Structure::makeListedPropertiesImmutableTransition(vm, structure, closed.get(), &deferred));
+    function->changeStructure(vm, Structure::makeListedPropertiesImmutableTransition(vm, structure, closed.get(), &deferred));
     if (function->mayBePrototype())
         vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, function);
     return true;

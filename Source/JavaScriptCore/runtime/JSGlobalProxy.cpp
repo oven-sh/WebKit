@@ -53,6 +53,7 @@ void JSGlobalProxy::setTarget(VM& vm, JSGlobalObject* globalObject)
     Structure* oldStructure = structure();
     DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
     Structure* newStructure = Structure::changeGlobalProxyTargetTransition(vm, oldStructure, globalObject, deferred);
+    willTransition(vm, newStructure);
     setStructure(vm, newStructure);
     if (mayBePrototype())
         globalObject->didBecomePrototype(vm);

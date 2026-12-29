@@ -161,7 +161,7 @@ void WatchpointSet::fireAllSlow(VM&, DeferredWatchpointFire* deferredWatchpoints
     ASSERT(state() == IsWatched);
 
     deferredWatchpoints->takeWatchpointsToFire(this);
-    m_state.storeWithStoreFence(threadsEnabled() ? IsBeingFired : IsInvalidated); // Do after moving watchpoints to deferredWatchpoints so deferredWatchpoints gets our current state.
+    m_state.storeWithStoreFence(IsInvalidated); // Do after moving watchpoints to deferredWatchpoints so deferredWatchpoints gets our current state.
 }
 
 void WatchpointSet::fireAllSlow(VM& vm, const char* reason)
@@ -288,17 +288,6 @@ void DeferredWatchpointFire::takeWatchpointsToFire(WatchpointSet* watchpointsToF
     ASSERT(m_watchpointsToFire.state() == ClearWatchpoint);
     ASSERT(watchpointsToFire->state() == IsWatched);
     m_watchpointsToFire.take(watchpointsToFire);
-    if (threadsEnabled()) [[unlikely]] {
-        m_setBeingFired = watchpointsToFire;
-        m_locker.emplace(EngineLock::Watchpoints);
-    }
-}
-
-void DeferredWatchpointFire::didFireWithThreads()
-{
-    if (RefPtr set = std::exchange(m_setBeingFired, nullptr))
-        set->m_state.storeWithStoreFence(IsInvalidated);
-    m_locker.reset();
 }
 
 } // namespace JSC

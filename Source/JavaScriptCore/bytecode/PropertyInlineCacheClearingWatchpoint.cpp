@@ -72,10 +72,10 @@ void StructureTransitionPropertyInlineCacheClearingWatchpoint::fireInternal(VM& 
     if (m_key.kind() == PropertyCondition::Presence) {
         // If this was a presence condition, let's watch the property for replacements. This is profitable
         // for the DFG, which will want the replacement set to be valid in order to do constant folding.
-        m_key.object()->structure()->startWatchingPropertyForReplacements(vm, m_key.offset());
+        Structure::ofObjectInTransition(m_key.object())->startWatchingPropertyForReplacements(vm, m_key.offset());
     }
 
-    m_key.object()->structure()->addTransitionWatchpoint(this);
+    Structure::ofObjectInTransition(m_key.object())->addTransitionWatchpoint(this);
 }
 
 AdaptiveValuePropertyInlineCacheClearingWatchpoint::AdaptiveValuePropertyInlineCacheClearingWatchpoint(ClangVTableWorkaroundTag, WatchpointSet& watchpointSet)

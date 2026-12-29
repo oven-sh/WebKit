@@ -278,8 +278,8 @@ On ARM64 they need not, and the fence on B's thread in step 3 makes up for it: a
 **The change comes last.** For a variable and for `InferredValue` both are one step under the lock (`storeAndTouch()`): the first store and then `IsWatched`, or else the firing and then the store.
 Compiled code stores by itself only once the set is `IsInvalidated`, so `NotifyWrite` comes before the store. `didReplaceProperty()` comes before it too, under the object's lock, which `DesiredWatchpoints` takes to look at the value.
 
-**A transition is the exception.** It fires behind the new structure, since an adaptive watchpoint looks there for whether its fact still holds. So a thread that finds a new property without any synchronization may miss it
-once more in folded code, until A has fired. It cannot miss it behind whatever A does next.
+**So does a transition.** Before a thread changes anything of an object that gets another structure, the watchpoints of the old structure have fired (`JSObject::willTransition()`). Adaptive ones go by the structure that the
+object is about to get (`Structure::ofObjectInTransition()`), and stay if their fact holds there. Whoever finds a transition that another thread has just made sees to the same, so nobody waits in the middle of a change.
 
 ### Installing a plan
 

@@ -60,6 +60,7 @@ void JSObject::moveFrozenElementsToSparseMap(VM& vm)
         frozenStructure->fireStructureTransitionWatchpoint(&deferred);
         DeferredStructureTransitionWatchpointFire deferredForOriginal(vm, originalStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, originalStructure, suggestedArrayStorageTransition(), &deferredForOriginal);
+        array->willTransition(vm, newStructure);
         WTF::storeStoreFence();
         array->nukeStructureAndSetButterfly(vm, frozenStructure->id(), storage->butterfly());
         array->setStructure(vm, newStructure);
@@ -82,7 +83,7 @@ void JSObject::ensureOwnStructureOfFrozenArray(VM& vm)
     if (frozenStructure->previousID()->hasFrozenElementsInPlace())
         return;
     DeferredStructureTransitionWatchpointFire deferred(vm, frozenStructure);
-    setStructure(vm, Structure::nonPropertyTransition(vm, frozenStructure, TransitionKind::FreezeElementsInPlace, &deferred));
+    changeStructure(vm, Structure::nonPropertyTransition(vm, frozenStructure, TransitionKind::FreezeElementsInPlace, &deferred));
 }
 
 bool JSObject::tryFreezeArrayInPlace(VM& vm)
@@ -103,6 +104,7 @@ bool JSObject::tryFreezeArrayInPlace(VM& vm)
     Structure* copyOnWriteStructure = globalObject->originalArrayStructureForIndexingType(indexingMode() | CopyOnWrite);
     DeferredStructureTransitionWatchpointFire deferred(vm, copyOnWriteStructure);
     Structure* newStructure = Structure::nonPropertyTransition(vm, copyOnWriteStructure, TransitionKind::FreezeElementsInPlace, &deferred);
+    willTransition(vm, newStructure);
     RELEASE_ASSERT(isCopyOnWrite(newStructure->indexingMode()));
     RELEASE_ASSERT(newStructure->hasFrozenElementsInPlace());
     RELEASE_ASSERT(newStructure->hasImmutableProperties());

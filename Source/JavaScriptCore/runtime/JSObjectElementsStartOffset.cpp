@@ -44,6 +44,7 @@ bool JSObject::tryReallocateWithElementsStartOffset(VM& vm, unsigned vectorLengt
         if (!canHaveElementsStartOffset(this, oldStructure))
             return false;
         newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateElementsStartOffset, &deferred);
+        willTransition(vm, newStructure);
     }
 
     Butterfly* oldButterfly = this->butterfly();

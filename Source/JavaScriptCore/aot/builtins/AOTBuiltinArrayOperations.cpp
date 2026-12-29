@@ -1515,6 +1515,8 @@ static bool tryMoveStartForward(VM& vm, JSArray* array)
     Structure* newStructure = structure->hasElementsStartOffset() ? nullptr : Structure::nonPropertyTransition(vm, structure, TransitionKind::AllocateElementsStartOffset, &deferred);
     if (vm.heap.mutatorShouldBeFenced()) [[unlikely]]
         return false;
+    if (newStructure)
+        array->willTransition(vm, newStructure);
     array->willMoveElements();
     Butterfly* butterfly = array->butterfly();
     unsigned publicLength = butterfly->publicLength() - 1;

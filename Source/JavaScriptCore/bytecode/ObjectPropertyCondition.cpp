@@ -51,7 +51,7 @@ bool ObjectPropertyCondition::structureEnsuresValidityAssumingImpurePropertyWatc
     if (!*this)
         return false;
     
-    return m_condition.isStillValidAssumingImpurePropertyWatchpoint(concurrency, m_object->structure(), nullptr);
+    return m_condition.isStillValidAssumingImpurePropertyWatchpoint(concurrency, Structure::ofObjectInTransition(m_object), nullptr);
 }
 
 bool ObjectPropertyCondition::validityRequiresImpurePropertyWatchpoint(Structure* structure) const
@@ -64,7 +64,7 @@ bool ObjectPropertyCondition::validityRequiresImpurePropertyWatchpoint() const
     if (!*this)
         return false;
     
-    return validityRequiresImpurePropertyWatchpoint(m_object->structure());
+    return validityRequiresImpurePropertyWatchpoint(Structure::ofObjectInTransition(m_object));
 }
 
 bool ObjectPropertyCondition::isStillValidAssumingImpurePropertyWatchpoint(Concurrency concurrency, Structure* structure) const
@@ -77,7 +77,7 @@ bool ObjectPropertyCondition::isStillValidAssumingImpurePropertyWatchpoint(Concu
     if (!*this)
         return false;
 
-    return isStillValidAssumingImpurePropertyWatchpoint(concurrency, m_object->structure());
+    return isStillValidAssumingImpurePropertyWatchpoint(concurrency, Structure::ofObjectInTransition(m_object));
 }
 
 
@@ -91,7 +91,7 @@ bool ObjectPropertyCondition::isStillValid(Concurrency concurrency) const
     if (!*this)
         return false;
     
-    return isStillValid(concurrency, m_object->structure());
+    return isStillValid(concurrency, Structure::ofObjectInTransition(m_object));
 }
 
 bool ObjectPropertyCondition::structureEnsuresValidity(Concurrency concurrency, Structure* structure) const
@@ -104,7 +104,7 @@ bool ObjectPropertyCondition::structureEnsuresValidity(Concurrency concurrency) 
     if (!*this)
         return false;
     
-    return structureEnsuresValidity(concurrency, m_object->structure());
+    return structureEnsuresValidity(concurrency, Structure::ofObjectInTransition(m_object));
 }
 
 bool ObjectPropertyCondition::isWatchableAssumingImpurePropertyWatchpoint(Structure* structure, PropertyCondition::WatchabilityEffort effort, Concurrency concurrency) const
@@ -122,7 +122,7 @@ bool ObjectPropertyCondition::isWatchableAssumingImpurePropertyWatchpoint(Proper
     if (!*this)
         return false;
 
-    return isWatchableAssumingImpurePropertyWatchpoint(m_object->structure(), effort, concurrency);
+    return isWatchableAssumingImpurePropertyWatchpoint(Structure::ofObjectInTransition(m_object), effort, concurrency);
 }
 
 bool ObjectPropertyCondition::isWatchableAssumingImpurePropertyWatchpoint(PropertyCondition::WatchabilityEffort effort) const
@@ -130,7 +130,7 @@ bool ObjectPropertyCondition::isWatchableAssumingImpurePropertyWatchpoint(Proper
     if (!*this)
         return false;
     
-    return isWatchableAssumingImpurePropertyWatchpoint(m_object->structure(), effort);
+    return isWatchableAssumingImpurePropertyWatchpoint(Structure::ofObjectInTransition(m_object), effort);
 }
 
 bool ObjectPropertyCondition::isWatchable(Structure* structure, PropertyCondition::WatchabilityEffort effort) const
@@ -142,14 +142,14 @@ bool ObjectPropertyCondition::isWatchable(PropertyCondition::WatchabilityEffort 
 {
     if (!*this)
         return false;
-    return isWatchable(m_object->structure(), effort);
+    return isWatchable(Structure::ofObjectInTransition(m_object), effort);
 }
 
 bool ObjectPropertyCondition::isWatchable(PropertyCondition::WatchabilityEffort effort, Concurrency concurrency) const
 {
     if (!*this)
         return false;
-    return m_condition.isWatchable(m_object->structure(), m_object, effort, concurrency);
+    return m_condition.isWatchable(Structure::ofObjectInTransition(m_object), m_object, effort, concurrency);
 }
 
 bool ObjectPropertyCondition::isStillLive(VM& vm) const

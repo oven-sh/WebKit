@@ -39,9 +39,7 @@ void CodeInvalidation::fenceThreadsIfNeeded()
 {
     if (!std::exchange(s_didSetFlagOfOtherVM, false) || !fencesOtherThreads())
         return;
-    // This fails if the kernel is out of memory or, where threads are fenced one by one, if one of them, of whatever kind, ends meanwhile.
-    while (!ThreadPlatform::tryFenceAllThreads())
-        Thread::yield();
+    ThreadPlatform::fenceAllThreads();
 }
 
 void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason reason, ReoptimizationMode mode, const FireDetail& detail)
