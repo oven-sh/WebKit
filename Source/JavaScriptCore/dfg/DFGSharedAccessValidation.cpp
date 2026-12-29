@@ -97,8 +97,6 @@ public:
 
     bool run()
     {
-        validateOrderOfTests(m_graph, true);
-
         InsertionSet insertionSet(m_graph);
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             for (unsigned index = 0; index < block->size(); ++index) {
@@ -199,7 +197,7 @@ public:
         validatePolls();
         validateOrderOfTests(m_graph, false);
         if (m_graph.m_form == SSA)
-            m_phiChildren.emplace(m_graph);
+            findPublishedArrays();
 
         Vector<std::optional<State>> atHead(m_graph.numBlocks());
         Vector<BasicBlock*> worklist;
@@ -284,7 +282,23 @@ private:
             DFG_CRASH(m_graph, blocks[0]->terminal(), "A cycle has no poll"_s);
     }
 
-    // Whether it has escaped is not checked.
+    void findPublishedArrays()
+    {
+        m_phiChildren.emplace(m_graph);
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (Node* node : *block) {
+                if (node->op() == PutHint || node->op() == Check || node->op() == CheckVarargs)
+                    continue;
+                bool onlyUses = node->op() != PutStack && !writesOverlap(m_graph, node, HeapObjectCount);
+                m_graph.doToChildren(node, [&](Edge edge) {
+                    if (!std::exchange(onlyUses, false))
+                        m_phiChildren->forAllTransitiveIncomingValues(edge.node(), [&](Node* value) { m_published.add(value); });
+                });
+            }
+        }
+    }
+
+    // Whether it has escaped is only checked for a Phi.
     bool isAllocation(Node* node)
     {
         if (!node || node->op() == GetLazyClosureVar || node->op() == ToThis)
@@ -292,7 +306,7 @@ private:
         // One array literal that has been sunk into several branches.
         if (node->op() == Phi) {
             bool isSunk = true;
-            m_phiChildren->forAllTransitiveIncomingValues(node, [&](Node* value) { isSunk &= value->op() == MaterializeNewArrayWithButterfly; });
+            m_phiChildren->forAllTransitiveIncomingValues(node, [&](Node* value) { isSunk &= value->op() == MaterializeNewArrayWithButterfly && !m_published.contains(value); });
             return isSunk;
         }
         return node->op() == CreateThis || node->op() == ObjectCreate || node->op() == Spread || (writesOverlap(m_graph, node, HeapObjectCount) && !clobbersHeap(m_graph, node));
@@ -495,6 +509,7 @@ private:
 
     State m_state;
     std::optional<PhiChildren> m_phiChildren;
+    HashSet<Node*> m_published;
 };
 
 } // namespace SharedAccessValidation
@@ -506,6 +521,11 @@ void validateThatProofIsForgotten(Graph& graph, const AbstractValue& value)
     ArrayModes modesOfType = value.m_type & SpecCell & ~SpecArray ? ALL_ARRAY_MODES : ALL_ARRAY_ARRAY_MODES;
     if (!value.m_structure.isTop() || modesOfType & ~value.m_arrayModes)
         DFG_CRASH(graph, nullptr, "Two facts of different times are intersected"_s);
+}
+
+void validateOrderOfParsedTests(Graph& graph)
+{
+    SharedAccessValidation::validateOrderOfTests(graph, true);
 }
 
 bool performSharedAccessMarking(Graph& graph)

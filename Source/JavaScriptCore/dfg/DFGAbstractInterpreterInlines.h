@@ -464,6 +464,11 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     verifyEdges(node);
     
     m_state.createValueForNode(node);
+
+#if ASSERT_ENABLED
+    if (node->op() == MatchStructure || node->op() == MultiGetByOffset || node->op() == MultiPutByOffset || node->op() == MultiDeleteByOffset)
+        validateThatProofIsForgotten(m_graph, forNode(node->child1()));
+#endif
     
     switch (node->op()) {
     case JSConstant:

@@ -525,9 +525,10 @@ private:
         insertHoistedNode(node);
         updateAbstractState();
 
-        if (m_graph.usesThreads() && node->op() == CheckStructure && SharedHeap::needsRetest(m_graph, node, node->child1())) [[unlikely]]
+        if (m_graph.usesThreads() && node->op() == CheckStructure && SharedHeap::needsRetest(m_graph, node, node->child1())) [[unlikely]] {
             nodeRef = SharedHeap::createRetest(m_graph, originalOrigin, node->child1().node(), node->structureSet(), node->child1().useKind());
-        else if (node->flags() & NodeHasVarArgs)
+            nodeRef->mergeFlags(node->flags() & NodeIsTestOfCondition);
+        } else if (node->flags() & NodeHasVarArgs)
             nodeRef = m_graph.addNode(CheckVarargs, originalOrigin, m_graph.copyVarargChildren(node));
         else
             nodeRef = m_graph.addNode(Check, originalOrigin, node->children);

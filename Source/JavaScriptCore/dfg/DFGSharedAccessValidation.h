@@ -13,6 +13,7 @@ class Graph;
 struct AbstractValue;
 
 // For validateSharedAccesses. See "Validation" in docs/ThreadsJIT.md.
+void validateOrderOfParsedTests(Graph&);
 bool performSharedAccessMarking(Graph&);
 bool performSharedAccessValidation(Graph&);
 // In front of a test that this value may fail.

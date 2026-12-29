@@ -292,6 +292,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         validate(dfg);
     
     RUN_PHASE(performPredictionPropagation);
+#if ASSERT_ENABLED
+    if (usesThreads() && Options::validateSharedAccesses())
+        validateOrderOfParsedTests(dfg);
+#endif
     RUN_PHASE(performFixup);
     RUN_PHASE(performInvalidationPointInjection);
 #if ASSERT_ENABLED
