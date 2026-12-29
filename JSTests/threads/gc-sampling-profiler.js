@@ -9,6 +9,8 @@ if (platformSupportsSamplingProfiler()) {
             last = { i };
         return last;
     }).join();
+    // Without a map from addresses to origins, inlined code counts for its caller.
+    noInline(spin);
     const state = { stop: false };
     const others = [0, 1].map(() => new Thread(() => {
         while (!Atomics.load(state, "stop"))
