@@ -11,6 +11,7 @@
 #include "AOTOwnership.h"
 #include "Butterfly.h"
 #include "CellLockAssembler.h"
+#include "CompileForSize.h"
 #include "JSArrayIterator.h"
 #include "JSObject.h"
 #include "LoopHolds.h"
@@ -32,6 +33,8 @@ static MacroAssembler::BaseIndex slotOf(RegisterID butterfly, RegisterID index) 
 
 static constexpr int32_t elementsMayMoveBit = TypeInfoPerCellBit << 8 * (JSCell::typeInfoFlagsOffset() - JSCell::indexingTypeAndMiscOffset());
 static constexpr int32_t bitsTestedByReaders = IndexingShapeMask | ThreadLocks::heldBit | elementsMayMoveBit;
+
+BEGIN_COMPILE_FOR_SIZE
 
 // A shape only gets greater, unless elementsMayMoveBit is set. So a later one has a bit that this one lacks.
 static Jump branchIfNoLongerReadable(MacroAssembler& jit, IndexingType shape, RegisterID object, RegisterID butterfly)
@@ -421,6 +424,8 @@ JumpList advanceIterator(MacroAssembler& jit, RegisterID iterator, RegisterID in
     done.link(&jit);
     return failed;
 }
+
+END_COMPILE_FOR_SIZE
 
 } // namespace JSC::ElementAssembler
 

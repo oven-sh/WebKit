@@ -9,6 +9,7 @@
 #if ENABLE(JIT)
 
 #include "CacheableIdentifierInlines.h"
+#include "CompileForSize.h"
 #include "ElementAssembler.h"
 #include "InlineCacheHandler.h"
 #include "InstanceOfAccessCase.h"
@@ -317,6 +318,8 @@ private:
     // The case is the right one, so there is nothing to add to the cache.
     JumpList m_busy;
 };
+
+BEGIN_COMPILE_FOR_SIZE
 
 std::array<GPRReg, 4> InlineCacheCompiler::CaseWithThreads::takeRegisters(unsigned count)
 {
@@ -952,6 +955,8 @@ bool InlineCacheCompiler::tryGenerateWithThreads(unsigned index, AccessCase& acc
 #undef CASES_OF_PRIMITIVE_KEYS
 #undef CASES_OF_SHAPES
 #undef CASES_OF_TYPED_ARRAY
+
+END_COMPILE_FOR_SIZE
 
 } // namespace JSC
 
