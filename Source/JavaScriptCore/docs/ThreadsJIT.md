@@ -294,7 +294,7 @@ watchpoint is limited instead, so that this does no harm.
 | | Example | How the change is made |
 | --- | --- | --- |
 | *Fold* | The value of a variable, of a method or of a lookup that misses, the one closure of a function, the structure of an object | Under any lock, with no wait |
-| *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`). No object masquerades as `undefined`. No variable is read-only. An `export const` is not replaced (`overrideExportValue()`) | With the other threads stopped, as today |
+| *Stop* | No `ArrayBuffer` is detached. No prototype intercepts an index (`haveABadTime()`). No object masquerades as `undefined`. No variable is read-only. No `export const` can be replaced (`prepareToOverrideExports()`) | With the other threads stopped, as today |
 | *Test* | An object has had a certain structure, shape, butterfly or length | There is no watchpoint. See [The heap](#the-heap) |
 
 - **A fold may be wrong for a moment, but not harmful.** It counts as read at the last invalidation point, which tests a flag. Whatever B has learnt from a call, a lock or a poll comes before such a point.
