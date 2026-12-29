@@ -36,7 +36,6 @@
 #include "JSWebAssemblyInstance.h"
 #include "LLIntCLoop.h"
 #include "LLIntData.h"
-#include "LLIntThreads.h"
 #include "LinkBuffer.h"
 #include "MaxFrameExtentForSlowPathCall.h"
 #include "ThunkGenerators.h"
@@ -140,16 +139,6 @@ static void emitJumpToCodeOfThread(CCallHelpers& jit, ArityCheckMode arity)
     jit.farJump(Address(scratchGPR, arity == ArityCheckMode::MustCheckArity ? OBJECT_OFFSETOF(CodeBlock::RareData, m_entryWithArityCheck) : OBJECT_OFFSETOF(CodeBlock::RareData, m_entry)), JSEntryPtrTag);
 
     interpret.link(&jit);
-}
-
-// JIT code makes near calls, which only reach its own pool.
-MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkWithThreads(VM&)
-{
-#if ENABLE(AOT) && !CPU(ARM64E)
-    return generateThunkWithJumpTo<JITThunkPtrTag>(std::bit_cast<LLIntCode>(&llint_threads_array_push_thunk), "push"_s);
-#else
-    RELEASE_ASSERT_NOT_REACHED();
-#endif
 }
 
 template<PtrTag tag>
