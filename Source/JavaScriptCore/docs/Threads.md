@@ -38,6 +38,7 @@ right by default, and so that the places which do have to know can be found by a
   see, and not private fields or internal slots. A proxy gets a restricted handler instead. It refuses functions and typed arrays,
   which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A restricted
   object counts as having indexed accessors, so restricting one that is already a prototype means `haveABadTime()`.
+  Another thread's access that is under way during the call can still finish, and see or change what the owner has stored since. One that begins after the call has returned throws, except as noted below for the `length` of an array in compiled code.
 - **Termination.** An embedder that stops the root VM calls `ThreadScheduler::terminateThreads()`. The watchdog and the VM's
   destructor do. A time limit (`VM::cancelTermination()`) concerns one thread, and cannot withdraw it.
 
