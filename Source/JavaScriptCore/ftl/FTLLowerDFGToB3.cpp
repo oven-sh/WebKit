@@ -776,11 +776,14 @@ private:
         if constexpr (validateDFGDoesGC) {
             if (Options::validateDoesGC()) {
                 bool expectDoesGC = doesGC(m_graph, m_node);
-                // In halves, because the whole can look like an address to the assertion in isRelativeToVM().
                 DoesGCCheck check;
                 check.set(expectDoesGC, m_node->index(), m_node->op());
-                m_out.store32(m_out.constInt32(check.u.other), m_out.absolute(&vm().addressOfDoesGC()->u.other));
-                m_out.store32(m_out.constInt32(check.u.nodeIndex), m_out.absolute(&vm().addressOfDoesGC()->u.nodeIndex));
+                if (m_graph.m_plan.sharedCode()) {
+                    // In halves, because the whole can look like an address to the assertion in isRelativeToVM().
+                    m_out.store32(m_out.constInt32(check.u.other), m_out.absolute(&vm().addressOfDoesGC()->u.other));
+                    m_out.store32(m_out.constInt32(check.u.nodeIndex), m_out.absolute(&vm().addressOfDoesGC()->u.nodeIndex));
+                } else
+                    m_out.store(m_out.constInt64(check.u.encoded), m_out.absolute(vm().addressOfDoesGC()));
             }
         }
 
@@ -21840,8 +21843,11 @@ IGNORE_CLANG_WARNINGS_END
             m_out.jump(callCase);
 
         m_out.appendTo(callCase, matchedCase);
-        if (m_graph.usesThreads())
-            checkMaySearch(globalObject, m_out.sub(length, start), operationCase);
+        if (m_graph.usesThreads()) {
+            // The searches of a lexer are dense, so the operation would not let others collect either.
+            LValue isSticky = m_out.testNonZero32(m_out.load16ZeroExt32(regExp, m_heaps.RegExp_flags), m_out.constInt32(std::to_underlying(Yarr::Flags::Sticky)));
+            checkMaySearch(globalObject, m_out.select(m_out.bitAnd(isSticky, m_out.notZero32(start)), m_out.int32Zero, m_out.sub(length, start)), operationCase);
+        }
         auto [matchStart, matchEnd] = callRegExpMatchOnly8BitJITCode(regExp, code, characters, length, m_out.zeroExt(start, Int64));
         m_out.branch(m_out.lessThan(matchStart, m_out.int64Zero), unsure(checkNoMatch), unsure(matchedCase));
 

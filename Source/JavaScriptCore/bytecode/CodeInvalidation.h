@@ -20,12 +20,15 @@ class Heap;
 class VM;
 enum ReoptimizationMode : uint8_t;
 
-// Code of one VM, compiled from facts that have changed. Each entry exits at its next invalidation point already, and the VM's
-// own thread does the rest. See "Invalidation" in docs/ThreadsJIT.md.
+// Code of one VM, compiled from facts that have changed, or only slow. The former exits at its next invalidation point already.
+// The VM's own thread does the rest. See "Invalidation" in docs/ThreadsJIT.md.
 class CodeToJettison {
     WTF_MAKE_NONCOPYABLE(CodeToJettison);
 public:
     CodeToJettison() = default;
+
+    // From any thread. This alone does not make the code exit, which is enough for code that is only slow.
+    static void post(CodeBlock&, Profiler::JettisonReason, ReoptimizationMode);
 
     // Where the VM's thread may run JavaScript, or is about to enter or compile code. Has to wait if the thread holds a lock.
     ALWAYS_INLINE void jettison(VM& vm)
@@ -46,8 +49,6 @@ public:
     void removeDead(Heap&);
 
 private:
-    friend class CodeInvalidation;
-
     struct Entry {
         CodeBlock* codeBlock;
         Profiler::JettisonReason reason;

@@ -7,7 +7,7 @@
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 
-// Exits take turns, so that each frees the ramp of the one before unless that was kept. There are more catches than a VM keeps.
+// Exits take turns, so that each frees the ramp of the one before unless that was kept.
 requiredTier ||= 2;
 function throwIf(shouldThrow, value)
 {
@@ -16,7 +16,7 @@ function throwIf(shouldThrow, value)
 }
 noInline(throwIf);
 
-const [forHalf, forFull] = ["half", "full"].map(name => Array.from({ length: 80 }, (_, i) => {
+const [forHalf, forFull] = ["half", "full"].map(name => Array.from({ length: 20 }, (_, i) => {
     const func = new Function("one", "shouldThrow", `
         try {
             throwIf(shouldThrow, ${i});
@@ -36,9 +36,10 @@ new Thread(() => {
         $vm.fillExecutablePool(functions === forHalf);
         for (let round = 0; round < 4; ++round) {
             functions.forEach((func, i) => {
-                shouldBe(func("1", false).value, i);
-                shouldBe(func(1, true).value, i);
-                shouldBe(func(1, false).tier, requiredTier);
+                shouldBe((i % 2 ? func("1", false) : func(1, true)).value, i);
+                // The second exit keeps the ramp or else has the code thrown away, at a poll.
+                if (round !== 1)
+                    shouldBe(func(1, false).tier === requiredTier, functions === forHalf || !round);
             });
         }
     }

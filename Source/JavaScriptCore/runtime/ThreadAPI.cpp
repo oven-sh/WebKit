@@ -1065,19 +1065,18 @@ static NEVER_INLINE AtomicSlots::Entry* rememberAtomicSlot(VM& vm, Structure* st
         return nullptr;
     unsigned attributes = 0;
     const PropertyOffset offset = structure->get(vm, name, attributes);
-    if (!isValidOffset(offset) || attributes & (PropertyAttribute::ReadOnly | PropertyAttribute::AccessorOrCustomAccessorOrValue))
+    if (!std::in_range<uint16_t>(offset) || attributes & (PropertyAttribute::ReadOnly | PropertyAttribute::AccessorOrCustomAccessorOrValue))
         return nullptr;
-    WatchpointSet* plainStores = stores ? PlainStores::tryAllow(vm, structure, name, offset) : nullptr;
     if (stores)
         structure->didCachePropertyReplacement(vm, offset);
 
     auto& slots = vm.groupMember()->atomicSlots;
     if (!slots || ++slots->count > AtomicSlots::size * 3 / 4)
         slots = makeUnique<AtomicSlots>();
-    return &(slots->find(structure->id(), name) = { name, plainStores, structure->id(), offset, stores });
+    return &(slots->find(structure->id(), name) = { name, structure->id(), static_cast<uint16_t>(offset), stores });
 }
 
-// It does nothing if it returns the empty value. Optimized code has the same for a slot that needs no lock.
+// It does nothing if it returns the empty value. Optimized code has the same for a slot in the cell.
 static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAtomic operation)
 {
     JSObject* object = asObject(arguments.at(0));
@@ -1096,16 +1095,19 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
             return { };
     }
 
-    const bool locks = stores ? !entry->plainStores || !entry->plainStores->isStillValid() : !isInlineOffset(entry->offset);
-    CellLocker locker { locks && stores ? object : nullptr };
+    const bool locks = stores || !isInlineOffset(entry->offset);
+    CellLocker locker { stores ? object : nullptr };
     SharedCellLocker sharedLocker { locks && !stores ? object : nullptr };
+    // The test must not pass this thread's earlier stores.
+    if (!locks)
+        WTF::storeLoadFence();
     if (object->structureID() != structureID)
         return { };
     WTF::loadLoadFence();
-    // Without the lock this rests on StableSlots.h, and on there being no poll from the two tests above to the end.
+    // Without the lock this rests on StableSlots.h, and on there being no poll from the test above to the end.
     ASSERT(threadsUseJIT() && (locks || isInlineOffset(entry->offset)));
     auto& slot = *std::bit_cast<std::atomic<EncodedJSValue>*>(locks ? object->locationForOffset(entry->offset) : &unsafeMakeSpan(object->inlineStorageUnsafe(), firstOutOfLineOffset)[entry->offset]);
-    for (unsigned pause = 32;; pause = std::min(2 * pause, 512u)) {
+    for (;;) {
         EncodedJSValue word = slot.load();
         const JSValue current = JSValue::decode(word);
         if (!stores || !current)
@@ -1117,9 +1119,6 @@ static JSValue tryAtomicOnKnownSlot(VM& vm, const ArgList& arguments, PropertyAt
             vm.writeBarrier(object, next);
             return operation == PropertyAtomic::Store ? next : current;
         }
-        // The winner keeps the cache line for a while.
-        if (operation != PropertyAtomic::CompareExchange && !locks)
-            spinLoopPause(pause);
     }
 }
 

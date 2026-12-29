@@ -3220,11 +3220,14 @@ void SpeculativeJIT::compile(Node* node)
     if constexpr (validateDFGDoesGC) {
         if (Options::validateDoesGC()) {
             bool expectDoesGC = doesGC(m_graph, node);
-            // In halves, because the whole can look like an address to the assertion in isRelativeToVM().
             DoesGCCheck check;
             check.set(expectDoesGC, node->index(), node->op());
-            store32(TrustedImm32(check.u.other), &vm().addressOfDoesGC()->u.other);
-            store32(TrustedImm32(check.u.nodeIndex), &vm().addressOfDoesGC()->u.nodeIndex);
+            if (emitsSharedCode()) {
+                // In halves, because the whole can look like an address to the assertion in isRelativeToVM().
+                store32(TrustedImm32(check.u.other), &vm().addressOfDoesGC()->u.other);
+                store32(TrustedImm32(check.u.nodeIndex), &vm().addressOfDoesGC()->u.nodeIndex);
+            } else
+                store64(TrustedImm64(check.u.encoded), vm().addressOfDoesGC());
         }
     }
 
