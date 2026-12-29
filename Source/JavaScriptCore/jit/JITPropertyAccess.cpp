@@ -1921,7 +1921,10 @@ void JIT::emit_op_get_property_enumerator(const JSInstruction* currentInstructio
     and32(TrustedImm32(IndexingTypeMask), regT1);
     genericCases.append(branch32(Above, regT1, TrustedImm32(ArrayWithUndecided)));
 
-    emitLoadStructure(regT0, regT1);
+    if (threadsEnabled()) [[unlikely]]
+        genericCases.append(emitLoadStructureOrBranchIfLocked(regT0, regT1, regT2));
+    else
+        emitLoadStructure(regT0, regT1);
     loadPtr(Address(regT1, Structure::previousOrRareDataOffset()), regT1);
     genericCases.append(branchTestPtr(Zero, regT1));
     genericCases.append(branchIfStructure(regT1));
