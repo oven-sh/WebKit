@@ -32,6 +32,7 @@
 #include "ReleaseHeapAccessScope.h"
 #include "TypedArrayController.h"
 #include "WaiterListManager.h"
+#include <wtf/Scope.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -481,6 +482,9 @@ JSValue atomicsWaitImpl(JSGlobalObject* globalObject, JSArrayType* typedArray, u
         timeout = std::max(Seconds::fromMilliseconds(timeoutInMilliseconds), 0_s);
 
     vm.didReachSynchronizationPoint();
+    auto didSynchronize = makeScopeExit([&] {
+        vm.didSynchronizeWithOtherThreads();
+    });
     if (type == AtomicsWaitType::Async)
         return WaiterListManager::singleton().waitAsync(globalObject, vm, ptr, expectedValue, timeout);
 
@@ -652,6 +656,9 @@ JSC_DEFINE_HOST_FUNCTION(atomicsFuncNotify, (JSGlobalObject* globalObject, CallF
     if (!typedArrayView->isShared())
         return JSValue::encode(jsNumber(0));
 
+    auto didSynchronize = makeScopeExit([&] {
+        vm.didSynchronizeWithOtherThreads();
+    });
     switch (typedArrayView->type()) {
     case Int32ArrayType: {
         int32_t* ptr = uncheckedDowncast<JSInt32Array>(typedArrayView)->typedVector() + accessIndex;
