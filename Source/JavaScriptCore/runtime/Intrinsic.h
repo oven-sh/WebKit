@@ -177,6 +177,7 @@ namespace JSC {
     macro(TypedArrayEntriesIntrinsic) \
     macro(TypedArraySetIntrinsic) \
     macro(IsTypedArrayViewIntrinsic) \
+    macro(ValidatedTypedArrayLengthIntrinsic) \
     macro(ArrayBufferIsViewIntrinsic) \
     macro(BoundFunctionCallIntrinsic) \
     macro(RemoteFunctionCallIntrinsic) \
@@ -220,7 +221,6 @@ namespace JSC {
     macro(AtomicsLoadIntrinsic) \
     macro(AtomicsNotifyIntrinsic) \
     macro(AtomicsOrIntrinsic) \
-    macro(AtomicsPauseIntrinsic) \
     macro(AtomicsStoreIntrinsic) \
     macro(AtomicsSubIntrinsic) \
     macro(AtomicsWaitIntrinsic) \
@@ -307,6 +307,8 @@ namespace JSC {
     \
     macro(WasmFunctionIntrinsic) \
 
+// With JSC_FOR_EACH_BUN_JSC_INTRINSIC all 256 values are taken. AtomicsPauseIntrinsic, which nothing reads, made room for
+// ValidatedTypedArrayLengthIntrinsic.
 enum Intrinsic : uint8_t {
 #define JSC_DEFINE_INTRINSIC(name) name,
     JSC_FOR_EACH_INTRINSIC(JSC_DEFINE_INTRINSIC)
