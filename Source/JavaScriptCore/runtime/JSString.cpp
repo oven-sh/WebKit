@@ -248,9 +248,27 @@ void JSString::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 DEFINE_VISIT_CHILDREN(JSString);
 
 template<typename CharacterType>
-void JSRopeString::resolveRopeInternalNoSubstring(std::span<CharacterType> buffer, uint8_t* stackLimit) const
+ALWAYS_INLINE void JSRopeString::resolveRopeInternalNoSubstring(std::span<CharacterType> buffer, uint8_t* stackLimit) const
 {
-    resolveToBuffer(fiber0(), fiber1(), fiber2(), buffer, stackLimit);
+    JSString* first = fiber0();
+    JSString* second = fiber1();
+    JSString* third = fiber2();
+
+    // For short flat fibers, calling resolveToBuffer() costs more than the copy.
+    while (!first->isRope()) {
+        const StringImpl& impl = *first->getValueImpl();
+        if (impl.is8Bit() != std::is_same_v<CharacterType, Latin1Character>)
+            break;
+        auto characters = impl.span<CharacterType>();
+        StringImpl::copyCharacters(buffer, characters);
+        if (!second)
+            return;
+        skip(buffer, characters.size());
+        first = second;
+        second = std::exchange(third, nullptr);
+    }
+
+    resolveToBuffer(first, second, third, buffer, stackLimit);
 }
 
 #if ENABLE(AOT)
@@ -421,7 +439,7 @@ const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* 
             return nullStringImpl();
         }
 
-        size_t sizeToReport = newImpl->cost();
+        size_t sizeToReport = Heap::shouldReportExtraMemory(buffer.size_bytes()) ? newImpl->cost() : 0;
         resolveRopeInternalNoSubstring(buffer, stackLimit());
         convertToNonRope(function(newImpl.releaseNonNull()));
         if constexpr (reportAllocation)
@@ -436,7 +454,7 @@ const RefPtr<StringImpl>& JSRopeString::resolveRopeWithFunction(JSGlobalObject* 
         return nullStringImpl();
     }
 
-    size_t sizeToReport = newImpl->cost();
+    size_t sizeToReport = Heap::shouldReportExtraMemory(buffer.size_bytes()) ? newImpl->cost() : 0;
     resolveRopeInternalNoSubstring(buffer, stackLimit());
     convertToNonRope(function(newImpl.releaseNonNull()));
     if constexpr (reportAllocation)
