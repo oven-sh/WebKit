@@ -118,7 +118,6 @@ bool doesGC(Graph& graph, Node* node)
     case SkipScope:
     case GetGlobalObject:
     case GetGlobalThis:
-    case GetAsyncContextOfThread:
     case UnwrapGlobalProxy:
     case GetClosureVar:
     case PutClosureVar:
