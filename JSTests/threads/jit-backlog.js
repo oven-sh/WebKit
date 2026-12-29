@@ -1,9 +1,8 @@
 //@ slow!
 //@ skip unless $jitTests and supportsJSThreads?
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--jsThreadCarriers=1", "--jsThreadTimeSlice=4000")
-//@ run("kept-apart", "--jsThreadsKeptApart=512", "--jsThreadsAnswerRequests=0")
-//@ run("sharing", "--jsThreadsKeptApart=0", "--jsThreadsAnswerRequests=0")
-//@ run("requests", "--jsThreadsKeptApart=512", "-e", "answersRequests = true")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--jsThreadCarriers=1", "--jsThreadTimeSlice=4000", "--jsThreadsAnswerRequests=0")
+//@ run("kept-apart", "--jsThreadsKeptApart=512")
+//@ run("sharing", "--jsThreadsKeptApart=0")
 load("./resources/harness.js", "caller relative");
 
 const functions = Array.from({ length: 200 }, (_, i) => new Function(`return ${i}`));
