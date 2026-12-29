@@ -1,0 +1,61 @@
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1")
+load("./resources/rounds.js", "caller relative");
+
+const size = 200;
+const rounds = Math.max(30, testLoopCount / 100 | 0);
+const reshape = (array, round) => [
+    () => array.push(0.5),
+    () => array.push("text"),
+    () => array.push(...array, ...array),
+    () => array.name = 1,
+    () => array[1e7] = array[0],
+][round % 5]();
+
+for (const value of [7, 7.5, "seven"]) {
+    const compile = body => optimized("a, v", body, func => func(filled(size, value), value));
+
+    // Nothing is read as another shape, or through a header that has moved.
+    const allAre = compile(`for (let i = 0; i < ${size / 2}; ++i) { if (a[i] !== v) return false; } return true;`);
+    race(rounds, () => filled(size, value), (array, round) => round % 6 ? reshape(array, round) : array.shift(), array => assert(allAre(array, value)));
+
+    // No store goes to a butterfly that has been copied or converted.
+    const other = value + 1;
+    const replace = compile(`let kept = 0; for (let i = 0; i < ${size}; ++i) { kept += a[i] === v; a[i] = v; } return kept;`);
+    const valueOf = turn => turn % 2 ? value : other;
+    race(rounds, () => filled(size, value), reshape, (array, turn) => shouldBe(replace(array, valueOf(turn)), 0), (array, turns) => assert(array.slice(0, size).every(x => x === valueOf(turns - 1))));
+
+    // push() and pop() are single steps.
+    const pushAndPop = compile(`for (let i = 0; i < 50; ++i) { a.push(v); a.push(v); if (a.pop() !== v || a.pop() !== v) return false; } return true;`);
+    race(rounds, () => filled(size, value), array => filled(size, value).forEach(x => array.push(x)), array => assert(pushAndPop(array, value)), array => shouldBe(array.filter(x => x === value).length, 2 * size));
+
+    // A loop sees another thread's write.
+    for (const [test, change] of [["a[0] === v", array => array[0] = other], [`a.length === ${size}`, array => array.pop()], ["0 in a", array => delete array[0]]]) {
+        const wait = optimized("a, v, step", `for (let i = 0; ${test} && i < 3; i += step) { }`, func => func(filled(size, value), value, 1));
+        race(3, () => filled(size, value), change, array => wait(array, value, 0));
+    }
+}
+
+// Two tests of one array can find different shapes.
+optimized("a, flags", "const first = a[0]; flags[0] = first; while (!flags[1]) { } return a[0];", func => race(1,
+    () => ({ array: Object.assign(Array.of(1, 2), { name: 1 }), flags: new Int32Array(2) }),
+    ({ array, flags }) => {
+        while (!flags[0]) { }
+        array[0] = "text";
+        flags[1] = 1;
+    },
+    ({ array, flags }, turn) => turn || shouldBe(func(array, flags), "text")));
+
+// Threads that share an iterator get each index once.
+const drain = optimized("iterator", "let sum = 0; for (const index of iterator) sum += index; return sum;", func => func(filled(size, 0).keys()));
+race(rounds, () => ({ iterator: new Array(10 * size).keys(), theirs: 0, mine: 0 }),
+    state => state.theirs = [...state.iterator].reduce((sum, index) => sum + index, 0),
+    state => state.mine += drain(state.iterator),
+    state => shouldBe(state.mine + state.theirs, 5 * size * (10 * size - 1)));
+
+// A restricted array shows no other thread its length or its elements.
+const restricted = new Thread(() => Thread.restrict(Array.of(1, 2, 3))).join();
+for (const expression of ["a.length", "a[0]", "a[0] = 1", "a.push(1)", "a.pop()"]) {
+    const own = Thread.restrict(Array.of(1, 2, 3));
+    const func = optimized("a", `return ${expression};`, func => func(own));
+    shouldThrow(() => func(restricted), ConcurrentAccessError);
+}

@@ -159,6 +159,11 @@ bool PutByVariant::writesStructures() const
     }
 }
 
+bool PutByVariant::mayCopyElements() const
+{
+    return kind() == Transition && reallocatesStorage() && oldStructureForTransition()->couldHaveIndexingHeader();
+}
+
 bool PutByVariant::reallocatesStorage() const
 {
     switch (kind()) {

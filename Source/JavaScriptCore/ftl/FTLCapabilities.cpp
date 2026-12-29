@@ -73,6 +73,8 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case Arrayify:
     case ArrayifyToStructure:
     case PutStructure:
+    case CheckButterfly:
+    case GetValidatedButterfly:
     case GetButterfly:
     case NewObject:
     case NewStringObject:
@@ -236,6 +238,11 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case CheckArrayOrEmpty:
     case CheckDetached:
     case CountExecution:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case BeginStrip:
+    case StripGoesOn:
     case SuperSamplerBegin:
     case SuperSamplerEnd:
     case GetExecutable:

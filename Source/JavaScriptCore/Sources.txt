@@ -502,6 +502,7 @@ dfg/DFGSSAConversionPhase.cpp
 dfg/DFGSSALoweringPhase.cpp
 dfg/DFGSharedBuiltins.cpp
 dfg/DFGSharedElements.cpp
+dfg/DFGSharedHeap.cpp
 dfg/DFGSnippetParams.cpp
 dfg/DFGSpeculativeJIT.cpp @no-unify-when(bundle<=8) @cost:9
 dfg/DFGSpeculativeJIT64.cpp @no-unify-when(bundle<=8) @cost:4
@@ -773,6 +774,7 @@ jit/SetupVarargsFrame.cpp
 jit/SIMDInfo.cpp
 jit/SlowPathCall.cpp
 jit/TagRegistersMode.cpp
+jit/ThreadsAccessAssembler.cpp
 jit/ThunkGenerators.cpp
 jit/JITTZoneImpls.cpp
 jit/Width.cpp
@@ -1171,6 +1173,7 @@ runtime/SideDataRepository.cpp
 runtime/SimpleTypedArrayController.cpp
 runtime/SmallStrings.cpp
 runtime/SparseArrayValueMap.cpp
+runtime/StableSlots.cpp
 runtime/StackFrame.cpp
 runtime/StackManager.cpp
 runtime/StrictEvalActivation.cpp

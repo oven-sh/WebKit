@@ -1149,6 +1149,9 @@ static ALWAYS_INLINE void validateOrder([[maybe_unused]] Word& word, [[maybe_unu
 template<Kind kind>
 static ALWAYS_INLINE Word* lockCellUnlessHeld(Word& word)
 {
+    // The caller may store a value that it has made under this lock. JIT code reads that without waiting for the lock's end.
+    if (hasWeakMemoryOrder && kind == Kind::Cell && threadsUseJIT() && word.load(std::memory_order_relaxed) & ThreadLocks::heldBit)
+        WTF::storeStoreFence();
     bool isHeld = s_current.top[-1].word == &word && s_current.top[-1].covers >= coverageOf(kind);
     tellSharingCheck(word, [&](auto&, JSCell*) { isHeld = false; });
     if (isHeld) {

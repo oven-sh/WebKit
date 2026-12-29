@@ -299,6 +299,9 @@ bool hoistLoopInvariantValues(Procedure& proc)
                     if (!ok)
                         continue;
 
+                    if (proc.mayRace(value))
+                        continue;
+
                     if (effects.readsPinned && data[loop].writesPinned)
                         continue;
 

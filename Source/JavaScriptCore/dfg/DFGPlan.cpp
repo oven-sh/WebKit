@@ -62,6 +62,7 @@
 #include "DFGPutStackSinkingPhase.h"
 #include "DFGSSAConversionPhase.h"
 #include "DFGSSALoweringPhase.h"
+#include "DFGSharedElements.h"
 #include "DFGSpeculativeJIT.h"
 #include "DFGStackLayoutPhase.h"
 #include "DFGStaticExecutionCountEstimationPhase.h"
@@ -331,6 +332,12 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performTierUpCheckInjection);
 
+        if (usesThreads()) [[unlikely]]
+            RUN_PHASE(performButterflyCheckInsertion);
+        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+            m_finalizer = makeUnique<FailedFinalizer>(*this);
+            return FailPath;
+        }
         RUN_PHASE(performFastStoreBarrierInsertion);
         RUN_PHASE(performStoreBarrierClustering);
         RUN_PHASE(performCleanUp);
@@ -380,6 +387,11 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         if (Options::useLoopUnrolling()) {
             SetForScope fixAvailabilityScope(dfg.m_shouldFixAvailability, true);
             RUN_PHASE(performLoopUnrolling);
+            RUN_PHASE(performCriticalEdgeBreaking);
+        }
+        if (usesThreads()) {
+            SetForScope fixAvailabilityScope(dfg.m_shouldFixAvailability, true);
+            RUN_PHASE(performStripMining);
             RUN_PHASE(performCriticalEdgeBreaking);
         }
         RUN_PHASE(performSSAConversion);
@@ -460,6 +472,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         RUN_PHASE(performCleanUp);
         RUN_PHASE(performIntegerCheckCombining);
         RUN_PHASE(performGlobalCSE);
+        if (usesThreads()) [[unlikely]]
+            RUN_PHASE(performButterflyCheckInsertion);
 
         // At this point we're not allowed to do any further code motion because our reasoning
         // about code motion assumes that it's OK to insert GC points in random places.
@@ -467,6 +481,10 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
+        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+            m_finalizer = makeUnique<FailedFinalizer>(*this);
+            return FailPath;
+        }
         RUN_PHASE(performGlobalStoreBarrierInsertion);
         RUN_PHASE(performStoreBarrierClustering);
 

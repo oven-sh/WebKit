@@ -93,6 +93,7 @@
 #include "TypeProfiler.h"
 #include "TypeProfilerLog.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include "VMInspector.h"
 #include "VMTrapsInlines.h"
 #include "WasmCapabilities.h"
@@ -2304,6 +2305,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionSetGlobalConstRedeclarationShouldNotThr
 static JSC_DECLARE_HOST_FUNCTION(functionFindTypeForExpression);
 static JSC_DECLARE_HOST_FUNCTION(functionReturnTypeFor);
 static JSC_DECLARE_HOST_FUNCTION(functionFlattenDictionaryObject);
+static JSC_DECLARE_HOST_FUNCTION(functionMeetBetweenNodes);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpBasicBlockExecutionRanges);
 static JSC_DECLARE_HOST_FUNCTION(functionHasBasicBlockExecuted);
 static JSC_DECLARE_HOST_FUNCTION(functionBasicBlockExecutionCount);
@@ -4386,6 +4388,18 @@ JSC_DEFINE_HOST_FUNCTION(functionFlattenDictionaryObject, (JSGlobalObject* globa
     if (value.isObject() && value.getObject()->structure()->isDictionary())
         value.getObject()->flattenDictionaryObject(vm);
     return encodedJSUndefined();
+}
+
+// Code that the DFG and the FTL compile for this thread from now on counts down words[0] in front of each node. When that gets to zero,
+// it sets words[1] to 1, and waits a moment for another thread to change that. The caller keeps the array alive.
+// Usage: $vm.meetBetweenNodes(words = new Int32Array(new SharedArrayBuffer(8)))
+JSC_DEFINE_HOST_FUNCTION(functionMeetBetweenNodes, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto* words = dynamicDowncast<JSArrayBufferView>(callFrame->argument(0));
+    if (auto* member = globalObject->vm().groupMember())
+        member->wordsOfMeeting = words && words->byteLength() >= 2 * sizeof(int32_t) ? static_cast<std::atomic<int32_t>*>(words->vector()) : nullptr;
+    return JSValue::encode(jsUndefined());
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionDumpBasicBlockExecutionRanges, (JSGlobalObject* globalObject, CallFrame*))
@@ -6726,6 +6740,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "returnTypeFor"_s, functionReturnTypeFor, 1);
 
     addFunction(vm, allowIfNotFuzz, "flattenDictionaryObject"_s, functionFlattenDictionaryObject, 1);
+    addFunction(vm, allowIfNotFuzz, "meetBetweenNodes"_s, functionMeetBetweenNodes, 1);
 
     addFunction(vm, allowIfNotFuzz, "dumpBasicBlockExecutionRanges"_s, functionDumpBasicBlockExecutionRanges , 0);
     addFunction(vm, allowIfNotFuzz, "hasBasicBlockExecuted"_s, functionHasBasicBlockExecuted, 2);

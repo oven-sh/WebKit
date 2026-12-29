@@ -38,6 +38,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "DFGDoesGC.h"
 #include "DFGOperations.h"
 #include "DFGSharedBuiltins.h"
+#include "DFGSharedElements.h"
 #include "DFGSlowPathGenerator.h"
 #include "DateInstance.h"
 #include "HasOwnPropertyCache.h"
@@ -2682,7 +2683,7 @@ void SpeculativeJIT::compileGetByVal(Node* node, NOESCAPE const ScopedLambda<std
             } else {
                 speculationCheck(
                     LoadFromHole, JSValueSource(), nullptr,
-                    branchIfEmpty(result));
+                    mayFindConvertedElement(m_graph, node) ? branchIfNotInt32(result) : branchIfEmpty(result));
             }
             jsValueResult(result, node, format);
             break;
@@ -4258,6 +4259,14 @@ void SpeculativeJIT::compile(Node* node)
         break;
     }
         
+    case CheckButterfly:
+        compileCheckButterfly(node);
+        break;
+
+    case GetValidatedButterfly:
+        compileGetValidatedButterfly(node);
+        break;
+
     case AccessSharedElements:
         compileAccessSharedElements(node);
         break;
@@ -6025,6 +6034,24 @@ void SpeculativeJIT::compile(Node* node)
         JIT_COMMENT(*this, "First non-trace instruction");
         break;
     }
+
+    case BeginWrite:
+        compileBeginWrite(node);
+        break;
+
+    case EndWrite:
+        compileEndWrite(node);
+        break;
+
+    case PublicationFence:
+        storeFence();
+        noResult(node);
+        break;
+
+    case BeginStrip:
+    case StripGoesOn:
+        DFG_CRASH(m_graph, node, "Unexpected node"_s);
+        break;
 
     case SuperSamplerBegin:
         add32(TrustedImm32(1), AbsoluteAddress(std::bit_cast<void*>(&g_superSamplerCount)));

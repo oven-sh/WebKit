@@ -154,6 +154,13 @@ public:
     bool hasDeletedOffset();
     PropertyOffset takeDeletedOffset();
     void addDeletedOffset(PropertyOffset);
+
+    // With threadsUseJIT(), an offset that code may know is not given to another property, nor to another kind of property.
+    bool retires(PropertyOffset offset) const { return offset < m_firstReusableOffset; }
+    unsigned numberOfRetiredOffsets() const { return m_numberOfRetiredOffsets; }
+    void reuseOffsetsAfter(PropertyOffset offset) { m_firstReusableOffset = std::min(m_firstReusableOffset, offset + 1); }
+    void stopReusingOffsets();
+    JS_EXPORT_PRIVATE bool moveIfKindChanges(VM&, const KeyType&, unsigned attributes, PropertyOffset inlineCapacity);
     
     PropertyOffset nextOffset(PropertyOffset inlineCapacity);
 
@@ -306,6 +313,8 @@ private:
     unsigned m_keyCount;
     unsigned m_deletedCount;
     std::unique_ptr<Vector<PropertyOffset>> m_deletedOffsets;
+    PropertyOffset m_firstReusableOffset { 0 };
+    unsigned m_numberOfRetiredOffsets { 0 };
 
     static constexpr unsigned MinimumTableSize = 16;
     static_assert(MinimumTableSize >= 16, "compact index is uint8_t and we should keep 16 byte aligned entries after this array");
@@ -486,7 +495,7 @@ inline bool PropertyTable::isEmpty() const
 
 inline unsigned PropertyTable::propertyStorageSize() const
 {
-    return size() + (m_deletedOffsets ? m_deletedOffsets->size() : 0);
+    return size() + m_numberOfRetiredOffsets + (m_deletedOffsets ? m_deletedOffsets->size() : 0);
 }
 
 inline void PropertyTable::clearDeletedOffsets()
@@ -506,6 +515,10 @@ inline PropertyOffset PropertyTable::takeDeletedOffset()
 
 inline void PropertyTable::addDeletedOffset(PropertyOffset offset)
 {
+    if (retires(offset)) [[unlikely]] {
+        ++m_numberOfRetiredOffsets;
+        return;
+    }
     if (!m_deletedOffsets)
         m_deletedOffsets = makeUnique<Vector<PropertyOffset>>();
     ASSERT(!m_deletedOffsets->contains(offset));
@@ -517,8 +530,8 @@ inline PropertyOffset PropertyTable::nextOffset(PropertyOffset inlineCapacity)
     if (hasDeletedOffset())
         return takeDeletedOffset();
 
-    ASSERT(offsetForPropertyNumber(size(), inlineCapacity) <= maxPropertyOffset);
-    return offsetForPropertyNumber(size(), inlineCapacity);
+    ASSERT(offsetForPropertyNumber(size() + m_numberOfRetiredOffsets, inlineCapacity) <= maxPropertyOffset);
+    return offsetForPropertyNumber(size() + m_numberOfRetiredOffsets, inlineCapacity);
 }
 
 inline PropertyTable* PropertyTable::copy(VM& vm, unsigned newCapacity)

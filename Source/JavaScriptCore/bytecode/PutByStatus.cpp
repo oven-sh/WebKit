@@ -45,6 +45,9 @@ DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(PutByStatus);
 
 bool PutByStatus::appendVariant(const PutByVariant& variant)
 {
+    // The size of the allocation is only known under the lock.
+    if (threadsEnabled() && variant.mayCopyElements())
+        return false;
     return appendICStatusVariant(m_variants, variant);
 }
 

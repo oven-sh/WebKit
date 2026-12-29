@@ -141,6 +141,16 @@ public:
     }
 
 private:
+    NEVER_INLINE void finishNodeWithThreads(unsigned indexInBlock, Node* node, NodeType originalOp)
+    {
+        m_graph.m_sharedHeap.mayConclude = false;
+        if (std::exchange(m_graph.m_sharedHeap.didConclude, false) && node->op() == originalOp && m_state.isValid())
+            m_interpreter.execute(indexInBlock);
+        // The site is left with the structures that it has been folded for.
+        if (node->op() == FilterGetByStatus || node->op() == FilterInByStatus || node->op() == FilterPutByStatus)
+            m_interpreter.filterICStatus(node);
+    }
+
     bool foldConstants(BasicBlock* block)
     {
         // CFAUnreachable, skip
@@ -157,6 +167,12 @@ private:
 
             bool alreadyHandled = false;
             bool eliminated = false;
+
+            m_graph.m_sharedHeap.mayConclude = true;
+            auto takeConclusionBack = makeScopeExit([&, op = node->op()] {
+                if (m_graph.usesThreads()) [[unlikely]]
+                    finishNodeWithThreads(indexInBlock, node, op);
+            });
                     
             switch (node->op()) {
             case BooleanToNumber: {
@@ -2546,6 +2562,7 @@ private:
         data.offset = variant.offset();
         data.identifierNumber = identifierNumber;
         
+        SharedHeap::describeStore(m_graph, data, variant);
         node->convertToPutByOffset(data, propertyStorage, childEdge);
         node->origin.exitOK = canExit;
 

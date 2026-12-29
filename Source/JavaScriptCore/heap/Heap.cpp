@@ -22,6 +22,7 @@
 #include "config.h"
 #include "Heap.h"
 
+#include "AOTOwnership.h"
 #include "JSCJSValueInlines.h"
 #include "RetainedStrings.h"
 #include "ThreadMemory.h"
@@ -4298,6 +4299,8 @@ void Heap::setMutatorShouldBeFenced(bool value)
     m_concurrentReaderCount.exchangeAdd(value - m_mutatorShouldBeFenced);
     m_mutatorShouldBeFenced = value;
     m_barrierThreshold = value ? tautologicalThreshold : blackThreshold;
+    if (threadsUseJIT()) [[unlikely]]
+        AOT::Ownership::didChangeBarrier(vm());
 #if ENABLE(AOT)
     if (vm().hasCompiledCode())
         AOT::HeapHooks::didChangeBarrierThreshold(vm(), m_barrierThreshold, value);

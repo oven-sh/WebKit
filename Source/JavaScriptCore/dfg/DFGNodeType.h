@@ -263,6 +263,8 @@ namespace JSC::DFG {
     macro(AllocatePropertyStorage, NodeMustGenerate | NodeResultStorage) \
     macro(ReallocatePropertyStorage, NodeMustGenerate | NodeResultStorage) \
     macro(GetButterfly, NodeResultStorage) \
+    macro(GetValidatedButterfly, NodeResultStorage) \
+    macro(CheckButterfly, NodeMustGenerate) \
     macro(NukeStructureAndSetButterfly, NodeMustGenerate) \
     macro(CheckArray, NodeMustGenerate) \
     macro(CheckArrayOrEmpty, NodeMustGenerate) \
@@ -609,6 +611,13 @@ namespace JSC::DFG {
     /* Write barriers */\
     macro(StoreBarrier, NodeMustGenerate) \
     macro(FencedStoreBarrier, NodeMustGenerate) \
+    \
+    /* With threads. See "The heap" in docs/ThreadsJIT.md. */\
+    macro(BeginWrite, NodeMustGenerate) \
+    macro(EndWrite, NodeMustGenerate) \
+    macro(PublicationFence, NodeMustGenerate) \
+    macro(BeginStrip, NodeMustGenerate) \
+    macro(StripGoesOn, NodeResultBoolean | NodeMustGenerate) \
     \
     /* Must generate because of Proxies on the prototype chain */ \
     macro(HasIndexedProperty, NodeMustGenerate | NodeResultBoolean | NodeHasVarArgs) \

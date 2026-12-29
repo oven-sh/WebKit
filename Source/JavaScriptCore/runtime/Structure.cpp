@@ -625,6 +625,8 @@ PropertyTable* Structure::materializePropertyTable(VM& vm, bool setPropertyTable
             break;
         }
         case TransitionKind::PropertyAttributeChange: {
+            if (threadsEnabled()) [[unlikely]]
+                table->moveIfKindChanges(vm, transition.propertyName, transition.attributes, m_inlineCapacity);
             PropertyOffset offset = table->updateAttributeIfExists(transition.propertyName, transition.attributes);
             ASSERT_UNUSED(offset, offset == transition.offset);
             break;
@@ -1187,7 +1189,9 @@ Structure* Structure::attributeChangeTransition(VM& vm, Structure* structure, Pr
     // (JSObject refuses before it asks for this.)
     ASSERT(!structure->hasImmutableProperties() || vm.allowLazyMaterializationOfImmutablePropertiesCount);
     if (structure->isUncacheableDictionary()) {
-        structure->attributeChangeWithoutTransition(vm, propertyName, attributes, [](const GCSafeConcurrentJSLocker&, PropertyOffset, PropertyOffset) { });
+        structure->attributeChangeWithoutTransition(vm, propertyName, attributes, [&](const GCSafeConcurrentJSLocker&, PropertyOffset, PropertyOffset newMaxOffset) {
+            RELEASE_ASSERT(newMaxOffset == structure->maxOffset());
+        });
         structure->checkOffsetConsistency();
         return structure;
     }
@@ -1254,6 +1258,8 @@ Structure* Structure::toDictionaryTransition(VM& vm, Structure* structure, Dicti
     transition->pin(Locker { transition->m_lock }, vm, table);
     transition->setMaxOffset(vm, structure->maxOffset());
     transition->setDictionaryKind(kind);
+    if (kind == UncachedDictionaryKind)
+        table->reuseOffsetsAfter(structure->maxOffset());
     transition->setHasBeenDictionary(true);
     WTF::storeStoreFence();
     
@@ -1287,6 +1293,7 @@ Structure* Structure::restrictToThreadTransition(VM& vm, Structure* structure, c
     transition->pin(Locker { transition->m_lock }, vm, table);
     transition->setMaxOffset(vm, structure->maxOffset());
     transition->setDictionaryKind(UncachedDictionaryKind);
+    table->reuseOffsetsAfter(structure->maxOffset());
     transition->setHasBeenDictionary(true);
     transition->validateFlags();
     WTF::storeStoreFence();
@@ -1584,7 +1591,7 @@ Structure* Structure::addPropertyRunTransition(VM& vm, Structure* structure, con
     if (!canAddPropertyRun(vm, structure, run))
         return nullptr;
     vm.setMayHaveUncacheableTransitions();
-    if (PropertyTable* table = structure->ensurePropertyTableIfNotEmpty(vm); table && table->hasDeletedOffset())
+    if (PropertyTable* table = structure->ensurePropertyTableIfNotEmpty(vm); table && table->propertyStorageSize() != table->size())
         return nullptr;
 
     Structure* leaf = structure;
@@ -1743,7 +1750,7 @@ Structure* Structure::createWithPropertyAdditions(VM& vm, Structure* base, const
     DeferGC deferGC(vm);
 
     PropertyTable* baseTable = base->ensurePropertyTableIfNotEmpty(vm);
-    if (baseTable && baseTable->hasDeletedOffset())
+    if (baseTable && baseTable->propertyStorageSize() != baseTable->size())
         return nullptr;
 
     if (names.size() == 1) {
@@ -1918,6 +1925,17 @@ bool Structure::isFrozen(VM& vm)
     return table->isFrozen();
 }
 
+unsigned Structure::numberOfRetiredOffsets()
+{
+    PropertyTable* table = ensurePropertyTableIfNotEmpty(vm());
+    return table ? table->numberOfRetiredOffsets() : 0;
+}
+
+bool Structure::retires(PropertyOffset offset)
+{
+    return threadsUseJIT() && (!isUncacheableDictionary() || propertyTableOrNull()->retires(offset));
+}
+
 Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
 {
     CellLocker threadLocker { object };
@@ -2012,6 +2030,9 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
     }
 
     // After the butterfly, as when the capacity grows. See visitButterflyImpl().
+    if (threadsUseJIT() && isUncacheableDictionary()) [[unlikely]]
+        propertyTableOrNull()->stopReusingOffsets();
+
     setMaxOffset(vm, afterMaxOffset);
     checkOffsetConsistency();
 

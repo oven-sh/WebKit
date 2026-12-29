@@ -100,10 +100,16 @@ class PromotedLocationDescriptor;
 struct StorageAccessData {
     PropertyOffset offset;
     unsigned identifierNumber;
+    // For a store with threads, unless its object is new: the structures that it is right for.
+    RegisteredStructureSet* structures { nullptr };
+    bool overwrites { false };
+    // It closes a cycle of objects that have just been materialized.
+    bool initializes { false };
 };
 
 struct MultiPutByOffsetData {
     unsigned identifierNumber;
+    bool initializes { false }; // See StorageAccessData.
     Vector<PutByVariant, 2> variants;
     
     bool writesStructures() const;
@@ -2850,6 +2856,7 @@ public:
     {
         switch (op()) {
         case GetIndexedPropertyStorage:
+        case GetValidatedButterfly:
         case GetArrayLength:
         case GetUndetachedTypeArrayLength:
         case GetTypedArrayLengthAsInt52:
@@ -3156,6 +3163,37 @@ public:
     bool isVMTrapsBreakpointSite()
     {
         ASSERT(op() == InvalidationPoint);
+        return m_opInfo.as<bool>();
+    }
+
+    bool writeIsShared()
+    {
+        ASSERT(op() == BeginWrite);
+        return m_opInfo.as<bool>();
+    }
+
+    bool runsBarrier()
+    {
+        ASSERT(op() == EndWrite);
+        return m_opInfo.as<bool>();
+    }
+
+    void setRunsBarrier()
+    {
+        ASSERT(op() == EndWrite);
+        m_opInfo = true;
+    }
+
+    // In a write, the properties are copied again.
+    unsigned numberOfSlotsToCopy()
+    {
+        ASSERT(op() == NukeStructureAndSetButterfly);
+        return child2()->transition()->previous->outOfLineCapacity();
+    }
+
+    bool stripEndsAtTrap()
+    {
+        ASSERT(op() == StripGoesOn);
         return m_opInfo.as<bool>();
     }
 
@@ -3486,7 +3524,8 @@ public:
 
     bool shouldSpeculateDerivedArray()
     {
-        return isDerivedArraySpeculation(prediction());
+        // Thread.restrict() makes one of an array, so such a check could pass where it is proven to fail.
+        return isDerivedArraySpeculation(prediction()) && !threadsEnabled();
     }
     
     bool shouldSpeculateDirectArguments()

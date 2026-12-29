@@ -1155,6 +1155,7 @@ private:
                 goto escapeChildren;
             break;
 
+        case GetValidatedButterfly:
         case GetButterfly: {
             Node* base = node->child1().node();
             target = m_heap.onlyLocalAllocation(base);
@@ -3027,6 +3028,7 @@ escapeChildren:
                 RELEASE_ASSERT(isInlineOffset(firstOffset));
 
                 StorageAccessData* data = m_graph.m_storageAccessData.add();
+                data->initializes = true;
                 data->offset = firstOffset;
                 data->identifierNumber = identifierNumber;
 
@@ -3040,6 +3042,7 @@ escapeChildren:
             }
 
             MultiPutByOffsetData* data = m_graph.m_multiPutByOffsetData.add();
+            data->initializes = true;
             data->identifierNumber = identifierNumber;
 
             {

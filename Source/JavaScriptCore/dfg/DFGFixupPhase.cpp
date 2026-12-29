@@ -2853,6 +2853,8 @@ private:
         case CheckTierUpAtReturn:
         case CheckTierUpAndOSREnter:
         case AssertInBounds:
+        case CheckButterfly:
+        case GetValidatedButterfly:
         case CheckInBounds:
         case CheckInBoundsInt52:
         case ConstantStoragePointer:
@@ -3899,6 +3901,11 @@ private:
         case TailCallVarargs:
         case Throw:
         case CountExecution:
+        case BeginWrite:
+        case EndWrite:
+        case PublicationFence:
+        case BeginStrip:
+        case StripGoesOn:
         case SuperSamplerBegin:
         case SuperSamplerEnd:
         case ForceOSRExit:
@@ -4193,6 +4200,10 @@ private:
                 return;
             }
         }
+
+        // A restricted object keeps its type.
+        if (threadsEnabled() && !node->child1()->shouldSpeculateFunction())
+            return;
 
         if (node->child1()->shouldSpeculateFinalObject()) {
             fixEdge<FinalObjectUse>(node->child1());

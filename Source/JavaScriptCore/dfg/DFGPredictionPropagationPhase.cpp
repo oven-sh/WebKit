@@ -1757,6 +1757,8 @@ private:
         case CheckTierUpAtReturn:
         case CheckTierUpAndOSREnter:
         case AssertInBounds:
+        case CheckButterfly:
+        case GetValidatedButterfly:
         case CheckInBounds:
         case CheckInBoundsInt52:
         case ValueToInt32:
@@ -1940,6 +1942,11 @@ private:
             
         // These gets ignored because it doesn't do anything.
         case CountExecution:
+        case BeginWrite:
+        case EndWrite:
+        case PublicationFence:
+        case BeginStrip:
+        case StripGoesOn:
         case SuperSamplerBegin:
         case SuperSamplerEnd:
         case PhantomLocal:

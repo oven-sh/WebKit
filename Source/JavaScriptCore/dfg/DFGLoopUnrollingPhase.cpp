@@ -523,7 +523,7 @@ public:
                     return false;
                 }
 
-                bool isCloneable = CloneHelper::isNodeCloneable(m_graph, cloneableCache, node);
+                bool isCloneable = (node->op() == CheckTraps && node == pollOf(data)) || CloneHelper::isNodeCloneable(m_graph, cloneableCache, node);
 #if ASSERT_ENABLED
                 ASSERT(CloneHelper::debugVisitingSet().isEmpty());
 #endif
@@ -540,6 +540,17 @@ public:
             dumpLoopNodeTypeStats(data);
 
         return data.isProfitableToUnroll();
+    }
+
+    Node* pollOf(LoopData& data)
+    {
+        if (!m_graph.usesThreads())
+            return nullptr;
+        for (Node* node : *data.header()) {
+            if (node->op() == CheckTraps)
+                return node;
+        }
+        return nullptr;
     }
 
     void unrollLoop(LoopData& data)
@@ -587,6 +598,11 @@ public:
         } else
             cloneCount = Options::maxPartialLoopUnrollingIterationCount() - 1;
 
+
+        Node* poll = pollOf(data);
+        if (poll)
+            poll->removeWithoutChecks();
+
         while (cloneCount--) {
             m_cloneHelper.clear();
             taken = m_cloneHelper.cloneBlock(header, [&](BasicBlock* block, BasicBlock* clone) {
@@ -611,6 +627,9 @@ public:
 #endif
         }
         updateTailBranch(tail, taken);
+
+        if (poll && !data.shouldFullyUnroll())
+            poll->setOpAndDefaultFlags(CheckTraps);
 
         m_cloneHelper.finalize();
         ASSERT(m_graph.m_form == LoadStore);

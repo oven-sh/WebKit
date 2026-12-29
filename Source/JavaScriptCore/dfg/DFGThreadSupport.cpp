@@ -15,16 +15,7 @@
 
 namespace JSC::DFG {
 
-static ThreadSupport safeIfNoChildIsCell(Graph& graph, Node* node)
-{
-    bool mayHaveCell = false;
-    graph.doToChildren(node, [&](Edge edge) {
-        mayHaveCell |= !!(typeFilterFor(edge.useKind()) & SpecCell);
-    });
-    return mayHaveCell ? ThreadSupport::Refused : ThreadSupport::Safe;
-}
-
-// The accesses to a butterfly have become AccessSharedElements.
+// See performSharedElementsLowering().
 static ThreadSupport byArrayMode(Node* node, ThreadSupport ifGeneric)
 {
     switch (node->arrayMode().type()) {
@@ -33,6 +24,11 @@ static ThreadSupport byArrayMode(Node* node, ThreadSupport ifGeneric)
         return ThreadSupport::Safe;
     case Array::Generic:
         return ifGeneric;
+    case Array::Undecided:
+    case Array::Int32:
+    case Array::Double:
+    case Array::Contiguous:
+        return node->op() == GetArrayLength || (node->op() == GetByVal && node->arrayMode().speculation() == Array::InBounds) ? ThreadSupport::HasForm : ThreadSupport::Refused;
     default:
         return node->arrayMode().isSomeTypedArrayView() ? ThreadSupport::Safe : ThreadSupport::Refused;
     }
@@ -145,15 +141,15 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(ValueMod, Safe)
 
     // Comparisons and tests of types
-    ENTRY(CompareLess, safeIfNoChildIsCell(graph, node))
-    ENTRY(CompareLessEq, safeIfNoChildIsCell(graph, node))
-    ENTRY(CompareGreater, safeIfNoChildIsCell(graph, node))
-    ENTRY(CompareGreaterEq, safeIfNoChildIsCell(graph, node))
-    ENTRY(CompareEq, safeIfNoChildIsCell(graph, node))
-    ENTRY(CompareStrictEq, safeIfNoChildIsCell(graph, node))
-    ENTRY(SameValue, safeIfNoChildIsCell(graph, node))
-    ENTRY(ToBoolean, safeIfNoChildIsCell(graph, node))
-    ENTRY(LogicalNot, safeIfNoChildIsCell(graph, node))
+    ENTRY(CompareLess, Safe)
+    ENTRY(CompareLessEq, Safe)
+    ENTRY(CompareGreater, Safe)
+    ENTRY(CompareGreaterEq, Safe)
+    ENTRY(CompareEq, Safe)
+    ENTRY(CompareStrictEq, Safe)
+    ENTRY(SameValue, Safe)
+    ENTRY(ToBoolean, Safe)
+    ENTRY(LogicalNot, Safe)
     ENTRY(CompareBelow, Safe)
     ENTRY(CompareBelowEq, Safe)
     ENTRY(CompareEqPtr, Safe)
@@ -174,18 +170,18 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(NumberIsFinite, Safe)
     ENTRY(NumberIsInteger, Safe)
     ENTRY(NumberIsSafeInteger, Safe)
-    ENTRY(CheckIdent, Refused)
-    ENTRY(CheckTypeInfoFlags, Refused)
-    ENTRY(CheckJSCast, Refused)
-    ENTRY(CheckNotJSCast, Refused)
-    ENTRY(IsCellWithType, Refused)
-    ENTRY(HasStructureWithFlags, Refused)
-    ENTRY(TypeOfIsUndefined, Refused)
-    ENTRY(TypeOfIsObject, Refused)
-    ENTRY(TypeOfIsFunction, Refused)
-    ENTRY(IsCallable, Refused)
-    ENTRY(IsConstructor, Refused)
-    ENTRY(TypeOf, Refused)
+    ENTRY(CheckIdent, Safe)
+    ENTRY(CheckTypeInfoFlags, Safe)
+    ENTRY(CheckJSCast, Safe)
+    ENTRY(CheckNotJSCast, Safe)
+    ENTRY(IsCellWithType, Safe)
+    ENTRY(HasStructureWithFlags, Safe)
+    ENTRY(TypeOfIsUndefined, Safe)
+    ENTRY(TypeOfIsObject, Safe)
+    ENTRY(TypeOfIsFunction, Safe)
+    ENTRY(IsCallable, Safe)
+    ENTRY(IsConstructor, Safe)
+    ENTRY(TypeOf, Safe)
 
     // Control
     ENTRY(Jump, Safe)
@@ -194,13 +190,13 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(Unreachable, Safe)
     ENTRY(LoopHint, Safe)
     ENTRY(ForceOSRExit, Safe)
-    ENTRY(Branch, safeIfNoChildIsCell(graph, node))
-    ENTRY(Switch, safeIfNoChildIsCell(graph, node))
+    ENTRY(Branch, Safe)
+    ENTRY(Switch, Safe)
     ENTRY(Throw, Safe)
     ENTRY(ThrowStaticError, Safe)
 
     // Polls, tiers and OSR
-    ENTRY(CheckTraps, Refused)
+    ENTRY(CheckTraps, HasForm)
     ENTRY(CheckTierUpInLoop, Safe)
     ENTRY(CheckTierUpAndOSREnter, Safe)
     ENTRY(CheckTierUpAtReturn, Safe)
@@ -227,71 +223,78 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(FencedStoreBarrier, Refused)
 
     // Objects, functions and scopes
-    ENTRY(ToThis, Refused)
-    ENTRY(CreateThis, Refused)
-    ENTRY(NewObject, Refused)
-    ENTRY(PhantomNewObject, Refused)
-    ENTRY(MaterializeNewObject, Refused)
-    ENTRY(CreateActivation, Refused)
-    ENTRY(PhantomCreateActivation, Refused)
-    ENTRY(MaterializeCreateActivation, Refused)
-    ENTRY(PushWithScope, Refused)
-    ENTRY(NewFunction, Refused)
-    ENTRY(NewGeneratorFunction, Refused)
-    ENTRY(NewAsyncGeneratorFunction, Refused)
-    ENTRY(NewAsyncFunction, Refused)
-    ENTRY(PhantomNewFunction, Refused)
-    ENTRY(PhantomNewGeneratorFunction, Refused)
-    ENTRY(PhantomNewAsyncFunction, Refused)
-    ENTRY(PhantomNewAsyncGeneratorFunction, Refused)
-    ENTRY(SetFunctionName, Refused)
+    ENTRY(ToThis, Safe)
+    ENTRY(CreateThis, HasForm)
+    ENTRY(NewObject, Safe)
+    ENTRY(PhantomNewObject, Safe)
+    ENTRY(MaterializeNewObject, Safe)
+    ENTRY(CreateActivation, Safe)
+    ENTRY(PhantomCreateActivation, Safe)
+    ENTRY(MaterializeCreateActivation, Safe)
+    ENTRY(PushWithScope, Generic)
+    ENTRY(NewFunction, Safe)
+    ENTRY(NewGeneratorFunction, Safe)
+    ENTRY(NewAsyncGeneratorFunction, Safe)
+    ENTRY(NewAsyncFunction, Safe)
+    ENTRY(PhantomNewFunction, Safe)
+    ENTRY(PhantomNewGeneratorFunction, Safe)
+    ENTRY(PhantomNewAsyncFunction, Safe)
+    ENTRY(PhantomNewAsyncGeneratorFunction, Safe)
+    ENTRY(SetFunctionName, Generic)
 
     // Variables
-    ENTRY(GetScope, Refused)
-    ENTRY(GetEvalScope, Refused)
-    ENTRY(SkipScope, Refused)
-    ENTRY(ResolveScope, Refused)
-    ENTRY(ResolveScopeForHoistingFuncDeclInEval, Refused)
-    ENTRY(GetGlobalObject, Refused)
-    ENTRY(GetGlobalThis, Refused)
-    ENTRY(UnwrapGlobalProxy, Refused)
-    ENTRY(GetClosureVar, Refused)
-    ENTRY(GetLazyClosureVar, Refused)
-    ENTRY(PutClosureVar, Refused)
-    ENTRY(GetGlobalVar, Refused)
-    ENTRY(GetGlobalLexicalVariable, Refused)
-    ENTRY(PutGlobalVariable, Refused)
-    ENTRY(GetDynamicVar, Refused)
-    ENTRY(PutDynamicVar, Refused)
+    ENTRY(GetScope, Safe)
+    ENTRY(GetEvalScope, Safe)
+    ENTRY(SkipScope, Safe)
+    ENTRY(ResolveScope, Generic)
+    ENTRY(ResolveScopeForHoistingFuncDeclInEval, Generic)
+    ENTRY(GetGlobalObject, Safe)
+    ENTRY(GetGlobalThis, Safe)
+    ENTRY(UnwrapGlobalProxy, Safe)
+    ENTRY(GetClosureVar, Safe)
+    ENTRY(GetLazyClosureVar, Safe)
+    ENTRY(PutClosureVar, Safe)
+    ENTRY(GetGlobalVar, Safe)
+    ENTRY(GetGlobalLexicalVariable, Safe)
+    ENTRY(PutGlobalVariable, Safe)
+    ENTRY(GetDynamicVar, Generic)
+    ENTRY(PutDynamicVar, Generic)
 
     // Structures, prototypes and named properties
-    ENTRY(CheckStructure, Refused)
-    ENTRY(CheckStructureOrEmpty, Refused)
-    ENTRY(CheckStructureImmediate, Refused)
-    ENTRY(MatchStructure, Refused)
-    ENTRY(PutStructure, Refused)
-    ENTRY(AllocatePropertyStorage, Refused)
-    ENTRY(ReallocatePropertyStorage, Refused)
-    ENTRY(GetButterfly, Refused)
-    ENTRY(NukeStructureAndSetButterfly, Refused)
-    ENTRY(GetGetter, Refused)
-    ENTRY(GetSetter, Refused)
-    ENTRY(GetByOffset, Refused)
-    ENTRY(GetGetterSetterByOffset, Refused)
-    ENTRY(MultiGetByOffset, Refused)
-    ENTRY(PutByOffset, Refused)
-    ENTRY(MultiPutByOffset, Refused)
-    ENTRY(MultiDeleteByOffset, Refused)
-    ENTRY(GetPrototypeOf, Refused)
-    ENTRY(OverridesHasInstance, Refused)
-    ENTRY(InstanceOfCustom, Refused)
-    ENTRY(PutByIdWithThis, Refused)
-    ENTRY(PutByValWithThis, Refused)
-    ENTRY(PutGetterById, Refused)
-    ENTRY(PutSetterById, Refused)
-    ENTRY(PutGetterSetterById, Refused)
-    ENTRY(PutGetterByVal, Refused)
-    ENTRY(PutSetterByVal, Refused)
+    ENTRY(CheckStructure, Safe)
+    ENTRY(CheckStructureOrEmpty, Safe)
+    ENTRY(CheckStructureImmediate, Safe)
+    ENTRY(MatchStructure, Safe)
+    ENTRY(PutStructure, HasForm)
+    ENTRY(AllocatePropertyStorage, HasForm)
+    ENTRY(ReallocatePropertyStorage, HasForm)
+    ENTRY(GetButterfly, HasForm)
+    ENTRY(NukeStructureAndSetButterfly, HasForm)
+    ENTRY(GetGetter, Safe)
+    ENTRY(GetSetter, Safe)
+    ENTRY(GetByOffset, HasForm)
+    ENTRY(GetGetterSetterByOffset, HasForm)
+    ENTRY(MultiGetByOffset, HasForm)
+    ENTRY(PutByOffset, HasForm)
+    ENTRY(MultiPutByOffset, HasForm)
+    ENTRY(MultiDeleteByOffset, Refused) // No deletion is cached.
+    ENTRY(GetPrototypeOf, HasForm)
+    ENTRY(OverridesHasInstance, Safe)
+    ENTRY(InstanceOfCustom, Generic)
+    ENTRY(PutByIdWithThis, Generic)
+    ENTRY(PutByValWithThis, Generic)
+    ENTRY(PutGetterById, Generic)
+    ENTRY(PutSetterById, Generic)
+    ENTRY(PutGetterSetterById, Generic)
+    ENTRY(PutGetterByVal, Generic)
+    ENTRY(PutSetterByVal, Generic)
+
+    // Only with threads
+    ENTRY(BeginWrite, HasForm)
+    ENTRY(EndWrite, HasForm)
+    ENTRY(PublicationFence, HasForm)
+    ENTRY(BeginStrip, HasForm)
+    ENTRY(StripGoesOn, HasForm)
 
     // Inline caches
     ENTRY(GetById, Refused)
@@ -328,6 +331,8 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
 
     // Arrays
     ENTRY(AccessSharedElements, HasForm)
+    ENTRY(GetValidatedButterfly, HasForm)
+    ENTRY(CheckButterfly, HasForm)
     ENTRY(GetByVal, byArrayMode(node, Generic))
     ENTRY(MultiGetByVal, node->arrayModes() & ~ALL_TYPED_ARRAY_MODES ? Refused : Safe)
     ENTRY(PutByVal, byArrayMode(node, Generic))
@@ -412,8 +417,8 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(PhantomDirectArguments, Safe)
     ENTRY(PhantomClonedArguments, Safe)
     ENTRY(PhantomCreateRest, Safe)
-    ENTRY(GetFromArguments, Refused)
-    ENTRY(PutToArguments, Refused)
+    ENTRY(GetFromArguments, Safe)
+    ENTRY(PutToArguments, Safe)
     ENTRY(GetMyArgumentByVal, Safe)
     ENTRY(GetMyArgumentByValOutOfBounds, Safe)
     ENTRY(VarargsLength, Safe)
@@ -421,15 +426,15 @@ ThreadSupport threadSupportOf(Graph& graph, Node* node)
     ENTRY(VarargsLengthWithSpread, Safe)
     ENTRY(LoadVarargsWithSpread, Safe)
     ENTRY(ForwardVarargs, Safe)
-    ENTRY(CallVarargs, Refused)
-    ENTRY(CallVarargsWithSpread, Refused)
-    ENTRY(CallForwardVarargs, Refused)
-    ENTRY(ConstructVarargs, Refused)
-    ENTRY(ConstructForwardVarargs, Refused)
-    ENTRY(TailCallVarargs, Refused)
-    ENTRY(TailCallForwardVarargs, Refused)
-    ENTRY(TailCallVarargsInlinedCaller, Refused)
-    ENTRY(TailCallForwardVarargsInlinedCaller, Refused)
+    ENTRY(CallVarargs, HasForm)
+    ENTRY(CallVarargsWithSpread, HasForm)
+    ENTRY(CallForwardVarargs, HasForm)
+    ENTRY(ConstructVarargs, HasForm)
+    ENTRY(ConstructForwardVarargs, HasForm)
+    ENTRY(TailCallVarargs, HasForm)
+    ENTRY(TailCallForwardVarargs, HasForm)
+    ENTRY(TailCallVarargsInlinedCaller, HasForm)
+    ENTRY(TailCallForwardVarargsInlinedCaller, HasForm)
 
     // Regular expressions
     ENTRY(GetRegExpObjectLastIndex, HasForm)
@@ -642,7 +647,7 @@ static void logRefusal(Graph& graph, Node* node)
 
 bool isRefusedForThreads(Graph& graph)
 {
-    if (graph.m_planStage < PlanStage::AfterFixup || Options::ignoreDFGRefusalsForThreads())
+    if (graph.m_planStage < PlanStage::AfterFixup)
         return false;
 
     bool isRefused = false;
@@ -650,13 +655,12 @@ bool isRefusedForThreads(Graph& graph)
         for (Node* node : *block) {
             if (threadSupportOf(graph, node) != ThreadSupport::Refused) [[likely]]
                 continue;
-            if (!Options::logDFGRefusalsForThreads())
-                return true;
-            logRefusal(graph, node);
+            if (Options::logDFGRefusalsForThreads())
+                logRefusal(graph, node);
             isRefused = true;
         }
     }
-    return isRefused;
+    return isRefused && !Options::ignoreDFGRefusalsForThreads();
 }
 
 } // namespace JSC::DFG

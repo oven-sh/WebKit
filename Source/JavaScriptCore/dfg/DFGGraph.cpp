@@ -1116,6 +1116,8 @@ bool Graph::watchCondition(const ObjectPropertyCondition& key)
         weakReferences.addLazily(key.requiredValue());
 
     m_plan.watchpoints().addLazily(key);
+    if (usesThreads() && key.kind() == PropertyCondition::Equivalence)
+        m_sharedHeap.foldedNames.add(key.uid());
 
     if (key.kind() == PropertyCondition::Presence)
         m_safeToLoad.add(std::make_pair(key.object(), key.offset()));
@@ -1392,6 +1394,9 @@ JSValue Graph::tryGetConstantProperty(
     if (!allAreWatchable && structureSet.size() != 1)
         return JSValue();
 
+    if (usesThreads() && !SharedHeap::tryFoldProperty(*this, objectStructure, offset))
+        return JSValue();
+
     // Checked again on the main thread when the plan is finalized.
     freeze(object);
     watchpoints().addLoadedProperty(object, objectStructure, offset, result);
@@ -1493,6 +1498,8 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
     }
     
     watchpoints().addLazily(*set);
+    if (usesThreads())
+        m_sharedHeap.foldedScopeOffsets.set(offset.offset());
     
     return value;
 }

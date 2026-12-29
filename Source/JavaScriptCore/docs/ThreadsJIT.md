@@ -88,20 +88,31 @@ So readers need no owner, no right and no watchpoint, and do not write to the ob
 
 Ownership only makes the fifth row cheaper. No fact rests on it, so a tag may vanish at any time, and a failed test of one is never an exit.
 
-### Slots
+### Proofs
 
-With `threadsUseJIT()`, **a slot has one name and one kind, value or accessor, for as long as its object lives, and is not emptied.** The interpreter and C++ keep their protocols, and this is all that they add:
+Two facts of different times have no intersection, and a node that is executed finds the heap as it is. `SharedHeap` sees to both for every node, by what `clobberize()` says that it reads:
 
-- A deletion *retires* the slot. It gets `undefined` if its value is a cell and no prototype may have the name. Otherwise it keeps its value. Both are what the property once gave.
-- A property that changes its kind moves to a new slot. The old one is retired, and keeps its value.
-- Slots that an uncacheable dictionary adds are reused as today, since no code knows them until it is flattened. An object with many retired slots becomes such a dictionary, and in the end is not flattened again.
-- The butterfly and the value are stored before the structure, as today. On ARM64 the read orders itself behind the structure.
-
-So `CheckStructure` and `GetByOffset` are kept, merged and hoisted as today, and an inline cache may leave out its second look at the header. The butterfly is loaded anew for each named access.
-The exception is a named property of an array, which `shift()` can move. That read is validated as in the interpreter.
+- **A node that reads an operand's header replaces the proof.** The abstract interpreter forgets the structures and array modes in front of it, so a back end finds none either. Only a test that the proof already passes leaves it,
+  and a node with an array mode of its own, which has to test what it needs.
+- **Only constant folding concludes from a stale fact,** or from a watched value. If it does not replace the node, it executes that again without the fact.
 
 Memory safety never rests on a structure being the current one. So a proof by `transitionWatchpointSet()` or by a `Presence` condition is only a [fold](#three-kinds-of-facts), and can stay.
 **An operation must not assume that a structure, a shape or a flag which its node has tested still holds.** Nor `ArrayType`, which `Thread.restrict()` changes: a `SpecArray` is only sure to be a `JSArray`.
+
+`$vm.meetBetweenNodes()` lets another thread make a change between any two nodes, so that a mistake shows without a race.
+
+### Slots
+
+With `threadsUseJIT()`, **a slot has one name and one kind for as long as its object lives** (`StableSlots.h`). The kinds are value, accessor, custom value and custom accessor. The interpreter and C++ keep their protocols, and add only this:
+
+- A deletion *retires* the slot. A property that changes its kind moves to a new slot, and retires the old one. Neither needs a stop, so both can be done under any lock.
+- **A retired slot keeps its value** until every other thread has polled. So code that has missed the change goes on as if that had not happened yet. The first collection after that lets go of the value.
+- An uncacheable dictionary reuses only the slots that it has added itself, which no code knows until it is flattened. An object with 128 retired slots becomes such a dictionary, and with 1024 it is not flattened again.
+- The header of an array with named properties does not move, so its `shift()` moves the elements.
+- The butterfly and the value are stored before the structure, as today.
+
+So `CheckStructure` and `GetByOffset` are kept, merged and hoisted as today. The butterfly is loaded anew for each named access. Inline caches keep their second look at the header.
+On ARM64 each read depends on a load of the structure, and each store that needs a write barrier has a store fence in front (`PublicationFence`). The table below does not have those costs.
 
 ### Overwriting in the cell
 
@@ -110,14 +121,15 @@ or that `Object.defineProperty()` reads and writes back. So the group has two bi
 
 - The compiler claims *plain* for an overwrite, and watches that. If the key is guarded, the store is a write.
 - Whoever folds a value in a cell claims *guarded*. If the key is plain, there is no fold.
-- A freeze, such a definition and `Thread.restrict()` claim *guarded* before they read the object. If the key is plain, they stop the other threads, invalidate its code and make it guarded. That happens once for a key, and sharing never causes it.
+- A freeze, such a definition and `Thread.restrict()` claim *guarded* under the object's lock, before they read it. If the key is plain, they invalidate its code, make it guarded and look at the object again.
+  That happens once for a key, and stops the other threads only if one of them has compiled such a store. Their other claims are needed only while they have the lock, so a collection drops them when there are many.
 - `Atomics` change such a slot by a compare-and-swap, and C++ loads it once and whole, both as for a compiled object. The interpreter and the inline caches make no plain stores.
 
 ### Elements
 
 The like rule is that **a butterfly which has been read as one shape can be read as that shape for good.** One that has been replaced does not change again.
 
-- Double to Contiguous makes a new butterfly. So does whatever first sets `elementsMayMove()`, and arrays with that bit or an `ArrayStorage` are only read in a write. A vector never gets shorter.
+- Double to Contiguous makes a new butterfly. So does whatever first sets `elementsMayMove()`, and arrays with that bit or an `ArrayStorage` are only read in a write. A new butterfly can have a shorter vector, so a length only bounds the butterfly that it is from.
 - Int32 is still converted in place. Its reader tests for an int32 where it tests for a hole today, and no double or cell passes that.
 - Under the lock an element only ever holds its old value, its new value or a hole.
 - Behind the load of the butterfly, one look at the header shows the same shape, no held bit and no `elementsMayMove()`. The held bit is ordinary, so that case waits and does not exit.
@@ -128,12 +140,12 @@ The like rule is that **a butterfly which has been read as one shape can be read
 ### No older value after a newer one
 
 A kept value is only wrong if the thread has seen a newer one by another way. So **a load that stays in the code counts as a store to its abstract heap**, for CSE and LICM: `p.x, p.x` is one load, and `p.x, q.x, p.x` is three.
-That goes for every heap that threads share but the elements of views, so a new node needs no entry. B3 neither merges, hoists, repeats nor splits those loads.
+That goes for every heap that threads share but the elements of views, so a new node needs no entry. B3 neither merges, hoists, reorders nor repeats those loads, and keeps a store that repeats a value (`Procedure::mayRace()`).
 
-- Likewise a test that admits a structure counts as the transition to it, for each other value whose structure could have become that one.
+- An access whose test of the structure has been removed gets it back, if another access of the compilation admits a structure that the object may get later, and that has the name elsewhere.
 - A load of a name or variable that the same compilation has also folded has an invalidation point behind it. No other folded read needs one in front, but for the entry of an inlined call whose callee is not a constant.
 
-Reads of different places may be reordered, also on x86-64. `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
+With `loadsKeepProgramOrder` it counts as a store to all of them. `Lock`, `Atomics` and `join()` clobber the world, as any call does, and so must a node whose operation can block or stop for more than a collection.
 
 ### Writes
 
@@ -146,8 +158,8 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 - Beginning cannot fail, changes no register and is no safepoint. A tagged cell needs no barrier, so the last test takes the place of the barrier's. No constant names the VM.
 - A write has no allocation, call or poll in it. An OSR exit ends it first. Nothing is nuked. Readers do not see a section, so its stores keep their order.
 - A *shared* write shares the lock where it has to lock. That is for overwriting an element, and for reading what moves.
-- `ThreadsAccess` has this for the assembler. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped.
-- A cell gets its tag at birth in optimized code, or from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
+- `ThreadsAccess` has this for the assembler. Any cell can get a tag, so `CellLockAssembler::tryLock()` is not for the JITs. In the DFG and the FTL a late phase puts `BeginWrite` and `EndWrite` around the usual nodes, with one pair for a run of stores to one object, and none if it has not escaped.
+- A cell gets its tag from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
 - **Handing over** costs nothing if the consumer reads, or overwrites in the cell. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
 
 ### Polls and loops
@@ -321,11 +333,13 @@ Measured without threads, by switching each on in the ordinary JIT: the time aft
 | `usePollingTraps`, the flags and no proven structures | +8.8% | +37% |
 ## Arrays and views
 
-`ElementAssembler` has the accesses of [Elements](Threads.md#elements) for all tiers. Right behind Fixup, each node that reads or writes a butterfly's elements or length becomes an
-`AccessSharedElements`, which uses it. So no optimization sees the ordinary nodes, and one that is added upstream needs to know nothing of threads.
+`ElementAssembler` has the accesses for all tiers. Right behind Fixup, each node that uses a butterfly's elements or length gets one of two forms.
 
-- `CheckArray`, `CheckStructure` and `Arrayify` stay in front, for the profiles. The access takes from them only that it has an object, or an array.
-- A lock that is held, a hole, an `ArrayStorage` and elements that may move go to an operation, which locks. Contention is no reason to exit.
+- A length, and a read that expects to find its element, keep their node. Their storage is a `GetValidatedButterfly`, and a length is only merged with one from the same such node.
+  A late phase adds `CheckButterfly`. If these keep exiting, the site stands alone.
+- Any other becomes an `AccessSharedElements`, which stands alone. It takes from `CheckArray` and its like only that it has an object, or an array.
+  A lock that is held, a hole, an `ArrayStorage` and elements that may move go to an operation, which locks.
+- On ARM64 a vector does not grow in place, since the load of an element can pass that of the length.
 - The other functions of `Array.prototype` stay calls. Spread and `apply()` use the interpreter's C++.
 - A step of an array iterator object is an operation too. `for`-`of` over an array makes no such object.
 

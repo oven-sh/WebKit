@@ -480,6 +480,7 @@ private:
                 case PutHint:
                     break;
                     
+                case GetValidatedButterfly:
                 case GetButterfly:
                     // This barely works. The danger is that the GetButterfly is used by something that
                     // does something escaping to a candidate. Fortunately, the only butterfly-using ops
@@ -1473,6 +1474,7 @@ private:
 
                 case CheckArrayOrEmpty:
                 case CheckArray:
+                case GetValidatedButterfly:
                 case GetButterfly:
                 case FilterGetByStatus:
                 case FilterPutByStatus:

@@ -597,7 +597,10 @@ private:
                             m_node->setOp(PutByValDirectResolved);
                     }
 
+                    m_lastDefinition.second = LazyNode();
                     clobberize(m_graph, m_node, *this);
+                    if (m_graph.usesThreads()) [[unlikely]]
+                        forgetOlderValues();
                 }
             }
 
@@ -629,8 +632,10 @@ private:
         {
             dataLogLnIf(DFGCSEPhaseInternal::verbose, "\tDef to ", location, " of value ", value, " at node ", m_node);
             LazyNode match = m_maps.addImpure(location, value);
-            if (!match)
+            if (!match) {
+                m_lastDefinition = { location, value };
                 return;
+            }
         
             if (m_node->op() == GetLocal) {
                 // Usually the CPS rethreading phase does this. But it's OK for us to mess with
@@ -660,6 +665,16 @@ private:
         }
     
     private:
+        NEVER_INLINE void forgetOlderValues()
+        {
+            auto heaps = SharedHeap::heapsObservedBy(m_graph, m_node);
+            for (AbstractHeap heap : heaps)
+                m_maps.write(heap);
+            if (!heaps.isEmpty() && m_lastDefinition.second)
+                m_maps.addImpure(m_lastDefinition.first, m_lastDefinition.second);
+        }
+
+        std::pair<HeapLocation, LazyNode> m_lastDefinition;
         Graph& m_graph;
         
         bool m_changed;
@@ -704,6 +719,12 @@ public:
             m_impureData = &m_impureDataMap[m_block];
             for (unsigned nodeIndex = m_block->size(); nodeIndex--;)
                 addWrites(m_graph, m_block->at(nodeIndex), m_impureData->writes);
+            if (m_graph.usesThreads()) [[unlikely]] {
+                for (Node* node : *m_block) {
+                    for (AbstractHeap heap : SharedHeap::heapsObservedBy(m_graph, node))
+                        m_impureData->writes.add(heap);
+                }
+            }
         }
         
         // Based on my experience doing this before, what follows might have to be made iterative.
@@ -744,12 +765,20 @@ public:
                 if (m_node->op() == Identity || m_node->op() == IdentityWithProfile) {
                     m_node->replaceWith(m_graph, m_node->child1().node());
                     m_changed = true;
-                } else
+                } else {
+                    m_lastDefinition.second = LazyNode();
                     clobberize(m_graph, m_node, *this);
+                    if (m_graph.usesThreads()) [[unlikely]]
+                        forgetOlderValues();
+                }
             }
 
             m_insertionSet.execute(m_block);
             
+            // Without the loads that have been replaced.
+            if (m_graph.usesThreads()) [[unlikely]]
+                m_impureData->writes = m_writesSoFar;
+
             m_impureData->didVisit = true;
         }
         
@@ -926,6 +955,7 @@ public:
             dataLogLnIf(DFGCSEPhaseInternal::verbose, "      Adding at-tail mapping: ", location, " -> ", value);
             auto result = m_impureData->availableAtTail.add(location, value);
             ASSERT_UNUSED(result, !result);
+            m_lastDefinition = { location, value };
             return;
         }
 
@@ -957,6 +987,15 @@ public:
         }
     }
     
+    NEVER_INLINE void forgetOlderValues()
+    {
+        auto heaps = SharedHeap::heapsObservedBy(m_graph, m_node);
+        for (AbstractHeap heap : heaps)
+            write(heap);
+        if (!heaps.isEmpty() && m_lastDefinition.second)
+            m_impureData->availableAtTail.add(m_lastDefinition.first, m_lastDefinition.second);
+    }
+
     struct ImpureBlockData {
         ImpureBlockData()
             : didVisit(false)
@@ -971,6 +1010,7 @@ public:
     Vector<BasicBlock*> m_preOrder;
 
     PureMultiMap m_pureValues;
+    std::pair<HeapLocation, LazyNode> m_lastDefinition;
     IndexMap<BasicBlock*, ImpureBlockData> m_impureDataMap;
     
     BasicBlock* m_block;

@@ -632,6 +632,11 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case CheckTierUpInLoop:
     case CheckTierUpAtReturn:
     case CheckTierUpAndOSREnter:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case BeginStrip:
+    case StripGoesOn:
     case LoopHint:
     case ProfileType:
     case ProfileControlFlow:
@@ -658,14 +663,14 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
 
     case CheckTraps:
+        // Other Threads run here, or stop this one for any change, and a loop has to see what they write.
+        if (graph.usesThreads()) [[unlikely]] {
+            read(Heap);
+            write(Heap);
+            return;
+        }
         read(InternalState);
         write(InternalState);
-        if (graph.usesThreads()) [[unlikely]] {
-            // Other threads detach and resize buffers here, and a loop has to see what they write.
-            write(MiscFields);
-            write(TypedArrayProperties);
-            write(Watchpoint_fire);
-        }
         return;
 
     case InvalidationPoint:
@@ -1682,6 +1687,15 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         def(HeapLocation(ButterflyLoc, JSObject_butterfly, node->child1()), LazyNode(node->child2().node()));
         return;
         
+    case CheckButterfly:
+        read(JSObject_butterfly);
+        return;
+
+    case GetValidatedButterfly:
+        read(JSObject_butterfly);
+        def(HeapLocation(ButterflyLoc, JSObject_butterfly, node->child1(), std::bit_cast<void*>(static_cast<uintptr_t>(node->arrayMode().type()))), LazyNode(node));
+        return;
+
     case GetButterfly:
         read(JSObject_butterfly);
         def(HeapLocation(ButterflyLoc, JSObject_butterfly, node->child1()), LazyNode(node));
@@ -1951,7 +1965,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         case Array::ArrayStorage:
         case Array::SlowPutArrayStorage:
             read(Butterfly_publicLength);
-            def(HeapLocation(ArrayLengthLoc, Butterfly_publicLength, node->child1()), LazyNode(node));
+            // Another thread can give the array a shorter vector, so a length only holds for the butterfly that it is from.
+            def(HeapLocation(ArrayLengthLoc, Butterfly_publicLength, graph.usesThreads() ? node->child2() : node->child1()), LazyNode(node));
             return;
             
         case Array::String:

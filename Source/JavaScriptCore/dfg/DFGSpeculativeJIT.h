@@ -1339,7 +1339,12 @@ public:
     void compileAllocatePropertyStorage(Node*);
     void compileReallocatePropertyStorage(Node*);
     void compileNukeStructureAndSetButterfly(Node*);
+    void compileBeginWrite(Node*);
+    void compileEndWrite(Node*);
+    void orderBehindStructure(GPRReg object);
     void compileGetButterfly(Node*);
+    void compileGetValidatedButterfly(Node*);
+    void compileCheckButterfly(Node*);
     void compileAccessSharedElements(Node*);
     void compileCallDOMGetter(Node*);
     void compileCallDOM(Node*);
@@ -1988,6 +1993,7 @@ public:
     // will make conflicting speculations about the same operand). In such cases this
     // flag is cleared, indicating no further code generation should take place.
     bool m_compileOkay;
+    bool m_isInWrite { false };
 
     Vector<Label> m_osrEntryHeads;
     

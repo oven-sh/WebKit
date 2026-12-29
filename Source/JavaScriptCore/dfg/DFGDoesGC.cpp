@@ -105,6 +105,8 @@ bool doesGC(Graph& graph, Node* node)
     case CheckStructureOrEmpty:
     case CheckStructureImmediate:
     case GetExecutable:
+    case CheckButterfly:
+    case GetValidatedButterfly:
     case GetButterfly:
     case CheckJSCast:
     case CheckNotJSCast:
@@ -156,6 +158,11 @@ bool doesGC(Graph& graph, Node* node)
     case Branch:
     case EntrySwitch:
     case CountExecution:
+    case BeginWrite:
+    case EndWrite:
+    case PublicationFence:
+    case BeginStrip:
+    case StripGoesOn:
     case SuperSamplerBegin:
     case SuperSamplerEnd:
     case CPUIntrinsic:
