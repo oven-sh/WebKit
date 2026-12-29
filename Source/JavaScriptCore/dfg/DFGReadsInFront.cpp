@@ -8,6 +8,7 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "CompileForSize.h"
 #include "DFGClobberize.h"
 #include "DFGGraph.h"
 #include "DFGInsertionSet.h"
@@ -18,6 +19,8 @@
 #include <wtf/GraphNodeWorklist.h>
 
 namespace JSC::DFG {
+
+BEGIN_COMPILE_FOR_SIZE
 
 namespace ReadsInFront {
 
@@ -396,7 +399,7 @@ private:
                 SharedHeap::insertReload(m_graph, m_insertionSet, endOfPreHeader(), origin, boundOf(read), boundOf(read));
             SharedHeap::insertReload(m_graph, m_insertionSet, endOfPreHeader(), origin, read, read);
 
-            auto insert = [&](SpeculatedType type, NodeType op, Edge a, Edge b = Edge(), Edge c = Edge()) { return m_insertionSet.insertNode(endOfPreHeader(), type, op, origin, a, b, c); };
+            auto insert = [&](SpeculatedType type, NodeType op, Edge a, Edge b = Edge(), Edge c = Edge()) COMPILE_FOR_SIZE { return m_insertionSet.insertNode(endOfPreHeader(), type, op, origin, a, b, c); };
             auto hasOperand = [&](unsigned operand, Node* value, UseKind useKind) {
                 Node* boolean = insert(SpecBoolean, CompareStrictEq, Edge(m_graph.child(read, operand).node(), useKind), Edge(value, useKind));
                 return Edge(insert(SpecInt32Only, ValueToInt32, Edge(boolean, NotCellNorBigIntUse)), Int32Use);
@@ -474,6 +477,8 @@ bool performReloadHoisting(Graph& graph)
 {
     return runPhase<ReadsInFront::HoistingPhase>(graph);
 }
+
+END_COMPILE_FOR_SIZE
 
 } // namespace JSC::DFG
 
