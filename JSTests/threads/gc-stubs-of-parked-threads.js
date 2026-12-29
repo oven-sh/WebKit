@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--thresholdForJITAfterWarmUp=20", "--thresholdForOptimizeAfterWarmUp=60", "--thresholdForOptimizeAfterLongWarmUp=60", "--thresholdForFTLOptimizeAfterWarmUp=200", "--useConcurrentJIT=0", "--jsThreadCarriers=1", "--jsThreadSpareCarriers=0", "--useAccessInlining=0", "--repatchBufferingCountdown=0")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useFTLJIT=1", "--thresholdForJITAfterWarmUp=20", "--thresholdForOptimizeAfterWarmUp=60", "--thresholdForOptimizeAfterLongWarmUp=60", "--thresholdForFTLOptimizeAfterWarmUp=200", "--useConcurrentJIT=0", "--jsThreadCarriers=1", "--jsThreadSpareCarriers=0", "--useAccessInlining=0", "--repatchBufferingCountdown=0", "--fireNoThreadsWatchpointAtStart=1")
 load("./resources/harness.js", "caller relative");
 
 // A Thread waits in a getter that the stub of a property cache has called. Nothing but the return address on its stack keeps the stub, and an

@@ -267,6 +267,9 @@ ALWAYS_INLINE bool objectCloneFast(VM& vm, JSFinalObject* target, JSObject* sour
 
     dataLogLnIf(verbose, "Use fast cloning!");
 
+    // Another thread may still be firing the watchpoints.
+    target->willTransition(vm, sourceStructure);
+
     bool canCopyInlineStorage = source->hasInlineStorage();
 
     unsigned propertyCapacity = sourceStructure->outOfLineCapacity();
