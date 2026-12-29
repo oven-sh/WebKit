@@ -167,10 +167,14 @@ void PropertyTable::stopReusingOffsets()
         ensureDeletedOffsets().numberOfRetired = numberOfRetired;
 }
 
-bool PropertyTable::moveIfKindChanges(VM& vm, const KeyType& key, unsigned attributes, PropertyOffset inlineCapacity)
+bool PropertyTable::moveIfMeaningChanges(VM& vm, const KeyType& key, unsigned attributes, PropertyOffset inlineCapacity)
 {
     FindResult found = find(key);
-    if (found.offset == invalidOffset || !retires(found.offset) || !((found.attributes ^ attributes) & PropertyAttribute::AccessorOrCustomAccessorOrValue))
+    if (found.offset == invalidOffset || !retires(found.offset))
+        return false;
+    // Others read slots without a lock, by the structure that they have seen. None may take the final value for one that can still change.
+    const bool becomesReadOnly = attributes & ~found.attributes & PropertyAttribute::ReadOnly;
+    if (!becomesReadOnly && !((found.attributes ^ attributes) & PropertyAttribute::AccessorOrCustomAccessorOrValue))
         return false;
     PropertyOffset offset = nextOffset(inlineCapacity);
     addDeletedOffsetSlow(found.offset);
