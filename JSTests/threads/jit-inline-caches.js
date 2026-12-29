@@ -106,6 +106,23 @@ function testOthers() {
     check("o[k]", { base: () => "text", key: "length", crowd: [...crowdOf(object => object), () => String.prototype], before: 4, isCached: false });
     globalThis[added] = 1;
     check(`o.${added}`, { base: () => globalThis, before: 1, change: o => o[added] = 2, after: 2 });
+    for (const store of ["(o.stored = 5, o.stored)", "(o[k] = 5, o.stored)"]) {
+        for (const descriptor of [{ value: 2, writable: false }, { set() { }, get: () => 2 }]) {
+            define(globalThis, "stored", { value: 1, writable: true });
+            check(store, { base: () => globalThis, key: "stored", before: 5, change: o => define(o, "stored", descriptor), after: 2 });
+        }
+    }
+
+    for (const base of [() => () => { }, () => ({ method() { } }).method, () => async () => { }])
+        check("o.prototype", { base, before: undefined, change: o => o.prototype = 1, after: 1 });
+    check("typeof o.prototype", { base: () => function () { }, crowd: [() => () => { }, () => ({ method() { } }).method], before: "object", isCached: false });
+
+    // Each of these retires a slot, as the exports that TypeScript passes on do.
+    const exported = fill({ x: 1 }, 200);
+    for (let i = 1; i < 200; ++i)
+        define(exported, "filler" + i, { get() { } });
+    check("o.x", { base: () => exported, before: 1, change: o => define(o, "filler0", { get() { } }), after: 1 });
+    check("o.x", { base: () => exported, before: 1 });
     check("o.description", { base: () => Symbol.iterator, before: "Symbol.iterator" });
     check("(o[1] = 2) + o[1] + o.length", { base: () => new Int16Array(3), before: 7, change: o => o.buffer.transfer(), after: NaN });
     check("o.length + o[0]", { base: () => (function () { return arguments; })(5), before: 6, change: o => delete o[0], after: NaN });
