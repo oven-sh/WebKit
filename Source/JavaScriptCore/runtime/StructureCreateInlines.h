@@ -51,6 +51,18 @@ inline void JSObject::setStructure(VM& vm, Structure* structure)
     JSCell::setStructure(vm, structure);
 }
 
+ALWAYS_INLINE void JSObject::willTransition(VM& vm, Structure* next)
+{
+    if (threadsEnabled()) [[unlikely]]
+        structure()->fireTransitionWatchpoints(vm, this, next);
+}
+
+inline void JSObject::changeStructure(VM& vm, Structure* next)
+{
+    willTransition(vm, next);
+    setStructure(vm, next);
+}
+
 inline void JSObject::didBecomePrototype(VM& vm)
 {
     if (threadsEnabled() && isFunctionType(type())) [[unlikely]]
@@ -82,7 +94,7 @@ inline void JSObject::didBecomePrototype(VM& vm)
             oldStructure = structure();
         }
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::becomePrototypeTransition(vm, oldStructure, &deferred));
+        changeStructure(vm, Structure::becomePrototypeTransition(vm, oldStructure, &deferred));
     }
 
     if (type() == GlobalProxyType) [[unlikely]]

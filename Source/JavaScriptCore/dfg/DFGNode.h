@@ -2567,6 +2567,7 @@ public:
     {
         ASSERT(op() == RetestStructure);
         setOpAndDefaultFlags(CheckStructure);
+        mergeFlags(NodeIsExitOfThreads);
         child1() = Edge(child1().node(), static_cast<UseKind>(m_opInfo2.as<uint32_t>()));
     }
 

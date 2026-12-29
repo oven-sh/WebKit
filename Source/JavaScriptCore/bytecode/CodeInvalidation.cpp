@@ -39,9 +39,7 @@ void CodeInvalidation::fenceThreadsIfNeeded()
 {
     if (!std::exchange(s_didSetFlagOfOtherVM, false) || !fencesOtherThreads())
         return;
-    // This fails if the kernel is out of memory or, where threads are fenced one by one, if one of them, of whatever kind, ends meanwhile.
-    while (!ThreadPlatform::tryFenceAllThreads())
-        Thread::yield();
+    ThreadPlatform::fenceAllThreads();
 }
 
 void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason reason, ReoptimizationMode mode, const FireDetail& detail)
@@ -95,6 +93,10 @@ NEVER_INLINE void CodeToJettison::jettisonSlow(VM& vm)
         entries = std::exchange(m_entries, { });
         m_isEmpty.store(true, std::memory_order_relaxed);
     }
+    // The thread that has posted one could not tell.
+    entries.removeAllMatching([](Entry& entry) {
+        return entry.codeBlock->isPendingDestruction();
+    });
     for (Entry& entry : entries) {
         if (!entry.codeBlock->isJettisoned())
             entry.codeBlock->jettison(entry.reason, entry.mode);
@@ -107,6 +109,42 @@ void CodeToJettison::forget(CodeBlock* codeBlock)
     m_entries.removeAllMatching([&](Entry& entry) {
         return entry.codeBlock == codeBlock;
     });
+}
+
+void CodeToJettison::addUnproven(CodeBlock* baseline)
+{
+    Locker locker { m_lock };
+    m_unproven.append(baseline);
+}
+
+template<typename Visitor>
+void CodeToJettison::visitUnproven(Visitor& visitor)
+{
+    Locker locker { m_lock };
+    for (CodeBlock* baseline : m_unproven) {
+        if (visitor.isMarked(baseline))
+            baseline->tryProveOptimizedCodeLive(visitor);
+    }
+}
+
+template void CodeToJettison::visitUnproven(AbstractSlotVisitor&);
+template void CodeToJettison::visitUnproven(SlotVisitor&);
+
+void CodeToJettison::jettisonUnproven(Heap& heap)
+{
+    Vector<CodeBlock*> unproven;
+    {
+        Locker locker { m_lock };
+        unproven = std::exchange(m_unproven, { });
+    }
+    for (CodeBlock* baseline : unproven) {
+        if (CodeBlock* optimized = baseline->replacement(); !heap.isMarked(optimized)) {
+            bool counts = baseline->reoptimizationRetryCounter() < Options::weakReferenceJettisonReoptimizationLimit();
+            optimized->jettison(Profiler::JettisonDueToWeakReference, counts ? CountReoptimization : DontCountReoptimization);
+            RELEASE_ASSERT(baseline->replacement() == baseline);
+        }
+        baseline->withdrawDeadOffersAtGCEnd(heap);
+    }
 }
 
 void CodeToJettison::removeDead(Heap& heap)

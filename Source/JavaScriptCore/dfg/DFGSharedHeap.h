@@ -18,12 +18,14 @@
 
 namespace JSC {
 
+class CodeOrigin;
 class MacroAssembler;
 class PutByVariant;
 class Structure;
 
 namespace DFG {
 
+class BasicBlock;
 class Graph;
 class InPlaceAbstractState;
 class InsertionSet;
@@ -53,6 +55,8 @@ struct State {
 void forgetStructureIfReadAgain(Graph&, Node*, Edge, AbstractValue&);
 void forgetValueIfLoaded(Graph&, Node*, AbstractValue&);
 bool tryFoldLoad(Graph&, InPlaceAbstractState&, InsertionSet&, unsigned index, Node*);
+// For an OriginScope. It leaves a place for the invalidation point, whatever becomes of the node.
+CodeOrigin markFold(InsertionSet&, BasicBlock*, unsigned index);
 
 // Whoever lets a proof stand for a node's look at an operand's header puts a RetestStructure in its place.
 bool needsRetest(Graph&, Node*, Edge);
@@ -76,6 +80,11 @@ void describeStore(Graph&, StorageAccessData&, const PutByVariant&);
 // See $vm.meetBetweenNodes().
 bool meetsBefore(Graph&, Node*);
 void emitMeeting(MacroAssembler&);
+
+// For takeEveryNthExitOfThreads. The code adds the step to the counter, and exits if that is then at most the limit, which is 0 for no such exit.
+extern uint32_t counterOfExits;
+constexpr int32_t stepOfExits = 0x61c88647;
+uint32_t limitOfExitBefore(Node*);
 
 } // namespace SharedHeap
 

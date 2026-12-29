@@ -15148,7 +15148,7 @@ bool ByteCodeParser::parse()
     auto originOfFold = [this] {
         // The bytecode may leave no other node that says where its invalidation point belongs.
         NodeOrigin origin = currentNodeOrigin();
-        if (m_exitOK && m_currentBlock && !m_currentBlock->terminal() && (m_currentBlock->isEmpty() || m_currentBlock->last()->op() != ExitOK || m_currentBlock->last()->origin != origin))
+        if (m_graph.usesThreads() && m_exitOK && m_currentBlock && !m_currentBlock->terminal() && (m_currentBlock->isEmpty() || m_currentBlock->last()->op() != ExitOK || m_currentBlock->last()->origin != origin))
             addToGraph(ExitOK);
         return origin.semantic;
     };
