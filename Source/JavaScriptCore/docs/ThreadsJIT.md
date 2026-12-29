@@ -376,7 +376,7 @@ Only the thread of a `CodeBlock` changes its caches, and **no case rests on a wa
 
 ## Compiling for several VMs
 
-- The worklist belongs to the process, and a plan to the VM whose thread made it. Only that thread finalizes it. Each VM has lists of its plans, so a collection looks at each plan once. A key has the VM in it, because threads share the `UnlinkedCodeBlock` by which a Baseline plan goes.
+- The worklist belongs to the process, and a plan to the VM whose thread made it. Only that thread finalizes it. Until then the plan keeps alive what its code refers to, so a thread that sleeps finalizes its plans before it sweeps. Each VM has lists of its plans, so a collection looks at each plan once. A key has the VM in it, because threads share the `UnlinkedCodeBlock` by which a Baseline plan goes.
 - A compiler thread has no current VM. `vm()` of a cell or a realm gives it the plan's VM. Otherwise it would get the one that made the cell, and compile its address. It is not the VM's thread, so it must neither stop as one nor allocate.
 - It reads objects as the interpreter does without a lock: header, storage, value and header again. It may take a `ConcurrentJSLock`, but not the lock of a cell, and an `EngineLock` never.
 - A thread that waits for its plans is in a `BlockingScope`: the compiler may need a lock that it holds.
@@ -500,7 +500,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Lock.prototype.hold()`** is such a function too. It takes and releases the lock [as compiled code does](Threads.md#lock-in-compiled-code). Its `CompiledHold` comes from a list of the VM, and names the entry into the VM
   whose termination ends it. The nodes of a claim and of a hold clobber the world, so no access moves past them.
 - **`Atomics` on a property** look up the structure and the name in `AtomicSlots`, a table of the VM that each collection drops. A slot in the cell is changed in a [write](#writes), by a compare-and-swap.
-  It is read with no lock, also by a `compareExchange()` that fails, behind a fence that keeps the test of the structure from passing earlier stores. A slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`. A change under the lock ends with a fence.
+  It is read with no lock, also by a `compareExchange()` that fails, behind a fence that keeps the test of the structure from passing earlier stores. Such a `compareExchange()` tests the structure again behind its load, because `Object.defineProperty()` stores the last value of a property before the structure that makes it read-only. If the object is locked, an operation finds out from `numberOfAttributeChanges` whether a thread is between those two stores, and waits only then. A slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`. A change under the lock ends with a fence.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
@@ -518,7 +518,6 @@ The temporary option `useJSThreadsJIT` is off by default until the last step, wh
 
 Known bugs, to be fixed before step 5. In each, optimized code sees a part of what should be one step:
 
-- When `Object.defineProperty()` changes a value together with its attributes, it can see the new value first. So a `compareExchange()` that fails can return a read-only value without throwing, in Baseline code too.
 - When `splice()` shrinks the storage of an array with a hole while `Array.prototype` has an element, it can see a moved element and then the old length.
 - When `unshift()` or `splice()` adds several values to an array that ends in a hole while a prototype has an element, it can see a length in between.
 
