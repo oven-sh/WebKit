@@ -3415,6 +3415,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             
             if (node->op() == GetMyArgumentByValOutOfBounds)
                 result.merge(SpecOther);
+            if (m_graph.usesThreads())
+                result.m_value = JSValue();
 
             setForNode(node, result);
             break;
