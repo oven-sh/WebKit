@@ -485,6 +485,12 @@ static JSObject* objectBehindContext(JSObject* context)
 
 namespace {
 
+static bool isArithmetic(PropertyAtomic operation)
+{
+    using enum PropertyAtomic;
+    return operation == Add || operation == Sub || operation == And || operation == Or || operation == Xor;
+}
+
 static ALWAYS_INLINE bool isLockedForAtomics(JSObject* object)
 {
     return ThreadLocks::wordOf(object).load() & ThreadLocks::heldBit;
@@ -571,6 +577,8 @@ public:
             AOT::PropertyWalk::materializeLazyProperties(m_vm, m_object);
 #endif
     }
+
+    bool isOfPlainObjectOrArray() const { return m_receiver == m_object && (m_object->classInfo() == JSFinalObject::info() || m_object->classInfo() == JSArray::info()); }
 
     // Empty unless it is a writable property or a dense element of a plain object or an array.
     JSValue tryLoadWithoutLock()
@@ -1014,7 +1022,9 @@ static JSValue modifyPropertyAtomically(JSGlobalObject* globalObject, VM& vm, At
     property.prepareToStore(operation == PropertyAtomic::CompareExchange ? replacement : operand);
     RETURN_IF_EXCEPTION(scope, { });
     auto contextLockers = property.lockContexts<CellLocker>();
+    ThreadLocks::setSpinsLong(!isArithmetic(operation));
     CellLocker locker { property.object() };
+    ThreadLocks::setSpinsLong(false);
     std::optional<StopOtherThreadsScope> stopOtherThreads;
     std::optional<DeferGCForAWhile> deferGC;
     for (;;) {
@@ -1294,13 +1304,18 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
     RETURN_IF_EXCEPTION(scope, { });
     JSValue operand = arguments.at(2);
 
+    auto loadUnderSharedLock = [&](AtomicProperty::Intent intent) {
+        auto contextLockers = property.lockContexts<SharedCellLocker>();
+        ThreadLocks::setSpinsLong(true);
+        SharedCellLocker locker { object };
+        ThreadLocks::setSpinsLong(false);
+        return property.load(intent);
+    };
     switch (operation) {
     case PropertyAtomic::Load: {
         if (JSValue current = property.tryLoadWithoutLock())
             return JSValue::encode(current);
-        auto contextLockers = property.lockContexts<SharedCellLocker>();
-        SharedCellLocker locker { object };
-        RELEASE_AND_RETURN(scope, JSValue::encode(property.load(AtomicProperty::Intent::Read)));
+        RELEASE_AND_RETURN(scope, JSValue::encode(loadUnderSharedLock(AtomicProperty::Intent::Read)));
     }
     case PropertyAtomic::Wait:
     case PropertyAtomic::WaitAsync:
@@ -1327,7 +1342,11 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
         break;
     case PropertyAtomic::CompareExchange:
         // One that fails only loads. The second look of one that succeeds cannot be observed.
-        if (JSValue current = property.tryLoadWithoutLock()) {
+        if (property.isOfPlainObjectOrArray()) {
+            JSValue current = property.tryLoadWithoutLock();
+            if (!current)
+                current = loadUnderSharedLock(AtomicProperty::Intent::Write);
+            RETURN_IF_EXCEPTION(scope, { });
             bool matches = isSameValueZeroForAtomics(globalObject, current, operand);
             RETURN_IF_EXCEPTION(scope, { });
             if (!matches)
