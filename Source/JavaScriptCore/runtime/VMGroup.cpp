@@ -1517,6 +1517,8 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
         member->m_shouldCollect = false;
         member->m_needsEpilogue = true;
         member->m_hasRunSinceLastCollection = false;
+        if (member->recentVersions)
+            member->recentVersions->clear();
         member->m_codeMayHaveBeenPatched = Options::useJIT(); // WebAssembly relies on it too.
         if (mayHaveGarbage && !member->m_hasGarbage.exchange(true))
             withNewGarbage.append(member);
