@@ -290,8 +290,8 @@ String JSFunction::name(VM& vm)
         return executable->name();
     }
     const Identifier identifier = jsExecutable()->name();
-    if (identifier == Identifiers::starDefaultPrivateName())
-        return emptyString();
+    if (identifier.isSymbol()) [[unlikely]]
+        return identifier == Identifiers::starDefaultPrivateName() ? emptyString() : withoutSymbol(identifier.impl());
     return identifier.string();
 }
 
@@ -309,8 +309,8 @@ String JSFunction::nameWithoutGC(VM& vm)
         return executable->name();
     }
     String name = jsExecutable()->nameWithoutGC();
-    if (name.impl() == Identifiers::starDefaultPrivateName().impl())
-        return emptyString();
+    if (name.impl() && name.impl()->isSymbol()) [[unlikely]]
+        return name.impl() == Identifiers::starDefaultPrivateName().impl() ? emptyString() : withoutSymbol(WTF::move(name));
     return name;
 }
 
@@ -343,7 +343,7 @@ const String JSFunction::calculatedDisplayName(VM& vm)
     if (!actualName.isEmpty() || isHostOrBuiltinFunction())
         return actualName;
 
-    return jsExecutable()->ecmaName().string();
+    return withoutSymbol(jsExecutable()->ecmaName().impl());
 }
 
 JSString* JSFunction::toString(JSGlobalObject* globalObject)
@@ -632,7 +632,7 @@ String getCalculatedDisplayName(VM& vm, JSObject* object)
         if (!actualName.isEmpty() || function->isHostOrBuiltinFunction())
             return actualName;
 
-        return function->jsExecutable()->ecmaNameWithoutGC();
+        return withoutSymbol(function->jsExecutable()->ecmaNameWithoutGC());
     }
     if (auto* function = dynamicDowncast<InternalFunction>(object))
         return function->name();
@@ -696,8 +696,8 @@ JSFunction::PropertyStatus JSFunction::reifyName(VM& vm, JSGlobalObject* globalO
     // https://tc39.github.io/ecma262/#sec-exports-runtime-semantics-evaluation
     // When the ident is "*default*", we need to set "default" for the ecma name.
     // This "*default*" name is never shown to users.
-    if (ecmaName == Identifiers::starDefaultPrivateName())
-        name = Identifiers::defaultAtom().string();
+    if (ecmaName.isSymbol()) [[unlikely]]
+        name = withoutSymbol((ecmaName == Identifiers::starDefaultPrivateName() ? Identifiers::defaultAtom() : ecmaName).impl());
     else
         name = ecmaName.string();
     return reifyName(vm, globalObject, name);

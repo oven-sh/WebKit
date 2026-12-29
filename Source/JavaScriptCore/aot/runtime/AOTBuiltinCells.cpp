@@ -475,7 +475,7 @@ static JSFunction* makeFunctionOfMissingHost(JSGlobalObject* realm, const Builti
     if (!hasFunctionOfCompiler)
         return nullptr;
     VM& vm = realm->vm();
-    return JSFunction::create(vm, realm, 0, table.identifierOf(vm, table.at(key.builtin()).name).string(), exitForFunctionOfMissingHost, ImplementationVisibility::Public);
+    return JSFunction::create(vm, realm, 0, withoutSymbol(table.identifierOf(vm, table.at(key.builtin()).name).impl()), exitForFunctionOfMissingHost, ImplementationVisibility::Public);
 }
 
 bool BuiltinCells::wasStoredInPlaceOfAwaitedMember(uint32_t number)
@@ -562,7 +562,7 @@ JSCell* BuiltinCells::cellReadWithoutTest(uint32_t number)
     VM& vm = runningVM(m_state);
     if (key->kind() != BuiltinCellKey::Kind::Object || !BuiltinBindings::provides(entry.origin) || table.overloadSummariesOf(key->builtin()).empty())
         return nullptr;
-    JSFunction* refusing = JSFunction::create(vm, m_instance.globalObject, 0, table.identifierOf(vm, entry.name).string(), refuseCallOfBuiltinChangedBeforeFirstUse, ImplementationVisibility::Public);
+    JSFunction* refusing = JSFunction::create(vm, m_instance.globalObject, 0, withoutSymbol(table.identifierOf(vm, entry.name).impl()), refuseCallOfBuiltinChangedBeforeFirstUse, ImplementationVisibility::Public);
     return fillAndKeepAlive(number, refusing);
 }
 
