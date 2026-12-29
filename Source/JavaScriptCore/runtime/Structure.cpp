@@ -2119,7 +2119,7 @@ WatchpointSet* Structure::firePropertyReplacementWatchpointSet(VM& vm, PropertyO
     ASSERT(!isCompilationThread());
     auto* structure = this;
     auto* watchpointSet = structure->ensurePropertyReplacementWatchpointSet(vm, offset);
-    if (watchpointSet && watchpointSet->state() == IsWatched) {
+    if (watchpointSet && isWatchedOrBeingFired(watchpointSet->state())) {
         EngineLocker engineLocker { EngineLock::Watchpoints };
         if (watchpointSet->state() != IsWatched)
             return watchpointSet;
@@ -2742,6 +2742,7 @@ void DeferredStructureTransitionWatchpointFire::fireAllSlow()
 {
     StructureFireDetail detail(m_structure);
     watchpointsToFire().fireAll(m_vm, detail);
+    didFire();
 }
 
 void Structure::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope collectionScope)

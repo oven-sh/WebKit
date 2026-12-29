@@ -1462,22 +1462,28 @@ public:
     // update the indexing mask.
     void nukeStructureAndStoreButterfly(VM& vm, GPRReg butterfly, GPRReg object)
     {
+        if (threadsEnabled()) {
+            // See JSObject::nukeStructureAndSetButterfly(). An object that is not locked is one that no other thread can reach.
+            Jump isLocked = branchTest8(NonZero, Address(object, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(IndexingTypeLockIsHeld));
+            or32(TrustedImm32(std::bit_cast<int32_t>(StructureID::nukedStructureIDBit)), Address(object, JSCell::structureIDOffset()));
+            isLocked.link(this);
+            storeFence();
+            storePtr(butterfly, Address(object, JSObject::butterflyOffset()));
+            storeFence();
+            return;
+        }
+
         if (isX86()) {
             or32(TrustedImm32(std::bit_cast<int32_t>(StructureID::nukedStructureIDBit)), Address(object, JSCell::structureIDOffset()));
             storePtr(butterfly, Address(object, JSObject::butterflyOffset()));
             return;
         }
 
-        // With threads there can always be readers.
-        Jump ok;
-        if (!threadsEnabled())
-            ok = jumpIfNoConcurrentReaders(vm);
+        Jump ok = jumpIfNoConcurrentReaders(vm);
         or32(TrustedImm32(std::bit_cast<int32_t>(StructureID::nukedStructureIDBit)), Address(object, JSCell::structureIDOffset()));
         storeFence();
         storePtr(butterfly, Address(object, JSObject::butterflyOffset()));
         storeFence();
-        if (threadsEnabled())
-            return;
         Jump done = jump();
         ok.link(this);
         storePtr(butterfly, Address(object, JSObject::butterflyOffset()));

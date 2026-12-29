@@ -179,20 +179,15 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_this)
         CHECK_EXCEPTION();
         Structure* structure = allocationProfile->structure();
         JSObject* prototype = allocationProfile->prototype();
-        while (threadsEnabled() && (!structure || !prototype)) [[unlikely]] {
-            // Another thread is clearing the profile, or filling it.
-            CellLocker threadLocker { constructor };
-            constructor->ensureRareDataAndObjectAllocationProfile(globalObject, inlineCapacity);
-            CHECK_EXCEPTION();
-            structure = allocationProfile->structure();
-            prototype = allocationProfile->prototype();
-        }
+        CommonSlowPaths::waitForAllocationProfile(globalObject, constructor, inlineCapacity, *allocationProfile, structure, prototype);
+        CHECK_EXCEPTION();
         result = constructEmptyObject(vm, structure);
         if (structure->hasPolyProto()) {
             ASSERT(threadsEnabled() || prototype == constructor->prototypeForConstruction(vm, globalObject));
             result->putDirectOffset(vm, knownPolyProtoOffset, prototype);
             prototype->didBecomePrototype(vm);
             ASSERT_WITH_MESSAGE(!hasIndexedProperties(result->indexingType()), "We rely on JSFinalObject not starting out with an indexing type otherwise we would potentially need to convert to slow put storage");
+            publicationFence();
         }
     } else {
         // https://tc39.es/ecma262/#sec-getprototypefromconstructor

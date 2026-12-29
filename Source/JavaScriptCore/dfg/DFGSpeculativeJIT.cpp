@@ -33,6 +33,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "BinarySwitch.h"
 #include "CPUInlines.h"
 #include "CodeBlockWithJITType.h"
+#include "CodeInvalidation.h"
 #include "DFGAbstractInterpreterInlines.h"
 #include "DFGArrayifySlowPathGenerator.h"
 #include "DFGCallArrayAllocatorSlowPathGenerator.h"
@@ -611,8 +612,19 @@ void SpeculativeJIT::compileInvalidationPoint(Node* node)
     if (!m_compileOkay)
         return;
 
+    // Code for threads is never unlinked.
+    RELEASE_ASSERT(!m_graph.m_plan.isUnlinked() || !threadsEnabled());
     if (m_graph.m_plan.isUnlinked()) {
         auto exitJump = branchTest8(NonZero, Address(GPRInfo::jitDataRegister, JITData::offsetOfIsInvalidated()));
+        speculationCheck(UncountableInvalidation, JSValueSource(), nullptr, exitJump);
+        noResult(node);
+        return;
+    }
+
+    if (threadsEnabled()) {
+        if (!CodeInvalidation::fencesOtherThreads())
+            loadFence();
+        auto exitJump = branchTest8(NonZero, AbsoluteAddress(jitCode()->common.addressOfShouldExit()));
         speculationCheck(UncountableInvalidation, JSValueSource(), nullptr, exitJump);
         noResult(node);
         return;

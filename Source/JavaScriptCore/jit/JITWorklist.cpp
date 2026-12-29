@@ -30,6 +30,7 @@
 
 #include "AOTRemovableFeature.h"
 #include "CodeBlock.h"
+#include "CodeInvalidation.h"
 #include "DeferGCInlines.h"
 #include "HeapInlines.h"
 #include "SlotVisitorInlines.h"
@@ -425,6 +426,8 @@ bool JITWorklist::isCompiled(VM& vm, JITCompilationKey key)
 
 auto JITWorklist::completeAllReadyPlansForVM(VM& vm, JITCompilationKey requestedKey) -> State
 {
+    // The caller may go on to enter the code that is installed.
+    CodeInvalidation::finish(vm);
     if (!vm.numberOfActiveJITPlans())
         return NotKnown;
 
@@ -459,7 +462,10 @@ auto JITWorklist::completeAllReadyPlansForVM(VM& vm, JITCompilationKey requested
 
 void JITWorklist::waitUntilAllPlansForVMAreReady(VM& vm)
 {
-    DeferGC deferGC(vm);
+    // A thread that defers collections would hold them off for the others too.
+    std::optional<DeferGC> deferGC;
+    if (!threadsEnabled())
+        deferGC.emplace(vm);
 
     // While we are waiting for the compiler to finish, the collector might have already suspended
     // the compiler and then it will be waiting for us to stop. That's a deadlock. We avoid that
@@ -510,7 +516,9 @@ NEVER_INLINE void JITWorklist::completeAllPlansForVM(VM& vm)
     if (!vm.numberOfActiveJITPlans())
         return;
 
-    DeferGC deferGC(vm);
+    std::optional<DeferGC> deferGC;
+    if (!threadsEnabled())
+        deferGC.emplace(vm);
     waitUntilAllPlansForVMAreReady(vm);
     completeAllReadyPlansForVM(vm);
 }

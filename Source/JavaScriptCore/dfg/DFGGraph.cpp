@@ -1101,6 +1101,10 @@ bool Graph::watchCondition(const ObjectPropertyCondition& key)
     if (m_plan.isUnlinked())
         return false;
 
+    // A slot can be loaded for good once it has been present.
+    if (key.kind() != PropertyCondition::Presence && !mayFoldLoads())
+        return false;
+
     if (!key.isWatchable(PropertyCondition::MakeNoChanges))
         return false;
 
@@ -1320,7 +1324,7 @@ unsigned Graph::requiredRegisterCountForExecutionAndExit()
 JSValue Graph::tryGetConstantProperty(
     JSValue base, const RegisteredStructureSet& structureSet, PropertyOffset offset)
 {
-    if (m_plan.isUnlinked())
+    if (m_plan.isUnlinked() || !mayFoldLoads())
         return JSValue();
 
     if (!base || !base.isObject())
@@ -1450,7 +1454,7 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
 {
     // This has an awesome concurrency story. See comment for GetGlobalVar in ByteCodeParser.
 
-    if (m_plan.isUnlinked())
+    if (m_plan.isUnlinked() || !mayFoldLoads())
         return JSValue();
     
     if (!base)

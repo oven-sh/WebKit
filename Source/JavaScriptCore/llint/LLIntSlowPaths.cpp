@@ -3260,6 +3260,10 @@ LLINT_SLOW_PATH_DECL(slow_path_put_to_scope)
     JSValue value = getOperand(callFrame, bytecode.m_value);
     if (metadata.m_getPutInfo.resolveType() == ResolvedClosureVar) {
         JSLexicalEnvironment* environment = uncheckedDowncast<JSLexicalEnvironment>(scope);
+        if (InlineWatchpointSet* set = metadata.m_watchpointSet; threadsEnabled() && set) [[unlikely]] {
+            set->storeAndTouch(vm, StringFireDetail("Executed op_put_scope<ResolvedClosureVar>"), [&] { environment->variableAt(ScopeOffset(metadata.m_operand)).set(vm, environment, value); });
+            LLINT_END();
+        }
         environment->variableAt(ScopeOffset(metadata.m_operand)).set(vm, environment, value);
         
         // Have to do this *after* the write, because if this puts the set into IsWatched, then we need

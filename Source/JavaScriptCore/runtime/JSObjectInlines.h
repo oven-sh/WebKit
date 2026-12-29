@@ -715,8 +715,8 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternalImpl(VM& vm, PropertyName 
                 return { };
             }
 
-            putDirectOffset(vm, offset, value);
             structure->didReplaceProperty(offset);
+            putDirectOffset(vm, offset, value);
 
             // FIXME: Check attributes against PropertyAttribute::CustomAccessorOrValue. Changing GetterSetter should work w/o transition.
             // https://bugs.webkit.org/show_bug.cgi?id=214342
@@ -1156,8 +1156,8 @@ inline void JSObject::setPrivateField(JSGlobalObject* globalObject, PropertyName
     if (structure->hasImmutableProperties()) [[unlikely]] {
         // The value of a private field the object already has is its private state, as an internal slot is, and can still change.
         ASSERT(slot.isCacheableValue());
-        putDirectOffset(vm, slot.cachedOffset(), value);
         structure->didReplaceProperty(slot.cachedOffset());
+        putDirectOffset(vm, slot.cachedOffset(), value);
         return;
     }
     putDirect(vm, propertyName, value, putSlot);

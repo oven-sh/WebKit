@@ -84,6 +84,7 @@
 #include "ProfilerDatabase.h"
 #include "StructureID.h"
 #include "TrackedReferences.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 
 #if ENABLE(FTL_JIT)
@@ -597,8 +598,7 @@ bool Plan::isStillValidCodeBlock()
 
 bool Plan::reallyAdd(CommonData* commonData)
 {
-    EngineLocker locker { EngineLock::Watchpoints };
-    if (!m_watchpoints.areStillValidOnMainThread(*m_vm, m_codeBlock))
+    if (!threadsEnabled() && !m_watchpoints.areStillValidOnMainThread(*m_vm, m_codeBlock))
         return false;
 
     ASSERT(m_vm->heap.isDeferred());
@@ -657,6 +657,17 @@ CompilationResult Plan::finalize()
         if (m_codeBlock->isJettisoned()) {
             CODEBLOCK_LOG_EVENT(m_codeBlock, "dfgFinalize", ("invalidated"));
             return CompilationResult::CompilationInvalidated;
+        }
+        // Another thread can have changed a fact since then.
+        if (threadsEnabled()) [[unlikely]] {
+            EngineLocker locker { EngineLock::Watchpoints };
+            if (m_codeBlock->jitCode()->dfgCommon()->shouldExit()) {
+                m_vm->groupMember()->codeToJettison.forget(m_codeBlock);
+                CODEBLOCK_LOG_EVENT(m_codeBlock, "dfgFinalize", ("invalidated"));
+                if (m_watchpoints.hasInvalidatedSingleton())
+                    reoptimizationMode = DontCountReoptimization;
+                return CompilationResult::CompilationInvalidated;
+            }
         }
 
         if (validationEnabled()) [[unlikely]] {

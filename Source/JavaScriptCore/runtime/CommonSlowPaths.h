@@ -60,6 +60,22 @@ ALWAYS_INLINE int numberOfStackPaddingSlots(CodeBlock* codeBlock, int argumentCo
     return alignedFrameSizeForParameters - alignedFrameSize;
 }
 
+// With threads another one can be clearing the profile, or filling it. Can throw.
+ALWAYS_INLINE void waitForAllocationProfile(JSGlobalObject* globalObject, JSFunction* constructor, unsigned inlineCapacity, ObjectAllocationProfileWithPrototype& profile, Structure*& structure, JSObject*& prototype)
+{
+    if (!threadsEnabled()) [[likely]]
+        return;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    while (!structure || !prototype) {
+        CellLocker threadLocker { constructor };
+        constructor->ensureRareDataAndObjectAllocationProfile(globalObject, inlineCapacity);
+        RETURN_IF_EXCEPTION(scope, void());
+        structure = profile.structure();
+        prototype = profile.prototype();
+    }
+}
+
 inline JSValue opEnumeratorGetByVal(JSGlobalObject* globalObject, JSValue baseValue, JSValue propertyNameValue, unsigned index, JSPropertyNameEnumerator::Flag mode, JSPropertyNameEnumerator* enumerator, ArrayProfile* arrayProfile = nullptr, uint8_t* enumeratorMetadata = nullptr)
 {
     VM& vm = getVM(globalObject);

@@ -30,6 +30,7 @@
 
 #include "CodeBlock.h"
 #include "CodeBlockInlines.h"
+#include "CodeInvalidation.h"
 #include "DFGCommon.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -56,7 +57,7 @@ void AdaptiveInferredPropertyValueWatchpoint::handleFire(VM&, const FireDetail& 
     LazyFireDetail lazyDetail([&](PrintStream& out) {
         out.print("Adaptation of ", key(), " failed: ", detail);
     });
-    m_codeBlock->jettison(Profiler::JettisonDueToUnprofiledWatchpoint, CountReoptimization, &lazyDetail);
+    CodeInvalidation::invalidate(*m_codeBlock, Profiler::JettisonDueToUnprofiledWatchpoint, CountReoptimization, lazyDetail);
 }
 
 bool AdaptiveInferredPropertyValueWatchpoint::isValid() const
