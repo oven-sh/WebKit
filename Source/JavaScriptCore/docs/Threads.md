@@ -409,6 +409,7 @@ those points order the accesses cannot tell. A value for each thread would not d
   Settling a promise shows a thread nothing new, so that counts where the settlement is seen: in the job, or in the embedder's `peek()`.
 - Nothing else is one: no lock of the engine, collection, module load or step of a generator. Nor is what the engine cannot see, such as an atomic of
   WebAssembly or a pipe. A thread that hands a RegExp over and takes it back by such means alone still reads its own value.
+  So a generator with a `/g` RegExp of its own repeats matches if threads resume it in turn with no `Lock` or `Atomics` between the turns. If its steps were points, generators that share a RegExp would lose their places.
 - A thread that has stored nothing reads the object. So a loop that assumes that it starts at 0 still races. Preventing that would take holding stores
   back until the next release, and a release that the engine does not see would then lose them.
 - The keys of the table are weak and its values strong. Making the property read-only fixes it for all threads, at what the thread that does so sees.
