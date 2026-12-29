@@ -290,6 +290,7 @@ BasicBlock* CloneHelper::cloneBlock(BasicBlock* const block, NOESCAPE const Cust
     CLONE_STATUS(MapHash, Common) \
     CLONE_STATUS(MapIteratorKey, Common) \
     CLONE_STATUS(MapIteratorNext, Common) \
+    CLONE_STATUS(MapIteratorStep, Common) \
     CLONE_STATUS(MapIteratorValue, Common) \
     CLONE_STATUS(MapSet, Common) \
     CLONE_STATUS(MatchStructure, Common) \

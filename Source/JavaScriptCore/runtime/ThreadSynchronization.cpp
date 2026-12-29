@@ -29,7 +29,7 @@ static constexpr Seconds timeUntilThreadLockIsFair = 1_ms;
 
 static bool releaseIsPlainStore(VM& vm)
 {
-    return isX86_64() && vm.hasCompiledCode();
+    return isX86_64() && (vm.hasCompiledCode() || Options::useDFGJIT());
 }
 
 // Where the system cannot make other threads fence, every lock is born with needsFence.
@@ -503,6 +503,42 @@ void JSThreadLock::acquireAfterFailedAttempt(JSGlobalObject* globalObject, Threa
     checkThreadMayBlock(globalObject, "Lock.prototype.hold"_s);
     RETURN_IF_EXCEPTION(scope, void());
     RELEASE_AND_RETURN(scope, acquire(vm, holderFor(vm), false, wait));
+}
+
+void JSThreadLock::beginBuiltinHold(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    if (!tryAcquire(holderFor(vm))) {
+        acquireAfterFailedAttempt(globalObject);
+        if (scope.exception()) [[unlikely]]
+            return;
+    }
+    vm.didSynchronizeWithOtherThreads();
+    vm.didReachSynchronizationPoint();
+
+    auto& state = vm.synchronizationState();
+    auto* hold = state.unusedBuiltinHolds ? static_cast<BuiltinHold*>(std::exchange(state.unusedBuiltinHolds, state.unusedBuiltinHolds->previous)) : state.builtinHolds.add();
+    *hold = { { state.innermostHold, this }, vm.topEntryFrame };
+    state.innermostHold = hold;
+}
+
+void JSThreadLock::endBuiltinHold(VM& vm)
+{
+    auto& state = vm.synchronizationState();
+    CompiledHold* hold = state.innermostHold;
+    if (hold->lock && !hold->lock->release(vm, holderFor(vm)))
+        hold->lock->didReleaseWithoutFence(vm);
+    state.innermostHold = std::exchange(hold->previous, std::exchange(state.unusedBuiltinHolds, hold));
+    vm.didReachSynchronizationPoint();
+}
+
+void JSThreadLock::endBuiltinHoldsOfTopEntry(VM& vm)
+{
+    if (vm.hasCompiledCode())
+        return;
+    for (CompiledHold*& hold = vm.synchronizationState().innermostHold; hold && static_cast<BuiltinHold*>(hold)->entryFrame == vm.topEntryFrame;)
+        endBuiltinHold(vm);
 }
 
 JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const CallData& callData)
