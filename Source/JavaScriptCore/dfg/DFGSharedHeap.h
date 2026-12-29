@@ -53,6 +53,7 @@ struct State {
     HashSet<Node*> readsThatMayBeRepeated;
     HashSet<Node*> readsOfNewArrays;
     HashMap<Node*, Hold> holdsOfStores;
+    HashMap<Node*, unsigned> slotsOfHeldReads;
     // See DFGReadsInFront.h. By the origin of the LoopHint, and with the block that has the reads.
     HashMap<CodeOrigin, SpeculatedType> elementsThatSteerLoops;
     HashMap<BasicBlock*, BasicBlock*> blocksBehindReads;

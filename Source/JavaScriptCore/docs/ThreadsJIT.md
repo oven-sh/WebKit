@@ -492,6 +492,8 @@ If the butterfly was not hoisted, that is compared too. The write barrier stays.
 
 - **A hold is only a cache.** Each store asks for it, so any code may release all holds, and must before it waits for another thread. The operations of reads and writes do. So does a `ReleaseHolds`
   on each way out of the strip and in each block that may allocate or lock in another way, and so does an OSR exit. If every turn gets to such a block, the stores are writes.
+- A strip with [reads in front](Threads.md#reads-in-front-of-a-strip) also holds the arrays that it reads, if their butterflies are hoisted. One comparison then stands for the held bit, the butterfly and both looks at the length.
+  A read that gets no hold exits, and the loop is compiled again without such holds. It changes the header of no array below 32 elements.
 - An array is held in line by the thread's tag, or by the shared bit if the thread need not fence. Otherwise an operation adopts it or sets that bit. If `LoopHolds` refuses, it makes that one store under the lock.
 
 ## Built-in objects
