@@ -92,3 +92,76 @@ for (let round = 0; round < Math.min(testLoopCount / 10, 100); ++round) {
     threads.forEach(thread => thread.join());
     shouldBe(object[name], value);
 }
+
+// One change of the object for each round. Whatever it is, no number is handed out twice and no other property is touched.
+// If the property stays, no addition is lost either. A definition makes later rounds lock, so each has a name of its own.
+{
+    const grow = object => {
+        for (let i = 0; i < 150; ++i)
+            object["p" + i] = -1;
+    };
+    const changes = [
+        (object, name) => { delete object[name]; object.other = -1; },
+        (object, name) => { grow(object); delete object[name]; object.other = -1; $vm.flattenDictionaryObject(object); },
+        (object, name) => Object.defineProperty(object, name, { get: () => -1 }),
+        (object, name) => Object.defineProperty(object, name, { enumerable: false }),
+        (object, name) => Object.defineProperty(object, name, { writable: false }),
+        (object, name) => { delete object.first; grow(object); $vm.flattenDictionaryObject(object); },
+        (object, name) => Atomics.add(object, name, { valueOf: () => 0 }),
+        (object, name) => Atomics.add(Object.getPrototypeOf(Object.create(object)), name, 0),
+        grow,
+    ];
+    const take = (object, name, taken) => {
+        try {
+            for (let i = 0; i < 50; ++i) {
+                const number = Atomics.add(object, name, 1);
+                taken.push(number);
+                assert(Atomics.load(object, name) > number);
+            }
+        } catch (error) {
+            if (!(error instanceof TypeError))
+                throw error;
+        }
+        return currentTier();
+    };
+    noInline(take);
+
+    const rounds = Array.from({ length: changes.length * Math.min(testLoopCount / 10, 100) }, (_, i) => {
+        const name = "count" + i, object = { first: -1, [name]: 0, last: -1 };
+        return { name, object: i & 1 ? object : withButterfly(object), taken: [[], []], started: 0, isChanged: false };
+    });
+    const threads = [0, 1].map(thread => new Thread(() => {
+        try {
+            shouldReachTier("Atomics", () => take({ count: 0 }, "count", []));
+            for (const round of rounds) {
+                take(round.object, round.name, round.taken[thread]);
+                Atomics.add(round, "started", 1);
+                Atomics.notify(round, "started");
+                for (let left = 40; left-- && !Atomics.load(round, "isChanged");)
+                    take(round.object, round.name, round.taken[thread]);
+                Atomics.wait(round, "isChanged", false);
+            }
+        } finally {
+            for (const round of rounds) {
+                Atomics.add(round, "started", 1);
+                Atomics.notify(round, "started");
+            }
+        }
+    }));
+    rounds.forEach((round, i) => {
+        for (let started, spins = 0; (started = Atomics.load(round, "started")) < 2;) {
+            if (++spins > 10000)
+                Atomics.wait(round, "started", started);
+        }
+        changes[i % changes.length](round.object, round.name);
+        Atomics.store(round, "isChanged", true);
+        Atomics.notify(round, "isChanged");
+    });
+    threads.forEach(thread => thread.join());
+    rounds.forEach(({ object, name, taken }, i) => {
+        const numbers = Int32Array.from(taken[0].concat(taken[1])).sort(), change = changes[i % changes.length];
+        assert(numbers.every((number, index) => number === index), `${change}`);
+        assert(object[name] === (i % changes.length < 2 ? undefined : i % changes.length === 2 ? -1 : numbers.length), `${change}`);
+        assert(Object.entries(object).every(([key, value]) => key === name || value === (key.length > 1 ? -1 : 0)), `${change}`);
+    });
+}

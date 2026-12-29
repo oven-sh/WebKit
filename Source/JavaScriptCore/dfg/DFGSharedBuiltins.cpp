@@ -907,7 +907,12 @@ static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
         jit.or64(TrustedImm64(JSValue::NumberTag), scratch2);
     }
     jit.move(result, scratch1);
-    tryCompareAndSwap(jit, scratch1, scratch2, Address(place)).linkTo(retry, &jit);
+    JumpList hasChanged = tryCompareAndSwap(jit, scratch1, scratch2, Address(place));
+    // The operation backs off.
+    if (op == AtomicsCompareExchange)
+        hasChanged.linkTo(retry, &jit);
+    else
+        slowCases.append(hasChanged);
     if (op == AtomicsStore)
         jit.move(operand, result);
     done.link(&jit);
