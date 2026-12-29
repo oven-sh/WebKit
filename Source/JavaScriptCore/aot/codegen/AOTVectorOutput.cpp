@@ -340,19 +340,30 @@ LValue VectorOutput::computeIntegers(Opcode opcode, unsigned lanes, LValue left,
     return result;
 }
 
-LValue VectorOutput::shiftWords([[maybe_unused]] bool isLeft, LValue words, [[maybe_unused]] unsigned amount)
+LValue VectorOutput::shiftWords(Opcode opcode, LValue words, unsigned amount)
 {
-    return unary(Machine::Vector128, words, [=]([[maybe_unused]] CCallHelpers& jit, [[maybe_unused]] const Machine::PatchParameters& params) {
-#if CPU(X86_64)
+    RELEASE_ASSERT(canShiftWords(opcode));
+    if (!amount)
+        return words;
+    return unary(Machine::Vector128, words, [=](CCallHelpers& jit, const Machine::PatchParameters& params) {
         FPRReg destination = params[0].fpr();
-        if (params[1].fpr() != destination)
-            jit.moveVector(params[1].fpr(), destination);
-        if (isLeft)
+        FPRReg source = params[1].fpr();
+#if CPU(X86_64)
+        if (source != destination)
+            jit.moveVector(source, destination);
+        if (opcode == Opcode::LShift)
             jit.m_assembler.pslld_i8r(amount, destination);
         else
             jit.m_assembler.psrld_i8r(amount, destination);
 #else
-        RELEASE_ASSERT_NOT_REACHED();
+        SIMDInfo lanes { SIMDLane::i32x4, SIMDSignMode::None };
+        CCallHelpers::TrustedImm32 distance(amount);
+        if (opcode == Opcode::LShift)
+            jit.vectorShl8(lanes, source, distance, destination);
+        else if (opcode == Opcode::URShift)
+            jit.vectorUshr8(lanes, source, distance, destination);
+        else
+            jit.vectorSshr8(lanes, source, distance, destination);
 #endif
     });
 }
