@@ -513,7 +513,7 @@ public:
     }
 
 private:
-    // Its time can grow with the size of an operand.
+    // Its time can grow with the size of an operand. One that only has to resolve a rope ends the strip by itself.
     bool mayTakeLong(Node* node)
     {
         switch (node->op()) {
