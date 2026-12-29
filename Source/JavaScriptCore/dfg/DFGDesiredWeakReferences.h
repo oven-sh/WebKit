@@ -34,7 +34,9 @@
 
 namespace JSC {
 
+class AbstractSlotVisitor;
 class CodeBlock;
+class Heap;
 class JSCell;
 class JSValue;
 class VM;
@@ -57,6 +59,8 @@ public:
     void finalize();
 
     template<typename Visitor> void visitChildren(Visitor&);
+    bool areMarked(AbstractSlotVisitor&) const;
+    bool areMarkedAfterGC(JSC::Heap&) const;
 
 private:
     HashSet<JSCell*> m_cells;
