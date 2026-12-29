@@ -400,8 +400,9 @@ static void SYSV_ABI meet(Probe::Context&)
         return;
     words[1] = 1;
     LoopHolds& holds = *VMGroup::currentVM()->ownership().loopHolds;
+    VMTraps& traps = VMGroup::currentVM()->traps();
     // The other thread may have to stop this one.
-    for (MonotonicTime start = MonotonicTime::now(), now = start; words[1] == 1 && !holds.isAnyWanted() && now < start + 20_ms; now = MonotonicTime::now()) {
+    for (MonotonicTime start = MonotonicTime::now(), now = start; words[1] == 1 && !holds.isAnyWanted() && now < start + (traps.maybeNeedHandling() ? 1_ms : 20_ms); now = MonotonicTime::now()) {
         if (now > start + 100_us)
             Thread::yield();
     }
