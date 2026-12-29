@@ -2,7 +2,7 @@
 load("./resources/harness.js", "caller relative");
 load("./resources/optimized.js", "caller relative");
 
-const canStripe = jscOptions().useJSThreadsJIT && jscOptions().useJIT;
+const canStripe = !!(jscOptions().useJSThreadsJIT && jscOptions().useJIT);
 const striped = table => (table.delete(-1), table);
 const isStriped = table => $vm.isUsedWithoutLock(table) === "striped";
 
