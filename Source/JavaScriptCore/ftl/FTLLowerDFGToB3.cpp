@@ -27823,8 +27823,8 @@ IGNORE_CLANG_WARNINGS_END
                 // FIXME: As part of handling exceptions, we need to create a concrete OSRExit here.
                 // Doing so should automagically register late paths that emit exit thunks.
 
-                // Shared code cannot be patched later.
-                if (jit.emitsSharedCode()) {
+                // Shared code cannot be patched later. And later, when this may not fail, the VMs of Threads could have filled the pool.
+                if (jit.emitsSharedCode() || state->graph.m_vm.isThreadVM()) {
                     Box<CCallHelpers::JumpList> exceptions = exceptionTarget->jumps(jit);
                     params.addLatePath([=](CCallHelpers& jit) {
                         AllowMacroScratchRegisterUsage allowScratch(jit);

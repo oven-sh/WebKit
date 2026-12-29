@@ -2879,18 +2879,21 @@ JSC_DEFINE_HOST_FUNCTION(functionBaselineJITTrue, (JSGlobalObject* globalObject,
     return JSValue::encode(jsBoolean(functor.jitType() == JITType::BaselineJIT));
 }
 
-// Leaks executable memory until about 4 MB of the pool are left.
-// Usage: $vm.fillExecutablePool()
-JSC_DEFINE_HOST_FUNCTION(functionFillExecutablePool, (JSGlobalObject*, CallFrame*))
+// Leaks executable memory until about 4 MB of the pool are left, or until a little over half of it is in use.
+// Usage: $vm.fillExecutablePool(onlyHalf)
+JSC_DEFINE_HOST_FUNCTION(functionFillExecutablePool, (JSGlobalObject*, [[maybe_unused]] CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
 #if ENABLE(JIT)
     constexpr size_t size = 512 * KB;
-    size_t total = 0;
-    while (ExecutableAllocator::singleton().allocate(size, JITCompilationCanFail).leakRef())
+    static size_t total;
+    while (ExecutableAllocator::singleton().allocate(size, JITCompilationCanFail).leakRef()) {
         total += size;
+        if (callFrame->argument(0).isTrue() && ExecutableAllocator::memoryPressureMultiplier(0) > 4)
+            return JSValue::encode(jsUndefined());
+    }
     // A quarter is kept for what must not fail.
-    for (size_t left = total / 3; left > 4 * MB; left -= size)
+    for (size_t left = std::exchange(total, 0) / 3; left > 4 * MB; left -= size)
         RELEASE_ASSERT(ExecutableAllocator::singleton().allocate(size, JITCompilationMustSucceed).leakRef());
 #endif
     return JSValue::encode(jsUndefined());
