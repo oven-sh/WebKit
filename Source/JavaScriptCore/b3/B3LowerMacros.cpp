@@ -564,7 +564,7 @@ private:
                     break;
                 
                 MemoryValue* memory = m_value->as<MemoryValue>();
-                if (!memory->hasFence())
+                if (!memory->hasFenceOfProcessor())
                     break;
                 
                 // Sub-width load-acq on ARM64 always sign extends.

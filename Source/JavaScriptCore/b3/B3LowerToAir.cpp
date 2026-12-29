@@ -802,13 +802,6 @@ private:
         if (m_procedure.policy().validation.ignoresWritesBetweenLoadsAndUsers) [[unlikely]]
             return false;
 
-        if (m_procedure.mayRace(value)) [[unlikely]] {
-            for (unsigned i = m_index; m_block->at(--i) != value;) {
-                if (m_procedure.mayRace(m_block->at(i)))
-                    return true;
-            }
-        }
-
         if (m_blockWithNextInterference == m_block) {
             bool result = m_nextInterference[value] < m_index;
             if (shouldValidateIRAtEachPhase(m_procedure)) [[unlikely]]
@@ -1947,7 +1940,7 @@ private:
         RELEASE_ASSERT(memory->isStore());
 
         Air::Kind kind;
-        if (memory->hasFence()) {
+        if (memory->hasFenceOfProcessor()) {
             RELEASE_ASSERT(memory->accessBank() == GP);
             
             if (isX86()) {
@@ -1963,7 +1956,7 @@ private:
         } else
             kind = storeOpcode(memory->accessWidth(), memory->accessBank());
         
-        kind.effects |= memory->traps();
+        kind.effects |= memory->traps() || memory->hasFence();
         
         append(createStore(kind, memory->child(0), dest));
     }
@@ -4792,7 +4785,7 @@ private:
             MemoryValue* memory = m_value->as<MemoryValue>();
             Air::Kind kind = moveForType(memory->type());
             if (memory->hasFence()) {
-                if (isX86())
+                if (isX86() || !memory->hasFenceOfProcessor())
                     kind.effects = true;
                 else {
                     switch (memory->type().kind()) {
@@ -4864,7 +4857,7 @@ private:
         case Load8S: {
             Air::Kind kind = Load8SignedExtendTo32;
             if (m_value->as<MemoryValue>()->hasFence()) {
-                if (isX86())
+                if (isX86() || !m_value->as<MemoryValue>()->hasFenceOfProcessor())
                     kind.effects = true;
                 else
                     kind = LoadAcq8SignedExtendTo32;
@@ -4876,7 +4869,7 @@ private:
         case Load8Z: {
             Air::Kind kind = Load8;
             if (m_value->as<MemoryValue>()->hasFence()) {
-                if (isX86())
+                if (isX86() || !m_value->as<MemoryValue>()->hasFenceOfProcessor())
                     kind.effects = true;
                 else
                     kind = LoadAcq8;
@@ -4888,7 +4881,7 @@ private:
         case Load16S: {
             Air::Kind kind = Load16SignedExtendTo32;
             if (m_value->as<MemoryValue>()->hasFence()) {
-                if (isX86())
+                if (isX86() || !m_value->as<MemoryValue>()->hasFenceOfProcessor())
                     kind.effects = true;
                 else
                     kind = LoadAcq16SignedExtendTo32;
@@ -4900,7 +4893,7 @@ private:
         case Load16Z: {
             Air::Kind kind = Load16;
             if (m_value->as<MemoryValue>()->hasFence()) {
-                if (isX86())
+                if (isX86() || !m_value->as<MemoryValue>()->hasFenceOfProcessor())
                     kind.effects = true;
                 else
                     kind = LoadAcq16;

@@ -49,7 +49,7 @@ inline bool MemoryValue::isLegalOffsetImpl(int32_t offset) const
 
 inline bool MemoryValue::requiresSimpleAddr() const
 {
-    return !isX86() && isExotic();
+    return !isX86() && (hasFenceOfProcessor() || isAtom(opcode()));
 }
 
 inline Width MemoryValue::accessWidth() const

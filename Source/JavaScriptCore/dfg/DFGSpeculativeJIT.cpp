@@ -2238,10 +2238,17 @@ void SpeculativeJIT::compileCurrentBlock()
             sizeMarker = vm().jitSizeStatistics->markStart(id, *this);
         }
 
-        if (m_isInWrite) [[unlikely]]
-            m_nodesInWrites.set(m_currentNode->index());
-        else if (m_graph.usesThreads() && SharedHeap::meetsBefore(m_graph, m_currentNode)) [[unlikely]]
-            SharedHeap::emitMeeting(*this);
+        if (m_graph.usesThreads()) [[unlikely]] {
+            if (m_isInWrite)
+                m_nodesInWrites.set(m_currentNode->index());
+            else if (SharedHeap::meetsBefore(m_graph, m_currentNode))
+                SharedHeap::emitMeeting(*this);
+            if (uint32_t limit = SharedHeap::limitOfExitBefore(m_currentNode)) {
+                AbsoluteAddress counter(&SharedHeap::counterOfExits);
+                add32(TrustedImm32(SharedHeap::stepOfExits), counter);
+                speculationCheck(UncountableInvalidation, JSValueSource(), nullptr, branch32(BelowOrEqual, counter, TrustedImm32(limit)));
+            }
+        }
 
         compile(m_currentNode);
 

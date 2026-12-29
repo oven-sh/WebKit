@@ -286,6 +286,8 @@ private:
         };
         
         auto escapeBasedOnArrayMode = [&] (ArrayMode mode, Edge edge, Node* source) {
+            auto originOfFold = [source] { return source->origin.semantic; };
+            DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
             switch (mode.type()) {
             case Array::DirectArguments: {
                 if (edge->op() != CreateDirectArguments) {
@@ -986,6 +988,7 @@ private:
                     Node* candidate = m_graph.varArgChild(node, 0).node();
                     if (!isEliminatedAllocation(candidate))
                         break;
+                    SharedHeap::markFold(insertionSet, block, nodeIndex);
 
                     unsigned numberOfArgumentsToSkip = 0;
                     if (candidate->op() == PhantomCreateRest)

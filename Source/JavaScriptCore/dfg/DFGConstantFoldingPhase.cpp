@@ -146,7 +146,7 @@ private:
     {
         Node* node = block->at(indexInBlock);
         NodeType originalOp = node->op();
-        auto originOfFold = [node] { return node->origin.semantic; };
+        auto originOfFold = [&] { return SharedHeap::markFold(m_insertionSet, block, indexInBlock); };
         DesiredWatchpoints::OriginScope originScope(m_graph.watchpoints(), originOfFold);
 
         Vector<Node*, 2> retests;

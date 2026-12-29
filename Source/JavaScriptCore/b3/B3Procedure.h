@@ -402,11 +402,6 @@ public:
         RELEASE_ASSERT(m_policy.upstream.allowsSIMD);
         m_usesSIMD = true;
     }
-    // Other threads may store to all mutable memory but these. Its loads are then made once each, in their order, and no store is left out for repeating a value.
-    void setRacesOutside(Vector<HeapRange>&& ranges) { m_rangesWithoutRaces = WTF::move(ranges); }
-    bool mayRace(const Value* value) const { return !m_rangesWithoutRaces.isEmpty() && mayRaceSlow(value); }
-    bool mayRaceSlow(const Value*) const;
-
     bool usesSIMD() const
     {
         // See also: WasmModuleInformation::usesSIMD().
@@ -491,7 +486,6 @@ private:
     unsigned m_optLevel { 2 };
     Policy m_policy;
     HeapRange m_heapThatLoadsStayInFrontOf;
-    Vector<HeapRange> m_rangesWithoutRaces;
     HeapRange m_heapOfStackSlots { HeapRange::top() };
     CompilationScratch* m_scratch { nullptr };
     mutable CompilationReport m_report;

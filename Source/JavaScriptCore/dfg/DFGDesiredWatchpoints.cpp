@@ -135,10 +135,11 @@ bool DesiredWatchpoints::hasFoldAt(const CodeOrigin& origin) const
 NEVER_INLINE void DesiredWatchpoints::didFold(const CodeOrigin* origin)
 {
     ASSERT(!isTooLateToFold(origin));
-    if (origin || m_currentOrigin)
-        m_originsOfFolds.add(withoutCheckpoint(origin ? *origin : (*m_currentOrigin)()));
-    else
-        m_hasFoldAnywhere = true;
+    if (origin)
+        m_originsOfFolds.add(withoutCheckpoint(*origin));
+    if (m_currentOrigin)
+        m_originsOfFolds.add(withoutCheckpoint((*m_currentOrigin)()));
+    m_hasFoldAnywhere |= !origin && !m_currentOrigin;
 }
 
 void DesiredWatchpoints::addLazily(WatchpointSet& set, NeedsPoint needsPoint)
