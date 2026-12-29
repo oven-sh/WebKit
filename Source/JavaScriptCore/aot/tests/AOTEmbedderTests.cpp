@@ -66,7 +66,7 @@ public:
     {
         if (std::optional<uint32_t> index = parseIndex(name))
             return getOwnPropertySlotByIndex(object, realm, *index, slot);
-        if (name != realm->vm().propertyNames->length)
+        if (name != Identifiers::lengthAtom())
             return false;
         slot.setValue(object, PropertyAttribute::DontDelete | PropertyAttribute::DontEnum, jsNumber(countOf(object)));
         return true;
