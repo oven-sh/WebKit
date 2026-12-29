@@ -704,6 +704,11 @@ void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
         }
         stopAtPoll(vm);
     } while (releasingSurplusPages(vm.heap.objectSpace(), [&] { return sweeper.sweepAndFreeNextBlock(vm); }));
+#if ENABLE(JIT)
+    // Until a compilation is installed, it keeps alive what its code refers to weakly.
+    if (Options::useJIT())
+        JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm);
+#endif
     sweeper.stopSweeping();
     member.m_timeToSweep = MonotonicTime::infinity();
     member.m_sweepIsDue = false;
