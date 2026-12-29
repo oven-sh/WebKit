@@ -169,6 +169,16 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
     if (!accessCase)
         return AccessGenerationResult::GaveUp;
 
+    if (threadsEnabled()) [[unlikely]] {
+        // This stands in for the watchpoints.
+        if (!std::ranges::all_of(listedAccessCases(locker), &AccessCase::couldStillSucceed))
+            reset(locker, codeBlock);
+        if (isFullWithThreads || accessCaseWithThreads(accessCase->type()) == AccessCaseWithThreads::Generic) {
+            tookSlowPath = true;
+            return AccessGenerationResult::MadeNoChanges;
+        }
+    }
+
     AccessGenerationResult result = ([&](Ref<AccessCase>&& accessCaseMoveIn) -> AccessGenerationResult {
         const Ref accessCase = WTF::move(accessCaseMoveIn);
         dataLogLnIf(PropertyInlineCacheInternal::verbose, "Adding access case: ", accessCase);
@@ -259,6 +269,12 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
         repatchingIC.bufferingCountdown = Options::repatchBufferingCountdown();
         return result;
     })(accessCase.releaseNonNull());
+    if (threadsEnabled()) [[unlikely]] {
+        isMegamorphicWithThreads = result.generatedMegamorphicCode();
+        isFullWithThreads = isMegamorphicWithThreads || result.shouldGiveUpNow();
+        // So the DFG uses a cache there too. Its megamorphic nodes read the MegamorphicCache.
+        tookSlowPath |= isMegamorphicWithThreads;
+    }
     if (result.generatedSomeCode()) {
         if (is<HandlerPropertyInlineCache>(*this))
             prependHandler(codeBlock, Ref { *result.handler() }, result.generatedMegamorphicCode());
@@ -273,6 +289,8 @@ AccessGenerationResult PropertyInlineCache::addAccessCase(const GCSafeConcurrent
 NEVER_INLINE void PropertyInlineCache::reset(const ConcurrentJSLockerBase& locker, CodeBlock* codeBlock)
 {
     JSC_REMOVABLE_DEFINITION(JIT, &PropertyInlineCache::reset);
+    isFullWithThreads = false;
+    isMegamorphicWithThreads = false;
     m_inlineAccessBaseStructureID.clear();
     if (auto* handlerIC = dynamicDowncast<HandlerPropertyInlineCache>(*this)) {
         if (handlerIC->m_inlinedHandler)
@@ -574,7 +592,7 @@ PropertyInlineCacheSummary PropertyInlineCache::summary(const ConcurrentJSLocker
             break;
         }
     }
-    if (list.size() == 1) {
+    if (list.size() == 1 && !isMegamorphicWithThreads) {
         switch (list.at(0)->type()) {
         case AccessCase::LoadMegamorphic:
         case AccessCase::IndexedMegamorphicLoad:
@@ -868,7 +886,10 @@ void HandlerPropertyInlineCache::setInlinedHandler(CodeBlock* codeBlock, Ref<Inl
     case CacheType::GetByIdPrototype: {
         m_inlineAccessBaseStructureID.set(vm, codeBlock, m_inlinedHandler->structureID().decode());
         m_byIdSelfEncodedOffset = m_inlinedHandler->encodedOffset();
-        m_inlineHolder = m_inlinedHandler->holder();
+        if (threadsEnabled()) [[unlikely]]
+            m_inlinePrototypeWithThreads = &m_inlinedHandler->accessCase()->polyProtoAccessChain()->knownPrototypes().first();
+        else
+            m_inlineHolder = m_inlinedHandler->holder();
         break;
     }
     case CacheType::PutByIdReplace: {

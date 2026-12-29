@@ -2170,6 +2170,9 @@ NEVER_INLINE void CodeBlock::reconcileLLIntMetadataAtGCEnd()
                 && (!chain || vm.heap.isMarked(chain)))
                 return;
             dataLogLnIf(Options::verboseOSR(), "Clearing LLInt put transition.");
+            // With threads no structure keeps the chain alive. PutByStatus must not take the site for one that has never run.
+            if (threadsEnabled() && chain) [[unlikely]]
+                metadata.m_sawReplace = true;
             metadata.m_oldStructureID = StructureID();
             metadata.m_offset = 0;
             metadata.m_newStructureID = StructureID();

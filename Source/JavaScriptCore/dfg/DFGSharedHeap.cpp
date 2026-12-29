@@ -705,18 +705,23 @@ private:
             return testAgainIfAliasMayDisagree();
 
         case MultiGetByOffset:
-            if (isFolded(m_node->multiGetByOffsetData().identifierNumber) && std::ranges::any_of(m_node->multiGetByOffsetData().cases, [](auto& getCase) { return getCase.method().kind() != GetByOffsetMethod::Constant; }))
+            if (mustPrecedeFolds(m_node->multiGetByOffsetData().identifierNumber) && std::ranges::any_of(m_node->multiGetByOffsetData().cases, [](auto& getCase) { return getCase.method().kind() != GetByOffsetMethod::Constant; }))
                 invalidateBehindLoad();
             return;
         case GetByOffset:
         case GetGetterSetterByOffset:
-            if (isFolded(m_node->storageAccessData().identifierNumber))
+            if (mustPrecedeFolds(m_node->storageAccessData().identifierNumber))
                 invalidateBehindLoad();
             if (!isInlineOffset(m_node->storageAccessData().offset))
                 loadButterflyAgain(m_node->child1(), m_node->child2());
             return;
         case GetClosureVar:
-            if (!m_node->child1()->hasConstant() && m_graph.m_sharedHeap.foldedScopeOffsets.get(m_node->scopeOffset().offset()))
+            if (loadsKeepProgramOrder || (!m_node->child1()->hasConstant() && m_graph.m_sharedHeap.foldedScopeOffsets.get(m_node->scopeOffset().offset())))
+                invalidateBehindLoad();
+            return;
+        case GetGlobalVar:
+        case GetGlobalLexicalVariable:
+            if (loadsKeepProgramOrder)
                 invalidateBehindLoad();
             return;
         case GetButterfly:
@@ -813,7 +818,8 @@ private:
             storage.setNode(m_insertionSet.insertNode(m_index, SpecNone, GetButterfly, m_node->origin, Edge(base.node(), KnownCellUse)));
     }
 
-    bool isFolded(unsigned identifierNumber) { return m_graph.m_sharedHeap.foldedNames.contains(m_graph.identifiers()[identifierNumber]); }
+    // A fold counts as read at the last invalidation point.
+    bool mustPrecedeFolds(unsigned identifierNumber) { return loadsKeepProgramOrder || m_graph.m_sharedHeap.foldedNames.contains(m_graph.identifiers()[identifierNumber]); }
 
     void invalidateBehindLoad()
     {

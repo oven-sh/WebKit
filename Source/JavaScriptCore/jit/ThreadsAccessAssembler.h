@@ -10,6 +10,7 @@
 #include "AssemblyHelpers.h"
 #include "CellLockAssembler.h"
 #include "JITThunks.h"
+#include "PolyProtoAccessChain.h"
 
 // Named properties for the JITs, as in "Named properties" of docs/Threads.md. The registers of one call must all differ, unless
 // it says otherwise. The object is kept when an access fails.
@@ -43,6 +44,15 @@ using JumpList = MacroAssembler::JumpList;
     Ordering::makeDependent32(jit, object, structureID);
     jit.loadPropertyWithEncodedOffset(object, encodedOffset, result);
     return validateProperty(jit, object, structureID, result);
+}
+
+// Jumps unless the object of that PolyProtoAccessChain::Prototype has its structure. The two results can be in one register.
+[[nodiscard]] inline MacroAssembler::Jump checkPrototype(AssemblyHelpers& jit, Address prototype, GPRReg object, GPRReg structureID)
+{
+    ASSERT(prototype.base != object && prototype.base != structureID);
+    jit.loadPtr(prototype.withOffset(OBJECT_OFFSETOF(PolyProtoAccessChain::Prototype, object)), object);
+    jit.load32(Address(object, JSCell::structureIDOffset()), structureID);
+    return jit.branch32(MacroAssembler::NotEqual, structureID, prototype.withOffset(OBJECT_OFFSETOF(PolyProtoAccessChain::Prototype, structureID)));
 }
 
 // "Writes" in docs/ThreadsJIT.md. A thread is in one at a time, and meanwhile does not allocate, poll, call, or change the indexing byte.
@@ -96,6 +106,8 @@ public:
         m_slowPaths.append(beginWrite(jit, state, object, scratch));
         jit.load32(Address(object, JSCell::structureIDOffset()), scratch);
         giveUp(jit.branch32(MacroAssembler::NotEqual, scratch, structureID));
+        // A section has no fence, and the value may be a cell that this thread has just made.
+        Ordering::fenceStores(jit);
     }
 
     // Only before the first store.

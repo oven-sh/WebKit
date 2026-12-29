@@ -113,6 +113,7 @@
 #include "LoopHolds.h"
 #include "MarkedBlockInlines.h"
 #include "MegamorphicCache.h"
+#include "MegamorphicCacheWithThreads.h"
 #include "MicrotaskCall.h"
 #include "MicrotaskQueueInlines.h"
 #include "MinimumReservedZoneSize.h"
@@ -934,8 +935,10 @@ VM::~VM()
     delete m_neverExecutedCallSiteData;
     delete m_executedOnceCallSiteData;
     delete m_notExecutedTailCallSiteData;
-    if (m_groupMember)
+    if (m_groupMember) {
         m_groupMember->propertyCacheOfInterpreter = nullptr;
+        m_groupMember->megamorphicCache = nullptr;
+    }
     if (threadsUseJIT())
         AOT::Ownership::willDestroyVM(*this);
     delete emptyList;
@@ -1470,7 +1473,6 @@ void VM::prepareForJITWithThreads()
     if (m_scratchBufferOfSharedCode)
         return;
     emptyPropertyNameEnumerator();
-    ensureMegamorphicCache();
     m_scratchBufferOfSharedCode = scratchBufferForSize(sizeOfScratchBufferOfSharedCode);
 }
 #endif
@@ -2838,6 +2840,8 @@ void VM::reconcileWeakReferencesAtGCEnd()
     if (JSONCache* cache = jsonCacheIfUsed(); cache && !m_group)
         cache->reconcileTransitionsAtGCEnd();
     if (auto* cache = m_groupMember ? m_groupMember->propertyCacheOfInterpreter.get() : nullptr)
+        cache->reconcileWeakReferencesAtGCEnd(*this);
+    if (auto* cache = m_groupMember ? m_groupMember->megamorphicCache.get() : nullptr)
         cache->reconcileWeakReferencesAtGCEnd(*this);
     if (auto* slots = m_groupMember ? m_groupMember->retiredSlots.get() : nullptr)
         slots->removeDeadObjects(*this);

@@ -38,6 +38,8 @@ struct CurrentThreadState;
 struct HelpingThread;
 struct ThreadRealmState;
 
+class MegamorphicCacheWithThreads;
+
 namespace LLInt {
 class PropertyCacheOfThread;
 }
@@ -75,6 +77,10 @@ public:
     // Null in the root VM.
     std::unique_ptr<ThreadMemory> memory;
     std::unique_ptr<LLInt::PropertyCacheOfThread> propertyCacheOfInterpreter;
+    // Machine code has its address.
+    std::unique_ptr<MegamorphicCacheWithThreads> megamorphicCache;
+    // For tests.
+    unsigned missesOfInlineCaches { 0 };
     // Null unless threadsUseJIT().
     std::unique_ptr<RetiredSlots> retiredSlots;
     // See $vm.meetBetweenNodes().

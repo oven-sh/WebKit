@@ -63,6 +63,7 @@
 #include "PropertyInlineCache.h"
 #include "PropertyInlineCacheClearingWatchpoint.h"
 #include "RegExpObject.h"
+#include "RepatchWithThreads.h"
 #include "ScopedArguments.h"
 #include "ScratchRegisterAllocator.h"
 #include "StackAlignment.h"
@@ -348,9 +349,11 @@ void ftlThunkAwareRepatchCall(CodeBlock* codeBlock, CodeLocationCall<JSInternalP
 
 static void repatchSlowPathCall(CodeBlock* codeBlock, PropertyInlineCache& propertyCache, CodePtr<CFunctionPtrTag> newCalleeFunction)
 {
-    // See slowOperationWithThreads().
-    if (threadsEnabled()) [[unlikely]]
+    // See slowOperationWithThreads(). The caller either starts over or gives up.
+    if (threadsEnabled()) [[unlikely]] {
+        propertyCache.tookSlowPath |= replaceSlowOperationWithThreads(newCalleeFunction) == newCalleeFunction;
         return;
+    }
 
     if (auto* handlerIC = dynamicDowncast<HandlerPropertyInlineCache>(propertyCache)) {
         handlerIC->m_slowOperation = newCalleeFunction.retagged<OperationPtrTag>();
@@ -919,7 +922,8 @@ static InlineCacheAction tryCacheArrayGetByVal(JSGlobalObject* globalObject, Cod
                 accessType = AccessCase::IndexedArrayStorageLoad;
                 break;
             case NoIndexingShape: {
-                if (!base->isObject())
+                // With threads the caller makes that case.
+                if (!base->isObject() || threadsEnabled())
                     return GiveUpOnCache;
 
                 if (base->structure()->mayInterceptIndexedAccesses() || base->structure()->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero())
@@ -2217,7 +2221,8 @@ static InlineCacheAction tryCacheArrayInByVal(JSGlobalObject* globalObject, Code
                 accessType = AccessCase::IndexedArrayStorageInHit;
                 break;
             case NoIndexingShape: {
-                if (!base->isObject())
+                // With threads the caller makes that case.
+                if (!base->isObject() || threadsEnabled())
                     return GiveUpOnCache;
 
                 if (base->structure()->mayInterceptIndexedAccesses() || base->structure()->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero())

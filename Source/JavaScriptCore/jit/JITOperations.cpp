@@ -2650,6 +2650,43 @@ JSC_DEFINE_JIT_OPERATION(operationUnlinkedCall, UCPURegister, (CallFrame* callee
     OPERATION_RETURN(scope, std::bit_cast<UCPURegister>(std::bit_cast<uintptr_t>(callTarget)));
 }
 
+enum class SwapsOperands : bool { No, Yes };
+
+// jsLess() and jsLessEq() in one, because each copy of those takes some kilobytes.
+static NEVER_INLINE bool compareWithThreads(JSGlobalObject* globalObject, JSValue left, JSValue right, JSBigInt::ComparisonMode mode, SwapsOperands swapsOperands)
+{
+    assumeThreadsEnabledIs<true>();
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    left = toPrimitivePreferNumber(globalObject, left);
+    RETURN_IF_EXCEPTION(scope, false);
+    right = toPrimitivePreferNumber(globalObject, right);
+    RETURN_IF_EXCEPTION(scope, false);
+    if (swapsOperands == SwapsOperands::Yes)
+        std::swap(left, right);
+
+    bool orEqual = mode == JSBigInt::ComparisonMode::LessThanOrEqual;
+    if (left.isString() && right.isString()) {
+        if (left == right)
+            return orEqual;
+        auto leftView = asString(left)->view(globalObject);
+        RETURN_IF_EXCEPTION(scope, false);
+        auto rightView = asString(right)->view(globalObject);
+        RETURN_IF_EXCEPTION(scope, false);
+        return orEqual ? !codePointCompareLessThan(rightView, leftView) : codePointCompareLessThan(leftView, rightView);
+    }
+
+    if (left.isBigInt() || right.isBigInt())
+        RELEASE_AND_RETURN(scope, bigIntCompare(globalObject, left, right, mode));
+
+    double leftNumber = left.toNumber(globalObject);
+    RETURN_IF_EXCEPTION(scope, false);
+    double rightNumber = right.toNumber(globalObject);
+    RETURN_IF_EXCEPTION(scope, false);
+    return orEqual ? leftNumber <= rightNumber : leftNumber < rightNumber;
+}
+
 JSC_DEFINE_JIT_OPERATION(operationCompareLess, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
 {
     VM& vm = globalObject->vm();
@@ -2657,7 +2694,9 @@ JSC_DEFINE_JIT_OPERATION(operationCompareLess, size_t, (JSGlobalObject* globalOb
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     
-    OPERATION_RETURN(scope, JSC_CALL_WITH_COPY_FOR_THREADS(jsLess<true>, globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, compareWithThreads(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2), JSBigInt::ComparisonMode::LessThan, SwapsOperands::No));
+    OPERATION_RETURN(scope, jsLess<true>(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationCompareLessEq, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
@@ -2667,7 +2706,9 @@ JSC_DEFINE_JIT_OPERATION(operationCompareLessEq, size_t, (JSGlobalObject* global
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, JSC_CALL_WITH_COPY_FOR_THREADS(jsLessEq<true>, globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, compareWithThreads(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2), JSBigInt::ComparisonMode::LessThanOrEqual, SwapsOperands::No));
+    OPERATION_RETURN(scope, jsLessEq<true>(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationCompareGreater, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
@@ -2677,7 +2718,9 @@ JSC_DEFINE_JIT_OPERATION(operationCompareGreater, size_t, (JSGlobalObject* globa
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, JSC_CALL_WITH_COPY_FOR_THREADS(jsLess<false>, globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, compareWithThreads(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2), JSBigInt::ComparisonMode::LessThan, SwapsOperands::Yes));
+    OPERATION_RETURN(scope, jsLess<false>(globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationCompareGreaterEq, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
@@ -2687,7 +2730,9 @@ JSC_DEFINE_JIT_OPERATION(operationCompareGreaterEq, size_t, (JSGlobalObject* glo
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    OPERATION_RETURN(scope, JSC_CALL_WITH_COPY_FOR_THREADS(jsLessEq<false>, globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
+    if (threadsEnabled()) [[unlikely]]
+        OPERATION_RETURN(scope, compareWithThreads(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2), JSBigInt::ComparisonMode::LessThanOrEqual, SwapsOperands::Yes));
+    OPERATION_RETURN(scope, jsLessEq<false>(globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationCompareEq, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
