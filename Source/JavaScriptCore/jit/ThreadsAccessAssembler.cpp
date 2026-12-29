@@ -183,6 +183,10 @@ public:
 
         // A strip may hold the cell by that tag. The plain unlock could wipe out the bit of LoopHolds::keepHoldWithoutTag().
         hasOwnTag.link(this);
+        keepsState.append(branchTest32(Zero, headerGPR, TrustedImm32(IsArray)));
+        JumpList isHeld = ElementAssembler::branchIfVectorIsHeld(*this, vmGPR, cellGPR, scratchGPR);
+        keepsState.append(jump());
+        isHeld.link(this);
         ElementAssembler::releaseVectors(*this, HeldVector::count, vmGPR, scratchGPR);
         keepsState.link(this);
         move(headerGPR, scratchGPR);

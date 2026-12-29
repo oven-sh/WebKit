@@ -59,6 +59,8 @@ struct SharedElementAccess {
     bool hasIndex() const { return kind >= Kind::Get && kind <= Kind::Advance; }
     bool hasValue() const { return kind >= Kind::Put && kind <= Kind::Push; }
     bool doesAnything() const { return miss == Miss::DoesAnything; }
+    // Then its exit, which is behind the access, is of a form that has no fuzzing.
+    bool mayHaveEffect() const { return doesAnything() || kind == Kind::Put || kind == Kind::PutDirect || kind >= Kind::Advance; }
     // No prototype of an object with one of these shapes intercepts an index.
     bool mayRunJavaScript() const { return doesAnything() && (shape == NoIndexingShape || !(appends || kind == Kind::Push || kind == Kind::Pop)); }
     SpeculatedType resultType() const;
@@ -97,6 +99,9 @@ StructureSet originalStructuresOf(JSGlobalObject*, ArrayMode);
 
 // Whether the node is one of the stores that follow the allocation of an array, before anything else has seen that.
 bool initializesNewArray(Node*);
+
+// Whether a read needs ElementAssembler::branchIfNotYetAppended().
+bool mayFindUnfinishedAppend(Graph&, Node*);
 
 // Whether a read has to test for an int32, since another thread converts that shape in place.
 bool mayFindConvertedElement(Graph&, Node*);
