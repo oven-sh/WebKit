@@ -1149,8 +1149,9 @@ void Access::store(PutMode mode)
             branchUnlessAccessorPair(jit, T10, slowPath);
             callSetterAndReturn(jit, receiver, value, T10, slowPath);
         });
-        // The function that a descriptor gives for it does not lock the receiver either.
+        // It takes its own locks, and may publish the value without one.
         armFor({ Slot::Kind::CustomSetter }, [&](const CachedSlot& slot) {
+            Ordering::fenceStores(jit);
             slot.loadFirstPayloadWord(jit, payload);
             loadNameIntoT10();
             jit.move(T10, T14);

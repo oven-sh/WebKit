@@ -686,7 +686,7 @@ EncodedJSValue JSCallbackObject<Parent>::staticFunctionGetterImpl(JSGlobalObject
         for (JSClassRef jsClass = thisObj->classRef(); jsClass; jsClass = jsClass->parentClass) {
             if (StaticFunctionEntry* entry = jsClass->staticFunctions().get(name)) {
                 if (JSObjectCallAsFunctionCallback callAsFunction = entry->callAsFunction) {
-                    JSObject* o = JSCallbackFunction::create(vm, thisObj->realm(), callAsFunction, name);
+                    JSObject* o = JSCallbackFunction::create(vm, thisObj->realm(), callAsFunction, withoutSymbol(name));
                     thisObj->putDirect(vm, propertyName, o, entry->attributes);
                     return JSValue::encode(o);
                 }
