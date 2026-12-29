@@ -435,6 +435,16 @@ private:
             }
         }
 
+        // Threading the graph again would lose variables of unrolled loops.
+        for (BasicBlock* block : { start, latch, pause }) {
+            for (unsigned index = header->variablesAtHead.size(); index--;) {
+                if (Node* node = header->variablesAtHead[index]) {
+                    block->phis.append(m_graph.addNode(Phi, node->origin, OpInfo(node->variableAccessData())));
+                    block->variablesAtHead[index] = block->variablesAtTail[index] = block->phis.last();
+                }
+            }
+        }
+
         start->appendNode(m_graph, SpecNone, InvalidationPoint, origin);
         start->appendNode(m_graph, SpecNone, BeginStrip, origin);
         start->appendNode(m_graph, SpecNone, Jump, origin, OpInfo(header));

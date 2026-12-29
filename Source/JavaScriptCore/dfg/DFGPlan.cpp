@@ -389,9 +389,9 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             RUN_PHASE(performCriticalEdgeBreaking);
         }
         if (usesThreads()) {
+            SetForScope fixAvailabilityScope(dfg.m_shouldFixAvailability, true);
             RUN_PHASE(performStripMining);
             RUN_PHASE(performCriticalEdgeBreaking);
-            RUN_PHASE(performCPSRethreading);
         }
         RUN_PHASE(performSSAConversion);
         RUN_PHASE(performSSALowering);
