@@ -104,6 +104,10 @@ public:
 
     // While it runs no JSThread.
     JSCell* errorSettingsOfTurn { nullptr };
+#if ENABLE(FFI)
+    // See FFI::runCallbackOfBlockedCall().
+    RefPtr<ExecutableMemoryHandle> thunkOfLastCallbackOutsideFFICall;
+#endif
 
     // What this thread has got out of the WeakRefs of other threads. It stays alive until this thread's job ends.
     class KeptWeakRefTargets {

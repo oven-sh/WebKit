@@ -40,6 +40,7 @@
 #include "FrameTracers.h"
 #include "JSArrayBuffer.h"
 #include "JSCInlines.h"
+#include "JSFFICallback.h"
 #include "JSFFIFunction.h"
 #include "JSGlobalObject.h"
 #include "JSWebAssemblyMemory.h"
@@ -141,12 +142,16 @@ public:
             BlockingScope::run(m_whileBlocked, call);
     }
 
+    // The collector may be scanning this frame.
+    void willRunCallback(JSFFICallback& cell) { m_latestCallback.store(&cell, std::memory_order_relaxed); }
+
     void runCallback(const ScopedLambda<CallbackResult()>& callback)
     {
         // The callback may transfer what the last one has returned, or have another thread do so.
         if (m_pinsOfResult)
             m_pinsOfResult->unpin();
         auto [value, type, slot] = callback();
+        m_callbackOfResult = m_latestCallback.load(std::memory_order_relaxed);
         m_result = value;
         m_addressOfResult = nullptr;
         m_pinsOfResult.reset();
@@ -168,7 +173,10 @@ public:
 
 private:
     Pins m_pinsOfArguments;
-    // Of the last callback. The collector sees these two, but not the frames of the native function.
+    // The collector sees these, but not the frames of the native function or of a callback's thunk.
+    std::atomic<JSFFICallback*> m_latestCallback { nullptr };
+    // It can own the string that it has returned.
+    JSFFICallback* m_callbackOfResult { nullptr };
     JSValue m_result;
     void* m_addressOfResult { nullptr };
     std::optional<Pins> m_pinsOfResult;
@@ -178,17 +186,24 @@ private:
 
 } // namespace
 
-void runCallbackOfBlockedCall(const ScopedLambda<CallbackResult()>& callback)
+void runCallbackOfBlockedCall(JSFFICallback& cell, const ScopedLambda<CallbackResult()>& callback)
 {
     // Other Threads of the VM can make calls meanwhile, which need not return in order.
     CallWithThreads* call = std::exchange(CallWithThreads::s_blocked, nullptr);
+    if (call)
+        call->willRunCallback(cell);
+    // Threads would contend for the count, so it is only for where no frame is scanned. An eden collection skips a Thread that is parked for its helper.
+    bool isOnHelper = CallsOfThread::isOnHelper();
+    bool isPending = (isOnHelper || !call) && cell.tryBeginThreadsafeInvocation();
     auto run = [&] {
+        if (isPending && cell.endThreadsafeInvocation())
+            cell.unroot();
         if (call)
-            call->runCallback(callback);
-        else
-            callback();
+            return call->runCallback(callback);
+        callback();
+        VMGroup::currentVM()->groupMember()->thunkOfLastCallbackOutsideFFICall = cell.memoryOfThunk();
     };
-    if (CallsOfThread::isOnHelper())
+    if (isOnHelper)
         CallsOfThread::callBackOnThread(run);
     else
         BlockingScope::interrupt(run, call ? &call->whileBlocked() : nullptr);

@@ -36,6 +36,7 @@
 namespace JSC {
 
 class CallFrame;
+class JSFFICallback;
 class JSGlobalObject;
 
 namespace FFI {
@@ -53,7 +54,8 @@ struct CallbackResult {
 
 // Other threads can collect, detach and resize during a native call. What a callback has returned to it stays alive until the next one
 // returns, and pinned until the next one begins. The address of a buffer is written to the slot again once it is pinned.
-void runCallbackOfBlockedCall(const ScopedLambda<CallbackResult()>& callback);
+// The cell, which owns the code that this returns to, stays alive as long as the result even if it is closed. Outside a call only the code does.
+void runCallbackOfBlockedCall(JSFFICallback&, const ScopedLambda<CallbackResult()>& callback);
 
 } // namespace FFI
 

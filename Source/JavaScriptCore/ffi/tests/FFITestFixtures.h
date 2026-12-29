@@ -141,6 +141,7 @@ JS_EXPORT_PRIVATE float ffi_call_cb_ret_f32(float (*cb)(void));
 JS_EXPORT_PRIVATE double ffi_call_cb_ret_f64(double (*cb)(void));
 JS_EXPORT_PRIVATE const char* ffi_call_cb_ret_cstring(const char* (*cb)(void));
 JS_EXPORT_PRIVATE void* ffi_call_cb_ret_ptr(void* (*cb)(void));
+JS_EXPORT_PRIVATE const char* ffi_pass_result_to_cb(const char* (*first)(void), const char* (*second)(const void*));
 JS_EXPORT_PRIVATE uint32_t ffi_call_cb_then_read_u32(uint32_t (*cb)(void), uint32_t* p); // calls cb() (which may GC), then returns *p
 JS_EXPORT_PRIVATE uint32_t ffi_call_cb_then_wait(uint32_t* (*cb)(void), uint32_t* p); // sets *p to 1 after cb(), waits for it to change, and reads the result of cb()
 JS_EXPORT_PRIVATE uint32_t ffi_repeat_cb_then_wait(uint32_t* (*cb)(void), uint32_t* p, uint32_t count, double seconds); // the same after count calls of cb(), with a limit on the wait; null reads as 0

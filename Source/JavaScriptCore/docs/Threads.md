@@ -539,6 +539,10 @@ can happen to it without threads. A longer pin would show: the next callback may
 and if native code uses earlier ones, the program has to keep them alive and leave them in place. The same goes for the result of a callback outside any FFI call, where nothing
 would end the pin, and for one in a call that has hooks or takes or returns a `JSValue`. Such a call is not blocked, so the result is good until the next poll.
 
+A callback can be closed while it runs, and its thunk goes on after the thread counts as blocked again. So the call keeps the cell alive, from before it waits for the heap until
+its next callback has returned. A VM that is blocked outside any FFI call keeps the code of its last one. Nothing covers the instructions ahead of `runCallbackOfBlockedCall()`: to close a callback
+that native code may be about to call remains the program's error.
+
 ## Array built-ins
 
 The native functions of `Array.prototype` lock an array for the whole call, and so do spread and `Array.from()`. One that changes
