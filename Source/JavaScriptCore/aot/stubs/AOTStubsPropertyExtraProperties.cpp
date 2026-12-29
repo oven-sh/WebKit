@@ -122,16 +122,14 @@ void loadExtraPropertyByFrontCell(StubAssembler& jit, GPRReg cell, GPRReg object
     Jump isInCell = slot.branchUnlessFlag(jit, Slot::isOutOfLine);
     jit.loadPtr(Address(storage, JSObject::butterflyOffset()), storage);
     isInCell.link(&jit);
-#if CPU(ARM64)
-    UNUSED_PARAM(wordIndex);
-    jit.load64(BaseIndex(storage, cell, CCallHelpers::TimesEight, 0, CCallHelpers::Extend::SExt32), result);
-#else
-    jit.signExtend32ToPtr(cell, wordIndex);
-    jit.load64(BaseIndex(storage, wordIndex, CCallHelpers::TimesEight), result);
-#endif
+    if (isARM64())
+        jit.load64(BaseIndex(storage, cell, CCallHelpers::TimesEight, 0, CCallHelpers::Extend::SExt32), result);
+    else {
+        jit.signExtend32ToPtr(cell, wordIndex);
+        jit.load64(BaseIndex(storage, wordIndex, CCallHelpers::TimesEight), result);
+    }
 }
 
-#if CPU(X86_64)
 void loadExtraPropertyByFrontCell(StubAssembler& jit, const BaseIndex& cell, bool isOutOfLine, GPRReg object, GPRReg word, GPRReg result, JumpList& hasNone)
 {
     RELEASE_ASSERT(noOverlap(object, word, cell.base, cell.index, cellCageBaseGPR));
@@ -160,7 +158,6 @@ void loadExtraPropertyByFrontCell(StubAssembler& jit, const BaseIndex& cell, boo
     jit.load32SignedExtendTo64(inCell(PackedSlot::offsetOfPayload()), cell.index);
     jit.load64(BaseIndex(word, cell.index, CCallHelpers::TimesEight), result);
 }
-#endif
 
 void storeExtraProperty(StubAssembler& jit, const CachedSlot& slot, const ExtraPropertyRegisters& r, GPRReg value, const StoreFinish& finish, JumpList& miss)
 {

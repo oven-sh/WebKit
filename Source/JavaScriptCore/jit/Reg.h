@@ -50,12 +50,29 @@ namespace JSC {
 //     }
 // }
 //
-// The above loop could have also used !!reg or reg.isSet() as a condition.
+// The above loop could have also used !!reg or reg.isSet() as a condition. It visits the registers of the processor that we run on.
+// An index means the same whichever processor code is generated for.
 
 class Reg {
 public:
+    static constexpr unsigned indexOfFirstFPR = MachineRegisters::maxNumberOfGPRs;
+#if CPU(X86_64)
+    static constexpr unsigned numberOfGPRsOfThisCPU = X86Registers::r15 + 1;
+    static constexpr unsigned numberOfFPRsOfThisCPU = X86Registers::xmm15 + 1;
+#else
+    static constexpr unsigned numberOfGPRsOfThisCPU = MachineRegisters::maxNumberOfGPRs;
+    static constexpr unsigned numberOfFPRsOfThisCPU = MachineRegisters::maxNumberOfFPRs;
+#endif
+
     constexpr Reg()
         : m_index(invalid())
+    {
+    }
+
+    // One that is chosen by the processor that code is generated for.
+    template<typename T> requires requires { typename T::IsChosenByTarget; }
+    ALWAYS_INLINE constexpr Reg(const T& reg)
+        : Reg(static_cast<typename T::Type>(reg))
     {
     }
 
@@ -65,12 +82,12 @@ public:
     }
 
     constexpr Reg(MacroAssembler::RegisterID reg)
-        : m_index(MacroAssembler::registerIndex(reg))
+        : m_index(reg)
     {
     }
 
     constexpr Reg(MacroAssembler::FPRegisterID reg)
-        : m_index(MacroAssembler::registerIndex(reg))
+        : m_index(indexOfFirstFPR + reg)
     {
     }
 
@@ -91,7 +108,7 @@ public:
     static constexpr Reg last()
     {
         Reg result;
-        result.m_index = MacroAssembler::numberOfRegisters() + MacroAssembler::numberOfFPRegisters() - 1;
+        result.m_index = indexOfFirstFPR + numberOfFPRsOfThisCPU - 1;
         return result;
     }
 
@@ -101,15 +118,17 @@ public:
         if (*this == last())
             return Reg();
         Reg result;
-        result.m_index = m_index + 1;
+        result.m_index = m_index + 1u == numberOfGPRsOfThisCPU ? indexOfFirstFPR : m_index + 1;
         return result;
     }
 
     constexpr unsigned index() const { return m_index; }
 
+    constexpr unsigned indexAmongRegistersOfThisCPU() const { return isGPR() ? m_index : m_index - indexOfFirstFPR + numberOfGPRsOfThisCPU; }
+
     static constexpr unsigned maxIndex()
     {
-        return last().index();
+        return indexOfFirstFPR + MachineRegisters::maxNumberOfFPRs - 1;
     }
 
     constexpr bool isSet() const { return m_index != invalid(); }
@@ -120,25 +139,24 @@ public:
 
     constexpr bool isGPR() const
     {
-        return m_index < MacroAssembler::numberOfRegisters();
+        return m_index < indexOfFirstFPR;
     }
 
     constexpr bool isFPR() const
     {
-        return (m_index - MacroAssembler::numberOfRegisters()) < MacroAssembler::numberOfFPRegisters();
+        return (m_index - indexOfFirstFPR) < MachineRegisters::maxNumberOfFPRs;
     }
 
     constexpr MacroAssembler::RegisterID gpr() const
     {
         ASSERT(isGPR());
-        return static_cast<MacroAssembler::RegisterID>(MacroAssembler::firstRegister() + m_index);
+        return static_cast<MacroAssembler::RegisterID>(m_index);
     }
 
     constexpr MacroAssembler::FPRegisterID fpr() const
     {
         ASSERT(isFPR());
-        return static_cast<MacroAssembler::FPRegisterID>(
-            MacroAssembler::firstFPRegister() + (m_index - MacroAssembler::numberOfRegisters()));
+        return static_cast<MacroAssembler::FPRegisterID>(m_index - indexOfFirstFPR);
     }
 
     friend constexpr auto operator<=>(const Reg&, const Reg&) = default;

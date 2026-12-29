@@ -43,6 +43,7 @@ class WebAssemblyCompileOptions;
 
 namespace Wasm {
 
+class WasmCallingConvention;
 struct ModuleDebugInfo;
 struct FunctionDebugInfo;
 struct ModuleInImage;
@@ -156,11 +157,19 @@ struct ModuleInformation final : public ThreadSafeRefCounted<ModuleInformation> 
         return functions[index].end - functions[index].start;
     }
 
+    bool isForImage() const { return conventionOfImage; }
+    bool allowsSIMD() const { return Options::useWasmSIMD() || isForImage(); }
+    bool allowsSharedMemory() const { return Options::useWasmFaultSignalHandler() || isForImage(); }
+    bool isValueType(Type type) const { return Wasm::isValueType(type) || (isForImage() && type.isV128()); }
+
     bool usesSIMDImportSpace(FunctionSpaceIndex index) const { return usesSIMD(toCodeIndex(index)); }
     bool usesSIMD(FunctionCodeIndex index) const
     {
         ASSERT(index < internalFunctionCount());
         ASSERT(functionFlags(index) & FunctionData::finishedValidatingBit);
+
+        if (isForImage())
+            return functionFlags(index) & FunctionData::usesSIMDBit;
 
         // See also: B3Procedure::usesSIMD().
         if (!Options::useWasmSIMD())
@@ -223,6 +232,7 @@ struct ModuleInformation final : public ThreadSafeRefCounted<ModuleInformation> 
 
     Vector<MemoryInformation> memories;
     bool m_hasGCObjectTypes { false };
+    const WasmCallingConvention* conventionOfImage { nullptr }; // The code doesn't run in this process, so the options that say what this machine can run don't count.
     static constexpr uint8_t legacyExceptionsBit = 1 << 0;
     static constexpr uint8_t modernExceptionsBit = 1 << 1;
 

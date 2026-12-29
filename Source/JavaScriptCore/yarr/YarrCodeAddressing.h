@@ -96,18 +96,13 @@ public:
     std::optional<JITFailureReason> failureReason() const { return m_failureReason; }
 
 protected:
-    explicit CodeAddressing(CCallHelpers& jit)
-        : m_jit(jit)
-    {
-    }
+    CodeAddressing() = default;
 
     void fail(JITFailureReason reason)
     {
         if (!m_failureReason)
             m_failureReason = reason;
     }
-
-    CCallHelpers& m_jit;
 
 private:
     std::optional<JITFailureReason> m_failureReason;

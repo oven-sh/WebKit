@@ -27,13 +27,8 @@ inline constexpr StubRegister storedValueByValRegister = StubRegister::A2;
 inline constexpr StubRegister valueStoredThroughProxyRegister = StubRegister::T10;
 
 void loadProxySlotKey(StubAssembler&, SlotForm, GPRReg header, GPRReg key, JumpList& isForNoProxies);
-#if CPU(X86_64)
-inline constexpr StubRegister readSiteCacheRegister = StubRegister::A1;
-inline constexpr StubRegister storeSiteCacheRegister = StubRegister::A2;
-#elif CPU(ARM64)
-inline constexpr StubRegister readSiteCacheRegister = StubRegister::T15;
-inline constexpr StubRegister storeSiteCacheRegister = StubRegister::T15;
-#endif
+inline constexpr PerCPU<StubRegister> readSiteCacheRegister { StubRegister::A1, StubRegister::T15 };
+inline constexpr PerCPU<StubRegister> storeSiteCacheRegister { StubRegister::A2, StubRegister::T15 };
 
 static_assert(noOverlap(gprOf(firstStubOperandRegister), gprOf(slotHeaderRegister), gprOf(slotPayloadRegister), gprOf(slotNameRegister), gprOf(StubRegister::A1), gprOf(StubRegister::A2), gprOf(StubRegister::T10), gprOf(StubRegister::T11), gprOf(StubRegister::T14)));
 static_assert(noOverlap(gprOf(readSiteCacheRegister), gprOf(firstStubOperandRegister), gprOf(slotNameRegister), gprOf(slotHeaderRegister), gprOf(slotPayloadRegister), gprOf(StubRegister::T10), gprOf(StubRegister::T11), gprOf(StubRegister::T14)));
@@ -112,9 +107,7 @@ void loadStructureIDOfReceiver(StubAssembler&, GPRReg receiver, GPRReg structure
 void loadFrontCell(StubAssembler&, SlotAccess, const FrontProbeRegisters&);
 Jump branchUnlessOwnInlineValue(StubAssembler&, GPRReg column, GPRReg cell, GPRReg scratch);
 Jump branchIfCellNameDiffers(StubAssembler&, GPRReg column, GPRReg cell, GPRReg scratch);
-#if CPU(X86_64)
 void locateFrontCell(StubAssembler&, SlotAccess, GPRReg structureIDAndIndex, GPRReg column, GPRReg plane);
-#endif
 
 enum class ReceiverOfFrontProbe : bool { IsAnyCell, IsCompiledObject };
 
@@ -196,27 +189,16 @@ struct ObjectLookupRegisters {
 
 class IndexRegisterOfObjectLookup {
 public:
-#if CPU(X86_64)
     explicit IndexRegisterOfObjectLookup(StubAssembler& jit)
-        : m_register(jit)
+        : m_register(isX86_64() ? m_ownedScratch.emplace(jit).gpr() : jit.reuseScratch(StubRegister::T15))
     {
     }
 
     operator GPRReg() const { return m_register; }
 
 private:
-    OwnedScratchRegister m_register;
-#else
-    explicit IndexRegisterOfObjectLookup(StubAssembler& jit)
-        : m_register(jit.reuseScratch(StubRegister::T15))
-    {
-    }
-
-    operator GPRReg() const { return m_register; }
-
-private:
+    std::optional<OwnedScratchRegister> m_ownedScratch;
     GPRReg m_register;
-#endif
 };
 
 void answerFromObjectsAndReturn(StubAssembler&, ObjectLookupQuestion, const ObjectLookupRegisters&, ObjectLookupName, JumpList& isUnknown, const ScopedLambda<void()>* willReturnValue = nullptr);
@@ -268,10 +250,10 @@ void loadSlotKind(StubAssembler&, const ProbedSlot&, GPRReg kind);
 void loadOwnInlineValue(StubAssembler&, GPRReg object, GPRReg cell, GPRReg result);
 
 void jumpToSlotHandler(StubAssembler&, SlotHandlerTable, GPRReg header, GPRReg scratch);
-#if CPU(X86_64)
 void callSlotHandler(StubAssembler&, SlotHandlerTable, GPRReg header, GPRReg scratch);
-#endif
-inline constexpr std::array<GPRReg, 2> registersThatWaysOnwardOfGetByIdLose { gprOf(StubRegister::T12), gprOf(StubRegister::T14) };
+inline constexpr std::array registersThatWaysOnwardOfGetByIdLoseOnX86_64 { gprOf(StubRegister::T12).onX86_64, gprOf(StubRegister::T14).onX86_64 };
+inline constexpr std::array registersThatWaysOnwardOfGetByIdLoseOnARM64 { gprOf(StubRegister::T12).onARM64, gprOf(StubRegister::T14).onARM64 };
+inline constexpr PerCPUSpan<GPRReg> registersThatWaysOnwardOfGetByIdLose { registersThatWaysOnwardOfGetByIdLoseOnX86_64, registersThatWaysOnwardOfGetByIdLoseOnARM64 };
 void jumpToSlotHandlerOfKind(StubAssembler&, SlotHandlerTable, GPRReg header, GPRReg kind);
 void linkToSlotExit(StubAssembler&, JumpList&, SlotHandlerTable, SlotExit);
 void linkToSlotCannot(StubAssembler&, JumpList&, SlotHandlerTable, SlotFinisher, const CachedSlot&);

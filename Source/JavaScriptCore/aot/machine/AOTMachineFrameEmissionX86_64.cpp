@@ -6,14 +6,16 @@
 #include "config.h"
 #include "AOTMachineFrame.h"
 
-#if ENABLE(AOT) && CPU(X86_64)
+#if ENABLE(AOT) && TARGET_CPU(X86_64)
 
 #include "AOTMachineFrameForms.h"
 #include "AOTMachineTarget.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "StackAlignment.h"
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static_assert(2 * sizeof(CPURegister) == stackAlignmentBytes(), "the return address and the pushed frame pointer together leave the stack pointer aligned behind the frame record");
 
@@ -100,7 +102,7 @@ void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, SetupMayStopFuncti
     if (allocatesBeforeCheck)
         allocate();
     if (StackCheckGenerator generator = proc.stackCheckGenerator())
-        generator(proc.stackCheckContext(), jit, frame, StackCheckSite { bytesBelowFrameRecord, allocatesBeforeCheck, frame.m_nothingCountsOnStackCheck, mayStop == SetupMayStopFunction::No });
+        generator(proc.stackCheckContext(), frontOf(jit), frame, StackCheckSite { bytesBelowFrameRecord, allocatesBeforeCheck, frame.nothingCountsOnStackCheck(), mayStop == SetupMayStopFunction::No });
     if (!allocatesBeforeCheck)
         allocate();
 
@@ -115,8 +117,8 @@ void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, SetupMayStopFuncti
             jit.storeDouble(save.reg().fpr(), x86FrameWordAt(save.offset()));
     }
 
-    const int32_t beginOfWordsToClear = frame.m_beginOfWordsClearedAtSetup;
-    const int32_t endOfWordsToClear = frame.m_endOfWordsClearedAtSetup;
+    const int32_t beginOfWordsToClear = frame.beginOfWordsClearedAtSetup();
+    const int32_t endOfWordsToClear = frame.endOfWordsClearedAtSetup();
     RELEASE_ASSERT(x86FrameHoldsWords(frame, beginOfWordsToClear, endOfWordsToClear));
     RELEASE_ASSERT(beginOfWordsToClear == endOfWordsToClear || endOfWordsToClear <= -static_cast<ptrdiff_t>(frame.numberOfCalleeSaves()) * wordSize);
     clearWordsOfX86Frame(jit, beginOfWordsToClear, endOfWordsToClear);
@@ -160,6 +162,8 @@ void emitFrameTeardown(CCallHelpers& jit, const Frame& frame)
         jit.pop(CCallHelpers::framePointerRegister);
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(X86_64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(X86_64)

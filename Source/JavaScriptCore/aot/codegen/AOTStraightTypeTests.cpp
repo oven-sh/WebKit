@@ -48,9 +48,7 @@ static bool tryTestWordInStraightForm(CCallHelpers& jit, GPRReg boxed, TypeID te
     case Primitive::Number:
         if (integersInID(tested) != Range::full())
             return false;
-        jit.withNumberTag([&](auto tag) {
-            jit.test64(CCallHelpers::NonZero, tag, boxed, zeroOrOne);
-        });
+        jit.test64(CCallHelpers::NonZero, NumberTagOperand { }, boxed, zeroOrOne);
         return true;
     default:
         return false;
@@ -103,9 +101,7 @@ void StraightEmitter::testType(GPRReg boxed, TypeID tested, GPRReg zeroOrOne)
         isAbsent = jit.branchTest64(CCallHelpers::Zero, boxed);
     CCallHelpers::JumpList isTested;
     if (m_types.isSubset(TypeTable::number, tested)) {
-        jit.withNumberTag([&](auto tag) {
-            jit.test64(CCallHelpers::NonZero, tag, boxed, zeroOrOne);
-        });
+        jit.test64(CCallHelpers::NonZero, NumberTagOperand { }, boxed, zeroOrOne);
         isTested.append(jit.branchTest32(CCallHelpers::NonZero, zeroOrOne));
         ++m_numberOfNumbersToldByTheirWord;
     }

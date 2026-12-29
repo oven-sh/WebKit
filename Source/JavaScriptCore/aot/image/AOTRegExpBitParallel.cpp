@@ -203,13 +203,26 @@ public:
     void emit();
 
 private:
-    using Registers = Yarr::YarrJITDefaultRegisters;
+    struct Registers {
+#define AOT_REGISTER_OF_REGEXP(name) static constexpr PerCPUGPR name { Yarr::YarrJITDefaultRegistersX86_64::name, Yarr::YarrJITDefaultRegistersARM64::name };
+        AOT_REGISTER_OF_REGEXP(index)
+        AOT_REGISTER_OF_REGEXP(input)
+        AOT_REGISTER_OF_REGEXP(length)
+        AOT_REGISTER_OF_REGEXP(output)
+        AOT_REGISTER_OF_REGEXP(regT0)
+        AOT_REGISTER_OF_REGEXP(regT1)
+        AOT_REGISTER_OF_REGEXP(regT2)
+        AOT_REGISTER_OF_REGEXP(regT3)
+        AOT_REGISTER_OF_REGEXP(returnRegister)
+        AOT_REGISTER_OF_REGEXP(returnRegister2)
+#undef AOT_REGISTER_OF_REGEXP
+    };
 
-    static constexpr GPRReg codePointGPR = Registers::regT0;
-    static constexpr GPRReg stateGPR = Registers::regT1;
-    static constexpr GPRReg tableGPR = Registers::regT2;
-    static constexpr GPRReg lastStartGPR = Registers::regT3;
-    static constexpr GPRReg indexGPR = Registers::index;
+    static constexpr PerCPUGPR codePointGPR = Registers::regT0;
+    static constexpr PerCPUGPR stateGPR = Registers::regT1;
+    static constexpr PerCPUGPR tableGPR = Registers::regT2;
+    static constexpr PerCPUGPR lastStartGPR = Registers::regT3;
+    static constexpr PerCPUGPR indexGPR = Registers::index;
 
     static BaseIndex unitAt(GPRReg index, unsigned offset = 0) { return { Registers::input, index, MacroAssembler::TimesTwo, static_cast<int32_t>(offset * sizeof(char16_t)) }; }
 

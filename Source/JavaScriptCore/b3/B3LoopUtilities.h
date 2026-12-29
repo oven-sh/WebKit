@@ -38,8 +38,8 @@ inline bool isCall(const Value* value)
     auto* patchpoint = value->as<PatchpointValue>();
     if (!patchpoint)
         return false;
-    RegisterSet scratch = RegisterSet::macroClobberedGPRs();
-    scratch.merge(RegisterSet::macroClobberedFPRs());
+    RegisterSet scratch = B3Target::macroClobberedGPRs();
+    scratch.merge(B3Target::macroClobberedFPRs());
     return !scratch.subsumes(patchpoint->earlyClobbered()) || !scratch.subsumes(patchpoint->lateClobbered());
 }
 

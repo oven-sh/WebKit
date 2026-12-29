@@ -30,23 +30,21 @@
 #if ENABLE(WEBASSEMBLY) && ENABLE(CODE_GENERATION)
 
 #include "MacroAssemblerCodeRef.h"
+#include "TargetCPU.h"
 #include "WasmJS.h"
 #include <wtf/TZoneMalloc.h>
-
-namespace JSC {
-
-class CCallHelpers;
-
-} // namespace JSC
 
 namespace JSC::Wasm {
 
 typedef MacroAssemblerCodeRef<JITThunkPtrTag> (*ThunkGenerator)(const AbstractLocker&);
 
 // What three of the thunks below consist of. An image has its own copies (ImageStub).
-void emitThrowExceptionFromWasm(CCallHelpers&);
-void emitThrowStackOverflowFromWasmPrologue(CCallHelpers&);
-void emitCatchInWasm(CCallHelpers&);
+void emitThrowExceptionFromWasm(CCallHelpersOfThisCPU&);
+void emitThrowExceptionFromWasm(CCallHelpersOfOtherCPU&);
+void emitThrowStackOverflowFromWasmPrologue(CCallHelpersOfThisCPU&);
+void emitThrowStackOverflowFromWasmPrologue(CCallHelpersOfOtherCPU&);
+void emitCatchInWasm(CCallHelpersOfThisCPU&);
+void emitCatchInWasm(CCallHelpersOfOtherCPU&);
 
 MacroAssemblerCodeRef<JITThunkPtrTag> throwExceptionFromWasmThunkGenerator(const AbstractLocker&);
 MacroAssemblerCodeRef<JITThunkPtrTag> throwStackOverflowFromWasmPrologueThunkGenerator(const AbstractLocker&);

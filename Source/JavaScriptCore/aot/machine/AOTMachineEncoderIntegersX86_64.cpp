@@ -6,14 +6,16 @@
 #include "config.h"
 #include "AOTMachineEncoder.h"
 
-#if ENABLE(AOT) && CPU(X86_64)
+#if ENABLE(AOT) && TARGET_CPU(X86_64)
 
 #include "AllowMacroScratchRegisterUsage.h"
 #include <bit>
 #include <type_traits>
 #include <utility>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 enum class X86IntegerInstruction : uint8_t {
     Add,
@@ -914,6 +916,8 @@ void Encoder::encodeInteger(const Step& step)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(X86_64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(X86_64)

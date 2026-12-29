@@ -3553,7 +3553,7 @@ void testPCToOriginMapRanges()
     b0->setSuccessors(Air::FrequentedBlock(b1));
 
     Value* branchValue = makeOriginValue();
-    b1->append(Air::Branch32, branchValue, Air::Arg::relCond(MacroAssembler::Equal), Air::Tmp(GPRInfo::argumentGPR0), Air::Arg::imm(0));
+    b1->append(Air::Branch32, branchValue, Air::Arg::relCond(CCallHelpers::Equal), Air::Tmp(GPRInfo::argumentGPR0), Air::Arg::imm(0));
     b1->setSuccessors(Air::FrequentedBlock(b3), Air::FrequentedBlock(b4));
 
     Value* b2BodyValue = makeOriginValue();
@@ -3584,7 +3584,7 @@ void testPCToOriginMapRanges()
     CHECK(ranges[index].label != ranges[index + 1].label);
 
     CCallHelpers singleBranchJit;
-    singleBranchJit.branch32(MacroAssembler::Equal, GPRInfo::argumentGPR0, MacroAssembler::TrustedImm32(0));
+    singleBranchJit.branch32(CCallHelpers::Equal, GPRInfo::argumentGPR0, CCallHelpers::TrustedImm32(0));
     ptrdiff_t singleBranchBytes = singleBranchJit.debugOffset();
     ptrdiff_t branchRangeBytes = CCallHelpers::differenceBetween(ranges[index].label, ranges[index + 1].label);
     CHECK(branchRangeBytes > singleBranchBytes);

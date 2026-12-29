@@ -130,6 +130,24 @@ private:
 std::optional<CodeUnit> parseCodeUnit(StringView);
 void printCodeUnit(PrintStream&, CodeUnit);
 
+// No such executable exists. It has what a check of machine code can tell from the processor, and the rest of this one.
+inline TargetRuntime thisRuntimeOnOtherCPU()
+{
+    TargetRuntime runtime = thisRuntimeAsTarget;
+    runtime.architecture = OtherCPU::isARM64() ? Architecture::ARM64 : Architecture::X86_64;
+    runtime.cpuFeatures = OtherCPU::isARM64() ? CPUFeatureSet() : CPUFeatureSet().with(CPUFeature::SSE3).with(CPUFeature::SupplementalSSE3).with(CPUFeature::SSE4_1).with(CPUFeature::SSE4_2).with(CPUFeature::Popcnt);
+    runtime.largestPageSizeOfInstance = 16 * KB;
+    runtime.distanceFromInstanceToPageEdge = 0;
+    runtime.loopPollPageLiesAboveInstance = OtherCPU::isARM64();
+    if (runtime.sizeOfLoopPoll)
+        runtime.sizeOfLoopPoll = OtherCPU::isARM64() ? 4 : 7;
+    runtime.layout.offsetOfVMEntryRecordInEntryFrame = OtherCPU::isARM64() ? -176 : -80;
+    runtime.layout.reservesX18 = OtherCPU::isARM64() && !isLinuxOrFreeBSD();
+    runtime.layout.packsArgumentsOnStack = OtherCPU::isARM64() && isDarwin();
+    runtime.layout.usesWin64CallingConvention = OtherCPU::isX86_64() && isWindows();
+    return runtime;
+}
+
 struct TestCommandContext {
     std::unique_ptr<Program> program;
     std::span<const String> arguments;
@@ -164,6 +182,7 @@ struct TestCommand {
     void (*run)(TestCommandContext&);
     ProgramOfCommand program { ProgramOfCommand::AsWritten };
     ASCIILiteral synopsis { ""_s };
+    bool runsCompiledCode { false };
 };
 
 #define FOR_EACH_AOT_TEST_COMMAND_PROVIDER(v) \

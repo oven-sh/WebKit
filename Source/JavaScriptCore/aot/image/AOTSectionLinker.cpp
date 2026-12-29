@@ -19,7 +19,7 @@
 namespace JSC { namespace AOT {
 
 static constexpr size_t sectionVeneerAlignment = 4;
-static constexpr uint64_t maxLinkedVectorSize = defaultLimitValue(LimitID::VectorBytes, hostArchitecture());
+static constexpr uint64_t maxLinkedVectorSize = defaultLimit(LimitID::VectorBytes);
 
 namespace {
 

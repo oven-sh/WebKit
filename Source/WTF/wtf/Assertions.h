@@ -226,6 +226,18 @@ WTF_EXPORT_PRIVATE void WTFPrintBacktrace(std::span<void* const> stack);
 
 WTF_EXPORT_PRIVATE bool WTFIsDebuggerAttached(void);
 
+// Bun reports crashes from a SIGTRAP handler. macOS 26 kills a process that executes
+// `brk #0xbb08` with SIGKILL before any signal handler runs, so Bun uses `brk #0`, the
+// instruction the ASAN configuration already uses, which is delivered as a normal SIGTRAP.
+// It is the immediate of ARM64's `brk`, which JavaScriptCore can also assemble on another processor.
+#if !defined(WTF_FATAL_CRASH_CODE)
+#if ASAN_ENABLED || USE(BUN_JSC_ADDITIONS)
+#define WTF_FATAL_CRASH_CODE 0x0
+#else
+#define WTF_FATAL_CRASH_CODE 0xbb08
+#endif
+#endif
+
 #if CPU(X86_64) || CPU(X86)
 
 #define WTF_FATAL_CRASH_INST "int3"
@@ -247,17 +259,6 @@ WTF_EXPORT_PRIVATE bool WTFIsDebuggerAttached(void);
 #define CRASH_GPR6 "r13"
 
 #elif CPU(ARM64)
-
-// Bun reports crashes from a SIGTRAP handler. macOS 26 kills a process that executes
-// `brk #0xbb08` with SIGKILL before any signal handler runs, so Bun uses `brk #0`, the
-// instruction the ASAN configuration already uses, which is delivered as a normal SIGTRAP.
-#if !defined(WTF_FATAL_CRASH_CODE)
-#if ASAN_ENABLED || USE(BUN_JSC_ADDITIONS)
-#define WTF_FATAL_CRASH_CODE 0x0
-#else
-#define WTF_FATAL_CRASH_CODE 0xbb08
-#endif
-#endif
 
 #if !defined(WTF_FATAL_CRASH_INST)
 #if ASAN_ENABLED || USE(BUN_JSC_ADDITIONS)

@@ -267,10 +267,10 @@ bool StackmapSpecial::isArgValidForRep(Air::Code& code, const Air::Arg& arg, con
         if (arg == Arg::callArg(rep.offsetFromSP()))
             return true;
         if ((arg.isAddr() || arg.isExtendedOffsetAddr()) && code.frameSize()) {
-            if (arg.base() == Tmp(GPRInfo::callFrameRegister)
+            if (arg.base() == Tmp(B3Target::callFrameRegister())
                 && arg.offset() == static_cast<int64_t>(rep.offsetFromSP()) - code.frameSize())
                 return true;
-            if (arg.base() == Tmp(MacroAssembler::stackPointerRegister)
+            if (arg.base() == Tmp(B3Target::stackPointerRegister())
                 && arg.offset() == rep.offsetFromSP())
                 return true;
         }
@@ -294,12 +294,12 @@ ValueRep StackmapSpecial::repForArg(Air::Code& code, const Arg& arg)
         return ValueRep::constant(arg.value());
         break;
     case Arg::ExtendedOffsetAddr:
-        ASSERT(arg.base() == Tmp(GPRInfo::callFrameRegister));
+        ASSERT(arg.base() == Tmp(B3Target::callFrameRegister()));
         [[fallthrough]];
     case Arg::Addr:
-        if (arg.base() == Tmp(GPRInfo::callFrameRegister))
+        if (arg.base() == Tmp(B3Target::callFrameRegister()))
             return ValueRep::stack(arg.offset());
-        ASSERT(arg.base() == Tmp(MacroAssembler::stackPointerRegister));
+        ASSERT(arg.base() == Tmp(B3Target::stackPointerRegister()));
         return ValueRep::stack(arg.offset() - safeCast<Value::OffsetType>(code.frameSize()));
     default:
         ASSERT_NOT_REACHED();

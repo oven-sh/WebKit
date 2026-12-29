@@ -41,7 +41,7 @@ struct ClosureRegisters {
     GPRReg secondScratch;
 };
 
-static constexpr GPRReg captureGPR(unsigned slot)
+ALWAYS_INLINE static constexpr PerCPUGPR captureGPR(unsigned slot)
 {
     return GPRInfo::toArgumentRegister(2 + slot);
 }
@@ -273,11 +273,9 @@ StubSignature signatureOfClosureOfTable(StubKey)
 {
     StubSignature signature = StubSignature::withGPRResult({ });
     signature.immediate = operationArgumentGPR(1);
-#if CPU(X86_64)
-    return signature.fillingKeptRegisterInFront(X86Registers::ecx);
-#else
+    if (isX86_64())
+        return signature.fillingKeptRegisterInFront(X86Registers::ecx);
     return signature;
-#endif
 }
 
 static void loadNumberOfClosureCell(StubAssembler& jit, GPRReg function, GPRReg number, GPRReg scratch)
@@ -371,11 +369,7 @@ void generateClosureOfTable(StubAssembler& jit)
     const GPRReg cell = jit.result();
     const GPRReg function = jit.immediate();
     const GPRReg cells = cell;
-#if CPU(X86_64)
-    constexpr GPRReg number = CCallHelpers::s_scratchRegister;
-#else
-    const GPRReg number = jit.allocateScratch(StubRegister::T9);
-#endif
+    const GPRReg number = isX86_64() ? CCallHelpers::s_scratchRegister : jit.allocateScratch(StubRegister::T9);
 
     loadNumberOfClosureCell(jit, function, number, cells);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(closureCells)), cells);
@@ -427,17 +421,17 @@ static_assert(noClosureNumber > ClosureWord::functionMask && ClosureWord::functi
 static void compareRealmOnFlags(StubAssembler& jit, GPRReg cell, GPRReg scratch, [[maybe_unused]] GPRReg secondScratch)
 {
     jit.load32(Address(cell, JSCell::structureIDOffset()), scratch);
-#if CPU(X86_64)
-    decodeStructureID(jit, scratch);
-    jit.loadPtr(Address(scratch, Structure::realmOffset()), scratch);
-    jit.compareOnFlags64(scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)));
-#else
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_PREFIX_OFFSET(structureIDBase)), secondScratch);
-    jit.add64(secondScratch, scratch);
-    jit.loadPtr(Address(scratch, Structure::realmOffset()), scratch);
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), secondScratch);
-    jit.compareOnFlags64(scratch, secondScratch);
-#endif
+    if (isX86_64()) {
+        decodeStructureID(jit, scratch);
+        jit.loadPtr(Address(scratch, Structure::realmOffset()), scratch);
+        jit.compareOnFlags64(scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)));
+    } else {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_PREFIX_OFFSET(structureIDBase)), secondScratch);
+        jit.add64(secondScratch, scratch);
+        jit.loadPtr(Address(scratch, Structure::realmOffset()), scratch);
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), secondScratch);
+        jit.compareOnFlags64(scratch, secondScratch);
+    }
 }
 
 static void loadNumberOfFullClosure(StubAssembler& jit, GPRReg cell, GPRReg number)
@@ -454,12 +448,12 @@ static void loadNumberOfSlimClosureWithProperties(StubAssembler& jit, GPRReg cel
 
 static void compareCellTypeOnFlags(StubAssembler& jit, GPRReg cell, JSType type, [[maybe_unused]] GPRReg scratch)
 {
-#if CPU(X86_64)
-    jit.m_assembler.cmpb_im(type, JSCell::typeInfoTypeOffset(), cell);
-#else
-    jit.load8(Address(cell, JSCell::typeInfoTypeOffset()), scratch);
-    jit.compareOnFlags32(scratch, TrustedImm32(type));
-#endif
+    if (isX86_64())
+        jit.x86Assembler().cmpb_im(type, JSCell::typeInfoTypeOffset(), cell);
+    else {
+        jit.load8(Address(cell, JSCell::typeInfoTypeOffset()), scratch);
+        jit.compareOnFlags32(scratch, TrustedImm32(type));
+    }
 }
 
 StubSignature signatureOfChangedClosureHasNumber(StubKey key)
@@ -475,13 +469,9 @@ void generateChangedClosureHasNumber(StubAssembler& jit)
     const GPRReg asked = jit.immediate();
     const bool isSlim = jit.key().form() == static_cast<uint8_t>(ChangedClosure::Slim);
     const bool asksForRealm = !isSlim || !jit.options().hasOneInstance;
-    constexpr bool numberWaitsOnStack = isX86_64();
-#if CPU(X86_64)
-    const GPRReg found = asked;
-#else
-    const OwnedScratchRegister ownedScratch(jit);
-    const GPRReg found = ownedScratch;
-#endif
+    const bool numberWaitsOnStack = isX86_64();
+    std::optional<OwnedScratchRegister> ownedScratch;
+    const GPRReg found = isX86_64() ? asked : ownedScratch.emplace(jit).gpr();
 
     compareCellTypeOnFlags(jit, cell, isSlim ? SlimClosureWithPropertiesType : CompiledClosureType, found);
     Jump hasOtherType = jit.branchOnFlags(CCallHelpers::NotEqual);
@@ -502,11 +492,10 @@ void generateChangedClosureHasNumber(StubAssembler& jit)
         loadNumberOfSlimClosureWithProperties(jit, cell, found);
     else
         loadNumberOfFullClosure(jit, cell, found);
-#if CPU(X86_64)
-    jit.compareOnFlags32(found, Address(sp));
-#else
-    jit.compareOnFlags32(found, asked);
-#endif
+    if (isX86_64())
+        jit.compareOnFlags32(found, Address(sp));
+    else
+        jit.compareOnFlags32(found, asked);
 
     if (asksForRealm)
         isOfOtherRealm.link(&jit);
@@ -543,44 +532,45 @@ void generateCheckProofOfClosure(StubAssembler& jit)
     hasOtherWord.link(&jit);
     compareCellTypeOnFlags(jit, value, SlimClosureWithPropertiesType, scratch);
     Jump isNotChanged = jit.branchOnFlags(CCallHelpers::NotEqual);
-#if CPU(X86_64)
-    jit.pushToSave(words);
-    loadNumberOfSlimClosureWithProperties(jit, value, words);
-    jit.xor32(Address(sp), words);
-    jit.and32(TrustedImm32(ClosureWord::functionMask), words);
-    jit.compareOnFlags32(words, TrustedImm32(0));
-    jit.popToRestore(words);
-    Jump hasOtherNumber = jit.branchOnFlags(CCallHelpers::NotEqual);
-#else
-    loadNumberOfSlimClosureWithProperties(jit, value, scratch);
-    jit.xor32(words, scratch);
-    Jump hasOtherNumber = jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(ClosureWord::functionMask));
-#endif
+    Jump hasOtherNumber;
+    if (isX86_64()) {
+        jit.pushToSave(words);
+        loadNumberOfSlimClosureWithProperties(jit, value, words);
+        jit.xor32(Address(sp), words);
+        jit.and32(TrustedImm32(ClosureWord::functionMask), words);
+        jit.compareOnFlags32(words, TrustedImm32(0));
+        jit.popToRestore(words);
+        hasOtherNumber = jit.branchOnFlags(CCallHelpers::NotEqual);
+    } else {
+        loadNumberOfSlimClosureWithProperties(jit, value, scratch);
+        jit.xor32(words, scratch);
+        hasOtherNumber = jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(ClosureWord::functionMask));
+    }
     jit.returnToCaller();
 
     isNotChanged.link(&jit);
     compareCellTypeOnFlags(jit, value, CompiledClosureType, scratch);
     Jump isNoClosure = jit.branchOnFlags(CCallHelpers::NotEqual);
     jit.pushToSave(words);
-#if CPU(X86_64)
-    compareRealmOnFlags(jit, value, words, InvalidGPRReg);
-    Jump isOfOtherRealm = jit.branchOnFlags(CCallHelpers::NotEqual);
-    loadNumberOfFullClosure(jit, value, words);
-    jit.xor32(Address(sp), words);
-    jit.and32(TrustedImm32(ClosureWord::functionMask), words);
-    jit.compareOnFlags32(words, TrustedImm32(0));
-    isOfOtherRealm.link(&jit);
-    jit.popToRestore(words);
-    Jump isOtherFullClosure = jit.branchOnFlags(CCallHelpers::NotEqual);
-#else
-    compareRealmOnFlags(jit, value, scratch, words);
-    jit.popToRestore(words);
     JumpList isOtherFullClosure;
-    isOtherFullClosure.append(jit.branchOnFlags(CCallHelpers::NotEqual));
-    loadNumberOfFullClosure(jit, value, scratch);
-    jit.xor32(words, scratch);
-    isOtherFullClosure.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(ClosureWord::functionMask)));
-#endif
+    if (isX86_64()) {
+        compareRealmOnFlags(jit, value, words, InvalidGPRReg);
+        Jump isOfOtherRealm = jit.branchOnFlags(CCallHelpers::NotEqual);
+        loadNumberOfFullClosure(jit, value, words);
+        jit.xor32(Address(sp), words);
+        jit.and32(TrustedImm32(ClosureWord::functionMask), words);
+        jit.compareOnFlags32(words, TrustedImm32(0));
+        isOfOtherRealm.link(&jit);
+        jit.popToRestore(words);
+        isOtherFullClosure.append(jit.branchOnFlags(CCallHelpers::NotEqual));
+    } else {
+        compareRealmOnFlags(jit, value, scratch, words);
+        jit.popToRestore(words);
+        isOtherFullClosure.append(jit.branchOnFlags(CCallHelpers::NotEqual));
+        loadNumberOfFullClosure(jit, value, scratch);
+        jit.xor32(words, scratch);
+        isOtherFullClosure.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(ClosureWord::functionMask)));
+    }
     jit.returnToCaller();
 
     isNoObject.link(&jit);

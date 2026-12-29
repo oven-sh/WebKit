@@ -6,7 +6,7 @@
 #include "config.h"
 #include "AOTMachineTarget.h"
 
-#if ENABLE(AOT) && CPU(X86_64)
+#if ENABLE(AOT) && TARGET_CPU(X86_64)
 
 #include "AOTFaultTable.h"
 #include "AOTInstance.h"
@@ -19,7 +19,9 @@
 #include <bit>
 #include <limits>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 template<typename... RegisterIDs>
 static constexpr RegisterMask x86TargetMaskOf(RegisterIDs... registers)
@@ -38,12 +40,9 @@ static constexpr RegisterMask x86TargetMaskOfList(const std::array<RegisterID, s
 
 static constexpr RegisterMask x86TargetRegistersIn(Bank bank)
 {
-    RegisterMask mask = 0;
-    for (unsigned index = 0; index <= Reg::maxIndex(); ++index) {
-        if (bankOf(Reg::fromIndex(index)) == bank)
-            mask |= maskOf(Reg::fromIndex(index));
-    }
-    return mask;
+    Reg first = bank == Bank::GP ? Reg(X86Registers::eax) : Reg(X86Registers::xmm0);
+    Reg last = bank == Bank::GP ? Reg(X86Registers::r15) : Reg(X86Registers::xmm15);
+    return (maskOf(last) << 1) - maskOf(first);
 }
 
 static constexpr RegisterMask x86TargetPinnedRegisters = pinnedRegisters();
@@ -60,7 +59,7 @@ static_assert((x86TargetRegistersIn(Bank::GP) & ~x86TargetAllocatableGPRs) == (x
 static_assert(!(x86TargetCalleeSavedGPRs & ~x86TargetAllocatableGPRs));
 static_assert(!(x86TargetMaskOfList(unsavedCalleeSaveGPRs) & ~x86TargetAllocatableGPRs) && !(x86TargetMaskOfList(unsavedCalleeSaveGPRs) & x86TargetCalleeSavedGPRs));
 static_assert(!(x86TargetGPRsClobberedAtSuspensions & ~x86TargetCalleeSavedGPRs));
-static_assert((x86TargetCalleeSavedGPRs & ~x86TargetGPRsClobberedAtSuspensions) == x86TargetMaskOf(SavedFrame::preservedRegister));
+static_assert((x86TargetCalleeSavedGPRs & ~x86TargetGPRsClobberedAtSuspensions) == x86TargetMaskOf(SavedFrame::preservedRegister.on(architecture)));
 static_assert(pinnedFPRsInFrameSavingFunctions.empty());
 static_assert(registerWrittenAtFaults == scratchGPR);
 static_assert(!static_cast<unsigned>(Bank::GP) && static_cast<unsigned>(Bank::FP) == 1);
@@ -296,6 +295,8 @@ uint32_t trapReach()
     return x86TargetTrapReach;
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(X86_64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(X86_64)

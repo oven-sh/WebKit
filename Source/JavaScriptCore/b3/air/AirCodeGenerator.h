@@ -44,6 +44,8 @@
 #include <wtf/MathExtras.h>
 #include <wtf/StdLibExtras.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC::B3::Air {
 
 #if HAVE(MUST_TAIL_CALL)
@@ -268,5 +270,7 @@ inline constexpr GenerateDispatchTable g_generateWithOriginsDispatchTable = make
 #endif
 
 } // namespace JSC::B3::Air
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(B3_JIT)

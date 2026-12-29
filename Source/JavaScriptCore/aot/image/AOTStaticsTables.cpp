@@ -31,7 +31,7 @@ std::optional<TypedArrayType> findViewTypeOfVariable(const Program&, const Facts
 static constexpr uint32_t sizeOfStaticsWord = sizeof(uint64_t);
 static constexpr unsigned bitsInByteOfStatics = 8;
 
-static_assert(defaultLimitValue(LimitID::MaxIdentifiers, hostArchitecture()) <= GlobalBindings::identifierMask);
+static_assert(defaultLimit(LimitID::MaxIdentifiers) <= GlobalBindings::identifierMask);
 
 static bool isFunctionVariableInStatics(const Typed::PlannedVariable& planned)
 {

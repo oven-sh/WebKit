@@ -158,11 +158,9 @@ public:
     LValue uMulHigh(LValue left, LValue right) { return binary(Machine::UMulHigh, left, right); }
     LValue foldedProduct(LValue left, LValue right)
     {
-#if CPU(X86_64)
-        return Machine::appendFoldedProduct(*this, left, right);
-#else
+        if (isX86_64())
+            return Machine::OnX86_64::appendFoldedProduct(*this, left, right);
         return castToInt32(bitXor(mul(left, right), uMulHigh(left, right)));
-#endif
     }
     LValue div(LValue left, LValue right) { return binary(Machine::Div, left, right); }
     LValue uDiv(LValue left, LValue right) { return binary(Machine::UDiv, left, right); }

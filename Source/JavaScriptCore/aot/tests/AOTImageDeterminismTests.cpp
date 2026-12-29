@@ -115,7 +115,7 @@ static_assert(thingsMentionedByBody < numberOfMentionedThings);
 static_assert(firstThingStride <= thingsMentionedByBody && numberOfMentioningBodies * firstThingStride >= numberOfMentionedThings, "every thing is mentioned");
 
 #if CPU(ARM64)
-static constexpr size_t reachOfNearCall = MacroAssembler::relocationReach(RelocationKind::Call);
+static constexpr size_t reachOfNearCall = JSC::MacroAssembler::relocationReach(RelocationKind::Call);
 static constexpr size_t sizeOfLongBody = reachOfNearCall / 8 * 5;
 static constexpr uint32_t numberOfLongBodies = 2;
 static constexpr uint32_t numberOfBodiesOnEachSide = 150;

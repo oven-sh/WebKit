@@ -115,11 +115,15 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#if JSC_COMPILES_FOR_THIS_CPU
 void dumpProcedure(void* ptr)
 {
     JSC::B3::Procedure* proc = static_cast<JSC::B3::Procedure*>(ptr);
     proc->dump(WTF::dataFile());
 }
+#endif
+
+#include "TargetCPUBegin.h"
 
 namespace JSC::Wasm {
 
@@ -977,7 +981,7 @@ private:
     std::optional<uint32_t> imagePointerSlot(ProcessPointerKind, const void*);
     Value* processPointer(BasicBlock*, ProcessPointerKind, const void*);
     void moveProcessPointer(CCallHelpers&, ProcessPointerKind, const void*, GPRReg dest);
-    static constexpr GPRReg passedGlobalGPR = CodeForImage::passedGlobalGPR;
+    static constexpr GPRReg passedGlobalGPR = CodeForImage::passedGlobalGPR<GPRInfo>;
     void emitCallInImage(CCallHelpers&, uint32_t symbol, ImageEntry = ImageEntry::Primary);
     void emitCallToThrowStub(CCallHelpers&);
 
@@ -1299,6 +1303,7 @@ private:
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(OMGIRGenerator);
 
+#if JSC_COMPILES_FOR_THIS_CPU
 // A resumable function takes its resume point, switches on it first, and returns whether it suspended.
 // Without calls it has no switch, but it still copies the stack pointer global into a local first.
 bool isResumable(const ModuleInformation& info, FunctionCodeIndex functionIndex, uint32_t passedGlobal)
@@ -1338,6 +1343,7 @@ bool isResumable(const ModuleInformation& info, FunctionCodeIndex functionIndex,
     }
     return false;
 }
+#endif
 
 // Memory accesses in WebAssembly have unsigned 32-bit offsets (unsigned 64-bit offsets in memory64), whereas they have signed 32-bit offsets in B3.
 int32_t OMGIRGenerator::fixupPointerPlusOffset(Value*& ptr, uint64_t offset)
@@ -1771,7 +1777,7 @@ void OMGIRGenerator::moveProcessPointer(CCallHelpers& jit, ProcessPointerKind ki
 void OMGIRGenerator::emitCallInImage(CCallHelpers& jit, uint32_t symbol, ImageEntry entry)
 {
 #if ENABLE(AOT)
-    ASSERT_UNUSED(jit, &jit == &m_context.entrypointJIT());
+    ASSERT_UNUSED(jit, &jit == &static_cast<CCallHelpers&>(m_context.entrypointJIT()));
     auto& code = *m_context.codeForImage;
     code.recorder.call({ AOT::SymbolSpace::WebAssembly, symbol, static_cast<uint16_t>(entry) });
 #else
@@ -2367,7 +2373,7 @@ auto OMGIRGenerator::addTableGet(unsigned tableIndex, ExpressionType index, Expr
     static_assert(sizeof(WriteBarrier<Unknown>) == 8);
     static_assert(sizeof(WriteBarrier<WebAssemblyFunctionBase>) == 8);
     const bool isFuncref = tableInformation.type() == TableElementType::Funcref;
-    auto* values = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), table, safeCast<int32_t>(isFuncref ? FuncRefTable::offsetOfWrappers() : ExternOrAnyRefTable::offsetOfJSValues()));
+    auto* values = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), table, safeCast<int32_t>(isFuncref ? m_proc.policy().runtimeLayout->offsetOfWrappersInFuncRefTable : m_proc.policy().runtimeLayout->offsetOfJSValuesInExternOrAnyRefTable));
     m_heaps.decorateMemory(isFuncref ? &m_heaps.WasmFuncRefTable_wrappers : &m_heaps.WasmExternOrAnyRefTable_jsValues, values);
 
     Value* offset = m_currentBlock->appendNew<Value>(m_proc, Shl, origin(), indexValue, constant(Int32, 3));
@@ -2419,7 +2425,7 @@ auto OMGIRGenerator::addTableSet(unsigned tableIndex, ExpressionType index, Expr
 
 auto OMGIRGenerator::addRefFunc(FunctionSpaceIndex index, ExpressionType& result) -> PartialResult
 {
-    auto* loaded = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, wasmRefType(), origin(), instanceValue(), safeCast<int32_t>(JSWebAssemblyInstance::offsetOfFunctionWrapper(m_info, index)));
+    auto* loaded = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, wasmRefType(), origin(), instanceValue(), safeCast<int32_t>(JSWebAssemblyInstance::offsetOfFunctionWrapper(m_info, index, m_proc.policy().runtimeLayout->numberOfSizeClasses)));
     m_heaps.decorateMemory(&m_heaps.JSWebAssemblyInstance_functionWrappers[index], loaded);
 
     auto* slowPath = m_proc.addBlock();
@@ -2667,7 +2673,7 @@ Value* OMGIRGenerator::importRecordForCallIndirect(unsigned tableIndex, Value* c
     table->setControlDependent(false);
 
     static_assert(sizeof(WriteBarrier<WebAssemblyFunctionBase>) == 8);
-    auto* wrappers = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), table, safeCast<int32_t>(FuncRefTable::offsetOfWrappers()));
+    auto* wrappers = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), table, safeCast<int32_t>(m_proc.policy().runtimeLayout->offsetOfWrappersInFuncRefTable));
     m_heaps.decorateMemory(&m_heaps.WasmFuncRefTable_wrappers, wrappers);
     Value* slot = m_currentBlock->appendNew<Value>(m_proc, Add, origin(), wrappers, m_currentBlock->appendNew<Value>(m_proc, Shl, origin(), calleeIndex, constant(Int32, 3)));
     auto* wrapper = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), slot);
@@ -3381,7 +3387,7 @@ inline void OMGIRGenerator::emitWriteBarrier(Value* cell)
     m_heaps.decorateMemory(&m_heaps.JSCell_cellState, cellState);
 
     auto* vm = vmValue();
-    Value* threshold = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, Int32, origin(), vm, safeCast<int32_t>(VM::offsetOfHeapBarrierThreshold()));
+    Value* threshold = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, Int32, origin(), vm, safeCast<int32_t>(m_proc.policy().runtimeLayout->offsetOfBarrierThresholdInVM));
     m_heaps.decorateMemory(&m_heaps.VM_heap_barrierThreshold, threshold);
 
     BasicBlock* recheckPath = m_proc.addBlock();
@@ -4811,7 +4817,7 @@ void OMGIRGenerator::emitNullCheck(Value* ref, ExceptionType exceptionType)
 bool OMGIRGenerator::emitNullCheckBeforeAccess(Value* ref, ptrdiff_t offset)
 {
     if (m_proc.policy().upstream.usesWasmFaultSignalHandler) {
-        if (offset <= maxAcceptableOffsetForNullReference())
+        if (offset <= m_proc.policy().upstream.maxAcceptableOffsetForNullReference)
             return true;
     }
 
@@ -5210,7 +5216,7 @@ void OMGIRGenerator::mutatorFence()
     auto* continuation = m_proc.addBlock();
 
     auto* vm = vmValue();
-    Value* shouldFence = m_currentBlock->appendNew<MemoryValue>(m_proc, Load8Z, Int32, origin(), vm, safeCast<int32_t>(VM::offsetOfHeapMutatorShouldBeFenced()));
+    Value* shouldFence = m_currentBlock->appendNew<MemoryValue>(m_proc, Load8Z, Int32, origin(), vm, safeCast<int32_t>(m_proc.policy().runtimeLayout->offsetOfMutatorShouldBeFencedInVM));
     m_heaps.decorateMemory(&m_heaps.VM_heap_mutatorShouldBeFenced, shouldFence);
 
     m_currentBlock->setSuccessors(FrequentedBlock(slowPath, FrequencyClass::Rare), FrequentedBlock(continuation));
@@ -6231,7 +6237,7 @@ auto OMGIRGenerator::addThrow(unsigned exceptionIndex, ArgumentList& args, std::
         offset += arg.value().type().isVector() ?  2 : 1;
     }
     m_maxNumJSCallArguments = std::max(m_maxNumJSCallArguments, offset);
-    patch->clobber(RegisterSet::registersToSaveForJSCall(m_proc.usesSIMD() ? RegisterSet::allRegisters() : RegisterSet::allScalarRegisters()));
+    patch->clobber(RegisterSet::registersToSaveForJSCall(m_proc.usesSIMD() ? RegisterSet::allRegisters() : RegisterSet::allScalarRegisters(), *m_proc.policy().runtimeLayout));
     auto handle = preparePatchpointForExceptions(m_currentBlock, patch);
     patch->setGenerator([this, exceptionIndex, handle = WTF::move(handle), origin = this->origin()] (CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
@@ -6256,7 +6262,7 @@ auto OMGIRGenerator::addThrow(unsigned exceptionIndex, ArgumentList& args, std::
 
     advanceCallSiteIndex();
     PatchpointValue* patch = m_proc.add<PatchpointValue>(B3::Void, origin(), cloningForbidden(Patchpoint));
-    patch->clobber(RegisterSet::registersToSaveForJSCall(m_proc.usesSIMD() ? RegisterSet::allRegisters() : RegisterSet::allScalarRegisters()));
+    patch->clobber(RegisterSet::registersToSaveForJSCall(m_proc.usesSIMD() ? RegisterSet::allRegisters() : RegisterSet::allScalarRegisters(), *m_proc.policy().runtimeLayout));
     patch->effects.terminal = true;
     patch->append(instanceValue(), ValueRep::reg(GPRInfo::argumentGPR0));
     patch->append(exception , ValueRep::reg(GPRInfo::argumentGPR1));
@@ -6279,7 +6285,7 @@ auto OMGIRGenerator::addRethrow(unsigned, ControlType& data) -> PartialResult
 
     advanceCallSiteIndex();
     PatchpointValue* patch = m_proc.add<PatchpointValue>(B3::Void, origin(), cloningForbidden(Patchpoint));
-    patch->clobber(RegisterSet::registersToSaveForJSCall(m_proc.usesSIMD() ? RegisterSet::allRegisters() : RegisterSet::allScalarRegisters()));
+    patch->clobber(RegisterSet::registersToSaveForJSCall(m_proc.usesSIMD() ? RegisterSet::allRegisters() : RegisterSet::allScalarRegisters(), *m_proc.policy().runtimeLayout));
     patch->effects.terminal = true;
     patch->append(instanceValue(), ValueRep::reg(GPRInfo::argumentGPR0));
     patch->append(get(data.exception()), ValueRep::reg(GPRInfo::argumentGPR1));
@@ -6664,7 +6670,7 @@ auto OMGIRGenerator::createCallPatchpoint(BasicBlock* block, const RTT& signatur
     patchpoint->effects.writesPinned = true;
     patchpoint->effects.readsPinned = true;
     patchpoint->clobberEarly(RegisterSet::macroClobberedGPRs());
-    patchpoint->clobberLate(RegisterSet::registersToSaveForJSCall(m_proc.usesSIMD() ? RegisterSet::allRegisters() : RegisterSet::allScalarRegisters()));
+    patchpoint->clobberLate(RegisterSet::registersToSaveForJSCall(m_proc.usesSIMD() ? RegisterSet::allRegisters() : RegisterSet::allScalarRegisters(), *m_proc.policy().runtimeLayout));
     patchpoint->appendVector(constrainedPatchArgs);
     if (passedGlobal)
         patchpoint->append(passedGlobal, ValueRep::reg(passedGlobalGPR));
@@ -7717,9 +7723,9 @@ auto OMGIRGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIn
 
                 if (!tableInformation.isImport()) {
                     // Table is fixed-sized and it is not imported one. Thus this is definitely fixed-sized FuncRefTable.
-                    callableFunctionBuffer = m_currentBlock->appendNew<Value>(m_proc, Add, origin(), table, constant(pointerType(), safeCast<int32_t>(FuncRefTable::offsetOfFunctionsForFixedSizedTable())));
+                    callableFunctionBuffer = m_currentBlock->appendNew<Value>(m_proc, Add, origin(), table, constant(pointerType(), safeCast<int32_t>(m_proc.policy().runtimeLayout->offsetOfFunctionsInFixedSizedFuncRefTable)));
                 } else {
-                    auto* result = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), table, safeCast<int32_t>(FuncRefTable::offsetOfFunctions()));
+                    auto* result = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), table, safeCast<int32_t>(m_proc.policy().runtimeLayout->offsetOfFunctionsInFuncRefTable));
                     m_heaps.decorateMemory(&m_heaps.WasmFuncRefTable_functions, result);
                     result->setReadsMutability(B3::Mutability::Immutable);
                     result->setControlDependent(false);
@@ -7742,7 +7748,7 @@ auto OMGIRGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIn
                 callableFunctionBufferLength = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, Int32, origin(), table, safeCast<int32_t>(Table::offsetOfLength()));
                 m_heaps.decorateMemory(&m_heaps.WasmTable_length, callableFunctionBufferLength);
 
-                callableFunctionBuffer = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), table, safeCast<int32_t>(FuncRefTable::offsetOfFunctions()));
+                callableFunctionBuffer = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), table, safeCast<int32_t>(m_proc.policy().runtimeLayout->offsetOfFunctionsInFuncRefTable));
                 m_heaps.decorateMemory(&m_heaps.WasmFuncRefTable_functions, callableFunctionBuffer);
             }
         }
@@ -8031,8 +8037,10 @@ std::expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Comp
 {
     CompilerTimingScope totalScope("B3"_s, "Total OMG compilation"_s);
 
+#if JSC_COMPILES_FOR_THIS_CPU
     if (!compilationContext.codeForImage)
         Wasm::Thunks::singleton().stub(Wasm::catchInWasmThunkGenerator);
+#endif
 
     RefPtr<JSON::Object> ionGraphFunction;
     RefPtr<JSON::Array> ionGraphPasses;
@@ -8050,8 +8058,10 @@ std::expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Comp
     InliningDecision inliningDecision(module, profiledCallee);
     inliningDecision.expand();
 
+#if JSC_COMPILES_FOR_THIS_CPU
     if (!compilationContext.codeForImage)
         compilationContext.wasmEntrypointJIT = makeUnique<CCallHelpers>();
+#endif
     if (auto* codeForImage = compilationContext.codeForImage)
         compilationContext.procedure = makeUniqueWithoutFastMallocCheck<Procedure>(*codeForImage->policy, codeForImage->scratch, inliningDecision.usesSIMD());
     else
@@ -8114,7 +8124,7 @@ std::expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Comp
         B3::prepareForGeneration(procedure);
         if (procedure.report().failure) [[unlikely]]
             return makeUnexpected(String("B3 could not compile the function"_s));
-        B3::generate(procedure, compilationContext.entrypointJIT());
+        B3::generate(procedure, static_cast<CCallHelpers&>(compilationContext.entrypointJIT()));
         compilationContext.wasmEntrypointByproducts = procedure.releaseByproducts();
         result->entrypoint.calleeSaveRegisters = procedure.calleeSaveRegisterAtOffsetList();
     }
@@ -8622,6 +8632,8 @@ auto OMGIRGenerator::addI64TruncUF32(ExpressionType argVar, ExpressionType& resu
 }
 
 } // namespace JSC::Wasm
+
+#include "TargetCPUEnd.h"
 
 #include "WasmOMGIRGeneratorInlines.h"
 

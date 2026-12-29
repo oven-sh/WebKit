@@ -31,7 +31,6 @@
 #include "AllowMacroScratchRegisterUsage.h"
 #include "CCallHelpers.h"
 #include "JSCJSValue.h"
-#include "JSInterfaceJIT.h"
 #include "JSWebAssemblyInstance.h"
 #include "LinkBuffer.h"
 #include "ProbeContext.h"
@@ -42,9 +41,17 @@
 #include "WasmOperations.h"
 #include <wtf/TZoneMallocInlines.h>
 
+#if JSC_COMPILES_FOR_THIS_CPU
+#include "JSInterfaceJIT.h"
+#endif
+
+#include "TargetCPUBegin.h"
+
 namespace JSC::Wasm {
 
+#if JSC_COMPILES_FOR_THIS_CPU
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Thunks);
+#endif
 
 void emitThrowExceptionFromWasm(CCallHelpers& jit)
 {
@@ -61,6 +68,7 @@ void emitThrowExceptionFromWasm(CCallHelpers& jit)
     jit.breakpoint(); // We should not reach this.
 }
 
+#if JSC_COMPILES_FOR_THIS_CPU
 MacroAssemblerCodeRef<JITThunkPtrTag> throwExceptionFromWasmThunkGenerator(const AbstractLocker&)
 {
     CCallHelpers jit;
@@ -125,6 +133,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> crashDueToOMGStackOverflowGenerator(const 
     linkBuffer.link<OperationPtrTag>(call, operationCrashDueToOMGStackOverflow);
     return FINALIZE_WASM_CODE(linkBuffer, JITThunkPtrTag, "crashDueToBBQStackOverflow"_s, "Throw stack overflow from Wasm");
 }
+#endif
 
 // Jumped to, never called, from a prologue whose stack check failed. On entry FP is the overflowing frame, SP is anywhere
 // at or below FP, the frame's CodeBlock slot holds the instance, and the callee saves are as throwWasmToJSExceptionFromPrologue
@@ -146,6 +155,7 @@ void emitThrowStackOverflowFromWasmPrologue(CCallHelpers& jit)
     jit.breakpoint(); // We should not reach this.
 }
 
+#if JSC_COMPILES_FOR_THIS_CPU
 MacroAssemblerCodeRef<JITThunkPtrTag> throwStackOverflowFromWasmPrologueThunkGenerator(const AbstractLocker&)
 {
     CCallHelpers jit;
@@ -251,6 +261,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> callPolymorphicCalleeGenerator(const Abstr
     return FINALIZE_WASM_CODE(linkBuffer, JITThunkPtrTag, "callPolymorphicCalleeThunk"_s, "callPolymorphicCallee");
 }
 #endif
+#endif
 
 void emitCatchInWasm(CCallHelpers& jit)
 {
@@ -263,12 +274,12 @@ void emitCatchInWasm(CCallHelpers& jit)
         // FIXME: Handling precise allocations in WasmOMGIRGenerator catch entrypoints might be unnecessary
         // https://bugs.webkit.org/show_bug.cgi?id=231213
         auto preciseAllocationCase = jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::regT0, CCallHelpers::TrustedImm32(PreciseAllocation::halfAlignment));
-        jit.andPtr(CCallHelpers::TrustedImmPtr(MarkedBlock::blockMask), GPRInfo::regT0);
+        jit.andPtr(CCallHelpers::TrustedImmPtr(jit.runtimeLayout().blockMask), GPRInfo::regT0);
         jit.loadPtr(CCallHelpers::Address(GPRInfo::regT0, MarkedBlock::offsetOfHeader + MarkedBlock::Header::offsetOfVM()), GPRInfo::regT0);
         doneCases.append(jit.jump());
 
         preciseAllocationCase.link(&jit);
-        jit.loadPtr(CCallHelpers::Address(GPRInfo::regT0, PreciseAllocation::offsetOfWeakSet() + WeakSet::offsetOfVM() - PreciseAllocation::headerSize()), GPRInfo::regT0);
+        jit.loadPtr(CCallHelpers::Address(GPRInfo::regT0, jit.runtimeLayout().offsetOfVMFromCellOfPreciseAllocation), GPRInfo::regT0);
         doneCases.append(jit.jump());
     }
 
@@ -280,7 +291,7 @@ void emitCatchInWasm(CCallHelpers& jit)
 
     JIT_COMMENT(jit, "restore callee saves from vm entry buffer");
     jit.restoreCalleeSavesFromVMEntryFrameCalleeSavesBuffer(GPRInfo::regT0, GPRInfo::regT3);
-    jit.loadPtr(CCallHelpers::Address(GPRInfo::regT0, VM::callFrameForCatchOffset()), GPRInfo::callFrameRegister);
+    jit.loadPtr(CCallHelpers::Address(GPRInfo::regT0, jit.runtimeLayout().offsetOfCallFrameForCatchInVM), GPRInfo::callFrameRegister);
 
     JIT_COMMENT(jit, "Configure wasm context instance");
     jit.loadPtr(CCallHelpers::Address(GPRInfo::callFrameRegister, CallFrameSlot::codeBlock * sizeof(Register)), GPRInfo::wasmContextInstancePointer);
@@ -295,6 +306,7 @@ void emitCatchInWasm(CCallHelpers& jit)
     jit.farJump(GPRInfo::returnValueGPR2, ExceptionHandlerPtrTag);
 }
 
+#if JSC_COMPILES_FOR_THIS_CPU
 MacroAssemblerCodeRef<JITThunkPtrTag> catchInWasmThunkGenerator(const AbstractLocker&)
 {
     CCallHelpers jit;
@@ -389,7 +401,10 @@ MacroAssemblerCodeRef<JITThunkPtrTag> Thunks::existingStub(ThunkGenerator genera
 
     return MacroAssemblerCodeRef<JITThunkPtrTag>();
 }
+#endif
 
 } // namespace JSC::Wasm
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(CODE_GENERATION)

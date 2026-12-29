@@ -9,6 +9,8 @@
 
 #include "AOTMachineAllocation.h"
 #include "AOTMachineFrame.h"
+#include "AOTMachineTarget.h"
+#include "CCallHelpers.h"
 
 namespace JSC { namespace AOT { namespace Machine {
 
@@ -47,12 +49,27 @@ inline unsigned numberOfWordsAboveSlotsOf(const Frame& frame)
     return static_cast<unsigned>((top - frame.topOfSlots()) / wordSize);
 }
 
+#include "TargetCPUBegin.h"
+
+namespace ON_TARGET_CPU {
+
+using CCallHelpers = JSC::CCallHelpers;
+
+inline TargetAssembler& frontOf(CCallHelpers& jit) { return TargetAssembler::inFrontOf(&jit); }
+
+void emitFrameSetup(CCallHelpers&, const Procedure&, SetupMayStopFunction);
+void emitFrameTeardown(CCallHelpers&, const Frame&);
+void emitCalleeSaveRestore(CCallHelpers&, const Frame&);
 void emitFrameSetup(CCallHelpers&, const Procedure&, std::span<const GPRReg> registersPushedIntoFirstSlots, SetupMayStopFunction);
 void emitTeardownOfFrameThatPopsWords(CCallHelpers&, const Frame&, std::span<const GPRReg> registersPoppedOutOfWords);
 
 #if CPU(X86_64)
 void emitTeardownOfFrameInOtherForm(CCallHelpers&, const Frame&);
 #endif
+
+} // namespace ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 } } } // namespace JSC::AOT::Machine
 

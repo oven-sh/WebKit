@@ -39,6 +39,8 @@
 #include <wtf/ScopedLambda.h>
 #include <wtf/TZoneMalloc.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC {
 
 #define POKE_ARGUMENT_OFFSET 0
@@ -718,5 +720,7 @@ public:
 };
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(CODE_GENERATION)

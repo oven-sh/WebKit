@@ -45,7 +45,7 @@ std::optional<Effects> effectsOfProtocolsResolvedOn(Walker&, OptionSet<Protocol>
 
 StringID textOfKnownPatternOfRegExp(Walker&, Reference patternOrNull);
 
-inline constexpr size_t mostBytesOfTextMadeByStringFolds = defaultLimitValue(LimitID::MaxFoldedStringBytes, hostArchitecture());
+inline constexpr size_t mostBytesOfTextMadeByStringFolds = defaultLimit(LimitID::MaxFoldedStringBytes);
 inline constexpr size_t mostBytesOfPatternMadeByStringFolds = 1048576;
 
 PrimitiveKnownToFolding joinKnownTextsForStrings(Walker&, std::span<const PrimitiveKnownToFolding> parts, size_t mostBytes = mostBytesOfTextMadeByStringFolds);

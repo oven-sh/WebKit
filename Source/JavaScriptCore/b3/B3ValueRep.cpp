@@ -54,8 +54,8 @@ void ValueRep::addUsedRegistersTo(bool isSIMDContext, RegisterSet& set) const
         return;
     case Stack:
     case StackArgument:
-        set.add(MacroAssembler::stackPointerRegister, IgnoreVectors);
-        set.add(GPRInfo::callFrameRegister, IgnoreVectors);
+        set.add(B3Target::stackPointerRegister(), IgnoreVectors);
+        set.add(B3Target::callFrameRegister(), IgnoreVectors);
         return;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -109,7 +109,7 @@ void ValueRep::emitRestore(AssemblyHelpers& jit, Reg reg) const
                 jit.moveDoubleTo64(fpr(), reg.gpr());
             break;
         case Stack:
-            jit.load64(AssemblyHelpers::Address(GPRInfo::callFrameRegister, offsetFromFP()), reg.gpr());
+            jit.load64(AssemblyHelpers::Address(B3Target::callFrameRegister(), offsetFromFP()), reg.gpr());
             break;
         case Constant:
             jit.move(AssemblyHelpers::TrustedImm64(value()), reg.gpr());
@@ -130,7 +130,7 @@ void ValueRep::emitRestore(AssemblyHelpers& jit, Reg reg) const
             jit.moveDouble(fpr(), reg.fpr());
         break;
     case Stack:
-        jit.loadDouble(AssemblyHelpers::Address(GPRInfo::callFrameRegister, offsetFromFP()), reg.fpr());
+        jit.loadDouble(AssemblyHelpers::Address(B3Target::callFrameRegister(), offsetFromFP()), reg.fpr());
         break;
     case Constant:
         jit.move(AssemblyHelpers::TrustedImm64(value()), jit.scratchRegister());

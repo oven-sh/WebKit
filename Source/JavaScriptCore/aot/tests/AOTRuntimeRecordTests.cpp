@@ -345,47 +345,47 @@ static void testInstanceLayoutOffsets()
         { 32 * MB, 1000000, 50000, 750000, 4 * MB + 4 },
     };
     for (InstanceSizes sizes : allSizes) {
-        AOT_TEST_CHECK(InstanceLayout::isAddressable(sizes));
+        AOT_TEST_CHECK(instancePagesOfThisRuntime.isAddressable(sizes));
 
-        ptrdiff_t cards = InstanceLayout::offsetOfCards(sizes);
-        ptrdiff_t statics = InstanceLayout::offsetOfStatics(sizes);
-        ptrdiff_t pollPage = InstanceLayout::offsetOfLoopPollPage();
+        ptrdiff_t cards = instancePagesOfThisRuntime.offsetOfCards(sizes);
+        ptrdiff_t statics = instancePagesOfThisRuntime.offsetOfStatics(sizes);
+        ptrdiff_t pollPage = instancePagesOfThisRuntime.offsetOfLoopPollPage();
         ptrdiff_t prefix = -static_cast<ptrdiff_t>(sizeof(InstancePrefix));
-        AOT_TEST_CHECK(-static_cast<ptrdiff_t>(InstanceLayout::bytesReservedBelowInstance(sizes)) <= cards);
+        AOT_TEST_CHECK(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedBelowInstance(sizes)) <= cards);
         AOT_TEST_CHECK(cards < statics && statics < pollPage && prefix < 0);
         AOT_TEST_CHECK(statics + static_cast<ptrdiff_t>(sizes.sizeOfStatics) <= pollPage);
-        ptrdiff_t endOfPollPage = pollPage + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForLoopPollPage);
+        ptrdiff_t endOfPollPage = pollPage + static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedForLoopPollPage());
         if (pollPage < 0)
             AOT_TEST_CHECK(endOfPollPage <= prefix);
         else
-            AOT_TEST_CHECK(static_cast<ptrdiff_t>(sizeof(Instance)) <= pollPage && endOfPollPage <= static_cast<ptrdiff_t>(InstanceLayout::offsetOfTablesAboveInstance) && pollPage + static_cast<ptrdiff_t>(4 * KB) <= 32 * static_cast<ptrdiff_t>(KB));
-        AOT_TEST_CHECK(!isARM64() || !hasFaultingLoopPolls || pollPage > 0);
+            AOT_TEST_CHECK(static_cast<ptrdiff_t>(sizeof(Instance)) <= pollPage && endOfPollPage <= static_cast<ptrdiff_t>(instancePagesOfThisRuntime.offsetOfTablesAboveInstance()) && pollPage + static_cast<ptrdiff_t>(4 * KB) <= 32 * static_cast<ptrdiff_t>(KB));
+        AOT_TEST_CHECK(!isARM64() || !AOT_LOOP_POLLS_FAULT || pollPage > 0);
         AOT_TEST_CHECK(cards + static_cast<ptrdiff_t>((static_cast<size_t>(sizes.sizeOfStatics) + (1 << InstanceLayout::cardShift) - 1) >> InstanceLayout::cardShift) <= statics);
 
-        size_t stringCells = InstanceLayout::offsetOfStringCell(0);
-        size_t end = InstanceLayout::bytesReservedFromInstance(sizes);
-        AOT_TEST_CHECK(sizeof(Instance) <= stringCells && stringCells == 384 * KB + InstanceLayout::shiftAboveLoopPollPage);
-        AOT_TEST_CHECK(InstanceLayout::beginsAtPage(pollPage) && InstanceLayout::beginsAtPage(statics));
-        AOT_TEST_CHECK(InstanceLayout::beginsAtPage(-static_cast<ptrdiff_t>(InstanceLayout::bytesReservedBelowInstance(sizes))) && InstanceLayout::beginsAtPage(end));
-        AOT_TEST_CHECK(!(InstanceLayout::bytesReservedForLoopPollPage % InstanceLayout::largestPageSize));
-        AOT_TEST_CHECK(CeilingOnPageSize <= InstanceLayout::largestPageSize || !hasFaultingLoopPolls);
-        size_t bindings = InstanceLayout::offsetOfGlobalBindings(sizes);
-        AOT_TEST_CHECK(InstanceLayout::offsetOfStringCell(sizes.numberOfStringCells) <= bindings && !(bindings % alignof(GlobalBinding)));
+        size_t stringCells = instancePagesOfThisRuntime.offsetOfStringCell(0);
+        size_t end = instancePagesOfThisRuntime.bytesReservedFromInstance(sizes);
+        AOT_TEST_CHECK(sizeof(Instance) <= stringCells && stringCells == 384 * KB + instancePagesOfThisRuntime.shiftAboveLoopPollPage());
+        AOT_TEST_CHECK(instancePagesOfThisRuntime.beginsAtPage(pollPage) && instancePagesOfThisRuntime.beginsAtPage(statics));
+        AOT_TEST_CHECK(instancePagesOfThisRuntime.beginsAtPage(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedBelowInstance(sizes))) && instancePagesOfThisRuntime.beginsAtPage(end));
+        AOT_TEST_CHECK(!(instancePagesOfThisRuntime.bytesReservedForLoopPollPage() % instancePagesOfThisRuntime.largestPageSize));
+        AOT_TEST_CHECK(CeilingOnPageSize <= instancePagesOfThisRuntime.largestPageSize || !AOT_LOOP_POLLS_FAULT);
+        size_t bindings = instancePagesOfThisRuntime.offsetOfGlobalBindings(sizes);
+        AOT_TEST_CHECK(instancePagesOfThisRuntime.offsetOfStringCell(sizes.numberOfStringCells) <= bindings && !(bindings % alignof(GlobalBinding)));
         AOT_TEST_CHECK(bindings + sizes.numberOfGlobalBindings * sizeof(GlobalBinding) <= end);
-        size_t methodTable = InstanceLayout::offsetOfMethodTable(sizes);
-        size_t sites = InstanceLayout::offsetOfSiteCaches(sizes);
-        AOT_TEST_CHECK(InstanceLayout::endOfGlobalBindings(sizes) <= methodTable && InstanceLayout::beginsAtPage(methodTable));
-        AOT_TEST_CHECK(methodTable + sizes.sizeOfMethodTable <= sites && InstanceLayout::beginsAtPage(sites));
-        AOT_TEST_CHECK(InstanceLayout::offsetOfSiteCache(sizes, sizes.numberOfSiteCaches) <= end);
+        size_t methodTable = instancePagesOfThisRuntime.offsetOfMethodTable(sizes);
+        size_t sites = instancePagesOfThisRuntime.offsetOfSiteCaches(sizes);
+        AOT_TEST_CHECK(instancePagesOfThisRuntime.endOfGlobalBindings(sizes) <= methodTable && instancePagesOfThisRuntime.beginsAtPage(methodTable));
+        AOT_TEST_CHECK(methodTable + sizes.sizeOfMethodTable <= sites && instancePagesOfThisRuntime.beginsAtPage(sites));
+        AOT_TEST_CHECK(instancePagesOfThisRuntime.offsetOfSiteCache(sizes, sizes.numberOfSiteCaches) <= end);
     }
 
-    AOT_TEST_CHECK(InstanceLayout::offsetOfStringCell(7) == InstanceLayout::offsetOfStringCells + 7 * sizeof(uint32_t));
-    AOT_TEST_CHECK(InstanceLayout::offsetOfStatics({ 64 * KB + 1, 0, 0 }) < InstanceLayout::offsetOfStatics({ 64 * KB, 0, 0 }));
-    AOT_TEST_CHECK(InstanceLayout::bytesReservedFromInstance({ 0, 0, 1 }) < InstanceLayout::bytesReservedFromInstance({ 0, 0, 100000 }));
+    AOT_TEST_CHECK(instancePagesOfThisRuntime.offsetOfStringCell(7) == instancePagesOfThisRuntime.offsetOfStringCells() + 7 * sizeof(uint32_t));
+    AOT_TEST_CHECK(instancePagesOfThisRuntime.offsetOfStatics({ 64 * KB + 1, 0, 0 }) < instancePagesOfThisRuntime.offsetOfStatics({ 64 * KB, 0, 0 }));
+    AOT_TEST_CHECK(instancePagesOfThisRuntime.bytesReservedFromInstance({ 0, 0, 1 }) < instancePagesOfThisRuntime.bytesReservedFromInstance({ 0, 0, 100000 }));
 
-    size_t mostKeys = (InstanceLayout::offsetOfBuiltinValues - InstanceLayout::offsetOfBuiltinCells) / sizeof(JSCell*);
-    AOT_TEST_CHECK(InstanceLayout::holdsBuiltinCells(mostKeys) && !InstanceLayout::holdsBuiltinCells(mostKeys + 1));
-    AOT_TEST_CHECK(InstanceLayout::offsetOfBuiltinValues + mostKeys * sizeof(EncodedJSValue) == InstanceLayout::offsetOfStringCells);
+    size_t mostKeys = (instancePagesOfThisRuntime.offsetOfBuiltinValues() - instancePagesOfThisRuntime.offsetOfBuiltinCells()) / sizeof(JSCell*);
+    AOT_TEST_CHECK(instancePagesOfThisRuntime.holdsBuiltinCells(mostKeys) && !instancePagesOfThisRuntime.holdsBuiltinCells(mostKeys + 1));
+    AOT_TEST_CHECK(instancePagesOfThisRuntime.offsetOfBuiltinValues() + mostKeys * sizeof(EncodedJSValue) == instancePagesOfThisRuntime.offsetOfStringCells());
 }
 
 static constexpr ASCIILiteral programWithOrderedLayout =

@@ -215,20 +215,20 @@ static void generatePutKnownFieldAcceptingAnyNumber(StubAssembler& jit, SlotRepr
     jit.linkToStub(isLeftToStubForAnyField, putKnownField(mode));
 }
 
-static void branchUnlessKindIsDueToBeRemembered(StubAssembler& jit, [[maybe_unused]] GPRReg scratch, JumpList& isNotDue)
+static void branchUnlessKindIsDueToBeRemembered(StubAssembler& jit, GPRReg scratch, JumpList& isNotDue)
 {
     constexpr int32_t storesPerRememberedKind = 16;
     constexpr int32_t step = (UINT8_MAX + 1) / storesPerRememberedKind;
     constexpr int32_t offsetOfCounter = AOT_INSTANCE_OFFSET(propertyCaches.storesBeforeNextRememberedKind);
-#if CPU(ARM64)
+    if (isX86_64()) {
+        jit.x86Assembler().subb_im(step, offsetOfCounter, instanceGPR);
+        isNotDue.append(Jump(jit.x86Assembler().jCC(X86Assembler::ConditionNC)));
+        return;
+    }
     jit.load8(Address(instanceGPR, offsetOfCounter), scratch);
     jit.sub32(TrustedImm32(step), scratch);
     jit.store8(scratch, Address(instanceGPR, offsetOfCounter));
     isNotDue.append(jit.branch32(CCallHelpers::GreaterThanOrEqual, scratch, TrustedImm32(0)));
-#else
-    jit.m_assembler.subb_im(step, offsetOfCounter, instanceGPR);
-    isNotDue.append(Jump(jit.m_assembler.jCC(X86Assembler::ConditionNC)));
-#endif
 }
 
 void generatePutKnownField(StubAssembler& jit)

@@ -149,7 +149,11 @@ static void checkNestingAnswers()
 
 static void runOnThreadWithStack(size_t stackSize, Function<void()>&& function)
 {
-    Thread::create("AOT regexp test"_s, WTF::move(function), ThreadType::Unknown, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestSize(stackSize))->waitForCompletion();
+    Function<void()> withTarget = [&, &target = targetRuntime()] {
+        TargetScope targetScope(target);
+        function();
+    };
+    Thread::create("AOT regexp test"_s, WTF::move(withTarget), ThreadType::Unknown, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestSize(stackSize))->waitForCompletion();
 }
 
 static void testDeepNestingDeclines()
@@ -195,7 +199,7 @@ static std::unique_ptr<RegExpCode> generate(const Yarr::YarrPattern& pattern, St
     };
     auto generated = Yarr::generateCode(request);
     AOT_TEST_CHECK(generated.has_value());
-    auto code = static_cast<ImageCodeAddressing&>(generated->addressing()).takeCode();
+    auto code = static_cast<ImageCodeAddressing&>((*generated)->addressing()).takeCode();
     AOT_TEST_CHECK(code.has_value());
     return WTF::move(*code);
 }
@@ -222,6 +226,14 @@ static void testOnePatternServesBothWidthsAndRetries()
     checkPatternServesBothWidthsAndRetries("a*b"_s);
     for (ASCIILiteral pattern : { "T\\d\\d:\\d\\d:\\d\\d\\+\\d\\d:\\d\\d"_s, "T\\d\\d:\\d\\d:\\d\\d\\.00Z"_s, "abcd[xy]e[xy][xy]fghi"_s, "abcd[xy]ef[xy]ghij"_s })
         checkPatternServesBothWidthsAndRetries(pattern);
+}
+
+static void testWordsOfOneLengthStayInOrder()
+{
+    // More words than any standard library sorts by insertion.
+    auto asWritten = compileToCode({ "^(?:a|bb|c|dd|e|ff|g|hh|i|jj|k|ll|m|nn|o|pp|q|rr|s|tt|u|vv|w|xx|y|zz|A|BB|C|DD|E|FF|G|HH|I|JJ|K|LL|M|NN)$"_s, { } });
+    auto longestFirst = compileToCode({ "^(?:bb|dd|ff|hh|jj|ll|nn|pp|rr|tt|vv|xx|zz|BB|DD|FF|HH|JJ|LL|NN|a|c|e|g|i|k|m|o|q|s|u|w|y|A|C|E|G|I|K|M)$"_s, { } });
+    AOT_TEST_CHECK(isSameCode(*asWritten.code[0], *longestFirst.code[0]));
 }
 
 static bool searchesForOneOfAClass(ASCIILiteral patternString)
@@ -382,6 +394,7 @@ std::span<const NativeTest> regExpCompilerTests()
         { "regexp-compiler/every-request-gets-its-code"_s, testEveryRequestGetsItsCode },
         { "regexp-compiler/compilation-is-thread-independent"_s, testCompilationIsThreadIndependent },
         { "regexp-compiler/one-pattern-serves-both-widths-and-retries"_s, testOnePatternServesBothWidthsAndRetries },
+        { "regexp-compiler/words-of-one-length-stay-in-order"_s, testWordsOfOneLengthStayInOrder },
         { "regexp-compiler/only-a-rare-first-character-is-searched-for"_s, testOnlyARareFirstCharacterIsSearchedFor },
         { "regexp-compiler/two-places-of-one-unit-each-are-searched-for-at-once"_s, testTwoPlacesOfOneUnitEachAreSearchedForAtOnce },
 #if CPU(X86_64)

@@ -45,17 +45,17 @@ static void emitFirstStorageInitialization(StubAssembler& jit, const StorageGrow
 static void copyAndClearPair(StubAssembler& jit, GPRReg oldValues, GPRReg copiedValues, GPRReg newSlots)
 {
     constexpr int pairSize = 2 * sizeof(EncodedJSValue);
-#if CPU(ARM64)
-    jit.transferPair64(CCallHelpers::PostIndexAddress(oldValues, pairSize), CCallHelpers::PostIndexAddress(copiedValues, pairSize));
-    jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, CCallHelpers::PostIndexAddress(newSlots, pairSize));
-#else
-    for (int offset : { 0, pairSize / 2 }) {
-        jit.transfer64(Address(oldValues, offset), Address(copiedValues, offset));
-        jit.store64(TrustedImm32(0), Address(newSlots, offset));
+    if (isARM64()) {
+        jit.transferPair64(CCallHelpers::PostIndexAddress(oldValues, pairSize), CCallHelpers::PostIndexAddress(copiedValues, pairSize));
+        jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, CCallHelpers::PostIndexAddress(newSlots, pairSize));
+    } else {
+        for (int offset : { 0, pairSize / 2 }) {
+            jit.transfer64(Address(oldValues, offset), Address(copiedValues, offset));
+            jit.store64(TrustedImm32(0), Address(newSlots, offset));
+        }
+        for (GPRReg pointer : { oldValues, copiedValues, newSlots })
+            jit.addPtr(TrustedImm32(pairSize), pointer);
     }
-    for (GPRReg pointer : { oldValues, copiedValues, newSlots })
-        jit.addPtr(TrustedImm32(pairSize), pointer);
-#endif
 }
 
 static void emitDoubledStorageInitialization(StubAssembler& jit, const StorageGrowth& growth)
@@ -181,72 +181,41 @@ static void loadAllocatorOfNextVector(StubAssembler& jit, const VectorGrowth& gr
     slowPath.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
 }
 
-#if CPU(X86_64)
 static void loadPair(StubAssembler& jit, BaseIndex from)
 {
-    constexpr FPRReg pair = CCallHelpers::fpTempRegister;
+    const FPRReg pair = CCallHelpers::fpTempRegister;
     if (jit.supportsAVX())
-        jit.m_assembler.vmovups_mr(from.offset, from.base, from.index, from.scale, pair);
+        jit.x86Assembler().vmovups_mr(from.offset, from.base, from.index, from.scale, pair);
     else
-        jit.m_assembler.movups_mr(from.offset, from.base, from.index, from.scale, pair);
+        jit.x86Assembler().movups_mr(from.offset, from.base, from.index, from.scale, pair);
 }
 
 static void storePair(StubAssembler& jit, BaseIndex to)
 {
-    constexpr FPRReg pair = CCallHelpers::fpTempRegister;
+    const FPRReg pair = CCallHelpers::fpTempRegister;
     if (jit.supportsAVX())
-        jit.m_assembler.vmovups_rm(pair, to.offset, to.base, to.index, to.scale);
+        jit.x86Assembler().vmovups_rm(pair, to.offset, to.base, to.index, to.scale);
     else
-        jit.m_assembler.movups_rm(pair, to.offset, to.base, to.index, to.scale);
+        jit.x86Assembler().movups_rm(pair, to.offset, to.base, to.index, to.scale);
 }
 
 static void loadPairOfHoles(StubAssembler& jit, GPRReg array, GPRReg scratch)
 {
-    constexpr FPRReg pair = CCallHelpers::fpTempRegister;
+    const FPRReg pair = CCallHelpers::fpTempRegister;
     jit.load8(Address(array, JSCell::indexingTypeAndMiscOffset()), scratch);
     jit.and32(TrustedImm32(IndexingShapeMask), scratch);
     jit.moveZeroToDouble(pair);
-    static_assert(!JSValue::ValueEmpty);
+    static_assert(holdsOnX86_64(!JSValue::ValueEmpty));
     Jump holdsNoDoubles = jit.branch32(CCallHelpers::NotEqual, scratch, TrustedImm32(DoubleShape));
     jit.move(TrustedImm64(std::bit_cast<int64_t>(PNaN)), scratch);
     jit.move64ToDouble(scratch, pair);
     if (jit.supportsAVX())
-        jit.m_assembler.vpunpcklqdq_rrr(pair, pair, pair);
+        jit.x86Assembler().vpunpcklqdq_rrr(pair, pair, pair);
     else
-        jit.m_assembler.punpcklqdq_rr(pair, pair);
+        jit.x86Assembler().punpcklqdq_rr(pair, pair);
     holdsNoDoubles.link(&jit);
 }
 
-static void fillAndCopyByPairs(StubAssembler& jit, const VectorGrowth& growth, GPRReg vectorLength)
-{
-    static_assert(MarkedSpace::sizeStep == 2 * sizeof(EncodedJSValue) && sizeof(IndexingHeader) == sizeof(EncodedJSValue));
-    constexpr int32_t elementSize = sizeof(EncodedJSValue);
-    const GPRReg butterfly = growth.butterfly;
-    const GPRReg length = growth.length;
-    const GPRReg storage = growth.storage;
-    const GPRReg index = growth.scratch;
-
-    jit.zeroExtend32ToWord(length, length);
-    loadPairOfHoles(jit, growth.array, growth.scratch);
-    jit.move(vectorLength, index);
-    Label fillPrevious = jit.label();
-    jit.sub64(TrustedImm32(2), index);
-    storePair(jit, BaseIndex(storage, index, CCallHelpers::TimesEight));
-    jit.branch64(CCallHelpers::GreaterThan, index, length).linkTo(fillPrevious, &jit);
-
-    jit.transfer64(BaseIndex(butterfly, length, CCallHelpers::TimesEight, -elementSize), BaseIndex(storage, length, CCallHelpers::TimesEight, -elementSize));
-    jit.and32(TrustedImm32(~1), length, index);
-    Jump hasNoPair = jit.branchTest32(CCallHelpers::Zero, index);
-    Label copyPrevious = jit.label();
-    for (int32_t offset : { -elementSize, -2 * elementSize })
-        jit.transfer64(BaseIndex(butterfly, index, CCallHelpers::TimesEight, offset), BaseIndex(storage, index, CCallHelpers::TimesEight, offset));
-    jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(2), index).linkTo(copyPrevious, &jit);
-    hasNoPair.link(&jit);
-
-    jit.store32(length, Address(storage, Butterfly::offsetOfPublicLength()));
-    jit.store32(vectorLength, Address(storage, Butterfly::offsetOfVectorLength()));
-}
-#else
 static void loadHoleOf(StubAssembler& jit, GPRReg array, GPRReg hole)
 {
     jit.load8(Address(array, JSCell::indexingTypeAndMiscOffset()), hole);
@@ -261,44 +230,72 @@ static void loadHoleOf(StubAssembler& jit, GPRReg array, GPRReg hole)
 
 static void fillAndCopyByPairs(StubAssembler& jit, const VectorGrowth& growth, GPRReg vectorLength)
 {
-    static_assert(MarkedSpace::sizeStep == 2 * sizeof(EncodedJSValue) && sizeof(IndexingHeader) == sizeof(EncodedJSValue));
-    constexpr int32_t elementSize = sizeof(EncodedJSValue);
-    constexpr int32_t pairSize = 2 * elementSize;
-    const GPRReg butterfly = growth.butterfly;
-    const GPRReg length = growth.length;
-    const GPRReg storage = growth.storage;
-    const GPRReg end = vectorLength;
-    const GPRReg copied = growth.scratch;
+    if (isX86_64()) {
+        static_assert(holdsOnX86_64(MarkedSpace::sizeStep == 2 * sizeof(EncodedJSValue)) && holdsOnX86_64(sizeof(IndexingHeader) == sizeof(EncodedJSValue)));
+        constexpr int32_t elementSize = sizeof(EncodedJSValue);
+        const GPRReg butterfly = growth.butterfly;
+        const GPRReg length = growth.length;
+        const GPRReg storage = growth.storage;
+        const GPRReg index = growth.scratch;
 
-    jit.zeroExtend32ToWord(length, length);
-    jit.store32(length, Address(storage, Butterfly::offsetOfPublicLength()));
-    jit.store32(vectorLength, Address(storage, Butterfly::offsetOfVectorLength()));
+        jit.zeroExtend32ToWord(length, length);
+        loadPairOfHoles(jit, growth.array, growth.scratch);
+        jit.move(vectorLength, index);
+        Label fillPrevious = jit.label();
+        jit.sub64(TrustedImm32(2), index);
+        storePair(jit, BaseIndex(storage, index, CCallHelpers::TimesEight));
+        jit.branch64(CCallHelpers::GreaterThan, index, length).linkTo(fillPrevious, &jit);
 
-    Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, length);
-    jit.transfer64(BaseIndex(butterfly, length, CCallHelpers::TimesEight, -elementSize), BaseIndex(storage, length, CCallHelpers::TimesEight, -elementSize));
-    jit.and32(TrustedImm32(~1), length, end);
-    Jump hasNoPair = jit.branchTest32(CCallHelpers::Zero, end);
-    jit.getEffectiveAddress(BaseIndex(storage, end, CCallHelpers::TimesEight), end);
-    jit.move(storage, copied);
-    Label copyNext = jit.label();
-    jit.transferPair64(CCallHelpers::PostIndexAddress(butterfly, pairSize), CCallHelpers::PostIndexAddress(copied, pairSize));
-    jit.branchPtr(CCallHelpers::Below, copied, end).linkTo(copyNext, &jit);
-    hasNoPair.link(&jit);
-    isEmpty.link(&jit);
+        jit.transfer64(BaseIndex(butterfly, length, CCallHelpers::TimesEight, -elementSize), BaseIndex(storage, length, CCallHelpers::TimesEight, -elementSize));
+        jit.and32(TrustedImm32(~1), length, index);
+        Jump hasNoPair = jit.branchTest32(CCallHelpers::Zero, index);
+        Label copyPrevious = jit.label();
+        for (int32_t offset : { -elementSize, -2 * elementSize })
+            jit.transfer64(BaseIndex(butterfly, index, CCallHelpers::TimesEight, offset), BaseIndex(storage, index, CCallHelpers::TimesEight, offset));
+        jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(2), index).linkTo(copyPrevious, &jit);
+        hasNoPair.link(&jit);
 
-    const GPRReg hole = growth.scratch;
-    const GPRReg filled = length;
-    loadHoleOf(jit, growth.array, hole);
-    jit.store64(hole, BaseIndex(storage, length, CCallHelpers::TimesEight));
-    jit.or32(TrustedImm32(1), length);
-    jit.load32(Address(storage, Butterfly::offsetOfVectorLength()), end);
-    jit.getEffectiveAddress(BaseIndex(storage, end, CCallHelpers::TimesEight), end);
-    jit.getEffectiveAddress(BaseIndex(storage, length, CCallHelpers::TimesEight), filled);
-    Label fillNext = jit.label();
-    jit.storePair64(hole, hole, CCallHelpers::PostIndexAddress(filled, pairSize));
-    jit.branchPtr(CCallHelpers::Below, filled, end).linkTo(fillNext, &jit);
+        jit.store32(length, Address(storage, Butterfly::offsetOfPublicLength()));
+        jit.store32(vectorLength, Address(storage, Butterfly::offsetOfVectorLength()));
+    } else {
+        static_assert(holdsOnARM64(MarkedSpace::sizeStep == 2 * sizeof(EncodedJSValue)) && holdsOnARM64(sizeof(IndexingHeader) == sizeof(EncodedJSValue)));
+        constexpr int32_t elementSize = sizeof(EncodedJSValue);
+        constexpr int32_t pairSize = 2 * elementSize;
+        const GPRReg butterfly = growth.butterfly;
+        const GPRReg length = growth.length;
+        const GPRReg storage = growth.storage;
+        const GPRReg end = vectorLength;
+        const GPRReg copied = growth.scratch;
+
+        jit.zeroExtend32ToWord(length, length);
+        jit.store32(length, Address(storage, Butterfly::offsetOfPublicLength()));
+        jit.store32(vectorLength, Address(storage, Butterfly::offsetOfVectorLength()));
+
+        Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, length);
+        jit.transfer64(BaseIndex(butterfly, length, CCallHelpers::TimesEight, -elementSize), BaseIndex(storage, length, CCallHelpers::TimesEight, -elementSize));
+        jit.and32(TrustedImm32(~1), length, end);
+        Jump hasNoPair = jit.branchTest32(CCallHelpers::Zero, end);
+        jit.getEffectiveAddress(BaseIndex(storage, end, CCallHelpers::TimesEight), end);
+        jit.move(storage, copied);
+        Label copyNext = jit.label();
+        jit.transferPair64(CCallHelpers::PostIndexAddress(butterfly, pairSize), CCallHelpers::PostIndexAddress(copied, pairSize));
+        jit.branchPtr(CCallHelpers::Below, copied, end).linkTo(copyNext, &jit);
+        hasNoPair.link(&jit);
+        isEmpty.link(&jit);
+
+        const GPRReg hole = growth.scratch;
+        const GPRReg filled = length;
+        loadHoleOf(jit, growth.array, hole);
+        jit.store64(hole, BaseIndex(storage, length, CCallHelpers::TimesEight));
+        jit.or32(TrustedImm32(1), length);
+        jit.load32(Address(storage, Butterfly::offsetOfVectorLength()), end);
+        jit.getEffectiveAddress(BaseIndex(storage, end, CCallHelpers::TimesEight), end);
+        jit.getEffectiveAddress(BaseIndex(storage, length, CCallHelpers::TimesEight), filled);
+        Label fillNext = jit.label();
+        jit.storePair64(hole, hole, CCallHelpers::PostIndexAddress(filled, pairSize));
+        jit.branchPtr(CCallHelpers::Below, filled, end).linkTo(fillNext, &jit);
+    }
 }
-#endif
 
 static void growVector(StubAssembler& jit, const VectorGrowth& growth, std::optional<GPRReg> neededLength, JumpList& slowPath)
 {
@@ -381,13 +378,13 @@ void growStorageWithElements(StubAssembler& jit, const StorageGrowthWithElements
     jit.or32(TrustedImm32(1), index);
     Label copyPrevious = jit.label();
     jit.sub64(TrustedImm32(2), index);
-#if CPU(X86_64)
-    loadPair(jit, BaseIndex(butterfly, index, CCallHelpers::TimesEight));
-    storePair(jit, BaseIndex(storage, index, CCallHelpers::TimesEight));
-#else
-    for (int32_t offset : { 0, wordSize })
-        jit.transfer64(BaseIndex(butterfly, index, CCallHelpers::TimesEight, offset), BaseIndex(storage, index, CCallHelpers::TimesEight, offset));
-#endif
+    if (isX86_64()) {
+        loadPair(jit, BaseIndex(butterfly, index, CCallHelpers::TimesEight));
+        storePair(jit, BaseIndex(storage, index, CCallHelpers::TimesEight));
+    } else {
+        for (int32_t offset : { 0, wordSize })
+            jit.transfer64(BaseIndex(butterfly, index, CCallHelpers::TimesEight, offset), BaseIndex(storage, index, CCallHelpers::TimesEight, offset));
+    }
     jit.branch64(CCallHelpers::NotEqual, index, indexOfLastProperty).linkTo(copyPrevious, &jit);
     installStorage(jit, growth.object, storage, growth.newStructureID);
     Jump done = jit.jump();

@@ -49,17 +49,10 @@ static ArrayCopyRegisters allocateArrayCopyRegisters(StubAssembler& jit)
     return {
         .result = jit.result(),
         .shape = jit.allocateScratch(StubRegister::T9),
-#if CPU(ARM64)
-        .source = jit.allocateScratch(StubRegister::T11),
-        .count = jit.allocateScratch(StubRegister::T12),
-        .storage = jit.allocateScratch(StubRegister::T13),
-        .scratch = jit.allocateScratch(StubRegister::T14),
-#else
-        .source = jit.allocateScratch(StubRegister::T10),
-        .count = jit.allocateScratch(StubRegister::T11),
-        .storage = jit.allocateScratch(StubRegister::T12),
-        .scratch = jit.allocateScratch(StubRegister::T13),
-#endif
+        .source = isARM64() ? jit.allocateScratch(StubRegister::T11) : jit.allocateScratch(StubRegister::T10),
+        .count = isARM64() ? jit.allocateScratch(StubRegister::T12) : jit.allocateScratch(StubRegister::T11),
+        .storage = isARM64() ? jit.allocateScratch(StubRegister::T13) : jit.allocateScratch(StubRegister::T12),
+        .scratch = isARM64() ? jit.allocateScratch(StubRegister::T14) : jit.allocateScratch(StubRegister::T13),
     };
 }
 
@@ -82,46 +75,46 @@ static void emitClampToLength(StubAssembler& jit, GPRReg unclamped, GPRReg lengt
 static void emitCopyElements(StubAssembler& jit, const ArrayCopyRegisters& registers)
 {
     const auto [result, shape, source, count, storage, scratch] = registers;
-#if CPU(ARM64)
-    const GPRReg endOfSource = count;
-    const GPRReg copy = jit.allocateScratch(StubRegister::T15);
-    const GPRReg second = result;
-    jit.addPtr(TrustedImm32(sizeof(IndexingHeader)), storage, copy);
-    Jump isEven = jit.branchTest32(CCallHelpers::Zero, count, TrustedImm32(1));
-    jit.getEffectiveAddress(BaseIndex(source, count, CCallHelpers::TimesEight), endOfSource);
-    jit.load64(CCallHelpers::PostIndexAddress(source, sizeof(EncodedJSValue)), scratch);
-    jit.store64(scratch, CCallHelpers::PostIndexAddress(copy, sizeof(EncodedJSValue)));
-    Jump wasLast = jit.branchPtr(CCallHelpers::Equal, source, endOfSource);
-    Jump hasPairs = jit.jump();
-    isEven.link(&jit);
-    jit.getEffectiveAddress(BaseIndex(source, count, CCallHelpers::TimesEight), endOfSource);
-    hasPairs.link(&jit);
-    Label copyPair = jit.label();
-    jit.loadPair64(CCallHelpers::PostIndexAddress(source, 2 * sizeof(EncodedJSValue)), scratch, second);
-    jit.storePair64(scratch, second, CCallHelpers::PostIndexAddress(copy, 2 * sizeof(EncodedJSValue)));
-    jit.branchPtr(CCallHelpers::Below, source, endOfSource).linkTo(copyPair, &jit);
-    wasLast.link(&jit);
-#else
-    const GPRReg endOfSource = source;
-    const GPRReg endOfCopy = count;
-    const GPRReg index = result;
-    jit.getEffectiveAddress(BaseIndex(source, count, CCallHelpers::TimesEight), endOfSource);
-    jit.move(count, index);
-    jit.neg64(index);
-    jit.getEffectiveAddress(BaseIndex(storage, count, CCallHelpers::TimesEight, sizeof(IndexingHeader)), endOfCopy);
-    Jump isEven = jit.branchTest32(CCallHelpers::Zero, index, TrustedImm32(1));
-    jit.load64(BaseIndex(endOfSource, index, CCallHelpers::TimesEight), scratch);
-    jit.store64(scratch, BaseIndex(endOfCopy, index, CCallHelpers::TimesEight));
-    Jump wasLast = jit.branchAdd64(CCallHelpers::Zero, TrustedImm32(1), index);
-    isEven.link(&jit);
-    Label copy = jit.label();
-    jit.load64(BaseIndex(endOfSource, index, CCallHelpers::TimesEight), scratch);
-    jit.store64(scratch, BaseIndex(endOfCopy, index, CCallHelpers::TimesEight));
-    jit.load64(BaseIndex(endOfSource, index, CCallHelpers::TimesEight, sizeof(EncodedJSValue)), scratch);
-    jit.store64(scratch, BaseIndex(endOfCopy, index, CCallHelpers::TimesEight, sizeof(EncodedJSValue)));
-    jit.branchAdd64(CCallHelpers::NonZero, TrustedImm32(2), index).linkTo(copy, &jit);
-    wasLast.link(&jit);
-#endif
+    if (isARM64()) {
+        const GPRReg endOfSource = count;
+        const GPRReg copy = jit.allocateScratch(StubRegister::T15);
+        const GPRReg second = result;
+        jit.addPtr(TrustedImm32(sizeof(IndexingHeader)), storage, copy);
+        Jump isEven = jit.branchTest32(CCallHelpers::Zero, count, TrustedImm32(1));
+        jit.getEffectiveAddress(BaseIndex(source, count, CCallHelpers::TimesEight), endOfSource);
+        jit.load64(CCallHelpers::PostIndexAddress(source, sizeof(EncodedJSValue)), scratch);
+        jit.store64(scratch, CCallHelpers::PostIndexAddress(copy, sizeof(EncodedJSValue)));
+        Jump wasLast = jit.branchPtr(CCallHelpers::Equal, source, endOfSource);
+        Jump hasPairs = jit.jump();
+        isEven.link(&jit);
+        jit.getEffectiveAddress(BaseIndex(source, count, CCallHelpers::TimesEight), endOfSource);
+        hasPairs.link(&jit);
+        Label copyPair = jit.label();
+        jit.loadPair64(CCallHelpers::PostIndexAddress(source, 2 * sizeof(EncodedJSValue)), scratch, second);
+        jit.storePair64(scratch, second, CCallHelpers::PostIndexAddress(copy, 2 * sizeof(EncodedJSValue)));
+        jit.branchPtr(CCallHelpers::Below, source, endOfSource).linkTo(copyPair, &jit);
+        wasLast.link(&jit);
+    } else {
+        const GPRReg endOfSource = source;
+        const GPRReg endOfCopy = count;
+        const GPRReg index = result;
+        jit.getEffectiveAddress(BaseIndex(source, count, CCallHelpers::TimesEight), endOfSource);
+        jit.move(count, index);
+        jit.neg64(index);
+        jit.getEffectiveAddress(BaseIndex(storage, count, CCallHelpers::TimesEight, sizeof(IndexingHeader)), endOfCopy);
+        Jump isEven = jit.branchTest32(CCallHelpers::Zero, index, TrustedImm32(1));
+        jit.load64(BaseIndex(endOfSource, index, CCallHelpers::TimesEight), scratch);
+        jit.store64(scratch, BaseIndex(endOfCopy, index, CCallHelpers::TimesEight));
+        Jump wasLast = jit.branchAdd64(CCallHelpers::Zero, TrustedImm32(1), index);
+        isEven.link(&jit);
+        Label copy = jit.label();
+        jit.load64(BaseIndex(endOfSource, index, CCallHelpers::TimesEight), scratch);
+        jit.store64(scratch, BaseIndex(endOfCopy, index, CCallHelpers::TimesEight));
+        jit.load64(BaseIndex(endOfSource, index, CCallHelpers::TimesEight, sizeof(EncodedJSValue)), scratch);
+        jit.store64(scratch, BaseIndex(endOfCopy, index, CCallHelpers::TimesEight, sizeof(EncodedJSValue)));
+        jit.branchAdd64(CCallHelpers::NonZero, TrustedImm32(2), index).linkTo(copy, &jit);
+        wasLast.link(&jit);
+    }
 }
 
 static void emitReleasedCopyReuse(StubAssembler& jit, const ArrayCopyRegisters& registers, Jump hasReleasedCopy, Label isNotServed, Label hasCell)
@@ -312,23 +305,22 @@ void generateArraySlice(StubAssembler& jit)
         jit.move(count, index);
         jit.neg64(index);
         jit.getEffectiveAddress(BaseIndex(storage, count, CCallHelpers::TimesEight, sizeof(IndexingHeader)), endOfCopy);
-#if CPU(X86_64)
-        Jump isEven = jit.branchTest32(CCallHelpers::Zero, index, TrustedImm32(1));
-        convertElement(0);
-        jit.branchAdd64(CCallHelpers::Zero, TrustedImm32(1), index).linkTo(hasStorage, &jit);
-        isEven.link(&jit);
-        Label convert = jit.label();
-        convertElement(0);
-        convertElement(sizeof(EncodedJSValue));
-        jit.branchAdd64(CCallHelpers::NonZero, TrustedImm32(2), index).linkTo(convert, &jit);
-        constexpr int32_t offsetsOfHoles[] = { 0, 0, sizeof(EncodedJSValue) };
-#else
-        Label convert = jit.label();
-        convertElement(0);
-        jit.branchAdd64(CCallHelpers::NonZero, TrustedImm32(1), index).linkTo(convert, &jit);
-        constexpr int32_t offsetsOfHoles[] = { 0 };
-#endif
+        if (isX86_64()) {
+            Jump isEven = jit.branchTest32(CCallHelpers::Zero, index, TrustedImm32(1));
+            convertElement(0);
+            jit.branchAdd64(CCallHelpers::Zero, TrustedImm32(1), index).linkTo(hasStorage, &jit);
+            isEven.link(&jit);
+            Label convert = jit.label();
+            convertElement(0);
+            convertElement(sizeof(EncodedJSValue));
+            jit.branchAdd64(CCallHelpers::NonZero, TrustedImm32(2), index).linkTo(convert, &jit);
+        } else {
+            Label convert = jit.label();
+            convertElement(0);
+            jit.branchAdd64(CCallHelpers::NonZero, TrustedImm32(1), index).linkTo(convert, &jit);
+        }
         jit.jump().linkTo(hasStorage, &jit);
+        constexpr int32_t offsetsOfHoles[] = { 0, 0, sizeof(EncodedJSValue) };
         for (unsigned i = 0; i < behindHoles.size(); ++i) {
             holes.jumps()[i].link(&jit);
             jit.move(TrustedImm64(std::bit_cast<int64_t>(PNaN)), scratch);
@@ -353,7 +345,7 @@ void generateCreateArguments(StubAssembler& jit)
 {
     constexpr unsigned kind = static_cast<unsigned>(InlineAllocation::Arguments);
     constexpr unsigned wordsInFrontOfElements = initialOutOfLineCapacity + sizeof(IndexingHeader) / sizeof(EncodedJSValue);
-    constexpr unsigned maxCount = MarkedSpace::largeCutoff / sizeof(EncodedJSValue) - wordsInFrontOfElements;
+    const unsigned maxCount = targetLayout().largeCutoff / sizeof(EncodedJSValue) - wordsInFrontOfElements;
     static_assert(std::is_same_v<decltype(&operationAOTCreateUnmappedArguments), OperationReturnType<JSCell*> (JIT_OPERATION_ATTRIBUTES *)(Instance*, uint32_t, JSCell*, const EncodedJSValue*)>);
     static_assert(clonedArgumentsLengthPropertyOffset == firstOutOfLineOffset && ClonedArguments::offsetOfCallee() == sizeof(JSNonFinalObject) && sizeof(ClonedArguments) == sizeof(JSNonFinalObject) + sizeof(void*));
     const GPRReg count = jit.operand(0);
@@ -363,15 +355,9 @@ void generateCreateArguments(StubAssembler& jit)
     const GPRReg source = wordsAtParameters;
     const GPRReg result = jit.result();
     const GPRReg position = jit.allocateScratch(StubRegister::T9);
-#if CPU(ARM64)
-    const GPRReg restLength = jit.allocateScratch(StubRegister::T12);
-    const GPRReg storage = jit.allocateScratch(StubRegister::T13);
-    const GPRReg scratch = jit.allocateScratch(StubRegister::T14);
-#else
-    const GPRReg restLength = jit.allocateScratch(StubRegister::T11);
-    const GPRReg storage = jit.allocateScratch(StubRegister::T12);
-    const GPRReg scratch = jit.allocateScratch(StubRegister::T13);
-#endif
+    const GPRReg restLength = isX86_64() ? jit.allocateScratch(StubRegister::T11) : jit.allocateScratch(StubRegister::T12);
+    const GPRReg storage = isX86_64() ? jit.allocateScratch(StubRegister::T12) : jit.allocateScratch(StubRegister::T13);
+    const GPRReg scratch = isX86_64() ? jit.allocateScratch(StubRegister::T13) : jit.allocateScratch(StubRegister::T14);
     const FPRReg number = jit.allocateScratch(FPRInfo::fpRegT0);
     const GPRReg allocator = position;
     const GPRReg numberOfParameters = result;
@@ -472,7 +458,7 @@ void generateCreateMappedArguments(StubAssembler& jit)
     constexpr unsigned kind = static_cast<unsigned>(InlineAllocation::MappedArguments);
     constexpr int32_t offsetOfSlots = WTF::roundUpToMultipleOf<sizeof(EncodedJSValue)>(sizeof(DirectArguments));
     constexpr unsigned wordsInFrontOfSlots = offsetOfSlots / sizeof(EncodedJSValue);
-    constexpr unsigned maxCapacity = MarkedSpace::largeCutoff / sizeof(EncodedJSValue) - wordsInFrontOfSlots;
+    const unsigned maxCapacity = targetLayout().largeCutoff / sizeof(EncodedJSValue) - wordsInFrontOfSlots;
     static_assert(std::is_same_v<decltype(&operationAOTCreateMappedArguments), OperationReturnType<JSCell*> (JIT_OPERATION_ATTRIBUTES *)(Instance*, JSCell*, uint32_t, JSCell*, const EncodedJSValue*)>);
     static_assert(gprOf(StubRegister::A4) == operationArgumentGPR(4) && areDistinctOnEveryISA(StubRegister::R0, StubRegister::A1, StubRegister::A2, StubRegister::A3, StubRegister::A4, StubRegister::A5, StubRegister::T9, StubRegister::T12, StubRegister::T13));
     const GPRReg callee = jit.operand(0);

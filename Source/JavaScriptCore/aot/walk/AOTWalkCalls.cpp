@@ -475,7 +475,7 @@ static int64_t lengthOfShortListInWalkCalls(const Walker& walker, const CallInWa
     // A call that passes many arguments to a function without any may be there to find out how much of the stack is left. The call as written looks at the stack.
     if (!request.isConstruction && walker.program().at(request.callee).readsNoArgument())
         return maxListLengthCopiedUnasked;
-    return defaultLimitValue(LimitID::MaxReservedStackArguments, hostArchitecture());
+    return defaultLimit(LimitID::MaxReservedStackArguments);
 }
 
 static bool buildCallAsWrittenForLongListInWalkCalls(Walker& walker, const Draft& written, const CallInWalkCalls& request, Origin originInFrontOfCall, BlockID& continuationBlock, Reference& mergedResult)

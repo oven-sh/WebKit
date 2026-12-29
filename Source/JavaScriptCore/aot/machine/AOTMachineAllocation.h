@@ -245,7 +245,7 @@ public:
     bool writesMemoryAheadOfFramedPart() const { return m_writesMemoryAheadOfFramedPart; }
 
 private:
-    friend class Allocator;
+    AOT_MACHINE_FRIEND_ON_EACH_CPU(Allocator);
     friend class Arena;
 
     Allocation() = default;
@@ -283,7 +283,7 @@ private:
     ArenaVector<FurtherHeadOfFramedPart> m_setsOfHeads;
 };
 
-Allocation* allocateRegisters(Procedure&);
+AOT_MACHINE_ON_EACH_CPU(Allocation* allocateRegisters(Procedure&);)
 
 struct PendingMove {
     Operation* value;
@@ -292,7 +292,7 @@ struct PendingMove {
     Width width;
 };
 
-void resolveParallelMoves(Arena&, std::span<PendingMove>, ArenaVector<Step>& output);
+AOT_MACHINE_ON_EACH_CPU(void resolveParallelMoves(Arena&, std::span<PendingMove>, ArenaVector<Step>& output);)
 
 } } } // namespace JSC::AOT::Machine
 

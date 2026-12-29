@@ -18,6 +18,10 @@ namespace JSC { namespace AOT { namespace Machine {
 
 static_assert(std::is_trivially_destructible_v<PatchParameters>);
 
+#include "TargetCPUBegin.h"
+
+namespace ON_TARGET_CPU {
+
 static constexpr uint32_t emptySharedLatePathSlot = UINT32_MAX;
 static constexpr size_t smallestNumberOfSharedLatePathSlots = 8;
 
@@ -58,42 +62,6 @@ static void addSharedLatePath(Encoder& encoder, const Encoder::SharedLatePath& l
     std::ranges::fill(encoder.m_sharedLatePathSlots, emptySharedLatePathSlot);
     for (uint32_t known = 0; known <= index; ++known)
         noteSharedLatePathInSlots(encoder, known);
-}
-
-static void restoreValueRepFromRegister(CCallHelpers& jit, Reg source, Reg destination)
-{
-    if (source == destination)
-        return;
-    if (source.isGPR()) {
-        if (destination.isGPR())
-            jit.move(source.gpr(), destination.gpr());
-        else
-            jit.move64ToDouble(source.gpr(), destination.fpr());
-        return;
-    }
-    if (destination.isGPR())
-        jit.moveDoubleTo64(source.fpr(), destination.gpr());
-    else
-        jit.moveDouble(source.fpr(), destination.fpr());
-}
-
-static void restoreValueRepFromMemory(CCallHelpers& jit, MacroAssembler::Address source, Reg destination)
-{
-    if (destination.isGPR())
-        jit.load64(source, destination.gpr());
-    else
-        jit.loadDouble(source, destination.fpr());
-}
-
-static void restoreValueRepFromConstant(CCallHelpers& jit, int64_t bits, Reg destination)
-{
-    if (destination.isGPR()) {
-        jit.move(MacroAssembler::TrustedImm64(bits), destination.gpr());
-        return;
-    }
-    GPRReg scratch = jit.scratchRegister();
-    jit.move(MacroAssembler::TrustedImm64(bits), scratch);
-    jit.move64ToDouble(scratch, destination.fpr());
 }
 
 static std::span<MacroAssembler::Jump> oneJumpOfFailingCheck(Encoder& encoder, MacroAssembler::Jump jump)
@@ -147,7 +115,7 @@ void Encoder::encodeCheck(const Step& step, PatchOperation* check)
             for (const MacroAssembler::Jump& jump : jumps)
                 jump.linkTo(*entry, &jit);
         };
-        addLatePath(m_arena.create<LatePathOf<decltype(linkToSharedLatePath)>>(linkToSharedLatePath));
+        addLatePathThatRuns(linkToSharedLatePath);
         return;
     }
 
@@ -158,9 +126,9 @@ void Encoder::encodeCheck(const Step& step, PatchOperation* check)
         for (const MacroAssembler::Jump& jump : jumps)
             jump.link(&jit);
         *entry = jit.label();
-        parameters->value()->generator()->run(jit, *parameters);
+        parameters->value()->generator()->run(frontOf(jit), *parameters);
     };
-    addLatePath(m_arena.create<LatePathOf<decltype(runGenerator)>>(runGenerator));
+    addLatePathThatRuns(runGenerator);
 }
 
 Encoder::SharedLatePath* Encoder::findSharedLatePath(PatchOperation* check, std::span<const ValueRep> reps)
@@ -177,9 +145,56 @@ Encoder::SharedLatePath* Encoder::findSharedLatePath(PatchOperation* check, std:
     return nullptr;
 }
 
+} // namespace ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
+
+#if JSC_COMPILES_FOR_THIS_CPU
+
+static void restoreValueRepFromRegister(CCallHelpers& jit, Reg source, Reg destination)
+{
+    if (source == destination)
+        return;
+    if (source.isGPR()) {
+        if (destination.isGPR())
+            jit.move(source.gpr(), destination.gpr());
+        else
+            jit.move64ToDouble(source.gpr(), destination.fpr());
+        return;
+    }
+    if (destination.isGPR())
+        jit.moveDoubleTo64(source.fpr(), destination.gpr());
+    else
+        jit.moveDouble(source.fpr(), destination.fpr());
+}
+
+static void restoreValueRepFromMemory(CCallHelpers& jit, MacroAssembler::Address source, Reg destination)
+{
+    if (destination.isGPR())
+        jit.load64(source, destination.gpr());
+    else
+        jit.loadDouble(source, destination.fpr());
+}
+
+static void restoreValueRepFromConstant(CCallHelpers& jit, int64_t bits, Reg destination)
+{
+    if (destination.isGPR()) {
+        jit.move(MacroAssembler::TrustedImm64(bits), destination.gpr());
+        return;
+    }
+    GPRReg scratch = jit.scratchRegister();
+    jit.move(MacroAssembler::TrustedImm64(bits), scratch);
+    jit.move64ToDouble(scratch, destination.fpr());
+}
+
+void addLatePath(EncoderBase& encoder, LatePath* path)
+{
+    encoder.addLatePath(path);
+}
+
 RegisterSet PatchParameters::unavailableRegisters() const
 {
-    RegisterMask unsavedCalleeSaves = maskOf(RegisterSet::calleeSaveRegisters()) | registerFileFor(proc().traits()).calleeSaved;
+    RegisterMask unsavedCalleeSaves = maskOf(TargetRegisters::calleeSaveRegisters()) | registerFileFor(proc().traits()).calleeSaved;
     if (m_frameIsSetUp)
         unsavedCalleeSaves &= ~frame().calleeSavesMask();
 
@@ -199,7 +214,7 @@ bool PatchParameters::fallsThroughToSuccessor(unsigned successorIndex) const
 {
     RELEASE_ASSERT(m_value->endsBlock());
     const Block* block = m_value->owner();
-    return m_encoder.fallsThroughTo(block, block->successor(successorIndex).block());
+    return AOT_MACHINE_ON_TARGET(encoderFallsThrough(m_encoder, block, block->successor(successorIndex).block()));
 }
 
 const Frame& PatchParameters::frame() const
@@ -238,6 +253,8 @@ void ValueRep::emitRestore(CCallHelpers& jit, Reg destination) const
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
+
+#endif // JSC_COMPILES_FOR_THIS_CPU
 
 } } } // namespace JSC::AOT::Machine
 

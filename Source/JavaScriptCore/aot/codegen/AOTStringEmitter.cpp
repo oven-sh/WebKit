@@ -545,27 +545,23 @@ Integer StringEmitter::truncateToInteger(Number position)
     }
     if (std::optional<LValue> source = integerBehindStringPosition(position))
         return (*source)->type() == Machine::Int32 ? signExtended(Word32(*source)) : Integer(*source);
-#if !CPU(ARM64)
+    if (isARM64())
+        return emitter<ConversionEmitter>().truncateUnchecked(position);
     Number limit = number(static_cast<double>(1ll << 32));
     Number negativeLimit = number(-static_cast<double>(1ll << 32));
     position = select(equal(position, position), position, 0);
     position = select(greaterThan(position, limit), limit, position);
     position = select(lessThan(position, negativeLimit), negativeLimit, position);
     return emitter<ConversionEmitter>().toInteger(position);
-#else
-    return emitter<ConversionEmitter>().truncateUnchecked(position);
-#endif
 }
 
 StringPosition StringEmitter::truncatedPositionOf(Number position, StringRangeMethod method)
 {
-#if !CPU(ARM64)
-    bool isClamped = method == StringRangeMethod::Slice || method == StringRangeMethod::Substring || method == StringRangeMethod::Substr;
-    if (isClamped && !position.value()->hasDouble() && !integerBehindStringPosition(position))
-        return { .value = emitter<ConversionEmitter>().toInteger(position), .numberBehindBareConversion = position };
-#else
-    UNUSED_PARAM(method);
-#endif
+    if (isX86_64()) {
+        bool isClamped = method == StringRangeMethod::Slice || method == StringRangeMethod::Substring || method == StringRangeMethod::Substr;
+        if (isClamped && !position.value()->hasDouble() && !integerBehindStringPosition(position))
+            return { .value = emitter<ConversionEmitter>().toInteger(position), .numberBehindBareConversion = position };
+    }
     return { .value = truncateToInteger(position) };
 }
 
@@ -680,16 +676,16 @@ Integer StringEmitter::indexInString(Integer x, Word32 length, bool isRelativeTo
 
 Integer StringEmitter::indexInString(Number position, Word32 length, bool isRelativeToEnd)
 {
-#if !CPU(ARM64)
-    if (!isRelativeToEnd && !position.value()->hasDouble() && !integerBehindStringPosition(position)) {
-        Integer index = emitter<ConversionEmitter>().toInteger(position);
-        return selectByBranch<Integer>(logicalNot(below(index, zeroExtended(length))), [&] {
-            return select(equal(position, position), integer(-1), select(isNotZero(length), integer(0), integer(-1)));
-        }, [&] {
-            return index;
-        }, Machine::EdgeClass::Unlikely);
+    if (isX86_64()) {
+        if (!isRelativeToEnd && !position.value()->hasDouble() && !integerBehindStringPosition(position)) {
+            Integer index = emitter<ConversionEmitter>().toInteger(position);
+            return selectByBranch<Integer>(logicalNot(below(index, zeroExtended(length))), [&] {
+                return select(equal(position, position), integer(-1), select(isNotZero(length), integer(0), integer(-1)));
+            }, [&] {
+                return index;
+            }, Machine::EdgeClass::Unlikely);
+        }
     }
-#endif
     return indexInString(truncateToInteger(position), length, isRelativeToEnd);
 }
 

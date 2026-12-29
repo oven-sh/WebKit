@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "TargetCPU.h"
 #include <wtf/Compiler.h>
 #include <wtf/Platform.h>
 
@@ -73,10 +74,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #if CPU(ARM64E)
 #define TARGET_ASSEMBLER ARM64EAssembler
 
-#elif CPU(ARM64)
+#elif TARGET_CPU(ARM64)
 #define TARGET_ASSEMBLER ARM64Assembler
 
-#elif CPU(X86_64)
+#elif TARGET_CPU(X86_64)
 #define TARGET_ASSEMBLER X86Assembler
 
 #elif CPU(RISCV64)

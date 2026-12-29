@@ -59,7 +59,7 @@ static bool isOperandOfThunkCallee(StubKey key, const StubSignature& signature, 
 
 static bool areThunkMovesSound(StubKey key, const StubSignature& signature, bool movesImmediate, std::span<const uint64_t> moves)
 {
-    RegisterSet scratchRegisters = RegisterSet::macroClobberedGPRs();
+    RegisterSet scratchRegisters = TargetRegisters::macroClobberedGPRs();
     RegisterSet destinations;
     bool areSound = true;
     forEachThunkMove(moves, [&](ArgumentSource source, GPRReg destination, uint64_t payload) {
@@ -162,12 +162,12 @@ static void returnLengthOfListOrTextInFrontOfMoves(CCallHelpers& jit, const Stub
             jit.ret();
             return;
         }
-#if CPU(X86_64)
-        jit.m_assembler.cmpl_im(*asked, length.offset, length.base);
-#else
-        jit.load32(length, scratch);
-        jit.m_assembler.cmp<32>(scratch, UInt12(*asked));
-#endif
+        if (isX86_64())
+            jit.x86Assembler().cmpl_im(*asked, length.offset, length.base);
+        else {
+            jit.load32(length, scratch);
+            jit.arm64Assembler().cmp<32>(scratch, UInt12(*asked));
+        }
         jit.ret();
     };
     GPRReg receiver = operand;

@@ -54,6 +54,8 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#include "TargetCPUBegin.h"
+
 namespace JSC {
 
 typedef void (*V_DebugOperation_EPP)(CallFrame*, void*, void*);
@@ -321,7 +323,7 @@ public:
     void restoreCalleeSavesFromVMEntryFrameCalleeSavesBuffer(GPRReg vmGPR, GPRReg scratchGPR);
     void restoreCalleeSavesFromVMEntryFrameCalleeSavesBufferImpl(GPRReg entryFrame, const RegisterSet& skipList);
 
-    void copyLLIntBaselineCalleeSavesFromFrameOrRegisterToEntryFrameCalleeSavesBuffer(EntryFrame*&, const RegisterSet& usedRegisters = RegisterSet::stubUnavailableRegisters());
+    void copyLLIntBaselineCalleeSavesFromFrameOrRegisterToEntryFrameCalleeSavesBuffer(EntryFrame*&, const RegisterSet& usedRegisters = RegisterSet::stubUnavailableRegisters(layoutOfThisRuntime));
 
     void emitMaterializeTagCheckRegisters()
     {
@@ -1412,7 +1414,7 @@ public:
     Jump branchIfBarriered(GPRReg vmGPR, GPRReg cellGPR, GPRReg scratchGPR)
     {
         load8(Address(cellGPR, JSCell::cellStateOffset()), scratchGPR);
-        return branch32(BelowOrEqual, scratchGPR, Address(vmGPR, VM::offsetOfHeapBarrierThreshold()));
+        return branch32(BelowOrEqual, scratchGPR, Address(vmGPR, runtimeLayout().offsetOfBarrierThresholdInVM));
     }
     
     void barrierStoreLoadFence(VM& vm)
@@ -1586,13 +1588,6 @@ public:
     };
     void emitAllocateWithNonNullAllocator(GPRReg resultGPR, const JITAllocator&, GPRReg allocatorGPR, GPRReg scratchGPR, JumpList& slowPath, SlowAllocationResult = SlowAllocationResult::ClearToNull);
 
-    struct FreeListRefill {
-        Jump isExhausted;
-        Label hasRoom;
-        GPRReg result { InvalidGPRReg };
-        GPRReg allocator { InvalidGPRReg };
-        GPRReg scratch { InvalidGPRReg };
-    };
     [[nodiscard]] FreeListRefill emitAllocateFromFreeList(GPRReg result, GPRReg allocator, GPRReg scratch, JumpList& slowPath, std::optional<unsigned> constantCellSize = std::nullopt);
     // atBoundary, if given, is called in front of each instruction between the test of the next interval and the jump back, and behind the last.
     void emitFreeListRefill(const FreeListRefill&, JumpList& slowPath, const ScopedLambda<void()>* atBoundary = nullptr);
@@ -1775,6 +1770,8 @@ protected:
 };
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

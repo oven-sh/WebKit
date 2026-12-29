@@ -188,7 +188,7 @@ SavedFrame* SavedFrame::createForAsyncFunction(VM& vm, Instance& instance, const
     SavedFrame* saved = create(vm, instance, CoroutineKind::AsyncFunction, machineFrame);
     uint64_t siteWord = machineFrame.words->siteWord;
     uint32_t promiseLocation = promiseLocationOf(siteWord);
-    RELEASE_ASSERT(preservedRegister != InvalidGPRReg || promiseLocation != locationInRegister);
+    RELEASE_ASSERT(preservedRegister.onThisCPU() != InvalidGPRReg || promiseLocation != locationInRegister);
     uint64_t promise = promiseLocation == locationInRegister ? machineFrame.words->preservedRegister : machineFrame.frame[-static_cast<intptr_t>(promiseLocation)];
     if (JSValue::decode(static_cast<EncodedJSValue>(promise)).isCell()) {
         saved->m_promiseOrWaiter = std::bit_cast<JSCell*>(promise);
@@ -218,7 +218,7 @@ void SavedFrame::save(VM& vm, const SuspendedMachineFrame& machineFrame, Suspens
     const uint64_t* source = machineFrame.firstSavedWord();
     for (size_t i = 0; i < numberOfWords; ++i)
         words[i] = source[i];
-    if constexpr (preservedRegister != InvalidGPRReg)
+    if constexpr (preservedRegister.onThisCPU() != InvalidGPRReg)
         m_preservedRegister = machineFrame.words->preservedRegister;
 #if ENABLE(RETURN_ADDRESS_SIGNING)
     m_resumeAddress = resignReturnAddress(machineFrame.resumeAddress, machineFrame.bottom, modifierOfResumeAddress());

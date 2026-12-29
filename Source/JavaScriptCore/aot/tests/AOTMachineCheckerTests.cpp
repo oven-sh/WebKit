@@ -10,6 +10,7 @@
 #include "AOTGrowthOfWork.h"
 #include "AOTMachineOrder.h"
 #include "AOTMachineTestSupport.h"
+#include "AOTTestHarness.h"
 #include <algorithm>
 #include <bit>
 #include <initializer_list>
@@ -327,6 +328,33 @@ static void checkerRefusesStoreBehindStackSlot()
         Procedure& procedure = test.procedure();
         AOT_TEST_CHECK(validate(procedure) != reachesBehindSlot);
         AOT_TEST_CHECK(reachesBehindSlot ? checkerReportedFailureAt(procedure, FailureKind::MalformedProcedure, { store }) : !procedure.failure());
+    }
+}
+
+static void checkerLetsVectorLiveAcrossCallThatLeavesNoNumberRegister()
+{
+    for (const TargetRuntime& target : { thisRuntimeAsTarget, ENABLE_AOT_CROSS_COMPILATION ? Typed::thisRuntimeOnOtherCPU() : thisRuntimeAsTarget }) {
+        TargetScope targetScope(target);
+        unsigned numberOfFPRs = isARM64() ? 32 : 16;
+        for (unsigned numberClobbered : { 0u, numberOfFPRs - 1, numberOfFPRs }) {
+            TestProcedure test;
+            Output& out = test.out();
+            PatchOperation* vector = out.patchpoint(Vector128);
+            vector->effects = Effects::none();
+            PatchOperation* call = out.patchpoint(Void);
+            call->effects = Effects::none();
+            call->effects.mayCollect = !!numberClobbered;
+            call->clobberLate(((RegisterMask { 1 } << numberClobbered) - 1) << Reg::indexOfFirstFPR);
+            PatchOperation* lane = out.patchpoint(Int64);
+            lane->effects = Effects::none();
+            lane->appendSomeRegister(vector);
+            out.ret(lane);
+
+            Procedure& procedure = test.procedure();
+            bool isRefused = numberClobbered && (numberClobbered < numberOfFPRs || isARM64());
+            AOT_TEST_CHECK(checkVectorsAcrossCalls(procedure) != isRefused);
+            AOT_TEST_CHECK(isRefused ? checkerReportedFailureAt(procedure, FailureKind::MalformedProcedure, { call }) : !procedure.failure());
+        }
     }
 }
 
@@ -1157,6 +1185,7 @@ std::span<const NativeTest> machineCheckerTests()
         { "machine-checker/edge-without-an-upsilon-for-a-phi-behind-the-block-passes"_s, Machine::checkerRefusesEdgeWithoutUpsilonForPhiBehindBlockPasses },
         { "machine-checker/only-what-the-block-passes-leave-is-looked-at"_s, Machine::checkerLooksOnlyAtWhatBlockPassesLeave },
         { "machine-checker/store-behind-a-stack-slot"_s, Machine::checkerRefusesStoreBehindStackSlot },
+        { "machine-checker/vector-across-a-call-that-leaves-no-number-register"_s, Machine::checkerLetsVectorLiveAcrossCallThatLeavesNoNumberRegister },
         { "machine-checker/changed-source-register"_s, Machine::checkerRefusesChangedSourceRegister },
         { "machine-checker/dropped-reload"_s, Machine::checkerRefusesDroppedReload },
         { "machine-checker/dropped-edge-move"_s, Machine::checkerRefusesDroppedEdgeMove },

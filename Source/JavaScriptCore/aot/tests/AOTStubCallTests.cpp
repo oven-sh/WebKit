@@ -207,9 +207,9 @@ static void checkCallOfClosure(Calls& calls, uint64_t closure, unsigned numberOf
 
 static void checkCallThatFillsEveryRegister(Calls& calls, uint64_t closure)
 {
-    static_assert(numberOfArgumentGPRs == 4 || numberOfArgumentGPRs == 8);
+    static_assert(numberOfArgumentGPRs.onX86_64 == 4 && numberOfArgumentGPRs.onARM64 == 8);
     for (StubKey key : { callValueWithCount(), callCellWithCount() }) {
-        StubRun run = numberOfArgumentGPRs == 4
+        StubRun run = numberOfArgumentGPRs == 4u
             ? calls.runner.runCall(key, closure, thisValue, { firstArgument, secondArgument, firstArgument, secondArgument })
             : calls.runner.runCall(key, closure, thisValue, { firstArgument, secondArgument, firstArgument, secondArgument, firstArgument, secondArgument, firstArgument, secondArgument });
         ArgumentRegisters passed;
@@ -223,7 +223,7 @@ static void checkCallThatFillsEveryRegister(Calls& calls, uint64_t closure)
 static void testCallsOfClosures(bool hasOneInstance)
 {
     Calls calls(hasOneInstance);
-    for (unsigned numberOfParameters : { 0u, countInKey, countInKey + 1, numberOfArgumentGPRs }) {
+    for (unsigned numberOfParameters : { 0u, countInKey, countInKey + 1, numberOfArgumentGPRs.onThisCPU() }) {
         uint64_t word = calls.runner.closureWord(numberOfParameters);
         FakeClosure plain;
         FakeClosure async;
@@ -431,7 +431,7 @@ namespace {
 struct alignas(16) FakeList {
     WTF_MAKE_NONCOPYABLE(FakeList);
 public:
-    static constexpr uint32_t capacity = numberOfArgumentGPRs + 1;
+    static constexpr uint32_t capacity = valueOn(hostArchitecture(), numberOfArgumentGPRs + 1);
 
     FakeList(IndexingType shape, uint32_t length, uint8_t flags = IsPristine)
         : indexingTypeAndMisc(IsArray | shape)
@@ -464,7 +464,7 @@ static void testSuperConstructionsWithArrays(bool hasOneInstance)
 {
     Calls calls(hasOneInstance);
     constexpr uint64_t newTarget = boxedInt32(90);
-    constexpr unsigned maxLengthInRegisters = numberOfArgumentGPRs - 1;
+    constexpr unsigned maxLengthInRegisters = valueOn(hostArchitecture(), numberOfArgumentGPRs - 1);
     FakeClosure classObject;
     calls.initializeClosure(classObject, StructureOf::PlainClosure, calls.runner.closureWord(numberOfArgumentGPRs, { .isNotCallable = true, .takesNewTarget = true }));
 
@@ -565,8 +565,8 @@ static void testChangedClosures(bool hasOneInstance)
     StubCatalog catalog(StubOptions { .hasOneInstance = hasOneInstance, .targetFeatures = CPUFeatureSet::buildTarget() });
     auto registersLostBeside = [&](StubKey key, RegisterSet expected) {
         RegisterSet lost = catalog.summaryOf(key).clobbered;
-        lost.exclude(RegisterSet::macroClobberedGPRs());
-        lost.exclude(RegisterSet::macroClobberedFPRs());
+        lost.exclude(TargetRegisters::macroClobberedGPRs());
+        lost.exclude(TargetRegisters::macroClobberedFPRs());
         lost.exclude(expected);
         return lost;
     };

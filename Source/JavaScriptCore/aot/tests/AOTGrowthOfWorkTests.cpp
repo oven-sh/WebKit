@@ -1207,6 +1207,19 @@ static void testScratchRealmHasItsRoomWhereverQuestionStands()
     });
 }
 
+static void testScratchRealmAnswersOnThisCPUWhateverTargetIs()
+{
+    TargetRuntime target = ENABLE_AOT_CROSS_COMPILATION ? thisRuntimeOnOtherCPU() : thisRuntimeAsTarget;
+    TargetScope targetScope(target);
+    runOnBuildThread([&] {
+        ScratchRealm realm;
+        AOT_TEST_CHECK(!realm.run([](JSGlobalObject*) {
+            return isForOtherCPU();
+        }));
+        AOT_TEST_CHECK(isForOtherCPU() == !!ENABLE_AOT_CROSS_COMPILATION);
+    });
+}
+
 static String loopsUpToOneBoundForGrowthTests(unsigned numberOfPairs)
 {
     StringBuilder text;
@@ -1916,6 +1929,7 @@ std::span<const NativeTest> growthOfWorkTests()
         { "growth-of-work/a-nest-of-loops-over-holders-of-their-own-is-walked-no-more-than-it-was"_s, testNestOfLoopsOverHoldersOfTheirOwnIsWalkedNoMoreThanItWas },
         { "growth-of-work/the-walk-of-a-loop-that-reads-many-lists-under-one-counter-grows-no-faster-than-it-did"_s, testWalkOfLoopThatReadsManyListsUnderOneCounterGrowsNoFasterThanItDid },
         { "growth-of-work/the-scratch-realm-has-its-room-wherever-a-question-stands"_s, testScratchRealmHasItsRoomWhereverQuestionStands },
+        { "growth-of-work/the-scratch-realm-answers-on-this-processor-whatever-the-target-is"_s, testScratchRealmAnswersOnThisCPUWhateverTargetIs },
         { "growth-of-work/the-walk-grows-as-the-early-returns-that-each-leave-a-value-alive-do"_s, testWalkGrowsAsEarlyReturnsThatEachLeaveValueAliveDo<ReadInRowForGrowthTests::OfOneOfThreeElements, 1000> },
         { "growth-of-work/the-walk-grows-as-the-early-returns-behind-guesses-of-their-own-that-each-leave-a-value-alive-do"_s, testWalkGrowsAsEarlyReturnsThatEachLeaveValueAliveDo<ReadInRowForGrowthTests::OfElementOfItsOwn, 150> },
         { "growth-of-work/the-liveness-of-a-body-grows-as-the-values-read-at-its-end-do"_s, testLivenessGrowsAsValuesReadAtEndDo<StatementInRowForGrowthTests::TestThatLeaves> },

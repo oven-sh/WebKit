@@ -43,7 +43,7 @@ namespace B3 {
 
 class StackmapGenerationParams;
 
-typedef void StackmapGeneratorFunction(CCallHelpers&, const StackmapGenerationParams&);
+typedef void StackmapGeneratorFunction(CCallHelpersOfEitherCPU, const StackmapGenerationParams&);
 typedef SharedTask<StackmapGeneratorFunction> StackmapGenerator;
 
 class JS_EXPORT_PRIVATE StackmapValue : public Value {

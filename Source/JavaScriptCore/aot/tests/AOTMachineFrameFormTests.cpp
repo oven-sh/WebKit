@@ -29,7 +29,7 @@ namespace JSC { namespace AOT { namespace Machine {
     } while (false)
 
 static constexpr int32_t bytesOfFrameFormTestWord = sizeof(uint64_t);
-static constexpr int32_t bytesFromEntryToFrameFormRecord = isX86_64() ? bytesOfFrameFormTestWord : 2 * bytesOfFrameFormTestWord;
+static constexpr int32_t bytesFromEntryToFrameFormRecord = ThisCPU::isX86_64() ? bytesOfFrameFormTestWord : 2 * bytesOfFrameFormTestWord;
 
 static constexpr unsigned stackPointerInFrameFormRecord = 64;
 static constexpr unsigned sumInFrameFormRecord = 65;
@@ -184,10 +184,10 @@ static void buildFrameFormTestThatComparesRegisters(TestProcedure& test, unsigne
     leave->effects.terminal = true;
     leave->setGenerator([calleeSaved](CCallHelpers& jit, const PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
-        constexpr GPRReg expected = GPRInfo::argumentGPR0;
-        constexpr GPRReg record = GPRInfo::argumentGPR1;
+        constexpr GPRReg expected = valueOn(hostArchitecture(), GPRInfo::argumentGPR0);
+        constexpr GPRReg record = valueOn(hostArchitecture(), GPRInfo::argumentGPR1);
         constexpr GPRReg differences = GPRInfo::argumentGPR2;
-        constexpr GPRReg word = GPRInfo::argumentGPR3;
+        constexpr GPRReg word = valueOn(hostArchitecture(), GPRInfo::argumentGPR3);
         const Frame& frame = params.frame();
         AOT_TEST_CHECK(params.frameIsSetUp() && params.size() == 1 && params[0] == ValueRep::reg(record));
         auto compareWordWithRecord = [&](unsigned index) {

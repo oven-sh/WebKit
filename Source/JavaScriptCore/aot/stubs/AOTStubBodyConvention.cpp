@@ -37,22 +37,21 @@ RegisterSet StubBodyConvention::registersClobberedByCalls()
         clobbered.add(resultGPR(index), IgnoreVectors);
     clobbered.add(resultFPR(), IgnoreVectors);
     clobbered.merge(unsavedCalleeSaves());
-    clobbered.merge(RegisterSet::macroClobberedGPRs());
-    clobbered.merge(RegisterSet::macroClobberedFPRs());
+    clobbered.merge(TargetRegisters::macroClobberedGPRs());
+    clobbered.merge(TargetRegisters::macroClobberedFPRs());
     return clobbered;
 }
 
 RegisterSet StubBodyConvention::registersSavedByCallee()
 {
-    RegisterSet saved = RegisterSet::allScalarRegisters();
+    RegisterSet saved = TargetRegisters::allScalarRegisters();
     saved.exclude(registersClobberedByCalls());
-    saved.exclude(RegisterSet::stackRegisters());
-    saved.exclude(RegisterSet::reservedHardwareRegisters());
+    saved.exclude(TargetRegisters::stackRegisters());
+    saved.exclude(TargetRegisters::reservedHardwareRegisters());
     saved.remove(instanceGPR);
     saved.remove(cellCageBaseGPR);
-#if CPU(ARM64)
-    saved.exclude(RegisterSet::runtimeTagRegisters());
-#endif
+    if (isARM64())
+        saved.exclude(TargetRegisters::runtimeTagRegisters());
     return saved;
 }
 

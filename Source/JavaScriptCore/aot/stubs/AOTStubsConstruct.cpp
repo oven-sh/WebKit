@@ -24,13 +24,9 @@
 
 namespace JSC { namespace AOT {
 
-#if CPU(X86_64)
-static_assert(gprOf(StubRegister::T10) == gprOf(StubRegister::A4));
-static constexpr StubRegister globalObjectRegisterOfConstruction = StubRegister::R0;
-#else
-static_assert(gprOf(StubRegister::R0) == gprOf(StubRegister::A0));
-static constexpr StubRegister globalObjectRegisterOfConstruction = StubRegister::T10;
-#endif
+static_assert(holdsOnX86_64(gprOf(StubRegister::T10) == gprOf(StubRegister::A4)));
+static_assert(holdsOnARM64(gprOf(StubRegister::R0) == gprOf(StubRegister::A0)));
+static constexpr PerCPU globalObjectRegisterOfConstruction { StubRegister::R0, StubRegister::T10 };
 
 static void loadConstructorClassInfo(StubAssembler& jit, GPRReg callee, GPRReg result)
 {
@@ -99,8 +95,8 @@ static void loadNativeConstructor(StubAssembler& jit, ConstructSyntax syntax, GP
     return overflowsStack;
 }
 
-static constexpr ptrdiff_t offsetOfParentOfSuperCall = VM::offsetOfAOTState() + VMState::offsetOfParentOfSuperCall();
-static constexpr ptrdiff_t offsetOfNewTargetOfSuperCall = VM::offsetOfAOTState() + VMState::offsetOfNewTargetOfSuperCall();
+static ptrdiff_t offsetOfParentOfSuperCall() { return targetLayout().offsetOfAOTStateInVM + VMState::offsetOfParentOfSuperCall(); }
+static ptrdiff_t offsetOfNewTargetOfSuperCall() { return targetLayout().offsetOfAOTStateInVM + VMState::offsetOfNewTargetOfSuperCall(); }
 
 static void callConstructorAndReturn(StubAssembler& jit, ConstructSyntax syntax, const HostCallFrame& frame, GPRReg function, GPRReg globalObject)
 {
@@ -108,8 +104,8 @@ static void callConstructorAndReturn(StubAssembler& jit, ConstructSyntax syntax,
         const GPRReg vm = jit.reuseScratch(StubRegister::T11);
         RELEASE_ASSERT(noOverlap(vm, frame.callee, frame.thisValue, function, globalObject));
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), vm);
-        jit.storePtr(frame.callee, Address(vm, offsetOfParentOfSuperCall));
-        jit.storePtr(frame.thisValue, Address(vm, offsetOfNewTargetOfSuperCall));
+        jit.storePtr(frame.callee, Address(vm, offsetOfParentOfSuperCall()));
+        jit.storePtr(frame.thisValue, Address(vm, offsetOfNewTargetOfSuperCall()));
     }
     emitHostCallFrame(jit, frame);
     const GPRReg globalObjectArgument = jit.reuseScratch(StubRegister::A0);
@@ -124,7 +120,7 @@ static void callConstructorAndReturn(StubAssembler& jit, ConstructSyntax syntax,
     jit.call(function, HostFunctionPtrTag);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), exception);
     if (syntax == ConstructSyntax::SuperCall)
-        jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), Address(exception, offsetOfNewTargetOfSuperCall));
+        jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), Address(exception, offsetOfNewTargetOfSuperCall()));
     jit.loadPtr(Address(exception, VM::exceptionOffset()), exception);
     JumpList madeNoObject;
     if (syntax == ConstructSyntax::SuperCall) {
@@ -222,7 +218,7 @@ PreludeExit emitGetClassPrototypePrelude(StubAssembler& jit)
     if (!isTailCall && (jit.key().family() != StubFamily::CallOperation || jit.signature().result != StubResult::GPR))
         return PreludeExit::CallsOperation;
 
-    constexpr GPRReg classObject = operationArgumentGPR(1);
+    const GPRReg classObject = operationArgumentGPR(1);
     const GPRReg structureID = jit.allocateScratch(StubRegister::A2);
     const GPRReg place = jit.allocateScratch(StubRegister::A3);
     const GPRReg offset = jit.allocateScratch(StubRegister::A4);
@@ -241,7 +237,7 @@ PreludeExit emitGetConstructPrototypePrelude(StubAssembler& jit)
     if (jit.key().family() != StubFamily::CallOperation || jit.signature().result != StubResult::GPR)
         return PreludeExit::CallsOperation;
 
-    constexpr GPRReg newTarget = operationArgumentGPR(1);
+    const GPRReg newTarget = operationArgumentGPR(1);
     const GPRReg structureID = jit.allocateScratch(StubRegister::A2);
     const GPRReg place = jit.allocateScratch(StubRegister::A3);
     const GPRReg offset = jit.allocateScratch(StubRegister::A4);
@@ -261,7 +257,7 @@ PreludeExit emitCreatePromisePrelude(StubAssembler& jit)
     if (jit.key().family() != StubFamily::CallOperation || jit.signature().result != StubResult::GPR)
         return PreludeExit::CallsOperation;
 
-    constexpr GPRReg newTarget = operationArgumentGPR(1);
+    const GPRReg newTarget = operationArgumentGPR(1);
     const GPRReg structure = jit.allocateScratch(StubRegister::A2);
     const GPRReg structureID = jit.allocateScratch(StubRegister::A3);
     const GPRReg allocator = jit.allocateScratch(StubRegister::A4);
@@ -309,7 +305,7 @@ PreludeExit emitGetSuperBasePrelude(StubAssembler& jit)
     if (!isTailCall && ((family != StubFamily::CallOperation && !preservesRegisters) || jit.signature().result != StubResult::GPR))
         return PreludeExit::CallsOperation;
 
-    constexpr GPRReg home = operationArgumentGPR(1);
+    const GPRReg home = operationArgumentGPR(1);
     constexpr GPRReg homeKind = operationArgumentGPR(2);
     const GPRReg homeObject = isTailCall ? jit.allocateScratch(StubRegister::R0) : jit.result();
     RELEASE_ASSERT(noOverlap(home, homeKind, homeObject));

@@ -47,7 +47,7 @@ RegisterSet StackmapGenerationParams::unavailableRegisters() const
 {
     RegisterSet result = usedRegisters();
     
-    RegisterSet unsavedCalleeSaves = RegisterSet::calleeSaveRegisters();
+    RegisterSet unsavedCalleeSaves = B3Target::calleeSaveRegisters();
     ASSERT(!unsavedCalleeSaves.hasAnyWideRegisters());
     unsavedCalleeSaves.merge(m_context.code->policy().registers.savedByCallee);
     if (m_context.frameIsSetUp)

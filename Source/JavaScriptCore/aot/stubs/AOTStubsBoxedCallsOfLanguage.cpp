@@ -161,7 +161,7 @@ void emitCallOfBooleanConstructor(StubAssembler& jit, GPRReg scratch)
     static_assert(JSValue::ValueTrue == (JSValue::ValueFalse | 1));
     static_assert(JSValue::ValueNull < JSValue::ValueUndefined && JSValue::ValueFalse < JSValue::ValueUndefined && JSValue::ValueTrue < JSValue::ValueUndefined);
     static_assert(JSValue::ValueTrue & 1 && !((JSValue::ValueFalse | JSValue::ValueNull | JSValue::ValueUndefined) & 1));
-    constexpr GPRReg value = argumentGPR(0);
+    const GPRReg value = argumentGPR(0);
     const GPRReg classInfo = jit.allocateScratch(StubRegister::T9);
     RELEASE_ASSERT(noOverlap(scratch, classInfo, calleeGPR, thisGPR, instanceGPR, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3)));
     JumpList isAnotherFunction;
@@ -214,7 +214,7 @@ void emitCallOfBooleanConstructor(StubAssembler& jit, GPRReg scratch)
 
 void emitCallOfNumberOrStringConstructor(StubAssembler& jit, GPRReg scratch)
 {
-    constexpr GPRReg value = argumentGPR(0);
+    const GPRReg value = argumentGPR(0);
     const GPRReg classInfo = jit.reuseScratch(StubRegister::T9);
     RELEASE_ASSERT(noOverlap(scratch, classInfo, calleeGPR, thisGPR, instanceGPR, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3)));
     const bool takesValue = jit.key().count() && jit.options().callsNumberOrStringByValue;
@@ -261,7 +261,7 @@ void emitObjectOrArrayConstructorCall(StubAssembler& jit, GPRReg scratch)
 {
     if (!jit.key().count())
         return;
-    constexpr GPRReg value = argumentGPR(0);
+    const GPRReg value = argumentGPR(0);
     const GPRReg classInfo = jit.reuseScratch(StubRegister::T9);
     RELEASE_ASSERT(noOverlap(scratch, classInfo, calleeGPR, thisGPR, instanceGPR, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3)));
     JumpList callsFunction;

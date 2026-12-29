@@ -265,7 +265,7 @@ struct SideTableFrame {
         uint64_t size = reader.nextVarint(SideTableByte::FrameChangesSize);
         if (!size)
             return result;
-        uint64_t position = offset / codeOffsetUnit;
+        uint64_t position = offset / codeOffsetUnit.onThisCPU();
         uint64_t change = 0;
         uint64_t distance = 0;
         unsigned shift = 0;

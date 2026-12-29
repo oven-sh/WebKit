@@ -548,8 +548,8 @@ static void testMovesOfFewBytes()
     StubCatalog catalog(StubOptions { });
     RegisterSet lost = catalog.summaryOf(moveFewBytes()).clobbered;
     lost.exclude(RegisterSet(gprOf(StubRegister::T9), gprOf(StubRegister::T10)));
-    lost.exclude(RegisterSet::macroClobberedGPRs());
-    lost.exclude(RegisterSet::macroClobberedFPRs());
+    lost.exclude(TargetRegisters::macroClobberedGPRs());
+    lost.exclude(TargetRegisters::macroClobberedFPRs());
     AOT_TEST_CHECK(lost.isEmpty() && catalog.isLeaf(moveFewBytes()));
 
     StubRunner runner;

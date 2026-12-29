@@ -46,6 +46,33 @@ function linesFor(text: string, cpu: string): string[] {
   });
 }
 
+/** The same for `if (isARM64())` with its `else`, whose reach the indentation tells, and for `isARM64() ? a : b` as a whole value. */
+function armsFor(lines: string[], cpu: string): string[] {
+  const open: { indentation: number; holds: boolean }[] = [];
+  return lines.map(line => {
+    const text = line.trim();
+    if (!text) return "";
+    const indentation = line.search(/\S/);
+    const last = open[open.length - 1];
+    if (last?.indentation === indentation) {
+      if (/^(?:\} )?else(?: if \(is(?:X86_64|ARM64)\(\)\))?(?: \{)?$/.test(text)) {
+        last.holds = !last.holds;
+        return "";
+      }
+      open.pop();
+      if (text === "}") return "";
+    }
+    while (open.length && open[open.length - 1]!.indentation > indentation) open.pop();
+    const asked = /^if \((!?)is(X86_64|ARM64)\(\)\)(?: \{)?$/.exec(text);
+    if (asked) {
+      open.push({ indentation, holds: (asked[2] === cpu) !== (asked[1] === "!") });
+      return "";
+    }
+    if (!open.every(({ holds }) => holds)) return "";
+    return line.replace(/ = is(X86_64|ARM64)\(\) \? (.+) : (.+?)([;,])$/, (_, named, there, elsewhere, end) => ` = ${named === cpu ? there : elsewhere}${end}`);
+  });
+}
+
 function closing(text: string, open: number): number {
   let depth = 0;
   for (let at = open; at < text.length; ++at) {
@@ -99,11 +126,13 @@ function structsIn(text: string): Map<string, string[]> {
   return found;
 }
 
-function aliasesIn(texts: Iterable<string>): Names {
+function aliasesIn(texts: Iterable<string>, cpu: string): Names {
   const found: Names = new Map();
   for (const text of texts) {
     for (const [, name, register] of text.matchAll(/\bconstexpr StubRegister (\w+) = StubRegister::(\w+);/g))
       found.set(name!, found.has(name!) && found.get(name!) !== register ? undefined : register);
+    for (const [, name, ...registers] of text.matchAll(/\bconstexpr PerCPU(?:<StubRegister>)? (\w+) \{ StubRegister::(\w+), StubRegister::(\w+) \};/g))
+      found.set(name!, registers[cpus.indexOf(cpu)]);
   }
   return found;
 }
@@ -123,12 +152,23 @@ function lookupIn(body: Body, signature: Signature | undefined, aliases: Names, 
 
 function readNames(body: Body, registerOf: (expression: string) => string | undefined, structs: Map<string, string[]>): void {
   const doubtful = new Set<string>();
+  const chosenLater = new Set<string>();
   const set = (name: string, register: string | undefined) => {
     if (body.names.has(name) && body.names.get(name) !== register) doubtful.add(name);
     body.names.set(name, register);
   };
   for (let place = 0; place < body.lines.length; ++place) {
     const line = body.lines[place]!.trim();
+    const unset = /^GPRReg (\w+) = InvalidGPRReg;$/.exec(line);
+    if (unset) {
+      chosenLater.add(unset[1]!);
+      continue;
+    }
+    const chosen = /^(\w+) = (.+);$/.exec(line);
+    if (chosen && chosenLater.has(chosen[1]!)) {
+      set(chosen[1]!, registerOf(chosen[2]!));
+      continue;
+    }
     const declared = /^(?:const |constexpr |static )*(?:GPRReg|auto) (\w+) = (.+);$/.exec(line);
     if (declared) {
       set(declared[1]!, registerOf(declared[2]!));
@@ -181,8 +221,8 @@ function judge(files: Map<string, string>, tables: Tables): { problems: string[]
   for (const cpu of cpus) {
     const registers = tables.get(cpu)!;
     const others = tables.get(cpus.find(other => other !== cpu)!)!;
-    const texts = new Map([...files].map(([file, text]) => [file, linesFor(text, cpu).join("\n")]));
-    const aliases = aliasesIn(texts.values());
+    const texts = new Map([...files].map(([file, text]) => [file, armsFor(linesFor(text, cpu), cpu).join("\n")]));
+    const aliases = aliasesIn(texts.values(), cpu);
     for (const [file, text] of texts) {
       const bodies = bodiesIn(text.split("\n"));
       const signatures = signaturesIn(text);
@@ -248,13 +288,18 @@ function noticesClashes(tables: Tables): boolean {
       ],
     ]);
   const taken = (register: string) => `    const GPRReg other = jit.reuseScratch(StubRegister::${register});`;
+  const chosen = (onX86_64: string, onARM64: string) =>
+    `    GPRReg other = InvalidGPRReg;\n    if (isX86_64())\n        other = jit.reuseScratch(StubRegister::${onX86_64});\n    else {\n        other = jit.reuseScratch(StubRegister::${onARM64});\n    }`;
   const found = (declaration: string) => judge(sample(declaration), tables).problems;
   const says = (problems: string[], cpu: string) => problems.length === 1 && problems[0]!.includes(`on ${cpu} alone`);
   return (
     says(found(taken("R0")), "ARM64") &&
     says(found(taken("T12")), "X86_64") &&
     !found(taken("T10")).length &&
-    !found(`#if CPU(X86_64)\n${taken("R0")}\n#else\n${taken("T10")}\n#endif`).length
+    !found(`#if CPU(X86_64)\n${taken("R0")}\n#else\n${taken("T10")}\n#endif`).length &&
+    !found(chosen("R0", "T12")).length &&
+    says(found(chosen("T12", "T12")), "X86_64") &&
+    says(found("    const GPRReg other = isARM64() ? jit.reuseScratch(StubRegister::R0) : jit.reuseScratch(StubRegister::T10);"), "ARM64")
   );
 }
 

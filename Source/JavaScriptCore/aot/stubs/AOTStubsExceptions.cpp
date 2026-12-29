@@ -29,9 +29,9 @@
 namespace JSC { namespace AOT {
 
 static constexpr GPRReg A2 = gprOf(StubRegister::A2);
-static constexpr GPRReg T9 = gprOf(StubRegister::T9);
-static constexpr GPRReg T10 = gprOf(StubRegister::T10);
-static constexpr GPRReg savedVM = GPRInfo::regCS0;
+static constexpr PerCPUGPR T9 { gprOf(StubRegister::T9) };
+static constexpr PerCPUGPR T10 { gprOf(StubRegister::T10) };
+static constexpr PerCPUGPR savedVM { GPRInfo::regCS0 };
 
 static_assert(noOverlap(T10, T11, A0, GPRInfo::regT1) && noOverlap(T11, A1));
 static_assert(noOverlap(GPRInfo::returnValueGPR, A2));
@@ -56,7 +56,7 @@ static void callLookupExceptionHandler(StubAssembler& jit)
 static void restoreCalleeSavesAndClearBuffer(StubAssembler& jit, GPRReg vm, GPRReg scratch)
 {
     jit.restoreCalleeSavesFromVMEntryFrameCalleeSavesBuffer(vm, scratch);
-    const RegisterAtOffsetList& saved = *RegisterSet::vmCalleeSaveRegisterOffsets();
+    const RegisterAtOffsetList& saved = *TargetRegisters::vmCalleeSaveRegisterOffsets();
     for (unsigned i = 0; i < saved.registerCount(); ++i) {
         if (saved.at(i).reg().isGPR())
             jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), Address(scratch, saved.at(i).offset()));
@@ -77,17 +77,14 @@ static void jumpToGenericUnwindTarget(StubAssembler& jit)
     jit.storePtr(savedVM, Address(GPRInfo::regT1, AOT_INSTANCE_OFFSET(vm)));
     jit.move(TrustedImm64(JSValue::NativeCalleeTag), GPRInfo::regT1);
     jit.store64(GPRInfo::regT1, CCallHelpers::addressFor(CallFrameSlot::callee));
-    jit.loadPtr(Address(savedVM, OBJECT_OFFSETOF(VM, targetMachinePCForThrow)), GPRInfo::regT1);
+    jit.loadPtr(Address(savedVM, targetLayout().offsetOfTargetMachinePCForThrowInVM), GPRInfo::regT1);
     jit.farJump(GPRInfo::regT1, ExceptionHandlerPtrTag);
 }
 
 static void loadStackPointerOfHandler(StubAssembler& jit)
 {
-#if CPU(X86_64)
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.exceptions.stackPointerOfHandler)), CCallHelpers::stackPointerRegister);
-#else
-    UNUSED_PARAM(jit);
-#endif
+    if (isX86_64())
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.exceptions.stackPointerOfHandler)), CCallHelpers::stackPointerRegister);
 }
 
 void emitUnwind(StubAssembler& jit)
@@ -129,15 +126,11 @@ void generateHandleException(StubAssembler& jit)
 
 void generateHandleExceptionPreservingRegisters(StubAssembler& jit)
 {
-    constexpr GPRReg sp = CCallHelpers::stackPointerRegister;
-#if CPU(X86_64)
-    constexpr GPRReg landingPad = CCallHelpers::s_scratchRegister;
-#else
-    constexpr GPRReg landingPad = T9;
-#endif
+    const GPRReg sp = CCallHelpers::stackPointerRegister;
+    constexpr PerCPUGPR landingPad { CCallHelpers::s_scratchRegister, valueOn(Architecture::ARM64, T9) };
     static_assert(noOverlap(landingPad, A2, savedVM));
     Vector<Reg, 48> registers;
-    RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters()).forEach([&](Reg reg) {
+    TargetRegisters::registersToSaveForCCall(TargetRegisters::allScalarRegisters()).forEach([&](Reg reg) {
         if (reg != Reg(landingPad))
             registers.append(reg);
     });
@@ -183,7 +176,7 @@ void generateThrowStackOverflow(StubAssembler& jit)
 
 void generateCatch(StubAssembler& jit)
 {
-    constexpr GPRReg vm = GPRInfo::regT3;
+    const GPRReg vm = GPRInfo::regT3;
     jit.load64(CCallHelpers::addressFor(CallFrameSlot::callee), vm);
     jit.and64(TrustedImm64(JSValue::NativeCalleeMask), vm, GPRInfo::regT0);
     Jump isJSCallee = jit.branch64(CCallHelpers::NotEqual, GPRInfo::regT0, TrustedImm64(JSValue::NativeCalleeTag));
@@ -195,9 +188,9 @@ void generateCatch(StubAssembler& jit)
     vmReady.link(&jit);
 
     restoreCalleeSavesAndClearBuffer(jit, vm, GPRInfo::regT0);
-    jit.loadPtr(Address(vm, VM::callFrameForCatchOffset()), GPRInfo::callFrameRegister);
-    jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), Address(vm, VM::callFrameForCatchOffset()));
-    jit.loadPtr(Address(vm, OBJECT_OFFSETOF(VM, targetMachinePCAfterCatch)), GPRInfo::regT1);
+    jit.loadPtr(Address(vm, targetLayout().offsetOfCallFrameForCatchInVM), GPRInfo::callFrameRegister);
+    jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), Address(vm, targetLayout().offsetOfCallFrameForCatchInVM));
+    jit.loadPtr(Address(vm, targetLayout().offsetOfTargetMachinePCAfterCatchInVM), GPRInfo::regT1);
     loadStackPointerOfHandler(jit);
     jit.farJump(GPRInfo::regT1, ExceptionHandlerPtrTag);
 }
@@ -221,20 +214,20 @@ void generateRejectInFrame(StubAssembler& jit)
 
 void generateRejectAwaitedCall(StubAssembler& jit)
 {
-    constexpr GPRReg sp = CCallHelpers::stackPointerRegister;
+    const GPRReg sp = CCallHelpers::stackPointerRegister;
     static_assert(stackAlignmentBytes() == 2 * sizeof(void*));
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.exceptions.stackPointerOfHandler)), T9);
     jit.move(T9, sp);
-#if CPU(X86_64)
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.exceptions.returnAddressOfAwaitedCall)), T9);
-    jit.push(T9);
-    jit.emitFunctionPrologue();
-#else
-    // The unwinder has signed it for this frame record.
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.exceptions.returnAddressOfAwaitedCall)), T9);
-    jit.pushPair(GPRInfo::callFrameRegister, T9);
-    jit.move(sp, GPRInfo::callFrameRegister);
-#endif
+    if (isX86_64()) {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.exceptions.returnAddressOfAwaitedCall)), T9);
+        jit.push(T9);
+        jit.emitFunctionPrologue();
+    } else {
+        // The unwinder has signed it for this frame record.
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.exceptions.returnAddressOfAwaitedCall)), T9);
+        jit.pushPair(GPRInfo::callFrameRegister, T9);
+        jit.move(sp, GPRInfo::callFrameRegister);
+    }
     jit.subPtr(TrustedImm32(stackAlignmentBytes()), sp);
     jit.storePtr(GPRInfo::callFrameRegister, Address(sp));
     jit.storePtr(GPRInfo::callFrameRegister, Address(sp, sizeof(void*)));

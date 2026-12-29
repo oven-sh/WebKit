@@ -874,7 +874,9 @@ public:
     };
     bool mayHaveICEntrypointInImage() const;
     RegisterAtOffsetList icEntrypointSavedRegisters() const;
-    bool emitJSToWasmICEntrypoint(CCallHelpers&, const RegisterAtOffsetList& registersToSpill, void* boxedCallee, std::optional<ICEntrypointImagePointers>) const;
+    RegisterAtOffsetList icEntrypointSavedRegistersOfOtherCPU() const;
+    bool emitJSToWasmICEntrypoint(CCallHelpersOfThisCPU&, const RegisterAtOffsetList& registersToSpill, void* boxedCallee, std::optional<ICEntrypointImagePointers>) const;
+    bool emitJSToWasmICEntrypoint(CCallHelpersOfOtherCPU&, const RegisterAtOffsetList& registersToSpill, void* boxedCallee, std::optional<ICEntrypointImagePointers>) const;
 #endif
 
     uint32_t headerAndArgumentStackSizeInBytes(CallRole) const;

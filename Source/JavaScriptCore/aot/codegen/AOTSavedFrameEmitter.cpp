@@ -86,17 +86,15 @@ static void emitSiteWordMove(CCallHelpers& jit, UseOfCallResult use, uint64_t wo
         jit.move(CCallHelpers::TrustedImm64(word), siteWord);
         return;
     }
-#if CPU(X86_64)
-    if (use == UseOfCallResult::AwaitAlone) {
-        RELEASE_ASSERT(siteWord == gprOf(resumeModeRegister));
-        for (uint8_t byte : moveIntoSiteWordOfAwaitedCall)
-            jit.m_assembler.buffer().putByte(static_cast<int8_t>(byte));
-        jit.m_assembler.buffer().putInt(static_cast<int32_t>(word));
-        return;
+    if (isX86_64()) {
+        if (use == UseOfCallResult::AwaitAlone) {
+            RELEASE_ASSERT(siteWord == gprOf(resumeModeRegister));
+            for (uint8_t byte : moveIntoSiteWordOfAwaitedCall)
+                jit.x86Assembler().buffer().putByte(static_cast<int8_t>(byte));
+            jit.x86Assembler().buffer().putInt(static_cast<int32_t>(word));
+            return;
+        }
     }
-#else
-    UNUSED_PARAM(use);
-#endif
     jit.move(CCallHelpers::TrustedImm32(static_cast<uint32_t>(word)), siteWord);
 }
 
@@ -122,11 +120,11 @@ StubCallResult SavedFrameEmitter::suspend(const ValueContext& value, StubKey key
     }
 
     RegisterSet lateClobbered = summary.clobbered;
-    lateClobbered.merge(RegisterSet::macroClobberedGPRs());
+    lateClobbered.merge(TargetRegisters::macroClobberedGPRs());
     lateClobbered.add(siteWordRegister, IgnoreVectors);
     CallPatchpointRequest request {
         .resultType = type,
-        .earlyClobbered = RegisterSet::macroClobberedGPRs(),
+        .earlyClobbered = TargetRegisters::macroClobberedGPRs(),
         .lateClobbered = lateClobbered,
         .effects = catalog.effectsOf(key),
         .argumentBufferAccess = ArgumentBufferAccess::ReadsAndWrites,
@@ -181,14 +179,12 @@ StubCallResult SavedFrameEmitter::suspend(const ValueContext& value, StubKey key
         if (params.value()->leavesMoveOutOfResultToCallee())
             records->stubCalls.enterNextStubInFront(params.value()->registerThatCalleeFillsOutOfResult(), params.value()->registerThatCalleeMovesIntoResult());
         records->stubCalls.call(jit, key, OptionalIndex { site });
-#if CPU(X86_64)
-        if (isInLoop) {
-            for (uint8_t byte : leaveFunctionIfCarryIsSet)
-                jit.m_assembler.buffer().putByte(static_cast<int8_t>(byte));
+        if (isX86_64()) {
+            if (isInLoop) {
+                for (uint8_t byte : leaveFunctionIfCarryIsSet)
+                    jit.x86Assembler().buffer().putByte(static_cast<int8_t>(byte));
+            }
         }
-#else
-        UNUSED_PARAM(isInLoop);
-#endif
     });
     calls.finishCallPatchpoint(value, patch, site, request);
     StubCallResult result = hasMode ? StubCallResult { m_out.extract(patch, 0), m_out.extract(patch, 1) } : StubCallResult { patch, nullptr };
@@ -265,7 +261,7 @@ Word32 SavedFrameEmitter::wordBehindReturnAddress(int32_t offset)
     patch->effects = Machine::Effects::none();
     patch->effects.reads = Machine::HeapSet::top();
     patch->setNeedsFrameRecord(true);
-    patch->clobber(RegisterSet::macroClobberedGPRs());
+    patch->clobber(TargetRegisters::macroClobberedGPRs());
     patch->setGenerator([offset](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         jit.load32(ReturnAddressToLookAt::load(jit, GPRInfo::callFrameRegister, params[0].gpr()).at(offset), params[0].gpr());
@@ -410,12 +406,12 @@ struct LeafStepOfGenerator {
 };
 
 static constexpr std::array leafGPRs { gprOf(StubRegister::T9), gprOf(StubRegister::T11), gprOf(StubRegister::T13) };
-static constexpr GPRReg scratchOfLeafStep = gprOf(StubRegister::T14);
+static constexpr PerCPUGPR scratchOfLeafStep { gprOf(StubRegister::T14) };
 static_assert(areDistinctOnEveryISA(StubRegister::A0, StubRegister::A1, StubRegister::A2, StubRegister::T9, StubRegister::T10, StubRegister::T11, StubRegister::T13, StubRegister::T14));
 static_assert(areDistinctOnEveryISA(leafStepGeneratorRegister, StubRegister::R0, StubRegister::A1, StubRegister::A2, StubRegister::T9, StubRegister::T10, StubRegister::T11, StubRegister::T13, StubRegister::T14));
 static constexpr uint8_t numberOfLeafFPRs = 7;
-static constexpr GPRReg frameOfLeafStep = gprOf(leafStepFrameRegister);
-static constexpr GPRReg statusOfLeafStep = gprOf(resumeModeRegister);
+static constexpr PerCPUGPR frameOfLeafStep { gprOf(leafStepFrameRegister) };
+static constexpr PerCPUGPR statusOfLeafStep { gprOf(resumeModeRegister) };
 static constexpr GPRReg leafStepSentValue = gprOf(StubRegister::A2);
 static FPRReg leafFPR(uint8_t place) { return FPRInfo::toArgumentRegister(place); }
 
@@ -504,7 +500,7 @@ static void emitLeafStep(CCallHelpers& jit, StubCalls& stubCalls, const LeafStep
         jit.sub64(scratchOfLeafStep, calculated);
         isCalculated.link(&jit);
     };
-    auto right = [&](const InstructionOfLeafStep& instruction) {
+    auto right = [&](const InstructionOfLeafStep& instruction) -> GPRReg {
         if (!instruction.rightIsConstant)
             return leafGPRs[instruction.right];
         jit.move(CCallHelpers::TrustedImm64(instruction.bits), scratchOfLeafStep);
@@ -1472,7 +1468,7 @@ void SavedFrameEmitter::generateNewHeapWords(const ValueContext& value)
         define(value, undefined());
         return;
     }
-    if (numberOfWords <= SavedFrame::maxWordsAllocatedInStub) {
+    if (numberOfWords <= SavedFrame::maxWordsAllocatedInStub(targetLayout().largeCutoff)) {
         define(value, boxCell(CellPointer(callStub(value, AOT::newHeapFrame(), { m_out.constInt64(numberOfWords), m_out.intPtrZero }).first)));
         return;
     }
@@ -2561,7 +2557,7 @@ void SavedFrameEmitter::storeResumeAddress(unsigned entrypoint, LValue frame)
     patch->effects = Machine::Effects::none();
     m_heaps.decoratePatchpointWrite(&fields, patch);
     patch->appendSomeRegister(frame);
-    patch->clobber(RegisterSet::macroClobberedGPRs());
+    patch->clobber(TargetRegisters::macroClobberedGPRs());
     patch->setGenerator([entrypoint](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         emitModifierOfResumeAddress(jit, params[0].gpr());
@@ -2584,7 +2580,7 @@ void SavedFrameEmitter::makeHeapFrame(const ValueContext& firstYield, CellPointe
     constexpr bool signatureNeedsAddressOfFrame = ENABLE_RETURN_ADDRESS_SIGNING;
     LValue resumeAddress = signatureNeedsAddressOfFrame ? m_out.int64Zero : addressOfEntrypoint(entrypoint);
     LValue frame;
-    if (m_numberOfWordsInHeapFrame <= SavedFrame::maxWordsAllocatedInStub)
+    if (m_numberOfWordsInHeapFrame <= SavedFrame::maxWordsAllocatedInStub(targetLayout().largeCutoff))
         frame = callStub(firstYield, AOT::newHeapFrame(), { m_out.constInt64(m_numberOfWordsInHeapFrame), resumeAddress }).first;
     else
         frame = callOperation<CellPointer>(firstYield, RuntimeOperation::NewHeapFrame, { word32(static_cast<int32_t>(m_numberOfWordsInHeapFrame)), Pointer(resumeAddress) }).value();
@@ -2812,7 +2808,7 @@ void SavedFrameEmitter::generateTakeGeneratorLeftInPlace(const ValueContext& val
         patch->effects = Machine::Effects::none();
 #if ENABLE(RETURN_ADDRESS_SIGNING)
         patch->appendSomeRegister(words.value());
-        patch->clobber(RegisterSet::macroClobberedGPRs());
+        patch->clobber(TargetRegisters::macroClobberedGPRs());
         patch->setGenerator([records = &m_records, unit = CodeUnit { value->function(), CodeRole::SlowBody }](CCallHelpers& jit, const Machine::PatchParameters& params) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             emitModifierOfResumeAddress(jit, params[1].gpr());
@@ -2833,9 +2829,8 @@ void SavedFrameEmitter::generateIsCallDelegated(const ValueContext& value)
 {
     ValueID callee = value->calleeOperand();
     defineTestByBranching(value, [&](BranchTargets targets) {
-#if CPU(X86_64)
-        branchUnless(equal(wordBehindReturnAddress(0), word32(std::bit_cast<int32_t>(headOfDelegationMark))), targets.notTaken.block());
-#endif
+        if (isX86_64())
+            branchUnless(equal(wordBehindReturnAddress(0), word32(std::bit_cast<int32_t>(headOfDelegationMark))), targets.notTaken.block());
         branchUnless(equal(wordBehindReturnAddress(offsetOfDelegationMark), word32(delegationMark)), targets.notTaken.block());
 
         constexpr ptrdiff_t offsetOfStructureID = FunctionRareData::offsetOfInternalFunctionAllocationProfile() + InternalFunctionAllocationProfile::offsetOfStructureID();

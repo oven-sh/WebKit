@@ -22,12 +22,6 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
-#if CPU(ARM64)
-static constexpr bool targetHasJSCVT = CPUFeatureSet::buildTarget().contains(CPUFeature::JSCVT);
-#else
-static constexpr bool targetHasJSCVT = false;
-#endif
-
 struct RunDirective {
     String prefix;
     String command;
@@ -101,7 +95,7 @@ struct TestFile {
     std::span<const CheckLine> checkLinesFor(StringView prefix) const;
 };
 
-TestFile parseTestFile(String&& text, Architecture = hostArchitecture(), const String& folder = { });
+TestFile parseTestFile(String&& text, Architecture = targetArchitecture(), const String& folder = { });
 bool holds(StatisticComparison, uint64_t actual, uint64_t expected);
 
 } } } // namespace JSC::AOT::Typed

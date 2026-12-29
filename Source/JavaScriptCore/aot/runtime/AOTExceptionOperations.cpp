@@ -81,7 +81,7 @@ SUPPRESS_ASAN static const void* returnAddressOfPolledCall(void* callerStackPoin
 
 static bool hasCollectedInPolledCall(VM& vm, void* callerStackPointer, CallFrame* frameOfPollStub)
 {
-    CallFrame* framePointerOfCaller = isX86() ? static_cast<CallFrame*>(frameOfPollStub->callerFrameOrEntryFrame()) : frameOfPollStub;
+    CallFrame* framePointerOfCaller = ThisCPU::isX86() ? static_cast<CallFrame*>(frameOfPollStub->callerFrameOrEntryFrame()) : frameOfPollStub;
     std::optional<CompiledFrameIterator> frames = CompiledFrameIterator::tryCreate(vm, framePointerOfCaller, returnAddressOfPolledCall(callerStackPointer), vm.topEntryFrame, CompiledFrameIterator::OperationState::MayNotHaveCalled, callerStackPointer);
     return frames && !frames->isAtEnd() && frames->callSite().address == vm.aotState().returnAddressOfCallThatCollected;
 }
@@ -1070,7 +1070,7 @@ struct DecodedThrowSite {
 
 static uint32_t wordBehindCall(const uint32_t* site, size_t index)
 {
-    return WTF::unalignedLoad<uint32_t>(reinterpret_cast<const uint8_t*>(site) + (index + 1) * ThrowSiteWord::sizeOfWordBehindCall - sizeof(uint32_t));
+    return WTF::unalignedLoad<uint32_t>(reinterpret_cast<const uint8_t*>(site) + (index + 1) * ThrowSiteWord::sizeOfWordBehindCall.onThisCPU() - sizeof(uint32_t));
 }
 
 static DecodedThrowSite decodeThrowSite(const uint64_t* registers, const uint32_t* site, ThrowSiteSource source)
@@ -1085,14 +1085,14 @@ static DecodedThrowSite decodeThrowSite(const uint64_t* registers, const uint32_
         words = localWords.data();
         break;
     case ThrowSiteSource::WordInRegister: {
-        uint64_t wordsInRegister = registers[static_cast<unsigned>(throwWordGPR)];
+        uint64_t wordsInRegister = registers[static_cast<unsigned>(throwWordGPR.onThisCPU())];
         localWords[0] = static_cast<uint32_t>(wordsInRegister);
         localWords[1] = static_cast<uint32_t>(wordsInRegister >> 32);
         words = localWords.data();
         break;
     }
     case ThrowSiteSource::FaultSite: {
-        auto faultSite = Image::current()->faultSiteAt(reinterpret_cast<const uint8_t*>(site) - sizeOfNearCall);
+        auto faultSite = Image::current()->faultSiteAt(reinterpret_cast<const uint8_t*>(site) - sizeOfNearCall.onThisCPU());
         RELEASE_ASSERT(faultSite);
         localWords = faultSite->throwSite;
         words = localWords.data();
@@ -1118,9 +1118,9 @@ static JSValue throwSiteValue(const Instance* instance, const uint64_t* register
         return jsUndefined();
     RELEASE_ASSERT(!decoded.word.holdsNameInRegisterNumber());
     unsigned number = decoded.word.registerNumber;
-    RELEASE_ASSERT(number < ThrowSiteWord::numberOfStoredFPRs);
+    RELEASE_ASSERT(number < ThrowSiteWord::numberOfStoredFPRs.onThisCPU());
     uint64_t bits = registers[number];
-    uint64_t floatingPointBits = registers[ThrowSiteWord::numberOfStoredGPRs + number];
+    uint64_t floatingPointBits = registers[ThrowSiteWord::numberOfStoredGPRs.onThisCPU() + number];
     JSValue value;
     switch (static_cast<Typed::Representation>(decoded.word.representation)) {
     case Typed::Representation::Void:
@@ -1223,7 +1223,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTThrowAtSite, void, (Instance* instance, con
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTThrowAtSite);
     site = removeReturnAddressSignature(site);
     if (static_cast<ThrowSiteSource>(source) == ThrowSiteSource::FaultSite)
-        const_cast<uint64_t*>(registers)[static_cast<unsigned>(registerWrittenAtFaults)] = instance->state->registerBeforeFault;
+        const_cast<uint64_t*>(registers)[static_cast<unsigned>(registerWrittenAtFaults.onThisCPU())] = instance->state->registerBeforeFault;
     DecodedThrowSite decoded = decodeThrowSite(registers, site, static_cast<ThrowSiteSource>(source));
     if (decoded.word.stopsAtFalseProof()) {
         EncodedJSValue found = static_cast<Typed::Representation>(decoded.word.representation) != Typed::Representation::Void ? registers[decoded.word.registerNumber] : 0;

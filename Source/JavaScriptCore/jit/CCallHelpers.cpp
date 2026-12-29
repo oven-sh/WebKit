@@ -34,6 +34,8 @@
 #include "ShadowChicken.h"
 #include <wtf/TZoneMallocInlines.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(CCallHelpers);
@@ -121,5 +123,7 @@ void CCallHelpers::emitCTIThunkEpilogue()
 }
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(CODE_GENERATION)

@@ -23,6 +23,8 @@
 #include <algorithm>
 #include <wtf/HashSet.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace B3 {
 
 std::optional<MovedLoad> MovedLoad::of(const Procedure& proc, const Value* value)
@@ -582,5 +584,7 @@ bool MovedLoadLog::insertChecks(Procedure& proc, RefPtr<DifferenceReport> report
 }
 
 } } // namespace JSC::B3
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(B3_JIT)

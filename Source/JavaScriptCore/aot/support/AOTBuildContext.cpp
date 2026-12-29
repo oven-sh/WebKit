@@ -19,7 +19,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(BuildContext);
 
 BuildContext::BuildContext(const Wire::CompileOptions& wire, const HostThreadPool* hostPool)
     : m_options(CompileOptions::fromWire(wire, m_diagnostics))
-    , m_assemblerPolicy(AssemblerPolicy::forImage(CPUFeatureSet::fromBits(static_cast<uint32_t>(m_options.recorded.targetFeatures))))
+    , m_assemblerPolicy(AssemblerPolicy::forImage(CPUFeatureSet::fromBits(static_cast<uint32_t>(m_options.recorded.targetFeatures)), targetLayout()))
     , m_parallelLoops(m_options.threadCount, hostPool)
     , m_regExpSummaries(makeUnique<RegExpSummaries>(static_cast<unsigned>(Limits::regExpParenthesesDepth)))
     , m_formatPatternPlans(makeUniqueWithoutFastMallocCheck<Typed::FormatPatternPlans>())

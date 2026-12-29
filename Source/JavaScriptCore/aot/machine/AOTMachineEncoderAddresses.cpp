@@ -11,7 +11,9 @@
 #include "AOTSlotRepresentation.h"
 #include <wtf/CheckedArithmetic.h>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static_assert(registerWrittenAtFaults == scratchGPR);
 
@@ -28,7 +30,7 @@ static AddressForm resolvedAddressAt(GPRReg base, int64_t offset)
 static AddressForm resolvedAddressInFrame(const Encoder& encoder, int64_t offsetFromFP)
 {
     RELEASE_ASSERT(encoder.m_frameIsSetUp);
-    MacroAssembler::Address address = encoder.m_frame.addressInFrame(static_cast<intptr_t>(offsetFromFP));
+    MacroAssembler::Address address = encoder.m_frame.addressInFrame(architecture, static_cast<intptr_t>(offsetFromFP));
     return resolvedAddressAt(address.base, address.offset);
 }
 
@@ -210,6 +212,8 @@ void Encoder::recordTrappingAccess(const Operation* access, const AddressForm& a
     m_proc.m_trappingAccesses.append(m_arena, TrappingAccess { instruction, trappingLoad->origin(), reference, isNarrow });
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(AOT)

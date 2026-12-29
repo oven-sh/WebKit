@@ -109,7 +109,7 @@ inline Structure* JSFinalObject::createStructure(VM& vm, JSGlobalObject* globalO
 
 inline void JSObject::setButterfly(VM& vm, Butterfly* butterfly)
 {
-    if (isX86() || vm.heap.hasConcurrentReaders()) {
+    if (ThisCPU::isX86() || vm.heap.hasConcurrentReaders()) {
         WTF::storeStoreFence();
         butterflyRef().set(vm, this, butterfly);
         WTF::storeStoreFence();
@@ -121,7 +121,7 @@ inline void JSObject::setButterfly(VM& vm, Butterfly* butterfly)
 
 inline void JSObject::nukeStructureAndSetButterfly(VM& vm, StructureID oldStructureID, Butterfly* butterfly)
 {
-    if (isX86() || vm.heap.hasConcurrentReaders()) {
+    if (ThisCPU::isX86() || vm.heap.hasConcurrentReaders()) {
         setStructureIDDirectly(oldStructureID.nuke());
         WTF::storeStoreFence();
         butterflyRef().set(vm, this, butterfly);

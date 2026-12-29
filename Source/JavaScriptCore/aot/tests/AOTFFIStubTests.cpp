@@ -256,11 +256,11 @@ static void testLayout()
     FFIStubs stubs = generateWith({ });
     const FFI::StubDirectory& directory = directoryOf(stubs);
 
-    AOT_TEST_CHECK(stubs.codeAlignment == imagePageSize);
-    AOT_TEST_CHECK(!stubs.code.isEmpty() && !(stubs.code.size() % imagePageSize));
+    AOT_TEST_CHECK(stubs.codeAlignment == imagePageSizeOfThisRuntime);
+    AOT_TEST_CHECK(!stubs.code.isEmpty() && !(stubs.code.size() % imagePageSizeOfThisRuntime));
     AOT_TEST_CHECK(directory.numberOfCallbackEntries == expectedNumberOfEntries);
-    AOT_TEST_CHECK(directory.callbackContextSize == imagePageSize);
-    AOT_TEST_CHECK(!(directory.callbackContext % imagePageSize));
+    AOT_TEST_CHECK(directory.callbackContextSize == imagePageSizeOfThisRuntime);
+    AOT_TEST_CHECK(!(directory.callbackContext % imagePageSizeOfThisRuntime));
     AOT_TEST_CHECK(directory.callbackContext + directory.callbackContextSize == stubs.code.size());
     AOT_TEST_CHECK(stubs.callbackContextOffset == directory.callbackContext && stubs.callbackContextSize == directory.callbackContextSize);
     AOT_TEST_CHECK(stubs.directory.size() == FFI::StubDirectory::sizeWithEntries(expectedNumberOfEntries) && !(directory.invoke % 16));
@@ -294,7 +294,7 @@ static void testOpenProgramHasStubs()
     const ImageHeader& header = headerOf(*output);
     FFIStubs stubs = generateWith({ noCodeFromDiskWord });
     AOT_TEST_CHECK(header.code.ffiCodeSize == stubs.code.size());
-    AOT_TEST_CHECK(!(header.code.ffiCodeOffset % imagePageSize));
+    AOT_TEST_CHECK(!(header.code.ffiCodeOffset % imagePageSizeOfThisRuntime));
     AOT_TEST_CHECK(static_cast<uint64_t>(header.code.ffiCodeOffset) + header.code.ffiCodeSize <= header.codeSize);
     AOT_TEST_CHECK(header.codeOffset + header.codeSize <= image.size());
     AOT_TEST_CHECK(equalSpans(image.subspan(header.codeOffset + header.code.ffiCodeOffset, header.code.ffiCodeSize), stubs.code.span()));

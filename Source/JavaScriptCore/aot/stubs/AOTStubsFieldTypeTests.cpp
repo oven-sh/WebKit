@@ -63,13 +63,13 @@ void branchUnlessTypeAccepts(StubAssembler& jit, const TypeTestRegisters& r, Jum
     JumpList testFailed;
 
     auto loadTypeRecord = [&](GPRReg result) {
-#if CPU(X86_64)
-        jit.zeroExtend32ToWord(r.type, result);
-        jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.tables)), result);
-#else
-        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.tables)), result);
-        jit.addZeroExtend64(result, r.type, result);
-#endif
+        if (isX86_64()) {
+            jit.zeroExtend32ToWord(r.type, result);
+            jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.tables)), result);
+        } else {
+            jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.tables)), result);
+            jit.addZeroExtend64(result, r.type, result);
+        }
     };
     auto decideByPrimitive = [&](uint16_t primitive) {
         isRejected.append(jit.branchTest32(CCallHelpers::Zero, r.scratch, TrustedImm32(primitive)));

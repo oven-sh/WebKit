@@ -2822,7 +2822,7 @@ ALWAYS_INLINE auto FunctionParser<Context>::parseNestedBlocksEagerly(std::span<c
         if (peekInt7(pc, kindByte) && isValidTypeKind(kindByte)) [[likely]] {
             TypeKind typeKind = static_cast<TypeKind>(kindByte);
             Type type = { typeKind, invalidTypeIndex };
-            if (!(type.isVoid() || isValueType(type))) [[unlikely]]
+            if (!(type.isVoid() || m_info.isValueType(type))) [[unlikely]]
                 return { };
             inlineSignature = BlockSignature { type };
             pc = pc.subspan(1);
@@ -2871,7 +2871,7 @@ ALWAYS_INLINE auto FunctionParser<Context>::parseBlockSignature(std::span<const 
             return parseReftypeSignature(pc, info, result);
 
         Type type = { typeKind, invalidTypeIndex };
-        WASM_FUNCTION_PARSER_FAIL_IF(!(isValueType(type) || type.isVoid()), "result type of block: "_s, makeString(type.kind()), " is not a value type or Void"_s);
+        WASM_FUNCTION_PARSER_FAIL_IF(!(info.isValueType(type) || type.isVoid()), "result type of block: "_s, makeString(type.kind()), " is not a value type or Void"_s);
 
         result = BlockSignature { type };
         pc = pc.subspan(1);
@@ -4192,7 +4192,7 @@ auto FunctionParser<Context>::parseGetGlobalBody(std::span<const uint8_t>& pc) -
     uint32_t index;
     WASM_FAIL_IF_HELPER_FAILS(parseIndexForGlobal(pc, index));
     Type resultType = m_info.globals[index].type;
-    ASSERT(isValueType(resultType));
+    ASSERT(m_info.isValueType(resultType));
 
     if (resultType.isV128())
         m_context.at(pc).notifyFunctionUsesSIMD();
@@ -4215,7 +4215,7 @@ auto FunctionParser<Context>::parseSetGlobalBody(std::span<const uint8_t>& pc) -
     WASM_TRY_POP_EXPRESSION_STACK_INTO(value, "set_global value"_s);
 
     Type globalType = m_info.globals[index].type;
-    ASSERT(isValueType(globalType));
+    ASSERT(m_info.isValueType(globalType));
 
     WASM_VALIDATOR_FAIL_IF(!isSubtype(value.type(), globalType), "set_global "_s, index, " with type "_s, globalType.kind(), " with a variable of type "_s, value.type().kind());
 
@@ -4945,7 +4945,7 @@ WASM_PARSER_PRESERVE_NONE auto FunctionParser<Context>::parseExtSIMDOp(FunctionP
 {
     chargeExecutionCost(pendingCostOps);
 #if ENABLE(B3_JIT)
-    WASM_HANDLER_PARSER_FAIL_IF(!Options::useWasmSIMD(), "wasm-simd is not enabled"_s);
+    WASM_HANDLER_PARSER_FAIL_IF(!parser->m_info.allowsSIMD(), "wasm-simd is not enabled"_s);
     parser->m_context.at(pc).notifyFunctionUsesSIMD();
 
     uint32_t extOp;
@@ -5757,7 +5757,7 @@ auto FunctionParser<Context>::parseUnreachableExpression(std::span<const uint8_t
 
 #if ENABLE(B3_JIT)
     case ExtSIMD: {
-        WASM_FUNCTION_PARSER_FAIL_IF(!Options::useWasmSIMD(), "wasm-simd is not enabled"_s);
+        WASM_FUNCTION_PARSER_FAIL_IF(!m_info.allowsSIMD(), "wasm-simd is not enabled"_s);
         m_context.at(pc).notifyFunctionUsesSIMD();
         WASM_FUNCTION_PARSER_FAIL_IF(!parseVarUInt32(pc, currentInstruction().extendedOpcode), "can't parse wasm extended opcode"_s);
         m_context.at(pc).willParseExtendedOpcode();

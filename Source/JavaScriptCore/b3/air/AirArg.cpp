@@ -43,8 +43,8 @@ bool Arg::isStackMemory() const
 {
     switch (kind()) {
     case Addr:
-        return base() == Air::Tmp(GPRInfo::callFrameRegister)
-            || base() == Air::Tmp(MacroAssembler::stackPointerRegister);
+        return base() == Air::Tmp(B3Target::callFrameRegister())
+            || base() == Air::Tmp(B3Target::stackPointerRegister());
     case ExtendedOffsetAddr:
     case Stack:
     case CallArg:

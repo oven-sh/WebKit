@@ -7,6 +7,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTTarget.h"
 #include <cstddef>
 #include <cstdint>
 #include <wtf/Assertions.h>
@@ -34,40 +35,34 @@ struct PrologueCheck {
     friend constexpr bool operator==(const PrologueCheck&, const PrologueCheck&) = default;
 };
 
-#if CPU(X86_64) && (OS(LINUX) || OS(DARWIN) || OS(WINDOWS))
+#if (CPU(X86_64) || (CPU(ARM64) && !defined(BUN_HARDENED))) && (OS(LINUX) || OS(DARWIN) || OS(WINDOWS))
 #define AOT_LOOP_POLLS_FAULT 1
-static constexpr size_t sizeOfLoopPoll = 7;
-#elif CPU(ARM64) && (OS(LINUX) || OS(DARWIN) || OS(WINDOWS)) && !defined(BUN_HARDENED)
-#define AOT_LOOP_POLLS_FAULT 1
-static constexpr size_t sizeOfLoopPoll = 4;
 #else
 #define AOT_LOOP_POLLS_FAULT 0
-static constexpr size_t sizeOfLoopPoll = 0;
 #endif
-static constexpr bool hasFaultingLoopPolls = !!sizeOfLoopPoll;
 
-static_assert(hasFaultingLoopPolls == !!AOT_LOOP_POLLS_FAULT);
-#if CPU(ARM64)
-static constexpr size_t sizeOfWordLoadedByLoopPoll = sizeof(uint64_t);
-#else
-static constexpr size_t sizeOfWordLoadedByLoopPoll = sizeof(uint32_t);
-#endif
-static constexpr ptrdiff_t offsetOfLeafPollInLoopPollPage = sizeOfWordLoadedByLoopPoll;
-static constexpr ptrdiff_t offsetOfPollLeavingOwedErrorInLoopPollPage = 2 * sizeOfWordLoadedByLoopPoll;
+static constexpr PerCPU<size_t> sizeOfFaultingLoopPoll { 7, 4 };
+static constexpr size_t sizeOfLoopPollOfThisRuntime = AOT_LOOP_POLLS_FAULT ? sizeOfFaultingLoopPoll.onThisCPU() : 0;
+
+inline bool targetHasFaultingLoopPolls() { return targetRuntime().sizeOfLoopPoll; }
+
+static constexpr PerCPU<size_t> sizeOfWordLoadedByLoopPoll { sizeof(uint32_t), sizeof(uint64_t) };
+static constexpr PerCPU<ptrdiff_t> offsetOfLeafPollInLoopPollPage { sizeOfWordLoadedByLoopPoll };
+static constexpr PerCPU<ptrdiff_t> offsetOfPollLeavingOwedErrorInLoopPollPage { 2 * sizeOfWordLoadedByLoopPoll };
 
 struct PollSite {
     uint32_t offset { 0 };
     bool callerIsFrameless { false };
     OptionalIndex callSite { };
 
-    constexpr uint32_t returnOffset() const { return offset + static_cast<uint32_t>(sizeOfLoopPoll); }
-    constexpr ptrdiff_t offsetInLoopPollPage() const { return callerIsFrameless ? offsetOfLeafPollInLoopPollPage : 0; }
+    uint32_t returnOffset() const { return offset + static_cast<uint32_t>(targetRuntime().sizeOfLoopPoll); }
+    constexpr PerCPU<ptrdiff_t> offsetInLoopPollPage() const { return callerIsFrameless ? offsetOfLeafPollInLoopPollPage : PerCPU<ptrdiff_t> { 0 }; }
 };
 
 static_assert(std::is_trivially_copyable_v<PrologueCheck> && sizeof(PrologueCheck) == 12);
 static_assert(std::is_trivially_copyable_v<PollSite> && sizeof(PollSite) == 12);
 static_assert(!(offsetOfLeafPollInLoopPollPage % sizeOfWordLoadedByLoopPoll) && !(offsetOfPollLeavingOwedErrorInLoopPollPage % sizeOfWordLoadedByLoopPoll));
-static_assert(PollSite { 16, false }.returnOffset() == 16 + sizeOfLoopPoll && !PollSite { 16, false }.offsetInLoopPollPage());
+static_assert(!PollSite { 16, false }.offsetInLoopPollPage());
 static_assert(PollSite { 16, true }.offsetInLoopPollPage() == offsetOfLeafPollInLoopPollPage);
 
 } // namespace JSC::AOT

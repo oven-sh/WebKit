@@ -906,9 +906,7 @@ bool canInvertBranch(const Inst& branch)
     switch (branch.kind.opcode) {
     case BranchOnFlags:
     case Branch8:
-#if CPU(X86_64)
     case Branch16:
-#endif
     case Branch32:
     case Branch64:
     case BranchTest8:

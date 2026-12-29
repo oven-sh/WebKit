@@ -39,10 +39,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT {
 
-static_assert(defaultLimitValue(LimitID::FieldsInKeyOrder, hostArchitecture()) == maxFieldsInOrder);
+static_assert(defaultLimit(LimitID::FieldsInKeyOrder) == maxFieldsInOrder);
 static_assert(maxKeyOrdersPerLayout <= UINT16_MAX);
 
-static constexpr uint32_t maxOrdersPerLayout = defaultLimitValue(LimitID::KeyOrdersPerLayout, hostArchitecture());
+static constexpr uint32_t maxOrdersPerLayout = defaultLimit(LimitID::KeyOrdersPerLayout);
 static_assert(maxOrdersPerLayout <= maxKeyOrdersPerLayout);
 
 static constexpr uint32_t initialTransitionTableSize = 512;

@@ -249,7 +249,7 @@ public:
     // SIMD
 
     NODELETE bool usesSIMD() { return m_usesSIMD; }
-    NODELETE void notifyFunctionUsesSIMD() { ASSERT(Options::useWasmSIMD()); m_usesSIMD = true; }
+    NODELETE void notifyFunctionUsesSIMD() { ASSERT(m_info.allowsSIMD()); m_usesSIMD = true; }
     [[nodiscard]] PartialResult addSIMDLoad(ExpressionType, uint64_t, ExpressionType&, uint8_t);
     [[nodiscard]] PartialResult addSIMDStore(ExpressionType, ExpressionType, uint64_t, uint8_t);
     [[nodiscard]] PartialResult addSIMDSplat(SIMDLane, ExpressionType, ExpressionType&);
@@ -547,6 +547,7 @@ public:
     {
         return m_parser->offset() - m_parser->currentOpcodeStartingOffset();
     }
+    uint32_t headerAndArgumentStackSizeInBytesOf(const RTT&, CallRole) const;
     void addTailCallCommonData(uint32_t headerAndArgumentStackSizeInBytes);
     NODELETE void didFinishParsingLocals()
     {
@@ -978,12 +979,20 @@ IPIntGenerator::ExpressionType IPIntGenerator::addSIMDConstant(v128_t)
     return { };
 }
 
+// BBQ takes the size of its frames from this, and the signature remembers the size for this processor.
+ALWAYS_INLINE uint32_t IPIntGenerator::headerAndArgumentStackSizeInBytesOf(const RTT& signature, CallRole role) const
+{
+    if (auto* convention = m_info.conventionOfImage) [[unlikely]]
+        return convention->headerAndArgumentStackSizeInBytes(signature, role);
+    return signature.headerAndArgumentStackSizeInBytes(role);
+}
+
 // Locals and Globals
 
 [[nodiscard]] PartialResult IPIntGenerator::addArguments(const RTT& signature)
 {
     signature.ensureIPIntCalleeBytecode();
-    uint32_t headerAndArgumentStackSizeInBytes = signature.headerAndArgumentStackSizeInBytes(CallRole::Callee);
+    uint32_t headerAndArgumentStackSizeInBytes = headerAndArgumentStackSizeInBytesOf(signature, CallRole::Callee);
     m_argumentAndResultsStackSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(headerAndArgumentStackSizeInBytes) - WasmCallingConvention::headerIncludingThisSizeInBytes(CallRole::Callee);
     ASSERT(!Options::useWasmIPInt() || !(m_argumentAndResultsStackSize % 16)); // mINT requires this
 
@@ -2869,7 +2878,7 @@ void IPIntGenerator::addTailCallCommonData(uint32_t headerAndArgumentStackSizeIn
 
 [[nodiscard]] PartialResult IPIntGenerator::addCall(unsigned callProfileIndex, FunctionSpaceIndex index, const RTT& signature, ArgumentList&, ResultList& results, CallType callType)
 {
-    uint32_t headerAndArgumentStackSizeInBytes = signature.headerAndArgumentStackSizeInBytes(CallRole::Caller);
+    uint32_t headerAndArgumentStackSizeInBytes = headerAndArgumentStackSizeInBytesOf(signature, CallRole::Caller);
     m_metadata.addCallTarget(callProfileIndex, index);
 
     if (callType == CallType::TailCall) {
@@ -2915,7 +2924,7 @@ void IPIntGenerator::addTailCallCommonData(uint32_t headerAndArgumentStackSizeIn
 
 [[nodiscard]] PartialResult IPIntGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIndex, const RTT& signature, ArgumentList&, ResultList& results, CallType callType)
 {
-    uint32_t headerAndArgumentStackSizeInBytes = signature.headerAndArgumentStackSizeInBytes(CallRole::Caller);
+    uint32_t headerAndArgumentStackSizeInBytes = headerAndArgumentStackSizeInBytesOf(signature, CallRole::Caller);
     m_metadata.addCallTarget(callProfileIndex, { });
 
     if (callType == CallType::TailCall) {
@@ -2964,7 +2973,7 @@ void IPIntGenerator::addTailCallCommonData(uint32_t headerAndArgumentStackSizeIn
 
 [[nodiscard]] PartialResult IPIntGenerator::addCallRef(unsigned callProfileIndex, const RTT& signature, ArgumentList&, ResultList& results, CallType callType)
 {
-    uint32_t headerAndArgumentStackSizeInBytes = signature.headerAndArgumentStackSizeInBytes(CallRole::Caller);
+    uint32_t headerAndArgumentStackSizeInBytes = headerAndArgumentStackSizeInBytesOf(signature, CallRole::Caller);
     m_metadata.addCallTarget(callProfileIndex, { });
 
     if (callType == CallType::TailCall) {
@@ -3030,7 +3039,7 @@ FunctionIPIntMetadataGenerator& IPIntGenerator::finalize()
         m_metadata.m_localInitBytecode.append(0);
 
     m_metadata.m_expectedFunctionCost = m_parser->functionCost();
-    m_metadata.m_usesSIMD = Options::useWasmSIMD() && (Options::forceAllFunctionsToUseSIMD() || m_usesSIMD);
+    m_metadata.m_usesSIMD = m_info.isForImage() ? m_usesSIMD : Options::useWasmSIMD() && (Options::forceAllFunctionsToUseSIMD() || m_usesSIMD);
     m_metadata.m_usesLegacyExceptions = m_parser->usesLegacyExceptions();
     m_metadata.m_usesModernExceptions = m_parser->usesModernExceptions();
 
@@ -3069,7 +3078,7 @@ std::expected<void, String> parseAndInitializeIPIntCallee(IPIntCallee& callee, c
 
     auto& metadata = generator.finalize();
 
-    if (metadata.usesSIMD() && !Options::useBBQJIT() && !Options::useWasmIPIntSIMD())
+    if (metadata.usesSIMD() && !Options::useBBQJIT() && !Options::useWasmIPIntSIMD() && !info.isForImage())
         return makeUnexpected(callee.recordParseFailure(makeString("JIT is disabled, but the entrypoint for "_s, functionIndex.rawIndex(), " requires JIT"_s)));
 
     bool usesLegacy = metadata.usesLegacyExceptions();

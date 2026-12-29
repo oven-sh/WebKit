@@ -11,7 +11,9 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 bool callStandsOnWayFromDefinitionToRead(Allocator&, const Operation* value);
 bool callStandsOnWayFromHeadToRead(Allocator&, const Operation* value);
@@ -48,7 +50,9 @@ ALWAYS_INLINE uint32_t findPlaceOfBlockAtPosition(const Order& order, Position p
     return low;
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

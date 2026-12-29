@@ -34,15 +34,15 @@
 namespace JSC::Wasm {
 
 class IPIntCallee;
+class WasmCallingConvention;
 struct ModuleInImage;
 
 class IPIntPlan final : public EntryPlan {
     using Base = EntryPlan;
 
 public:
-    // No: the function bodies are kept and validated even if an image of this process holds the module's code.
-    enum class UsesCodeInImage : bool { No, Yes };
-    JS_EXPORT_PRIVATE IPIntPlan(VM&, Vector<uint8_t>&&, CompilerMode, ValidationMode, CompletionTask&&, UsesCodeInImage = UsesCodeInImage::Yes);
+    // With the convention of an image's processor, the function bodies are kept and validated even if an image of this process holds the module's code. The module must not be instantiated.
+    JS_EXPORT_PRIVATE IPIntPlan(VM&, Vector<uint8_t>&&, CompilerMode, ValidationMode, CompletionTask&&, const WasmCallingConvention* conventionOfImage = nullptr);
     // The bytes are read only until the constructor returns.
     IPIntPlan(VM&, std::span<const uint8_t>, CompilerMode, ValidationMode, CompletionTask&&);
     IPIntPlan(VM&, Ref<ModuleInformation>, Ref<IPIntCallees>, CompletionTask&&);
@@ -79,7 +79,7 @@ public:
     bool prefersSynchronousExecution() const final { return m_lazyParsing; }
 
 private:
-    void parseSource(VM&, std::span<const uint8_t>, UsesCodeInImage = UsesCodeInImage::Yes);
+    void parseSource(VM&, std::span<const uint8_t>);
     void prepareImpl() final;
     void didCompleteCompilation() WTF_REQUIRES_LOCK(m_lock) final;
 

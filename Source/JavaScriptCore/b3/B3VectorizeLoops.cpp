@@ -34,6 +34,8 @@
 #include <optional>
 #include <wtf/IndexSet.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace B3 {
 
 namespace {
@@ -2113,5 +2115,7 @@ bool vectorizeLoops(Procedure& proc)
 }
 
 } } // namespace JSC::B3
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(B3_JIT)

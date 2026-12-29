@@ -1478,6 +1478,9 @@ using FMV_D_X = FMVBase<FMVType::D, FMVType::X>;
 
 class RISCV64Assembler {
 public:
+    static constexpr bool linksJumpsByType = false;
+    static constexpr bool isOfThisCPU = true;
+
     using RegisterID = RISCV64Registers::RegisterID;
     using SPRegisterID = RISCV64Registers::SPRegisterID;
     using FPRegisterID = RISCV64Registers::FPRegisterID;

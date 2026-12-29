@@ -273,7 +273,7 @@ static RandomTestBuild buildForRandomTest(const RandomTestCase& testCase, size_t
     AOT_RANDOM_TEST_CHECK(testCase, test, test.prepare());
 
     ImageAssembler jit;
-    RelocationRecorder recorder(jit, AssemblerPolicy::forImage(test.procedure().traits().features));
+    RelocationRecorder recorder(jit, AssemblerPolicy::forImage(test.procedure().traits().features, layoutOfThisRuntime));
     readTagsFromInstance(jit);
     generate(test.procedure(), jit, recorder);
     AOT_RANDOM_TEST_CHECK(testCase, test, !test.procedure().failure());

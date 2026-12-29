@@ -36,6 +36,8 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#include "TargetCPUBegin.h"
+
 namespace JSC {
 
 template<typename RegType>
@@ -596,6 +598,8 @@ private:
 };
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

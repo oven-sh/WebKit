@@ -5,9 +5,10 @@
 
 #pragma once
 
+#include "TargetCPU.h"
 #include <wtf/Platform.h>
 
-#if ENABLE(ASSEMBLER) && CPU(X86_64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64
 
 #include <algorithm>
 #include <span>
@@ -620,4 +621,4 @@ inline size_t shortenX86Jumps(std::span<uint8_t> code, Vector<X86LinkedJump>& ju
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
-#endif // ENABLE(ASSEMBLER) && CPU(X86_64)
+#endif // ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64

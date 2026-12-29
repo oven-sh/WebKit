@@ -26,8 +26,8 @@ static bool isWorthDuplicating(Code& code, BasicBlock* target)
         return true;
     if (target->size() != 2 || target->at(0).kind.opcode != LeaveFrame || target->at(0).args().size() != code.calleeSaveRegisterAtOffsetList().registerCount())
         return false;
-    constexpr unsigned bytesOfReturn = isX86() ? 1 : 4;
-    constexpr unsigned bytesOfShortJump = isX86() ? 2 : 4;
+    const unsigned bytesOfReturn = isX86() ? 1 : 4;
+    const unsigned bytesOfShortJump = isX86() ? 2 : 4;
     return maxBytesOfFrameTeardown(code) + bytesOfReturn <= bytesOfShortJump;
 }
 

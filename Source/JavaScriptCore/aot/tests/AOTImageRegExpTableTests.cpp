@@ -116,10 +116,10 @@ static AlignedBytes imageWithSections(std::initializer_list<std::pair<ImageSecti
             header.numbers.numberOfStringWords = static_cast<uint32_t>(size / sizeof(ImageStringWord));
         offset = roundUpToMultipleOf<imageSectionAlignment>(offset + size);
     }
-    header.codeOffset = roundUpToMultipleOf<imagePageSize>(offset);
+    header.codeOffset = roundUpToMultipleOf<imagePageSizeOfThisRuntime>(offset);
     header.codeSize = codeSize;
     header.code.constantsOffset = static_cast<uint32_t>(codeSize);
-    header.size = roundUpToMultipleOf<imagePageSize>(header.codeOffset + codeSize);
+    header.size = roundUpToMultipleOf<imagePageSizeOfThisRuntime>(header.codeOffset + codeSize);
 
     Vector<uint8_t> bytes(FillWith { }, header.size, 0);
     memcpy(bytes.mutableSpan().data(), &header, sizeof(header));

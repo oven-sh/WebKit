@@ -32,10 +32,13 @@
 #include "GPRInfo.h"
 #include "MacroAssembler.h"
 #include "RegisterAtOffsetList.h"
+#include "RegisterInfo.h"
+
+#include "TargetCPUBegin.h"
 
 namespace JSC {
 
-RegisterAtOffsetList* RegisterSet::vmCalleeSaveRegisterOffsets()
+RegisterAtOffsetList* RegisterSetsOfTarget::vmCalleeSaveRegisterOffsets()
 {
     static RegisterAtOffsetList* result = [] {
         auto* list = new RegisterAtOffsetList(vmCalleeSaveRegisters(), RegisterAtOffsetList::ZeroBased);
@@ -45,7 +48,7 @@ RegisterAtOffsetList* RegisterSet::vmCalleeSaveRegisterOffsets()
     return result;
 }
 
-std::span<const int8_t> RegisterSet::vmCalleeSaveBufferSlotsByRegIndex()
+std::span<const int8_t> RegisterSetsOfTarget::vmCalleeSaveBufferSlotsByRegIndex()
 {
     static std::array<int8_t, Reg::maxIndex() + 1> slots = [] {
         std::array<int8_t, Reg::maxIndex() + 1> result;
@@ -61,7 +64,7 @@ std::span<const int8_t> RegisterSet::vmCalleeSaveBufferSlotsByRegIndex()
     return slots;
 }
 
-RegisterSet RegisterSet::stackRegisters()
+RegisterSet RegisterSetsOfTarget::stackRegisters()
 {
     RegisterSet result;
     result.add(MacroAssembler::stackPointerRegister);
@@ -69,7 +72,7 @@ RegisterSet RegisterSet::stackRegisters()
     return result;
 }
 
-RegisterSet RegisterSet::reservedHardwareRegisters()
+RegisterSet RegisterSetsOfTarget::reservedHardwareRegisters([[maybe_unused]] const RuntimeLayout& layout)
 {
     RegisterSet result;
 
@@ -79,13 +82,17 @@ RegisterSet RegisterSet::reservedHardwareRegisters()
     FOR_EACH_GP_REGISTER(SET_IF_RESERVED)
     FOR_EACH_FP_REGISTER(SET_IF_RESERVED)
 #undef SET_IF_RESERVED
+#if CPU(ARM64)
+    if (layout.reservesX18)
+        result.add(ARM64Registers::x18, IgnoreVectors);
+#endif
 
     ASSERT(!result.numberOfSetFPRs());
 
     return result;
 }
 
-RegisterSet RegisterSet::runtimeTagRegisters()
+RegisterSet RegisterSetsOfTarget::runtimeTagRegisters()
 {
     RegisterSet result;
     result.add(GPRInfo::numberTagRegister);
@@ -93,27 +100,27 @@ RegisterSet RegisterSet::runtimeTagRegisters()
     return result;
 }
 
-RegisterSet RegisterSet::specialRegisters()
+RegisterSet RegisterSetsOfTarget::specialRegisters(const RuntimeLayout& layout)
 {
     RegisterSet result;
     result.merge(stackRegisters());
-    result.merge(reservedHardwareRegisters());
+    result.merge(reservedHardwareRegisters(layout));
     result.merge(runtimeTagRegisters());
     return result;
 }
 
-RegisterSet RegisterSet::stubUnavailableRegisters()
+RegisterSet RegisterSetsOfTarget::stubUnavailableRegisters(const RuntimeLayout& layout)
 {
     // FIXME: This is overly conservative. We could subtract out those callee-saves that we
     // actually saved.
     // https://bugs.webkit.org/show_bug.cgi?id=185686
     RegisterSet result;
-    result.merge(specialRegisters());
+    result.merge(specialRegisters(layout));
     result.merge(vmCalleeSaveRegisters());
     return result;
 }
 
-RegisterSet RegisterSet::macroClobberedGPRs()
+RegisterSet RegisterSetsOfTarget::macroClobberedGPRs()
 {
     RegisterSet result;
 #if CPU(X86_64)
@@ -125,7 +132,7 @@ RegisterSet RegisterSet::macroClobberedGPRs()
     return result;
 }
 
-RegisterSet RegisterSet::macroClobberedFPRs()
+RegisterSet RegisterSetsOfTarget::macroClobberedFPRs()
 {
     RegisterSet result;
 #if CPU(X86_64) || CPU(ARM64)
@@ -137,7 +144,7 @@ RegisterSet RegisterSet::macroClobberedFPRs()
     return result;
 }
 
-RegisterSet RegisterSet::calleeSaveRegisters()
+RegisterSet RegisterSetsOfTarget::calleeSaveRegisters()
 {
     RegisterSet result;
 
@@ -155,7 +162,7 @@ RegisterSet RegisterSet::calleeSaveRegisters()
     return result;
 }
 
-RegisterSet RegisterSet::vmCalleeSaveRegisters()
+RegisterSet RegisterSetsOfTarget::vmCalleeSaveRegisters()
 {
     RegisterSet result;
 #if CPU(X86_64)
@@ -211,7 +218,7 @@ RegisterSet RegisterSet::vmCalleeSaveRegisters()
     return result;
 }
 
-RegisterSet RegisterSet::llintBaselineCalleeSaveRegisters()
+RegisterSet RegisterSetsOfTarget::llintBaselineCalleeSaveRegisters()
 {
     RegisterSet result;
 #if CPU(X86_64)
@@ -238,7 +245,7 @@ RegisterSet RegisterSet::llintBaselineCalleeSaveRegisters()
     return result;
 }
 
-RegisterSet RegisterSet::dfgCalleeSaveRegisters()
+RegisterSet RegisterSetsOfTarget::dfgCalleeSaveRegisters()
 {
     RegisterSet result;
 #if CPU(X86_64)
@@ -263,7 +270,7 @@ RegisterSet RegisterSet::dfgCalleeSaveRegisters()
     return result;
 }
 
-RegisterSet RegisterSet::ftlCalleeSaveRegisters()
+RegisterSet RegisterSetsOfTarget::ftlCalleeSaveRegisters()
 {
     RegisterSet result;
 #if ENABLE(FTL_JIT)
@@ -333,7 +340,7 @@ RegisterSet RegisterSet::ftlCalleeSaveRegisters()
     return result;
 }
 
-RegisterSet RegisterSet::argumentGPRs()
+RegisterSet RegisterSetsOfTarget::argumentGPRs()
 {
     RegisterSet result;
 #if NUMBER_OF_ARGUMENT_REGISTERS
@@ -343,7 +350,7 @@ RegisterSet RegisterSet::argumentGPRs()
     return result;
 }
 
-RegisterSet RegisterSet::argumentFPRs()
+RegisterSet RegisterSetsOfTarget::argumentFPRs()
 {
     RegisterSet result;
 #if NUMBER_OF_ARGUMENT_REGISTERS
@@ -353,23 +360,23 @@ RegisterSet RegisterSet::argumentFPRs()
     return result;
 }
 
-RegisterSet RegisterSet::registersToSaveForJSCall(RegisterSet liveRegisters)
+RegisterSet RegisterSetsOfTarget::registersToSaveForJSCall(RegisterSet liveRegisters, const RuntimeLayout& layout)
 {
     liveRegisters.exclude(vmCalleeSaveRegisters());
     liveRegisters.exclude(stackRegisters());
-    liveRegisters.exclude(reservedHardwareRegisters());
+    liveRegisters.exclude(reservedHardwareRegisters(layout));
     return liveRegisters;
 }
 
-RegisterSet RegisterSet::registersToSaveForCCall(RegisterSet liveRegisters)
+RegisterSet RegisterSetsOfTarget::registersToSaveForCCall(RegisterSet liveRegisters, const RuntimeLayout& layout)
 {
     liveRegisters.exclude(calleeSaveRegisters());
     liveRegisters.exclude(stackRegisters());
-    liveRegisters.exclude(reservedHardwareRegisters());
+    liveRegisters.exclude(reservedHardwareRegisters(layout));
     return liveRegisters;
 }
 
-RegisterSet RegisterSet::allGPRs()
+RegisterSet RegisterSetsOfTarget::allGPRs()
 {
     RegisterSet result;
     for (MacroAssembler::RegisterID reg = MacroAssembler::firstRegister(); reg <= MacroAssembler::lastRegister(); reg = static_cast<MacroAssembler::RegisterID>(reg + 1))
@@ -377,7 +384,7 @@ RegisterSet RegisterSet::allGPRs()
     return result;
 }
 
-RegisterSet RegisterSet::allFPRs()
+RegisterSet RegisterSetsOfTarget::allFPRs()
 {
     RegisterSet result;
     for (MacroAssembler::FPRegisterID reg = MacroAssembler::firstFPRegister(); reg <= MacroAssembler::lastFPRegister(); reg = static_cast<MacroAssembler::FPRegisterID>(reg + 1))
@@ -385,7 +392,7 @@ RegisterSet RegisterSet::allFPRs()
     return result;
 }
 
-RegisterSet RegisterSet::allRegisters()
+RegisterSet RegisterSetsOfTarget::allRegisters()
 {
     RegisterSet result;
     result.merge(allGPRs());
@@ -393,7 +400,7 @@ RegisterSet RegisterSet::allRegisters()
     return result;
 }
 
-RegisterSet RegisterSet::allScalarRegisters()
+RegisterSet RegisterSetsOfTarget::allScalarRegisters()
 {
     RegisterSet result;
     result.merge(allGPRs());
@@ -403,7 +410,7 @@ RegisterSet RegisterSet::allScalarRegisters()
 }
 
 #if ENABLE(WEBASSEMBLY)
-RegisterSet RegisterSet::wasmPinnedRegisters()
+RegisterSet RegisterSetsOfTarget::wasmPinnedRegisters()
 {
     RegisterSet result;
     if constexpr (GPRInfo::wasmBaseMemoryPointer != InvalidGPRReg)
@@ -415,7 +422,7 @@ RegisterSet RegisterSet::wasmPinnedRegisters()
     return result;
 }
 
-RegisterSet RegisterSet::ipintCalleeSaveRegisters()
+RegisterSet RegisterSetsOfTarget::ipintCalleeSaveRegisters()
 {
     RegisterSet registers;
 #if CPU(X86_64)
@@ -430,7 +437,7 @@ RegisterSet RegisterSet::ipintCalleeSaveRegisters()
     return registers;
 }
 
-RegisterSet RegisterSet::bbqCalleeSaveRegisters()
+RegisterSet RegisterSetsOfTarget::bbqCalleeSaveRegisters()
 {
     RegisterSet registers;
     registers.add(GPRInfo::jitDataRegister);
@@ -440,6 +447,8 @@ RegisterSet RegisterSet::bbqCalleeSaveRegisters()
 #endif
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(ASSEMBLER)
 

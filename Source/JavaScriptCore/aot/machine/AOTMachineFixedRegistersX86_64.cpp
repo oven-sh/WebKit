@@ -6,17 +6,22 @@
 #include "config.h"
 #include "AOTMachineBuilder.h"
 
-#if ENABLE(AOT) && CPU(X86_64)
+#if ENABLE(AOT) && TARGET_CPU(X86_64)
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "CCallHelpers.h"
+
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 template<Opcode opcode, Width width>
 struct FixedRegisterDivisionGenerator {
     static_assert(opcode == Div || opcode == UDiv || opcode == Mod || opcode == UMod);
     static_assert(width == Width32 || width == Width64);
 
-    void operator()(CCallHelpers& jit, const PatchParameters& parameters) const
+    void operator()(TargetAssembler& front, const PatchParameters& parameters) const
     {
+        auto& jit = front.as<JSC::CCallHelpers>();
         GPRReg divisor = parameters[2].gpr();
         RELEASE_ASSERT(divisor != X86Registers::eax && divisor != X86Registers::edx);
 
@@ -43,8 +48,9 @@ struct FixedRegisterMultiplicationGenerator {
     static_assert(opcode == MulHigh || opcode == UMulHigh);
     static_assert(width == Width32 || width == Width64);
 
-    void operator()(CCallHelpers& jit, const PatchParameters& parameters) const
+    void operator()(TargetAssembler& front, const PatchParameters& parameters) const
     {
+        auto& jit = front.as<JSC::CCallHelpers>();
         GPRReg factor = parameters[1].gpr();
 
         if constexpr (opcode == MulHigh) {
@@ -62,8 +68,9 @@ struct FixedRegisterMultiplicationGenerator {
 };
 
 struct FoldedProductGenerator {
-    void operator()(CCallHelpers& jit, const PatchParameters& parameters) const
+    void operator()(TargetAssembler& front, const PatchParameters& parameters) const
     {
+        auto& jit = front.as<JSC::CCallHelpers>();
         jit.x86UMulHigh64(parameters[1].gpr(), X86Registers::eax, X86Registers::edx);
         jit.xor32(X86Registers::edx, X86Registers::eax);
     }
@@ -74,8 +81,9 @@ struct FixedRegisterShiftGenerator {
     static_assert(opcode == Shl || opcode == SShr || opcode == ZShr);
     static_assert(width == Width32 || width == Width64);
 
-    void operator()(CCallHelpers& jit, const PatchParameters& parameters) const
+    void operator()(TargetAssembler& front, const PatchParameters& parameters) const
     {
+        auto& jit = front.as<JSC::CCallHelpers>();
         GPRReg result = parameters[0].gpr();
         GPRReg value = parameters[1].gpr();
         RELEASE_ASSERT(result != X86Registers::ecx);
@@ -214,6 +222,8 @@ PatchOperation* appendWithFixedRegisters(Builder& builder, Opcode opcode, Type t
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(X86_64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(X86_64)

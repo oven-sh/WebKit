@@ -524,6 +524,13 @@ void generate(Procedure& procedure, CCallHelpers& jit)
     Air::generate(procedure.code(), jit);
 }
 
+#if ENABLE(AOT_CROSS_COMPILATION)
+void generate(Procedure& procedure, CCallHelpersOfOtherCPU& jit)
+{
+    phasesOfOtherCPU()->generate(procedure.code(), jit);
+}
+#endif
+
 void generateToAir(Procedure& procedure)
 {
     Procedure* procedures[] = { &procedure };

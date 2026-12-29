@@ -73,7 +73,7 @@ String runtimeFunctionsText(unsigned libraryFunction)
 
 AssemblerPolicy testAssemblerPolicy()
 {
-    return AssemblerPolicy::forImage(CPUFeatureSet::host());
+    return AssemblerPolicy::forImage(CPUFeatureSet::host(), layoutOfThisRuntime);
 }
 
 static CodeTemplates createTestTemplates()
@@ -93,7 +93,7 @@ AlignedBytes::AlignedBytes(std::span<const uint8_t> bytes)
 {
     if (bytes.empty())
         return;
-    m_bytes = { static_cast<uint8_t*>(fastAlignedMalloc(imagePageSize, roundUpToMultipleOf(imagePageSize, bytes.size()))), bytes.size() };
+    m_bytes = { static_cast<uint8_t*>(fastAlignedMalloc(imagePageSizeOfThisRuntime, roundUpToMultipleOf(imagePageSizeOfThisRuntime, bytes.size()))), bytes.size() };
     memcpySpan(m_bytes, bytes);
 }
 
@@ -450,7 +450,7 @@ ExecutableCopy::ExecutableCopy(std::span<const uint8_t> bytes)
 {
     uint8_t* code = const_cast<uint8_t*>(start());
     performJITMemcpy<jitMemcpyRepatch>(code, bytes.data(), bytes.size());
-    MacroAssembler::cacheFlush(code, bytes.size());
+    JSC::MacroAssembler::cacheFlush(code, bytes.size());
 }
 
 const uint8_t* ExecutableCopy::start() const

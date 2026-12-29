@@ -38,7 +38,7 @@ static void loadClosedMarkOfCollectionIterators(StraightEmitter& emitter, GPRReg
 {
     CCallHelpers& jit = emitter.jit();
     jit.loadPtr(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), mark);
-    jit.loadPtr(CCallHelpers::Address(mark, VM::offsetOfOrderedHashTableSentinel()), mark);
+    jit.loadPtr(CCallHelpers::Address(mark, targetLayout().offsetOfOrderedHashTableSentinelInVM), mark);
 }
 
 static void defineTableOrNull(StraightEmitter& emitter, const BodyValue& value, GPRReg table)

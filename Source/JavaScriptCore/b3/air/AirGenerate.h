@@ -49,10 +49,12 @@ JS_EXPORT_PRIVATE void prepareForGeneration(std::span<Code* const>);
 
 // This generates the code using the given CCallHelpers instance. Note that this may call callbacks
 // in the supplied code as it is generating.
-JS_EXPORT_PRIVATE void generate(Code&, CCallHelpers&);
+JS_EXPORT_PRIVATE void generate(Code&, CCallHelpersOfThisCPU&);
+JS_EXPORT_PRIVATE void generate(Code&, CCallHelpersOfOtherCPU&);
 
 #if HAVE(MUST_TAIL_CALL)
-void generateCode(Code&, CCallHelpers&, GenerationContext&);
+void generateCode(Code&, CCallHelpersOfThisCPU&, GenerationContext&);
+void generateCodeOfOtherCPU(Code&, CCallHelpersOfOtherCPU&, GenerationContext&);
 #endif
 
 } // namespace B3::Air

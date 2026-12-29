@@ -90,7 +90,7 @@ Vector<uint8_t> compileProgramText(ASCIILiteral programText, std::initializer_li
 
 static std::span<const uint8_t> leakAlignedCopy(std::span<const uint8_t> bytes)
 {
-    std::span copy = unsafeMakeSpan(static_cast<uint8_t*>(fastAlignedMalloc(imageAlignment(), bytes.size() + imageAlignment())), bytes.size());
+    std::span copy = unsafeMakeSpan(static_cast<uint8_t*>(fastAlignedMalloc(imagePageSizeOfThisRuntime, bytes.size() + imagePageSizeOfThisRuntime)), bytes.size());
     memcpySpan(copy, bytes);
     return copy;
 }

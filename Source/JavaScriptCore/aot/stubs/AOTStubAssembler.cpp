@@ -32,26 +32,21 @@ namespace JSC { namespace AOT {
 
 void readTagsFromInstance(CCallHelpers& jit)
 {
-#if CPU(X86_64)
-    jit.readTagsFromMemory(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(numberTag)), CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(notCellMask)));
-#else
-    UNUSED_PARAM(jit);
-#endif
+    if (isX86_64())
+        jit.readTagsFromMemory(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(numberTag)), CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(notCellMask)));
 }
 
 static CPUFeatureSet featuresOfStubs(CPUFeatureSet features)
 {
-#if CPU(X86_64)
-    return features.with(CPUFeature::Popcnt);
-#else
+    if (isX86_64())
+        return features.with(CPUFeature::Popcnt);
     return features;
-#endif
 }
 
 StubAssembler::StubAssembler(const StubOptions& options, const StubCatalog& catalog, PCRelativeReach addressReach)
     : m_options(options)
     , m_catalog(catalog)
-    , m_relocations(*this, AssemblerPolicy::forImage(featuresOfStubs(options.targetFeatures)))
+    , m_relocations(*this, AssemblerPolicy::forImage(featuresOfStubs(options.targetFeatures), targetLayout()))
     , m_addressReach(addressReach)
 {
     readTagsFromInstance(*this);
@@ -89,11 +84,11 @@ StubRecording StubAssembler::generateBody(StubKey body, const ScopedLambda<void(
     if (m_signature.filledOutOfResultInFrontOfBody) {
         const unsigned sizeOfHead = sizeOfHeadOfStub(m_signature.movedIntoResultInFront ? entryInFrontOfStubThatDoesTwoMoves : entryInFrontOfStub);
         alignWhatStandsBehind(sizeOfHead);
-        const size_t begin = m_assembler.codeSize();
+        const size_t begin = codeSize();
         CCallHelpers::move(GPRInfo::returnValueGPR, m_signature.filledOutOfResultInFrontOfBody.gpr());
         if (m_signature.movedIntoResultInFront)
             CCallHelpers::move(m_signature.movedIntoResultInFront.gpr(), GPRInfo::returnValueGPR);
-        RELEASE_ASSERT(m_assembler.codeSize() - begin == sizeOfHead);
+        RELEASE_ASSERT(codeSize() - begin == sizeOfHead);
     }
     if (!isOperationCallHead(body))
         align();
@@ -358,14 +353,14 @@ void StubAssembler::loadPreservedRegisters(std::span<const GPRReg> saved)
     addPtr(TrustedImm32(alignedSizeOfRegisters(saved.size())), stackPointerRegister);
 }
 
-static constexpr unsigned firstWordOfSavedRegisters = isX86_64();
+static constexpr PerCPU<unsigned> firstWordOfSavedRegisters { 1, 0 };
 
 // With registers.size() for the index, the first word behind them all.
 static unsigned wordOfSavedRegister(std::span<const Reg> registers, size_t index)
 {
     unsigned word = firstWordOfSavedRegisters;
     for (size_t i = 0; i < registers.size(); ++i) {
-        const unsigned words = registers[i].isFPR() ? wordsOfSavedFPR : 1;
+        const unsigned words = registers[i].isFPR() ? wordsOfSavedFPR.ofTarget() : 1;
         word = WTF::roundUpToMultipleOf(words, word);
         if (i == index)
             break;
@@ -388,25 +383,26 @@ StubAssembler::SavedRegisterArea StubAssembler::storeRegistersClobberedBy(StubCa
         if (cell && !registers.contains(Reg(*cell)))
             registers.append(*cell);
     }
-#if CPU(X86_64)
-    unsigned bytes = alignedSizeOfRegisters(wordOfSavedRegister(registers, registers.size()) + 1) - sizeof(CPURegister);
-    subPtr(TrustedImm32(bytes + bytesLeftFreeAbove), stackPointerRegister);
-#else
-    unsigned bytes = alignedSizeOfRegisters(registers.size());
-    subPtr(TrustedImm32(bytes + bytesLeftFreeAbove), stackPointerRegister);
-#endif
+    unsigned bytes = 0;
+    if (isX86_64()) {
+        bytes = alignedSizeOfRegisters(wordOfSavedRegister(registers, registers.size()) + 1) - sizeof(CPURegister);
+        subPtr(TrustedImm32(bytes + bytesLeftFreeAbove), stackPointerRegister);
+    } else {
+        bytes = alignedSizeOfRegisters(registers.size());
+        subPtr(TrustedImm32(bytes + bytesLeftFreeAbove), stackPointerRegister);
+    }
     for (unsigned i = 0; i < registers.size(); ++i) {
         Address address(stackPointerRegister, wordOfSavedRegister(registers, i) * sizeof(CPURegister));
-#if CPU(ARM64)
-        if (i + 1 < registers.size() && registers[i].isGPR() == registers[i + 1].isGPR()) {
-            if (registers[i].isGPR())
-                storePair64(registers[i].gpr(), registers[i + 1].gpr(), address);
-            else
-                storePairDouble(registers[i].fpr(), registers[i + 1].fpr(), address);
-            ++i;
-            continue;
+        if (isARM64()) {
+            if (i + 1 < registers.size() && registers[i].isGPR() == registers[i + 1].isGPR()) {
+                if (registers[i].isGPR())
+                    storePair64(registers[i].gpr(), registers[i + 1].gpr(), address);
+                else
+                    storePairDouble(registers[i].fpr(), registers[i + 1].fpr(), address);
+                ++i;
+                continue;
+            }
         }
-#endif
         if (registers[i].isGPR())
             storePtr(registers[i].gpr(), address);
         else if (isX86_64())
@@ -423,16 +419,16 @@ void StubAssembler::loadSavedRegisters(const SavedRegisterArea& area, StackPoint
     auto& registers = area.registers;
     for (unsigned i = 0; i < registers.size(); ++i) {
         Address address(stackPointerRegister, wordOfSavedRegister(registers, i) * sizeof(CPURegister));
-#if CPU(ARM64)
-        if (i + 1 < registers.size() && registers[i].isGPR() == registers[i + 1].isGPR()) {
-            if (registers[i].isGPR())
-                loadPair64(address, registers[i].gpr(), registers[i + 1].gpr());
-            else
-                loadPairDouble(address, registers[i].fpr(), registers[i + 1].fpr());
-            ++i;
-            continue;
+        if (isARM64()) {
+            if (i + 1 < registers.size() && registers[i].isGPR() == registers[i + 1].isGPR()) {
+                if (registers[i].isGPR())
+                    loadPair64(address, registers[i].gpr(), registers[i + 1].gpr());
+                else
+                    loadPairDouble(address, registers[i].fpr(), registers[i + 1].fpr());
+                ++i;
+                continue;
+            }
         }
-#endif
         if (registers[i].isGPR())
             loadPtr(address, registers[i].gpr());
         else if (isX86_64())
@@ -501,10 +497,10 @@ void StubAssembler::recordFarJump(PtrTag tag)
 
 void StubAssembler::alignWhatStandsBehind(unsigned size)
 {
-    if constexpr (isX86_64())
+    if (isX86_64())
         return;
     constexpr unsigned alignment = 16;
-    while ((m_assembler.codeSize() + size) % alignment)
+    while ((codeSize() + size) % alignment)
         emitPadding(*this);
 }
 
@@ -522,12 +518,7 @@ CCallHelpers::Call StubAssembler::call(GPRReg target, PtrTag tag)
 CCallHelpers::Call StubAssembler::call(Address target, PtrTag tag)
 {
     recordCallee(tag);
-#if CPU(X86_64)
-    CCallHelpers::call(target, tag);
-    return Call(m_assembler.label(), Call::None);
-#else
-    return CCallHelpers::call(target, tag);
-#endif
+    return callThrough(target, tag);
 }
 
 void StubAssembler::farJump(GPRReg target, PtrTag tag)
@@ -660,11 +651,11 @@ void StubAssembler::bindEntryBehindItsHead(StubKey entry)
 {
     const StubSignature signature = signatureOf(entry);
     RELEASE_ASSERT(signature.filledOutOfResultInFront && !signature.filledOutOfResultInFrontOfBody);
-    const size_t begin = m_assembler.codeSize();
+    const size_t begin = codeSize();
     CCallHelpers::move(GPRInfo::returnValueGPR, signature.filledOutOfResultInFront.gpr());
     if (signature.movedIntoResultInFront)
         CCallHelpers::move(signature.movedIntoResultInFront.gpr(), GPRInfo::returnValueGPR);
-    RELEASE_ASSERT(m_assembler.codeSize() - begin == sizeOfHeadOfStub(signature.movedIntoResultInFront ? entryInFrontOfStubThatDoesTwoMoves : entryInFrontOfStub));
+    RELEASE_ASSERT(codeSize() - begin == sizeOfHeadOfStub(signature.movedIntoResultInFront ? entryInFrontOfStubThatDoesTwoMoves : entryInFrontOfStub));
     m_entriesBehindTheirHeads.append(entry);
     bindEntry(entry);
 }
@@ -738,12 +729,10 @@ CCallHelpers::Label StubAssembler::bindReturnLabel(StubFrameKind kind)
 
 void StubAssembler::loadCallerReturnAddress(unsigned bytesPushed, GPRReg result)
 {
-#if CPU(X86_64)
-    loadPtr(Address(stackPointerRegister, bytesPushed), result);
-#else
-    UNUSED_PARAM(bytesPushed);
-    move(linkRegister, result);
-#endif
+    if (isX86_64())
+        loadPtr(Address(stackPointerRegister, bytesPushed), result);
+    else
+        move(linkRegister, result);
 }
 
 void StubAssembler::jumpToResumeAddress(GPRReg asStored, GPRReg savedFrame)
@@ -781,11 +770,10 @@ void StubAssembler::returnToCaller()
 
 void StubAssembler::testOnFlags32(GPRReg reg)
 {
-#if CPU(X86_64)
-    m_assembler.testl_rr(reg, reg);
-#else
-    m_assembler.tst<32>(reg, reg);
-#endif
+    if (isX86_64())
+        x86Assembler().testl_rr(reg, reg);
+    else
+        arm64Assembler().tst<32>(reg, reg);
 }
 
 void StubAssembler::returnSmallValueToCaller()
@@ -850,11 +838,10 @@ void StubAssembler::returnFlagsConstant(bool value)
     if (value == (m_signature.trueCondition == Zero))
         compareOnFlags64(instanceGPR, instanceGPR);
     else {
-#if CPU(X86_64)
-        m_assembler.testq_rr(instanceGPR, instanceGPR);
-#else
-        m_assembler.tst<64>(instanceGPR, instanceGPR);
-#endif
+        if (isX86_64())
+            x86Assembler().testq_rr(instanceGPR, instanceGPR);
+        else
+            arm64Assembler().tst<64>(instanceGPR, instanceGPR);
     }
     returnToCaller();
 }
@@ -907,15 +894,13 @@ CCallHelpers::Address StubAssembler::pollIsDueWord()
 
 CCallHelpers::Jump StubAssembler::branchIfNonZeroOrPollIsDue(GPRReg value, GPRReg scratch)
 {
-#if CPU(X86_64)
-    UNUSED_PARAM(scratch);
-    or64(pollIsDueWord(), value);
-    return Jump(m_assembler.jCC(x86Condition(NonZero)));
-#else
+    if (isX86_64()) {
+        or64(pollIsDueWord(), value);
+        return Jump(x86Assembler().jCC(X86Assembler::ConditionNE));
+    }
     loadPtr(pollIsDueWord(), scratch);
     or64(scratch, value);
     return branchTestPtr(NonZero, value);
-#endif
 }
 
 void StubAssembler::pollBeforeReturningFromOperation(Label afterPoll)
@@ -959,13 +944,11 @@ void StubAssembler::pollIfBelow(Address limit, StubKey poll)
 
 void StubAssembler::pollAtStubEntry(StubKey poll, StubReference::Kind kind)
 {
-#if CPU(ARM64)
-    move(linkRegister, ARM64Registers::x16);
-#endif
+    if (isARM64())
+        move(linkRegister, ARM64Registers::x16);
     emitStubCall(poll, kind);
-#if CPU(X86_64)
-    bindReturnLabel(StubFrameKind::AtStubEntry);
-#endif
+    if (isX86_64())
+        bindReturnLabel(StubFrameKind::AtStubEntry);
 }
 
 void StubAssembler::pollBeforeCall(Label returnSite)
@@ -975,10 +958,12 @@ void StubAssembler::pollBeforeCall(Label returnSite)
     m_pendingLabelAddresses.append({ moveSignedPCRelativeAddress(m_addressReach), returnSite });
     move(memoryTempRegister, ARM64Registers::x16);
     emitStubCall(pollBeforeEntering(PollBeforeEnteringForm::Plain));
-#elif CPU(ARM64)
-    loadLabelAddress(returnSite, ARM64Registers::x16);
-    emitStubCall(pollBeforeEntering(PollBeforeEnteringForm::Plain));
 #else
+    if (isARM64()) {
+        loadLabelAddress(returnSite, ARM64Registers::x16);
+        emitStubCall(pollBeforeEntering(PollBeforeEnteringForm::Plain));
+        return;
+    }
     loadLabelAddress(returnSite, s_scratchRegister);
     push(s_scratchRegister);
     pollAtStubEntry(pollBeforeEntering(PollBeforeEnteringForm::Plain));
@@ -1003,7 +988,7 @@ void StubAssembler::linkJumpsBetweenStubs()
 bool StubAssembler::linkCallsAndAddresses(LinkBuffer& linkBuffer)
 {
     for (const PendingCall& pending : m_pendingCalls)
-        linkBuffer.link<JITThunkPtrTag>(pending.call, linkBuffer.locationOf<JITThunkPtrTag>(labelOf(pending.target)));
+        linkBuffer.linkNearCall(pending.call, labelOf(pending.target));
     RelocationKind addressKind = addressKindFor(m_addressReach);
     bool isInReach = true;
     for (const PendingStubAddress& pending : m_pendingStubAddresses)

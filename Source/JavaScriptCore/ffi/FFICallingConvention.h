@@ -122,7 +122,7 @@ constexpr unsigned floatArgumentRegisterCount(NativeCC cc)
     RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
 }
 
-#if ENABLE(ASSEMBLER) && CPU(X86_64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64
 inline constexpr std::array<GPRReg, 6> s_sysV64IntegerArgumentRegisters {
     X86Registers::edi, X86Registers::esi, X86Registers::edx, X86Registers::ecx, X86Registers::r8, X86Registers::r9,
 };
@@ -136,9 +136,9 @@ inline constexpr std::array<GPRReg, 4> s_win64IntegerArgumentRegisters {
 inline constexpr std::array<FPRReg, 4> s_win64FloatArgumentRegisters {
     X86Registers::xmm0, X86Registers::xmm1, X86Registers::xmm2, X86Registers::xmm3,
 };
-#endif // ENABLE(ASSEMBLER) && CPU(X86_64)
+#endif // ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64
 
-#if ENABLE(ASSEMBLER) && CPU(ARM64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_ARM64
 inline constexpr std::array<GPRReg, 8> s_aapcs64IntegerArgumentRegisters {
     ARM64Registers::x0, ARM64Registers::x1, ARM64Registers::x2, ARM64Registers::x3,
     ARM64Registers::x4, ARM64Registers::x5, ARM64Registers::x6, ARM64Registers::x7,
@@ -147,25 +147,25 @@ inline constexpr std::array<FPRReg, 8> s_aapcs64FloatArgumentRegisters {
     ARM64Registers::q0, ARM64Registers::q1, ARM64Registers::q2, ARM64Registers::q3,
     ARM64Registers::q4, ARM64Registers::q5, ARM64Registers::q6, ARM64Registers::q7,
 };
-#endif // ENABLE(ASSEMBLER) && CPU(ARM64)
+#endif // ENABLE(ASSEMBLER) && JSC_KNOWS_ARM64
 
 constexpr std::span<const GPRReg> integerArgumentRegisters(NativeCC cc)
 {
     switch (cc) {
     case NativeCC::SysV64:
-#if ENABLE(ASSEMBLER) && CPU(X86_64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64
         return std::span<const GPRReg> { s_sysV64IntegerArgumentRegisters };
 #else
         return { };
 #endif
     case NativeCC::Win64:
-#if ENABLE(ASSEMBLER) && CPU(X86_64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64
         return std::span<const GPRReg> { s_win64IntegerArgumentRegisters };
 #else
         return { };
 #endif
     case NativeCC::AAPCS64:
-#if ENABLE(ASSEMBLER) && CPU(ARM64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_ARM64
         return std::span<const GPRReg> { s_aapcs64IntegerArgumentRegisters };
 #else
         return { };
@@ -178,19 +178,19 @@ constexpr std::span<const FPRReg> floatArgumentRegisters(NativeCC cc)
 {
     switch (cc) {
     case NativeCC::SysV64:
-#if ENABLE(ASSEMBLER) && CPU(X86_64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64
         return std::span<const FPRReg> { s_sysV64FloatArgumentRegisters };
 #else
         return { };
 #endif
     case NativeCC::Win64:
-#if ENABLE(ASSEMBLER) && CPU(X86_64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64
         return std::span<const FPRReg> { s_win64FloatArgumentRegisters };
 #else
         return { };
 #endif
     case NativeCC::AAPCS64:
-#if ENABLE(ASSEMBLER) && CPU(ARM64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_ARM64
         return std::span<const FPRReg> { s_aapcs64FloatArgumentRegisters };
 #else
         return { };

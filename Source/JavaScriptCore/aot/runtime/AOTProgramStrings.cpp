@@ -39,7 +39,7 @@ static std::span<const uint8_t> ensureConstantCellTable(State& state)
     Instance& instance = state.instance;
     size_t count = state.tables.instanceSizes.numberOfStringCells;
     if (!instance.options().useWideReferences())
-        return { reinterpret_cast<const uint8_t*>(&instance) + InstanceLayout::offsetOfStringCell(0), count * InstanceLayout::sizeOfStringCell };
+        return { reinterpret_cast<const uint8_t*>(&instance) + instancePagesOfThisRuntime.offsetOfStringCell(0), count * InstanceLayout::sizeOfStringCell };
     instance.runtime.constants.wideStringCells = state.tableArena.allocate<RememberedSlot<JSCell*>>(count);
     return { reinterpret_cast<const uint8_t*>(instance.runtime.constants.wideStringCells), count * sizeof(JSCell*) };
 }

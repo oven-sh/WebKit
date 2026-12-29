@@ -23,20 +23,23 @@ class Code;
 struct GenerationContext;
 struct Inst;
 
-JS_EXPORT_PRIVATE void emitFrameSetup(CCallHelpers&, GenerationContext&, const Inst& enterFrame);
+JS_EXPORT_PRIVATE void emitFrameSetup(CCallHelpersOfThisCPU&, GenerationContext&, const Inst& enterFrame);
+JS_EXPORT_PRIVATE void emitFrameSetup(CCallHelpersOfOtherCPU&, GenerationContext&, const Inst& enterFrame);
 // A single word may be given back with a pop into deadRegister. poppedReloads are those operands of a LeaveFrame.
-JS_EXPORT_PRIVATE void emitFrameTeardown(CCallHelpers&, const Code&, std::optional<GPRReg> deadRegister = std::nullopt, std::span<const Arg> poppedReloads = { });
+JS_EXPORT_PRIVATE void emitFrameTeardown(CCallHelpersOfThisCPU&, const Code&, std::optional<GPRReg> deadRegister = std::nullopt, std::span<const Arg> poppedReloads = { });
+JS_EXPORT_PRIVATE void emitFrameTeardown(CCallHelpersOfOtherCPU&, const Code&, std::optional<GPRReg> deadRegister = std::nullopt, std::span<const Arg> poppedReloads = { });
 // What a frame setup allocates below the frame record, or below the return address where there is no record.
 JS_EXPORT_PRIVATE unsigned numberOfWordsAllocatedAtFrameSetup(const Code&);
-JS_EXPORT_PRIVATE void emitCalleeSaveRestore(CCallHelpers&, const Code&);
+JS_EXPORT_PRIVATE void emitCalleeSaveRestore(CCallHelpersOfThisCPU&, const Code&);
+JS_EXPORT_PRIVATE void emitCalleeSaveRestore(CCallHelpersOfOtherCPU&, const Code&);
 // Of the teardown in front of a return.
 JS_EXPORT_PRIVATE unsigned maxBytesOfFrameTeardown(const Code&);
+unsigned maxBytesOfFrameTeardownOnOtherCPU(const Code&);
 
 // A register that holds nothing behind the LeaveFrame at that place.
+#include "TargetCPUBegin.h"
 JS_EXPORT_PRIVATE std::optional<GPRReg> registerDeadBehindFrameTeardown(const Code&, BasicBlock*, unsigned indexOfLeaveFrame);
-
-inline constexpr GPRReg registerDeadAtReturns = GPRInfo::argumentGPR3;
-static_assert(registerDeadAtReturns != GPRInfo::returnValueGPR && registerDeadAtReturns != GPRInfo::returnValueGPR2);
+#include "TargetCPUEnd.h"
 
 } } } // namespace JSC::B3::Air
 

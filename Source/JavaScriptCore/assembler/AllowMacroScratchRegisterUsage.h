@@ -35,11 +35,11 @@ namespace JSC {
 
 class AllowMacroScratchRegisterUsage {
 public:
-    AllowMacroScratchRegisterUsage(MacroAssembler& masm)
+    AllowMacroScratchRegisterUsage(AbstractMacroAssemblerBase& masm)
         : m_masm(masm)
         , m_oldValueOfAllowScratchRegister(masm.m_allowScratchRegister)
     {
-#if CPU(ARM64)
+#if JSC_KNOWS_ARM64
         if (!m_oldValueOfAllowScratchRegister)
             m_masm.invalidateAllTempRegisters();
 #endif
@@ -52,7 +52,7 @@ public:
     }
 
 private:
-    MacroAssembler& m_masm;
+    AbstractMacroAssemblerBase& m_masm;
     bool m_oldValueOfAllowScratchRegister;
 };
 

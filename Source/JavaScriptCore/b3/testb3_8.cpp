@@ -987,7 +987,7 @@ void testWasmAddressDoesNotCSE()
     patchpoint->setGenerator(
         [&] (CCallHelpers& jit, const StackmapGenerationParams& params) {
             CHECK(!params.size());
-            jit.addPtr(MacroAssembler::TrustedImm32(8), pinnedGPR);
+            jit.addPtr(CCallHelpers::TrustedImm32(8), pinnedGPR);
         });
 
     UpsilonValue* takeA = a->appendNew<UpsilonValue>(proc, Origin(), a->appendNew<Const32Value>(proc, Origin(), 10));

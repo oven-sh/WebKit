@@ -87,14 +87,13 @@ void generatePutById(StubAssembler& jit)
         jit.returnToCaller();
     };
     auto storeInlineByCell = [&] {
-#if CPU(ARM64)
-        storeAndReturn(BaseIndex(R0, cell, CCallHelpers::TimesEight, 0, CCallHelpers::Extend::ZExt32));
-#else
-        jit.zeroExtend32ToWord(cell, cell);
-        storeAndReturn(BaseIndex(R0, cell, CCallHelpers::TimesEight));
-#endif
+        if (isARM64())
+            storeAndReturn(BaseIndex(R0, cell, CCallHelpers::TimesEight, 0, CCallHelpers::Extend::ZExt32));
+        else {
+            jit.zeroExtend32ToWord(cell, cell);
+            storeAndReturn(BaseIndex(R0, cell, CCallHelpers::TimesEight));
+        }
     };
-#if CPU(ARM64)
     auto emitStoresWithoutHandler = [&] {
         const GPRReg kindAndFlags = T10;
         const GPRReg wordIndex = T11;
@@ -113,7 +112,6 @@ void generatePutById(StubAssembler& jit)
 
         isNotAddedInline.link(&jit);
     };
-#endif
 
     const GPRReg number = T9;
     JumpList isNotInFieldTable;
@@ -131,9 +129,8 @@ void generatePutById(StubAssembler& jit)
     isNotOwnInlineValue.link(&jit);
     jit.bindEntry(putByIdAfterFrontProbe(mode));
     Jump hasOtherName = branchIfCellNameDiffers(jit, number, cell, T10);
-#if CPU(ARM64)
-    emitStoresWithoutHandler();
-#endif
+    if (isARM64())
+        emitStoresWithoutHandler();
     jumpToSlotHandler(jit, handlerTable(SlotForm::PackedSlot), cell, T10);
 
     const GPRReg uid = T10;

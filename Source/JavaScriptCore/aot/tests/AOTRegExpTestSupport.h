@@ -29,7 +29,7 @@ inline bool isSameCode(const RegExpCode& a, const RegExpCode& b)
 
 inline AssemblerPolicy policyFor(const BuildContext* context)
 {
-    return context ? context->assemblerPolicy() : AssemblerPolicy::forImage(CPUFeatureSet::buildTarget());
+    return context ? context->assemblerPolicy() : AssemblerPolicy::forImage(CPUFeatureSet::buildTarget(), layoutOfThisRuntime);
 }
 
 inline CompiledRegExp compile(const Source& source, BuildContext* context = nullptr)

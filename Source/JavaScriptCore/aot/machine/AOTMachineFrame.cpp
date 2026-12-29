@@ -32,6 +32,8 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT { namespace Machine {
 
+#if JSC_COMPILES_FOR_THIS_CPU
+
 static constexpr unsigned plannedFrameWordSize = sizeof(CPURegister);
 
 static_assert(sizeof(CallerFrameAndPC) == stackAlignmentBytes(), "the stack pointer is aligned behind the frame record, so it stays aligned if what lies below the record is a multiple of the alignment");
@@ -46,40 +48,36 @@ static constexpr RegisterMask plannedFrameMaskOf(const std::array<GPRReg, size>&
     return mask;
 }
 
-static constexpr RegisterMask plannedFrameSuspensionClobbers = plannedFrameMaskOf(suspensionClobberedGPRs);
+static constexpr PerCPU plannedFrameSuspensionClobbers { plannedFrameMaskOf(suspensionClobberedGPRsOnX86_64), plannedFrameMaskOf(suspensionClobberedGPRsOnARM64) };
 
-#if CPU(ARM64)
-static_assert(SavedFrame::preservedRegister == InvalidGPRReg);
-static_assert(!(suspensionClobberedGPRs.size() % 2) && !((suspensionClobberedGPRs.size() / 2) >> SavedFrame::savedRegisterBits));
+static_assert(SavedFrame::preservedRegister.onARM64 == InvalidGPRReg);
+static_assert(!(suspensionClobberedGPRsOnARM64.size() % 2) && !((suspensionClobberedGPRsOnARM64.size() / 2) >> SavedFrame::savedRegisterBits));
 static_assert([] {
-    for (size_t position = 1; position < suspensionClobberedGPRs.size(); ++position) {
-        if (Reg(suspensionClobberedGPRs[position]).index() != Reg(suspensionClobberedGPRs[position - 1]).index() + 1)
+    for (size_t position = 1; position < suspensionClobberedGPRsOnARM64.size(); ++position) {
+        if (Reg(suspensionClobberedGPRsOnARM64[position]).index() != Reg(suspensionClobberedGPRsOnARM64[position - 1]).index() + 1)
             return false;
     }
     return true;
 }(), "a run that ascends by Reg::index() holds them in the order of the list, without a gap");
-#elif CPU(X86_64)
-static_assert(suspensionClobberedGPRs.size() == 1);
-static_assert(SavedFrame::preservedRegister != InvalidGPRReg && Reg(SavedFrame::preservedRegister).index() < Reg(suspensionClobberedGPRs[0]).index(), "where both are saved, the stubs find the preserved register below the other one");
-#endif
+static_assert(suspensionClobberedGPRsOnX86_64.size() == 1);
+static_assert(SavedFrame::preservedRegister.onX86_64 != InvalidGPRReg && Reg(SavedFrame::preservedRegister.onX86_64).index() < Reg(suspensionClobberedGPRsOnX86_64[0]).index(), "where both are saved, the stubs find the preserved register below the other one");
 
 static RegisterMask roundUpCalleeSavesOfPlannedFrame(RegisterMask used)
 {
-#if CPU(ARM64)
-    constexpr size_t numberOfRegisters = suspensionClobberedGPRs.size();
+    if (isX86_64()) {
+        RELEASE_ASSERT(!(used & ~(plannedFrameSuspensionClobbers.onX86_64 | maskOf(Reg(SavedFrame::preservedRegister.onX86_64)))));
+        return used;
+    }
+    constexpr size_t numberOfRegisters = suspensionClobberedGPRsOnARM64.size();
     size_t first = 0;
-    while (first < numberOfRegisters && !(used & maskOf(Reg(suspensionClobberedGPRs[first]))))
+    while (first < numberOfRegisters && !(used & maskOf(Reg(suspensionClobberedGPRsOnARM64[first]))))
         ++first;
 
     RegisterMask saves = 0;
     for (size_t position = first - first % 2; position < numberOfRegisters; ++position)
-        saves |= maskOf(Reg(suspensionClobberedGPRs[position]));
+        saves |= maskOf(Reg(suspensionClobberedGPRsOnARM64[position]));
     RELEASE_ASSERT(!(used & ~saves));
     return saves;
-#elif CPU(X86_64)
-    RELEASE_ASSERT(!(used & ~(plannedFrameSuspensionClobbers | maskOf(Reg(SavedFrame::preservedRegister)))));
-    return used;
-#endif
 }
 
 bool plannedBlockOnlyReturns(const Procedure& proc, const Block* block)
@@ -489,6 +487,12 @@ Frame* planFrame(Procedure& proc)
         SlotAssigner::publishDeadWords(proc, numberOfSaves);
     return frame;
 }
+
+#endif // JSC_COMPILES_FOR_THIS_CPU
+
+#include "TargetCPUBegin.h"
+
+namespace ON_TARGET_CPU {
 
 struct FactsOfBlockAheadOfFrame {
     Position firstSafepoint { noPosition };
@@ -1387,6 +1391,10 @@ bool Allocator::pointerWaitsForFramedPart(Operation* reference)
     m_referencesWhosePointersWaitForFramedPart.append(m_arena, ReferenceWhosePointerWaits { reference });
     return true;
 }
+
+} // namespace ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 } } } // namespace JSC::AOT::Machine
 

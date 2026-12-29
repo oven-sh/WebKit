@@ -45,7 +45,7 @@ void BlockEntryClobberSpecial::reportUsedRegisters(Inst&, const RegisterSet&)
 {
 }
 
-MacroAssembler::Jump BlockEntryClobberSpecial::generate(Inst&, CCallHelpers&, GenerationContext&)
+MacroAssembler::Jump BlockEntryClobberSpecial::generate(Inst&, CCallHelpersOfEitherCPU, GenerationContext&)
 {
     return { };
 }

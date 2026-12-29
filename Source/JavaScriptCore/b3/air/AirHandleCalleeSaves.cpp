@@ -49,7 +49,7 @@ static void addSuffixSavedForSuspensions(RegisterSet& usedCalleeSaves, const Reg
     if (first == notFound)
         return;
 
-    constexpr size_t registersPerSave = isARM64() ? 2 : 1;
+    const size_t registersPerSave = isARM64() ? 2 : 1;
     for (size_t position = first - first % registersPerSave; position < registersInSaveOrder.size(); ++position)
         usedCalleeSaves.add(registersInSaveOrder[position], IgnoreVectors);
 }
@@ -115,12 +115,12 @@ void handleCalleeSaves(Code& code)
 void handleCalleeSaves(Code& code, RegisterSet usedCalleeSaves)
 {
     // We filter to really get the callee saves.
-    RegisterSet calleeSaves = RegisterSet::calleeSaveRegisters();
+    RegisterSet calleeSaves = B3Target::calleeSaveRegisters();
     calleeSaves.exclude(code.unsavedCalleeSaves());
     calleeSaves.merge(code.policy().registers.savedByCallee);
     usedCalleeSaves.filter(calleeSaves);
     usedCalleeSaves.filter(code.mutableRegs());
-    usedCalleeSaves.exclude(RegisterSet::stackRegisters()); // We don't need to save FP here.
+    usedCalleeSaves.exclude(B3Target::stackRegisters()); // We don't need to save FP here.
     addSuffixSavedForSuspensions(usedCalleeSaves, code.calleeSavesClobberedAtSuspensions());
 
     auto calleSavesToSave = usedCalleeSaves;

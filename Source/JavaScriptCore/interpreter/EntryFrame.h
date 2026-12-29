@@ -31,20 +31,8 @@
 namespace JSC {
 
 struct EntryFrame {
-#if !ENABLE(C_LOOP) && NUMBER_OF_CALLEE_SAVES_REGISTERS > 0
-    static ptrdiff_t vmEntryRecordOffset()
-    {
-        EntryFrame* fakeEntryFrame = reinterpret_cast<EntryFrame*>(0x1000);
-        VMEntryRecord* record = vmEntryRecord(fakeEntryFrame);
-        return static_cast<ptrdiff_t>(
-            reinterpret_cast<char*>(record) - reinterpret_cast<char*>(fakeEntryFrame));
-    }
-
-    static ptrdiff_t calleeSaveRegistersBufferOffset()
-    {
-        return vmEntryRecordOffset() + OBJECT_OFFSETOF(VMEntryRecord, calleeSaveRegistersBuffer);
-    }
-#endif
+    // VMEntryTotalFrameSize of LowLevelInterpreter.asm.
+    static constexpr ptrdiff_t vmEntryRecordOffset() { return -static_cast<ptrdiff_t>(WTF::roundUpToMultipleOf<stackAlignmentBytes()>(sizeof(VMEntryRecord))); }
 };
 
 } // namespace JSC

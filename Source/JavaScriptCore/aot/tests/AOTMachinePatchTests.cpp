@@ -751,7 +751,7 @@ static bool fitsQuestionOfEntryInPatchTest(const Typed::QuestionOfEntry& questio
     Operation* asked = test.argumentGPR(0);
     PatchOperation* patch = out.patch(Int64);
     patch->append(asked, ValueRep::reg(question.value));
-    RegisterSet clobbered = RegisterSet::macroClobberedGPRs();
+    RegisterSet clobbered = TargetRegisters::macroClobberedGPRs();
     clobbered.add(valueEntryGPR, IgnoreVectors);
     patch->clobber(clobbered);
     patch->setGenerator([&question](CCallHelpers& jit, const PatchParameters& params) {

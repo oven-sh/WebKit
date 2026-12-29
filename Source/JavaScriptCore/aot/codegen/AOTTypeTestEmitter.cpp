@@ -626,22 +626,22 @@ Condition TypeTestEmitter::isIntegerIn(Number number, Range range)
         return lessThanOrEqual(*int32, integer(std::numeric_limits<int32_t>::max()));
     if (number.value()->opcode() == Machine::IToD && number.value()->child(0)->type() == Machine::Int64 && range.isSubsetOf(Range::int32()))
         return isInRange(Integer(number.value()->child(0)), range);
-#if CPU(ARM64)
-    if (MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(build().targetFeatures()) && range.isSubsetOf(Range::int32())) {
-        Machine::PatchOperation* patchpoint = m_out.patchpoint(Machine::Int32);
-        patchpoint->appendSomeRegister(number.value());
-        patchpoint->effects = Machine::Effects::none();
-        patchpoint->setRunsWithoutFrame(true);
-        patchpoint->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-            jit.convertDoubleToInt32UsingJavaScriptSemantics(params[1].fpr(), params[0].gpr());
-            jit.m_assembler.cset<32>(params[0].gpr(), ARM64Assembler::ConditionEQ);
-        });
-        Condition isExactInt32(patchpoint);
-        if (Range::int32().isSubsetOf(range))
-            return isExactInt32;
-        return logicalAnd(isExactInt32, isInRange(conversions.truncateUnchecked(number), range));
+    if (isARM64()) {
+        if (MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(build().targetFeatures()) && range.isSubsetOf(Range::int32())) {
+            Machine::PatchOperation* patchpoint = m_out.patchpoint(Machine::Int32);
+            patchpoint->appendSomeRegister(number.value());
+            patchpoint->effects = Machine::Effects::none();
+            patchpoint->setRunsWithoutFrame(true);
+            patchpoint->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+                jit.convertDoubleToInt32UsingJavaScriptSemantics(params[1].fpr(), params[0].gpr());
+                jit.arm64Assembler().cset<32>(params[0].gpr(), ARM64Assembler::ConditionEQ);
+            });
+            Condition isExactInt32(patchpoint);
+            if (Range::int32().isSubsetOf(range))
+                return isExactInt32;
+            return logicalAnd(isExactInt32, isInRange(conversions.truncateUnchecked(number), range));
+        }
     }
-#endif
     if (range == Range::int32()) {
         Word32 word = conversions.truncateToWord(number);
         return equal(conversions.bitsOf(toNumber(word)), conversions.bitsOf(number));

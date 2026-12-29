@@ -669,7 +669,7 @@ static void checkListMappedToFields(StubRunner& runner, FieldMap map, bool reads
     constexpr uint64_t distance = WTF::roundUpToMultipleOf<64>(sizeof(Instance)) + 64;
     constexpr ptrdiff_t offsetOfAnswers = InstanceLayout::offsetOfSiteAnswers + static_cast<ptrdiff_t>(indexOfAnswers * sizeof(uint64_t));
     static_assert(-offsetOfAnswers <= static_cast<ptrdiff_t>(StubEnvironment::bytesBelowInstance) && -offsetOfAnswers >= static_cast<ptrdiff_t>(sizeof(InstancePrefix) + sizeof(SiteAnswers)));
-    static_assert(distance + sizeof(uint16_t) <= InstanceLayout::offsetOfStringCells && !(offsetOfAnswers % static_cast<ptrdiff_t>(alignof(SiteAnswers))));
+    static_assert(distance + sizeof(uint16_t) <= instancePagesOfThisRuntime.offsetOfStringCells() && !(offsetOfAnswers % static_cast<ptrdiff_t>(alignof(SiteAnswers))));
     using Row = FakeObject<offsetOfField + sizeof(EncodedJSValue)>;
     const ArrayKind integers = arrayOfIntegers();
     const ArrayKind values = arrayKinds().back();

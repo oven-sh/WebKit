@@ -9,7 +9,7 @@
 
 #include "AOTConvention.h"
 #include "AOTStubFrames.h"
-#include "CCallHelpers.h"
+#include "AOTTargetAssembler.h"
 #include "StackAlignment.h"
 #include <array>
 #include <wtf/ScopedLambda.h>
@@ -17,15 +17,12 @@
 namespace JSC { namespace AOT {
 
 struct EngineCalleeFrame {
-#if CPU(X86_64)
-    static constexpr std::array<AdapterFrame::SavedRegister, 2> savedRegisters { {
-        { GPRInfo::numberTagRegister, -8 },
-        { GPRInfo::notCellMaskRegister, -16 },
+    static constexpr std::array<AdapterFrame::SavedRegister, 2> savedRegistersOnX86_64 { {
+        { GPRInfoX86_64::numberTagRegister, -8 },
+        { GPRInfoX86_64::notCellMaskRegister, -16 },
     } };
-#elif CPU(ARM64)
-    static constexpr std::array<AdapterFrame::SavedRegister, 0> savedRegisters { };
-#endif
-    static constexpr unsigned saveAreaSize = savedRegisters.size() * sizeof(CPURegister);
+    static constexpr PerCPUSpan<AdapterFrame::SavedRegister> savedRegisters { savedRegistersOnX86_64, { } };
+    static constexpr PerCPU<unsigned> saveAreaSize { savedRegisters.size() * sizeof(CPURegister) };
     static_assert(!(saveAreaSize % stackAlignmentBytes()));
 };
 

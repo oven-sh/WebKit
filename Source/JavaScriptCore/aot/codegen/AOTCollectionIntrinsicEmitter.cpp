@@ -53,7 +53,7 @@ public:
     LValue storageOf(CellPointer owner) { return m_out.loadPtr(m_out.address(m_heaps.entire(AbstractHeap::CollectionStorage), owner.value(), JSMap::offsetOfStorage())); }
     TypedPointer tableField(LValue table, ptrdiff_t offset) { return m_out.address(m_heaps.entire(AbstractHeap::CollectionStorage), table, offset); }
 
-    LValue closedMark() { return m_out.loadPtr(m_out.address(m_heaps.AOTInstance_fixedFields, vm().value(), VM::offsetOfOrderedHashTableSentinel())); }
+    LValue closedMark() { return m_out.loadPtr(m_out.address(m_heaps.AOTInstance_fixedFields, vm().value(), targetLayout().offsetOfOrderedHashTableSentinelInVM)); }
 
     LValue flagsOf(LValue table) { return m_out.load8ZeroExt32(tableField(table, CompactTable::offsetOfKeysShift())); }
 
@@ -731,7 +731,7 @@ void CollectionIntrinsicEmitter::generateFindKeyInMap(const ValueContext& value)
 
 Integer CollectionIntrinsicEmitter::movesOfEntriesInCollections()
 {
-    return Integer(m_out.load64(m_out.address(m_heaps.entire(AbstractHeap::CollectionStorage), vm().value(), VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, movesOfEntriesInCollections))));
+    return Integer(m_out.load64(m_out.address(m_heaps.entire(AbstractHeap::CollectionStorage), vm().value(), targetLayout().offsetOfAOTStateInVM + OBJECT_OFFSETOF(VMState, movesOfEntriesInCollections))));
 }
 
 static constexpr int64_t columnIsOfOtherKind = 1;
@@ -831,11 +831,10 @@ static LValue trailingZerosOfNonZero(Output& out, LValue word)
     zeros->effects = Machine::Effects::none();
     zeros->setRunsWithoutFrame(true);
     zeros->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-#if CPU(X86_64)
-        jit.m_assembler.tzcntq_rr(params[1].gpr(), params[0].gpr());
-#else
-        jit.countTrailingZeros64(params[1].gpr(), params[0].gpr());
-#endif
+        if (isX86_64())
+            jit.x86Assembler().tzcntq_rr(params[1].gpr(), params[0].gpr());
+        else
+            jit.countTrailingZeros64(params[1].gpr(), params[0].gpr());
     });
     return zeros;
 }
@@ -954,7 +953,7 @@ Operand CollectionIntrinsicEmitter::lookUpByTag(CollectionColumns columns, Boxed
                 candidateWord = m_out.phi(Machine::Int32, candidateInHeap);
             } else {
                 LValue constant = m_out.zeroExtPtr(m_out.load32(m_out.address(entriesHeap, place, -offset - columnIsInImage)));
-                TypedPointer cells = instanceField(m_heaps.AOTInstance_fieldsFilledOnce, InstanceLayout::offsetOfStringCells);
+                TypedPointer cells = instanceField(m_heaps.AOTInstance_fieldsFilledOnce, instancePagesOfTarget().offsetOfStringCells());
                 ValueFromBlock candidateInImage = m_out.anchor(m_out.load32(m_out.address(m_heaps.AOTInstance_fieldsFilledOnce, m_out.add(cells.base(), m_out.shl(constant, m_out.constInt32(2))), cells.offset())));
                 m_out.jump(hasCandidate);
                 m_out.appendTo(hasCandidate);

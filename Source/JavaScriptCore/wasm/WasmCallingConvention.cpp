@@ -30,11 +30,13 @@
 
 #include <wtf/NeverDestroyed.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC::Wasm {
 
 const JSCallingConvention& jsCallingConvention()
 {
-    static NeverDestroyed<JSCallingConvention> staticJSCallingConvention(Vector<GPRReg>(), Vector<FPRReg>(), RegisterSet::calleeSaveRegisters());
+    static NeverDestroyed<JSCallingConvention> staticJSCallingConvention(Vector<GPRReg>(), Vector<FPRReg>(), GPRInfo::returnValueGPR, RegisterSet::calleeSaveRegisters());
 
     return staticJSCallingConvention;
 }
@@ -60,7 +62,7 @@ const WasmCallingConvention& wasmCallingConvention()
             RegisterSet scratch = RegisterSet::allGPRs();
             scratch.exclude(RegisterSet::vmCalleeSaveRegisters().includeWholeRegisterWidth());
             scratch.exclude(RegisterSet::macroClobberedGPRs());
-            scratch.exclude(RegisterSet::reservedHardwareRegisters());
+            scratch.exclude(RegisterSet::reservedHardwareRegisters(layoutOfThisRuntime));
             scratch.exclude(RegisterSet::stackRegisters());
             for (unsigned i = 0; i < GPRInfo::numberOfArgumentRegisters; ++i)
                 scratch.remove(GPRInfo::toArgumentRegister(i));
@@ -71,6 +73,11 @@ const WasmCallingConvention& wasmCallingConvention()
 
             // Need at least one JSValue and an additional GPR
             RELEASE_ASSERT(scratchGPRs.size() >= 2);
+            // The list serves every operating system that we compile for, and they differ in the registers they reserve.
+            scratchGPRs.shrink(2);
+#if CPU(ARM64)
+            RELEASE_ASSERT(!scratchGPRs.contains(ARM64Registers::x18));
+#endif
 
             return scratchGPRs;
         }(),
@@ -80,5 +87,7 @@ const WasmCallingConvention& wasmCallingConvention()
 }
 
 } // namespace JSC::Wasm
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(B3_JIT)

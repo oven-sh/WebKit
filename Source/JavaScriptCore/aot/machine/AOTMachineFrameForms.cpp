@@ -18,6 +18,8 @@
 
 namespace JSC { namespace AOT { namespace Machine {
 
+#if JSC_COMPILES_FOR_THIS_CPU
+
 static constexpr uint64_t bytesOfFrameFormWord = sizeof(CPURegister);
 static constexpr uint64_t reachOfOneByteOfOffsetInFrameForm = 128;
 
@@ -148,6 +150,42 @@ bool stepCountsOnFrameRecord(const Procedure& proc, const Step& step)
     return countsOnRecord;
 }
 
+void emitFrameSetup(TargetAssembler& jit, const Procedure& proc, SetupMayStopFunction mayStop)
+{
+    AOT_MACHINE_ON_TARGET(emitFrameSetupThrough(jit, proc, mayStop));
+}
+
+void emitFrameTeardown(TargetAssembler& jit, const Frame& frame)
+{
+    AOT_MACHINE_ON_TARGET(emitFrameTeardownThrough(jit, frame));
+}
+
+void emitCalleeSaveRestore(TargetAssembler& jit, const Frame& frame)
+{
+    AOT_MACHINE_ON_TARGET(emitCalleeSaveRestoreThrough(jit, frame));
+}
+
+#endif // JSC_COMPILES_FOR_THIS_CPU
+
+#include "TargetCPUBegin.h"
+
+namespace ON_TARGET_CPU {
+
+void emitFrameSetupThrough(TargetAssembler& jit, const Procedure& proc, SetupMayStopFunction mayStop)
+{
+    emitFrameSetup(jit.as<CCallHelpers>(), proc, mayStop);
+}
+
+void emitFrameTeardownThrough(TargetAssembler& jit, const Frame& frame)
+{
+    emitFrameTeardown(jit.as<CCallHelpers>(), frame);
+}
+
+void emitCalleeSaveRestoreThrough(TargetAssembler& jit, const Frame& frame)
+{
+    emitCalleeSaveRestore(jit.as<CCallHelpers>(), frame);
+}
+
 #if !CPU(X86_64)
 void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, std::span<const GPRReg> registersPushedIntoFirstSlots, SetupMayStopFunction mayStop)
 {
@@ -160,6 +198,10 @@ void emitTeardownOfFrameThatPopsWords(CCallHelpers&, const Frame&, std::span<con
     RELEASE_ASSERT_NOT_REACHED();
 }
 #endif
+
+} // namespace ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 } } } // namespace JSC::AOT::Machine
 

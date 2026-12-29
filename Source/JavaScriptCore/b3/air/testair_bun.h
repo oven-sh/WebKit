@@ -154,7 +154,7 @@ private:
     bool admitsStack(Inst&, unsigned) final { return false; }
     bool admitsExtendedOffsetAddr(Inst&, unsigned) final { return false; }
     void reportUsedRegisters(Inst&, const RegisterSet&) final { }
-    MacroAssembler::Jump generate(Inst&, CCallHelpers&, GenerationContext&) final { return { }; }
+    MacroAssembler::Jump generate(Inst&, CCallHelpersOfEitherCPU, GenerationContext&) final { return { }; }
     RegisterSet extraEarlyClobberedRegs(Inst&) final { return { }; }
     RegisterSet extraClobberedRegs(Inst&) final { return { }; }
     bool needsFrame(Inst&) final { return false; }

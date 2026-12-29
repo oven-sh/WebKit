@@ -116,11 +116,11 @@ void emitDispatchOnRepresentationForRead(StubAssembler& jit, GPRReg representati
     CCallHelpers::Jump isNotOptionalDouble = jit.branch32(CCallHelpers::NotEqual, representation, immediate(SlotRepresentation::OptionalDouble));
     emitBody(SlotRepresentation::OptionalDouble);
     isNotOptionalDouble.link(&jit);
-#if CPU(X86_64)
-    CCallHelpers::Jump isFloatOrBoolean(jit.m_assembler.jCC(X86Assembler::ConditionA));
-#else
-    CCallHelpers::Jump isFloatOrBoolean = jit.branch32(CCallHelpers::Above, representation, immediate(SlotRepresentation::OptionalDouble));
-#endif
+    CCallHelpers::Jump isFloatOrBoolean;
+    if (isX86_64())
+        isFloatOrBoolean = CCallHelpers::Jump(jit.x86Assembler().jCC(X86Assembler::ConditionA));
+    else
+        isFloatOrBoolean = jit.branch32(CCallHelpers::Above, representation, immediate(SlotRepresentation::OptionalDouble));
     CCallHelpers::Jump isDouble = jit.branch32(CCallHelpers::Equal, representation, immediate(SlotRepresentation::Double));
     emitSearchForRepresentation(jit, representation, rest.first(positionOf(SlotRepresentation::Double)), emitBody);
     isDouble.link(&jit);

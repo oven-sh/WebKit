@@ -132,16 +132,16 @@ void ArrayStorageBuiltinEmitter::prefetchPushedCell(const InlineCall& call, Valu
     if (!reads.contains(opcodeOf(root)) || !generator().isPoppedInLoop(call.receiver()))
         return;
     build().statistics().count(StatisticID::PushesOntoPoppedArrays);
-#if CPU(X86_64)
-    Machine::PatchOperation* prefetch = m_out.patchpoint(Machine::Void);
-    prefetch->effects = Machine::Effects::none();
-    prefetch->effects.writesLocalState = true;
-    prefetch->appendSomeRegister(in<Boxed>(pushed).value());
-    prefetch->setRunsWithoutFrame(true);
-    prefetch->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-        jit.prefetch(CCallHelpers::Address(params[0].gpr()));
-    });
-#endif
+    if (isX86_64()) {
+        Machine::PatchOperation* prefetch = m_out.patchpoint(Machine::Void);
+        prefetch->effects = Machine::Effects::none();
+        prefetch->effects.writesLocalState = true;
+        prefetch->appendSomeRegister(in<Boxed>(pushed).value());
+        prefetch->setRunsWithoutFrame(true);
+        prefetch->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+            jit.prefetch(CCallHelpers::Address(params[0].gpr()));
+        });
+    }
 }
 
 bool ArrayStorageBuiltinEmitter::isTestedAgain(ValueID array)

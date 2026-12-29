@@ -522,7 +522,7 @@ StubSignature signatureOfThroughProxy(StubKey key)
 void generateThroughProxy(StubAssembler& jit)
 {
     static_assert(numberOfArgumentGPRs >= 4 && !(sizeof(ProxyAccessWords) % stackAlignmentBytes()));
-    constexpr GPRReg stackPointer = CCallHelpers::stackPointerRegister;
+    const GPRReg stackPointer = CCallHelpers::stackPointerRegister;
     const TrapOfProxy trap = static_cast<TrapOfProxy>(jit.key().form());
     const bool isStore = trap == TrapOfProxy::Set;
     const GPRReg R0 = jit.operand(0);
@@ -617,7 +617,7 @@ void generateThroughProxy(StubAssembler& jit)
             return jit.branch8(condition, Address(R0, offsetOfWord + ClosureWord::topByteShift / 8), TrustedImm32(ClosureWord::minTopByteOfCalleeTaking(entersClosure ? operations.numberOfArguments : ClosureWord::maxNumberOfParameters)));
         };
         auto enterClosure = [&](ptrdiff_t offsetOfWord) {
-            static_assert(!isX86_64() || (ClosureWord::offsetUnit == 1 && ClosureWord::numberOfOffsetBits == 32));
+            static_assert(holdsOnX86_64(ClosureWord::offsetUnit == 1) && ClosureWord::numberOfOffsetBits == 32);
             const GPRReg code = target;
             RELEASE_ASSERT(noOverlap(code, calleeGPR, thisGPR, countGPR, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3)));
             jit.move(TrustedImm32(operations.numberOfArguments), countGPR);

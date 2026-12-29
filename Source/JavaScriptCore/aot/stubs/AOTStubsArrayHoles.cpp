@@ -158,12 +158,12 @@ static void emitArrayOfHoles(StubAssembler& jit, IndexingType indexingType, Hole
         jit.getEffectiveAddress(BaseIndex(storage, length, CCallHelpers::TimesEight), cursor);
         jit.getEffectiveAddress(BaseIndex(storage, capacity, CCallHelpers::TimesEight), capacity);
         Label fillByPairs = jit.label();
-#if CPU(ARM64)
-        jit.storePair64(scratch, scratch, CCallHelpers::PostIndexAddress(cursor, 2 * sizeof(EncodedJSValue)));
-#else
-        jit.storePair64(scratch, scratch, cursor, TrustedImm32(0));
-        jit.addPtr(TrustedImm32(2 * sizeof(EncodedJSValue)), cursor);
-#endif
+        if (isARM64())
+            jit.storePair64(scratch, scratch, CCallHelpers::PostIndexAddress(cursor, 2 * sizeof(EncodedJSValue)));
+        else {
+            jit.storePair64(scratch, scratch, cursor, TrustedImm32(0));
+            jit.addPtr(TrustedImm32(2 * sizeof(EncodedJSValue)), cursor);
+        }
         jit.branchPtr(CCallHelpers::Below, cursor, capacity).linkTo(fillByPairs, &jit);
         isFull.link(&jit);
         break;
@@ -177,12 +177,12 @@ static void emitArrayOfHoles(StubAssembler& jit, IndexingType indexingType, Hole
         jit.getEffectiveAddress(BaseIndex(storage, capacity, CCallHelpers::TimesEight), capacity);
         jit.addPtr(TrustedImm32(sizeof(EncodedJSValue)), storage, cursor);
         Label fillByPairs = jit.label();
-#if CPU(ARM64)
-        jit.storePair64(scratch, scratch, CCallHelpers::PostIndexAddress(cursor, 2 * sizeof(EncodedJSValue)));
-#else
-        jit.storePair64(scratch, scratch, cursor, TrustedImm32(0));
-        jit.addPtr(TrustedImm32(2 * sizeof(EncodedJSValue)), cursor);
-#endif
+        if (isARM64())
+            jit.storePair64(scratch, scratch, CCallHelpers::PostIndexAddress(cursor, 2 * sizeof(EncodedJSValue)));
+        else {
+            jit.storePair64(scratch, scratch, cursor, TrustedImm32(0));
+            jit.addPtr(TrustedImm32(2 * sizeof(EncodedJSValue)), cursor);
+        }
         jit.branchPtr(CCallHelpers::Below, cursor, capacity).linkTo(fillByPairs, &jit);
         break;
     }
@@ -196,12 +196,12 @@ static void emitArrayOfHoles(StubAssembler& jit, IndexingType indexingType, Hole
         jit.addPtr(TrustedImm32(sizeof(EncodedJSValue)), storage, cursor);
         Jump hasRoomForOne = jit.branchPtr(CCallHelpers::AboveOrEqual, cursor, capacity);
         Label fillByPairs = jit.label();
-#if CPU(ARM64)
-        jit.storePair64(scratch, scratch, CCallHelpers::PostIndexAddress(cursor, 2 * sizeof(EncodedJSValue)));
-#else
-        jit.storePair64(scratch, scratch, cursor, TrustedImm32(0));
-        jit.addPtr(TrustedImm32(2 * sizeof(EncodedJSValue)), cursor);
-#endif
+        if (isARM64())
+            jit.storePair64(scratch, scratch, CCallHelpers::PostIndexAddress(cursor, 2 * sizeof(EncodedJSValue)));
+        else {
+            jit.storePair64(scratch, scratch, cursor, TrustedImm32(0));
+            jit.addPtr(TrustedImm32(2 * sizeof(EncodedJSValue)), cursor);
+        }
         jit.branchPtr(CCallHelpers::Below, cursor, capacity).linkTo(fillByPairs, &jit);
         hasRoomForOne.link(&jit);
         break;
@@ -596,11 +596,9 @@ StubSignature signatureOfNewArrayWithLength(StubKey) { return StubSignature::wit
 StubSignature signatureOfNewEmptyArrayAtSite(StubKey)
 {
     StubSignature signature = StubSignature::withGPRResult({ gprOf(StubRegister::T9) });
-#if CPU(X86_64)
-    return signature.fillingKeptRegisterInFront(X86Registers::edx);
-#else
+    if (isX86_64())
+        return signature.fillingKeptRegisterInFront(X86Registers::edx);
     return signature;
-#endif
 }
 
 void generateNewEmptyArrayWithCapacity(StubAssembler& jit)
@@ -684,18 +682,18 @@ static void emitReleasedArrayReuse(StubAssembler& jit, ArrayElementKind kind, GP
         jit.sub32(TrustedImm32(1), capacity);
         Jump hadOneElement = jit.branchTest32(CCallHelpers::Zero, capacity);
         hasPairsAlone.link(&jit);
-#if CPU(ARM64)
-        const GPRReg end = capacity;
-        jit.getEffectiveAddress(BaseIndex(butterfly, capacity, CCallHelpers::TimesEight), end);
-        Label clearPair = jit.label();
-        jit.storePair64(scratch, scratch, CCallHelpers::PreIndexAddress(end, -2 * sizeOfElement));
-        jit.branchPtr(CCallHelpers::Above, end, butterfly).linkTo(clearPair, &jit);
-#else
-        Label clearPair = jit.label();
-        jit.store64(scratch, BaseIndex(butterfly, capacity, CCallHelpers::TimesEight, -sizeOfElement));
-        jit.store64(scratch, BaseIndex(butterfly, capacity, CCallHelpers::TimesEight, -2 * sizeOfElement));
-        jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(2), capacity).linkTo(clearPair, &jit);
-#endif
+        if (isARM64()) {
+            const GPRReg end = capacity;
+            jit.getEffectiveAddress(BaseIndex(butterfly, capacity, CCallHelpers::TimesEight), end);
+            Label clearPair = jit.label();
+            jit.storePair64(scratch, scratch, CCallHelpers::PreIndexAddress(end, -2 * sizeOfElement));
+            jit.branchPtr(CCallHelpers::Above, end, butterfly).linkTo(clearPair, &jit);
+        } else {
+            Label clearPair = jit.label();
+            jit.store64(scratch, BaseIndex(butterfly, capacity, CCallHelpers::TimesEight, -sizeOfElement));
+            jit.store64(scratch, BaseIndex(butterfly, capacity, CCallHelpers::TimesEight, -2 * sizeOfElement));
+            jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(2), capacity).linkTo(clearPair, &jit);
+        }
         hadOneElement.link(&jit);
         isEmpty.link(&jit);
         fenceAfterAllocation(jit);
@@ -755,15 +753,14 @@ static void emitJumpToEmptyArrayStub(StubAssembler& jit, ArrayElementKind kind, 
 static Jump branchIfReviewDue(StubAssembler& jit, Address wordInProfile)
 {
     const TrustedImm32 negatedAllocation(-static_cast<int32_t>(ArrayAllocationProfile::oneAllocation));
-#if CPU(X86_64)
-    jit.add32(negatedAllocation, wordInProfile);
-    return Jump(jit.m_assembler.jCC(X86Assembler::ConditionAE));
-#else
+    if (isX86_64()) {
+        jit.add32(negatedAllocation, wordInProfile);
+        return Jump(jit.x86Assembler().jCC(X86Assembler::ConditionAE));
+    }
     Jump isNotDueForReview = jit.branchAdd32(CCallHelpers::Carry, negatedAllocation, wordInProfile);
     Jump isDueForReview = jit.jump();
     isNotDueForReview.link(&jit);
     return isDueForReview;
-#endif
 }
 
 void generateNewEmptyArrayAtSite(StubAssembler& jit)

@@ -49,11 +49,12 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC::Wasm {
 
-IPIntPlan::IPIntPlan(VM& vm, Vector<uint8_t>&& source, CompilerMode compilerMode, ValidationMode validationMode, CompletionTask&& task, UsesCodeInImage usesCodeInImage)
+IPIntPlan::IPIntPlan(VM& vm, Vector<uint8_t>&& source, CompilerMode compilerMode, ValidationMode validationMode, CompletionTask&& task, const WasmCallingConvention* conventionOfImage)
     : Base(vm, WTF::move(source), compilerMode, WTF::move(task))
     , m_lazyParsing(validationMode == ValidationMode::Lazy && Options::useWasmIPIntLazyParsing())
 {
-    parseSource(vm, m_moduleInformation->retainedBinary(), usesCodeInImage);
+    m_moduleInformation->conventionOfImage = conventionOfImage;
+    parseSource(vm, m_moduleInformation->retainedBinary());
 }
 
 IPIntPlan::IPIntPlan(VM& vm, std::span<const uint8_t> source, CompilerMode compilerMode, ValidationMode validationMode, CompletionTask&& task)
@@ -63,11 +64,11 @@ IPIntPlan::IPIntPlan(VM& vm, std::span<const uint8_t> source, CompilerMode compi
     parseSource(vm, source);
 }
 
-void IPIntPlan::parseSource(VM& vm, std::span<const uint8_t> source, UsesCodeInImage usesCodeInImage)
+void IPIntPlan::parseSource(VM& vm, std::span<const uint8_t> source)
 {
 #if ENABLE(WEBASSEMBLY_OMGJIT)
     Vector<uint8_t> binary;
-    bool looksInImages = usesCodeInImage == UsesCodeInImage::Yes && !Options::useBBQJIT() && !Options::useOMGJIT();
+    bool looksInImages = !m_moduleInformation->isForImage() && !Options::useBBQJIT() && !Options::useOMGJIT();
     if (looksInImages) {
         m_moduleInformation->moduleWithSkippedFunctions = CodeInImage::findBeforeParsing(source, m_moduleInformation.get());
         // The binary is retained for bodies that are parsed at their first call. These are skipped, so the sections copy what

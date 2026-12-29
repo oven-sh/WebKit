@@ -153,12 +153,12 @@ static std::optional<int64_t> distanceFromInstanceToMentionedWord(const ImageNum
     auto byteOfStatics = [&](std::optional<uint32_t> offset) -> std::optional<int64_t> {
         if (!offset || *offset >= sizes.sizeOfStatics)
             return std::nullopt;
-        return static_cast<int64_t>(InstanceLayout::offsetOfStatics(sizes)) + *offset;
+        return static_cast<int64_t>(instancePagesOfTarget().offsetOfStatics(sizes)) + *offset;
     };
     auto cardOfStatics = [&](std::optional<uint32_t> offset) -> std::optional<int64_t> {
         if (!offset || *offset >= sizes.sizeOfStatics)
             return std::nullopt;
-        return static_cast<int64_t>(InstanceLayout::offsetOfCards(sizes)) + (*offset >> InstanceLayout::cardShift);
+        return static_cast<int64_t>(instancePagesOfTarget().offsetOfCards(sizes)) + (*offset >> InstanceLayout::cardShift);
     };
 
     switch (space) {
@@ -166,28 +166,28 @@ static std::optional<int64_t> distanceFromInstanceToMentionedWord(const ImageNum
         std::optional<uint32_t> number = numbers.numberOf(space, key);
         if (!number || *number >= sizes.numberOfStringCells)
             return std::nullopt;
-        return static_cast<int64_t>(InstanceLayout::offsetOfStringCell(*number));
+        return static_cast<int64_t>(instancePagesOfTarget().offsetOfStringCell(*number));
     }
     case NumberSpace::BuiltinCell: {
         std::span<const BuiltinCellKey> cells = numbers.builtinCells();
         std::optional<uint32_t> number = numbers.numberOf(space, key);
-        if (!number || !InstanceLayout::holdsBuiltinCells(cells.size()))
+        if (!number || !instancePagesOfTarget().holdsBuiltinCells(cells.size()))
             return std::nullopt;
-        return static_cast<int64_t>(InstanceLayout::offsetOfBuiltinCells + *number * sizeof(JSCell*));
+        return static_cast<int64_t>(instancePagesOfTarget().offsetOfBuiltinCells() + *number * sizeof(JSCell*));
     }
     case NumberSpace::GlobalBinding: {
         std::optional<uint32_t> number = numbers.numberOf(space, key);
         if (!number || *number >= sizes.numberOfGlobalBindings)
             return std::nullopt;
-        return static_cast<int64_t>(InstanceLayout::offsetOfGlobalBindings(sizes) + *number * sizeof(GlobalBinding));
+        return static_cast<int64_t>(instancePagesOfTarget().offsetOfGlobalBindings(sizes) + *number * sizeof(GlobalBinding));
     }
     case NumberSpace::SiteCache: {
         std::optional<uint32_t> number = numbers.numberOf(space, key);
         if (!number || *number >= sizes.numberOfSiteCaches)
             return std::nullopt;
         if (ImageNumbers::isPlaceWithSiteAnswers(key))
-            return static_cast<int64_t>(InstanceLayout::offsetOfIndexOfSiteAnswers(sizes, *number));
-        return static_cast<int64_t>(InstanceLayout::offsetOfSiteCache(sizes, *number));
+            return static_cast<int64_t>(instancePagesOfTarget().offsetOfIndexOfSiteAnswers(sizes, *number));
+        return static_cast<int64_t>(instancePagesOfTarget().offsetOfSiteCache(sizes, *number));
     }
     case NumberSpace::Variable:
     case NumberSpace::ModuleValue:
@@ -219,7 +219,7 @@ static std::optional<int64_t> distanceFromInstanceToMentionedWord(const ImageNum
         std::optional<uint32_t> origin = numbers.numberOf(space, key);
         if (!origin)
             return std::nullopt;
-        return static_cast<int64_t>(InstanceLayout::offsetOfMethodTable(sizes)) + static_cast<int64_t>(*origin) * static_cast<int64_t>(sizeof(uint32_t));
+        return static_cast<int64_t>(instancePagesOfTarget().offsetOfMethodTable(sizes)) + static_cast<int64_t>(*origin) * static_cast<int64_t>(sizeof(uint32_t));
     }
     case NumberSpace::ShownString:
     case NumberSpace::AtomOfString:
@@ -436,7 +436,7 @@ std::optional<uint32_t> ImageNumbers::valueOfSlowCase(const Mention& mention, st
         if (!number)
             return std::nullopt;
         if (mention.space == NumberSpace::SiteCache)
-            number = safeCast<uint32_t>(InstanceLayout::offsetOfIndexOfSiteAnswers(m_instanceSizes, *number));
+            number = safeCast<uint32_t>(instancePagesOfTarget().offsetOfIndexOfSiteAnswers(m_instanceSizes, *number));
         return *number + static_cast<uint32_t>(mention.addend);
     }
 
@@ -613,8 +613,8 @@ void layOutStaticsOfMentions(const NumberingInputs& inputs, GatheredMentions& me
         });
         return;
     }
-    if (!InstanceLayout::isAddressable(sizes)) {
-        context.reportLimitExceeded(LimitID::MaxStaticsSize, std::max(InstanceLayout::bytesReservedBelowInstance(sizes), InstanceLayout::bytesReservedFromInstance(sizes)));
+    if (!instancePagesOfTarget().isAddressable(sizes)) {
+        context.reportLimitExceeded(LimitID::MaxStaticsSize, std::max(instancePagesOfTarget().bytesReservedBelowInstance(sizes), instancePagesOfTarget().bytesReservedFromInstance(sizes)));
         return;
     }
     context.statistics().count(StatisticID::ThingsNumbered, countThingsNumbered(numbers));

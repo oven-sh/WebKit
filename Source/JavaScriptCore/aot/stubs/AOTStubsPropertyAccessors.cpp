@@ -65,13 +65,14 @@ void callGetterAndReturn(StubAssembler& jit, GPRReg receiver, GPRReg getterSette
     countSlowPathRead(jit);
     const Address returnedCapture(getterSetter, GetterSetter::offsetOfReturnedCapture());
     static_assert(ReturnedCaptureData::returnsNoCapture < 0);
-#if CPU(X86_64)
-    Jump mayReturnCapture = jit.branch64(CCallHelpers::GreaterThanOrEqual, returnedCapture, TrustedImm32(0));
-#else
-    const GPRReg scratch = jit.reuseScratch(StubRegister::T14);
-    jit.load64(returnedCapture, scratch);
-    Jump mayReturnCapture = jit.branchTest64(CCallHelpers::Zero, scratch, TrustedImm64(std::numeric_limits<int64_t>::min()));
-#endif
+    Jump mayReturnCapture;
+    if (isX86_64())
+        mayReturnCapture = jit.branch64(CCallHelpers::GreaterThanOrEqual, returnedCapture, TrustedImm32(0));
+    else {
+        const GPRReg scratch = jit.reuseScratch(StubRegister::T14);
+        jit.load64(returnedCapture, scratch);
+        mayReturnCapture = jit.branchTest64(CCallHelpers::Zero, scratch, TrustedImm64(std::numeric_limits<int64_t>::min()));
+    }
     jit.addOutOfLinePart([=](StubAssembler& jit) {
         const StubKey returnsCapture = returnCapture(jit.key().callerFrame());
         const GPRReg receiverOfGetter = signatureOfReturnCapture(returnsCapture).operands[0].gpr();
@@ -96,72 +97,72 @@ static void enterGetterAndReturn(StubAssembler& jit, GPRReg receiver, GPRReg get
     const GPRReg scratch = jit.reuseScratch(StubRegister::T14);
     RELEASE_ASSERT(getter == jit.reuseScratch(StubRegister::T11) && noOverlap(receiver, getter, scratch) && jit.result() == GPRInfo::returnValueGPR);
 
-#if CPU(X86_64)
-    static_assert(ClosureWord::offsetUnit == 1 && ClosureWord::numberOfOffsetBits == 32);
-    auto branchIfTopByteRefusesCall = [&](ptrdiff_t offsetOfWord) {
-        return jit.branch8(CCallHelpers::LessThan, Address(getter, offsetOfWord + ClosureWord::topByteShift / 8), TrustedImm32(ClosureWord::minTopByteOfCalleeTaking(0)));
-    };
-    JumpList isNotCommonCase;
-    JumpList isNotSlim;
-    if (jit.options().hasOneInstance)
-        isNotSlim.append(branchIfTopByteRefusesCall(offsetOfSlimClosureWord));
-    else {
+    if (isX86_64()) {
+        static_assert(holdsOnX86_64(ClosureWord::offsetUnit == 1) && holdsOnX86_64(ClosureWord::numberOfOffsetBits == 32));
+        auto branchIfTopByteRefusesCall = [&](ptrdiff_t offsetOfWord) {
+            return jit.branch8(CCallHelpers::LessThan, Address(getter, offsetOfWord + ClosureWord::topByteShift / 8), TrustedImm32(ClosureWord::minTopByteOfCalleeTaking(0)));
+        };
+        JumpList isNotCommonCase;
+        JumpList isNotSlim;
+        if (jit.options().hasOneInstance)
+            isNotSlim.append(branchIfTopByteRefusesCall(offsetOfSlimClosureWord));
+        else {
+            jit.load32(Address(getter, JSCell::structureIDOffset()), scratch);
+            isNotSlim.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(slimClosureHeaders[0]))));
+            isNotCommonCase.append(branchIfTopByteRefusesCall(offsetOfSlimClosureWord));
+        }
+        jit.load32(Address(getter, offsetOfSlimClosureWord), scratch);
+
+        Label hasOffsetOfCode = jit.label();
+        isNotCommonCase.append(jit.branchPtr(CCallHelpers::Below, sp, StubAssembler::trapAwareSoftStackLimitWord()));
+        jit.callAndReturnPreservingRegisters({ .callee = StubCallee::CompiledCode, .returnsValue = true, .checksException = false }, [&] {
+            RELEASE_ASSERT(noOverlap(scratch, thisGPR, calleeGPR, countGPR));
+            jit.shuffleRegisters<GPRReg, 2>({ receiver, getter }, { thisGPR, calleeGPR });
+            jit.move(TrustedImm32(0), countGPR);
+            jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.code)), scratch);
+            jit.call(scratch, JSEntryPtrTag);
+        });
+
+        isNotSlim.link(&jit);
+        if (jit.options().hasOneInstance)
+            jit.load32(Address(getter, JSCell::structureIDOffset()), scratch);
+        isNotCommonCase.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(closures.closureHeaders[0]))));
+        isNotCommonCase.append(branchIfTopByteRefusesCall(offsetOfClosureEntry));
+        jit.load32(Address(getter, offsetOfClosureEntry), scratch);
+        jit.jump().linkTo(hasOffsetOfCode, &jit);
+
+        isNotCommonCase.link(&jit);
+    } else {
+        static_assert(holdsOnARM64(ClosureWord::numberOfOffsetBits == 32));
+        constexpr TrustedImm64 minWord(ClosureWord::minWordOfCalleeTaking(0));
+        JumpList isNotCommonCase;
+        JumpList isNotSlim;
+        if (!jit.options().hasOneInstance) {
+            jit.load32(Address(getter, JSCell::structureIDOffset()), scratch);
+            isNotSlim.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(slimClosureHeaders[0]))));
+        }
+        jit.load64(Address(getter, offsetOfSlimClosureWord), scratch);
+        (jit.options().hasOneInstance ? isNotSlim : isNotCommonCase).append(jit.branch64(CCallHelpers::LessThan, scratch, minWord));
+
+        Label hasWord = jit.label();
+        isNotCommonCase.append(jit.branchPtr(CCallHelpers::Below, sp, StubAssembler::trapAwareSoftStackLimitWord()));
+        jit.callAndReturnPreservingRegisters({ .callee = StubCallee::CompiledCode, .returnsValue = true, .checksException = false }, [&] {
+            RELEASE_ASSERT(noOverlap(scratch, thisGPR, calleeGPR, countGPR));
+            jit.shuffleRegisters<GPRReg, 2>({ receiver, getter }, { thisGPR, calleeGPR });
+            jit.move(TrustedImm32(0), countGPR);
+            toCodeAddress(jit, scratch, OwnedScratchRegister(jit), StackIsTested::Yes);
+            jit.call(scratch, JSEntryPtrTag);
+        });
+
+        isNotSlim.link(&jit);
         jit.load32(Address(getter, JSCell::structureIDOffset()), scratch);
-        isNotSlim.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(slimClosureHeaders[0]))));
-        isNotCommonCase.append(branchIfTopByteRefusesCall(offsetOfSlimClosureWord));
+        isNotCommonCase.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(closures.closureHeaders[0]))));
+        jit.load64(Address(getter, offsetOfClosureEntry), scratch);
+        isNotCommonCase.append(jit.branch64(CCallHelpers::LessThan, scratch, minWord));
+        jit.jump().linkTo(hasWord, &jit);
+
+        isNotCommonCase.link(&jit);
     }
-    jit.load32(Address(getter, offsetOfSlimClosureWord), scratch);
-
-    Label hasOffsetOfCode = jit.label();
-    isNotCommonCase.append(jit.branchPtr(CCallHelpers::Below, sp, StubAssembler::trapAwareSoftStackLimitWord()));
-    jit.callAndReturnPreservingRegisters({ .callee = StubCallee::CompiledCode, .returnsValue = true, .checksException = false }, [&] {
-        RELEASE_ASSERT(noOverlap(scratch, thisGPR, calleeGPR, countGPR));
-        jit.shuffleRegisters<GPRReg, 2>({ receiver, getter }, { thisGPR, calleeGPR });
-        jit.move(TrustedImm32(0), countGPR);
-        jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.code)), scratch);
-        jit.call(scratch, JSEntryPtrTag);
-    });
-
-    isNotSlim.link(&jit);
-    if (jit.options().hasOneInstance)
-        jit.load32(Address(getter, JSCell::structureIDOffset()), scratch);
-    isNotCommonCase.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(closures.closureHeaders[0]))));
-    isNotCommonCase.append(branchIfTopByteRefusesCall(offsetOfClosureEntry));
-    jit.load32(Address(getter, offsetOfClosureEntry), scratch);
-    jit.jump().linkTo(hasOffsetOfCode, &jit);
-
-    isNotCommonCase.link(&jit);
-#else
-    static_assert(ClosureWord::numberOfOffsetBits == 32);
-    constexpr TrustedImm64 minWord(ClosureWord::minWordOfCalleeTaking(0));
-    JumpList isNotCommonCase;
-    JumpList isNotSlim;
-    if (!jit.options().hasOneInstance) {
-        jit.load32(Address(getter, JSCell::structureIDOffset()), scratch);
-        isNotSlim.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(slimClosureHeaders[0]))));
-    }
-    jit.load64(Address(getter, offsetOfSlimClosureWord), scratch);
-    (jit.options().hasOneInstance ? isNotSlim : isNotCommonCase).append(jit.branch64(CCallHelpers::LessThan, scratch, minWord));
-
-    Label hasWord = jit.label();
-    isNotCommonCase.append(jit.branchPtr(CCallHelpers::Below, sp, StubAssembler::trapAwareSoftStackLimitWord()));
-    jit.callAndReturnPreservingRegisters({ .callee = StubCallee::CompiledCode, .returnsValue = true, .checksException = false }, [&] {
-        RELEASE_ASSERT(noOverlap(scratch, thisGPR, calleeGPR, countGPR));
-        jit.shuffleRegisters<GPRReg, 2>({ receiver, getter }, { thisGPR, calleeGPR });
-        jit.move(TrustedImm32(0), countGPR);
-        toCodeAddress(jit, scratch, OwnedScratchRegister(jit), StackIsTested::Yes);
-        jit.call(scratch, JSEntryPtrTag);
-    });
-
-    isNotSlim.link(&jit);
-    jit.load32(Address(getter, JSCell::structureIDOffset()), scratch);
-    isNotCommonCase.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(closures.closureHeaders[0]))));
-    jit.load64(Address(getter, offsetOfClosureEntry), scratch);
-    isNotCommonCase.append(jit.branch64(CCallHelpers::LessThan, scratch, minWord));
-    jit.jump().linkTo(hasWord, &jit);
-
-    isNotCommonCase.link(&jit);
-#endif
     cannot.append(branchIfNotFunctionType(jit, getter, scratch));
     jit.checkStackBeforeEntering();
     jit.callAndReturnPreservingRegisters({ .callee = StubCallee::CompiledCode, .returnsValue = true, .checksException = true }, [&] {

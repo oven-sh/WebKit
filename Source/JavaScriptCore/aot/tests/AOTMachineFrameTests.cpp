@@ -32,7 +32,7 @@ namespace JSC { namespace AOT { namespace Machine {
     } while (false)
 
 static constexpr int32_t bytesOfFrameTestWord = sizeof(uint64_t);
-static constexpr int32_t bytesPushedByFrameTestSetup = isX86_64() ? bytesOfFrameTestWord : 2 * bytesOfFrameTestWord;
+static constexpr int32_t bytesPushedByFrameTestSetup = ThisCPU::isX86_64() ? bytesOfFrameTestWord : 2 * bytesOfFrameTestWord;
 
 static RegisterFile registerFileOfFrameTest(TestProcedure& test)
 {
@@ -611,10 +611,10 @@ static unsigned runFrameTestOfCalleeSaves(unsigned numberOfIntegers, unsigned nu
     leave->effects.terminal = true;
     leave->setGenerator([calleeSaved](CCallHelpers& jit, const PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
-        constexpr GPRReg expected = GPRInfo::argumentGPR0;
-        constexpr GPRReg record = GPRInfo::argumentGPR1;
+        constexpr GPRReg expected = valueOn(hostArchitecture(), GPRInfo::argumentGPR0);
+        constexpr GPRReg record = valueOn(hostArchitecture(), GPRInfo::argumentGPR1);
         constexpr GPRReg differences = GPRInfo::argumentGPR2;
-        constexpr GPRReg word = GPRInfo::argumentGPR3;
+        constexpr GPRReg word = valueOn(hostArchitecture(), GPRInfo::argumentGPR3);
         const Frame& frame = params.frame();
         AOT_TEST_CHECK(params.frameIsSetUp() && params.size() == 1 && params[0] == ValueRep::reg(record));
         auto compareWordWithRecord = [&](unsigned index) {
@@ -677,8 +677,8 @@ static RegisterMask registersLostAtFrameTestSuspension(TestProcedure& test)
 {
     RegisterFile file = registerFileOfFrameTest(test);
     RegisterMask lost = file.allocatableIn(Bank::GP) | file.allocatableIn(Bank::FP);
-    if constexpr (SavedFrame::preservedRegister != InvalidGPRReg)
-        lost &= ~maskOf(Reg(SavedFrame::preservedRegister));
+    if constexpr (SavedFrame::preservedRegister.onThisCPU() != InvalidGPRReg)
+        lost &= ~maskOf(Reg(SavedFrame::preservedRegister.onThisCPU()));
     return lost;
 }
 
@@ -693,8 +693,8 @@ static PatchOperation* appendFrameTestSuspension(TestProcedure& test, Operation*
     suspension->setIsSuspension(true);
     suspension->setGenerator([lost](CCallHelpers& jit, const PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
-        constexpr GPRReg address = GPRInfo::argumentGPR0;
-        constexpr GPRReg word = GPRInfo::argumentGPR1;
+        constexpr GPRReg address = valueOn(hostArchitecture(), GPRInfo::argumentGPR0);
+        constexpr GPRReg word = valueOn(hostArchitecture(), GPRInfo::argumentGPR1);
         constexpr GPRReg sum = GPRInfo::argumentGPR2;
         const Frame& frame = params.frame();
         const std::optional<BitSpan>& deadWords = params.value()->frameWordsDeadAcrossSuspension();
@@ -704,7 +704,7 @@ static PatchOperation* appendFrameTestSuspension(TestProcedure& test, Operation*
 
         for (unsigned index = 0; index < params.size(); ++index) {
             const ValueRep& rep = params[index];
-            if (rep.isGPR() && rep.gpr() == SavedFrame::preservedRegister)
+            if (rep.isGPR() && rep.gpr() == SavedFrame::preservedRegister.onThisCPU())
                 continue;
             unsigned numberOfBytes = sizeOf(params.value()->child(index)->type());
             AOT_TEST_CHECK(rep.isStack() && rep.offsetFromFP() < 0 && !(rep.offsetFromFP() % static_cast<int32_t>(numberOfBytes)));
@@ -746,7 +746,7 @@ static void checkFrameTestSavesOfSavedFrame(TestProcedure& test)
         shortestRun |= maskOf(Reg(suspensionClobberedGPRs[index - 1])) | maskOf(Reg(suspensionClobberedGPRs[index - 2]));
     AOT_FRAME_TEST_CHECK(test, saves == shortestRun && !(used & ~saves));
 #elif CPU(X86_64)
-    AOT_FRAME_TEST_CHECK(test, saves == used && !(saves & ~(maskOf(Reg(SavedFrame::preservedRegister)) | maskOf(Reg(suspensionClobberedGPRs[0])))));
+    AOT_FRAME_TEST_CHECK(test, saves == used && !(saves & ~(maskOf(Reg(SavedFrame::preservedRegister.onThisCPU())) | maskOf(Reg(suspensionClobberedGPRs[0])))));
 #endif
 }
 
@@ -1595,8 +1595,8 @@ static void noteAndCountFrameTestSetup(void* context, CCallHelpers& jit, const F
 {
     FrameTestSetupsThatCount& counted = *static_cast<FrameTestSetupsThatCount*>(context);
     noteFrameTestSetup(&counted.setups, jit, frame, site);
-    constexpr GPRReg address = GPRInfo::argumentGPR0;
-    constexpr GPRReg count = GPRInfo::argumentGPR1;
+    constexpr GPRReg address = valueOn(hostArchitecture(), GPRInfo::argumentGPR0);
+    constexpr GPRReg count = valueOn(hostArchitecture(), GPRInfo::argumentGPR1);
     jit.pushToSave(address);
     jit.pushToSave(count);
     jit.move(CCallHelpers::TrustedImm64(std::bit_cast<int64_t>(&counted.numberRun)), address);
@@ -2927,8 +2927,8 @@ static void testMachineFrameHeadSavesOwnerThatCollectorAloneReads()
 
 static PatchOperation* appendFrameTestPollThatLooksForWordAsCollectorDoes(TestProcedure& test, uint64_t word, uint64_t* numberOfTimesFound)
 {
-    constexpr GPRReg wanted = GPRInfo::argumentGPR0;
-    constexpr GPRReg held = GPRInfo::argumentGPR5;
+    constexpr GPRReg wanted = valueOn(hostArchitecture(), GPRInfo::argumentGPR0);
+    constexpr GPRReg held = valueOn(hostArchitecture(), GPRInfo::argumentGPR5);
     RegisterMask clobbered = maskOf(Reg(wanted)) | maskOf(Reg(held));
     RegisterMask looked = registerFileOfFrameTest(test).allocatableIn(Bank::GP) & ~clobbered;
     PatchOperation* poll = test.out().patch(Void);

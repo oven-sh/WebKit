@@ -102,7 +102,7 @@ void lowerAfterRegAlloc(Code& code)
     // kind of slop is OK.
     ScalarRegisterSet disallowedCalleeSaves;
     if (code.stackIsAllocated()) {
-        RegisterSet disallowed = RegisterSet::calleeSaveRegisters();
+        RegisterSet disallowed = B3Target::calleeSaveRegisters();
         ASSERT(!disallowed.hasAnyWideRegisters());
         RegisterSet usedCalleeSaves = code.calleeSaveRegisters();
         ASSERT(!usedCalleeSaves.hasAnyWideRegisters());
@@ -174,9 +174,9 @@ void lowerAfterRegAlloc(Code& code)
 
                 RegisterSet liveRegs = usedRegisters.get(&inst);
                 RegisterSet unsavedRegs = liveRegs;
-                unsavedRegs.exclude(RegisterSet::calleeSaveRegisters());
-                unsavedRegs.exclude(RegisterSet::stackRegisters());
-                unsavedRegs.exclude(RegisterSet::reservedHardwareRegisters());
+                unsavedRegs.exclude(B3Target::calleeSaveRegisters());
+                unsavedRegs.exclude(B3Target::stackRegisters());
+                unsavedRegs.exclude(B3Target::reservedHardwareRegisters(*code.proc().policy().runtimeLayout));
                 auto regsToSave = unsavedRegs.normalizeWidths();
 
                 ScalarRegisterSet preUsed = liveRegs.toScalarRegisterSet();

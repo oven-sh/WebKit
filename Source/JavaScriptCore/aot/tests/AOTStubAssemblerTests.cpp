@@ -11,8 +11,12 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubTestSupport.h"
 #include "AOTStubsCalls.h"
+#include "AOTTestHarness.h"
 #include "AOTVector.h"
+#include "AllowMacroScratchRegisterUsage.h"
+#include "AllowMacroScratchRegisterUsageIf.h"
 #include "CPU.h"
+#include "DisallowMacroScratchRegisterUsage.h"
 #include "StackAlignment.h"
 #include <algorithm>
 #include <array>
@@ -343,7 +347,7 @@ static void checkRecordedCalls(StubKey plain, StubRegister scratch)
     AOT_TEST_CHECK(operationCall.entriesUsed.get(indexOf(calledOperation)));
     AOT_TEST_CHECK(operationCall.operationsCalled.get(indexOf(calledOperation)));
     AOT_TEST_CHECK(!operationCall.hasUnknownEffects && operationCall.leavesStubs);
-    AOT_TEST_CHECK(operationCall.clobberedByCallees == RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters()));
+    AOT_TEST_CHECK(operationCall.clobberedByCallees == TargetRegisters::registersToSaveForCCall(TargetRegisters::allScalarRegisters()));
 
     StubRecording pointerLoad = recordStubBody(plain, [&](StubAssembler& jit) { jit.loadRuntimePointer(calledOperation, jit.allocateScratch(scratch)); });
     AOT_TEST_CHECK(pointerLoad.entriesUsed.get(indexOf(calledOperation)));
@@ -361,7 +365,7 @@ static void checkRecordedCalls(StubKey plain, StubRegister scratch)
 
 static void checkRecordedTailCall()
 {
-    constexpr GPRReg function = gprOf(StubRegister::Operation);
+    constexpr GPRReg function = valueOn(hostArchitecture(), gprOf(StubRegister::Operation));
     StubKey body = tryFindStubBody([](StubKey candidate, const StubSignature& signature) {
         if (!isPlainStubBody(candidate, signature) || signature.firstResult == Reg(function) || signature.secondResult == Reg(function))
             return false;
@@ -405,9 +409,9 @@ static void checkRecordedStubReferences(StubKey plain, StubRegister scratch)
     AOT_TEST_CHECK(containsRegister(preservingCall.references[0].savedAround, gprOf(scratch)));
 
     StubRecording jumpPreservingNothing = recordStubBody(plain, [](StubAssembler& jit) {
-        size_t sizeBefore = jit.m_assembler.codeSize();
+        size_t sizeBefore = jit.codeSize();
         jit.preserving(std::span<const GPRReg>(), [] { });
-        AOT_TEST_CHECK(jit.m_assembler.codeSize() == sizeBefore);
+        AOT_TEST_CHECK(jit.codeSize() == sizeBefore);
         jit.preserving(std::span<const GPRReg>(), [&] { jit.jumpToStub(calledStub); });
     });
     AOT_TEST_CHECK(jumpPreservingNothing.references.size() == 1);
@@ -452,11 +456,11 @@ static void checkPreservingCall(StubKey body, StubRegister scratch, bool returns
             });
         });
         RegisterSet lostIntegerRegisters = recording.clobberedByCallees;
-        lostIntegerRegisters.filter(RegisterSet::allGPRs());
-        lostIntegerRegisters.exclude(RegisterSet::macroClobberedGPRs());
+        lostIntegerRegisters.filter(TargetRegisters::allGPRs());
+        lostIntegerRegisters.exclude(TargetRegisters::macroClobberedGPRs());
         AOT_TEST_CHECK(lostIntegerRegisters == expectedLoss);
         RegisterSet keptFloatingPointRegisters = registersClobberedBy(callee);
-        keptFloatingPointRegisters.filter(RegisterSet::allFPRs());
+        keptFloatingPointRegisters.filter(TargetRegisters::allFPRs());
         keptFloatingPointRegisters.exclude(recording.clobberedByCallees);
         AOT_TEST_CHECK(keptFloatingPointRegisters.numberOfSetRegisters() == 2);
         AOT_TEST_CHECK(recording.leavesStubs && recording.hasUnknownEffects == (callee != StubCallee::Operation));
@@ -538,8 +542,8 @@ static void testCallersThatKeepFewerRegisters()
     RegisterSet lostToCallerWithFrame = registersLostToOperationFor(CallerFrame::HasFrame, SavedRegistersAreRead::ByCallerAlone);
     AOT_TEST_CHECK(!lostToCallerWithFrame.numberOfSetFPRs());
     RegisterSet lostToCallerWithoutFPRs = registersLostToOperationFor(CallerFrame::KeepsNoFPRs, SavedRegistersAreRead::ByCallerAlone);
-    AOT_TEST_CHECK(RegisterSet(lostToCallerWithoutFPRs).filter(RegisterSet::allGPRs()) == lostToCallerWithFrame);
-    AOT_TEST_CHECK(RegisterSet(lostToCallerWithoutFPRs).filter(RegisterSet::allFPRs()) == registersClobberedByOperations().filter(RegisterSet::allFPRs()));
+    AOT_TEST_CHECK(RegisterSet(lostToCallerWithoutFPRs).filter(TargetRegisters::allGPRs()) == lostToCallerWithFrame);
+    AOT_TEST_CHECK(RegisterSet(lostToCallerWithoutFPRs).filter(TargetRegisters::allFPRs()) == registersClobberedByOperations().filter(TargetRegisters::allFPRs()));
 
     AOT_TEST_CHECK(targetOfJumpFor(CallerFrame::HasFrame, stubMakingSameResult) == stubMakingSameResult);
     AOT_TEST_CHECK(registersLostToOperationFor(CallerFrame::KeepsNoFPRs, SavedRegistersAreRead::BeforeReturnToo) == lostToCallerWithFrame);
@@ -711,7 +715,7 @@ static bool canLinkAddressAcross(size_t distance, PCRelativeReach reach)
     const StubCatalog& catalog = defaultCatalog();
     StubAssembler jit(catalog.options(), catalog, reach);
     CCallHelpers::Label target = jit.label();
-    while (jit.m_assembler.codeSize() < distance)
+    while (jit.codeSize() < distance)
         jit.nop();
     jit.loadLabelAddress(target, gprOf(StubRegister::R0));
     ImageLinkBuffer buffer(jit, LinkBuffer::Profile::Thunk);
@@ -725,6 +729,33 @@ static void testAddressReach()
     AOT_TEST_CHECK(canLinkAddressAcross(2 * MB, PCRelativeReach::Far));
 }
 
+static void testScratchRegistersAreForgottenWhereTheyAreDisallowed()
+{
+    for (const TargetRuntime& target : { thisRuntimeAsTarget, ENABLE_AOT_CROSS_COMPILATION ? Typed::thisRuntimeOnOtherCPU() : thisRuntimeAsTarget }) {
+        TargetScope targetScope(target);
+        ImageAssembler jit;
+        auto sizeOfStore = [&] {
+            size_t sizeBefore = jit.codeSize();
+            jit.store32(CCallHelpers::TrustedImm32(0x12345678), CCallHelpers::Address(GPRInfo::argumentGPR0));
+            return jit.codeSize() - sizeBefore;
+        };
+        const size_t sizeOfFirstStore = sizeOfStore();
+        AOT_TEST_CHECK((sizeOfStore() < sizeOfFirstStore) == isARM64());
+        {
+            DisallowMacroScratchRegisterUsage<CCallHelpers> disallowScratch(jit);
+        }
+        AOT_TEST_CHECK(sizeOfStore() == sizeOfFirstStore);
+
+        DisallowMacroScratchRegisterUsage<CCallHelpers> disallowScratch(jit);
+        {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            AOT_TEST_CHECK(sizeOfStore() == sizeOfFirstStore);
+        }
+        AllowMacroScratchRegisterUsageIf allowScratch(jit, true);
+        AOT_TEST_CHECK(sizeOfStore() == sizeOfFirstStore);
+    }
+}
+
 std::span<const NativeTest> stubAssemblerTests()
 {
     static constexpr NativeTest tests[] = {
@@ -734,6 +765,7 @@ std::span<const NativeTest> stubAssemblerTests()
         { "stubs/recorded-references"_s, testRecordedStubReferences },
         { "stubs/calls-in-saving-scopes"_s, testCallsInSavingScopes },
         { "stubs/leaf-calls"_s, testLeafCalls },
+        { "stubs/scratch-registers-are-forgotten-where-they-are-disallowed"_s, testScratchRegistersAreForgottenWhereTheyAreDisallowed },
         { "stubs/callers-that-keep-fewer-registers"_s, testCallersThatKeepFewerRegisters },
         { "stubs/address-reach"_s, testAddressReach },
 #if OS(UNIX)

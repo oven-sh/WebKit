@@ -42,36 +42,36 @@ class RegisterMap {
 public:
     T& operator[](Reg reg)
     {
-        return m_map[reg.index()];
+        return m_map[reg.indexAmongRegistersOfThisCPU()];
     }
 
     T& operator[](GPRReg gpr)
     {
-        return m_map[MacroAssembler::registerIndex(gpr)];
+        return m_map[gpr];
     }
 
     T& operator[](FPRReg fpr)
     {
-        return m_map[MacroAssembler::registerIndex(fpr)];
+        return m_map[Reg(fpr).indexAmongRegistersOfThisCPU()];
     }
 
     const T& operator[](Reg reg) const
     {
-        return m_map[reg.index()];
+        return m_map[reg.indexAmongRegistersOfThisCPU()];
     }
 
     const T& operator[](GPRReg gpr) const
     {
-        return m_map[MacroAssembler::registerIndex(gpr)];
+        return m_map[gpr];
     }
 
     const T& operator[](FPRReg fpr) const
     {
-        return m_map[MacroAssembler::registerIndex(fpr)];
+        return m_map[Reg(fpr).indexAmongRegistersOfThisCPU()];
     }
 
 private:
-    std::array<T, MacroAssembler::totalNumberOfRegisters()> m_map { { } };
+    std::array<T, Reg::numberOfGPRsOfThisCPU + Reg::numberOfFPRsOfThisCPU> m_map { { } };
 };
 
 template<typename T>
@@ -79,16 +79,16 @@ class GPRMap {
 public:
     T& operator[](GPRReg gpr)
     {
-        return m_map[MacroAssembler::registerIndex(gpr)];
+        return m_map[gpr];
     }
 
     const T& operator[](GPRReg gpr) const
     {
-        return m_map[MacroAssembler::registerIndex(gpr)];
+        return m_map[gpr];
     }
 
 private:
-    std::array<T, MacroAssembler::numberOfRegisters()> m_map { { } };
+    std::array<T, Reg::numberOfGPRsOfThisCPU> m_map { { } };
 };
 
 template<typename T>
@@ -96,16 +96,16 @@ class FPRMap {
 public:
     T& operator[](FPRReg fpr)
     {
-        return m_map[MacroAssembler::fpRegisterIndex(fpr)];
+        return m_map[fpr];
     }
 
     const T& operator[](FPRReg fpr) const
     {
-        return m_map[MacroAssembler::fpRegisterIndex(fpr)];
+        return m_map[fpr];
     }
 
 private:
-    std::array<T, MacroAssembler::numberOfFPRegisters()> m_map { { } };
+    std::array<T, Reg::numberOfFPRsOfThisCPU> m_map { { } };
 };
 
 } // namespace JSC

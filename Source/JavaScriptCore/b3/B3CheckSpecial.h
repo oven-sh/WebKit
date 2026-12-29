@@ -115,6 +115,9 @@ public:
     CheckSpecial(const Key&);
     ~CheckSpecial() final;
 
+    MacroAssembler::Jump generateImpl(Air::Inst&, CCallHelpersOfThisCPU&, Air::GenerationContext&);
+    MacroAssembler::Jump generateImpl(Air::Inst&, CCallHelpersOfOtherCPU&, Air::GenerationContext&);
+
 private:
     // Constructs and returns the Inst representing the branch that this will use.
     Air::Inst hiddenBranch(const Air::Inst&) const;
@@ -129,7 +132,7 @@ private:
     // NOTE: the generate method will generate the hidden branch and then register a LatePath that
     // generates the stackmap. Super crazy dude!
 
-    MacroAssembler::Jump generate(Air::Inst&, CCallHelpers&, Air::GenerationContext&) final;
+    MacroAssembler::Jump generate(Air::Inst&, CCallHelpersOfEitherCPU, Air::GenerationContext&) final;
 
     void dumpImpl(PrintStream&) const final;
     void deepDumpImpl(PrintStream&) const final;

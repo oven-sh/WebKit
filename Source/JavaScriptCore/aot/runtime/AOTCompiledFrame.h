@@ -63,7 +63,7 @@ ALWAYS_INLINE void* callerStackPointer(const CallFrame* frame, unsigned bytesAbo
 
 ALWAYS_INLINE unsigned bytesAboveReturnAddressOf(const ImageFrame& frame)
 {
-    return frame.bytesAboveFrameRecord() + (frame.liesBelowSpilledArguments() ? sizeOfSpilledArgumentRegisters : 0);
+    return frame.bytesAboveFrameRecord() + (frame.liesBelowSpilledArguments() ? sizeOfSpilledArgumentRegisters.onThisCPU() : 0);
 }
 
 ALWAYS_INLINE unsigned bytesAboveReturnAddressOf(const CallSiteCache::Entry& site)

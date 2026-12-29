@@ -31,6 +31,8 @@
 #include "AirOpcodeGenerated.h"
 
 #if HAVE(MUST_TAIL_CALL)
+#include "TargetCPUBegin.h"
+
 namespace JSC::B3::Air {
 
 void generateCode(Code& code, CCallHelpers& jit, GenerationContext& context)
@@ -44,6 +46,8 @@ void generateCode(Code& code, CCallHelpers& jit, GenerationContext& context)
 }
 
 } // namespace JSC::B3::Air
+
+#include "TargetCPUEnd.h"
 #endif
 
 #endif // ENABLE(B3_JIT)

@@ -1313,7 +1313,7 @@ static void testMachineThreadingOfTestOfWordInMemory()
 {
     using enum OrderTestWordAskedTwice;
     constexpr bool asksTheSame = kind != IsHeldAgainstAnotherConstant && kind != IsReadOffAnotherCell && kind != IsAnotherWordOfCell && kind != IsReadOffWhatJoinBrings && kind != IsReadOffStorage && kind != IsReadBelowToo;
-    constexpr bool usualWayPasses = kind == IsWrittenNowhere || kind == IsStoredInClosedArm || kind == StandsBehindKeeper || kind == IsFilledOnceInClosedArm || (kind == StandsBehindShiftByVariable && !isX86_64());
+    constexpr bool usualWayPasses = kind == IsWrittenNowhere || kind == IsStoredInClosedArm || kind == StandsBehindKeeper || kind == IsFilledOnceInClosedArm || (kind == StandsBehindShiftByVariable && !ThisCPU::isX86_64());
     constexpr bool closedWayPasses = asksTheSame && kind != IsStoredInClosedArm && kind != IsStoredBetweenFirstLoadAndFirstTest && kind != IsStoredBetweenBlocksOfFirstLoadAndFirstTest;
     OrderTest test;
     Output& out = test.out;

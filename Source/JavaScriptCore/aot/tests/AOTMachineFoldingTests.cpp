@@ -48,10 +48,10 @@ static constexpr double foldingTestInfinity = std::numeric_limits<double>::infin
 static constexpr int64_t foldingTestTag = static_cast<int64_t>(0xfffe000000000000ull);
 static constexpr ASCIILiteral foldingTestTextOfPureNaN = "ConstDouble(NaN(0x7ff8000000000000))"_s;
 static constexpr ASCIILiteral foldingTestTextOfNegativeNaN = "ConstDouble(NaN(0xfff8000000000000))"_s;
-static constexpr ASCIILiteral foldingTestTextOfInvalidOperation = isX86_64() ? foldingTestTextOfNegativeNaN : foldingTestTextOfPureNaN;
+static constexpr ASCIILiteral foldingTestTextOfInvalidOperation = ThisCPU::isX86_64() ? foldingTestTextOfNegativeNaN : foldingTestTextOfPureNaN;
 static constexpr ASCIILiteral foldingTestTextOfPureNaNOfFloats = "ConstFloat(NaN(0x7fc00000))"_s;
 static constexpr ASCIILiteral foldingTestTextOfNegativeNaNOfFloats = "ConstFloat(NaN(0xffc00000))"_s;
-static constexpr ASCIILiteral foldingTestTextOfInvalidOperationOnFloats = isX86_64() ? foldingTestTextOfNegativeNaNOfFloats : foldingTestTextOfPureNaNOfFloats;
+static constexpr ASCIILiteral foldingTestTextOfInvalidOperationOnFloats = ThisCPU::isX86_64() ? foldingTestTextOfNegativeNaNOfFloats : foldingTestTextOfPureNaNOfFloats;
 static constexpr int64_t foldingTestBitsOfNaNWithPayload = 0x7ff8000000abcdefll;
 static constexpr int64_t foldingTestBitsOfNegativeNaNWithPayload = static_cast<int64_t>(0xfff8000000abcdefull);
 static constexpr int64_t foldingTestBitsOfNegativeSignalingNaN = static_cast<int64_t>(0xfff0000000000001ull);
@@ -59,7 +59,7 @@ static constexpr ASCIILiteral foldingTestAnyText { };
 
 static constexpr ASCIILiteral foldingTestTextOnARM64(ASCIILiteral text)
 {
-    return isARM64() ? text : ASCIILiteral();
+    return ThisCPU::isARM64() ? text : ASCIILiteral();
 }
 
 static constexpr FoldingTestOperand foldingTestEdgeValues[] = {
@@ -572,9 +572,9 @@ static void testMachineFoldingOfShifts()
         { foldingTestAnyText, [](FoldingTest& v) { return v.make(BitOr, v.make(Shl, v.i, 5), v.make(ZShr, v.j, 27)); } },
         { foldingTestAnyText, [](FoldingTest& v) { return v.make(BitOr, v.make(Shl, v.a, 5), v.make(ZShr, v.a, 27)); } },
         { "BitXor(ZShr(i, Const32(11)), RotR(i, Const32(6)))"_s, [](FoldingTest& v) { return v.make(BitXor, v.make(BitXor, v.make(ZShr, v.i, 6), v.make(ZShr, v.i, 11)), v.make(Shl, v.i, 26)); } },
-        { isX86_64() ? "RotR(BitXor(i, RotR(i, Const32(5))), Const32(6))"_s : "BitXor(RotR(i, Const32(6)), RotR(i, Const32(11)))"_s, [](FoldingTest& v) { return v.make(BitXor, v.make(BitXor, v.make(BitXor, v.make(ZShr, v.i, 6), v.make(ZShr, v.i, 11)), v.make(Shl, v.i, 26)), v.make(Shl, v.i, 21)); } },
-        { isX86_64() ? "RotR(BitXor(i, RotR(BitXor(i, RotR(i, Const32(14))), Const32(5))), Const32(6))"_s : foldingTestAnyText, [](FoldingTest& v) { return v.make(BitXor, v.make(BitXor, foldingTestRotation(v, v.i, 25), foldingTestRotation(v, v.i, 6)), foldingTestRotation(v, v.i, 11)); } },
-        { isX86_64() ? "RotR(BitXor(a, RotR(a, Const32(7))), Const32(1))"_s : foldingTestAnyText, [](FoldingTest& v) { return v.make(BitXor, foldingTestRotation(v, v.a, 8), foldingTestRotation(v, v.a, 1)); } },
+        { ThisCPU::isX86_64() ? "RotR(BitXor(i, RotR(i, Const32(5))), Const32(6))"_s : "BitXor(RotR(i, Const32(6)), RotR(i, Const32(11)))"_s, [](FoldingTest& v) { return v.make(BitXor, v.make(BitXor, v.make(BitXor, v.make(ZShr, v.i, 6), v.make(ZShr, v.i, 11)), v.make(Shl, v.i, 26)), v.make(Shl, v.i, 21)); } },
+        { ThisCPU::isX86_64() ? "RotR(BitXor(i, RotR(BitXor(i, RotR(i, Const32(14))), Const32(5))), Const32(6))"_s : foldingTestAnyText, [](FoldingTest& v) { return v.make(BitXor, v.make(BitXor, foldingTestRotation(v, v.i, 25), foldingTestRotation(v, v.i, 6)), foldingTestRotation(v, v.i, 11)); } },
+        { ThisCPU::isX86_64() ? "RotR(BitXor(a, RotR(a, Const32(7))), Const32(1))"_s : foldingTestAnyText, [](FoldingTest& v) { return v.make(BitXor, foldingTestRotation(v, v.a, 8), foldingTestRotation(v, v.a, 1)); } },
         { foldingTestAnyText, [](FoldingTest& v) { return v.make(BitXor, v.make(BitXor, foldingTestRotation(v, v.i, 2), v.j), foldingTestRotation(v, v.i, 13)); } },
         { foldingTestAnyText, [](FoldingTest& v) { return v.make(BitXor, v.make(BitXor, v.i, foldingTestRotation(v, v.i, 9)), foldingTestRotation(v, v.i, 17)); } },
         { foldingTestAnyText, [](FoldingTest& v) { return v.make(BitXor, foldingTestRotation(v, v.make(BitXor, v.i, foldingTestRotation(v, v.i, 20)), 20), foldingTestRotation(v, v.i, 3)); } },

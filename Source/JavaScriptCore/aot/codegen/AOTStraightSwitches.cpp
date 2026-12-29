@@ -17,7 +17,7 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
-static constexpr GPRReg subjectOfStraightSwitchGPR = gprOf(comparedSubjectRegister);
+static constexpr PerCPUGPR subjectOfStraightSwitchGPR { gprOf(comparedSubjectRegister) };
 
 namespace {
 
@@ -45,7 +45,7 @@ bool StraightEmitter::coversSwitchesOnStrings()
 
 static std::optional<TextPackedForStraightSwitch> tryPackTextForStraightSwitch(std::span<const uint8_t> programString)
 {
-    constexpr size_t maxLength = descriptorOf(StubFamily::ValueEqualsLiteralOfLength).maxCount;
+    const size_t maxLength = descriptorOf(StubFamily::ValueEqualsLiteralOfLength).maxCount;
     constexpr size_t maxEncodedSizeOfLatin1Character = 2;
     if (programString.size() > maxLength * maxEncodedSizeOfLatin1Character)
         return std::nullopt;
