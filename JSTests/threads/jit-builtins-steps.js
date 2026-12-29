@@ -55,7 +55,7 @@ for (const make of [
     const take = copy((box, begin) => (i, thread) => {
         const { iterator, seen } = box.round, { value, done } = iterator.next();
         if (!done)
-            shouldBe(Atomics.add(seen, typeof value === "string" ? value.codePointAt(0) & 63 : value[1] ?? value, 1), 0);
+            shouldBe(Atomics.add(seen, typeof value === "string" ? value.codePointAt(0) & 63 : typeof value === "object" ? value[1] : value, 1), 0);
         else if (!thread)
             begin();
         return currentTier() >= requiredTier;
