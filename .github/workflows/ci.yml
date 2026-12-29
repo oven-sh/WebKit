@@ -413,10 +413,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ./*.deb cmake libicu-dev ninja-build
           echo "/usr/lib/llvm-$version/bin" >> "$GITHUB_PATH"
+      # The runner has a swiftc, which would turn the Swift features on and then link TestWTF.
       - name: Build TestWTF
         run: |
           set -euo pipefail
           cmake -G Ninja -S . -B "$RUNNER_TEMP/build" \
+            -DENABLE_BACK_FORWARD_LIST_SWIFT=OFF -DENABLE_IPC_TESTING_SWIFT=OFF -DENABLE_SWIFT_BASE_CLASS_ANNOTATIONS=OFF \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -g1 -DNDEBUG=1" -DCMAKE_CXX_FLAGS=-fno-c++-static-destructors \
             -DPORT=JSCOnly -DENABLE_STATIC_JSC=ON -DUSE_BUN_JSC_ADDITIONS=ON -DUSE_BUN_EVENT_LOOP=ON \
