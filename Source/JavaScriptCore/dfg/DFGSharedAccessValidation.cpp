@@ -13,6 +13,7 @@
 #include "DFGGraph.h"
 #include "DFGInsertionSet.h"
 #include "DFGPhase.h"
+#include "DFGPhiChildren.h"
 #include "JSCInlines.h"
 #include "JSLexicalEnvironment.h"
 
@@ -64,6 +65,29 @@ struct Access {
     Node* object { nullptr };
 };
 
+static bool isSame(Node* a, Node* b) { return a == b || (a && b && a->hasConstant() && b->hasConstant() && a->constant() == b->constant()); }
+
+// Later on, the receiver's first CheckStructure may have been dropped.
+static void validateOrderOfTests(Graph& graph, bool isAsParsed)
+{
+    for (BasicBlock* block : graph.blocksInNaturalOrder()) {
+        Node* testOfCondition = nullptr;
+        bool hasOtherTest = false;
+        for (Node* node : *block) {
+            bool selects = node->op() == MatchStructure || node->op() == MultiGetByOffset || node->op() == MultiPutByOffset;
+            if (node->flags() & NodeIsPlaceOfPoint) {
+                testOfCondition = nullptr;
+                hasOtherTest = false;
+            } else if (node->flags() & NodeIsTestOfCondition)
+                testOfCondition = node;
+            else if (selects || (isAsParsed && node->op() == CheckStructure && !std::exchange(hasOtherTest, true))) {
+                if (testOfCondition && testOfCondition->origin == node->origin && !isSame(testOfCondition->child1().node(), node->child1().node()))
+                    DFG_CRASH(graph, node, "A prototype is tested before the structure that selects it"_s);
+            }
+        }
+    }
+}
+
 class MarkingPhase : public Phase {
 public:
     MarkingPhase(Graph& graph)
@@ -73,6 +97,8 @@ public:
 
     bool run()
     {
+        validateOrderOfTests(m_graph, true);
+
         InsertionSet insertionSet(m_graph);
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             for (unsigned index = 0; index < block->size(); ++index) {
@@ -171,6 +197,9 @@ public:
     bool run()
     {
         validatePolls();
+        validateOrderOfTests(m_graph, false);
+        if (m_graph.m_form == SSA)
+            m_phiChildren.emplace(m_graph);
 
         Vector<std::optional<State>> atHead(m_graph.numBlocks());
         Vector<BasicBlock*> worklist;
@@ -260,10 +289,14 @@ private:
     {
         if (!node || node->op() == GetLazyClosureVar || node->op() == ToThis)
             return false;
+        // One array literal that has been sunk into several branches.
+        if (node->op() == Phi) {
+            bool isSunk = true;
+            m_phiChildren->forAllTransitiveIncomingValues(node, [&](Node* value) { isSunk &= value->op() == MaterializeNewArrayWithButterfly; });
+            return isSunk;
+        }
         return node->op() == CreateThis || node->op() == ObjectCreate || node->op() == Spread || (writesOverlap(m_graph, node, HeapObjectCount) && !clobbersHeap(m_graph, node));
     }
-
-    static bool isSame(Node* a, Node* b) { return a == b || (a && b && a->hasConstant() && b->hasConstant() && a->constant() == b->constant()); }
 
     Node* butterflyOf(Node* node)
     {
@@ -277,7 +310,8 @@ private:
         return result;
     }
 
-    bool hasPointFor(Node* node) { return m_state.hasPoint || m_state.loadsBehindPoint == node->origin.semantic; }
+    static CodeOrigin bytecodeOf(Node* node) { return CodeOrigin(BytecodeIndex(node->origin.semantic.bytecodeIndex().offset()), node->origin.semantic.inlineCallFrame()); }
+    bool hasPointFor(Node* node) { return m_state.hasPoint || m_state.loadsBehindPoint == bytecodeOf(node); }
 
     bool changesSomething(Node* node)
     {
@@ -317,7 +351,7 @@ private:
         }
         if (Access access(m_graph, node); access.isShared && (access.isGeneric() || !isAllocation(access.object))) {
             bool isPlainLoad = !access.header && (!node->hasArrayMode() || node->op() == GetArrayLength || writesOverlap(m_graph, node, MiscFields)) && !hasVisibleEffect(node);
-            m_state.loadsBehindPoint = isPlainLoad && hasPointFor(node) ? node->origin.semantic : CodeOrigin();
+            m_state.loadsBehindPoint = isPlainLoad && hasPointFor(node) ? bytecodeOf(node) : CodeOrigin();
             m_state.lastAccess = node;
             m_state.hasPoint = false;
             m_state.butterflies.clear();
@@ -403,11 +437,6 @@ private:
             if (usesFold && !m_state.begun.contains(node->origin.semantic) && m_graph.watchpoints().hasFoldAt(node->origin.semantic))
                 require(hasPointFor(node), node, "A fold has no invalidation point behind the last shared access"_s);
 
-            if (Node* last = m_state.lastAccess; last && (node->op() == MultiGetByOffset || node->op() == MultiPutByOffset || node->op() == MatchStructure)) {
-                bool isOfPrototype = last->op() == CheckStructure && last->origin == node->origin && last->child1()->hasConstant() && !isSame(last->child1().node(), node->child1().node());
-                require(!isOfPrototype || isAllocation(node->child1().node()), node, "A prototype is tested before the structure that selects it"_s);
-            }
-
             if (node->flags() & NodeIsExitOfThreads)
                 require(node->origin.exitOK && !m_state.withEffect.contains(node->origin.forExit), node, "A new exit would repeat an effect"_s);
 
@@ -465,6 +494,7 @@ private:
     }
 
     State m_state;
+    std::optional<PhiChildren> m_phiChildren;
 };
 
 } // namespace SharedAccessValidation
