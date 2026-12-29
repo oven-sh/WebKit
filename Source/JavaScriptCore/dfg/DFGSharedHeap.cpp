@@ -1041,15 +1041,16 @@ private:
     }
 
     // Their watchpoints fire before an object leaves one, so the point that lies in front is as good as the test.
-    void dropRetestIfWatched(Node* retest)
+    bool dropRetestIfWatched(Node* retest)
     {
         for (RegisteredStructure structure : retest->structureSet()) {
             if (!m_graph.tryWatch(structure.get()))
-                return;
+                return false;
         }
         if (ASSERT_ENABLED)
             m_graph.m_sharedHeap.watchedRetests.add(retest, std::pair { retest->child1().node(), &retest->structureSet() });
         retest->removeWithoutChecks();
+        return true;
     }
 
     // It exits if it finds something else, and changes nothing. So the code can exit right behind it too.
@@ -1077,8 +1078,8 @@ private:
             m_newObjects = m_newObjectsAtHead[block->index()].value_or(NewObjects());
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
-                if (hasPoint && node->op() == RetestStructure && isSharedAccess(node))
-                    dropRetestIfWatched(node);
+                if (hasPoint && node->op() == RetestStructure && isSharedAccess(node) && dropRetestIfWatched(node))
+                    lastPoint = nullptr;
                 bool isPlace = node->flags() & NodeIsPlaceOfPoint;
                 bool isAccess = isSharedAccess(node);
                 m_newObjects.execute(m_graph, node);
