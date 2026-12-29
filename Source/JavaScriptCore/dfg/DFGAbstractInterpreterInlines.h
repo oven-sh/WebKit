@@ -3354,6 +3354,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             
     case CheckButterfly:
     case CheckNotExposed:
+    case CheckLocal:
+    case Publish:
         break;
 
     case AccessSharedElements: {

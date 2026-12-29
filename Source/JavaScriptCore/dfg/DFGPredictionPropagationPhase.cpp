@@ -1761,6 +1761,8 @@ private:
         case AssertInBounds:
         case CheckButterfly:
         case CheckNotExposed:
+        case CheckLocal:
+        case Publish:
         case GetValidatedButterfly:
         case CheckInBounds:
         case CheckInBoundsInt52:

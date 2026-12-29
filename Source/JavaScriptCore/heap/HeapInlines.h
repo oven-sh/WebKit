@@ -115,7 +115,7 @@ inline void Heap::writeBarrier(const JSCell* from, JSCell* to)
     if (!to) [[unlikely]]
         return;
     ASSERT_GC_OBJECT_LOOKS_VALID(to);
-    if (isWithinThreshold(from->cellState(), barrierThreshold())) [[unlikely]]
+    if (isWithinThreshold(from->cellState(), thresholdOfStores())) [[unlikely]]
         writeBarrierSlowPath(from, to);
 }
 

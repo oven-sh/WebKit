@@ -195,6 +195,7 @@ namespace JSC {
 
     private:
         void privateCompileMainPass();
+        void emitExposure(const JSInstruction*);
         void privateCompileLinkPass();
         void privateCompileSlowCases();
         RefPtr<BaselineJITCode> link(LinkBuffer&);

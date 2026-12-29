@@ -388,6 +388,9 @@ public:
     // Take this if you know that from->cellState() < barrierThreshold.
     JS_EXPORT_PRIVATE void writeBarrierSlowPath(const JSCell* from);
     JS_EXPORT_PRIVATE void writeBarrierSlowPath(const JSCell* from, JSCell* to);
+    JS_EXPORT_PRIVATE void storeSlowPath(const JSCell* from, JSCell* to, void* slot);
+    // Gives the flags that the cell has to keep.
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL uint8_t willSetStructure(JSCell*, Structure*);
     JS_EXPORT_PRIVATE StoredCellLog& storedCellLog() LIFETIME_BOUND;
 
     Heap(VM&, HeapType);
@@ -712,6 +715,8 @@ public:
     };
     
     unsigned barrierThreshold() const { return m_barrierThreshold; }
+    // For C++ that knows which cell it stores. Every state is within it if tracksExposure().
+    unsigned thresholdOfStores() const { return m_thresholdOfStores; }
     const unsigned* addressOfBarrierThreshold() const LIFETIME_BOUND { return &m_barrierThreshold; }
 
     // If true, the GC believes that the mutator is currently messing with the heap. We call this
@@ -1110,6 +1115,7 @@ private:
     Lock m_wasmCalleesPendingDestructionLock;
 
     unsigned m_barrierThreshold { blackThreshold };
+    unsigned m_thresholdOfStores { blackThreshold };
 
 #if PLATFORM(MAC)
     Seconds m_lastFullGCLength { 2_ms };

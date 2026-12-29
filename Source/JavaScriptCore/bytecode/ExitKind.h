@@ -64,6 +64,7 @@ enum ExitKind : uint8_t {
     UnexpectedResizableArrayBufferView, // We exited because we made an incorrect assumption about what type of ArrayBufferView we would see.
     SparseIndex, // We exited because we encountered a sparse index in a place we didn't want to see it.
     UnstableButterfly, // We exited because another thread had changed an array's storage, or because its elements may move.
+    ExposedObject, // We exited because other threads can reach an object.
 };
 
 NODELETE bool exitKindMayJettison(ExitKind);

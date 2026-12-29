@@ -91,6 +91,12 @@ ALWAYS_INLINE bool threadsUseJIT()
     return threadsEnabled() && Options::useJSThreadsJIT() && Options::useJIT();
 }
 
+// See docs/Exposure.md.
+ALWAYS_INLINE bool tracksExposure()
+{
+    return threadsEnabled() && Options::useExposure();
+}
+
 // Whether there can be plans and code of the Baseline JIT, the DFG and the FTL.
 ALWAYS_INLINE bool mayCompileJavaScript()
 {

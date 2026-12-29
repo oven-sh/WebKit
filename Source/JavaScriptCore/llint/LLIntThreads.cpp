@@ -8,6 +8,7 @@
 
 #include "BytecodeStructs.h"
 #include "CodeBlock.h"
+#include "Exposure.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "PrototypeChainSnapshot.h"
@@ -252,6 +253,13 @@ extern "C" EncodedJSValue SYSV_ABI llint_get_length_from_cache_of_thread(JSCell*
 extern "C" EncodedJSValue SYSV_ABI llint_get_length_from_cache_of_thread(JSCell* base, GetByIdModeMetadata& site, VM& vm)
 {
     return JSValue::encode(tryGetFromCacheOfThread(vm, base, Identifiers::lengthAtom().impl(), &site));
+}
+
+extern "C" void SYSV_ABI llint_publish(JSCell*) REFERENCED_FROM_ASM WTF_INTERNAL;
+extern "C" void SYSV_ABI llint_publish(JSCell* cell)
+{
+    if (cell && tracksExposure())
+        Exposure::publish(*VMGroup::currentVM(), cell);
 }
 
 extern "C" EncodedJSValue SYSV_ABI llint_write_barrier_of_current_thread(JSCell*, EncodedJSValue) REFERENCED_FROM_ASM WTF_INTERNAL;

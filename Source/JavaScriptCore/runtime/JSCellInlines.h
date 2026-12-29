@@ -253,8 +253,8 @@ ALWAYS_INLINE bool JSCell::isConstructor()
 
 ALWAYS_INLINE bool JSCell::isPristine() const
 {
-    ASSERT(!TypeInfo::isPristine(inlineTypeFlags()) || (structure()->isPristine() && (!pristineFlagOfCellCoversElements(type()) || structure()->hasPristineElements())));
-    return TypeInfo::isPristine(inlineTypeFlags());
+    ASSERT(tracksExposure() || !TypeInfo::isPristine(inlineTypeFlags()) || (structure()->isPristine() && (!pristineFlagOfCellCoversElements(type()) || structure()->hasPristineElements())));
+    return TypeInfo::isPristine(inlineTypeFlags()) && !tracksExposure();
 }
 
 inline void JSCell::setStructureIDAndType(StructureID structureID, JSType type)
@@ -272,8 +272,11 @@ inline void JSCell::setStructureIDAndType(StructureID structureID, JSType type)
 
 ALWAYS_INLINE void JSCell::setStructure(VM& vm, Structure* structure)
 {
-    if (threadsEnabled()) [[unlikely]]
+    TypeInfo::InlineTypeFlags flags = structure->typeInfo().inlineTypeFlags();
+    if (threadsEnabled()) [[unlikely]] {
         this->structure()->waitUntilTransitionHasFired();
+        flags |= vm.heap.willSetStructure(this, structure);
+    }
     if (ASSERT_ENABLED && isObject())
         CellLockValidation::willWrite(this);
     publicationFence();
@@ -287,7 +290,7 @@ ALWAYS_INLINE void JSCell::setStructure(VM& vm, Structure* structure)
         || this->structure()->transitionWatchpointSetHasBeenInvalidated()
         || structure->id().decode() == structure);
     m_structureID = structure->id();
-    m_flags = TypeInfo::mergeInlineTypeFlags(structure->typeInfo().inlineTypeFlags(), m_flags);
+    m_flags = TypeInfo::mergeInlineTypeFlags(flags, m_flags);
     m_type = structure->typeInfo().type();
     IndexingType newIndexingType = structure->indexingModeIncludingHistory();
     if (m_indexingTypeAndMisc != newIndexingType) {

@@ -52,6 +52,7 @@ namespace JSC::DFG {
     macro(GetterSetter_getter) \
     macro(GetterSetter_setter) \
     macro(JSCell_cellState) \
+    macro(JSCell_isExposed) \
     macro(JSCell_indexingType) \
     macro(JSCell_structureID) \
     macro(JSCell_typeInfoFlags) \
@@ -333,6 +334,7 @@ public:
         case GetterSetter_getter:
         case GetterSetter_setter:
         case JSCell_cellState:
+        case JSCell_isExposed:
         case JSCell_indexingType:
         case JSCell_structureID:
         case JSCell_typeInfoFlags:

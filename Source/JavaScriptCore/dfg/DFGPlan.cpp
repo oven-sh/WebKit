@@ -354,6 +354,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performTierUpCheckInjection);
 
+        if (tracksExposure()) [[unlikely]]
+            RUN_PHASE(performLocalitySpeculation);
         if (usesThreads() && (!mayRace() || simulates(ExposureSimulation::TestsStoredValues))) [[unlikely]]
             RUN_PHASE(performExposureCheckInsertion);
         if (mayRace()) [[unlikely]]
@@ -466,7 +468,9 @@ Plan::CompilationPath Plan::compileInThreadImpl()
             RUN_PHASE(performValueRepReduction);
             RUN_PHASE(performStrengthReduction);
         }
-        if (mayRace() && (Options::compareReloadsWithThreads() || Options::keepBoundsWithThreads())) [[unlikely]]
+        if (tracksExposure()) [[unlikely]]
+            RUN_PHASE(performLocalitySpeculation);
+        if (mayRace() && (tracksExposure() || Options::compareReloadsWithThreads() || Options::keepBoundsWithThreads())) [[unlikely]]
             RUN_PHASE(performGlobalCSEWithReloads);
         if (usesThreads() && (!mayRace() || simulates(ExposureSimulation::TestsStoredValues))) [[unlikely]]
             RUN_PHASE(performExposureCheckInsertion);
@@ -488,6 +492,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
         RUN_PHASE(performLICM);
+        if (tracksExposure()) [[unlikely]]
+            RUN_PHASE(performGlobalCSEWithReloads);
 
         // FIXME: Currently: IntegerRangeOptimization *must* be run after LICM.
         //

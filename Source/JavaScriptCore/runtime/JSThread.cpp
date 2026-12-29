@@ -8,6 +8,7 @@
 
 #include "AOTRemovableFeature.h"
 #include "AsyncContextSwapScope.h"
+#include "Exposure.h"
 #include "FunctionPrototype.h"
 #include "GlobalObjectMethodTable.h"
 #include "JSBoundFunction.h"
@@ -435,6 +436,11 @@ void JSThread::callFunction(VM& vm)
     }
     if (scope.exception())
         return didThrow(vm);
+    if (Options::verifyExposure()) [[unlikely]] {
+        static std::atomic<unsigned> count;
+        if (hasOneBitSet(++count))
+            vm.group()->runWithOtherThreadsStopped(vm, [&] { Exposure::verifyFrom(vm, globalObject); });
+    }
     didReturn(vm, value);
 }
 

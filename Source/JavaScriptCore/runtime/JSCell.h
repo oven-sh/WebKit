@@ -290,6 +290,8 @@ public:
     static constexpr TypedArrayType TypedArrayStorageType = NotTypedArray;
 
     void setPerCellBit(bool);
+    bool isExposed() const { return m_flags & IsExposed; }
+    void setIsExposed() { m_flags |= IsExposed; }
     bool perCellBit() const;
 protected:
 

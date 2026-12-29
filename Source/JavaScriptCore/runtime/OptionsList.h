@@ -277,6 +277,8 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, keepBoundsWithThreads, false, Restricted, "For testing. The length for the bounds check of a read is kept behind a load."_s) \
     v(Bool, compareReloadsWithThreads, false, Restricted, "For testing. An object that is loaded again is compared with the first, whose proofs are kept."_s) \
     v(Bool, ignoreDFGRefusalsForThreads, false, Restricted, "With useJSThreads, compile such nodes as if there were no threads, which is unsafe."_s) \
+    v(Bool, useExposure, false, Restricted, "Unfinished and unsafe. With useJSThreadsJIT, track which cells other threads can reach. See docs/Exposure.md."_s) \
+    v(Bool, verifyExposure, false, Restricted, "With useExposure, print the stores that it has missed."_s) \
     v(Bool, countExposure, false, Restricted, "With useJSThreads, count which accesses of Baseline code are to what other threads can use. See docs/Exposure.md."_s) \
     v(Unsigned, simulateExposure, 0, Restricted, "With useJSThreads, compile as if nothing were exposed to other threads, which is unsafe. See ExposureSimulation."_s) \
     v(OptionString, functionsWithExposure, nullptr, Restricted, "With simulateExposure, a file with the hashes of the functions that keep the forms for threads."_s) \

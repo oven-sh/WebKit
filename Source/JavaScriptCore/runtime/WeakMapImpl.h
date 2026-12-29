@@ -73,6 +73,11 @@ class WeakMapBucket {
 public:
     ALWAYS_INLINE void setKey(VM& vm, JSCell* owner, JSCell* key)
     {
+        // Nobody can get a key out of the table.
+        if (tracksExposure()) [[unlikely]] {
+            m_data.key.setWithoutWriteBarrier(key);
+            return vm.writeBarrier(owner);
+        }
         m_data.key.set(vm, owner, key);
     }
 

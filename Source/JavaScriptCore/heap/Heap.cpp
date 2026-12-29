@@ -23,6 +23,7 @@
 #include "Heap.h"
 
 #include "AOTOwnership.h"
+#include "Exposure.h"
 #include "JSCJSValueInlines.h"
 #include "RetainedStrings.h"
 #include "ThreadMemory.h"
@@ -421,6 +422,7 @@ Heap::Heap(VM& vm, HeapType heapType)
         m_concurrentReaderCount.store(1);
         m_barrierThreshold = tautologicalThreshold;
     }
+    m_thresholdOfStores = tracksExposure() ? tautologicalThreshold : m_barrierThreshold;
 
     m_worldState.store(0);
 
@@ -3589,8 +3591,39 @@ void Heap::writeBarrierSlowPath(const JSCell* from)
     addToRememberedSet(from);
 }
 
+uint8_t Heap::willSetStructure(JSCell* cell, Structure* structure)
+{
+    if (!cell->isExposed() || !Options::useExposure())
+        return 0;
+    Exposure::publish(vm(), structure);
+    return IsExposed;
+}
+
+static NEVER_INLINE void publishAndStore(Heap& heap, const JSCell* from, JSCell* to, void* slot, void* caller)
+{
+    if (Exposure::publish(heap.vm(), to) && !slot && Options::verifyExposure())
+        Exposure::didPublishLate(from, caller);
+    if (slot)
+        WTF::atomicStore<MemoryOrder::Relaxed>(static_cast<JSCell**>(slot), to);
+    heap.writeBarrier(from);
+}
+
+void Heap::storeSlowPath(const JSCell* from, JSCell* to, void* slot)
+{
+    if (tracksExposure() && from->isExposed() && !to->isExposed() && !to->isString()) [[unlikely]]
+        return publishAndStore(*this, from, to, slot, nullptr);
+    WTF::atomicStore<MemoryOrder::Relaxed>(static_cast<JSCell**>(slot), to);
+    if (isWithinThreshold(from->cellState(), barrierThreshold()))
+        writeBarrierSlowPath(from, to);
+}
+
 void Heap::writeBarrierSlowPath(const JSCell* from, JSCell* to)
 {
+    if (tracksExposure()) [[unlikely]] {
+        if (from->isExposed() && !to->isExposed() && !to->isString())
+            return publishAndStore(*this, from, to, nullptr, __builtin_return_address(0));
+        return writeBarrier(from);
+    }
     if (m_storedCellLog && !mutatorShouldBeFenced() && m_storedCellLog->tryRemember(from, to))
         return;
     writeBarrierSlowPath(from);
@@ -4301,6 +4334,7 @@ void Heap::setMutatorShouldBeFenced(bool value)
     m_concurrentReaderCount.exchangeAdd(value - m_mutatorShouldBeFenced);
     m_mutatorShouldBeFenced = value;
     m_barrierThreshold = value ? tautologicalThreshold : blackThreshold;
+    m_thresholdOfStores = tracksExposure() ? tautologicalThreshold : m_barrierThreshold;
     if (threadsUseJIT()) [[unlikely]]
         AOT::Ownership::didChangeBarrier(vm());
 #if ENABLE(AOT)

@@ -26,6 +26,9 @@ enum class ExposureSimulation : unsigned {
     TestsOwner = 1 << 12,
     TestsStoredValues = 1 << 13,
     SitesGiveUp = 1 << 14,
+    NothingIsLocalInDFG = 1 << 15,
+    NothingIsLocalInFTL = 1 << 16,
+    TestsSingleReads = 1 << 17,
 };
 
 inline bool simulates(ExposureSimulation bit) { return Options::simulateExposure() & static_cast<unsigned>(bit); }

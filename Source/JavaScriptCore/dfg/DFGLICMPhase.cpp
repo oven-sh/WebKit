@@ -494,7 +494,7 @@ private:
         }
         
         bool needsReload = false;
-        if (m_graph.mayRace() && node->op() != CheckStructure) [[unlikely]] {
+        if (m_graph.mayRace() && node->op() != CheckStructure && !(node->flags() & NodeIsLocal)) [[unlikely]] {
             needsReload = node->flags() & NodeIsReload || readsOverlap(m_graph, node, data.observedTwice);
             if (needsReload ? !SharedHeap::mayCompareWithOlderValue(m_graph, node) : SharedHeap::needsRetest(m_graph, node, m_graph.numChildren(node) ? m_graph.child(node, 0) : Edge())) {
                 dataLogLnIf(verbose, "    Not hoisting ", node, " because another thread can change what it reads.");

@@ -34,6 +34,7 @@
 #include "CodeBlock.h"
 #include "CodeBlockWithJITType.h"
 #include "DFGCapabilities.h"
+#include "Exposure.h"
 #include "ExposureCensus.h"
 #include "JITInlines.h"
 #include "JITOperations.h"
@@ -219,6 +220,53 @@ void JIT::emitGetVirtualRegisters(std::initializer_list<std::pair<VirtualRegiste
     }
 }
 
+NEVER_INLINE void JIT::emitExposure(const JSInstruction* instruction)
+{
+    VirtualRegister base;
+    VirtualRegister value;
+    switch (instruction->opcodeID()) {
+#define READ(Op, operand) \
+    case Op::opcodeID: \
+        base = instruction->as<Op>().operand; \
+        break;
+#define STORE(Op, operand) \
+    case Op::opcodeID: \
+        base = instruction->as<Op>().operand; \
+        value = instruction->as<Op>().m_value; \
+        break;
+    FOR_EACH_OPCODE_WITH_EXPOSURE(READ, STORE)
+#undef READ
+#undef STORE
+    default:
+        return;
+    }
+
+    auto callWithCell = [&](auto operation) {
+        move(TrustedImmPtr(tagCFunction<OperationPtrTag>(operation)), GPRInfo::nonArgGPR0);
+        call(GPRInfo::nonArgGPR0, OperationPtrTag);
+    };
+    constexpr GPRReg gpr = GPRInfo::argumentGPR0;
+    emitGetVirtualRegister(base, gpr);
+    JumpList done = branchIfNotCell(gpr);
+    if (instruction->is<OpIteratorNext>())
+        done.append(branchIfEmpty(gpr));
+    if (Options::verifyExposure()) {
+        callWithCell(operationVerifyLocal);
+        emitGetVirtualRegister(base, gpr);
+    }
+    done.append(branchIfLocal(gpr));
+    move(TrustedImmPtr(&Exposure::profileOf(instruction)), gpr);
+    Jump isKnown = branchTest8(NonZero, Address(gpr));
+    store8(TrustedImm32(1), Address(gpr));
+    isKnown.link(this);
+    if (value.isValid()) {
+        emitGetVirtualRegister(value, gpr);
+        done.append(branchIfNothingToPublish(gpr));
+        callWithCell(operationPublish);
+    }
+    done.link(this);
+}
+
 void JIT::privateCompileMainPass()
 {
     const JSInstruction* previousInstruction = nullptr;
@@ -306,6 +354,9 @@ void JIT::privateCompileMainPass()
                 dataLogLn("JIT [", bytecodeOffset, "] ", opcodeNames[opcodeID], " cfr ", RawPointer(ctx.fp()), " @ ", codeBlock);
             });
         }
+
+        if (tracksExposure()) [[unlikely]]
+            emitExposure(currentInstruction);
 
         if (Options::countExposure()) [[unlikely]] {
             if (auto* previous = std::exchange(previousInstruction, currentInstruction); previous && !isJumpTarget)

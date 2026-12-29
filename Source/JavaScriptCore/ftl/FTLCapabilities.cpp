@@ -75,6 +75,8 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case PutStructure:
     case CheckButterfly:
     case CheckNotExposed:
+    case CheckLocal:
+    case Publish:
     case GetValidatedButterfly:
     case GetButterfly:
     case NewObject:

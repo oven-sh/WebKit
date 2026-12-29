@@ -1631,6 +1631,15 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         read(SharedHeap::fixedMiscFields());
         return; 
         
+    case CheckLocal:
+        read(JSCell_isExposed);
+        def(HeapLocation(CheckNotExposedLoc, JSCell_isExposed, node->child1()), LazyNode(node));
+        return;
+
+    case Publish:
+        write(JSCell_isExposed);
+        return;
+
     case CheckNotExposed:
         // A cell keeps its owner, and stays exposed.
         if (graph.mayRace() || simulates(ExposureSimulation::TestsOwner)) {

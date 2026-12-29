@@ -61,6 +61,7 @@
 #include "DFGSharedElements.h"
 #include "DirectArguments.h"
 #include "ElementAssembler.h"
+#include "Exposure.h"
 #include "FTLExceptionTarget.h"
 #include "FTLForOSREntryJITCode.h"
 #include "FTLFormattedValue.h"
@@ -1229,6 +1230,12 @@ private:
             break;
         case CheckReload:
             speculate(BadConstantValue, noValue(), nullptr, m_out.notEqual(lowJSValue(m_node->child1()), lowJSValue(m_node->child2())));
+            break;
+        case CheckLocal:
+            speculate(ExposedObject, noValue(), nullptr, isExposed(lowCell(m_node->child1())));
+            break;
+        case Publish:
+            compilePublish();
             break;
         case CheckNotExposed:
             compileCheckNotExposed();
@@ -19487,6 +19494,39 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(continuation, lastNext);
         setBoolean(m_out.phi(Int32, implementsDefaultHasInstanceResult, notDefaultHasInstanceResult));
+    }
+
+    LValue isExposed(LValue cell)
+    {
+        return m_out.testNonZero32(m_out.load8ZeroExt32(cell, m_heaps.JSCell_typeInfoFlags), m_out.constInt32(IsExposed));
+    }
+
+    NEVER_INLINE void compilePublish()
+    {
+        if (!m_node->child1())
+            return;
+        LValue base = lowJSValue(m_node->child1());
+        LValue value = lowJSValue(m_node->child2());
+        SpeculatedType type = provenType(m_node->child2());
+        LBasicBlock continuation = m_out.newBlock();
+        LBasicBlock lastNext = m_out.insertNewBlocksBefore(continuation);
+        auto skipIf = [&](LValue condition, bool isUsual = false) {
+            LBasicBlock next = m_out.newBlock();
+            m_out.branch(condition, isUsual ? usually(continuation) : unsure(continuation), isUsual ? rarely(next) : unsure(next));
+            m_out.appendTo(next);
+        };
+        skipIf(isNotCell(value, type));
+        skipIf(isNotCell(base, provenType(m_node->child1())));
+        skipIf(m_out.logicalNot(isExposed(base)));
+        if (type & SpecEmpty)
+            skipIf(m_out.isZero64(value));
+        skipIf(isExposed(value));
+        skipIf(isString(value, type & SpecCell), true);
+        LValue call = vmCall(Void, operationPublish, value);
+        m_heaps.decorateCCallRead(&m_heaps.root, call);
+        m_heaps.decorateCCallWrite(&m_heaps.JSCell_typeInfoFlags, call);
+        m_out.jump(continuation);
+        m_out.appendTo(continuation, lastNext);
     }
 
     // It has the cost of such a test, and never fails.

@@ -268,6 +268,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case SameValue:
     case CheckTypeInfoFlags:
     case CheckNotExposed:
+    case CheckLocal:
     case ParseInt:
     case ToIntegerOrInfinity:
     case ToLength:
@@ -712,6 +713,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case ArraySortCompact:
     case ArraySortCommit:
     case CheckButterfly:
+    case Publish:
     case AccessSharedElements:
     case NewArrayWithSpecies:
     case NewArrayWithSizeAndStructure:

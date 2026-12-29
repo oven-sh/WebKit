@@ -42,6 +42,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "DFGSlowPathGenerator.h"
 #include "DateInstance.h"
 #include "ElementAssembler.h"
+#include "Exposure.h"
 #include "HasOwnPropertyCache.h"
 #include "IteratorOperations.h"
 #include "JSArray.h"
@@ -4272,6 +4273,31 @@ void SpeculativeJIT::compile(Node* node)
         break;
     }
         
+    case CheckLocal: {
+        SpeculateCellOperand cell(this, node->child1());
+        speculationCheck(ExposedObject, JSValueSource(), nullptr, branchIfExposed(cell.gpr()));
+        noResult(node);
+        break;
+    }
+
+    case Publish: {
+        if (node->child1()) {
+            JSValueOperand base(this, node->child1());
+            JSValueOperand value(this, node->child2());
+            GPRReg baseGPR = base.gpr();
+            GPRReg valueGPR = value.gpr();
+            JumpList done;
+            if (!m_state.forNode(node->child1()).isType(SpecCell))
+                done.append(branchIfNotCell(baseGPR));
+            done.append(branchIfLocal(baseGPR));
+            done.append(branchIfNothingToPublish(valueGPR));
+            addSlowPathGenerator(slowPathCall(jump(), this, operationPublish, NeedToSpill, ExceptionCheckRequirement::CheckNotNeeded, NoResult, valueGPR));
+            done.link(this);
+        }
+        noResult(node);
+        break;
+    }
+
     case CheckNotExposed: {
         if (node->child1().useKind() == UntypedUse) {
             JSValueOperand value(this, node->child1());

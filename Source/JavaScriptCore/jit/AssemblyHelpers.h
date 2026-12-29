@@ -1428,6 +1428,17 @@ public:
         ok.link(this);
     }
     
+    Jump branchIfExposed(GPRReg cell) { return branchTest8(NonZero, Address(cell, JSCell::typeInfoFlagsOffset()), TrustedImm32(IsExposed)); }
+    Jump branchIfLocal(GPRReg cell) { return branchTest8(Zero, Address(cell, JSCell::typeInfoFlagsOffset()), TrustedImm32(IsExposed)); }
+    JumpList branchIfNothingToPublish(GPRReg value)
+    {
+        JumpList result = branchIfNotCell(value);
+        result.append(branchIfEmpty(value));
+        result.append(branchIfExposed(value));
+        result.append(branchIfString(value));
+        return result;
+    }
+
     void mutatorFence(VM& vm)
     {
         if (isX86())

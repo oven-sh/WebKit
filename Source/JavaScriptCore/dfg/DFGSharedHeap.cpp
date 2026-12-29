@@ -101,7 +101,7 @@ bool needsRetest(Graph& graph, Node* node, Edge edge)
     case MultiPutByOffset:
         return edge.node() == node->child1().node();
     default:
-        return !(node->flags() & NodeNeedsNoRetest) && mayConcludeFromHeader(graph, node);
+        return !(node->flags() & NodeNeedsNoRetest) && !(node->op() == CheckStructure && node->flags() & NodeIsLocal) && mayConcludeFromHeader(graph, node);
     }
 }
 
@@ -232,6 +232,7 @@ static constexpr bool isShared(AbstractHeapKind kind)
     case GetterSetter_getter:
     case GetterSetter_setter:
     case JSCell_cellState:
+    case JSCell_isExposed:
     case JSCell_typeInfoFlags:
     case JSPropertyNameEnumerator_cachedPropertyNames:
     // A butterfly is loaded again or compared for each use.
@@ -260,7 +261,7 @@ static void appendSharedHeaps(Heaps& heaps)
 Heaps heapsObservedBy(Graph& graph, Node* node)
 {
     Heaps heaps;
-    if (simulates(ExposureSimulation::LoadsInAnyOrder))
+    if (node->flags() & NodeIsLocal || simulates(ExposureSimulation::LoadsInAnyOrder))
         return heaps;
     bool readsElements = false;
     auto visit = [&](AbstractHeap heap) {
@@ -456,6 +457,7 @@ static bool isBrief(Graph& graph, Node* node)
     case CheckIsConstant:
     case CheckNotEmpty:
     case CheckNotExposed:
+    case CheckLocal:
     case AssertNotEmpty:
     case CompareEqPtr:
     case IsEmpty:
@@ -642,12 +644,15 @@ private:
 // The objects that no other thread can have yet.
 class NewObjects {
 public:
-    bool contains(Node* node) const { return simulates(ExposureSimulation::PlainWrites) || find(node) != notFound; }
+    bool contains(Node* node) const { return simulates(ExposureSimulation::PlainWrites) || find(node) != notFound || m_local.contains(node); }
+
+    bool publishesNothing(Node* node) const { return node->op() == Publish && node->child1() && contains(node->child1().node()); }
 
     // True if it has changed.
     bool meet(const NewObjects& other)
     {
         bool changed = false;
+        changed |= m_local.removeIf([&](Node* node) { return !other.m_local.contains(node); });
         changed |= !!m_entries.removeAllMatching([&](Entry& entry) {
             size_t index = other.find(entry.node);
             if (index != notFound && other.m_entries[index].isOnStack)
@@ -659,6 +664,14 @@ public:
 
     void execute(Graph& graph, Node* node)
     {
+        if (tracksExposure()) {
+            if (!m_local.isEmpty() && !publishesNothing(node) && writesOverlap(graph, node, JSCell_isExposed))
+                m_local.clear();
+            if (node->op() == CheckLocal)
+                m_local.add(node->child1().node());
+            else if (makesLocalObject(node))
+                m_local.add(node);
+        }
         if (!m_entries.isEmpty()) {
             unsigned indexOfChild = 0;
             graph.doToAllChildren(node, [&](Edge edge) {
@@ -723,6 +736,7 @@ private:
         case CheckVarargs:
         case CheckNotEmpty:
         case CheckNotExposed:
+        case CheckLocal:
         case AssertNotEmpty:
         case CheckStructure:
         case RetestStructure:
@@ -759,6 +773,7 @@ private:
         case PutByOffset:
             return indexOfChild == 2;
         case MultiPutByOffset:
+        case Publish:
             return indexOfChild == 1;
         default:
             return true;
@@ -766,6 +781,8 @@ private:
     }
 
     Vector<Entry> m_entries;
+    // These may be in other objects, which are local too.
+    HashSet<Node*> m_local;
 };
 
 // See "Holds" in docs/ThreadsJIT.md.
@@ -880,6 +897,7 @@ private:
     {
         switch (node->op()) {
         // Their operations release the holds.
+        case Publish:
         case GetValidatedButterfly:
         case AccessSharedElements:
         case PutByOffset:
@@ -1033,6 +1051,10 @@ private:
 
     void handleTests()
     {
+        if (tracksExposure() && (m_node->op() == CheckLocal || m_node->op() == CheckButterfly ? m_newObjects.contains(m_node->child1().node()) : m_newObjects.publishesNothing(m_node))) {
+            m_newObjects.execute(m_graph, m_node);
+            m_node->removeWithoutChecks();
+        }
         if (m_node->op() == RetestStructure)
             lowerRetest();
         if (isSharedAccess(m_node))

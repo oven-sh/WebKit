@@ -2052,6 +2052,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> arrayPushThunkGeneratorWithThreads(VM& vm)
         push(ThreadsAccess::RunsBarrier::No);
         if (hasCell.isSet()) {
             hasCell.link(&jit);
+            if (tracksExposure())
+                failed.append(jit.branchIfExposed(arrayGPR));
             push(ThreadsAccess::RunsBarrier::Yes);
         }
         return failed;

@@ -2557,6 +2557,8 @@ public:
         return m_opInfo.as<Transition*>();
     }
     
+    UseKind useKindOfRetest() const { return static_cast<UseKind>(m_opInfo2.as<uint32_t>()); }
+
     void convertRetestToCheckStructure()
     {
         ASSERT(op() == RetestStructure);

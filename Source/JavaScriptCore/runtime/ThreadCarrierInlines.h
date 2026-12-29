@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "Exposure.h"
 #include "InternalFieldTuple.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
@@ -208,6 +209,10 @@ ALWAYS_INLINE JSThread* JSThread::create(VM& vm, Structure* structure, const Arg
         member.thread->m_joinerBits.fetch_or(JSThread::isStarterBit, std::memory_order_relaxed);
     thread->m_moduleClaim = claim;
     thread->finishCreation(vm);
+    if (tracksExposure()) {
+        Exposure::publish(vm, structure->realm());
+        Exposure::publish(vm, thread);
+    }
     return thread;
 }
 

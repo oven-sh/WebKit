@@ -77,6 +77,7 @@ namespace JSC::DFG {
 
 #define NodeNeedsNoRetest               0x800000 // With threads, a CheckStructure, or a length for a bounds check, that an earlier one can stand for.
 #define NodeIsReload                   0x1000000 // With threads, a load for a CheckReload.
+#define NodeIsLocal                    0x2000000 // With threads, an access whose object has passed a CheckLocal.
 
 typedef uint32_t NodeFlags;
 
