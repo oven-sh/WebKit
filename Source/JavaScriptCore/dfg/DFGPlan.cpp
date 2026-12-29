@@ -62,6 +62,7 @@
 #include "DFGPutStackSinkingPhase.h"
 #include "DFGSSAConversionPhase.h"
 #include "DFGSSALoweringPhase.h"
+#include "DFGSharedElements.h"
 #include "DFGSpeculativeJIT.h"
 #include "DFGStackLayoutPhase.h"
 #include "DFGStaticExecutionCountEstimationPhase.h"
@@ -330,6 +331,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performTierUpCheckInjection);
 
+        if (usesThreads()) [[unlikely]]
+            RUN_PHASE(performButterflyCheckInsertion);
         if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
@@ -468,6 +471,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         RUN_PHASE(performCleanUp);
         RUN_PHASE(performIntegerCheckCombining);
         RUN_PHASE(performGlobalCSE);
+        if (usesThreads()) [[unlikely]]
+            RUN_PHASE(performButterflyCheckInsertion);
 
         // At this point we're not allowed to do any further code motion because our reasoning
         // about code motion assumes that it's OK to insert GC points in random places.

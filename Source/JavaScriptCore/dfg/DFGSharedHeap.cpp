@@ -375,6 +375,8 @@ private:
         switch (node->op()) {
         case InvalidationPoint:
         case GetButterfly:
+        case GetValidatedButterfly:
+        case AccessSharedElements:
         case GetIndexedPropertyStorage:
         case GetArrayLength:
         case GetUndetachedTypeArrayLength:

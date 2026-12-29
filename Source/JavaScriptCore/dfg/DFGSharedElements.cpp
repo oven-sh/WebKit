@@ -9,7 +9,10 @@
 #if ENABLE(DFG_JIT)
 
 #include "CommonSlowPaths.h"
+#include "DFGClobberize.h"
+#include "DFGDoesGC.h"
 #include "DFGGraph.h"
+#include "DFGInsertionSet.h"
 #include "DFGPhase.h"
 #include "DFGSlowPathGenerator.h"
 #include "DFGSpeculativeJIT.h"
@@ -19,6 +22,7 @@
 #include "JSCInlines.h"
 #include "JSSentinel.h"
 #include "ThreadRestriction.h"
+#include <wtf/IndexMap.h>
 
 IGNORE_WARNINGS_BEGIN("frame-address")
 
@@ -175,6 +179,43 @@ JSC_DEFINE_JIT_OPERATION(operationAccessSharedElements, EncodedJSValue, (JSGloba
     OPERATION_RETURN(scope, JSValue::encode(accessSharedElements(globalObject, vm, object, index, bits, std::bit_cast<SharedElementAccess>(access))));
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationGetValidatedButterfly, Butterfly*, (JSObject* object, uint32_t shape))
+{
+    assumeThreadsEnabledIs<true>();
+    SharedCellLocker locker { object };
+    return (object->indexingType() & IndexingShapeMask) == shape && !object->elementsMayMove() ? object->butterfly() : nullptr;
+}
+
+bool mayFindConvertedElement(Graph& graph, Node* node)
+{
+    return graph.usesThreads() && node->arrayMode().type() == Array::Int32;
+}
+
+void SpeculativeJIT::compileGetValidatedButterfly(Node* node)
+{
+    SpeculateCellOperand object(this, node->child1());
+    GPRTemporary result(this);
+    GPRReg objectGPR = object.gpr();
+    GPRReg resultGPR = result.gpr();
+
+    IndexingType shape = toIndexingShape(node->arrayMode().type());
+    JumpList slowCases = ElementAssembler::loadButterflyOfTestedShape(*this, shape, objectGPR, resultGPR);
+    addSlowPathGenerator(slowPathCall(slowCases, this, operationGetValidatedButterfly, NeedToSpill, ExceptionCheckRequirement::CheckNotNeeded, resultGPR, objectGPR, TrustedImm32(shape)));
+    speculationCheck(UnstableButterfly, JSValueSource(), nullptr, branchTestPtr(Zero, resultGPR));
+    storageResult(resultGPR, node);
+}
+
+void SpeculativeJIT::compileCheckButterfly(Node* node)
+{
+    SpeculateCellOperand object(this, node->child1());
+    StorageOperand butterfly(this, node->child2());
+    GPRReg objectGPR = object.gpr();
+    GPRReg butterflyGPR = butterfly.gpr();
+
+    speculationCheck(UnstableButterfly, JSValueSource(), nullptr, branchPtr(NotEqual, Address(objectGPR, JSObject::butterflyOffset()), butterflyGPR));
+    noResult(node);
+}
+
 void SpeculativeJIT::compileAccessSharedElements(Node* node)
 {
     auto access = SharedElementAccess::of(node);
@@ -213,6 +254,12 @@ void SpeculativeJIT::compileAccessSharedElements(Node* node)
         jsValueResult(resultGPR, node, access.resultType() == SpecInt32Only ? DataFormatJSInt32 : DataFormatJS);
 }
 
+static Edge storageOf(Graph& graph, Node* node)
+{
+    return node->flags() & NodeHasVarArgs ? graph.child(node, node->storageChildIndex()) : node->child2();
+}
+
+// Fixup has made a GetButterfly for each access, which has no other user.
 class SharedElementsLoweringPhase : public Phase {
     using Kind = SharedElementAccess::Kind;
     using Miss = SharedElementAccess::Miss;
@@ -220,21 +267,57 @@ class SharedElementsLoweringPhase : public Phase {
 public:
     SharedElementsLoweringPhase(Graph& graph)
         : Phase(graph, "shared elements lowering"_s)
+        , m_insertionSet(graph)
     {
     }
 
     bool run()
     {
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
-            for (Node* node : *block) {
-                if (node->hasArrayMode() && node->arrayMode().usesButterfly())
+            for (unsigned index = 0; index < block->size(); ++index) {
+                Node* node = block->at(index);
+                if (node->hasArrayMode() && node->arrayMode().usesButterfly() && !tryKeepRead(index, node))
                     lower(node);
             }
+            m_insertionSet.execute(block);
         }
         return m_changed;
     }
 
 private:
+    bool tryKeepRead(unsigned index, Node* node)
+    {
+        ArrayMode mode = node->arrayMode();
+        bool readsElement = node->op() == GetByVal || node->op() == HasIndexedProperty;
+        if (readsElement ? !mode.isInBounds() || mode.type() == Array::Undecided : node->op() != GetArrayLength)
+            return false;
+        if (hasAnyArrayStorage(toIndexingShape(mode.type())) || m_graph.hasExitSite(node, UnstableButterfly))
+            return false;
+        // An array whose elements move would fail its sites one compilation at a time. It seldom has an original structure.
+        if (!mode.isJSArrayWithOriginalStructure() && m_graph.hasGlobalExitSite(node->origin.semantic, UnstableButterfly))
+            return false;
+
+        Edge storage = storageOf(m_graph, node);
+        storage->setOp(GetValidatedButterfly);
+        storage->setArrayMode(mode);
+        m_changed = true;
+        if (!readsElement)
+            return true;
+
+        // A hole may be from the middle of another thread's operation, or beyond a length that has become shorter.
+        node->setArrayMode(mode.withSpeculation(Array::InBounds));
+        if (node->op() == HasIndexedProperty) {
+            m_insertionSet.insertCheck(m_graph, index, node);
+            Node* read = m_insertionSet.insertNode(index, SpecHeapTop, GetByVal, node->origin, m_graph.copyVarargChildren(node));
+            read->setArrayMode(node->arrayMode());
+            m_graph.child(read, 0).setUseKind(KnownCellUse);
+            if (mode.type() == Array::Double)
+                read->setResult(NodeResultDouble);
+            m_graph.convertToConstant(node, jsBoolean(true));
+        }
+        return true;
+    }
+
     void lower(Node* node)
     {
         ArrayMode mode = node->arrayMode();
@@ -276,19 +359,126 @@ private:
             .isStrict = node->hasECMAMode() && node->ecmaMode().isStrict(),
             .givesDouble = node->hasDoubleResult(),
         };
-        // Fixup has made a GetButterfly for each access.
-        if (Edge storage = node->flags() & NodeHasVarArgs ? m_graph.child(node, node->storageChildIndex()) : node->child2())
+        if (Edge storage = storageOf(m_graph, node))
             storage->remove(m_graph);
         node->convertToAccessSharedElements(access.asWord(), object, child2, child3);
         m_changed = true;
     }
 
+    InsertionSet m_insertionSet;
     bool m_changed { false };
 };
 
 bool performSharedElementsLowering(Graph& graph)
 {
     return runPhase<SharedElementsLoweringPhase>(graph);
+}
+
+class ButterflyCheckInsertionPhase : public Phase {
+public:
+    ButterflyCheckInsertionPhase(Graph& graph)
+        : Phase(graph, "butterfly check insertion"_s)
+        , m_insertionSet(graph)
+        , m_staleAtHead(graph.numBlocks())
+    {
+    }
+
+    bool run()
+    {
+        m_graph.initializeNodeOwners();
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (Node* node : *block) {
+                Node* butterfly = butterflyReadBy(node);
+                if (!butterfly)
+                    continue;
+                unsigned number = m_numbers.add(butterfly, m_numbers.size()).iterator->value;
+                m_all.set(number);
+                if (node->op() == GetByVal && node->arrayMode().type() == Array::Contiguous)
+                    m_givesCells.set(number);
+                if (butterfly->owner != block)
+                    m_isUsedInOtherBlock.set(number);
+            }
+        }
+        if (m_numbers.isEmpty())
+            return false;
+
+        // In CPS form no butterfly is used outside its block.
+        for (bool changed = m_graph.m_form == SSA; std::exchange(changed, false);) {
+            for (BasicBlock* block : m_graph.blocksInPreOrder()) {
+                BitVector stale = walk(block, false);
+                for (BasicBlock* successor : block->successors()) {
+                    size_t count = m_staleAtHead[successor].bitCount();
+                    m_staleAtHead[successor].merge(stale);
+                    changed |= m_staleAtHead[successor].bitCount() != count;
+                }
+            }
+        }
+
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            walk(block, true);
+            m_insertionSet.execute(block);
+        }
+        return true;
+    }
+
+private:
+    Node* butterflyReadBy(Node* node)
+    {
+        return (node->op() == GetByVal || node->op() == GetArrayLength) && node->arrayMode().usesButterfly() ? storageOf(m_graph, node).node() : nullptr;
+    }
+
+    BitVector walk(BasicBlock* block, bool insertsChecks)
+    {
+        BitVector stale = m_staleAtHead[block];
+        Vector<Node*, 4> loadsForOtherBlocks;
+        auto refresh = [&](unsigned index, NodeOrigin origin, Node* object, Node* butterfly) {
+            if (stale.clear(m_numbers.get(butterfly)) && insertsChecks)
+                m_insertionSet.insertNode(index, SpecNone, CheckButterfly, origin, Edge(object, KnownCellUse), Edge(butterfly, KnownStorageUse));
+        };
+
+        for (unsigned index = 0; index < block->size(); ++index) {
+            Node* node = block->at(index);
+            if (Node* butterfly = butterflyReadBy(node))
+                refresh(index, node->origin, m_graph.child(node, 0).node(), butterfly);
+            else if (node->op() == GetValidatedButterfly || findsOwnButterfly(node))
+                stale = m_all;
+            else if (doesGC(m_graph, node))
+                stale.merge(m_givesCells);
+
+            if (auto number = m_numbers.getOptional(node)) {
+                // Allocation sinking leaves other nodes in place of a load.
+                bool isLoad = node->op() == GetValidatedButterfly;
+                stale.set(*number, !isLoad);
+                if (isLoad && m_isUsedInOtherBlock.get(*number))
+                    loadsForOtherBlocks.append(node);
+            }
+
+            // Those that were hoisted together are compared once, and not in each turn of their loop.
+            if (node->op() == Jump && node->origin.exitOK) {
+                for (Node* load : loadsForOtherBlocks)
+                    refresh(index, node->origin.withSemantic(load->origin.semantic), load->child1().node(), load);
+            }
+        }
+        return stale;
+    }
+
+    // A node that uses elements without being given their butterfly finds the current one.
+    bool findsOwnButterfly(Node* node)
+    {
+        return accessesOverlap(m_graph, node, Butterfly_publicLength);
+    }
+
+    InsertionSet m_insertionSet;
+    HashMap<Node*, unsigned> m_numbers;
+    BitVector m_all;
+    BitVector m_givesCells;
+    BitVector m_isUsedInOtherBlock;
+    IndexMap<BasicBlock*, BitVector> m_staleAtHead;
+};
+
+bool performButterflyCheckInsertion(Graph& graph)
+{
+    return runPhase<ButterflyCheckInsertionPhase>(graph);
 }
 
 } // namespace JSC::DFG

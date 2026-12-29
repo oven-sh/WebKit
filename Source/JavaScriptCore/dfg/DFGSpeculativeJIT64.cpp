@@ -38,6 +38,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "DFGDoesGC.h"
 #include "DFGOperations.h"
 #include "DFGSharedBuiltins.h"
+#include "DFGSharedElements.h"
 #include "DFGSlowPathGenerator.h"
 #include "DateInstance.h"
 #include "HasOwnPropertyCache.h"
@@ -2682,7 +2683,7 @@ void SpeculativeJIT::compileGetByVal(Node* node, NOESCAPE const ScopedLambda<std
             } else {
                 speculationCheck(
                     LoadFromHole, JSValueSource(), nullptr,
-                    branchIfEmpty(result));
+                    mayFindConvertedElement(m_graph, node) ? branchIfNotInt32(result) : branchIfEmpty(result));
             }
             jsValueResult(result, node, format);
             break;
@@ -4258,6 +4259,14 @@ void SpeculativeJIT::compile(Node* node)
         break;
     }
         
+    case CheckButterfly:
+        compileCheckButterfly(node);
+        break;
+
+    case GetValidatedButterfly:
+        compileGetValidatedButterfly(node);
+        break;
+
     case AccessSharedElements:
         compileAccessSharedElements(node);
         break;

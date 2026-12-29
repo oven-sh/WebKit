@@ -2853,6 +2853,8 @@ private:
         case CheckTierUpAtReturn:
         case CheckTierUpAndOSREnter:
         case AssertInBounds:
+        case CheckButterfly:
+        case GetValidatedButterfly:
         case CheckInBounds:
         case CheckInBoundsInt52:
         case ConstantStoragePointer:

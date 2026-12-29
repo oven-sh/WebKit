@@ -1343,6 +1343,8 @@ public:
     void compileEndWrite(Node*);
     void orderBehindStructure(GPRReg object);
     void compileGetButterfly(Node*);
+    void compileGetValidatedButterfly(Node*);
+    void compileCheckButterfly(Node*);
     void compileAccessSharedElements(Node*);
     void compileCallDOMGetter(Node*);
     void compileCallDOM(Node*);

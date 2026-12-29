@@ -303,6 +303,7 @@ private:
                 case AllocatePropertyStorage:
                 case ReallocatePropertyStorage:
                 case NukeStructureAndSetButterfly:
+                case GetValidatedButterfly:
                 case GetButterfly:
                 case EnumeratorGetByVal:
                 case GetByVal:
@@ -403,6 +404,7 @@ private:
                 case PutByOffset:
                 case PutStructure:
                 case ReallocatePropertyStorage:
+                case GetValidatedButterfly:
                 case GetButterfly:
                 case EnumeratorGetByVal:
                 case GetByVal:

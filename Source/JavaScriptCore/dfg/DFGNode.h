@@ -2856,6 +2856,7 @@ public:
     {
         switch (op()) {
         case GetIndexedPropertyStorage:
+        case GetValidatedButterfly:
         case GetArrayLength:
         case GetUndetachedTypeArrayLength:
         case GetTypedArrayLengthAsInt52:
