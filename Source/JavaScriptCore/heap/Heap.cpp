@@ -1138,7 +1138,9 @@ void Heap::beginMarking()
     ASSERT(!m_bytesMarkedThisCycle.load<MemoryOrder::Relaxed>());
     if (*m_collectionScope == CollectionScope::Full)
         m_mutatorMarkStack->clear();
-    m_jitStubRoutines->clearMarks();
+    // An eden collection does not scan the unchanged stacks of threads again. See ThreadCarrier::scanOtherStacks().
+    if (!vm().group() || *m_collectionScope == CollectionScope::Full)
+        m_jitStubRoutines->clearMarks();
     m_objectSpace.beginMarking();
     vm().beginMarking();
     setMutatorShouldBeFenced(true);
