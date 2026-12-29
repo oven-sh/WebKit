@@ -68,8 +68,8 @@ GPRReg baseForRecordingMatch(CCallHelpers&, RunningVM, GPRReg realm, GPRReg scra
 
 } // namespace SharedBuiltins
 
-// Only BeginHold can leave an exception, in the VM.
-JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationBuiltinWithThreads, EncodedJSValue, (JSGlobalObject*, JSCell* child1, EncodedJSValue child2, int32_t nodeType));
+// Only BeginHold and the nodes of Atomics can leave an exception, in the VM.
+JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationBuiltinWithThreads, EncodedJSValue, (JSGlobalObject*, JSCell* child1, EncodedJSValue child2, EncodedJSValue child3, EncodedJSValue child4, int32_t nodeType));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationMapIteratorStep, UGPRPair, (JSCell*));
 JSC_DECLARE_JIT_OPERATION(operationAsyncIteratorNext, EncodedJSValue, (JSGlobalObject*, JSObject* iterator, EncodedJSValue resumeValue));
 // It does not look for a `then`, which another thread may have added.

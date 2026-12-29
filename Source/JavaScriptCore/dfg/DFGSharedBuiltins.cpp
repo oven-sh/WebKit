@@ -8,6 +8,8 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "AOTOwnership.h"
+#include "AtomicSlots.h"
 #include "CellLockAssembler.h"
 #include "DFGSlowPathGenerator.h"
 #include "DFGSpeculativeJIT.h"
@@ -798,6 +800,97 @@ static JumpList storeThreadLocal(CCallHelpers& jit, RunningVM vm, GPRReg local, 
     return slowCases;
 }
 
+// See tryAtomicOnKnownSlot().
+static JumpList performAtomicOnProperty(CCallHelpers& jit, const Context& r)
+{
+    using Entry = AtomicSlots::Entry;
+    const auto op = static_cast<NodeType>(r.variant);
+    const unsigned last = 2 + numExtraAtomicsArgs(op);
+    const GPRReg result = r[0], object = r[1], key = r[2], operand = r[3], place = r[last + 1], scratch1 = r[last + 2], scratch2 = r[last + 3];
+
+    loadVM(jit, r.runningVM, scratch1);
+    JumpList slowCases = branchIfSynchronizingHasWork(jit, scratch1);
+    jit.loadPtr(Address(scratch1, VM::offsetOfGroupMember()), scratch1);
+    jit.loadPtr(Address(scratch1, OBJECT_OFFSETOF(VMGroupMember, atomicSlots)), scratch1);
+    slowCases.append(jit.branchTestPtr(CCallHelpers::Zero, scratch1));
+    auto field = [&](ptrdiff_t offset) {
+        return BaseIndex(scratch1, place, CCallHelpers::TimesOne, OBJECT_OFFSETOF(AtomicSlots, entries) + offset);
+    };
+
+    // The word of a rope matches no name.
+    jit.loadPtr(Address(key, JSString::offsetOfValue()), scratch2);
+    jit.load32(Address(object, JSCell::structureIDOffset()), result);
+    jit.xor32(result, scratch2, place);
+    CCallHelpers::Label search = jit.label();
+    jit.and32(TrustedImm32(AtomicSlots::maskOfOffset), place);
+    Jump isOtherName = jit.branch64(CCallHelpers::NotEqual, field(OBJECT_OFFSETOF(Entry, name)), scratch2);
+    jit.load32(field(OBJECT_OFFSETOF(Entry, structureID)), scratch2);
+    Jump found = jit.branch32(CCallHelpers::Equal, scratch2, result);
+    jit.loadPtr(Address(key, JSString::offsetOfValue()), scratch2);
+    isOtherName.link(&jit);
+    slowCases.append(jit.branchTest64(CCallHelpers::Zero, field(OBJECT_OFFSETOF(Entry, name))));
+    jit.add32(TrustedImm32(sizeof(Entry)), place);
+    jit.jump().linkTo(search, &jit);
+
+    found.link(&jit);
+    if (op != AtomicsLoad) {
+        jit.loadPtr(field(OBJECT_OFFSETOF(Entry, plainStores)), scratch2);
+        slowCases.append(jit.branchTestPtr(CCallHelpers::Zero, scratch2));
+        slowCases.append(jit.branch8(CCallHelpers::NotEqual, Address(scratch2, WatchpointSet::offsetOfState()), TrustedImm32(IsWatched)));
+    }
+    // The address depends on the load of the structure.
+    jit.load32(field(OBJECT_OFFSETOF(Entry, offset)), place);
+    if (op == AtomicsLoad)
+        slowCases.append(jit.branch32(CCallHelpers::AboveOrEqual, place, TrustedImm32(firstOutOfLineOffset)));
+    jit.getEffectiveAddress(BaseIndex(object, place, CCallHelpers::TimesEight, JSObject::offsetOfInlineStorage()), place);
+
+    CCallHelpers::Label retry = jit.label();
+#if CPU(ARM64)
+    jit.loadAcq64(Address(place), result);
+#else
+    jit.load64(Address(place), result);
+#endif
+    slowCases.append(jit.branchIfEmpty(result));
+    if (op == AtomicsLoad)
+        return slowCases;
+
+    JumpList done;
+    auto checkAreInt32s = [&] {
+        jit.and64(result, operand, scratch2);
+        slowCases.append(jit.branchIfNotInt32(scratch2, DoNotHaveTagRegisters));
+    };
+    if (op == AtomicsCompareExchange) {
+        Jump isSame = jit.branch64(CCallHelpers::Equal, result, operand);
+        Jump isNumber = jit.branchIfNumber(result, DoNotHaveTagRegisters);
+        done.append(jit.branchIfNotCell(result, DoNotHaveTagRegisters));
+        done.append(jit.branchIfObject(result));
+        isNumber.link(&jit);
+        checkAreInt32s();
+        done.append(jit.jump());
+        isSame.link(&jit);
+    }
+    if (op == AtomicsCompareExchange || op == AtomicsExchange || op == AtomicsStore)
+        jit.move(r[last], scratch2);
+    else {
+        checkAreInt32s();
+        if (op == AtomicsAdd)
+            slowCases.append(jit.branchAdd32(CCallHelpers::Overflow, result, operand, scratch2));
+        else if (op == AtomicsSub)
+            slowCases.append(jit.branchSub32(CCallHelpers::Overflow, result, operand, scratch2));
+        else if (op == AtomicsOr)
+            jit.or32(result, operand, scratch2);
+        else if (op == AtomicsXor)
+            jit.xor32(result, operand, scratch2);
+        jit.or64(TrustedImm64(JSValue::NumberTag), scratch2);
+    }
+    jit.move(result, scratch1);
+    tryCompareAndSwap(jit, scratch1, scratch2, Address(place)).linkTo(retry, &jit);
+    if (op == AtomicsStore)
+        jit.move(operand, result);
+    done.link(&jit);
+    return slowCases;
+}
+
 Form formOf(Node* node)
 {
 #define FORM(numberOfScratch, writes, ...) \
@@ -837,6 +930,16 @@ Form formOf(Node* node)
         FORM(1, false, return loadThreadLocal(jit, r.runningVM, r[1], r[0], r[2]));
     case PutThreadLocal:
         FORM(1, true, return storeThreadLocal(jit, r.runningVM, r[1], r[2], r[0], r[3]));
+    case AtomicsAdd:
+    case AtomicsAnd:
+    case AtomicsCompareExchange:
+    case AtomicsExchange:
+    case AtomicsLoad:
+    case AtomicsOr:
+    case AtomicsStore:
+    case AtomicsSub:
+    case AtomicsXor:
+        return { 3, true, performAtomicOnProperty, node->op() };
     default:
         RELEASE_ASSERT_NOT_REACHED();
     }
@@ -866,6 +969,7 @@ void SpeculativeJIT::compileBuiltinWithThreads(Node* node)
     addTemporaries(node->isTuple() ? 2 : 1);
     for (unsigned i = 0; i < numberOfChildren && m_graph.child(node, i); ++i)
         context.registers[count++] = fillJSValue(m_graph.child(node, i));
+    auto child = [&, last = count - 1](unsigned number) { return context[std::min(number, last)]; };
     addTemporaries(form.numberOfScratch);
     auto unlockAll = makeScopeExit([&] {
         while (count)
@@ -904,8 +1008,8 @@ void SpeculativeJIT::compileBuiltinWithThreads(Node* node)
     Jump isStored = node->op() == SetRegExpObjectLastIndex ? jump() : Jump();
     if (!slowCases.empty()) {
         addSlowPathGenerator(slowPathCall(slowCases, this, operationBuiltinWithThreads, NeedToSpill,
-            node->op() == BeginHold ? ExceptionCheckRequirement::CheckNeeded : ExceptionCheckRequirement::CheckNotNeeded,
-            result, LinkableConstant::globalObject(*this, node), context[1], context[node->child2() ? 2 : 1], TrustedImm32(node->op())));
+            node->op() == BeginHold || node->hasArrayMode() ? ExceptionCheckRequirement::CheckNeeded : ExceptionCheckRequirement::CheckNotNeeded,
+            result, LinkableConstant::globalObject(*this, node), child(1), child(2), child(3), child(4), TrustedImm32(node->op())));
     }
     if (isStored.isSet()) {
         speculationCheck(ExoticObjectMode, JSValueSource(), nullptr, branchTest32(Zero, result));
@@ -924,19 +1028,122 @@ void SpeculativeJIT::compileBuiltinWithThreads(Node* node)
 
 #pragma clang attribute pop
 
+// JSGlobalObject::vm() without its call.
+static ALWAYS_INLINE VM& runningVM(JSGlobalObject* globalObject)
+{
+#if ENABLE(AOT)
+    if (VM* vm = AOT::Ownership::s_wordsOfThread->vm) [[likely]] {
+        ASSERT(vm == &globalObject->vm());
+        return *vm;
+    }
+#endif
+    return globalObject->vm();
+}
+
+#if ENABLE(AOT)
+// What the thunk of a write does, for a cell that C++ is about to lock.
+static NEVER_INLINE void considerAdopting(VM& vm, JSCell* cell)
+{
+    using namespace AOT::Ownership;
+    AOT::OwnershipWords& words = vm.ownership();
+    auto& header = headerOf(ThreadLocks::wordOf(cell));
+    uint32_t found = header.load(std::memory_order_relaxed);
+    const uint32_t owned = WTF::atomicLoad<MemoryOrder::Relaxed>(&words.owned);
+    if (tagIn(found) == tagIn(owned))
+        return;
+    if (tagIn(found) == static_cast<int>(CellState::DefinitelyWhite) && !(found & lockBits) && tagIn(owned) >= FirstOwner && !cell->isPreciseAllocation() && &cell->owningVM() == &vm)
+        header.compare_exchange_strong(found, (found & ~tagMask) | (owned & tagMask));
+    else if (--words.locksUntilReview < 0)
+        reviewWrite(vm, cell);
+}
+#endif
+
+// False if it takes the lock or another storage.
+template<typename Collection>
+static ALWAYS_INLINE bool tryAddAsOwner([[maybe_unused]] VM& vm, [[maybe_unused]] JSGlobalObject* globalObject, [[maybe_unused]] Collection* table, [[maybe_unused]] JSValue key, [[maybe_unused]] JSValue value, [[maybe_unused]] uint32_t hash)
+{
+#if ENABLE(AOT)
+    using Helper = typename Collection::Helper;
+    if (!AOT::Ownership::tryBeginSectionAsOwner(vm.ownership(), table)) {
+        considerAdopting(vm, table);
+        return false;
+    }
+    auto* storage = table->storage() ? &Helper::ordinary(*table->storage()) : nullptr;
+    const bool isDone = storage && [&] ALWAYS_INLINE_LAMBDA {
+        const auto capacity = Helper::capacity(*storage);
+        const auto bucket = Helper::bucketIndex(capacity, hash);
+        for (JSValue link = Helper::get(*storage, bucket); link; link = Helper::get(*storage, Helper::toNumber(link) + Helper::ChainOffset)) {
+            // Keys that have been hashed are no ropes.
+            JSValue other = Helper::get(*storage, Helper::toNumber(link));
+            if (other != key && !(key.isCell() && !key.isObject() && other.isCell() && areKeysEqual(globalObject, key, other)))
+                continue;
+            publicationFence();
+            if constexpr (std::is_same_v<Collection, JSMap>)
+                Helper::set(*storage, Helper::toNumber(link) + 1, value);
+            return true;
+        }
+        const auto entry = Helper::usedCapacity(*storage);
+        if (entry >= Helper::dataCapacity(capacity))
+            return false;
+
+        // Readers see no section, so they get the held bit.
+        auto& word = ThreadLocks::wordOf(table);
+        const uint8_t bits = word.load(std::memory_order_relaxed);
+        word.store(bits | ThreadLocks::heldBit, std::memory_order_relaxed);
+        WTF::storeStoreFence();
+        const auto index = Helper::entryDataStartIndex(Helper::dataTableStartIndex(capacity), entry);
+        Helper::incrementAliveEntryCount(*storage);
+        Helper::addToChain(*storage, bucket, index);
+        Helper::set(*storage, index, key);
+        if constexpr (std::is_same_v<Collection, JSMap>)
+            Helper::set(*storage, index + 1, value);
+        word.store(bits, std::memory_order_release);
+        return true;
+    }();
+    AOT::Ownership::endSection(vm.ownership());
+    if (isDone && (key.isCell() || value.isCell()))
+        vm.writeBarrier(storage);
+    return isDone;
+#else
+    return false;
+#endif
+}
+
 #define BEGIN_OPERATION() \
     assumeThreadsEnabledIs<true>(); \
-    VM& vm = globalObject->vm(); \
+    VM& vm = runningVM(globalObject); \
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm); \
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame); \
     auto scope = DECLARE_THROW_SCOPE(vm)
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationBuiltinWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* base, EncodedJSValue encodedOperand, int32_t nodeType))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationBuiltinWithThreads, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* base, EncodedJSValue child2, EncodedJSValue child3, EncodedJSValue child4, int32_t nodeType))
 {
     BEGIN_OPERATION();
     scope.release();
-    const JSValue operand = JSValue::decode(encodedOperand);
+    const JSValue operand = JSValue::decode(child2);
+    auto performAtomic = [&](PropertyAtomic operation) {
+        std::array arguments { JSValue::encode(base), child2, child3, child4 };
+        return performPropertyAtomic(globalObject, ArgList(arguments.data(), arguments.size()), operation);
+    };
     switch (static_cast<NodeType>(nodeType)) {
+    case AtomicsAdd:
+        return performAtomic(PropertyAtomic::Add);
+    case AtomicsAnd:
+        return performAtomic(PropertyAtomic::And);
+    case AtomicsCompareExchange:
+        return performAtomic(PropertyAtomic::CompareExchange);
+    case AtomicsExchange:
+        return performAtomic(PropertyAtomic::Exchange);
+    case AtomicsLoad:
+        return performAtomic(PropertyAtomic::Load);
+    case AtomicsOr:
+        return performAtomic(PropertyAtomic::Or);
+    case AtomicsStore:
+        return performAtomic(PropertyAtomic::Store);
+    case AtomicsSub:
+        return performAtomic(PropertyAtomic::Sub);
+    case AtomicsXor:
+        return performAtomic(PropertyAtomic::Xor);
     case MapOrSetSize:
         return base->type() == JSMapType ? uncheckedDowncast<JSMap>(base)->size() : uncheckedDowncast<JSSet>(base)->size();
     case MapIterationNext:
@@ -1126,14 +1333,18 @@ JSC_DEFINE_JIT_OPERATION(operationSetGetWithThreads, JSValue*, (JSGlobalObject* 
 JSC_DEFINE_JIT_OPERATION(operationSetAddWithThreads, void, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, int32_t hash))
 {
     BEGIN_OPERATION();
-    uncheckedDowncast<JSSet>(table)->addNormalized(globalObject, JSValue::decode(key), JSValue(), hash);
+    auto* set = uncheckedDowncast<JSSet>(table);
+    if (!tryAddAsOwner(vm, globalObject, set, JSValue::decode(key), jsUndefined(), hash))
+        set->addNormalized(globalObject, JSValue::decode(key), JSValue(), hash);
     OPERATION_RETURN(scope);
 }
 
 JSC_DEFINE_JIT_OPERATION(operationMapSetWithThreads, void, (JSGlobalObject* globalObject, JSCell* table, EncodedJSValue key, EncodedJSValue value, int32_t hash))
 {
     BEGIN_OPERATION();
-    uncheckedDowncast<JSMap>(table)->addNormalized(globalObject, JSValue::decode(key), JSValue::decode(value), hash);
+    auto* map = uncheckedDowncast<JSMap>(table);
+    if (!tryAddAsOwner(vm, globalObject, map, JSValue::decode(key), JSValue::decode(value), hash))
+        map->addNormalized(globalObject, JSValue::decode(key), JSValue::decode(value), hash);
     OPERATION_RETURN(scope);
 }
 

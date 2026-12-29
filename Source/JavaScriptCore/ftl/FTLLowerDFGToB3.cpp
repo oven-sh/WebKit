@@ -5361,6 +5361,9 @@ private:
 
     void compileAtomicsReadModifyWrite()
     {
+        if (m_graph.child(m_node, 0).useKind() == FinalObjectUse)
+            return compileBuiltinWithThreads();
+
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
         TypedArrayType type = m_node->arrayMode().typedArrayType();
         unsigned numExtraArgs = numExtraAtomicsArgs(m_node->op());
@@ -17936,7 +17939,7 @@ IGNORE_CLANG_WARNINGS_END
     }
 
     // With a slow path it ends the block, so B3 does not move it.
-    NEVER_INLINE LValue emitSharedCode(LType type, const Vector<LValue, 3>& operands, LBasicBlock slowPath, SharedBuiltins::Form form)
+    NEVER_INLINE LValue emitSharedCode(LType type, const Vector<LValue, 4>& operands, LBasicBlock slowPath, SharedBuiltins::Form form)
     {
         PatchpointValue* patchpoint = m_out.patchpoint(type);
         for (LValue operand : operands)
@@ -17982,11 +17985,13 @@ IGNORE_CLANG_WARNINGS_END
     {
         const NodeType op = m_node->op();
         const LType type = op == MapIteratorStep ? toOperationType(Int64) : Int64;
-        Vector<LValue, 3> operands;
+        Vector<LValue, 4> operands;
         for (unsigned i = 0; i < m_graph.numChildren(m_node) && m_graph.child(m_node, i); ++i) {
             speculate(m_graph.child(m_node, i));
             operands.append(lowJSValue(m_graph.child(m_node, i), ManualOperandSpeculation));
         }
+
+        auto child = [&](size_t number) { return operands[std::min(number, operands.size()) - 1]; };
 
         LBasicBlock slowPath = SharedBuiltins::hasSlowCases(m_node) ? m_out.newBlock() : nullptr;
         LValue result = emitSharedCode(type, operands, slowPath, SharedBuiltins::formOf(m_node));
@@ -17999,7 +18004,7 @@ IGNORE_CLANG_WARNINGS_END
             if (op == MapIteratorStep)
                 result = vmCall(type, operationMapIteratorStep, operands[0]);
             else
-                result = vmCall(type, operationBuiltinWithThreads, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), operands[0], operands[operands.size() > 1], m_out.constInt32(op));
+                result = vmCall(type, operationBuiltinWithThreads, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), child(1), child(2), child(3), child(4), m_out.constInt32(op));
             if (op == SetRegExpObjectLastIndex)
                 speculate(ExoticObjectMode, noValue(), nullptr, m_out.isZero64(result));
             ValueFromBlock slowResult = m_out.anchor(result);

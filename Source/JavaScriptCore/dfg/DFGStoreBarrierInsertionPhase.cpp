@@ -362,6 +362,13 @@ private:
                 break;
             }
 
+            case AtomicsCompareExchange:
+            case AtomicsExchange:
+            case AtomicsStore:
+                if (Edge base = m_graph.child(m_node, 0); base.useKind() == FinalObjectUse)
+                    considerBarrier(base, m_graph.child(m_node, 1 + numExtraAtomicsArgs(m_node->op())));
+                break;
+
             case ReleaseGenerator:
             case RegExpTestInline: {
                 considerBarrier(m_node->child1());

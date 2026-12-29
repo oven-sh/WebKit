@@ -190,3 +190,30 @@ for (const keyOf of [i => i, i => "key" + i, i => BigInt(i)]) {
         return currentTier() >= requiredTier;
     });
 }
+
+// One thread fills tables of its own. Others read them meanwhile, and now and then write.
+{
+    const box = { map: new Map, set: new Set }, keys = Array.from({ length: 200 }, (_, i) => i & 1 ? i : "key" + i);
+    const fill = () => {
+        const map = box.map = new Map, set = box.set = new Set;
+        for (let i = 0; i < keys.length; ++i) {
+            map.set(keys[i], { i });
+            set.add(keys[i]);
+            map.set(i & 1 ? i : "key" + i, { i });
+        }
+        assert(set.size === keys.length && keys.every((key, i) => map.get(key).i === i));
+        return currentTier() >= requiredTier;
+    };
+    const read = (call, thread) => {
+        const { map, set } = box;
+        for (let i = 0; i < 20; ++i) {
+            const size = set.size;
+            assert(!size || set.has(keys[size - 1]));
+            assert((map.get(keys[size])?.i ?? size) === size);
+        }
+        if (thread === 2 && !(call & 63))
+            assert(map.set(box, call).get(box) === call && map.delete(box));
+        return currentTier() >= requiredTier;
+    };
+    raceOptimized(2000, fill, read, read);
+}

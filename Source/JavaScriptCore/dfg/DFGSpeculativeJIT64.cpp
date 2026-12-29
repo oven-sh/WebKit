@@ -3890,6 +3890,10 @@ void SpeculativeJIT::compile(Node* node)
     case AtomicsStore:
     case AtomicsSub:
     case AtomicsXor: {
+        if (m_graph.child(node, 0).useKind() == FinalObjectUse) {
+            compileBuiltinWithThreads(node);
+            break;
+        }
         unsigned numExtraArgs = numExtraAtomicsArgs(node->op());
         Edge baseEdge = m_graph.child(node, 0);
         Edge indexEdge = m_graph.child(node, 1);
