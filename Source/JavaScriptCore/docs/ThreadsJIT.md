@@ -496,7 +496,8 @@ run-jsc-stress-tests --jsc <jsc> JSTests/threads-stress.yaml --filter 'three-thr
 bun Tools/Scripts/search-interleavings.ts <jsc> --quick --tier ftl
 ```
 
-The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread, inside three, and before the first. CI runs the Baseline modes of the first, as part of `JSTests/threads.yaml`.
+The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread, inside three, and before the first. CI runs the first, as part of `JSTests/threads.yaml`.
+Run the search on a release build. With assertions, `validateDoesGC` keeps B3 from moving loads, which hides its mistakes. Only `ftl-warm-no-does-gc` turns that off.
 
 A test has to show that it reached its tier. A mode sets `requiredTier`, and the `jit-*.js` tests fail for each loop in which `$vm.currentTier()` stays below it. So a refused node shows up
 as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTier`. For any other test it is only shown that the mode gets a Thread to the tier.
