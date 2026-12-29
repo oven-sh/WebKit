@@ -82,7 +82,7 @@ A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`
 - **The heap is left as threads expect it.** Conversions, deletions, promises, weak tables and the cursor of `forEach()` use what they use with threads. New cells get their tags and marks, and a generator is claimed, by a plain store.
   No `OwnLastIndices` has an entry yet, so `lastIndex` is the word in the object.
 - **Operations and inline caches are those for threads,** since the first Thread can start inside one. The table of nodes is asked once, and `isSafeBeforeFirstThread()` lists what it then admits as well.
-- `--fireNoThreadsWatchpointAtStart=1` gives a test or a benchmark the forms for threads while it warms up on the main thread. So do `validateCellLocks` and `forceSharedOptimizedCode`.
+- **It is off for now,** and takes `--fireNoThreadsWatchpointAtStart=0`. With `validateCellLocks` or `forceSharedOptimizedCode` it is always fired at the start.
 
 ## Tiers and calls
 
