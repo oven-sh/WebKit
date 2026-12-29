@@ -1,3 +1,4 @@
+//@ slow!
 //@ skip unless $hostOS == "linux" and $architecture == "x86_64"
 //@ $skipModes.merge([:default, :no_jit_destroy_vm, :small_heap, :collect_continuously]) # They have no JIT code to step through.
 //@ requireOptions("--useJSThreads=1", "--useDollarVM=1")

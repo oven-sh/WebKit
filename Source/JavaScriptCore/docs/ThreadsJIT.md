@@ -225,6 +225,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 - An array or plain object that JIT code makes is born with the tag. Any other cell gets it from its first write, also after a collection. A sample of the locks gives one to a cell of another heap, while the VM is within its budget.
   For a shared write that is `SharedRead`, which lets all threads make such writes in sections.
 - **Handing over** costs nothing if the consumer only reads. Otherwise it takes each object with a fence, until the producer's budget is spent. Then taking is free, and the producer's writes lock for some 60 ms. Nobody stops or waits for a poll.
+  Unlike compiled code, it locks only to the end of a batch, if the pauses between batches have been long compared with a fence.
 
 ### Polls and loops
 

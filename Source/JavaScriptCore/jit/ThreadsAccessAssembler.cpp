@@ -10,6 +10,7 @@
 
 #include "AOTOwnership.h"
 #include "CCallHelpers.h"
+#include "CompileForSize.h"
 #include "ElementAssembler.h"
 #include "InlineCacheCompiler.h"
 #include "JSCInlines.h"
@@ -28,6 +29,8 @@ using TrustedImm32 = MacroAssembler::TrustedImm32;
 // In OwnershipWords::lockedCellAndHow. With neither, the thunk has set the held bit.
 static constexpr int32_t lockedBySlot = 1;
 static constexpr int32_t lockedByOperation = 2;
+
+BEGIN_COMPILE_FOR_SIZE
 
 static void callThunk(MacroAssembler& jit, CommonJITThunkID thunk)
 {
@@ -69,6 +72,8 @@ void endWriteOnRarePath(MacroAssembler& jit)
     callThunk(jit, CommonJITThunkID::EndWriteWithBarrier);
 }
 
+END_COMPILE_FOR_SIZE
+
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationBeginWrite, void, (VM*, uintptr_t, int32_t));
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationBeginWrite, void, (VM* vm, uintptr_t cellBits, int32_t isShared))
 {
@@ -95,6 +100,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationEndWrite, void, (VM* vm, uintptr_t ce
 }
 
 namespace {
+
+BEGIN_COMPILE_FOR_SIZE
 
 // For a thunk that keeps all registers.
 class WriteThunkAssembler : public CCallHelpers {
@@ -248,6 +255,8 @@ private:
     const RegisterSet m_own { vmGPR, cellGPR, scratchGPR, headerGPR };
     unsigned m_bytesSaved { 0 };
 };
+
+END_COMPILE_FOR_SIZE
 
 } // anonymous namespace
 

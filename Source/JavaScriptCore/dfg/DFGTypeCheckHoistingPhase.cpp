@@ -388,7 +388,7 @@ private:
                 noticeStructureCheck(access->variableAccessData(), RegisteredStructure());
         };
         for (Node* node : *block) {
-            if ((node->op() != GetByVal && node->op() != PutByVal) || node->arrayMode().type() != Array::Generic || !m_graph.child(node, 1)->shouldSpeculateInt32())
+            if ((node->op() != GetByVal && node->op() != PutByVal) || node->arrayMode().type() != Array::Generic || !isInt32Speculation(m_graph.child(node, 1)->prediction() & ~SpecOther))
                 continue;
             Node* base = m_graph.child(node, 0).node();
             if (base->op() == GetLocal)
