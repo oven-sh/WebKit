@@ -816,7 +816,6 @@
 - useJSThreads
 - arrayIteratorNextUnderLock
 - tryAdvanceArrayIterator
-- advanceArrayIteratorBehindGetter
 - claimGenerator
 - releaseGenerator
 - beginHold
