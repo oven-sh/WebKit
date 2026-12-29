@@ -536,6 +536,21 @@ void JITWorklist::cancelAllPlansForVM(VM& vm)
     }
 }
 
+NEVER_INLINE void JITWorklist::cancelOptimizingPlans(VM& vm)
+{
+    JSC_REMOVABLE_DEFINITION(JIT, &JITWorklist::cancelOptimizingPlans);
+    suspendAllThreads();
+    removeMatchingPlansForVM(vm, [](JITPlan& plan) {
+        return plan.tier() != JITPlan::Tier::Baseline && !plan.safepointKeepsDependenciesLive();
+    });
+    for (CheckedRef slot : m_slots) {
+        slot->m_rightToRun.assertIsOwner();
+        if (Safepoint* safepoint = slot->m_safepoint; safepoint && safepoint->vm() == &vm && safepoint->plan().stage() == JITPlanStage::Canceled)
+            safepoint->cancel();
+    }
+    resumeAllThreads();
+}
+
 void JITWorklist::removeDeadPlans(VM& vm)
 {
     if (!vm.numberOfActiveJITPlans())

@@ -195,10 +195,16 @@ ALWAYS_INLINE auto StripedLastIndices::find(const RegExpObject& object) const ->
     return nullptr;
 }
 
+// Then it is made read-only with the other threads stopped.
+static ALWAYS_INLINE bool lastIndexIsStoredWithoutLock(VM& vm, const RegExpObject& object)
+{
+    return (vm.hasCompiledCode() || Options::useDFGJIT()) && object.isSharedByThreads() && object.storedRegExp()->globalOrSticky();
+}
+
 NEVER_INLINE void StripedLastIndices::noteContention(VM& vm, RegExpObject& object, Contention& contention)
 {
     const unsigned threshold = Options::contendedWritesToStripeMap();
-    if (!vm.hasCompiledCode() || !threshold || ++contention.count < threshold)
+    if (!lastIndexIsStoredWithoutLock(vm, object) || !threshold || ++contention.count < threshold)
         return;
     static const StampClock::Quality clock = StampClock::measure();
     // Rarer misses of the cache cost less than reading the clock at every store.
@@ -264,12 +270,6 @@ void StripedLastIndices::settle()
         if (!hasIndexedProperties(property->object.indexingType()))
             property->object.setPerCellBit(false);
     }
-}
-
-// Then it is made read-only with the other threads stopped.
-static ALWAYS_INLINE bool lastIndexIsStoredWithoutLock(VM& vm, const RegExpObject& object)
-{
-    return (vm.hasCompiledCode() || Options::useDFGJIT()) && object.isSharedByThreads() && object.storedRegExp()->globalOrSticky();
 }
 
 bool RegExpObject::mustStopOthersToFixLastIndex(VM& vm) const

@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--forcePolyProto=1")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--forcePolyProto=1")
 load("./resources/harness.js", "caller relative");
 
 // The properties move to other slots, but the prototype has to stay in the first.

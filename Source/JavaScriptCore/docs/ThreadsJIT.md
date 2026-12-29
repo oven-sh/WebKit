@@ -71,6 +71,19 @@ The interpreter keeps the profiles that it keeps without threads, by the handler
 - **The sites that `PropertyCacheOfThread` refills** change without the lock of the `CodeBlock`. So a compiler takes only the structures from them, and checks that they belong together. The caches of scopes still need that lock.
 - **An exit** into the interpreter returns into the ordinary handlers. Those of `instanceof` and of the iterators go on to read a property, so they test the option there. That one step of an iterator is not profiled.
 
+## Before the first Thread
+
+A group has a watchpoint for "no Thread has started" (`noThreadsWatchpointSet()`). A plan that is made while it holds watches it, and has `usesThreads()` false. Its code accesses the heap as without threads.
+
+- **It fires** in `tryPrepareForFirstThread()`, which every way to a second Thread passes on the root's thread, and in `Thread.restrict()`. Plans in flight are cancelled, or dropped later if they are emitting code, and all such code is jettisoned.
+  Neither counts as a reoptimization, and the profiles stay. A frame exits at the invalidation point behind its call.
+- **No flags.** This code is never offered to other VMs. Only one thread runs it, so any watchpoint patches its invalidation points at once. The rest of the jettison is posted as usual.
+- **No polls,** unless `usePollingTraps` is on. A termination or the debugger gets there by a signal. `NeedSafepoint` sends none, so to the collector a loop that neither allocates nor calls is like native code.
+- **The heap is left as threads expect it.** Conversions, deletions, promises, weak tables and the cursor of `forEach()` use what they use with threads. New cells get their tags and marks, and a generator is claimed, by a plain store.
+  No `OwnLastIndices` has an entry yet, so `lastIndex` is the word in the object.
+- **Operations and inline caches are those for threads,** since the first Thread can start inside one. The table of nodes is asked once, and `isSafeBeforeFirstThread()` lists what it then admits as well.
+- `--fireNoThreadsWatchpointAtStart=1` gives a test or a benchmark the forms for threads while it warms up on the main thread. So do `validateCellLocks` and `forceSharedOptimizedCode`.
+
 ## Tiers and calls
 
 - **An executable keeps its first `CodeBlock` and the entry points of the interpreter.** Those find the current VM's copy and jump to its machine code, if it has any (`emitJumpToCodeOfThread()`).
@@ -447,9 +460,10 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
 - **`Map` and `Set`.** A lookup or a step loads one word of the table, and then needs the owner to be unlocked and the storage not to be obsolete. An entry stays where it was found, also in a storage that becomes obsolete, so its address can be kept. Its value is compared with the deleted mark.
   A step of `for`-`of` is one node, `MapIteratorStep`. It locks the iterator unless the loop has made that itself. `forEach()` steps its `ForEachCursor`. Changes are made by operations. They give a table the tag of the thread as a write does, and its owner sets the held bit in a section.
 - **Weak tables** are searched as in C++, with a look at the version for each bucket.
-- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, unless a sticky `test()` goes on in it, and no match is folded.
+- **RegExp.** A call of a pattern's code finds the thread's copy of the `RegExp`, and records the match in the thread's `RegExpGlobalData`. A subject of `minLengthOfLongSearch` goes to the operation, and no match is folded.
   `lastIndex` is read and stored among the recent `OwnLastIndices`, without the lock, so that of a `/g` or `/y` RegExp is made read-only with the other threads stopped.
   Another thread can store an object there at any time. So each node whose operation reads it counts as running JavaScript.
+  One that threads keep overwriting is striped as in a compiled program, and operations store to it.
   A literal that is only the argument of `replace()` or `match()` has an ordinary `lastIndex`.
 - **`for`-`in`** validates the read of an own property as the interpreter does. A store is an ordinary `PutByVal`, and the operation finds the next element.
 - **Generators.** With the DFG, `next()` is a function of `ThreadOperations.js`, so the body can be inlined. It takes the same claim as the native `return()` and `throw()`. `for await` awaits a promise (`AsyncIteratorNext`).
@@ -459,6 +473,7 @@ A hot operation gets no test for threads. Its caller picks a thin one of that fi
   while its key is [*plain*](#overwriting-in-the-cell), which the entry has claimed and each use tests. A change under the lock ends with a fence.
   A late one lands in a retired slot and counts as made before the deletion. A freeze or a definition revokes the claim, a slot of the butterfly takes the lock, and so does everything without `threadsUseJIT()`.
 - **`ThreadLocal`** uses `RecentThreadLocals`, and **`Math.random()`** the state of the thread.
+- **A restricted object gets a new prototype with the other threads stopped.** So every tier can test for the restriction and then load the prototype, as `getPrototypeOf()` and `instanceof` do.
 - **Proxies** have their ordinary cases in inline caches, which call builtins. `Thread.restrict()` replaces the handler, so those need no test.
 - **WebAssembly** is called through a call cache, whose entry checks the thread. There is no `CallWasm`.
 - **The host.** Custom accessors and DOMJIT functions are called as without threads, so they have to make the checks of their ordinary forms. An FFI call always goes through its native function.
@@ -481,7 +496,7 @@ run-jsc-stress-tests --jsc <jsc> JSTests/threads-stress.yaml --filter 'three-thr
 bun Tools/Scripts/search-interleavings.ts <jsc> --quick --tier ftl
 ```
 
-The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread and inside three. CI runs the Baseline modes of the first, as part of `JSTests/threads.yaml`.
+The first collection is `JSTests/threads` with each tier forced early (`THREADS_JIT_MODES`). The second is `JSTests/stress` inside one Thread, inside three, and before the first. CI runs the Baseline modes of the first, as part of `JSTests/threads.yaml`.
 
 A test has to show that it reached its tier. A mode sets `requiredTier`, and the `jit-*.js` tests fail for each loop in which `$vm.currentTier()` stays below it. So a refused node shows up
 as "stayed in the Baseline JIT". To run only the races, set a lower `requiredTier`. For any other test it is only shown that the mode gets a Thread to the tier.

@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--useFTLJIT=1", "--watchdog=200", "--watchdog-exception-ok")
+//@ requireOptions("--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--useFTLJIT=1", "--watchdog=200", "--watchdog-exception-ok")
 
 // Optimized code without a loop finds the trap in its stack check, before it has a frame.
 function tree(self, depth) {

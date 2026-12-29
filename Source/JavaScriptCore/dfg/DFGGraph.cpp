@@ -1531,7 +1531,7 @@ JSArrayBufferView* Graph::tryGetFoldableView(JSValue value)
         return nullptr;
     WTF::loadLoadFence();
     freeze(view);
-    if (usesThreads()) [[unlikely]] {
+    if (threadsEnabled()) [[unlikely]] {
         // The set of a view without a buffer belongs to one VM, and making a buffer takes the view's lock.
         auto& noneIsDetached = view->realm()->arrayBufferDetachWatchpointSet();
         return isWatchingGlobalObjectWatchpoint(view->realm(), noneIsDetached, LinkerIR::Type::ArrayBufferDetachWatchpointSet) ? view : nullptr;

@@ -1,5 +1,5 @@
 //@ skip unless $jitTests and supportsJSThreads?
-//@ run("default", "--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--useJSThreadInlineJoin=0")
+//@ run("default", "--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--useDollarVM=1", "--useJSThreadInlineJoin=0")
 load("./resources/harness.js", "caller relative");
 load("./resources/tiers.js", "caller relative");
 

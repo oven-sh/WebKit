@@ -2812,7 +2812,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             auto foldGetByValOnConstantProperty = [&] (Edge& arrayEdge, Edge& indexEdge) {
                 // FIXME: We can expand this for non x86 environments.
                 // https://bugs.webkit.org/show_bug.cgi?id=134641
-                if (!isX86() || m_graph.usesThreads())
+                if (!isX86() || threadsEnabled())
                     return false;
 
                 AbstractValue& arrayValue = forNode(arrayEdge);

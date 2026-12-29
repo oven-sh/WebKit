@@ -1,6 +1,6 @@
 //@ slow!
 //@ skip unless $jitTests and supportsJSThreads?
-//@ run("default", "--useJSThreads=1", "--useJSThreadsJIT=1", "--useDollarVM=1", "--jsThreadCarriers=2", "--jsThreadsKeptApart=512")
+//@ run("default", "--useJSThreads=1", "--useJSThreadsJIT=1", "--fireNoThreadsWatchpointAtStart=1", "--useDollarVM=1", "--jsThreadCarriers=2", "--jsThreadsKeptApart=512")
 load("./resources/harness.js", "caller relative");
 
 // So many that a VM counts as taking 100 ms to warm up.

@@ -862,6 +862,7 @@ VM::~VM()
             m_group->scheduler().destroyThreads();
             if (m_groupMember->retiredSlots)
                 m_group->plainStores().willDestroyAllVMs();
+            m_group->destroyNoThreadsWatchpointSet();
         }
         m_group->beginDestruction();
     }

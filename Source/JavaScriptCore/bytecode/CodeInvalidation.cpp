@@ -50,8 +50,16 @@ void CodeInvalidation::invalidate(CodeBlock& codeBlock, Profiler::JettisonReason
         codeBlock.jettison(reason, mode, &detail);
         return;
     }
-#if ENABLE(DFG_JIT)
     ASSERT(EngineLocker::isHeld(EngineLock::Watchpoints));
+    requestExit(codeBlock, reason, mode);
+}
+
+void CodeInvalidation::requestExit([[maybe_unused]] CodeBlock& codeBlock, [[maybe_unused]] Profiler::JettisonReason reason, [[maybe_unused]] ReoptimizationMode mode)
+{
+#if ENABLE(DFG_JIT)
+    // Only code from before the first Thread has any, and it tests no flag.
+    for (auto& jumpReplacement : codeBlock.jitCode()->dfgCommon()->m_jumpReplacements | std::views::reverse)
+        jumpReplacement.fire();
     if (!codeBlock.jitCode()->dfgCommon()->tryRequestExit())
         return;
     CodeBlock* only = &codeBlock;

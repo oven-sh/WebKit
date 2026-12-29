@@ -149,6 +149,10 @@ Plan::Plan(CodeBlock* passedCodeBlock, CodeBlock* profiledDFGCodeBlock,
 {
     RELEASE_ASSERT(m_codeBlock->alternative()->jitCode());
     m_inlineCallFrames->disableThreadingChecks();
+    if (m_usesThreads && m_vm->group()->noThreadsWatchpointIsValid()) [[unlikely]] {
+        m_watchpoints.addLazily(m_vm->group()->noThreadsWatchpointSet());
+        m_usesThreads = false;
+    }
 }
 
 Plan::~Plan() = default;
@@ -192,6 +196,8 @@ void Plan::cancel()
 
 void Plan::compileForAllVMs()
 {
+    // Before the first Thread no function has a copy.
+    RELEASE_ASSERT(usesThreads());
     m_sharedCode = makeUnique<SharedCode>(m_mode, m_osrEntryBytecodeIndex);
 }
 
@@ -361,7 +367,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         if (usesThreads()) [[unlikely]]
             RUN_PHASE(performButterflyCheckInsertion);
-        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+        if (usesThreads() ? !tryLowerSharedAccesses(dfg) : threadsEnabled() && isRefusedForThreads(dfg)) {
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }
@@ -516,7 +522,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
-        if (usesThreads() && !tryLowerSharedAccesses(dfg)) {
+        if (usesThreads() ? !tryLowerSharedAccesses(dfg) : threadsEnabled() && isRefusedForThreads(dfg)) {
             m_finalizer = makeUnique<FailedFinalizer>(*this);
             return FailPath;
         }
@@ -682,7 +688,7 @@ CompilationResult Plan::finalize()
 
         if (!reallyAdd(m_codeBlock->jitCode()->dfgCommon())) {
             CODEBLOCK_LOG_EVENT(m_codeBlock, "dfgFinalize", ("invalidated"));
-            if (m_watchpoints.hasInvalidatedSingleton())
+            if (m_watchpoints.hasInvalidatedSingleton() || (threadsEnabled() && !usesThreads() && !m_vm->group()->noThreadsWatchpointIsValid()))
                 reoptimizationMode = DontCountReoptimization;
             return CompilationResult::CompilationInvalidated;
         }

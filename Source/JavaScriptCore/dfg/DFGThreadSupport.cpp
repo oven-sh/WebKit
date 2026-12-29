@@ -652,6 +652,35 @@ static void logRefusal(Graph& graph, Node* node)
     dataLogLn("Refused for threads: ", out.toString(), ") in ", graph.m_plan.mode(), " of ", graph.m_codeBlock->inferredNameWithHash(), " at ", node->origin.semantic);
 }
 
+// These are only refused because they would race. They leave cells as threads expect them, and their operations allow for threads.
+static bool isSafeBeforeFirstThread(Node* node)
+{
+    switch (node->op()) {
+    case ArrayIncludes:
+    case ArrayIndexOf:
+    case ArrayPop:
+    case ArrayPush:
+    case ArraySlice:
+    case EnumeratorGetByVal:
+    case EnumeratorNextUpdateIndexAndMode:
+    case GetArrayLength:
+    case GetByVal:
+    case GetVectorLength:
+    case HasIndexedProperty:
+    case MapIteratorKey:
+    case MapIteratorNext:
+    case MapIteratorValue:
+    case MultiGetByVal:
+    case MultiPutByVal:
+    case PutByVal:
+    case PutByValDirect:
+    case PutByValDirectResolved:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool isRefusedForThreads(Graph& graph)
 {
     if (graph.m_planStage < PlanStage::AfterFixup)
@@ -661,6 +690,8 @@ bool isRefusedForThreads(Graph& graph)
     for (BasicBlock* block : graph.blocksInNaturalOrder()) {
         for (Node* node : *block) {
             if (threadSupportOf(graph, node) != ThreadSupport::Refused) [[likely]]
+                continue;
+            if (!graph.usesThreads() && isSafeBeforeFirstThread(node))
                 continue;
             if (Options::logDFGRefusalsForThreads())
                 logRefusal(graph, node);

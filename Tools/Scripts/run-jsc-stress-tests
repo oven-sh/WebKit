@@ -1730,7 +1730,7 @@ THREADS_JIT_MODES = {
 def threadsJITModes
     THREADS_JIT_MODES.select { | _, (tier) | $jitTests and (tier < 3 or $isFTLPlatform) }.map {
         | kind, (tier, *options) |
-        [kind, tier, ["--useJSThreadsJIT=true", *options, "-e", "globalThis.requiredTier=#{tier}"]]
+        [kind, tier, ["--useJSThreadsJIT=true", "--fireNoThreadsWatchpointAtStart=true", *options, "-e", "globalThis.requiredTier=#{tier}"]]
     }
 end
 
@@ -1771,6 +1771,11 @@ def runInThreads
             command = vmCommand + BASE_OPTIONS + ["--useJSThreads=true"] + options + ownOptions
             addRunCommand("#{place}-#{kind}", command + ["resources/run-in-threads.js", "--", count.to_s, $benchmark.to_s], silentOutputHandler, simpleErrorHandler)
         }
+    }
+    threadsJITModes.each {
+        | kind, tier, options |
+        next if tier < 2 or $skipModes.any? { | mode | mode.to_s.tr("_", "-") == kind }
+        run("no-thread-#{kind}", "--useJSThreads=true", *options, "--fireNoThreadsWatchpointAtStart=false")
     }
 end
 

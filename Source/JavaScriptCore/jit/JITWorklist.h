@@ -102,6 +102,8 @@ public:
     void cancelAllPlansForVM(VM&);
 
     void removeDeadPlans(VM&);
+    // It waits only until the compilers are at safepoints.
+    void cancelOptimizingPlans(VM&);
 
     unsigned setMaximumNumberOfConcurrentDFGCompilations(unsigned);
     unsigned setMaximumNumberOfConcurrentFTLCompilations(unsigned);

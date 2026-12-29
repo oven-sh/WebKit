@@ -76,7 +76,7 @@ public:
             m_insertionSet.execute(block);
         }
 
-        if (m_graph.usesThreads()) {
+        if (threadsEnabled()) {
             for (BasicBlock* root : m_graph.m_roots)
                 insertInvalidationCheckAtEntry(root);
         }
