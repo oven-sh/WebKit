@@ -595,29 +595,34 @@ private:
 class DeferredWatchpointFire {
     WTF_MAKE_NONCOPYABLE(DeferredWatchpointFire);
 public:
+    NODELETE JS_EXPORT_PRIVATE void takeWatchpointsToFire(WatchpointSet*);
+
+protected:
     DeferredWatchpointFire()
         : m_watchpointsToFire(ClearWatchpoint)
     {
     }
 
-    NODELETE JS_EXPORT_PRIVATE void takeWatchpointsToFire(WatchpointSet*);
-
-    // With threads the set is being fired until then, and the lock of the watchpoints is held.
-    void didFire()
+    ~DeferredWatchpointFire()
     {
-        if (threadsEnabled()) [[unlikely]]
-            didFireWithThreads();
+        ASSERT(!hasWatchpointsToFire());
     }
 
-protected:
-    WatchpointSet& watchpointsToFire() LIFETIME_BOUND { return m_watchpointsToFire; }
+    bool hasWatchpointsToFire() const { return m_watchpointsToFire.state() == IsWatched; }
+    // With threads the set is being fired until this returns, and the lock of the watchpoints is held.
+    void fireAll(VM&, const FireDetail&);
 
 private:
-    JS_EXPORT_PRIVATE JSC_THREADS_CALL void didFireWithThreads();
+    struct Firing {
+        EngineLocker locker { EngineLock::Watchpoints };
+        Ref<WatchpointSet> set;
+    };
 
     WatchpointSet m_watchpointsToFire;
-    RefPtr<WatchpointSet> m_setBeingFired;
-    std::optional<EngineLocker> m_locker;
+    // Exists with threads only, from takeWatchpointsToFire() to the end of fireAll().
+    union {
+        Firing m_firing;
+    };
 };
 
 } // namespace JSC

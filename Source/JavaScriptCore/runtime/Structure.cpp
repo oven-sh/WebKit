@@ -2751,8 +2751,7 @@ Structure* Structure::setBrandTransition(VM& vm, Structure* structure, Symbol* b
 void DeferredStructureTransitionWatchpointFire::fireAllSlow()
 {
     StructureFireDetail detail(m_structure);
-    watchpointsToFire().fireAll(m_vm, detail);
-    didFire();
+    fireAll(m_vm, detail);
 }
 
 void Structure::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope collectionScope)

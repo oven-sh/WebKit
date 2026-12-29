@@ -89,7 +89,7 @@ public:
 
     ~DeferredStructureTransitionWatchpointFire()
     {
-        if (watchpointsToFire().state() == IsWatched)
+        if (hasWatchpointsToFire())
             fireAllSlow();
     }
 
