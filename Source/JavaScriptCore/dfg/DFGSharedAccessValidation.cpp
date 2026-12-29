@@ -269,6 +269,8 @@ private:
 
     void execute(Node* node)
     {
+        if (node->flags() & NodeIsPlaceOfPoint || node->op() == LoopHint || node->op() == StripGoesOn)
+            m_state.loadsBehindPoint = { };
         if (changesSomething(node) || node->op() == LoopHint || node->op() == StripGoesOn) {
             m_state.begun = node->origin.semantic.inlineStack();
             for (const CodeOrigin& origin : node->origin.semantic.inlineStack()) {
