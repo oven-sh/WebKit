@@ -12,6 +12,7 @@
 #include "AOTCellFormat.h"
 #include "AOTImageText.h"
 #include "AOTInstance.h"
+#include "AOTPropertyCachesStringKeys.h"
 #include "AOTRuntimeTable.h"
 #include "AOTStringBuilderStorage.h"
 #include "AOTStubAssembler.h"
@@ -540,6 +541,9 @@ void generateOwnerOfCharacters(StubAssembler& jit)
     JumpList resolves;
     resolves.append(jit.branchTest8(CCallHelpers::Zero, Address(string, JSRopeString::offsetOfFiber0()), TrustedImm32(JSRopeString::isSubstringInPointer)));
     resolves.append(jit.branch32(CCallHelpers::Above, Address(string, JSRopeString::offsetOfLength()), TrustedImm32(maxLengthReadInPlace)));
+    // Resolving one this short may copy it, after which it no longer keeps its base alive.
+    if (!jit.options().usesThreads)
+        resolves.append(jit.branch32(CCallHelpers::BelowOrEqual, Address(string, JSRopeString::offsetOfLength()), TrustedImm32(SharedPart::maxLength)));
     resolves.append(jit.branch8(CCallHelpers::Equal, Address(string, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::PossiblyBlack))));
     loadSubstringBaseAndOffset(jit, string, impl, characters);
     jit.move(impl, string);
