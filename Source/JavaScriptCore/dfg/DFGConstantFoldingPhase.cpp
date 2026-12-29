@@ -157,8 +157,14 @@ private:
     {
         m_graph.m_sharedHeap.mayConclude = false;
         m_graph.m_sharedHeap.tryAddInvalidationPoint = nullptr;
-        if (std::exchange(m_graph.m_sharedHeap.didConclude, false) && node->op() == originalOp && m_state.isValid())
+        if (std::exchange(m_graph.m_sharedHeap.didConclude, false) && node->op() == originalOp && m_state.isValid()) {
+            // The first execution has filtered the operands, so the second would take each of their checks for proved.
+            Vector<ProofStatus, 4> proofs;
+            m_graph.doToChildren(node, [&](Edge edge) { proofs.append(edge.proofStatus()); });
             m_interpreter.execute(indexInBlock);
+            unsigned index = 0;
+            m_graph.doToChildren(node, [&](Edge& edge) { edge.setProofStatus(proofs[index++]); });
+        }
         // The site is left with the structures that it has been folded for.
         if (node->op() == FilterGetByStatus || node->op() == FilterInByStatus || node->op() == FilterPutByStatus)
             m_interpreter.filterICStatus(node);
