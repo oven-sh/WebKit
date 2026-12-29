@@ -245,7 +245,7 @@ A *write* is a [section](Threads.md#owners) if the cell has the thread's tag, an
 
 **`CheckTraps` clobbers the world,** like a call. That covers a switch of Threads, a detached buffer and `while (!ctl.stop)`. An inlined function has none at its entry.
 
-In the FTL an innermost loop that calls nothing runs in *strips* of up to 1024 turns. The inner loop only counts, and the poll is in a loop around it. So whatever is hoisted is loaded and tested again for each strip, and
+In the FTL an innermost loop that calls nothing runs in *strips* of up to 1024 turns, or of one with `jsThreadsPreemptAtPolls`. The inner loop only counts, and the poll is in a loop around it. So whatever is hoisted is loaded and tested again for each strip, and
 a loop whose only shared access is one load sees a write as late as a [burst](Threads.md#bursts) does. A strip can [hold](#holds) the arrays that it overwrites, as a burst does (`LoopHolds`), by the thread's tag or by the shared bit, which outlasts a collection.
 
 ### Why this one

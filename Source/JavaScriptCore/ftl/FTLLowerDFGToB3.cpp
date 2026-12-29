@@ -1873,7 +1873,7 @@ private:
             compileReleaseHolds();
             break;
         case BeginStrip:
-            setTurnsLeftInStrip(m_out.constInt32(SharedHeap::turnsOfStrip));
+            setTurnsLeftInStrip(m_out.constInt32(Options::jsThreadsPreemptAtPolls() ? 1 : SharedHeap::turnsOfStrip));
             break;
         case StripGoesOn:
             compileStripGoesOn();
